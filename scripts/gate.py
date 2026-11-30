@@ -532,8 +532,22 @@ def unmatched_waiver(i: int, w: dict, violations: list[dict]) -> dict | None:
             "problem": f"waiver {i} [{label}] matches no finding; {hint}"}
 
 
+def regrade_unconnected(gate: dict, report: dict) -> dict:
+    """#1649: KiCad reports every unconnected item at error, so a gate run
+    before routing (the interim P6 drc) sets drc_options.unconnected_severity
+    to grade them lower. They stay in the report. Applied in evaluate() so a
+    --report and a fresh run grade alike."""
+    sev = (gate.get("drc_options") or {}).get("unconnected_severity")
+    if not sev or gate.get("tool") != "drc":
+        return report
+    vs = [dict(v, severity=sev) if v.get("source") == "unconnected" else v
+          for v in report.get("violations", [])]
+    return dict(report, violations=vs, counts=kc.summarize(vs))
+
+
 def evaluate(gate_name: str, gate: dict, report: dict,
              waivers: list[dict] | None = None) -> dict:
+    report = regrade_unconnected(gate, report)
     fail_sev = set(gate.get("fail_severities") or ["error"])
     max_count = int(gate.get("max_count", 0))
     violations = report.get("violations", [])
