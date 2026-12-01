@@ -490,6 +490,30 @@ def test_check_si_names_a_pair_it_could_not_simulate(tmp_path, monkeypatch):
     assert nj.startswith("/CLK_A -> /V:") and "ran past 120 s" in nj
 
 
+@need_fields
+def test_check_si_drops_a_diverged_deck(tmp_path, monkeypatch):
+    """#1652: a deck that diverged (1e44 mV on a 3.3 V swing) is a failed run,
+    not a 1e44 mV finding: the pair goes in not_judged and the estimate stands."""
+    monkeypatch.setattr(sim_si, "available", lambda *a, **k: None)
+    monkeypatch.setattr(sim_si, "simulate_pair", lambda *a, **k: {
+        "noise_v": 1.08e41, "noise_mv": 1.08e44, "over_budget": True, "swing_v": 3.3,
+        "engines": {"used": "ngspice modal (CPL disagreed)"}})
+    got = check(tmp_path, two_lines(), {"nets": {"/CLK_A": {"class": "clock", "driver": "U1"}}})
+    pair, = got["crosstalk_sim"]["pairs"]
+    assert "not a physical result" in pair["not_simulated"] and "noise_mv" not in pair
+    assert pair["estimate_mv"] > 0 and pair["engines"]["used"].startswith("ngspice")
+    assert not [v for v in got["violations"] if v["kind"] == "si_crosstalk_sim"]
+    nj, = [n for n in got["not_judged"] if "crosstalk not simulated" in n]
+    assert nj.startswith("/CLK_A -> /V:")
+
+
+@pytest.mark.parametrize("mv,ok", [(120.0, True), (-900.0, True), (33000.0, True),
+                                   (33001.0, False), (1.08e44, False),
+                                   (float("nan"), False), (float("inf"), False)])
+def test_sim_plausible(mv, ok):
+    assert check_si.sim_plausible({"noise_mv": mv, "swing_v": 3.3}, 3.3) is ok
+
+
 # ------------------------------------------------------------ planted, pinned
 
 PINNED = REPO / "pinned" / "lite-main" / "kicad" / "lite-main.kicad_pcb"

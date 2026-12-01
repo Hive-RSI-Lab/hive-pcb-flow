@@ -75,6 +75,9 @@ def kinds(payload):
     ("/MCO", "osc_clock"), ("/I2S_BCK", "clock"), ("/LCD_SCLK", "clock"),
     ("/RMII_TXD0", "rmii"), ("/RMII_CRS_DV", "rmii"), ("/I2S_LRCK", "i2s"),
     ("/I2S_DOUT_MAIN", "i2s"), ("/LCD_MOSI", "spi"), ("/USB_DP", "usb_fs"),
+    # a port or role between USB_ and the half (#1652)
+    ("/usb/USB_UP_DP", "usb_fs"), ("/USB_DN_DM", "usb_fs"), ("/USB_MCU_DP", "usb_fs"),
+    ("/USB2_HUB1_D_N", "usb_fs"), ("/USB_ID", None), ("/USB_UP_EN", None),
     ("/ethernet/ETH_TXN", "eth_mdi"), ("/I2C_SCL", None), ("/MDC", None),
     ("/mcu/U0TXD", None), ("/DAC_EN", None), ("GND", None),
     # 1000BASE-T pairs A-D (#510), chip and line side
@@ -249,6 +252,30 @@ def test_gigabit_pair_halves(net, mate):
     specs = {net: {}, mate: {}}
     assert check_si.pair_of(net, specs) == mate
     assert check_si.pair_of(mate, specs) == net
+
+
+def _usb_pair(p, n, gap, w=0.2):
+    y2 = 10 + w + gap
+    return (fp("U1", 4, 10, "HUB", [("1", 0, p), ("2", 0.8, n)])
+            + fp("J1", 96, 10, "USB", [("1", 0, p), ("2", 0.8, n)])
+            + seg(4, 10, 96, 10, p, w=w) + seg(4, y2, 96, y2, n, w=w))
+
+
+def test_a_pairs_own_mate_is_not_a_crosstalk_victim(tmp_path):
+    """#1652: each leg of a tightly coupled USB HS pair was reported as an
+    aggressor into its mate (4 of 5 warnings on a hub board); the pair's
+    coupling is its differential mode, judged by Zdiff."""
+    p, n = "/usb/USB_UP_DP", "/usb/USB_UP_DM"
+    cons = {"si": {"nets": {p: {"class": "usb_hs"}, n: {"class": "usb_hs"}}}}
+    got = board(tmp_path, _usb_pair(p, n, 0.15), cons)
+    assert not [v for v in got["violations"] if v["kind"] == "si_crosstalk"]
+    assert not any(x["victim"] == n for f in got["nets"] if f["net"] == p
+                   for x in f.get("crosstalk", []))
+    # a third net in the same spot is still a victim
+    got = board(tmp_path, _usb_pair(p, n, 0.15)
+                + seg(10, 10.7, 90, 10.7, "/GPIO5"), cons)
+    assert [v for v in got["violations"]
+            if v["kind"] == "si_crosstalk" and v["net"] == "/GPIO5"]
 
 
 def _mdi_pair(p, n, w, gap):
