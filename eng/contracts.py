@@ -20,8 +20,10 @@ The graph:
   names) and an optional numeric `value`. `momentary` elements (a push
   button) are left out of the static level. A `oneway` element (a diode, a
   check valve) passes flow only from `a` to `b`; one that feeds a node from
-  a supply pulls it to that side, and one that feeds it from a signal (a
-  diode-OR of enables) means the node has no static level of its own.
+  a supply pulls it to that side; one that feeds it from a signal (a
+  diode-OR of enables) adds no level, so a diode-OR with no pull of its
+  own is left undefined when every source idles (a real fault: `defined`
+  flags it), and `level` does not judge such a node.
 
 A Contract names the terminals it applies to (`applies(terminal) -> bool`)
 and the rules they must meet. Rules:
@@ -43,9 +45,10 @@ and the rules they must meet. Rules:
 
 Two checks need no contract, only the graph: `contention(graph)` finds a
 node two owners' `out` terminals both set, and `forward_paths(graph)` a
-oneway element whose `a` sits on a supply and `b` on ground (a diode
-across a rail the wrong way round is a short; so is a check valve from the
-pressure line straight to tank).
+oneway element that passes flow from a higher fixed level to a lower one:
+`a` on a positive supply and `b` on ground, or `a` on ground and `b` on a
+negative supply (a diode across a rail the wrong way round is a short; so
+is a check valve from the pressure line straight to tank).
 
 `check(graph, contracts)` gives findings: dicts with `rule`, `owner`,
 `terminal`, `node`, `msg` and the contract's `why` and `source`, so the
@@ -289,8 +292,9 @@ def check_terminal(g: Graph, t: Terminal, c: Contract) -> list[dict]:
 
 
 def contention(g: Graph) -> list[dict]:
-    """Nodes that two or more owners' `out` terminals both set (two
-    outputs fighting: TX joined to TX, two regulators on one rail)."""
+    """Signal nodes that two or more owners' `out` terminals both set (two
+    outputs fighting: TX joined to TX). Supply and ground nodes are left
+    out: parallel sources there are a design choice this cannot judge."""
     out = []
     for node, ts in sorted(g._on.items()):
         outs = [t for t in ts if t.direction == "out"]
@@ -311,15 +315,18 @@ def contention(g: Graph) -> list[dict]:
 
 
 def forward_paths(g: Graph) -> list[dict]:
-    """Oneway elements whose `a` is on a supply above `b`'s ground: they
-    pass flow straight from the source to the reference."""
+    """Oneway elements that pass flow straight from a source to the
+    reference: `a` on a positive supply and `b` on ground, or `a` on
+    ground and `b` on a negative supply."""
     out = []
     for e in g.elements:
         if not e.oneway:
             continue
         a, b = g.node(e.a), g.node(e.b)
-        if a.role == "supply" and (a.level is None or a.level > 0) \
-                and b.role == "ground":
+        if (a.role == "supply" and (a.level is None or a.level > 0)
+                and b.role == "ground") or (
+                a.role == "ground" and b.role == "supply"
+                and b.level is not None and b.level < 0):
             out.append({"rule": "forward", "contract": "oneway",
                         "owner": e.name, "terminal": None, "node": e.a,
                         "nodes": [e.a, e.b], "severity": "error",

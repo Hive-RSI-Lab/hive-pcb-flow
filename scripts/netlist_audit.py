@@ -957,26 +957,51 @@ def _net_states(net: str, ref: str, pin: str, nets: dict, comps: dict,
     return states, volts, why
 
 
+def _spec_pins(spec: dict, ref: str, nets: dict,
+               comp_pins: dict[str, dict[str, str]]
+               ) -> dict[str, list[tuple[str, str]]]:
+    """{spec pin name: [(pin number, net)]} of REF under SPEC's aliases."""
+    aliases = {k.upper(): v.upper()
+               for k, v in (spec.get("aliases") or {}).items()}
+    by_pin: dict[str, list[tuple[str, str]]] = {}
+    for pnum, name in comp_pins.get(ref, {}).items():
+        func = next((m.get("pinfunction") for m in nets.get(name, [])
+                     if m["ref"] == ref and m["pin"] == pnum), "")
+        pn = _norm_pin(func)
+        by_pin.setdefault(aliases.get(pn, pn), []).append((pnum, name))
+    return by_pin
+
+
+def _pin_states_covered(nets: dict, comps: dict,
+                        comp_pins: dict[str, dict[str, str]],
+                        specs: list[dict]) -> set[tuple[str, str]]:
+    """(ref, pin number) of every pin a datasheet row judges the state of
+    (an allow or forbid list), whether the netlist breaks it or not."""
+    out: set[tuple[str, str]] = set()
+    for spec in specs:
+        for ref in sorted(comps):
+            if not _spec_matches(spec, comps[ref]):
+                continue
+            by_pin = _spec_pins(spec, ref, nets, comp_pins)
+            for rule in spec.get("pins") or []:
+                if rule.get("allow") or rule.get("forbid"):
+                    out.update((ref, pnum) for pnum, _ in
+                               by_pin.get(rule["pin"].upper(), []))
+    return out
+
+
 def _pin_states(nets: dict, comps: dict,
                 comp_pins: dict[str, dict[str, str]], rails: dict,
                 specs: list[dict]):
     """Yield (rule, spec, ref, pin, net, states, volts, why, problem) per
     datasheet pin-state rule the netlist breaks."""
     for spec in specs:
-        aliases = {k.upper(): v.upper()
-                   for k, v in (spec.get("aliases") or {}).items()}
         own = {k.upper(): float(v)
                for k, v in (spec.get("supply_volts") or {}).items()}
         for ref in sorted(comps):
             if not _spec_matches(spec, comps[ref]):
                 continue
-            by_pin: dict[str, list[tuple[str, str]]] = {}
-            for pnum, name in comp_pins.get(ref, {}).items():
-                func = next((m.get("pinfunction") for m in nets.get(name, [])
-                             if m["ref"] == ref and m["pin"] == pnum), "")
-                pn = _norm_pin(func)
-                by_pin.setdefault(aliases.get(pn, pn), []).append(
-                    (pnum, name))
+            by_pin = _spec_pins(spec, ref, nets, comp_pins)
             for rule in spec.get("pins") or []:
                 for pnum, name in by_pin.get(rule["pin"].upper(), []):
                     st, volts, why = _net_states(
@@ -6023,12 +6048,13 @@ def audit(parsed: dict, constraints: dict,
     # chip selects defined, supply pins connected), two outputs on one
     # net, a diode forward across a rail (lib/pin_contracts.py on
     # eng/contracts.py; built from the errata corpus's seeded-bug bench).
-    # A pin a datasheet row above already flags is left to that row (a
-    # row may cover only part of what the pin needs, so a pin it passes is
-    # still checked here).
+    # A pin whose state a datasheet row above judges (allow/forbid) is left
+    # to that row, flagged or not: the part's own datasheet (an internal
+    # pull, a pin meant to float) outranks a name convention.
     import pin_contracts  # noqa: PLC0415
-    pc_skip = {(f["refs"][0], f.get("pin_number")) for f in violations
-               if f.get("kind") == "pin_state" and f.get("refs")}
+    pc_skip = _pin_states_covered(nets, comps, comp_pins, ps_specs) | {
+        (f["refs"][0], f.get("pin_number")) for f in violations
+        if f.get("kind") == "pin_state" and f.get("refs")}
     pc_found, pc_checked = pin_contracts.findings(
         parsed, ps_rails, _is_ground_name, pc_skip)
     for f in pc_found:

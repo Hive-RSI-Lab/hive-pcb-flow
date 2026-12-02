@@ -31,6 +31,7 @@ deltas a PR shows. Domain adapters: pcb-flow's is scripts/seeded_bench.py.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import sys
@@ -47,13 +48,22 @@ class Mutant:
     """One planted fault. `expect` says where a finding must land to count:
     any of `refs` (names of the parts involved) or `nets` (names of the
     connections involved); `kinds`, when given, narrows it to those finding
-    kinds."""
+    kinds.
+
+    `gone` names the parts the fault removed and `renamed` maps a
+    connection the fault renamed (mutant name -> clean name). A clean
+    finding that named a removed part, or sat on a renamed connection,
+    would otherwise come back on the mutant with a new identity and count
+    as caught though nothing new was found; the bench keys both runs
+    without them."""
     op: str
     cls: str
     site: str
     artifact: Any
     expect: dict
     note: str = ""
+    gone: list = field(default_factory=list)
+    renamed: dict = field(default_factory=dict)
 
 
 class Operator(Protocol):
@@ -69,6 +79,21 @@ def default_key(f: dict) -> tuple:
     """A finding's identity across two runs: what it is and where, not how
     it is worded."""
     return (f.get("kind"), f.get("net"), tuple(sorted(f.get("refs") or ())))
+
+
+def _without(f: dict, gone: Iterable[str]) -> dict:
+    """F with the removed parts taken out of its `refs`."""
+    gone = set(gone)
+    if not gone or not f.get("refs"):
+        return f
+    return {**f, "refs": [r for r in f["refs"] if r not in gone]}
+
+
+def _renamed(f: dict, renamed: dict) -> dict:
+    """F with its `net` put back to the clean artifact's name."""
+    if not renamed or f.get("net") not in renamed:
+        return f
+    return {**f, "net": renamed[f["net"]]}
 
 
 def default_match(f: dict, expect: dict) -> bool:
@@ -117,6 +142,7 @@ def _run_one(job: _Job) -> dict:
     art = job.load(job.name)
     clean = job.check(art)
     clean_keys = {job.key(f) for f in clean}
+    keys_without: dict[tuple, set] = {}
     real, false = [], []
     for f in clean:
         t = triage_verdict(f, job.name, job.triage)
@@ -148,7 +174,14 @@ def _run_one(job: _Job) -> dict:
                 continue
             planted += 1
             found = job.check(m.artifact)
-            new = [f for f in found if job.key(f) not in clean_keys]
+            gone = tuple(sorted(m.gone or ()))
+            if gone and gone not in keys_without:
+                keys_without[gone] = clean_keys | {
+                    job.key(_without(f, gone)) for f in clean}
+            ck = keys_without.get(gone, clean_keys)
+            new = [f for f in found
+                   if job.key(_without(_renamed(f, m.renamed or {}), gone))
+                   not in ck]
             hits = [f for f in new if job.match(f, m.expect)]
             mutants.append({
                 "op": m.op, "cls": m.cls, "site": m.site, "note": m.note,
@@ -180,6 +213,8 @@ def run(names: list[str], load: Callable[[str], Any], operators: list,
     corpus) adds a class-weighted catch rate beside the plain one."""
     jobs = [_Job(n, load, operators, check, key, match, per_op, seed,
                  list(triage or ())) for n in names]
+    th = hashlib.sha256(json.dumps(list(triage or ()), sort_keys=True,
+                                   default=str).encode()).hexdigest()[:12]
     t0 = time.monotonic()
     if workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=workers) as ex:
@@ -187,7 +222,8 @@ def run(names: list[str], load: Callable[[str], Any], operators: list,
     else:
         per = [_run_one(j) for j in jobs]
     return summarize(per, weights=weights, label=label, seed=seed,
-                     per_op=per_op, seconds=round(time.monotonic() - t0, 1))
+                     per_op=per_op, triage_hash=th,
+                     seconds=round(time.monotonic() - t0, 1))
 
 
 def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
@@ -231,9 +267,19 @@ def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
     }
 
 
+class Mismatch(ValueError):
+    """Two reports that are not of the same bench."""
+
+
 def compare(before: dict, after: dict) -> dict:
-    """What changed between two reports of the same bench (same seed and
-    per_op, so the same faults): the rates and, per class, the counts."""
+    """What changed between two reports of the same bench: the rates and,
+    per class, the counts. Raises Mismatch when the seed, per_op or triage
+    differ (different faults, or the false side judged by other rules)."""
+    for k in ("seed", "per_op", "triage_hash"):
+        if before.get(k) != after.get(k):
+            raise Mismatch(f"{k} differs: {before.get(k)!r} vs "
+                           f"{after.get(k)!r}; rerun both with the same "
+                           "settings")
     out = {"catch_rate": [before.get("catch_rate"), after.get("catch_rate")],
            "catch_rate_weighted": [before.get("catch_rate_weighted"),
                                    after.get("catch_rate_weighted")],
@@ -283,9 +329,13 @@ def main(argv: list[str] | None = None) -> int:
         print(table(json.load(open(a[1], encoding="utf-8"))))
         return 0
     if len(a) == 3 and a[0] == "compare":
-        print(json.dumps(compare(json.load(open(a[1], encoding="utf-8")),
-                                 json.load(open(a[2], encoding="utf-8"))),
-                         indent=1))
+        try:
+            d = compare(json.load(open(a[1], encoding="utf-8")),
+                        json.load(open(a[2], encoding="utf-8")))
+        except Mismatch as e:
+            print(f"compare: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps(d, indent=1))
         return 0
     print(main.__doc__, file=sys.stderr)
     return 2

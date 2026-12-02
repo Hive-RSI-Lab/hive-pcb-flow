@@ -113,3 +113,83 @@ def test_workers_give_same_result():
     one = em.run(list(SHEETS), load, [DropFeeder()], check, seed=2)
     two = em.run(list(SHEETS), load, [DropFeeder()], check, seed=2, workers=2)
     assert one["caught"] == two["caught"] and one["mutants"] == two["mutants"]
+
+
+# --- a fault that removes or renames something must not count a clean
+# finding that merely changed identity as caught.
+
+GROUPS = {"line": [{"id": "a", "feeder": "F1"}, {"id": "b", "feeder": "F1"},
+                   {"id": "c", "feeder": "F1"}]}
+
+
+def load_g(name):
+    return [dict(r) for r in GROUPS[name]]
+
+
+def shared(rows):
+    """One finding per feeder with more than one load on it."""
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r["feeder"], []).append(r["id"])
+    return [{"kind": "shared", "net": f, "refs": ids}
+            for f, ids in by.items() if len(ids) > 1]
+
+
+class RemoveRow:
+    name, cls = "remove_row", "gone"
+
+    def __init__(self, tell):
+        self.tell = tell
+
+    def sites(self, rows):
+        return ["c"]
+
+    def apply(self, rows, site):
+        new = [dict(r) for r in rows if r["id"] != site]
+        return Mutant(self.name, self.cls, site, new, {"refs": ["a", "b"]},
+                      gone=[site] if self.tell else [])
+
+
+class RenameFeeder:
+    name, cls = "rename_feeder", "renamed"
+
+    def __init__(self, tell):
+        self.tell = tell
+
+    def sites(self, rows):
+        return ["F1"]
+
+    def apply(self, rows, site):
+        new = [dict(r, feeder="F1b") for r in rows]
+        return Mutant(self.name, self.cls, site, new, {"nets": ["F1b"]},
+                      renamed={"F1b": "F1"} if self.tell else {})
+
+
+def test_a_refs_only_change_is_not_a_catch():
+    told = em.run(["line"], load_g, [RemoveRow(True), RenameFeeder(True)],
+                  shared)
+    untold = em.run(["line"], load_g, [RemoveRow(False), RenameFeeder(False)],
+                    shared)
+    assert told["caught"] == 0
+    assert untold["caught"] == 2      # what the bench counted before
+
+
+def test_compare_refuses_reports_of_different_benches(tmp_path, capsys):
+    a = em.run(list(SHEETS), load, [DropFeeder()], check, seed=1)
+    b = em.run(list(SHEETS), load, [DropFeeder()], check, seed=2)
+    tri = [{"artifact": "shop", "kind": "no_feeder", "refs": ["drill"],
+            "verdict": "real", "reason": "spare"}]
+    c = em.run(list(SHEETS), load, [DropFeeder()], check, seed=1, triage=tri)
+    assert a["triage_hash"] and a["triage_hash"] != c["triage_hash"]
+    for other in (b, c):
+        try:
+            em.compare(a, other)
+        except em.Mismatch:
+            pass
+        else:
+            raise AssertionError("compare took a different bench")
+    fa, fb = tmp_path / "a.json", tmp_path / "b.json"
+    fa.write_text(json.dumps(a))
+    fb.write_text(json.dumps(b))
+    assert em.main(["compare", str(fa), str(fb)]) == 1
+    assert "seed differs" in capsys.readouterr().err

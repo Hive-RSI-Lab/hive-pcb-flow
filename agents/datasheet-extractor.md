@@ -91,8 +91,9 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   draft the level each needs (pulled high, must not float, tied to a rail
   no higher than ...) with `bin/hwde part_rows PART --pdf FILE`, check each
   draft against the page, and list the rows for reference/pin_states.yaml
-  in OPEN. A pin the datasheet gives an internal pull goes in too: without
-  it, netlist_audit flags the pin as floating.
+  in OPEN. A pin the datasheet gives an internal pull goes in too (allow
+  `open`): a pin with a row is judged by that row alone, and without one
+  netlist_audit's name-based contracts flag it as floating.
 - Layout notes: transcribe the vendor's layout section as terse bullets
   (loop areas, Kelvin connections, keepouts, plane advice).
 - abs_max: supply, IO, temperature - the schematic reviewer and

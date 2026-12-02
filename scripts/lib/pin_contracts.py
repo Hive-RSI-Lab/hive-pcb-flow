@@ -4,21 +4,23 @@ Parent: interface contract checking on a connection graph (eng/contracts.py).
 This file only says what a netlist's parts are in that graph and which
 contracts the common control pins carry; the checks are eng's.
 
-The graph: one node per net, with nets a 0-ohm resistor, net tie or jumper
-joins merged into one; ground and supply nodes from the caller's rails and
+The graph: one node per net, with nets a 0-ohm resistor, net tie or
+closed jumper (its symbol says Bridged or Closed) joins merged into one; ground and supply nodes from the caller's rails and
 ground test (netlist_audit passes its own). IC pins and other active parts
 are terminals, their direction from the pin type (a pin the symbol leaves
 passive counts as able to drive: the safe side, it hides findings rather
 than makes them). Connector and test-point pins are ports. Resistors,
 inductors, beads, fuses and capacitors are elements; a diode is a oneway
-element from anode to cathode; a switch or button is momentary. Parts
+element from anode to cathode; a switch, button or open solder jumper is
+momentary (it may or may not be closed, so it sets no static level). Parts
 marked DNP are left out.
 
 The contracts are the ones datasheets state over and over for control pins
 of a given name, so they hold without the part's own datasheet:
 
-- an active-low reset (nRESET, RST_N, MCLR, ~MR) must be connected, have a
-  defined level and sit high when nothing drives it;
+- an active-low reset (nRESET, RST_N, MCLR, ~MR) must sit high when
+  nothing drives it (an error), and should be connected and have a defined
+  level (a warning: many have an internal pull-up);
 - a plain RESET/RST must be connected and defined (its polarity is the
   datasheet's to say);
 - an enable (EN, ENABLE, CE, RUN, ON, OE) must be defined and sit high, or
@@ -29,11 +31,17 @@ of a given name, so they hold without the part's own datasheet:
   defined level; a TEST pin must sit low;
 - a supply or ground pin must be connected.
 
+A `defined` finding on a node with a momentary element (a button, an open
+jumper) is a warning: the part's internal pull, with the button, may be
+the datasheet circuit. A reset with only its capacitor or button and no
+pull is not flagged at all: that is the usual circuit of a part with an
+internal pull-up, and a reset held low is still caught by `level`.
+
 A part's own datasheet row (reference/pin_states.yaml) speaks first: the
-caller skips pins that table already judges. Every finding names the
-contract and why it holds, and says what would make it wrong (an internal
-pull the datasheet documents), so the reviewer can overrule it with a
-reason.
+caller skips every pin that table has a spec for, whether it flags the pin
+or not. Every finding names the contract and why it holds, and says what
+would make it wrong (an internal pull the datasheet documents), so the
+reviewer can overrule it with a reason.
 """
 from __future__ import annotations
 
@@ -54,7 +62,9 @@ NET_ARRAY = {"RN", "RA", "RP", "RV", "VR"}
 DIODE = {"D", "LED", "ZD", "TVS", "CR"}
 SWITCH = {"SW", "S", "BTN", "KEY", "PB", "BOOT", "RST", "RESET", "BUT",
           "TACT"}
-JOIN = {"NT", "JP", "SJ", "SB"}
+JOIN = {"NT"}
+JUMPER = {"JP", "SJ", "SB"}
+_CLOSED = re.compile(r"bridged|closed", re.I)
 DRIVE_TYPES = {"output": "out", "tri_state": "bidir", "bidirectional": "bidir",
                "open_collector": "bidir", "open_emitter": "bidir",
                "passive": "bidir", "unspecified": "bidir", "": "bidir",
@@ -122,7 +132,10 @@ _SUPPLY_FUNC = re.compile(r"^(?:VDD\w*|VCC\w*|AVDD\w*|DVDD\w*|IOVDD\w*|"
                           r"VDDIO\w*|VIO|VBAT|VSS\w*|GND\w*|AGND|DGND|PGND|"
                           r"AVSS|DVSS)$")
 _SUPPLY_IN = re.compile(r"^(?:VIN\w*|PVIN\w*|VDD\w*|VCC\w*|AVDD\w*|DVDD\w*|"
-                        r"VBAT|VBUS|VSYS|VS|VM|VPWR|IN)$")
+                        r"VBAT|VBUS|VSYS|VPWR)$")
+# short names that are a supply only when the symbol types the pin power_in
+# (IN on a comparator or a switch is a signal)
+_SUPPLY_IN_TYPED = re.compile(r"^(?:VS|VM|IN)$")
 _TX = re.compile(r"^(?:[A-Z]*_)?(?:TXD?|TX_?OUT|UTXD?)\d?$")
 _RX = re.compile(r"^(?:[A-Z]*_)?(?:RXD?|RX_?IN|URXD?)\d?$")
 
@@ -222,15 +235,21 @@ def contracts() -> list[ec.Contract]:
     """The name-based pin contracts, first match wins (check() walks them
     per terminal). The terminal's `name` is 'PIN:CONTRACT:BASE'."""
     def on(name: str) -> Callable[[ec.Terminal], bool]:
-        return lambda t: t.name.split(":")[1] == name
+        return lambda t: _parts(t.name)[1] == name
 
     R = ec.Rule
     rules = {
         # a reset or enable must hold its level with the debug or
         # programming header unplugged, so a port does not define it
-        "reset_low": [R("connected"), R("defined"),
+        # many resets have an internal pull-up (a capacitor or button alone
+        # is then the datasheet circuit): open is a note to check the
+        # datasheet (golden boards leave CH340 RST and SHT3x nRESET open on
+        # purpose), unpulled on a net is a warning, tied or pulled low is
+        # an error
+        "reset_low": [R("connected", severity="info"),
+                      R("defined", severity="warning"),
                       R("level", want="high", ports=True)],
-        "reset": [R("connected", severity="warning"),
+        "reset": [R("connected", severity="info"),
                   R("defined", severity="warning")],
         "enable_high": [R("defined"),
                         R("level", want="high", ports=True)],
@@ -283,9 +302,36 @@ def _name_rank(n: str) -> tuple:
     return (n.startswith("unconnected-"), n.startswith("Net-("), len(n), n)
 
 
+def _joins(ref: str, comp: dict, npins: int) -> bool:
+    """A 2-pin part that joins its two nets: a net tie, a 0-ohm resistor,
+    or a jumper whose symbol is drawn closed (Bridged, Closed)."""
+    if npins != 2:
+        return False
+    k = _kind(ref)
+    if k in JOIN:
+        return True
+    if k == "R":
+        return _zero_ohm(comp.get("value"))
+    if k in JUMPER:
+        lib = " ".join(comp.get("libsource") or ())
+        return bool(_CLOSED.search(lib))
+    return False
+
+
 def _zero_ohm(value: str | None) -> bool:
     v = engcalc.parse_value(value)
     return v is not None and v == 0
+
+
+def _supply_in(m: dict) -> bool:
+    """An IC pin whose name and type say it takes a supply from off the
+    sheet."""
+    ptype = (m.get("pintype") or "").split("+")[0]
+    f = pin_name(m.get("pinfunction"), m["pin"])[0]
+    if ptype == "power_in" and _SUPPLY_IN_TYPED.match(f):
+        return True
+    return ptype in ("power_in", "passive", "unspecified", "") and \
+        bool(_SUPPLY_IN.match(f))
 
 
 def build(parsed: dict, rails: dict[str, float],
@@ -305,11 +351,11 @@ def build(parsed: dict, rails: dict[str, float],
     uf = _UF()
     for n in nets:
         uf.find(n)
+    joined = set()
     for r in live:
-        k = _kind(r)
         ps = pins[r]
-        if len(ps) == 2 and (k in JOIN or (k == "R" and _zero_ohm(
-                (comps.get(r) or {}).get("value")))):
+        if _joins(r, comps.get(r) or {}, len(ps)):
+            joined.add(r)
             a, b = (p["net"] for p in ps.values())
             if not (a.startswith("unconnected-") or b.startswith("unconnected-")):
                 uf.join(a, b)
@@ -332,11 +378,7 @@ def build(parsed: dict, rails: dict[str, float],
             elif any(m.get("pintype") == "power_out" and is_ic(m["ref"])
                      for m in members if m["ref"] in live):
                 node.role = "supply"
-            elif any((m.get("pintype") or "").split("+")[0] in
-                     ("power_in", "passive", "unspecified", "")
-                     and is_ic(m["ref"])
-                     and _SUPPLY_IN.match(pin_name(m.get("pinfunction"),
-                                                   m["pin"])[0])
+            elif any(is_ic(m["ref"]) and _supply_in(m)
                      for m in members if m["ref"] in live):
                 node.role = "supply"    # a part's supply pin (VIN, VDD):
                                         # a rail fed from off the sheet
@@ -351,7 +393,7 @@ def build(parsed: dict, rails: dict[str, float],
         k = _kind(r)
         ps = pins[r]
         val = (comps.get(r) or {}).get("value")
-        if k in JOIN:
+        if r in joined:
             continue
         if k in TWO_PIN and len(ps) == 2:
             a, b = (uf.find(p["net"]) for p in ps.values())
@@ -365,7 +407,7 @@ def build(parsed: dict, rails: dict[str, float],
                     elems.append(ec.Element(r, "R", a, b,
                                             engcalc.parse_value(val)))
             continue
-        if k in SWITCH:
+        if k in SWITCH or k in JUMPER:
             ns = sorted({uf.find(p["net"]) for p in ps.values()})
             for i, a in enumerate(ns):
                 for b in ns[i + 1:]:
@@ -405,7 +447,7 @@ def build(parsed: dict, rails: dict[str, float],
                     d = "out" if ptype in ("output", "") else d
                 if c and modules.get(r):
                     c = "" if c == "supply" else c + "@module"
-                name = f"{pn}:{c}:{base}"
+                name = f"{pn}:{_safe(c)}:{_safe(base)}"
             else:
                 name = f"{pn}::"
             alone = m["net"].startswith("unconnected-") and len(
@@ -415,11 +457,22 @@ def build(parsed: dict, rails: dict[str, float],
     # a soft-start or bootstrap pin (SS, BOOT/BST with a capacitor on it)
     # is set by its capacitor, not a strap
     for t in g.terminals:
-        parts = t.name.split(":")
-        if len(parts) == 3 and parts[1].startswith("strap") and t.node and \
+        pn, c, base = _parts(t.name)
+        if c.startswith("strap") and t.node and \
                 any(e.kind == "C" for e in g.elements_on(t.node)):
-            t.name = f"{parts[0]}::{parts[2]}"
+            t.name = f"{pn}::{base}"
     return g, where
+
+
+def _safe(s: str) -> str:
+    return (s or "").replace(":", "_")
+
+
+def _parts(name: str) -> tuple[str, str, str]:
+    """(pin number, contract, base) of a terminal name 'PIN:CONTRACT:BASE';
+    the pin number may hold a ':', the other two never do."""
+    pn, c, base = (name.rsplit(":", 2) + ["", ""])[:3]
+    return pn, c, base
 
 
 def _anode_cathode(ps: dict) -> tuple[str, str] | None:
@@ -448,6 +501,9 @@ _DIR_TOK = {"TX": re.compile(r"^(?:U\d?)?TXD?\d?$|^TX_?OUT$"),
             "RX": re.compile(r"^(?:U\d?)?RXD?\d?$|^RX_?IN$")}
 
 
+_BUS_PIN = re.compile(r"^(?:CAN_?[HL]|LIN|LBUS)$")
+
+
 def _dir_tokens(text: str) -> set[str]:
     """TX/RX tokens in a pin function or net name ('U0TXD/GPIO16' ->
     {'TX'}, '/CONSOLE_RX' -> {'RX'})."""
@@ -456,25 +512,55 @@ def _dir_tokens(text: str) -> set[str]:
 
 
 def name_direction(parsed: dict) -> list[dict]:
-    """IC pins whose function says TX (or RX) on a net whose name says only
-    the other. General parent: a label that disagrees with the role of the
-    endpoint it names (an `_in` signal wired to a block's output). Nets are
-    sometimes named from the far end's side, so this is a warning the
+    """TX/RX ends that disagree. A net whose IC ends are all TX (or all
+    RX) has one end swapped. Otherwise an IC pin whose function says TX
+    (or RX) on a net whose name says only the other is flagged, unless some
+    IC end agrees with the name (the net is then named from that end).
+    General parent: a label or an endpoint that disagrees with the role of
+    the signal it carries (an `_in` signal wired to a block's output). A
+    name can come from a connector's side, so both are warnings the
     reviewer weighs against the other end of the link."""
     out = []
     comps = parsed["components"]
+    # a CAN or LIN transceiver names TXD/RXD from its controller's side
+    # (its TXD is an input), so its pins say nothing about direction
+    relay = {m["ref"] for ms in parsed["nets"].values() for m in ms
+             if _BUS_PIN.match((m.get("pinfunction") or "").upper())}
     for net, members in parsed["nets"].items():
         if net.startswith("unconnected-"):
             continue
-        nt = _dir_tokens(net.rsplit("/", 1)[-1])
-        if len(nt) != 1:
-            continue
+        ends = []   # (member, its one direction) for each live IC pin
         for m in members:
-            if not is_ic(m["ref"]) or (comps.get(m["ref"]) or {}).get("dnp"):
+            if not is_ic(m["ref"]) or m["ref"] in relay \
+                    or (comps.get(m["ref"]) or {}).get("dnp"):
                 continue
             pt = _dir_tokens(m.get("pinfunction") or "")
-            if len(pt) == 1 and pt != nt:
-                (own,), (other,) = pt, nt
+            if len(pt) == 1:
+                ends.append((m, next(iter(pt))))
+        dirs = {d for _, d in ends}
+        if len(ends) >= 2 and len(dirs) == 1:
+            # two transmitters (or two receivers) and nothing of the other
+            # kind: one end is swapped, whatever the net is called
+            (d,) = dirs
+            refs = sorted({m["ref"] for m, _ in ends})
+            pins = ", ".join(f"{m['ref']} {m.get('pinfunction')}"
+                             for m, _ in ends)
+            out.append({
+                "kind": "pin_net_direction", "severity": "warning",
+                "net": net, "refs": refs, "contract": "same_direction",
+                "msg": f"'{net}' joins {pins}: every end is {d} and none "
+                       f"is {'RX' if d == 'TX' else 'TX'}, so one end is "
+                       "swapped (unless a connector off the board carries "
+                       "the other side)"})
+            continue
+        nt = _dir_tokens(net.rsplit("/", 1)[-1])
+        if len(nt) != 1 or nt <= dirs:
+            # no single direction in the name, or some end agrees with it:
+            # the net is named from that end
+            continue
+        for m, d in ends:
+            if {d} != nt:
+                own, (other,) = d, nt
                 out.append({
                     "kind": "pin_net_direction", "severity": "warning",
                     "net": net, "refs": [m["ref"]], "pin": m.get("pinfunction"),
@@ -501,16 +587,25 @@ def findings(parsed: dict, rails: dict[str, float],
     comps = parsed["components"]
     cs = contracts()
     raw = ec.check(g, [c for c in cs])
-    checked = sum(1 for t in g.terminals
-                  if t.name.count(":") == 2 and t.name.split(":")[1])
+    checked = sum(1 for t in g.terminals if _parts(t.name)[1])
     out = []
     for f in raw:
-        pin, contract, base = f["terminal"].split(":")
+        pin, contract, base = _parts(f["terminal"])
         ref = f["owner"]
         if (ref, pin) in skip:
             continue
         net = where.get((ref, pin)) or f["node"]
         val = (comps.get(ref) or {}).get("value")
+        sev = f["severity"]
+        on_node = g.elements_on(f["node"]) if f["node"] else []
+        if f["rule"] == "defined" and contract.startswith("reset") and any(
+                e.momentary or e.kind == "C" for e in on_node):
+            continue            # a reset with only its capacitor or button:
+                                # the datasheet circuit of a part with an
+                                # internal pull-up
+        if f["rule"] == "defined" and any(e.momentary for e in on_node):
+            sev = "warning"     # a button or open jumper on it: the part's
+                                # internal pull may be the intended circuit
         claim = {
             "connected": "is not connected",
             "defined": f"on '{net}' has no defined level (no driver, pull "
@@ -521,7 +616,7 @@ def findings(parsed: dict, rails: dict[str, float],
             claim = f["msg"].split(" is ", 1)[-1]
             claim = f"is {claim}"
         out.append({
-            "kind": KIND[f["rule"]], "severity": f["severity"], "net": net,
+            "kind": KIND[f["rule"]], "severity": sev, "net": net,
             "refs": [ref], "pin": base, "pin_number": pin,
             "contract": contract,
             "msg": f"{ref} ({val}) pin {pin} {base} {claim}: {f['why']} "

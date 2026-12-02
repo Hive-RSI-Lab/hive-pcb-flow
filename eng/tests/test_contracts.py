@@ -185,3 +185,29 @@ def test_diode_from_supply_pulls_high():
            [Terminal("U1", "IN", "n", "in")],
            [Element("D1", "D", "V", "n", oneway=True)])
     assert ec.static_level(g, "n", "U1") == "high"
+
+
+def test_not_tied_flags_only_the_named_target():
+    c = Contract("sense", lambda t: t.name == "S",
+                 [Rule("not_tied", to="ground")], why="a sense input on "
+                 "the reference reads nothing", source="test")
+    on_ref = _g([Node("T", "ground", 0.0)], [Terminal("P1", "S", "T", "in"),
+                                             Terminal("P2", "R", "T", "in")])
+    on_sig = _g([Node("x")], [Terminal("P1", "S", "x", "in"),
+                              Terminal("P2", "Q", "x", "out")])
+    assert [f["rule"] for f in ec.check(on_ref, [c])] == ["not_tied"]
+    assert ec.check(on_sig, [c]) == []
+
+
+def test_oneway_the_right_way_round_passes():
+    g = _g([Node("P", "supply", 5.0), Node("T", "ground", 0.0)], [],
+           [Element("D1", "D", "T", "P", oneway=True)])
+    assert ec.forward_paths(g) == []
+
+
+def test_oneway_on_a_negative_source():
+    # ground -> negative rail conducts; negative rail -> ground blocks
+    g = _g([Node("N", "supply", -5.0), Node("T", "ground", 0.0)], [],
+           [Element("D1", "D", "T", "N", oneway=True),
+            Element("D2", "D", "N", "T", oneway=True)])
+    assert [f["owner"] for f in ec.forward_paths(g)] == ["D1"]

@@ -212,6 +212,37 @@ def _rail_for(ref: str, cp: dict, nets: dict, want_gnd: bool) -> str | None:
 
 # ---------------------------------------------------------------- operators
 
+# The finding kinds that count as catching each class. A finding of
+# another kind that merely lands on the same part or connection is
+# collateral, not a catch. Each list is the kinds that name the fault
+# itself: the dedicated rule, the datasheet-contract kinds (pin_*) that
+# see the same pin, and dangling_net where the fault leaves a connection
+# with one end.
+CLASS_KINDS = {
+    "pin_floating": ["dangling_net", "pin_state", "pin_open", "pin_level",
+                     "pin_undriven", "idle_pull_asserted"],
+    "pull_missing": ["dangling_net", "pin_state", "pin_open", "pin_undriven",
+                     "pin_level", "idle_pull_asserted"],
+    "strap_wrong_rail": ["dangling_net", "pin_state", "pin_level",
+                         "pin_undriven", "strap_wrong_rail"],
+    "external_missing": ["dangling_net", "pin_part_missing", "pin_open",
+                         "pin_undriven"],
+    "pin_net_swap": ["pin_net_swap", "pair_polarity_swap", "mcu_i2c_role",
+                     "pin_net_direction", "pin_level"],
+    "uart_direction": ["uart_direction", "pin_net_direction", "pin_net_swap"],
+    "ground_island": ["ground_island", "dangling_net", "pin_part_missing",
+                      "pin_open", "pin_level"],
+    "sot23_pinout": ["power_path_body_diode", "power_switch_reversed",
+                     "pin_net_swap", "pin_level"],
+    "polarity": ["polarized_cap_reverse", "diode_forward_short",
+                 "offboard_input_rail_absent", "pin_level"],
+    "supply_overvoltage": ["io_domain_overdrive", "io_domain_underdrive",
+                           "pin_level", "abs_max"],
+    "bus_member_dropped": ["dangling_net", "pin_open", "pin_undriven",
+                           "bus_incomplete"],
+}
+
+
 class Op:
     name = ""
     cls = ""
@@ -222,10 +253,14 @@ class Op:
     def apply(self, p: dict, site) -> mutation.Mutant | None:
         raise NotImplementedError
 
-    def _m(self, site, art, refs, nets, note) -> mutation.Mutant:
-        return mutation.Mutant(self.name, self.cls, str(site), art,
-                               {"refs": sorted(set(refs)),
-                                "nets": sorted(set(nets))}, note)
+    def _m(self, site, art, refs, nets, note, *, gone=(),
+           renamed=None) -> mutation.Mutant:
+        expect = {"refs": sorted(set(refs)), "nets": sorted(set(nets))}
+        if self.cls in CLASS_KINDS:
+            expect["kinds"] = CLASS_KINDS[self.cls]
+        return mutation.Mutant(self.name, self.cls, str(site), art, expect,
+                               note, gone=sorted(set(gone)),
+                               renamed=dict(renamed or {}))
 
 
 def _ic_pins(p: dict, pat: re.Pattern, *, skip_power=True):
@@ -289,7 +324,8 @@ class DropPull(Op):
         r, ic, net = site
         q = _clone(p)
         _remove_part(q, r)
-        return self._m(site, q, [ic], [net], f"{r} (pull on {ic} {net}) removed")
+        return self._m(site, q, [ic], [net], f"{r} (pull on {ic} {net}) removed",
+                       gone=[r])
 
 
 class RetieStrap(Op):
@@ -352,7 +388,7 @@ class DropExternal(Op):
         q = _clone(p)
         _remove_part(q, part)
         return self._m(site, q, [ic], [net],
-                       f"{part} on {ic} {net} removed")
+                       f"{part} on {ic} {net} removed", gone=[part])
 
 
 class SwapPair(Op):
@@ -415,7 +451,8 @@ class GroundIsland(Op):
             if net == gnd:
                 _move(q, ref, pin, gnd, island)
         return self._m(site, q, [ref], [gnd, island],
-                       f"{ref}'s ground pins moved onto {island}")
+                       f"{ref}'s ground pins moved onto {island}",
+                       renamed={island: gnd})
 
 
 class SwapTransistor(Op):
