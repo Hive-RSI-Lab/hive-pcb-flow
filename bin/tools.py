@@ -1,7 +1,8 @@
 """hwde tools: fetch the board tools a Hive without a shared tools folder lacks. No root, nothing outside DIR.
 
     tools.py [DIR]   install into DIR (default $HWDE_HOME/tools or ~/.cache/hwde/tools):
-                       kicad-10.0.6/            KiCad 10.0.6 (official AppImage, unpacked: no FUSE, no root)
+                       kicad-10.0.6/            KiCad 10.0.6 (official AppImage, unpacked: no FUSE, no root;
+                                                a 32 MB DwarFS cache keeps the unpack near 0.7 GB)
                        freerouting/             freerouting 2.2.4 jar
                        kicad-routing-tools/     KiCadRoutingTools 0.19.0 with its router library
                        jre/                     Temurin 25 JRE, only when no Java 25 or newer is on PATH or here:
@@ -46,6 +47,12 @@ from pathlib import Path
 KICAD = "10.0.6"
 KICAD_URL = f"https://kicad-downloads.s3.cern.ch/appimage/stable/kicad-{KICAD}-x86_64.AppImage.tar"
 KICAD_SHA = "c05fa6760be64aaf55ff476911ce81272b4efb6241f4d7e2b9fdcdc7efbf5808"
+# KiCad's AppImage runtime (uruntime) sizes its DwarFS cache from the whole machine's free memory, not the
+# job's cgroup: up to 1.5 GB, with a worker per CPU thread, and its extractor queues as many bytes as the
+# cache holds. On 2026-12-02 (20 threads) that unpack was OOM-killed in a 1500 MB cgroup, and a cold-account
+# setup was killed during it when its job slice filled. A 32 MB cache and one worker unpacked the same tree,
+# byte for byte, at a 710 MB peak in 72 s; a 128 MB cache took 1296 MB, and two workers with 64 MB passed 1500.
+UNPACK_ENV = {"DWARFS_CACHESIZE": "32M", "DWARFS_WORKERS": "1"}
 FR_VER = "2.2.4"
 FR_URL = f"https://github.com/freerouting/freerouting/releases/download/v{FR_VER}/freerouting-{FR_VER}.jar"
 FR_SHA = "f5ed374182900ccc78e473518bbb9f6b869f4a07159495f663a76f52bb10523b"
@@ -311,8 +318,10 @@ def install(d: Path, only: str | None = None) -> None:
             tarp.unlink()
             app = t / names[0]
             app.chmod(0o755)
-            # --appimage-extract runs the file's own extractor: no FUSE needed.
-            subprocess.run([str(app), "--appimage-extract"], cwd=t, check=True, stdout=subprocess.DEVNULL)
+            # --appimage-extract runs the file's own extractor: no FUSE needed. UNPACK_ENV caps its memory;
+            # a caller's own DWARFS_* values win.
+            subprocess.run([str(app), "--appimage-extract"], cwd=t, check=True, stdout=subprocess.DEVNULL,
+                           env={**UNPACK_ENV, **os.environ})
             os.replace(t / "AppDir", d / f"kicad-{KICAD}")  # squashfs-root is only a link to it
             app.unlink()
         if want("freerouting"):

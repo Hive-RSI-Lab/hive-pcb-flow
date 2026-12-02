@@ -200,6 +200,42 @@ def test_install_puts_uv_where_the_wrapper_looks(tmp_path, monkeypatch):
     assert tools.have(d)["uv"]
 
 
+def test_kicads_unpack_is_capped_and_a_callers_cap_wins(tmp_path, monkeypatch):
+    """The AppImage's runtime sizes its DwarFS cache from the machine's free memory, not the job's cgroup:
+    on 2026-12-02 the unpack was OOM-killed in a 1500 MB cgroup. The install caps it; a caller's own
+    DWARFS_* values still win."""
+    _fresh_account(monkeypatch, tmp_path)
+    seen = tmp_path / "seen"
+    app = f"""#!{sys.executable}
+import os, sys
+assert sys.argv[1:] == ["--appimage-extract"], sys.argv
+os.makedirs("AppDir/bin")
+open("AppDir/bin/kicad-cli", "w").close()
+os.symlink("AppDir", "squashfs-root")
+with open(os.environ["SEEN"], "a") as f:
+    f.write(os.environ.get("DWARFS_CACHESIZE", "-") + " " + os.environ.get("DWARFS_WORKERS", "-") + "\\n")
+""".encode()
+
+    def fetch(url, dest, sha):
+        assert (url, sha) == (tools.KICAD_URL, tools.KICAD_SHA)
+        with tarfile.open(dest, "w") as tf:
+            ti = tarfile.TarInfo(f"kicad-{tools.KICAD}-x86_64.AppImage")
+            ti.size, ti.mode = len(app), 0o644
+            tf.addfile(ti, io.BytesIO(app))
+
+    monkeypatch.setattr(tools, "fetch", fetch)
+    monkeypatch.setenv("SEEN", str(seen))
+    for var in tools.UNPACK_ENV:
+        monkeypatch.delenv(var, raising=False)
+    d = tmp_path / "tools"
+    tools.install(d, only="kicad")
+    assert tools.have(d)["kicad"]
+    shutil.rmtree(d / f"kicad-{tools.KICAD}")
+    monkeypatch.setenv("DWARFS_CACHESIZE", "8M")
+    tools.install(d, only="kicad")
+    assert seen.read_text().splitlines() == ["32M 1", "8M 1"]
+
+
 def test_install_fetches_xvfb_even_with_a_display(tmp_path, monkeypatch):
     """A desktop's display is no use to a check's sandbox, which has none: the fetch goes ahead."""
     _fresh_account(monkeypatch, tmp_path)
