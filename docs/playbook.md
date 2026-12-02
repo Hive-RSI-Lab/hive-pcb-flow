@@ -412,6 +412,24 @@ JLCPCB and what it cost to design. It never gates anything, but a full run is
 NOT done until the guide exists: a build failure is reported at H5 with the
 .tex path, never skipped silently. It sits beside the design doc.
 
+## Run close - every board leaves the tools better (upkeep)
+
+After the first pass builds the tools, each board that gets designed
+improves them. So the last step of every run, before the order, is upkeep
+(`reference/upkeep.md`): fix or generalise a tool this board used, build the one you wished you had or file it
+(`gap: ...` issue on hive-pcb-flow), and write the lesson in LEARNINGS.
+`scripts/upkeep.py draft --workspace <ws>` starts the record
+(`log/upkeep.json`); `scripts/upkeep.py check --workspace <ws>` is the
+run-closing check and exits 1 until the record names a tool improved or
+wished for, each with a PR or issue that exists, and a LEARNINGS heading this
+run added. A full run is not done while it fails; the partial-run verbs
+(a single fix, check or report) are exempt, and nothing yet stops a run
+from ordering without it: the agent runs the check. A new or reshaped tool names its general parent and
+shows in `eng/CAPABILITIES.md` (`bin/pcb-flow capmap --write`;
+`agents/tool-reviewer.md` has the rules). Across boards, `agents/gap-miner.md`
+ranks what is still missing and `agents/requestion.md` questions a tool that
+exists.
+
 ## Human checkpoint presentation format
 
 Digest + artifact, never raw logs. Message shape:

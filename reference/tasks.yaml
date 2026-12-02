@@ -997,5 +997,15 @@ verbs:
         why: "P9 board guide: the owner-facing PDF at fab/<board>-guide.pdf via
               the pdf-material-builder skill. Non-blocking to gates, but a full
               run is not done without it"
+      - do: "scripts/upkeep.py draft --workspace {ws}"
+        why: "Upkeep: log/upkeep.json with tools_used filled from the reports;
+              never overwrites"
+      - note: "Upkeep (reference/upkeep.md): this board improves the tools
+               it used. Fix or generalise one that was wrong or too narrow,
+               build or file (`gap: ...` issue) the one you wished you had,
+               write the LEARNINGS entry, and record each in log/upkeep.json."
+      - do: "scripts/upkeep.py check --workspace {ws}"
+        why: "run-closing check: exit 1 until the upkeep record names an
+              improved or wished tool with a ref and a LEARNINGS heading"
       - recipe: order
         why: "P10 is the `order` recipe - same steps, same H5, same latch"

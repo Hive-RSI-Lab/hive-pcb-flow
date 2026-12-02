@@ -299,6 +299,18 @@ as its own change: `hive agent brief --project hive-pcb-flow --title ...
 --done ...`. Board-local workarounds are the failure mode. List what you hit
 in your account.
 
+Every run ends with this as a step, not a hope: the upkeep step in
+[upkeep.md](../reference/upkeep.md) has the board fix or
+generalise a tool it used, build or file the one it wished for, and write the
+lesson, and `scripts/upkeep.py check --workspace <ws>` fails the run close
+until it has. What pcb-flow can compute or check is listed in
+[eng/CAPABILITIES.md](../eng/CAPABILITIES.md) (`bin/pcb-flow capmap --write`
+regenerates it; CI fails while it is stale), grouped by general parent. A new
+tool names its parent and has a known-answer test
+([agents/tool-reviewer.md](../agents/tool-reviewer.md)). Across boards,
+[agents/gap-miner.md](../agents/gap-miner.md) ranks the tools still missing and
+[agents/requestion.md](../agents/requestion.md) questions one that exists.
+
 A fix to a script goes in with a test under `tests/` (run them with
 `eval "$(bin/pcb-flow env)"; $HWDE_PY -m pytest -q tests`), and a line in
 [upstream.md](upstream.md) so an update from upstream keeps it.

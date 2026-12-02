@@ -144,7 +144,29 @@ def green_ws(tmp_path: Path, waived_violation=True) -> Path:
                            "counts": {"total": 0}})
     st.record_human("4", "approved", "test approval")
     st.save()
+    _pass_upkeep(ws)
     return ws
+
+
+UPKEEP_LESSON = "2026-12-02 [P9] the test board's lesson"
+
+
+def _pass_upkeep(ws: Path) -> None:
+    """The run-closing upkeep record a finished full run leaves, passing
+    `upkeep.py check --offline` (the form order_submit checks; #1675)."""
+    (ws / "LEARNINGS.md").write_text(
+        f"# Learnings\n\n## {UPKEEP_LESSON}\n", encoding="utf-8")
+    (ws / "log").mkdir(exist_ok=True)
+    (ws / "log" / "upkeep.json").write_text(json.dumps({
+        "tools_used": ["check_creepage"],
+        "improved": [{"tool": "check_creepage",
+                      "what": "reads slot cut-outs as creepage paths",
+                      "ref": "#1700"}],
+        "wished": [{"tool": "creepage across a conformal coat",
+                    "why": "worked the coated distance out by hand",
+                    "status": "filed", "ref": "#1701"}],
+        "lessons": [UPKEEP_LESSON], "learnings_at_draft": [],
+        "ts": "2026-12-02T18:00:00"}), encoding="utf-8")
 
 
 def _nudge_pcb(ws: Path) -> None:
@@ -1094,3 +1116,72 @@ def test_waivers_found_in_a_workspace_outside_any_boards_dir(tmp_path):
     # no sidecar anywhere -> None, as before
     side.unlink()
     assert releaselib.waivers_for_input(pcb) is None
+
+
+# ------------------------------------------- upkeep latch (#1675, consume)
+
+def _attested_ws(tmp_path: Path) -> Path:
+    ws = green_ws(tmp_path)
+    att, problems = releaselib.build(ws)
+    assert not problems, problems
+    releaselib.write_attestation(ws, att)
+    return ws
+
+
+def test_order_refused_without_the_upkeep_record(tmp_path, monkeypatch,
+                                                 api_env, capsys):
+    """A board created after the upkeep step existed orders only with a
+    passing log/upkeep.json: missing or failing, the package is not
+    order-ready and --api-create refuses before any network call."""
+    monkeypatch.setattr(order_submit, "UPKEEP_SINCE", "2000-01-01")
+    ws = _attested_ws(tmp_path)
+    order = ws / "fab" / "order.json"
+    assert order_submit.main(_submit_argv(ws)) == 0      # record passes
+    assert json.loads(order.read_text(encoding="utf-8"))["status"] \
+        == "ready_for_human"
+    rec = ws / "log" / "upkeep.json"
+    good = rec.read_text(encoding="utf-8")
+    rec.unlink()
+    assert order_submit.main(_submit_argv(ws)) == 1
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert man["status"] == "not_order_ready"
+    assert man["upkeep_problems"][0].startswith("UPKEEP MISSING:")
+    assert man["human_steps"][0].startswith("UPKEEP MISSING:")
+    assert any(r.startswith("UPKEEP MISSING:")
+               for r in order_submit.order_readiness(man))
+    aq = ws / "fab" / "api_quote.json"       # readiness refuses first
+    aq.write_text("{}", encoding="utf-8")
+    fake = FakeSession()
+    monkeypatch.setattr(order_submit, "_make_session", lambda: fake)
+    assert order_submit.main(_submit_argv(
+        ws, "--api-create", "--api-quote-file", str(aq),
+        "--confirm", f"{BOARD} 5pcs 4.0")) == 2
+    assert fake.calls == []                              # no transport
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert "UPKEEP MISSING" in man["api"]["note"]
+    # a record that fails its check (no lesson) refuses the same way
+    rec.write_text(json.dumps({**json.loads(good), "lessons": []}),
+                   encoding="utf-8")
+    assert order_submit.main(_submit_argv(ws)) == 1
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert man["upkeep_problems"][0].startswith("UPKEEP INCOMPLETE:")
+    # put the record back: order-ready again, the old step lines gone
+    rec.write_text(good, encoding="utf-8")
+    assert order_submit.main(_submit_argv(ws)) == 0
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert "upkeep_problems" not in man
+    assert not any(h.startswith("UPKEEP") for h in man["human_steps"])
+
+
+def test_board_older_than_the_upkeep_step_reorders_unchanged(tmp_path,
+                                                             capsys):
+    """A board created before UPKEEP_SINCE never had the step: no record,
+    still order-ready. An ungoverned fab dir is never asked for one."""
+    ws = _attested_ws(tmp_path)
+    (ws / "log" / "upkeep.json").unlink()
+    created = json.loads((ws / "state.json").read_text(
+        encoding="utf-8"))["created"]
+    assert created[:10] < order_submit.UPKEEP_SINCE or pytest.skip(
+        "clock past the cutoff: the armed test covers this board")
+    assert order_submit.main(_submit_argv(ws)) == 0
+    assert order_submit.upkeep_problems(tmp_path / "no-ws" / "fab") == []
