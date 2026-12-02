@@ -71,3 +71,40 @@ regulators:
       https://www.ti.com/lit/ds/symlink/lm5158.pdf sha256
       7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f
     verified: true
+  - match: '^TPS54302'
+    fsw_hz: 400000
+    source: >-
+      TI SLVSDG6C (revised March 2026) p. 5, 6.5 Electrical Characteristics,
+      "fSW Centre switching frequency 290 400 510 kHz"; p. 1, "Fixed 400kHz
+      switching frequency" (frequency spread spectrum around it). URL
+      https://www.ti.com/lit/ds/symlink/tps54302.pdf sha256
+      d81679ba6ba0a366e372ff8184c4e4b6c20383bdad41c90d636b75d097ae51b8
+    verified: true
+  - match: '^SY8089'
+    fsw_hz: 1500000
+    source: >-
+      Silergy AN_SY8089A1 Rev. 0.0 p. 4, Electrical Characteristics,
+      "Switching Frequency fSW IOUT=0.5A, CCM 1.5 MHz" (typical only). URL
+      https://datasheet.lcsc.com/datasheet/pdf/0ca32da5d5c125881791fee9f2de17c1.pdf?productCode=C479074
+      sha256 8587214d50cc945ae8bfa57439a47c50f9fb38f83f52eb1b8088e94c84e6d171
+    verified: true
+  - match: '^SY8303'
+    rt: {pin: FS, k: 1.05e+11, offset_ohm: 0, range_hz: [500000, 2500000]}
+    source: >-
+      Silergy AN_SY8303 Rev. 0.9A p. 2, pin FS, "Connect a resistor to ground
+      to program a switching frequency between 500kHz to 2.5MHz ...
+      Fsw=105/RFS kHz, where RFS is in kOhm": the unit is a typo for MHz, as
+      p. 3 shows, "Oscillator Frequency FOSC RFS=200k 0.5 MHz", +/-15 %
+      (105 / 200 kOhm = 0.525 MHz). URL
+      https://datasheet.lcsc.com/datasheet/pdf/e1a61b84c1934bfd84df3c719ade0020.pdf?productCode=C97054
+      sha256 337629d344cdcb835c77fe904b8314c875be0f93f7aa3a6019e4832745834373
+    verified: true
+  - match: '^LM2596'
+    fsw_hz: 150000
+    source: >-
+      TI SNVS124G (revised March 2023) p. 7, 7.9 Electrical Characteristics
+      - All Output Voltage Versions, "fO Oscillator frequency TJ = 25°C 127
+      150 173 kHz"; p. 1, "150-kHz fixed-frequency internal oscillator". URL
+      https://www.ti.com/lit/ds/symlink/lm2596.pdf sha256
+      2eec90879908cf711b84d4f0c5d534c3cd12c576d25254b7019247435af4ab0f
+    verified: true

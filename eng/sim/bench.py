@@ -25,6 +25,10 @@ Spec (every key but id and analyses optional):
                  "mc": n}  "mc" adds an n-draw Monte Carlo beside a wca or
                  corners run: its statistics and yield go in result["mc"],
                  the checks stay on the worst case
+    fallback    {"edits": [[old, new], ...], "why"}  text edits for a deck
+                that still does not converge after the CONVERGE list; the
+                edited deck goes down the list again (result
+                converge.fallback counts the runs it rescued)
     bounds      [{"measure", "min"?, "max"?, "why"}]; min/max may be an
                 expression over params ("0.97*vout")
     models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
@@ -50,8 +54,9 @@ Result:
                  "margin", "margin_rel", "ok", "why", "note"?}],
      "nominal": {measure: value}, "spread": eng.tolerance rows,
      "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
-     "converge"?: {"retried", "rescued"} (runs that did not converge and
-     were run again with the CONVERGE options; the rest are run_errors),
+     "converge"?: {"retried", "rescued", "fallback"?} (runs that did not
+     converge and were run again with the CONVERGE options, then with the
+     spec's fallback edits; the rest are run_errors),
      "decks": {analysis: nominal deck text}}
 A failed bound is a finding: the result says by how much and at which
 parameters, and the caller decides. Nothing here raises on a bad design;
@@ -268,6 +273,7 @@ class _Runner:
         self.points = 0
         self.retried = 0
         self.rescued = 0
+        self.fallback = 0
 
     def _converge(self, decks: list[str], res: list[dict], vectors,
                   tmo) -> None:
@@ -276,7 +282,23 @@ class _Runner:
         todo = [i for i, r in enumerate(res) if r.get("status") == "error"
                 and str(r.get("error", "")).startswith("no convergence")]
         self.retried += len(todo)
-        for opts in CONVERGE:
+        todo = self._cascade(decks, res, todo, CONVERGE, vectors, tmo)
+        fb = self.spec.get("fallback") or {}
+        if todo and fb.get("edits"):
+            edited = list(decks)
+            for i in todo:
+                for a, b in fb["edits"]:
+                    edited[i] = edited[i].replace(a, b)
+            n = len(todo)
+            todo = self._cascade(edited, res, todo, ["", *CONVERGE],
+                                 vectors, tmo)
+            self.fallback += n - len(todo)
+
+    def _cascade(self, decks, res, todo, options, vectors, tmo) -> list:
+        """Run decks[todo] with each options line in turn until it
+        converges; fill res in place and return the indices still
+        failing."""
+        for opts in options:
             if not todo:
                 break
             tried = [d.rstrip().rsplit("\n", 1)[0] + "\n" + opts + "\n.end\n"
@@ -293,6 +315,7 @@ class _Runner:
                 else:
                     left.append(i)
             todo = left
+        return todo
 
     def batch(self, points: list[dict]) -> list[dict]:
         ans = self.spec["analyses"]
@@ -462,7 +485,9 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
     if run.missing:
         out["missing_measures"] = run.missing
     if run.retried:
-        out["converge"] = {"retried": run.retried, "rescued": run.rescued}
+        out["converge"] = {"retried": run.retried, "rescued": run.rescued,
+                           **({"fallback": run.fallback}
+                              if run.fallback else {})}
     if run.errors and not nominal:
         out.update(status="error", error="; ".join(sorted(set(
             run.errors)))[:800])

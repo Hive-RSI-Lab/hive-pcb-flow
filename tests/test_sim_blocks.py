@@ -157,6 +157,78 @@ def test_vendor_model_stage_reproduces_its_gain(tmp_path):
     assert all(c["min"] is not None for c in st["checks"])
 
 
+def _stage_board(opamp: str, rail: str) -> list:
+    """BOARD with U3 swapped for `opamp`, powered and biased off `rail`."""
+    out = []
+    for ref, val, fp, pins in BOARD:
+        if ref == "U3":
+            val, pins = opamp, dict(pins, **{"8": (rail, "V+")})
+        elif ref == "R6":
+            pins = dict(pins, **{"1": (rail, "")})
+        out.append((ref, val, fp, pins))
+    return out
+
+
+# C9 (10 pF across R3) keeps the OPA1612's loop stable: its 40 MHz loop
+# crosses where 10 k feedback and ~10 pF of input capacitance already
+# take the phase, so without it the stage rings at 10 MHz (next test)
+CF = ("C9", "10pF", "C_0402_1005Metric", {"1": ("/AOUT", ""),
+                                          "2": ("/AFB", "")})
+
+
+@needs_ngspice
+@pytest.mark.parametrize("opamp,key,extra", [("OPA1612", "OPA1612", [CF]),
+                                             ("OPA2134", "OPA134", []),
+                                             ("TL072", "TL072", [])])
+def test_more_vendor_models_reproduce_the_gain(tmp_path, opamp, key, extra):
+    """#1685: the OPA161x, OPAx134 and TL072 vendor models at the same
+    stage, on +12V (the TL072's inputs need 4 V above V-, so not +5V):
+    the gain is the network's at every corner, with no run error. Runs only
+    where the pinned model is already cached: the suite does not fetch."""
+    cache = models.cache_dir()
+    if not (cache / f"{key}.lib").is_file():
+        pytest.skip(f"no cached {key} model in {cache} (set "
+                    f"{models.ENV_CACHE})")
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "syn.net",
+                    _stage_board(opamp, "+12V") + extra)
+    assert sim_blocks.main(["--net", str(net), "--no-fetch", "--workers",
+                            "4", "--model-cache", str(cache)]) == 0
+    rep = json.loads((tmp_path / "reports" / "sim_blocks.json").read_text())
+    m = {x["ref"]: x for x in rep["models"]}
+    assert m["U3"]["status"] == "cached" and m["U3"]["pinned"]
+    st = next(b for b in rep["blocks"] if b["kind"] == "stage")
+    assert st["nominal"]["ac_gain_db"] == pytest.approx(
+        20 * math.log10(1 + 10 / 15), abs=0.05)
+    assert not st.get("run_errors") and not st.get("missing_measures")
+    assert all(c["min"] is not None for c in st["checks"])
+    assert [x["source"] for x in st["models"]] == ["vendor"]
+    # a real loop (the OPA2134 here has 40 deg, under the 45 deg bound)
+    pm = next(c for c in st["checks"] if c["measure"] == "u3_loop_pm_deg")
+    assert pm["min"] > 30, pm
+
+
+@needs_ngspice
+def test_fast_vendor_opamp_with_no_feedback_cap_is_a_finding(tmp_path):
+    """The same OPA1612 stage without C9: the vendor model rings near
+    10 MHz, and the loop check says so (phase margin near 0) instead of
+    passing on the pass-band gain."""
+    cache = models.cache_dir()
+    if not (cache / "OPA1612.lib").is_file():
+        pytest.skip(f"no cached OPA1612 model in {cache}")
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "syn.net",
+                    _stage_board("OPA1612", "+12V"))
+    assert sim_blocks.main(["--net", str(net), "--no-fetch", "--workers",
+                            "4", "--model-cache", str(cache)]) == 0
+    rep = json.loads((tmp_path / "reports" / "sim_blocks.json").read_text())
+    st = next(b for b in rep["blocks"] if b["kind"] == "stage")
+    assert not st.get("run_errors")
+    pm = next(c for c in st["checks"] if c["measure"] == "u3_loop_pm_deg")
+    assert pm["ok"] is False and pm["nom"] < 10, pm
+    assert st["status"] == "finding"
+
+
 @needs_ngspice
 def test_board_with_no_blocks(tmp_path):
     (tmp_path / "net").mkdir()
@@ -193,7 +265,92 @@ def test_out_pin_into_an_inductor_is_a_buck(tmp_path):
         sim_blocks.Board(board, parts, None, rails), skipped)
     assert [(r["ref"], r["topology"], r["out"]) for r in regs] == \
         [("U1", "buck", "+5V")], skipped
+    assert regs[0]["p"]["fsw"] == 150e3 and not regs[0].get("gap")
 
+
+
+def _regs(tmp_path, parts_list):
+    (tmp_path / "net").mkdir(exist_ok=True)
+    net = write_net(tmp_path / "net" / "b.net", parts_list)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    regs = sim_blocks.find_regulators(
+        sim_blocks.Board(board, parts, None, rails), skipped)
+    return regs, skipped
+
+
+def _sy8303(fs: list) -> list:
+    """An SY8303 buck from +12V to +3V3 (0.6 V * (1 + 45.3k / 10k)); `fs`
+    is what hangs on its FS pin."""
+    return [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+12V", ""),
+                                            "2": ("GND", "")}),
+        ("U1", "SY8303AIC", "SOT-23-8", {"1": ("/BS", "BS"),
+                                         "2": ("/FS", "FS"),
+                                         "3": ("GND", "GND"),
+                                         "5": ("+12V", "IN"),
+                                         "6": ("/LX", "LX"),
+                                         "7": ("/FB", "FB"),
+                                         "8": ("+12V", "EN")}),
+        ("C1", "100nF", "C_0402_1005Metric", {"1": ("/BS", ""),
+                                              "2": ("/LX", "")}),
+        ("L1", "4.7uH", "L_1210", {"1": ("/LX", ""), "2": ("+3V3", "")}),
+        ("C2", "22uF", "C_0805_2012Metric", {"1": ("+3V3", ""),
+                                             "2": ("GND", "")}),
+        ("R1", "45.3k", "R_0402_1005Metric", {"1": ("+3V3", ""),
+                                              "2": ("/FB", "")}),
+        ("R2", "10k", "R_0402_1005Metric", {"1": ("/FB", ""),
+                                            "2": ("GND", "")}),
+    ] + fs
+
+
+def test_fixed_fsw_rows_leave_no_gap(tmp_path):
+    """TPS54302 has a converter_fsw.yaml row now (#1682; LM2596 too, in the
+    test above): the buck runs at the datasheet's 400 kHz, not the 500 kHz
+    default, and says where it came from."""
+    regs, skipped = _regs(tmp_path, BOARD)
+    u1 = next(r for r in regs if r["ref"] == "U1")
+    assert u1["p"]["fsw"] == 400e3 and not u1.get("gap"), skipped
+    assert "converter_fsw.yaml" in u1["fsw_src"]
+    spec = sim_blocks.regulator_spec(u1)
+    assert not any("kHz assumed" in a for a in spec["assumed"])
+
+
+@pytest.mark.parametrize("ohms,fsw", [("210k", 500e3), ("42k", 2.5e6),
+                                      ("100k", 1.05e6)])
+def test_a_resistor_set_frequency_is_read_off_its_pin(tmp_path, ohms, fsw):
+    """SY8303: fsw = 1.05e11 / RFS (the datasheet's 105 / RFS, its 'kHz' a
+    typo for MHz: RFS = 200k is 0.5 MHz in its table)."""
+    regs, skipped = _regs(tmp_path, _sy8303([
+        ("R3", ohms, "R_0402_1005Metric", {"1": ("/FS", ""),
+                                           "2": ("GND", "")})]))
+    (r,) = regs
+    assert r["p"]["fsw"] == pytest.approx(fsw, rel=1e-3), skipped
+    assert not r.get("gap") and "R3" in r["fsw_src"]
+
+
+@pytest.mark.parametrize("fs,why", [
+    ([], "isn't one resistor to ground"),
+    ([("R3", "1M", "R_0402_1005Metric", {"1": ("/FS", ""),
+                                         "2": ("GND", "")})],
+     "outside the datasheet's 500-2500 kHz"),
+    ([("R3", "100k", "R_0402_1005Metric", {"1": ("/FS", ""),
+                                           "2": ("GND", "")}),
+      ("C3", "1nF", "C_0402_1005Metric", {"1": ("/FS", ""),
+                                          "2": ("GND", "")})],
+     "parts on it: C3, R3"),
+])
+def test_an_unreadable_frequency_resistor_falls_back_with_a_gap(
+        tmp_path, fs, why):
+    """No resistor, one outside the datasheet's range, or more than the one
+    resistor on FS: the 500 kHz default, and the gap says why. (Before,
+    an rt row with no fsw_hz raised KeyError.)"""
+    regs, skipped = _regs(tmp_path, _sy8303(fs))
+    (r,) = regs
+    assert r["p"]["fsw"] == sim_blocks.DEFAULT_FSW, skipped
+    assert why in r["gap"] and "500 kHz assumed" in r["gap"]
 
 
 def test_a_regulator_named_like_an_op_amp_is_a_regulator(tmp_path):

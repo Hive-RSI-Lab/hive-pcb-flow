@@ -181,6 +181,30 @@ def test_a_run_no_option_rescues_is_a_run_error():
     assert r["converge"]["rescued"] == 0
 
 
+class Shifted(Fake):
+    """Fails to converge, whatever the options, while the deck still has
+    its shifted ground: a vendor model that solves only unshifted."""
+
+    def run_many(self, decks, **kw):
+        out = super().run_many(decks, **kw)
+        return [{"status": "error", "error": "no convergence: x"}
+                if "Vgs g_s 0 DC -5" in d else r for d, r in zip(decks, out)]
+
+
+def test_a_run_the_ladder_cannot_rescue_gets_the_spec_fallback_edits():
+    an = [{"name": "op", "deck": ".meas op vout FIND v(o)\n"
+           "Vgs g_s 0 DC -5\n.nodeset v(o)=0"}]
+    fb = {"edits": [["Vgs g_s 0 DC -5", "Vgs g_s 0 DC 0"],
+                    [".nodeset v(o)=0", "*"]], "why": "unshift"}
+    r = B.run_bench(spec(analyses=an, fallback=fb),
+                    solver=Shifted(divider), workers=1)
+    assert r["status"] == "pass" and "run_errors" not in r
+    c = r["converge"]
+    assert c["retried"] == c["rescued"] == c["fallback"] > 0
+    r = B.run_bench(spec(analyses=an), solver=Shifted(divider), workers=1)
+    assert r["status"] == "error" and "fallback" not in r["converge"]
+
+
 class Hangs(Fake):
     """Times out wherever `when(params)` holds: a point that never ran."""
 

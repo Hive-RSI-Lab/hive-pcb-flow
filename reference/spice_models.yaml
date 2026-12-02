@@ -32,3 +32,34 @@ models:
     aliases: [OPA1677, OPA1679]
     source: TI product page OPA1678, "OPA167x PSpice Model (Rev. E)", SBOMAC3E.ZIP
     checked: 2026-12-02
+  OPA1612:
+    url: https://www.ti.com/lit/zip/SBOM396
+    member: OPA161x.LIB
+    subckt: OPA161x
+    roles: [inp, inn, vcc, vee, out]
+    sha256: c86df5d4b2d26ec196c0a6158a61004a6747aec5440fcc2031674ad62a448ef7
+    dialect: pspice
+    aliases: [OPA1611, OPA1613]
+    source: TI product page OPA1612, "OPA161x PSpice Model (Rev. G)", SBOM396G.ZIP
+    checked: 2026-12-02
+  OPA134:
+    url: https://www.ti.com/lit/zip/SBOM042
+    member: OPAx134.LIB
+    subckt: OPAx134
+    roles: [inp, inn, vcc, vee, out]
+    sha256: 8ff414c678a7f8330b87504d7e0553de20ca87bdc713cecf81ab3448b4d7608f
+    dialect: pspice
+    aliases: [OPA2134, OPA4134]
+    source: TI product page OPA134, "OPAx134 PSpice Model (Rev. F)", SBOM042F.ZIP
+    checked: 2026-12-02
+  TL072:
+    url: https://www.ti.com/lit/zip/SLOJ067
+    member: TL072.301
+    subckt: TL072
+    roles: [inp, inn, vcc, vee, out]
+    sha256: 74e89d558163615ac7a19f0c783101a6f8af77fb6d80bd3c20c6ab66426561cd
+    aliases: [TL072A, TL072B]
+    source: >-
+      TI product page TL072, "TL072, TL072A, TL072B PSpice Model", SLOJ067.ZIP
+      (a 1989 Boyle macromodel, SPICE2 POLY sources, +/-15 V)
+    checked: 2026-12-02
