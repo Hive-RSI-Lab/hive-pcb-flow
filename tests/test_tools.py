@@ -1,22 +1,40 @@
-"""`hwde tools` fetches the board tools into HOME for a Hive with no shared tools folder.
+"""`pcb-flow tools` fetches the board tools into HOME for a Hive with no shared tools folder, and
+bin/pcb-flow takes the uv and Xvfb it fetched when the system has none.
 
-Nothing here touches the network: the downloads are the pinned urls and shas in bin/tools.py.
+Nothing here touches the network: the downloads are the pinned urls and shas in bin/tools.py, and
+a test that installs stands a stub in for the download.
 """
 from __future__ import annotations
 
+import hashlib
+import io
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import tools  # noqa: E402
 
+SHA = re.compile(r"[0-9a-f]{64}")
+
 
 def test_every_download_is_pinned():
-    for sha in (tools.KICAD_SHA, tools.FR_SHA, tools.KRT_ZIP[1], tools.KRT_SO[1]):
-        assert re.fullmatch(r"[0-9a-f]{64}", sha)
+    for sha in (tools.KICAD_SHA, tools.FR_SHA, tools.KRT_ZIP[1], tools.KRT_SO[1], tools.UV_SHA, *tools.XVFB_SHA):
+        assert SHA.fullmatch(sha)
+    names = [Path(path).name for _, path, _, _ in tools.XVFB_DEBS]
+    assert len(set(names)) == len(names)  # they share one download folder
+    for archive, path, size, sha in tools.XVFB_DEBS:
+        assert archive in ("debian", "debian-security") and path.startswith("pool/") and path.endswith(".deb")
+        assert size > 0 and SHA.fullmatch(sha)
+    for mirror in tools.DEBIAN_MIRRORS:
+        assert mirror.startswith("https://") and "{archive}" in mirror and "{path}" in mirror
 
 
 def test_check_reports_missing_in_an_empty_dir(tmp_path):
@@ -44,3 +62,251 @@ def test_wrapper_follows_a_symlink(tmp_path):
     out = subprocess.run([str(link), "tools", "--check", str(tmp_path / "t")],
                          capture_output=True, text=True, timeout=120)
     assert "kicad" in out.stdout and "MISSING" in out.stdout
+
+
+def _fresh_account(monkeypatch, tmp_path):
+    """What a fresh account has: no uv, Xvfb or Java on PATH, no shared tools folder, no display."""
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setenv("HIVE_TOOLS", str(tmp_path / "no-shared-tools"))
+    monkeypatch.delenv("DISPLAY", raising=False)
+
+
+def test_check_sees_the_uv_and_xvfb_it_fetched(tmp_path, monkeypatch):
+    _fresh_account(monkeypatch, tmp_path)
+    d = tmp_path / "tools"
+    h = tools.have(d)
+    assert not h["uv"] and not h["xvfb"]
+    for f in ("uv/bin/uv", "xvfb/bin/Xvfb"):
+        (d / f).parent.mkdir(parents=True)
+        (d / f).write_text("")
+    h = tools.have(d)
+    assert h["uv"] and h["xvfb"]
+
+
+def test_check_takes_the_shared_uv_and_a_display(tmp_path, monkeypatch):
+    _fresh_account(monkeypatch, tmp_path)
+    shared = tmp_path / "no-shared-tools" / "uv" / "bin"
+    shared.mkdir(parents=True)
+    (shared / "uv").write_text("")
+    monkeypatch.setenv("DISPLAY", ":0")
+    h = tools.have(tmp_path / "tools")
+    assert h["uv"] and h["xvfb"]
+
+
+def test_only_reports_that_one_tool(tmp_path, monkeypatch, capsys):
+    _fresh_account(monkeypatch, tmp_path)
+    d = tmp_path / "tools"
+    assert tools.main(["--only", "uv", "--check", str(d)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split() for line in out if line.startswith("  ")] == [["uv", "MISSING"]]
+    assert "(--only uv)" in out[-1]
+    (d / "uv" / "bin").mkdir(parents=True)
+    (d / "uv" / "bin" / "uv").write_text("")
+    assert tools.main(["--only", "uv", "--check", str(d)]) == 0
+    assert capsys.readouterr().out.split() == ["uv", "ok"]
+
+
+def test_install_puts_uv_where_the_wrapper_looks(tmp_path, monkeypatch):
+    _fresh_account(monkeypatch, tmp_path)
+
+    def fetch(url, dest, sha):
+        assert (url, sha) == (tools.UV_URL, tools.UV_SHA)
+        with tarfile.open(dest, "w:gz") as tf:
+            for name in ("uv", "uvx"):
+                ti = tarfile.TarInfo(f"uv-x86_64-unknown-linux-gnu/{name}")
+                ti.size, ti.mode = 3, 0o644
+                tf.addfile(ti, io.BytesIO(b"uv\n"))
+
+    monkeypatch.setattr(tools, "fetch", fetch)
+    d = tmp_path / "tools"
+    tools.install(d, only="uv")
+    for name in ("uv", "uvx"):
+        assert os.access(d / "uv" / "bin" / name, os.X_OK)
+    assert tools.have(d)["uv"]
+
+
+def test_install_fetches_xvfb_even_with_a_display(tmp_path, monkeypatch):
+    """A desktop's display is no use to a check's sandbox, which has none: the fetch goes ahead."""
+    _fresh_account(monkeypatch, tmp_path)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(tools, "glibc_short", lambda: None)
+    got = []
+
+    def fetch_any(urls, dest, sha):
+        got.append((urls, sha))
+        dest.write_bytes(b"")
+
+    def build_xvfb(debs, out):
+        assert sorted(p.name for p in debs.iterdir()) == sorted(Path(p).name for _, p, _, _ in tools.XVFB_DEBS)
+        (out / "bin").mkdir(parents=True)
+        (out / "bin" / "Xvfb").write_text("")
+
+    monkeypatch.setattr(tools, "fetch_any", fetch_any)
+    monkeypatch.setattr(tools, "build_xvfb", build_xvfb)
+    d = tmp_path / "tools"
+    (d / "xvfb" / "lib").mkdir(parents=True)  # a part-built one, from a fetch that was cut off
+    tools.install(d, only="xvfb")
+    assert (d / "xvfb" / "bin" / "Xvfb").exists() and not (d / "xvfb" / "lib").exists()
+    assert [p.name for p in d.iterdir()] == ["xvfb"]  # and the download folder is gone
+    assert [sha for _, sha in got] == [sha for *_, sha in tools.XVFB_DEBS]
+    for (urls, _), (archive, path, _, _) in zip(got, tools.XVFB_DEBS):
+        assert urls == [m.format(archive=archive, path=path) for m in tools.DEBIAN_MIRRORS]
+        assert urls[0] == f"https://deb.debian.org/{archive}/{path}"
+
+
+def test_install_with_an_old_glibc_says_so_and_fetches_nothing(tmp_path, monkeypatch, capsys):
+    _fresh_account(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools.platform, "libc_ver", lambda: ("glibc", "2.31"))
+    monkeypatch.setattr(tools, "fetch_any", lambda *a: pytest.fail("fetched with an old glibc"))
+    d = tmp_path / "tools"
+    tools.install(d, only="xvfb")
+    out = capsys.readouterr().out
+    assert "glibc 2.35 or newer" in out and "glibc 2.31" in out and "apt install xvfb" in out
+    assert not (d / "xvfb").exists()
+
+
+@pytest.mark.parametrize("libc,runs", [(("glibc", "2.35"), True), (("glibc", "2.41"), True),
+                                       (("glibc", "2.31"), False), (("", ""), False)])
+def test_glibc_short(monkeypatch, libc, runs):
+    monkeypatch.setattr(tools.platform, "libc_ver", lambda: libc)
+    assert (tools.glibc_short() is None) is runs
+
+
+def _ar(*members: tuple[str, bytes]) -> bytes:
+    """An ar archive, which is what a .deb is."""
+    out = b"!<arch>\n"
+    for name, data in members:
+        out += f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n".encode() + data + b"\n" * (len(data) & 1)
+    return out
+
+
+def test_deb_data_reads_a_deb_without_dpkg(tmp_path):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:xz") as tf:
+        ti = tarfile.TarInfo("./usr/bin/Xvfb")
+        ti.size = 4
+        tf.addfile(ti, io.BytesIO(b"xvfb"))
+    deb = tmp_path / "xvfb.deb"
+    # A control.tar.xz of odd size: ar pads it to an even one before the next member.
+    deb.write_bytes(_ar(("debian-binary", b"2.0\n"), ("control.tar.xz/", b"odd"), ("data.tar.xz", buf.getvalue())))
+    with tools.deb_data(deb) as tf:
+        assert tf.extractfile("./usr/bin/Xvfb").read() == b"xvfb"
+    (tmp_path / "zip.deb").write_bytes(b"PK\x03\x04")
+    (tmp_path / "nodata.deb").write_bytes(_ar(("debian-binary", b"2.0\n")))
+    for bad in ("zip.deb", "nodata.deb"):
+        with pytest.raises(SystemExit):
+            tools.deb_data(tmp_path / bad)
+
+
+def test_only_the_servers_files_are_unpacked():
+    for n in ("./usr/bin/Xvfb", "./usr/bin/xauth", "./usr/bin/xkbcomp", "./usr/lib/x86_64-linux-gnu/libX11.so.6",
+              "./lib/x86_64-linux-gnu/libz.so.1", "./usr/share/X11/xkb/rules/evdev"):
+        assert tools.wanted(n), n
+    for n in ("./usr/share/doc/xvfb/copyright", "./usr/bin/setxkbmap", "./etc/X11/Xreset", "./usr/share/man/man1/Xvfb.1.gz"):
+        assert not tools.wanted(n), n
+
+
+def test_the_xkbcomp_patch_takes_only_the_pinned_server():
+    old, new = tools.XVFB_PATCH
+    assert len(old) == len(new)  # in place: every offset in the binary stays where it was
+    with pytest.raises(SystemExit, match="not the one the patch was made for"):
+        tools.patch_xvfb(b"\x7fELF" + old + b"\0")
+
+
+def test_the_bundle_is_tried_as_it_will_run(tmp_path, monkeypatch):
+    """The wrappers' dirname is the system's: given the bundle's lib/ (Debian 12's libsystemd) it fails where
+    coreutils link a newer one, as on Ubuntu 26.04, so the wrappers are tried in the caller's environment.
+    xkbcomp, run by the server's shell, is tried with the bundle's lib/."""
+    tmp_path = tmp_path.resolve()  # the wrappers resolve their own path
+    out, fake = tmp_path / "xvfb", tmp_path / "fakebin"
+    for sub in ("bin", "libexec", "lib"):
+        (out / sub).mkdir(parents=True)
+    fake.mkdir()
+    lib = out / "lib"
+    (fake / "dirname").write_text(f'#!/bin/sh\ncase ":$LD_LIBRARY_PATH:" in *":{lib}:"*)\n'
+                                  f'  echo "dirname: version LIBSYSTEMD_254 not found" >&2; exit 1 ;;\nesac\n'
+                                  f'exec {shutil.which("dirname")} "$@"\n')
+    for name in ("Xvfb", "xauth", "xkbcomp"):
+        (out / "libexec" / name).write_text(f'#!/bin/sh\n[ "$LD_LIBRARY_PATH" = "{lib}" ] || exit 1\n')
+    (out / "bin" / "Xvfb").write_text(tools.XVFB_SH)
+    (out / "bin" / "xauth").write_text(tools.XAUTH_SH)
+    for p in [*fake.iterdir(), *(out / "bin").iterdir(), *(out / "libexec").iterdir()]:
+        p.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    tools.smoke_xvfb(out)
+    (out / "libexec" / "xkbcomp").write_text("#!/bin/sh\necho 'xkbcomp: libxkbfile.so.1: cannot open' >&2\nexit 127\n")
+    with pytest.raises(SystemExit, match="the fetched xkbcomp does not run here: xkbcomp: libxkbfile"):
+        tools.smoke_xvfb(out)
+
+
+def test_fetch_any_falls_back_to_the_next_mirror(tmp_path):
+    good, bad, gone = tmp_path / "good.deb", tmp_path / "bad.deb", tmp_path / "gone.deb"
+    good.write_bytes(b"package")
+    bad.write_bytes(b"tampered")
+    sha = hashlib.sha256(b"package").hexdigest()
+    dest = tmp_path / "got.deb"
+    tools.fetch_any([gone.as_uri(), bad.as_uri(), good.as_uri()], dest, sha)
+    assert dest.read_bytes() == b"package"
+    dest.unlink()
+    with pytest.raises(SystemExit, match="gone.deb.*bad.deb: sha256"):
+        tools.fetch_any([gone.as_uri(), bad.as_uri()], dest, sha)
+    assert not dest.exists()
+
+
+def _path_without(tmp_path, *names):
+    """Every command on PATH but names, linked into one folder: the host's own uv or Xvfb out of sight."""
+    farm = tmp_path / "path"
+    farm.mkdir()
+    for d in os.environ["PATH"].split(os.pathsep):
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            if e.name not in names and not os.path.lexists(farm / e.name):
+                (farm / e.name).symlink_to(e.path)
+    return str(farm)
+
+
+def _wrapper_env(tmp_path, path, **kw):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HWDE_", "VIRTUAL_ENV"))}
+    env.update(PATH=path, HOME=str(tmp_path), HWDE_HOME=str(tmp_path / "state"),
+               HIVE_TOOLS=str(tmp_path / "no-shared-tools"), HWDE_KICAD_CLI="/nonexistent", **kw)
+    return env
+
+
+def test_wrapper_builds_the_venv_with_the_uv_tools_fetched(tmp_path):
+    """No uv on PATH or in the shared tools folder: bin/pcb-flow takes the one `pcb-flow tools` put in HOME."""
+    uv = tmp_path / "state" / "tools" / "uv" / "bin" / "uv"
+    uv.parent.mkdir(parents=True)
+    log = tmp_path / "log"
+    uv.write_text(f'#!/bin/sh\necho "uv $*" >>"{log}"\nexit 3\n')
+    uv.chmod(0o755)
+    env = _wrapper_env(tmp_path, _path_without(tmp_path, "uv"), HWDE_VENV=str(tmp_path / "venv"))
+    out = subprocess.run([str(ROOT / "bin" / "pcb-flow"), "state", "show"], env=env, cwd=tmp_path,
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode != 0  # the stub uv fails the build, after it was called
+    assert log.read_text().startswith("uv venv "), out.stderr
+    assert "fetching" not in out.stderr  # nothing was downloaded
+
+
+@pytest.mark.parametrize("system_x", [False, True])
+def test_wrapper_puts_a_fetched_xvfb_on_path_when_the_system_has_none(tmp_path, system_x):
+    xbin = tmp_path / "state" / "tools" / "xvfb" / "bin"
+    sysbin = tmp_path / "sysbin"
+    venv = tmp_path / "venv"
+    log = tmp_path / "log"
+    for f in (xbin / "Xvfb", sysbin / "Xvfb", sysbin / "xauth", venv / "bin" / "python"):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(f'#!/bin/sh\necho "$PATH" >>"{log}"\n')
+        f.chmod(0o755)
+    (venv / ".hwde-lock").touch()
+    path = _path_without(tmp_path, "Xvfb", "xauth")
+    env = _wrapper_env(tmp_path, f"{sysbin}:{path}" if system_x else path, HWDE_VENV=str(venv), DISPLAY=":99")
+    out = subprocess.run([str(ROOT / "bin" / "pcb-flow"), "state", "show"], env=env, cwd=tmp_path,
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert log.read_text().split(":")[0] == str(sysbin if system_x else xbin)

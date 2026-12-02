@@ -56,8 +56,9 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   in `fab/`. Any step that fails fails it, and it runs the probes too. Its
   time grows with every board, so run it on a change to the gates, the
   shims in `bin/pcb-flow` or a board, and before a release. Both need
-  `/hive/tools`'s KiCad and the Hive's uv; on a fresh HOME they build the
-  venv first. Inside a Hive turn both, and the scripts that run a whole
+  KiCad (`/hive/tools`'s, or the one `bin/pcb-flow tools` fetches) and uv
+  (the Hive's, or the pinned one `bin/pcb-flow` fetches); on a fresh HOME
+  they build the venv first. Inside a Hive turn both, and the scripts that run a whole
   board, the router or a sim (`route_auto`, `route_critical`,
   `place_anneal`, `gate`, `verify_all`, `bench`, `render`, `sim_run`,
   `sim_solve`, `fab_export`), run under `hive agent heavy`: they wait (at most 10

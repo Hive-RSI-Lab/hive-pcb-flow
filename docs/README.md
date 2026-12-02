@@ -27,9 +27,11 @@ page covers how an agent runs it inside the Hive.
   Hive that has no `/hive/tools` (a fresh install on a laptop), run
   `pcb-flow tools`: it downloads all three into `~/.cache/hwde/tools` (about
   0.6 GB, no root, each file checked against a pinned sha256; Linux x86_64),
-  adds a Java 21 runtime if the system has none below 17, and tells you if
-  xvfb is missing (that one needs `sudo apt install xvfb`). In a Hive that
-  has `/hive/tools`, ask a warden; don't install KiCad yourself.
+  and adds a Java 21 runtime if the system has no Java 17 or newer, uv if
+  none is on PATH, and an Xvfb if the system has none (Debian 12's, unpacked
+  from its packages, about 17 MB; with a glibc older than 2.35 it says so,
+  and `sudo apt install xvfb` is the way). In a Hive that has `/hive/tools`,
+  ask a warden; don't install KiCad yourself.
 - In another project's test or score check (a fresh HOME, only `/work` and
   `/hive/tools` mounted, no `$HIVE_MODULES`), run pcb-flow as
   `/hive/tools/hwde/bin/pcb-flow`. That's a published copy: `pcb-flow publish <dir>`
