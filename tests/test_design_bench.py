@@ -183,3 +183,26 @@ def test_seeded_auto_runs_checkout_bench_once(tmp_path, monkeypatch):
     b = db.seeded_rate(tmp_path / "ws2", flow)
     assert a == b == {"rate": 0.25, "caught": 3, "seeded": 12, "false": 5}
     assert len(calls) == 1 and "seeded_bench run" in calls[0] and str(flow) in calls[0]
+
+
+def test_calc_share_reads_decoupling_associations(tmp_path):
+    ws = _ws(tmp_path)
+    (ws / "kicad" / "decoupling.json").write_text(json.dumps(
+        {"associations": [{"cap": "C1", "ic": "U1"}, {"cap": "C2", "ic": "U1"}]}))
+    assert db.calc_share(ws)["required"] == 3          # R1 R2 L1
+
+
+def test_calc_share_uses_checkout_gate_when_present(tmp_path):
+    ws = _ws(tmp_path, ledger="schema: eng-ledger/1\nentries: []\n")
+    flow = tmp_path / "flow"
+    (flow / "scripts").mkdir(parents=True)
+    (flow / "scripts" / "check_calcs.py").write_text("")
+    (flow / "bin").mkdir()
+    fake = flow / "bin" / "pcb-flow"
+    fake.write_text('#!/bin/sh\nwhile [ "$1" != "--out" ]; do shift; done\n'
+                    'echo \'{"summary": {"required": 8, "backed_by_calc": 6, '
+                    '"backed_by_sim": 2}}\' > "$2"\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    c = db.calc_share(ws, flow)
+    assert c["via"] == "check_calcs" and c["share"] == 0.75 and c["by_sim"] == 2
+    assert db.calc_share(ws, tmp_path / "noflow")["share"] == 0.0   # fallback parser

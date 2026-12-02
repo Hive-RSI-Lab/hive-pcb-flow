@@ -260,14 +260,55 @@ def netlist_refs(ws: Path) -> list[str]:
     return sorted(set(re.findall(r'\(comp\s+\(ref\s+"?([^")\s]+)', path.read_text())))
 
 
-def calc_share(ws: Path) -> dict:
+def netlist_path(ws: Path) -> Path | None:
+    nets = sorted((ws / "kicad").glob("*.net")) if (ws / "kicad").is_dir() else []
+    own = ws / "kicad" / f"{ws.name}.net"
+    return own if own.is_file() else (nets[0] if len(nets) == 1 else None)
+
+
+def calc_share_gate(ws: Path, flow: Path) -> dict | None:
+    """calc_share from pcb-flow-design-calcs' own gate (scripts/check_calcs.py
+    in the benched checkout), so the bench and the gate agree on which
+    parts need a calc. None when that checkout has no such gate."""
+    if not (flow / "scripts/check_calcs.py").is_file():
+        return None
+    net, led = netlist_path(ws), ws / "design/calcs.yaml"
+    if not net:
+        return {"required": None, "backed": 0, "share": None, "ledger": led.is_file(),
+                "error": "no netlist"}
+    if not led.is_file():
+        return {"required": None, "backed": 0, "share": 0.0, "ledger": False}
+    dec = ws / "kicad/decoupling.json"
+    out = ws / "reports/a972f-bench-calcs.json"
+    out.parent.mkdir(exist_ok=True)
+    # check_calcs keys its report on a board file; at P4 there may be no
+    # .kicad_pcb yet, and the netlist, ledger and decoupling are explicit.
+    cmd = [str(flow / "bin/pcb-flow"), "check_calcs", "--pcb", str(net), "--netlist", str(net),
+           "--ledger", str(led), "--out", str(out)] + (["--decoupling", str(dec)] if dec.is_file() else [])
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    try:
+        rep = json.loads(out.read_text())
+    except (OSError, ValueError):
+        return {"required": None, "backed": 0, "share": None, "ledger": True,
+                "error": (r.stderr or r.stdout)[-300:]}
+    sm = rep.get("summary") or (rep.get("facts") or {}).get("summary") or {}
+    req, n = sm.get("required"), sm.get("backed_by_calc") or 0
+    return {"required": req, "backed": n, "by_sim": sm.get("backed_by_sim"),
+            "share": round(n / req, 3) if req else None, "ledger": True, "via": "check_calcs"}
+
+
+def calc_share(ws: Path, flow: Path | None = None) -> dict:
+    gate = calc_share_gate(ws, flow) if flow else None
+    if gate is not None:
+        return gate
     refs = netlist_refs(ws)
     dec = set()
     try:
         d = json.loads((ws / "kicad/decoupling.json").read_text())
-        items = d if isinstance(d, list) else d.get("caps") or d.get("decoupling") or []
+        items = d if isinstance(d, list) else (d.get("associations") or d.get("caps")
+                                                 or d.get("decoupling") or [])
         for it in items:
-            r = it.get("ref") or it.get("refdes") if isinstance(it, dict) else it
+            r = (it.get("cap") or it.get("ref") or it.get("refdes")) if isinstance(it, dict) else it
             if isinstance(r, str):
                 dec.add(r)
     except (OSError, ValueError, AttributeError):
@@ -447,7 +488,7 @@ def score(run: Path, seeded: str | None = "auto") -> dict:
         st = json.loads((ws / "state.json").read_text())
         out["reached"] = st.get("phase")
         out["phases"] = phase_times(ws, meta["start"])
-        out["calc"] = calc_share(ws)
+        out["calc"] = calc_share(ws, run / "flow")
         out["sim"] = sim_blocks(ws, run / "flow")
         out["seeded"] = seeded_rate(ws, run / "flow", seeded)
         out["quality"] = quality(ws, meta["brief"])
