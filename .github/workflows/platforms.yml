@@ -55,10 +55,13 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           $env:WSL_UTF8 = '1'
           wsl.exe --version
           $img = "$env:RUNNER_TEMP\ubuntu.tar.gz"
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz' -OutFile $img
+          # curl.exe, not Invoke-WebRequest: Windows PowerShell's progress bar slows a large download to a crawl.
+          curl.exe -fsSL --retry 3 -o $img 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
           (Get-FileHash -Algorithm SHA256 $img).Hash
           wsl.exe --import pcb "$env:RUNNER_TEMP\pcb" $img --version 2
           wsl.exe -l -v
