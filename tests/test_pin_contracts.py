@@ -308,9 +308,27 @@ def _en_via3(jp_lib):
 
 def test_a_3_pad_jumper_drawn_bridged_ties_its_named_pads():
     assert _en_via3("SolderJumper_3_Bridged12") == []
-    assert _en_via3("SolderJumper_3_Open") == [("pin_undriven", "warning")]
+    # open, it picks EN's level from either rail at assembly: no finding
+    assert _en_via3("SolderJumper_3_Open") == []
     assert pc._bridged({"libsource": ("Jumper", "SolderJumper_3_Bridged123")}
                        ) == {"1", "2", "3"}
+
+
+def test_an_open_3_pad_jumper_to_one_rail_only_is_a_warning():
+    # pad 3 goes nowhere: left open, EN floats
+    nets = {"+3V3": [_m("U2", "1", "VIN", "power_in"), _m("JP1", "1"),
+                     _m("C1", "1")],
+            "GND": [_m("U2", "2", "GND", "power_in"), _m("C1", "2")],
+            "/EN": [_m("U2", "3", "EN", "input"), _m("JP1", "2")],
+            "/SPARE": [_m("JP1", "3"), _m("J1", "1")]}
+    refs = {m["ref"] for ms in nets.values() for m in ms}
+    comps = {r: {"value": "x"} for r in refs}
+    comps["JP1"] = {"value": "JP",
+                    "libsource": ("Jumper", "SolderJumper_3_Open")}
+    fs, _ = pc.findings({"components": comps, "nets": nets}, RAILS,
+                        lambda n: n.upper() == "GND")
+    assert _sev(f for f in fs if f["kind"] == "pin_undriven") == [
+        ("pin_undriven", "warning")]
 
 
 def test_resistor_arrays_pair_their_pins():

@@ -36,6 +36,9 @@ jumper) is a warning: the part's internal pull, with the button, may be
 the datasheet circuit. A reset with only its capacitor or button and no
 pull is not flagged at all: that is the usual circuit of a part with an
 internal pull-up, and a reset held low is still caught by `level`.
+No `defined` finding is raised when one solder jumper on the node reaches
+both a supply and ground: an address or select pad pair, its level picked
+at assembly.
 
 A part's own datasheet row (reference/pin_states.yaml) speaks first: the
 caller skips every pin that table has a spec for, whether it flags the pin
@@ -527,6 +530,18 @@ def _array_pairs(ps: dict, comp: dict) -> list[tuple[str, str]]:
             for i in range(n // 2)]
 
 
+def _rail_choice(g: ec.Graph, node: str | None, on_node: list) -> bool:
+    """One solder jumper on `node` reaches both a supply and ground: a
+    select strap (an address pad pair) whose level is picked at assembly.
+    A button or a jumper to one rail only still leaves a floating state."""
+    by: dict[str, set[str]] = {}
+    for e in on_node:
+        if e.momentary and _kind(e.name) in JUMPER:
+            other = e.b if e.a == node else e.a
+            by.setdefault(e.name, set()).add(g.node(other).role)
+    return any({"supply", "ground"} <= roles for roles in by.values())
+
+
 def _bridged(comp: dict) -> set[str]:
     """The pads a multi-pad jumper's symbol draws joined:
     SolderJumper_3_Bridged12 -> {'1', '2'}, Bridged123 -> all three."""
@@ -664,6 +679,9 @@ def findings(parsed: dict, rails: dict[str, float],
             continue            # a reset with only its capacitor or button:
                                 # the datasheet circuit of a part with an
                                 # internal pull-up
+        if f["rule"] == "defined" and _rail_choice(g, f["node"], on_node):
+            continue            # an open jumper that ties it to a supply or
+                                # to ground: a level chosen at assembly
         if f["rule"] == "defined" and any(e.momentary for e in on_node):
             sev = "warning"     # a button or open jumper on it: the part's
                                 # internal pull may be the intended circuit
