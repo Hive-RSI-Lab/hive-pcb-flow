@@ -58,12 +58,16 @@ KICAD_URL = f"https://kicad-downloads.s3.cern.ch/appimage/stable/kicad-{KICAD}-x
 KICAD_SHA = "c05fa6760be64aaf55ff476911ce81272b4efb6241f4d7e2b9fdcdc7efbf5808"
 # KiCad's AppImage runtime (uruntime) sizes its DwarFS cache from the whole machine's free memory, not the
 # job's cgroup: up to 1.5 GB, with a worker per CPU thread. On 2026-12-02 (20 threads) the default unpack of
-# KiCad 10.0.6 held about 1.8 GB of anonymous memory for most of its run: it was OOM-killed in a 1500 MB cgroup,
-# and a cold-account setup was killed during it when its job slice filled. A 32 MB cache and one worker unpack
-# the same tree, byte for byte, at a median of 0.2-0.35 GB. That is not a bound: its anonymous memory still
-# jumps by up to 0.8 GB within a second (not lazily freed pages; cause unknown), went past 2 GB with no limit
-# on a busy machine, and 4 of 7 unpacks with this cap in 1500 MB jobs with no swap were OOM-killed.
-UNPACK_ENV = {"DWARFS_CACHESIZE": "32M", "DWARFS_WORKERS": "1"}
+# KiCad 10.0.6 held about 1.8 GB of anonymous memory for most of its run: it was OOM-killed in a 1500 MB
+# cgroup, and a cold-account setup was killed during it when its job slice filled. A 32 MB cache was
+# OOM-killed in 4 of 7 unpacks in 1500 MB jobs with no swap under load. With 8 MB, one worker and
+# MALLOC_CONF's decays at 0, ten unpacks in a row in such jobs (1-min load 31 to 72) all gave the same tree,
+# byte for byte, in 96 to 162 s; anonymous memory sat near 0.15 GB with brief peaks of 0.59 to 1.16 GB. Below
+# the image's 64 MiB block size the peak roughly follows the cache (single runs, noisy: 32 MB 1149 MB, 8 MB
+# 523, 4 MB 410, 1 MB 268, at 84 to 292 s). The runtime's own MALLOC_CONF, used when none is set, keeps freed
+# jemalloc pages for a second; setting the decays to 0 hands them back at once (its effect on the peak was
+# within run-to-run noise in one try). A caller's own values win.
+UNPACK_ENV = {"DWARFS_CACHESIZE": "8M", "DWARFS_WORKERS": "1", "MALLOC_CONF": "dirty_decay_ms:0,muzzy_decay_ms:0"}
 FR_VER = "2.2.4"
 FR_URL = f"https://github.com/freerouting/freerouting/releases/download/v{FR_VER}/freerouting-{FR_VER}.jar"
 FR_SHA = "f5ed374182900ccc78e473518bbb9f6b869f4a07159495f663a76f52bb10523b"
@@ -390,7 +394,7 @@ def install(d: Path, only: str | None = None) -> None:
             app = t / names[0]
             app.chmod(0o755)
             # --appimage-extract runs the file's own extractor: no FUSE needed. UNPACK_ENV caps its DwarFS
-            # cache and workers; a caller's own DWARFS_* values win.
+            # cache and workers and returns freed memory at once; a caller's own values win.
             subprocess.run([str(app), "--appimage-extract"], cwd=t, check=True, stdout=subprocess.DEVNULL,
                            env={**UNPACK_ENV, **os.environ})
             os.replace(t / "AppDir", d / f"kicad-{KICAD}")  # squashfs-root is only a link to it

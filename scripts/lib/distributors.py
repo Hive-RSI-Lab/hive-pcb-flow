@@ -17,7 +17,10 @@ Credentials (env vars):
     HWDE_MOUSER_API_KEY
         mouser.com/api-hub -> Search API key (a plain query-string key).
 Each is also read under its pre-rename AIEE_* spelling (the skill was ai-ee
-before it was hwde); HWDE_ wins when both are set.
+before it was hwde), then under its bare name (DIGIKEY_CLIENT_ID, ...) from the
+environment, then as a file of that bare name in the secrets folder
+($HWDE_SECRETS_DIR, else ~/.config/h2/secrets, where a Hive's key box saves
+them). The first one set wins, in that order.
 
 Request shapes (public docs; UNVERIFIED LIVE until keys exist - verify-later
 V21; every network leg goes through an injectable transport so tests pin the
@@ -45,13 +48,39 @@ from urllib.parse import quote
 
 # The skill was ai-ee before it was hwde. Every HWDE_* variable below is also
 # read under its pre-rename AIEE_* spelling, so an existing credential setup
-# keeps working; HWDE_ wins when both are set.
+# keeps working; HWDE_ wins when both are set. A Hive's key box saves keys
+# under the vendor's bare name (DIGIKEY_CLIENT_ID) as a file in
+# ~/.config/h2/secrets, so the bare name is read last, from the environment and
+# then from that folder, and nobody has to map the names by hand.
+SECRETS_DIR_DEFAULT = "~/.config/h2/secrets"
+
+
+def secrets_dir() -> str:
+    return os.path.expanduser(os.environ.get("HWDE_SECRETS_DIR")
+                              or SECRETS_DIR_DEFAULT)
+
+
+def _secret_file(bare: str) -> str | None:
+    if not bare or "/" in bare or bare.startswith("."):
+        return None
+    try:
+        with open(os.path.join(secrets_dir(), bare), encoding="utf-8") as f:
+            val = f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return val or None
+
+
 def cred_env(name: str) -> str | None:
-    """Value of `name` (an HWDE_* var), falling back to its AIEE_* twin."""
+    """Value of `name` (an HWDE_* var): HWDE_*, then its AIEE_* twin, then the
+    bare name in the environment, then a file of the bare name in
+    secrets_dir()."""
     val = os.environ.get(name)
     if val or not name.startswith("HWDE_"):
         return val
-    return os.environ.get("AIEE_" + name[len("HWDE_"):])
+    bare = name[len("HWDE_"):]
+    return (os.environ.get("AIEE_" + bare) or os.environ.get(bare)
+            or _secret_file(bare))
 
 
 DIGIKEY_ENV = ("HWDE_DIGIKEY_CLIENT_ID", "HWDE_DIGIKEY_CLIENT_SECRET")
@@ -90,7 +119,8 @@ def credential_message(provider: str) -> str | None:
     if not missing:
         return None
     return (f"{provider}: missing env var{'s' if len(missing) > 1 else ''} "
-            f"{' and '.join(missing)} - {REGISTER[provider]}")
+            f"{' and '.join(missing)} (or a file of the name without HWDE_ "
+            f"in {secrets_dir()}) - {REGISTER[provider]}")
 
 
 # ---------------------------------------------------------------- transport
@@ -195,21 +225,40 @@ def normalize_digikey(product: dict) -> dict:
         name = p.get("ParameterText")
         if name:
             params[name] = p.get("ValueText")
+    # v4 leaves QuantityAvailable out when a part has none on hand; its
+    # package types still say how many each holds (0 when out), so take the
+    # largest of those rather than report no stock figure at all.
+    stock = product.get("QuantityAvailable")
+    if stock is None:
+        per_type = [v.get("QuantityAvailableforPackageType")
+                    for v in variations]
+        per_type = [q for q in per_type if isinstance(q, int)]
+        stock = max(per_type) if per_type else None
+    datasheet = product.get("DatasheetUrl")
+    if isinstance(datasheet, str) and datasheet.startswith("//"):
+        datasheet = "https:" + datasheet   # v4 gives some as //mm.digikey.com
     return {
         "provider": "digikey",
         "mpn": product.get("ManufacturerProductNumber"),
         "manufacturer": man.get("Name"),
         "description": (desc.get("DetailedDescription")
                         or desc.get("ProductDescription")),
-        "datasheet_url": product.get("DatasheetUrl"),
+        "datasheet_url": datasheet,
         "product_url": product.get("ProductUrl"),
         "distributor_pn": dpn,
-        "stock": product.get("QuantityAvailable"),
+        "stock": stock,
         "unit_price": product.get("UnitPrice"),
         "price_breaks": breaks,
         "parameters": params,
         "status": ((product.get("ProductStatus") or {}).get("Status")),
     }
+
+
+def digikey_hits(body: dict) -> list[dict]:
+    """Normalized parts of a v4 keyword-search reply: its Products, else its
+    ExactMatches (a reply can carry the exact part only there)."""
+    prods = body.get("Products") or body.get("ExactMatches") or []
+    return [normalize_digikey(p) for p in prods if isinstance(p, dict)]
 
 
 # ------------------------------------------------------------------- Mouser
@@ -312,7 +361,7 @@ def lookup(mpn: str, providers=PROVIDERS, limit: int = 5,
                                  "http_status": resp.get("status"),
                                  "error": str(resp.get("text") or "")[:300]}
                 continue
-            hits = [normalize_digikey(p) for p in body.get("Products") or []]
+            hits = digikey_hits(body)
             results[prov] = {"status": "pass", "hits": hits,
                              "count": body.get("ProductsCount", len(hits))}
         elif prov == "mouser":

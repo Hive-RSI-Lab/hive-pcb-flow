@@ -1,0 +1,197 @@
+# capmap.yaml - what scripts/capmap.py scans into eng/CAPABILITIES.md, and
+# the domain(s) and general parent of the tools that do not declare their own.
+#
+# A tool declares its own in its module docstring, one line each, which wins
+# over this file:
+#     Parent: Kirchhoff's laws on a resistive network
+#     Domains: power, layout
+# A calc in eng/calcs declares its parent in @calc(parent=...); its domain is
+# its module (eng/calcs/power.py -> power).
+#
+# The general parent is the law, method or engine the tool is one case of:
+# the thing a narrower tool should be rebuilt on, and the place a new tool in
+# the same family should go. A tool with none is listed as `undeclared`, and
+# the requestion loop (agents/requestion.md) picks those first.
+#
+# Domains are words from `domains:` below; an item with no declared domain
+# gets the ones its name and summary match, marked (inferred).
+
+version: 1
+
+scan:
+  - {glob: "eng/**/*.py", kind: eng}          # eng/ modules; eng/calcs registry entries are listed one per calc
+  - {glob: "scripts/check_*.py", kind: check}
+  - {glob: "scripts/sim_*.py", kind: sim}
+  - {glob: "scripts/*calc*.py", kind: calc}
+  - {names: [soa_check, mlcc_dcbias, rf_synth, sparam, abs_max_batch], kind: calc}
+  - {names: [dfm_check, netlist_audit, schem_lint, constraints_lint, route_quality, fp_verify], kind: check}
+  - {names: [analog_verify], kind: sim}
+  # scripts/lib modules that are engineering engines (not plumbing, workers or clients)
+  - kind: engine
+    names: [lib/analogcalc, lib/engcalc, lib/impedance, lib/tolerance, lib/simtol,
+            lib/rfmatch, lib/surgelib, lib/soa, lib/mlcc, lib/pdnlib, lib/planecav,
+            lib/thermalfv, lib/viastub, lib/coupledline, lib/emboard, lib/emantenna,
+            lib/emvia, lib/emloss, lib/empalace, lib/emsolve, lib/sparam,
+            lib/isotables, lib/copperpath, lib/case_limits, lib/bgalib,
+            lib/castellation, lib/netconn, lib/pdsource, lib/diode_vr]
+
+skip:   # never listed (plumbing, tests, the toolchain probe)
+  # fnmatch: * also matches /, so these cover every eng/ subpackage (eng/sim, ...)
+  - "eng/*tests/*"
+  - "eng/*conftest.py"
+  - "eng/*__init__.py"
+  - "eng/*/_*.py"          # private modules (eng/calcs/_registry.py, ...)
+  - "eng/_*.py"
+  - scripts/check_env.py
+
+domains:   # domain -> words that suggest it in a name or summary (inference only)
+  power: [power, rail, buck, boost, ldo, converter, regulator, inrush, pdn, irdrop, decoupling, current, backfeed, soa, mosfet, fet]
+  analog: [analog, op-amp, opamp, audio, noise, filter, gain, adc, sense, kelvin, shunt]
+  digital: [mcu, firmware, strap, reset, i2c, spi, uart, logic, digital, pull-up]
+  signal-integrity: [diffpair, si, crosstalk, length, ddr, return, impedance, via_stub, stub, usb, s-parameter, sparam, coupled]
+  rf: [rf, antenna, match, em, openems, radiation]
+  thermal: [thermal, heat, junction, temperature, dissipation]
+  safety: [creepage, isolation, esd, surge, eft, iec, barrier, clearance]
+  mechanical: [mech, mounting, screw, body, clash, connector, mating, mate, bracket, enclosure]
+  manufacturing: [dfm, paste, stencil, silk, courtyard, tombstone, wicking, fab, stackup, castellation, castellated, bga, assembly, testpoint, via]
+  parts: [bom, rating, ratings, mlcc, part, package, footprint, mpn, abs_max]
+  layout: [route, routing, layout, placement, copper, trace, plane]
+  requirements: [requirement, constraints, netlist, schematic, observability]
+
+parents:   # stem -> general parent (law, method or engine), for tools that do not declare one
+  # An entry may name a tool that is not on this branch yet (a warning, not an
+  # error); the tool's own `Parent:` line wins once it lands.
+  # eng core and its gate (aa590's eng/ branch)
+  eng/ledger: traceable design record (each chosen value tied to the calc that backs it)
+  eng/units: engineering notation (SI prefixes and schematic value codes as numbers)
+  check_calcs: re-derivation of chosen values from their calcs (design ledger gate)
+  # checks
+  check_antenna: keep-out geometry rule on copper layers
+  check_backfeed: diode-clamp conduction between power domains (rail state analysis)
+  check_body_clash: 3D solid intersection
+  check_bom_sync: cross-artifact consistency (one fact, many files)
+  check_cap_load: op-amp stability with a capacitive load (loop phase margin)
+  check_connector_fit: part geometry against its datasheet drawing
+  check_converter: energy balance of a switched inductor (eng calc buck/boost)
+  check_courtyard: polygon containment
+  check_creepage: spacing tables by working voltage (IPC-2221 / IEC 60664-1)
+  check_current: conductor temperature rise vs current (IPC-2152)
+  check_ddr_timing: timing budget (setup/hold against flight time)
+  check_decoupling: loop inductance of a current path
+  check_diffpair: coupled transmission lines (odd/even mode)
+  check_ep_paste: solder volume and wetting area (stencil aperture rules)
+  check_esd: surge and ESD current paths (clamp first, shortest return)
+  check_fp_attr: cross-artifact consistency (one fact, many files)
+  check_fp_geometry: land pattern from package drawing (IPC-7351)
+  check_fp_package: package identity from part number and drawing
+  fp_verify: pin-to-pad mapping against the part record (pinout, ball-grid view)
+  check_fw: pin function map consistency (board vs firmware)
+  check_irdrop: resistive network solve (DC current flow in copper)
+  check_isolation: spacing tables by working voltage (IPC-2221 / IEC 60664-1)
+  check_kelvin: four-terminal sensing (current path vs sense path)
+  check_ldo_esr: linear regulator loop stability (output capacitor ESR window)
+  check_length_groups: timing budget (setup/hold against flight time)
+  check_mate_pins: connectivity across a connector pair (netlist join)
+  check_mating: 3D solid intersection
+  check_model_fit: 3D solid intersection
+  check_model_paths: artifact portability (path resolution)
+  check_mounting: mechanical fixing (load and stiffness of a board)
+  check_net_tie: copper connectivity graph
+  check_observability: test and debug access (controllability/observability)
+  check_paste: solder volume and wetting area (stencil aperture rules)
+  check_pdn: target impedance of a power distribution network
+  check_pdn_z: target impedance of a power distribution network
+  check_pinouts: interface standard pin assignment
+  check_power_path: resistive network solve (DC current flow in copper)
+  check_rail_budget: voltage budget along a supply path (drops and tolerances)
+  check_ratings: stress vs rating derating (each pin, each part)
+  check_requirements: requirement completeness lint
+  check_reset_drive: logic level and default state of a driven input
+  check_return_path: return current path continuity (reference plane)
+  check_rf_match: impedance matching network (Smith chart / ABCD)
+  check_route_style: routing geometry quality metrics
+  check_si: transmission line reflection and crosstalk
+  check_silk: legibility and clearance rules on a printed layer
+  check_stackup: stackup as a manufacturable layer build
+  check_straps: logic level and default state of a driven input
+  check_surge: surge and ESD current paths (clamp first, shortest return)
+  check_testpoints: test and debug access (controllability/observability)
+  check_thermal: heat conduction and spreading (thermal resistance network)
+  check_tombstone: solder surface tension balance on two-terminal parts
+  check_transformer: winding polarity and connectivity
+  check_usb_phy: interface standard electrical requirements
+  check_via_stubs: transmission line stub resonance (quarter wave)
+  check_vias: stackup as a manufacturable layer build
+  check_wicking: solder volume and wetting area (stencil aperture rules)
+  dfm_check: fabrication capability limits (minimum feature rules)
+  netlist_audit: requirement completeness lint
+  schem_lint: schematic readability metrics
+  constraints_lint: requirement completeness lint
+  route_quality: routing geometry quality metrics
+  # sims
+  sim_board: circuit simulation (SPICE) of the board netlist
+  sim_inrush: circuit simulation (SPICE) of a power-entry transient
+  sim_run: circuit simulation (SPICE) against bounds
+  sim_si: transmission line reflection and crosstalk
+  sim_solve: field solver availability and dispatch
+  analog_verify: circuit simulation (SPICE) as a reference for hand calcs
+  # calcs
+  analog_calc: small-signal circuit analysis (lib/analogcalc)
+  eng_calc: closed-form engineering relations (eng/calcs registry)
+  soa_check: transient thermal impedance superposition (Zth)
+  mlcc_dcbias: capacitance vs DC bias of class-II dielectrics
+  rf_synth: impedance matching network (Smith chart / ABCD)
+  sparam: network parameter passivity and causality
+  abs_max_batch: stress vs rating derating (each pin, each part)
+  # engines
+  lib/analogcalc: small-signal circuit analysis
+  lib/engcalc: closed-form engineering relations
+  lib/impedance: transmission line field solution (2D cross-section)
+  lib/tolerance: worst case, RSS and Monte Carlo tolerance analysis
+  lib/simtol: worst case, RSS and Monte Carlo tolerance analysis
+  lib/rfmatch: impedance matching network (Smith chart / ABCD)
+  lib/surgelib: surge and ESD current paths (clamp first, shortest return)
+  lib/soa: transient thermal impedance superposition (Zth)
+  lib/mlcc: capacitance vs DC bias of class-II dielectrics
+  lib/pdnlib: target impedance of a power distribution network
+  lib/planecav: plane-pair cavity resonance (parallel-plate waveguide)
+  lib/thermalfv: heat conduction and spreading (finite volume)
+  lib/viastub: transmission line stub resonance (quarter wave)
+  lib/coupledline: coupled transmission lines (odd/even mode)
+  lib/emboard: full-wave field solution (FDTD / FEM)
+  lib/emantenna: full-wave field solution (FDTD / FEM)
+  lib/emvia: full-wave field solution (FDTD / FEM)
+  lib/emloss: causal dielectric and conductor loss models
+  lib/empalace: full-wave field solution (FDTD / FEM)
+  lib/emsolve: full-wave field solution (FDTD / FEM)
+  lib/sparam: network parameter passivity and causality
+  lib/isotables: spacing tables by working voltage (IPC-2221 / IEC 60664-1)
+  lib/copperpath: copper connectivity graph
+  lib/netconn: copper connectivity graph
+  lib/case_limits: package capability limits by case size
+  lib/bgalib: escape routing budget of a ball grid
+  lib/castellation: fabrication capability limits (minimum feature rules)
+  lib/pdsource: circuit simulation (SPICE) of a power-entry transient
+  lib/diode_vr: stress vs rating derating (each pin, each part)
+
+domains_of:   # stem -> domains, where the inference would be wrong or thin
+  check_antenna: [rf, layout]
+  check_body_clash: [mechanical]
+  check_bom_sync: [parts, manufacturing]
+  check_fw: [digital]
+  check_mounting: [mechanical]
+  check_observability: [requirements, digital]
+  check_requirements: [requirements]
+  check_route_style: [layout]
+  check_ldo_esr: [power, analog]
+  check_cap_load: [analog]
+  check_transformer: [power, safety]
+  check_usb_phy: [signal-integrity, digital]
+  check_ratings: [parts, power]
+  sparam: [signal-integrity]
+  lib/sparam: [signal-integrity]
+  sim_solve: [rf, signal-integrity]
+  lib/tolerance: [analog, power]
+  lib/simtol: [analog, power]
+  lib/netconn: [layout]
+  lib/copperpath: [layout]

@@ -409,6 +409,22 @@ def test_a_grade_listing_is_never_read_for_ratings(stand_ins, monkeypatch):
     assert calls == []
 
 
+def test_a_package_code_listing_is_never_read_for_ratings(stand_ins, monkeypatch):
+    """#1544: land takes pads from the maker's listing with a package code
+    (74HCU04D,653 for 74HCU04) when its drawing fits the pads; abs-max
+    keeps the Value a near miss and reads nothing."""
+    out, reader, calls = stand_ins
+    row = {"lcsc": "C5", "mpn": "74HCU04D,653", "brand": "Nexperia",
+           "package": "SOIC-14", "datasheet": "https://example.com/hcu.pdf"}
+    _no_datasheet(monkeypatch, [row])
+    board = _fp("U1", VALUE_PADS, value="74HCU04")
+    rep = amb.read_part("mpn:74HCU04", [board], out, reader)
+    assert rep["status"] == "not one listing for its Value", rep
+    assert rep["why"].startswith("no JLC listing has exactly that MPN; nearest: "
+                                 "74HCU04D,653 (C5")
+    assert calls == []
+
+
 def test_the_old_labels_stay_where_the_value_rule_does_not_hold(
         stand_ins, monkeypatch):
     """#1521 quiet twins: an exact row with no URL, an MPN field (not a
