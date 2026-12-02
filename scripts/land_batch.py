@@ -48,7 +48,16 @@ plus a grade, temperature or RoHS code from its ordering information
 (`NEAR_GRADES`, #1536: W25Q128JVS as Winbond's W25Q128JVSIQ, EPM1270T144
 as EPM1270T144C5N) when its package fits every board's footprint, even
 when it is the only package, and report.json marks it "pads from nearest
-listing X". Anything else leaves it out with the reason. fp_verify
+listing X". None of those: a maker's listing of the Value plus a package
+code from its ordering table (`PACKAGE_CODES`, #1544: PCM5102A as
+PCM5102APWR, 74LVC1G3157 as 74LVC1G3157GV,125), land only too, when the
+code's package as the datasheet draws it (pin count, pitch, the span
+between its two rows of pads, the body) fits every board copy's pads, not
+just its footprint's name, and exactly one code does; report.json marks
+it "pads from listing MPN, package code X -> PKG". A code wrong for the
+footprint (74AHCT1G125DRL on a SOT-23-5, 74HCU04D on a DIP-14) or one the
+table has no drawing for leaves it out. Anything else leaves it out with
+the reason. fp_verify
 then finds its record by the Value on one exact match only. A board
 soldered on as a module is left out as abs_max_batch leaves it ("left
 out: a board", #1521: every exact JLC row under Development Boards &
@@ -260,7 +269,8 @@ def wanted_parts(boards: list[dict], cache: Path, work: Path) -> tuple[dict, Cou
 
 
 def value_listing(value: str, store: Path, table: Path | None = None,
-                  footprints: list[tuple[str, int]] = ()
+                  footprints: list[tuple[str, int]] = (),
+                  lands: list[tuple[str, dict]] = ()
                   ) -> tuple[dict | None, str]:
     """(listing, note) for a part keyed only by its Value (#1406) when one
     source names it unambiguously, else (None, why). The maker table first:
@@ -279,7 +289,10 @@ def value_listing(value: str, store: Path, table: Path | None = None,
     brand in NOT_MAKERS dropped, so the MPN's family names the maker). None
     of those: the maker's rows of the Value plus a grade code
     (`near_suffix`) that name a datasheet, kept only in the one package
-    every footprint fits (#1536). Nothing: the why names the nearest MPN
+    every footprint fits (#1536). Nor those: the maker's rows of the Value
+    plus a package code (`package_code`, #1544) whose package fits every
+    copy's pads (`lands`: each copy's footprint name and pad_xy). Nothing:
+    the why names the nearest MPN
     the search found (`abs_max_batch.nearest`), and the part stays
     unread. The search's
     rows are cached under listings/value-hits/ (`abs_max_batch.search_rows`)."""
@@ -313,7 +326,12 @@ def value_listing(value: str, store: Path, table: Path | None = None,
         # pads; grade can change ratings, so abs_max_batch never does this
         near = by_code(h for h in hits if near_suffix(value, h) and h.get("datasheet"))
         if not near:
-            return None, amb.no_exact_why(value, hits)
+            # land only (#1544): the Value plus a package code whose drawn
+            # package fits every copy's pads (`package_code`)
+            got, why = package_code(value, hits, lands)
+            if got:
+                return got, why
+            return None, amb.no_exact_why(value, hits) + (f"; {why}" if why else "")
         kept, why = by_footprint(near, footprints)
         if not kept:
             return None, (amb.no_exact_why(value, hits) + f"; {len(near)} near "
@@ -456,6 +474,190 @@ def by_footprint(rows: list[dict], footprints: list[tuple[str, int]]
     if not fit:
         return [], f"its footprint fits none of them ({names(groups.values())})"
     return [], f"its footprint fits more than one ({names(fit)})"
+
+
+# A maker's package codes (#1544): what a listing's MPN adds to a Value
+# that names a family but no package, read through that maker's ordering
+# table to a package as its outline drawing gives it. Land only, as for
+# NEAR_GRADES: abs_max_batch never takes these. A package: pin count, a
+# thermal pad or not, the pins in each of its two rows, pitch, the span
+# between the two rows' pad centres a land pattern can have (leaded: from
+# the body width to the lead-tip width; no-lead: from the body less both
+# terminals to the body), and the body (mm, either way round), all from
+# the cited drawing. A code with no drawing here is never taken.
+def _pkg(name: str, pins: int, rows: tuple[int, int], pitch: float,
+         span: tuple[float, float], body: tuple[float, float] | None,
+         ep: bool = False) -> dict:
+    return {"name": name, "pins": pins, "rows": rows, "pitch": pitch,
+            "span": span, "body": body, "ep": ep}
+
+
+PACKAGE_CODES = (
+    # PCM5102A datasheet SLAS859C: orderable PCM5102APW(R), package PW
+    # (p.36); PW0020A outline (p.41): e 0.65, E1 4.3-4.5, E 6.2-6.6, D 6.4-6.6
+    (("texas instruments",), r"PCM5102A", r"(?P<code>PW)R?",
+     {"PW": _pkg("TSSOP-20 (PW0020A)", 20, (10, 10), 0.65, (4.3, 6.6), (4.4, 6.5))},
+     "PCM5102A datasheet SLAS859C, p.36 and PW0020A p.41"),
+    # Si7021-A20 datasheet: Table 15 ordering (p.29), -GM / -IM in the
+    # 3x3 DFN, R on reel; Table 16 (p.30): D = E 3.00, e 1.00, L 0.35-0.45,
+    # thermal pad. -GM1 (with filter cover) and A10 are other parts.
+    (("silicon labs", "skyworks"), r"SI7021", r"-A20-(?P<code>[GI]M)R?",
+     {c: _pkg("DFN-6 3x3 + EP", 6, (3, 3), 1.00, (2.1, 3.0), (3.0, 3.0), ep=True)
+      for c in ("GM", "IM")},
+     "Si7021-A20 datasheet, Table 15 p.29 and Table 16 p.30"),
+    # CY62167EV30 datasheet: ordering code table (p.13), -45ZXI / -45ZXA
+    # 48-pin TSOP I (51-85183); Fig 12 (p.15): D 20.00, D1 18.40, E 12.00, e 0.50
+    (("infineon", "cypress"), r"CY62167EV30LL", r"-45(?P<code>Z)X[IA]T?",
+     {"Z": _pkg("TSOP I-48 (51-85183)", 48, (24, 24), 0.50, (18.4, 20.0), (18.4, 12.0))},
+     "CY62167EV30 datasheet, ordering p.13 and Fig 12 p.15"),
+    # ISL29035 FN8371: ordering (p.3), IROZ-T7(A) in the 6 Ld ODFN
+    # L6.1.5x1.6; POD (p.17): 1.50 x 1.60, e 0.50, terminal 0.40 +-0.05
+    (("renesas", "intersil"), r"ISL29035", r"(?P<code>IROZ)(-T7A?)?",
+     {"IROZ": _pkg("ODFN-6 (L6.1.5x1.6)", 6, (3, 3), 0.50, (0.6, 1.55), (1.5, 1.6))},
+     "ISL29035 FN8371, ordering p.3 and POD L6.1.5x1.6 p.17"),
+    # 74HCU04 Nexperia rev 10: Table 1 (p.1) D = SO14 SOT108-1, PW =
+    # TSSOP14 SOT402-1; Fig 17 (p.9) e 1.27, E 3.8-4.0, HE 5.8-6.2, D 8.55-8.75;
+    # Fig 18 (p.10) e 0.65, E 4.3-4.5, HE 6.2-6.6, D 4.9-5.1. ",653" is packing
+    (("nexperia", "nxp"), r"74HCU04", r"(?P<code>D|PW|DB|BQ),?(\d{3})?",
+     {"D": _pkg("SO14 (SOT108-1)", 14, (7, 7), 1.27, (3.8, 6.2), (3.9, 8.65)),
+      "PW": _pkg("TSSOP14 (SOT402-1)", 14, (7, 7), 0.65, (4.3, 6.6), (4.4, 5.0))},
+     "74HCU04 Nexperia rev 10, Table 1 p.1, Fig 17 p.9, Fig 18 p.10"),
+    # 74LVC1G3157 Nexperia rev 11: Table 1 (p.2) GV = SC-74 SOT457;
+    # Fig 21 (p.15) e 0.95, E 1.3-1.7, HE 2.5-3.0, D 2.7-3.1
+    (("nexperia", "nxp"), r"74LVC1G3157", r"(?P<code>GV|GW|GM|GN|GS|GX|GXZ),?(\d{3})?",
+     {"GV": _pkg("SC-74 (SOT457)", 6, (3, 3), 0.95, (1.3, 3.0), (1.5, 2.9))},
+     "74LVC1G3157 Nexperia rev 11, Table 1 p.2 and Fig 21 p.15"),
+    # TSL2561 TAOS059N: ordering (p.2) T = TMB-6, FN = 2x2 DFN; Fig 24
+    # (p.33) TMB-6 2.60 x 3.80, pitch 0.90, pads 0.60, tolerance +-0.20
+    (("ams", "taos"), r"TSL2561", r"(?P<code>T|FN|CS|CL)",
+     {"T": _pkg("TMB-6", 6, (3, 3), 0.90, (1.0, 4.0), (2.6, 3.8))},
+     "TSL2561 TAOS059N, ordering p.2 and Fig 24 p.33"),
+    # SST39SF040 DS20005022C: p.23 P = PDIP, N = PLCC, W = TSOP, H = 32
+    # pins, E = non-Pb; p.24 valid combinations (PHE: 70-4C only); Fig 22
+    # (p.27) 32-pin PDIP, rows .600 BSC, pitch .100
+    (("microchip", "sst"), r"SST39SF040", r"-(55|70)-4[CI]-(?P<code>[PNW])HE(-T)?",
+     {"P": _pkg("PDIP-32 600 mil", 32, (16, 16), 2.54, (15.19, 15.29), None)},
+     "SST39SF040 DS20005022C, p.23-24 and Fig 22 p.27"),
+    # SN74AHCT1G125 datasheet: packaging information (orderable 74AHCT1G125
+    # DBVR/DBVT G4: SOT-23 DBV, DCKR/DCKT: SC70 DCK); DBV0005A outline
+    # (4214839): e 0.95, E1 1.45-1.75, E 2.6-3.0, D 2.75-3.05; DRL0005A
+    # (4220753): e 0.5, E1 1.1-1.3, E 1.5-1.7, D 1.5-1.7. No DCK drawing in
+    # it, so DCK is not taken.
+    (("texas instruments",), r"74AHCT1G125",
+     r"(?P<code>" + "|".join(TI_PACKAGES) + r")[RT]?(G4|E4)?",
+     {"DBV": _pkg("SOT-23-5 (DBV0005A)", 5, (3, 2), 0.95, (1.45, 3.0), (1.6, 2.9)),
+      "DRL": _pkg("SOT-5X3 (DRL0005A)", 5, (3, 2), 0.50, (1.1, 1.7), (1.2, 1.6))},
+     "SN74AHCT1G125 datasheet, packaging information, DBV0005A and DRL0005A"),
+)
+ROW_TOL_MM = 0.2     # pads within this across a row are one row
+PITCH_TOL_MM = 0.03  # a footprint's pitch against the drawing's
+BODY_TOL_MM = 0.2    # a body size in the footprint's name against the drawing's
+
+
+def code_suffix(value: str, hit: dict) -> tuple[str, dict] | None:
+    """(package code, its package) when all the listing's MPN adds to the
+    Value is that maker's package code (`PACKAGE_CODES`), under that
+    maker's brand, and the code has a drawing; else None."""
+    import dsresolve
+    from mpn_decode import norm
+    v, m = norm(value), norm(hit.get("mpn"))
+    if not (m.startswith(v) and len(m) > len(v)):
+        return None
+    for brands, val, suffix, codes, _ in PACKAGE_CODES:
+        got = re.fullmatch(suffix, m[len(v):]) if re.fullmatch(val, v) else None
+        if (got and got.group("code") in codes
+                and any(dsresolve._brand_has(hit.get("brand") or "", b) for b in brands)):
+            return got.group("code"), codes[got.group("code")]
+    return None
+
+
+def _rows(pts: list[tuple[float, float]], axis: int) -> list[list]:
+    """The points grouped into rows: sorted on `axis`, a new row wherever
+    the next point is more than ROW_TOL_MM further on."""
+    rows: list[list] = []
+    for p in sorted(pts, key=lambda q: q[axis]):
+        if rows and p[axis] - rows[-1][-1][axis] <= ROW_TOL_MM:
+            rows[-1].append(p)
+        else:
+            rows.append([p])
+    return rows
+
+
+def land_fit(pkg: dict, footprint: str, xy: dict) -> str:
+    """'' when the footprint's pads (pad_xy: number -> (x, y) in its own
+    frame) are the package as drawn: its pin count (plus its thermal pad,
+    the pad nearest the middle), two rows of its pins each way round, its
+    pitch, a span between the rows within the drawing's, and any body size
+    the footprint's name gives; else what differs."""
+    name = footprint.split(":")[-1] or "(no footprint)"
+    pts = [tuple(q) for q in xy.values()]
+    if pkg["ep"] and len(pts) == pkg["pins"] + 1:
+        cx, cy = (sum(c) / len(pts) for c in zip(*pts))
+        pts.remove(min(pts, key=lambda q: (q[0] - cx) ** 2 + (q[1] - cy) ** 2))
+    if len(pts) != pkg["pins"]:
+        return (f"{name} has {len(xy)} pads, {pkg['name']} {pkg['pins']}"
+                + (" and a thermal pad" if pkg["ep"] else ""))
+    for axis in (0, 1):
+        rows = _rows(pts, axis)
+        if sorted(map(len, rows)) == sorted(pkg["rows"]):
+            break
+    else:
+        return f"{name}'s pads are not two rows of {pkg['rows'][0]} and {pkg['rows'][1]}"
+    gaps = []
+    for r in rows:
+        s = sorted(q[1 - axis] for q in r)
+        gaps += [b - a for a, b in zip(s, s[1:])]
+    pitch = min(gaps)
+    if abs(pitch - pkg["pitch"]) > PITCH_TOL_MM or any(
+            abs(g / pitch - round(g / pitch)) * pitch > PITCH_TOL_MM for g in gaps):
+        return f"{name}'s pitch is {pitch:.2f} mm, {pkg['name']}'s {pkg['pitch']}"
+    span = abs(sum(q[axis] for q in rows[0]) / len(rows[0])
+               - sum(q[axis] for q in rows[1]) / len(rows[1]))
+    lo, hi = pkg["span"]
+    if not lo - 0.01 <= span <= hi + 0.01:
+        return (f"{name}'s rows are {span:.2f} mm apart, {pkg['name']}'s "
+                f"between {lo} and {hi}")
+    body = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)", name)
+    if body and pkg["body"]:
+        b = (float(body.group(1)), float(body.group(2)))
+        if not any(all(abs(x - y) <= BODY_TOL_MM for x, y in zip(b, o))
+                   for o in (pkg["body"], pkg["body"][::-1])):
+            return (f"{name} names a {b[0]:g}x{b[1]:g} body, {pkg['name']} is "
+                    f"{pkg['body'][0]:g}x{pkg['body'][1]:g}")
+    return ""
+
+
+def package_code(value: str, hits: list[dict], lands: list[tuple[str, dict]]
+                 ) -> tuple[dict | None, str]:
+    """(the lowest-LCSC listing, why) of the one package code whose drawn
+    package fits every board copy's pads (`land_fit`), from the maker's
+    listings of the Value plus a package code that name a datasheet and
+    whose package name, where it gives a pin count, gives the drawing's;
+    else (None, why, or '' when no listing has such a code)."""
+    import pkgname
+    rows: dict[str, list[dict]] = {}
+    for h in hits:
+        got = code_suffix(value, h) if h.get("datasheet") else None
+        if got and pkgname.describe(h.get("package") or "")["pins"] in (None, got[1]["pins"]):
+            rows.setdefault(got[0], []).append(h)
+    if not rows:
+        return None, ""
+    if not lands or not all(xy for _, xy in lands):
+        return None, "no pads to fit its package codes to"
+    whys = {c: next((w for fp, xy in lands
+                     if (w := land_fit(code_suffix(value, rs[0])[1], fp, xy))), "")
+            for c, rs in rows.items()}
+    fit = [c for c, w in whys.items() if not w]
+    if len(fit) != 1:
+        return None, ("package codes " + ", ".join(sorted(fit)) + " all fit its pads"
+                      if fit else "; ".join(f"package code {c}: {w}"
+                                            for c, w in sorted(whys.items())))
+    c = fit[0]
+    best = sorted(rows[c], key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))[0]
+    pkg = code_suffix(value, best)[1]
+    return best, (f"{best.get('package')}, package code {c} -> {pkg['name']}"
+                  + (f", the one of {len(rows)} codes its pads fit" if len(rows) > 1
+                     else ", which its pads fit"))
 
 
 # --- pages -----------------------------------------------------------------------
@@ -620,14 +822,21 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
             hit, vwhy = value_listing(
                 key[4:], store, footprints=[
                     (p.get("footprint") or "", len(p.get("nums") or p["pads"]))
-                    for p in on_boards])
+                    for p in on_boards],
+                lands=[(p.get("footprint") or "", p.get("pad_xy") or {})
+                       for p in on_boards])
             if hit is None:
                 return None, {**rep, "status": "not one listing for its Value", "why": vwhy}
             if vwhy:
                 rep["package_from"] = vwhy
             code = packing_suffix(key[4:], hit)
             grade = near_suffix(key[4:], hit)
-            if grade:
+            pcode = code_suffix(key[4:], hit)
+            if pcode:
+                rep["listing_from"] = (f"pads from listing {hit.get('mpn')} "
+                                       f"({hit.get('lcsc')}), package code "
+                                       f"{pcode[0]} -> {pcode[1]['name']}")
+            elif grade:
                 rep["listing_from"] = (f"pads from nearest listing {hit.get('mpn')} "
                                        f"({hit.get('lcsc')}): the Value with "
                                        f"{hit.get('brand')}'s grade code {grade}")

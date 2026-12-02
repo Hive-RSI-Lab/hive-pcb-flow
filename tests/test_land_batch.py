@@ -1005,3 +1005,121 @@ def test_a_usb_c_socket_is_not_routed_to_the_ball_map():
     assert lb.ball_grid([part]) is False
     assert lb.ball_grid([_bga_part("U1")]) is True
     assert lb.ball_grid([_board_part("U7", 8, "C999008")]) is False
+
+
+# ------------------------------------------------- package codes (#1544)
+
+def _two_rows(n1, n2, pitch, span, ep=False):
+    """pad_xy for a two-row package: n1 pads down the left at x = -span/2,
+    n2 up the right, centred, plus a centre pad when ep."""
+    xy = {}
+    for i in range(n1):
+        xy[str(i + 1)] = (-span / 2, (i - (n1 - 1) / 2) * pitch)
+    for i in range(n2):
+        xy[str(n1 + i + 1)] = (span / 2, ((n2 - 1) / 2 - i) * pitch * (n1 - 1) / max(n2 - 1, 1)
+                               if n2 != n1 else ((n2 - 1) / 2 - i) * pitch)
+    if ep:
+        xy[str(n1 + n2 + 1)] = (0.0, 0.0)
+    return xy
+
+
+SOT23_5 = ("Package_TO_SOT_SMD:SOT-23-5", _two_rows(3, 2, 0.95, 2.6))
+SOIC14 = ("Package_SO:SOIC-14_3.9x8.7mm_P1.27mm", _two_rows(7, 7, 1.27, 5.4))
+DIP14 = ("Package_DIP:DIP-14_W7.62mm", _two_rows(7, 7, 2.54, 7.62))
+TI_ROW = {"lcsc": "C7", "mpn": "74AHCT1G125DBVTG4", "brand": "Texas Instruments",
+          "package": "SOT-23-5", "datasheet": "https://example.com/ahct.pdf"}
+HCU_ROW = {"lcsc": "C5", "mpn": "74HCU04D,653", "brand": "Nexperia",
+           "package": "SOIC-14", "datasheet": "https://example.com/hcu.pdf"}
+
+
+@pytest.mark.parametrize("value,mpn,brand,code", [
+    ("74AHCT1G125", "74AHCT1G125DBVTG4", "Texas Instruments", "DBV"),
+    ("74AHCT1G125", "74AHCT1G125DRLR", "Texas Instruments", "DRL"),
+    ("74AHCT1G125", "74AHCT1G125DCKR", "Texas Instruments", None),  # no drawing
+    ("74AHCT1G125", "74AHCT1G125DBVR", "TECH PUBLIC", None),         # not the maker
+    ("74HCU04", "74HCU04D,653", "Nexperia", "D"),
+    ("74HCU04", "74HCU04PW,118", "Nexperia", "PW"),
+    ("74HCU04", "74HCU04DB,118", "Nexperia", None),
+    ("Si7021", "SI7021-A20-GM1R", "Silicon Labs", None),             # filter cover
+    ("Si7021", "SI7021-A20-GMR", "Silicon Labs", "GM"),
+    ("Si7021", "SI7021-A10-GMR", "Silicon Labs", None),
+    ("PCM5102A", "PCM5102APWR", "Texas Instruments", "PW"),
+    ("SST39SF040", "SST39SF040-70-4C-PHE", "Microchip Tech", "P"),
+    ("SST39SF040", "SST39SF040-70-4C-NHE", "Microchip Tech", None),
+    ("TSL2561", "TSL2561T", "ams", "T"),
+    ("TSL2561", "TSL2561FN", "ams", None),
+    ("74HCU04", "74HCU04", "Nexperia", None),                        # nothing added
+])
+def test_only_a_makers_drawn_package_code_is_taken(value, mpn, brand, code):
+    got = lb.code_suffix(value, {"mpn": mpn, "brand": brand})
+    assert (got and got[0]) == code
+
+
+def test_a_package_code_is_kept_only_where_its_drawing_fits_the_pads(no_table, tmp_path):
+    """#1544. Planted fault: 74AHCT1G125 listed only by TI as DRL (the
+    0.5 mm SOT-5X3) on a SOT-23-5 footprint is refused, and so is a DB
+    listing against it (DB has no drawing here); DBVTG4 beside DRL is the
+    one kept. Quiet twin: 74HCU04 listed as D,653 is kept on an SOIC-14
+    footprint and refused on a DIP-14 one (2.54 mm, not SOT108-1's 1.27)."""
+    store = tmp_path / "store"
+    value = "74AHCT1G125"
+    drl = {**TI_ROW, "lcsc": "C6", "mpn": "74AHCT1G125DRLR", "package": "SOT-553"}
+    db = {**TI_ROW, "lcsc": "C4", "mpn": "74AHCT1G125DBR", "package": "SSOP-5"}
+    _value_rows(store, value, [drl, db])
+    hit, why = lb.value_listing(value, store, footprints=[("SOT-23-5", 5)],
+                                lands=[SOT23_5])
+    assert hit is None
+    assert "package code DRL: SOT-23-5's pitch is 0.95 mm, SOT-5X3 (DRL0005A)'s 0.5" in why
+
+    _value_rows(store, value, [drl, db, TI_ROW, {**TI_ROW, "lcsc": "C8"}])
+    hit, why = lb.value_listing(value, store, footprints=[("SOT-23-5", 5)],
+                                lands=[SOT23_5, SOT23_5])
+    assert hit["mpn"] == "74AHCT1G125DBVTG4" and hit["lcsc"] == "C7"
+    assert why == ("SOT-23-5, package code DBV -> SOT-23-5 (DBV0005A), "
+                   "the one of 2 codes its pads fit")
+
+    value = "74HCU04"
+    _value_rows(store, value, [HCU_ROW])
+    hit, why = lb.value_listing(value, store, footprints=[("SOIC-14", 14)],
+                                lands=[SOIC14])
+    assert hit["lcsc"] == "C5" and why.startswith("SOIC-14, package code D -> SO14")
+    hit, why = lb.value_listing(value, store, footprints=[("DIP-14", 14)],
+                                lands=[SOIC14, DIP14])
+    assert hit is None and "DIP-14_W7.62mm's pitch is 2.54 mm" in why
+
+
+def test_a_package_code_needs_the_pads_pins_and_body_of_its_drawing():
+    """land_fit refuses a pin count, row shape, span or body the drawing
+    doesn't give, and takes a thermal pad only where it draws one."""
+    so14 = lb.code_suffix("74HCU04", HCU_ROW)[1]
+    assert lb.land_fit(so14, *SOIC14) == ""
+    assert "has 8 pads" in lb.land_fit(so14, "SOIC-8", _two_rows(4, 4, 1.27, 5.4))
+    assert "rows are 7.00 mm apart" in lb.land_fit(so14, "SO-14", _two_rows(7, 7, 1.27, 7.0))
+    assert "names a 5.3x10.2 body" in lb.land_fit(
+        so14, "SOIC-14_5.3x10.2mm_P1.27mm", _two_rows(7, 7, 1.27, 5.4))
+    dfn = lb.code_suffix("Si7021", {"mpn": "SI7021-A20-GM", "brand": "Silicon Labs"})[1]
+    assert lb.land_fit(dfn, "DFN-6-1EP_3x3mm_P1mm", _two_rows(3, 3, 1.0, 2.8, ep=True)) == ""
+    assert lb.land_fit(dfn, "DFN-6_3x3mm_P1mm", _two_rows(3, 3, 1.0, 2.8)) == ""
+    assert "has 6 pads" in lb.land_fit(so14, "x", _two_rows(3, 3, 1.27, 5.4))
+
+
+def test_a_package_code_row_whose_package_names_other_pins_is_dropped(no_table, tmp_path):
+    """#1544: a D,653 row JLC lists as SOIC-8 is not the 14-pin SO14 the
+    code draws, so it is never taken, however the pads fit."""
+    store = tmp_path / "store"
+    _value_rows(store, "74HCU04", [{**HCU_ROW, "package": "SOIC-8"}])
+    hit, why = lb.value_listing("74HCU04", store, footprints=[("SOIC-14", 14)],
+                                lands=[SOIC14])
+    assert hit is None and "package code" not in why
+
+
+def test_a_package_code_listing_is_marked_in_the_report(stand_ins, no_table):
+    """#1544: the part read through a package code says so."""
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "74HCU04"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [HCU_ROW])
+    part = {**_by_value("U7", value), "footprint": SOIC14[0], "pad_xy": SOIC14[1]}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["listing_from"] == ("pads from listing 74HCU04D,653 (C5), "
+                                   "package code D -> SO14 (SOT108-1)")
