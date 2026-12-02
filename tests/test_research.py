@@ -833,6 +833,59 @@ def test_promote_still_refuses_a_source_that_is_simply_gone(opened, tmp_path):
 # ---------------------------------------------------------------------------
 # 6. distributor clients
 # ---------------------------------------------------------------------------
+def test_digikey_keys_found_under_the_key_box_names(tmp_path, monkeypatch):
+    """A Hive's key box saves DIGIKEY_CLIENT_ID / _SECRET as files in its
+    secrets folder: the client finds them there, or as bare env vars, and an
+    HWDE_ or AIEE_ value still wins."""
+    for v in distributors.DIGIKEY_ENV:
+        monkeypatch.delenv(v, raising=False)
+        monkeypatch.delenv("AIEE_" + v[len("HWDE_"):], raising=False)
+    sec = tmp_path / "secrets"
+    sec.mkdir()
+    monkeypatch.setenv("HWDE_SECRETS_DIR", str(sec))
+    assert distributors.missing_credentials("digikey") == \
+        list(distributors.DIGIKEY_ENV)
+    assert str(sec) in distributors.credential_message("digikey")
+    (sec / "DIGIKEY_CLIENT_ID").write_text("file-cid\n")
+    (sec / "DIGIKEY_CLIENT_SECRET").write_text("file-sec\n")
+    assert distributors.missing_credentials("digikey") == []
+    c = distributors.DigiKeyClient.from_env(transport=lambda *a, **k: {})
+    assert (c.client_id, c.client_secret) == ("file-cid", "file-sec")
+    assert c.base == distributors.DIGIKEY_BASE
+    monkeypatch.setenv("DIGIKEY_CLIENT_ID", "bare-cid")
+    assert distributors.cred_env("HWDE_DIGIKEY_CLIENT_ID") == "bare-cid"
+    monkeypatch.setenv("AIEE_DIGIKEY_CLIENT_ID", "old-cid")
+    assert distributors.cred_env("HWDE_DIGIKEY_CLIENT_ID") == "old-cid"
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "new-cid")
+    assert distributors.cred_env("HWDE_DIGIKEY_CLIENT_ID") == "new-cid"
+    # an empty file is no key; a name that would leave the folder is never read
+    (sec / "MOUSER_API_KEY").write_text("  \n")
+    assert distributors.missing_credentials("mouser") == ["HWDE_MOUSER_API_KEY"]
+    assert distributors._secret_file("../secrets/DIGIKEY_CLIENT_ID") is None
+
+
+def test_digikey_v4_reply_quirks_seen_live():
+    """Shapes from a live v4 keyword reply (2026-12-02): no QuantityAvailable
+    when none is on hand, a protocol-relative datasheet link, and the part
+    only under ExactMatches."""
+    part = {"ManufacturerProductNumber": "GRM155R71C104KA88D",
+            "DatasheetUrl": "//mm.digikey.com/Volume0/x.pdf",
+            "ProductVariations": [
+                {"DigiKeyProductNumber": "490-3261-2-ND",
+                 "QuantityAvailableforPackageType": 0},
+                {"DigiKeyProductNumber": "490-3261-1-ND",
+                 "QuantityAvailableforPackageType": 0}]}
+    hits = distributors.digikey_hits({"Products": [], "ExactMatches": [part]})
+    assert [h["mpn"] for h in hits] == ["GRM155R71C104KA88D"]
+    assert hits[0]["stock"] == 0
+    assert hits[0]["datasheet_url"] == "https://mm.digikey.com/Volume0/x.pdf"
+    part["ProductVariations"][1]["QuantityAvailableforPackageType"] = 12475
+    assert distributors.normalize_digikey(part)["stock"] == 12475
+    del part["ProductVariations"]
+    assert distributors.normalize_digikey(part)["stock"] is None
+    assert distributors.digikey_hits({}) == []
+
+
 def test_parts_exits_2_naming_the_exact_missing_credentials(tmp_path, monkeypatch):
     for v in (*distributors.DIGIKEY_ENV, *distributors.MOUSER_ENV):
         monkeypatch.delenv(v, raising=False)
@@ -891,6 +944,7 @@ def test_digikey_client_request_shapes_and_normalization():
     assert hit["parameters"] == {"Voltage - Input (Max)": "17V"}
     assert hit["price_breaks"] == [{"qty": 1, "unit_price": 0.5, "currency": "USD"}]
     assert hit["distributor_pn"] == "296-TPS563201DDCRCT-ND"
+    assert hit["stock"] == 1234
     c.details("TPS563201DDCR")
     assert calls[-1]["method"] == "GET"
     assert calls[-1]["url"].endswith("/products/v4/search/TPS563201DDCR/productdetails")
