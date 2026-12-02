@@ -30,6 +30,17 @@ notation (4k7, 2.2u, 100n, 1M). Output is one JSON object.
   line      --f 24G (--eeff 3.3 | --er 4.4 [--w 0.3 --h 0.2 [--t 0.035]
             [--bare]]) [--length 12.5]               wavelength, phase
 
+The generic modes run any calc in eng/calcs (the domain-neutral core;
+`list` shows them with their parameters, parent law and source):
+
+  list                                               every calc, JSON
+  calc NAME k=v ...    e.g. calc buck vin_max=28 vout=3.3 iout=3 fsw=570k
+  json                 stdin {"calc": NAME, "args": {...}} -> result JSON
+  ledger fill FILE     rerun a design ledger (design/calcs.yaml) and write
+                       each entry's result and margins back into it
+  ledger check FILE    rerun it alone (no design values; check_calcs.py
+                       compares it with the schematic)
+
 Exit 0 with the result; 2 with {"status": "error"} on bad input.
 """
 from __future__ import annotations
@@ -42,7 +53,51 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
-import engcalc  # noqa: E402
+import engcalc  # noqa: E402,I001  (puts the repo root on sys.path)
+from eng import calcs as eng_calcs  # noqa: E402
+from eng import ledger as eng_ledger  # noqa: E402
+
+GENERIC = ("list", "calc", "json", "ledger")
+
+
+def generic(argv: list[str]) -> int:
+    """list / calc / json / ledger over the eng/calcs registry."""
+    mode, rest = argv[0], argv[1:]
+    try:
+        if mode == "list":
+            out = {"calcs": eng_calcs.describe()}
+        elif mode == "json":
+            print(eng_calcs.run_json(sys.stdin.read()))
+            return 0
+        elif mode == "calc":
+            if not rest:
+                raise ValueError("calc NAME k=v ...")
+            args = {}
+            for kv in rest[1:]:
+                k, sep, v = kv.partition("=")
+                if not sep:
+                    raise ValueError(f"not k=v: {kv!r}")
+                args[k.strip()] = v.strip()
+            out = {"calc": rest[0], "args": args,
+                   "result": eng_calcs.run(rest[0], args)}
+        else:
+            if len(rest) != 2 or rest[0] not in ("fill", "check"):
+                raise ValueError("ledger fill|check FILE")
+            led = eng_ledger.load(rest[1])
+            if rest[0] == "fill":
+                eng_ledger.dump(eng_ledger.fill(led), rest[1])
+            out = eng_ledger.check(eng_ledger.load(rest[1]))
+            out["status"] = "fail" if out["summary"]["errors"] else "pass"
+            print(json.dumps(dict(out, script="eng_calc", ledger=rest[1]),
+                             indent=1))
+            return 1 if out["summary"]["errors"] else 0
+    except (KeyError, TypeError, ValueError, ZeroDivisionError,
+            OSError) as exc:
+        print(json.dumps({"script": "eng_calc", "status": "error",
+                          "error": str(exc)}))
+        return 2
+    print(json.dumps(dict(out, script="eng_calc", status="pass"), indent=1))
+    return 0
 
 
 def num(text: str) -> float:
@@ -203,6 +258,9 @@ def line(a) -> dict:
 
 
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in GENERIC:
+        return generic(argv)
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 

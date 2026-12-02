@@ -1,0 +1,183 @@
+"""Every calc against a published worked example (or a hand check where the
+source prints formulas only). Revisions are pinned: a later data sheet may
+renumber equations."""
+import json
+import math
+
+import pytest
+
+from eng import calcs
+from eng.units import e_nearest, e_series, num, parse_value
+
+
+def approx(x, rel=0.01):
+    return pytest.approx(x, rel=rel)
+
+
+# -- TI TPS54331 data sheet SLVS839H, 8.2 (28 V -> 3.3 V 3 A, 570 kHz) -----
+
+TPS = dict(vin_max=28, vout=3.3, iout=3, fsw=570e3)
+
+
+def test_buck_tps54331_lmin():
+    r = calcs.run("buck", dict(TPS, ripple=0.3))
+    assert r["l_for_ripple_h"] == approx(5.7e-6)            # eq 8: 5.7 uH
+
+
+def test_buck_tps54331_inductor_currents():
+    # eq 9-11 with L = 6.8 uH derated to 80 %
+    r = calcs.run("buck", dict(TPS, l=6.8e-6, l_derate=0.8))
+    assert r["dil_a"] == approx(0.939)
+    assert r["il_rms_a"] == approx(3.01)
+    assert r["il_peak_a"] == approx(3.47)
+
+
+def test_buck_tps54331_input_and_output_caps():
+    r = calcs.run("buck", dict(TPS, l=6.8e-6, l_derate=0.8, cin=9.4e-6,
+                               cin_esr=1e-3, fco=25e3))
+    assert r["dv_in_v"] == approx(0.143)                    # eq 6: 143 mV
+    assert r["cout_min_fco_f"] == approx(5.8e-6)            # eq 12: 5.8 uF
+
+
+def test_buck_input_rms_is_worst_at_half_duty():
+    r = calcs.run("buck", dict(vin_max=12, vin_min=4, vout=3.3, iout=3,
+                               fsw=1e6))
+    assert r["cin_irms_a"] == approx(1.5)                   # Iout / 2 (eq 7)
+
+
+def test_comp_type2_tps54331():
+    r = calcs.run("comp_type2", dict(fco=25e3, vout=3.3, cout=54e-6, pm=70,
+                                     gm_ps=12, a_ea=800, roa=8e6, vref=0.8,
+                                     pl_deg=-83.52))
+    assert r["pb_deg"] == approx(63.52)
+    assert r["fz_hz"] == approx(5883)
+    assert r["fp_hz"] == approx(106200)
+    assert r["rz_ohm"] == approx(29.2e3)
+    assert r["cz_f"] == approx(928e-12)    # the sheet prints Fz 6010 by error
+    assert r["cp_f"] == approx(51e-12)
+
+
+def test_fb_tps54331():
+    r = calcs.run("fb", dict(vref=0.8, r_top="10.2k", vout=3.3))
+    assert r["r_bot_for_vout_ohm"] == approx(3264)          # eq 4
+    assert r["r_bot_e_ohm"] == 3240                          # E96
+    assert r["vout_v"] == approx(3.31, rel=0.003)
+    assert r["vout_min_v"] < r["vout_v"] < r["vout_max_v"]
+
+
+def test_uvlo_round_trip():
+    # TPS54331 eq 1-2 have no numeric example: the thresholds must come back
+    th = calcs.run("uvlo", dict(ven=1.25, i_pull=1e-6, i_hys=3e-6,
+                                vstart=6.5, vstop=5.5))
+    assert th["r_top_ohm"] == approx(333.3e3)
+    assert th["vstart_v"] == approx(6.5, rel=1e-9)
+    assert th["vstop_v"] == approx(5.5, rel=1e-9)
+
+
+def test_softstart():
+    r = calcs.run("softstart", dict(css=10e-9, iss=2e-6, vref=0.8,
+                                    cout=47e-6, vout=3.3))
+    assert r["t_ss_s"] == approx(4e-3)                      # eq 3
+    assert r["i_inrush_a"] == approx(47e-6 * 3.3 / 4e-3)
+
+
+# -- TI SLVA372D (boost power stage): formulas only, checked by hand -------
+
+def test_boost_slva372():
+    r = calcs.run("boost", dict(vin_min=3.0, vout=5.0, iout=0.5, fsw=1e6,
+                                eff=0.9, l=4.7e-6, ilim=2.0))
+    d = 1 - 3.0 * 0.9 / 5.0                                  # eq 1: 0.46
+    assert r["d"] == approx(d)
+    dil = 3.0 * d / (1e6 * 4.7e-6)                           # eq 2
+    assert r["dil_a"] == approx(dil)
+    assert r["iout_max_a"] == approx((2.0 - dil / 2) * (1 - d))   # eq 3
+
+
+# -- NXP UM10204 Rev 7.0, 7.1 ------------------------------------------------
+
+def test_i2c_um10204():
+    r = calcs.run("i2c", dict(vdd=5.5, cb=200e-12, khz=400, rp=2.2e3))
+    assert r["rp_min_ohm"] == approx(1.7e3)                 # (5.5-0.4)/3 mA
+    assert r["rp_max_ohm"] == approx(300e-9 / (0.8473 * 200e-12))
+    assert r["rmin_headroom"] > 0          # 2k2 sinks under 3 mA
+    assert r["rmax_headroom"] < 0          # but too slow for 200 pF at 400k
+
+
+# -- ST AN2867 Rev 25, 3.3-3.4 -----------------------------------------------
+
+def test_crystal_an2867():
+    r = calcs.run("crystal", dict(cl=15e-12, cs=5e-12, c1=20e-12,
+                                  c2=20e-12))
+    assert r["c_each_f"] == approx(20e-12)                  # CL1 = CL2 = 20 pF
+    assert r["cl_got_f"] == approx(15e-12)
+    g = calcs.run("crystal", dict(cl=10e-12, cs=5e-12, f=8e6, esr=80,
+                                  c0=5e-12, gm=5e-3))
+    gmc = 4 * 80 * (2 * math.pi * 8e6) ** 2 * (15e-12) ** 2
+    assert g["gm_crit_a_v"] == approx(gmc)
+    assert g["gain_margin"] == approx(5e-3 / gmc)
+
+
+# -- textbook ------------------------------------------------------------------
+
+def test_cantilever_steel_beam():
+    r = calcs.run("cantilever", dict(e=200e9, b=0.01, h=0.01, length=0.1,
+                                     f=100, sigma_allow=250e6))
+    assert r["deflection_m"] == approx(0.2e-3)
+    assert r["stress_pa"] == approx(60e6)
+    assert r["stress_headroom"] == approx(250 / 60 - 1)
+
+
+def test_divider_and_rc():
+    d = calcs.run("divider", dict(vin=5, r_top="10k", r_bot="10k",
+                                  r_tol="1%"))
+    assert d["vout_v"] == 2.5 and d["vout_min_v"] < 2.5 < d["vout_max_v"]
+    rc = calcs.run("rc", dict(r="1k", c="1u", fraction=0.632))
+    assert rc["fc_hz"] == approx(159.15)
+    assert rc["t_s"] == approx(1e-3, rel=0.01)
+
+
+def test_ntc_beta_model():
+    r = calcs.run("ntc", dict(r25="10k", beta=3950, rbias="10k", vref=3.3,
+                              t_lo=0, t_hi=50))
+    assert r["v_25_v"] == approx(1.65)
+    assert r["r_lo_ohm"] > 10e3 > r["r_hi_ohm"]
+
+
+def test_fuse_rerate():
+    r = calcs.run("fuse", dict(rating=2, iload=1.2, t_amb=70))
+    assert r["i_allowed_a"] == approx(2 * 0.9 * 0.75)
+    p = calcs.run("fuse", dict(rating=1.1, iload=0.5, t_amb=23,
+                               kind="pptc"))
+    assert p["headroom"] == approx(1.1 / (1.1 * 0.5) - 1)
+
+
+# -- the registry and units ----------------------------------------------------
+
+def test_every_calc_names_parent_and_source():
+    for d in calcs.describe():
+        assert d["parent"] and d["source"] and d["doc"], d["name"]
+
+
+def test_run_rejects_unknown_and_missing_args():
+    with pytest.raises(TypeError, match="unknown"):
+        calcs.run("rc", dict(r=1, c=1, bogus=2))
+    with pytest.raises(TypeError, match="missing"):
+        calcs.run("rc", dict(r=1))
+    with pytest.raises(KeyError):
+        calcs.run("no_such_calc", {})
+
+
+def test_run_json_round_trip():
+    out = json.loads(calcs.run_json(json.dumps(
+        {"calc": "rc", "args": {"r": "4k7", "c": "100n"}})))
+    assert out["result"]["tau_s"] == approx(470e-6)
+    bad = json.loads(calcs.run_json('{"calc": "rc", "args": {"r": 1}}'))
+    assert "error" in bad
+
+
+def test_units():
+    assert parse_value("4k7") == 4700 and parse_value("2R2") == 2.2
+    assert parse_value("10uH 8A") == pytest.approx(1e-5)
+    assert num("1%") == 0.01 and num("570kHz") == 570e3 and num("20V") == 20
+    assert len(e_series(96)) == 96 and len(e_series(24)) == 24
+    assert e_nearest(3264, 96) == 3240 and e_nearest(4.6e3, 12) == 4.7e3

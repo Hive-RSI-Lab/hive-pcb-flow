@@ -1,0 +1,10 @@
+# check_calcs (D3): the board's design ledger, design/calcs.yaml beside it
+# (eng/ledger.py, eng-ledger/1), still backs every R, L, C and fuse value:
+# no drifted value, no value without a calc, no broken margin. A board
+# without a ledger has nothing to judge.
+name: check_calcs
+needs: []
+args: []
+optional:
+  netlist: [--netlist, "{netlist}"]
+  decoupling: [--decoupling, "{decoupling}"]
