@@ -209,8 +209,8 @@ def test_install_puts_uv_where_the_wrapper_looks(tmp_path, monkeypatch):
 
 def test_kicads_unpack_is_capped_and_a_callers_cap_wins(tmp_path, monkeypatch):
     """The AppImage's runtime sizes its DwarFS cache from the machine's free memory, not the job's cgroup:
-    on 2026-12-02 the unpack was OOM-killed in a 1500 MB cgroup. The install caps it; a caller's own
-    DWARFS_* values still win."""
+    on 2026-12-02 the unpack was OOM-killed in a 1500 MB cgroup. The install caps it and has its allocator
+    return freed memory at once; a caller's own values still win."""
     _fresh_account(monkeypatch, tmp_path)
     seen = tmp_path / "seen"
     app = f"""#!{sys.executable}
@@ -220,7 +220,7 @@ os.makedirs("AppDir/bin")
 open("AppDir/bin/kicad-cli", "w").close()
 os.symlink("AppDir", "squashfs-root")
 with open(os.environ["SEEN"], "a") as f:
-    f.write(os.environ.get("DWARFS_CACHESIZE", "-") + " " + os.environ.get("DWARFS_WORKERS", "-") + "\\n")
+    f.write(" ".join(os.environ.get(v, "-") for v in ("DWARFS_CACHESIZE", "DWARFS_WORKERS", "MALLOC_CONF")) + "\\n")
 """.encode()
 
     def fetch(url, dest, sha):
@@ -238,9 +238,10 @@ with open(os.environ["SEEN"], "a") as f:
     tools.install(d, only="kicad")
     assert tools.have(d)["kicad"]
     shutil.rmtree(d / f"kicad-{tools.KICAD}")
-    monkeypatch.setenv("DWARFS_CACHESIZE", "8M")
+    monkeypatch.setenv("DWARFS_CACHESIZE", "4M")
+    monkeypatch.setenv("MALLOC_CONF", "narenas:1")
     tools.install(d, only="kicad")
-    assert seen.read_text().splitlines() == ["32M 1", "8M 1"]
+    assert seen.read_text().splitlines() == ["8M 1 dirty_decay_ms:0,muzzy_decay_ms:0", "4M 1 narenas:1"]
 
 
 def test_install_fetches_xvfb_even_with_a_display(tmp_path, monkeypatch):
