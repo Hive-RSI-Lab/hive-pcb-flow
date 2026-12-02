@@ -1,6 +1,7 @@
 """Post-processing of solver vectors: loop margins, settling, band rms.
 
 Parent: measurements on sampled responses (loop margins, settling, rms)
+Domains: analog, power
 
 In full: measurements on sampled responses. Loop margins apply to any
 feedback loop broken at one point (a regulator, a PLL, a servo, a thermal

@@ -1,6 +1,7 @@
 """SPICE deck text: numbers, parameters, temperature, the measure check.
 
 Parent: rendering a solver input from a template and a parameter point
+Domains: analog, power, safety
 
 In full: rendering a solver input from a template plus a parameter
 point, and checking that every quantity asked for came back. Any solver

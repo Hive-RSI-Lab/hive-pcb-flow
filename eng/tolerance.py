@@ -1,6 +1,7 @@
 """eng.tolerance - tolerance analysis of any model over varied parameters.
 
 Parent: propagation of bounded parameter variation through a model (WCCA)
+Domains: analog, power, safety
 
 In full: propagation of bounded parameter variation through a model
 (WCCA practice: sensitivities, extreme value analysis, RSS, corners, Monte

@@ -2,6 +2,7 @@
 
 The fake reads a deck's .param and .temp lines and returns measures a
 Python function computes from them, so every worst case below is exact.
+The corners, Monte Carlo and lost points come from eng.tolerance.
 """
 import math
 import re

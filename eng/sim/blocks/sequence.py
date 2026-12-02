@@ -1,6 +1,7 @@
 """Sequencing testbench: rails that enable each other, from the input ramp.
 
 Parent: a timed dependency graph of threshold-gated sources
+Domains: power
 
 In full: a set of rate-limited sources whose starts are gated by
 thresholds on one another's outputs, a timed dependency graph. Power-up

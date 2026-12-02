@@ -1,6 +1,7 @@
 """Protection testbench: a clamp network under IEC surge and ESD pulses.
 
 Parent: a nonlinear shunt network driven by a standard current pulse
+Domains: safety
 
 In full: a nonlinear shunt network driven by a standard current
 pulse, read at the node it protects. A TVS diode, an ESD array, a zener,

@@ -2,6 +2,7 @@
 process per batch of decks.
 
 Parent: a circuit solver behind the eng.sim Solver interface
+Domains: analog, power, safety
 
 In full: a circuit solver behind the `eng.sim` Solver interface
 (deck text in, measures and vectors out). Nothing here knows about boards;

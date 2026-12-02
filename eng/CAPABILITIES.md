@@ -13,6 +13,21 @@ an eng calc). Before you build one, look for its family under
 "By general parent"; after a run, the upkeep step (docs/playbook.md)
 fixes or generalises the tools the run used.
 
+## eng core modules
+
+| tool | domains | general parent | tests | what it does |
+|---|---|---|---|---|
+| `eng/sim/bench` | analog, power, safety | checking a parametrised model against bounds over its tolerances | test_sim_bench.py, test_sim_blocks_ngspice.py | Bench: a spec (JSON) -> decks -> one result (JSON) with margins. |
+| `eng/sim/blocks/protect` | safety | a nonlinear shunt network driven by a standard current pulse | test_sim_blocks_ngspice.py | Protection testbench: a clamp network under IEC surge and ESD pulses. |
+| `eng/sim/blocks/regulator` | power | a feedback loop around a plant, broken for its loop gain | test_sim_blocks_ngspice.py | Regulator testbench: start-up, load step and loop phase margin. |
+| `eng/sim/blocks/sequence` | power | a timed dependency graph of threshold-gated sources | test_sim_blocks_ngspice.py | Sequencing testbench: rails that enable each other, from the input ramp. |
+| `eng/sim/blocks/stage` | analog | a linear R, C, L and op-amp network, driven and read at nodes | test_sim_blocks_ngspice.py | Stage testbench: an op-amp stage or passive filter, small signal. |
+| `eng/sim/deck` | analog, power, safety | rendering a solver input from a template and a parameter point | test_sim_deck_post.py | SPICE deck text: numbers, parameters, temperature, the measure check. |
+| `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
+| `eng/sim/ngspice` | analog, power, safety | a circuit solver behind the eng.sim Solver interface | test_sim_blocks_ngspice.py | ngspice backend: the shared library through ctypes, one killable worker process per batch of decks. |
+| `eng/sim/post` | analog, power | measurements on sampled responses (loop margins, settling, rms) | test_sim_deck_post.py | Post-processing of solver vectors: loop margins, settling, band rms. |
+| `eng/tolerance` | analog, power, safety | propagation of bounded parameter variation through a model (WCCA) | test_sim_bench.py | tolerance analysis of any model over varied parameters. |
+
 ## calcs (scripts)
 
 | tool | domains | general parent | tests | what it does |
@@ -97,6 +112,7 @@ fixes or generalises the tools the run used.
 | tool | domains | general parent | tests | what it does |
 |---|---|---|---|---|
 | `analog_verify` | analog (inferred) | circuit simulation (SPICE) as a reference for hand calcs | test_analog_calc.py | re-prove lib/analogcalc.py against ngspice. |
+| `sim_blocks` | requirements (inferred) | circuit simulation of a schematic's functional blocks | test_sim_blocks.py | sim_blocks: the schematic's functional blocks as simulation testbenches. |
 | `sim_board` | requirements (inferred) | circuit simulation (SPICE) of the board netlist | test_sim_board.py, test_check_esd.py +3 | ngspice on a board's own netlist, plus the hand calcs. |
 | `sim_inrush` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_check_esd.py, test_power_paths.py | a board's load switches against a USB PD source. |
 | `sim_run` | - (inferred) | circuit simulation (SPICE) against bounds | test_bench_scorecard.py, test_kc_gate.py +2 | SPICE testbench runner + bounds gate (the `sim` gate). |
@@ -134,7 +150,7 @@ fixes or generalises the tools the run used.
 | `lib/sparam` | signal-integrity | network parameter passivity and causality | test_sparam.py, test_emboard.py +2 | S-parameter files: read, judge, fit (#483). |
 | `lib/surgelib` | safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_surge.py | IEC 61000-4-5 surge arithmetic and the combination-wave generator, for check_surge (and hand decks). |
 | `lib/thermalfv` | thermal (inferred) | heat conduction and spreading (finite volume) | test_solvers.py | finite-volume heat spreading in a board, and the electro- thermal (Joule heating) coupling, on a rectangular grid. |
-| `lib/tolerance` | analog, power | worst case, RSS and Monte Carlo tolerance analysis | test_tolerance.py | one tolerance source and one analysis engine for hwde. |
+| `lib/tolerance` | analog, power | worst case, RSS and Monte Carlo tolerance analysis | test_tolerance.py | pcb-flow's tolerance source, over eng.tolerance's engine. |
 | `lib/viastub` | manufacturing, signal-integrity (inferred) | transmission line stub resonance (quarter wave) | test_emvia.py, test_via_stubs.py | via stub geometry, quarter-wave resonance and back-drill planning (hive-hwde #478). |
 
 ## By general parent
@@ -168,11 +184,18 @@ shared engine; a family of one is a parent with a single case.
 - **transmission line reflection and crosstalk** (2): `check_si`, `sim_si`
 - **transmission line stub resonance (quarter wave)** (2): `check_via_stubs`, `lib/viastub`
 - **worst case, RSS and Monte Carlo tolerance analysis** (2): `lib/simtol`, `lib/tolerance`
+- **a circuit solver behind the eng.sim Solver interface** (1): `eng/sim/ngspice`
+- **a feedback loop around a plant, broken for its loop gain** (1): `eng/sim/blocks/regulator`
+- **a linear R, C, L and op-amp network, driven and read at nodes** (1): `eng/sim/blocks/stage`
+- **a nonlinear shunt network driven by a standard current pulse** (1): `eng/sim/blocks/protect`
+- **a timed dependency graph of threshold-gated sources** (1): `eng/sim/blocks/sequence`
 - **artifact portability (path resolution)** (1): `check_model_paths`
 - **causal dielectric and conductor loss models** (1): `lib/emloss`
+- **checking a parametrised model against bounds over its tolerances** (1): `eng/sim/bench`
 - **circuit simulation (SPICE) against bounds** (1): `sim_run`
 - **circuit simulation (SPICE) as a reference for hand calcs** (1): `analog_verify`
 - **circuit simulation (SPICE) of the board netlist** (1): `sim_board`
+- **circuit simulation of a schematic's functional blocks** (1): `sim_blocks`
 - **closed-form engineering relations** (1): `lib/engcalc`
 - **closed-form engineering relations (eng/calcs registry)** (1): `eng_calc`
 - **conductor temperature rise vs current (IPC-2152)** (1): `check_current`
@@ -191,6 +214,7 @@ shared engine; a family of one is a parent with a single case.
 - **legibility and clearance rules on a printed layer** (1): `check_silk`
 - **linear regulator loop stability (output capacitor ESR window)** (1): `check_ldo_esr`
 - **loop inductance of a current path** (1): `check_decoupling`
+- **measurements on sampled responses (loop margins, settling, rms)** (1): `eng/sim/post`
 - **mechanical fixing (load and stiffness of a board)** (1): `check_mounting`
 - **op-amp stability with a capacitive load (loop phase margin)** (1): `check_cap_load`
 - **package capability limits by case size** (1): `lib/case_limits`
@@ -200,6 +224,9 @@ shared engine; a family of one is a parent with a single case.
 - **pin-to-pad mapping against the part record (pinout, ball-grid view)** (1): `fp_verify`
 - **plane-pair cavity resonance (parallel-plate waveguide)** (1): `lib/planecav`
 - **polygon containment** (1): `check_courtyard`
+- **propagation of bounded parameter variation through a model (WCCA)** (1): `eng/tolerance`
+- **rendering a solver input from a template and a parameter point** (1): `eng/sim/deck`
+- **resolving a named artefact via a pinned index to a verified copy** (1): `eng/sim/models`
 - **return current path continuity (reference plane)** (1): `check_return_path`
 - **schematic readability metrics** (1): `schem_lint`
 - **small-signal circuit analysis** (1): `lib/analogcalc`

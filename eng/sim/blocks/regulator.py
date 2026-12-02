@@ -1,6 +1,7 @@
 """Regulator testbench: start-up, load step and loop phase margin.
 
 Parent: a feedback loop around a plant, broken for its loop gain
+Domains: power
 
 In full: a feedback loop around a plant, broken at one point for its
 loop gain and driven by large steps for its transient. The switching

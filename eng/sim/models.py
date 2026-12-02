@@ -1,6 +1,7 @@
 """Vendor simulation models: an index, a fetch, a cache, a safety check.
 
 Parent: resolving a named artefact via a pinned index to a verified copy
+Domains: analog, power, safety
 
 In full: resolving a named external artefact through a pinned index
 to a verified local copy (a package lock: name -> url + hash -> cache). Here

@@ -2,7 +2,9 @@
 
 Nominal runs only (tolerance off), each against a value it must reproduce:
 a first-order RC's corner, a buck's set point and loop, a TVS clamp under
-its own rated pulse, and a sequenced pair's order.
+its own rated pulse, and a sequenced pair's order. Covers
+eng.sim.blocks.stage, eng.sim.blocks.regulator, eng.sim.blocks.protect,
+eng.sim.blocks.sequence and the eng.sim.ngspice worker.
 """
 import math
 

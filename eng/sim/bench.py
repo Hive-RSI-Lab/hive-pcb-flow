@@ -1,6 +1,7 @@
 """Bench: a spec (JSON) -> decks -> one result (JSON) with margins.
 
 Parent: checking a parametrised model against bounds over its tolerances
+Domains: analog, power, safety
 
 In full: evaluating a parametrised model against bounds over its
 tolerance and temperature range, where the model is a solver run. The

@@ -1,6 +1,7 @@
 """Stage testbench: an op-amp stage or passive filter, small signal.
 
 Parent: a linear R, C, L and op-amp network, driven and read at nodes
+Domains: analog
 
 In full: a linear network of R, C, L and voltage-feedback op-amps,
 driven at one node and read at another. Any amplifier, active or passive
