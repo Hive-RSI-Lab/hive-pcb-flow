@@ -220,3 +220,114 @@ def test_bolt_preload():
     r = calcs.run("bolt_preload", dict(torque=1.0, d=3e-3, k=0.2, f_need=1e3))
     assert r["preload_n"] == approx(1666.7)
     assert r["headroom"] == approx(0.6667)
+
+
+# -- Textbook laws, checked by hand: every remaining calc has a pinned case --
+
+def test_antialias_rc_ahead_of_a_12_bit_sar():
+    r = calcs.run("antialias", dict(r="1k", c="10n", fs=100e3, bits=12,
+                                    t_acq=100e-6))
+    assert r["fc_hz"] == approx(15915.5)            # 1/(2 pi 1k 10n)
+    assert r["atten_nyquist_db"] == approx(-10.36)  # 50 kHz vs 15.9 kHz
+    assert r["t_settle_s"] == approx(90.1e-6)       # 10 us * ln(2^13)
+    assert r["settle_headroom"] == approx(100 / 90.1 - 1)
+
+
+def test_battery_coin_cell_duty_cycle():
+    r = calcs.run("battery", dict(capacity_ah=0.225, i_active=10e-3,
+                                  t_active=10e-3, i_sleep=2e-6, period=1.0,
+                                  hours_need=1000))
+    assert r["i_avg_a"] == approx(101.98e-6)        # 1e-4 + 2e-6 * 0.99
+    assert r["hours"] == approx(0.225 * 0.8 / 101.98e-6)
+    assert r["headroom"] == approx(0.765)
+
+
+def test_bjt_switch_forced_beta():
+    r = calcs.run("bjt_switch", dict(vdrive=3.3, ic=0.1, hfe_min=100,
+                                     rb="1k"))
+    assert r["ib_a"] == approx(2.6e-3)
+    assert r["ib_needed_a"] == approx(2e-3)         # 1 mA * overdrive 2
+    assert r["headroom"] == approx(0.3)
+    assert r["rb_max_ohm"] == approx(1300)
+    s = calcs.run("bjt_switch", dict(vdrive=3.3, ic=0.1, hfe_min=100,
+                                     rb="1k", rbe="10k"))
+    assert s["ib_a"] == approx(2.6e-3 - 70e-6)      # Rbe takes Vbe/Rbe
+
+
+def test_bootstrap_charge_and_droop():
+    r = calcs.run("bootstrap", dict(qg=30e-9, dv_max=0.3, i_leak=100e-6,
+                                    fsw=100e3, d_max=0.9, cboot="220n"))
+    assert r["cboot_min_f"] == approx(103e-9)       # (30n + 100u * 9u) / 0.3
+    assert r["dv_v"] == approx(30.9e-9 / 220e-9)
+    assert r["headroom"] == approx(220 / 103 - 1)
+
+
+def test_gate_drive_peak_time_and_power():
+    r = calcs.run("gate_drive", dict(qg=20e-9, vdrive=12, rg=4.7, r_drv=1.3,
+                                     rg_int=1.0, fsw=100e3, i_drv_max=2.0))
+    assert r["i_peak_a"] == approx(12 / 7)
+    assert r["t_sw_s"] == approx(20e-9 / (12 / 7 / 2))
+    assert r["p_drive_w"] == approx(24e-3)          # Qg V fsw
+    assert r["p_rg_w"] == approx(24e-3 * 4.7 / 7)
+    assert r["i_headroom"] == approx(2 / (12 / 7) - 1)
+
+
+def test_holdup_constant_current():
+    r = calcs.run("holdup", dict(c="1000u", v_start=12, v_min=9, i_load=0.5,
+                                 t_need=5e-3))
+    assert r["t_s"] == approx(6e-3)                 # C dV / I
+    assert r["headroom"] == approx(0.2)
+    assert r["c_needed_f"] == approx(833.3e-6)
+
+
+def test_inrush_resistive_and_ramped():
+    r = calcs.run("inrush", dict(c="100u", v=12, r=1.0))
+    assert r["i_peak_a"] == approx(12)
+    assert r["tau_s"] == approx(100e-6)
+    assert r["energy_j"] == approx(7.2e-3)          # 1/2 C V^2
+    assert calcs.run("inrush", dict(c="100u", v=12, t_rise=1e-3))[
+        "i_peak_a"] == approx(1.2)                  # C V / t
+
+
+def test_led_series_resistor():
+    r = calcs.run("led_r", dict(vs=5, vf=2, i=10e-3, r=330, rating_w=0.1))
+    assert r["r_for_i_ohm"] == approx(300)
+    assert r["i_a"] == approx(9.09e-3)
+    assert r["p_r_w"] == approx(27.3e-3)
+    assert r["p_headroom"] == approx(0.1 / 27.27e-3 - 1)
+    with pytest.raises(ValueError):
+        calcs.run("led_r", dict(vs=1.8, vf=2, i=10e-3))
+
+
+def test_opamp_gain_bandwidth_and_slew():
+    r = calcs.run("opamp", dict(rf="9k", rg="1k", gbw=1e6, vin_pk=0.1,
+                                vout_swing=3.0, slew=0.5e6))
+    assert r["gain"] == approx(10) and r["bw_hz"] == approx(100e3)
+    assert r["vout_pk_v"] == approx(1.0)
+    assert r["swing_headroom_v"] == approx(2.0)
+    assert r["fpbw_hz"] == approx(0.5e6 / (2 * math.pi))
+    i = calcs.run("opamp", dict(rf="9k", rg="1k", inverting=True, gbw=1e6))
+    assert i["gain"] == approx(-9) and i["noise_gain"] == approx(10)
+
+
+def test_rail_input_switcher_and_linear():
+    s = calcs.run("rail_input", dict(vout=3.3, iout=1.0, vin=12, eff=0.9))
+    assert s["pin_w"] == approx(3.667) and s["iin_a"] == approx(0.3056)
+    lin = calcs.run("rail_input", dict(vout=3.3, iout=0.1, vin=5, iq=1e-3))
+    assert lin["iin_a"] == approx(0.101)
+    assert lin["ploss_w"] == approx(5 * 0.101 - 0.33)
+
+
+def test_shunt_drop_power_and_full_scale():
+    r = calcs.run("shunt", dict(r="10m", imax=5, vfs=3.3, gain=50,
+                                rating_w=0.5))
+    assert r["v_drop_v"] == approx(0.05) and r["p_w"] == approx(0.25)
+    assert r["ifs_a"] == approx(6.6) and r["headroom"] == approx(0.32)
+    assert r["r_for_fs_ohm"] == approx(13.2e-3)
+    assert r["load"] == approx(0.5)
+
+
+def test_thermal_junction_rise():
+    r = calcs.run("thermal", dict(p=1.0, theta=62.5))
+    assert r["tj_c"] == approx(87.5) and r["headroom_c"] == approx(37.5)
+    assert r["p_max_w"] == approx(1.6)
