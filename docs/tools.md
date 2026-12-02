@@ -28,7 +28,7 @@ Freerouting file listed in [NOTICE](../NOTICE). The rest are fetched or found at
 | platform | designs boards? | what `pcb-flow tools` does there |
 |---|---|---|
 | Linux x86_64 (the Hive's own, an Intel Mac's Hive VM) | yes | fetches everything, no root |
-| Windows 10/11 on x86_64, through WSL 2 (the Hive's Windows install) | WSL2_RESULT | WSL2_DOES |
+| Windows 10/11 on x86_64, through WSL 2 (the Hive's Windows install) | yes | fetches everything, no root, as on Linux x86_64 (checked on a fresh Ubuntu 24.04 in WSL 2, as a plain user). WSLg owns `/tmp/.X11-unix`, so the board runs' private Xvfb listens on Linux's abstract socket there |
 | Linux aarch64 (an Apple silicon Mac's Hive VM, Windows on ARM through WSL 2, an ARM server) | yes, after one root step | fetches freerouting, Java 25 and uv, builds the router with `cargo`, and prints the root step for KiCad 10 and Xvfb (`sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases && sudo apt install -y --no-install-recommends kicad kicad-symbols kicad-footprints xvfb xauth` on Ubuntu). KiCad publishes no aarch64 AppImage, so there is no rootless KiCad here |
 | macOS itself, Windows itself (no VM, no WSL) | no, not tested | installs nothing and says so: on Windows use WSL 2, elsewhere a Linux VM. A KiCad 10 of the platform's own with `HWDE_KICAD_CLI` set may run parts of the flow, but nothing here tests it |
 
