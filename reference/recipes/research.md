@@ -96,13 +96,11 @@ verdicts and caps.
 
 ## Distributor data
 
-`research.py parts --mpn <mpn> [--provider digikey|mouser|all]` - parametric
-values + authoritative datasheet links (lib/distributors.py). Exits 2 naming
-the exact missing env vars (HWDE_DIGIKEY_CLIENT_ID + HWDE_DIGIKEY_CLIENT_SECRET,
-HWDE_MOUSER_API_KEY) until the owner registers keys. A key saved under its bare
-name (DIGIKEY_CLIENT_ID, ...) as an env var or as a file in
-`$HWDE_SECRETS_DIR` (default `~/.config/h2/secrets`, where a Hive's key box
-puts it) counts too.
+`research.py parts --mpn <mpn> [--provider digikey|mouser|all]` - parametric values +
+authoritative datasheet links (lib/distributors.py). Exits 2 naming the exact missing env
+vars (HWDE_DIGIKEY_CLIENT_ID + HWDE_DIGIKEY_CLIENT_SECRET, HWDE_MOUSER_API_KEY) until the
+owner registers keys. A key under its bare name (DIGIKEY_CLIENT_ID, ...) as an env var or
+a file in `$HWDE_SECRETS_DIR` (default `~/.config/h2/secrets`, the key box) counts too.
 
 ## Bench hook (research quality)
 
