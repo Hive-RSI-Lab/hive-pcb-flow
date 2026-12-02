@@ -64,6 +64,19 @@ def test_time_breakdown_merges_parallel_calls(tmp_path):
     assert t["turns"] == 7 and t["cost_usd"] == 1.5
 
 
+def test_time_breakdown_skips_lines_that_are_not_objects(tmp_path):
+    lines = [
+        _ev(1, "a bare string line"),
+        _ev(2, {"type": "system", "message": "a string message"}),
+        _ev(3, {"type": "assistant", "message": {"content": ["text", None]}}),
+        _ev(4, _tool("c", "Bash", {"command": "pcb-flow gate --gate erc"})),
+        _ev(6, _res("c")),
+    ]
+    (tmp_path / "events.jsonl").write_text("".join(lines))
+    t = db.time_breakdown(tmp_path, wall=6)
+    assert t["by_tool"]["Bash:gate"] == 2
+
+
 def _ws(tmp_path, ledger=None):
     ws = tmp_path / "boards" / "b"
     (ws / "kicad").mkdir(parents=True)

@@ -405,14 +405,19 @@ def time_breakdown(run: Path, wall: float) -> dict:
             msg = json.loads(rec["line"])
         except (ValueError, KeyError):
             continue
+        if not isinstance(msg, dict):
+            continue
         t = rec["t"]
         parent = msg.get("parent_tool_use_id")
         if msg.get("type") == "result":
             result = msg
-        content = (msg.get("message") or {}).get("content")
+        m = msg.get("message")
+        content = m.get("content") if isinstance(m, dict) else None
         if not isinstance(content, list):
             continue
         for c in content:
+            if not isinstance(c, dict):
+                continue
             if c.get("type") == "tool_use":
                 started[c["id"]] = (t, label(c), parent)
             elif c.get("type") == "tool_result" and c.get("tool_use_id") in started:
