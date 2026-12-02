@@ -1,0 +1,295 @@
+"""Seeded-fault bench: how much of what a checker should find it finds, and
+how much it finds that isn't there.
+
+General parent: mutation testing (fault injection). Known faults are planted
+into known-good artifacts, the checker runs on each mutant and on the clean
+artifact, and a mutant counts as caught when the mutant run raises a finding
+the clean run did not, at the place the fault was planted. The findings on
+the clean artifacts are the false side: each is false unless a triage entry
+judges it a real defect of that artifact, with a reason.
+
+Parent: mutation testing of checks
+
+Nothing here knows what an artifact is. A domain adapter supplies:
+
+- `load(name) -> artifact`: one clean artifact (a netlist, a CAD model, an
+  RTL module, a spreadsheet of loads);
+- operators: objects with `name`, `cls` (the fault class it stands for),
+  `sites(artifact) -> list` and `apply(artifact, site) -> Mutant | None`.
+  `apply` must not change `artifact` in place;
+- `check(artifact) -> list[dict]`: the checker. A finding is a dict; the
+  default key and match read `kind`, `net` and `refs` (any names work if the
+  adapter passes its own `key` and `match`).
+
+Every callable passed to `run` with `workers > 1` must be importable by name
+(module-level), since each artifact runs in its own process.
+
+Report schema `eng-mutation/1`: per operator, per class and overall, the
+mutants planted, caught and the catch rate; per artifact, the clean findings,
+those triaged real, and the false ones. `compare(before, after)` gives the
+deltas a PR shows. Domain adapters: pcb-flow's is scripts/seeded_bench.py.
+"""
+from __future__ import annotations
+
+import json
+import random
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Protocol
+
+SCHEMA = "eng-mutation/1"
+
+
+@dataclass
+class Mutant:
+    """One planted fault. `expect` says where a finding must land to count:
+    any of `refs` (names of the parts involved) or `nets` (names of the
+    connections involved); `kinds`, when given, narrows it to those finding
+    kinds."""
+    op: str
+    cls: str
+    site: str
+    artifact: Any
+    expect: dict
+    note: str = ""
+
+
+class Operator(Protocol):
+    name: str
+    cls: str
+
+    def sites(self, artifact: Any) -> list: ...
+
+    def apply(self, artifact: Any, site: Any) -> Mutant | None: ...
+
+
+def default_key(f: dict) -> tuple:
+    """A finding's identity across two runs: what it is and where, not how
+    it is worded."""
+    return (f.get("kind"), f.get("net"), tuple(sorted(f.get("refs") or ())))
+
+
+def default_match(f: dict, expect: dict) -> bool:
+    kinds = expect.get("kinds")
+    if kinds and f.get("kind") not in kinds:
+        return False
+    refs = set(expect.get("refs") or ())
+    nets = set(expect.get("nets") or ())
+    return bool(refs & set(f.get("refs") or ())) or (
+        f.get("net") is not None and f.get("net") in nets)
+
+
+def triage_verdict(f: dict, artifact: str, triage: Iterable[dict]) -> dict | None:
+    """The triage entry that judges finding `f` on `artifact`, if any. An
+    entry names `artifact`, `kind` and any of `net`, `refs`; it matches a
+    finding with that kind whose net is that net and whose refs include the
+    entry's. `verdict` is `real` or `false`, `reason` says why."""
+    for t in triage:
+        if t.get("artifact") not in (None, artifact):
+            continue
+        if t.get("kind") != f.get("kind"):
+            continue
+        if "net" in t and t["net"] != f.get("net"):
+            continue
+        if t.get("refs") and not set(t["refs"]) <= set(f.get("refs") or ()):
+            continue
+        return t
+    return None
+
+
+@dataclass
+class _Job:
+    name: str
+    load: Callable[[str], Any]
+    operators: list
+    check: Callable[[Any], list]
+    key: Callable[[dict], tuple]
+    match: Callable[[dict, dict], bool]
+    per_op: int
+    seed: int
+    triage: list = field(default_factory=list)
+
+
+def _run_one(job: _Job) -> dict:
+    t0 = time.monotonic()
+    art = job.load(job.name)
+    clean = job.check(art)
+    clean_keys = {job.key(f) for f in clean}
+    real, false = [], []
+    for f in clean:
+        t = triage_verdict(f, job.name, job.triage)
+        if t and t.get("verdict") == "real":
+            real.append({**_brief(f), "reason": t.get("reason", "")})
+        else:
+            false.append({**_brief(f), "triaged": bool(t)})
+    rng = random.Random(f"{job.seed}:{job.name}")
+    mutants = []
+    for op in job.operators:
+        try:
+            sites = list(op.sites(art))
+        except Exception as e:  # an operator's fault is reported, not fatal
+            mutants.append({"op": op.name, "cls": op.cls, "site": None,
+                            "error": f"sites: {e!r}"})
+            continue
+        rng.shuffle(sites)
+        planted = 0
+        for site in sites:
+            if planted >= job.per_op:
+                break
+            try:
+                m = op.apply(art, site)
+            except Exception as e:
+                mutants.append({"op": op.name, "cls": op.cls, "site": str(site),
+                                "error": f"apply: {e!r}"})
+                continue
+            if m is None:
+                continue
+            planted += 1
+            found = job.check(m.artifact)
+            new = [f for f in found if job.key(f) not in clean_keys]
+            hits = [f for f in new if job.match(f, m.expect)]
+            mutants.append({
+                "op": m.op, "cls": m.cls, "site": m.site, "note": m.note,
+                "expect": m.expect, "caught": bool(hits),
+                "by": sorted({f.get("kind") or "?" for f in hits}),
+                "collateral": len(new) - len(hits)})
+    return {"artifact": job.name, "clean_findings": len(clean),
+            "real": real, "false": false, "mutants": mutants,
+            "seconds": round(time.monotonic() - t0, 2)}
+
+
+def _brief(f: dict) -> dict:
+    return {k: f.get(k) for k in ("kind", "net", "refs", "severity", "msg")
+            if f.get(k) is not None}
+
+
+def _rate(caught: int, n: int) -> float | None:
+    return round(caught / n, 4) if n else None
+
+
+def run(names: list[str], load: Callable[[str], Any], operators: list,
+        check: Callable[[Any], list], *, key=default_key, match=default_match,
+        per_op: int = 3, seed: int = 0, triage: list | None = None,
+        workers: int = 1, weights: dict | None = None,
+        label: str = "") -> dict:
+    """Plant up to `per_op` faults per operator in each artifact (sites
+    picked by `seed`, so two runs plant the same faults) and score `check`.
+    `weights` (class -> weight, e.g. how often the class shows in a defect
+    corpus) adds a class-weighted catch rate beside the plain one."""
+    jobs = [_Job(n, load, operators, check, key, match, per_op, seed,
+                 list(triage or ())) for n in names]
+    t0 = time.monotonic()
+    if workers > 1 and len(jobs) > 1:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            per = list(ex.map(_run_one, jobs))
+    else:
+        per = [_run_one(j) for j in jobs]
+    return summarize(per, weights=weights, label=label, seed=seed,
+                     per_op=per_op, seconds=round(time.monotonic() - t0, 1))
+
+
+def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
+    by_op: dict[str, list[int]] = {}
+    by_cls: dict[str, list[int]] = {}
+    errors = []
+    for a in per:
+        for m in a["mutants"]:
+            if "error" in m:
+                errors.append({"artifact": a["artifact"], **m})
+                continue
+            for d, k in ((by_op, m["op"]), (by_cls, m["cls"])):
+                c = d.setdefault(k, [0, 0])
+                c[0] += 1
+                c[1] += int(m["caught"])
+    n = sum(v[0] for v in by_op.values())
+    caught = sum(v[1] for v in by_op.values())
+    weighted = None
+    if weights:
+        w = {c: weights.get(c, 0) for c in by_cls if by_cls[c][0]}
+        tot = sum(w.values())
+        if tot:
+            weighted = round(sum(w[c] * by_cls[c][1] / by_cls[c][0]
+                                 for c in w) / tot, 4)
+    clean = sum(a["clean_findings"] for a in per)
+    real = sum(len(a["real"]) for a in per)
+    false = sum(len(a["false"]) for a in per)
+    return {
+        "schema": SCHEMA, **meta,
+        "artifacts": len(per),
+        "mutants": n, "caught": caught, "catch_rate": _rate(caught, n),
+        "catch_rate_weighted": weighted,
+        "clean_findings": clean, "triaged_real": real, "false_findings": false,
+        "false_per_artifact": round(false / len(per), 3) if per else None,
+        "by_class": {k: {"n": v[0], "caught": v[1], "rate": _rate(v[1], v[0])}
+                     for k, v in sorted(by_cls.items())},
+        "by_op": {k: {"n": v[0], "caught": v[1], "rate": _rate(v[1], v[0])}
+                  for k, v in sorted(by_op.items())},
+        "errors": errors,
+        "per_artifact": per,
+    }
+
+
+def compare(before: dict, after: dict) -> dict:
+    """What changed between two reports of the same bench (same seed and
+    per_op, so the same faults): the rates and, per class, the counts."""
+    out = {"catch_rate": [before.get("catch_rate"), after.get("catch_rate")],
+           "catch_rate_weighted": [before.get("catch_rate_weighted"),
+                                   after.get("catch_rate_weighted")],
+           "false_findings": [before.get("false_findings"),
+                              after.get("false_findings")],
+           "mutants": [before.get("mutants"), after.get("mutants")],
+           "by_class": {}}
+    for c in sorted(set(before.get("by_class", {})) | set(after.get("by_class", {}))):
+        b = before.get("by_class", {}).get(c, {})
+        a = after.get("by_class", {}).get(c, {})
+        out["by_class"][c] = {"before": [b.get("caught"), b.get("n")],
+                              "after": [a.get("caught"), a.get("n")]}
+    newly = []
+    bm = {(p["artifact"], m["op"], m["site"]): m["caught"]
+          for p in before.get("per_artifact", []) for m in p["mutants"]
+          if "error" not in m}
+    for p in after.get("per_artifact", []):
+        for m in p["mutants"]:
+            k = (p["artifact"], m.get("op"), m.get("site"))
+            if "error" not in m and k in bm and bm[k] != m["caught"]:
+                newly.append({"artifact": k[0], "op": k[1], "site": k[2],
+                              "now": "caught" if m["caught"] else "missed"})
+    out["flipped"] = newly
+    return out
+
+
+def table(rep: dict) -> str:
+    """The report as a short text table: one line per class, then totals."""
+    lines = [f"{'class':28} {'caught':>7} {'n':>5} {'rate':>6}"]
+    for c, v in rep["by_class"].items():
+        lines.append(f"{c:28} {v['caught']:>7} {v['n']:>5} "
+                     f"{(v['rate'] or 0) * 100:>5.0f}%")
+    lines.append(f"{'all':28} {rep['caught']:>7} {rep['mutants']:>5} "
+                 f"{(rep['catch_rate'] or 0) * 100:>5.0f}%")
+    if rep.get("catch_rate_weighted") is not None:
+        lines.append(f"class-weighted catch rate {rep['catch_rate_weighted'] * 100:.0f}%")
+    lines.append(f"false findings on {rep['artifacts']} clean artifacts: "
+                 f"{rep['false_findings']} ({rep['triaged_real']} more judged "
+                 "real)")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m eng.mutation table REPORT` or `compare BEFORE AFTER`."""
+    a = list(sys.argv[1:] if argv is None else argv)
+    if len(a) == 2 and a[0] == "table":
+        print(table(json.load(open(a[1], encoding="utf-8"))))
+        return 0
+    if len(a) == 3 and a[0] == "compare":
+        print(json.dumps(compare(json.load(open(a[1], encoding="utf-8")),
+                                 json.load(open(a[2], encoding="utf-8"))),
+                         indent=1))
+        return 0
+    print(main.__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

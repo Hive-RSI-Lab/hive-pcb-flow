@@ -6018,6 +6018,23 @@ def audit(parsed: dict, constraints: dict,
                                 comp_pins, pl_rails,
                                 constraints.get("connector_pinouts") or [])
 
+    # 38. control pins against the contracts their names carry (active-low
+    # resets held high, enables and shutdowns at the run level, straps and
+    # chip selects defined, supply pins connected), two outputs on one
+    # net, a diode forward across a rail (lib/pin_contracts.py on
+    # eng/contracts.py; built from the errata corpus's seeded-bug bench).
+    # A pin a datasheet row above already flags is left to that row (a
+    # row may cover only part of what the pin needs, so a pin it passes is
+    # still checked here).
+    import pin_contracts  # noqa: PLC0415
+    pc_skip = {(f["refs"][0], f.get("pin_number")) for f in violations
+               if f.get("kind") == "pin_state" and f.get("refs")}
+    pc_found, pc_checked = pin_contracts.findings(
+        parsed, ps_rails, _is_ground_name, pc_skip)
+    for f in pc_found:
+        v(f["severity"], f["kind"], f["net"], f["refs"], f["msg"],
+          **{k: f[k] for k in ("pin", "pin_number", "contract") if k in f})
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -6070,6 +6087,7 @@ def audit(parsed: dict, constraints: dict,
         "uart_parts_checked": uart_checked,
         "transceivers_checked": xcvr_checked,
         "connector_pairs_checked": pairs_checked,
+        "pin_contracts_checked": pc_checked,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated
