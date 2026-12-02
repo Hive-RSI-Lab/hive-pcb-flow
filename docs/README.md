@@ -27,7 +27,7 @@ page covers how an agent runs it inside the Hive.
   Hive that has no `/hive/tools` (a fresh install on a laptop), run
   `pcb-flow tools`: it downloads all three into `~/.cache/hwde/tools` (about
   0.6 GB, no root, each file checked against a pinned sha256; Linux x86_64),
-  and adds a Java 21 runtime if the system has no Java 17 or newer, uv if
+  and adds a Java 25 runtime if the system has no Java 25 or newer, uv if
   none is on PATH, and an Xvfb if the system has none (Debian 12's, unpacked
   from its packages, about 17 MB; with a glibc older than 2.35 it says so,
   and `sudo apt install xvfb` is the way). In a Hive that has `/hive/tools`,

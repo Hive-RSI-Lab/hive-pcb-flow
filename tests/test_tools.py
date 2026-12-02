@@ -26,7 +26,8 @@ SHA = re.compile(r"[0-9a-f]{64}")
 
 
 def test_every_download_is_pinned():
-    for sha in (tools.KICAD_SHA, tools.FR_SHA, tools.KRT_ZIP[1], tools.KRT_SO[1], tools.UV_SHA, *tools.XVFB_SHA):
+    for sha in (tools.KICAD_SHA, tools.FR_SHA, tools.KRT_ZIP[1], tools.KRT_SO[1], tools.JRE_SHA, tools.UV_SHA,
+                *tools.XVFB_SHA):
         assert SHA.fullmatch(sha)
     names = [Path(path).name for _, path, _, _ in tools.XVFB_DEBS]
     assert len(set(names)) == len(names)  # they share one download folder
@@ -93,6 +94,78 @@ def test_check_takes_the_shared_uv_and_a_display(tmp_path, monkeypatch):
     monkeypatch.setenv("DISPLAY", ":0")
     h = tools.have(tmp_path / "tools")
     assert h["uv"] and h["xvfb"]
+
+
+def _java(path: Path, version: str) -> None:
+    """A stand-in java that answers -version as Temurin's does."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\necho 'openjdk version \"{version}\" 2026-10-20 LTS' >&2\n")
+    path.chmod(0o755)
+
+
+def _env(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts" / "lib"))
+    import env
+    return env
+
+
+def test_the_jre_it_fetches_runs_freerouting(monkeypatch):
+    """check_env wants Java 25 for Freerouting 2.2.4; this floor was 17 and the fetch Temurin 21, so a
+    machine with no Java fetched a JRE that check then failed."""
+    env = _env(monkeypatch)
+    assert tools.JAVA_MIN == env.MIN_JAVA_FOR_FREEROUTING
+    assert f"/jdk-{tools.JAVA_MIN}." in tools.JRE_URL and f"_hotspot_{tools.JAVA_MIN}." in tools.JRE_URL
+
+
+@pytest.mark.parametrize("version,major", [("25", 25), ("25.0.5.1", 25), ("27", 27), ("21.0.9", 21),
+                                           ("1.8.0_392", 8)])
+def test_tools_and_check_read_a_java_alike(tmp_path, monkeypatch, version, major):
+    """tools.py skips the fetch only for a Java check_env then takes. A GA release prints a bare major
+    ("25"), which env.py read as 0."""
+    env = _env(monkeypatch)
+    _java(tmp_path / "java", version)
+    assert tools.java_major(tmp_path / "java") == env.java_major(tmp_path / "java") == major
+
+
+def test_a_java_older_than_freeroutings_is_missing(tmp_path, monkeypatch):
+    """A system Java 21, or the Temurin 21 an older tools.py fetched, doesn't run Freerouting 2.2.4."""
+    _fresh_account(monkeypatch, tmp_path)
+    d = tmp_path / "tools"
+    assert not tools.have(d)["java"]
+    _java(tmp_path / "empty-path" / "java", "21.0.9")
+    _java(d / "jre" / "jdk-21.0.9+10-jre" / "bin" / "java", "21.0.9")
+    assert not tools.have(d)["java"]
+    _java(d / "jre" / "jdk-25.0.5.1+2-jre" / "bin" / "java", "25.0.5.1")
+    assert tools.have(d)["java"]
+    shutil.rmtree(d / "jre")
+    _java(tmp_path / "empty-path" / "java", "25")
+    assert tools.have(d)["java"]
+
+
+def test_install_puts_a_jre_check_env_takes(tmp_path, monkeypatch):
+    """Over the Temurin 21 an older tools.py fetched, and a copy of the 25 that doesn't run (a cut-off unpack),
+    the pinned 25 lands where env.find_java looks."""
+    _fresh_account(monkeypatch, tmp_path)
+    env = _env(monkeypatch)
+    java = b"#!/bin/sh\necho 'openjdk version \"25.0.5.1\" 2026-10-20 LTS' >&2\n"
+
+    def fetch(url, dest, sha):
+        assert (url, sha) == (tools.JRE_URL, tools.JRE_SHA)
+        with tarfile.open(dest, "w:gz") as tf:
+            ti = tarfile.TarInfo("jdk-25.0.5.1+2-jre/bin/java")
+            ti.size, ti.mode = len(java), 0o755
+            tf.addfile(ti, io.BytesIO(java))
+
+    monkeypatch.setattr(tools, "fetch", fetch)
+    d = tmp_path / "tools"
+    _java(d / "jre" / "jdk-21.0.9+10-jre" / "bin" / "java", "21.0.9")
+    (d / "jre" / "jdk-25.0.5.1+2-jre" / "lib").mkdir(parents=True)
+    tools.install(d, only="java")
+    assert tools.have(d)["java"]
+    monkeypatch.setenv("HWDE_TOOLS_DIR", str(d))
+    for var in ("HWDE_JAVA", "AIEE_JAVA"):
+        monkeypatch.delenv(var, raising=False)
+    assert env.find_java() == (d / "jre" / "jdk-25.0.5.1+2-jre" / "bin" / "java", 25)
 
 
 def test_only_reports_that_one_tool(tmp_path, monkeypatch, capsys):

@@ -4,7 +4,8 @@
                        kicad-10.0.6/            KiCad 10.0.6 (official AppImage, unpacked: no FUSE, no root)
                        freerouting/             freerouting 2.2.4 jar
                        kicad-routing-tools/     KiCadRoutingTools 0.19.0 with its router library
-                       jre/                     Temurin 21 JRE, only when no Java 17+ is on PATH
+                       jre/                     Temurin 25 JRE, only when no Java 25 or newer is on PATH or here:
+                                                Freerouting 2.2.4 needs 25
                        uv/bin/                  uv 0.13.12, only when no uv is on PATH: it builds pcb-flow's venv
                        xvfb/bin/                Debian 12's Xvfb and xauth with their libraries and keymaps,
                                                 only when the system has none: KiCad's SWIG paths need a display
@@ -14,7 +15,7 @@
 
 Each download is checked against a sha256 pinned here (KiCad's: the tar whose
 minisign signature was verified against KiCad's published key on 2026-11-06;
-freerouting's, KiCadRoutingTools' and uv's from the GitHub release digests; the
+freerouting's, KiCadRoutingTools', uv's and Temurin's from the GitHub release digests; the
 36 Debian packages' from Debian's Packages indexes, whose InRelease signatures
 gpgv verified against the Debian archive keyring on 2026-12-02). The Debian
 packages come from deb.debian.org, or from snapshot.debian.org once a newer
@@ -32,6 +33,7 @@ import http.client
 import io
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -51,7 +53,11 @@ KRT_VER = "0.19.0"
 KRT_BASE = f"https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v{KRT_VER}/"
 KRT_ZIP = ("KiCadRoutingTools-%s.zip" % KRT_VER, "721479ff5f879593a8cdf328f712066a61e8e1c19ca65c99183052624f4491ed")
 KRT_SO = ("grid_router-linux-x86_64.so", "77b640516d38402b6d6e4a63c32c7806650120d045643ba7fb8441b5b9279c14")
-JRE_URL = "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jre/hotspot/normal/eclipse"
+# Freerouting 2.2.4's classes need Java 25: scripts/lib/env.py's MIN_JAVA_FOR_FREEROUTING, which a test holds equal.
+JAVA_MIN = 25
+JRE_URL = ("https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/"
+           "OpenJDK25U-jre_x64_linux_hotspot_25.0.5.1_2.tar.gz")
+JRE_SHA = "2edef9e4f81ec5ee426d023336d4cfbd7b4644e99884e7a73a6a867b70b17acf"
 UV_VER = "0.13.12"
 UV_URL = f"https://github.com/astral-sh/uv/releases/download/{UV_VER}/uv-x86_64-unknown-linux-gnu.tar.gz"
 UV_SHA = "0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee"
@@ -132,16 +138,23 @@ def default_dir() -> Path:
     return Path(home) / "tools"
 
 
-def java_ok() -> bool:
-    j = shutil.which("java")
-    if not j:
-        return False
+def java_major(java: str | Path) -> int:
+    """The major version `java -version` reports, read as scripts/lib/env.py's java_major reads it ("1.8.0" is 8,
+    a GA release's bare "25" is 25); 0 when it can't be read."""
     try:
-        out = subprocess.run([j, "-version"], capture_output=True, text=True, timeout=30).stderr
-        major = int(out.split('"')[1].split(".")[0])
-        return major >= 17
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        return False
+        out = subprocess.run([str(java), "-version"], capture_output=True, text=True, timeout=30).stderr
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    m = re.search(r'version "(\d+)(?:\.(\d+))?', out)
+    if not m:
+        return 0
+    return int(m.group(2) or 0) if m.group(1) == "1" else int(m.group(1))
+
+
+def java_ok(d: Path) -> bool:
+    """A Java that runs Freerouting, on PATH or fetched here: the places scripts/lib/env.py's find_java looks.
+    The Temurin 21 an older tools.py fetched doesn't count: Freerouting 2.2.4 refuses it."""
+    return any(j and java_major(j) >= JAVA_MIN for j in (shutil.which("java"), *d.glob("jre/*/bin/java")))
 
 
 def uv_found(d: Path) -> bool:
@@ -160,14 +173,14 @@ def have(d: Path) -> dict[str, bool]:
         "kicad": (d / f"kicad-{KICAD}" / "bin" / "kicad-cli").exists(),
         "freerouting": (d / "freerouting" / f"freerouting-{FR_VER}.jar").exists(),
         "krt": (d / "kicad-routing-tools" / f"KiCadRoutingTools-{KRT_VER}" / "plugins" / "rust_router" / "grid_router.so").exists(),
-        "java": java_ok() or any(d.glob("jre/*/bin/java")),
+        "java": java_ok(d),
         "uv": uv_found(d),
         # A desktop's display serves too; a check's sandbox has none, so `install` fetches Xvfb all the same.
         "xvfb": xvfb_found(d) or bool(os.environ.get("DISPLAY")),
     }
 
 
-def fetch_any(urls: list[str], dest: Path, sha: str | None) -> None:
+def fetch_any(urls: list[str], dest: Path, sha: str) -> None:
     """Download the first of urls that answers with the pinned sha256 into dest; exit if none does."""
     why = []
     for url in urls:
@@ -182,14 +195,14 @@ def fetch_any(urls: list[str], dest: Path, sha: str | None) -> None:
             dest.unlink(missing_ok=True)
             why.append(f"{url}: {e}")
             continue
-        if not sha or h.hexdigest() == sha:
+        if h.hexdigest() == sha:
             return
         dest.unlink(missing_ok=True)
         why.append(f"{url}: sha256 {h.hexdigest()} is not the pinned {sha}")
     raise SystemExit("hwde tools: not installing it: " + "; ".join(why))
 
 
-def fetch(url: str, dest: Path, sha: str | None) -> None:
+def fetch(url: str, dest: Path, sha: str) -> None:
     fetch_any([url], dest, sha)
 
 
@@ -323,11 +336,12 @@ def install(d: Path, only: str | None = None) -> None:
             shutil.copy(t / "gr.so", rr / "grid_router-linux-x86_64.so")
             shutil.copy(t / "gr.so", rr / "grid_router.so")
         if want("java"):
-            fetch(JRE_URL, t / "jre.tgz", None)
+            fetch(JRE_URL, t / "jre.tgz", JRE_SHA)
             with tarfile.open(t / "jre.tgz") as tf:
                 top = tf.getnames()[0].split("/")[0]
                 tf.extractall(t / "jre", filter="data")
             (d / "jre").mkdir(exist_ok=True)
+            shutil.rmtree(d / "jre" / top, ignore_errors=True)  # a copy of it that no longer runs
             os.replace(t / "jre" / top, d / "jre" / top)
         if want("uv"):
             fetch(UV_URL, t / "uv.tgz", UV_SHA)
