@@ -2,7 +2,7 @@
 Found building per-block simulation (eng/sim, scripts/sim_blocks.py), branch a33f7/design-sim, 2026-12-02.
 The OPA1678 vendor model (TI SBOMAC3, PSpice dialect) failed its DC
 operating point at scattered corners of a temperature and Monte Carlo
-sweep: 85 °C failed while 84 °C and 86 °C both converged. ngspice printed
+sweep: 85 C failed while 84 C and 86 C both converged. ngspice printed
 "run simulation(s) aborted" but the shared library still came back as a
 normal run with no vectors. Those corners' measures were simply missing,
 with nothing to say why. Two things needed judgement: whether a missing
