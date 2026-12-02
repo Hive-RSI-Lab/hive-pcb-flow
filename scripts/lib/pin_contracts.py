@@ -728,6 +728,8 @@ def findings(parsed: dict, rails: dict[str, float],
                            ": two outputs fight, or a TX meets a TX (unless "
                            "one is tri-stated or open-drain and the symbol "
                            "does not say so)"})
+    # a two-pin diode's place is the part itself ('D3', no pin): the fault
+    # is its orientation, and both pins move with it
     for f in ec.forward_paths(g):
         out.append({"kind": KIND["forward"], "severity": "error",
                     "net": f["nodes"][0], "refs": [f["owner"]],
