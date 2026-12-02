@@ -22,26 +22,38 @@ The schema is eng-ledger/1:
         args: {...}                       # (eng/sim; rerun when check() is
         sets: {C9: 22n}                   # given a sim runner; without one
         result: {...}                     # it is an error unless overridden)
-      - id: decoupling
-        fixed: [C3, C4]                   # values set by rule, not by calc
-        why: "100 nF per supply pin, per the MCU data sheet"
+        limits: [{key: pm_deg, min: 45}]
+        decision: override                # covers not_rerun only; its
+        reason: "..."                     # limits still judge the result
+      - id: bulk
+        fixed: {C3: 22u, C4: 22u}         # values set by rule, not by calc
+        why: "22 uF in and out, per the regulator data sheet"
 
 A target is any name the adapter can read a value for: a refdes, a
 "beam.h". "@T" in args reads T's value: the actual one when the adapter
 gave actuals, else the one the ledger sets. A sets value may be
 {value: V, from: RESULT_KEY, tol: 0.05} to say it is the calc's own pick
-rounded to a preferred value. Every target an entry sets must reach its
-calc: read by an "@T" arg or tied to a result by from: (else the calc
-does not back it, and the entry is invalid).
+rounded to a preferred value (tol at most 0.2). Every target an entry sets
+must reach its calc: read by an "@T" arg whose value moves a checked
+result, or tied to a result by from: (else the calc does not back it, and
+the entry is invalid). A calc entry that sets targets needs something that
+can fail: a limit, a headroom result or a from: tie.
+
+fixed: is a list of targets, or a mapping target: value whose values are
+drift-checked like sets (the mapping is preferred). exempt: is a list.
 
 A limit has min, max or both. Besides the limits, any result key named
-headroom (headroom, tj_headroom_c, headroom_c...) is checked against 0.
+headroom (headroom, tj_headroom_c, headroom_c...) is checked against 0
+(a limit of your own on it replaces that only when it has a min).
 
 check() reruns every entry and returns findings (dicts with kind,
 severity, id, target, msg) and a summary. The calcs inform the designer's
 judgement; an entry may override a failed limit or a value off its calc
 with decision: override and a written reason, which turns the error into
-an info finding.
+an info finding. On a sim entry that nothing reran the override covers
+not_rerun only (its recorded result still meets its limits); an entry's
+overrides: [not_rerun, margin_negative, value_off_calc] names the kinds
+it covers.
 
 Finding kinds (severity):
   value_missing (error)    a required target no entry sets, fixes or exempts
@@ -74,6 +86,9 @@ from eng.units import num
 SCHEMA = "eng-ledger/1"
 TOL = 0.005            # relative: drift and stale result
 SETS_TOL = 0.05        # relative: a sets value against its calc's pick
+MAX_TOL = 0.2          # the loosest tol a sets value may ask for
+PERTURB = 1.1          # "@T" is scaled by this to see it moves a result
+OVERRIDABLE = ("not_rerun", "margin_negative", "value_off_calc")
 MIN_REASON = 12        # characters in an override reason or a fixed why
 _HEADROOM = re.compile(r"(^|_)headroom($|_)")
 
@@ -137,8 +152,10 @@ def _sets(entry: dict) -> dict:
     out = {}
     for t, v in (entry.get("sets") or {}).items():
         if isinstance(v, dict):
-            out[str(t)] = (_val(v.get("value")), v.get("from"),
-                           float(v.get("tol", SETS_TOL)))
+            tol = float(v.get("tol", SETS_TOL))
+            if not 0 <= tol <= MAX_TOL:
+                raise ValueError(f"{t}: tol {tol:g} is outside 0..{MAX_TOL}")
+            out[str(t)] = (_val(v.get("value")), v.get("from"), tol)
         else:
             out[str(t)] = (_val(v), None, SETS_TOL)
     return out
@@ -147,6 +164,18 @@ def _sets(entry: dict) -> dict:
 def _overridden(entry: dict) -> bool:
     return (entry.get("decision") == "override"
             and len(str(entry.get("reason") or "").strip()) >= MIN_REASON)
+
+
+def _fixed(entry: dict) -> dict:
+    """fixed: as target -> value (None: a bare list names no value)."""
+    f = entry.get("fixed") or {}
+    if isinstance(f, dict):
+        return {str(t): _val(v) for t, v in f.items()}
+    return {str(t): None for t in f}
+
+
+def _isnum(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def margin(value: float, limit: dict) -> float | None:
@@ -174,7 +203,7 @@ def _bound(value: float, limit: dict) -> str:
 
 def _invalid_shape(e: dict) -> str | None:
     """Why an entry's fields have the wrong types, else None."""
-    for k, t, what in (("fixed", list, "a list of targets"),
+    for k, t, what in (("fixed", (list, dict), "a list or mapping"),
                        ("exempt", list, "a list of targets"),
                        ("sets", dict, "a mapping target: value"),
                        ("args", dict, "a mapping"),
@@ -185,6 +214,10 @@ def _invalid_shape(e: dict) -> str | None:
     for k in ("calc", "sim"):
         if k in e and not isinstance(e[k], str):
             return f"{k} must be a name"
+    ov = e.get("overrides")
+    if ov is not None and (not isinstance(ov, list)
+                           or not set(ov) <= set(OVERRIDABLE)):
+        return f"overrides must be a list of {', '.join(OVERRIDABLE)}"
     for t, v in (e.get("sets") or {}).items():
         if isinstance(v, dict) and "value" not in v:
             return f"sets {t}: a mapping needs value"
@@ -228,6 +261,33 @@ def _f(kind, sev, eid, msg, target=None, **extra) -> dict:
     return d
 
 
+def _drift(eid, t, v, actuals: dict, tol: float) -> list:
+    """value_drift / target_missing for a target the entry gives value v."""
+    if t not in actuals:
+        return [_f("target_missing", "warn", eid,
+                   f"sets {t}, which the design does not have", target=t)]
+    if actuals[t] is None or _rel(actuals[t], v) > tol:
+        return [_f("value_drift", "error", eid,
+                   f"{t} is {actuals[t]!r} in the design, the ledger "
+                   f"sets {v:g}", target=t, actual=actuals[t], ledger=v)]
+    return []
+
+
+def _moves(e: dict, t: str, actuals, run, res: dict, keys: set) -> bool:
+    """Does any checked result key move when "@T" is scaled by PERTURB?
+    True when it cannot be told (no value, a zero, or the rerun fails)."""
+    own = {k: v for k, (v, _, _) in _sets(e).items()}
+    cur = (actuals or {}).get(t, own.get(t))
+    if not _isnum(cur) or cur == 0:
+        return True
+    try:
+        alt = rerun(e, dict(actuals or {}, **{t: cur * PERTURB}), run)
+    except Exception:  # noqa: BLE001 - the plain rerun's findings stand
+        return True
+    return any(_isnum(res.get(k)) and _isnum(alt.get(k))
+               and _rel(res[k], alt[k]) > 1e-9 for k in keys)
+
+
 def check(ledger: dict, actuals: dict | None = None,
           required: list | None = None, runner: Callable = calcs.run,
           tol: float = TOL, sim_runner: Callable | None = None) -> dict:
@@ -267,6 +327,12 @@ def check(ledger: dict, actuals: dict | None = None,
                                        f"a {kind} entry needs a why"))
                 for t in e.get(kind) or []:
                     covered.setdefault(str(t), kind)
+        for t, v in _fixed(e).items():
+            if v is None and isinstance(e.get("fixed"), dict):
+                findings.append(_f("entry_invalid", "error", eid,
+                                   f"fixed {t}: not a value", target=t))
+            elif v is not None and actuals is not None:
+                findings.extend(_drift(eid, t, v, actuals, tol))
         kind = _kind(e)
         if kind is None:
             if not any(k in e for k in ("fixed", "exempt")):
@@ -278,6 +344,16 @@ def check(ledger: dict, actuals: dict | None = None,
         row = {"id": eid, kind: name, "margins": {}}
         rows.append(row)
         over = _overridden(e)
+        run = runner if kind == "calc" else sim_runner
+        scope = set(e.get("overrides") or (
+            ("not_rerun",) if run is None else OVERRIDABLE))
+
+        def sev(k, over=over, scope=scope):
+            return "info" if over and k in scope else "error"
+
+        def note(k, over=over, scope=scope, e=e):
+            return f"; override: {e['reason']}" if over and k in scope \
+                else ""
         if e.get("decision") == "override" and not over:
             findings.append(_f("override_without_reason", "error", eid,
                                "decision: override needs a reason of at "
@@ -305,27 +381,15 @@ def check(ledger: dict, actuals: dict | None = None,
                 findings.append(_f("entry_invalid", "error", eid,
                                    f"sets {t}: not a value", target=t))
                 continue
-            if actuals is None:
-                continue
-            if t not in actuals:
-                findings.append(_f("target_missing", "warn", eid,
-                                   f"sets {t}, which the design does not "
-                                   "have", target=t))
-            elif actuals[t] is None or _rel(actuals[t], v) > tol:
-                findings.append(_f(
-                    "value_drift", "error", eid,
-                    f"{t} is {actuals[t]!r} in the design, the ledger "
-                    f"sets {v:g}", target=t, actual=actuals[t], ledger=v))
-        run = runner if kind == "calc" else sim_runner
-        sev = "info" if over else "error"
+            if actuals is not None:
+                findings.extend(_drift(eid, t, v, actuals, tol))
         if run is None:
             res = {k: v for k, v in (e.get("result") or {}).items()}
-            findings.append(_f("not_rerun", sev, eid,
+            findings.append(_f("not_rerun", sev("not_rerun"), eid,
                                f"sim {name}: no sim runner, so nothing "
-                               "reran it" + (
-                                   f"; override: {e['reason']}" if over
-                                   else "; override with a reason to let "
-                                   "its recorded result stand")))
+                               "reran it" + (note("not_rerun") or (
+                                   "; override with a reason to let "
+                                   "its recorded result stand"))))
         else:
             try:
                 res = rerun(e, actuals, run)
@@ -337,34 +401,56 @@ def check(ledger: dict, actuals: dict | None = None,
         for t, (v, key, stol) in sets.items():
             if key is None or v is None:
                 continue
-            if key not in res:
+            if not _isnum(res.get(key)):
                 findings.append(_f("entry_invalid", "error", eid,
                                    f"sets {t} from {key!r}, which "
-                                   f"{name} does not return", target=t))
+                                   f"{name} does not return a number "
+                                   "for", target=t))
             elif _rel(res[key], v) > stol:
                 findings.append(_f(
-                    "value_off_calc", sev, eid,
+                    "value_off_calc", sev("value_off_calc"), eid,
                     f"{t} = {v:g} is {_rel(res[key], v):.1%} off the "
                     f"calc's {key} {res[key]:.4g} (tol {stol:.0%})"
-                    + (f"; override: {e['reason']}" if over else ""),
-                    target=t))
+                    + note("value_off_calc"), target=t))
         lims = [lim for lim in e.get("limits") or []]
-        named = {lim.get("key") for lim in lims if isinstance(lim, dict)}
+        named = {lim.get("key") for lim in lims
+                 if isinstance(lim, dict) and "min" in lim}
         lims += [{"key": k, "min": 0, "auto": True} for k in res
                  if _HEADROOM.search(str(k)) and k not in named
-                 and isinstance(res[k], (int, float))
-                 and not isinstance(res[k], bool)]
+                 and _isnum(res[k])]
+        ties = {key for _, (_, key, _) in sets.items() if key}
+        if sets and not lims and not ties:
+            findings.append(_f(
+                "entry_invalid", "error", eid,
+                f"sets {', '.join(sets)} but nothing here can fail: add "
+                "a limit on a result, or tie a value to a result with "
+                "from:"))
+        elif kind == "calc" and run is not None:
+            checked = {lim.get("key") for lim in lims
+                       if isinstance(lim, dict)} | ties
+            for t in sorted(reads & {t for t, (_, k, _) in sets.items()
+                                     if k is None}):
+                if not _moves(e, t, actuals, run, res, checked):
+                    findings.append(_f(
+                        "entry_invalid", "error", eid,
+                        f"reads @{t}, but no checked result of {name} "
+                        f"moves with it ({', '.join(map(str, sorted(checked)))}): "
+                        "limit a result that depends on it", target=t))
         for lim in lims:
             key = lim.get("key") if isinstance(lim, dict) else None
-            if key not in res or isinstance(res.get(key), bool):
+            if key not in res or not _isnum(res.get(key)):
                 findings.append(_f("entry_invalid", "error", eid,
                                    f"limit on {key!r}, which {name} "
                                    "does not return a number for"))
                 continue
             try:
                 m = margin(res[key], lim)
-            except ValueError:
-                m = None
+            except (TypeError, ValueError):
+                findings.append(_f(
+                    "entry_invalid", "error", eid,
+                    f"limit on {key}: a bound is not a number "
+                    f"(min {lim.get('min')!r}, max {lim.get('max')!r})"))
+                continue
             if m is None:
                 findings.append(_f("entry_invalid", "error", eid,
                                    f"limit on {key}: give min or max"))
@@ -374,14 +460,11 @@ def check(ledger: dict, actuals: dict | None = None,
                 bound = ("below 0, a headroom" if lim.get("auto") else
                          "breaks " + _bound(res[key], lim))
                 findings.append(_f(
-                    "margin_negative", sev, eid,
+                    "margin_negative", sev("margin_negative"), eid,
                     f"{key} = {res[key]:.4g} {bound} (margin {m:.1%})"
-                    + (f"; override: {e['reason']}" if over else ""),
-                    key=key, margin=m))
+                    + note("margin_negative"), key=key, margin=m))
         for k, v in (e.get("result") or {}).items():
-            if k in res and isinstance(v, (int, float)) \
-                    and not isinstance(v, bool) \
-                    and isinstance(res[k], (int, float)) \
+            if k in res and _isnum(v) and _isnum(res[k]) \
                     and _rel(res[k], v) > tol:
                 findings.append(_f("result_stale", "warn", eid,
                                    f"recorded {k} {v:.4g}, rerun gives "
@@ -435,8 +518,11 @@ def fill(ledger: dict, actuals: dict | None = None,
         ms = {}
         for lim in e.get("limits") or []:
             k = lim.get("key") if isinstance(lim, dict) else None
-            if k in res and not isinstance(res[k], bool):
-                m = margin(res[k], lim)
+            if k in res and _isnum(res[k]):
+                try:
+                    m = margin(res[k], lim)
+                except (TypeError, ValueError):
+                    continue        # check() reports the bad bound
                 if m is not None:
                     ms[k] = round(m, 4)
         if ms:

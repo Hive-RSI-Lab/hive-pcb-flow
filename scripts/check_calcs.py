@@ -20,13 +20,14 @@ with eng.ledger.check and reports each finding as a violation:
   target_missing, result_stale, value_unreadable        warning
 
 Parts that need a calc: fitted R, L, C, F and FB parts that are not 0R
-(not RV, RT, crystals or connectors), except a supply cap: one that
-kicad/decoupling.json lists, or a capacitor of at most 1 uF from a ground
+(not RV, RT, crystals or connectors), except a supply cap: a capacitor of
+at most 1 uF that kicad/decoupling.json lists, or one from a ground
 net to a supply net (a power pin on it, or a rail name such as +3V3, VDD,
 VBUS_5V; not a SENSE, ADC, FB, DIV or MON net). Bulk caps above 1 uF need
-a calc or a fixed entry with a why. An entry may still set an exempt part,
-and then it is checked. A part whose value the gate cannot read still
-needs its entry (and warns). A board without a ledger has nothing to
+a calc or a fixed entry with its value and a why (fixed: {C1: 47u} is
+drift-checked). An entry may still set an exempt part, and then it is
+checked. A part whose value the gate cannot read (even a listed
+decoupling cap) still needs its entry (and warns). A board without a ledger has nothing to
 judge (not a pass) unless --require-ledger makes that an error: the
 schematic stages pass it, the board-wide verify does not (golden and
 older boards have no ledger).
@@ -133,9 +134,9 @@ def actuals_and_required(nl: dict, decoupling: set = frozenset()
             continue
         if v is None:
             unreadable.append(ref)      # still needs its entry: drift
-        elif v == 0 or (ref.startswith("C") and (
-                ref in decoupling or (v <= SUPPLY_CAP_MAX * 1.001
-                                      and _supply_cap(ref, nl["nets"])))):
+        elif v == 0 or (ref.startswith("C") and v <= SUPPLY_CAP_MAX * 1.001
+                        and (ref in decoupling
+                             or _supply_cap(ref, nl["nets"]))):
             continue
         required.append(ref)
     return actuals, required, unreadable
@@ -162,6 +163,9 @@ def check(pcb: Path | None, netlist: Path | None = None,
         parse_netlist(netlist), decoupling_caps(decoupling))
     if ledger is not None:
         where, files = ledger, _ledger_files(ledger)
+        if not files:
+            raise checklib.CheckError(
+                f"--ledger {ledger}: no calcs.yaml or calcs.d/*.yaml there")
     else:
         where, files = ledger_files(pcb or netlist)
     if not files:

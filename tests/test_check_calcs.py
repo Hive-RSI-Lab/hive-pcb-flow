@@ -223,3 +223,48 @@ def test_golden_mutant_fires_and_the_golden_is_quiet():
     assert p["status"] == "pass" and "nothing_to_judge" in p
     p, _ = check_calcs.run(["--netlist", str(net), "--require-ledger"])
     assert errs(p) == [("ledger_missing", None)]
+
+
+def test_a_listed_bulk_cap_still_needs_a_calc(board, tmp_path):
+    """decoupling.json exempts a cap of at most 1 uF; a 22 uF one listed
+    there is bulk and still needs its entry."""
+    parts = PARTS + [("C7", "22uF", [("SW", "passive"), ("FB", "passive")],
+                      False)]
+    pcb = board(parts)
+    dec = tmp_path / "decoupling.json"
+    dec.write_text(json.dumps({"associations": [{"cap": "C7"}]}))
+    p, _ = check_calcs.run(["--pcb", str(pcb), "--decoupling", str(dec)])
+    assert ("value_missing", "C7") in errs(p)
+
+
+def test_an_explicit_empty_ledger_is_an_error(board, tmp_path):
+    pcb = board()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(check_calcs.checklib.CheckError):
+        check_calcs.run(["--pcb", str(pcb), "--ledger", str(empty)])
+
+
+def test_fixed_values_drift(board):
+    led = yaml.safe_load(yaml.safe_dump(LEDGER))
+    led["entries"][3]["fixed"] = {"C1": "47u"}
+    assert _run(board(ledger=led))["status"] == "pass"
+    parts = [(r, "22uF" if r == "C1" else v, n, d) for r, v, n, d in PARTS]
+    assert errs(_run(board(parts, led))) == [("value_drift", "C1")]
+
+
+def test_the_mutant_ledger_is_quiet_on_its_own_inductor(tmp_path):
+    """The quiet twin: the mutant's ledger with L1 back at the golden's
+    value passes against the golden netlist, so only the drift fires."""
+    golden = SCRIPTS.parent / "tests" / "golden"
+    led = yaml.safe_load((golden / "mutants" / "calcs-drift-inductor"
+                          / "design" / "calcs.yaml").read_text())
+    net = golden / "netlist" / "usbbuck4.net"
+    l1 = check_calcs.parse_netlist(net)["components"]["L1"]["value"]
+    for e in led["entries"]:
+        if "L1" in (e.get("sets") or {}):
+            e["sets"]["L1"] = l1
+    (tmp_path / "calcs.yaml").write_text(yaml.safe_dump(led))
+    p, _ = check_calcs.run(["--netlist", str(net), "--ledger",
+                            str(tmp_path / "calcs.yaml")])
+    assert errs(p) == [], json.dumps(p["violations"], indent=1)

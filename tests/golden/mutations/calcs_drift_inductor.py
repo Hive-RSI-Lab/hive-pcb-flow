@@ -5,8 +5,8 @@ AP63203 buck's inductor at 10 uH from the buck calc, but the schematic
 still carries L1 = 4.7 uH, so the value drifted from the calc that backs
 it. Must be caught by check_calcs (kind "value_drift", ref L1). The
 golden netlist ships beside the board unchanged; every other part that
-needs a calc has a fixed entry with a why. Quiet twin: the clean ledger
-in tests/test_check_calcs.py.
+needs a calc has a fixed entry with its value and a why. Quiet twin: the
+same ledger with L1 at 4.7 uH (tests/test_check_calcs.py).
 """
 import sys
 from pathlib import Path
@@ -28,10 +28,15 @@ LEDGER = {
                   "l": "@L1"},
          "sets": {"L1": "10u"},
          "limits": [{"key": "ripple_frac", "max": 0.4}]},
-        {"id": "rest", "fixed": ["C5", "C7", "C8", "C9", "C10", "C11",
-                                 "C12", "C13", "R1", "R3", "R4"],
-         "why": "values from the AP63203 and STM32 data sheets' "
-                "typical applications"},
+        {"id": "buck-caps", "fixed": {"C5": "10u", "C10": "10u",
+                                      "C11": "22u", "C13": "4.7u"},
+         "why": "the AP63203 data sheet's typical application: 10 uF in, "
+                "22 uF out"},
+        {"id": "mcu-parts", "fixed": {"C7": "22p", "C8": "22p", "C9": "100n",
+                                      "C12": "100n", "R1": "10k",
+                                      "R3": "1.5k", "R4": "1k"},
+         "why": "the STM32F103 data sheet's crystal, reset and BOOT0 "
+                "parts; R4 the LED's 1 k"},
     ],
 }
 

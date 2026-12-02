@@ -40,12 +40,17 @@ with the requirement, the calc and its args, the result, the limits and their
 margins, and the target (a refdes, or any named quantity) it sets. `check()`
 reruns it against the design's actual values and fails on a required value
 with no entry, a drifted value, a negative margin or a value off its calc;
-an entry may override the last two with `decision: override` and a written
-reason. The calc must see every target it sets (an `"@T"` arg or a
-`from:` result), and any result key named `headroom` must be >= 0. An entry
-backed by a solver says `sim: NAME` instead of `calc:`;
+an entry may override them with `decision: override` and a written
+reason (`overrides:` narrows it to named kinds). The calc must see every
+target it sets (an `"@T"` arg that moves a limited result, or a `from:`
+result with `tol` up to 0.2), an entry must be able to fail (a limit, a
+headroom result or a `from:` tie), and any result key named `headroom` must
+be >= 0 unless a limit on it gives its own min. A value fixed by a table or
+a rule goes under `fixed:` with its `why`, as a mapping (`{C1: 47u}`, drift
+checked). An entry backed by a solver says `sim: NAME` instead of `calc:`;
 `check(..., sim_runner=)` reruns it; without a runner it is an error unless
-overridden with a reason. Targets are bare names (`R6`, `beam.h`). pcb-flow's
+overridden with a reason, and that override covers only the rerun: the
+recorded result still has to meet its limits. Targets are bare names (`R6`, `beam.h`). pcb-flow's
 adapter is `scripts/check_calcs.py` (`design/calcs.yaml` and
 `design/calcs.d/*.yaml` beside the board or the netlist, or one level up;
 supply caps of 1 uF or less need no entry, bulk caps above it do).

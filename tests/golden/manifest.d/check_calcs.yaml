@@ -1,7 +1,7 @@
 # A seeded drift for check_calcs (D3, the calc gate). The mutant ships the
 # golden usbbuck4.net beside the board and a design/calcs.yaml that sizes
-# L1 at 10 uH; the schematic still has 4.7 uH. Quiet twin:
-# tests/test_check_calcs.py.
+# L1 at 10 uH; the schematic still has 4.7 uH. Quiet twin: the same
+# ledger with L1 at 4.7 uH (tests/test_check_calcs.py).
 mutants:
   calcs-drift-inductor:
     board: usbbuck4

@@ -57,11 +57,13 @@ not a supply cap of 1 uF or less) gets an entry in
 architect's budget is `design/calcs.yaml`): `req`, `calc` (`scripts/eng_calc.py
 list`), `args` (`"@R5"` reads a part's value), `sets` and `limits`. The calc
 must see each part it sets: read it as an arg (`r_top: "@R5"`) or tie it to
-a result (`R6: {value: 3.24k, from: r_bot_for_vout_ohm, tol: 0.02}`). A
-value the datasheet's table or a rule fixes goes under `fixed:` with its
-`why`; so does a bulk cap above 1 uF that no calc sizes. Then `scripts/eng_calc.py ledger fill design/calcs.d/<sheet>.yaml`
-and fix each negative margin or value off its calc, or keep it with
-`decision: override` and a reason (a datasheet's application circuit is one).
+a result (`R6: {value: 3.24k, from: r_bot_for_vout_ohm, tol: 0.02}`). Each
+entry needs a limit that can fail. A value the datasheet's table or a rule
+fixes goes under `fixed: {C1: 47u}` with its `why`; so does a bulk cap
+above 1 uF that no calc sizes. Then `scripts/eng_calc.py ledger fill
+design/calcs.d/<sheet>.yaml` and fix each negative margin or value off its
+calc, or keep it with `decision: override` and a reason (a datasheet's
+application circuit is one).
 
 ## Verify before returning (all four)
 1. Rebuild: run your generator (venv python) - it must write the sheet.

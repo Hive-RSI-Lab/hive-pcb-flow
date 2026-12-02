@@ -224,3 +224,97 @@ def test_bad_yaml_is_a_value_error(tmp_path):
     p.write_text("entries: [\n  - id: a\n")
     with pytest.raises(ValueError):
         L.load(p)
+
+
+def test_an_entry_that_cannot_fail_backs_nothing():
+    """Reading @R5 with no limit, headroom or from: tie lets any R5 pass."""
+    led = {"entries": [{"id": "fb", "calc": "fb",
+                        "args": {"vref": 0.8, "r_top": "@R5", "vout": 3.3},
+                        "sets": {"R5": 1}}]}
+    res = L.check(led, {"R5": 1}, ["R5"])
+    assert kinds(res) == ["entry_invalid"]
+    assert "nothing here can fail" in res["findings"][0]["msg"]
+
+
+def test_a_read_target_must_move_a_checked_result():
+    """The buck's duty limit does not depend on L1, so it backs no L1."""
+    led = {"entries": [{"id": "l", "calc": "buck",
+                        "args": {"vin_max": 28, "vout": 3.3, "iout": 3,
+                                 "fsw": "570k", "l": "@L1"},
+                        "sets": {"L1": "6.8u"},
+                        "limits": [{"key": "d_max", "max": 0.9}]}]}
+    res = L.check(led, {"L1": 6.8e-6}, ["L1"])
+    bad = [f for f in res["findings"] if f["kind"] == "entry_invalid"]
+    assert [f["target"] for f in bad] == ["L1"]
+    led["entries"][0]["limits"].append({"key": "ripple_frac", "max": 0.4})
+    assert kinds(L.check(led, {"L1": 6.8e-6}, ["L1"])) == []
+
+
+def test_a_sim_override_covers_not_rerun_only():
+    """The override lets the recorded result stand; it still has to meet
+    its limits unless overrides: names margin_negative too."""
+    e = {"id": "loop", "sim": "regulator", "args": {"c": "@C9"},
+         "sets": {"C9": "22n"}, "limits": [{"key": "pm_deg", "min": 45}],
+         "result": {"pm_deg": 30.0}, "decision": "override",
+         "reason": "loop measured on the bench, see the log"}
+    res = L.check({"entries": [e]}, {"C9": 22e-9}, ["C9"])
+    assert kinds(res) == ["margin_negative"]
+    assert kinds(res, "info") == ["not_rerun"]
+    e2 = dict(e, overrides=["not_rerun", "margin_negative"])
+    res = L.check({"entries": [e2]}, {"C9": 22e-9}, ["C9"])
+    assert kinds(res) == []
+    bad = dict(e, overrides=["value_drift"])
+    assert kinds(L.check({"entries": [bad]}, {"C9": 22e-9}, ["C9"])) == [
+        "entry_invalid", "value_missing"]
+
+
+def test_a_max_only_limit_keeps_the_headroom_check():
+    """theta 40 puts Tj at 129.6 C, 4.6 C over: a max-only limit keeps the
+    auto headroom >= 0 check; a user min of -10 replaces it."""
+    led = {"entries": [{
+        "id": "ldo", "calc": "ldo",
+        "args": {"vin": 12, "vout": 3.3, "iout": 0.2,
+                 "theta_ja": "@U3.theta", "t_amb": 60},
+        "sets": {"U3.theta": 40},
+        "limits": [{"key": "tj_headroom_c", "max": 100}]}]}
+    res = L.check(led, {"U3.theta": 40}, [])
+    assert "margin_negative" in kinds(res)
+    led["entries"][0]["limits"] = [{"key": "tj_headroom_c", "min": -10}]
+    assert "margin_negative" not in kinds(L.check(led, {"U3.theta": 40}, []))
+
+
+def test_tol_is_capped():
+    led = copy.deepcopy(BUCK)
+    led["entries"][1]["sets"]["R6"] = {"value": 1, "tol": 1e9,
+                                       "from": "r_bot_for_vout_ohm"}
+    res = L.check(led, dict(ACT, R6=1), REQ)
+    assert any(f["kind"] == "entry_invalid" and "tol" in f["msg"]
+               for f in res["findings"])
+
+
+@pytest.mark.parametrize("pm, bound, msg", [
+    (None, 45, "does not return a number"),
+    ("52 deg", 45, "does not return a number"),
+    (52.0, "abc", "bound is not a number"),
+])
+def test_a_non_number_is_a_finding_not_a_crash(pm, bound, msg):
+    e = {"id": "loop", "sim": "regulator", "args": {"c": "@C9"},
+         "sets": {"C9": "22n"}, "limits": [{"key": "pm_deg", "min": bound}],
+         "result": {"pm_deg": pm}, "decision": "override",
+         "reason": "loop measured on the bench, see the log"}
+    res = L.check({"entries": [e]}, {"C9": 22e-9}, ["C9"])
+    assert any(f["kind"] == "entry_invalid" and msg in f["msg"]
+               for f in res["findings"])
+    L.fill({"entries": [e]}, {"C9": 22e-9},
+           sim_runner=lambda n, a: {"pm_deg": pm})
+
+
+def test_fixed_values_are_drift_checked():
+    led = copy.deepcopy(BUCK)
+    led["entries"][2]["fixed"] = {"C3": "100n", "C4": "100n"}
+    assert kinds(L.check(led, ACT, REQ)) == []
+    drift = L.check(led, dict(ACT, C4=1e-8), REQ)
+    assert [(f["kind"], f.get("target")) for f in drift["findings"]] == [
+        ("value_drift", "C4")]
+    led["entries"][2]["fixed"]["C3"] = "big"
+    assert "entry_invalid" in kinds(L.check(led, ACT, REQ))

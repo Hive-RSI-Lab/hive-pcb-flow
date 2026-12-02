@@ -15,17 +15,20 @@ entries:
   limits:
   - key: ripple_frac
     max: 0.4
-- id: rest
+- id: buck-caps
   fixed:
-  - C5
-  - C7
-  - C8
-  - C9
-  - C10
-  - C11
-  - C12
-  - C13
-  - R1
-  - R3
-  - R4
-  why: values from the AP63203 and STM32 data sheets' typical applications
+    C5: 10u
+    C10: 10u
+    C11: 22u
+    C13: 4.7u
+  why: 'the AP63203 data sheet''s typical application: 10 uF in, 22 uF out'
+- id: mcu-parts
+  fixed:
+    C7: 22p
+    C8: 22p
+    C9: 100n
+    C12: 100n
+    R1: 10k
+    R3: 1.5k
+    R4: 1k
+  why: the STM32F103 data sheet's crystal, reset and BOOT0 parts; R4 the LED's 1 k
