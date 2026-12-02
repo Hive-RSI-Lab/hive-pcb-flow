@@ -1,0 +1,308 @@
+"""Regulator testbench: start-up, load step and loop phase margin.
+
+Parent: a feedback loop around a plant, broken for its loop gain
+
+In full: a feedback loop around a plant, broken at one point for its
+loop gain and driven by large steps for its transient. The switching
+regulators use the averaged peak-current-mode model (Ridley 1991): the
+inductor current follows the control voltage through the sampling double
+pole at fsw/2, so the model is exact below about fsw/3 and says nothing about
+ripple or subharmonics. The LDO is an output-pole-compensated error amp and
+pass element. Both run in milliseconds per point, so the bench can sweep
+tolerances.
+
+p keys (SI units; * = required):
+    topology*   "buck" | "boost" | "ldo"
+    vin*        input volts; vin_min / vin_max vary it (default +-0)
+    vout*       the rail's target; vout_tol its allowed error (0.03)
+    iout*       full load A; i_lo the step's low end (0.1 iout)
+    vref        feedback reference (0.8, assumed for a fixed-output part);
+                vref_tol; rtop / rbot the divider (from vout/vref when
+                absent: a fixed part's internal divider); r_tol (0.01)
+    l, dcr, l_tol     inductor (switchers)*
+    cout*, esr, cout_tol   output cap after DC-bias derating
+    fsw         switching frequency (switchers)*
+    gm, ro_ea, rc, cc, chf   transconductance error amp and type II network;
+                when rc/cc are absent the bench designs them for crossover
+                at fsw/10 (boost: below the RHP zero) and says so
+    ri          comp volts per inductor amp (1/ilim); ilim (1.6 iout);
+                dmax (0.95 buck, 0.9 boost); q_sample (1.0, Ridley's Q)
+    tss, uvlo, vin_ramp, en_delay   start-up timing
+    isat        inductor saturation current: bounds the start-up peak
+    pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
+    tol keys    any of the above may arrive pre-varied in p["tol"]
+
+Measures: vout_ss (light load), vout_hi (full load), load_reg, vout_su_max,
+t_start, il_pk, iin_pk, vout_dip / step_dip (the step's undershoot below
+the full-load level it settles to, a fraction of vout), vout_ovs / step_ovs
+(the release's overshoot above the light-load level), ts_step (settling to
+1% after the step), loop_fc_hz, loop_pm_deg, loop_gm_db. Step bounds are
+deltas, so load regulation and reference error are not counted twice.
+"""
+from __future__ import annotations
+
+import math
+
+from eng.sim.blocks._common import Defaults, tol_entry
+
+
+def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri):
+    """Type II values that put crossover at fsw/10 (and below a quarter of
+    a boost's RHP zero), zero at fc/8, pole at fsw/2: the textbook
+    peak-current-mode design, used only when the design gives none."""
+    beta = vref / vout
+    fc = fsw / 10
+    duty = 1 - vin / vout if top == "boost" else vout / vin
+    if top == "boost":
+        rload = vout / iout
+        frhp = rload * (1 - duty) ** 2 / (2 * math.pi * l)
+        fc = min(fc, frhp / 4)
+        rc = 2 * math.pi * fc * cout * ri / (beta * gm * (1 - duty))
+    else:
+        rc = 2 * math.pi * fc * cout * ri / (beta * gm)
+    cc = 1 / (2 * math.pi * rc * fc / 8)
+    chf = 1 / (2 * math.pi * rc * fsw / 2)
+    d.assumed.append(f"compensation designed by the bench: Rc {rc:.4g} ohm, "
+                     f"Cc {cc:.4g} F, Chf {chf:.4g} F for crossover "
+                     f"{fc:.4g} Hz (the part's own network was not given)")
+    return rc, cc, chf, fc
+
+
+_SW_COMMON = """
+Rsrc vs vin {rsrc}
+Cin vin 0 {cin}
+Rtop fbt fb {rtop}
+Rbot fb 0 {rbot}
+Gea 0 comp ref fb {gm}
+Roea comp 0 {ro_ea}
+Rc comp cz {rc}
+Cc cz 0 {cc}
+Chf comp 0 {chf}
+Dhi comp chi dclamp
+Vchi chi 0 {1.2*ri*ilim}
+Dlo clo comp dclamp
+Vclo clo 0 0
+.model dclamp D(IS=1e-12 N=0.05)
+Bicr icr 0 V=min({ilim}, max(0, V(comp)/{ri}))
+Rf icr icn {rf}
+Lf icn icf {lf}
+Cf icf 0 {cf}
+Bd d 0 V=max(0, min({dmax}, {kp}*(V(icf)-I(VL))))
+Bil ilm 0 V=I(VL)
+Biin iin 0 V=-I(Vsrc)
+Cout out ce {cout}
+Resr ce 0 {esr}
+"""
+
+_BUCK = """
+Bsw sw 0 V=V(d)*V(vin)
+Bdraw vin 0 I=V(d)*I(VL)
+L1 sw lx {l}
+Rl lx lm {dcr}
+VL lm out DC 0
+"""
+
+_BOOST = """
+L1 vin lx {l}
+Rl lx lm {dcr}
+VL lm sw DC 0
+Bsw sw 0 V=(1-V(d))*V(out)
+Bfeed out 0 I=-(1-V(d))*I(VL)
+"""
+
+_LDO = """
+Rsrc vs vin {rsrc}
+Cin vin 0 {cin}
+Rtop fbt fb {rtop}
+Rbot fb 0 {rbot}
+Gea 0 g ref fb {gea}
+Rea g 0 {rea}
+Cea g 0 {cea}
+Bpass vin pm I=min({ilim}, min(max(0, V(g)), max(0, V(vin)-V(out))/{rdo}))
+VL pm out DC 0
+Bil ilm 0 V=I(VL)
+Biin iin 0 V=-I(Vsrc)
+Cout out ce {cout}
+Resr ce 0 {esr}
+"""
+
+_TRAN = """
+Vsrc vs 0 PWL(0 0 {vin_ramp} {vin})
+Bref ref 0 V={vref}*min(1, max(0, (time-{ten})/{tss}))
+Vinj out fbt DC 0
+Vild ild 0 PWL(0 {i_lo} {tstep} {i_lo} {tstep+tr} {iout} {tstep2} {iout} {tstep2+tr} {i_lo})
+Bload out 0 I=V(ild)*max(0, min(1, V(out)/{0.5*vout}))
+.param ten={vin_ramp*min(1, uvlo/vin)+en_delay}
+.tran {tmax} {tstop} 0 {tmax}
+.meas tran vout_ss AVG v(out) FROM={tstep-0.25*thold} TO={tstep}
+.meas tran vout_su_max MAX v(out) FROM=0 TO={tstep}
+.meas tran t_90 WHEN v(out)={0.9*vout} RISE=1
+.meas tran il_pk MAX v(ilm) FROM=0 TO={tstop}
+.meas tran iin_pk MAX v(iin) FROM=0 TO={tstep}
+.meas tran vout_dip MIN v(out) FROM={tstep} TO={tstep2}
+.meas tran vout_hi AVG v(out) FROM={tstep2-0.25*thold} TO={tstep2}
+.meas tran vout_ovs MAX v(out) FROM={tstep2} TO={tstop}
+"""
+
+_AC = """
+Vsrc vs 0 DC {vin}
+Vref ref 0 DC {vref}
+Vinj out fbt DC 0 AC 1
+Vild ild 0 DC {iout}
+Bload out 0 I=V(ild)*max(0, min(1, V(out)/{0.5*vout}))
+.ac dec 40 {fmin} {fmax}
+"""
+
+
+def bench(p: dict) -> dict:
+    d = Defaults(p)
+    top = p["topology"]
+    if top not in ("buck", "boost", "ldo"):
+        raise ValueError(f"regulator topology {top!r}: buck, boost or ldo")
+    vin, vout, iout = float(p["vin"]), float(p["vout"]), float(p["iout"])
+    if top == "boost" and vout <= vin:
+        raise ValueError("boost with vout <= vin")
+    if top != "boost" and vout >= vin:
+        raise ValueError(f"{top} with vout >= vin")
+    vref = d.get("vref", 0.8, "fixed-output part: internal divider")
+    rbot = d.get("rbot", 100e3, "internal divider")
+    rtop = p.get("rtop") or rbot * (vout / vref - 1)
+    cout = float(p["cout"])
+    esr = d.get("esr", 5e-3, "ceramic output cap")
+    # the limit acts on the inductor (switchers) or pass device current;
+    # a boost's inductor carries iout / (1 - D)
+    il_full = iout * vout / vin if top == "boost" else iout
+    ilim = d.get("ilim", 1.6 * il_full, "no current limit given")
+    params = {"vin": vin, "vout": vout, "iout": iout,
+              "i_lo": d.get("i_lo", 0.1 * iout, "load step 10%-100%"),
+              "vref": vref, "rtop": rtop, "rbot": rbot, "cout": cout,
+              "esr": esr, "ilim": ilim,
+              "rsrc": d.get("rsrc", 0.01, "source impedance"),
+              "cin": d.get("cin", 10e-6, "input cap"),
+              "uvlo": d.get("uvlo", 0.7 * min(p.get("vin_min", vin), vin),
+                            "UVLO"),
+              "vin_ramp": d.get("vin_ramp", 1e-3, "input ramp"),
+              "en_delay": d.get("en_delay", 0.0, "enable at UVLO"),
+              "tss": d.get("tss", 1e-3 if top != "ldo" else 2e-4,
+                           "soft start"),
+              "tr": 1e-6}
+    params["tr"] = max(1e-7, (iout - params["i_lo"]) / d.get(
+        "slew", 1e6, "load slew A/s"))
+    models = [{"ref": p.get("ref", ""), "mpn": p.get("mpn", ""),
+               "source": "generic",
+               "model": "averaged peak current mode" if top != "ldo"
+               else "output-pole LDO"}]
+    if top == "ldo":
+        ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic")
+        beta = vref / vout
+        a0gm = 2 * math.pi * ugf * cout / beta
+        rea = 1e6
+        params.update(gea=a0gm / rea, rea=rea,
+                      cea=1 / (2 * math.pi * rea * 3 * ugf),
+                      rdo=d.get("vdo", 0.3, "dropout at full load") / iout)
+        fc_est = ugf
+        body_dut = _LDO
+    else:
+        fsw, l = float(p["fsw"]), float(p["l"])
+        gm = d.get("gm", 200e-6, "error amp gm, generic")
+        ri = d.get("ri", 1.0 / ilim, "comp 1 V at the current limit")
+        duty = vout / vin if top == "buck" else 1 - vin / vout
+        if p.get("rc") and p.get("cc"):
+            rc, cc = p["rc"], p["cc"]
+            chf = p.get("chf") or 1 / (2 * math.pi * rc * fsw / 2)
+            fc_est = fsw / 10
+        else:
+            rc, cc, chf, fc_est = _design_comp(top, d, vin, vout, vref, iout,
+                                               l, cout, fsw, gm, ri)
+        q = d.get("q_sample", 1.0, "sampling Q, slope compensation unknown")
+        wn = math.pi * fsw
+        cf = 1e-9
+        lf = 1 / (wn * wn * cf)
+        vk = vin if top == "buck" else vout
+        params.update(fsw=fsw, l=l, dcr=d.get("dcr", 0.03, "inductor DCR"),
+                      gm=gm, ro_ea=d.get("ro_ea", 10e6, "error amp ro"),
+                      rc=rc, cc=cc, chf=chf, ri=ri,
+                      dmax=d.get("dmax", 0.95 if top == "buck" else 0.9,
+                                 "max duty"),
+                      kp=2 * math.pi * 4 * fsw * l / vk,
+                      rf=math.sqrt(lf / cf) / q, lf=lf, cf=cf)
+        body_dut = _SW_COMMON + (_BUCK if top == "buck" else _BOOST)
+        models[0]["duty_nom"] = round(duty, 4)
+    ten = params["vin_ramp"] * min(1, params["uvlo"] / vin) + \
+        params["en_delay"]
+    thold = max(40 / fc_est, 20 * params["tr"])
+    params["thold"] = thold
+    params["tstep"] = ten + 1.5 * params["tss"] + thold
+    params["tstep2"] = params["tstep"] + thold
+    params["tstop"] = params["tstep2"] + thold
+    params["tmax"] = thold / 400
+    params["fmin"] = fc_est / 1e3
+    params["fmax"] = p.get("fsw", 30 * fc_est) / 2 if top != "ldo" \
+        else 30 * fc_est
+    tol = dict(p.get("tol") or {})
+    if p.get("vin_min") is not None or p.get("vin_max") is not None:
+        lo, hi = p.get("vin_min", vin), p.get("vin_max", vin)
+        tol.setdefault("vin", {"lo": lo, "hi": hi, "source": "input range"})
+    if p.get("l_tol"):
+        tol.setdefault("l", tol_entry(p["l_tol"], "inductor tolerance"))
+    tol.setdefault("cout", tol_entry(d.get("cout_tol", 0.2, "MLCC"),
+                                     "output cap tolerance",
+                                     p.get("cout_tol") is None))
+    tol.setdefault("vref", tol_entry(d.get("vref_tol", 0.015, "Vref"),
+                                     "reference tolerance",
+                                     p.get("vref_tol") is None))
+    if p.get("rtop") is not None:
+        rt = d.get("r_tol", 0.01, "divider resistors")
+        tol.setdefault("rtop", tol_entry(rt, "divider"))
+        tol.setdefault("rbot", tol_entry(rt, "divider"))
+    vt, dv = d.get("vout_tol", 0.03, "rail accuracy"), d.get(
+        "step_dv", 0.05, "load-step window")
+    ovs = d.get("overshoot", 0.05, "start-up overshoot")
+    band = d.get("settle_band", 0.01, "settle band")
+    bounds = [
+        {"measure": "vout_ss", "min": f"vout*{1 - vt}",
+         "max": f"vout*{1 + vt}", "why": f"rail within +-{vt:.0%}"},
+        {"measure": "vout_su_max", "max": f"vout*{1 + ovs}",
+         "why": f"start-up overshoot under {ovs:.0%}"},
+        {"measure": "vout_hi", "min": f"vout*{1 - vt}",
+         "max": f"vout*{1 + vt}",
+         "why": f"rail within +-{vt:.0%} at full load"},
+        {"measure": "step_dip", "max": dv,
+         "why": f"load step dip under {dv:.0%} of vout"},
+        {"measure": "step_ovs", "max": dv,
+         "why": f"load release overshoot under {dv:.0%} of vout"},
+        {"measure": "loop_pm_deg", "min": d.get("pm_min", 45, "PM floor"),
+         "why": "phase margin"},
+        {"measure": "t_start", "min": 0, "why": "the rail comes up"},
+    ]
+    if p.get("isat"):
+        bounds.append({"measure": "il_pk", "max": p["isat"],
+                       "why": "inductor peak under its saturation current"})
+    if p.get("t_start_max"):
+        bounds.append({"measure": "t_start", "max": p["t_start_max"],
+                       "why": "start-up time"})
+    tran = body_dut + _TRAN
+    ac = body_dut + _AC
+    post_tran = [
+        {"expr": "t_90 - (vin_ramp*min(1, uvlo/vin) + en_delay)",
+         "name": "t_start"},
+        {"expr": "(vout_hi - vout_dip) / vout", "name": "step_dip"},
+        {"expr": "(vout_ovs - vout_ss) / vout", "name": "step_ovs"},
+        {"expr": "(vout_ss - vout_hi) / vout", "name": "load_reg"},
+        {"settle": {"vector": "v(out)", "final": "vout_hi",
+                    "band": f"{band}*vout", "t0": "tstep",
+                    "t1": "tstep2"}, "name": "ts_step"}]
+    return {
+        "id": p.get("id", f"{p.get('ref', 'U?')}:regulator"),
+        "kind": "regulator",
+        "analyses": [
+            {"name": "tran", "deck": tran, "vectors": ["time", "v(out)"],
+             "post": post_tran, "timeout": 60},
+            {"name": "loop", "deck": ac,
+             "vectors": ["frequency", "v(out)", "v(fbt)"],
+             "post": [{"loop": {"ret": "v(out)", "inj": "v(fbt)"},
+                       "name": "loop"}]}],
+        "params": params, "tol": tol,
+        "tolerance": p.get("tolerance", {"analysis": "wca"}),
+        "bounds": bounds, "models": models, "assumed": d.assumed,
+    }

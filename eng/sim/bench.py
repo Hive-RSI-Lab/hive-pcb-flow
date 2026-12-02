@@ -1,0 +1,475 @@
+"""Bench: a spec (JSON) -> decks -> one result (JSON) with margins.
+
+Parent: checking a parametrised model against bounds over its tolerances
+
+In full: evaluating a parametrised model against bounds over its
+tolerance and temperature range, where the model is a solver run. The
+solver, the deck language and the domain sit behind the spec; this module
+knows only parameters, decks, measures and bounds.
+
+Spec (every key but id and analyses optional):
+    id          "U3:regulator"; kind "regulator" | "stage" | ...
+    analyses    [{"name", "deck": body text using {param},
+                  "vectors": [names] (for post), "post": [post steps],
+                  "timeout": s, "ngbehavior"?: "psa"}]
+                                          one deck per analysis per point
+    params      {name: nominal}           every {name} the decks use
+    tol         {name: rel | [lo_rel, hi_rel] | {"tol", "dist", "source",
+                  "assumed"} | {"lo", "hi"}}  varied parameters
+    tc          {name: ppm/K}             value(T) = nom (1 + tc (T - 25))
+    temps       [t_min, t_max] (deg C)    adds "temp" as a varied parameter;
+                                          .temp follows it, so device models
+                                          see it too
+    tolerance   {"analysis": "wca"|"corners"|"mc"|null, "n", "seed", "step",
+                 "mc": n}  "mc" adds an n-draw Monte Carlo beside a wca or
+                 corners run: its statistics and yield go in result["mc"],
+                 the checks stay on the worst case
+    bounds      [{"measure", "min"?, "max"?, "why"}]; min/max may be an
+                expression over params ("0.97*vout")
+    models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
+    assumed     ["what was not read from the design", ...]
+
+Post steps (Python on returned vectors, each adds one measure):
+    {"loop": {"ret": "v(out)", "inj": "v(inj)"}, "name": "loop"}
+        -> loop_fc_hz, loop_pm_deg, loop_gm_db, loop_t_lf_db
+    {"settle": {"vector": "v(out)", "final": expr, "band": expr,
+                "t0": expr, "t1"?: expr}, "name": "ts"}
+    {"value": {"vector": "onoise_total"}, "name": "noise_rms"}
+    {"band": {"vector": "v(out)", "f_ref": expr?, "drop_db": 3},
+     "name": "ac"}  -> ac_gain_db, ac_f_lo_hz, ac_f_hi_hz, ac_peak_db
+    {"expr": "vmax/vout - 1", "name": "overshoot"}  over measures + params
+
+Result:
+    {"schema", "id", "kind", "status": "pass"|"finding"|"reported"|"error",
+     ("reported": it ran but the spec gave no bounds to judge),
+     "checks": [{"measure", "nom", "min", "max", "lo_bound", "hi_bound",
+                 "margin", "margin_rel", "ok", "why", "note"?}],
+     "nominal": {measure: value}, "spread": eng.tolerance rows,
+     "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
+     "converge"?: {"retried", "rescued"} (runs that did not converge and
+     were run again with the CONVERGE options; the rest are run_errors),
+     "decks": {analysis: nominal deck text}}
+A failed bound is a finding: the result says by how much and at which
+parameters, and the caller decides. Nothing here raises on a bad design;
+a bad spec raises ValueError before any run.
+"""
+from __future__ import annotations
+
+import ast
+import math
+import operator
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from eng import tolerance as tol_mod
+from eng import sim as sim_mod
+from eng.sim import deck as deck_mod
+from eng.sim import post as post_mod
+
+SCHEMA = "eng/sim-bench/1"
+T_NOM = 25.0
+DEFAULT_STEP = 1e-2  # SPICE measures carry solver noise; 1e-3 is too fine
+# a run that did not converge is run again with each of these in turn: a
+# vendor model's operating point can fail at one point and pass a hair away
+# from it, and which setting rescues it varies point to point
+CONVERGE = [".options method=gear",
+            ".options method=gear reltol=1e-4",
+            ".options method=gear\n.optran 1 1 1 1u 1m 1",
+            ".options reltol=1e-4 gmin=1e-10"]
+
+# ---------------------------------------------------------------- expressions
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv, ast.Pow: operator.pow,
+        ast.USub: operator.neg, ast.UAdd: operator.pos}
+_FUNCS = {"abs": abs, "min": min, "max": max, "sqrt": math.sqrt,
+          "log10": math.log10, "exp": math.exp}
+
+
+def expr(text, env: dict) -> float | None:
+    """A number, or arithmetic over env names (+ - * / ** and abs min max
+    sqrt log10 exp). A name missing from env gives None."""
+    if text is None or isinstance(text, (int, float)):
+        return text
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return float(n.value)
+        if isinstance(n, ast.Name):
+            v = env.get(n.id, env.get(n.id.lower()))
+            if v is None:
+                raise KeyError(n.id)
+            return float(v)
+        if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
+            return _OPS[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and type(n.op) in _OPS:
+            return _OPS[type(n.op)](ev(n.operand))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
+                and n.func.id in _FUNCS and not n.keywords:
+            return float(_FUNCS[n.func.id](*[ev(a) for a in n.args]))
+        raise ValueError(f"not allowed in a bench expression: {text!r}")
+
+    try:
+        return ev(ast.parse(str(text), mode="eval"))
+    except KeyError:
+        return None
+    except ZeroDivisionError:
+        return None
+
+
+# ---------------------------------------------------------------- spec
+
+def _params(spec: dict) -> dict[str, tol_mod.Param]:
+    out = {}
+    nominal = spec.get("params", {})
+    for name, t in (spec.get("tol") or {}).items():
+        if name not in nominal:
+            raise ValueError(f"{spec['id']}: tol on unknown param {name!r}")
+        nom = float(nominal[name])
+        if isinstance(t, (int, float)):
+            p = tol_mod.make_param(name, nom, float(t))
+        elif isinstance(t, (list, tuple)):
+            p = tol_mod.make_param(name, nom, float(t[0]), float(t[1]))
+        elif "lo" in t:
+            p = tol_mod.Param(name, nom, float(t["lo"]), float(t["hi"]),
+                              t.get("dist", "uniform"), t.get("source", ""),
+                              bool(t.get("assumed")))
+        else:
+            tt = t["tol"]
+            lo, hi = (tt, tt) if isinstance(tt, (int, float)) else tt
+            p = tol_mod.make_param(name, nom, float(lo), float(hi),
+                                   t.get("dist", "uniform"),
+                                   t.get("source", ""), bool(t.get("assumed")))
+        out[name] = p
+    temps = spec.get("temps")
+    if temps and len(temps) > 1 and max(temps) > min(temps):
+        lo, hi = float(min(temps)), float(max(temps))
+        out["temp"] = tol_mod.Param("temp", min(max(T_NOM, lo), hi), lo, hi,
+                                    "uniform", "temperature range")
+    return out
+
+
+_POST_SUFFIX = {"loop": ("_fc_hz", "_pm_deg", "_gm_db", "_t_lf_db"),
+                "band": ("_gain_db", "_f_lo_hz", "_f_hi_hz", "_peak_db")}
+
+
+def validate(spec: dict) -> None:
+    if not spec.get("id") or not spec.get("analyses"):
+        raise ValueError("a bench spec needs an id and analyses")
+    seen: dict[str, str] = {}
+    for an in spec["analyses"]:
+        names = deck_mod.measure_names(an["deck"])
+        names += [p["name"] + s for p in an.get("post", [])
+                  for s in _POST_SUFFIX.get(next(iter(
+                      k for k in p if k != "name")), ("",))]
+        for n in names:
+            if n in seen:
+                raise ValueError(f"{spec['id']}: measure {n!r} in both "
+                                 f"{seen[n]} and {an['name']}")
+            seen[n] = an["name"]
+    for k in spec.get("params", {}):
+        deck_mod.check_param_name(k)
+    for b in spec.get("bounds", []):
+        if b["measure"].lower() not in seen:
+            raise ValueError(f"{spec['id']}: bound on {b['measure']!r}, "
+                             "which no analysis measures")
+
+
+def _point_params(spec: dict, point: dict) -> tuple[dict, float]:
+    vals = dict(spec.get("params", {}))
+    vals.update({k: v for k, v in point.items() if k != "temp"})
+    temp = float(point.get("temp", T_NOM))
+    for k, ppm in (spec.get("tc") or {}).items():
+        if k in vals:
+            vals[k] = vals[k] * (1 + ppm * 1e-6 * (temp - T_NOM))
+    return vals, temp
+
+
+def decks_for(spec: dict, point: dict) -> list[str]:
+    vals, temp = _point_params(spec, point)
+    # "ngbehavior": "psa" runs the deck in ngspice's PSpice compatibility
+    # mode (a vendor model in that dialect); the solver reads it off the
+    # title line
+    return [deck_mod.render(an["deck"], vals, temp=temp, title=(
+        f"*ngbehavior {an['ngbehavior']} " if an.get("ngbehavior") else "")
+        + f"{spec['id']} {an['name']}") for an in spec["analyses"]]
+
+
+# ---------------------------------------------------------------- post
+
+def _post(an: dict, res: dict, env: dict) -> dict:
+    out = {}
+    vec = res.get("vectors") or {}
+    for p in an.get("post", []):
+        name = p["name"]
+        try:
+            if "loop" in p:
+                a = p["loop"]
+                f = vec.get("frequency")
+                r, i = vec.get(a["ret"].lower()), vec.get(a["inj"].lower())
+                if f and r and i:
+                    m = post_mod.loop_margins(f, r, i)
+                    for k, mk in (("fc_hz", "crossover_hz"),
+                                  ("pm_deg", "phase_margin_deg"),
+                                  ("gm_db", "gain_margin_db"),
+                                  ("t_lf_db", "t_lf_db")):
+                        if m[mk] is not None:
+                            out[f"{name}_{k}"] = m[mk]
+            elif "settle" in p:
+                a = p["settle"]
+                t, y = vec.get("time"), vec.get(a["vector"].lower())
+                final, band = expr(a["final"], env), expr(a["band"], env)
+                t0 = expr(a.get("t0", 0), env)
+                t1 = expr(a.get("t1"), env)
+                if t and y and final is not None and band is not None:
+                    v = post_mod.settle_time(t, y, final, band, t0 or 0.0, t1)
+                    if v is not None:
+                        out[name] = v
+            elif "band" in p:
+                a = p["band"]
+                f, h = vec.get("frequency"), vec.get(a["vector"].lower())
+                if f and h:
+                    m = post_mod.band_edges(f, h, expr(a.get("f_ref"), env),
+                                            float(a.get("drop_db", 3.0)))
+                    for k in ("gain_db", "f_lo_hz", "f_hi_hz", "peak_db"):
+                        if m[k] is not None:
+                            out[f"{name}_{k}"] = m[k]
+            elif "value" in p:
+                v = vec.get(p["value"]["vector"].lower())
+                if v:
+                    x = v[-1]
+                    out[name] = abs(complex(*x)) if isinstance(x, list) \
+                        else float(x)
+            elif "expr" in p:
+                v = expr(p["expr"], {**env, **out})
+                if v is not None and math.isfinite(v):
+                    out[name] = v
+        except (ValueError, ZeroDivisionError, OverflowError):
+            continue
+    return out
+
+
+# ---------------------------------------------------------------- running
+
+class _Runner:
+    def __init__(self, spec, solver, workers, timeout):
+        self.spec, self.solver = spec, solver
+        self.workers, self.timeout = workers, timeout
+        self.runs = 0
+        self.warnings: list[str] = []
+        self.errors: list[str] = []
+        self.missing: dict[str, int] = {}
+        self.points = 0
+        self.retried = 0
+        self.rescued = 0
+
+    def _converge(self, decks: list[str], res: list[dict], vectors,
+                  tmo) -> None:
+        """Rerun the decks that did not converge, down the CONVERGE list,
+        in place."""
+        todo = [i for i, r in enumerate(res) if r.get("status") == "error"
+                and str(r.get("error", "")).startswith("no convergence")]
+        self.retried += len(todo)
+        for opts in CONVERGE:
+            if not todo:
+                break
+            tried = [d.rstrip().rsplit("\n", 1)[0] + "\n" + opts + "\n.end\n"
+                     for d in (decks[i] for i in todo)]
+            again = sim_mod.run_parallel(self.solver, tried,
+                                         workers=self.workers,
+                                         vectors=vectors, timeout=tmo)
+            self.runs += len(tried)
+            left = []
+            for i, r in zip(todo, again):
+                if r.get("status") == "ok":
+                    res[i] = r
+                    self.rescued += 1
+                else:
+                    left.append(i)
+            todo = left
+
+    def batch(self, points: list[dict]) -> list[dict]:
+        ans = self.spec["analyses"]
+        decks = [d for p in points for d in decks_for(self.spec, p)]
+        vectors = sorted({v for an in ans for v in an.get("vectors", [])})
+        tmo = max([an.get("timeout", self.timeout) for an in ans])
+        res = sim_mod.run_parallel(self.solver, decks, workers=self.workers,
+                                   vectors=vectors or None, timeout=tmo)
+        self.runs += len(decks)
+        self._converge(decks, res, vectors or None, tmo)
+        out = []
+        for i, p in enumerate(points):
+            vals, temp = _point_params(self.spec, p)
+            env = {**vals, "temp": temp}
+            m: dict = {}
+            for j, an in enumerate(ans):
+                r = res[i * len(ans) + j]
+                d = decks[i * len(ans) + j]
+                if r.get("status") != "ok":
+                    self.errors.append(f"{an['name']}: {r.get('error')}")
+                    continue
+                for w in r.get("engine_warning", []):
+                    if w not in self.warnings:
+                        self.warnings.append(w)
+                chk = deck_mod.check_measures(d, r)
+                for n in chk["missing"]:
+                    self.missing[n] = self.missing.get(n, 0) + 1
+                m.update(r.get("measures", {}))
+                m.update(_post(an, r, {**env, **m}))
+            for an in ans:  # expr posts may read other analyses' measures
+                for p_ in an.get("post", []):
+                    if "expr" in p_ and p_["name"] not in m:
+                        m.update(_post({"post": [p_]}, {}, {**env, **m}))
+            out.append({k: v for k, v in m.items()
+                        if v is not None and math.isfinite(v)})
+        self.points += len(points)
+        return out
+
+
+def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
+    lo, hi = expr(b.get("min"), env), expr(b.get("max"), env)
+    c = {"measure": b["measure"].lower(), "nom": row.get("nom"),
+         "min": row.get("min", row.get("nom")),
+         "max": row.get("max", row.get("nom")),
+         "lo_bound": lo, "hi_bound": hi, "why": b.get("why", "")}
+    if None in (c["nom"], c["min"], c["max"]):
+        c.update(ok=False, margin=None, margin_rel=None,
+                 note="measure did not come back at nominal")
+        return c
+    margins = []
+    if lo is not None:
+        margins.append((c["min"] - lo, abs(lo)))
+    if hi is not None:
+        margins.append((hi - c["max"], abs(hi)))
+    if margins:
+        m, scale = min(margins)
+        c["margin"] = m
+        c["margin_rel"] = m / scale if scale else None
+        c["ok"] = m >= 0
+    else:
+        c.update(margin=None, margin_rel=None, ok=True)
+    if missing:
+        c["ok"] = False
+        c["note"] = (f"missing at {missing} varied point(s): the event it "
+                     "measures did not happen there")
+    if row.get("min_at") and not c["ok"]:
+        c["worst_at"] = row["min_at"] if lo is not None and \
+            c["min"] - lo == c["margin"] else row.get("max_at")
+    return c
+
+
+def _monte_carlo(spec: dict, params: dict, run: "_Runner", n: int,
+                 seed: int) -> dict:
+    """n draws on top of a worst-case run: per-measure statistics and the
+    yield against the bounds evaluated at nominal parameters."""
+    nominal_pt = {k: p.nom for k, p in params.items()}
+    vals, temp = _point_params(spec, nominal_pt)
+    env = {**vals, "temp": temp}
+    pts = tol_mod.mc_points(params, n, seed)
+    res = run.batch(pts)
+    bounds = [{"measure": b["measure"], "min": expr(b.get("min"), env),
+               "max": expr(b.get("max"), env)}
+              for b in spec.get("bounds", [])]
+    ms = sorted({m for r in res for m in r})
+    out: dict = {"n": n, "seed": seed,
+                 "measures": {m: tol_mod.stats([r.get(m) for r in res])
+                              for m in ms}}
+    ok_all = [True] * len(res)
+    per = {}
+    for b in bounds:
+        hits = [tol_mod._within(b, r.get(b["measure"].lower()))
+                for r in res]
+        per[b["measure"]] = sum(hits) / len(hits) if hits else 0.0
+        ok_all = [a and h for a, h in zip(ok_all, hits)]
+    out["yield"] = {"all": sum(ok_all) / len(ok_all) if ok_all else 0.0,
+                    "per_measure": per}
+    return out
+
+
+def run_bench(spec: dict, *, solver=None, workers: int | None = None,
+              timeout: float = 60.0) -> dict:
+    """Run one bench spec; see the module docstring for both shapes."""
+    t0 = time.monotonic()
+    validate(spec)
+    solver = solver or sim_mod.get("ngspice")
+    out = {"schema": SCHEMA, "id": spec["id"], "kind": spec.get("kind", ""),
+           "models": spec.get("models", []),
+           "assumed": spec.get("assumed", [])}
+    if not solver.available():
+        out.update(status="error", error=f"solver {solver.name} unavailable")
+        return out
+    run = _Runner(spec, solver, workers, timeout)
+    nominal_pt = {k: p.nom for k, p in _params(spec).items()}
+    out["decks"] = {an["name"]: d for an, d in
+                    zip(spec["analyses"], decks_for(spec, nominal_pt))}
+    params = _params(spec)
+    tcfg = spec.get("tolerance") or {}
+    analysis = tcfg.get("analysis", "wca" if params else None)
+    if analysis and params:
+        res = tol_mod.analyse(params, analysis=analysis,
+                              n=int(tcfg.get("n", 200)),
+                              seed=int(tcfg.get("seed", 1)),
+                              batch=run.batch,
+                              step=float(tcfg.get("step", DEFAULT_STEP)))
+        res.pop("samples", None)
+        nominal = res["nominal"]
+        spread = res["measures"]
+        out["tolerance"] = {"analysis": analysis, "params": res["params"],
+                            **({"n": res["n"]} if "n" in res else {})}
+        out["top3"] = {m: [{"param": t["param"], "norm": t["norm"]}
+                           for t in v] for m, v in res["top3"].items() if v}
+        if tcfg.get("mc") and analysis != "mc":
+            out["mc"] = _monte_carlo(spec, params, run, int(tcfg["mc"]),
+                                     int(tcfg.get("seed", 1)))
+    else:
+        nominal = run.batch([{}])[0]
+        spread = {m: {"nom": v, "min": v, "max": v}
+                  for m, v in nominal.items()}
+    vals, temp = _point_params(spec, nominal_pt)
+    env = {**vals, "temp": temp, **nominal}
+    checks = [_check(b, spread.get(b["measure"].lower(),
+                                   {"nom": nominal.get(b["measure"].lower())}),
+                     env, run.missing.get(b["measure"].lower(), 0))
+              for b in spec.get("bounds", [])]
+    out.update(nominal=nominal, spread=spread, checks=checks,
+               runs=run.runs, warnings=run.warnings[:8],
+               elapsed_s=round(time.monotonic() - t0, 3))
+    if run.missing:
+        out["missing_measures"] = run.missing
+    if run.retried:
+        out["converge"] = {"retried": run.retried, "rescued": run.rescued}
+    if run.errors and not nominal:
+        out.update(status="error", error="; ".join(sorted(set(
+            run.errors)))[:800])
+    else:
+        if run.errors:
+            out["run_errors"] = sorted(set(run.errors))[:8]
+        # nothing judged is not a pass: the measures are there to read
+        out["status"] = ("reported" if not checks else "pass"
+                         if all(c["ok"] for c in checks) else "finding")
+    return out
+
+
+def run_benches(specs: list[dict], *, solver=None, workers: int | None =
+                None, timeout: float = 60.0) -> list[dict]:
+    """Benches side by side: each gets a share of the worker budget, and a
+    bad spec becomes an error result instead of stopping the rest."""
+    if not specs:
+        return []
+    total = workers or sim_mod.default_workers()
+    par = min(len(specs), total)
+    share = max(1, total // par)
+
+    def one(spec):
+        try:
+            return run_bench(spec, solver=solver, workers=share,
+                             timeout=timeout)
+        except (ValueError, KeyError, TypeError) as exc:
+            return {"schema": SCHEMA, "id": spec.get("id", "?"),
+                    "kind": spec.get("kind", ""), "status": "error",
+                    "error": f"bad spec: {type(exc).__name__}: {exc}"}
+
+    with ThreadPoolExecutor(par) as ex:
+        return list(ex.map(one, specs))

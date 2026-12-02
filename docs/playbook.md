@@ -191,6 +191,15 @@ weighed like any other report:
   regulator rather than its highest supply (a USB-PD sink's VDDD) gets a
   row in `reference/io_supply.yaml` or `io_supply` in constraints, or the
   io scenarios drive its pins at VBUS.
+- `scripts/sim_blocks.py --workspace <ws>`: one bench per functional
+  block, read from the netlist: regulators (start-up, load step, loop
+  phase margin), op-amp stages and filters (gain, bandwidth, noise),
+  clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. Worst
+  case or Monte Carlo over tolerance and temperature, all in parallel, in
+  seconds. A vendor model is used where `reference/spice_models.yaml` has
+  one, and its absence is said. `reports/sim_blocks.json` gives each
+  block's margins; a failed bound is a finding, never a veto (exit 0).
+  The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
   against a USB PD source (`lib/pdsource.py`: slewed steps behind a cable,
   a source that cannot sink, a hard reset). Same netlist model as
