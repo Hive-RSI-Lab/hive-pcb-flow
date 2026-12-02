@@ -1034,9 +1034,7 @@ def test_the_five_board_checks_run_with_their_inputs(tmp_path):
     assert argv["check_courtyard"] == ["check_courtyard.py", "--pcb", pcb]
     assert argv["check_body_clash"] == [
         "check_body_clash.py", "--pcb", pcb, "--constraints", str(empty),
-        "--parts", str(tmp_path / "run" / "no-parts"),
         "--model-dir", str(repo / "hw" / "lib.3dshapes")]
-    assert not (tmp_path / "run" / "no-parts").exists()
     for s in ("check_model_fit", "check_antenna"):
         assert argv[s] == [f"{s}.py", "--pcb", pcb, "--constraints", str(empty)]
     assert argv["check_converter"][-2:] == [

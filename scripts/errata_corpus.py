@@ -49,7 +49,8 @@ board (check_converter with reference/converter_limits.yaml, rails from net
 names and feedback dividers), and check_body_clash and check_model_fit on
 the board with KIPRJMOD at the revision's own board folder, so
 ${KIPRJMOD} models resolve as in KiCad (check_body_clash also gets the
-checkout's *.3dshapes folders as --model-dir and no parts/). A catch for another script is reported as not run. A board
+checkout's *.3dshapes folders as --model-dir, and no --parts). A catch
+for another script is reported as not run. A board
 older than KiCad 8 (KiCad 5's `module` footprints, which geom doesn't read,
 or KiCad 6/7's `fp_text reference`, which placelib reads no reference from,
 #1123) is first brought to the current format by `kicad-cli pcb upgrade` on a copy in the run
@@ -648,12 +649,11 @@ def _check_courtyard(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
 
 def _check_body_clash(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     """The 3D bodies against each other, the holes and the outline (#1540).
-    --parts names a folder that does not exist (no foreign parts/ is read);
+    No --parts (no foreign parts/ is read, so no drawn overhang is excused);
     the checkout's *.3dshapes folders are --model-dir, and audit() points
     KIPRJMOD at the revision's own board folder (MODEL_CHECKS)."""
     return ["check_body_clash.py", "--pcb", str(_pcb(b, rev, repo, empty)),
-            "--constraints", str(empty), "--parts", str(empty.parent / "no-parts"),
-            *_model_dirs(repo)]
+            "--constraints", str(empty), *_model_dirs(repo)]
 
 
 def _check_model_fit(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
