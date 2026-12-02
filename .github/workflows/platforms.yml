@@ -47,9 +47,9 @@ jobs:
       # Known here, so left out (run 46909523924 ran them all: 16 failed, 294 passed, 1 h 36 min):
       #   12 tests fail on the ERC rule same_local_global_label that KiCad 10.0.8 adds: the PPA has 10.0.8, and
       #     the pin is 10.0.6. #1549 says what moving the pin takes; x86_64 runs them on 10.0.6.
-      #   hdi_maze's two live mazes route more than the exact counts recorded on the tower, the same on both jobs
-      #     here (wlcsp49 46 of 49 against 45, fbga153 106 of 153 against 102), so not a platform's doing;
-      #     smoke.yml skips them (no KRT). Together they take 85 min. HDI_MAZE, at the top.
+      #   hdi_maze's two live mazes route more than their recorded counts (wlcsp49 46 of 49 against 45, fbga153
+      #     106 of 153 against 102), the same on both jobs here and on the tower: the record is stale on main,
+      #     where smoke.yml skips them (no KRT), #1665. Together they take 85 min. HDI_MAZE, at the top.
       # A step limit, and -v -rfEs to name a slow or failed test.
       - name: the smoke flows on this KiCad (bin/pcb-flow test-smoke)
         timeout-minutes: 120
