@@ -152,6 +152,26 @@ def test_unreadable_value_warns(board):
     assert errs(p) == [("value_missing", "R11")]
 
 
+def test_unreadable_value_on_a_set_part_is_drift(board):
+    """only errors fail, so an unreadable value must still be an error
+    when an entry sets that part (here a fixed: one)"""
+    parts = [p if p[0] != "C1" else ("C1", "TBD", p[2], False)
+             for p in PARTS]
+    p = _run(board(parts))
+    assert ("value_drift", "C1") in errs(p) and p["status"] == "violations"
+
+
+def test_warning_only_passes_with_exit_0(board, tmp_path):
+    led = yaml.safe_load(yaml.safe_dump(LEDGER))
+    led["entries"][0]["result"] = {"ripple_frac": 0.01}     # stale record
+    pcb = board(ledger=led)
+    out = tmp_path / "r.json"
+    assert check_calcs.main(["--pcb", str(pcb), "--out", str(out)]) == 0
+    p = json.loads(out.read_text())
+    assert p["status"] == "pass" and errs(p) == []
+    assert [v["severity"] for v in p["violations"]] == ["warning"]
+
+
 def test_bulk_and_signal_caps_need_a_calc(board):
     parts = PARTS + [
         ("C20", "10uF", [("+3V3", "passive"), ("GND", "passive")], False),
