@@ -39,8 +39,10 @@ jobs:
           bin/pcb-flow tools 2>&1 | tee "$RUNNER_TEMP/tools.log"
       - name: bin/pcb-flow check
         run: bin/pcb-flow check > "$RUNNER_TEMP/check.json"
+      # x86_64's smoke job takes ~13 min; a step limit names a hung test (-v) instead of holding the job 3 h.
       - name: the smoke flows on this KiCad (bin/pcb-flow test-smoke)
-        run: bin/pcb-flow test-smoke -rs
+        timeout-minutes: 45
+        run: bin/pcb-flow test-smoke -rs -v
         env:
           GIT_AUTHOR_NAME: ci
           GIT_AUTHOR_EMAIL: ci@localhost
@@ -83,9 +85,17 @@ jobs:
             git clone -q $env:REPO pf && cd pf && git checkout -q $env:SHA
             uname -m; command -v kicad-cli Xvfb java uv || true
             bin/pcb-flow tools
-            bin/pcb-flow check > check.json
-            GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@localhost GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@localhost bin/pcb-flow test-smoke -rs'
+            bin/pcb-flow check > check.json'
           "@
           $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script.Replace("`r", '')))
+          wsl.exe -d pcb -u root -- bash -c "echo $b | base64 -d | bash"
+          exit $LASTEXITCODE
+      - name: the smoke flows on this KiCad (bin/pcb-flow test-smoke)
+        timeout-minutes: 45
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          $script = "su - hive -c 'cd pf && GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@localhost GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@localhost bin/pcb-flow test-smoke -rs -v'"
+          $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script))
           wsl.exe -d pcb -u root -- bash -c "echo $b | base64 -d | bash"
           exit $LASTEXITCODE
