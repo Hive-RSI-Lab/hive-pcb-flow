@@ -363,7 +363,8 @@ lint)
 	cd "$here"
 	# A published copy carries no tests/ (publish doesn't ship them): lint the
 	# code it does carry rather than fail on the missing folder.
-	dirs="eng scripts bin"
+	dirs="scripts bin"
+	[ -d eng ] && dirs="eng $dirs"
 	[ -d tests ] && dirs="$dirs tests"
 	exec "$py" -m ruff check "$@" $dirs
 	;;
