@@ -9,6 +9,7 @@ the clean artifacts are the false side: each is false unless a triage entry
 judges it a real defect of that artifact, with a reason.
 
 Parent: mutation testing of checks
+Domains: requirements
 
 Nothing here knows what an artifact is. A domain adapter supplies:
 

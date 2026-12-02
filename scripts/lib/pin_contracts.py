@@ -1,6 +1,7 @@
 """Pin contracts for a parsed netlist: the pcb-flow adapter of eng/contracts.py.
 
-Parent: interface contract checking on a connection graph (eng/contracts.py).
+Parent: interface contract checking on a connection graph
+Domains: requirements, digital
 This file only says what a netlist's parts are in that graph and which
 contracts the common control pins carry; the checks are eng's.
 

@@ -33,7 +33,8 @@ scan:
             lib/thermalfv, lib/viastub, lib/coupledline, lib/emboard, lib/emantenna,
             lib/emvia, lib/emloss, lib/empalace, lib/emsolve, lib/sparam,
             lib/isotables, lib/copperpath, lib/case_limits, lib/bgalib,
-            lib/castellation, lib/netconn, lib/pdsource, lib/diode_vr]
+            lib/castellation, lib/netconn, lib/pdsource, lib/diode_vr,
+            lib/pin_contracts]
 
 skip:   # never listed (plumbing, tests, the toolchain probe)
   # fnmatch: * also matches /, so these cover every eng/ subpackage (eng/sim, ...)

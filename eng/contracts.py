@@ -2,6 +2,7 @@
 around it, checked on a graph of nodes, terminals and two-terminal elements.
 
 Parent: interface contract checking on a connection graph
+Domains: requirements, digital
 
 It is design by contract on a graph: the same check as "every input port of
 a block is driven" in RTL lint, "every valve pilot line has a defined
