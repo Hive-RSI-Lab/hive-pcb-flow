@@ -1,0 +1,123 @@
+name: platforms
+# A fresh account's path on the platforms besides the Hive's own Linux x86_64: `bin/pcb-flow tools`, then
+# `bin/pcb-flow check`, then the smoke flows on the KiCad it found. docs/tools.md's Platforms table says what
+# each one ran here.
+#   linux-aarch64: GitHub's arm64 runner, what an Apple silicon Mac's Linux VM or Windows on ARM's WSL 2 is.
+#     KiCad 10 and Xvfb come from the system (the root step `pcb-flow tools` prints); the rest is fetched.
+#   windows-wsl2: a fresh Ubuntu 24.04 in WSL 2 on Windows Server 2025, as a non-root user with nothing
+#     installed beyond the image: everything is fetched, KiCad's AppImage and Debian's Xvfb included.
+# Weekly, and on a PR that touches what it tests.
+on:
+  schedule:
+    - cron: "41 7 * * 1"
+  pull_request:
+    paths: [bin/tools.py, bin/pcb-flow, bin/xvfb-private, scripts/check_env.py, scripts/lib/env.py, requirements.lock, .github/workflows/platforms.yml]
+  workflow_dispatch:
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  # Both jobs leave out hdi_maze's two live mazes (see linux-aarch64's smoke step).
+  HDI_MAZE: >-
+    --deselect=tests/test_hdi_maze.py::test_live_wlcsp49_maze_stops_at_4_of_49
+    --deselect=tests/test_hdi_maze.py::test_live_fbga153_maze_stops_at_51_of_153
+jobs:
+  linux-aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: the root step `pcb-flow tools` prints on aarch64 (KiCad's PPA, Xvfb)
+        run: |
+          uname -m
+          python3 -c 'import sys; sys.path.insert(0, "bin"); import tools; print(tools.ARM_KICAD_STEP); print(tools.ARM_XVFB_STEP)' > "$RUNNER_TEMP/steps.sh"
+          cat "$RUNNER_TEMP/steps.sh"
+          bash -e "$RUNNER_TEMP/steps.sh"
+          kicad-cli version
+      - name: bin/pcb-flow tools
+        run: |
+          command -v cargo && cargo --version || echo "no cargo on this runner"
+          bin/pcb-flow tools 2>&1 | tee "$RUNNER_TEMP/tools.log"
+      - name: bin/pcb-flow check
+        run: bin/pcb-flow check > "$RUNNER_TEMP/check.json"
+      # Known here, so left out (run 46909523924 ran them all: 16 failed, 294 passed, 1 h 36 min):
+      #   12 tests fail on the ERC rule same_local_global_label that KiCad 10.0.8 adds: the PPA has 10.0.8, and
+      #     the pin is 10.0.6. #1549 says what moving the pin takes; x86_64 runs them on 10.0.6.
+      #   hdi_maze's two live mazes route more than their recorded counts (wlcsp49 46 of 49 against 45, fbga153
+      #     106 of 153 against 102), the same on both jobs here and on the tower: the record is stale on main,
+      #     where smoke.yml skips them (no KRT), #1665. Together they take 85 min. HDI_MAZE, at the top.
+      # A step limit, and -v -rfEs to name a slow or failed test.
+      - name: the smoke flows on this KiCad (bin/pcb-flow test-smoke)
+        timeout-minutes: 120
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@localhost
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@localhost
+        run: |
+          known=(
+            tests/test_golden.py::test_golden_erc_clean
+            tests/test_kc_gate.py::test_kc_erc_clean_on_goldens
+            tests/test_kc_gate.py::test_gate_erc_passes_goldens
+            tests/test_kc_gate.py::test_gate_cli_exit_codes
+            tests/test_intake.py::test_intake_golden_board_runs_every_gate
+            tests/test_orchestrator.py::test_dryrun_p4_p8_with_kill_and_resume
+            tests/test_schgen.py::test_smoke_hierdemo_full
+            tests/test_sheet_instances.py::test_smoke_three_instances_round_trip
+          )
+          bin/pcb-flow test-smoke -rfEs -v "${known[@]/#/--deselect=}" $HDI_MAZE
+
+  windows-wsl2:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - name: a fresh Ubuntu 24.04 in WSL 2
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $env:WSL_UTF8 = '1'
+          wsl.exe --version
+          $img = "$env:RUNNER_TEMP\ubuntu.tar.gz"
+          # curl.exe, not Invoke-WebRequest: Windows PowerShell's progress bar slows a large download to a crawl.
+          curl.exe -fsSL --retry 3 -o $img 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          (Get-FileHash -Algorithm SHA256 $img).Hash
+          wsl.exe --import pcb "$env:RUNNER_TEMP\pcb" $img --version 2
+          wsl.exe -l -v
+          wsl.exe -d pcb -u root -- uname -a
+      - name: bin/pcb-flow tools and check, as a plain user
+        shell: powershell
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $env:WSL_UTF8 = '1'
+          # Only what clones the module and makes a user is root's; pcb-flow fetches the rest into the user's HOME.
+          $script = @"
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git ca-certificates; }
+          id hive >/dev/null 2>&1 || useradd -m -s /bin/bash hive
+          su - hive -c 'set -e
+            git clone -q $env:REPO pf && cd pf && git checkout -q $env:SHA
+            uname -m; command -v kicad-cli Xvfb java uv || true
+            bin/pcb-flow tools
+            bin/pcb-flow check > check.json'
+          "@
+          $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script.Replace("`r", '')))
+          wsl.exe -d pcb -u root -- bash -c "echo $b | base64 -d | bash"
+          exit $LASTEXITCODE
+      - name: the smoke flows on this KiCad (bin/pcb-flow test-smoke)
+        timeout-minutes: 120
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          $script = "su - hive -c 'cd pf && GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@localhost GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@localhost bin/pcb-flow test-smoke -rfEs -v $env:HDI_MAZE'"
+          $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script))
+          wsl.exe -d pcb -u root -- bash -c "echo $b | base64 -d | bash"
+          exit $LASTEXITCODE
