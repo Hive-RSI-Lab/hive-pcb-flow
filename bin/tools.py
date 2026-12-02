@@ -21,10 +21,19 @@ freerouting's, KiCadRoutingTools', uv's and Temurin's from the GitHub release di
 gpgv verified against the Debian archive keyring on 2026-12-02). The Debian
 packages come from deb.debian.org, or from snapshot.debian.org once a newer
 point release has dropped them there. Standard library only: it runs before any
-venv exists. Linux x86_64 only; elsewhere it says so and installs nothing (use
-the platform's own KiCad install and set HWDE_KICAD_CLI). The Xvfb needs glibc
-2.35 or newer (Ubuntu 22.04, Debian 12); with an older one it says so and the
-system's xvfb package (root, once) is the way.
+venv exists. The Xvfb needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12); with
+an older one it says so and the system's xvfb package (root, once) is the way.
+
+Platforms: Linux x86_64 gets everything above, and so does Windows through WSL 2
+(an x86_64 Linux). Linux aarch64 (an Apple silicon Mac's Linux VM, Windows on
+ARM's WSL 2, an ARM server) gets freerouting, the Java and uv; KiCad publishes no
+aarch64 AppImage and Debian's Xvfb here is amd64, so KiCad 10 and Xvfb come from
+the system, root once (on Ubuntu: KiCad's PPA, ppa:kicad/kicad-10.0-releases),
+and it prints that step; KiCadRoutingTools ships no aarch64 router library, so
+its router is built from the pinned source with cargo when cargo is on PATH
+(rustup, no root; the crates it depends on resolve at build time). Anything
+else (macOS, Windows itself) installs nothing: use the platform's own KiCad 10
+and set HWDE_KICAD_CLI.
 """
 from __future__ import annotations
 
@@ -70,6 +79,17 @@ JRE_SHA = "2edef9e4f81ec5ee426d023336d4cfbd7b4644e99884e7a73a6a867b70b17acf"
 UV_VER = "0.13.12"
 UV_URL = f"https://github.com/astral-sh/uv/releases/download/{UV_VER}/uv-x86_64-unknown-linux-gnu.tar.gz"
 UV_SHA = "0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee"
+# Linux aarch64's: the same releases' arm64 builds, sha256 from the same GitHub release digests (2026-12-02).
+JRE_ARM = ("https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/"
+           "OpenJDK25U-jre_aarch64_linux_hotspot_25.0.5.1_2.tar.gz",
+           "c6161dcfb365024fbfbcda265343d562d6f821c78dd8e7aeaeaf294893f6ff8b")
+UV_ARM = (f"https://github.com/astral-sh/uv/releases/download/{UV_VER}/uv-aarch64-unknown-linux-gnu.tar.gz",
+          "33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc")
+# What a Linux aarch64 machine runs once, as root, for what can't be fetched for it (Ubuntu's words; another
+# distribution's KiCad 10 package and xvfb serve the same).
+ARM_KICAD_STEP = ("sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases && "
+                  "sudo apt install -y --no-install-recommends kicad kicad-symbols kicad-footprints")
+ARM_XVFB_STEP = "sudo apt install -y xvfb xauth"
 
 # Xvfb without root: Debian 12's xvfb, xauth and xkbcomp with the libraries they need beyond glibc and the
 # keymaps, unpacked from the .debs (no dpkg) into xvfb/. Each is (archive, pool path, size, sha256).
@@ -142,6 +162,31 @@ LD_LIBRARY_PATH="$d/lib" exec "$d/libexec/xauth" "$@"
 TOOLS = ("kicad", "freerouting", "krt", "java", "uv", "xvfb")
 
 
+def arch() -> str | None:
+    """x86_64 or aarch64 for the Linux machines tools.py fetches for; None elsewhere."""
+    if platform.system() != "Linux":
+        return None
+    return {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(
+        platform.machine().lower())
+
+
+def kicad_major(cli: str | Path) -> int:
+    """The major version `kicad-cli version` prints ("10.0.8" is 10); 0 when it can't be read."""
+    try:
+        out = subprocess.run([str(cli), "version"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    m = re.match(r"\s*(\d+)\.", out)
+    return int(m.group(1)) if m else 0
+
+
+def system_kicad() -> bool:
+    """A KiCad 10 or newer the system has, as scripts/lib/env.py's find_kicad_cli finds one: the
+    HWDE_KICAD_CLI pin, else kicad-cli on PATH. Where no KiCad is fetched (Linux aarch64), that is the KiCad."""
+    cli = os.environ.get("HWDE_KICAD_CLI") or shutil.which("kicad-cli")
+    return bool(cli) and kicad_major(cli) >= 10
+
+
 def default_dir() -> Path:
     home = os.environ.get("HWDE_HOME") or str(Path.home() / ".cache" / "hwde")
     return Path(home) / "tools"
@@ -179,7 +224,7 @@ def xvfb_found(d: Path) -> bool:
 
 def have(d: Path) -> dict[str, bool]:
     return {
-        "kicad": (d / f"kicad-{KICAD}" / "bin" / "kicad-cli").exists(),
+        "kicad": (d / f"kicad-{KICAD}" / "bin" / "kicad-cli").exists() or (arch() == "aarch64" and system_kicad()),
         "freerouting": (d / "freerouting" / f"freerouting-{FR_VER}.jar").exists(),
         "krt": (d / "kicad-routing-tools" / f"KiCadRoutingTools-{KRT_VER}" / "plugins" / "rust_router" / "grid_router.so").exists(),
         "java": java_ok(d),
@@ -297,9 +342,30 @@ def smoke_xvfb(out: Path) -> None:
             raise SystemExit(f"hwde tools: the fetched {cmd[0].name} does not run here: {(r.stderr or r.stdout).strip()[-300:]}")
 
 
+def build_router(rr: Path, t: Path) -> bool:
+    """KiCadRoutingTools' Rust router built from its source in rr/ into rr/grid_router.so, for a machine its
+    release ships no library for. False, with the reason printed, when there is no cargo or the build fails."""
+    cargo = shutil.which("cargo")
+    if not cargo:
+        print("hwde tools: KiCadRoutingTools ships no router library for Linux aarch64 and there is no cargo to "
+              "build one: install Rust (https://rustup.rs, no root), then `pcb-flow tools --only krt`", flush=True)
+        return False
+    print("hwde tools: building KiCadRoutingTools' router with cargo (a few minutes)", flush=True)
+    r = subprocess.run([cargo, "build", "--release"], cwd=rr, env={**os.environ, "CARGO_TARGET_DIR": str(t / "target")})
+    lib = t / "target" / "release" / "libgrid_router.so"
+    if r.returncode != 0 or not lib.exists():
+        print("hwde tools: the router did not build; KiCadRoutingTools is left out", flush=True)
+        return False
+    shutil.copy(lib, rr / "grid_router-linux-aarch64.so")
+    shutil.copy(lib, rr / "grid_router.so")
+    return True
+
+
 def install(d: Path, only: str | None = None) -> None:
-    if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
-        raise SystemExit("hwde tools: only Linux x86_64 is fetched; install KiCad 10 yourself and set HWDE_KICAD_CLI")
+    a = arch()
+    if a is None:
+        raise SystemExit("hwde tools: only Linux (x86_64, aarch64) is fetched for; on Windows use WSL 2, "
+                         "elsewhere install KiCad 10 yourself and set HWDE_KICAD_CLI")
     d.mkdir(parents=True, exist_ok=True)
     h = have(d)
     h["xvfb"] = xvfb_found(d)  # whatever DISPLAY says: see have()
@@ -309,7 +375,10 @@ def install(d: Path, only: str | None = None) -> None:
 
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         t = Path(tmp)
-        if want("kicad"):
+        if want("kicad") and a == "aarch64":
+            print("hwde tools: KiCad publishes no Linux aarch64 AppImage, so none is fetched. With root, once: "
+                  f"{ARM_KICAD_STEP} (or the distribution's KiCad 10 package; HWDE_KICAD_CLI pins another)", flush=True)
+        elif want("kicad"):
             tarp = t / "kicad.tar"
             fetch(KICAD_URL, tarp, KICAD_SHA)
             with tarfile.open(tarp) as tf:
@@ -332,22 +401,26 @@ def install(d: Path, only: str | None = None) -> None:
             os.replace(t / "fr.jar", d / "freerouting" / f"freerouting-{FR_VER}.jar")
         if want("krt"):
             fetch(KRT_BASE + KRT_ZIP[0], t / "krt.zip", KRT_ZIP[1])
-            fetch(KRT_BASE + KRT_SO[0], t / "gr.so", KRT_SO[1])
-            dest = d / "kicad-routing-tools" / f"KiCadRoutingTools-{KRT_VER}"
-            shutil.rmtree(dest, ignore_errors=True)
-            dest.mkdir(parents=True)
+            if a == "x86_64":
+                fetch(KRT_BASE + KRT_SO[0], t / "gr.so", KRT_SO[1])
             with zipfile.ZipFile(t / "krt.zip") as z:
                 z.extractall(t / "krt")
             src = next(p for p in (t / "krt").rglob("plugins") if p.is_dir())
             root = src.parent
-            for p in root.iterdir():
-                shutil.move(str(p), dest / p.name)
-            rr = dest / "plugins" / "rust_router"
+            rr = root / "plugins" / "rust_router"
             rr.mkdir(parents=True, exist_ok=True)
-            shutil.copy(t / "gr.so", rr / "grid_router-linux-x86_64.so")
-            shutil.copy(t / "gr.so", rr / "grid_router.so")
+            if a == "x86_64":
+                shutil.copy(t / "gr.so", rr / "grid_router-linux-x86_64.so")
+                shutil.copy(t / "gr.so", rr / "grid_router.so")
+            if a == "x86_64" or build_router(rr, t):  # have() looks for grid_router.so: no half-installed copy
+                dest = d / "kicad-routing-tools" / f"KiCadRoutingTools-{KRT_VER}"
+                shutil.rmtree(dest, ignore_errors=True)
+                dest.mkdir(parents=True)
+                for p in root.iterdir():
+                    shutil.move(str(p), dest / p.name)
         if want("java"):
-            fetch(JRE_URL, t / "jre.tgz", JRE_SHA)
+            url, sha = (JRE_URL, JRE_SHA) if a == "x86_64" else JRE_ARM
+            fetch(url, t / "jre.tgz", sha)
             with tarfile.open(t / "jre.tgz") as tf:
                 top = tf.getnames()[0].split("/")[0]
                 tf.extractall(t / "jre", filter="data")
@@ -355,15 +428,20 @@ def install(d: Path, only: str | None = None) -> None:
             shutil.rmtree(d / "jre" / top, ignore_errors=True)  # a copy of it that no longer runs
             os.replace(t / "jre" / top, d / "jre" / top)
         if want("uv"):
-            fetch(UV_URL, t / "uv.tgz", UV_SHA)
+            url, sha = (UV_URL, UV_SHA) if a == "x86_64" else UV_ARM
+            fetch(url, t / "uv.tgz", sha)
             with tarfile.open(t / "uv.tgz") as tf:
                 tf.extractall(t / "uv", filter="data")
             (d / "uv" / "bin").mkdir(parents=True, exist_ok=True)
+            top = t / "uv" / f"uv-{a}-unknown-linux-gnu"
             for name in ("uvx", "uv"):  # uv last: have() looks for it
-                (t / "uv" / "uv-x86_64-unknown-linux-gnu" / name).chmod(0o755)
-                os.replace(t / "uv" / "uv-x86_64-unknown-linux-gnu" / name, d / "uv" / "bin" / name)
+                (top / name).chmod(0o755)
+                os.replace(top / name, d / "uv" / "bin" / name)
         if want("xvfb"):
-            if why := glibc_short():
+            if a == "aarch64":
+                print(f"hwde tools: not fetching Xvfb: the pinned one is Debian's amd64 build. With root, once: {ARM_XVFB_STEP}",
+                      flush=True)
+            elif why := glibc_short():
                 print(f"hwde tools: not fetching Xvfb: {why}. With root, once: sudo apt install xvfb", flush=True)
             else:
                 (t / "debs").mkdir()

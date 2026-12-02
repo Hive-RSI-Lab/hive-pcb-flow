@@ -1,0 +1,88 @@
+name: platforms
+# A fresh account's path on the platforms besides the Hive's own Linux x86_64: `bin/pcb-flow tools`, then
+# `bin/pcb-flow check`, then the smoke flows on the KiCad it found. docs/tools.md's Platforms table says what
+# each one ran here.
+#   linux-aarch64: GitHub's arm64 runner, what an Apple silicon Mac's Linux VM or Windows on ARM's WSL 2 is.
+#     KiCad 10 and Xvfb come from the system (the root step `pcb-flow tools` prints); the rest is fetched.
+#   windows-wsl2: a fresh Ubuntu 24.04 in WSL 2 on Windows Server 2025, as a non-root user with nothing
+#     installed beyond the image: everything is fetched, KiCad's AppImage and Debian's Xvfb included.
+# Weekly, and on a PR that touches what it tests.
+on:
+  schedule:
+    - cron: "41 7 * * 1"
+  pull_request:
+    paths: [bin/tools.py, bin/pcb-flow, scripts/check_env.py, scripts/lib/env.py, requirements.lock, .github/workflows/platforms.yml]
+  workflow_dispatch:
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  linux-aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: the root step `pcb-flow tools` prints on aarch64 (KiCad's PPA, Xvfb)
+        run: |
+          uname -m
+          python3 -c 'import sys; sys.path.insert(0, "bin"); import tools; print(tools.ARM_KICAD_STEP); print(tools.ARM_XVFB_STEP)' > "$RUNNER_TEMP/steps.sh"
+          cat "$RUNNER_TEMP/steps.sh"
+          bash -e "$RUNNER_TEMP/steps.sh"
+          kicad-cli version
+      - name: bin/pcb-flow tools
+        run: |
+          command -v cargo && cargo --version || echo "no cargo on this runner"
+          bin/pcb-flow tools 2>&1 | tee "$RUNNER_TEMP/tools.log"
+      - name: bin/pcb-flow check
+        run: bin/pcb-flow check > "$RUNNER_TEMP/check.json"
+      - name: the smoke flows on this KiCad (bin/pcb-flow test-smoke)
+        run: bin/pcb-flow test-smoke -rs
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@localhost
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@localhost
+
+  windows-wsl2:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - name: a fresh Ubuntu 24.04 in WSL 2
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WSL_UTF8 = '1'
+          wsl.exe --version
+          $img = "$env:RUNNER_TEMP\ubuntu.tar.gz"
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz' -OutFile $img
+          (Get-FileHash -Algorithm SHA256 $img).Hash
+          wsl.exe --import pcb "$env:RUNNER_TEMP\pcb" $img --version 2
+          wsl.exe -l -v
+          wsl.exe -d pcb -u root -- uname -a
+      - name: bin/pcb-flow tools and check, as a plain user
+        shell: powershell
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $env:WSL_UTF8 = '1'
+          # Only what clones the module and makes a user is root's; pcb-flow fetches the rest into the user's HOME.
+          $script = @"
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git ca-certificates; }
+          id hive >/dev/null 2>&1 || useradd -m -s /bin/bash hive
+          su - hive -c 'set -e
+            git clone -q $env:REPO pf && cd pf && git checkout -q $env:SHA
+            uname -m; command -v kicad-cli Xvfb java uv || true
+            bin/pcb-flow tools
+            bin/pcb-flow check > check.json
+            GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@localhost GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@localhost bin/pcb-flow test-smoke -rs'
+          "@
+          $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script.Replace("`r", '')))
+          wsl.exe -d pcb -u root -- bash -c "echo $b | base64 -d | bash"
+          exit $LASTEXITCODE
