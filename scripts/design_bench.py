@@ -12,8 +12,10 @@ through the full-run recipe's P0-P4 with a fresh agent, and prints per brief:
                   in reports/sim_blocks.json, out of its coverage.blocks;
                   with no such report, testbenches in kicad/sims with a
                   bounds sidecar (and how many pass when re-run here)
-  seeded_catch    seeded-bug catch rate from the schematic bench (null until
-                  that bench exists; --seeded CMD runs it)
+  seeded_catch    seeded-bug catch rate from pcb-flow-design-schem's bench
+                  (scripts/seeded_bench.py in the benched checkout, run once;
+                  null when the checkout has none; --seeded CMD overrides,
+                  with {ws} and {flow} in it)
 
 plus the quality guard (the E2E bench's electrical and cost categories, the
 "no score loss" check) and where the time went (model vs tools, each
@@ -404,24 +406,38 @@ def label(c: dict) -> str:
     return name
 
 
-def seeded_rate(ws: Path, cmd: str | None) -> dict | None:
+SEEDED_AUTO = "{flow}/bin/pcb-flow seeded_bench run --per-op 3 --workers 4 --brief"
+_seeded_memo: dict = {}
+
+
+def seeded_rate(ws: Path, flow: Path, cmd: str | None = "auto") -> dict | None:
     """The schematic bench's seeded-bug catch rate. CMD is a shell template
-    with {ws}; it prints JSON with `caught` and `seeded` (or `rate`)."""
+    with {ws} (the P4 workspace) and/or {flow} (the benched checkout); it
+    prints JSON with `caught` and `seeded` (or `rate`), and `false`. "auto"
+    runs pcb-flow-design-schem's seeded_bench when the checkout has it; that
+    bench scores the review tooling on the errata corpus, so it is one number
+    per checkout and runs once per process."""
+    if cmd == "auto":
+        cmd = SEEDED_AUTO if (flow / "scripts/seeded_bench.py").is_file() else None
     if not cmd:
         return None
-    r = subprocess.run(cmd.format(ws=ws), shell=True, capture_output=True,
-                       text=True, timeout=7200)
+    full = cmd.format(ws=ws, flow=flow)
+    if full in _seeded_memo:
+        return _seeded_memo[full]
+    r = subprocess.run(full, shell=True, capture_output=True, text=True, timeout=7200)
     try:
-        rep = json.loads(r.stdout)
-    except ValueError:
+        rep = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
         return {"error": (r.stderr or r.stdout)[-300:]}
     rate = rep.get("rate")
     if rate is None and rep.get("seeded"):
         rate = round(rep["caught"] / rep["seeded"], 3)
-    return {"rate": rate, **{k: rep.get(k) for k in ("caught", "seeded", "false")}}
+    out = {"rate": rate, **{k: rep.get(k) for k in ("caught", "seeded", "false")}}
+    _seeded_memo[full] = out
+    return out
 
 
-def score(run: Path, seeded: str | None = None) -> dict:
+def score(run: Path, seeded: str | None = "auto") -> dict:
     meta = json.loads((run / "run.json").read_text())
     ws = workspace(run)
     out = {"brief": meta["brief"], "status": meta["status"], "model": meta["model"],
@@ -433,7 +449,7 @@ def score(run: Path, seeded: str | None = None) -> dict:
         out["phases"] = phase_times(ws, meta["start"])
         out["calc"] = calc_share(ws)
         out["sim"] = sim_blocks(ws, run / "flow")
-        out["seeded"] = seeded_rate(ws, seeded)
+        out["seeded"] = seeded_rate(ws, run / "flow", seeded)
         out["quality"] = quality(ws, meta["brief"])
     out["time"] = time_breakdown(run, meta["wall_s"])
     (run / "score.json").write_text(json.dumps(out, indent=1))
@@ -488,11 +504,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--timeout", type=int, default=4 * 3600)
     r.add_argument("--flow", default=str(ROOT))
     r.add_argument("--no-sandbox", action="store_true")
-    r.add_argument("--seeded")
+    r.add_argument("--seeded", default="auto")
     r.add_argument("--claude", default="claude", help="the agent CLI (tests)")
     s = sub.add_parser("score")
     s.add_argument("run")
-    s.add_argument("--seeded")
+    s.add_argument("--seeded", default="auto")
     t = sub.add_parser("table")
     t.add_argument("runs", nargs="+")
     t.add_argument("--md", action="store_true")

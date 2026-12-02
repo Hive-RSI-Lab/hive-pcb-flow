@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -164,3 +165,21 @@ def test_sim_blocks_reads_eng_sim_report(tmp_path):
     assert s["blocks"] == 2 and s["of"] == 4 and s["benches"] == 0
     r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim": s})
     assert r["sim_blocks"] == 2 and r["sim_of"] == 4
+
+
+def test_seeded_auto_runs_checkout_bench_once(tmp_path, monkeypatch):
+    flow = tmp_path / "flow"
+    (flow / "scripts").mkdir(parents=True)
+    assert db.seeded_rate(tmp_path, flow) is None        # no seeded bench in this checkout
+    (flow / "scripts" / "seeded_bench.py").write_text("")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, 'log line\n{"caught":3,"seeded":12,"false":5}\n', "")
+    monkeypatch.setattr(db.subprocess, "run", fake_run)
+    monkeypatch.setattr(db, "_seeded_memo", {})
+    a = db.seeded_rate(tmp_path / "ws1", flow)
+    b = db.seeded_rate(tmp_path / "ws2", flow)
+    assert a == b == {"rate": 0.25, "caught": 3, "seeded": 12, "false": 5}
+    assert len(calls) == 1 and "seeded_bench run" in calls[0] and str(flow) in calls[0]
