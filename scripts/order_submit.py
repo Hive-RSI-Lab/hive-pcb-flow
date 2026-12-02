@@ -109,6 +109,13 @@ case), quote-spec mismatches refuse, and --api-create additionally binds
 the on-disk package to the ATTESTED design hash. Bare fab dirs with no
 state.json stay on the legacy manifest flow (nothing recorded to attest).
 
+Upkeep latch (#1675): a governed workspace created on or after UPKEEP_SINCE
+also needs a passing run-closing upkeep record (log/upkeep.json, checked by
+upkeep.do_check offline; reference/upkeep.md). Missing, failing or
+uncheckable, the manifest carries `upkeep_problems`, status
+`not_order_ready` (exit 1), and the API legs refuse before any network call.
+Boards created before the cutoff never had the step and reorder unchanged.
+
 CLI:
   order_submit.py --pcb board.kicad_pcb --fab-dir fab/ [--quote quote.json]
                   [--qty 5] [--api] [--api-create --api-quote-file q.json
@@ -203,12 +210,19 @@ _GENERATED_STEP_PREFIXES = (
     "CASTELLATED:",
     "CASTELLATED MISMATCH:",
     "BOARD NOT READ:",
+    "UPKEEP ",
 )
 
 # What run() found wrong with the package, by manifest key. Each one makes it
 # not_order_ready; order_readiness and the API legs read this one list.
 _PROBLEM_KEYS = ("material_problems", "castellation_problems",
-                 "via_fill_problems", "board_problems")
+                 "via_fill_problems", "board_problems", "upkeep_problems")
+
+# The run-closing upkeep step (reference/upkeep.md, #1675): a governed board
+# whose state.json was created on or after this date orders only with a
+# passing log/upkeep.json. Boards created before it never had the step, so
+# their reorders are unchanged.
+UPKEEP_SINCE = "2026-12-03"
 ORDER_READY = "ready_for_human"
 
 # pcbParam.viaCovering. 1 is what every recorded calculate sent (tented).
@@ -1388,6 +1402,37 @@ def _merged_spec(man: dict) -> dict:
 
 # --------------------------------------------------------------- release (U5)
 
+def upkeep_problems(fab_dir: Path) -> list[str]:
+    """Why the run-closing upkeep record keeps this package from ordering.
+
+    Only a governed workspace (state.json beside the fab dir) created on or
+    after UPKEEP_SINCE is held to it. The check is upkeep.py's own, offline
+    (refs by form; the full run already looked them up): a missing or failing
+    record is a reason, and so is a check that could not run."""
+    ws = Path(fab_dir).resolve().parent
+    try:
+        st = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []          # release_governance already refuses this one
+    hist = st.get("history") if isinstance(st, dict) else None
+    created = (st.get("created") if isinstance(st, dict) else None) or (
+        hist[0].get("ts") if isinstance(hist, list) and hist
+        and isinstance(hist[0], dict) else None)
+    if not isinstance(created, str) or created[:10] < UPKEEP_SINCE:
+        return []
+    try:
+        import upkeep
+        res, rc = upkeep.do_check(ws, offline=True)
+    except Exception as exc:  # noqa: BLE001 - fail closed on a money path
+        return [f"UPKEEP UNCHECKED: {type(exc).__name__}: {exc}"]
+    if rc == 0:
+        return []
+    label = "MISSING" if res.get("status") == "missing" else "INCOMPLETE"
+    return [f"UPKEEP {label}: {'; '.join(res.get('problems') or [])} - "
+            "do the run-closing upkeep step (reference/upkeep.md) until "
+            f"`scripts/upkeep.py check --workspace {ws}` passes"]
+
+
 def release_governance(fab_dir: Path) -> dict:
     """Codex C1: order-shaped code consumes ONLY the release attestation.
 
@@ -1630,8 +1675,9 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             f"BOARD NOT READ: {pcb} is not a file, so nothing checked the "
             "quote's laminate or castellation against the board - pass the "
             "real --pcb")
+    upkeep_probs = upkeep_problems(fab_dir) if release["governed"] else []
     if material_problems or via_problems or castellation_problems \
-            or board_problems:
+            or board_problems or upkeep_probs:
         status = "not_order_ready"
 
     manifest = {
@@ -1730,6 +1776,10 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
     if castellation_problems:
         manifest["castellation_problems"] = castellation_problems
         for msg in reversed(castellation_problems):
+            manifest["human_steps"].insert(0, msg)
+    if upkeep_probs:
+        manifest["upkeep_problems"] = upkeep_probs
+        for msg in reversed(upkeep_probs):
             manifest["human_steps"].insert(0, msg)
     if material_problems:
         manifest["material_problems"] = material_problems

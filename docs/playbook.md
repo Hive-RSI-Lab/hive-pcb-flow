@@ -191,6 +191,15 @@ weighed like any other report:
   regulator rather than its highest supply (a USB-PD sink's VDDD) gets a
   row in `reference/io_supply.yaml` or `io_supply` in constraints, or the
   io scenarios drive its pins at VBUS.
+- `scripts/sim_blocks.py --workspace <ws>`: one bench per functional
+  block, read from the netlist: regulators (start-up, load step, loop
+  phase margin), op-amp stages and filters (gain, bandwidth, noise),
+  clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. Worst
+  case or Monte Carlo over tolerance and temperature, all in parallel, in
+  seconds. A vendor model is used where `reference/spice_models.yaml` has
+  one, and its absence is said. `reports/sim_blocks.json` gives each
+  block's margins; a failed bound is a finding, never a veto (exit 0).
+  The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
   against a USB PD source (`lib/pdsource.py`: slewed steps behind a cable,
   a source that cannot sink, a hard reset). Same netlist model as
@@ -411,6 +420,24 @@ does, the schematic, how to use it, the BOM, the cost, how to order it at
 JLCPCB and what it cost to design. It never gates anything, but a full run is
 NOT done until the guide exists: a build failure is reported at H5 with the
 .tex path, never skipped silently. It sits beside the design doc.
+
+## Run close - every board leaves the tools better (upkeep)
+
+After the first pass builds the tools, each board that gets designed
+improves them. So the last step of every run, before the order, is upkeep
+(`reference/upkeep.md`): fix or generalise a tool this board used, build the one you wished you had or file it
+(`gap: ...` issue on hive-pcb-flow), and write the lesson in LEARNINGS.
+`scripts/upkeep.py draft --workspace <ws>` starts the record
+(`log/upkeep.json`); `scripts/upkeep.py check --workspace <ws>` is the
+run-closing check and exits 1 until the record names a tool improved or
+wished for, each with a PR or issue that exists, and a LEARNINGS heading this
+run added. A full run is not done while it fails; the partial-run verbs
+(a single fix, check or report) are exempt, and nothing yet stops a run
+from ordering without it: the agent runs the check. A new or reshaped tool names its general parent and
+shows in `eng/CAPABILITIES.md` (`bin/pcb-flow capmap --write`;
+`agents/tool-reviewer.md` has the rules). Across boards, `agents/gap-miner.md`
+ranks what is still missing and `agents/requestion.md` questions a tool that
+exists.
 
 ## Human checkpoint presentation format
 

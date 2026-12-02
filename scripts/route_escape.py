@@ -971,6 +971,31 @@ def hdi_plan(bg, p: dict, spans: list, caps: dict, floors: dict,
         existing=hdilib.obstacles_from_board(bg, region, b.ref))
 
 
+def escape_rules(dru_text: str, plans: list, entry: dict | None,
+                 caps: dict) -> tuple[str, list[str]]:
+    """dru_text with each field's escape rule and, on an HDI build (entry),
+    the rules its escape is laid to (#1678): the via-type rules and each
+    field's HDI-line track and clearance, the same text rules_gen writes. An
+    HDI escape at 3 mil on a board with no such rules fails KiCad's DRC and
+    is ripped whole."""
+    clr = float(caps["min_clearance_mm"]) if entry else None
+    dru_text, changed = bgalib.ensure_rules(
+        dru_text, [(p["bga"].ref,
+                    clr if entry else p["ep"].get("rule_clearance",
+                                                  p["ep"]["clearance"]),
+                    p["ep"].get("fine_via") or p["ep"].get("pad_via"))
+                   for p in plans])
+    if not entry:
+        return dru_text, changed
+    rows = hdilib.via_type_rules(entry, caps)
+    for p in plans:
+        rows += hdilib.field_rules(p["bga"].ref,
+                                   float(caps["min_trace_width_mm"]), clr,
+                                   bgalib.rule_condition(p["bga"].ref))
+    dru_text, more = hdilib.ensure_rules(dru_text, rows)
+    return dru_text, changed + more
+
+
 def hdi_result(plan: hdilib.FieldPlan) -> dict:
     """The per-field record route_escape reports, in KRT's terms."""
     want = {b.net for b in plan.balls if b.net and b.role == "signal"}
@@ -1269,11 +1294,8 @@ def run(argv: list[str] | None = None):
     staged = rc._stage_board(pcb, work)
     dru = staged.with_suffix(".kicad_dru")
     dru_text = dru.read_text(encoding="utf-8") if dru.is_file() else ""
-    dru_text, rules_changed = bgalib.ensure_rules(
-        dru_text, [(p["bga"].ref,
-                    p["ep"].get("rule_clearance", p["ep"]["clearance"]),
-                    p["ep"].get("fine_via") or p["ep"].get("pad_via"))
-                   for p in plans])
+    dru_text, rules_changed = escape_rules(dru_text, plans, entry if build
+                                           else None, hdi_caps)
     if rules_changed:
         dru.write_text(dru_text, encoding="utf-8")
     pristine = {f.name: f.read_bytes() for f in work.iterdir()

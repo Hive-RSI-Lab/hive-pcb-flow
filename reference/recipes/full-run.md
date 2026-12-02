@@ -104,13 +104,13 @@ schematic agent (record it).
 
 ## Run close, resuming, and what not to do
 
-Before the run is finished: append what this board taught to
-`~/dev/boards/<b>/LEARNINGS.md` (dated, stage-tagged, one claim per heading), then
-`learnings.py compile --workspace ~/dev/boards/<b>` - at the END, an entry's value is
-often only clear two phases later. Compiling is not promoting: entries stay
-`pending` for the `promote` pass. `compile` also exits 1 naming research the
-second reader never cleared: drafts never inject, so the board shipped without
-it. Bring-up is the `bring-up` verb (`state.py bringup`, then `knowledge.py --prove`).
+Before the run is finished: append what this board taught to `~/dev/boards/<b>/LEARNINGS.md`
+(dated, stage-tagged, one claim per heading), then `learnings.py compile --workspace
+~/dev/boards/<b>` - at the END, an entry's value is often only clear two phases later.
+Compiling is not promoting: entries stay `pending` for `promote`; `compile` exits 1 naming
+research the second reader never cleared (drafts never inject). Then upkeep (reference/upkeep.md):
+fix or generalise a tool this board used, build or file the one you wished you had; `upkeep.py
+check --workspace <ws>` exits 1 until done. Bring-up is the `bring-up` verb (`state.py bringup`, then `knowledge.py --prove`).
 
 A killed run resumes through `resume-phase`. A change of mind after P5 is not a
 rewind: `add-part` / `swap-part` / `remove-part` preserve placement and routing;

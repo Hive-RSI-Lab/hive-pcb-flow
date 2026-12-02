@@ -46,7 +46,11 @@ dog-bone, so the finishes route it from the bare pad (row 129); if the
 finished board is worse than the routed one before the drop, the drop is
 undone (facts.escape_drops; --keep-escapes skips it). When it is kept, a
 dropped ball the finishes still left unrouted gets its escape back if the
-DRC grade is no worse (escape_drops.given_back, #1374).
+DRC grade is no worse (escape_drops.given_back, #1374) - with --keep-stubs
+only. By default, after the finishes every free-ended track and via of a
+routed net (a failed escape stub, the old path a rip-up left, the tail past
+a joint a later route made on its body) is trimmed back to its pad or joint,
+kept only if the DRC holds (facts.stub_trim, #1531).
 
 Freerouting's own success signal is NEVER trusted (LEARNINGS [freerouting]):
 completion comes from the log's unrouted counts and the gate is kicad-cli DRC.
@@ -56,7 +60,7 @@ Contract:
       [--power-layers auto|"In1.Cu,In2.Cu"|none] [--max-rungs N]
       [--timeout-s S] [--work-dir DIR] [--out-report r.json] [--tries N]
       [--probe [--probe-passes N]] [--no-krt-finish] [--no-maze-finish]
-      [--keep-escapes]
+      [--keep-escapes] [--keep-stubs]
   Freerouting runs single-threaded and sequential, so one board file routes
   the same way every time; a rebuilt board (fresh uuids, another DSN order)
   may not. --tries N also routes N-1 shuffled-order DSNs at the best rung,
@@ -1259,6 +1263,56 @@ def _drop_pre(pre: dict, bg, uuids: set[str]) -> dict:
             "tracks": [t for t in pre["tracks"] if not dropped_track(*t)]}
 
 
+def _escape_pre(pre: dict, bg) -> dict:
+    """The part of pre that is escape stub copper (#1531): the tracks and
+    vias of an island that reaches one pad, a BGA ball (route_escape's
+    dog-bone, before routing joins it to anything). 5d may trim it when the
+    route leaves it dangling; copper on an island that reaches two pads or
+    none (a hand route, a stitching via) stays protected. Same entries as
+    pre (the same tuples), so the audit can drop what 5d removed."""
+    import bgalib
+    uu: set[str] = set()
+    for b in bgalib.find_bgas(bg):
+        for net in sorted(set(b.nets.values())):
+            for isl in _ball_islands(bg, net):
+                if len(isl["pads"]) == 1 and isl["pads"][0][0] == b.ref:
+                    uu.update(isl["uuids"])
+    if not uu:
+        return {"vias": [], "tracks": []}
+    keep = _drop_pre(pre, bg, uu)
+    kv, kt = {id(v) for v in keep["vias"]}, {id(t) for t in keep["tracks"]}
+    return {"vias": [v for v in pre["vias"] if id(v) not in kv],
+            "tracks": [t for t in pre["tracks"] if id(t) not in kt]}
+
+
+def _trimmed_pre(pre: dict, esc: dict, before, after) -> tuple[dict, int]:
+    """pre without the escape copper 5d cut (lost on after, not on
+    before), so the lost-copper audit does not count a trim the run
+    reports itself (facts.stub_trim). Returns (pre, entries dropped)."""
+    def keys(bg):
+        lost = _lost_preexisting(esc, bg)
+        return {(d["kind"], d["net"], d.get("layer"),
+                 tuple(d.get("at") or d.get("start")),
+                 tuple(d.get("end") or ())) for d in lost}
+    cut = keys(after) - keys(before)
+    if not cut:
+        return pre, 0
+
+    def key_v(net, at, _d):
+        return ("via", net, None, (round(at[0], 4), round(at[1], 4)), ())
+
+    def key_t(net, layer, line):
+        (x1, y1), (x2, y2) = line.coords[0], line.coords[-1]
+        return ("track", net, layer, (round(x1, 4), round(y1, 4)),
+                (round(x2, 4), round(y2, 4)))
+    gone = {id(v) for v in esc["vias"] if key_v(*v) in cut} \
+        | {id(t) for t in esc["tracks"] if key_t(*t) in cut}
+    out = {"vias": [v for v in pre["vias"] if id(v) not in gone],
+           "tracks": [t for t in pre["tracks"] if id(t) not in gone]}
+    return out, len(pre["vias"]) + len(pre["tracks"]) \
+        - len(out["vias"]) - len(out["tracks"])
+
+
 def run(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
@@ -1295,6 +1349,11 @@ def run(argv: list[str] | None = None):
                     help="keep every BGA dog-bone, even one the route left "
                          "cut off (default: such a ball's escape is dropped "
                          "before the finishes, row 129)")
+    ap.add_argument("--keep-stubs", action="store_true",
+                    help="keep free-ended tracks and vias after the finishes "
+                         "and give a dropped ball that stayed unrouted its "
+                         "escape back (default: they are trimmed back to "
+                         "the pad or joint, #1531)")
     ap.add_argument("--finish-plane-nets", action="store_true",
                     help="let the KRT finish route nets a filled zone "
                          "carries (default: left to the maze finish's "
@@ -1334,6 +1393,7 @@ def run(argv: list[str] | None = None):
     routable = _routable_nets(bg)
     tracks_before = len(bg.tracks_of())
     pre = _preexisting(bg)
+    esc_pre = _escape_pre(pre, bg)
     td_vias = _teardrop_vias(staged)
 
     # 2. DSN export (plane layers marked power)
@@ -1631,10 +1691,30 @@ def run(argv: list[str] | None = None):
                     kc.run_drc(cli, staged, refill=True, save_board=True)
                 return kc.run_drc(cli, staged, parity=sch.is_file(),
                                   all_track_errors=True)
-            back, drc = _escapes_back(staged, snap, drops, drc, _regrade,
-                                      work / "pre_escape_back.kicad_pcb")
+            back = []
+            if args.keep_stubs:
+                back, drc = _escapes_back(staged, snap, drops, drc, _regrade,
+                                          work / "pre_escape_back.kicad_pcb")
             if back:
                 escape_drops["given_back"] = back
+    # 5d. stub trim (#1531): a failed escape stub and its via, the old path
+    # a rip-up left behind, the tail past a joint a later route made: cut
+    # back to the pad or joint on every routed net, kept only if DRC holds.
+    stub_trim = None
+    if not args.keep_stubs:
+        import route_finish
+        stub_trim = {}
+        sbg = geom.BoardGeom.from_file(staged)
+        n, drc = route_finish.sweep_dangling(
+            cli, staged, routable - plane_skip, drc, parity=sch.is_file(),
+            refill=has_zones, facts=stub_trim,
+            protect=_protect_uuids(pre, sbg) - _protect_uuids(esc_pre, sbg),
+            key="stub")
+        stub_trim["items"] = n
+        if n:
+            pre, k = _trimmed_pre(pre, esc_pre, sbg,
+                                  geom.BoardGeom.from_file(staged))
+            stub_trim["escape_copper_cut"] = k
     if not fr_ok and not (finish_facts and finish_facts.get("kept")):
         if _all_timed_out(rungs):
             return _timeout_report(
@@ -1705,6 +1785,7 @@ def run(argv: list[str] | None = None):
             "ses_import_check": ses_check,
             "maze_finish": maze_facts,
             "escape_drops": escape_drops,
+            "stub_trim": stub_trim,
             "teardrops_restored": teardrops_restored,
             "teardrop_necks": td_necks,
             "ses_echo_dups_removed": dedup_facts.get("removed", 0),
