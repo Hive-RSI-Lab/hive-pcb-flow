@@ -129,7 +129,7 @@ def test_negative_margin_and_override(board):
                              reason="the load tolerates a 4 ms ramp; "
                                     "checked on the bench brief")
     p = _run(board(ledger=led))
-    assert p["status"] == "violations" and errs(p) == []
+    assert p["status"] == "pass" and errs(p) == []    # info: exit 0
     assert [v["kind"] for v in p["violations"]] == ["margin_negative"]
     assert p["violations"][0]["severity"] == "info"
 

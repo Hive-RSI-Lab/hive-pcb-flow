@@ -18,6 +18,8 @@ with eng.ledger.check and reports each finding as a violation:
                            --require-ledger: parts need a calc and there
                            is no ledger or no netlist)
   target_missing, result_stale, value_unreadable        warning
+Only an error fails (status violations, exit 1); warnings and info are
+listed in a passing report.
 
 Parts that need a calc: fitted R, L, C, F and FB parts that are not 0R
 (not RV, RT, crystals or connectors), except a supply cap: a capacitor of
@@ -242,7 +244,12 @@ def run(argv=None):
         raise checklib.CheckError(f"ledger not found: {led}")
     dec = Path(args.decoupling) if args.decoupling else None
     viols, facts = check(pcb, nl, led, dec, args.require_ledger)
-    return checklib.report(SCRIPT, pcb or nl, viols, **facts), args.out
+    payload = checklib.report(SCRIPT, pcb or nl, viols, **facts)
+    # warnings and info (an override with its reason) are listed, but only
+    # an error fails the gate (check_fw does the same)
+    payload["status"] = ("violations" if any(
+        v["severity"] == "error" for v in viols) else "pass")
+    return payload, args.out
 
 
 def main(argv=None) -> int:
