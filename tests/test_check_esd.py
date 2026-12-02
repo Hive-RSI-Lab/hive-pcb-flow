@@ -890,3 +890,166 @@ def test_pinned_boards_keep_every_real_esd_hit():
     assert len(real) == 31
     assert real <= got, sorted(real - got)
     assert got - real <= false, sorted(got - real - false)
+
+
+# G7 (k2307): old header names, module pinouts, jack LED leads, crystals on
+# X refs and the shield pin. Each has a planted fault and a quiet twin.
+def _fp_pins(ref: str, value: str, at: str, pads: list[tuple],
+             lib: str) -> str:
+    """_fp_lib with pin names: pads (number, x, y, net, pinfunction)."""
+    body = " ".join(
+        f'(pad "{n}" smd rect (at {x} {y}) (size 1 1) (layers "F.Cu") '
+        f'(net "{net}")' + (f' (pinfunction "{fn}")' if fn else "") + ")"
+        for n, x, y, net, fn in pads)
+    return (f'  (footprint "{lib}" (at {at}) (layer "F.Cu")\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS"))\n'
+            f'    (property "Value" "{value}" (at 0 0 0) (layer "F.Fab"))\n'
+            f'    {body})\n')
+
+
+R_SIG = _fp("R1", "1k", "15 10", [("1", 0, 0, "SIG"), ("2", 1, 0, "SIG_R")])
+U_SIG_R = _fp("U1", "MCU", "30 10", [("1", 0, 0, "SIG_R")])
+
+
+@pytest.mark.parametrize("lib", [
+    "Pin_Headers:Pin_Header_Straight_1x02",
+    "Connect:PINHEAD1-6",
+    "lab11-connectors:PINHEAD2-4",
+])
+def test_old_header_name_is_internal_unless_wired_to_an_ic(tmp_path, lib):
+    j = _fp_lib("P1", "HEADER", "5 10", J_PADS, lib)
+    # quiet twin: the line reaches the MCU through a resistor
+    payload, kinds = _run(_pcb(tmp_path, j + R_SIG + U_SIG_R))
+    assert payload["status"] == "pass", kinds
+    c = payload["checked"][0]
+    assert c["old_header_names"] == ["P1"]
+    assert c["lines"][0]["internal_header"]
+    # planted: the pin wires straight to an MCU pin, so it stays judged
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+    # and esd.external keeps it judged all the same
+    payload, kinds = _run(_pcb(tmp_path, j + R_SIG + U_SIG_R),
+                          {"esd": {"external": ["P1"]}})
+    assert kinds == {"esd_unclamped"}
+
+
+def test_new_style_name_that_only_looks_old_stays_judged(tmp_path):
+    j = _fp_lib("P1", "HEADER", "5 10", J_PADS, "myparts:PIN_HEAD_JACK")
+    payload, kinds = _run(_pcb(tmp_path, j + R_SIG + U_SIG_R))
+    assert kinds == {"esd_unclamped"}
+
+
+@pytest.mark.parametrize("lib", [
+    "MDBTMicro_library:ProMicro",
+    "lab11-connectors:SIGNPOST_MODULE_GENERIC",
+])
+def test_module_pinout_is_internal_by_footprint(tmp_path, lib):
+    j = _fp_lib("J1", "ProMicro board pinout", "5 10", J_PADS, lib)
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert payload["status"] == "pass", kinds
+    assert payload["checked"][0]["internal_module"] == ["J1"]
+    # planted: the same ref and Value on a plain footprint stays judged
+    j = _fp_lib("J1", "ProMicro board pinout", "5 10", J_PADS,
+                "Connector_USB:USB_Micro-B")
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+
+
+RJ_LIB = "Connector_RJ:RJ45_Amphenol_RJHSE538X-02"
+
+
+def _jack(led_pad: str, sig_net="TIP", fn=None, lib=RJ_LIB) -> str:
+    """X5: one RJ signal pin (pad 1) and one LED lead on `led_pad`, which
+    runs through RN1 (a 4-resistor array, element 1: pads 1 and 8) to
+    U3's LED driver pin."""
+    x = _fp_pins("X5", "RJ45_2x", "5 10",
+                 [("1", 0, 0, sig_net, None), (led_pad, 0, 2, "LEDK", fn),
+                  ("SH", 0, 4, "GND", None)], lib)
+    rn = _fp_lib("RN1", "33R", "15 10",
+                 [(str(i), i, 0, {1: "LEDK", 8: "LEDDRV"}.get(i, f"N{i}"))
+                  for i in range(1, 9)], "Resistor_SMD:R_Array_Convex_4x0603")
+    u3 = _fp("U3", "LED driver", "30 12", [("4", 0, 0, "LEDDRV")])
+    u4 = _fp("U4", "PHY", "30 10", [("1", 0, 0, sig_net)])
+    return x + rn + u3 + u4
+
+
+def test_jack_led_lead_by_pad_map_is_cleared_signal_pin_stays(tmp_path):
+    payload, kinds = _run(_pcb(tmp_path, _jack("9")))
+    nets = {v["net"] for v in payload["violations"]}
+    # quiet twin: the LED lead (pad 9 in the RJHSE538X pad map) is cleared
+    assert "LEDK" not in nets
+    led = next(l for l in payload["checked"][0]["lines"] if l["net"] == "LEDK")
+    assert led["jack_led"]
+    # planted: the signal pin on the same part stays judged
+    assert nets == {"TIP"} and kinds == {"esd_unclamped"}
+    # planted: pad 7 is a signal pad in that map, so it stays judged too
+    payload, _ = _run(_pcb(tmp_path, _jack("7")))
+    assert {v["net"] for v in payload["violations"]} == {"TIP", "LEDK"}
+    # planted: on another footprint pad 9 means nothing
+    payload, _ = _run(_pcb(tmp_path, _jack("9", lib="Connector_RJ:RJ45_x")))
+    assert {v["net"] for v in payload["violations"]} == {"TIP", "LEDK"}
+
+
+def test_jack_led_lead_by_pin_name_needs_a_resistor_to_a_driver(tmp_path):
+    lib = "Connector_RJ:RJ45_x"
+    payload, _ = _run(_pcb(tmp_path, _jack("11", fn="LED_K", lib=lib)))
+    assert {v["net"] for v in payload["violations"]} == {"TIP"}
+    # planted: an LED-named pin wired straight to the driver stays judged
+    x = _fp_pins("X5", "RJ45", "5 10", [("11", 0, 2, "LEDK", "LED_K")], lib)
+    u = _fp("U3", "LED driver", "30 12", [("4", 0, 0, "LEDK")])
+    payload, kinds = _run(_pcb(tmp_path, x + u))
+    assert kinds == {"esd_unclamped"}
+
+
+@pytest.mark.parametrize("lib,value", [
+    ("Crystal:Crystal_SMD_MicroCrystal_CM9V-T1A-2Pin_1.6x1.0mm", "32.768kHz"),
+    ("Oscillator:Oscillator_DIP-8", "ECS-2200BX-500"),
+    ("t:X1", "16MHz"),
+])
+def test_crystal_on_an_x_ref_is_no_connector(tmp_path, lib, value):
+    x = _fp_lib("X1", value, "5 10", [("1", 0, 0, "XIN"), ("2", 2, 0, "XOUT")],
+                lib)
+    u = _fp("U1", "MCU", "30 10", [("1", 0, 0, "XIN"), ("2", 0, 2, "XOUT")])
+    payload, kinds = _run(_pcb(tmp_path, x + u))
+    assert not payload["violations"], kinds
+    c = payload["checked"][0]
+    assert c["crystals"] == ["X1"] and c["connectors"] == []
+
+
+def test_x_jack_stays_a_connector_and_a_crystal_is_a_victim(tmp_path):
+    # planted: an RJ45 / USB-C on an X ref is still a connector
+    x3 = _fp_lib("X3", "GPIO", "5 10", J_PADS,
+                 "Connector_RJ:RJ45_Amphenol_RJHSE5380")
+    payload, kinds = _run(_pcb(tmp_path, x3 + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+    # a jack line that only reaches a crystal hits a victim now, where an
+    # X ref used to count as another connector
+    xt = _fp_lib("X1", "16MHz", "20 10", [("1", 0, 0, "SIG"), ("2", 2, 0, "XO")],
+                 "Crystal:Crystal_HC49")
+    payload, kinds = _run(_pcb(tmp_path, J1 + xt))
+    assert kinds == {"esd_unclamped"}
+
+
+def _usbc_shield(fn: str, to: str) -> Path:
+    j = _fp_pins("J1", "USB-C", "5 10",
+                 [("A5", 0, 0, "CC1", "CC1"), ("S1", 0, 4, "SHLD", fn)],
+                 "Connector_USB:USB_C_Receptacle")
+    r = _fp("R1", "5k1", "10 10", [("1", 0, 0, "CC1"), ("2", 1, 0, "GND")])
+    c = _fp("C1", "100n", "10 14", [("1", 0, 0, "GND"), ("2", 1, 0, "SHLD")])
+    r2 = _fp("R2", "1M", "12 14", [("1", 0, 0, "SHLD"), ("2", 1, 0, to)])
+    u = _fp("U1", "MCU", "30 14", [("1", 0, 0, "OTHER")])
+    return j + r + c + r2 + u
+
+
+def test_shield_pin_with_rc_to_ground_is_recorded(tmp_path):
+    payload, kinds = _run(_pcb(tmp_path, _usbc_shield("SHIELD", "GND")))
+    nets = {v["net"] for v in payload["violations"]}
+    assert "SHLD" not in nets and "CC1" in nets
+    sh = next(l for l in payload["checked"][0]["lines"] if l["net"] == "SHLD")
+    assert sh["shield_rc"]
+    # planted: the RC's resistor goes to a signal, not ground
+    payload, _ = _run(_pcb(tmp_path, _usbc_shield("SHIELD", "OTHER")))
+    assert "SHLD" in {v["net"] for v in payload["violations"]}
+    # planted: the same net on a pin not named for the shield stays judged
+    payload, _ = _run(_pcb(tmp_path, _usbc_shield("SBU1", "GND")))
+    assert "SHLD" in {v["net"] for v in payload["violations"]}

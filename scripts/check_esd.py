@@ -21,7 +21,14 @@ board ones nobody touches, and so do FFC / FPC / board-to-board Values and
 (#1496) pin header, pin socket and JST ZH / SH / PH footprints, the
 programming, board-to-board and in-housing harness families, and the
 board-to-board families by footprint or Value (backplane, module
-receptacle, mezzanine, flat-flex: B2B_RE); {"esd":
+receptacle, mezzanine, flat-flex: B2B_RE), and (G7) a soldered-on
+module's pinout by footprint (ProMicro, signpost module: MODULE_FP_RE);
+old header library names (Pin_Headers:, PINHEAD: OLD_HEADER_RE) clear a
+line only when it does not wire straight to an IC pin. An X ref whose
+Value / footprint / library is a crystal or oscillator (CRYSTAL_RE) is no
+connector. A jack's LED leads (pin name, or the footprint's pad map:
+JACK_LED_PADS) through a resistor to a driver, and a SHIELD pin whose net
+only meets R / C to ground, are recorded and not judged; {"esd":
 {"external": [...]}} keeps a ref judged all the same. Which nets: every
 pad's net but ground-like (GND, AGND, SHIELD, CHASSIS, EARTH...) and
 unconnected ones; {"esd": {"exempt_nets": [...]}} drops more. Which parts
@@ -193,6 +200,34 @@ B2B_RE = re.compile(
     r"EUROCARD|DIN.?41612|5530843|AMPMODU"
     r"|(?<![A-Z0-9])(?:DF1[24]|DF40|FH12|FH34)(?![0-9])"
     r"|(?<![A-Z])F[FP]C(?![A-Z])", re.I)
+# old header names (G7, k2307): KiCad 5's Pin_Headers: library and the
+# PINHEAD family of older libraries. Matched on the library name only.
+# Unlike G1's names, these clear a line only when it does not wire
+# straight to an IC pin: a header pin tied to an MCU pin stays judged.
+OLD_HEADER_RE = re.compile(r"(?:^|:)Pin_Headers:|(?:^|:)Pin_Header_|PINHEAD",
+                           re.I)
+# a soldered-on module's own pins (G7): a ProMicro or a signpost module
+# footprint is the module's pinout on this board, not a cable. Matched on
+# the library / footprint name, never on the ref.
+MODULE_FP_RE = re.compile(r"ProMicro|SIGNPOST_MODULE", re.I)
+# a crystal or oscillator on an X ref (G7) is no connector: matched on the
+# Value, footprint or library (Crystal:, Oscillator:, XTAL, a kHz / MHz
+# Value). An X jack (an RJ45, a USB-C) matches none of these.
+CRYSTAL_RE = re.compile(
+    r"(?:^|:)Crystal|(?:^|:)Oscillator|XTAL|\bXO\b|\bTCXO\b"
+    r"|^\s*\d+(?:\.\d+)?\s*[kM]Hz\b", re.I)
+# a jack's LED leads (G7): pins named for an LED, or the pad numbers the
+# footprint's pad map gives its LEDs. KiCad's Amphenol RJHSE538X family
+# ("Shielded, 2 LED" per port) numbers each port 8 RJ pins then 4 LED
+# pins, so pads 9-12, 21-24, ... (n-1) % 12 >= 8. Cleared only when the
+# pin's net runs through a resistor to a driver (an IC or transistor).
+LED_PIN_RE = re.compile(r"LED|^(?:L|Y|G|O)(?:[AK+-]|ED)\d?$", re.I)
+JACK_LED_PADS = [(re.compile(r"RJHSE538X", re.I),
+                  lambda n: n.isdigit() and (int(n) - 1) % 12 >= 8)]
+DRIVER_REF_RE = re.compile(r"^(U|IC|Q)\d", re.I)
+RES_REF_RE = re.compile(r"^R[N]?\d|^RN\d", re.I)
+CAP_OR_RES_RE = re.compile(r"^(R|C)\d", re.I)
+SHIELD_PIN_RE = re.compile(r"^(SHIELD|SHLD|SH|CHASSIS)\d*$", re.I)
 # a connector whose lines sit behind its own isolation transformer: an RJ45
 # with integrated magnetics (HanRun HR911105A, "magjack"); the cable side is
 # the transformer's, the board side never sees the strike's common mode.
@@ -969,6 +1004,48 @@ def rate_clamps(bg, lines: list, cfg: dict, constraints: dict,
 
 # --------------------------------------------------------------- the check
 
+def jack_led(bg, fp: dict, cp) -> bool:
+    """Whether connector pad `cp` is a jack LED lead (by pin name or the
+    footprint's pad map) whose net only meets a resistor whose far side
+    reaches a driver (an IC or transistor pin)."""
+    lib = fp.get("lib") or ""
+    named = bool(cp.pinfunction and LED_PIN_RE.search(cp.pinfunction))
+    mapped = any(rx.search(lib) and ok(cp.number or "")
+                 for rx, ok in JACK_LED_PADS)
+    if not (named or mapped):
+        return False
+    others = [p for p in bg.pads_of(cp.net) if p.ref != cp.ref]
+    if not others or not all(RES_REF_RE.match(p.ref) for p in others):
+        return False
+    for p in others:
+        pads = bg.pads_of(ref=p.ref)
+        if len(pads) == 2:
+            far = [q for q in pads if q.number != p.number]
+        else:
+            # a resistor array: element k joins pad k and pad 2N+1-k
+            n = len(pads)
+            k = int(p.number) if (p.number or "").isdigit() else 0
+            far = [q for q in pads if k and q.number == str(n + 1 - k)]
+        if not far or not far[0].net or not any(
+                DRIVER_REF_RE.match(q.ref) for q in bg.pads_of(far[0].net)):
+            return False
+    return True
+
+
+def shield_pin(bg, cp) -> bool:
+    """A pad named SHIELD (or SH, CHASSIS) whose net only meets two-pin
+    resistors and capacitors to ground: the shell's RC to ground."""
+    if not (cp.pinfunction and SHIELD_PIN_RE.match(cp.pinfunction)):
+        return False
+    others = [p for p in bg.pads_of(cp.net) if p.ref != cp.ref]
+    for p in others:
+        two = bg.pads_of(ref=p.ref)
+        if not CAP_OR_RES_RE.match(p.ref) or len(two) != 2 or not any(
+                q.number != p.number and is_ground(q.net) for q in two):
+            return False
+    return bool(others)
+
+
 def check(pcb: Path, constraints: dict | None = None,
           parts_dir: Path | None = None) -> tuple[list, dict]:
     cfg = (constraints or {}).get("esd") or {}
@@ -983,6 +1060,7 @@ def check(pcb: Path, constraints: dict | None = None,
     fps = bg.footprints
     clamps = {r for r, fp in fps.items() if is_clamp(fp, extra_clamps, r)}
     conns, skipped, by_fp, b2b = [], [], [], []
+    old_hdr, modules, crystals = [], [], []
     for r in sorted(fps):
         if r in clamps or r in internal:
             continue
@@ -991,6 +1069,11 @@ def check(pcb: Path, constraints: dict | None = None,
                 conns.append(r)
             continue
         if not CONNECTOR_RE.match(r) or r.upper().startswith("TP"):
+            continue
+        if r not in external and r.upper().startswith("X") and any(
+                CRYSTAL_RE.search(fps[r].get(k) or "")
+                for k in ("lib", "value")):
+            crystals.append(r)
             continue
         if r not in external:
             if INTERNAL_RE.search(fps[r].get("value") or ""):
@@ -1003,11 +1086,18 @@ def check(pcb: Path, constraints: dict | None = None,
                              f'{fps[r].get("value") or ""}'):
                 b2b.append(r)
                 continue
+            if MODULE_FP_RE.search(fps[r].get("lib") or ""):
+                modules.append(r)
+                continue
+            if OLD_HEADER_RE.search(fps[r].get("lib") or ""):
+                old_hdr.append(r)
         conns.append(r)
     not_victims = {r for r in fps
                    if r in conns or r in skipped or r in by_fp or r in b2b
+                   or r in modules
                    or r in internal or r.upper().startswith("TP")
-                   or (CONNECTOR_RE.match(r) and r not in clamps)}
+                   or (CONNECTOR_RE.match(r) and r not in clamps
+                       and r not in crystals)}
     barriers = sorted(r for r in conns if r in set(cfg.get("barriers") or [])
                       or BARRIER_RE.search(fp_text(fps[r])))
     graphs: dict = {}
@@ -1036,6 +1126,18 @@ def check(pcb: Path, constraints: dict | None = None,
             lines.append(fact)
             if ref in barriers:
                 fact.update(clamp=None, barrier=ref)
+                continue
+            if ref in old_hdr and not any(IC_REF_RE.match(p.ref)
+                                          for p in on_net):
+                # an old-name pin header whose pin does not wire straight
+                # to an IC: internal, as G1's header names are
+                fact.update(clamp=None, internal_header=True)
+                continue
+            if jack_led(bg, fps[ref], cp):
+                fact.update(clamp=None, jack_led=True)
+                continue
+            if shield_pin(bg, cp):
+                fact.update(clamp=None, shield_rc=True)
                 continue
             g = graph(net)
             best = g.paths_from(_pad_node(cp))
@@ -1213,7 +1315,9 @@ def check(pcb: Path, constraints: dict | None = None,
     return viols, {"level_kv": level_kv, "di_dt_a_per_s": didt,
                    "connectors": conns, "internal_by_value": skipped,
                    "internal_by_footprint": by_fp,
-                   "internal_board_to_board": b2b, "barriers": barriers,
+                   "internal_board_to_board": b2b,
+                   "internal_module": modules, "old_header_names": old_hdr,
+                   "crystals": crystals, "barriers": barriers,
                    "clamps": sorted(clamps),
                    "lines": lines}
 
