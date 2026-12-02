@@ -80,6 +80,14 @@ refs to parts from the board.
 - A half-pitch DIP switch's datasheet rarely says which side is ON. Read it off the LCSC product photo (the printed ON arrow) before the schematic fixes the default state.
 - Source impedance and divider total resistance are one decision: 1 kohm into 100 kohm is 1 % of reading, 10x a 5 mV budget, while each number looks conservative.
 
+## Re-check mode (the P2 join)
+
+You may start while P2's coverage research is still open. If the brief says RE-CHECK, you get
+`parts/parts.json` and only the records verified since your first pass (`knowledge.py --select
+--since`). Read each one against the parts. Change a pick only where a record decides it, and
+cite the record id in that part's `notes`. Otherwise change nothing and say "no pick changed".
+List every part you changed in FILES so its extraction and library entry get redone.
+
 ## Output contract (end your final message with exactly this block)
 FILES: <paths written>
 GATE: none

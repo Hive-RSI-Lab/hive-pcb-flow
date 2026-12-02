@@ -29,30 +29,30 @@ schematic agent (record it).
   `research-component-scout` (per major function), `research-reference-design`
   (per novel block), `research-interface-spec` (per standards-bound interface),
   `research-power-architect` (always, unless trivially powered). Summaries only.
-- **P2 Architecture**: spawn `architect`; record its decisions (`state.py
-  decision`). **P2 exit = coverage (U13)**: `knowledge.py --coverage --workspace
-  <ws> --phase P2 --out log/coverage-P2.json` (blocks[] carry `operating_point`;
-  an undeclared dim keeps a record `provisional`). On a `mapping_request` spawn
-  `coverage-mapper` (schema-forced record->slot->class edges, no verdicts),
-  re-run with `--mapping <its file>` (sha logged in the report). Exit 1 = gap
-  slots = research launches AUTOMATICALLY (owner ruling; the `research` recipe
-  carries the mechanics): `research.py open --workspace <ws> --gaps
-  log/coverage-P2.json --all --phase P2` (one task per gap inside
-  `budgets.research`; cap spent = `--slot` opens one that matters past it),
-  per task `researcher` -> FRESH `research-second-reader` -> `research.py
-  close`, then re-run coverage (verified records fold in as `provisional`). A
-  slot still `gap` is a `state.py decision` "designing under coverage gap:
-  ...", never silence. **H1** (report): blocks, stackup, cost ballpark, key
-  parts, riskiest decision, coverage (covered/provisional/gap per slot), cap
-  state, every spec the mode relaxed (stated -> earned -> why).
-- **P3 Parts + Library**: spawn `part-sourcer`; `datasheet-extractor` per
-  nontrivial IC (parallel) - reuse a prior board's `parts/<lcsc>.json` on LCSC
-  match (re-run `--validate`); then `librarian`. Pad-geometry failures block P4.
-  Per-part detail: the `make-footprint` recipe. **P3 exit = coverage again**
-  (`--phase P3`): part slots join - per IC, extraction `layout_notes` thin/empty
-  = gap; same mapper + auto-research protocol (part-level records from the
-  vendor's layout section / app note). Then `datasheet_extract.py --screen <ws>`
-  (U9); exit 1 = fix first.
+- **P2 Architecture**: spawn `architect`; record its decisions (`state.py decision`). **P2
+  exit = coverage (U13)**: `knowledge.py --coverage --workspace <ws> --phase P2 --out
+  log/coverage-P2.json` (blocks[] carry `operating_point`; an undeclared dim keeps a record
+  `provisional`). On a `mapping_request` spawn `coverage-mapper` (schema-forced
+  record->slot->class edges, no verdicts), re-run with `--mapping <its file>` (sha logged in
+  the report). Exit 1 = gap slots = research launches AUTOMATICALLY (owner ruling; the
+  `research` recipe carries the mechanics): `research.py open --workspace <ws> --gaps
+  log/coverage-P2.json --all --phase P2` (one task per gap inside `budgets.research`; cap
+  spent = `--slot` opens one that matters past it),
+  per task `researcher` -> FRESH `research-second-reader` -> `research.py close` (in the
+  BACKGROUND: P3 starts now), then re-run coverage (verified records fold in as `provisional`).
+  A slot still `gap` is a `state.py decision` "designing under coverage gap: ...", never
+  silence. **H1** (report, after that join): blocks, stackup, cost ballpark, key parts, riskiest
+  decision, coverage (covered/provisional/gap per slot), cap state, every relaxed spec.
+- **P3 Parts + Library** (once P2's tasks are OPEN; select with `--out log/select-P3.json`):
+  spawn `part-sourcer`; `datasheet-extractor` per nontrivial IC (parallel) - reuse a prior
+  board's `parts/<lcsc>.json` on LCSC match (re-run `--validate`); then `librarian`. Pad-
+  geometry failures block P4. **P2 join** before P3 exit: `knowledge.py --select --since
+  log/select-P3.json`; any `new_ids` -> a `part-sourcer` re-check given only those records (a
+  pick changes only where a record decides it, citing its id; re-extract a changed part).
+  Per-part detail: the `make-footprint` recipe. **P3 exit = coverage again** (`--phase P3`):
+  per IC, extraction `layout_notes` thin/empty = gap; same mapper + auto-research, but its
+  researchers run in the BACKGROUND through P4 (part-level records feed P6/P7, never P4);
+  close + re-run coverage before P5. `datasheet_extract.py --screen <ws>` (U9) first; exit 1 = fix.
 - **P4 Schematic**: one `schematic-block` per sheet from
   `architecture/sheets.md` (parallel where independent; the root-sheet agent
   stitches, runs ERC + `netlist_audit`). Gates `erc`, `sim_due`. Then

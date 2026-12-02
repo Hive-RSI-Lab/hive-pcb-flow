@@ -33,6 +33,11 @@ coverage are TRIGGERED / structural, never self-assessed:
       --packages a,b    explicit package keys
       --interfaces a,b  explicit interface keys
       --parts a,b       explicit part keys (mpn / lcsc)
+      --since PRIOR     a select payload saved earlier with --out: re-select
+                        with PRIOR's keys over today's pool and keep only
+                        the records PRIOR lacked (research verified since).
+                        The P3 part-sourcer can start before P2 research
+                        closes; this names what it never saw.
   --coverage            the "I know enough to design this" report for a
                         workspace (--workspace required): per block /
                         interface / part slot -> covered | provisional | gap,
@@ -114,6 +119,18 @@ def do_select(args) -> tuple[dict, int]:
             return {"script": SCRIPT, "status": "error",
                     "error": f"workspace not found: {ws}"}, 2
         keys = knowledgelib.workspace_keys(ws)
+    prior_ids: set[str] | None = None
+    if args.since:
+        prior = json.loads(Path(args.since).read_text(encoding="utf-8"))
+        if not isinstance(prior.get("keys"), dict):
+            return {"script": SCRIPT, "status": "error",
+                    "error": f"--since {args.since}: not a select payload"}, 2
+        # the keys the earlier spawn was selected with, not today's: P3's
+        # packages arrive after it, and their records are P6/P7's business
+        keys = {k: list(prior["keys"].get(k) or [])
+                for k in ("topologies", "packages", "interfaces", "parts")}
+        keys["sources"] = prior["keys"].get("sources") or {}
+        prior_ids = {r.get("id") for r in prior.get("records") or []}
     keys["topologies"] = sorted(set(keys["topologies"]) | {
         knowledgelib.norm_token(t) for t in _csv(args.blocks)})
     keys["packages"] = sorted(set(keys["packages"]) | set(_csv(args.packages)))
@@ -130,6 +147,8 @@ def do_select(args) -> tuple[dict, int]:
         records = knowledgelib.merge_workspace(records, ws_recs)
     hits = knowledgelib.select(records, keys["topologies"], keys["packages"],
                                keys["interfaces"], keys["parts"])
+    if prior_ids is not None:
+        hits = [r for r in hits if r.get("id") not in prior_ids]
     payload = {
         "script": SCRIPT, "status": "pass", "keys": keys, "count": len(hits),
         "records": [{k: r.get(k) for k in
@@ -140,6 +159,9 @@ def do_select(args) -> tuple[dict, int]:
         "workspace_records": sorted(r.get("id") or "" for r in ws_recs),
         "prompt_block": knowledgelib.prompt_block(hits, keys),
     }
+    if prior_ids is not None:
+        payload["since"] = {"prior": args.since, "prior_count": len(prior_ids),
+                            "new_ids": [r.get("id") for r in hits]}
     return payload, 0
 
 
@@ -251,6 +273,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--interfaces", help="--select: explicit interface keys, comma-sep")
     ap.add_argument("--parts", help="--select: explicit part keys (mpn/lcsc), "
                                     "comma-sep")
+    ap.add_argument("--since", metavar="PRIOR",
+                    help="--select: only records a select payload saved "
+                         "earlier lacked, re-selected with its keys")
     ap.add_argument("--strict", action="store_true",
                     help="--validate: require level + maturity on every record")
     ap.add_argument("--maturity-floor", metavar="M",

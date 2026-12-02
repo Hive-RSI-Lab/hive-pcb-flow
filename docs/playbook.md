@@ -482,6 +482,8 @@ already yours. Either way, every spawn's brief contains exactly:
    <ws>` and paste its `prompt_block` here - deterministic knowledge
    retrieval keyed by the P2 block list + P3 packages (empty = omit); the
    workspace's VERIFIED research records ride along, drafts never do.
+   P3 starts while P2 research is open: save its select with `--out`, and
+   at the P2 join `--select --since <that file>` names what it lacked.
    For a researcher spawn: paste the task's brief (`research.py open` /
    `research.py brief`); design and fixer agents get no web tools, ever.
 4. Termination: "return the output contract; do not start other phases'

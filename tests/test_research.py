@@ -635,6 +635,46 @@ def test_seeded_gap_round_trips_to_a_verified_queue_entry(opened, tmp_path):
     assert prior[0]["verdicts"]["llc-transformer-shield"]["verdict"] == "verified"
 
 
+def test_select_since_names_only_the_records_an_early_spawn_lacked(opened, tmp_path):
+    """The P3 part-sourcer starts while P2 research is open: its select
+    payload is saved, and --since that payload later names exactly the
+    research records verified after it, re-selected with ITS keys."""
+    ws, tid, lib = opened["ws"], opened["tid"], opened["lib"]
+    recs, _ = lib
+    early = tmp_path / "select-early.json"
+    assert knowledge.main(["--select", "--workspace", str(ws), "--records-dir",
+                           str(recs), "--out", str(early)]) == 0
+    before = json.loads(early.read_text(encoding="utf-8"))
+    write_record(ws, base_record(tid))
+    # a draft never counts as new
+    since, code = run(knowledge, tmp_path, [
+        "--select", "--workspace", str(ws), "--records-dir", str(recs),
+        "--since", str(early)])
+    assert code == 0 and since["since"]["new_ids"] == [] and since["count"] == 0
+    v, code = run(research, tmp_path, [
+        "verify", "--workspace", str(ws), "--task", tid, "--record",
+        "llc-resonant-tank-loop", "--verdict", "verified",
+        "--note", "re-read the cited page: the loop rule holds"])
+    assert code == 0, v
+    # P3's parts arrive after the early select: their keys stay out
+    (ws / "parts").mkdir(exist_ok=True)
+    (ws / "parts" / "parts.json").write_text(json.dumps({"parts": [
+        {"ref": "U9", "mpn": "X1", "package": "QFN-16"}]}), encoding="utf-8")
+    since, code = run(knowledge, tmp_path, [
+        "--select", "--workspace", str(ws), "--records-dir", str(recs),
+        "--since", str(early)])
+    assert code == 0
+    assert since["since"]["new_ids"] == ["llc-resonant-tank-loop"]
+    assert since["since"]["prior_count"] == before["count"]
+    assert since["keys"]["packages"] == before["keys"]["packages"]
+    assert "llc-resonant-tank-loop" in since["prompt_block"]
+    bad = tmp_path / "not-a-select.json"
+    bad.write_text("{}", encoding="utf-8")
+    err, code = run(knowledge, tmp_path, ["--select", "--workspace", str(ws),
+                                          "--since", str(bad)])
+    assert code == 2 and "not a select payload" in err["error"]
+
+
 def test_refuted_record_stays_draft_never_injects_and_can_be_re_read(opened, tmp_path):
     ws, tid, lib = opened["ws"], opened["tid"], opened["lib"]
     recs, _ = lib
