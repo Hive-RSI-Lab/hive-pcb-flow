@@ -39,7 +39,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE / "lib"), str(HERE.parent)]
+for _d in (HERE.parent, HERE / "lib", HERE):
+    sys.path.insert(0, str(_d))
 
 from eng import mutation  # noqa: E402
 import pin_contracts  # noqa: E402
