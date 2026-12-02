@@ -374,3 +374,34 @@ def test_pins_a_datasheet_row_judges_are_skipped():
     specs = [{"match": "^TPS1$", "pins": [{"pin": "EN", "allow": ["high"]},
                                          {"pin": "PG", "note": "x"}]}]
     assert na._pin_states_covered(nets, comps, cp, specs) == {("U1", "4")}
+
+
+def test_an_alternate_bus_name_does_not_mute_the_part():
+    # IO23 can be the Ethernet MDC; here it is a GPIO, and the part's TX
+    # pin on an RX net is still judged
+    nets = {"/CONSOLE_RX": [_m("U1", "10", "U0TXD/IO1", "bidirectional"),
+                            _m("J1", "2")],
+            "/MDIO_CLK": [_m("U1", "20", "IO23/MDC", "bidirectional"),
+                          _m("J1", "4")]}
+    assert [f["net"] for f in _find(nets, kinds={"pin_net_direction"})] == [
+        "/CONSOLE_RX"]
+
+
+def test_a_sip_pack_pairs_adjacent_pins():
+    ps = {str(i): {"net": f"n{i}"} for i in range(1, 9)}
+    assert sorted(pc._array_pairs(ps, {"libsource": ("R", "R_Pack04_SIP")})
+                  ) == [("n1", "n2"), ("n3", "n4"), ("n5", "n6"), ("n7", "n8")]
+
+
+def test_an_active_high_reset_with_only_a_cap_is_a_note():
+    nets = {"+3V3": [_m("U1", "1", "VDD", "power_in"), _m("C1", "1")],
+            "GND": [_m("U1", "2", "VSS", "power_in"), _m("C1", "2"),
+                    _m("C2", "2")],
+            "/RESET": [_m("U1", "3", "RESET", "input"), _m("C2", "1")]}
+    assert _sev(_find(nets, kinds={"pin_undriven"})) == [
+        ("pin_undriven", "info")]
+
+
+def test_a_normally_closed_jumper_ties_the_pin():
+    assert _en_via("Jumper_NC_Small") == []
+    assert _en_via("Jumper_NO_Small") == [("pin_undriven", "warning")]

@@ -110,6 +110,13 @@ def places(f: dict) -> set:
     return {(f.get("kind"), a) for a in f.get("at") or ()}
 
 
+def _seen_clean(at: set, clean_at: set) -> bool:
+    """Every place a finding names was already found on the clean artifact.
+    One shared place is not enough: a finding that also names a new pin
+    is new there."""
+    return bool(at) and at <= clean_at
+
+
 def default_match(f: dict, expect: dict) -> bool:
     kinds = expect.get("kinds")
     if kinds and f.get("kind") not in kinds:
@@ -211,7 +218,7 @@ def _run_one(job: _Job) -> dict:
             ck = keys_without.get(gone, clean_keys)
             new = [f for f in found
                    if job.key(_without(_renamed(f, m.renamed or {}), gone))
-                   not in ck and not places(f) & clean_at]
+                   not in ck and not _seen_clean(places(f), clean_at)]
             hits = [f for f in new if job.match(f, m.expect)]
             mutants.append({
                 "op": m.op, "cls": m.cls, "site": m.site, "note": m.note,

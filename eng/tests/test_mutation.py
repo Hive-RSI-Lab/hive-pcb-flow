@@ -303,3 +303,20 @@ def boom(rows):
 def test_a_checker_fault_is_reported_per_artifact():
     rep = em.run(list(SHEETS), load, [DropFeeder()], boom)
     assert rep["mutants"] == 0 and len(rep["errors"]) == 2
+
+
+def all_alone(parts):
+    """One finding that names every lone U1 pin at once."""
+    at = sorted(a for f in pin_check(parts) for a in f["at"])
+    return [{"kind": "alone", "net": ",".join(at), "at": at,
+             "refs": ["U1"]}] if at else []
+
+
+def test_a_finding_that_adds_a_place_to_clean_ones_is_new():
+    # clean: U1.2 and U1.3 alone; cutting U1.1 adds it to the same finding
+    rep = em.run(["b"], load_b, [CutPin("1")], all_alone)
+    assert rep["caught"] == 1
+    assert em._seen_clean({("alone", "U1.2")}, {("alone", "U1.2")})
+    assert not em._seen_clean({("alone", "U1.1"), ("alone", "U1.2")},
+                              {("alone", "U1.2")})
+    assert not em._seen_clean(set(), {("alone", "U1.2")})

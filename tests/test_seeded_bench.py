@@ -55,3 +55,42 @@ def test_check_gives_an_old_pin_finding_its_place(monkeypatch):
         {"kind": "power_undeclared", "refs": []}], None))
     fs = sb.check({})
     assert [f.get("at") for f in fs] == [["U1.4"], None]
+
+
+def test_check_keeps_the_places_of_a_two_pin_finding():
+    # two outputs on one net: rule 38's finding names both pins, and the
+    # audit passes them on (a finding on two parts has no single pin)
+    nets = {"+3V3": [_m("U1", "1", "VDD", "power_in"),
+                     _m("U2", "1", "VDD", "power_in"),
+                     _m("C1", "1"), _m("C2", "1")],
+            "GND": [_m("U1", "2", "VSS", "power_in"),
+                    _m("U2", "2", "VSS", "power_in"),
+                    _m("C1", "2"), _m("C2", "2")],
+            "/SIG": [_m("U1", "3", "OUT", "output"),
+                     _m("U2", "3", "Y", "output")]}
+    p = {"components": {r: {"value": "x"} for r in ("U1", "U2", "C1", "C2")},
+         "nets": nets}
+    (f,) = [f for f in sb.check(p) if f["kind"] == "pin_contention"]
+    assert f["at"] == ["U1.3", "U2.3"]
+
+
+def test_a_supply_moved_up_names_its_pins():
+    p = {"components": {r: {"value": "x"} for r in ("U1", "C1", "C2")},
+         "nets": {"+3V3": [_m("U1", "1", "VDD", "power_in"),
+                           _m("U1", "4", "VDDA", "power_in"), _m("C1", "1")],
+                  "+5V": [_m("C2", "1")],
+                  "GND": [_m("U1", "2", "VSS", "power_in"), _m("C1", "2"),
+                          _m("C2", "2")]}}
+    op = sb.RailUp()
+    (site,) = op.sites(p)
+    mu = op.apply(p, site)
+    assert mu.expect["at"] == ["U1.1", "U1.4"]
+
+
+def test_a_retied_strap_does_not_expect_the_rails():
+    p = _board()
+    op = sb.RetieStrap()
+    for site in op.sites(p):
+        mu = op.apply(p, site)
+        if mu is not None:
+            assert not {"+3V3", "GND"} & set(mu.expect["nets"])

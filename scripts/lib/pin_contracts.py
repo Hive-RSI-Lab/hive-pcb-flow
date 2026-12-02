@@ -67,7 +67,7 @@ SWITCH = {"SW", "S", "BTN", "KEY", "PB", "BOOT", "RST", "RESET", "BUT",
           "TACT"}
 JOIN = {"NT"}
 JUMPER = {"JP", "SJ", "SB"}
-_CLOSED = re.compile(r"bridged|closed", re.I)
+_CLOSED = re.compile(r"bridged|closed|(?:^|[_:\s])NC(?:_|$)", re.I)
 DRIVE_TYPES = {"output": "out", "tri_state": "bidir", "bidirectional": "bidir",
                "open_collector": "bidir", "open_emitter": "bidir",
                "passive": "bidir", "unspecified": "bidir", "": "bidir",
@@ -513,14 +513,19 @@ def _anode_cathode(ps: dict) -> tuple[str, str] | None:
 
 def _array_pairs(ps: dict, comp: dict) -> list[tuple[str, str]]:
     """The (net, net) pairs a resistor array's resistors sit across. An
-    isolated pack of 2N pins pairs pin i with pin 2N+1-i; a bussed network
-    (odd pin count, or 'network' in its symbol) has pin 1 common to the
-    rest; a 3-pin pot joins all three."""
+    isolated pack of 2N pins pairs pin i with pin 2N+1-i, or, in a SIP
+    pack, adjacent pins (1-2, 3-4); a bussed network (odd pin count, or
+    'network' in its symbol) has pin 1 common to the rest; a 3-pin pot
+    joins all three."""
     lib = " ".join(comp.get("libsource") or ()).upper()
     nums = sorted(ps, key=lambda x: (len(x), x))
     if len(nums) <= 3:
         return [(ps[a]["net"], ps[b]["net"]) for i, a in enumerate(nums)
                 for b in nums[i + 1:]]
+    if "SIP" in lib and "NETWORK" not in lib and not len(nums) % 2:
+        # a SIP pack of isolated resistors: adjacent pins, 1-2, 3-4
+        return [(ps[nums[i]]["net"], ps[nums[i + 1]]["net"])
+                for i in range(0, len(nums), 2)]
     if "NETWORK" in lib or len(nums) % 2:
         common = "1" if "1" in ps else nums[0]
         return [(ps[common]["net"], ps[x]["net"]) for x in nums
@@ -587,8 +592,10 @@ def name_direction(parsed: dict) -> list[dict]:
     fn: dict[str, set[str]] = {}
     for ms in parsed["nets"].values():
         for m in ms:
-            fn.setdefault(m["ref"], set()).update(
-                (m.get("pinfunction") or "").upper().split("/"))
+            # the primary name only: 'IO23/MDC' is a GPIO with an
+            # Ethernet alternate, not a bus transceiver
+            fn.setdefault(m["ref"], set()).add(
+                (m.get("pinfunction") or "").upper().split("/")[0])
     relay = {r for r, fs in fn.items()
              if any(_BUS_PIN.match(f) for f in fs)
              or (_RS485[0] <= fs and fs & _RS485[1] and fs & _RS485[2])}
@@ -676,9 +683,12 @@ def findings(parsed: dict, rails: dict[str, float],
         on_node = g.elements_on(f["node"]) if f["node"] else []
         if f["rule"] == "defined" and contract.startswith("reset") and any(
                 e.momentary or e.kind == "C" for e in on_node):
-            continue            # a reset with only its capacitor or button:
-                                # the datasheet circuit of a part with an
-                                # internal pull-up
+            if contract == "reset_low":
+                continue        # an active-low reset with only its capacitor
+                                # or button: the datasheet circuit of a part
+                                # with an internal pull-up
+            sev = "info"        # an active-high one may have no internal
+                                # pull: worth a look, not a fault
         if f["rule"] == "defined" and _rail_choice(g, f["node"], on_node):
             continue            # an open jumper that ties it to a supply or
                                 # to ground: a level chosen at assembly

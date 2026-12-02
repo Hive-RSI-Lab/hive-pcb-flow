@@ -231,8 +231,9 @@ CLASS_KINDS = {
     "external_missing": ["dangling_net", "pin_part_missing", "pin_open",
                          "pin_undriven"],
     "pin_net_swap": ["pin_net_swap", "pair_polarity_swap", "mcu_i2c_role",
-                     "pin_net_direction", "pin_level"],
-    "uart_direction": ["uart_direction", "pin_net_direction", "pin_net_swap"],
+                     "pin_net_direction", "pin_level", "pin_contention"],
+    "uart_direction": ["uart_direction", "pin_net_direction", "pin_net_swap",
+                       "pin_contention"],
     "ground_island": ["ground_island", "dangling_net", "pin_part_missing",
                       "pin_open", "pin_level"],
     "sot23_pinout": ["power_path_body_diode", "power_switch_reversed",
@@ -370,7 +371,11 @@ class RetieStrap(Op):
         q = _clone(p)
         _move(q, ref, pin, net, dst)
         # the pull resistor is the moved part; the IC pin is where it shows
-        return self._m(site, q, [ref] if how == "res" else [], [net, dst],
+        # a rail is on every finding of the board: name it only when the
+        # strap net itself (not the rail) is what the bug changed
+        nets = [n for n in (net, dst) if not _is_gnd_net(n)
+                and not _supplyish(n, p["nets"].get(n, []))]
+        return self._m(site, q, [ref] if how == "res" else [], nets,
                        f"{ref}.{pin} moved {net} -> {dst}",
                        at=[f"{ic}.{icpin}"])
 
@@ -550,11 +555,12 @@ class RailUp(Op):
         ref, net, dst = site
         q = _clone(p)
         # every pin of REF on that rail moves, as a wrong rail label would
-        for pn, n in _comp_pins(p)[ref].items():
-            if n == net:
-                _move(q, ref, pn, net, dst)
+        moved = [pn for pn, n in _comp_pins(p)[ref].items() if n == net]
+        for pn in moved:
+            _move(q, ref, pn, net, dst)
         return self._m(site, q, [ref], [net, dst],
-                       f"{ref} supply moved {net} -> {dst}")
+                       f"{ref} supply moved {net} -> {dst}",
+                       at=[f"{ref}.{pn}" for pn in moved])
 
 
 class DropBusMember(Op):

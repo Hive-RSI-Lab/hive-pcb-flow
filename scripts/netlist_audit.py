@@ -6059,7 +6059,7 @@ def audit(parsed: dict, constraints: dict,
         parsed, ps_rails, _is_ground_name, pc_skip)
     for f in pc_found:
         v(f["severity"], f["kind"], f["net"], f["refs"], f["msg"],
-          **{k: f[k] for k in ("pin", "pin_number", "contract") if k in f})
+          **{k: f[k] for k in ("pin", "pin_number", "contract", "at") if k in f})
 
     facts = {
         "nets": len(nets),
