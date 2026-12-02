@@ -168,6 +168,10 @@ def agent_env(run: Path) -> dict:
         PATH=f"{run / 'bin'}:{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin",
         CLAUDE_CONFIG_DIR=str(run / "login"), HWDE_BOARDS_ROOT=str(run / "boards"),
         ENABLE_CLAUDEAI_MCP_SERVERS="false",
+        # claude -p stops background subagents 10 min after the orchestrator's
+        # last turn by default; a full run waits on long researchers and
+        # reviewers, so wait for them (the bench timeout still bounds the run).
+        CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="0",
         GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@localhost",
         GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@localhost")
     return env
@@ -209,6 +213,8 @@ def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
         except subprocess.TimeoutExpired:
             p.kill()
             status = "timeout"
+    if status == "ok" and p.returncode != 0:
+        status = f"exit {p.returncode}"
     meta.update(wall_s=round(time.monotonic() - t0, 1), status=status,
                 exit=p.returncode)
     (run / "run.json").write_text(json.dumps(meta, indent=1))
@@ -523,6 +529,8 @@ def row(s: dict) -> dict:
 def table(runs: list[Path], md: bool) -> None:
     rows = []
     for r in runs:
+        if not r.is_dir():
+            continue  # a shell glob over the out dir also matches <brief>.log
         p = r / "score.json"
         if not p.is_file():
             die(f"{r}: no score.json (run `design_bench.py score {r}`)")

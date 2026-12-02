@@ -125,6 +125,7 @@ def test_run_with_fake_agent_scores_and_tabulates(tmp_path, capsys):
     fake = tmp_path / "fake-claude"
     fake.write_text("""#!/usr/bin/env python3
 import json, os, pathlib
+assert os.environ["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] == "0"
 ws = pathlib.Path(os.environ["HWDE_BOARDS_ROOT"]) / "mybrief"
 ws.mkdir(parents=True)
 (ws / "state.json").write_text(json.dumps({"phase": "P5", "history": [
@@ -229,3 +230,22 @@ def test_calc_share_joins_split_ledger(tmp_path):
     g = db.calc_share(ws, flow)
     args = (flow / "bin" / "args").read_text()
     assert g["share"] == 0.5 and f"--ledger {ws / 'design'} " in args and "--pcb" not in args
+
+
+def test_nonzero_exit_is_not_ok_and_table_skips_logs(tmp_path, capsys):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    brief = tmp_path / "b2" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("A board.")
+    fake = tmp_path / "fake-claude"
+    fake.write_text("#!/bin/sh\nexit 3\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    out = tmp_path / "out"
+    db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+             "--no-sandbox", "--claude", str(fake)])
+    assert json.loads((out / "b2" / "run.json").read_text())["status"] == "exit 3"
+    (out / "b2.log").write_text("heavy: got slot")
+    capsys.readouterr()
+    db.main(["table", str(out / "b2"), str(out / "b2.log"), "--md"])
+    assert "| b2 | exit 3 |" in capsys.readouterr().out
