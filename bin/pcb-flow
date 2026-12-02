@@ -57,8 +57,10 @@
 #
 # Nothing here installs anything outside HOME but publish's <dir>: KiCad and
 # freerouting are the Hive's (in its shared tools folder, put there through a
-# warden) or, with none, `pcb-flow tools` fetches them into HOME; the venv is built from requirements.lock with the Hive's uv on
-# first use, and the knowledge records' source PDFs are fetched from upstream
+# warden) or, with none, `pcb-flow tools` fetches them into HOME, with an Xvfb
+# when the system has none; the venv is built from requirements.lock with uv
+# (the Hive's, or a pinned one fetched into HOME) on first use, and the
+# knowledge records' source PDFs are fetched from upstream
 # (bin/sources.py). A published copy carries its own Python 3.14 with the
 # packages installed in it, and its own PDFs, and uses those instead.
 set -e
@@ -82,10 +84,19 @@ pub=${HWDE_PUBLISHED:-$here}
 tools=${HIVE_TOOLS:-/hive/tools}
 state=${HWDE_HOME:-$HOME/.cache/hwde}
 venv=${HWDE_VENV:-$state/venv}
+# uv: on PATH, in the shared tools folder, or the pinned one `pcb-flow tools`
+# puts in $state/tools, fetched here the first time it is needed.
 finduv() {
 	uv=$(command -v uv || true)
-	[ -z "$uv" ] && [ -x "$tools/uv/bin/uv" ] && uv=$tools/uv/bin/uv
-	[ -n "$uv" ] || { echo "pcb-flow: needs uv (hive agent install --tool uv)" >&2; exit 127; }
+	for u in "$tools/uv/bin/uv" ${HWDE_TOOLS_DIR:+"$HWDE_TOOLS_DIR/uv/bin/uv"} "$state/tools/uv/bin/uv"; do
+		[ -z "$uv" ] && [ -x "$u" ] && uv=$u
+	done
+	if [ -z "$uv" ]; then
+		echo "pcb-flow: no uv on PATH: fetching the pinned one into $state/tools" >&2
+		python3 "$here/bin/tools.py" --only uv "$state/tools" >&2 || true
+		[ -x "$state/tools/uv/bin/uv" ] && uv=$state/tools/uv/bin/uv
+	fi
+	[ -n "$uv" ] || { echo "pcb-flow: needs uv: run \`pcb-flow tools\` or put uv on PATH" >&2; exit 127; }
 }
 
 # pin copies files with git: no KiCad, no venv.
@@ -100,8 +111,9 @@ if [ "${1:-}" = frozen ]; then
 	shift
 	exec python3 "$here/bin/frozen.py" "$@"
 fi
-# tools fetches KiCad, freerouting and KiCadRoutingTools into $state/tools
-# (no root, no venv; stdlib python): for a Hive with no shared tools folder.
+# tools fetches KiCad, freerouting and KiCadRoutingTools into $state/tools,
+# with Java, uv and an Xvfb when the system has none (no root, no venv; stdlib
+# python): for a Hive with no shared tools folder.
 if [ "${1:-}" = tools ]; then
 	shift
 	exec python3 "$here/bin/tools.py" "$@"
@@ -233,6 +245,17 @@ export HWDE_KNOWLEDGE_SOURCES HWDE_BOARDS_ROOT HWDE_HOUSE_STYLE
 # -noreset (#898): an X server resets when its last client disconnects, and wx
 # probes the display and reconnects; a connect that lands in the reset fails
 # with "wxEntryStart failed", about 1 start in 8 with many at once on a busy box.
+# With no system Xvfb, the one `pcb-flow tools` fetched (Debian 12's, unpacked
+# into HOME with its libraries and keymaps) goes on PATH for xvfb-private.
+if ! { command -v Xvfb && command -v xauth; } >/dev/null 2>&1; then
+	for x in "$HWDE_TOOLS_DIR/xvfb/bin" "$state/tools/xvfb/bin"; do
+		if [ -x "$x/Xvfb" ]; then
+			PATH=$x:$PATH
+			export PATH
+			break
+		fi
+	done
+fi
 xvfb=
 [ -z "${DISPLAY:-}" ] && command -v Xvfb >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1 && xvfb=1
 # A heavy command (a pytest suite, the router, whole-board gates) runs under

@@ -14,9 +14,10 @@ Freerouting file listed in [NOTICE](../NOTICE). The rest are fetched or found at
 | [KiCad](https://www.kicad.org/) (`kicad-cli`, `pcbnew`, its stock symbol and footprint libraries, 3D loaders) | 10.0.6 | GPL-3.0-or-later (libraries CC-BY-SA-4.0 with an exception) | ERC, DRC, plots, Gerbers, the SWIG board edits, the symbols a schematic places | Hive: the shared tools folder. Fresh Hive: `bin/pcb-flow tools` unpacks the official AppImage (sha256 pinned, no root, no FUSE). Other OS: install KiCad and set `HWDE_KICAD_CLI` |
 | [KiCadRoutingTools](https://github.com/drandyhaas/KiCadRoutingTools) by Andy Haas (KRT) | 0.19.0 pinned in `bin/tools.py`; newer ones live side by side in the Hive (`projects/tool-versions`) | MIT | `route_escape`, `route_critical`, `route_auto`'s finishing pass: Rust grid router, BGA fanout, differential pairs. Called through `scripts/lib/krt_launch.py`, which carries our local patches | Hive: shared tools folder. Fresh Hive: `bin/pcb-flow tools` (zip and `.so` from the GitHub release, sha256 pinned). `HWDE_KRT_DIR` points at another plugins dir |
 | [Freerouting](https://github.com/freerouting/freerouting) | 2.2.4 (one class patched here) | GPL-3.0 | bulk autorouting in `route_auto` | Hive: shared tools folder. Fresh Hive: `bin/pcb-flow tools` (jar, sha256 pinned). `HWDE_FREEROUTING_JAR` |
-| Java runtime ([Eclipse Temurin](https://adoptium.net/)) | 17 or newer on PATH, else Temurin 21 | GPL-2.0 with Classpath Exception | runs Freerouting | `bin/pcb-flow tools` fetches it when no Java is found. `HWDE_JAVA` |
+| Java runtime ([Eclipse Temurin](https://adoptium.net/)) | 25 or newer on PATH, else Temurin 25.0.5.1 | GPL-2.0 with Classpath Exception | runs Freerouting | `bin/pcb-flow tools` fetches it (sha256 pinned, no root) when no Java 25 or newer is found; an older one on PATH is left alone. `HWDE_JAVA` |
 | [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) | 1.0.1 (`requirements.lock`) | AGPL-3.0 | symbols, footprints and 3D models from LCSC/EasyEDA | the Python venv |
-| Xvfb, xauth | the OS's | X11 licences | a private X display for KiCad's SWIG paths | needs root once: `sudo apt install xvfb`. `bin/pcb-flow tools --check` says when it is missing. `bin/xvfb-private` runs it |
+| Xvfb, xauth | the OS's, else Debian 12's (xvfb 21.1.7-3+deb12u13) | X11 licences; the libraries it loads keep their own (each package's copyright file) | a private X display for KiCad's SWIG paths | the OS's when it has them. Fresh Hive with none: `bin/pcb-flow tools` unpacks Debian 12's packages (36 `.deb`s from deb.debian.org or snapshot.debian.org, each sha256 pinned from Debian's signed indexes; no root, no dpkg; glibc 2.35 or newer) into `xvfb/` with xkbcomp, the keymaps and the libraries, and `bin/pcb-flow` puts it on PATH. With an older glibc: `sudo apt install xvfb`. `bin/xvfb-private` runs it |
+| [uv](https://github.com/astral-sh/uv) (Astral) | the Hive's, else 0.13.12 | MIT or Apache-2.0 | builds the Python venv from `requirements.lock` | Hive: on PATH or the shared tools folder. Fresh Hive: `bin/pcb-flow` fetches it into `~/.cache/hwde/tools/uv` the first time it needs it, as `bin/pcb-flow tools` does (release tarball, sha256 pinned) |
 | git | any | GPL-2.0 | boards, pins, the errata corpus | the OS |
 
 ## Simulators and solvers (the sim and verify stages use these; each is optional, the stage says so when one is missing)
@@ -53,7 +54,7 @@ at JLCPCB or anywhere else is never done by a tool here.
 
 ## Python packages
 
-Pinned in [`requirements.lock`](../requirements.lock), built into a venv with `uv` on first use.
+Pinned in [`requirements.lock`](../requirements.lock), built into a venv with `uv` (the row above) on first use.
 The ones the pipeline is built on: kicad-python (MIT), kiutils (GPL-3.0), kicad-sch-api (MIT),
 skidl (MIT), InSpice (GPL-3.0), shapely (BSD-3-Clause), numpy and scipy (BSD-3-Clause),
 matplotlib (matplotlib licence, BSD-style), gerbonara (Apache-2.0), pypdf (BSD-3-Clause),

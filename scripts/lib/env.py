@@ -552,7 +552,11 @@ def java_major(java: Path) -> int:
         cp = _run([str(java), "-version"])
     except (OSError, subprocess.TimeoutExpired):
         return 0
-    ver = parse_version(cp.stderr or cp.stdout)
+    text = cp.stderr or cp.stdout
+    # The quoted version first: a GA release prints a bare major ('openjdk version "25"'), which has no
+    # dotted group for parse_version to find. bin/tools.py reads it the same way (tests/test_tools.py).
+    m = re.search(r'version "(\d+)(?:\.(\d+))?', text)
+    ver = (int(m.group(1)), int(m.group(2) or 0)) if m else parse_version(text)
     if not ver:
         return 0
     return ver[1] if ver[0] == 1 and len(ver) > 1 else ver[0]  # "1.8" -> 8
