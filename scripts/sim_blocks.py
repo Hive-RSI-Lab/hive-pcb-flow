@@ -578,29 +578,38 @@ def _protected(bd: Board, line: str, clamp_ref: str):
     return line, None, False, []
 
 
-BIDIR = [re.compile(r"\d(?:\.\d+)?CA", re.I),          # SMAJ12CA, SMBJ5.0CAHE3
-         re.compile(r"^(?:P4KE|P6KE|1\.5KE|1\.5SMC|P6SMB|P4SMA)[\d.]+C\b",
-                    re.I),                              # P6KE6.8C
+# part-number families; an optional SZ (onsemi automotive) prefix
+_P = r"^(?:SZ)?"
+BIDIR = [re.compile(r"^[A-Z0-9.]*\d(?:\.\d+)?CA", re.I),  # SMAJ12CA, SMBJ5.0CAHE3
+         re.compile(_P + r"(?:P4KE|P6KE|1\.5KE|1\.5SMC|P6SMB|P4SMA)[\d.]+C"
+                    r"(?:\b|[A-Z]{0,3}\d*\b)", re.I),  # P6KE6.8C
          re.compile(r"^PESD\d+V\d*[A-Z]{1,2}\d+B", re.I),  # PESD5V0S1BA (U: uni)
-         re.compile(r"^ESD\d+B", re.I),                 # ESD9B5.0ST5G
+         re.compile(_P + r"ESD\d+B", re.I),             # ESD9B5.0ST5G
+         re.compile(r"^ESD\d+-B\d", re.I),               # ESD101-B1-02ELS
+         re.compile(r"^ESD\d+V\d+[A-Z]\d*B", re.I),      # ESD5V3L1B-02LRH
          re.compile(r"^TPD\dE\d+B", re.I),              # TPD1E10B
-         re.compile(r"^(?:SD|CDSOD323-T)\d+C\b", re.I),  # SD05C
-         re.compile(r"bi-?directional", re.I)]
+         re.compile(_P + r"(?:SD|CDSOD323-T)\d+S?C(?:\b|T\d)", re.I)]  # SD05C
+BIDIR_WORDS = re.compile(r"\bbi-?dir", re.I)      # "bidirectional", "Bi-Dir"
+BIDIR_ATTR = re.compile(r"^bi(?:-?dir|\b)", re.I)   # "Bi", not "Bipolar"
 
 
 def _bidir(texts, bom: dict | None = None, erow: dict | None = None) -> bool:
     """Bidirectional from the part number, the ESD table's polarity, or the
-    parts row's own Polarity / description."""
+    parts row's own Polarity / Type / Direction or description. Part-number
+    patterns run on part numbers only, never on a description."""
     if erow and str(erow.get("polarity", "")).lower().startswith("bi"):
         return True
-    words = [str((bom or {}).get("description") or "")] + [
-        str(x.get("value") or "") for x in (bom or {}).get("attributes") or []
-        if str(x.get("name") or "").lower() in ("polarity", "type",
-                                                "direction")]
-    if any(w.strip().lower().startswith("bi") for w in words[1:]):
+    attrs = [str(x.get("value") or "")
+             for x in (bom or {}).get("attributes") or []
+             if str(x.get("name") or "").lower() in ("polarity", "type",
+                                                     "direction")]
+    if any(BIDIR_ATTR.match(w.strip()) for w in attrs):
         return True
-    return any(rx.search((t or "").strip()) for rx in BIDIR
-               for t in list(texts) + words[:1])
+    desc = str((bom or {}).get("description") or "")
+    texts = [str(t or "").strip() for t in texts]
+    return bool(BIDIR_WORDS.search(desc)
+                or any(BIDIR_WORDS.search(t) for t in texts)
+                or any(rx.search(t) for rx in BIDIR for t in texts))
 
 
 def find_protect(bd: Board, skipped: list) -> list[dict]:
@@ -620,13 +629,16 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
         bidir = _bidir(texts, bd.parts.get(e["ref"]), _row(esd_rows, *texts))
         if not bidir and line == e["a"]:
             v = bd.volts(line)
-            named = any(f in ("A", "K") for pn in
-                        bd.comps[e["ref"]]["pins"].values() for f in pn["fn"])
+            # both pins named: with one name the other is guessed by KiCad's
+            # pin-1-is-K convention and the orientation may be read reversed
+            named = {"A", "K"} <= {f for pn in
+                                   bd.comps[e["ref"]]["pins"].values()
+                                   for f in pn["fn"]}
             why = f"{bd.mpn(e['ref'])}: anode on {line}"
-            if v is not None and v < 0:
+            if v is not None and v <= 0:
                 skipped.append({"kind": "protect", "ref": e["ref"],
-                                "why": why + ", a negative line: the bench "
-                                       "drives positive pulses only"})
+                                "why": why + ", a negative or 0 V line: the "
+                                       "bench drives positive pulses only"})
             elif v is None or not named:
                 skipped.append({"kind": "protect", "ref": e["ref"],
                                 "why": why + "; orientation not judged ("

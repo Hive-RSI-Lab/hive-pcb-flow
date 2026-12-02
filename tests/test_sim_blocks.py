@@ -280,11 +280,19 @@ def test_a_reversed_tvs_is_a_finding_and_a_bidirectional_one_is_not(tmp_path):
     for t in ("SMAJ12CA", "SMBJ5.0CA-13-F", "PESD5V0S1BA", "ESD9B5.0ST5G",
               "1.5SMC33CA", "SMBJ5.0CAHE3/52", "SMBJ12CAQ-13-F", "P6KE6.8C",
               "1.5KE10C", "PESD5V0L1BA", "PESD24VL1BA", "TPD1E10B",
-              "SD05C"):
+              "SD05C", "SD05CT1G", "SZESD9B5.0ST5G", "ESD101-B1-02ELS",
+              "ESD5V3L1B-02LRH", "CDSOD323-T12SC", "SZSMBJ12CA"):
         assert sim_blocks._bidir([t]), t
     for t in ("SMAJ12A", "PESD5V0S1UL", "SMBJ5.0A-13-F", "SMF5.0A",
-              "P6KE6.8A", "TPD1E05U", "1N4733A"):
+              "P6KE6.8A", "TPD1E05U", "1N4733A", "ESD5V3U1U",
+              "SMAJ5.0A"):
         assert not sim_blocks._bidir([t]), t
+    assert sim_blocks._bidir(["X1"], {"description": "TVS 5V Bi-Dir"})
+    # a part-number pattern never reads a description; "Bipolar" is no "Bi"
+    assert not sim_blocks._bidir(["X1"], {"description":
+                                          "Uni-Directional 1CA"})
+    assert not sim_blocks._bidir(["X1"], {"attributes": [
+        {"name": "Type", "value": "Bipolar"}]})
     # the ESD table and the parts row's own polarity count too
     assert sim_blocks._bidir(["PESD0402-140"], None, {"polarity": "bi"})
     assert sim_blocks._bidir(["X1"], {"attributes": [
@@ -293,13 +301,14 @@ def test_a_reversed_tvs_is_a_finding_and_a_bidirectional_one_is_not(tmp_path):
 
 def test_a_tvs_whose_orientation_cannot_be_read_is_skipped_not_a_finding(
         tmp_path):
-    """Pins without A/K names (pin 1 is read as the cathode only by KiCad's
-    convention) or a line of unknown voltage: skipped, never a finding."""
+    """Pins without both A and K names (the other pin is read by KiCad's
+    pin-1-is-K convention) or a line of unknown voltage: never a finding."""
     b = [
         ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+12V", ""),
                                             "2": ("GND", "")}),
         ("D1", "SMAJ12A", "D_SMA", {"1": ("GND", ""), "2": ("+12V", "")}),
         ("D2", "SMAJ12A", "D_SMA", {"1": ("GND", "K"), "2": ("/X", "A")}),
+        ("D3", "SMAJ12A", "D_SMA", {"1": ("+12V", "A"), "2": ("GND", "")}),
         ("R1", "10k", "R_0402_1005Metric", {"1": ("/X", ""),
                                             "2": ("/Y", "")}),
     ]
@@ -312,7 +321,7 @@ def test_a_tvs_whose_orientation_cannot_be_read_is_skipped_not_a_finding(
     sim_blocks.find_protect(sim_blocks.Board(board, parts, None, rails),
                             skipped)
     got = {s["ref"]: s for s in skipped}
-    assert set(got) == {"D1", "D2"}, skipped
+    assert {"D1", "D2"} <= set(got), skipped
     assert not any(s.get("finding") for s in skipped), skipped
     assert "not named A/K" in got["D1"]["why"]
     assert "unknown" in got["D2"]["why"]

@@ -128,3 +128,29 @@ def test_a_worker_that_never_starts_fails_the_batch_once(tmp_path, monkeypatch):
     bad.write_text("not a library")
     b = ngspice.run_batch([RC + ".op\n.end\n"] * 40, bad, timeout=5.0)
     assert b["status"] == "error" and len(calls) == 1, b
+
+
+def test_hung_decks_cost_one_timeout_each(monkeypatch):
+    """The clock restarts at every finished run: two hung decks cost about
+    two timeouts, not a fresh budget for the whole rest each time."""
+    import time
+
+    from eng.sim import ngspice
+    monkeypatch.setattr(ngspice, "GRACE_S", 2.0)
+    slow = RC + ".tran 1n 50m 0 1n\n.meas tran vb MAX v(b)\n.end\n"
+    ok = RC + ".tran 1u 1m\n.meas tran vb FIND v(b) AT=1m\n.end\n"
+    t0 = time.monotonic()
+    runs = SOLVER.run_many([slow, slow, ok, ok, ok, ok], timeout=2.0)
+    took = time.monotonic() - t0
+    assert [r["status"] for r in runs] == ["error", "error"] + ["ok"] * 4
+    # per deck: 2 hangs x (2 s + 2 s grace) + start-ups; the old budget
+    # (timeout x decks left) was 14 s + 12 s
+    assert took < 16, took
+
+
+def test_stray_library_text_does_not_drop_later_runs():
+    from eng.sim import ngspice
+    got = ngspice._lines('{"version": "45"}\nNote: stray\n{"measures": {}}\n'
+                         '[1]\n{"measures": {"a": 1}}\n')
+    assert [list(d) for d in got] == [["version"], ["measures"],
+                                      ["measures"]]

@@ -28,10 +28,13 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 ENV_LIB = "ENG_NGSPICE_LIB"
@@ -43,7 +46,7 @@ def find_library(explicit: str | os.PathLike | None = None) -> Path | None:
     the system linker's libngspice, else None (the backend is unavailable)."""
     for cand in (explicit, os.environ.get(ENV_LIB)):
         if cand:
-            p = Path(cand)
+            p = Path(cand).resolve()
             return p if p.exists() else None
     import ctypes.util
     name = ctypes.util.find_library("ngspice")
@@ -294,10 +297,9 @@ def _lines(text: str) -> list[dict]:
         try:
             d = json.loads(ln)
         except json.JSONDecodeError:
-            break
-        if not isinstance(d, dict):
-            break
-        out.append(d)
+            continue  # stray text the library printed: not a run
+        if isinstance(d, dict):
+            out.append(d)
     return out
 
 
@@ -312,18 +314,50 @@ def _worker(decks: list[str], lib: Path, vectors, max_points,
     env = dict(os.environ)
     env["PYTHONPATH"] = str(root) + os.pathsep + env.get("PYTHONPATH", "")
     timed_out = False
-    with tempfile.TemporaryDirectory(prefix="eng-ngspice-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="eng-ngspice-") as scratch, \
+            tempfile.TemporaryFile("w+") as errf:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=errf,
+                                text=True, env=env, cwd=scratch)
+        lines: queue.Queue = queue.Queue()
+
+        def pump():
+            for ln in proc.stdout:
+                lines.put(ln)
+            lines.put(None)
+        threading.Thread(target=pump, daemon=True).start()
         try:
-            cp = subprocess.run(cmd, input=job, capture_output=True,
-                                text=True, env=env, cwd=scratch,
-                                timeout=timeout * max(1, len(decks))
-                                + GRACE_S)
-            out, err, rc = cp.stdout, cp.stderr, cp.returncode
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            out = exc.stdout.decode() if isinstance(exc.stdout, bytes) \
-                else (exc.stdout or "")
-            err, rc = "", None
+            proc.stdin.write(job)
+            proc.stdin.close()
+        except OSError:
+            pass  # it died at start-up; its exit says why
+        out_l: list[str] = []
+        # the clock restarts at every line: `timeout` is per deck, so a
+        # batch with n hung decks costs about n timeouts, not n^2/2
+        deadline = time.monotonic() + timeout + GRACE_S
+        while True:
+            try:
+                ln = lines.get(timeout=max(0.0,
+                                           deadline - time.monotonic()))
+            except queue.Empty:
+                timed_out = True
+                proc.kill()
+                break
+            if ln is None:
+                break
+            out_l.append(ln)
+            if ln.startswith("{"):  # a finished run, not stray library text
+                deadline = time.monotonic() + timeout
+        try:
+            rc = proc.wait(timeout=GRACE_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+        if timed_out:
+            rc = None
+        errf.seek(0)
+        err = "" if timed_out else errf.read()
+        out = "".join(out_l)
     got = _lines(out)
     head, runs = (got[0], got[1:]) if got else ({}, [])
     if "version" not in head:
