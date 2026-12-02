@@ -4,9 +4,9 @@ how many the netlist checks catch, and how many findings they raise on the
 clean netlists.
 
 Parent: mutation testing of checks (eng/mutation.py). This file is its pcb-flow
-adapter: the artifacts are KiCad netlists (the training boards' fixed
-revisions in the errata corpus cache, ~/.cache/hwde-errata-corpus/runs/
-<board>/rev_b.net), the checker is netlist_audit's audit(), and the
+adapter: the artifacts are KiCad netlists (each corpus board's fixed
+revision, <cache>/runs/<board>/rev_b.net, where errata_corpus.py writes
+them), the checker is netlist_audit's audit(), and the
 operators below plant the bug shapes the errata corpus records at the
 netlist level (reference/errata_corpus.yaml, docs/miss-taxonomy.md).
 
@@ -18,12 +18,14 @@ netlist level (reference/errata_corpus.yaml, docs/miss-taxonomy.md).
 A rev B netlist is "clean" only in that its designer fixed the errata they
 knew of: a finding on it can still be real. Each clean finding is false
 unless reference/seeded_bench_triage.yaml judges it real with a reason (the
-model's call, written down). The held-out errata boards are never read: the
-board list is the training cache's runs/ folder, and --cache names it.
+model's call, written down). Only the boards errata_corpus.py fetched into
+the cache's runs/ folder are read ($HWDE_ERRATA_CACHE names the cache); a
+held-out split is never there.
 
 A mutant is caught when audit() raises a finding on the mutant that it did
-not raise on the clean netlist, naming a part or net the planted bug
-touches. An operator that plants something a careful designer might do on
+not raise on the clean netlist, of a kind the bug's class allows, at the
+pin the bug touches (or naming a net it touches, or the part for a
+whole-part bug: a swapped transistor, a ground island, a rail). An operator that plants something a careful designer might do on
 purpose (an equivalent mutant) shows up as a miss; the per-op table is
 where to look before trusting a low rate.
 """
@@ -40,12 +42,13 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE / "lib"), str(HERE.parent)]
 
 from eng import mutation  # noqa: E402
+import pin_contracts  # noqa: E402
 
 CACHE = Path(os.environ.get("HWDE_ERRATA_CACHE",
                             Path.home() / ".cache" / "hwde-errata-corpus"))
 TRIAGE = HERE.parent / "reference" / "seeded_bench_triage.yaml"
 
-# How often each class shows among the training errata that live in the
+# How often each class shows among the corpus errata that live in the
 # netlist (reference/errata_corpus.yaml, counted by hand when the bench was
 # built): the weights of the class-weighted catch rate.
 CLASS_WEIGHTS = {
@@ -107,7 +110,7 @@ def _func(m: dict) -> str:
 
 
 def _is_ic(ref: str) -> bool:
-    return bool(re.match(r"^(U|IC|Q?U)\d", ref))
+    return pin_contracts.is_ic(ref)
 
 
 def _kind(ref: str) -> str:
@@ -253,9 +256,12 @@ class Op:
     def apply(self, p: dict, site) -> mutation.Mutant | None:
         raise NotImplementedError
 
-    def _m(self, site, art, refs, nets, note, *, gone=(),
+    def _m(self, site, art, refs, nets, note, *, at=(), gone=(),
            renamed=None) -> mutation.Mutant:
-        expect = {"refs": sorted(set(refs)), "nets": sorted(set(nets))}
+        """`refs` only for a whole-part bug; a pin-level bug names its pins
+        in `at` ('U1.5'), so a finding elsewhere on a big IC is no catch."""
+        expect = {"refs": sorted(set(refs)), "nets": sorted(set(nets)),
+                  "at": sorted(set(at))}
         if self.cls in CLASS_KINDS:
             expect["kinds"] = CLASS_KINDS[self.cls]
         return mutation.Mutant(self.name, self.cls, str(site), art, expect,
@@ -296,13 +302,13 @@ class FloatPin(Op):
         ref, pin, net = site
         q = _clone(p)
         _move(q, ref, pin, net, _float_name(ref, pin))
-        return self._m(site, q, [ref], [net, _float_name(ref, pin)],
-                       f"{ref}.{pin} cut from {net}")
+        return self._m(site, q, [], [net, _float_name(ref, pin)],
+                       f"{ref}.{pin} cut from {net}", at=[f"{ref}.{pin}"])
 
 
 class DropPull(Op):
     """The pull resistor on an IC control or strap pin left off (the most
-    common netlist erratum in the training corpus)."""
+    common netlist erratum in the errata corpus)."""
     name, cls = "drop_pull", "pull_missing"
 
     def sites(self, p):
@@ -317,15 +323,15 @@ class DropPull(Op):
                 far = next(n for pn, n in cp[o["ref"]].items()
                            if pn != o["pin"])
                 if _is_gnd_net(far) or _supplyish(far, p["nets"].get(far, [])):
-                    out.add((o["ref"], m["ref"], net))
+                    out.add((o["ref"], m["ref"], m["pin"], net))
         return sorted(out)
 
     def apply(self, p, site):
-        r, ic, net = site
+        r, ic, pin, net = site
         q = _clone(p)
         _remove_part(q, r)
-        return self._m(site, q, [ic], [net], f"{r} (pull on {ic} {net}) removed",
-                       gone=[r])
+        return self._m(site, q, [], [net], f"{r} (pull on {ic} {net}) removed",
+                       at=[f"{ic}.{pin}"], gone=[r])
 
 
 class RetieStrap(Op):
@@ -339,7 +345,8 @@ class RetieStrap(Op):
         for net, m in list(_ic_pins(p, _STRAP_RE)):
             gnd = _is_gnd_net(net)
             if gnd or _supplyish(net, p["nets"][net]):
-                out.add(("pin", m["ref"], m["pin"], net, m["ref"], gnd))
+                out.add(("pin", m["ref"], m["pin"], net, m["ref"], gnd,
+                         m["pin"]))
                 continue
             for o in p["nets"][net]:
                 if _kind(o["ref"]) != "R" or len(cp.get(o["ref"], {})) != 2:
@@ -347,21 +354,25 @@ class RetieStrap(Op):
                 fp, far = next((pn, n) for pn, n in cp[o["ref"]].items()
                                if pn != o["pin"])
                 if _is_gnd_net(far):
-                    out.add(("res", o["ref"], fp, far, m["ref"], True))
+                    out.add(("res", o["ref"], fp, far, m["ref"], True,
+                             m["pin"]))
                 elif _supplyish(far, p["nets"].get(far, [])):
-                    out.add(("res", o["ref"], fp, far, m["ref"], False))
+                    out.add(("res", o["ref"], fp, far, m["ref"], False,
+                             m["pin"]))
         return sorted(out)
 
     def apply(self, p, site):
-        how, ref, pin, net, ic, was_gnd = site
+        how, ref, pin, net, ic, was_gnd, icpin = site
         cp = _comp_pins(p)
         dst = _rail_for(ic, cp, p["nets"], want_gnd=not was_gnd)
         if not dst or dst == net:
             return None
         q = _clone(p)
         _move(q, ref, pin, net, dst)
-        return self._m(site, q, [ic, ref], [net, dst],
-                       f"{ref}.{pin} moved {net} -> {dst}")
+        # the pull resistor is the moved part; the IC pin is where it shows
+        return self._m(site, q, [ref] if how == "res" else [], [net, dst],
+                       f"{ref}.{pin} moved {net} -> {dst}",
+                       at=[f"{ic}.{icpin}"])
 
 
 class DropExternal(Op):
@@ -380,15 +391,16 @@ class DropExternal(Op):
                          if _kind(o["ref"]) == kind
                          and len(cp.get(o["ref"], {})) == 2]
                 if len(parts) == 1:
-                    out.add((parts[0], m["ref"], net))
+                    out.add((parts[0], m["ref"], m["pin"], net))
         return sorted(out)
 
     def apply(self, p, site):
-        part, ic, net = site
+        part, ic, pin, net = site
         q = _clone(p)
         _remove_part(q, part)
-        return self._m(site, q, [ic], [net],
-                       f"{part} on {ic} {net} removed", gone=[part])
+        return self._m(site, q, [], [net],
+                       f"{part} on {ic} {net} removed", at=[f"{ic}.{pin}"],
+                       gone=[part])
 
 
 class SwapPair(Op):
@@ -423,8 +435,9 @@ class SwapPair(Op):
         q = _clone(p)
         _move(q, ref, pa, na, nb)
         _move(q, ref, pb, nb, na)
-        return self._m(site, q, [ref], [na, nb],
-                       f"{ref}.{pa}/{pb} swapped ({na} <-> {nb})")
+        return self._m(site, q, [], [na, nb],
+                       f"{ref}.{pa}/{pb} swapped ({na} <-> {nb})",
+                       at=[f"{ref}.{pa}", f"{ref}.{pb}"])
 
 
 class GroundIsland(Op):
@@ -566,8 +579,8 @@ class DropBusMember(Op):
         ref, pin, net = site
         q = _clone(p)
         _move(q, ref, pin, net, _float_name(ref, pin))
-        return self._m(site, q, [ref], [net, _float_name(ref, pin)],
-                       f"{ref}.{pin} left off {net}")
+        return self._m(site, q, [], [net, _float_name(ref, pin)],
+                       f"{ref}.{pin} left off {net}", at=[f"{ref}.{pin}"])
 
 
 OPERATORS = [FloatPin(), DropPull(), RetieStrap(), DropExternal(),
@@ -594,7 +607,13 @@ def check(parsed: dict) -> list[dict]:
     power_undeclared is dropped."""
     import netlist_audit as na  # noqa: PLC0415
     v, _ = na.audit(parsed, {}, None)
-    return [x for x in v if x.get("kind") != "power_undeclared"]
+    out = [x for x in v if x.get("kind") != "power_undeclared"]
+    for x in out:
+        # a pin finding from a check that predates `at`: its one part's pin
+        if not x.get("at") and x.get("pin_number") \
+                and len(x.get("refs") or ()) == 1:
+            x["at"] = [f"{x['refs'][0]}.{x['pin_number']}"]
+    return out
 
 
 def load_triage(path: Path = TRIAGE) -> list[dict]:
@@ -609,8 +628,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("--boards", help="comma list (default: every training "
-                   "board in the cache)")
+    r.add_argument("--boards", help="comma list (default: every board in "
+                   "the cache)")
     r.add_argument("--per-op", type=int, default=3)
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--workers", type=int, default=4)
@@ -630,7 +649,7 @@ def main(argv: list[str] | None = None) -> int:
         return mutation.main(["compare", a.before, a.after])
     names = a.boards.split(",") if a.boards else boards()
     if not names:
-        print(f"seeded_bench: no training boards under {CACHE}/runs "
+        print(f"seeded_bench: no boards under {CACHE}/runs "
               "(run errata_corpus.py first)", file=sys.stderr)
         return 2
     rep = mutation.run(names, load, OPERATORS, check, per_op=a.per_op,

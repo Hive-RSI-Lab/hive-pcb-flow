@@ -1,5 +1,5 @@
 ## 2026-12-02 [eng][contracts][netlist_audit][seeded_bench] Pin contracts by name catch floating and mis-tied control pins; polarity, abs-max and internal pulls still need the datasheet
-Found while building terminal contracts (eng/contracts.py, scripts/lib/pin_contracts.py, netlist_audit rule 38) and the seeded-bug bench (eng/mutation.py, scripts/seeded_bench.py), D5, 2026-12-02.
+Found while building terminal contracts (eng/contracts.py, scripts/lib/pin_contracts.py, netlist_audit rule 38) and the seeded-bug bench (eng/mutation.py, scripts/seeded_bench.py), 2026-12-02.
 Datasheets state the same needs for a control pin of a given name over and
 over (an active-low reset must sit high, an enable must not float, a strap
 needs a defined level), so a contract keyed on the pin name catches most

@@ -83,18 +83,54 @@ def test_enable_only_from_a_connector_is_found():
     nets = {"+5V": [_m("U2", "1", "VIN", "power_in"), _m("C1", "1")],
             "GND": [_m("U2", "2", "GND", "power_in"), _m("C1", "2")],
             "/EN": [_m("U2", "3", "EN", "input"), _m("J1", "1")]}
-    assert [f["kind"] for f in _find(nets, kinds={"pin_undriven",
-                                                  "pin_level"})] == ["pin_undriven"]
+    assert _sev(_find(nets, kinds={"pin_undriven", "pin_level"})) == [
+        ("pin_undriven", "warning")]   # the board on the header may drive it
 
 
 def test_name_direction_tx_pin_on_rx_net():
-    nets = {"/CONSOLE_RX": [_m("U1", "10", "PA9/USART1_TX", "bidirectional"),
+    nets = {"/CONSOLE_RX": [_m("U1", "10", "USART1_TX/PA9", "bidirectional"),
                             _m("J1", "2")],
-            "/CONSOLE_TX": [_m("U1", "11", "PA10/USART1_RX", "bidirectional"),
+            "/CONSOLE_TX": [_m("U1", "11", "USART1_RX/PA10", "bidirectional"),
                             _m("J1", "3")]}
     fs = _find(nets, kinds={"pin_net_direction"})
     assert {f["net"] for f in fs} == {"/CONSOLE_RX", "/CONSOLE_TX"}
     assert all(f["severity"] == "warning" for f in fs)
+    assert sorted(a for f in fs for a in f["at"]) == ["U1.10", "U1.11"]
+
+
+def test_name_direction_judges_the_primary_name_only():
+    # PA9 is the pin; USART1_TX is one thing it can be, not what it is here
+    nets = {"/CONSOLE_RX": [_m("U1", "10", "PA9/USART1_TX", "bidirectional"),
+                            _m("J1", "2")],
+            "/CONSOLE_TX": [_m("U1", "11", "PA10/USART1_RX", "bidirectional"),
+                            _m("J1", "3")]}
+    assert _find(nets, kinds={"pin_net_direction"}) == []
+
+
+def test_an_ethernet_phy_names_txd_from_the_mac():
+    # the PHY's TXD0 is an input from the MAC's TXD0: not two transmitters
+    nets = {"/RMII_TXD0": [_m("U1", "30", "ETH_TXD0", "output"),
+                           _m("U5", "17", "TXD0", "input")],
+            "/RMII_TXEN": [_m("U1", "31", "ETH_TXEN", "output"),
+                           _m("U5", "16", "TXEN", "input")],
+            "/RMII_RXD0": [_m("U1", "32", "ETH_RXD0", "input"),
+                           _m("U5", "8", "RXD0", "output")]}
+    assert _find(nets, kinds={"pin_net_direction"}) == []
+    # without the PHY's TXEN pin, nothing marks it a PHY: TX meets TX
+    # and RX meets RX
+    del nets["/RMII_TXEN"]
+    assert sorted(f["net"] for f in _find(nets, kinds={"pin_net_direction"})
+                  ) == ["/RMII_RXD0", "/RMII_TXD0"]
+
+
+def test_an_rs485_transceiver_is_a_relay():
+    nets = {"/TX": [_m("U1", "10", "TXD", "output"),
+                    _m("U6", "4", "TXD", "input")],
+            "/A": [_m("U6", "6", "A", "bidirectional"), _m("J1", "1")],
+            "/B": [_m("U6", "7", "B", "bidirectional"), _m("J1", "2")],
+            "/DE": [_m("U6", "3", "DE", "input"), _m("U1", "12", "PB1")],
+            "/RE": [_m("U6", "2", "~{RE}", "input"), _m("U1", "13", "PB2")]}
+    assert _find(nets, kinds={"pin_net_direction"}) == []
 
 
 def test_name_direction_agreeing_names_are_quiet():
@@ -148,6 +184,20 @@ def test_diode_across_the_rail_forward_is_a_short():
             "GND": [_m("D1", "1", "K"), _m("U1", "2", "VSS", "power_in")]}
     fs = _find(nets, kinds={"diode_forward_short"})
     assert [f["refs"] for f in fs] == [["D1"]]
+    assert fs[0]["at"] == ["D1"]
+
+
+def test_a_diode_needs_named_pins_for_a_direction():
+    # pins 1 and 2 (or A1/A2 of a bidirectional TVS) say no polarity
+    assert pc._anode_cathode({"1": {"net": "a", "pinfunction": ""},
+                              "2": {"net": "b", "pinfunction": ""}}) is None
+    assert pc._anode_cathode({"1": {"net": "a", "pinfunction": "1"},
+                              "2": {"net": "b", "pinfunction": "2"}}) is None
+    assert pc._anode_cathode({"1": {"net": "a", "pinfunction": "A1"},
+                              "2": {"net": "b", "pinfunction": "A2"}}) is None
+    assert pc._anode_cathode({"1": {"net": "k", "pinfunction": "K"},
+                              "2": {"net": "a", "pinfunction": "A"}}) == (
+        "a", "k")
 
 
 def test_two_outputs_on_one_net_contend():
@@ -155,6 +205,7 @@ def test_two_outputs_on_one_net_contend():
                       _m("U3", "4", "TXD", "output")]}
     fs = _find(nets, kinds={"pin_contention"})
     assert len(fs) == 1 and set(fs[0]["refs"]) == {"U1", "U3"}
+    assert sorted(fs[0]["at"]) == ["U1.10", "U3.4"]
 
 
 def _edge(footprint):
@@ -207,7 +258,16 @@ def test_a_supply_pin_left_open_is_found():
             "GND": [_m("U1", "2", "VSS", "power_in"), _m("C1", "2")],
             "unconnected-(U1-Pad5)": [_m("U1", "5", "VDDA", "power_in")]}
     fs = _find(nets, kinds={"pin_open"})
-    assert [(f["refs"], f["pin_number"]) for f in fs] == [(["U1"], "5")]
+    assert [(f["refs"], f["pin_number"], f["at"], f["severity"])
+            for f in fs] == [(["U1"], "5", ["U1.5"], "error")]
+
+
+def test_a_supply_pin_flagged_no_connect_is_a_warning():
+    nets = {"+3V3": [_m("U1", "1", "VDD", "power_in"), _m("C1", "1")],
+            "GND": [_m("U1", "2", "VSS", "power_in"), _m("C1", "2")],
+            "unconnected-(U1-Pad5)": [_m("U1", "5", "VDDA",
+                                         "power_in+no_connect")]}
+    assert _sev(_find(nets, kinds={"pin_open"})) == [("pin_open", "warning")]
 
 
 def _en_via(jp_lib):
@@ -231,6 +291,40 @@ def test_an_open_jumper_is_momentary_and_only_a_warning():
     assert _en_via("SolderJumper_2_Open") == [("pin_undriven", "warning")]
 
 
+def _en_via3(jp_lib):
+    # a 3-pad jumper picks EN's level: pad 1 to +3V3, 2 to EN, 3 to GND
+    nets = {"+3V3": [_m("U2", "1", "VIN", "power_in"), _m("JP1", "1"),
+                     _m("C1", "1")],
+            "GND": [_m("U2", "2", "GND", "power_in"), _m("C1", "2"),
+                    _m("JP1", "3")],
+            "/EN": [_m("U2", "3", "EN", "input"), _m("JP1", "2")]}
+    refs = {m["ref"] for ms in nets.values() for m in ms}
+    comps = {r: {"value": "x"} for r in refs}
+    comps["JP1"] = {"value": "JP", "libsource": ("Jumper", jp_lib)}
+    fs, _ = pc.findings({"components": comps, "nets": nets}, RAILS,
+                        lambda n: n.upper() == "GND")
+    return _sev(f for f in fs if f["kind"].startswith("pin_"))
+
+
+def test_a_3_pad_jumper_drawn_bridged_ties_its_named_pads():
+    assert _en_via3("SolderJumper_3_Bridged12") == []
+    assert _en_via3("SolderJumper_3_Open") == [("pin_undriven", "warning")]
+    assert pc._bridged({"libsource": ("Jumper", "SolderJumper_3_Bridged123")}
+                       ) == {"1", "2", "3"}
+
+
+def test_resistor_arrays_pair_their_pins():
+    ps = {str(i): {"net": f"n{i}"} for i in range(1, 9)}
+    assert sorted(pc._array_pairs(ps, {})) == [
+        ("n1", "n8"), ("n2", "n7"), ("n3", "n6"), ("n4", "n5")]
+    bussed = {str(i): {"net": f"n{i}"} for i in range(1, 6)}
+    assert sorted(pc._array_pairs(bussed, {})) == [
+        ("n1", "n2"), ("n1", "n3"), ("n1", "n4"), ("n1", "n5")]
+    assert len(pc._array_pairs(ps, {"libsource": ("R", "R_Network08")})) == 7
+    pot = {str(i): {"net": f"n{i}"} for i in range(1, 4)}
+    assert len(pc._array_pairs(pot, {})) == 3
+
+
 def test_a_colon_in_a_pin_number_keeps_the_contract():
     nets = {"+3V3": [_m("U1", "1", "VDD", "power_in"), _m("C1", "1")],
             "GND": [_m("U1", "2", "VSS", "power_in"), _m("C1", "2"),
@@ -247,6 +341,10 @@ def test_supply_names_need_power_in_for_the_short_ones():
         m = _m("U1", "4", "IN", ptype)
         assert pc._supply_in(m) is rail
     assert pc._supply_in(_m("U1", "4", "VDD", "passive"))
+    # VINP/VINN are a differential input, VIN2 a second supply
+    assert not pc._supply_in(_m("U1", "4", "VINP", "input"))
+    assert not pc._supply_in(_m("U1", "4", "VINN", "input"))
+    assert pc._supply_in(_m("U1", "4", "VIN2", "passive"))
 
 
 def test_pins_a_datasheet_row_judges_are_skipped():

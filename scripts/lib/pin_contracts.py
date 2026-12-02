@@ -131,7 +131,7 @@ _TEST = {"TEST", "TST", "TESTMODE", "TM", "TE"}
 _SUPPLY_FUNC = re.compile(r"^(?:VDD\w*|VCC\w*|AVDD\w*|DVDD\w*|IOVDD\w*|"
                           r"VDDIO\w*|VIO|VBAT|VSS\w*|GND\w*|AGND|DGND|PGND|"
                           r"AVSS|DVSS)$")
-_SUPPLY_IN = re.compile(r"^(?:VIN\w*|PVIN\w*|VDD\w*|VCC\w*|AVDD\w*|DVDD\w*|"
+_SUPPLY_IN = re.compile(r"^(?:VIN(?![PN]$)\w*|PVIN\w*|VDD\w*|VCC\w*|AVDD\w*|DVDD\w*|"
                         r"VBAT|VBUS|VSYS|VPWR)$")
 # short names that are a supply only when the symbol types the pin power_in
 # (IN on a comparator or a switch is a signal)
@@ -228,6 +228,9 @@ WHY = {
     "supply": ("a supply or ground pin left open leaves part of the die "
                "unpowered", "unless the datasheet marks it NC or the "
                "symbol has it twice"),
+    "supply_nc": ("a supply pin the schematic flags no-connect: on some "
+                  "parts it is a spare, on others part of the die goes "
+                  "unpowered", "unless the datasheet marks it NC"),
 }
 
 
@@ -265,6 +268,7 @@ def contracts() -> list[ec.Contract]:
                      R("level", want="high", ports=True)],
         "test": [R("level", want="low", ports=True, severity="warning")],
         "supply": [R("connected")],
+        "supply_nc": [R("connected", severity="warning")],
     }
     out = []
     for name, rs in rules.items():
@@ -359,6 +363,14 @@ def build(parsed: dict, rails: dict[str, float],
             a, b = (p["net"] for p in ps.values())
             if not (a.startswith("unconnected-") or b.startswith("unconnected-")):
                 uf.join(a, b)
+        elif _kind(r) in JUMPER and len(ps) > 2:
+            # a 3-pad jumper drawn bridged (SolderJumper_3_Bridged12): the
+            # named pads are one net; the open pad stays a momentary link
+            on = [p["net"] for pn, p in ps.items()
+                  if pn in _bridged(comps.get(r) or {})
+                  and not p["net"].startswith("unconnected-")]
+            for a in on[1:]:
+                uf.join(on[0], a)
 
     nodes: dict[str, ec.Node] = {}
     for n, members in nets.items():
@@ -401,9 +413,9 @@ def build(parsed: dict, rails: dict[str, float],
                                     engcalc.parse_value(val)))
             continue
         if k in NET_ARRAY and len(ps) >= 2:
-            ns = sorted({uf.find(p["net"]) for p in ps.values()})
-            for i, a in enumerate(ns):
-                for b in ns[i + 1:]:
+            for a, b in _array_pairs(ps, comps.get(r) or {}):
+                a, b = uf.find(a), uf.find(b)
+                if a != b:
                     elems.append(ec.Element(r, "R", a, b,
                                             engcalc.parse_value(val)))
             continue
@@ -440,13 +452,16 @@ def build(parsed: dict, rails: dict[str, float],
                         has_a3.get(r):
                     c = ""          # a data/address bus, not a strap
                 if not c and (_SUPPLY_FUNC.match(f) or d == "power"):
-                    c = "supply"
+                    # a no-connect flag on it is the designer's word that
+                    # it is left open: a warning to check, not an error
+                    c = "supply_nc" if "no_connect" in (
+                        m.get("pintype") or "") else "supply"
                 if d == "out" and _OPEN_DRAIN.match(base):
                     d = "bidir"     # open-drain by habit: wired-OR is fine
-                if d == "bidir" and _TX.match(f):
-                    d = "out" if ptype in ("output", "") else d
+                if d == "bidir" and _TX.match(f) and ptype == "":
+                    d = "out"       # an untyped TX pin drives its line
                 if c and modules.get(r):
-                    c = "" if c == "supply" else c + "@module"
+                    c = "" if c.startswith("supply") else c + "@module"
                 name = f"{pn}:{_safe(c)}:{_safe(base)}"
             else:
                 name = f"{pn}::"
@@ -476,8 +491,10 @@ def _parts(name: str) -> tuple[str, str, str]:
 
 
 def _anode_cathode(ps: dict) -> tuple[str, str] | None:
-    """(anode net, cathode net) of a 2-pin diode: by pin name A/K when the
-    symbol names them, else KiCad's convention, pin 1 K and pin 2 A."""
+    """(anode net, cathode net) of a 2-pin diode whose symbol names its pins
+    A and K. Unnamed or numbered pins say nothing: a bidirectional TVS (A1,
+    A2, or pins 1 and 2) has no forward direction, and pin order is not a
+    polarity."""
     by = {}
     for pn, m in ps.items():
         f = (m.get("pinfunction") or "").upper()
@@ -488,20 +505,48 @@ def _anode_cathode(ps: dict) -> tuple[str, str] | None:
             by["K"] = m["net"]
     if len(by) == 2:
         return by["A"], by["K"]
-    if not any((m.get("pinfunction") or "") for m in ps.values()) \
-            and set(ps) == {"1", "2"}:
-        return ps["2"]["net"], ps["1"]["net"]
-    if {(m.get("pinfunction") or "").upper() for m in ps.values()} <= {
-            "1", "2", ""} and set(ps) == {"1", "2"}:
-        return ps["2"]["net"], ps["1"]["net"]
     return None
+
+
+def _array_pairs(ps: dict, comp: dict) -> list[tuple[str, str]]:
+    """The (net, net) pairs a resistor array's resistors sit across. An
+    isolated pack of 2N pins pairs pin i with pin 2N+1-i; a bussed network
+    (odd pin count, or 'network' in its symbol) has pin 1 common to the
+    rest; a 3-pin pot joins all three."""
+    lib = " ".join(comp.get("libsource") or ()).upper()
+    nums = sorted(ps, key=lambda x: (len(x), x))
+    if len(nums) <= 3:
+        return [(ps[a]["net"], ps[b]["net"]) for i, a in enumerate(nums)
+                for b in nums[i + 1:]]
+    if "NETWORK" in lib or len(nums) % 2:
+        common = "1" if "1" in ps else nums[0]
+        return [(ps[common]["net"], ps[x]["net"]) for x in nums
+                if x != common]
+    n = len(nums)
+    return [(ps[nums[i]]["net"], ps[nums[n - 1 - i]]["net"])
+            for i in range(n // 2)]
+
+
+def _bridged(comp: dict) -> set[str]:
+    """The pads a multi-pad jumper's symbol draws joined:
+    SolderJumper_3_Bridged12 -> {'1', '2'}, Bridged123 -> all three."""
+    lib = " ".join(comp.get("libsource") or ())
+    m = re.search(r"Bridged(\d{2,})", lib, re.I)
+    return set(m.group(1)) if m else set()
 
 
 _DIR_TOK = {"TX": re.compile(r"^(?:U\d?)?TXD?\d?$|^TX_?OUT$"),
             "RX": re.compile(r"^(?:U\d?)?RXD?\d?$|^RX_?IN$")}
 
 
-_BUS_PIN = re.compile(r"^(?:CAN_?[HL]|LIN|LBUS)$")
+# pins that mark a part as a line driver or PHY: its TXD/RXD are named from
+# the controller's side (a transceiver's TXD is an input). CAN, LIN,
+# K-line, RS-232 (T1IN/R1OUT), RS-485 (A/B with DE and RE), Ethernet RMII
+# or MII (TXEN, CRS_DV, REF_CLK, MDIO, MDC, RXER)
+_BUS_PIN = re.compile(
+    r"^(?:CAN_?[HL]|LIN|LBUS|K|KLINE|K_LINE|[TR]\d(?:IN|OUT)"
+    r"|TX_?EN|CRS_?DV|REF_?CLK|MDIO|MDC|RX_?ER)$")
+_RS485 = ({"A", "B"}, {"DE"}, {"RE", "~RE", "~{RE}", "/RE", "NRE", "RE#"})
 
 
 def _dir_tokens(text: str) -> set[str]:
@@ -524,8 +569,14 @@ def name_direction(parsed: dict) -> list[dict]:
     comps = parsed["components"]
     # a CAN or LIN transceiver names TXD/RXD from its controller's side
     # (its TXD is an input), so its pins say nothing about direction
-    relay = {m["ref"] for ms in parsed["nets"].values() for m in ms
-             if _BUS_PIN.match((m.get("pinfunction") or "").upper())}
+    fn: dict[str, set[str]] = {}
+    for ms in parsed["nets"].values():
+        for m in ms:
+            fn.setdefault(m["ref"], set()).update(
+                (m.get("pinfunction") or "").upper().split("/"))
+    relay = {r for r, fs in fn.items()
+             if any(_BUS_PIN.match(f) for f in fs)
+             or (_RS485[0] <= fs and fs & _RS485[1] and fs & _RS485[2])}
     for net, members in parsed["nets"].items():
         if net.startswith("unconnected-"):
             continue
@@ -534,7 +585,9 @@ def name_direction(parsed: dict) -> list[dict]:
             if not is_ic(m["ref"]) or m["ref"] in relay \
                     or (comps.get(m["ref"]) or {}).get("dnp"):
                 continue
-            pt = _dir_tokens(m.get("pinfunction") or "")
+            # the primary name: 'PA9/USART1_TX/TIM1_CH2' is PA9 first; an
+            # alternate function says what the pin can be, not what it is
+            pt = _dir_tokens((m.get("pinfunction") or "").split("/")[0])
             if len(pt) == 1:
                 ends.append((m, next(iter(pt))))
         dirs = {d for _, d in ends}
@@ -548,6 +601,7 @@ def name_direction(parsed: dict) -> list[dict]:
             out.append({
                 "kind": "pin_net_direction", "severity": "warning",
                 "net": net, "refs": refs, "contract": "same_direction",
+                "at": sorted(f"{m['ref']}.{m['pin']}" for m, _ in ends),
                 "msg": f"'{net}' joins {pins}: every end is {d} and none "
                        f"is {'RX' if d == 'TX' else 'TX'}, so one end is "
                        "swapped (unless a connector off the board carries "
@@ -565,11 +619,18 @@ def name_direction(parsed: dict) -> list[dict]:
                     "kind": "pin_net_direction", "severity": "warning",
                     "net": net, "refs": [m["ref"]], "pin": m.get("pinfunction"),
                     "pin_number": m["pin"], "contract": "name_direction",
+                    "at": [f"{m['ref']}.{m['pin']}"],
                     "msg": f"{m['ref']} pin {m['pin']} {m.get('pinfunction')} "
                            f"is a {own} pin on '{net}', a name that says "
                            f"{other}: TX and RX may be swapped (unless the "
                            "net is named from the other end of the link)"})
     return out
+
+
+def _at(term: str) -> str:
+    """'U1.5:out:TXD' (owner.terminal name) -> 'U1.5'."""
+    owner, _, name = term.partition(".")
+    return f"{owner}.{_parts(name)[0]}"
 
 
 KIND = {"connected": "pin_open", "defined": "pin_undriven",
@@ -606,6 +667,13 @@ def findings(parsed: dict, rails: dict[str, float],
         if f["rule"] == "defined" and any(e.momentary for e in on_node):
             sev = "warning"     # a button or open jumper on it: the part's
                                 # internal pull may be the intended circuit
+        if f["rule"] == "defined" and contract.startswith("enable") \
+                and f["node"] and (
+                    any(t.direction == "port" and t.owner != ref
+                        for t in g.terminals_on(f["node"]))
+                    or ec.reach(g, f["node"], ref).port):
+            sev = "warning"     # a connector or header can set it from off
+                                # the board: check who drives it there
         claim = {
             "connected": "is not connected",
             "defined": f"on '{net}' has no defined level (no driver, pull "
@@ -618,7 +686,7 @@ def findings(parsed: dict, rails: dict[str, float],
         out.append({
             "kind": KIND[f["rule"]], "severity": sev, "net": net,
             "refs": [ref], "pin": base, "pin_number": pin,
-            "contract": contract,
+            "contract": contract, "at": [f"{ref}.{pin}"],
             "msg": f"{ref} ({val}) pin {pin} {base} {claim}: {f['why']} "
                    f"[{f['source']}]"})
     for f in ec.contention(g):
@@ -626,6 +694,7 @@ def findings(parsed: dict, rails: dict[str, float],
         out.append({"kind": KIND["contention"], "severity": "warning",
                     "net": f["node"], "refs": refs,
                     "contract": "one_driver",
+                    "at": [_at(t) for t in f["terminals"]],
                     "msg": f"{f['node']} is driven by two outputs "
                            f"({', '.join(t.split(':')[0] for t in f['terminals'])})"
                            ": two outputs fight, or a TX meets a TX (unless "
@@ -634,7 +703,7 @@ def findings(parsed: dict, rails: dict[str, float],
     for f in ec.forward_paths(g):
         out.append({"kind": KIND["forward"], "severity": "error",
                     "net": f["nodes"][0], "refs": [f["owner"]],
-                    "contract": "oneway",
+                    "contract": "oneway", "at": [f["owner"]],
                     "msg": f"{f['owner']} ({(comps.get(f['owner']) or {}).get('value')}) "
                            f"has its anode on {f['nodes'][0]} and cathode on "
                            f"{f['nodes'][1]}: forward across the rail, it is "

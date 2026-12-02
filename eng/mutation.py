@@ -18,8 +18,15 @@ Nothing here knows what an artifact is. A domain adapter supplies:
   `sites(artifact) -> list` and `apply(artifact, site) -> Mutant | None`.
   `apply` must not change `artifact` in place;
 - `check(artifact) -> list[dict]`: the checker. A finding is a dict; the
-  default key and match read `kind`, `net` and `refs` (any names work if the
-  adapter passes its own `key` and `match`).
+  default key and match read `kind`, `net`, `refs` and `at` (any names work
+  if the adapter passes its own `key` and `match`).
+
+`at` is the precise places a finding points at (a pin, a cell, a port), as
+opposed to `refs`, the whole parts it names. When findings carry it, a
+mutant finding that shares a kind and a place with a clean finding is the
+clean finding again, not a new one (its refs may have grown or its
+connection been renamed), and a mutant's `expect` can name the places the
+fault touched so a finding elsewhere on the same big part is collateral.
 
 Every callable passed to `run` with `workers > 1` must be importable by name
 (module-level), since each artifact runs in its own process.
@@ -46,9 +53,11 @@ SCHEMA = "eng-mutation/1"
 @dataclass
 class Mutant:
     """One planted fault. `expect` says where a finding must land to count:
-    any of `refs` (names of the parts involved) or `nets` (names of the
-    connections involved); `kinds`, when given, narrows it to those finding
-    kinds.
+    any of `refs` (names of the parts involved), `nets` (names of the
+    connections involved) or `at` (the precise places, matched against a
+    finding's `at`); `kinds`, when given, narrows it to those finding
+    kinds. Name a big part in `at` by its place, not in `refs`, when the
+    fault touches one place on it.
 
     `gone` names the parts the fault removed and `renamed` maps a
     connection the fault renamed (mutant name -> clean name). A clean
@@ -96,13 +105,20 @@ def _renamed(f: dict, renamed: dict) -> dict:
     return {**f, "net": renamed[f["net"]]}
 
 
+def places(f: dict) -> set:
+    """The (kind, place) pairs of a finding's `at`."""
+    return {(f.get("kind"), a) for a in f.get("at") or ()}
+
+
 def default_match(f: dict, expect: dict) -> bool:
     kinds = expect.get("kinds")
     if kinds and f.get("kind") not in kinds:
         return False
     refs = set(expect.get("refs") or ())
     nets = set(expect.get("nets") or ())
-    return bool(refs & set(f.get("refs") or ())) or (
+    at = set(expect.get("at") or ())
+    return bool(refs & set(f.get("refs") or ())) or bool(
+        at & set(f.get("at") or ())) or (
         f.get("net") is not None and f.get("net") in nets)
 
 
@@ -140,8 +156,15 @@ class _Job:
 def _run_one(job: _Job) -> dict:
     t0 = time.monotonic()
     art = job.load(job.name)
-    clean = job.check(art)
+    try:
+        clean = job.check(art)
+    except Exception as e:  # one artifact's fault is reported, not fatal
+        return {"artifact": job.name, "clean_findings": 0, "real": [],
+                "false": [], "seconds": round(time.monotonic() - t0, 2),
+                "mutants": [{"op": "(clean)", "cls": "(clean)", "site": None,
+                             "error": f"check: {e!r}"}]}
     clean_keys = {job.key(f) for f in clean}
+    clean_at = set().union(*(places(f) for f in clean)) if clean else set()
     keys_without: dict[tuple, set] = {}
     real, false = [], []
     for f in clean:
@@ -150,9 +173,11 @@ def _run_one(job: _Job) -> dict:
             real.append({**_brief(f), "reason": t.get("reason", "")})
         else:
             false.append({**_brief(f), "triaged": bool(t)})
-    rng = random.Random(f"{job.seed}:{job.name}")
     mutants = []
     for op in job.operators:
+        # one stream per operator: adding or changing an operator leaves
+        # the sites every other operator picks as they were
+        rng = random.Random(f"{job.seed}:{job.name}:{op.name}")
         try:
             sites = list(op.sites(art))
         except Exception as e:  # an operator's fault is reported, not fatal
@@ -173,7 +198,12 @@ def _run_one(job: _Job) -> dict:
             if m is None:
                 continue
             planted += 1
-            found = job.check(m.artifact)
+            try:
+                found = job.check(m.artifact)
+            except Exception as e:
+                mutants.append({"op": m.op, "cls": m.cls, "site": m.site,
+                                "error": f"check: {e!r}"})
+                continue
             gone = tuple(sorted(m.gone or ()))
             if gone and gone not in keys_without:
                 keys_without[gone] = clean_keys | {
@@ -181,12 +211,14 @@ def _run_one(job: _Job) -> dict:
             ck = keys_without.get(gone, clean_keys)
             new = [f for f in found
                    if job.key(_without(_renamed(f, m.renamed or {}), gone))
-                   not in ck]
+                   not in ck and not places(f) & clean_at]
             hits = [f for f in new if job.match(f, m.expect)]
             mutants.append({
                 "op": m.op, "cls": m.cls, "site": m.site, "note": m.note,
                 "expect": m.expect, "caught": bool(hits),
                 "by": sorted({f.get("kind") or "?" for f in hits}),
+                "hits": [{k: f.get(k) for k in ("kind", "net", "at")
+                          if f.get(k) is not None} for f in hits[:3]],
                 "collateral": len(new) - len(hits)})
     return {"artifact": job.name, "clean_findings": len(clean),
             "real": real, "false": false, "mutants": mutants,
@@ -213,8 +245,9 @@ def run(names: list[str], load: Callable[[str], Any], operators: list,
     corpus) adds a class-weighted catch rate beside the plain one."""
     jobs = [_Job(n, load, operators, check, key, match, per_op, seed,
                  list(triage or ())) for n in names]
-    th = hashlib.sha256(json.dumps(list(triage or ()), sort_keys=True,
-                                   default=str).encode()).hexdigest()[:12]
+    th = _hash(list(triage or ()))
+    oh = _hash(sorted((op.name, op.cls) for op in operators))
+    ah = _hash(sorted(names))
     t0 = time.monotonic()
     if workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=workers) as ex:
@@ -222,8 +255,14 @@ def run(names: list[str], load: Callable[[str], Any], operators: list,
     else:
         per = [_run_one(j) for j in jobs]
     return summarize(per, weights=weights, label=label, seed=seed,
-                     per_op=per_op, triage_hash=th,
+                     per_op=per_op, triage_hash=th, operators_hash=oh,
+                     artifacts_hash=ah,
                      seconds=round(time.monotonic() - t0, 1))
+
+
+def _hash(x) -> str:
+    return hashlib.sha256(json.dumps(x, sort_keys=True, default=str)
+                          .encode()).hexdigest()[:12]
 
 
 def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
@@ -273,9 +312,12 @@ class Mismatch(ValueError):
 
 def compare(before: dict, after: dict) -> dict:
     """What changed between two reports of the same bench: the rates and,
-    per class, the counts. Raises Mismatch when the seed, per_op or triage
-    differ (different faults, or the false side judged by other rules)."""
-    for k in ("seed", "per_op", "triage_hash"):
+    per class, the counts. Raises Mismatch when the seed, per_op, triage,
+    operators or artifacts differ (different faults, or the false side
+    judged by other rules). The checker is what the two runs compare, so it
+    may differ."""
+    for k in ("seed", "per_op", "triage_hash", "operators_hash",
+              "artifacts_hash"):
         if before.get(k) != after.get(k):
             raise Mismatch(f"{k} differs: {before.get(k)!r} vs "
                            f"{after.get(k)!r}; rerun both with the same "

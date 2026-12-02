@@ -193,3 +193,113 @@ def test_compare_refuses_reports_of_different_benches(tmp_path, capsys):
     fb.write_text(json.dumps(b))
     assert em.main(["compare", str(fa), str(fb)]) == 1
     assert "seed differs" in capsys.readouterr().err
+
+
+# --- places: a finding's `at` pins it down past the whole part it names.
+
+BOARD = {"b": {"U1": {"1": "A", "2": "B", "3": "C"}, "R1": {"1": "A"}}}
+
+
+def load_b(name):
+    return {k: dict(v) for k, v in BOARD[name].items()}
+
+
+def pin_check(parts):
+    """One finding per U1 pin that shares its connection with nothing else;
+    its refs are U1 and every part on a connection called Z (a finding whose
+    wording drifts with the rest of the board)."""
+    out = []
+    u = parts["U1"]
+    others = {n for r, ps in parts.items() if r != "U1" for n in ps.values()}
+    on_z = sorted(r for r, ps in parts.items() if "Z" in ps.values())
+    for pin, net in u.items():
+        if net not in others:
+            out.append({"kind": "alone", "net": net, "at": [f"U1.{pin}"],
+                        "refs": ["U1", *on_z]})
+    return out
+
+
+def no_places(parts):
+    return [{k: v for k, v in f.items() if k != "at"} for f in pin_check(parts)]
+
+
+class GrowRefs:
+    """Puts a part on Z: the clean 'alone' finding at U1.2 keeps its place
+    but its refs grow."""
+    name, cls = "grow", "nothing"
+
+    def sites(self, parts):
+        return ["Z"]
+
+    def apply(self, parts, site):
+        new = load_b("b")
+        new["R2"] = {"1": "Z"}
+        return Mutant(self.name, self.cls, site, new,
+                      {"at": ["U1.2"], "refs": ["R2"]})
+
+
+class CutPin:
+    name, cls = "cut", "open"
+
+    def __init__(self, pin):
+        self.pin = pin
+
+    def sites(self, parts):
+        return [self.pin]
+
+    def apply(self, parts, site):
+        new = load_b("b")
+        new["U1"][site] = f"X{site}"
+        return Mutant(self.name, self.cls, site, new, {"at": [f"U1.{site}"]})
+
+
+def test_a_clean_finding_at_the_same_place_is_not_new():
+    assert em.run(["b"], load_b, [GrowRefs()], pin_check)["caught"] == 0
+    # without places the grown refs read as a new finding
+    assert em.run(["b"], load_b, [GrowRefs()], no_places)["caught"] == 1
+
+
+def test_a_finding_elsewhere_on_the_same_part_is_collateral():
+    # cutting U1.1 off A gives 'alone' at U1.1 (new) and nothing at U1.2's
+    # place that was not there before
+    rep = em.run(["b"], load_b, [CutPin("1")], pin_check)
+    m = rep["per_artifact"][0]["mutants"][0]
+    assert m["caught"] and m["hits"][0]["at"] == ["U1.1"]
+    assert not em.default_match({"kind": "alone", "at": ["U1.2"],
+                                 "refs": ["U1"]}, {"at": ["U1.1"]})
+
+
+def test_operators_draw_their_own_sites():
+    a = em.run(list(SHEETS), load, [DropFeeder()], check, seed=3)
+    b = em.run(list(SHEETS), load, [BadFeeder(), DropFeeder()], check, seed=3)
+    site = {p["artifact"]: [m["site"] for m in p["mutants"]
+                            if m["op"] == "drop_feeder"]
+            for p in a["per_artifact"]}
+    site_b = {p["artifact"]: [m["site"] for m in p["mutants"]
+                              if m["op"] == "drop_feeder"]
+              for p in b["per_artifact"]}
+    assert site == site_b
+
+
+def test_compare_refuses_other_operators_or_artifacts():
+    a = em.run(list(SHEETS), load, [DropFeeder()], check)
+    for other in (em.run(list(SHEETS), load, [BadFeeder()], check),
+                  em.run(["plant"], load, [DropFeeder()], check)):
+        try:
+            em.compare(a, other)
+        except em.Mismatch:
+            pass
+        else:
+            raise AssertionError("compare took a different bench")
+    # another checker on the same bench is the point of compare
+    em.compare(a, em.run(list(SHEETS), load, [DropFeeder()],
+                         lambda rows: []))
+
+
+def boom(rows):
+    raise ValueError("bad sheet")
+
+
+def test_a_checker_fault_is_reported_per_artifact():
+    rep = em.run(list(SHEETS), load, [DropFeeder()], boom)
+    assert rep["mutants"] == 0 and len(rep["errors"]) == 2

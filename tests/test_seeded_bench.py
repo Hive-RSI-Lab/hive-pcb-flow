@@ -1,0 +1,57 @@
+"""scripts/seeded_bench.py: the operators name the pins a bug touches, and
+a finding elsewhere on the same IC is no catch."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO / "scripts"), str(REPO / "scripts" / "lib"),
+                str(REPO)]
+
+import seeded_bench as sb  # noqa: E402
+from eng import mutation  # noqa: E402
+
+
+def _m(ref, pin, func="", ptype="passive"):
+    return {"ref": ref, "pin": pin, "pintype": ptype, "pinfunction": func}
+
+
+def _board():
+    return {"components": {r: {"value": "x"} for r in ("U1", "R1", "C1")},
+            "nets": {"+3V3": [_m("U1", "1", "VDD", "power_in"),
+                              _m("C1", "1"), _m("R1", "2")],
+                     "GND": [_m("U1", "2", "VSS", "power_in"),
+                             _m("C1", "2")],
+                     "/NRST": [_m("U1", "3", "NRST", "input"),
+                               _m("R1", "1")]}}
+
+
+def test_a_floated_pin_expects_that_pin_not_the_ic():
+    op = sb.FloatPin()
+    (site,) = op.sites(_board())
+    mu = op.apply(_board(), site)
+    assert mu.expect["refs"] == [] and mu.expect["at"] == ["U1.3"]
+    near = {"kind": "pin_undriven", "refs": ["U1"], "at": ["U1.3"],
+            "net": "x"}
+    elsewhere = {"kind": "pin_undriven", "refs": ["U1"], "at": ["U1.7"],
+                 "net": "x"}
+    assert mutation.default_match(near, mu.expect)
+    assert not mutation.default_match(elsewhere, mu.expect)
+
+
+def test_a_dropped_pull_expects_the_ic_pin():
+    op = sb.DropPull()
+    (site,) = op.sites(_board())
+    mu = op.apply(_board(), site)
+    assert mu.expect["at"] == ["U1.3"] and mu.gone == ["R1"]
+
+
+def test_check_gives_an_old_pin_finding_its_place(monkeypatch):
+    import netlist_audit as na
+    monkeypatch.setattr(na, "audit", lambda *a, **k: ([
+        {"kind": "pin_x", "refs": ["U1"], "pin_number": "4"},
+        {"kind": "pin_y", "refs": ["U1", "U2"], "pin_number": "4"},
+        {"kind": "power_undeclared", "refs": []}], None))
+    fs = sb.check({})
+    assert [f.get("at") for f in fs] == [["U1.4"], None]
