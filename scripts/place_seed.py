@@ -102,7 +102,8 @@ SAT_GAP = 0.3          # mm clearance satellite <-> anchor courtyard
 NUDGE_ANGLES = [0] + [s * a for a in range(15, 181, 15) for s in (1, -1)]
 SPRING_ITERS = 250
 # back-side satellites under an area-array anchor (see the docstring, 2.)
-BACKSIDE_MAX_MM = 2.0      # longest courtyard side of a satellite that may go under
+BACKSIDE_MAX_MM = 2.1      # longest courtyard side of a satellite that may go under
+                           # (2.1: LCSC-library 0402 courtyards are 2.02 mm; 0603 is 2.98)
 BACKSIDE_REACH_MM = 0.5    # how far past the anchor courtyard it may sit
 BACKSIDE_STEP_MM = 0.2
 BACKSIDE_GAP_MM = 0.05     # between parts under the package: survives the
