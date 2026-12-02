@@ -332,6 +332,67 @@ def test_hive_sheet_places_from_a_symdir_library_on_demand():
     assert r.stdout.split()[-1] == "3"
 
 
+# ------------------------------------------------------------ KRT for --escape-open
+
+def _takes_only(monkeypatch, *versions):
+    """krt_takes_escape_open stubbed: True only for these KRT versions."""
+    monkeypatch.setattr(env, "krt_takes_escape_open",
+                        lambda d: env.krt_label(d) in versions)
+
+
+def test_escape_open_run_skips_a_krt_the_edits_dont_fit(clean, monkeypatch):
+    pinned = clean / "kicad-routing-tools" / "KiCadRoutingTools-0.19.0" / "plugins"
+    pinned.mkdir(parents=True)
+    v241 = side_krt(clean, "0.24.1")
+    v243 = side_krt(clean, "0.24.3")
+    _takes_only(monkeypatch, "0.19.0", "0.24.1")
+    monkeypatch.setenv("HIVE_TOOL_KRT", "newest")
+    assert env.find_krt() == v243                      # a plain run: newest
+    assert env.find_krt(escape_open=True) == v241      # newest that fits
+    monkeypatch.setenv("HIVE_TOOL_KRT", "0.24.1")
+    assert env.find_krt(escape_open=True) == v241
+    monkeypatch.setenv("HIVE_TOOL_KRT", "0.24.3")      # asked for by number
+    with pytest.raises(env.EnvError, match=r"KRT 0\.24\.3.*escape-open.*"
+                       r"applies to: 0\.19\.0, 0\.24\.1"):
+        env.find_krt(escape_open=True)
+
+
+def test_escape_open_default_pin_falls_back_or_is_loud(clean, monkeypatch):
+    pinned = clean / "kicad-routing-tools" / "KiCadRoutingTools-0.24.3" / "plugins"
+    pinned.mkdir(parents=True)
+    v241 = side_krt(clean, "0.24.1")
+    _takes_only(monkeypatch, "0.24.1")
+    assert env.find_krt() == pinned
+    assert env.find_krt(escape_open=True) == v241      # the pin doesn't fit
+    _takes_only(monkeypatch)
+    with pytest.raises(env.EnvError, match="applies to: none"):
+        env.find_krt(escape_open=True)
+    monkeypatch.setenv("HWDE_KRT_DIR", str(v241.parent.parent))
+    with pytest.raises(env.EnvError, match=r"HWDE_KRT_DIR \(KRT 0\.24\.1\)"):
+        env.find_krt(escape_open=True)                 # a path pin is kept
+
+
+def _underpad_that_fits() -> str:
+    """A made-up underpad.py the --escape-open edits apply to: each edit's
+    0.24 anchor once, the escape-site markers padded to the 0.24 counts."""
+    import krt_launch
+    src = "".join((e[-1] if isinstance(e, list) else e)[0]
+                  for e in krt_launch.ESCAPE_OPEN_EDITS)
+    for m, n in zip(krt_launch.ESCAPE_SITES, krt_launch.KNOWN_ESCAPE_SITES["0.24"]):
+        src += f"# {m}\n" * (n - src.count(m))
+    return src
+
+
+def test_krt_takes_escape_open_reads_the_source(tmp_path):
+    scripts = tmp_path / "KiCadRoutingTools-0.24.9" / "plugins" / "py_router"
+    assert not env.krt_takes_escape_open(scripts)      # no underpad.py
+    up = touch(scripts / "bga_fanout" / "underpad.py", _underpad_that_fits())
+    assert env.krt_takes_escape_open(scripts)
+    # the A* goal rewritten (both anchors gone): the launch would stop
+    up.write_text(_underpad_that_fits().replace("_left_on(side, cx, cy)", "goal(cx, cy)"))
+    assert not env.krt_takes_escape_open(scripts)
+
+
 # ------------------------------------------------------------ KRT rungs
 
 def _three_krts(clean):

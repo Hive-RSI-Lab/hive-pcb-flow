@@ -615,7 +615,7 @@ def find_freerouting_jar() -> Path | None:
                          lambda p: parse_version(p.name))
 
 
-def find_krt() -> Path | None:
+def find_krt(escape_open: bool = False) -> Path | None:
     """KiCadRoutingTools plugins dir (vendored under tools/krt, S11).
 
     Returns the newest KiCadRoutingTools-*/plugins dir under tools_dir()/krt
@@ -623,6 +623,13 @@ def find_krt() -> Path | None:
     scripts sys.path-insert relative dirs, so callers must run them with
     cwd=plugins). Override with HWDE_KRT_DIR (the plugins dir; a release
     root or its parent, with plugins/ under it, is followed down to it).
+
+    escape_open: the run passes krt_launch --escape-open (#547), whose edits
+    to KRT's bga_fanout/underpad.py hold only on the KRT lines they were
+    checked on (a KRT that rewrites the A* goal they anchor on breaks them). A version they
+    don't apply to is never picked for it: "default" and "newest" fall back
+    to the highest installed version they do apply to; an asked-for
+    version, a HWDE_KRT_DIR pin or no such version at all is an EnvError.
     """
     pin, var = skill_env("KRT_DIR")
     if pin:
@@ -636,6 +643,8 @@ def find_krt() -> Path | None:
                 p = down[-1]
         got = krt_scripts(p)
         _pin_agrees("KRT", var, krt_version(got))
+        if escape_open and not krt_takes_escape_open(got):
+            raise EnvError(f"{var} (KRT {krt_label(got)}): {ESCAPE_OPEN_NO}")
         return got
     dirs = [d for sub in ("krt", "kicad-routing-tools")
             for d in tools_dir().glob(f"{sub}/KiCadRoutingTools-*/plugins")]
@@ -644,7 +653,46 @@ def find_krt() -> Path | None:
             if _vetted(d.parents[1])]
     got = _pick_version("KRT", dirs[-1:], dirs + side,
                         lambda d: parse_version(d.parent.name))
-    return krt_scripts(got) if got else None
+    got = krt_scripts(got) if got else None
+    if not escape_open or got is None or krt_takes_escape_open(got):
+        return got
+    spec = (os.environ.get("HIVE_TOOL_KRT") or "default").strip()
+    every = sorted(dirs + side, key=lambda d: parse_version(d.parent.name))
+    ok = [krt_scripts(d) for d in every if krt_takes_escape_open(krt_scripts(d))]
+    if spec in ("default", "newest") and ok:
+        return ok[-1]
+    raise EnvError(
+        f"KRT {krt_label(got)} (HIVE_TOOL_KRT={spec}): {ESCAPE_OPEN_NO}; "
+        "installed versions it applies to: "
+        + (", ".join(krt_label(d) for d in ok) or "none"))
+
+
+ESCAPE_OPEN_NO = ("krt_launch's --escape-open edits (#547) don't apply to its "
+                  "bga_fanout/underpad.py, so a run that steers balls to open "
+                  "sides can't use it (until hwde moves to KRT's own "
+                  "escape_dir_hints)")
+
+
+def krt_takes_escape_open(scripts: Path) -> bool:
+    """Whether krt_launch --escape-open's edits apply to this KRT (a
+    find_krt() dir): the same check the launcher makes before a run, done
+    on the source text, so the version picker never hands an escape-open
+    run a KRT whose launch would stop on a missing anchor."""
+    up = scripts / "bga_fanout" / "underpad.py"
+    try:
+        src = up.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_hwde_krt_launch", Path(__file__).with_name("krt_launch.py"))
+    launch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launch)
+    try:
+        launch.escape_open_source(src)
+    except SystemExit:
+        return False
+    return True
 
 
 def find_krt_versions(spec: str | None = None) -> list[Path]:

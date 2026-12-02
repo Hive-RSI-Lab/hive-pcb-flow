@@ -1312,6 +1312,8 @@ def run(argv: list[str] | None = None):
     toward = set(toward_nets(cons_data, bg0.nets, all_specs)) \
         if args.toward_partner != "off" and cons_data else set()
     slack = NEAR_SLACK if args.toward_partner == "near" else None
+    if toward:     # the fan-outs may pass --escape-open: a KRT that takes it
+        ctx["krt"] = rc.env.find_krt(escape_open=True)
     keys = ("requested", "escaped", "failed", "unescaped_nets",
             "drc_grazes", "deferred_fanout_nets")
     results = []
