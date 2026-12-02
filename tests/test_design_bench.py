@@ -148,3 +148,19 @@ print(json.dumps({"type": "result", "num_turns": 2, "total_cost_usd": 0.1, "usag
     md = capsys.readouterr().out
     assert "| brief |" in md and "| mybrief | ok | P5 |" in md
     assert os.environ.get("HWDE_BOARDS_ROOT") != str(out / "mybrief" / "boards")
+
+
+def test_sim_blocks_reads_eng_sim_report(tmp_path):
+    ws = _ws(tmp_path)
+    (ws / "reports").mkdir()
+    (ws / "reports" / "sim_blocks.json").write_text(json.dumps({
+        "schema": "pcb-flow/sim-blocks/1", "coverage": {"blocks": 4},
+        "blocks": [{"id": "U1:regulator", "status": "pass"},
+                   {"id": "U1:regulator", "status": "finding"},
+                   {"id": "D1:protect", "status": "finding"},
+                   {"id": "U2:stage", "status": "skipped"},
+                   {"id": "board:sequence", "status": "error"}]}))
+    s = db.sim_blocks(ws, tmp_path)
+    assert s["blocks"] == 2 and s["of"] == 4 and s["benches"] == 0
+    r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim": s})
+    assert r["sim_blocks"] == 2 and r["sim_of"] == 4

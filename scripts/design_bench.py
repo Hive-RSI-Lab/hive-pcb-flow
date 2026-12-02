@@ -8,8 +8,10 @@ through the full-run recipe's P0-P4 with a fresh agent, and prints per brief:
   wall_s          wall time from start to the agent's end (P0-P4)
   calc_share      share of R/L/C/F values a design-ledger calc backs (0 when
                   the workspace has no design/calcs.yaml)
-  sim_blocks      testbenches in kicad/sims (with a bounds sidecar), and how
-                  many of them pass when re-run here
+  sim_blocks      blocks simulated: distinct ids that ran (pass or finding)
+                  in reports/sim_blocks.json, out of its coverage.blocks;
+                  with no such report, testbenches in kicad/sims with a
+                  bounds sidecar (and how many pass when re-run here)
   seeded_catch    seeded-bug catch rate from the schematic bench (null until
                   that bench exists; --seeded CMD runs it)
 
@@ -294,6 +296,17 @@ def sim_blocks(ws: Path, flow: Path) -> dict:
     benches = sorted(p for p in sims.glob("*.cir")
                      if p.with_suffix(".bounds.json").is_file()) if sims.is_dir() else []
     out = {"benches": len(benches), "pass": None}
+    # eng/sim's per-workspace report (pcb-flow/sim-blocks/1): a block ran
+    # when its status is pass or finding; coverage.blocks is the denominator.
+    rep = ws / "reports/sim_blocks.json"
+    if rep.is_file():
+        try:
+            doc = json.loads(rep.read_text())
+            ran = {b.get("id") for b in doc.get("blocks") or []
+                   if b.get("status") in ("pass", "finding")}
+            out.update(blocks=len(ran), of=(doc.get("coverage") or {}).get("blocks"))
+        except (ValueError, AttributeError):
+            out["error"] = "unreadable reports/sim_blocks.json"
     if benches:
         r = subprocess.run([str(flow / "bin/pcb-flow"), "sim_run", "--dir", str(sims)],
                            capture_output=True, text=True, timeout=1800)
@@ -438,7 +451,8 @@ def row(s: dict) -> dict:
     return {"brief": s["brief"], "status": s["status"], "reached": s.get("reached"),
             "wall_min": round(s["wall_s"] / 60, 1),
             "calc_share": calc.get("share") if calc.get("ledger") else 0.0,
-            "sim_blocks": sim.get("benches", 0), "sim_pass": sim.get("pass"),
+            "sim_blocks": sim.get("blocks", sim.get("benches", 0)),
+            "sim_of": sim.get("of"), "sim_pass": sim.get("pass"),
             "seeded_catch": seed.get("rate"),
             "electrical": q.get("electrical"), "cost": q.get("cost"),
             "model_min": round((t.get("model_s") or 0) / 60, 1),
