@@ -822,10 +822,13 @@ def _key(v: dict) -> tuple:
 # enough to make one disappear on rev B.
 # Kinds that only say what a check couldn't judge, never that the board is
 # wrong: rating_no_attributes is an error because it blocks verify until the
-# parts row is filled, but it judges nothing about the part.
+# parts row is filled, but it judges nothing about the part. body_unjudged
+# names the connectors with no readable 3D model; its ref list changes with
+# the model files, so it reads as gone on most boards (#1540).
 COVERAGE_KINDS = {"check_ratings": {
     "rating_unrated", "rating_no_datasheet_read", "rating_datasheet_unassessed",
-    "rating_regulator_output_unjudged", "rating_no_attributes"}}
+    "rating_regulator_output_unjudged", "rating_no_attributes"},
+    "check_body_clash": {"body_unjudged"}}
 
 
 def _n(v) -> int:

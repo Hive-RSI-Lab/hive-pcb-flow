@@ -704,6 +704,20 @@ def test_ratings_not_judged_kinds_are_coverage(tmp_path, monkeypatch):
     assert r["coverage_gone_on_rev_b"] == notes
 
 
+def test_body_clash_unjudged_connectors_are_coverage(tmp_path, monkeypatch):
+    """Connectors with no 3D model are a coverage note; a clash stays in
+    triage (#1540)."""
+    note = {"kind": "body_unjudged", "net": None, "refs": ["J1", "J3"]}
+    fault = {"kind": "body_tight", "net": None, "refs": ["J11", "J12"]}
+    found = {"rev_a": [note, fault], "rev_b": []}
+    monkeypatch.setattr(ec, "audit", lambda c, b, rev, s: found[rev])
+    r = ec.sweep(tmp_path, {"id": "h", "rev_a": {}, "rev_b": {}})
+    assert r["check_body_clash"]["gone_on_rev_b"] == [fault]
+    assert r["check_body_clash"]["coverage_gone_on_rev_b"] == [note]
+    # quiet twin: the same note in model fit is not coverage there
+    assert r["check_model_fit"]["gone_on_rev_b"] == [note, fault]
+
+
 def test_sweep_output_labels_the_crash(tmp_path, monkeypatch, capsys):
     cache = _planted(tmp_path, monkeypatch, CRASH)
     monkeypatch.setattr(ec, "fetch", lambda c, b: None)
