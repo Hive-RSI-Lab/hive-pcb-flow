@@ -44,7 +44,8 @@ an entry may override the last two with `decision: override` and a written
 reason. An entry backed by a solver says `sim: NAME` instead of `calc:`;
 `check(..., sim_runner=)` reruns it, and without a runner its recorded result
 stands. Targets are bare names (`R6`, `beam.h`). pcb-flow's adapter is
-`scripts/check_calcs.py` (`design/calcs.yaml` beside the board).
+`scripts/check_calcs.py` (`design/calcs.yaml` and `design/calcs.d/*.yaml`
+beside the board or the netlist, or one level up).
 
 **Adding a calc**: put it in the module for its field (or a new one listed in
 `_registry._load`), the most general form that is still exact; pin its test to
