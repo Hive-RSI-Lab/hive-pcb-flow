@@ -1,0 +1,242 @@
+"""eng.sim.bench and the ledger runner, on a fake solver (no ngspice).
+
+The fake reads a deck's .param and .temp lines and returns measures a
+Python function computes from them, so every worst case below is exact.
+The corners, Monte Carlo and lost points come from eng.tolerance.
+"""
+import math
+import re
+
+import pytest
+
+from eng import sim
+from eng.sim import bench as B
+from eng.sim import blocks
+
+
+class Fake:
+    name, kind = "fake", "circuit"
+
+    def __init__(self, fn, up=True):
+        self.fn, self.up, self.decks = fn, up, 0
+
+    def available(self):
+        return self.up
+
+    def run(self, deck, **kw):
+        return self.run_many([deck], **kw)[0]
+
+    def run_many(self, decks, **kw):
+        out = []
+        for d in decks:
+            self.decks += 1
+            p = {m.group(1): float(m.group(2)) for m in
+                 re.finditer(r"(?m)^\.param (\w+)=(\S+)$", d)}
+            t = re.search(r"(?m)^\.temp (\S+)$", d)
+            p["temp"] = float(t.group(1)) if t else 25.0
+            try:
+                out.append({"status": "ok", "measures": self.fn(p)})
+            except ZeroDivisionError as e:
+                out.append({"status": "error", "error": str(e)})
+        return out
+
+
+def divider(p):
+    return {"vout": p["vin"] * p["rb"] / (p["rt"] + p["rb"])}
+
+
+def spec(**kw):
+    s = {"id": "div", "kind": "test",
+         "analyses": [{"name": "op", "deck": ".meas op vout FIND v(o)"}],
+         "params": {"vin": 10.0, "rt": 1000.0, "rb": 1000.0},
+         "tol": {"rt": 0.01, "rb": 0.01},
+         "tolerance": {"analysis": "wca"},
+         "bounds": [{"measure": "vout", "min": "0.98*vin/2",
+                     "max": "1.02*vin/2"}]}
+    s.update(kw)
+    return s
+
+
+def test_wca_finds_the_exact_extremes_and_passes():
+    r = B.run_bench(spec(), solver=Fake(divider), workers=1)
+    assert r["status"] == "pass"
+    c = r["checks"][0]
+    lo = 10 * 990 / (1010 + 990)              # rb low, rt high
+    assert c["min"] == pytest.approx(lo, rel=1e-9)
+    assert c["max"] == pytest.approx(10 - lo, rel=1e-9)
+    assert c["margin"] == pytest.approx(lo - 4.9, rel=1e-9)
+    assert set(r["top3"]["vout"][0]) == {"param", "norm"}
+
+
+def test_a_broken_bound_is_a_finding_with_its_margin_not_an_error():
+    s = spec(bounds=[{"measure": "vout", "min": "0.999*vin/2"}])
+    r = B.run_bench(s, solver=Fake(divider), workers=1)
+    assert r["status"] == "finding"
+    c = r["checks"][0]
+    assert not c["ok"] and c["margin"] < 0 and c["worst_at"]
+
+
+def test_no_bounds_is_reported_not_pass():
+    r = B.run_bench(spec(bounds=[]), solver=Fake(divider), workers=1)
+    assert r["status"] == "reported" and r["checks"] == []
+    assert r["nominal"]["vout"] == pytest.approx(5.0)
+
+
+def test_temperature_and_tc_vary_the_value():
+    s = spec(tol={}, temps=[-40, 85], tc={"rb": 1000.0}, bounds=[])
+    r = B.run_bench(s, solver=Fake(divider), workers=1)
+    hot = 1000 * (1 + 1e-3 * 60)
+    assert r["spread"]["vout"]["max"] == pytest.approx(
+        10 * hot / (1000 + hot), rel=1e-9)
+
+
+def test_monte_carlo_beside_wca_gives_yield():
+    s = spec(tolerance={"analysis": "wca", "mc": 50, "seed": 3})
+    r = B.run_bench(s, solver=Fake(divider), workers=2)
+    assert r["mc"]["n"] == 50 and r["mc"]["yield"]["all"] == 1.0
+
+
+def test_unavailable_solver_and_bad_spec():
+    r = B.run_bench(spec(), solver=Fake(divider, up=False))
+    assert r["status"] == "error" and "unavailable" in r["error"]
+    with pytest.raises(ValueError, match="no analysis measures"):
+        B.validate(spec(bounds=[{"measure": "nope", "max": 1}]))
+    with pytest.raises(ValueError, match="parameter name"):
+        B.validate(spec(params={"temp": 1.0}))
+    out = B.run_benches([spec(), {"id": "bad"}], solver=Fake(divider))
+    assert [o["status"] for o in out] == ["pass", "error"]
+
+
+def test_a_missing_measure_fails_its_check():
+    def half(p):
+        return {} if p["rt"] > 1000 else divider(p)
+    r = B.run_bench(spec(), solver=Fake(half), workers=1)
+    c = r["checks"][0]
+    assert not c["ok"] and "missing" in c["note"]
+
+
+def test_expr_is_arithmetic_only():
+    assert B.expr("2*x+min(1,y)", {"x": 3, "y": 0.5}) == 6.5
+    assert B.expr(None, {}) is None
+    for bad in ("__import__('os')", "x.real", "[1]"):
+        with pytest.raises(ValueError):
+            B.expr(bad, {"x": 1})
+
+
+def test_run_parallel_keeps_order():
+    f = Fake(lambda p: {"k": p["k"]})
+    decks = [f".param k={i}\n" for i in range(7)]
+    got = sim.run_parallel(f, decks, workers=3)
+    assert [g["measures"]["k"] for g in got] == list(range(7))
+
+
+def test_flat_result_and_ledger_runner(monkeypatch):
+    r = B.run_bench(spec(), solver=Fake(divider), workers=1)
+    flat = blocks.flat_result(r)
+    assert flat["status"] == "pass" and flat["vout"] == pytest.approx(5.0)
+    assert flat["vout_headroom"] == pytest.approx(r["checks"][0]["margin"])
+    with pytest.raises(RuntimeError):
+        blocks.flat_result({"status": "error", "error": "x"})
+
+    seen = {}
+
+    def fake_bench(kind, p):
+        seen.update(kind=kind, p=p)
+        return spec(params={"vin": p["vin"], "rt": p["rt"], "rb": 1000.0})
+    monkeypatch.setattr(blocks, "bench", fake_bench)
+    run = blocks.ledger_runner(solver=Fake(divider), workers=1,
+                               num=lambda s: {"1k": 1000.0}[s] if s in
+                               ("1k",) else float(s))
+    res = run("stage", {"vin": 10, "rt": "1k", "input": "1k"})
+    assert seen["kind"] == "stage" and seen["p"]["rt"] == 1000.0
+    assert seen["p"]["input"] == "1k"          # a name key stays a string
+    assert res["vout_headroom"] > 0 and math.isfinite(res["vout_min"])
+
+
+class Stubborn(Fake):
+    """Fails to converge unless the deck carries a gear option, as a vendor
+    model's operating point does at an unlucky corner."""
+
+    def run_many(self, decks, **kw):
+        out = super().run_many(decks, **kw)
+        return [{"status": "error", "error": "no convergence: gmin stepping "
+                 "failed"} if "method=gear" not in d else r
+                for d, r in zip(decks, out)]
+
+
+def test_a_run_that_does_not_converge_is_run_again_with_other_options():
+    r = B.run_bench(spec(), solver=Stubborn(divider), workers=1)
+    assert r["status"] == "pass" and "run_errors" not in r
+    assert r["converge"]["retried"] == r["converge"]["rescued"] > 0
+    assert r["checks"][0]["min"] == pytest.approx(10 * 990 / 2000, rel=1e-9)
+
+
+def test_a_run_no_option_rescues_is_a_run_error():
+    class Never(Fake):
+        def run_many(self, decks, **kw):
+            return [{"status": "error", "error": "no convergence: x"}
+                    for _ in decks]
+    r = B.run_bench(spec(), solver=Never(divider), workers=1)
+    assert r["status"] == "error" and "no convergence" in r["error"]
+    assert r["converge"]["rescued"] == 0
+
+
+class Hangs(Fake):
+    """Times out wherever `when(params)` holds: a point that never ran."""
+
+    def __init__(self, fn, when):
+        super().__init__(fn)
+        self.when = when
+
+    def run_many(self, decks, **kw):
+        out = super().run_many(decks, **kw)
+        for i, d in enumerate(decks):
+            p = {m.group(1): float(m.group(2)) for m in
+                 re.finditer(r"(?m)^\.param (\w+)=(\S+)$", d)}
+            if self.when(p):
+                out[i] = {"status": "error", "error": "timeout after 60 s"}
+        return out
+
+
+def product(**kw):
+    return spec(**{"id": "xy", "params": {"x": 1.0, "y": 1.0},
+                   "analyses": [{"name": "op",
+                                 "deck": ".meas op m FIND v(o)"}],
+                   "tol": {"x": 0.1, "y": 0.1},
+                   "bounds": [{"measure": "m", "max": 1.15}], **kw})
+
+
+def xy(p):
+    return {"m": p["x"] * p["y"]}
+
+
+@pytest.mark.parametrize("analysis", ["corners", "wca", "mc"])
+def test_a_worst_point_that_did_not_run_is_not_a_pass(analysis):
+    """m = x*y, each +-10 %, max 1.15: the only failing corner (both high,
+    1.21) times out. Dropping it would read 0.99..1.0 or so and pass."""
+    s = product(tolerance={"analysis": analysis, "n": 50})
+    r = B.run_bench(s, solver=Hangs(xy, lambda p: p["x"] > 1.05
+                                    and p["y"] > 1.05), workers=1)
+    assert r["status"] == "unjudged", r["checks"]
+    c = r["checks"][0]
+    assert c["ok"] is None and c["note"].startswith("not judged")
+    assert any("timeout" in e for e in r["run_errors"])
+
+
+def test_an_unknown_sensitivity_is_not_zero():
+    """The +h point for x (1.01, DEFAULT_STEP) fails: x's sensitivity is unknown, so EVA cannot
+    know which edge of x is worst and the bound is not judged."""
+    s = product(bounds=[{"measure": "m", "max": 1.5}])
+    r = B.run_bench(s, solver=Hangs(xy, lambda p: 1.0 < p["x"] < 1.02),
+                    workers=1)
+    c = r["checks"][0]
+    assert r["status"] == "unjudged" and c["ok"] is None
+    assert "sensitivity unknown for x" in c["note"]
+
+
+def test_a_failed_bound_beside_an_unjudged_one_is_a_finding():
+    s = product(bounds=[{"measure": "m", "max": 1.15},
+                        {"measure": "m", "min": 1.5}])
+    r = B.run_bench(s, solver=Hangs(xy, lambda p: p["x"] > 1.05
+                                    and p["y"] > 1.05), workers=1)
+    assert r["status"] == "finding"

@@ -1,0 +1,1002 @@
+#!/usr/bin/env python3
+"""sim_blocks: the schematic's functional blocks as simulation testbenches.
+
+Parent: circuit simulation of a schematic's functional blocks
+
+In full: transient / AC / noise testbenches, worst case and Monte Carlo over
+tolerance and temperature, each block reduced to the model that answers its
+question.
+
+The netlist's regulators, op-amp stages, clamps and power sequencing become
+eng.sim.blocks benches (the physics and bounds live there; this file only
+reads the board), run side by side through eng.sim.bench, and land in
+<ws>/reports/sim_blocks.json:
+
+    {"schema": "pcb-flow/sim-blocks/1", "status": "pass" | "finding",
+     (a check that could not be judged, a varied point that did not run,
+     is a finding with "unjudged": true)
+     "coverage": {"blocks", "simulated", "judged", "skipped", "ratio"},
+     (a block that ran with nothing to judge is "reported": simulated,
+     not judged; ratio is simulated / blocks)
+     "findings": [failed checks, with the block and its margin],
+     "blocks": [eng.sim.bench results, without decks],
+     "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
+     reversed TVS, is also in findings), "models": [vendor model lookups],
+     "elapsed_s", "workers"}
+
+A failed check is a finding for the design agent to weigh, never a veto:
+the exit code is 0 unless the tool itself failed (2). Every value the board
+does not say is filled with a stated default and listed in the block's
+"assumed". Decks go to <ws>/reports/sim_blocks/<id>.cir for review.
+
+What it finds:
+    regulator  a U with an LX/SW pin and an inductor on it (buck, or boost
+               when the inductor's far end is the input), or IN and OUT pins
+               (LDO); vout from the FB divider and regulator_vref.yaml, else
+               the rail; fsw from converter_fsw.yaml
+    stage      each op-amp unit (+IN/-IN/OUT pins, a part in
+               opamp_drive.yaml or a vendor model in spice_models.yaml):
+               its R/C/L network out to the ICs or connectors that drive it
+    protect    a TVS or zener to ground, and each I/O line of an ESD array,
+               with the series parts up to the IC pin it guards
+    sequence   two or more regulators from one input, their enables read
+               from the netlist (own input, divider, RC, power good)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+from collections import deque
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+ROOT = SCRIPTS.parent
+for _p in (str(ROOT), str(SCRIPTS), str(SCRIPTS / "lib")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import yaml  # noqa: E402
+
+import checklib  # noqa: E402
+import engcalc  # noqa: E402
+import sim_board as sb  # noqa: E402
+import surgelib  # noqa: E402
+from lib import env  # noqa: E402
+
+from eng.sim import bench as eng_bench  # noqa: E402
+from eng.sim import blocks as eng_blocks  # noqa: E402
+from eng.sim.models import ModelStore  # noqa: E402
+from eng.sim.ngspice import NgSpice  # noqa: E402
+
+SCRIPT = "sim_blocks"
+SCHEMA = "pcb-flow/sim-blocks/1"
+REF = ROOT / "reference"
+
+LX_FN = re.compile(r"^(LX|SW)\d?$")
+IN_FN = re.compile(r"^(V?IN\d?|PVIN\d?)$")
+OUT_FN = re.compile(r"^(V?OUT\d?|VO)$")
+PG_FN = re.compile(r"^N?(PG|PGOOD|POK|PWRGD)$")
+EN_FN = re.compile(r"^N?(EN\d?|ENABLE|SHDN|ON)$")
+VCC_FN = re.compile(r"^(V\+|VCC|VDD|VS\+|V_?POS|\+VS|VS)$")
+VEE_FN = re.compile(r"^(V-|VEE|VSS|VS-|V_?NEG|-VS|GND)$")
+OPAMP_IN = [re.compile(r"^([+-])IN([A-D])?$"),
+            re.compile(r"^IN([A-D])([+-])$"),
+            re.compile(r"^IN([+-])([A-D])?$"),
+            re.compile(r"^([-+])$")]
+OPAMP_OUT = re.compile(r"^V?OUT([A-D])?$")
+OPAMP_FAMILY = re.compile(
+    r"^(OPA\d|OPA2|TL0[78]|LM358|LM324|LM2904|LMV\d|TLV\d|TLC2|NE553|"
+    r"MCP6\d|AD8[0-6]\d|ADA4|LT1\d|LTC6|OP\d|TSV\d|NCS\d|SGM8)", re.I)
+# voltage references have VIN/VOUT pins but no load-step or loop to check
+VREF_FAMILY = re.compile(r"^(?:LT1460|LT1236|LT1019|LT1021|LT1027|LT665\d|"
+                         r"LTC665\d|REF\d|ADR\d|MAX60\d\d|MCP15\d\d|"
+                         r"ISL21\d\d|LM4040|LM4041|LM4050|LM4120|LM4132|"
+                         r"TL431|REF3\d)", re.I)
+ESD_ARRAY = re.compile(r"USBLC6|PESD\d|TPD\d|SRV05|RCLAMP|ESDA|IP4220|"
+                       r"SP05|ESD5|ESD7|ESD9", re.I)
+EN_PIN_TH = 1.2       # an EN pin's rising threshold when nothing says
+STAGE_MAX_PARTS = 60  # a stage bigger than this is not one block
+PROTECT_HOPS = 3
+DEFAULT_FSW = 500e3
+
+
+def _rows(name: str, key: str) -> list[dict]:
+    p = REF / name
+    if not p.is_file():
+        return []
+    return (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get(key) or []
+
+
+def _row(rows: list[dict], *texts) -> dict | None:
+    for r in rows:
+        if any(t and re.search(r["match"], t, re.I) for t in texts):
+            return r
+    return None
+
+
+class Board:
+    """The netlist, parts and rails, with the lookups the finders share."""
+
+    def __init__(self, board, parts, cons, rails):
+        self.b, self.parts, self.cons, self.rails = board, parts, cons, rails
+        self.comps = board["comps"]
+        self.model = sb.build_model(board, parts, rails)
+        self.gnd = self.model["grounds"]
+        self.group = sb._groups_by_zero_ohm(self.model)
+        self.on: dict[str, list[dict]] = {}
+        for e in self.model["elems"]:
+            for n in e["nets"]:
+                self.on.setdefault(n, []).append(e)
+        self.pins_on: dict[str, list[tuple[str, str]]] = {}
+        for c in self.comps.values():
+            for pin, p in c["pins"].items():
+                self.pins_on.setdefault(p["net"], []).append((c["ref"], pin))
+        self.npins = {n: len(v) for n, v in self.pins_on.items()}
+        self.power = {e.get("net"): e for e in (cons or {}).get("power") or []
+                      if isinstance(e, dict)}
+
+    def mpn(self, ref: str) -> str:
+        c = self.comps[ref]
+        return (self.parts.get(ref) or {}).get("mpn") or c.get("mpn") or \
+            c["value"]
+
+    def texts(self, ref: str) -> list[str]:
+        c = self.comps[ref]
+        return [c["value"], c.get("mpn", ""),
+                (self.parts.get(ref) or {}).get("mpn", "")]
+
+    def pin_net(self, c: dict, rx) -> str | None:
+        for p in c["pins"].values():
+            if any(rx.match(f) for f in p["fn"]):
+                return p["net"]
+        return None
+
+    def volts(self, net: str | None) -> float | None:
+        if net in self.gnd:
+            return 0.0
+        r = self.rails.get(net)
+        if r:
+            return r[0]
+        g = self.group.get(net)
+        for n, (v, _s) in self.rails.items():
+            if self.group.get(n) == g:
+                return v
+        return None
+
+    def same(self, a, b) -> bool:
+        return a is not None and b is not None and \
+            self.group.get(a, a) == self.group.get(b, b)
+
+    def caps_to_ground(self, net: str) -> list[dict]:
+        g = self.group.get(net, net)
+        return [e for e in self.model["elems"] if e["kind"] == "C" and
+                any(n in self.gnd for n in e["nets"]) and
+                any(self.group.get(n, n) == g for n in e["nets"])]
+
+    def active_pins(self, net: str, skip: set = frozenset()) -> list[str]:
+        """Refs of non-passive comps with a pin on net."""
+        return [r for r, _p in self.pins_on.get(net, [])
+                if self.comps[r]["kind"] not in sb.PASSIVE_KINDS
+                and r not in skip]
+
+    def current(self, net: str) -> float | None:
+        e = self.power.get(net)
+        if e and isinstance(e.get("current_a"), (int, float)):
+            return float(e["current_a"])
+        for n, e in self.power.items():
+            if self.same(n, net) and isinstance(e.get("current_a"),
+                                                (int, float)):
+                return float(e["current_a"])
+        return None
+
+    def r_tol(self, ref: str) -> float:
+        return sb.r_tolerance(self.b, self.parts, ref)
+
+
+def _dielectric(bd: Board, ref: str) -> str | None:
+    txt = " ".join([bd.comps.get(ref, {}).get("value", ""),
+                    sb.attr(bd.parts.get(ref), r"Dielectric|Temperature "
+                            r"Coeff|^TC") or ""]).upper()
+    for d in ("C0G", "NP0", "X7R", "X5R", "X7S", "X6S", "Y5V"):
+        if d in txt:
+            return "C0G" if d == "NP0" else d
+    return None
+
+
+def _part(bd: Board, e: dict, node) -> dict:
+    out = {"ref": e["ref"], "kind": e["kind"],
+           "nodes": [node(n) for n in e["nets"]], "value": e["value"]}
+    if e["kind"] == "R":
+        out["tol"] = bd.r_tol(e["ref"])
+    elif e["kind"] == "C":
+        d = _dielectric(bd, e["ref"])
+        if d:
+            out["dielectric"] = d
+    return out
+
+
+# ---------------------------------------------------------------- regulators
+
+def _fb_divider(bd: Board, c: dict, fb: str, out: str) -> dict:
+    """{rtop, rbot, refs} of the FB divider, or {} (FB tied to out, or no
+    divider found)."""
+    tops, bots = [], []
+    for e in bd.on.get(fb, []):
+        if e["kind"] != "R" or e["value"] <= 1.0:
+            continue
+        ch = sb._r_chain(e, fb, bd.model, bd.npins, bd.rails)
+        if ch["end"] in bd.gnd:
+            bots.append(ch)
+        elif bd.same(ch["end"], out):
+            tops.append(ch)
+    if len(tops) == 1 and len(bots) == 1:
+        return {"rtop": tops[0]["value"], "rbot": bots[0]["value"],
+                "refs": tops[0]["refs"] + bots[0]["refs"]}
+    return {}
+
+
+def find_regulators(bd: Board, skipped: list) -> list[dict]:
+    regs = []
+    vrefs = sb.load_vrefs()
+    fsw_rows = _rows("converter_fsw.yaml", "regulators")
+    lim_rows = _rows("converter_limits.yaml", "regulators")
+    ind_rows = _rows("inductor_ratings.yaml", "inductors")
+    for ref in sorted(bd.comps, key=sb._natural):
+        c = bd.comps[ref]
+        if c["kind"] not in ("U", "IC"):
+            continue
+        lx = bd.pin_net(c, LX_FN)
+        n_in = bd.pin_net(c, IN_FN)
+        n_out = bd.pin_net(c, OUT_FN)
+        # an op-amp is told by its pins, not its part number: TLV755 and
+        # LT1117 share prefixes with op-amp families
+        if _opamp_units(c):
+            continue
+        texts = bd.texts(ref)
+        if any(VREF_FAMILY.match(t or "") for t in texts):
+            continue  # a reference, not a block: not counted either way
+        r = {"ref": ref, "mpn": bd.mpn(ref), "in": n_in}
+
+        def coils(net):
+            return [e for e in bd.on.get(net, []) if e["kind"] == "L" and
+                    not e["ref"].upper().startswith("FB")
+                    and e["value"] >= 1e-7]
+        if not lx and n_out and coils(n_out):
+            # an OUT pin into an inductor is a switch node (LM2596 names
+            # its switch pin OUTPUT): a buck, not an LDO
+            lx, n_out = n_out, None
+        if lx:
+            ls = coils(lx)
+            if not ls:
+                skipped.append({"kind": "regulator", "ref": ref,
+                                "why": f"switch pin {lx} has no inductor"})
+                continue
+            ind = ls[0]
+            far = sb._other(ind, lx)
+            if bd.same(far, n_in):
+                r.update(topology="boost", out=n_out)
+            else:
+                r.update(topology="buck", out=far)
+            r["ind"] = ind
+        elif n_in and n_out and n_in != n_out:
+            r.update(topology="ldo", out=n_out)
+        else:
+            continue
+        name = f"{r['topology']} {ref}"
+        if not r.get("out"):
+            skipped.append({"kind": "regulator", "ref": ref,
+                            "why": f"{name}: output net not found"})
+            continue
+        vin = bd.volts(n_in)
+        if vin is None:
+            skipped.append({"kind": "regulator", "ref": ref,
+                            "why": f"{name}: input {n_in} has no known "
+                                   "voltage (constraints voltages)"})
+            continue
+        fb = bd.pin_net(c, sb.FB_FN)
+        p = {"topology": r["topology"], "vin": vin}
+        vr = sb.find_vref(c, bd.parts.get(ref), {}, vrefs)
+        div = _fb_divider(bd, c, fb, r["out"]) if fb else {}
+        vout = None
+        if vr and div:
+            p.update(vref=vr[0], vref_tol=vr[1], rtop=div["rtop"],
+                     rbot=div["rbot"],
+                     r_tol=max(bd.r_tol(x) for x in div["refs"]))
+            vout = vr[0] * (1 + div["rtop"] / div["rbot"])
+            r["vout_src"] = f"FB divider, vref {vr[0]:g} ({vr[2]})"
+        rail_v = bd.volts(r["out"])
+        if vout is None and rail_v:
+            vout = rail_v
+            r["vout_src"] = "rail voltage"
+            if vr:
+                p.update(vref=vr[0], vref_tol=vr[1])
+        if not vout or vout <= 0:
+            skipped.append({"kind": "regulator", "ref": ref,
+                            "why": f"{name}: output voltage unknown (no FB "
+                                   "divider with a known vref, no rail)"})
+            continue
+        if r["topology"] == "ldo" and vout >= vin:
+            skipped.append({"kind": "regulator", "ref": ref,
+                            "why": f"{name}: vout {vout:g} >= vin {vin:g} "
+                                   "(not a regulator, or the rails are off)"})
+            continue
+        p["vout"] = vout
+        iout = bd.current(r["out"])
+        lim = _row(lim_rows, *texts)
+        if iout is None and lim and lim.get("iout_rated_a"):
+            iout = float(lim["iout_rated_a"])
+            r["iout_src"] = "converter_limits iout_rated_a"
+        elif iout is not None:
+            r["iout_src"] = "constraints power current_a"
+        if iout is None:
+            iout = 0.1 if r["topology"] == "ldo" else 0.5
+            r["iout_src"] = "assumed"
+        p["iout"] = iout
+        caps = bd.caps_to_ground(r["out"])
+        if not caps:
+            skipped.append({"kind": "regulator", "ref": ref,
+                            "why": f"{name}: no output capacitor on "
+                                   f"{r['out']}"})
+            continue
+        p["cout"] = sum(e["value"] for e in caps)
+        r["cout_refs"] = [e["ref"] for e in caps]
+        if r["topology"] != "ldo":
+            ind = r["ind"]
+            p["l"] = ind["value"]
+            irow = _row(ind_rows, *bd.texts(ind["ref"]))
+            if irow and irow.get("isat_a"):
+                p["isat"] = float(irow["isat_a"])
+            dcr = engcalc.parse_value(sb.attr(bd.parts.get(ind["ref"]),
+                                              r"DC Resistance|^DCR") or "")
+            if dcr:
+                p["dcr"] = dcr
+            frow = _row(fsw_rows, *texts)
+            if frow:
+                p["fsw"] = float(frow["fsw_hz"])
+            else:
+                p["fsw"] = DEFAULT_FSW
+                r["gap"] = (f"no converter_fsw.yaml row for {r['mpn']}: "
+                            f"fsw {DEFAULT_FSW / 1e3:g} kHz assumed")
+            if lim and lim.get("peak_limit_a"):
+                pk = lim["peak_limit_a"]
+                p["ilim"] = float(pk.get("typ") or pk.get("min"))
+        r["p"] = p
+        r["id"] = f"reg:{ref}:{r['out']}"
+        regs.append(r)
+    return regs
+
+
+def regulator_spec(r: dict) -> dict:
+    p = dict(r["p"], id=r["id"])
+    spec = eng_blocks.bench("regulator", p)
+    spec.setdefault("assumed", [])
+    for k in ("vout_src", "iout_src"):
+        if r.get(k):
+            spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
+    if r.get("gap"):
+        spec["assumed"].append(r["gap"])
+    return spec
+
+
+# -------------------------------------------------------------------- stages
+
+def _opamp_units(c: dict) -> dict[str, dict]:
+    units: dict[str, dict] = {}
+    for p in c["pins"].values():
+        for f in p["fn"]:
+            m = OPAMP_OUT.match(f)
+            if m:
+                units.setdefault(m.group(1) or "", {})["out"] = p["net"]
+                continue
+            for rx in OPAMP_IN:
+                m = rx.match(f)
+                if not m:
+                    continue
+                g = m.groups()
+                sign = next(x for x in g if x in ("+", "-"))
+                unit = next((x for x in g if x and x not in "+-"), "")
+                units.setdefault(unit, {})["inp" if sign == "+" else "inn"] \
+                    = p["net"]
+                break
+    return {u: v for u, v in units.items() if {"inp", "inn", "out"} <= set(v)}
+
+
+def _walk(bd: Board, starts: list[str], stops: set, own: set):
+    """BFS over R/C/L from starts. -> (elems, boundary nets reached, rail
+    nets touched). Stops at grounds, rails and `stops`; a net with an IC
+    or connector pin (other than the op-amp's own) is a boundary."""
+    seen, parts, bnd, rails = set(starts), {}, [], set()
+    q = deque(starts)
+    while q:
+        n = q.popleft()
+        if n not in starts:
+            if n in bd.gnd:
+                continue
+            if bd.volts(n) is not None:
+                rails.add(n)
+                continue
+            if n in stops:
+                continue
+            if bd.active_pins(n) and n not in own:
+                bnd.append(n)
+                continue
+        for e in bd.on.get(n, []):
+            if e["kind"] not in ("R", "C", "L") or \
+                    e["ref"].upper().startswith("FB") or e["ref"] in parts:
+                continue
+            parts[e["ref"]] = e
+            o = sb._other(e, n)
+            if o not in seen:
+                seen.add(o)
+                q.append(o)
+    return parts, bnd, rails
+
+
+def _prune(parts: dict, cut: set, keep: set, gnd: set) -> dict:
+    """Drop parts that reach a boundary net other than the stage's sources
+    (another unit's pin, a second driver), then parts left hanging by one
+    end: neither changes the stage's response, and each would cost the
+    worst case two more runs."""
+    parts = {r: e for r, e in parts.items() if not set(e["nets"]) & cut}
+    while True:
+        deg: dict[str, int] = {}
+        for e in parts.values():
+            for n in set(e["nets"]):
+                deg[n] = deg.get(n, 0) + 1
+        dead = [r for r, e in parts.items() if any(
+            deg[n] == 1 and n not in keep and n not in gnd
+            for n in e["nets"])]
+        if not dead:
+            return parts
+        for r in dead:
+            del parts[r]
+
+
+def find_stages(bd: Board, skipped: list, store: ModelStore,
+                models: list) -> list[dict]:
+    drive = _rows("opamp_drive.yaml", "parts")
+    out = []
+    for ref in sorted(bd.comps, key=sb._natural):
+        c = bd.comps[ref]
+        if c["kind"] not in ("U", "IC"):
+            continue
+        units = _opamp_units(c)
+        if not units:
+            continue
+        texts = bd.texts(ref)
+        row = _row(drive, *texts)
+        if not row and not any(OPAMP_FAMILY.match(t or "") for t in texts):
+            continue
+        mpn = bd.mpn(ref)
+        mr = store.resolve(mpn)
+        models.append({"ref": ref, "mpn": mpn, "status": mr["status"],
+                       "reason": mr.get("reason") or mr.get("note", ""),
+                       "sha256": mr.get("sha256"),
+                       "pinned": mr.get("pinned", False)})
+        vendor = mr["status"] != "missing" and mr.get("roles")
+        if not row and not vendor:
+            skipped.append({"kind": "stage", "ref": ref,
+                            "why": f"{mpn}: no GBW in opamp_drive.yaml and "
+                                   f"no vendor model ({mr['reason']})"})
+            continue
+        vcc = bd.pin_net(c, VCC_FN)
+        vee = bd.pin_net(c, VEE_FN)
+        for u, pins in sorted(units.items()):
+            name = f"{ref}{u}"
+            own = {pins["inp"], pins["inn"], pins["out"]}
+            stop = {pins["out"]} | {n for n in (vcc, vee) if n}
+            ip, bi, ri = _walk(bd, [pins["inp"]], stop, own)
+            nn, bn, rn = _walk(bd, [pins["inn"]], stop, own)
+            op, _bo, ro = _walk(bd, [pins["out"]],
+                                {pins["inp"], pins["inn"]} | stop, own)
+            if bd.active_pins(pins["inp"], {ref}):
+                bi = [pins["inp"]] + bi
+            if bd.active_pins(pins["inn"], {ref}):
+                bn = [pins["inn"]] + bn
+            parts = {**ip, **nn, **op}
+            if not bi and not bn:
+                skipped.append({"kind": "stage", "ref": name,
+                                "why": "no driving IC or connector found "
+                                       "on either input"})
+                continue
+            if len(parts) > STAGE_MAX_PARTS:
+                skipped.append({"kind": "stage", "ref": name,
+                                "why": f"{len(parts)} parts: more than "
+                                       f"{STAGE_MAX_PARTS}, not one block"})
+                continue
+            src_in = bi[0] if bi else bn[0]
+            src_n = None
+            if bi and bn:
+                a = set(bd.active_pins(bi[0])) & set(bd.active_pins(bn[0]))
+                if a and bi[0] != bn[0]:
+                    src_n = bn[0]
+            keep = {src_in, src_n, pins["inp"], pins["inn"], pins["out"]}
+            parts = _prune(parts, set(bi + bn) - keep, keep | ri | rn | ro,
+                           bd.gnd)
+            gnd_names = bd.gnd
+
+            def node(n, _g=gnd_names):
+                return "0" if n in _g else n
+            rails = {}
+            for n in (ri | rn | ro | {vcc, vee}) - {None}:
+                v = bd.volts(n)
+                if v is not None and n not in gnd_names:
+                    rails[n] = v
+            o = {"ref": name, "inp": node(pins["inp"]),
+                 "inn": node(pins["inn"]), "out": node(pins["out"]),
+                 "mpn": mpn, "vcc": node(vcc) if vcc else "0",
+                 "vee": node(vee) if vee else "0"}
+            if row:
+                o["gbw_hz"] = float(row["gbw_hz"])
+                if row.get("ro_ohm"):
+                    o["ro_ohm"] = float(row["ro_ohm"])
+            if vendor:
+                o["model"] = {"lib": mr["lib"], "subckt": mr["subckt"],
+                              "pins": mr["roles"], "dialect": mr["dialect"],
+                              "sha256": mr.get("sha256")}
+            p = {"id": f"stage:{name}:{pins['out']}",
+                 "parts": [_part(bd, e, node) for e in parts.values()],
+                 "opamps": [o], "in": node(src_in), "out": node(pins["out"]),
+                 "rails": rails,
+                 "tolerance": {"analysis": "wca", "mc": 100}}
+            if src_n:
+                p["in_n"] = node(src_n)
+            out.append({"ref": name, "p": p, "id": p["id"]})
+    return out
+
+
+# ------------------------------------------------------------------ protect
+
+def _protected(bd: Board, line: str, clamp_ref: str):
+    """Walk series R/L from the line up to PROTECT_HOPS to an IC pin. ->
+    (node, ic ref or None, pin is a supply, series elems)."""
+    seen, q = {line}, deque([(line, 0, [])])
+    while q:
+        n, hops, path = q.popleft()
+        ics = [r for r in bd.active_pins(n, {clamp_ref})
+               if bd.comps[r]["kind"] in ("U", "IC")]
+        if ics:
+            r = ics[0]
+            fns = [f for pin in bd.comps[r]["pins"].values()
+                   if pin["net"] == n for f in pin["fn"]]
+            supply = any(sb.POWER_FN.match(f) or IN_FN.match(f)
+                         for f in fns)
+            return n, r, supply, path
+        if hops >= PROTECT_HOPS:
+            continue
+        for e in bd.on.get(n, []):
+            if e["kind"] not in ("R", "L") or e in path:
+                continue
+            o = sb._other(e, n)
+            if o in seen or o in bd.gnd:
+                continue
+            seen.add(o)
+            q.append((o, hops + 1, path + [e]))
+    return line, None, False, []
+
+
+# part-number families; an optional SZ (onsemi automotive) prefix
+_P = r"^(?:SZ)?"
+BIDIR = [re.compile(r"^[A-Z0-9.]*\d(?:\.\d+)?CA", re.I),  # SMAJ12CA, SMBJ5.0CAHE3
+         re.compile(_P + r"(?:P4KE|P6KE|1\.5KE|1\.5SMC|P6SMB|P4SMA)[\d.]+C"
+                    r"(?:\b|[A-Z]{0,3}\d*\b)", re.I),  # P6KE6.8C
+         re.compile(r"^PESD\d+V\d*[A-Z]{1,2}\d+B", re.I),  # PESD5V0S1BA (U: uni)
+         re.compile(_P + r"ESD\d+B", re.I),             # ESD9B5.0ST5G
+         re.compile(r"^ESD\d+-B\d", re.I),               # ESD101-B1-02ELS
+         re.compile(r"^ESD\d+V\d+[A-Z]\d*B", re.I),      # ESD5V3L1B-02LRH
+         re.compile(r"^TPD\dE\d+B", re.I),              # TPD1E10B
+         re.compile(_P + r"(?:SD|CDSOD323-T)\d+S?C(?:\b|T\d)", re.I)]  # SD05C
+BIDIR_WORDS = re.compile(r"\bbi-?dir", re.I)      # "bidirectional", "Bi-Dir"
+BIDIR_ATTR = re.compile(r"^bi(?:-?dir|\b)", re.I)   # "Bi", not "Bipolar"
+
+
+def _bidir(texts, bom: dict | None = None, erow: dict | None = None) -> bool:
+    """Bidirectional from the part number, the ESD table's polarity, or the
+    parts row's own Polarity / Type / Direction or description. Part-number
+    patterns run on part numbers only, never on a description."""
+    if erow and str(erow.get("polarity", "")).lower().startswith("bi"):
+        return True
+    attrs = [str(x.get("value") or "")
+             for x in (bom or {}).get("attributes") or []
+             if str(x.get("name") or "").lower() in ("polarity", "type",
+                                                     "direction")]
+    if any(BIDIR_ATTR.match(w.strip()) for w in attrs):
+        return True
+    desc = str((bom or {}).get("description") or "")
+    texts = [str(t or "").strip() for t in texts]
+    return bool(BIDIR_WORDS.search(desc)
+                or any(BIDIR_WORDS.search(t) for t in texts)
+                or any(rx.search(t) for rx in BIDIR for t in texts))
+
+
+def find_protect(bd: Board, skipped: list) -> list[dict]:
+    table = surgelib.load_clamp_table()
+    esd_rows = _rows("esd_clamps.yaml", "parts")
+    found = []
+    for e in bd.model["elems"]:
+        if e["kind"] != "D" or e.get("type") not in ("tvs", "zener"):
+            continue
+        if e["a"] in bd.gnd:
+            line = e["k"]
+        elif e["k"] in bd.gnd:
+            line = e["a"]
+        else:
+            continue
+        texts = bd.texts(e["ref"])
+        bidir = _bidir(texts, bd.parts.get(e["ref"]), _row(esd_rows, *texts))
+        if not bidir and line == e["a"]:
+            v = bd.volts(line)
+            # both pins named: with one name the other is guessed by KiCad's
+            # pin-1-is-K convention and the orientation may be read reversed
+            named = {"A", "K"} <= {f for pn in
+                                   bd.comps[e["ref"]]["pins"].values()
+                                   for f in pn["fn"]}
+            why = f"{bd.mpn(e['ref'])}: anode on {line}"
+            if v is not None and v <= 0:
+                skipped.append({"kind": "protect", "ref": e["ref"],
+                                "why": why + ", a negative or 0 V line: the "
+                                       "bench drives positive pulses only"})
+            elif v is None or not named:
+                skipped.append({"kind": "protect", "ref": e["ref"],
+                                "why": why + "; orientation not judged ("
+                                + ("the line's voltage is unknown"
+                                   if v is None else "its pins are not "
+                                   "named A/K") + "); not simulated as a "
+                                "clamp"})
+            else:
+                # a unidirectional clamp with its anode on a positive line:
+                # forward-biased, a short not a clamp
+                skipped.append({"kind": "protect", "ref": e["ref"],
+                                "finding": True,
+                                "why": why + f" ({v:g} V) and its cathode "
+                                       "at ground: unidirectional, so the "
+                                       "line forward-biases it; check its "
+                                       "orientation (or that it is "
+                                       "bidirectional)"})
+            continue
+        cl = surgelib.find_clamp(texts, table, None)
+        if cl is None:
+            skipped.append({"kind": "protect", "ref": e["ref"],
+                            "why": f"{bd.mpn(e['ref'])}: no clamp ratings "
+                                   "(surge_clamps.yaml or the family rule)"})
+            continue
+        c = {"ref": e["ref"], "nodes": [line, "0"], "vbr": cl["vbr"],
+             "vc": cl["vc"], "ipp": cl["ipp_a"], "bidir": bidir}
+        if cl.get("vrwm"):
+            c["vrwm"] = float(cl["vrwm"])
+        found.append((e["ref"], line, [c], [f"{e['ref']} ratings from "
+                                            f"{cl['source']}"]))
+    for ref in sorted(bd.comps, key=sb._natural):
+        comp = bd.comps[ref]
+        texts = bd.texts(ref)
+        if comp["kind"] not in ("U", "IC", "D") or \
+                not any(ESD_ARRAY.search(t or "") for t in texts):
+            continue
+        cl = surgelib.find_clamp(texts, table, None)
+        erow = _row(esd_rows, *texts)
+        if cl is None:
+            skipped.append({"kind": "protect", "ref": ref,
+                            "why": f"{bd.mpn(ref)}: ESD array with no "
+                                   "clamp ratings in surge_clamps.yaml"})
+            continue
+        for pin in sorted(comp["pins"].values(), key=lambda x: x["net"]):
+            n = pin["net"]
+            if n in bd.gnd or n in bd.rails or \
+                    any(sb.POWER_FN.match(f) for f in pin["fn"]):
+                continue
+            c = {"ref": f"{ref}_{re.sub(r'[^A-Za-z0-9]', '', n)[-8:]}",
+                 "nodes": [n, "0"], "vbr": cl["vbr"], "vc": cl["vc"],
+                 "ipp": cl["ipp_a"], "bidir": False}
+            if cl.get("vrwm"):
+                c["vrwm"] = float(cl["vrwm"])
+            if erow and erow.get("cap_pf_typ"):
+                c["cj"] = float(erow["cap_pf_typ"]) * 1e-12
+            found.append((ref, n, [c], [
+                f"{ref} I/O line {n} modelled as one clamp to ground at the "
+                f"array's breakdown ({cl['vbr']:g} V) and clamp voltage "
+                f"({cl['vc']:g} V at {cl['ipp_a']:g} A), from "
+                f"{cl['source']}; the steering diodes to its rail are not "
+                "modelled"]))
+    out = []
+    seen_ids = set()
+    for ref, line, clamps, notes in found:
+        node, ic, supply, series = _protected(bd, line, ref)
+        v_line = bd.volts(line)
+        power = supply or (line in bd.rails)
+        prot = {"node": node, "ref": ic,
+                "rail": None if (power or ic is None)
+                else sb.ic_supply(bd.comps[ic], bd.rails)}
+        if prot["rail"] is None and not power and ic:
+            notes.append(f"{ic}: its supply rail is unknown, so the pin's "
+                         "absolute maximum is not bounded")
+        parts = []
+        for e in series:
+            parts.append({"ref": e["ref"], "kind": e["kind"],
+                          "nodes": list(e["nets"]), "value": e["value"]})
+        for c in bd.caps_to_ground(line)[:4]:
+            parts.append({"ref": c["ref"], "kind": "C",
+                          "nodes": ["0" if n in bd.gnd else n
+                                    for n in c["nets"]], "value": c["value"]})
+        bid = f"prot:{ref}:{line}"
+        if bid in seen_ids:
+            continue
+        seen_ids.add(bid)
+        p = {"id": bid, "line": line, "protected": prot, "clamps": clamps,
+             "parts": parts, "esd": {"kv": 8},
+             "surge": {"kv": 0.5, "z": 2} if power else None}
+        if power:
+            notes.append("surge 0.5 kV into 2 ohm line to line (IEC "
+                         "61000-4-5 level 1 on a DC power input); the "
+                         "product standard may ask more, or none for a "
+                         "port fed by a cable under 3 m")
+        if v_line:
+            p["v_work"] = v_line
+        out.append({"ref": ref, "id": bid, "p": p, "notes": notes})
+    return out
+
+
+# ----------------------------------------------------------------- sequence
+
+def _enable(bd: Board, reg: dict, by_out: dict) -> tuple[dict, str]:
+    """The en dict for eng.sim.blocks.sequence and a note on how it was
+    read."""
+    c = bd.comps[reg["ref"]]
+    en = bd.pin_net(c, EN_FN)
+    if en is None or bd.same(en, reg["in"]):
+        return {}, f"{reg['ref']} EN on its input: starts at its UVLO"
+    for r, pin in bd.pins_on.get(en, []):
+        if r == reg["ref"]:
+            continue
+        fns = bd.comps[r]["pins"][pin]["fn"]
+        if any(PG_FN.match(f) for f in fns):
+            src = next((g for g in by_out.values() if g["ref"] == r), None)
+            if src:
+                return ({"node": f"PG:{src['out']}"},
+                        f"{reg['ref']} EN from {r}'s power good")
+    rs = [e for e in bd.on.get(en, []) if e["kind"] == "R"]
+    up = [e for e in rs if bd.volts(sb._other(e, en)) not in (None, 0.0)]
+    dn = [e for e in rs if sb._other(e, en) in bd.gnd]
+    if up and dn:
+        rt, rb = up[0]["value"], dn[0]["value"]
+        top = sb._other(up[0], en)
+        return ({"node": top, "th": EN_PIN_TH * (rt + rb) / rb},
+                f"{reg['ref']} EN on a divider from {top} "
+                f"({up[0]['ref']}/{dn[0]['ref']}), pin threshold "
+                f"{EN_PIN_TH} V assumed")
+    if up:
+        top = sb._other(up[0], en)
+        caps = bd.caps_to_ground(en)
+        d = {"node": top, "th": EN_PIN_TH}
+        if caps:
+            d["rc"] = up[0]["value"] * sum(x["value"] for x in caps)
+        return d, (f"{reg['ref']} EN pulled up to {top}"
+                   + (" with an RC delay" if caps else "")
+                   + f", pin threshold {EN_PIN_TH} V assumed")
+    drv = [r for r in bd.active_pins(en, {reg['ref']})]
+    if drv:
+        return {}, (f"{reg['ref']} EN driven by {drv[0]}: assumed high from "
+                    "the start (the firmware's timing is not simulated)")
+    return {}, f"{reg['ref']} EN not read: treated as tied to its input"
+
+
+def sequence_spec(bd: Board, regs: list[dict], skipped: list):
+    if len(regs) < 2:
+        return None
+    by_out = {bd.group.get(r["out"], r["out"]): r for r in regs}
+    roots: dict[str, list] = {}
+    for r in regs:
+        g = bd.group.get(r["in"], r["in"])
+        if g not in by_out:
+            roots.setdefault(r["in"], []).append(r)
+
+    def below(net):
+        n, todo = 0, [net]
+        while todo:
+            x = todo.pop()
+            for r in regs:
+                if bd.same(r["in"], x):
+                    n += 1
+                    todo.append(r["out"])
+        return n
+    if not roots:
+        skipped.append({"kind": "sequence", "ref": "",
+                        "why": "no input that no regulator drives"})
+        return None
+    root = max(roots, key=below)
+    chain, todo = [], [root]
+    while todo:
+        x = todo.pop(0)
+        for r in regs:
+            if bd.same(r["in"], x) and r not in chain:
+                chain.append(r)
+                todo.append(r["out"])
+    if len(chain) < 2:
+        return None
+    notes = []
+    rails = []
+    for r in chain:
+        src = by_out.get(bd.group.get(r["in"], r["in"]))
+        en, note = _enable(bd, r, by_out)
+        notes.append(note)
+        if en.get("node") and not str(en["node"]).startswith("PG:"):
+            n = en["node"]
+            if bd.same(n, root):
+                en["node"] = root
+            else:
+                prod = by_out.get(bd.group.get(n, n))
+                if prod:
+                    en["node"] = prod["out"]
+                else:
+                    notes.append(f"{r['ref']} EN source {n} is not a rail "
+                                 "here: assumed high")
+                    en = {}
+        rails.append({"name": r["out"], "ref": r["ref"], "vout":
+                      r["p"]["vout"], "input": src["out"] if src else root,
+                      "en": en, "cout": r["p"]["cout"],
+                      "iout": r["p"]["iout"]})
+    for r in regs:
+        if r not in chain:
+            skipped.append({"kind": "sequence", "ref": r["ref"],
+                            "why": f"fed from another input ({r['in']}) "
+                                   f"than the sequenced root {root}"})
+    p = {"id": f"seq:{root}", "vin": bd.volts(root), "input": root,
+         "rails": rails}
+    seqc = (bd.cons or {}).get("sequencing")
+    if isinstance(seqc, dict):
+        seqc = seqc.get("order")
+    if isinstance(seqc, list) and seqc:
+        if all(isinstance(x, str) for x in seqc):
+            seqc = [[a, b] for a, b in zip(seqc, seqc[1:])]
+        names = {x["name"] for x in rails}
+        p["order"] = [x for x in seqc if isinstance(x, list) and
+                      x[0] in names and x[1] in names]
+    return {"id": p["id"], "p": p, "notes": notes}
+
+
+# ---------------------------------------------------------------------- run
+
+def _safe(bid: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.+-]", "_", bid).strip("_")[:120]
+
+
+def collect(bd: Board, store: ModelStore) -> tuple[list, list, list]:
+    """-> (specs, skipped, models). A builder that refuses its p is a
+    skipped block with the builder's reason."""
+    skipped: list = []
+    models: list = []
+    specs: list = []
+    regs = find_regulators(bd, skipped)
+    for r in regs:
+        try:
+            specs.append(regulator_spec(r))
+        except (ValueError, KeyError) as exc:
+            skipped.append({"kind": "regulator", "ref": r["ref"],
+                            "why": f"bench refused: {exc}"})
+    for kind, items in (("stage", find_stages(bd, skipped, store, models)),
+                        ("protect", find_protect(bd, skipped))):
+        for it in items:
+            try:
+                s = eng_blocks.bench(kind, it["p"])
+            except (ValueError, KeyError) as exc:
+                skipped.append({"kind": kind, "ref": it["ref"],
+                                "why": f"bench refused: {exc}"})
+                continue
+            s.setdefault("assumed", []).extend(it.get("notes", []))
+            specs.append(s)
+    seq = sequence_spec(bd, regs, skipped)
+    if seq:
+        try:
+            s = eng_blocks.bench("sequence", seq["p"])
+            s.setdefault("assumed", []).extend(seq["notes"])
+            specs.append(s)
+        except (ValueError, KeyError) as exc:
+            skipped.append({"kind": "sequence", "ref": seq["id"],
+                            "why": f"bench refused: {exc}"})
+    return specs, skipped, models
+
+
+def run(a) -> tuple[dict, str | None]:
+    t0 = time.time()
+    inp = sb.resolve_inputs(a)
+    dll = Path(a.dll) if a.dll else env.find_ngspice_dll()
+    if dll is None:
+        raise checklib.CheckError(
+            "no ngspice shared library found - install KiCad 10 with its "
+            "simulator or set HWDE_NGSPICE_DLL")
+    board = sb.load_board(inp["net"])
+    parts = sb.load_parts(inp["parts"], board, [])
+    cons = checklib.load_json(inp["constraints"], "constraints") \
+        if inp["constraints"] else None
+    rails = sb.resolve_rails(board, parts, cons, inp["power_tree"], {})
+    bd = Board(board, parts, cons, rails)
+    index = (yaml.safe_load((REF / "spice_models.yaml").read_text(
+        encoding="utf-8")) or {}).get("models") or {} \
+        if (REF / "spice_models.yaml").is_file() else {}
+    store = ModelStore(index, cache=a.model_cache, fetch=not a.no_fetch)
+    specs, skipped, models = collect(bd, store)
+    results = eng_bench.run_benches(specs, solver=NgSpice(dll),
+                                    workers=a.workers, timeout=a.timeout)
+    ws = Path(a.workspace) if a.workspace else inp["net"].parent.parent
+    deck_dir = ws / "reports" / "sim_blocks"
+    blocks, findings = [], []
+    for res in results:
+        decks = res.pop("decks", None) or {}
+        res.pop("runs", None)
+        if decks:
+            deck_dir.mkdir(parents=True, exist_ok=True)
+            for an, text in decks.items():
+                (deck_dir / f"{_safe(res['id'])}.{an}.cir").write_text(
+                    text, encoding="utf-8")
+        blocks.append(res)
+        for ch in res.get("checks") or []:
+            if not ch.get("ok"):
+                findings.append({"block": res["id"], "kind": res["kind"],
+                                 **({"unjudged": True, "note": ch.get("note")}
+                                    if ch.get("ok") is None else {}),
+                                 **{k: ch.get(k) for k in
+                                    ("measure", "nom", "min", "max",
+                                     "lo_bound", "hi_bound", "margin",
+                                     "margin_rel", "why", "worst_at")}})
+        if res.get("status") == "error":
+            findings.append({"block": res["id"], "kind": res.get("kind"),
+                             "measure": None, "why": "bench did not run: "
+                             + str(res.get("error"))})
+    for s_ in skipped:
+        if s_.get("finding"):  # read off the netlist, no run needed
+            findings.append({"block": s_["ref"], "kind": s_["kind"],
+                             "measure": None, "why": s_["why"]})
+    done = sum(1 for r in blocks if r.get("status") in
+               ("pass", "finding", "unjudged", "reported"))
+    judged = sum(1 for r in blocks if r.get("status") in ("pass", "finding"))
+    total = len(blocks) + len(skipped)
+    rep = {"script": SCRIPT, "schema": SCHEMA,
+           "status": "finding" if findings else "pass",
+           "input": {k: str(v) if v else None for k, v in inp.items()},
+           "coverage": {"blocks": total, "simulated": done,
+                        "judged": judged, "skipped": len(skipped),
+                        "ratio": round(done / total, 3) if total else None},
+           "elapsed_s": round(time.time() - t0, 2),
+           "workers": a.workers, "findings": findings, "blocks": blocks,
+           "skipped": skipped, "models": models,
+           "note": "a finding is a margin for the design agent to weigh, "
+                   "not a veto"}
+    out = a.out or str(ws / "reports" / "sim_blocks.json")
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    return rep, out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--workspace")
+    ap.add_argument("--net")
+    ap.add_argument("--constraints")
+    ap.add_argument("--parts", help="parts dir holding parts.json")
+    ap.add_argument("--power-tree")
+    ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--timeout", type=float, default=60.0,
+                    help="per solver run, s")
+    ap.add_argument("--no-fetch", action="store_true",
+                    help="use only cached vendor models")
+    ap.add_argument("--model-cache", default=None)
+    ap.add_argument("--dll", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--out", help="report path (default "
+                                  "<ws>/reports/sim_blocks.json)")
+    a = ap.parse_args(argv)
+    box: dict = {}
+
+    def go():
+        box["rep"], out = run(a)
+        return box["rep"], out
+    rc = checklib.cli_wrap(SCRIPT, go)
+    # a finding is a margin for the design agent, not a failed gate: exit 0
+    # (emit's SPEC map knows only pass/violations and would say 2)
+    if box.get("rep", {}).get("status") == "finding":
+        return 0
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

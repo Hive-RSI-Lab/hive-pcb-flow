@@ -38,6 +38,21 @@ temperature, hard reset); its fitted FET models and thermal data live in
 `reference/fet_power.yaml` - a part missing there runs on a generic model,
 and adding its row (with the datasheet it came from) is part of the job.
 
+## Then the per-block run (P4)
+`pcb-flow sim_blocks --workspace <ws>` turns the schematic's regulators
+(start-up, load step, loop phase margin), op-amp stages and filters
+(response, noise), clamps (IEC surge and ESD) and power sequencing into
+benches. It runs them in parallel with worst case and Monte Carlo over
+tolerance and temperature, and writes `reports/sim_blocks.json`. Read its
+`findings`. Each one is a margin with the corner that set it, for the
+design agent to weigh, not a veto. Read its `assumed` lists too: every
+value the board did not state (a switching frequency, a surge level) is a
+default there, and pinning it is part of your job. `models` says which
+parts ran on a vendor model (fetched by URL into a cache, sha256-pinned in
+`reference/spice_models.yaml`, never committed) and why the others ran on
+the generic one. Your own benches go where it skipped a block or left a
+value unjudged.
+
 ## What to sim (and what not)
 Simmable, in scope: zener/comparator windows and indicator logic, divider
 trip points, LED/current chains vs pin abs-max sink, RC reset/filter time
