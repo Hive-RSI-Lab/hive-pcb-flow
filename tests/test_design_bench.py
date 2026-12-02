@@ -206,3 +206,26 @@ def test_calc_share_uses_checkout_gate_when_present(tmp_path):
     c = db.calc_share(ws, flow)
     assert c["via"] == "check_calcs" and c["share"] == 0.75 and c["by_sim"] == 2
     assert db.calc_share(ws, tmp_path / "noflow")["share"] == 0.0   # fallback parser
+
+
+def test_calc_share_joins_split_ledger(tmp_path):
+    ws = _ws(tmp_path)
+    (ws / "design" / "calcs.d").mkdir(parents=True)
+    (ws / "design" / "calcs.d" / "power.yaml").write_text(
+        "schema: eng-ledger/1\nentries:\n  - {id: L, calc: buck, sets: {L1: 10uH}}\n")
+    (ws / "design" / "calcs.d" / "fb.yaml").write_text(
+        "schema: eng-ledger/1\nentries:\n  - {id: fb, calc: divider, sets: {R1: 10k}}\n")
+    c = db.calc_share(ws)
+    assert c["backed"] == 2 and c["ledger"] is True
+    flow = tmp_path / "flow"
+    (flow / "scripts").mkdir(parents=True)
+    (flow / "scripts" / "check_calcs.py").write_text("")
+    (flow / "bin").mkdir()
+    fake = flow / "bin" / "pcb-flow"
+    fake.write_text('#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\n'
+                    'while [ "$1" != "--out" ]; do shift; done\n'
+                    'echo \'{"summary": {"required": 4, "backed_by_calc": 2}}\' > "$2"\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    g = db.calc_share(ws, flow)
+    args = (flow / "bin" / "args").read_text()
+    assert g["share"] == 0.5 and f"--ledger {ws / 'design'} " in args and "--pcb" not in args

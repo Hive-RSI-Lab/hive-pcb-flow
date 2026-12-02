@@ -272,18 +272,19 @@ def calc_share_gate(ws: Path, flow: Path) -> dict | None:
     parts need a calc. None when that checkout has no such gate."""
     if not (flow / "scripts/check_calcs.py").is_file():
         return None
-    net, led = netlist_path(ws), ws / "design/calcs.yaml"
+    net, led = netlist_path(ws), ws / "design"
+    has = (led / "calcs.yaml").is_file() or any((led / "calcs.d").glob("*.yaml"))
     if not net:
-        return {"required": None, "backed": 0, "share": None, "ledger": led.is_file(),
+        return {"required": None, "backed": 0, "share": None, "ledger": has,
                 "error": "no netlist"}
-    if not led.is_file():
+    if not has:
         return {"required": None, "backed": 0, "share": 0.0, "ledger": False}
     dec = ws / "kicad/decoupling.json"
     out = ws / "reports/a972f-bench-calcs.json"
     out.parent.mkdir(exist_ok=True)
-    # check_calcs keys its report on a board file; at P4 there may be no
-    # .kicad_pcb yet, and the netlist, ledger and decoupling are explicit.
-    cmd = [str(flow / "bin/pcb-flow"), "check_calcs", "--pcb", str(net), "--netlist", str(net),
+    # --ledger is the design/ folder: the gate joins calcs.yaml (architect)
+    # and calcs.d/<sheet>.yaml (one per parallel schematic-block writer).
+    cmd = [str(flow / "bin/pcb-flow"), "check_calcs", "--netlist", str(net),
            "--ledger", str(led), "--out", str(out)] + (["--decoupling", str(dec)] if dec.is_file() else [])
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     try:
@@ -316,13 +317,14 @@ def calc_share(ws: Path, flow: Path | None = None) -> dict:
     need = [r for r in refs if CALC_PREFIX.match(r) and r not in dec]
     backed: set[str] = set()
     ledger = ws / "design/calcs.yaml"
-    if ledger.is_file():
+    files = ([ledger] if ledger.is_file() else []) + sorted((ws / "design/calcs.d").glob("*.yaml"))
+    for f in files:
         try:
             import yaml
-            doc = yaml.safe_load(ledger.read_text()) or {}
+            doc = yaml.safe_load(f.read_text()) or {}
         except Exception:  # noqa: BLE001 - a broken ledger backs nothing
             doc = {}
-        entries = doc.get("entries", doc if isinstance(doc, list) else [])
+        entries = doc.get("entries", []) if isinstance(doc, dict) else doc
         for e in entries if isinstance(entries, list) else []:
             if not isinstance(e, dict) or not (e.get("calc") or e.get("sim")):
                 continue
@@ -331,7 +333,7 @@ def calc_share(ws: Path, flow: Path | None = None) -> dict:
     hit = [r for r in need if r in backed]
     return {"required": len(need), "backed": len(hit),
             "share": round(len(hit) / len(need), 3) if need else None,
-            "ledger": ledger.is_file()}
+            "ledger": bool(files)}
 
 
 def sim_blocks(ws: Path, flow: Path) -> dict:
@@ -469,7 +471,8 @@ def seeded_rate(ws: Path, flow: Path, cmd: str | None = "auto") -> dict | None:
     try:
         rep = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        return {"error": (r.stderr or r.stdout)[-300:]}
+        # seeded_bench exits 2 with no JSON when the errata corpus is missing
+        return {"rate": None, "error": (r.stderr or r.stdout)[-300:]}
     rate = rep.get("rate")
     if rate is None and rep.get("seeded"):
         rate = round(rep["caught"] / rep["seeded"], 3)
