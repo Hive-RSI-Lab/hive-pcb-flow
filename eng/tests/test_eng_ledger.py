@@ -23,7 +23,7 @@ BUCK = {
                          "tol": 0.02}},
          "limits": [{"key": "vout_max_v", "max": 3.465},
                     {"key": "vout_min_v", "min": 3.135}]},
-        {"id": "decoupling", "fixed": ["C3", "C4"],
+        {"id": "decoupling", "fixed": {"C3": "100n", "C4": "100n"},
          "why": "100 nF per VIN pin as the data sheet layout shows"},
     ],
 }
@@ -157,10 +157,10 @@ def test_sim_entry_with_and_without_a_runner():
 def test_load_all_joins_parts(tmp_path):
     a, b = tmp_path / "calcs.yaml", tmp_path / "part.json"
     L.dump({"schema": "eng-ledger/1", "subject": "x",
-                 "entries": [{"id": "a", "fixed": ["R1"],
+                 "entries": [{"id": "a", "fixed": {"R1": 1},
                               "why": "a rule from the data sheet"}]}, a)
     L.dump({"schema": "eng-ledger/1",
-                 "entries": [{"id": "a", "fixed": ["R2"],
+                 "entries": [{"id": "a", "fixed": {"R2": 1},
                               "why": "a rule from the data sheet"}]}, b)
     led = L.load_all([a, b])
     assert led["subject"] == "x" and len(led["entries"]) == 2
@@ -318,3 +318,31 @@ def test_fixed_values_are_drift_checked():
         ("value_drift", "C4")]
     led["entries"][2]["fixed"]["C3"] = "big"
     assert "entry_invalid" in kinds(L.check(led, ACT, REQ))
+
+
+def test_a_bare_fixed_list_names_no_value():
+    led = copy.deepcopy(BUCK)
+    led["entries"][2]["fixed"] = ["C3", "C4"]
+    res = L.check(led, ACT, REQ)
+    assert any(f["kind"] == "entry_invalid" and "fixed must be" in f["msg"]
+               for f in res["findings"])
+
+
+@pytest.mark.parametrize("ov", [[{"a": 1}], ["value_drift"], "margin_negative"])
+def test_overrides_must_name_overridable_kinds(ov):
+    led = copy.deepcopy(BUCK)
+    led["entries"][1].update(decision="override", overrides=ov,
+                             reason="kept by the data sheet circuit")
+    res = L.check(led, ACT, REQ)
+    assert any(f["kind"] == "entry_invalid" and "overrides" in f["msg"]
+               for f in res["findings"])
+
+
+def test_an_empty_overrides_list_overrides_nothing():
+    led = copy.deepcopy(BUCK)
+    led["entries"][1]["limits"] = [{"key": "vout_max_v", "max": 3.0}]
+    led["entries"][1].update(decision="override", overrides=[],
+                             reason="kept by the data sheet circuit")
+    assert "margin_negative" in kinds(L.check(led, ACT, REQ))
+    del led["entries"][1]["overrides"]
+    assert "margin_negative" not in kinds(L.check(led, ACT, REQ))

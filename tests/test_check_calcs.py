@@ -51,7 +51,7 @@ LEDGER = {
          "args": {"css": "@C5", "iss": "2u", "vref": 0.8},
          "sets": {"C5": "10n"},
          "limits": [{"key": "t_ss_s", "min": 1e-3}]},
-        {"id": "bulk", "fixed": ["C1"],
+        {"id": "bulk", "fixed": {"C1": "47u"},
          "why": "47 uF output cap from the data sheet's typical application"},
     ],
 }

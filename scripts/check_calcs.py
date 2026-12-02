@@ -37,6 +37,9 @@ parallel writer, such as a schematic sheet), found beside the board or the
 netlist, else one level up (a workspace's design/ beside its kicad/ and
 reports/). --ledger takes such a file or design/ folder.
 
+A `sim:` entry is rerun with eng/sim's benches when eng/sim and ngspice
+are there, else it reports not_rerun.
+
 CLI: (--pcb board.kicad_pcb | --netlist board.net) [--netlist N]
      [--ledger calcs.yaml] [--decoupling decoupling.json]
      [--require-ledger] [--out report.json];
@@ -50,6 +53,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -73,6 +77,19 @@ _RAIL = re.compile(r"^(\+[A-Z0-9_.]+|[+-]?\d+V\d*(_[A-Z0-9_]+)?"
                    r"|[A-Z0-9_]+_(VCC|VDD|VBUS|VBAT|VIN|\d+V\d*))$")
 _SIGNAL = re.compile(r"(^|_)(SENSE|SNS|MEAS|ADC|FB|DIV|MON)(\d*)(_|$)")
 SUPPLY_CAP_MAX = 1e-6      # F: a supply cap above this is bulk, sized by calc
+
+
+def sim_runner():
+    """eng/sim's bench runner for `sim:` entries, or None (each such entry
+    is then not_rerun) when eng/sim is not installed or ngspice is absent."""
+    try:
+        from eng import units
+        from eng.sim.blocks import ledger_runner
+    except ImportError:
+        return None
+    if shutil.which("ngspice") is None:
+        return None
+    return ledger_runner(num=units.num)
 
 
 def _ledger_files(path: Path) -> list[Path]:
@@ -180,7 +197,7 @@ def check(pcb: Path | None, netlist: Path | None = None,
         led = eng_ledger.load_all(files)
     except Exception as exc:  # noqa: BLE001 - any parse failure is an error
         raise checklib.CheckError(f"ledger {where}: {exc}") from exc
-    out = eng_ledger.check(led, actuals, required)
+    out = eng_ledger.check(led, actuals, required, sim_runner=sim_runner())
     viols = []
     for f in out["findings"]:
         refs = [f["target"]] if f.get("target") in actuals else []

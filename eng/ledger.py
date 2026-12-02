@@ -39,8 +39,9 @@ result, or tied to a result by from: (else the calc does not back it, and
 the entry is invalid). A calc entry that sets targets needs something that
 can fail: a limit, a headroom result or a from: tie.
 
-fixed: is a list of targets, or a mapping target: value whose values are
-drift-checked like sets (the mapping is preferred). exempt: is a list.
+fixed: is a mapping target: value, drift-checked like sets (a bare list
+of targets names no value and is invalid). exempt: is a list of targets
+whose values nothing checks.
 
 A limit has min, max or both. Besides the limits, any result key named
 headroom (headroom, tj_headroom_c, headroom_c...) is checked against 0
@@ -167,11 +168,8 @@ def _overridden(entry: dict) -> bool:
 
 
 def _fixed(entry: dict) -> dict:
-    """fixed: as target -> value (None: a bare list names no value)."""
-    f = entry.get("fixed") or {}
-    if isinstance(f, dict):
-        return {str(t): _val(v) for t, v in f.items()}
-    return {str(t): None for t in f}
+    """fixed: as target -> value (None: not a value)."""
+    return {str(t): _val(v) for t, v in (entry.get("fixed") or {}).items()}
 
 
 def _isnum(v) -> bool:
@@ -203,7 +201,7 @@ def _bound(value: float, limit: dict) -> str:
 
 def _invalid_shape(e: dict) -> str | None:
     """Why an entry's fields have the wrong types, else None."""
-    for k, t, what in (("fixed", (list, dict), "a list or mapping"),
+    for k, t, what in (("fixed", dict, "a mapping target: value ({C1: 47u})"),
                        ("exempt", list, "a list of targets"),
                        ("sets", dict, "a mapping target: value"),
                        ("args", dict, "a mapping"),
@@ -215,8 +213,8 @@ def _invalid_shape(e: dict) -> str | None:
         if k in e and not isinstance(e[k], str):
             return f"{k} must be a name"
     ov = e.get("overrides")
-    if ov is not None and (not isinstance(ov, list)
-                           or not set(ov) <= set(OVERRIDABLE)):
+    if ov is not None and (not isinstance(ov, list) or not all(
+            isinstance(k, str) and k in OVERRIDABLE for k in ov)):
         return f"overrides must be a list of {', '.join(OVERRIDABLE)}"
     for t, v in (e.get("sets") or {}).items():
         if isinstance(v, dict) and "value" not in v:
@@ -328,7 +326,7 @@ def check(ledger: dict, actuals: dict | None = None,
                 for t in e.get(kind) or []:
                     covered.setdefault(str(t), kind)
         for t, v in _fixed(e).items():
-            if v is None and isinstance(e.get("fixed"), dict):
+            if v is None:
                 findings.append(_f("entry_invalid", "error", eid,
                                    f"fixed {t}: not a value", target=t))
             elif v is not None and actuals is not None:
@@ -345,8 +343,9 @@ def check(ledger: dict, actuals: dict | None = None,
         rows.append(row)
         over = _overridden(e)
         run = runner if kind == "calc" else sim_runner
-        scope = set(e.get("overrides") or (
-            ("not_rerun",) if run is None else OVERRIDABLE))
+        ov = e.get("overrides")
+        scope = set(ov) if ov is not None else set(
+            ("not_rerun",) if run is None else OVERRIDABLE)
 
         def sev(k, over=over, scope=scope):
             return "info" if over and k in scope else "error"
