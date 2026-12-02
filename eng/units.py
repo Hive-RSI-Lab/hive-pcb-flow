@@ -2,6 +2,8 @@
 
 parse_value is the strict reader of a component value field; num is the
 looser reader of a calc argument (it also takes "1%", "20V", "570kHz").
+
+Parent: SI prefixes and the IEC 60063 E series (unit parsing).
 """
 from __future__ import annotations
 
@@ -45,7 +47,11 @@ _UNIT_TAIL = re.compile(r"(Hz|V|A|W|s|C|°C|dB|Ah|J|Pa|N|m)$")
 
 def num(value) -> float:
     """A calc argument as a float: a number, "4k7", "2.2u", "1%" (0.01),
-    "20V", "0.5A", "570kHz", "1e-6". Raises ValueError otherwise."""
+    "20V", "0.5A", "570kHz", "1e-6". Raises ValueError otherwise.
+
+    Calcs take SI units, and a letter after the number is an SI prefix
+    first: "100m" is 0.1 and "10mm" is 0.01 (metres), but "0.1m" is 1e-4,
+    not 0.1 metre. Give lengths in metres as plain numbers."""
     if isinstance(value, bool):
         raise ValueError(f"not a value: {value!r}")
     if isinstance(value, (int, float)):

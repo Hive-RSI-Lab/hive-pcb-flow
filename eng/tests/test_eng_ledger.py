@@ -17,7 +17,7 @@ BUCK = {
          "limits": [{"key": "ripple_frac", "max": 0.4},
                     {"key": "il_peak_a", "max": 4.0, "why": "L1 Isat"}]},
         {"id": "fb", "req": "Vout 3.3 V +-5 %", "calc": "fb",
-         "args": {"vref": 0.8, "r_top": "@R5", "vout": 3.3},
+         "args": {"vref": 0.8, "r_top": "@R5", "r_bot": "@R6", "vout": 3.3},
          "sets": {"R5": "10.2k",
                   "R6": {"value": "3.24k", "from": "r_bot_for_vout_ohm",
                          "tol": 0.02}},
@@ -133,10 +133,17 @@ def test_sim_entry_with_and_without_a_runner():
         "limits": [{"key": "pm_deg", "min": 45}],
         "result": {"pm_deg": 52.0}}]}
     act = {"C9": 22e-9}
-    res = L.check(led, act, ["C9"])          # no sim runner: recorded stands
+    res = L.check(led, act, ["C9"])          # no sim runner: nothing reran it
+    assert kinds(res) == ["not_rerun"]
+    over = dict(led["entries"][0], decision="override",
+                reason="loop measured on the bench at 52 deg")
+    res = L.check({"entries": [over]}, act, ["C9"])   # the record stands
     assert kinds(res) == [] and kinds(res, "info") == ["not_rerun"]
     assert res["summary"]["backed_by_calc"] == 1
     assert res["summary"]["backed_by_sim"] == 1
+    bare = dict(over, result={})             # and a limit with no record
+    assert "entry_invalid" in kinds(L.check({"entries": [bare]}, act,
+                                            ["C9"]))
 
     def sim(name, args):                     # a solver that finds 40 deg
         assert name == "regulator" and args == {"c": 22e-9}
@@ -160,3 +167,60 @@ def test_load_all_joins_parts(tmp_path):
     kinds = [f["msg"] for f in L.check(led, {"R1": 1, "R2": 1})[
         "findings"]]
     assert any("duplicate" in m for m in kinds)
+
+
+def test_a_drifted_r6_moves_the_fb_corners():
+    # "@R6" feeds the actual R6 into the corners, not the calc's own pick
+    res = L.check(BUCK, dict(ACT, R6=2.7e3), REQ)
+    assert {"value_drift", "margin_negative"} <= set(
+        kinds(res))
+
+
+def test_a_target_the_calc_never_sees_is_invalid():
+    led = copy.deepcopy(BUCK)
+    led["entries"][0]["sets"]["C7"] = "22u"       # buck never reads C7
+    res = L.check(led, dict(ACT, C7=22e-6), REQ + ["C7"])
+    bad = [f for f in res["findings"] if f["kind"] == "entry_invalid"]
+    assert [f["target"] for f in bad] == ["C7"]
+
+
+def test_margin_checks_both_bounds():
+    assert L.margin(3.0, {"min": 3.135, "max": 3.465}) < 0
+    assert L.margin(3.6, {"min": 3.135, "max": 3.465}) < 0
+    assert L.margin(3.3, {"min": 3.135, "max": 3.465}) == pytest.approx(
+        min((3.465 - 3.3) / 3.465, (3.3 - 3.135) / 3.135))
+    led = copy.deepcopy(BUCK)
+    led["entries"][1]["limits"] = [{"key": "vout_v", "min": 3.4, "max": 3.5}]
+    assert "margin_negative" in kinds(L.check(led, ACT, REQ))
+
+
+def test_negative_headroom_fails_without_a_limit():
+    led = {"entries": [{
+        "id": "ldo", "req": "LDO stays below 125 C at 60 C ambient",
+        "calc": "ldo", "args": {"vin": 12, "vout": 3.3, "iout": 0.2,
+                                "theta_ja": "@U3.theta", "t_amb": 60},
+        "sets": {"U3.theta": 180}}]}
+    res = L.check(led, {"U3.theta": 180}, ["U3.theta"])
+    neg = [f for f in res["findings"] if f["kind"] == "margin_negative"]
+    assert [f["key"] for f in neg] == ["tj_headroom_c"]
+    ok = L.check(led, {"U3.theta": 30}, [])
+    assert "margin_negative" not in kinds(ok) and "value_drift" in kinds(ok)
+
+
+@pytest.mark.parametrize("entry", [
+    {"id": "f", "fixed": "C3", "why": "a rule from the data sheet"},
+    {"id": "s", "calc": "fb", "args": {"vref": 0.8}, "sets": ["R5"]},
+    {"id": "l", "calc": "fb", "args": {"vref": 0.8, "r_top": 1e4},
+     "limits": {"key": "vout_v", "max": 4}},
+    {"id": "v", "calc": "fb", "args": {"r_top": "@R5"},
+     "sets": {"R5": {"from": "r_top"}}},
+])
+def test_malformed_entries_are_invalid(entry):
+    assert "entry_invalid" in kinds(L.check({"entries": [entry]}, {}, []))
+
+
+def test_bad_yaml_is_a_value_error(tmp_path):
+    p = tmp_path / "calcs.yaml"
+    p.write_text("entries: [\n  - id: a\n")
+    with pytest.raises(ValueError):
+        L.load(p)

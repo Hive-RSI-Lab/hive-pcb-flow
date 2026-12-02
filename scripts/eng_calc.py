@@ -38,6 +38,8 @@ The generic modes run any calc in eng/calcs (the domain-neutral core;
   json                 stdin {"calc": NAME, "args": {...}} -> result JSON
   ledger fill FILE     rerun a design ledger (design/calcs.yaml) and write
                        each entry's result and margins back into it
+                       (it rewrites the file: YAML comments are lost,
+                       so notes go in req, why and reason)
   ledger check FILE    rerun it alone (no design values; check_calcs.py
                        compares it with the schematic)
 

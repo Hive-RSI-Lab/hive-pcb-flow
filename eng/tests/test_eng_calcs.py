@@ -57,6 +57,19 @@ def test_comp_type2_tps54331():
     assert r["cp_f"] == approx(51e-12)
 
 
+def test_comp_type2_phase_loss_from_the_load():
+    # PL = atan(2 pi fco ESR Co) - atan(2 pi fco Ro Co), Ro = 3.3 / 3 = 1.1
+    r = calcs.run("comp_type2", dict(fco=25e3, vout=3.3, cout=54e-6, pm=70,
+                                     gm_ps=12, a_ea=800, roa=8e6, vref=0.8,
+                                     esr=0, iout=3))
+    pl = -math.degrees(math.atan(2 * math.pi * 25e3 * 1.1 * 54e-6))
+    assert pl == approx(-83.88, rel=1e-3)
+    assert r["pb_deg"] == approx(70 - 90 - pl)
+    with pytest.raises(ValueError):
+        calcs.run("comp_type2", dict(fco=25e3, vout=3.3, cout=54e-6, pm=70,
+                                     gm_ps=12, a_ea=800, roa=8e6, vref=0.8))
+
+
 def test_fb_tps54331():
     r = calcs.run("fb", dict(vref=0.8, r_top="10.2k", vout=3.3))
     assert r["r_bot_for_vout_ohm"] == approx(3264)          # eq 4
@@ -181,3 +194,29 @@ def test_units():
     assert num("1%") == 0.01 and num("570kHz") == 570e3 and num("20V") == 20
     assert len(e_series(96)) == 96 and len(e_series(24)) == 24
     assert e_nearest(3264, 96) == 3240 and e_nearest(4.6e3, 12) == 4.7e3
+
+
+def test_ldo_junction_and_dropout():
+    # hand check: Pd = (5 - 3.3) 0.3 = 0.51 W, Tj = 40 + 0.51 * 180 = 131.8 C
+    r = calcs.run("ldo", dict(vin=5, vout=3.3, iout=0.3, theta_ja=180,
+                              t_amb=40, vdrop=0.25))
+    assert r["pd_w"] == approx(0.51)
+    assert r["tj_c"] == approx(131.8)
+    assert r["tj_headroom_c"] == approx(-6.8)
+    assert r["dropout_headroom_v"] == approx(1.45)
+
+
+def test_tvs_headrooms():
+    # SMBJ5.0A on a 5.25 V USB rail before a 6.5 V-abs pin (Vc 9.2 V)
+    r = calcs.run("tvs", dict(vwm=5.0, v_rail_max=5.25, vc=9.2, v_abs_max=6.5,
+                              vbr_min=6.4))
+    assert r["standoff_headroom_v"] == approx(-0.25)
+    assert r["clamp_headroom_v"] == approx(-2.7)
+    assert r["breakdown_headroom_v"] == approx(1.15)
+
+
+def test_bolt_preload():
+    # F = T / (K d): 1 N m on an M3 at K = 0.2 is 1667 N
+    r = calcs.run("bolt_preload", dict(torque=1.0, d=3e-3, k=0.2, f_need=1e3))
+    assert r["preload_n"] == approx(1666.7)
+    assert r["headroom"] == approx(0.6667)

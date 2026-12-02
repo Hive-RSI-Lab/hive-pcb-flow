@@ -17,7 +17,8 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
 - `reports/erc.json` + `netlist_audit` output (already-green machine gates -
   your job is what machines cannot see).
 - The design ledger: `scripts/check_calcs.py --netlist reports/top.net
-  --decoupling kicad/decoupling.json --out reports/check_calcs.json` reruns
+  --decoupling kicad/decoupling.json --require-ledger
+  --out reports/check_calcs.json` reruns
   every calc in `design/calcs.yaml` + `design/calcs.d/` against the netlist.
   Each error is a finding unless you judge it harmless (say why); read each
   override's reason and the `req` each entry claims - a calc on the wrong

@@ -286,10 +286,11 @@ def bootstrap(qg, dv_max, i_leak=0.0, fsw=None, cboot=None, d_max=None):
 
 def ldo_tj(vin: float, vout: float, iout: float, theta_ja: float,
            t_amb: float = 25.0, iq: float = 0.0) -> dict:
-    pd = (vin - vout) * iout + vin * iq
-    return {"pd_w": pd, "tj_c": t_amb + pd * theta_ja}
+    """ldo() as scripts/lib/engcalc.py's older callers read it."""
+    r = ldo(vin, vout, iout, theta_ja, t_amb, iq)
+    return {"pd_w": r["pd_w"], "tj_c": r["tj_c"]}
 
 
 def holdup_s(c: float, v_start: float, v_min: float, i_load: float) -> float:
-    """Time a capacitor alone holds a constant-current load above v_min."""
-    return c * (v_start - v_min) / i_load
+    """holdup()'s t_s, for engcalc.py's older callers."""
+    return holdup(c, v_start, v_min, i_load)["t_s"]

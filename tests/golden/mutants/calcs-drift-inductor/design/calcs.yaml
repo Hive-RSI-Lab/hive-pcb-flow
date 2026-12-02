@@ -1,0 +1,31 @@
+schema: eng-ledger/1
+subject: usbbuck4
+entries:
+- id: l-buck
+  req: 3.3 V 2 A from USB 5.25 V, ripple <= 40 %
+  calc: buck
+  args:
+    vin_max: 5.25
+    vout: 3.3
+    iout: 2
+    fsw: 1.1M
+    l: '@L1'
+  sets:
+    L1: 10u
+  limits:
+  - key: ripple_frac
+    max: 0.4
+- id: rest
+  fixed:
+  - C5
+  - C7
+  - C8
+  - C9
+  - C10
+  - C11
+  - C12
+  - C13
+  - R1
+  - R3
+  - R4
+  why: values from the AP63203 and STM32 data sheets' typical applications

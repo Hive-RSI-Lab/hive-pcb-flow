@@ -41,11 +41,14 @@ margins, and the target (a refdes, or any named quantity) it sets. `check()`
 reruns it against the design's actual values and fails on a required value
 with no entry, a drifted value, a negative margin or a value off its calc;
 an entry may override the last two with `decision: override` and a written
-reason. An entry backed by a solver says `sim: NAME` instead of `calc:`;
-`check(..., sim_runner=)` reruns it, and without a runner its recorded result
-stands. Targets are bare names (`R6`, `beam.h`). pcb-flow's adapter is
-`scripts/check_calcs.py` (`design/calcs.yaml` and `design/calcs.d/*.yaml`
-beside the board or the netlist, or one level up).
+reason. The calc must see every target it sets (an `"@T"` arg or a
+`from:` result), and any result key named `headroom` must be >= 0. An entry
+backed by a solver says `sim: NAME` instead of `calc:`;
+`check(..., sim_runner=)` reruns it; without a runner it is an error unless
+overridden with a reason. Targets are bare names (`R6`, `beam.h`). pcb-flow's
+adapter is `scripts/check_calcs.py` (`design/calcs.yaml` and
+`design/calcs.d/*.yaml` beside the board or the netlist, or one level up;
+supply caps of 1 uF or less need no entry, bulk caps above it do).
 
 **Adding a calc**: put it in the module for its field (or a new one listed in
 `_registry._load`), the most general form that is still exact; pin its test to

@@ -20,8 +20,8 @@ The schema is eng-ledger/1:
       - id: loop
         sim: regulator                    # a solver bench instead of a calc
         args: {...}                       # (eng/sim; rerun when check() is
-        sets: {C9: 22n}                   # given a sim runner, else the
-        result: {...}                     # recorded result stands, info)
+        sets: {C9: 22n}                   # given a sim runner; without one
+        result: {...}                     # it is an error unless overridden)
       - id: decoupling
         fixed: [C3, C4]                   # values set by rule, not by calc
         why: "100 nF per supply pin, per the MCU data sheet"
@@ -30,7 +30,12 @@ A target is any name the adapter can read a value for: a refdes, a
 "beam.h". "@T" in args reads T's value: the actual one when the adapter
 gave actuals, else the one the ledger sets. A sets value may be
 {value: V, from: RESULT_KEY, tol: 0.05} to say it is the calc's own pick
-rounded to a preferred value.
+rounded to a preferred value. Every target an entry sets must reach its
+calc: read by an "@T" arg or tied to a result by from: (else the calc
+does not back it, and the entry is invalid).
+
+A limit has min, max or both. Besides the limits, any result key named
+headroom (headroom, tj_headroom_c, headroom_c...) is checked against 0.
 
 check() reruns every entry and returns findings (dicts with kind,
 severity, id, target, msg) and a summary. The calcs inform the designer's
@@ -44,18 +49,22 @@ Finding kinds (severity):
   margin_negative (error)  a result breaks a limit (info when overridden)
   value_off_calc (error)   a sets value is not the calc's pick (info when
                            overridden)
-  not_rerun (info)         a sim entry checked without a sim runner: its
-                           recorded result and margins stand
+  not_rerun (error)        a sim entry checked without a sim runner (info
+                           when overridden: its recorded result stands)
   calc_error (error)       the calc failed or is unknown
   override_without_reason (error)
   target_missing (warn)    the entry sets a target the design does not have
   result_stale (warn)      the recorded result differs from the rerun
   entry_invalid (error)    the entry is malformed
+
+Parent: design verification by recomputation (a calc sheet rerun against
+the built design, with margins to its limits).
 """
 from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -66,6 +75,7 @@ SCHEMA = "eng-ledger/1"
 TOL = 0.005            # relative: drift and stale result
 SETS_TOL = 0.05        # relative: a sets value against its calc's pick
 MIN_REASON = 12        # characters in an override reason or a fixed why
+_HEADROOM = re.compile(r"(^|_)headroom($|_)")
 
 
 def load(path) -> dict:
@@ -74,7 +84,10 @@ def load(path) -> dict:
     text = p.read_text()
     if p.suffix in (".yaml", ".yml"):
         import yaml
-        data = yaml.safe_load(text) or {}
+        try:
+            data = yaml.safe_load(text) or {}
+        except yaml.YAMLError as exc:
+            raise ValueError(f"{p}: not YAML: {exc}") from exc
     else:
         data = json.loads(text)
     if not isinstance(data, dict):
@@ -137,15 +150,51 @@ def _overridden(entry: dict) -> bool:
 
 
 def margin(value: float, limit: dict) -> float | None:
-    """Relative margin to a {min|max} bound: >= 0 passes. Against a zero
-    bound the margin is absolute."""
+    """Relative margin to a limit's min and max bounds (the smaller one when
+    it has both): >= 0 passes. Against a zero bound it is absolute."""
+    ms = []
     if "max" in limit:
         b = num(limit["max"])
-        return (b - value) / abs(b) if b else -value
+        ms.append((b - value) / abs(b) if b else -value)
     if "min" in limit:
         b = num(limit["min"])
-        return (value - b) / abs(b) if b else value
+        ms.append((value - b) / abs(b) if b else value)
+    return min(ms) if ms else None
+
+
+def _bound(value: float, limit: dict) -> str:
+    """The bound a value breaks (or is nearest), "max 3.4"."""
+    if "max" in limit and "min" in limit:
+        side = "max" if margin(value, {"max": limit["max"]}) <= margin(
+            value, {"min": limit["min"]}) else "min"
+    else:
+        side = "max" if "max" in limit else "min"
+    return f"{side} {limit[side]}"
+
+
+def _invalid_shape(e: dict) -> str | None:
+    """Why an entry's fields have the wrong types, else None."""
+    for k, t, what in (("fixed", list, "a list of targets"),
+                       ("exempt", list, "a list of targets"),
+                       ("sets", dict, "a mapping target: value"),
+                       ("args", dict, "a mapping"),
+                       ("limits", list, "a list of {key, min|max}"),
+                       ("result", dict, "a mapping")):
+        if k in e and e[k] is not None and not isinstance(e[k], t):
+            return f"{k} must be {what}, not {type(e[k]).__name__}"
+    for k in ("calc", "sim"):
+        if k in e and not isinstance(e[k], str):
+            return f"{k} must be a name"
+    for t, v in (e.get("sets") or {}).items():
+        if isinstance(v, dict) and "value" not in v:
+            return f"sets {t}: a mapping needs value"
     return None
+
+
+def _reads(entry: dict) -> set:
+    """The targets the entry's args read with "@T"."""
+    return {v[1:] for v in (entry.get("args") or {}).values()
+            if isinstance(v, str) and v.startswith("@")}
 
 
 def _kind(entry: dict) -> str | None:
@@ -206,6 +255,10 @@ def check(ledger: dict, actuals: dict | None = None,
             findings.append(_f("entry_invalid", "error", eid,
                                "duplicate entry id"))
         seen_ids.add(eid)
+        bad = _invalid_shape(e)
+        if bad:
+            findings.append(_f("entry_invalid", "error", eid, bad))
+            continue
         for kind in ("fixed", "exempt"):
             if kind in e:
                 why = str(e.get("why") or "").strip()
@@ -233,9 +286,21 @@ def check(ledger: dict, actuals: dict | None = None,
             findings.append(_f("entry_invalid", "error", eid,
                                f"decision {e.get('decision')!r}: accept or "
                                "override"))
-        sets = _sets(e)
-        for t, (v, _, _) in sets.items():
+        try:
+            sets = _sets(e)
+        except (TypeError, ValueError) as ex:
+            findings.append(_f("entry_invalid", "error", eid,
+                               f"sets: {ex}"))
+            continue
+        reads = _reads(e)
+        for t, (v, key, _) in sets.items():
             covered[t] = kind
+            if t not in reads and key is None:
+                findings.append(_f(
+                    "entry_invalid", "error", eid,
+                    f"sets {t}, but {name} never sees it: read it with an "
+                    f"arg \"@{t}\" or tie it to a result with from:",
+                    target=t))
             if v is None:
                 findings.append(_f("entry_invalid", "error", eid,
                                    f"sets {t}: not a value", target=t))
@@ -252,11 +317,15 @@ def check(ledger: dict, actuals: dict | None = None,
                     f"{t} is {actuals[t]!r} in the design, the ledger "
                     f"sets {v:g}", target=t, actual=actuals[t], ledger=v))
         run = runner if kind == "calc" else sim_runner
+        sev = "info" if over else "error"
         if run is None:
             res = {k: v for k, v in (e.get("result") or {}).items()}
-            findings.append(_f("not_rerun", "info", eid,
-                               f"sim {name}: no sim runner; the recorded "
-                               "result stands"))
+            findings.append(_f("not_rerun", sev, eid,
+                               f"sim {name}: no sim runner, so nothing "
+                               "reran it" + (
+                                   f"; override: {e['reason']}" if over
+                                   else "; override with a reason to let "
+                                   "its recorded result stand")))
         else:
             try:
                 res = rerun(e, actuals, run)
@@ -265,7 +334,6 @@ def check(ledger: dict, actuals: dict | None = None,
                                    f"{name}: {type(ex).__name__}: {ex}"))
                 continue
         row["result"] = res
-        sev = "info" if over else "error"
         for t, (v, key, stol) in sets.items():
             if key is None or v is None:
                 continue
@@ -280,10 +348,14 @@ def check(ledger: dict, actuals: dict | None = None,
                     f"calc's {key} {res[key]:.4g} (tol {stol:.0%})"
                     + (f"; override: {e['reason']}" if over else ""),
                     target=t))
-        for lim in e.get("limits") or []:
+        lims = [lim for lim in e.get("limits") or []]
+        named = {lim.get("key") for lim in lims if isinstance(lim, dict)}
+        lims += [{"key": k, "min": 0, "auto": True} for k in res
+                 if _HEADROOM.search(str(k)) and k not in named
+                 and isinstance(res[k], (int, float))
+                 and not isinstance(res[k], bool)]
+        for lim in lims:
             key = lim.get("key") if isinstance(lim, dict) else None
-            if run is None and key not in res:
-                continue            # not rerun and no recorded value
             if key not in res or isinstance(res.get(key), bool):
                 findings.append(_f("entry_invalid", "error", eid,
                                    f"limit on {key!r}, which {name} "
@@ -299,12 +371,11 @@ def check(ledger: dict, actuals: dict | None = None,
                 continue
             row["margins"][key] = m
             if m < 0:
-                bound = ("max", lim["max"]) if "max" in lim else \
-                    ("min", lim["min"])
+                bound = ("below 0, a headroom" if lim.get("auto") else
+                         "breaks " + _bound(res[key], lim))
                 findings.append(_f(
                     "margin_negative", sev, eid,
-                    f"{key} = {res[key]:.4g} breaks {bound[0]} {bound[1]} "
-                    f"(margin {m:.1%})"
+                    f"{key} = {res[key]:.4g} {bound} (margin {m:.1%})"
                     + (f"; override: {e['reason']}" if over else ""),
                     key=key, margin=m))
         for k, v in (e.get("result") or {}).items():
@@ -345,7 +416,9 @@ def fill(ledger: dict, actuals: dict | None = None,
          sim_runner: Callable | None = None) -> dict:
     """A copy of the ledger with each calc entry's result and margins
     written in (failed entries are left as they were). The designer runs
-    this after writing an entry; check() then flags any later drift."""
+    this after writing an entry; check() then flags any later drift. dump()
+    rewrites the file, so YAML comments are lost: notes go in req, why and
+    reason."""
     out = copy.deepcopy(ledger)
     out.setdefault("schema", SCHEMA)
     for e in out.get("entries") or []:

@@ -51,13 +51,15 @@ and name nets well: names are what a redrawn sheet shows between blocks. A
 sheet that a person drew, or a root with sheet boxes, isn't redrawn.
 
 ## Every value you pick has a calc
-Each R, L, C, fuse and ferrite value you choose (not 0R, not a
-`place_ic_with_decoupling` cap) gets an entry in
+Each R, L, C, F and FB value you choose (not 0R; not RV, RT or crystals;
+not a supply cap of 1 uF or less) gets an entry in
 `design/calcs.d/<sheet>.yaml` (the design ledger, `eng/README.md`; the
 architect's budget is `design/calcs.yaml`): `req`, `calc` (`scripts/eng_calc.py
-list`), `args` (`"@R5"` reads a part's value), `sets: {R5: 10.2k}` and
-`limits`. A value the datasheet's table or a rule fixes goes under `fixed:`
-with its `why`. Then `scripts/eng_calc.py ledger fill design/calcs.d/<sheet>.yaml`
+list`), `args` (`"@R5"` reads a part's value), `sets` and `limits`. The calc
+must see each part it sets: read it as an arg (`r_top: "@R5"`) or tie it to
+a result (`R6: {value: 3.24k, from: r_bot_for_vout_ohm, tol: 0.02}`). A
+value the datasheet's table or a rule fixes goes under `fixed:` with its
+`why`; so does a bulk cap above 1 uF that no calc sizes. Then `scripts/eng_calc.py ledger fill design/calcs.d/<sheet>.yaml`
 and fix each negative margin or value off its calc, or keep it with
 `decision: override` and a reason (a datasheet's application circuit is one).
 
@@ -71,7 +73,7 @@ and fix each negative margin or value off its calc, or keep it with
    the root: exit 0 required (missing_net/metadata_mismatch are errors).
 4. `scripts/kc.py netlist kicad/<top>.kicad_sch --out reports/top.net`, then
    `scripts/check_calcs.py --netlist reports/top.net --decoupling
-   kicad/decoupling.json` when you own the root: no `value_missing`,
+   kicad/decoupling.json --require-ledger` when you own the root: no `value_missing`,
    `value_drift` or `margin_negative` error left.
 
 ## Traps found on boards (2026-08 to 2026-10 runs)

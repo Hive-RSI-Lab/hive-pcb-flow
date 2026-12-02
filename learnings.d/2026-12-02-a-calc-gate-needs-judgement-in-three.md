@@ -5,11 +5,14 @@ not. Three calls needed judgement and are now written down where the gate
 can apply them:
 
 1. Which parts need a calc. Every fitted R, L, F, FB and C that is not 0R
-   needs one, except supply caps (a cap from ground to a rail or a power
-   pin, or one kicad/decoupling.json lists). Decoupling and bulk are sized
-   by rule, not by a calc; demanding a ledger entry for each 100 nF only
-   buries the entries that matter. An entry may still set a supply cap, and
-   then it is checked.
+   needs one, except supply caps of 1 uF or less (a cap from ground to a
+   rail or a power pin, not a SENSE/ADC/FB/DIV/MON net, or one
+   kicad/decoupling.json lists). Decoupling is sized by rule; demanding a
+   ledger entry for each 100 nF only buries the entries that matter. Bulk
+   caps above 1 uF are sized by ripple, hold-up or loop and need a calc or
+   a fixed entry with its why: exempting every cap on a rail would let a
+   22 uF output cap pass with no calc. An entry may still set a supply cap,
+   and then it is checked.
 2. How close a picked value may sit to the calc. A calc returns an exact
    value (R6 = 3.26 k); the schematic carries an E-series pick (3.24 k). A
    `sets` target with `from: <result>` and `tol:` checks the pick against

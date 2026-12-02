@@ -41,7 +41,7 @@ LEDGER = {
          "sets": {"L1": "6.8u"},
          "limits": [{"key": "ripple_frac", "max": 0.4}]},
         {"id": "fb", "req": "Vout 3.3 V +-5 %", "calc": "fb",
-         "args": {"vref": 0.8, "r_top": "@R5", "vout": 3.3},
+         "args": {"vref": 0.8, "r_top": "@R5", "r_bot": "@R6", "vout": 3.3},
          "sets": {"R5": "10.2k",
                   "R6": {"value": "3.24k", "from": "r_bot_for_vout_ohm",
                          "tol": 0.02}},
@@ -51,6 +51,8 @@ LEDGER = {
          "args": {"css": "@C5", "iss": "2u", "vref": 0.8},
          "sets": {"C5": "10n"},
          "limits": [{"key": "t_ss_s", "min": 1e-3}]},
+        {"id": "bulk", "fixed": ["C1"],
+         "why": "47 uF output cap from the data sheet's typical application"},
     ],
 }
 
@@ -98,8 +100,9 @@ def test_clean_board_passes(board):
     p = _run(board())
     assert p["status"] == "pass", json.dumps(p["violations"], indent=1)
     s = p["summary"]
-    # L1 R5 R6 C5 need a calc; C1/C2 are supply caps, R9 is 0R, R10 DNP
-    assert s["required"] == 4 and s["backed_by_calc"] == 4
+    # L1 R5 R6 C5 need a calc and C1 (bulk, 47 uF) a fixed entry; C2 is a
+    # 100 nF supply cap, R9 is 0R, R10 DNP
+    assert s["required"] == 5 and s["backed_by_calc"] == 4
     assert s["min_margin"] > 0
 
 
@@ -134,14 +137,30 @@ def test_negative_margin_and_override(board):
 def test_no_ledger_has_nothing_to_judge(board):
     p = _run(board(ledger=None))
     assert p["status"] == "pass" and "nothing_to_judge" in p
+    pcb = board(ledger=None)
+    p, _ = check_calcs.run(["--pcb", str(pcb), "--require-ledger"])
+    assert [v["kind"] for v in p["violations"]] == ["ledger_missing"]
+    assert p["status"] == "violations" and "C1" in p["violations"][0]["refs"]
 
 
 def test_unreadable_value_warns(board):
     parts = PARTS + [("R11", "see note", [("FB", "passive"),
                                           ("GND", "passive")], False)]
     p = _run(board(parts))
-    assert [(v["kind"], v["severity"]) for v in p["violations"]] == [
-        ("value_unreadable", "warning")]
+    assert sorted((v["kind"], v["severity"]) for v in p["violations"]) == [
+        ("value_missing", "error"), ("value_unreadable", "warning")]
+    assert errs(p) == [("value_missing", "R11")]
+
+
+def test_bulk_and_signal_caps_need_a_calc(board):
+    parts = PARTS + [
+        ("C20", "10uF", [("+3V3", "passive"), ("GND", "passive")], False),
+        ("C21", "100nF", [("+5V", "passive"), ("GND", "passive")], False),
+        ("C22", "100nF", [("VBAT_SENSE", "passive"), ("GND", "passive")],
+         False)]
+    e = errs(_run(board(parts)))
+    assert ("value_missing", "C20") in e and ("value_missing", "C22") in e
+    assert ("value_missing", "C21") not in e
 
 
 def test_decoupling_json_caps_need_no_calc(board, tmp_path):
@@ -188,3 +207,19 @@ def test_parallel_writers_ledger_parts_are_joined(board):
     p, _ = check_calcs.run(["--pcb", str(pcb), "--ledger",
                             str(d / "calcs.yaml")])
     assert p["status"] == "pass"
+
+
+def test_golden_mutant_fires_and_the_golden_is_quiet():
+    """manifest.d/check_calcs.yaml's mutant: the committed usbbuck4 copy
+    with its ledger drifts on L1 alone; the golden (no ledger) has nothing
+    to judge, and with --require-ledger says the ledger is missing."""
+    golden = SCRIPTS.parent / "tests" / "golden"
+    pcb = golden / "mutants" / "calcs-drift-inductor" / "usbbuck4.kicad_pcb"
+    p = _run(pcb)
+    assert errs(p) == [("value_drift", "L1")]
+    assert p["summary"]["missing"] == 0
+    net = golden / "netlist" / "usbbuck4.net"
+    p, _ = check_calcs.run(["--netlist", str(net)])
+    assert p["status"] == "pass" and "nothing_to_judge" in p
+    p, _ = check_calcs.run(["--netlist", str(net), "--require-ledger"])
+    assert errs(p) == [("ledger_missing", None)]

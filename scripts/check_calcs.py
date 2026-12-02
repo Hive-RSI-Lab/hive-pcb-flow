@@ -14,24 +14,35 @@ with eng.ledger.check and reports each finding as a violation:
                            overrides it with a written reason)
   value_off_calc    error  a set value is off the calc's own pick (same)
   calc_error, override_without_reason, entry_invalid    error
+  ledger_missing                                       error (only with
+                           --require-ledger: parts need a calc and there
+                           is no ledger or no netlist)
   target_missing, result_stale, value_unreadable        warning
 
-Parts that need a calc: fitted R, L, F and FB parts that are not 0R, and
-C parts that are not a supply cap (one kicad/decoupling.json lists, or a
-capacitor from a ground net to a net with a power pin or a rail name:
-decoupling and bulk, sized by rule; an entry may still set them, and then
-they are checked). A board without a
-ledger has nothing to judge (not a pass).
+Parts that need a calc: fitted R, L, C, F and FB parts that are not 0R
+(not RV, RT, crystals or connectors), except a supply cap: one that
+kicad/decoupling.json lists, or a capacitor of at most 1 uF from a ground
+net to a supply net (a power pin on it, or a rail name such as +3V3, VDD,
+VBUS_5V; not a SENSE, ADC, FB, DIV or MON net). Bulk caps above 1 uF need
+a calc or a fixed entry with a why. An entry may still set an exempt part,
+and then it is checked. A part whose value the gate cannot read still
+needs its entry (and warns). A board without a ledger has nothing to
+judge (not a pass) unless --require-ledger makes that an error: the
+schematic stages pass it, the board-wide verify does not (golden and
+older boards have no ledger).
 
 The ledger is design/calcs.yaml plus any design/calcs.d/*.yaml (one per
 parallel writer, such as a schematic sheet), found beside the board or the
 netlist, else one level up (a workspace's design/ beside its kicad/ and
-reports/). --ledger takes a file or a folder of them.
+reports/). --ledger takes such a file or design/ folder.
 
 CLI: (--pcb board.kicad_pcb | --netlist board.net) [--netlist N]
-     [--ledger calcs.yaml] [--decoupling decoupling.json] [--out report.json];
+     [--ledger calcs.yaml] [--decoupling decoupling.json]
+     [--require-ledger] [--out report.json];
      exit 0 pass / 1 violations / 2 error (SPEC 6). At the schematic stage,
      before a board exists: --netlist reports/top.net.
+
+Parent: eng/ledger.py (the design ledger rerun) over a KiCad netlist.
 """
 from __future__ import annotations
 
@@ -55,20 +66,23 @@ from eng.units import parse_value  # noqa: E402
 SCRIPT = "check_calcs"
 SEV = {"error": "error", "warn": "warning", "info": "info"}
 _REF = re.compile(r"^(FB|R|L|C|F)\d")
-_RAIL = re.compile(r"^\+|^[+-]?\d+V\d*|^(A|D|P)?V(CC|DD|IN|BUS|BAT|SYS|OUT|"
-                   r"REG|MOT|M|S)|VDD|VCC|VBUS|VBAT|VIN$|_\d+V\d*$")
+_RAIL = re.compile(r"^(\+[A-Z0-9_.]+|[+-]?\d+V\d*(_[A-Z0-9_]+)?"
+                   r"|(A|D|P)?V(CC|DD|IN|BUS|BAT|SYS|OUT|REG|MOT|M|S)"
+                   r"(A|IO|\d+)?(_[A-Z0-9_]+)?"
+                   r"|[A-Z0-9_]+_(VCC|VDD|VBUS|VBAT|VIN|\d+V\d*))$")
+_SIGNAL = re.compile(r"(^|_)(SENSE|SNS|MEAS|ADC|FB|DIV|MON)(\d*)(_|$)")
+SUPPLY_CAP_MAX = 1e-6      # F: a supply cap above this is bulk, sized by calc
 
 
 def _ledger_files(path: Path) -> list[Path]:
     """A ledger file and its <stem>.d/*.yaml parts (calcs.yaml with
-    calcs.d/), or a design/ folder's calcs.yaml and calcs.d/, or a folder's
-    yaml files."""
+    calcs.d/), or a design/ folder's calcs.yaml and calcs.d/*.yaml (no
+    other yaml there is a ledger)."""
     if path.is_file():
         return [path] + sorted((path.parent / f"{path.stem}.d").glob("*.y*ml"))
     main = path / "calcs.yaml"
-    files = _ledger_files(main) if main.is_file() else sorted(
+    return _ledger_files(main) if main.is_file() else sorted(
         (path / "calcs.d").glob("*.y*ml"))
-    return files or sorted(path.glob("*.y*ml"))
 
 
 def ledger_files(near: Path) -> tuple[Path, list[Path]]:
@@ -91,7 +105,9 @@ def _supply_cap(ref: str, nets: dict) -> bool:
         return False
     n = rest[0]
     name = n.rsplit("/", 1)[-1].upper()
-    return bool(_RAIL.search(name)) or any(
+    if _SIGNAL.search(name):
+        return False
+    return bool(_RAIL.match(name)) or any(
         m.get("pintype") in ("power_in", "power_out") for m in nets[n])
 
 
@@ -116,36 +132,50 @@ def actuals_and_required(nl: dict, decoupling: set = frozenset()
         if c.get("dnp") or not _REF.match(ref):
             continue
         if v is None:
-            unreadable.append(ref)
-            continue
-        if v == 0 or (ref.startswith("C") and not ref.startswith("CN") and (
-                ref in decoupling or _supply_cap(ref, nl["nets"]))):
+            unreadable.append(ref)      # still needs its entry: drift
+        elif v == 0 or (ref.startswith("C") and (
+                ref in decoupling or (v <= SUPPLY_CAP_MAX * 1.001
+                                      and _supply_cap(ref, nl["nets"])))):
             continue
         required.append(ref)
     return actuals, required, unreadable
 
 
+def _missing(msg: str, require: bool, refs=()) -> tuple[list, dict]:
+    """No ledger or no netlist: nothing to judge, or an error when the
+    stage requires a ledger."""
+    if not require:
+        return [], {"nothing_to_judge": msg}
+    return [checklib.violation(SCRIPT, "error", None, None, None,
+                               sorted(refs)[:20], msg, SCRIPT,
+                               kind="ledger_missing", target=None)], {}
+
+
 def check(pcb: Path | None, netlist: Path | None = None,
-          ledger: Path | None = None, decoupling: Path | None = None
-          ) -> tuple[list[dict], dict]:
+          ledger: Path | None = None, decoupling: Path | None = None,
+          require: bool = False) -> tuple[list[dict], dict]:
+    netlist = netlist or find_netlist(pcb)
+    if netlist is None:
+        return _missing(f"no netlist beside {pcb.name}: export it "
+                        "(kicad-cli sch export netlist)", require)
+    actuals, required, unreadable = actuals_and_required(
+        parse_netlist(netlist), decoupling_caps(decoupling))
     if ledger is not None:
         where, files = ledger, _ledger_files(ledger)
     else:
         where, files = ledger_files(pcb or netlist)
     if not files:
-        return [], {"nothing_to_judge": f"no design ledger at {where}: "
-                    "write one (eng/README.md) for every value a calc "
-                    "sets"}
-    netlist = netlist or find_netlist(pcb)
-    if netlist is None:
-        return [], {"nothing_to_judge": f"no netlist beside {pcb.name}: "
-                    "export it (kicad-cli sch export netlist)"}
+        if not required:
+            return [], {"nothing_to_judge": f"no design ledger at {where} "
+                        "and no part that needs a calc"}
+        return _missing(f"no design ledger at {where}, and {len(required)} "
+                        "parts need a calc: write design/calcs.yaml "
+                        "(eng/README.md) for every value a calc sets",
+                        require, required)
     try:
         led = eng_ledger.load_all(files)
     except Exception as exc:  # noqa: BLE001 - any parse failure is an error
         raise checklib.CheckError(f"ledger {where}: {exc}") from exc
-    actuals, required, unreadable = actuals_and_required(
-        parse_netlist(netlist), decoupling_caps(decoupling))
     out = eng_ledger.check(led, actuals, required)
     viols = []
     for f in out["findings"]:
@@ -173,6 +203,9 @@ def run(argv=None):
                     "schematic stage; else <stem>.net beside the board)")
     ap.add_argument("--ledger")
     ap.add_argument("--decoupling")
+    ap.add_argument("--require-ledger", action="store_true",
+                    help="no ledger (or netlist) while parts need a calc "
+                    "is an error, not nothing to judge")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     if not args.pcb and not args.netlist:
@@ -187,7 +220,7 @@ def run(argv=None):
     if led is not None and not led.exists():
         raise checklib.CheckError(f"ledger not found: {led}")
     dec = Path(args.decoupling) if args.decoupling else None
-    viols, facts = check(pcb, nl, led, dec)
+    viols, facts = check(pcb, nl, led, dec, args.require_ledger)
     return checklib.report(SCRIPT, pcb or nl, viols, **facts), args.out
 
 
