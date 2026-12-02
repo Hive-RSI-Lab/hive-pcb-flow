@@ -26,8 +26,10 @@ Stimuli (each run at + and - polarity, its own analysis):
 
 A clamp is a SPICE diode fitted to its datasheet: breakdown vbr at it,
 dynamic resistance from the clamp voltage at the rated pulse current,
-(vc - vbr_max) / ipp, so the model meets the datasheet's vc exactly at
-its worst breakdown, and junction capacitance cj. Bidirectional parts are
+(vc - vbr_max) / ipp, and junction capacitance cj. At ipp the model's
+clamp sits about n Vt ln(ipp / it) above the datasheet's vc (the diode's
+own knee on top of the line), a few tenths of a volt: a little
+pessimistic, never optimistic. Bidirectional parts are
 two such diodes in anti-series. Each sits behind l_pkg (package plus the
 trace and via to ground), which sets the ESD overshoot: L di/dt at 30 A per
 ns is volts per nH.

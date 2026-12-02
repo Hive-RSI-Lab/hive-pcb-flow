@@ -116,13 +116,31 @@ def sensitivities_from(params, results, step: float = SENS_STEP) -> dict:
         h = (abs(p.nom) or 1.0) * step
         up, dn = results[1 + 2 * i], results[2 + 2 * i]
         for m, m0 in nom.items():
-            if m not in up or m not in dn:
-                continue
+            if not (_finite(up.get(m)) and _finite(dn.get(m))):
+                continue  # unknown, not zero: see unknown_sens
             d = (up[m] - dn[m]) / (2 * h)
             norm = d * p.nom / m0 if m0 else None
             out.setdefault(m, {})[k] = {"d": d, "norm": norm,
                                         "contrib": abs(d) * p.half}
     return out
+
+
+def unknown_sens(params, results) -> dict[str, list[str]]:
+    """{measure: [param, ...]} for the parameters whose +h or -h point did
+    not return a measure that nominal returned: that sensitivity is
+    unknown, not zero, and nothing built on it can be trusted."""
+    nom = results[0]
+    out: dict[str, list[str]] = {}
+    for i, k in enumerate(params):
+        up, dn = results[1 + 2 * i], results[2 + 2 * i]
+        for m in nom:
+            if not (_finite(up.get(m)) and _finite(dn.get(m))):
+                out.setdefault(m, []).append(k)
+    return out
+
+
+def _finite(v) -> bool:
+    return v is not None and math.isfinite(v)
 
 
 def top(sens_m: dict, n: int = 3) -> list[dict]:
@@ -198,7 +216,10 @@ def analyse(params: dict[str, Param], f=None, *, analysis: str = "wca",
     """Run one tolerance analysis. f(point) -> {measure: value}; or give
     batch(points) -> [results] to evaluate a list at once (SPICE). Returns
     {analysis, params, nominal, sensitivity, top3, measures: {m: {min, max,
-    ...}}, yield?, runs}. Every analysis reports nominal + sensitivities;
+    ...}}, yield?, runs}. A measure that nominal returned but a varied
+    point did not gets "lost": that count, and "unknown": the parameters
+    whose sensitivity could not be taken; its band is then incomplete and
+    a caller must not judge it a pass. Every analysis reports nominal + sensitivities;
     wca adds EVA and RSS, corners the full factorial (EVA's vertices when
     there are more than MAX_CORNER_PARAMS), mc the n-draw statistics."""
     if analysis not in ANALYSES:
@@ -209,6 +230,7 @@ def analyse(params: dict[str, Param], f=None, *, analysis: str = "wca",
     runs = len(spts)
     nominal = sres[0]
     sens = sensitivities_from(params, sres, step)
+    unknown = unknown_sens(params, sres)
     out: dict = {"analysis": analysis,
                  "params": {k: p.as_dict() for k, p in params.items()},
                  "nominal": nominal,
@@ -217,11 +239,22 @@ def analyse(params: dict[str, Param], f=None, *, analysis: str = "wca",
                                  for m, sm in sens.items()},
                  "top3": {m: top(sm) for m, sm in sens.items()},
                  "measures": {}}
+    lost: dict[str, int] = {}
+
+    def count_lost(results):
+        for r in results:
+            for m in nominal:
+                if not _finite(r.get(m)):
+                    lost[m] = lost.get(m, 0) + 1
+    count_lost(sres[1:])
     if analysis == "wca":
         ev = eva_points(params, sens)
         order = [(m, i) for m in ev for i in (0, 1)]
         res = _points_eval(f, [ev[m][i] for m, i in order], batch)
         runs += len(order)
+        for (m, _i), rv in zip(order, res):  # only the measure it is for
+            if not _finite(rv.get(m)):
+                lost[m] = lost.get(m, 0) + 1
         r = rss(params, sens, nominal)
         for (m, i), rv in zip(order, res):
             row = out["measures"].setdefault(m, {"nom": nominal[m]})
@@ -248,6 +281,7 @@ def analyse(params: dict[str, Param], f=None, *, analysis: str = "wca",
             out["corners"] = "eva"
         res = _points_eval(f, pts, batch)
         runs += len(pts)
+        count_lost(res)
         for m in nominal:
             vals = [r.get(m) for r in res]
             good = [v for v in vals if v is not None and math.isfinite(v)]
@@ -262,11 +296,19 @@ def analyse(params: dict[str, Param], f=None, *, analysis: str = "wca",
         pts = mc_points(params, n, seed)
         res = _points_eval(f, pts, batch)
         runs += len(pts)
+        count_lost(res)
         out.update(n=n, seed=seed)
         for m in nominal:
             out["measures"][m] = {"nom": nominal[m],
                                   **stats([r.get(m) for r in res])}
         out["samples"] = res
+    for m in nominal:
+        if lost.get(m) or unknown.get(m):
+            row = out["measures"].setdefault(m, {"nom": nominal[m]})
+            if lost.get(m):
+                row["lost"] = lost[m]
+            if unknown.get(m):
+                row["unknown"] = unknown[m]
     if bounds and analysis in ("mc", "corners"):
         res = out["samples"]
         per = {}

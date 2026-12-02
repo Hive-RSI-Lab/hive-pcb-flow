@@ -18,7 +18,9 @@ E1 out 0 VALUE = { LIMIT(V(inp,inn)*1e5, -5, 5) }
 
 @pytest.mark.parametrize("bad", [".control\nshell rm -rf /\n.endc",
                                  ".include /etc/passwd", ".LIB x.lib",
-                                 ".tran 1u 1m", ".frobnicate"])
+                                 ".tran 1u 1m", ".frobnicate",
+                                 "*# shell touch pwned", "  *#echo x",
+                                 ".temp 125", ".options reltol=0.1"])
 def test_check_text_refuses_anything_that_runs(bad):
     r = models.check_text(LIB.decode() + bad + "\n")
     assert not r["ok"] and "refused" in r["reason"]
@@ -83,7 +85,9 @@ def test_a_changed_file_or_bad_roles_is_missing(tmp_path):
     r = s.resolve("OPAX")
     assert r["status"] == "missing" and "does not match" in r["reason"]
     assert not (tmp_path / "OPAX.lib").exists()
-    s, _ = store(tmp_path, {"OPAX": {"url": "u", "roles": ["a", "b"]}}, LIB)
+    sha = hashlib.sha256(LIB).hexdigest()
+    s, _ = store(tmp_path, {"OPAX": {"url": "u", "roles": ["a", "b"],
+                                     "sha256": sha}}, LIB)
     r = s.resolve("OPAX")
     assert r["status"] == "missing" and "roles" in r["reason"]
 
@@ -91,21 +95,43 @@ def test_a_changed_file_or_bad_roles_is_missing(tmp_path):
 def test_missing_reasons(tmp_path):
     s, _ = store(tmp_path, {}, LIB)
     assert "no vendor model" in s.resolve("LM358")["reason"]
-    s, _ = store(tmp_path, {"A1": {"url": "u"}}, OSError("down"))
+    pin = {"url": "u", "sha256": "0" * 64}
+    s, _ = store(tmp_path, {"A1": pin}, OSError("down"))
     assert "fetch failed" in s.resolve("A1")["reason"]
-    s = models.ModelStore({"A1": {"url": "u"}}, cache=tmp_path, fetch=False)
+    s = models.ModelStore({"A1": pin}, cache=tmp_path, fetch=False)
     assert "fetching is off" in s.resolve("A1")["reason"]
-    s, _ = store(tmp_path, {"A1": {"url": "u"}},
-                 LIB + b".control\nshell id\n.endc\n")
+    bad = LIB + b".control\nshell id\n.endc\n"
+    s, _ = store(tmp_path, {"A1": {"url": "u", "sha256":
+                                   hashlib.sha256(bad).hexdigest()}}, bad)
     assert "refused" in s.resolve("A1")["reason"]
+    s, calls = store(tmp_path, {"A1": {"url": "u"}}, LIB)
+    r = s.resolve("A1")
+    assert "no sha256" in r["reason"] and r["status"] == "missing"
+    assert not calls
+
+
+def test_a_stale_cache_is_fetched_again(tmp_path):
+    old = LIB + b"* rev A\n"
+    idx = {"OPAX": {"url": "u", "subckt": "OPAX",
+                    "sha256": hashlib.sha256(old).hexdigest()}}
+    s, _ = store(tmp_path, idx, old)
+    assert s.resolve("OPAX")["status"] == "fetched"
+    idx["OPAX"]["sha256"] = hashlib.sha256(LIB).hexdigest()
+    s, calls = store(tmp_path, idx, LIB)
+    r = s.resolve("OPAX")
+    assert r["status"] == "fetched" and r["pinned"] and len(calls) == 1
+    assert (tmp_path / "OPAX.lib").read_bytes() == LIB
+    assert s.resolve("OPAX")["status"] == "cached"
 
 
 def test_zip_member_and_local_path(tmp_path):
-    s, _ = store(tmp_path, {"OPAX": {"url": "u", "member": "opax.lib"}},
+    sha = hashlib.sha256(LIB).hexdigest()
+    s, _ = store(tmp_path, {"OPAX": {"url": "u", "member": "opax.lib",
+                                     "sha256": sha}},
                  zipped("models/OPAX.LIB", LIB))
     r = s.resolve("OPAX")
-    assert r["status"] == "fetched" and r["note"].startswith("no sha256")
-    s, _ = store(tmp_path / "b", {"OPAX": {"url": "u"}},
+    assert r["status"] == "fetched" and r["pinned"]
+    s, _ = store(tmp_path / "b", {"OPAX": {"url": "u", "sha256": sha}},
                  _two_libs())
     assert "needs a 'member'" in s.resolve("OPAX")["reason"]
     p = tmp_path / "local.lib"
@@ -113,6 +139,7 @@ def test_zip_member_and_local_path(tmp_path):
     s = models.ModelStore({"OPAX": {"path": str(p)}}, cache=tmp_path / "c")
     r = s.resolve("OPAX")
     assert r["status"] == "local" and r["lib"] == str(p.resolve())
+    assert r["note"].startswith("no sha256")
 
 
 def _two_libs():

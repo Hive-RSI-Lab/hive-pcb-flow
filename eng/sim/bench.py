@@ -40,8 +40,11 @@ Post steps (Python on returned vectors, each adds one measure):
     {"expr": "vmax/vout - 1", "name": "overshoot"}  over measures + params
 
 Result:
-    {"schema", "id", "kind", "status": "pass"|"finding"|"reported"|"error",
-     ("reported": it ran but the spec gave no bounds to judge),
+    {"schema", "id", "kind",
+     "status": "pass"|"finding"|"unjudged"|"reported"|"error",
+     ("reported": it ran but the spec gave no bounds to judge; "unjudged":
+     no bound failed, but a varied point did not run or a sensitivity is
+     unknown, so a bound's check has ok None and a "not judged" note),
      "checks": [{"measure", "nom", "min", "max", "lo_bound", "hi_bound",
                  "margin", "margin_rel", "ok", "why", "note"?}],
      "nominal": {measure: value}, "spread": eng.tolerance rows,
@@ -334,10 +337,14 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
          "min": row.get("min", row.get("nom")),
          "max": row.get("max", row.get("nom")),
          "lo_bound": lo, "hi_bound": hi, "why": b.get("why", "")}
-    if None in (c["nom"], c["min"], c["max"]):
+    if c["nom"] is None:
         c.update(ok=False, margin=None, margin_rel=None,
                  note="measure did not come back at nominal")
         return c
+    if None in (c["min"], c["max"]):  # the edge's run failed: see below
+        c["min"] = c["min"] if c["min"] is not None else c["nom"]
+        c["max"] = c["max"] if c["max"] is not None else c["nom"]
+        row = {**row, "lost": row.get("lost") or 1}
     margins = []
     if lo is not None:
         margins.append((c["min"] - lo, abs(lo)))
@@ -354,7 +361,22 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
         c["ok"] = False
         c["note"] = (f"missing at {missing} varied point(s): the event it "
                      "measures did not happen there")
-    if row.get("min_at") and not c["ok"]:
+    elif row.get("lost") or row.get("unknown"):
+        # a point that did not run is not a point that passed: the band is
+        # incomplete, so a bound it meets is not judged; one it already
+        # breaks at points that did run stays a finding
+        if c["ok"]:
+            c["ok"] = None
+        why = []
+        if row.get("lost"):
+            why.append(f"no value at {row['lost']} varied point(s) (run "
+                       "error or no convergence)")
+        if row.get("unknown"):
+            why.append("sensitivity unknown for " + ", ".join(
+                row["unknown"]))
+        c["note"] = ("not judged: " if c["ok"] is None else
+                     "incomplete band: ") + "; ".join(why)
+    if row.get("min_at") and c["ok"] is False:
         c["worst_at"] = row["min_at"] if lo is not None and \
             c["min"] - lo == c["margin"] else row.get("max_at")
     return c
@@ -447,8 +469,11 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
         if run.errors:
             out["run_errors"] = sorted(set(run.errors))[:8]
         # nothing judged is not a pass: the measures are there to read
-        out["status"] = ("reported" if not checks else "pass"
-                         if all(c["ok"] for c in checks) else "finding")
+        out["status"] = ("reported" if not checks else "finding"
+                         if any(c["ok"] is False for c in checks)
+                         else "unjudged" if any(c["ok"] is None
+                                                for c in checks)
+                         else "pass")
     return out
 
 

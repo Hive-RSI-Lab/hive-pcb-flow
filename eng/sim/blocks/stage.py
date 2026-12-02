@@ -54,8 +54,8 @@ p keys (SI units; * = required):
                 (they stay AC ground); "vcc" / "vee" name an op-amp's pins
     f_ref       where the pass-band gain is read (default: the flat end of
                 the sweep, see eng.sim.post.band_edges)
-    f_start, f_stop, ppd   the sweep (1 Hz; 10 x the largest gbw, or 100
-                MHz; 40 points per decade)
+    f_start, f_stop, ppd   the sweep (1 Hz; 10 x the largest gbw capped
+                at 1 GHz, or 100 MHz with no op-amp; 40 points per decade)
     noise_band  [f_lo, f_hi] for noise_rms (the sweep)
     points      [{"f", "name", "min_db"?, "max_db"?}]
     bounds      {"gain_db": [lo, hi], "f_hi_hz": [lo, hi], "f_lo_hz":
@@ -141,7 +141,7 @@ def _opamp_vendor(o, r, nd):
         else:
             pins.append(nd(o.get(pl, f"{r}_{_ident(pl)}")))
     return [f"* {o['ref']}: vendor model {m.get('subckt')}",
-            f".include {m['lib']}",
+            f".include \"{m['lib']}\"",
             f"X{r} {' '.join(pins)} {m['subckt']}",
             f"Vi{r} {r}_x {r}_y DC 0 AC {{inj_{r}}}",
             f"Ro{r} {r}_y {nd(o['out'])} 1e-3 noisy=0"]

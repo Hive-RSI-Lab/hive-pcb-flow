@@ -13,12 +13,15 @@ reads the board), run side by side through eng.sim.bench, and land in
 <ws>/reports/sim_blocks.json:
 
     {"schema": "pcb-flow/sim-blocks/1", "status": "pass" | "finding",
+     (a check that could not be judged, a varied point that did not run,
+     is a finding with "unjudged": true)
      "coverage": {"blocks", "simulated", "judged", "skipped", "ratio"},
      (a block that ran with nothing to judge is "reported": simulated,
      not judged; ratio is simulated / blocks)
      "findings": [failed checks, with the block and its margin],
      "blocks": [eng.sim.bench results, without decks],
-     "skipped": [{"kind", "ref", "why"}], "models": [vendor model lookups],
+     "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
+     reversed TVS, is also in findings), "models": [vendor model lookups],
      "elapsed_s", "workers"}
 
 A failed check is a finding for the design agent to weigh, never a veto:
@@ -87,6 +90,11 @@ OPAMP_OUT = re.compile(r"^V?OUT([A-D])?$")
 OPAMP_FAMILY = re.compile(
     r"^(OPA\d|OPA2|TL0[78]|LM358|LM324|LM2904|LMV\d|TLV\d|TLC2|NE553|"
     r"MCP6\d|AD8[0-6]\d|ADA4|LT1\d|LTC6|OP\d|TSV\d|NCS\d|SGM8)", re.I)
+# voltage references have VIN/VOUT pins but no load-step or loop to check
+VREF_FAMILY = re.compile(r"^(?:LT1460|LT1236|LT1019|LT1021|LT1027|LT665\d|"
+                         r"LTC665\d|REF\d|ADR\d|MAX60\d\d|MCP15\d\d|"
+                         r"ISL21\d\d|LM4040|LM4041|LM4050|LM4120|LM4132|"
+                         r"TL431|REF3\d)", re.I)
 ESD_ARRAY = re.compile(r"USBLC6|PESD\d|TPD\d|SRV05|RCLAMP|ESDA|IP4220|"
                        r"SP05|ESD5|ESD7|ESD9", re.I)
 EN_PIN_TH = 1.2       # an EN pin's rising threshold when nothing says
@@ -243,9 +251,13 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
         lx = bd.pin_net(c, LX_FN)
         n_in = bd.pin_net(c, IN_FN)
         n_out = bd.pin_net(c, OUT_FN)
-        texts = bd.texts(ref)
-        if any(OPAMP_FAMILY.match(t or "") for t in texts):
+        # an op-amp is told by its pins, not its part number: TLV755 and
+        # LT1117 share prefixes with op-amp families
+        if _opamp_units(c):
             continue
+        texts = bd.texts(ref)
+        if any(VREF_FAMILY.match(t or "") for t in texts):
+            continue  # a reference, not a block: not counted either way
         r = {"ref": ref, "mpn": bd.mpn(ref), "in": n_in}
 
         def coils(net):
@@ -566,6 +578,31 @@ def _protected(bd: Board, line: str, clamp_ref: str):
     return line, None, False, []
 
 
+BIDIR = [re.compile(r"\d(?:\.\d+)?CA", re.I),          # SMAJ12CA, SMBJ5.0CAHE3
+         re.compile(r"^(?:P4KE|P6KE|1\.5KE|1\.5SMC|P6SMB|P4SMA)[\d.]+C\b",
+                    re.I),                              # P6KE6.8C
+         re.compile(r"^PESD\d+V\d*[A-Z]{1,2}\d+B", re.I),  # PESD5V0S1BA (U: uni)
+         re.compile(r"^ESD\d+B", re.I),                 # ESD9B5.0ST5G
+         re.compile(r"^TPD\dE\d+B", re.I),              # TPD1E10B
+         re.compile(r"^(?:SD|CDSOD323-T)\d+C\b", re.I),  # SD05C
+         re.compile(r"bi-?directional", re.I)]
+
+
+def _bidir(texts, bom: dict | None = None, erow: dict | None = None) -> bool:
+    """Bidirectional from the part number, the ESD table's polarity, or the
+    parts row's own Polarity / description."""
+    if erow and str(erow.get("polarity", "")).lower().startswith("bi"):
+        return True
+    words = [str((bom or {}).get("description") or "")] + [
+        str(x.get("value") or "") for x in (bom or {}).get("attributes") or []
+        if str(x.get("name") or "").lower() in ("polarity", "type",
+                                                "direction")]
+    if any(w.strip().lower().startswith("bi") for w in words[1:]):
+        return True
+    return any(rx.search((t or "").strip()) for rx in BIDIR
+               for t in list(texts) + words[:1])
+
+
 def find_protect(bd: Board, skipped: list) -> list[dict]:
     table = surgelib.load_clamp_table()
     esd_rows = _rows("esd_clamps.yaml", "parts")
@@ -580,14 +617,40 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
         else:
             continue
         texts = bd.texts(e["ref"])
+        bidir = _bidir(texts, bd.parts.get(e["ref"]), _row(esd_rows, *texts))
+        if not bidir and line == e["a"]:
+            v = bd.volts(line)
+            named = any(f in ("A", "K") for pn in
+                        bd.comps[e["ref"]]["pins"].values() for f in pn["fn"])
+            why = f"{bd.mpn(e['ref'])}: anode on {line}"
+            if v is not None and v < 0:
+                skipped.append({"kind": "protect", "ref": e["ref"],
+                                "why": why + ", a negative line: the bench "
+                                       "drives positive pulses only"})
+            elif v is None or not named:
+                skipped.append({"kind": "protect", "ref": e["ref"],
+                                "why": why + "; orientation not judged ("
+                                + ("the line's voltage is unknown"
+                                   if v is None else "its pins are not "
+                                   "named A/K") + "); not simulated as a "
+                                "clamp"})
+            else:
+                # a unidirectional clamp with its anode on a positive line:
+                # forward-biased, a short not a clamp
+                skipped.append({"kind": "protect", "ref": e["ref"],
+                                "finding": True,
+                                "why": why + f" ({v:g} V) and its cathode "
+                                       "at ground: unidirectional, so the "
+                                       "line forward-biases it; check its "
+                                       "orientation (or that it is "
+                                       "bidirectional)"})
+            continue
         cl = surgelib.find_clamp(texts, table, None)
         if cl is None:
             skipped.append({"kind": "protect", "ref": e["ref"],
                             "why": f"{bd.mpn(e['ref'])}: no clamp ratings "
                                    "(surge_clamps.yaml or the family rule)"})
             continue
-        bidir = any(re.search(r"\d+C?A?\s*$", t or "") and
-                    re.search(r"CA\b|CA$", t or "", re.I) for t in texts)
         c = {"ref": e["ref"], "nodes": [line, "0"], "vbr": cl["vbr"],
              "vc": cl["vc"], "ipp": cl["ipp_a"], "bidir": bidir}
         if cl.get("vrwm"):
@@ -859,6 +922,8 @@ def run(a) -> tuple[dict, str | None]:
         for ch in res.get("checks") or []:
             if not ch.get("ok"):
                 findings.append({"block": res["id"], "kind": res["kind"],
+                                 **({"unjudged": True, "note": ch.get("note")}
+                                    if ch.get("ok") is None else {}),
                                  **{k: ch.get(k) for k in
                                     ("measure", "nom", "min", "max",
                                      "lo_bound", "hi_bound", "margin",
@@ -867,8 +932,12 @@ def run(a) -> tuple[dict, str | None]:
             findings.append({"block": res["id"], "kind": res.get("kind"),
                              "measure": None, "why": "bench did not run: "
                              + str(res.get("error"))})
-    done = sum(1 for r in blocks
-               if r.get("status") in ("pass", "finding", "reported"))
+    for s_ in skipped:
+        if s_.get("finding"):  # read off the netlist, no run needed
+            findings.append({"block": s_["ref"], "kind": s_["kind"],
+                             "measure": None, "why": s_["why"]})
+    done = sum(1 for r in blocks if r.get("status") in
+               ("pass", "finding", "unjudged", "reported"))
     judged = sum(1 for r in blocks if r.get("status") in ("pass", "finding"))
     total = len(blocks) + len(skipped)
     rep = {"script": SCRIPT, "schema": SCHEMA,

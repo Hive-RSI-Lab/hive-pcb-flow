@@ -98,3 +98,33 @@ def test_sequence_follows_power_good():
     assert n["_3v3_tpg"] < n["_1v8_t10"]
     assert n["t_all"] == pytest.approx(n["_1v8_tpg"])
     assert out["status"] == "pass"
+
+
+RC = "* rc\nV1 a 0 PULSE(0 1 0 1n 1n 1 2)\nR1 a b 1k\nC1 b 0 1u\n"
+
+
+def test_a_hung_deck_keeps_the_batch(monkeypatch):
+    from eng.sim import ngspice
+    monkeypatch.setattr(ngspice, "GRACE_S", 2.0)
+    ok = RC + ".tran 1u 1m\n.meas tran vb FIND v(b) AT=1m\n.end\n"
+    # about 1 s of solving a millisecond: 50 ms takes far past the limit
+    slow = RC + ".tran 1n 50m 0 1n\n.meas tran vb MAX v(b)\n.end\n"
+    runs = SOLVER.run_many([ok, slow, ok], timeout=2.0)
+    assert [r["status"] for r in runs] == ["ok", "error", "ok"]
+    assert "timeout" in runs[1]["error"]
+    assert runs[2]["measures"]["vb"] == pytest.approx(1 - math.exp(-1),
+                                                      rel=1e-2)
+
+
+def test_a_worker_that_never_starts_fails_the_batch_once(tmp_path, monkeypatch):
+    """A library that does not load gives no version line: the batch is
+    one error at once, not a fresh worker per deck."""
+    from eng.sim import ngspice
+    calls = []
+    real = ngspice._worker
+    monkeypatch.setattr(ngspice, "_worker",
+                        lambda *a, **k: calls.append(1) or real(*a, **k))
+    bad = tmp_path / "libngspice.so"
+    bad.write_text("not a library")
+    b = ngspice.run_batch([RC + ".op\n.end\n"] * 40, bad, timeout=5.0)
+    assert b["status"] == "error" and len(calls) == 1, b

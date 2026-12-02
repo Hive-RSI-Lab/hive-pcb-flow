@@ -36,6 +36,12 @@ corner that set it, not a veto. Every default a block fills in is listed in
 - **Vendor models are untrusted text.** ngspice runs `.control` and
   `shell`, so `models.check_text` admits model cards only. The index pins
   each model's sha256 (see `reference/spice_models.yaml`).
+- **A point that did not run is not a pass.** When a corner, a Monte
+  Carlo run or a sensitivity step fails, its measure's band is incomplete:
+  `eng.tolerance` counts it in `lost`, and a bound that would pass on
+  what did run is `ok: null` ("not judged"), never `ok: true`. A bound
+  that already fails stays a finding. `sim_blocks.py` reports unjudged
+  checks as findings with `"unjudged": true`.
 - **Single supply.** A vendor op-amp needs its input at mid-rail.
   `stage.py` biases the source there, or the output sits at a rail and the
   gain reads wrong.

@@ -9,16 +9,19 @@ the library comes from `ENG_NGSPICE_LIB` or a path the caller passes (pcb-flow
 passes the libngspice KiCad bundles).
 
 Why ctypes and not a binding package: the shared library's API is seven
-calls, and owning them keeps `eng/` on the standard library. Why a worker
+calls, and owning them keeps this file on the standard library. Why a worker
 process: libngspice keeps global state, is not reentrant, and a bad deck can
 hang or abort it; a subprocess with a timeout turns all of that into a
 result dict, and N workers run N batches in parallel.
 
 Worker protocol (python -m eng.sim.ngspice --worker LIB): stdin is JSON
 {"decks": [text, ...], "vectors": [name, ...] | "all" | null, "max_points": n};
-stdout is JSON {"status": "ok", "version", "runs": [run, ...]}, one run per
-deck: {"measures": {name: value}, "failed": [name], "vectors": {name: [..]},
-"log": tail} or {"error": text}.
+stdout is JSON lines: {"version"} first, then one run per deck as it
+finishes: {"measures": {name: value}, "failed": [name], "vectors":
+{name: [..]}, "log": tail} or {"error": text}. Streaming keeps a batch's
+finished decks when a later deck hangs: run_batch kills the worker, marks
+that deck a timeout and runs the rest in a fresh one. The worker runs in an
+empty scratch directory, so a deck that writes files writes them there.
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ENV_LIB = "ENG_NGSPICE_LIB"
@@ -271,46 +275,93 @@ def worker(lib: str) -> int:
     except OSError as exc:
         print(json.dumps({"status": "error", "error": f"load failed: {exc}"}))
         return 0
-    runs = []
+    sys.stdout.write(json.dumps({"version": eng.version}) + "\n")
+    sys.stdout.flush()
     for deck in job["decks"]:
         try:
-            runs.append(eng.run_deck(deck, job.get("vectors"),
-                                     job.get("max_points")))
+            run = eng.run_deck(deck, job.get("vectors"),
+                               job.get("max_points"))
         except Exception as exc:  # noqa: BLE001 - one deck, not the batch
-            runs.append({"error": f"{type(exc).__name__}: {exc}"})
-    sys.stdout.write(json.dumps({"status": "ok", "version": eng.version,
-                                 "runs": runs}))
-    sys.stdout.flush()
+            run = {"error": f"{type(exc).__name__}: {exc}"}
+        sys.stdout.write(json.dumps(run) + "\n")
+        sys.stdout.flush()
     os._exit(0)  # libngspice's atexit handlers can hang a clean exit
 
 
-def run_batch(decks: list[str], lib: Path, *, vectors=None,
-              max_points: int | None = 2000, timeout: float = 120.0) -> dict:
-    """Run decks one after another in one worker; `timeout` is per deck. Never
-    raises: a crash or a timeout comes back as {"status": "error"|"timeout",
-    "error"}."""
+def _lines(text: str) -> list[dict]:
+    out = []
+    for ln in (text or "").splitlines():
+        try:
+            d = json.loads(ln)
+        except json.JSONDecodeError:
+            break
+        if not isinstance(d, dict):
+            break
+        out.append(d)
+    return out
+
+
+def _worker(decks: list[str], lib: Path, vectors, max_points,
+            timeout: float) -> tuple[dict, list, str, bool]:
+    """One worker over decks: (version head or {}, finished runs, why it
+    stopped early, timed out)."""
     root = Path(__file__).resolve().parents[2]
     cmd = [sys.executable, "-m", "eng.sim.ngspice", "--worker", str(lib)]
     job = json.dumps({"decks": decks, "vectors": vectors,
                       "max_points": max_points})
     env = dict(os.environ)
     env["PYTHONPATH"] = str(root) + os.pathsep + env.get("PYTHONPATH", "")
-    try:
-        cp = subprocess.run(cmd, input=job, capture_output=True, text=True,
-                            timeout=timeout * max(1, len(decks)) + GRACE_S,
-                            env=env, cwd=root)
-    except subprocess.TimeoutExpired:
-        return {"status": "timeout", "error": f"ngspice timeout ({timeout:g} "
-                f"s a deck, {len(decks)} decks; killed)"}
-    try:
-        res = json.loads(cp.stdout)
-        if isinstance(res, dict) and "status" in res:
-            return res
-    except json.JSONDecodeError:
-        pass
-    tail = (cp.stderr or cp.stdout or "").strip()[-600:]
-    return {"status": "error",
-            "error": f"worker died (exit {cp.returncode}): {tail or 'no output'}"}
+    timed_out = False
+    with tempfile.TemporaryDirectory(prefix="eng-ngspice-") as scratch:
+        try:
+            cp = subprocess.run(cmd, input=job, capture_output=True,
+                                text=True, env=env, cwd=scratch,
+                                timeout=timeout * max(1, len(decks))
+                                + GRACE_S)
+            out, err, rc = cp.stdout, cp.stderr, cp.returncode
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            out = exc.stdout.decode() if isinstance(exc.stdout, bytes) \
+                else (exc.stdout or "")
+            err, rc = "", None
+    got = _lines(out)
+    head, runs = (got[0], got[1:]) if got else ({}, [])
+    if "version" not in head:
+        head, runs = {}, []
+    why = (f"ngspice timeout ({timeout:g} s a deck; killed)" if timed_out
+           else "worker died (exit {}): {}".format(
+               rc, (err or out or "").strip()[-600:] or "no output"))
+    return head, runs, why, timed_out
+
+
+def run_batch(decks: list[str], lib: Path, *, vectors=None,
+              max_points: int | None = 2000, timeout: float = 120.0) -> dict:
+    """Run decks one after another in one worker; `timeout` is per deck. Never
+    raises: a crash or a timeout comes back as {"status": "error"|"timeout",
+    "error"}, or, when some decks finished first, as their runs plus an
+    error run for the deck that stopped it (the rest run in a fresh
+    worker). A worker that never started (no version line: the library
+    did not load) fails the whole batch at once."""
+    runs: list = []
+    version = ""
+    rest = list(decks)
+    while rest:
+        head, got, why, timed_out = _worker(rest, lib, vectors, max_points,
+                                            timeout)
+        if not head or (not runs and not got and len(rest) <= 1):
+            if not runs:
+                return {"status": "timeout" if timed_out else "error",
+                        "error": why}
+            runs += [{"error": why} for _ in rest]
+            break
+        version = version or head.get("version", "")
+        runs += got[:len(rest)]
+        if len(got) >= len(rest):
+            break
+        # keep what finished; the deck it stopped on failed; rerun the rest
+        runs.append({"error": why})
+        rest = rest[len(got) + 1:]
+    return {"status": "ok", "version": version, "runs": runs}
 
 
 class NgSpice:

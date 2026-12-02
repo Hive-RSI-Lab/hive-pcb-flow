@@ -23,7 +23,8 @@ shape serves IBIS files, thermal models or footprints.
 
 Index (a dict, usually loaded by the caller from its own data file):
     {"<MPN>": {"url" | "path", "subckt"*, "roles", "member" (a file in a zip),
-               "sha256" (of the model file itself, after unzip), "dialect",
+               "sha256" (of the model file itself, after unzip; required
+               with a url), "dialect",
                "aliases": [other MPNs], "note"}}
 Lookup is case-insensitive and also tries the MPN without its package and
 reel suffixes (OPA333AIDBVR -> OPA333AIDBV -> ... -> OPA333).
@@ -32,8 +33,11 @@ Why the safety check: ngspice executes a deck's .control block, and its
 `shell` command runs anything. A downloaded model is untrusted text, so a
 file is used only when it holds .subckt/.model/.param/.func/.ends cards,
 element lines and comments; any control block, dot command that runs,
-writes or includes another file is refused, as is a file over MAX_BYTES.
-Nothing here is cached unless it passed.
+writes or includes another file is refused, as are .options and .temp (they
+would override the deck's corner), a "*#" comment (ngspice runs it as a
+command) and a file over MAX_BYTES. A downloaded file must match the
+index's sha256; a cached copy whose url or hash no longer matches the index
+is fetched again. Nothing here is cached unless it passed.
 """
 from __future__ import annotations
 
@@ -50,9 +54,11 @@ ENV_CACHE = "ENG_MODEL_CACHE"
 MAX_BYTES = 4_000_000
 USER_AGENT = "eng-sim-models/1"
 
-# cards a model file may hold; every other dot card is refused
+# cards a model file may hold; every other dot card is refused. Not
+# .options or .temp: a model included after the deck's own would override
+# its temperature and tolerances
 _ALLOWED_DOT = {".subckt", ".ends", ".model", ".param", ".func", ".end",
-                ".eom", ".endl", ".options", ".option", ".temp"}
+                ".eom", ".endl"}
 _BAD_WORDS = re.compile(r"(?im)^\s*\.(control|endc|exec|include|inc|lib|"
                         r"shell|system|write|save|print|plot|meas|"
                         r"measure|tran|ac|dc|op|noise)\b")
@@ -93,6 +99,11 @@ def check_text(text: str, subckt: str | None = None) -> dict:
         return out
     for ln in flat.splitlines():
         s = ln.strip()
+        if s.startswith("*#"):
+            # ngspice runs a "*#" comment as a control command (shell too)
+            out["reason"] = (f"refused: a '*#' line ({s[:40]!r}), which "
+                             "ngspice runs as a command")
+            return out
         if s.startswith(".") and s.split()[0].lower() not in _ALLOWED_DOT:
             out["reason"] = f"refused: unknown dot card {s.split()[0]!r}"
             return out
@@ -180,6 +191,18 @@ class ModelStore:
                 raise ValueError(f"{hit[0]} is over {MAX_BYTES} bytes")
             return z.read(hit[0])
 
+    @staticmethod
+    def _cache_current(lib: Path, meta: Path, e: dict) -> bool:
+        """Does the cached copy belong to this index entry? A changed url or
+        sha256 in the index means fetch again, not a stale mismatch."""
+        try:
+            m = json.loads(meta.read_text())
+        except (OSError, ValueError):
+            return False
+        sha = hashlib.sha256(lib.read_bytes()).hexdigest()
+        return (m.get("url") == e.get("url")
+                and sha == (e.get("sha256") or "").lower())
+
     def resolve(self, mpn: str) -> dict:
         e = self.lookup(mpn)
         base = {"mpn": mpn, "status": "missing", "lib": None, "subckt": None,
@@ -195,13 +218,19 @@ class ModelStore:
         lib, meta = self._paths(e)
         status = None
         data = None
+        if e.get("url") and not e.get("path") and not e.get("sha256"):
+            base["reason"] = ("index entry has a url but no sha256: a "
+                              "downloaded model must be pinned (its text "
+                              "runs inside the solver)")
+            return base
         if e.get("path"):
             p = Path(e["path"])
             if not p.is_file():
                 base["reason"] = f"indexed file {p} is not there"
                 return base
             data, status = p.read_bytes(), "local"
-        elif lib.is_file() and meta.is_file():
+        elif lib.is_file() and meta.is_file() and \
+                self._cache_current(lib, meta, e):
             data, status = lib.read_bytes(), "cached"
         elif not e.get("url"):
             base["reason"] = "index entry has neither url nor path"

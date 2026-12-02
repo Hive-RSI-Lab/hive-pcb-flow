@@ -178,3 +178,64 @@ def test_a_run_no_option_rescues_is_a_run_error():
     r = B.run_bench(spec(), solver=Never(divider), workers=1)
     assert r["status"] == "error" and "no convergence" in r["error"]
     assert r["converge"]["rescued"] == 0
+
+
+class Hangs(Fake):
+    """Times out wherever `when(params)` holds: a point that never ran."""
+
+    def __init__(self, fn, when):
+        super().__init__(fn)
+        self.when = when
+
+    def run_many(self, decks, **kw):
+        out = super().run_many(decks, **kw)
+        for i, d in enumerate(decks):
+            p = {m.group(1): float(m.group(2)) for m in
+                 re.finditer(r"(?m)^\.param (\w+)=(\S+)$", d)}
+            if self.when(p):
+                out[i] = {"status": "error", "error": "timeout after 60 s"}
+        return out
+
+
+def product(**kw):
+    return spec(**{"id": "xy", "params": {"x": 1.0, "y": 1.0},
+                   "analyses": [{"name": "op",
+                                 "deck": ".meas op m FIND v(o)"}],
+                   "tol": {"x": 0.1, "y": 0.1},
+                   "bounds": [{"measure": "m", "max": 1.15}], **kw})
+
+
+def xy(p):
+    return {"m": p["x"] * p["y"]}
+
+
+@pytest.mark.parametrize("analysis", ["corners", "wca", "mc"])
+def test_a_worst_point_that_did_not_run_is_not_a_pass(analysis):
+    """m = x*y, each +-10 %, max 1.15: the only failing corner (both high,
+    1.21) times out. Dropping it would read 0.99..1.0 or so and pass."""
+    s = product(tolerance={"analysis": analysis, "n": 50})
+    r = B.run_bench(s, solver=Hangs(xy, lambda p: p["x"] > 1.05
+                                    and p["y"] > 1.05), workers=1)
+    assert r["status"] == "unjudged", r["checks"]
+    c = r["checks"][0]
+    assert c["ok"] is None and c["note"].startswith("not judged")
+    assert any("timeout" in e for e in r["run_errors"])
+
+
+def test_an_unknown_sensitivity_is_not_zero():
+    """The +h point for x (1.01, DEFAULT_STEP) fails: x's sensitivity is unknown, so EVA cannot
+    know which edge of x is worst and the bound is not judged."""
+    s = product(bounds=[{"measure": "m", "max": 1.5}])
+    r = B.run_bench(s, solver=Hangs(xy, lambda p: 1.0 < p["x"] < 1.02),
+                    workers=1)
+    c = r["checks"][0]
+    assert r["status"] == "unjudged" and c["ok"] is None
+    assert "sensitivity unknown for x" in c["note"]
+
+
+def test_a_failed_bound_beside_an_unjudged_one_is_a_finding():
+    s = product(bounds=[{"measure": "m", "max": 1.15},
+                        {"measure": "m", "min": 1.5}])
+    r = B.run_bench(s, solver=Hangs(xy, lambda p: p["x"] > 1.05
+                                    and p["y"] > 1.05), workers=1)
+    assert r["status"] == "finding"

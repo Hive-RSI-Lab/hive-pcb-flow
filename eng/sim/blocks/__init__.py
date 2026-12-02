@@ -19,8 +19,8 @@ module's docstring), the spec runs with eng.sim.bench.run_bench. A value
 the caller did not give and the model needs is filled with a stated
 default and listed in spec["assumed"], so a result never hides a guess.
 
-ledger_runner() runs a design ledger's "sim: <kind>" entries (eng.ledger
-check and fill take it as sim_runner); flat_result() is its result shape.
+ledger_runner() runs a design ledger's "sim: <kind>" entries (a ledger
+takes it as its sim runner); flat_result() is its result shape.
 """
 from __future__ import annotations
 
@@ -72,11 +72,11 @@ def flat_result(res: dict) -> dict:
 
 def ledger_runner(*, solver=None, workers=None, timeout: float = 60.0,
                   num=None):
-    """(name, args) -> flat result, for eng.ledger.check(sim_runner=...):
-    a ledger entry "sim: regulator" with args p runs bench("regulator", p).
-    num, when given (eng.units.num), reads top-level string values such as
-    "22n"; strings under name keys (input, ref, ...) and those it cannot
-    read stay strings."""
+    """(name, args) -> flat result, for a design ledger's sim runner: a
+    ledger entry "sim: regulator" with args p runs bench("regulator", p).
+    num, when given (a unit parser, str -> float), reads top-level string
+    values such as "22n"; strings under name keys (input, ref, ...) and
+    those it cannot read stay strings."""
     from eng.sim.bench import run_bench
 
     def run(name: str, args: dict) -> dict:

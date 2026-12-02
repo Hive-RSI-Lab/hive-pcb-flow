@@ -25,7 +25,7 @@ import numpy as np  # noqa: F401 - kept for callers that reach it here
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+    sys.path.append(str(_ROOT))
 
 # The analysis engine lives in eng/ (domain-neutral); re-exported here so
 # pcb-flow callers keep one import.

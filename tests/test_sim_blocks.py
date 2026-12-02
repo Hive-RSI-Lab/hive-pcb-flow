@@ -194,3 +194,125 @@ def test_out_pin_into_an_inductor_is_a_buck(tmp_path):
     assert [(r["ref"], r["topology"], r["out"]) for r in regs] == \
         [("U1", "buck", "+5V")], skipped
 
+
+
+def test_a_regulator_named_like_an_op_amp_is_a_regulator(tmp_path):
+    """TLV75533 and LT1117 share prefixes with op-amp families (TLV, LT1):
+    the pins decide, so both are LDOs and the op-amp next to them is not."""
+    b = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""),
+                                            "2": ("GND", "")}),
+        ("U1", "TLV75533", "SOT-23-5", {"1": ("+5V", "IN"),
+                                            "2": ("GND", "GND"),
+                                            "3": ("+5V", "EN"),
+                                            "5": ("+3V3", "OUT")}),
+        ("U2", "LT1117-2.5", "SOT-223", {"1": ("GND", "ADJ/GND"),
+                                         "2": ("+2V5", "VOUT"),
+                                         "3": ("+5V", "VIN")}),
+        ("U3", "TLV9001", "SOT-23-5", {"1": ("/O", "OUT"),
+                                       "2": ("GND", "V-"),
+                                       "3": ("/I", "+IN"),
+                                       "4": ("/O", "-IN"),
+                                       "5": ("+5V", "V+")}),
+        ("C1", "1uF", "C_0402_1005Metric", {"1": ("+3V3", ""),
+                                            "2": ("GND", "")}),
+        ("C2", "10uF", "C_0805_2012Metric", {"1": ("+2V5", ""),
+                                             "2": ("GND", "")}),
+    ]
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "r.net", b)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    regs = sim_blocks.find_regulators(
+        sim_blocks.Board(board, parts, None, rails), skipped)
+    assert sorted((r["ref"], r["topology"]) for r in regs) == \
+        [("U1", "ldo"), ("U2", "ldo")], skipped
+
+
+def test_a_voltage_reference_is_not_a_regulator(tmp_path):
+    """LT1460 has VIN and VOUT pins like an LDO, but it is a reference: no
+    load-step or loop bench is drawn for it."""
+    b = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""),
+                                            "2": ("GND", "")}),
+        ("U1", "LT1460ACS8-2.5", "SOIC-8", {"2": ("+5V", "VIN"),
+                                           "4": ("GND", "GND"),
+                                           "6": ("/VREF", "VOUT")}),
+        ("C1", "1uF", "C_0402_1005Metric", {"1": ("/VREF", ""),
+                                            "2": ("GND", "")}),
+    ]
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "v.net", b)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    regs = sim_blocks.find_regulators(
+        sim_blocks.Board(board, parts, None, rails), skipped)
+    assert regs == [], regs
+
+
+def test_a_reversed_tvs_is_a_finding_and_a_bidirectional_one_is_not(tmp_path):
+    """D1's anode is on +12V: a positive line forward-biases it, so it is a
+    finding read off the netlist. D2 has the same pins but is bidirectional
+    (CA with a reel suffix), so it is a clamp and simulated as one."""
+    b = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+12V", ""),
+                                            "2": ("GND", "")}),
+        ("D1", "SMAJ12A", "D_SMA", {"1": ("GND", "K"), "2": ("+12V", "A")}),
+        ("D2", "SMAJ12CA-13-F", "D_SMA", {"1": ("GND", "K"),
+                                          "2": ("+12V", "A")}),
+    ]
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "t.net", b)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    sim_blocks.find_protect(sim_blocks.Board(board, parts, None, rails),
+                            skipped)
+    rev = [s for s in skipped if s["ref"] == "D1"]
+    assert len(rev) == 1 and rev[0].get("finding"), skipped
+    assert "orientation" in rev[0]["why"]
+    assert not any(s["ref"] == "D2" and s.get("finding") for s in skipped)
+    for t in ("SMAJ12CA", "SMBJ5.0CA-13-F", "PESD5V0S1BA", "ESD9B5.0ST5G",
+              "1.5SMC33CA", "SMBJ5.0CAHE3/52", "SMBJ12CAQ-13-F", "P6KE6.8C",
+              "1.5KE10C", "PESD5V0L1BA", "PESD24VL1BA", "TPD1E10B",
+              "SD05C"):
+        assert sim_blocks._bidir([t]), t
+    for t in ("SMAJ12A", "PESD5V0S1UL", "SMBJ5.0A-13-F", "SMF5.0A",
+              "P6KE6.8A", "TPD1E05U", "1N4733A"):
+        assert not sim_blocks._bidir([t]), t
+    # the ESD table and the parts row's own polarity count too
+    assert sim_blocks._bidir(["PESD0402-140"], None, {"polarity": "bi"})
+    assert sim_blocks._bidir(["X1"], {"attributes": [
+        {"name": "Polarity", "value": "Bidirectional"}]})
+
+
+def test_a_tvs_whose_orientation_cannot_be_read_is_skipped_not_a_finding(
+        tmp_path):
+    """Pins without A/K names (pin 1 is read as the cathode only by KiCad's
+    convention) or a line of unknown voltage: skipped, never a finding."""
+    b = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+12V", ""),
+                                            "2": ("GND", "")}),
+        ("D1", "SMAJ12A", "D_SMA", {"1": ("GND", ""), "2": ("+12V", "")}),
+        ("D2", "SMAJ12A", "D_SMA", {"1": ("GND", "K"), "2": ("/X", "A")}),
+        ("R1", "10k", "R_0402_1005Metric", {"1": ("/X", ""),
+                                            "2": ("/Y", "")}),
+    ]
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "u.net", b)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    sim_blocks.find_protect(sim_blocks.Board(board, parts, None, rails),
+                            skipped)
+    got = {s["ref"]: s for s in skipped}
+    assert set(got) == {"D1", "D2"}, skipped
+    assert not any(s.get("finding") for s in skipped), skipped
+    assert "not named A/K" in got["D1"]["why"]
+    assert "unknown" in got["D2"]["why"]
