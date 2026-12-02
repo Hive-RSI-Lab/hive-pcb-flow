@@ -145,3 +145,18 @@ def test_sim_entry_with_and_without_a_runner():
     assert "margin_negative" in kinds(res)
     assert L.fill(led, act, sim_runner=sim)["entries"][0]["result"] == {
         "pm_deg": 40.0}
+
+
+def test_load_all_joins_parts(tmp_path):
+    a, b = tmp_path / "calcs.yaml", tmp_path / "part.json"
+    L.dump({"schema": "eng-ledger/1", "subject": "x",
+                 "entries": [{"id": "a", "fixed": ["R1"],
+                              "why": "a rule from the data sheet"}]}, a)
+    L.dump({"schema": "eng-ledger/1",
+                 "entries": [{"id": "a", "fixed": ["R2"],
+                              "why": "a rule from the data sheet"}]}, b)
+    led = L.load_all([a, b])
+    assert led["subject"] == "x" and len(led["entries"]) == 2
+    kinds = [f["msg"] for f in L.check(led, {"R1": 1, "R2": 1})[
+        "findings"]]
+    assert any("duplicate" in m for m in kinds)

@@ -23,8 +23,15 @@ decoupling and bulk, sized by rule; an entry may still set them, and then
 they are checked). A board without a
 ledger has nothing to judge (not a pass).
 
-CLI: --pcb board.kicad_pcb [--netlist board.net] [--ledger calcs.yaml]
-     [--decoupling decoupling.json] [--out report.json]; exit 0 pass / 1 violations / 2 error (SPEC 6).
+The ledger is design/calcs.yaml plus any design/calcs.d/*.yaml (one per
+parallel writer, such as a schematic sheet), found beside the board or the
+netlist, else one level up (a workspace's design/ beside its kicad/ and
+reports/). --ledger takes a file or a folder of them.
+
+CLI: (--pcb board.kicad_pcb | --netlist board.net) [--netlist N]
+     [--ledger calcs.yaml] [--decoupling decoupling.json] [--out report.json];
+     exit 0 pass / 1 violations / 2 error (SPEC 6). At the schematic stage,
+     before a board exists: --netlist reports/top.net.
 """
 from __future__ import annotations
 
@@ -52,8 +59,27 @@ _RAIL = re.compile(r"^\+|^[+-]?\d+V\d*|^(A|D|P)?V(CC|DD|IN|BUS|BAT|SYS|OUT|"
                    r"REG|MOT|M|S)|VDD|VCC|VBUS|VBAT|VIN$|_\d+V\d*$")
 
 
-def ledger_path(pcb: Path) -> Path:
-    return pcb.parent / "design" / "calcs.yaml"
+def _ledger_files(path: Path) -> list[Path]:
+    """A ledger file and its <stem>.d/*.yaml parts (calcs.yaml with
+    calcs.d/), or a design/ folder's calcs.yaml and calcs.d/, or a folder's
+    yaml files."""
+    if path.is_file():
+        return [path] + sorted((path.parent / f"{path.stem}.d").glob("*.y*ml"))
+    main = path / "calcs.yaml"
+    files = _ledger_files(main) if main.is_file() else sorted(
+        (path / "calcs.d").glob("*.y*ml"))
+    return files or sorted(path.glob("*.y*ml"))
+
+
+def ledger_files(near: Path) -> tuple[Path, list[Path]]:
+    """(the design/ folder, its ledger files): beside `near`, else in its
+    parent folder (the workspace root when `near` is kicad/x.kicad_pcb or
+    reports/top.net)."""
+    here = near.parent / "design"
+    for d in (here, near.parent.parent / "design"):
+        if d.is_dir() and _ledger_files(d):
+            return d, _ledger_files(d)
+    return here, []
 
 
 def _supply_cap(ref: str, nets: dict) -> bool:
@@ -99,11 +125,15 @@ def actuals_and_required(nl: dict, decoupling: set = frozenset()
     return actuals, required, unreadable
 
 
-def check(pcb: Path, netlist: Path | None = None, ledger: Path | None = None,
-          decoupling: Path | None = None) -> tuple[list[dict], dict]:
-    ledger = ledger or ledger_path(pcb)
-    if not ledger.is_file():
-        return [], {"nothing_to_judge": f"no design ledger at {ledger}: "
+def check(pcb: Path | None, netlist: Path | None = None,
+          ledger: Path | None = None, decoupling: Path | None = None
+          ) -> tuple[list[dict], dict]:
+    if ledger is not None:
+        where, files = ledger, _ledger_files(ledger)
+    else:
+        where, files = ledger_files(pcb or netlist)
+    if not files:
+        return [], {"nothing_to_judge": f"no design ledger at {where}: "
                     "write one (eng/README.md) for every value a calc "
                     "sets"}
     netlist = netlist or find_netlist(pcb)
@@ -111,9 +141,9 @@ def check(pcb: Path, netlist: Path | None = None, ledger: Path | None = None,
         return [], {"nothing_to_judge": f"no netlist beside {pcb.name}: "
                     "export it (kicad-cli sch export netlist)"}
     try:
-        led = eng_ledger.load(ledger)
+        led = eng_ledger.load_all(files)
     except Exception as exc:  # noqa: BLE001 - any parse failure is an error
-        raise checklib.CheckError(f"ledger {ledger}: {exc}") from exc
+        raise checklib.CheckError(f"ledger {where}: {exc}") from exc
     actuals, required, unreadable = actuals_and_required(
         parse_netlist(netlist), decoupling_caps(decoupling))
     out = eng_ledger.check(led, actuals, required)
@@ -131,31 +161,34 @@ def check(pcb: Path, netlist: Path | None = None, ledger: Path | None = None,
             SCRIPT, "warning", None, None, None, [ref],
             f"{ref}: value {actuals.get(ref)!r} is not a number the gate "
             "can read", SCRIPT, kind="value_unreadable"))
-    return viols, {"ledger": str(ledger), "netlist": str(netlist),
+    return viols, {"ledger": [str(f) for f in files], "netlist": str(netlist),
                    "summary": out["summary"], "entries": out["entries"],
                    "checked": len(required)}
 
 
 def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--pcb", required=True)
-    ap.add_argument("--netlist")
+    ap.add_argument("--pcb")
+    ap.add_argument("--netlist", help="kicadsexpr netlist (alone at the "
+                    "schematic stage; else <stem>.net beside the board)")
     ap.add_argument("--ledger")
     ap.add_argument("--decoupling")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
-    pcb = Path(args.pcb)
-    if not pcb.is_file():
+    if not args.pcb and not args.netlist:
+        raise checklib.CheckError("give --pcb or --netlist")
+    pcb = Path(args.pcb) if args.pcb else None
+    if pcb is not None and not pcb.is_file():
         raise checklib.CheckError(f"board not found: {pcb}")
     nl = Path(args.netlist) if args.netlist else None
     if nl is not None and not nl.is_file():
         raise checklib.CheckError(f"netlist not found: {nl}")
     led = Path(args.ledger) if args.ledger else None
-    if led is not None and not led.is_file():
+    if led is not None and not led.exists():
         raise checklib.CheckError(f"ledger not found: {led}")
     dec = Path(args.decoupling) if args.decoupling else None
     viols, facts = check(pcb, nl, led, dec)
-    return checklib.report(SCRIPT, pcb, viols, **facts), args.out
+    return checklib.report(SCRIPT, pcb or nl, viols, **facts), args.out
 
 
 def main(argv=None) -> int:

@@ -153,3 +153,38 @@ def test_decoupling_json_caps_need_no_calc(board, tmp_path):
     dec.write_text(json.dumps({"associations": [{"cap": "C7"}]}))
     p, _ = check_calcs.run(["--pcb", str(pcb), "--decoupling", str(dec)])
     assert p["status"] == "pass"
+
+
+def test_schematic_stage_netlist_only_finds_workspace_ledger(tmp_path):
+    """P4 has no board yet: --netlist reports/top.net finds the workspace's
+    design/calcs.yaml one level up; the planted drift still fails."""
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "design").mkdir()
+    (tmp_path / "design" / "calcs.yaml").write_text(yaml.safe_dump(LEDGER))
+    net = tmp_path / "reports" / "top.net"
+    net.write_text(_netlist(PARTS))
+    p, _ = check_calcs.run(["--netlist", str(net)])
+    assert p["status"] == "pass" and p["summary"]["backed_by_calc"] == 4
+    net.write_text(_netlist([(r, "3.6k" if r == "R6" else v, n, d)
+                             for r, v, n, d in PARTS]))
+    p, _ = check_calcs.run(["--netlist", str(net)])
+    assert ("value_drift", "R6") in errs(p)
+    with pytest.raises(check_calcs.checklib.CheckError):
+        check_calcs.run([])
+
+
+def test_parallel_writers_ledger_parts_are_joined(board):
+    """Each schematic sheet keeps its own design/calcs.d/<sheet>.yaml; the
+    gate joins them with calcs.yaml (also when --ledger names calcs.yaml)."""
+    main = dict(LEDGER, entries=LEDGER["entries"][:2])
+    pcb = board(ledger=main)
+    d = pcb.parent / "design"
+    assert ("value_missing", "C5") in errs(_run(pcb))
+    (d / "calcs.d").mkdir()
+    (d / "calcs.d" / "power.yaml").write_text(yaml.safe_dump(
+        {"schema": "eng-ledger/1", "entries": LEDGER["entries"][2:]}))
+    p = _run(pcb)
+    assert p["status"] == "pass" and len(p["ledger"]) == 2
+    p, _ = check_calcs.run(["--pcb", str(pcb), "--ledger",
+                            str(d / "calcs.yaml")])
+    assert p["status"] == "pass"

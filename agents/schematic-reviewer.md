@@ -16,6 +16,12 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
   checklist whose domain appears on this board).
 - `reports/erc.json` + `netlist_audit` output (already-green machine gates -
   your job is what machines cannot see).
+- The design ledger: `scripts/check_calcs.py --netlist reports/top.net
+  --decoupling kicad/decoupling.json --out reports/check_calcs.json` reruns
+  every calc in `design/calcs.yaml` + `design/calcs.d/` against the netlist.
+  Each error is a finding unless you judge it harmless (say why); read each
+  override's reason and the `req` each entry claims - a calc on the wrong
+  requirement passes the gate and is yours to catch.
 
 ## Hunt list (beyond the checklists)
 - FIRST, if `requirements.md` section 1 names a build mode, read

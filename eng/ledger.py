@@ -82,6 +82,20 @@ def load(path) -> dict:
     return data
 
 
+def load_all(paths) -> dict:
+    """One ledger from several files (parallel writers each keep their own:
+    design/calcs.yaml plus design/calcs.d/*.yaml). Entries are joined in
+    order; a repeated id is still a finding of check()."""
+    paths = list(paths)
+    if not paths:
+        raise ValueError("no ledger files")
+    parts = [load(p) for p in paths]
+    out = dict(parts[0])
+    out["entries"] = [e for led in parts for e in (led.get("entries") or [])]
+    out["files"] = [str(p) for p in paths]
+    return out
+
+
 def dump(ledger: dict, path) -> None:
     p = Path(path)
     if p.suffix in (".yaml", ".yml"):
