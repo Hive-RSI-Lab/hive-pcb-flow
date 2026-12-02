@@ -346,6 +346,18 @@ def _never_file_documents(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_owner_distributor_keys(monkeypatch, tmp_path_factory):
+    """distributors.cred_env falls back to the bare key names and to the
+    owner's secrets folder: no test reads the owner's real DigiKey or Mouser
+    keys, so each sees an empty folder and no bare-name env var."""
+    for k in ("DIGIKEY_CLIENT_ID", "DIGIKEY_CLIENT_SECRET", "DIGIKEY_SANDBOX",
+              "MOUSER_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HWDE_SECRETS_DIR",
+                       str(tmp_path_factory.mktemp("no-secrets")))
+
+
+@pytest.fixture(autouse=True)
 def _easyeda_offline(monkeypatch, tmp_path_factory):
     """No test fetches an LCSC footprint model or reads the user's cache: a
     test that needs models copies tests/fixtures/easyeda into its own dir.
