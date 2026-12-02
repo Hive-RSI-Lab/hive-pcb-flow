@@ -11,7 +11,7 @@ on:
   schedule:
     - cron: "41 7 * * 1"
   pull_request:
-    paths: [bin/tools.py, bin/pcb-flow, scripts/check_env.py, scripts/lib/env.py, requirements.lock, .github/workflows/platforms.yml]
+    paths: [bin/tools.py, bin/pcb-flow, bin/xvfb-private, scripts/check_env.py, scripts/lib/env.py, requirements.lock, .github/workflows/platforms.yml]
   workflow_dispatch:
 concurrency:
   group: platforms-${{ github.ref }}
