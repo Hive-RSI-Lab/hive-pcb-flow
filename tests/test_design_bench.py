@@ -1,0 +1,150 @@
+"""design_bench.py: the design-stage bench driver's bookkeeping.
+
+A fake agent stands in for claude, so these tests check the copy the agent
+gets (no tests/, no holdout/), the stream timing and the four numbers, not a
+real design run.
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+
+import design_bench as db  # noqa: E402
+
+
+def _ev(t, msg):
+    return json.dumps({"t": t, "line": json.dumps(msg)}) + "\n"
+
+
+def _tool(tid, name, inp, parent=None):
+    return {"type": "assistant", "parent_tool_use_id": parent,
+            "message": {"content": [{"type": "tool_use", "id": tid, "name": name,
+                                     "input": inp}]}}
+
+
+def _res(tid, parent=None):
+    return {"type": "user", "parent_tool_use_id": parent,
+            "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}}
+
+
+def test_label_names_pcb_flow_scripts_and_roles():
+    assert db.label({"name": "Bash", "input": {"command": "pcb-flow gate --gate erc x"}}) == "Bash:gate"
+    assert db.label({"name": "Bash", "input": {"command": "python scripts/knowledge.py -x"}}) == "Bash:knowledge"
+    assert db.label({"name": "Bash", "input": {"command": "ls"}}) == "Bash"
+    assert db.label({"name": "Agent", "input": {"subagent_type": "architect"}}) == "Agent:architect"
+
+
+def test_time_breakdown_merges_parallel_calls(tmp_path):
+    lines = [
+        _ev(1, _tool("a", "Agent", {"subagent_type": "researcher"})),
+        _ev(2, _tool("b", "Agent", {"subagent_type": "researcher"})),
+        _ev(3, _tool("s1", "Bash", {"command": "pcb-flow lcsc x"}, parent="a")),
+        _ev(5, _res("s1", parent="a")),
+        _ev(10, _res("a")),
+        _ev(12, _res("b")),
+        _ev(20, _tool("c", "Bash", {"command": "pcb-flow gate --gate erc"})),
+        _ev(25, _res("c")),
+        _ev(30, {"type": "result", "num_turns": 7, "total_cost_usd": 1.5,
+                 "usage": {"output_tokens": 900}, "result": "P4 done"}),
+    ]
+    (tmp_path / "events.jsonl").write_text("".join(lines))
+    t = db.time_breakdown(tmp_path, wall=30)
+    assert t["tool_s"] == 16          # 1..12 merged, plus 20..25
+    assert t["model_s"] == 14
+    assert t["by_tool"]["Agent:researcher"] == 19
+    assert t["by_tool"]["sub:Bash:lcsc"] == 2
+    assert t["by_tool"]["Bash:gate"] == 5
+    assert t["turns"] == 7 and t["cost_usd"] == 1.5
+
+
+def _ws(tmp_path, ledger=None):
+    ws = tmp_path / "boards" / "b"
+    (ws / "kicad").mkdir(parents=True)
+    (ws / "state.json").write_text(json.dumps({"phase": "P5", "history": []}))
+    (ws / "kicad" / "b.net").write_text(
+        '(export (components (comp (ref "R1")) (comp (ref "R2")) (comp (ref "C1"))'
+        ' (comp (ref "C2")) (comp (ref "U1")) (comp (ref "L1"))))')
+    (ws / "kicad" / "decoupling.json").write_text(json.dumps([{"ref": "C2"}]))
+    if ledger is not None:
+        (ws / "design").mkdir()
+        (ws / "design" / "calcs.yaml").write_text(ledger)
+    return ws
+
+
+def test_calc_share_counts_rlcf_minus_decoupling(tmp_path):
+    ws = _ws(tmp_path, ledger="""schema: eng-ledger/1
+entries:
+  - id: fb
+    calc: divider
+    sets: {R1.value: 10k, R2.value: 3.3k}
+  - id: guess
+    fixed: true
+    sets: {L1.value: 4.7u}
+""")
+    c = db.calc_share(ws)
+    assert c == {"required": 4, "backed": 2, "share": 0.5, "ledger": True}
+
+
+def test_calc_share_without_ledger_is_zero_in_table(tmp_path):
+    ws = _ws(tmp_path)
+    assert db.calc_share(ws)["backed"] == 0
+    assert db.row({"brief": "x", "status": "ok", "wall_s": 60,
+                   "calc": db.calc_share(ws)})["calc_share"] == 0.0
+
+
+def test_prepare_hides_tests_and_holdout(tmp_path):
+    flow = tmp_path / "flow"
+    for d in ("scripts", "tests/fixtures", "holdout", "bin"):
+        (flow / d).mkdir(parents=True)
+    (flow / "holdout" / "round-3.yaml").write_text("secret")
+    (flow / "scripts" / "x.py").write_text("")
+    brief = tmp_path / "brief.md"
+    brief.write_text("A 3.3 V buck.")
+    run = tmp_path / "run"
+    db.prepare(run, flow, brief)
+    assert (run / "flow" / "scripts" / "x.py").is_file()
+    assert not (run / "flow" / "tests").exists()
+    assert not (run / "flow" / "holdout").exists()
+    assert (run / "boards" / ".git").is_dir()
+    assert (run / "brief.md").read_text() == "A 3.3 V buck."
+
+
+def test_run_with_fake_agent_scores_and_tabulates(tmp_path, capsys):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    brief = tmp_path / "mybrief" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("A board.")
+    fake = tmp_path / "fake-claude"
+    fake.write_text("""#!/usr/bin/env python3
+import json, os, pathlib
+ws = pathlib.Path(os.environ["HWDE_BOARDS_ROOT"]) / "mybrief"
+ws.mkdir(parents=True)
+(ws / "state.json").write_text(json.dumps({"phase": "P5", "history": [
+    {"ts": "2026-12-02T00:00:00Z", "event": "phase", "phase": "P1"}]}))
+print(json.dumps({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "pcb-flow erc"}}]}}))
+print(json.dumps({"type": "user", "message": {"content": [
+    {"type": "tool_result", "tool_use_id": "x"}]}}))
+print(json.dumps({"type": "result", "num_turns": 2, "total_cost_usd": 0.1, "usage": {}}))
+""")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    out = tmp_path / "out"
+    assert db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+                    "--no-sandbox", "--claude", str(fake)]) == 0
+    s = json.loads((out / "mybrief" / "score.json").read_text())
+    assert s["status"] == "ok" and s["reached"] == "P5"
+    assert s["calc"]["ledger"] is False
+    assert s["sim"] == {"benches": 0, "pass": None}
+    assert s["seeded"] is None
+    assert s["quality"] == {"skipped": "not an E2E brief"}
+    assert s["time"]["by_tool"] == {"Bash:erc": s["time"]["tool_s"]}
+    md = capsys.readouterr().out
+    assert "| brief |" in md and "| mybrief | ok | P5 |" in md
+    assert os.environ.get("HWDE_BOARDS_ROOT") != str(out / "mybrief" / "boards")
