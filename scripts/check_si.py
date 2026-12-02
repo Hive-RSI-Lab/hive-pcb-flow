@@ -51,7 +51,9 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     "Crosstalk in Microstrip", sigcon.com). The larger, times the aggressor's
     swing, is held against the victim's budget: VICTIM_BUDGET of the swing
     for a digital victim (Bogatin's 5% of a noise budget), tighter for one
-    the constraints or its name mark analog.
+    the constraints or its name mark analog. A differential net's own other
+    half is not a victim: their coupling is the pair's differential mode,
+    judged by Zdiff in item 4 (#1652).
  7. TIMING (si_skew). Nets of one source-synchronous group (RMII TX, RMII
     RX with REF_CLK, I2S) are held to SKEW_UI of their unit interval in
     flight-time spread.
@@ -66,7 +68,9 @@ still shows its length, delay, Z0 and critical length.
     estimate vs simulated for each. The estimate is the launched-step formula
     at the full swing on matched ends, so the two differ by the driver's divider
     and by what the ends reflect. No ngspice here: `not_run` says so and the
-    estimates stand.
+    estimates stand. A simulated peak that is not finite or is past SIM_MAX_X
+    the swing is a diverged deck: the pair goes in not_judged and its estimate
+    stands (#1652).
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      [--xtalk-sim N]. exit 0/1/2 per SPEC section 6.
@@ -122,6 +126,7 @@ DEFAULT_ER = 4.5
 MIN_CROSSING_MM = 0.25         # plane-gap crossing an inferred net is held to
 XTALK_SIM_TOP = 3              # worst estimates simulated
 XTALK_SIM_FLOOR = 0.25         # ... that reach this fraction of their budget
+SIM_MAX_X = 10.0               # a simulated peak past 10x the swing is a diverged deck (#1652)
 
 # class -> fastest edge and what the class asks. t_rise_ns is the 10-90 edge
 # the class's drivers can make (an oscillator's ~1 ns, an MCU GPIO at full
@@ -153,7 +158,8 @@ NAME_RULES = [
     (r"^I2S\d?_", "i2s"),
     (r"(^|_)(LRCK|LRCLK|WS|SDATA|SDIN|SDOUT)$", "i2s"),
     (r"(^|_)(MOSI|MISO|SDO|SDI|COPI|CIPO)$", "spi"),
-    (r"^USB\d?_?(D[PM]|DP|DN|D_?P|D_?N|D\+|D-)$", "usb_fs"),
+    # a port or role between USB_ and the half: USB_UP_DP, USB_MCU_DM (#1652)
+    (r"^USB\d?_?([A-Z0-9]+_)?(D[PM]|DP|DN|D_?P|D_?N|D\+|D-)$", "usb_fs"),
     (r"^(ETH|PHY|MDI)\d?_?(TX|RX|TD|RD)[PN+-]$", "eth_mdi"),
     # 1000BASE-T's four bidirectional pairs A-D (#510): MDI1_A_P, BI_DA+,
     # TRD0_P, TXRX1P_A (Microchip switches), MDI0+ (Realtek), and the line
@@ -673,8 +679,12 @@ def run(argv=None):
         # 6. crosstalk from this net
         if spec.get("aggressor", True):
             swing = float(spec.get("swing_v", SWING_V))
+            # a pair's own mate is not a victim: their coupling is the
+            # differential mode, judged by Zdiff above (#1652)
+            own = pair_of(net, specs)
             xt = crosstalk(bg, lm, net, t_r_ps,
-                           lambda v: victim_class(v, si, power_nets, specs) != "ignore", index)
+                           lambda v: v != own
+                           and victim_class(v, si, power_nets, specs) != "ignore", index)
             worst = []
             for vnet, x in sorted(xt.items(), key=lambda kv: -max(kv[1]["next"], kv[1]["fext"])):
                 noise = max(x["next"], x["fext"])
@@ -782,6 +792,12 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
         except (CheckError, solvers.SolverError, ValueError, FloatingPointError) as ex:
             failed = str(ex)[:300]
             r = {"not_simulated": failed}
+        if failed is None and "noise_mv" in r and not sim_plausible(r, e["swing"]):
+            # a deck that diverged (1e44 mV) is a failed run, not a finding:
+            # the estimate stands (#1652)
+            failed = (f"the simulator returned {r['noise_mv']:.3g} mV on a "
+                      f"{float(r.get('swing_v') or e['swing']):g} V swing, not a physical result")
+            r = {"not_simulated": failed, **({"engines": r["engines"]} if r.get("engines") else {})}
         if failed is not None and not_judged is not None:
             not_judged.append(f"{a} -> {v}: crosstalk not simulated ({failed}); "
                               f"only the estimate judged it")
@@ -807,6 +823,16 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
                     over_margin=r["over_margin"], coupled_mm=r["coupled_mm"]))
         pairs.append(rec)
     return {"pairs": pairs}
+
+
+def sim_plausible(r, swing_v) -> bool:
+    """A simulated crosstalk peak is finite and at most SIM_MAX_X the swing."""
+    swing = float(r.get("swing_v") or swing_v)
+    try:
+        x = float(r["noise_mv"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return math.isfinite(x) and abs(x) <= SIM_MAX_X * 1000.0 * swing
 
 
 def auto_groups(specs) -> list[dict]:
