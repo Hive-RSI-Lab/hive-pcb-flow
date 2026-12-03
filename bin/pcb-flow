@@ -135,7 +135,7 @@ if [ "${1:-}" = publish ]; then
 	rm -rf "$new"
 	trap 'rm -rf "$new"' EXIT
 	mkdir -p "$new"
-	(cd "$here" && tar cf - bin docs agents scripts reference requirements.lock ruff.toml module.json LICENSE NOTICE README.md) | (cd "$new" && tar xf -)
+	(cd "$here" && tar cf - --exclude=eng/tests bin docs agents eng scripts reference requirements.lock ruff.toml module.json LICENSE NOTICE README.md) | (cd "$new" && tar xf -)
 	"$uv" python install -q --install-dir "$new/python" --no-bin 3.14 >&2
 	find "$new/python" -maxdepth 1 -type l -exec rm {} + # absolute links to $new
 	py=$(ls -d "$new"/python/cpython-3.14.*/bin/python3.14 | sort -V | tail -n 1)
@@ -364,6 +364,7 @@ lint)
 	# A published copy carries no tests/ (publish doesn't ship them): lint the
 	# code it does carry rather than fail on the missing folder.
 	dirs="scripts bin"
+	[ -d eng ] && dirs="eng $dirs"
 	[ -d tests ] && dirs="$dirs tests"
 	exec "$py" -m ruff check "$@" $dirs
 	;;

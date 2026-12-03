@@ -13,10 +13,44 @@ an eng calc). Before you build one, look for its family under
 "By general parent"; after a run, the upkeep step (docs/playbook.md)
 fixes or generalises the tools the run used.
 
+## eng calcs (eng/calcs registry)
+
+| tool | domains | general parent | tests | what it does |
+|---|---|---|---|---|
+| `eng.calcs:antialias` | analog | first-order linear system (one time constant) | test_eng_calcs.py | First-order RC ahead of an ADC: corner 1/(2 pi R C), its gain at Nyquist 1/sqrt(1 + (fs/2/fc)^2), and the time to settle a full step to... |
+| `eng.calcs:battery` | power | charge balance | test_eng_calcs.py | Run time of a cell: the duty-weighted mean current against the usable capacity (capacity * derate for temperature, age, cut-off). |
+| `eng.calcs:bjt_switch` | analog | current gain of a saturated transistor | test_eng_calcs.py | Base current (Vdrive - Vbe)/Rb less what a base-emitter resistor takes, against Ic / hFE_min times an overdrive factor (2-10 for a hard... |
+| `eng.calcs:bolt_preload` | mech | torque-tension relation with a nut factor | test_eng_calcs.py | Preload from tightening torque, F = T / (K d), K about 0.2 for dry steel; with f_need, the headroom over the clamp force needed. |
+| `eng.calcs:boost` | power | volt-second balance of a switched inductor | test_eng_calcs.py | Boost power stage, worst case at Vin_min. |
+| `eng.calcs:bootstrap` | power | charge sharing between capacitors | test_eng_calcs.py | Bootstrap capacitor: it must give Qg plus the leakage over the on-time without drooping more than dv_max: Cboot_min = (Qg + I_leak t_on)... |
+| `eng.calcs:buck` | power | volt-second balance of a switched inductor | test_eng_calcs.py | Buck power stage, worst case at Vin_max. |
+| `eng.calcs:cantilever` | mech | Euler-Bernoulli beam bending | test_eng_calcs.py | End-loaded rectangular cantilever: I = b h^3 / 12, tip deflection F L^3 / (3 E I), root stress M c / I = 6 F L / (b h^2). |
+| `eng.calcs:comp_type2` | power | type II compensator placed symmetrically about crossover (k factor) | test_eng_calcs.py | Type II compensation of a current-mode buck with a transconductance error amplifier (TPS54331 style). |
+| `eng.calcs:crystal` | digital | series capacitors plus stray; negative-resistance oscillator start-up | test_eng_calcs.py | Pierce load caps: CL = C1 C2/(C1 + C2) + Cs, so equal caps are C = 2 (CL - Cs). |
+| `eng.calcs:divider` | analog | series impedances (Ohm's law) | test_eng_calcs.py | Vout = Vin Rbot / (Rtop + Rbot), its corners with both resistors at r_tol, the current it draws and the Thevenin resistance it shows the... |
+| `eng.calcs:fb` | power | voltage divider at a regulated reference node | test_eng_calcs.py | Feedback divider: Vout = Vref (1 + Rtop/Rbot) and its worst-case corners with R and Vref at their tolerance edges. |
+| `eng.calcs:fuse` | protect | thermal rerating of a current limit | test_eng_calcs.py | A fuse runs at no more than 75 % of its rerated rating; a PPTC's hold current at the ambient clears the load by 10 %. |
+| `eng.calcs:gate_drive` | analog | charging a capacitance through a resistance | test_eng_calcs.py | MOSFET gate drive: peak current Vdrive / (Rdrv + Rg + Rg_int); a first-order switching time Qg / (Ipk/2); driver power Qg Vdrive fsw,... |
+| `eng.calcs:holdup` | power | constant-current discharge of a capacitor | test_eng_calcs.py | Time a capacitor alone holds a constant-current load above v_min; with t_need, the headroom t / t_need - 1 and the C it takes. |
+| `eng.calcs:i2c` | digital | RC rise time between logic thresholds plus a sink current limit | test_eng_calcs.py | Pull-up window: Rp(min) = (VDD - VOL)/IOL, Rp(max) = tr / (0.8473 Cb) (Cb in farads). |
+| `eng.calcs:inrush` | power | charging a capacitor (energy and C dV/dt) | test_eng_calcs.py | Through a resistance the peak is V/R and the resistor takes 1/2 C V^2 again; with a controlled ramp t_rise it is C V / t_rise. |
+| `eng.calcs:ldo` | power | power balance plus a thermal resistance | test_eng_calcs.py | Pd = (Vin - Vout) Iout + Vin Iq, Tj = Ta + Pd theta_ja, and the headroom to tj_max; with the dropout vdrop, the input headroom Vin -... |
+| `eng.calcs:led_r` | analog | Ohm's law across a fixed drop | test_eng_calcs.py | Series resistor for a diode at current i: R = (Vs - Vf) / I; with r, the current it gives and the resistor's dissipation. |
+| `eng.calcs:ntc` | analog | voltage divider with a resistance that follows the Beta law | test_eng_calcs.py | NTC (Beta model) in a divider from vref: the node voltage at t_lo, 25 C and t_hi, its slope at each end, and with an ADC the counts per... |
+| `eng.calcs:opamp` | analog | negative feedback around a finite-GBW amplifier | test_eng_calcs.py | Gain from the resistors (non-inverting 1 + Rf/Rg, inverting -Rf/Rg, no Rg a follower), closed-loop bandwidth GBW / noise gain, output... |
+| `eng.calcs:rail_input` | power | power balance | test_eng_calcs.py | What a rail draws from the one above: a switcher Pin = Pout / eff, a linear regulator (no eff) Iin = Iout + Iq and drops the rest. |
+| `eng.calcs:rc` | analog | first-order linear system (one time constant) | test_eng_calcs.py | tau = R C, corner 1/(2 pi R C); with fraction, the time to cover that part of a step (-tau ln(1 - fraction)); with f, the gain there. |
+| `eng.calcs:shunt` | analog | Ohm's law and Joule heating | test_eng_calcs.py | Current shunt: drop I R, dissipation I^2 R; with an amplifier gain into a full scale vfs, Ifs = vfs / (gain R) and headroom Ifs/Imax - 1. |
+| `eng.calcs:softstart` | power | constant-current charge of a capacitor | test_eng_calcs.py | t_ss = Css Vref / Iss; the output caps then take Cout Vout / t_ss on top of the load while the rail ramps. |
+| `eng.calcs:thermal` | protect | steady-state heat flow through a thermal resistance | test_eng_calcs.py | Junction rise P theta over the ambient, the headroom to the part's limit, and the power that limit allows. |
+| `eng.calcs:tvs` | protect | ordering of voltage levels (standoff < clamp < withstand) | test_eng_calcs.py | Standoff Vwm at or above the rail's highest normal voltage (else it leaks); clamp Vc at the test current below what the protected pin... |
+| `eng.calcs:uvlo` | power | current balance at a comparator node with switched hysteresis current | test_eng_calcs.py | Enable-pin UVLO with a pull-up current i_pull below threshold and i_pull + i_hys above it (TPS54331: 1 uA, 3 uA, 1.25 V). |
+
 ## eng core modules
 
 | tool | domains | general parent | tests | what it does |
 |---|---|---|---|---|
+| `eng/ledger` | - (inferred) | design verification by recomputation (a calc sheet rerun against | test_check_calcs.py | The design ledger: every chosen value with the calc that backs it. |
 | `eng/sim/bench` | analog, power, safety | checking a parametrised model against bounds over its tolerances | test_sim_bench.py, test_sim_blocks_ngspice.py | Bench: a spec (JSON) -> decks -> one result (JSON) with margins. |
 | `eng/sim/blocks/protect` | safety | a nonlinear shunt network driven by a standard current pulse | test_sim_blocks_ngspice.py | Protection testbench: a clamp network under IEC surge and ESD pulses. |
 | `eng/sim/blocks/regulator` | power | a feedback loop around a plant, broken for its loop gain | test_sim_blocks_ngspice.py | Regulator testbench: start-up, load step and loop phase margin. |
@@ -27,6 +61,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/ngspice` | analog, power, safety | a circuit solver behind the eng.sim Solver interface | test_sim_blocks_ngspice.py | ngspice backend: the shared library through ctypes, one killable worker process per batch of decks. |
 | `eng/sim/post` | analog, power | measurements on sampled responses (loop margins, settling, rms) | test_sim_deck_post.py | Post-processing of solver vectors: loop margins, settling, band rms. |
 | `eng/tolerance` | analog, power, safety | propagation of bounded parameter variation through a model (WCCA) | test_sim_bench.py | tolerance analysis of any model over varied parameters. |
+| `eng/units` | requirements (inferred) | SI prefixes and the IEC 60063 E series (unit parsing). | test_capmap.py, test_eng_calcs.py | Values in schematic notation as numbers in base units. |
 
 ## calcs (scripts)
 
@@ -48,6 +83,7 @@ fixes or generalises the tools the run used.
 | `check_backfeed` | power (inferred) | diode-clamp conduction between power domains (rail state analysis) | test_check_backfeed.py, test_gate_strict.py +1 | a powered domain driving current into a domain that can be off (#394, power-domain back-feed). |
 | `check_body_clash` | mechanical | 3D solid intersection | test_body_clash.py, test_checks_s5.py +1 | the parts' 3D bodies fit together on the board (P8 verify suite, #608). |
 | `check_bom_sync` | manufacturing, parts | cross-artifact consistency (one fact, many files) | test_check_bom_sync.py, test_gate_strict.py | DNP, BOM, CPL and board attributes agree (P8/P9). |
+| `check_calcs` | - (inferred) | eng/ledger.py (the design ledger rerun) over a KiCad netlist. | test_check_calcs.py, test_gate_strict.py +1 | the board's design ledger (design/calcs.yaml) still backs every chosen value (the calc gate, D3). |
 | `check_cap_load` | analog | op-amp stability with a capacitive load (loop phase margin) | test_check_cap_load.py, test_constraints_consumer_keys.py +5 | an op-amp output driving a cable or a big capacitor keeps its phase margin, or has the build-out resistor that gives it back (P8 verify... |
 | `check_connector_fit` | mechanical, parts (inferred) | part geometry against its datasheet drawing | test_body_clash.py, test_checks_s5.py +4 | does each part's metal go where its drawing says? |
 | `check_converter` | power (inferred) | energy balance of a switched inductor (eng calc buck/boost) | test_check_converter.py, test_gate_strict.py +1 | a buck's or boost's inductor and switch against its IC's current limits and minimum on-time (P8 verify suite; #355). |
@@ -173,6 +209,7 @@ shared engine; a family of one is a parent with a single case.
 - **coupled transmission lines (odd/even mode)** (2): `check_diffpair`, `lib/coupledline`
 - **cross-artifact consistency (one fact, many files)** (2): `check_bom_sync`, `check_fp_attr`
 - **fabrication capability limits (minimum feature rules)** (2): `dfm_check`, `lib/castellation`
+- **first-order linear system (one time constant)** (2): `eng.calcs:antialias`, `eng.calcs:rc`
 - **logic level and default state of a driven input** (2): `check_reset_drive`, `check_straps`
 - **network parameter passivity and causality** (2): `lib/sparam`, `sparam`
 - **resistive network solve (DC current flow in copper)** (2): `check_irdrop`, `check_power_path`
@@ -183,6 +220,7 @@ shared engine; a family of one is a parent with a single case.
 - **transient thermal impedance superposition (Zth)** (2): `lib/soa`, `soa_check`
 - **transmission line reflection and crosstalk** (2): `check_si`, `sim_si`
 - **transmission line stub resonance (quarter wave)** (2): `check_via_stubs`, `lib/viastub`
+- **volt-second balance of a switched inductor** (2): `eng.calcs:boost`, `eng.calcs:buck`
 - **worst case, RSS and Monte Carlo tolerance analysis** (2): `lib/simtol`, `lib/tolerance`
 - **a circuit solver behind the eng.sim Solver interface** (1): `eng/sim/ngspice`
 - **a feedback loop around a plant, broken for its loop gain** (1): `eng/sim/blocks/regulator`
@@ -191,6 +229,10 @@ shared engine; a family of one is a parent with a single case.
 - **a timed dependency graph of threshold-gated sources** (1): `eng/sim/blocks/sequence`
 - **artifact portability (path resolution)** (1): `check_model_paths`
 - **causal dielectric and conductor loss models** (1): `lib/emloss`
+- **charge balance** (1): `eng.calcs:battery`
+- **charge sharing between capacitors** (1): `eng.calcs:bootstrap`
+- **charging a capacitance through a resistance** (1): `eng.calcs:gate_drive`
+- **charging a capacitor (energy and C dV/dt)** (1): `eng.calcs:inrush`
 - **checking a parametrised model against bounds over its tolerances** (1): `eng/sim/bench`
 - **circuit simulation (SPICE) against bounds** (1): `sim_run`
 - **circuit simulation (SPICE) as a reference for hand calcs** (1): `analog_verify`
@@ -200,9 +242,16 @@ shared engine; a family of one is a parent with a single case.
 - **closed-form engineering relations (eng/calcs registry)** (1): `eng_calc`
 - **conductor temperature rise vs current (IPC-2152)** (1): `check_current`
 - **connectivity across a connector pair (netlist join)** (1): `check_mate_pins`
+- **constant-current charge of a capacitor** (1): `eng.calcs:softstart`
+- **constant-current discharge of a capacitor** (1): `eng.calcs:holdup`
+- **current balance at a comparator node with switched hysteresis current** (1): `eng.calcs:uvlo`
+- **current gain of a saturated transistor** (1): `eng.calcs:bjt_switch`
+- **design verification by recomputation (a calc sheet rerun against** (1): `eng/ledger`
 - **diode-clamp conduction between power domains (rail state analysis)** (1): `check_backfeed`
 - **energy balance of a switched inductor (eng calc buck/boost)** (1): `check_converter`
+- **eng/ledger.py (the design ledger rerun) over a KiCad netlist.** (1): `check_calcs`
 - **escape routing budget of a ball grid** (1): `lib/bgalib`
+- **Euler-Bernoulli beam bending** (1): `eng.calcs:cantilever`
 - **field solver availability and dispatch** (1): `sim_solve`
 - **four-terminal sensing (current path vs sense path)** (1): `check_kelvin`
 - **heat conduction and spreading (finite volume)** (1): `lib/thermalfv`
@@ -216,7 +265,11 @@ shared engine; a family of one is a parent with a single case.
 - **loop inductance of a current path** (1): `check_decoupling`
 - **measurements on sampled responses (loop margins, settling, rms)** (1): `eng/sim/post`
 - **mechanical fixing (load and stiffness of a board)** (1): `check_mounting`
+- **negative feedback around a finite-GBW amplifier** (1): `eng.calcs:opamp`
+- **Ohm's law across a fixed drop** (1): `eng.calcs:led_r`
+- **Ohm's law and Joule heating** (1): `eng.calcs:shunt`
 - **op-amp stability with a capacitive load (loop phase margin)** (1): `check_cap_load`
+- **ordering of voltage levels (standoff < clamp < withstand)** (1): `eng.calcs:tvs`
 - **package capability limits by case size** (1): `lib/case_limits`
 - **package identity from part number and drawing** (1): `check_fp_package`
 - **part geometry against its datasheet drawing** (1): `check_connector_fit`
@@ -224,16 +277,28 @@ shared engine; a family of one is a parent with a single case.
 - **pin-to-pad mapping against the part record (pinout, ball-grid view)** (1): `fp_verify`
 - **plane-pair cavity resonance (parallel-plate waveguide)** (1): `lib/planecav`
 - **polygon containment** (1): `check_courtyard`
+- **power balance** (1): `eng.calcs:rail_input`
+- **power balance plus a thermal resistance** (1): `eng.calcs:ldo`
 - **propagation of bounded parameter variation through a model (WCCA)** (1): `eng/tolerance`
+- **RC rise time between logic thresholds plus a sink current limit** (1): `eng.calcs:i2c`
 - **rendering a solver input from a template and a parameter point** (1): `eng/sim/deck`
 - **resolving a named artefact via a pinned index to a verified copy** (1): `eng/sim/models`
 - **return current path continuity (reference plane)** (1): `check_return_path`
 - **schematic readability metrics** (1): `schem_lint`
+- **series capacitors plus stray; negative-resistance oscillator start-up** (1): `eng.calcs:crystal`
+- **series impedances (Ohm's law)** (1): `eng.calcs:divider`
+- **SI prefixes and the IEC 60063 E series (unit parsing).** (1): `eng/units`
 - **small-signal circuit analysis** (1): `lib/analogcalc`
 - **small-signal circuit analysis (lib/analogcalc)** (1): `analog_calc`
 - **solder surface tension balance on two-terminal parts** (1): `check_tombstone`
+- **steady-state heat flow through a thermal resistance** (1): `eng.calcs:thermal`
+- **thermal rerating of a current limit** (1): `eng.calcs:fuse`
+- **torque-tension relation with a nut factor** (1): `eng.calcs:bolt_preload`
 - **transmission line field solution (2D cross-section)** (1): `lib/impedance`
+- **type II compensator placed symmetrically about crossover (k factor)** (1): `eng.calcs:comp_type2`
 - **voltage budget along a supply path (drops and tolerances)** (1): `check_rail_budget`
+- **voltage divider at a regulated reference node** (1): `eng.calcs:fb`
+- **voltage divider with a resistance that follows the Beta law** (1): `eng.calcs:ntc`
 - **winding polarity and connectivity** (1): `check_transformer`
 
 ## No declared parent

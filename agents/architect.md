@@ -20,6 +20,13 @@ output ASCII.
    ONLY - NEVER an LCSC code from memory (S14; codes are P3's job).
 2. `power_tree.md` - rails with budgets (lift from research/power.json,
    reconcile against final block choices).
+   Back each budget number with a calc in `design/calcs.yaml` (the design
+   ledger, `eng/README.md`): one entry per decision (regulator dissipation,
+   ripple and peak current, inrush, fuse, hold-up, thermal) with `req`,
+   `calc`, `args` and `limits`. `scripts/eng_calc.py list` names the calcs;
+   `scripts/eng_calc.py ledger fill design/calcs.yaml` writes results and
+   margins. The calc informs the choice; a negative margin goes to the
+   checkpoint, or stays with `decision: override` and a written reason.
 3. `stackup.md` - chosen stackup NAME from stackups.yaml (e.g. JLC2313_1.6
    2-layer, JLC04161H-1080B 4-layer; `available: false` entries are REFUSED
    by board_init - one JLC never sold sized a real 100R board) + why (layer

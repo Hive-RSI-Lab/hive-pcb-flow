@@ -109,7 +109,7 @@ def test_publish_needs_an_existing_dir(tmp_path):
 
 
 def ruff_copy(tmp_path: Path) -> tuple[Path, Path]:
-    """A published copy with the code publish ships (scripts, bin, ruff.toml), no tests/."""
+    """A published copy with the code publish ships (eng, scripts, bin, ruff.toml), no tests/."""
     copy, py = fake_copy(tmp_path)
     # A link to a venv's python loses the venv (pyvenv.cfg sits beside the
     # link's target's parent, not the link): exec it, so ruff is importable.
@@ -118,6 +118,8 @@ def ruff_copy(tmp_path: Path) -> tuple[Path, Path]:
     py.chmod(0o755)
     (copy / "scripts").mkdir()
     (copy / "scripts" / "ok.py").write_text("x = 1\n")
+    (copy / "eng").mkdir()
+    (copy / "eng" / "ok.py").write_text("x = 1\n")
     shutil.copy2(ROOT / "ruff.toml", copy / "ruff.toml")
     home = tmp_path / "home"
     home.mkdir()

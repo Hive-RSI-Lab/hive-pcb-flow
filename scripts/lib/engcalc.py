@@ -42,42 +42,28 @@ from __future__ import annotations
 
 import math
 import re
+import sys
+from pathlib import Path
+
+# The domain-neutral calcs live in eng/ (repo root); this module keeps the
+# pcb-only readers (footprints, LCSC strings, LED colours, RF lines) and
+# re-exports the rest so the checks that import them keep working.
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from eng.calcs.analog import divider_out, rc_corner_hz, rc_cross_s  # noqa: E402,F401
+from eng.calcs.digital import (CRYSTAL_STRAY_PF, I2C_MODES,  # noqa: E402,F401
+                               I2C_PIN_PF, I2C_TRACE_PF, crystal_load_pf,
+                               i2c_pullup)
+from eng.calcs.power import holdup_s, ldo_tj  # noqa: E402,F401
+from eng.calcs.protect import (FUSE_LOAD_FRACTION,  # noqa: E402,F401
+                               FUSE_RERATE, PPTC_HOLD, PPTC_MARGIN, _interp,
+                               fuse_rerate, pptc_hold_factor)
+from eng.units import _SI, _VAL, parse_value  # noqa: E402,F401
 
 # ------------------------------------------------------------------ values
 
-_SI = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6,
-       "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "R": 1.0,
-       "r": 1.0, "Ω": 1.0}
-_VAL = re.compile(
-    r"^(\d+(?:\.\d+)?)\s*(meg|MEG|Meg|[pnuµμmkKMGRrΩ])?(\d+)?"
-    r"\s*(?:[FHfh]|ohms?|Ohms?|Ω)?$")
-
-
-def parse_value(text) -> float | None:
-    """A component value as a number in base units, or None.
-
-    The first token is read: "10uH 8A" -> 1e-5, "470uF/50V" -> 4.7e-4. The SI letter may
-    sit in the decimal point's place ("4k7" = 4.7k, "2R2" = 2.2). "M" is mega
-    and "m" milli, as on a schematic (SPICE's own "M" = milli trap is
-    simlib's to handle). "0R" is zero ohms."""
-    if text is None:
-        return None
-    tok = re.split(r"[\s/,;]+", str(text).strip())
-    if not tok or not tok[0]:
-        return None
-    m = _VAL.match(tok[0])
-    if not m:
-        return None
-    num, unit, frac = m.group(1), m.group(2), m.group(3)
-    if frac:
-        if "." in num or not unit:
-            return None
-        num = f"{num}.{frac}"
-    mult = 1e6 if unit and unit.lower() == "meg" else _SI.get(unit or "", 1.0)
-    return float(num) * mult
-
-
-# an imperial chip size written into a value field ("0805", "C0603")
 _PKG_TOKEN = re.compile(r"^[CRL]?(?:01005|0201|0402|0603|0805|1206|1210|1812|"
                         r"2010|2512)$", re.I)
 _BARE_NUM = re.compile(r"^\d+(?:\.\d+)?$")
@@ -192,39 +178,6 @@ def resistor_derate(t_amb: float | None) -> float:
     return max(0.0, (155.0 - t_amb) / 85.0)
 
 
-def _interp(table: list[tuple[float, float]], t: float) -> float:
-    if t <= table[0][0]:
-        return table[0][1]
-    for (t0, k0), (t1, k1) in zip(table, table[1:]):
-        if t <= t1:
-            return k0 + (k1 - k0) * (t - t0) / (t1 - t0)
-    return table[-1][1]
-
-
-# A fuse's current rerate with ambient: Littelfuse 881 / chip-fuse curves
-# (0.90 at 70 C); no credit below 25 C. On top of it the fuse runs at no more
-# than 75 % of its rating (Littelfuse Fuseology guide; R-RAT-3).
-FUSE_RERATE = [(25.0, 1.0), (70.0, 0.90), (85.0, 0.85), (100.0, 0.80),
-               (125.0, 0.70)]
-FUSE_LOAD_FRACTION = 0.75
-# A PPTC's hold current against ambient, as a fraction of Ihold at 23 C: the
-# typical table of Bourns Multifuse MF-MSMF/MF-NSMF and Littelfuse
-# PolySwitch chip devices (S8, S9). The part's own table wins; Ihold(T)
-# should clear the operating current by 10 % (R-RAT-4).
-PPTC_HOLD = [(-40.0, 1.48), (-20.0, 1.33), (0.0, 1.17), (23.0, 1.0),
-             (40.0, 0.87), (50.0, 0.80), (60.0, 0.73), (70.0, 0.68),
-             (85.0, 0.56)]
-PPTC_MARGIN = 1.1
-
-
-def fuse_rerate(t_amb: float | None) -> float:
-    return 1.0 if t_amb is None else _interp(FUSE_RERATE, t_amb)
-
-
-def pptc_hold_factor(t_amb: float | None) -> float:
-    return 1.0 if t_amb is None else _interp(PPTC_HOLD, t_amb)
-
-
 _AMP = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(m|u|µ)?A(?![a-zA-Z])")
 
 
@@ -262,10 +215,6 @@ def parse_temp_range(text) -> tuple[float, float, bool] | None:
 
 # ---------------------------------------------------------------- circuits
 
-def divider_out(vin: float, r_top: float, r_bot: float) -> float:
-    return vin * r_bot / (r_top + r_bot)
-
-
 def fb_vout(vref: float, r_top: float, r_bot: float, r_tol: float = 0.01,
             vref_tol: float = 0.02) -> dict:
     """Vout = Vref (1 + Rtop/Rbot), and its worst-case corners: Vref and
@@ -274,44 +223,6 @@ def fb_vout(vref: float, r_top: float, r_bot: float, r_tol: float = 0.01,
     lo = vref * (1 - vref_tol) * (1 + r_top * (1 - r_tol) / (r_bot * (1 + r_tol)))
     hi = vref * (1 + vref_tol) * (1 + r_top * (1 + r_tol) / (r_bot * (1 - r_tol)))
     return {"nom": nom, "min": lo, "max": hi}
-
-
-def rc_corner_hz(r: float, c: float) -> float:
-    return 1.0 / (2 * math.pi * r * c)
-
-
-def rc_cross_s(tau: float, fraction: float) -> float:
-    """Time for a first-order RC step to cover `fraction` of its swing."""
-    return -tau * math.log(1.0 - fraction)
-
-
-# I2C (NXP UM10204 rev 7, 7.1): Rp(min) = (VDD - VOL) / IOL with VOL 0.4 V
-# at IOL 3 mA (Sm/Fm) or 20 mA (Fm+); Rp(max) = tr / (0.8473 Cb), the 30-70%
-# rise of an RC; tr max 1000 ns (Sm 100 kHz), 300 ns (Fm 400 kHz), 120 ns
-# (Fm+ 1 MHz); Cb max 400 pF (Sm/Fm), 550 pF (Fm+).
-I2C_MODES = {100: {"tr_ns": 1000.0, "iol_a": 3e-3, "cb_max_pf": 400.0},
-             400: {"tr_ns": 300.0, "iol_a": 3e-3, "cb_max_pf": 400.0},
-             1000: {"tr_ns": 120.0, "iol_a": 20e-3, "cb_max_pf": 550.0}}
-I2C_PIN_PF = 10.0     # UM10204 Ci max per I/O pin
-I2C_TRACE_PF = 10.0   # a short on-board trace, a guess
-
-
-def i2c_pullup(vdd: float, rp: float, cb_pf: float, khz: int = 400) -> dict:
-    mode = I2C_MODES.get(khz) or I2C_MODES[400]
-    rmin = (vdd - 0.4) / mode["iol_a"]
-    rmax = mode["tr_ns"] * 1e-9 / (0.8473 * cb_pf * 1e-12)
-    tr_ns = 0.8473 * rp * cb_pf * 1e-12 * 1e9
-    return {"rmin": rmin, "rmax": rmax, "tr_ns": tr_ns,
-            "tr_max_ns": mode["tr_ns"], "sink_ma": (vdd - 0.4) / rp * 1e3,
-            "ok": rmin <= rp <= rmax}
-
-
-CRYSTAL_STRAY_PF = 4.0  # pin + trace, the usual 2-5 pF guess
-
-
-def crystal_load_pf(c1_pf: float, c2_pf: float,
-                    stray_pf: float = CRYSTAL_STRAY_PF) -> float:
-    return c1_pf * c2_pf / (c1_pf + c2_pf) + stray_pf
 
 
 # LED forward voltage by colour at a few mA, when no datasheet figure is
@@ -334,17 +245,6 @@ def led_color(*texts) -> str | None:
 
 def led_vf(color: str | None) -> float:
     return LED_VF.get(color or "", 2.0)
-
-
-def ldo_tj(vin: float, vout: float, iout: float, theta_ja: float,
-           t_amb: float = 25.0, iq: float = 0.0) -> dict:
-    pd = (vin - vout) * iout + vin * iq
-    return {"pd_w": pd, "tj_c": t_amb + pd * theta_ja}
-
-
-def holdup_s(c: float, v_start: float, v_min: float, i_load: float) -> float:
-    """Time a capacitor alone holds a constant-current load above v_min."""
-    return c * (v_start - v_min) / i_load
 
 
 # ---------------------------------------------------------------------- RF
