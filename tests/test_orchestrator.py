@@ -503,7 +503,8 @@ def test_dryrun_p4_p8_with_kill_and_resume(tmp_path):
         assert inputs and any(v for v in inputs.values()), name
     assert not events(st, "phase_ungated")
     summary = state_mod.State.load(ws / "state.json").resume_summary()
-    assert summary["gates_passed"] == ["erc", "place", "drc_routed", "verify"]
+    assert summary["gates_passed"] == ["erc", "sim_due", "place",
+                                       "drc_routed", "verify"]
     # place ran before the injected mutations + their fixes, so its recorded
     # pcb hash normally no longer matches - recorded evidence going stale on
     # its own is the point of recording it. The fixer re-adds each segment
@@ -515,12 +516,12 @@ def test_dryrun_p4_p8_with_kill_and_resume(tmp_path):
     fr = state_mod.State.load(ws / "state.json").freshness()["gates"]["place"]
     restored = fr["recorded_inputs"]["pcb"] == fr["current_inputs"]["pcb"]
     if restored:
-        assert summary["gates_passed_fresh"] == ["erc", "place",
+        assert summary["gates_passed_fresh"] == ["erc", "sim_due", "place",
                                                  "drc_routed", "verify"]
         assert summary["gates_stale"] == []
     else:
-        assert summary["gates_passed_fresh"] == ["erc", "drc_routed",
-                                                 "verify"]
+        assert summary["gates_passed_fresh"] == ["erc", "sim_due",
+                                                 "drc_routed", "verify"]
         assert summary["gates_stale"] == ["place"]
         assert fr["changed_inputs"] == ["pcb"]
     assert summary["next_gate"] == {"phase": "P9", "gate": "dfm"}
