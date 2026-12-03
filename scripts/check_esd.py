@@ -207,6 +207,12 @@ GROUND_RE = re.compile(r"(^|[^A-Z])(A|D|P|S)?GND|GROUND|SHIELD|CHASSIS|EARTH|"
 POWER_RE = re.compile(r"^\+|VBUS|^VCC|^VDD|^VIN|^VSYS|^VBAT|^V\d|PWR|^\d+V\d*",
                       re.I)
 SERIES_REF_RE = re.compile(r"^(R|FB|L|F)\d", re.I)
+# A solder jumper open by default (G11): its footprint (Jumper:SolderJumper-
+# 2_..._Open_...) or Value (SolderJumper_2_Open, "Open") says so. The walk
+# in no_victim ends there. Bridged or closed jumpers stay in the line.
+JUMPER_RE = re.compile(r"^(JP|SJ)\d|jumper", re.I)
+OPEN_RE = re.compile(r"(?<![A-Z])open(?![A-Z])", re.I)
+SHUT_RE = re.compile(r"bridged|closed|shorted", re.I)
 # board-to-board by their Value: a flat-flex or board-to-board connector
 # carries lines between two of the product's own boards, which no finger
 # touches once it is built (constraints esd.connectors brings one back)
@@ -423,6 +429,20 @@ def shunt_cap(bg, cp, on_net: list, best: dict) -> dict | None:
     return out
 
 
+def open_jumper(fp: dict, ref: str) -> bool:
+    """A jumper that its footprint or Value marks open by default (G11),
+    never one a board's name or a net suggests."""
+    value, lib = fp.get("value") or "", fp.get("lib") or ""
+    if not (JUMPER_RE.search(ref) or JUMPER_RE.search(value)
+            or JUMPER_RE.search(lib)):
+        return False
+    marks = [t for t in (value, lib.split(":")[-1])
+             if JUMPER_RE.search(t) or OPEN_RE.fullmatch(t.strip())]
+    if any(SHUT_RE.search(t) for t in marks):
+        return False
+    return any(OPEN_RE.search(t) for t in marks)
+
+
 def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
     """Whether a strike on `net` (entering at connector `ref`) only runs on
     to another connector or an LED, with no part it could damage. The line
@@ -431,7 +451,8 @@ def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
     not victims, nor is ground. Any other part (an IC, a capacitor, a
     resistor network, a diode that is no LED) is one. A line that ends in a
     resistor to ground and reaches neither (a USB-C CC pull-down) is left
-    judged."""
+    judged. A solder jumper open by default ends the walk (G11): the
+    strike stops at its open pad, as at a connector."""
     seen, todo, onward = {net}, [net], False
     while todo:
         n = todo.pop()
@@ -442,6 +463,9 @@ def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
                 onward = True
                 continue
             fp = bg.footprints.get(p.ref) or {}
+            if open_jumper(fp, p.ref):
+                onward = True
+                continue
             led = (p.ref.upper().startswith("D")
                    and LED_RE.search(fp_text(fp)))
             two = (bg.pads_of(ref=p.ref)
