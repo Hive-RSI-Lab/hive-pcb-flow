@@ -59,8 +59,18 @@ esd.level_kv; else it is recorded not judged ("high series R, rating
 unknown", or rated below the level). Both kinds of not judged go to the
 report's not_judged list as well.
 
+A supply pin (G9): a connector pin on a power rail is not a signal line
+going to an IC's input. A rail is a net named like one (POWER_RE, on the
+whole name or its sheet leaf), a constraints `power` net, or a net in a
+Pwr_* netclass of the .kicad_pro (route_quality's classes); a name alone is
+not enough: the rail must also carry a two-pin capacitor of at least
+DECOUPLE_MIN_F to ground on the board (its decoupling or bulk C, which
+takes the strike's charge with the regulator's output). Such a pin is
+recorded not judged ("supply pin, decoupled by C5") and listed in the
+report's not_judged. A rail-named net with no C to ground stays judged.
+
 Findings:
-  esd_unclamped        error: a signal line with no clamp (power lines:
+  esd_unclamped        error: a signal line with no clamp (undecoupled power lines:
                        warning; a power rail is often clamped by its own
                        regulator's input TVS elsewhere)
   esd_behind_series    warning: the clamp sits behind a series part, so the
@@ -227,9 +237,12 @@ MODULE_FP_RE = re.compile(r"ProMicro|SIGNPOST_MODULE", re.I)
 # matched on the footprint or library name, never on the ref or Value. Its
 # pads are a programming port: a pad that does not wire straight to an IC
 # pin is internal, as G1's header names are; a pad tied straight to an MCU
-# pin is recorded not judged ("programming header"), not cleared, for the
-# same reason G7 keeps an old-name header tied to an MCU pin judged: the
-# plug is the same exposed path into the MCU as a debug header's.
+# pin is recorded not judged ("programming header"), not cleared: the plug
+# is an exposed path into the MCU, as a debug header's is. It differs from
+# G7 on purpose: an old-name header tied to an IC stays judged, since a
+# header can carry a cable in the field, while a Tag-Connect footprint is a
+# bare pad pattern touched only by a programmer's pogo plug, so whether it
+# needs a clamp is the maker's call (listed in not_judged, not passed).
 TAGCONNECT_RE = re.compile(r"Tag-?Connect|TC20[357]0", re.I)
 # a high-value series resistor (G8). A >= 100 k resistor on its own does
 # not stop an 8 kV discharge: the strike can arc over its body and the pin
@@ -277,6 +290,10 @@ CAP_REF_RE = re.compile(r"^C(?!ONN)[A-Z]*\d", re.I)   # C3, Cin1, CX2
 # vendor number)
 SHUNT_MIN_F = 1e-6
 STRIKE_F = 150e-12
+# a rail's decoupling: 10 nF and up to ground (judgement: below it a cap on
+# a rail-named net is more likely a signal's RC filter than decoupling; the
+# usual decoupling is 100 nF, bulk 1 uF and up)
+DECOUPLE_MIN_F = 10e-9
 
 # IEC 61000-4-2:2008 Table 3: 3.75 A per kV first peak, 0.8 ns 10-90 rise
 AMPS_PER_KV = 3.75
@@ -303,6 +320,44 @@ def is_ground(net: str | None) -> bool:
 
 def is_power(net: str) -> bool:
     return bool(POWER_RE.search(net))
+
+
+def rail_nets(pcb: Path, constraints: dict | None, nets) -> set:
+    """Nets the flow already classes as power apart from the name: the
+    constraints `power` list and the .kicad_pro's Pwr_* netclasses (the
+    rule route_quality.classify uses)."""
+    import json
+    from route_quality import _netclass_of
+    out = {p.get("net") for p in (constraints or {}).get("power") or []
+           if isinstance(p, dict) and p.get("net")}
+    pro_p = Path(pcb).with_suffix(".kicad_pro")
+    try:
+        pro = json.loads(pro_p.read_text(encoding="utf-8")) \
+            if pro_p.is_file() else None
+    except (OSError, ValueError):
+        pro = None
+    if pro:
+        out |= {n for n in nets
+                if (_netclass_of(pro, n) or "").startswith("Pwr_")}
+    return out
+
+
+def decoupling_cap(bg, net: str) -> str | None:
+    """A two-pin capacitor of at least DECOUPLE_MIN_F from `net` to ground
+    (the smallest ref, for a stable report), or None."""
+    from check_decoupling import parse_farads
+    refs = []
+    for p in bg.pads_of(net):
+        if not CAP_REF_RE.match(p.ref):
+            continue
+        two = bg.pads_of(ref=p.ref)
+        if len(two) != 2 or not any(is_ground(q.net) for q in two
+                                    if q.number != p.number):
+            continue
+        f = parse_farads(bg.footprints.get(p.ref, {}).get("value"))
+        if f is not None and f >= DECOUPLE_MIN_F:
+            refs.append(p.ref)
+    return min(refs, key=lambda r: (len(r), r)) if refs else None
 
 
 def fp_text(fp: dict) -> str:
@@ -1155,6 +1210,7 @@ def check(pcb: Path, constraints: dict | None = None,
     exempt = set(cfg.get("exempt_nets") or [])
     extra_clamps = set(cfg.get("clamps") or [])
     bg = geom.load_board(pcb)
+    rails = rail_nets(pcb, constraints, bg.nets)
     fps = bg.footprints
     clamps = {r for r, fp in fps.items() if is_clamp(fp, extra_clamps, r)}
     conns, skipped, by_fp, b2b = [], [], [], []
@@ -1297,6 +1353,14 @@ def check(pcb: Path, constraints: dict | None = None,
                     fact["not_judged"] = why
                     not_judged.append(f"{ref} pin {cp.number} ({net}): {why}")
                     continue
+                if power or is_power(_leaf(net)) or net in rails:
+                    dc = decoupling_cap(bg, net)
+                    if dc:
+                        why = f"supply pin, decoupled by {dc}"
+                        fact.update(clamp=None, supply_pin=dc, not_judged=why)
+                        not_judged.append(f"{ref} pin {cp.number} ({net}): "
+                                          f"{why}")
+                        continue
                 sev = "warning" if power else "error"
                 viols.append(checklib.violation(
                     SCRIPT, sev, cp.copper_center, None, net, [ref],
