@@ -484,26 +484,29 @@ def test_a_tvs_whose_orientation_cannot_be_read_is_skipped_not_a_finding(
     assert "unknown" in got["D2"]["why"]
 
 
-def _usblc6_board(tmp_path, vbus: str, extra: list = ()) -> list:
+def _usblc6_board(tmp_path, vbus: str, extra: list = (), u1=None,
+                  vbus_fn: str = "VBUS", c1_net: str = "+5V") -> list:
     """J1 USB into U2 (USBLC6-2SC6) on /DM and /DP, U1's VCC on +5V, and
-    U2's VBUS pin on vbus. Returns find_protect's blocks and the skips."""
+    U2's VBUS pin (named vbus_fn) on vbus; C1 on c1_net. Returns
+    find_protect's blocks and the skips."""
     b = [
         ("J1", "USB_B_Micro", "USB_Micro-B", {
             "1": ("+5V", "VBUS"), "2": ("/DM", "D-"), "3": ("/DP", "D+"),
             "5": ("GND", "GND")}),
         ("U2", "USBLC6-2SC6", "SOT-23-6", {
             "1": ("/DM", "I/O1"), "2": ("GND", "GND"), "3": ("/DP", "I/O2"),
-            "4": ("/DP", "I/O2"), "5": (vbus, "VBUS"), "6": ("/DM", "I/O1")}),
-        ("C1", "10uF", "C_0805_2012Metric", {"1": ("+5V", ""),
+            "4": ("/DP", "I/O2"), "5": (vbus, vbus_fn),
+            "6": ("/DM", "I/O1")}),
+        ("C1", "10uF", "C_0805_2012Metric", {"1": (c1_net, ""),
                                              "2": ("GND", "")}),
         ("C2", "100nF", "C_0402_1005Metric", {"1": ("+5V", ""),
                                               "2": ("GND", "")}),
-        ("U1", "CH340B", "SOIC-16", {
+        u1 or ("U1", "CH340B", "SOIC-16", {
             "5": ("/DP", "UD+"), "6": ("/DM", "UD-"), "16": ("+5V", "VCC"),
             "1": ("GND", "GND")}),
         *extra,
     ]
-    (tmp_path / "net").mkdir()
+    (tmp_path / "net").mkdir(parents=True)
     net = write_net(tmp_path / "net" / "a.net", b)
     board = sim_blocks.sb.load_board(net)
     parts = sim_blocks.sb.load_parts(None, board, [])
@@ -531,8 +534,39 @@ def test_an_esd_array_steers_into_its_rail_and_its_caps(tmp_path):
     assert p["protected"]["rail_node"] == "+5V"
 
 
+def test_an_esd_array_s_rail_pieces_read_from_the_netlist(tmp_path):
+    """A USB bridge's VBUS pin senses the bus: its I/O runs from VDD, so
+    the pin's diodes are not on the array's rail. A cap behind a ferrite
+    is open to an ESD edge and is left out, with a note. A rail pin whose
+    name is not a power name is still the rail when its net's voltage is
+    known."""
+    cp = ("U1", "CP2102N", "QFN-24", {
+        "4": ("/DP", "D+"), "5": ("/DM", "D-"), "6": ("+3V3", "VDD"),
+        "8": ("+5V", "VBUS"), "3": ("GND", "GND")})
+    reg = ("U3", "AP2112K-3.3", "SOT-23-5", {
+        "1": ("+5V", "VIN"), "2": ("GND", "GND"), "5": ("+3V3", "VOUT")})
+    out, _ = _usblc6_board(tmp_path / "a", "+5V", [reg], u1=cp)
+    p = next(o for o in out if o["id"] == "prot:U2:/DM")["p"]
+    # (the pin's vmax still reads 5 V from the VBUS pin: ic_supply's
+    # pick, older than the array and used by every block)
+    assert "rail_node" not in p["protected"], p["protected"]
+    assert p["rails"][0]["node"] == "+5V"
+
+    fb = [("FB1", "600R", "L_0603_1608Metric", {"1": ("+5V", ""),
+                                                 "2": ("/5VF", "")})]
+    out, _ = _usblc6_board(tmp_path / "b", "+5V", fb, c1_net="/5VF")
+    o = next(o for o in out if o["id"] == "prot:U2:/DM")
+    assert o["p"]["rails"][0]["c"] == pytest.approx(0.1e-6), o["p"]
+    assert any("behind an inductor" in n for n in o["notes"]), o["notes"]
+
+    out, _ = _usblc6_board(tmp_path / "c", "+5V", vbus_fn="VP")
+    o = next(o for o in out if o["id"] == "prot:U2:/DM")
+    assert o["p"]["clamps"][0]["rail"] == "+5V", o["notes"]
+    assert o["p"]["rails"][0]["c"] == pytest.approx(10.1e-6)
+
+
 @pytest.mark.parametrize("vbus,extra,said", [
-    ("unconnected-(U2-VBUS-Pad5)", (), "open"),
+    ("unconnected-(U2-VBUS-Pad5)", (), "no connected rail pin"),
     ("/VB", [("R9", "10k", "R_0402_1005Metric",
               {"1": ("/VB", ""), "2": ("/X", "")})], "no known voltage"),
 ])
@@ -565,6 +599,13 @@ def test_esd_array_bench_pieces():
     assert protect.steer_vf(1e-3) == pytest.approx(0.533, abs=0.002)
     assert protect.steer_vf(10) == pytest.approx(
         0.025693 * math.log(1e13) + 5, rel=1e-6)
+    with pytest.raises(ValueError, match="unidirectional"):
+        protect.bench({
+            "line": "L", "protected": {"node": "L", "rail": None},
+            "clamps": [{"ref": "U2", "nodes": ["L", "GND"], "vbr": 6.1,
+                        "vc": 17, "ipp": 5, "kind": "array", "rail": None,
+                        "bidir": True}],
+            "esd": {"kv": 8}})
     with pytest.raises(ValueError, match="rail_node"):
         protect.bench({
             "line": "L", "protected": {"node": "L", "rail": 3.3,

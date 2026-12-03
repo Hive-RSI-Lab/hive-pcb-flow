@@ -96,9 +96,9 @@ Measures (s = esd or surge): s_vpin_max and s_vpin_min (the protected
 node, + and - pulse), s_vline_max, s_<clamp>_ipk (the larger of either
 polarity's peak), s_iic_pk (the protected pin's diodes), s_<array>_iz
 (the array's central clamp, + pulse), s_<rail>_vpk (the rail's peak) and
-s_<rail>_vend (where it is left at the end of the window: the charge the
-rail's caps keep, which a supply that cannot sink holds for far longer
-than the pulse), esd_<rail>_vend_max (v + the whole ESD charge over the
+s_<rail>_vend (the rail's caps at their highest over the window's second
+half: the charge they keep, which the supply cannot sink and holds for far
+longer than the pulse), esd_<rail>_vend_max (v + the whole ESD charge over the
 rail's caps: the bound when the charge's split is not known), and
 <clamp>_esd_margin_kv (its rated level less the test level) and
 <clamp>_standoff = vrwm - v_work. Bounds: under surge vpin within [vmin,
@@ -106,13 +106,15 @@ vmax] and the pin's diode current under i_max; under ESD, with r_on given,
 the pin's diode current under its HBM current and vpin under vmax_esd when
 given; each clamp's surge current under its ipp, both margins at or above
 0; s_<rail>_vend under the rail's vmax (esd_<rail>_vend_max instead when
-the protected pin's diodes are guessed). The rail's peak is reported, not
-judged: it lasts nanoseconds, and a DC absolute maximum is not a limit on
-that.
+the protected pin's diodes are guessed; a rail with no caps is reported,
+not judged: what holds it is not in the bench). The rail's peak is
+reported, not judged: it lasts nanoseconds, and a DC absolute maximum is
+not a limit on that.
 """
 from __future__ import annotations
 
 import math
+import re
 
 from eng.sim.blocks._common import Defaults, Net, ident, passives, tol_entry
 
@@ -122,8 +124,9 @@ _ESD = dict(t1=1.1e-9, t2=2e-9, t3=12e-9, t4=37e-9, i1=16.6, i2=9.3, n=1.8)
 # IEC 61000-4-5 Ed.3 Annex A short-circuit current: (t/t1)^3 e^(-t/t2),
 # normalised here to a peak of 1 (the peak is at t = 3 t2)
 _SURGE = dict(t1=3.911e-6, t2=3.913e-6)
-# the ESD current's whole charge per kV: the generator's 150 pF at 1 kV
-# (tests/test_sim_blocks.py integrates _esd_expr to check it)
+# the ESD current's whole charge per kV: the integral of the standard's
+# current waveform, 146 nC (near the generator's 150 pF at 1 kV, 150 nC;
+# tests/test_sim_blocks.py integrates _esd_expr to check it)
 ESD_Q_PER_KV = 1.4619e-7
 
 
@@ -154,6 +157,14 @@ _STEER_RS = 0.5  # an array's steering diode, ohm, when nothing says
 _VT_25 = 0.025693  # kT/q at 25 C
 
 
+def _secs(t: str) -> float:
+    """A SPICE time ('150n', '80u') in seconds."""
+    m = re.fullmatch(r"([0-9.eE+-]+)([a-zA-Z]*)", t)
+    k = {"": 1, "s": 1, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12,
+         "f": 1e-15}[m.group(2).lower()]
+    return float(m.group(1)) * k
+
+
 def steer_vf(i: float, rs: float = _STEER_RS) -> float:
     """A steering diode's forward drop at current i (A), at 25 C."""
     return _VT_25 * math.log(i / _STEER_IS) + i * rs
@@ -180,6 +191,9 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
         tol[f"vbr_{r}"] = {"lo": float(lo), "hi": vbr,
                            "source": "datasheet VBR min, max assumed"}
     array = c.get("kind") == "array"
+    if array and c.get("bidir"):
+        raise ValueError(f"{c['ref']}: an ESD array's central clamp is "
+                         "unidirectional (bidir is for a single clamp)")
     rs_s = float(c.get("rs_steer") or _STEER_RS)
     if array and c.get("rs_steer") is None:
         dd.assumed.append(f"{c['ref']} steering diodes: IS 1e-12, RS "
@@ -249,15 +263,19 @@ def _array(c, r, line, gnd, nd, it, cj, rs_s, vbr, rd):
              f"Vz{r} {vb} {r}_z 0",
              f"D{r}z {gnd} {r}_z dc_{r}"]
     if c.get("rail") is None:
-        lines.append(f"Rvb{r} {vb} 0 1e9")
+        # the central clamp's own junction, far larger than a steering
+        # diode's: the line still sees about cj to ground
+        lines += [f"Rvb{r} {vb} 0 1e9",
+                  f"Cvb{r} {vb} 0 {max(20 * cj, 1e-12):.6g}"]
     info = {"ref": c["ref"], "r": r, "bidir": False, "vbr": vbr, "rd": rd,
             "array": True, "rs_steer": rs_s}
     return lines, info
 
 
 def _rails(p, nd, dd, params, tol) -> tuple[list[str], list[dict]]:
-    """Each rail in p["rails"]: its DC source behind l_src and its caps
-    lumped at the node with their ESR and ESL."""
+    """Each rail in p["rails"]: its DC source behind l_src and a diode (a
+    regulator sources but cannot sink the charge a strike pumps in), and
+    its caps lumped at the node with their ESR and ESL."""
     lines, out = [], []
     for rl in p.get("rails") or []:
         rr = ident(rl["node"])
@@ -270,11 +288,13 @@ def _rails(p, nd, dd, params, tol) -> tuple[list[str], list[dict]]:
         if l_src is None:
             l_src = 1e-6
             dd.assumed.append(f"rail {rl['node']} supplied through 1 uH (the "
-                              "supply and its trace): it neither sinks nor "
-                              "sources inside the pulse")
-        lines += [f"* rail {rl['node']}",
+                              "supply and its trace): it does not source "
+                              "inside the pulse")
+        lines += [f"* rail {rl['node']}: its supply cannot sink",
+                  f".model dsup_{rr} D(IS=1e-9 N=1 RS=1e-3 CJO=0 TT=0)",
                   f"Vsup{rr} {rr}_src 0 DC {{vsup_{rr}}}",
-                  f"Lsup{rr} {rr}_src {n} {float(l_src):.6g}"]
+                  f"Lsup{rr} {rr}_src {rr}_d {float(l_src):.6g}",
+                  f"Dsup{rr} {rr}_d {n} dsup_{rr}"]
         c = float(rl.get("c") or 0)
         if c > 0:
             esr, esl = rl.get("esr"), rl.get("esl")
@@ -404,10 +424,11 @@ def bench(p: dict) -> dict:
                     m.append(f".meas tran {s}_{r}_iz MAX i(vz{r})")
             if sign > 0:
                 t_end = tran.split()[2]
+                t_mid = f"{_secs(t_end) / 2:.6g}"
                 for rl in rails:
                     m += [f".meas tran {s}_{rl['r']}_vpk MAX v({rl['n']})",
-                          f".meas tran {s}_{rl['r']}_vend FIND v({rl['nc']})"
-                          f" AT={t_end}"]
+                          f".meas tran {s}_{rl['r']}_vend MAX v({rl['nc']})"
+                          f" FROM={t_mid} TO={t_end}"]
             if rail is not None:
                 m.append(f".meas tran {s}_iic_{pol} {agg} i(vic)")
             post = []
@@ -468,6 +489,11 @@ def bench(p: dict) -> dict:
             known = (rail is None or r_on is not None
                      or rnode == rl["node"])
             mname = f"{s}_{rl['r']}_vend"
+            if not rl["c"]:
+                dd.assumed.append(f"rail {rl['node']} under {s}: no caps, so "
+                                  "its rise is reported, not judged (what "
+                                  "else holds it is not in the bench)")
+                continue
             if not known and s == "esd" and rl["c"]:
                 mname = f"esd_{rl['r']}_vend_max"
                 dd.assumed.append(

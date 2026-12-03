@@ -653,38 +653,78 @@ def _bidir(texts, bom: dict | None = None, erow: dict | None = None) -> bool:
                 or any(rx.search(t) for rx in BIDIR for t in texts))
 
 
+VBUS_FN = re.compile(r"^(VBUS\w*|\w*SENSE\w*|\w*DET\w*)$")
+
+
 def _supply_net(bd: Board, c: dict) -> str | None:
-    """The net of an IC's supply: the highest rail on a power-named pin."""
+    """The net of an IC's supply: the highest rail on a power-named pin,
+    leaving out VBUS and sense pins (a USB bridge's VBUS pin senses the
+    bus; its I/O runs from its own supply)."""
     pw = [(bd.rails[p["net"]][0], p["net"]) for p in c["pins"].values()
-          if p["net"] in bd.rails and any(sb.POWER_FN.match(f)
-                                          for f in p["fn"])]
+          if p["net"] in bd.rails
+          and any(sb.POWER_FN.match(f) for f in p["fn"])
+          and not any(VBUS_FN.match(f) for f in p["fn"])]
     return max(pw)[1] if pw else None
 
 
+def _caps_direct(bd: Board, net: str) -> tuple[list[dict], float]:
+    """The caps to ground on net and on nets joined to it by a resistor of
+    1 ohm or less (not through an inductor or ferrite, which is open to
+    an ESD edge) -> (those caps, the uF behind an inductor left out)."""
+    seen, todo = {net}, [net]
+    while todo:
+        n = todo.pop()
+        for e in bd.on.get(n, []):
+            if e["kind"] == "R" and e["value"] <= 1.0:
+                for m in e["nets"]:
+                    if m not in seen:
+                        seen.add(m)
+                        todo.append(m)
+    caps = [e for e in bd.caps_to_ground(net)
+            if any(n in seen for n in e["nets"])]
+    behind = sum(float(e["value"]) for e in bd.caps_to_ground(net)
+                 if e not in caps)
+    return caps, behind * 1e6
+
+
 def _array_rail(bd: Board, comp: dict) -> tuple[dict | None, str]:
-    """An ESD array's rail pin (VBUS / VCC) -> (a protect rails entry or
-    None for an open pin, a note on how it was read). The rail's
-    capacitors are lumped at the pin: the charge a strike leaves there
-    spreads over all of them in microseconds."""
-    nets = sorted({p["net"] for p in comp["pins"].values()
-                   if p["net"] and p["net"] not in bd.gnd
-                   and any(sb.POWER_FN.match(f) for f in p["fn"])})
-    nets = [n for n in nets if not n.startswith("unconnected")
-            and len(bd.pins_on.get(n, [])) > 1]
+    """An ESD array's rail pin (VBUS / VCC, or any pin on a rail) -> (a
+    protect rails entry or None for an open pin, a note on how it was
+    read). The rail's capacitors are lumped at the pin: the charge a
+    strike leaves there spreads over all of them in microseconds."""
+    pins = [p for p in comp["pins"].values() if p["net"] not in bd.gnd
+            and (any(sb.POWER_FN.match(f) for f in p["fn"])
+                 or (p["net"] and bd.volts(p["net"])))]
+    if not pins:
+        return None, ("it has no connected rail pin: the clamp alone takes "
+                      "the strike")
+    nets = sorted({p["net"] for p in pins
+                   if p["net"] and not p["net"].startswith("unconnected")
+                   and len(bd.pins_on.get(p["net"], [])) > 1})
     if not nets:
         return None, ("its rail pin is open: the clamp alone takes the "
                       "strike")
-    n = nets[0]
-    v = bd.volts(n)
-    if not v or v <= 0:
-        return None, (f"its rail pin's net {n} has no known voltage: "
+    known = sorted((bd.volts(n), n) for n in nets
+                   if bd.volts(n) and bd.volts(n) > 0)
+    if not known:
+        return None, (f"its rail pin's net {nets[0]} has no known voltage: "
                       "modelled as open (the clamp alone takes the strike, "
                       "the worse case for the line)")
-    caps = bd.caps_to_ground(n)
+    v, n = known[-1]
+    more = (f" (of {', '.join(nets)}, the highest)" if len(nets) > 1
+            else "")
+    caps, behind = _caps_direct(bd, n)
     c = sum(float(x["value"]) for x in caps)
+    far = (f"; {behind:.3g} uF behind an inductor or ferrite not counted"
+           if behind else "")
+    if not c:
+        return None, (f"its rail pin on {n}{more} has no capacitor before "
+                      f"an inductor or ferrite{far}: modelled as open (the "
+                      "clamp alone takes the strike, the worse case for the "
+                      "line; the rail's rise is not judged)")
     return ({"node": n, "v": v, "c": c},
-            f"its rail pin on {n} ({v:g} V) with {len(caps)} capacitor(s), "
-            f"{c * 1e6:.3g} uF, lumped at the pin")
+            f"its rail pin on {n}{more} ({v:g} V) with {len(caps)} "
+            f"capacitor(s), {c * 1e6:.3g} uF, lumped at the pin{far}")
 
 
 def find_protect(bd: Board, skipped: list) -> list[dict]:
@@ -788,7 +828,8 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                 "rail": None if (power or ic is None)
                 else sb.ic_supply(bd.comps[ic], bd.rails)}
         if arail and prot["rail"] is not None and \
-                bd.same(_supply_net(bd, bd.comps[ic]), arail["node"]):
+                bd.same(_supply_net(bd, bd.comps[ic]), arail["node"]) and \
+                abs(prot["rail"] - arail["v"]) < 1e-6:
             # the IC's own diodes go to the rail the strike pumps
             prot["rail_node"] = arail["node"]
         if prot["rail"] is None and not power and ic:
