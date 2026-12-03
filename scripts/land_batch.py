@@ -131,7 +131,9 @@ bad set or cache.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
+import itertools
 import json
 import re
 import subprocess
@@ -340,6 +342,13 @@ def value_listing(value: str, store: Path, table: Path | None = None,
             if got:
                 return got, why
             if "gate" not in info:
+                # land only: the Value plus a suffix its maker's part-number
+                # grammar reads whole (`suffix_grammar`)
+                got, gwhy = grammar_listing(value, hits, footprints, info)
+                if got:
+                    return got, gwhy
+                why = "; ".join(w for w in (why, gwhy) if w)
+            if "gate" not in info:
                 info["gate"] = no_listing_gate(value, hits)
             return None, amb.no_exact_why(value, hits) + (f"; {why}" if why else "")
         kept, why = by_footprint(near, footprints)
@@ -448,6 +457,125 @@ def near_suffix(value: str, hit: dict) -> str:
     return ""
 
 
+# A maker's part-number grammar: what a listing's MPN may add to a Value
+# that names the device and nothing after it, read whole from that maker's
+# ordering information. (brand aliases, then the suffix's parts in order:
+# each a tuple of choices, '' where the part may be left out; the first two
+# name the part (grade, package), the rest say only RoHS or packing, so rows
+# that differ only there are one part, source.) Land only, as for
+# NEAR_GRADES: a grade can change ratings, so abs_max_batch never takes
+# these. A maker whose grammar no page here gives is left out.
+SUFFIX_GRAMMARS = (
+    # TI, "Interpreting TI Logic part numbers" (SLYB236,
+    # https://www.ti.com/lit/ml/slyb236/slyb236.pdf): the package type (D, DW,
+    # PW, RHL ...), then R large tape and reel, T small, blank tube; E4 and G4
+    # orderables are the same device ("no difference in performance"). The
+    # temperature letter before the package as each datasheet's Package
+    # Option Addendum gives it, e.g. TLV320AIC3104
+    # (https://www.ti.com/lit/ds/symlink/tlv320aic3104.pdf): IRHBR and IRHBT,
+    # VQFN (RHB), large and small T&R, -40 to 85 C. Only I is cited, so only I.
+    (("texas instruments",),
+     (("", "I"), TI_PACKAGES, ("", "R", "T"), ("", "E4", "G4")),
+     "TI SLYB236; datasheet Package Option Addendum"),
+    # ADI, each data sheet's Ordering Guide (www.analog.com/media/en/
+    # technical-documentation/data-sheets/, read at web.archive.org):
+    # AD724: JR, JR-REEL, JR-REEL7 (R-16 SOIC); AD7243 rev B: ANZ, BNZ (N-16
+    # PDIP), ARZ, ARZ-REEL (RW-16 SOIC_W), BQ (Q-16 CERDIP), "Z = RoHS
+    # Compliant Part"; AD8615/AD8616/AD8618 rev G: AUJZ-R2, -REEL, -REEL7
+    # (UJ-5 TSOT-23), ARMZ (RM-8 MSOP), ARZ (R-8 SOIC_N), ARUZ (RU-14 TSSOP).
+    # Grade then package letters, Z, then packing; -RL and -RL7 as PACKING has
+    # them. Grades K and S and packages CP and P are not in a guide read here.
+    (("analog devices",),
+     (("J", "A", "B"), ("R", "RU", "RM", "N", "Q", "UJ"), ("", "Z"),
+      ("", "-REEL", "-REEL7", "-RL", "-RL7", "-R2")),
+     "ADI data sheet Ordering Guides: AD724, AD7243 rev B, AD8615/16/18 rev G"),
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _grammar_cores(parts: tuple) -> dict[str, frozenset]:
+    """Each suffix the grammar spells -> the (grade + package) cores that
+    spell it; more than one is a suffix read two ways."""
+    out: dict[str, set] = {}
+    for combo in itertools.product(*parts):
+        out.setdefault("".join(combo), set()).add("".join(combo[:2]))
+    return {k: frozenset(v) for k, v in out.items()}
+
+
+def suffix_grammar(value: str, hit: dict) -> str:
+    """The grade-and-package core of what the listing's MPN adds to the
+    Value, when the listing's brand is a maker in SUFFIX_GRAMMARS, the first
+    thing added is a letter (AD724 is not AD7245AQ) and that maker's
+    grammar reads all of it one way only; else ''."""
+    from mpn_decode import norm
+    v, m = norm(value), norm(hit.get("mpn"))
+    if not (m.startswith(v) and len(m) > len(v) and m[len(v)].isalpha()):
+        return ""
+    rest = m[len(v):]
+    for brands, parts, _ in SUFFIX_GRAMMARS:
+        if _brand_in(hit, brands):
+            cores = _grammar_cores(parts).get(rest, frozenset())
+            if len(cores) == 1:
+                return next(iter(cores))
+    return ""
+
+
+def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, int]],
+                    info: dict | None = None) -> tuple[dict | None, str]:
+    """(the lowest-LCSC listing, why) of the one part (`suffix_grammar`
+    core) among the maker's listings of the Value that name a datasheet and
+    whose package every footprint fits, its packing-only twins one with it;
+    else (None, why, or '' when no listing's suffix reads whole). Two parts
+    that fit, or a twin in a package that does not, is suffix_ambiguous.
+    Never for a family with a table of its own, nor for a Value whose rows
+    come from more than one maker (multi_maker)."""
+    import dsresolve
+    from mpn_decode import norm
+    info = {} if info is None else info
+    # a family with a table of its own (PACKAGE_CODES, NEAR_GRADES) is read
+    # by that table only: a code left out there has no drawing to land on
+    if any(re.fullmatch(t[1], norm(value)) for t in (*PACKAGE_CODES, *NEAR_GRADES)):
+        return None, ""
+    rows = [(h, c) for h in hits if h.get("datasheet") and (c := suffix_grammar(value, h))]
+    if not rows:
+        return None, ""
+    # brand equals maker: a Value another maker also lists (second-sourced,
+    # LM358) has no one maker whose grammar it is
+    makers = dsresolve.load_makers()
+    who = set()
+    for h, _ in _family_rows(value, hits):
+        brand = (h.get("brand") or "").strip()
+        if brand and brand not in NOT_MAKERS:
+            m, _ = dsresolve.maker_of(h.get("mpn"), brand, makers)
+            who.add(m["name"] if m else brand.lower())
+    if len(who) > 1:
+        return None, ""
+    fits = {id(h) for h, _ in rows if by_footprint([h], footprints)[0]}
+    cores = sorted({c for h, c in rows if id(h) in fits})
+    if not cores:
+        info["gate"] = "other:suffix_footprint_misfit"
+        return None, (f"{len(rows)} maker "
+                      + ("listing" if len(rows) == 1 else "listings")
+                      + " read by its part-number grammar, none in a package its "
+                      "footprint fits")
+    twins = [h for h, c in rows if c == cores[0]]
+    if len(cores) > 1 or any(id(h) not in fits for h in twins):
+        info["gate"] = "other:suffix_ambiguous"
+        return None, ("its part-number grammar reads "
+                      + (", ".join(cores) + " all in packages its footprint fits"
+                         if len(cores) > 1 else
+                         f"{cores[0]} in packages its footprint does not all fit"))
+    best = sorted(twins, key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))[0]
+    return best, (f"{best.get('package')}, suffix {norm_rest(value, best)} read by "
+                  f"its maker's part-number grammar as {cores[0]}, the one part "
+                  "its footprint fits")
+
+
+def norm_rest(value: str, hit: dict) -> str:
+    from mpn_decode import norm
+    return norm(hit.get("mpn"))[len(norm(value)):]
+
+
 def by_footprint(rows: list[dict], footprints: list[tuple[str, int]]
                  ) -> tuple[list[dict], str]:
     """The rows (in their order) of the one package every footprint fits,
@@ -471,8 +599,22 @@ def by_footprint(rows: list[dict], footprints: list[tuple[str, int]]
         if not (d["family"] or d["chip"]):
             return [], f"the package {r.get('package') or '(none)'} is not read"
         groups.setdefault(tuple(sorted(d.items())), []).append(r)
-    fit = [g for k, g in groups.items()
-           if all(not pkgname.compare(dict(k), d, pads) for d, pads in foots)]
+    fit = {k: g for k, g in groups.items()
+           if all(not pkgname.compare(dict(k), d, pads) for d, pads in foots)}
+    # one package under a short name and a fuller one (TQFP-144 and
+    # TQFP-144(20x20)): when every fitting name states only what one of them
+    # states, and the same, and every footprint states the same too what the
+    # fuller name adds, they are that one. 14x14 and 20x20 stay two, and so
+    # do SOIC-8 and SOIC-8-208mil on a footprint that names no width (a bare
+    # SOIC-8 is most often the 150 mil one)
+    said = {k: {(a, v) for a, v in k if v is not None} for k in fit}
+    top = [k for k in fit if all(said[o] <= said[k] for o in fit)]
+    shown = len(top) == 1 and all(
+        d.get(a) == v for d, _ in foots for o in fit for a, v in said[top[0]] - said[o])
+    merged = len(fit) if len(fit) > 1 and shown else 0
+    if merged:
+        fit = {top[0]: [r for r in rows if any(r in g for g in fit.values())]}
+    fit = list(fit.values())
 
     def names(gs) -> str:
         return ", ".join(sorted({r.get("package") or "" for g in gs for r in g}))
@@ -482,7 +624,9 @@ def by_footprint(rows: list[dict], footprints: list[tuple[str, int]]
             return fit[0], (f"its one package, listed under {spell} "
                             + ("name" if spell == 1 else "names"))
         return fit[0], (f"of {len(groups)} packages listed"
-                        + (f" ({spell} names)" if spell != len(groups) else ""))
+                        + (f" ({spell} names)" if spell != len(groups) else "")
+                        + (f", {merged} of them one package named more and less fully"
+                           if merged else ""))
     if not fit:
         return [], f"its footprint fits none of them ({names(groups.values())})"
     return [], f"its footprint fits more than one ({names(fit)})"
