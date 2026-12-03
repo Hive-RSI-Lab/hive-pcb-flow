@@ -265,11 +265,13 @@ def test_esd_array_pumps_its_rail_by_the_strike_charge():
 def test_esd_array_on_a_small_rail_is_a_finding():
     """1 uF takes the whole 1.17 uC to 6.2 V, over a 5.5 V maximum. The
     pin's own diodes to its 3.3 V supply share the charge by an r_on
-    nobody gave, so the rail is judged as if it took all of it."""
+    nobody gave, so the rail is judged as if it took all of it. The pin
+    sits on the line itself, so its diodes take amps at both ends of the
+    r_on range: that is a finding too (#1684)."""
     out = _array_on_rail(1e-6, {"node": "L", "rail": 3.3})
     assert out["status"] == "finding"
     bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
-    assert bad == {"esd__5v_vend_max"}, out["checks"]
+    assert bad == {"esd__5v_vend_max", "esd_iic_pk"}, out["checks"]
     assert out["nominal"]["esd__5v_vend_max"] == pytest.approx(
         5.0 + 8 * protect.ESD_Q_PER_KV / 1e-6)
 
@@ -279,7 +281,9 @@ def test_esd_array_the_issue_s_own_case():
     assumed), 8 kV on the line, the IC's own diodes on the same rail. The
     rail keeps the strike's charge, 5 V + Q/C, and that is a finding. The
     datasheet's 17 V is at 5 A 8/20 (the test above), not at the 30 A
-    peak of an 8 kV strike: the line's peak here is reported."""
+    peak of an 8 kV strike: the line's peak here is reported. The IC's
+    pin on the bare line takes more than its HBM peak at both ends of the
+    r_on range (#1684)."""
     out = _array_on_rail(1e-6, {"node": "L", "rail": 5.0,
                                 "rail_node": "+5V"}, esl=None)
     assert "run_errors" not in out, out.get("run_errors")
@@ -288,7 +292,81 @@ def test_esd_array_the_issue_s_own_case():
     assert n["esd__5v_vend"] - 5.0 == pytest.approx(q / 1e-6, rel=0.15)
     assert out["status"] == "finding"
     bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
-    assert bad == {"esd__5v_vend"}, out["checks"]
+    assert bad == {"esd__5v_vend", "esd_iic_pk"}, out["checks"]
+
+
+def _pin_behind(r, **prot):
+    """#1684: the IC's pin P behind a series r from the protected line,
+    the array's rail on 100 uF so only the pin is judged."""
+    return run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "P", "rail": 3.3, **prot},
+        "parts": [{"ref": "R1", "kind": "R", "nodes": ["L", "P"],
+                   "value": r}],
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": "+5V"}],
+        "rails": [{"node": "+5V", "v": 5.0, "c": 100e-6, "vmax": 5.5}],
+        "v_work": 5.0, "esd": {"kv": 8}, "surge": None})
+
+
+def _iic(out):
+    return [c for c in out["checks"] + out.get("reported_checks", [])
+            if c["measure"] == "esd_iic_pk"]
+
+
+def test_esd_pin_judged_across_its_r_on_range():
+    """#1684: the pin's diodes are judged at both ends of R_ON_ENDS, each
+    end's source in the note. 50 ohm keeps the pin under its 2 kV HBM
+    peak (1.33 A) even at 1.15 ohm: a pass. 10 ohm is over it even at
+    11.3 ohm: a finding. 40 ohm straddles (about 1.46 A at the low end,
+    1.18 A at the high): reported, not judged, naming the end that
+    failed."""
+    lo, hi = protect.R_ON_ENDS
+    out = _pin_behind(50)
+    (c,) = _iic(out)
+    assert c["ok"] is True and out["status"] == "pass"
+    assert c["ends"]["at"] == [f"r_on {lo:g} ohm", f"r_on {hi:g} ohm"]
+    assert "SLAA530B" in c["ends"]["what"] and "Ward" in c["ends"]["what"]
+    # the pass says what it assumed: the HBM and the range, with sources
+    assert "assumed" in c["why"] and c["ends"]["what"] in c["why"]
+    out = _pin_behind(10)
+    (c,) = _iic(out)
+    assert c["ok"] is False and out["status"] == "finding"
+    assert out["nominal"]["esdhi_iic_pk"] > 4 / 3
+    out = _pin_behind(40)
+    assert not any(c["measure"] == "esd_iic_pk" for c in out["checks"])
+    (c,) = out["reported_checks"]
+    assert c["ok"] is None and c["straddle"]
+    assert out["status"] == "reported"  # the other bounds pass: not a pass
+    assert out["nominal"]["esd_iic_pk"] > 4 / 3 > out["nominal"][
+        "esdhi_iic_pk"]
+    assert c["note"].startswith(
+        f"reported, not judged: fails at r_on {lo:g} ohm, passes at "
+        f"r_on {hi:g} ohm")
+
+
+def test_esd_pin_r_on_range_none_is_reported():
+    """#1684: r_on_range None is the old way: no range, so the pin's
+    current is reported, never judged; the range's own deck is not run."""
+    out = _pin_behind(10, r_on_range=None)
+    assert not _iic(out)
+    assert "esdhi_iic_pk" not in out["nominal"]
+    assert out["nominal"]["esd_iic_pk"] > 4 / 3
+
+
+def test_esd_pin_given_range_names_its_source_and_given_r_on_no_range():
+    """A given r_on_range carries its r_on_src into the verdict (or says
+    none was given); a given r_on is the pin's own, so no range runs."""
+    out = _pin_behind(50, r_on_range=[2, 20], r_on_src="vendor TLP, x")
+    (c,) = _iic(out)
+    assert c["ends"]["what"] == ("pin r_on 2 to 20 ohm (r_on_range: "
+                                 "vendor TLP, x)")
+    assert c["ends"]["what"] in c["why"]
+    (c,) = _iic(_pin_behind(50, r_on_range=[2, 20]))
+    assert "source not given" in c["why"]
+    out = _pin_behind(50, r_on=3.0)
+    assert not any(k.startswith("esdhi_") for k in out["nominal"])
+    assert not any(c.get("ends") for c in out["checks"])
 
 
 def test_esd_array_rail_supply_cannot_sink_the_charge():

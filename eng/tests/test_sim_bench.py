@@ -508,3 +508,84 @@ def test_a_bad_op_guard_is_a_spec_error(g):
 def test_the_op_key_leaves_out_only_ac_values(a, b, same):
     k = [B._op_key(f"* t\n{d}\n.op\n.end\n") for d in (a, b)]
     assert (k[0] == k[1]) is same
+
+
+def two_ends(k, lo, hi_lost=False, extra=()):
+    """vout at one end of a range and vhi = k vout at the other, both
+    bounded below by lo * vin / 2 (vhi never comes back with hi_lost)."""
+    def fn(p):
+        v = divider(p)["vout"]
+        return {"vout": v} if hi_lost else {"vout": v, "vhi": k * v}
+    s = spec(analyses=[{"name": "op", "deck": ".meas op vout FIND v(o)"},
+                       {"name": "hi", "deck": ".meas op vhi FIND v(h)"}],
+             bounds=[{"measure": "vout", "min": f"{lo}*vin/2", "why": "w",
+                      "ends": {"measure": "vhi", "what": "k 1..k (src)",
+                               "at": ["k 1", f"k {k}"]}}, *extra])
+    return B.run_bench(s, solver=Fake(fn), workers=1)
+
+
+def test_ends_that_both_pass_pass_with_the_worse_margin():
+    r = two_ends(1.5, 0.9)
+    assert r["status"] == "pass" and "reported_checks" not in r
+    c = r["checks"][0]
+    lo = 10 * 990 / (1010 + 990)
+    assert c["margin"] == pytest.approx(lo - 4.5, rel=1e-9)
+    assert c["min"] == pytest.approx(lo, rel=1e-9)  # the same end's
+    e = c["ends"]
+    assert e["measure"] == "vhi" and e["judged_at"] == "k 1"
+    assert [x["ok"] for x in e["each"]] == [True, True]
+    assert e["what"] == "k 1..k (src)" and "note" not in c
+    assert blocks.flat_result(r)["vout_headroom"] == c["margin"]
+
+
+def test_ends_that_both_fail_are_a_finding_shown_at_the_worse_end():
+    r = two_ends(0.5, 1.1)
+    assert r["status"] == "finding"
+    c = r["checks"][0]
+    e = c["ends"]
+    assert c["ok"] is False and [x["ok"] for x in e["each"]] == [False] * 2
+    # every number is the worse end's (vhi = vout / 2), not a mix
+    assert e["judged_at"] == "k 0.5" and c["measure"] == "vout"
+    assert c["margin"] == pytest.approx(e["each"][1]["margin"])
+    assert c["nom"] == pytest.approx(e["each"][1]["nom"])
+    assert c["min"] - c["lo_bound"] == pytest.approx(c["margin"])
+
+
+def test_ends_that_straddle_the_bound_are_reported_naming_the_failed_end():
+    r = two_ends(0.5, 0.9)           # vout passes, vhi = vout / 2 fails
+    assert r["status"] == "reported" and r["checks"] == []
+    c, = r["reported_checks"]
+    assert c["ok"] is None and c["straddle"]
+    assert c["ends"]["judged_at"] == "k 0.5"
+    assert c["note"].startswith("reported, not judged: fails at k 0.5, "
+                                "passes at k 1 (k 1..k (src))")
+
+
+def test_a_straddle_keeps_the_result_from_passing():
+    """Another bound passing does not make a straddled result a pass: it
+    is reported, and a finding elsewhere still makes it a finding."""
+    ok = {"measure": "vout", "max": "vin", "why": "w2"}
+    r = two_ends(0.5, 0.9, extra=[ok])
+    assert [c["ok"] for c in r["checks"]] == [True]
+    assert r["status"] == "reported" and len(r["reported_checks"]) == 1
+    r = two_ends(0.5, 0.9, extra=[{**ok, "max": "0.1*vin"}])
+    assert r["status"] == "finding"
+
+
+def test_an_end_that_did_not_come_back_is_a_finding_not_a_straddle():
+    """The high end's run lost its measure: not "fails at" that end, and
+    not reported, but a finding naming the lost end, as a lost measure
+    is (a point that did not run is not a pass)."""
+    r = two_ends(1.5, 0.9, hi_lost=True)
+    assert r["status"] == "finding" and "reported_checks" not in r
+    c, = r["checks"]
+    assert c["ok"] is False and not c.get("straddle")
+    assert c["ends"]["judged_at"] == "k 1.5"
+    assert c["note"].endswith("at k 1.5") and "fails at" not in c["note"]
+
+
+def test_ends_with_an_unknown_measure_is_a_spec_error():
+    s = spec(bounds=[{"measure": "vout", "min": 1,
+                      "ends": {"measure": "nope"}}])
+    with pytest.raises(ValueError, match="nope"):
+        B.validate(s)

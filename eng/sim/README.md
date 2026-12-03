@@ -42,6 +42,12 @@ corner that set it, not a veto. Every default a block fills in is listed in
   what did run is `ok: null` ("not judged"), never `ok: true`. A bound
   that already fails stays a finding. `sim_blocks.py` reports unjudged
   checks as findings with `"unjudged": true`.
+- **A range the design leaves open is judged at both ends.** A bound with
+  `ends` (e.g. a protected pin's ESD r_on, `blocks/protect.py`) passes
+  only if both ends pass and is a finding only if both fail; a straddle
+  goes to `reported_checks`, its note naming the failed end, and the
+  result is `reported`, not `pass`. The bound's `why` names the range and
+  its source. An end whose measure did not come back is a finding.
 - **Single supply.** A vendor op-amp needs its input at mid-rail.
   `stage.py` biases the source there, or the output sits at a rail and the
   gain reads wrong.

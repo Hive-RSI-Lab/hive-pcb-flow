@@ -50,8 +50,15 @@ Spec (every key but id and analyses optional):
                 converge.op_retried / op_rescued / false_point count
                 them. A run whose own .op fails or lacks a vector is not
                 checked, and a warning counts those
-    bounds      [{"measure", "min"?, "max"?, "why"}]; min/max may be an
-                expression over params ("0.97*vout")
+    bounds      [{"measure", "min"?, "max"?, "why", "ends"?}]; min/max may
+                be an expression over params ("0.97*vout"). "ends":
+                {"measure", "what", "at": [this end, that end]} judges a
+                quantity the design does not fix at the two ends of a
+                range ("what": the range and its source, run as two
+                measures): it passes only if both pass, is a finding only
+                if both fail, and, when they straddle the bound, is
+                reported, not judged (in result "reported_checks", with a
+                note naming the end that failed)
     models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
     assumed     ["what was not read from the design", ...]
 
@@ -68,11 +75,19 @@ Post steps (Python on returned vectors, each adds one measure):
 Result:
     {"schema", "id", "kind",
      "status": "pass"|"finding"|"unjudged"|"reported"|"error",
-     ("reported": it ran but the spec gave no bounds to judge; "unjudged":
+     ("reported": it ran but the spec gave no bounds to judge, or a bound
+     straddled its range (see "ends"); "unjudged":
      no bound failed, but a varied point did not run or a sensitivity is
      unknown, so a bound's check has ok None and a "not judged" note),
      "checks": [{"measure", "nom", "min", "max", "lo_bound", "hi_bound",
-                 "margin", "margin_rel", "ok", "why", "note"?}],
+                 "margin", "margin_rel", "ok", "why", "note"?, "ends"?}],
+     ("ends": the other end's "measure", the range's "what" and "at",
+     "judged_at": the end whose nom, min, max and margin the check shows
+     (the worse, the failed or the lost one), "each": both ends' "nom",
+     "min", "max", "margin", "ok"; an end whose measure did not come back
+     makes the check a finding, as a lost measure is),
+     "reported_checks"?: [checks whose ends straddled their bound; a
+     result with one, and no finding or unjudged check, is "reported"],
      "nominal": {measure: value}, "spread": eng.tolerance rows,
      "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
      "converge"?: {"retried", "rescued", "fallback"?, "false_point"?,
@@ -214,9 +229,13 @@ def validate(spec: dict) -> None:
     for k in spec.get("params", {}):
         deck_mod.check_param_name(k)
     for b in spec.get("bounds", []):
-        if b["measure"].lower() not in seen:
-            raise ValueError(f"{spec['id']}: bound on {b['measure']!r}, "
-                             "which no analysis measures")
+        for m in (b["measure"], (b.get("ends") or {}).get("measure")):
+            if m is not None and m.lower() not in seen:
+                raise ValueError(f"{spec['id']}: bound on {m!r}, "
+                                 "which no analysis measures")
+        if b.get("ends") is not None and not b["ends"].get("measure"):
+            raise ValueError(f"{spec['id']}: bound on {b['measure']!r} has "
+                             "ends with no measure")
     for g in spec.get("op_guard") or []:
         lo, hi = g.get("min"), g.get("max")
         if not g.get("vector") or not all(
@@ -666,6 +685,55 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
     return c
 
 
+def _join_ends(c: dict, c2: dict, e: dict) -> dict:
+    """One check from the same bound at the two ends of a range (c at the
+    first, c2 at the second): a pass only if both pass, a finding only if
+    both fail; a straddle is reported (ok None, "straddle"), naming the end
+    that failed. Its numbers (nom, min, max, margin) are all one end's,
+    "ends"."judged_at": the worse end, the failed one in a straddle, the
+    lost one when an end did not come back (a finding, as a lost measure
+    is); "ends"."each" holds both."""
+    at = list(e.get("at") or [c["measure"], c2["measure"]])
+    pair = (c, c2)
+    a, b = c["ok"], c2["ok"]
+
+    def worse():
+        m = [x.get("margin") for x in pair]
+        return 1 if m[1] is not None and (m[0] is None or m[1] < m[0]) \
+            else 0
+    if c.get("nom") is None or c2.get("nom") is None:
+        i = 0 if c.get("nom") is None else 1
+        note = f"{pair[i].get('note') or 'did not come back'} at {at[i]}"
+    elif a is b and a is not None:
+        i, note = worse(), None
+    elif {a, b} == {True, False}:
+        i = 0 if a is False else 1
+        note = (f"reported, not judged: fails at {at[i]}, passes at "
+                f"{at[1 - i]} ({e.get('what', '')})")
+    else:  # an end's edge run failed: neither a pass nor a finding
+        i = 0 if a is None else 1
+        rest = ("neither end judged" if a is None and b is None else
+                f"{at[1 - i]} {'passes' if pair[1 - i]['ok'] else 'fails'}")
+        note = f"{pair[i].get('note') or 'not judged'} at {at[i]}; {rest}"
+    out = {**pair[i], "measure": c["measure"],
+           "ends": {"measure": c2["measure"], "what": e.get("what", ""),
+                    "at": at, "judged_at": at[i],
+                    "each": [{k: x.get(k) for k in ("nom", "min", "max",
+                                                     "margin", "ok")}
+                             for x in pair]}}
+    out.pop("note", None)
+    if c.get("nom") is None or c2.get("nom") is None:
+        out.update(ok=False, note=note)
+    elif a is b and a is not None:
+        if pair[i].get("note"):
+            out["note"] = pair[i]["note"]
+    elif {a, b} == {True, False}:
+        out.update(ok=None, straddle=True, note=note)
+    else:
+        out.update(ok=None, note=note)
+    return out
+
+
 def _monte_carlo(spec: dict, params: dict, run: "_Runner", n: int,
                  seed: int, nominal: dict) -> dict:
     """n draws on top of a worst-case run: per-measure statistics and the
@@ -744,10 +812,23 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
                   for m, v in nominal.items()}
     vals, temp = _point_params(spec, nominal_pt)
     env = {**vals, "temp": temp, **nominal}
-    checks = [_check(b, spread.get(b["measure"].lower(),
-                                   {"nom": nominal.get(b["measure"].lower())}),
-                     env, run.missing.get(b["measure"].lower(), 0))
-              for b in spec.get("bounds", [])]
+    def check(b, m):
+        m = m.lower()
+        return _check({**b, "measure": m},
+                      spread.get(m, {"nom": nominal.get(m)}), env,
+                      run.missing.get(m, 0))
+
+    checks, straddled = [], []
+    for b in spec.get("bounds", []):
+        c = check(b, b["measure"])
+        if b.get("ends"):
+            c = _join_ends(c, check(b, b["ends"]["measure"]), b["ends"])
+            if c.get("straddle"):
+                straddled.append(c)
+                continue
+        checks.append(c)
+    if straddled:
+        out["reported_checks"] = straddled
     out.update(nominal=nominal, spread=spread, checks=checks,
                runs=run.runs, warnings=run.warnings[:8],
                elapsed_s=round(time.monotonic() - t0, 3))
@@ -779,10 +860,11 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
         if run.errors:
             out["run_errors"] = sorted(set(run.errors))[:8]
         # nothing judged is not a pass: the measures are there to read
-        out["status"] = ("reported" if not checks else "finding"
-                         if any(c["ok"] is False for c in checks)
+        # a straddled bound is not a pass either: it is reported
+        out["status"] = ("finding" if any(c["ok"] is False for c in checks)
                          else "unjudged" if any(c["ok"] is None
                                                 for c in checks)
+                         else "reported" if straddled or not checks
                          else "pass")
     return out
 
