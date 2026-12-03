@@ -16,6 +16,12 @@ through the full-run recipe's P0-P4 with a fresh agent, and prints per brief:
                   adapter to re-run (sim_claimed: the agent's own count)
   sim_benches     testbenches in kicad/sims with a bounds sidecar, and how
                   many pass when re-run here (sim_pass)
+  sim_guard       ok / miss / n/a: a board with a regulator, an op-amp or
+                  comparator, or an analog input (thermistor, ADC/AIN pin) is
+                  due a simulation, so the run must have spawned sim-analyst
+                  and left a testbench or a sim_blocks report (sim_due lists
+                  the parts; null with no netlist). A miss is a coverage
+                  loss, so a faster run with one is not a speed win.
   seeded_catch    seeded-bug catch rate from pcb-flow-design-schem's bench
                   (scripts/seeded_bench.py in the benched checkout, run once;
                   null when the checkout has none; --seeded CMD overrides,
@@ -690,6 +696,7 @@ def time_breakdown(run: Path, wall: float) -> dict:
     done: dict[str, list] = {}      # tool_use_id -> its span
     notified: dict[str, float] = {}  # tool_use_id -> task_notification time
     result = {}
+    roles: set[str] = set()         # pcb-flow role agents spawned
     path = run / "events.jsonl"
     if not path.is_file():
         return {}
@@ -721,6 +728,10 @@ def time_breakdown(run: Path, wall: float) -> dict:
                 continue
             if c.get("type") == "tool_use" and c.get("id"):
                 started[c["id"]] = (t, label(c), parent)
+                if c.get("name") in ("Agent", "Task"):
+                    r = role(c.get("input") or {})
+                    if r:
+                        roles.add(r)
             elif c.get("type") == "tool_result" and c.get("tool_use_id") in started:
                 tid = c["tool_use_id"]
                 s, lab, par = started.pop(tid)
@@ -751,6 +762,7 @@ def time_breakdown(run: Path, wall: float) -> dict:
     usage = result.get("usage") or {}
     return {"tool_s": round(merged, 1), "model_s": round(max(wall - merged, 0), 1),
             "by_tool": dict(sorted(by.items(), key=lambda kv: -kv[1])[:40]),
+            "roles": sorted(roles),
             "turns": result.get("num_turns"), "cost_usd": result.get("total_cost_usd"),
             "tokens_out": usage.get("output_tokens"),
             "result": (result.get("result") or "")[-600:]}
@@ -766,6 +778,93 @@ def label(c: dict) -> str:
     if name in ("Agent", "Task"):
         return f"{name}:{inp.get('subagent_type') or inp.get('description', '')[:30]}"
     return name
+
+
+_ROLE_RE = re.compile(r"`([a-z][\w-]*)` role agent|agents/([a-z][\w-]*)\.md")
+
+
+def role(inp: dict) -> str | None:
+    """The pcb-flow role a spawn runs: its subagent_type when that names one,
+    else the role its prompt names ("the pcb-flow `sim-analyst` role agent",
+    or the agents/<role>.md it is told to read)."""
+    st = inp.get("subagent_type")
+    if st and st not in ("general-purpose", "Explore", "Plan"):
+        return st
+    m = _ROLE_RE.search((inp.get("prompt") or "")[:600])
+    return (m.group(1) or m.group(2)) if m else None
+
+
+# A board with one of these is due a simulation (sim_guard). Pin names, as
+# netlist_audit reads a regulator or an amplifier: a converter pin, or an
+# input and an output supply pin (LDO VIN/VOUT); two amplifier inputs; an
+# ADC/AIN pin or a thermistor. Passives, diodes and connectors never count.
+_PASSIVE_REF = re.compile(r"^(R|RN|C|L|FB|F|D|LED|TP|JP|SJ|H|MH|J|P|CN|X|SW|K|Y|NT)\d")
+_CONVERTER_PIN = re.compile(r"^(SW\d*|LX\d*|FB\d*|VFB|BOOT|BST)$")
+_SUPPLY_IN_PIN = re.compile(r"^(P?VIN\d*|IN\d?)$")
+_SUPPLY_OUT_PIN = re.compile(r"^(VOUT\d*|OUT\d?)$")
+_ADC_PIN = re.compile(r"(^|[/_])(ADC\d*|AIN\d*)(_|\d|$)", re.I)
+_THERMISTOR = re.compile(r"NTC|thermistor", re.I)
+# an analog net by its name (a sensor off-board on a connector: the divider
+# and filter on the board are the front end)
+_ANALOG_NET = re.compile(r"(^|[/_])(NTC|PTC|THERM\w*|TEMP|ADC\d*|AIN\d*|"
+                         r"[IV]?SENSE|[IV]?SNS|VMON|IMON)(\d|[_+-]|$)", re.I)
+
+
+def analog_content(ws: Path) -> dict | None:
+    """{regulator|amplifier|analog_input: [refs]} for the board's fitted
+    parts; None when there is no netlist to read."""
+    path = netlist_path(ws)
+    if not path:
+        return None
+    import netlist_audit  # noqa: PLC0415 - sexpdata: only the venv has it
+    from netlist_audit import _AMP_IN_RE  # noqa: PLC0415
+    nl = netlist_audit.parse_netlist(path)
+    pins: dict[str, set] = {}
+    for members in nl["nets"].values():
+        for m in members:
+            if m.get("ref") and m.get("pinfunction"):
+                pins.setdefault(m["ref"], set()).add(str(m["pinfunction"]).upper())
+    due: dict[str, list] = {}
+    for ref, comp in sorted(nl["components"].items()):
+        if comp.get("dnp"):
+            continue
+        text = " ".join(str(x) for x in (comp.get("value"), comp.get("libdesc"),
+                                         *(comp.get("libsource") or ())) if x)
+        if re.match(r"^(TH|RT|NTC)\d", ref) or (ref[:1] == "R" and _THERMISTOR.search(text)):
+            due.setdefault("analog_input", []).append(ref)
+            continue
+        if _PASSIVE_REF.match(ref):
+            continue
+        ps = pins.get(ref, set())
+        if any(_CONVERTER_PIN.match(p) for p in ps) or (
+                any(_SUPPLY_IN_PIN.match(p) for p in ps)
+                and any(_SUPPLY_OUT_PIN.match(p) for p in ps)):
+            due.setdefault("regulator", []).append(ref)
+        if sum(1 for p in ps if _AMP_IN_RE.match(p)) >= 2:
+            due.setdefault("amplifier", []).append(ref)
+        if any(_ADC_PIN.search(p) for p in ps):
+            due.setdefault("analog_input", []).append(ref)
+    for net, members in sorted(nl["nets"].items()):
+        rc = sorted({m["ref"] for m in members if re.match(r"^(R|C)\d", m.get("ref") or "")
+                     and not nl["components"].get(m["ref"], {}).get("dnp")})
+        if rc and _ANALOG_NET.search(net):
+            due.setdefault("analog_input", []).append(f"{net.lstrip('/')}({','.join(rc)})")
+    return due
+
+
+def sim_guard(ws: Path, sim: dict, roles: list | None) -> dict:
+    """ok when a board due a simulation got one (sim-analyst spawned, and a
+    testbench or a sim_blocks report left), miss when it did not, n/a when
+    nothing on it is due; status null with no netlist. roles None (no
+    stream) judges on the artifacts alone."""
+    due = analog_content(ws)
+    if due is None:
+        return {"status": None}
+    spawned = None if roles is None else "sim-analyst" in roles
+    simulated = bool(sim.get("benches")) or bool(sim.get("claimed"))
+    status = "n/a" if not due else (
+        "ok" if simulated and spawned is not False else "miss")
+    return {"status": status, "due": due, "spawned": spawned, "simulated": simulated}
 
 
 SEEDED_AUTO = "{flow}/bin/pcb-flow seeded_bench run --per-op 3 --workers 4 --brief"
@@ -837,6 +936,9 @@ def score(run: Path, seeded: str | None = "auto", flow: Path | None = None) -> d
         out["seeded"] = _measure(seeded_rate, ws, flow, seeded)
         out["quality"] = _measure(quality, ws, meta["brief"], sb)
     out["time"] = _measure(time_breakdown, run, meta["wall_s"] or 0)
+    if ws:
+        sim = out["sim"] if "error" not in out["sim"] else {}
+        out["sim_guard"] = _measure(sim_guard, ws, sim, out["time"].get("roles"))
     (run / "score.json").write_text(json.dumps(out, indent=1))
     return out
 
@@ -864,6 +966,7 @@ def row(s: dict) -> dict:
             "sim_blocks": sim.get("blocks"), "sim_claimed": sim.get("claimed"),
             "sim_of": sim.get("of"),
             "sim_benches": sim.get("benches"), "sim_pass": sim.get("pass"),
+            "sim_guard": (s.get("sim_guard") or {}).get("status"),
             "seeded_catch": seed.get("rate"),
             "electrical": q.get("electrical"), "cost": q.get("cost"),
             "model_min": None if t.get("model_s") is None else round(t["model_s"] / 60, 1),

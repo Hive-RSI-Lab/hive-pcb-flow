@@ -513,3 +513,64 @@ def test_background_call_lasts_until_its_task_notification(tmp_path):
     assert t["by_tool"]["Agent:researcher"] == 39
     assert t["by_tool"]["Bash"] == 2
     assert t["tool_s"] == 39 and t["model_s"] == 11
+
+
+def _netlist(ws, comps, nets):
+    """A kicadsexpr netlist: comps {ref: value}, nets {name: [(ref, pin name)]}."""
+    cs = " ".join(f'(comp (ref "{r}") (value "{v}"))' for r, v in comps.items())
+    ns = " ".join(
+        f'(net (code "{i}") (name "{n}") ' + " ".join(
+            f'(node (ref "{r}") (pin "{k}") (pinfunction "{f}"))'
+            for k, (r, f) in enumerate(members, 1)) + ")"
+        for i, (n, members) in enumerate(nets.items(), 1))
+    (ws / "kicad" / "b.net").write_text(
+        f'(export (version "E") (components {cs}) (nets {ns}))')
+
+
+def test_sim_guard_due_on_regulator_amplifier_and_analog_input(tmp_path):
+    ws = _ws(tmp_path)
+    _netlist(ws, {"U1": "LDL1117", "U2": "TPD2E2U06", "U3": "MCP6001", "R1": "10k",
+                  "C1": "100n", "J1": "USB-C", "D1": "SMAJ6"},
+             {"VBUS": [("U1", "VIN"), ("J1", "VBUS"), ("D1", "K")],
+              "+3V3": [("U1", "VOUT"), ("U3", "V+")],
+              "DP": [("U2", "IO1"), ("J1", "DP1")],
+              "/NTC_SIG": [("R1", "2"), ("C1", "1"), ("U3", "+IN")],
+              "FBK": [("U3", "-IN"), ("U3", "OUT")]})
+    due = db.analog_content(ws)
+    assert due["regulator"] == ["U1"] and due["amplifier"] == ["U3"]
+    assert due["analog_input"] == ["NTC_SIG(C1,R1)"]
+    assert "U2" not in str(due) and "J1" not in str(due)    # ESD array, connector
+    sim = {"benches": 0, "claimed": None}
+    g = db.sim_guard(ws, sim, ["architect", "schematic-block"])
+    assert g["status"] == "miss" and g["spawned"] is False
+    g = db.sim_guard(ws, {"benches": 2}, ["sim-analyst"])
+    assert g["status"] == "ok"
+    assert db.sim_guard(ws, {"benches": 2}, None)["status"] == "ok"   # no stream
+    assert db.sim_guard(ws, {"benches": 0}, ["sim-analyst"])["status"] == "miss"
+
+
+def test_sim_guard_na_without_analog_parts_and_null_without_netlist(tmp_path):
+    ws = _ws(tmp_path)
+    _netlist(ws, {"U1": "ESP32", "R1": "10k"},
+             {"EN": [("U1", "EN"), ("R1", "1")], "+3V3": [("U1", "3V3"), ("R1", "2")]})
+    assert db.sim_guard(ws, {}, [])["status"] == "n/a"
+    (ws / "kicad" / "b.net").unlink()
+    assert db.sim_guard(ws, {}, [])["status"] is None
+
+
+def test_time_breakdown_lists_the_roles_spawned(tmp_path):
+    lines = [
+        _ev(1, _tool("a", "Agent", {"subagent_type": "general-purpose", "prompt":
+                                    "You are the pcb-flow `sim-analyst` role agent (P4)."})),
+        _ev(2, _res("a")),
+        _ev(3, _tool("b", "Task", {"prompt": "Read and follow /x/agents/fixer.md"})),
+        _ev(4, _res("b")),
+        _ev(5, _tool("c", "Agent", {"subagent_type": "architect"})),
+        _ev(6, _res("c")),
+        _ev(7, _tool("d", "Agent", {"subagent_type": "general-purpose", "prompt": "look"})),
+        _ev(8, _res("d")),
+    ]
+    (tmp_path / "events.jsonl").write_text("".join(lines))
+    assert db.time_breakdown(tmp_path, wall=8)["roles"] == ["architect", "fixer", "sim-analyst"]
+    r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim_guard": {"status": "miss"}})
+    assert r["sim_guard"] == "miss"
