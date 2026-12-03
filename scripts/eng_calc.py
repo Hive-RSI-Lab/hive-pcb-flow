@@ -30,14 +30,23 @@ notation (4k7, 2.2u, 100n, 1M). Output is one JSON object.
   line      --f 24G (--eeff 3.3 | --er 4.4 [--w 0.3 --h 0.2 [--t 0.035]
             [--bare]]) [--length 12.5]               wavelength, phase
   copper    --power 0.6 [--dt 40] [--layers 2|4] [--area 300]
-            [--vias 9 [--drill 0.3] [--bottom 300]]  heatsink copper by
+            [--bottom 300] [--vias 9 --fp 6.3 [--drill 0.3]
+            [--board 1.6]]                           heatsink copper by
             check_thermal's own model: the area a rise needs, or the
-            theta and rise of an area (2 layers: with a via array)
+            theta and rise of an area. 2 layers: --area is the top pour
+            on the part's pads, --bottom the back pour (with --vias and
+            no --bottom, assumed equal), --fp the pad hull the back pour
+            must cover for the vias to count; 4+ layers: --area sums the
+            layers, credited with >= 4 vias near the part
   trace     --current 3 [--dt 10] [--oz 1 | --cu 0.035]
                                                      min width by
-            check_current's own IPC-2152 table
+            check_current's own IPC-2152 table (inner layers: --cu from
+            the stackup), and the vias a layer change needs
   (copper and trace call the P8 checks' functions, so the figure here
-  is the one the check will judge the layout by)
+  is the one the check will judge a copper-model part by in still air.
+  A rating, theta_ja_c_w, top slug or heatsink entry replaces the copper
+  model, airflow scales theta down, and tj_max_c sets dt to tj_max less
+  the air temperature)
 
 The generic modes run any calc in eng/calcs (the domain-neutral core;
 `list` shows them with their parameters, parent law and source):
@@ -140,64 +149,136 @@ def pf(text: str) -> float:
 
 
 def copper(a) -> dict:
-    """Heatsink copper by check_thermal's own model (theta_ja, A_SAT,
-    the 2-layer via network): with --area, the theta and rise it gives;
-    without, the smallest area (top pour, any layer sum on 4+ layers)
-    that holds the rise to --dt, or how far short A_SAT leaves it."""
+    """Heatsink copper by check_thermal.check_part's own copper model (a
+    part with no rating, datasheet theta, top slug or heatsink, in still
+    air): with --area, the theta and rise that copper gives; without, the
+    smallest area that holds the rise to --dt, or how far short the
+    check's A_SAT cap leaves it and what the check then asks.
+
+    2 layers: --area is the top pour connected to the part's pads and
+    --bottom the back pour, both within REACH_MM of the part. The area term
+    reads both together (the check sums the net's copper on every layer
+    within reach); the via network credits the back pour only through
+    --vias and only when it is at least the pad hull --fp. 4+ layers:
+    --area is the net's copper summed over the layers within reach, which
+    the check credits only with VIA_CREDIT_MIN vias near the part (short of
+    that, the same area must sit on the part's own layer)."""
     import check_thermal as ct
     if a.power <= 0 or a.dt <= 0:
         raise ValueError("copper needs --power and --dt above 0")
+    for name in ("area", "bottom", "fp", "vias"):
+        v = getattr(a, name)
+        if v is not None and v < 0:
+            raise ValueError(f"copper --{name} can't be negative")
+    if a.drill <= 0 or a.board <= 0:
+        raise ValueError("copper needs --drill and --board above 0")
+    if a.layers < 1:
+        raise ValueError("copper needs --layers of 1 or more")
     ml = a.layers >= 4
+    two = a.layers == 2
+    if a.vias is not None and not ml and not two:
+        raise ValueError("the check credits vias only on 2 or 4+ layers")
+    if two and a.vias and a.fp is None:
+        raise ValueError("copper --vias needs --fp, the part's pad hull in "
+                         "mm2: the check drops the via path when the back "
+                         "pour is smaller than it")
     budget = a.dt / a.power                     # the theta the rise allows
     model = ct.MODEL_ML if ml else ct.MODEL_2L
+    sat = ct.A_SAT_MM2
+    floor = ct.theta_ja(sat, ml)
     res = {"model": {"theta0_cw": model[0], "theta_floor_cw": model[1],
-                     "tau_mm2": model[2], "a_sat_mm2": ct.A_SAT_MM2,
-                     "multilayer": ml},
+                     "tau_mm2": model[2], "a_sat_mm2": sat,
+                     "reach_mm": ct.REACH_MM, "multilayer": ml},
            "theta_budget_cw": budget}
+    vias = int(a.vias or 0)
+    r_v = (ct.via_array_r_cw([a.drill] * vias, a.board) if two and vias
+           else math.inf)
+    fp = a.fp or 0.0
 
-    def network(a_top):
-        if ml or a.vias is None:
-            return None
-        bot = a.bottom if a.bottom is not None else a_top
-        r_v = ct.via_array_r_cw([a.drill] * int(a.vias))
-        return ct.theta_2l_network(min(a_top, ct.A_SAT_MM2),
-                                   min(bot, ct.A_SAT_MM2), r_v)
+    def bottom(top):
+        """The back pour: --bottom, else (with vias) assumed equal to top."""
+        if a.bottom is not None:
+            return a.bottom
+        return top if two and vias else 0.0
 
-    def theta_at(area):
-        th = ct.theta_ja(area, ml)
-        net = network(area)
-        return th if net is None else min(th, net)
+    def theta_at(top):
+        bot = bottom(top) if two else 0.0
+        th = ct.theta_ja(min(sat, top + bot), ml)
+        if two and vias:
+            th = min(th, ct.theta_2l_network(min(top, sat), min(bot, sat),
+                                             r_v, min_bot=fp))
+        return th
+
+    if two and vias and a.bottom is None:
+        res["bottom_mm2_assumed"] = "equal to the top pour"
+    # under the copper floor the check also warns unless the part has its
+    # via array (fp / pitch^2, 4..VIA_BENEFIT_CAP), whatever the network says
+    if budget < floor:
+        res["vias_check_asks"] = min(ct.VIA_BENEFIT_CAP, max(
+            4, math.ceil(fp / ct.VIA_PITCH_MM ** 2)))
+        if a.fp is None:
+            res["vias_check_asks_note"] = "4 assumed; give --fp for the count"
+        if vias < res["vias_check_asks"]:
+            res["via_warning"] = (
+                f"under the copper floor ({floor:.0f} C/W) the check warns "
+                f"below {res['vias_check_asks']} thermal vias near the part")
+    if ml:
+        res["planes_credit_vias"] = ct.VIA_CREDIT_MIN
+        res["planes_note"] = (
+            f"the area counts the net's planes only with "
+            f">= {ct.VIA_CREDIT_MIN} vias to them near the part; with fewer "
+            "the same area must be on the part's own layer, connected to "
+            "its pads, or the check can't judge it")
 
     if a.area is not None:
         th = theta_at(a.area)
         res.update(area_mm2=a.area, theta_cw=th, rise_c=a.power * th,
-                   meets_dt=a.power * th <= a.dt,
-                   counted_mm2=min(a.area, ct.A_SAT_MM2))
-        if a.area > ct.A_SAT_MM2:
-            res["note"] = (f"the check counts copper only up to "
-                           f"{ct.A_SAT_MM2:g} mm2 within "
-                           f"{ct.REACH_MM:.1f} mm of the part")
+                   meets_dt=a.power * th <= a.dt + 1e-9,
+                   counted_mm2=min(a.area, sat))
+        if two:
+            res["bottom_mm2"] = bottom(a.area)
+            if vias and bottom(a.area) < fp:
+                res["note"] = ("the back pour is smaller than the pad hull "
+                               "(--fp), so the check drops the via path")
+        if a.area > sat:
+            res["note"] = (f"the check counts copper only up to {sat:g} mm2 "
+                           f"within {ct.REACH_MM:.1f} mm of the part")
         return res
-    th_sat = theta_at(ct.A_SAT_MM2)
+    th_sat = theta_at(sat)
     if th_sat > budget:
-        best = ct.theta_2l_network(
-            ct.A_SAT_MM2, ct.A_SAT_MM2,
-            ct.via_array_r_cw([ct.BEST_VIA_DRILL_MM] * ct.VIA_BENEFIT_CAP))
         res.update(area_mm2=None, theta_at_sat_cw=th_sat,
                    rise_at_sat_c=a.power * th_sat, meets_dt=False)
-        if not ml:
-            res["theta_best_2l_cw"] = best
-            res["rise_best_2l_c"] = a.power * best
-            need = next((n for n in range(1, ct.VIA_BENEFIT_CAP + 1)
-                         if ct.theta_2l_network(
-                             ct.A_SAT_MM2, ct.A_SAT_MM2, ct.via_array_r_cw(
-                                 [a.drill] * n)) <= budget), None)
-            res["vias_needed_at_sat"] = need     # of --drill, both pours full
-        res["note"] = ("no copper area alone holds this rise: add a via "
-                       "array to a back pour (--vias), go to 4 layers, "
-                       "spread the power, or use a rated theta-JA")
+        if ml:
+            res["note"] = (
+                "the check already credits the planes and has no via lever "
+                "past that: cut the loss, give the part its datasheet "
+                "theta_ja_c_w, or add a heatsink or forced air")
+            return res
+        if not two:
+            res["note"] = ("one layer can't hold this rise: go to 2 layers "
+                           "with a via array, cut the loss, or add a heatsink")
+            return res
+        drill = max(ct.BEST_VIA_DRILL_MM, a.drill)
+        best = ct.theta_2l_network(sat, sat, ct.via_array_r_cw(
+            [drill] * ct.VIA_BENEFIT_CAP, a.board))
+        res.update(theta_best_2l_cw=best, rise_best_2l_c=a.power * best,
+                   best_drill_mm=drill)
+        need = next((n for n in range(1, ct.VIA_BENEFIT_CAP + 1)
+                     if ct.theta_2l_network(sat, sat, ct.via_array_r_cw(
+                         [a.drill] * n, a.board), min_bot=fp) <= budget),
+                    None)
+        res["vias_needed_at_sat"] = need
+        res["vias_needed_assumes"] = (
+            f"{sat:g} mm2 connected on both sides within "
+            f"{ct.REACH_MM:.1f} mm of the part")
+        res["note"] = (
+            "even the best 2-layer case misses: cut the loss, add a "
+            "heatsink, or go to 4 layers" if need is None else
+            "no copper area alone holds this rise: add the via array "
+            "(vias_needed_at_sat, at least vias_check_asks) into a back "
+            "pour, or go to 4 layers")
         return res
-    lo, hi = 0.0, ct.A_SAT_MM2
+    lo, hi = 0.0, sat
     if theta_at(0.0) <= budget:
         hi = 0.0
     for _ in range(60):
@@ -206,8 +287,9 @@ def copper(a) -> dict:
         mid = (lo + hi) / 2
         lo, hi = (lo, mid) if theta_at(mid) <= budget else (mid, hi)
     res.update(area_mm2=hi, theta_cw=theta_at(hi),
-               rise_c=a.power * theta_at(hi), meets_dt=True,
-               reach_mm=ct.REACH_MM)
+               rise_c=a.power * theta_at(hi), meets_dt=True)
+    if two:
+        res["bottom_mm2"] = bottom(hi)
     return res
 
 
@@ -221,7 +303,11 @@ def trace(a) -> dict:
         raise ValueError("trace needs copper thickness above 0")
     return {"width_mm": cc.required_width_mm(a.current, a.dt, cu),
             "cu_mm": cu, "dt_c": a.dt,
-            "width_1oz_10c_mm": cc.width_1oz_10c(a.current)}
+            "width_1oz_10c_mm": cc.width_1oz_10c(a.current),
+            # the check also wants >= 1 via per VIA_AMPS_DEFAULT at a layer
+            # change (an entry's via_amps overrides it)
+            "vias_at_layer_change": max(1, math.ceil(
+                a.current / cc.VIA_AMPS_DEFAULT))}
 
 
 def calc(a) -> dict:
@@ -394,7 +480,8 @@ def main(argv=None) -> int:
     cmd("copper", ("--power", dict(req)), ("--dt", {"default": 40.0}),
         ("--layers", {"type": int, "default": 2}), ("--area", {"default": None}),
         ("--vias", {"type": int, "default": None}),
-        ("--drill", {"default": 0.3}), ("--bottom", {"default": None}))
+        ("--drill", {"default": 0.3}), ("--bottom", {"default": None}),
+        ("--fp", {"default": None}), ("--board", {"default": 1.6}))
     cmd("trace", ("--current", dict(req)), ("--dt", {"default": 10.0}),
         ("--oz", {"default": 1.0}), ("--cu", {"default": None}))
     cmd("holdup", ("--c", dict(req)), ("--vstart", dict(req)),

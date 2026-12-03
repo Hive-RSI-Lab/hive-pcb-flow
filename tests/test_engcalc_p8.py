@@ -21,6 +21,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import check_current  # noqa: E402
 import check_thermal  # noqa: E402
 import eng_calc  # noqa: E402
+import geom  # noqa: E402
 
 
 def run(capsys, *argv):
@@ -82,3 +83,110 @@ def test_bad_input_is_an_error(capsys):
     assert code == 2 and out["status"] == "error"
     code, out = run(capsys, "trace", "--current", "1", "--dt", "0")
     assert code == 2 and out["status"] == "error"
+
+
+# --- parity with check_part on a synthetic 2-layer board --------------------
+# U1's 2 x 2 mm pad (pad hull 4 mm2) on F.Cu at (20, 20); a GND pour of
+# top x top mm on F.Cu and bot x bot mm on B.Cu, both centred on it (inside
+# REACH_MM), and n 0.3 mm vias in the pad.
+PART = ('  (footprint "t:QFN" (at 20 20) (layer "F.Cu")\n'
+        '    (property "Reference" "U1" (at 0 0 0) (layer "F.SilkS"))\n'
+        '    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") '
+        '(net "GND")))\n')
+GRID = [(20 + dx, 20 + dy) for dy in (-0.7, 0, 0.7) for dx in (-0.7, 0, 0.7)]
+
+
+def _square(layer, side):
+    lo, hi = 20 - side / 2, 20 + side / 2
+    pts = f"(xy {lo:g} {lo:g}) (xy {hi:g} {lo:g}) (xy {hi:g} {hi:g}) " \
+          f"(xy {lo:g} {hi:g})"
+    return (f'  (zone (net "GND") (layer "{layer}") (polygon (pts {pts}))\n'
+            f'    (filled_polygon (layer "{layer}") (pts {pts})))\n')
+
+
+def _check_theta(tmp_path, top, bot, n):
+    vias = "".join(f'  (via (at {x:g} {y:g}) (size 0.6) (drill 0.3) '
+                   f'(layers "F.Cu" "B.Cu") (net "GND"))\n'
+                   for x, y in GRID[:n])
+    pours = _square("F.Cu", top) + (_square("B.Cu", bot) if bot else "")
+    text = f"""(kicad_pcb (version 20260206) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (setup)
+  (gr_rect (start 0 0) (end 40 40) (stroke (width 0.1)) (fill no)
+    (layer "Edge.Cuts"))
+{PART}{vias}{pours})
+"""
+    p = tmp_path / f"b{top}_{bot}_{n}.kicad_pcb"
+    p.write_text(text, encoding="utf-8")
+    _, facts = check_thermal.check_part(
+        geom.load_board(p), {"ref": "U1", "net": "GND", "power_w": 0.5})
+    return facts["theta_ja"]
+
+
+@pytest.mark.parametrize("top,bot,n", [
+    (10, 0, 0),        # top pour alone
+    (10, 10, 0),       # a back pour with no via: the area term reads both
+    (10, 10, 9),       # vias into a back pour
+    (6, 1.6, 9),       # back pour under the pad hull: no via path
+    (6, 3, 4),
+])
+def test_copper_agrees_with_check_part(tmp_path, capsys, top, bot, n):
+    want = _check_theta(tmp_path, top, bot, n)
+    argv = ["copper", "--power", "0.5", "--area", str(top * top),
+            "--bottom", str(bot * bot)]
+    if n:
+        argv += ["--vias", str(n), "--fp", "4"]
+    _, out = run(capsys, *argv)
+    assert out["result"]["theta_cw"] == pytest.approx(want, rel=0.02)
+
+
+def test_copper_vias_need_the_pad_hull(capsys):
+    """A back pour no bigger than the pad hull carries no via path, so a
+    tiny 'area' can't pass on the network (the review's 0.4 W case)."""
+    code, out = run(capsys, "copper", "--power", "0.4", "--vias", "9")
+    assert code == 2 and "--fp" in out["error"]
+    _, out = run(capsys, "copper", "--power", "0.4", "--area", "0.5",
+                 "--vias", "9", "--fp", "6")
+    assert out["result"]["meets_dt"] is False
+    _, out = run(capsys, "copper", "--power", "0.4", "--vias", "9",
+                 "--fp", "6")
+    r = out["result"]
+    assert r["area_mm2"] >= 6 and r["bottom_mm2_assumed"]
+
+
+def test_copper_one_via_fewer_than_needed_fails(capsys):
+    _, out = run(capsys, "copper", "--power", "0.6", "--fp", "9")
+    r = out["result"]
+    n, sat = r["vias_needed_at_sat"], str(check_thermal.A_SAT_MM2)
+    assert r["vias_check_asks"] == 8     # ceil(9 / 1.1^2)
+    base = ["copper", "--power", "0.6", "--area", sat, "--bottom", sat,
+            "--fp", "9", "--vias"]
+    _, out = run(capsys, *base, str(n))
+    assert out["result"]["meets_dt"]
+    if n > 1:
+        _, out = run(capsys, *base, str(n - 1))
+        assert not out["result"]["meets_dt"]
+
+
+def test_copper_four_layers_has_no_via_lever(capsys):
+    _, out = run(capsys, "copper", "--power", "2", "--layers", "4")
+    r = out["result"]
+    assert not r["meets_dt"] and "vias_needed_at_sat" not in r
+    assert "no via lever" in r["note"]
+    assert r["planes_credit_vias"] == check_thermal.VIA_CREDIT_MIN
+
+
+def test_copper_defaults_follow_the_checks(capsys):
+    _, out = run(capsys, "copper", "--power", "1", "--area", "100")
+    assert out["result"]["theta_budget_cw"] == check_thermal.DEFAULT_DT_C
+    _, out = run(capsys, "trace", "--current", "1.2")
+    assert out["result"]["dt_c"] == 10.0      # check_current's dt_c default
+    assert out["result"]["vias_at_layer_change"] == math.ceil(
+        1.2 / check_current.VIA_AMPS_DEFAULT)
+
+
+def test_copper_rejects_bad_counts(capsys):
+    for argv in (["--vias", "-3", "--fp", "2"],
+                 ["--layers", "1", "--vias", "2"]):
+        code, _ = run(capsys, "copper", "--power", "0.4", *argv)
+        assert code == 2

@@ -236,15 +236,19 @@ weighed like any other report:
   with no `refdes` reaches every part whose netlist MPN field is the same
   part (case, spaces, dashes and dots aside); a refdes row wins, and a row
   matching no part is listed under known_unknowns.
-- `scripts/eng_calc.py <divider|fb|rc|led|i2c|crystal|ldo|holdup|rpower>`:
+- `scripts/eng_calc.py <divider|fb|rc|led|i2c|crystal|ldo|holdup|rpower|copper|trace>`:
   the same formulas (`lib/engcalc.py`) for a margin a review writes down,
   so the number cites a command anyone can re-run.
 - Sizing for the P8 checks: `eng_calc copper --power W [--dt C]
-  [--layers 2|4] [--area mm2] [--vias N]` calls check_thermal's own
-  theta-JA curve and via network (the area a rise needs, the theta of an
-  area, or the vias a 2-layer board needs once the pour saturates), and
-  `eng_calc trace --current A [--dt C] [--oz N]` check_current's IPC-2152
-  width, so the architect's figure is the one the layout is judged by.
+  [--layers 2|4] [--area mm2] [--bottom mm2] [--vias N --fp mm2
+  [--drill mm] [--board mm]]` calls check_thermal's own theta-JA curve and
+  via network (the area a rise needs, the theta of an area, or the vias a
+  2-layer board needs once the pour saturates; the back pour must cover
+  the pad hull `--fp` for the vias to count), and `eng_calc trace
+  --current A [--dt C] [--oz N | --cu mm]` check_current's IPC-2152 width
+  and the vias a layer change needs, so the architect's figure is the one
+  the layout is judged by (copper-model parts in still air; a rating,
+  datasheet theta, slug or heatsink entry replaces it).
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the
