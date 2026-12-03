@@ -83,10 +83,14 @@ refs to parts from the board.
 ## Re-check mode (the P2 join)
 
 You may start while P2's coverage research is still open. If the brief says RE-CHECK, you get
-`parts/parts.json` and only the records verified since your first pass (`knowledge.py --select
---since`). Read each one against the parts. Change a pick only where a record decides it, and
-cite the record id in that part's `notes`. Otherwise change nothing and say "no pick changed".
-List every part you changed in FILES so its extraction and library entry get redone.
+the same first-pass inputs as before (`architecture/`, the constraints, the blocks' operating
+points) plus `parts/parts.json`. As knowledge you get only the records that are new or changed
+since your first pass (`knowledge.py --select --since`); records withdrawn since then are listed
+too, so a pick that leaned on one can be looked at again. Read each record against the parts and
+change a pick where, had this record been in your first pass, you would have chosen differently.
+Cite the record id in that part's `notes`. Otherwise change nothing. Name every changed part on
+the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + librarian for changed parts;
+pad-geometry still blocks P4.
 
 ## Output contract (end your final message with exactly this block)
 FILES: <paths written>
@@ -94,3 +98,4 @@ GATE: none
 SUMMARY: <up to 10 lines: part count, Basic/Extended split, total part cost
   at build qty, single-source risks>
 OPEN: <unresolvable sourcing gaps, or "none">
+CHANGED: <ref/lcsc>, ... (RE-CHECK only: each part whose pick changed; "CHANGED: none" if none)
