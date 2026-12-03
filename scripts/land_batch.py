@@ -56,8 +56,14 @@ between its two rows of pads, the body) fits every board copy's pads, not
 just its footprint's name, and exactly one code does; report.json marks
 it "pads from listing MPN, package code X -> PKG". A code wrong for the
 footprint (74AHCT1G125DRL on a SOT-23-5, 74HCU04D on a DIP-14) or one the
-table has no drawing for leaves it out. Anything else leaves it out with
-the reason. fp_verify
+table has no drawing for leaves it out. A Value that is a family prefix
+in no table, whose listings come from two or more makers (multi_maker),
+lands only when every maker's listings of the family are in the one
+package that fits every board copy's footprint (`multi_maker_listing`:
+LM358X as TI's and ST's SOIC-8): the lowest LCSC code's listing that names
+a datasheet gives the pads, no maker is chosen, and report.json marks
+`order_part` "unresolved". Makers in two packages stay multi_maker.
+Anything else leaves it out with the reason. fp_verify
 then finds its record by the Value on one exact match only. A board
 soldered on as a module is left out as abs_max_batch leaves it ("left
 out: a board", #1521: every exact JLC row under Development Boards &
@@ -350,6 +356,14 @@ def value_listing(value: str, store: Path, table: Path | None = None,
                 why = "; ".join(w for w in (why, gwhy) if w)
             if "gate" not in info:
                 info["gate"] = no_listing_gate(value, hits)
+            if info["gate"] == "multi_maker":
+                # land only: every maker's rows in the one package every
+                # copy fits give the land, the maker left unchosen
+                got, mwhy = multi_maker_listing(value, hits, footprints)
+                if got:
+                    info.pop("gate")
+                    return got, mwhy
+                why = "; ".join(w for w in (why, mwhy) if w)
             return None, amb.no_exact_why(value, hits) + (f"; {why}" if why else "")
         kept, why = by_footprint(near, footprints)
         if not kept:
@@ -569,6 +583,42 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
     return best, (f"{best.get('package')}, suffix {norm_rest(value, best)} read by "
                   f"its maker's part-number grammar as {cores[0]}, the one part "
                   "its footprint fits")
+
+
+def multi_maker_listing(value: str, hits: list[dict],
+                        footprints: list[tuple[str, int]]) -> tuple[dict | None, str]:
+    """(a listing to read the land from, why) for a Value that is a family
+    prefix whose rows come from two or more makers (multi_maker), when every
+    one of those rows - the Value then a letter, under any brand - is in the
+    one package every copy's footprint fits (`by_footprint` keeps them all),
+    and one of them names a datasheet: the lowest LCSC code's of those. No
+    maker is chosen and the part to order stays unresolved; `multi_maker`
+    on the listing says so. Rows in two packages, or a package a copy does
+    not fit: (None, why), and the part stays multi_maker. Land only: the
+    makers agree on the package, not on the ratings."""
+    from mpn_decode import norm
+    if not footprints:
+        return None, ""
+    near = amb.nearest(value, hits)
+    if near is None or not norm(near.get("mpn")).startswith(norm(value)):
+        return None, ""
+    fam = [h for h, rest in _family_rows(value, hits) if rest[:1].isalpha()]
+    if not fam:
+        return None, ""
+    kept, why = by_footprint(fam, footprints)
+    if len(kept) != len(fam):
+        return None, (f"its makers' {len(fam)} listings are not all in one package "
+                      f"its footprint fits ({why or 'some in another'})")
+    named = sorted((h for h in fam if h.get("datasheet")),
+                   key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))
+    if not named:
+        return None, f"its makers' {len(fam)} listings name no datasheet"
+    makers = sorted({(h.get("brand") or "").strip() for h in fam
+                     if (h.get("brand") or "").strip() not in ("", *NOT_MAKERS)})
+    best = {**named[0], "multi_maker": makers}
+    return best, (f"{best.get('package')}, the one package all {len(fam)} listings "
+                  f"of {len(makers)} makers ({', '.join(makers)}) are in and its "
+                  "footprint fits; maker not chosen, the part to order unresolved")
 
 
 def norm_rest(value: str, hit: dict) -> str:
@@ -826,8 +876,9 @@ def package_code(value: str, hits: list[dict], lands: list[tuple[str, dict]],
 FLAGS = ("value_is_family_prefix", "maker_brand_listing")
 GATES = (
     "no_rows",                    # no search row is near the Value
-    "multi_maker",                # its family is in no table here, and the
-                                  # rows that add to it are under 2+ makers
+    "multi_maker",                # its family is in no table here, the rows
+                                  # that add to it are under 2+ makers, and
+                                  # they are not all in one fitting package
     "grade_not_in_table",         # its family is in NEAR_GRADES; no row adds
                                   # a grade listed there
     "package_code_not_in_table",  # its family is in PACKAGE_CODES; no row
@@ -1089,7 +1140,13 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
             code = packing_suffix(key[4:], hit)
             grade = near_suffix(key[4:], hit)
             pcode = code_suffix(key[4:], hit)
-            if pcode:
+            if hit.get("multi_maker"):
+                rep["order_part"] = "unresolved"
+                rep["listing_from"] = (f"pads from listing {hit.get('mpn')} "
+                                       f"({hit.get('lcsc')}): makers "
+                                       f"{', '.join(hit['multi_maker'])} all list the "
+                                       "Value in this one package; maker not chosen")
+            elif pcode:
                 rep["listing_from"] = (f"pads from listing {hit.get('mpn')} "
                                        f"({hit.get('lcsc')}), package code "
                                        f"{pcode[0]} -> {pcode[1]['name']}")

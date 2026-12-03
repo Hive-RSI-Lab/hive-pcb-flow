@@ -1147,7 +1147,8 @@ LM_ST = {**LM_TI, "lcsc": "C22", "mpn": "LM358XDT", "brand": "STMicroelectronics
     ("SO8X", [{**SO8X_ROW, "mpn": "ZZ9000"}], [SO8X_ROW], [(SO8_FP, 8)], [],
      "no_rows"),
     # family in no table, rows that add to it under two makers
-    ("LM358X", [LM_TI, LM_ST], [LM_TI, LM_ST, {**LM_TI, "mpn": "LM358X", "lcsc": "C20"}],
+    ("LM358X", [LM_TI, {**LM_ST, "package": "TSSOP-8"}],
+     [LM_TI, LM_ST, {**LM_TI, "mpn": "LM358X", "lcsc": "C20"}],
      [(SO8_FP, 8)], [], "multi_maker"),
     # NEAR_GRADES family, a grade the table doesn't list
     ("W25Q128JVS", [{**W25_ROW, "mpn": "W25Q128JVSIX"}], [W25_ROW], [(W25_FP, 8)], [],
@@ -1323,3 +1324,59 @@ def test_a_refused_part_carries_its_gate_into_the_report(stand_ins, no_table):
                        "gate": {"code_drawing_misfit": 1,
                                 "other:no_datasheet_found": 1}}
     assert late["gate"] == "other:no_datasheet_found"
+
+
+# ------------------------------------------- multi_maker land (L)
+
+def test_two_makers_in_one_package_land_with_no_maker_chosen(no_table, tmp_path):
+    """Planted pair, the half that lands: TI and ST both list LM358X in
+    SOIC-8, which the footprint fits; the lowest LCSC code's listing gives
+    the land, and the listing names both makers."""
+    hit, info = _gate("LM358X", tmp_path / "store", [LM_ST, LM_TI], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+    assert hit["multi_maker"] == ["STMicroelectronics", "Texas Instruments"]
+
+
+def test_two_makers_in_two_packages_stay_multi_maker(no_table, tmp_path):
+    """Planted pair, the half refused: SOIC-8 under TI, TSSOP-8 under ST.
+    The footprint fits one of them, but the makers disagree, so no land."""
+    hit, info = _gate("LM358X", tmp_path / "store",
+                      [LM_TI, {**LM_ST, "package": "TSSOP-8"}], [(SO8_FP, 8)])
+    assert hit is None and info["gate"] == "multi_maker"
+
+
+def test_multi_maker_quiet_twin(no_table, tmp_path):
+    """Quiet twin: the same package spelled two ways (SOIC-8, SOIC-8_150mil),
+    a reel code, and a longer part number (LM3580) in another package that
+    is not this family (a digit after the Value) still land."""
+    rows = [LM_TI, {**LM_ST, "package": "SOIC-8_150mil"},
+            {**LM_ST, "lcsc": "C23", "mpn": "LM358XDT-REEL"},
+            {**LM_TI, "lcsc": "C24", "mpn": "LM3580DGK", "package": "VSSOP-8"}]
+    hit, info = _gate("LM358X", tmp_path / "store", rows, [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+
+
+@pytest.mark.parametrize("fps, rows", [
+    # one package, but not the one the copies' footprint is
+    ([("Package_DIP:DIP-8_W7.62mm", 8)], [LM_TI, LM_ST]),
+    # a copy on another footprint: the package must fit every copy
+    ([(SO8_FP, 8), ("Package_SO:TSSOP-8_3x3mm_P0.65mm", 8)], [LM_TI, LM_ST]),
+    # one package, no listing names a datasheet
+    ([(SO8_FP, 8)], [{**LM_TI, "datasheet": ""}, {**LM_ST, "datasheet": ""}]),
+])
+def test_multi_maker_refusals(no_table, tmp_path, fps, rows):
+    hit, info = _gate("LM358X", tmp_path / "store", rows, fps)
+    assert hit is None and info["gate"] == "multi_maker"
+
+
+def test_a_multi_maker_land_says_the_part_to_order_is_unresolved(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "LM358X"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [LM_TI, LM_ST])
+    part = {**_by_value("U7", value), "footprint": SO8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["order_part"] == "unresolved"
+    assert rep["listing_from"] == (
+        "pads from listing LM358XDR (C21): makers STMicroelectronics, Texas "
+        "Instruments all list the Value in this one package; maker not chosen")
