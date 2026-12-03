@@ -10,8 +10,10 @@ through the full-run recipe's P0-P4 with a fresh agent, and prints per brief:
                   there is a netlist but no design ledger; null when the run
                   left no workspace or no netlist, so nothing was measured)
   sim_blocks      blocks simulated: distinct ids that ran (pass or finding)
-                  in reports/sim_blocks.json, out of its coverage.blocks
-                  (null with no such report)
+                  both in the agent's reports/sim_blocks.json and in a re-run
+                  of the checkout's sim_blocks here (--no-fetch, sandboxed),
+                  out of coverage.blocks; null with no such report or no
+                  adapter to re-run (sim_claimed: the agent's own count)
   sim_benches     testbenches in kicad/sims with a bounds sidecar, and how
                   many pass when re-run here (sim_pass)
   seeded_catch    seeded-bug catch rate from pcb-flow-design-schem's bench
@@ -28,7 +30,9 @@ without them, and HOME is a tmpfs (bwrap) with only the login, the tools,
 pcb-flow's cache and the run folder bound in (so the original checkout is
 hidden too when it lives under $HOME; --no-sandbox hides nothing). Scoring
 uses the original checkout (the run's flow/ copy may have been edited by the
-agent). No person answers: the agent
+agent), in the same sandbox with only the run writable, since it runs the
+agent's own files (sim decks); score_commit records that checkout's HEAD.
+No person answers: the agent
 records its own choices with `state.py decision`, as an unattended run does.
 The agent makes every design choice; the bench only times and scores.
 
@@ -142,10 +146,29 @@ def login_dir(run: Path, real: Path) -> Path:
     return lg
 
 
+def _bwrap_base() -> list[str]:
+    """/ read-only, HOME and /tmp empty, and a pid namespace of its own: when
+    bwrap goes, the kernel kills everything in it, tool shells that left the
+    agent's process group (Claude runs each in a session of its own) too."""
+    return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--tmpfs", str(Path.home()), "--tmpfs", "/tmp", "--unshare-pid",
+            "--die-with-parent"]
+
+
+def check_hidden(*paths: Path) -> None:
+    """The sandbox hides HOME and /tmp only: a checkout or out dir elsewhere
+    would show the agent tests/, holdout/ and the other briefs' runs."""
+    home = Path.home().resolve()
+    for p in paths:
+        p = p.resolve()
+        if not (p.is_relative_to(home) or p.is_relative_to("/tmp")):
+            die(f"{p} is outside $HOME and /tmp, which the sandbox hides: "
+                "move it under $HOME, or pass --no-sandbox")
+
+
 def sandbox(run: Path, real_login: Path) -> list[str]:
     home = Path.home()
-    a = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-         "--tmpfs", str(home), "--tmpfs", "/tmp"]
+    a = _bwrap_base()
     rw = [run, home / ".cache/hwde"]
     ro = [home / ".local/share/claude", home / ".local/bin/claude",
           home / ".local/bin/uv", home / ".local/share/uv"]
@@ -160,9 +183,28 @@ def sandbox(run: Path, real_login: Path) -> list[str]:
             a += ["--ro-bind", str(p), str(p)]
     # The real credentials bound rw, so a token refresh lands in the login.
     a += ["--bind", str(real_login / ".credentials.json"),
-          str(run / "login/.credentials.json"),
-          "--die-with-parent", "--chdir", str(run)]
+          str(run / "login/.credentials.json"), "--chdir", str(run)]
     return a
+
+
+def score_sandbox(run: Path, *checkouts: Path) -> list[str]:
+    """Scoring runs the agent's own files (its .cir decks, which may carry a
+    .control `shell` line): the run read-write, the checkouts and tools
+    read-only, nothing else of HOME. Empty when bwrap is missing."""
+    if not shutil.which("bwrap"):
+        return []
+    home = Path.home()
+    a = _bwrap_base()
+    ro = [*checkouts, home / ".local/bin/uv", home / ".local/share/uv",
+          home / ".cache/uv", home / ".cache/hwde"]
+    tools = os.environ.get("HIVE_TOOLS")
+    if tools and Path(tools).is_dir():
+        ro.append(Path(tools))
+    for p in ro:
+        if p.exists() and Path(p).is_relative_to(home):
+            a += ["--ro-bind", str(p), str(p)]
+    # Last, so no read-only parent above masks it.
+    return a + ["--bind", str(run), str(run), "--chdir", str(run)]
 
 
 def agent_env(run: Path) -> dict:
@@ -184,38 +226,149 @@ def agent_env(run: Path) -> dict:
     return env
 
 
-_live: set[int] = set()   # process groups of running agents (killed on exit)
+# Running children (agents and scoring jobs), each the leader of a session
+# of its own: pid -> the env marker its tools inherit (or None). Killed on a
+# timeout and when the bench itself is stopped.
+_live: dict[int, str | None] = {}
+_live_lock = threading.Lock()
 
 
-def kill_group(p: subprocess.Popen) -> None:
-    """Kill the agent and everything it started (its own process group)."""
+def _proc_table() -> dict[int, list[int]]:
+    kids: dict[int, list[int]] = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat") as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(d))
+    return kids
+
+
+def _marked(marker: str) -> list[int]:
+    """Our processes whose environment carries MARKER (KEY=VALUE): a tool
+    shell that left the tree (setsid, a double fork) still inherits it."""
+    out, me, want = [], os.getuid(), marker.encode()
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == os.getpid():
+            continue
+        try:
+            if os.stat(f"/proc/{d}").st_uid != me:
+                continue
+            with open(f"/proc/{d}/environ", "rb") as f:
+                if want in f.read().split(b"\0"):
+                    out.append(int(d))
+        except OSError:
+            continue
+    return out
+
+
+def _signal(pid: int, sig: int) -> None:
     try:
-        os.killpg(p.pid, signal.SIGKILL)
+        os.kill(pid, sig)
     except (ProcessLookupError, PermissionError):
         pass
 
 
-def _on_signal(signum, _frame) -> None:
-    for pg in list(_live):
+def kill_tree(pid: int, marker: str | None = None, alive: bool = True) -> None:
+    """Kill PID, its process group, every descendant, and every process
+    carrying MARKER in its environment. Members are stopped first, until no
+    new one shows up, so none can fork its way out. ALIVE false: PID is
+    already reaped (its number may be reused), so only the marker counts."""
+    if alive:
+        _signal(pid, signal.SIGSTOP)
+    seen: set[int] = set()
+    for _ in range(10):
+        kids, todo, found = _proc_table(), [pid] if alive else [], []
+        while todo:
+            for c in kids.get(todo.pop(), []):
+                found.append(c)
+                todo.append(c)
+        new = [c for c in found + (_marked(marker) if marker else [])
+               if c not in seen and c != os.getpid()]
+        if not new:
+            break
+        for c in new:
+            _signal(c, signal.SIGSTOP)
+        seen.update(new)
+    if alive:
         try:
-            os.killpg(pg, signal.SIGKILL)
+            os.killpg(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+        seen.add(pid)
+    for c in seen:
+        _signal(c, signal.SIGKILL)
+
+
+def _on_signal(signum, _frame) -> None:
+    # A worker may be between Popen and registering it: wait for it a little
+    # (the lock is never held across a blocking call).
+    got = _live_lock.acquire(timeout=5)
+    try:
+        for pid, marker in list(_live.items()):
+            kill_tree(pid, marker)
+    finally:
+        if got:
+            _live_lock.release()
     os._exit(128 + signum)
 
 
+def _install_handlers() -> dict:
+    """GNU timeout and heavy signal only the bench's own group: take the
+    agents and scoring jobs (each in a session of its own) down with it."""
+    return {sig: signal.signal(sig, _on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+
+def run_cmd(cmd, timeout: float, shell: bool = False, sb: list[str] | None = None,
+            run: Path | None = None) -> subprocess.CompletedProcess:
+    """subprocess.run for scoring jobs: a session of its own, registered so a
+    stopped bench kills it, and on a timeout the whole tree is killed (not
+    only the wrapper) before TimeoutExpired is raised. SB: a score_sandbox
+    prefix (TMPDIR then points into RUN, the one writable place)."""
+    env = None
+    if sb:
+        cmd = sb + (["sh", "-c", cmd] if shell else list(cmd))
+        shell = False
+        (run / "tmp").mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, TMPDIR=str(run / "tmp"))
+    with _live_lock:
+        p = subprocess.Popen(cmd, shell=shell, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, errors="replace",
+                             start_new_session=True, env=env)
+        _live[p.pid] = None
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(p.pid)
+        p.communicate()
+        raise
+    finally:
+        with _live_lock:
+            _live.pop(p.pid, None)
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def _pump(p: subprocess.Popen, ev, t0: float, state: dict) -> None:
-    """Stamp each stream line with its arrival time; note a final success."""
+    """Stamp each stream line with its arrival time; note a final success.
+    Keeps draining stdout whatever goes wrong, so the agent never blocks on
+    a full pipe."""
     for line in p.stdout:
-        ev.write(json.dumps({"t": round(time.monotonic() - t0, 3),
-                             "line": line.rstrip("\n")}) + "\n")
-        ev.flush()
+        try:
+            ev.write(json.dumps({"t": round(time.monotonic() - t0, 3),
+                                 "line": line.rstrip("\n")}) + "\n")
+            ev.flush()
+        except (OSError, ValueError) as e:
+            state.setdefault("write_error", str(e))
         if '"type":"result"' in line.replace(" ", ""):
             try:
                 res = json.loads(line)
-                state["finished"] = (res.get("subtype") == "success"
-                                     and not res.get("is_error"))
-            except (ValueError, AttributeError):
+                if isinstance(res, dict) and res.get("type") == "result":
+                    state["finished"] = (res.get("subtype") == "success"
+                                         and not res.get("is_error"))
+            except ValueError:
                 pass
 
 
@@ -233,6 +386,31 @@ def check_briefs(briefs: list[str], out: Path) -> None:
 
 def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
             use_sandbox: bool, seeded: str | None, claude: str = "claude") -> dict:
+    """Run and score one brief. Never raises: a run that could not start or
+    finish leaves run.json and score.json with the error as its status, so
+    the other briefs' table still prints."""
+    name = brief_name(brief_arg)
+    run = out / name
+    try:
+        return _run_one(brief_arg, out, flow, model, timeout, use_sandbox,
+                        seeded, claude)
+    except Exception as e:  # noqa: BLE001 - keep the other briefs' table
+        err = f"error: {type(e).__name__}: {e}"[-400:]
+        run.mkdir(parents=True, exist_ok=True)
+        meta_p = run / "run.json"
+        meta = json.loads(meta_p.read_text()) if meta_p.is_file() else {}
+        if not meta.get("status"):
+            meta.update(brief=name, model=model, flow=str(flow), status=err,
+                        wall_s=meta.get("wall_s"))
+            meta_p.write_text(json.dumps(meta, indent=1))
+        out_ = {"brief": name, "status": meta["status"], "model": model,
+                "wall_s": meta.get("wall_s"), "score_error": err}
+        (run / "score.json").write_text(json.dumps(out_, indent=1))
+        return out_
+
+
+def _run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
+             use_sandbox: bool, seeded: str | None, claude: str) -> dict:
     brief = brief_path(brief_arg)
     name = brief_name(brief_arg)
     run = out / name
@@ -252,13 +430,18 @@ def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
     t0 = time.monotonic()
     status = "ok"
     state = {"finished": False}  # the last result line said success
+    env = agent_env(run)
+    # Every tool the agent starts inherits this, also one in a session of its
+    # own (Claude runs each Bash command so), which the process group misses.
+    marker = f"HWDE_BOARDS_ROOT={env['HWDE_BOARDS_ROOT']}"
     with open(run / "events.jsonl", "w") as ev, open(run / "agent.err", "w") as err:
-        # Its own process group, so a timeout or the bench's own exit takes
-        # the agent's tools and subagents with it.
-        p = subprocess.Popen(cmd, cwd=run, env=agent_env(run), text=True,
-                             stdout=subprocess.PIPE, stderr=err,
-                             start_new_session=True)
-        _live.add(p.pid)
+        # A session of its own, registered under the lock so a signal that
+        # stops the bench between Popen and here cannot miss it.
+        with _live_lock:
+            p = subprocess.Popen(cmd, cwd=run, env=env, text=True, errors="replace",
+                                 stdout=subprocess.PIPE, stderr=err,
+                                 start_new_session=True)
+            _live[p.pid] = marker
         reader = threading.Thread(target=_pump, args=(p, ev, t0, state), daemon=True)
         reader.start()
         try:
@@ -268,10 +451,16 @@ def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
         except subprocess.TimeoutExpired:
             status = "timeout"
         wall = time.monotonic() - t0
-        kill_group(p)  # leftovers of a finished run, or the timed-out agent
+        # Leftovers of a finished run, or the timed-out agent and its tools.
+        # On a timeout the agent is still unreaped here, so its tree is whole;
+        # the sandbox's pid namespace and the marker catch the rest.
+        kill_tree(p.pid, marker, alive=p.returncode is None)
         p.wait()
-        _live.discard(p.pid)
+        with _live_lock:
+            _live.pop(p.pid, None)
         reader.join(timeout=60)
+    if state.get("write_error"):
+        meta["events_error"] = state["write_error"]
     # With background subagents, claude -p sometimes ends on SIGTERM just
     # after its final success result; the run itself finished. In the
     # sandbox bwrap reports that as exit 143.
@@ -286,7 +475,8 @@ def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
     except (Exception, SystemExit) as e:  # noqa: BLE001 - keep the other briefs' table
         out_ = {"brief": name, "status": status, "model": model,
                 "flow_commit": meta["flow_commit"], "wall_s": meta["wall_s"],
-                "score_error": f"{type(e).__name__}: {e}"[-400:]}
+                "score_error": f"{type(e).__name__}: {e}"[-400:],
+                "time": time_breakdown(run, meta["wall_s"])}
         (run / "score.json").write_text(json.dumps(out_, indent=1))
         return out_
 
@@ -348,7 +538,7 @@ def netlist_path(ws: Path) -> Path | None:
     return own if own.is_file() else (nets[0] if len(nets) == 1 else None)
 
 
-def calc_share_gate(ws: Path, flow: Path) -> dict | None:
+def calc_share_gate(ws: Path, flow: Path, sb: list[str] | None = None) -> dict | None:
     """calc_share from pcb-flow-design-calcs' own gate (scripts/check_calcs.py
     in the benched checkout), so the bench and the gate agree on which
     parts need a calc. None when that checkout has no such gate."""
@@ -369,7 +559,7 @@ def calc_share_gate(ws: Path, flow: Path) -> dict | None:
     # and calcs.d/<sheet>.yaml (one per parallel schematic-block writer).
     cmd = [str(flow / "bin/pcb-flow"), "check_calcs", "--netlist", str(net),
            "--ledger", str(led), "--out", str(out)] + (["--decoupling", str(dec)] if dec.is_file() else [])
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    r = run_cmd(cmd, 600, sb=sb, run=ws)
     try:
         rep = json.loads(out.read_text())
     except (OSError, ValueError):
@@ -381,14 +571,15 @@ def calc_share_gate(ws: Path, flow: Path) -> dict | None:
             "share": round(n / req, 3) if req else None, "ledger": True, "via": "check_calcs"}
 
 
-def calc_share(ws: Path, flow: Path | None = None) -> dict:
-    gate = calc_share_gate(ws, flow) if flow else None
+def calc_share(ws: Path, flow: Path | None = None, sb: list[str] | None = None) -> dict:
+    gate = calc_share_gate(ws, flow, sb) if flow else None
     if gate is not None:
         return gate
     refs = netlist_refs(ws)
     if not refs:
         return {"required": None, "backed": 0, "share": None,
-                "ledger": (ws / "design/calcs.yaml").is_file(), "error": "no netlist"}
+                "ledger": (ws / "design/calcs.yaml").is_file()
+                or any((ws / "design/calcs.d").glob("*.yaml")), "error": "no netlist"}
     dec = set()
     try:
         d = json.loads((ws / "kicad/decoupling.json").read_text())
@@ -422,25 +613,45 @@ def calc_share(ws: Path, flow: Path | None = None) -> dict:
             "ledger": bool(files)}
 
 
-def sim_blocks(ws: Path, flow: Path) -> dict:
+def _ran_blocks(path: Path) -> tuple[set, int | None]:
+    """The ids of the blocks that ran (status pass or finding) in a
+    pcb-flow/sim-blocks/1 report, and its coverage.blocks."""
+    doc = json.loads(path.read_text())
+    ran = {b.get("id") for b in doc.get("blocks") or []
+           if isinstance(b, dict) and b.get("status") in ("pass", "finding")}
+    return ran, (doc.get("coverage") or {}).get("blocks")
+
+
+def sim_blocks(ws: Path, flow: Path, sb: list[str] | None = None) -> dict:
     sims = ws / "kicad/sims"
     benches = sorted(p for p in sims.glob("*.cir")
                      if p.with_suffix(".bounds.json").is_file()) if sims.is_dir() else []
     out = {"blocks": None, "benches": len(benches), "pass": None}
     # eng/sim's per-workspace report (pcb-flow/sim-blocks/1): a block ran
     # when its status is pass or finding; coverage.blocks is the denominator.
+    # The agent's workspace wrote it, so the count is only what both it and
+    # a re-run here from the same netlist say ran (`claimed` is its own).
     rep = ws / "reports/sim_blocks.json"
     if rep.is_file():
         try:
-            doc = json.loads(rep.read_text())
-            ran = {b.get("id") for b in doc.get("blocks") or []
-                   if isinstance(b, dict) and b.get("status") in ("pass", "finding")}
-            out.update(blocks=len(ran), of=(doc.get("coverage") or {}).get("blocks"))
-        except (ValueError, AttributeError):
+            ran, of = _ran_blocks(rep)
+            out.update(claimed=len(ran), of=of)
+        except (ValueError, AttributeError, OSError):
             out["error"] = "unreadable reports/sim_blocks.json"
+            ran = None
+        again = ws / "reports/bench-sim_blocks.json"
+        again.unlink(missing_ok=True)
+        if ran is not None and (flow / "scripts/sim_blocks.py").is_file():
+            r = run_cmd([str(flow / "bin/pcb-flow"), "sim_blocks", "--workspace", str(ws),
+                         "--no-fetch", "--out", str(again)], 1800, sb=sb, run=ws)
+            try:
+                ran2, of2 = _ran_blocks(again)
+                out.update(blocks=len(ran & ran2), of=of2 if of2 is not None else of)
+            except (ValueError, AttributeError, OSError):
+                out["error"] = "sim_blocks re-run: " + (r.stderr or r.stdout)[-300:]
     if benches:
-        r = subprocess.run([str(flow / "bin/pcb-flow"), "sim_run", "--dir", str(sims)],
-                           capture_output=True, text=True, timeout=1800)
+        r = run_cmd([str(flow / "bin/pcb-flow"), "sim_run", "--dir", str(sims)], 1800,
+                    sb=sb, run=ws)
         try:
             rep = json.loads(r.stdout)
             tbs = rep.get("testbenches") or []
@@ -450,14 +661,13 @@ def sim_blocks(ws: Path, flow: Path) -> dict:
     return out
 
 
-def quality(ws: Path, brief: str) -> dict:
+def quality(ws: Path, brief: str, sb: list[str] | None = None) -> dict:
     """E2E electrical + cost (the guard: no score loss), scored from the full
     checkout this script lives in (it has the hidden bounds)."""
     if not (E2E / brief).is_dir():
         return {"skipped": "not an E2E brief"}
-    r = subprocess.run([str(ROOT / "bin/pcb-flow"), "bench", "--stage", "E2E",
-                        "--fixture", f"e2e_{brief}", "--artifact", str(ws)],
-                       capture_output=True, text=True, timeout=1800)
+    r = run_cmd([str(ROOT / "bin/pcb-flow"), "bench", "--stage", "E2E",
+                 "--fixture", f"e2e_{brief}", "--artifact", str(ws)], 1800, sb=sb, run=ws)
     try:
         rep = json.loads(r.stdout)
     except ValueError:
@@ -517,6 +727,10 @@ def time_breakdown(run: Path, wall: float) -> dict:
                 span = [s, max(t, notified.pop(tid, t)), lab, par]
                 spans.append(span)
                 done[tid] = span
+    # Calls still open when the stream ended (a timeout, a killed agent) ran
+    # to the end of the run; counted as model time they would skew it.
+    for s, lab, par in started.values():
+        spans.append([s, max(s, wall), lab, par])
     by: dict[str, float] = {}
     top = []
     for s, e, lab, par in spans:
@@ -556,7 +770,8 @@ def label(c: dict) -> str:
 
 SEEDED_AUTO = "{flow}/bin/pcb-flow seeded_bench run --per-op 3 --workers 4 --brief"
 _seeded_memo: dict = {}
-_seeded_lock = threading.Lock()  # parallel briefs share one seeded run
+_seeded_locks: dict[str, threading.Lock] = {}  # one per command: parallel
+_seeded_guard = threading.Lock()               # briefs share one seeded run
 
 
 def seeded_rate(ws: Path, flow: Path, cmd: str | None = "auto") -> dict | None:
@@ -571,14 +786,19 @@ def seeded_rate(ws: Path, flow: Path, cmd: str | None = "auto") -> dict | None:
     if not cmd:
         return None
     full = cmd.format(ws=ws, flow=flow)
-    with _seeded_lock:
+    with _seeded_guard:
+        lock = _seeded_locks.setdefault(full, threading.Lock())
+    with lock:
         if full not in _seeded_memo:
-            _seeded_memo[full] = _seeded_run(full)
+            try:
+                _seeded_memo[full] = _seeded_run(full)
+            except Exception as e:  # noqa: BLE001 - one try per command, not per brief
+                _seeded_memo[full] = {"rate": None, "error": f"{type(e).__name__}: {e}"[-300:]}
         return _seeded_memo[full]
 
 
 def _seeded_run(full: str) -> dict:
-    r = subprocess.run(full, shell=True, capture_output=True, text=True, timeout=7200)
+    r = run_cmd(full, 7200, shell=True)
     try:
         rep = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -602,20 +822,32 @@ def score(run: Path, seeded: str | None = "auto", flow: Path | None = None) -> d
         flow = Path(meta["flow"]) if meta.get("flow") and Path(meta["flow"]).is_dir() \
             else run / "flow"
     ws = workspace(run)
+    # The scoring checkout as it is now (a re-score may postdate flow_commit).
     out = {"brief": meta["brief"], "status": meta["status"], "model": meta["model"],
-           "flow_commit": meta.get("flow_commit"), "wall_s": meta["wall_s"],
-           "workspace": str(ws) if ws else None}
+           "flow_commit": meta.get("flow_commit"), "score_commit": git_head(flow),
+           "wall_s": meta["wall_s"], "workspace": str(ws) if ws else None}
+    # The agent's files run in scoring too (sim decks): sandbox it as the run was.
+    sb = score_sandbox(run, flow, ROOT) if meta.get("sandbox", True) else []
     if ws:
-        st = json.loads((ws / "state.json").read_text())
+        st = _measure(lambda: json.loads((ws / "state.json").read_text()))
         out["reached"] = st.get("phase")
-        out["phases"] = phase_times(ws, meta["start"])
-        out["calc"] = calc_share(ws, flow)
-        out["sim"] = sim_blocks(ws, flow)
-        out["seeded"] = seeded_rate(ws, flow, seeded)
-        out["quality"] = quality(ws, meta["brief"])
-    out["time"] = time_breakdown(run, meta["wall_s"])
+        out["phases"] = _measure(phase_times, ws, meta["start"])
+        out["calc"] = _measure(calc_share, ws, flow, sb)
+        out["sim"] = _measure(sim_blocks, ws, flow, sb)
+        out["seeded"] = _measure(seeded_rate, ws, flow, seeded)
+        out["quality"] = _measure(quality, ws, meta["brief"], sb)
+    out["time"] = _measure(time_breakdown, run, meta["wall_s"] or 0)
     (run / "score.json").write_text(json.dumps(out, indent=1))
     return out
+
+
+def _measure(fn, *args) -> dict:
+    """One measure's failure (a timeout, a crash) is its own error, not the
+    loss of the brief's other numbers."""
+    try:
+        return fn(*args)
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"[-300:]}
 
 
 # ---------------------------------------------------------------- table
@@ -629,12 +861,13 @@ def row(s: dict) -> dict:
     return {"brief": s["brief"], "status": s["status"], "reached": s.get("reached"),
             "wall_min": round(s["wall_s"] / 60, 1) if s.get("wall_s") is not None else None,
             "calc_share": calc.get("share") if calc else None,
-            "sim_blocks": sim.get("blocks"), "sim_of": sim.get("of"),
+            "sim_blocks": sim.get("blocks"), "sim_claimed": sim.get("claimed"),
+            "sim_of": sim.get("of"),
             "sim_benches": sim.get("benches"), "sim_pass": sim.get("pass"),
             "seeded_catch": seed.get("rate"),
             "electrical": q.get("electrical"), "cost": q.get("cost"),
-            "model_min": round((t.get("model_s") or 0) / 60, 1),
-            "tool_min": round((t.get("tool_s") or 0) / 60, 1),
+            "model_min": None if t.get("model_s") is None else round(t["model_s"] / 60, 1),
+            "tool_min": None if t.get("tool_s") is None else round(t["tool_s"] / 60, 1),
             "usd": t.get("cost_usd")}
 
 
@@ -685,9 +918,9 @@ def main(argv: list[str] | None = None) -> int:
         out.mkdir(parents=True, exist_ok=True)
         flow = Path(a.flow).resolve()
         check_briefs(a.briefs, out)
-        # GNU timeout / heavy signal only the bench's own group: take the
-        # agents (each in a group of its own) down with it.
-        old = {sig: signal.signal(sig, _on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
+        if not a.no_sandbox:
+            check_hidden(flow, ROOT, out)
+        old = _install_handlers()
         try:
             with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
                 futs = [ex.submit(run_one, b, out, flow, a.model, a.timeout,
@@ -699,7 +932,12 @@ def main(argv: list[str] | None = None) -> int:
         table([out / s["brief"] for s in scores], md=True)
         print(f"\nruns in {out}")
     elif a.cmd == "score":
-        print(json.dumps(score(Path(a.run), a.seeded), indent=1))
+        old = _install_handlers()
+        try:
+            print(json.dumps(score(Path(a.run), a.seeded), indent=1))
+        finally:
+            for sig, h in old.items():
+                signal.signal(sig, h)
     elif a.cmd == "table":
         table([Path(x) for x in a.runs], a.md)
     elif a.cmd == "prompt":

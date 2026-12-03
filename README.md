@@ -94,7 +94,8 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   bench briefs): a full run of each brief on a sandboxed copy of the
   checkout taken when the run starts, then per brief its wall time and
   phase times, the share of values backed by the calc ledger, the blocks
-  simulated, the seeded-bug catch rate, the E2E score where the brief has
+  simulated (confirmed by a re-run at scoring, which is sandboxed too),
+  the seeded-bug catch rate, the E2E score where the brief has
   one, and where the time went (model, each tool, subagent waits).
   `design_bench table RUN...` tabulates finished runs. Hours per brief
   and real model spend, so run it under `heavy`

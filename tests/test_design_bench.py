@@ -186,10 +186,24 @@ def test_sim_blocks_reads_eng_sim_report(tmp_path):
                    {"id": "D1:protect", "status": "finding"},
                    {"id": "U2:stage", "status": "skipped"},
                    {"id": "board:sequence", "status": "error"}]}))
-    s = db.sim_blocks(ws, tmp_path)
-    assert s["blocks"] == 2 and s["of"] == 4 and s["benches"] == 0
+    s = db.sim_blocks(ws, tmp_path)          # no adapter to re-run: unverified
+    assert s["blocks"] is None and s["claimed"] == 2 and s["of"] == 4 and s["benches"] == 0
+    flow = tmp_path / "flow"
+    (flow / "scripts").mkdir(parents=True)
+    (flow / "scripts" / "sim_blocks.py").write_text("")
+    (flow / "bin").mkdir()
+    cli = flow / "bin" / "pcb-flow"             # the re-run sees only U1 run
+    cli.write_text("#!/usr/bin/env python3\nimport json, sys\n"
+                   "out = sys.argv[sys.argv.index('--out') + 1]\n"
+                   "assert '--no-fetch' in sys.argv and sys.argv[1] == 'sim_blocks'\n"
+                   "json.dump({'coverage': {'blocks': 4}, 'blocks': ["
+                   "{'id': 'U1:regulator', 'status': 'pass'},"
+                   "{'id': 'D1:protect', 'status': 'skipped'}]}, open(out, 'w'))\n")
+    cli.chmod(cli.stat().st_mode | stat.S_IEXEC)
+    s = db.sim_blocks(ws, flow)
+    assert s["blocks"] == 1 and s["claimed"] == 2 and s["of"] == 4
     r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim": s})
-    assert r["sim_blocks"] == 2 and r["sim_of"] == 4 and r["sim_benches"] == 0
+    assert r["sim_blocks"] == 1 and r["sim_of"] == 4 and r["sim_benches"] == 0
     (ws / "reports" / "sim_blocks.json").unlink()
     r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim": db.sim_blocks(ws, tmp_path)})
     assert r["sim_blocks"] is None and r["sim_benches"] == 0   # testbenches are their own column
@@ -202,15 +216,25 @@ def test_seeded_auto_runs_checkout_bench_once(tmp_path, monkeypatch):
     (flow / "scripts" / "seeded_bench.py").write_text("")
     calls = []
 
-    def fake_run(cmd, **kw):
+    def fake_run(cmd, timeout, shell=False, **kw):
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, 'log line\n{"caught":3,"seeded":12,"false":5}\n', "")
-    monkeypatch.setattr(db.subprocess, "run", fake_run)
+    monkeypatch.setattr(db, "run_cmd", fake_run)
     monkeypatch.setattr(db, "_seeded_memo", {})
     a = db.seeded_rate(tmp_path / "ws1", flow)
     b = db.seeded_rate(tmp_path / "ws2", flow)
     assert a == b == {"rate": 0.25, "caught": 3, "seeded": 12, "false": 5}
     assert len(calls) == 1 and "seeded_bench run" in calls[0] and str(flow) in calls[0]
+
+    def boom(cmd, timeout, shell=False, **kw):   # a failure is memoized too
+        calls.append(cmd)
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    monkeypatch.setattr(db, "run_cmd", boom)
+    monkeypatch.setattr(db, "_seeded_memo", {})
+    calls.clear()
+    a = db.seeded_rate(tmp_path / "ws1", flow)
+    assert a["rate"] is None and "TimeoutExpired" in a["error"]
+    assert db.seeded_rate(tmp_path / "ws2", flow) == a and len(calls) == 1
 
 
 def test_calc_share_reads_decoupling_associations(tmp_path):
@@ -385,8 +409,68 @@ def test_a_scoring_error_still_writes_score_json(tmp_path, capsys):
     assert db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
                     "--no-sandbox", "--claude", str(fake)]) == 0
     s = json.loads((out / "b7" / "score.json").read_text())
-    assert s["status"] == "ok" and "score_error" in s
+    # One measure's failure is its own error; the others still report.
+    assert s["status"] == "ok" and s["reached"] is None and "score_error" not in s
+    assert s["sim"] == {"blocks": None, "benches": 0, "pass": None}
     assert "| b7 | ok |" in capsys.readouterr().out
+
+
+def test_a_crash_in_the_run_still_writes_run_and_score_json(tmp_path, monkeypatch, capsys):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    brief = tmp_path / "b8" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("A board.")
+
+    def crash(*a, **k):
+        raise RuntimeError("scorer blew up")
+    monkeypatch.setattr(db, "score", crash)
+    out = tmp_path / "out"
+    db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+             "--no-sandbox", "--claude", "/bin/true"])
+    meta = json.loads((out / "b8" / "run.json").read_text())
+    s = json.loads((out / "b8" / "score.json").read_text())
+    assert meta["brief"] == "b8" and "scorer blew up" in json.dumps(s)
+    assert "| b8 |" in capsys.readouterr().out
+
+
+def test_a_tool_shell_that_left_the_session_dies_with_the_run(tmp_path):
+    """--no-sandbox has no pid namespace: the HWDE_BOARDS_ROOT marker finds a
+    setsid'd child in neither the agent's group nor its tree (its parent
+    subshell exits at once, so it is reparented away)."""
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    brief = tmp_path / "b9" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("A board.")
+    fake = tmp_path / "fake"
+    pidf = tmp_path / "child.pid"
+    fake.write_text("#!/bin/sh\necho '{\"type\":\"system\"}'\n"
+                    f"(setsid sh -c 'echo $$ > {pidf}; exec sleep 60' &)\nsleep 60\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    out = tmp_path / "out"
+    db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+             "--no-sandbox", "--claude", str(fake), "--timeout", "2"])
+    import time
+    for _ in range(50):
+        if pidf.is_file() and pidf.read_text().strip() and _gone(int(pidf.read_text())):
+            break
+        time.sleep(0.1)
+    assert _gone(int(pidf.read_text()))
+
+
+def test_time_breakdown_closes_calls_open_at_the_end(tmp_path):
+    (tmp_path / "events.jsonl").write_text("".join([
+        _ev(0, _tool("a", "Bash", {"command": "pcb-flow erc"})),
+        _ev(10, _res("a")),
+        _ev(12, _tool("b", "Bash", {"command": "pcb-flow drc"}))]))   # killed mid-call
+    t = db.time_breakdown(tmp_path, wall=30)
+    assert t["by_tool"]["Bash:drc"] == 18 and t["tool_s"] == 28 and t["model_s"] == 2
+
+
+def test_row_leaves_unmeasured_minutes_empty():
+    r = db.row({"brief": "x", "status": "error", "wall_s": None, "time": {"error": "x"}})
+    assert r["model_min"] is None and r["tool_min"] is None
 
 
 def test_score_uses_the_original_checkout(tmp_path, monkeypatch):
@@ -399,11 +483,12 @@ def test_score_uses_the_original_checkout(tmp_path, monkeypatch):
         "brief": "b", "board": "b", "status": "ok", "model": "m", "wall_s": 1,
         "start": 0, "flow": str(orig)}))
     seen = []
-    monkeypatch.setattr(db, "calc_share", lambda w, f: seen.append(f) or {})
-    monkeypatch.setattr(db, "sim_blocks", lambda w, f: seen.append(f) or {})
+    monkeypatch.setattr(db, "calc_share", lambda w, f, sb: seen.append(f) or {})
+    monkeypatch.setattr(db, "sim_blocks", lambda w, f, sb: seen.append(f) or {})
     monkeypatch.setattr(db, "seeded_rate", lambda w, f, c: seen.append(f))
-    monkeypatch.setattr(db, "quality", lambda w, b: {})
-    assert db.score(run)["workspace"] == str(ws)
+    monkeypatch.setattr(db, "quality", lambda w, b, sb: {})
+    s = db.score(run)
+    assert s["workspace"] == str(ws) and "error" not in s["calc"]
     assert seen == [orig] * 3
     seen.clear()
     meta = json.loads((run / "run.json").read_text())
