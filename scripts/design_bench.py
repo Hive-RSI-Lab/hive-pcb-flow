@@ -19,7 +19,7 @@ through the full-run recipe's P0-P4 with a fresh agent, and prints per brief:
 
 plus the quality guard (the E2E bench's electrical and cost categories, the
 "no score loss" check) and where the time went (model vs tools, each
-pcb-flow script, subagents, web).
+script of pcb-flow, subagents, web).
 
 The agent never sees tests/ or holdout/: the run gets a copy of the checkout
 without them, and HOME is a tmpfs (bwrap) with only the login, the tools,
@@ -65,7 +65,7 @@ answer, so make every choice yourself and record it (`pcb-flow state decision
 ...`), as the playbook says for unattended runs. Safety unknowns are recorded
 PROVISIONAL.
 
-pcb-flow is at {flow} (`pcb-flow` is on PATH). Read {flow}/docs/playbook.md and
+The flow checkout is {flow} (`pcb-flow` is on PATH). Read {flow}/docs/playbook.md and
 {flow}/reference/recipes/full-run.md, then run the full-run recipe for the
 brief below from P0 Intake through P4 Schematic, with every P0-P4 step and
 gate the recipe names (research, architecture with coverage, parts with the
