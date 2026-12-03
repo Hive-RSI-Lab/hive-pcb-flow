@@ -72,6 +72,9 @@ Findings:
                                (its gap is always in the facts as pin_gap_mm)
   iso_net_undeclared  warning  a net in no domain and not in `floating`
   iso_part_absent     warning  a rated part that isn't on the board
+  iso_pair_undeclared error    two domains with copper and no barrier between
+                               them: their gap is judged by nothing, so the
+                               finding names their closest copper
 
 A declaration the check can't read (missing value, unknown domain, one net in
 two domains, a voltage off the table) is exit 2, never a pass.
@@ -568,6 +571,53 @@ def _floating_pass(bg, per_layer, b, req, netmap, viols, report):
 
 # ---------------------------------------------------------------------- parts
 
+def _unpaired_pass(bg, per_layer, domains, empty, pairs, span, netmap, viols):
+    """Two domains that both have copper but no barrier between them: nothing
+    above judged their gap, so it could be 0.1 mm and pass. Each such pair is an
+    error naming its closest copper, because the declaration is incomplete,
+    not because the gap is known to be short: declare a barrier for the pair
+    (functional, if that is all it needs) or merge the two domains."""
+    live = sorted(d for d in domains if d not in empty)
+    out = []
+    for i, da in enumerate(live):
+        for db in live[i + 1:]:
+            if frozenset((da, db)) in pairs:
+                continue
+            best = None
+            for layer in bg.copper_layers:
+                keys = per_layer[layer]
+                sa = [(k, g) for k, g in keys.items() if netmap.get(k[0]) == da]
+                sb = [(k, g) for k, g in keys.items() if netmap.get(k[0]) == db]
+                for ka, ga in sa:
+                    for kb, gb in sb:
+                        if ka[1] is not None and ka[1] == kb[1]:
+                            continue    # a part's own pins
+                        d = ga.distance(gb)
+                        if best is None or d < best[0]:
+                            best = (d, layer, ka[0], kb[0], ga, gb)
+            parts = sorted(ref for ref, doms in span.items()
+                           if {da, db} <= set(doms))
+            row = {"domains": [da, db], "parts": parts,
+                   "closest_mm": None if best is None else checklib.rnd(best[0])}
+            out.append(row)
+            if best is None:
+                where, layer, na, nb, gap = None, None, None, None, "no shared layer"
+            else:
+                d, layer, na, nb, ga, gb = best
+                pa, pb = nearest_points(ga, gb)
+                where = ((pa.x + pb.x) / 2.0, (pa.y + pb.y) / 2.0)
+                gap = f"closest copper {na} to {nb}, {d:.3f} mm on {layer}"
+            viols.append(violation(
+                SCRIPT, "error", where, layer, na, parts,
+                f"domains {da} and {db} both have copper and no barrier is "
+                f"declared between them, so their spacing is never judged "
+                f"({gap}): declare a barrier for the pair (functional if that "
+                f"is all it needs) or merge the domains", SOURCE,
+                kind="iso_pair_undeclared", domains=[da, db],
+                other_net=nb, spacing_mm=row["closest_mm"]))
+    return out
+
+
 def spanning_parts(bg, netmap) -> dict[str, dict[str, list]]:
     """ref -> {domain: [pads]} for every part with pads in at least two domains."""
     by_ref: dict = {}
@@ -753,9 +803,12 @@ def check(pcb: Path, cons: dict | None,
     no_barrier = [{"ref": ref, "domains": sorted(doms)}
                   for ref, doms in sorted(span.items())
                   if not any(p <= set(doms) for p in pairs)]
+    unpaired = _unpaired_pass(bg, per_layer, domains, empty, pairs, span, netmap,
+                              viols)
     return viols, {"judged": True, "barriers": facts_b,
                    "domains_without_copper": sorted(empty),
                    "spanning_without_barrier": no_barrier,
+                   "pairs_without_barrier": unpaired,
                    "nets_undeclared": undeclared}
 
 
