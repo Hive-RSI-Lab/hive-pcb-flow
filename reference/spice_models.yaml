@@ -16,7 +16,10 @@
 #             reason, and whoever re-checks it updates the hash and date.
 #   dialect   pspice when the file uses PSpice syntax (ngspice runs it in
 #             PSpice compatibility mode); optional, detected otherwise
-#   aliases   other MPNs the same file serves
+#   aliases   other MPNs the same file serves; only ones the vendor names
+#             for this file
+#   except    MPN prefixes that start like the key but are a different die
+#             (TL072H): lookup gives them no model rather than the wrong one
 #   source    the vendor page and revision; checked: the date it was fetched
 #             and run
 # Fetched copies are cached under ~/.cache/eng/models (ENG_MODEL_CACHE).
@@ -39,7 +42,7 @@ models:
     roles: [inp, inn, vcc, vee, out]
     sha256: c86df5d4b2d26ec196c0a6158a61004a6747aec5440fcc2031674ad62a448ef7
     dialect: pspice
-    aliases: [OPA1611, OPA1613]
+    aliases: [OPA1611]
     source: TI product page OPA1612, "OPA161x PSpice Model (Rev. G)", SBOM396G.ZIP
     checked: 2026-12-02
   OPA134:
@@ -58,7 +61,7 @@ models:
     subckt: TL072
     roles: [inp, inn, vcc, vee, out]
     sha256: 74e89d558163615ac7a19f0c783101a6f8af77fb6d80bd3c20c6ab66426561cd
-    aliases: [TL072A, TL072B]
+    except: [TL072H]
     source: >-
       TI product page TL072, "TL072, TL072A, TL072B PSpice Model", SLOJ067.ZIP
       (a 1989 Boyle macromodel, SPICE2 POLY sources, +/-15 V)

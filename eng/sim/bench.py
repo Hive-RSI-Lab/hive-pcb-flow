@@ -25,10 +25,15 @@ Spec (every key but id and analyses optional):
                  "mc": n}  "mc" adds an n-draw Monte Carlo beside a wca or
                  corners run: its statistics and yield go in result["mc"],
                  the checks stay on the worst case
-    fallback    {"edits": [[old, new], ...], "why"}  text edits for a deck
-                that still does not converge after the CONVERGE list; the
-                edited deck goes down the list again (result
-                converge.fallback counts the runs it rescued)
+    fallback    {"edits": [[old, new], ...], "why",
+                 "guard"?: [{"vector", "min", "max"}]}  text edits for a
+                deck that still does not converge after the CONVERGE list;
+                the edited deck goes down the list again. A run it solves
+                counts only if, with "guard", an operating point of the same
+                deck puts each vector inside [min, max]: a deck that only
+                converges edited may converge to a false point. Result
+                converge.fallback counts the runs it rescued,
+                converge.false_point the ones the guard turned away
     bounds      [{"measure", "min"?, "max"?, "why"}]; min/max may be an
                 expression over params ("0.97*vout")
     models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
@@ -54,9 +59,10 @@ Result:
                  "margin", "margin_rel", "ok", "why", "note"?}],
      "nominal": {measure: value}, "spread": eng.tolerance rows,
      "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
-     "converge"?: {"retried", "rescued", "fallback"?} (runs that did not
-     converge and were run again with the CONVERGE options, then with the
-     spec's fallback edits; the rest are run_errors),
+     "converge"?: {"retried", "rescued", "fallback"?, "false_point"?}
+     (runs that did not converge and were run again with the CONVERGE
+     options, then with the spec's fallback edits; the rest are
+     run_errors),
      "decks": {analysis: nominal deck text}}
 A failed bound is a finding: the result says by how much and at which
 parameters, and the caller decides. Nothing here raises on a bad design;
@@ -67,6 +73,7 @@ from __future__ import annotations
 import ast
 import math
 import operator
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -262,6 +269,30 @@ def _post(an: dict, res: dict, env: dict) -> dict:
 
 # ---------------------------------------------------------------- running
 
+_ANALYSIS = re.compile(r"(?i)^\s*\.(ac|dc|tran|noise|op|tf|pz|sens|"
+                       r"disto|four|meas\w*|print|plot|save|end)\b")
+
+
+def _op_deck(deck: str) -> str:
+    """The deck with its analyses and measures (and their + continuation
+    lines, and any .control block) swapped for one .op."""
+    keep, drop, ctl = [], False, False
+    for ln in deck.rstrip().split("\n"):
+        if re.match(r"(?i)^\s*\.control\b", ln):
+            ctl = True
+        if ctl:
+            ctl = not re.match(r"(?i)^\s*\.endc\b", ln)
+            continue
+        if ln.lstrip().startswith("+"):
+            if not drop:
+                keep.append(ln)
+            continue
+        drop = bool(_ANALYSIS.match(ln))
+        if not drop:
+            keep.append(ln)
+    return "\n".join(keep + [".op", ".end"]) + "\n"
+
+
 class _Runner:
     def __init__(self, spec, solver, workers, timeout):
         self.spec, self.solver = spec, solver
@@ -274,6 +305,7 @@ class _Runner:
         self.retried = 0
         self.rescued = 0
         self.fallback = 0
+        self.false_point = 0
 
     def _converge(self, decks: list[str], res: list[dict], vectors,
                   tmo) -> None:
@@ -291,13 +323,16 @@ class _Runner:
                     edited[i] = edited[i].replace(a, b)
             n = len(todo)
             todo = self._cascade(edited, res, todo, ["", *CONVERGE],
-                                 vectors, tmo)
+                                 vectors, tmo, fb.get("guard"))
             self.fallback += n - len(todo)
 
-    def _cascade(self, decks, res, todo, options, vectors, tmo) -> list:
+    def _cascade(self, decks, res, todo, options, vectors, tmo,
+                 guard=None) -> list:
         """Run decks[todo] with each options line in turn until it
         converges; fill res in place and return the indices still
-        failing."""
+        failing. With guard, a converged run counts only if its deck's
+        operating point holds each guard vector inside its range."""
+        turned: set[int] = set()
         for opts in options:
             if not todo:
                 break
@@ -307,6 +342,15 @@ class _Runner:
                                          workers=self.workers,
                                          vectors=vectors, timeout=tmo)
             self.runs += len(tried)
+            ok = [k for k, r in enumerate(again) if r.get("status") == "ok"]
+            if guard and ok:
+                bad = self._false_points([tried[k] for k in ok], guard, tmo)
+                for k, why in zip(ok, bad):
+                    if why:
+                        again[k] = {"status": "error",
+                                    "error": f"no convergence: {why}"}
+                        res[todo[k]] = again[k]
+                        turned.add(todo[k])
             left = []
             for i, r in zip(todo, again):
                 if r.get("status") == "ok":
@@ -315,7 +359,34 @@ class _Runner:
                 else:
                     left.append(i)
             todo = left
+        self.false_point += len(turned)
         return todo
+
+    def _false_points(self, decks, guard, tmo) -> list:
+        """For each deck, why its operating point is false (a guard vector
+        missing or out of range), or "" when it is not."""
+        want = [g["vector"] for g in guard]
+        ops = [_op_deck(d) for d in decks]
+        got = sim_mod.run_parallel(self.solver, ops, workers=self.workers,
+                                   vectors=want, timeout=tmo)
+        self.runs += len(ops)
+        out = []
+        for r in got:
+            vec = r.get("vectors") or {}
+            why = ""
+            for g in guard:
+                v = vec.get(g["vector"].lower())
+                v = v[0] if isinstance(v, list) and v else v
+                if r.get("status") != "ok" or not isinstance(v, (int, float)):
+                    why = f"fallback operating point has no {g['vector']}"
+                    break
+                if not g["min"] <= v <= g["max"]:
+                    why = (f"fallback converged to a false point: "
+                           f"{g['vector']} = {v:.4g} V, outside "
+                           f"[{g['min']:g}, {g['max']:g}]")
+                    break
+            out.append(why)
+        return out
 
     def batch(self, points: list[dict]) -> list[dict]:
         ans = self.spec["analyses"]
@@ -407,12 +478,14 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
 
 
 def _monte_carlo(spec: dict, params: dict, run: "_Runner", n: int,
-                 seed: int) -> dict:
+                 seed: int, nominal: dict) -> dict:
     """n draws on top of a worst-case run: per-measure statistics and the
-    yield against the bounds evaluated at nominal parameters."""
+    yield against the bounds evaluated at nominal parameters and nominal
+    measures (a spread bound such as "ac_gain_db - 1" reads the latter,
+    as _check does)."""
     nominal_pt = {k: p.nom for k, p in params.items()}
     vals, temp = _point_params(spec, nominal_pt)
-    env = {**vals, "temp": temp}
+    env = {**vals, "temp": temp, **nominal}
     pts = tol_mod.mc_points(params, n, seed)
     res = run.batch(pts)
     bounds = [{"measure": b["measure"], "min": expr(b.get("min"), env),
@@ -468,7 +541,7 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
                            for t in v] for m, v in res["top3"].items() if v}
         if tcfg.get("mc") and analysis != "mc":
             out["mc"] = _monte_carlo(spec, params, run, int(tcfg["mc"]),
-                                     int(tcfg.get("seed", 1)))
+                                     int(tcfg.get("seed", 1)), nominal)
     else:
         nominal = run.batch([{}])[0]
         spread = {m: {"nom": v, "min": v, "max": v}
@@ -487,7 +560,14 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
     if run.retried:
         out["converge"] = {"retried": run.retried, "rescued": run.rescued,
                            **({"fallback": run.fallback}
-                              if run.fallback else {})}
+                              if run.fallback else {}),
+                           **({"false_point": run.false_point}
+                              if run.false_point else {})}
+        if run.fallback:
+            out["warnings"] = [
+                f"{run.fallback} run(s) solved only with the fallback edits "
+                f"({spec['fallback'].get('why', 'no reason given')})",
+                *out.get("warnings", [])][:8]
     if run.errors and not nominal:
         out.update(status="error", error="; ".join(sorted(set(
             run.errors)))[:800])

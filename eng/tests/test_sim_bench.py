@@ -96,6 +96,17 @@ def test_monte_carlo_beside_wca_gives_yield():
     assert r["mc"]["n"] == 50 and r["mc"]["yield"]["all"] == 1.0
 
 
+def test_monte_carlo_yield_reads_a_spread_bound_against_nominal():
+    """A bound written over the nominal measure (the stage's "gain within
+    1 dB of nominal") holds in MC too: a draw outside it is not a yield."""
+    s = spec(tol={"rt": 0.2, "rb": 0.2},
+             tolerance={"analysis": "wca", "mc": 200, "seed": 3},
+             bounds=[{"measure": "vout", "min": "vout - 0.5",
+                      "max": "vout + 0.5"}])
+    r = B.run_bench(s, solver=Fake(divider), workers=2)
+    assert 0 < r["mc"]["yield"]["per_measure"]["vout"] < 1
+
+
 def test_unavailable_solver_and_bad_spec():
     r = B.run_bench(spec(), solver=Fake(divider, up=False))
     assert r["status"] == "error" and "unavailable" in r["error"]
@@ -203,6 +214,53 @@ def test_a_run_the_ladder_cannot_rescue_gets_the_spec_fallback_edits():
     assert c["retried"] == c["rescued"] == c["fallback"] > 0
     r = B.run_bench(spec(analyses=an), solver=Shifted(divider), workers=1)
     assert r["status"] == "error" and "fallback" not in r["converge"]
+
+
+class Guarded(Shifted):
+    """Shifted, and answers the guard's .op decks with v(o) = `vo`; keeps
+    every deck it ran, in order."""
+
+    def __init__(self, fn, vo):
+        super().__init__(fn)
+        self.vo, self.seen = vo, []
+
+    def run_many(self, decks, **kw):
+        self.seen += decks
+        out = super().run_many(decks, **kw)
+        return [{"status": "ok", "measures": {},
+                 "vectors": {"v(o)": [self.vo]}}
+                if d.rstrip().endswith(".op\n.end") else r
+                for d, r in zip(decks, out)]
+
+
+def test_the_fallback_is_checked_against_its_guard():
+    an = [{"name": "op", "deck": ".meas op vout FIND v(o)\n"
+           "Vgs g_s 0 DC -5\n.nodeset v(o)=0"}]
+    fb = {"edits": [["Vgs g_s 0 DC -5", "Vgs g_s 0 DC 0"],
+                    [".nodeset v(o)=0", "*"]], "why": "unshift",
+          "guard": [{"vector": "v(o)", "min": -1, "max": 6}]}
+    sol = Guarded(divider, 2.5)
+    r = B.run_bench(spec(analyses=an, fallback=fb), solver=sol, workers=1)
+    assert r["status"] == "pass" and "false_point" not in r["converge"]
+    assert any("fallback" in w for w in r.get("warnings", []))
+    edited = [d for d in sol.seen if "Vgs g_s 0 DC 0" in d]
+    assert edited and all(".nodeset" not in d for d in edited)
+    first = next(i for i, d in enumerate(sol.seen) if d in edited)
+    assert any("Vgs g_s 0 DC -5" in d for d in sol.seen[:first])
+    op = [d for d in edited if d.rstrip().endswith(".op\n.end")]
+    assert op and all(".meas" not in d for d in op)
+    sol = Guarded(divider, 496.0)
+    r = B.run_bench(spec(analyses=an, fallback=fb), solver=sol, workers=1)
+    c = r["converge"]
+    assert r["status"] == "error" and c["false_point"] == c["retried"] > 0
+    assert "false point" in str(r.get("run_errors") or r)
+
+
+def test_the_op_deck_drops_continued_measures_and_control_blocks():
+    deck = ("* t\nR1 a 0 1k\n.meas ac g FIND vdb(o)\n+ AT=1k\n"
+            ".control\nrun\n.endc\n.options gmin=1e-12\n.ac dec 10 1 1e6\n.end\n")
+    op = B._op_deck(deck)
+    assert op == "* t\nR1 a 0 1k\n.options gmin=1e-12\n.op\n.end\n"
 
 
 class Hangs(Fake):

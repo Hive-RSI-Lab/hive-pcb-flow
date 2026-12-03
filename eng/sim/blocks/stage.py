@@ -152,15 +152,17 @@ def _opamp_vendor(o, r, nd):
 
 
 def _vendor_mid(p: dict, net, nd):
-    """(op-amp, volts midway between its supplies) for the first vendor
-    op-amp, or None (no vendor op-amp, or a supply with no known level).
-    Call it before net.gnd moves."""
+    """(op-amp, volts midway between its supplies, low supply, high
+    supply) for the first vendor op-amp, or None (no vendor op-amp, or a
+    supply with no known level). A missing vcc/vee key names the node the
+    model's pin is wired to, as in _opamp_vendor. Call it before net.gnd
+    moves."""
     o = next((o for o in p.get("opamps", []) if o.get("model")), None)
     if o is None:
         return None
 
     def level(key):
-        n = nd(o.get(key) or "0")
+        n = nd(o.get(key, key))
         if n == "0":
             return 0.0
         v = net.rails.get(n.removeprefix("r_"))
@@ -168,7 +170,7 @@ def _vendor_mid(p: dict, net, nd):
     hi, lo = level("vcc"), level("vee")
     if hi is None or lo is None:
         return None
-    return o, (hi + lo) / 2
+    return o, (hi + lo) / 2, lo, hi
 
 
 def _bias_input(p: dict, vm, dd) -> dict:
@@ -179,26 +181,26 @@ def _bias_input(p: dict, vm, dd) -> dict:
     none."""
     if p.get("vin_dc") is not None or vm is None:
         return p
-    o, mid = vm
+    o, mid = vm[:2]
     if mid:
         dd.assumed.append(f"input DC = {mid:g} V, midway between "
                           f"{o['ref']}'s supplies (no vin_dc given)")
     return {**p, "vin_dc": mid}
 
 
-def _ground_shift(p: dict, vm, net, nd, dd) -> tuple[list[str], list]:
+def _ground_shift(p: dict, vm, net, nd) -> tuple[list[str], list]:
     """(deck lines, fallback edits) that put the first vendor op-amp's
     mid-supply at SPICE's 0 V: the board's ground moves to g_s at -mid,
     and every op-amp signal node starts its operating-point search at 0 V
-    (.nodeset). Vendor
-    models (OPAx134, OPA161x) find no operating point, or a false one
-    with the output hundreds of volts past its rail, when a single-supply
-    stage floats mid-rail volts above SPICE's ground; split around 0 V
-    they solve. Only the DC levels move, so AC, noise and loop results
-    are the same. Some models solve unshifted and not shifted at a corner
-    (OPA1678 at 5 V, one temperature), so the edits undo both lines for
-    the bench's last try (spec "fallback"). Call it before any deck line
-    is built."""
+    (.nodeset). Vendor models (OPAx134, OPA161x) find no operating
+    point, or a false one with the output hundreds of volts past its
+    rail, when a single-supply stage floats mid-rail volts above SPICE's
+    ground; split around 0 V they solve. Only the DC levels move, so AC,
+    noise and loop results are the same. Some models solve unshifted and
+    not shifted at a corner (OPA1678 at 5 V, one temperature), so the
+    edits undo both lines for the bench's last try (spec "fallback"),
+    which _guard checks for a false point. The deck's Vgs line shows the
+    shift. Call it before any deck line is built."""
     if vm is None:
         return [], []
     mid = vm[1]
@@ -206,10 +208,6 @@ def _ground_shift(p: dict, vm, net, nd, dd) -> tuple[list[str], list]:
     if mid:
         net.gnd = "g_s"
         lines.append(f"Vgs g_s 0 DC {-mid:.12g}")
-        dd.assumed.append(f"deck ground at {-mid:g} V so {vm[0]['ref']}'s "
-                          "mid-supply sits at SPICE 0 V (the vendor model "
-                          "solves its operating point there; small-signal "
-                          "results do not move)")
     seen = []
     for o in p.get("opamps", []):
         if not o.get("model"):
@@ -225,6 +223,16 @@ def _ground_shift(p: dict, vm, net, nd, dd) -> tuple[list[str], list]:
     edits = [[ln, "Vgs g_s 0 DC 0" if ln.startswith("Vgs ") else "*"]
              for ln in lines]
     return lines, edits
+
+
+def _guard(vm) -> list[dict]:
+    """The fallback's check that an unshifted deck did not converge to a
+    false point: the first vendor op-amp's output inside its rails, with
+    0.5 V for a model's output stage (OPA134 unshifted converges with its
+    output at 496 V and no error)."""
+    o, _, lo, hi = vm
+    return [{"vector": f"v({_ident(o['ref'])}_x)", "min": lo - 0.5,
+             "max": hi + 0.5}]
 
 
 def bench(p: dict) -> dict:
@@ -243,7 +251,7 @@ def bench(p: dict) -> dict:
     tol: dict = {}
     tc: dict = {}
     vm = _vendor_mid(p, net, nd)
-    shift, unshift = _ground_shift(p, vm, net, nd, dd)
+    shift, unshift = _ground_shift(p, vm, net, nd)
     g = net.gnd
     lines: list[str] = []
     lines += passives(p.get("parts", []), nd, dd, params, tol, tc)
@@ -353,8 +361,9 @@ def bench(p: dict) -> dict:
         "temps": p.get("temps", [-40, 85]),
         "tolerance": p.get("tolerance", {"analysis": "wca", "mc": 200}),
         "bounds": bounds, "models": models, "assumed": dd.assumed,
-        **({"fallback": {"edits": unshift, "why": "deck ground back at "
-                         "SPICE 0 V, no .nodeset"}} if unshift else {}),
+        **({"fallback": {"edits": unshift, "guard": _guard(vm),
+                         "why": "deck ground back at SPICE 0 V, no "
+                         ".nodeset"}} if unshift else {}),
     }
 
 

@@ -11,53 +11,53 @@
 # used only inside its range_hz (check_current.row_fsw). A part synchronised
 # to an outside clock runs at that clock instead, which no row knows.
 regulators:
-  - match: '^SCT2A25'
+  - match: '^SCT2A25(?!\d)'
     fsw_hz: 300000
     source: SCT2A25 datasheet, FSW 260/300/340 kHz, "fixed at 300KHz" (LCSC C5124114)
     verified: true
-  - match: '^AP6320[35]'
+  - match: '^AP6320[35](?!\d)'
     fsw_hz: 1100000
     source: >-
       Diodes DS41326 Rev. 3-2 p. 5, "fSW Oscillator Frequency AP63203/AP63205
       1100 kHz" (typical only; AP63200/AP63201 are 500 kHz)
     verified: true
-  - match: '^AP6320[01]'
+  - match: '^AP6320[01](?!\d)'
     fsw_hz: 500000
     source: Diodes DS41326 Rev. 3-2 p. 5, "fSW Oscillator Frequency AP63200/AP63201 500 kHz"
     verified: true
-  - match: '^LMR33630A'
+  - match: '^LMR33630A(?!\d)'
     fsw_hz: 400000
     source: TI SNVSAN3F p. 8, "ƒSW Switching frequency "A" Version 340 400 460 kHz"
     verified: true
-  - match: '^LMR33630B'
+  - match: '^LMR33630B(?!\d)'
     fsw_hz: 1400000
     source: TI SNVSAN3F p. 8, "ƒSW Switching frequency "B" Version 1.2 1.4 1.6 MHz"
     verified: true
-  - match: '^LMR33630C'
+  - match: '^LMR33630C(?!\d)'
     fsw_hz: 2100000
     source: TI SNVSAN3F p. 8, "ƒSW Switching frequency "C" Version 1.8 2.1 2.4 MHz" (DDA; RNX 2.3 max)
     verified: true
-  - match: '^TLV62569'
+  - match: '^TLV62569(?!\d)'
     fsw_hz: 1500000
     source: TI SLVSDG1C p. 5, "fSW Switching frequency VOUT = 2.5 V 1.5 MHz" (typical only)
     verified: true
-  - match: '^TPS62A01'
+  - match: '^TPS62A01(?!\d)'
     fsw_hz: 2400000
     source: TI SLUSEG9E p. 5, "fSW(FCCM) Switching frequency, FPWM operation VIN = 5 V; VOUT = 1.8 V 2400 kHz"
     verified: true
-  - match: '^LMR54406'
+  - match: '^LMR54406(?!\d)'
     fsw_hz: 1100000
     source: TI SLUSEG8E p. 5, "FOSC Internal oscillator frequency 0.935 1.1 1.265 MHz"
     verified: true
-  - match: '^SY7208C'
+  - match: '^SY7208C(?!\d)'
     fsw_hz: 1000000
     source: Silergy AN_SY7208C Rev. 0.9 p. 3, "Switching Frequency Fsw 0.8 1 1.2 MHz" (LCSC C178234)
     verified: true
-  - match: '^SY8301'
+  - match: '^SY8301(?!\d)'
     fsw_hz: 2000000
     source: Silergy AN_SY8301 Rev. 0.9A p. 4, "Switching Frequency fSW 1.6 2 2.4 MHz" (LCSC C2927130)
     verified: true
-  - match: '^SY7200A'
+  - match: '^SY7200A(?!\d)'
     fsw_hz: 1000000
     source: Silergy SY7200A Rev. 1.0 p. 3, "Oscillator Frequency FOSC IOUT=100mA 0.8 1.0 1.2 MHz" (LCSC C107309)
     verified: true
@@ -71,7 +71,7 @@ regulators:
       https://www.ti.com/lit/ds/symlink/lm5158.pdf sha256
       7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f
     verified: true
-  - match: '^TPS54302'
+  - match: '^TPS54302(?!\d)'
     fsw_hz: 400000
     source: >-
       TI SLVSDG6C (revised March 2026) p. 5, 6.5 Electrical Characteristics,
@@ -80,7 +80,7 @@ regulators:
       https://www.ti.com/lit/ds/symlink/tps54302.pdf sha256
       d81679ba6ba0a366e372ff8184c4e4b6c20383bdad41c90d636b75d097ae51b8
     verified: true
-  - match: '^SY8089'
+  - match: '^SY8089(?!\d)'
     fsw_hz: 1500000
     source: >-
       Silergy AN_SY8089A1 Rev. 0.0 p. 4, Electrical Characteristics,
@@ -88,7 +88,7 @@ regulators:
       https://datasheet.lcsc.com/datasheet/pdf/0ca32da5d5c125881791fee9f2de17c1.pdf?productCode=C479074
       sha256 8587214d50cc945ae8bfa57439a47c50f9fb38f83f52eb1b8088e94c84e6d171
     verified: true
-  - match: '^SY8303'
+  - match: '^SY8303(?!\d)'
     rt: {pin: FS, k: 1.05e+11, offset_ohm: 0, range_hz: [500000, 2500000]}
     source: >-
       Silergy AN_SY8303 Rev. 0.9A p. 2, pin FS, "Connect a resistor to ground
@@ -99,7 +99,7 @@ regulators:
       https://datasheet.lcsc.com/datasheet/pdf/e1a61b84c1934bfd84df3c719ade0020.pdf?productCode=C97054
       sha256 337629d344cdcb835c77fe904b8314c875be0f93f7aa3a6019e4832745834373
     verified: true
-  - match: '^LM2596'
+  - match: '^LM2596(?!\d)'
     fsw_hz: 150000
     source: >-
       TI SNVS124G (revised March 2023) p. 7, 7.9 Electrical Characteristics
