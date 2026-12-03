@@ -1030,13 +1030,13 @@ def test_x_jack_stays_a_connector_and_a_crystal_is_a_victim(tmp_path):
     assert kinds == {"esd_unclamped"}
 
 
-def _usbc_shield(fn: str, to: str) -> Path:
+def _usbc_shield(fn: str, to: str, r2: str = "1M") -> Path:
     j = _fp_pins("J1", "USB-C", "5 10",
                  [("A5", 0, 0, "CC1", "CC1"), ("S1", 0, 4, "SHLD", fn)],
                  "Connector_USB:USB_C_Receptacle")
     r = _fp("R1", "5k1", "10 10", [("1", 0, 0, "CC1"), ("2", 1, 0, "GND")])
     c = _fp("C1", "100n", "10 14", [("1", 0, 0, "GND"), ("2", 1, 0, "SHLD")])
-    r2 = _fp("R2", "1M", "12 14", [("1", 0, 0, "SHLD"), ("2", 1, 0, to)])
+    r2 = _fp("R2", r2, "12 14", [("1", 0, 0, "SHLD"), ("2", 1, 0, to)])
     u = _fp("U1", "MCU", "30 14", [("1", 0, 0, "OTHER")])
     return j + r + c + r2 + u
 
@@ -1048,8 +1048,105 @@ def test_shield_pin_with_rc_to_ground_is_recorded(tmp_path):
     sh = next(l for l in payload["checked"][0]["lines"] if l["net"] == "SHLD")
     assert sh["shield_rc"]
     # planted: the RC's resistor goes to a signal, not ground
-    payload, _ = _run(_pcb(tmp_path, _usbc_shield("SHIELD", "OTHER")))
+    payload, _ = _run(_pcb(tmp_path, _usbc_shield("SHIELD", "OTHER", "1k")))
     assert "SHLD" in {v["net"] for v in payload["violations"]}
+    # a 1M to a signal is a high series R, unrated (G8): not judged
+    payload, _ = _run(_pcb(tmp_path, _usbc_shield("SHIELD", "OTHER")))
+    assert "SHLD" not in {v["net"] for v in payload["violations"]}
+    assert any("SHLD" in n and "rating unknown" in n
+               for n in payload["not_judged"])
     # planted: the same net on a pin not named for the shield stays judged
     payload, _ = _run(_pcb(tmp_path, _usbc_shield("SBU1", "GND")))
     assert "SHLD" in {v["net"] for v in payload["violations"]}
+
+
+# G8: a Tag-Connect programming footprint, by footprint / library name
+@pytest.mark.parametrize("lib", [
+    "lab11-connectors:TC2030-IDC",
+    "Connector:Tag-Connect_TC2050-IDC-NL_2x05_P1.27mm_Vertical",
+])
+def test_tag_connect_pad_to_mcu_is_not_judged(tmp_path, lib):
+    j = _fp_lib("P4", "JLINK-TC", "5 10", J_PADS, lib)
+    # planted: the pad wires straight to an MCU pin: recorded not judged,
+    # not cleared
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert payload["status"] == "pass", kinds
+    c = payload["checked"][0]
+    assert c["tag_connect"] == ["P4"]
+    assert c["lines"][0]["not_judged"] == "programming header"
+    assert payload["not_judged"] == ["P4 pin 1 (SIG): programming header"]
+    # quiet twin: through a resistor, no IC pin on the net: internal
+    payload, kinds = _run(_pcb(tmp_path, j + R_SIG + U_SIG_R))
+    assert payload["status"] == "pass", kinds
+    assert payload["checked"][0]["lines"][0]["internal_header"]
+    assert "not_judged" not in payload
+    # esd.external keeps it judged all the same
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)),
+                          {"esd": {"external": ["P4"]}})
+    assert kinds == {"esd_unclamped"}
+
+
+def test_tag_connect_matched_on_footprint_not_ref_or_value(tmp_path):
+    # planted: TC2030 in the Value only, on a plain footprint, stays judged
+    j = _fp_lib("P4", "TC2030", "5 10", J_PADS, "Connector_USB:USB_Micro-B")
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+    assert payload["checked"][0]["tag_connect"] == []
+
+
+def _lead(r_value: str, r2_value: str | None = None,
+          pull: str | None = "10M") -> str:
+    """J1 pin 1 (LEAD) -> R1 (r_value) -> [R2 (r2_value) ->] INP at U1, and
+    an optional pull-down R9 from LEAD to GND."""
+    j = _fp("J1", "ELECTRODE", "5 10", [("1", 0, 0, "LEAD"), ("2", 0, 2, "GND")])
+    mid = "MID" if r2_value else "INP"
+    body = j + _fp("R1", r_value, "12 10", [("1", 0, 0, "LEAD"), ("2", 1, 0, mid)])
+    if r2_value:
+        body += _fp("R2", r2_value, "16 10", [("1", 0, 0, "MID"), ("2", 1, 0, "INP")])
+    if pull:
+        body += _fp("R9", pull, "12 14", [("1", 0, 0, "LEAD"), ("2", 1, 0, "GND")])
+    return body + _fp("U1", "AFE", "30 10", [("1", 0, 0, "INP")])
+
+
+def test_high_series_r_rated_chain_clears(tmp_path):
+    # two 10M 6KV in series: 12 kV >= the 8 kV level, cited from the Value
+    payload, kinds = _run(_pcb(tmp_path, _lead("10M 6KV", "10M 6KV")))
+    assert payload["status"] == "pass", kinds
+    line = payload["checked"][0]["lines"][0]
+    assert line["series_r"] == [["R1", "R2"]] and line["series_r_kv"] == 12
+    assert line["series_r_rated"] and "not_judged" not in payload
+    # one 10M 6KV: rated below the level, not judged and says so
+    payload, kinds = _run(_pcb(tmp_path, _lead("10M 6KV")))
+    assert payload["status"] == "pass", kinds
+    assert payload["not_judged"] == [
+        "J1 pin 1 (LEAD): high series R, rated 6 kV, below the 8 kV level"]
+    # and clears at a 6 kV level asked
+    payload, kinds = _run(_pcb(tmp_path, _lead("10M 6KV")),
+                          {"esd": {"level_kv": 6}})
+    assert payload["checked"][0]["lines"][0]["series_r_rated"]
+
+
+def test_high_series_r_unrated_is_not_judged(tmp_path):
+    # the ECG lead case: 180k with no rating, a 10M bias to ground
+    payload, kinds = _run(_pcb(tmp_path, _lead("180k")))
+    assert payload["status"] == "pass", kinds
+    line = payload["checked"][0]["lines"][0]
+    assert line["not_judged"] == "high series R, rating unknown"
+    assert line["series_r_kv"] is None and not line.get("series_r_rated")
+    assert payload["not_judged"] == [
+        "J1 pin 1 (LEAD): high series R, rating unknown"]
+
+
+@pytest.mark.parametrize("r_value", ["47k", "1k", "0R"])
+def test_low_series_r_stays_judged(tmp_path, r_value):
+    # planted: below 100 k the line stays an unclamped error
+    payload, kinds = _run(_pcb(tmp_path, _lead(r_value)))
+    assert kinds == {"esd_unclamped"}
+    assert "not_judged" not in payload
+
+
+def test_high_series_r_with_another_part_on_the_pin_stays_judged(tmp_path):
+    # planted: an IC pin sits on the connector's own net beside the 180k
+    body = _lead("180k") + _fp("U2", "MCU", "30 20", [("1", 0, 0, "LEAD")])
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert kinds == {"esd_unclamped"}

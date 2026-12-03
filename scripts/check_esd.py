@@ -24,7 +24,10 @@ board-to-board families by footprint or Value (backplane, module
 receptacle, mezzanine, flat-flex: B2B_RE), and (G7) a soldered-on
 module's pinout by footprint (ProMicro, signpost module: MODULE_FP_RE);
 old header library names (Pin_Headers:, PINHEAD: OLD_HEADER_RE) clear a
-line only when it does not wire straight to an IC pin. An X ref whose
+line only when it does not wire straight to an IC pin; a Tag-Connect
+(TC2030 / TC2050 footprint or library: TAGCONNECT_RE, G8) the same, and a
+pad of one tied straight to an IC pin is recorded not judged
+("programming header"). An X ref whose
 Value / footprint / library is a crystal or oscillator (CRYSTAL_RE) is no
 connector. A jack's LED leads (pin name, or the footprint's pad map:
 JACK_LED_PADS) through a resistor to a driver, and a SHIELD pin whose net
@@ -46,6 +49,15 @@ x 8 kV is 1.2 uC, 1.2 V on 1 uF; shunt_c records the estimate). Distances
 are along the routed tracks (Dijkstra over the net's segments, vias and
 pads); a net with no routed path falls back to the straight line and says
 so.
+
+With no clamp and no charge sink, a line whose only parts are two-pin
+resistors of at least HIGH_R_OHMS (100 k) in series and R / C to ground
+(G8) is not cleared on the value: an 8 kV strike can arc over the body.
+It clears when the resistors' voltage ratings, read from the Value or the
+footprint ("10M 6KV") and summed along a plain series chain, reach
+esd.level_kv; else it is recorded not judged ("high series R, rating
+unknown", or rated below the level). Both kinds of not judged go to the
+report's not_judged list as well.
 
 Findings:
   esd_unclamped        error: a signal line with no clamp (power lines:
@@ -159,6 +171,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import emsolve  # noqa: E402
+import engcalc  # noqa: E402
 import geom  # noqa: E402
 
 SCRIPT = "check_esd"
@@ -210,6 +223,27 @@ OLD_HEADER_RE = re.compile(r"(?:^|:)Pin_Headers:|(?:^|:)Pin_Header_|PINHEAD",
 # footprint is the module's pinout on this board, not a cable. Matched on
 # the library / footprint name, never on the ref.
 MODULE_FP_RE = re.compile(r"ProMicro|SIGNPOST_MODULE", re.I)
+# a Tag-Connect programming footprint (G8): TC2030 / TC2050 (and TC2070),
+# matched on the footprint or library name, never on the ref or Value. Its
+# pads are a programming port: a pad that does not wire straight to an IC
+# pin is internal, as G1's header names are; a pad tied straight to an MCU
+# pin is recorded not judged ("programming header"), not cleared, for the
+# same reason G7 keeps an old-name header tied to an MCU pin judged: the
+# plug is the same exposed path into the MCU as a debug header's.
+TAGCONNECT_RE = re.compile(r"Tag-?Connect|TC20[357]0", re.I)
+# a high-value series resistor (G8). A >= 100 k resistor on its own does
+# not stop an 8 kV discharge: the strike can arc over its body and the pin
+# behind it is still exposed. It clears a line only with a cited rating: the
+# resistors' voltage (pulse) ratings, read from the Value or footprint
+# ("10M 6KV"), summed along a plain series chain, reaching the level asked
+# (esd.level_kv). Unrated, it is recorded not judged ("high series R,
+# rating unknown"). A known high-impedance input with a documented
+# series-R scheme was looked for: the ECG front end in the sample (AD8232)
+# documents its input resistors for patient current and dc overload, and
+# says extreme transients need GDTs and diode clamps as well (datasheet
+# Rev. A, Input Protection, p. 19), so no input kind clears on its own.
+HIGH_R_OHMS = 100e3
+R_RATING_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(k?)V(?![a-z])", re.I)
 # a crystal or oscillator on an X ref (G7) is no connector: matched on the
 # Value, footprint or library (Crystal:, Oscillator:, XTAL, a kHz / MHz
 # Value). An X jack (an RJ45, a USB-C) matches none of these.
@@ -1046,6 +1080,70 @@ def shield_pin(bg, cp) -> bool:
     return bool(others)
 
 
+def r_rating_kv(fp: dict) -> float | None:
+    """A resistor's voltage rating in kV from its Value, else its footprint
+    ("10M 6KV" -> 6.0, "1M 700V" -> 0.7), or None."""
+    for text in (fp.get("value"), fp.get("lib")):
+        m = R_RATING_RE.search(str(text or ""))
+        if m:
+            return float(m.group(1)) * (1.0 if m.group(2) else 1e-3)
+    return None
+
+
+def high_series_r(bg, cp, on_net: list) -> dict | None:
+    """Whether connector pad `cp` sees only high-value series resistors (and
+    resistors / capacitors to ground) on its net: every other pad is a
+    two-pin R or C; a C goes to ground; an R not to ground is at least
+    HIGH_R_OHMS, and there is one or more. Returns {"refs": [...], "kv": the
+    least rated standoff over the series paths, or None when a path has no
+    rating}. Each path's standoff sums the rated resistors of a plain chain
+    (the next net holds only this R and one more two-pin R)."""
+    fps = bg.footprints
+    series = []
+    for p in on_net:
+        two = bg.pads_of(ref=p.ref)
+        if not CAP_OR_RES_RE.match(p.ref) or len(two) != 2:
+            return None
+        far = next((q for q in two if q.number != p.number), None)
+        if far is None:
+            return None
+        if is_ground(far.net):
+            continue
+        if not RES_REF_RE.match(p.ref):
+            return None             # a capacitor not to ground
+        ohms = engcalc.part_value(fps[p.ref].get("value"), "R")
+        if ohms is None or ohms < HIGH_R_OHMS:
+            return None
+        series.append((p, far))
+    if not series:
+        return None
+    least, chains = float("inf"), []
+    for p, far in series:
+        chain, kv, cur, nxt = [p.ref], 0.0, p.ref, far
+        while True:
+            r = r_rating_kv(fps[cur])
+            if r is None:
+                kv = None if len(chain) == 1 else kv
+                break
+            kv += r
+            if not nxt.net or is_ground(nxt.net):
+                break
+            pads = [q for q in bg.pads_of(nxt.net) if q.ref != cur]
+            if (len(pads) != 1 or pads[0].ref in chain
+                    or not RES_REF_RE.match(pads[0].ref)
+                    or len(bg.pads_of(ref=pads[0].ref)) != 2):
+                break
+            cur = pads[0].ref
+            chain.append(cur)
+            nxt = next(q for q in bg.pads_of(ref=cur)
+                       if q.number != pads[0].number)
+        chains.append(chain)
+        if kv is None or kv == 0:
+            return {"refs": chains, "kv": None}
+        least = min(least, kv)
+    return {"refs": chains, "kv": round(least, 3)}
+
+
 def check(pcb: Path, constraints: dict | None = None,
           parts_dir: Path | None = None) -> tuple[list, dict]:
     cfg = (constraints or {}).get("esd") or {}
@@ -1060,7 +1158,7 @@ def check(pcb: Path, constraints: dict | None = None,
     fps = bg.footprints
     clamps = {r for r, fp in fps.items() if is_clamp(fp, extra_clamps, r)}
     conns, skipped, by_fp, b2b = [], [], [], []
-    old_hdr, modules, crystals = [], [], []
+    old_hdr, modules, crystals, tagconnect = [], [], [], []
     for r in sorted(fps):
         if r in clamps or r in internal:
             continue
@@ -1091,6 +1189,8 @@ def check(pcb: Path, constraints: dict | None = None,
                 continue
             if OLD_HEADER_RE.search(fps[r].get("lib") or ""):
                 old_hdr.append(r)
+            if TAGCONNECT_RE.search(fps[r].get("lib") or ""):
+                tagconnect.append(r)
         conns.append(r)
     not_victims = {r for r in fps
                    if r in conns or r in skipped or r in by_fp or r in b2b
@@ -1102,6 +1202,7 @@ def check(pcb: Path, constraints: dict | None = None,
                       or BARRIER_RE.search(fp_text(fps[r])))
     graphs: dict = {}
     viols, lines = [], []
+    not_judged = []
     pending = []
 
     def graph(net):
@@ -1132,6 +1233,14 @@ def check(pcb: Path, constraints: dict | None = None,
                 # an old-name pin header whose pin does not wire straight
                 # to an IC: internal, as G1's header names are
                 fact.update(clamp=None, internal_header=True)
+                continue
+            if ref in tagconnect:
+                if any(IC_REF_RE.match(p.ref) for p in on_net):
+                    fact.update(clamp=None, not_judged="programming header")
+                    not_judged.append(f"{ref} pin {cp.number} ({net}): "
+                                      "programming header")
+                else:
+                    fact.update(clamp=None, internal_header=True)
                 continue
             if jack_led(bg, fps[ref], cp):
                 fact.update(clamp=None, jack_led=True)
@@ -1174,6 +1283,19 @@ def check(pcb: Path, constraints: dict | None = None,
                     # the line runs on to another connector or an LED
                     # through series parts only: nothing here to hurt
                     fact.update(clamp=None, no_victim=True)
+                    continue
+                hr = high_series_r(bg, cp, on_net)
+                if hr:
+                    fact.update(clamp=None, series_r=hr["refs"],
+                                series_r_kv=hr["kv"])
+                    if hr["kv"] is not None and hr["kv"] >= level_kv:
+                        fact["series_r_rated"] = True
+                        continue
+                    why = ("high series R, rating unknown" if hr["kv"] is None
+                           else f"high series R, rated {hr['kv']:g} kV, "
+                           f"below the {level_kv:g} kV level")
+                    fact["not_judged"] = why
+                    not_judged.append(f"{ref} pin {cp.number} ({net}): {why}")
                     continue
                 sev = "warning" if power else "error"
                 viols.append(checklib.violation(
@@ -1318,6 +1440,7 @@ def check(pcb: Path, constraints: dict | None = None,
                    "internal_board_to_board": b2b,
                    "internal_module": modules, "old_header_names": old_hdr,
                    "crystals": crystals, "barriers": barriers,
+                   "tag_connect": tagconnect, "not_judged": not_judged,
                    "clamps": sorted(clamps),
                    "lines": lines}
 
@@ -1339,6 +1462,7 @@ def run(argv=None):
     viols, facts = check(pcb, cons, parts if parts.is_dir() else None)
     return checklib.report(
         SCRIPT, pcb, viols, checked=[facts],
+        not_judged=facts["not_judged"] or None,
         nothing_to_judge=None if viols or facts["connectors"] else
         "no external connector (a J, P, CN, X or USB ref, or constraints "
         "esd.connectors) on the board"), args.out
