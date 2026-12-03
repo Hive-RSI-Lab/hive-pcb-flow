@@ -1182,7 +1182,8 @@ def test_each_refusal_path_sets_its_own_gate(no_table, tmp_path, value, planted,
      "other:grade_listing_no_datasheet"),
     ("W25Q128JVS", [{**W25_ROW, "package": "WSON-8(6x5)"}], [(W25_FP, 8)], [],
      "other:grade_footprint_misfit"),
-    ("LM358X", [LM_TI], [(SO8_FP, 8)], [], "other:family_in_no_table"),
+    ("LM358X", [{**LM_TI, "mpn": "LM358XQ9"}], [(SO8_FP, 8)], [],
+     "other:family_in_no_table"),
     ("SO8X1", [{**SO8X_ROW, "mpn": "SO8X2"}], [(SO8_FP, 8)], [],
      "other:nearest_not_prefix"),
 ])
@@ -1190,6 +1191,94 @@ def test_a_refusal_outside_the_named_gates_says_its_kind(no_table, tmp_path, val
                                                           rows, fps, lands, gate):
     hit, info = _gate(value, tmp_path / "store", rows, fps, lands)
     assert hit is None and info["gate"] == gate
+
+
+# ------------------------------------------- maker suffix grammar (K)
+
+ADI = "Analog Devices"
+SOIC16W = "Package_SO:SOIC-16W_7.5x10.3mm_P1.27mm"
+AD_ROWS = [
+    {"lcsc": "C31", "mpn": "AD7245AQ", "brand": ADI, "package": "CDIP-24",
+     "datasheet": "https://example.com/ad7245.pdf"},
+    {"lcsc": "C32", "mpn": "AD724JNZ", "brand": ADI, "package": "PDIP-16",
+     "datasheet": "https://example.com/ad724.pdf"},
+    {"lcsc": "C33", "mpn": "AD724JRZ", "brand": ADI, "package": "SOIC-16-300mil",
+     "datasheet": "https://example.com/ad724.pdf"},
+]
+
+
+def test_the_maker_grammar_lands_the_one_part_its_footprint_fits(no_table, tmp_path):
+    """Quiet twin: AD724 listed as AD7245AQ (another part: a digit follows
+    the Value), AD724JNZ (PDIP) and AD724JRZ (SOIC-16 wide), on a wide
+    SOIC-16 footprint: JR, the one part that fits, is taken, and its
+    packing twin -REEL7 is one part with it."""
+    store = tmp_path / "store"
+    hit, info = _gate("AD724", store, AD_ROWS, [(SOIC16W, 16)])
+    assert hit["mpn"] == "AD724JRZ" and "gate" not in info
+    reel = {**AD_ROWS[2], "lcsc": "C3399", "mpn": "AD724JRZ-REEL7"}
+    hit, info = _gate("AD724", store, AD_ROWS + [reel], [(SOIC16W, 16)])
+    assert hit["mpn"] == "AD724JRZ" and "gate" not in info
+
+
+def test_two_maker_parts_that_both_fit_are_suffix_ambiguous(no_table, tmp_path):
+    """Planted fault 1: JR and AR (two grades) both in a package the
+    footprint fits: no pick."""
+    ar = {**AD_ROWS[2], "lcsc": "C34", "mpn": "AD724ARZ", "package": "SOIC-16W"}
+    hit, info = _gate("AD724", tmp_path / "store", AD_ROWS + [ar], [(SOIC16W, 16)])
+    assert hit is None and info["gate"] == "other:suffix_ambiguous"
+
+
+def test_a_twin_in_a_package_the_footprint_does_not_fit_is_ambiguous(no_table,
+                                                                      tmp_path):
+    """One part (JR) listed once as SOIC and once as a DIP: which package
+    the part is can't be told, so no pick."""
+    dip = {**AD_ROWS[2], "lcsc": "C35", "mpn": "AD724JRZ-REEL", "package": "PDIP-16"}
+    hit, info = _gate("AD724", tmp_path / "store", [AD_ROWS[2], dip], [(SOIC16W, 16)])
+    assert hit is None and info["gate"] == "other:suffix_ambiguous"
+
+
+def test_a_digit_after_the_value_is_another_part(no_table, tmp_path):
+    """Planted fault 2: only AD7245AQ, in a package the footprint fits: 5
+    continues the part number, so the grammar never reads it."""
+    row = {**AD_ROWS[0], "package": "SOIC-16-300mil"}
+    hit, info = _gate("AD724", tmp_path / "store", [row], [(SOIC16W, 16)])
+    assert hit is None and not info["gate"].startswith("other:suffix")
+
+
+@pytest.mark.parametrize("row", [
+    {**AD_ROWS[2], "brand": "TECH PUBLIC"},      # brand is not the maker
+    {**AD_ROWS[2], "datasheet": ""},             # no datasheet named
+    {**AD_ROWS[2], "mpn": "AD724JRZQ"},          # suffix does not parse whole
+])
+def test_the_grammar_needs_maker_brand_datasheet_and_a_whole_suffix(no_table,
+                                                                     tmp_path, row):
+    hit, info = _gate("AD724", tmp_path / "store", [row], [(SOIC16W, 16)])
+    assert hit is None and not info["gate"].startswith("other:suffix")
+
+
+def test_no_fitting_part_is_a_grammar_misfit(no_table, tmp_path):
+    hit, info = _gate("AD724", tmp_path / "store", [AD_ROWS[1]], [(SOIC16W, 16)])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+
+
+def test_the_ti_grammar_reads_package_and_packing(no_table, tmp_path):
+    """LM358XDR: D (SOIC) and R (reel) under TI's own brand lands; listed
+    under a second maker too, the grammar is no one maker's and it stays
+    multi_maker (the refusal-gate cases above)."""
+    hit, info = _gate("LM358X", tmp_path / "store", [LM_TI], [(SO8_FP, 8)])
+    assert hit["mpn"] == "LM358XDR" and "gate" not in info
+
+
+def test_a_package_named_short_and_fully_is_one_package():
+    """TQFP-144 and TQFP-144(20x20) on a 20x20 footprint are one package;
+    14x14 and 20x20 differ in what both state and stay two."""
+    short = {"lcsc": "C1", "package": "TQFP-144"}
+    full = {"lcsc": "C2", "package": "TQFP-144(20x20)"}
+    rows, why = lb.by_footprint([short, full], [("LQFP-144_20x20mm_P0.5mm", 144)])
+    assert rows == [short, full] and "named more and less fully" in why
+    small = {"lcsc": "C3", "package": "TQFP-144(14x14)"}
+    rows, why = lb.by_footprint([small, full], [("LQFP-144_P0.5mm", 144)])
+    assert rows == [] and "more than one" in why
 
 
 def test_the_flags_say_prefix_and_maker_brand(no_table, tmp_path):
