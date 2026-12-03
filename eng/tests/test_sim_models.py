@@ -148,3 +148,24 @@ def _two_libs():
         z.writestr("a.lib", LIB)
         z.writestr("b.lib", LIB)
     return b.getvalue()
+
+
+def test_except_keeps_a_different_die_off_the_model():
+    s = models.ModelStore({"TL072": {"url": "u", "except": ["TL072H"]},
+                           "OPA9": {"url": "u", "aliases": ["OPAY"]}},
+                          fetch=False)
+    assert s.lookup("TL072CDR")["key"] == "TL072"
+    assert s.lookup("TL072ACP")["key"] == "TL072"
+    assert s.lookup("TL072HIDR") is None and s.lookup("tl072h") is None
+    assert s.lookup("OPAY")["key"] == "OPA9"
+
+
+def test_the_shipped_index_lists_no_unconfirmed_aliases():
+    import pathlib
+    import yaml
+    ref = pathlib.Path(__file__).resolve().parents[2] / "reference"
+    idx = yaml.safe_load((ref / "spice_models.yaml").read_text())["models"]
+    store_ = models.ModelStore(idx, fetch=False)
+    assert store_.lookup("TL072HIDR") is None
+    assert store_.lookup("OPA1613") is None
+    assert store_.lookup("OPA1612AIDR")["key"] == "OPA1612"

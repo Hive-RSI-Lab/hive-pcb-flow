@@ -153,9 +153,18 @@ class ModelStore:
         self._open = opener or self._urlopen
 
     def lookup(self, mpn: str) -> dict | None:
-        for v in _variants(mpn or ""):
+        """The entry for an MPN, by its longest listed prefix. An entry's
+        `except` prefixes are parts that share its name but not its die
+        (TL072H is a newer die than the 1989 TL072 model): none of them gets
+        the entry, even through a shorter prefix."""
+        vs = _variants(mpn or "")
+        for v in vs:
             if v in self.index:
-                return self.index[v]
+                e = self.index[v]
+                if any(vs[0].startswith(str(x).upper())
+                       for x in e.get("except") or []):
+                    return None
+                return e
         return None
 
     def _urlopen(self, url: str) -> bytes:

@@ -7,7 +7,9 @@ Parent: netlist assembly with defaults that record themselves
     tol_entry(rel, source, assumed)
     ident(s)           a SPICE-safe lower-case name
     Net(ac_ground, rails).node(n)
-                       "0" for any ground name, r_<n> for a rail, n_<n>
+                       "0" (or .gnd when a block moves the board's
+                       ground off SPICE's) for any ground name, r_<n> for
+                       a rail, n_<n>
     passives(parts, nd, dd, params, tol, tc) -> deck lines
 """
 from __future__ import annotations
@@ -30,11 +32,12 @@ class Net:
     def __init__(self, ac_ground=None, rails=None):
         self.ground = GROUND | {ident(n) for n in ac_ground or []}
         self.rails = {ident(k): float(v) for k, v in (rails or {}).items()}
+        self.gnd = "0"
 
     def node(self, n) -> str:
         i = ident(n)
         if i in self.ground or i.lstrip("_") == "0":
-            return "0"
+            return self.gnd
         if i in self.rails:
             return "r_" + i
         return "n_" + i

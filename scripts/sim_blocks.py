@@ -238,6 +238,46 @@ def _fb_divider(bd: Board, c: dict, fb: str, out: str) -> dict:
     return {}
 
 
+# the datasheet's own end points sit a hair outside its equation (as in
+# check_current.RT_SLACK)
+RT_SLACK = 0.01
+
+
+def _row_fsw(bd: Board, c: dict, row: dict):
+    """(fsw, source) a converter_fsw.yaml row gives IC `c`, or a string
+    saying why it can't: check_current.row_fsw read off the schematic. A
+    fixed row gives fsw_hz; an `rt` row's frequency is k / (R + offset_ohm)
+    for the one resistor from the IC's rt.pin to ground, inside range_hz."""
+    rt = row.get("rt")
+    if not rt:
+        return float(row["fsw_hz"]), f"converter_fsw.yaml {row['match']}"
+    pin = str(rt["pin"]).upper()
+    ref = c["ref"]
+    nets = {p["net"] for p in c["pins"].values() if pin in p["fn"]}
+    if len(nets) != 1:
+        return (f"{ref}'s switching frequency is set by the resistor on its "
+                f"{pin} pin, and {len(nets)} nets carry that pin")
+    net, = nets
+    others = sorted({r for r, _p in bd.pins_on.get(net, []) if r != ref})
+    to_gnd = [e for e in bd.on.get(net, []) if e["kind"] == "R"
+              and e["ref"] in others and any(n in bd.gnd for n in e["nets"])]
+    if len(to_gnd) != 1 or len(others) != 1 or not to_gnd[0]["value"]:
+        return (f"{ref}'s switching frequency is set by the resistor on its "
+                f"{pin} pin ({net}), and it isn't one resistor to ground "
+                f"(parts on it: {', '.join(others) or 'none'})")
+    e, = to_gnd
+    off = float(rt.get("offset_ohm", 0))
+    fsw = float(rt["k"]) / (e["value"] + off)
+    lo, hi = rt["range_hz"]
+    if not lo * (1 - RT_SLACK) <= fsw <= hi * (1 + RT_SLACK):
+        return (f"{ref}'s {pin} resistor {e['ref']} {e['value']:g} ohm gives "
+                f"{fsw / 1e3:.4g} kHz, outside the datasheet's "
+                f"{lo / 1e3:g}-{hi / 1e3:g} kHz")
+    return fsw, (f"{e['ref']} {e['value']:g} ohm on its {pin} pin, fsw = "
+                 f"{float(rt['k']):g} / (R + {off:g}) = {fsw / 1e3:.4g} kHz "
+                 f"(converter_fsw.yaml {row['match']})")
+
+
 def find_regulators(bd: Board, skipped: list) -> list[dict]:
     regs = []
     vrefs = sb.load_vrefs()
@@ -354,12 +394,13 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             if dcr:
                 p["dcr"] = dcr
             frow = _row(fsw_rows, *texts)
-            if frow:
-                p["fsw"] = float(frow["fsw_hz"])
+            got = _row_fsw(bd, c, frow) if frow else (
+                f"no converter_fsw.yaml row for {r['mpn']}")
+            if isinstance(got, tuple):
+                p["fsw"], r["fsw_src"] = got
             else:
                 p["fsw"] = DEFAULT_FSW
-                r["gap"] = (f"no converter_fsw.yaml row for {r['mpn']}: "
-                            f"fsw {DEFAULT_FSW / 1e3:g} kHz assumed")
+                r["gap"] = f"{got}: fsw {DEFAULT_FSW / 1e3:g} kHz assumed"
             if lim and lim.get("peak_limit_a"):
                 pk = lim["peak_limit_a"]
                 p["ilim"] = float(pk.get("typ") or pk.get("min"))
@@ -373,7 +414,7 @@ def regulator_spec(r: dict) -> dict:
     p = dict(r["p"], id=r["id"])
     spec = eng_blocks.bench("regulator", p)
     spec.setdefault("assumed", [])
-    for k in ("vout_src", "iout_src"):
+    for k in ("vout_src", "iout_src", "fsw_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
     if r.get("gap"):
