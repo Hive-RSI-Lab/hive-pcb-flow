@@ -63,6 +63,12 @@ package that fits every board copy's footprint (`multi_maker_listing`:
 LM358X as TI's and ST's SOIC-8): the lowest LCSC code's listing that names
 a datasheet gives the pads, no maker is chosen, and report.json marks
 `order_part` "unresolved". Makers in two packages stay multi_maker.
+A lower-case x in an otherwise upper-case Value stands for one unknown
+character (STM32H743IGTx): it lands only when the maker named by what
+comes before the x lists exactly one filling with a datasheet, and its
+package fits every board copy (`placeholder_listing`); report.json marks
+`order_part` "unresolved", the grade not chosen. Two fillings
+(W9825G6KH-x) or none under the maker (XC6206P33xMR) leave it out.
 Anything else leaves it out with the reason. fp_verify
 then finds its record by the Value on one exact match only. A board
 soldered on as a module is left out as abs_max_batch leaves it ("left
@@ -320,6 +326,10 @@ def value_listing(value: str, store: Path, table: Path | None = None,
         return None, f"reference/datasheet_urls.yaml names it in {len(ents)} entries"
     if ents:
         return {"mpn": value}, ""
+    if placeholder(value):
+        # land only: the x is one unknown character; the maker's one
+        # listing that fills it gives the pads (`placeholder_listing`)
+        return placeholder_listing(value, store, footprints, info)
     hits = amb.search_rows(value, store)
     info.update(value_flags(value, hits))
     exact = [h for h in hits if norm(h.get("mpn")) == norm(value)]
@@ -619,6 +629,69 @@ def multi_maker_listing(value: str, hits: list[dict],
     return best, (f"{best.get('package')}, the one package all {len(fam)} listings "
                   f"of {len(makers)} makers ({', '.join(makers)}) are in and its "
                   "footprint fits; maker not chosen, the part to order unresolved")
+
+
+# A lower-case x in an otherwise upper-case Value (STM32H743IGTx, CubeMX's
+# placeholder for the temperature code) stands for one character the
+# schematic left open. The Value itself is no orderable name, so JLC's
+# search for it finds nothing.
+def placeholder(value: str) -> tuple[str, str] | None:
+    """(what comes before the x, what comes after) when the Value has one
+    lower-case x, no other lower-case letter, and at least 4 characters with
+    a digit among them before the x; else None."""
+    s = (value or "").strip()
+    if s.count("x") != 1 or re.search(r"[a-wyz]", s):
+        return None
+    before, after = s.split("x")
+    if len(before) < 4 or not re.search(r"\d", before) or re.search(r"\s", s):
+        return None
+    return before, after
+
+
+def placeholder_listing(value: str, store: Path, footprints: list[tuple[str, int]],
+                        info: dict) -> tuple[dict | None, str]:
+    """(the lowest-LCSC listing, why) for a Value with an x placeholder
+    (`placeholder`): JLC's rows for what comes before the x whose MPN is the
+    Value with the x filled by one letter or digit, under the brand of the
+    maker reference/datasheet_makers.yaml reads from the Value, naming a
+    datasheet. The maker must list exactly one filling, and its rows must be
+    in the one package every copy's footprint fits (`by_footprint`). Land
+    only: the listing carries `placeholder` (the filling) and report.json
+    marks `order_part` "unresolved". Refused, with info's gate:
+    other:placeholder_no_maker (no maker reads from the Value),
+    other:placeholder_no_listing (the maker lists no filling),
+    other:placeholder_ambiguous (two or more fillings: W9825G6KH-x is -5 or
+    -6), other:placeholder_footprint_misfit."""
+    import dsresolve
+    from mpn_decode import norm
+    before, after = placeholder(value)
+    hits = amb.search_rows(before, store)
+    info.update(value_flags(before, hits))
+    maker, _ = dsresolve.maker_of(before, None, dsresolve.load_makers())
+    if not maker:
+        info["gate"] = "other:placeholder_no_maker"
+        return None, f"its x stands for one character, and no maker reads from {before}"
+    pat = re.compile(re.escape(norm(before)) + "([A-Z0-9])" + re.escape(norm(after)))
+    rows = [(h, m.group(1)) for h in hits
+            for m in [pat.fullmatch(norm(h.get("mpn")))]
+            if m and h.get("datasheet") and _brand_in(h, maker.get("brands") or [])]
+    fills = sorted({f for _, f in rows})
+    shown = f"{before}?{after}"
+    if not fills:
+        info["gate"] = "other:placeholder_no_listing"
+        return None, (f"its x stands for one character, and {maker['name']} lists no "
+                      f"{shown} that names a datasheet")
+    if len(fills) > 1:
+        info["gate"] = "other:placeholder_ambiguous"
+        return None, (f"its x stands for one character, and {maker['name']} lists "
+                      f"{len(fills)} fillings of {shown} ({', '.join(fills)})")
+    kept, why = by_footprint([h for h, _ in rows], footprints)
+    if not kept:
+        info["gate"] = "other:placeholder_footprint_misfit"
+        return None, f"its x stands for one character, {maker['name']}'s {shown}: {why}"
+    best = sorted(kept, key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))[0]
+    return {**best, "placeholder": fills[0]}, (
+        f"{best.get('package')}, {why}, the one its footprint fits")
 
 
 def norm_rest(value: str, hit: dict) -> str:
@@ -1140,7 +1213,13 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
             code = packing_suffix(key[4:], hit)
             grade = near_suffix(key[4:], hit)
             pcode = code_suffix(key[4:], hit)
-            if hit.get("multi_maker"):
+            if hit.get("placeholder"):
+                rep["order_part"] = "unresolved"
+                rep["listing_from"] = (f"pads from listing {hit.get('mpn')} "
+                                       f"({hit.get('lcsc')}): the Value's x read as "
+                                       f"{hit['placeholder']}, the one filling "
+                                       f"{hit.get('brand')} lists; grade not chosen")
+            elif hit.get("multi_maker"):
                 rep["order_part"] = "unresolved"
                 rep["listing_from"] = (f"pads from listing {hit.get('mpn')} "
                                        f"({hit.get('lcsc')}): makers "
