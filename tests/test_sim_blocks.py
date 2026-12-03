@@ -482,3 +482,93 @@ def test_a_tvs_whose_orientation_cannot_be_read_is_skipped_not_a_finding(
     assert not any(s.get("finding") for s in skipped), skipped
     assert "not named A/K" in got["D1"]["why"]
     assert "unknown" in got["D2"]["why"]
+
+
+def _usblc6_board(tmp_path, vbus: str, extra: list = ()) -> list:
+    """J1 USB into U2 (USBLC6-2SC6) on /DM and /DP, U1's VCC on +5V, and
+    U2's VBUS pin on vbus. Returns find_protect's blocks and the skips."""
+    b = [
+        ("J1", "USB_B_Micro", "USB_Micro-B", {
+            "1": ("+5V", "VBUS"), "2": ("/DM", "D-"), "3": ("/DP", "D+"),
+            "5": ("GND", "GND")}),
+        ("U2", "USBLC6-2SC6", "SOT-23-6", {
+            "1": ("/DM", "I/O1"), "2": ("GND", "GND"), "3": ("/DP", "I/O2"),
+            "4": ("/DP", "I/O2"), "5": (vbus, "VBUS"), "6": ("/DM", "I/O1")}),
+        ("C1", "10uF", "C_0805_2012Metric", {"1": ("+5V", ""),
+                                             "2": ("GND", "")}),
+        ("C2", "100nF", "C_0402_1005Metric", {"1": ("+5V", ""),
+                                              "2": ("GND", "")}),
+        ("U1", "CH340B", "SOIC-16", {
+            "5": ("/DP", "UD+"), "6": ("/DM", "UD-"), "16": ("+5V", "VCC"),
+            "1": ("GND", "GND")}),
+        *extra,
+    ]
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "a.net", b)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    out = sim_blocks.find_protect(
+        sim_blocks.Board(board, parts, None, rails), skipped)
+    return out, skipped
+
+
+def test_an_esd_array_steers_into_its_rail_and_its_caps(tmp_path):
+    """U2's VBUS pin on +5V: each I/O line is a block whose clamp is the
+    array, with +5V and its 10.1 uF as the rail it pumps. U1's VCC is on
+    the same net, so the pin's own diodes go to that rail node."""
+    out, _ = _usblc6_board(tmp_path, "+5V")
+    by = {o["id"]: o["p"] for o in out}
+    assert {"prot:U2:/DM", "prot:U2:/DP"} <= set(by), list(by)
+    p = by["prot:U2:/DM"]
+    (c,) = p["clamps"]
+    assert c["kind"] == "array" and c["rail"] == "+5V"
+    assert c["nodes"] == ["/DM", "0"] and c["v_work"] == 5.0
+    (rl,) = p["rails"]
+    assert rl["node"] == "+5V" and rl["v"] == 5.0
+    assert rl["c"] == pytest.approx(10.1e-6)
+    assert p["protected"]["rail_node"] == "+5V"
+
+
+@pytest.mark.parametrize("vbus,extra,said", [
+    ("unconnected-(U2-VBUS-Pad5)", (), "open"),
+    ("/VB", [("R9", "10k", "R_0402_1005Metric",
+              {"1": ("/VB", ""), "2": ("/X", "")})], "no known voltage"),
+])
+def test_an_esd_array_whose_rail_is_open_or_unknown_clamps_alone(
+        tmp_path, vbus, extra, said):
+    """An open VBUS pin, or one on a net of unknown voltage: no rail, so
+    the central clamp alone takes the strike (the worse case for the
+    line), and the note says why."""
+    out, _ = _usblc6_board(tmp_path, vbus, extra)
+    o = next(o for o in out if o["id"] == "prot:U2:/DM")
+    (c,) = o["p"]["clamps"]
+    assert c["kind"] == "array" and c["rail"] is None
+    assert not o["p"].get("rails")
+    assert "rail_node" not in o["p"]["protected"]
+    assert any(said in n for n in o["notes"]), o["notes"]
+
+
+def test_esd_array_bench_pieces():
+    """The strike's charge per kV is the integral of the IEC current; the
+    steering diode's drop; and a rail_node that is not a rail is refused."""
+    from eng.sim.blocks import protect
+    expr = protect._esd_expr().replace("pwr(", "pow(")
+    dt, q, t = 1e-12, 0.0, 0.0
+    f = eval("lambda time: " + expr, {"pow": pow, "exp": math.exp})
+    while t < 2e-6:  # trapezoid, 1 ps steps over the first 100 ns
+        h = dt if t < 1e-7 else 1e-10
+        q += (f(t) + f(t + h)) / 2 * h / 4  # the expr is at 4 kV
+        t += h
+    assert q == pytest.approx(protect.ESD_Q_PER_KV, rel=0.01)
+    assert protect.steer_vf(1e-3) == pytest.approx(0.533, abs=0.002)
+    assert protect.steer_vf(10) == pytest.approx(
+        0.025693 * math.log(1e13) + 5, rel=1e-6)
+    with pytest.raises(ValueError, match="rail_node"):
+        protect.bench({
+            "line": "L", "protected": {"node": "L", "rail": 3.3,
+                                       "rail_node": "+5V"},
+            "clamps": [{"ref": "U2", "nodes": ["L", "GND"], "vbr": 6.1,
+                        "vc": 17, "ipp": 5, "kind": "array", "rail": None}],
+            "esd": {"kv": 8}})

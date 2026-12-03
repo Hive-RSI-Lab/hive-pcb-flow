@@ -35,9 +35,20 @@ two such diodes in anti-series. Each sits behind l_pkg (package plus the
 trace and via to ground), which sets the ESD overshoot: L di/dt at 30 A per
 ns is volts per nH.
 
+An ESD array's I/O line (kind "array") is its two steering diodes and the
+central clamp: line to rail through the upper diode, ground to line
+through the lower one, and the clamp from rail to ground. A positive strike
+goes up into the rail node, where the clamp and the rail's capacitors share
+it; a negative one goes through the lower diode alone. The datasheet's
+clamp voltage is the line-to-ground path at ipp, so the clamp's dynamic
+resistance is what is left after the upper diode's drop there
+(steer_vf). The rail is the array's VBUS / VCC pin: a node in rails, or,
+with no rail given (the pin left open), a node of its own.
+
 The protected pin is a capacitance plus, when it has a rail, the IC's own
 ESD diodes to the rail and to ground, with on-resistance r_on; the rail is
-held at its DC level, so supply pumping is not modelled. Under ESD the
+held at its DC level, or, when the pin's rail is a node in rails (rail_node),
+it is that node, which the strike can pump. Under ESD the
 pin's share of the current is set by r_on against the clamp's dynamic
 resistance and the trace inductance between them (give it as an L in
 parts), so without the IC's own r_on (from its TLP curve) the pin's ESD
@@ -56,12 +67,23 @@ p keys (SI units; * = required):
                  failure voltage), "i_max" (0.1 A, the JESD78 latch-up current
                  the pin's diodes may carry through a surge), "hbm_kv" (2:
                  the pin's HBM rating, whose 1.5 kohm peak current, kV / 1.5
-                 A, bounds the pin's diode current under ESD), "ref"}
+                 A, bounds the pin's diode current under ESD), "rail_node"
+                 (a node in rails: the pin's diodes go to it), "ref"}
     clamps*     [{"ref", "nodes": [cathode, anode], "vbr" (nominal at it)
                   or "vbr_min" / "vbr_max", "it" (1 mA), "vc", "ipp"
                   (the 8/20 rating vc is given at), "cj", "bidir", "vrwm",
+                  "v_work" (the voltage it stands off, default p's),
                   "l_pkg" (1 nH), "esd_kv" (its rated contact level),
-                  "tc_ppm" (1000: breakdown rises about 0.1 %/K)}]
+                  "tc_ppm" (1000: breakdown rises about 0.1 %/K);
+                  kind "array": an ESD array's I/O line, nodes [line,
+                  ground], "rail" (its VBUS node; None: open), "rs_steer"
+                  (0.5 ohm, each steering diode), cj split between them}]
+    rails       [{"node"*, "v"* (its DC level), "c" (the rail's capacitors,
+                  lumped at the array's rail pin; none: 0), "c_tol" (0.3:
+                  tolerance and DC bias), "esr" (10 mohm), "esl" (1 nH),
+                  "l_src" (1 uH: the supply and its trace, which cannot
+                  answer inside the pulse), "vmax" (the lowest absolute
+                  maximum of the parts on it; default 1.1 v)}]
     parts       R / C / L between nodes (series resistors, ferrites as L,
                 filter caps), as in eng.sim.blocks.stage
     esd         {"kv": 8} or None to skip; surge {"kv": 0.5, "z": 2} or None
@@ -72,13 +94,21 @@ p keys (SI units; * = required):
 
 Measures (s = esd or surge): s_vpin_max and s_vpin_min (the protected
 node, + and - pulse), s_vline_max, s_<clamp>_ipk (the larger of either
-polarity's peak), s_iic_pk (the protected pin's diodes), and
+polarity's peak), s_iic_pk (the protected pin's diodes), s_<array>_iz
+(the array's central clamp, + pulse), s_<rail>_vpk (the rail's peak) and
+s_<rail>_vend (where it is left at the end of the window: the charge the
+rail's caps keep, which a supply that cannot sink holds for far longer
+than the pulse), esd_<rail>_vend_max (v + the whole ESD charge over the
+rail's caps: the bound when the charge's split is not known), and
 <clamp>_esd_margin_kv (its rated level less the test level) and
 <clamp>_standoff = vrwm - v_work. Bounds: under surge vpin within [vmin,
 vmax] and the pin's diode current under i_max; under ESD, with r_on given,
 the pin's diode current under its HBM current and vpin under vmax_esd when
 given; each clamp's surge current under its ipp, both margins at or above
-0.
+0; s_<rail>_vend under the rail's vmax (esd_<rail>_vend_max instead when
+the protected pin's diodes are guessed). The rail's peak is reported, not
+judged: it lasts nanoseconds, and a DC absolute maximum is not a limit on
+that.
 """
 from __future__ import annotations
 
@@ -92,6 +122,9 @@ _ESD = dict(t1=1.1e-9, t2=2e-9, t3=12e-9, t4=37e-9, i1=16.6, i2=9.3, n=1.8)
 # IEC 61000-4-5 Ed.3 Annex A short-circuit current: (t/t1)^3 e^(-t/t2),
 # normalised here to a peak of 1 (the peak is at t = 3 t2)
 _SURGE = dict(t1=3.911e-6, t2=3.913e-6)
+# the ESD current's whole charge per kV: the generator's 150 pF at 1 kV
+# (tests/test_sim_blocks.py integrates _esd_expr to check it)
+ESD_Q_PER_KV = 1.4619e-7
 
 
 def _esd_expr() -> str:
@@ -116,6 +149,14 @@ def _surge_expr() -> str:
 
 
 _DIODE_VF = 0.54  # a diode at 1 mA with IS 1e-12: vt ln(1e-3 / 1e-12)
+_STEER_IS = 1e-12
+_STEER_RS = 0.5  # an array's steering diode, ohm, when nothing says
+_VT_25 = 0.025693  # kT/q at 25 C
+
+
+def steer_vf(i: float, rs: float = _STEER_RS) -> float:
+    """A steering diode's forward drop at current i (A), at 25 C."""
+    return _VT_25 * math.log(i / _STEER_IS) + i * rs
 
 
 def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
@@ -138,8 +179,15 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
     elif lo is not None:
         tol[f"vbr_{r}"] = {"lo": float(lo), "hi": vbr,
                            "source": "datasheet VBR min, max assumed"}
+    array = c.get("kind") == "array"
+    rs_s = float(c.get("rs_steer") or _STEER_RS)
+    if array and c.get("rs_steer") is None:
+        dd.assumed.append(f"{c['ref']} steering diodes: IS 1e-12, RS "
+                          f"{_STEER_RS:g} ohm each")
     if c.get("vc") is not None and c.get("ipp"):
-        rd = max(1e-3, (float(c["vc"]) - vbr_max) / float(c["ipp"]))
+        ipp = float(c["ipp"])
+        vc = float(c["vc"]) - (steer_vf(ipp, rs_s) if array else 0.0)
+        rd = max(1e-3, (vc - vbr_max) / ipp)
     else:
         rd = 0.5
         dd.assumed.append(f"{c['ref']} dynamic resistance = 0.5 ohm "
@@ -162,6 +210,8 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
     params[f"rd_{r}"] = rd
     params[f"lpk_{r}"] = float(lpk)
     tc[f"vbr_{r}"] = float(ppm)
+    if array:
+        return _array(c, r, k, a, nd, it, cj, rs_s, vbr, rd)
     # each diode of a bidirectional pair carries vbr less the other's vf
     bv = f"{{vbr_{r}-{_DIODE_VF}}}" if bidir else f"{{vbr_{r}}}"
     rs = f"{{rd_{r}/2}}" if bidir else f"{{rd_{r}}}"
@@ -179,6 +229,86 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
     return lines, info
 
 
+def _array(c, r, line, gnd, nd, it, cj, rs_s, vbr, rd):
+    """An ESD array's I/O line: the upper steering diode into its rail
+    node, the lower one from ground, and the central clamp from the rail
+    node to ground. The line current is sensed in Vs<r>, the clamp's in
+    Vz<r>."""
+    vb = nd(c["rail"]) if c.get("rail") is not None else f"{r}_vb"
+    lines = [f"* {c['ref']}: ESD array I/O line, steering diodes to "
+             + (f"rail {c['rail']}" if c.get("rail") is not None
+                else "its own rail pin (open)"),
+             f".model dc_{r} D(IS=1e-12 N=1 BV={{vbr_{r}}} IBV={it:.6g} "
+             f"RS={{rd_{r}}} CJO=0 TT=0)",
+             f".model ds_{r} D(IS={_STEER_IS:g} N=1 RS={rs_s:g} "
+             f"CJO={cj / 2:.6g} TT=0)",
+             f"Lp{r} {line} {r}_l {{lpk_{r}}}",
+             f"Vs{r} {r}_l {r}_s 0",
+             f"D{r}u {r}_s {vb} ds_{r}",
+             f"D{r}d {gnd} {r}_s ds_{r}",
+             f"Vz{r} {vb} {r}_z 0",
+             f"D{r}z {gnd} {r}_z dc_{r}"]
+    if c.get("rail") is None:
+        lines.append(f"Rvb{r} {vb} 0 1e9")
+    info = {"ref": c["ref"], "r": r, "bidir": False, "vbr": vbr, "rd": rd,
+            "array": True, "rs_steer": rs_s}
+    return lines, info
+
+
+def _rails(p, nd, dd, params, tol) -> tuple[list[str], list[dict]]:
+    """Each rail in p["rails"]: its DC source behind l_src and its caps
+    lumped at the node with their ESR and ESL."""
+    lines, out = [], []
+    for rl in p.get("rails") or []:
+        rr = ident(rl["node"])
+        n = nd(rl["node"])
+        if n == "0":
+            raise ValueError(f"rail {rl['node']} is ground")
+        v = float(rl["v"])
+        params[f"vsup_{rr}"] = v
+        l_src = rl.get("l_src")
+        if l_src is None:
+            l_src = 1e-6
+            dd.assumed.append(f"rail {rl['node']} supplied through 1 uH (the "
+                              "supply and its trace): it neither sinks nor "
+                              "sources inside the pulse")
+        lines += [f"* rail {rl['node']}",
+                  f"Vsup{rr} {rr}_src 0 DC {{vsup_{rr}}}",
+                  f"Lsup{rr} {rr}_src {n} {float(l_src):.6g}"]
+        c = float(rl.get("c") or 0)
+        if c > 0:
+            esr, esl = rl.get("esr"), rl.get("esl")
+            if esr is None or esl is None:
+                esr = 0.01 if esr is None else float(esr)
+                esl = 1e-9 if esl is None else float(esl)
+                dd.assumed.append(f"rail {rl['node']} caps: ESR "
+                                  f"{1e3 * esr:g} mohm, ESL {1e9 * esl:g} nH")
+            params[f"crail_{rr}"] = c
+            ct = rl.get("c_tol")
+            tol[f"crail_{rr}"] = tol_entry(
+                0.3 if ct is None else ct, "rail caps: tolerance and DC "
+                "bias" if ct is None else "rail caps", ct is None)
+            # ESL at the rail node and the cap to ground: with the cap
+            # first, its node to the ESL has nothing else on it and an
+            # ESD array's steering diode into the rail stalls the step
+            lines += [f"Lr{rr} {n} {rr}_c1 {float(esl):.6g}"
+                      if float(esl) > 0 else f"Vr{rr} {n} {rr}_c1 0",
+                      f"Rr{rr} {rr}_c1 {rr}_c2 {max(float(esr), 1e-6):.6g}",
+                      f"Cr{rr} {rr}_c2 0 {{crail_{rr}}}"]
+        vmax = rl.get("vmax")
+        if vmax is None:
+            vmax = round(1.1 * v, 4)
+            dd.assumed.append(f"rail {rl['node']} vmax = 1.1 x {v:g} = "
+                              f"{vmax:g} V (give the lowest absolute maximum "
+                              "of the parts on it)")
+        # vend is read on the cap itself: at the rail node it carries the
+        # pulse's tail current times the ESR too
+        out.append({"node": rl["node"], "n": n, "r": rr, "v": v, "c": c,
+                    "nc": f"{rr}_c2" if c > 0 else n,
+                    "vmax": float(vmax)})
+    return lines, out
+
+
 def bench(p: dict) -> dict:
     dd = Defaults(p)
     prot = dict(p["protected"])
@@ -189,6 +319,8 @@ def bench(p: dict) -> dict:
     tol: dict = {}
     tc: dict = {}
     lines = passives(p.get("parts", []), nd, dd, params, tol, tc)
+    rlines, rails = _rails(p, nd, dd, params, tol)
+    lines += rlines
     infos = []
     for c in p.get("clamps") or []:
         cl, info = _clamp(c, nd, dd, params, tol, tc)
@@ -205,12 +337,17 @@ def bench(p: dict) -> dict:
         dd.assumed.append("protected pin c = 5 pF")
     lines.append(f"Cpin {n_pin} 0 {float(cin):.6g}")
     r_on = prot.get("r_on")
+    rnode = prot.get("rail_node")
+    if rnode is not None and rnode not in {x["node"] for x in rails}:
+        raise ValueError(f"protected rail_node {rnode} is not in rails")
     if rail is not None:
-        params["vrail"] = float(rail)
         lines += [f".model dic D(IS=1e-14 N=1 RS={float(r_on or 1):g})",
-                  f"Vic {n_pin} pin_s 0",
-                  "Dichi pin_s pin_r dic", "Diclo 0 pin_s dic",
-                  "Vrail pin_r 0 DC {vrail}"]
+                  f"Vic {n_pin} pin_s 0", "Diclo 0 pin_s dic"]
+        if rnode is not None:
+            lines.append(f"Dichi pin_s {nd(rnode)} dic")
+        else:
+            params["vrail"] = float(rail)
+            lines += ["Dichi pin_s pin_r dic", "Vrail pin_r 0 DC {vrail}"]
         if r_on is None:
             dd.assumed.append("protected pin's ESD diodes: generic, IS "
                               "1e-14, RS 1 ohm, rail held at its level; "
@@ -263,9 +400,22 @@ def bench(p: dict) -> dict:
             for _, info in infos:
                 r = info["r"]
                 m.append(f".meas tran {s}_{r}_i{pol} {agg} i(vs{r})")
+                if info.get("array") and sign > 0:
+                    m.append(f".meas tran {s}_{r}_iz MAX i(vz{r})")
+            if sign > 0:
+                t_end = tran.split()[2]
+                for rl in rails:
+                    m += [f".meas tran {s}_{rl['r']}_vpk MAX v({rl['n']})",
+                          f".meas tran {s}_{rl['r']}_vend FIND v({rl['nc']})"
+                          f" AT={t_end}"]
             if rail is not None:
                 m.append(f".meas tran {s}_iic_{pol} {agg} i(vic)")
             post = []
+            if sign > 0 and s == "esd":
+                post = [{"expr": f"vsup_{rl['r']} + {ESD_Q_PER_KV:.6g}"
+                                 f"*esd_kv/crail_{rl['r']}",
+                         "name": f"esd_{rl['r']}_vend_max"}
+                        for rl in rails if rl["c"]]
             if sign < 0:
                 post = [{"expr": f"max({s}_{i['r']}_ip, -{s}_{i['r']}_in)",
                          "name": f"{s}_{i['r']}_ipk"} for _, i in infos]
@@ -310,6 +460,30 @@ def bench(p: dict) -> dict:
             bounds.append({"measure": f"{s}_iic_pk", "max": imax,
                            "why": f"{s}: current into the protected pin's "
                                   "own diodes"})
+        for rl in rails:
+            # the strike's charge splits between this rail and the
+            # protected pin's own diodes: the sim's split is only as good
+            # as the pin's r_on, so without it the rail is judged on all of
+            # the charge (esd) or reported (surge)
+            known = (rail is None or r_on is not None
+                     or rnode == rl["node"])
+            mname = f"{s}_{rl['r']}_vend"
+            if not known and s == "esd" and rl["c"]:
+                mname = f"esd_{rl['r']}_vend_max"
+                dd.assumed.append(
+                    f"rail {rl['node']} judged as if it took all of the "
+                    "ESD charge (its share against the protected pin's "
+                    "diodes needs their r_on); the simulated rise is "
+                    "reported")
+            elif not known:
+                dd.assumed.append(f"rail {rl['node']} under {s}: reported, "
+                                  "not judged (its share of the charge "
+                                  "needs the protected pin's r_on)")
+                continue
+            bounds.append({"measure": mname, "max": rl["vmax"],
+                           "why": f"{s}: rail {rl['node']} left under its "
+                                  "parts' absolute maximum (the charge its "
+                                  "caps keep)"})
         for c, info in infos:
             if s == "surge" and c.get("ipp"):
                 bounds.append({"measure": f"surge_{info['r']}_ipk",
@@ -326,10 +500,11 @@ def bench(p: dict) -> dict:
                                         "name": f"{r}_esd_margin_kv"})
             bounds.append({"measure": f"{r}_esd_margin_kv", "min": 0,
                            "why": f"{c['ref']} rated for the ESD level"})
-        if c.get("vrwm") is not None and p.get("v_work") is not None:
+        vw = c.get("v_work", p.get("v_work"))
+        if c.get("vrwm") is not None and vw is not None:
             params[f"vrwm_{r}"] = float(c["vrwm"])
-            params["v_work"] = float(p["v_work"])
-            analyses[0]["post"].append({"expr": f"vrwm_{r} - v_work",
+            params[f"vwork_{r}"] = float(vw)
+            analyses[0]["post"].append({"expr": f"vrwm_{r} - vwork_{r}",
                                         "name": f"{r}_standoff"})
             bounds.append({"measure": f"{r}_standoff", "min": 0,
                            "why": f"{c['ref']} stands off the working "
@@ -337,7 +512,9 @@ def bench(p: dict) -> dict:
     models = [{"ref": c["ref"], "mpn": c.get("mpn", ""), "source": "generic",
                "model": f"diode fit: vbr {i['vbr']:.4g} V, rd "
                         f"{i['rd']:.3g} ohm"
-                        + (", bidirectional" if i["bidir"] else "")}
+                        + (", bidirectional" if i["bidir"] else "")
+                        + (f", steering diodes RS {i['rs_steer']:g} ohm"
+                           if i.get("array") else "")}
               for c, i in infos]
     return {
         "id": p.get("id", f"{p.get('ref') or infos[0][0]['ref']}:protect"),
