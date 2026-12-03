@@ -178,11 +178,12 @@ def test_state_resume_summary_progression(tmp_path):
     s = st.resume_summary()
     assert s["next_gate"] == {"phase": "P4", "gate": "erc"}
     assert s["gates_passed"] == []
-    st.record_gate("erc", {"status": "pass", "failing_count": 0,
+    for g in ("erc", "sim_due"):          # no kicad/sims: sim_due is owed
+        st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
     st.set_phase("P7", require_gates=False)        # place not run yet (U16)
     s = st.resume_summary()
-    assert s["gates_passed"] == ["erc"]
+    assert s["gates_passed"] == ["erc", "sim_due"]
     assert s["next_gate"] == {"phase": "P6", "gate": "place"}
     # phase P7 is past the P2/P4/P6 checkpoints and none is recorded
     assert s["pending_human"] == ["1", "2", "3"]

@@ -969,7 +969,14 @@ verbs:
               still gap as a state.py decision (designing under a coverage
               gap is a decision, not an omission)"
         when: "research tasks were opened at P3"
+      - agent: sim-analyst
+        tier: opus/high
+        why: "P4: testbenches in kicad/sims/ for the analog blocks (values,
+              compensation, ripple, filter range) while a wrong value is
+              cheapest to fix; the P8 sim gate runs them"
+        when: "the board has a regulator, an amplifier or an analog input (sim_due.py)"
       - gate: erc
+      - gate: sim_due
       - gate: place
       - do: "scripts/board_edit.py --pcb {pcb} --outline fit --margin 0.5 --workspace {ws} --out-report {reports}/board_edit-fit.json"
         why: "P6 close at a geometry-OUTPUT binding (U18 canonical / bounded):

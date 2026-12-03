@@ -627,8 +627,8 @@ def build_plan(verb: str, spec: dict, tasks: dict, text: str, args: dict,
 def _gate_step(gate: str, slots: dict) -> dict:
     """A gate step: its command plus whether its INPUT is actually there.
 
-    gate.py's input depends on the gate's tool (gates.yaml): erc reads the
-    schematic, sim reads the sims DIRECTORY, everything else the board. The
+    gate.py's input depends on the gate's tool (gates.yaml): erc and sim_due
+    read the schematic, sim reads the sims DIRECTORY, everything else the board. The
     invalidation map lists `sim` for every part-level edit class, but a board
     with no testbenches has no kicad/sims - and gate.py raises on a missing
     input rather than reporting a skip. So the plan says so up front instead of
@@ -642,7 +642,8 @@ def _gate_step(gate: str, slots: dict) -> dict:
     except (OSError, KeyError):
         spec = {}
     tool = spec.get("tool", "drc")
-    inp = {"erc": slots.get("sch"), "sim": slots.get("sims")}.get(
+    inp = {"erc": slots.get("sch"), "sim_due": slots.get("sch"),
+           "sim": slots.get("sims")}.get(
         tool, slots.get("pcb")) or "<board>"
     # --workspace is what RECORDS the result in state.json (U16): a gate step
     # that does not record leaves the run with reports on disk and no evidence

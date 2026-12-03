@@ -89,7 +89,8 @@ artifact_kinds:
 # the schematic (parity), the project rules and the DRU; place/verify read the
 # board + its sidecars (gate.py takes constraints/decoupling from the board's
 # own directory; verify and place each honor their waiver sidecar); sim reads the
-# testbench directory; dfm re-exports gerbers from the BOARD to scratch and
+# testbench directory; sim_due reads the schematic and which testbenches the
+# directory holds; dfm re-exports gerbers from the BOARD to scratch and
 # reads the sibling schematic (CPL polarity oracle) + parts.json (BOM leg).
 gate_inputs:
   erc:        [sch, pro]
@@ -98,6 +99,7 @@ gate_inputs:
   place:      [pcb, constraints, decoupling, place_waivers]
   verify:     [pcb, constraints, decoupling, waivers]
   sim:        [sims]
+  sim_due:    [sch, sims]
   dfm:        [pcb, sch, parts]
   # U2 release-context strict gates: same tools, same inputs - a stale input
   # invalidates the strict result exactly like the exploratory one.
@@ -128,22 +130,22 @@ edit_classes:
     # meaning + BOM/CPL + sim behavior change (board_update T8 mode a).
     mutates: [sch, pcb]
     stale_artifacts: [netlist, bom, bom_full, cpl]
-    gates: [erc, verify, sim, dfm]
+    gates: [erc, sim_due, verify, sim, dfm]
     human_hold: 2
   swap_part_new_fp:
     mutates: [sch, pcb]
     stale_artifacts: [netlist, gerbers, bom, bom_full, cpl]
-    gates: [erc, place, drc, drc_routed, verify, sim, dfm]
+    gates: [erc, sim_due, place, drc, drc_routed, verify, sim, dfm]
     human_hold: 2
   add_part:
     mutates: [sch, pcb]
     stale_artifacts: [netlist, gerbers, bom, bom_full, cpl]
-    gates: [erc, place, drc, drc_routed, verify, sim, dfm]
+    gates: [erc, sim_due, place, drc, drc_routed, verify, sim, dfm]
     human_hold: 2
   del_part:
     mutates: [sch, pcb]
     stale_artifacts: [netlist, gerbers, bom, bom_full, cpl]
-    gates: [erc, place, drc, drc_routed, verify, sim, dfm]
+    gates: [erc, sim_due, place, drc, drc_routed, verify, sim, dfm]
     human_hold: 2
   rewire_pad:
     # board_update mode rewire_pad: a surviving part's pads change net with no
@@ -152,7 +154,7 @@ edit_classes:
     # routing (drc_routed), the pours refill. BOM/CPL are unchanged.
     mutates: [sch, pcb]
     stale_artifacts: [netlist, gerbers]
-    gates: [erc, drc, drc_routed, verify, sim, dfm]
+    gates: [erc, sim_due, drc, drc_routed, verify, sim, dfm]
     human_hold: 2
   reroute_net:
     mutates: [pcb]
