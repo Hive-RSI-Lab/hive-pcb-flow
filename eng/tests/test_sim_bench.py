@@ -485,3 +485,13 @@ def test_analyses_that_share_an_operating_point_run_one_op():
 def test_a_bad_op_guard_is_a_spec_error(g):
     with pytest.raises(ValueError, match="op_guard"):
         B.validate(spec(op_guard=[g]))
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("Vs in 0 DC 1 AC {a}", "Vs in 0 DC 1 AC 0", True),
+    ("Vs in 0 DC 1 AC 1", "Vs in 0 DC 2 AC 1", False),
+    ("V1 a 0\nac 5 b", "V1 a 0\nac 6 b", False),
+    ("V1 a 0 ac sin(0 1 1k)", "V1 a 0 ac sin(2 1 1k)", False)])
+def test_the_op_key_leaves_out_only_ac_values(a, b, same):
+    k = [B._op_key(f"* t\n{d}\n.op\n.end\n") for d in (a, b)]
+    assert (k[0] == k[1]) is same

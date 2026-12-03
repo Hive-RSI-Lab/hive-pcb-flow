@@ -336,8 +336,10 @@ def _op_key(op: str) -> str:
     point, so the ac, noise and loop decks of one point share one."""
     head, _, body = op.partition("\n")
     mode = re.match(r"\*ngbehavior \S+", head)
-    body = re.sub(r"(?im)^([vi]\S*\s+\S+\s+\S+.*?)\s+ac\s+"
-                  r"(\{[^}]*\}|\S+)", r"\1", body)
+    # on one line only, and only a number or {expr} after AC: a bare "ac
+    # sin(...)" keeps its sine, whose t=0 value is the DC one
+    body = re.sub(r"(?im)^([vi]\S*[ \t]+\S+[ \t]+\S+[^\n]*?)[ \t]+ac[ \t]+"
+                  r"(\{[^}\n]*\}|[-+.\d][^\s(]*)", r"\1", body)
     return (mode.group(0) if mode else "") + "\n" + body
 
 
