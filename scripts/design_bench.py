@@ -45,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -197,6 +198,7 @@ def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
             "start": time.time()}
     t0 = time.monotonic()
     status = "ok"
+    finished = False  # the last result line said success
     with open(run / "events.jsonl", "w") as ev, open(run / "agent.err", "w") as err:
         p = subprocess.Popen(cmd, cwd=run, env=agent_env(run), text=True,
                              stdout=subprocess.PIPE, stderr=err)
@@ -205,6 +207,13 @@ def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
                 ev.write(json.dumps({"t": round(time.monotonic() - t0, 3),
                                      "line": line.rstrip("\n")}) + "\n")
                 ev.flush()
+                if '"type":"result"' in line.replace(" ", ""):
+                    try:
+                        res = json.loads(line)
+                        finished = (res.get("subtype") == "success"
+                                    and not res.get("is_error"))
+                    except (ValueError, AttributeError):
+                        pass
                 if time.monotonic() - t0 > timeout:
                     status = "timeout"
                     p.kill()
@@ -213,7 +222,10 @@ def run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
         except subprocess.TimeoutExpired:
             p.kill()
             status = "timeout"
-    if status == "ok" and p.returncode != 0:
+    # With background subagents, claude -p sometimes ends on SIGTERM just
+    # after its final success result; the run itself finished.
+    if status == "ok" and p.returncode != 0 and not (
+            p.returncode == -signal.SIGTERM and finished):
         status = f"exit {p.returncode}"
     meta.update(wall_s=round(time.monotonic() - t0, 1), status=status,
                 exit=p.returncode)

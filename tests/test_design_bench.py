@@ -262,3 +262,23 @@ def test_nonzero_exit_is_not_ok_and_table_skips_logs(tmp_path, capsys):
     capsys.readouterr()
     db.main(["table", str(out / "b2"), str(out / "b2.log"), "--md"])
     assert "| b2 | exit 3 |" in capsys.readouterr().out
+
+
+def test_sigterm_after_a_success_result_is_ok(tmp_path):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    out = tmp_path / "out"
+    for name, last in (("b3", "success"), ("b4", "error_during_execution")):
+        brief = tmp_path / name / "brief.md"
+        brief.parent.mkdir()
+        brief.write_text("A board.")
+        fake = tmp_path / f"fake-{name}"
+        fake.write_text("#!/bin/sh\n"
+                        f"echo '{{\"type\":\"result\",\"subtype\":\"{last}\",\"is_error\":false}}'\n"
+                        "kill -TERM $$\n")
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+                 "--no-sandbox", "--claude", str(fake)])
+    meta = json.loads((out / "b3" / "run.json").read_text())
+    assert meta["status"] == "ok" and meta["exit"] == -15
+    assert json.loads((out / "b4" / "run.json").read_text())["status"] == "exit -15"
