@@ -14,8 +14,10 @@ asserts the result reached state.json with input hashes before moving on (U16).
 Sequence (each step is derived from state.json, so any kill point resumes):
     workspace  copy golden + state init (P4) + artifacts + the P3-exit
                coverage report (knowledge.py --coverage -> log/, U13)
-    erc        gate erc on the schematic -> pass -> phase P6
-               (P5 setup + P6 placement are pre-satisfied by the golden)
+    erc        gate erc on the schematic -> pass
+    sim_due    gate sim_due on the schematic -> pass n/a (blinky2 is purely
+               digital) -> phase P6 (P5 setup + P6 placement are
+               pre-satisfied by the golden)
     place      gate place on the board -> pass -> phase P7
     inject_a   narrow a +3V3 segment 0.25 -> 0.05 mm (track_width DRC ERROR)
     drc_routed gate fails -> budget -> dispatch -> fixer (remove-by-uuid +
@@ -149,7 +151,7 @@ class Dryrun:
         print(f"dryrun: injected mutation {name}")
 
     def run_gate(self, gate: str) -> tuple[int, Path]:
-        target = self.sch if gate == "erc" else self.board
+        target = self.sch if gate in ("erc", "sim_due") else self.board
         attempt = self.state()["gates"].get(gate, {}).get("attempts", 0) + 1
         rep = self.reports / f"gate-{gate}-a{attempt}.json"
         # U16: the gate records itself into the workspace state.json - the
@@ -270,6 +272,9 @@ class Dryrun:
             ("erc",
              lambda st: st["gates"].get("erc", {}).get("status") == "pass",
              self.step_erc),
+            ("sim_due",
+             lambda st: st["gates"].get("sim_due", {}).get("status") == "pass",
+             self.step_sim_due),
             ("place",
              lambda st: st["gates"].get("place", {}).get("status") == "pass",
              self.step_place),
@@ -293,6 +298,11 @@ class Dryrun:
 
     def step_erc(self):
         self.gate_with_fixes("erc")
+
+    def step_sim_due(self):
+        # P4's second gate (gates.yaml): the golden has no kicad/sims/, so
+        # the board owes it; a purely digital board passes n/a
+        self.gate_with_fixes("sim_due")
         self.st("log", "--event", "phases_pre_satisfied", "--data",
                 json.dumps({"phases": ["P5", "P6"],
                             "reason": "golden fixture is set up and placed"}))
@@ -344,7 +354,7 @@ def main(argv=None) -> int:
     ap.add_argument("--reset", action="store_true",
                     help="delete the workspace and start fresh")
     ap.add_argument("--stop-after",
-                    choices=[s for s in ("erc", "place", "inject_a",
+                    choices=[s for s in ("erc", "sim_due", "place", "inject_a",
                                          "drc_routed", "inject_b", "verify",
                                          "regate")],
                     help="exit right after this step (simulated kill)")

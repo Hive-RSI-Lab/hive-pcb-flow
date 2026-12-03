@@ -147,8 +147,9 @@ EVENT_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 PHASES = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10",
           "done"]
 # Machine-gate order along the pipeline (SPEC 3). The interim `drc` gate is a
-# tool, not a pipeline edge, so it is not listed. `sim` is conditional (a board
-# without testbenches does not owe it) - use applicable_gate_order().
+# tool, not a pipeline edge, so it is not listed. `sim` and `sim_due` are
+# conditional (a board with testbenches owes sim, one without owes sim_due) -
+# use applicable_gate_order().
 GATE_ORDER = [("P4", "erc"), ("P6", "place"), ("P7", "drc_routed"),
               ("P8", "verify"), ("P9", "dfm")]
 # Human checkpoints (SPEC 7). 3 is optional-but-on-by-default.
@@ -219,7 +220,10 @@ def applicable_gate_order(ws: Path, board: str,
                           imap: dict | None = None) -> list[tuple[str, str]]:
     """The gates THIS board owes, in pipeline order: GATE_ORDER plus
     ("P8", "sim") when the workspace ships a testbench directory (a board
-    with testbenches must pass them; a board without does not owe the gate).
+    with testbenches must pass them), else ("P4", "sim_due") after erc: a
+    board without testbenches must show it needs none (sim_due.py passes a
+    purely digital board n/a and fails one with analog content), so a run
+    that skipped sim-analyst can't skip the simulation with it.
 
     Single definition of the owed set: releaselib.required_gates derives the
     release list from here, set_phase gates advancement on it, and
@@ -234,6 +238,8 @@ def applicable_gate_order(ws: Path, board: str,
     order: list[tuple[str, str]] = []
     for ph, g in GATE_ORDER:
         order.append((ph, g))
+        if g == "erc" and not has_sims:
+            order.append(("P4", "sim_due"))
         if g == "verify" and has_sims:
             order.append(("P8", "sim"))
     return order

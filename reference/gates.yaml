@@ -8,7 +8,8 @@
 # Gate fields:
 #   phase        pipeline phase this gate guards (documentation)
 #   tool         kc.py report to run: "erc" (needs a .kicad_sch) or
-#                "drc" (needs a .kicad_pcb)
+#                "drc" (needs a .kicad_pcb); "sim_due" (a .kicad_sch:
+#                sim_due.py, analog content against kicad/sims/ testbenches)
 #   drc_options  for tool: drc - {parity, all_track_errors, require_fresh_fills}
 #                (all default false; gates never refill/save, so evaluation
 #                cannot mutate the board). require_fresh_fills: refuse (exit 2)
@@ -59,6 +60,21 @@ gates:
     fail_severities: [error, warning]   # SPEC P4: ERC "must be clean"
     max_count: 0
     description: Schematic ERC clean (errors and warnings; waivers are manual).
+
+  sim_due:
+    phase: P4
+    tool: sim_due
+    fail_severities: [error]
+    max_count: 0
+    description: >-
+      A board with analog content has a testbench before P4 closes
+      (sim_due.py): a regulator (converter pins, or supply in and out), an
+      amplifier (two op-amp inputs) or an analog input (thermistor, ADC pin,
+      an R or C on a sensed net) on the netlist needs a *.cir in kicad/sims/,
+      which the P8 sim gate then runs. Owed only while kicad/sims/ is absent
+      (state.applicable_gate_order): without it a run that never spawned
+      sim-analyst owed no simulation at all. A purely digital board passes
+      n/a. A part that truly needs no sim takes a human-approved waiver.
 
   drc:
     phase: P6

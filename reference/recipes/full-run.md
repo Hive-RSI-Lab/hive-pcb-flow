@@ -55,9 +55,9 @@ schematic agent (record it).
   (U9); exit 1 = fix first.
 - **P4 Schematic**: one `schematic-block` per sheet from
   `architecture/sheets.md` (parallel where independent; the root-sheet agent
-  stitches, runs ERC and `netlist_audit`). Gate `erc`. Then `schematic-reviewer`
-  (fresh context): errors -> fix loop, warnings -> `reports/erc-waivers.md`;
-  `check_observability.py` (what the board can read of itself; weigh it).
+  stitches, runs ERC + `netlist_audit`). Gates `erc`, `sim_due`. Then
+  `schematic-reviewer` (fresh context): errors -> fix loop, warnings ->
+  `reports/erc-waivers.md`; `check_observability.py` (board self-reads; weigh).
   **H2** (report): schematic PDF + reviewer findings + waivers.
 - **P5 Board Setup**: inline (`board_init` then `rules_gen`, per
   `agents/board-setup.md`); spawn `board-setup` only for impedance or
@@ -88,11 +88,11 @@ schematic agent (record it).
 
 ## Simulation legs
 
-- P2/P4: for boards with nontrivial analog content spawn `sim-analyst` - it
-  authors `kicad/sims/*.cir` + `.bounds.json` (generic model cards from
-  datasheet parameters + Tier-B pin stimulus; NO vendored vendor models). Gate
-  `sim` at P8 (`gate.py --gate sim kicad/sims --workspace <ws>`): every bench
-  needs a bounds sidecar (missing OR empty = error by design). Wrong-value
+- P2/P4: a board with a regulator, amplifier or analog input spawns
+  `sim-analyst` - it authors `kicad/sims/*.cir` + `.bounds.json` (generic model
+  cards, Tier-B pin stimulus; NO vendor models). Gate `sim_due` at P4 fails
+  such a board with no bench (`gate.py --gate sim_due kicad/<b>.kicad_sch --workspace <ws>`);
+  gate `sim` at P8 runs them: a bench lacking bounds = error. Wrong-value
   defects - the class no other gate sees - fail here.
 - P8 layout legs, advisory by default: `check_irdrop.py` (2.5D FDM IR drop +
   current density on the real copper; gates only when `irdrop_mv_max` /

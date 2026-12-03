@@ -77,10 +77,11 @@ DISPOSITIONS = ("draft", "engineering-validated", "release-candidate",
 RELEASE_REPORTS = (("verify_release", "reports/verify_release.json"),
                    ("dfm_release", "reports/dfm_release.json"))
 
-# The only gate a board may declare not-applicable for release (sbuck-class
-# "simulation intentionally skipped" rulings). erc/place/drc_routed/verify/dfm
-# are never excusable - a release without them is not a release.
-NA_ALLOWED_GATES = ("sim",)
+# The only gates a board may declare not-applicable for release (sbuck-class
+# "simulation intentionally skipped" rulings: sim for a board with
+# testbenches, sim_due for one without). erc/place/drc_routed/verify/dfm are
+# never excusable - a release without them is not a release.
+NA_ALLOWED_GATES = ("sim", "sim_due")
 
 # Durable-waiver required fields beyond T6's reason+approved (H9).
 DURABLE_FIELDS = ("artifact", "checker_version", "expires")
@@ -93,6 +94,12 @@ POS_TOL_MM = 0.01
 # once the file exists the board must be re-attested. place_waivers:
 # 2026-10-05, when the place gate began applying reports/place-waivers.json.
 LATE_KINDS = frozenset({"place_waivers"})
+# Gates added to the owed set after attestations were already being sealed.
+# An attestation that predates one does not bind it, and that is accepted
+# only while state.json records no result for it (the state it was attested
+# in); once the gate has run, the board must be re-attested. sim_due:
+# 2026-12-03, the P4 gate for a board with analog content and no testbench.
+LATE_GATES = frozenset({"sim_due"})
 
 _LAYER_DEF_RE = re.compile(
     r'\(\s*\d+\s+"([A-Za-z0-9_.]+\.Cu)"\s+(?:signal|power|mixed|jumper)\b')
@@ -1087,6 +1094,8 @@ def verify(ws: Path, att: dict | None = None) -> dict:
         for g in req:
             rec = att_gates.get(g)
             if rec is None:
+                if g in LATE_GATES and not data.get("gates", {}).get(g):
+                    continue
                 problems.append(f"gate {g}: required but not bound by the "
                                 "attestation")
                 continue

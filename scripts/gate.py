@@ -152,7 +152,7 @@ DEFAULT_GATES = (Path(__file__).resolve().parent.parent
 # "producing script identity" - a place report must not grade a dfm gate).
 EXPECTED_SCRIPT = {"erc": "kc", "drc": "kc", "verify": "verify_all",
                    "place": "place_metrics", "dfm": "dfm_check",
-                   "sim": "sim_run"}
+                   "sim": "sim_run", "sim_due": "sim_due"}
 
 MAX_REPORT_AGE_H = 24.0
 
@@ -271,6 +271,9 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
         return run_dfm(input_file, strict=strict)
     if tool == "sim":
         return run_sim(input_file)
+    if tool == "sim_due":
+        import sim_due  # noqa: E402  (sibling script)
+        return sim_due.check(input_file)
     if tool == "drc":
         opts = gate.get("drc_options") or {}
         if opts.get("require_fresh_fills"):
@@ -300,7 +303,8 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
     if tool == "erc":
         return kc.run_erc(cli, input_file)
     raise RuntimeError(
-        "gate tool must be 'erc', 'drc', 'verify', 'place', 'dfm' or 'sim', "
+        "gate tool must be 'erc', 'drc', 'verify', 'place', 'dfm', 'sim' or "
+        "'sim_due', "
         f"got {tool!r}")
 
 

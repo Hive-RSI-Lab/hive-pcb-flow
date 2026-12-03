@@ -139,7 +139,7 @@ def green_ws(tmp_path: Path, waived_violation=True) -> Path:
                             "skipped_error": {}})
     _write_report(ws, "dfm_release.json", "dfm_check", pcb)
 
-    for g in ("erc", "place", "drc_routed", "verify", "dfm"):
+    for g in ("erc", "sim_due", "place", "drc_routed", "verify", "dfm"):
         st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
     st.record_human("4", "approved", "test approval")

@@ -111,9 +111,9 @@ STEPS = [
 ]
 STEP_LABEL = dict(STEPS)
 STEP_ORDER = {k: i for i, (k, _) in enumerate(STEPS)}
-# The phase each exit gate closes (state.py GATE_ORDER, plus sim in P8) and
-# the phase each human checkpoint closes (state.py CHECKPOINTS).
-GATE_PHASE = {"erc": "P4", "place": "P6", "drc_routed": "P7",
+# The phase each exit gate closes (state.py GATE_ORDER, plus sim in P8 or
+# sim_due in P4) and the phase each human checkpoint closes (CHECKPOINTS).
+GATE_PHASE = {"erc": "P4", "sim_due": "P4", "place": "P6", "drc_routed": "P7",
               "verify": "P8", "sim": "P8", "dfm": "P9"}
 CHECKPOINT_PHASE = {"1": "P2", "2": "P4", "3": "P6", "4": "P8", "5": "P10"}
 TOKEN_FIELDS = ("input", "output", "cache_read", "cache_write_5m",

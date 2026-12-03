@@ -479,11 +479,16 @@ def test_two_failing_gates_are_not_guessed(workspace: Path, tmp_path):
 # ---------------------------------------------------------------------------
 # 5. full-run is a recipe, not a second pipeline
 # ---------------------------------------------------------------------------
-def test_full_run_gate_sequence_is_the_pipeline_gate_order():
+def test_full_run_gate_sequence_is_the_pipeline_gate_order(tmp_path):
+    """The plan's gates are the owed set of a board with no testbenches yet
+    (GATE_ORDER plus sim_due after erc); the P8 sim gate joins once
+    sim-analyst writes kicad/sims/."""
     payload = _plan("full-run", None)
     planned = [s["gate"] for s in payload["recipe"]["steps"]
                if s["kind"] == "gate"]
-    assert planned == [g for _, g in state_mod.GATE_ORDER]
+    (tmp_path / "kicad").mkdir()
+    assert planned == [g for _, g in
+                       state_mod.applicable_gate_order(tmp_path, "b", {})]
 
 
 def test_full_run_delegates_ordering_to_the_order_recipe():

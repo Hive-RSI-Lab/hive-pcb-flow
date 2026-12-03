@@ -178,11 +178,12 @@ def test_state_resume_summary_progression(tmp_path):
     s = st.resume_summary()
     assert s["next_gate"] == {"phase": "P4", "gate": "erc"}
     assert s["gates_passed"] == []
-    st.record_gate("erc", {"status": "pass", "failing_count": 0,
+    for g in ("erc", "sim_due"):          # no kicad/sims: sim_due is owed
+        st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
     st.set_phase("P7", require_gates=False)        # place not run yet (U16)
     s = st.resume_summary()
-    assert s["gates_passed"] == ["erc"]
+    assert s["gates_passed"] == ["erc", "sim_due"]
     assert s["next_gate"] == {"phase": "P6", "gate": "place"}
     # phase P7 is past the P2/P4/P6 checkpoints and none is recorded
     assert s["pending_human"] == ["1", "2", "3"]
@@ -502,7 +503,8 @@ def test_dryrun_p4_p8_with_kill_and_resume(tmp_path):
         assert inputs and any(v for v in inputs.values()), name
     assert not events(st, "phase_ungated")
     summary = state_mod.State.load(ws / "state.json").resume_summary()
-    assert summary["gates_passed"] == ["erc", "place", "drc_routed", "verify"]
+    assert summary["gates_passed"] == ["erc", "sim_due", "place",
+                                       "drc_routed", "verify"]
     # place ran before the injected mutations + their fixes, so its recorded
     # pcb hash normally no longer matches - recorded evidence going stale on
     # its own is the point of recording it. The fixer re-adds each segment
@@ -514,12 +516,12 @@ def test_dryrun_p4_p8_with_kill_and_resume(tmp_path):
     fr = state_mod.State.load(ws / "state.json").freshness()["gates"]["place"]
     restored = fr["recorded_inputs"]["pcb"] == fr["current_inputs"]["pcb"]
     if restored:
-        assert summary["gates_passed_fresh"] == ["erc", "place",
+        assert summary["gates_passed_fresh"] == ["erc", "sim_due", "place",
                                                  "drc_routed", "verify"]
         assert summary["gates_stale"] == []
     else:
-        assert summary["gates_passed_fresh"] == ["erc", "drc_routed",
-                                                 "verify"]
+        assert summary["gates_passed_fresh"] == ["erc", "sim_due",
+                                                 "drc_routed", "verify"]
         assert summary["gates_stale"] == ["place"]
         assert fr["changed_inputs"] == ["pcb"]
     assert summary["next_gate"] == {"phase": "P9", "gate": "dfm"}

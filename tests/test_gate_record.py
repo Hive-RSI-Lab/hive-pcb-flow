@@ -288,7 +288,8 @@ def test_set_phase_warns_when_leaving_an_unrecorded_gate_phase(tmp_path):
     assert "gate.py --workspace" in cov[0]["msg"]
     assert st.data["phase"] == "P5"
     ungated = [e for e in st.data["history"] if e["event"] == "phase_ungated"]
-    assert ungated and ungated[0]["missing"] == ["erc (P4)"]
+    # a board with no kicad/sims also owes the P4 sim_due gate
+    assert ungated and ungated[0]["missing"] == ["erc (P4)", "sim_due (P4)"]
 
 
 def test_set_phase_allows_the_recorded_walk(tmp_path):
@@ -296,6 +297,7 @@ def test_set_phase_allows_the_recorded_walk(tmp_path):
     st = state_mod.State.load(ws / "state.json")
     ok = {"status": "pass", "failing_count": 0, "counts": {"total": 0}}
     st.record_gate("erc", ok, "P4")
+    st.record_gate("sim_due", ok, "P4")
     assert [w["kind"] for w in st.set_phase("P5")] == ["digest_discipline"]
     assert st.set_phase("P6", require_gates=True) is not None
     st.record_gate("place", ok, "P6")
@@ -316,7 +318,7 @@ def test_force_is_accepted_and_changes_nothing(tmp_path, capsys):
     assert "gate_coverage" in kinds
     ungated = [e for e in load(ws)["history"]
                if e["event"] == "phase_ungated"]
-    assert ungated and ungated[0]["missing"] == ["erc (P4)"]
+    assert ungated and ungated[0]["missing"] == ["erc (P4)", "sim_due (P4)"]
 
 
 def test_cli_set_phase_past_a_missing_gate_is_exit_0(tmp_path, capsys):
