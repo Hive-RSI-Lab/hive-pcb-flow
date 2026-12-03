@@ -1076,3 +1076,81 @@ def test_model_checks_resolve_kiprjmod_at_the_revisions_board(tmp_path, monkeypa
         {"kind": str((tmp_path / "hw").resolve())}]
     assert ec.audit(tmp_path, b, "rev_a", "check_courtyard") == [{"kind": "-"}]
     assert ec.MODEL_CHECKS <= set(ec.RUNNERS)
+
+
+def test_every_registered_check_runs_in_the_sweep_or_is_left_out_by_issue():
+    # #1723: a checks.d check missing from the sweep is never silent
+    reg = {p.stem for p in (ec.SCRIPTS / "checks.d").glob("*.yaml")}
+    assert reg - set(ec.RUNNERS) == set(ec.SWEEP_LEFT_OUT)
+    assert not set(ec.SWEEP_LEFT_OUT) & set(ec.RUNNERS)
+    assert all(re.fullmatch(r"#\d+", i) for i in ec.SWEEP_LEFT_OUT.values())
+
+
+def test_registry_runners_pass_the_pcb_constraints_and_netlist(tmp_path, monkeypatch):
+    # #1723: what checks.d says the check takes, and a netlist only when it
+    # reads one
+    monkeypatch.setattr(ec, "_pcb", lambda b, rev, repo, e: tmp_path / "b.kicad_pcb")
+    made = []
+    monkeypatch.setattr(ec, "_netlist", lambda b, rev, repo, e: made.append(1)
+                        or tmp_path / "rev_a.net")
+    empty = tmp_path / "constraints.json"
+    pcb, net = str(tmp_path / "b.kicad_pcb"), str(tmp_path / "rev_a.net")
+    run = lambda s: ec.RUNNERS[s]({}, "rev_a", tmp_path, empty)
+    assert run("check_ep_paste") == ["check_ep_paste.py", "--pcb", pcb]
+    assert not made
+    assert run("check_si") == ["check_si.py", "--pcb", pcb,
+                               "--constraints", str(empty)]
+    assert run("check_power_path") == ["check_power_path.py", "--pcb", pcb,
+                                       "--constraints", str(empty)]
+    assert run("check_reset_drive") == ["check_reset_drive.py", "--pcb", pcb,
+                                        "--netlist", net]
+    assert sorted(run("mlcc_dcbias")[3:]) == sorted(
+        ["--constraints", str(empty), "--netlist", net])
+
+
+def test_usb_phy_and_length_group_notes_are_coverage(tmp_path, monkeypatch):
+    # #1723: a USB part with no record, and a bus with no declared length
+    # group under the sweep's empty constraints, judge nothing
+    usb = {"kind": "usb_phy_unknown", "net": None, "refs": ["U4"]}
+    bus = {"kind": "length_group_undeclared", "net": None, "refs": []}
+    fault = {"kind": "fp_attr_mismatch", "net": None, "refs": ["U2"]}
+    found = {"rev_a": [usb, bus, fault], "rev_b": []}
+    monkeypatch.setattr(ec, "audit", lambda c, b, rev, s: found[rev])
+    r = ec.sweep(tmp_path, {"id": "h", "rev_a": {}, "rev_b": {}})
+    assert r["check_usb_phy"]["coverage_gone_on_rev_b"] == [usb]
+    assert r["check_usb_phy"]["gone_on_rev_b"] == [bus, fault]
+    assert r["check_length_groups"]["coverage_gone_on_rev_b"] == [bus]
+    # quiet twin: a real hit stays in triage, and nothing gone is nothing
+    assert r["check_fp_attr"]["gone_on_rev_b"] == [usb, bus, fault]
+    found["rev_b"] = [usb, bus, fault]
+    r = ec.sweep(tmp_path, {"id": "h", "rev_a": {}, "rev_b": {}})
+    assert r["check_fp_attr"]["gone_on_rev_b"] == []
+    assert r["check_usb_phy"]["coverage_gone_on_rev_b"] == []
+
+
+def test_sweep_runs_fp_attr_and_sees_the_fix(tmp_path, monkeypatch):
+    # #1723, planted fault: lite-main's L1-L4 are (attr through_hole) on SMD
+    # pads; rev B is the same board after fpfix sets them smd. The real
+    # check, through the registry runner, finds them on rev A and not B.
+    import shutil
+    sys.path.insert(0, str(ec.SCRIPTS / "lib"))
+    import fpfix
+    src = ec.ROOT / "pinned" / "lite-main" / "kicad" / "lite-main.kicad_pcb"
+    pcbs = {r: tmp_path / r / src.name for r in ("rev_a", "rev_b")}
+    for p in pcbs.values():
+        p.parent.mkdir()
+        shutil.copy(src, p)
+    fpfix.fix_board(pcbs["rev_b"])
+    monkeypatch.setattr(ec, "typed_repo", lambda c, b, rev: tmp_path / rev)
+    monkeypatch.setattr(ec, "_pcb", lambda b, rev, repo, e: pcbs[rev])
+    monkeypatch.setattr(ec, "_pin_status", lambda c, b: {})
+    monkeypatch.setattr(ec, "RUNNERS", {"check_fp_attr": ec.RUNNERS["check_fp_attr"]})
+    b = {"id": "lite", "rev_a": {"pcb": src.name}, "rev_b": {"pcb": src.name}}
+    r = ec.sweep(tmp_path / "cache", b)["check_fp_attr"]
+    assert r["rev_b"] == 0
+    assert sorted(v["refs"][0] for v in r["gone_on_rev_b"]) == ["L1", "L2", "L3", "L4"]
+    assert {v["kind"] for v in r["gone_on_rev_b"]} == {"fp_attr_mismatch"}
+    # quiet twin: the fixed board on both revisions has nothing to triage
+    pcbs["rev_a"] = pcbs["rev_b"]
+    r = ec.sweep(tmp_path / "cache", b)["check_fp_attr"]
+    assert r["rev_a"] == r["rev_b"] == 0 and r["gone_on_rev_b"] == []

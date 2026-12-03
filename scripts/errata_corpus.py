@@ -678,6 +678,44 @@ def _check_converter(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
             "--table", str(ROOT / "reference" / "converter_limits.yaml")]
 
 
+def _from_registry(script: str):
+    """The runner for a check that needs nothing but the board, the empty
+    constraints and the exported netlist (#1723): its argv is the --pcb its
+    checks.d entry takes, its required args, and its optional --constraints
+    and --netlist, the netlist exported only for a check that reads one."""
+    entry = yaml.safe_load((SCRIPTS / "checks.d" / f"{script}.yaml")
+                           .read_text(encoding="utf-8"))
+
+    def run(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
+        args = list(entry.get("args") or [])
+        opt = entry.get("optional") or {}
+        for k in ("constraints", "netlist"):
+            if k in opt and opt[k][0] not in args:
+                args += opt[k]
+        fill = {"{constraints}": lambda: str(empty),
+                "{netlist}": lambda: str(_netlist(b, rev, repo, empty))}
+        return [f"{script}.py", "--pcb", str(_pcb(b, rev, repo, empty)),
+                *(fill[a]() if a in fill else a for a in args)]
+    run.__name__ = f"_{script}"
+    return run
+
+
+# checks.d checks the sweep runs from their registry entry (#1723)
+REGISTRY_RUNNERS = (
+    "check_backfeed", "check_calcs", "check_cap_load", "check_ddr_timing",
+    "check_ep_paste", "check_fp_attr", "check_isolation", "check_kelvin",
+    "check_ldo_esr", "check_length_groups", "check_model_paths",
+    "check_net_tie", "check_power_path", "check_rail_budget",
+    "check_reset_drive", "check_rf_match", "check_si", "check_stackup",
+    "check_surge", "check_transformer", "check_usb_phy", "check_via_stubs",
+    "check_vias", "mlcc_dcbias")
+
+# checks.d checks the sweep leaves out, each with the issue that says why:
+# check_testpoints reads level-shifted signals named *_3V3 as power rails,
+# 34 of its 35 rev-A-only hits in the training sweep
+SWEEP_LEFT_OUT = {"check_testpoints": "#1727"}
+
+
 # checks that open 3D models: the board they read is a copy in the run dir,
 # so audit() sets KIPRJMOD to the revision's own board folder and
 # ${KIPRJMOD} model paths resolve as KiCad would resolve them there
@@ -703,7 +741,8 @@ RUNNERS = {"netlist_audit": _netlist_audit, "check_mate_pins": _check_mate_pins,
            "check_body_clash": _check_body_clash,
            "check_model_fit": _check_model_fit,
            "check_antenna": _check_antenna,
-           "check_converter": _check_converter}
+           "check_converter": _check_converter,
+           **{s: _from_registry(s) for s in REGISTRY_RUNNERS}}
 
 
 class CheckCrashed(SystemExit):
@@ -825,10 +864,15 @@ def _key(v: dict) -> tuple:
 # parts row is filled, but it judges nothing about the part. body_unjudged
 # names the connectors with no readable 3D model; its ref list changes with
 # the model files, so it reads as gone on most boards (#1540).
+# usb_phy_unknown names a USB part the check has no record for, and
+# length_group_undeclared a bus with no length group in the constraints,
+# which the sweep always passes empty (#1723).
 COVERAGE_KINDS = {"check_ratings": {
     "rating_unrated", "rating_no_datasheet_read", "rating_datasheet_unassessed",
     "rating_regulator_output_unjudged", "rating_no_attributes"},
-    "check_body_clash": {"body_unjudged"}}
+    "check_body_clash": {"body_unjudged"},
+    "check_usb_phy": {"usb_phy_unknown"},
+    "check_length_groups": {"length_group_undeclared"}}
 
 
 def _n(v) -> int:
