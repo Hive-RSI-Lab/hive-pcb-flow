@@ -16,9 +16,14 @@ reads the board), run side by side through eng.sim.bench, and land in
      (a check that could not be judged, a varied point that did not run,
      is a finding with "unjudged": true)
      "coverage": {"blocks", "simulated", "judged", "skipped", "ratio"},
-     (a block that ran with nothing to judge is "reported": simulated,
-     not judged; ratio is simulated / blocks)
-     "findings": [failed checks, with the block and its margin],
+     (a block that ran with nothing to judge, or with a bound that
+     straddled its range and no finding, is "reported": simulated, not
+     judged; ratio is simulated / blocks)
+     "findings": [failed checks, with the block and its margin; "ends"
+     when judged at both ends of a range, eng.sim.bench],
+     "reported"?: [checks judged at both ends of a range the board leaves
+     open (a pin's ESD r_on) that pass at one end and fail at the other:
+     not findings; the note names the end that failed],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
      reversed TVS, is also in findings), "models": [vendor model lookups],
@@ -1046,7 +1051,7 @@ def run(a) -> tuple[dict, str | None]:
                                     workers=a.workers, timeout=a.timeout)
     ws = Path(a.workspace) if a.workspace else inp["net"].parent.parent
     deck_dir = ws / "reports" / "sim_blocks"
-    blocks, findings = [], []
+    blocks, findings, reported = [], [], []
     for res in results:
         decks = res.pop("decks", None) or {}
         res.pop("runs", None)
@@ -1060,11 +1065,23 @@ def run(a) -> tuple[dict, str | None]:
             if not ch.get("ok"):
                 findings.append({"block": res["id"], "kind": res["kind"],
                                  **({"unjudged": True, "note": ch.get("note")}
-                                    if ch.get("ok") is None else {}),
+                                    if ch.get("ok") is None else
+                                    {"note": ch["note"]} if ch.get("note")
+                                    else {}),
                                  **{k: ch.get(k) for k in
                                     ("measure", "nom", "min", "max",
                                      "lo_bound", "hi_bound", "margin",
-                                     "margin_rel", "why", "worst_at")}})
+                                     "margin_rel", "why", "worst_at")},
+                                 # judged at both ends of a range: which
+                                 **({"ends": ch["ends"]} if ch.get("ends")
+                                    else {})})
+        for ch in res.get("reported_checks") or []:
+            # the bound falls inside the range of what the design leaves
+            # open (eng.sim.bench "ends"): neither a pass nor a finding
+            reported.append({"block": res["id"], "kind": res["kind"],
+                             **{k: ch.get(k) for k in
+                                ("measure", "nom", "lo_bound", "hi_bound",
+                                 "why", "note", "ends")}})
         if res.get("status") == "error":
             findings.append({"block": res["id"], "kind": res.get("kind"),
                              "measure": None, "why": "bench did not run: "
@@ -1084,7 +1101,9 @@ def run(a) -> tuple[dict, str | None]:
                         "judged": judged, "skipped": len(skipped),
                         "ratio": round(done / total, 3) if total else None},
            "elapsed_s": round(time.time() - t0, 2),
-           "workers": a.workers, "findings": findings, "blocks": blocks,
+           "workers": a.workers, "findings": findings,
+           **({"reported": reported} if reported else {}),
+           "blocks": blocks,
            "skipped": skipped, "models": models,
            "note": "a finding is a margin for the design agent to weigh, "
                    "not a veto"}

@@ -51,19 +51,25 @@ held at its DC level, or, when the pin's rail is a node in rails (rail_node),
 it is that node, which the strike can pump. Under ESD the
 pin's share of the current is set by r_on against the clamp's dynamic
 resistance and the trace inductance between them (give it as an L in
-parts), so without the IC's own r_on (from its TLP curve) the pin's ESD
-voltage and current are reported, not judged: a guessed r_on fails every
-directly connected array whose breakdown is above rail + 0.7 V. A DC
-absolute maximum is not an ESD limit either, so under ESD the pin is judged
-by its current against its HBM rating, and its voltage only by vmax_esd.
+parts). A single guessed r_on fails every directly connected array whose
+breakdown is above rail + 0.7 V, so without the IC's own r_on (from its TLP
+curve) the ESD is run at both ends of a published range (R_ON_ENDS): a
+bound on the pin is a finding only if it fails at both, a pass only if it
+passes at both, and reported, saying which end failed, when they straddle
+it. A DC absolute maximum is not an ESD limit either, so under ESD the pin
+is judged by its current against its HBM rating, and its voltage only by
+vmax_esd.
 
 p keys (SI units; * = required):
     line*       the node the pulse enters (the connector pin)
     protected*  {"node"*, "rail" (volts; None for a supply input), "vmax",
                  "vmin" (absolute maxima: default rail + 0.3 / -0.3),
                  "c" (5 pF), "r_on" (the pin diodes' on-resistance, ohm,
-                 from the IC's TLP curve; 1 ohm and ESD not judged when
-                 absent), "vmax_esd" (the pin's ESD voltage limit, TLP
+                 from the IC's TLP curve; absent: 1 ohm under surge, and
+                 ESD run at both ends of "r_on_range" ([lo, hi] ohm,
+                 default R_ON_ENDS; None: ESD reported, not judged;
+                 "r_on_src": where a given range comes from)),
+                 "vmax_esd" (the pin's ESD voltage limit, TLP
                  failure voltage), "i_max" (0.1 A, the JESD78 latch-up current
                  the pin's diodes may carry through a surge), "hbm_kv" (2:
                  the pin's HBM rating, whose 1.5 kohm peak current, kV / 1.5
@@ -101,11 +107,14 @@ half: the charge they keep, which the supply cannot sink and holds for far
 longer than the pulse), esd_<rail>_vend_max (v + the whole ESD charge over the
 rail's caps: the bound when the charge's split is not known), and
 <clamp>_esd_margin_kv (its rated level less the test level) and
-<clamp>_standoff = vrwm - v_work. Bounds: under surge vpin within [vmin,
-vmax] and the pin's diode current under i_max; under ESD, with r_on given,
+<clamp>_standoff = vrwm - v_work; with r_on ranged, esdhi_vpin_p,
+esdhi_vpin_n and esdhi_iic_pk are the same at the range's high end (the esd_
+ones are at its low end). Bounds: under surge vpin within [vmin, vmax] and
+the pin's diode current under i_max; under ESD, with r_on given or ranged,
 the pin's diode current under its HBM current and vpin under vmax_esd when
-given; each clamp's surge current under its ipp, both margins at or above
-0; s_<rail>_vend under the rail's vmax (esd_<rail>_vend_max instead when
+given (ranged: each bound carries "ends", eng.sim.bench, and its "why"
+names the range and its source); each clamp's surge current under its
+ipp, both margins at or above 0; s_<rail>_vend under the rail's vmax (esd_<rail>_vend_max instead when
 the protected pin's diodes are guessed; a rail with no caps is reported,
 not judged: what holds it is not in the bench). The rail's peak is
 reported, not judged: it lasts nanoseconds, and a DC absolute maximum is
@@ -128,6 +137,16 @@ _SURGE = dict(t1=3.911e-6, t2=3.913e-6)
 # current waveform, 146 nC (near the generator's 150 pF at 1 kV, 150 nC;
 # tests/test_sim_blocks.py integrates _esd_expr to check it)
 ESD_Q_PER_KV = 1.4619e-7
+# the protected pin's ESD diode on-resistance when the IC's TLP curve is
+# not given: low end, TI SLAA530B's SEED example model of an MSP430 I/O
+# (R_IC,on,min 1.15 ohm, an illustration, not a datasheet value); high end, the small on-chip diode TLP-measured in S. T. Ward,
+# "Electrostatic Discharge (ESD) Protection in CMOS", MS thesis, U. Idaho
+# (11.3 ohm). A low r_on draws more current into the pin; a high one lets
+# the pin rise further
+R_ON_ENDS = (1.15, 11.3)
+R_ON_SRC = ("pin r_on {lo:g} ohm (TI SLAA530B SEED example, MSP430 I/O, "
+            "illustrative) to {hi:g} ohm "
+            "(Ward, U. Idaho thesis, small on-chip diode TLP)")
 
 
 def _esd_expr() -> str:
@@ -360,15 +379,33 @@ def bench(p: dict) -> dict:
     rnode = prot.get("rail_node")
     if rnode is not None and rnode not in {x["node"] for x in rails}:
         raise ValueError(f"protected rail_node {rnode} is not in rails")
+    ends = None
+    if rail is not None and r_on is None:
+        ends = prot.get("r_on_range", R_ON_ENDS)
+        if ends is not None:
+            ends = (float(ends[0]), float(ends[1]))
+            if not 0 < ends[0] < ends[1]:
+                raise ValueError(f"r_on_range {ends} needs 0 < lo < hi")
+    src_ends = R_ON_SRC.format(lo=ends[0], hi=ends[1]) if ends else ""
+    if "r_on_range" in prot and ends:
+        src_ends = (f"pin r_on {ends[0]:g} to {ends[1]:g} ohm (r_on_range: "
+                    f"{prot.get('r_on_src') or 'source not given'})")
     if rail is not None:
-        lines += [f".model dic D(IS=1e-14 N=1 RS={float(r_on or 1):g})",
+        # RS per analysis (.param ron_ic): ESD runs at each end of the range
+        lines += [".model dic D(IS=1e-14 N=1 RS={ron_ic})",
                   f"Vic {n_pin} pin_s 0", "Diclo 0 pin_s dic"]
         if rnode is not None:
             lines.append(f"Dichi pin_s {nd(rnode)} dic")
         else:
             params["vrail"] = float(rail)
             lines += ["Dichi pin_s pin_r dic", "Vrail pin_r 0 DC {vrail}"]
-        if r_on is None:
+        if r_on is None and ends:
+            dd.assumed.append(
+                "protected pin's ESD diodes: generic, IS 1e-14, rail held "
+                "at its level, RS 1 ohm under surge; ESD run at both ends "
+                f"of {src_ends}: a pin bound is judged only where both "
+                "ends agree, else reported (give r_on from its TLP curve)")
+        elif r_on is None:
             dd.assumed.append("protected pin's ESD diodes: generic, IS "
                               "1e-14, RS 1 ohm, rail held at its level; "
                               "its ESD voltage and current are reported, "
@@ -412,7 +449,10 @@ def bench(p: dict) -> dict:
     bounds = []
     for s, (src, tran) in stims.items():
         for pol, sign in (("p", 1), ("n", -1)):
-            m = [f".param pol={sign}", src, body, tran]
+            ron = (r_on if r_on is not None else ends[0]
+                   if ends and s == "esd" else 1.0)
+            m = [f".param pol={sign}", f".param ron_ic={float(ron):g}",
+                 src, body, tran]
             agg = "MAX" if sign > 0 else "MIN"
             m.append(f".meas tran {s}_vpin_{pol} {agg} v({n_pin})")
             if sign > 0:
@@ -445,7 +485,29 @@ def bench(p: dict) -> dict:
                                  "name": f"{s}_iic_pk"})
             analyses.append({"name": f"{s}_{pol}", "deck": "\n".join(m),
                              "vectors": [], "post": post, "timeout": 60})
-        judged = s == "surge" or (rail is not None and r_on is not None)
+            if s == "esd" and ends:  # the same strike at the range's top
+                hi = [f".param pol={sign}", f".param ron_ic={ends[1]:g}",
+                      src, body, tran,
+                      f".meas tran esdhi_vpin_{pol} {agg} v({n_pin})",
+                      f".meas tran esdhi_iic_{pol} {agg} i(vic)"]
+                hpost = [{"expr": "max(esdhi_iic_p, -esdhi_iic_n)",
+                          "name": "esdhi_iic_pk"}] if sign < 0 else []
+                analyses.append({"name": f"esdhi_{pol}",
+                                 "deck": "\n".join(hi), "vectors": [],
+                                 "post": hpost, "timeout": 60})
+        ranged = s == "esd" and bool(ends)
+        judged = s == "surge" or (rail is not None
+                                  and (r_on is not None or ranged))
+
+        def ends_of(meas):
+            return ({"ends": {"measure": meas, "what": src_ends,
+                              "at": [f"r_on {ends[0]:g} ohm",
+                                     f"r_on {ends[1]:g} ohm"]}}
+                    if ranged else {})
+
+        def across(why):  # the verdict names the range it assumed
+            return f"{why}; judged at both ends of {src_ends}" \
+                if ranged else why
         if s == "esd":
             vhi = prot.get("vmax_esd") if judged else None
             vlo = -float(prot["vmax_esd"]) if vhi is not None else None
@@ -453,22 +515,25 @@ def bench(p: dict) -> dict:
             vhi, vlo = vmax, vmin
         if vhi is not None:
             bounds.append({"measure": f"{s}_vpin_p", "max": float(vhi),
-                           "why": f"{s}: protected node under its "
-                                  + ("ESD limit" if s == "esd" else
-                                     "absolute maximum")})
+                           "why": across(f"{s}: protected node under its "
+                                         + ("ESD limit" if s == "esd" else
+                                            "absolute maximum")),
+                           **ends_of("esdhi_vpin_p")})
         elif s == "surge":
             dd.assumed.append("protected vmax not given: the clamp voltage "
                               "is reported, not judged")
         if vlo is not None:
             bounds.append({"measure": f"{s}_vpin_n", "min": float(vlo),
-                           "why": f"{s}: protected node above its "
-                                  + ("ESD limit" if s == "esd" else
-                                     "absolute minimum")})
+                           "why": across(f"{s}: protected node above its "
+                                         + ("ESD limit" if s == "esd" else
+                                            "absolute minimum")),
+                           **ends_of("esdhi_vpin_n")})
         if rail is not None and judged:
             if s == "esd":
                 hbm = prot.get("hbm_kv")
+                hsrc = "its rating"
                 if hbm is None:
-                    hbm = 2.0
+                    hbm, hsrc = 2.0, "assumed"
                     dd.assumed.append("protected pin HBM 2 kV: its diodes "
                                       "carry 1.33 A of ESD")
                 imax = float(hbm) / 1.5
@@ -479,8 +544,14 @@ def bench(p: dict) -> dict:
                     dd.assumed.append("protected i_max = 0.1 A through a "
                                       "surge (JESD78 latch-up current)")
             bounds.append({"measure": f"{s}_iic_pk", "max": imax,
-                           "why": f"{s}: current into the protected pin's "
-                                  "own diodes"})
+                           "why": across(
+                               f"{s}: current into the protected pin's "
+                               "own diodes" + (
+                                   f", under its HBM {float(hbm):g} kV "
+                                   f"({hsrc}) / 1.5 kohm"
+                                   if s == "esd" else "")),
+                           **(ends_of("esdhi_iic_pk") if s == "esd"
+                              else {})})
         for rl in rails:
             # the strike's charge splits between this rail and the
             # protected pin's own diodes: the sim's split is only as good
