@@ -84,7 +84,7 @@ schematic agent (record it).
   `first_spin.py`). **H4** (report; a rejection vetoes release): summary +
   renders + waivers + what first_spin.py still lists open.
 - **P9 DFM**: the `dfm-check` recipe, inline (`dfm` agent only for narrative).
-- **P10 Ordering**: the `order` recipe, including H5 and the creation latch.
+- **P10 Ordering**: the `order` recipe, including H5 and the creation latch. Ask for a connector only when `set-phase` lists it (`connectors_needed`).
 
 ## Simulation legs
 
