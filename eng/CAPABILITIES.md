@@ -50,7 +50,9 @@ fixes or generalises the tools the run used.
 
 | tool | domains | general parent | tests | what it does |
 |---|---|---|---|---|
+| `eng/contracts` | digital, requirements | interface contract checking on a connection graph | test_contracts.py, test_pin_contracts.py | Terminal contracts: what each terminal of a part needs from the network around it, checked on a graph of nodes, terminals and... |
 | `eng/ledger` | - (inferred) | design verification by recomputation (a calc sheet rerun against | test_check_calcs.py | The design ledger: every chosen value with the calc that backs it. |
+| `eng/mutation` | requirements | mutation testing of checks | test_mutation.py | Seeded-fault bench: how much of what a checker should find it finds, and how much it finds that isn't there. |
 | `eng/sim/bench` | analog, power, safety | checking a parametrised model against bounds over its tolerances | test_sim_bench.py, test_sim_blocks_ngspice.py | Bench: a spec (JSON) -> decks -> one result (JSON) with margins. |
 | `eng/sim/blocks/protect` | safety | a nonlinear shunt network driven by a standard current pulse | test_sim_blocks_ngspice.py | Protection testbench: a clamp network under IEC surge and ESD pulses. |
 | `eng/sim/blocks/regulator` | power | a feedback loop around a plant, broken for its loop gain | test_sim_blocks_ngspice.py | Regulator testbench: start-up, load step and loop phase margin. |
@@ -139,7 +141,7 @@ fixes or generalises the tools the run used.
 | `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_check_cap_load.py +15 | machine-validate research fragments + merged constraints. |
 | `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +31 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
-| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +32 | netlist vs constraints.json cross-check (SPEC P4). |
+| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +34 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
 | `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_layout.py | what makes a drawn schematic hard to read, as numbers. |
 
@@ -179,6 +181,7 @@ fixes or generalises the tools the run used.
 | `lib/netconn` | layout | copper connectivity graph | test_netlist_compare.py, test_pairlaunch.py +1 | per-net copper connectivity graph (tracks + vias + pads + zones). |
 | `lib/pdnlib` | power, signal-integrity (inferred) | target impedance of a power distribution network | test_pdn_target.py | lumped PDN impedance chain and target-impedance mask (#490). |
 | `lib/pdsource` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_power_paths.py | a USB PD source as SPICE, and the scenarios a sink's power path meets from one. |
+| `lib/pin_contracts` | digital, requirements | interface contract checking on a connection graph | test_pin_contracts.py | Pin contracts for a parsed netlist: the pcb-flow adapter of eng/contracts.py. |
 | `lib/planecav` | layout (inferred) | plane-pair cavity resonance (parallel-plate waveguide) | test_planecav.py | plane-pair cavity on the real plane shape, by segmentation. |
 | `lib/rfmatch` | parts, signal-integrity (inferred) | impedance matching network (Smith chart / ABCD) | test_check_rf_match.py, test_constraints_consumer_keys.py +1 | impedance-matching networks: synthesis, real parts, return loss. |
 | `lib/simtol` | analog, power | worst case, RSS and Monte Carlo tolerance analysis | test_tolerance.py | tolerance analysis of a sim_run testbench deck. |
@@ -210,6 +213,7 @@ shared engine; a family of one is a parent with a single case.
 - **cross-artifact consistency (one fact, many files)** (2): `check_bom_sync`, `check_fp_attr`
 - **fabrication capability limits (minimum feature rules)** (2): `dfm_check`, `lib/castellation`
 - **first-order linear system (one time constant)** (2): `eng.calcs:antialias`, `eng.calcs:rc`
+- **interface contract checking on a connection graph** (2): `eng/contracts`, `lib/pin_contracts`
 - **logic level and default state of a driven input** (2): `check_reset_drive`, `check_straps`
 - **network parameter passivity and causality** (2): `lib/sparam`, `sparam`
 - **resistive network solve (DC current flow in copper)** (2): `check_irdrop`, `check_power_path`
@@ -265,6 +269,7 @@ shared engine; a family of one is a parent with a single case.
 - **loop inductance of a current path** (1): `check_decoupling`
 - **measurements on sampled responses (loop margins, settling, rms)** (1): `eng/sim/post`
 - **mechanical fixing (load and stiffness of a board)** (1): `check_mounting`
+- **mutation testing of checks** (1): `eng/mutation`
 - **negative feedback around a finite-GBW amplifier** (1): `eng.calcs:opamp`
 - **Ohm's law across a fixed drop** (1): `eng.calcs:led_r`
 - **Ohm's law and Joule heating** (1): `eng.calcs:shunt`

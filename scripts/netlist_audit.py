@@ -954,7 +954,56 @@ def _net_states(net: str, ref: str, pin: str, nets: dict, comps: dict,
             why.append(m["ref"])
         elif not states:
             why.append(f"{m['ref']} to {far}")
+    if not states and all(_no_dc_path(m["ref"], comp_pins) for m in others):
+        # only capacitors and open buttons: the pin floats at DC (#1677)
+        states.add("dc_open")
+        why = [m["ref"] for m in others]
     return states, volts, why
+
+
+_SWITCH_RE = re.compile(r"^(SW|S|BTN|KEY)\d")
+
+
+def _no_dc_path(ref: str, comp_pins: dict[str, dict[str, str]]) -> bool:
+    """True when REF carries no DC current at rest: a capacitor, or a
+    switch whose pins sit on two nets (one throw, open until pressed)."""
+    if _part_kind(ref) == "C":
+        return True
+    return bool(_SWITCH_RE.match(ref or "")) and len(
+        set(comp_pins.get(ref, {}).values())) == 2
+
+
+def _spec_pins(spec: dict, ref: str, nets: dict,
+               comp_pins: dict[str, dict[str, str]]
+               ) -> dict[str, list[tuple[str, str]]]:
+    """{spec pin name: [(pin number, net)]} of REF under SPEC's aliases."""
+    aliases = {k.upper(): v.upper()
+               for k, v in (spec.get("aliases") or {}).items()}
+    by_pin: dict[str, list[tuple[str, str]]] = {}
+    for pnum, name in comp_pins.get(ref, {}).items():
+        func = next((m.get("pinfunction") for m in nets.get(name, [])
+                     if m["ref"] == ref and m["pin"] == pnum), "")
+        pn = _norm_pin(func)
+        by_pin.setdefault(aliases.get(pn, pn), []).append((pnum, name))
+    return by_pin
+
+
+def _pin_states_covered(nets: dict, comps: dict,
+                        comp_pins: dict[str, dict[str, str]],
+                        specs: list[dict]) -> set[tuple[str, str]]:
+    """(ref, pin number) of every pin a datasheet row judges the state of
+    (an allow or forbid list), whether the netlist breaks it or not."""
+    out: set[tuple[str, str]] = set()
+    for spec in specs:
+        for ref in sorted(comps):
+            if not _spec_matches(spec, comps[ref]):
+                continue
+            by_pin = _spec_pins(spec, ref, nets, comp_pins)
+            for rule in spec.get("pins") or []:
+                if rule.get("allow") or rule.get("forbid"):
+                    out.update((ref, pnum) for pnum, _ in
+                               by_pin.get(rule["pin"].upper(), []))
+    return out
 
 
 def _pin_states(nets: dict, comps: dict,
@@ -963,26 +1012,21 @@ def _pin_states(nets: dict, comps: dict,
     """Yield (rule, spec, ref, pin, net, states, volts, why, problem) per
     datasheet pin-state rule the netlist breaks."""
     for spec in specs:
-        aliases = {k.upper(): v.upper()
-                   for k, v in (spec.get("aliases") or {}).items()}
         own = {k.upper(): float(v)
                for k, v in (spec.get("supply_volts") or {}).items()}
         for ref in sorted(comps):
             if not _spec_matches(spec, comps[ref]):
                 continue
-            by_pin: dict[str, list[tuple[str, str]]] = {}
-            for pnum, name in comp_pins.get(ref, {}).items():
-                func = next((m.get("pinfunction") for m in nets.get(name, [])
-                             if m["ref"] == ref and m["pin"] == pnum), "")
-                pn = _norm_pin(func)
-                by_pin.setdefault(aliases.get(pn, pn), []).append(
-                    (pnum, name))
+            by_pin = _spec_pins(spec, ref, nets, comp_pins)
             for rule in spec.get("pins") or []:
                 for pnum, name in by_pin.get(rule["pin"].upper(), []):
                     st, volts, why = _net_states(
                         name, ref, pnum, nets, comps, comp_pins, rails, own)
                     allow, forbid = (set(rule.get("allow") or ()),
                                      set(rule.get("forbid") or ()))
+                    if "open" in forbid:
+                        # a cap or a button alone floats it just the same
+                        forbid.add("dc_open")
                     if any(m["ref"] != ref and _base_type(m.get(
                             "pintype")) == "output"
                            for m in nets.get(name, [])):
@@ -4701,14 +4745,16 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                f"The input's clamp diodes carry the difference into its "
                f"rail. A level translator, a part tolerant of "
                f"{hit['vd']:g} V, or both parts on one rail fixes it{src}",
-               nets=hit["nets"], driver_v=hit["vd"], limit_v=hit["limit"])
+               nets=hit["nets"], driver_v=hit["vd"], limit_v=hit["limit"],
+               driver=d, receiver=r)
         else:
             vt(key in ok, "warning", "io_domain_underdrive", hit["nets"][0],
                [d, r],
                f"{head}: its high is below the {hit['limit']:.2f} V VIH "
                f"{r} needs, so a high may read low or as noise. An input "
                f"of the HCT/AHCT kind, or a translator, fixes it{src}",
-               nets=hit["nets"], driver_v=hit["vd"], vih_v=hit["limit"])
+               nets=hit["nets"], driver_v=hit["vd"], vih_v=hit["limit"],
+               driver=d, receiver=r)
     return pol, dom, latch, latch_drive, cross_drive
 
 
@@ -6018,6 +6064,24 @@ def audit(parsed: dict, constraints: dict,
                                 comp_pins, pl_rails,
                                 constraints.get("connector_pinouts") or [])
 
+    # 38. control pins against the contracts their names carry (active-low
+    # resets held high, enables and shutdowns at the run level, straps and
+    # chip selects defined, supply pins connected), two outputs on one
+    # net, a diode forward across a rail (lib/pin_contracts.py on
+    # eng/contracts.py; built from the errata corpus's seeded-bug bench).
+    # A pin whose state a datasheet row above judges (allow/forbid) is left
+    # to that row, flagged or not: the part's own datasheet (an internal
+    # pull, a pin meant to float) outranks a name convention.
+    import pin_contracts  # noqa: PLC0415
+    pc_skip = _pin_states_covered(nets, comps, comp_pins, ps_specs) | {
+        (f["refs"][0], f.get("pin_number")) for f in violations
+        if f.get("kind") == "pin_state" and f.get("refs")}
+    pc_found, pc_checked = pin_contracts.findings(
+        parsed, ps_rails, _is_ground_name, pc_skip)
+    for f in pc_found:
+        v(f["severity"], f["kind"], f["net"], f["refs"], f["msg"],
+          **{k: f[k] for k in ("pin", "pin_number", "contract", "at") if k in f})
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -6070,6 +6134,7 @@ def audit(parsed: dict, constraints: dict,
         "uart_parts_checked": uart_checked,
         "transceivers_checked": xcvr_checked,
         "connector_pairs_checked": pairs_checked,
+        "pin_contracts_checked": pc_checked,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated

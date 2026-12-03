@@ -593,6 +593,19 @@ def test_3v3_output_into_a_5v_hc_input_is_a_warning():
     assert [(h["kind"], h["severity"]) for h in hits] == [
         ("io_domain_underdrive", "warning")]
     assert "3.50 V" in hits[0]["msg"]  # 3.15 * 5 / 4.5
+    assert (hits[0]["driver"], hits[0]["receiver"]) == ("U1", "U2")
+
+
+def test_the_finding_says_who_drives_when_refs_sort_the_other_way():
+    # refs come sorted, so only `driver` says which part is driving
+    comps, nets = _hc_into_rp2040()
+    swap = {"U1": "U9", "U2": "U2"}
+    comps = {swap[r]: v for r, v in comps.items()}
+    nets = {n: [dict(m, ref=swap.get(m["ref"], m["ref"])) for m in ms]
+            for n, ms in nets.items()}
+    (h,) = _audit(comps, nets)[0]
+    assert h["kind"] == "io_domain_overdrive" and h["refs"] == ["U2", "U9"]
+    assert (h["driver"], h["receiver"]) == ("U9", "U2")
     assert _audit(*_rp2040_into_hc("+3V3"), io_tolerance=[HC_ROW])[0] == []
 
 
