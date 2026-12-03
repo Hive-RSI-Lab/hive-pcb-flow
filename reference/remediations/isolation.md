@@ -7,7 +7,8 @@ or touching across it, or a part across it with no rating that covers it.
 - Tables: reference/iso_tables.yaml. A finding with `table_verified: false` rests on a row or rule
   nobody has read; read the standard before spending layout on it, then flip the row.
 - Kinds: iso_touching, iso_clearance, iso_creepage, iso_inner, iso_solid, iso_floating_bridge,
-  iso_part_unrated, iso_part_rating_short, iso_part_pin_gap, iso_net_undeclared, iso_part_absent.
+  iso_part_unrated, iso_part_rating_short, iso_part_pin_gap, iso_net_undeclared, iso_part_absent,
+  iso_pair_undeclared.
 - Fields: net, other_net, barrier, domains, spacing_mm, required_mm, creepage_mm + path (the surface
   path's points), refs, shortfalls. The report's `checked[0].barriers[]` has `required` with each
   number's basis, each layer's clearance and creepage, and every spanning part's pin_gap_mm.
@@ -24,7 +25,9 @@ or touching across it, or a part across it with no rating that covers it.
   taken as one conductor, netless copper island by island.
 
 ## Fix ladder (cheapest first)
-1. Input: a net in the wrong domain, a missing part rating, an undeclared net.
+1. Input: a net in the wrong domain, a missing part rating, an undeclared net. iso_pair_undeclared
+   means two domains with copper have no barrier between them, so their gap is judged by nothing:
+   declare one for the pair (`functional` if that is all it needs) or merge the domains.
 2. iso_part_unrated: a bleed resistor or ESD cap across the barrier needs a rated part (a Y cap) or
    to go. A solder jumper across a barrier is a crossing.
 3. Copper: move it out of the gap. Run rules_gen: its aiee_iso_* rules hold pours, DRC and route_auto

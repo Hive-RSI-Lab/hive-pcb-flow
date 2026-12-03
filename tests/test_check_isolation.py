@@ -662,3 +662,33 @@ def test_unread_finding_says_so(tmp_path):
     viols, _ = ci.check(board(tmp_path, body), iso(barrier={"standard": "iec62368-1"}))
     hit = [v for v in viols if v["kind"] == "iso_creepage"]
     assert hit and hit[0]["table_verified"] is False and "not read" in hit[0]["msg"]
+
+
+def test_domain_pair_without_a_barrier_is_an_error(tmp_path):
+    """Three domains, barriers A-B and A-C only: B and C copper 0.19 mm apart
+    was judged by nothing and passed (a built board's two isolated sensor and
+    bus domains). The pair must be declared."""
+    doms = {**DOMAINS, "C": {"nets": ["X"]}}
+    bc = {**BARRIER, "name": "b2", "between": ["A", "C"]}
+    c = {"isolation": {"domains": doms, "barriers": [BARRIER, bc]}}
+    body = (zone("GND_A", -40, -40, -30, -30) + zone("GND_B", -5, -10, 5, 0)
+            + zone("X", -5, 0.19, 5, 10))
+    viols, facts = ci.check(board(tmp_path, body), c)
+    hit = [v for v in viols if v["kind"] == "iso_pair_undeclared"]
+    assert len(hit) == 1 and hit[0]["severity"] == "error"
+    assert hit[0]["domains"] == ["B", "C"]
+    assert hit[0]["spacing_mm"] == pytest.approx(0.19, abs=1e-3)
+    assert facts["pairs_without_barrier"][0]["domains"] == ["B", "C"]
+    c["isolation"]["barriers"].append({**BARRIER, "name": "b3",
+                                       "between": ["B", "C"],
+                                       "grade": "functional"})
+    viols, facts = ci.check(board(tmp_path, body), c)
+    assert "iso_pair_undeclared" not in kinds(viols)
+    assert facts["pairs_without_barrier"] == []
+
+
+def test_domain_without_copper_needs_no_pair(tmp_path):
+    doms = {**DOMAINS, "C": {"nets": ["NOT_ON_BOARD"]}}
+    c = {"isolation": {"domains": doms, "barriers": [BARRIER]}}
+    viols, _ = ci.check(board(tmp_path, pads_8mm()), c)
+    assert "iso_pair_undeclared" not in kinds(viols)
