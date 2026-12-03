@@ -349,3 +349,91 @@ def test_a_failed_bound_beside_an_unjudged_one_is_a_finding():
     r = B.run_bench(s, solver=Hangs(xy, lambda p: p["x"] > 1.05
                                     and p["y"] > 1.05), workers=1)
     assert r["status"] == "finding"
+
+
+class FalseDC(Fake):
+    """Every run converges, but where `when(params)` holds the operating
+    point is false (inputs 0.49 V apart, as OPA1678's at -40/85 C) unless
+    the deck carries a fix: "seed" (a .nodeset from a good operating point)
+    or "gmin" (gmin stepping); fix None means nothing moves it. Its .op
+    decks answer with bare node names, as ngspice does for vectors "all"."""
+
+    def __init__(self, fn, when, fix):
+        super().__init__(fn)
+        self.when, self.fix, self.seen = when, fix, []
+
+    def run_many(self, decks, **kw):
+        self.seen += decks
+        out = super().run_many(decks, **kw)
+        for i, d in enumerate(decks):
+            if not d.rstrip().endswith(".op\n.end"):
+                continue
+            p = {m.group(1): float(m.group(2)) for m in
+                 re.finditer(r"(?m)^\.param (\w+)=(\S+)$", d)}
+            fixed = (self.fix == "seed" and "v(inp)=4.9" in d
+                     or self.fix == "gmin" and "gminsteps" in d)
+            gap = 0.49 if self.when(p) and not fixed else 0.002
+            out[i] = {"status": "ok", "measures": {},
+                      "vectors": {"inp": [4.9], "inn": [4.9 + gap],
+                                  "vgs#branch": [1e-3]}}
+        return out
+
+
+GUARD = [{"vector": "v(inp)", "minus": "v(inn)", "min": -0.05, "max": 0.05,
+          "why": "U1 inputs"}]
+
+
+def test_a_false_operating_point_is_run_again_from_a_seeded_nodeset():
+    sol = FalseDC(divider, lambda p: p["rt"] > 1000, "seed")
+    r = B.run_bench(spec(op_guard=GUARD), solver=sol, workers=1)
+    c = r["converge"]
+    assert r["status"] == "pass" and "run_errors" not in r
+    assert c["op_retried"] == c["op_rescued"] > 0 and "false_point" not in c
+    seeded = [d for d in sol.seen if "v(inp)=4.9" in d]
+    # the seed is node volts only, and replaces the deck's own .nodeset
+    assert seeded and all("#" not in d and d.count(".nodeset") == 1
+                          for d in seeded)
+    # the worst point (rt high) was false, and is measured once rescued
+    assert r["checks"][0]["min"] == pytest.approx(10 * 990 / 2000,
+                                                  rel=1e-9)
+
+
+def test_gmin_stepping_is_tried_when_there_is_no_seed():
+    sol = FalseDC(divider, lambda p: True, "gmin")
+    r = B.run_bench(spec(op_guard=GUARD), solver=sol, workers=1)
+    c = r["converge"]
+    assert r["status"] == "pass" and c["op_retried"] == c["op_rescued"] > 0
+    assert not any("v(inp)=4.9" in d for d in sol.seen)
+
+
+def test_a_point_that_stays_false_is_not_judged_and_left_out_of_mc():
+    s = spec(op_guard=GUARD,
+             tolerance={"analysis": "wca", "mc": 40, "seed": 3})
+    sol = FalseDC(divider, lambda p: p["rt"] > 1000, None)
+    r = B.run_bench(s, solver=sol, workers=1)
+    c, mc = r["converge"], r["mc"]
+    assert r["status"] == "unjudged" and c["op_rescued"] == 0
+    assert c["false_point"] == c["op_retried"] > 0
+    assert "false operating point" in r["checks"][0]["note"]
+    assert any("op_guard: false point: U1 inputs = -0.49 V" in e
+               for e in r["run_errors"])
+    assert 0 < mc["false_point"] < 40
+    assert mc["measures"]["vout"]["n"] == 40 - mc["false_point"]
+    assert mc["yield"]["all"] == 1.0
+
+
+def test_a_linear_operating_point_is_not_flagged():
+    sol = FalseDC(divider, lambda p: False, None)
+    r = B.run_bench(spec(op_guard=GUARD), solver=sol, workers=1)
+    assert r["status"] == "pass" and "converge" not in r
+    assert any(d.rstrip().endswith(".op\n.end") for d in sol.seen)
+    assert not any("gminsteps" in d for d in sol.seen)
+
+
+def test_the_guard_reads_ground_as_zero_and_names_a_missing_vector():
+    ok = {"status": "ok"}
+    g = [{"vector": "0", "minus": "v(inn)", "min": -0.05, "max": 0.05}]
+    assert B._guard_why(ok, {"inn": [0.01]}, g) == ""
+    assert "false point" in B._guard_why(ok, {"v(inn)": [0.2]}, g)
+    assert B._guard_why(ok, {}, g) == "operating point has no 0 - v(inn)"
+    assert "has no" in B._guard_why({"status": "error"}, {"inn": [0]}, g)
