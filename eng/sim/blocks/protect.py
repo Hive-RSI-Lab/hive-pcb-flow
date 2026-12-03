@@ -11,9 +11,9 @@ parts list, the stimulus, the line node and the protected node.
 
 Stimuli (each run at + and - polarity, its own analysis):
     esd     IEC 61000-4-2 contact discharge: the standard's two-Heidler
-            current (Ed.2 Annex B: 3.75 A/kV peak at 0.8 ns, 2 A/kV at
-            30 ns, 1 A/kV at 60 ns) with the generator's 330 ohm in
-            parallel; the level in kV
+            current (Ed.2 Annex B: 3.75 A/kV first peak, 2 A/kV at 30 ns,
+            1 A/kV at 60 ns; this fit peaks at 3.73 A/kV at 1.46 ns) with
+            the generator's 330 ohm in parallel; the level in kV
     surge   IEC 61000-4-5 combination wave as a Norton source: the
             standard's analytic 8/20 us short-circuit current (Ed.3
             Annex A), peak kV / z, with z in parallel. Exact for the
@@ -57,8 +57,23 @@ curve) the ESD is run at both ends of a published range (R_ON_ENDS): a
 bound on the pin is a finding only if it fails at both, a pass only if it
 passes at both, and reported, saying which end failed, when they straddle
 it. A DC absolute maximum is not an ESD limit either, so under ESD the pin
-is judged by its current against its HBM rating, and its voltage only by
-vmax_esd.
+is judged by its current and its voltage only by vmax_esd.
+
+The pin's current is judged like with like (SEED, Industry Council White Paper
+3 Part II, 2012, 4.1.2): the strike's second peak, on the ~100 ns timescale of
+HBM, against the pin's 100 ns TLP failure current (it2_a; absent, its HBM peak,
+kV / 1.5 kohm: a 100 ns TLP pulse "corresponds well to an HBM discharge", ibid.
+5.1.2), read as the pin's largest current from TLP_FROM to the run's end, after
+the ~1 ns first peak has passed, and reported, not judged, when it is still
+rising there. A pulse wider than the TLP's (a series inductor stretches it) is
+also read as the 100 ns rectangle of its I2t over that window, and reported,
+not judged, when that is over the limit: it needs somewhat more energy than the
+TLP's to fail a pin (Wunsch-Bell), so its peak alone does not judge it, nor
+does its I2t make it a finding. The first peak is a VF-TLP stress, which an HBM
+rating does not describe: it is judged against the pin's VF-TLP failure current
+(vf_it2_a) when given. Absent, it passes under the 100 ns limit (a ~1 ns pulse
+fails a pin at a higher current than a 100 ns one, ibid. 4.1.2 and 5.1.2) and
+is reported, not judged, above it.
 
 p keys (SI units; * = required):
     line*       the node the pulse enters (the connector pin)
@@ -73,7 +88,10 @@ p keys (SI units; * = required):
                  failure voltage), "i_max" (0.1 A, the JESD78 latch-up current
                  the pin's diodes may carry through a surge), "hbm_kv" (2:
                  the pin's HBM rating, whose 1.5 kohm peak current, kV / 1.5
-                 A, bounds the pin's diode current under ESD), "rail_node"
+                 A, stands for its 100 ns TLP failure current when it2_a is
+                 not given), "it2_a" (the pin's 100 ns TLP failure current,
+                 A), "vf_it2_a" (its VF-TLP failure current, A, a few ns:
+                 the bound on the first peak), "rail_node"
                  (a node in rails: the pin's diodes go to it), "ref"}
     clamps*     [{"ref", "nodes": [cathode, anode], "vbr" (nominal at it)
                   or "vbr_min" / "vbr_max", "it" (1 mA), "vc", "ipp"
@@ -98,27 +116,33 @@ p keys (SI units; * = required):
     temps       [t_min, t_max] (default [-40, 85])
     tolerance   eng.sim.bench "tolerance" (default {"analysis": "wca"})
 
-Measures (s = esd or surge): s_vpin_max and s_vpin_min (the protected
-node, + and - pulse), s_vline_max, s_<clamp>_ipk (the larger of either
-polarity's peak), s_iic_pk (the protected pin's diodes), s_<array>_iz
-(the array's central clamp, + pulse), s_<rail>_vpk (the rail's peak) and
-s_<rail>_vend (the rail's caps at their highest over the window's second
-half: the charge they keep, which the supply cannot sink and holds for far
-longer than the pulse), esd_<rail>_vend_max (v + the whole ESD charge over the
-rail's caps: the bound when the charge's split is not known), and
-<clamp>_esd_margin_kv (its rated level less the test level) and
-<clamp>_standoff = vrwm - v_work; with r_on ranged, esdhi_vpin_p,
-esdhi_vpin_n and esdhi_iic_pk are the same at the range's high end (the esd_
-ones are at its low end). Bounds: under surge vpin within [vmin, vmax] and
-the pin's diode current under i_max; under ESD, with r_on given or ranged,
-the pin's diode current under its HBM current and vpin under vmax_esd when
-given (ranged: each bound carries "ends", eng.sim.bench, and its "why"
-names the range and its source); each clamp's surge current under its
-ipp, both margins at or above 0; s_<rail>_vend under the rail's vmax (esd_<rail>_vend_max instead when
-the protected pin's diodes are guessed; a rail with no caps is reported,
-not judged: what holds it is not in the bench). The rail's peak is
-reported, not judged: it lasts nanoseconds, and a DC absolute maximum is
-not a limit on that.
+Measures (s = esd or surge): s_vpin_max and s_vpin_min (the protected node, +
+and - pulse), s_vline_max, s_<clamp>_ipk (the larger of either polarity's
+peak), s_iic_pk (the protected pin's diodes; under ESD, up to TLP_FROM: the
+first peak) and esd_iic_tlp (their largest current from TLP_FROM to the run's
+end), esd_iic_t100 (the current of a TLP_WIDTH rectangle with their I2t over
+that window), esd_iic_tend (their current at the run's end over their largest,
+either polarity's larger), s_<array>_iz (the array's central clamp, + pulse),
+s_<rail>_vpk (the rail's peak) and s_<rail>_vend (the rail's caps at their
+highest over the window's second half, under ESD of ESD_HOLD: the charge they
+keep, which the supply cannot sink and holds for far longer than the pulse),
+esd_<rail>_vend_max (v + the whole ESD charge over the rail's caps: the bound
+when the charge's split is not known), and <clamp>_esd_margin_kv (its rated
+level less the test level) and <clamp>_standoff = vrwm - v_work; with r_on
+ranged, esdhi_vpin_p, esdhi_vpin_n, esdhi_iic_pk, esdhi_iic_tlp, esdhi_iic_t100
+and esdhi_iic_tend are the same at the range's high end (the esd_ ones are at
+its low end). Bounds: under surge vpin within [vmin, vmax] and the pin's diode
+current under i_max; under ESD, with r_on given or ranged, esd_iic_tlp under
+the pin's 100 ns TLP current (and esd_iic_t100 under it and esd_iic_tend under
+TLP_RISING, each reported when not), esd_iic_pk under its VF-TLP current when
+given (else under the 100 ns one, reported when not), and vpin under vmax_esd
+when given (ranged: each bound carries "ends", eng.sim.bench, and its "why"
+names the range and its source); each clamp's surge current under its ipp, both
+margins at or above 0; s_<rail>_vend under the rail's vmax (esd_<rail>_vend_max
+instead when the protected pin's diodes are guessed; a rail with no caps is
+reported, not judged: what holds it is not in the bench). The rail's peak is
+reported, not judged: it lasts nanoseconds, and a DC absolute maximum is not a
+limit on that.
 """
 from __future__ import annotations
 
@@ -137,6 +161,31 @@ _SURGE = dict(t1=3.911e-6, t2=3.913e-6)
 # current waveform, 146 nC (near the generator's 150 pF at 1 kV, 150 nC;
 # tests/test_sim_blocks.py integrates _esd_expr to check it)
 ESD_Q_PER_KV = 1.4619e-7
+# the pin's ESD current is read for its 100 ns TLP bound from TLP_FROM to
+# the run's end (ESD_END): the strike's second peak (2 A/kV at 30 ns),
+# after the first (3.73 A/kV at 1.46 ns in this model, decaying with 2 ns)
+# has passed. The IEC current alone peaks at 2.24 A/kV here (at 20 ns),
+# near the usual "2 A TLP for 1 kV ESD" (TI SBOA304); its pulse is shorter
+# than a 100 ns TLP rectangle at its peak, so for that shape the peak
+# against It2 errs safe. A series inductor delays and widens the pin's
+# current: 400 ns sees it past its peak (680 nH into a 1.15 ohm pin
+# carries more I2t than its 100 ns peak by 400 ns; at 150 ns it did not
+# yet), and a pin current still rising at the run's end has a peak the
+# run does not see: reported
+TLP_FROM, ESD_END = 10e-9, 400e-9
+# the rail's caps are read for the charge they keep over the second half
+# of the strike's first 150 ns, as before the run went to ESD_END: past
+# that a small rail rings back through its supply's inductance (l_src),
+# which a longer read would take for the supply sinking the charge
+ESD_HOLD = 150e-9
+# the pin current at the run's end over its largest in the window, above
+# which it is taken as still rising
+TLP_RISING = 0.98
+TEND_FLOOR = 1e-3  # of the pin's limit: below it, leakage
+# the TLP pulse the It2 is rated at: the window's current is also read as
+# the 100 ns rectangle of its I2t (esd_iic_t100), so a pulse wider than
+# the IEC shape's is not judged by its peak alone
+TLP_WIDTH = 100e-9
 # the protected pin's ESD diode on-resistance when the IC's TLP curve is
 # not given: low end, TI SLAA530B's SEED example model of an MSP430 I/O
 # (R_IC,on,min 1.15 ohm, an illustration, not a datasheet value); high end, the small on-chip diode TLP-measured in S. T. Ward,
@@ -161,6 +210,104 @@ def _esd_expr() -> str:
         return f"{i / k:.8g}*{x}/(1+{x})*exp(-time/{tb:.6g})"
     return (f"{term(e['i1'], k1, e['t1'], e['t2'])}+"
             f"{term(e['i2'], k2, e['t3'], e['t4'])}")
+
+
+def _tlp_meas(s: str, pol: str, agg: str) -> list[str]:
+    win = f"FROM={TLP_FROM:g} TO={ESD_END:g}"
+    return [f".meas tran {s}_iic_{pol} {agg} i(vic) FROM=0 TO={TLP_FROM:g}",
+            f".meas tran {s}_iic_tlp_{pol} {agg} i(vic) {win}",
+            f".meas tran {s}_iic_i2t_{pol} INTEG par('i(vic)*i(vic)') {win}",
+            f".meas tran {s}_iic_end_{pol} FIND i(vic) AT={ESD_END:g}"]
+
+
+def _tlp_post(s: str, lim: float) -> list[dict]:
+    """The pin's window max, its I2t as a TLP_WIDTH rectangle, and how
+    near its window max it still is at the run's end. That last ratio is
+    floored at TEND_FLOOR of the pin's limit: a pin whose diodes never
+    turn on carries leakage, flat to the end, and is not rising."""
+    def rise(pol):
+        return (f"abs({s}_iic_end_{pol}) / "
+                f"max(abs({s}_iic_tlp_{pol}), {TEND_FLOOR * lim:.6g})")
+    return [{"expr": f"max({s}_iic_tlp_p, -{s}_iic_tlp_n)",
+             "name": f"{s}_iic_tlp"},
+            {"expr": f"sqrt(max({s}_iic_i2t_p, {s}_iic_i2t_n) / "
+                     f"{TLP_WIDTH:g})",
+             "name": f"{s}_iic_t100"},
+            {"expr": f"max({rise('p')}, {rise('n')})",
+             "name": f"{s}_iic_tend"}]
+
+
+def _pin_lim(prot) -> tuple[float, str, bool]:
+    """The protected pin's 100 ns TLP current: its It2 when given, else its
+    HBM peak (kV / 1.5 kohm, 2 kV assumed when not given); what it is, and
+    whether it was assumed."""
+    it2 = prot.get("it2_a")
+    if it2 is not None:
+        return float(it2), f"its 100 ns TLP It2 {float(it2):g} A", False
+    hbm, hsrc = prot.get("hbm_kv"), "its rating"
+    if hbm is None:
+        hbm, hsrc = 2.0, "assumed"
+    lim = float(hbm) / 1.5
+    return lim, (f"its HBM {float(hbm):g} kV ({hsrc}) / 1.5 kohm, "
+                 f"{lim:.3g} A, for its 100 ns TLP It2"), hsrc == "assumed"
+
+
+def _esd_pin_bounds(prot, dd, across, ends_of) -> list[dict]:
+    """The protected pin's ESD current bounds, like with like (SEED): the
+    strike's second peak against its 100 ns TLP current, the first peak
+    against its VF-TLP current when given."""
+    win = f"{TLP_FROM * 1e9:g} to {ESD_END * 1e9:g} ns"
+    lim, what, assumed = _pin_lim(prot)
+    if assumed:
+        dd.assumed.append("protected pin HBM 2 kV: its 100 ns TLP It2 "
+                          "taken as the HBM peak, 1.33 A")
+    out = [{"measure": "esd_iic_tlp", "max": lim,
+            "why": across(f"esd: current into the protected pin's own "
+                          f"diodes over the strike's second peak ({win}), "
+                          f"under {what}"),
+            **ends_of("esdhi_iic_tlp")},
+           {"measure": "esd_iic_t100", "max": lim,
+            "report": f"the pin's current over {win} carries more I2t "
+                      f"than a {TLP_WIDTH * 1e9:g} ns pulse at the limit: "
+                      f"a pulse wider than the TLP's, which needs somewhat "
+                      f"more energy to fail (Wunsch-Bell), so its peak "
+                      f"alone does not judge it",
+            "why": across(f"esd: the pin's current over {win} as the "
+                          f"{TLP_WIDTH * 1e9:g} ns rectangle of its I2t, "
+                          f"under {what}"),
+            **ends_of("esdhi_iic_t100")},
+           {"measure": "esd_iic_tend", "max": TLP_RISING,
+            # it guards the window max only: a tail still falling at the
+            # run's end may yet add I2t, which 400 ns leaves negligible
+            "report": f"the pin's current is still rising at the run's "
+                      f"end ({ESD_END * 1e9:g} ns): its peak is later "
+                      f"than the run sees",
+            "why": across("esd: the pin's current past its peak by the "
+                          "run's end (its current there over its "
+                          f"largest from {win})"),
+            **ends_of("esdhi_iic_tend")}]
+    vf = prot.get("vf_it2_a")
+    if vf is None:
+        dd.assumed.append("protected pin's ESD first peak (~1 ns): no "
+                          "VF-TLP rating, so judged against the 100 ns "
+                          "limit, a pass under it and reported over it "
+                          "(give vf_it2_a from its VF-TLP curve)")
+        out.append({
+            "measure": "esd_iic_pk", "max": lim,
+            "report": "the first peak is over the pin's 100 ns limit; "
+                      "a ~1 ns pulse fails it at a higher current, by "
+                      "how much its HBM rating does not say (give "
+                      "vf_it2_a from its VF-TLP curve)",
+            "why": across(f"esd: peak current into the protected pin's "
+                          f"own diodes (~1 ns first peak), under {what}"),
+            **ends_of("esdhi_iic_pk")})
+        return out
+    out.append({"measure": "esd_iic_pk", "max": float(vf),
+                "why": across(f"esd: peak current into the protected pin's "
+                              f"own diodes, under its VF-TLP failure "
+                              f"current {float(vf):g} A"),
+                **ends_of("esdhi_iic_pk")})
+    return out
 
 
 def _surge_expr() -> str:
@@ -429,7 +576,7 @@ def bench(p: dict) -> dict:
                                   "peak current +-15%")
         stims["esd"] = (f"Bstim 0 {n_line} I={{pol*esd_kv/4*("
                         f"{_esd_expr()})}}\nRgen {n_line} 0 330",
-                        ".tran 20p 150n 0 20p")
+                        f".tran 20p {ESD_END * 1e9:g}n 0 20p")
     surge = p.get("surge", {"kv": 0.5, "z": 2})
     if "surge" not in p:
         dd.assumed.append("surge = 0.5 kV into 2 ohm (IEC 61000-4-5 "
@@ -463,13 +610,16 @@ def bench(p: dict) -> dict:
                 if info.get("array") and sign > 0:
                     m.append(f".meas tran {s}_{r}_iz MAX i(vz{r})")
             if sign > 0:
-                t_end = tran.split()[2]
+                t_end = (f"{ESD_HOLD:g}" if s == "esd"
+                         else tran.split()[2])
                 t_mid = f"{_secs(t_end) / 2:.6g}"
                 for rl in rails:
                     m += [f".meas tran {s}_{rl['r']}_vpk MAX v({rl['n']})",
                           f".meas tran {s}_{rl['r']}_vend MAX v({rl['nc']})"
                           f" FROM={t_mid} TO={t_end}"]
-            if rail is not None:
+            if rail is not None and s == "esd":
+                m += _tlp_meas("esd", pol, agg)
+            elif rail is not None:
                 m.append(f".meas tran {s}_iic_{pol} {agg} i(vic)")
             post = []
             if sign > 0 and s == "esd":
@@ -483,15 +633,19 @@ def bench(p: dict) -> dict:
                 if rail is not None:
                     post.append({"expr": f"max({s}_iic_p, -{s}_iic_n)",
                                  "name": f"{s}_iic_pk"})
+                if rail is not None and s == "esd":
+                    post += _tlp_post("esd", _pin_lim(prot)[0])
             analyses.append({"name": f"{s}_{pol}", "deck": "\n".join(m),
                              "vectors": [], "post": post, "timeout": 60})
             if s == "esd" and ends:  # the same strike at the range's top
                 hi = [f".param pol={sign}", f".param ron_ic={ends[1]:g}",
                       src, body, tran,
                       f".meas tran esdhi_vpin_{pol} {agg} v({n_pin})",
-                      f".meas tran esdhi_iic_{pol} {agg} i(vic)"]
+                      *_tlp_meas("esdhi", pol, agg)]
                 hpost = [{"expr": "max(esdhi_iic_p, -esdhi_iic_n)",
-                          "name": "esdhi_iic_pk"}] if sign < 0 else []
+                          "name": "esdhi_iic_pk"},
+                         *_tlp_post("esdhi", _pin_lim(prot)[0])
+                         ] if sign < 0 else []
                 analyses.append({"name": f"esdhi_{pol}",
                                  "deck": "\n".join(hi), "vectors": [],
                                  "post": hpost, "timeout": 60})
@@ -528,30 +682,17 @@ def bench(p: dict) -> dict:
                                          + ("ESD limit" if s == "esd" else
                                             "absolute minimum")),
                            **ends_of("esdhi_vpin_n")})
-        if rail is not None and judged:
-            if s == "esd":
-                hbm = prot.get("hbm_kv")
-                hsrc = "its rating"
-                if hbm is None:
-                    hbm, hsrc = 2.0, "assumed"
-                    dd.assumed.append("protected pin HBM 2 kV: its diodes "
-                                      "carry 1.33 A of ESD")
-                imax = float(hbm) / 1.5
-            else:
-                imax = prot.get("i_max")
-                if imax is None:
-                    imax = 0.1
-                    dd.assumed.append("protected i_max = 0.1 A through a "
-                                      "surge (JESD78 latch-up current)")
-            bounds.append({"measure": f"{s}_iic_pk", "max": imax,
-                           "why": across(
-                               f"{s}: current into the protected pin's "
-                               "own diodes" + (
-                                   f", under its HBM {float(hbm):g} kV "
-                                   f"({hsrc}) / 1.5 kohm"
-                                   if s == "esd" else "")),
-                           **(ends_of("esdhi_iic_pk") if s == "esd"
-                              else {})})
+        if rail is not None and judged and s == "esd":
+            bounds += _esd_pin_bounds(prot, dd, across, ends_of)
+        elif rail is not None and judged:
+            imax = prot.get("i_max")
+            if imax is None:
+                imax = 0.1
+                dd.assumed.append("protected i_max = 0.1 A through a "
+                                  "surge (JESD78 latch-up current)")
+            bounds.append({"measure": "surge_iic_pk", "max": imax,
+                           "why": "surge: current into the protected "
+                                  "pin's own diodes"})
         for rl in rails:
             # the strike's charge splits between this rail and the
             # protected pin's own diodes: the sim's split is only as good

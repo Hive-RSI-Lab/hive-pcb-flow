@@ -584,6 +584,39 @@ def test_an_end_that_did_not_come_back_is_a_finding_not_a_straddle():
     assert c["note"].endswith("at k 1.5") and "fails at" not in c["note"]
 
 
+def test_a_report_bound_passes_or_is_reported_never_a_finding():
+    """#1725: a bound with "report" passes when met; failed, it is
+    reported, not judged, with its why and how far past its bound its
+    worst is in the note, and keeps the result from passing. With ends,
+    both failing is reported too; a lost measure is still a finding."""
+    r = B.run_bench(spec(bounds=[{"measure": "vout", "max": "vin",
+                                  "report": "why not"}]),
+                    solver=Fake(divider), workers=1)
+    assert r["status"] == "pass" and r["checks"][0]["ok"] is True
+    r = B.run_bench(spec(bounds=[{"measure": "vout", "max": "0.1*vin",
+                                  "report": "why not"}]),
+                    solver=Fake(divider), workers=1)
+    assert r["status"] == "reported" and r["checks"] == []
+    c, = r["reported_checks"]
+    assert c["ok"] is None and c["reported"]
+    # worst vout 10 * 1010 / 2000 = 5.05 V against 1 V
+    assert c["note"] == ("reported, not judged: why not; "
+                         "at worst 5.05x its bound")
+    def ends(fn):
+        s = spec(analyses=[{"name": "op", "deck": ".meas op vout FIND v(o)"},
+                           {"name": "hi", "deck": ".meas op vhi FIND v(h)"}],
+                 bounds=[{"measure": "vout", "min": "1.1*vin/2",
+                          "report": "why not",
+                          "ends": {"measure": "vhi", "what": "k",
+                                   "at": ["a", "b"]}}])
+        return B.run_bench(s, solver=Fake(fn), workers=1)
+    r = ends(lambda p: {**divider(p), "vhi": divider(p)["vout"] / 2})
+    assert r["status"] == "reported" and r["checks"] == []
+    assert r["reported_checks"][0]["reported"]
+    r = ends(divider)  # vhi lost
+    assert r["status"] == "finding" and "reported_checks" not in r
+
+
 def test_ends_with_an_unknown_measure_is_a_spec_error():
     s = spec(bounds=[{"measure": "vout", "min": 1,
                       "ends": {"measure": "nope"}}])
