@@ -1123,3 +1123,114 @@ def test_a_package_code_listing_is_marked_in_the_report(stand_ins, no_table):
     rep = lb.read_part("mpn:" + value, [part], out, store, reader)
     assert rep["listing_from"] == ("pads from listing 74HCU04D,653 (C5), "
                                    "package code D -> SO14 (SOT108-1)")
+
+
+# ------------------------------------------------- refusal gates (#1695)
+
+def _gate(value, store, rows, footprints=(), lands=()):
+    """value_listing on these search rows: (listing, info)."""
+    _value_rows(store, value, rows)
+    info = {}
+    hit, _ = lb.value_listing(value, store, footprints=footprints, lands=lands,
+                              info=info)
+    return hit, info
+
+
+LM_TI = {"lcsc": "C21", "mpn": "LM358XDR", "brand": "Texas Instruments",
+         "package": "SOIC-8", "datasheet": "https://example.com/lm-ti.pdf"}
+LM_ST = {**LM_TI, "lcsc": "C22", "mpn": "LM358XDT", "brand": "STMicroelectronics",
+         "datasheet": "https://example.com/lm-st.pdf"}
+
+
+@pytest.mark.parametrize("value, planted, twin, fps, lands, gate", [
+    # nothing near the Value; twin: its exact listing
+    ("SO8X", [{**SO8X_ROW, "mpn": "ZZ9000"}], [SO8X_ROW], [(SO8_FP, 8)], [],
+     "no_rows"),
+    # family in no table, rows that add to it under two makers
+    ("LM358X", [LM_TI, LM_ST], [LM_TI, LM_ST, {**LM_TI, "mpn": "LM358X", "lcsc": "C20"}],
+     [(SO8_FP, 8)], [], "multi_maker"),
+    # NEAR_GRADES family, a grade the table doesn't list
+    ("W25Q128JVS", [{**W25_ROW, "mpn": "W25Q128JVSIX"}], [W25_ROW], [(W25_FP, 8)], [],
+     "grade_not_in_table"),
+    # PACKAGE_CODES family, a code with no drawing there (DCK)
+    ("74AHCT1G125", [{**TI_ROW, "mpn": "74AHCT1G125DCKR"}], [TI_ROW],
+     [("SOT-23-5", 5)], [SOT23_5], "package_code_not_in_table"),
+    # a drawn code whose drawing the pads don't fit (D on DIP-14)
+    ("74HCU04", [HCU_ROW], [HCU_ROW], [("DIP-14", 14)], [DIP14],
+     "code_drawing_misfit"),
+])
+def test_each_refusal_path_sets_its_own_gate(no_table, tmp_path, value, planted,
+                                              twin, fps, lands, gate):
+    """#1695 planted part per gate, and its kept quiet twin with no gate."""
+    store = tmp_path / "store"
+    hit, info = _gate(value, store, planted, fps, lands)
+    assert hit is None and info["gate"] == gate
+    assert gate in lb.GATES
+    twin_lands = [SOIC14] if gate == "code_drawing_misfit" else lands
+    hit, info = _gate(value, store, twin, fps, twin_lands)
+    assert hit is not None and "gate" not in info
+    assert set(lb.FLAGS) <= set(info)
+
+
+@pytest.mark.parametrize("value, rows, fps, lands, gate", [
+    ("74AHCT1G125", [{**TI_ROW, "mpn": "74AHCT1G125DBVR", "brand": "TECH PUBLIC"}],
+     [("SOT-23-5", 5)], [SOT23_5], "other:table_code_other_brand"),
+    ("74AHCT1G125", [{**TI_ROW, "datasheet": ""}], [("SOT-23-5", 5)], [SOT23_5],
+     "other:code_listing_no_datasheet"),
+    ("74AHCT1G125", [TI_ROW], [("SOT-23-5", 5)], [], "other:no_pads"),
+    ("W25Q128JVS", [{**W25_ROW, "datasheet": ""}], [(W25_FP, 8)], [],
+     "other:grade_listing_no_datasheet"),
+    ("W25Q128JVS", [{**W25_ROW, "package": "WSON-8(6x5)"}], [(W25_FP, 8)], [],
+     "other:grade_footprint_misfit"),
+    ("LM358X", [LM_TI], [(SO8_FP, 8)], [], "other:family_in_no_table"),
+    ("SO8X1", [{**SO8X_ROW, "mpn": "SO8X2"}], [(SO8_FP, 8)], [],
+     "other:nearest_not_prefix"),
+])
+def test_a_refusal_outside_the_named_gates_says_its_kind(no_table, tmp_path, value,
+                                                          rows, fps, lands, gate):
+    hit, info = _gate(value, tmp_path / "store", rows, fps, lands)
+    assert hit is None and info["gate"] == gate
+
+
+def test_the_flags_say_prefix_and_maker_brand(no_table, tmp_path):
+    """#1695: value_is_family_prefix when the nearest MPN starts with the
+    Value; maker_brand_listing when such a row is under the maker's brand
+    (None when no table or prefix names the maker)."""
+    store = tmp_path / "store"
+    other = {**TI_ROW, "mpn": "74AHCT1G125DBVR", "brand": "TECH PUBLIC"}
+    _, info = _gate("74AHCT1G125", store, [other], [("SOT-23-5", 5)], [SOT23_5])
+    assert info == {"gate": "other:table_code_other_brand",
+                    "value_is_family_prefix": True, "maker_brand_listing": False}
+    _, info = _gate("74AHCT1G125", store, [other, {**TI_ROW, "mpn": "74AHCT1G125DCKR"}],
+                    [("SOT-23-5", 5)], [SOT23_5])
+    assert info["maker_brand_listing"] is True
+    _, info = _gate("SO8X1", store, [{**SO8X_ROW, "mpn": "SO8X2"}], [(SO8_FP, 8)])
+    assert info["value_is_family_prefix"] is False
+    assert info["maker_brand_listing"] is None
+
+
+def test_a_refused_part_carries_its_gate_into_the_report(stand_ins, no_table):
+    """#1695: read_part's report has the gate and the flags, and the
+    summary counts refused parts by gate (one refused with no gate set
+    gets `other:` and its status); a kept part has neither."""
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "74HCU04"
+    _value_rows(store, value, [HCU_ROW])
+    part = {**_by_value("U7", value), "footprint": DIP14[0], "pad_xy": DIP14[1]}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["status"] == "not one listing for its Value"
+    assert rep["gate"] == "code_drawing_misfit"
+    assert rep["value_is_family_prefix"] is True and "maker_brand_listing" in rep
+
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    part = {**part, "footprint": SOIC14[0], "pad_xy": SOIC14[1]}
+    kept = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert kept["status"] == "kept" and "gate" not in kept
+
+    late = {"status": "no datasheet found"}
+    summary = lb.summarize([rep, kept, late])
+    assert summary == {"status": {"kept": 1, "no datasheet found": 1,
+                                  "not one listing for its Value": 1},
+                       "gate": {"code_drawing_misfit": 1,
+                                "other:no_datasheet_found": 1}}
+    assert late["gate"] == "other:no_datasheet_found"

@@ -113,7 +113,9 @@ cache that holds the set's checkouts):
                      the dimensions' pages, source_pdf with the URL and
                      sha256. errata_corpus passes this folder to fp_verify
                      as --parts.
-  report.json        per part: what was kept and why the rest was not
+  report.json        per part: what was kept and why the rest was not; a
+                     refused part's `gate` (GATES, #1695) and, keyed by its
+                     Value, the two FLAGS; `summary` counts statuses and gates
   img/, reads/       the cache: a part is read again only when its PDF, the
                      prompt, the resolution or the model changes.
 Standard output is counts only, never a part or a board: a scorer can run
@@ -270,7 +272,8 @@ def wanted_parts(boards: list[dict], cache: Path, work: Path) -> tuple[dict, Cou
 
 def value_listing(value: str, store: Path, table: Path | None = None,
                   footprints: list[tuple[str, int]] = (),
-                  lands: list[tuple[str, dict]] = ()
+                  lands: list[tuple[str, dict]] = (),
+                  info: dict | None = None
                   ) -> tuple[dict | None, str]:
     """(listing, note) for a part keyed only by its Value (#1406) when one
     source names it unambiguously, else (None, why). The maker table first:
@@ -295,17 +298,22 @@ def value_listing(value: str, store: Path, table: Path | None = None,
     the why names the nearest MPN
     the search found (`abs_max_batch.nearest`), and the part stays
     unread. The search's
-    rows are cached under listings/value-hits/ (`abs_max_batch.search_rows`)."""
+    rows are cached under listings/value-hits/ (`abs_max_batch.search_rows`).
+    `info`, when given, gets the two flags (`value_flags`) once the search
+    has run, and on a refusal its gate (`GATES`), set where it refuses."""
     import yaml
     from mpn_decode import norm
+    info = {} if info is None else info
     doc = yaml.safe_load((table or amb.DATASHEET_URLS).read_text(encoding="utf-8"))
     ents = [e for e in (doc or {}).get("parts") or []
             if norm(value) in {norm(m) for m in e.get("mpns") or []}]
     if len(ents) > 1:
+        info["gate"] = "other:maker_table_ambiguous"
         return None, f"reference/datasheet_urls.yaml names it in {len(ents)} entries"
     if ents:
         return {"mpn": value}, ""
     hits = amb.search_rows(value, store)
+    info.update(value_flags(value, hits))
     exact = [h for h in hits if norm(h.get("mpn")) == norm(value)]
     # a module's fit-code rows only when no row is the module itself: an
     # exact row with no datasheet goes to the resolver for the maker's
@@ -328,12 +336,15 @@ def value_listing(value: str, store: Path, table: Path | None = None,
         if not near:
             # land only (#1544): the Value plus a package code whose drawn
             # package fits every copy's pads (`package_code`)
-            got, why = package_code(value, hits, lands)
+            got, why = package_code(value, hits, lands, info)
             if got:
                 return got, why
+            if "gate" not in info:
+                info["gate"] = no_listing_gate(value, hits)
             return None, amb.no_exact_why(value, hits) + (f"; {why}" if why else "")
         kept, why = by_footprint(near, footprints)
         if not kept:
+            info["gate"] = "other:grade_footprint_misfit"
             return None, (amb.no_exact_why(value, hits) + f"; {len(near)} near "
                           + ("listing" if len(near) == 1 else "listings")
                           + f" by grade, and {why}")
@@ -343,6 +354,7 @@ def value_listing(value: str, store: Path, table: Path | None = None,
         return rows[0], ""
     kept, why = by_footprint(rows, footprints)
     if not kept:
+        info["gate"] = "other:package_footprint_misfit"
         return None, (f"{len(rows)} JLC listings have "
                       + ("exactly that MPN" if norm(rows[0].get("mpn")) == norm(value)
                          else "that MPN with a packing code")
@@ -627,8 +639,8 @@ def land_fit(pkg: dict, footprint: str, xy: dict) -> str:
     return ""
 
 
-def package_code(value: str, hits: list[dict], lands: list[tuple[str, dict]]
-                 ) -> tuple[dict | None, str]:
+def package_code(value: str, hits: list[dict], lands: list[tuple[str, dict]],
+                 info: dict | None = None) -> tuple[dict | None, str]:
     """(the lowest-LCSC listing, why) of the one package code whose drawn
     package fits every board copy's pads (`land_fit`), from the maker's
     listings of the Value plus a package code that name a datasheet and
@@ -640,15 +652,18 @@ def package_code(value: str, hits: list[dict], lands: list[tuple[str, dict]]
         got = code_suffix(value, h) if h.get("datasheet") else None
         if got and pkgname.describe(h.get("package") or "")["pins"] in (None, got[1]["pins"]):
             rows.setdefault(got[0], []).append(h)
+    info = {} if info is None else info
     if not rows:
         return None, ""
     if not lands or not all(xy for _, xy in lands):
+        info["gate"] = "other:no_pads"
         return None, "no pads to fit its package codes to"
     whys = {c: next((w for fp, xy in lands
                      if (w := land_fit(code_suffix(value, rs[0])[1], fp, xy))), "")
             for c, rs in rows.items()}
     fit = [c for c, w in whys.items() if not w]
     if len(fit) != 1:
+        info["gate"] = "other:package_codes_ambiguous" if fit else "code_drawing_misfit"
         return None, ("package codes " + ", ".join(sorted(fit)) + " all fit its pads"
                       if fit else "; ".join(f"package code {c}: {w}"
                                             for c, w in sorted(whys.items())))
@@ -658,6 +673,100 @@ def package_code(value: str, hits: list[dict], lands: list[tuple[str, dict]]
     return best, (f"{best.get('package')}, package code {c} -> {pkg['name']}"
                   + (f", the one of {len(rows)} codes its pads fit" if len(rows) > 1
                      else ", which its pads fit"))
+
+
+# Why a part keyed by its Value has no listing (#1695): one gate per
+# refusal, set where value_listing or package_code refuses, so a report
+# counts the paths apart. `other:<kind>` is a refusal outside these; a part
+# refused after its listing was found gets `other:` and its status.
+FLAGS = ("value_is_family_prefix", "maker_brand_listing")
+GATES = (
+    "no_rows",                    # no search row is near the Value
+    "multi_maker",                # its family is in no table here, and the
+                                  # rows that add to it are under 2+ makers
+    "grade_not_in_table",         # its family is in NEAR_GRADES; no row adds
+                                  # a grade listed there
+    "package_code_not_in_table",  # its family is in PACKAGE_CODES; no row
+                                  # adds a code drawn there
+    "code_drawing_misfit",        # rows add drawn codes; no drawing fits the pads
+)
+
+
+def _family_rows(value: str, hits: list[dict]) -> list[tuple[dict, str]]:
+    """(row, what its MPN adds) for each search row whose MPN is the Value
+    and more (case and spaces aside)."""
+    from mpn_decode import norm
+    v = norm(value)
+    return [(h, norm(h.get("mpn"))[len(v):]) for h in hits
+            if norm(h.get("mpn")).startswith(v) and len(norm(h.get("mpn"))) > len(v)]
+
+
+def _brand_in(hit: dict, brands) -> bool:
+    import dsresolve
+    return any(dsresolve._brand_has(hit.get("brand") or "", b) for b in brands)
+
+
+def value_flags(value: str, hits: list[dict]) -> dict:
+    """value_is_family_prefix: the Value starts the nearest MPN the search
+    found (`abs_max_batch.nearest`). maker_brand_listing: a row whose MPN
+    starts with the Value is under its maker's brand, the maker read from
+    the tables whose family the Value is (PACKAGE_CODES, NEAR_GRADES), else
+    from reference/datasheet_makers.yaml's prefixes; None when neither
+    names one (a second-sourced family such as 74HC has no prefix there)."""
+    import dsresolve
+    from mpn_decode import norm
+    v = norm(value)
+    near = amb.nearest(value, hits)
+    brands = {b for fam in PACKAGE_CODES if re.fullmatch(fam[1], v) for b in fam[0]}
+    brands |= {b for fam in NEAR_GRADES if re.fullmatch(fam[1], v) for b in fam[0]}
+    if not brands:
+        maker, _ = dsresolve.maker_of(value, None, dsresolve.load_makers())
+        brands = set((maker or {}).get("brands") or [])
+    own = [h for h in hits if norm(h.get("mpn")).startswith(v)]
+    return {"value_is_family_prefix": near is not None
+            and norm(near.get("mpn")).startswith(v),
+            "maker_brand_listing": any(_brand_in(h, brands) for h in own)
+            if brands else None}
+
+
+def no_listing_gate(value: str, hits: list[dict]) -> str:
+    """The gate (`GATES`) of a Value with no exact, packing-code, grade or
+    package-code row to take, from the rows the search found."""
+    import dsresolve
+    from mpn_decode import norm
+    if amb.nearest(value, hits) is None:
+        return "no_rows"
+    fam = _family_rows(value, hits)
+    if not fam:
+        return "other:nearest_not_prefix"
+    v = norm(value)
+    codes = [c for c in PACKAGE_CODES if re.fullmatch(c[1], v)]
+    if codes:
+        for h, rest in fam:
+            for brands, _, suffix, drawn, _ in codes:
+                got = re.fullmatch(suffix, rest)
+                if got and got.group("code") in drawn:
+                    if not _brand_in(h, brands):
+                        return "other:table_code_other_brand"
+                    return ("other:code_listing_no_datasheet" if not h.get("datasheet")
+                            else "other:code_listing_pins_disagree")
+        return "package_code_not_in_table"
+    grades = [g for g in NEAR_GRADES if re.fullmatch(g[1], v)]
+    if grades:
+        for h, rest in fam:
+            for brands, _, suffix, _ in grades:
+                if re.fullmatch(suffix, rest):
+                    return ("other:table_code_other_brand" if not _brand_in(h, brands)
+                            else "other:grade_listing_no_datasheet")
+        return "grade_not_in_table"
+    makers = dsresolve.load_makers()
+    who = set()
+    for h, _ in fam:
+        brand = (h.get("brand") or "").strip()
+        if brand and brand not in NOT_MAKERS:
+            m, _ = dsresolve.maker_of(h.get("mpn"), brand, makers)
+            who.add(m["name"] if m else brand.lower())
+    return "multi_maker" if len(who) > 1 else "other:family_in_no_table"
 
 
 # --- pages -----------------------------------------------------------------------
@@ -819,14 +928,18 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
         rep["keyed_by"] = "value"
     try:
         if by_value:
+            info: dict = {}
             hit, vwhy = value_listing(
                 key[4:], store, footprints=[
                     (p.get("footprint") or "", len(p.get("nums") or p["pads"]))
                     for p in on_boards],
                 lands=[(p.get("footprint") or "", p.get("pad_xy") or {})
-                       for p in on_boards])
+                       for p in on_boards], info=info)
+            rep.update({k: info[k] for k in FLAGS if k in info})
             if hit is None:
-                return None, {**rep, "status": "not one listing for its Value", "why": vwhy}
+                return None, {**rep, "status": "not one listing for its Value",
+                              "gate": info.get("gate") or "other:not_one_listing",
+                              "why": vwhy}
             if vwhy:
                 rep["package_from"] = vwhy
             code = packing_suffix(key[4:], hit)
@@ -1108,6 +1221,18 @@ def read_balls(key: str, on_boards: list[dict], out: Path, store: Path,
 
 # --- main ----------------------------------------------------------------------
 
+def summarize(reps: list[dict]) -> dict:
+    """report.json's summary: parts by status and refused parts by gate. A
+    refused part with no gate (refused after its listing was found, or
+    keyed by its LCSC code) gets `other:` and its status."""
+    for r in reps:
+        if r["status"] != "kept" and not r.get("gate"):
+            r["gate"] = "other:" + re.sub(r"[^a-z0-9]+", "_", r["status"].lower()).strip("_")
+    return {"status": dict(sorted(Counter(r["status"] for r in reps).items())),
+            "gate": dict(sorted(Counter(r["gate"] for r in reps
+                                        if r["status"] != "kept").items()))}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     g = ap.add_mutually_exclusive_group()
@@ -1137,6 +1262,8 @@ def main(argv: list[str] | None = None) -> int:
     todo = sorted(parts)[:a.limit] if a.limit else sorted(parts)
     with ThreadPoolExecutor(WORKERS) as pool:
         reps = list(pool.map(lambda c: read_part(c, parts[c], out, store), todo))
+    summary = summarize(reps)
+    gates = summary["gate"]
     keep = {amb.ext_name(r["key"]) for r in reps if r["status"] == "kept"}
     names = {amb.ext_name(k) for k in todo}
     for f in (out / "ext").glob("*.json") if (out / "ext").is_dir() else ():
@@ -1144,6 +1271,7 @@ def main(argv: list[str] | None = None) -> int:
             f.unlink()      # a part whose reading no longer passes
     amb._write(out / "report.json", {"model": READER_MODEL, "prompt": PROMPT_ID,
                                      "dpi": DPI, "skipped": dict(skipped),
+                                     "summary": summary,
                                      "parts": reps})
     st = Counter(r["status"] for r in reps)
     kept = Counter(r["kept"] for r in reps if r.get("kept"))
@@ -1151,6 +1279,8 @@ def main(argv: list[str] | None = None) -> int:
           "left out: " + (", ".join(f"{k} {v}" for k, v in sorted(skipped.items()))
                           or "none"))
     print("parts: " + ", ".join(f"{k} {v}" for k, v in st.most_common()))
+    print("refused by gate: " + (", ".join(f"{k} {v}" for k, v in sorted(gates.items()))
+                                 or "none"))
     print(f"kept with pad places {kept['pads']}, with direction only "
           f"{kept['ccw_top']}; pages saying both views "
           f"{sum(r.get('pages_with_both_views', 0) for r in reps)}")
