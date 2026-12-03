@@ -42,6 +42,10 @@
 #                         follows main at every merge) whenever it can see
 #                         it and both pin the same requirements.lock, so
 #                         only a lock change needs a new publish.
+#   pcb-flow usage-estimate [--json]  the usage a board job posts before its first
+#                         design step: each step's planned model and what past
+#                         board jobs here spent on it, "no data yet" for a step
+#                         none reached (bin/usage_estimate.py; stdlib, no venv)
 #   pcb-flow fpfix --lib DIR.pretty | --pcb BOARD  repair footprints (courtyard,
 #                         attr, body text...); it lives in scripts/lib/fpfix.py,
 #                         since other scripts import it as fpfix
@@ -117,6 +121,12 @@ fi
 if [ "${1:-}" = tools ]; then
 	shift
 	exec python3 "$here/bin/tools.py" "$@"
+fi
+# usage-estimate reads the run log and the boards' state.json (stdlib python, no
+# venv): a board job posts it before any tool is fetched.
+if [ "${1:-}" = usage-estimate ]; then
+	shift
+	exec python3 "$here/bin/usage_estimate.py" "$@"
 fi
 # The score measures pcb-flow as it is, not as its shims patch it: every shim is
 # off for it and for the gates it runs.
