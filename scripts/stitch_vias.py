@@ -110,6 +110,19 @@ _QS = 16                        # shapely quad segs for via discs
 
 # ============================================================ pure helpers
 
+
+def via_keepouts(rule_areas: list[dict]) -> list:
+    """Outlines of the rule areas a new via must keep out of: those on a
+    copper layer whose keepout forbids vias ("(vias not_allowed)"). An area
+    that keeps out only tracks or pour (keepout_gen's copper dict with
+    "vias": false, e.g. around a 50 ohm line) leaves room for its via fence;
+    planes_gen.via_keepouts draws the same line."""
+    return [ra["outline"] for ra in rule_areas
+            if ra.get("layers") and ra.get("outline") is not None
+            and not ra["outline"].is_empty
+            and str((ra.get("flags") or {}).get("vias", "")) == "not_allowed"]
+
+
 def rise_pitch_mm(constraints: dict | None,
                   clamp: tuple[float, float] = PITCH_CLAMP
                   ) -> tuple[float, float]:
@@ -431,10 +444,10 @@ def build_scene(bg: geom.BoardGeom, clearance: float,
     sc = Scene(bg.copper_layers, foreign_of, bg.outline, clearance,
                new_drill=new_drill, hole_gap=hole_gap)
     # rule-area keepouts block ring/fence candidates too, not only the area
-    # grid (S11 review finding); a through via spans every layer, so any
-    # rule area on a copper layer counts.
-    sc.keepouts = [ra["outline"] for ra in bg.rule_areas
-                   if ra.get("outline") is not None]
+    # grid (S11 review finding); a through via spans every layer, so a via
+    # keepout on any copper layer counts. Only areas that forbid vias: one
+    # that keeps out tracks or pour alone (an RF line's) still takes a fence.
+    sc.keepouts = via_keepouts(bg.rule_areas)
     # Holes are DRILL EXTENTS (T6, P7A-4). A via with no recorded drill is
     # assumed the standard 0.3 mm (never weaker than the old centre floor).
     sc.holes = [Point(v.at).buffer(max(v.drill, 0.3) / 2.0, quad_segs=_QS)
@@ -576,8 +589,7 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                      "skipped": requested - placed}
 
     # ---- job 2: pitch grid across the plane fill
-    keepouts = [ra["outline"] for ra in bg.rule_areas
-                if ra["layers"] and not ra["outline"].is_empty]
+    keepouts = via_keepouts(bg.rule_areas)
     cands = (grid_candidates(fill, bg.outline, keepouts, pitch)
              if area else [])
     rejected: dict[str, int] = {}

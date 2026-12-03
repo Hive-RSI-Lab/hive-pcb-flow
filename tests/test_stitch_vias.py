@@ -137,6 +137,26 @@ def test_grid_candidates_inside_sorted_keepouts_margin():
     assert stitch_vias.grid_candidates(Polygon(), fill, [], 5.0) == []
 
 
+
+def test_via_keepouts_only_areas_that_forbid_vias():
+    """An RF line's keepout that forbids tracks and pour but not vias still
+    takes its fence (bench-radar, GCPW on RO4350B); a via keepout on any
+    copper layer blocks; an area off copper or with no outline is skipped."""
+    a, b, c = box(0, 0, 1, 1), box(2, 2, 3, 3), box(4, 4, 5, 5)
+    areas = [
+        {"outline": a, "layers": ["F.Cu"],
+         "flags": {"tracks": "not_allowed", "vias": "not_allowed"}},
+        {"outline": b, "layers": ["F.Cu", "B.Cu"],
+         "flags": {"tracks": "not_allowed", "copperpour": "not_allowed",
+                   "vias": "allowed"}},
+        {"outline": c, "layers": ["In1.Cu"], "flags": {"copperpour": "not_allowed"}},
+        {"outline": c, "layers": [], "flags": {"vias": "not_allowed"}},
+        {"outline": Polygon(), "layers": ["F.Cu"], "flags": {"vias": "not_allowed"}},
+        {"outline": None, "layers": ["F.Cu"], "flags": {"vias": "not_allowed"}},
+    ]
+    assert stitch_vias.via_keepouts(areas) == [a]
+    assert stitch_vias.via_keepouts([]) == []
+
 def test_fence_points_offsets_and_pitch():
     line = LineString([(0, 0), (10, 0)])
     pts = stitch_vias.fence_points(line, 0.2, 2.0)  # default offset 0.7
