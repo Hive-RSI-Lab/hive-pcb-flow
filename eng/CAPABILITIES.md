@@ -71,7 +71,7 @@ fixes or generalises the tools the run used.
 |---|---|---|---|---|
 | `abs_max_batch` | parts (inferred) | stress vs rating derating (each pin, each part) | test_abs_max_batch.py, test_land_batch.py | read the absolute-maximum pin ratings of a board set's ICs from their datasheets, for check_ratings (#1339). |
 | `analog_calc` | analog (inferred) | small-signal circuit analysis (lib/analogcalc) | test_analog_calc.py | analog and audio hand calculations, checked against ngspice. |
-| `eng_calc` | - (inferred) | closed-form engineering relations (eng/calcs registry) | test_engcalc_rf.py, test_rf_synth.py | the reviewer's hand calculations, deterministic and logged. |
+| `eng_calc` | - (inferred) | closed-form engineering relations (eng/calcs registry) | test_engcalc_p8.py, test_engcalc_rf.py +1 | the reviewer's hand calculations, deterministic and logged. |
 | `mlcc_dcbias` | parts (inferred) | capacitance vs DC bias of class-II dielectrics | test_gate_strict.py, test_power_paths.py +2 | what a board's ceramic capacitors are worth at their DC. |
 | `rf_synth` | rf (inferred) | impedance matching network (Smith chart / ABCD) | test_rf_synth.py, test_check_rf_match.py | RF network synthesis (hive-hwde #488). |
 | `soa_check` | power, thermal (inferred) | transient thermal impedance superposition (Zth) | test_first_spin.py, test_power_paths.py | a MOSFET's peak junction temperature through one pulse. |
@@ -91,7 +91,7 @@ fixes or generalises the tools the run used.
 | `check_converter` | power (inferred) | energy balance of a switched inductor (eng calc buck/boost) | test_check_converter.py, test_gate_strict.py +1 | a buck's or boost's inductor and switch against its IC's current limits and minimum on-time (P8 verify suite; #355). |
 | `check_courtyard` | manufacturing, parts (inferred) | polygon containment | test_checks_s5.py, test_false_pass.py +4 | every footprint's courtyard covers its own pads (P8 verify suite). |
 | `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +10 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
-| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +22 | trace width vs current per power net (SPEC 6.3). |
+| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +23 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +3 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +11 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
@@ -131,7 +131,7 @@ fixes or generalises the tools the run used.
 | `check_straps` | digital (inferred) | logic level and default state of a driven input | test_antenna_straps.py, test_check_reset_drive.py +7 | an MCU's strapping pins read the level they need at power-on and on an MCU-only reset, the pins it pulls at reset leave no load on, and... |
 | `check_surge` | safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_surge.py, test_constraints_consumer_keys.py +3 | IEC 61000-4-5 surge and IEC 61000-4-4 EFT on declared cable ports (hive-hwde #492). |
 | `check_testpoints` | manufacturing (inferred) | test and debug access (controllability/observability) | test_check_testpoints.py, test_constraints_consumer_keys.py +4 | test-point access and coverage for flying-probe and bed-of-nails (ICT) test, and the Tag-Connect keep-out (P8 verify; board only;... |
-| `check_thermal` | layout, thermal (inferred) | heat conduction and spreading (thermal resistance network) | test_bench_scorecard.py, test_checks_s5.py +14 | dissipation vs copper heatsink area (SPEC 6.3, P8). |
+| `check_thermal` | layout, thermal (inferred) | heat conduction and spreading (thermal resistance network) | test_bench_scorecard.py, test_checks_s5.py +15 | dissipation vs copper heatsink area (SPEC 6.3, P8). |
 | `check_tombstone` | manufacturing (inferred) | solder surface tension balance on two-terminal parts | test_tombstone.py | tombstone-prone small 2-pad chips (DFA-11; dfm family `tombstone`, hive-pcb-flow #328). |
 | `check_transformer` | power, safety | winding polarity and connectivity | test_check_transformer.py, test_constraints_consumer_keys.py +3 | a transformer's windings are wired as its drawing and the design's topology say: phasing, bridges, and the turns the wiring selects (P8... |
 | `check_usb_phy` | digital, signal-integrity | interface standard electrical requirements | test_check_usb_phy.py, test_false_pass.py +3 | a USB device's D+/D- carry what its own PHY wants, and a USB-C sink's CC pins see one 5.1 k Rd each (P8 verify suite). |
@@ -152,6 +152,7 @@ fixes or generalises the tools the run used.
 | `analog_verify` | analog (inferred) | circuit simulation (SPICE) as a reference for hand calcs | test_analog_calc.py | re-prove lib/analogcalc.py against ngspice. |
 | `sim_blocks` | requirements (inferred) | circuit simulation of a schematic's functional blocks | test_sim_blocks.py | sim_blocks: the schematic's functional blocks as simulation testbenches. |
 | `sim_board` | requirements (inferred) | circuit simulation (SPICE) of the board netlist | test_sim_board.py, test_check_esd.py +3 | ngspice on a board's own netlist, plus the hand calcs. |
+| `sim_due` | analog, power | requirement completeness lint | test_sim_due.py, test_attest.py +4 | a board with analog content has a testbench before it leaves P4 (the P4 `sim_due` gate). |
 | `sim_inrush` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_check_esd.py, test_power_paths.py | a board's load switches against a USB PD source. |
 | `sim_run` | - (inferred) | circuit simulation (SPICE) against bounds | test_bench_scorecard.py, test_kc_gate.py +2 | SPICE testbench runner + bounds gate (the `sim` gate). |
 | `sim_si` | signal-integrity (inferred) | transmission line reflection and crosstalk | test_sim_si.py | crosstalk by coupled-line simulation (#497). |
@@ -198,10 +199,10 @@ Families of two or more are where a narrow tool may fold into a
 shared engine; a family of one is a parent with a single case.
 
 - **full-wave field solution (FDTD / FEM)** (5): `lib/emantenna`, `lib/emboard`, `lib/empalace`, `lib/emsolve`, `lib/emvia`
+- **requirement completeness lint** (4): `check_requirements`, `constraints_lint`, `netlist_audit`, `sim_due`
 - **3D solid intersection** (3): `check_body_clash`, `check_mating`, `check_model_fit`
 - **copper connectivity graph** (3): `check_net_tie`, `lib/copperpath`, `lib/netconn`
 - **impedance matching network (Smith chart / ABCD)** (3): `check_rf_match`, `lib/rfmatch`, `rf_synth`
-- **requirement completeness lint** (3): `check_requirements`, `constraints_lint`, `netlist_audit`
 - **solder volume and wetting area (stencil aperture rules)** (3): `check_ep_paste`, `check_paste`, `check_wicking`
 - **spacing tables by working voltage (IPC-2221 / IEC 60664-1)** (3): `check_creepage`, `check_isolation`, `lib/isotables`
 - **stress vs rating derating (each pin, each part)** (3): `abs_max_batch`, `check_ratings`, `lib/diode_vr`

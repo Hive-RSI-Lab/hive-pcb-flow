@@ -1,6 +1,9 @@
 """sim_due.py - a board with analog content has a testbench before it leaves
 P4 (the P4 `sim_due` gate).
 
+Parent: requirement completeness lint
+Domains: analog, power
+
 The P8 `sim` gate runs the testbenches in kicad/sims/, but a board owes it
 only when that folder exists: a run that never spawned sim-analyst owed no
 simulation at all and still passed every gate. Two of five design-bench runs
