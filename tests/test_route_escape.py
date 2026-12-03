@@ -1500,3 +1500,110 @@ def test_live_cap_nudge_quiet_twin_leaves_the_cap(tmp_path):
     0.1 copper pass, and C1 (0.12 copper) stays where it is."""
     pcb, moved = _nudge_run(tmp_path / "b", "dog", None)
     assert moved == [], moved
+
+
+# ---- a03cb's bounded neighbour step (linux-computer U100 /USBA_EN): a lone
+# cut ball whose only via spot holds a clean neighbour's escape via
+
+GAP = (18.4, 13.4)       # the gap site between A1, A2, B1, B2
+OUTER = (17.6, 12.6)     # A1's spot outside the field's corner
+
+
+def _bone(net, ball, at, k):
+    """A dog-bone as board text: a via at `at` and its stub from `ball`."""
+    return (_via(*at, net, UID % (500 + k), 0.45, 0.2)
+            + f'  (segment (start {ball[0]} {ball[1]}) (end {at[0]} {at[1]}) '
+            f'(width 0.1) (layer "F.Cu") (net "{net}") '
+            f'(uuid "{UID % (600 + k)}"))\n')
+
+
+def _move_one_setup(tmp_path, monkeypatch, *, a1_outer=True, grow=False):
+    """A1 (/S0_0) escaped through the gap via; A2 (/S0_1) was cut and has
+    nothing. The planted escape_try lays A2's dog-bone at the gap site only
+    when no other net's via is within 0.5 mm of it, and A1's at its outer
+    corner spot only when `a1_outer` (else A1 fits nowhere but the gap)."""
+    cli = env.find_kicad_cli()
+    if cli is None or env.find_kicad_python(cli) is None:
+        pytest.skip("the rip edits the board through KiCad's python")
+    pcb = board(tmp_path, extra=_bone("/S0_0", (18.0, 13.0), GAP, 0))
+    (b,) = bgalib.find_bgas(geom.BoardGeom.from_file(pcb))
+    laid = []
+
+    def escape_try(ctx, p, group, how, arg, tag):
+        (net,) = group
+        bg = geom.BoardGeom.from_file(pcb)
+        free = [at for at in ([GAP] + ([OUTER] if net == "/S0_0"
+                                       and a1_outer else []))
+                if not any(v.net != net and math.dist(v.at, at) < 0.5
+                           for v in bg.vias_of())]
+        if not free:
+            return
+        ball = {"/S0_0": (18.0, 13.0), "/S0_1": (18.8, 13.0)}[net]
+        laid.append((net, free[0]))
+        body = pcb.read_text(encoding="utf-8").rstrip()
+        pcb.write_text(body[:-1] + _bone(net, ball, free[0], len(laid))
+                       + ")\n", encoding="utf-8")
+
+    def drc():
+        bad = grow and laid and laid[-1][0] == "/S0_0"
+        return {"violations": [{"check": "clearance", "severity": "error",
+                                "items": []}] if bad else []}
+    monkeypatch.setattr(re_, "escape_try", escape_try)
+    monkeypatch.setattr(re_, "reescape_tries",
+                        lambda p, clashed: [("dog-bone", (0.45, 0.2))])
+    p = {"bga": b, "ep": {}, "layers": ["F.Cu"], "pairs": [],
+         "pair_gap": None}
+    ctx = {"staged": pcb, "pristine": {}}
+    return pcb, p, ctx, drc, laid
+
+
+def _vias(pcb):
+    return sorted((v.net, v.at) for v in geom.BoardGeom.from_file(
+        pcb).vias_of())
+
+
+def test_move_one_neighbour_frees_the_spot_for_a_cut_ball(tmp_path,
+                                                         monkeypatch):
+    """Planted: A2's only spot holds A1's gap via. A1 is ripped, A2 takes
+    the gap, A1 escapes again at its outer spot: two balls escaped where
+    one was, no new DRC error, so the board keeps it."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch)
+    assert re_.blocking_neighbours(pcb, set(), p, ["/S0_1"], set()) == [
+        "/S0_0"]
+    # a ball the trim cut or a pair half is never the one moved
+    assert re_.blocking_neighbours(pcb, set(), p, ["/S0_1"],
+                                   {"/S0_0"}) == []
+    cur, moved, tried = re_.reescape_moving_one(ctx, p, ["/S0_1"], [], set(), drc,
+                                         {"violations": []}, set())
+    assert moved == {"how": "dog-bone", "neighbour": "/S0_0",
+                     "neighbour_how": "dog-bone"}
+    assert _vias(pcb) == [("/S0_0", OUTER), ("/S0_1", GAP)]
+    assert re_._escaped_here(pcb, set(), "U1", ["/S0_0", "/S0_1"]) == {
+        "/S0_0", "/S0_1"}
+
+
+def test_move_one_quiet_twin_keeps_the_neighbour_when_it_would_be_lost(
+        tmp_path, monkeypatch):
+    """Quiet twin: A1 has no other spot, so moving it would trade its ball
+    for A2's (no gain): the board goes back byte for byte."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch,
+                                             a1_outer=False)
+    before = pcb.read_bytes()
+    cur, moved, tried = re_.reescape_moving_one(ctx, p, ["/S0_1"], [], set(), drc,
+                                         {"violations": []}, set())
+    assert moved == {} and pcb.read_bytes() == before
+    assert ("/S0_1", GAP) in laid          # it was tried, then put back
+    assert tried == [{"neighbour": "/S0_0", "why": "neighbour fits nowhere"}]
+
+
+def test_move_one_reverts_on_a_new_drc_error(tmp_path, monkeypatch):
+    """Both balls escape but DRC finds a new error type: nothing moves."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch,
+                                             grow=True)
+    before = pcb.read_bytes()
+    none = {"violations": []}
+    cur, moved, tried = re_.reescape_moving_one(ctx, p, ["/S0_1"], [], set(), drc,
+                                         none, set())
+    assert moved == {} and cur is none and pcb.read_bytes() == before
+    assert tried == [{"neighbour": "/S0_0",
+                      "why": "new DRC errors {'clearance': 1}"}]

@@ -146,6 +146,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import shutil
 import sys
@@ -816,6 +817,116 @@ def reescape_tries(p: dict, clashed: list[str]) -> list[tuple[str, object]]:
     return tries
 
 
+def escape_try(ctx: dict, p: dict, group: list[str], how: str, arg,
+               tag: str) -> None:
+    """Lay one re-escape try (reescape_tries' `how`, `arg`) for `group`'s
+    balls of `p`'s field on the staged board."""
+    import padfanout
+    staged, b, ref = ctx["staged"], p["bga"], p["bga"].ref
+    if how.startswith("krt"):
+        fan_one(ctx, b, p["ep"], arg, nets=group,
+                pairs=[group] if len(group) > 1 else None,
+                pair_gap=p["pair_gap"] if len(group) > 1 else None, tag=tag)
+        return
+    bg = geom.BoardGeom.from_file(staged)
+    fo = padfanout.Fanout(bg, width=p["ep"]["track_width"], via=arg)
+    ops, _ = fo.fan([f"{ref}.{pad.number}" for n in group
+                     for pad in bg.pads_of(net=n, ref=ref)])
+    if ops:
+        rc.route_edit.apply_ops(staged, ops)
+
+
+# a03cb (thread hwde-reroute-tools), linux-computer U100: /USBA_EN's ball
+# has one gap site left for a via and /PG_3V3's clean escape via sits in it,
+# so every re-escape try finds no spot. A bounded step past "never move a
+# good ball": when no try fits a lone cut ball, one clean neighbour whose
+# new via stands next to it may be ripped and both escaped again, the cut
+# ball first. The board keeps it only when both balls end up escaped (one
+# more ball than before) and DRC finds no error type grown; else the bytes
+# go back. At most REESCAPE_NEIGHBOURS neighbours are tried, nearest first,
+# never a pair half or a ball the trim cut, and DRC runs at most
+# MOVE_DRC_RUNS times for the ball.
+REESCAPE_MOVE_ONE = True
+REESCAPE_NEIGHBOURS = 2
+NEIGHBOUR_REACH = 0.75     # pitch: a gap-site via is 0.707 pitch from a ball
+MOVE_DRC_RUNS = 6          # DRC runs the step may spend on one cut ball
+
+
+def blocking_neighbours(staged: Path, old_uuids: set[str], p: dict,
+                        group: list[str], skip: set[str]) -> list[str]:
+    """The field's clean ball nets (escaped by this run, not in `group` or
+    `skip`) with a new via within NEIGHBOUR_REACH pitch of a `group` ball,
+    nearest first."""
+    b = p["bga"]
+    bg = geom.BoardGeom.from_file(staged)
+    own = set(b.nets.values()) - set(group) - skip
+    balls = [pad.center for n in group for pad in bg.pads_of(net=n, ref=b.ref)]
+    reach = NEIGHBOUR_REACH * b.pitch
+    near: dict[str, float] = {}
+    for v in bg.vias_of():
+        if v.net not in own or not v.uuid or v.uuid in old_uuids:
+            continue
+        d = min((math.dist(v.at, c) for c in balls), default=reach + 1)
+        if d <= reach:
+            near[v.net] = min(d, near.get(v.net, d))
+    clean = _escaped_here(staged, old_uuids, b.ref, sorted(near))
+    return sorted(clean, key=lambda n: (near[n], n))
+
+
+def reescape_moving_one(ctx: dict, p: dict, group: list[str],
+                        clashed: list[str], old_uuids: set[str], drc,
+                        cur: dict, clean_skip: set[str]
+                        ) -> tuple[dict, dict, list[dict]]:
+    """The bounded neighbour step (see REESCAPE_MOVE_ONE): each try of the
+    cut ball that gives it copper, then each of the neighbour's, graded by
+    DRC at most MOVE_DRC_RUNS times for the ball. Returns (DRC of the board
+    now, {"how", "neighbour", "neighbour_how"} or {} when nothing was kept,
+    [{"neighbour", "why"}] for each neighbour tried and put back)."""
+    staged, ref = ctx["staged"], p["bga"].ref
+    tried: list[dict] = []
+    runs = MOVE_DRC_RUNS
+    for nb in blocking_neighbours(staged, old_uuids, p, group,
+                                  clean_skip)[:REESCAPE_NEIGHBOURS]:
+        if runs <= 0:
+            break
+        saved = staged.read_bytes()
+        why = "cut ball fits nowhere"
+        try:
+            rip_balls(staged, old_uuids, ref, group + [nb])
+            bare = staged.read_bytes()
+            for i, (how, arg) in enumerate(reescape_tries(p, clashed)):
+                staged.write_bytes(bare)
+                escape_try(ctx, p, group, how, arg,
+                           f"mv{i}.{group[0].strip('/')}")
+                if _escaped_here(staged, old_uuids, ref, group) != set(group):
+                    continue
+                why = why if why.startswith("new DRC") else \
+                    "neighbour fits nowhere"
+                half = staged.read_bytes()
+                for j, (nhow, narg) in enumerate(reescape_tries(p, [])):
+                    if runs <= 0:
+                        break
+                    staged.write_bytes(half)
+                    escape_try(ctx, p, [nb], nhow, narg,
+                               f"nb{i}{j}.{nb.strip('/')}")
+                    if _escaped_here(staged, old_uuids, ref,
+                                     group + [nb]) != set(group + [nb]):
+                        continue
+                    runs -= 1
+                    now = drc()
+                    grown = rc.drc_delta(cur, now)["new"]
+                    if not grown:
+                        return now, {"how": how, "neighbour": nb,
+                                     "neighbour_how": nhow}, tried
+                    why = f"new DRC errors {grown}"
+        except CheckError as e:
+            why = f"check error: {e}"
+        tried.append({"neighbour": nb, "why": why})
+        staged.write_bytes(saved)
+        _keep_sidecars(staged, ctx["pristine"])
+    return cur, {}, tried
+
+
 def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
                  old_uuids: set[str], drc, cur: dict) -> tuple[dict, dict]:
     """Escape each ball the trim cut again, one at a time (a pair's two
@@ -826,7 +937,6 @@ def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
     goes too and the pair is one item of pairs_left. Returns (DRC of the
     board now, {ref: {"reescaped": {net: how}, "not_reescaped": [nets],
     "pairs_left": [[p, n]]}})."""
-    import padfanout
     staged = ctx["staged"]
     cut: dict[tuple[str, str], list[str]] = {}
     for rd in rounds:
@@ -853,19 +963,8 @@ def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
                 saved = staged.read_bytes()
                 rip_balls(staged, old_uuids, ref, group)
                 try:
-                    if how.startswith("krt"):
-                        fan_one(ctx, b, p["ep"], arg, nets=group,
-                                pairs=[group] if len(group) > 1 else None,
-                                pair_gap=p["pair_gap"] if len(group) > 1
-                                else None, tag=f"re{i}.{net.strip('/')}")
-                    else:
-                        bg = geom.BoardGeom.from_file(staged)
-                        fo = padfanout.Fanout(bg, width=p["ep"]["track_width"],
-                                              via=arg)
-                        ops, _ = fo.fan([f"{ref}.{pad.number}" for n in group
-                                         for pad in bg.pads_of(net=n, ref=ref)])
-                        if ops:
-                            rc.route_edit.apply_ops(staged, ops)
+                    escape_try(ctx, p, group, how, arg,
+                               f"re{i}.{net.strip('/')}")
                     ok = _escaped_here(staged, old_uuids, ref, group) \
                         == set(group)
                     if ok:
@@ -878,6 +977,16 @@ def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
                     break
                 staged.write_bytes(saved)
                 _keep_sidecars(staged, ctx["pristine"])
+            if not got and REESCAPE_MOVE_ONE and len(group) == 1:
+                cur, moved, tried = reescape_moving_one(
+                    ctx, p, group, clashed, old_uuids, drc, cur,
+                    clean_skip={n for (r2, n) in cut if r2 == ref}
+                    | set(pair_of))
+                if moved:
+                    got, changed = moved["how"], True
+                    fact.setdefault("moved", {})[net] = moved
+                elif tried:
+                    fact.setdefault("move_tried", {})[net] = tried
             if got:
                 for n in group:
                     fact["reescaped"][n] = got
