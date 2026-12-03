@@ -2215,6 +2215,23 @@ def exit_keepouts(exits: dict, open_nets, routing: str, length: float,
             for layer, (x, y), (dx, dy) in exits.get(net, ())]
 
 
+def landing_sites(bg: geom.BoardGeom) -> list[tuple]:
+    """route_auto.hdi_landing_sites: (ref, net, layer, size, x, y) of each
+    fine BGA ball still without its microvia, on the layers it lands on."""
+    import route_auto
+    return route_auto.hdi_landing_sites(bg)
+
+
+def landing_keepouts(sites: list, open_nets, routing: str) -> list[Item]:
+    """The microvia landings of open_nets' fine BGA balls, as that net's own
+    via, so no other net's track or via takes them (#823). The DSN keepouts
+    hold them through Freerouting; without this the finish ran other nets
+    across an unrouted ball's In1 landing and left it no way down."""
+    keep = set(open_nets) - {routing}
+    return [Item(net, frozenset({layer}), Point(x, y), size / 2, kind="via")
+            for _, net, layer, size, x, y in sites if net in keep]
+
+
 def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 layers: list[str], *, grid: float = 0.1, margin: float = 4.0,
                 max_conns: int | None = None, max_nodes: int = 3_000_000,
@@ -2293,6 +2310,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             j.update(status="skipped", reason="over --max-conns")
         todo = todo[:max_conns]
     exits = stub_exits(bg) if rules.spans else {}
+    landings = landing_sites(bg) if rules.spans else []
     inner_cost = {"inner_cost": 1.0} if rules.spans else {}
 
     def search(job, hide=False, board=False, base=None):
@@ -2318,6 +2336,9 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             exits, [j["net"] for j in todo
                     if j.get("status") in (None, "ripped")],
             net, EXIT_MM, lambda nt: rules.width_floor(nt) / 2)
+        obs.added = obs.added + landing_keepouts(
+            landings, [j["net"] for j in todo
+                       if j.get("status") in (None, "ripped")], net)
         if board:
             obs.soft_board = keep_nets
         fine = dataclasses.replace(

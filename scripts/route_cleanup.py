@@ -555,11 +555,15 @@ def find_one_layer_vias(segs, vias, pads, fillfn, tol=TOL
                 and _pt_seg_dist(v.at, s.a, s.b) <= r + s.width / 2.0]
         if len(hits) < 2 or len({s.layer for s in hits}) != 1:
             continue
+        near = [_nearest_on(v.at, s.a, s.b) for s in hits]
+        inside = _joined_inside(hits, [math.dist(q, v.at) <= v.size / 2.0
+                                       for q in near])
         add = []
-        for s in hits:
-            q = _nearest_on(v.at, s.a, s.b)
+        for s, q, ok in zip(hits, near, inside):
             if math.dist(q, v.at) > 1e-4:
                 if math.dist(q, v.at) > v.size / 2.0:
+                    if ok:
+                        continue   # joined to a track that reaches in
                     break          # the track meets the pad only by its width
                 add.append({"op": "add_track",
                             "start": [round(q[0], 6), round(q[1], 6)],
@@ -569,6 +573,29 @@ def find_one_layer_vias(segs, vias, pads, fillfn, tol=TOL
             gone.append(v.uuid)
             ops += add
     return gone, ops
+
+
+def _joined_inside(hits, inside) -> list[bool]:
+    """For each of a via's tracks: whether it, or a track its copper joins
+    among them (centrelines no further apart than their half-widths), reaches
+    into the via's pad. A bend's next segment often meets the pad only by its
+    width while the segment before it ends inside; the pair is one contact."""
+    grp = list(range(len(hits)))
+
+    def root(i):
+        while grp[i] != i:
+            grp[i] = grp[grp[i]]
+            i = grp[i]
+        return i
+    lines = [LineString([s.a, s.b]) if s.a != s.b else Point(s.a)
+             for s in hits]
+    for i in range(len(hits)):
+        for j in range(i + 1, len(hits)):
+            if (lines[i].distance(lines[j])
+                    <= (hits[i].width + hits[j].width) / 2.0):
+                grp[root(i)] = root(j)
+    reach = {root(i) for i, ok in enumerate(inside) if ok}
+    return [root(i) in reach for i in range(len(hits))]
 
 
 def _nearest_on(p, a, b) -> tuple[float, float]:

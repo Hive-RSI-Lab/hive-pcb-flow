@@ -338,6 +338,46 @@ def _dsn_hole_rules(staged: Path, dsn: Path, bg: geom.BoardGeom) -> dict:
             **({"hdi_build": build, "via_spans_offered": added} if build else {})}
 
 
+def hdi_landing_sites(bg: geom.BoardGeom) -> list[tuple]:
+    """(ref, net, layer, via size, x, y): the microvia landing of every
+    netted ball of a fine BGA (<= bgalib.FINE_PITCH_MM) whose pad holds no
+    via yet, on each layer an HDI build reaches from the ball's side by one
+    blind, buried or micro span. Empty off an HDI build. Freerouting's DSN
+    keepouts (_dsn_hdi_sites) and the maze finish (route_finish) both hold
+    these free for the ball's own via (#1708, #823)."""
+    import bgalib
+    build, entry = hdilib.board_build(bg)
+    if not build:
+        return []
+    cu = list(bg.copper_layers)
+    spans = hdilib.spans_of(entry, cu, caps=hdilib.load_hdi_caps())
+    vias = list(bg.vias_of())
+    out: list[tuple] = []
+    for b in bgalib.find_bgas(bg):
+        if b.pitch > bgalib.FINE_PITCH_MM + 1e-6 or b.layer not in cu:
+            continue
+        start = cu.index(b.layer)
+        reach = {}
+        for k in range(len(cu)):
+            st = None if k == start else hdilib.stack_to(spans, start, k)
+            # the first span's layers only: where a ball's own via lands
+            on = [s for s in (st or [])[:1] if s.touches(k)] \
+                if st and len(st) == 1 else []
+            if on:
+                reach[cu[k]] = max(s.size for s in on)
+        if not reach:
+            continue
+        r = b.pad_d / 2
+        for pd in bg.pads_of():
+            if pd.ref != b.ref or not pd.net or pd.number not in b.nets:
+                continue
+            x, y = pd.center
+            if any(math.hypot(v.at[0] - x, v.at[1] - y) <= r for v in vias):
+                continue
+            out += [(b.ref, pd.net, ly, d, x, y) for ly, d in reach.items()]
+    return out
+
+
 def _dsn_hdi_sites(dsn: Path, bg: geom.BoardGeom) -> dict:
     """On an HDI build whose spans Freerouting isn't offered (OFFER_SPANS),
     hold every fine BGA's microvia landing sites free (#1708). Freerouting
@@ -351,44 +391,17 @@ def _dsn_hdi_sites(dsn: Path, bg: geom.BoardGeom) -> dict:
     ball's own via): the via's pad plus the class clearance each side. Standard builds, coarser fields
     and fields whose balls already hold their vias get none. Returns the
     facts."""
-    import bgalib
-    build, entry = hdilib.board_build(bg)
-    if not build or OFFER_SPANS:
+    found = [] if OFFER_SPANS else hdi_landing_sites(bg)
+    if not found:
         return {}
-    cu = list(bg.copper_layers)
-    spans = hdilib.spans_of(entry, cu, caps=hdilib.load_hdi_caps())
     text = dsn.read_text(encoding="utf-8")
     clrs = routelib.dsn_class_clearances(text)
     clr = (min(clrs) / 1000.0) if clrs else 0.1
-    vias = list(bg.vias_of())
-    sites: list[tuple] = []
-    refs: dict[str, int] = {}
-    for b in bgalib.find_bgas(bg):
-        if b.pitch > bgalib.FINE_PITCH_MM + 1e-6 or b.layer not in cu:
-            continue
-        start = cu.index(b.layer)
-        reach = {}
-        for k in range(len(cu)):
-            st = None if k == start else hdilib.stack_to(spans, start, k)
-            # the first span's layers only: where a ball's own via lands
-            on = [s for s in (st or [])[:1] if s.touches(k)] \
-                if st and len(st) == 1 else []
-            if on:
-                reach[cu[k]] = max(s.size for s in on) + 2 * clr
-        if not reach:
-            continue
-        r = b.pad_d / 2
-        n = 0
-        for pd in bg.pads_of():
-            if pd.ref != b.ref or not pd.net or pd.number not in b.nets:
-                continue
-            x, y = pd.center
-            if any(math.hypot(v.at[0] - x, v.at[1] - y) <= r for v in vias):
-                continue
-            sites += [(ly, d, x, y) for ly, d in reach.items()]
-            n += 1
-        if n:
-            refs[b.ref] = n
+    sites = [(ly, size + 2 * clr, x, y) for _, _, ly, size, x, y in found]
+    balls: dict[str, set] = {}
+    for ref, _, _, _, x, y in found:
+        balls.setdefault(ref, set()).add((x, y))
+    refs = {r: len(v) for r, v in balls.items()}
     text, added = routelib.dsn_site_keepouts(text, sites)
     if added:
         dsn.write_text(text, encoding="utf-8")

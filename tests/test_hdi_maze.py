@@ -199,6 +199,26 @@ def test_exit_keepouts_hold_only_other_nets_open_ends():
                             length=1.0, half=lambda net: 0.05) == []
 
 
+def test_landing_keepouts_hold_other_open_balls_microvia_landings():
+    """#823: on the HDI copy of the polarity board the finish ran other nets
+    across the In1 landing of an unrouted 0.5 mm ball, and the ball had no
+    way down. Each open net's landing is held as its own via on its layer."""
+    sites = [("U2", "/B2_4", "In1.Cu", 0.25, 1.0, 2.0),
+             ("U2", "/B4_3", "In1.Cu", 0.25, 1.5, 2.0)]
+    items = rf.landing_keepouts(sites, ["/B2_4", "/B4_3"], routing="/B2_4")
+    assert [(i.net, set(i.layers), i.shape.coords[0], i.half, i.kind)
+            for i in items] == [("/B4_3", {"In1.Cu"}, (1.5, 2.0), 0.125, "via")]
+
+
+def test_landing_keepouts_quiet_for_own_or_finished_nets():
+    """Quiet twin: the routing net's own landing and a net no longer open
+    (its ball has its via) hold nothing."""
+    sites = [("U2", "/B2_4", "In1.Cu", 0.25, 1.0, 2.0),
+             ("U2", "/B4_3", "In1.Cu", 0.25, 1.5, 2.0)]
+    assert rf.landing_keepouts(sites, ["/B2_4"], routing="/B2_4") == []
+    assert rf.landing_keepouts(sites, [], routing="/X") == []
+
+
 def _small_grid(walls, **kw):
     """Two layers, 5 x 3 cells. Side A is the left column of layer 0, side B
     the right column of layer 1. walls: per layer, the columns blocked."""
