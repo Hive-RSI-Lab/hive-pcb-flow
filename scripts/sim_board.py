@@ -630,10 +630,44 @@ def _natural(ref: str):
     return (m.group(1), int(m.group(2) or 0), ref) if m else (ref, 0, ref)
 
 
+# A pin that watches a rail rather than powering the IC: a USB bridge's
+# or MCU's VBUS, VBUS_SENSE, VBUSDET, VSENSE, VDD_SENSE, VSNS.
+SENSE_FN = re.compile(r"^(VBUS\w*|\w*SENSE\w*|\w*SNS\w*|\w*DET\w*)$")
+# A logic or analog supply pin. While one is on a powered rail, sense pins
+# are not the IC's supply; a charger's VSYS/VBAT or a PD chip's VHV is not
+# one, so VBUS stays the supply of those.
+LOGIC_FN = re.compile(r"^(V(DD|CC)\w*|[ADP]V(DD|CC)\w*|AVCC|PVCC|VS\d?|3V3"
+                      r"|V3)$")
+
+
+def _sense_pin(p: dict) -> bool:
+    """Every power-named function of the pin is a sense one (a pin named
+    'VBUS/VDD' also powers the IC)."""
+    fs = [f for f in p["fn"] if POWER_FN.match(f)]
+    return bool(fs) and all(SENSE_FN.match(f) for f in fs)
+
+
+def _supply_pins(c: dict, rails: dict) -> list[dict]:
+    """An IC's power-named pins that may be its supply. A USB bridge's VBUS
+    pin senses the bus, and its I/O runs from VDD, so VBUS and sense pins
+    are left out while a logic supply pin (LOGIC_FN) sits on a rail above
+    0 V (#1724). An IC with none there (a USB-PD sink whose VDDD is its own
+    regulator's output, a charger with VBUS and VSYS) keeps VBUS, as
+    before. A logic supply named VIN* (VIN_3V3) does not count, so such a
+    part still reads VBUS; VIN is a regulator's or charger's input."""
+    pw = [p for p in c["pins"].values()
+          if any(POWER_FN.match(f) for f in p["fn"])]
+    own = [p for p in pw if not _sense_pin(p)]
+    logic = any(p["net"] in rails and rails[p["net"]][0] > 0
+                and any(LOGIC_FN.match(f) for f in p["fn"]) for p in own)
+    return own if logic else pw
+
+
 def ic_supply(c: dict, rails: dict) -> float | None:
-    """An IC's supply: the highest rail on a power-named pin, else on any."""
-    pw = [rails[p["net"]][0] for p in c["pins"].values()
-          if p["net"] in rails and any(POWER_FN.match(f) for f in p["fn"])]
+    """An IC's supply: the highest rail on a power-named pin (_supply_pins),
+    else on any."""
+    pw = [rails[p["net"]][0] for p in _supply_pins(c, rails)
+          if p["net"] in rails]
     anyr = [rails[p["net"]][0] for p in c["pins"].values() if p["net"] in rails]
     v = max(pw) if pw else max(anyr) if anyr else None
     return v if v and v > 0 else None
@@ -1147,9 +1181,10 @@ def enable_nets(board: dict, model: dict, rails: dict) -> list[dict]:
 
 
 def supply_net(c: dict, rails: dict) -> str | None:
+    """The net of an IC's supply: the highest rail on _supply_pins."""
     best = None
-    for p in c["pins"].values():
-        if p["net"] in rails and any(POWER_FN.match(f) for f in p["fn"]):
+    for p in _supply_pins(c, rails):
+        if p["net"] in rails:
             if best is None or rails[p["net"]][0] > rails[best][0]:
                 best = p["net"]
     return best

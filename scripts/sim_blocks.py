@@ -658,18 +658,10 @@ def _bidir(texts, bom: dict | None = None, erow: dict | None = None) -> bool:
                 or any(rx.search(t) for rx in BIDIR for t in texts))
 
 
-VBUS_FN = re.compile(r"^(VBUS\w*|\w*SENSE\w*|\w*DET\w*)$")
-
-
 def _supply_net(bd: Board, c: dict) -> str | None:
-    """The net of an IC's supply: the highest rail on a power-named pin,
-    leaving out VBUS and sense pins (a USB bridge's VBUS pin senses the
-    bus; its I/O runs from its own supply)."""
-    pw = [(bd.rails[p["net"]][0], p["net"]) for p in c["pins"].values()
-          if p["net"] in bd.rails
-          and any(sb.POWER_FN.match(f) for f in p["fn"])
-          and not any(VBUS_FN.match(f) for f in p["fn"])]
-    return max(pw)[1] if pw else None
+    """The net of an IC's supply, as sim_board picks it (VBUS and sense
+    pins left out while a logic supply pin is on a powered rail)."""
+    return sb.supply_net(c, bd.rails)
 
 
 def _caps_direct(bd: Board, net: str) -> tuple[list[dict], float]:

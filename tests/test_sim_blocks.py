@@ -547,10 +547,31 @@ def test_an_esd_array_s_rail_pieces_read_from_the_netlist(tmp_path):
         "1": ("+5V", "VIN"), "2": ("GND", "GND"), "5": ("+3V3", "VOUT")})
     out, _ = _usblc6_board(tmp_path / "a", "+5V", [reg], u1=cp)
     p = next(o for o in out if o["id"] == "prot:U2:/DM")["p"]
-    # (the pin's vmax still reads 5 V from the VBUS pin: ic_supply's
-    # pick, older than the array and used by every block)
+    # the pin is bounded by VDD's 3.3 V, not the VBUS pin's 5 V (#1724)
+    assert p["protected"]["rail"] == 3.3, p["protected"]
     assert "rail_node" not in p["protected"], p["protected"]
     assert p["rails"][0]["node"] == "+5V"
+
+    # VDD on a second 5 V rail: the pin's diodes go to VDD's net, not the
+    # array's +5V that VBUS senses, though both read 5 V
+    # (VBUS listed first: on a tie supply_net keeps the first net)
+    cp5 = ("U1", "CP2102N", "QFN-24", {
+        "8": ("+5V", "VBUS"), "4": ("/DP", "D+"), "5": ("/DM", "D-"),
+        "6": ("+5V_B", "VDD"), "3": ("GND", "GND")})
+    out, _ = _usblc6_board(tmp_path / "vdd5", "+5V", u1=cp5)
+    p = next(o for o in out if o["id"] == "prot:U2:/DM")["p"]
+    assert p["protected"]["rail"] == 5.0, p["protected"]
+    assert "rail_node" not in p["protected"], p["protected"]
+
+    # a VBUS-powered IC (a PD sink, VBUS its only power pin): its diodes
+    # are on the array's rail
+    pd = ("U1", "CYPD3177", "QFN-24", {
+        "4": ("/DP", "DPLUS"), "5": ("/DM", "DMINUS"), "8": ("+5V", "VBUS"),
+        "3": ("GND", "VSS")})
+    out, _ = _usblc6_board(tmp_path / "pd", "+5V", u1=pd)
+    p = next(o for o in out if o["id"] == "prot:U2:/DM")["p"]
+    assert p["protected"]["rail"] == 5.0, p["protected"]
+    assert p["protected"]["rail_node"] == "+5V", p["protected"]
 
     fb = [("FB1", "600R", "L_0603_1608Metric", {"1": ("+5V", ""),
                                                  "2": ("/5VF", "")})]
