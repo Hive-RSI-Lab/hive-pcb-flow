@@ -34,6 +34,22 @@ Spec (every key but id and analyses optional):
                 converges edited may converge to a false point. Result
                 converge.fallback counts the runs it rescued,
                 converge.false_point the ones the guard turned away
+    op_guard    [{"vector", "minus"?, "min", "max", "why"?}]  checked on
+                the operating point of every run that converged: vector
+                (less minus) inside [min, max]; a vector "0" reads 0 V. An
+                op-amp's input pair a few mV apart says it is in linear
+                operation; a vendor model can converge, first try and
+                with no error, to a point where they sit 0.1-0.5 V apart
+                (a false DC point). A run that fails is run again with a
+                .nodeset seeded from an operating point that passed, then
+                with gmin stepping; one that still fails is a false point:
+                its measures are dropped (the point reads "not judged",
+                and Monte Carlo leaves it out of its statistics and
+                counts it a failed draw in the yield: a stage the design
+                itself saturates fails the guard too, and stays false).
+                converge.op_retried / op_rescued / false_point count
+                them. A run whose own .op fails or lacks a vector is not
+                checked, and a warning counts those
     bounds      [{"measure", "min"?, "max"?, "why"}]; min/max may be an
                 expression over params ("0.97*vout")
     models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
@@ -59,10 +75,12 @@ Result:
                  "margin", "margin_rel", "ok", "why", "note"?}],
      "nominal": {measure: value}, "spread": eng.tolerance rows,
      "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
-     "converge"?: {"retried", "rescued", "fallback"?, "false_point"?}
+     "converge"?: {"retried", "rescued", "fallback"?, "false_point"?,
+                   "op_retried"?, "op_rescued"?}
      (runs that did not converge and were run again with the CONVERGE
-     options, then with the spec's fallback edits; the rest are
-     run_errors),
+     options, then with the spec's fallback edits; runs that failed
+     op_guard and were run again from a seeded .nodeset or with gmin
+     stepping; the rest are run_errors),
      "decks": {analysis: nominal deck text}}
 A failed bound is a finding: the result says by how much and at which
 parameters, and the caller decides. Nothing here raises on a bad design;
@@ -92,6 +110,14 @@ CONVERGE = [".options method=gear",
             ".options method=gear reltol=1e-4",
             ".options method=gear\n.optran 1 1 1 1u 1m 1",
             ".options reltol=1e-4 gmin=1e-10"]
+# a run whose operating point fails op_guard is run again from these, in
+# turn ("seed" is a .nodeset of every node, op-amp internals too, from an
+# operating point that passed; OPA1678 at -40/85 C converges first try to
+# a false point that gear, srcsteps and the stage's own .nodeset keep, and
+# that a seeded start or gmin stepping leaves)
+OP_RETRY = ["seed", ".options gminsteps=100", "seed+gmin"]
+# how _guard_why starts when the .op itself failed: nothing was checked
+NO_OP = "operating point has no"
 
 # ---------------------------------------------------------------- expressions
 
@@ -191,6 +217,12 @@ def validate(spec: dict) -> None:
         if b["measure"].lower() not in seen:
             raise ValueError(f"{spec['id']}: bound on {b['measure']!r}, "
                              "which no analysis measures")
+    for g in spec.get("op_guard") or []:
+        lo, hi = g.get("min"), g.get("max")
+        if not g.get("vector") or not all(
+                isinstance(x, (int, float)) for x in (lo, hi)) or lo > hi:
+            raise ValueError(f"{spec['id']}: op_guard {g!r} needs a vector "
+                             "and numbers min <= max")
 
 
 def _point_params(spec: dict, point: dict) -> tuple[dict, float]:
@@ -298,6 +330,70 @@ def _op_deck(deck: str) -> str:
     return "\n".join(keep + [".op", ".end"]) + "\n"
 
 
+def _op_key(op: str) -> str:
+    """An .op deck as the solver sees it at DC: its title (all but an
+    *ngbehavior mode) and the sources' AC values do not move the operating
+    point, so the ac, noise and loop decks of one point share one."""
+    head, _, body = op.partition("\n")
+    mode = re.match(r"\*ngbehavior \S+", head)
+    # on one line only, and only a number or {expr} after AC: a bare "ac
+    # sin(...)" keeps its sine, whose t=0 value is the DC one
+    body = re.sub(r"(?im)^([vi]\S*[ \t]+\S+[ \t]+\S+[^\n]*?)[ \t]+ac[ \t]+"
+                  r"(\{[^}\n]*\}|[-+.\d][^\s(]*)", r"\1", body)
+    return (mode.group(0) if mode else "") + "\n" + body
+
+
+def _guard_why(r: dict, vec: dict, guard: list[dict]) -> str:
+    """Why an operating-point result fails the guard, or ""."""
+    def volts(name):
+        if name == "0":
+            return 0.0
+        n = name.lower()
+        bare = re.fullmatch(r"v\(([\w.]+)\)", n)
+        v = vec.get(n, vec.get(bare.group(1)) if bare else None)
+        v = v[0] if isinstance(v, list) and v else v
+        return v if isinstance(v, (int, float)) else None
+    for g in guard:
+        v = volts(g["vector"])
+        m = volts(g["minus"]) if g.get("minus") else 0.0
+        label = g["vector"] + (f" - {g['minus']}" if g.get("minus") else "")
+        if r.get("status") != "ok" or v is None or m is None:
+            return f"{NO_OP} {label}"
+        if not g["min"] <= v - m <= g["max"]:
+            return (f"false point: {g.get('why') or label} = {v - m:.4g} V, "
+                    f"outside [{g['min']:g}, {g['max']:g}]")
+    return ""
+
+
+def _node_volts(vec: dict) -> dict:
+    """Node voltages of an operating point (no branch currents)."""
+    out = {}
+    for k, v in vec.items():
+        v = v[0] if isinstance(v, list) and v else v
+        if "#" not in k and re.fullmatch(r"[\w.]+", k) \
+                and isinstance(v, (int, float)) and math.isfinite(v):
+            out[k] = float(v)
+    return out
+
+
+def _retry_deck(deck: str, how: str, seed: dict | None) -> str:
+    """The deck with one OP_RETRY step: "seed" swaps its .nodeset lines
+    for one that starts every node at the seed's volts; an options line
+    goes in before .end."""
+    lines = deck.rstrip().split("\n")[:-1]  # drops .end
+    extra = []
+    if "seed" in how and seed:
+        lines = [ln for ln in lines
+                 if not re.match(r"(?i)^\s*\.nodeset\b", ln)]
+        extra.append(".nodeset " + " ".join(
+            f"v({k})={v:.9g}" for k, v in sorted(seed.items())))
+    if "gmin" in how:
+        extra.append(".options gminsteps=100")
+    elif how.startswith("."):
+        extra.append(how)
+    return "\n".join(lines + extra + [".end"]) + "\n"
+
+
 class _Runner:
     def __init__(self, spec, solver, workers, timeout):
         self.spec, self.solver = spec, solver
@@ -311,28 +407,41 @@ class _Runner:
         self.rescued = 0
         self.fallback = 0
         self.false_point = 0
+        self.op_retried = 0
+        self.op_rescued = 0
+        self.op_unchecked = 0  # converged runs whose guard .op failed
+        # per (analysis, fallback edits or not): node volts of an
+        # operating point that passed
+        self.seed: dict[tuple, dict] = {}
+        self.edited: set[int] = set()
+        self.last_false: list[bool] = []  # per point of the last batch
 
     def _converge(self, decks: list[str], res: list[dict], vectors,
-                  tmo) -> None:
+                  tmo) -> list[str]:
         """Rerun the decks that did not converge, down the CONVERGE list,
-        in place."""
+        in place; return the deck text each result came from."""
+        ran = list(decks)
+        self.edited: set[int] = set()  # runs the fallback edits solved
         todo = [i for i, r in enumerate(res) if r.get("status") == "error"
                 and str(r.get("error", "")).startswith("no convergence")]
         self.retried += len(todo)
-        todo = self._cascade(decks, res, todo, CONVERGE, vectors, tmo)
+        todo = self._cascade(decks, res, todo, CONVERGE, vectors, tmo,
+                             ran=ran)
         fb = self.spec.get("fallback") or {}
         if todo and fb.get("edits"):
             edited = list(decks)
             for i in todo:
                 for a, b in fb["edits"]:
                     edited[i] = edited[i].replace(a, b)
-            n = len(todo)
+            n, was = len(todo), set(todo)
             todo = self._cascade(edited, res, todo, ["", *CONVERGE],
-                                 vectors, tmo, fb.get("guard"))
+                                 vectors, tmo, fb.get("guard"), ran=ran)
             self.fallback += n - len(todo)
+            self.edited = was - set(todo)
+        return ran
 
     def _cascade(self, decks, res, todo, options, vectors, tmo,
-                 guard=None) -> list:
+                 guard=None, ran=None) -> list:
         """Run decks[todo] with each options line in turn until it
         converges; fill res in place and return the indices still
         failing. With guard, a converged run counts only if its deck's
@@ -352,15 +461,19 @@ class _Runner:
                 bad = self._false_points([tried[k] for k in ok], guard, tmo)
                 for k, why in zip(ok, bad):
                     if why:
-                        again[k] = {"status": "error",
-                                    "error": f"no convergence: {why}"}
+                        why = ("converged to a " + why) \
+                            if why.startswith("false") else why
+                        again[k] = {"status": "error", "error":
+                                    f"no convergence: fallback {why}"}
                         res[todo[k]] = again[k]
                         turned.add(todo[k])
             left = []
-            for i, r in zip(todo, again):
+            for i, r, d in zip(todo, again, tried):
                 if r.get("status") == "ok":
                     res[i] = r
                     self.rescued += 1
+                    if ran is not None:
+                        ran[i] = d
                 else:
                     left.append(i)
             todo = left
@@ -369,31 +482,84 @@ class _Runner:
         self.false_point += len(turned & set(todo))
         return todo
 
-    def _false_points(self, decks, guard, tmo) -> list:
+    def _false_points(self, decks, guard, tmo, keep=False) -> list:
         """For each deck, why its operating point is false (a guard vector
-        missing or out of range), or "" when it is not."""
-        want = [g["vector"] for g in guard]
+        missing or out of range), or "" when it is not; with keep, pairs
+        (why, node volts of the operating point)."""
+        want = "all" if keep else sorted(
+            {g[k] for g in guard for k in ("vector", "minus")
+             if g.get(k) and g[k] != "0"})
         ops = [_op_deck(d) for d in decks]
-        got = sim_mod.run_parallel(self.solver, ops, workers=self.workers,
-                                   vectors=want, timeout=tmo)
-        self.runs += len(ops)
+        keys = [_op_key(o) for o in ops]
+        uniq = {}
+        for k, o in zip(keys, ops):
+            uniq.setdefault(k, o)
+        got = dict(zip(uniq, sim_mod.run_parallel(
+            self.solver, list(uniq.values()), workers=self.workers,
+            vectors=want, timeout=tmo)))
+        self.runs += len(uniq)
         out = []
-        for r in got:
+        for r in (got[k] for k in keys):
             vec = r.get("vectors") or {}
-            why = ""
-            for g in guard:
-                v = vec.get(g["vector"].lower())
-                v = v[0] if isinstance(v, list) and v else v
-                if r.get("status") != "ok" or not isinstance(v, (int, float)):
-                    why = f"fallback operating point has no {g['vector']}"
-                    break
-                if not g["min"] <= v <= g["max"]:
-                    why = (f"fallback converged to a false point: "
-                           f"{g['vector']} = {v:.4g} V, outside "
-                           f"[{g['min']:g}, {g['max']:g}]")
-                    break
-            out.append(why)
+            why = _guard_why(r, vec, guard)
+            out.append((why, _node_volts(vec)) if keep else why)
         return out
+
+    def _linear(self, ran: list[str], res: list[dict], vectors, tmo,
+                kind: list) -> set[int]:
+        """Check the spec's op_guard on every converged run, in place: a
+        run that fails it is run again down OP_RETRY, and one that still
+        fails becomes an error. kind[i] names the analysis of run i and
+        whether the fallback edits solved it: a seed reaches only decks
+        of the kind it came from. Return the
+        indices of the runs that stayed false."""
+        guard = self.spec.get("op_guard")
+        todo = [i for i, r in enumerate(res) if r.get("status") == "ok"]
+        if not guard or not todo:
+            return set()
+        why: dict[int, str] = {}
+        for i, (w, volts) in zip(todo, self._false_points(
+                [ran[i] for i in todo], guard, tmo, keep=True)):
+            if w.startswith(NO_OP):
+                self.op_unchecked += 1  # no answer is no false point
+            elif w:
+                why[i] = w
+            elif kind[i] not in self.seed and volts:
+                self.seed[kind[i]] = volts
+        todo = sorted(why)
+        self.op_retried += len(todo)
+        for how in OP_RETRY:
+            now = [i for i in todo
+                   if "seed" not in how or kind[i] in self.seed]
+            if not now:
+                continue
+            tried = [_retry_deck(ran[i], how, self.seed.get(kind[i]))
+                     for i in now]
+            checked = self._false_points(tried, guard, tmo)
+            go = [k for k, w in enumerate(checked) if not w]
+            for k, w in enumerate(checked):
+                if w and not w.startswith(NO_OP):
+                    why[now[k]] = w
+            again = sim_mod.run_parallel(
+                self.solver, [tried[k] for k in go], workers=self.workers,
+                vectors=vectors, timeout=tmo) if go else []
+            self.runs += len(go)
+            done = set()
+            for k, r in zip(go, again):
+                if r.get("status") == "ok":
+                    res[now[k]] = r
+                    ran[now[k]] = tried[k]
+                    done.add(now[k])
+                else:
+                    why[now[k]] = (f"{how} retry passed the guard, then "
+                                   f"its run failed: {r.get('error')}")
+            self.op_rescued += len(done)
+            todo = [i for i in todo if i not in done]
+        for i in todo:
+            res[i] = {"status": "error",
+                      "error": f"op_guard: {why[i]}"}
+        self.false_point += len(todo)
+        return set(todo)
 
     def batch(self, points: list[dict]) -> list[dict]:
         ans = self.spec["analyses"]
@@ -403,7 +569,13 @@ class _Runner:
         res = sim_mod.run_parallel(self.solver, decks, workers=self.workers,
                                    vectors=vectors or None, timeout=tmo)
         self.runs += len(decks)
-        self._converge(decks, res, vectors or None, tmo)
+        ran = self._converge(decks, res, vectors or None, tmo)
+        false = self._linear(ran, res, vectors or None, tmo,
+                             [(k % len(ans), k in self.edited)
+                              for k in range(len(decks))])
+        self.last_false = [any(i * len(ans) + j in false
+                               for j in range(len(ans)))
+                           for i in range(len(points))]
         out = []
         for i, p in enumerate(points):
             vals, temp = _point_params(self.spec, p)
@@ -472,7 +644,7 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
         why = []
         if row.get("lost"):
             why.append(f"no value at {row['lost']} varied point(s) (run "
-                       "error or no convergence)")
+                       "error, no convergence or a false operating point)")
         if row.get("unknown"):
             why.append("sensitivity unknown for " + ", ".join(
                 row["unknown"]))
@@ -495,6 +667,11 @@ def _monte_carlo(spec: dict, params: dict, run: "_Runner", n: int,
     env = {**vals, "temp": temp, **nominal}
     pts = tol_mod.mc_points(params, n, seed)
     res = run.batch(pts)
+    # a draw whose operating point stayed false has no measures from the
+    # false analyses: the statistics leave them out (None), and the yield
+    # counts the draw failed, since a design that saturates there reads
+    # the same
+    false = sum(run.last_false)
     bounds = [{"measure": b["measure"], "min": expr(b.get("min"), env),
                "max": expr(b.get("max"), env)}
               for b in spec.get("bounds", [])]
@@ -511,6 +688,8 @@ def _monte_carlo(spec: dict, params: dict, run: "_Runner", n: int,
         ok_all = [a and h for a, h in zip(ok_all, hits)]
     out["yield"] = {"all": sum(ok_all) / len(ok_all) if ok_all else 0.0,
                     "per_measure": per}
+    if false:
+        out["false_point"] = false
     return out
 
 
@@ -564,17 +743,25 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
                elapsed_s=round(time.monotonic() - t0, 3))
     if run.missing:
         out["missing_measures"] = run.missing
-    if run.retried:
+    if run.retried or run.op_retried or run.false_point:
         out["converge"] = {"retried": run.retried, "rescued": run.rescued,
                            **({"fallback": run.fallback}
                               if run.fallback else {}),
                            **({"false_point": run.false_point}
-                              if run.false_point else {})}
+                              if run.false_point else {}),
+                           **({"op_retried": run.op_retried,
+                               "op_rescued": run.op_rescued}
+                              if run.op_retried else {})}
         if run.fallback:
             out["warnings"] = [
                 f"{run.fallback} run(s) solved only with the fallback edits "
                 f"({spec['fallback'].get('why', 'no reason given')})",
                 *out.get("warnings", [])][:8]
+    if run.op_unchecked:
+        out["warnings"] = [
+            f"op_guard not checked at {run.op_unchecked} run(s) (its "
+            "operating point run failed or had no such vector)",
+            *out.get("warnings", [])][:8]
     if run.errors and not nominal:
         out.update(status="error", error="; ".join(sorted(set(
             run.errors)))[:800])

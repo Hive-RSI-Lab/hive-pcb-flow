@@ -235,6 +235,24 @@ def _guard(vm) -> list[dict]:
              "max": hi + 0.5}]
 
 
+def _op_guard(p: dict, nd) -> list[dict]:
+    """Each vendor op-amp's input pair within 50 mV at the operating
+    point: in linear operation they sit an offset apart (a few mV; TL07x
+    is 13 mV at most over temperature), while a vendor model's false DC
+    point leaves them 0.1-0.5 V apart (OPA1678, #1699). A stage the
+    design itself saturates fails it too, and reads as an error rather
+    than as gain."""
+    out = []
+    for o in p.get("opamps", []):
+        if o.get("model"):
+            a, b = nd(o["inp"]), nd(o["inn"])
+            out.append({"vector": "0" if a == "0" else f"v({a})",
+                        "minus": "0" if b == "0" else f"v({b})",
+                        "min": -0.05, "max": 0.05,
+                        "why": f"{o['ref']} inputs (+ less -)"})
+    return out
+
+
 def bench(p: dict) -> dict:
     dd = Defaults(p)
 
@@ -361,6 +379,7 @@ def bench(p: dict) -> dict:
         "temps": p.get("temps", [-40, 85]),
         "tolerance": p.get("tolerance", {"analysis": "wca", "mc": 200}),
         "bounds": bounds, "models": models, "assumed": dd.assumed,
+        **({"op_guard": guard} if (guard := _op_guard(p, nd)) else {}),
         **({"fallback": {"edits": unshift, "guard": _guard(vm),
                          "why": "deck ground back at SPICE 0 V, no "
                          ".nodeset"}} if unshift else {}),

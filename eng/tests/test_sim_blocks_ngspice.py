@@ -156,3 +156,58 @@ def test_stray_library_text_does_not_drop_later_runs():
                          '[1]\n{"measures": {"a": 1}}\n')
     assert [list(d) for d in got] == [["version"], ["measures"],
                                       ["measures"]]
+
+
+TOY = """* a toy vendor op-amp: gain 1e5, one pole, an input offset {off} V
+.subckt TOYOA inp inn out vcc vee
+Rin inp inn 1e9
+Vos inp ip2 DC {off}
+E1 x 0 ip2 inn 1e5
+R1 x xo 1k
+C1 xo 0 159n
+Eo out 0 xo 0 1
+.ends
+"""
+
+
+def _toy_spec(tmp_path, off):
+    """A unity buffer on a toy vendor model, rails +-5 V (no ground
+    shift)."""
+    lib = tmp_path / f"toy{off}.lib"
+    lib.write_text(TOY.format(off=off))
+    return {
+        "in": "IN", "out": "OUT", "temps": [25],
+        "rails": {"VP": 5, "VN": -5},
+        "parts": [{"ref": "R1", "kind": "R", "nodes": ["OUT", "GND"],
+                   "value": 1e4}],
+        "opamps": [{"ref": "U1", "inp": "IN", "inn": "OUT", "out": "OUT",
+                    "gbw_hz": 1e8, "vcc": "VP", "vee": "VN",
+                    "model": {"lib": str(lib), "subckt": "TOYOA",
+                              "pins": ["inp", "inn", "out", "vcc",
+                                       "vee"]}}]}
+
+
+def test_a_vendor_stage_in_linear_operation_passes_the_op_guard(tmp_path):
+    """#1699: a vendor model whose inputs sit together at the operating
+    point is measured as before, with no retry."""
+    spec = blocks.bench("stage", {**_toy_spec(tmp_path, 0),
+                                  "tolerance": NOM})
+    assert spec["op_guard"][0]["why"] == "U1 inputs (+ less -)"
+    r = run_bench(spec, solver=SOLVER, workers=2)
+    assert r["nominal"]["ac_gain_db"] == pytest.approx(0, abs=0.01)
+    assert "converge" not in r and not r["warnings"]
+    # ac, noise and loop share one operating point: one .op checks them
+    assert r["runs"] == len(spec["analyses"]) + 1
+
+
+def test_a_vendor_stage_with_its_inputs_apart_is_not_measured(tmp_path):
+    """#1699: inputs 0.2 V apart at the operating point (as OPA1678's
+    false DC point, here a toy offset no retry can fix) is an error with
+    the reason, not a gain."""
+    r = run_bench(blocks.bench("stage", {**_toy_spec(tmp_path, 0.2),
+                                        "tolerance": NOM}),
+                  solver=SOLVER, workers=2)
+    assert r["status"] == "error"
+    assert "U1 inputs (+ less -) = 0.2 V" in r["error"]
+    assert r["converge"]["false_point"] == r["converge"]["op_retried"] > 0
+    assert r["converge"]["op_rescued"] == 0
