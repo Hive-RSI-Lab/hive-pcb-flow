@@ -23,7 +23,9 @@ arrangement:
    under its ball, nudged on a 0.2 mm grid until it clears the other parts
    on that side and kept inside the anchor's courtyard (+BACKSIDE_REACH_MM):
    IMX6ULLHDG 3.2.1 and every BGA vendor guide put them there, and 40 caps
-   cannot ring a 14 mm package. One that finds no room under the package
+   cannot ring a 14 mm package. A spot whose pads would take the last via
+   site of a ball of another net is passed over (_BallVias: the place
+   gate's pad_under_ball rule, #994). One that finds no room under the package
    falls back to the perimeter on the anchor's side. placement
    {"backside_decoupling": false} keeps every satellite on the anchor's
    side (a one-sided-assembly board).
@@ -142,6 +144,109 @@ def _backside_ok(model: PlaceModel, anchor: Footprint, fp: Footprint,
     return max(maxx - minx, maxy - miny) <= BACKSIDE_MAX_MM
 
 
+class _BallVias:
+    """The anchor's balls that need a via of their own and the via sites
+    the far-side pads already cover, in the anchor's LOCAL frame (the slots'
+    frame). The rule is the place gate's (place_metrics.under_ball, via
+    bgalib.pads_under_balls, #994): a pad of another net within a via's
+    reach of a site blocks it, and a ball left with no site is a fault. On
+    a7f9f's ECP5 board 5 of the 21 caps the seed put under U201 sat on the
+    via sites of signal balls and the gate failed every one; a seed that
+    knows the sites offers only spots over balls of the pad's own net, over
+    balls that need no via (no-connect, one-pad nets, the rings that leave
+    on the surface, a ball sharing a neighbour's via) or with a site
+    to spare."""
+
+    def __init__(self, model: PlaceModel, anchor: Footprint):
+        from collections import Counter
+        from types import SimpleNamespace
+
+        import bgalib
+        import route_escape
+        from shapely.strtree import STRtree
+
+        fl = route_escape.escape_floors(
+            Path(model.path).with_suffix(".kicad_pro"))
+        via_d = max(fl["via_diameter"], fl["via_drill"] + 2 * fl["annular"])
+        self.reach = via_d / 2 + fl["clearance"]
+        self.net: list[str] = []
+        self.free: list[set] = []
+        self.pts: list[tuple[int, int, Point]] = []
+        self.tree = None
+        balls = [b for b in anchor.pads if not b.through]
+        pitches = [q for q in (bgalib._pitch([b.local[0] for b in balls]),
+                               bgalib._pitch([b.local[1] for b in balls]))
+                   if q]
+        if not balls or not pitches:
+            return
+        m = min(pitches)
+        net_pads = Counter(q.net for f in model.footprints.values()
+                           for q in f.pads if q.net)
+        x0 = min(b.local[0] for b in balls)
+        x1 = max(b.local[0] for b in balls)
+        y0 = min(b.local[1] for b in balls)
+        y1 = max(b.local[1] for b in balls)
+        pad_d = min(min(b.size) for b in balls)
+        gap = m * math.sqrt(2) - pad_d
+        surface = max(1, int((gap - fl["clearance"])
+                             / (fl["track_width"] + fl["clearance"])))
+        for b in balls:
+            if not b.net or b.net.startswith("unconnected-") \
+                    or net_pads[b.net] < 2:
+                continue
+            bx, by = b.local
+            ring = round(min(bx - x0, x1 - bx, by - y0, y1 - by) / m)
+            if ring <= surface or any(
+                    o.net == b.net and o is not b
+                    and math.dist(o.local, b.local) < 1.5 * m
+                    for o in balls):
+                continue
+            sites = bgalib.via_sites(SimpleNamespace(pitch=m), b.local, 0.0)
+            i = len(self.net)
+            self.net.append(b.net)
+            self.free.append(set(range(len(sites))))
+            self.pts += [(i, k, Point(xy)) for k, xy in enumerate(sites)]
+        if self.pts:
+            self.tree = STRtree([q[2] for q in self.pts])
+
+    @staticmethod
+    def pads(fp: Footprint, slot, rel: float) -> list:
+        """(net, pad box) of `fp` seated at `slot`, turned `rel`, in the
+        anchor's frame (the pad's bounding box, as _pad_box_local reads it)."""
+        cc = fp.center_local()
+        out = []
+        for q in fp.pads:
+            th = math.radians(q.rot)
+            c, s = abs(math.cos(th)), abs(math.sin(th))
+            hx = q.size[0] / 2 * c + q.size[1] / 2 * s
+            hy = q.size[0] / 2 * s + q.size[1] / 2 * c
+            lx, ly = q.local[0] - cc[0], q.local[1] - cc[1]
+            poly = affinity.rotate(box(lx - hx, ly - hy, lx + hx, ly + hy),
+                                   -rel, origin=(0, 0))
+            out.append((q.net, affinity.translate(poly, slot[0], slot[1])))
+        return out
+
+    def covers(self, pads) -> dict[int, set]:
+        hit: dict[int, set] = {}
+        if self.tree is None:
+            return hit
+        for net, poly in pads:
+            for j in self.tree.query(poly.buffer(self.reach).envelope):
+                i, k, pt = self.pts[int(j)]
+                if self.net[i] != net \
+                        and poly.distance(pt) < self.reach - 1e-6:
+                    hit.setdefault(i, set()).add(k)
+        return hit
+
+    def blocks(self, pads) -> bool:
+        """True when these pads would leave a ball with no via site."""
+        return any(not (self.free[i] - k) for i, k in self.covers(pads).items())
+
+    def take(self, pads) -> None:
+        for i, k in self.covers(pads).items():
+            self.free[i] -= k
+
+
 def _spiral(step: float, rings: int):
     yield (0.0, 0.0)
     for r in range(1, rings + 1):
@@ -193,12 +298,15 @@ def layout_satellites(model: PlaceModel, cluster: Cluster,
     under = []          # the anchor's other side, under the package
     other = "back" if anchor.side == "front" else "front"
     area = is_area_array(anchor)
+    vias = _BallVias(model, anchor) if area else None
     for ref, (kslot, krel) in (keep or {}).items():
         kfp = model.footprints[ref]
         p = affinity.rotate(_centered(kfp.extents_local()),
                             -krel, origin=(0, 0))
         (under if kfp.side != anchor.side else placed).append(
             affinity.translate(p, kslot[0], kslot[1]))
+        if vias is not None and kfp.side != anchor.side:
+            vias.take(vias.pads(kfp, kslot, krel))
     slots: dict[str, tuple] = {}
     order = {s.ref: i for i, s in enumerate(cluster.satellites)}
 
@@ -238,7 +346,8 @@ def layout_satellites(model: PlaceModel, cluster: Cluster,
             model.footprints[sat.parent]
         if area and pin is not None and sat.parent is None \
                 and _backside_ok(model, anchor, fp, placement):
-            got = _slot_under(anchor, fp, sat, pin, ext, under, other)
+            got = _slot_under(anchor, fp, sat, pin, ext, under, other,
+                              vias)
             if got is not None:
                 slots[sat.ref] = got[0]
                 under.append(got[1])
@@ -299,11 +408,12 @@ def layout_satellites(model: PlaceModel, cluster: Cluster,
 
 
 def _slot_under(anchor: Footprint, fp: Footprint, sat, pin, ext, under,
-                side: str):
+                side: str, vias: _BallVias | None = None):
     """((slot, rel), polygon) for `fp` on `side`, centred as near its ball
     `pin` as the parts already under the package allow, inside the anchor
-    courtyard grown by BACKSIDE_REACH_MM; None when nothing fits. Mirrors
-    `fp` onto `side` only when a slot is found."""
+    courtyard grown by BACKSIDE_REACH_MM, leaving every ball that needs a
+    via a site (`vias`, which takes the chosen spot's sites); None when
+    nothing fits. Mirrors `fp` onto `side` only when a slot is found."""
     flipped = fp.side != side
     if flipped:
         fp.mirror()
@@ -318,8 +428,15 @@ def _slot_under(anchor: Footprint, fp: Footprint, sat, pin, ext, under,
         if not room.contains(poly):
             continue
         grown = poly.buffer(BACKSIDE_GAP_MM, join_style=2)
-        if all(grown.intersection(p).area <= placelib.EPS_AREA for p in under):
-            return ((cand, rel), poly)
+        if not all(grown.intersection(p).area <= placelib.EPS_AREA
+                   for p in under):
+            continue
+        if vias is not None:
+            pads = vias.pads(fp, cand, rel)
+            if vias.blocks(pads):
+                continue
+            vias.take(pads)
+        return ((cand, rel), poly)
     if flipped:
         fp.mirror()
     return None
