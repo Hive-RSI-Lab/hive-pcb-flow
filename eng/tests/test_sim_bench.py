@@ -418,7 +418,7 @@ def test_a_point_that_stays_false_is_not_judged_and_left_out_of_mc():
     assert c["false_point"] == c["op_retried"] > 0
     assert "false operating point" in r["checks"][0]["note"]
     assert any("op_guard: false point: U1 inputs = -0.49 V" in e
-               for e in r["run_errors"])
+               and "saturation on purpose" in e for e in r["run_errors"])
     fp = mc["false_point"]
     assert 0 < fp < 40
     # no measure from a false draw, and the draw counts failed: a stage

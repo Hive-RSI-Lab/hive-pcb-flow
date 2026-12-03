@@ -556,8 +556,14 @@ class _Runner:
             self.op_rescued += len(done)
             todo = [i for i in todo if i not in done]
         for i in todo:
+            # a stage the design clips on purpose fails the guard too:
+            # say so where the designer reads the error
+            hint = ("; still so after the seed and gminsteps retries. A "
+                    "stage the design drives into saturation on purpose "
+                    "reads the same, so check that first"
+                    if why[i].startswith("false point") else "")
             res[i] = {"status": "error",
-                      "error": f"op_guard: {why[i]}"}
+                      "error": f"op_guard: {why[i]}{hint}"}
         self.false_point += len(todo)
         return set(todo)
 
