@@ -40,6 +40,15 @@ fewest signal nets in the way (at most 4; once more with 6 when a pad
 needs that many, facts.maze_finish.wide_rip) - kept only if the board ends
 better (--no-maze-finish skips it).
 
+Both finishes run to a budget, so a dense board finishes inside
+heavy's memory and time: KRT gets at most min(--timeout-s, 600) s, and
+more than KRT_BATCH nets go to it in batches, one process each, without
+rip-up (--max-ripup 0); a batch that runs out of time is dropped and the
+batches before it are kept (facts.krt_finish.batches). The maze rounds
+of one finish share --finish-s of wall clock (default 1800): a round's
+search stops at the deadline, and a retry round after it is skipped
+(facts.maze_finish.deadline_skipped).
+
 Before those finishes, a BGA ball the route left cut off on its own escape
 dog-bone (its net unrouted, its island reaching no other pad) loses the
 dog-bone, so the finishes route it from the bare pad (row 129); if the
@@ -60,7 +69,7 @@ Contract:
       [--power-layers auto|"In1.Cu,In2.Cu"|none] [--max-rungs N]
       [--timeout-s S] [--work-dir DIR] [--out-report r.json] [--tries N]
       [--probe [--probe-passes N]] [--no-krt-finish] [--no-maze-finish]
-      [--keep-escapes] [--keep-stubs]
+      [--keep-escapes] [--keep-stubs] [--finish-s S]
   Freerouting runs single-threaded and sequential, so one board file routes
   the same way every time; a rebuilt board (fresh uuids, another DSN order)
   may not. --tries N also routes N-1 shuffled-order DSNs at the best rung,
@@ -83,6 +92,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -554,20 +564,19 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
         # only inside its zone and strips the rest, which the maze finish
         # lays at the full width
         wide = krt_widths(wide, necks)
-        extra = ["--nets", *nets]
+        layers: list[str] = []
         if power_layers:
             # KRT defaults to every copper layer: without this it runs signals
             # across a plane the caller named (bldc-drive: 128 mm on In1 GND)
             all_layers = geom.BoardGeom.from_file(staged).copper_layers
-            extra += ["--layers", *[ly for ly in all_layers
+            layers = ["--layers", *[ly for ly in all_layers
                                     if ly not in power_layers]]
-        if wide:
-            extra += ["--power-nets", *sorted(wide), "--power-nets-widths",
-                      *[f"{wide[n]:g}" for n in sorted(wide)],
-                      "--no-power-tap-neckdown"]
-        rc.run_krt(krt, "route.py", staged, out, extra,
-                   floors, fab, 0.05, timeout_s)
-        os.replace(out, staged)
+        batches = _krt_batches(nets)
+        ran = _krt_run_batches(
+            lambda extra, t: rc.run_krt(krt, "route.py", staged, out, extra,
+                                        floors, fab, 0.05, t),
+            batches, layers, wide, timeout_s,
+            on_done=lambda: os.replace(out, staged))
         # KRT lays every net at its own default width: a power net comes out
         # under its .kicad_dru width rule (50-199 track_width errors on a
         # dense board, and the whole pass discarded). Strip what it laid
@@ -602,15 +611,68 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
             shutil.copy2(backup, staged)
             return {"kept": False, "nets": nets, "plane_nets_left": left,
                     "ripped_vias": len(rip), "narrow_stripped": len(narrow),
-                    "errors_before": b_err, "errors_after": a_err}
+                    "errors_before": b_err, "errors_after": a_err,
+                    **({"batches": ran} if len(batches) > 1 else {})}
         return {"kept": True, "nets": nets, "plane_nets_left": left,
                 "ripped_vias": len(rip),
                 "narrow_stripped": len(narrow),
-                "errors_before": b_err, "errors_after": a_err, "drc": after}
+                "errors_before": b_err, "errors_after": a_err, "drc": after,
+                **({"batches": ran} if len(batches) > 1 else {})}
     except CheckError as exc:
         shutil.copy2(backup, staged)
         return {"kept": False, "nets": nets, "plane_nets_left": left,
                 "error": str(exc)[:300]}
+
+
+KRT_BATCH = 12
+
+
+def _krt_batches(nets: list[str], size: int = KRT_BATCH) -> list[list[str]]:
+    """The KRT finish's nets in runs of at most size, in their order. One
+    KRT process for linux-computer's 151 finish nets grew to 3.2 GB and was
+    still routing at its 600 s cap, so the whole pass was thrown away; a
+    process per batch frees its memory when it exits, and the
+    batches done before the time runs out are kept."""
+    return [nets[i:i + size] for i in range(0, len(nets), size)] or [[]]
+
+
+def _krt_run_batches(run, batches: list[list[str]], layers: list[str],
+                     wide: dict[str, float], timeout_s: int,
+                     on_done) -> dict:
+    """run(extra, timeout_s) is one KRT route.py run on the board as it
+    stands; on_done() adopts its output. One batch runs exactly as the
+    single call always did; with several, each runs without rip-up
+    (--max-ripup 0: KRT's tap rip-up retries took a 5-net run on
+    linux-computer from 1.28 to 2.19 GB for the same result), all share
+    timeout_s, and when one fails or no time is left the batches before it
+    stand. A first batch that fails raises, as the single call did.
+    Returns {"total", "done", "nets_done", "cut"}."""
+    deadline = time.monotonic() + timeout_s
+    ran: dict = {"total": len(batches), "done": 0, "nets_done": 0}
+    for i, part in enumerate(batches):
+        left = int(deadline - time.monotonic())
+        if i and left < 30:
+            ran["cut"] = "out of time"
+            break
+        extra = ["--nets", *part, *layers]
+        pw = sorted(n for n in wide if n in part)
+        if pw:
+            extra += ["--power-nets", *pw, "--power-nets-widths",
+                      *[f"{wide[n]:g}" for n in pw],
+                      "--no-power-tap-neckdown"]
+        if len(batches) > 1:
+            extra += ["--max-ripup", "0"]
+        try:
+            run(extra, left if i else timeout_s)
+        except CheckError as exc:
+            if not i:
+                raise
+            ran["cut"] = str(exc)[:200]
+            break
+        on_done()
+        ran["done"] += 1
+        ran["nets_done"] += len(part)
+    return ran
 
 
 def krt_widths(wide: dict[str, float], necks: dict) -> dict[str, float]:
@@ -1025,7 +1087,7 @@ def _timeout_report(pcb: Path, rungs: list[dict], limit: int, work: Path,
                       "work_dir": str(work), **facts}}
 
 
-def _maze_no_rip_retry(maze) -> dict:
+def _maze_no_rip_retry(maze, deadline: float | None = None) -> dict:
     """maze(rip_board) runs route_finish.finish_staged on the staged board.
     When a rip of another net's track left that net split, the island guard
     (#939) undoes every pass from the first rip on, the good joins with it
@@ -1034,9 +1096,13 @@ def _maze_no_rip_retry(maze) -> dict:
     bench's U1 ripped /A4_1 and kept nothing, 19 left where the same pass
     without ripping ends at 7. Once more without ripping the board's
     tracks keeps the joins that need no rip; the first try's numbers ride
-    along as retry_no_rip_board."""
+    along as retry_no_rip_board. Past deadline (time.monotonic()) the
+    retry is skipped (deadline_skipped)."""
     facts = maze(True)
     if facts.get("kept") or not facts.get("rip_split_undone"):
+        return facts
+    if deadline is not None and time.monotonic() >= deadline:
+        facts["deadline_skipped"] = "no_rip_retry"
         return facts
     first = {k: facts.get(k) for k in (
         "unconnected_before", "unconnected_after", "rip_split_undone")}
@@ -1048,7 +1114,8 @@ def _maze_no_rip_retry(maze) -> dict:
 WIDE_RIP_NETS = 6
 
 
-def _maze_wide_rip(maze, facts: dict) -> dict | None:
+def _maze_wide_rip(maze, facts: dict,
+                   deadline: float | None = None) -> dict | None:
     """maze(rip_board, rip_nets) as in _maze_no_rip_retry. A connection
     walled in by more nets than route_finish rips at once (4) fails with
     rip_over_budget; when the maze's last pass leaves one that needs at
@@ -1057,12 +1124,16 @@ def _maze_wide_rip(maze, facts: dict) -> dict | None:
     unconnected and no error type grows). The 6-layer bench's U2 /B5_2,
     an edge ball boxed in by six nets of the escaped field, routed with
     six and all six routed again: 3 unconnected to 2. None when no
-    connection asks for it."""
+    connection asks for it, and past deadline (facts get
+    deadline_skipped)."""
     passes = facts.get("passes") or []
     need = [c["rip_over_budget"] for c in (passes[-1].get("connections")
                                            or [] if passes else [])
             if c.get("status") != "routed" and c.get("rip_over_budget")]
     if not need or min(need) > WIDE_RIP_NETS:
+        return None
+    if deadline is not None and time.monotonic() >= deadline:
+        facts["deadline_skipped"] = "wide_rip"
         return None
     return maze(True, WIDE_RIP_NETS)
 
@@ -1345,6 +1416,10 @@ def run(argv: list[str] | None = None):
                     help="skip the KRT mop-up pass after the ladder")
     ap.add_argument("--no-maze-finish", action="store_true",
                     help="skip route_finish's maze pass after KRT")
+    ap.add_argument("--finish-s", type=int, default=1800,
+                    help="wall-clock budget the maze finish's rounds share "
+                         "(0 = none): a round's search stops at it and a "
+                         "retry round after it is skipped")
     ap.add_argument("--keep-escapes", action="store_true",
                     help="keep every BGA dog-bone, even one the route left "
                          "cut off (default: such a ball's escape is dropped "
@@ -1641,23 +1716,25 @@ def run(argv: list[str] | None = None):
         if not args.no_maze_finish and (_drc_unrouted(drc)
                                         or _err_counts(drc)):
             import route_finish
+            maze_deadline = (time.monotonic() + args.finish_s
+                             if args.finish_s > 0 else None)
 
             def _maze(rip_board, rip_nets=4):
                 sbg = geom.BoardGeom.from_file(staged)
                 return route_finish.finish_staged(
                     cli, staged, drc, parity=sch.is_file(), refill=has_zones,
                     rip_errors=True, rip_board=rip_board,
-                    rip_board_nets=rip_nets,
+                    rip_board_nets=rip_nets, deadline=maze_deadline,
                     protect_uuids=_protect_uuids(pre, sbg),
                     layers=(",".join(ly for ly in bg.copper_layers
                                      if ly not in power_layers)
                             if power_layers else "auto"))
-            maze_facts = _maze_no_rip_retry(_maze)
+            maze_facts = _maze_no_rip_retry(_maze, maze_deadline)
             if maze_facts.get("kept"):
                 drc = maze_facts.pop("drc")
             else:
                 maze_facts.pop("drc", None)
-            wide = _maze_wide_rip(_maze, maze_facts) \
+            wide = _maze_wide_rip(_maze, maze_facts, maze_deadline) \
                 if _drc_unrouted(drc) else None
             if wide is not None:
                 if wide.get("kept"):
