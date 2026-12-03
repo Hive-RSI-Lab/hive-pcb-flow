@@ -84,11 +84,7 @@ schematic agent (record it).
   `first_spin.py`). **H4** (report; a rejection vetoes release): summary +
   renders + waivers + what first_spin.py still lists open.
 - **P9 DFM**: the `dfm-check` recipe, inline (`dfm` agent only for narrative).
-- **P10 Ordering**: the `order` recipe, including H5 and the creation latch. Entering P10
-  lists the JLCPCB sign-in under `connectors_needed`: the quote needs it, so ask
-  the person for it then (and only if it isn't set up), not earlier. Once the
-  order is placed, `set-phase --phase done` lists a reach channel and the fab's
-  mail, for the wait while the board is made.
+- **P10 Ordering**: the `order` recipe, including H5 and the creation latch. Ask for a connector only when `set-phase` lists it (`connectors_needed`).
 
 ## Simulation legs
 
