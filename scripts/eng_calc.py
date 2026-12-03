@@ -71,6 +71,7 @@ import math
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
 import engcalc  # noqa: E402,I001  (puts the repo root on sys.path)
