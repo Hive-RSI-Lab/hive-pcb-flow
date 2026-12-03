@@ -91,5 +91,17 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   command's status ([bin/frozen.py](bin/frozen.py)). Budget more time:
   the full `test` took 1177 s frozen against 997 s plain (about a fifth
   more), so raise the `heavy timeout` to match.
+- **Design stages**, `bin/pcb-flow design_bench run BRIEF...` (holdout or
+  bench briefs): a full run of each brief on a sandboxed copy of the
+  checkout taken when the run starts, then per brief its wall time and
+  phase times, the share of values backed by the calc ledger, the blocks
+  simulated (confirmed by a re-run at scoring, which is sandboxed too),
+  whether a board with a regulator, amplifier or analog input got its
+  sim-analyst and a simulation (sim_guard: a miss is a coverage loss,
+  never a speed win), the seeded-bug catch rate, the E2E score where the brief has
+  one, and where the time went (model, each tool, subagent waits).
+  `design_bench table RUN...` tabulates finished runs. Hours per brief
+  and real model spend, so run it under `heavy`
+  ([scripts/design_bench.py](scripts/design_bench.py)).
 
 MIT, like upstream; see NOTICE for what that doesn't cover.
