@@ -85,6 +85,19 @@ def test_a_supply_moved_up_names_its_pins():
     (site,) = op.sites(p)
     mu = op.apply(p, site)
     assert mu.expect["at"] == ["U1.1", "U1.4"]
+    # only the moved part's own consequence is a catch (#1677 review)
+    match = mutation.default_match
+    od = {"kind": "io_domain_overdrive", "refs": ["U1", "U2"], "net": "/TX"}
+    assert match(od, mu.expect)
+    assert not match(dict(od, refs=["U2", "U1"]), mu.expect)
+    ud = {"kind": "io_domain_underdrive", "refs": ["U2", "U1"], "net": "/RX"}
+    assert match(ud, mu.expect)
+    assert not match(dict(ud, refs=["U1", "U2"]), mu.expect)
+    # a level finding on another part on the old or the new rail is not
+    assert not match({"kind": "pin_level", "refs": ["U3"], "net": "+5V",
+                      "at": ["U3.7"]}, mu.expect)
+    assert match({"kind": "pin_level", "refs": ["U1"], "at": ["U1.4"]},
+                 mu.expect)
 
 
 def test_a_retied_strap_does_not_expect_the_rails():

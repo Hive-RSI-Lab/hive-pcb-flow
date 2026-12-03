@@ -954,7 +954,23 @@ def _net_states(net: str, ref: str, pin: str, nets: dict, comps: dict,
             why.append(m["ref"])
         elif not states:
             why.append(f"{m['ref']} to {far}")
+    if not states and all(_no_dc_path(m["ref"], comp_pins) for m in others):
+        # only capacitors and open buttons: the pin floats at DC (#1677)
+        states.add("dc_open")
+        why = [m["ref"] for m in others]
     return states, volts, why
+
+
+_SWITCH_RE = re.compile(r"^(SW|S|BTN|KEY)\d")
+
+
+def _no_dc_path(ref: str, comp_pins: dict[str, dict[str, str]]) -> bool:
+    """True when REF carries no DC current at rest: a capacitor, or a
+    switch whose pins sit on two nets (one throw, open until pressed)."""
+    if _part_kind(ref) == "C":
+        return True
+    return bool(_SWITCH_RE.match(ref or "")) and len(
+        set(comp_pins.get(ref, {}).values())) == 2
 
 
 def _spec_pins(spec: dict, ref: str, nets: dict,
@@ -1008,6 +1024,9 @@ def _pin_states(nets: dict, comps: dict,
                         name, ref, pnum, nets, comps, comp_pins, rails, own)
                     allow, forbid = (set(rule.get("allow") or ()),
                                      set(rule.get("forbid") or ()))
+                    if "open" in forbid:
+                        # a cap or a button alone floats it just the same
+                        forbid.add("dc_open")
                     if any(m["ref"] != ref and _base_type(m.get(
                             "pintype")) == "output"
                            for m in nets.get(name, [])):

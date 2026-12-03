@@ -58,7 +58,11 @@ class Mutant:
     connections involved) or `at` (the precise places, matched against a
     finding's `at`); `kinds`, when given, narrows it to those finding
     kinds. Name a big part in `at` by its place, not in `refs`, when the
-    fault touches one place on it.
+    fault touches one place on it. `by_kind` maps a finding kind to its
+    own `refs`/`nets`/`at`, which replace the mutant-wide ones for that
+    kind, and may add `ref_index`: only the finding's refs[ref_index]
+    counts (the part that plays one role in a finding naming two, as a
+    driver beside its receiver).
 
     `gone` names the parts the fault removed and `renamed` maps a
     connection the fault renamed (mutant name -> clean name). A clean
@@ -122,10 +126,17 @@ def default_match(f: dict, expect: dict) -> bool:
     kinds = expect.get("kinds")
     if kinds and f.get("kind") not in kinds:
         return False
+    own = (expect.get("by_kind") or {}).get(f.get("kind"))
+    if own is not None:
+        expect = own
     refs = set(expect.get("refs") or ())
     nets = set(expect.get("nets") or ())
     at = set(expect.get("at") or ())
-    return bool(refs & set(f.get("refs") or ())) or bool(
+    frefs = list(f.get("refs") or ())
+    if "ref_index" in expect:
+        i = int(expect["ref_index"])
+        frefs = frefs[i:i + 1] if -len(frefs) <= i < len(frefs) else []
+    return bool(refs & set(frefs)) or bool(
         at & set(f.get("at") or ())) or (
         f.get("net") is not None and f.get("net") in nets)
 

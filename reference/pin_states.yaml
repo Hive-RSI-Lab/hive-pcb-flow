@@ -10,6 +10,9 @@
 #
 # The rule reads each pin's net as a set of states:
 #   open        unconnected, no-connect, or nothing else on the net
+#   dc_open     only capacitors or a one-throw button besides the pin: no
+#               DC path, so it floats at rest. A rule that forbids open
+#               forbids dc_open too (an RC reset with its pull dropped)
 #   ground      a ground-named net, or a 0 ohm hop to one
 #   rail        a supply: a rail by name (+3V3, 5V), a power pin's net, or a
 #               0 ohm hop to one; its volts when the name or a power_out

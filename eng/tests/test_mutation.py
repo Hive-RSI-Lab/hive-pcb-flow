@@ -320,3 +320,16 @@ def test_a_finding_that_adds_a_place_to_clean_ones_is_new():
     assert not em._seen_clean({("alone", "U1.1"), ("alone", "U1.2")},
                               {("alone", "U1.2")})
     assert not em._seen_clean(set(), {("alone", "U1.2")})
+
+
+def test_by_kind_replaces_the_expectation_for_its_kind():
+    expect = {"refs": ["A"], "nets": ["n"], "kinds": ["k1", "k2"],
+              "by_kind": {"k2": {"refs": ["A"], "ref_index": 1}}}
+    assert em.default_match({"kind": "k1", "refs": ["B"], "net": "n"},
+                            expect)
+    # k2 has its own: the net no longer counts, and A must be second
+    assert not em.default_match({"kind": "k2", "refs": ["B"], "net": "n"},
+                                expect)
+    assert not em.default_match({"kind": "k2", "refs": ["A", "B"]}, expect)
+    assert em.default_match({"kind": "k2", "refs": ["B", "A"]}, expect)
+    assert not em.default_match({"kind": "k2", "refs": ["A"]}, expect)

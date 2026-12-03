@@ -36,7 +36,10 @@ A `defined` finding on a node with a momentary element (a button, an open
 jumper) is a warning: the part's internal pull, with the button, may be
 the datasheet circuit. A reset with only its capacitor or button and no
 pull is not flagged at all: that is the usual circuit of a part with an
-internal pull-up, and a reset held low is still caught by `level`.
+internal pull-up, and a reset held low is still caught by `level`. A
+part whose datasheet says the pin must not float (no internal pull) has
+a reference/pin_states.yaml row that forbids `open`, and that row flags
+the capacitor-only net as `dc_open`.
 No `defined` finding is raised when one solder jumper on the node reaches
 both a supply and ground: an address or select pad pair, its level picked
 at assembly.

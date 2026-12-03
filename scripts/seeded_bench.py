@@ -559,9 +559,19 @@ class RailUp(Op):
         moved = [pn for pn, n in _comp_pins(p)[ref].items() if n == net]
         for pn in moved:
             _move(q, ref, pn, net, dst)
-        return self._m(site, q, [ref], [net, dst],
-                       f"{ref} supply moved {net} -> {dst}",
-                       at=[f"{ref}.{pn}" for pn in moved])
+        at = [f"{ref}.{pn}" for pn in moved]
+        mu = self._m(site, q, [ref], [net, dst],
+                     f"{ref} supply moved {net} -> {dst}", at=at)
+        # only the moved part's own consequence counts: it now drives its
+        # receivers too high, its drivers now reach too low for it, or a
+        # finding names it; a finding on another part sharing a rail does
+        # not (#1677 review)
+        mu.expect["by_kind"] = {
+            "io_domain_overdrive": {"refs": [ref], "ref_index": 0},
+            "io_domain_underdrive": {"refs": [ref], "ref_index": 1},
+            "pin_level": {"refs": [ref], "at": at},
+            "abs_max": {"refs": [ref], "at": at}}
+        return mu
 
 
 class DropBusMember(Op):
