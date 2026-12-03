@@ -418,6 +418,7 @@ def test_a_point_that_stays_false_is_not_judged_and_left_out_of_mc():
     assert c["false_point"] == c["op_retried"] > 0
     assert "false operating point" in r["checks"][0]["note"]
     assert any("op_guard: false point: U1 inputs = -0.49 V" in e
+               and "after the seed and gminsteps" in e
                and "saturation on purpose" in e for e in r["run_errors"])
     fp = mc["false_point"]
     assert 0 < fp < 40
@@ -425,6 +426,18 @@ def test_a_point_that_stays_false_is_not_judged_and_left_out_of_mc():
     # the design saturates reads the same, and must not lift the yield
     assert mc["measures"]["vout"]["n"] == 40 - fp
     assert mc["yield"]["all"] == pytest.approx((40 - fp) / 40)
+
+
+def test_a_false_point_with_no_seed_says_no_seed_was_tried():
+    """Every point false: no seed exists, so the error says only the
+    gminsteps retries ran (#1717's review)."""
+    sol = FalseDC(divider, lambda p: True, None)
+    r = B.run_bench(spec(op_guard=GUARD), solver=sol, workers=1)
+    assert r["status"] == "error" and r["converge"]["op_rescued"] == 0
+    e = r["error"]
+    assert "op_guard: false point" in e and "no seed to retry with" in e
+    assert "the seed and" not in e
+    assert not any("v(inp)=4.9" in d for d in sol.seen)
 
 
 def test_a_linear_operating_point_is_not_flagged():
