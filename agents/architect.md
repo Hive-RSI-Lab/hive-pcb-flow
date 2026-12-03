@@ -38,9 +38,12 @@ output ASCII.
    Rogers + FR-4 hybrids are NOT sold (jlc_capabilities.yaml `not_offered`):
    put the RF on a 2-layer RO4350B board and the rest on FR-4, joined by
    coax, or take it to another fab. Name the stackup in `stackup.md`; every
-   later stage reads the laminate from the board. Put the stackup id on a
-   line under a heading with "Chosen" in it (`## Chosen stackup`): order_submit
-   reads the copper weight from that section and refuses an order without it.
+   later stage reads the laminate from the board. Put the chosen
+   `reference/stackups.yaml` id in the first heading with "Chosen" in it
+   (`## Chosen stackup: JLC2313_1.6`), keep that section to the choice and
+   put rejected stackups under their own heading: order_submit reads the
+   copper weight from that section (any id with `_2oz` in it sets 2 oz) and
+   refuses an order without it.
 4. `sheets.md` - hierarchical sheet plan: sheet name, its blocks, its
    interface nets (these become hier pins/labels at P4 and placement groups
    at P6), per-sheet refdes ranges (refs must be unique ACROSS sheets,
@@ -98,13 +101,15 @@ output ASCII.
   lost and why) - never average.
 - constraints.json keys not in the schema are dead weight; put prose in the
   md files.
-- The schema is the contract for what each key means, its units and which
-  check reads it. Don't read the flow's scripts to learn how a key is used:
-  on three bench runs of this brief (Dec 2026) the architect read 16 to 20
-  check scripts on two of them, which took 13 to 30 min, against 3 min on
-  the run that went by the schema. Read a script only when a design choice
-  you must make turns on something the schema leaves out, and then name
-  that gap under OPEN so the schema gets the line.
+- Learn what a constraints key means (units, which check reads it) from
+  the schema, and size with `scripts/eng_calc.py`: `copper` gives the
+  heatsink pour (or the vias) check_thermal will judge a part by, `trace`
+  the width check_current wants, both from the checks' own models. Running
+  the flow's tools is expected; reading their source to learn a key is
+  slow and is not. When a sizing choice turns on a check's model that
+  neither the schema nor eng_calc gives, read that check's model, name
+  the figure you used, and put the gap under OPEN (and where it disagrees
+  with research, say so there) so the schema gets the line.
 - The cost picture for checkpoint 1: rough part cost from research prices +
   the fab class (layer count, size estimate); order_quote does real numbers
   at P10.

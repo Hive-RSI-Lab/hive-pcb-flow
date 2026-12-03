@@ -239,6 +239,12 @@ weighed like any other report:
 - `scripts/eng_calc.py <divider|fb|rc|led|i2c|crystal|ldo|holdup|rpower>`:
   the same formulas (`lib/engcalc.py`) for a margin a review writes down,
   so the number cites a command anyone can re-run.
+- Sizing for the P8 checks: `eng_calc copper --power W [--dt C]
+  [--layers 2|4] [--area mm2] [--vias N]` calls check_thermal's own
+  theta-JA curve and via network (the area a rise needs, the theta of an
+  area, or the vias a 2-layer board needs once the pour saturates), and
+  `eng_calc trace --current A [--dt C] [--oz N]` check_current's IPC-2152
+  width, so the architect's figure is the one the layout is judged by.
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the

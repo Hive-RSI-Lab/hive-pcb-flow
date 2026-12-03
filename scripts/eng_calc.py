@@ -29,6 +29,15 @@ notation (4k7, 2.2u, 100n, 1M). Output is one JSON object.
             5.1); pi/T, real parts, MC: hwde rf_synth match
   line      --f 24G (--eeff 3.3 | --er 4.4 [--w 0.3 --h 0.2 [--t 0.035]
             [--bare]]) [--length 12.5]               wavelength, phase
+  copper    --power 0.6 [--dt 40] [--layers 2|4] [--area 300]
+            [--vias 9 [--drill 0.3] [--bottom 300]]  heatsink copper by
+            check_thermal's own model: the area a rise needs, or the
+            theta and rise of an area (2 layers: with a via array)
+  trace     --current 3 [--dt 10] [--oz 1 | --cu 0.035]
+                                                     min width by
+            check_current's own IPC-2152 table
+  (copper and trace call the P8 checks' functions, so the figure here
+  is the one the check will judge the layout by)
 
 The generic modes run any calc in eng/calcs (the domain-neutral core;
 `list` shows them with their parameters, parent law and source):
@@ -130,6 +139,91 @@ def pf(text: str) -> float:
     return v
 
 
+def copper(a) -> dict:
+    """Heatsink copper by check_thermal's own model (theta_ja, A_SAT,
+    the 2-layer via network): with --area, the theta and rise it gives;
+    without, the smallest area (top pour, any layer sum on 4+ layers)
+    that holds the rise to --dt, or how far short A_SAT leaves it."""
+    import check_thermal as ct
+    if a.power <= 0 or a.dt <= 0:
+        raise ValueError("copper needs --power and --dt above 0")
+    ml = a.layers >= 4
+    budget = a.dt / a.power                     # the theta the rise allows
+    model = ct.MODEL_ML if ml else ct.MODEL_2L
+    res = {"model": {"theta0_cw": model[0], "theta_floor_cw": model[1],
+                     "tau_mm2": model[2], "a_sat_mm2": ct.A_SAT_MM2,
+                     "multilayer": ml},
+           "theta_budget_cw": budget}
+
+    def network(a_top):
+        if ml or a.vias is None:
+            return None
+        bot = a.bottom if a.bottom is not None else a_top
+        r_v = ct.via_array_r_cw([a.drill] * int(a.vias))
+        return ct.theta_2l_network(min(a_top, ct.A_SAT_MM2),
+                                   min(bot, ct.A_SAT_MM2), r_v)
+
+    def theta_at(area):
+        th = ct.theta_ja(area, ml)
+        net = network(area)
+        return th if net is None else min(th, net)
+
+    if a.area is not None:
+        th = theta_at(a.area)
+        res.update(area_mm2=a.area, theta_cw=th, rise_c=a.power * th,
+                   meets_dt=a.power * th <= a.dt,
+                   counted_mm2=min(a.area, ct.A_SAT_MM2))
+        if a.area > ct.A_SAT_MM2:
+            res["note"] = (f"the check counts copper only up to "
+                           f"{ct.A_SAT_MM2:g} mm2 within "
+                           f"{ct.REACH_MM:.1f} mm of the part")
+        return res
+    th_sat = theta_at(ct.A_SAT_MM2)
+    if th_sat > budget:
+        best = ct.theta_2l_network(
+            ct.A_SAT_MM2, ct.A_SAT_MM2,
+            ct.via_array_r_cw([ct.BEST_VIA_DRILL_MM] * ct.VIA_BENEFIT_CAP))
+        res.update(area_mm2=None, theta_at_sat_cw=th_sat,
+                   rise_at_sat_c=a.power * th_sat, meets_dt=False)
+        if not ml:
+            res["theta_best_2l_cw"] = best
+            res["rise_best_2l_c"] = a.power * best
+            need = next((n for n in range(1, ct.VIA_BENEFIT_CAP + 1)
+                         if ct.theta_2l_network(
+                             ct.A_SAT_MM2, ct.A_SAT_MM2, ct.via_array_r_cw(
+                                 [a.drill] * n)) <= budget), None)
+            res["vias_needed_at_sat"] = need     # of --drill, both pours full
+        res["note"] = ("no copper area alone holds this rise: add a via "
+                       "array to a back pour (--vias), go to 4 layers, "
+                       "spread the power, or use a rated theta-JA")
+        return res
+    lo, hi = 0.0, ct.A_SAT_MM2
+    if theta_at(0.0) <= budget:
+        hi = 0.0
+    for _ in range(60):
+        if hi - lo < 0.01:
+            break
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if theta_at(mid) <= budget else (mid, hi)
+    res.update(area_mm2=hi, theta_cw=theta_at(hi),
+               rise_c=a.power * theta_at(hi), meets_dt=True,
+               reach_mm=ct.REACH_MM)
+    return res
+
+
+def trace(a) -> dict:
+    """Minimum trace width by check_current's own IPC-2152 table."""
+    import check_current as cc
+    if a.current <= 0 or a.dt <= 0:
+        raise ValueError("trace needs --current and --dt above 0")
+    cu = a.cu if a.cu is not None else a.oz * cc.OZ1_MM
+    if cu <= 0:
+        raise ValueError("trace needs copper thickness above 0")
+    return {"width_mm": cc.required_width_mm(a.current, a.dt, cu),
+            "cu_mm": cu, "dt_c": a.dt,
+            "width_1oz_10c_mm": cc.width_1oz_10c(a.current)}
+
+
 def calc(a) -> dict:
     c = a.cmd
     if c == "divider":
@@ -152,6 +246,10 @@ def calc(a) -> dict:
     if c == "crystal":
         return {"cl_pf": engcalc.crystal_load_pf(a.c1 * 1e12, a.c2 * 1e12,
                                                  a.stray * 1e12)}
+    if c == "copper":
+        return copper(a)
+    if c == "trace":
+        return trace(a)
     if c == "ldo":
         return engcalc.ldo_tj(a.vin, a.vout, a.iout, a.theta, a.ta, a.iq)
     if c == "holdup":
@@ -293,6 +391,12 @@ def main(argv=None) -> int:
     cmd("ldo", ("--vin", dict(req)), ("--vout", dict(req)),
         ("--iout", dict(req)), ("--theta", dict(req)),
         ("--ta", {"default": 25.0}), ("--iq", {"default": 0.0}))
+    cmd("copper", ("--power", dict(req)), ("--dt", {"default": 40.0}),
+        ("--layers", {"type": int, "default": 2}), ("--area", {"default": None}),
+        ("--vias", {"type": int, "default": None}),
+        ("--drill", {"default": 0.3}), ("--bottom", {"default": None}))
+    cmd("trace", ("--current", dict(req)), ("--dt", {"default": 10.0}),
+        ("--oz", {"default": 1.0}), ("--cu", {"default": None}))
     cmd("holdup", ("--c", dict(req)), ("--vstart", dict(req)),
         ("--vmin", dict(req)), ("--iload", dict(req)))
     cmd("rpower", ("--r", dict(req)), ("--v", dict(req)),
