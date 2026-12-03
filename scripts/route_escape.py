@@ -146,6 +146,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -1209,10 +1210,11 @@ def footprint_moves(before, after, refs: set[str] | None = None) -> list[dict]:
             continue
         (x0, y0), (x1, y1) = fb.get("at", (0, 0)), fa.get("at", (0, 0))
         a0, a1 = fb.get("angle", 0.0), fa.get("angle", 0.0)
-        if abs(x1 - x0) > 1e-4 or abs(y1 - y0) > 1e-4 or abs(a1 - a0) > 1e-3:
+        da = (a1 - a0 + 180.0) % 360.0 - 180.0   # -90 rewritten as 270 is 0
+        if abs(x1 - x0) > 1e-4 or abs(y1 - y0) > 1e-4 or abs(da) > 1e-3:
             out.append({"ref": ref, "dx_mm": round(x1 - x0, 4),
                         "dy_mm": round(y1 - y0, 4),
-                        "rot_deg": round(a1 - a0, 3)})
+                        "rot_deg": round(da, 3)})
     return out
 
 
@@ -1371,18 +1373,59 @@ def fan_one(ctx: dict, bga: bgalib.Bga, ep: dict, layers: list[str],
     return summary
 
 
-def nudge_caps(ctx: dict, clearance: float) -> list[dict]:
+CAP_REF = re.compile(r"^(C|R|FB)\d")   # KRT's --cap-prefix default
+HOLE_NUDGE_MARGIN = 0.005   # mm over the hole rule's copper gap (DRC rounding)
+
+
+def cap_nudge_passes(plans: list[dict], clearance: float,
+                     footprints: dict) -> list[dict]:
+    """The cap nudge's passes. KRT checks copper to copper at one clearance
+    for every cap; a fine via in the pad (#1252) also has a hole_clearance
+    rule, and its thin ring leaves the hole closer to a back-side cap pad
+    than the copper gap shows (linux-computer U401: 0.13 copper passed the
+    field's 0.1 while the holes sat 0.155-0.177 from C402/C408, under the
+    rule's 0.2). Each fine-via field whose hole rule needs more copper gap
+    than `clearance` gets a second pass at that gap, every cap outside the
+    field locked so the stricter gap moves no other part."""
+    passes = [{"clearance": round(clearance, 4), "lock": [], "for": []}]
+    need: dict[float, list] = {}
+    for p in plans:
+        fv = p["ep"].get("fine_via")
+        if not fv:
+            continue
+        ring = (fv["via_diameter"] - fv["via_drill"]) / 2
+        gap = fv["hole_clearance"] - ring
+        if gap > clearance + 1e-6:
+            need.setdefault(round(gap + HOLE_NUDGE_MARGIN, 4),
+                            []).append(p["bga"])
+    for gap, bgas in sorted(need.items()):
+        near = [field_region(b) for b in bgas]
+        lock = sorted(
+            ref for ref, fp in footprints.items() if CAP_REF.match(ref)
+            and not any(r.contains(Point(*fp.get("at", (0, 0))))
+                        for r in near))
+        passes.append({"clearance": gap, "lock": lock,
+                       "for": [b.ref for b in bgas]})
+    return passes
+
+
+def nudge_caps(ctx: dict, clearance: float,
+               plans: list[dict] | None = None) -> list[dict]:
     staged, work, krt = ctx["staged"], ctx["work"], ctx["krt"]
     before = geom.BoardGeom.from_file(staged)
-    out = work / f"{staged.stem}.capclear.kicad_pcb"
-    _run(krt, "place_fanout_clearance.py",
-         [str(staged), str(out), "--clearance", str(clearance),
-          "--board-edge-clearance", str(ctx["floors"]["edge_clearance"])],
-         ctx["timeout_s"], out.with_suffix(".log"))
-    if not out.is_file():
-        return []
-    shutil.copy2(out, staged)
-    _keep_sidecars(staged, ctx["pristine"])
+    passes = cap_nudge_passes(plans or [], clearance, before.footprints)
+    for i, ps in enumerate(passes):
+        tag = "capclear" if i == 0 else f"capclear{i}"
+        out = work / f"{staged.stem}.{tag}.kicad_pcb"
+        _run(krt, "place_fanout_clearance.py",
+             [str(staged), str(out), "--clearance", str(ps["clearance"]),
+              "--board-edge-clearance", str(ctx["floors"]["edge_clearance"])]
+             + (["--lock", *ps["lock"]] if ps["lock"] else []),
+             ctx["timeout_s"], out.with_suffix(".log"))
+        if not out.is_file():
+            continue
+        shutil.copy2(out, staged)
+        _keep_sidecars(staged, ctx["pristine"])
     return footprint_moves(before, geom.BoardGeom.from_file(staged))
 
 
@@ -1712,7 +1755,7 @@ def run(argv: list[str] | None = None):
     moved = []
     if not args.no_cap_nudge and not build:
         clr = min(p["ep"]["clearance"] for p in plans)
-        moved = nudge_caps(ctx, clr)
+        moved = nudge_caps(ctx, clr, plans)
 
     # grade against the board's real rules; rip what broke them
     def drc():

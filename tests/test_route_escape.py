@@ -1425,3 +1425,78 @@ def test_live_gate_trade_escapes_the_enclosed_2x2(tmp_path):
     tb = tdl.read(pcb, tdl.config(None))
     assert sum(1 for it in tb.items if it.kind == "via") == b["teardrops"]
     assert b["via_in_pad"]["filled"] >= 12 - 2 + 4
+
+
+# ---- row 291: the cap nudge keeps a fine via's hole rule ------------------
+
+FV = {"via_diameter": 0.25, "via_drill": 0.15, "hole_clearance": 0.2,
+      "hole_to_hole": 0.2}
+
+
+def _fine_plan(bg, fv=FV):
+    (b,) = bgalib.find_bgas(bg)
+    return [{"bga": b, "ep": {"fine_via": dict(fv)} if fv else {}}]
+
+
+def test_cap_nudge_adds_a_hole_rule_pass_for_a_fine_field_only(tmp_path):
+    """linux-computer U401: KRT's one cap nudge ran at the boards' 0.1
+    copper clearance, so C402/C408 kept back-side pads 0.13 mm (copper) from
+    U401's 0.25/0.15 in-pad vias - legal copper, but their holes sat
+    0.155-0.177 mm off, under the fine rule's 0.2 hole_clearance. Planted:
+    a fine-via field gets a second pass at 0.2 - 0.05 ring + margin, every
+    cap outside the field locked. Quiet twins: a dog-bone field, and a fine
+    via whose hole rule the copper clearance already covers, keep the one
+    pass."""
+    far = _back_cap("C9", 35.0, 35.0, "/CAPA", "/CAPB")
+    near = _back_cap("C1", 18.9, 13.0, "GND", "+3V3")
+    bg = geom.BoardGeom.from_file(board(tmp_path, extra=near + far))
+    p1, p2 = re_.cap_nudge_passes(_fine_plan(bg), 0.1, bg.footprints)
+    assert p1 == {"clearance": 0.1, "lock": [], "for": []}
+    assert p2["clearance"] == pytest.approx(0.155) and p2["for"] == ["U1"]
+    assert "C9" in p2["lock"] and "C1" not in p2["lock"]
+    # quiet: no fine via, or a hole rule the copper gap already keeps
+    assert re_.cap_nudge_passes(_fine_plan(bg, None), 0.1,
+                                bg.footprints) == [p1]
+    assert len(re_.cap_nudge_passes(_fine_plan(bg), 0.16,
+                                    bg.footprints)) == 1
+    assert len(re_.cap_nudge_passes(
+        _fine_plan(bg, {**FV, "hole_clearance": 0.15}), 0.1,
+        bg.footprints)) == 1
+
+
+def _hole_gap(pcb, ref, via_xy, drill):
+    bg = geom.BoardGeom.from_file(pcb)
+    pads = [p for p in bg.pads_of() if p.ref == ref]
+    return min(p.poly.distance(Point(*via_xy)) for p in pads) - drill / 2
+
+
+def _nudge_run(tmp_path, name, fv):
+    if env.find_kicad_cli() is None or env.find_krt() is None:
+        pytest.skip("needs kicad-cli + KRT")
+    # a 0.25/0.15 via on ball A1's site (18.0, 13.0); C1's GND pad 0.12 mm
+    # (copper) to its right - over the 0.1 copper floor, its hole 0.17 off
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    via = _via(18.0, 13.0, "/S0_0", "v-fine", 0.25, 0.15)
+    cap = _back_cap("C1", 18.895, 13.0, "GND", "+3V3")
+    pcb = board(tmp_path, name=name, extra=via + cap)
+    bg = geom.BoardGeom.from_file(pcb)
+    ctx = {"staged": pcb, "work": tmp_path, "krt": env.find_krt(),
+           "floors": {"edge_clearance": 0.3}, "timeout_s": 300,
+           "pristine": {}}
+    moved = re_.nudge_caps(ctx, 0.1, _fine_plan(bg, fv))
+    return pcb, moved
+
+
+def test_live_cap_nudge_clears_the_fine_via_hole(tmp_path):
+    """Planted: the hole-rule pass moves C1 until its pad is 0.2 mm from
+    the fine via's hole."""
+    pcb, moved = _nudge_run(tmp_path / "a", "fine", FV)
+    assert [m["ref"] for m in moved] == ["C1"], moved
+    assert _hole_gap(pcb, "C1", (18.0, 13.0), 0.15) >= 0.2 - 1e-3
+
+
+def test_live_cap_nudge_quiet_twin_leaves_the_cap(tmp_path):
+    """Quiet twin: the same board planned with no fine via keeps the one
+    0.1 copper pass, and C1 (0.12 copper) stays where it is."""
+    pcb, moved = _nudge_run(tmp_path / "b", "dog", None)
+    assert moved == [], moved
