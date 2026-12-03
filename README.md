@@ -10,6 +10,7 @@ An agent designs a PCB from a written brief: research, architecture, parts, sche
 - `tests/`: unit tests for the scripts (`test_env_lookups.py`: the lookups for the Hive's shared tools folder), and `tests/workarounds/`, the probes
 - `bin/pcb-flow`: runs the scripts in a Hive sandbox with the Hive's KiCad 10 and freerouting (`pcb-flow check` first)
 - `bin/pcb-flow usage-estimate`: what a board job posts before its first design step: each step of the full run, the model it plans, and what past board jobs on this Hive spent on that step (median and range), or "no data yet"; `state.py` marks each phase with the agent, thread and UTC time so later runs can be counted
+- `bin/pcb-flow connectors`: the Hive connectors (the JLCPCB sign-in, a reach channel, the fab's mail; not board connectors) each step of a board job needs, from `reference/step-connectors.json`; `state.py set-phase` lists a step's under `connectors_needed` as the run enters it, which is when the run asks the person for them (a setup card), and no earlier
 - The first board made with it: [boards/hwde-led-test/](boards/hwde-led-test/)
 - [docs/errata-corpus.md](docs/errata-corpus.md): public boards whose rev B fixed a rev A defect, and which of those defects pcb-flow's checks catch on rev A (`bin/pcb-flow errata_corpus fetch|run|table`)
 - [docs/miss-taxonomy.md](docs/miss-taxonomy.md): the corpus misses grouped by the check that would see them, ranked by count times how much of a board the check judges

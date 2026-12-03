@@ -46,6 +46,10 @@
 #                         design step: each step's planned model and what past
 #                         board jobs here spent on it, "no data yet" for a step
 #                         none reached (bin/usage_estimate.py; stdlib, no venv)
+#   pcb-flow connectors [--phase P] [--json]  the Hive connectors (accounts,
+#                         channels) each board step needs; a run asks for one
+#                         only when it reaches that step (bin/connectors.py;
+#                         stdlib, no venv)
 #   pcb-flow fpfix --lib DIR.pretty | --pcb BOARD  repair footprints (courtyard,
 #                         attr, body text...); it lives in scripts/lib/fpfix.py,
 #                         since other scripts import it as fpfix
@@ -127,6 +131,11 @@ fi
 if [ "${1:-}" = usage-estimate ]; then
 	shift
 	exec python3 "$here/bin/usage_estimate.py" "$@"
+fi
+# connectors prints reference/step-connectors.json (stdlib python, no venv).
+if [ "${1:-}" = connectors ]; then
+	shift
+	exec python3 "$here/bin/connectors.py" "$@"
 fi
 # The score measures pcb-flow as it is, not as its shims patch it: every shim is
 # off for it and for the gates it runs.

@@ -75,8 +75,11 @@ roles in CROSS_SPAWN_ROLES may be spawned. Past the stage's count it still
 spawns, with `over: true`, a `warning` and a `cross_spawn_over` event: the
 agent judges whether a third look upstream is worth it.
 
-`set-phase` records where the run is; it never refuses. Advancing past a gate
-phase whose gate has no recorded result (U16 - bb-buck reached P9 with six
+`set-phase` records where the run is; it never refuses. Entering a step that
+needs a Hive connector (reference/step-connectors.json: the JLCPCB sign-in at
+P10's quote, a reach channel and the fab's mail once the board is out) adds
+`connectors_needed` to its result; that is when the run asks for them.
+Advancing past a gate phase whose gate has no recorded result (U16 - bb-buck reached P9 with six
 passing gate reports on disk and `gates: {}` in state) comes back as a
 `gate_coverage` warning and a `phase_ungated` history event naming the gates,
 so the gap is visible to whoever reads the run; what a release needs is the
@@ -133,6 +136,9 @@ import safelib  # noqa: E402
 import bringuplib  # noqa: E402
 import statelib  # noqa: E402
 from checklib import CheckError  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
+import connectors  # noqa: E402  (stdlib: the step -> Hive connector table)
 
 SCRIPT = "state"
 VERSION = 2
@@ -1170,8 +1176,16 @@ def _check_pin(st: "State", args) -> None:
 def _mutate(st: "State", args, result: dict):
 
     if args.cmd == "set-phase":
+        prev = st.data.get("phase")
         warnings = st.set_phase(args.phase, require_gates=not args.force)
         result["phase"] = args.phase
+        if prev != args.phase:
+            # G5c: the Hive connectors this step needs, as the run enters it
+            # and never before (reference/step-connectors.json). Re-setting
+            # the same phase lists nothing, so a resumed step asks nothing twice.
+            need = connectors.needed(args.phase)
+            if need:
+                result["connectors_needed"] = need
         if warnings:
             result["warnings"] = warnings
     elif args.cmd == "record-gate":
