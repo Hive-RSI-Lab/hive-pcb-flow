@@ -1185,3 +1185,60 @@ def test_maze_retries_stop_at_the_finish_deadline():
     assert "deadline_skipped" not in f
     assert route_auto._maze_wide_rip(maze, f, later) is not None
     assert calls[-1] == (True, route_auto.WIDE_RIP_NETS)
+
+
+_DSN6 = ("(pcb x\n  (resolution um 10)\n  (unit um)\n  (structure\n"
+         + "".join(f"    (layer {ly} (type signal))\n" for ly in
+                   ("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"))
+         + "    (rule (width 100) (clearance 100))\n  )\n"
+         "  (library)\n)\n")
+
+
+def test_hdi_sites_hold_the_fine_fields_microvia_landings(tmp_path,
+                                                          monkeypatch):
+    """#1708: on an HDI build with no spans offered, every netted ball of a
+    0.5 mm field whose pad holds no via gets a keepout on In1 (F.Cu-In1
+    microvia, 0.25 + 2 x 0.1 clearance); a ball holding its via is left."""
+    from test_route_escape import _via, board
+    hd = "JLCH06161HN1-1078"
+    entry = route_auto.hdilib.load_stackups()[hd]
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: (hd, entry))
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="h6")
+    bg = geom.BoardGeom.from_file(pcb)
+    balls = [p for p in bg.pads_of() if p.ref == "U1" and p.net]
+    x, y = balls[0].center
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="h6v",
+                extra=_via(x, y, balls[0].net, "vip", size=0.25, drill=0.1))
+    bg = geom.BoardGeom.from_file(pcb)
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN6)
+    got = route_auto._dsn_hdi_sites(dsn, bg)
+    assert got == {"balls": {"U1": len(balls) - 1},
+                   "keepouts": len(balls) - 1}
+    text = dsn.read_text()
+    assert text.count('(circle In1.Cu 450.0 ') == len(balls) - 1
+    assert "(circle F.Cu" not in text and "(circle In4.Cu" not in text
+    assert f"{x * 1000:.1f} {-y * 1000:.1f}))" not in text
+
+
+def test_hdi_sites_quiet_on_standard_coarse_or_offered_builds(tmp_path,
+                                                             monkeypatch):
+    """Quiet twins: a standard build, a 0.8 mm field and a build whose
+    spans Freerouting is offered leave the DSN alone."""
+    from test_route_escape import board
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN6)
+    fine = geom.BoardGeom.from_file(
+        board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="f6"))
+    assert route_auto._dsn_hdi_sites(dsn, fine) == {}
+    hd = "JLCH06161HN1-1078"
+    entry = route_auto.hdilib.load_stackups()[hd]
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: (hd, entry))
+    coarse = geom.BoardGeom.from_file(
+        board(tmp_path, pitch=0.8, pad=0.35, layers=6, name="c6"))
+    assert route_auto._dsn_hdi_sites(dsn, coarse) == {}
+    monkeypatch.setattr(route_auto, "OFFER_SPANS", True)
+    assert route_auto._dsn_hdi_sites(dsn, fine) == {}
+    assert dsn.read_text() == _DSN6

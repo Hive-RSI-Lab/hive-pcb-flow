@@ -524,6 +524,63 @@ def _via_keep(v: ViaItem, segs, pads, fillfn, tol, vias=()) -> bool:
     return False
 
 
+def find_one_layer_vias(segs, vias, pads, fillfn, tol=TOL
+                        ) -> tuple[list[str], list[dict]]:
+    """Vias whose copper joins only on one layer (KiCad's via_dangling:
+    "connected on only one layer"), each with the route_edit add_track ops
+    that keep what it joined together once it goes (#1709). Such a via is
+    an escape's dog-bone whose inner route was never made, while a later
+    route met its pad on the escape's own layer (/A1_3 on the polarity
+    board). Every same-net track on that layer that meets the via's pad
+    gets a short track from its nearest point to the via's centre, at its
+    own width: copper inside the via's pad, so no clearance gets smaller.
+    Left alone: a via that meets a fill, another via (an HDI stack), a pad,
+    or fewer than two tracks, and one without a uuid (an anchor). Returns
+    (via uuids, add_track ops)."""
+    gone: list[str] = []
+    ops: list[dict] = []
+    for v in vias:
+        if not v.uuid or any(_fill_touches(fillfn, v.net, ly, v.at, tol)
+                             for ly in v.layers):
+            continue
+        r = v.size / 2.0 + tol
+        pt = Point(v.at)
+        if any(pd.net == v.net and set(pd.layers) & set(v.layers)
+               and pd.poly.distance(pt) <= r for pd in pads):
+            continue
+        if any(o is not v and o.net == v.net and set(o.layers) & set(v.layers)
+               and math.dist(o.at, v.at) <= r + o.size / 2.0 for o in vias):
+            continue
+        hits = [s for s in segs if s.net == v.net and s.layer in v.layers
+                and _pt_seg_dist(v.at, s.a, s.b) <= r + s.width / 2.0]
+        if len(hits) < 2 or len({s.layer for s in hits}) != 1:
+            continue
+        add = []
+        for s in hits:
+            q = _nearest_on(v.at, s.a, s.b)
+            if math.dist(q, v.at) > 1e-4:
+                if math.dist(q, v.at) > v.size / 2.0:
+                    break          # the track meets the pad only by its width
+                add.append({"op": "add_track",
+                            "start": [round(q[0], 6), round(q[1], 6)],
+                            "end": [v.at[0], v.at[1]], "width": s.width,
+                            "layer": s.layer, "net": v.net})
+        else:
+            gone.append(v.uuid)
+            ops += add
+    return gone, ops
+
+
+def _nearest_on(p, a, b) -> tuple[float, float]:
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-18:
+        return (ax, ay)
+    t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / l2))
+    return (ax + t * dx, ay + t * dy)
+
+
 def find_dangling(segs, vias, pads, fillfn, arcs=(), tol=TOL,
                   cap=DANGLING_CAP, trims: dict | None = None
                   ) -> tuple[list[str], list[str]]:

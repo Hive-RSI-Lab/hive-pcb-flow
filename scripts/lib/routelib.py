@@ -1976,6 +1976,34 @@ def dsn_npth_keepouts(dsn_text: str, holes: list[dict], margin_mm: float
     return text, len(holes)
 
 
+def dsn_site_keepouts(dsn_text: str, sites: list[tuple],
+                      name: str = "aiee_hdi_site") -> tuple[str, int]:
+    """Put a round keepout on one layer at each site: [(layer, diameter mm,
+    x, y)] in board mm. A layer the DSN doesn't declare is skipped. Used to
+    hold a fine BGA's microvia landing sites free on an HDI build (#1708):
+    Freerouting gets no microvia spans, so it would run other nets across
+    the field on the layers the finish's microvias-in-pad land on. Returns
+    (text, keepouts added); anything not in um comes back unchanged."""
+    if not sites or not re.search(r"\(unit\s+um\)", dsn_text):
+        return dsn_text, 0
+    scan = _parser_blanked(dsn_text)
+    span = _structure_span(scan)
+    if span is None:
+        return dsn_text, 0
+    s, e = span
+    layers = set(re.findall(
+        r"\(layer\s+(\S+)\s+\(type\s+(?:signal|power|mixed)\)", scan[s:e]))
+    lines = [f'    (keepout "{name}" (circle {ly} {d * 1000:.1f} '
+             f'{x * 1000:.1f} {-y * 1000:.1f}))'
+             for ly, d, x, y in sites if ly in layers and d > 0]
+    if not lines:
+        return dsn_text, 0
+    close = e - 1
+    text = dsn_text[:close].rstrip() + "\n" + "\n".join(lines) + "\n  " \
+        + dsn_text[close:]
+    return text, len(lines)
+
+
 def edge_segments(rings, tol_mm: float = 0.01) -> list[tuple]:
     """Each board-edge segment once: rings are point lists (mm) of the
     outline faces, exterior and windows alike (a ring is simplified to

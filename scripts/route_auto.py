@@ -88,6 +88,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import os
 import re
 import shutil
@@ -335,6 +336,63 @@ def _dsn_hole_rules(staged: Path, dsn: Path, bg: geom.BoardGeom) -> dict:
             "npth_keepouts": kept_out, "npth_margin_mm": margin,
             "edge_keepouts": edge_out, "edge_margin_mm": edge_m,
             **({"hdi_build": build, "via_spans_offered": added} if build else {})}
+
+
+def _dsn_hdi_sites(dsn: Path, bg: geom.BoardGeom) -> dict:
+    """On an HDI build whose spans Freerouting isn't offered (OFFER_SPANS),
+    hold every fine BGA's microvia landing sites free (#1708). Freerouting
+    can't drop a ball of a <= 0.5 mm field (bgalib.FINE_PITCH_MM) to an
+    inner layer, so the finish does it with a microvia in the pad; but
+    Freerouting sees an empty field on the inner layers and runs other
+    nets' tracks across it, and on the HDI copy of the polarity board
+    that left 4 balls with no landing. So each netted ball whose pad holds
+    no via gets a round keepout on every layer the build reaches from the
+    ball's side by one blind, buried or micro span (the landing of the
+    ball's own via): the via's pad plus the class clearance each side. Standard builds, coarser fields
+    and fields whose balls already hold their vias get none. Returns the
+    facts."""
+    import bgalib
+    build, entry = hdilib.board_build(bg)
+    if not build or OFFER_SPANS:
+        return {}
+    cu = list(bg.copper_layers)
+    spans = hdilib.spans_of(entry, cu, caps=hdilib.load_hdi_caps())
+    text = dsn.read_text(encoding="utf-8")
+    clrs = routelib.dsn_class_clearances(text)
+    clr = (min(clrs) / 1000.0) if clrs else 0.1
+    vias = list(bg.vias_of())
+    sites: list[tuple] = []
+    refs: dict[str, int] = {}
+    for b in bgalib.find_bgas(bg):
+        if b.pitch > bgalib.FINE_PITCH_MM + 1e-6 or b.layer not in cu:
+            continue
+        start = cu.index(b.layer)
+        reach = {}
+        for k in range(len(cu)):
+            st = None if k == start else hdilib.stack_to(spans, start, k)
+            # the first span's layers only: where a ball's own via lands
+            on = [s for s in (st or [])[:1] if s.touches(k)] \
+                if st and len(st) == 1 else []
+            if on:
+                reach[cu[k]] = max(s.size for s in on) + 2 * clr
+        if not reach:
+            continue
+        r = b.pad_d / 2
+        n = 0
+        for pd in bg.pads_of():
+            if pd.ref != b.ref or not pd.net or pd.number not in b.nets:
+                continue
+            x, y = pd.center
+            if any(math.hypot(v.at[0] - x, v.at[1] - y) <= r for v in vias):
+                continue
+            sites += [(ly, d, x, y) for ly, d in reach.items()]
+            n += 1
+        if n:
+            refs[b.ref] = n
+    text, added = routelib.dsn_site_keepouts(text, sites)
+    if added:
+        dsn.write_text(text, encoding="utf-8")
+    return {"balls": refs, "keepouts": added} if added else {}
 
 
 def _ses_restore(ses: Path, grown: dict) -> None:
@@ -801,6 +859,7 @@ def route_probe(pcb: Path, *, passes: int = 4, timeout_s: int = 180,
     _dsn_track_bans(staged, dsn, bg)
     _dsn_courtyards(staged, dsn)
     _dsn_hole_rules(staged, dsn, bg)
+    _dsn_hdi_sites(dsn, bg)
     merged = _dsn_merge_wires(dsn)
     _dsn_barriers(staged, dsn)
     facts = routelib.run_freerouting(
@@ -1483,6 +1542,7 @@ def run(argv: list[str] | None = None):
     dsn_courtyards = _dsn_courtyards(staged, dsn)
     hole_rules = _dsn_hole_rules(staged, dsn, bg)
     grown = hole_rules.pop("grown")
+    dsn_hdi_sites = _dsn_hdi_sites(dsn, bg)
     dsn_wires_merged = _dsn_merge_wires(dsn)
     fixed = routelib.dsn_fixed_copper(dsn.read_text(encoding="utf-8"))
     dsn_barriers = _dsn_barriers(staged, dsn)
@@ -1856,6 +1916,7 @@ def run(argv: list[str] | None = None):
             "dsn_layer_widths": dsn_layer_widths,
             "dsn_track_bans": dsn_track_bans,
             "dsn_barriers": dsn_barriers,
+            **({"dsn_hdi_sites": dsn_hdi_sites} if dsn_hdi_sites else {}),
             "dsn_hole_rules": hole_rules,
             "dsn_wires_merged": dsn_wires_merged,
             "krt_finish": finish_facts,

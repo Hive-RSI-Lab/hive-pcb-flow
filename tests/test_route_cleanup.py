@@ -143,6 +143,46 @@ def test_via_with_single_track_and_no_fill_removed():
     assert gone_s == ["s1"]  # the stub follows once its via is gone
 
 
+def test_via_met_on_one_layer_only_goes_with_a_join():
+    """#1709 (/A1_3 on the polarity board): an escape via whose inner route
+    was never made, met on F.Cu by the escape stub and by a later track that
+    runs over its pad. It goes; each track gets a short join to its centre
+    so the two pieces stay one."""
+    segs = [S("stub", (0, 0), (2, 0), width=0.2),
+            S("later", (2.1, 1), (2.1, -1), width=0.2)]
+    vias = [V("v1", (2, 0))]
+    gone, ops = rcl.find_one_layer_vias(segs, vias, [], EMPTY)
+    assert gone == ["v1"]
+    assert ops == [{"op": "add_track", "start": [2.1, 0.0], "end": [2, 0],
+                    "width": 0.2, "layer": "F.Cu", "net": "N"}]
+
+
+def test_via_met_on_two_layers_or_held_stays():
+    """Quiet twins: a via met on two layers joins them; one met by a single
+    track is find_dangling's; one in a fill, on a pad, in an HDI stack, met
+    only by a track's width, or without a uuid stays."""
+    two = [S("stub", (0, 0), (2, 0)), S("b", (2, 0), (4, 0), layer="B.Cu")]
+    assert rcl.find_one_layer_vias(two, [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    segs = [S("stub", (0, 0), (2, 0), width=0.2),
+            S("later", (2.1, 1), (2.1, -1), width=0.2)]
+    assert rcl.find_one_layer_vias(segs[:1], [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    fill = lambda net, layer: box(1.5, -0.5, 2.5, 0.5)  # noqa: E731
+    assert rcl.find_one_layer_vias(segs, [V("v1", (2, 0))], [], fill) \
+        == ([], [])
+    assert rcl.find_one_layer_vias(segs, [V("v1", (2, 0))],
+                                   [PD((2, 0), half=0.2)], EMPTY) == ([], [])
+    stack = [V("v1", (2, 0), layers=("F.Cu", "In1.Cu")),
+             V("v2", (2, 0), layers=("In1.Cu", "In2.Cu"))]
+    assert rcl.find_one_layer_vias(segs, stack, [], EMPTY) == ([], [])
+    edge = [segs[0], S("later", (2.38, 1), (2.38, -1), width=0.2)]
+    assert rcl.find_one_layer_vias(edge, [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    assert rcl.find_one_layer_vias(segs, [V("", (2, 0))], [], EMPTY) \
+        == ([], [])
+
+
 def test_via_in_same_net_fill_kept():
     pads = [PD((0, 0))]
     segs = [S("s1", (0, 0), (2, 0))]

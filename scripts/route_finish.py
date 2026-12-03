@@ -3102,6 +3102,17 @@ def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
     net_of = {x.uuid: x.net for x in segs + vias if x.uuid}
     ops = ([{"op": "remove", "uuid": u} for u in gone_s + gone_v]
            + route_cleanup.trim_ops(segs, trims))
+    # a via left joining copper on one layer only goes too, its pad's
+    # joint kept by a track to its centre (#1709)
+    out_s, out_v = set(gone_s), set(gone_v)
+    live = [dataclasses.replace(x, a=tuple(trims[x.uuid][0]),
+                                b=tuple(trims[x.uuid][1]))
+            if x.uuid in trims else x for x in segs if x.uuid not in out_s]
+    one_v, joins = route_cleanup.find_one_layer_vias(
+        live, [x for x in vias if x.uuid not in out_v], pads, fillfn)
+    if one_v:
+        ops += [{"op": "remove", "uuid": u} for u in one_v] + joins
+        facts[key + "_one_layer_vias"] = len(one_v)
     if not ops:
         return 0, cur
     back = staged.with_name("predangle_" + key + "_" + staged.name)
@@ -3121,7 +3132,8 @@ def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
         a_un = unconnected_by_net(after)
         grew = sorted(n for n in a_un if a_un[n] > b_un.get(n, 0))
         if grew and sum(a_un.values()) > sum(b_un.values()):
-            ops = [o for o in ops if net_of[o["uuid"]] not in set(grew)]
+            ops = [o for o in ops
+                   if net_of.get(o.get("uuid"), o.get("net")) not in set(grew)]
             facts[key + "_nets_kept"] = grew
             after = attempt(ops) if ops else cur
         a_err = err_counts(after)
@@ -3130,7 +3142,7 @@ def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
                                       for k, v in a_err.items()):
             shutil.copy2(back, staged)
             return 0, cur
-        return len({o["uuid"] for o in ops}), after
+        return len({o["uuid"] for o in ops if "uuid" in o}), after
     except CheckError as exc:
         shutil.copy2(back, staged)
         facts[key + "_error"] = str(exc)[:200]
