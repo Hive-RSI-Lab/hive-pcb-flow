@@ -1206,3 +1206,73 @@ def test_rail_by_netclass_or_constraints_not_by_name(tmp_path):
     pcb.with_suffix(".kicad_pro").unlink()
     payload, kinds = _run(pcb, {"power": [{"net": "MAIN_SUPPLY"}]})
     assert payload["status"] == "pass", kinds
+
+
+def test_rail_decoupled_only_at_the_floor_says_so(tmp_path):
+    # G9 follow-up: a lone 10 nF is the weakest decoupling that clears
+    payload, kinds = _run(_pcb(tmp_path, _supply("+12V", "10n")))
+    assert payload["status"] == "pass", kinds
+    assert payload["not_judged"] == [
+        "J1 pin 1 (+12V): supply pin, decoupled by C1 10n, at the 10 nF floor"]
+
+
+# G10: a two-way TVS (KiCad D_TVS: pins A1 / A2, no K) is a clamp when one
+# pin is on ground and a voltage in its Value or its listing shows a TVS.
+SOD = "Diode_SMD:D_SOD-323"
+
+
+def _two_way(value: str, a1_net="GND", props: dict | None = None) -> str:
+    """D18 at x = 8: A2 on SIG at (8, 10), A1 on `a1_net` at (8, 12)."""
+    body = (f'(pad "1" smd rect (at 0 2) (size 1 1) (layers "F.Cu") '
+            f'(net "{a1_net}") (pinfunction "A1_1")) '
+            f'(pad "2" smd rect (at 0 0) (size 1 1) (layers "F.Cu") '
+            f'(net "SIG") (pinfunction "A2_2"))')
+    extra = "".join(f'    (property "{k}" "{v}" (at 0 0 0) (layer "F.Fab"))\n'
+                    for k, v in (props or {}).items())
+    return (f'  (footprint "{SOD}" (at 8 10) (layer "F.Cu")\n'
+            f'    (property "Reference" "D18" (at 0 0 0) (layer "F.SilkS"))\n'
+            f'    (property "Value" "{value}" (at 0 0 0) (layer "F.Fab"))\n'
+            f'{extra}    {body})\n')
+
+
+def _tvs_board(tmp_path, d: str) -> Path:
+    return _pcb(tmp_path, J1 + U1 + d + _seg(5, 10, 8, 10)
+                + _seg(8, 10, 30, 10) + _via(8, 13))
+
+
+@pytest.mark.parametrize("value", ["20V", "5V0", "3.3V"])
+def test_two_way_tvs_to_ground_is_a_clamp(tmp_path, value):
+    payload, kinds = _run(_tvs_board(tmp_path, _two_way(value)))
+    assert payload["status"] == "pass", kinds
+    c = payload["checked"][0]
+    assert c["two_way_tvs"] == ["D18"]
+    line = c["lines"][0]
+    assert line["clamp"] == "D18"
+    assert line["clamp_two_way"] == "A1/A2 pins and a voltage in the Value"
+
+
+def test_two_way_tvs_by_its_listing_is_a_clamp(tmp_path):
+    d = _two_way("SD20", props={
+        "Description": "Bidirectional transient-voltage-suppression diode"})
+    payload, kinds = _run(_tvs_board(tmp_path, d))
+    assert payload["status"] == "pass", kinds
+    assert payload["checked"][0]["lines"][0]["clamp_two_way"] == (
+        "the part listing says bidirectional TVS")
+
+
+def test_two_way_tvs_between_two_signals_stays_judged(tmp_path):
+    # planted twin: the same A1/A2 part from SIG to SIG2, not to ground
+    payload, kinds = _run(_tvs_board(tmp_path, _two_way("20V", "SIG2")))
+    assert kinds == {"esd_unclamped"}
+    assert payload["checked"][0]["two_way_tvs"] == []
+    assert "not_judged" not in payload
+
+
+@pytest.mark.parametrize("value", ["D", "BAV99", "1N4148"])
+def test_a1_a2_diode_with_no_tvs_sign_is_not_judged(tmp_path, value):
+    # a plain A1/A2 diode to ground is no proof of a clamp: not cleared
+    payload, kinds = _run(_tvs_board(tmp_path, _two_way(value)))
+    assert "esd_unclamped" not in kinds
+    assert payload["checked"][0]["two_way_tvs"] == []
+    assert payload["not_judged"] == [
+        "J1 pin 1 (SIG): two-way diode D18 to ground, not shown to be a TVS"]

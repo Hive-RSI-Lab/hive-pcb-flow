@@ -67,7 +67,16 @@ not enough: the rail must also carry a two-pin capacitor of at least
 DECOUPLE_MIN_F to ground on the board (its decoupling or bulk C, which
 takes the strike's charge with the regulator's output). Such a pin is
 recorded not judged ("supply pin, decoupled by C5") and listed in the
-report's not_judged. A rail-named net with no C to ground stays judged.
+report's not_judged; when the net's largest such C is at the floor, the
+note says so ("decoupled by C2 10nF, at the 10 nF floor"). A rail-named
+net with no C to ground stays judged.
+
+A two-way TVS (G10): a two-pin D part whose pins are named A1 / A2 (KiCad's
+D_TVS symbol, no K) with a voltage in its Value ("20V"), or whose listing
+(description or datasheet field) says bidirectional TVS, is a clamp when
+one of its pins is on ground. Between two signals it is no clamp. An A1/A2
+diode to ground that neither shows to be a TVS leaves the line not judged
+("two-way diode D18 to ground, not shown to be a TVS"), not cleared.
 
 Findings:
   esd_unclamped        error: a signal line with no clamp (undecoupled power lines:
@@ -295,6 +304,17 @@ STRIKE_F = 150e-12
 # usual decoupling is 100 nF, bulk 1 uF and up)
 DECOUPLE_MIN_F = 10e-9
 
+# A two-way TVS (G10): KiCad's D_TVS symbol names its pins A1 / A2 (no K).
+# Those pins with a voltage in the Value ("20V", "5V0"), or a part listing
+# (description or datasheet field) that says bidirectional TVS, make it a
+# clamp, but only when one pin is on ground: the same part between two
+# signals clamps nothing to ground.
+TWO_WAY_PIN_RE = re.compile(r"^A([12])(?:_\d+)?$", re.I)
+VOLT_VALUE_RE = re.compile(r"(?<![A-Z.])\d+(?:[.,]\d+)?V\d*(?![A-Z])", re.I)
+BIDIR_TVS_RE = re.compile(
+    r"bi-?directional.{0,40}(?:TVS|transient[- ]voltage[- ]suppress)|"
+    r"(?:TVS|transient[- ]voltage[- ]suppress).{0,40}bi-?directional", re.I)
+
 # IEC 61000-4-2:2008 Table 3: 3.75 A per kV first peak, 0.8 ns 10-90 rise
 AMPS_PER_KV = 3.75
 RISE_S = 0.8e-9
@@ -342,11 +362,12 @@ def rail_nets(pcb: Path, constraints: dict | None, nets) -> set:
     return out
 
 
-def decoupling_cap(bg, net: str) -> str | None:
+def decoupling_cap(bg, net: str) -> tuple[str, bool] | None:
     """A two-pin capacitor of at least DECOUPLE_MIN_F from `net` to ground
-    (the smallest ref, for a stable report), or None."""
+    (the smallest ref, for a stable report) and whether the net's largest
+    such C sits at the floor (the weakest case), or None."""
     from check_decoupling import parse_farads
-    refs = []
+    refs, biggest = [], 0.0
     for p in bg.pads_of(net):
         if not CAP_REF_RE.match(p.ref):
             continue
@@ -357,7 +378,11 @@ def decoupling_cap(bg, net: str) -> str | None:
         f = parse_farads(bg.footprints.get(p.ref, {}).get("value"))
         if f is not None and f >= DECOUPLE_MIN_F:
             refs.append(p.ref)
-    return min(refs, key=lambda r: (len(r), r)) if refs else None
+            biggest = max(biggest, f)
+    if not refs:
+        return None
+    return (min(refs, key=lambda r: (len(r), r)),
+            biggest <= DECOUPLE_MIN_F * 1.001)
 
 
 def fp_text(fp: dict) -> str:
@@ -438,6 +463,32 @@ def is_clamp(fp: dict, extra: set, ref: str) -> bool:
     text = " ".join([fp.get("value") or "", fp.get("lib") or ""] +
                     [str(v) for v in (fp.get("props") or {}).values()])
     return bool(CLAMP_RE.search(text))
+
+
+def two_way_diode(bg, ref: str) -> dict | None:
+    """A two-pin D part read as a two-way TVS (G10): {"to_ground", "a1a2",
+    "tvs", "by"}, or None when it is no two-pin diode or shows neither A1/A2
+    pins nor a bidirectional-TVS listing. `tvs` is what proves it a TVS:
+    the A1/A2 pins with a voltage in the Value, or the listing."""
+    if not ref.upper().startswith("D"):
+        return None
+    two = bg.pads_of(ref=ref)
+    if len(two) != 2:
+        return None
+    fp = bg.footprints.get(ref) or {}
+    pins = {m.group(1) for m in (TWO_WAY_PIN_RE.match(p.pinfunction or "")
+                                 for p in two) if m}
+    a1a2 = pins == {"1", "2"}
+    listing = " ".join(str(v) for v in (fp.get("props") or {}).values())
+    by = None
+    if a1a2 and VOLT_VALUE_RE.search(fp.get("value") or ""):
+        by = "A1/A2 pins and a voltage in the Value"
+    elif BIDIR_TVS_RE.search(listing):
+        by = "the part listing says bidirectional TVS"
+    if not a1a2 and not by:
+        return None
+    return {"to_ground": sum(is_ground(p.net) for p in two) == 1,
+            "a1a2": a1a2, "tvs": by is not None, "by": by}
 
 
 # ----------------------------------------------------------- the net graph
@@ -1213,6 +1264,18 @@ def check(pcb: Path, constraints: dict | None = None,
     rails = rail_nets(pcb, constraints, bg.nets)
     fps = bg.footprints
     clamps = {r for r, fp in fps.items() if is_clamp(fp, extra_clamps, r)}
+    two_way, two_way_unproven = {}, set()
+    for r in sorted(fps):
+        if r in clamps:
+            continue
+        d = two_way_diode(bg, r)
+        if not d or not d["to_ground"]:
+            continue    # between two signals it clamps nothing to ground
+        if d["tvs"]:
+            two_way[r] = d["by"]
+            clamps.add(r)
+        else:
+            two_way_unproven.add(r)
     conns, skipped, by_fp, b2b = [], [], [], []
     old_hdr, modules, crystals, tagconnect = [], [], [], []
     for r in sorted(fps):
@@ -1354,13 +1417,31 @@ def check(pcb: Path, constraints: dict | None = None,
                     not_judged.append(f"{ref} pin {cp.number} ({net}): {why}")
                     continue
                 if power or is_power(_leaf(net)) or net in rails:
-                    dc = decoupling_cap(bg, net)
-                    if dc:
+                    dcap = decoupling_cap(bg, net)
+                    if dcap:
+                        dc, floor = dcap
                         why = f"supply pin, decoupled by {dc}"
+                        if floor:
+                            # the only C is at the floor: say so, so a
+                            # reviewer sees the weakest case
+                            why += (f" {fps[dc].get('value')}, at the "
+                                    f"{DECOUPLE_MIN_F * 1e9:g} nF floor")
                         fact.update(clamp=None, supply_pin=dc, not_judged=why)
                         not_judged.append(f"{ref} pin {cp.number} ({net}): "
                                           f"{why}")
                         continue
+                d2 = sorted(p.ref for p in on_net
+                            if p.ref in two_way_unproven)
+                if d2:
+                    # an A1/A2 diode to ground with no voltage or listing
+                    # that shows it is a TVS: maybe a clamp, not proven
+                    why = (f"two-way diode {d2[0]} to ground, not shown to "
+                           "be a TVS")
+                    fact.update(clamp=None, two_way_diode=d2[0],
+                                not_judged=why)
+                    not_judged.append(f"{ref} pin {cp.number} ({net}): "
+                                      f"{why}")
+                    continue
                 sev = "warning" if power else "error"
                 viols.append(checklib.violation(
                     SCRIPT, sev, cp.copper_center, None, net, [ref],
@@ -1497,6 +1578,9 @@ def check(pcb: Path, constraints: dict | None = None,
                     corridor_mm=cf["corridor_mm"]))
         cf["neighbours"] = neigh
         fact["corridor"] = cf
+    for fact in lines:
+        if fact.get("clamp") in two_way:
+            fact["clamp_two_way"] = two_way[fact["clamp"]]
     viols += rate_clamps(bg, lines, cfg, constraints or {}, load_esd_clamps())
     return viols, {"level_kv": level_kv, "di_dt_a_per_s": didt,
                    "connectors": conns, "internal_by_value": skipped,
@@ -1506,6 +1590,7 @@ def check(pcb: Path, constraints: dict | None = None,
                    "crystals": crystals, "barriers": barriers,
                    "tag_connect": tagconnect, "not_judged": not_judged,
                    "clamps": sorted(clamps),
+                   "two_way_tvs": sorted(two_way),
                    "lines": lines}
 
 
