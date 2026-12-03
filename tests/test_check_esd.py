@@ -1150,3 +1150,59 @@ def test_high_series_r_with_another_part_on_the_pin_stays_judged(tmp_path):
     body = _lead("180k") + _fp("U2", "MCU", "30 20", [("1", 0, 0, "LEAD")])
     payload, kinds = _run(_pcb(tmp_path, body))
     assert kinds == {"esd_unclamped"}
+
+
+def _supply(net: str, cap: str | None = "100n") -> str:
+    """J1 pin 1 on `net` to U1's supply pin, and C1 (cap) from `net` to GND
+    beside U1 (past the IC, so no shunt C clears the line)."""
+    j = _fp("J1", "CONN", "5 10", [("1", 0, 0, net), ("2", 0, 2, "GND")])
+    u = _fp("U1", "MCU", "30 10", [("1", 0, 0, net)])
+    c = (_fp("C1", cap, "34 10", [("1", 0, 0, net), ("2", 1, 0, "GND")])
+         if cap else "")
+    return j + u + c + _seg(5, 10, 30, 10, net) + _seg(30, 10, 34, 10, net)
+
+
+def test_decoupled_rail_pin_is_a_supply_pin_not_judged(tmp_path):
+    # quiet twin (G9): +3V3 with 100n to ground is no signal victim
+    payload, kinds = _run(_pcb(tmp_path, _supply("+3V3")))
+    assert payload["status"] == "pass", kinds
+    line = payload["checked"][0]["lines"][0]
+    assert line["supply_pin"] == "C1"
+    assert payload["not_judged"] == [
+        "J1 pin 1 (+3V3): supply pin, decoupled by C1"]
+    # bulk C counts too, and the sheet leaf name
+    payload, kinds = _run(_pcb(tmp_path, _supply("/power/3V3_MCU", "10u")))
+    assert payload["status"] == "pass", kinds
+
+
+@pytest.mark.parametrize("net,cap", [
+    ("+3V3", None),          # a rail name with no C to ground
+    ("VCC_SENSE", None),     # a signal named like a rail, no C
+    ("VDD_IO", "1n"),        # an RC filter's 1 nF is no decoupling
+])
+def test_rail_name_without_decoupling_stays_judged(tmp_path, net, cap):
+    payload, kinds = _run(_pcb(tmp_path, _supply(net, cap)))
+    assert kinds == {"esd_unclamped"}
+    assert "not_judged" not in payload
+
+
+def test_signal_with_c_to_ground_stays_judged(tmp_path):
+    # planted: a signal name with 100n to ground is still a signal
+    payload, kinds = _run(_pcb(tmp_path, _supply("LOGIC_IN")))
+    assert kinds == {"esd_unclamped"}
+    assert [v["severity"] for v in payload["violations"]] == ["error"]
+
+
+def test_rail_by_netclass_or_constraints_not_by_name(tmp_path):
+    # a rail the name does not show: a Pwr_* netclass, or constraints power
+    pcb = _pcb(tmp_path, _supply("MAIN_SUPPLY"))
+    payload, kinds = _run(pcb)
+    assert kinds == {"esd_unclamped"}
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps({"net_settings": {
+        "netclass_patterns": [{"pattern": "MAIN_*", "netclass": "Pwr_3V3"}]}}),
+        encoding="utf-8")
+    payload, kinds = _run(pcb)
+    assert payload["status"] == "pass", kinds
+    pcb.with_suffix(".kicad_pro").unlink()
+    payload, kinds = _run(pcb, {"power": [{"net": "MAIN_SUPPLY"}]})
+    assert payload["status"] == "pass", kinds
