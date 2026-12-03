@@ -22,6 +22,7 @@
    "check_backfeed": 0,
    "check_body_clash": 1,
    "check_bom_sync": 0,
+   "check_calcs": 0,
    "check_cap_load": 0,
    "check_connector_fit": 0,
    "check_converter": 0,
@@ -101,7 +102,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-11-16",
+  "created": "2026-12-03",
   "kicad_version": null
  }
 }
