@@ -190,9 +190,14 @@ def _toy_spec(tmp_path, off):
 def test_a_vendor_stage_in_linear_operation_passes_the_op_guard(tmp_path):
     """#1699: a vendor model whose inputs sit together at the operating
     point is measured as before, with no retry."""
-    r = run("stage", _toy_spec(tmp_path, 0))
+    spec = blocks.bench("stage", {**_toy_spec(tmp_path, 0),
+                                  "tolerance": NOM})
+    assert spec["op_guard"][0]["why"] == "U1 inputs (+ less -)"
+    r = run_bench(spec, solver=SOLVER, workers=2)
     assert r["nominal"]["ac_gain_db"] == pytest.approx(0, abs=0.01)
-    assert "op_retried" not in r.get("converge", {})
+    assert "converge" not in r and not r["warnings"]
+    # ac, noise and loop share one operating point: one .op checks them
+    assert r["runs"] == len(spec["analyses"]) + 1
 
 
 def test_a_vendor_stage_with_its_inputs_apart_is_not_measured(tmp_path):

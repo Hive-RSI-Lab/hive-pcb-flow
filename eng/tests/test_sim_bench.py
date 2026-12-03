@@ -370,7 +370,9 @@ class FalseDC(Fake):
                 continue
             p = {m.group(1): float(m.group(2)) for m in
                  re.finditer(r"(?m)^\.param (\w+)=(\S+)$", d)}
+            # a seed of both inputs from the good point (4.9, 4.902)
             fixed = (self.fix == "seed" and "v(inp)=4.9" in d
+                     and "v(inn)=4.902" in d
                      or self.fix == "gmin" and "gminsteps" in d)
             gap = 0.49 if self.when(p) and not fixed else 0.002
             out[i] = {"status": "ok", "measures": {},
@@ -417,9 +419,12 @@ def test_a_point_that_stays_false_is_not_judged_and_left_out_of_mc():
     assert "false operating point" in r["checks"][0]["note"]
     assert any("op_guard: false point: U1 inputs = -0.49 V" in e
                for e in r["run_errors"])
-    assert 0 < mc["false_point"] < 40
-    assert mc["measures"]["vout"]["n"] == 40 - mc["false_point"]
-    assert mc["yield"]["all"] == 1.0
+    fp = mc["false_point"]
+    assert 0 < fp < 40
+    # no measure from a false draw, and the draw counts failed: a stage
+    # the design saturates reads the same, and must not lift the yield
+    assert mc["measures"]["vout"]["n"] == 40 - fp
+    assert mc["yield"]["all"] == pytest.approx((40 - fp) / 40)
 
 
 def test_a_linear_operating_point_is_not_flagged():
@@ -437,3 +442,46 @@ def test_the_guard_reads_ground_as_zero_and_names_a_missing_vector():
     assert "false point" in B._guard_why(ok, {"v(inn)": [0.2]}, g)
     assert B._guard_why(ok, {}, g) == "operating point has no 0 - v(inn)"
     assert "has no" in B._guard_why({"status": "error"}, {"inn": [0]}, g)
+
+
+class NoOp(FalseDC):
+    """Every run converges, but no .op deck answers (a timeout)."""
+
+    def run_many(self, decks, **kw):
+        out = super().run_many(decks, **kw)
+        return [{"status": "error", "error": "timeout"}
+                if d.rstrip().endswith(".op\n.end") else r
+                for d, r in zip(decks, out)]
+
+
+def test_a_guard_op_that_fails_is_a_warning_not_a_false_point():
+    r = B.run_bench(spec(op_guard=GUARD),
+                    solver=NoOp(divider, lambda p: True, None), workers=1)
+    assert r["status"] == "pass" and "converge" not in r
+    assert any(w.startswith("op_guard not checked at") for w in
+               r["warnings"])
+
+
+def test_analyses_that_share_an_operating_point_run_one_op():
+    """ac, noise and loop decks of one point differ in their titles and
+    source AC values only: one .op checks them all."""
+    two = [{"name": "ac", "deck": "Vs in 0 DC 1 AC {a}\n"
+            ".meas op vout FIND v(o)"},
+           {"name": "loop", "deck": "Vs in 0 DC 1 AC 0\n"
+            ".meas op vb FIND v(o)"}]
+    sol = FalseDC(divider, lambda p: False, None)
+    r = B.run_bench(spec(op_guard=GUARD, analyses=two,
+                         params={"vin": 10.0, "rt": 1000.0, "rb": 1000.0,
+                                 "a": 1.0},
+                         tolerance={"analysis": None}), solver=sol,
+                    workers=1)
+    ops = [d for d in sol.seen if d.rstrip().endswith(".op\n.end")]
+    assert r["status"] == "pass" and len(ops) == 1 and r["runs"] == 3
+
+
+@pytest.mark.parametrize("g", [{"vector": "v(a)", "min": 0.1, "max": -0.1},
+                               {"vector": "v(a)", "max": 0.1},
+                               {"min": -0.1, "max": 0.1}])
+def test_a_bad_op_guard_is_a_spec_error(g):
+    with pytest.raises(ValueError, match="op_guard"):
+        B.validate(spec(op_guard=[g]))

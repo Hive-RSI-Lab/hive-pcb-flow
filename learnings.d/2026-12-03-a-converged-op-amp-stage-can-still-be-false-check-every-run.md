@@ -8,19 +8,23 @@ Their results looked like data: MC gain down to -44 dB, loop gain -31 dB.
 Before the fix, two varied points gave no PM (the check was unjudged) and
 MC yield was 0.94. None of the convergence options rescued them, because
 the solver had converged. Each false point solved correctly when its
-.nodeset was seeded with the nominal run's node voltages, or with
-gminsteps=100.
+.nodeset was seeded with the nominal run's node voltages. gminsteps=100
+alone rescued 6 of 14 saved bad decks, and with `noopiter` only 4 (with
+noopiter alone, none): seed first.
 
 The fix is a spec `op_guard` that every linear-analysis run is checked
 against (stage.py emits one for each vendor op-amp: v(inp) - v(inn)
 within +-50 mV). A false run is run again from the bench's own nominal
 node voltages (`seed`), then with `.options gminsteps=100`, then both.
 A point that is still false is an error with the reason, which counts in
-converge.false_point and is left out of the MC statistics and yield, and
-is not read as a gain. On core, all 42 were rescued: PM is judged at
-every point (77.5 to 78.1 deg), and MC yield is 1.0 with gain -3.43 to
--3.20 dB. The bench takes about twice as long (8 to 16 s per stage);
-the other 5 boards were unchanged.
+converge.false_point. It is not read as a gain: MC leaves it out of the
+statistics, but counts it a failed draw in the yield, since a stage that
+really saturates there looks the same. A guard .op that itself fails is
+a warning, not a false point. The ac, noise and loop decks of one point
+share one operating point, so one .op checks all three. On core, all 42
+were rescued: PM is judged at every point (77.5 to 78.1 deg), and MC
+yield is 1.0 with gain -3.43 to -3.20 dB. A stage takes 11 s, up from
+8 s (16 s before the shared .op). The other 5 boards were unchanged.
 
 Where else it applies: any bench whose solver can converge to a
 nonphysical point. Check a physical invariant on every run, not only the
