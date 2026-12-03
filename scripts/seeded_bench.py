@@ -567,8 +567,8 @@ class RailUp(Op):
         # finding names it; a finding on another part sharing a rail does
         # not (#1677 review)
         mu.expect["by_kind"] = {
-            "io_domain_overdrive": {"refs": [ref], "ref_index": 0},
-            "io_domain_underdrive": {"refs": [ref], "ref_index": 1},
+            "io_domain_overdrive": {"refs": [ref], "role": "driver"},
+            "io_domain_underdrive": {"refs": [ref], "role": "receiver"},
             "pin_level": {"refs": [ref], "at": at},
             "abs_max": {"refs": [ref], "at": at}}
         return mu

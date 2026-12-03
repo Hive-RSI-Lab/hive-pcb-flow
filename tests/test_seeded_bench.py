@@ -87,12 +87,15 @@ def test_a_supply_moved_up_names_its_pins():
     assert mu.expect["at"] == ["U1.1", "U1.4"]
     # only the moved part's own consequence is a catch (#1677 review)
     match = mutation.default_match
-    od = {"kind": "io_domain_overdrive", "refs": ["U1", "U2"], "net": "/TX"}
+    # netlist_audit sorts refs, so the role fields say who drives whom
+    od = {"kind": "io_domain_overdrive", "refs": ["U1", "U2"], "net": "/TX",
+          "driver": "U1", "receiver": "U2"}
     assert match(od, mu.expect)
-    assert not match(dict(od, refs=["U2", "U1"]), mu.expect)
-    ud = {"kind": "io_domain_underdrive", "refs": ["U2", "U1"], "net": "/RX"}
+    assert not match(dict(od, driver="U2", receiver="U1"), mu.expect)
+    ud = {"kind": "io_domain_underdrive", "refs": ["U1", "U2"], "net": "/RX",
+          "driver": "U2", "receiver": "U1"}
     assert match(ud, mu.expect)
-    assert not match(dict(ud, refs=["U1", "U2"]), mu.expect)
+    assert not match(dict(ud, driver="U1", receiver="U2"), mu.expect)
     # a level finding on another part on the old or the new rail is not
     assert not match({"kind": "pin_level", "refs": ["U3"], "net": "+5V",
                       "at": ["U3.7"]}, mu.expect)

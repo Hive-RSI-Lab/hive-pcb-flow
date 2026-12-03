@@ -4745,14 +4745,16 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                f"The input's clamp diodes carry the difference into its "
                f"rail. A level translator, a part tolerant of "
                f"{hit['vd']:g} V, or both parts on one rail fixes it{src}",
-               nets=hit["nets"], driver_v=hit["vd"], limit_v=hit["limit"])
+               nets=hit["nets"], driver_v=hit["vd"], limit_v=hit["limit"],
+               driver=d, receiver=r)
         else:
             vt(key in ok, "warning", "io_domain_underdrive", hit["nets"][0],
                [d, r],
                f"{head}: its high is below the {hit['limit']:.2f} V VIH "
                f"{r} needs, so a high may read low or as noise. An input "
                f"of the HCT/AHCT kind, or a translator, fixes it{src}",
-               nets=hit["nets"], driver_v=hit["vd"], vih_v=hit["limit"])
+               nets=hit["nets"], driver_v=hit["vd"], vih_v=hit["limit"],
+               driver=d, receiver=r)
     return pol, dom, latch, latch_drive, cross_drive
 
 

@@ -60,9 +60,10 @@ class Mutant:
     kinds. Name a big part in `at` by its place, not in `refs`, when the
     fault touches one place on it. `by_kind` maps a finding kind to its
     own `refs`/`nets`/`at`, which replace the mutant-wide ones for that
-    kind, and may add `ref_index`: only the finding's refs[ref_index]
-    counts (the part that plays one role in a finding naming two, as a
-    driver beside its receiver).
+    kind, and may add `role`: then only the part the finding names in its
+    field of that name counts (a finding naming two parts says which is
+    the driver in a `driver` field; a checker may sort its `refs`, so
+    their order says nothing).
 
     `gone` names the parts the fault removed and `renamed` maps a
     connection the fault renamed (mutant name -> clean name). A clean
@@ -133,9 +134,9 @@ def default_match(f: dict, expect: dict) -> bool:
     nets = set(expect.get("nets") or ())
     at = set(expect.get("at") or ())
     frefs = list(f.get("refs") or ())
-    if "ref_index" in expect:
-        i = int(expect["ref_index"])
-        frefs = frefs[i:i + 1] if -len(frefs) <= i < len(frefs) else []
+    if expect.get("role"):
+        who = f.get(expect["role"])
+        frefs = [who] if isinstance(who, str) else list(who or ())
     return bool(refs & set(frefs)) or bool(
         at & set(f.get("at") or ())) or (
         f.get("net") is not None and f.get("net") in nets)

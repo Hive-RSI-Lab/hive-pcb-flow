@@ -324,12 +324,18 @@ def test_a_finding_that_adds_a_place_to_clean_ones_is_new():
 
 def test_by_kind_replaces_the_expectation_for_its_kind():
     expect = {"refs": ["A"], "nets": ["n"], "kinds": ["k1", "k2"],
-              "by_kind": {"k2": {"refs": ["A"], "ref_index": 1}}}
+              "by_kind": {"k2": {"refs": ["A"], "role": "receiver"}}}
     assert em.default_match({"kind": "k1", "refs": ["B"], "net": "n"},
                             expect)
-    # k2 has its own: the net no longer counts, and A must be second
+    # k2 has its own: the net no longer counts, and A must be the receiver
     assert not em.default_match({"kind": "k2", "refs": ["B"], "net": "n"},
                                 expect)
-    assert not em.default_match({"kind": "k2", "refs": ["A", "B"]}, expect)
-    assert em.default_match({"kind": "k2", "refs": ["B", "A"]}, expect)
+    # refs are sorted by the checker, so their order says nothing
+    assert not em.default_match(
+        {"kind": "k2", "refs": ["A", "B"], "driver": "A", "receiver": "B"},
+        expect)
+    assert em.default_match(
+        {"kind": "k2", "refs": ["A", "B"], "driver": "B", "receiver": "A"},
+        expect)
+    # a finding without the role field names no one in that role
     assert not em.default_match({"kind": "k2", "refs": ["A"]}, expect)
