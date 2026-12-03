@@ -70,6 +70,8 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))          # netlist_audit, read lazily
+sys.path.insert(0, str(SCRIPTS / "lib"))
 E2E = ROOT / "tests/fixtures/stages/e2e"
 HIDDEN = ("tests", "holdout", ".git", "__pycache__", ".pytest_cache")
 # Values a calc must back (check_calcs.py's rule): resistors, inductors,
@@ -424,47 +426,52 @@ def _run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
     prepare(run, flow, brief)
     real_login = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
     login_dir(run, real_login)
-    cmd = [claude, "-p", prompt_for(brief, run, board), "--model", model,
-           "--output-format", "stream-json", "--verbose",
-           "--permission-mode", "bypassPermissions",
-           "--setting-sources", "user"]
-    if use_sandbox:
-        cmd = sandbox(run, real_login) + cmd
-    meta = {"brief": name, "board": board, "model": model, "cmd": cmd[-9:],
-            "sandbox": use_sandbox, "flow": str(flow), "flow_commit": git_head(flow),
-            "start": time.time()}
-    t0 = time.monotonic()
-    status = "ok"
-    state = {"finished": False}  # the last result line said success
-    env = agent_env(run)
-    # Every tool the agent starts inherits this, also one in a session of its
-    # own (Claude runs each Bash command so), which the process group misses.
-    marker = f"HWDE_BOARDS_ROOT={env['HWDE_BOARDS_ROOT']}"
-    with open(run / "events.jsonl", "w") as ev, open(run / "agent.err", "w") as err:
-        # A session of its own, registered under the lock so a signal that
-        # stops the bench between Popen and here cannot miss it.
-        with _live_lock:
-            p = subprocess.Popen(cmd, cwd=run, env=env, text=True, errors="replace",
-                                 stdout=subprocess.PIPE, stderr=err,
-                                 start_new_session=True)
-            _live[p.pid] = marker
-        reader = threading.Thread(target=_pump, args=(p, ev, t0, state), daemon=True)
-        reader.start()
-        try:
-            # The deadline holds even while the agent prints nothing (waiting
-            # on a background subagent, say).
-            p.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            status = "timeout"
-        wall = time.monotonic() - t0
-        # Leftovers of a finished run, or the timed-out agent and its tools.
-        # On a timeout the agent is still unreaped here, so its tree is whole;
-        # the sandbox's pid namespace and the marker catch the rest.
-        kill_tree(p.pid, marker, alive=p.returncode is None)
-        p.wait()
-        with _live_lock:
-            _live.pop(p.pid, None)
-        reader.join(timeout=60)
+    try:
+        cmd = [claude, "-p", prompt_for(brief, run, board), "--model", model,
+               "--output-format", "stream-json", "--verbose",
+               "--permission-mode", "bypassPermissions",
+               "--setting-sources", "user"]
+        if use_sandbox:
+            cmd = sandbox(run, real_login) + cmd
+        meta = {"brief": name, "board": board, "model": model, "cmd": cmd[-9:],
+                "sandbox": use_sandbox, "flow": str(flow), "flow_commit": git_head(flow),
+                "start": time.time()}
+        t0 = time.monotonic()
+        status = "ok"
+        state = {"finished": False}  # the last result line said success
+        env = agent_env(run)
+        # Every tool the agent starts inherits this, also one in a session of its
+        # own (Claude runs each Bash command so), which the process group misses.
+        marker = f"HWDE_BOARDS_ROOT={env['HWDE_BOARDS_ROOT']}"
+        with open(run / "events.jsonl", "w") as ev, open(run / "agent.err", "w") as err:
+            # A session of its own, registered under the lock so a signal that
+            # stops the bench between Popen and here cannot miss it.
+            with _live_lock:
+                p = subprocess.Popen(cmd, cwd=run, env=env, text=True, errors="replace",
+                                     stdout=subprocess.PIPE, stderr=err,
+                                     start_new_session=True)
+                _live[p.pid] = marker
+            reader = threading.Thread(target=_pump, args=(p, ev, t0, state), daemon=True)
+            reader.start()
+            try:
+                # The deadline holds even while the agent prints nothing (waiting
+                # on a background subagent, say).
+                p.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                status = "timeout"
+            wall = time.monotonic() - t0
+            # Leftovers of a finished run, or the timed-out agent and its tools.
+            # On a timeout the agent is still unreaped here, so its tree is whole;
+            # the sandbox's pid namespace and the marker catch the rest.
+            kill_tree(p.pid, marker, alive=p.returncode is None)
+            p.wait()
+            with _live_lock:
+                _live.pop(p.pid, None)
+            reader.join(timeout=60)
+    finally:
+        # the copy of the account's identity goes with the run's end;
+        # the login's transcripts stay for reading the run
+        (run / "login" / ".claude.json").unlink(missing_ok=True)
     if state.get("write_error"):
         meta["events_error"] = state["write_error"]
     # With background subagents, claude -p sometimes ends on SIGTERM just
@@ -696,7 +703,7 @@ def time_breakdown(run: Path, wall: float) -> dict:
     done: dict[str, list] = {}      # tool_use_id -> its span
     notified: dict[str, float] = {}  # tool_use_id -> task_notification time
     result = {}
-    roles: set[str] = set()         # pcb-flow role agents spawned
+    roles: set[str] = set()         # role agents (agents/*.md) spawned
     path = run / "events.jsonl"
     if not path.is_file():
         return {}
@@ -784,7 +791,7 @@ _ROLE_RE = re.compile(r"`([a-z][\w-]*)` role agent|agents/([a-z][\w-]*)\.md")
 
 
 def role(inp: dict) -> str | None:
-    """The pcb-flow role a spawn runs: its subagent_type when that names one,
+    """The agents/*.md role a spawn runs: its subagent_type when that names one,
     else the role its prompt names ("the pcb-flow `sim-analyst` role agent",
     or the agents/<role>.md it is told to read)."""
     st = inp.get("subagent_type")
