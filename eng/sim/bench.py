@@ -558,9 +558,13 @@ class _Runner:
         for i in todo:
             # a stage the design clips on purpose fails the guard too:
             # say so where the designer reads the error
-            hint = ("; still so after the seed and gminsteps retries. A "
-                    "stage the design drives into saturation on purpose "
-                    "reads the same, so check that first"
+            tried = ("the seed and gminsteps retries"
+                     if kind[i] in self.seed else "the gminsteps retries "
+                     "(no point of this analysis passed the guard, so "
+                     "there was no seed to retry with)")
+            hint = (f"; still so after {tried}. A stage the design "
+                    "drives into saturation on purpose reads the same, so "
+                    "check that first"
                     if why[i].startswith("false point") else "")
             res[i] = {"status": "error",
                       "error": f"op_guard: {why[i]}{hint}"}

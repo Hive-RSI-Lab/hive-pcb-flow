@@ -13,6 +13,7 @@ import pytest
 from eng import sim
 from eng.sim import blocks
 from eng.sim.bench import run_bench
+from eng.sim.blocks import protect
 
 try:
     SOLVER = sim.get("ngspice")
@@ -211,3 +212,96 @@ def test_a_vendor_stage_with_its_inputs_apart_is_not_measured(tmp_path):
     assert "U1 inputs (+ less -) = 0.2 V" in r["error"]
     assert r["converge"]["false_point"] == r["converge"]["op_retried"] > 0
     assert r["converge"]["op_rescued"] == 0
+
+
+USBLC6 = {"vbr": 6.1, "vc": 17.0, "ipp": 5.0, "vrwm": 5.25, "cj": 0.8e-12,
+          "kind": "array"}
+
+
+def test_esd_array_line_clamps_at_its_rated_vc_with_the_rail_open():
+    """The datasheet's vc is line to ground at ipp: the upper steering
+    diode and the central clamp in series. 500 V behind 100 ohm is a 5 A
+    8/20 pulse, the rating's own test. The fit puts the central clamp's
+    rd at that point, so this checks the deck carries the fit through
+    (the steering diode's drop included) within 3 %."""
+    out = run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "L", "rail": None, "vmax": 30},
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": None}],
+        "v_work": 5.0, "esd": None, "surge": {"kv": 0.5, "z": 100}})
+    n = out["nominal"]
+    assert n["surge_u2_ipk"] == pytest.approx(5.0, rel=0.03)
+    assert n["surge_vline_max"] == pytest.approx(17.0, rel=0.03)
+
+
+def _array_on_rail(c, prot, esl=0):
+    rl = {"node": "+5V", "v": 5.0, "c": c, "esr": 0.01, "vmax": 5.5}
+    if esl is not None:
+        rl["esl"] = esl
+    return run("protect", {
+        "line": "L", "temps": [25], "protected": prot,
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": "+5V"}],
+        "rails": [rl],
+        "v_work": 5.0, "esd": {"kv": 8}, "surge": None})
+
+
+def test_esd_array_pumps_its_rail_by_the_strike_charge():
+    """A positive strike goes up the steering diode into the rail, whose
+    caps keep its charge: 8 kV is 1.17 uC, 11.7 mV on 100 uF. Both
+    polarities converge."""
+    out = _array_on_rail(100e-6, {"node": "L", "rail": None, "vmax": 30})
+    assert "run_errors" not in out, out.get("run_errors")
+    n = out["nominal"]
+    q = 8 * protect.ESD_Q_PER_KV
+    assert n["esd__5v_vend"] - 5.0 == pytest.approx(q / 100e-6, rel=0.15)
+    assert n["esd__5v_vend_max"] == pytest.approx(5.0 + q / 100e-6)
+    # the negative strike's 30 A peak goes through the lower diode alone
+    assert n["esd_u2_in"] == pytest.approx(-30, rel=0.1)
+    assert out["status"] == "pass"
+
+
+def test_esd_array_on_a_small_rail_is_a_finding():
+    """1 uF takes the whole 1.17 uC to 6.2 V, over a 5.5 V maximum. The
+    pin's own diodes to its 3.3 V supply share the charge by an r_on
+    nobody gave, so the rail is judged as if it took all of it."""
+    out = _array_on_rail(1e-6, {"node": "L", "rail": 3.3})
+    assert out["status"] == "finding"
+    bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
+    assert bad == {"esd__5v_vend_max"}, out["checks"]
+    assert out["nominal"]["esd__5v_vend_max"] == pytest.approx(
+        5.0 + 8 * protect.ESD_Q_PER_KV / 1e-6)
+
+
+def test_esd_array_the_issue_s_own_case():
+    """#1683's case: USBLC6-2 on a 5 V rail with 1 uF (its ESR and ESL
+    assumed), 8 kV on the line, the IC's own diodes on the same rail. The
+    rail keeps the strike's charge, 5 V + Q/C, and that is a finding. The
+    datasheet's 17 V is at 5 A 8/20 (the test above), not at the 30 A
+    peak of an 8 kV strike: the line's peak here is reported."""
+    out = _array_on_rail(1e-6, {"node": "L", "rail": 5.0,
+                                "rail_node": "+5V"}, esl=None)
+    assert "run_errors" not in out, out.get("run_errors")
+    n = out["nominal"]
+    q = 8 * protect.ESD_Q_PER_KV
+    assert n["esd__5v_vend"] - 5.0 == pytest.approx(q / 1e-6, rel=0.15)
+    assert out["status"] == "finding"
+    bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
+    assert bad == {"esd__5v_vend"}, out["checks"]
+
+
+def test_esd_array_rail_supply_cannot_sink_the_charge():
+    """On 10 nF the strike's charge holds the rail far over its maximum:
+    the supply cannot pull it back down, so it is a finding, not a ring
+    read at the window's end. A rail with no caps is reported, not
+    judged."""
+    out = _array_on_rail(10e-9, {"node": "L", "rail": 5.0,
+                                 "rail_node": "+5V"})
+    assert "run_errors" not in out, out.get("run_errors")
+    assert out["nominal"]["esd__5v_vend"] > 10
+    assert out["status"] == "finding"
+    out = _array_on_rail(0, {"node": "L", "rail": 5.0, "rail_node": "+5V"})
+    assert "run_errors" not in out, out.get("run_errors")
+    assert not any("_5v_vend" in m["measure"] for m in out["checks"])
+    assert any("no caps" in a for a in out["assumed"]), out["assumed"]
