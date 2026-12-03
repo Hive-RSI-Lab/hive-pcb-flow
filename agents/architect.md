@@ -38,7 +38,13 @@ output ASCII.
    Rogers + FR-4 hybrids are NOT sold (jlc_capabilities.yaml `not_offered`):
    put the RF on a 2-layer RO4350B board and the rest on FR-4, joined by
    coax, or take it to another fab. Name the stackup in `stackup.md`; every
-   later stage reads the laminate from the board.
+   later stage reads the laminate from the board. Write the chosen
+   `reference/stackups.yaml` id on a heading that starts the line with
+   `## Chosen stackup: ` (`## Chosen stackup: JLC2313_1.6`; the report
+   reads only that form), keep that section to the choice and put rejected
+   stackups under their own heading (any heading, a sub-heading too, ends
+   the section): order_submit reads the copper weight from it (any id with
+   `_2oz` in it sets 2 oz) and refuses an order without it.
 4. `sheets.md` - hierarchical sheet plan: sheet name, its blocks, its
    interface nets (these become hier pins/labels at P4 and placement groups
    at P6), per-sheet refdes ranges (refs must be unique ACROSS sheets,
@@ -96,6 +102,18 @@ output ASCII.
   lost and why) - never average.
 - constraints.json keys not in the schema are dead weight; put prose in the
   md files.
+- Learn what a constraints key means (units, which check reads it) from
+  the schema, and size with `scripts/eng_calc.py`: `copper` gives the
+  heatsink pour (or the vias) check_thermal will judge a part by, `trace`
+  the width check_current wants, both from the checks' own models. The
+  copper figure holds for a part on the copper model in still air: a
+  rating, theta_ja_c_w, top slug or heatsink entry replaces it, airflow
+  lowers it, and tj_max_c sets dt to tj_max less the air. Running
+  the flow's tools is expected; reading their source to learn a key is
+  slow and is not. When a sizing choice turns on a check's model that
+  neither the schema nor eng_calc gives, read that check's model, name
+  the figure you used, and put the gap under OPEN (and where it disagrees
+  with research, say so there) so the schema gets the line.
 - The cost picture for checkpoint 1: rough part cost from research prices +
   the fab class (layer count, size estimate); order_quote does real numbers
   at P10.

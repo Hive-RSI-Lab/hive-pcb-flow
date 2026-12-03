@@ -26,7 +26,7 @@ api-reference PcbOrderCraftData table, the contract's [SDK/PDF] source):
   --api         QUOTE-ONLY: uploadGerber -> audit/get -> calculate, with
                 pcbParam built from the spec snapshot + quote spec + the
                 stackup-derived copper weight (architecture/stackup.md
-                `## Chosen:` id, e.g. JLC2313_1.6_2oz -> "2"), and
+                `## Chosen stackup: ID` heading, e.g. JLC2313_1.6_2oz -> "2"), and
                 castellatedHoles 1 exactly when the board has castellated
                 pads (spec_snapshot.castellated_pads, lib/castellation.py;
                 a castellated board also gets a human step naming the
@@ -430,7 +430,7 @@ def _check_oz_mentions(man: dict, prior_steps, oz: float,
             f"copper-weight mismatch: order notes mention {max(mentioned):g} "
             f"oz but the derived copperWeight is {oz:g} - quoting at the "
             "wrong copper weight is a board-killer. Fix architecture/"
-            "stackup.md (`## Chosen:` id) or the order note so they agree, "
+            "stackup.md (`## Chosen stackup: ID` heading) or the order note so they agree, "
             "or pass an explicit --copper-oz to waive")
 
 
