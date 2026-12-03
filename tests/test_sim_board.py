@@ -1354,3 +1354,67 @@ def test_stm32_alt_suffix_pin_quiet_twin(tmp_path, need_engine):
     assert led["current_a"]["io_high"] > 5e-4
     rst = [x for x in rep["leds"] if x["ref"] == "D41"]
     assert all(x["current_a"]["io_high"] < 1e-6 for x in rst)
+
+
+def _ic(pins: dict) -> dict:
+    return {"ref": "U1", "kind": "U",
+            "pins": {n: {"net": net, "fn": fn.split("/")}
+                     for n, (net, fn) in pins.items()}}
+
+
+RAILS_5_3 = {"+5V": (5.0, "name"), "+3V3": (3.3, "name"),
+             "+3V8": (3.8, "name"), "GND": (0.0, "name")}
+
+
+@pytest.mark.parametrize("pins,want,net", [
+    # a USB bridge: VBUS senses the bus, its I/O runs from VDD (#1724)
+    ({"6": ("+3V3", "VDD"), "8": ("+5V", "VBUS"), "3": ("GND", "GND")},
+     3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBUS_SENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBUSDET")}, 3.3, "+3V3"),
+    # sense pins whose names do not start with VBUS
+    ({"1": ("+3V3", "VCC"), "2": ("+5V", "VSENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VDD_SENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VIN_DET")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBATSNS")}, 3.3, "+3V3"),
+    # a current monitor: VBUS senses the bus, VS is its supply
+    ({"1": ("+3V3", "VS"), "2": ("+5V", "VBUS")}, 3.3, "+3V3"),
+    # a USB-PD sink controller: VBUS is its only power pin, so it runs from
+    # it, and a ground pin named VSS (0 V) does not count as a supply
+    ({"1": ("+5V", "VBUS"), "2": ("/CC1", "CC1"), "3": ("GND", "GND")},
+     5.0, "+5V"),
+    ({"1": ("+5V", "VBUS"), "2": ("/VDDD", "VDDD"), "3": ("GND", "VSS")},
+     5.0, "+5V"),
+    # a VDD pin tied to ground is not a powered logic supply
+    ({"1": ("+5V", "VBUS"), "2": ("GND", "VDD")}, 5.0, "+5V"),
+    # VDD on a net of unknown voltage (a PD sink's own VDDD regulator
+    # output): VBUS stays its supply, as before
+    ({"1": ("/VDDD", "VDDD"), "2": ("+5V", "VBUS_IN")}, 5.0, "+5V"),
+    # a charger: VBUS is its input, VSYS/VBAT are not logic supplies
+    ({"1": ("+5V", "VBUS"), "2": ("+3V8", "VSYS")}, 5.0, "+5V"),
+    ({"1": ("+5V", "VBUS"), "2": ("+3V8", "VBAT")}, 5.0, "+5V"),
+    # a pin that is both VBUS and VDD powers the IC
+    ({"1": ("+5V", "VBUS/VDD"), "2": ("+3V3", "VDDIO")}, 5.0, "+5V"),
+    # an ordinary IC is unchanged: the highest power-named rail
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VIN")}, 5.0, "+5V"),
+])
+def test_ic_supply_leaves_out_a_vbus_sense_pin(pins, want, net):
+    c = _ic(pins)
+    assert sim_board.ic_supply(c, RAILS_5_3) == want
+    assert sim_board.supply_net(c, RAILS_5_3) == net
+
+
+def test_a_usb_bridge_pin_above_vdd_is_judged_against_vdd(tmp_path,
+                                                         need_engine):
+    """A CP2102N's TXD pulled up to +5V: VBUS only senses the bus, so the
+    pin is judged against VDD's 3.3 V, not VBUS's 5 V (#1724)."""
+    rep = _run_sim(tmp_path, [
+        ("U1", "CP2102N-A02-GQFN24", "QFN-24", {
+            "6": ("+3V3", "VDD"), "8": ("+5V", "VBUS"), "3": ("GND", "GND"),
+            "26": ("/TXD", "TXD")}),
+        ("R1", "10k", "R_0603_1608Metric", {"1": ("+5V", ""),
+                                            "2": ("/TXD", "")}),
+    ])
+    (v,) = [v for v in _kinds(rep, "input_above_supply")
+            if v["net"] == "/TXD"]
+    assert v["refs"] == ["U1"] and v["supply"] == 3.3, v
