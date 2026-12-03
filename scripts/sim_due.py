@@ -19,9 +19,12 @@ Due a simulation (fitted parts only; a DNP part is skipped):
     checks and ERC can't
   - amplifier: a part with two or more op-amp input pins (+/-, IN+, -INA ...)
   - analog_input: a thermistor (TH/RT/NTC refs, or an R whose value or
-    description says NTC/thermistor); a part with an ADC/AIN pin; an R or C
-    on a net named for a sensed signal (NTC, TEMP, ADC, AIN, SENSE, SNS,
-    VMON, IMON): the divider or filter in front of a sensor off the board
+    description says NTC/thermistor); a part with an ADC/AIN pin on a
+    connected, non-rail net (a pin that is also a GPIO counts only with a
+    front end on its net; a VREF/REFP pin never); a net named for a sensed
+    signal (NTC, TEMP, ADC, AIN, SENSE, SNS, VMON, IMON) with a front end on
+    it: a divider (two R), an RC filter, a series coupling C or a
+    thermistor. A lone pull-up or a decoupling C to a rail is not one.
 A board with none of these is purely digital: the report's status_note
 starts `n/a` and the gate passes. Passive refs (R, C, L, D, J, SW ...) are
 never a regulator or amplifier on their own.
@@ -72,23 +75,98 @@ WHY = {
 }
 
 
+def _is_thermistor(ref: str, comp: dict) -> bool:
+    text = " ".join(str(x) for x in (comp.get("value"), comp.get("libdesc"),
+                                     *(comp.get("libsource") or ())) if x)
+    return bool(_THERMISTOR_REF.match(ref)
+                or (ref[:1] == "R" and _THERMISTOR.search(text)))
+
+
+def _fixed_nets(nl: dict) -> set[str]:
+    """Ground and supply nets: a part's end on one of these is a pull-up,
+    a pull-down or a decoupling cap, not a signal path."""
+    import netlist_audit as na  # noqa: PLC0415
+    rails = na._rail_volts({}, nl["nets"])
+    return {n for n, ms in nl["nets"].items()
+            if na._is_ground_name(n) or na._supply_net(n, ms, rails)}
+
+
+def _front_end(net: str, nl: dict, fixed: set[str],
+               comp_nets: dict[str, set]) -> bool:
+    """True when the passives on NET make an analog front end: a thermistor,
+    a divider (two or more R), an RC filter (an R and a C) or a series
+    coupling C (neither end on a rail). A lone pull-up R or a shunt
+    decoupling C is not one."""
+    if net in fixed:
+        return False
+    rs = cs = 0
+    for m in nl["nets"][net]:
+        ref = m.get("ref") or ""
+        comp = nl["components"].get(ref, {})
+        if comp.get("dnp"):
+            continue
+        if _is_thermistor(ref, comp):
+            return True
+        if ref[:1] == "R" and _RC_REF.match(ref):
+            rs += 1
+        elif ref[:1] == "C" and _RC_REF.match(ref):
+            cs += 1
+            if not (comp_nets.get(ref, set()) - {net}) & fixed:
+                return True          # series C: AC coupling
+    return rs >= 2 or (rs >= 1 and cs >= 1)
+
+
+def _connected(net: str, members: list) -> bool:
+    return len(members) >= 2 and not net.lower().startswith("unconnected")
+
+
 def due(nl: dict) -> dict[str, list[str]]:
     """{regulator|amplifier|analog_input: [refs]} for a parsed netlist
     (netlist_audit.parse_netlist); empty when nothing on the board is due a
-    simulation. An analog net's entry reads NET(R1,C2)."""
+    simulation. An analog net's entry reads NET(R1,C2).
+
+    An ADC/AIN pin counts only on a connected net that is not a rail; a
+    pin that is also a GPIO (PA0/ADC1_IN0, GPIO26_ADC0) counts only when
+    its net has an analog front end (_front_end), so an MCU whose ADC-capable
+    pins drive LEDs or buttons is not analog. A reference pin (VREF, REFP)
+    is never an input. A sensed-signal net name (NTC, SENSE, VMON ...)
+    counts only with a front end on it, never for a pull-up or a
+    decoupling cap alone."""
     from netlist_audit import _AMP_IN_RE  # noqa: PLC0415 - one op-amp pin rule
+    fixed = _fixed_nets(nl)
     pins: dict[str, set] = {}
-    for members in nl["nets"].values():
+    adc_nets: dict[str, list[tuple[str, str]]] = {}
+    comp_nets: dict[str, set] = {}
+    for net, members in nl["nets"].items():
         for m in members:
-            if m.get("ref") and m.get("pinfunction"):
-                pins.setdefault(m["ref"], set()).add(str(m["pinfunction"]).upper())
+            ref = m.get("ref")
+            if not ref:
+                continue
+            comp_nets.setdefault(ref, set()).add(net)
+            if m.get("pinfunction"):
+                pf = str(m["pinfunction"]).upper()
+                pins.setdefault(ref, set()).add(pf)
+                adc_nets.setdefault(ref, []).append((pf, net))
+    fe = {n: _front_end(n, nl, fixed, comp_nets) for n in nl["nets"]}
+
+    def adc_input(ref: str) -> bool:
+        for pf, net in adc_nets.get(ref, ()):
+            if not _ADC_PIN.search(pf) or "REF" in pf:
+                continue
+            members = nl["nets"][net]
+            if not _connected(net, members) or net in fixed:
+                continue
+            alts = [a for a in re.split(r"[/,]", pf) if a]
+            dedicated = all(_ADC_PIN.search(a) for a in alts)
+            if dedicated or fe[net]:
+                return True
+        return False
+
     out: dict[str, list[str]] = {}
     for ref, comp in sorted(nl["components"].items()):
         if comp.get("dnp"):
             continue
-        text = " ".join(str(x) for x in (comp.get("value"), comp.get("libdesc"),
-                                         *(comp.get("libsource") or ())) if x)
-        if _THERMISTOR_REF.match(ref) or (ref[:1] == "R" and _THERMISTOR.search(text)):
+        if _is_thermistor(ref, comp):
             out.setdefault("analog_input", []).append(ref)
             continue
         if _PASSIVE_REF.match(ref):
@@ -100,12 +178,14 @@ def due(nl: dict) -> dict[str, list[str]]:
             out.setdefault("regulator", []).append(ref)
         if sum(1 for p in ps if _AMP_IN_RE.match(p)) >= 2:
             out.setdefault("amplifier", []).append(ref)
-        if any(_ADC_PIN.search(p) for p in ps):
+        if adc_input(ref):
             out.setdefault("analog_input", []).append(ref)
     for net, members in sorted(nl["nets"].items()):
+        if not (_ANALOG_NET.search(net) and fe[net]):
+            continue
         rc = sorted({m["ref"] for m in members if _RC_REF.match(m.get("ref") or "")
                      and not nl["components"].get(m["ref"], {}).get("dnp")})
-        if rc and _ANALOG_NET.search(net):
+        if rc:
             out.setdefault("analog_input", []).append(
                 f"{net.lstrip('/')}({','.join(rc)})")
     return out

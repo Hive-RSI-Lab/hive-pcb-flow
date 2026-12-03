@@ -113,11 +113,60 @@ def test_purely_digital_board_is_not_flagged(tmp_path):
     assert rep["status_note"].startswith("n/a")
 
 
+def test_adc_capable_pins_used_as_gpio_are_not_analog(tmp_path):
+    """The patterns that flagged parts on the pinned digits-v1 and minuet-v3
+    boards: a Pico whose ADC pins are unconnected, an ESP32's GPIO/ADC pins
+    driving an LED and reading a button, a VREF pin on the 3V3 rail, a
+    pull-up on a SENSE-named net and a decoupling C on an ADC reference.
+    None of it is analog: the board passes n/a."""
+    comps = {"A1": "RaspberryPi_Pico", "U1": "ESP32-C3", "U2": "PCM-ADC",
+             "R1": "330", "D1": "LED", "R2": "10k", "SW1": "Button",
+             "C1": "100nF", "C2": "1uF"}
+    nets = {"+3V3": [("U1", "1", "3V3"), ("R2", "1", ""), ("C1", "1", ""),
+                     ("A1", "35", "ADC_VREF")],
+            "GND": [("U1", "2", "GND"), ("C1", "2", ""), ("C2", "2", ""),
+                    ("SW1", "2", "")],
+            "unconnected-(A1-GPIO26_ADC0-Pad31)": [("A1", "31", "GPIO26_ADC0")],
+            "unconnected-(A1-GPIO27_ADC1-Pad32)": [("A1", "32", "GPIO27_ADC1")],
+            "/GPIO0": [("U1", "5", "GPIO0/ADC1_CH0"), ("R1", "1", "")],
+            "/LED_K": [("R1", "2", ""), ("D1", "1", "K")],
+            "/BTN_SENSE": [("U1", "6", "GPIO1/ADC1_CH1"), ("R2", "2", ""),
+                           ("SW1", "1", "")],
+            "/ADC_REFP": [("U2", "3", "REFP"), ("C2", "1", "")]}
+    rep = sim_due.check(_netlist(tmp_path, comps, nets))
+    assert rep["due"] == {}
+    assert rep["status_note"].startswith("n/a")
+
+
+def test_a_gpio_adc_pin_with_a_divider_is_analog(tmp_path):
+    """The same ESP32 pin reading a battery divider is an analog input."""
+    comps = {"U1": "ESP32-C3", "R1": "100k", "R2": "47k"}
+    nets = {"VBAT": [("R1", "1", "")],
+            "/VB_DIV": [("R1", "2", ""), ("R2", "1", ""),
+                        ("U1", "5", "GPIO0/ADC1_CH0")],
+            "GND": [("R2", "2", ""), ("U1", "2", "GND")]}
+    rep = sim_due.check(_netlist(tmp_path, comps, nets))
+    assert rep["due"] == {"analog_input": ["U1"]}
+
+
+def test_a_series_coupling_cap_on_an_adc_net_is_a_front_end(tmp_path):
+    """An audio ADC's AC-coupled input (the pinned core board's line-in)."""
+    comps = {"U1": "ES7243E", "C1": "4.7uF", "J1": "Jack"}
+    nets = {"/LINE_L": [("J1", "2", ""), ("C1", "1", "")],
+            "/ADC_LP": [("C1", "2", ""), ("U1", "4", "AINLP")]}
+    assert sim_due.check(_netlist(tmp_path, comps, nets))["due"] == {
+        "analog_input": ["ADC_LP(C1)"]}
+
+
 def test_dnp_parts_owe_nothing(tmp_path):
     rep = sim_due.check(_analog(tmp_path, dnp=("U2", "TH1", "R1", "C1")))
     assert "regulator" not in rep["due"]
-    # the MCU's ADC pin is still an analog input
-    assert rep["due"]["analog_input"] == ["U1"]
+    # the MCU's GPIO/ADC pin has no fitted front end left: nothing is due
+    assert rep["due"] == {}
+    rep = sim_due.check(_analog(tmp_path, dnp=("U2", "C1")))
+    # the divider is still fitted: the thermistor and the ADC pin are due
+    assert set(rep["due"]) == {"analog_input"}
+    assert set(rep["due"]["analog_input"]) == {"NTC(R1)", "TH1", "U1"}
 
 
 def test_passives_are_never_a_regulator_or_amplifier(tmp_path):
