@@ -206,6 +206,47 @@ def test_resumes_after_being_killed(tmp_path):
     assert f["unconnected_start"] == 8
 
 
+def test_a_resume_with_changed_options_ends_its_round(tmp_path):
+    """A resume with a routing option changed on an unchanged board starts a
+    new round from the last report, not from nothing (aac52: the round's end
+    compared the open count with None)."""
+    world = {f"n{i}:x": "ok" for i in range(8)}
+    world["a:x"] = "fail"
+    world["kill_at"] = 3
+    pcb = _setup(tmp_path, world)
+    p, f = _run(tmp_path, pcb, chunk_conns=2, check=False)
+    assert p.returncode != 0 and f is None
+    world["kill_at"] = -1
+    (tmp_path / "world.json").write_text(json.dumps(world))
+    n = len(_calls(tmp_path))
+    p, f = _run(tmp_path, pcb, "--grid", "0.05", chunk_conns=2)
+    assert "routing options changed" in p.stderr
+    assert "TypeError" not in p.stdout + p.stderr
+    assert not any(c["measure"] for c in _calls(tmp_path)[n:])
+    assert _open(pcb) == ["a:x"]
+    assert f["stop_reason"] in ("no_progress", "closed")
+
+
+def test_a_state_saved_without_a_round_start_gets_one(tmp_path):
+    """A state.json an older route_close saved with round_start None (the
+    resume above, before the fix) is mended from the last report."""
+    world = {f"n{i}:x": "ok" for i in range(8)}
+    world["a:x"] = "fail"
+    world["kill_at"] = 3
+    pcb = _setup(tmp_path, world)
+    _run(tmp_path, pcb, chunk_conns=2, check=False)
+    world["kill_at"] = -1
+    (tmp_path / "world.json").write_text(json.dumps(world))
+    state = pcb.parent / "route_close" / "state.json"
+    st = json.loads(state.read_text())
+    st["round_start"] = None
+    state.write_text(json.dumps(st))
+    p, f = _run(tmp_path, pcb, chunk_conns=2)
+    assert "TypeError" not in p.stdout + p.stderr
+    assert _open(pcb) == ["a:x"]
+    assert f["stop_reason"] in ("no_progress", "closed")
+
+
 def test_fresh_and_a_changed_board_measure_again(tmp_path):
     world = {"a:x": "fail", "b:x": "ok"}
     pcb = _setup(tmp_path, world)
