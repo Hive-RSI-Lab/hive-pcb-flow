@@ -112,6 +112,16 @@ def test_calc_share_without_ledger_is_zero_in_table(tmp_path):
                    "calc": db.calc_share(ws)})["calc_share"] == 0.0
 
 
+def test_calc_share_without_netlist_or_workspace_is_null(tmp_path):
+    ws = _ws(tmp_path)
+    (ws / "kicad" / "b.net").unlink()
+    c = db.calc_share(ws)
+    assert c["share"] is None and c["error"] == "no netlist"
+    assert db.row({"brief": "x", "status": "ok", "wall_s": 60, "calc": c})["calc_share"] is None
+    r = db.row({"brief": "x", "status": "timeout", "wall_s": 60})   # no workspace
+    assert r["calc_share"] is None and r["sim_blocks"] is None
+
+
 def test_prepare_hides_tests_and_holdout(tmp_path):
     flow = tmp_path / "flow"
     for d in ("scripts", "tests/fixtures", "holdout", "bin"):
@@ -156,7 +166,8 @@ print(json.dumps({"type": "result", "num_turns": 2, "total_cost_usd": 0.1, "usag
     s = json.loads((out / "mybrief" / "score.json").read_text())
     assert s["status"] == "ok" and s["reached"] == "P5"
     assert s["calc"]["ledger"] is False
-    assert s["sim"] == {"benches": 0, "pass": None}
+    assert s["sim"] == {"blocks": None, "benches": 0, "pass": None}
+    assert s["calc"]["share"] is None                    # no netlist: not measured
     assert s["seeded"] is None
     assert s["quality"] == {"skipped": "not an E2E brief"}
     assert s["time"]["by_tool"] == {"Bash:erc": s["time"]["tool_s"]}
@@ -178,7 +189,10 @@ def test_sim_blocks_reads_eng_sim_report(tmp_path):
     s = db.sim_blocks(ws, tmp_path)
     assert s["blocks"] == 2 and s["of"] == 4 and s["benches"] == 0
     r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim": s})
-    assert r["sim_blocks"] == 2 and r["sim_of"] == 4
+    assert r["sim_blocks"] == 2 and r["sim_of"] == 4 and r["sim_benches"] == 0
+    (ws / "reports" / "sim_blocks.json").unlink()
+    r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim": db.sim_blocks(ws, tmp_path)})
+    assert r["sim_blocks"] is None and r["sim_benches"] == 0   # testbenches are their own column
 
 
 def test_seeded_auto_runs_checkout_bench_once(tmp_path, monkeypatch):
@@ -282,3 +296,135 @@ def test_sigterm_after_a_success_result_is_ok(tmp_path):
     meta = json.loads((out / "b3" / "run.json").read_text())
     assert meta["status"] == "ok" and meta["exit"] == -15
     assert json.loads((out / "b4" / "run.json").read_text())["status"] == "exit -15"
+
+
+def test_sandbox_sigterm_exit_143_after_success_is_ok(tmp_path):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    brief = tmp_path / "b5" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("A board.")
+    fake = tmp_path / "fake"
+    fake.write_text("#!/bin/sh\necho '{\"type\":\"result\",\"subtype\":\"success\"}'\nexit 143\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    out = tmp_path / "out"
+    db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+             "--no-sandbox", "--claude", str(fake)])
+    meta = json.loads((out / "b5" / "run.json").read_text())
+    assert meta["status"] == "ok" and meta["exit"] == 143
+
+
+def _gone(pid):
+    try:
+        st = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True
+    return st.rsplit(")", 1)[1].split()[0] in ("Z", "X")
+
+
+def test_timeout_holds_while_the_agent_is_silent_and_kills_its_group(tmp_path):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    brief = tmp_path / "b6" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("A board.")
+    fake = tmp_path / "fake"
+    pidf = tmp_path / "child.pid"
+    fake.write_text("#!/bin/sh\necho '{\"type\":\"system\"}'\n"
+                    f"sleep 60 & echo $! > {pidf}\nsleep 60\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    out = tmp_path / "out"
+    db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+             "--no-sandbox", "--claude", str(fake), "--timeout", "2"])
+    meta = json.loads((out / "b6" / "run.json").read_text())
+    assert meta["status"] == "timeout" and meta["wall_s"] < 15
+    import time
+    for _ in range(50):
+        if _gone(int(pidf.read_text())):
+            break
+        time.sleep(0.1)
+    assert _gone(int(pidf.read_text()))         # the agent's own child went too
+
+
+def test_a_bad_brief_stops_before_any_run(tmp_path):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    good = tmp_path / "g1" / "brief.md"
+    good.parent.mkdir()
+    good.write_text("A board.")
+    out = tmp_path / "out"
+    try:
+        db.main(["run", str(good), str(tmp_path / "missing" / "brief.md"), "--out", str(out),
+                 "--flow", str(flow), "--no-sandbox", "--claude", "/bin/false"])
+    except SystemExit as e:
+        assert e.code == 2
+    else:
+        raise AssertionError("a missing brief must stop the run")
+    assert not (out / "g1").exists()
+    (out / "g1").mkdir()                       # an earlier run's folder is never reused
+    try:
+        db.main(["run", str(good), "--out", str(out), "--flow", str(flow),
+                 "--no-sandbox", "--claude", "/bin/false"])
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("an existing run folder must stop the run")
+
+
+def test_a_scoring_error_still_writes_score_json(tmp_path, capsys):
+    flow = tmp_path / "flow"
+    (flow / "bin").mkdir(parents=True)
+    brief = tmp_path / "b7" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("A board.")
+    fake = tmp_path / "fake"
+    fake.write_text("#!/bin/sh\nmkdir -p \"$HWDE_BOARDS_ROOT/b7\"\n"
+                    "echo 'not json' > \"$HWDE_BOARDS_ROOT/b7/state.json\"\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    out = tmp_path / "out"
+    assert db.main(["run", str(brief), "--out", str(out), "--flow", str(flow),
+                    "--no-sandbox", "--claude", str(fake)]) == 0
+    s = json.loads((out / "b7" / "score.json").read_text())
+    assert s["status"] == "ok" and "score_error" in s
+    assert "| b7 | ok |" in capsys.readouterr().out
+
+
+def test_score_uses_the_original_checkout(tmp_path, monkeypatch):
+    orig = tmp_path / "orig"
+    orig.mkdir()
+    run = tmp_path / "run"
+    ws = _ws(run)
+    (run / "flow").mkdir()
+    (run / "run.json").write_text(json.dumps({
+        "brief": "b", "board": "b", "status": "ok", "model": "m", "wall_s": 1,
+        "start": 0, "flow": str(orig)}))
+    seen = []
+    monkeypatch.setattr(db, "calc_share", lambda w, f: seen.append(f) or {})
+    monkeypatch.setattr(db, "sim_blocks", lambda w, f: seen.append(f) or {})
+    monkeypatch.setattr(db, "seeded_rate", lambda w, f, c: seen.append(f))
+    monkeypatch.setattr(db, "quality", lambda w, b: {})
+    assert db.score(run)["workspace"] == str(ws)
+    assert seen == [orig] * 3
+    seen.clear()
+    meta = json.loads((run / "run.json").read_text())
+    del meta["flow"]                            # an older run: its copy
+    (run / "run.json").write_text(json.dumps(meta))
+    db.score(run)
+    assert seen == [run / "flow"] * 3
+
+
+def test_background_call_lasts_until_its_task_notification(tmp_path):
+    lines = [
+        _ev(1, _tool("a", "Agent", {"subagent_type": "researcher", "run_in_background": True})),
+        _ev(2, _res("a")),                       # "started in the background"
+        _ev(3, _tool("b", "Bash", {"command": "sleep 9", "run_in_background": True})),
+        _ev(4, {"type": "system", "subtype": "task_notification", "tool_use_id": "b"}),
+        _ev(5, _res("b")),                       # notification before the ack
+        _ev(40, {"type": "system", "subtype": "task_notification", "tool_use_id": "a"}),
+        _ev(50, {"type": "result", "num_turns": 3}),
+    ]
+    (tmp_path / "events.jsonl").write_text("".join(lines))
+    t = db.time_breakdown(tmp_path, wall=50)
+    assert t["by_tool"]["Agent:researcher"] == 39
+    assert t["by_tool"]["Bash"] == 2
+    assert t["tool_s"] == 39 and t["model_s"] == 11
