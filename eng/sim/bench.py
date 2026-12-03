@@ -287,6 +287,11 @@ def _op_deck(deck: str) -> str:
             if not drop:
                 keep.append(ln)
             continue
+        if not ln.strip() or ln.lstrip()[0] in "*$#":
+            # ngspice joins a + line to the last real line, past comments
+            # and blanks, so these leave `drop` as it is
+            keep.append(ln)
+            continue
         drop = bool(_ANALYSIS.match(ln))
         if not drop:
             keep.append(ln)
@@ -359,7 +364,9 @@ class _Runner:
                 else:
                     left.append(i)
             todo = left
-        self.false_point += len(turned)
+        # a run turned away under one option and solved under a later one
+        # is not a false point
+        self.false_point += len(turned & set(todo))
         return todo
 
     def _false_points(self, decks, guard, tmo) -> list:

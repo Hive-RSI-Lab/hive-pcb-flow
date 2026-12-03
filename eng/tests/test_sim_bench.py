@@ -261,6 +261,33 @@ def test_the_op_deck_drops_continued_measures_and_control_blocks():
             ".control\nrun\n.endc\n.options gmin=1e-12\n.ac dec 10 1 1e6\n.end\n")
     op = B._op_deck(deck)
     assert op == "* t\nR1 a 0 1k\n.options gmin=1e-12\n.op\n.end\n"
+    # ngspice joins a + line to the last real line, past comments and
+    # blanks: the continuation of a dropped .meas must not land on R1
+    deck = "t\nR1 a 0 1k\n.meas ac g FIND vdb(o)\n* at 1k\n\n+ AT=1k\n.end\n"
+    assert B._op_deck(deck) == "t\nR1 a 0 1k\n* at 1k\n\n.op\n.end\n"
+
+
+class GearOnly(Guarded):
+    """The guard's .op reads a false v(o) unless the deck runs gear."""
+
+    def run_many(self, decks, **kw):
+        out = super().run_many(decks, **kw)
+        return [{**r, "vectors": {"v(o)": [496.0]}}
+                if d.rstrip().endswith(".op\n.end") and "method=gear" not in d
+                else r for d, r in zip(decks, out)]
+
+
+def test_a_point_turned_away_then_solved_later_is_not_a_false_point():
+    an = [{"name": "op", "deck": ".meas op vout FIND v(o)\n"
+           "Vgs g_s 0 DC -5\n.nodeset v(o)=0"}]
+    fb = {"edits": [["Vgs g_s 0 DC -5", "Vgs g_s 0 DC 0"],
+                    [".nodeset v(o)=0", "*"]], "why": "unshift",
+          "guard": [{"vector": "v(o)", "min": -1, "max": 6}]}
+    r = B.run_bench(spec(analyses=an, fallback=fb),
+                    solver=GearOnly(divider, 2.5), workers=1)
+    c = r["converge"]
+    assert r["status"] == "pass" and c["fallback"] > 0
+    assert "false_point" not in c
 
 
 class Hangs(Fake):
