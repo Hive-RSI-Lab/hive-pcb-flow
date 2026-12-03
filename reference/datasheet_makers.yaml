@@ -22,21 +22,29 @@
 version: 1
 
 makers:
+  # L: the prefixes below marked "(L)" are families one maker holds at 99% or
+  # more of the named-maker listings in the jlcparts catalogue (2026-12-03),
+  # each checked on the maker's own page that day.
+  # (L) LMH, TCAN, SNJ: ti.com/product/LMH6702, /TCAN1042-Q1, /SN54HC00-SP.
   - name: Texas Instruments
     brands: [texas instruments, ti, burr-brown]
     prefixes: ['TPS\d', 'TLV\d', 'LMR\d', 'SN74', 'SN65', 'PCM\d', 'MCF\d',
                'DRV\d', 'INA\d', 'TCA\d', 'BQ\d', 'MSP430', 'OPA\d', 'ADS\d',
-               'UCC\d', 'TXS\d', 'TXB\d', 'TUSB', 'DP83']
+               'UCC\d', 'TXS\d', 'TXB\d', 'TUSB', 'DP83',
+               'LMH\d', 'TCAN\d', 'SNJ\d']
     urls: ['https://www.ti.com/lit/ds/symlink/{lower}.pdf']
     cite: ti.com product-folder symlink (tps62086, mcf8316d, lmr38010, sn74lv1t34 fetched 2026-11-16)
+  # (L) FOD: onsemi.com/products/.../fod817.
   - name: onsemi
     brands: [onsemi, on semiconductor, on semi, fairchild]
-    prefixes: ['FUSB\d', 'NCP\d', 'NCV\d', 'FAN\d']
+    prefixes: ['FUSB\d', 'NCP\d', 'NCV\d', 'FAN\d', 'FOD\d']
     urls: ['https://www.onsemi.com/pdf/datasheet/{lower}-d.pdf']
     cite: onsemi.com /pdf/datasheet/<part>-d.pdf (fusb302b fetched 2026-11-16)
+  # (L) MCIMX: nxp.com answered 404 to this client for its i.MX 6ULL pages;
+  # NXP's i.MX 6ULL datasheet (IMX6ULLCEC) orders as MCIMX6Y2DVM05AB etc.
   - name: NXP
     brands: [nxp, freescale]
-    prefixes: ['NAFE\d', 'LPC\d', 'PCF85', 'TJA1', 'MIMXRT', 'S32K', 'MKL\d', 'MK\d\d']
+    prefixes: ['NAFE\d', 'LPC\d', 'PCF85', 'TJA1', 'MIMXRT', 'S32K', 'MKL\d', 'MK\d\d', 'MCIMX\d']
     urls: ['https://www.nxp.com/docs/en/data-sheet/{upper}.pdf']
     cite: nxp.com /docs/en/data-sheet/<PART>.pdf (PCA6416A fetched 2026-11-16)
   - name: STMicroelectronics
@@ -44,14 +52,18 @@ makers:
     prefixes: ['STM32', 'STM8', 'LPS\d', 'LIS\d', 'LSM\d', 'VL53', 'HTS221', 'STUSB']
     urls: ['https://www.st.com/resource/en/datasheet/{lower}.pdf']
     cite: st.com /resource/en/datasheet/<part>.pdf (the site timed out to this client 2026-11-16; LCSC's copy is the fallback)
+  # (L) ADG, ADR, ADV, ADuC: analog.com timed out to this client (as on
+  # 2026-11-16); ADI is the maker on 99% or more of their catalogue listings.
   - name: Analog Devices
     brands: [analog devices, adi, linear technology, maxim integrated]
-    prefixes: ['AD\d', 'ADP\d', 'ADUM', 'LTC\d', 'LT\d', 'ADXL']
+    prefixes: ['AD\d', 'ADP\d', 'ADUM', 'LTC\d', 'LT\d', 'ADXL',
+               'ADG\d', 'ADR\d', 'ADV\d', 'ADUC\d']
     urls: ['https://www.analog.com/media/en/technical-documentation/data-sheets/{upper}.pdf']
     cite: analog.com technical-documentation/data-sheets/<PART>.pdf (the site timed out to this client 2026-11-16; LCSC's copy is the fallback)
+  # (L) ZSSC: renesas.com/en/products/zssc3123.
   - name: Renesas
     brands: [renesas, intersil, idt, dialog]
-    prefixes: ['ISL\d', 'R7F', 'RA\dM']
+    prefixes: ['ISL\d', 'R7F', 'RA\dM', 'ZSSC\d']
     urls: ['https://www.renesas.com/us/en/www/doc/datasheet/{lower}.pdf']
     cite: renesas.com /www/doc/datasheet/<part>.pdf (Intersil's old paths)
   - name: Espressif
@@ -60,25 +72,41 @@ makers:
     urls: ['https://documentation.espressif.com/{lower}_datasheet_en.pdf',
            'https://www.espressif.com/sites/default/files/documentation/{lower}_datasheet_en.pdf']
     cite: documentation.espressif.com/<part>_datasheet_en.pdf (esp32-c3-wroom-02 fetched 2026-11-16; www.espressif.com did not resolve to this client that day)
+  # (L) Skyworks: SKY and the Si5xxx timing parts Skyworks took from Silicon
+  # Labs: skyworksinc.com Products/Amplifiers/SKY65111-348LF and
+  # Products/Timing/CMOS-Clock-Generators/Si5351A-B-GT. Before Silicon Labs, so a
+  # "SKYWORKS SILICON LABS" listing is Skyworks'. Si5xxx-D? MOSFETs are Vishay's
+  # (SI5404DC), so a D-and-letter suffix is no Skyworks part.
+  - name: Skyworks
+    brands: [skyworks]
+    prefixes: ['SKY\d', 'SI5\d{3,4}(?![A-Z]?D[A-Z])']
+    urls: []
+    cite: skyworksinc.com datasheet URLs carry a file id, no pattern; skyworksinc.com is not on the fetch allowlist; LCSC's copy only
   - name: Silicon Labs
     brands: [silicon labs, silicon lab, silabs, silicon laboratories]
     prefixes: ['SI70\d\d', 'SI72\d\d', 'CP210', 'EFM32', 'EFR32', 'EFM8']
     urls: []
     cite: silabs.com names its PDFs by hand (Si7021-A20.pdf); LCSC's copy only
+  # (L) dsPIC, ATxmega, AVR: microchip.com/en-us/product/<part> refused this
+  # client (HTTP 403); Microchip is the maker on all their catalogue listings.
   - name: Microchip
     brands: [microchip, atmel, microsemi, sst]
     prefixes: ['PIC\d', 'ATMEGA', 'ATTINY', 'ATSAM', 'SAM[DE]\d', 'SAM[34]', 'SST\d',
-               'MCP\d', '24LC', '25LC', 'KSZ\d', 'LAN\d']
+               'MCP\d', '24LC', '25LC', 'KSZ\d', 'LAN\d',
+               'DSPIC\d', 'ATXMEGA\d', 'AVR\d']
     urls: []
     cite: microchip.com datasheet URLs carry a document number, no pattern; LCSC's copy only
+  # (L) CYAT: infineon.com/part/CYAT81658-64AS48.
   - name: Infineon
     brands: [infineon, cypress]
-    prefixes: ['CY\d', 'CY8C', 'CYW', 'TLE\d', 'XMC\d', 'BTS\d']
+    prefixes: ['CY\d', 'CY8C', 'CYW', 'TLE\d', 'XMC\d', 'BTS\d', 'CYAT\d']
     urls: []
     cite: infineon.com datasheet URLs carry a file id, no pattern; LCSC's copy only
+  # (L) XCL: product.torexsemi.com refused this client (HTTP 403). XC9 leaves
+  # out Xilinx's XC9500XL/XV CPLDs (XC9572XL), which are AMD Xilinx's.
   - name: Torex
     brands: [torex]
-    prefixes: ['XC6\d\d\d', 'XC9\d\d\d']
+    prefixes: ['XC6\d\d\d', 'XC9(?!5\d+X[LV])\d\d\d', 'XCL\d']
     urls: []
     cite: product.torexsemi.com refused this client (HTTP 403); LCSC's copy only
   - name: Winbond
@@ -86,9 +114,11 @@ makers:
     prefixes: ['W25Q', 'W25N', 'W25X', 'W9\d\d\d', 'W97']
     urls: []
     cite: winbond.com is not on the fetch allowlist; LCSC's copy only
+  # (L) HEF4: nexperia.com refused this client (HTTP 403); Nexperia is the
+  # maker on 208 of the 209 named-maker catalogue listings.
   - name: Nexperia
     brands: [nexperia]
-    prefixes: []
+    prefixes: ['HEF4']
     urls: []
     cite: assets.nexperia.com refused this client (HTTP 403, Akamai); LCSC's copy only
   - name: Lattice
@@ -96,9 +126,10 @@ makers:
     prefixes: ['LFE\d', 'LCMXO', 'ICE40', 'ICE5']
     urls: []
     cite: latticesemi.com is not on the fetch allowlist; LCSC's copy only
+  # (L) XC95..XL/XV: the XC9500XL family datasheet is docs.amd.com/v/u/en-US/ds054.
   - name: AMD Xilinx
     brands: [xilinx, amd]
-    prefixes: ['XC\dS', 'XC7[AKSZ]', 'XCZU']
+    prefixes: ['XC\dS', 'XC7[AKSZ]', 'XCZU', 'XC95\d+X[LV]']
     urls: []
     cite: xilinx.com is not on the fetch allowlist; LCSC's copy only
   - name: ams OSRAM
@@ -144,3 +175,12 @@ makers:
     prefixes: []
     urls: []
     cite: 'LCSC brand "XKB Connection" (C318884); its site is not on the fetch allowlist; LCSC''s copy only'
+  # (L) ABLIC (formerly Seiko Instruments' semiconductors): S-1167 and the like,
+  # ablic.com/en/semicon/datasheets/power-management-ic/voltage-regulator-ldo/s-1167/.
+  # S- then 3-5 digits then a letter and 2 more: other makers' S-1010A,
+  # S-8202-12-R are not matched.
+  - name: ABLIC
+    brands: [ablic]
+    prefixes: ['S-\d{3,5}[A-Z][A-Z0-9]{2,}']
+    urls: []
+    cite: ablic.com files datasheets by category (/en/doc/datasheet/voltage_regulator/S1167_E.pdf), no pattern; LCSC's copy only

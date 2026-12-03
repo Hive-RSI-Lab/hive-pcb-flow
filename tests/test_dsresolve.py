@@ -112,6 +112,32 @@ def test_a_listing_brand_names_its_maker(brand, maker):
     assert (m and m["name"]) == maker
 
 
+# L: families one maker holds at 99% or more of the catalogue's named-maker
+# listings, read from the MPN when the listing has no brand; and the clones
+# and look-alikes each prefix must leave alone
+@pytest.mark.parametrize("mpn,maker", [
+    ("LMH6702MF", "Texas Instruments"), ("TCAN1042HGVDRQ1", "Texas Instruments"),
+    ("ADG1419BRMZ", "Analog Devices"), ("ADUC7020BCPZ62", "Analog Devices"),
+    ("DSPIC33CK256MP508-I/PT", "Microchip"), ("ATXMEGA128A4U-AU", "Microchip"),
+    ("XCL220B331D2-G", "Torex"), ("XC9265B331MR-G", "Torex"),
+    ("XC9572XL-10VQG44C", "AMD Xilinx"), ("XC95144XL-10TQG100C", "AMD Xilinx"),
+    ("ZSSC3123AA2R", "Renesas"), ("FOD817C", "onsemi"), ("CYAT81658-64AS48", "Infineon"),
+    ("MCIMX6Y2DVM09AB", "NXP"), ("HEF4011BT", "Nexperia"),
+    ("SKY65111-348LF", "Skyworks"), ("SI5351A-B-GT", "Skyworks"),
+    ("S-1167B33-M5T1U", "ABLIC"),
+    ("SI5404DC-T1-GE3", None), ("S-1010A", None), ("S-8202-12-R", None),
+])
+def test_an_unbranded_mpn_family_names_its_maker(mpn, maker):
+    m, _ = dsresolve.maker_of(mpn, None, dsresolve.load_makers())
+    assert (m and m["name"]) == maker
+
+
+def test_skyworks_silicon_labs_brand_is_skyworks():
+    m, _ = dsresolve.maker_of("SI5351A-B-GT", "SKYWORKS SILICON LABS",
+                              dsresolve.load_makers())
+    assert m["name"] == "Skyworks"
+
+
 def test_a_known_maker_with_no_pattern_tries_lcscs_copy_under_its_brand(tmp_path):
     """KENTO has no URL pattern: LCSC's copy is tried, and one listed under
     another brand is passed over."""
