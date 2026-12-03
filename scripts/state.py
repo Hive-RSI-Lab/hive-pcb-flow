@@ -35,7 +35,8 @@ Schema (version 2 - T7 freshness; v1 files upgrade via state_migrate.py):
                  stale_artifacts}],                   # edit-class ledger
       "spawns": [{ts, role, model, effort?, phase?, tokens?, cost_usd?,
                   note?, cross_stage?, issue?}],      # subagent ledger (XC-8)
-      "history": [{ts, event, ...detail}]
+      "history": [{ts, event, ...detail}]   # init/phase also carry agent,
+                                            # thread, utc (run_mark) in a Hive run
     }
     mark = {ts, edit_class, refs, human_hold} - stamped by `edit` from
     reference/invalidation.yaml, cleared by record-gate (gates) / re-register
@@ -185,6 +186,28 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def run_mark() -> dict:
+    """Which run set a phase, for bin/usage_estimate.py: the agent, its
+    thread and the UTC time, so a run's cost on that thread can be split over
+    the phases it worked. The thread comes from the environment, else from the
+    Hive's ~/run/<agent>.json (a sandboxed run sees that read-only). Empty
+    outside a Hive run."""
+    name = os.environ.get("H2_NAME") or os.environ.get("HIVE_NAME") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name):
+        return {}
+    thread = os.environ.get("H2_THREAD") or os.environ.get("HIVE_THREAD") or ""
+    if not thread:
+        try:
+            thread = str(json.loads((Path.home() / "run" / f"{name}.json")
+                                    .read_text(encoding="utf-8")).get("thread") or "")
+        except (OSError, ValueError, AttributeError):
+            thread = ""
+    mark = {"agent": name, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if thread:
+        mark["thread"] = thread
+    return mark
+
+
 def applicable_gate_order(ws: Path, board: str,
                           registry: dict | None = None,
                           imap: dict | None = None) -> list[tuple[str, str]]:
@@ -280,7 +303,7 @@ class State:
             "budgets": json.loads(json.dumps(DEFAULT_BUDGETS)),
             "decisions": [], "edits": [], "spawns": [],
             "history": [{"ts": ts, "event": "init", "board": board,
-                         "phase": phase}],
+                         "phase": phase, **run_mark()}],
         }
         st = cls(path, data)
         st.save()
@@ -387,7 +410,7 @@ class State:
                     "msg": f"advanced to {phase} with {', '.join(failed)} "
                            "recorded FAIL - release needs a pass on record"})
         self.data["phase"] = phase
-        self._log("phase", phase=phase, prev=prev)
+        self._log("phase", phase=phase, prev=prev, **run_mark())
         if prev != phase and re.fullmatch(r"P\d+", prev or ""):
             digest = self.path.parent / "log" / f"{prev}-digest.md"
             if not digest.is_file():
