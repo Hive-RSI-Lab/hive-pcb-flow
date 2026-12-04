@@ -43,14 +43,15 @@ round, pinned and swept before those rules are:
    before anyone reads the findings. `errata_corpus.py sweep --sealed N
    ID...` runs every check on both revisions; `load` merges the sealed
    files, so `run` and `table` see them too. A sealed round's boards are
-   left out of `fetch`, `run` and `sweep` unless `--sealed N` asks for them,
-   and they live in their own cache (`--sealed-cache`, default
-   ~/.cache/hwde-holdout), apart from the training cache. To have
+   left out of `fetch`, `run` and `sweep` unless `--sealed N` asks for them.
+   Every holdout round's boards, sealed or not, live in the holdout cache
+   (`--sealed-cache`, default ~/.cache/hwde-holdout), apart from the
+   training cache, which holds training boards only. To have
    check_ratings read the round's ICs' absolute-maximum ratings, run
    `abs_max_batch.py --round N` (`--sealed N` for a sealed round) before
    the sweep: it prints counts only, and the sweep reads its folder.
    `land_batch.py --round N` (`--sealed N`) does the same for fp_verify's
-   pad numbering.
+   pad numbering, read from the datasheets' pin drawings (#1288).
 3. Each defect's `blind` is then judged from that sweep alone and never
    changes. Rules written after it may still catch it (`verdict`, with the
    rule in `caught_by`); a rule seeded from a holdout defect moves its board
@@ -71,13 +72,20 @@ live only in the repo's top `holdout/` folder: `holdout/round-N.yaml`,
 or a check doesn't reach them. Rule builders open none of these, nor the round's
 boards or errata upstream, and their briefs quote only the taxonomy's
 Ranked table. Only the round's scorers read them. A builder's own corpus
-sweep globs the training cache's `repos/` for training boards only, and
-never passes `--sealed` or opens the sealed cache. `tests/test_holdout_sealed.py`
-fails if a sealed defect id appears in any other tracked file, or if a
-sealed board is reachable from the default sweep or sits in the training
-cache. Unsealing a
+sweep globs the training cache's `repos/` or `runs/`, which hold training
+boards only, and never passes `--sealed` or opens the holdout cache.
+`tests/test_holdout_sealed.py` fails if a sealed defect id appears in any
+other tracked file, if a sealed board is reachable from the default sweep,
+or if any holdout board sits in the training cache. Every command also
+stops, with a count and no ids, when its training cache (`--cache`,
+HWDE_ERRATA_CACHE or the default) holds any holdout board's checkout or
+report, or a holdout round's part set (`abs-max/round-N`, `land/round-N`):
+a copy of the cache taken before the holdout had its own cache still
+carries those boards, and a glob over it can seed a rule from their hits.
+Unsealing a
 round (when a newer round replaces it as the blind test) moves its boards
-into `reference/errata_corpus.yaml` and its members into the taxonomy.
+into `reference/errata_corpus.yaml` (their files stay in the holdout
+cache) and its members into the taxonomy.
 
 ## Training set
 

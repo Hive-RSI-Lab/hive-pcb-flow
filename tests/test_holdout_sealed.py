@@ -11,6 +11,7 @@ docs/errata-corpus.md.
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -165,7 +166,8 @@ def test_a_plain_sweep_leaves_sealed_rounds_out(tmp_path, monkeypatch, capsys):
         seen.clear()
         ec.main([cmd, *base])
         assert {i for _, i, _ in seen} == {"open"}, cmd
-        assert {c for _, _, c in seen} == {cache.resolve()}, cmd
+        # a rounds 1-2 holdout board lives in the holdout cache too
+        assert {c for _, _, c in seen} == {sealed.resolve()}, cmd
         err = capsys.readouterr().err
         assert "left out 1 sealed-round board" in err and "shut" not in err
     # naming a sealed board is not enough: it takes --sealed
@@ -181,8 +183,8 @@ def test_scorers_get_a_sealed_round_from_the_sealed_cache(tmp_path, monkeypatch)
     ec.main(["sweep", "--sealed", "2", "--manifest", str(m), "--cache", str(cache),
              "--sealed-cache", str(sealed)])
     assert ("sweep", "shut", sealed.resolve()) in seen
-    assert ("sweep", "open", cache.resolve()) in seen
-    assert not [s for s in seen if s[1] == "shut" and s[2] != sealed.resolve()]
+    assert ("sweep", "open", sealed.resolve()) in seen
+    assert not [s for s in seen if s[2] != sealed.resolve()]
 
 
 def test_the_sealed_cache_cannot_sit_in_the_training_cache(tmp_path):
@@ -194,16 +196,19 @@ def test_the_sealed_cache_cannot_sit_in_the_training_cache(tmp_path):
         (tmp_path / "sealed").resolve()
 
 
-def test_no_sealed_board_in_the_training_cache():
+def test_no_holdout_board_in_the_training_cache():
     """On a machine with the corpus fetched: the training cache holds no
-    sealed-round checkout or report (a count only, never the ids)."""
+    holdout board's checkout or report, sealed round or not, and no holdout
+    round's part set (a count only, never the ids)."""
     cache = ec.cache_root(None)
-    ids = set(ec.sealed_rounds())
+    ids = set(ec.holdout_rounds())
     if not cache.is_dir() or not ids:
         pytest.skip("no training cache here")
-    n = ec.sealed_in(cache, ids)
-    assert not n, (f"{n} sealed-round board(s) in the training cache {cache}; "
-                   "move them to the sealed cache (see \"A new holdout round\")")
+    n, s = ec.sealed_in(cache, ids), ec.holdout_sets_in(cache)
+    assert not (n or s), (
+        f"{n} holdout board(s) and {s} holdout part set(s) in the training "
+        f"cache {cache}; move them to the holdout cache (see \"A new holdout "
+        "round\")")
 
 
 def test_every_command_stops_on_a_sealed_board_in_the_training_cache(
@@ -215,13 +220,115 @@ def test_every_command_stops_on_a_sealed_board_in_the_training_cache(
     cache, sealed = tmp_path / "train", tmp_path / "sealed"
     seen = _record(monkeypatch)
     base = ["--manifest", str(m), "--cache", str(cache), "--sealed-cache", str(sealed)]
-    (cache / "repos" / ("open@" + "a" * 12)).mkdir(parents=True)
+    (cache / "repos" / ("train@" + "a" * 12)).mkdir(parents=True)
     ec.main(["fetch", *base])           # training boards only: fine
     (cache / "runs" / ("shut@" + "b" * 12)).mkdir(parents=True)
     for cmd in ("sweep", "fetch", "run", "table"):
         seen.clear()
         with pytest.raises(SystemExit) as e:
             ec.main([cmd, *base, *(["--sealed", "2"] if cmd == "sweep" else [])])
-        assert "1 sealed-round board(s) in the training cache" in str(e.value)
+        assert "1 holdout board(s) in the training cache" in str(e.value)
         assert "shut" not in str(e.value) and seen == [], cmd
-    assert ec.sealed_in(cache, {"shut", "open"}) == 2
+    assert ec.sealed_in(cache, {"shut", "open", "train"}) == 2
+
+
+def _commands(base):
+    return [["sweep", *base], ["fetch", *base], ["run", *base], ["table", *base],
+            ["sweep", "--sealed", "2", *base]]
+
+
+@pytest.mark.parametrize("planted", [
+    "repos/open@" + "a" * 12,       # a rounds 1-2 holdout checkout
+    "runs/open",                    # its sweep report: what a runs/ glob reads
+    "abs-max/round-1",              # a holdout round's part set
+    "land/round-1"])
+def test_every_command_stops_on_any_holdout_board_in_the_training_cache(
+        tmp_path, monkeypatch, planted):
+    """Not only sealed rounds: a training cache holding a board from the
+    manifest's `holdout:` section (or a holdout round's part set) is
+    refused by every command, with a count and no ids, so a glob over the
+    training `runs/` never reads a holdout hit into a rule."""
+    m = _two_rounds(tmp_path)
+    cache, sealed = tmp_path / "train", tmp_path / "sealed"
+    seen = _record(monkeypatch)
+    base = ["--manifest", str(m), "--cache", str(cache), "--sealed-cache", str(sealed),
+            "--out", str(tmp_path / "docs" / "errata-corpus.md")]
+    (cache / planted).mkdir(parents=True)
+    for argv in _commands(base):
+        seen.clear()
+        with pytest.raises(SystemExit) as e:
+            ec.main(argv)
+        # the whole message: a count and the cache, never an id
+        what = "part set" if "round-" in planted else "board"
+        assert str(e.value) == (
+            f"1 holdout {what}(s) in the training cache {cache.resolve()}; a "
+            "scorer moves them to the holdout cache (see \"A new holdout "
+            "round\"); builders don't open them"), argv
+        assert seen == [], argv
+    assert not (tmp_path / "docs").exists()
+
+
+def test_a_clean_training_cache_passes(tmp_path, monkeypatch):
+    """The quiet twin: training boards' checkouts, reports and part sets,
+    and every holdout board in the holdout cache, stop nothing."""
+    m = _two_rounds(tmp_path)
+    cache, sealed = tmp_path / "train", tmp_path / "sealed"
+    for d in ("repos/train@" + "a" * 12, "runs/train", "abs-max/training",
+              "land/training"):
+        (cache / d).mkdir(parents=True)
+    for d in ("repos/open@" + "a" * 12, "runs/open", "repos/shut@" + "b" * 12,
+              "runs/shut", "abs-max/round-1", "abs-max/round-2"):
+        (sealed / d).mkdir(parents=True)
+    assert ec.sealed_in(cache, ec.holdout_rounds(m)) == 0
+    assert ec.holdout_sets_in(cache) == 0
+    seen = _record(monkeypatch)
+    (tmp_path / "docs").mkdir()
+    base = ["--manifest", str(m), "--cache", str(cache), "--sealed-cache", str(sealed),
+            "--out", str(tmp_path / "docs" / "errata-corpus.md")]
+    for argv in _commands(base):
+        assert ec.main(argv) == 0, argv
+    assert {(i, c) for _, i, c in seen} == {("open", sealed.resolve()),
+                                            ("shut", sealed.resolve())}
+
+
+def test_holdout_rounds_names_every_holdout_board(tmp_path):
+    m = _two_rounds(tmp_path)
+    assert ec.holdout_rounds(m) == {"open": 1, "shut": 2}
+    assert ec.sealed_rounds(m) == {"shut": 2}
+
+
+def test_the_rounds_1_2_table_reads_its_frozen_results_from_the_holdout_cache(
+        tmp_path):
+    """The rounds 1-2 table reads the same frozen `blind:` verdicts as
+    before, and the rev A / rev B results from the holdout cache, not the
+    training cache."""
+    m = _two_rounds(tmp_path)
+    cache, sealed = tmp_path / "train", tmp_path / "sealed"
+    cache.mkdir()
+    holdout = ec.load(m, "holdout")
+    frozen = ec.table(cache, [], holdout, {2})     # nothing run anywhere
+    assert "Holdout round 1, blind: 0 of 1 caught" in frozen
+    assert "| open-1: s | SCH | missed | missed | f |" in frozen
+    (sealed / "runs" / "open").mkdir(parents=True)
+    (sealed / "runs" / "open" / "result.json").write_text(json.dumps(
+        {"open-1": {"ran": True, "rev_a": True, "rev_b": False}}))
+    moved = ec.table(cache, [], holdout, {2}, sealed)
+    # the blind column and counts are the frozen ones, the table is otherwise
+    # the one written before the move: the result file adds nothing to a
+    # defect without a catch
+    assert moved == frozen
+    # a catch row reads its rev A / rev B result from the holdout cache only
+    for b in holdout:
+        if b["id"] == "open":
+            b["defects"][0].update(catch={"script": "x.py", "kind": "rule"},
+                                   verdict="caught")
+    t = ec.table(cache, [], holdout, {2}, sealed)
+    assert "| open-1: s | SCH | missed | caught on rev A, gone on rev B" in t
+    assert "Holdout round 1, blind: 0 of 1 caught" in t
+    assert "(not run here)" in ec.table(cache, [], holdout, {2})
+    # main writes it from the holdout cache too
+    out = tmp_path / "docs" / "errata-corpus.md"
+    out.parent.mkdir()
+    ec.main(["table", "--manifest", str(m), "--cache", str(cache),
+             "--sealed-cache", str(sealed), "--out", str(out)])
+    assert out.read_text() == frozen
