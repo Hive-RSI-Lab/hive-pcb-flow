@@ -381,6 +381,12 @@ Consumers per key (script -> phase):
   // (optional): the highest it sits at with no clamp current (the TVS's
   // V(BR) max). check_ratings judges every part on the rail against them
   // (rating_over_clamp), ahead of any TVS it finds on the rail (#500).
+  // netlist_audit's rule 39 judges each IC supply pin on the rail against
+  // its datasheet rating at this figure; a rail with no entry is judged at
+  // its name's volts (+5V); both warn (abs_max_margin) when the pin's
+  // absolute maximum is less than 5 % of the rail above it (#1748). A USB
+  // Type-C VBUS may sit at 5.5 V, so state that here where it feeds a part
+  // directly.
   "voltages": [{"net": "HV_BUS", "voltage": 48},
                {"net": "VBUS", "voltage": 21, "min": 9,
                 "breakdown_v": 26.9, "clamp_v": 35.5}],
