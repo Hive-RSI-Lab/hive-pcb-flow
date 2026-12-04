@@ -1,0 +1,239 @@
+"""netlist_audit's rule 39 (#1691): each IC supply pin against the rating
+reference/supply_ratings.yaml cites for it.
+
+Known answer: a 3.3 V-only part's VCC moved to the +5V net is an abs_max
+error naming that pin; the board as drawn gives none. Above the top of the
+recommended range but within the absolute maximum is a warning; a row the
+datasheet hasn't confirmed only reaches not_judged."""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "scripts" / "lib"))
+
+import netlist_audit  # noqa: E402
+
+
+def _m(ref, pin, func="", ptype="passive"):
+    return {"ref": ref, "pin": pin, "pintype": ptype, "pinfunction": func}
+
+
+def _audit(comps, nets, rows=None, constraints=None):
+    parsed = {"components": {r: {"value": v, "footprint": "",
+                                 "libsource": ("", lib)}
+                             for r, (v, lib) in comps.items()},
+              "nets": nets}
+    kw = {} if rows is None else {"supply_ratings": rows}
+    viol, facts = netlist_audit.audit(parsed, constraints or {}, None,
+                                      pin_requirements=[], pin_states=[],
+                                      **kw)
+    return [x for x in viol if x["kind"] == "abs_max"], facts
+
+
+def _flash(vcc_net="+3V3", value="W25Q128JVSIQ", lib="W25Q128JVS"):
+    """U1 an SPI flash, its VCC (pin 8) and HOLD (pin 7) on VCC_NET; U2
+    the 3.3 V regulator; +5V from the USB connector's regulator input."""
+    comps = {"U1": (value, lib), "U2": ("AP2112K-3.3", "AP2112K-3.3")}
+    nets = {"+5V": [_m("U2", "1", "VIN", "power_in")],
+            "+3V3": [_m("U2", "5", "VOUT", "power_out")],
+            "GND": [_m("U1", "4", "GND", "power_in"),
+                    _m("U2", "2", "GND", "power_in")]}
+    nets[vcc_net] = nets[vcc_net] + [
+        _m("U1", "8", "VCC", "power_in"),
+        _m("U1", "7", "~{HOLD}/IO3", "bidirectional")]
+    return comps, nets
+
+
+def test_flash_on_its_rail_is_quiet():
+    hits, facts = _audit(*_flash())
+    assert hits == []
+    assert facts["supply_pins_judged"] == 1
+
+
+def test_flash_vcc_on_5v_is_an_error_naming_the_pin():
+    hits, facts = _audit(*_flash("+5V"))
+    assert len(hits) == 1
+    h = hits[0]
+    assert h["severity"] == "error" and h["refs"] == ["U1"]
+    assert h["at"] == ["U1.8"] and h["net"] == "+5V"
+    assert h["volts"] == 5.0 and h["limit_v"] == 4.6
+    assert "4.6 V absolute maximum" in h["msg"] and "W25Q128JV" in h["msg"]
+    assert facts["supply_pins_judged"] == 1
+
+
+def test_symbol_alone_does_not_pick_the_row():
+    # a part drawn on another part's symbol keeps its own Value: a 5 V
+    # part on the W25Q128JV symbol is not judged as a W25Q128JV
+    hits, facts = _audit(*_flash("+5V", value="AT25SF128A"))
+    assert hits == [] and facts["supply_pins_judged"] == 0
+    # with no Value the symbol name stands in
+    hits, _ = _audit(*_flash("+5V", value=""))
+    assert [h["at"] for h in hits] == [["U1.8"]]
+
+
+def test_constraints_voltages_name_the_rail():
+    comps, nets = _flash()
+    nets["VMEM"] = nets.pop("+3V3")
+    hits, facts = _audit(comps, nets, constraints={
+        "voltages": [{"net": "VMEM", "voltage": 5.0}]})
+    assert [h["severity"] for h in hits] == ["error"]
+    hits, facts = _audit(comps, nets)
+    assert hits == [] and facts["supply_pins_judged"] == 0
+
+
+def _codec(dvdd="+1V8", iovdd="+3V3"):
+    """A TLV320AIC3104: AVDD and both DRVDDs on +3V3, its core on DVDD,
+    its I/O on IOVDD."""
+    comps = {"U3": ("TLV320AIC3104IRHBR", "TLV320AIC3104")}
+    nets = {"+3V3": [_m("U3", "9", "AVDD", "power_in"),
+                     _m("U3", "10", "DRVDD_1", "power_in"),
+                     _m("U3", "11", "DRVDD_2", "power_in")],
+            "+1V8": [], "+2V2": [], "GND": [_m("U3", "1", "AVSS")]}
+    nets[dvdd].append(_m("U3", "20", "DVDD", "power_in"))
+    nets[iovdd].append(_m("U3", "21", "IOVDD", "power_in"))
+    return comps, nets
+
+
+def test_codec_as_drawn_is_quiet():
+    hits, facts = _audit(*_codec())
+    assert hits == [] and facts["supply_pins_judged"] == 5
+
+
+def test_codec_core_on_3v3_is_an_error():
+    hits, _ = _audit(*_codec(dvdd="+3V3"))
+    assert [(h["severity"], h["at"], h["limit_v"]) for h in hits] == [
+        ("error", ["U3.20"], 2.5)]
+
+
+def test_codec_core_above_its_range_is_a_warning():
+    hits, _ = _audit(*_codec(dvdd="+2V2"))
+    assert [(h["severity"], h["at"], h["limit_v"]) for h in hits] == [
+        ("warning", ["U3.20"], 1.95)]
+    assert "recommended operating range" in hits[0]["msg"]
+    assert "absolute maximum 2.5 V" in hits[0]["msg"]
+
+
+def test_pins_of_one_row_on_one_rail_make_one_finding():
+    comps, nets = _codec(iovdd="+1V8")
+    nets["+5V"] = nets.pop("+3V3")
+    hits, _ = _audit(comps, nets)
+    assert len(hits) == 1
+    assert hits[0]["at"] == ["U3.9", "U3.10", "U3.11"]
+    assert "AVDD/DRVDD_1/DRVDD_2" in hits[0]["msg"]
+
+
+def test_unverified_row_is_not_judged():
+    rows = [{"mpn": "X", "match": "^W25Q128JV", "pins": "^VCC$",
+             "abs_max": 4.6, "source": "drafted", "verified": False}]
+    hits, facts = _audit(*_flash("+5V"), rows=rows)
+    assert hits == []
+    assert any(n.startswith("abs_max (error) on +5V")
+               for n in facts["not_judged"])
+    # a pin only a drafted row covers isn't counted as judged
+    assert facts["supply_pins_judged"] == 0
+
+
+def test_verified_row_wins_over_a_drafted_one_listed_first():
+    good = {"mpn": "W25Q128JV", "match": "^W25Q128JV", "pins": "^VCC$",
+            "abs_max": 4.6, "source": "ds", "verified": True}
+    drafted = dict(good, mpn="draft", abs_max=6.0, verified=False)
+    hits, facts = _audit(*_flash("+5V"), rows=[drafted, good])
+    assert [(h["severity"], h["part"]) for h in hits] == [
+        ("error", "W25Q128JV")]
+    assert facts["supply_pins_judged"] == 1
+
+
+def test_combined_pin_name_is_split():
+    comps, nets = _flash("+5V")
+    nets["+5V"][1]["pinfunction"] = "VDD/VCC"
+    hits, _ = _audit(comps, nets)
+    assert [h["at"] for h in hits] == [["U1.8"]]
+    assert "pin 8" in hits[0]["msg"] and "VCC" in hits[0]["msg"]
+
+
+def test_rail_named_with_two_voltages_is_not_judged():
+    comps, nets = _flash()
+    nets["VBAT_3V0_4V2"] = nets.pop("+3V3")
+    hits, facts = _audit(comps, nets)
+    assert hits == [] and facts["supply_pins_judged"] == 0
+    assert any("VBAT_3V0_4V2" in n and "two voltages" in n
+               for n in facts["not_judged"])
+    # constraints that state the rail's volts settle it
+    hits, facts = _audit(comps, nets, constraints={
+        "voltages": [{"net": "VBAT_3V0_4V2", "voltage": 4.2}]})
+    assert hits == [] and facts["supply_pins_judged"] == 1
+    hits, _ = _audit(comps, nets, constraints={
+        "voltages": [{"net": "VBAT_3V0_4V2", "voltage": 5.0}]})
+    assert [h["severity"] for h in hits] == ["error"]
+
+
+def test_part_with_ground_off_0v_is_not_judged():
+    # U1's GND on a -5V rail: +5V is then 10 V across it, not 5 V; the
+    # rule doesn't guess, it reports the part as not judged
+    comps, nets = _flash("+5V")
+    nets["GND"] = [m for m in nets["GND"] if m["ref"] != "U1"]
+    nets["-5V"] = [_m("U1", "4", "GND", "power_in")]
+    hits, facts = _audit(comps, nets)
+    assert hits == [] and facts["supply_pins_judged"] == 0
+    assert any("U1" in n and "GND (pin 4) on '-5V'" in n
+               for n in facts["not_judged"])
+    # an analog ground by its own name is still 0 V
+    comps, nets = _flash("+5V")
+    nets["AGND"] = [m for m in nets.pop("GND") if m["ref"] == "U1"]
+    hits, _ = _audit(comps, nets)
+    assert [h["severity"] for h in hits] == ["error"]
+
+
+def test_max_iig_is_not_read_as_max_ii():
+    # the MAX IIG/IIZ core is 1.8 V (2.4 V at most): the MAX II row's
+    # 4.6 V must not pass one on 3V3 as fine, or fail a MAX II on 3V3
+    rows = netlist_audit.load_supply_ratings()
+    epm = [r for r in rows if r["match"].startswith("^EPM")]
+    for val in ("EPM240T100C5N", "EPM1270T144C5", "EPM2210F324I5"):
+        assert any(re.search(r["match"], val, re.I) for r in epm), val
+    for val in ("EPM240GT100C5", "EPM570ZM100C7", "EPM1270GF256"):
+        assert not any(re.search(r["match"], val, re.I) for r in epm), val
+
+
+def test_codec_row_is_only_the_3104():
+    rows = netlist_audit.load_supply_ratings()
+    tlv = [r for r in rows if "TLV320" in r["match"]]
+    assert tlv and all(re.search(r["match"], "TLV320AIC3104IRHBR")
+                       for r in tlv)
+    assert not any(re.search(r["match"], v) for r in tlv
+                   for v in ("TLV320AIC3100IRHBR", "TLV320AIC3101IRHB"))
+
+
+def test_every_row_is_cited_and_verified():
+    rows = netlist_audit.load_supply_ratings()
+    assert len(rows) >= 25
+    for r in rows:
+        assert r["verified"] is True and r["cite"], r["mpn"]
+        assert float(r["abs_max"]) >= float(r.get("rec_max") or 0)
+        cited = {f for c in r["cite"] for f in c["fields"]}
+        assert "abs_max" in cited, r["mpn"]
+        assert ("rec_max" in cited) == ("rec_max" in r), r["mpn"]
+
+
+def test_golden_mutant_fires_and_its_twin_is_quiet(tmp_path):
+    """netlist_audit_signal.yaml's supply-flash-on-vbus on usbbuck4: the
+    planted netlist is caught, the twin with VCC on +3V3 and the board as
+    it is are quiet."""
+    import importlib
+    sys.path.insert(0, str(REPO / "tests" / "golden" / "mutations"))
+    mod = importlib.import_module("supply_flash_on_vbus")
+    for fault in (True, False):
+        p = tmp_path / f"m-{fault}.net"
+        p.write_text(mod.netlist(fault), encoding="utf-8")
+        payload, _ = netlist_audit.run_audit(p, None, None, None)
+        hits = [(v["severity"], v["refs"]) for v in payload["violations"]
+                if v["kind"] == "abs_max"]
+        assert hits == ([("error", ["U91"])] if fault else []), fault
+        assert payload["supply_pins_judged"] == 1
+    base = REPO / "tests" / "golden" / "netlist" / "usbbuck4.net"
+    payload, _ = netlist_audit.run_audit(base, None, None, None)
+    assert [v for v in payload["violations"] if v["kind"] == "abs_max"] == []
