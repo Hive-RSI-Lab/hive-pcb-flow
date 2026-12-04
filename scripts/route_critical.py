@@ -428,6 +428,52 @@ def grading_floors(pro_path: Path | None) -> dict:
     return floors
 
 
+def board_via(pro_path: Path | None, floors: dict) -> dict:
+    """The via a KRT finish lays, from the board's own via and hole rules.
+
+    grading_floors' via is the board's minimum diameter over its minimum
+    drill: on linux-computer that is 0.45/0.2, a 0.125 ring against the
+    board's 0.15 min_via_annular_width, and KRT's batch of 12 came back with
+    24 annular_width errors and was thrown away. So start from the Default
+    netclass via (what the board's designer lays), take the drill up to
+    min_through_hole_diameter, and grow the diameter until the ring meets
+    min_via_annular_width and min_hole_clearance (the ring plus the tightest
+    netclass clearance KRT keeps to foreign copper is the hole-to-copper
+    gap). hole_to_hole is the board's min_hole_to_hole (0 when unset).
+    Values are rounded up to 0.005 mm. Returns {via_diameter, via_drill,
+    hole_to_hole}."""
+    def up(x: float) -> float:
+        return math.ceil(round(x * 200, 6)) / 200
+    dia, drill = floors["via_diameter"], floors["via_drill"]
+    rules: dict = {}
+    clear = floors["clearance"]
+    if pro_path is not None and Path(pro_path).is_file():
+        try:
+            proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            proj = {}
+        rules = proj.get("board", {}).get("design_settings", {}) \
+            .get("rules", {}) or {}
+        classes = proj.get("net_settings", {}).get("classes", []) or []
+        dflt = next((c for c in classes if c.get("name") == "Default"), None)
+        if dflt:
+            if isinstance(dflt.get("via_diameter"), (int, float)):
+                dia = max(dia, float(dflt["via_diameter"]))
+            if isinstance(dflt.get("via_drill"), (int, float)):
+                drill = max(drill, float(dflt["via_drill"]))
+        cl = [c.get("clearance") for c in classes
+              if isinstance(c.get("clearance"), (int, float))]
+        if cl:
+            clear = float(min(cl))
+    ring = (dia - drill) / 2
+    need = max(float(rules.get("min_via_annular_width") or 0.0),
+               float(rules.get("min_hole_clearance") or 0.0) - clear)
+    if ring < need - 1e-9:
+        dia = drill + 2 * need
+    return {"via_diameter": up(dia), "via_drill": up(drill),
+            "hole_to_hole": float(rules.get("min_hole_to_hole") or 0.0)}
+
+
 def pair_via_size(floors: dict) -> float:
     """Via diameter for a coupled pair's layer change. KRT 0.19.0 sets the
     P and N vias via_size + clearance apart (centre to centre) and never
