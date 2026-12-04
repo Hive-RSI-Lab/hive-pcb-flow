@@ -21,7 +21,9 @@ board ones nobody touches, and so do FFC / FPC / board-to-board Values and
 (#1496) pin header, pin socket and JST ZH / SH / PH footprints, the
 programming, board-to-board and in-housing harness families, and the
 board-to-board families by footprint or Value (backplane, module
-receptacle, mezzanine, flat-flex: B2B_RE), and (G7) a soldered-on
+receptacle, mezzanine, flat-flex: B2B_RE), a connector whose listing
+(footprint Description / Datasheet / MPN, or its parts.json row) says FFC,
+FPC or flat flex (G13: FFC_LISTING_RE), and (G7) a soldered-on
 module's pinout by footprint (ProMicro, signpost module: MODULE_FP_RE);
 old header library names (Pin_Headers:, PINHEAD: OLD_HEADER_RE) clear a
 line only when it does not wire straight to an IC pin; a Tag-Connect
@@ -243,6 +245,47 @@ B2B_RE = re.compile(
     r"EUROCARD|DIN.?41612|5530843|AMPMODU"
     r"|(?<![A-Z0-9])(?:DF1[24]|DF40|FH12|FH34)(?![0-9])"
     r"|(?<![A-Z])F[FP]C(?![A-Z])", re.I)
+# a flat-flex connector by its listing (G13): a connector whose name says
+# nothing (Conn_01x20 on a maker footprint) reaches the flat-flex class when
+# its listing says FFC / FPC / flat flex: the footprint's Description,
+# Datasheet, MPN and other fields (not Reference / Value / Footprint, not
+# ki_ keywords), or the parts.json row for its ref (description, category,
+# datasheet, attributes: the maker or LCSC listing parts_enrich merges in).
+# Never from the ref or the part number's shape. Board-to-board or header
+# words in a listing do not clear a line: only flat-flex does.
+FFC_LISTING_RE = re.compile(
+    r"(?<![A-Z])F[FP]C(?![A-Z])|FLAT.?FLEX|FLEXIBLE.?(?:FLAT|PRINTED)", re.I)
+_NOT_LISTING = {"reference", "value", "footprint"}
+
+
+def ffc_listing(fp: dict, row: dict | None) -> str | None:
+    """Where a connector's listing says flat-flex ("Description",
+    "parts.json description"...), else None."""
+    for k, v in (fp.get("props") or {}).items():
+        if (k.lower() in _NOT_LISTING or k.startswith("ki_")):
+            continue
+        if FFC_LISTING_RE.search(str(v)):
+            return k
+    for k in ("description", "category", "datasheet"):
+        if FFC_LISTING_RE.search(str((row or {}).get(k) or "")):
+            return f"parts.json {k}"
+    for a in (row or {}).get("attributes") or []:
+        if isinstance(a, dict) and FFC_LISTING_RE.search(str(a.get("value") or "")):
+            return f"parts.json attribute {a.get('name')}"
+    return None
+
+
+def parts_rows(parts_dir: Path | None) -> dict:
+    """ref -> its parts.json row (empty without --parts)."""
+    pj = parts_dir / "parts.json" if parts_dir else None
+    out: dict = {}
+    if pj and pj.is_file():
+        for row in checklib.load_json(pj, "parts.json").get("parts") or []:
+            for r in row.get("refdes") or []:
+                out[r] = row
+    return out
+
+
 # old header names (G7, k2307): KiCad 5's Pin_Headers: library and the
 # PINHEAD family of older libraries. Matched on the library name only.
 # Unlike G1's names, these clear a line only when it does not wire
@@ -771,12 +814,7 @@ def rated_pins(bg, parts_dir: Path | None, nets: set) -> dict:
                 "kind": (re.match(r"[A-Za-z]*", p.ref).group(0)).upper()})
             ref["pins"][p.number] = {
                 "net": p.net, "fn": sim_board.norm_fn(p.pinfunction, p.number)}
-    parts = {}
-    pj = parts_dir / "parts.json" if parts_dir else None
-    if pj and pj.is_file():
-        for row in checklib.load_json(pj, "parts.json").get("parts") or []:
-            for r in row.get("refdes") or []:
-                parts[r] = row
+    parts = parts_rows(parts_dir)
     rated, _ = sim_inrush.pin_abs_max({"comps": comps}, parts, parts_dir, nets,
                                       library=True)
     out: dict = {}
@@ -1347,6 +1385,8 @@ def check(pcb: Path, constraints: dict | None = None,
         else:
             two_way_unproven.add(r)
     conns, skipped, by_fp, b2b = [], [], [], []
+    ffc_by_listing: dict = {}
+    prow = parts_rows(parts_dir)
     old_hdr, modules, crystals, tagconnect = [], [], [], []
     for r in sorted(fps):
         if r in clamps or r in internal:
@@ -1372,6 +1412,11 @@ def check(pcb: Path, constraints: dict | None = None,
             if B2B_RE.search(f'{fps[r].get("lib") or ""} '
                              f'{fps[r].get("value") or ""}'):
                 b2b.append(r)
+                continue
+            by = ffc_listing(fps[r], prow.get(r))
+            if by:
+                b2b.append(r)
+                ffc_by_listing[r] = by
                 continue
             if MODULE_FP_RE.search(fps[r].get("lib") or ""):
                 modules.append(r)
@@ -1664,6 +1709,7 @@ def check(pcb: Path, constraints: dict | None = None,
                    "connectors": conns, "internal_by_value": skipped,
                    "internal_by_footprint": by_fp,
                    "internal_board_to_board": b2b,
+                   "flat_flex_by_listing": ffc_by_listing,
                    "internal_module": modules, "old_header_names": old_hdr,
                    "crystals": crystals, "barriers": barriers,
                    "tag_connect": tagconnect, "not_judged": not_judged,
