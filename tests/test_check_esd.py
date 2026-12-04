@@ -725,6 +725,77 @@ def test_idc_card_edge_and_lookalikes_stay_judged(tmp_path, lib, value):
     assert kinds == {"esd_unclamped"}
 
 
+# G13: a connector whose name says nothing reaches the flat-flex class from
+# its listing (footprint Description / Datasheet, or the parts.json row).
+MAKER_FP = "maker:CONN-20P-BOTTOM"
+
+
+@pytest.mark.parametrize("props", [
+    {"Description": "FFC/FPC connector, 0.5 mm pitch, 20 pins, ZIF, bottom"},
+    {"Description": "Flat flex cable connector, 20 positions"},
+    {"Datasheet": "https://example.com/datasheets/fpc_zif_0.5mm.pdf"},
+])
+def test_unnamed_connector_with_ffc_listing_is_flat_flex(tmp_path, props):
+    """The planted pair, first half: Conn_01x20 on a maker footprint whose
+    listing says FFC / FPC is a flat-flex connector, not a cable outward."""
+    j = _fp_lib("J1", "Conn_01x20", "5 10", J_PADS, MAKER_FP,
+                {"MPN": "X1234-20", **props})
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert payload["status"] == "pass", kinds
+    ck = payload["checked"][0]
+    assert ck["internal_board_to_board"] == ["J1"]
+    assert list(ck["flat_flex_by_listing"]) == ["J1"]
+
+
+@pytest.mark.parametrize("props", [
+    {"Description": "Board to board connector, 0.5 mm pitch, 20 pins"},
+    {"Description": "Pin header, 1x20, 2.54 mm, vertical"},
+    {"Description": "Generic connector, single row, 01x20", "Datasheet": "~"},
+])
+def test_same_part_with_header_or_b2b_listing_stays_judged(tmp_path, props):
+    """The planted pair, second half: the same part with a board-to-board or
+    header listing is no flat-flex by its listing, and its line fires."""
+    j = _fp_lib("J1", "Conn_01x20", "5 10", J_PADS, MAKER_FP,
+                {"MPN": "X1234-20", **props})
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+    assert payload["checked"][0]["flat_flex_by_listing"] == {}
+
+
+@pytest.mark.parametrize("row,cleared", [
+    ({"description": "FPC connector 0.5mm 20P bottom contact ZIF"}, True),
+    ({"category": "FFC, FPC (Flat Flexible) Connector Assemblies"}, True),
+    ({"attributes": [{"name": "Type", "value": "FPC"}]}, True),
+    ({"description": "Board to board connector 0.5mm 20P"}, False),
+    ({"description": "Pin header 2.54mm 1x20"}, False),
+])
+def test_ffc_listing_from_the_parts_row(tmp_path, row, cleared):
+    """The board says nothing; the maker / LCSC listing in parts.json does."""
+    j = _fp_lib("J1", "Conn_01x20", "5 10", J_PADS, MAKER_FP)
+    pcb = _pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10))
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "parts.json").write_text(json.dumps(
+        {"parts": [{"refdes": ["J1"], "mpn": "X1234-20", **row}]}))
+    payload, _ = check_esd.run(["--pcb", str(pcb), "--parts", str(parts)])
+    kinds = {v["kind"] for v in payload["violations"]}
+    if cleared:
+        assert payload["status"] == "pass", kinds
+        assert payload["checked"][0]["flat_flex_by_listing"]["J1"].startswith(
+            "parts.json")
+    else:
+        assert kinds == {"esd_unclamped"}
+
+
+def test_ffc_listing_named_external_stays_judged(tmp_path):
+    j = _fp_lib("J1", "Conn_01x20", "5 10", J_PADS, MAKER_FP,
+                {"Description": "FFC/FPC connector, ZIF"})
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)),
+                          {"esd": {"external": ["J1"]}})
+    assert kinds == {"esd_unclamped"}
+    assert payload["checked"][0]["flat_flex_by_listing"] == {}
+
+
 # k2293 follow-up: a line that reaches no part it could damage (only other
 # connectors' pads, series passives and LEDs) is not judged as unclamped.
 def _no_ic(tail: str) -> str:
