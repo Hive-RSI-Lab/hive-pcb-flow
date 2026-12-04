@@ -86,6 +86,13 @@ scored checks.
 | layout | area, placement legality, signal crossings, decap distance (with a decoupling sidecar), DRC errors (live), routing completion (live) |
 | cost | BOM at `qty`, scaled by the fraction of BOM lines that carry a price |
 
+A parts.json line counts the refs it names (`refs` or `refdes`). A line with
+none, the sourcer's one-line-per-distinct-part shape, counts the netlist
+symbols whose LCSC field (`LCSC Part`, `LCSC`, `LCSC Part #`) carries its
+`lcsc`, else whose MPN field or Value is its `mpn`; a ref another line names
+is not counted twice. A line that matches no symbol counts its
+`qty_per_board` (1 without one) and is listed in the check's `unmatched`.
+
 A "less is better" value scores 1 at or under its bound and falls linearly to
 0 at twice the bound. A bound of 0 scores `1/(1+n)`.
 

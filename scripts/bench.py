@@ -678,11 +678,13 @@ def score_e2e(ctx):
                              "or pass --artifact)")
     art = e2elib.resolve_workspace(ws) if ws else \
         dict.fromkeys(("netlist", "pcb", "sch", "decoupling", "parts"))
-    parsed = e2elib.simlib.parse_netlist(art["netlist"]) \
+    # fields: check_cost binds a refdes-less parts line to its symbols by
+    # their LCSC/MPN field
+    parsed = e2elib.simlib.parse_netlist(art["netlist"], fields=True) \
         if art["netlist"] else None
     bg = geom.BoardGeom.from_file(art["pcb"]) if art["pcb"] else None
     nets, netmap = e2elib.check_nets(bounds, parsed)
-    cost, bom = e2elib.check_cost(bounds, art["parts"])
+    cost, bom = e2elib.check_cost(bounds, art["parts"], parsed)
     offline = (nets + e2elib.check_parts(bounds, parsed)
                + e2elib.check_area(bounds, bg)
                + e2elib.check_placement(bounds, art["pcb"], art["decoupling"])
