@@ -1276,3 +1276,51 @@ def test_a1_a2_diode_with_no_tvs_sign_is_not_judged(tmp_path, value):
     assert payload["checked"][0]["two_way_tvs"] == []
     assert payload["not_judged"] == [
         "J1 pin 1 (SIG): two-way diode D18 to ground, not shown to be a TVS"]
+
+
+# G11: a solder jumper open by default ends the no-victim walk; a bridged or
+# closed one stays in the line, so the MCU behind it is still a victim.
+SJ_OPEN = "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm"
+SJ_SHUT = "Jumper:SolderJumper-2_P1.3mm_Bridged_RoundedPad1.0x1.5mm"
+
+
+def _behind_jumper(tmp_path, lib: str, value: str, direct: bool = False):
+    """J1 SIG -> JP1 -> SIG_B -> U1, and with `direct` SIG also to U2."""
+    jp = _fp_lib("JP1", value, "15 10",
+                 [("1", 0, 0, "SIG"), ("2", 1.3, 0, "SIG_B")], lib)
+    u = _fp("U1", "MCU", "30 10", [("1", 0, 0, "SIG_B")])
+    body = J1 + jp + u + _seg(5, 10, 15, 10) + _seg(16.3, 10, 30, 10, "SIG_B")
+    if direct:
+        body += _fp("U2", "MCU", "30 20", [("1", 0, 0, "SIG")])
+    return _pcb(tmp_path, body)
+
+
+@pytest.mark.parametrize("lib,value", [
+    (SJ_OPEN, "SolderJumper_2_Open"),
+    (SJ_OPEN, "JP"),                                    # footprint marks it
+    ("Resistor_SMD:R_1206_3216Metric", "SolderJumper_2_Open"),  # Value does
+    ("t:pad2", "Open"),
+])
+def test_open_jumper_ends_the_walk(tmp_path, lib, value):
+    payload, kinds = _run(_behind_jumper(tmp_path, lib, value))
+    assert payload["status"] == "pass", kinds
+    assert payload["checked"][0]["lines"][0]["no_victim"]
+
+
+@pytest.mark.parametrize("lib,value", [
+    (SJ_SHUT, "SolderJumper_2_Bridged"),
+    (SJ_OPEN, "SolderJumper_2_Bridged"),     # the Value says it is closed
+    ("Jumper:SolderJumper-3_P1.3mm_Bridged12_RoundedPad1.0x1.5mm", "JP"),
+    ("Connector_PinHeader_2.54mm:PinHeader_1x02", "Jumper"),  # no marking
+    ("t:pad2", "OPEN_DRAIN"),                # a word, not the jumper's state
+])
+def test_closed_or_unmarked_jumper_stays_judged(tmp_path, lib, value):
+    payload, kinds = _run(_behind_jumper(tmp_path, lib, value))
+    assert kinds == {"esd_unclamped"}
+
+
+def test_open_jumper_does_not_hide_a_direct_victim(tmp_path):
+    # SIG also wires straight to U2: the open jumper clears nothing
+    payload, kinds = _run(_behind_jumper(tmp_path, SJ_OPEN,
+                                         "SolderJumper_2_Open", direct=True))
+    assert kinds == {"esd_unclamped"}
