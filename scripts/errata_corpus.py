@@ -555,12 +555,76 @@ def _check_mounting(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_mounting.py", "--pcb", str(_pcb(b, rev, repo, empty))]
 
 
+# training board ids whose checks read each ref's LCSC listing (G15):
+# empty unless `run --listings` set it, so the sweep and every other caller
+# reads no listing
+LISTINGS: set[str] = set()
+_LISTED: dict[tuple, Path] = {}   # (id, rev, run dir) -> its listings folder
+
+
+def _listing_parts(b: dict, rev: str, repo: Path, empty: Path) -> Path | None:
+    """With --listings, on a training board: `{rev}-listings/parts.json` in
+    the run dir, one row per ref of the board the checks read (_pcb's copy)
+    that names an LCSC code or an MPN in its own fields (partnum_backfill's
+    reading of them), then parts_enrich.py --parts on that folder, so a
+    coded row gets its LCSC listing (description, category, datasheet,
+    attributes) from parts_enrich's cache, fetched at its own pace where the
+    cache has none. A row with an MPN and no code stays without a listing.
+    Nothing is written into the board or its checkout. None when the flag
+    is off or the board is not in LISTINGS."""
+    if b.get("id") not in LISTINGS:
+        return None
+    key = (b["id"], rev, str(empty.parent))
+    if key in _LISTED:   # once per board-rev, whatever checks read it
+        return _LISTED[key]
+    sys.path.insert(0, str(SCRIPTS))
+    import partnum_backfill as pnb
+    pcb = _pcb(b, rev, repo, empty)
+    out = empty.parent / f"{rev}-listings"
+    out.mkdir(exist_ok=True)
+    groups: dict[tuple, list[str]] = {}
+    for fp in pnb.footprints(pcb.read_text(encoding="utf-8", errors="replace")):
+        got: dict[str, str] = {}
+        for k, v in (fp.get("props") or {}).items():
+            kind = pnb.kind_of(k)
+            if kind in ("code", "mpn") and kind not in got:
+                c = pnb.clean(kind, v[0])  # (value, start, end)
+                if c:
+                    got[kind] = c
+        if got and fp.get("ref"):
+            groups.setdefault((got.get("code"), got.get("mpn")),
+                              []).append(fp["ref"])
+    rows = [{"refdes": sorted(refs), **({"lcsc": c} if c else {}),
+             **({"mpn": m} if m else {})}
+            for (c, m), refs in sorted(groups.items(),
+                                       key=lambda kv: sorted(kv[1]))]
+    # written afresh each time: parts_enrich merges into it, from its cache
+    (out / "parts.json").write_text(
+        json.dumps({"parts": rows}, indent=1, ensure_ascii=False) + "\n",
+        encoding="utf-8")
+    p = subprocess.run([sys.executable, str(SCRIPTS / "parts_enrich.py"),
+                        "--parts", str(out), "--out", str(out / "enrich.json")],
+                       capture_output=True, text=True, timeout=3600)
+    if p.returncode:
+        # said, not swallowed: a failed enrich leaves bare rows, and the
+        # "on" run would read as "listings changed nothing"
+        tail = "\n".join(((p.stderr or "") + (p.stdout or "")).strip()
+                         .splitlines()[-5:])
+        print(f"listings: parts_enrich failed on {b['id']}/{rev} "
+              f"(rc {p.returncode}); its checks run on bare rows\n{tail}",
+              file=sys.stderr, flush=True)
+    _LISTED[key] = out
+    return out
+
+
 def _check_esd(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     """On the board alone: clamps at its external connectors. --parts names
     a folder that does not exist, so the victims' abs max is not read from
-    whatever parts/ the foreign repo keeps (#1089)."""
+    whatever parts/ the foreign repo keeps (#1089); with --listings, the
+    run dir's parts.json of LCSC listings (_listing_parts) instead."""
+    parts = _listing_parts(b, rev, repo, empty) or empty.parent / "no-parts"
     return ["check_esd.py", "--pcb", str(_pcb(b, rev, repo, empty)),
-            "--constraints", str(empty), "--parts", str(empty.parent / "no-parts")]
+            "--constraints", str(empty), "--parts", str(parts)]
 
 
 def _check_ratings(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
@@ -572,8 +636,11 @@ def _check_ratings(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     cached repo. It runs through errata_ratings.py, the same check with each
     rated part's source added (rated_from), for the coverage count.
     When abs_max_batch.py has read the board's set (#1339), its folder
-    (abs_max_dir) is passed as --extractions: hwde's library still wins."""
-    parts = empty.parent / "ratings-no-parts"
+    (abs_max_dir) is passed as --extractions: hwde's library still wins.
+    With --listings, --parts is the run dir's parts.json of LCSC listings
+    (_listing_parts) instead of the empty folder."""
+    parts = _listing_parts(b, rev, repo, empty) \
+        or empty.parent / "ratings-no-parts"
     parts.mkdir(exist_ok=True)
     ext = abs_max_dir(repo.parent.parent, b)
     return ["errata_ratings.py", "--pcb", str(_pcb(b, rev, repo, empty)),
@@ -717,8 +784,13 @@ def _from_registry(script: str):
         for k in ("constraints", "netlist"):
             if k in opt and opt[k][0] not in args:
                 args += opt[k]
+        listings = _listing_parts(b, rev, repo, empty) \
+            if "parts" in opt else None
+        if listings and opt["parts"][0] not in args:
+            args += opt["parts"]
         fill = {"{constraints}": lambda: str(empty),
-                "{netlist}": lambda: str(_netlist(b, rev, repo, empty))}
+                "{netlist}": lambda: str(_netlist(b, rev, repo, empty)),
+                "{parts}": lambda: str(listings)}
         return [f"{script}.py", "--pcb", str(_pcb(b, rev, repo, empty)),
                 *(fill[a]() if a in fill else a for a in args)]
     run.__name__ = f"_{script}"
@@ -1444,7 +1516,14 @@ def main(argv: list[str] | None = None) -> int:
                     "round's boards, sealed or not")
     ap.add_argument("--manifest", default=str(MANIFEST))
     ap.add_argument("--out", default=str(DOC))
+    ap.add_argument("--listings", action="store_true",
+                    help="run only: check_esd, check_ratings and the checks.d "
+                         "checks that take --parts read a parts.json of each "
+                         "ref's LCSC listing (parts_enrich), training boards "
+                         "only (G15; off until its before/after is posted)")
     a = ap.parse_args(argv)
+    if a.listings and a.cmd != "run":
+        ap.error("--listings is for `run` on training boards only")
     cache = cache_root(a.cache)
     scache = sealed_cache_root(a.sealed_cache, cache)
     man = Path(a.manifest)
@@ -1510,6 +1589,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     boards = [b for b in load_all(man) if wanted(b)]
     note_left_out()
+    if a.listings:
+        LISTINGS.update(b["id"] for b in load(man) if b["id"] not in rounds)
     bad = 0
     for b in boards:
         if a.cmd == "fetch":

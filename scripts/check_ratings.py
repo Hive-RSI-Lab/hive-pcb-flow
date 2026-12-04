@@ -180,7 +180,9 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    rating check read: `datasheet` (an extracted part is never judged on its
    listing), or `none` when no pin met a known rail. Every comparison is in
    facts `listing_comparison`.
- - rating_over_clamp (warning): on a rail of known voltage that a
+ - rating_over_clamp (warning; info for a capacitor rated within 15% of
+   the clamping voltage, judged only at the clamp level): on a rail of
+   known voltage that a
    unidirectional TVS holds to ground (or a constraints `voltages` entry's
    clamp_v, with breakdown_v), a part's rating judged at the TVS's breakdown
    max (`level` breakdown: no surge current yet) and at its clamping voltage
@@ -3594,6 +3596,14 @@ def rail_clamps(board: list[dict], exts: dict, bom_by_lcsc: dict,
     return out
 
 
+# A capacitor's rating has surge room a TVS clamp only reaches at its full
+# peak pulse current: aluminium electrolytics are surge-rated 1.15x rated
+# (IEC 60384-4), MLCCs pass a 2.5x dielectric withstanding test (EIA-198).
+# Within the smaller of the two the clamp-level finding is info (G15).
+CAP_SURGE_PCT = 15
+CAP_SURGE_MARGIN = 1 + CAP_SURGE_PCT / 100
+
+
 def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
                    netfns: dict, volts: dict, vsrc: dict,
                    constraints: dict | None, diodes: dict, emit) -> dict:
@@ -3614,7 +3624,7 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
     for c in clamps.values():
         c["judged"] = []
 
-    def judge(ref, net, rating, src, vref, nominal, pin, what):
+    def judge(ref, net, rating, src, vref, nominal, pin, what, cap=False):
         c = clamps[net]
         if rating <= nominal + EPS:
             return  # the rail itself breaks it: rating_over_voltage
@@ -3626,7 +3636,15 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
                    "max" if level == "breakdown" else
                    "in a surge, at its rated peak pulse current: its clamping "
                    "voltage")
-            emit("rating_over_clamp", "warning", ref, net,
+            # a capacitor over its rating by no more than its surge margin
+            # only in a surge at the TVS's full peak pulse current: info
+            margin = (cap and level == "clamp"
+                      and top - vref <= rating * CAP_SURGE_MARGIN + EPS)
+            if margin:
+                why += (f", within a capacitor's {CAP_SURGE_PCT}% surge "
+                        f"margin over its rating")
+            emit("rating_over_clamp", "info" if margin else "warning",
+                 ref, net,
                  f"{what} is rated {_fmt(rating)} V [{src}] on {net} "
                  f"({_fmt(nominal)} V nominal), which {', '.join(c['by'])} "
                  f"lets reach {_fmt(top - vref)} V {why} "
@@ -3690,7 +3708,8 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
                 if best:
                     judge(ref, net, best[0], best[2], best[1],
                           volts[net] - best[1], f"{ref}.{pin}",
-                          f"{ref}.{pin} ({p['name']})")
+                          f"{ref}.{pin} ({p['name']})",
+                          cap=bool(re.match(r"^C\d", ref)))
             continue
         dio = diodes.get(ref)
         if dio:
@@ -3713,7 +3732,7 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
         if other in clamps or volts.get(other) is None:
             continue
         judge(ref, net, rated, src, volts[other], volts[net] - volts[other],
-              None, ref)
+              None, ref, cap=bool(re.match(r"^C\d", ref)))
     return clamps
 
 

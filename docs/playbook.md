@@ -306,7 +306,8 @@ rating (250 V), and LCSC sometimes serves another maker's PDF: read the rating r
 On a rail a unidirectional TVS holds (or a constraints `voltages` entry gives a `clamp_v`),
 `check_ratings` judges each part at the TVS's breakdown max and at its clamping voltage, not at
 the rail's nominal, and warns `rating_over_clamp` for a part the surge can break: pick a TVS whose
-clamp sits under every part's abs-max on the rail, or parts rated for it.
+clamp sits under every part's abs-max on the rail, or parts rated for it. A capacitor within 15%
+of the clamp, at the clamp level only, is info: its own surge margin covers it.
 
 ## Works first time, watches itself, brought up unattended
 
