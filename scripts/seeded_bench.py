@@ -18,7 +18,8 @@ netlist level (reference/errata_corpus.yaml, docs/miss-taxonomy.md).
 A rev B netlist is "clean" only in that its designer fixed the errata they
 knew of: a finding on it can still be real. Each clean finding is false
 unless reference/seeded_bench_triage.yaml judges it real with a reason (the
-model's call, written down). Only the boards errata_corpus.py fetched into
+model's call, written down). An info finding (a note, not a claim of a defect)
+is counted apart from the false ones, as info. Only the boards errata_corpus.py fetched into
 the cache's runs/ folder are read ($HWDE_ERRATA_CACHE names the cache); a
 held-out split is never there.
 
@@ -653,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--label", default="")
     r.add_argument("--out")
     r.add_argument("--brief", action="store_true", help="print only "
-                   "{caught, seeded, rate, false} (for design_bench --seeded)")
+                   "{caught, seeded, rate, false, info} (for design_bench --seeded)")
     t = sub.add_parser("table")
     t.add_argument("report")
     c = sub.add_parser("compare")
@@ -679,7 +680,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"caught": rep["caught"], "seeded": rep["mutants"],
                           "rate": rep["catch_rate"],
                           "rate_weighted": rep["catch_rate_weighted"],
-                          "false": rep["false_findings"]}))
+                          "false": rep["false_findings"],
+                          "info": rep["info_findings"]}))
     elif a.out:
         Path(a.out).write_text(text + "\n", encoding="utf-8")
         print(mutation.table(rep))

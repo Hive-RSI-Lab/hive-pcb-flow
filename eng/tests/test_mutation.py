@@ -339,3 +339,44 @@ def test_by_kind_replaces_the_expectation_for_its_kind():
         expect)
     # a finding without the role field names no one in that role
     assert not em.default_match({"kind": "k2", "refs": ["A"]}, expect)
+
+
+def check_noted(rows):
+    """check, plus an info note on every row fed from F9."""
+    return check(rows) + [{"kind": "far_feeder", "net": None,
+                           "refs": [r["id"]], "severity": "info"}
+                          for r in rows if r["feeder"] == "F9"]
+
+
+def test_info_findings_are_counted_apart_from_false():
+    rep = em.run(list(SHEETS), load, [DropFeeder()], check_noted)
+    # shop: drill's no_feeder is false, saw's far_feeder note is info
+    assert rep["clean_findings"] == 2
+    assert (rep["false_findings"], rep["info_findings"]) == (1, 1)
+    shop = next(p for p in rep["per_artifact"] if p["artifact"] == "shop")
+    assert [f["kind"] for f in shop["info"]] == ["far_feeder"]
+    assert em.false_and_info(rep) == (1, 1)
+    text = em.table(rep)
+    assert "false findings on 2 clean artifacts: 1 " in text
+    assert "info findings on them: 1 (false and info together: 2" in text
+    # a note triaged real is real, not info
+    tri = [{"artifact": "shop", "kind": "far_feeder", "verdict": "real",
+            "reason": "F9 is the far panel"}]
+    rep2 = em.run(list(SHEETS), load, [DropFeeder()], check_noted, triage=tri)
+    assert (rep2["false_findings"], rep2["info_findings"],
+            rep2["triaged_real"]) == (1, 0, 1)
+
+
+def test_a_report_from_before_info_splits_the_same():
+    # a report written before info had its own count holds its info
+    # findings in `false`: table and compare split it as they do a new one
+    new = em.run(list(SHEETS), load, [DropFeeder()], check_noted)
+    old = json.loads(json.dumps(new))
+    old.pop("info_findings")
+    for p in old["per_artifact"]:
+        p["false"] += p.pop("info")
+    old["false_findings"] = 2
+    assert em.false_and_info(old) == (1, 1)
+    assert em.table(old) == em.table(new)
+    c = em.compare(old, new)
+    assert c["false_findings"] == [1, 1] and c["info_findings"] == [1, 1]
