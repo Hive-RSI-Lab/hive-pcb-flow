@@ -456,6 +456,9 @@ _MPN_FIELDS = {"mpn", "manufacturerpartnumber", "mfrpart", "mfrpn",
 def _sym_parts(parsed: dict | None) -> dict[str, tuple[set, set]]:
     """ref -> ({lcsc codes}, {mpns}) off the netlist's symbol fields (and a
     Value that names the part), all upper-cased for matching."""
+    scripts = str(Path(__file__).resolve().parents[1])
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
     from bom_cpl import is_lcsc_field
     out: dict[str, tuple[set, set]] = {}
     for ref, c in ((parsed or {}).get("components") or {}).items():
