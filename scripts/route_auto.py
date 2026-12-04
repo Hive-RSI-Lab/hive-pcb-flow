@@ -47,7 +47,7 @@ rip-up (--max-ripup 0); a batch that runs out of time is dropped and the
 batches before it are kept (facts.krt_finish.batches). The maze rounds
 of one finish share --finish-s of wall clock (default 1800): a round's
 search stops at the deadline, and a retry round after it is skipped
-(facts.maze_finish.deadline_skipped).
+(facts.maze_finish.deadline_skipped, a list of the rounds skipped).
 
 Before those finishes, a BGA ball the route left cut off on its own escape
 dog-bone (its net unrouted, its island reaching no other pad) loses the
@@ -1102,7 +1102,7 @@ def _maze_no_rip_retry(maze, deadline: float | None = None) -> dict:
     if facts.get("kept") or not facts.get("rip_split_undone"):
         return facts
     if deadline is not None and time.monotonic() >= deadline:
-        facts["deadline_skipped"] = "no_rip_retry"
+        facts.setdefault("deadline_skipped", []).append("no_rip_retry")
         return facts
     first = {k: facts.get(k) for k in (
         "unconnected_before", "unconnected_after", "rip_split_undone")}
@@ -1124,8 +1124,8 @@ def _maze_wide_rip(maze, facts: dict,
     unconnected and no error type grows). The 6-layer bench's U2 /B5_2,
     an edge ball boxed in by six nets of the escaped field, routed with
     six and all six routed again: 3 unconnected to 2. None when no
-    connection asks for it, and past deadline (facts get
-    deadline_skipped)."""
+    connection asks for it, and past deadline ("wide_rip" joins
+    facts' deadline_skipped list, after a no_rip_retry skip if any)."""
     passes = facts.get("passes") or []
     need = [c["rip_over_budget"] for c in (passes[-1].get("connections")
                                            or [] if passes else [])
@@ -1133,7 +1133,7 @@ def _maze_wide_rip(maze, facts: dict,
     if not need or min(need) > WIDE_RIP_NETS:
         return None
     if deadline is not None and time.monotonic() >= deadline:
-        facts["deadline_skipped"] = "wide_rip"
+        facts.setdefault("deadline_skipped", []).append("wide_rip")
         return None
     return maze(True, WIDE_RIP_NETS)
 

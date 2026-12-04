@@ -1174,9 +1174,11 @@ def test_maze_retries_stop_at_the_finish_deadline():
                      "rip_over_budget": 5}]}]}
     past = _t.monotonic() - 1
     f = route_auto._maze_no_rip_retry(maze, past)
-    assert calls == [(True, 4)] and f["deadline_skipped"] == "no_rip_retry"
+    assert calls == [(True, 4)] and f["deadline_skipped"] == ["no_rip_retry"]
     assert route_auto._maze_wide_rip(maze, f, past) is None
-    assert f["deadline_skipped"] == "wide_rip" and len(calls) == 1
+    # both skips stay in the facts: wide_rip no longer overwrites the first
+    assert f["deadline_skipped"] == ["no_rip_retry", "wide_rip"]
+    assert len(calls) == 1
 
     calls.clear()
     later = _t.monotonic() + 3600
