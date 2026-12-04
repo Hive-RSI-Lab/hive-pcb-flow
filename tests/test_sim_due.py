@@ -213,3 +213,16 @@ def test_late_gate_keeps_an_old_attestation_valid():
     import releaselib
     assert "sim_due" in releaselib.LATE_GATES
     assert "sim_due" in releaselib.NA_ALLOWED_GATES
+
+
+def test_full_run_answers_every_p4_sim_warning_before_p5():
+    """D6 usbc_ldo reached P5 with a sim warning (3.198 V vs a 3.2 V floor)
+    waived in prose while its bench bound still said 3.2 V. The gate fails
+    on errors only, so the recipe is what makes a warning get an answer."""
+    p4 = next(b for b in (REPO / "reference" / "recipes" / "full-run.md")
+              .read_text(encoding="utf-8").split("\n- **")
+              if b.startswith("P4 Schematic"))
+    p4 = " ".join(p4.split())
+    assert "`sim-analyst`'s GATE line" in p4
+    assert "with a reason AND its bench bound + requirement aligned" in p4
+    assert "no open sim warning reaches P5" in p4
