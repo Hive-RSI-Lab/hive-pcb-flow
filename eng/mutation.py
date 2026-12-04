@@ -6,7 +6,9 @@ into known-good artifacts, the checker runs on each mutant and on the clean
 artifact, and a mutant counts as caught when the mutant run raises a finding
 the clean run did not, at the place the fault was planted. The findings on
 the clean artifacts are the false side: each is false unless a triage entry
-judges it a real defect of that artifact, with a reason.
+judges it a real defect of that artifact, with a reason. A finding whose
+`severity` is `info` is a note, not a claim of a defect: on a clean
+artifact it is counted as info, apart from the false ones.
 
 Parent: mutation testing of checks
 Domains: requirements
@@ -34,7 +36,10 @@ Every callable passed to `run` with `workers > 1` must be importable by name
 
 Report schema `eng-mutation/1`: per operator, per class and overall, the
 mutants planted, caught and the catch rate; per artifact, the clean findings,
-those triaged real, and the false ones. `compare(before, after)` gives the
+those triaged real, the false ones and the info ones. Reports written
+before info had its own count hold their info findings in `false`;
+`false_and_info` splits either kind, so `table` and `compare` read both
+alike. `compare(before, after)` gives the
 deltas a PR shows. Domain adapters: pcb-flow's is scripts/seeded_bench.py.
 """
 from __future__ import annotations
@@ -180,17 +185,20 @@ def _run_one(job: _Job) -> dict:
         clean = job.check(art)
     except Exception as e:  # one artifact's fault is reported, not fatal
         return {"artifact": job.name, "clean_findings": 0, "real": [],
-                "false": [], "seconds": round(time.monotonic() - t0, 2),
+                "false": [], "info": [],
+                "seconds": round(time.monotonic() - t0, 2),
                 "mutants": [{"op": "(clean)", "cls": "(clean)", "site": None,
                              "error": f"check: {e!r}"}]}
     clean_keys = {job.key(f) for f in clean}
     clean_at = set().union(*(places(f) for f in clean)) if clean else set()
     keys_without: dict[tuple, set] = {}
-    real, false = [], []
+    real, false, info = [], [], []
     for f in clean:
         t = triage_verdict(f, job.name, job.triage)
         if t and t.get("verdict") == "real":
             real.append({**_brief(f), "reason": t.get("reason", "")})
+        elif is_info(f):
+            info.append({**_brief(f), "triaged": bool(t)})
         else:
             false.append({**_brief(f), "triaged": bool(t)})
     mutants = []
@@ -237,12 +245,38 @@ def _run_one(job: _Job) -> dict:
                 "op": m.op, "cls": m.cls, "site": m.site, "note": m.note,
                 "expect": m.expect, "caught": bool(hits),
                 "by": sorted({f.get("kind") or "?" for f in hits}),
-                "hits": [{k: f.get(k) for k in ("kind", "net", "at")
+                # an info note that names the fault counts as a catch; a
+                # mutant caught by info notes alone is marked, and counted
+                # in the summary, since info costs nothing on the false side
+                "info_only": bool(hits) and all(is_info(f) for f in hits),
+                "hits": [{k: f.get(k) for k in ("kind", "net", "at", "severity")
                           if f.get(k) is not None} for f in hits[:3]],
                 "collateral": len(new) - len(hits)})
     return {"artifact": job.name, "clean_findings": len(clean),
-            "real": real, "false": false, "mutants": mutants,
+            "real": real, "false": false, "info": info, "mutants": mutants,
             "seconds": round(time.monotonic() - t0, 2)}
+
+
+def is_info(f: dict) -> bool:
+    """A finding that is a note (severity info), not a claim of a defect."""
+    return f.get("severity") == "info"
+
+
+def false_and_info(rep: dict) -> tuple[int, int]:
+    """(false, info) findings on a report's clean artifacts, read from its
+    per-artifact lists, so a report written before info had its own count
+    (its info findings among `false`) splits the same way. Such a report's
+    stored `false_findings` and `false_per_artifact` still hold the two
+    together: read the split from here, not from those fields."""
+    false = info = 0
+    for a in rep.get("per_artifact") or []:
+        for f in a.get("false") or []:
+            if is_info(f):
+                info += 1
+            else:
+                false += 1
+        info += len(a.get("info") or [])
+    return false, info
 
 
 def _brief(f: dict) -> dict:
@@ -300,6 +334,8 @@ def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
                 c[1] += int(m["caught"])
     n = sum(v[0] for v in by_op.values())
     caught = sum(v[1] for v in by_op.values())
+    by_info = sum(1 for a in per for m in a["mutants"]
+                  if "error" not in m and m.get("info_only"))
     weighted = None
     if weights:
         w = {c: weights.get(c, 0) for c in by_cls if by_cls[c][0]}
@@ -310,13 +346,18 @@ def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
     clean = sum(a["clean_findings"] for a in per)
     real = sum(len(a["real"]) for a in per)
     false = sum(len(a["false"]) for a in per)
+    info = sum(len(a.get("info") or []) for a in per)
     return {
         "schema": SCHEMA, **meta,
         "artifacts": len(per),
         "mutants": n, "caught": caught, "catch_rate": _rate(caught, n),
+        "caught_info_only": by_info,
+        # the rate an info note can't move: info-only catches left out
+        "catch_rate_no_info": _rate(caught - by_info, n),
         "catch_rate_weighted": weighted,
         "clean_findings": clean, "triaged_real": real, "false_findings": false,
         "false_per_artifact": round(false / len(per), 3) if per else None,
+        "info_findings": info,
         "by_class": {k: {"n": v[0], "caught": v[1], "rate": _rate(v[1], v[0])}
                      for k, v in sorted(by_cls.items())},
         "by_op": {k: {"n": v[0], "caught": v[1], "rate": _rate(v[1], v[0])}
@@ -342,11 +383,20 @@ def compare(before: dict, after: dict) -> dict:
             raise Mismatch(f"{k} differs: {before.get(k)!r} vs "
                            f"{after.get(k)!r}; rerun both with the same "
                            "settings")
+    fb, fa = false_and_info(before), false_and_info(after)
+    # info notes cost nothing on the false side, so a checker that adds
+    # them at every seeded site would raise catch_rate alone: compare
+    # carries the info-only catches and the rate without them (a report
+    # from before info_only has neither: 0 and None)
     out = {"catch_rate": [before.get("catch_rate"), after.get("catch_rate")],
+           "catch_rate_no_info": [before.get("catch_rate_no_info"),
+                                  after.get("catch_rate_no_info")],
+           "caught_info_only": [before.get("caught_info_only", 0),
+                                after.get("caught_info_only", 0)],
            "catch_rate_weighted": [before.get("catch_rate_weighted"),
                                    after.get("catch_rate_weighted")],
-           "false_findings": [before.get("false_findings"),
-                              after.get("false_findings")],
+           "false_findings": [fb[0], fa[0]],
+           "info_findings": [fb[1], fa[1]],
            "mutants": [before.get("mutants"), after.get("mutants")],
            "by_class": {}}
     for c in sorted(set(before.get("by_class", {})) | set(after.get("by_class", {}))):
@@ -378,9 +428,15 @@ def table(rep: dict) -> str:
                  f"{(rep['catch_rate'] or 0) * 100:>5.0f}%")
     if rep.get("catch_rate_weighted") is not None:
         lines.append(f"class-weighted catch rate {rep['catch_rate_weighted'] * 100:.0f}%")
+    if rep.get("caught_info_only"):
+        lines.append(f"caught by info notes alone: {rep['caught_info_only']} "
+                     f"(catch rate without them "
+                     f"{(rep.get('catch_rate_no_info') or 0) * 100:.0f}%)")
+    false, info = false_and_info(rep)
     lines.append(f"false findings on {rep['artifacts']} clean artifacts: "
-                 f"{rep['false_findings']} ({rep['triaged_real']} more judged "
-                 "real)")
+                 f"{false} ({rep['triaged_real']} more judged real)")
+    lines.append(f"info findings on them: {info} (false and info together: "
+                 f"{false + info}, the false count before info had its own)")
     return "\n".join(lines)
 
 
