@@ -1380,3 +1380,118 @@ def test_a_multi_maker_land_says_the_part_to_order_is_unresolved(stand_ins, no_t
     assert rep["listing_from"] == (
         "pads from listing LM358XDR (C21): makers STMicroelectronics, Texas "
         "Instruments all list the Value in this one package; maker not chosen")
+
+
+# --------------------------------------------- the lower-case x placeholder
+
+@pytest.mark.parametrize("value, want", [
+    ("STM32H743IGTx", ("STM32H743IGT", "")),
+    ("XC6206P33xMR", ("XC6206P33", "MR")),
+    ("W9825G6KH-x", ("W9825G6KH-", "")),
+    ("STM32H743IGT6", None),     # no x
+    ("XC6206PxxxMR", None),      # three unknowns, not one
+    ("STM32xH7x", None),         # two x
+    ("ATmega32x", None),         # another lower-case letter
+    ("LM3x", None),              # fewer than 4 before the x
+    ("ABCDx", None),             # no digit before the x
+])
+def test_placeholder_reads_one_lowercase_x(value, want):
+    assert lb.placeholder(value) == want
+
+
+LQFP176_FP = ("Package_QFP:LQFP-176_24x24mm_P0.5mm", 176)
+ST_ROW = {"lcsc": "C31", "mpn": "STM32Q901ZGT6", "brand": "STMicroelectronics",
+          "package": "LQFP-176(24x24)", "datasheet": "https://example.com/q901.pdf"}
+
+
+def _placeholder_gate(value, before, store, rows, footprints):
+    _value_rows(store, before, rows)
+    info = {}
+    hit, why = lb.value_listing(value, store, footprints=footprints, info=info)
+    return hit, info, why
+
+
+def test_placeholder_quiet_twin(no_table, tmp_path):
+    """Quiet twin: the maker lists one filling (6). A second-source row with
+    another filling, a packing-code row (T6TR, two characters, not one), a
+    row with no datasheet and the bare prefix do not count; the land comes
+    from the maker's one filling, the grade left unchosen."""
+    rows = [{**ST_ROW, "lcsc": "C30", "mpn": "STM32Q901ZGT6TR"},
+            {**ST_ROW, "lcsc": "C29", "mpn": "STM32Q901ZGT7", "brand": "UMW"},
+            {**ST_ROW, "lcsc": "C28", "mpn": "STM32Q901ZGT3", "datasheet": ""},
+            {**ST_ROW, "lcsc": "C27", "mpn": "STM32Q901ZGT"},
+            ST_ROW]
+    hit, info, why = _placeholder_gate("STM32Q901ZGTx", "STM32Q901ZGT",
+                                       tmp_path / "store", rows, [LQFP176_FP])
+    assert hit["lcsc"] == "C31" and hit["placeholder"] == "6", why
+    assert "gate" not in info
+
+
+@pytest.mark.parametrize("rows, fps, gate", [
+    # planted: the maker lists two fillings, a grade the Value leaves open
+    ([ST_ROW, {**ST_ROW, "lcsc": "C32", "mpn": "STM32Q901ZGT7"}], [LQFP176_FP],
+     "other:placeholder_ambiguous"),
+    # planted: only a second source lists the filling, so no maker row
+    ([{**ST_ROW, "brand": "UMW"}], [LQFP176_FP], "other:placeholder_no_listing"),
+    # the one filling is in a package the copies' footprint is not
+    ([ST_ROW], [("Package_QFP:LQFP-144_20x20mm_P0.5mm", 144)],
+     "other:placeholder_footprint_misfit"),
+])
+def test_placeholder_refusals(no_table, tmp_path, rows, fps, gate):
+    hit, info, _ = _placeholder_gate("STM32Q901ZGTx", "STM32Q901ZGT",
+                                     tmp_path / "store", rows, fps)
+    assert hit is None and info["gate"] == gate
+
+
+def test_placeholder_needs_a_maker(no_table, tmp_path):
+    hit, info, _ = _placeholder_gate("QQ1234x", "QQ1234", tmp_path / "store",
+                                     [{**ST_ROW, "mpn": "QQ12345"}], [LQFP176_FP])
+    assert hit is None and info["gate"] == "other:placeholder_no_maker"
+
+
+# The three training Values, on JLC's rows for what comes before the x
+# (searched 2026-12-03; trimmed to the rows that bear on the call)
+H743 = [{"lcsc": "C730182", "mpn": "STM32H743IGT6", "brand": "STMicroelectronics",
+         "package": "LQFP-176(24x24)", "datasheet": "https://example.com/h743.pdf"}]
+W9825 = [{"lcsc": c, "mpn": m, "brand": "Winbond Elec", "package": p,
+          "datasheet": "https://example.com/w9825.pdf"} for c, m, p in (
+    ("C62246", "W9825G6KH-6", "TSOP-54-10.2mm"),
+    ("C2641238", "W9825G6KH-5", "TSOPII-54-10.2mm"),
+    ("C97572", "W9825G6KH-6I", "TSOPII-54-10.2mm"),
+    ("C2456276", "W9825G6KH-6 TR", "TSOPII-54-10.2mm"))]
+XC6206 = [{"lcsc": c, "mpn": m, "brand": b, "package": p,
+           "datasheet": "https://example.com/xc6206.pdf"} for c, m, b, p in (
+    ("C347376", "XC6206P332MR", "UMW(Youtai Semiconductor Co., Ltd.)", "SOT-23"),
+    ("C5148692", "XC6206P332MR", "HXY MOSFET", "SOT-23"),
+    ("C5446", "XC6206P332MR-G", "Torex Semicon", "SOT-23-3L"),
+    ("C526275", "XC6206P332PR-G", "Torex Semicon", "SOT-89-3"))]
+
+
+@pytest.mark.parametrize("value, before, rows, fp, gate", [
+    ("STM32H743IGTx", "STM32H743IGT", H743, LQFP176_FP, None),
+    ("W9825G6KH-x", "W9825G6KH-", W9825,
+     ("Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", 54), "other:placeholder_ambiguous"),
+    ("XC6206P33xMR", "XC6206P33", XC6206,
+     ("Package_TO_SOT_SMD:SOT-23", 3), "other:placeholder_no_listing"),
+])
+def test_placeholder_training_values(no_table, tmp_path, value, before, rows, fp, gate):
+    hit, info, why = _placeholder_gate(value, before, tmp_path / "store", rows, [fp])
+    if gate is None:
+        assert hit["lcsc"] == "C730182" and "gate" not in info, why
+    else:
+        assert hit is None and info["gate"] == gate, why
+
+
+def test_a_placeholder_land_leaves_the_part_to_order_unresolved(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "STM32Q801Jx"
+    rows = [{"lcsc": "C41", "mpn": "STM32Q801J7", "brand": "STMicroelectronics",
+             "package": "SOIC-8", "datasheet": "https://example.com/so8q.pdf"}]
+    _value_rows(store, "STM32Q801J", rows)
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    part = {**_by_value("U7", value), "footprint": SO8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["order_part"] == "unresolved", rep
+    assert rep["listing_from"] == (
+        "pads from listing STM32Q801J7 (C41): the Value's x read as 7, the one "
+        "filling STMicroelectronics lists; grade not chosen")
