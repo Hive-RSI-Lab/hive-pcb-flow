@@ -344,6 +344,15 @@ schematic-level structural problems BEFORE board work starts:
    `voltages` figure, its worst case, leaves nothing for overshoot
    (#1748). Class 15 of docs/miss-taxonomy.md (#1691); fact
    supply_pins_judged (pins a verified row judged).
+ - uart_flow_swap (error, or a warning on names alone): a UART's
+   flow-control pair wired straight, the same role (RTS, CTS, DTR, DSR)
+   on two parts' pins on one net, one series resistor followed. An error
+   when the pin types make it two outputs, or two inputs with nothing
+   else on the line; a warning when the types don't say and both parts
+   name pins from the DTE side (a mcu_pins.yaml MCU, a USB-UART bridge).
+   Anything else is not_judged: a modem names RTS from its own DCE side.
+   A GPIO pin that also lists other roles isn't read. Fact
+   uart_flow_pairs_checked (#1734).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -2612,6 +2621,110 @@ def _uart_directions(nets: dict, comps: dict,
         checked += seen
     yield "checked", checked, None, None, None, None, None
 
+
+
+# A UART's flow-control pair wired straight (RTS to RTS, CTS to CTS) where
+# it must cross: RTS is the DTE's output and meets the far end's CTS input,
+# DTR meets DSR (TIA-232 names them from the DTE side; FTDI DS_FT231X and
+# Silicon Labs CP2102N-DS draw them so, RTS# and DTR# out, CTS# and DSR#
+# in). A modem names them from its own DCE side (SIMCom and Quectel draw
+# RTS as an input), so a straight pair is judged only on the pin types or
+# on two parts known to name from the DTE side (holdout round 3).
+_FLOW_PEER = {"RTS": "CTS", "CTS": "RTS", "DTR": "DSR", "DSR": "DTR"}
+_UART_PFX = r"(?:LP)?U?S?ART\d*|U\d"
+_FLOW_TOK = re.compile(rf"(?:{_UART_PFX})?N?(RTS|CTS|DTR|DSR)(?:N|B|#)?")
+_FLOW_PORT = re.compile(rf"(?:GPIO|IO|PIO\d*|P[A-K]?|D)\d+|\d+|{_UART_PFX}")
+_DTE_BRIDGE_RE = re.compile(r"FT2\d\d|FT23\d|CP210\d|CH34\d|CH910\d|PL2303"
+                            r"|MCP220[01]|CY7C6521", re.I)
+_DRIVE_TYPES = {"output", "tri_state", "bidirectional", "open_collector",
+                "open_emitter", "power_out"}
+
+
+def _flow_role(func: str | None) -> str | None:
+    """RTS, CTS, DTR or DSR when that is the pin's only function, beside a
+    port or GPIO name and a UART prefix (PA12/USART1_RTS, ~{CTS}, RTS#,
+    U1RTS); None for a GPIO that also lists ADC, clock or other roles."""
+    toks = [t for t in re.split(r"[-/()_ ,]+", _norm_pin(func)) if t]
+    roles = {m.group(1) for t in toks
+             if (m := _FLOW_TOK.fullmatch(t.rstrip("#")))}
+    if len(roles) != 1:
+        return None
+    rest = [t for t in toks if not _FLOW_TOK.fullmatch(t.rstrip("#"))]
+    return roles.pop() if all(_FLOW_PORT.fullmatch(t) for t in rest) else None
+
+
+def _uart_flow_swaps(nets: dict, comps: dict,
+                     comp_pins: dict[str, dict[str, str]], table: dict):
+    """Yield (verdict, role, net, a, b, why) for two parts whose pins carry
+    the same flow-control role on one net (a series resistor followed):
+    verdict 'error' when the pin types make it two outputs or two inputs
+    nothing else drives, 'warning' when the types don't say and both parts
+    name their pins from the DTE side (an MCU with a mcu_pins.yaml row, a
+    USB-UART bridge), else 'not_judged'. a and b are (ref, pin, function,
+    pintype). The last item is ('checked', n, ...)."""
+    rows = table.get("mcus") or []
+    seen: set = set()
+    checked = 0
+
+    def dte(ref):
+        c = comps.get(ref, {})
+        name = f"{c.get('value') or ''} {(c.get('libsource') or ('', ''))[1]}"
+        return bool(_mcu_row(c, rows) or _DTE_BRIDGE_RE.search(name))
+
+    for net in sorted(nets):
+        if net.startswith("unconnected-"):
+            continue
+        reach = _debug_reach(net, nets, comps, comp_pins)
+        members = [m for n in reach for m in nets.get(n, [])]
+        flow = [(m, r) for m in members
+                if not _OB_CONN_RE.match(m["ref"] or "")
+                and not comps.get(m["ref"], {}).get("dnp")
+                and (r := _flow_role(m.get("pinfunction")))]
+        for i, (ma, ra) in enumerate(flow):
+            for mb, rb in flow[i + 1:]:
+                if ra != rb or ma["ref"] == mb["ref"]:
+                    continue
+                key = frozenset({(ma["ref"], ma["pin"]),
+                                 (mb["ref"], mb["pin"])})
+                if key in seen:
+                    continue
+                seen.add(key)
+                checked += 1
+                ta, tb = (_base_type(m.get("pintype")) for m in (ma, mb))
+                a = (ma["ref"], ma["pin"], ma.get("pinfunction"), ta)
+                b = (mb["ref"], mb["pin"], mb.get("pinfunction"), tb)
+                outs = {"output", "tri_state"}
+                if ta in outs and tb in outs:
+                    yield "error", ra, net, a, b, "both pins are outputs"
+                    continue
+                if ta == "input" and tb == "input":
+                    others = [m for m in members
+                              if m is not ma and m is not mb
+                              and not (_part_kind(m["ref"]) == "R"
+                                       and len(comp_pins.get(m["ref"], {}))
+                                       == 2 and len(reach) > 1)]
+                    if not others:
+                        yield ("error", ra, net, a, b,
+                               "both pins are inputs and nothing else is "
+                               "on the line to drive it")
+                    else:
+                        yield ("not_judged", ra, net, a, b,
+                               "both pins are inputs, and "
+                               + ", ".join(sorted({m["ref"] for m in others}))
+                               + " on the line may drive it")
+                    continue
+                if {ta, tb} & {"input", "output", "tri_state"} and \
+                        ta != tb:
+                    continue  # one drives, one reads: crossed by type
+                if dte(ma["ref"]) and dte(mb["ref"]):
+                    yield ("warning", ra, net, a, b,
+                           "both parts name their pins from the DTE side")
+                else:
+                    yield ("not_judged", ra, net, a, b,
+                           "the pin types don't say which way the pins "
+                           "run, and a part that names its pins from the "
+                           "modem (DCE) side would take this straight")
+    yield "checked", checked, None, None, None, None
 
 # A bus transceiver ('245 family) enabled all the time, with one side on a
 # host connector's lines and DIR straight off a connector strobe: it drives
@@ -6203,6 +6316,27 @@ def audit(parsed: dict, constraints: dict,
           f"{src}",
           pin=pn, function=fn, way=way, part=part)
 
+    # 35b. a UART's flow-control pair wired straight: RTS on the far end's
+    # RTS, CTS on CTS (holdout round 3; #1734)
+    flow_checked = 0
+    for verdict, role, net, a, b, why in _uart_flow_swaps(
+            nets, comps, comp_pins, mp_table):
+        if verdict == "checked":
+            flow_checked = role
+            continue
+        peer = _FLOW_PEER[role]
+        msg = (f"'{net}' joins {a[0]}'s {a[2]} (pin {a[1]}) to {b[0]}'s "
+               f"{b[2]} (pin {b[1]}): the same flow-control signal at both "
+               f"ends, and {why}. {role} must meet the far end's {peer}; "
+               f"swap the {role} and {peer} lines at one end")
+        if verdict == "not_judged":
+            not_judged.append(f"uart_flow_swap on {net}: {a[0]} {a[2]} "
+                              f"and {b[0]} {b[2]} carry the same role; {why}")
+            continue
+        v(verdict, "uart_flow_swap", net, [a[0], b[0]], msg, role=role,
+          pins=[{"ref": r, "pin": p, "function": f, "pintype": t}
+                for r, p, f, t in (a, b)])
+
     # 36. an always-on bus transceiver whose DIR is a raw connector strobe
     # (errata corpus: pico-if1 v1.0's 74LS245, OE grounded and DIR on /RD)
     xcvr_checked = 0
@@ -6362,6 +6496,7 @@ def audit(parsed: dict, constraints: dict,
         "io_domain_pairs_checked": dom_pairs,
         "bus_groups_checked": bus_checked,
         "uart_parts_checked": uart_checked,
+        "uart_flow_pairs_checked": flow_checked,
         "transceivers_checked": xcvr_checked,
         "connector_pairs_checked": pairs_checked,
         "pin_contracts_checked": pc_checked,

@@ -130,6 +130,89 @@ def test_stated_module_maps_its_header_pins(tmp_path):
                   "uart_direction") == []
 
 
+# ----------------------------------------------- 35b uart_flow_swap (#1734)
+
+def _flow(b_func, a_type="output", b_type="output", b_value="CP2102N",
+          extra=(), a_func="~{RTS}", a_value="FT231XS"):
+    nets = {"/FLOW": [("U1", "3", a_type, a_func), ("U2", "7", b_type, b_func),
+                      *extra],
+            "GND": [("U1", "1", "power_in", "GND"),
+                    ("U2", "1", "power_in", "GND")]}
+    comps = [("U1", a_value, "SSOP-20"), ("U2", b_value, "QFN-24")]
+    return nets, comps
+
+
+def _judged(payload):
+    return [n for n in payload.get("not_judged", [])
+            if n.startswith("uart_flow_swap")]
+
+
+def test_rts_on_rts_both_outputs_fires(tmp_path):
+    nets, comps = _flow("RTS")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == ["/FLOW"]
+    assert p["uart_flow_pairs_checked"] == 1
+
+
+def test_rts_on_cts_is_quiet(tmp_path):
+    nets, comps = _flow("CTS", b_type="input")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert _judged(p) == []
+
+
+def test_cts_on_cts_through_a_series_resistor_fires(tmp_path):
+    nets = {"/CTS_A": [("U1", "3", "input", "~{CTS}"), ("R1", "1", "passive")],
+            "/CTS_B": [("R1", "2", "passive"), ("U2", "7", "input", "CTS")]}
+    comps = [("U1", "FT231XS", "SSOP-20"), ("U2", "CP2102N", "QFN-24"),
+             ("R1", "100", "R_0402")]
+    assert _fired(_audit(tmp_path, nets, comps), "uart_flow_swap") != []
+
+
+def test_cts_on_cts_with_a_driver_on_the_line_is_not_judged(tmp_path):
+    nets, comps = _flow("CTS", a_func="~{CTS}", a_type="input",
+                        b_type="input", extra=[("U3", "5", "output", "Y")])
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert len(_judged(p)) == 1
+
+
+def test_passive_pins_on_two_dte_parts_warn(tmp_path):
+    # STM32 USART2_RTS on an FT231X RTS#: both name from the DTE side
+    nets, comps = _flow("PA1/USART2_RTS", a_type="passive", b_type="passive",
+                        b_value="STM32F401CCUx")
+    p = _audit(tmp_path, nets, comps)
+    hits = [x for x in p["violations"] if x["kind"] == "uart_flow_swap"]
+    assert [x["severity"] for x in hits] == ["warning"]
+
+
+def test_passive_pins_on_a_modem_are_not_judged(tmp_path):
+    # SIMCom and Quectel name RTS as their input: straight may be right
+    nets, comps = _flow("RTS", a_type="passive", b_type="passive",
+                        b_value="SIM7600G")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert len(_judged(p)) == 1
+
+
+def test_muxed_gpio_is_not_read_as_a_flow_pin(tmp_path):
+    nets, comps = _flow("GPIO15/U0RTS/ADC2_CH3/TOUCH3")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert p["uart_flow_pairs_checked"] == 0
+
+
+def test_flow_role_reads_names():
+    assert na._flow_role("~{RTS}") == "RTS"
+    assert na._flow_role("PA12/USART1_RTS") == "RTS"
+    assert na._flow_role("RTS#") == "RTS"
+    assert na._flow_role("U1CTS") == "CTS"
+    assert na._flow_role("~{DTR}") == "DTR"
+    assert na._flow_role("GPIO15/U0RTS/ADC2_CH3") is None
+    assert na._flow_role("RTS/CTS") is None
+    assert na._flow_role("SRTS") is None
+
+
 # ----------------------------------------- 36 transceiver_drives_host_bus
 
 def _xcvr(dir_net, dir_extra=()):
