@@ -110,3 +110,14 @@ def test_a_retied_strap_does_not_expect_the_rails():
         mu = op.apply(p, site)
         if mu is not None:
             assert not {"+3V3", "GND"} & set(mu.expect["nets"])
+
+
+def test_brief_prints_false_and_info_apart(monkeypatch, capsys):
+    rep = {"caught": 3, "mutants": 4, "catch_rate": 0.75,
+           "catch_rate_weighted": 0.7, "false_findings": 2, "info_findings": 5}
+    monkeypatch.setattr(mutation, "run", lambda *a, **k: rep)
+    monkeypatch.setattr(sb, "load_triage", lambda: [])
+    assert sb.main(["run", "--boards", "b", "--brief"]) == 0
+    import json  # noqa: PLC0415
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (out["false"], out["info"]) == (2, 5)

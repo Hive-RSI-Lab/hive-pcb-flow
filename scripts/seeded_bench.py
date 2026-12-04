@@ -18,10 +18,10 @@ netlist level (reference/errata_corpus.yaml, docs/miss-taxonomy.md).
 A rev B netlist is "clean" only in that its designer fixed the errata they
 knew of: a finding on it can still be real. Each clean finding is false
 unless reference/seeded_bench_triage.yaml judges it real with a reason (the
-model's call, written down). An info finding (a note, not a claim of a defect)
-is counted apart from the false ones, as info. Only the boards errata_corpus.py fetched into
-the cache's runs/ folder are read ($HWDE_ERRATA_CACHE names the cache); a
-held-out split is never there.
+model's call, written down). An info finding (a note, not a claim of a
+defect) is counted apart from the false ones, as info. Only the boards
+errata_corpus.py fetched into the cache's runs/ folder are read
+($HWDE_ERRATA_CACHE names the cache); a held-out split is never there.
 
 A mutant is caught when audit() raises a finding on the mutant that it did
 not raise on the clean netlist, of a kind the bug's class allows, at the

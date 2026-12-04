@@ -245,7 +245,11 @@ def _run_one(job: _Job) -> dict:
                 "op": m.op, "cls": m.cls, "site": m.site, "note": m.note,
                 "expect": m.expect, "caught": bool(hits),
                 "by": sorted({f.get("kind") or "?" for f in hits}),
-                "hits": [{k: f.get(k) for k in ("kind", "net", "at")
+                # an info note that names the fault counts as a catch; a
+                # mutant caught by info notes alone is marked, and counted
+                # in the summary, since info costs nothing on the false side
+                "info_only": bool(hits) and all(is_info(f) for f in hits),
+                "hits": [{k: f.get(k) for k in ("kind", "net", "at", "severity")
                           if f.get(k) is not None} for f in hits[:3]],
                 "collateral": len(new) - len(hits)})
     return {"artifact": job.name, "clean_findings": len(clean),
@@ -261,7 +265,9 @@ def is_info(f: dict) -> bool:
 def false_and_info(rep: dict) -> tuple[int, int]:
     """(false, info) findings on a report's clean artifacts, read from its
     per-artifact lists, so a report written before info had its own count
-    (its info findings among `false`) splits the same way."""
+    (its info findings among `false`) splits the same way. Such a report's
+    stored `false_findings` and `false_per_artifact` still hold the two
+    together: read the split from here, not from those fields."""
     false = info = 0
     for a in rep.get("per_artifact") or []:
         for f in a.get("false") or []:
@@ -328,6 +334,8 @@ def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
                 c[1] += int(m["caught"])
     n = sum(v[0] for v in by_op.values())
     caught = sum(v[1] for v in by_op.values())
+    by_info = sum(1 for a in per for m in a["mutants"]
+                  if "error" not in m and m.get("info_only"))
     weighted = None
     if weights:
         w = {c: weights.get(c, 0) for c in by_cls if by_cls[c][0]}
@@ -343,6 +351,7 @@ def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
         "schema": SCHEMA, **meta,
         "artifacts": len(per),
         "mutants": n, "caught": caught, "catch_rate": _rate(caught, n),
+        "caught_info_only": by_info,
         "catch_rate_weighted": weighted,
         "clean_findings": clean, "triaged_real": real, "false_findings": false,
         "false_per_artifact": round(false / len(per), 3) if per else None,
@@ -372,13 +381,12 @@ def compare(before: dict, after: dict) -> dict:
             raise Mismatch(f"{k} differs: {before.get(k)!r} vs "
                            f"{after.get(k)!r}; rerun both with the same "
                            "settings")
+    fb, fa = false_and_info(before), false_and_info(after)
     out = {"catch_rate": [before.get("catch_rate"), after.get("catch_rate")],
            "catch_rate_weighted": [before.get("catch_rate_weighted"),
                                    after.get("catch_rate_weighted")],
-           "false_findings": [false_and_info(before)[0],
-                              false_and_info(after)[0]],
-           "info_findings": [false_and_info(before)[1],
-                             false_and_info(after)[1]],
+           "false_findings": [fb[0], fa[0]],
+           "info_findings": [fb[1], fa[1]],
            "mutants": [before.get("mutants"), after.get("mutants")],
            "by_class": {}}
     for c in sorted(set(before.get("by_class", {})) | set(after.get("by_class", {}))):
@@ -410,6 +418,8 @@ def table(rep: dict) -> str:
                  f"{(rep['catch_rate'] or 0) * 100:>5.0f}%")
     if rep.get("catch_rate_weighted") is not None:
         lines.append(f"class-weighted catch rate {rep['catch_rate_weighted'] * 100:.0f}%")
+    if rep.get("caught_info_only"):
+        lines.append(f"caught by info notes alone: {rep['caught_info_only']}")
     false, info = false_and_info(rep)
     lines.append(f"false findings on {rep['artifacts']} clean artifacts: "
                  f"{false} ({rep['triaged_real']} more judged real)")

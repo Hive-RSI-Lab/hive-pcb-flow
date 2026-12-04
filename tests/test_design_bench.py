@@ -218,12 +218,12 @@ def test_seeded_auto_runs_checkout_bench_once(tmp_path, monkeypatch):
 
     def fake_run(cmd, timeout, shell=False, **kw):
         calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, 'log line\n{"caught":3,"seeded":12,"false":5}\n', "")
+        return subprocess.CompletedProcess(cmd, 0, 'log line\n{"caught":3,"seeded":12,"false":5,"info":2}\n', "")
     monkeypatch.setattr(db, "run_cmd", fake_run)
     monkeypatch.setattr(db, "_seeded_memo", {})
     a = db.seeded_rate(tmp_path / "ws1", flow)
     b = db.seeded_rate(tmp_path / "ws2", flow)
-    assert a == b == {"rate": 0.25, "caught": 3, "seeded": 12, "false": 5}
+    assert a == b == {"rate": 0.25, "caught": 3, "seeded": 12, "false": 5, "info": 2}
     assert len(calls) == 1 and "seeded_bench run" in calls[0] and str(flow) in calls[0]
 
     def boom(cmd, timeout, shell=False, **kw):   # a failure is memoized too

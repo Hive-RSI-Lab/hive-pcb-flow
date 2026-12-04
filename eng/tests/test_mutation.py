@@ -380,3 +380,48 @@ def test_a_report_from_before_info_splits_the_same():
     assert em.table(old) == em.table(new)
     c = em.compare(old, new)
     assert c["false_findings"] == [1, 1] and c["info_findings"] == [1, 1]
+
+
+def test_an_info_note_triaged_false_stays_info():
+    tri = [{"artifact": "shop", "kind": "far_feeder", "verdict": "false",
+            "reason": "F9 is near"}]
+    rep = em.run(list(SHEETS), load, [DropFeeder()], check_noted, triage=tri)
+    shop = next(p for p in rep["per_artifact"] if p["artifact"] == "shop")
+    assert shop["info"] == [{"kind": "far_feeder", "refs": ["saw"],
+                             "severity": "info", "triaged": True}]
+    assert (rep["false_findings"], rep["info_findings"]) == (1, 1)
+
+
+def test_a_check_that_fails_on_the_clean_artifact_has_no_info():
+    def bad(rows):
+        raise RuntimeError("no")
+    rep = em.run(["shop"], load, [DropFeeder()], bad)
+    assert rep["per_artifact"][0]["info"] == [] and rep["info_findings"] == 0
+    assert rep["errors"][0]["error"].startswith("check:")
+
+
+def test_summarize_reads_per_artifact_lists_with_no_info():
+    rep = em.run(list(SHEETS), load, [DropFeeder()], check_noted)
+    per = json.loads(json.dumps(rep["per_artifact"]))
+    for p in per:
+        p.pop("info")
+    old = em.summarize(per)
+    assert (old["false_findings"], old["info_findings"]) == (1, 0)
+
+
+def test_a_catch_by_info_notes_alone_is_counted():
+    def noted_bad(rows):
+        # names a feeder that doesn't exist, but only as a note
+        return check(rows) + [{"kind": "odd_feeder", "net": None,
+                               "refs": [r["id"]], "severity": "info"}
+                              for r in rows if r["feeder"] == "F404"]
+    rep = em.run(["plant"], load, [BadFeeder()], noted_bad)
+    ms = rep["per_artifact"][0]["mutants"]
+    assert ms and all(m["caught"] and m["info_only"] for m in ms)
+    assert ms[0]["hits"][0]["severity"] == "info"
+    assert rep["caught_info_only"] == rep["caught"] == len(ms)
+    assert f"caught by info notes alone: {len(ms)}" in em.table(rep)
+    # a warning catch is not info-only
+    rep = em.run(["plant"], load, [DropFeeder()], check_noted)
+    assert rep["caught"] and rep["caught_info_only"] == 0
+    assert "info notes alone" not in em.table(rep)

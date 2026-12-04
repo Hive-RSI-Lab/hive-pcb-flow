@@ -883,7 +883,8 @@ _seeded_guard = threading.Lock()               # briefs share one seeded run
 def seeded_rate(ws: Path, flow: Path, cmd: str | None = "auto") -> dict | None:
     """The schematic bench's seeded-bug catch rate. CMD is a shell template
     with {ws} (the P4 workspace) and/or {flow} (the benched checkout); it
-    prints JSON with `caught` and `seeded` (or `rate`), and `false`. "auto"
+    prints JSON with `caught` and `seeded` (or `rate`), `false` and `info`
+    (info notes on the clean boards, counted apart from false). "auto"
     runs pcb-flow-design-schem's seeded_bench when the checkout has it; that
     bench scores the review tooling on the errata corpus, so it is one number
     per checkout and runs once per process."""
@@ -915,7 +916,7 @@ def _seeded_run(full: str) -> dict:
     rate = rep.get("rate")
     if rate is None and rep.get("seeded") and isinstance(rep.get("caught"), (int, float)):
         rate = round(rep["caught"] / rep["seeded"], 3)
-    return {"rate": rate, **{k: rep.get(k) for k in ("caught", "seeded", "false")}}
+    return {"rate": rate, **{k: rep.get(k) for k in ("caught", "seeded", "false", "info")}}
 
 
 def score(run: Path, seeded: str | None = "auto", flow: Path | None = None) -> dict:
