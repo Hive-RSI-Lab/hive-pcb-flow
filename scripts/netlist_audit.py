@@ -86,8 +86,8 @@ schematic-level structural problems BEFORE board work starts:
    select tied to ground instead of driven, a reference input on a net
    above its limit or on the part's own regulator output, a mode pin tied
    the wrong way. Each pin's net is read as open / ground / rail /
-   own_supply / pulled_up / pulled_down / driven / external (0 ohm is a
-   tie); the row's severity (error unless it says warning).
+   own_supply / pulled_up / pulled_down / driven / external (a connector,
+   or a resistor to a rail-and-ground selector header; 0 ohm is a tie); the row's severity (error unless it says warning).
    A row's rail_pin makes `rail` mean the part's own rail pin's net: an
    expander's ADDR on 3.3 V while its VDD_P is 5 V reads low.
  - mcu_pwm_timer (warning): the PWM inputs of reference/mcu_pins.yaml
@@ -890,9 +890,13 @@ _POWER_TYPES = {"power_in", "power_out"}
 
 
 def _spec_matches(spec: dict, comp: dict) -> bool:
+    names = (comp.get("value") or "",
+             (comp.get("libsource") or ("", ""))[1])
     rx = re.compile(spec["match"], re.I)
-    return bool(rx.search(comp.get("value") or "")
-                or rx.search((comp.get("libsource") or ("", ""))[1]))
+    if spec.get("unless") and any(re.search(spec["unless"], n, re.I)
+                                  for n in names):
+        return False
+    return any(rx.search(n) for n in names)
 
 
 def _supply_net(name: str, members: list[dict], rails: dict) -> bool:
@@ -962,6 +966,10 @@ def _net_states(net: str, ref: str, pin: str, nets: dict, comps: dict,
         elif _supply_net(far, fm, rails):
             states.add("pulled_up")
             why.append(m["ref"])
+        elif _jumper_net(far, fm, m["ref"], nets, comp_pins, rails):
+            # a series resistor to a selector header: a boot jumper (#1690)
+            states.add("external")
+            why.append(f"{m['ref']} to {far}")
         elif not states:
             why.append(f"{m['ref']} to {far}")
     if not states and all(_no_dc_path(m["ref"], comp_pins) for m in others):
@@ -972,6 +980,25 @@ def _net_states(net: str, ref: str, pin: str, nets: dict, comps: dict,
 
 
 _SWITCH_RE = re.compile(r"^(SW|S|BTN|KEY)\d")
+_HEADER_RE = re.compile(r"^(J|P|CN)\d")
+
+
+def _jumper_net(far: str, members: list[dict], res: str, nets: dict,
+                comp_pins: dict[str, dict[str, str]], rails: dict) -> bool:
+    """True when FAR holds only the resistor RES and header pins, and one
+    of those headers also has pins on ground and on a rail: a selector
+    jumper, either level by choice. A one-sided jumper (the pin floats
+    with it off) or a net with a pull of its own is not one."""
+    hdrs = {x["ref"] for x in members if x["ref"] != res}
+    if not hdrs or not all(_HEADER_RE.match(r or "") for r in hdrs):
+        return False
+    for h in hdrs:
+        others = [n for n in comp_pins.get(h, {}).values() if n != far]
+        if any(_is_ground_name(n) for n in others) and any(
+                _supply_net(n, nets.get(n, []), rails) for n in others
+                if not _is_ground_name(n)):
+            return True
+    return False
 
 
 def _no_dc_path(ref: str, comp_pins: dict[str, dict[str, str]]) -> bool:

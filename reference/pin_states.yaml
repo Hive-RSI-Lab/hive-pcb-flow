@@ -21,7 +21,9 @@
 #   pulled_up / pulled_down
 #               a resistor (not 0 ohm) from the net to a rail / to ground
 #   driven      another IC's output, bidirectional or tri-state pin
-#   external    a connector pin (driven from off the board)
+#   external    a connector pin (driven from off the board), or a
+#               resistor to a header whose other pins reach ground and a
+#               rail (a selector jumper)
 # Each pin rule:
 #   pin       the pin
 #   allow     states the pin may be in: at least one must hold
@@ -36,6 +38,9 @@
 #   severity  error (default) | warning
 #   why       one line for the finding
 #   source    the datasheet, its revision, the section or table
+# unless: a regex; a part whose Value or symbol name matches it is not
+#   this row, though `match` finds the other (Value ESP32 on an
+#   ESP32-C3 symbol)
 # supply_volts: the part's power_out pins and their nominal volts.
 # cite: where a row's facts are, [{doc, sha256, page, table, quote,
 #   fields}]: `bin/hwde part_rows --verify` checks each quote is on its
@@ -149,7 +154,7 @@ parts:
   - mpn: ESP32-C3 (chip, ESP32-C3-MINI-1, ESP32-C3-WROOM-02)
     match: '^ESP32-C3'
     verified: true   # Espressif ESP32-C3 v2.5 and ESP32-C3-MINI-1 v2.2, ESP32-C3-WROOM-02 v1.7 read 2026-11-14
-    aliases: {CHIP_EN: EN}
+    aliases: {CHIP_EN: EN, IO9: GPIO9}
     pins:
       - pin: EN
         forbid: [open]
@@ -166,10 +171,40 @@ parts:
           - {doc: esp32-c3-mini-1.pdf, sha256: b53790a43866afb431ecc121d1b73d514aea1bf4934906f2eab630310528b1e0, page: 11, table: '', quote: 'Note: Do not leave the EN pin floating.', fields: []}
           - {doc: esp32-c3-wroom-02_datasheet_en.pdf, sha256: 622db737a711a75e89185aed850f3854c77d515c32ddf0ba9886653663cfdabe, page: 11, table: '', quote: 'Note: Do not leave the EN pin floating.', fields: []}
 
+      - pin: GPIO9
+        forbid: [ground, pulled_down]
+        why: >-
+          GPIO9 low when reset is released starts the ROM's download mode
+          (GPIO9 0 with GPIO8 1), so the program in flash never runs;
+          GPIO9 high (its own pull-up) boots from SPI flash
+        source: >-
+          ESP32-C3 Series Datasheet v2.5 Table 3-3 Chip Boot Mode Control:
+          "GPIO2, GPIO8, and GPIO9 control the boot mode after the reset is
+          released." SPI Boot is GPIO9 1; "Joint download boot mode 1 1 0".
+          ESP32-C3-WROOM-02 v1.7 Table 4-3, the same.
+        cite:
+          - doc: esp32-c3.pdf
+            sha256: fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205
+            page: 31
+            table: ''
+            quote: 'GPIO2, GPIO8, and GPIO9 control the boot mode after the reset is released.'
+            fields: []
+          - doc: esp32-c3.pdf
+            sha256: fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205
+            page: 31
+            table: ''
+            quote: 'Joint download boot mode3 1 1 0'
+            fields: []
+          - doc: esp32-c3-wroom-02_datasheet_en.pdf
+            sha256: 622db737a711a75e89185aed850f3854c77d515c32ddf0ba9886653663cfdabe
+            page: 13
+            table: ''
+            quote: 'GPIO2, GPIO8, and GPIO9 control the boot mode after the reset is released.'
+            fields: []
   - mpn: ESP32-S3 (chip, ESP32-S3-WROOM-1, ESP32-S3-MINI-1)
     match: '^ESP32-S3'
     verified: true   # Espressif ESP32-S3 v2.2 and ESP32-S3-WROOM-1 v1.8, ESP32-S3-MINI-1 v1.7 read 2026-11-14
-    aliases: {CHIP_PU: EN}
+    aliases: {CHIP_PU: EN, IO0: GPIO0}
     pins:
       - pin: EN
         forbid: [open]
@@ -185,6 +220,180 @@ parts:
           - {doc: esp32-s3.pdf, sha256: 2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f, page: 28, table: '', quote: 'Note: Do not leave the CHIP_PU pin floating.', fields: []}
           - {doc: esp32-s3-wroom-1.pdf, sha256: 27d71971da07c280c6068d08c74720d1a25b8f20cf8494dc1765bdd28d40d435, page: 11, table: '', quote: 'Note: Do not leave the EN pin floating.', fields: []}
           - {doc: esp32-s3-mini-1_mini-1u_datasheet_en.pdf, sha256: 4d4b7f1c17b484c627aaa0f806566c48a6124a8e466c6d21d99210e6eacdef04, page: 12, table: '', quote: 'Note: Do not leave the EN pin floating.', fields: []}
+
+      - pin: GPIO0
+        forbid: [ground, pulled_down]
+        why: >-
+          GPIO0 low when reset is released starts the ROM's download mode,
+          so the program in flash never runs; GPIO0 high (its own pull-up)
+          boots from SPI flash
+        source: >-
+          ESP32-S3 Series Datasheet v2.2 Table 3-3 Chip Boot Mode Control:
+          "GPIO0 and GPIO46 control the boot mode after the reset is
+          released." "Joint download boot mode 0 0"; SPI Boot is GPIO0 1.
+          ESP32-S3-WROOM-1 v1.8 Table 4-3, the same.
+        cite:
+          - doc: esp32-s3.pdf
+            sha256: 2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f
+            page: 33
+            table: ''
+            quote: 'GPIO0 and GPIO46 control the boot mode after the reset is released.'
+            fields: []
+          - doc: esp32-s3.pdf
+            sha256: 2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f
+            page: 33
+            table: ''
+            quote: 'Joint download boot mode2 0 0'
+            fields: []
+          - doc: esp32-s3-wroom-1.pdf
+            sha256: 27d71971da07c280c6068d08c74720d1a25b8f20cf8494dc1765bdd28d40d435
+            page: 14
+            table: ''
+            quote: 'GPIO0 and GPIO46 control the boot mode after the reset is released.'
+            fields: []
+          - doc: esp32-s3-wroom-1.pdf
+            sha256: 27d71971da07c280c6068d08c74720d1a25b8f20cf8494dc1765bdd28d40d435
+            page: 14
+            table: ''
+            quote: 'SPI Boot 1 Any value'
+            fields: []
+  - mpn: ESP32 (chip, ESP32-WROOM-32E/UE)
+    # the original ESP32 only: the S2, S3, C and H series have rows (or
+    # none) of their own, so a Value or symbol name of theirs wins
+    match: '^ESP32(?![-_ ]?[SCHP]\d)'
+    unless: '^ESP32[-_ ]?[SCHP]\d'
+    verified: true   # ESP32 Series Datasheet v5.3, ESP32-WROOM-32E v2.1 read 2026-12-03
+    aliases: {IO0: GPIO0}
+    pins:
+      - pin: GPIO0
+        forbid: [ground, pulled_down]
+        why: >-
+          GPIO0 low when reset is released starts the ROM's download mode,
+          so the program in flash never runs; GPIO0 high (its own pull-up)
+          boots from SPI flash
+        source: >-
+          ESP32 Series Datasheet v5.3 Table 3-3 Chip Boot Mode Control:
+          "GPIO0 and GPIO2 control the boot mode after the reset is
+          released." "SPI Boot Mode 1 Any value", "Joint Download Boot
+          Mode 0 0". ESP32-WROOM-32E v2.1 Table 6, the same.
+        cite:
+          - doc: esp32_datasheet_en.pdf
+            sha256: a7917e6b47528c9dcab06837a49d452e582751335797db879f1cf2d17cd29adf
+            page: 23
+            table: ''
+            quote: 'GPIO0 and GPIO2 control the boot mode after the reset is released.'
+            fields: []
+          - doc: esp32_datasheet_en.pdf
+            sha256: a7917e6b47528c9dcab06837a49d452e582751335797db879f1cf2d17cd29adf
+            page: 23
+            table: ''
+            quote: 'SPI Boot Mode 1 Any value'
+            fields: []
+          - doc: esp32_datasheet_en.pdf
+            sha256: a7917e6b47528c9dcab06837a49d452e582751335797db879f1cf2d17cd29adf
+            page: 23
+            table: ''
+            quote: 'Joint Download Boot Mode 2 0 0'
+            fields: []
+          - doc: esp32-wroom-32e_esp32-wroom-32ue_datasheet_en.pdf
+            sha256: 4c7a345d1c1bfec34c38665639e39a7f43b79a35a12f6adcc2c7c0f83850f8b8
+            page: 14
+            table: ''
+            quote: 'GPIO0 and GPIO2 control the boot mode after the reset is released.'
+            fields: []
+
+  - mpn: STM32F401
+    match: '^STM32F401'
+    verified: true   # ST RM0368 Rev 6 read 2026-12-03
+    aliases: {BOOT: BOOT0}
+    pins:
+      - pin: BOOT0
+        allow: [ground, pulled_down, driven, external]
+        forbid: [rail, pulled_up]
+        why: >-
+          BOOT0 must sit low at reset to boot main flash: high boots the
+          system memory (the ROM bootloader), and left floating it picks
+          either one
+        source: >-
+          RM0368 section 2.4 Table 2 Boot modes: "x 0 Main flash memory
+          Main flash memory is selected as the boot space"; "0 1
+          System memory System memory is selected as the boot
+          space".
+        cite:
+          - doc: rm0368.pdf
+            sha256: f0a6e546cd62545938dbc824a8fbb1a2c4bfa499d82403eb3f5e452a6548505e
+            page: 41
+            table: ''
+            quote: 'x 0 Main flash memory Main flash memory is selected as the boot space'
+            fields: []
+          - doc: rm0368.pdf
+            sha256: f0a6e546cd62545938dbc824a8fbb1a2c4bfa499d82403eb3f5e452a6548505e
+            page: 41
+            table: ''
+            quote: '0 1 System memory System memory is selected as the boot space'
+            fields: []
+
+  - mpn: STM32L151
+    match: '^STM32L151'
+    verified: true   # ST RM0038 Rev 18 read 2026-12-03
+    aliases: {BOOT: BOOT0}
+    pins:
+      - pin: BOOT0
+        allow: [ground, pulled_down, driven, external]
+        forbid: [rail, pulled_up]
+        why: >-
+          BOOT0 must sit low at reset to boot main flash: high boots the
+          system memory (the ROM bootloader), and left floating it picks
+          either one
+        source: >-
+          RM0038 section 2.3 Table 6 Boot modes: "1 x 0 Main Flash memory
+          Main Flash memory selected as the boot space"; "x 0 1
+          System memory System memory selected as the boot space".
+        cite:
+          - doc: rm0038.pdf
+            sha256: 2e6beeeadf4c8651dfeb2b630ab18c7c62ccb5776fbd738d000a36898297aba0
+            page: 50
+            table: ''
+            quote: '1 x 0 Main Flash memory Main Flash memory selected as the boot space'
+            fields: []
+          - doc: rm0038.pdf
+            sha256: 2e6beeeadf4c8651dfeb2b630ab18c7c62ccb5776fbd738d000a36898297aba0
+            page: 50
+            table: ''
+            quote: 'x 0 1 System memory System memory selected as the boot space'
+            fields: []
+
+  - mpn: STM32H743
+    match: '^STM32H743'
+    verified: true   # ST RM0433 Rev 9 read 2026-12-03
+    aliases: {BOOT: BOOT0}
+    pins:
+      - pin: BOOT0
+        allow: [ground, pulled_down, driven, external]
+        forbid: [rail, pulled_up]
+        why: >-
+          BOOT0 must sit low at reset to boot main flash: high boots the
+          BOOT_ADD1 address, the system memory (the ROM bootloader) with
+          the option bytes as ST ships them, and left floating it picks
+          either one
+        source: >-
+          RM0433 section 2.6 Table 9 Boot modes: BOOT 0 boots the address
+          in BOOT_ADD0, "ST programmed value: Flash memory at 0x0800 0000";
+          BOOT 1 the one in BOOT_ADD1, "ST programmed value: System memory
+          in bank 1 at 0x1FF0 0000" (the option bytes as ST ships them).
+        cite:
+          - doc: rm0433.pdf
+            sha256: 672a9433d6602da224e5215f571beed2be0e683cb025526f4afe9db61c26b6a0
+            page: 138
+            table: ''
+            quote: 'Boot address defined by user option byte BOOT_ADD0[15:0] ST programmed value: Flash memory at 0x0800 0000'
+            fields: []
+          - doc: rm0433.pdf
+            sha256: 672a9433d6602da224e5215f571beed2be0e683cb025526f4afe9db61c26b6a0
+            page: 138
+            table: ''
+            quote: 'Boot address defined by user option byte BOOT_ADD1[15:0] ST programmed value: System memory in bank 1 at 0x1FF0 0000'
+            fields: []
 
   - mpn: USB2514B
     match: '^USB251[234]B'

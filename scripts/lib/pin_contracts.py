@@ -129,6 +129,10 @@ _RESET = {"RESET", "RST", "MR", "MCLR", "XRES", "XRST", "SRST", "SYSRST",
           "NRST", "PORST", "RSTN"}
 _ENABLE = {"EN", "ENABLE", "CE", "RUN", "ON", "CHIP_EN", "CHIPEN", "OE",
            "PWREN", "LDOEN", "EN_LDO", "ENA", "ENB"}
+# CE and OE with no overbar: on buffers, transceivers and memories they
+# are active-low all the same (a '245's OE, a flash's CE), so the name
+# alone doesn't say which rail is right
+_ENABLE_BARE = {"CE", "OE"}
 _SHUTDOWN = {"SHDN", "SD", "PD", "PDN", "PWDN", "STBY", "STANDBY", "SLEEP",
              "SLP", "PWRDN", "POWERDOWN"}
 _STRAP = re.compile(r"^(?:CS|SS|NSS|SCS|BOOT\d?|BOOTSEL|MODE\d?|M\d|CFG\d?|"
@@ -194,6 +198,9 @@ def classify(func: str | None, pin: str | None) -> tuple[str, str, bool]:
         return ("reset_low" if low or base in ("NRST", "MCLR", "XRES", "XRST",
                                                "RSTN", "MR")
                 else "reset"), base, low
+    if (base in _ENABLE or f in _ENABLE) and not low and \
+            base in _ENABLE_BARE:
+        return "enable_bare", base, low
     if base in _ENABLE or f in _ENABLE:
         return ("enable_low" if low else "enable_high"), base, low
     if base in _SHUTDOWN or f in _SHUTDOWN:
@@ -218,6 +225,10 @@ WHY = {
                     "floating one turns it on and off with noise",
                     "unless the part is meant to stay off, or the "
                     "datasheet gives it an internal pull"),
+    "enable_bare": ("an enable input (CE/OE) left floating turns the part "
+                    "on and off with noise", "its level is not judged: "
+                    "many parts make CE/OE active-low without drawing "
+                    "the bar"),
     "enable_low": ("an active-low enable held high keeps the part off",
                    "unless the part is meant to stay off"),
     "shutdown_high": ("a shutdown/power-down input held high keeps the "
@@ -258,13 +269,20 @@ def contracts() -> list[ec.Contract]:
         # an error
         "reset_low": [R("connected", severity="info"),
                       R("defined", severity="warning"),
-                      R("level", want="high", ports=True)],
+                      R("level", want="high", ports=True, rail=True)],
         "reset": [R("connected", severity="info"),
                   R("defined", severity="warning")],
+        # an enable or a reset tied straight to the wrong rail is wrong
+        # though the rail has drivers of its own (rail=True); a bare
+        # SHDN/SD/STBY/PD is active-high on some parts and active-low on
+        # others, so those keep the old reading
         "enable_high": [R("defined"),
-                        R("level", want="high", ports=True)],
+                        R("level", want="high", ports=True, rail=True)],
+        # a bare CE/OE's level isn't judged at all: a '245's OE on GND is
+        # right, an LDO's CE on GND is wrong; a pin_states row says which
+        "enable_bare": [R("defined")],
         "enable_low": [R("defined"),
-                       R("level", want="low", ports=True)],
+                       R("level", want="low", ports=True, rail=True)],
         "shutdown_high": [R("defined", ports=True),
                           R("level", want="low", ports=True,
                             severity="warning")],
@@ -272,7 +290,7 @@ def contracts() -> list[ec.Contract]:
                          R("level", want="high", ports=True)],
         "strap": [R("defined", ports=True, severity="warning")],
         "hold_low": [R("defined", ports=True),
-                     R("level", want="high", ports=True)],
+                     R("level", want="high", ports=True, rail=True)],
         "test": [R("level", want="low", ports=True, severity="warning")],
         "supply": [R("connected")],
         "supply_nc": [R("connected", severity="warning")],

@@ -209,11 +209,12 @@ def test_two_outputs_on_one_net_contend():
 
 
 def _edge(footprint):
-    # CE pulled low, and a bus edge connector named Z401 on the same net
+    # EN pulled low, and a bus edge connector named Z401 on the same net
+    # (a bare CE's level isn't judged since #1690, so EN stands in)
     nets = {"+5V": [_m("U4", "20", "VCC", "power_in"), _m("C1", "1")],
             "GND": [_m("U4", "10", "GND", "power_in"), _m("C1", "2"),
                     _m("R1", "2")],
-            "/ROMCS": [_m("U4", "19", "CE", "input"), _m("R1", "1"),
+            "/ROMCS": [_m("U4", "19", "EN", "input"), _m("R1", "1"),
                        _m("Z401", "B25", "~{ROMCS}", "input")]}
     comps = {r: {"value": "x"} for r in ("U4", "C1", "R1")}
     comps["Z401"] = {"value": "Bus", "footprint": footprint,
