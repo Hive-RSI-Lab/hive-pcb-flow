@@ -66,7 +66,9 @@ still shows its length, delay, Z0 and critical length.
     estimate vs simulated for each. The estimate is the launched-step formula
     at the full swing on matched ends, so the two differ by the driver's divider
     and by what the ends reflect. No ngspice here: `not_run` says so and the
-    estimates stand.
+    estimates stand. An orientation whose deck ran away (a victim peak past
+    the swing, #1728) is named in the pair's `si_sim_failed` and in
+    not_judged; the pair is judged on the rest, or by the estimate alone.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      [--xtalk-sim N]. exit 0/1/2 per SPEC section 6.
@@ -750,7 +752,10 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
     """Module doc item 8: estimate vs simulated for the top pairs. A deck that
     runs past its limit (a loaded machine) gets one retry at sim_si's longer
     limit; a pair the simulator still couldn't run goes in not_judged, so a
-    lost simulation is never silent (#1377)."""
+    lost simulation is never silent (#1377). A deck whose victim peaks pass
+    the aggressor's swing ran away (sim_si.implausible): the same note, with
+    si_sim_failed, and the pair is judged on the orientations that didn't
+    (#1728)."""
     if top <= 0:
         return {"not_run": "off"}
     worst = sorted((e for e in estimates
@@ -786,6 +791,14 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
             not_judged.append(f"{a} -> {v}: crosstalk not simulated ({failed}); "
                               f"only the estimate judged it")
         rec.update(r)
+        if rec.get("sim_failed"):
+            rec["si_sim_failed"] = rec.pop("sim_failed")
+            if not_judged is not None:
+                rest = "the other orientations" if "noise_v" in r \
+                    else f"only the estimate ({rec['estimate_mv']:.0f} mV)"
+                not_judged.append(
+                    f"{a} -> {v}: si_sim_failed, the crosstalk deck ran "
+                    f"away ({rec['si_sim_failed']}); {rest} judged it")
         if "noise_v" in r:
             rec.pop("noise_v")
             rec["sim_over_estimate"] = checklib.rnd(r["noise_mv"] / rec["estimate_mv"], 3) \
