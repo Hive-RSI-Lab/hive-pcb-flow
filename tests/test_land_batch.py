@@ -1307,6 +1307,15 @@ def test_db_is_never_read_as_dbv(no_table, tmp_path):
     assert hit["mpn"] == "74ZZ1G00DBVR" and "-> SOT-23-5 (DBV0005A)" in why
 
 
+def test_a_burr_brown_twin_is_texas_instruments(no_table, tmp_path):
+    """Quiet: 74ZZ1G00 listed by Texas Instruments and again as Burr-Brown,
+    which TI bought, is one maker; it lands on DBV0005A, not multi_maker."""
+    bb = {**ZZ, "lcsc": "C44", "brand": "Burr-Brown"}
+    hit, info = _gate("74ZZ1G00", tmp_path / "store", [ZZ, bb], SOT23_5_FP, [SOT23_5])
+    assert hit["mpn"] == "74ZZ1G00DBVR" and "gate" not in info
+    assert not hit.get("multi_maker")
+
+
 def test_a_code_is_fit_by_its_pads_not_its_name(no_table, tmp_path):
     """DBV and DCK both listed: SOT-23-5 pads take DBV (0.95 mm), SC-70-5
     pads take DCK (0.65 mm); planted: DCK alone on SOT-23-5 pads is

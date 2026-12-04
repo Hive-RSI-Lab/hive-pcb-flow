@@ -615,16 +615,18 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
     if not rows:
         return None, ""
     # brand equals maker: a Value another maker also lists (second-sourced,
-    # LM358) has no one maker whose grammar it is; brands one grammar names
-    # as aliases (Nexperia and NXP, whose logic it was) are one maker
+    # LM358) has no one maker whose grammar it is. Every listing is keyed by
+    # the maker `maker_of` names (Burr-Brown is Texas Instruments, Linear is
+    # Analog Devices), and NXP, whose logic Nexperia took over, folds into
+    # Nexperia
     makers = dsresolve.load_makers()
     who = set()
     for h, _ in _family_rows(value, hits):
         brand = (h.get("brand") or "").strip()
         if brand and brand not in NOT_MAKERS:
-            alias = next((b for b, _, _ in SUFFIX_GRAMMARS if _brand_in(h, b)), None)
-            m, _ = (None, None) if alias else dsresolve.maker_of(h.get("mpn"), brand, makers)
-            who.add(alias or (m["name"] if m else brand.lower()))
+            m, _ = dsresolve.maker_of(h.get("mpn"), brand, makers)
+            key = m["name"] if m else brand.lower()
+            who.add({"NXP": "Nexperia"}.get(key, key))
     if len(who) > 1:
         return None, ""
     # a maker with outlines (MAKER_OUTLINES): each listing's drawn package
