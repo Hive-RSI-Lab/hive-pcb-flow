@@ -81,9 +81,13 @@ gates:
     tool: drc
     # parity: true since T6 (ladder row 122): a symbol/footprint mismatch
     # introduced by P4-P6 edits must surface BEFORE routing - drc_routed
-    # finding it first costs a full re-route cycle. A placed-unrouted board's
-    # unconnected items are warnings and do not fail this [error]-only gate.
-    drc_options: {parity: true, all_track_errors: false}
+    # finding it first costs a full re-route cycle. KiCad reports a
+    # placed-unrouted board's unconnected items at error severity, so
+    # unconnected_severity grades them as warnings here (#1649): they show in
+    # the report but do not fail this [error]-only gate. drc_routed keeps
+    # them at error.
+    drc_options: {parity: true, all_track_errors: false,
+                  unconnected_severity: warning}
     fail_severities: [error]
     max_count: 0
     description: Board DRC has no error-level violations (interim placement gate).

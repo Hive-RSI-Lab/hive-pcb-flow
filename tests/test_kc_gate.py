@@ -203,6 +203,26 @@ def test_gate_evaluate_max_count_tolerance():
     assert gate.evaluate("drc", g, report)["status"] == "pass"
 
 
+def test_interim_drc_gate_grades_unconnected_as_warnings():
+    """#1649: KiCad reports a placed-unrouted board's unconnected items at
+    error. The P6 drc gate grades them as warnings (shown, not failing);
+    drc_routed still fails on them."""
+    gates = yaml.safe_load(GATES_YAML.read_text(encoding="utf-8"))["gates"]
+    viols = [{"severity": "error", "source": "unconnected",
+              "description": f"pad {i}"} for i in range(153)]
+    viols.append({"severity": "error", "source": "parity",
+                  "description": "footprint mismatch"})
+    res = gate.evaluate("drc", gates["drc"], _report(viols))
+    assert res["status"] == "fail" and res["failing_count"] == 1
+    assert res["failing"][0]["source"] == "parity"
+    res = gate.evaluate("drc", gates["drc"], _report(viols[:-1]))
+    assert res["status"] == "pass" and res["warnings_count"] == 153
+    assert viols[0]["severity"] == "error"      # the report is not mutated
+    res = gate.evaluate("drc_routed", gates["drc_routed"],
+                        _report(viols[:-1]))
+    assert res["status"] == "fail" and res["failing_count"] == 153
+
+
 # --------------------------------------------------------------- gates.yaml
 
 def test_gates_yaml_valid():
