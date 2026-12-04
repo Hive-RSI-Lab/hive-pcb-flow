@@ -237,3 +237,48 @@ def test_golden_mutant_fires_and_its_twin_is_quiet(tmp_path):
     base = REPO / "tests" / "golden" / "netlist" / "usbbuck4.net"
     payload, _ = netlist_audit.run_audit(base, None, None, None)
     assert [v for v in payload["violations"] if v["kind"] == "abs_max"] == []
+
+
+def _row(abs_max, rec_max=None):
+    r = {"mpn": "W25Q128JV", "match": "^W25Q128JV", "pins": "^VCC$",
+         "abs_max": abs_max, "source": "ds", "verified": True}
+    if rec_max is not None:
+        r["rec_max"] = rec_max
+    return [r]
+
+
+def test_under_5pct_headroom_on_a_named_rail_is_a_warning():
+    # #1748: 5.2 V absolute maximum on a +5V named for 5.0 V: 4 % headroom
+    hits, facts = _audit(*_flash("+5V"), rows=_row(5.2))
+    assert [(h["severity"], h["at"], h["limit_v"]) for h in hits] == [
+        ("warning", ["U1.8"], 5.2)]
+    assert "less than 5% under the 5.2 V absolute maximum" in hits[0]["msg"]
+    assert "state its worst case in constraints `voltages`" in hits[0]["msg"]
+    assert facts["supply_pins_judged"] == 1
+    # 10 % headroom (5.5 V on 5 V) is quiet
+    hits, _ = _audit(*_flash("+5V"), rows=_row(5.5))
+    assert hits == []
+
+
+def test_headroom_is_not_judged_where_a_recommended_range_is_given():
+    # the datasheet's recommended range says where the part may run
+    hits, _ = _audit(*_flash("+5V"), rows=_row(5.2, rec_max=5.0))
+    assert hits == []
+    hits, _ = _audit(*_flash("+5V"), rows=_row(5.2, rec_max=4.9))
+    assert [h["severity"] for h in hits] == ["warning"]
+    assert "recommended operating range" in hits[0]["msg"]
+
+
+def test_stated_worst_case_is_what_is_judged():
+    # a constraints `voltages` figure is the rail's worst case
+    # (reference/constraints_schema.md): a Type-C VBUS at 5.5 V
+    comps, nets = _flash("+5V")
+    nets["VBUS"] = nets.pop("+5V")
+    vbus = {"voltages": [{"net": "VBUS", "voltage": 5.5}]}
+    hits, _ = _audit(comps, nets, rows=_row(5.2), constraints=vbus)
+    assert [h["severity"] for h in hits] == ["error"]
+    hits, _ = _audit(comps, nets, rows=_row(5.6), constraints=vbus)
+    assert [h["severity"] for h in hits] == ["warning"]
+    assert "worst case constraints `voltages` give it" in hits[0]["msg"]
+    hits, _ = _audit(comps, nets, rows=_row(6.0), constraints=vbus)
+    assert hits == []

@@ -337,8 +337,12 @@ schematic-level structural problems BEFORE board work starts:
    by the part's Value (its symbol name only when the Value is blank),
    verified rows first; a part with no row isn't judged. A rail whose
    name gives two voltages (3V3_TO_1V8) and a part whose ground pin is
-   off 0 V are not_judged. Class 15 of docs/miss-taxonomy.md (#1691);
-   fact supply_pins_judged (pins a verified row judged).
+   off 0 V are not_judged. A row with no recommended range also warns
+   when the rail is less than 5 % under the absolute maximum: a rail sits
+   a few % above its name (a Type-C VBUS up to 5.5 V), and a constraints
+   `voltages` figure, its worst case, leaves nothing for overshoot
+   (#1748). Class 15 of docs/miss-taxonomy.md (#1691); fact
+   supply_pins_judged (pins a verified row judged).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -2925,6 +2929,14 @@ def _two_volt_name(net: str) -> bool:
     return len(_VOLT_WORD_RE.findall(name)) > 1
 
 
+# Rule 39's headroom (#1748): a rail sits a few % off the volts its name or
+# constraints give (a regulator 2-3 % high, a Type-C VBUS up to 5.5 V), so a
+# supply pin whose absolute maximum is less than this far above the rail is
+# a warning. Only for a row with no recommended range: where the datasheet
+# gives one, the range is its own statement of where the part may run.
+SUPPLY_MARGIN = 0.05
+
+
 def _supply_ratings(nets: dict, comps: dict, rails: dict[str, float],
                     rows: list[dict], stated: set[str] = frozenset()):
     """Each IC supply pin on a rail of known volts, against the
@@ -2979,10 +2991,14 @@ def _supply_ratings(nets: dict, comps: dict, rails: dict[str, float],
             limit = float(row["abs_max"])
             how = "abs"
             if volts <= limit + 1e-9:
-                if row.get("rec_max") is None \
-                        or volts <= float(row["rec_max"]) + 1e-9:
+                if row.get("rec_max") is not None:
+                    if volts <= float(row["rec_max"]) + 1e-9:
+                        continue
+                    limit, how = float(row["rec_max"]), "rec"
+                elif limit < volts * (1 + SUPPLY_MARGIN) - 1e-9:
+                    how = "margin"
+                else:
                     continue
-                limit, how = float(row["rec_max"]), "rec"
             hit = over.setdefault((m["ref"], net, id(row)), {
                 "ref": m["ref"], "net": net, "volts": volts, "row": row,
                 "how": how, "limit": limit, "pins": []})
@@ -6261,15 +6277,31 @@ def audit(parsed: dict, constraints: dict,
             what = (f"above the {hit['limit']:g} V absolute maximum its "
                     f"datasheet gives for {funcs}, so the part can fail "
                     f"at power-up")
+        elif hit["how"] == "margin":
+            sev = "warning"
+            if hit["net"] in sr_stated:
+                why = ("the worst case constraints `voltages` give it "
+                       "leaves nothing for a power-up overshoot")
+            else:
+                why = ("a rail sits a few % above the volts its name "
+                       "gives (a regulator's tolerance, a USB Type-C VBUS "
+                       "up to 5.5 V); state its worst case in constraints "
+                       "`voltages` to judge it")
+            what = (f"less than {SUPPLY_MARGIN:.0%} under the "
+                    f"{hit['limit']:g} V absolute maximum its datasheet "
+                    f"gives for {funcs}, and {why}")
         else:
             sev = "warning"
             what = (f"above the {hit['limit']:g} V top of its recommended "
                     f"operating range (absolute maximum "
                     f"{float(row['abs_max']):g} V), so the datasheet's "
                     f"specs no longer hold")
+        fix = ("Give it a rail with more headroom, or a part rated higher"
+               if hit["how"] == "margin" else
+               f"Put it on a rail within its rating, or use a part rated "
+               f"for {hit['volts']:g} V")
         vt(row.get("verified") is True, sev, "abs_max", hit["net"], [ref],
-           f"{head}: {what}. Put it on a rail within its rating, or use a "
-           f"part rated for {hit['volts']:g} V [{src}]",
+           f"{head}: {what}. {fix} [{src}]",
            at=[f"{ref}.{p}" for p, _ in pins], volts=hit["volts"],
            limit_v=hit["limit"], part=row["mpn"])
 
