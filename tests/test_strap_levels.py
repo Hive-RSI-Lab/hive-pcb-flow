@@ -259,6 +259,32 @@ def test_bare_ce_on_a_rail_or_pulled_down_is_not_named():
             if f["contract"] == "enable_bare"] == []
 
 
+def test_bare_ce_joined_to_ground_names_the_ground_net():
+    # a 0 R from the pin's own net to GND: the message says where it lands
+    nets = {"+5V": [_m("J1", "1"), _m("U1", "1", "VIN", "power_in")],
+            "GND": [_m("J1", "2"), _m("U1", "2", "GND", "power_in"),
+                    _m("R1", "2")],
+            "/CE": [_m("U1", "3", "CE", "input"), _m("R1", "1")]}
+    fs = _all(nets, {"U1": "AP2112K-3.3", "R1": "0"})
+    assert [(f["kind"], f["severity"], f["net"]) for f in fs] == [
+        ("pin_tied", "info", "/CE")]
+    assert "'/CE' (joined to 'GND')" in fs[0]["msg"]
+
+
+def test_bare_oe_of_a_module_tied_to_ground_is_named_as_info():
+    # a module keeps the not_tied info as it keeps the level rules
+    nets = {"+3V3": [_m("U1", "1", "VCC", "power_in")],
+            "GND": [_m("U1", "2", "GND", "power_in"),
+                    _m("U1", "3", "OE", "input")]}
+    parsed = {"components": {"U1": {"value": "x", "footprint": "",
+                                    "libsource": ("", "breakout_level")}},
+              "nets": nets}
+    fs, _ = pc.findings(parsed, RAILS, lambda n: n.upper() == "GND")
+    assert [(f["kind"], f["severity"], f["contract"]) for f in fs] == [
+        ("pin_tied", "info", "enable_bare@module")]
+    assert "not judged" in fs[0]["msg"]
+
+
 def test_bare_ce_tied_to_ground_under_a_pin_states_row_is_left_to_it():
     # a pin a datasheet row judges is skipped, info note included
     nets = _ldo("GND")

@@ -24,8 +24,10 @@ of a given name, so they hold without the part's own datasheet:
   level (a warning: many have an internal pull-up);
 - a plain RESET/RST must be connected and defined (its polarity is the
   datasheet's to say);
-- an enable (EN, ENABLE, CE, RUN, ON, OE) must be defined and sit high, or
-  low when it is active-low (~EN, ~OE, ~CE);
+- an enable (EN, ENABLE, RUN, ON) must be defined and sit high, or low
+  when it is active-low (~EN, ~OE, ~CE); a bare CE or OE must be defined,
+  and its level is the datasheet's to say (active-high on a regulator,
+  active-low on a '245), so tied straight to ground it is named as info;
 - a shutdown/power-down/standby input (SHDN, SD, PD, PWDN, STBY, SLEEP)
   must sit low, or high when active-low;
 - a chip select, boot, mode, config, select or address strap must have a
@@ -304,7 +306,9 @@ def contracts() -> list[ec.Contract]:
         why, unless = WHY[name]
         out.append(ec.Contract(name, on(name), rs, why=f"{why} ({unless})",
                                source="pin-name convention"))
-        lv = [r for r in rs if r.rule == "level"]
+        # a module keeps the level rules, and a bare CE/OE's info on a
+        # ground tie, which is about the pin's own level too
+        lv = [r for r in rs if r.rule in ("level", "not_tied")]
         if lv:
             out.append(ec.Contract(name + "@module", on(name + "@module"), lv,
                                    why=f"{why} ({unless})",
@@ -728,13 +732,22 @@ def findings(parsed: dict, rails: dict[str, float],
                     or ec.reach(g, f["node"], ref).port):
             sev = "warning"     # a connector or header can set it from off
                                 # the board: check who drives it there
-        if contract == "enable_bare" and f["rule"] == "not_tied":
+        if contract.split("@")[0] == "enable_bare" \
+                and f["rule"] == "not_tied":
+            # its own net joined to ground by a 0 R or net tie: name the
+            # ground net it lands on (the node takes either net's name)
+            gnds = sorted({n for t in g.terminals_on(f["node"])
+                           if (n := where.get((t.owner, _parts(t.name)[0])))
+                           and n != net and is_ground(n)})
+            if not is_ground(net) and not gnds and f["node"] != net:
+                gnds = [f["node"]]
+            via = f" (joined to '{gnds[0]}')" if gnds else ""
             out.append({
-                "kind": KIND["not_tied"], "severity": "info", "net": net,
+                "kind": KIND["not_tied"], "severity": sev, "net": net,
                 "refs": [ref], "pin": base, "pin_number": pin,
                 "contract": contract, "at": [f"{ref}.{pin}"],
                 "msg": f"{ref} ({val}) pin {pin} {base} is tied to ground on "
-                       f"'{net}': its level is not judged (an active-high "
+                       f"'{net}'{via}: its level is not judged (an active-high "
                        "enable tied low keeps the part off; an active-low "
                        "one, as a '245's OE, is right there). Check the "
                        "datasheet's polarity, or state it in a pin_states "
