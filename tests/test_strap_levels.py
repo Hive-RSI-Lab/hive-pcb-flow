@@ -284,6 +284,37 @@ def test_bare_ce_joined_to_ground_names_the_ground_net():
     assert "joined" not in fs[0]["msg"], fs[0]["msg"]
 
 
+def test_bare_ce_joined_to_ground_never_names_a_signal_net():
+    # a chain /CE_EN -0R- /A -0R- VSS: the node takes the shortest name,
+    # /A, which isn't ground; VSS is ground only as a 0 V rail. The message
+    # names VSS, never /A
+    rails = {**RAILS, "VSS": 0.0}
+    nets = {"+5V": [_m("J1", "1"), _m("U1", "1", "VIN", "power_in")],
+            "VSS": [_m("J1", "2"), _m("U1", "2", "GND", "power_in"),
+                    _m("R2", "2")],
+            "/A": [_m("R1", "2"), _m("R2", "1")],
+            "/CE_EN": [_m("U1", "3", "CE", "input"), _m("R1", "1")]}
+    comps = {"U1": {"value": "AP2112K-3.3"}, "J1": {"value": "x"},
+             "R1": {"value": "0"}, "R2": {"value": "0"}}
+
+    def run(nets):
+        return [f for f in pc.findings({"components": comps, "nets": nets},
+                                       rails, lambda n: n.upper() == "GND")[0]
+                if f["contract"] == "enable_bare"]
+    fs = run(nets)
+    assert [(f["kind"], f["net"]) for f in fs] == [("pin_tied", "/CE_EN")]
+    assert "(joined to 'VSS')" in fs[0]["msg"], fs[0]["msg"]
+    # the pin on the 0 V rail itself, joined by a 0 R to /A: no join named
+    nets = {"+5V": [_m("J1", "1"), _m("U1", "1", "VIN", "power_in")],
+            "VSS": [_m("J1", "2"), _m("U1", "2", "GND", "power_in"),
+                    _m("U1", "3", "CE", "input"), _m("R1", "1")],
+            "/A": [_m("R1", "2"), _m("R2", "1")],
+            "/B": [_m("R2", "2")]}
+    fs = run(nets)
+    assert [(f["kind"], f["net"]) for f in fs] == [("pin_tied", "VSS")]
+    assert "joined" not in fs[0]["msg"], fs[0]["msg"]
+
+
 def test_bare_oe_of_a_module_tied_to_ground_is_named_as_info():
     # a module keeps the not_tied info as it keeps the level rules
     nets = {"+3V3": [_m("U1", "1", "VCC", "power_in")],
