@@ -1154,3 +1154,114 @@ def test_sweep_runs_fp_attr_and_sees_the_fix(tmp_path, monkeypatch):
     pcbs["rev_a"] = pcbs["rev_b"]
     r = ec.sweep(tmp_path / "cache", b)["check_fp_attr"]
     assert r["rev_a"] == r["rev_b"] == 0 and r["gone_on_rev_b"] == []
+
+
+# G15: --listings gives check_esd, check_ratings and the checks.d checks
+# that take --parts a parts.json of each ref's LCSC listing, on training
+# boards only; off, nothing changes
+LISTING_PCB = """(kicad_pcb
+  (footprint "Connector:FPC_20" (layer "F.Cu")
+    (property "Reference" "J1") (property "Value" "Conn_01x20")
+    (property "LCSC" "C2856812") (property "MPN" "FPC-05F-20PH20"))
+  (footprint "Diode:SOD-323" (layer "F.Cu")
+    (property "Reference" "D1") (property "Value" "TVS")
+    (property "MPN" "PESD5V0S1BA"))
+  (footprint "Resistor_SMD:R_0402" (layer "F.Cu")
+    (property "Reference" "R1") (property "Value" "10k"))
+  (footprint "Resistor_SMD:R_0402" (layer "F.Cu")
+    (property "Reference" "R2") (property "Value" "10k")
+    (property "LCSC" "C25744"))
+  (footprint "Resistor_SMD:R_0402" (layer "F.Cu")
+    (property "Reference" "R3") (property "Value" "10k")
+    (property "LCSC" "C25744"))
+)
+"""
+
+
+def _listing_setup(tmp_path, monkeypatch):
+    run = tmp_path / "runs" / "brd"
+    run.mkdir(parents=True)
+    pcb = run / "rev_a-partnum.kicad_pcb"
+    pcb.write_text(LISTING_PCB)
+    empty = run / "constraints.json"
+    empty.write_text("{}")
+    monkeypatch.setattr(ec, "_pcb", lambda b, rev, repo, e: pcb)
+    calls = []
+    monkeypatch.setattr(ec.subprocess, "run",
+                        lambda cmd, **k: calls.append(cmd))
+    monkeypatch.setattr(ec, "LISTINGS", set())
+    return run, empty, calls
+
+
+def test_listings_off_by_default(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    b = {"id": "brd"}
+    assert ec._listing_parts(b, "rev_a", tmp_path, empty) is None
+    argv = ec._check_esd(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(run / "no-parts")
+    argv = ec._check_ratings(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(run / "ratings-no-parts")
+    assert not (run / "rev_a-listings").exists() and not calls
+
+
+def test_listings_parts_json_and_enrich(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    ec.LISTINGS.add("brd")
+    b = {"id": "brd"}
+    d = ec._listing_parts(b, "rev_a", tmp_path, empty)
+    assert d == run / "rev_a-listings"
+    rows = json.loads((d / "parts.json").read_text())["parts"]
+    # one row per (code, MPN): same code shares a row; no number, no row
+    assert rows == [
+        {"refdes": ["D1"], "mpn": "PESD5V0S1BA"},
+        {"refdes": ["J1"], "lcsc": "C2856812", "mpn": "FPC-05F-20PH20"},
+        {"refdes": ["R2", "R3"], "lcsc": "C25744"}]
+    (cmd,) = calls
+    assert cmd[1].endswith("parts_enrich.py")
+    assert cmd[cmd.index("--parts") + 1] == str(d)
+    # the board copy is never written
+    assert (run / "rev_a-partnum.kicad_pcb").read_text() == LISTING_PCB
+    argv = ec._check_esd(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(d)
+    argv = ec._check_ratings(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(d)
+
+
+def test_listings_not_for_a_board_outside_the_set(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    ec.LISTINGS.add("other")
+    assert ec._listing_parts({"id": "brd"}, "rev_a", tmp_path, empty) is None
+    assert not calls
+
+
+def test_listings_registry_parts_only_when_on(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    b = {"id": "brd"}
+    surge = ec._from_registry("check_surge")
+    assert "--parts" not in surge(b, "rev_a", tmp_path, empty)
+    ec.LISTINGS.add("brd")
+    argv = surge(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(run / "rev_a-listings")
+    # a checks.d check with no parts option gets none
+    assert "--parts" not in ec._from_registry("check_vias")(
+        b, "rev_a", tmp_path, empty)
+
+
+def test_listings_flag_is_run_only(tmp_path):
+    import pytest
+    with pytest.raises(SystemExit) as e:
+        ec.main(["sweep", "x", "--listings", "--cache", str(tmp_path)])
+    assert e.value.code == 2
+
+
+def test_listings_training_ids_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(ec, "LISTINGS", set())
+    monkeypatch.setattr(ec, "cache_root", lambda c: tmp_path)
+    monkeypatch.setattr(ec, "sealed_cache_root", lambda c, d: tmp_path)
+    monkeypatch.setattr(ec, "sealed_rounds", lambda m: {})
+    monkeypatch.setattr(ec, "guard_training_cache", lambda c, r: None)
+    monkeypatch.setattr(ec, "load_all", lambda m: [])
+    monkeypatch.setattr(ec, "load", lambda m, section="boards": [
+        {"id": "t1"}, {"id": "t2"}] if section == "boards" else [{"id": "h"}])
+    ec.main(["run", "--listings", "--cache", str(tmp_path)])
+    assert ec.LISTINGS == {"t1", "t2"}
