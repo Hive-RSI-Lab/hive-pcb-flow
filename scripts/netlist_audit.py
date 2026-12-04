@@ -341,12 +341,12 @@ schematic-level structural problems BEFORE board work starts:
    name gives two voltages (3V3_TO_1V8) and a part whose ground pin is
    off 0 V are not_judged. A row with no recommended range also warns
    when the rail is less than 5 % under the absolute maximum: a rail sits
-   a few % above its name (a Type-C VBUS up to 5.5 V), and a constraints
-   `voltages` figure, its worst case, leaves nothing for overshoot
-   (#1748). A rail is judged at its worst case (#1761): a `voltages`
-   entry's optional `max` when it is above the entry's `voltage`, and a
-   USB supply net nothing states (VBUS, VBUS_*, VUSB) at 5.5 V, the most
-   USB allows at the connector. Class 15 of docs/miss-taxonomy.md
+   a few % above its name (a regulator's tolerance), and a constraints
+   `voltages` figure leaves nothing for overshoot (#1748). A rail is
+   judged at its worst case (#1761): a `voltages` entry's optional `max`
+   when it is above the entry's `voltage`, and a USB supply net nothing
+   states (VBUS, VBUS_*, VUSB, a connector's VBUS pin) at 5.5 V, the most
+   a default 5 V USB 2.0/3.x VBUS reaches at the connector. Class 15 of docs/miss-taxonomy.md
    (#1691); fact supply_pins_judged (pins a verified row judged).
  - uart_flow_swap (error, or a warning on names alone): a UART's
    flow-control pair wired straight, the same role (RTS, CTS, DTR, DSR)
@@ -1567,27 +1567,46 @@ def _rail_volts(constraints: dict, nets: dict) -> dict[str, float]:
 # allow VBUS from 4.75 to 5.5 V at the connector.
 USB_VBUS_MAX = 5.5
 _VUSB_RE = re.compile(r"^\+?V_?USB(?:_|$)")
-_FIVE_V_WORD_RE = re.compile(r"\+?5V0?")
+_VBUS_END_RE = re.compile(r"(?:^|[^A-Z0-9])VBUS$")
+_FIVE_V_WORD_RE = re.compile(r"\+?5(?:V0?|\.0V)")
+# words that make a VBUS net a signal about the supply, not the supply
+# (VBUS_OC, VBUS_EN, DRV_VBUS...); local to this rule so volts_from_name
+# stays as it is
+_USB_SIGNAL_WORDS = frozenset({
+    "OC", "FLG", "FLAG", "VALID", "STAT", "GOOD", "ON", "CTL", "GATE", "DIS",
+    "DISCH", "DRV", "LED", "ID", "CC", "N"})
+# rule 19's and 39's fix for a rail judged at USB_VBUS_MAX
+_USB_FIX = (" If the board keeps VBUS lower (an overvoltage switch, a fixed "
+            "5 V supply) or higher (USB PD), state it in constraints "
+            "`voltages`.")
+# a KiCad unnamed net on a connector's VBUS pin: Net-(J1-VBUS),
+# Net-(J1-VBUS-PadA4)
+_VBUS_PIN_NET_RE = re.compile(r"^NET-\([^-()]+-VBUS(?:-PAD\w+)?\)$")
 
 
 # what rule 19's and 39's messages add after a rail's volts, by
 # _rating_rail_volts' why
-_RATING_WHY = {"usb": ", the most USB allows on VBUS at the connector",
+_RATING_WHY = {"usb": ", the most a default 5 V USB 2.0/3.x VBUS reaches "
+                      "at the connector",
                "max": ", its `max` in constraints `voltages`"}
 
 
 def _usb_supply_net(net: str) -> bool:
     """A net named as a USB supply (VBUS, +VBUS, USB_VBUS, VBUS_J1, VUSB,
-    V_USB): not a signal about one (VBUS_SENSE, VBUS_DET), and no volts in
-    its name other than 5 V (VBUS_20V is a USB PD rail)."""
+    V_USB, Net-(J1-VBUS)): not a signal about one (VBUS_SENSE, VBUS_OC,
+    DRVVBUS, NVBUS), and no volts in its name other than 5 V (VBUS_20V is
+    a USB PD rail)."""
     from check_ratings import SIGNAL_WORDS, base_net  # noqa: PLC0415
+    if _VBUS_PIN_NET_RE.match(net.rsplit("/", 1)[-1].upper()):
+        return True
     n = base_net(net)
-    words = set(n.split("_"))
-    if SIGNAL_WORDS & words:
+    words = set(re.split(r"[^A-Z0-9.+]+", n))
+    if (SIGNAL_WORDS | _USB_SIGNAL_WORDS) & words:
         return False
     if any(not _FIVE_V_WORD_RE.fullmatch(w) for w in _VOLT_WORD_RE.findall(n)):
         return False
-    return n.endswith("VBUS") or "VBUS" in words or bool(_VUSB_RE.match(n))
+    return (bool(_VBUS_END_RE.search(n)) or "VBUS" in words
+            or bool(_VUSB_RE.match(n)))
 
 
 def _rating_rail_volts(constraints: dict, nets: dict,
@@ -3106,7 +3125,7 @@ def _two_volt_name(net: str) -> bool:
 
 
 # Rule 39's headroom (#1748): a rail sits a few % off the volts its name or
-# constraints give (a regulator 2-3 % high, a Type-C VBUS up to 5.5 V), so a
+# constraints give (a regulator 2-3 % high), so a
 # supply pin whose absolute maximum is less than this far above the rail is
 # a warning. Only for a row with no recommended range: where the datasheet
 # gives one, the range is its own statement of where the part may run.
@@ -5853,14 +5872,15 @@ def audit(parsed: dict, constraints: dict,
                  | ({hit["series"]} if hit["series"] else set())),
           f"{hit['driver']} ({comps[hit['driver']].get('value')}) "
           f"{hit['dfunc'] or hit['dpin']} on a {hit['vdd']:g} V supply"
-          f"{_RATING_WHY.get(rt_why.get(hit['vdd_net']), '')} "
+          f"{_RATING_WHY.get(rt_why.get(hit['vdd_net']), '')}, "
           f"drives {hit['receiver']} "
           f"({comps[hit['receiver']].get('value')}) "
           f"{hit['rfunc'] or hit['rpin']}{via}{div}: its high is at least "
           f"{hit['level']:.3g} V, over the {float(r['vin_max']):g} V that "
           f"pin takes. A series resistor only limits the clamp current; "
           f"shift the level (a translator or a divider) or run the driver "
-          f"from the receiver's rail "
+          f"from the receiver's rail"
+          f"{'.' + _USB_FIX if rt_why.get(hit['vdd_net']) == 'usb' else ''} "
           f"[{' '.join(d['source'].split()).split(',')[0]}; "
           f"{' '.join(r['source'].split()).split(' Table')[0]}]"
           + ("" if d.get("verified") and r.get("verified")
@@ -6489,12 +6509,13 @@ def audit(parsed: dict, constraints: dict,
                 why = ("too little is left for a power-up overshoot over "
                        "that worst case")
             elif hit["net"] in sr_stated:
-                why = ("that is the worst case constraints `voltages` give "
-                       "it, with too little left for a power-up overshoot")
+                why = ("constraints `voltages` give it that, with too "
+                       "little left for a power-up overshoot; if it can "
+                       "sit higher, state that in its `max`")
             else:
                 why = ("a rail sits a few % above the volts its name "
-                       "gives (a regulator's tolerance, a USB Type-C VBUS "
-                       "up to 5.5 V), so it can reach the maximum")
+                       "gives (a regulator's tolerance), so it can reach "
+                       "the maximum")
             what = (f"only {room:.1%} of the rail under the "
                     f"{hit['limit']:g} V absolute maximum its datasheet "
                     f"gives for {funcs}, less than {SUPPLY_MARGIN:.0%}: "
@@ -6509,6 +6530,8 @@ def audit(parsed: dict, constraints: dict,
                if hit["how"] == "margin" else
                f"Put it on a rail within its rating, or use a part rated "
                f"for {hit['volts']:g} V")
+        if rt_why.get(hit["net"]) == "usb":
+            fix += "." + _USB_FIX[:-1]
         kind = "abs_max_margin" if hit["how"] == "margin" else "abs_max"
         vt(row.get("verified") is True, sev, kind, hit["net"], [ref],
            f"{head}: {what}. {fix} [{src}]",

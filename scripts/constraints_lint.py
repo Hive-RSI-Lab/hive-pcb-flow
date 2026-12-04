@@ -566,6 +566,17 @@ class _FileLint:
         for i, e in enumerate(value):
             self.entry(SECTIONS[name], e, f"{json_path}[{i}]",
                        STRICT.get(name))
+            if name == "voltages" and isinstance(e, dict) \
+                    and _is_num(e.get("max")) \
+                    and _is_num(e.get("voltage")) \
+                    and e["max"] < e["voltage"]:
+                # #1761: `max` is a positive rail's worst case, so one
+                # under `voltage` raises nothing and is likely a slip
+                self.add("warning", "max_below_voltage",
+                         f"{json_path}[{i}].max: {e['max']:g} is under its "
+                         f"voltage {e['voltage']:g}, so the rating rules "
+                         f"ignore it; `max` is for a positive rail's worst "
+                         f"case", f"{json_path}[{i}].max")
 
     def placement(self, value, json_path: str) -> None:
         if not isinstance(value, dict):

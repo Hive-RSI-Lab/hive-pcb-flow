@@ -136,5 +136,41 @@ def test_driver_on_usb_vbus_is_taken_at_5v5():
     comps, nets = _megabuzz(rail="VBUS", divider="1k")
     hits, _ = _audit(comps, nets)
     assert [h["net"] for h in hits] == ["YM_DATA"]
-    assert ("on a 5.5 V supply, the most USB allows on VBUS at the connector "
-            in hits[0]["msg"])
+    assert ("on a 5.5 V supply, the most a default 5 V USB 2.0/3.x VBUS "
+            "reaches at the connector, drives" in hits[0]["msg"])
+    assert "state it in constraints `voltages`" in hits[0]["msg"]
+
+
+def test_driver_supply_max_is_what_rule_19_judges():
+    # #1761: a `voltages` entry's `max` raises the driver's supply for
+    # rule 19 too; under the entry's voltage it changes nothing
+    comps, nets = _megabuzz(divider="1k")
+    parsed = {"components": {r: {"value": v, "libsource": ("", "")}
+                             for r, v in comps.items()},
+              "nets": nets}
+
+    def run(cons):
+        viol, _ = netlist_audit.audit(parsed, cons, None, pin_requirements=[],
+                                      pin_states=[])
+        return [x for x in viol if x["kind"] == "io_overvoltage"]
+
+    assert run({"voltages": [{"net": "+5V", "voltage": 5.0}]}) == []
+    hits = run({"voltages": [{"net": "+5V", "voltage": 5.0, "max": 5.5}]})
+    assert [(h["net"], h["driver_supply_v"]) for h in hits] == [
+        ("YM_DATA", 5.5)]
+    assert "its `max` in constraints `voltages`, drives" in hits[0]["msg"]
+    assert "state it in constraints" not in hits[0]["msg"]
+    assert run({"voltages": [{"net": "+5V", "voltage": 5.0,
+                              "max": 4.5}]}) == []
+
+
+def test_stated_vbus_driver_supply_is_quiet():
+    # a VBUS the board states at 5.0 V is taken at 5.0 V
+    comps, nets = _megabuzz(rail="VBUS", divider="1k")
+    parsed = {"components": {r: {"value": v, "libsource": ("", "")}
+                             for r, v in comps.items()},
+              "nets": nets}
+    viol, _ = netlist_audit.audit(
+        parsed, {"voltages": [{"net": "VBUS", "voltage": 5.0}]}, None,
+        pin_requirements=[], pin_states=[])
+    assert [x for x in viol if x["kind"] == "io_overvoltage"] == []

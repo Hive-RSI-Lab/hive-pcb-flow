@@ -102,6 +102,21 @@ def test_wrong_value_type_is_error(tmp_path):
     assert [e["kind"] for e in errors(vs)] == ["bad_type"]
 
 
+def test_voltages_max_under_voltage_warns(tmp_path):
+    # #1761: `max` is a positive rail's worst case
+    vs, _ = lint_doc(tmp_path, {"voltages": [
+        {"net": "X", "voltage": 48, "max": 54}]})
+    assert vs == []
+    vs, _ = lint_doc(tmp_path, {"voltages": [
+        {"net": "X", "voltage": 48, "max": 40}]})
+    assert [(v["severity"], v["kind"]) for v in vs] == [
+        ("warning", "max_below_voltage")]
+    assert "40 is under its voltage 48" in vs[0]["msg"]
+    vs, _ = lint_doc(tmp_path, {"voltages": [
+        {"net": "X", "voltage": 48, "max": "54"}]})
+    assert [e["kind"] for e in errors(vs)] == ["bad_type"]
+
+
 def test_pin_modes_shape(tmp_path):
     vs, _ = lint_doc(tmp_path, {"pin_modes": {"U1": {"PB11": "analog"}}})
     assert vs == []
