@@ -32,7 +32,8 @@
 # Rated 5.5 V or more (74LS/HC/AC/AHC/LVC logic, 74AXP1T45, TCA6416A,
 # INA233, ISO1640, TLV62569, DS18B20, TSOP IR receivers, 24C256 EEPROMs):
 # a 5 V rail is within rating, so there is no row to add. A row for one
-# is what judges it on a VBUS stated at 5.25 or 5.5 V.
+# is what judges it on a USB VBUS, which netlist_audit takes at 5.5 V
+# (#1761), or on a rail whose constraints `max` is above 5 V.
 #
 # Seeded from the errata corpus's abs-max datasheets.
 

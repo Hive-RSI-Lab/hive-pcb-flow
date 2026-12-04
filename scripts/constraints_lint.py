@@ -142,8 +142,10 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
     },
     "voltages": {
         "required": {"net": "str", "voltage": "num"},
-        # check_ratings (#500): a clamp on the rail bounds what a part sees
-        "optional": {"min": "num", "clamp_v": "num", "breakdown_v": "num"},
+        # check_ratings (#500): a clamp on the rail bounds what a part sees;
+        # max: the worst case netlist_audit's rating rules 19/39 judge (#1761)
+        "optional": {"min": "num", "clamp_v": "num", "breakdown_v": "num",
+                     "max": "num"},
     },
     # check_ratings (#1006): a connector pin's signal level where the
     # net carries no voltage (an off-board interface)
@@ -564,6 +566,17 @@ class _FileLint:
         for i, e in enumerate(value):
             self.entry(SECTIONS[name], e, f"{json_path}[{i}]",
                        STRICT.get(name))
+            if name == "voltages" and isinstance(e, dict) \
+                    and _is_num(e.get("max")) \
+                    and _is_num(e.get("voltage")) \
+                    and e["max"] < e["voltage"]:
+                # #1761: `max` is a positive rail's worst case, so one
+                # under `voltage` raises nothing and is likely a slip
+                self.add("warning", "max_below_voltage",
+                         f"{json_path}[{i}].max: {e['max']:g} is under its "
+                         f"voltage {e['voltage']:g}, so the rating rules "
+                         f"ignore it; `max` is for a positive rail's worst "
+                         f"case", f"{json_path}[{i}].max")
 
     def placement(self, value, json_path: str) -> None:
         if not isinstance(value, dict):

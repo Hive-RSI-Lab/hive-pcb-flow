@@ -281,7 +281,8 @@ def test_stated_worst_case_is_what_is_judged():
     assert [h["severity"] for h in hits] == ["error"]
     hits, _ = _audit(comps, nets, rows=_row(5.6), constraints=vbus)
     assert [h["severity"] for h in hits] == ["warning"]
-    assert "worst case constraints `voltages` give it" in hits[0]["msg"]
+    assert "constraints `voltages` give it that" in hits[0]["msg"]
+    assert "state that in its `max`" in hits[0]["msg"]
     assert "only 1.8% of the rail" in hits[0]["msg"]
     hits, _ = _audit(comps, nets, rows=_row(6.0), constraints=vbus)
     assert hits == []
@@ -322,3 +323,95 @@ def test_margin_kind_is_not_the_seeded_bench_abs_max_catch():
     assert hits[0]["kind"] == "abs_max_margin"
     assert "abs_max_margin" not in seeded_bench.CLASS_KINDS[
         "supply_overvoltage"]
+
+
+def _on(net, comps_nets=None):
+    """_flash with U1's VCC on NET in place of +5V."""
+    comps, nets = comps_nets or _flash("+5V")
+    nets[net] = nets.pop("+5V")
+    return comps, nets
+
+
+def test_unstated_usb_vbus_is_judged_at_5v5():
+    # #1761: a USB VBUS nothing states is judged at the most USB allows at
+    # the connector, 5.5 V: a 5.5 V absolute maximum has no room left
+    for net in ("VBUS", "+VBUS", "USB_VBUS", "VBUS_J1", "VBUS_5V", "VUSB",
+                "V_USB", "/power/VBUS"):
+        hits, facts = _audit(*_on(net), rows=_row(5.5))
+        assert [(h["kind"], h["volts"]) for h in hits] == [
+            ("abs_max_margin", 5.5)], net
+        assert ("the most a default 5 V USB 2.0/3.x VBUS reaches at the "
+                "connector" in hits[0]["msg"])
+        assert "too little is left for a power-up overshoot" in hits[0]["msg"]
+        assert "state it in constraints `voltages`" in hits[0]["msg"]
+        assert facts["supply_pins_judged"] == 1
+    # a 6 V part has its 5 %, and a 5.2 V one is over
+    assert _audit(*_on("VBUS"), rows=_row(6.0))[0] == []
+    hits, _ = _audit(*_on("VBUS"), rows=_row(5.2))
+    assert [(h["kind"], h["severity"]) for h in hits] == [("abs_max", "error")]
+
+
+def test_usb_signal_and_other_volts_nets_are_not_vbus():
+    # a signal about VBUS, a USB PD rail and a net that only contains the
+    # letters are not judged at 5.5 V
+    for net in ("VBUS_SENSE", "VBUS_DET", "VBUS_EN", "VBUS_20V", "VBUS1",
+                "NVBUS_X", "VUSBX", "DRVVBUS", "NVBUS", "USB_DRVVBUS",
+                "VBUS_OC", "VBUS_FLG", "VBUS_VALID", "VBUS_ON", "VBUS_N",
+                "VBUS_GATE", "VBUS_DISCH", "VBUS_LED", "Net-(U3-VBUS_DET)",
+                "Net-(J1-CC1)", "unconnected-(J6-VBUS-PadA4)",
+                "unconnected-(U5-VBUS-Pad40)", "/usb/unconnected-(J2-VBUS-Pad1)"):
+        assert not netlist_audit._usb_supply_net(net), net
+    for net in ("VBUS", "VBUS_IN", "USB1_VBUS", "VUSB", "V_USB_IN", "+5V_VBUS",
+                "VBUS_5.0V", "VBUS_5V0", "Net-(J1-VBUS)",
+                "Net-(J1-VBUS-PadA4)", "/usb/Net-(J2-VBUS-PadB9)",
+                "USB-VBUS"):
+        assert netlist_audit._usb_supply_net(net), net
+    hits, facts = _audit(*_on("VBUS_SENSE"), rows=_row(5.2))
+    assert hits == [] and facts["supply_pins_judged"] == 0
+    hits, facts = _audit(*_on("unconnected-(U1-VBUS-Pad1)"), rows=_row(5.2))
+    assert hits == []
+
+
+def test_stated_vbus_keeps_its_voltage_and_max_raises_it():
+    comps, nets = _on("VBUS")
+    # an entry is the board's word: 5.0 V leaves a 5.5 V part its room
+    at5 = {"voltages": [{"net": "VBUS", "voltage": 5.0}]}
+    assert _audit(comps, nets, rows=_row(5.5), constraints=at5)[0] == []
+    # its `max` is what the rating rules judge
+    top = {"voltages": [{"net": "VBUS", "voltage": 5.0, "max": 5.4}]}
+    hits, _ = _audit(comps, nets, rows=_row(5.5), constraints=top)
+    assert [(h["kind"], h["volts"]) for h in hits] == [("abs_max_margin", 5.4)]
+    assert "its `max` in constraints `voltages`" in hits[0]["msg"]
+    hits, _ = _audit(comps, nets, rows=_row(5.3), constraints=top)
+    assert [h["kind"] for h in hits] == ["abs_max"]
+    # a `max` under the entry's voltage changes nothing
+    low = {"voltages": [{"net": "VBUS", "voltage": 5.0, "max": 4.0}]}
+    assert _audit(comps, nets, rows=_row(5.5), constraints=low)[0] == []
+    # a stated VBUS figure is what is judged, recommended range included
+    hits, _ = _audit(comps, nets, rows=_row(6.0, rec_max=5.25),
+                     constraints=at5)
+    assert hits == []
+    hits, _ = _audit(comps, nets, rows=_row(6.0, rec_max=5.25))
+    assert [(h["severity"], h["volts"]) for h in hits] == [("warning", 5.5)]
+    assert "recommended operating range" in hits[0]["msg"]
+    # on any rail, not only USB
+    comps, nets = _flash("+5V")
+    p5 = {"voltages": [{"net": "+5V", "voltage": 5.0, "max": 5.25}]}
+    hits, _ = _audit(comps, nets, rows=_row(5.25), constraints=p5)
+    assert [(h["kind"], h["volts"]) for h in hits] == [("abs_max_margin", 5.25)]
+
+
+def test_worst_case_is_for_the_rating_rules_only():
+    # the sims and the other rules keep the nominal figure: _rail_volts
+    # is unchanged, and _rating_rail_volts says why it raised each rail
+    _, nets = _on("VBUS")
+    cons = {"voltages": [{"net": "+3V3", "voltage": 3.3, "max": 3.6}]}
+    rails = netlist_audit._rail_volts(cons, nets)
+    assert (rails["VBUS"], rails["+3V3"]) == (5.0, 3.3)
+    out, why = netlist_audit._rating_rail_volts(cons, nets, rails)
+    assert (out["VBUS"], out["+3V3"]) == (5.5, 3.6)
+    assert why == {"VBUS": "usb", "+3V3": "max"}
+    # bool and text `max` are not numbers
+    for bad in (True, "6"):
+        c = {"voltages": [{"net": "+3V3", "voltage": 3.3, "max": bad}]}
+        assert netlist_audit._rating_rail_volts(c, nets, rails)[0]["+3V3"] == 3.3
