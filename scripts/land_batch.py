@@ -648,13 +648,26 @@ def placeholder(value: str) -> tuple[str, str] | None:
     return before, after
 
 
+# What a maker's listing may add after a placeholder Value's last
+# character that says only RoHS or the like, never another part: (maker
+# name as reference/datasheet_makers.yaml gives it, the suffix's pattern,
+# source). A maker not here adds nothing.
+PLACEHOLDER_MARKS = (
+    # Torex XC6206 Series datasheet, Ordering Information p.2: MR and MR-G
+    # are both SOT-23 (3,000/Reel); "The '-G' suffix denotes Halogen and
+    # Antimony free as well as being fully EU RoHS compliant."
+    ("Torex", r"-G", "Torex XC6206 Series datasheet, Ordering Information p.2"),
+)
+
+
 def placeholder_listing(value: str, store: Path, footprints: list[tuple[str, int]],
                         info: dict) -> tuple[dict | None, str]:
     """(the lowest-LCSC listing, why) for a Value with an x placeholder
     (`placeholder`): JLC's rows for what comes before the x whose MPN is the
     Value with the x filled by one letter or digit, under the brand of the
     maker reference/datasheet_makers.yaml reads from the Value, naming a
-    datasheet. The maker must list exactly one filling, and its rows must be
+    datasheet, and nothing after it but a mark of that maker's
+    `PLACEHOLDER_MARKS` (Torex's -G, RoHS). The maker must list exactly one filling, and its rows must be
     in the one package every copy's footprint fits (`by_footprint`). Land
     only: the listing carries `placeholder` (the filling) and report.json
     marks `order_part` "unresolved". Refused, with info's gate:
@@ -671,7 +684,9 @@ def placeholder_listing(value: str, store: Path, footprints: list[tuple[str, int
     if not maker:
         info["gate"] = "other:placeholder_no_maker"
         return None, f"its x stands for one character, and no maker reads from {before}"
-    pat = re.compile(re.escape(norm(before)) + "([A-Z0-9])" + re.escape(norm(after)))
+    marks = "|".join(m for name, m, _ in PLACEHOLDER_MARKS if name == maker["name"])
+    pat = re.compile(re.escape(norm(before)) + "([A-Z0-9])" + re.escape(norm(after))
+                     + (f"(?:{marks})?" if marks else ""))
     rows = [(h, m.group(1)) for h in hits
             for m in [pat.fullmatch(norm(h.get("mpn")))]
             if m and h.get("datasheet") and _brand_in(h, maker.get("brands") or [])]
