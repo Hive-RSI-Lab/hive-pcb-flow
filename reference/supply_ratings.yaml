@@ -1,0 +1,528 @@
+# The most each IC's supply pins take, from each datasheet's absolute
+# maximum ratings and recommended operating conditions, for
+# netlist_audit.py's supply_rating rule: a supply pin on a rail whose
+# volts hwde knows (constraints `voltages`, else the net's name) is an
+# error above abs_max and a warning above rec_max, kind abs_max, naming
+# the pin. The rule judges only the rails; what the pins of a part on the
+# wrong rail then drive is the io_domain rules' business.
+#
+# parts:
+#   match     regex tried against the part's Value (case-insensitive);
+#             the symbol name is tried only when the Value is blank, since
+#             a design may draw a part with another part's symbol (an
+#             SN74CB3T3245 on a 74HC245 symbol). Anchor it on the part
+#             number.
+#   pins      regex on the pin function (upper-cased, ~{...} dropped) of
+#             the supply pins the row covers; each name of a combined
+#             pin (VDD/VDDA) is tried on its own
+#   abs_max   V: the absolute maximum rating to the part's ground
+#   rec_max   V: the most of the recommended operating range, when the
+#             datasheet gives one for these pins
+# cite / verified as in io_levels.yaml: `bin/hwde part_rows --verify`
+# checks each quote is on its page and each cited number is in the quote.
+# A finding only an unverified row makes is reported as not judged.
+# When two rows match a part, a verified one is used first. A rail whose
+# name gives two voltages (3V3_TO_1V8) and a part whose ground pin is not
+# on a 0 V net are reported as not judged.
+#
+# Rated 5.5 V or more (74LS/HC/AC/AHC/LVC logic, 74AXP1T45, TCA6416A,
+# INA233, ISO1640, TLV62569, DS18B20, TSOP IR receivers, 24C256 EEPROMs):
+# a 5 V rail is within rating, so there is no row to add.
+#
+# Seeded from the errata corpus's abs-max datasheets.
+
+parts:
+- mpn: SN74AVC4T245
+  match: ^SN74AVC4T245
+  verified: true
+  pins: ^VCC[AB]$
+  abs_max: 4.6
+  source: SN74AVC4T245 datasheet, 6.1 Absolute Maximum Ratings
+  cite:
+  - doc: SN74AVC4T245D.pdf
+    sha256: abe3095f8d2ed5e852a2cf31abf72964a91987264094fd9180f5ede557aeced7
+    page: 4
+    quote: VCCA Supply voltage range –0.5 4.6 VVCCB
+    fields: [abs_max]
+- mpn: EPM1270 (MAX II)
+  # not the MAX IIG/IIZ (EPM240G, EPM570Z...): their VCCINT is
+  # 1.8 V, 2.4 V at most (note 3 below the same table)
+  match: ^EPM(240|570|1270|2210)(?![GZ])
+  verified: true
+  pins: ^VCC(INT|IO\d*)$
+  abs_max: 4.6
+  source: MAX II Device Handbook, Table 5-1 Absolute Maximum Ratings
+  cite:
+  - doc: EPM1270T144.pdf
+    sha256: 5a8fd5943899ca572572a584c651b4a68fc4c68f9829a2dca88a25e36e63f269
+    page: 67
+    quote: VCCINT Internal Supply voltage (3) With respect to ground –0.5 4.6 V
+    fields: [abs_max]
+  - doc: EPM1270T144.pdf
+    sha256: 5a8fd5943899ca572572a584c651b4a68fc4c68f9829a2dca88a25e36e63f269
+    page: 67
+    quote: VCCIO I/O Supply Voltage –0.5 4.6 V
+    fields: [abs_max]
+- mpn: GD25Q128E
+  match: ^GD25Q128E
+  verified: true
+  pins: ^VCC$
+  abs_max: 4.2
+  source: GD25Q128E datasheet, Absolute Maximum Ratings
+  cite:
+  - doc: GD25Q128ESIGR.pdf
+    sha256: 54cb85133a09da0c3f474e42fd053f9cf70d2b09495e0f990ce45c675b099daf
+    page: 40
+    quote: VCC -0.6 to 4.2 V
+    fields: [abs_max]
+- mpn: ISL29035
+  match: ^ISL29035
+  verified: true
+  pins: ^V(DD|CC)$
+  abs_max: 4.0
+  rec_max: 3.63
+  source: ISL29035 datasheet FN8371, Absolute Maximum Ratings and
+    Electrical Specifications
+  cite:
+  - doc: ISL29035.pdf
+    sha256: 14308fc88f4bb1f7160d901c728c0a86c7cf86405c35bdc015848a6ef6ffb857
+    page: 4
+    quote: VDD to GND . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+      . . . . . . . . . . . . . . . . . . +4.0V
+    fields: [abs_max]
+  - doc: ISL29035.pdf
+    sha256: 14308fc88f4bb1f7160d901c728c0a86c7cf86405c35bdc015848a6ef6ffb857
+    page: 4
+    quote: Power Supply Range V DD 2.25 3.63 V
+    fields: [rec_max]
+- mpn: ECP5 core (LFE5U)
+  match: ^LFE5UM?-\d
+  verified: true
+  pins: ^VCC$
+  abs_max: 1.32
+  rec_max: 1.155
+  source: ECP5 and ECP5-5G Family Data Sheet, 3.1 Absolute Maximum Ratings
+    and 3.2 Recommended Operating Conditions
+  cite:
+  - doc: LFE5U-85F-8BG381I.pdf
+    sha256: 425e63d115730752f65899351701f1476a54a5071d53e725fcd235037f725b76
+    page: 48
+    quote: VCC Supply Voltage –0.5 1.32 V
+    fields: [abs_max]
+  - doc: LFE5U-85F-8BG381I.pdf
+    sha256: 425e63d115730752f65899351701f1476a54a5071d53e725fcd235037f725b76
+    page: 48
+    quote: VCC2 Core Supply Voltage ECP5 1.045 1.155 V
+    fields: [rec_max]
+- mpn: ECP5 aux (LFE5U)
+  match: ^LFE5UM?-\d
+  verified: true
+  pins: ^VCCAUX$
+  abs_max: 2.75
+  rec_max: 2.625
+  source: ECP5 and ECP5-5G Family Data Sheet, 3.1 and 3.2
+  cite:
+  - doc: LFE5U-85F-8BG381I.pdf
+    sha256: 425e63d115730752f65899351701f1476a54a5071d53e725fcd235037f725b76
+    page: 48
+    quote: VCCAUX, VCCAUXA Supply Voltage –0.5 2.75 V
+    fields: [abs_max]
+  - doc: LFE5U-85F-8BG381I.pdf
+    sha256: 425e63d115730752f65899351701f1476a54a5071d53e725fcd235037f725b76
+    page: 48
+    quote: VCCAUX2, 4 Auxiliary Supply Voltage — 2.375 2.625 V
+    fields: [rec_max]
+- mpn: ECP5 I/O banks (LFE5U)
+  match: ^LFE5UM?-\d
+  verified: true
+  pins: ^VCCIO\d*$
+  abs_max: 3.63
+  rec_max: 3.465
+  source: ECP5 and ECP5-5G Family Data Sheet, 3.1 and 3.2
+  cite:
+  - doc: LFE5U-85F-8BG381I.pdf
+    sha256: 425e63d115730752f65899351701f1476a54a5071d53e725fcd235037f725b76
+    page: 48
+    quote: VCCIO Supply Voltage –0.5 3.63 V
+    fields: [abs_max]
+  - doc: LFE5U-85F-8BG381I.pdf
+    sha256: 425e63d115730752f65899351701f1476a54a5071d53e725fcd235037f725b76
+    page: 48
+    quote: VCCIO2, 3 I/O Driver Supply Voltage — 1.14 3.465 V
+    fields: [rec_max]
+- mpn: LPS25HB
+  match: ^LPS25H
+  verified: true
+  pins: ^V(DD|CC)(_IO)?$
+  abs_max: 4.8
+  source: LPS25HB datasheet, 3 Absolute maximum ratings
+  cite:
+  - doc: LPS25HB.pdf
+    sha256: 981945da9df55ec8d782dadbead5cdd56695be7a8081fa0b601e8d938fcd4a38
+    page: 13
+    quote: VDD Supply voltage -0.3 to 4.8 V
+    fields: [abs_max]
+  - doc: LPS25HB.pdf
+    sha256: 981945da9df55ec8d782dadbead5cdd56695be7a8081fa0b601e8d938fcd4a38
+    page: 13
+    quote: Vdd_IO I/O pins supply voltage -0.3 to 4.8 V
+    fields: [abs_max]
+- mpn: NAFE71388 / NAFE73388
+  match: ^NAFE7[13]388
+  verified: true
+  pins: ^[AD]VDD$
+  abs_max: 5.5
+  source: NAFE71388 data sheet, Limiting values
+  cite:
+  - doc: NAFE71388B40BS.pdf
+    sha256: d288e95d0984779102de51ea490afdecb27ee57f80078fe519b654c52630b534
+    page: 80
+    quote: AVDD to AGND -0.3 5.5 V
+    fields: [abs_max]
+  - doc: NAFE71388B40BS.pdf
+    sha256: d288e95d0984779102de51ea490afdecb27ee57f80078fe519b654c52630b534
+    page: 80
+    quote: DVDD to DGND -0.3 5.5 V
+    fields: [abs_max]
+- mpn: PCM5102A analog
+  match: ^PCM510[0-2]A?
+  verified: true
+  pins: ^AVDD$
+  abs_max: 3.9
+  rec_max: 3.46
+  source: PCM510xA datasheet, 6.1 and 6.3 Recommended Operating Conditions
+  cite:
+  - doc: PCM5102A.pdf
+    sha256: 82970ecf973a6c13a4c729c43889501d4b5b4258614a9941a5660d3c355b3c3b
+    page: 6
+    quote: AVDD, CPVDD, DVDD –0.3 3.9
+    fields: [abs_max]
+  - doc: PCM5102A.pdf
+    sha256: 82970ecf973a6c13a4c729c43889501d4b5b4258614a9941a5660d3c355b3c3b
+    page: 6
+    quote: VCOM mode 3 3.3 3.46
+    fields: [rec_max]
+- mpn: PCM5102A charge pump
+  match: ^PCM510[0-2]A?
+  verified: true
+  pins: ^CPVDD$
+  abs_max: 3.9
+  rec_max: 3.46
+  source: PCM510xA datasheet, 6.1 and 6.3 Recommended Operating Conditions
+  cite:
+  - doc: PCM5102A.pdf
+    sha256: 82970ecf973a6c13a4c729c43889501d4b5b4258614a9941a5660d3c355b3c3b
+    page: 6
+    quote: AVDD, CPVDD, DVDD –0.3 3.9
+    fields: [abs_max]
+  - doc: PCM5102A.pdf
+    sha256: 82970ecf973a6c13a4c729c43889501d4b5b4258614a9941a5660d3c355b3c3b
+    page: 6
+    quote: CPVDD Charge pump supply voltage range Referenced to CPGND (1)
+      3.1 3.3 3.46 V
+    fields: [rec_max]
+- mpn: PCM5102A digital
+  match: ^PCM510[0-2]A?
+  verified: true
+  pins: ^DVDD$
+  abs_max: 3.9
+  rec_max: 3.46
+  source: PCM510xA datasheet, 6.1 and 6.3 (DVDD at 3.3 V)
+  cite:
+  - doc: PCM5102A.pdf
+    sha256: 82970ecf973a6c13a4c729c43889501d4b5b4258614a9941a5660d3c355b3c3b
+    page: 6
+    quote: AVDD, CPVDD, DVDD –0.3 3.9
+    fields: [abs_max]
+  - doc: PCM5102A.pdf
+    sha256: 82970ecf973a6c13a4c729c43889501d4b5b4258614a9941a5660d3c355b3c3b
+    page: 6
+    quote: 3.3 V DVDD 3.1 3.3 3.46
+    fields: [rec_max]
+- mpn: RP2040
+  match: ^RP2040$
+  verified: true
+  pins: ^IOVDD$
+  abs_max: 3.63
+  source: RP2040 Datasheet, 5.5.1 Absolute Maximum Ratings
+  cite:
+  - doc: RP2040.pdf
+    sha256: 8ca7cede0476b9a7dcb4e5f7669e2dc249c55ea6f9782a63cdd0fae228580724
+    page: 632
+    quote: I/O Supply Voltage IOVDD -0.5 3.63 V
+    fields: [abs_max]
+- mpn: RP2350 core
+  match: ^RP2350
+  verified: true
+  pins: ^DVDD$
+  abs_max: 1.21
+  source: RP2350 Datasheet, 14.9.1 Absolute Maximum Ratings
+  cite:
+  - doc: C42411118.pdf
+    sha256: 2877d0f270fb6d6a57943bee58aaad536aa027bea1e5b1c4ce2541a3230d4be8
+    page: 1339
+    quote: DVDD -0.5 1.21 V
+    fields: [abs_max]
+- mpn: RP2350 I/O
+  match: ^RP2350
+  verified: true
+  pins: ^(QSPI_)?IOVDD$
+  abs_max: 3.63
+  source: RP2350 Datasheet, 14.9.1 (IOVDD and QSPI_IOVDD share the row)
+  cite:
+  - doc: C42411118.pdf
+    sha256: 2877d0f270fb6d6a57943bee58aaad536aa027bea1e5b1c4ce2541a3230d4be8
+    page: 1339
+    quote: IOVDD -0.5 3.63 V
+    fields: [abs_max]
+- mpn: SN74CB3T3245
+  match: ^SN74CB3T3245
+  verified: true
+  pins: ^VCC$
+  abs_max: 7
+  rec_max: 3.6
+  source: SN74CB3T3245 datasheet, Absolute Maximum Ratings and Recommended
+    Operating Conditions
+  cite:
+  - doc: SN74CB3T3245PW.pdf
+    sha256: 637363aa2144eb36422e24deb4c44d2cfa7b92b176420361dd28ff73830faa73
+    page: 4
+    quote: VCC Supply voltage (2) –0.5 7 V
+    fields: [abs_max]
+  - doc: SN74CB3T3245PW.pdf
+    sha256: 637363aa2144eb36422e24deb4c44d2cfa7b92b176420361dd28ff73830faa73
+    page: 4
+    quote: VCC Supply voltage 2.3 3.6 V
+    fields: [rec_max]
+- mpn: STM32H743
+  match: ^STM32H743
+  verified: true
+  pins: ^(VDD|VDDLDO|VDDA|VDD33_?USB|VBAT)$
+  abs_max: 4.0
+  source: STM32H742/743/753/750 datasheet, Table 23 Voltage characteristics
+  cite:
+  - doc: STM32H743IGTx.pdf
+    sha256: 9c74d2015445f7c3c2c9076fc13a2665c8f6fecec7898d128dac836d6d39314b
+    page: 106
+    quote: External main supply voltage (including VDD, VDDLDO, VDDA,
+      VDD33USB, VBAT) −0.3 4.0 V
+    fields: [abs_max]
+  - doc: C89597.pdf
+    sha256: 9b27d1d993a8bc5b095125c85dd71b61f8d31f4556d0552623841d529b959f21
+    page: 104
+    quote: External main supply voltage (including VDD, VDDLDO, VDDA,
+      VDD33USB, VBAT) −0.3 4.0 V
+    fields: [abs_max]
+- mpn: TLV320AIC3104 analog
+  match: ^TLV320AIC3104
+  verified: true
+  pins: ^(AVDD|DRVDD\w*)$
+  abs_max: 3.9
+  rec_max: 3.6
+  source: TLV320AIC3104 datasheet, Absolute Maximum Ratings and Recommended
+    Operating Conditions
+  cite:
+  - doc: TLV320AIC3104.pdf
+    sha256: 17ce38b2b2b35e44fedaad6c44fcb9c2133722dccfd5ef80e9ec2e3b8f281e9a
+    page: 5
+    quote: AVDD to AVSS, DRVDD to DRVSS –0.3 3.9 V
+    fields: [abs_max]
+  - doc: TLV320AIC3104.pdf
+    sha256: 17ce38b2b2b35e44fedaad6c44fcb9c2133722dccfd5ef80e9ec2e3b8f281e9a
+    page: 6
+    quote: AVDD, DRVDD1/2 (1) Analog supply voltage 2.7 3.3 3.6 V
+    fields: [rec_max]
+- mpn: TLV320AIC3104 I/O
+  match: ^TLV320AIC3104
+  verified: true
+  pins: ^IOVDD$
+  abs_max: 3.9
+  rec_max: 3.6
+  source: TLV320AIC3104 datasheet, Absolute Maximum Ratings and Recommended
+    Operating Conditions
+  cite:
+  - doc: TLV320AIC3104.pdf
+    sha256: 17ce38b2b2b35e44fedaad6c44fcb9c2133722dccfd5ef80e9ec2e3b8f281e9a
+    page: 5
+    quote: IOVDD to DVSS –0.3 3.9 V
+    fields: [abs_max]
+  - doc: TLV320AIC3104.pdf
+    sha256: 17ce38b2b2b35e44fedaad6c44fcb9c2133722dccfd5ef80e9ec2e3b8f281e9a
+    page: 6
+    quote: IOVDD (1) Digital I/O supply voltage 1.1 1.8 3.6 V
+    fields: [rec_max]
+- mpn: TLV320AIC3104 core
+  match: ^TLV320AIC3104
+  verified: true
+  pins: ^DVDD$
+  abs_max: 2.5
+  rec_max: 1.95
+  source: TLV320AIC3104 datasheet, Absolute Maximum Ratings and Recommended
+    Operating Conditions
+  cite:
+  - doc: TLV320AIC3104.pdf
+    sha256: 17ce38b2b2b35e44fedaad6c44fcb9c2133722dccfd5ef80e9ec2e3b8f281e9a
+    page: 5
+    quote: DVDD to DVSS –0.3 2.5 V
+    fields: [abs_max]
+  - doc: TLV320AIC3104.pdf
+    sha256: 17ce38b2b2b35e44fedaad6c44fcb9c2133722dccfd5ef80e9ec2e3b8f281e9a
+    page: 6
+    quote: DVDD (1) Digital core supply voltage 1.525 1.8 1.95 V
+    fields: [rec_max]
+- mpn: W25Q128JV
+  match: ^W25Q128JV
+  verified: true
+  pins: ^VCC$
+  abs_max: 4.6
+  source: W25Q128JV datasheet, 9.1 Absolute Maximum Ratings
+  cite:
+  - doc: W25Q128JVS.pdf
+    sha256: 867d8910a15dec02d84642074affe6cd66cd969582ae71117d7cc24b0f51899d
+    page: 61
+    quote: Supply Voltage VCC –0.6 to 4.6 V
+    fields: [abs_max]
+- mpn: W25Q16JV
+  match: ^W25Q16JV
+  verified: true
+  pins: ^VCC$
+  abs_max: 4.6
+  source: W25Q16JV datasheet, 9.1 Absolute Maximum Ratings
+  cite:
+  - doc: W25Q16JVSSIQ.pdf
+    sha256: ebb56256faa029672fcc69dc4cc2f4e091f1a74f2719c2fb624df62bbc68fc79
+    page: 58
+    quote: Supply Voltage VCC –0.6 to 4.6 V
+    fields: [abs_max]
+- mpn: W9825G6KH
+  match: ^W9825G6KH
+  verified: true
+  pins: ^VDDQ?$
+  abs_max: 4.6
+  rec_max: 3.6
+  source: W9825G6KH datasheet, 8.1 Absolute Maximum Ratings and 8.2
+    Operating Conditions
+  cite:
+  - doc: W9825G6KH-x.pdf
+    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
+    page: 13
+    quote: Voltage on VDD/VDDQ supply relative to VSS VDD, VDDQ -1 ~ 4.6 V
+    fields: [abs_max]
+  - doc: W9825G6KH-x.pdf
+    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
+    page: 13
+    quote: Power Supply Voltage VDD 3.0 3.3 3.6 V
+    fields: [rec_max]
+  - doc: W9825G6KH-x.pdf
+    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
+    page: 13
+    quote: I/O Buffer Supply Voltage VDDQ 3.0 3.3 3.6 V
+    fields: [rec_max]
+- mpn: MT48LC16M16A2
+  match: ^MT48LC16M16
+  verified: true
+  pins: ^VDDQ?$
+  abs_max: 4.6
+  rec_max: 3.6
+  source: MT48LC16M16A2 datasheet, Absolute Maximum Ratings and DC
+    Operating Conditions
+  cite:
+  - doc: C26393.pdf
+    sha256: af67e7cfb1328d2b4534c552319468f79208bb1bcbe4cf356ff90db45a77513e
+    page: 23
+    quote: Voltage on VDD/VDDQ supply relative to VSS VDD/VDDQ –1 4.6 V
+    fields: [abs_max]
+  - doc: C26393.pdf
+    sha256: af67e7cfb1328d2b4534c552319468f79208bb1bcbe4cf356ff90db45a77513e
+    page: 23
+    quote: Supply voltage VDD, VDDQ 3 3.6 V
+    fields: [rec_max]
+- mpn: STM32C051
+  match: ^STM32C051
+  verified: true
+  pins: ^VDD$
+  abs_max: 4.0
+  source: STM32C051 datasheet, Voltage characteristics
+  cite:
+  - doc: C45870050.pdf
+    sha256: 8b625f8bc8db18361803cf8e1a96e260dcba4ceac9dcaa684e03b55e94b16e05
+    page: 41
+    quote: VDD External supply voltage - 0.3 4.0 V
+    fields: [abs_max]
+- mpn: STM32C031
+  match: ^STM32C031
+  verified: true
+  pins: ^VDD$
+  abs_max: 4.0
+  source: STM32C031 datasheet, Voltage characteristics
+  cite:
+  - doc: C5456169.pdf
+    sha256: c0de50247b672919a3309b6cc6a2bd33010bfb803cdd08d02fd54123ab4e87a5
+    page: 42
+    quote: VDD - VSS External supply voltage - 0.3 4.0
+    fields: [abs_max]
+- mpn: STM32G031
+  match: ^STM32G031
+  verified: true
+  pins: ^(VDD|VBAT)$
+  abs_max: 4.0
+  source: STM32G031 datasheet, Voltage characteristics
+  cite:
+  - doc: C724053.pdf
+    sha256: 0fc5e46abdba3d02d7fd3a2389b9bb2b4793e6781b7074d055bfdddae0c2cd6c
+    page: 45
+    quote: VDD External supply voltage - 0.3 4.0
+    fields: [abs_max]
+  - doc: C724053.pdf
+    sha256: 0fc5e46abdba3d02d7fd3a2389b9bb2b4793e6781b7074d055bfdddae0c2cd6c
+    page: 45
+    quote: VBAT External supply voltage on VBAT pin - 0.3 4.0
+    fields: [abs_max]
+- mpn: CY62167EV30
+  match: ^CY62167EV30
+  verified: true
+  pins: ^VCC$
+  abs_max: 3.9
+  source: CY62167EV30 datasheet, Maximum Ratings
+  cite:
+  - doc: CY62167EV30LL.pdf
+    sha256: 5c52cb812e38e1e636401b01068693e0ea8ac04868b5c2faf92e57993e490c41
+    page: 4
+    quote: to ground potential [5, 6] .... –0.3 V to 3.9 V (VCC(max) + 0.3 V)
+    fields: [abs_max]
+- mpn: Si7021
+  match: ^Si70(13|20|21)
+  verified: true
+  pins: ^V(DD|CC)$
+  abs_max: 4.2
+  source: Si7021-A20 datasheet, Table 5 Absolute Maximum Ratings
+  cite:
+  - doc: Si7021.pdf
+    sha256: a31e36d07e15964a198c00eac9b93559782a0d505fe756f9574eab2561cc4f88
+    page: 10
+    quote: Voltage on VDD with respect to GND –0.3 — 4.2 V
+    fields: [abs_max]
+- mpn: PCM1808 digital
+  match: ^PCM1808
+  verified: true
+  pins: ^VDD$
+  abs_max: 4
+  source: PCM1808 datasheet, Absolute Maximum Ratings
+  cite:
+  - doc: PCM1808PWR.pdf
+    sha256: a36e2bcd3b168e3efe4c3fc8dd3d0799e2f9fc84f99aca1fd24b82a9d2cf13db
+    page: 2
+    quote: Digital supply voltage, VDD –0.3 V to 4 V
+    fields: [abs_max]
+- mpn: PCM1808 analog
+  match: ^PCM1808
+  verified: true
+  pins: ^VCC$
+  abs_max: 6.5
+  source: PCM1808 datasheet, Absolute Maximum Ratings
+  cite:
+  - doc: PCM1808PWR.pdf
+    sha256: a36e2bcd3b168e3efe4c3fc8dd3d0799e2f9fc84f99aca1fd24b82a9d2cf13db
+    page: 2
+    quote: Analog supply voltage, VCC –0.3 V to 6.5 V
+    fields: [abs_max]

@@ -329,6 +329,16 @@ schematic-level structural problems BEFORE board work starts:
    common-mode choke or transformer that names no pins, an Ethernet
    crossover, and a chip pair on a connector nothing names are
    not_judged. lib/pair_order.py (#1217); fact connector_pairs_checked.
+ - abs_max (error above the absolute maximum, warning above the
+   recommended operating range): an IC supply pin (VDD, VCCIO, DVDD...)
+   on a rail whose volts are known (constraints `voltages`, else the
+   net's name) above what reference/supply_ratings.yaml, cited by
+   part_rows.py, gives for it: a 3.3 V flash's VCC on +5V. A row is found
+   by the part's Value (its symbol name only when the Value is blank),
+   verified rows first; a part with no row isn't judged. A rail whose
+   name gives two voltages (3V3_TO_1V8) and a part whose ground pin is
+   off 0 V are not_judged. Class 15 of docs/miss-taxonomy.md (#1691);
+   fact supply_pins_judged (pins a verified row judged).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -2845,6 +2855,117 @@ def load_pin_abs_max(path: Path = PIN_ABS_MAX) -> dict:
             "diodes": doc.get("diodes") or []}
 
 
+SUPPLY_RATINGS = HERE.parent / "reference" / "supply_ratings.yaml"
+
+
+def load_supply_ratings(path: Path = SUPPLY_RATINGS) -> list[dict]:
+    """reference/supply_ratings.yaml's parts (its header says the form)."""
+    import yaml  # noqa: PLC0415
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise checklib.CheckError(f"supply ratings {path}: {exc}") from exc
+    return doc.get("parts") or []
+
+
+def _supply_rows(rows: list[dict], comp: dict) -> list[dict]:
+    """supply_ratings.yaml's rows for COMP, by its Value; by its symbol
+    name only when the Value is blank (a part drawn with another part's
+    symbol keeps its own Value). Verified rows first, so a drafted row
+    for the same pins never hides a datasheet-checked one."""
+    val = (comp.get("value") or "").strip()
+    if val in ("", "~"):
+        val = (comp.get("libsource") or ("", ""))[1] or ""
+    hits = [r for r in rows if val and re.search(r["match"], val, re.I)]
+    return sorted(hits, key=lambda r: r.get("verified") is not True)
+
+
+def _pin_sort_key(pin: str) -> tuple:
+    """Pad numbers in natural order (2 before 10, A2 before A10)."""
+    return tuple((0, int(t)) if t.isdigit() else (1, t)
+                 for t in re.findall(r"\d+|\D+", str(pin)))
+
+
+_VOLT_WORD_RE = re.compile(
+    r"(?<![A-Z0-9.])[+-]?\d+(?:V\d+|(?:\.\d+)?V(?![A-Z0-9]))")
+_GND_PIN_RE = re.compile(r"^([ADP]|IO|CP|DR)?(GND|VSS)\w*$|^EP$|^PAD$")
+
+
+def _two_volt_name(net: str) -> bool:
+    """A net name with two voltages in it (3V3_TO_1V8, VBAT_3V0_4V2):
+    which one the rail carries isn't in the name."""
+    name = net.rsplit("/", 1)[-1].upper()
+    return len(_VOLT_WORD_RE.findall(name)) > 1
+
+
+def _supply_ratings(nets: dict, comps: dict, rails: dict[str, float],
+                    rows: list[dict], stated: set[str] = frozenset()):
+    """Each IC supply pin on a rail of known volts, against the
+    supply_ratings.yaml row that covers it. Yields one hit per (part,
+    rail, row) over the row's abs_max or rec_max; then ('skip', ref, net,
+    why) for a supply pin it can't judge (the rail's name gives two
+    voltages, or the part's ground pin is off 0 V, so the rail's volts
+    aren't the pin's); then ('checked', n): the supply pins a verified
+    row judged. STATED: nets whose volts constraints give."""
+    by_ref: dict[str, list[dict]] = {}
+    over: dict[tuple, dict] = {}
+    judged, skips = set(), {}
+    gnd_off: dict[str, str] = {}
+    for net, members in nets.items():
+        if rails.get(net) == 0 or _is_ground_name(net):
+            continue
+        for m in members:
+            func = _norm_pin(m.get("pinfunction")).split("/", 1)[0]
+            if m["ref"] in comps and _GND_PIN_RE.match(func) \
+                    and m["ref"] not in gnd_off:
+                gnd_off[m["ref"]] = f"{func} (pin {m['pin']}) on '{net}'"
+    for net, members in nets.items():
+        volts = rails.get(net)
+        if volts is None or volts <= 0:
+            continue
+        for m in members:
+            comp = comps.get(m["ref"])
+            if comp is None:
+                continue
+            if m["ref"] not in by_ref:
+                by_ref[m["ref"]] = _supply_rows(rows, comp)
+            names = [f for f in _norm_pin(m.get("pinfunction")).split("/")
+                     if f]
+            row, func = next(((r, f) for r in by_ref[m["ref"]]
+                              for f in names
+                              if re.search(r["pins"], f, re.I)),
+                             (None, ""))
+            if row is None:
+                continue
+            if net not in stated and _two_volt_name(net):
+                skips.setdefault((m["ref"], net), (
+                    f"its name gives two voltages; state the rail's "
+                    f"volts in constraints `voltages`"))
+                continue
+            if m["ref"] in gnd_off:
+                skips.setdefault((m["ref"], net), (
+                    f"the part's {gnd_off[m['ref']]} is not a 0 V net, "
+                    f"so '{net}' isn't its supply-to-ground voltage"))
+                continue
+            if row.get("verified") is True:
+                judged.add((m["ref"], m["pin"]))
+            limit = float(row["abs_max"])
+            how = "abs"
+            if volts <= limit + 1e-9:
+                if row.get("rec_max") is None \
+                        or volts <= float(row["rec_max"]) + 1e-9:
+                    continue
+                limit, how = float(row["rec_max"]), "rec"
+            hit = over.setdefault((m["ref"], net, id(row)), {
+                "ref": m["ref"], "net": net, "volts": volts, "row": row,
+                "how": how, "limit": limit, "pins": []})
+            hit["pins"].append((m["pin"], func))
+    yield from over.values()
+    for (ref, net), why in skips.items():
+        yield ("skip", ref, net, why)
+    yield ("checked", len(judged))
+
+
 def _abs_row(table: dict, comp: dict, m: dict) -> dict | None:
     """The pin_abs_max.yaml receiver row covering net member M, or None."""
     if _base_type(m.get("pintype")) in _POWER_TYPES:
@@ -4772,7 +4893,8 @@ def audit(parsed: dict, constraints: dict,
           pin_abs_max: dict | None = None,
           part_pinouts: list[dict] | None = None,
           source_limits: dict | None = None,
-          io_tolerance: list[dict] | None = None
+          io_tolerance: list[dict] | None = None,
+          supply_ratings: list[dict] | None = None
           ) -> tuple[list[dict], dict]:
     """stock_symbols: KiCad's stock symbol dir for the pin-map rule;
     None looks it up (lib/env.kicad_symbol_dir), "" turns the rule off.
@@ -6082,6 +6204,48 @@ def audit(parsed: dict, constraints: dict,
         v(f["severity"], f["kind"], f["net"], f["refs"], f["msg"],
           **{k: f[k] for k in ("pin", "pin_number", "contract", "at") if k in f})
 
+    # 39. an IC supply pin on a rail above what its datasheet rates it for
+    # (Class 15, #1691; reference/supply_ratings.yaml, cited by
+    # part_rows.py): above the absolute maximum an error, above the
+    # recommended operating range a warning. A 3.3 V flash on the +5V
+    # net, a 1.8 V codec core on 3V3. What the pins of a part on the
+    # wrong rail then drive is rule 19's.
+    sr_rows = (load_supply_ratings() if supply_ratings is None
+               else supply_ratings)
+    sr_checked = 0
+    sr_stated = {e.get("net") for e in constraints.get("voltages") or []}
+    for hit in _supply_ratings(nets, comps, pl_rails, sr_rows, sr_stated):
+        if isinstance(hit, tuple) and hit[0] == "checked":
+            sr_checked = hit[1]
+            continue
+        if isinstance(hit, tuple):
+            not_judged.append(f"abs_max on {hit[2]}: {hit[1]}'s supply "
+                              f"pins on it aren't judged: {hit[3]}")
+            continue
+        ref, row = hit["ref"], hit["row"]
+        pins = sorted(hit["pins"], key=lambda p: _pin_sort_key(p[0]))
+        funcs = "/".join(dict.fromkeys(f for _, f in pins))
+        nums = ", ".join(p for p, _ in pins)
+        src = " ".join(str(row.get("source") or row.get("mpn")).split())
+        head = (f"{ref} ({comps[ref].get('value')}) {funcs} (pin "
+                f"{nums}) is on '{hit['net']}' ({hit['volts']:g} V)")
+        if hit["how"] == "abs":
+            sev = "error"
+            what = (f"above the {hit['limit']:g} V absolute maximum its "
+                    f"datasheet gives for {funcs}, so the part can fail "
+                    f"at power-up")
+        else:
+            sev = "warning"
+            what = (f"above the {hit['limit']:g} V top of its recommended "
+                    f"operating range (absolute maximum "
+                    f"{float(row['abs_max']):g} V), so the datasheet's "
+                    f"specs no longer hold")
+        vt(row.get("verified") is True, sev, "abs_max", hit["net"], [ref],
+           f"{head}: {what}. Put it on a rail within its rating, or use a "
+           f"part rated for {hit['volts']:g} V [{src}]",
+           at=[f"{ref}.{p}" for p, _ in pins], volts=hit["volts"],
+           limit_v=hit["limit"], part=row["mpn"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -6135,6 +6299,7 @@ def audit(parsed: dict, constraints: dict,
         "transceivers_checked": xcvr_checked,
         "connector_pairs_checked": pairs_checked,
         "pin_contracts_checked": pc_checked,
+        "supply_pins_judged": sr_checked,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated
