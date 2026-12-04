@@ -4288,6 +4288,55 @@ def test_constraints_clamp_v_states_the_clamp(tmp_path):
     assert p["clamped_rails"]["+12V"]["by"] == ["constraints"]
 
 
+@pytest.mark.parametrize("clamp_v,sev", [(26, "info"), (28.75, "info"),
+                                          (30, "warning")])
+def test_a_cap_within_its_surge_margin_of_the_clamp_is_info(tmp_path,
+                                                             clamp_v, sev):
+    """G15 (bedlift): a 25 V cap under a 26 V clamp is over its rating only
+    at the TVS's full peak pulse current, within its 15% surge margin:
+    info. 30 V is past the margin: warning. The driver's 80 V pin has no
+    margin: a clamp over it stays a warning."""
+    ws = _bus_ws(tmp_path, tvs_mpn=None, rail="+12V", cap_v=25)
+    cons = _cons(tmp_path, voltages=[
+        {"net": "+12V", "voltage": 12, "clamp_v": clamp_v}])
+    p = _run(ws, cons)
+    [h] = [v for v in p["violations"] if v["kind"] == "rating_over_clamp"]
+    assert h["refs"] == ["C1"] and h["severity"] == sev
+    assert ("surge margin" in h["msg"]) == (sev == "info")
+    # the twin: an 80 V cap and an 80 V IC pin under the same 82 V clamp
+    (tmp_path / "ic").mkdir()
+    ws = _bus_ws(tmp_path / "ic", tvs_mpn=None, rail="+56V", cap_v=80)
+    cons = _cons(tmp_path / "ic", voltages=[
+        {"net": "+56V", "voltage": 56, "clamp_v": 82}])
+    p = _run(ws, cons)
+    assert sorted((v["refs"][0], v["severity"]) for v in p["violations"]
+                  if v["kind"] == "rating_over_clamp") == [
+        ("C1", "info"), ("U1", "warning")]
+
+
+def test_a_cap_rated_by_its_datasheet_pins_gets_the_surge_margin(tmp_path):
+    """G15 (bedlift's caps): a polarized cap whose 25 V rating comes from
+    its own datasheet's pin_ratings (+ rated against -) is judged on the
+    per-pin path, not the 2-terminal one; under a 26 V clamp it is info too,
+    and at 30 V a warning."""
+    ecap = {"mpn": "TEST-ECAP", "pinout": [
+        {"pin": "1", "name": "+", "type": "passive"},
+        {"pin": "2", "name": "-", "type": "passive"}],
+        "pin_ratings": [{"pins": ["+"], "ref": "-", "kind": "voltage",
+                         "level": "abs_max", "max": 25,
+                         "source": "test p.1: rated voltage 25 V DC"}]}
+    for clamp_v, sev in ((26, "info"), (30, "warning")):
+        d = tmp_path / str(clamp_v)
+        d.mkdir()
+        ws = _ws(d, [("C1", "C11", {"1": "+12V", "2": "GND"})],
+                 {"C11": ecap}, [_cap_bom("C11", 25)])
+        cons = _cons(d, voltages=[
+            {"net": "+12V", "voltage": 12, "clamp_v": clamp_v}])
+        [h] = [v for v in _run(ws, cons)["violations"]
+               if v["kind"] == "rating_over_clamp"]
+        assert (h["pin"], h["severity"]) == ("C1.1", sev)
+
+
 def test_mpn_clamp_reads_the_family_row():
     import diode_vr
     r = diode_vr.mpn_clamp("SMCJ58A")

@@ -1187,9 +1187,12 @@ def _listing_setup(tmp_path, monkeypatch):
     empty.write_text("{}")
     monkeypatch.setattr(ec, "_pcb", lambda b, rev, repo, e: pcb)
     calls = []
-    monkeypatch.setattr(ec.subprocess, "run",
-                        lambda cmd, **k: calls.append(cmd))
+    import types
+    monkeypatch.setattr(
+        ec.subprocess, "run", lambda cmd, **k: calls.append(cmd) or
+        types.SimpleNamespace(returncode=0, stdout="", stderr=""))
     monkeypatch.setattr(ec, "LISTINGS", set())
+    monkeypatch.setattr(ec, "_LISTED", {})
     return run, empty, calls
 
 
@@ -1225,6 +1228,32 @@ def test_listings_parts_json_and_enrich(tmp_path, monkeypatch):
     assert argv[argv.index("--parts") + 1] == str(d)
     argv = ec._check_ratings(b, "rev_a", tmp_path, empty)
     assert argv[argv.index("--parts") + 1] == str(d)
+
+
+def test_listings_enrich_once_per_board_rev(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    ec.LISTINGS.add("brd")
+    b = {"id": "brd"}
+    ec._check_esd(b, "rev_a", tmp_path, empty)
+    ec._check_ratings(b, "rev_a", tmp_path, empty)
+    ec._from_registry("check_surge")(b, "rev_a", tmp_path, empty)
+    assert len(calls) == 1
+
+
+def test_listings_a_failed_enrich_is_said(tmp_path, monkeypatch, capsys):
+    """A failed parts_enrich (no cache, no network, a crash) is printed
+    with the board-rev, so the on column never reads as "no change"."""
+    import types
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(ec.subprocess, "run", lambda cmd, **k:
+                        types.SimpleNamespace(returncode=3, stdout="",
+                                              stderr="boom\nno network"))
+    ec.LISTINGS.add("brd")
+    d = ec._listing_parts({"id": "brd"}, "rev_a", tmp_path, empty)
+    assert d == run / "rev_a-listings"
+    err = capsys.readouterr().err
+    assert "parts_enrich failed on brd/rev_a (rc 3)" in err
+    assert "no network" in err
 
 
 def test_listings_not_for_a_board_outside_the_set(tmp_path, monkeypatch):

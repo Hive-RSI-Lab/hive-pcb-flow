@@ -534,6 +534,7 @@ def _check_mounting(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
 # empty unless `run --listings` set it, so the sweep and every other caller
 # reads no listing
 LISTINGS: set[str] = set()
+_LISTED: dict[tuple, Path] = {}   # (id, rev, run dir) -> its listings folder
 
 
 def _listing_parts(b: dict, rev: str, repo: Path, empty: Path) -> Path | None:
@@ -548,6 +549,9 @@ def _listing_parts(b: dict, rev: str, repo: Path, empty: Path) -> Path | None:
     is off or the board is not in LISTINGS."""
     if b.get("id") not in LISTINGS:
         return None
+    key = (b["id"], rev, str(empty.parent))
+    if key in _LISTED:   # once per board-rev, whatever checks read it
+        return _LISTED[key]
     sys.path.insert(0, str(SCRIPTS))
     import partnum_backfill as pnb
     pcb = _pcb(b, rev, repo, empty)
@@ -573,9 +577,18 @@ def _listing_parts(b: dict, rev: str, repo: Path, empty: Path) -> Path | None:
     (out / "parts.json").write_text(
         json.dumps({"parts": rows}, indent=1, ensure_ascii=False) + "\n",
         encoding="utf-8")
-    subprocess.run([sys.executable, str(SCRIPTS / "parts_enrich.py"),
-                    "--parts", str(out), "--out", str(out / "enrich.json")],
-                   capture_output=True, text=True, timeout=3600)
+    p = subprocess.run([sys.executable, str(SCRIPTS / "parts_enrich.py"),
+                        "--parts", str(out), "--out", str(out / "enrich.json")],
+                       capture_output=True, text=True, timeout=3600)
+    if p.returncode:
+        # said, not swallowed: a failed enrich leaves bare rows, and the
+        # "on" run would read as "listings changed nothing"
+        tail = "\n".join(((p.stderr or "") + (p.stdout or "")).strip()
+                         .splitlines()[-5:])
+        print(f"listings: parts_enrich failed on {b['id']}/{rev} "
+              f"(rc {p.returncode}); its checks run on bare rows\n{tail}",
+              file=sys.stderr, flush=True)
+    _LISTED[key] = out
     return out
 
 
