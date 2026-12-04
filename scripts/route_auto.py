@@ -548,7 +548,14 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
         if rip:
             route_edit.apply_ops(staged, [
                 {"op": "remove", "uuid": u} for u, _ in rip])
-        floors = rc.grading_floors(work / (staged.stem + ".kicad_pro"))
+        pro = work / (staged.stem + ".kicad_pro")
+        floors = rc.grading_floors(pro)
+        # KRT lays the board's own via (netclass via, raised to the board's
+        # annular ring and hole clearance), not the bare min-via floor, whose
+        # ring is under the board's annular rule on linux-computer
+        via = rc.board_via(pro, floors)
+        floors = {**floors, "via_diameter": via["via_diameter"],
+                  "via_drill": via["via_drill"]}
         fab = rc.write_fab_overrides(work, floors)
         # one batched invocation - KRT only routes what is disconnected, and
         # per-net runs pay the full startup/parse cost ~40x on a fallback
@@ -571,6 +578,8 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
             all_layers = geom.BoardGeom.from_file(staged).copper_layers
             layers = ["--layers", *[ly for ly in all_layers
                                     if ly not in power_layers]]
+        if via["hole_to_hole"]:
+            layers += ["--hole-to-hole-clearance", f"{via['hole_to_hole']:g}"]
         batches = _krt_batches(nets)
         ran = _krt_run_batches(
             lambda extra, t: rc.run_krt(krt, "route.py", staged, out, extra,
