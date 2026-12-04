@@ -1262,12 +1262,112 @@ def test_no_fitting_part_is_a_grammar_misfit(no_table, tmp_path):
     assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
 
 
+SO8 = (SO8_FP, _two_rows(4, 4, 1.27, 5.4))
+
+
 def test_the_ti_grammar_reads_package_and_packing(no_table, tmp_path):
-    """LM358XDR: D (SOIC) and R (reel) under TI's own brand lands; listed
-    under a second maker too, the grammar is no one maker's and it stays
-    multi_maker (the refusal-gate cases above)."""
-    hit, info = _gate("LM358X", tmp_path / "store", [LM_TI], [(SO8_FP, 8)])
+    """LM358XDR: D (SOIC) and R (reel) under TI's own brand lands where
+    D0008A fits the pads, and with no pads to fit it nothing is taken;
+    listed under a second maker too, the grammar is no one maker's and it
+    stays multi_maker (the refusal-gate cases above)."""
+    store = tmp_path / "store"
+    _value_rows(store, "LM358X", [LM_TI])
+    hit, why = lb.value_listing("LM358X", store, footprints=[(SO8_FP, 8)], lands=[SO8])
+    assert hit["mpn"] == "LM358XDR"
+    assert why == ("SOIC-8, suffix DR read by its maker's part-number grammar as "
+                   "D -> SOIC-8 (D0008A), the one part its pads fit")
+    hit, info = _gate("LM358X", store, [LM_TI], [(SO8_FP, 8)])
+    assert hit is None and info["gate"] == "other:no_pads"
+
+
+# ------------------------------------------- TI package outlines by code
+
+ZZ = {"lcsc": "C41", "mpn": "74ZZ1G00DBVR", "brand": "Texas Instruments",
+      "package": "SOT-23-5", "datasheet": "https://example.com/zz.pdf"}
+SC70_5 = ("Package_TO_SOT_SMD:SOT-353_SC-70-5", _two_rows(3, 2, 0.65, 2.0))
+SOT23_5_FP = [("SOT-23-5", 5)]
+
+
+def test_db_is_never_read_as_dbv(no_table, tmp_path):
+    """The prefix trap. Planted: a Value ending in DB (74ZZ1G00DB) listed
+    only as 74ZZ1G00DBVR: what it adds (VR) is no TI suffix, so nothing is
+    taken. Planted: 74ZZ1G00 listed as DBR (SSOP, no drawing here) under a
+    SOT-23-5 package name: refused, and it stops a DBV listing beside it.
+    Quiet twin: the DBVR listing alone lands on DBV0005A."""
+    store = tmp_path / "store"
+    hit, info = _gate("74ZZ1G00DB", store, [ZZ], SOT23_5_FP, [SOT23_5])
+    assert hit is None and not info["gate"].startswith(("other:suffix", "other:code"))
+    db = {**ZZ, "lcsc": "C42", "mpn": "74ZZ1G00DBR"}
+    hit, info = _gate("74ZZ1G00", store, [db], SOT23_5_FP, [SOT23_5])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+    hit, info = _gate("74ZZ1G00", store, [ZZ, db], SOT23_5_FP, [SOT23_5])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+    _value_rows(store, "74ZZ1G00", [ZZ])
+    hit, why = lb.value_listing("74ZZ1G00", store, footprints=SOT23_5_FP, lands=[SOT23_5])
+    assert hit["mpn"] == "74ZZ1G00DBVR" and "-> SOT-23-5 (DBV0005A)" in why
+
+
+def test_a_code_is_fit_by_its_pads_not_its_name(no_table, tmp_path):
+    """DBV and DCK both listed: SOT-23-5 pads take DBV (0.95 mm), SC-70-5
+    pads take DCK (0.65 mm); planted: DCK alone on SOT-23-5 pads is
+    refused by its pitch."""
+    store = tmp_path / "store"
+    dck = {**ZZ, "lcsc": "C43", "mpn": "74ZZ1G00DCKR", "package": "SC-70-5"}
+    hit, info = _gate("74ZZ1G00", store, [ZZ, dck], SOT23_5_FP, [SOT23_5])
+    assert hit["mpn"] == "74ZZ1G00DBVR" and "gate" not in info
+    hit, info = _gate("74ZZ1G00", store, [ZZ, dck], [("SC-70-5", 5)], [SC70_5])
+    assert hit["mpn"] == "74ZZ1G00DCKR" and "gate" not in info
+    _value_rows(store, "74ZZ1G00", [dck])
+    info = {}
+    hit, why = lb.value_listing("74ZZ1G00", store, footprints=SOT23_5_FP,
+                                lands=[SOT23_5], info=info)
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    assert "pitch is 0.95 mm, SC-70-5 (DCK0005A)'s 0.65" in why
+
+
+def test_the_same_code_at_another_pin_count_is_another_drawing(no_table, tmp_path):
+    """Planted: LM358X listed as D in an SOIC-14 (D0014A) on an SOIC-8
+    board is refused, pad count against pad count; D at 16 pins has no
+    drawing here and is refused whatever the pads, as is a listing whose
+    package name gives no pin count. Quiet twin: the SOIC-8 D listing
+    lands (above), and D in an SOIC-14 on SOIC-14 pads lands."""
+    store = tmp_path / "store"
+    d14 = {**LM_TI, "package": "SOIC-14"}
+    hit, info = _gate("LM358X", store, [d14], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("LM358X", store, [d14], [(SOIC14[0], 14)], [SOIC14])
     assert hit["mpn"] == "LM358XDR" and "gate" not in info
+    d16 = {**LM_TI, "package": "SOIC-16"}
+    soic16 = ("Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", _two_rows(8, 8, 1.27, 5.4))
+    _value_rows(store, "LM358X", [d16])
+    info = {}
+    hit, why = lb.value_listing("LM358X", store, footprints=[(soic16[0], 16)],
+                                lands=[soic16], info=info)
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+    assert why.endswith("package code D has no cited drawing at 16 pins (drawn at 8, 14)")
+    hit, info = _gate("LM358X", store, [{**LM_TI, "package": "SO"}], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+
+
+def test_a_code_that_reads_but_has_no_drawing_is_refused(no_table, tmp_path):
+    """Planted: DRL reads in TI's grammar but has no drawing in its
+    outlines: refused, by name fit or not; quiet twin DBV lands (above)."""
+    store = tmp_path / "store"
+    drl = {**ZZ, "lcsc": "C44", "mpn": "74ZZ1G00DRLR", "package": "SOT-553"}
+    hit, info = _gate("74ZZ1G00", store, [drl], SOT23_5_FP, [SOT23_5])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+    hit, info = _gate("74ZZ1G00", store, [{**drl, "package": "SOT-23-5"}],
+                      SOT23_5_FP, [SOT23_5])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+
+
+def test_each_ti_outline_is_its_cited_drawings_numbers():
+    """Every row names its drawing and is two rows of its pins."""
+    (brands, table, source), = lb.MAKER_OUTLINES
+    assert brands == ("texas instruments",) and "LM358" in source
+    for (code, pins), pkg in table.items():
+        assert f"({code}00{pins:02d}A)" in pkg["name"] and pkg["pins"] == pins
+        assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
 
 
 def test_a_package_named_short_and_fully_is_one_package():

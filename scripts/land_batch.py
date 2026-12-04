@@ -360,7 +360,7 @@ def value_listing(value: str, store: Path, table: Path | None = None,
             if "gate" not in info:
                 # land only: the Value plus a suffix its maker's part-number
                 # grammar reads whole (`suffix_grammar`)
-                got, gwhy = grammar_listing(value, hits, footprints, info)
+                got, gwhy = grammar_listing(value, hits, footprints, info, lands)
                 if got:
                     return got, gwhy
                 why = "; ".join(w for w in (why, gwhy) if w)
@@ -518,41 +518,76 @@ SUFFIX_GRAMMARS = (
 
 @functools.lru_cache(maxsize=None)
 def _grammar_cores(parts: tuple) -> dict[str, frozenset]:
-    """Each suffix the grammar spells -> the (grade + package) cores that
-    spell it; more than one is a suffix read two ways."""
+    """Each suffix the grammar spells -> the (grade, package) cores that
+    spell it; more than one is a suffix read two ways (by the joined core:
+    I+D and ID+'' would be one)."""
     out: dict[str, set] = {}
     for combo in itertools.product(*parts):
-        out.setdefault("".join(combo), set()).add("".join(combo[:2]))
+        out.setdefault("".join(combo), set()).add(combo[:2])
     return {k: frozenset(v) for k, v in out.items()}
 
 
-def suffix_grammar(value: str, hit: dict) -> str:
-    """The grade-and-package core of what the listing's MPN adds to the
+def grammar_parts(value: str, hit: dict) -> tuple[str, str] | None:
+    """The (grade, package code) of what the listing's MPN adds to the
     Value, when the listing's brand is a maker in SUFFIX_GRAMMARS, the first
     thing added is a letter (AD724 is not AD7245AQ) and that maker's
-    grammar reads all of it one way only; else ''."""
+    grammar reads all of it one way only; else None."""
     from mpn_decode import norm
     v, m = norm(value), norm(hit.get("mpn"))
     if not (m.startswith(v) and len(m) > len(v) and m[len(v)].isalpha()):
-        return ""
+        return None
     rest = m[len(v):]
     for brands, parts, _ in SUFFIX_GRAMMARS:
         if _brand_in(hit, brands):
             cores = _grammar_cores(parts).get(rest, frozenset())
-            if len(cores) == 1:
-                return next(iter(cores))
-    return ""
+            if len({"".join(c) for c in cores}) == 1:
+                return min(cores)
+    return None
+
+
+def suffix_grammar(value: str, hit: dict) -> str:
+    """The grade-and-package core (`grammar_parts`) joined, else ''."""
+    return "".join(grammar_parts(value, hit) or ())
+
+
+def maker_outline(value: str, hit: dict) -> tuple[dict | None, str]:
+    """(the drawn package, '') of a listing its maker's grammar reads, from
+    that maker's MAKER_OUTLINES by package code and the pin count its
+    package name gives; (None, why) when the maker has outlines but none
+    for that code at that pin count; (None, '') for a maker with none."""
+    import pkgname
+    for brands, table, _ in MAKER_OUTLINES:
+        if _brand_in(hit, brands):
+            code = (grammar_parts(value, hit) or ("", ""))[1]
+            pins = pkgname.describe(hit.get("package") or "")["pins"]
+            drawn = sorted(n for c, n in table if c == code)
+            if not drawn:
+                return None, f"package code {code} has no cited drawing"
+            if pins is None:
+                return None, (f"package code {code}: {hit.get('package')!r} gives no "
+                              "pin count to choose its drawing by")
+            if (code, pins) not in table:
+                return None, (f"package code {code} has no cited drawing at {pins} pins "
+                              f"(drawn at {', '.join(map(str, drawn))})")
+            return table[(code, pins)], ""
+    return None, ""
 
 
 def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, int]],
-                    info: dict | None = None) -> tuple[dict | None, str]:
+                    info: dict | None = None,
+                    lands: list[tuple[str, dict]] = ()) -> tuple[dict | None, str]:
     """(the lowest-LCSC listing, why) of the one part (`suffix_grammar`
     core) among the maker's listings of the Value that name a datasheet and
     whose package every footprint fits, its packing-only twins one with it;
     else (None, why, or '' when no listing's suffix reads whole). Two parts
     that fit, or a twin in a package that does not, is suffix_ambiguous.
-    Never for a family with a table of its own, nor for a Value whose rows
-    come from more than one maker (multi_maker)."""
+    For a maker with outlines (`maker_outline`) a listing fits when its
+    code's drawing fits every copy's pads (`lands`, `land_fit`), not by
+    name; a listing whose code has no drawing there refuses the Value
+    (code_no_drawing) unless its package name rules it out, and nothing
+    fitting with none drawn refuses it too. Never for a family with a
+    table of its own, nor for a Value whose rows come from more than one
+    maker (multi_maker)."""
     import dsresolve
     from mpn_decode import norm
     info = {} if info is None else info
@@ -574,14 +609,41 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
             who.add(m["name"] if m else brand.lower())
     if len(who) > 1:
         return None, ""
-    fits = {id(h) for h, _ in rows if by_footprint([h], footprints)[0]}
+    # a maker with outlines (MAKER_OUTLINES): each listing's drawn package
+    # must fit every copy's pads (`land_fit`); one whose code has no
+    # drawing is never taken, and if its package name fits the footprint
+    # it may be the part, so nothing is taken
+    fits, drawn, undrawn, misfit = set(), {}, [], []
+    pads = bool(lands) and all(xy for _, xy in lands)
+    for h, _ in rows:
+        pkg, owhy = maker_outline(value, h)
+        if pkg is None and not owhy:
+            if by_footprint([h], footprints)[0]:
+                fits.add(id(h))
+        elif pkg is None:
+            undrawn.append((h, owhy))
+        elif pads:
+            w = next((w for fp, xy in lands if (w := land_fit(pkg, fp, xy))), "")
+            if w:
+                misfit.append(f"{norm_rest(value, h)}: {w}")
+            else:
+                fits.add(id(h))
+                drawn[id(h)] = pkg
+    blocking = [w for h, w in undrawn if by_footprint([h], footprints)[0]]
+    if blocking or (undrawn and not fits):
+        info["gate"] = "other:code_no_drawing"
+        return None, "; ".join(dict.fromkeys(w for _, w in undrawn))
     cores = sorted({c for h, c in rows if id(h) in fits})
     if not cores:
+        if not pads and any(maker_outline(value, h)[0] for h, _ in rows):
+            info["gate"] = "other:no_pads"
+            return None, "no pads to fit its package codes' drawings to"
         info["gate"] = "other:suffix_footprint_misfit"
         return None, (f"{len(rows)} maker "
                       + ("listing" if len(rows) == 1 else "listings")
                       + " read by its part-number grammar, none in a package its "
-                      "footprint fits")
+                      + ("pads fit (" + "; ".join(misfit) + ")" if misfit
+                         else "footprint fits"))
     twins = [h for h, c in rows if c == cores[0]]
     if len(cores) > 1 or any(id(h) not in fits for h in twins):
         info["gate"] = "other:suffix_ambiguous"
@@ -590,6 +652,10 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
                          if len(cores) > 1 else
                          f"{cores[0]} in packages its footprint does not all fit"))
     best = sorted(twins, key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))[0]
+    if id(best) in drawn:
+        return best, (f"{best.get('package')}, suffix {norm_rest(value, best)} read by "
+                      f"its maker's part-number grammar as {cores[0]} -> "
+                      f"{drawn[id(best)]['name']}, the one part its pads fit")
     return best, (f"{best.get('package')}, suffix {norm_rest(value, best)} read by "
                   f"its maker's part-number grammar as {cores[0]}, the one part "
                   "its footprint fits")
@@ -842,6 +908,46 @@ PACKAGE_CODES = (
      {"DBV": _pkg("SOT-23-5 (DBV0005A)", 5, (3, 2), 0.95, (1.45, 3.0), (1.6, 2.9)),
       "DRL": _pkg("SOT-5X3 (DRL0005A)", 5, (3, 2), 0.50, (1.1, 1.7), (1.2, 1.6))},
      "SN74AHCT1G125 datasheet, packaging information, DBV0005A and DRL0005A"),
+)
+# A maker's package outlines by package code and pin count, for the
+# listings its part-number grammar reads (SUFFIX_GRAMMARS): one table per
+# maker rather than per part, since the code names one drawing whatever
+# part is in it. Packages as for PACKAGE_CODES, from the cited outline
+# drawing; the pin count is the listing's package name's (`pkgname`). A
+# code, or a code at a pin count, with no drawing here is never taken
+# (other:code_no_drawing). (brand aliases, {(code, pins): package}, source.)
+MAKER_OUTLINES = (
+    # TI datasheets' Package Outline pages (https://www.ti.com/lit/ds/
+    # symlink/<part>.pdf), each drawing's number and revision:
+    # LM358: D0008A (4214825/C) e 1.27, E1 3.81-3.98, E 5.80-6.19, D
+    # 4.81-5.00, MS-012; PW0008A (4221848/A) e 0.65, E1 4.3-4.5, E 6.2-6.6,
+    # D 2.9-3.1, MO-153; DGK0008A (4214862/A) e 0.65, E1 2.9-3.1, E
+    # 4.75-5.05, D 2.9-3.1, MO-187.
+    # SN74HC14: D0014A (4220718/A) e 1.27, E1 3.8-4.0, E 5.8-6.2, D 8.55-8.75;
+    # PW0014A e 0.65, E1 4.3-4.5, E 6.2-6.6, D 4.9-5.1.
+    # SN74HC595: PW0016A e 0.65, E1 4.3-4.5, E 6.2-6.6, D 4.9-5.1.
+    # PCM5102A (SLAS859C p.41): PW0020A e 0.65, E1 4.3-4.5, E 6.2-6.6, D 6.4-6.6.
+    # SN74LVC1G04: DBV0005A (4214839/K) e 0.95, E1 1.45-1.75, E 2.6-3.0, D
+    # 2.75-3.05, MO-178; DCK0005A (4214834/G) e 0.65, E1 1.1-1.4, E 1.8-2.4,
+    # D 1.85-2.15, MO-203.
+    # SN74LVC2G04: DBV0006A (4214840/G) e 0.95, E1 1.45-1.75, E 2.6-3.0, D
+    # 2.75-3.05; DCK0006A (4214835/D) e 0.65, E1 1.1-1.4, E 1.8-2.4, D 1.85-2.15.
+    # DB (SSOP) and D at 16 pins are in none of these, so neither is taken.
+    (("texas instruments",), {
+        ("D", 8): _pkg("SOIC-8 (D0008A)", 8, (4, 4), 1.27, (3.81, 6.19), (3.9, 4.9)),
+        ("D", 14): _pkg("SOIC-14 (D0014A)", 14, (7, 7), 1.27, (3.8, 6.2), (3.9, 8.65)),
+        ("PW", 8): _pkg("TSSOP-8 (PW0008A)", 8, (4, 4), 0.65, (4.3, 6.6), (4.4, 3.0)),
+        ("PW", 14): _pkg("TSSOP-14 (PW0014A)", 14, (7, 7), 0.65, (4.3, 6.6), (4.4, 5.0)),
+        ("PW", 16): _pkg("TSSOP-16 (PW0016A)", 16, (8, 8), 0.65, (4.3, 6.6), (4.4, 5.0)),
+        ("PW", 20): _pkg("TSSOP-20 (PW0020A)", 20, (10, 10), 0.65, (4.3, 6.6), (4.4, 6.5)),
+        ("DGK", 8): _pkg("VSSOP-8 (DGK0008A)", 8, (4, 4), 0.65, (2.9, 5.05), (3.0, 3.0)),
+        ("DBV", 5): _pkg("SOT-23-5 (DBV0005A)", 5, (3, 2), 0.95, (1.45, 3.0), (1.6, 2.9)),
+        ("DBV", 6): _pkg("SOT-23-6 (DBV0006A)", 6, (3, 3), 0.95, (1.45, 3.0), (1.6, 2.9)),
+        ("DCK", 5): _pkg("SC-70-5 (DCK0005A)", 5, (3, 2), 0.65, (1.1, 2.4), (1.25, 2.0)),
+        ("DCK", 6): _pkg("SC-70-6 (DCK0006A)", 6, (3, 3), 0.65, (1.1, 2.4), (1.25, 2.0)),
+     },
+     "TI Package Outline pages: LM358, SN74HC14, SN74HC595, PCM5102A, "
+     "SN74LVC1G04, SN74LVC2G04"),
 )
 ROW_TOL_MM = 0.2     # pads within this across a row are one row
 PITCH_TOL_MM = 0.03  # a footprint's pitch against the drawing's
