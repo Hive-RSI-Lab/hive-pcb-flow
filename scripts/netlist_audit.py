@@ -48,6 +48,14 @@ schematic-level structural problems BEFORE board work starts:
    only changes which speaker plays which side. Listed so the swap is seen,
    not a fault; a part named in constraints design_intent.swaps with a why
    is not listed, and goes in the facts as swaps_as_stated.
+ - bus_reversed (warning; error when another part takes the same lines in
+   order): a parallel bus wired end for end at one part - nets LCD_D0..D7
+   on its D7..D0 pins, or a display's R0..R5 on R5..R0 (#1760). Read on a
+   part's D/DB/DATA pins, and R/G/B pins only on a part with all three,
+   for 4 or more lines of one named bus; DQ/IO pins, connectors, MCUs and
+   GPIO-numbered modules aren't read. An offset byte lane (D8..D15 on
+   D0..D7) is in order; a mix that is neither goes to not_judged. A part
+   named in design_intent.swaps (pair: bus) is not listed.
  - sot23_pinout (warning): a stock Package_TO_SOT_SMD SOT-23 transistor
    whose symbol pins 1-2-3 are not G-S-D (FET) or B-E-C (BJT), the order
    nearly every SOT-23 part has; the datasheet is the last word.
@@ -680,6 +688,99 @@ def _symmetric_swaps(nets: dict) -> dict[tuple[str, str], list[dict]]:
                     out.setdefault((m["ref"], pair), []).append(
                         {"net": name, "pin": m["pin"], "function": func})
     return out
+
+
+# rule 8c (#1760): a parallel bus wired end for end, D0..D7 on D7..D0.
+# A part's data pins (D, DB, DATA) or a display's colour lines (R, G, B,
+# only on a part that has all three) are read against the index in the
+# net's name; DQ and IO pins (memory, where bit order is free) and a
+# transceiver's A/B pins aren't read. An MCU or a module whose D pins are
+# GPIO numbers (Arduino D0..D13) isn't read either.
+_BUS_PIN_RE = re.compile(r"(DATA|DB|D|R|G|B)(\d{1,2})")
+_BUS_FAMILY = {"DATA": "D", "DB": "D", "D": "D", "R": "R", "G": "G",
+               "B": "B"}
+_BUS_NET_FAMILY = {"D": {"D", "DB", "DAT", "DATA"}, "R": {"R", "RED"},
+                   "G": {"G", "GREEN", "GRN"}, "B": {"B", "BLUE", "BLU"}}
+_GPIO_MODULE_RE = re.compile(r"ARDUINO|NANO|UNO|MEGA|PICO|FEATHER|XIAO"
+                             r"|ESP|WEMOS|D1.?MINI|TEENSY|MODULE|DEVKIT",
+                             re.I)
+
+
+def _bus_net_index(name: str) -> tuple[str, str, int] | None:
+    """(prefix, family, index) for a net named as one line of a parallel
+    bus (LCD_D3: ('LCD_D', 'D', 3); /disp/DB12, RED5, VGA_B2), else
+    None."""
+    m = re.fullmatch(r"(.*?)(\d{1,2})", _bus_name(name or ""))
+    if not m or not m.group(1):
+        return None
+    pfx = m.group(1)
+    last = re.split(r"[_.\-]", pfx.rstrip("_.-"))[-1]
+    for fam, words in _BUS_NET_FAMILY.items():
+        if last in words:
+            return pfx, fam, int(m.group(2))
+    return None
+
+
+def _bus_reversals(nets: dict, comps: dict, table: dict):
+    """Yield (verdict, ref, prefix, family, members, confirm) for each part
+    whose indexed bus pins sit on 4 or more lines of one named bus:
+    'reversed' when net index + pin index is the same for every member,
+    'scrambled' when it is neither that nor in order (an offset byte lane,
+    nets D8..D15 on pins D0..D7, is in order). members are (net, net
+    index, pin, pin function, pin index); confirm names the other parts
+    that take the same nets in order. The last item is ('checked', n)."""
+    rows = table.get("mcus") or []
+    colours: dict[str, set] = {}
+    for members in nets.values():
+        for m in members:
+            pm = _BUS_PIN_RE.fullmatch(_bus_name(m.get("pinfunction") or ""))
+            if pm and pm.group(1) in "RGB":
+                colours.setdefault(m["ref"], set()).add(pm.group(1))
+    groups: dict[tuple, list] = {}
+    for name in sorted(nets):
+        got = _bus_net_index(name)
+        if not got:
+            continue
+        pfx, fam, idx = got
+        for m in nets[name]:
+            pm = _BUS_PIN_RE.fullmatch(_bus_name(m.get("pinfunction") or ""))
+            if not pm or _BUS_FAMILY[pm.group(1)] != fam:
+                continue
+            groups.setdefault((m["ref"], pfx, fam), []).append(
+                (name, idx, m["pin"], m.get("pinfunction"),
+                 int(pm.group(2))))
+
+    def readable(ref, fam):
+        c = comps.get(ref, {})
+        if _OB_CONN_RE.match(ref or "") or c.get("dnp"):
+            return False
+        name = f"{c.get('value') or ''} {(c.get('libsource') or ('', ''))[1]}"
+        if _GPIO_MODULE_RE.search(name) or _mcu_row(c, rows):
+            return False
+        if fam in "RGB":
+            return {"R", "G", "B"} <= colours.get(ref, set())
+        return True
+
+    in_order: dict[tuple, set] = {}
+    judged = []
+    for (ref, pfx, fam), mem in sorted(groups.items()):
+        if len({x[1] for x in mem}) < 4 or len({x[4] for x in mem}) \
+                != len(mem) or not readable(ref, fam):
+            continue
+        sums = {x[1] + x[4] for x in mem}
+        diffs = {x[1] - x[4] for x in mem}
+        if len(diffs) == 1:
+            in_order.setdefault((pfx, fam), set()).add(ref)
+            judged.append(None)
+        else:
+            judged.append(("reversed" if len(sums) == 1 else "scrambled",
+                           ref, pfx, fam, sorted(mem, key=lambda x: x[1])))
+    for item in judged:
+        if item:
+            verdict, ref, pfx, fam, mem = item
+            yield (verdict, ref, pfx, fam, mem,
+                   sorted(in_order.get((pfx, fam), set()) - {ref}))
+    yield "checked", len(judged), None, None, None, None
 
 
 _STOCK_SOT23_RE = re.compile(r"^Package_TO_SOT_SMD:SOT-23(-3)?(_|$)")
@@ -5319,6 +5420,37 @@ def audit(parsed: dict, constraints: dict,
           pair=pair, pins=[h["pin"] for h in hits],
           nets=[h["net"] for h in hits])
 
+    # 8c. a parallel bus wired end for end at one part (#1760): D0..D7
+    # nets on D7..D0 pins. An error when another part takes the same
+    # nets in order, so the two can't both be right.
+    bus_rows = load_mcu_pins() if mcu_pins is None else mcu_pins
+    bus_orders = 0
+    for verdict, ref, pfx, fam, mem, confirm in _bus_reversals(
+            nets, comps, bus_rows):
+        if verdict == "checked":
+            bus_orders = ref
+            continue
+        why = swaps_stated.get((ref, "bus")) or swaps_stated.get((ref, None))
+        if why:
+            swaps_as_stated.append(f"{ref} bus: {why}")
+            continue
+        said = ", ".join(f"{n} on {f}" for n, _, _, f, _ in mem)
+        if verdict == "scrambled":
+            not_judged.append(
+                f"bus_reversed on {ref} ({comps[ref].get('value')}): "
+                f"{pfx}* lines in no plain order ({said})")
+            continue
+        also = (f"; {', '.join(confirm)} take{'s' if len(confirm) == 1 else ''}"
+                f" the same lines in order" if confirm else "")
+        v("error" if confirm else "warning", "bus_reversed", mem[0][0],
+          [ref] + confirm,
+          f"{ref} ({comps[ref].get('value')}) has bus {pfx}* wired end for "
+          f"end: {said}{also}. A reversed data bus reads every byte "
+          f"mirrored; if it is meant (bits swapped back in firmware, or "
+          f"for routing), say so in constraints design_intent.swaps "
+          f"[{{ref: {ref}, pair: bus, why: ...}}]",
+          pins=[x[2] for x in mem], nets=[x[0] for x in mem])
+
     # 9. a stock SOT-23 transistor whose symbol pin order isn't the
     # package's: nearly every SOT-23 MOSFET is 1=G 2=S 3=D and every BJT
     # 1=B 2=E 3=C (errata corpus: oasis v0.2, Q_NMOS_GDS on SOT-23-3 put
@@ -6499,6 +6631,7 @@ def audit(parsed: dict, constraints: dict,
         "uart_flow_pairs_checked": flow_checked,
         "transceivers_checked": xcvr_checked,
         "connector_pairs_checked": pairs_checked,
+        "bus_orders_checked": bus_orders,
         "pin_contracts_checked": pc_checked,
         "supply_pins_judged": sr_checked,
     }

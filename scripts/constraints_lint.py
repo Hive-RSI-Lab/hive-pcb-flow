@@ -751,7 +751,7 @@ class _FileLint:
                         and (name != "modules" or (
                             isinstance(e.get("is"), str) and e["is"]))
                         and (name != "swaps"
-                             or e.get("pair", "cc") in ("cc", "lr"))
+                             or e.get("pair", "cc") in ("cc", "lr", "bus"))
                         for e in rows)
                 if not isinstance(val, dict) or set(val) - {
                         "modules", "bus_unread", "swaps"} or not (
@@ -762,7 +762,7 @@ class _FileLint:
                              f"{path}: design_intent must be {{modules: "
                              "[{ref: U1, is: <part>, why: text}], "
                              "bus_unread: [{net: N, why: text}], "
-                             "swaps: [{ref: U1, pair?: cc|lr, why: text}]}",
+                             "swaps: [{ref: U1, pair?: cc|lr|bus, why: text}]}",
                              path)
             elif key == "connector_pinouts":
                 # netlist_audit rule 37 (#1217): a connector's own pin
