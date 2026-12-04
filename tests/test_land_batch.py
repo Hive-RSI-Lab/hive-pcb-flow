@@ -1468,18 +1468,41 @@ XC6206 = [{"lcsc": c, "mpn": m, "brand": b, "package": p,
 
 
 @pytest.mark.parametrize("value, before, rows, fp, gate", [
-    ("STM32H743IGTx", "STM32H743IGT", H743, LQFP176_FP, None),
+    ("STM32H743IGTx", "STM32H743IGT", H743, LQFP176_FP, "C730182"),
     ("W9825G6KH-x", "W9825G6KH-", W9825,
      ("Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", 54), "other:placeholder_ambiguous"),
-    ("XC6206P33xMR", "XC6206P33", XC6206,
-     ("Package_TO_SOT_SMD:SOT-23", 3), "other:placeholder_no_listing"),
+    ("XC6206P33xMR", "XC6206P33", XC6206, ("Package_TO_SOT_SMD:SOT-23", 3), "C5446"),
 ])
 def test_placeholder_training_values(no_table, tmp_path, value, before, rows, fp, gate):
     hit, info, why = _placeholder_gate(value, before, tmp_path / "store", rows, [fp])
-    if gate is None:
-        assert hit["lcsc"] == "C730182" and "gate" not in info, why
+    if gate.startswith("C"):
+        assert hit["lcsc"] == gate and "gate" not in info, why
     else:
         assert hit is None and info["gate"] == gate, why
+
+
+# Torex's -G says RoHS only (XC6206 datasheet p.2), so XC6206P332MR-G is the
+# one filling of XC6206P33xMR. Planted: a -G under another maker, and another
+# suffix under Torex, are not marks and leave the Value with no filling.
+TOREX_ROW = {"lcsc": "C5446", "mpn": "XC6206P332MR-G", "brand": "Torex Semicon",
+             "package": "SOT-23-3L", "datasheet": "https://example.com/xc6206.pdf"}
+
+
+@pytest.mark.parametrize("value, before, row, lcsc", [
+    ("XC6206P33xMR", "XC6206P33", TOREX_ROW, "C5446"),                  # quiet twin
+    ("XC6206P33xMR", "XC6206P33", {**TOREX_ROW, "mpn": "XC6206P332MR-Q"}, None),
+    ("W9825G6KH-x", "W9825G6KH-",
+     {**W9825[0], "mpn": "W9825G6KH-6-G"}, None),                        # not Torex
+])
+def test_placeholder_drops_only_the_makers_own_rohs_mark(no_table, tmp_path, value,
+                                                         before, row, lcsc):
+    hit, info, why = _placeholder_gate(value, before, tmp_path / "store", [row],
+                                       [("Package_TO_SOT_SMD:SOT-23", 3)] if lcsc
+                                       else [("Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", 54)])
+    if lcsc:
+        assert hit["lcsc"] == lcsc and hit["placeholder"] == "2", why
+    else:
+        assert hit is None and info["gate"] == "other:placeholder_no_listing", why
 
 
 def test_a_placeholder_land_leaves_the_part_to_order_unresolved(stand_ins, no_table):
