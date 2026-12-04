@@ -64,16 +64,16 @@ MAZES = {
         warnings={"track_dangling": 31, "lib_footprint_issues": 2,
                   "silk_over_copper": 2}),
     "wlcsp49_0.4": dict(
-        passes=[{"routed": 42, "failed": 7}, {"routed": 3, "failed": 4},
-                {"failed": 4}],
-        before=49, after=4,
-        warnings={"track_dangling": 19, "silk_over_copper": 15,
+        passes=[{"routed": 45, "failed": 4}, {"routed": 1, "failed": 3},
+                {"failed": 3}],
+        before=49, after=3,
+        warnings={"track_dangling": 15, "silk_over_copper": 15,
                   "lib_footprint_issues": 2}),
     "fbga153_0.5": dict(
-        passes=[{"routed": 93, "failed": 60}, {"routed": 9, "failed": 51},
-                {"failed": 51}],
-        before=153, after=51,
-        warnings={"track_dangling": 111, "lib_footprint_issues": 2,
+        passes=[{"routed": 109, "failed": 44}, {"routed": 2, "failed": 42},
+                {"failed": 42}],
+        before=153, after=42,
+        warnings={"track_dangling": 106, "lib_footprint_issues": 2,
                   "silk_over_copper": 2}),
 }
 
@@ -111,23 +111,25 @@ def test_live_tfbga54_maze_finishes(tmp_path):
 
 
 @pytest.mark.smoke
-def test_live_wlcsp49_maze_stops_at_4_of_49(tmp_path):
-    """Smoke, not test-slow: 9 min on the loaded tower, one run. 91.8 % routed; pass
-    3 gains nothing, so the maze stops there. The 4 left are real work for the
-    escape or the router, not a goal. It was 41/3 routed and 5 left until
-    main's routing work of 2026-11 (#1403); before the maze kept its vias
-    out of their own net's SMD pads, 41/1/0 and 7 left."""
+def test_live_wlcsp49_maze_stops_at_3_of_49(tmp_path):
+    """Smoke, not test-slow: 9 min on the loaded tower, one run. 93.9 % routed; pass
+    3 gains nothing, so the maze stops there. The 3 left are real work for the
+    escape or the router, not a goal. It was 42/3 routed and 4 left until
+    main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 41/3
+    and 5 left until main's routing work of 2026-11 (#1403); before the maze
+    kept its vias out of their own net's SMD pads, 41/1/0 and 7 left."""
     _need_tools()
     payload = _maze(tmp_path, "wlcsp49_0.4", "--no-rip-board")
     _answers(payload, "wlcsp49_0.4", _kicad_version())
 
 
 @pytest.mark.smoke
-def test_live_fbga153_maze_stops_at_51_of_153(tmp_path):
-    """Smoke, not test-slow: 55 min on the loaded tower, one run. 66.7 % routed;
-    pass 3 gains nothing, so the maze stops there. The 51 left are real work for
-    the escape or the router, not a goal. It was 85/6 routed and 62 left
-    until main's routing work of 2026-11 (#1403)."""
+def test_live_fbga153_maze_stops_at_42_of_153(tmp_path):
+    """Smoke, not test-slow: 55 min on the loaded tower, one run. 72.5 % routed;
+    pass 3 gains nothing, so the maze stops there. The 42 left are real work for
+    the escape or the router, not a goal. It was 93/9 routed and 51 left until
+    main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 85/6 and
+    62 left until main's routing work of 2026-11 (#1403)."""
     _need_tools()
     payload = _maze(tmp_path, "fbga153_0.5", "--no-rip-board")
     _answers(payload, "fbga153_0.5", _kicad_version())
