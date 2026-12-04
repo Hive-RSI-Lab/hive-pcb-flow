@@ -69,7 +69,12 @@ takes the strike's charge with the regulator's output). Such a pin is
 recorded not judged ("supply pin, decoupled by C5") and listed in the
 report's not_judged; when the net's largest such C is at the floor, the
 note says so ("decoupled by C2 10nF, at the 10 nF floor"). A rail-named
-net with no C to ground stays judged.
+net with no C to ground stays judged. Across a jumper (G12): when the pin's
+own net has no such C, one hop across a two-pin jumper that its footprint
+or Value marks Bridged, Closed or Shorted is taken, onto a supply rail (by
+name, the rail classes, or a power_in / power_out pin on it), and that
+rail's C counts, with the same floor ("decoupled by C5, across closed JP2
+on +3V3"). Never across an open jumper, a resistor, a ferrite or a header.
 
 A two-way TVS (G10): a two-pin D part whose pins are named A1 / A2 (KiCad's
 D_TVS symbol, no K) with a voltage in its Value ("20V"), or whose listing
@@ -441,6 +446,47 @@ def open_jumper(fp: dict, ref: str) -> bool:
     if any(SHUT_RE.search(t) for t in marks):
         return False
     return any(OPEN_RE.search(t) for t in marks)
+
+
+def shut_jumper(fp: dict, ref: str) -> bool:
+    """A jumper that its footprint or Value marks closed: Bridged, Closed or
+    Shorted (G12, G11's marking test the other way round); never an open
+    one, and never a part with no jumper marking."""
+    value, lib = fp.get("value") or "", fp.get("lib") or ""
+    if not (JUMPER_RE.search(ref) or JUMPER_RE.search(value)
+            or JUMPER_RE.search(lib)):
+        return False
+    marks = [t for t in (value, lib.split(":")[-1])
+             if JUMPER_RE.search(t) or SHUT_RE.fullmatch(t.strip())]
+    return any(SHUT_RE.search(t) for t in marks)
+
+
+SUPPLY_PIN_TYPES = ("power_in", "power_out")
+
+
+def decoupled_across_jumper(bg, net: str, rails: set
+                            ) -> tuple[str, bool, str, str] | None:
+    """G12: decoupling one hop away, across a closed two-pin jumper onto a
+    supply rail (by name, the rail classes, or a power_in / power_out pin
+    on it): (C ref, at the floor, jumper ref, far net), or None. Only a
+    jumper marked closed is crossed, never an open one, a resistor, a
+    ferrite or a header, and only once."""
+    for p in sorted(bg.pads_of(net), key=lambda q: (len(q.ref), q.ref)):
+        fp = bg.footprints.get(p.ref) or {}
+        two = bg.pads_of(ref=p.ref)
+        if len(two) != 2 or not shut_jumper(fp, p.ref):
+            continue
+        far = next(q.net for q in two if q.number != p.number)
+        if not far or far == net or is_ground(far):
+            continue
+        if not (is_power(_leaf(far)) or far in rails
+                or any(q.pintype in SUPPLY_PIN_TYPES
+                       for q in bg.pads_of(far))):
+            continue
+        dcap = decoupling_cap(bg, far)
+        if dcap:
+            return dcap[0], dcap[1], p.ref, far
+    return None
 
 
 def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
@@ -1442,6 +1488,11 @@ def check(pcb: Path, constraints: dict | None = None,
                     continue
                 if power or is_power(_leaf(net)) or net in rails:
                     dcap = decoupling_cap(bg, net)
+                    via = None
+                    if not dcap:
+                        across = decoupled_across_jumper(bg, net, rails)
+                        if across:
+                            dcap, via = across[:2], across[2:]
                     if dcap:
                         dc, floor = dcap
                         why = f"supply pin, decoupled by {dc}"
@@ -1450,6 +1501,9 @@ def check(pcb: Path, constraints: dict | None = None,
                             # reviewer sees the weakest case
                             why += (f" {fps[dc].get('value')}, at the "
                                     f"{DECOUPLE_MIN_F * 1e9:g} nF floor")
+                        if via:
+                            why += f", across closed {via[0]} on {via[1]}"
+                            fact["supply_via"] = list(via)
                         fact.update(clamp=None, supply_pin=dc, not_judged=why)
                         not_judged.append(f"{ref} pin {cp.number} ({net}): "
                                           f"{why}")

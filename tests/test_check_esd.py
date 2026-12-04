@@ -1324,3 +1324,110 @@ def test_open_jumper_does_not_hide_a_direct_victim(tmp_path):
     payload, kinds = _run(_behind_jumper(tmp_path, SJ_OPEN,
                                          "SolderJumper_2_Open", direct=True))
     assert kinds == {"esd_unclamped"}
+
+
+# G12: a supply pin with no C on its own net is decoupled one hop away,
+# across a two-pin jumper marked Bridged, Closed or Shorted, onto a rail.
+def _across(tmp_path, lib: str, value: str, ref: str = "JP1",
+            far: str = "+3V3", cap: str | None = "100n",
+            pintype: str | None = None) -> Path:
+    """J1 pin 1 on 3V3_MCU to U2; `ref` (lib, value) from 3V3_MCU to `far`,
+    where U1 and C1 (cap) to GND sit; `pintype` on U1's pin if given."""
+    j = _fp("J1", "CONN", "5 10", [("1", 0, 0, "3V3_MCU"), ("2", 0, 2, "GND")])
+    u2 = _fp("U2", "MCU", "12 20", [("1", 0, 0, "3V3_MCU")])
+    jp = _fp_lib(ref, value, "15 10",
+                 [("1", 0, 0, "3V3_MCU"), ("2", 1.3, 0, far)], lib)
+    pt = f' (pintype "{pintype}")' if pintype else ""
+    u1 = (f'  (footprint "t:U1" (at 30 10) (layer "F.Cu")\n'
+          f'    (property "Reference" "U1" (at 0 0 0) (layer "F.SilkS"))\n'
+          f'    (property "Value" "MCU" (at 0 0 0) (layer "F.Fab"))\n'
+          f'    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") '
+          f'(net "{far}"){pt}))\n')
+    c = (_fp("C1", cap, "34 10", [("1", 0, 0, far), ("2", 1, 0, "GND")])
+         if cap else "")
+    return _pcb(tmp_path, j + u2 + jp + u1 + c + _seg(5, 10, 15, 10, "3V3_MCU")
+                + _seg(5, 10, 12, 20, "3V3_MCU")
+                + _seg(16.3, 10, 30, 10, far) + _seg(30, 10, 34, 10, far))
+
+
+def test_bridged_jumper_onto_decoupled_rail_clears(tmp_path):
+    # planted: J1 -> JP1 (bridged) -> +3V3 with 100 nF is a supply pin
+    payload, kinds = _run(_across(tmp_path, SJ_SHUT, "SolderJumper_2_Bridged"))
+    assert payload["status"] == "pass", kinds
+    line = payload["checked"][0]["lines"][0]
+    assert line["supply_pin"] == "C1"
+    assert line["supply_via"] == ["JP1", "+3V3"]
+    assert payload["not_judged"] == [
+        "J1 pin 1 (3V3_MCU): supply pin, decoupled by C1, "
+        "across closed JP1 on +3V3"]
+
+
+@pytest.mark.parametrize("lib,value", [
+    (SJ_SHUT, "JP"),                            # the footprint says bridged
+    ("t:pad2", "Jumper_Closed"),
+    ("t:pad2", "SolderJumper_2_Shorted"),
+])
+def test_closed_jumper_marked_any_way_clears(tmp_path, lib, value):
+    payload, kinds = _run(_across(tmp_path, lib, value))
+    assert payload["status"] == "pass", kinds
+
+
+@pytest.mark.parametrize("lib,value,ref", [
+    (SJ_OPEN, "SolderJumper_2_Open", "JP1"),               # open jumper
+    ("Resistor_SMD:R_0603_1608Metric", "0R", "R1"),        # a resistor
+    ("Inductor_SMD:L_0603_1608Metric", "FB 600R", "FB1"),  # a ferrite
+    ("Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+     "Conn_01x02", "J5"),                                  # a plain header
+    ("Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+     "Jumper", "JP1"),                                     # no closed mark
+])
+def test_not_crossed_unless_marked_closed(tmp_path, lib, value, ref):
+    # the same board with JP1 open, or a part in its place, stays judged
+    payload, kinds = _run(_across(tmp_path, lib, value, ref=ref))
+    assert kinds == {"esd_unclamped"}
+    assert "not_judged" not in payload
+
+
+@pytest.mark.parametrize("far,cap,pintype", [
+    ("LOGIC_IN", "100n", None),         # bridged onto a signal, not a rail
+    ("+3V3", "1n", None),               # the far C is below the floor
+    ("+3V3", None, None),               # no C across the jumper either
+    ("GND", "100n", None),              # ground is no rail to cross onto
+])
+def test_across_jumper_needs_a_decoupled_rail(tmp_path, far, cap, pintype):
+    payload, kinds = _run(_across(tmp_path, SJ_SHUT, "SolderJumper_2_Bridged",
+                                  far=far, cap=cap, pintype=pintype))
+    assert kinds == {"esd_unclamped"}
+
+
+def test_far_rail_by_its_supply_pin_and_the_floor(tmp_path):
+    # a far net named like a signal is a rail when a power_in pin is on it
+    payload, kinds = _run(_across(tmp_path, SJ_SHUT, "SolderJumper_2_Bridged",
+                                  far="MCU_SUPPLY", pintype="power_in"))
+    assert payload["status"] == "pass", kinds
+    payload, kinds = _run(_across(tmp_path, SJ_SHUT, "SolderJumper_2_Bridged",
+                                  far="MCU_SUPPLY"))
+    assert kinds == {"esd_unclamped"}
+    payload, kinds = _run(_across(tmp_path, SJ_SHUT, "SolderJumper_2_Bridged",
+                                  cap="10n"))
+    assert payload["not_judged"] == [
+        "J1 pin 1 (3V3_MCU): supply pin, decoupled by C1 10n, at the 10 nF "
+        "floor, across closed JP1 on +3V3"]
+
+
+def test_one_hop_only(tmp_path):
+    # JP1 bridged onto +3V3 with no C, JP2 bridged on to +3V3_B with 100 nF:
+    # the second hop is not taken
+    body = (_fp("J1", "CONN", "5 10", [("1", 0, 0, "3V3_MCU"),
+                                       ("2", 0, 2, "GND")])
+            + _fp("U2", "MCU", "12 20", [("1", 0, 0, "3V3_MCU")])
+            + _fp_lib("JP1", "SolderJumper_2_Bridged", "15 10",
+                      [("1", 0, 0, "3V3_MCU"), ("2", 1.3, 0, "+3V3")], SJ_SHUT)
+            + _fp_lib("JP2", "SolderJumper_2_Bridged", "20 10",
+                      [("1", 0, 0, "+3V3"), ("2", 1.3, 0, "+3V3_B")], SJ_SHUT)
+            + _fp("C1", "100n", "34 10", [("1", 0, 0, "+3V3_B"),
+                                          ("2", 1, 0, "GND")])
+            + _seg(5, 10, 15, 10, "3V3_MCU") + _seg(5, 10, 12, 20, "3V3_MCU")
+            + _seg(16.3, 10, 20, 10, "+3V3") + _seg(21.3, 10, 34, 10, "+3V3_B"))
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert kinds == {"esd_unclamped"}
