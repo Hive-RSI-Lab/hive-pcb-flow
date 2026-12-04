@@ -1363,10 +1363,99 @@ def test_a_code_that_reads_but_has_no_drawing_is_refused(no_table, tmp_path):
 
 def test_each_ti_outline_is_its_cited_drawings_numbers():
     """Every row names its drawing and is two rows of its pins."""
-    (brands, table, source), = lb.MAKER_OUTLINES
-    assert brands == ("texas instruments",) and "LM358" in source
+    (brands, table, source), = [m for m in lb.MAKER_OUTLINES
+                                if m[0] == ("texas instruments",)]
+    assert "LM358" in source
     for (code, pins), pkg in table.items():
         assert f"({code}00{pins:02d}A)" in pkg["name"] and pkg["pins"] == pins
+        assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
+
+
+# ------------------------------------------- Nexperia package outlines by code
+
+NX = {"lcsc": "C51", "mpn": "74ZZ14D,653", "brand": "Nexperia",
+      "package": "SOIC-14", "datasheet": "https://example.com/zz14.pdf"}
+SSOP14 = ("Package_SO:SSOP-14_5.3x6.2mm_P0.65mm", _two_rows(7, 7, 0.65, 7.0))
+SOIC16 = ("Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", _two_rows(8, 8, 1.27, 5.4))
+
+
+def test_nexperia_db_is_never_read_as_d(no_table, tmp_path):
+    """The prefix trap. Planted: a Value ending in D (74ZZ14D) listed only
+    as 74ZZ14DB,118: what it adds (B,118) is no Nexperia suffix, so nothing
+    is taken. Planted: DB (SSOP14, 0.65 mm) alone on SO14 pads is refused
+    by its pitch. Quiet twins: D,653 lands on SO14 pads with DB beside it,
+    and DB lands on SSOP14 pads."""
+    store = tmp_path / "store"
+    db = {**NX, "lcsc": "C52", "mpn": "74ZZ14DB,118", "package": "SSOP-14"}
+    hit, info = _gate("74ZZ14D", store, [db], [(SSOP14[0], 14)], [SSOP14])
+    assert hit is None and not info["gate"].startswith(("other:suffix", "other:code"))
+    hit, info = _gate("74ZZ14", store, [db], [(SOIC14[0], 14)], [SOIC14])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("74ZZ14", store, [NX, db], [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    hit, info = _gate("74ZZ14", store, [NX, db], [(SSOP14[0], 14)], [SSOP14])
+    assert hit["mpn"] == "74ZZ14DB,118" and "gate" not in info
+    _value_rows(store, "74ZZ14", [NX])
+    hit, why = lb.value_listing("74ZZ14", store, footprints=[(SOIC14[0], 14)],
+                                lands=[SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "-> SO14 (SOT108-1)" in why
+
+
+def test_nexperia_same_code_at_another_pin_count_is_another_drawing(no_table,
+                                                                     tmp_path):
+    """Planted: D listed in an SO16 on SO14 pads, and in an SO14 on SO16
+    pads, is refused pad count against pad count; D at 8 pins has no
+    drawing here. Quiet twin: D in an SO16 on SO16 pads lands."""
+    store = tmp_path / "store"
+    d16 = {**NX, "package": "SOIC-16"}
+    hit, info = _gate("74ZZ14", store, [d16], [(SOIC14[0], 14)], [SOIC14])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("74ZZ14", store, [NX], [(SOIC16[0], 16)], [SOIC16])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("74ZZ14", store, [d16], [(SOIC16[0], 16)], [SOIC16])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    hit, info = _gate("74ZZ14", store, [{**NX, "package": "SOIC-8"}],
+                      [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+
+
+@pytest.mark.parametrize("mpn, package", [
+    ("74ZZ14GM,132", "XSON-6"),       # GM reads, no drawing
+    ("74ZZ14BQ,115", "DHVQFN-14"),    # BQ: terminals on its ends too
+    ("74ZZ14DP,125", "TSSOP-8"),      # DP: SOT505-1 or -2, a listing can't say
+])
+def test_a_nexperia_code_that_reads_but_has_no_drawing_is_refused(no_table, tmp_path,
+                                                                   mpn, package):
+    """Planted: a code in Nexperia's grammar with no drawing in its
+    outlines is refused, whatever the pads; quiet twin D lands (above)."""
+    row = {**NX, "lcsc": "C53", "mpn": mpn, "package": package}
+    for fps, lands in (([(SOIC14[0], 14)], [SOIC14]), ([(SO8_FP, 8)], [SO8])):
+        hit, info = _gate("74ZZ14", tmp_path / "store", [row], fps, lands)
+        assert hit is None and info["gate"] == "other:code_no_drawing"
+
+
+def test_nexperia_packing_twins_and_nxp_brand_are_one_part(no_table, tmp_path):
+    """,653 and ,118 differ only in packing: one part, the lowest LCSC
+    listing; listed once under Nexperia and once under NXP it is still one
+    maker, not multi_maker."""
+    reel = {**NX, "lcsc": "C54", "mpn": "74ZZ14D,118"}
+    hit, info = _gate("74ZZ14", tmp_path / "store", [reel, NX],
+                      [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    nxp = {**reel, "brand": "NXP Semicon"}
+    hit, info = _gate("74ZZ14", tmp_path / "store", [nxp, NX],
+                      [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    assert not hit.get("multi_maker")
+
+
+def test_each_nexperia_outline_is_its_cited_drawings_numbers():
+    """Every row names its SOT drawing and is two rows of its pins."""
+    (brands, table, source), = [m for m in lb.MAKER_OUTLINES
+                                if m[0] == ("nexperia", "nxp")]
+    assert "74HC_HCT14" in source
+    for (code, pins), pkg in table.items():
+        assert "(SOT" in pkg["name"] and pkg["pins"] == pins
         assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
 
 

@@ -415,15 +415,27 @@ ESPRESSIF_FITS = tuple(f"-{c}" for c in (
     "N4", "N8", "N16", "N32", "H4", "N4R2", "N8R2", "N16R2", "H4R2",
     "N4R8", "N8R8", "N16R8", "N16R16V", "N32R8V"))
 ESPRESSIF_MODULES = ("-1", "-1U", "-2", "-2U", "-02", "-02U", "-32E", "-32UE")
+# Nexperia: the three digits after the comma are the packing option, the
+# 12NC's last three (74HC14D,652 bulk, ,653 13" reel: the 74HC14D product
+# page; SOT108-1_118 packing sheet rev 6: 12NC ending 118 or 653).
+NEXPERIA_PACKING = tuple(f",{n}" for n in (
+    "115", "118", "125", "132", "135", "165", "215", "235", "315",
+    "518", "551", "652", "653"))
+# Nexperia package codes, from the Ordering information tables (type
+# number, package, version) of its logic datasheets (https://assets.
+# nexperia.com/documents/data-sheet/): 74HC_HCT14 rev 10 (D, PW, BQ; DB
+# in rev 8), 74HC_HCT595 rev 12 (BZ), 74LVC1G04 rev 18.1 (GW, GV, GM, GN,
+# GS, GX, GZ), 74LVC2G125 rev 19 (DP, DC, GT). -Q100 is another product
+# (74HC_HCT14_Q100, AEC-Q100), so not here.
+NEXPERIA_PACKAGES = ("D", "DB", "PW", "DP", "DC", "BQ", "BZ", "GW", "GV",
+                     "GM", "GN", "GS", "GX", "GZ", "GT")
 PACKING = (
     (("stmicroelectronics", "st"), ("TR",), None),
     (("texas instruments",), ("R", "T"), TI_PACKAGES),
     (("analog devices",), ("-REEL", "-REEL7", "-RL", "-RL7"), None),
     (("diodes",), ("-7", "-13"), None),
     (("renesas", "intersil"), ("-T", "-T7", "-T13"), None),
-    (("nexperia", "nxp"), tuple(f",{n}" for n in (
-        "115", "118", "125", "132", "135", "165", "215", "235", "315",
-        "518", "551", "653")), None),
+    (("nexperia", "nxp"), NEXPERIA_PACKING, None),
     (("espressif",), ESPRESSIF_FITS, ESPRESSIF_MODULES),
 )
 # brands that are a distributor's or assembler's own listing, not a maker
@@ -501,6 +513,10 @@ SUFFIX_GRAMMARS = (
     (("texas instruments",),
      (("", "I"), TI_PACKAGES, ("", "R", "T"), ("", "E4", "G4")),
      "TI SLYB236; datasheet Package Option Addendum"),
+    # Nexperia: the package code, then the packing option (NEXPERIA_PACKING)
+    (("nexperia", "nxp"),
+     (("",), NEXPERIA_PACKAGES, ("", *NEXPERIA_PACKING), ("",)),
+     "Nexperia datasheets' Ordering information; 74HC14D product page"),
     # ADI, each data sheet's Ordering Guide (www.analog.com/media/en/
     # technical-documentation/data-sheets/, read at web.archive.org):
     # AD724: JR, JR-REEL, JR-REEL7 (R-16 SOIC); AD7243 rev B: ANZ, BNZ (N-16
@@ -599,14 +615,16 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
     if not rows:
         return None, ""
     # brand equals maker: a Value another maker also lists (second-sourced,
-    # LM358) has no one maker whose grammar it is
+    # LM358) has no one maker whose grammar it is; brands one grammar names
+    # as aliases (Nexperia and NXP, whose logic it was) are one maker
     makers = dsresolve.load_makers()
     who = set()
     for h, _ in _family_rows(value, hits):
         brand = (h.get("brand") or "").strip()
         if brand and brand not in NOT_MAKERS:
-            m, _ = dsresolve.maker_of(h.get("mpn"), brand, makers)
-            who.add(m["name"] if m else brand.lower())
+            alias = next((b for b, _, _ in SUFFIX_GRAMMARS if _brand_in(h, b)), None)
+            m, _ = (None, None) if alias else dsresolve.maker_of(h.get("mpn"), brand, makers)
+            who.add(alias or (m["name"] if m else brand.lower()))
     if len(who) > 1:
         return None, ""
     # a maker with outlines (MAKER_OUTLINES): each listing's drawn package
@@ -948,6 +966,46 @@ MAKER_OUTLINES = (
      },
      "TI Package Outline pages: LM358, SN74HC14, SN74HC595, PCM5102A, "
      "SN74LVC1G04, SN74LVC2G04"),
+    # Nexperia datasheets' Package outline figures (https://assets.nexperia.
+    # com/documents/data-sheet/<part>.pdf), each version's e, E, HE, D:
+    # 74HC_HCT14 rev 10: SOT108-1 (SO14, Fig 14) e 1.27, E 3.8-4.0, HE
+    # 5.8-6.2, D 8.55-8.75; SOT402-1 (TSSOP14, Fig 15) e 0.65, E 4.3-4.5, HE
+    # 6.2-6.6, D 4.9-5.1. 74HC_HCT595 rev 12: SOT109-1 (SO16, Fig 12) as
+    # SOT108-1 but D 9.8-10.0; SOT403-1 (TSSOP16, Fig 13) as SOT402-1.
+    # 74HC_HCT245 rev 9: SOT163-1 (SO20, Fig 6) e 1.27, E 7.4-7.6, HE
+    # 9.97-10.63, D 12.6-13.0; SOT360-1 (TSSOP20, Fig 7) e 0.65, E 4.3-4.5,
+    # HE 6.2-6.6, D 6.4-6.6. DB, dropped from current revisions: 74HC_HCT14
+    # rev 8 SOT337-1 (SSOP14, Fig 17) and 74HC_HCT595 rev 10 SOT338-1
+    # (SSOP16, Fig 16) e 0.65, E 5.2-5.4, HE 7.6-7.9, D 6.0-6.4; 74LVC541A
+    # rev 4 SOT339-1 (SSOP20, Fig 9) D 7.0-7.4. 74LVC1G04 rev 18.1:
+    # SOT353-1 (TSSOP5, Fig 6) e 0.65, E 1.15-1.35, HE 1.8-2.4, D 1.8-2.2;
+    # SOT753 (SC-74A, Fig 7) e 0.95, E 1.3-1.7, HE 2.5-3.0, D 2.7-3.1.
+    # 74LVC2G04 rev 13: SOT363-2 (TSSOP6, Fig 6) as SOT353-1; SOT457
+    # (SC-74, Fig 7) as SOT753. 74LVC2G125 rev 19: SOT765-1 (VSSOP8, Fig 7)
+    # e 0.5, E 2.2-2.4, HE 3.0-3.2, D 1.9-2.1. Not taken: DP, whose
+    # SOT505-2 (Fig 6, HE 3.9-4.1) no common land fits (KiCad's TSSOP-8
+    # 3x3, drawn from SOT505-1, has its rows 4.3 mm apart) and a listing
+    # does not say which; BQ (DHVQFN), with terminals on its ends as well
+    # as its sides, not two rows; and D or PW at 8 pins, with no drawing.
+    (("nexperia", "nxp"), {
+        ("D", 14): _pkg("SO14 (SOT108-1)", 14, (7, 7), 1.27, (3.8, 6.2), (3.9, 8.65)),
+        ("D", 16): _pkg("SO16 (SOT109-1)", 16, (8, 8), 1.27, (3.8, 6.2), (3.9, 9.9)),
+        ("D", 20): _pkg("SO20 (SOT163-1)", 20, (10, 10), 1.27, (7.4, 10.63), (7.5, 12.8)),
+        ("PW", 14): _pkg("TSSOP14 (SOT402-1)", 14, (7, 7), 0.65, (4.3, 6.6), (4.4, 5.0)),
+        ("PW", 16): _pkg("TSSOP16 (SOT403-1)", 16, (8, 8), 0.65, (4.3, 6.6), (4.4, 5.0)),
+        ("PW", 20): _pkg("TSSOP20 (SOT360-1)", 20, (10, 10), 0.65, (4.3, 6.6), (4.4, 6.5)),
+        ("DB", 14): _pkg("SSOP14 (SOT337-1)", 14, (7, 7), 0.65, (5.2, 7.9), (5.3, 6.2)),
+        ("DB", 16): _pkg("SSOP16 (SOT338-1)", 16, (8, 8), 0.65, (5.2, 7.9), (5.3, 6.2)),
+        ("DB", 20): _pkg("SSOP20 (SOT339-1)", 20, (10, 10), 0.65, (5.2, 7.9), (5.3, 7.2)),
+        ("DC", 8): _pkg("VSSOP8 (SOT765-1)", 8, (4, 4), 0.50, (2.2, 3.2), (2.3, 2.0)),
+        ("GW", 5): _pkg("TSSOP5 (SOT353-1)", 5, (3, 2), 0.65, (1.15, 2.4), (1.25, 2.0)),
+        ("GW", 6): _pkg("TSSOP6 (SOT363-2)", 6, (3, 3), 0.65, (1.15, 2.4), (1.25, 2.0)),
+        ("GV", 5): _pkg("SC-74A (SOT753)", 5, (3, 2), 0.95, (1.3, 3.0), (1.5, 2.9)),
+        ("GV", 6): _pkg("SC-74 (SOT457)", 6, (3, 3), 0.95, (1.3, 3.0), (1.5, 2.9)),
+     },
+     "Nexperia Package outline figures: 74HC_HCT14 rev 10 and 8, 74HC_HCT595 "
+     "rev 12 and 10, 74HC_HCT245 rev 9, 74LVC541A rev 4, 74LVC1G04 rev 18.1, "
+     "74LVC2G04 rev 13, 74LVC2G125 rev 19"),
 )
 ROW_TOL_MM = 0.2     # pads within this across a row are one row
 PITCH_TOL_MM = 0.03  # a footprint's pitch against the drawing's
