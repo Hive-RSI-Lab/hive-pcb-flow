@@ -63,12 +63,35 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     ("TO-220", r"TO-?220", "tht", None),
     ("TO-92", r"TO-?92", "tht", 3),
     ("TO-247", r"TO-?247", "tht", None),
-    ("DIP", r"(?<![A-Z])P?DIP-?(\d+)", "tht", None),
+    # ceramic DIPs (CDIP, CERDIP) take the plastic DIP's land; a gull-wing
+    # SMDIP is its own surface-mount land
+    ("DIP", r"(?<![A-Z])(?:P|C|CER)?DIP-?(\d+)", "tht", None),
+    ("SMDIP", r"(?<![A-Z])SMDIP-?(\d+)", "smd", None),
+    # J-lead PLCC (a socket footprint for one is no PLCC land), leadless
+    # LCC (LCC-LGA too), LGA and the HLGA: each its own family, never
+    # one another's, and read only with a pin count
+    ("PLCC", r"(?<![A-Z])PLCC-?(\d+)(?!.*SOCKET)", "smd", None),
+    ("LCC", r"(?<![A-Z])LCC(?:-LGA)?-?(\d+)", "smd", None),
+    ("HLGA", r"(?<![A-Z])HLGA-?(\d+)", "smd", None),
+    ("LGA", r"(?<![A-Z])LGA-?(\d+)", "smd", None),
+    # TSOP type I has its leads on the short sides, type II on the long
+    ("TSOP-II", r"(?<![A-Z])TSOP-?II-?(\d+)", "smd", None),
+    ("TSOP-I", r"(?<![A-Z])TSOP-?I-?(\d+)", "smd", None),
     ("QFP", r"(?<![A-Z])[LTPHV]?QFP-?(\d+)", "smd", None),
-    ("NOLEAD", r"(?<![A-Z])[VWUXTLH]?(?:QFN|DFN|SON)-?(\d+)", "smd", None),
+    # no-lead bodies under their makers' names: HVQFN, UFQFPN (ST), LFCSP
+    # (ADI), MLP, ODFN
+    ("NOLEAD", r"(?<![A-Z])(?:[VWUXTLH]{1,2}|O)?(?:QFN|DFN|SON)-?(\d+)"
+     r"|(?<![A-Z])[UVW]?F?QFPN-?(\d+)|(?<![A-Z])LFCSP-?(\d+)"
+     r"|(?<![A-Z])MLP[DQ]?-?(\d+)", "smd", None),
+    # TI's SO PowerPAD is the SOIC body with an exposed pad
+    ("SO", r"(?<![A-Z])SO-?POWERPAD-?(\d+)", "smd", None),
     ("SO", r"(?<![A-Z])(?:HTS|TS|VS|HS|QS|HT|E|H|T|V|M|S|Q|U)?SO(?:IC|P)?-?(\d+)", "smd",
      None),
-    ("BGA", r"(?<![A-Z])[FTUV]?BGA-?(\d+)", "smd", None),
+    # wafer-level bumps with no substrate (WLCSP, TI's DSBGA) are not a
+    # ball grid on a substrate (VFBGA, TFBGA, CABGA), whatever the pitch
+    ("WLCSP", r"(?<![A-Z])(?:WLCSP|DSBGA)-?(\d+)", "smd", None),
+    ("BGA", r"(?<![A-Z])(?:[FTUVLWX]F|CA|FC|[FTUVP])?BGA-?(\d+)", "smd",
+     None),
 ]
 _ALIASES = {"SOT-25": 5, "SOT-753": 5, "SC-74A": 5, "SOT-26": 6,
             "SOT-457": 6, "SC-74": 6, "SOT-323": 3, "SOT-353": 5,
@@ -142,7 +165,8 @@ def describe(name: str | None) -> dict:
         groups = [g for g in m.groups() if g]
         if fam in ("SOT-23", "SC-70"):
             out["pins"] = _count(m.group(0)) or pins
-        elif groups and fam in ("DIP", "QFP", "NOLEAD", "SO", "BGA"):
+        elif groups and fam not in ("SOT-223", "SOT-89", "TO-252",
+                                       "TO-263", "TO-220", "TO-247"):
             out["pins"] = int(groups[0])
         else:
             out["pins"] = pins
@@ -242,7 +266,8 @@ def compare(part: dict, fp: dict, fp_pads: int | None = None) -> list[str]:
             if pw and fw and abs(pw - fw) > 0.8:
                 why.append(f"the part's body is {width_class(pw)} wide, the "
                            f"footprint's {width_class(fw)}")
-        if part["family"] in ("NOLEAD", "QFP") and part["body"] \
+        if part["family"] in ("NOLEAD", "QFP", "PLCC", "LCC", "LGA",
+                              "HLGA") and part["body"] \
                 and fp["body"]:
             a, b = sorted(part["body"]), sorted(fp["body"])
             if any(x is None for x in a + b) or \
