@@ -58,7 +58,11 @@ Spec (every key but id and analyses optional):
                 measures): it passes only if both pass, is a finding only
                 if both fail, and, when they straddle the bound, is
                 reported, not judged (in result "reported_checks", with a
-                note naming the end that failed)
+                note naming the end that failed). "report": "why" makes
+                a bound that can pass but never be a finding: failed, it
+                is reported, not judged, with that why and how far over
+                its bound it is in its note (a measure lost at nominal
+                is still a finding)
     models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
     assumed     ["what was not read from the design", ...]
 
@@ -86,8 +90,9 @@ Result:
      (the worse, the failed or the lost one), "each": both ends' "nom",
      "min", "max", "margin", "ok"; an end whose measure did not come back
      makes the check a finding, as a lost measure is),
-     "reported_checks"?: [checks whose ends straddled their bound; a
-     result with one, and no finding or unjudged check, is "reported"],
+     "reported_checks"?: [checks whose ends straddled their bound, or
+     that failed a "report" bound ("reported": true); a result with
+     one, and no finding or unjudged check, is "reported"],
      "nominal": {measure: value}, "spread": eng.tolerance rows,
      "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
      "converge"?: {"retried", "rescued", "fallback"?, "false_point"?,
@@ -685,6 +690,20 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
     return c
 
 
+def _how_far(c: dict) -> str:
+    """How far a failed check is past its bound, for a reported note: its
+    worst over its bound (or its bound over its worst, under a min), when
+    both are positive numbers."""
+    hb, lb, hi, lo = (c.get(k) for k in ("hi_bound", "lo_bound", "max",
+                                         "min"))
+    num = (int, float)
+    if isinstance(hb, num) and isinstance(hi, num) and hi > hb > 0:
+        return f"; at worst {hi / hb:.3g}x its bound"
+    if isinstance(lb, num) and isinstance(lo, num) and lb > lo > 0:
+        return f"; at worst its bound is {lb / lo:.3g}x it"
+    return ""
+
+
 def _join_ends(c: dict, c2: dict, e: dict) -> dict:
     """One check from the same bound at the two ends of a range (c at the
     first, c2 at the second): a pass only if both pass, a finding only if
@@ -823,9 +842,17 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
         c = check(b, b["measure"])
         if b.get("ends"):
             c = _join_ends(c, check(b, b["ends"]["measure"]), b["ends"])
-            if c.get("straddle"):
-                straddled.append(c)
-                continue
+        ends = c.get("ends") or {}
+        if b.get("report") and c["ok"] is False and not any(
+                x.get("nom") is None for x in [c, *ends.get("each", [])]
+        ) and not any(run.missing.get(m) for m in (
+                c["measure"], ends.get("measure"))):
+            c.update(ok=None, reported=True, note=(
+                f"reported, not judged: {b['report']}{_how_far(c)}"
+                + (f" ({c['note']})" if c.get("note") else "")))
+        if c.get("straddle") or c.get("reported"):
+            straddled.append(c)
+            continue
         checks.append(c)
     if straddled:
         out["reported_checks"] = straddled

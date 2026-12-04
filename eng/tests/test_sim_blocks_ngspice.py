@@ -267,11 +267,15 @@ def test_esd_array_on_a_small_rail_is_a_finding():
     pin's own diodes to its 3.3 V supply share the charge by an r_on
     nobody gave, so the rail is judged as if it took all of it. The pin
     sits on the line itself, so its diodes take amps at both ends of the
-    r_on range: that is a finding too (#1684)."""
+    r_on range: over its HBM peak at the low end, under it at the high
+    (#1725: its second peak, 10 to 400 ns, against the HBM's stand-in for
+    its 100 ns TLP It2), so reported, not judged."""
     out = _array_on_rail(1e-6, {"node": "L", "rail": 3.3})
     assert out["status"] == "finding"
     bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
-    assert bad == {"esd__5v_vend_max", "esd_iic_pk"}, out["checks"]
+    assert bad == {"esd__5v_vend_max"}, out["checks"]
+    (c,) = _iic(out)
+    assert c["ok"] is None and c["straddle"]
     assert out["nominal"]["esd__5v_vend_max"] == pytest.approx(
         5.0 + 8 * protect.ESD_Q_PER_KV / 1e-6)
 
@@ -282,8 +286,9 @@ def test_esd_array_the_issue_s_own_case():
     rail keeps the strike's charge, 5 V + Q/C, and that is a finding. The
     datasheet's 17 V is at 5 A 8/20 (the test above), not at the 30 A
     peak of an 8 kV strike: the line's peak here is reported. The IC's
-    pin on the bare line takes more than its HBM peak at both ends of the
-    r_on range (#1684)."""
+    pin on the bare line: its first peak, over its HBM peak at both ends
+    of the r_on range with no VF-TLP current given, is reported; its
+    second straddles its HBM peak (#1725)."""
     out = _array_on_rail(1e-6, {"node": "L", "rail": 5.0,
                                 "rail_node": "+5V"}, esl=None)
     assert "run_errors" not in out, out.get("run_errors")
@@ -292,7 +297,13 @@ def test_esd_array_the_issue_s_own_case():
     assert n["esd__5v_vend"] - 5.0 == pytest.approx(q / 1e-6, rel=0.15)
     assert out["status"] == "finding"
     bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
-    assert bad == {"esd__5v_vend", "esd_iic_pk"}, out["checks"]
+    assert bad == {"esd__5v_vend"}, out["checks"]
+    (c,) = _iic(out)
+    assert c["ok"] is None and c["straddle"]
+    (c,) = [c for c in out["reported_checks"]
+            if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is None and c["reported"] and "vf_it2_a" in c["note"]
+    assert n["esd_iic_pk"] > 10
 
 
 def _pin_behind(r, **prot):
@@ -311,16 +322,17 @@ def _pin_behind(r, **prot):
 
 def _iic(out):
     return [c for c in out["checks"] + out.get("reported_checks", [])
-            if c["measure"] == "esd_iic_pk"]
+            if c["measure"] == "esd_iic_tlp"]
 
 
 def test_esd_pin_judged_across_its_r_on_range():
     """#1684: the pin's diodes are judged at both ends of R_ON_ENDS, each
-    end's source in the note. 50 ohm keeps the pin under its 2 kV HBM
-    peak (1.33 A) even at 1.15 ohm: a pass. 10 ohm is over it even at
-    11.3 ohm: a finding. 40 ohm straddles (about 1.46 A at the low end,
-    1.18 A at the high): reported, not judged, naming the end that
-    failed."""
+    end's source in the note. #1725: like with like, the strike's second
+    peak (TLP_FROM to the run's end) against the pin's 100 ns TLP It2, its HBM
+    peak (1.33 A at 2 kV) when none is given. 50 ohm keeps the pin under
+    it even at 1.15 ohm: a pass. 5 ohm straddles (about 1.67 A at the low
+    end, 0.66 A at the high): reported, not judged, naming the end that
+    failed. 3 ohm against a 0.5 A It2 is over it at both: a finding."""
     lo, hi = protect.R_ON_ENDS
     out = _pin_behind(50)
     (c,) = _iic(out)
@@ -329,20 +341,122 @@ def test_esd_pin_judged_across_its_r_on_range():
     assert "SLAA530B" in c["ends"]["what"] and "Ward" in c["ends"]["what"]
     # the pass says what it assumed: the HBM and the range, with sources
     assert "assumed" in c["why"] and c["ends"]["what"] in c["why"]
-    out = _pin_behind(10)
+    win = f"{protect.TLP_FROM * 1e9:g} to {protect.ESD_END * 1e9:g} ns"
+    assert win in c["why"] and "TLP" in c["why"]
+    out = _pin_behind(5)
+    assert not any(c["measure"] == "esd_iic_tlp" for c in out["checks"])
     (c,) = _iic(out)
-    assert c["ok"] is False and out["status"] == "finding"
-    assert out["nominal"]["esdhi_iic_pk"] > 4 / 3
-    out = _pin_behind(40)
-    assert not any(c["measure"] == "esd_iic_pk" for c in out["checks"])
-    (c,) = out["reported_checks"]
     assert c["ok"] is None and c["straddle"]
     assert out["status"] == "reported"  # the other bounds pass: not a pass
-    assert out["nominal"]["esd_iic_pk"] > 4 / 3 > out["nominal"][
-        "esdhi_iic_pk"]
+    assert out["nominal"]["esd_iic_tlp"] > 4 / 3 > out["nominal"][
+        "esdhi_iic_tlp"]
     assert c["note"].startswith(
         f"reported, not judged: fails at r_on {lo:g} ohm, passes at "
         f"r_on {hi:g} ohm")
+    out = _pin_behind(3, it2_a=0.5)
+    (c,) = _iic(out)
+    assert c["ok"] is False and out["status"] == "finding"
+    assert c["hi_bound"] == 0.5 and "It2 0.5 A" in c["why"]
+    assert out["nominal"]["esdhi_iic_tlp"] > 0.5
+
+
+def test_esd_pin_first_peak_judged_only_by_its_vf_tlp_current():
+    """#1725: the ~1 ns first peak is a VF-TLP stress an HBM rating does
+    not describe. With no vf_it2_a it passes under the 100 ns limit (a
+    pin fails a ~1 ns pulse at a higher current) and over it is reported,
+    never a finding: 10 ohm, whose first peak (4.9 A at the low r_on, 2.7
+    A at the high) the old HBM bound called a finding, passes on its
+    second peak and is reported on its first. Given vf_it2_a, the peak is
+    judged across the range against it."""
+    out = _pin_behind(10)
+    assert out["status"] == "reported", out["checks"]
+    assert all(c["ok"] for c in out["checks"])
+    (c,) = out["reported_checks"]
+    assert c["measure"] == "esd_iic_pk" and c["reported"]
+    assert c["hi_bound"] == pytest.approx(4 / 3)
+    assert c["ends"]["measure"] == "esdhi_iic_pk"
+    assert "vf_it2_a" in c["note"]
+    assert any("vf_it2_a" in a for a in out["assumed"]), out["assumed"]
+    out = _pin_behind(50)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is True and out["status"] == "pass"
+    out = _pin_behind(10, vf_it2_a=1.0)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is False and c["hi_bound"] == 1.0
+    assert c["ends"]["measure"] == "esdhi_iic_pk"
+    assert not any("vf_it2_a" in a for a in out["assumed"])
+    out = _pin_behind(10, vf_it2_a=100.0)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is True
+
+
+def _pin_behind_l(l, **prot):
+    """#1725 review: the pin P behind a series inductor l, which delays
+    and widens its current, the array's rail on 100 uF."""
+    return run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "P", "rail": 3.3, **prot},
+        "parts": [{"ref": "L1", "kind": "L", "nodes": ["L", "P"],
+                   "value": l}],
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": "+5V"}],
+        "rails": [{"node": "+5V", "v": 5.0, "c": 100e-6, "vmax": 5.5}],
+        "v_work": 5.0, "esd": {"kv": 8}, "surge": None})
+
+
+def test_esd_pin_current_still_rising_at_the_run_s_end_is_reported(
+        monkeypatch):
+    """#1725 review: 2.2 uH into a 1.15 ohm pin with It2 0.66 A. Run to
+    150 ns its current is still rising at the end (its peak unseen), so
+    the pin is reported, not passed, though its window max (0.33 A) and
+    I2t are under the It2. Run to ESD_END its peak is seen and passes."""
+    def tend(out):
+        (c,) = [c for c in out["checks"] + out.get("reported_checks", [])
+                if c["measure"] == "esd_iic_tend"]
+        return c
+    monkeypatch.setattr(protect, "ESD_END", 150e-9)
+    out = _pin_behind_l(2.2e-6, it2_a=0.66, r_on=1.15)
+    assert out["nominal"]["esd_iic_tend"] > protect.TLP_RISING
+    c = tend(out)
+    assert c["ok"] is None and c["reported"] and "150 ns" in c["note"]
+    assert all(c["ok"] for c in out["checks"]), out["checks"]
+    assert out["status"] == "reported"
+    monkeypatch.undo()
+    out = _pin_behind_l(2.2e-6, it2_a=0.66, r_on=1.15)
+    assert tend(out)["ok"] is True and out["status"] == "pass"
+    # a pin whose current has passed its peak by the run's end: judged
+    (c,) = [c for c in _pin_behind(50)["checks"]
+            if c["measure"] == "esd_iic_tend"]
+    assert c["ok"] is True
+    # #1725 review: a pin behind 1 Mohm never turns its diodes on; its
+    # leakage is flat to the end, not rising, and passes as on main
+    out = _pin_behind(1e6)
+    assert out["nominal"]["esd_iic_tlp"] < 1e-9
+    assert out["nominal"]["esd_iic_tend"] < 0.01
+    assert out["status"] == "pass", out.get("reported_checks")
+
+
+def test_esd_pin_wide_pulse_judged_by_its_i2t_too():
+    """#1725 review: 680 nH into a 1.15 ohm pin with It2 1.0 A widens its
+    current: its peak (0.95 A) is under the It2, but its I2t over the
+    window is a 100 ns rectangle of about 1.06 A. A wider pulse needs
+    somewhat more energy than the TLP's to fail a pin (Wunsch-Bell), so
+    that is reported, not judged, saying how far over, never a finding.
+    The I2t of 50 ohm's narrow pulse, under the limit, passes."""
+    out = _pin_behind_l(680e-9, it2_a=1.0, r_on=1.15)
+    n = out["nominal"]
+    assert n["esd_iic_tlp"] < 1.0 < n["esd_iic_t100"] < 1.2
+    assert n["esd_iic_t100"] == pytest.approx(
+        math.sqrt(max(n["esd_iic_i2t_p"], n["esd_iic_i2t_n"])
+                  / protect.TLP_WIDTH))
+    assert all(c["ok"] for c in out["checks"]), out["checks"]
+    (c,) = out["reported_checks"]
+    assert c["measure"] == "esd_iic_t100" and c["reported"]
+    assert "Wunsch-Bell" in c["note"] and "x its bound" in c["note"]
+    assert out["status"] == "reported"
+    out = _pin_behind(50)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_t100"]
+    assert c["ok"] is True and out["nominal"]["esd_iic_t100"] < 0.5
 
 
 def test_esd_pin_r_on_range_none_is_reported():
@@ -350,8 +464,9 @@ def test_esd_pin_r_on_range_none_is_reported():
     current is reported, never judged; the range's own deck is not run."""
     out = _pin_behind(10, r_on_range=None)
     assert not _iic(out)
-    assert "esdhi_iic_pk" not in out["nominal"]
+    assert "esdhi_iic_tlp" not in out["nominal"]
     assert out["nominal"]["esd_iic_pk"] > 4 / 3
+    assert out["nominal"]["esd_iic_tlp"] > 0
 
 
 def test_esd_pin_given_range_names_its_source_and_given_r_on_no_range():

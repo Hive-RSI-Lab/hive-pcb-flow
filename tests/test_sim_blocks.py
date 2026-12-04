@@ -617,6 +617,15 @@ def test_esd_array_bench_pieces():
         q += (f(t) + f(t + h)) / 2 * h / 4  # the expr is at 4 kV
         t += h
     assert q == pytest.approx(protect.ESD_Q_PER_KV, rel=0.01)
+    # #1725: the TLP window reads the second peak, near "2 A TLP for 1 kV"
+    # (TI SBOA304), not the first (3.73 A/kV at 1.46 ns in this fit)
+    n = 1400
+    win = [f(protect.TLP_FROM + k * (protect.ESD_END - protect.TLP_FROM)
+             / n) / 4 for k in range(n + 1)]
+    assert max(win) == pytest.approx(2.24, abs=0.02)
+    first = max((f(k * 1e-11) / 4, k * 1e-11) for k in range(300))
+    assert first[0] == pytest.approx(3.73, abs=0.01)
+    assert first[1] == pytest.approx(1.46e-9, abs=0.02e-9)
     assert protect.steer_vf(1e-3) == pytest.approx(0.533, abs=0.002)
     assert protect.steer_vf(10) == pytest.approx(
         0.025693 * math.log(1e13) + 5, rel=1e-6)
