@@ -257,6 +257,76 @@ def test_spice_checks_at_corners(tmp_path):
     assert rc["score"] == 0.5
 
 
+def _ntc(tmp_path, low_side):
+    """An NTC front end: 10k bias, 15k + 4.7u filter to /NTC_OUT, the NTC
+    off-board on J1.  High side: the bias from +3V3 and the NTC to GND.
+    Low side: the NTC from +3V3 and the bias to GND."""
+    bias, j1 = (("/NTC_DIV", "GND"), ("+3V3", "/NTC_DIV")) if low_side \
+        else (("+3V3", "/NTC_DIV"), ("/NTC_DIV", "GND"))
+    nets = {"+3V3": ["J2.1"], "/NTC_DIV": ["R2.1"],
+            "/NTC_OUT": ["R2.2", "C1.1", "J2.3"],
+            "GND": ["C1.2", "J2.2", "C2.2"]}
+    nets["+3V3"].append("C2.1")
+    for pin, net in zip(("R1.1", "R1.2"), bias):
+        nets[net].append(pin)
+    for pin, net in zip(("J1.1", "J1.2"), j1):
+        nets[net].append(pin)
+    return _netlist(tmp_path, {"R1": "10k", "R2": "15k", "C1": "4.7u",
+                               "C2": "100n", "J1": "JST", "J2": "HDR"}, nets)
+
+
+_NTC_BOUNDS = {"nets": [{"id": "vdd", "pattern": "(?i)^/?\\+?3V3$"},
+                        {"id": "sense", "pattern": "(?i)NTC|SENSE"},
+                        {"id": "gnd", "pattern": "^GND$"}],
+               "spice": [{"id": "lp", "kind": "rc_lowpass", "in": "vdd",
+                          "out": "sense", "gnd": "gnd", "min": 0.5,
+                          "max": 5}]}
+
+
+@pytest.mark.parametrize("low_side", [False, True])
+def test_rc_nets_find_the_filter_output_and_a_low_side_drive(tmp_path,
+                                                             low_side):
+    parsed = _ntc(tmp_path, low_side)
+    _, netmap = e2elib.check_nets(_NTC_BOUNDS, parsed)
+    assert netmap["sense"] == "/NTC_DIV"     # first sorted match
+    drive, out, stop, note = e2elib.rc_nets(
+        parsed, _NTC_BOUNDS["spice"][0], _NTC_BOUNDS, netmap,
+        "+3V3", "/NTC_DIV", "GND")
+    assert out == "/NTC_OUT"                 # the net with the shunt C
+    assert drive == ("/NTC_DIV" if low_side else "+3V3")
+    assert "/NTC_DIV" not in stop
+    assert ("low-side" in note) == low_side
+
+
+def test_rc_nets_leave_a_shunted_out_and_a_reached_one_alone(tmp_path):
+    parsed = _batt(tmp_path)
+    bounds = {"nets": [{"id": "vbat", "pattern": "VBAT"},
+                       {"id": "vs", "pattern": "SENSE"},
+                       {"id": "gnd", "pattern": "^GND$"}]}
+    _, netmap = e2elib.check_nets(bounds, parsed)
+    got = e2elib.rc_nets(parsed, {"out": "vs"}, bounds, netmap,
+                         "+VBAT", "/SENSE", "GND")
+    assert got[:2] == ("+VBAT", "/SENSE") and got[3] == ""
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("low_side", [False, True])
+def test_rc_lowpass_scores_either_bias_side(tmp_path, low_side):
+    """The filter, not the bias side, sets the score: the off-board NTC is
+    open, so the high side sees 25k into 4.7u (1.35 Hz) and the low side,
+    driven at the sensor node, 15k into 4.7u (2.26 Hz)."""
+    dll = env.find_ngspice_dll()
+    if dll is None:
+        pytest.skip("no ngspice library on this host")
+    parsed = _ntc(tmp_path, low_side)
+    _, netmap = e2elib.check_nets(_NTC_BOUNDS, parsed)
+    rc, = e2elib.check_spice(_NTC_BOUNDS, parsed, netmap, tmp_path, dll)
+    assert rc["score"] == 1.0 and rc["corners"] == 8
+    nominal = 1 / (2 * 3.14159265 * (15e3 if low_side else 25e3) * 4.7e-6)
+    assert rc["value"]["min"] < nominal < rc["value"]["max"]
+    assert rc["value"]["max"] < nominal * 1.15
+
+
 # ------------------------------------------------------------- the stage
 
 def test_smoke_case_scores_offline(monkeypatch):

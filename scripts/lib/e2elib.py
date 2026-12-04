@@ -218,6 +218,46 @@ def _r_reach(parsed, start, bottom, stop) -> tuple[set, list]:
     return seen, [r for r in rs if r[1] in seen and r[2] in seen]
 
 
+def _shunted(parsed, net, gnd) -> bool:
+    """A 2-pin C from `net` to gnd sits on it."""
+    return any({c[1], c[2]} == {net, gnd} for c in _two_pin(parsed, "C"))
+
+
+def rc_nets(parsed, spec, bounds, netmap, nin, nout, gnd):
+    """The nets an rc_lowpass deck drives and probes, and why.
+
+    The output is the filter's own: of the nets the `out` pattern finds,
+    the first that carries a shunt C to gnd (a divider node behind the
+    series R matches a sense pattern too).  The drive is `in` when a
+    resistor path reaches the output from it.  When none does, the bias
+    sits on the low side and the off-board part (open in the deck) is what
+    links `in` to the network: the drive is then the net a connector pin
+    joins to `in`, from which resistors reach the output - the sensor
+    node, driven as an ideal source.  Returns (drive, out, stop, note)."""
+    ref = spec.get("out")
+    pat = (ref.get("pattern") if isinstance(ref, dict)
+           else next((n.get("pattern") for n in bounds.get("nets") or []
+                      if n.get("id") == ref), None))
+    hits = match_net(parsed["nets"], pat)[1] if pat else [nout]
+    out = (nout if _shunted(parsed, nout, gnd)
+           else next((h for h in hits if _shunted(parsed, h, gnd)), nout))
+    named = {v for v in netmap.values() if v}
+    stop = named - {nin, nout, out, gnd}
+    if out in _r_reach(parsed, nin, gnd, stop)[0]:
+        return nin, out, stop, (f"probe {out}" if out != nout else "")
+    for ref, pins in sorted(simlib._ref_pins(parsed).items()):
+        nets = {m["net"] for m in pins.values()}
+        if not re.match(r"^J\d", ref or "") or nin not in nets:
+            continue
+        for x in sorted(nets - {nin, gnd, out}):
+            if out in _r_reach(parsed, x, gnd, stop - {x})[0]:
+                return x, out, stop - {x}, (
+                    f"no R path from {nin}: driven at {x}, the net {ref} "
+                    f"joins to {nin} (off-board part, low-side bias); "
+                    f"probe {out}")
+    return nin, out, stop, ""
+
+
 def build_divider(parsed, top, mid, bottom, stop, tol_pct) -> dict:
     """The resistor network from `top` to `bottom`, driven at 1 V on top:
     V(mid) in every tolerance corner."""
@@ -292,6 +332,7 @@ def check_spice(bounds, parsed, netmap, work: Path, dll) -> list:
     for i, s in enumerate(bounds.get("spice") or []):
         cid = f"spice:{s.get('id', i)}"
         lo, hi = s.get("min"), s.get("max")
+        rc_note = ""
         bound = {"min": lo, "max": hi}
         if parsed is None:
             out.append(_check(cid, "electrical", 0.0, bound=bound,
@@ -324,7 +365,8 @@ def check_spice(bounds, parsed, netmap, work: Path, dll) -> list:
                                   note="filter nets not found"))
                 continue
             vref, why = None, ""
-            stop = {v for v in netmap.values() if v} - {nin, nout, gnd}
+            nin, nout, stop, rc_note = rc_nets(parsed, s, bounds, netmap,
+                                               nin, nout, gnd)
             rc = (parsed, nin, nout, gnd, stop, s.get("tol_r_pct", 1.0),
                   s.get("tol_c_pct", 10.0))
             deck = build_rc(*rc)
@@ -361,7 +403,8 @@ def check_spice(bounds, parsed, netmap, work: Path, dll) -> list:
             value={"min": checklib.rnd(min(got), 6) if got else None,
                    "max": checklib.rnd(max(got), 6) if got else None},
             corners=len(ok), corners_in_bounds=sum(ok), vref=vref,
-            vref_from=why or None, parts=deck["parts"], kind=s["kind"]))
+            vref_from=why or None, parts=deck["parts"], kind=s["kind"],
+            **({"nets_note": rc_note} if rc_note else {})))
     return out
 
 
