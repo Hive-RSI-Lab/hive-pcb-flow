@@ -2215,6 +2215,32 @@ def exit_keepouts(exits: dict, open_nets, routing: str, length: float,
             for layer, (x, y), (dx, dy) in exits.get(net, ())]
 
 
+def landing_sites(bg: geom.BoardGeom) -> list[tuple]:
+    """route_auto.hdi_landing_sites: (ref, net, layer, size, x, y) of each
+    fine BGA ball still without its microvia, on the layers it lands on."""
+    import route_auto
+    return route_auto.hdi_landing_sites(bg)
+
+
+def landing_keepouts(sites: list, open_nets, routing: str) -> list[Item]:
+    """The microvia landings of open_nets' fine BGA balls, as that net's own
+    via, so no other net's track or via takes them (#823). The DSN keepouts
+    hold them through Freerouting; without this the finish ran other nets
+    across an unrouted ball's In1 landing and left it no way down."""
+    keep = set(open_nets) - {routing}
+    return [Item(net, frozenset({layer}), Point(x, y), size / 2, kind="via")
+            for _, net, layer, size, x, y in sites if net in keep]
+
+
+def landing_open_nets(todo: list[dict]) -> list[str]:
+    """The nets whose ball landings stay held: every one not yet routed,
+    a failed one too. Holding only the unsearched and ripped ones let a
+    re-search after rip_board take a failed ball's In1 landing, and the
+    ball lost its last way down in the next pass (#823, /B2_4)."""
+    return [j["net"] for j in todo
+            if j.get("status") in (None, "ripped", "failed")]
+
+
 def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 layers: list[str], *, grid: float = 0.1, margin: float = 4.0,
                 max_conns: int | None = None, max_nodes: int = 3_000_000,
@@ -2293,6 +2319,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             j.update(status="skipped", reason="over --max-conns")
         todo = todo[:max_conns]
     exits = stub_exits(bg) if rules.spans else {}
+    landings = landing_sites(bg) if rules.spans else []
     inner_cost = {"inner_cost": 1.0} if rules.spans else {}
 
     def search(job, hide=False, board=False, base=None):
@@ -2318,6 +2345,8 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             exits, [j["net"] for j in todo
                     if j.get("status") in (None, "ripped")],
             net, EXIT_MM, lambda nt: rules.width_floor(nt) / 2)
+        obs.added = obs.added + landing_keepouts(
+            landings, landing_open_nets(todo), net)
         if board:
             obs.soft_board = keep_nets
         fine = dataclasses.replace(
@@ -3102,6 +3131,17 @@ def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
     net_of = {x.uuid: x.net for x in segs + vias if x.uuid}
     ops = ([{"op": "remove", "uuid": u} for u in gone_s + gone_v]
            + route_cleanup.trim_ops(segs, trims))
+    # a via left joining copper on one layer only goes too, its pad's
+    # joint kept by a track to its centre (#1709)
+    out_s, out_v = set(gone_s), set(gone_v)
+    live = [dataclasses.replace(x, a=tuple(trims[x.uuid][0]),
+                                b=tuple(trims[x.uuid][1]))
+            if x.uuid in trims else x for x in segs if x.uuid not in out_s]
+    one_v, joins = route_cleanup.find_one_layer_vias(
+        live, [x for x in vias if x.uuid not in out_v], pads, fillfn)
+    if one_v:
+        ops += [{"op": "remove", "uuid": u} for u in one_v] + joins
+        facts[key + "_one_layer_vias"] = len(one_v)
     if not ops:
         return 0, cur
     back = staged.with_name("predangle_" + key + "_" + staged.name)
@@ -3121,7 +3161,8 @@ def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
         a_un = unconnected_by_net(after)
         grew = sorted(n for n in a_un if a_un[n] > b_un.get(n, 0))
         if grew and sum(a_un.values()) > sum(b_un.values()):
-            ops = [o for o in ops if net_of[o["uuid"]] not in set(grew)]
+            ops = [o for o in ops
+                   if net_of.get(o.get("uuid"), o.get("net")) not in set(grew)]
             facts[key + "_nets_kept"] = grew
             after = attempt(ops) if ops else cur
         a_err = err_counts(after)
@@ -3130,7 +3171,7 @@ def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
                                       for k, v in a_err.items()):
             shutil.copy2(back, staged)
             return 0, cur
-        return len({o["uuid"] for o in ops}), after
+        return len({o["uuid"] for o in ops if "uuid" in o}), after
     except CheckError as exc:
         shutil.copy2(back, staged)
         facts[key + "_error"] = str(exc)[:200]

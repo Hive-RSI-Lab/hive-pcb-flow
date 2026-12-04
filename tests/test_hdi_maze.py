@@ -199,6 +199,26 @@ def test_exit_keepouts_hold_only_other_nets_open_ends():
                             length=1.0, half=lambda net: 0.05) == []
 
 
+def test_landing_keepouts_hold_other_open_balls_microvia_landings():
+    """#823: on the HDI copy of the polarity board the finish ran other nets
+    across the In1 landing of an unrouted 0.5 mm ball, and the ball had no
+    way down. Each open net's landing is held as its own via on its layer."""
+    sites = [("U2", "/B2_4", "In1.Cu", 0.25, 1.0, 2.0),
+             ("U2", "/B4_3", "In1.Cu", 0.25, 1.5, 2.0)]
+    items = rf.landing_keepouts(sites, ["/B2_4", "/B4_3"], routing="/B2_4")
+    assert [(i.net, set(i.layers), i.shape.coords[0], i.half, i.kind)
+            for i in items] == [("/B4_3", {"In1.Cu"}, (1.5, 2.0), 0.125, "via")]
+
+
+def test_landing_keepouts_quiet_for_own_or_finished_nets():
+    """Quiet twin: the routing net's own landing and a net no longer open
+    (its ball has its via) hold nothing."""
+    sites = [("U2", "/B2_4", "In1.Cu", 0.25, 1.0, 2.0),
+             ("U2", "/B4_3", "In1.Cu", 0.25, 1.5, 2.0)]
+    assert rf.landing_keepouts(sites, ["/B2_4"], routing="/B2_4") == []
+    assert rf.landing_keepouts(sites, [], routing="/X") == []
+
+
 def _small_grid(walls, **kw):
     """Two layers, 5 x 3 cells. Side A is the left column of layer 0, side B
     the right column of layer 1. walls: per layer, the columns blocked."""
@@ -282,3 +302,20 @@ def test_through_via_route_merges_its_close_layer_changes():
     assert rf.too_close_via(shut, hop, rules) == (1, 3)
     far = [(0, 0, 0), (0, 0, 1), (4, 1, 1), (4, 1, 0)]
     assert rf.too_close_via(shut, far, rules) is None
+
+
+def test_landing_open_nets_keep_a_failed_balls_landing_held():
+    """#823 /B2_4: the ball failed in pass 1, its landing was let go, and
+    a later re-search ran B1_3 across it. A failed net is still open."""
+    todo = [{"net": "/B2_4", "status": "failed"},
+            {"net": "/B4_3", "status": "ripped"},
+            {"net": "/B1_1"}]
+    assert rf.landing_open_nets(todo) == ["/B2_4", "/B4_3", "/B1_1"]
+
+
+def test_landing_open_nets_quiet_for_routed_or_skipped():
+    """Quiet twin: a routed net holds nothing, and a net cut by --max-conns
+    (skipped) is not this pass's to hold."""
+    todo = [{"net": "/B2_4", "status": "routed"},
+            {"net": "/B4_3", "status": "skipped"}]
+    assert rf.landing_open_nets(todo) == []

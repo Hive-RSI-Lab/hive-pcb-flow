@@ -249,3 +249,29 @@ def test_edge_keepouts_need_a_margin():
     segs = routelib.edge_segments([[(0, 0), (5, 0), (5, 5), (0, 0)]])
     assert routelib.dsn_edge_keepouts(DSN, segs, 0.0) == (DSN, 0)
     assert routelib.dsn_edge_keepouts(DSN, [], 0.3) == (DSN, 0)
+
+
+def test_site_keepouts_hold_landing_sites_on_their_layer():
+    """#1708: a fine BGA's microvia landing sites get a round keepout on the
+    layer each lands on, inside the structure (y flipped)."""
+    sites = [("B.Cu", 0.45, 10.0, 20.0), ("B.Cu", 0.45, 10.5, 20.0)]
+    text, n = routelib.dsn_site_keepouts(DSN, sites)
+    assert n == 2
+    assert '(keepout "aiee_hdi_site" (circle B.Cu 450.0 10000.0 -20000.0))' \
+        in text
+    assert '(keepout "aiee_hdi_site" (circle B.Cu 450.0 10500.0 -20000.0))' \
+        in text
+    assert text.count("aiee_hdi_site") == 2
+    s, e = routelib._structure_span(routelib._parser_blanked(text))
+    assert text.index("aiee_hdi_site") > s and text.rindex("aiee_hdi_site") < e
+
+
+def test_site_keepouts_quiet_without_sites_or_layer():
+    """Quiet twins: no sites, a layer the DSN lacks, a zero size and a DSN
+    not in um all leave the text alone."""
+    assert routelib.dsn_site_keepouts(DSN, []) == (DSN, 0)
+    assert routelib.dsn_site_keepouts(DSN, [("In1.Cu", 0.45, 1, 1)]) \
+        == (DSN, 0)
+    assert routelib.dsn_site_keepouts(DSN, [("F.Cu", 0, 1, 1)]) == (DSN, 0)
+    mil = DSN.replace("(unit um)", "(unit mil)")
+    assert routelib.dsn_site_keepouts(mil, [("F.Cu", 0.4, 1, 1)]) == (mil, 0)

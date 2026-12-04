@@ -143,6 +143,72 @@ def test_via_with_single_track_and_no_fill_removed():
     assert gone_s == ["s1"]  # the stub follows once its via is gone
 
 
+def test_via_met_on_one_layer_only_goes_with_a_join():
+    """#1709 (/A1_3 on the polarity board): an escape via whose inner route
+    was never made, met on F.Cu by the escape stub and by a later track that
+    runs over its pad. It goes; each track gets a short join to its centre
+    so the two pieces stay one."""
+    segs = [S("stub", (0, 0), (2, 0), width=0.2),
+            S("later", (2.1, 1), (2.1, -1), width=0.2)]
+    vias = [V("v1", (2, 0))]
+    gone, ops = rcl.find_one_layer_vias(segs, vias, [], EMPTY)
+    assert gone == ["v1"]
+    assert ops == [{"op": "add_track", "start": [2.1, 0.0], "end": [2, 0],
+                    "width": 0.2, "layer": "F.Cu", "net": "N"}]
+
+
+def test_one_layer_via_bend_met_by_width_is_one_contact():
+    """#823 (/B0_5 on the 6-layer polarity board, /B5_2 on its HDI copy): a
+    route ends at the via's centre and the segment before its last bend meets
+    the pad only by its width. The two are joined copper, one contact with a
+    track reaching in, so the one-layer via still goes."""
+    segs = [S("stub", (30.7, 30.6), (30.7, 30.8), width=0.2),
+            S("bend", (31, 32), (31, 31.1733), width=0.2),
+            S("last", (31, 31.1733), (30.8066, 30.9799), width=0.2)]
+    via = V("v1", (30.8066, 30.9799), size=0.5, drill=0.2)
+    gone, ops = rcl.find_one_layer_vias(segs, [via], [], EMPTY)
+    assert gone == ["v1"]
+    assert ops == [{"op": "add_track", "start": [30.7, 30.8],
+                    "end": [30.8066, 30.9799], "width": 0.2,
+                    "layer": "F.Cu", "net": "N"}]
+
+
+def test_one_layer_via_width_only_track_not_joined_stays():
+    """Quiet twin: the same track meeting the pad only by its width, but not
+    joined to the one that reaches in, keeps the via (no join can be made
+    inside its pad)."""
+    segs = [S("stub", (30.7, 30.6), (30.7, 30.8), width=0.2),
+            S("bend", (31, 32), (31, 31.1733), width=0.2)]
+    via = V("v1", (30.8066, 30.9799), size=0.5, drill=0.2)
+    assert rcl.find_one_layer_vias(segs, [via], [], EMPTY) == ([], [])
+
+
+def test_via_met_on_two_layers_or_held_stays():
+    """Quiet twins: a via met on two layers joins them; one met by a single
+    track is find_dangling's; one in a fill, on a pad, in an HDI stack, met
+    only by a track's width, or without a uuid stays."""
+    two = [S("stub", (0, 0), (2, 0)), S("b", (2, 0), (4, 0), layer="B.Cu")]
+    assert rcl.find_one_layer_vias(two, [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    segs = [S("stub", (0, 0), (2, 0), width=0.2),
+            S("later", (2.1, 1), (2.1, -1), width=0.2)]
+    assert rcl.find_one_layer_vias(segs[:1], [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    fill = lambda net, layer: box(1.5, -0.5, 2.5, 0.5)  # noqa: E731
+    assert rcl.find_one_layer_vias(segs, [V("v1", (2, 0))], [], fill) \
+        == ([], [])
+    assert rcl.find_one_layer_vias(segs, [V("v1", (2, 0))],
+                                   [PD((2, 0), half=0.2)], EMPTY) == ([], [])
+    stack = [V("v1", (2, 0), layers=("F.Cu", "In1.Cu")),
+             V("v2", (2, 0), layers=("In1.Cu", "In2.Cu"))]
+    assert rcl.find_one_layer_vias(segs, stack, [], EMPTY) == ([], [])
+    edge = [segs[0], S("later", (2.38, 1), (2.38, -1), width=0.2)]
+    assert rcl.find_one_layer_vias(edge, [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    assert rcl.find_one_layer_vias(segs, [V("", (2, 0))], [], EMPTY) \
+        == ([], [])
+
+
 def test_via_in_same_net_fill_kept():
     pads = [PD((0, 0))]
     segs = [S("s1", (0, 0), (2, 0))]
