@@ -302,3 +302,20 @@ def test_through_via_route_merges_its_close_layer_changes():
     assert rf.too_close_via(shut, hop, rules) == (1, 3)
     far = [(0, 0, 0), (0, 0, 1), (4, 1, 1), (4, 1, 0)]
     assert rf.too_close_via(shut, far, rules) is None
+
+
+def test_landing_open_nets_keep_a_failed_balls_landing_held():
+    """#823 /B2_4: the ball failed in pass 1, its landing was let go, and
+    a later re-search ran B1_3 across it. A failed net is still open."""
+    todo = [{"net": "/B2_4", "status": "failed"},
+            {"net": "/B4_3", "status": "ripped"},
+            {"net": "/B1_1"}]
+    assert rf.landing_open_nets(todo) == ["/B2_4", "/B4_3", "/B1_1"]
+
+
+def test_landing_open_nets_quiet_for_routed_or_skipped():
+    """Quiet twin: a routed net holds nothing, and a net cut by --max-conns
+    (skipped) is not this pass's to hold."""
+    todo = [{"net": "/B2_4", "status": "routed"},
+            {"net": "/B4_3", "status": "skipped"}]
+    assert rf.landing_open_nets(todo) == []

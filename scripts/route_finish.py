@@ -2232,6 +2232,15 @@ def landing_keepouts(sites: list, open_nets, routing: str) -> list[Item]:
             for _, net, layer, size, x, y in sites if net in keep]
 
 
+def landing_open_nets(todo: list[dict]) -> list[str]:
+    """The nets whose ball landings stay held: every one not yet routed,
+    a failed one too. Holding only the unsearched and ripped ones let a
+    re-search after rip_board take a failed ball's In1 landing, and the
+    ball lost its last way down in the next pass (#823, /B2_4)."""
+    return [j["net"] for j in todo
+            if j.get("status") in (None, "ripped", "failed")]
+
+
 def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 layers: list[str], *, grid: float = 0.1, margin: float = 4.0,
                 max_conns: int | None = None, max_nodes: int = 3_000_000,
@@ -2337,8 +2346,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                     if j.get("status") in (None, "ripped")],
             net, EXIT_MM, lambda nt: rules.width_floor(nt) / 2)
         obs.added = obs.added + landing_keepouts(
-            landings, [j["net"] for j in todo
-                       if j.get("status") in (None, "ripped")], net)
+            landings, landing_open_nets(todo), net)
         if board:
             obs.soft_board = keep_nets
         fine = dataclasses.replace(
