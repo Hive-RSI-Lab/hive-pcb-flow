@@ -279,8 +279,12 @@ def contracts() -> list[ec.Contract]:
         "enable_high": [R("defined"),
                         R("level", want="high", ports=True, rail=True)],
         # a bare CE/OE's level isn't judged at all: a '245's OE on GND is
-        # right, an LDO's CE on GND is wrong; a pin_states row says which
-        "enable_bare": [R("defined")],
+        # right, an LDO's CE on GND is wrong; a pin_states row says which.
+        # Tied straight to ground it is still named, as info, so the
+        # report isn't silent on it (#1749); tied to a supply it is the
+        # datasheet circuit of most regulators and isn't named
+        "enable_bare": [R("defined"),
+                        R("not_tied", to="ground", severity="info")],
         "enable_low": [R("defined"),
                        R("level", want="low", ports=True, rail=True)],
         "shutdown_high": [R("defined", ports=True),
@@ -724,6 +728,18 @@ def findings(parsed: dict, rails: dict[str, float],
                     or ec.reach(g, f["node"], ref).port):
             sev = "warning"     # a connector or header can set it from off
                                 # the board: check who drives it there
+        if contract == "enable_bare" and f["rule"] == "not_tied":
+            out.append({
+                "kind": KIND["not_tied"], "severity": "info", "net": net,
+                "refs": [ref], "pin": base, "pin_number": pin,
+                "contract": contract, "at": [f"{ref}.{pin}"],
+                "msg": f"{ref} ({val}) pin {pin} {base} is tied to ground on "
+                       f"'{net}': its level is not judged (an active-high "
+                       "enable tied low keeps the part off; an active-low "
+                       "one, as a '245's OE, is right there). Check the "
+                       "datasheet's polarity, or state it in a pin_states "
+                       f"row [{f['source']}]"})
+            continue
         claim = {
             "connected": "is not connected",
             "defined": f"on '{net}' has no defined level (no driver, pull "

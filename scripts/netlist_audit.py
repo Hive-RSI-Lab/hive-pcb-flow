@@ -87,7 +87,8 @@ schematic-level structural problems BEFORE board work starts:
    above its limit or on the part's own regulator output, a mode pin tied
    the wrong way. Each pin's net is read as open / ground / rail /
    own_supply / pulled_up / pulled_down / driven / external (a connector,
-   or a resistor to a rail-and-ground selector header; 0 ohm is a tie); the row's severity (error unless it says warning).
+   or a resistor to a rail-and-ground selector header; 0 ohm is a tie);
+   the row's severity (error unless it says warning).
    A row's rail_pin makes `rail` mean the part's own rail pin's net: an
    expander's ADDR on 3.3 V while its VDD_P is 5 V reads low.
  - mcu_pwm_timer (warning): the PWM inputs of reference/mcu_pins.yaml
