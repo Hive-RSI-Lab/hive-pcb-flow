@@ -428,6 +428,19 @@ def grading_floors(pro_path: Path | None) -> dict:
     return floors
 
 
+def hole_floor(pro_path: Path | None) -> float:
+    """The board's min_hole_clearance from its .kicad_pro (0 when unset):
+    the copper-to-hole floor KiCad's hole_clearance check grades at."""
+    try:
+        proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+    except (TypeError, OSError, json.JSONDecodeError):
+        return 0.0
+    rules = proj.get("board", {}).get("design_settings", {}) \
+        .get("rules", {}) or {}
+    v = rules.get("min_hole_clearance")
+    return float(v) if isinstance(v, (int, float)) and v > 0 else 0.0
+
+
 def board_via(pro_path: Path | None, floors: dict) -> dict:
     """The via a KRT finish lays, from the board's own via and hole rules.
 
@@ -1387,7 +1400,8 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
             grid_step: float, timeout_s: int,
             net_clearances: Path | None = None,
             stdout_sink: list | None = None,
-            layer_widths: dict[str, float] | None = None) -> dict:
+            layer_widths: dict[str, float] | None = None,
+            npth_clearance: float = 0.0) -> dict:
     """One KRT run staged -> fresh out. Returns the parsed LAST JSON_SUMMARY.
     Args are a list (no shell) so net names like '/USB_DP' survive.
     net_clearances: optional per-net clearance JSON for KRT's
@@ -1403,8 +1417,13 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
     widths from its own impedance solver.
     route_diff.py always runs with --via-joint-ends (#529): a pair escaped
     by route_escape starts at its stub tips, not at the dog-bone via inside
-    the ball field."""
+    the ball field.
+    npth_clearance: the board's min_hole_clearance, passed to the launcher
+    (--npth-clearance) so KRT 0.19 keeps tracks that far off NPTH holes,
+    not at its flat 0.20 floor; 0 leaves KRT's floor alone."""
     flags: list[str] = []
+    if npth_clearance > 0:
+        flags += ["--npth-clearance", f"{npth_clearance:g}"]
     if layer_widths:
         wpath = out.with_suffix(".layer_widths.json")
         wpath.write_text(json.dumps(layer_widths, sort_keys=True), encoding="utf-8")

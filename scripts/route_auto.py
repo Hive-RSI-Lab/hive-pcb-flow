@@ -580,10 +580,16 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
                                     if ly not in power_layers]]
         if via["hole_to_hole"]:
             layers += ["--hole-to-hole-clearance", f"{via['hole_to_hole']:g}"]
+        # KRT 0.19 holds tracks off NPTH holes at its flat 0.20, under
+        # linux-computer's 0.25 min_hole_clearance: 23 hole_clearance errors
+        # and the batch thrown away. The launcher raises that floor to the
+        # board's rule.
+        npth = rc.hole_floor(pro)
         batches = _krt_batches(nets)
         ran = _krt_run_batches(
             lambda extra, t: rc.run_krt(krt, "route.py", staged, out, extra,
-                                        floors, fab, 0.05, t),
+                                        floors, fab, 0.05, t,
+                                        npth_clearance=npth),
             batches, layers, wide, timeout_s,
             on_done=lambda: os.replace(out, staged))
         # KRT lays every net at its own default width: a power net comes out

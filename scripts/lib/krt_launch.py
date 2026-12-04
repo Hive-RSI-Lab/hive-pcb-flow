@@ -1,8 +1,9 @@
-"""Run a KRT script with hwde's patches (#489, #529).
+"""Run a KRT script with hwde's patches (#489, #529, #552, #547, #1008).
 
   cd <krt plugins>
   python krt_launch.py [--layer-widths W.json] [--via-joint-ends]
-                       [--hole-to-hole MM] [--escape-open O.json] SCRIPT ARGS...
+                       [--hole-to-hole MM] [--npth-clearance MM]
+                       [--escape-open O.json] SCRIPT ARGS...
 
 --layer-widths (#489): KRT (KiCadRoutingTools 0.19.0) draws each layer at
   GridRouteConfig.layer_widths[layer] when that map is set, but only its own
@@ -30,6 +31,17 @@
   gap vias 0.566 mm from a via-in-pad at 0.8 mm pitch: hole_to_hole and
   hole_clearance errors DRC rips both nets for. The constant is raised to
   MM (never lowered) before KRT imports it.
+
+--npth-clearance MM: KRT 0.19.0 keeps tracks off an NPTH hole at
+  max(--clearance, routing_defaults.NPTH_TO_TRACK_CLEARANCE), JLC's 0.20
+  floor, and never reads the board's min_hole_clearance, which KiCad's
+  hole_clearance check grades against. linux-computer declares 0.25: KRT's
+  finish laid tracks 0.233 mm from its mounting holes, 23 hole_clearance
+  errors, and the batch was thrown away. The constant is raised to MM
+  (never lowered) before KRT imports it, so every pass that reads it (the
+  NPTH track keep-out, the DRC grader, the nudge and joint passes) holds
+  max(clearance, MM). KRT 0.24 reads the rule itself
+  (obstacle_map.resolve_hole_clearance); the flag is harmless there.
 
 --escape-open O.json (#547): KRT's dog-bone engine escapes every ball and
   every coupled pair toward the NEARER edge of the ball field. O.json =
@@ -126,6 +138,15 @@ def raise_hole_to_hole(mm: float) -> float:
 
     v = max(float(routing_defaults.HOLE_TO_HOLE_CLEARANCE), float(mm))
     routing_defaults.HOLE_TO_HOLE_CLEARANCE = v
+    return v
+
+
+def raise_npth_clearance(mm: float) -> float:
+    """Set KRT's NPTH-to-track floor to max(KRT's, mm); returns it."""
+    import routing_defaults
+
+    v = max(float(routing_defaults.NPTH_TO_TRACK_CLEARANCE), float(mm))
+    routing_defaults.NPTH_TO_TRACK_CLEARANCE = v
     return v
 
 
@@ -321,7 +342,7 @@ def _patch_net_tie_copper() -> None:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    widths, joints, h2h, opened = None, False, None, None
+    widths, joints, h2h, npth, opened = None, False, None, None, None
     while argv and argv[0].startswith("--"):
         flag = argv.pop(0)
         if flag == "--layer-widths":
@@ -331,6 +352,8 @@ def main(argv: list[str] | None = None) -> None:
             joints = True
         elif flag == "--hole-to-hole":
             h2h = float(argv.pop(0))
+        elif flag == "--npth-clearance":
+            npth = float(argv.pop(0))
         elif flag == "--escape-open":
             with open(argv.pop(0), encoding="utf-8") as fh:
                 opened = json.load(fh)
@@ -348,6 +371,8 @@ def main(argv: list[str] | None = None) -> None:
         _patch_free_ends()
     if h2h is not None:
         raise_hole_to_hole(h2h)
+    if npth is not None:
+        raise_npth_clearance(npth)
     if opened:
         _patch_escape_open(opened)
     _patch_net_tie_copper()
