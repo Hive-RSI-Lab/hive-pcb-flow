@@ -148,6 +148,71 @@ def test_cost_counts_refs_under_either_key_and_zero_priced_scores_zero(tmp_path)
     assert checks[0]["priced_lines"] == 2
 
 
+def _fields_netlist(path: Path, comps: list[tuple]) -> dict:
+    """A kicadsexpr netlist of (ref, value, {field: value}) symbols, parsed
+    the way bench.py parses it for the cost check."""
+    body = "".join(
+        f'(comp (ref "{r}") (value "{v}") (footprint "x:y") (fields '
+        + "".join(f'(field (name "{k}") "{fv}")' for k, fv in f.items())
+        + "))" for r, v, f in comps)
+    path.write_text(f'(export (version "E") (components {body}) (nets))',
+                    encoding="utf-8")
+    return e2elib.simlib.parse_netlist(path, fields=True)
+
+
+def test_cost_takes_ref_counts_from_the_netlist_when_parts_name_no_refdes(
+        tmp_path):
+    """#1768: a sourcer that follows its brief writes one line per distinct
+    part and no refdes; the cost check read that as an empty BOM and scored
+    0. Each line now counts the symbols whose LCSC Part (or MPN) field names
+    it, the mapping bom_cpl binds by."""
+    bounds = {"cost": {"qty": 10, "target_usd": 1.0}}
+    parsed = _fields_netlist(tmp_path / "n.net", [
+        ("R1", "10k", {"LCSC Part": "C25804"}),
+        ("R2", "10k", {"LCSC Part": "C25804"}),
+        ("R3", "10k", {"LCSC": "C25804"}),
+        ("C1", "100n", {"LCSC Part #": "C14663"}),
+        ("U1", "AMS1117-3.3", {"MPN": "AMS1117-3.3"}),
+        ("U2", "TPS54302DDCR", {})])
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"parts": [
+        {"lcsc": "C25804", "mpn": "0603WAF1002T5E", "price": 0.01},
+        {"lcsc": "C14663", "price": 0.02},
+        {"mpn": "AMS1117-3.3", "price": 0.2},
+        {"mpn": "TPS54302DDCR", "price": 0.5}]}), encoding="utf-8")
+    checks, facts = e2elib.check_cost(bounds, pj, parsed)
+    # 3x0.01 + 0.02 + 0.2 (MPN field) + 0.5 (a Value naming the part)
+    assert facts["bom_usd"] == pytest.approx(0.75)
+    assert facts["bom_lines"] == 4 and facts["unmatched"] == []
+    assert checks[0]["score"] == 1.0
+    # without the netlist the old reading scored this BOM 0; it now falls
+    # back to one per line and says which lines it could not place
+    checks, facts = e2elib.check_cost(bounds, pj)
+    assert checks[0]["score"] > 0
+    assert facts["unmatched"] == ["AMS1117-3.3", "C14663", "C25804",
+                                  "TPS54302DDCR"]
+
+
+def test_cost_counts_an_unmatched_line_by_qty_per_board_and_flags_it(
+        tmp_path):
+    bounds = {"cost": {"qty": 10, "target_usd": 1.0}}
+    parsed = _fields_netlist(tmp_path / "n.net", [
+        ("R1", "10k", {"LCSC Part": "C25804"}),
+        ("R2", "10k", {"LCSC Part": "C25804"})])
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"parts": [
+        # R1 is named here, so the refdes-less C25804 line gets R2 only
+        {"refs": ["R1"], "lcsc": "C25804", "price": 0.01},
+        {"lcsc": "C25804", "price": 0.01},
+        {"lcsc": "C99999", "mpn": "NOPE", "qty_per_board": 3,
+         "price": 0.1}]}), encoding="utf-8")
+    checks, facts = e2elib.check_cost(bounds, pj, parsed)
+    assert facts["bom_usd"] == pytest.approx(0.01 + 0.01 + 0.3)
+    assert facts["unmatched"] == ["C99999"]
+    assert checks[0]["unmatched"] == ["C99999"]
+    assert checks[0]["score"] == 1.0
+
+
 @pytest.mark.parametrize("value,volts", [
     ("TPS54302DDCR", 0.596), ("TPS5430DDAR", 1.221), ("TPS5450DDAR", 1.221),
     ("TPS54360DDAR", 0.8), ("TPS54540DDAR", 0.8), ("TPS54331DR", 0.8),

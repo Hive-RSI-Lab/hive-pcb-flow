@@ -490,7 +490,57 @@ def price_at(breaks: list[dict], qty: int, flat=None) -> float | None:
     return price
 
 
-def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
+# the MPN field names the fp checks read (case and spacing aside); LCSC
+# fields are bom_cpl.is_lcsc_field's, the names its ref binding reads
+_MPN_FIELDS = {"mpn", "manufacturerpartnumber", "mfrpart", "mfrpn",
+               "partnumber"}
+
+
+def _sym_parts(parsed: dict | None) -> dict[str, tuple[set, set]]:
+    """ref -> ({lcsc codes}, {mpns}) off the netlist's symbol fields (and a
+    Value that names the part), all upper-cased for matching."""
+    scripts = str(Path(__file__).resolve().parents[1])
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from bom_cpl import is_lcsc_field
+    out: dict[str, tuple[set, set]] = {}
+    for ref, c in ((parsed or {}).get("components") or {}).items():
+        lcsc, mpn = set(), set()
+        for name, val in (c.get("fields") or {}).items():
+            key = re.sub(r"[^a-z]", "", name.lower())
+            if is_lcsc_field(name):
+                lcsc.add(val.strip().upper())
+            elif key in _MPN_FIELDS:
+                mpn.add(val.strip().upper())
+        if c.get("value"):
+            mpn.add(str(c["value"]).strip().upper())
+        out[ref] = (lcsc, mpn)
+    return out
+
+
+def _line_refs(p: dict, syms: dict, taken: set) -> list[str]:
+    """The netlist refs a refdes-less parts line stands for: the symbols
+    whose LCSC field carries its lcsc, else those whose MPN field (or Value)
+    is its mpn. A ref another line already holds is not counted twice."""
+    for key, i in (("lcsc", 0), ("mpn", 1)):
+        want = str(p.get(key) or "").strip().upper()
+        if not want:
+            continue
+        refs = sorted(r for r, f in syms.items()
+                      if want in f[i] and r not in taken)
+        if refs:
+            return refs
+    return []
+
+
+def check_cost(bounds: dict, parts_json: Path | None,
+               parsed: dict | None = None) -> tuple[list, dict]:
+    """BOM cost at `qty` boards from parts.json. A line's count is its own
+    refs when it names them; else the netlist symbols carrying its LCSC
+    (or MPN) field, the mapping bom_cpl binds by (`parsed` from
+    simlib.parse_netlist(fields=True)); else its `qty_per_board` (1 when it
+    has none), and the line is flagged in `unmatched`. A sourcer that writes
+    one line per distinct part and no refdes is still costed (#1768)."""
     cost = bounds.get("cost") or {}
     if not cost:
         return [], {}
@@ -500,13 +550,27 @@ def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
         return [_check("cost:bom", "cost", 0.0, bound=target,
                        note="no parts/parts.json in the workspace")], {}
     data = checklib.load_json(parts_json, "parts.json")
-    total, unpriced, lines, priced = 0.0, [], 0, 0
+    total, unpriced, unmatched, lines, priced = 0.0, [], [], 0, 0
     # hwde writes {"parts": [...]}; the bare arm's prompt asks for a plain
     # list of parts with a "unit price", so both shapes and names are read
     rows = data if isinstance(data, list) else data.get("parts") or []
-    for p in rows:
-        # parts.json has carried the refs under both names
-        n = len(p.get("refs") or p.get("refdes") or [])
+    rows = [p for p in rows if isinstance(p, dict)]
+    # parts.json has carried the refs under both names
+    named = [list(p.get("refs") or p.get("refdes") or []) for p in rows]
+    taken = {r for refs in named for r in refs}
+    syms = _sym_parts(parsed)
+    for p, refs in zip(rows, named):
+        n = len(refs)
+        if not n:
+            bound = _line_refs(p, syms, taken)
+            taken.update(bound)
+            n = len(bound)
+        if not n:
+            try:
+                n = max(int(p.get("qty_per_board") or 1), 0)
+            except (TypeError, ValueError):
+                n = 1
+            unmatched.append(p.get("lcsc") or p.get("mpn") or "?")
         if not n:
             continue
         lines += 1
@@ -519,7 +583,8 @@ def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
         priced += 1
     total = checklib.rnd(total, 4)
     facts = {"bom_usd": total, "qty": qty, "bom_lines": lines,
-             "unpriced": sorted(u for u in unpriced if u)}
+             "unpriced": sorted(u for u in unpriced if u),
+             "unmatched": sorted(str(u) for u in unmatched)}
     if not priced:
         return [_check("cost:bom", "cost", 0.0, bound=target, qty=qty,
                        note="no priced BOM line in parts.json")], facts
@@ -528,7 +593,8 @@ def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
     return [_check("cost:bom", "cost",
                    le_score(total, target) * priced / lines, value=total,
                    bound=target, qty=qty, priced_lines=priced,
-                   unpriced=facts["unpriced"])], facts
+                   unpriced=facts["unpriced"],
+                   unmatched=facts["unmatched"])], facts
 
 
 # ------------------------------------------------------------- roll-up
