@@ -256,13 +256,20 @@ B2B_RE = re.compile(
 FFC_LISTING_RE = re.compile(
     r"(?<![A-Z])F[FP]C(?![A-Z])|FLAT.?FLEX|FLEXIBLE.?(?:FLAT|PRINTED)", re.I)
 _NOT_LISTING = {"reference", "value", "footprint"}
+# a field (or parts.json attribute) that holds a part number: its text is
+# the part number's own, which never clears a line (G13 review)
+PART_NUMBER_FIELD_RE = re.compile(
+    r"mpn|lcsc|jlc|part[\s_#.-]*(?:number|no\b|num\b|#)|^\s*p/?n\s*#?$|"
+    r"^\s*mf[gr]?\.?\s*(?:#|pn|no\.?|num)|manufacturer[\s_]*part|"
+    r"digi-?key|mouser|farnell|\barrow\b|\btme\b|order[\s_]*(?:code|no)|sku", re.I)
 
 
 def ffc_listing(fp: dict, row: dict | None) -> str | None:
     """Where a connector's listing says flat-flex ("Description",
     "parts.json description"...), else None."""
     for k, v in (fp.get("props") or {}).items():
-        if (k.lower() in _NOT_LISTING or k.startswith("ki_")):
+        if (k.lower() in _NOT_LISTING or k.startswith("ki_")
+                or PART_NUMBER_FIELD_RE.search(k)):
             continue
         if FFC_LISTING_RE.search(str(v)):
             return k
@@ -270,7 +277,9 @@ def ffc_listing(fp: dict, row: dict | None) -> str | None:
         if FFC_LISTING_RE.search(str((row or {}).get(k) or "")):
             return f"parts.json {k}"
     for a in (row or {}).get("attributes") or []:
-        if isinstance(a, dict) and FFC_LISTING_RE.search(str(a.get("value") or "")):
+        if (isinstance(a, dict)
+                and not PART_NUMBER_FIELD_RE.search(str(a.get("name") or ""))
+                and FFC_LISTING_RE.search(str(a.get("value") or ""))):
             return f"parts.json attribute {a.get('name')}"
     return None
 
