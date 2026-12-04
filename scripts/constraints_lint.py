@@ -142,8 +142,10 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
     },
     "voltages": {
         "required": {"net": "str", "voltage": "num"},
-        # check_ratings (#500): a clamp on the rail bounds what a part sees
-        "optional": {"min": "num", "clamp_v": "num", "breakdown_v": "num"},
+        # check_ratings (#500): a clamp on the rail bounds what a part sees;
+        # max: the worst case netlist_audit's rating rules 19/39 judge (#1761)
+        "optional": {"min": "num", "clamp_v": "num", "breakdown_v": "num",
+                     "max": "num"},
     },
     # check_ratings (#1006): a connector pin's signal level where the
     # net carries no voltage (an off-board interface)

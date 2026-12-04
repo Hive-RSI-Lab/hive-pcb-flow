@@ -125,3 +125,16 @@ def test_every_row_cites_its_datasheet():
 def test_the_count_does_not_overwrite_other_facts():
     _, facts = _audit(*_megabuzz())
     assert facts["mcu_input_only_parts_checked"] == 0
+
+
+def test_driver_on_usb_vbus_is_taken_at_5v5():
+    # #1761: rule 19 takes a driver's supply at its worst case. A 1k to
+    # ground under 27 ohm keeps the OPL3's high (VDD - 1 V) at 3.89 V on
+    # 5.0 V, under the Spartan-6's 3.95 V, but at 4.38 V on a VBUS at 5.5
+    comps, nets = _megabuzz(divider="1k")
+    assert _audit(comps, nets)[0] == []
+    comps, nets = _megabuzz(rail="VBUS", divider="1k")
+    hits, _ = _audit(comps, nets)
+    assert [h["net"] for h in hits] == ["YM_DATA"]
+    assert ("on a 5.5 V supply, the most USB allows on VBUS at the connector "
+            in hits[0]["msg"])

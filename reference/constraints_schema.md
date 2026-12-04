@@ -381,13 +381,17 @@ Consumers per key (script -> phase):
   // (optional): the highest it sits at with no clamp current (the TVS's
   // V(BR) max). check_ratings judges every part on the rail against them
   // (rating_over_clamp), ahead of any TVS it finds on the rail (#500).
-  // netlist_audit's rule 39 judges each IC supply pin on the rail against
-  // its datasheet rating at this figure; a rail with no entry is judged at
-  // its name's volts (+5V); both warn (abs_max_margin) when the pin's
-  // absolute maximum is less than 5 % of the rail above it (#1748). A USB
-  // Type-C VBUS may sit at 5.5 V, so state that here where it feeds a part
-  // directly.
-  "voltages": [{"net": "HV_BUS", "voltage": 48},
+  // max (optional): the rail's worst case, where it is above `voltage`
+  // (a 48 V bus that charges to 54 V). Only netlist_audit's rating rules
+  // read it (rule 39, a supply pin against its datasheet rating; rule 19,
+  // a driver's high into a receiver), so the sims, check_converter and
+  // check_ratings still run the rail at `voltage` (#1761). Rule 39 judges
+  // each IC supply pin on the rail at `max`, else `voltage`; a rail with
+  // no entry is judged at its name's volts (+5V), and a USB supply net
+  // with none (VBUS, VBUS_*, VUSB) at 5.5 V, the most USB 2.0/3.x allows
+  // at the connector. Each warns (abs_max_margin) when the pin's absolute
+  // maximum is less than 5 % of the rail above it (#1748).
+  "voltages": [{"net": "HV_BUS", "voltage": 48, "max": 54},
                {"net": "VBUS", "voltage": 21, "min": 9,
                 "breakdown_v": 26.9, "clamp_v": 35.5}],
   // pin_modes (sim_board): how its io scenarios treat an IC pin, by refdes

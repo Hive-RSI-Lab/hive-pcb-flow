@@ -136,7 +136,8 @@ schematic-level structural problems BEFORE board work starts:
    whose guaranteed minimum high (its supply rail less voh_drop) reaches,
    directly or through series resistors (any divider to a known rail or
    ground solved), an I/O pin of a listed receiver above its vin_max: a 5 V
-   part into a 3.3 V FPGA through dropping resistors only (#1029).
+   part into a 3.3 V FPGA through dropping resistors only (#1029). The
+   supply is taken at its worst case, as abs_max does (#1761).
  The datasheet-table rules (pin_state through io_overvoltage) count a row
    only once its part says verified: true. A finding that needs a drafted,
    unverified row (scripts/part_rows.py drafts them) is listed under
@@ -342,8 +343,11 @@ schematic-level structural problems BEFORE board work starts:
    when the rail is less than 5 % under the absolute maximum: a rail sits
    a few % above its name (a Type-C VBUS up to 5.5 V), and a constraints
    `voltages` figure, its worst case, leaves nothing for overshoot
-   (#1748). Class 15 of docs/miss-taxonomy.md (#1691); fact
-   supply_pins_judged (pins a verified row judged).
+   (#1748). A rail is judged at its worst case (#1761): a `voltages`
+   entry's optional `max` when it is above the entry's `voltage`, and a
+   USB supply net nothing states (VBUS, VBUS_*, VUSB) at 5.5 V, the most
+   USB allows at the connector. Class 15 of docs/miss-taxonomy.md
+   (#1691); fact supply_pins_judged (pins a verified row judged).
  - uart_flow_swap (error, or a warning on names alone): a UART's
    flow-control pair wired straight, the same role (RTS, CTS, DTR, DSR)
    on two parts' pins on one net, one series resistor followed. An error
@@ -1555,6 +1559,62 @@ def _rail_volts(constraints: dict, nets: dict) -> dict[str, float]:
     return out
 
 
+# Rules 19 and 39 judge a rail at its worst case (#1761). The figure in
+# constraints `voltages` is also what the sims and the converter checks run
+# at, so a board states its rail's nominal there and its worst case in the
+# entry's optional `max`, which only these two rules read. A USB supply net
+# nothing states (VBUS, VBUS_*, VUSB) is judged at 5.5 V: USB 2.0 and 3.x
+# allow VBUS from 4.75 to 5.5 V at the connector.
+USB_VBUS_MAX = 5.5
+_VUSB_RE = re.compile(r"^\+?V_?USB(?:_|$)")
+_FIVE_V_WORD_RE = re.compile(r"\+?5V0?")
+
+
+# what rule 19's and 39's messages add after a rail's volts, by
+# _rating_rail_volts' why
+_RATING_WHY = {"usb": ", the most USB allows on VBUS at the connector",
+               "max": ", its `max` in constraints `voltages`"}
+
+
+def _usb_supply_net(net: str) -> bool:
+    """A net named as a USB supply (VBUS, +VBUS, USB_VBUS, VBUS_J1, VUSB,
+    V_USB): not a signal about one (VBUS_SENSE, VBUS_DET), and no volts in
+    its name other than 5 V (VBUS_20V is a USB PD rail)."""
+    from check_ratings import SIGNAL_WORDS, base_net  # noqa: PLC0415
+    n = base_net(net)
+    words = set(n.split("_"))
+    if SIGNAL_WORDS & words:
+        return False
+    if any(not _FIVE_V_WORD_RE.fullmatch(w) for w in _VOLT_WORD_RE.findall(n)):
+        return False
+    return n.endswith("VBUS") or "VBUS" in words or bool(_VUSB_RE.match(n))
+
+
+def _rating_rail_volts(constraints: dict, nets: dict,
+                       rails: dict[str, float]
+                       ) -> tuple[dict[str, float], dict[str, str]]:
+    """(volts, why) the rating rules (19, 39) judge each rail at: RAILS
+    (_rail_volts), raised to a constraints `voltages` entry's `max` (why
+    "max"), or for a USB supply net with no `voltages` entry to
+    USB_VBUS_MAX (why "usb"). A `max` under the entry's `voltage` changes
+    nothing."""
+    out = dict(rails)
+    why: dict[str, str] = {}
+    ents = [e for e in constraints.get("voltages", []) or []
+            if isinstance(e, dict)]
+    stated = {e.get("net") for e in ents}
+    for net in nets:
+        if net not in stated and _usb_supply_net(net) \
+                and out.get(net, 0.0) < USB_VBUS_MAX:
+            out[net], why[net] = USB_VBUS_MAX, "usb"
+    for ent in ents:
+        net, top = ent.get("net"), ent.get("max")
+        if (net in nets and isinstance(top, (int, float))
+                and not isinstance(top, bool) and net in out
+                and float(top) > out[net]):
+            out[net], why[net] = float(top), "max"
+    return out, why
+
 
 def load_pin_leakage(path: Path = PIN_LEAKAGE) -> list[dict]:
     """reference/pin_leakage.yaml's parts (its header says the form)."""
@@ -1817,7 +1877,8 @@ def _io_overvoltage(nets: dict, comps: dict,
     minimum high behind the series resistance and that net's other
     resistors to known rails or ground; 'over' is True when the level
     exceeds the receiver's vin_max. The last item is {'checked': n}: the
-    driver outputs with a known supply that were followed."""
+    driver outputs with a known supply that were followed; 'vdd_net' is
+    the supply rail the driver's high is taken from."""
     checked = 0
     for dref, comp in sorted(comps.items()):
         drow = next((r for r in table.get("drivers") or []
@@ -1829,11 +1890,11 @@ def _io_overvoltage(nets: dict, comps: dict,
             m = next((x for x in nets.get(net, []) if x["ref"] == dref
                       and x["pin"] == pnum), {})
             funcs[pnum] = (_norm_pin(m.get("pinfunction")), net)
-        sup = [rails[n] for f, n in funcs.values()
+        sup = [(rails[n], n) for f, n in funcs.values()
                if re.search(drow["supply"], f, re.I) and n in rails]
         if not sup:
             continue
-        vdd = max(sup)
+        vdd, vdd_net = max(sup)
         vhigh = vdd - float(drow.get("voh_drop") or 0)
         prx = re.compile(drow["pins"], re.I)
         for pnum, (func, net) in sorted(funcs.items()):
@@ -1880,7 +1941,8 @@ def _io_overvoltage(nets: dict, comps: dict,
                     level = (sum(v / r for v, r in srcs)
                              / sum(1 / r for _, r in srcs)) if srcs else vhigh
                     yield {"driver": dref, "dpin": pnum, "dfunc": func,
-                           "drow": drow, "vdd": vdd, "vhigh": vhigh,
+                           "drow": drow, "vdd": vdd, "vdd_net": vdd_net,
+                           "vhigh": vhigh,
                            "net": rnet, "series": rref, "rs": rs,
                            "divider": divs, "receiver": m["ref"],
                            "rpin": m["pin"],
@@ -5765,13 +5827,15 @@ def audit(parsed: dict, constraints: dict,
     # through series resistors only (reference/io_levels.yaml, #1029;
     # errata corpus: megabuzz revA ran the YMF262 at 5 V into the Spartan-6
     # through 27 ohm dropping resistors)
+    # at each rail's worst case (#1761: `max`, a USB VBUS at 5.5 V)
     io_table = load_io_levels() if io_levels is None else io_levels
+    rt_rails, rt_why = _rating_rail_volts(constraints, nets, pl_rails)
     iolv_checked = 0
     iolv_ok = {(h["net"], h["driver"], h["receiver"])
-               for h in _io_overvoltage(nets, comps, comp_pins, pl_rails,
+               for h in _io_overvoltage(nets, comps, comp_pins, rt_rails,
                                         _verified_only(io_table))
                if "checked" not in h and h["over"]}
-    for hit in _io_overvoltage(nets, comps, comp_pins, pl_rails, io_table):
+    for hit in _io_overvoltage(nets, comps, comp_pins, rt_rails, io_table):
         if "checked" in hit:
             iolv_checked = hit["checked"]
             continue
@@ -5788,7 +5852,8 @@ def audit(parsed: dict, constraints: dict,
           sorted({hit["driver"], hit["receiver"]}
                  | ({hit["series"]} if hit["series"] else set())),
           f"{hit['driver']} ({comps[hit['driver']].get('value')}) "
-          f"{hit['dfunc'] or hit['dpin']} on a {hit['vdd']:g} V supply "
+          f"{hit['dfunc'] or hit['dpin']} on a {hit['vdd']:g} V supply"
+          f"{_RATING_WHY.get(rt_why.get(hit['vdd_net']), '')} "
           f"drives {hit['receiver']} "
           f"({comps[hit['receiver']].get('value')}) "
           f"{hit['rfunc'] or hit['rpin']}{via}{div}: its high is at least "
@@ -6389,14 +6454,14 @@ def audit(parsed: dict, constraints: dict,
     # recommended operating range a warning, and where the row gives no
     # recommended range, less than SUPPLY_MARGIN of the rail under the
     # absolute maximum a warning of its own kind, abs_max_margin (#1748).
-    # A 3.3 V flash on the +5V
+    # Each rail at its worst case, rt_rails (#1761). A 3.3 V flash on the +5V
     # net, a 1.8 V codec core on 3V3. What the pins of a part on the
     # wrong rail then drive is rule 19's.
     sr_rows = (load_supply_ratings() if supply_ratings is None
                else supply_ratings)
     sr_checked = 0
     sr_stated = {e.get("net") for e in constraints.get("voltages") or []}
-    for hit in _supply_ratings(nets, comps, pl_rails, sr_rows, sr_stated):
+    for hit in _supply_ratings(nets, comps, rt_rails, sr_rows, sr_stated):
         if isinstance(hit, tuple) and hit[0] == "checked":
             sr_checked = hit[1]
             continue
@@ -6410,7 +6475,8 @@ def audit(parsed: dict, constraints: dict,
         nums = ", ".join(p for p, _ in pins)
         src = " ".join(str(row.get("source") or row.get("mpn")).split())
         head = (f"{ref} ({comps[ref].get('value')}) {funcs} (pin "
-                f"{nums}) is on '{hit['net']}' ({hit['volts']:g} V)")
+                f"{nums}) is on '{hit['net']}' ({hit['volts']:g} V"
+                f"{_RATING_WHY.get(rt_why.get(hit['net']), '')})")
         if hit["how"] == "abs":
             sev = "error"
             what = (f"above the {hit['limit']:g} V absolute maximum its "
@@ -6419,7 +6485,10 @@ def audit(parsed: dict, constraints: dict,
         elif hit["how"] == "margin":
             sev = "warning"
             room = (hit["limit"] - hit["volts"]) / hit["volts"]
-            if hit["net"] in sr_stated:
+            if hit["net"] in rt_why:
+                why = ("too little is left for a power-up overshoot over "
+                       "that worst case")
+            elif hit["net"] in sr_stated:
                 why = ("that is the worst case constraints `voltages` give "
                        "it, with too little left for a power-up overshoot")
             else:
