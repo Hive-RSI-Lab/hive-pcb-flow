@@ -667,15 +667,17 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--sealed", type=int, metavar="N",
                    help="sealed holdout round N (scorers only)")
     ap.add_argument("--cache")
-    ap.add_argument("--sealed-cache")
+    ap.add_argument("--sealed-cache", help="the holdout cache, for --round "
+                    "and --sealed")
     ap.add_argument("--manifest", default=str(ec.MANIFEST))
     ap.add_argument("--limit", type=int, help="read at most N parts (a pilot)")
     a = ap.parse_args(argv)
     cache = ec.cache_root(a.cache)
     man = Path(a.manifest)
-    ec.guard_training_cache(cache, ec.sealed_rounds(man))
+    ec.guard_training_cache(cache, ec.holdout_rounds(man))
     rnd = a.sealed if a.sealed is not None else a.round
-    if a.sealed is not None:
+    if rnd is not None:
+        # every holdout round, sealed or not, lives in the holdout cache
         cache = ec.sealed_cache_root(a.sealed_cache, cache)
     boards = set_boards(man, rnd, a.sealed is not None)
     if not boards:

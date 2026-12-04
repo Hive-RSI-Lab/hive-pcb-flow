@@ -11,7 +11,8 @@ fixed board isn't seeing the defect). The table goes to docs/errata-corpus.md.
     errata_corpus.py fetch [ID...]   sparse clones at the pinned commit
     errata_corpus.py run   [ID...]   run each catch on rev A and rev B
     errata_corpus.py sweep ID...     every check on rev A and rev B, blind
-    (a sealed round's boards only with --sealed N, from --sealed-cache)
+    (a sealed round's boards only with --sealed N; every holdout
+    board, sealed or not, from the holdout cache, --sealed-cache)
     errata_corpus.py table           write docs/errata-corpus.md
 
 Two sets. `boards:` is the training set: most of its catches were written
@@ -101,10 +102,11 @@ def cache_root(arg: str | None) -> Path:
 
 
 def sealed_cache_root(arg: str | None, cache: Path) -> Path:
-    """Where sealed-round checkouts and their sweep reports live: apart
-    from the training cache, so a builder who globs that cache's `repos/`
-    never reaches a sealed board (default ~/.cache/hwde-holdout, or
-    HWDE_HOLDOUT_CACHE)."""
+    """The holdout cache: where every holdout board's checkouts, sweep
+    reports and part sets live, sealed rounds and the manifest's
+    `holdout:` rounds alike. It sits apart from the training cache, so a
+    builder who globs that cache's `repos/` or `runs/` reaches training
+    boards only (default ~/.cache/hwde-holdout, or HWDE_HOLDOUT_CACHE)."""
     c = Path(arg or os.environ.get("HWDE_HOLDOUT_CACHE")
              or Path.home() / ".cache" / "hwde-holdout").resolve()
     if c == ROOT or ROOT in c.parents:
@@ -115,23 +117,35 @@ def sealed_cache_root(arg: str | None, cache: Path) -> Path:
 
 
 def sealed_in(cache: Path, ids) -> int:
-    """How many sealed-round boards have a checkout or a report in `cache`
-    (a count, never the ids)."""
+    """How many of the boards `ids` names have a checkout or a report in
+    `cache` (a count, never the ids)."""
     names = {p.name.split("@")[0] for d in ("repos", "runs")
              if (cache / d).is_dir() for p in (cache / d).iterdir()}
     return len(names & set(ids))
 
 
-def guard_training_cache(cache: Path, ids) -> None:
-    """Refuse to work from a training cache that holds a sealed board.
+def holdout_sets_in(cache: Path) -> int:
+    """How many holdout rounds' part sets (`abs-max/round-N`,
+    `land/round-N`) sit in `cache`: the parts of holdout boards."""
+    return sum(1 for d in ("abs-max", "land") if (cache / d).is_dir()
+               for p in (cache / d).iterdir() if p.name.startswith("round-"))
 
-    A checkout made before a round was sealed (or from a branch older than
-    the seal) still sits where a builder's glob reaches it; every command
-    stops on it until it is moved to the sealed cache."""
-    n = sealed_in(cache, ids)
-    if n:
-        raise SystemExit(f"{n} sealed-round board(s) in the training cache {cache}; "
-                         "a scorer moves them to the sealed cache (see \"A new "
+
+def guard_training_cache(cache: Path, ids) -> None:
+    """Refuse to work from a training cache that holds a holdout board.
+
+    `ids` is every holdout board (holdout_rounds), sealed or not. A
+    checkout or report made before the holdout had its own cache (or from a
+    branch older than that) still sits where a builder's glob of `runs/`
+    reaches it, and its hits can seed a rule; every command stops on it,
+    and on a holdout round's part set, until a scorer moves it to the
+    holdout cache."""
+    n, s = sealed_in(cache, ids), holdout_sets_in(cache)
+    if n or s:
+        what = " and ".join([f"{n} holdout board(s)"] * bool(n)
+                            + [f"{s} holdout part set(s)"] * bool(s))
+        raise SystemExit(f"{what} in the training cache {cache}; a scorer "
+                         "moves them to the holdout cache (see \"A new "
                          "holdout round\"); builders don't open them")
 
 
@@ -141,6 +155,17 @@ def sealed_rounds(path: Path = MANIFEST) -> dict[str, int]:
     for n, f in sealed_files(path).items():
         for b in yaml.safe_load(f.read_text(encoding="utf-8")).get("holdout") or []:
             out[b["id"]] = n
+    return out
+
+
+def holdout_rounds(path: Path = MANIFEST) -> dict[str, int]:
+    """Board id -> round, for every holdout board: the manifest's
+    `holdout:` section (rounds read and frozen) and every sealed round.
+    All of them live in the holdout cache and none in the training cache,
+    so a glob over the training cache sees training boards only."""
+    out = {b["id"]: (b.get("swept") or {}).get("round") for b in
+           yaml.safe_load(path.read_text(encoding="utf-8")).get("holdout") or []}
+    out.update(sealed_rounds(path))
     return out
 
 
@@ -1296,9 +1321,10 @@ round, pinned and swept before those rules are:
    before anyone reads the findings. `errata_corpus.py sweep --sealed N
    ID...` runs every check on both revisions; `load` merges the sealed
    files, so `run` and `table` see them too. A sealed round's boards are
-   left out of `fetch`, `run` and `sweep` unless `--sealed N` asks for them,
-   and they live in their own cache (`--sealed-cache`, default
-   ~/.cache/hwde-holdout), apart from the training cache. To have
+   left out of `fetch`, `run` and `sweep` unless `--sealed N` asks for them.
+   Every holdout round's boards, sealed or not, live in the holdout cache
+   (`--sealed-cache`, default ~/.cache/hwde-holdout), apart from the
+   training cache, which holds training boards only. To have
    check_ratings read the round's ICs' absolute-maximum ratings, run
    `abs_max_batch.py --round N` (`--sealed N` for a sealed round) before
    the sweep: it prints counts only, and the sweep reads its folder.
@@ -1324,16 +1350,20 @@ live only in the repo's top `holdout/` folder: `holdout/round-N.yaml`,
 or a check doesn't reach them. Rule builders open none of these, nor the round's
 boards or errata upstream, and their briefs quote only the taxonomy's
 Ranked table. Only the round's scorers read them. A builder's own corpus
-sweep globs the training cache's `repos/` for training boards only, and
-never passes `--sealed` or opens the sealed cache. `tests/test_holdout_sealed.py`
-fails if a sealed defect id appears in any other tracked file, or if a
-sealed board is reachable from the default sweep or sits in the training
-cache. Every command also stops, with a count and no ids, when its
-training cache (`--cache`, HWDE_ERRATA_CACHE or the default) holds a sealed
-board's checkout or report: a copy of the cache taken before a round was
-sealed still carries the round's boards. Unsealing a
+sweep globs the training cache's `repos/` or `runs/`, which hold training
+boards only, and never passes `--sealed` or opens the holdout cache.
+`tests/test_holdout_sealed.py` fails if a sealed defect id appears in any
+other tracked file, if a sealed board is reachable from the default sweep,
+or if any holdout board sits in the training cache. Every command also
+stops, with a count and no ids, when its training cache (`--cache`,
+HWDE_ERRATA_CACHE or the default) holds any holdout board's checkout or
+report, or a holdout round's part set (`abs-max/round-N`, `land/round-N`):
+a copy of the cache taken before the holdout had its own cache still
+carries those boards, and a glob over it can seed a rule from their hits.
+Unsealing a
 round (when a newer round replaces it as the blind test) moves its boards
-into `reference/errata_corpus.yaml` and its members into the taxonomy.
+into `reference/errata_corpus.yaml` (their files stay in the holdout
+cache) and its members into the taxonomy.
 """
 
 
@@ -1357,8 +1387,12 @@ def sealed_table(cache: Path, holdout: list[dict], r: int) -> str:
 
 
 def table(cache: Path, boards: list[dict], holdout: list[dict] | None = None,
-          sealed: set[int] | frozenset[int] = frozenset()) -> str:
+          sealed: set[int] | frozenset[int] = frozenset(),
+          hcache: Path | None = None) -> str:
+    """The corpus doc: training rows from `cache`, holdout rows from the
+    holdout cache `hcache` (`cache` when none is given)."""
     holdout = holdout or []
+    hcache = hcache or cache
     lines = ["# The real-errata corpus", "",
              "Public boards whose next revision fixed a defect the first one shipped with,",
              "quoted from the designer's own errata (`reference/errata_corpus.yaml`), and",
@@ -1394,7 +1428,7 @@ def table(cache: Path, boards: list[dict], holdout: list[dict] | None = None,
             continue
         for b in holdout:
             if b["swept"]["round"] == r:
-                lines += _board_rows(cache, b, True)
+                lines += _board_rows(hcache, b, True)
     return "\n".join(lines)
 
 
@@ -1406,7 +1440,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sealed", type=int, action="append", default=[], metavar="N",
                     help="also take sealed round N's boards (scorers only), "
                          "from the sealed cache")
-    ap.add_argument("--sealed-cache")
+    ap.add_argument("--sealed-cache", help="the holdout cache: every holdout "
+                    "round's boards, sealed or not")
     ap.add_argument("--manifest", default=str(MANIFEST))
     ap.add_argument("--out", default=str(DOC))
     a = ap.parse_args(argv)
@@ -1414,10 +1449,12 @@ def main(argv: list[str] | None = None) -> int:
     scache = sealed_cache_root(a.sealed_cache, cache)
     man = Path(a.manifest)
     rounds = sealed_rounds(man)
-    guard_training_cache(cache, rounds)
+    held = holdout_rounds(man)
+    guard_training_cache(cache, held)
 
     def where(b: dict) -> Path:
-        return scache if b["id"] in rounds else cache
+        # every holdout board, sealed or not, lives in the holdout cache
+        return scache if b["id"] in held else cache
 
     left_out = []
 
@@ -1438,7 +1475,8 @@ def main(argv: list[str] | None = None) -> int:
         holdout = load(man, "holdout")
         sealed = set(sealed_files(man))
         out = Path(a.out)
-        out.write_text(table(cache, load(man), holdout, sealed), encoding="utf-8")
+        out.write_text(table(cache, load(man), holdout, sealed, scache),
+                       encoding="utf-8")
         for r in sorted(sealed):
             f = out.parent.parent / "holdout" / f"round-{r}-errata.md"
             f.parent.mkdir(exist_ok=True)
