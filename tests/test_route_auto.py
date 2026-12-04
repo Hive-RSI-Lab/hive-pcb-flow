@@ -1114,3 +1114,74 @@ def test_merged_wires_come_out_in_one_order_however_the_track_was_split(
     ta, tb = a.read_text(), b.read_text()
     assert sorted(ta.splitlines()) == sorted(tb.splitlines())
     assert ta == tb
+
+
+def test_krt_finish_batches_keep_progress_and_skip_ripup():
+    """linux-computer: one KRT process for the 151 finish nets grew to
+    3.2 GB, hit its 600 s cap and the whole pass was thrown away. Planted:
+    30 nets go in 3 batches without rip-up, the third runs out of time,
+    and the first two stand. Quiet twin: 12 nets run as the one call they
+    always were (no --max-ripup), and a first batch that fails raises as
+    before."""
+    nets = [f"/N{i}" for i in range(30)]
+    batches = route_auto._krt_batches(nets)
+    assert [len(b) for b in batches] == [12, 12, 6]
+    calls, adopted = [], []
+
+    def run(fail_at):
+        def f(extra, t):
+            calls.append(extra)
+            if len(calls) == fail_at:
+                raise CheckError("KRT route.py timed out after 600s")
+        return f
+    ran = route_auto._krt_run_batches(
+        run(3), batches, ["--layers", "F.Cu"], {"/N13": 0.4}, 600,
+        on_done=lambda: adopted.append(1))
+    assert ran == {"total": 3, "done": 2, "nets_done": 24,
+                   "cut": "KRT route.py timed out after 600s"}
+    assert len(adopted) == 2
+    assert all(c[-2:] == ["--max-ripup", "0"] for c in calls)
+    assert calls[1][calls[1].index("--power-nets") + 1] == "/N13"
+    assert "--power-nets" not in calls[0]
+
+    calls.clear()
+    one = route_auto._krt_batches(nets[:12])
+    ran = route_auto._krt_run_batches(run(0), one, [], {"/N3": 0.4}, 600,
+                                      on_done=lambda: None)
+    assert ran == {"total": 1, "done": 1, "nets_done": 12}
+    assert calls == [["--nets", *nets[:12], "--power-nets", "/N3",
+                      "--power-nets-widths", "0.4",
+                      "--no-power-tap-neckdown"]]
+    calls.clear()
+    with pytest.raises(CheckError):
+        route_auto._krt_run_batches(run(1), batches, [], {}, 600,
+                                    on_done=lambda: None)
+
+
+def test_maze_retries_stop_at_the_finish_deadline():
+    """linux-computer: the maze finish ran its rip round, the no-rip retry
+    and the wide-rip round, 35 min each, with no deadline. Planted: past
+    --finish-s the retries are skipped and say so. Quiet twin: before the
+    deadline both retries run as before."""
+    import time as _t
+    calls = []
+
+    def maze(rip_board, rip_nets=4):
+        calls.append((rip_board, rip_nets))
+        return {"kept": False, "rip_split_undone": {"/A": [0]},
+                "passes": [{"connections": [
+                    {"net": "/B", "status": "failed",
+                     "rip_over_budget": 5}]}]}
+    past = _t.monotonic() - 1
+    f = route_auto._maze_no_rip_retry(maze, past)
+    assert calls == [(True, 4)] and f["deadline_skipped"] == "no_rip_retry"
+    assert route_auto._maze_wide_rip(maze, f, past) is None
+    assert f["deadline_skipped"] == "wide_rip" and len(calls) == 1
+
+    calls.clear()
+    later = _t.monotonic() + 3600
+    f = route_auto._maze_no_rip_retry(maze, later)
+    assert calls == [(True, 4), (False, 4)]
+    assert "deadline_skipped" not in f
+    assert route_auto._maze_wide_rip(maze, f, later) is not None
+    assert calls[-1] == (True, route_auto.WIDE_RIP_NETS)
