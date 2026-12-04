@@ -926,6 +926,11 @@ verbs:
               status checkpoint (exit 1) = the per-run cap is spent - present
               the unopened slots at H1, never silently truncate"
         when: "the P2 coverage report exited 1 (gap slots)"
+      - do: "scripts/knowledge.py --select --workspace {ws} --out {log}/select-P3.json"
+        why: "P3 does not wait for P2 research: the researchers below run in
+              the background while P3 starts with this select payload in the
+              part-sourcer's prompt; saved as the snapshot the P2 join's
+              --since compares against (new, changed and dropped records)"
       - agent: researcher
         tier: fable/high
         why: "one per opened task: allowlisted acquisition (research.py fetch
@@ -948,6 +953,27 @@ verbs:
               (provisional at the approved floor); the H1 coverage summary is
               this report's covered / provisional / gap per slot"
         when: "research ran"
+      - do: "scripts/knowledge.py --select --workspace {ws} --since {log}/select-P3.json --phase P2 --out {log}/select-P3-join.json"
+        why: "the P2 join, before P3 exit: wait until every P2 research task
+              is closed, re-run P2 coverage (the step above), then this. Under
+              the snapshot's keys it names new_ids, changed_ids (same id,
+              rewritten) and dropped_ids (refuted, withdrawn or deleted). Exit
+              1 = P2 research tasks still open (since.open_tasks lists them,
+              no records): wait and re-run; exit 2 = unreadable prior or
+              --out equal to --since"
+        when: "research ran"
+      - agent: part-sourcer
+        tier: sonnet/high
+        why: "re-check: the orchestrator writes RE-CHECK in the brief and
+              gives the first-pass inputs (architecture/, constraints,
+              operating points) plus parts.json, with only the join's new and
+              changed records as knowledge (dropped ones listed). Its test:
+              change a pick where, had this record been in your first pass,
+              you would have chosen differently. It ends with CHANGED: <ref/lcsc>, ...
+              or CHANGED: none; the orchestrator re-runs datasheet-extractor +
+              librarian for changed parts; pad-geometry still blocks P4"
+        optional: true
+        when: "the --since select named new_ids, changed_ids or dropped_ids"
       - do: "scripts/knowledge.py --coverage --workspace {ws} --phase P3 --out {log}/coverage-P3.json"
         why: "P3 exit: part slots join (each IC's datasheet extraction - a thin
               or empty layout_notes section is a detectable gap) with the
@@ -958,16 +984,12 @@ verbs:
         when: "the P3 coverage report exited 1 (gap slots)"
       - agent: researcher
         tier: fable/high
-        why: "per opened P3 task"
+        why: "per opened P3 task, spawned in the BACKGROUND: P4 starts at
+              once (its part-level records feed P6/P7 spawns, never P4)"
         when: "research tasks were opened at P3"
       - agent: research-second-reader
         tier: opus/high
-        why: "per opened P3 task, fresh context"
-        when: "research tasks were opened at P3"
-      - do: "scripts/research.py close --workspace {ws} --task <task>"
-        why: "per P3 task; then re-run coverage --phase P3 and record any slot
-              still gap as a state.py decision (designing under a coverage
-              gap is a decision, not an omission)"
+        why: "per opened P3 task, fresh context, background like its researcher"
         when: "research tasks were opened at P3"
       - agent: sim-analyst
         tier: opus/high
@@ -977,6 +999,12 @@ verbs:
         when: "the board has a regulator, an amplifier or an analog input (sim_due.py)"
       - gate: erc
       - gate: sim_due
+      - do: "scripts/research.py close --workspace {ws} --task <task>"
+        why: "the P3 join, after the P4 review and before P5: wait for the
+              background P3 research, close per task, then re-run coverage
+              --phase P3 and record any slot still gap as a state.py decision
+              (designing under a coverage gap is a decision, not an omission)"
+        when: "research tasks were opened at P3"
       - gate: place
       - do: "scripts/board_edit.py --pcb {pcb} --outline fit --margin 0.5 --workspace {ws} --out-report {reports}/board_edit-fit.json"
         why: "P6 close at a geometry-OUTPUT binding (U18 canonical / bounded):
