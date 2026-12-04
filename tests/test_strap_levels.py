@@ -226,6 +226,89 @@ def test_bare_oe_tied_to_ground_is_not_judged():
         ("pin_undriven", "U1.19"), ("pin_undriven", "U2.19")]
 
 
+def _all(nets, comps=None):
+    refs = {m["ref"] for ms in nets.values() for m in ms}
+    parsed = {"components": {r: {"value": (comps or {}).get(r, "x")}
+                             for r in refs},
+              "nets": nets}
+    return pc.findings(parsed, RAILS, lambda n: n.upper() in ("GND",))[0]
+
+
+@pytest.mark.parametrize("func", ["CE", "OE"])
+def test_bare_ce_tied_to_ground_is_named_as_info(func):
+    # #1749: its level is not judged, but the report names it
+    nets = _ldo("GND")
+    nets["GND"][-1]["pinfunction"] = func
+    fs = _all(nets, {"U1": "AP2112K-3.3"})
+    assert [(f["kind"], f["severity"], f["at"]) for f in fs] == [
+        ("pin_tied", "info", ["U1.3"])]
+    assert "not judged" in fs[0]["msg"] and "'GND'" in fs[0]["msg"]
+    assert _find(nets) == []
+
+
+def test_bare_ce_on_a_rail_or_pulled_down_is_not_named():
+    # tied to its input rail: the datasheet circuit of most regulators
+    nets = _ldo("+5V")
+    nets["+5V"][-1]["pinfunction"] = "CE"
+    assert _all(nets) == []
+    # pulled down through a resistor: a level chosen on purpose
+    nets = {"+3V3": [_m("U1", "20", "VCC", "power_in")],
+            "GND": [_m("U1", "10", "GND", "power_in"), _m("R1", "2")],
+            "/OE": [_m("U1", "19", "OE", "input"), _m("R1", "1")]}
+    assert [f for f in _all(nets, {"U1": "74LVC245AD", "R1": "10k"})
+            if f["contract"] == "enable_bare"] == []
+
+
+def test_bare_ce_joined_to_ground_names_the_ground_net():
+    # a 0 R from the pin's own net to GND: the message says where it lands
+    nets = {"+5V": [_m("J1", "1"), _m("U1", "1", "VIN", "power_in")],
+            "GND": [_m("J1", "2"), _m("U1", "2", "GND", "power_in"),
+                    _m("R1", "2")],
+            "/CE": [_m("U1", "3", "CE", "input"), _m("R1", "1")]}
+    fs = _all(nets, {"U1": "AP2112K-3.3", "R1": "0"})
+    assert [(f["kind"], f["severity"], f["net"]) for f in fs] == [
+        ("pin_tied", "info", "/CE")]
+    assert "'/CE' (joined to 'GND')" in fs[0]["msg"]
+    # on GND itself, a GND-AGND tie isn't named as a join
+    nets = {"+5V": [_m("J1", "1"), _m("U1", "1", "VIN", "power_in")],
+            "GND": [_m("J1", "2"), _m("U1", "2", "GND", "power_in"),
+                    _m("U1", "3", "CE", "input"), _m("R1", "1")],
+            "AGND": [_m("R1", "2"), _m("U2", "4", "AGND", "power_in")]}
+    fs = [f for f in pc.findings(
+        {"components": {"U1": {"value": "AP2112K-3.3"}, "J1": {"value": "x"},
+                        "R1": {"value": "0"}, "U2": {"value": "x"}},
+         "nets": nets},
+        RAILS, lambda n: n.upper() in ("GND", "AGND"))[0]
+        if f["contract"] == "enable_bare"]
+    assert [(f["kind"], f["net"]) for f in fs] == [("pin_tied", "GND")]
+    assert "joined" not in fs[0]["msg"], fs[0]["msg"]
+
+
+def test_bare_oe_of_a_module_tied_to_ground_is_named_as_info():
+    # a module keeps the not_tied info as it keeps the level rules
+    nets = {"+3V3": [_m("U1", "1", "VCC", "power_in")],
+            "GND": [_m("U1", "2", "GND", "power_in"),
+                    _m("U1", "3", "OE", "input")]}
+    parsed = {"components": {"U1": {"value": "x", "footprint": "",
+                                    "libsource": ("", "breakout_level")}},
+              "nets": nets}
+    fs, _ = pc.findings(parsed, RAILS, lambda n: n.upper() == "GND")
+    assert [(f["kind"], f["severity"], f["contract"]) for f in fs] == [
+        ("pin_tied", "info", "enable_bare@module")]
+    assert "not judged" in fs[0]["msg"]
+
+
+def test_bare_ce_tied_to_ground_under_a_pin_states_row_is_left_to_it():
+    # a pin a datasheet row judges is skipped, info note included
+    nets = _ldo("GND")
+    nets["GND"][-1]["pinfunction"] = "CE"
+    refs = {m["ref"] for ms in nets.values() for m in ms}
+    parsed = {"components": {r: {"value": "x"} for r in refs}, "nets": nets}
+    fs, _ = pc.findings(parsed, RAILS, lambda n: n.upper() == "GND",
+                        {("U1", "3")})
+    assert fs == []
+
+
 def test_bare_ce_is_its_own_contract_and_overbar_ce_stays_active_low():
     assert pc.classify("CE", "19")[0] == "enable_bare"
     assert pc.classify("OE", "1")[0] == "enable_bare"
