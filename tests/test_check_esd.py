@@ -787,6 +787,34 @@ def test_ffc_listing_from_the_parts_row(tmp_path, row, cleared):
         assert kinds == {"esd_unclamped"}
 
 
+@pytest.mark.parametrize("props", [
+    {"MPN": "FPC-05F-20PH20"},
+    {"LCSC Part": "FPC-05F-20PH20"},
+    {"Manufacturer Part Number": "FFC2B28-20-G"},
+    {"Mfr. #": "FPC-05F-20PH20"},
+    {"Digikey": "FPC-20-ND"},
+])
+def test_part_number_field_never_says_ffc(tmp_path, props):
+    """G13 review: a part-number field (MPN, LCSC, maker or distributor
+    number) is the part number's own text, so FPC in it clears nothing."""
+    j = _fp_lib("J1", "Conn_01x20", "5 10", J_PADS, MAKER_FP, props)
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+    assert payload["checked"][0]["flat_flex_by_listing"] == {}
+
+
+def test_part_number_attribute_in_parts_row_never_says_ffc(tmp_path):
+    j = _fp_lib("J1", "Conn_01x20", "5 10", J_PADS, MAKER_FP)
+    pcb = _pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10))
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "parts.json").write_text(json.dumps({"parts": [{
+        "refdes": ["J1"], "mpn": "FPC-05F-20PH20",
+        "attributes": [{"name": "Manufacturer Part", "value": "FPC-05F-20PH20"}]}]}))
+    payload, _ = check_esd.run(["--pcb", str(pcb), "--parts", str(parts)])
+    assert {v["kind"] for v in payload["violations"]} == {"esd_unclamped"}
+
+
 def test_ffc_listing_named_external_stays_judged(tmp_path):
     j = _fp_lib("J1", "Conn_01x20", "5 10", J_PADS, MAKER_FP,
                 {"Description": "FFC/FPC connector, ZIF"})
