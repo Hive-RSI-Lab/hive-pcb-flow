@@ -103,6 +103,8 @@ class Rule:
     lo: float | None = None
     hi: float | None = None
     ports: bool = False           # defined: a port counts as a driver
+    rail: bool = False            # level: judge a pin tied straight to a
+                                  # rail though other pins drive the rail
     severity: str = "error"
 
 
@@ -268,8 +270,18 @@ def check_terminal(g: Graph, t: Terminal, c: Contract) -> list[dict]:
             f(r, f"{t.owner}.{t.name} on {t.node}: nothing sets its level "
                  "(no driver, no pull, no tie)")
         elif r.rule == "level":
-            if driven or (r.ports and (ports or reach(g, t.node,
-                                                       t.owner).port)):
+            # tied straight to a rail, the rail is the level: other parts'
+            # pins on it (a GND pad drawn passive, a regulator's output, the
+            # connector that feeds it) don't drive it anywhere else. A
+            # supply rail counts only when it is the part's own (another of
+            # its pins is on it): a comparator enable (the LM66100's CE
+            # against VIN) tied to another rail is a design, not a level
+            tied = r.rail and (n.role == "ground" or (
+                n.role == "supply" and any(
+                    o.owner == t.owner and o is not t
+                    for o in g.terminals_on(t.node))))
+            if not tied and (driven or (r.ports and (
+                    ports or reach(g, t.node, t.owner).port))):
                 continue
             lv = static_level(g, t.node, t.owner)
             if lv is not None and lv != r.want:
