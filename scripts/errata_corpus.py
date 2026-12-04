@@ -548,6 +548,7 @@ def _listing_parts(b: dict, rev: str, repo: Path, empty: Path) -> Path | None:
     is off or the board is not in LISTINGS."""
     if b.get("id") not in LISTINGS:
         return None
+    sys.path.insert(0, str(SCRIPTS))
     import partnum_backfill as pnb
     pcb = _pcb(b, rev, repo, empty)
     out = empty.parent / f"{rev}-listings"
