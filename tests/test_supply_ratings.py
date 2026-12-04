@@ -22,7 +22,8 @@ def _m(ref, pin, func="", ptype="passive"):
     return {"ref": ref, "pin": pin, "pintype": ptype, "pinfunction": func}
 
 
-def _audit(comps, nets, rows=None, constraints=None):
+def _audit(comps, nets, rows=None, constraints=None,
+           kinds=("abs_max", "abs_max_margin")):
     parsed = {"components": {r: {"value": v, "footprint": "",
                                  "libsource": ("", lib)}
                              for r, (v, lib) in comps.items()},
@@ -31,7 +32,7 @@ def _audit(comps, nets, rows=None, constraints=None):
     viol, facts = netlist_audit.audit(parsed, constraints or {}, None,
                                       pin_requirements=[], pin_states=[],
                                       **kw)
-    return [x for x in viol if x["kind"] == "abs_max"], facts
+    return [x for x in viol if x["kind"] in kinds], facts
 
 
 def _flash(vcc_net="+3V3", value="W25Q128JVSIQ", lib="W25Q128JVS"):
@@ -250,10 +251,11 @@ def _row(abs_max, rec_max=None):
 def test_under_5pct_headroom_on_a_named_rail_is_a_warning():
     # #1748: 5.2 V absolute maximum on a +5V named for 5.0 V: 4 % headroom
     hits, facts = _audit(*_flash("+5V"), rows=_row(5.2))
-    assert [(h["severity"], h["at"], h["limit_v"]) for h in hits] == [
-        ("warning", ["U1.8"], 5.2)]
-    assert "less than 5% under the 5.2 V absolute maximum" in hits[0]["msg"]
-    assert "state its worst case in constraints `voltages`" in hits[0]["msg"]
+    assert [(h["severity"], h["kind"], h["at"], h["limit_v"])
+            for h in hits] == [("warning", "abs_max_margin", ["U1.8"], 5.2)]
+    assert ("only 4.0% of the rail under the 5.2 V absolute maximum"
+            in hits[0]["msg"])
+    assert "above the volts its name gives" in hits[0]["msg"]
     assert facts["supply_pins_judged"] == 1
     # 10 % headroom (5.5 V on 5 V) is quiet
     hits, _ = _audit(*_flash("+5V"), rows=_row(5.5))
@@ -280,5 +282,43 @@ def test_stated_worst_case_is_what_is_judged():
     hits, _ = _audit(comps, nets, rows=_row(5.6), constraints=vbus)
     assert [h["severity"] for h in hits] == ["warning"]
     assert "worst case constraints `voltages` give it" in hits[0]["msg"]
+    assert "only 1.8% of the rail" in hits[0]["msg"]
     hits, _ = _audit(comps, nets, rows=_row(6.0), constraints=vbus)
     assert hits == []
+
+
+def test_headroom_edges():
+    # exactly 5 % of the rail is enough: 5.25 V on +5V, 3.465 V on +3V3
+    assert _audit(*_flash("+5V"), rows=_row(5.25))[0] == []
+    assert _audit(*_flash("+3V3"), rows=_row(3.465))[0] == []
+    # an absolute maximum equal to the rail is a margin warning, not over
+    hits, _ = _audit(*_flash("+3V3"), rows=_row(3.3))
+    assert [(h["kind"], h["severity"]) for h in hits] == [
+        ("abs_max_margin", "warning")]
+    assert "only 0.0% of the rail" in hits[0]["msg"]
+    # a row with a recommended range within 5 % of its maximum (an ECP5
+    # VCCIO: 3.465 V recommended, 3.63 V absolute) on a rail stated at the
+    # top of that range is quiet
+    comps, nets = _flash("+3V3")
+    stated = {"voltages": [{"net": "+3V3", "voltage": 3.465}]}
+    assert _audit(comps, nets, rows=_row(3.63, rec_max=3.465),
+                  constraints=stated)[0] == []
+
+
+def test_headroom_from_an_unverified_row_is_not_judged():
+    row = _row(5.2)
+    row[0]["verified"] = False
+    hits, facts = _audit(*_flash("+5V"), rows=row)
+    assert hits == []
+    assert any(n.startswith("abs_max_margin (warning) on +5V")
+               for n in facts["not_judged"]), facts["not_judged"]
+
+
+def test_margin_kind_is_not_the_seeded_bench_abs_max_catch():
+    # a margin warning is its own kind, so the seeded bench's
+    # supply_overvoltage class doesn't count it as a catch
+    import seeded_bench
+    hits, _ = _audit(*_flash("+5V"), rows=_row(5.2))
+    assert hits[0]["kind"] == "abs_max_margin"
+    assert "abs_max_margin" not in seeded_bench.CLASS_KINDS[
+        "supply_overvoltage"]

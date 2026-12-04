@@ -3,7 +3,11 @@
 # netlist_audit.py's supply_rating rule: a supply pin on a rail whose
 # volts hwde knows (constraints `voltages`, else the net's name) is an
 # error above abs_max and a warning above rec_max, kind abs_max, naming
-# the pin. The rule judges only the rails; what the pins of a part on the
+# the pin. A row with no rec_max is a warning, kind abs_max_margin, when
+# its abs_max is less than 5 % of the rail above the rail (#1748); a row
+# with rec_max gets no such margin, since the recommended range is the
+# datasheet's own statement of where the part may run, so give rec_max
+# wherever the datasheet has one. The rule judges only the rails; what the pins of a part on the
 # wrong rail then drive is the io_domain rules' business.
 #
 # parts:
@@ -27,7 +31,8 @@
 #
 # Rated 5.5 V or more (74LS/HC/AC/AHC/LVC logic, 74AXP1T45, TCA6416A,
 # INA233, ISO1640, TLV62569, DS18B20, TSOP IR receivers, 24C256 EEPROMs):
-# a 5 V rail is within rating, so there is no row to add.
+# a 5 V rail is within rating, so there is no row to add. A row for one
+# is what judges it on a VBUS stated at 5.25 or 5.5 V.
 #
 # Seeded from the errata corpus's abs-max datasheets.
 

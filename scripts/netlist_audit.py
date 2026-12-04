@@ -2941,7 +2941,8 @@ def _supply_ratings(nets: dict, comps: dict, rails: dict[str, float],
                     rows: list[dict], stated: set[str] = frozenset()):
     """Each IC supply pin on a rail of known volts, against the
     supply_ratings.yaml row that covers it. Yields one hit per (part,
-    rail, row) over the row's abs_max or rec_max; then ('skip', ref, net,
+    rail, row) over the row's abs_max or rec_max, or, for a row with no
+    rec_max, within SUPPLY_MARGIN of the rail under its abs_max; then ('skip', ref, net,
     why) for a supply pin it can't judge (the rail's name gives two
     voltages, or the part's ground pin is off 0 V, so the rail's volts
     aren't the pin's); then ('checked', n): the supply pins a verified
@@ -6250,7 +6251,10 @@ def audit(parsed: dict, constraints: dict,
     # 39. an IC supply pin on a rail above what its datasheet rates it for
     # (Class 15, #1691; reference/supply_ratings.yaml, cited by
     # part_rows.py): above the absolute maximum an error, above the
-    # recommended operating range a warning. A 3.3 V flash on the +5V
+    # recommended operating range a warning, and where the row gives no
+    # recommended range, less than SUPPLY_MARGIN of the rail under the
+    # absolute maximum a warning of its own kind, abs_max_margin (#1748).
+    # A 3.3 V flash on the +5V
     # net, a 1.8 V codec core on 3V3. What the pins of a part on the
     # wrong rail then drive is rule 19's.
     sr_rows = (load_supply_ratings() if supply_ratings is None
@@ -6279,17 +6283,18 @@ def audit(parsed: dict, constraints: dict,
                     f"at power-up")
         elif hit["how"] == "margin":
             sev = "warning"
+            room = (hit["limit"] - hit["volts"]) / hit["volts"]
             if hit["net"] in sr_stated:
-                why = ("the worst case constraints `voltages` give it "
-                       "leaves nothing for a power-up overshoot")
+                why = ("that is the worst case constraints `voltages` give "
+                       "it, with too little left for a power-up overshoot")
             else:
                 why = ("a rail sits a few % above the volts its name "
                        "gives (a regulator's tolerance, a USB Type-C VBUS "
-                       "up to 5.5 V); state its worst case in constraints "
-                       "`voltages` to judge it")
-            what = (f"less than {SUPPLY_MARGIN:.0%} under the "
+                       "up to 5.5 V), so it can reach the maximum")
+            what = (f"only {room:.1%} of the rail under the "
                     f"{hit['limit']:g} V absolute maximum its datasheet "
-                    f"gives for {funcs}, and {why}")
+                    f"gives for {funcs}, less than {SUPPLY_MARGIN:.0%}: "
+                    f"{why}")
         else:
             sev = "warning"
             what = (f"above the {hit['limit']:g} V top of its recommended "
@@ -6300,7 +6305,8 @@ def audit(parsed: dict, constraints: dict,
                if hit["how"] == "margin" else
                f"Put it on a rail within its rating, or use a part rated "
                f"for {hit['volts']:g} V")
-        vt(row.get("verified") is True, sev, "abs_max", hit["net"], [ref],
+        kind = "abs_max_margin" if hit["how"] == "margin" else "abs_max"
+        vt(row.get("verified") is True, sev, kind, hit["net"], [ref],
            f"{head}: {what}. {fix} [{src}]",
            at=[f"{ref}.{p}" for p, _ in pins], volts=hit["volts"],
            limit_v=hit["limit"], part=row["mpn"])
