@@ -420,8 +420,23 @@ def test_a_catch_by_info_notes_alone_is_counted():
     assert ms and all(m["caught"] and m["info_only"] for m in ms)
     assert ms[0]["hits"][0]["severity"] == "info"
     assert rep["caught_info_only"] == rep["caught"] == len(ms)
-    assert f"caught by info notes alone: {len(ms)}" in em.table(rep)
+    assert rep["catch_rate_no_info"] == 0.0 and rep["catch_rate"] == 1.0
+    assert (f"caught by info notes alone: {len(ms)} (catch rate without "
+            f"them 0%)") in em.table(rep)
+    # compare shows the rise a before/after reads: the same faults, now
+    # caught by notes alone
+    quiet = em.run(["plant"], load, [BadFeeder()], check)
+    c = em.compare(quiet, rep)
+    assert c["caught_info_only"] == [0, len(ms)]
+    assert c["catch_rate_no_info"] == [quiet["catch_rate_no_info"], 0.0]
+    # a report from before info_only had its own count
+    old = {k: v for k, v in quiet.items()
+           if k not in ("caught_info_only", "catch_rate_no_info")}
+    c = em.compare(old, rep)
+    assert c["caught_info_only"] == [0, len(ms)]
+    assert c["catch_rate_no_info"] == [None, 0.0]
     # a warning catch is not info-only
     rep = em.run(["plant"], load, [DropFeeder()], check_noted)
     assert rep["caught"] and rep["caught_info_only"] == 0
+    assert rep["catch_rate_no_info"] == rep["catch_rate"]
     assert "info notes alone" not in em.table(rep)

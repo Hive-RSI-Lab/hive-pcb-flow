@@ -352,6 +352,8 @@ def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
         "artifacts": len(per),
         "mutants": n, "caught": caught, "catch_rate": _rate(caught, n),
         "caught_info_only": by_info,
+        # the rate an info note can't move: info-only catches left out
+        "catch_rate_no_info": _rate(caught - by_info, n),
         "catch_rate_weighted": weighted,
         "clean_findings": clean, "triaged_real": real, "false_findings": false,
         "false_per_artifact": round(false / len(per), 3) if per else None,
@@ -382,7 +384,15 @@ def compare(before: dict, after: dict) -> dict:
                            f"{after.get(k)!r}; rerun both with the same "
                            "settings")
     fb, fa = false_and_info(before), false_and_info(after)
+    # info notes cost nothing on the false side, so a checker that adds
+    # them at every seeded site would raise catch_rate alone: compare
+    # carries the info-only catches and the rate without them (a report
+    # from before info_only has neither: 0 and None)
     out = {"catch_rate": [before.get("catch_rate"), after.get("catch_rate")],
+           "catch_rate_no_info": [before.get("catch_rate_no_info"),
+                                  after.get("catch_rate_no_info")],
+           "caught_info_only": [before.get("caught_info_only", 0),
+                                after.get("caught_info_only", 0)],
            "catch_rate_weighted": [before.get("catch_rate_weighted"),
                                    after.get("catch_rate_weighted")],
            "false_findings": [fb[0], fa[0]],
@@ -419,7 +429,9 @@ def table(rep: dict) -> str:
     if rep.get("catch_rate_weighted") is not None:
         lines.append(f"class-weighted catch rate {rep['catch_rate_weighted'] * 100:.0f}%")
     if rep.get("caught_info_only"):
-        lines.append(f"caught by info notes alone: {rep['caught_info_only']}")
+        lines.append(f"caught by info notes alone: {rep['caught_info_only']} "
+                     f"(catch rate without them "
+                     f"{(rep.get('catch_rate_no_info') or 0) * 100:.0f}%)")
     false, info = false_and_info(rep)
     lines.append(f"false findings on {rep['artifacts']} clean artifacts: "
                  f"{false} ({rep['triaged_real']} more judged real)")
