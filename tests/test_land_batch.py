@@ -1468,6 +1468,89 @@ def test_each_nexperia_outline_is_its_cited_drawings_numbers():
         assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
 
 
+# ------------------------------------------- Microchip package outlines by code
+
+MC = {"lcsc": "C61", "mpn": "MCZZ02T-I/SN", "brand": "Microchip Tech",
+      "package": "SOIC-8", "datasheet": "https://example.com/mczz.pdf"}
+DIP8 = ("Package_DIP:DIP-8_W7.62mm", _two_rows(4, 4, 2.54, 7.62))
+DIP14 = ("Package_DIP:DIP-14_W7.62mm", _two_rows(7, 7, 2.54, 7.62))
+
+
+def test_the_microchip_grammar_reads_packing_before_grade():
+    """T (tape and reel) comes before the grade, so the part is the grade
+    and package that follow it: -I/ and SN."""
+    assert lb.grammar_parts("MCZZ02", MC) == ("-I/", "SN")
+    assert lb.grammar_parts("MCZZ02", {**MC, "mpn": "MCZZ02-I/SN"}) == ("-I/", "SN")
+    assert lb.grammar_parts("MCZZ02", {**MC, "mpn": "MCZZ02-I/SNX"}) is None
+
+
+def test_another_pinout_is_never_read_as_the_value(no_table, tmp_path):
+    """The prefix trap. Planted: MCZZ01 listed only as MCZZ01RT-I/OT: R is
+    another pinout in the same SOT-23-5, no part of the grammar, so nothing
+    is taken. Quiet twin: MCZZ01T-I/OT lands on C04-091-OT."""
+    store = tmp_path / "store"
+    r = {**MC, "lcsc": "C62", "mpn": "MCZZ01RT-I/OT", "package": "SOT-23-5"}
+    hit, info = _gate("MCZZ01", store, [r], SOT23_5_FP, [SOT23_5])
+    assert hit is None and not info["gate"].startswith(("other:suffix", "other:code"))
+    ot = {**r, "lcsc": "C63", "mpn": "MCZZ01T-I/OT"}
+    _value_rows(store, "MCZZ01", [ot])
+    hit, why = lb.value_listing("MCZZ01", store, footprints=SOT23_5_FP, lands=[SOT23_5])
+    assert hit["mpn"] == "MCZZ01T-I/OT" and "-> SOT-23-5 (C04-091-OT)" in why
+
+
+def test_microchip_packing_twins_land_and_two_grades_do_not(no_table, tmp_path):
+    """-I/SN and T-I/SN differ only in packing: one part, the lowest LCSC
+    listing. -E/SN beside -I/SN is a second grade: no pick."""
+    store = tmp_path / "store"
+    tube = {**MC, "lcsc": "C64", "mpn": "MCZZ02-I/SN"}
+    hit, info = _gate("MCZZ02", store, [tube, MC], [(SO8_FP, 8)], [SO8])
+    assert hit["mpn"] == "MCZZ02T-I/SN" and "gate" not in info
+    ext = {**MC, "lcsc": "C65", "mpn": "MCZZ02-E/SN"}
+    hit, info = _gate("MCZZ02", store, [MC, ext], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_ambiguous"
+
+
+def test_microchip_same_family_at_another_pin_count(no_table, tmp_path):
+    """Planted: SL (SOIC-14) on SOIC-8 pads is refused pad count against pad
+    count; SN listed as a SOIC-14 and P as a PDIP-14 have no drawing at 14
+    pins. Quiet twins: SL on SOIC-14 pads and P on DIP-8 pads land."""
+    store = tmp_path / "store"
+    sl = {**MC, "mpn": "MCZZ02-I/SL", "package": "SOIC-14"}
+    hit, info = _gate("MCZZ02", store, [sl], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("MCZZ02", store, [sl], [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "MCZZ02-I/SL" and "gate" not in info
+    hit, info = _gate("MCZZ02", store, [{**MC, "package": "SOIC-14"}],
+                      [(SOIC14[0], 14)], [SOIC14])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+    p = {**MC, "mpn": "MCZZ02-I/P", "package": "PDIP-8"}
+    hit, info = _gate("MCZZ02", store, [p], [(DIP8[0], 8)], [DIP8])
+    assert hit["mpn"] == "MCZZ02-I/P" and "gate" not in info
+    hit, info = _gate("MCZZ02", store, [{**p, "package": "PDIP-14"}],
+                      [(DIP14[0], 14)], [DIP14])
+    assert hit is None and info["gate"] == "other:code_no_drawing"
+
+
+@pytest.mark.parametrize("mpn, package", [
+    ("MCZZ02T-I/MS", "MSOP-8"),        # MS: listed, not drawn here
+    ("MCZZ02T-E/MC", "DFN-8(2x3)"),    # MC: listed, not drawn here
+])
+def test_a_microchip_code_that_reads_but_has_no_drawing_is_refused(no_table, tmp_path,
+                                                                    mpn, package):
+    row = {**MC, "lcsc": "C66", "mpn": mpn, "package": package}
+    for fps, lands in (([(SO8_FP, 8)], [SO8]), ([("MSOP-8", 8)], [])):
+        hit, info = _gate("MCZZ02", tmp_path / "store", [row], fps, lands)
+        assert hit is None and info["gate"] == "other:code_no_drawing"
+
+
+def test_each_microchip_outline_is_its_cited_drawings_numbers():
+    (brands, table, source), = [m for m in lb.MAKER_OUTLINES if m[0] == ("microchip",)]
+    assert "DS20001733L" in source
+    for (code, pins), pkg in table.items():
+        assert "(C04-0" in pkg["name"] and pkg["pins"] == pins
+        assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
+
+
 def test_a_package_named_short_and_fully_is_one_package():
     """TQFP-144 and TQFP-144(20x20) on a 20x20 footprint are one package;
     14x14 and 20x20 differ in what both state and stay two."""

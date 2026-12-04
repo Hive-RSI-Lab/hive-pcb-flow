@@ -429,6 +429,9 @@ NEXPERIA_PACKING = tuple(f",{n}" for n in (
 # (74HC_HCT14_Q100, AEC-Q100), so not here.
 NEXPERIA_PACKAGES = ("D", "DB", "PW", "DP", "DC", "BQ", "BZ", "GW", "GV",
                      "GM", "GN", "GS", "GX", "GZ", "GT")
+# Microchip package codes, each data sheet's Product Identification System
+# (SUFFIX_GRAMMARS)
+MICROCHIP_PACKAGES = ("LT", "OT", "MS", "MC", "P", "SN", "SL", "ST")
 PACKING = (
     (("stmicroelectronics", "st"), ("TR",), None),
     (("texas instruments",), ("R", "T"), TI_PACKAGES),
@@ -496,9 +499,9 @@ def near_suffix(value: str, hit: dict) -> str:
 # A maker's part-number grammar: what a listing's MPN may add to a Value
 # that names the device and nothing after it, read whole from that maker's
 # ordering information. (brand aliases, then the suffix's parts in order:
-# each a tuple of choices, '' where the part may be left out; the first two
-# name the part (grade, package), the rest say only RoHS or packing, so rows
-# that differ only there are one part, source.) Land only, as for
+# each a tuple of choices, '' where the part may be left out; then which two
+# of them name the part (grade, package), the rest saying only RoHS or
+# packing, so rows that differ only there are one part; then the source.) Land only, as for
 # NEAR_GRADES: a grade can change ratings, so abs_max_batch never takes
 # these. A maker whose grammar no page here gives is left out.
 SUFFIX_GRAMMARS = (
@@ -511,11 +514,11 @@ SUFFIX_GRAMMARS = (
     # (https://www.ti.com/lit/ds/symlink/tlv320aic3104.pdf): IRHBR and IRHBT,
     # VQFN (RHB), large and small T&R, -40 to 85 C. Only I is cited, so only I.
     (("texas instruments",),
-     (("", "I"), TI_PACKAGES, ("", "R", "T"), ("", "E4", "G4")),
+     (("", "I"), TI_PACKAGES, ("", "R", "T"), ("", "E4", "G4")), (0, 1),
      "TI SLYB236; datasheet Package Option Addendum"),
     # Nexperia: the package code, then the packing option (NEXPERIA_PACKING)
     (("nexperia", "nxp"),
-     (("",), NEXPERIA_PACKAGES, ("", *NEXPERIA_PACKING), ("",)),
+     (("",), NEXPERIA_PACKAGES, ("", *NEXPERIA_PACKING), ("",)), (0, 1),
      "Nexperia datasheets' Ordering information; 74HC14D product page"),
     # ADI, each data sheet's Ordering Guide (www.analog.com/media/en/
     # technical-documentation/data-sheets/, read at web.archive.org):
@@ -527,35 +530,47 @@ SUFFIX_GRAMMARS = (
     # them. Grades K and S and packages CP and P are not in a guide read here.
     (("analog devices",),
      (("J", "A", "B"), ("R", "RU", "RM", "N", "Q", "UJ"), ("", "Z"),
-      ("", "-REEL", "-REEL7", "-RL", "-RL7", "-R2")),
+      ("", "-REEL", "-REEL7", "-RL", "-RL7", "-R2")), (0, 1),
      "ADI data sheet Ordering Guides: AD724, AD7243 rev B, AD8615/16/18 rev G"),
+    # Microchip, each data sheet's Product Identification System, e.g.
+    # MCP6001/1R/1U/2/4 DS20001733L (https://ww1.microchip.com/downloads/en/
+    # DeviceDoc/MCP6001-1R-1U-2-4-1-MHz-Low-Power-Op-Amp-DS20001733L.pdf):
+    # the device, T for tape and reel, then the temperature range (-I -40 to
+    # 85 C, -E -40 to 125 C) and /package (LT SC-70-5, OT SOT-23-5, MS MSOP-8,
+    # MC 2x3 DFN-8, P PDIP, SN SOIC-8, SL SOIC-14, ST TSSOP-14):
+    # MCP6002T-I/SN. R and U after the device are other pinouts (MCP6001R,
+    # MCP6001U), so no part of this grammar.
+    (("microchip",),
+     (("", "T"), ("-I/", "-E/"), MICROCHIP_PACKAGES), (1, 2),
+     "Microchip data sheet Product Identification System: MCP6001 DS20001733L"),
 )
 
 
 @functools.lru_cache(maxsize=None)
-def _grammar_cores(parts: tuple) -> dict[str, frozenset]:
+def _grammar_cores(parts: tuple, core: tuple[int, int] = (0, 1)
+                   ) -> dict[str, frozenset]:
     """Each suffix the grammar spells -> the (grade, package) cores that
     spell it; more than one is a suffix read two ways (by the joined core:
     I+D and ID+'' would be one)."""
     out: dict[str, set] = {}
     for combo in itertools.product(*parts):
-        out.setdefault("".join(combo), set()).add(combo[:2])
+        out.setdefault("".join(combo), set()).add((combo[core[0]], combo[core[1]]))
     return {k: frozenset(v) for k, v in out.items()}
 
 
 def grammar_parts(value: str, hit: dict) -> tuple[str, str] | None:
     """The (grade, package code) of what the listing's MPN adds to the
     Value, when the listing's brand is a maker in SUFFIX_GRAMMARS, the first
-    thing added is a letter (AD724 is not AD7245AQ) and that maker's
+    thing added is no digit (AD724 is not AD7245AQ) and that maker's
     grammar reads all of it one way only; else None."""
     from mpn_decode import norm
     v, m = norm(value), norm(hit.get("mpn"))
-    if not (m.startswith(v) and len(m) > len(v) and m[len(v)].isalpha()):
+    if not (m.startswith(v) and len(m) > len(v) and not m[len(v)].isdigit()):
         return None
     rest = m[len(v):]
-    for brands, parts, _ in SUFFIX_GRAMMARS:
+    for brands, parts, core, _ in SUFFIX_GRAMMARS:
         if _brand_in(hit, brands):
-            cores = _grammar_cores(parts).get(rest, frozenset())
+            cores = _grammar_cores(parts, core).get(rest, frozenset())
             if len({"".join(c) for c in cores}) == 1:
                 return min(cores)
     return None
@@ -1008,6 +1023,29 @@ MAKER_OUTLINES = (
      "Nexperia Package outline figures: 74HC_HCT14 rev 10 and 8, 74HC_HCT595 "
      "rev 12 and 10, 74HC_HCT245 rev 9, 74LVC541A rev 4, 74LVC1G04 rev 18.1, "
      "74LVC2G04 rev 13, 74LVC2G125 rev 19"),
+    # Microchip Technology Drawings in MCP6001/1R/1U/2/4 DS20001733L (see
+    # SUFFIX_GRAMMARS), span from E1 to E: C04-061-LT rev E (SC-70-5) e
+    # 0.65, E1 1.25, E 2.10, D 2.00 BSC; C04-091-OT rev F (SOT-23-5) e 0.95,
+    # E1 1.60, E 2.80, D 2.90 BSC; C04-018-P rev E (PDIP-8, inches) e .100,
+    # E1 .240-.280, E .290-.325, D .348-.400; C04-057-SN rev E (SOIC-8) e
+    # 1.27, E1 3.90, E 6.00, D 4.90 BSC; C04-065-SL rev D (SOIC-14) as SN, D
+    # 8.65; C04-087 rev D (TSSOP-14 ST) e 0.65, E1 4.30-4.50, E 6.40 BSC, D
+    # 4.90-5.10. Not taken: MS (MSOP-8) and MC (DFN-8), and P at 14 pins,
+    # which it lists but does not draw.
+    (("microchip",), {
+        ("LT", 5): _pkg("SC-70-5 (C04-061-LT)", 5, (3, 2), 0.65, (1.25, 2.1), (1.25, 2.0)),
+        ("OT", 5): _pkg("SOT-23-5 (C04-091-OT)", 5, (3, 2), 0.95, (1.6, 2.8), (1.6, 2.9)),
+        ("P", 8): _pkg("PDIP-8 300 mil (C04-018-P)", 8, (4, 4), 2.54, (6.1, 8.26),
+                       (6.35, 9.27)),
+        ("SN", 8): _pkg("SOIC-8 3.90 mm (C04-057-SN)", 8, (4, 4), 1.27, (3.9, 6.0),
+                        (3.9, 4.9)),
+        ("SL", 14): _pkg("SOIC-14 3.90 mm (C04-065-SL)", 14, (7, 7), 1.27, (3.9, 6.0),
+                         (3.9, 8.65)),
+        ("ST", 14): _pkg("TSSOP-14 4.4 mm (C04-087)", 14, (7, 7), 0.65, (4.3, 6.4),
+                         (4.4, 5.0)),
+     },
+     "Microchip Technology Drawings in MCP6001/1R/1U/2/4 DS20001733L: C04-061-LT, "
+     "C04-091-OT, C04-018-P, C04-057-SN, C04-065-SL, C04-087"),
 )
 ROW_TOL_MM = 0.2     # pads within this across a row are one row
 PITCH_TOL_MM = 0.03  # a footprint's pitch against the drawing's
