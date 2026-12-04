@@ -67,7 +67,13 @@ are open circuit.
   sense divider at full input).
 - `rc_lowpass`: `in`, `out`, `gnd`, and the -3 dB frequency of V(out)/V(in)
   relative to its own low-frequency gain. It takes two decks, because
-  ngspice's `.meas` cannot subtract one measure from another.
+  ngspice's `.meas` cannot subtract one measure from another. The probe is
+  the filter's output: of the nets the `out` pattern finds, the first with a
+  shunt C to `gnd`. A divider node in front of the series R matches a sense
+  pattern too. Off-board parts are open, so when no resistor path reaches the
+  output from `in` (the bias sits on the low side and the sensor runs from
+  `in`), the deck drives the net that a connector pin joins to `in` as an
+  ideal source. The check's `nets_note` says which nets it used.
 
 The check scores the fraction of corners that land inside `[min, max]`.
 Briefs only carry SPICE where the answer does not hang on which IC the agent
