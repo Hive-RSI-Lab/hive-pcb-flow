@@ -96,6 +96,57 @@ def test_pkgname_compare(part, fp, hit):
         assert why and hit in " ".join(why), why
 
 
+# gaps 300: names pkgname reads since the read-rate survey of the training
+# listings and KiCad's own library. A planted mismatch in each new family
+# and a quiet twin that fits, then near-twin families that never pass for
+# one another on body, pins and pitch alone.
+@pytest.mark.parametrize("part,fp,hit", [
+    ("PLCC-28(11.5x11.5)", "Package_LCC:PLCC-32_11.4x14.0mm_P1.27mm",
+     "28 pins"),
+    ("PLCC-32(11.4x14)", "Package_LCC:PLCC-32_11.4x14.0mm_P1.27mm", None),
+    ("HVQFN-32-EP(5x5)", "Package_DFN_QFN:QFN-32-1EP_7x7mm_P0.65mm",
+     "5x5"),
+    ("HVQFN-32-EP(5x5)",
+     "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", None),
+    ("UFQFPN-48(7x7)", "Package_QFP:LQFP-48_7x7mm_P0.5mm", "NOLEAD"),
+    ("UFQFPN-48(7x7)", "Package_DFN_QFN:QFN-48-1EP_7x7mm_P0.5mm", None),
+    ("VFBGA-48(6x8)", "Package_BGA:BGA-64_9.0x9.0mm_Layout10x10_P0.8mm",
+     "48 pins"),
+    ("CDIP-16", "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", "through hole"),
+    ("CERDIP-14", "Package_DIP:DIP-14_W7.62mm", None),
+    ("TSOPII-54", "Package_SO:TSOP-I-54", "TSOP-II"),
+    ("TSOP-II-54", "Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", None),
+    ("SOPowerPAD-8", "Package_SO:TSSOP-8_4.4x3mm_P0.65mm", "pitch"),
+    ("SOPowerPAD-8", "Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.29x3mm",
+     None),
+    ("LGA-14(2.5x3)", "Package_LGA:Bosch_LGA-14_3x2.5mm_P0.5mm", None),
+    ("LGA-14(2.5x3)", "Package_LGA:LGA-14_2x2mm_P0.35mm", "2x2"),
+    # near twins: only the family differs, and that alone refuses
+    ("PLCC-20(9x9)", "x:LCC-20_9x9mm_P1.27mm", "PLCC"),
+    ("HLGA-10(2.5x2.5)", "x:LGA-10_2.5x2.5mm_P0.5mm", "HLGA"),
+    ("DSBGA-10", "x:TFBGA-10_1.36x1.86mm_P0.5mm", "WLCSP"),
+    ("WLCSP-100", "x:VFBGA-100_4.4x4.4mm_P0.4mm", "WLCSP"),
+    ("TFBGA-100(8x8)", "Package_BGA:TFBGA-100_8x8mm_Layout10x10_P0.8mm",
+     None),
+])
+def test_pkgname_widened_families(part, fp, hit):
+    why = pkgname.compare(pkgname.describe(part), pkgname.describe(fp), None)
+    if hit is None:
+        assert why == []
+    else:
+        assert why and hit in " ".join(why), why
+
+
+@pytest.mark.parametrize("name", [
+    "-", "SMD", "TH-23P", "Module", "LCC", "SMD,18x14.3mm", "TFSOP-48",
+    "SOT-583", "ESP32-S3-WROOM-1U", "PLCC-20_SMD-Socket",
+    "Infineon_PG-DSO-12-11"])
+def test_names_that_say_no_family_stay_unread(name):
+    """A body size, a bare mount or a code with no drawing cited names no
+    family: unread, never a guess (a socket for a PLCC is no PLCC land)."""
+    assert pkgname.describe(name)["family"] is None
+
+
 def test_sma_coax_connector_is_not_the_diode_case():
     assert pkgname.describe("SMA_BAT_Wireless_BWSMA-KWE-Z001")["family"] \
         is None

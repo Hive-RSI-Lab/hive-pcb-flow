@@ -1518,3 +1518,19 @@ def test_a_placeholder_land_leaves_the_part_to_order_unresolved(stand_ins, no_ta
     assert rep["listing_from"] == (
         "pads from listing STM32Q801J7 (C41): the Value's x read as 7, the one "
         "filling STMicroelectronics lists; grade not chosen")
+
+
+def test_widened_names_pick_one_package_and_near_twins_stay_refused():
+    """gaps 300: UFQFPN (ST's QFN) and LQFP listed for one name, on a QFN
+    footprint, is the UFQFPN (it was unread before); a DSBGA listed alone on
+    a TFBGA footprint of the same balls, body and pitch fits none."""
+    qfn = {"lcsc": "C1", "package": "UFQFPN-48(7x7)"}
+    qfp = {"lcsc": "C2", "package": "LQFP-48(7x7)"}
+    rows, why = lb.by_footprint([qfn, qfp],
+                                [("QFN-48-1EP_7x7mm_P0.5mm_EP5.6x5.6mm", 49)])
+    assert rows == [qfn] and "of 2 packages" in why
+    rows, why = lb.by_footprint([qfn, qfp], [("LQFP-48_7x7mm_P0.5mm", 48)])
+    assert rows == [qfp]
+    ds = {"lcsc": "C3", "package": "DSBGA-10"}
+    rows, why = lb.by_footprint([ds], [("TFBGA-10_1.36x1.86mm_P0.5mm", 10)])
+    assert rows == [] and "fits none" in why
