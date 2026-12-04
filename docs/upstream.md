@@ -179,6 +179,15 @@ What moved where:
   (`tests/test_check_net_tie.py`). `scripts/check_net_tie.py` (+ its
   `checks.d` fragment and the `net-tie-open` mutant) fails a net tie whose
   pads its copper doesn't join. Offer the writer fix to KRT too.
+- KRT 0.19.0 keeps a track off an NPTH hole at max(`--clearance`, a flat
+  `routing_defaults.NPTH_TO_TRACK_CLEARANCE` = 0.20) and never reads the
+  board's `min_hole_clearance`. On a 0.25 board the finish laid tracks
+  0.233 mm from mounting holes and DRC threw the batch away.
+  `scripts/lib/krt_launch.py --npth-clearance MM` raises that floor to the
+  board's rule (never lowers it), and `route_auto`'s KRT finish passes it
+  from the staged `.kicad_pro` (`scripts/route_critical.py` `hole_floor`,
+  `tests/test_krt_npth_floor.py`). KRT 0.24.x reads the rule from the
+  board's `.kicad_pro` itself; offer 0.19's fix only if that line is kept.
 - `scripts/check_thermal.py` holds an entry's `min_vias` on every part,
   rated and datasheet-theta ones too, not only where the copper estimate
   already wanted vias, and on 4+ layers credits the inner planes only to a
