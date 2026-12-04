@@ -1594,9 +1594,11 @@ _RATING_WHY = {"usb": ", the most a default 5 V USB 2.0/3.x VBUS reaches "
 def _usb_supply_net(net: str) -> bool:
     """A net named as a USB supply (VBUS, +VBUS, USB_VBUS, VBUS_J1, VUSB,
     V_USB, Net-(J1-VBUS)): not a signal about one (VBUS_SENSE, VBUS_OC,
-    DRVVBUS, NVBUS), and no volts in its name other than 5 V (VBUS_20V is
-    a USB PD rail)."""
+    DRVVBUS, NVBUS), not a pin left open (unconnected-(U5-VBUS-Pad40)), and
+    no volts in its name other than 5 V (VBUS_20V is a USB PD rail)."""
     from check_ratings import SIGNAL_WORDS, base_net  # noqa: PLC0415
+    if net.rsplit("/", 1)[-1].startswith("unconnected-"):
+        return False  # a pin left open: nothing drives it to 5.5 V
     if _VBUS_PIN_NET_RE.match(net.rsplit("/", 1)[-1].upper()):
         return True
     n = base_net(net)

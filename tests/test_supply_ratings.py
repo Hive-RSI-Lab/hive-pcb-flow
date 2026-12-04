@@ -358,7 +358,8 @@ def test_usb_signal_and_other_volts_nets_are_not_vbus():
                 "NVBUS_X", "VUSBX", "DRVVBUS", "NVBUS", "USB_DRVVBUS",
                 "VBUS_OC", "VBUS_FLG", "VBUS_VALID", "VBUS_ON", "VBUS_N",
                 "VBUS_GATE", "VBUS_DISCH", "VBUS_LED", "Net-(U3-VBUS_DET)",
-                "Net-(J1-CC1)"):
+                "Net-(J1-CC1)", "unconnected-(J6-VBUS-PadA4)",
+                "unconnected-(U5-VBUS-Pad40)", "/usb/unconnected-(J2-VBUS-Pad1)"):
         assert not netlist_audit._usb_supply_net(net), net
     for net in ("VBUS", "VBUS_IN", "USB1_VBUS", "VUSB", "V_USB_IN", "+5V_VBUS",
                 "VBUS_5.0V", "VBUS_5V0", "Net-(J1-VBUS)",
@@ -367,6 +368,8 @@ def test_usb_signal_and_other_volts_nets_are_not_vbus():
         assert netlist_audit._usb_supply_net(net), net
     hits, facts = _audit(*_on("VBUS_SENSE"), rows=_row(5.2))
     assert hits == [] and facts["supply_pins_judged"] == 0
+    hits, facts = _audit(*_on("unconnected-(U1-VBUS-Pad1)"), rows=_row(5.2))
+    assert hits == []
 
 
 def test_stated_vbus_keeps_its_voltage_and_max_raises_it():
