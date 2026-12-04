@@ -269,6 +269,19 @@ def test_bare_ce_joined_to_ground_names_the_ground_net():
     assert [(f["kind"], f["severity"], f["net"]) for f in fs] == [
         ("pin_tied", "info", "/CE")]
     assert "'/CE' (joined to 'GND')" in fs[0]["msg"]
+    # on GND itself, a GND-AGND tie isn't named as a join
+    nets = {"+5V": [_m("J1", "1"), _m("U1", "1", "VIN", "power_in")],
+            "GND": [_m("J1", "2"), _m("U1", "2", "GND", "power_in"),
+                    _m("U1", "3", "CE", "input"), _m("R1", "1")],
+            "AGND": [_m("R1", "2"), _m("U2", "4", "AGND", "power_in")]}
+    fs = [f for f in pc.findings(
+        {"components": {"U1": {"value": "AP2112K-3.3"}, "J1": {"value": "x"},
+                        "R1": {"value": "0"}, "U2": {"value": "x"}},
+         "nets": nets},
+        RAILS, lambda n: n.upper() in ("GND", "AGND"))[0]
+        if f["contract"] == "enable_bare"]
+    assert [(f["kind"], f["net"]) for f in fs] == [("pin_tied", "GND")]
+    assert "joined" not in fs[0]["msg"], fs[0]["msg"]
 
 
 def test_bare_oe_of_a_module_tied_to_ground_is_named_as_info():

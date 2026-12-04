@@ -736,9 +736,10 @@ def findings(parsed: dict, rails: dict[str, float],
                 and f["rule"] == "not_tied":
             # its own net joined to ground by a 0 R or net tie: name the
             # ground net it lands on (the node takes either net's name)
-            gnds = sorted({n for t in g.terminals_on(f["node"])
-                           if (n := where.get((t.owner, _parts(t.name)[0])))
-                           and n != net and is_ground(n)})
+            gnds = [] if is_ground(net) else sorted(
+                {n for t in g.terminals_on(f["node"])
+                 if (n := where.get((t.owner, _parts(t.name)[0])))
+                 and is_ground(n)})
             if not is_ground(net) and not gnds and f["node"] != net:
                 gnds = [f["node"]]
             via = f" (joined to '{gnds[0]}')" if gnds else ""
