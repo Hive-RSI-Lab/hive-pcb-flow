@@ -735,14 +735,18 @@ def findings(parsed: dict, rails: dict[str, float],
         if contract.split("@")[0] == "enable_bare" \
                 and f["rule"] == "not_tied":
             # its own net joined to ground by a 0 R or net tie: name the
-            # ground net it lands on (the node takes either net's name)
-            gnds = [] if is_ground(net) else sorted(
+            # ground net it lands on (the node takes any of its nets'
+            # names, and a node of three nets may be named for a middle
+            # one that isn't ground, so only a ground net is named)
+            def _gnd(n: str) -> bool:
+                v = rails.get(n)
+                return is_ground(n) or (v is not None and -0.01 < v <= 0)
+            gnds = [] if _gnd(net) else sorted(
                 {n for t in g.terminals_on(f["node"])
                  if (n := where.get((t.owner, _parts(t.name)[0])))
-                 and is_ground(n)})
-            if not is_ground(net) and not gnds and f["node"] != net:
-                gnds = [f["node"]]
-            via = f" (joined to '{gnds[0]}')" if gnds else ""
+                 and _gnd(n)} | ({f["node"]} if _gnd(f["node"]) else set()))
+            via = f" (joined to '{gnds[0]}')" if gnds else \
+                "" if _gnd(net) else " (joined to ground)"
             out.append({
                 "kind": KIND["not_tied"], "severity": sev, "net": net,
                 "refs": [ref], "pin": base, "pin_number": pin,
