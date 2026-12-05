@@ -147,8 +147,8 @@ EVENT_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 PHASES = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10",
           "done"]
 # Machine-gate order along the pipeline (SPEC 3). The interim `drc` gate is a
-# tool, not a pipeline edge, so it is not listed. `sim` and `sim_due` are
-# conditional (a board with testbenches owes sim, one without owes sim_due) -
+# tool, not a pipeline edge, so it is not listed. `sim_due` follows erc on
+# every board; `sim` is conditional (a board with testbenches owes it) -
 # use applicable_gate_order().
 GATE_ORDER = [("P4", "erc"), ("P6", "place"), ("P7", "drc_routed"),
               ("P8", "verify"), ("P9", "dfm")]
@@ -219,11 +219,11 @@ def applicable_gate_order(ws: Path, board: str,
                           registry: dict | None = None,
                           imap: dict | None = None) -> list[tuple[str, str]]:
     """The gates THIS board owes, in pipeline order: GATE_ORDER plus
-    ("P8", "sim") when the workspace ships a testbench directory (a board
-    with testbenches must pass them), else ("P4", "sim_due") after erc: a
-    board without testbenches must show it needs none (sim_due.py passes a
-    purely digital board n/a and fails one with analog content), so a run
-    that skipped sim-analyst can't skip the simulation with it.
+    ("P4", "sim_due") after erc, always: every part due a simulation must be
+    named by a testbench (sim_due.py passes a purely digital board n/a), so
+    a run that skipped sim-analyst, or wrote one bench for one block, can't
+    skip the rest; and ("P8", "sim") when the workspace ships a testbench
+    directory (a board with testbenches must pass them).
 
     Single definition of the owed set: releaselib.required_gates derives the
     release list from here, set_phase gates advancement on it, and
@@ -238,7 +238,7 @@ def applicable_gate_order(ws: Path, board: str,
     order: list[tuple[str, str]] = []
     for ph, g in GATE_ORDER:
         order.append((ph, g))
-        if g == "erc" and not has_sims:
+        if g == "erc":
             order.append(("P4", "sim_due"))
         if g == "verify" and has_sims:
             order.append(("P8", "sim"))

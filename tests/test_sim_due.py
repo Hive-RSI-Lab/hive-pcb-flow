@@ -1,7 +1,7 @@
 """sim_due: a board with analog content has a testbench before it leaves P4
 (the P4 `sim_due` gate). A board with a regulator, an amplifier or an
-analog input and no kicad/sims/*.cir stops at P4; a purely digital board
-passes `n/a`."""
+analog input stops at P4 until a kicad/sims/*.cir names each due part; a
+purely digital board passes `n/a`."""
 from __future__ import annotations
 
 import json
@@ -92,17 +92,38 @@ def test_a_testbench_beside_the_schematic_clears_it(tmp_path):
     net = _analog(tmp_path)
     (tmp_path / "sims").mkdir()
     assert sim_due.check(net)["status"] == "violations"     # an empty folder isn't a bench
-    (tmp_path / "sims" / "buck.cir").write_text("* buck\n.end\n")
+    (tmp_path / "sims" / "buck.cir").write_text("* buck\nXU2 VIN SW 0 TPS62160\n.end\n")
     rep = sim_due.check(net)
-    assert rep["status"] == "pass"
     assert rep["benches"] == ["buck.cir"]
+    # one bench for the regulator does not cover the NTC input
+    assert rep["status"] == "violations"
+    assert [v["due_class"] for v in rep["violations"]] == ["analog_input"]
+    assert "regulator" not in rep["uncovered"]
+    assert "no testbench in sims/ names it" in rep["violations"][0]["msg"]
+    (tmp_path / "sims" / "ntc.cir").write_text(
+        "* NTC front end\n* covers: U1\nRTH1 NTC 0 10k\nR1 VREF NTC 10k\n"
+        "C1 NTC 0 100n\n.end\n")
+    rep = sim_due.check(net)
+    assert rep["status"] == "pass", rep["violations"]
     assert rep["due"]                                  # still named, just met
+    assert rep["uncovered"] == {}
+
+
+def test_a_bench_names_parts_as_whole_words(tmp_path):
+    """U2 is not named by U21, AU2 or a model called TPS_U2X; RTH1 (a
+    thermistor written as a SPICE resistor) names TH1."""
+    net = _analog(tmp_path)
+    (tmp_path / "sims").mkdir()
+    (tmp_path / "sims" / "x.cir").write_text("* U21 AU2 TPS_U2X\nRTH1 a 0 10k\n.end\n")
+    rep = sim_due.check(net)
+    assert "U2" in rep["uncovered"]["regulator"]
+    assert "TH1" not in rep["uncovered"]["analog_input"]
 
 
 def test_sims_flag_points_elsewhere(tmp_path):
     other = tmp_path / "elsewhere"
     other.mkdir()
-    (other / "ntc.cir").write_text("* ntc\n.end\n")
+    (other / "all.cir").write_text("* covers: U1 U2 TH1 R1 C1\n.end\n")
     assert sim_due.check(_analog(tmp_path), sims=other)["status"] == "pass"
 
 
@@ -194,8 +215,9 @@ def test_cli_writes_the_report(tmp_path):
 
 
 def test_the_owed_set_has_sim_due_without_testbenches(tmp_path):
-    """No kicad/sims: the board owes sim_due at P4 (right after erc); with
-    testbenches it owes the P8 sim gate instead."""
+    """The board owes sim_due at P4 (right after erc) with or without
+    kicad/sims (one bench must not clear every due part); with testbenches
+    it owes the P8 sim gate as well."""
     ws = tmp_path / "ws"
     (ws / "kicad").mkdir(parents=True)
     order = state_mod.applicable_gate_order(ws, "board", {})
@@ -204,7 +226,7 @@ def test_the_owed_set_has_sim_due_without_testbenches(tmp_path):
     assert ("P4", "sim_due") in order and "sim" not in gates
     (ws / "kicad" / "sims").mkdir()
     gates = [g for _, g in state_mod.applicable_gate_order(ws, "board", {})]
-    assert "sim" in gates and "sim_due" not in gates
+    assert "sim" in gates and gates[gates.index("erc") + 1] == "sim_due"
 
 
 def test_late_gate_keeps_an_old_attestation_valid():

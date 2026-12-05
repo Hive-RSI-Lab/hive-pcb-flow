@@ -92,7 +92,7 @@ may use ONE schematic agent (record it).
 
 - P2/P4: a board with a regulator, amplifier or analog input spawns `sim-analyst` - it authors
   `kicad/sims/*.cir` + `.bounds.json` (generic model cards, Tier-B pin stimulus; NO vendor
-  models). Gate `sim_due` at P4 fails such a board with no bench
+  models). Gate `sim_due` at P4 fails such a board while a due part has no bench that names it
   (`gate.py --gate sim_due kicad/<b>.kicad_sch --workspace <ws>`); gate `sim` at P8 runs them:
   a bench lacking bounds = error. Wrong-value defects - the class no other gate sees - fail here.
 - P8 layout legs, advisory by default: `check_irdrop.py` (2.5D FDM IR drop + current density on

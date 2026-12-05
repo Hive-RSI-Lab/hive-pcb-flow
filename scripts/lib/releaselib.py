@@ -79,7 +79,7 @@ RELEASE_REPORTS = (("verify_release", "reports/verify_release.json"),
 
 # The only gates a board may declare not-applicable for release (sbuck-class
 # "simulation intentionally skipped" rulings: sim for a board with
-# testbenches, sim_due for one without). erc/place/drc_routed/verify/dfm are
+# testbenches, sim_due for a due part no bench names). erc/place/drc_routed/verify/dfm are
 # never excusable - a release without them is not a release.
 NA_ALLOWED_GATES = ("sim", "sim_due")
 
@@ -98,7 +98,8 @@ LATE_KINDS = frozenset({"place_waivers"})
 # An attestation that predates one does not bind it, and that is accepted
 # only while state.json records no result for it (the state it was attested
 # in); once the gate has run, the board must be re-attested. sim_due:
-# 2026-12-03, the P4 gate for a board with analog content and no testbench.
+# 2026-12-03, the P4 gate for a board with analog content and no testbench
+# (owed on boards with testbenches too since 2026-12-05).
 LATE_GATES = frozenset({"sim_due"})
 
 _LAYER_DEF_RE = re.compile(
