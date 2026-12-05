@@ -238,6 +238,9 @@ def validate(spec: dict) -> None:
             if m is not None and m.lower() not in seen:
                 raise ValueError(f"{spec['id']}: bound on {m!r}, "
                                  "which no analysis measures")
+        if b.get("min") is None and b.get("max") is None:
+            raise ValueError(f"{spec['id']}: bound on {b['measure']!r} has "
+                             "no min and no max")
         if b.get("ends") is not None and not b["ends"].get("measure"):
             raise ValueError(f"{spec['id']}: bound on {b['measure']!r} has "
                              "ends with no measure")
@@ -649,6 +652,14 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
         c.update(ok=False, margin=None, margin_rel=None,
                  note="measure did not come back at nominal")
         return c
+    bad = [k for k, v in (("min", lo), ("max", hi))
+           if b.get(k) is not None and v is None]
+    if bad:  # a bound that does not evaluate is not a bound that holds
+        c.update(ok=False, margin=None, margin_rel=None,
+                 note=f"bound {', '.join(f'{k} {b[k]!r}' for k in bad)} did "
+                 "not evaluate (a name it reads is not a param or measure "
+                 "here, or it divides by zero)")
+        return c
     if None in (c["min"], c["max"]):  # the edge's run failed: see below
         c["min"] = c["min"] if c["min"] is not None else c["nom"]
         c["max"] = c["max"] if c["max"] is not None else c["nom"]
@@ -770,7 +781,9 @@ def _monte_carlo(spec: dict, params: dict, run: "_Runner", n: int,
     # the same
     false = sum(run.last_false)
     bounds = [{"measure": b["measure"], "min": expr(b.get("min"), env),
-               "max": expr(b.get("max"), env)}
+               "max": expr(b.get("max"), env),
+               "bad": any(b.get(k) is not None and expr(b[k], env) is None
+                          for k in ("min", "max"))}
               for b in spec.get("bounds", [])]
     ms = sorted({m for r in res for m in r})
     out: dict = {"n": n, "seed": seed,
@@ -779,8 +792,8 @@ def _monte_carlo(spec: dict, params: dict, run: "_Runner", n: int,
     ok_all = [True] * len(res)
     per = {}
     for b in bounds:
-        hits = [tol_mod._within(b, r.get(b["measure"].lower()))
-                for r in res]
+        hits = [not b["bad"] and tol_mod._within(
+            b, r.get(b["measure"].lower())) for r in res]
         per[b["measure"]] = sum(hits) / len(hits) if hits else 0.0
         ok_all = [a and h for a, h in zip(ok_all, hits)]
     out["yield"] = {"all": sum(ok_all) / len(ok_all) if ok_all else 0.0,

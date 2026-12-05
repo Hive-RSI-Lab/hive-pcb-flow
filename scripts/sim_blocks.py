@@ -77,6 +77,8 @@ from eng.sim.models import ModelStore  # noqa: E402
 from eng.sim.ngspice import NgSpice  # noqa: E402
 
 SCRIPT = "sim_blocks"
+RAIL_SLACK = 0.01   # a divider's vout may sit this far past its tolerances
+                    # from the rail's declared voltage (E-series rounding)
 SCHEMA = "pcb-flow/sim-blocks/1"
 REF = ROOT / "reference"
 
@@ -353,6 +355,20 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             vout = vr[0] * (1 + div["rtop"] / div["rbot"])
             r["vout_src"] = f"FB divider, vref {vr[0]:g} ({vr[2]})"
         rail_v = bd.volts(r["out"])
+        if vout and rail_v and rail_v > 0:
+            # the bench bounds vout around the divider's own vout, so a
+            # divider set for the wrong rail would pass there: read it here
+            off = vout / rail_v - 1
+            room = vr[1] + 2 * p["r_tol"] + RAIL_SLACK
+            if abs(off) > room:
+                skipped.append({
+                    "kind": "regulator", "ref": ref, "finding": True,
+                    "simulated": True,
+                    "why": f"{name}: the FB divider sets {vout:.4g} V but "
+                           f"{r['out']} is declared {rail_v:g} V ({off:+.1%}"
+                           f", past the {room:.1%} the vref and resistor "
+                           "tolerances explain); simulated at the "
+                           "divider's value"})
         if vout is None and rail_v:
             vout = rail_v
             r["vout_src"] = "rail voltage"
@@ -1085,12 +1101,21 @@ def run(a) -> tuple[dict, str | None]:
     done = sum(1 for r in blocks if r.get("status") in
                ("pass", "finding", "unjudged", "reported"))
     judged = sum(1 for r in blocks if r.get("status") in ("pass", "finding"))
-    total = len(blocks) + len(skipped)
+    if blocks and not judged and not findings:
+        # benches ran, none judged a bound: nothing passed either
+        findings.append({"block": None, "kind": None, "measure": None,
+                         "unjudged": True,
+                         "why": f"{len(blocks)} block(s) simulated and none "
+                                "judged: read reported and skipped before "
+                                "calling it a pass"})
+    total = len(blocks) + sum(1 for s_ in skipped
+                              if not s_.get("simulated"))
     rep = {"script": SCRIPT, "schema": SCHEMA,
            "status": "finding" if findings else "pass",
            "input": {k: str(v) if v else None for k, v in inp.items()},
            "coverage": {"blocks": total, "simulated": done,
-                        "judged": judged, "skipped": len(skipped),
+                        "judged": judged, "skipped": sum(1 for s_ in skipped
+                                       if not s_.get("simulated")),
                         "ratio": round(done / total, 3) if total else None},
            "elapsed_s": round(time.time() - t0, 2),
            "workers": a.workers, "findings": findings,

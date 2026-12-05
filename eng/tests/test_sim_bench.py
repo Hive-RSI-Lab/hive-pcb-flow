@@ -622,3 +622,30 @@ def test_ends_with_an_unknown_measure_is_a_spec_error():
                       "ends": {"measure": "nope"}}])
     with pytest.raises(ValueError, match="nope"):
         B.validate(s)
+
+
+def _broken(p):
+    return {"vout": 0.0}     # the output collapsed: a broken circuit
+
+
+@pytest.mark.parametrize("lo", ["0.98*vin_nom/2", "0.98*vin/(rt-rt)"])
+def test_a_bound_that_does_not_evaluate_fails(lo):
+    """A typo in a bound's name, or a bound that divides by zero, used to
+    give None and so no limit: a dead circuit passed."""
+    r = B.run_bench(spec(bounds=[{"measure": "vout", "min": lo}]),
+                    solver=Fake(_broken), workers=1)
+    c = r["checks"][0]
+    assert c["ok"] is False and "did not evaluate" in c["note"]
+    assert r["status"] != "pass"
+
+
+def test_a_bound_with_no_limit_is_refused():
+    with pytest.raises(ValueError, match="no min and no max"):
+        B.validate(spec(bounds=[{"measure": "vout"}]))
+
+
+def test_monte_carlo_yield_of_a_bound_that_does_not_evaluate_is_zero():
+    s = spec(bounds=[{"measure": "vout", "min": "0.98*vin_nom/2"}],
+             tolerance={"analysis": "wca", "mc": 20, "seed": 3})
+    r = B.run_bench(s, solver=Fake(_broken), workers=1)
+    assert r["mc"]["yield"]["all"] == 0.0
