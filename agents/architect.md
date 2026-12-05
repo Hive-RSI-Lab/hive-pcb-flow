@@ -26,7 +26,8 @@ output ASCII.
    `calc`, `args` and `limits`. `scripts/eng_calc.py list` names the calcs;
    `scripts/eng_calc.py ledger fill design/calcs.yaml` writes results and
    margins. The calc informs the choice; a negative margin goes to the
-   checkpoint, or stays with `decision: override` and a written reason.
+   checkpoint, or stays with `decision: override`, a written reason and
+   `override_keys:` naming each broken limit it keeps.
 3. `stackup.md` - chosen stackup NAME from stackups.yaml (e.g. JLC2313_1.6
    2-layer, JLC04161H-1080B 4-layer; `available: false` entries are REFUSED
    by board_init - one JLC never sold sized a real 100R board) + why (layer

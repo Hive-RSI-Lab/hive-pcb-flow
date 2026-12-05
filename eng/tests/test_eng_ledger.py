@@ -40,6 +40,7 @@ def test_clean_ledger_passes():
     assert kinds(res) == [] and kinds(res, "warn") == []
     s = res["summary"]
     assert s["backed_by_calc"] == 3 and s["fixed_or_exempt"] == 2
+    assert s["exempt"] == 0
     assert s["backed_frac"] == 0.6 and s["missing"] == 0
     assert s["min_margin"] > 0
 
@@ -73,6 +74,9 @@ def test_negative_margin_fails_and_override_needs_a_reason():
     assert "override_without_reason" in kinds(res)
     led["entries"][0]["reason"] = ("31 % ripple is fine: the output caps "
                                    "were sized for 40 %")
+    res = L.check(led, ACT, REQ)
+    assert kinds(res) == ["margin_negative"]     # no override_keys: still
+    led["entries"][0]["override_keys"] = ["ripple_frac"]
     res = L.check(led, ACT, REQ)
     assert kinds(res) == []
     assert "margin_negative" in kinds(res, "info")
@@ -252,7 +256,8 @@ def test_a_read_target_must_move_a_checked_result():
 
 def test_a_sim_override_covers_not_rerun_only():
     """The override lets the recorded result stand; it still has to meet
-    its limits unless overrides: names margin_negative too."""
+    its limits unless overrides: names margin_negative and override_keys
+    the limit."""
     e = {"id": "loop", "sim": "regulator", "args": {"c": "@C9"},
          "sets": {"C9": "22n"}, "limits": [{"key": "pm_deg", "min": 45}],
          "result": {"pm_deg": 30.0}, "decision": "override",
@@ -260,7 +265,8 @@ def test_a_sim_override_covers_not_rerun_only():
     res = L.check({"entries": [e]}, {"C9": 22e-9}, ["C9"])
     assert kinds(res) == ["margin_negative"]
     assert kinds(res, "info") == ["not_rerun"]
-    e2 = dict(e, overrides=["not_rerun", "margin_negative"])
+    e2 = dict(e, overrides=["not_rerun", "margin_negative"],
+              override_keys=["pm_deg"])
     res = L.check({"entries": [e2]}, {"C9": 22e-9}, ["C9"])
     assert kinds(res) == []
     bad = dict(e, overrides=["value_drift"])
@@ -342,7 +348,48 @@ def test_an_empty_overrides_list_overrides_nothing():
     led = copy.deepcopy(BUCK)
     led["entries"][1]["limits"] = [{"key": "vout_max_v", "max": 3.0}]
     led["entries"][1].update(decision="override", overrides=[],
+                             override_keys=["vout_max_v"],
                              reason="kept by the data sheet circuit")
     assert "margin_negative" in kinds(L.check(led, ACT, REQ))
     del led["entries"][1]["overrides"]
     assert "margin_negative" not in kinds(L.check(led, ACT, REQ))
+
+
+def test_an_override_covers_only_the_limits_it_names():
+    # the reason was written for a ripple over 40 %; L1 later shrinks and
+    # its peak current passes Isat too, which the reason never saw
+    led = copy.deepcopy(BUCK)
+    led["entries"][0]["limits"][0]["max"] = 0.2
+    led["entries"][0].update(decision="override",
+                             override_keys=["ripple_frac"],
+                             reason="ripple accepted: the LDO after it "
+                                    "rejects it")
+    res = L.check(led, ACT, REQ)
+    assert kinds(res) == [] and kinds(res, "info") == ["margin_negative"]
+    led["entries"][0]["limits"][1]["max"] = 3.2      # Isat now broken
+    res = L.check(led, ACT, REQ)
+    err = [f for f in res["findings"] if f["severity"] == "error"]
+    assert [(f["kind"], f["key"]) for f in err] == [
+        ("margin_negative", "il_peak_a")]
+    assert "override_keys" in err[0]["msg"]
+    del led["entries"][0]["override_keys"]          # a bare override
+    assert kinds(L.check(led, ACT, REQ)).count("margin_negative") == 2
+
+
+@pytest.mark.parametrize("ok", ["ripple_frac", [1]])
+def test_override_keys_must_be_a_list_of_keys(ok):
+    led = copy.deepcopy(BUCK)
+    led["entries"][0].update(decision="override", override_keys=ok,
+                             reason="kept by the data sheet circuit")
+    assert any(f["kind"] == "entry_invalid" and "override_keys" in f["msg"]
+               for f in L.check(led, ACT, REQ)["findings"])
+
+
+def test_exempt_targets_are_counted_on_their_own():
+    """exempt: waives every value check on its targets, so the summary
+    counts them apart from fixed ones (one why can cover many)."""
+    led = {"schema": L.SCHEMA, "entries": [
+        e for e in BUCK["entries"] if e["id"] != "decoupling"] + [
+        {"id": "x", "exempt": ["C3", "C4"], "why": "test-point caps only"}]}
+    s = L.check(led, ACT, REQ)["summary"]
+    assert s["exempt"] == 2 and s["fixed_or_exempt"] == 2

@@ -16,7 +16,8 @@ The schema is eng-ledger/1:
           - {key: il_peak_a, max: 3.0, why: "L1 Isat"}
         result: {...}                     # written by fill(); optional
         decision: accept                  # or override, with a reason
-        reason: ""
+        reason: ""                        # (and override_keys: [KEY] for
+                                          # each broken limit it covers)
       - id: loop
         sim: regulator                    # a solver bench instead of a calc
         args: {...}                       # (eng/sim; rerun when check() is
@@ -54,12 +55,15 @@ with decision: override and a written reason, which turns the error into
 an info finding. On a sim entry that nothing reran the override covers
 not_rerun only (its recorded result still meets its limits); an entry's
 overrides: [not_rerun, margin_negative, value_off_calc] names the kinds
-it covers.
+it covers. A broken limit is covered only when override_keys names its
+key (override_keys: [il_peak_a]), so a limit that breaks after the reason
+was written fails again instead of riding on it.
 
 Finding kinds (severity):
   value_missing (error)    a required target no entry sets, fixes or exempts
   value_drift (error)      the actual value differs from what the entry sets
-  margin_negative (error)  a result breaks a limit (info when overridden)
+  margin_negative (error)  a result breaks a limit (info when overridden
+                           and override_keys names the key)
   value_off_calc (error)   a sets value is not the calc's pick (info when
                            overridden)
   not_rerun (error)        a sim entry checked without a sim runner (info
@@ -216,6 +220,10 @@ def _invalid_shape(e: dict) -> str | None:
     if ov is not None and (not isinstance(ov, list) or not all(
             isinstance(k, str) and k in OVERRIDABLE for k in ov)):
         return f"overrides must be a list of {', '.join(OVERRIDABLE)}"
+    ok = e.get("override_keys")
+    if ok is not None and (not isinstance(ok, list) or not all(
+            isinstance(k, str) for k in ok)):
+        return "override_keys must be a list of limit keys"
     for t, v in (e.get("sets") or {}).items():
         if isinstance(v, dict) and "value" not in v:
             return f"sets {t}: a mapping needs value"
@@ -458,10 +466,18 @@ def check(ledger: dict, actuals: dict | None = None,
             if m < 0:
                 bound = ("below 0, a headroom" if lim.get("auto") else
                          "breaks " + _bound(res[key], lim))
+                # an override covers the limits its reason was written
+                # for (override_keys), not one that breaks later
+                keyed = key in (e.get("override_keys") or ())
+                s_ = sev("margin_negative") if keyed else "error"
+                n_ = note("margin_negative") if keyed else (
+                    f"; the override names no {key} in override_keys, "
+                    "so it does not cover this limit" if over
+                    and "margin_negative" in scope else "")
                 findings.append(_f(
-                    "margin_negative", sev("margin_negative"), eid,
+                    "margin_negative", s_, eid,
                     f"{key} = {res[key]:.4g} {bound} (margin {m:.1%})"
-                    + note("margin_negative"), key=key, margin=m))
+                    + n_, key=key, margin=m))
         for k, v in (e.get("result") or {}).items():
             if k in res and _isnum(v) and _isnum(res[k]) \
                     and _rel(res[k], v) > tol:
@@ -484,6 +500,9 @@ def check(ledger: dict, actuals: dict | None = None,
         "backed_by_calc": n_calc,         # calc or sim
         "backed_by_sim": sum(1 for t in req if covered.get(t) == "sim"),
         "fixed_or_exempt": n_fixed,
+        # exempt targets carry no value check at all: counted on their own
+        # so a ledger that waives many parts under one why shows it
+        "exempt": sum(1 for t in req if covered.get(t) == "exempt"),
         "missing": len(req) - n_calc - n_fixed,
         "backed_frac": round(n_calc / len(req), 4) if req else None,
         "min_margin": round(min(margins), 4) if margins else None,

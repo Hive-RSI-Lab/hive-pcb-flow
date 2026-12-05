@@ -62,8 +62,8 @@ entry needs a limit that can fail. A value the datasheet's table or a rule
 fixes goes under `fixed: {C1: 47u}` with its `why`; so does a bulk cap
 above 1 uF that no calc sizes. Then `scripts/eng_calc.py ledger fill
 design/calcs.d/<sheet>.yaml` and fix each negative margin or value off its
-calc, or keep it with `decision: override` and a reason (a datasheet's
-application circuit is one).
+calc, or keep it with `decision: override`, a reason (a datasheet's
+application circuit is one) and `override_keys:` naming each broken limit.
 
 ## Verify before returning (all four)
 1. Rebuild: run your generator (venv python) - it must write the sheet.
