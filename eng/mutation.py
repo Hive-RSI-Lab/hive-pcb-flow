@@ -195,7 +195,9 @@ def _run_one(job: _Job) -> dict:
     real, false, info = [], [], []
     for f in clean:
         t = triage_verdict(f, job.name, job.triage)
-        if t and t.get("verdict") == "real":
+        # a real verdict moves a finding off the false side only with its
+        # reason written: an entry with none is no verdict
+        if t and t.get("verdict") == "real" and str(t.get("reason") or "").strip():
             real.append({**_brief(f), "reason": t.get("reason", "")})
         elif is_info(f):
             info.append({**_brief(f), "triaged": bool(t)})
@@ -327,7 +329,12 @@ def summarize(per: list[dict], *, weights: dict | None = None, **meta) -> dict:
         for m in a["mutants"]:
             if "error" in m:
                 errors.append({"artifact": a["artifact"], **m})
-                continue
+                # a planted fault that crashed the check is a miss, not
+                # a mutant that never was (apply/sites faults planted none)
+                if not str(m["error"]).startswith("check:") or \
+                        m["op"] == "(clean)":
+                    continue
+                m = {**m, "caught": False}
             for d, k in ((by_op, m["op"]), (by_cls, m["cls"])):
                 c = d.setdefault(k, [0, 0])
                 c[0] += 1
