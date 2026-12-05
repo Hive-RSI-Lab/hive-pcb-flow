@@ -136,6 +136,52 @@ def test_pkgname_compare(part, fp, hit):
     ("SMDIP-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "SMDIP"),
     ("SMDIP-8", "Package_DIP:SMDIP-10_W7.62mm", "8 pins"),
     ("SMDIP-10", "Package_DIP:SMDIP-10_W7.62mm", None),
+    # gaps 317: height and maker letters in front of a no-lead, LGA or
+    # ball-grid stem, read only with a pin count and a bracketed body
+    ("DHVQFN-14(2.5x3)", "Package_DFN_QFN:DHVQFN-14-1EP_2.5x3mm_P0.5mm",
+     None),
+    ("DHVQFN-14(2.5x3)", "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm",
+     "14 pins"),
+    ("UTDFN-6(1.6x1.6)", "x:UDFN-6_1.6x1.6mm_P0.5mm", None),
+    ("UTDFN-6(1.6x1.6)", "x:UDFN-6_2x2mm_P0.65mm", "1.6x1.6"),
+    ("X2SON-8(1.5x1.5)", "x:X2SON-8_1.5x1.5mm_P0.4mm", None),
+    ("X2SON-8(1.5x1.5)", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "NOLEAD"),
+    ("SQFN-16-EP(3x3)", "Package_DFN_QFN:QFN-16-1EP_4x4mm_P0.65mm", "3x3"),
+    ("SQFN-16-EP(3x3)", "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm", None),
+    ("LBGA-256(17x17)", "Package_BGA:LFBGA-256_17x17mm_Layout16x16_P1.0mm",
+     None),
+    ("LBGA-256(17x17)", "Package_BGA:BGA-324_17x17mm_Layout18x18_P1.0mm",
+     "256 pins"),
+    ("MAPBGA-121(8x8)", "x:BGA-144_8x8mm_P0.65mm", "121 pins"),
+    ("MAPBGA-121(8x8)", "x:BGA-121_8x8mm_P0.65mm", None),
+    ("LLGA-14(2.5x3)", "Package_LGA:Bosch_LGA-14_3x2.5mm_P0.5mm", None),
+    ("LLGA-14(2.5x3)", "Package_LGA:LGA-14_2x2mm_P0.35mm", "2x2"),
+    # IPC-7351 land names: the SOT body from pitch and span, the SOIC's
+    # width from its span, the no-lead body from the 3-number form
+    ("SOT95P280X145-5N", "Package_TO_SOT_SMD:SOT-23-6", "5 pins"),
+    ("SOT95P280X145-5N", "Package_TO_SOT_SMD:SOT-23-5", None),
+    ("SOT65P210X110-6N", "Package_TO_SOT_SMD:SOT-23-6", "SC-70"),
+    ("SOT65P210X110-6N", "Package_TO_SOT_SMD:SOT-363_SC-70-6", None),
+    ("SOT50P160X60-6N", "Package_TO_SOT_SMD:SOT-23-6", "SOT-563"),
+    ("SOT50P160X60-6N", "Package_TO_SOT_SMD:SOT-563", None),
+    ("SOIC127P1030X265-16N", "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", "300 mil"),
+    ("SOIC127P1030X265-16N", "Package_SO:SOIC-16W_7.5x10.3mm_P1.27mm", None),
+    ("SOP65P640X120-14N", "Package_SO:SOIC-14_3.9x8.7mm_P1.27mm", "pitch"),
+    ("QFN50P300X300X100-17N", "Package_DFN_QFN:QFN-16-1EP_4x4mm_P0.65mm",
+     "3x3"),
+    ("QFN50P300X300X100-17N", "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm", None),
+    # ST's CCLGA, TI's SOT-583 and VQFN-HR, and the metal can: cans on one
+    # lead circle are told apart on pin count only
+    ("CCLGA-10L(3.5x3.5)", "x:CCLGA-10L_2.5x2.5mm", "3.5x3.5"),
+    ("CCLGA-10L(2.5x2.5)", "x:CCLGA-10L_2.5x2.5mm", None),
+    ("CCLGA-10L(2.5x2.5)", "x:LGA-10_2.5x2.5mm_P0.5mm", None),
+    ("SOT-583", "Package_TO_SOT_SMD:SOT-563", "SOT-583"),
+    ("SOT-583", "x:SOT-583-8", None),
+    ("VQFN-HR10(3x3)", "x:VQFN-HR-12_3x3mm", "10 pins"),
+    ("VQFN-HR12(3x3)", "x:VQFN-HR-12_3x3mm", None),
+    ("TO-99-8", "x:TO-100-10", "8 pins"),
+    ("TO-99-8", "Package_TO_SOT_THT:TO-5-8", None),
+    ("TO-99-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "through hole"),
 ])
 def test_pkgname_widened_families(part, fp, hit):
     why = pkgname.compare(pkgname.describe(part), pkgname.describe(fp), None)
@@ -164,8 +210,13 @@ def test_unlisted_family_group_is_not_read_as_pins(monkeypatch):
 
 @pytest.mark.parametrize("name", [
     "-", "SMD", "TH-23P", "Module", "LCC", "SMD,18x14.3mm", "TFSOP-48",
-    "SOT-583", "ESP32-S3-WROOM-1U", "PLCC-20_SMD-Socket",
-    "Infineon_PG-DSO-12-11"])
+    "ESP32-S3-WROOM-1U", "PLCC-20_SMD-Socket", "Infineon_PG-DSO-12-11",
+    # gaps 317: a word that only ends in a family stem, a letter run that
+    # is no height or maker prefix, a prefixed stem with no bracketed body,
+    # and IPC names whose numbers are spans or a ball map, not a body
+    "ABCBGA-64(5x5)", "DEBUGA-64(5x5)", "COMBGA-8(3x3)", "ZZQFN-16(3x3)",
+    "LBGA-256", "QFP50P1200X1200X160-64N", "BGA64C80P8X8_600X600X140",
+    "SOT80P300X100-3N", "SMD,25.5x18mm"])
 def test_names_that_say_no_family_stay_unread(name):
     """A body size, a bare mount or a code with no drawing cited names no
     family: unread, never a guess (a socket for a PLCC is no PLCC land)."""
