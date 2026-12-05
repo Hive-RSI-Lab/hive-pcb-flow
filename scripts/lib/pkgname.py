@@ -12,7 +12,8 @@ the only defaults are the ones the family name fixes by JEDEC convention:
   208 mil or 300 mil body is written so: `SOP-8_208mil`, `SOIC-16W`);
 - a plain TSSOP is 0.65 mm pitch;
 - SOT-23 without a count has 3 pins, SC-70 / SOT-323 too; SOT-563 and
-  SOT-666 have 6, SOT-553 5;
+  SOT-666 have 6, SOT-553 5, SOT-583 8;
+- a TO-99 metal can has 8 leads, a TO-100 10; other cans state their count;
 - a PowerPAK 1212-8 is a 3.3x3.3 mm, 0.65 mm pitch no-lead body.
 
 compare(part, fp) -> the list of ways the two disagree, judged only on
@@ -28,8 +29,6 @@ _METRIC = {"0402": "01005", "0603": "0201", "1005": "0402", "1608": "0603",
            "2012": "0805", "3216": "1206", "3225": "1210", "4532": "1812",
            "5025": "2010", "6332": "2512"}
 
-# family -> (regex on the upper-cased name, mount, default pins). Order
-# matters: the first match wins, so a longer name comes before its prefix.
 # Letter prefixes on a no-lead, LGA or ball-grid name: seated height (JEITA
 # and Diodes: L low, T thin, V very thin, W very-very thin, U ultra thin,
 # X or X1, X2 extremely thin), thermal (H), dual (D), and the makers' own
@@ -41,6 +40,8 @@ _METRIC = {"0402": "01005", "0603": "0201", "1005": "0402", "1608": "0603",
 _PRE = r"(?:X[12]|[LTVWUXHDFSMP]{1,3})"
 _BODY = r"(?:-?EP)?(?=\(\d+(?:\.\d+)?X\d+(?:\.\d+)?(?:MM)?\))"
 
+# family -> (regex on the upper-cased name, mount, default pins). Order
+# matters: the first match wins, so a longer name comes before its prefix.
 _FAMILIES: list[tuple[str, str, str, int | None]] = [
     ("SOD-123F", r"SOD-?123F", "smd", 2),
     ("SOD-123", r"SOD-?123(?![0-9])", "smd", 2),
