@@ -231,9 +231,13 @@ def test_planted_esp32_h2_and_c2_boot_pin_pulled_down_fails(tmp_path):
         assert v["strap"] == "IO9" and v["severity"] == "error", value
 
 
-def _rp2350(tmp_path, value="RP2350A", ss_to=None, ce_part=False):
+def _rp2350(tmp_path, value="RP2350A", ss_to=None, ce_part=False,
+            ce_vcc=None):
     """An RP2350 with QSPI_SS through R1 10k to ss_to (None: bare, the
-    chip's own pull-up holds it) and, with ce_part, GPIO9 on U2's ~CE."""
+    chip's own pull-up holds it) and, with ce_part, GPIO9 on U2's ~CE.
+    ce_vcc wires U2's VCC: "rail" on +3V3; "socket" on /VHOST, which feeds
+    +5V through D1's anode (a host's ROM socket drawn as the EPROM);
+    "cathode" on /VMEM, fed from +5V through D1 (an OR-ed memory supply)."""
     comps = {"U1": value, "R1": "10k"}
     nets = {"+3V3": [("U1", "1", "IOVDD")], "GND": [("U1", "61", "GND")],
             "/RUN": [("U1", "26", "RUN")],
@@ -246,6 +250,15 @@ def _rp2350(tmp_path, value="RP2350A", ss_to=None, ce_part=False):
     if ce_part:
         comps["U2"] = "AT28C64"
         nets["/CE"] = [("U1", "13", "GPIO9"), ("U2", "20", "~{CE}")]
+    if ce_vcc == "rail":
+        nets["+3V3"].append(("U2", "28", "VCC"))
+    elif ce_vcc in ("socket", "cathode"):
+        comps["D1"] = "1N5819WS"
+        far, near = ("A", "K") if ce_vcc == "socket" else ("K", "A")
+        pins = {"A": "2", "K": "1"}
+        vnet = "/VHOST" if ce_vcc == "socket" else "/VMEM"
+        nets[vnet] = [("U2", "28", "VCC"), ("D1", pins[far], far)]
+        nets["+5V"] = [("D1", pins[near], near)]
     return _board(tmp_path, comps, nets)
 
 
@@ -267,6 +280,30 @@ def test_planted_rp2350_gpio_pull_down_enables_a_part(tmp_path):
     on one reads low and the part is on before firmware runs."""
     (v,) = _kinds(_rp2350(tmp_path, ce_part=True))["load_on_at_reset"]
     assert v["pin"] == "IO9"
+
+
+def test_planted_eprom_on_a_rail_with_ce_pulled_low_fails(tmp_path):
+    """A real EPROM powered from a board rail, ~CE on a GPIO the RP2350
+    pulls down at reset: it is selected before firmware runs (#1774's
+    loud twin)."""
+    (v,) = _kinds(_rp2350(tmp_path, ce_part=True,
+                          ce_vcc="rail"))["load_on_at_reset"]
+    assert v["refs"] == ["U1", "U2"]
+
+
+def test_planted_eprom_on_an_ored_supply_still_fails(tmp_path):
+    """A memory fed through a diode's cathode is still a load here."""
+    (v,) = _kinds(_rp2350(tmp_path, ce_part=True,
+                          ce_vcc="cathode"))["load_on_at_reset"]
+    assert v["refs"] == ["U1", "U2"]
+
+
+def test_host_rom_socket_drawn_as_an_eprom_passes(tmp_path):
+    """#1774: the EPROM symbol stands for the host's ROM socket. Its VCC
+    feeds the board through a diode's anode, so the host drives ~CE and
+    nothing on the board is switched on by the RP2350's reset pull."""
+    p = _rp2350(tmp_path, ce_part=True, ce_vcc="socket")
+    assert "load_on_at_reset" not in _kinds(p), p["violations"]
 
 
 def test_pico_2_is_judged_as_an_rp2350(tmp_path):
