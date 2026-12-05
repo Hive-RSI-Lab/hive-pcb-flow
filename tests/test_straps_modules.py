@@ -178,7 +178,8 @@ def test_pico_is_judged_not_unknown(tmp_path):
 def test_pico_2_is_not_taken_for_an_rp2040(tmp_path):
     kb = check_straps.load_kb()
     for val in ("Pico 2", "Pico2", "Pico_2W", "RaspberryPi_Pico2"):
-        assert not any(r["_match"].search(val) for r in kb["mcus"]), val
+        hits = [r["family"] for r in kb["mcus"] if r["_match"].search(val)]
+        assert hits == ["Raspberry Pi Pico 2"], (val, hits)
     for val in ("Pico", "Pico W", "Pico_W", "RaspberryPi_Pico_W",
                 "Pico-1 ROM"):
         assert any(r["family"] == "Raspberry Pi Pico"
@@ -191,3 +192,86 @@ def test_mdbt50q_is_judged_with_no_straps(tmp_path):
     assert p["violations"] == [], p["violations"]
     seen = p["checked"][0]
     assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+
+
+def _esp_io9(tmp_path, value, io9_to):
+    """An ESP32-H2 / C2 with IO9 (BOOT) through R1 10k to io9_to (None:
+    bare) and EN pulled up."""
+    comps = {"U1": value, "R1": "10k", "R2": "10k"}
+    nets = {"+3V3": [("U1", "1", "VDD3P3"), ("R2", "2", "")],
+            "GND": [("U1", "2", "GND")],
+            "/EN": [("U1", "3", "CHIP_EN"), ("R2", "1", "")],
+            "/IO9": [("U1", "9", "GPIO9"), ("R1", "1", "")]}
+    if io9_to:
+        nets[io9_to].append(("R1", "2", ""))
+    else:
+        del comps["R1"]
+        nets["/IO9"].remove(("R1", "1", ""))
+    return _board(tmp_path, comps, nets)
+
+
+def test_esp32_h2_and_c2_boot_pin_pulled_up_passes(tmp_path):
+    for i, value in enumerate(("ESP32-H2-MINI-1", "ESP32-C2", "ESP8684H2")):
+        d = tmp_path / str(i)
+        d.mkdir()
+        for to in ("+3V3", None):
+            p = _esp_io9(d, value, to)
+            seen = p["checked"][0]
+            assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == [], \
+                value
+            assert "strap_level" not in _kinds(p), (value, p["violations"])
+
+
+def test_planted_esp32_h2_and_c2_boot_pin_pulled_down_fails(tmp_path):
+    """IO9 low at reset boots the ROM's download mode, not the flash."""
+    for i, value in enumerate(("ESP32-H2", "ESP32-C2")):
+        d = tmp_path / str(i)
+        d.mkdir()
+        (v,) = _kinds(_esp_io9(d, value, "GND"))["strap_level"]
+        assert v["strap"] == "IO9" and v["severity"] == "error", value
+
+
+def _rp2350(tmp_path, value="RP2350A", ss_to=None, ce_part=False):
+    """An RP2350 with QSPI_SS through R1 10k to ss_to (None: bare, the
+    chip's own pull-up holds it) and, with ce_part, GPIO9 on U2's ~CE."""
+    comps = {"U1": value, "R1": "10k"}
+    nets = {"+3V3": [("U1", "1", "IOVDD")], "GND": [("U1", "61", "GND")],
+            "/RUN": [("U1", "26", "RUN")],
+            "/QSPI_SS": [("U1", "60", "QSPI_SS"), ("R1", "1", "")]}
+    if ss_to:
+        nets[ss_to].append(("R1", "2", ""))
+    else:
+        del comps["R1"]
+        nets["/QSPI_SS"].remove(("R1", "1", ""))
+    if ce_part:
+        comps["U2"] = "AT28C64"
+        nets["/CE"] = [("U1", "13", "GPIO9"), ("U2", "20", "~{CE}")]
+    return _board(tmp_path, comps, nets)
+
+
+def test_rp2350_qspi_ss_bare_passes(tmp_path):
+    p = _rp2350(tmp_path)
+    assert p["violations"] == [], p["violations"]
+    seen = p["checked"][0]
+    assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+
+
+def test_planted_rp2350_qspi_ss_pulled_down_fails(tmp_path):
+    """QSPI_SS low at reset enters the BOOTSEL USB boot, not the flash."""
+    (v,) = _kinds(_rp2350(tmp_path, ss_to="GND"))["strap_level"]
+    assert v["strap"] == "QSPI_SS" and v["severity"] == "error"
+
+
+def test_planted_rp2350_gpio_pull_down_enables_a_part(tmp_path):
+    """Every RP2350 GPIO is pulled down from reset: an active-low enable
+    on one reads low and the part is on before firmware runs."""
+    (v,) = _kinds(_rp2350(tmp_path, ce_part=True))["load_on_at_reset"]
+    assert v["pin"] == "IO9"
+
+
+def test_pico_2_is_judged_as_an_rp2350(tmp_path):
+    p = _pico(tmp_path, value="RaspberryPi_Pico2")
+    seen = p["checked"][0]
+    assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+    # GPIO26 pulled down holds Q1 off, as on the Pico
+    assert "load_on_at_reset" not in _kinds(p)
