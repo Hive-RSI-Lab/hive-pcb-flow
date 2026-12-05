@@ -382,7 +382,9 @@ def test_sim_gate_required_when_sims_exist(tmp_path, capsys):
             "reason": "no active devices to simulate",
             "approved": "Test Owner 2026-08-14"}}}}), encoding="utf-8")
     st = state_mod.State.load(ws / "state.json")
-    for g in ("place", "verify"):
+    # sim_due stays owed beside testbenches (a bench must name each due
+    # part): record it like the rest
+    for g in ("sim_due", "place", "verify"):
         st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
     st.save()

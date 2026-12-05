@@ -29,8 +29,15 @@ A board with none of these is purely digital: the report's status_note
 starts `n/a` and the gate passes. Passive refs (R, C, L, D, J, SW ...) are
 never a regulator or amplifier on their own.
 
-A board due a sim passes once kicad/sims/ (the folder beside the schematic,
-or --sims) holds a *.cir testbench; the P8 `sim` gate then runs it. A board
+A board due a sim passes once every due part is named by a testbench in
+kicad/sims/ (the folder beside the schematic, or --sims): its refdes as a
+whole word in a *.cir or its .bounds.json, perhaps behind one SPICE element
+letter (XU3, RTH1), or in the header's `* covers: U3 R7` line when the
+bench models it under another name. An analog net's entry is met by its
+net name or any of its R and C. One bench for one regulator no longer
+covers the other regulator, the op-amp and the NTC input; the P8 `sim`
+gate then runs them all. The gate is owed whether or not kicad/sims/
+exists (state.applicable_gate_order). A board
 whose analog part truly needs no sim (a fixed LDO run well inside its
 datasheet table) takes a human-approved waiver (gate.py --waivers, reason +
 approved), not a dummy bench.
@@ -191,6 +198,38 @@ def due(nl: dict) -> dict[str, list[str]]:
     return out
 
 
+def _named(names: list[str], text: str) -> bool:
+    """True when TEXT names one of NAMES as a whole word. A refdes may carry
+    one SPICE element letter in front (XU3 a subckt instance, RTH1 a
+    thermistor as a resistor)."""
+    return any(re.search(rf"(?<![A-Za-z0-9_])[BCDEFGHIJKLMQRSVWX]?"
+                         rf"{re.escape(n)}(?![A-Za-z0-9_])", text, re.I)
+               for n in names if n)
+
+
+def _names(entry: str) -> list[str]:
+    """What may name a due entry in a bench: a ref, or an analog net's
+    NET(R1,C2) by its net name or any of its parts."""
+    if "(" not in entry:
+        return [entry]
+    net = entry[:entry.index("(")]
+    return [net, net.rsplit("/", 1)[-1],
+            *entry[entry.index("(") + 1:-1].split(",")]
+
+
+def bench_text(sims: Path) -> str:
+    """Every *.cir and *.bounds.json in SIMS, joined (what names a part)."""
+    if not sims.is_dir():
+        return ""
+    out = []
+    for p in sorted([*sims.glob("*.cir"), *sims.glob("*.bounds.json")]):
+        try:
+            out.append(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    return "\n".join(out)
+
+
 def benches(sims: Path) -> list[str]:
     """The *.cir testbenches the P8 sim gate would run (sim_run's glob)."""
     if not sims.is_dir():
@@ -225,21 +264,28 @@ def check(path: Path, sims: Path | None = None) -> dict:
             shutil.rmtree(scratch, ignore_errors=True)
     owed = due(nl)
     have = benches(sims)
-    vios = []
-    if owed and not have:
-        for cls, refs in sorted(owed.items()):
-            # an analog net's entry NET(R1,C2) names its R and C
-            plain = [x for r in refs
-                     for x in (r[r.index("(") + 1:-1].split(",") if "(" in r else [r])]
-            vios.append(checklib.violation(
-                CHECK, "error", None, None, None, plain,
-                f"{cls} {', '.join(refs)} is due a simulation and "
-                f"{sims.name}/ has no *.cir testbench: spawn sim-analyst to "
-                f"check {WHY[cls]} before P4 closes (the P8 sim gate then "
-                "runs the bench); a part that truly needs none takes a "
-                "human-approved waiver", "sim.due", due_class=cls))
+    text = bench_text(sims) if have else ""
+    vios, uncovered = [], {}
+    for cls, refs in sorted(owed.items()):
+        left = [r for r in refs if not _named(_names(r), text)]
+        if not left:
+            continue
+        uncovered[cls] = left
+        # an analog net's entry NET(R1,C2) names its R and C
+        plain = [x for r in left
+                 for x in (r[r.index("(") + 1:-1].split(",") if "(" in r else [r])]
+        where = (f"no testbench in {sims.name}/ names it" if have else
+                 f"{sims.name}/ has no *.cir testbench")
+        vios.append(checklib.violation(
+            CHECK, "error", None, None, None, plain,
+            f"{cls} {', '.join(left)} is due a simulation and {where}: "
+            f"spawn sim-analyst to check {WHY[cls]} before P4 closes (the "
+            "P8 sim gate then runs the bench; a bench that models the part "
+            "under another name lists it in a `* covers: REF` header line); "
+            "a part that truly needs none takes a human-approved waiver",
+            "sim.due", due_class=cls))
     facts = {"input": str(path), "due": owed, "sims": str(sims),
-             "benches": have}
+             "benches": have, "uncovered": uncovered}
     if not owed:
         facts["status_note"] = ("n/a: no regulator, amplifier or analog "
                                 "input, so the board owes no simulation")

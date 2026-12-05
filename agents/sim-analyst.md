@@ -87,7 +87,9 @@ Write `kicad/sims/<name>.cir` + `kicad/sims/<name>.bounds.json`:
   crosses, corners one any vertex crosses, mc a yield under `min_yield`
   (default 1.0). Report: min/max/mean/sigma, RSS, top-3 sensitivities.
 - `.cir` header comments: source netlist, rename map, model provenance,
-  design intent. End with `.end`.
+  design intent, and a `* covers: U3 R7 C9` line naming every board part
+  the bench checks (gate sim_due clears a due part only when a bench names
+  it). End with `.end`.
 - Engine facts (the runner enforces/injects some): `.measure` works ONLY
   for tran/dc/ac (never .op); device currents like `@d5[id]` need
   `.options savecurrents`; `.options rshunt=1e9` is auto-injected (a

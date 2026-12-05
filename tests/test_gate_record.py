@@ -355,12 +355,13 @@ def test_sim_joins_the_owed_set_when_the_board_ships_testbenches(tmp_path):
     assert ("P8", "sim") not in state_mod.applicable_gate_order(ws, BOARD, {})
     (ws / "kicad" / "sims").mkdir()
     order = state_mod.applicable_gate_order(ws, BOARD, {})
-    assert order[3:5] == [("P8", "verify"), ("P8", "sim")]
+    assert order[1] == ("P4", "sim_due")       # still owed with testbenches
+    assert order[4:6] == [("P8", "verify"), ("P8", "sim")]
 
     st = state_mod.State.load(ws / "state.json")
     ok = {"status": "pass", "failing_count": 0, "counts": {"total": 0}}
-    for ph, g in (("P4", "erc"), ("P6", "place"), ("P7", "drc_routed"),
-                  ("P8", "verify")):
+    for ph, g in (("P4", "erc"), ("P4", "sim_due"), ("P6", "place"),
+                  ("P7", "drc_routed"), ("P8", "verify")):
         st.record_gate(g, ok, ph)
     assert st.resume_summary()["next_gate"] == {"phase": "P8", "gate": "sim"}
     warns = st.set_phase("P9")

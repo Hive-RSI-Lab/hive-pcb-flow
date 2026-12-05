@@ -70,11 +70,12 @@ gates:
       A board with analog content has a testbench before P4 closes
       (sim_due.py): a regulator (converter pins, or supply in and out), an
       amplifier (two op-amp inputs) or an analog input (thermistor, ADC pin,
-      an R or C on a sensed net) on the netlist needs a *.cir in kicad/sims/,
-      which the P8 sim gate then runs. Owed only while kicad/sims/ is absent
-      (state.applicable_gate_order): without it a run that never spawned
-      sim-analyst owed no simulation at all. A purely digital board passes
-      n/a. A part that truly needs no sim takes a human-approved waiver.
+      an R or C on a sensed net) on the netlist must be named by a *.cir
+      (or its .bounds.json, or a `* covers: REF` header line) in
+      kicad/sims/, which the P8 sim gate then runs. Owed on every board
+      (state.applicable_gate_order), so one bench for one block does not
+      cover the rest. A purely digital board passes n/a. A part that truly
+      needs no sim takes a human-approved waiver.
 
   drc:
     phase: P6
