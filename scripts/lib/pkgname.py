@@ -12,7 +12,8 @@ the only defaults are the ones the family name fixes by JEDEC convention:
   208 mil or 300 mil body is written so: `SOP-8_208mil`, `SOIC-16W`);
 - a plain TSSOP is 0.65 mm pitch;
 - SOT-23 without a count has 3 pins, SC-70 / SOT-323 too; SOT-563 and
-  SOT-666 have 6, SOT-553 5;
+  SOT-666 have 6, SOT-553 5, SOT-583 8;
+- a TO-99 metal can has 8 leads, a TO-100 10; other cans state their count;
 - a PowerPAK 1212-8 is a 3.3x3.3 mm, 0.65 mm pitch no-lead body.
 
 compare(part, fp) -> the list of ways the two disagree, judged only on
@@ -27,6 +28,17 @@ CHIPS = ("01005", "0201", "0402", "0603", "0805", "1206", "1210", "1812",
 _METRIC = {"0402": "01005", "0603": "0201", "1005": "0402", "1608": "0603",
            "2012": "0805", "3216": "1206", "3225": "1210", "4532": "1812",
            "5025": "2010", "6332": "2512"}
+
+# Letter prefixes on a no-lead, LGA or ball-grid name: seated height (JEITA
+# and Diodes: L low, T thin, V very thin, W very-very thin, U ultra thin,
+# X or X1, X2 extremely thin), thermal (H), dual (D), and the makers' own
+# fine-pitch, shrink, micro and plastic letters (F, S, M, P). A run of up to
+# three of these is read in front of QFN, DFN, SON, LGA or BGA only when the
+# name also gives a pin count and a bracketed body, `WDFN-8(2x2)`; any other
+# letter in front, or no bracketed body, leaves the name unread, so a word
+# that only ends in a family stem names no package.
+_PRE = r"(?:X[12]|[LTVWUXHDFSMP]{1,3})"
+_BODY = r"(?:-?EP)?(?=\(\d+(?:\.\d+)?X\d+(?:\.\d+)?(?:MM)?\))"
 
 # family -> (regex on the upper-cased name, mount, default pins). Order
 # matters: the first match wins, so a longer name comes before its prefix.
@@ -56,6 +68,9 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     ("SOT-143", r"SOT-?143", "smd", 4),
     ("SOT-23", r"(?<![A-Z])T?SOT-?23(?:-?(\d))?(?![0-9])|SOT-?2([56])(?![0-9])"
      r"|SOT-?753|SOT-?457|SC-?74A?(?![0-9])|TSOP-?[56](?![0-9])", "smd", 3),
+    # TI's SOT-583 (DRL) is an 8-lead 0.5 mm body, no SOT-563 (TI DRL0008A
+    # package outline)
+    ("SOT-583", r"SOT-?583(?:-(\d+))?(?![0-9])", "smd", 8),
     ("SOT-563", r"SOT-?(?:5[56]3|666|5X3)(?![0-9])", "smd", 6),
     ("SC-70", r"SC-?70(?:-?(\d))?|SOT-?3([2-6])3|SC-?88A?", "smd", 3),
     ("TO-252", r"TO-?252|DPAK(?!2)", "smd", None),
@@ -63,6 +78,12 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     ("TO-220", r"TO-?220", "tht", None),
     ("TO-92", r"TO-?92", "tht", 3),
     ("TO-247", r"TO-?247", "tht", None),
+    # round metal cans (TO-99-8, TO-5-8, TO-18-3, TO-100-10): one family,
+    # told apart on pin count only, since cans sharing a lead circle (TO-5,
+    # TO-39, TO-78, TO-99) take one land; TO-99 has 8 leads and TO-100 10
+    # by JEDEC (MO-002 / MO-006), the rest only with a count
+    ("TO-CAN", r"(?<![A-Z])TO-?(?:5|18|39|46|52|71|72|78|99|100)(?:-(\d+))?"
+     r"(?![0-9])", "tht", None),
     # ceramic DIPs (CDIP, CERDIP) take the plastic DIP's land; a gull-wing
     # SMDIP is its own surface-mount land
     ("DIP", r"(?<![A-Z])(?:P|C|CER)?DIP-?(\d+)", "tht", None),
@@ -73,14 +94,20 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     ("PLCC", r"(?<![A-Z])PLCC-?(\d+)(?!.*SOCKET)", "smd", None),
     ("LCC", r"(?<![A-Z])LCC(?:-LGA)?-?(\d+)", "smd", None),
     ("HLGA", r"(?<![A-Z])HLGA-?(\d+)", "smd", None),
-    ("LGA", r"(?<![A-Z])LGA-?(\d+)", "smd", None),
+    # ST's ceramic-cavity and holed-cap LGAs (CCLGA-10L, HCLGA-16L): each
+    # its own family too, never called against a plain LGA or HLGA (`compare`)
+    ("CCLGA", r"(?<![A-Z])CCLGA-?(\d+)", "smd", None),
+    ("HCLGA", r"(?<![A-Z])HCLGA-?(\d+)", "smd", None),
+    ("LGA", r"(?<![A-Z])LGA-?(\d+)"
+     r"|(?<![A-Z])" + _PRE + r"LGA-?(\d+)" + _BODY, "smd", None),
     # TSOP type I has its leads on the short sides, type II on the long
     ("TSOP-II", r"(?<![A-Z])TSOP-?II-?(\d+)", "smd", None),
     ("TSOP-I", r"(?<![A-Z])TSOP-?I-?(\d+)", "smd", None),
     ("QFP", r"(?<![A-Z])[LTPHV]?QFP-?(\d+)", "smd", None),
     # no-lead bodies under their makers' names: HVQFN, UFQFPN (ST), LFCSP
-    # (ADI), MLP, ODFN
-    ("NOLEAD", r"(?<![A-Z])(?:[VWUXTLH]{1,2}|O)?(?:QFN|DFN|SON)-?(\d+)"
+    # (ADI), MLP, ODFN, TI's VQFN-HR (HotRod)
+    ("NOLEAD", r"(?<![A-Z])(?:[VWUXTLH]{1,2}|O)?(?:QFN|DFN|SON)(?:-?HR)?-?(\d+)"
+     r"|(?<![A-Z])" + _PRE + r"(?:QFN|DFN|SON)-?(\d+)" + _BODY +
      r"|(?<![A-Z])[UVW]?F?QFPN-?(\d+)|(?<![A-Z])LFCSP-?(\d+)"
      r"|(?<![A-Z])MLP[DQ]?-?(\d+)", "smd", None),
     # TI's SO PowerPAD is the SOIC body with an exposed pad
@@ -90,14 +117,16 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     # wafer-level bumps with no substrate (WLCSP, TI's DSBGA) are not a
     # ball grid on a substrate (VFBGA, TFBGA, CABGA), whatever the pitch
     ("WLCSP", r"(?<![A-Z])(?:WLCSP|DSBGA)-?(\d+)", "smd", None),
-    ("BGA", r"(?<![A-Z])(?:[FTUVLWX]F|CA|FC|[FTUVP])?BGA-?(\d+)", "smd",
+    ("BGA", r"(?<![A-Z])(?:[FTUVLWX]F|CA|FC|[FTUVP])?BGA-?(\d+)"
+     r"|(?<![A-Z])(?:MAP|CSP|" + _PRE[3:-1] + r")BGA-?(\d+)" + _BODY, "smd",
      None),
 ]
 # the families whose regex capture group is the pin count. SOT-23 and
 # SC-70 read theirs through _count; every other family's pins come from
 # its default, so a new family with a group that is no pin count (a body
 # size, a variant number) is never misread until it is listed here.
-_PIN_GROUP = frozenset({"DIP", "SMDIP", "PLCC", "LCC", "HLGA", "LGA",
+_PIN_GROUP = frozenset({"DIP", "SMDIP", "PLCC", "LCC", "HLGA", "CCLGA",
+                        "HCLGA", "LGA", "SOT-583", "TO-CAN",
                         "TSOP-II", "TSOP-I", "QFP", "NOLEAD", "SO", "WLCSP",
                         "BGA"})
 _ALIASES = {"SOT-25": 5, "SOT-753": 5, "SC-74A": 5, "SOT-26": 6,
@@ -137,6 +166,54 @@ def _mm(text: str) -> float | None:
         return None
 
 
+_LGA_KIN = frozenset({"LGA", "HLGA", "CCLGA", "HCLGA"})
+
+# An IPC-7351 land-pattern name: family, pitch in 0.01 mm, then for a
+# leaded body its lead span and height (SOT95P280X110-6N, SOIC127P600X175-8N),
+# for a no-lead one its body and height (QFN50P500X500X100-33N), then the
+# pad count, which counts a thermal pad too. QFP's numbers are lead spans,
+# not the body, so it is left unread.
+_IPC = re.compile(r"(?<![A-Z])(SOT|SOIC|SOP|QFN|SON|DFN)(\d{2,3})P(\d{3,4})"
+                  r"X(\d{2,4})(?:X(\d{2,4}))?-(\d+)[NLM]?(?![0-9A-Z])")
+# any other IPC-shaped name (QFP's spans, a BGA's ball map) is left unread
+# rather than handed to the family patterns, which would take its pitch
+# for a pin count
+_IPC_ANY = re.compile(r"(?<![A-Z])[A-Z]+\d{2,3}P\d{1,4}X\d{1,4}")
+
+
+def _ipc(m: re.Match, out: dict) -> dict:
+    """What an IPC-7351 name (`_IPC`) says. Pads are pins only on a SOT
+    body, which has no thermal pad; a SOIC's or no-lead body's count may
+    hold one, so its pins are left to the footprint's pads. A SOT whose
+    pitch and span name no SOT-23, SC-70 or SOT-563 body stays unread."""
+    fam, pitch = m.group(1), int(m.group(2)) / 100
+    a, b = int(m.group(3)) / 100, int(m.group(4)) / 100
+    pads = int(m.group(6))
+    if fam == "SOT":
+        if pitch == 0.95 and 2.2 <= a <= 3.0:
+            family = "SOT-23"
+        elif pitch == 0.65 and 1.9 <= a <= 2.3:
+            family = "SC-70"
+        elif pitch == 0.5 and 1.5 <= a <= 1.7 and pads in (5, 6):
+            family = "SOT-563"
+        else:
+            return out
+        out.update(mount="smd", family=family, pins=pads, pitch=pitch)
+        return out
+    if fam in ("SOIC", "SOP"):
+        out.update(mount="smd", family="SO", pitch=pitch)
+        if pitch == 1.27:
+            for lo, hi, w in ((5.8, 6.2, 3.9), (7.6, 8.2, 5.3),
+                              (10.0, 10.7, 7.5)):
+                if lo <= a <= hi:
+                    out["width"] = w
+        return out
+    out.update(mount="smd", family="NOLEAD", pitch=pitch)
+    if m.group(5):
+        out["body"] = (a, b)
+    return out
+
+
 def describe(name: str | None) -> dict:
     """What the package name says (see the module doc)."""
     out = {"mount": None, "family": None, "pins": None, "pitch": None,
@@ -149,6 +226,11 @@ def describe(name: str | None) -> dict:
     out["chip"] = _chip(n)
     if out["chip"]:
         out.update(mount="smd", family="CHIP", pins=2)
+        return out
+    ipc = _IPC.search(n)
+    if ipc:
+        return _ipc(ipc, out)
+    if _IPC_ANY.search(n):
         return out
     if re.search(r"PLUGIN|(?<![A-Z])THT(?![A-Z])|THROUGH-?HOLE", n):
         out["mount"] = "tht"
@@ -174,6 +256,9 @@ def describe(name: str | None) -> dict:
             out["pins"] = _count(m.group(0)) or pins
         elif groups and fam in _PIN_GROUP:
             out["pins"] = int(groups[0])
+        elif fam == "TO-CAN":
+            out["pins"] = {"99": 8, "100": 10}.get(
+                re.match(r"TO-?(\d+)", m.group(0)).group(1))
         else:
             out["pins"] = pins
         if fam == "SO":
@@ -250,8 +335,16 @@ def compare(part: dict, fp: dict, fp_pads: int | None = None) -> list[str]:
     if part["family"] and fp["family"]:
         if _same_land(part, fp):
             return why
-        if part["family"] != fp["family"]:
-            if {part["family"], fp["family"]} & {"CHIP"}:
+        pair = {part["family"], fp["family"]}
+        if part["family"] != fp["family"] and \
+                pair - {"CCLGA", "HCLGA"} == {"NOLEAD"}:
+            # JLC lists ST's cavity LGAs as QFN (LPS331AP, HCLGA-16L, is
+            # its "QFN-16(3x3)"): no family call; pins and body below
+            pass
+        elif part["family"] != fp["family"]:
+            if pair <= _LGA_KIN and pair & {"CCLGA", "HCLGA"}:
+                return why  # one maker's LGA name against another's: no call
+            if pair & {"CHIP"}:
                 return why  # a chip LED or fuse name read loosely: no call
             why.append(f"the part is {part['family']}, the footprint "
                        f"{fp['family']}")
@@ -273,7 +366,7 @@ def compare(part: dict, fp: dict, fp_pads: int | None = None) -> list[str]:
                 why.append(f"the part's body is {width_class(pw)} wide, the "
                            f"footprint's {width_class(fw)}")
         if part["family"] in ("NOLEAD", "QFP", "PLCC", "LCC", "LGA",
-                              "HLGA") and part["body"] \
+                              "HLGA", "CCLGA", "HCLGA") and part["body"] \
                 and fp["body"]:
             a, b = sorted(part["body"]), sorted(fp["body"])
             if any(x is None for x in a + b) or \
