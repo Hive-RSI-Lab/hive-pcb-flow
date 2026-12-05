@@ -175,6 +175,12 @@ def test_pkgname_compare(part, fp, hit):
     ("CCLGA-10L(3.5x3.5)", "x:CCLGA-10L_2.5x2.5mm", "3.5x3.5"),
     ("CCLGA-10L(2.5x2.5)", "x:CCLGA-10L_2.5x2.5mm", None),
     ("CCLGA-10L(2.5x2.5)", "x:LGA-10_2.5x2.5mm_P0.5mm", None),
+    # JLC names ST's holed-cap LGA a QFN: pins and body still compared
+    ("QFN-16(3x3)", "lab:HCLGA-16L", None),
+    ("QFN-16(3x3)", "x:HCLGA-16L_3x3mm", None),
+    ("QFN-14(3x3)", "lab:HCLGA-16L", "14 pins"),
+    ("QFN-16(4x4)", "x:HCLGA-16L_3x3mm", "4x4"),
+    ("QFN-16(3x3)", "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", "NOLEAD"),
     ("SOT-583", "Package_TO_SOT_SMD:SOT-563", "SOT-583"),
     ("SOT-583", "x:SOT-583-8", None),
     ("VQFN-HR10(3x3)", "x:VQFN-HR-12_3x3mm", "10 pins"),

@@ -335,11 +335,16 @@ def compare(part: dict, fp: dict, fp_pads: int | None = None) -> list[str]:
     if part["family"] and fp["family"]:
         if _same_land(part, fp):
             return why
-        if part["family"] != fp["family"]:
-            if {part["family"], fp["family"]} <= _LGA_KIN and \
-                    {part["family"], fp["family"]} & {"CCLGA", "HCLGA"}:
+        pair = {part["family"], fp["family"]}
+        if part["family"] != fp["family"] and \
+                pair - {"CCLGA", "HCLGA"} == {"NOLEAD"}:
+            # JLC lists ST's cavity LGAs as QFN (LPS331AP, HCLGA-16L, is
+            # its "QFN-16(3x3)"): no family call; pins and body below
+            pass
+        elif part["family"] != fp["family"]:
+            if pair <= _LGA_KIN and pair & {"CCLGA", "HCLGA"}:
                 return why  # one maker's LGA name against another's: no call
-            if {part["family"], fp["family"]} & {"CHIP"}:
+            if pair & {"CHIP"}:
                 return why  # a chip LED or fuse name read loosely: no call
             why.append(f"the part is {part['family']}, the footprint "
                        f"{fp['family']}")
