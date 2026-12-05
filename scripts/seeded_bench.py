@@ -26,7 +26,10 @@ errata_corpus.py fetched into the cache's runs/ folder are read
 A mutant is caught when audit() raises a finding on the mutant that it did
 not raise on the clean netlist, of a kind the bug's class allows, at the
 pin the bug touches (or naming a net it touches, or the part for a
-whole-part bug: a swapped transistor, a ground island, a rail). An operator that plants something a careful designer might do on
+whole-part bug: a swapped transistor, a ground island, a rail). A part the bench takes off leaves no net named after it
+(_remove_part gives such a net the name KiCad would have, had the part never
+been drawn), so the bench's own edit is never what a check finds. A mutant
+that crashes the check counts as a miss. An operator that plants something a careful designer might do on
 purpose (an equivalent mutant) shows up as a miss; the per-op table is
 where to look before trusting a low rate.
 """
@@ -188,14 +191,37 @@ def _float_name(ref: str, pin: str) -> str:
     return f"unconnected-({ref}-Pad{pin})"
 
 
-def _remove_part(p: dict, ref: str) -> None:
+def _auto_of(net: str, ref: str) -> bool:
+    """KiCad named this net after a pin of REF (Net-(REF-Pad1), on any
+    sheet), because no label names it."""
+    return net.rsplit("/", 1)[-1].startswith(f"Net-({ref}-")
+
+
+def _remove_part(p: dict, ref: str) -> dict:
+    """Take REF off the board as if it had never been drawn. A net KiCad
+    named after one of REF's pins would carry another name then (the bench
+    must not leave a trace of its own edit for a check to find): with one
+    pin left it is that pin's unconnected-(REF-PadN), else Net-( ) after
+    the first part left on it. Returns {new name: old name}."""
     p["components"].pop(ref, None)
+    renamed = {}
     for net in list(p["nets"]):
         kept = [m for m in p["nets"][net] if m["ref"] != ref]
-        if kept:
-            p["nets"][net] = kept
-        else:
+        if not kept:
             del p["nets"][net]
+            continue
+        if not _auto_of(net, ref):
+            p["nets"][net] = kept
+            continue
+        del p["nets"][net]
+        if len(kept) == 1:
+            new = _float_name(kept[0]["ref"], kept[0]["pin"])
+        else:
+            m = min(kept, key=lambda x: (x["ref"], x["pin"]))
+            new = f"Net-({m['ref']}-Pad{m['pin']})"
+        p["nets"][new] = kept
+        renamed[new] = net
+    return renamed
 
 
 def _rail_for(ref: str, cp: dict, nets: dict, want_gnd: bool) -> str | None:
@@ -332,9 +358,10 @@ class DropPull(Op):
     def apply(self, p, site):
         r, ic, pin, net = site
         q = _clone(p)
-        _remove_part(q, r)
-        return self._m(site, q, [], [net], f"{r} (pull on {ic} {net}) removed",
-                       at=[f"{ic}.{pin}"], gone=[r])
+        ren = _remove_part(q, r)
+        return self._m(site, q, [], [net, *ren],
+                       f"{r} (pull on {ic} {net}) removed",
+                       at=[f"{ic}.{pin}"], gone=[r], renamed=ren)
 
 
 class RetieStrap(Op):
@@ -404,10 +431,10 @@ class DropExternal(Op):
     def apply(self, p, site):
         part, ic, pin, net = site
         q = _clone(p)
-        _remove_part(q, part)
-        return self._m(site, q, [], [net],
+        ren = _remove_part(q, part)
+        return self._m(site, q, [], [net, *ren],
                        f"{part} on {ic} {net} removed", at=[f"{ic}.{pin}"],
-                       gone=[part])
+                       gone=[part], renamed=ren)
 
 
 class SwapPair(Op):

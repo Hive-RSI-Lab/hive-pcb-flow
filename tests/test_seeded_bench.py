@@ -121,3 +121,29 @@ def test_brief_prints_false_and_info_apart(monkeypatch, capsys):
     import json  # noqa: PLC0415
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert (out["false"], out["info"]) == (2, 5)
+
+
+def _auto_board():
+    """C1 on U1's VCAP pin with no label: KiCad names the net after C1."""
+    return {"components": {r: {"value": "x"} for r in ("U1", "C1")},
+            "nets": {"Net-(C1-Pad1)": [_m("C1", "1"),
+                                       _m("U1", "5", "VCAP", "passive")],
+                     "GND": [_m("U1", "2", "VSS", "power_in"),
+                             _m("C1", "2")]}}
+
+
+def test_a_removed_part_leaves_no_net_named_after_it():
+    q = sb._clone(_auto_board())
+    ren = sb._remove_part(q, "C1")
+    assert ren == {"unconnected-(U1-Pad5)": "Net-(C1-Pad1)"}
+    assert not any("C1" in n for n in q["nets"])
+    # a labelled net keeps its name
+    q2 = sb._clone(_board())
+    assert sb._remove_part(q2, "R1") == {} and "/NRST" in q2["nets"]
+
+
+def test_a_dropped_external_maps_its_renamed_net():
+    op = sb.DropExternal()
+    (site,) = op.sites(_auto_board())
+    mu = op.apply(_auto_board(), site)
+    assert mu.renamed == {"unconnected-(U1-Pad5)": "Net-(C1-Pad1)"}

@@ -440,3 +440,21 @@ def test_a_catch_by_info_notes_alone_is_counted():
     assert rep["caught"] and rep["caught_info_only"] == 0
     assert rep["catch_rate_no_info"] == rep["catch_rate"]
     assert "info notes alone" not in em.table(rep)
+
+
+def test_a_real_verdict_with_no_reason_is_no_verdict():
+    tri = [{"artifact": "shop", "kind": "no_feeder", "refs": ["drill"],
+            "verdict": "real", "reason": " "}]
+    rep = em.run(list(SHEETS), load, [DropFeeder()], check, triage=tri)
+    assert rep["false_findings"] == 1 and rep["triaged_real"] == 0
+
+
+def test_a_fault_that_crashes_the_check_is_a_miss():
+    def picky(rows):
+        if any(r["feeder"] == "" and r["id"] == "pump" for r in rows):
+            raise ValueError("cannot read")
+        return check(rows)
+    rep = em.run(["plant"], load, [DropFeeder()], picky)
+    # pump's mutant crashed the check: seeded, not caught, and listed
+    assert rep["mutants"] == 3 and rep["caught"] == 2
+    assert rep["errors"] and rep["errors"][0]["site"] == "pump"
