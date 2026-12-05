@@ -111,3 +111,18 @@ def test_band_rms_of_a_flat_density():
     assert post.band_rms(f, [4e-9] * len(f)) == pytest.approx(
         4e-9 * math.sqrt(1e4))
     assert cmath.isclose(post._c((1, 2)), 1 + 2j)
+
+
+def test_positive_feedback_has_no_phase_margin():
+    """A loop whose sign is flipped starts at 180 deg: 180 + angle there
+    would read a 270 deg margin that passes any bound. It reads None, with
+    a note naming the sign."""
+    f = logspace(1, 7, 1200)
+    T = [-1000 / (1 + 1j * x / 100) for x in f]
+    m = post.margins_from_T(f, T)
+    assert m["phase_margin_deg"] is None and m["gain_margin_db"] is None
+    assert abs(m["t_lf_phase_deg"]) > 170   # 180 less the pole at 10 Hz
+    assert "sign" in m["note"]
+    # the same loop measured by injection with the sign the bench expects
+    m2 = post.loop_margins(f, [-t for t in T], [complex(1, 0)] * len(f))
+    assert m2["phase_margin_deg"] is None

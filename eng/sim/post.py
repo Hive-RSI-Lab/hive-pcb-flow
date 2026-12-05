@@ -23,12 +23,18 @@ density. Pure Python, no numpy, so it runs anywhere eng/ does.
 Conventions: complex values come as (re, im) pairs or complex numbers;
 phases are in degrees; T's low-frequency phase is unwrapped to start in
 (-180, 180], so a loop with net negative feedback starts near 0 deg and
-PM = 180 + angle(T) at the first |T| = 1 crossing from above.
+PM = 180 + angle(T) at the first |T| = 1 crossing from above. A T that
+starts more than 135 deg from 0 (positive feedback, or a double
+integrator, which T alone cannot tell apart) has no phase margin: it is
+None with a note, so a bound on it fails rather than reading 180 + 90.
 """
 from __future__ import annotations
 
 import cmath
 import math
+
+
+LF_PHASE_MAX = 135.0   # deg: |angle T| at the sweep's start for a margin
 
 
 def _c(v) -> complex:
@@ -68,7 +74,13 @@ def margins_from_T(freq: list[float], T: list) -> dict:
     mag = [20 * math.log10(max(abs(v), 1e-300)) for v in T]
     ph = _unwrap([math.degrees(cmath.phase(v)) for v in T])
     out = {"t_lf_db": mag[0], "crossover_hz": None, "phase_margin_deg": None,
-           "phase_cross_hz": None, "gain_margin_db": None, "crossings": 0}
+           "phase_cross_hz": None, "gain_margin_db": None, "crossings": 0,
+           "t_lf_phase_deg": ph[0]}
+    if abs(ph[0]) > LF_PHASE_MAX:
+        out["note"] = (f"T starts at {ph[0]:.0f} deg, not near 0: positive "
+                       "feedback (check the loop's sign) or a double "
+                       "integrator; no phase or gain margin is read")
+        return out
     for i in range(len(freq) - 1):
         if (mag[i] >= 0) != (mag[i + 1] >= 0):
             out["crossings"] += 1
