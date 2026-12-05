@@ -731,9 +731,12 @@ def multi_maker_listing(value: str, hits: list[dict],
     one package every copy's footprint fits (`by_footprint` keeps them all),
     and one of them names a datasheet: the lowest LCSC code's of those. No
     maker is chosen and the part to order stays unresolved; `multi_maker`
-    on the listing says so. Rows in two packages, or a package a copy does
-    not fit: (None, why), and the part stays multi_maker. Land only: the
-    makers agree on the package, not on the ratings."""
+    on the listing says so. Rows in several packages with one pin count,
+    of which the footprint fits exactly one whose name fixes its land: that
+    one, `chosen_among` naming them all. Fitting none or two, pin counts
+    that differ, or a fitted name with no pitch or body: (None, why), and
+    the part stays multi_maker. Land only: the makers agree on the
+    package, not on the ratings."""
     from mpn_decode import norm
     if not footprints:
         return None, ""
@@ -743,17 +746,45 @@ def multi_maker_listing(value: str, hits: list[dict],
     fam = [h for h, rest in _family_rows(value, hits) if rest[:1].isalpha()]
     if not fam:
         return None, ""
+    import pkgname
     kept, why = by_footprint(fam, footprints)
+    several = ""
     if len(kept) != len(fam):
-        return None, (f"its makers' {len(fam)} listings are not all in one package "
-                      f"its footprint fits ({why or 'some in another'})")
-    named = sorted((h for h in fam if h.get("datasheet")),
+        # a part sold in several packages under one Value (gull-wing at two
+        # pitches and no-lead; through hole, gull-wing and a can) is normal,
+        # and the footprint picks one: taken when the footprint fits exactly
+        # one listed package, every listing gives the same pin count, and
+        # the fitted package's name fixes the land it was fitted on (a pitch
+        # or body, or an outline its family name fixes). Fitting two or
+        # none, or a name that leaves the land open, stays refused
+        pins = {pkgname.describe(h.get("package") or "")["pins"] for h in fam}
+        open_ = [w for h in kept if (w := _name_leaves_land_open(h.get("package") or ""))]
+        if not kept or len(pins) != 1 or None in pins or len(open_) == len(kept):
+            return None, (f"its makers' {len(fam)} listings are not all in one package "
+                          f"its footprint fits ({why or 'some in another'})"
+                          + ("; the listings disagree on the pin count"
+                             if kept and (len(pins) != 1 or None in pins) else "")
+                          + (f"; not judged: the one it fits, {open_[0]}"
+                             if kept and len(pins) == 1 and None not in pins
+                             and len(open_) == len(kept) else ""))
+        several = ", ".join(sorted({h.get("package") or "" for h in fam}))
+        # the land is read from a listing whose own name fixes it, not one
+        # merged into the fitted package with less said (VSSOP-8 by SOIC-8)
+        kept = [h for h in kept if not _name_leaves_land_open(h.get("package") or "")]
+    named = sorted((h for h in kept if h.get("datasheet")),
                    key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))
     if not named:
-        return None, f"its makers' {len(fam)} listings name no datasheet"
+        return None, f"its makers' {len(kept)} listings name no datasheet"
     makers = sorted({(h.get("brand") or "").strip() for h in fam
                      if (h.get("brand") or "").strip() not in ("", *NOT_MAKERS)})
     best = {**named[0], "multi_maker": makers}
+    if several:
+        best["chosen_among"] = several
+        return best, (f"{best.get('package')}, the one of the packages its "
+                      f"{len(fam)} listings of {len(makers)} makers ({', '.join(makers)}) "
+                      f"are in ({several}, {pins.pop()} pins each) that its footprint "
+                      "fits: chosen among several; maker not chosen, the part to order "
+                      "unresolved")
     return best, (f"{best.get('package')}, the one package all {len(fam)} listings "
                   f"of {len(makers)} makers ({', '.join(makers)}) are in and its "
                   "footprint fits; maker not chosen, the part to order unresolved")
@@ -1472,6 +1503,14 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
                                        f"({hit.get('lcsc')}): makers "
                                        f"{', '.join(hit['multi_maker'])} all list the "
                                        "Value in this one package; maker not chosen")
+                if hit.get("chosen_among"):
+                    rep["listing_from"] = (
+                        f"pads from listing {hit.get('mpn')} ({hit.get('lcsc')}): "
+                        f"makers {', '.join(hit['multi_maker'])} list the Value in "
+                        f"several packages ({hit['chosen_among']}); landed as "
+                        f"{hit.get('package')}, the one its footprint fits, chosen "
+                        "among several; maker not chosen")
+                    rep["chosen_among"] = hit["chosen_among"]
             elif pcode:
                 rep["listing_from"] = (f"pads from listing {hit.get('mpn')} "
                                        f"({hit.get('lcsc')}), package code "

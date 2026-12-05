@@ -1147,7 +1147,7 @@ LM_ST = {**LM_TI, "lcsc": "C22", "mpn": "LM358XDT", "brand": "STMicroelectronics
     ("SO8X", [{**SO8X_ROW, "mpn": "ZZ9000"}], [SO8X_ROW], [(SO8_FP, 8)], [],
      "no_rows"),
     # family in no table, rows that add to it under two makers
-    ("LM358X", [LM_TI, {**LM_ST, "package": "TSSOP-8"}],
+    ("LM358X", [LM_TI, {**LM_ST, "package": "TSSOP-14"}],
      [LM_TI, LM_ST, {**LM_TI, "mpn": "LM358X", "lcsc": "C20"}],
      [(SO8_FP, 8)], [], "multi_maker"),
     # NEAR_GRADES family, a grade the table doesn't list
@@ -1634,12 +1634,59 @@ def test_two_makers_in_one_package_land_with_no_maker_chosen(no_table, tmp_path)
     assert hit["multi_maker"] == ["STMicroelectronics", "Texas Instruments"]
 
 
-def test_two_makers_in_two_packages_stay_multi_maker(no_table, tmp_path):
-    """Planted pair, the half refused: SOIC-8 under TI, TSSOP-8 under ST.
-    The footprint fits one of them, but the makers disagree, so no land."""
+def test_two_makers_in_two_packages_land_on_the_one_it_fits(no_table, tmp_path):
+    """SOIC-8 under TI, TSSOP-8 under ST, 8 pins each: a part sold in two
+    packages, and the SOIC-8 footprint fits one; it lands as SOIC-8,
+    chosen among several."""
     hit, info = _gate("LM358X", tmp_path / "store",
                       [LM_TI, {**LM_ST, "package": "TSSOP-8"}], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+    assert hit["chosen_among"] == "SOIC-8, TSSOP-8"
+
+
+LM_ON = {**LM_TI, "lcsc": "C25", "mpn": "LM358XMTR", "brand": "onsemi",
+         "datasheet": "https://example.com/lm-on.pdf"}
+
+
+@pytest.mark.parametrize("rows, fp, lcsc", [
+    # gull-wing at two pitches plus no-lead with a pad
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     SO8_FP, "C21"),
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     "Package_SO:TSSOP-8_4.4x3mm_P0.65mm", "C22"),
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     "Package_DFN_QFN:DFN-8-1EP_3x3mm_P0.5mm_EP1.66x2.38mm", "C25"),
+    # through hole, gull-wing and a metal can
+    ([{**LM_TI, "package": "DIP-8"}, LM_ST, {**LM_ON, "package": "TO-99-8"}],
+     "Package_DIP:DIP-8_W7.62mm", "C21"),
+])
+def test_a_part_sold_in_several_packages_lands_as_the_one_it_fits(
+        no_table, tmp_path, rows, fp, lcsc):
+    hit, info = _gate("LM358X", tmp_path / "store", rows, [(fp, 8)])
+    assert hit["lcsc"] == lcsc and "gate" not in info
+    assert hit["chosen_among"] == ", ".join(sorted(r["package"] for r in rows))
+
+
+@pytest.mark.parametrize("rows, fp, said", [
+    # planted: a 0.5 mm footprint pitch fits none of the listed packages
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     "Package_SO:VSSOP-8_2.3x2mm_P0.5mm", "fits none"),
+    # fits two: a footprint that names no body width fits 150 and 208 mil
+    ([{**LM_TI, "package": "SOIC-8_150mil"}, {**LM_ST, "package": "SOIC-8-208mil"}],
+     "SOIC-8", "more than one"),
+    # fits one, but its name gives no pitch or body: not judged
+    ([LM_TI, {**LM_ST, "package": "VSSOP-8"}], "Package_SO:MSOP-8_3x3mm_P0.65mm",
+     "not judged: the one it fits, VSSOP-8 gives no pitch or body"),
+    # the listings disagree on the pin count
+    ([LM_TI, {**LM_ST, "package": "TSSOP-14"}], SO8_FP, "disagree on the pin count"),
+])
+def test_a_part_sold_in_several_packages_refused(no_table, tmp_path, rows, fp, said):
+    store = tmp_path / "store"
+    _value_rows(store, "LM358X", rows)
+    info = {}
+    hit, why = lb.value_listing("LM358X", store, footprints=[(fp, 8)], info=info)
     assert hit is None and info["gate"] == "multi_maker"
+    assert said in why, why
 
 
 def test_multi_maker_quiet_twin(no_table, tmp_path):
@@ -1677,6 +1724,22 @@ def test_a_multi_maker_land_says_the_part_to_order_is_unresolved(stand_ins, no_t
     assert rep["listing_from"] == (
         "pads from listing LM358XDR (C21): makers STMicroelectronics, Texas "
         "Instruments all list the Value in this one package; maker not chosen")
+
+
+def test_a_land_chosen_among_several_packages_says_which(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "LM358X"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [LM_TI, {**LM_ST, "package": "TSSOP-8"}])
+    part = {**_by_value("U7", value), "footprint": SO8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["order_part"] == "unresolved"
+    assert rep["chosen_among"] == "SOIC-8, TSSOP-8"
+    assert rep["listing_from"] == (
+        "pads from listing LM358XDR (C21): makers STMicroelectronics, Texas "
+        "Instruments list the Value in several packages (SOIC-8, TSSOP-8); "
+        "landed as SOIC-8, the one its footprint fits, chosen among several; "
+        "maker not chosen")
 
 
 # --------------------------------------------- the lower-case x placeholder
@@ -1858,3 +1921,13 @@ def test_a_gull_wing_name_under_an_undrawn_code_reads_as_on_the_base(no_table, t
     hit, info = _gate("74ZZ245", store, [dw, {**pw, "package": "TSSOP-20"}],
                       [(TSSOP20[0], 20)], [TSSOP20])
     assert hit["mpn"] == "74ZZ245PWR" and "gate" not in info
+
+
+def test_several_packages_read_the_land_from_a_name_that_fixes_it(no_table, tmp_path):
+    """A VSSOP-8 listing (lowest LCSC code) reads as a less full SOIC-8 and
+    joins the SOIC-8 group the footprint fits; the land is read from the
+    SOIC-8 listing, whose name fixes it, never from the VSSOP-8 one."""
+    rows = [{**LM_ON, "lcsc": "C19", "package": "VSSOP-8"}, LM_TI,
+            {**LM_ST, "package": "DFN-8-EP(3x3)"}]
+    hit, info = _gate("LM358X", tmp_path / "store", rows, [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and hit["package"] == "SOIC-8"
