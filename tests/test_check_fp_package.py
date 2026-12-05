@@ -5,6 +5,7 @@ ice1usb-r01-1). No network: JLC's answers are injected."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -128,6 +129,13 @@ def test_pkgname_compare(part, fp, hit):
     ("WLCSP-100", "x:VFBGA-100_4.4x4.4mm_P0.4mm", "WLCSP"),
     ("TFBGA-100(8x8)", "Package_BGA:TFBGA-100_8x8mm_Layout10x10_P0.8mm",
      None),
+    # gaps 316: the gull-wing SMDIP is its own surface-mount land, never
+    # the through-hole DIP's nor an SOIC's, and reads its pin count
+    ("SMDIP-8", "Package_DIP:DIP-8_W7.62mm", "surface mount"),
+    ("DIP-8", "Package_DIP:SMDIP-8_W7.62mm", "through hole"),
+    ("SMDIP-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "SMDIP"),
+    ("SMDIP-8", "Package_DIP:SMDIP-10_W7.62mm", "8 pins"),
+    ("SMDIP-10", "Package_DIP:SMDIP-10_W7.62mm", None),
 ])
 def test_pkgname_widened_families(part, fp, hit):
     why = pkgname.compare(pkgname.describe(part), pkgname.describe(fp), None)
@@ -135,6 +143,23 @@ def test_pkgname_widened_families(part, fp, hit):
         assert why == []
     else:
         assert why and hit in " ".join(why), why
+
+
+def test_every_capture_group_is_a_listed_pin_count():
+    """gaps 316: describe reads a family's first capture group as its pin
+    count only for the families listed so; SOT-23 and SC-70 read theirs
+    through _count. A new family with a group must be placed in one."""
+    for fam, rx, _mount, _pins in pkgname._FAMILIES:
+        if re.compile(rx).groups:
+            assert fam in pkgname._PIN_GROUP or fam in ("SOT-23", "SC-70"), fam
+    assert pkgname.describe("SMDIP-10_W11.48mm")["pins"] == 10
+
+
+def test_unlisted_family_group_is_not_read_as_pins(monkeypatch):
+    """A family whose group is a size, not a count, keeps its default."""
+    monkeypatch.setattr(pkgname, "_FAMILIES",
+                        [("FAKE", r"FAKE-?(\d+)MIL", "smd", 4)])
+    assert pkgname.describe("FAKE-150MIL")["pins"] == 4
 
 
 @pytest.mark.parametrize("name", [

@@ -93,6 +93,13 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     ("BGA", r"(?<![A-Z])(?:[FTUVLWX]F|CA|FC|[FTUVP])?BGA-?(\d+)", "smd",
      None),
 ]
+# the families whose regex capture group is the pin count. SOT-23 and
+# SC-70 read theirs through _count; every other family's pins come from
+# its default, so a new family with a group that is no pin count (a body
+# size, a variant number) is never misread until it is listed here.
+_PIN_GROUP = frozenset({"DIP", "SMDIP", "PLCC", "LCC", "HLGA", "LGA",
+                        "TSOP-II", "TSOP-I", "QFP", "NOLEAD", "SO", "WLCSP",
+                        "BGA"})
 _ALIASES = {"SOT-25": 5, "SOT-753": 5, "SC-74A": 5, "SOT-26": 6,
             "SOT-457": 6, "SC-74": 6, "SOT-323": 3, "SOT-353": 5,
             "SOT-363": 6, "SC-88": 6, "SC-88A": 5}
@@ -165,8 +172,7 @@ def describe(name: str | None) -> dict:
         groups = [g for g in m.groups() if g]
         if fam in ("SOT-23", "SC-70"):
             out["pins"] = _count(m.group(0)) or pins
-        elif groups and fam not in ("SOT-223", "SOT-89", "TO-252",
-                                       "TO-263", "TO-220", "TO-247"):
+        elif groups and fam in _PIN_GROUP:
             out["pins"] = int(groups[0])
         else:
             out["pins"] = pins
