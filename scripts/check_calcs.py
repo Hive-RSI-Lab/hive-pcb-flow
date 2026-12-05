@@ -23,9 +23,11 @@ listed in a passing report.
 
 Parts that need a calc: fitted R, L, C, F and FB parts that are not 0R
 (not RV, RT, crystals or connectors), except a supply cap: a capacitor of
-at most 1 uF that kicad/decoupling.json lists, or one from a ground
-net to a supply net (a power pin on it, or a rail name such as +3V3, VDD,
-VBUS_5V; not a SENSE, ADC, FB, DIV or MON net). Bulk caps above 1 uF need
+at most 1 uF from a ground net to a supply net (a power pin on it, or a
+rail name such as +3V3, VDD, VBUS_5V; not a SENSE, ADC, FB, DIV or MON
+net), or to the supply pin its kicad/decoupling.json association names
+(ic + pin: the listing alone exempts nothing, the netlist must show that
+pin, typed power or named like VDD or AVDD, on the cap's net). Bulk caps above 1 uF need
 a calc or a fixed entry with its value and a why (fixed: {C1: 47u} is
 drift-checked). An entry may still set an exempt part, and then it is
 checked. A part whose value the gate cannot read (even a listed
@@ -131,18 +133,50 @@ def _supply_cap(ref: str, nets: dict) -> bool:
         m.get("pintype") in ("power_in", "power_out") for m in nets[n])
 
 
-def decoupling_caps(path: Path | None) -> set:
+def decoupling_caps(path: Path | None) -> dict:
+    """cap refdes -> its decoupling.json associations."""
     if path is None or not path.is_file():
-        return set()
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise checklib.CheckError(f"decoupling {path}: {exc}") from exc
-    return {str(a.get("cap")) for a in data.get("associations") or []
-            if isinstance(a, dict)}
+    out: dict = {}
+    for a in data.get("associations") or []:
+        if isinstance(a, dict) and a.get("cap"):
+            out.setdefault(str(a["cap"]), []).append(a)
+    return out
 
 
-def actuals_and_required(nl: dict, decoupling: set = frozenset()
+def _listed_decoupler(ref: str, assocs, nets: dict) -> bool:
+    """A decoupling.json listing is the agent's own claim, so it exempts a
+    cap only when the netlist bears it out: one pin on a ground net, the
+    other on a net that is not a signal net (SENSE, ADC, FB, ...) and that
+    holds the IC pin the association serves (ic + pin), a supply pin (a
+    power pin type, or a name such as VDD, AVDD, VCCIO). A soft-start, RC
+    filter or feedforward cap listed there still needs its entry."""
+    if not assocs:
+        return False
+    on = [n for n, mem in nets.items() if any(m["ref"] == ref for m in mem)]
+    rest = [n for n in on if not _is_ground_name(n)]
+    if len(on) != 2 or len(rest) != 1:
+        return False
+    net = rest[0]
+    if _SIGNAL.search(net.rsplit("/", 1)[-1].upper()):
+        return False
+    for a in assocs:
+        ic, pin = a.get("ic"), a.get("pin")
+        for m in nets[net]:
+            if (ic and pin is not None and m["ref"] == ic
+                    and str(m.get("pin")) == str(pin)
+                    and (m.get("pintype") in ("power_in", "power_out")
+                         or _RAIL.match(str(m.get("pinfunction") or "")
+                                        .upper()))):
+                return True
+    return False
+
+
+def actuals_and_required(nl: dict, decoupling: dict | None = None
                          ) -> tuple[dict, list, list]:
     """(refdes -> value or None, the refs that need a calc, unreadable)."""
     actuals, required, unreadable = {}, [], []
@@ -154,7 +188,8 @@ def actuals_and_required(nl: dict, decoupling: set = frozenset()
         if v is None:
             unreadable.append(ref)      # still needs its entry: drift
         elif v == 0 or (ref.startswith("C") and v <= SUPPLY_CAP_MAX * 1.001
-                        and (ref in decoupling
+                        and (_listed_decoupler(ref, (decoupling or {})
+                                               .get(ref), nl["nets"])
                              or _supply_cap(ref, nl["nets"]))):
             continue
         required.append(ref)

@@ -41,7 +41,9 @@ margins, and the target (a refdes, or any named quantity) it sets. `check()`
 reruns it against the design's actual values and fails on a required value
 with no entry, a drifted value, a negative margin or a value off its calc;
 an entry may override them with `decision: override` and a written
-reason (`overrides:` narrows it to named kinds). The calc must see every
+reason (`overrides:` narrows it to named kinds; a broken limit is
+covered only when `override_keys:` names its key, so a limit that breaks
+later fails again). The calc must see every
 target it sets (an `"@T"` arg that moves a limited result, or a `from:`
 result with `tol` up to 0.2), an entry must be able to fail (a limit, a
 headroom result or a `from:` tie), and any result key named `headroom` must

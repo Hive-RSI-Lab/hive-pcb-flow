@@ -65,8 +65,10 @@ def _netlist(parts) -> str:
         comps.append(f'(comp (ref "{ref}") (value "{val}") '
                      f'(footprint "x:y"){prop})')
         for i, (net, ptype) in enumerate(pins, 1):
+            ptype, _, func = ptype.partition(":")  # "passive:AVDD"
+            fn = f' (pinfunction "{func}")' if func else ""
             nets.setdefault(net, []).append(
-                f'(node (ref "{ref}") (pin "{i}") (pintype "{ptype}"))')
+                f'(node (ref "{ref}") (pin "{i}"){fn} (pintype "{ptype}"))')
     netblk = " ".join(f'(net (code "{i}") (name "{n}") {" ".join(nd)})'
                       for i, (n, nd) in enumerate(nets.items(), 1))
     return (f'(export (version "E") (components {" ".join(comps)}) '
@@ -125,7 +127,7 @@ def test_negative_margin_and_override(board):
     led = yaml.safe_load(yaml.safe_dump(LEDGER))
     led["entries"][2]["limits"] = [{"key": "t_ss_s", "min": 10e-3}]
     assert ("margin_negative", None) in errs(_run(board(ledger=led)))
-    led["entries"][2].update(decision="override",
+    led["entries"][2].update(decision="override", override_keys=["t_ss_s"],
                              reason="the load tolerates a 4 ms ramp; "
                                     "checked on the bench brief")
     p = _run(board(ledger=led))
@@ -184,14 +186,38 @@ def test_bulk_and_signal_caps_need_a_calc(board):
 
 
 def test_decoupling_json_caps_need_no_calc(board, tmp_path):
-    parts = PARTS + [("C7", "1uF", [("SW", "passive"), ("FB", "passive")],
-                      False)]
+    """A listed cap from ground to the supply pin its association names
+    (here a passive-typed AVDD pin on an unnamed net) needs no calc."""
+    parts = PARTS + [
+        ("U2", "ADC", [("N7", "passive:AVDD"), ("GND", "power_in")], False),
+        ("C7", "1uF", [("N7", "passive"), ("GND", "passive")], False)]
     pcb = board(parts)
     assert ("value_missing", "C7") in errs(_run(pcb))
     dec = tmp_path / "decoupling.json"
-    dec.write_text(json.dumps({"associations": [{"cap": "C7"}]}))
+    dec.write_text(json.dumps({"associations": [
+        {"cap": "C7", "ic": "U2", "pin": "1"}]}))
     p, _ = check_calcs.run(["--pcb", str(pcb), "--decoupling", str(dec)])
     assert p["status"] == "pass"
+
+
+@pytest.mark.parametrize("pins, assoc", [
+    # feedforward cap across SW and FB: not to ground
+    ([("SW", "passive"), ("FB", "passive")], {"ic": "U1", "pin": "3"}),
+    # soft-start cap: ground to an input pin, not a supply pin
+    ([("SS", "passive"), ("GND", "passive")], {"ic": "U1", "pin": "5"}),
+    # no ic + pin: the listing alone
+    ([("N8", "passive"), ("GND", "passive")], {"rail": "N8"}),
+])
+def test_a_listing_the_netlist_does_not_bear_out_exempts_nothing(
+        board, tmp_path, pins, assoc):
+    """decoupling.json is the agent's own claim: a cap it lists that is not
+    a supply decoupler (an RC, soft-start or feedforward cap) still needs
+    its calc entry."""
+    pcb = board(PARTS + [("C7", "1nF", pins, False)])
+    dec = tmp_path / "decoupling.json"
+    dec.write_text(json.dumps({"associations": [{"cap": "C7", **assoc}]}))
+    p, _ = check_calcs.run(["--pcb", str(pcb), "--decoupling", str(dec)])
+    assert ("value_missing", "C7") in errs(p)
 
 
 def test_schematic_stage_netlist_only_finds_workspace_ledger(tmp_path):
