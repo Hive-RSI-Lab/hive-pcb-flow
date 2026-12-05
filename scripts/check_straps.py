@@ -43,7 +43,9 @@ Findings:
                       strap's pull, or reset_pulls: the ESP32-C3's JTAG
                       pins) holds a FET gate past its VGS(th) min or a
                       part's enable asserted, so the load is on before
-                      firmware runs (minuet v3 GPIO6, the LED strip)
+                      firmware runs (minuet v3 GPIO6, the LED strip);
+                      not on a host's socket drawn as a part (its VCC
+                      feeds the board through a diode's anode)
   reset_pull_offboard warning: a reset_pulls pin's net leaves the board on
                       a connector with no pull but the chip's own (a debug
                       header excepted): whatever is plugged in sees it
@@ -700,6 +702,32 @@ def near_nodes(board, g) -> list[tuple]:
     return out
 
 
+SUPPLY_PIN_NAMES = re.compile(r"^(VCC|VDD|VCCQ?|VDDIO|VIN|V\+)$")
+ANODE_NAMES = ("A", "ANODE", "A1", "A2")
+
+
+def host_socket(board, ref: str) -> bool:
+    """A part whose supply pin powers the board, not the other way round:
+    its VCC net is no board rail and reaches nothing but diode anodes (the
+    board's power input). It is a host's socket drawn as the part that
+    plugs into it (a ROM emulator's 27-series EPROM symbol): the host
+    drives its enables, so nothing on this board is switched on by them.
+    A real memory or load sits on a board rail, or on a diode's cathode."""
+    for pin, meta in board.pins[ref].items():
+        if not SUPPLY_PIN_NAMES.match(meta["name"]):
+            continue
+        g = board.net(ref, pin)
+        if board.unconnected(g) or board.rail(g) is not None:
+            continue
+        others = [(r, p) for r, p in board.nodes.get(g, []) if r != ref]
+        if others and all(
+                prefix(r) == "D"
+                and board.pins[r][p]["name"].upper() in ANODE_NAMES
+                for r, p in others):
+            return True
+    return False
+
+
 def check_reset_pulls(board, kb, mcu, bg) -> tuple[list, list]:
     """Every MCU pin the chip pulls at reset (a strap's pull, or a pin in
     the row's reset_pulls: the ESP32-C3's JTAG pins) holds its net from
@@ -778,6 +806,8 @@ def check_reset_pulls(board, kb, mcu, bg) -> tuple[list, list]:
                 continue
             if gst["state"] not in ("high", "low"):
                 continue
+            if host_socket(board, ref):
+                continue  # the host's pins, not a load on this board
             on = part_on(meta["name"], meta.get("bar", False),
                          gst["state"])
             if not on:
