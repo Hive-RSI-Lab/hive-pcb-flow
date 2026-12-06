@@ -551,6 +551,63 @@ mcus:
     source: TI SPRSP58C (AM625, AM623, AM620-Q1 datasheet, rev. C, October 2025) Table 5-1 Pin Attributes (GPMC0_AD0..15 carry BOOTMODE00..15 on VDDSHV3, 1.8 V / 3.3 V, pull off during and after reset), Table 5-74 Connectivity Requirements (each through its own external pull to the supply or VSS to select the boot mode), Table 6-15 BOOTMODE Timing Requirements (valid before PORz_OUT goes high), section 6.8.6 LVCMOS Electrical Characteristics (1.8 V mode VIL 0.35 VDD, VIH 0.65 VDD; 3.3 V mode VIL 0.8 V, VIH 2.0 V; RPU/RPD 15-30 k)
     verified: true
 
+  # Dev-board carriers: a whole board (D1 mini, NodeMCU, ESP32-DevKitC,
+  # Arduino Nano / Pro Mini) drawn as one part, named after the board, its
+  # pins named as the board's header prints them (D0.., A0, RX/TX, RST,
+  # 3V3/5V/VIN). `like` gives the chip's straps; `carrier` maps each header
+  # pin to the chip pin behind it (added to the aliases), and
+  # `onboard_pulls` the board's own strap resistors, which stand in for
+  # the chip's weak pull on that strap. `no_straps: true`: the chip has no
+  # boot-strap pin at all, so check_straps says so rather than "no MCU".
+  - family: D1 mini (ESP8266 carrier)
+    match: '^((WeMos|LOLIN)[-_ ]?)?D1[-_ ]?mini(?![-_ ]?(Pro|Lite|light|ESP32|C3|S2|S3|32))'
+    like: ESP8266
+    carrier: {D0: IO16, D1: IO5, D2: IO4, D3: IO0, D4: IO2, D5: IO14,
+              D6: IO12, D7: IO13, D8: IO15, TX: IO1, RX: IO3}
+    onboard_pulls:
+      IO0: {pull: up, ohm: 10000}
+      IO2: {pull: up, ohm: 10000}
+      IO15: {pull: down, ohm: 10000}
+    source: "WEMOS D1 mini V3.1.0 page (wemos.cc/en/latest/d1/d1_mini_3.1.0.html), Pin table (D3 \"IO, 10k Pull-up\" GPIO0; D4 \"IO, 10k Pull-up, BUILTIN_LED\" GPIO2; D8 \"IO, 10k Pull-down, SS\" GPIO15; D0 GPIO16, D1 GPIO5, D2 GPIO4, D5 GPIO14, D6 GPIO12, D7 GPIO13); the ESP8266 row for the straps"
+    verified: true    # read 2026-12-05
+
+  - family: NodeMCU (ESP8266 carrier)
+    match: '^NodeMCU(?![-_ ]?(ESP)?[-_ ]?(32|C3|S2|S3))'
+    like: ESP8266
+    carrier: {D0: IO16, D1: IO5, D2: IO4, D3: IO0, D4: IO2, D5: IO14,
+              D6: IO12, D7: IO13, D8: IO15, D9: IO3, D10: IO1, RX: IO3,
+              TX: IO1}
+    onboard: unknown
+    source: "NodeMCU firmware docs, modules/gpio.md, IO index table (index n is the DevKit's Dn pin; 3 GPIO0, 4 GPIO2, 8 GPIO15, 0 GPIO16, 1 GPIO5, 2 GPIO4, 5 GPIO14, 6 GPIO12, 7 GPIO13, 9 GPIO3, 10 GPIO1); nodemcu-devkit-v1.0 README pin map. The DevKit's own strap resistors aren't given there (onboard unknown); the ESP8266 row for the straps"
+    verified: true    # read 2026-12-05
+
+  - family: ESP32-DevKitC (ESP32 carrier)
+    match: '^ESP32[-_ ]?DevKit[-_ ]?C(?![-_ ]?(S2|S3|C3|C6|H2))'
+    like: ESP32
+    onboard: unknown
+    source: "Espressif esp-dev-kits docs, esp32-devkitc/user_guide.rst, Header Block J2/J3 (pins named IO0 \"GPIO0, ... Boot\", IO2, IO12 \"MTDI\", IO15 \"MTDO\", EN; Boot and EN buttons on the board, whose own resistors the guide doesn't give: onboard unknown); the ESP32 row for the straps (WROOM-32/WROVER, 3.3 V flash)"
+    verified: true    # read 2026-12-05
+
+  - family: Arduino Nano (AVR carrier)
+    match: '^(Arduino[-_ ]?)?Nano(?:[-_ ]?v?[23](\.[0-9x]+)?)?(?![A-Za-z0-9]|[-_ ]?(Every|33|ESP32|RP2040|Matter|R4|BLE|IoT))'
+    no_straps: true
+    why: "an ATmega328 has no boot-strap pin: the bootloader is chosen by a fuse (BOOTRST), not by a pin's level at reset"
+    vdd: 5.0
+    enable: [RST, RESET, "~{RESET}", "/RESET"]
+    straps: {}
+    cite:
+      - {doc: A000005-datasheet.pdf, sha256: c5a3c3949cf4920f120bd0d4d58ee27352b7da129653ba9a009daf08338653e7, page: 1, table: '', quote: 'At the heart of the board is ATmega328 microcontroller', fields: []}
+    source: "Arduino Nano datasheet A000005 p.1 (ATmega328) and p.10 pinout tables (D0-D13, A0-A7, Reset, VIN, +5V, 3V3); ATmega328P datasheet, Boot Loader Support (BOOTRST fuse selects the reset vector; no boot-mode pin)"
+    verified: true    # read 2026-12-05
+
+  - family: Arduino Pro Mini (AVR carrier)
+    match: '^(Arduino[-_ ]?)?Pro[-_ ]?Mini(?![A-Za-z0-9])'
+    like: Arduino Nano (AVR carrier)
+    cite:
+      - {doc: Arduino-Pro-Mini-schematic.pdf, sha256: a9e0a3b366454e04c6a894b96883fd43e5012b1578e655b6b9895437ea33e584, page: 1, table: '', quote: 'PC6(/RESET)', fields: []}
+    source: "Arduino Pro Mini schematic (arduino.cc, ATmega328 in TQFP-32 with PC6(/RESET), PD0(RXD), PD1(TXD) to the header); as the Nano row (no boot-strap pin)"
+    verified: true    # read 2026-12-05
+
 parts:
   - match: '^(TCA9555|PCA9555)'
     kind: expander
