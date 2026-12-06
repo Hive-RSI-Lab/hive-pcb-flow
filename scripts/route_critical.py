@@ -153,6 +153,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import fnmatch
+import functools
 import json
 import math
 import re
@@ -1431,13 +1432,26 @@ class KrtTimeout(CheckError):
     pair failing, so the pairs already on the staged board still get reported."""
 
 
+@functools.lru_cache(maxsize=None)
+def krt_takes_flag(krt_dir: Path, script: str, flag: str) -> bool:
+    """Whether KRT's `script` declares `flag` (an option one KRT version
+    has and another lacks: passing it to the other is an argparse error)."""
+    try:
+        src = (Path(krt_dir) / script).read_text(encoding="utf-8",
+                                                 errors="replace")
+    except OSError:
+        return False
+    return f'"{flag}"' in src
+
+
 def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
             extra: list[str], floors: dict, fab_file: Path,
             grid_step: float, timeout_s: int,
             net_clearances: Path | None = None,
             stdout_sink: list | None = None,
             layer_widths: dict[str, float] | None = None,
-            npth_clearance: float = 0.0) -> dict:
+            npth_clearance: float = 0.0,
+            via_in_pad: bool = False) -> dict:
     """One KRT run staged -> fresh out. Returns the parsed LAST JSON_SUMMARY.
     Args are a list (no shell) so net names like '/USB_DP' survive.
     net_clearances: optional per-net clearance JSON for KRT's
@@ -1456,7 +1470,15 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
     the ball field.
     npth_clearance: the board's min_hole_clearance, passed to the launcher
     (--npth-clearance) so KRT 0.19 keeps tracks that far off NPTH holes,
-    not at its flat 0.20 floor; 0 leaves KRT's floor alone."""
+    not at its flat 0.20 floor; 0 leaves KRT's floor alone.
+    via_in_pad: False (every caller today) keeps KRT's vias off same-net
+    SMD pads. KRT 0.19 never put a via in a pad; KRT 0.24 does by default
+    (pad-centre swap vias, via-in-pad rescue: a 0.5 mm pitch pair went
+    straight down through both pads onto In2), and a via in a pad is a
+    filled via the fab must be asked for (route_finish --via-in-pad-refs,
+    fab_export VIA-FILL.md). So a KRT whose script takes
+    --same-net-pad-clearance gets it at the board clearance unless the
+    caller allows via-in-pad or passes the flag itself."""
     flags: list[str] = []
     if npth_clearance > 0:
         flags += ["--npth-clearance", f"{npth_clearance:g}"]
@@ -1478,6 +1500,9 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
             "--fab-overrides", str(fab_file)]
     if net_clearances is not None:
         args += ["--net-clearances", str(net_clearances)]
+    if not via_in_pad and "--same-net-pad-clearance" not in extra \
+            and krt_takes_flag(krt_dir, script, "--same-net-pad-clearance"):
+        args += ["--same-net-pad-clearance", str(floors["clearance"])]
     args += extra
     try:
         cp = subprocess.run(args, cwd=str(krt_dir), capture_output=True,
