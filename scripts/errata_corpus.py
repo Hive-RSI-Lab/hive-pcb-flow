@@ -672,14 +672,22 @@ def _check_bom_sync(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_bom_sync.py", "--pcb", str(_pcb(b, rev, repo, empty)), "--live"]
 
 
+def _land_args(b: dict, repo: Path) -> list[str]:
+    """--land: the set's land_batch.py output (report.json and ext/), so a
+    part landing kept, or refused as a misfit, is judged by what landing
+    read (lib/landing.py)."""
+    ext = land_dir(repo.parent.parent, b)
+    return ["--land", str(ext.parent)] if ext.is_dir() else []
+
+
 def _check_fp_package(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_fp_package.py", "--pcb", str(_pcb(b, rev, repo, empty)),
-            "--live"]
+            "--live"] + _land_args(b, repo)
 
 
 def _check_fp_geometry(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_fp_geometry.py", "--pcb", str(_pcb(b, rev, repo, empty)),
-            "--live"]
+            "--live"] + _land_args(b, repo)
 
 
 def _fp_verify(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:

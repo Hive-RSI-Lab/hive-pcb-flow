@@ -1962,3 +1962,18 @@ def test_several_packages_read_the_land_from_a_name_that_fixes_it(no_table, tmp_
             {**LM_ST, "package": "DFN-8-EP(3x3)"}]
     hit, info = _gate("LM358X", tmp_path / "store", rows, [(SO8_FP, 8)])
     assert hit["lcsc"] == "C21" and hit["package"] == "SOIC-8"
+
+
+def test_suffix_misfit_writes_the_listings_it_judged(no_table, tmp_path):
+    """check_fp_package --land raises the misfit as a finding from these:
+    each listing with how it was read (name, vague, drawing)."""
+    ts = "Package_SO:TSSOP-16_4.4x5mm_P0.65mm"
+    hit, info = _gate("AD724", tmp_path / "store", [AD_ROWS[2]], [(ts, 16)],
+                      [(ts, _two_rows(8, 8, 0.65, 5.8))])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    assert info["listings"] == [{"mpn": "AD724JRZ", "lcsc": "C33",
+                                 "package": "SOIC-16-300mil", "by": "name"}]
+    # quiet twin: on SOIC pads it lands, no listings written
+    hit, info = _gate("AD724", tmp_path / "store2", [AD_ROWS[2]],
+                      [(SOIC16W, 16)], [(SOIC16W, _two_rows(8, 8, 1.27, 9.3))])
+    assert hit and hit["mpn"] == "AD724JRZ" and "listings" not in info
