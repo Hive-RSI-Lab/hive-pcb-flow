@@ -427,9 +427,13 @@ def grading_floors(pro_path: Path | None) -> dict:
     # than the drill plus two rings is no floor at all. On oasis (0.4 via,
     # 0.508 min_through_hole_diameter, 0.1 ring) the bare floor laid 0.4/0.508
     # vias, 52 annular_width errors on KRT 0.24.3 and 17 hidden on 0.19.0. So
-    # the via grows to drill + 2 * min_via_annular_width (KiCad's stock 0.1 mm
-    # when the board sets none).
-    ring = float(rules.get("min_via_annular_width") or KICAD_ANNULAR)
+    # the via grows to drill + 2 * the ring: the wider of min_via_annular_width
+    # and a board-wide (or via-only) annular_width in the .kicad_dru beside it,
+    # as route_finish.board_rules reads it (KiCad's stock 0.1 mm when neither
+    # sets one).
+    ring = max(float(rules.get("min_via_annular_width") or 0.0),
+               dru_via_ring(Path(pro_path).with_suffix(".kicad_dru"))) \
+        or KICAD_ANNULAR
     floors["via_diameter"] = max(
         floors["via_diameter"], round(floors["via_drill"] + 2 * ring, 6))
     classes = proj.get("net_settings", {}).get("classes", []) or []
@@ -438,6 +442,23 @@ def grading_floors(pro_path: Path | None) -> dict:
     if clearances:
         floors["clearance"] = float(max(clearances))
     return floors
+
+
+def dru_via_ring(dru: Path) -> float:
+    """The widest annular_width min a .kicad_dru sets on every via: an
+    unconditioned rule or one on `A.Type == 'via'` alone (0 when none). A
+    ring on some nets only is not a board floor."""
+    if not dru.is_file():
+        return 0.0
+    try:
+        text = dru.read_text(encoding="utf-8")
+    except OSError:
+        return 0.0
+    return max((r["min_mm"] for r in parse_dru_rules(text)
+                if r["constraint"] == "annular_width" and not r["nets"]
+                and (r["condition"] is None
+                     or r["condition"].strip() == "A.Type == 'via'")),
+               default=0.0)
 
 
 def hole_floor(pro_path: Path | None) -> float:
