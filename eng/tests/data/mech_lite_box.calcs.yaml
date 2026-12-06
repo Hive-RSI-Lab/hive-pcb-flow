@@ -1,0 +1,28 @@
+# D9: the ledger of a mechanical job, no board in it. The values are the
+# 3D-printed Lite enclosure's (hive-mech examples/product/enclosure/
+# core_box.py at 4a76a70, in mm there, in SI here); the adapter that reads
+# them converts. eng/tests/test_eng_mech_job.py checks it through eng/.
+schema: eng-ledger/1
+subject: lite-enclosure
+entries:
+  - id: lid-screw
+    req: "M3 thread-forming screw into the lid's PETG pillar: tightened to
+      the assembly torque, the preload must stay under the force that strips
+      the formed thread"
+    calc: bolt_preload
+    args: {torque: "@lid_screw.torque", d: 3m, k: 0.2}
+    sets: {lid_screw.torque: 0.4}
+    limits:
+      - key: preload_n
+        max: 850
+        why: "strip force of a formed M3 thread in PETG, pi d L tau / 2 with
+          L = 6 mm engaged and tau = 30 MPa: about 850 N"
+  - id: pilot
+    fixed: {PILLAR_PILOT: 2.5m}
+    why: "2.5 mm pilot for an M3 thread-forming screw into PETG"
+  - id: clearance
+    fixed: {SCREW_CLEAR: 3.4m}
+    why: "ISO 273 medium clearance hole for M3"
+  - id: wall
+    fixed: {WALL: 2.4m}
+    why: "six perimeters of a 0.4 mm nozzle"
