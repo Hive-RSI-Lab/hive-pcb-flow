@@ -750,6 +750,10 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
             code, mpn, where = recs.refs[ref][0], None, "parts.json row"
         elif recs.land:
             landed = recs.land.of(ref, fp["props"], fp["value"])
+            if landed and landed["kind"] == "shared":
+                # a land every maker states, no part chosen: check_fp_geometry
+                # judges pitch and pads by it; here the part is looked up as before
+                landed = None
         if landed and landed["kind"] == "misfit":
             # land_batch found no maker listing of the part whose package
             # these pads fit: judged here against each listing it read

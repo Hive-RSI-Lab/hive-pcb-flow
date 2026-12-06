@@ -16,6 +16,10 @@ not at all, was "not judged" while landing had read it).
    landing refused because no maker listing's package fits its pads
    (other:suffix_footprint_misfit, other:package_footprint_misfit), with
    the listings it judged (land_batch writes them);
+  {"kind": "shared", "package", "pitch", "pad_count", "mpn", "source",
+   "key", "field"} - a part landing refused as sold by several makers
+   (multi_maker) whose listings all state one pitch and pin count
+   (land_batch.shared_land): no maker chosen, the land only;
   None - landing has nothing for it, or refused it for another reason.
 "field" is where the key came from ("LCSC field", "MPN field", "Value").
 """
@@ -119,7 +123,8 @@ class Landing:
 
     def of(self, ref: str, props: dict, value: str) -> dict | None:
         for key, field in keys_of(props, value):
-            got = self._kept(key, field) or self._misfit(key, field)
+            got = (self._kept(key, field) or self._misfit(key, field)
+                   or self._shared(key, field))
             if got:
                 return got
         return None
@@ -150,3 +155,19 @@ class Landing:
         return {"kind": "misfit", "key": key, "field": field,
                 "gate": p["gate"], "why": p.get("why") or "",
                 "listings": p.get("listings") or []}
+
+    def _shared(self, key: str, field: str) -> dict | None:
+        p = self.parts.get(key.upper())
+        sl = (p or {}).get("shared_land")
+        if not isinstance(sl, dict) or p.get("status") == "kept":
+            return None
+        if not sl.get("pitch") or not isinstance(sl.get("pad_count"), int):
+            return None
+        makers = sl.get("makers") or []
+        n = len(sl.get("listings") or [])
+        return {"kind": "shared", "key": key, "field": field,
+                "package": sl.get("package") or "", "pitch": sl["pitch"],
+                "pad_count": sl["pad_count"], "mpn": key.removeprefix("mpn:"),
+                "source": f"landing: report.json, the land all {n} listings of "
+                          f"{len(makers)} makers ({', '.join(makers)}) state, "
+                          "no maker chosen"}

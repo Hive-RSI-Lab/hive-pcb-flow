@@ -1744,6 +1744,52 @@ def test_multi_maker_refusals(no_table, tmp_path, fps, rows):
     assert hit is None and info["gate"] == "multi_maker"
 
 
+TSSOP8_FP = "Package_SO:TSSOP-8_3x3mm_P0.65mm"
+
+
+def test_makers_on_one_land_write_it_shared_not_landed(no_table, tmp_path):
+    """Planted: two makers both list the family in SOIC-8 (1.27 mm, 8 pins)
+    and the copies' footprint is a 0.65 mm TSSOP-8: refused as before, the
+    maker not chosen, but the land both state is written for the footprint
+    checks."""
+    hit, info = _gate("LM358X", tmp_path / "store",
+                      [LM_TI, {**LM_ST, "package": "SOP-8"}], [(TSSOP8_FP, 8)])
+    assert hit is None and info["gate"] == "multi_maker"
+    sl = info["shared_land"]
+    assert (sl["pitch"], sl["pad_count"]) == (1.27, 8)
+    assert sl["packages"] == ["SOIC-8", "SOP-8"]
+    assert sl["makers"] == ["STMicroelectronics", "Texas Instruments"]
+    assert [r["lcsc"] for r in sl["listings"]] == ["C21", "C22"]
+
+
+@pytest.mark.parametrize("rows", [
+    # quiet twin: the makers disagree on the pitch (SOIC-8 and TSSOP-8)
+    [LM_TI, {**LM_ST, "package": "TSSOP-8"}],
+    # or on the pin count
+    [LM_TI, {**LM_ST, "package": "SOIC-14"}],
+    # a name that states no pitch (MSOP-8): nothing shared is known
+    [LM_TI, {**LM_ST, "package": "MSOP-8"}],
+    # one maker only, under two listings: not several makers
+    [LM_TI, {**LM_TI, "lcsc": "C29", "mpn": "LM358XDRG4"}],
+])
+def test_makers_that_disagree_share_no_land(no_table, tmp_path, rows):
+    fp = ("Package_SO:VSSOP-8_2.3x2mm_P0.5mm", 8)
+    _, info = _gate("LM358X", tmp_path / "store", rows, [fp])
+    assert "shared_land" not in info
+
+
+def test_a_shared_land_is_on_the_report_line_not_landed(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "LM358X"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [LM_TI, LM_ST])
+    part = {**_by_value("U7", value), "footprint": TSSOP8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["status"] != "kept" and rep["gate"] == "multi_maker"
+    assert rep["shared_land"]["pitch"] == 1.27
+    assert not list(out.rglob("LM358X*.json"))  # no ext record: not landed
+
+
 def test_a_multi_maker_land_says_the_part_to_order_is_unresolved(stand_ins, no_table):
     out, store, reader, calls, pages, readings = stand_ins
     value = "LM358X"

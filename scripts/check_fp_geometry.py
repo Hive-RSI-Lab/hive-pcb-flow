@@ -1197,12 +1197,15 @@ def name_findings(fp: FP, centres: dict) -> list[tuple[str, str, dict]]:
 def landed_findings(fp: FP, centres: dict, landed: dict
                     ) -> tuple[bool, list[tuple[str, str, dict]]]:
     """(judged, [(kind, msg, extra)]) from the package land_batch read for
-    the part (lib/landing.py, a kept part): the pitch its package name
+    the part (lib/landing.py, a kept part, or a shared land every maker's
+    listing states): the pitch its package name
     states (lib/pkgname), held as a pitch named on the footprint is, and
     the pad count its datasheet gives: pads 1..N all there, none numbered
     past N + 1 (a thermal pad). Judged only for what is stated."""
     import pkgname
     d = pkgname.describe(landed["package"])
+    if landed.get("pitch"):  # a shared land states its pitch itself
+        d = {**d, "pitch": landed["pitch"]}
     said = f"{landed['mpn']}'s landed package {landed['package']} ({landed['source']}) has"
     out, judged = [], False
     if d.get("pitch") and len(centres) >= 3 and row_gaps(centres):
@@ -1513,7 +1516,9 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
             # no drawing, record, stock footprint, model or name pitch: the
             # package land_batch read from the part's datasheet
             lnd = landing_.of(fp.ref, fp.fields, fp.fields.get("Value", ""))
-            if lnd and lnd["kind"] == "kept":
+            # kept: one listing landed; shared: every maker's listing
+            # states the one land (no maker chosen)
+            if lnd and lnd["kind"] in ("kept", "shared"):
                 ok, found = landed_findings(fp, got, lnd)
                 for kind, msg, extra in found:
                     add(fp, "warning", kind, msg, **extra)

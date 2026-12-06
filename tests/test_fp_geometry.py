@@ -1179,6 +1179,40 @@ def test_landed_package_when_nothing_else_judges(tmp_path, stock):
     assert v == [] and "landed" not in judged
 
 
+def _shared(tmp_path, shared=True):
+    d = tmp_path / "land"
+    d.mkdir(parents=True)
+    line = {"key": "mpn:LM358X", "status": "not one listing for its Value",
+            "gate": "multi_maker"}
+    if shared:
+        line["shared_land"] = {
+            "package": "SOIC-8", "packages": ["SOIC-8", "SOP-8"], "pitch": 1.27,
+            "pad_count": 8, "makers": ["Maker A", "Maker B"],
+            "listings": [{"lcsc": "C21"}, {"lcsc": "C22"}]}
+    (d / "report.json").write_text(json.dumps({"parts": [line]}), encoding="utf-8")
+    return d
+
+
+def test_shared_land_of_several_makers(tmp_path, stock):
+    """Planted: two makers both SOIC-8 1.27 mm, the footprint at 0.65 mm:
+    loud against the land they share. Quiet twin: the same on 1.27 mm
+    pads. Makers that disagree leave no shared land: not judged."""
+    tssop = {k: (x, y * 0.65 / 1.27) for k, (x, y) in SOIC.items()}
+    u = {"Value": "LM358X"}
+    pcb = board(tmp_path,
+                footprint("U1", "Mine:U_custom", pads_of(tssop), props=u),
+                footprint("U2", "Mine:U_custom", pads_of(SOIC), props=u))
+    v, judged, _ = g.check(pcb, stock=stock, rows=[], land=_shared(tmp_path / "a"))
+    assert [(x["refs"][0], x["kind"]) for x in v] == [("U1", "fp_pitch_vs_landed")]
+    assert "2 makers (Maker A, Maker B)" in v[0]["msg"]
+    assert "no maker chosen" in v[0]["msg"]
+    assert judged == {"landed": 2}
+    v, judged, nj = g.check(pcb, stock=stock, rows=[],
+                            land=_shared(tmp_path / "b", shared=False))
+    assert v == [] and "landed" not in judged
+    assert sum(len(r) for r in nj.values()) == 2
+
+
 def test_landed_package_that_states_nothing_is_not_judged(tmp_path, stock):
     pcb = board(tmp_path, footprint("U1", "Mine:U_custom", pads_of(SOIC),
                                     props={"Value": "TPX1234"}))
