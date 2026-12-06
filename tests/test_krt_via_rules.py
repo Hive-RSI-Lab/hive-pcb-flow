@@ -46,10 +46,11 @@ def _via(pro: Path) -> dict:
 
 
 def test_board_via_is_the_netclass_via_when_it_meets_the_rules(tmp_path):
-    # linux-computer's rules: the floor via 0.45/0.2 breaks the 0.15 ring;
-    # the Default class 0.6/0.3 meets it
+    # linux-computer's rules: the bare floor via 0.45/0.2 breaks the 0.15
+    # ring, so grading_floors grows it to 0.5; the Default class 0.6/0.3
+    # meets the ring and is what the finish lays
     pro = _pro(tmp_path, LINUX_RULES, [DEFAULT_CLASS])
-    assert rc.grading_floors(pro)["via_diameter"] == 0.45
+    assert rc.grading_floors(pro)["via_diameter"] == 0.5
     assert _via(pro) == {"via_diameter": 0.6, "via_drill": 0.3,
                          "hole_to_hole": 0.5}
 

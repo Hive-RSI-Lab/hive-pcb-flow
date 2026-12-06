@@ -229,6 +229,9 @@ KICAD_DEFAULTS = {
     "edge_clearance": 0.5,   # board setup copper-to-edge
 }
 
+# KiCad's stock min_via_annular_width (board setup) when a .kicad_pro sets none.
+KICAD_ANNULAR = 0.1
+
 
 # ------------------------------------------------------------ pure helpers
 
@@ -420,6 +423,15 @@ def grading_floors(pro_path: Path | None) -> dict:
         floors["via_drill"] = float(rules["min_through_hole_diameter"])
     if rules.get("min_hole_to_hole"):
         floors["hole_to_hole"] = float(rules["min_hole_to_hole"])
+    # DRC grades the via's annular ring too: a min_via_diameter that is less
+    # than the drill plus two rings is no floor at all. On oasis (0.4 via,
+    # 0.508 min_through_hole_diameter, 0.1 ring) the bare floor laid 0.4/0.508
+    # vias, 52 annular_width errors on KRT 0.24.3 and 17 hidden on 0.19.0. So
+    # the via grows to drill + 2 * min_via_annular_width (KiCad's stock 0.1 mm
+    # when the board sets none).
+    ring = float(rules.get("min_via_annular_width") or KICAD_ANNULAR)
+    floors["via_diameter"] = max(
+        floors["via_diameter"], round(floors["via_drill"] + 2 * ring, 6))
     classes = proj.get("net_settings", {}).get("classes", []) or []
     clearances = [c.get("clearance") for c in classes
                   if isinstance(c.get("clearance"), (int, float))]
