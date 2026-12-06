@@ -46,10 +46,11 @@ def _via(pro: Path) -> dict:
 
 
 def test_board_via_is_the_netclass_via_when_it_meets_the_rules(tmp_path):
-    # linux-computer's rules: the floor via 0.45/0.2 breaks the 0.15 ring;
-    # the Default class 0.6/0.3 meets it
+    # linux-computer's rules: the bare floor via 0.45/0.2 breaks the 0.15
+    # ring, so grading_floors grows it to 0.5; the Default class 0.6/0.3
+    # meets the ring and is what the finish lays
     pro = _pro(tmp_path, LINUX_RULES, [DEFAULT_CLASS])
-    assert rc.grading_floors(pro)["via_diameter"] == 0.45
+    assert rc.grading_floors(pro)["via_diameter"] == 0.5
     assert _via(pro) == {"via_diameter": 0.6, "via_drill": 0.3,
                          "hole_to_hole": 0.5}
 
@@ -79,6 +80,20 @@ def test_board_via_ring_clears_the_hole_rule_at_the_tightest_class(tmp_path):
     pro = _pro(tmp_path, dict(LINUX_RULES, min_hole_clearance=0.3),
                [DEFAULT_CLASS, fine])
     assert _via(pro)["via_diameter"] == pytest.approx(0.7)
+
+
+def test_board_via_grows_the_ring_to_a_dru_ring(tmp_path):
+    # a .kicad_dru ring on every via outranks a thinner .kicad_pro one: a
+    # Default 0.6/0.4 via is a 0.1 ring, and the DRU asks 0.15
+    cls = dict(DEFAULT_CLASS, via_diameter=0.6, via_drill=0.4)
+    pro = _pro(tmp_path, dict(LINUX_RULES, min_via_annular_width=0.1),
+               [cls])
+    pro.with_suffix(".kicad_dru").write_text(
+        "(version 1)\n(rule ring (constraint annular_width (min 0.15mm)))\n",
+        encoding="utf-8")
+    v = _via(pro)
+    assert v["via_drill"] == pytest.approx(0.4)
+    assert v["via_diameter"] == pytest.approx(0.7)
 
 
 def test_board_via_quiet_without_rules(tmp_path):
@@ -140,8 +155,12 @@ def _board(d: Path, annular: float) -> Path:
 
 
 def _floor_via(pro, floors):
-    """The finish before board_via: the bare min-via floor."""
-    return {"via_diameter": floors["via_diameter"],
+    """The finish before board_via: the bare min-via floor, the board's
+    min_via_diameter over its min drill (grading_floors now grows the
+    diameter to the ring, so it is read from the rules here)."""
+    rules = json.loads(Path(pro).read_text(encoding="utf-8"))["board"][
+        "design_settings"]["rules"]
+    return {"via_diameter": float(rules["min_via_diameter"]),
             "via_drill": floors["via_drill"], "hole_to_hole": 0.0}
 
 

@@ -306,7 +306,13 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
         edge_clearance=base.get("edge_clearance", floors["edge_clearance"]),
         min_width=max(min_width, floors["track_width"]),
         track_floor=max(floors["track_width"], base.get("track_width", 0.0)),
-        via_floor=(min(vs, max(base.get("via_diameter", floors["via_diameter"]),
+        # the .kicad_pro's own min_via_diameter, not grading_floors' grown
+        # one: that grew around the .kicad_pro drill, and a DRU hole_size
+        # below it would pair it here with a smaller drill (oasis: 0.708
+        # over 0.2 where 0.4/0.2 passes); the ring term below covers it
+        via_floor=(min(vs, max(base.get("via_diameter", float(
+                               pro_rules.get("min_via_diameter")
+                               or rc.KICAD_DEFAULTS["via_diameter"])),
                                base.get("hole_size", floors["via_drill"])
                                + 2 * annular)),
                    min(vd, base.get("hole_size", floors["via_drill"]))),
