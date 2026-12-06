@@ -423,3 +423,140 @@ def test_sam3_sam4_and_arduino_sku_are_no_row_not_no_mcu(tmp_path):
     assert seen["mcus"] == [] and seen["mcus_unknown"] == ["A1", "U2"]
     assert p["nothing_to_judge"].startswith(
         "reference/reset_states.yaml has no row for A1 (ABX00027")
+
+
+# dev-board carriers: the whole board drawn as one part, its pins named as
+# the header prints them (D0.., A0, RX/TX, RST, 3V3/5V/VIN)
+
+def _d1mini(tmp_path, value="WeMos D1 mini", d8_to=None, ohm="10k",
+            lib="", fp=""):
+    """A D1-mini-style carrier A1: D8 (GPIO15) through R1 to d8_to (None:
+    no resistor, D8 left open), D3/D4 bare."""
+    comps = {"A1": (value, lib, fp) if lib or fp else value, "R1": ohm}
+    nets = {"+3V3": [("A1", "8", "3V3")], "GND": [("A1", "9", "GND")],
+            "+5V": [("A1", "10", "5V")],
+            "/RST": [("A1", "1", "RST")], "/A0": [("A1", "2", "A0")],
+            "/D3": [("A1", "13", "D3")], "/D4": [("A1", "14", "D4")],
+            "/D8": [("A1", "16", "D8")], "/D1": [("A1", "5", "D1")],
+            "/TX": [("A1", "22", "TX")], "/RX": [("A1", "21", "RX")]}
+    if d8_to:
+        nets["/D8"].append(("R1", "1", ""))
+        nets[d8_to].append(("R1", "2", ""))
+    else:
+        del comps["R1"]
+    return _board(tmp_path, comps, nets)
+
+
+def test_d1mini_d8_pulled_high_is_strap_level(tmp_path):
+    """D8 is GPIO15 behind the board's 10k pull-down: a 10k pull-up on it
+    leaves the strap mid-rail, and a 1k one pulls it high, so a flash boot
+    is not certain."""
+    for ohm in ("10k", "1k"):
+        d = tmp_path / ohm
+        d.mkdir()
+        p = _d1mini(d, d8_to="+3V3", ohm=ohm)
+        (v,) = _kinds(p)["strap_level"]
+        assert v["strap"] == "IO15" and v["refs"] == ["A1"], ohm
+        assert "pin 16" in v["msg"]
+        assert p["checked"][0]["mcus"] == ["A1"]
+
+
+def test_d1mini_d8_low_or_open_passes(tmp_path):
+    """The quiet twins: D8 pulled low, or left open (the board's own 10k
+    pull-down holds it low); D3/D4 open sit on the board's pull-ups."""
+    for to in ("GND", None):
+        d = tmp_path / (to or "open")
+        d.mkdir()
+        p = _d1mini(d, d8_to=to)
+        assert p["violations"] == [], (to, p["violations"])
+        seen = p["checked"][0]
+        assert seen["mcus"] == ["A1"]
+        assert "nothing_to_judge" not in p
+        io15 = next(f for f in seen["straps"] if f["strap"] == "IO15")
+        assert io15["pin"] == "16"
+
+
+def test_d1mini_found_by_symbol_or_footprint_name(tmp_path):
+    """A Value that names no board ("WiFi"): the symbol or footprint names
+    the D1 mini, so it is found and the planted D8 pull-up judged."""
+    for lib, fp in (("MCU_Module:WeMos_D1_mini", ""),
+                    ("", "Module:WEMOS_D1_mini_light")):
+        d = tmp_path / ("lib" if lib else "fp")
+        d.mkdir()
+        p = _d1mini(d, value="WiFi", d8_to="+3V3", ohm="1k", lib=lib, fp=fp)
+        if fp:   # a D1 mini lite is another board: no row, not a guess
+            assert p["checked"][0]["mcus"] == []
+            assert p["checked"][0]["mcus_unknown"] == ["A1"]
+            continue
+        (v,) = _kinds(p)["strap_level"]
+        assert v["strap"] == "IO15"
+
+
+def test_nodemcu_and_devkitc_carriers_are_found(tmp_path):
+    """A NodeMCU's D8 and an ESP32-DevKitC's IO12 pulled high are judged
+    through the carrier rows; neither is "no MCU"."""
+    d = tmp_path / "nodemcu"
+    d.mkdir()
+    p = _d1mini(d, value="NodeMCU v3", d8_to="+3V3", ohm="1k")
+    (v,) = _kinds(p)["strap_level"]
+    assert v["strap"] == "IO15"
+    d = tmp_path / "devkitc"
+    d.mkdir()
+    p = _board(d, {"U1": "ESP32-DevKitC", "R1": "1k"},
+               {"+3V3": [("U1", "1", "3V3"), ("R1", "2", "")],
+                "GND": [("U1", "14", "GND")],
+                "/EN": [("U1", "2", "EN")], "/IO0": [("U1", "25", "IO0")],
+                "/IO12": [("U1", "13", "IO12"), ("R1", "1", "")]})
+    assert p["checked"][0]["mcus"] == ["U1"]
+    assert "IO12" in {v.get("strap") for v in _kinds(p)["strap_level"]}
+
+
+def test_nano_carrier_is_no_straps_not_no_mcu(tmp_path):
+    """An Arduino Nano (and a Pro Mini): an ATmega328 has no boot-strap
+    pin, so nothing is found and the coverage line says "no straps", not
+    "no MCU" and not "no row"."""
+    for value in ("Arduino_Nano_v3.x", "Arduino Pro Mini"):
+        d = tmp_path / value.replace(" ", "_")
+        d.mkdir()
+        p = _board(d, {"A1": value, "R1": "10k"},
+                   {"+5V": [("A1", "27", "+5V"), ("R1", "2", "")],
+                    "GND": [("A1", "29", "GND")],
+                    "/VIN": [("A1", "30", "VIN")],
+                    "/RST": [("A1", "28", "~{RESET}")],
+                    "/D2": [("A1", "5", "D2"), ("R1", "1", "")],
+                    "/D3": [("A1", "6", "D3")], "/D4": [("A1", "7", "D4")],
+                    "/A0": [("A1", "19", "A0")]})
+        assert p["violations"] == [], (value, p["violations"])
+        assert p["checked"][0]["mcus"] == ["A1"]
+        assert p["nothing_to_judge"].startswith("no straps: A1 ("), value
+        assert "BOOTRST" in p["nothing_to_judge"]
+
+
+def test_carrier_with_no_row_is_no_row_by_its_pins(tmp_path):
+    """A carrier no row names (a DOIT-style ESP32 board: pins D2, D4,
+    D5, RX/TX, RST, VIN) is "no row for carrier", not "no MCU"; a
+    74HC573 latch and an SRAM (D0..D7, A0..) have no RST and no VIN/3V3/5V
+    pin, so they stay out."""
+    p = _board(tmp_path, {"U3": "DOIT DevKit V1", "U4": "74HC573",
+                          "U5": "IS62C256"},
+               {"+3V3": [("U3", "1", "3V3"), ("U4", "20", "VCC"),
+                         ("U5", "28", "VCC")],
+                "GND": [("U3", "2", "GND"), ("U4", "10", "GND"),
+                        ("U5", "14", "GND")],
+                "/VIN": [("U3", "15", "VIN")],
+                "/RST": [("U3", "16", "RST")],
+                "/D2": [("U3", "3", "D2"), ("U4", "2", "D0"),
+                        ("U5", "11", "D0")],
+                "/D4": [("U3", "4", "D4"), ("U4", "3", "D1"),
+                        ("U5", "12", "D1")],
+                "/D5": [("U3", "5", "D5"), ("U4", "4", "D2"),
+                        ("U5", "13", "D2")],
+                "/TX": [("U3", "6", "TX")], "/RX": [("U3", "7", "RX")],
+                "/A0": [("U4", "11", "LE"), ("U5", "10", "A0")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["U3"]
+    assert p["nothing_to_judge"].startswith(
+        "reference/reset_states.yaml has no row for U3 (carrier DOIT DevKit"), \
+        p["nothing_to_judge"]
+    (v,) = _kinds(p)["mcu_unknown"]
+    assert v["refs"] == ["U3"]

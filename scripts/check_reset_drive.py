@@ -300,6 +300,11 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     viols, loads, left = [], [], []
     mcus = cs.find_mcus(board, kb)
     for mcu in mcus:
+        if mcu["row"].get("no_straps"):
+            # a chip with no boot straps (a Nano's ATmega328): its pins come
+            # up as inputs with no pull, so they drive nothing at reset;
+            # mcu_verdict says "no straps"
+            continue
         if not gpio_pins(board, mcu):
             left.append(f"{mcu['ref']} ({mcu['value']}): no pin named IOn "
                         "or GPIOn, the GPIO names this check reads, so "

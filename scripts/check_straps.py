@@ -62,7 +62,15 @@ Findings:
                       nothing about it was judged: mcu_like calls its Value,
                       symbol or footprint an MCU, or a chip ref names a
                       family without that row's strap pins, or carries an
-                      MCU's boot pins (BOOT0, CHIP_PU, IO0 with EN)
+                      MCU's boot pins (BOOT0, CHIP_PU, IO0 with EN), or
+                      a dev-board carrier's header pins (D0.., RST, VIN,
+                      A0.. or RX/TX) under a name no carrier row has
+
+A dev-board carrier (a D1 mini, a NodeMCU, an ESP32-DevKitC, a Nano) drawn
+as one part is found by its own row: its header pins map to the chip's
+strap pins, and its on-board strap resistors stand in for the chip's pull.
+A carrier whose chip has no boot straps (a Nano's ATmega328) is reported
+as "no straps", not as "no MCU".
   no_netlist          warning: the board has an MCU from the file but no
                       netlist beside it, so nothing was resolved
 
@@ -122,6 +130,18 @@ def load_kb(path: Path = RESET_YAML) -> dict:
                 if k not in row and k not in ("family", "match", "cite",
                                               "source", "verified"):
                     row[k] = v
+        if row.get("carrier") or row.get("onboard_pulls"):
+            # a dev-board carrier: its header pins (D3, D8) are the chip's
+            # pins (IO0, IO15), and its own strap resistors stand in for
+            # the chip's weak pull on those straps. The fields copied from
+            # the base are the base's own objects: copy before changing.
+            row["aliases"] = {**(row.get("aliases") or {}),
+                              **(row.get("carrier") or {})}
+            straps = {k: dict(v) for k, v in (row.get("straps") or {}).items()}
+            for name, pull in (row.get("onboard_pulls") or {}).items():
+                if name in straps:
+                    straps[name].update(pull)
+            row["straps"] = straps
         row["_match"] = re.compile(row["match"], re.I)
         if row.get("vdd_pins"):
             row["_vdd_pins"] = re.compile(row["vdd_pins"], re.I)
@@ -452,6 +472,34 @@ VALUE_WORD = re.compile(r"[\s,;(\[]+(?=\S)")
 # pins only an MCU's boot logic has; EN counts only beside IO0, since every
 # regulator has an EN and every quad-SPI flash an IO0
 STRAP_PINS_ALONE = {"BOOT0", "CHIP_PU"}
+# a dev board drawn as one part (a D1 mini, a Nano) names its pins as the
+# header prints them: D0.., A0.., RX/TX, RST, VIN/3V3/5V
+BOARD_D = re.compile(r"^D\d+$")
+BOARD_A = re.compile(r"^A\d+$")
+BOARD_RST = {"RST", "RESET", "~RESET", "/RESET", "NRST"}
+BOARD_PWR = {"VIN", "3V3", "3.3V", "+3V3", "5V", "+5V", "VUSB", "VBUS"}
+
+
+def board_pin_names(board: Board, ref: str) -> list[str]:
+    """The header-style pins that mark a part as a dev-board carrier (at
+    least three Dn, an RST and a VIN/3V3/5V pin, and an An or RX/TX), []
+    for any other part: a 74HC's D0..D7 or an SRAM's A0.. and D0.. have
+    no RST and no supply pin named that way."""
+    names = set()
+    for meta in board.pins.get(ref, {}).values():
+        names.update(t.strip().upper() for t in re.split(r"[/,]",
+                                                         meta["name"]))
+    d = sorted((n for n in names if BOARD_D.match(n)),
+               key=lambda n: int(n[1:]))
+    a = sorted((n for n in names if BOARD_A.match(n)),
+               key=lambda n: int(n[1:]))
+    rst = sorted(names & BOARD_RST)
+    pwr = sorted(names & BOARD_PWR)
+    uart = sorted(names & {"RX", "TX", "RXD", "TXD"})
+    if len(d) < 3 or not rst or not pwr or not (a or uart):
+        return []
+    span = f"{d[0]}..{d[-1]}"
+    return [span] + ([f"{a[0]}..{a[-1]}"] if a else []) + uart + rst + pwr
 
 
 def part_names(board: Board, ref: str) -> list[tuple[str, str]]:
@@ -514,17 +562,27 @@ def unknown_mcus(board: Board, kb: dict, known=()) -> dict[str, str]:
             pins = strap_pin_names(board, ref)
             if pins:
                 out[ref] = f"{val}; strap pins {', '.join(pins)}".lstrip("; ")
+                continue
+            pins = board_pin_names(board, ref)
+            if pins:
+                out[ref] = (f"carrier {val or ref}: board-style pins "
+                            f"{', '.join(pins)}")
     return out
 
 
 def mcu_verdict(known: list, unknown: dict[str, str]) -> str | None:
     """Why an MCU check judged nothing (None when it had an MCU to judge):
     the coverage line in place of a pass."""
-    if known:
+    if any(not m["row"].get("no_straps") for m in known):
         return None
     if unknown:
         return ("reference/reset_states.yaml has no row for "
                 + ", ".join(f"{r} ({v})" for r, v in sorted(unknown.items())))
+    if known:
+        # every MCU found is one with no boot-strap pin (a Nano's ATmega328)
+        return "no straps: " + "; ".join(
+            f"{m['ref']} ({m['value']}) {m['row'].get('why') or ''}".strip()
+            for m in known)
     return "no MCU on the board"
 
 
@@ -542,8 +600,11 @@ def find_mcus(board: Board, kb: dict) -> list[dict]:
             if row is None:
                 continue
             mcu = {"ref": ref, "row": row, "value": val}
-            if not i or set(row.get("straps") or {}) & set(
-                    mcu_pins(board, mcu)):
+            # a carrier row names a whole dev board ("D1 mini", "Arduino
+            # Nano"), which no other part is called: its name counts in
+            # the symbol or footprint too, pins or none
+            if not i or row.get("carrier") or row.get("no_straps") or set(
+                    row.get("straps") or {}) & set(mcu_pins(board, mcu)):
                 if i:
                     mcu["found_by"] = f"{where} {txt}"
                 out.append(mcu)
@@ -614,8 +675,10 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
         internal = None
         if spec.get("pull") in ("up", "down"):
             internal = (vdd if spec["pull"] == "up" else 0.0,
-                        row.get("pull_ohm", 45000),
-                        f"{mcu['ref']} internal {spec['pull']}")
+                        spec.get("ohm", row.get("pull_ohm", 45000)),
+                        f"{mcu['ref']} internal {spec['pull']}"
+                        if "ohm" not in spec else
+                        f"{mcu['ref']} on-board {spec['pull']}")
         want = spec.get("want", "any")
         fact = {"mcu": mcu["ref"], "strap": strap, "pin": pin,
                 "net": board.label(g), "want": want, "vdd": vdd}
@@ -1009,8 +1072,12 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             if f.get("not_judged")]
     if left:
         seen["not_judged"] = left
-    if not mcus and not ios:
-        seen["nothing_to_judge"] = mcu_verdict(mcus, unknown)
+    no_straps = [m["ref"] for m in mcus if m["row"].get("no_straps")]
+    if no_straps:
+        seen["no_straps"] = no_straps
+    why = mcu_verdict(mcus, unknown)
+    if why and not ios:
+        seen["nothing_to_judge"] = why
     return viols, seen
 
 
