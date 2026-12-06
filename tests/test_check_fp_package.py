@@ -188,6 +188,18 @@ def test_pkgname_compare(part, fp, hit):
     ("TO-99-8", "x:TO-100-10", "8 pins"),
     ("TO-99-8", "Package_TO_SOT_THT:TO-5-8", None),
     ("TO-99-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "through hole"),
+    # gaps 318: height and maker letters in front of a small-outline name,
+    # read with a pin count and a body (JEITA ED-7303); planted: the 3 mm
+    # HVSSOP body on SOIC-8 pads, the pitch a KiCad name states
+    ("HVSSOP-8(3x3)", "Package_SO:MSOP-8_3x3mm_P0.65mm", None),
+    ("HVSSOP-8(3x3)", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "150 mil"),
+    ("LSSOP-16(4.4x5.0)", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm", None),
+    ("LSSOP-16(4.4x5.0)", "Package_SO:SSOP-16_5.3x6.2mm_P0.65mm", "208 mil"),
+    ("WSOP-6(3x3)", "Package_SO:TSOP-6_1.65x3.05mm_P0.95mm", "SOT-23"),
+    ("TSSOP-48_6.1x12.5mm_P0.5mm", "Package_SO:TVSOP-48_4.4x9.7mm_P0.4mm",
+     "pitch"),
+    ("HVSSOP-10(3x3)", "Package_SO:HVSSOP-10-1EP_3x3mm_P0.5mm_EP1.57x1.88mm",
+     None),
 ])
 def test_pkgname_widened_families(part, fp, hit):
     why = pkgname.compare(pkgname.describe(part), pkgname.describe(fp), None)
@@ -222,7 +234,11 @@ def test_unlisted_family_group_is_not_read_as_pins(monkeypatch):
     # and IPC names whose numbers are spans or a ball map, not a body
     "ABCBGA-64(5x5)", "DEBUGA-64(5x5)", "COMBGA-8(3x3)", "ZZQFN-16(3x3)",
     "LBGA-256", "QFP50P1200X1200X160-64N", "BGA64C80P8X8_600X600X140",
-    "SOT80P300X100-3N", "SMD,25.5x18mm"])
+    "SOT80P300X100-3N", "SMD,25.5x18mm",
+    # gaps 318: the same on small-outline names: an unknown letter run, a
+    # word that only ends in SOP, a prefixed stem with no body
+    "ABCSOP-8(3x3)", "ISOP-8(3x3)", "XYZSOIC-8(3.9x4.9)", "LTVWSOP-8(3x3)",
+    "HVSSOP-8", "PSOP-44", "LSOP-8"])
 def test_names_that_say_no_family_stay_unread(name):
     """A body size, a bare mount or a code with no drawing cited names no
     family: unread, never a guess (a socket for a PLCC is no PLCC land)."""

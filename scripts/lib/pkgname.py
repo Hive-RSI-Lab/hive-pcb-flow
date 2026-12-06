@@ -39,6 +39,8 @@ _METRIC = {"0402": "01005", "0603": "0201", "1005": "0402", "1608": "0603",
 # that only ends in a family stem names no package.
 _PRE = r"(?:X[12]|[LTVWUXHDFSMP]{1,3})"
 _BODY = r"(?:-?EP)?(?=\(\d+(?:\.\d+)?X\d+(?:\.\d+)?(?:MM)?\))"
+_SO_BODY = (r"(?:-?\d?EP)?(?=\(\d+(?:\.\d+)?X\d+(?:\.\d+)?(?:MM)?\)"
+            r"|_\d+(?:\.\d+)?X\d+(?:\.\d+)?MM)")
 
 # family -> (regex on the upper-cased name, mount, default pins). Order
 # matters: the first match wins, so a longer name comes before its prefix.
@@ -114,6 +116,12 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     ("SO", r"(?<![A-Z])SO-?POWERPAD-?(\d+)", "smd", None),
     ("SO", r"(?<![A-Z])(?:HTS|TS|VS|HS|QS|HT|E|H|T|V|M|S|Q|U)?SO(?:IC|P)?-?(\d+)", "smd",
      None),
+    # the same height and maker letters (_PRE) on a small-outline name
+    # (HVSSOP, TVSOP, LSSOP, WSOP): JEITA ED-7303 names gull-wing packages
+    # by such letters in front of SOP. Read only with a pin count and a
+    # body, bracketed (JLC's `HVSSOP-8(3x3)`) or KiCad's `_3x3mm`; no pitch
+    # is assumed from the letters, so only a stated one is compared
+    ("SO", r"(?<![A-Z])" + _PRE + r"SO(?:IC|P)-?(\d+)" + _SO_BODY, "smd", None),
     # wafer-level bumps with no substrate (WLCSP, TI's DSBGA) are not a
     # ball grid on a substrate (VFBGA, TFBGA, CABGA), whatever the pitch
     ("WLCSP", r"(?<![A-Z])(?:WLCSP|DSBGA)-?(\d+)", "smd", None),
@@ -264,7 +272,8 @@ def describe(name: str | None) -> dict:
         if fam == "SO":
             pre = re.match(r"(HTS|TS|VS|HS|QS|HT|E|H|T|V|M|S|Q|U)?SO",
                            m.group(0))
-            kind = (pre.group(1) or "") if pre else ""
+            # a prefix run read by _PRE (HVSSOP) is no JEDEC name: no pitch
+            kind = (pre.group(1) or "") if pre else None
             if kind in ("", "E", "H"):
                 out["pitch"] = 1.27
             elif kind in ("TS", "HTS"):

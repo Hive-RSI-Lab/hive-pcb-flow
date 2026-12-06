@@ -604,6 +604,21 @@ def maker_outline(value: str, hit: dict) -> tuple[dict | None, str]:
     return None, ""
 
 
+def _name_leaves_land_open(package: str) -> str:
+    """Why a package name, read by lib/pkgname, doesn't fix its land well
+    enough to stand in for a missing drawing, else ''. A gull-wing (SO) or
+    no-lead, flat-pack, grid or LGA name must state a pitch or a body; a
+    family whose name is its outline (SOT-23, SC-70, SOT-563, a chip size)
+    fixes it by itself."""
+    import pkgname
+    d = pkgname.describe(package)
+    if d["family"] in ("SO", "NOLEAD", "QFP", "BGA", "WLCSP", "LGA", "HLGA",
+                       "CCLGA", "HCLGA", "PLCC", "LCC") \
+            and not (d["pitch"] or d["body"] or d.get("width")):
+        return f"{package} gives no pitch or body"
+    return ""
+
+
 def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, int]],
                     info: dict | None = None,
                     lands: list[tuple[str, dict]] = ()) -> tuple[dict | None, str]:
@@ -614,9 +629,11 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
     that fit, or a twin in a package that does not, is suffix_ambiguous.
     For a maker with outlines (`maker_outline`) a listing fits when its
     code's drawing fits every copy's pads (`lands`, `land_fit`), not by
-    name; a listing whose code has no drawing there refuses the Value
-    (code_no_drawing) unless its package name rules it out, and nothing
-    fitting with none drawn refuses it too. Never for a family with a
+    name; a listing whose code has no drawing there (or none at its pin
+    count) is fit by its package name, as for a maker with no outlines,
+    and a drawn code is fit by its drawing only, whatever its name says.
+    With no pads, a drawn listing can't be fit, so nothing is taken
+    (no_pads). Never for a family with a
     table of its own, nor for a Value whose rows come from more than one
     maker (multi_maker)."""
     import dsresolve
@@ -645,18 +662,28 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
     if len(who) > 1:
         return None, ""
     # a maker with outlines (MAKER_OUTLINES): each listing's drawn package
-    # must fit every copy's pads (`land_fit`); one whose code has no
-    # drawing is never taken, and if its package name fits the footprint
-    # it may be the part, so nothing is taken
-    fits, drawn, undrawn, misfit = set(), {}, [], []
+    # must fit every copy's pads (`land_fit`), its name aside. A code with
+    # no cited drawing (or none at the listing's pin count) is read by its
+    # package name, as before the outlines (#1758): no drawing is no
+    # reason to refuse a listing the name reads and the footprint fits
+    fits, drawn, undrawn, misfit = set(), {}, {}, []
     pads = bool(lands) and all(xy for _, xy in lands)
     for h, _ in rows:
         pkg, owhy = maker_outline(value, h)
-        if pkg is None and not owhy:
+        if pkg is None:
+            if owhy:
+                undrawn[id(h)] = owhy
+                # the name stands in for the drawing only when it fixes the
+                # land: a gull-wing or no-lead name with no pitch or body
+                # (MSOP-8, VSSOP-8, SSOP-20, DFN-8) also reads as fitting
+                # SOIC pads or any no-lead body, so it is not a fit
+                vague = _name_leaves_land_open(h.get("package") or "")
+                if vague:
+                    misfit.append(f"{norm_rest(value, h)}: {owhy}, and its "
+                                  f"package name {vague}")
+                    continue
             if by_footprint([h], footprints)[0]:
                 fits.add(id(h))
-        elif pkg is None:
-            undrawn.append((h, owhy))
         elif pads:
             w = next((w for fp, xy in lands if (w := land_fit(pkg, fp, xy))), "")
             if w:
@@ -664,15 +691,13 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
             else:
                 fits.add(id(h))
                 drawn[id(h)] = pkg
-    blocking = [w for h, w in undrawn if by_footprint([h], footprints)[0]]
-    if blocking or (undrawn and not fits):
-        info["gate"] = "other:code_no_drawing"
-        return None, "; ".join(dict.fromkeys(w for _, w in undrawn))
+    # a drawn listing with no pads to fit it to may be the part: nothing
+    # is taken, even when another listing's name fits
+    if not pads and any(maker_outline(value, h)[0] for h, _ in rows):
+        info["gate"] = "other:no_pads"
+        return None, "no pads to fit its package codes' drawings to"
     cores = sorted({c for h, c in rows if id(h) in fits})
     if not cores:
-        if not pads and any(maker_outline(value, h)[0] for h, _ in rows):
-            info["gate"] = "other:no_pads"
-            return None, "no pads to fit its package codes' drawings to"
         info["gate"] = "other:suffix_footprint_misfit"
         return None, (f"{len(rows)} maker "
                       + ("listing" if len(rows) == 1 else "listings")
@@ -691,9 +716,11 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
         return best, (f"{best.get('package')}, suffix {norm_rest(value, best)} read by "
                       f"its maker's part-number grammar as {cores[0]} -> "
                       f"{drawn[id(best)]['name']}, the one part its pads fit")
+    undrawn_why = (f" ({undrawn[id(best)]}: read by its package name)"
+                   if id(best) in undrawn else "")
     return best, (f"{best.get('package')}, suffix {norm_rest(value, best)} read by "
                   f"its maker's part-number grammar as {cores[0]}, the one part "
-                  "its footprint fits")
+                  f"its footprint fits{undrawn_why}")
 
 
 def multi_maker_listing(value: str, hits: list[dict],
@@ -704,9 +731,12 @@ def multi_maker_listing(value: str, hits: list[dict],
     one package every copy's footprint fits (`by_footprint` keeps them all),
     and one of them names a datasheet: the lowest LCSC code's of those. No
     maker is chosen and the part to order stays unresolved; `multi_maker`
-    on the listing says so. Rows in two packages, or a package a copy does
-    not fit: (None, why), and the part stays multi_maker. Land only: the
-    makers agree on the package, not on the ratings."""
+    on the listing says so. Rows in several packages with one pin count,
+    of which the footprint fits exactly one whose name fixes its land: that
+    one, `chosen_among` naming them all. Fitting none or two, pin counts
+    that differ, or a fitted name with no pitch or body: (None, why), and
+    the part stays multi_maker. Land only: the makers agree on the
+    package, not on the ratings."""
     from mpn_decode import norm
     if not footprints:
         return None, ""
@@ -716,17 +746,45 @@ def multi_maker_listing(value: str, hits: list[dict],
     fam = [h for h, rest in _family_rows(value, hits) if rest[:1].isalpha()]
     if not fam:
         return None, ""
+    import pkgname
     kept, why = by_footprint(fam, footprints)
+    several = ""
     if len(kept) != len(fam):
-        return None, (f"its makers' {len(fam)} listings are not all in one package "
-                      f"its footprint fits ({why or 'some in another'})")
-    named = sorted((h for h in fam if h.get("datasheet")),
+        # a part sold in several packages under one Value (gull-wing at two
+        # pitches and no-lead; through hole, gull-wing and a can) is normal,
+        # and the footprint picks one: taken when the footprint fits exactly
+        # one listed package, every listing gives the same pin count, and
+        # the fitted package's name fixes the land it was fitted on (a pitch
+        # or body, or an outline its family name fixes). Fitting two or
+        # none, or a name that leaves the land open, stays refused
+        pins = {pkgname.describe(h.get("package") or "")["pins"] for h in fam}
+        open_ = [w for h in kept if (w := _name_leaves_land_open(h.get("package") or ""))]
+        if not kept or len(pins) != 1 or None in pins or len(open_) == len(kept):
+            return None, (f"its makers' {len(fam)} listings are not all in one package "
+                          f"its footprint fits ({why or 'some in another'})"
+                          + ("; the listings disagree on the pin count"
+                             if kept and (len(pins) != 1 or None in pins) else "")
+                          + (f"; not judged: the one it fits, {open_[0]}"
+                             if kept and len(pins) == 1 and None not in pins
+                             and len(open_) == len(kept) else ""))
+        several = ", ".join(sorted({h.get("package") or "" for h in fam}))
+        # the land is read from a listing whose own name fixes it, not one
+        # merged into the fitted package with less said (VSSOP-8 by SOIC-8)
+        kept = [h for h in kept if not _name_leaves_land_open(h.get("package") or "")]
+    named = sorted((h for h in kept if h.get("datasheet")),
                    key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))
     if not named:
-        return None, f"its makers' {len(fam)} listings name no datasheet"
+        return None, f"its makers' {len(kept)} listings name no datasheet"
     makers = sorted({(h.get("brand") or "").strip() for h in fam
                      if (h.get("brand") or "").strip() not in ("", *NOT_MAKERS)})
     best = {**named[0], "multi_maker": makers}
+    if several:
+        best["chosen_among"] = several
+        return best, (f"{best.get('package')}, the one of the packages its "
+                      f"{len(fam)} listings of {len(makers)} makers ({', '.join(makers)}) "
+                      f"are in ({several}, {pins.pop()} pins each) that its footprint "
+                      "fits: chosen among several; maker not chosen, the part to order "
+                      "unresolved")
     return best, (f"{best.get('package')}, the one package all {len(fam)} listings "
                   f"of {len(makers)} makers ({', '.join(makers)}) are in and its "
                   "footprint fits; maker not chosen, the part to order unresolved")
@@ -949,8 +1007,9 @@ PACKAGE_CODES = (
 # maker rather than per part, since the code names one drawing whatever
 # part is in it. Packages as for PACKAGE_CODES, from the cited outline
 # drawing; the pin count is the listing's package name's (`pkgname`). A
-# code, or a code at a pin count, with no drawing here is never taken
-# (other:code_no_drawing). (brand aliases, {(code, pins): package}, source.)
+# code, or a code at a pin count, with no drawing here is fit by its
+# package name instead (`grammar_listing`). (brand aliases, {(code, pins):
+# package}, source.)
 MAKER_OUTLINES = (
     # TI datasheets' Package Outline pages (https://www.ti.com/lit/ds/
     # symlink/<part>.pdf), each drawing's number and revision:
@@ -1444,6 +1503,14 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
                                        f"({hit.get('lcsc')}): makers "
                                        f"{', '.join(hit['multi_maker'])} all list the "
                                        "Value in this one package; maker not chosen")
+                if hit.get("chosen_among"):
+                    rep["listing_from"] = (
+                        f"pads from listing {hit.get('mpn')} ({hit.get('lcsc')}): "
+                        f"makers {', '.join(hit['multi_maker'])} list the Value in "
+                        f"several packages ({hit['chosen_among']}); landed as "
+                        f"{hit.get('package')}, the one its footprint fits, chosen "
+                        "among several; maker not chosen")
+                    rep["chosen_among"] = hit["chosen_among"]
             elif pcode:
                 rep["listing_from"] = (f"pads from listing {hit.get('mpn')} "
                                        f"({hit.get('lcsc')}), package code "
