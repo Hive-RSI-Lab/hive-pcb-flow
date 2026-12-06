@@ -18,19 +18,43 @@ _VAL = re.compile(
     r"\s*(?:[FHfh]|ohms?|Ohms?|Ω)?$")
 
 
+# A chip case code (imperial and metric) a BOM writes before the value:
+# "0805,R4K7", "0603 100n", "R0402_10k". Alone it is a size, not a value.
+CASE_CODES = ("01005", "0201", "0402", "0603", "0805", "1206", "1210",
+              "1812", "2010", "2512", "1005", "1608", "2012", "3216",
+              "3225", "4532", "5025", "6332")
+_CASE = re.compile(r"^[CRL]?(?:" + "|".join(CASE_CODES) + r")$", re.I)
+_CASE_LEAD = re.compile(r"^[CRL]?(?:" + "|".join(CASE_CODES)
+                        + r")[\s,/_;]+(?=\S)", re.I)
+# R-notation with R before the digits: "R47" = 0.47, "R100" = 0.1, and a
+# kind letter before an SI-marked value: "R4K7" = 4.7k, "R10K" = 10k.
+_R_LEAD = re.compile(r"^[Rr](\d+)$")
+_R_KIND = re.compile(r"^[Rr](?=\d+(?:\.\d+)?\s*(?:meg|MEG|Meg|[kKMG]))")
+
+
 def parse_value(text) -> float | None:
     """A component value as a number in base units, or None.
 
     The first token is read: "10uH 8A" -> 1e-5, "470uF/50V" -> 4.7e-4. The SI letter may
-    sit in the decimal point's place ("4k7" = 4.7k, "2R2" = 2.2). "M" is mega
-    and "m" milli, as on a schematic (SPICE's own "M" = milli trap is
-    simlib's to handle). "0R" is zero ohms."""
+    sit in the decimal point's place ("4k7" = 4.7k, "2R2" = 2.2, "1M0" =
+    1M). "M" is mega and "m" milli, as on a schematic (SPICE's own "M" =
+    milli trap is simlib's to handle). "0R" is zero ohms. A leading chip
+    case code is skipped ("0805,R4K7" -> 4700) and a field that is only a
+    case code ("0805") is None, a size and not a value. R-notation reads:
+    "R47" -> 0.47, "R4K7" -> 4700."""
     if text is None:
         return None
-    tok = re.split(r"[\s/,;]+", str(text).strip())
-    if not tok or not tok[0]:
+    s = str(text).strip()
+    s = _CASE_LEAD.sub("", s, count=1)
+    tok = re.split(r"[\s/,;]+", s)
+    if not tok or not tok[0] or _CASE.match(tok[0]):
         return None
-    m = _VAL.match(tok[0])
+    t = tok[0]
+    m = _R_LEAD.match(t)
+    if m:
+        return float("0." + m.group(1))
+    t = _R_KIND.sub("", t, count=1)
+    m = _VAL.match(t)
     if not m:
         return None
     num_, unit, frac = m.group(1), m.group(2), m.group(3)
