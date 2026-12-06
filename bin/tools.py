@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """hwde tools: fetch the board tools a Hive without a shared tools folder lacks. No root, nothing outside DIR.
 
     tools.py [DIR]   install into DIR (default $HWDE_HOME/tools or ~/.cache/hwde/tools):
