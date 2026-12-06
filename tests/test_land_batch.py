@@ -1689,6 +1689,37 @@ def test_a_part_sold_in_several_packages_refused(no_table, tmp_path, rows, fp, s
     assert said in why, why
 
 
+def test_a_name_with_no_pitch_merged_into_one_package_gives_no_land(no_table, tmp_path):
+    """Planted (adfbe's review of #1787): VSSOP-8 (C20) and SOIC-8 (C21) on
+    SOIC-8 pads. by_footprint keeps both as one package named more and less
+    fully, so the one-package path took C20, VSSOP-8, as the land for SOIC-8
+    pads. The land now comes from the listing whose name fixes it, as on the
+    several-package path; with a TSSOP-8 row as well, that path picks C21."""
+    vssop = {**LM_ST, "lcsc": "C20", "package": "VSSOP-8"}
+    hit, info = _gate("LM358X", tmp_path / "store", [vssop, LM_TI], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+    assert "chosen_among" not in hit
+    three = [vssop, LM_TI, {**LM_ON, "package": "TSSOP-8"}]
+    hit, info = _gate("LM358X", tmp_path / "store3", three, [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+
+
+def test_one_package_named_only_with_no_pitch_is_not_judged(no_table, tmp_path):
+    """Quiet twin of the above: when every listing kept for the pads is a
+    name with no pitch or body (VSSOP-8 under two makers), nothing fixes
+    the land, so the part stays multi_maker, not judged, rather than landing
+    on a guess; two makers both naming SOIC-8 still land."""
+    rows = [{**LM_TI, "package": "VSSOP-8"}, {**LM_ST, "package": "VSSOP-8"}]
+    store = tmp_path / "store"
+    _value_rows(store, "LM358X", rows)
+    info = {}
+    hit, why = lb.value_listing("LM358X", store, footprints=[(SO8_FP, 8)], info=info)
+    assert hit is None and info["gate"] == "multi_maker"
+    assert "not judged: VSSOP-8 gives no pitch or body" in why, why
+    hit, info = _gate("LM358X", tmp_path / "store2", [LM_TI, LM_ST], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+
+
 def test_multi_maker_quiet_twin(no_table, tmp_path):
     """Quiet twin: the same package spelled two ways (SOIC-8, SOIC-8_150mil),
     a reel code, and a longer part number (LM3580) in another package that
