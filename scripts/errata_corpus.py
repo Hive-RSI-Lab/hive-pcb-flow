@@ -14,6 +14,8 @@ fixed board isn't seeing the defect). The table goes to docs/errata-corpus.md.
     (a sealed round's boards only with --sealed N; every holdout
     board, sealed or not, from the holdout cache, --sealed-cache)
     errata_corpus.py table           write docs/errata-corpus.md
+    errata_corpus.py score [ID...]   each holdout defect against what its
+    sweep saw go on rev B (saved sweep.json only, nothing is run)
 
 Two sets. `boards:` is the training set: most of its catches were written
 from the defects they catch, so its count is how well the checks fit what
@@ -276,6 +278,88 @@ def matches(violation: dict, catch: dict) -> bool:
         return False
     refs = set(catch.get("refs") or ())
     return not refs or bool(refs & set(violation.get("refs") or ()))
+
+
+# A sweep finding is a defect's when it names a part or net the defect's
+# text names (sweep_hits). A defect whose text names no ref ("an 0402
+# resistor, C844504, on an 0603 footprint") is matched by what the finding
+# says of the part instead: its check one of the checks for the defect's fault class, and a
+# part token of its message (a part number, a package, an LCSC number) in
+# the defect's text. Only fault classes listed here get that second match.
+CLASS_CHECKS = {
+    "footprint": {"check_fp_package", "check_fp_geometry", "fp_verify",
+                  "check_bom_sync", "check_courtyard", "check_model_fit",
+                  "check_fp_attr", "check_body_clash"},
+    "package": {"check_fp_package", "check_fp_geometry", "fp_verify",
+                "check_bom_sync"},
+}
+_REF = re.compile(r"[A-Z]{1,3}\d{1,4}")
+CASE_SIZES = {"01005", "0201", "0402", "0603", "0805", "1206", "1210", "1812",
+              "2010", "2512"}
+
+
+def _tokens(text: str) -> set[str]:
+    """Upper-cased words of a text, a plural `s` after a digit dropped
+    ("LM358s" are LM358)."""
+    out = set()
+    for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9._\-]*", text or ""):
+        w = w.rstrip(".,-_")
+        if re.search(r"\ds$", w):
+            w = w[:-1]
+        out.add(w.upper())
+    return out
+
+
+def _part_tokens(msg: str) -> set[str]:
+    """The words of a finding's message that name a part: a passive case
+    size, or four characters or more with a letter and a digit that are not
+    a reference designator (a bare number is a dimension, not a part)."""
+    return {w for w in _tokens(msg)
+            if w in CASE_SIZES
+            or (len(w) >= 4 and re.search(r"\d", w) and re.search(r"[A-Z]", w)
+                and not _REF.fullmatch(w))}
+
+
+def defect_text(d: dict) -> str:
+    return f"{d.get('summary') or ''} {d.get('source_quote') or ''}"
+
+
+def sweep_hits(d: dict, sweep_res: dict) -> list[tuple[str, dict, str]]:
+    """The rows of a board's sweep (gone on rev B) that are this defect:
+    (check, finding, how), how `ref` or `net` when the defect's text names
+    the finding's part or net, `part` when the text names no ref and the
+    finding's check fits the fault class and its message names a part
+    token the text has."""
+    text = defect_text(d)
+    words = _tokens(text)
+    refs = set(re.findall(r"\b[A-Z]{1,3}\d{1,4}\b", text))
+    fc = (d.get("fault_class") or "").lower()
+    checks = set().union(*(v for k, v in CLASS_CHECKS.items() if k in fc))
+    out = []
+    for script, r in sweep_res.items():
+        if not isinstance(r, dict):
+            continue
+        for v in r.get("gone_on_rev_b") or []:
+            net = (v.get("net") or "").strip("/").upper()
+            if refs & set(v.get("refs") or ()):
+                out.append((script, v, "ref"))
+            elif net and net in words:
+                out.append((script, v, "net"))
+            elif not refs and script in checks and \
+                    _part_tokens(v.get("msg") or "") & words:
+                out.append((script, v, "part"))
+    return out
+
+
+def score(cache: Path, b: dict) -> dict:
+    """Each defect of `b` against its saved sweep: {id: [(check, kind, how)]}.
+    No sweep.json: {}."""
+    f = cache / "runs" / b["id"] / "sweep.json"
+    if not f.is_file():
+        return {}
+    res = json.loads(f.read_text(encoding="utf-8"))
+    return {d["id"]: [(s, v.get("kind"), how) for s, v, how in sweep_hits(d, res)]
+            for d in b["defects"]}
 
 
 # KiCad 8's board format, the first with footprint fields as `property`
@@ -1514,7 +1598,7 @@ def table(cache: Path, boards: list[dict], holdout: list[dict] | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("cmd", choices=["fetch", "run", "sweep", "table"])
+    ap.add_argument("cmd", choices=["fetch", "run", "sweep", "table", "score"])
     ap.add_argument("ids", nargs="*")
     ap.add_argument("--cache")
     ap.add_argument("--sealed", type=int, action="append", default=[], metavar="N",
@@ -1568,6 +1652,25 @@ def main(argv: list[str] | None = None) -> int:
             f = out.parent.parent / "holdout" / f"round-{r}-errata.md"
             f.parent.mkdir(exist_ok=True)
             f.write_text(sealed_table(scache, holdout, r), encoding="utf-8")
+        return 0
+    if a.cmd == "score":
+        # round -> [defects, matched, boards with a saved sweep]
+        per: dict[int, list[int]] = {}
+        for b in load(man, "holdout"):
+            if not wanted(b):
+                continue
+            hits = score(where(b), b)
+            c = per.setdefault(held[b["id"]], [0, 0, 0])
+            c[2] += bool(hits)
+            for d in b["defects"]:
+                h = hits.get(d["id"]) or []
+                c[0] += 1
+                c[1] += bool(h)
+                print(d["id"], d["verdict"], json.dumps(h))
+        for r, (n, m, sw) in sorted(per.items()):
+            print(f"score: round {r}: {m} of {n} defects matched a finding "
+                  f"gone on rev B ({sw} boards with a saved sweep)")
+        note_left_out()
         return 0
     if a.cmd == "sweep":
         # unvalidated: a holdout board is fetched and swept before its

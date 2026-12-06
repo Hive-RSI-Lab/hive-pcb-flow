@@ -60,6 +60,62 @@ def test_matcher_needs_kind_and_net_or_ref():
     assert not ec.matches({"kind": "ground_island", "net": "/AGND"}, n)
 
 
+# oasis-2 (training), its defect text with the refs taken out: the sweep
+# finding names the part only in its message
+NO_REF = {"id": "oasis-2-noref", "fault_class": "DFA (BOM part vs footprint package)",
+          "summary": "an 0402 resistor (C844504) on an 0603 footprint",
+          "source_quote": "the feedback resistor footprint is 0603 but we ordered 0402",
+          "verdict": "missed"}
+
+
+def _gone(script, refs, msg, kind="bom_package_mismatch"):
+    return {script: {"rev_a": 1, "rev_b": 0, "gone_on_rev_b": [
+        {"kind": kind, "refs": refs, "net": None, "msg": msg}]}}
+
+
+def test_sweep_hits_matches_a_no_ref_defect_by_the_part_the_finding_names():
+    sw = _gone("check_bom_sync", ["R7"],
+               "R7's BOM part C844504 is 0402, its footprint 0603")
+    assert [(s, how) for s, _, how in ec.sweep_hits(NO_REF, sw)] == \
+        [("check_bom_sync", "part")]
+
+
+def test_sweep_hits_no_ref_quiet_twins():
+    # the same message from a check outside the fault class's checks
+    assert not ec.sweep_hits(NO_REF, _gone(
+        "check_silk", ["R7"], "R7's BOM part C844504 is 0402", kind="silk_over_pad"))
+    # a footprint finding on another part: none of its part words in the text
+    assert not ec.sweep_hits(NO_REF, _gone(
+        "check_bom_sync", ["C3"], "C3's BOM part C1525 is 0201, its footprint 1206"))
+    # a dimension the text shares is not a part
+    assert not ec.sweep_hits(NO_REF, _gone(
+        "check_bom_sync", ["R9"], "R9's pad is 1.27 mm against 0.65 mm"))
+    # a class with no part match (not footprint or package): no part hit
+    assert not ec.sweep_hits(dict(NO_REF, fault_class="SCH (wrong net)"), _gone(
+        "check_bom_sync", ["R7"], "R7's BOM part C844504 is 0402"))
+
+
+def test_sweep_hits_a_ref_in_the_text_keeps_the_ref_match_only():
+    d = dict(NO_REF, summary="R12 BOM part an 0402 resistor (C844504) on an "
+             "0603 footprint", source_quote="")
+    # the text names a ref: a finding on another ref that names the same
+    # part is not taken as the defect, one on R12 is
+    assert not ec.sweep_hits(d, _gone("check_bom_sync", ["R7"],
+                                      "R7's BOM part C844504 is 0402"))
+    assert [how for *_, how in ec.sweep_hits(d, _gone(
+        "check_bom_sync", ["R12"], "x"))] == ["ref"]
+
+
+def test_score_reads_the_saved_sweep_only(tmp_path):
+    b = {"id": "brd", "defects": [NO_REF]}
+    assert ec.score(tmp_path, b) == {}
+    (tmp_path / "runs" / "brd").mkdir(parents=True)
+    (tmp_path / "runs" / "brd" / "sweep.json").write_text(json.dumps(_gone(
+        "check_bom_sync", ["R7"], "R7's BOM part C844504 is 0402")))
+    assert ec.score(tmp_path, b) == {
+        "oasis-2-noref": [("check_bom_sync", "bom_package_mismatch", "part")]}
+
+
 def test_every_catch_has_a_runner():
     """A catch with no runner shows "not run here" and is never verified."""
     for b in ec.load_all():
