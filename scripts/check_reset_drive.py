@@ -308,8 +308,7 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
         v, f = check_mcu(board, kb, mcu, bg)
         viols += v
         loads += f
-    values = {r: board.value(r) for r in board.pins}
-    unknown = {r: values[r] for r in cs.unknown_mcus(values, kb)}
+    unknown = cs.unknown_mcus(board, kb, known={m["ref"] for m in mcus})
     seen = {"netlist": str(netlist), "mcus": [m["ref"] for m in mcus],
             "mcus_unknown": sorted(unknown), "loads": loads}
     if left:
