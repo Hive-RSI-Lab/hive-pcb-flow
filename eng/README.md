@@ -20,6 +20,7 @@ eng/tolerance.py      tolerance analysis: EVA, RSS, corners, MC (pcb-flow-design
 eng/mutation.py       seeded-fault bench, eng-mutation/1 (pcb-flow-design-schem)
 eng/contracts.py      interface contracts on a terminal graph (pcb-flow-design-schem)
 eng/tests/            eng's own tests: worked examples from data sheets and textbooks
+  test_eng_mech_job.py a 3D-printed enclosure's ledger (data/mech_lite_box.*): the non-PCB user
 ```
 
 **A calc** is a pure function of numbers returning a dict of numbers. It
