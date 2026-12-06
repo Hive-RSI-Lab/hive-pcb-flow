@@ -1141,6 +1141,29 @@ def in_holes(fp: FP, common: set, row: dict, worst: float | None) -> bool:
     return worst <= (min(drills) - float(hole)) / 2
 
 
+def _pitch_off(want: float, centres: dict, kind: str, said: str,
+               key: str) -> list[tuple[str, str, dict]]:
+    """A finding when no two pads are `want` apart, or pins numbered in
+    order along a row are not; `said` is who states the pitch."""
+    pts = list(centres.values())
+    d = [math.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(pts) for b in pts[i + 1:]]
+    # any two pads at the pitch: a footprint with a second, wider pitch
+    # (a connector's tabs, #1066) still holds the one its name states
+    if d and not any(abs(x - want) <= PITCH_TOL_MM for x in d):
+        near = min(d, key=lambda x: abs(x - want))
+        return [(kind, f"{said} a {want:g} mm pitch, but no two of its pads "
+                       f"are {want:g} mm apart (the nearest spacing is {near:.3f} mm)",
+                 {key: want, "nearest_mm": round(near, 3)})]
+    # each run of pins numbered in order along a row holds the pitch:
+    # one side of a QFP drawn at another pitch while the others keep it
+    bad = [x for x in pin_run_gaps(centres) if abs(x - want) > PITCH_TOL_MM]
+    if bad:
+        return [(kind, f"{said} a {want:g} mm pitch, but pins numbered in "
+                       f"order along a row are {bad[0]:.3f} mm apart",
+                 {key: want, "row_pitch_mm": round(bad[0], 3)})]
+    return []
+
+
 def name_findings(fp: FP, centres: dict) -> list[tuple[str, str, dict]]:
     """(kind, msg, extra) from what the footprint's own name states."""
     out = []
@@ -1150,26 +1173,8 @@ def name_findings(fp: FP, centres: dict) -> list[tuple[str, str, dict]]:
     # with its middle pin left out (pins 1 and 3 sit two pitches apart), and
     # a 4-pad land names a body dimension, not two pads
     if m and len(centres) >= 3 and row_gaps(centres):
-        want = float(m.group(1) or m.group(2))
-        pts = list(centres.values())
-        d = [math.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(pts) for b in pts[i + 1:]]
-        # any two pads at the pitch: a footprint with a second, wider pitch
-        # (a connector's tabs, #1066) still holds the one its name states
-        if d and not any(abs(x - want) <= PITCH_TOL_MM for x in d):
-            near = min(d, key=lambda x: abs(x - want))
-            out.append(("fp_pitch_vs_name",
-                        f"its name states a {want:g} mm pitch, but no two of its pads "
-                        f"are {want:g} mm apart (the nearest spacing is {near:.3f} mm)",
-                        {"name_pitch_mm": want, "nearest_mm": round(near, 3)}))
-        else:
-            # each run of pins numbered in order along a row holds the pitch:
-            # one side of a QFP drawn at another pitch while the others keep it
-            bad = [x for x in pin_run_gaps(centres) if abs(x - want) > PITCH_TOL_MM]
-            if bad:
-                out.append(("fp_pitch_vs_name",
-                            f"its name states a {want:g} mm pitch, but pins numbered in "
-                            f"order along a row are {bad[0]:.3f} mm apart",
-                            {"name_pitch_mm": want, "row_pitch_mm": round(bad[0], 3)}))
+        out += _pitch_off(float(m.group(1) or m.group(2)), centres,
+                          "fp_pitch_vs_name", "its name states", "name_pitch_mm")
     n = None
     g = _GRID.search(fp.name)
     if g:
@@ -1189,6 +1194,42 @@ def name_findings(fp: FP, centres: dict) -> list[tuple[str, str, dict]]:
     return out
 
 
+def landed_findings(fp: FP, centres: dict, landed: dict
+                    ) -> tuple[bool, list[tuple[str, str, dict]]]:
+    """(judged, [(kind, msg, extra)]) from the package land_batch read for
+    the part (lib/landing.py, a kept part): the pitch its package name
+    states (lib/pkgname), held as a pitch named on the footprint is, and
+    the pad count its datasheet gives: pads 1..N all there, none numbered
+    past N + 1 (a thermal pad). Judged only for what is stated."""
+    import pkgname
+    d = pkgname.describe(landed["package"])
+    said = f"{landed['mpn']}'s landed package {landed['package']} ({landed['source']}) has"
+    out, judged = [], False
+    if d.get("pitch") and len(centres) >= 3 and row_gaps(centres):
+        judged = True
+        out += _pitch_off(float(d["pitch"]), centres, "fp_pitch_vs_landed",
+                          said, "landed_pitch_mm")
+    n = landed.get("pad_count")
+    if isinstance(n, int) and n >= 2:
+        ints = {int(k) for k in centres if k.isdigit()}
+        if len(ints) >= 2:
+            judged = True
+            missing = sorted(set(range(1, n + 1)) - ints)
+            extra = sorted(i for i in ints if i > n + 1)
+            if missing or extra:
+                out.append(("fp_pins_vs_landed",
+                            f"{said} {n} pins, but "
+                            + (f"pad(s) {', '.join(map(str, missing[:8]))} are missing"
+                               if missing else
+                               f"it has pad(s) numbered {', '.join(map(str, extra[:8]))}"),
+                            {"landed_pins": n, "missing": missing, "extra": extra}))
+    for i, (kind, msg, extra) in enumerate(out):
+        out[i] = (kind, msg + ". Fix: the footprint of the package landed, or the "
+                  "part that fits these pads",
+                  {**extra, "landed": landed["source"], "package": landed["package"]})
+    return judged, out
+
+
 def name_judges(fp: FP, centres: dict) -> bool:
     """True when name_findings can judge something: a pitch with a row of
     three pads to hold it, or a pin count (SOT counts are not judged)."""
@@ -1204,14 +1245,21 @@ def name_judges(fp: FP, centres: dict) -> bool:
 
 def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
           stock: Stock | None = None, rows: list[dict] | None = None,
-          trace: list | None = None, parts: Path | None = None):
+          trace: list | None = None, parts: Path | None = None,
+          land: Path | None = None):
     """(violations, judged by first source, not_judged by why). trace, if a
     list, gets one row per footprint: every source it was judged against, or
     why not (fp_geometry_coverage reads it). parts: the workspace's parts dir
-    (or a file in it), whose part records' land patterns are a source."""
+    (or a file in it), whose part records' land patterns are a source.
+    land: a land_batch output dir; a part it kept is judged by the package
+    it landed when nothing else judges it (`landed_findings`)."""
     stock = stock or Stock(kicad_footprint_dir())
     rows = load_land_patterns() if rows is None else rows
     records = load_records(parts)
+    landing_ = None
+    if land:
+        import landing
+        landing_ = landing.Landing(land)
     viols, judged, not_judged = [], Counter(), {}
 
     def add(fp, sev, kind, msg, **extra):
@@ -1461,6 +1509,16 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                 add(fp, "warning", kind, msg, **extra)
             if name_judges(fp, got):
                 sources.append("name")
+        if not sources and landing_:
+            # no drawing, record, stock footprint, model or name pitch: the
+            # package land_batch read from the part's datasheet
+            lnd = landing_.of(fp.ref, fp.fields, fp.fields.get("Value", ""))
+            if lnd and lnd["kind"] == "kept":
+                ok, found = landed_findings(fp, got, lnd)
+                for kind, msg, extra in found:
+                    add(fp, "warning", kind, msg, **extra)
+                if ok:
+                    sources.append("landed")
         if sources:
             judged[sources[0]] += 1
             note(sources)
@@ -1472,7 +1530,8 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                    (f"its part record {rnote['record']} could not be read as a land "
                     f"({rnote['record_error'][:100]})") if rnote.get("record_error") else
                    "no land pattern row, part record, stock footprint of its name, "
-                   "LCSC number or pitch in its name")
+                   "LCSC number, pitch in its name"
+                   + (" or package landed" if landing_ else ""))
             not_judged.setdefault(why, []).append(fp.ref)
             note(sources, why)
     return viols, dict(judged), not_judged
@@ -1609,6 +1668,9 @@ def run(argv=None):
     ap.add_argument("--easyeda-cache")
     ap.add_argument("--parts", help="the parts dir (or a file in it) whose part "
                     "records' land patterns to judge footprints against")
+    ap.add_argument("--land", help="a land_batch output dir (report.json and "
+                    "ext/): a part it kept, with nothing else to judge its "
+                    "land by, is judged by the package it landed")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -1616,7 +1678,8 @@ def run(argv=None):
         raise checklib.CheckError(f"board not found: {pcb}")
     viols, judged, nj = check(pcb, args.live,
                               Path(args.easyeda_cache) if args.easyeda_cache else None,
-                              parts=Path(args.parts) if args.parts else None)
+                              parts=Path(args.parts) if args.parts else None,
+                              land=Path(args.land) if args.land else None)
     return checklib.report(
         SCRIPT, pcb, viols, judged=judged, not_judged=nj,
         nothing_to_judge=None if viols or sum(judged.values()) else

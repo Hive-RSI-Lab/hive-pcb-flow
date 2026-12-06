@@ -1141,3 +1141,47 @@ def test_courtyard_body_on_the_back_reads_the_back_courtyard(tmp_path):
     v, _ = cc.check(pcb)
     assert [(x["refs"], x["kind"], x["layer"]) for x in v] == \
         [(["C1"], "courtyard_body", "B.CrtYd")]
+
+
+# --land: a part with no drawing, record, stock footprint or name pitch is
+# judged by the package land_batch read from its datasheet
+
+def _land(tmp_path, package="TSSOP-8", pads=8):
+    d = tmp_path / "land"
+    (d / "ext").mkdir(parents=True)
+    (d / "report.json").write_text(json.dumps(
+        {"parts": [{"key": "mpn:TPX1234", "status": "kept"}]}), encoding="utf-8")
+    (d / "ext" / "TPX1234.json").write_text(json.dumps(
+        {"mpn": "TPX1234", "source_pdf": "tpx.pdf",
+         "land_pattern": {"package": package, "pad_count": pads}}), encoding="utf-8")
+    return d
+
+
+def test_landed_package_when_nothing_else_judges(tmp_path, stock):
+    tssop = {k: (x, y * 0.65 / 1.27) for k, (x, y) in SOIC.items()}
+    seven = {k: v for k, v in tssop.items() if k != "6"}
+    u = {"Value": "TPX1234"}
+    pcb = board(tmp_path,
+                footprint("U1", "Mine:U_custom", pads_of(tssop), props=u),
+                footprint("U2", "Mine:U_custom", pads_of(SOIC), props=u),
+                footprint("U3", "Mine:U_custom", pads_of(seven), props=u),
+                footprint("U4", "Mine:U_custom", pads_of(SOIC)))  # not landed
+    land = _land(tmp_path)
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert sorted((x["refs"][0], x["kind"]) for x in v) == [
+        ("U2", "fp_pitch_vs_landed"), ("U3", "fp_pins_vs_landed")]
+    assert all(x["severity"] == "warning" for x in v)
+    assert "ext/TPX1234.json" in v[0]["msg"]
+    assert judged == {"landed": 3}
+    assert sum(len(r) for r in nj.values()) == 1
+    # no --land: not judged, as before
+    v, judged, _ = g.check(pcb, stock=stock, rows=[])
+    assert v == [] and "landed" not in judged
+
+
+def test_landed_package_that_states_nothing_is_not_judged(tmp_path, stock):
+    pcb = board(tmp_path, footprint("U1", "Mine:U_custom", pads_of(SOIC),
+                                    props={"Value": "TPX1234"}))
+    v, judged, _ = g.check(pcb, stock=stock, rows=[],
+                           land=_land(tmp_path, "SMD,3x3mm", None))
+    assert v == [] and "landed" not in judged

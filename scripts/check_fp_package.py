@@ -116,6 +116,7 @@ import case_limits  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import fpfix  # noqa: E402
+import landing  # noqa: E402
 import lcsc_packages  # noqa: E402
 import mpn_decode  # noqa: E402
 import pkgname  # noqa: E402
@@ -209,9 +210,13 @@ def part_number(fp: dict) -> tuple[str | None, str | None, str]:
         return None, mpn, "MPN field"
     val = fp["value"].strip()
     prefix = re.match(r"[A-Z]+", fp["ref"].upper())
-    if prefix and prefix.group(0) in ("D", "Q", "U", "IC") \
-            and _PARTNO.match(val.upper()) and engcalc.parse_value(val) is None:
-        return None, val, "Value"
+    if prefix and prefix.group(0) in ("D", "Q", "U", "IC"):
+        if _PARTNO.match(val.upper()) and engcalc.parse_value(val) is None:
+            return None, val, "Value"
+        # a type word, a comma, then the part number ("LDO, AP2112K-3.3")
+        typed = landing.typed_value(val)
+        if typed:
+            return None, typed, "Value"
     return None, None, ""
 
 
@@ -256,8 +261,10 @@ class Records:
 
     def __init__(self, local: dict, table: dict, live: bool,
                  cache: Path | None, fetch=None, refs: dict | None = None,
-                 part_recs: dict | None = None):
+                 part_recs: dict | None = None,
+                 land: landing.Landing | None = None):
         self.local, self.table, self.live = local, table, live
+        self.land = land  # --land: what land_batch read for the board's parts
         self.refs = refs or {}
         self.part_recs = part_recs or {}  # part_records(): the parts dir
         self.cache, self.fetch = cache, fetch or stocklib.http_fetch
@@ -367,6 +374,57 @@ class Records:
                 "source": f"JLC's parts named {mpn}"
                           + (f" and {dec['maker']}" if dec else ""),
                 "candidates": cands, "open": True, "rows": len(exact)}, ""
+
+
+def _landed_reads(package: str) -> bool:
+    """A landed package name that fixes a land: a family or chip size
+    ("SMD,3x3mm" names only the mount, so it is looked up as before)."""
+    d = pkgname.describe(package)
+    return bool(d["family"] or d["chip"])
+
+
+def misfit_verdict(landed: dict, fp: dict) -> tuple[str, list[str], list[str]]:
+    """(verdict, why, cites) for a part land_batch refused because no maker
+    listing's package fits its pads (landing.MISFIT_GATES), judged again
+    against this footprint, one listing at a time: a listing read by its
+    package name by lib/pkgname.compare, a listing read by its maker's
+    drawing by what land_batch found off for this footprint. "hit" when
+    every listing is firmly off (each cited with what is off), "ok" when
+    one fits, else "skip": a listing whose name leaves the land open
+    (MSOP-8, DFN-8), a name or footprint not read, or no listings written
+    (a report land_batch wrote before it listed them)."""
+    listings = landed.get("listings") or []
+    if not listings:
+        return "skip", ["landing wrote no listings for its misfit"], []
+    foot = pkgname.describe(fp["fpid"])
+    if fp["pad_mount"]:
+        foot["mount"] = fp["pad_mount"]
+    if not (foot["mount"] or foot["family"]):
+        return "skip", ["the footprint's name is not read"], []
+    why, cites = [], []
+    for li in listings:
+        cite = f"{li.get('mpn') or '?'} ({li.get('lcsc') or 'no LCSC code'}, " \
+               f"{li.get('package') or 'no package'})"
+        cites.append(cite)
+        by = li.get("by")
+        if by == "drawing":
+            off = (li.get("off") or {}).get(fp["fpid"])
+            if off is None:
+                return "skip", [f"landing did not fit {cite} to this footprint"], []
+            if not off:
+                return "ok", [], cites
+            why.append(f"{cite}: {off}")
+        elif by == "name":
+            part = pkgname.describe(li.get("package") or "")
+            if not (part["family"] or part["chip"]):
+                return "skip", [f"the package of {cite} is not read"], []
+            bad = pkgname.compare(part, foot, fp["pads"])
+            if not bad:
+                return "ok", [], cites
+            why.append(f"{cite}: {bad[0]}")
+        else:  # vague, or a kind this reader does not know
+            return "skip", [f"{cite}'s package name leaves the land open"], []
+    return "hit", why, cites
 
 
 def _candidates(rec: dict, foot: dict, pads) -> tuple[str, str]:
@@ -687,8 +745,44 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
                 "dnp", "board_only", "exclude_from_bom", "virtual"} & fp["attrs"]:
             continue
         code, mpn, where = part_number(fp)
+        landed = None
         if ref in recs.refs:  # parts.json says what this ref buys
             code, mpn, where = recs.refs[ref][0], None, "parts.json row"
+        elif recs.land:
+            landed = recs.land.of(ref, fp["props"], fp["value"])
+        if landed and landed["kind"] == "misfit":
+            # land_batch found no maker listing of the part whose package
+            # these pads fit: judged here against each listing it read
+            verdict, why_not, cites = misfit_verdict(landed, fp)
+            if verdict == "skip":
+                landed = None  # not firm: the part is looked up as before
+            else:
+                named = landed["key"].removeprefix("mpn:")
+                judged.append({"ref": ref, "named": named,
+                               "from": f"{landed['field']}; landing's listings",
+                               "package": "; ".join(cites),
+                               "footprint": fp["fpid"], "ok": verdict == "ok"})
+                if verdict != "ok":
+                    viols.append(checklib.violation(
+                        SCRIPT, "error", fp["at"], fp["layer"], None, [ref],
+                        f"{ref} is {named} (the part number from its "
+                        f"{landed['field']}), but its footprint {fp['fpid']} "
+                        f"fits none of the maker's listings of it that "
+                        f"land_batch read ({landed['gate']}): "
+                        f"{'; '.join(why_not)}. Fix: the footprint of the "
+                        "package bought, or the part number of a listing "
+                        "whose package fits these pads",
+                        SCRIPT, kind="footprint_package_mismatch",
+                        footprint=fp["fpid"], package="; ".join(cites),
+                        part=named, part_from=f"{landed['field']}; landing",
+                        reasons=why_not, listings=cites))
+                continue
+        if landed and not _landed_reads(landed["package"]):
+            landed = None  # a package name not read: looked up as before
+        if landed:
+            # landing read this part's datasheet: its package, not one
+            # looked up again by name, is what the footprint is held to
+            code, mpn, where = None, landed["mpn"], landed["field"]
         kind = (re.match(r"[A-Z]+", ref.upper()) or [""])[0]
         cl = None
         if kind in ("C", "R"):
@@ -711,7 +805,7 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
                         SCRIPT, kind="passive_case_limit", case=cl["case"],
                         value=fp["value"], stated=cl["stated"],
                         limit=cl["limit"], unit=unit))
-        if not code and not mpn and kind in ("C", "R"):
+        if not landed and not code and not mpn and kind in ("C", "R"):
             # a passive with no part number is judged against its case:
             # the case its Value names, and the value the case can hold
             stated, src = stated_case(fp)
@@ -746,7 +840,11 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
         if not code and not mpn:
             skip("no part number on the footprint")
             continue
-        if code:
+        if landed:
+            rec, why = {"package": landed["package"],
+                        "model": landed["mpn"], "description": "",
+                        "source": landed["source"]}, ""
+        elif code:
             rec, why = recs.by_code(code), "no record of the code" + (
                 "" if recs.live else " (--live asks JLC)")
         else:
@@ -955,6 +1053,10 @@ def run(argv=None):
                     help="ask JLC for codes and MPNs the files don't give")
     ap.add_argument("--cache", default=str(CACHE),
                     help="where --live answers are kept ('' for none)")
+    ap.add_argument("--land", help="a land_batch output dir (report.json "
+                    "and ext/): a part it landed is held to the package it "
+                    "read, and one it refused because no maker listing's "
+                    "package fits the pads is a finding")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -966,7 +1068,8 @@ def run(argv=None):
     codes, refs = parts_json_records(parts)
     recs = Records(codes, lcsc_packages.load(), args.live,
                    Path(args.cache) if args.cache else None, refs=refs,
-                   part_recs=part_records(parts))
+                   part_recs=part_records(parts),
+                   land=landing.Landing(args.land) if args.land else None)
     viols, facts = check(pcb, recs)
     return checklib.report(SCRIPT, pcb, viols, **facts), args.out
 

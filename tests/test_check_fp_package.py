@@ -976,3 +976,161 @@ def test_fk_on_a_footprint_with_no_can_is_not_judged(tmp_path):
     assert viols == [] and facts["judged"] == 0
     assert facts["not_judged"] == {
         "the footprint's name gives no can size": 1}, facts
+
+
+# ---------------------------------------------------------------- --land
+# what land_batch.py read for the board's parts (lib/landing.py): a part it
+# kept is held to the package it landed, one it refused as a misfit is
+# judged against the maker listings it read
+
+import landing  # noqa: E402
+
+
+def land_dir(tmp_path, parts=(), ext=None):
+    d = tmp_path / "land"
+    (d / "ext").mkdir(parents=True)
+    (d / "report.json").write_text(json.dumps({"parts": list(parts)}),
+                                   encoding="utf-8")
+    for stem, rec in (ext or {}).items():
+        (d / "ext" / f"{stem}.json").write_text(json.dumps(rec), encoding="utf-8")
+    return landing.Landing(d)
+
+
+def run_landed(pcb, land, live=False, fetch=None):
+    recs = cfp.Records({}, {}, live, None, fetch, refs={}, land=land)
+    return cfp.check(pcb, recs)
+
+
+@pytest.mark.parametrize("value,want", [
+    ("LDO, AP2112K-3.3", "AP2112K-3.3"),
+    ("Op Amp, MCP6002-I/SN", "MCP6002-I/SN"),
+    ("100nF, 50V", ""),            # a component value, not a part number
+    ("3.3V, 500mA", ""),           # the "type word" has a digit
+    ("LDO AP2112K-3.3", ""),       # no comma: Value read as before
+    ("Cap, 10uF", ""),
+])
+def test_typed_value(value, want):
+    assert landing.typed_value(value) == want
+
+
+def test_typed_value_part_number_is_looked_up(tmp_path):
+    # planted: "LDO, AP2112K-3.3" on SOT-23 pads, JLC lists it SOT-23-5;
+    # before, the comma left the footprint "no part number"
+    fetch = jlc([row("C51118", "AP2112K-3.3", "SOT-23-5")])
+    bad = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23",
+                                     "LDO, AP2112K-3.3", pads=3))
+    viols, _ = run(bad, live=True, fetch=fetch)
+    assert "AP2112K-3.3" in fetch.asked
+    assert [(v["kind"], v["severity"]) for v in viols] == [
+        ("footprint_package_mismatch", "warning")]
+    # quiet twin: the same Value on SOT-23-5 pads
+    ok = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23-5",
+                                   "LDO, AP2112K-3.3", pads=5))
+    viols, facts = run(ok, live=True, fetch=fetch)
+    assert viols == [] and facts["judged"] == 1
+
+
+AP_EXT = {"AP2112K-3.3": {"mpn": "AP2112K-3.3TRG1", "lcsc": "C51118",
+                          "source_pdf": "AP2112.pdf",
+                          "land_pattern": {"package": "SOT-23-5", "pad_count": 5}}}
+
+
+def test_landed_package_judges_a_footprint_with_no_part_number_field(tmp_path):
+    # planted: no MPN or LCSC field, JLC asked nothing; landing kept
+    # AP2112K-3.3 as a SOT-23-5 from its datasheet, the footprint is SOT-23
+    land = land_dir(tmp_path, [{"key": "mpn:AP2112K-3.3", "status": "kept"}],
+                    AP_EXT)
+    bad = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23",
+                                    "LDO, AP2112K-3.3", pads=3))
+    fetch = jlc([])
+    viols, facts = run_landed(bad, land, live=True, fetch=fetch)
+    assert [(v["kind"], v["severity"]) for v in viols] == [
+        ("footprint_package_mismatch", "warning")]  # keyed by the Value
+    assert "ext/AP2112K-3.3.json" in viols[0]["msg"]
+    assert fetch.asked == [] and facts["judged"] == 1
+    ok = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23-5",
+                                   "LDO, AP2112K-3.3", pads=5))
+    viols, facts = run_landed(ok, land, live=True, fetch=fetch)
+    assert viols == [] and facts["judged"] == 1
+
+
+def test_landing_wins_over_a_jlc_lookup_that_disagrees(tmp_path):
+    # JLC's row for the name says SOT-23 (another maker's part of the
+    # name); landing read the bought part's datasheet: SOT-23-5 pads quiet
+    land = land_dir(tmp_path, [{"key": "mpn:AP2112K-3.3", "status": "kept"}],
+                    AP_EXT)
+    fetch = jlc([row("C9", "AP2112K-3.3", "SOT-23")])
+    pcb = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23-5",
+                                    "AP2112K-3.3", pads=5))
+    viols, _ = run(pcb, live=True, fetch=fetch)
+    assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
+    viols, facts = run_landed(pcb, land, live=True, fetch=fetch)
+    assert viols == [] and facts["judged"] == 1
+
+
+def test_landing_not_kept_or_package_not_read_is_looked_up_as_before(tmp_path):
+    ext = {"AP2112K-3.3": {**AP_EXT["AP2112K-3.3"],
+                           "land_pattern": {"package": "SMD,3x3mm"}}}
+    fetch = jlc([row("C51118", "AP2112K-3.3", "SOT-23-5")])
+    pcb = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23",
+                                    "AP2112K-3.3", pads=3))
+    for parts, ex in (([{"key": "mpn:AP2112K-3.3", "status": "refused"}], AP_EXT),
+                      ([{"key": "mpn:AP2112K-3.3", "status": "kept"}], ext)):
+        viols, _ = run_landed(pcb, land_dir(tmp_path / str(len(fetch.asked)),
+                                            parts, ex), live=True, fetch=fetch)
+        assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
+        assert "landing" not in viols[0]["msg"]
+
+
+def _misfit(listings):
+    return [{"key": "mpn:AD724", "status": "refused",
+             "gate": "other:suffix_footprint_misfit",
+             "why": "1 maker listing read by its part-number grammar, none "
+                    "in a package its footprint fits", "listings": listings}]
+
+
+AD724_SOIC = [{"mpn": "AD724JRZ", "lcsc": "C33", "package": "SOIC-16-300mil",
+               "by": "name"}]
+
+
+def test_misfit_gate_is_a_finding(tmp_path):
+    # planted: AD724 on TSSOP-16 pads, every maker listing an SOIC
+    # (land_batch refused it: other:suffix_footprint_misfit); before, it
+    # was only a landing blocker and this check skipped it
+    land = land_dir(tmp_path, _misfit(AD724_SOIC))
+    bad = board(tmp_path, footprint("U1", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm",
+                                    "AD724", pads=16))
+    viols, facts = run_landed(bad, land)
+    assert [(v["kind"], v["severity"]) for v in viols] == [
+        ("footprint_package_mismatch", "error")]
+    assert viols[0]["listings"] == ["AD724JRZ (C33, SOIC-16-300mil)"]
+    assert "suffix_footprint_misfit" in viols[0]["msg"]
+    assert facts["judged"] == 1
+    # quiet twin: the same part on SOIC pads
+    ok = board(tmp_path, footprint("U1", "Package_SO:SOIC-16W_7.5x10.3mm_P1.27mm",
+                                   "AD724", pads=16))
+    viols, facts = run_landed(ok, land)
+    assert viols == [] and facts["judged"] == 1
+
+
+@pytest.mark.parametrize("listings", [
+    [],                                                       # none written
+    [{**AD724_SOIC[0], "package": "MSOP-16", "by": "vague"}],  # land open
+    [{**AD724_SOIC[0], "by": "drawing", "drawing": "R-16", "off": {}}],
+])
+def test_misfit_not_firm_is_not_a_finding(tmp_path, listings):
+    land = land_dir(tmp_path, _misfit(listings))
+    pcb = board(tmp_path, footprint("U1", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm",
+                                    "AD724", pads=16))
+    viols, _ = run_landed(pcb, land)
+    assert viols == []
+
+
+def test_misfit_drawing_listing_cites_what_is_off(tmp_path):
+    fpid = "Package_SO:TSSOP-16_4.4x5mm_P0.65mm"
+    li = [{**AD724_SOIC[0], "by": "drawing", "drawing": "R-16",
+           "off": {fpid: "pitch 0.65 mm, the drawing's 1.27 mm"}}]
+    land = land_dir(tmp_path, _misfit(li))
+    viols, _ = run_landed(board(tmp_path, footprint("U1", fpid, "AD724",
+                                                    pads=16)), land)
+    assert len(viols) == 1 and "the drawing's 1.27 mm" in viols[0]["msg"]

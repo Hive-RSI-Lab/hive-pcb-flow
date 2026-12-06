@@ -388,6 +388,9 @@ def value_listing(value: str, store: Path, table: Path | None = None,
     kept, why = by_footprint(rows, footprints)
     if not kept:
         info["gate"] = "other:package_footprint_misfit"
+        info["listings"] = [{"mpn": r.get("mpn"), "lcsc": r.get("lcsc"),
+                             "package": r.get("package"), "by": "name"}
+                            for r in rows]
         return None, (f"{len(rows)} JLC listings have "
                       + ("exactly that MPN" if norm(rows[0].get("mpn")) == norm(value)
                          else "that MPN with a packing code")
@@ -667,10 +670,15 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
     # package name, as before the outlines (#1758): no drawing is no
     # reason to refuse a listing the name reads and the footprint fits
     fits, drawn, undrawn, misfit = set(), {}, {}, []
+    listed = []  # each listing as judged, for check_fp_package (--land)
     pads = bool(lands) and all(xy for _, xy in lands)
     for h, _ in rows:
         pkg, owhy = maker_outline(value, h)
+        li = {"mpn": h.get("mpn"), "lcsc": h.get("lcsc"),
+              "package": h.get("package")}
+        listed.append(li)
         if pkg is None:
+            li["by"] = "name"
             if owhy:
                 undrawn[id(h)] = owhy
                 # the name stands in for the drawing only when it fixes the
@@ -679,18 +687,25 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
                 # SOIC pads or any no-lead body, so it is not a fit
                 vague = _name_leaves_land_open(h.get("package") or "")
                 if vague:
+                    li["by"] = "vague"
                     misfit.append(f"{norm_rest(value, h)}: {owhy}, and its "
                                   f"package name {vague}")
                     continue
             if by_footprint([h], footprints)[0]:
                 fits.add(id(h))
         elif pads:
-            w = next((w for fp, xy in lands if (w := land_fit(pkg, fp, xy))), "")
+            off: dict[str, str] = {}
+            for fp, xy in lands:  # a copy off makes its footprint off
+                off[fp] = off.get(fp) or land_fit(pkg, fp, xy)
+            li.update(by="drawing", drawing=pkg["name"], off=off)
+            w = next((w for w in li["off"].values() if w), "")
             if w:
                 misfit.append(f"{norm_rest(value, h)}: {w}")
             else:
                 fits.add(id(h))
                 drawn[id(h)] = pkg
+        else:
+            li["by"] = "drawing"
     # a drawn listing with no pads to fit it to may be the part: nothing
     # is taken, even when another listing's name fits
     if not pads and any(maker_outline(value, h)[0] for h, _ in rows):
@@ -699,6 +714,7 @@ def grammar_listing(value: str, hits: list[dict], footprints: list[tuple[str, in
     cores = sorted({c for h, c in rows if id(h) in fits})
     if not cores:
         info["gate"] = "other:suffix_footprint_misfit"
+        info["listings"] = listed
         return None, (f"{len(rows)} maker "
                       + ("listing" if len(rows) == 1 else "listings")
                       + " read by its part-number grammar, none in a package its "
@@ -1491,7 +1507,11 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
             if hit is None:
                 return None, {**rep, "status": "not one listing for its Value",
                               "gate": info.get("gate") or "other:not_one_listing",
-                              "why": vwhy}
+                              "why": vwhy,
+                              # the listings a misfit gate judged, for
+                              # check_fp_package --land to cite
+                              **({"listings": info["listings"]}
+                                 if "listings" in info else {})}
             if vwhy:
                 rep["package_from"] = vwhy
             code = packing_suffix(key[4:], hit)
