@@ -5,6 +5,7 @@ functions, so sim_board.py and eng_calc.py give the same number every time
 and a test pins each one to a worked example:
 
   parse_value         "4k7" -> 4700, "2.2uF" -> 2.2e-6, "100R" -> 100,
+                      "0805,R4K7" -> 4700 (case code skipped), "R47" -> 0.47,
                       "10uH 8A" -> 1e-5 (first token); "1M" is mega here
   part_value          parse_value plus a package code ("0805,C0.1"), and a
                       bare number on a capacitor in uF ("0.1" -> 1e-7)

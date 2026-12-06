@@ -126,6 +126,10 @@ def num(text: str) -> float:
     s = str(text).strip()
     if s.endswith("%"):
         return float(s[:-1]) / 100.0
+    try:
+        return float(s)  # a plain number, even one shaped like "1206"
+    except ValueError:
+        pass
     for cand in (s, s[:-1] if s[-1:] in "VAWs" else None):
         v = engcalc.parse_value(cand) if cand else None
         if v is not None:
