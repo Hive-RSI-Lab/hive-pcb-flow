@@ -412,6 +412,7 @@ PIN_REQUIREMENTS = HERE.parent / "reference" / "pin_requirements.yaml"
 PIN_STATES = HERE.parent / "reference" / "pin_states.yaml"
 MCU_PINS = HERE.parent / "reference" / "mcu_pins.yaml"
 IO_SUPPLY = HERE.parent / "reference" / "io_supply.yaml"
+IO_GROUPS = HERE.parent / "reference" / "io_groups.yaml"
 I2C_ADDRESSES = HERE.parent / "reference" / "i2c_addresses.yaml"
 BUS_LOAD = HERE.parent / "reference" / "bus_load.yaml"
 PIN_LEAKAGE = HERE.parent / "reference" / "pin_leakage.yaml"
@@ -4997,6 +4998,12 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                   or {}).get("parts") or []
     except (OSError, ImportError):
         io_sup = []
+    try:
+        import yaml  # noqa: PLC0415
+        io_grp = (yaml.safe_load(IO_GROUPS.read_text(encoding="utf-8"))
+                  or {}).get("parts") or []
+    except (OSError, ImportError):
+        io_grp = []
     h = {"norm_pin": _norm_pin, "part_kind": _part_kind,
          "parse_value": engcalc.parse_value, "is_ground": _is_ground_name,
          "base_type": _base_type, "spec_matches": _spec_matches,
@@ -5079,7 +5086,7 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
         ps = "; ".join(
             f"{m['ref']} ({comps.get(m['ref'], {}).get('value')}) "
             f"{m.get('pinfunction')} (pin {m['pin']}"
-            f"{', by its package pin table' if m.get('by_table') else ''}"
+            f"{_by_table_note(m)}"
             f") {what[mode]}"
             for m, _s, mode in hit["pins"])
         v("error", "latch_enable_held", hit["net"],
@@ -5100,7 +5107,8 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
         val = comps.get(m["ref"], {}).get("value")
         v("warning" if hit["by_name"] else "error", "latch_enable_polarity",
           hit["net"], [m["ref"]],
-          f"{m['ref']} ({val}) {m.get('pinfunction')} (pin {m['pin']}) "
+          f"{m['ref']} ({val}) {m.get('pinfunction')} (pin {m['pin']}"
+          f"{_by_table_note(m)}) "
           f"takes data while it is {hit['want']}, but '{hit['net']}' "
           f"asserts {hit['got']} ({hit['why']}) with no inverter between: "
           f"the latch is open while the line is idle and shuts as the "
@@ -5141,18 +5149,22 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
           f"{head}: {what}. {fix}", kind_of=hit["kind"])
     tables = {"io_levels": io_table, "pin_abs_max": abs_table,
               "pin_leakage": pl_specs, "io_tolerance": tol,
-              "io_supply": io_sup}
+              "io_supply": io_sup, "io_groups": io_grp}
     vt_tables = {"io_levels": io_table,
                  "pin_abs_max": _verified_only(abs_table),
                  "pin_leakage": _verified_only(pl_specs),
-                 "io_tolerance": _verified_only(tol), "io_supply": io_sup}
+                 "io_tolerance": _verified_only(tol), "io_supply": io_sup,
+                 "io_groups": _verified_only(io_grp)}
     ok = {(x["rule"], x.get("driver"), x["receiver"], x.get("net"))
           for x in sd.domains(nets, comps, comp_pins, rails, h, vt_tables)
-          if "checked" not in x}
+          if "checked" not in x and "not_judged" not in x}
     dom = 0
     for hit in sd.domains(nets, comps, comp_pins, rails, h, tables):
         if "checked" in hit:
             dom = hit["checked"]
+            continue
+        if "not_judged" in hit:
+            not_judged.append(hit["not_judged"])
             continue
         src = ""
         if hit.get("row"):
@@ -5219,6 +5231,17 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                nets=hit["nets"], driver_v=hit["vd"], vih_v=hit["limit"],
                driver=d, receiver=r)
     return pol, dom, latch, latch_drive, cross_drive
+
+
+def _by_table_note(m: dict) -> str:
+    """', by its package pin table' for a latch pin placed by the pin
+    table, with the name the symbol gives it when it has one."""
+    if not m.get("by_table"):
+        return ""
+    named = m.get("as_named") or ""
+    return (f", named '{named}' on its symbol, by its package pin table"
+            if named and named != m.get("pin") else
+            ", by its package pin table")
 
 
 def audit(parsed: dict, constraints: dict,

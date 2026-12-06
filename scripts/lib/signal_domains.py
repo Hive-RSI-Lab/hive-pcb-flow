@@ -25,19 +25,25 @@ Active level (polarity):
    low never updates), 74x259 LE while low; a 74x595 RCLK or a 74x165 ~PL
    has to move, so held either way is a fault. A pin named like one (LE,
    STB, STROBE, RCLK, XLAT...) on a part not in the table is not_judged.
-   A table part with numbers only for pin names is read by its package's
-   pin table (_LATCH_PINOUTS), else listed in not_judged as 'no pin names'.
+   A table part none of whose pin names is one its family uses (numbers
+   only, or an odd name such as 'STB' for a 573's LE) is read by its
+   package's pin table (_LATCH_PINOUTS), else listed in not_judged: its
+   latch pin can't be placed, never skipped without a word.
  - latch_enable_polarity: a latch's level-sensitive enable or load pin
    (_LATCH_ASSERT: 573 LE high, 259 ~LE low, 165 ~PL low, 4094 STR high)
    driven by a line asserting at the other level with no inverter between
    (an active-low ~{CS} into an active-high LE). The line's level is its
-   driving pin's, turned over through a traced 74x04/14/00/02 gate; a
-   port, GPIO or register output is set by firmware and quiet; a driver
-   of unknown level is not_judged. Edge pins (595 RCLK) aren't judged.
+   driving pin's, turned over through a traced inverting gate (_GATES:
+   74x04/14/00/02/10/20/27/30, CD4002/4012...); a port, GPIO or register
+   output is set by firmware and quiet; a driver of unknown level is
+   not_judged. Edge pins (595 RCLK) aren't judged. A latch-named pin on a
+   74/4000-series part not in _LATCHES driven by a line of known level is
+   not_judged: the part's enable level isn't known.
  - drive_level_mismatch: a control output of one kind whose level is
    known (~{ALERT}, ~{INT}, ~{FAULT}, PG) reaching a control input of
    another kind (EN, RESET, RUN, CS) directly, through a buffer, or
-   through a gate in _GATES (74x00/02/04/08/14/32/86, 1G singles, CD40xx)
+   through a gate in _GATES (74x00/02/04/08/14/32/86, 3-input 10/11/27,
+   4-input 20/21/4002, 8-input 30, 1G singles, CD40xx)
    traced input to output, so it asserts at the wrong level or under the
    wrong combination (an AND where the input needs any one of its
    sources). A gate the table doesn't know is not_judged.
@@ -74,8 +80,12 @@ A part's I/O rail is the io_levels.yaml driver row's supply, an
 io_supply.yaml row, a row's own supply regex, the rails of pins named as
 the I/O supply (VIO, VDDIO, VCCIO, IOVDD, OVDD, VCCO, VDDQ, VL), and on a
 translator (VCCA and VCCB) the A or B side; else the one rail of known
-volts on its other supply pins. A part whose supply pins sit on rails of
-different volts, or of unknown volts, is not judged. A pair rule 19
+volts on its other supply pins. A part listed in io_groups.yaml takes,
+for each I/O pin, the rail of its group's supply pin. One whose I/O supply
+pins sit on rails of different volts with no such row (bank-numbered
+VDDIO2 counts the main VDD as its first bank) is listed in not_judged ("I/O
+on several rails"); one whose supply pins sit on rails of unknown volts
+is not judged. A pair rule 19
 (io_overvoltage) already judges, both parts in io_levels.yaml, is left to
 it. A receiver with no row whose rail the driver's exceeds by more than
 0.5 V is listed in not_judged, never reported as a fault.
@@ -604,8 +614,9 @@ _LATCH_NAMES = {"LE", "STB", "STR", "STROBE", "LATCH", "LAT", "RCLK",
                 "RCK", "STCP", "XLAT"}
 
 
-# a part above whose pins come through with numbers only (a custom
-# library the netlist carries no pin names for): where the family's
+# a part above none of whose pins carries a name its family uses
+# (numbers only from a custom library, or an odd name for the latch
+# pin): where the family's
 # pinout is the same in every leaded package, the latch pin by number,
 # from the datasheet's pin table, keyed on the footprint's pin count.
 # (family, pin count, {pin number: name}); another package is not judged
@@ -614,6 +625,9 @@ _LATCH_PINOUTS = (
     (re.compile(_FAM + r"166(?![0-9])"), 16, {"15": "PE"}),
     (re.compile(_FAM + r"595(?![0-9])"), 16, {"12": "RCLK"}),
     (re.compile(_FAM + r"(?:373|573)(?![0-9])"), 20, {"11": "LE"}),
+    (re.compile(_FAM + r"259(?![0-9])"), 16, {"14": "LE"}),
+    (re.compile(r"(?<![0-9])(?:74[A-Z]{0,6}|CD|HEF|MC1|NLV)?4094"
+                r"(?![0-9])"), 16, {"1": "STR"}),
 )
 _LEADED = re.compile(r"^(?:P?DIP|SOIC|SO|SOP|SSOP|TSSOP|QSOP)(\d+)$")
 
@@ -670,6 +684,43 @@ def _latch_stem(func, names):
     return None
 
 
+def _latch_by_table(nets, comps, comp_pins):
+    """({ref: {pin number: name}}, [(ref, comp, nameless)]) for listed
+    latch parts none of whose pin names is one the family uses: the
+    latch pin by the package's pin table, else the part is listed as one
+    whose latch pin can't be placed."""
+    by_pin, unplaced = {}, []
+    for ref, comp in sorted(comps.items()):
+        fam = _latch_family(comp)
+        pins = comp_pins.get(ref, {})
+        if fam is None or not pins:
+            continue
+        named = False
+        for pnum, net in pins.items():
+            m = next((x for x in nets.get(net, []) if x["ref"] == ref
+                      and x["pin"] == pnum), {})
+            if _latch_stem(m.get("pinfunction") or "", fam[0]):
+                named = True
+                break
+        if named:
+            continue
+        table = _latch_pinout(comp)
+        if table is None:
+            unplaced.append((ref, comp, _nameless(ref, nets, comp_pins)))
+        else:
+            by_pin[ref] = table
+    return by_pin, unplaced
+
+
+def _by_table(ms, by_pin):
+    """MS with each pin BY_PIN places renamed by its package pin table,
+    its symbol name kept as 'as_named'."""
+    return [dict(m, pinfunction=by_pin[m["ref"]][m["pin"]],
+                 pintype="input", by_table=True,
+                 as_named=m.get("pinfunction") or "")
+            if m["pin"] in by_pin.get(m["ref"], {}) else m for m in ms]
+
+
 def _held(net, ms, rails, h, comp_pins):
     """(level, how, pulls) a net sits at with nothing able to drive it:
     tied to a rail or ground, or held by pull resistors to one side with
@@ -713,28 +764,22 @@ def latch_enables(nets, comps, comp_pins, rails, h):
     update. {'not_judged': msg} for a held latch-named pin on a part whose
     active level isn't known; the last item is {'checked': n}."""
     checked = 0
-    # a table part with numbers only for pin names: its latch pin by the
-    # package's pin table, else listed, never skipped without a word
-    by_number = {}
-    for ref, comp in sorted(comps.items()):
-        if _latch_family(comp) is None or not _nameless(ref, nets,
-                                                        comp_pins):
-            continue
-        pins = _latch_pinout(comp)
-        if pins is None:
-            yield {"not_judged":
-                   f"latch_enable_held on {ref} ({comp.get('value')}): no "
-                   f"pin names - its pins come through with numbers only "
-                   f"and there is no pin table here for its package "
-                   f"({comp.get('footprint') or 'no footprint'}), so its "
-                   f"latch or load pin isn't judged"}
-            continue
-        by_number[ref] = pins
+    # a table part none of whose pin names its family uses: its latch pin
+    # by the package's pin table, else listed, never skipped without a
+    # word (one line here for latch_enable_polarity too)
+    by_pin, unplaced = _latch_by_table(nets, comps, comp_pins)
+    for ref, comp, nameless in unplaced:
+        why = ("no pin names - its pins come through with numbers only"
+               if nameless else "none of its pin names is one its "
+               "family's datasheet uses for the latch or load pin")
+        yield {"not_judged":
+               f"latch_enable_held and latch_enable_polarity on {ref} "
+               f"({comp.get('value')}): {why}, and there is no pin table "
+               f"here for its package "
+               f"({comp.get('footprint') or 'no footprint'}), so its "
+               f"latch or load pin can't be placed and isn't judged"}
     for net, ms in sorted(nets.items()):
-        ms = [dict(m, pinfunction=by_number[m["ref"]][m["pin"]],
-                   pintype="input", by_table=True)
-              if m["pin"] in by_number.get(m["ref"], {}) else m
-              for m in ms]
+        ms = _by_table(ms, by_pin)
         bad, unknown = [], []
         for m in ms:
             ref = m["ref"]
@@ -784,7 +829,9 @@ _DRIVE_STEMS = {"LE", "ALE", "STB", "STROBE", "STR", "LATCH", "LAT", "LD",
                 "LOAD", "PL", "PE", "SLOAD", "XLAT", "RCLK", "RCK"}
 # an inverting gate's output pin -> its input pins, by pin number, for a
 # 14-pin hex inverter (04, 05, 06, 14), quad NAND (00) and NOR (02), and
-# a single-gate inverter (1G04, 1G14: A pin 2, Y pin 4)
+# a single-gate inverter (1G04, 1G14: A pin 2, Y pin 4); _driver_level
+# reads an inverting gate in _GATES (3, 4 and 8-input too) first, and
+# this where _GATES doesn't place the part
 _INV_GATES = (
     (re.compile(r"74\w*?1G(?:U?04|06|14)\b", re.I), {"4": ("2",)}),
     (re.compile(r"74\w*?(?:U04|04|05|06|14)\b", re.I),
@@ -847,12 +894,17 @@ def _driver_level(m, comps, nets, comp_pins, rails, h, groups, depth):
     comp = comps.get(ref, {})
     val = f"{comp.get('value') or ''} {(comp.get('libsource') or ('', ''))[1]}"
     func = m.get("pinfunction") or ""
-    if _INVERTING.search(val):
+    gate = _gate_of(comp)
+    inv_gate = gate is not None and gate[0] in ("not", "nand", "nor")
+    if inv_gate or _INVERTING.search(val):
         ins = None
-        for pat, gates in _INV_GATES:
-            if pat.search(val):
-                ins = gates.get(m["pin"])
-                break
+        if inv_gate:
+            ins = _gate_inputs(ref, m["pin"], func, gate[1], nets, comp_pins)
+        else:
+            for pat, gates in _INV_GATES:
+                if pat.search(val):
+                    ins = gates.get(m["pin"])
+                    break
         if ins is None or depth > 1:
             return None, f"{ref} ({comp.get('value')}) inverts, and which " \
                 f"input pin feeds pin {m['pin']} isn't known here"
@@ -936,10 +988,18 @@ def latch_drive_levels(nets, comps, comp_pins, rails, h):
                                   h["parse_value"], h["part_kind"],
                                   h["is_ground"])
     checked = 0
+    by_pin, _unplaced = _latch_by_table(nets, comps, comp_pins)
     for net, ms in sorted(nets.items()):
+        ms = _by_table(ms, by_pin)
         for m in ms:
+            if h["part_kind"](m["ref"]) in ("R", "C", "L"):
+                continue
             fam = _latch_family(comps.get(m["ref"], {}))
-            if fam is None or h["part_kind"](m["ref"]) in ("R", "C", "L"):
+            if fam is None:
+                nj = _unlisted_latch(net, m, ms, comps, nets, comp_pins,
+                                     rails, h, groups)
+                if nj:
+                    yield {"not_judged": nj}
                 continue
             stem = _latch_stem(m.get("pinfunction") or "", fam[0])
             want = fam[2].get(stem) if stem else None
@@ -967,6 +1027,34 @@ def latch_drive_levels(nets, comps, comp_pins, rails, h):
     yield {"checked": checked}
 
 
+# a 74 or 4000-series logic part: one not in _LATCHES with a latch-named
+# input is a latch whose enable level the table doesn't know
+_LOGIC_PART = re.compile(_FAM + r"\d{2,}|(?<![0-9A-Z])(?:CD|HEF|MC1)4\d{3}")
+
+
+def _unlisted_latch(net, m, ms, comps, nets, comp_pins, rails, h, groups):
+    """A not_judged line for a latch-named input on a logic part
+    _LATCHES doesn't list, driven by a line of known level; else None."""
+    comp = comps.get(m["ref"], {})
+    val = " ".join(str(x or "") for x in (
+        comp.get("value"), (comp.get("libsource") or ("", ""))[1])).upper()
+    if not _LOGIC_PART.search(val) or \
+            h["base_type"](m.get("pintype")) != "input" or \
+            not _latch_stem(m.get("pinfunction") or "", _LATCH_NAMES):
+        return None
+    if _held(net, ms, rails, h, comp_pins) is not None or \
+            net.startswith("unconnected-"):
+        return None
+    lv, why = _line_level(net, {m["ref"]}, comps, nets, comp_pins, rails,
+                          h, groups)
+    if lv not in ("low", "high"):
+        return None
+    return (f"latch_enable_polarity on {net}: {m['ref']} "
+            f"({comp.get('value')}) {m.get('pinfunction')} (pin {m['pin']}) "
+            f"is driven by a line asserting {lv} ({why}), but no row says "
+            f"the part's enable level, so whether it matches isn't known")
+
+
 # ------------------------------------------- a control input's driver level
 
 # a logic gate: (part pattern, function, {output pin: input pins}). A
@@ -985,6 +1073,19 @@ _HEX = {"2": ("1",), "4": ("3",), "6": ("5",), "8": ("9",), "10": ("11",),
         "12": ("13",)}
 _SOT_2IN = {"4": ("1", "2")}
 _SOT_1IN = {"4": ("2",)}
+# 14-pin triple 3-input (74x10 NAND, 11 AND, 27 NOR): 1A 1, 1B 2, 1C 13,
+# 1Y 12; 2A-2C 3-5, 2Y 6; 3A-3C 9-11, 3Y 8 (TI SN74HC10 SCLS087,
+# SN74HC11 SCLS088, SN74HC27 SCLS089)
+_TRIPLE3 = {"12": ("1", "2", "13"), "6": ("3", "4", "5"),
+            "8": ("9", "10", "11")}
+# 14-pin dual 4-input (74x20 NAND, 21 AND): 1A-1D 1 2 4 5, 1Y 6; 2A-2D
+# 9 10 12 13, 2Y 8 (TI SN74HC20 SCLS090, SN74HC21 SCLS091)
+_DUAL4 = {"6": ("1", "2", "4", "5"), "8": ("9", "10", "12", "13")}
+# 14-pin dual 4-input CMOS (CD4012 NAND, CD4002 and 74HC4002 NOR): 1Y 1,
+# 1A-1D 2-5; 2A-2D 9-12, 2Y 13 (TI CD4002B/CD4012B SCHS015, NXP 74HC4002)
+_DUAL4_CMOS = {"1": ("2", "3", "4", "5"), "13": ("9", "10", "11", "12")}
+# 14-pin 8-input NAND (74x30): A-H 1-6, 11, 12; Y 8 (TI SN74HC30 SCLS093)
+_OCT8 = {"8": ("1", "2", "3", "4", "5", "6", "11", "12")}
 _GATES = [(re.compile(p, re.I), f, mp) for p, f, mp in (
     (r"74\w*?1G(?:U04|04|06|14)", "not", _SOT_1IN),
     (r"74\w*?1G(?:07|17|34|125|126)", "buf", _SOT_1IN),
@@ -1000,6 +1101,15 @@ _GATES = [(re.compile(p, re.I), f, mp) for p, f, mp in (
     (r"74[A-Z]*32(?:[A-Z]{1,4}\d?)?\b", "or", _QUAD),
     (r"74[A-Z]*86(?:[A-Z]{1,4}\d?)?\b", "xor", _QUAD),
     (r"74[A-Z]*02(?:[A-Z]{1,4}\d?)?\b", "nor", _QUAD_NOR),
+    (r"74[A-Z]*10(?:[A-Z]{1,4}\d?)?\b", "nand", _TRIPLE3),
+    (r"74[A-Z]*11(?:[A-Z]{1,4}\d?)?\b", "and", _TRIPLE3),
+    (r"74[A-Z]*27(?:[A-Z]{1,4}\d?)?\b", "nor", _TRIPLE3),
+    (r"74[A-Z]*20(?:[A-Z]{1,4}\d?)?\b", "nand", _DUAL4),
+    (r"74[A-Z]*21(?:[A-Z]{1,4}\d?)?\b", "and", _DUAL4),
+    (r"74[A-Z]*30(?:[A-Z]{1,4}\d?)?\b", "nand", _OCT8),
+    (r"74[A-Z]*4002(?:[A-Z]{1,4}\d?)?\b", "nor", _DUAL4_CMOS),
+    (r"\b(?:CD|HEF|MC1)4012", "nand", _DUAL4_CMOS),
+    (r"\b(?:CD|HEF|MC1)4002", "nor", _DUAL4_CMOS),
     (r"\b(?:CD|HEF|MC1)4011", "nand", _QUAD),
     (r"\b(?:CD|HEF|MC1)4001", "nor", _QUAD),
     (r"\b(?:CD|HEF|MC1)4081", "and", _QUAD),
@@ -1374,6 +1484,12 @@ def io_rail(ref, nets, comps, comp_pins, rails, h, tables,
             return (vs.pop(), why)
         return None
 
+    grow = _group_row(comp, h, tables)
+    if grow is not None and func:
+        for g in grow.get("groups") or []:
+            if re.search(g["pins"], func, re.I):
+                return by(g["supply"], f"io_groups.yaml {grow['mpn']}")
+
     for drow in (tables.get("io_levels") or {}).get("drivers") or []:
         if h["spec_matches"](drow, comp):
             r = by(drow["supply"], f"io_levels.yaml {drow['mpn']} supply")
@@ -1408,6 +1524,8 @@ def io_rail(ref, nets, comps, comp_pins, rails, h, tables,
         return by(rf"^(VCC{side}|V{side})$", f"VCC{side}")
     if {"VREF1", "VREF2"} <= names:
         return None
+    if _io_split(funcs, rails):
+        return None  # I/O groups on rails of several levels, no group row
     io = by(r"^" + _IO_SUPPLY_NAME.pattern.lstrip("^"), "I/O supply pin")
     if io:
         return io
@@ -1430,6 +1548,44 @@ def io_rail(ref, nets, comps, comp_pins, rails, h, tables,
     if len(vs) == 1 and not unknown:
         return vs.pop(), "its supply pins"
     return None
+
+
+def _group_row(comp, h, tables):
+    """The reference/io_groups.yaml row for COMP, or None."""
+    for row in tables.get("io_groups") or []:
+        if h["spec_matches"](row, comp):
+            return row
+    return None
+
+
+_BANKED_IO = re.compile(r"^(V\w*IO|VCCO)_?(\d+)$")
+
+
+def _io_split(funcs, rails) -> list[float]:
+    """The levels a part's I/O supply pins sit on when there are several
+    ([] otherwise). FUNCS: {pin: (function, net, type)}. Bank-numbered
+    names that start at 2 or more (VDDIO2 with no VDDIO1) take the main
+    VDD or VCC pins as their first bank, as the datasheets that use them
+    say (VDDIO1 = VDD)."""
+    io = [(f, n) for f, n, _ in funcs.values() if _IO_SUPPLY_NAME.match(f)]
+    vs = {rails[n] for _, n in io if n in rails and rails[n] > 0}
+    banks = [_BANKED_IO.match(f) for f, _ in io]
+    if banks and all(banks) and min(int(b.group(2)) for b in banks) >= 2:
+        vs |= {rails[n] for f, n, _ in funcs.values()
+               if re.match(r"^V(DD|CC)$", f) and n in rails and rails[n] > 0}
+    return sorted(vs) if len(vs) > 1 else []
+
+
+def io_split(ref, nets, comps, comp_pins, rails, h, tables) -> list[float]:
+    """The levels REF's I/O supply pins sit on when there are several and
+    no io_groups.yaml row maps its pins to them ([] otherwise)."""
+    if _group_row(comps.get(ref, {}), h, tables) is not None:
+        return []
+    funcs = {}
+    for pnum, net in comp_pins.get(ref, {}).items():
+        f, m = _pinfunc(nets, ref, pnum, net, h["norm_pin"])
+        funcs[pnum] = (f, net, h["base_type"](m.get("pintype")))
+    return _io_split(funcs, rails)
 
 
 def _tol_row(rows, comp, m, norm, spec_matches, base_type):
@@ -1545,12 +1701,24 @@ def domains(nets, comps, comp_pins, rails, h, tables):
     the last item is {'checked': n} (IC-to-IC pin pairs with both rails
     known)."""
     rail_cache: dict[tuple[str, str | None], tuple | None] = {}
+    split: dict[str, str] = {}
 
     def rail(ref, func):
-        key = (ref, func if _is_translator(ref) else None)
+        per_pin = (_is_translator(ref) or _group_row(
+            comps.get(ref, {}), h, tables) is not None)
+        key = (ref, func if per_pin else None)
         if key not in rail_cache:
             rail_cache[key] = io_rail(ref, nets, comps, comp_pins, rails, h,
                                       tables, func)
+            if rail_cache[key] is None and ref not in split:
+                vs = io_split(ref, nets, comps, comp_pins, rails, h, tables)
+                if vs:
+                    split[ref] = (
+                        f"io_domain_overdrive and io_domain_underdrive on "
+                        f"{ref} ({comps.get(ref, {}).get('value')}): I/O on "
+                        f"several rails ({', '.join(f'{v:g} V' for v in vs)}"
+                        f"), no group row says which pins each one feeds "
+                        f"(reference/io_groups.yaml), so its I/O isn't judged")
         return rail_cache[key]
 
     trans: dict[str, bool] = {}
@@ -1682,4 +1850,6 @@ def domains(nets, comps, comp_pins, rails, h, tables):
                        "net": net, "pull": pref, "rail": prail, "vp": vp,
                        "receiver": rref, "rfunc": rfunc or r["pin"],
                        "vr": vr, "limit": lim, "row": row}
+    for ref in sorted(split):
+        yield {"rule": "io_split", "not_judged": split[ref]}
     yield {"checked": checked}
