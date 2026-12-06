@@ -585,32 +585,40 @@ def test_launcher_fills_layer_widths(tmp_path):
 
 def test_launcher_widths_win_in_krt_024s_per_net_map(tmp_path):
     """KRT 0.24 keeps an explicit --track-width per net and layer
-    (net_layer_widths), which outranks layer_widths: /D0 drew 0.1313 on In2.
-    W's layers win there on the run's config; a later copy keeps its own."""
+    (net_layer_widths, the flag clamped into each net's rule window), which
+    outranks layer_widths: /D0 drew 0.1313 on In2. Under the launcher W's
+    width is what is clamped on W's layers, on every pass KRT makes (its
+    reconcile lap builds the map again), and a power net whose rule sets a
+    0.3 floor keeps it."""
     import subprocess
     (tmp_path / "routing_config.py").write_text(
         "from dataclasses import dataclass, field\n"
         "@dataclass\nclass GridRouteConfig:\n"
         "    track_width: float = 0.2\n"
-        "    layer_widths: dict = field(default_factory=dict)\n"
-        "    net_layer_widths: dict = field(default_factory=dict)\n",
+        "    layer_widths: dict = field(default_factory=dict)\n",
+        encoding="utf-8")
+    (tmp_path / "design_rules.py").write_text(
+        "class DesignRules:\n"
+        "    MIN = {9: 0.3}\n"
+        "    def clamp_track_width(self, net_id, layer, width):\n"
+        "        return max(width, self.MIN.get(net_id, 0.0))\n",
         encoding="utf-8")
     (tmp_path / "route_x.py").write_text(
-        "import json\nfrom dataclasses import replace\n"
-        "from routing_config import GridRouteConfig\n"
-        "a = GridRouteConfig(track_width=0.1313, net_layer_widths={7: "
-        "{'F.Cu': 0.1313, 'In2.Cu': 0.1313, 'B.Cu': 0.1313}})\n"
-        "b = replace(a, net_layer_widths={7: {'In2.Cu': 0.1}})\n"
-        "print(json.dumps([a.net_layer_widths, b.net_layer_widths]))\n",
+        "import json\nfrom design_rules import DesignRules\n"
+        "def lap():\n"
+        "    dr = DesignRules()\n"
+        "    return {n: {l: dr.clamp_track_width(n, l, 0.1313)\n"
+        "                for l in ('F.Cu', 'In2.Cu', 'B.Cu')} for n in (7, 9)}\n"
+        "print(json.dumps([lap(), lap()]))\n",
         encoding="utf-8")
     w = tmp_path / "w.json"
     w.write_text('{"F.Cu": 0.1313, "In2.Cu": 0.1194}', encoding="utf-8")
     cp = subprocess.run([sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"),
                          "--layer-widths", str(w), "route_x.py"], cwd=tmp_path,
                         capture_output=True, text=True, check=True)
-    assert json.loads(cp.stdout) == [
-        {"7": {"F.Cu": 0.1313, "In2.Cu": 0.1194, "B.Cu": 0.1313}},
-        {"7": {"In2.Cu": 0.1}}]
+    want = {"7": {"F.Cu": 0.1313, "In2.Cu": 0.1194, "B.Cu": 0.1313},
+            "9": {"F.Cu": 0.3, "In2.Cu": 0.3, "B.Cu": 0.3}}
+    assert json.loads(cp.stdout) == [want, want]
 
 
 # ------------------------------------------------------------ live

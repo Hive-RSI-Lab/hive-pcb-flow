@@ -1471,14 +1471,15 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
     npth_clearance: the board's min_hole_clearance, passed to the launcher
     (--npth-clearance) so KRT 0.19 keeps tracks that far off NPTH holes,
     not at its flat 0.20 floor; 0 leaves KRT's floor alone.
-    via_in_pad: False (every caller today) keeps KRT's vias off same-net
-    SMD pads. KRT 0.19 never put a via in a pad; KRT 0.24 does by default
-    (pad-centre swap vias, via-in-pad rescue: a 0.5 mm pitch pair went
-    straight down through both pads onto In2), and a via in a pad is a
-    filled via the fab must be asked for (route_finish --via-in-pad-refs,
-    fab_export VIA-FILL.md). So a KRT whose script takes
-    --same-net-pad-clearance gets it at the board clearance unless the
-    caller allows via-in-pad or passes the flag itself."""
+    via_in_pad: False (every caller today, route_auto's KRT finish too)
+    keeps KRT's vias off same-net SMD pads. KRT 0.19 never put a via in a
+    pad; KRT 0.24 does by default (pad-centre swap vias, via-in-pad
+    rescue: a 0.5 mm pitch pair went straight down through both pads onto
+    In2), and a via in a pad is a filled via the fab must be asked for
+    (route_finish --via-in-pad-refs, fab_export VIA-FILL.md). So a KRT
+    whose script takes --same-net-pad-clearance gets it at the board
+    clearance unless the caller allows via-in-pad or passes the flag
+    itself."""
     flags: list[str] = []
     if npth_clearance > 0:
         flags += ["--npth-clearance", f"{npth_clearance:g}"]
