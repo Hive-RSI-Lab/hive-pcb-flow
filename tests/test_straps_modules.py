@@ -14,9 +14,17 @@ import check_straps  # noqa: E402
 
 
 def _board(tmp_path, comps: dict, nets: dict) -> dict:
-    """comps {ref: value}; nets {name: [(ref, pin, pinfunction)]}: the
-    check's JSON for that netlist on an empty board."""
-    c = " ".join(f'(comp (ref "{r}") (value "{v}"))' for r, v in comps.items())
+    """comps {ref: value, or (value, lib_id, footprint)}; nets {name:
+    [(ref, pin, pinfunction)]}: the check's JSON for that netlist on an
+    empty board."""
+    def comp(r, v):
+        v, lib, fp = (v, "", "") if isinstance(v, str) else v
+        lib, part = lib.split(":") if lib else ("", "")
+        return (f'(comp (ref "{r}") (value "{v}")'
+                + (f' (footprint "{fp}")' if fp else "")
+                + (f' (libsource (lib "{lib}") (part "{part}"))' if part
+                   else "") + ")")
+    c = " ".join(comp(r, v) for r, v in comps.items())
     n = []
     for i, (name, nodes) in enumerate(nets.items()):
         nd = " ".join(f'(node (ref "{r}") (pin "{p}") (pinfunction "{f}") '
@@ -312,3 +320,106 @@ def test_pico_2_is_judged_as_an_rp2350(tmp_path):
     assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
     # GPIO26 pulled down holds Q1 off, as on the Pico
     assert "load_on_at_reset" not in _kinds(p)
+
+
+# MCUs found past the start of the Value (a type word first, the family
+# only in the symbol or footprint name), and parts with no row named as such
+
+
+def test_planted_module_after_type_word_gpio15_pulled_up_fails(tmp_path):
+    """Planted fault: "WiFi module ESP-12F" is the ESP-12F, so its GPIO15
+    pulled up is judged (it read as no MCU while only the Value's start
+    was matched)."""
+    p = _esp8266(tmp_path, value="WiFi module ESP-12F", io15_to="+3V3")
+    (v,) = _kinds(p)["strap_level"]
+    assert v["strap"] == "IO15" and v["severity"] == "error"
+    assert p["checked"][0]["mcus"] == ["U1"]
+
+
+def test_module_after_type_word_strapped_right_passes(tmp_path):
+    """Quiet twin: the same module with GPIO15 pulled down."""
+    for value in ("WiFi module ESP-12F", "Module, ESP-12F"):
+        d = tmp_path / str(len(value))
+        d.mkdir()
+        p = _esp8266(d, value=value)
+        assert p["violations"] == [], (value, p["violations"])
+        seen = p["checked"][0]
+        assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+
+
+def test_family_letters_inside_a_longer_word_stay_unmatched(tmp_path):
+    """Quiet twin: a plain part whose Value holds the letters "ESP-12F"
+    inside a longer word is no ESP-12F and no MCU."""
+    p = _board(tmp_path, {"U4": "Buffer PRESP-12F", "R1": "10k"},
+               {"+3V3": [("U4", "5", "VCC"), ("R1", "2", "")],
+                "GND": [("U4", "3", "GND")],
+                "/A": [("U4", "2", "A"), ("R1", "1", "")],
+                "/Y": [("U4", "4", "Y")]})
+    assert p["violations"] == [], p["violations"]
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == []
+    assert p["nothing_to_judge"] == "no MCU on the board"
+
+
+def test_module_found_by_symbol_or_footprint_name(tmp_path):
+    """A Value that names no family: the symbol (lib_id) or the footprint
+    says ESP-12F, and the part has its strap pins, so the planted GPIO15
+    pull-up is judged."""
+    for value in (("WiFi", "RF_Module:ESP-12F", ""),
+                  ("WiFi", "", "RF_Module:ESP-12E")):
+        d = tmp_path / ("lib" if value[1] else "fp")
+        d.mkdir()
+        p = _esp8266(d, value=value, io15_to="+3V3")
+        (v,) = _kinds(p)["strap_level"]
+        assert v["strap"] == "IO15", value
+
+
+def test_family_name_without_its_strap_pins_is_no_row_not_a_guess(tmp_path):
+    """A chip named after a family it isn't (a USB-UART "for ESP32-C3")
+    has none of that row's strap pins: not judged as that MCU, and the
+    coverage line says no row rather than no MCU."""
+    p = _board(tmp_path, {"U2": "USB-UART for ESP32-C3"},
+               {"+3V3": [("U2", "16", "VCC")], "GND": [("U2", "1", "GND")],
+                "/TX": [("U2", "2", "TXD")], "/RX": [("U2", "3", "RXD")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["U2"]
+    assert "strap_level" not in _kinds(p)
+    assert p["nothing_to_judge"].startswith(
+        "reference/reset_states.yaml has no row for U2 (")
+
+
+def test_part_with_boot_pins_and_no_row_is_no_row_not_no_mcu(tmp_path):
+    """A U part with an MCU's boot pins (BOOT0; IO0 with EN) and a Value
+    no row or mcu_like knows is reported as no row; a regulator's EN and a
+    quad-SPI flash's IO0 alone are not boot pins."""
+    p = _board(tmp_path, {"U3": "XY1234", "U5": "AP2112K-3.3",
+                          "U6": "W25Q32JV"},
+               {"+3V3": [("U3", "1", "VDD"), ("U5", "5", "VOUT"),
+                         ("U6", "8", "VCC")],
+                "GND": [("U3", "2", "VSS"), ("U5", "2", "GND"),
+                        ("U6", "4", "GND")],
+                "/B0": [("U3", "3", "BOOT0")],
+                "/EN": [("U5", "3", "EN")],
+                "/D0": [("U6", "5", "DI/IO0")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["U3"]
+    assert p["nothing_to_judge"] == ("reference/reset_states.yaml has no row "
+                                     "for U3 (XY1234; strap pins BOOT0)")
+    (v,) = _kinds(p)["mcu_unknown"]
+    assert v["refs"] == ["U3"]
+
+
+def test_sam3_sam4_and_arduino_sku_are_no_row_not_no_mcu(tmp_path):
+    """A SAM4L MCU and an Arduino module named by its SKU have no row: the
+    coverage line says so. A SAM2695 (a synth chip, not a SAM3/SAM4) stays
+    out."""
+    p = _board(tmp_path, {"U2": "SAM4LC8A", "U9": "SAM2695",
+                          "A1": "ABX00027"},
+               {"+3V3": [("U2", "1", "VDDIN"), ("U9", "1", "DVDD"),
+                         ("A1", "1", "+3V3")],
+                "GND": [("U2", "2", "GND"), ("U9", "2", "DVSS"),
+                        ("A1", "2", "GND")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["A1", "U2"]
+    assert p["nothing_to_judge"].startswith(
+        "reference/reset_states.yaml has no row for A1 (ABX00027")

@@ -28,8 +28,9 @@
 # reads the datasheet once and flips it (with the date) here.
 # mcu_like: part Values that are an MCU, known here or not. A board with one
 # the `mcus` rows don't match has had nothing judged, and check_straps says so
-# (mcu_unknown) rather than passing.
-mcu_like: '^(ESP-?(01|07|12)[A-Z]?\b|ESP-WROOM-02|ESP-M[0-9]?\b|(Raspberry_?Pi_?)?Pico\b|MDBT[0-9]|STM32|STM8|GD32|CH32|CH5[0-9]|AT32|APM32|HC32|MM32|PY32|N32|ESP32|ESP8266|ESP8285|ESP8684|RP2040|RP2350|NRF5|NRF9|ATMEGA|ATTINY|ATSAM|AT90|SAM[DEL][0-9]|PIC1[0268]|PIC24|PIC32|DSPIC|MSP430|MSPM0|TM4C|TMS320|LPC[0-9]|MK[LEVWS][0-9]|MIMX|MCIMX|EFM32|EFR32|R7FA|R5F|CY8C|XMC[0-9]|LGT8|W80[0-9]|BL60[0-9]|AM62[035]|OSD62[035])'
+# (mcu_unknown) rather than passing. SAM[34]x is Microchip's SAM3/SAM4 (not
+# SAM2695, a synth chip); ABX000nn is an Arduino board's SKU (an MCU module).
+mcu_like: '^(ESP-?(01|07|12)[A-Z]?\b|ESP-WROOM-02|ESP-M[0-9]?\b|(Raspberry_?Pi_?)?Pico\b|MDBT[0-9]|STM32|STM8|GD32|CH32|CH5[0-9]|AT32|APM32|HC32|MM32|PY32|N32|ESP32|ESP8266|ESP8285|ESP8684|RP2040|RP2350|NRF5|NRF9|ATMEGA|ATTINY|ATSAM|AT90|SAM[DEL][0-9]|SAM[34][A-Z]|PIC1[0268]|PIC24|PIC32|DSPIC|MSP430|MSPM0|TM4C|TMS320|LPC[0-9]|MK[LEVWS][0-9]|MIMX|MCIMX|EFM32|EFR32|R7FA|R5F|CY8C|XMC[0-9]|LGT8|W80[0-9]|BL60[0-9]|AM62[035]|OSD62[035]|ABX000[0-9][0-9]\b)'
 
 mcus:
   - family: ESP32

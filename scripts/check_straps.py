@@ -58,8 +58,11 @@ Findings:
                       nothing else on its net that could hold it
   io_reset_holds      warning: an expander whose outputs survive an MCU
                       reset (no RESET pin on the MCU's enable)
-  mcu_unknown         warning: a part reset_states.yaml's mcu_like calls an
-                      MCU has no row, so nothing about it was judged
+  mcu_unknown         warning: a part that looks like an MCU has no row, so
+                      nothing about it was judged: mcu_like calls its Value,
+                      symbol or footprint an MCU, or a chip ref names a
+                      family without that row's strap pins, or carries an
+                      MCU's boot pins (BOOT0, CHIP_PU, IO0 with EN)
   no_netlist          warning: the board has an MCU from the file but no
                       netlist beside it, so nothing was resolved
 
@@ -248,7 +251,7 @@ def tie_joins(bg, parsed: dict) -> tuple[list, list, list]:
 def netlist_board(netlist: Path, bg) -> tuple[Board, list]:
     """The Board for `netlist`, with the net ties on `bg` (the parsed
     .kicad_pcb, or None) joined as their copper joins them."""
-    parsed = simlib.parse_netlist(netlist)
+    parsed = simlib.parse_netlist(netlist, fields=True)
     joins, refs, facts = tie_joins(bg, parsed)
     return Board(parsed, joins=joins, ties=refs), facts
 
@@ -439,16 +442,79 @@ class Resolver:
                         f"{vih * vdd:.2f} V; {pulls_txt})"}
 
 
-def unknown_mcus(values: dict[str, str], kb: dict) -> list[str]:
-    """Refs whose Value is an MCU (kb mcu_like) that no `mcus` row matches:
-    nothing about their straps or reset states can be judged."""
+# refs a chip or module is drawn with. Only on these is an MCU looked for
+# past the start of its Value (after a type word: "WiFi module ESP-12F",
+# "MCU, STM32F103C8T6") and in its symbol and footprint names
+MODULE_PREFIXES = {"U", "IC", "M", "MOD", "A", "MCU", "MK", "CPU"}
+# where a known family name may start inside a Value: after a space, a comma
+# or a bracket, never inside a longer word ("PRESP-12F" is no ESP-12F)
+VALUE_WORD = re.compile(r"[\s,;(\[]+(?=\S)")
+# pins only an MCU's boot logic has; EN counts only beside IO0, since every
+# regulator has an EN and every quad-SPI flash an IO0
+STRAP_PINS_ALONE = {"BOOT0", "CHIP_PU"}
+
+
+def part_names(board: Board, ref: str) -> list[tuple[str, str]]:
+    """[(where, text)] an MCU family may be read from, in order: the Value;
+    then, on a chip or module ref, each word of the Value after a type word
+    or comma, the symbol's name (lib_id) and the footprint's name."""
+    comp = board.comps.get(ref) or {}
+    val = comp.get("value") or ""
+    out = [("value", val)]
+    if prefix(ref) not in MODULE_PREFIXES:
+        return out
+    out += [("value", val[m.end():]) for m in VALUE_WORD.finditer(val)]
+    for where in ("lib_id", "footprint"):
+        name = (comp.get(where) or "").rsplit(":", 1)[-1]
+        if name:
+            out.append((where, name))
+    return out
+
+
+def strap_pin_names(board: Board, ref: str) -> list[str]:
+    """The boot-strap pin names a part carries that mark it as an MCU
+    (BOOT0, CHIP_PU, or IO0 with EN), [] for any other part."""
+    names = set()
+    for meta in board.pins.get(ref, {}).values():
+        names.update(t.strip() for t in re.split(r"[/,]", meta["name"]))
+    found = sorted(names & STRAP_PINS_ALONE)
+    if "IO0" in names and "EN" in names:
+        found += ["IO0", "EN"]
+    return found
+
+
+def unknown_mcus(board: Board, kb: dict, known=()) -> dict[str, str]:
+    """{ref: what it is} for parts that are an MCU no `mcus` row covers:
+    a Value, symbol or footprint name kb mcu_like calls an MCU, a family
+    name with none of its row's strap pins, or (on a chip ref) boot-strap
+    pin names. Nothing about their straps or reset states can be judged."""
     like = kb.get("mcu_like")
-    if not like:
-        return []
-    return sorted(ref for ref, val in values.items()
-                  if re.search(like, val or "", re.I)
-                  and not any(r["_match"].search(val)
-                              for r in kb.get("mcus") or []))
+    like = re.compile(like, re.I) if like else None
+    out = {}
+    for ref in sorted(board.pins):
+        if ref in known:
+            continue
+        val = board.value(ref)
+        names = part_names(board, ref)
+        hit = next((i for i, (_, txt) in enumerate(names)
+                    if any(r["_match"].search(txt)
+                           for r in kb.get("mcus") or [])), None)
+        if hit is not None:
+            if hit:   # a family name past the Value, without its pins
+                out[ref] = (f"{val}; {names[hit][0]} {names[hit][1]}, "
+                            "but none of that row's strap pins").lstrip("; ")
+            continue
+        named = next((i for i, (_, txt) in enumerate(names)
+                      if like and like.search(txt)), None)
+        if named is not None:
+            out[ref] = val if not named else \
+                f"{val}; {names[named][0]} {names[named][1]}".lstrip("; ")
+            continue
+        if prefix(ref) in MODULE_PREFIXES:
+            pins = strap_pin_names(board, ref)
+            if pins:
+                out[ref] = f"{val}; strap pins {', '.join(pins)}".lstrip("; ")
+    return out
 
 
 def mcu_verdict(known: list, unknown: dict[str, str]) -> str | None:
@@ -463,12 +529,24 @@ def mcu_verdict(known: list, unknown: dict[str, str]) -> str | None:
 
 
 def find_mcus(board: Board, kb: dict) -> list[dict]:
+    """[{ref, row, value}] the parts a `mcus` row matches. The Value comes
+    first; past it (a type word first, or the name only in the symbol or
+    footprint) a match counts only when the part has one of the row's strap
+    pins, else the part is left to unknown_mcus (no row), not guessed."""
     out = []
     for ref in sorted(board.pins):
         val = board.value(ref)
-        for row in kb.get("mcus") or []:
-            if row["_match"].search(val):
-                out.append({"ref": ref, "row": row, "value": val})
+        for i, (where, txt) in enumerate(part_names(board, ref)):
+            row = next((r for r in kb.get("mcus") or []
+                        if r["_match"].search(txt)), None)
+            if row is None:
+                continue
+            mcu = {"ref": ref, "row": row, "value": val}
+            if not i or set(row.get("straps") or {}) & set(
+                    mcu_pins(board, mcu)):
+                if i:
+                    mcu["found_by"] = f"{where} {txt}"
+                out.append(mcu)
                 break
     return out
 
@@ -914,12 +992,12 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     v, f = check_expanders(board, kb, mcus[0] if mcus else None, bg)
     viols += v
     ios += f
-    values = {r: board.value(r) for r in board.pins}
-    unknown = {r: values[r] for r in unknown_mcus(values, kb)}
+    unknown = unknown_mcus(board, kb, known={m["ref"] for m in mcus})
     for ref, val in sorted(unknown.items()):
         viols.append(checklib.violation(
             SCRIPT, "warning", None, None, None, [ref],
-            f"{ref} ({val}) is an MCU reference/reset_states.yaml has no row "
+            f"{ref} ({val}) looks like an MCU reference/reset_states.yaml "
+            "has no row "
             "for, so its straps and reset pulls weren't judged: add its row "
             "from its datasheet", SOURCE, kind="mcu_unknown"))
     seen = {"netlist": str(netlist),

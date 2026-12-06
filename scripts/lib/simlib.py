@@ -101,7 +101,8 @@ def parse_netlist(path: Path | str, fields: bool = False) -> dict:
     """kicadsexpr netlist -> {"components": {ref: {value, footprint}},
     "nets": {name: [{ref, pin, pintype, pinfunction}]}}. With fields=True
     each component also carries `fields`: its non-empty user fields and
-    properties ({"MPN": ...}). The default shape is the golden contract fwe
+    properties ({"MPN": ...}), and `lib_id`: its symbol as "lib:part" from
+    (libsource), "" when the export has none. The default shape is the golden contract fwe
     copies (tests/golden/netlist), so it stays as it is.
 
     Hierarchical exports drop `unconnected-*` singleton nets entirely, so
@@ -126,6 +127,9 @@ def parse_netlist(path: Path | str, fields: bool = False) -> dict:
                               "footprint": _atom(c, "footprint")}
                 if fields:
                     comps[ref]["fields"] = _comp_fields(c)
+                    src = (_kids(c, "libsource") or [[]])[0]
+                    lib, part = _atom(src, "lib", ""), _atom(src, "part", "")
+                    comps[ref]["lib_id"] = f"{lib}:{part}" if part else ""
     nets: dict[str, list] = {}
     for blk in _kids(data, "nets"):
         for n in _kids(blk, "net"):
