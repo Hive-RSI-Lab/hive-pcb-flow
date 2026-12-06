@@ -407,3 +407,19 @@ def test_part_with_boot_pins_and_no_row_is_no_row_not_no_mcu(tmp_path):
                                      "for U3 (XY1234; strap pins BOOT0)")
     (v,) = _kinds(p)["mcu_unknown"]
     assert v["refs"] == ["U3"]
+
+
+def test_sam3_sam4_and_arduino_sku_are_no_row_not_no_mcu(tmp_path):
+    """A SAM4L MCU and an Arduino module named by its SKU have no row: the
+    coverage line says so. A SAM2695 (a synth chip, not a SAM3/SAM4) stays
+    out."""
+    p = _board(tmp_path, {"U2": "SAM4LC8A", "U9": "SAM2695",
+                          "A1": "ABX00027"},
+               {"+3V3": [("U2", "1", "VDDIN"), ("U9", "1", "DVDD"),
+                         ("A1", "1", "+3V3")],
+                "GND": [("U2", "2", "GND"), ("U9", "2", "DVSS"),
+                        ("A1", "2", "GND")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["A1", "U2"]
+    assert p["nothing_to_judge"].startswith(
+        "reference/reset_states.yaml has no row for A1 (ABX00027")
