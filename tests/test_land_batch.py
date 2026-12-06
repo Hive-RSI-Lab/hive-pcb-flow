@@ -2023,3 +2023,73 @@ def test_suffix_misfit_writes_the_listings_it_judged(no_table, tmp_path):
     hit, info = _gate("AD724", tmp_path / "store2", [AD_ROWS[2]],
                       [(SOIC16W, 16)], [(SOIC16W, _two_rows(8, 8, 1.27, 9.3))])
     assert hit and hit["mpn"] == "AD724JRZ" and "listings" not in info
+
+
+def _disc(ref, n=3, lcsc="", mpn="", value=""):
+    return {**_board_part(ref, n, lcsc), "mpn": mpn, "value": value}
+
+
+@pytest.mark.parametrize("p, want", [
+    (_disc("Q1", value="AOD4184"), True),
+    (_disc("LED3", n=2), True),
+    (_disc("R5", n=2, value="SS34"), True),       # a ref off the list, a diode's number
+    (_disc("U1", value="2N7002"), False),          # an IC ref stays on the IC path
+    (_disc("Q1", n=1), False),                     # one pad: nothing to judge
+    (_disc("R5", n=2, value="10k"), False),
+    ({**_disc("Q1"), "in_bom": False}, False),
+])
+def test_which_parts_take_the_discrete_path(p, want):
+    assert lb.is_discrete(p) is want
+
+
+def _rows(monkeypatch, rows):
+    monkeypatch.setattr(lb.amb, "search_rows", lambda q, store: rows)
+    monkeypatch.setattr(lb.amb, "find_listing",
+                        lambda k, store: next((r for r in rows if r["lcsc"] == k), None))
+
+
+def test_a_discrete_listed_in_one_package_is_landed(monkeypatch, tmp_path):
+    _rows(monkeypatch, [{"lcsc": "C10", "mpn": "AOD4184", "package": "TO-252-2(DPAK)"},
+                        {"lcsc": "C11", "mpn": "AOD4184A", "package": "SOT-223"}])
+    rep = lb.land_discrete("mpn:AOD4184", [_disc("Q1", mpn="AOD4184")], tmp_path)
+    assert rep["status"] == "landed_discrete" and rep["package"] == "TO-252"
+    land = rep["discrete_land"]
+    assert land["tab"]["metal_min_mm"] == 4.57 and "onsemi DPAK-3" in land["source"]
+    rep = lb.land_discrete("C10", [_disc("Q1", lcsc="C10")], tmp_path)
+    assert rep["status"] == "landed_discrete" and rep["package"] == "TO-252"
+
+
+def test_a_discrete_sold_in_several_packages_is_not_landed(monkeypatch, tmp_path):
+    """SS54 is listed as SMA, SMB and SMC: no one land to judge by."""
+    _rows(monkeypatch, [{"lcsc": "C1", "mpn": "SS54", "package": "SMA(DO-214AC)"},
+                        {"lcsc": "C2", "mpn": "SS54", "package": "SMB(DO-214AA)"}])
+    rep = lb.land_discrete("mpn:SS54", [_disc("D1", n=2, value="SS54")], tmp_path)
+    assert rep["status"] == "discrete: listings name several packages"
+    assert "discrete_land" not in rep
+
+
+@pytest.mark.parametrize("rows, why", [
+    ([], "discrete: no exact listing"),
+    ([{"lcsc": "C1", "mpn": "BSS84", "package": "SOT-89"}],
+     "discrete: package not in discrete_lands"),
+])
+def test_a_discrete_with_no_known_land_is_not_landed(monkeypatch, tmp_path, rows, why):
+    _rows(monkeypatch, rows)
+    rep = lb.land_discrete("mpn:BSS84", [_disc("Q1", value="BSS84")], tmp_path)
+    assert rep["status"] == why
+
+
+@pytest.mark.parametrize("name, row", [
+    ("SOT-23", "SOT-23"), ("SOT-23-3L", "SOT-23"), ("SOT23-3L", "SOT-23"), ("SC-70", "SOT-323"),
+    ("SOT-223-3L", "SOT-223"), ("TO-252-2(DPAK)", "TO-252"), ("DPAK", "TO-252"),
+    ("TO-263-2(D2PAK)", "TO-263"), ("TO-220-3", "TO-220"), ("TO-92", "TO-92"),
+    ("SOD-123FL", "SOD-123"), ("SOD-323", "SOD-323"), ("SMA(DO-214AC)", "SMA"),
+    ("SMB", "SMB"), ("DO-214AB", "SMC"), ("PDFN-5x6-8L", "DFN5x6"),
+    ("Plugin,D=3mm", "LED T-1 3 mm"), ("Plugin,D=5mm", "LED T-1 3/4 5 mm"),
+    ("SOT-89", None), ("SOT-23-6", None), ("Plugin,D=8mm", None), ("SMD0603", None),
+])
+def test_each_package_name_names_one_row(name, row):
+    import discrete_lands
+    hits = [r["name"] for r in discrete_lands.rows()
+            if r["_re"].match(name.replace(" ", ""))]
+    assert hits == ([row] if row else [])
