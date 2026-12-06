@@ -63,6 +63,12 @@ package that fits every board copy's footprint (`multi_maker_listing`:
 LM358X as TI's and ST's SOIC-8): the lowest LCSC code's listing that names
 a datasheet gives the pads, no maker is chosen, and report.json marks
 `order_part` "unresolved". Makers in two packages stay multi_maker.
+A multi_maker part refused there whose makers' listings all state one
+pitch and pin count (SOIC-8 and SOP-8, 1.27 mm, 8 pins) gets that land
+written as `shared_land` on its report.json line: not a
+landing, no maker chosen; check_fp_geometry --land judges the footprint's
+pitch and pad count against it. Makers that disagree (SOIC-8 and
+TSSOP-8) get none.
 A lower-case x in an otherwise upper-case Value stands for one unknown
 character (STM32H743IGTx): it lands only when the maker named by what
 comes before the x lists exactly one filling with a datasheet, and its
@@ -373,6 +379,11 @@ def value_listing(value: str, store: Path, table: Path | None = None,
                 if got:
                     info.pop("gate")
                     return got, mwhy
+                # refused, but every maker's listing may give one land:
+                # written for the footprint checks, not landed
+                shared = shared_land(value, hits)
+                if shared:
+                    info["shared_land"] = shared
                 why = "; ".join(w for w in (why, mwhy) if w)
             return None, amb.no_exact_why(value, hits) + (f"; {why}" if why else "")
         kept, why = by_footprint(near, footprints)
@@ -810,6 +821,40 @@ def multi_maker_listing(value: str, hits: list[dict],
     return best, (f"{best.get('package')}, the one package all {len(fam)} listings "
                   f"of {len(makers)} makers ({', '.join(makers)}) are in and its "
                   "footprint fits; maker not chosen, the part to order unresolved")
+
+
+def shared_land(value: str, hits: list[dict]) -> dict | None:
+    """The land every maker's listing of a multi_maker family gives, when
+    they all agree: each row whose MPN is the Value then a letter (as
+    `multi_maker_listing` reads the family), under two or more makers,
+    has a package name stating a pitch and a pin count (lib/pkgname), and
+    all state the same pitch and the same count (SOIC-8 and SOP-8 at
+    1.27 mm). {"package", "pitch", "pad_count", "makers", "listings"};
+    None when a name states no pitch or count, or two disagree (SOIC-8
+    and TSSOP-8). Not a landing: no listing is chosen, no maker, no
+    datasheet read; check_fp_geometry --land judges the footprint's
+    pitch and pad count against it (lib/landing.py kind "shared")."""
+    import pkgname
+    fam = [h for h, rest in _family_rows(value, hits) if rest[:1].isalpha()]
+    if len(fam) < 2:
+        return None
+    seen = set()
+    for h in fam:
+        d = pkgname.describe(h.get("package") or "")
+        if not d.get("pitch") or not d.get("pins"):
+            return None
+        seen.add((float(d["pitch"]), int(d["pins"])))
+    makers = sorted({(h.get("brand") or "").strip() for h in fam
+                     if (h.get("brand") or "").strip() not in ("", *NOT_MAKERS)})
+    if len(seen) != 1 or len(makers) < 2:
+        return None
+    pitch, pins = seen.pop()
+    names = sorted({(h.get("package") or "").strip() for h in fam})
+    return {"package": names[0], "packages": names, "pitch": pitch,
+            "pad_count": pins, "makers": makers,
+            "listings": [{"mpn": h.get("mpn"), "lcsc": h.get("lcsc"),
+                          "brand": h.get("brand"), "package": h.get("package")}
+                         for h in sorted(fam, key=lambda h: h.get("lcsc") or "")]}
 
 
 # A lower-case x in an otherwise upper-case Value (STM32H743IGTx, CubeMX's
@@ -1511,7 +1556,11 @@ def fetch_pages(key: str, on_boards: list[dict], store: Path, rep: dict
                               # the listings a misfit gate judged, for
                               # check_fp_package --land to cite
                               **({"listings": info["listings"]}
-                                 if "listings" in info else {})}
+                                 if "listings" in info else {}),
+                              # the land all makers' listings agree on, for
+                              # check_fp_geometry --land; no maker chosen
+                              **({"shared_land": info["shared_land"]}
+                                 if "shared_land" in info else {})}
             if vwhy:
                 rep["package_from"] = vwhy
             code = packing_suffix(key[4:], hit)

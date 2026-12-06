@@ -537,6 +537,11 @@ RES = "Resistor_SMD:R_{}_{}Metric"
     # a capacitor over its case's largest part, and its quiet twin
     ("C1", CAP.format("0402", "1005"), "100uF", {}, True),
     ("C1", CAP.format("0402", "1005"), "22uF", {}, False),
+    ("C1", CAP.format("0402", "1005"), "100nF", {}, False),
+    ("C1", CAP.format("1210", "3225"), "100uF", {}, False),
+    # a Value that packs value, case and voltage with underscores
+    ("C4", "Capacitor_SMD:C_0402", "C_100u_0402_6.3V_20%_X5R", {}, True),
+    ("C4", "Capacitor_SMD:C_0402", "C_0.1u_0402_10V_10%_JB", {}, False),
     # the voltage column: 10 uF is sold in 0402 at 10 V, not at 25 V
     ("C2", CAP.format("0402", "1005"), "10uF 25V", {}, True),
     ("C2", CAP.format("0402", "1005"), "10uF 10V", {}, False),
@@ -566,6 +571,9 @@ def test_passive_case_limit(tmp_path, ref, fpid, value, props, hit):
     ("C1", CAP.format("0402", "1005"), "100uF Y5V", {}),      # no chart rows
     ("C1", "Capacitor_THT:C_Disc_D5.0mm_W2.5mm_P5.00mm", "100uF", {}),
     ("R1", RES.format("0603", "1608"), "10k", {}),            # no power stated
+    ("C1", CAP.format("0402", "1005"), "GENERIC_C_0402", {}),  # no value
+    ("C1", CAP.format("0402", "1005"), "~", {}),
+    ("C1", CAP.format("0402", "1005"), "C_100u_1u_0402", {}),  # two values
 ])
 def test_passive_case_limit_not_judged(tmp_path, ref, fpid, value, props):
     viols, facts = run(board(tmp_path, footprint(ref, fpid, value, props)))
