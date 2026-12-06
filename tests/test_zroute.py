@@ -524,6 +524,42 @@ def test_run_krt_layer_widths_go_through_the_launcher(tmp_path, monkeypatch):
     assert seen["args"][2] == "route.py"
 
 
+def test_run_krt_keeps_vias_off_pads_where_krt_can(tmp_path, monkeypatch):
+    """KRT 0.24 puts vias in same-net SMD pads unless told not to (a 0.5 mm
+    pitch pair went straight down through both pads); 0.19 has no flag and
+    must not get it (argparse would stop the run)."""
+    seen = {}
+
+    class CP:
+        returncode = 0
+        stdout = 'JSON_SUMMARY: {"successful": 1}\n'
+        stderr = ""
+
+    monkeypatch.setattr(rc.subprocess, "run",
+                        lambda args, **kw: seen.update(args=args) or CP())
+    new, old = tmp_path / "new", tmp_path / "old"
+    new.mkdir(), old.mkdir()
+    for d, src in ((new, 'p.add_argument("--same-net-pad-clearance")\n'),
+                   (old, 'p.add_argument("--clearance")\n')):
+        for script in ("route.py", "route_diff.py"):
+            (d / script).write_text(src, encoding="utf-8")
+    out = tmp_path / "o.kicad_pcb"
+
+    def run(krt, script, extra=(), **kw):
+        rc.run_krt(krt, script, tmp_path / "b.kicad_pcb", out, list(extra),
+                   rc.KICAD_DEFAULTS, tmp_path / "fab.txt", 0.05, 60, **kw)
+        a = seen["args"]
+        return [a[i + 1] for i, x in enumerate(a)
+                if x == "--same-net-pad-clearance"]
+
+    clr = str(rc.KICAD_DEFAULTS["clearance"])
+    assert run(new, "route_diff.py") == [clr]
+    assert run(new, "route.py") == [clr]
+    assert run(old, "route_diff.py") == []
+    assert run(new, "route.py", via_in_pad=True) == []
+    assert run(new, "route.py", ["--same-net-pad-clearance", "0.3"]) == ["0.3"]
+
+
 def test_launcher_fills_layer_widths(tmp_path):
     """krt_launch.py --layer-widths against a stand-in KRT: the config the script
     builds carries the widths; one built with its own widths keeps them."""
@@ -545,6 +581,44 @@ def test_launcher_fills_layer_widths(tmp_path):
                          "--layer-widths", str(w), "route_x.py", "--nets", "/A"], cwd=tmp_path,
                         capture_output=True, text=True, check=True)
     assert json.loads(cp.stdout) == [{"In2.Cu": 0.0889}, {"B.Cu": 0.3}, ["--nets", "/A"]]
+
+
+def test_launcher_widths_win_in_krt_024s_per_net_map(tmp_path):
+    """KRT 0.24 keeps an explicit --track-width per net and layer
+    (net_layer_widths, the flag clamped into each net's rule window), which
+    outranks layer_widths: /D0 drew 0.1313 on In2. Under the launcher W's
+    width is what is clamped on W's layers, on every pass KRT makes (its
+    reconcile lap builds the map again), and a power net whose rule sets a
+    0.3 floor keeps it."""
+    import subprocess
+    (tmp_path / "routing_config.py").write_text(
+        "from dataclasses import dataclass, field\n"
+        "@dataclass\nclass GridRouteConfig:\n"
+        "    track_width: float = 0.2\n"
+        "    layer_widths: dict = field(default_factory=dict)\n",
+        encoding="utf-8")
+    (tmp_path / "design_rules.py").write_text(
+        "class DesignRules:\n"
+        "    MIN = {9: 0.3}\n"
+        "    def clamp_track_width(self, net_id, layer, width):\n"
+        "        return max(width, self.MIN.get(net_id, 0.0))\n",
+        encoding="utf-8")
+    (tmp_path / "route_x.py").write_text(
+        "import json\nfrom design_rules import DesignRules\n"
+        "def lap():\n"
+        "    dr = DesignRules()\n"
+        "    return {n: {l: dr.clamp_track_width(n, l, 0.1313)\n"
+        "                for l in ('F.Cu', 'In2.Cu', 'B.Cu')} for n in (7, 9)}\n"
+        "print(json.dumps([lap(), lap()]))\n",
+        encoding="utf-8")
+    w = tmp_path / "w.json"
+    w.write_text('{"F.Cu": 0.1313, "In2.Cu": 0.1194}', encoding="utf-8")
+    cp = subprocess.run([sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"),
+                         "--layer-widths", str(w), "route_x.py"], cwd=tmp_path,
+                        capture_output=True, text=True, check=True)
+    want = {"7": {"F.Cu": 0.1313, "In2.Cu": 0.1194, "B.Cu": 0.1313},
+            "9": {"F.Cu": 0.3, "In2.Cu": 0.3, "B.Cu": 0.3}}
+    assert json.loads(cp.stdout) == [want, want]
 
 
 # ------------------------------------------------------------ live
@@ -575,7 +649,7 @@ def test_live_route_critical_pair_l1_l3_drc_clean(tmp_path):
     assert code == 0, rep["violations"]
     routed = {tuple(r["nets"]): r for r in rep["facts"]["routed"]}
     pair = routed[("/CK_P", "/CK_N")]
-    assert "In2.Cu" in pair["layers_used"]
+    assert {"F.Cu", "In2.Cu"} <= set(pair["layers_used"])
     assert "In2.Cu" in routed[("/D0",)]["layers_used"]
     drc = _drc(pcb)
     assert drc["violations"] == [], drc["violations"]
@@ -583,10 +657,21 @@ def test_live_route_critical_pair_l1_l3_drc_clean(tmp_path):
     assert w["/CK_P"] == w["/CK_N"] == [0.0889]
     assert w["/D0"] == [0.1194]
     bg = geom.BoardGeom.from_file(pcb)
+    # no via in a pad: a filled via the fab must be asked for (KRT 0.24
+    # put the pair's vias in its 0.6 x 0.3 pads until run_krt told it not to)
+    for net in ("/CK_P", "/CK_N", "/D0"):
+        for v in bg.vias_of(net=net):
+            assert not any(q.poly.intersects(v.poly)
+                           for q in bg.pads_of(net=net)), (net, v)
     _, facts = check_diffpair.check_pair(bg, {"p": "/CK_P", "n": "/CK_N",
                                               "impedance_ohm": 100})
+    # the coupled layers: In2 always. F.Cu on KRT 0.19, which converges the
+    # pair on F.Cu before its vias; KRT 0.24 fans each pin straight to its
+    # own via (P up, N down, 0.4 mm uncoupled each), so F.Cu carries no
+    # coupled run to grade (vias off the pads: run_krt's
+    # --same-net-pad-clearance)
     layers = facts["impedance"]["layers"]
-    assert {"F.Cu", "In2.Cu"} <= set(layers)
+    assert "In2.Cu" in layers
     for lay, row in layers.items():
         assert row["zdiff_ohm"] == pytest.approx(100, rel=0.10), (lay, row)
 
