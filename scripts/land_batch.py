@@ -735,7 +735,8 @@ def multi_maker_listing(value: str, hits: list[dict],
     of which the footprint fits exactly one whose name fixes its land: that
     one, `chosen_among` naming them all. Fitting none or two, pin counts
     that differ, or a fitted name with no pitch or body: (None, why), and
-    the part stays multi_maker. Land only: the makers agree on the
+    the part stays multi_maker. On either path the land comes only from a
+    listing whose name fixes it (`_name_leaves_land_open`). Land only: the makers agree on the
     package, not on the ratings."""
     from mpn_decode import norm
     if not footprints:
@@ -768,9 +769,14 @@ def multi_maker_listing(value: str, hits: list[dict],
                              if kept and len(pins) == 1 and None not in pins
                              and len(open_) == len(kept) else ""))
         several = ", ".join(sorted({h.get("package") or "" for h in fam}))
-        # the land is read from a listing whose own name fixes it, not one
-        # merged into the fitted package with less said (VSSOP-8 by SOIC-8)
-        kept = [h for h in kept if not _name_leaves_land_open(h.get("package") or "")]
+    # on both paths the land is read from a listing whose own name fixes it,
+    # not one by_footprint merged into the fitted package with less said
+    # (VSSOP-8 kept as SOIC-8 named less fully, then taken for SOIC-8 pads)
+    open_ = [w for h in kept if (w := _name_leaves_land_open(h.get("package") or ""))]
+    kept = [h for h in kept if not _name_leaves_land_open(h.get("package") or "")]
+    if not kept:
+        return None, (f"its makers' {len(fam)} listings are in one package its "
+                      f"footprint fits, but not judged: {open_[0]}")
     named = sorted((h for h in kept if h.get("datasheet")),
                    key=lambda h: (len(h.get("lcsc") or ""), h.get("lcsc") or ""))
     if not named:
