@@ -483,7 +483,8 @@ def board_via(pro_path: Path | None, floors: dict) -> dict:
     24 annular_width errors and was thrown away. So start from the Default
     netclass via (what the board's designer lays), take the drill up to
     min_through_hole_diameter, and grow the diameter until the ring meets
-    min_via_annular_width and min_hole_clearance (the ring plus the tightest
+    min_via_annular_width (or a .kicad_dru ring on every via, whichever is
+    wider) and min_hole_clearance (the ring plus the tightest
     netclass clearance KRT keeps to foreign copper is the hole-to-copper
     gap). hole_to_hole is the board's min_hole_to_hole (0 when unset).
     Values are rounded up to 0.005 mm. Returns {via_diameter, via_drill,
@@ -493,7 +494,9 @@ def board_via(pro_path: Path | None, floors: dict) -> dict:
     dia, drill = floors["via_diameter"], floors["via_drill"]
     rules: dict = {}
     clear = floors["clearance"]
+    dru_ring = 0.0
     if pro_path is not None and Path(pro_path).is_file():
+        dru_ring = dru_via_ring(Path(pro_path).with_suffix(".kicad_dru"))
         try:
             proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -512,7 +515,7 @@ def board_via(pro_path: Path | None, floors: dict) -> dict:
         if cl:
             clear = float(min(cl))
     ring = (dia - drill) / 2
-    need = max(float(rules.get("min_via_annular_width") or 0.0),
+    need = max(float(rules.get("min_via_annular_width") or 0.0), dru_ring,
                float(rules.get("min_hole_clearance") or 0.0) - clear)
     if ring < need - 1e-9:
         dia = drill + 2 * need
