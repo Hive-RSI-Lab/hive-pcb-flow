@@ -179,6 +179,17 @@ def _segments(raw: str) -> list[tuple[str, bool]]:
     return out
 
 
+# an overbar over part of a role's name only ('~{A}B', 'A~{B}'): which
+# part asserts low isn't clear, so the name says no level (digits after
+# the bar, '~{CE}2', are an index, not a partial bar)
+_PARTIAL_BAR = re.compile(r"~\{[^}]*\}_?[A-Za-z]|[A-Za-z0-9]~\{")
+
+
+def partial_bar(raw: str) -> bool:
+    """True when some role of a pin name is overbarred only in part."""
+    return any(_PARTIAL_BAR.search(p) for p in re.split(r"[/,]", raw or ""))
+
+
 def name_level(raw: str) -> tuple[str, str] | None:
     """(kind, asserted level 'low'|'high') a control name says, or None:
     not a control name, or a port/GPIO name set by firmware. 'low' when
@@ -193,7 +204,7 @@ def name_level_full(raw: str) -> tuple[str, str, bool] | None:
     (RDY0/SLRD, two roles neither a port name) is ambiguous: firmware
     picks the role, so only a reset role in it is judged."""
     segs = _segments(raw)
-    if not segs:
+    if not segs or partial_bar(raw):
         return None
     found = None
     gpio = False
@@ -849,9 +860,10 @@ _INV_GATES = (
 def _marked_low(raw: str) -> tuple[str, bool] | None:
     """(stem, marked active-low) for a pin or net name's first role:
     '~{LOAD}', '/WR', 'LE#', 'STB_N', 'nCS' -> marked; None when the
-    stem is neither a control stem nor a latch or strobe name."""
+    stem is neither a control stem nor a latch or strobe name, or the
+    name is overbarred only in part."""
     segs = _segments(raw)
-    if not segs:
+    if not segs or partial_bar(raw):
         return None
     name, bar = segs[0]
     u = re.sub(r"\s+", "", name)
@@ -921,15 +933,24 @@ def _driver_level(m, comps, nets, comp_pins, rails, h, groups, depth):
     segs = _segments(func)
     if any(_GPIO.match(re.sub(r"\s+", "", n).upper()) for n, _ in segs):
         return "data", f"{ref} {func} is a port pin firmware sets"
+    if partial_bar(func):
+        return None, f"{ref} ({comp.get('value')}) {func} (pin " \
+            f"{m['pin']}) is overbarred over part of its name only"
     lv = _marked_low(func)
     if lv and lv[1]:
         return "low", f"{ref} {func} (pin {m['pin']}) asserts low"
     if lv and _barred(ref, nets, comp_pins):
         return "high", f"{ref} {func} (pin {m['pin']}) asserts high"
     u = re.sub(r"~\{([^}]*)\}", r"\1", func).strip().upper()
-    if not u or _DATA_OUT.match(u):
+    if not u or _DATA_OUT.match(u.lstrip("/~").rstrip("#")):
         return "data", f"{ref} {func or 'pin ' + m['pin']} is a data " \
             f"output firmware sets"
+    # an explicit active-low marker (an overbar, a leading '/', a
+    # trailing '#') on a single-role driver pin says it asserts low
+    # whatever the line is called: a CPU's ~{AS} or ~{DS} strobe
+    if len(segs) == 1 and (segs[0][1] or func.strip().endswith("#")):
+        return "low", f"{ref} {func} (pin {m['pin']}) is marked active " \
+            f"low"
     return None, f"{ref} ({comp.get('value')}) {func} (pin {m['pin']}) " \
         f"has no active level in its name"
 
