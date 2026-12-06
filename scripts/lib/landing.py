@@ -22,6 +22,13 @@ not at all, was "not judged" while landing had read it).
    (land_batch.shared_land): no maker chosen, the land only;
   None - landing has nothing for it, or refused it for another reason.
 "field" is where the key came from ("LCSC field", "MPN field", "Value").
+
+`Landing(dir).discrete(props, value)` gives, for a transistor, diode or
+LED footprint land_batch landed by package (report.json `discrete`,
+status landed_discrete): {"kind": "discrete", "key", "field", "package",
+"mpn", "land" (discrete_lands.land: pad_count, pitch_mm, tab, lead, lamp,
+source), "source"}, else None. `.of()` never returns it: check_fp_package
+judges a discrete's package name as before, check_fp_geometry its land.
 """
 from __future__ import annotations
 
@@ -100,6 +107,7 @@ class Landing:
             d = d.parent
         self.dir = d
         self.parts: dict[str, dict] = {}
+        self.discretes: dict[str, dict] = {}
         rep = d / "report.json"
         if rep.is_file():
             try:
@@ -109,6 +117,11 @@ class Landing:
             for p in data.get("parts") or [] if isinstance(data, dict) else []:
                 if isinstance(p, dict) and p.get("key"):
                     self.parts[p["key"].upper()] = p
+            for p in data.get("discrete") or [] if isinstance(data, dict) else []:
+                if (isinstance(p, dict) and p.get("key")
+                        and p.get("status") == "landed_discrete"
+                        and isinstance(p.get("discrete_land"), dict)):
+                    self.discretes[p["key"].upper()] = p
         self.ext: dict[str, tuple[str, dict]] = {}
         for f in sorted((d / "ext").glob("*.json")) if (d / "ext").is_dir() else []:
             try:
@@ -119,7 +132,20 @@ class Landing:
                 self.ext[f.stem.upper()] = (f.name, rec)
 
     def __bool__(self) -> bool:
-        return bool(self.parts or self.ext)
+        return bool(self.parts or self.ext or self.discretes)
+
+    def discrete(self, props: dict, value: str) -> dict | None:
+        for key, field in keys_of(props, value):
+            p = self.discretes.get(key.upper())
+            if p is not None:
+                return {"kind": "discrete", "key": key, "field": field,
+                        "package": p.get("package") or "",
+                        "mpn": p.get("mpn") or key.removeprefix("mpn:"),
+                        "land": p["discrete_land"],
+                        "source": "landing: report.json discrete, "
+                                  f"{p.get('package')} from the listing of "
+                                  f"{key.removeprefix('mpn:')}"}
+        return None
 
     def of(self, ref: str, props: dict, value: str) -> dict | None:
         for key, field in keys_of(props, value):

@@ -1219,3 +1219,108 @@ def test_landed_package_that_states_nothing_is_not_judged(tmp_path, stock):
     v, judged, _ = g.check(pcb, stock=stock, rows=[],
                            land=_land(tmp_path, "SMD,3x3mm", None))
     assert v == [] and "landed" not in judged
+
+
+def _dland(tmp_path, key, package):
+    """A land_batch report with one discrete part landed on the
+    discrete_lands row its listing's package names."""
+    import discrete_lands
+    r = discrete_lands.row(package)
+    d = tmp_path / "dland"
+    d.mkdir(exist_ok=True)
+    (d / "report.json").write_text(json.dumps({"parts": [], "discrete": [
+        {"key": key, "status": "landed_discrete", "package": r["name"],
+         "mpn": key.removeprefix("mpn:"),
+         "discrete_land": discrete_lands.land(r)}]}), encoding="utf-8")
+    return d
+
+
+def _tab_part(tab_w):
+    """Three leads 2.3 mm apart across the top and a tab land tab_w wide
+    along them below: a SOT-223's (3.8) or a DPAK's (5.8) land."""
+    leads = "".join(pad(str(i + 1), -2.3 + 2.3 * i, -3.0, 1.5, 2.0) for i in range(3))
+    return leads + pad("4", 0, 3.0, tab_w, 2.0)
+
+
+def test_a_dpak_part_on_a_sot223_land_is_loud(tmp_path, stock):
+    """Planted: AOD4184 listed as TO-252, its 4.57 mm minimum tab on a
+    3.8 mm SOT-223 tab land, is an error; the quiet twin on a 5.8 mm
+    land passes."""
+    v_ = {"Value": "AOD4184"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _tab_part(3.8), props=v_),
+                footprint("Q2", "Mine:Q_custom", _tab_part(5.8), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "mpn:AOD4184", "TO-252-2(DPAK)")
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("Q1", "error", "fp_tab_vs_discrete")]
+    assert "4.57" in v[0]["msg"] and "3.80" in v[0]["msg"]
+    assert "onsemi DPAK-3" in v[0]["msg"]
+    assert not any("Q2" in refs for refs in nj.values())
+
+
+def test_a_sot223_part_on_a_dpak_land_is_a_warning(tmp_path, stock):
+    """The other way round: a SOT-223 part's 3.2 mm tab fits under a DPAK's
+    5.8 mm tab land, but a land over 1.5 x the 3.8 mm recommended one is
+    drawn for a bigger package."""
+    v_ = {"Value": "AMS1117-3.3"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _tab_part(5.8), props=v_),
+                footprint("Q2", "Mine:Q_custom", _tab_part(3.8), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "mpn:AMS1117-3.3", "SOT-223")
+    v, _, _ = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("Q1", "warning", "fp_tab_vs_discrete")]
+
+
+def _lamp(drill):
+    return (pad("1", 0, 0, 1.8, 1.8, drill=drill, kind="thru_hole")
+            + pad("2", 2.54, 0, 1.8, 1.8, drill=drill, kind="thru_hole", shape="circle"))
+
+
+def test_a_5mm_led_on_half_mm_holes_is_loud(tmp_path, stock):
+    """Planted: a 5 mm lamp's 0.5 mm square lead (0.71 mm across) in 0.5 mm
+    holes is an error; 0.9 mm holes (the maker's own) pass; 0.8 mm holes
+    take the lead but are under IPC-2222A level C's lead + 0.15 mm."""
+    v_ = {"Value": "LED5R", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("LED1", "Mine:LED_custom", _lamp(0.5), props=v_),
+                footprint("LED2", "Mine:LED_custom", _lamp(0.9), props=v_,
+                          at=(70, 50, 0)),
+                footprint("LED3", "Mine:LED_custom", _lamp(0.8), props=v_,
+                          at=(90, 50, 0)))
+    land = _dland(tmp_path, "C123456", "Plugin,D=5mm")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert sorted((x["refs"][0], x["severity"], x["kind"]) for x in v) == [
+        ("LED1", "error", "fp_hole_vs_discrete"),
+        ("LED3", "warning", "fp_hole_vs_discrete")]
+    led1 = next(x for x in v if x["refs"][0] == "LED1")
+    assert "0.50 mm" in led1["msg"] and "IPC-2222A" in led1["msg"]
+    assert "Kingbright WP7113ID" in led1["msg"]
+    assert not any("LED2" in refs for refs in nj.values())
+
+
+def test_a_discrete_with_no_part_number_is_not_judged(tmp_path, stock):
+    """A transistor whose Value is only its symbol name, with no MPN or
+    LCSC code, is not landed: its footprint is not judged by a guess."""
+    pcb = board(tmp_path, footprint("Q1", "Mine:Q_custom", _tab_part(3.8),
+                                    props={"Value": "Q_NMOS_GDS"}))
+    land = _dland(tmp_path, "mpn:AOD4184", "TO-252")
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert v == []
+    assert any("Q1" in refs for refs in nj.values())
+
+
+def test_a_lamp_with_no_lead_size_is_not_judged_by_hole(tmp_path, stock):
+    """A row that states no lead leaves a lamp's holes unjudged."""
+    import discrete_lands
+    r = {**discrete_lands.row("Plugin,D=5mm")}
+    r.pop("lead")
+    lnd = {"mpn": "X", "package": "LED", "land": discrete_lands.land(r)}
+    [fp] = g.board_footprints(board(tmp_path, footprint(
+        "LED1", "Mine:LED_custom", _lamp(0.5))))
+    judged, found = g.discrete_findings(fp, lnd)
+    assert judged  # its pad count is still judged
+    assert not any(k == "fp_hole_vs_discrete" for _, k, _, _ in found)
