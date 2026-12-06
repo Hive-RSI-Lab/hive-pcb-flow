@@ -106,6 +106,65 @@ def test_sweep_hits_a_ref_in_the_text_keeps_the_ref_match_only():
         "check_bom_sync", ["R12"], "x"))] == ["ref"]
 
 
+# a pin-state defect, generic names: a strap set the wrong way by a pull
+STRAP = {"id": "pin-state", "fault_class": "SCH (datasheet pin state)",
+         "summary": "R1 pulls the boot strap up, so the chip boots the wrong mode",
+         "source_quote": "", "verdict": "missed"}
+
+
+def _strap(refs=("U1",), pull_refs=("R1",), strap="IO15", msg="U1 IO15 ..."):
+    return {"check_straps": {"rev_a": 1, "rev_b": 0, "gone_on_rev_b": [
+        {"kind": "strap_level", "refs": list(refs), "net": "/MODE_SEL",
+         "msg": msg, "strap": strap, "pull_refs": list(pull_refs)}]}}
+
+
+def test_sweep_hits_a_pin_state_defect_by_the_pull_resistor():
+    assert [how for *_, how in ec.sweep_hits(STRAP, _strap())] == ["pull"]
+    # quiet twins: another resistor; a class that is not pin state; a pull
+    # list on a finding from a check outside the pin-state ones
+    assert not ec.sweep_hits(STRAP, _strap(pull_refs=("R2",)))
+    assert not ec.sweep_hits(dict(STRAP, fault_class="SCH (wrong net)"),
+                             _strap())
+    assert not ec.sweep_hits(STRAP, {"check_silk": _strap()["check_straps"]})
+
+
+NO_REF_PIN = {"id": "pin-state-noref", "fault_class": "SCH (signal polarity)",
+              "summary": "the 74HC573 latch enable is driven by an active-low "
+                         "strobe, so the latch shuts as the strobe starts",
+              "source_quote": "", "verdict": "missed"}
+
+
+def _latch(kind="latch_enable_polarity", val="74HC573", script="netlist_audit"):
+    return {script: {"rev_a": 1, "rev_b": 0, "gone_on_rev_b": [
+        {"kind": kind, "refs": ["U3"], "net": "/STB",
+         "msg": f"U3 ({val}) LE (pin 11) takes data while it is high, but "
+                "'/STB' asserts low"}]}}
+
+
+def test_sweep_hits_a_no_ref_pin_state_defect_by_role():
+    assert [how for *_, how in ec.sweep_hits(NO_REF_PIN, _latch())] == ["role"]
+    assert [how for *_, how in ec.sweep_hits(
+        NO_REF_PIN, _latch(kind="drive_level_mismatch"))] == ["role"]
+    # the strap's name in the text names the strap finding's part by role
+    d = dict(NO_REF_PIN, fault_class="SCH (datasheet pin state)",
+             summary="IO15 is pulled the wrong way at power-on")
+    assert [how for *_, how in ec.sweep_hits(d, _strap())] == ["role"]
+
+
+def test_sweep_hits_no_ref_pin_state_quiet_twins():
+    # another part: its Value is not in the text
+    assert not ec.sweep_hits(NO_REF_PIN, _latch(val="74HC373"))
+    # another netlist_audit rule on the same part: not a pin-state rule
+    assert not ec.sweep_hits(NO_REF_PIN, _latch(kind="io_level_mismatch"))
+    # a bare kind word (latch, strap) is no role: a strap finding whose
+    # strap and message the text does not name stays unmatched
+    d = dict(NO_REF_PIN, summary="the boot strap and the latch are wrong")
+    assert not ec.sweep_hits(d, _strap(msg="U1 IO15 must read low"))
+    # a text that names a ref keeps the ref and pull matches only
+    d = dict(NO_REF_PIN, summary="U9 74HC573 latch enable is driven low")
+    assert not ec.sweep_hits(d, _latch())
+
+
 def test_score_reads_the_saved_sweep_only(tmp_path):
     b = {"id": "brd", "defects": [NO_REF]}
     assert ec.score(tmp_path, b) == {}

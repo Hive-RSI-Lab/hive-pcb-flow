@@ -308,7 +308,10 @@ schematic-level structural problems BEFORE board work starts:
    driven by a line that asserts at the other level with no inverter
    between: an active-low ~{CS} or ~{WR} into an active-high LE. The
    line's level is its driving pin's (an active-low marker; a plain
-   control name on a symbol that draws bars elsewhere), turned over
+   control name on a symbol that draws bars elsewhere; an explicit marker,
+   a ~{X} overbar, a leading / or a trailing #, on a pin of any name, data
+   and logic outputs such as ~{Q}, ~{Y}, ~{Y0} and ~{D0} excepted; a bar
+   over part of the name only is not_judged), turned over
    through a 74x04/14/00/02 gate traced to its input pin; a port, GPIO or
    register output firmware sets is quiet; a driver whose level isn't
    known is not_judged. Edge pins (74x595 RCLK) aren't judged: either

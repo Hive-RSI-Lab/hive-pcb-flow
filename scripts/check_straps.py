@@ -323,7 +323,7 @@ class Resolver:
                       depth: int = 0, seen: frozenset = frozenset()) -> dict:
         """Pulls, drivers and unknown pins on net group g, seen through
         `series` ohms. skip: (ref, pin) pairs not to count (the observer)."""
-        out = {"pulls": [], "drivers": [], "unknown": []}
+        out = {"pulls": [], "drivers": [], "unknown": [], "resistors": []}
         seen = seen | {g}
         v = self.b.rail(g)
         if v is not None:
@@ -353,6 +353,8 @@ class Resolver:
                     continue
                 sub = self.contributions(og, event, skip, series + r,
                                          depth + 1, seen)
+                if sub["pulls"] or sub["drivers"]:
+                    out["resistors"].append(ref)
                 for k in out:
                     out[k] += sub[k]
                 continue
@@ -426,7 +428,7 @@ class Resolver:
             pulls.append(internal)
         drivers = [d for d in c["drivers"] if d["kind"] != "off"]
         res = {"unknown": c["unknown"], "pulls": [p[2] for p in pulls],
-               "drivers": drivers}
+               "drivers": drivers, "resistors": sorted(set(c["resistors"]))}
         for kind, st in (("clock", "toggling"), ("maybe_clock", "may_toggle"),
                          ("firmware", "firmware")):
             hits = [d for d in drivers if d["kind"] == kind]
@@ -685,6 +687,7 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
         bad = {}
         floating = False
         unknown = []
+        pull_refs = set()
         for event in EVENTS:
             st = res.state(g, event, skip={(mcu["ref"], pin)}, vdd=vdd,
                            vil=vil, vih=vih, internal=internal)
@@ -697,6 +700,7 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
             if not ok:
                 bad[event] = st["text"]
                 floating = floating or st["state"] == "floating"
+                pull_refs.update(st["resistors"])
         if bad and floating and row.get("onboard") == "unknown":
             # a module that may pull this strap itself (an ESP-12F): left
             # floating by the board, its level is the module's, which no
@@ -719,7 +723,7 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
                 "reads "
                 f"{' / '.join(texts)}: {spec.get('why', '')}{unverified}",
                 SOURCE, kind="strap_level", strap=strap, events=sorted(bad),
-                states=bad))
+                states=bad, pull_refs=sorted(pull_refs)))
         elif unknown and want != "any":
             viols.append(checklib.violation(
                 SCRIPT, "warning", pos, None, board.label(g), [mcu["ref"]],

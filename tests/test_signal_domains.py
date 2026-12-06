@@ -442,6 +442,58 @@ def test_a_driver_of_unknown_level_is_not_judged():
     assert any("latch_enable_polarity on LATCH" in x for x in nj), nj
 
 
+
+def test_a_marked_driver_of_any_name_asserts_low():
+    """An overbar, a leading '/' or a trailing '#' on a single-role driver
+    pin says it asserts low even when its stem is no control name (a
+    CPU's address or data strobe): into a transparent-high LE, a fault."""
+    for drv in ("~{AS}", "/DS", "AS#"):
+        hits, facts = _audit(*_drive("74HC573", "LE", drv))
+        assert _kinds(hits) == [("latch_enable_polarity", "error", ["U1"])], drv
+        assert "marked active low" in hits[0]["msg"], drv
+        assert facts["latch_drive_checked"] == 1
+
+
+def test_a_marked_driver_into_a_matching_enable_is_quiet():
+    assert _audit(*_drive("74HC259", "~{LE}", "~{AS}"))[0] == []
+    assert _audit(*_drive("74HC573", "LE", "~{AS}", inverter=True))[0] == []
+    # an overbarred logic or data output is a complement or a bus bit,
+    # not an asserted level: a flip-flop's ~{Q}, a gate's ~{Y} or ~{2Y},
+    # a data pin ~{D0}..~{D7}, a decoder's ~{Y0} (its select level comes
+    # from no table here, so it stays a data line, as before)
+    for drv in ("~{Q}", "~{Y}", "~{2Y}", "~{D0}", "~{D7}", "~{Y0}"):
+        hits, _ = _audit(*_drive("74HC573", "LE", drv))
+        assert hits == [], drv
+    # an inverter whose output pin is drawn ~{Y} turns a low ~{CS} high,
+    # the level a transparent-high LE wants
+    comps, nets = _drive("74HC573", "LE", "~{CS}", inverter=True)
+    nets["LATCH"][1] = _m("U4", "2", "~{Y}", "output")
+    hits, _ = _audit(comps, nets)
+    assert hits == []
+
+
+def test_an_overbarred_enable_driven_the_wrong_way_is_a_fault():
+    """74HC259 LE is active low only through its ~{LE} overbar; a plain
+    ALE asserts high into it."""
+    hits, _ = _audit(*_drive("74HC259", "~{LE}", "ALE"))
+    assert _kinds(hits) == [("latch_enable_polarity", "error", ["U1"])]
+
+
+def test_a_partly_overbarred_driver_is_not_judged():
+    for drv in ("~{A}S", "A~{S}"):
+        hits, facts = _audit(*_drive("74HC573", "LE", drv))
+        assert hits == [], drv
+        nj = facts["not_judged"]
+        assert any("latch_enable_polarity on LATCH" in x and
+                   "part of its name" in x for x in nj), (drv, nj)
+
+
+def test_a_partial_overbar_says_no_level():
+    from signal_domains import name_level, partial_bar
+    assert partial_bar("~{RE}SET") and name_level("~{RE}SET") is None
+    assert not partial_bar("~{CE}2") and name_level("~{CE}2") == ("select", "low")
+    assert not partial_bar("PC6/~{RESET}")
+
 SOIC20 = "Package_SO:SOIC-20W_7.5x12.8mm_P1.27mm"
 
 
