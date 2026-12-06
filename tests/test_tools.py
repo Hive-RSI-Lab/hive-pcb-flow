@@ -38,6 +38,15 @@ def test_every_download_is_pinned():
         assert mirror.startswith("https://") and "{archive}" in mirror and "{path}" in mirror
 
 
+def test_tools_py_runs_as_a_command(tmp_path):
+    """Its docstring gives the call as `tools.py [DIR]`, so it carries a shebang and the exec bit (#1765)."""
+    exe = ROOT / "bin" / "tools.py"
+    assert exe.read_text().startswith("#!/usr/bin/env python3\n")
+    assert os.access(exe, os.X_OK)
+    r = subprocess.run([str(exe), "--check", str(tmp_path)], capture_output=True, text=True)
+    assert r.returncode in (0, 1), r.stderr
+
+
 def test_check_reports_missing_in_an_empty_dir(tmp_path):
     assert tools.main(["--check", str(tmp_path)]) == 1
     h = tools.have(tmp_path)

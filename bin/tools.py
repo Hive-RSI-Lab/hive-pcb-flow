@@ -1,8 +1,9 @@
+#!/usr/bin/env python3
 """hwde tools: fetch the board tools a Hive without a shared tools folder lacks. No root, nothing outside DIR.
 
     tools.py [DIR]   install into DIR (default $HWDE_HOME/tools or ~/.cache/hwde/tools):
                        kicad-10.0.6/            KiCad 10.0.6 (official AppImage, unpacked: no FUSE, no root;
-                                                its unpack runs with a 32 MB DwarFS cache, not 1.5 GB)
+                                                its unpack runs with an 8 MB DwarFS cache, not 1.5 GB)
                        freerouting/             freerouting 2.2.4 jar
                        kicad-routing-tools/     KiCadRoutingTools 0.19.0 with its router library
                        jre/                     Temurin 25 JRE, only when no Java 25 or newer is on PATH or here:
