@@ -23,7 +23,13 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for _p in (HERE, HERE.parent):  # lib/ (engcalc) and scripts/ (check_ratings)
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 MISFIT_GATES = ("other:suffix_footprint_misfit", "other:package_footprint_misfit")
 
