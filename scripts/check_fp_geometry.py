@@ -29,6 +29,10 @@ footprint can be held to:
      draws from the maker's drawing), fitted as cpl_verify fits it.
   5. The footprint's own name: the pitch (_P1.27mm) and the pin count
      (SOIC-8, PinHeader_2x05) it states.
+  6. With --land, the package land_batch landed for the part: an IC's read
+     from its datasheet when nothing above judges it, and a transistor's,
+     diode's or lamp's listed package (reference/discrete_lands.yaml)
+     always, as the fp_*_vs_discrete kinds below.
 
 Kinds (one per ref and source; the worst first):
   fp_pin_order_vs_drawing  error    pads land on the drawing's only with
@@ -105,6 +109,27 @@ Kinds (one per ref and source; the worst first):
   fp_land_edge_vs_record   warning  a two-terminal SMD land's outer (toe)
                                     edge more than 0.35 mm from the maker's
                                     land (part float or skew, no toe fillet)
+  fp_pads_vs_discrete      warning  a discrete part's copper pads (by
+                                    number) are not its listed package's
+                                    count (a SOT-23 part on a 5-pad land)
+  fp_pitch_vs_discrete     warning  a row of three leads off the package's
+                                    pitch, as fp_pitch_vs_name
+  fp_tab_vs_discrete       error    the largest pad (the tab land) is
+                           or warning  narrower along the lead row than the
+                                    package's tab metal at its smallest (a
+                                    DPAK's 4.57 mm tab on a SOT-223's 3.8
+                                    mm land: an error), or over 1.5 x the
+                                    package's recommended tab land (a
+                                    warning). Judged with two or more lead
+                                    pads and a tab at least twice the
+                                    largest lead's area
+  fp_hole_vs_discrete      error    a through-hole lamp's smallest hole is
+                           or warning  under its lead's diagonal + 0.08 mm
+                                    (the plated hole's finish: the lead
+                                    does not go in, an error) or + 0.15 mm
+                                    (IPC-2222A 9.2.1 level C, a warning).
+                                    A part with no listed lead size, or an
+                                    SMD land, is not judged by this
 
 Everything is in the footprint's own frame; a footprint on the bottom is
 compared with its mirror image (the board stores a flipped footprint's pads
@@ -1233,6 +1258,103 @@ def landed_findings(fp: FP, centres: dict, landed: dict
     return judged, out
 
 
+# a tab land over this many times the package's recommended tab land is a
+# land drawn for a bigger tab (a TO-263's on a TO-252 part): a warning only,
+# as a wide land still holds the tab
+TAB_LAND_OVER = 1.5
+# a lamp's hole against its lead's diagonal: under + PIN_CLEAR_MM (JLC's
+# plated-hole finish, check_connector_fit's) the lead does not go in; under
+# + HOLE_CLEAR_C_MM (IPC-2222A 9.2.1, level C: a plated hole at least 0.15 mm
+# over the lead) it is tight
+PIN_CLEAR_MM = 0.08
+HOLE_CLEAR_C_MM = 0.15
+
+
+def _bbox(pads: list[P]) -> tuple[float, float, float, float]:
+    return (min(p.x - p.w / 2 for p in pads), min(p.y - p.h / 2 for p in pads),
+            max(p.x + p.w / 2 for p in pads), max(p.y + p.h / 2 for p in pads))
+
+
+def discrete_findings(fp: FP, lnd: dict) -> tuple[bool, list[tuple[str, str, dict]]]:
+    """(judged, [(severity, kind, msg, extra)]) against the land of a discrete part's
+    listed package (landing.Landing.discrete, reference/discrete_lands.yaml):
+    the copper pads' count, the lead pitch along a row of three, a tab
+    package's tab land along the lead row, and a lamp's holes against its
+    lead. Each only where the row states it and the pads can show it."""
+    import discrete_lands
+    d = lnd["land"]
+    by: dict[str, list[P]] = {}
+    for p in fp.pads:
+        if p.number:
+            by.setdefault(p.number, []).append(p)
+    said = (f"{lnd['mpn']}'s listed package {lnd['package']} "
+            f"({d.get('source') or 'reference/discrete_lands.yaml'}) has")
+    out: list[tuple[str, str, dict]] = []
+    judged = False
+    n = d.get("pad_count")
+    if isinstance(n, int) and len(by) >= 2:
+        judged = True
+        if len(by) != n:
+            out.append(("warning", "fp_pads_vs_discrete",
+                        f"{said} {n} pads, but the footprint has {len(by)}",
+                        {"discrete_pads": n, "pads": len(by)}))
+    tab = d.get("tab")
+    tabno = None
+    if isinstance(tab, dict) and len(by) >= 3:
+        area = {k: sum(p.w * p.h for p in v) for k, v in by.items()}
+        tabno = max(area, key=area.get)
+        rest = [c for k, v in by.items() if k != tabno for c in [_centres(v)[k]]]
+        sx = max(c[0] for c in rest) - min(c[0] for c in rest)
+        sy = max(c[1] for c in rest) - min(c[1] for c in rest)
+        others = sorted(a for k, a in area.items() if k != tabno)
+        if max(sx, sy) > 0.5 and area[tabno] >= 2 * others[-1]:
+            judged = True
+            x0, y0, x1, y1 = _bbox(by[tabno])
+            along = (x1 - x0) if sx >= sy else (y1 - y0)
+            if along < tab["metal_min_mm"] - 0.05:
+                out.append(("error", "fp_tab_vs_discrete",
+                            f"{said} a tab {tab['metal_min_mm']:g} to "
+                            f"{tab['metal_max_mm']:g} mm wide along its leads, but "
+                            f"the footprint's tab land (pad {tabno}) is {along:.2f} mm: "
+                            "the tab overhangs its land",
+                            {"tab_min_mm": tab["metal_min_mm"], "tab_land_mm": round(along, 3)}))
+            elif along > TAB_LAND_OVER * tab["land_mm"]:
+                out.append(("warning", "fp_tab_vs_discrete",
+                            f"{said} a {tab['land_mm']:g} mm recommended tab land along "
+                            f"its leads, but the footprint's (pad {tabno}) is "
+                            f"{along:.2f} mm: a land drawn for a bigger package",
+                            {"tab_land_rec_mm": tab["land_mm"], "tab_land_mm": round(along, 3)}))
+    want = d.get("pitch_mm")
+    leads = {k: c for k, c in _centres([p for p in fp.pads if p.number]).items()
+             if k != tabno}
+    if want and len(leads) >= 3 and row_gaps(leads):
+        judged = True
+        out += [("warning", *f) for f in _pitch_off(float(want), leads,
+                                                     "fp_pitch_vs_discrete", said,
+                                                     "discrete_pitch_mm")]
+    diag = discrete_lands.lead_diag(d.get("lead"))
+    holes = [p.drill for p in fp.pads if p.number and p.drill]
+    if d.get("lamp") and diag and holes:
+        judged = True
+        h = min(holes)
+        if h < diag + HOLE_CLEAR_C_MM - 1e-6:
+            sev = "error" if h < diag + PIN_CLEAR_MM - 1e-6 else "warning"
+            out.append((sev, "fp_hole_vs_discrete",
+                        f"{said} a {d['lead'].get('square_mm') or d['lead'].get('dia_mm'):g} mm "
+                        f"lead ({diag:.2f} mm across), but the footprint's smallest hole is "
+                        f"{h:.2f} mm, under the lead + {HOLE_CLEAR_C_MM} mm IPC-2222A "
+                        f"(level C) asks" + (f" and under the lead + {PIN_CLEAR_MM} mm a "
+                                             "plated hole needs to take it" if sev == "error" else ""),
+                        {"lead_diag_mm": round(diag, 3), "hole_mm": h,
+                         "min_hole_mm": round(diag + HOLE_CLEAR_C_MM, 3)}))
+    res = []
+    for sev, kind, msg, extra in out:
+        res.append((sev, kind, msg + ". Fix: the footprint of the listed package, or "
+                    "the part that fits these pads",
+                    {**extra, "landed": d.get("source") or "", "package": lnd["package"]}))
+    return judged, res
+
+
 def name_judges(fp: FP, centres: dict) -> bool:
     """True when name_findings can judge something: a pitch with a row of
     three pads to hold it, or a pin count (SOT counts are not judged)."""
@@ -1503,7 +1625,16 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                             lcsc=lcsc)
         if nm := name_vs_part(fp):
             name_finding(fp, nm, [s for s in sources if s in GEOMETRY], viols[n0:], add)
-        if skip and "record" not in sources:
+        ok = False
+        dl = landing_.discrete(fp.fields, fp.fields.get("Value", "")) if landing_ else None
+        if dl:
+            # a transistor, diode or lamp landed by its listed package: its
+            # land against the package's, whatever else judged it
+            ok, found = discrete_findings(fp, dl)
+            for sev, kind, msg, extra in found:
+                add(fp, sev, kind, msg, **extra)
+        dl_ok = bool(dl) and ok
+        if skip and "record" not in sources and not dl_ok:
             not_judged.setdefault(skip, []).append(fp.ref)
             note(sources, skip)
             continue
@@ -1524,6 +1655,8 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                     add(fp, "warning", kind, msg, **extra)
                 if ok:
                     sources.append("landed")
+        if dl_ok and "landed" not in sources:
+            sources.append("landed")
         if sources:
             judged[sources[0]] += 1
             note(sources)

@@ -122,6 +122,21 @@ ball-map check (#377) judges the footprint by. The board's nets are noted
 against it in the report, not used to keep it: the map comes from the
 maker, so a footprint fault can't hide its own map.
 
+Discrete semiconductors (#hwde-errata-fit: transistors, diodes, LEDs) are
+landed by package, not read: a Q, TR, VT, D, CR, ZD, VD, LED or DS ref, or
+any other non-IC ref whose MPN or Value reads as a discrete part number
+(DISCRETE_PN_RE: 1N4148, 2N7002, AO3400, SS34 ...), with two or more pads
+(MIN_DISCRETE_PADS) and a key part_key gives. Its LCSC code's listing, or
+every JLC listing whose MPN is exactly its MPN or Value, must name one row
+of reference/discrete_lands.yaml (scripts/lib/discrete_lands.py: SOT-23,
+SOT-223, TO-252, SOD-123, SMA, a 3 or 5 mm lamp ...); listings naming two
+rows, or a package no row names, leave it not landed. report.json's
+`discrete` lists each such part (status `landed_discrete` with the row's
+`discrete_land`: pad count, pitch, tab and lead where the row states
+them, and its cite), and `discrete_summary` counts them. check_fp_geometry
+judges the footprint against that land (landing.Landing.discrete). A key
+that is also an IC's is left to the IC path.
+
 Output, under <cache>/land/<set>/ (<set> is `training` or `round-N`, in the
 cache that holds the set's checkouts):
   ext/<key>.json     the kept reading (<key>: the LCSC code, or the MPN as
@@ -175,6 +190,16 @@ READER_MODEL = amb.READER_MODEL
 DPI = 110
 IC_REF_RE = amb.IC_REF_RE
 MIN_PADS = amb.MIN_PADS
+# discrete semiconductors: refs by class, and part numbers by family (a
+# transistor or diode under another ref, M1 "AO3400"). TR/VT are the IEC
+# transistor letters, CR/ZD/VD diodes, DS a lamp (IEEE 315); T alone is
+# left out (transformers)
+DISCRETE_REF_RE = re.compile(r"^(?:Q|TR|VT|D|CR|ZD|VD|LED|DS)\d")
+DISCRETE_PN_RE = re.compile(
+    r"^(?:1N\d{3,4}|2N\d{4}|BA[STV]\d|BZ[XT]\d|MMB[TZD]|SS\d{2}|SM[ABC]J\d"
+    r"|AO\d{3,4}|IRF|IRLM|BSS\d|2S[ABCKJ]\d|PMV\d|DM[NPG]\d|BC\d{3}"
+    r"|S?S8[05]50|SI2\d{3}|B5819|MBR\d|US1[A-M])", re.I)
+MIN_DISCRETE_PADS = 2
 VIEW_KEYS = ("top view", "bottom view")
 PIN_KEYS = amb.PIN_KEYS
 DIMS_KEYS = ("package outline", "package dimension", "mechanical",
@@ -249,9 +274,26 @@ def _states_numbering(rec: Path) -> bool:
     return bool(land.get("pads") or land.get("numbering"))
 
 
-def wanted_parts(boards: list[dict], cache: Path, work: Path) -> tuple[dict, Counter]:
+def is_discrete(p: dict) -> bool:
+    """A board part the discrete path lands: in the BOM, not an IC ref,
+    two or more pads, and a discrete ref or a discrete part number in its
+    MPN or Value."""
+    if not p.get("in_bom") or IC_REF_RE.match(p["ref"]):
+        return False
+    if len(p.get("pads") or ()) < MIN_DISCRETE_PADS:
+        return False
+    if DISCRETE_REF_RE.match(p["ref"]):
+        return True
+    pn = (p.get("mpn") or "").strip() or str(p.get("value") or "").strip()
+    return bool(DISCRETE_PN_RE.match(pn))
+
+
+def wanted_parts(boards: list[dict], cache: Path, work: Path,
+                 discretes: dict | None = None) -> tuple[dict, Counter]:
     """{key: [board part dicts]} for the ICs to read, and a count of the ICs
-    left out by reason."""
+    left out by reason. `discretes`, when given, gets {key: [part dicts]}
+    for the discrete semiconductors (is_discrete), and the count their
+    left-out ones under "discrete: <reason>"."""
     lib = fp_verify._record_index([fp_verify.EXTRACTIONS])
     parts: dict[str, list[dict]] = {}
     skipped: Counter = Counter()
@@ -273,6 +315,13 @@ def wanted_parts(boards: list[dict], cache: Path, work: Path) -> tuple[dict, Cou
                 skipped["board unreadable"] += 1
                 continue
             for p in board:
+                if discretes is not None and is_discrete(p):
+                    key = amb.part_key(p)
+                    if key is None:
+                        skipped["discrete: no part number"] += 1
+                    else:
+                        discretes.setdefault(key, []).append(p)
+                    continue
                 if not (p["in_bom"] and IC_REF_RE.match(p["ref"])
                         and len(p["pads"]) >= MIN_PADS):
                     continue
@@ -1874,6 +1923,42 @@ def summarize(reps: list[dict]) -> dict:
                                         if r["status"] != "kept").items()))}
 
 
+def land_discrete(key: str, on_boards: list[dict], store: Path) -> dict:
+    """report.json's line for a discrete part: its listing's package and
+    the discrete_lands row it names (status landed_discrete), or why not.
+    An LCSC key takes that code's listing; an MPN or Value key takes every
+    JLC listing whose MPN is exactly it, and lands only when all of them
+    name one row (SS54 is sold as SMA, SMB and SMC: not landed)."""
+    import discrete_lands
+    from mpn_decode import norm
+    rep: dict = {"key": key, "refs": sorted({p["ref"] for p in on_boards}),
+                 "keyed_by": ("value" if all(amb.keyed_by_value(p) for p in on_boards)
+                              else "lcsc" if not key.startswith("mpn:") else "mpn")}
+    try:
+        if key.startswith("mpn:"):
+            hits = [h for h in amb.search_rows(key[4:], store)
+                    if norm(h.get("mpn")) == norm(key[4:])]
+        else:
+            hit = amb.find_listing(key, store)
+            hits = [hit] if hit else []
+    except Exception as e:  # noqa: BLE001 - a lookup that fails is counted
+        return {**rep, "status": "discrete: listing lookup failed",
+                "why": f"{type(e).__name__}: {e}"[:200]}
+    if not hits:
+        return {**rep, "status": "discrete: no exact listing"}
+    pkgs = sorted({(h.get("package") or "").strip() for h in hits})
+    rows = {(discrete_lands.row(p) or {}).get("name") for p in pkgs}
+    rep.update({"packages": pkgs, "mpn": hits[0].get("mpn"),
+                "lcsc": hits[0].get("lcsc") if len(hits) == 1 else None})
+    if None in rows:
+        return {**rep, "status": "discrete: package not in discrete_lands"}
+    if len(rows) > 1:
+        return {**rep, "status": "discrete: listings name several packages"}
+    r = discrete_lands.row(pkgs[0])
+    return {**rep, "status": "landed_discrete", "package": r["name"],
+            "discrete_land": discrete_lands.land(r)}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     g = ap.add_mutually_exclusive_group()
@@ -1901,10 +1986,17 @@ def main(argv: list[str] | None = None) -> int:
     label = f"round-{rnd}" if rnd else "training"
     out = cache / "land" / label
     store = cache / "abs-max" / label
-    parts, skipped = wanted_parts(boards, cache, out / "work")
+    discretes: dict[str, list[dict]] = {}
+    parts, skipped = wanted_parts(boards, cache, out / "work", discretes)
+    for k in set(discretes) & set(parts):
+        del discretes[k]        # an IC's key: the IC path reads it
+        skipped["discrete: key is an IC's"] += 1
     todo = sorted(parts)[:a.limit] if a.limit else sorted(parts)
     with ThreadPoolExecutor(WORKERS) as pool:
         reps = list(pool.map(lambda c: read_part(c, parts[c], out, store), todo))
+        dreps = list(pool.map(lambda c: land_discrete(c, discretes[c], store),
+                              sorted(discretes)))
+    dsum = dict(sorted(Counter(r["status"] for r in dreps).items()))
     summary = summarize(reps)
     gates = summary["gate"]
     keep = {amb.ext_name(r["key"]) for r in reps if r["status"] == "kept"}
@@ -1915,7 +2007,9 @@ def main(argv: list[str] | None = None) -> int:
     amb._write(out / "report.json", {"model": READER_MODEL, "prompt": PROMPT_ID,
                                      "dpi": DPI, "skipped": dict(skipped),
                                      "summary": summary,
-                                     "parts": reps})
+                                     "parts": reps,
+                                     "discrete_summary": dsum,
+                                     "discrete": dreps})
     st = Counter(r["status"] for r in reps)
     kept = Counter(r["kept"] for r in reps if r.get("kept"))
     print(f"boards {len(boards)}; ICs to read {len(parts)} (read {len(todo)}); "
@@ -1931,6 +2025,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"ball grids {sum(1 for r in reps if r.get('ball_grid'))}: ball map "
           f"kept {kept['ball_map']} (" + (", ".join(
               f"from {k} {v}" for k, v in sorted(src.items())) or "none") + ")")
+    print(f"discrete parts {len(dreps)}: " + (", ".join(
+        f"{k} {v}" for k, v in dsum.items()) or "none"))
     print(f"written: {out}/ext (per part: {out}/report.json)")
     return 0
 
