@@ -227,6 +227,55 @@ def test_grading_floors_defaults_and_pro(tmp_path):
     assert f2["via_diameter"] == 0.5 and f2["edge_clearance"] == 0.5
 
 
+def test_grading_floors_via_meets_annular_ring(tmp_path):
+    """oasis: a 0.4 min via over a 0.508 min drill is no via at all; the
+    floor grows to drill + 2 * min_via_annular_width (0.708), and to the
+    stock 0.1 ring when the board sets none."""
+    pro = tmp_path / "oasis.kicad_pro"
+    pro.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.4, "min_through_hole_diameter": 0.508,
+        "min_via_annular_width": 0.1}}}}), encoding="utf-8")
+    f = rc.grading_floors(pro)
+    assert f["via_drill"] == 0.508 and f["via_diameter"] == 0.708
+    # a wider ring than the board's own min diameter allows
+    pro2 = tmp_path / "lc.kicad_pro"
+    pro2.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.45, "min_through_hole_diameter": 0.2,
+        "min_via_annular_width": 0.15}}}}), encoding="utf-8")
+    assert rc.grading_floors(pro2)["via_diameter"] == 0.5
+    # no ring set: KiCad's 0.1 stock ring
+    pro3 = tmp_path / "nr.kicad_pro"
+    pro3.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.4, "min_through_hole_diameter": 0.3}}}}),
+        encoding="utf-8")
+    assert rc.grading_floors(pro3)["via_diameter"] == 0.5
+
+
+def test_grading_floors_ring_reads_the_dru_beside_the_project(tmp_path):
+    """A .kicad_dru ring on every via wider than the .kicad_pro's grows the
+    floor as route_finish's does: KRT laid 0.254 vias where DRC graded a
+    0.1 ring on a 0.127 drill. A ring on some nets only is not a floor."""
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.254, "min_through_hole_diameter": 0.127,
+        "min_via_annular_width": 0.0635}}}}), encoding="utf-8")
+    dru = tmp_path / "b.kicad_dru"
+    assert rc.grading_floors(pro)["via_diameter"] == 0.254
+    dru.write_text("""(version 1)
+(rule "aiee_annular_floor"
+	(constraint annular_width (min 0.1mm))
+	(condition "A.Type == 'via'")
+)
+""", encoding="utf-8")
+    assert rc.grading_floors(pro)["via_diameter"] == 0.327
+    dru.write_text("""(version 1)
+(rule "aiee_annular_X"
+	(constraint annular_width (min 0.1mm))
+	(condition "A.Type == 'via' && A.NetName == 'X'")
+)
+""", encoding="utf-8")
+    assert rc.grading_floors(pro)["via_diameter"] == 0.254
+
 # ============================================================ pure: geometry
 
 class _FakeStackup:

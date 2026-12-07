@@ -163,6 +163,24 @@ def test_via_floor_reads_a_via_only_dru_rule(tmp_path):
 """
     assert _via_floor(tmp_path, some, pro_annular=0.0635) == (0.254, 0.127)
 
+def test_via_floor_pairs_the_project_via_with_the_dru_drill(tmp_path):
+    """oasis: a 0.4 min via over a 0.508 .kicad_pro drill, and a DRU hole
+    floor of 0.2. grading_floors grows its via to 0.708 around the 0.508
+    drill; the floor here pairs a via with the DRU's 0.2 drill, so it starts
+    from the project's 0.4 (0.2 + 2 * 0.1 = 0.4 passes), not 0.708."""
+    dru = """(version 1)
+(rule "Hole diameter"
+	(constraint hole_size (min 0.2mm))
+)
+"""
+    pcb = _board(tmp_path, _pad("U1", 5, 15, "SIG"), dru=dru)
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps({"board": {
+        "design_settings": {"rules": {
+            "min_via_diameter": 0.4, "min_through_hole_diameter": 0.508,
+            "min_via_annular_width": 0.1}}}}), encoding="utf-8")
+    assert rf.board_rules(pcb, geom.BoardGeom.from_file(pcb)).via_floor \
+        == (0.4, 0.2)
+
 # ----------------------------------------------------------------- routes
 
 def test_routes_around_a_wall_on_one_layer(tmp_path):
