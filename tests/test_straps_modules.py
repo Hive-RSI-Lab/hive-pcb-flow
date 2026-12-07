@@ -89,6 +89,9 @@ def test_planted_wroom02_gpio15_pulled_up_fails(tmp_path):
     (v,) = _kinds(_esp8266(tmp_path, io15_to="+3V3"))["strap_level"]
     assert v["strap"] == "IO15" and v["severity"] == "error"
     assert "SDIO" in v["msg"]
+    # the resistor that sets the level is named apart from the refs, which
+    # stay the controller's (the sweep keys a finding on its refs)
+    assert v["pull_refs"] == ["R1"] and v["refs"] == ["U1"]
 
 
 def test_planted_wroom02_gpio0_pulled_down_fails(tmp_path):
@@ -102,6 +105,8 @@ def test_bare_esp8266ex_floating_gpio15_and_en_fail(tmp_path):
     p = _esp8266(tmp_path, value="ESP8266EX", io15_to=None, en_to=None,
                  names=("MTDO", "GPIO0", "GPIO2", "CHIP_EN"))
     assert {v["strap"] for v in _kinds(p)["strap_level"]} == {"IO15", "EN"}
+    # floating: no resistor sets them
+    assert all(v["pull_refs"] == [] for v in _kinds(p)["strap_level"])
 
 
 def test_esp12f_floating_straps_are_not_judged(tmp_path):

@@ -293,6 +293,18 @@ CLASS_CHECKS = {
     "package": {"check_fp_package", "check_fp_geometry", "fp_verify",
                 "check_bom_sync"},
 }
+# Pin-state fault classes (a strap read at reset, a pin's datasheet state,
+# a line asserting the wrong way): their findings come from check_straps
+# and two netlist_audit rules. A strap finding lists only the controller
+# in its refs; the resistors that set the pin are in its pull_refs, and a
+# defect text naming one of them is the finding's (how `pull`). A text that
+# names no ref is matched by role (how `role`): the strap's name or a part
+# token of the finding's message (the part's Value) in the text. Never by
+# being any error on the board, nor by a bare kind word (strap, latch).
+PIN_STATE_CLASSES = ("pin state", "strap", "polarity", "reset-state")
+PIN_STATE_KINDS = {"netlist_audit": {"latch_enable_polarity",
+                                     "drive_level_mismatch"}}
+PIN_STATE_SCRIPTS = {"check_straps"}
 _REF = re.compile(r"[A-Z]{1,3}\d{1,4}")
 CASE_SIZES = {"01005", "0201", "0402", "0603", "0805", "1206", "1210", "1812",
               "2010", "2512"}
@@ -324,17 +336,35 @@ def defect_text(d: dict) -> str:
     return f"{d.get('summary') or ''} {d.get('source_quote') or ''}"
 
 
+def _pin_state(script: str, v: dict) -> bool:
+    return script in PIN_STATE_SCRIPTS or \
+        v.get("kind") in PIN_STATE_KINDS.get(script, ())
+
+
+def _role_words(v: dict) -> set[str]:
+    """Words naming a pin-state finding's part by role: the strap's name
+    and the part tokens of its message (the part's Value). A bare kind
+    word (strap, latch, enable) names no part and does not count."""
+    out = set(_part_tokens(v.get("msg") or ""))
+    if v.get("strap"):
+        out |= {w for w in _tokens(str(v["strap"])) if len(w) >= 3}
+    return out
+
+
 def sweep_hits(d: dict, sweep_res: dict) -> list[tuple[str, dict, str]]:
     """The rows of a board's sweep (gone on rev B) that are this defect:
     (check, finding, how), how `ref` or `net` when the defect's text names
     the finding's part or net, `part` when the text names no ref and the
     finding's check fits the fault class and its message names a part
-    token the text has."""
+    token the text has. For a pin-state class: `pull` when a ref of the
+    text is a resistor setting the strap, `role` when the text names no
+    ref and names the finding's part by role (PIN_STATE_CLASSES)."""
     text = defect_text(d)
     words = _tokens(text)
     refs = set(re.findall(r"\b[A-Z]{1,3}\d{1,4}\b", text))
     fc = (d.get("fault_class") or "").lower()
     checks = set().union(*(v for k, v in CLASS_CHECKS.items() if k in fc))
+    pin_state = any(k in fc for k in PIN_STATE_CLASSES)
     out = []
     for script, r in sweep_res.items():
         if not isinstance(r, dict):
@@ -348,6 +378,14 @@ def sweep_hits(d: dict, sweep_res: dict) -> list[tuple[str, dict, str]]:
             elif not refs and script in checks and \
                     _part_tokens(v.get("msg") or "") & words:
                 out.append((script, v, "part"))
+            elif pin_state and _pin_state(script, v) and \
+                    refs & set(v.get("pull_refs") or ()):
+                out.append((script, v, "pull"))
+            elif pin_state and _pin_state(script, v) and \
+                    not refs - _tokens(str(v.get("strap") or "")) and \
+                    _role_words(v) & words:
+                # a strap named like a ref (IO0) is the finding's pin, no part
+                out.append((script, v, "role"))
     return out
 
 
