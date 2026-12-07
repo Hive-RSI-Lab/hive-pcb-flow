@@ -119,6 +119,25 @@ def test_find_krt_still_reads_vendored_krt_dir(clean):
     assert env.find_krt() == p
 
 
+def test_find_krt_follows_0_24_down_to_py_router(clean, monkeypatch):
+    """KRT 0.24 keeps route.py and route_diff.py in plugins/py_router; a
+    run from plugins/ dies on its first import (krt_launch's routing_config).
+    Found or pinned, a 0.24 release resolves to py_router; 0.19 keeps
+    plugins/."""
+    old = clean / "krt" / "KiCadRoutingTools-0.19.0" / "plugins"
+    old.mkdir(parents=True)
+    (old / "route_diff.py").write_text("", encoding="utf-8")
+    new = clean / "krt" / "KiCadRoutingTools-0.24.3" / "plugins"
+    (new / "py_router").mkdir(parents=True)
+    (new / "py_router" / "route_diff.py").write_text("", encoding="utf-8")
+    assert env.find_krt() == new / "py_router"
+    for pin in (new.parent, new):
+        monkeypatch.setenv("HWDE_KRT_DIR", str(pin))
+        assert env.find_krt() == new / "py_router"
+    monkeypatch.setenv("HWDE_KRT_DIR", str(old.parent))
+    assert env.find_krt() == old
+
+
 # ------------------------------------------------------------ symdir libraries
 
 def stock(tmp: Path) -> Path:
