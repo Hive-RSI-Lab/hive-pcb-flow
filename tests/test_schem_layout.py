@@ -234,3 +234,59 @@ def test_a_stub_does_not_run_one_pitch_from_its_own_wire():
     assert not sl._beside_own(dr, other, (12, 10), (1, 0))
     # a level wire one row off a vertical stub isn't beside it
     assert not sl._beside_own(dr, net, (12, 10), (0, 1))
+
+
+def _type3_pdf(path: Path, order: str) -> Path:
+    """A one-page PDF in kicad-cli's shape: a Type 3 font whose glyph codes
+    follow `order` (first use), then "AB" drawn at (100, 700) in it."""
+    glyph = {"A": (600, "0 0 500 700"), "B": (1200, "0 -200 1100 900")}
+    names = " ".join(f"/g{i + 1}" for i in range(len(order)))
+    widths = " ".join(str(glyph[c][0]) for c in order)
+    procs = " ".join(f"/g{i + 1} {7 + i} 0 R" for i in range(len(order)))
+    cmap = "".join(f"<{i + 1:02X}> <{ord(c):04X}>\n" for i, c in enumerate(order))
+    cmap = f"begincmap\n{len(order)} beginbfchar\n{cmap}endbfchar\nendcmap"
+    codes = "".join(f"\\{order.index(c) + 1:03o}" for c in "AB")
+    page = f"q 1 0 0 1 100 700 cm BT /F1 20 Tf ({codes}) Tj ET Q"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 900] "
+            "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            f"<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 1100 900] "
+            f"/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 1 /LastChar {len(order)} "
+            f"/Widths [{widths}] /Encoding << /Type /Encoding /Differences [1 {names}] >> "
+            f"/CharProcs << {procs} >> /ToUnicode 6 0 R >>",
+            f"<< /Length {len(page)} >>\nstream\n{page}\nendstream",
+            f"<< /Length {len(cmap)} >>\nstream\n{cmap}\nendstream"]
+    for c in order:
+        d = f"{glyph[c][0]} 0 {glyph[c][1]} d1 0 0 m 10 10 l S"
+        objs.append(f"<< /Length {len(d)} >>\nstream\n{d}\nendstream")
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += "".join(f"{o:010d} 00000 n \n" for o in offs).encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    path.write_bytes(out)
+    return path
+
+
+def test_a_words_box_is_its_ink_whatever_order_the_font_subset_took(tmp_path):
+    # poppler sized a Type 3 font from its first glyph's width, so the same
+    # word got a taller box when another glyph came first in the subset
+    import schem_lint as sl_
+    sl_.FRAME, frame = 0.0, sl_.FRAME
+    try:
+        a = sl_.words(_type3_pdf(tmp_path / "a.pdf", "AB"))
+        b = sl_.words(_type3_pdf(tmp_path / "b.pdf", "BA"))
+    finally:
+        sl_.FRAME = frame
+    assert [w[4] for w in a] == ["AB"]
+    assert a == b
+    mm = 25.4 / 72
+    x0, y0, x1, y1, _ = a[0]
+    # A's ink starts at the origin; B's runs from 4 pt below the baseline to
+    # 18 pt above, at 20 pt: x from 100, B starting one A-advance (12 pt) on
+    assert (round(x0 / mm, 3), round(x1 / mm, 3)) == (100.0, 112 + 22.0)
+    assert (round(900 - y1 / mm, 3), round(900 - y0 / mm, 3)) == (700 - 4.0, 700 + 18.0)
