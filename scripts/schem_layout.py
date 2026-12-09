@@ -71,6 +71,8 @@ MAX_CROSSINGS = 2        # ... or one that would cross more wires than this
 TURN_NAME = 8.0          # a name longer than this reads level off a vertical pin
 MERGE_RAIL = 7.62        # rail pins this close on a side share one symbol
 SNUG = 0.7               # router's extra cost a cell for running one pitch from a wire
+NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserved stub
+FRONT = 1.5              # router's extra cost a cell for taking another pin's name room
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 SHUNT_TEXT = 5.17        # a shunt's text offset, the next body's half width, a margin
@@ -441,6 +443,7 @@ class Drawing:
         self.ncs: list[tuple] = []
         self.blocked: dict = {}      # cell -> kind
         self.pin_cells: dict = {}    # cell -> net id (a pin: others may not touch)
+        self.fronts: dict = {}       # cell -> net id: room out from a pin for its name
         self.hwires: dict = {}       # cell -> net id, a horizontal wire through it
         self.vwires: dict = {}
         self.nodes: dict = {}        # cell -> net id: wire ends, bends, pins
@@ -1183,6 +1186,8 @@ def _route(dr: Drawing, net: Net, starts: set, goal: tuple, bound, max_cost: flo
             if same.get((n[0] + 2 * side[0], n[1] + 2 * side[1]), nid) != nid \
                     or same.get((n[0] - 2 * side[0], n[1] - 2 * side[1]), nid) != nid:
                 cost += SNUG
+            if dr.fronts.get(n, nid) != nid:
+                cost += FRONT
             if cross.get(n, nid) != nid:
                 ncr += 1
                 cost += CROSS
@@ -1222,6 +1227,10 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
                 dr.pin_cells.setdefault(nxt, n.id)
                 if dr.blocked.get(nxt) == "body":
                     dr.blocked.pop(nxt, None)
+            # past the stub, the room a name would take if the pin ends up
+            # labelled: a wire of another net there is one the name would sit on
+            for i in range(NAME_ROOM[0], NAME_ROOM[1] + 1):
+                dr.fronts.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), n.id)
 
 
 def _clear_pin_way(dr: Drawing, s: Sym, p: Pin) -> None:
@@ -1360,6 +1369,10 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                        if _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
         box = _name_box(kind, name, pos(cur), d)
         mine = _on_own_wire(dr, net, kind, box) if own else 0
+        # a straight stub one pitch under a wire of its own net reads as two
+        mine += 2 * sum(1 for i in range(1, n + 1)
+                        if own and _beside_own(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d)
+                        and not _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
         hits = crossed * 2 + dr.text_hits(box, net.id) + mine
         if best is None or hits < best[0]:
             best = (hits, n, cur, None, mine)
@@ -1514,7 +1527,53 @@ def _between(c, a, b) -> bool:
 # ---------------------------------------------------------------------- redraw
 
 def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
-    """The sheet's new text and a report. Raises LayoutError to leave it alone."""
+    """The sheet's new text and a report. Raises LayoutError to leave it alone.
+
+    Wires are first kept out of the room in front of each pin a name may need
+    (`FRONT`). That can push a wire round to where a pin that ends up labelled
+    after all puts its name on it, so when any name lands on another net's
+    wire, the sheet is drawn again without that room and the drawing with fewer
+    names on wires or on each other is kept."""
+    text, rep, base = _redraw_once(sheet, power_base, True)
+    if not rep["name_hits"] or not sheet.path.exists():
+        return text, rep, base
+    try:
+        alt = _redraw_once(Sheet(sheet.path), power_base, False)
+    except LayoutError:
+        return text, rep, base
+    return alt if alt[1]["name_hits"] < rep["name_hits"] else (text, rep, base)
+
+
+def _name_hits(dr: Drawing, sheet: Sheet) -> int:
+    """Names on another net's wire, and pairs of names on each other."""
+    ids: dict = {}
+    for n in sheet.nets:
+        for nm in n.names():
+            ids.setdefault(nm, set()).add(n.id)
+    hits, boxes = 0, []
+    for lb in dr.labels:
+        d = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}[lb["ang"]]
+        off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[lb["kind"]]
+        at = (lb["at"][0] + d[0] * off, lb["at"][1] + d[1] * off)
+        box = text_box(lb["name"], at, lb["just"], lb["ang"] in (90, 270))
+        boxes.append(box)
+        mine = ids.get(lb["name"], set())
+        # only cells the text covers, not ones it reaches toward
+        cx0, cy0 = math.ceil(box[0] / G), math.ceil(box[1] / G)
+        cx1, cy1 = math.floor(box[2] / G), math.floor(box[3] / G)
+        for x in range(cx0, cx1 + 1):
+            for y in range(cy0, cy1 + 1):
+                for w in (dr.hwires.get((x, y)), dr.vwires.get((x, y))):
+                    if w is not None and w not in mine:
+                        hits += 1
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                hits += 1
+    return hits
+
+
+def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict]:
     used: set = set()
     dr = Drawing(sheet, power_base)
     parts = [s for s in sheet.syms if not s.is_power and not passive_like(s)
@@ -1604,6 +1663,8 @@ def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
         for p in s.visible_pins():
             _clear_pin_way(dr, s, p)
     _reserve_pins(dr, sheet)
+    if not fronts:
+        dr.fronts.clear()
 
     # block-owned wires and drops, then rail pins on parts
     for b, dx, dy in moves:
@@ -1746,7 +1807,8 @@ def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
     _self_check(sheet, text)
     report = {"parts": len(placed_all), "blocks": len(blocks),
               "wired_nets": wired["wired"], "labelled_nets": sorted(set(wired["labelled"])),
-              "power_symbols_added": dr.power_i - power_base}
+              "power_symbols_added": dr.power_i - power_base,
+              "name_hits": _name_hits(dr, sheet)}
     return text, report, dr.power_i
 
 
