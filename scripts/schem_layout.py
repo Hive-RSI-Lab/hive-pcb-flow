@@ -1304,8 +1304,38 @@ def _beside_wire(dr: Drawing, net: Net, c: tuple, d: tuple) -> bool:
         or table.get((c[0] - side[0], c[1] - side[1]), net.id) != net.id
 
 
-def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str) -> tuple:
-    """How a pin's stub reaches room for its name: (hits, run, end cell, turn).
+def _on_own_wire(dr: Drawing, net: Net, kind: str, box) -> int:
+    """Cells of a name box that sit on this net's own wires. A label's text
+    reads above its wire, but a port or global name is drawn in line with its
+    stub, so on a wire the net already has it runs along that wire and the
+    line goes through the letters."""
+    if kind not in ("hierarchical_label", "global_label"):
+        return 0
+    cx0, cy0 = cell((box[0], box[1]))
+    cx1, cy1 = cell((box[2], box[3]))
+    return sum(1 for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)
+               if dr.hwires.get((x, y)) == net.id or dr.vwires.get((x, y)) == net.id)
+
+
+def _beside_own(dr: Drawing, net: Net, c: tuple, d: tuple) -> bool:
+    """A wire of this net through c, going d, would run one pitch from a
+    parallel wire of the same net: two lines that close read as two nets."""
+    table, side = (dr.hwires, (0, 1)) if d[1] == 0 else (dr.vwires, (1, 0))
+    return table.get((c[0] + side[0], c[1] + side[1])) == net.id \
+        or table.get((c[0] - side[0], c[1] - side[1])) == net.id
+
+
+def _worse_than_old(plan: tuple, old: tuple) -> bool:
+    """Keeping a name off its own wire is worth a longer or turned stub, not
+    one that lands the name on other text: the new plan stands only if it
+    clears its own wire and is no worse on everything else."""
+    return plan[4] > 0 or plan[0] > old[0]
+
+
+def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
+               own: bool = True) -> tuple:
+    """How a pin's stub reaches room for its name: (hits, run, end cell, turn,
+    own-wire hits).
     It stretches past anything of another net (a name on someone else's wire
     would join them); a vertical stub with no room turns aside so the name can
     read level, as a name along a column of parts would run over them."""
@@ -1328,9 +1358,11 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str) -> t
                       if (c[0] + d[0] * i, c[1] + d[1] * i) in dr.blocked)
         crossed += sum(1 for i in range(1, n + 1)
                        if _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
-        hits = crossed * 2 + dr.text_hits(_name_box(kind, name, pos(cur), d), net.id)
+        box = _name_box(kind, name, pos(cur), d)
+        mine = _on_own_wire(dr, net, kind, box) if own else 0
+        hits = crossed * 2 + dr.text_hits(box, net.id) + mine
         if best is None or hits < best[0]:
-            best = (hits, n, cur, None)
+            best = (hits, n, cur, None, mine)
         if hits == 0:
             break
     if d[0] == 0 and (best[0] > 0 or text_w(name) > TURN_NAME):
@@ -1341,17 +1373,21 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str) -> t
                 way += [(corner[0] + sgn * i, corner[1]) for i in (1, 2)]
                 if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
                     continue
-                hits = dr.text_hits(_name_box(kind, name, pos(way[-1]), (sgn, 0)), net.id)
+                box = _name_box(kind, name, pos(way[-1]), (sgn, 0))
+                mine = _on_own_wire(dr, net, kind, box) if own else 0
+                mine += 2 * sum(1 for w in way[n:] if own and _beside_own(dr, net, w, (sgn, 0))
+                                and not _beside_wire(dr, net, w, (sgn, 0)))
+                hits = dr.text_hits(box, net.id) + mine
                 hits += 2 * sum(1 for w in way[:n] if _beside_wire(dr, net, w, d))
                 hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (sgn, 0)))
                 if hits < best[0] or (hits == best[0] and best[3] is None):
-                    best = (hits, n, way[-1], (sgn, 0))
+                    best = (hits, n, way[-1], (sgn, 0), mine)
     return best
 
 
 def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
     """The wires of a planned stub; returns where its name goes and which way."""
-    _hits, run, end, turn = plan
+    _hits, run, end, turn = plan[:4]
     d = s.pin_out(p)
     a = s.pin_page(p)
     c = cell(a)
@@ -1366,7 +1402,11 @@ def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
 def _stub_label(dr: Drawing, net: Net, s: Sym, p: Pin) -> None:
     """A pin that keeps a name instead of a wire."""
     kind, name = _first_name(net)
-    at, d = _draw_stub(dr, net, s, p, _plan_stub(dr, net, s, p, kind, name))
+    plan = _plan_stub(dr, net, s, p, kind, name)
+    old = _plan_stub(dr, net, s, p, kind, name, own=False)
+    if _worse_than_old(plan, old):
+        plan = old
+    at, d = _draw_stub(dr, net, s, p, plan)
     dr.drop(net, at, d)
 
 
@@ -1420,16 +1460,22 @@ def _name_tree(dr: Drawing, net: Net, tree_pins: list) -> None:
     pins = sorted(tree_pins, key=lambda sp: _ref_key(sp[0].ref))
     for kind, name, shape in names:
         # off whichever pin has the most room for it
-        best = None
-        for s, p in pins:
-            try:
-                plan = _plan_stub(dr, net, s, p, kind, name)
-            except LayoutError:
-                continue
-            if best is None or plan[0] < best[0][0]:
-                best = (plan, s, p)
-            if plan[0] == 0:
-                break
+        picks = []
+        for own in (True, False):
+            best = None
+            for s, p in pins:
+                try:
+                    plan = _plan_stub(dr, net, s, p, kind, name, own)
+                except LayoutError:
+                    continue
+                if best is None or plan[0] < best[0][0]:
+                    best = (plan, s, p)
+                if plan[0] == 0:
+                    break
+            picks.append(best)
+        best = picks[0]
+        if best is not None and _worse_than_old(best[0], picks[1][0]):
+            best = picks[1]
         if best is None:
             raise LayoutError(f"{pins[0][0].ref}: no room to name {name}")
         plan, s, p = best

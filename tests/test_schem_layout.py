@@ -207,3 +207,30 @@ def test_a_part_text_goes_round_what_is_already_there():
     box.add((0.0, 0.0, 10.0, 2.0))
     assert box.hits((1.0, 0.5, 2.0, 1.5)) > 0
     assert box.hits((1.0, 5.0, 2.0, 6.0)) == 0
+
+
+def test_a_port_name_is_not_laid_along_its_own_wire():
+    # a port name is drawn in line with its stub, so on a wire its own net
+    # already has the line runs through the letters; a label reads above it
+    dr = sl.Drawing(None, 0)
+    net, other = sl.Net(1), sl.Net(2)
+    dr.add_path(net, [(x, 10) for x in range(10, 30)])
+    on = sl._name_box("hierarchical_label", "USB_DM", sl.pos((12, 10)), (1, 0))
+    off = sl._name_box("hierarchical_label", "USB_DM", sl.pos((12, 20)), (1, 0))
+    assert sl._on_own_wire(dr, net, "hierarchical_label", on) > 0
+    assert sl._on_own_wire(dr, net, "global_label", on) > 0
+    assert sl._on_own_wire(dr, net, "hierarchical_label", off) == 0
+    assert sl._on_own_wire(dr, net, "label", on) == 0
+    # another net's wire is text_hits' business, not this count
+    assert sl._on_own_wire(dr, other, "hierarchical_label", on) == 0
+
+
+def test_a_stub_does_not_run_one_pitch_from_its_own_wire():
+    dr = sl.Drawing(None, 0)
+    net, other = sl.Net(1), sl.Net(2)
+    dr.add_path(net, [(x, 11) for x in range(10, 30)])
+    assert sl._beside_own(dr, net, (12, 10), (1, 0))
+    assert not sl._beside_own(dr, net, (12, 8), (1, 0))
+    assert not sl._beside_own(dr, other, (12, 10), (1, 0))
+    # a level wire one row off a vertical stub isn't beside it
+    assert not sl._beside_own(dr, net, (12, 10), (0, 1))
