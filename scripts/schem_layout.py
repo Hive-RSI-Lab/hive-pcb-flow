@@ -61,6 +61,8 @@ STUB = 2.54              # pin stub
 PART_GAP = 5.08          # between neighbours on a strip
 ROW_GAP = 2.54           # between strips
 BLOCK_GAP = 15.24        # between blocks
+PAIR_GAP = 12.7          # between the halves of a transistor pair, plus the names that face
+LABEL_ARROW = 3.81       # a global label's arrow and the stub before it, past its text
 BANK_GAP = 7.62          # between decoupling banks
 TEXT_W = 1.1             # mm per character, as kicad-cli draws 1.27 mm text
 NS = uuid.UUID("6f0c2f9e-52a5-4c3e-9d7f-3b1d3c1e7a11")
@@ -1041,6 +1043,106 @@ def _layout_singles(sheet: Sheet, used: set) -> Block | None:
     return block if any_ else None
 
 
+# ------------------------------------------------------------------ pairs
+
+_PAIR_ROLE = {"G": "ctl", "B": "ctl", "S": "src", "E": "src", "D": "drn", "C": "drn",
+            "GATE": "ctl", "BASE": "ctl", "SOURCE": "src", "EMITTER": "src", "DRAIN": "drn", "COLLECTOR": "drn"}
+
+
+def q_polarity(s: Sym) -> str:
+    t = (s.lib_id + " " + s.value).upper()
+    return "P" if re.search(r"PMOS|PNP|P-CH|PCH|P-MOSFET|P-FET|PFET|_P\b|Q_P", t) else "N"
+
+
+def q_roles(sheet: Sheet, s: Sym, where: str = "") -> dict:
+    """A transistor's control and source nets: role -> (key, a supply). A net
+    with a global, hierarchical or power name is keyed by that name, so the
+    same net matches across sheets; any other net by (where, its id)."""
+    roles: dict = {}
+    for p in s.visible_pins():
+        r = _PAIR_ROLE.get(p.name.strip().upper())
+        net = sheet.pin_net.get((s.key(), p.num))
+        if r is None or net is None or r in roles:
+            continue
+        named = [g[0] for g in net.globals] + [h[0] for h in net.hiers] + [x.value for x in net.power]
+        roles[r] = (named[0] if named else (where, net.id), _supply(net))
+    return roles
+
+
+def _supply(net: Net) -> bool:
+    """Ground or a net with a supply's name. Not the layout's wider `rail`
+    flag, which also takes a net several power pins share and so marks the
+    common source of a back-to-back load switch; nor a power symbol alone,
+    since a redraw draws such a net with power symbols of its own name."""
+    return bool(net.ground or any(_RAIL.search(x) for x in net.names()))
+
+
+def is_pair(a: tuple, b: tuple) -> bool:
+    """Two (polarity, roles): same polarity, one shared control net and one
+    shared source net, neither a supply nor ground. A shared gate alone (a
+    mirror off a rail) is not a pair."""
+    (pa, ra), (pb, rb) = a, b
+    return (pa == pb and "ctl" in ra and "src" in ra and ra["ctl"] == rb.get("ctl")
+            and ra["src"] == rb.get("src") and not ra["ctl"][1] and not ra["src"][1])
+
+
+def _pair_groups(sheet: Sheet, parts: list[Sym]) -> list[list[Sym]]:
+    """Paired transistors on this sheet, joined into groups (a pair of pairs
+    is one group of three or four), in ref order."""
+    qs = [(s, (q_polarity(s), q_roles(sheet, s))) for s in parts if s.ref.startswith("Q")]
+    up = {s.key(): s.key() for s, _ in qs}
+
+    def find(k):
+        while up[k] != k:
+            k = up[k]
+        return k
+    for i, (a, ka) in enumerate(qs):
+        for b, kb in qs[i + 1:]:
+            if is_pair(ka, kb):
+                up[find(b.key())] = find(a.key())
+    groups: dict = defaultdict(list)
+    for s, _ in qs:
+        groups[find(s.key())].append(s)
+    return [sorted(g, key=lambda s: _ref_key(s.ref)) for g in groups.values() if len(g) > 1]
+
+
+def _facing_names(sheet: Sheet, b: Block, side: int) -> float:
+    """Width of the longest net name on a pin of this block that points to
+    `side` (+1 right, -1 left): the text a neighbour must leave room for."""
+    w = 0.0
+    for s in b.syms:
+        for p in s.visible_pins():
+            net = sheet.pin_net.get((s.key(), p.num))
+            if net is not None and s.pin_out(p)[0] == side:
+                w = max(w, text_w(net.name()) + LABEL_ARROW)
+    return w
+
+
+def _join_blocks(group: list[Block], sheet: Sheet) -> Block:
+    """Blocks side by side in one, their parts on one row, so a pair reads as
+    a pair and moves as one. Between two halves: PAIR_GAP and the names each
+    side's pins carry toward the other."""
+    out = Block(group[0].title)
+    x = 0.0
+    for i, b in enumerate(group):
+        if i:
+            x += _facing_names(sheet, group[i - 1], 1) + _facing_names(sheet, b, -1)
+        dx = snap(x - b.box[0], 2.54)
+        for s, at in b.parts:
+            out.place(s, (round(at[0] + dx, 4), at[1], at[2]))
+        for op in b.ops:
+            if op[0] == "wire":
+                _, net, p, q2 = op
+                out.ops.append(("wire", net, (p[0] + dx, p[1]), (q2[0] + dx, q2[1])))
+            else:
+                _, net, p, d = op
+                out.ops.append(("drop", net, (p[0] + dx, p[1]), d))
+        out.grow((b.box[0] + dx, b.box[1], b.box[2] + dx, b.box[3]))
+        out.keys += b.keys
+        x = b.box[2] + dx + PAIR_GAP
+    return out
+
+
 # --------------------------------------------------------------- block ordering
 
 def _block_order(blocks: list[Block], sheet: Sheet) -> list[list[Block]]:
@@ -1603,6 +1705,12 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
 
     links = _layout_links(sheet, used)
     blocks = [_layout_part(sheet, p, used, banks) for p in parts]
+    # a pair of transistors (shared gate, shared source) side by side, as one
+    by_part = {b.syms[0].key(): b for b in blocks}
+    for grp in _pair_groups(sheet, parts):
+        members = [by_part.pop(s.key()) for s in grp]
+        by_part[grp[0].key()] = _join_blocks(members, sheet)
+    blocks = [by_part[p.key()] for p in parts if p.key() in by_part]
     blocks += _layout_leftovers(sheet, used, banks_left)
     if links is not None:
         blocks.append(links)

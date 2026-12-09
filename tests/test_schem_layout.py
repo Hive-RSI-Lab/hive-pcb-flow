@@ -354,3 +354,62 @@ def test_a_words_box_is_its_ink_whatever_order_the_font_subset_took(tmp_path):
     # 18 pt above, at 20 pt: x from 100, B starting one A-advance (12 pt) on
     assert (round(x0 / mm, 3), round(x1 / mm, 3)) == (100.0, 112 + 22.0)
     assert (round(900 - y1 / mm, 3), round(900 - y0 / mm, 3)) == (700 - 4.0, 700 + 18.0)
+
+
+def _fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
+    """Three 2N7002s far apart, gate and source nets as given, with a
+    resistor and a regulator between them: a hand drawing that scatters them."""
+    s = schlib.Sheet("fets")
+    for i, ((g, src), xy) in enumerate(zip(nets, at), 1):
+        s.add_component("Device:Q_NMOS", f"Q{i}", "2N7002", xy)
+        s.wire_pins(f"Q{i}", {"G": g, "S": src, "D": f"OUT{i}"})
+    s.add_component("Device:R", "R1", "1k", (101.6, 101.6))
+    s.wire_pins("R1", {"1": "EN", "2": nets[0][0]})
+    s.add_component("Device:R", "R2", "10", (127.0, 101.6))
+    s.wire_pins("R2", {"1": nets[0][1], "2": "GND"})
+    s.add_component("Regulator_Linear:AMS1117-3.3", "U1", "AMS1117-3.3", (203.2, 76.2))
+    s.wire_pins("U1", {"1": "GND", "2": "+3V3", "3": "EN"})
+    s.add_component("Connector:Conn_01x04_Pin", "J1", "OUT", (25.4, 152.4))
+    s.wire_pins("J1", {"1": "OUT1", "2": "OUT2", "3": "OUT3", "4": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+3V3", (76.2, 127.0), sym="power:+3V3", flag=False)
+    return s.save(tmp_path, readable=False)
+
+
+def test_pair_split_counts_each_break_in_a_matched_group_once(tmp_path):
+    import schem_lint
+    path = _fets(tmp_path, [("CTL", "COM")] * 3)
+    # three parts, two breaks, each named by the nearest two across it
+    assert [b[:2] for b in schem_lint.pair_split([path])] == [("Q1", "Q3"), ("Q2", "Q3")]
+
+
+def test_pair_split_leaves_unrelated_or_rail_sourced_fets_alone(tmp_path):
+    import schem_lint
+    # three unrelated switches, and a mirror's shared gate over ground
+    assert schem_lint.pair_split([_fets(tmp_path / "a", [(f"CTL{i}", f"COM{i}") for i in (1, 2, 3)])]) == []
+    assert schem_lint.pair_split([_fets(tmp_path / "b", [("BIAS", "GND")] * 3)]) == []
+
+
+def test_pair_split_takes_a_part_between_as_a_break(tmp_path):
+    import schem_lint
+    # Q1 and Q2 near, but R1 drawn in the gap between them
+    path = _fets(tmp_path, [("CTL", "COM")] * 3, at=((88.9, 101.6), (114.3, 101.6), (101.6, 50.8)))
+    assert ("Q1", "Q2", "parts between") in schem_lint.pair_split([path])
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_the_redraw_keeps_matched_fets_together(tmp_path, monkeypatch):
+    import schem_lint
+    path = _fets(tmp_path, [("CTL", "COM")] * 3)
+    assert schem_lint.pair_split([path])
+    before = sl.netlist(path)
+    # without grouping, the redraw draws a part between two of them
+    with monkeypatch.context() as m:
+        m.setattr(sl, "_pair_groups", lambda _s, _p: [])
+        report, code = sl.run(path, tmp_path / "ungrouped")
+    assert code == 0 and report["sheets"][path.name]["status"] == "redrawn", report
+    assert schem_lint.pair_split([tmp_path / "ungrouped" / path.name])
+    report, code = sl.run(path)
+    assert code == 0 and report["sheets"][path.name]["status"] == "redrawn", report
+    assert sl.netlist(path) == before
+    assert schem_lint.pair_split([path]) == []

@@ -10,6 +10,12 @@ what the layout code thinks it placed. Counts per sheet:
   text_part   a word sits on a two-pin part's body
   close_wires two parallel wires less than MIN_PITCH apart
 
+and for the whole project:
+
+  pair_split  a transistor pair (same polarity, one shared gate/base net and
+              one shared source/emitter net, neither a supply) drawn on two
+              sheets, more than PAIR_MM apart, or with another part between
+
 Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
   0 = measured, and within --max-* if any were given
   1 = over a limit
@@ -22,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -39,6 +46,7 @@ MIN_PITCH = 2.54         # mm: the pitch of a symbol's pins
 MIN_OVERLAP = 0.25       # mm: both ways, so a kerning touch isn't an overlap
 TITLE_W, TITLE_H = 115.0, 45.0   # the title block, up from the page's corner
 FRAME = 13.0             # the page frame and its tick labels
+PAIR_MM = 38.1           # clear gap between a pair's bodies past which it doesn't read as one
 
 
 def _mul(a, b):
@@ -230,6 +238,64 @@ def text_wire(ws: list[tuple], segs: list[tuple]) -> list[tuple]:
     return bad
 
 
+def _box_gap(a: tuple, b: tuple) -> float:
+    """Clear distance between two (x0, y0, x1, y1) boxes, 0 if they touch."""
+    dx = max(a[0] - b[2], b[0] - a[2], 0.0)
+    dy = max(a[1] - b[3], b[1] - a[3], 0.0)
+    return math.hypot(dx, dy)
+
+
+def _between(a: tuple, b: tuple, others: list) -> bool:
+    """Another part's body inside the box that spans a and b."""
+    x0, y0 = min(a[0], b[0]), min(a[1], b[1])
+    x1, y1 = max(a[2], b[2]), max(a[3], b[3])
+    return any(o[0] < x1 and o[2] > x0 and o[1] < y1 and o[3] > y0 for o in others)
+
+
+def pair_split(files: list[Path]) -> list[tuple]:
+    """Transistor pairs drawn apart. Paired parts form groups (a pair of pairs
+    is one group); each group should be one chain of neighbours. Neighbours
+    are on one sheet, no other part between them, their bodies (pins
+    included) within PAIR_MM. One entry per break in a chain: the refs on each
+    side and how they are apart."""
+    qs, boxes = [], {}
+    for f in files:
+        sheet = sl.Sheet(f)
+        for s in sheet.syms:
+            if s.is_power:
+                continue
+            boxes.setdefault(f.name, []).append((s.ref, s.body_box()))
+            if s.ref.startswith("Q"):
+                qs.append((s.ref, f.name, s.body_box(), (sl.q_polarity(s), sl.q_roles(sheet, s, f.name))))
+    near = list(range(len(qs)))
+
+    def find(i):
+        while near[i] != i:
+            i = near[i]
+        return i
+    gaps = {}
+    for i, a in enumerate(qs):
+        for j in range(i + 1, len(qs)):
+            b = qs[j]
+            if not sl.is_pair(a[3], b[3]):
+                continue
+            d = _box_gap(a[2], b[2]) if a[1] == b[1] else math.inf
+            others = [bx for r, bx in boxes.get(a[1], []) if r not in (a[0], b[0])]
+            if d <= PAIR_MM and not _between(a[2], b[2], others):
+                near[find(j)] = find(i)
+            else:
+                gaps[(i, j)] = d
+    bad = []
+    # the shortest gap first, so a break is named by the two parts nearest across it
+    for (i, j), d in sorted(gaps.items(), key=lambda kv: (kv[1], qs[kv[0][0]][0], qs[kv[0][1]][0])):
+        ci, cj = find(i), find(j)
+        if ci != cj:     # a break: join the two sides, so each break counts once
+            near[cj] = ci
+            bad.append((qs[i][0], qs[j][0], "other sheet" if d == math.inf
+                        else f"{d:.1f} mm" if d > PAIR_MM else "parts between"))
+    return bad
+
+
 def measure(sch: Path, cli: str) -> dict:
     sheet = sl.Sheet(sch)
     with tempfile.TemporaryDirectory() as td:
@@ -274,7 +340,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sch", required=True, type=Path)
     ap.add_argument("--out", type=Path)
-    for k in ("text-text", "text-wire", "text-part", "close-wires"):
+    for k in ("text-text", "text-wire", "text-part", "close-wires", "pair-split"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -287,6 +353,9 @@ def main(argv=None) -> int:
             res["sheets"][f.name] = measure(f, cli)
         tot = {k: sum(s[k] for s in res["sheets"].values())
                for k in ("words", "text_text", "text_wire", "text_part", "close_wires")}
+        ps = pair_split(sl.sheet_files(a.sch))
+        tot["pair_split"] = len(ps)
+        res["pair_split"] = ps
         res["total"] = tot
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"error": str(e)}))
@@ -297,7 +366,8 @@ def main(argv=None) -> int:
     else:
         print(text)
     over = [k for k, lim in (("text_text", a.max_text_text), ("text_wire", a.max_text_wire),
-                             ("text_part", a.max_text_part), ("close_wires", a.max_close_wires))
+                             ("text_part", a.max_text_part), ("close_wires", a.max_close_wires),
+                             ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]
     return 1 if over else 0
 
