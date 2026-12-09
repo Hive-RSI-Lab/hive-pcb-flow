@@ -257,7 +257,10 @@ def pair_split(files: list[Path]) -> list[tuple]:
     is one group); each group should be one chain of neighbours. Neighbours
     are on one sheet, no other part between them, their bodies (pins
     included) within PAIR_MM. One entry per break in a chain: the refs on each
-    side and how they are apart."""
+    side and how they are apart. Covers parallel and back-to-back sets only
+    (a shared gate and a shared source, see sl.is_pair): a differential pair
+    (shared tail, separate gates) or a mirror off a rail never matches, so 0
+    here says nothing about those; they are a later rung."""
     qs, boxes = [], {}
     for f in files:
         sheet = sl.Sheet(f)

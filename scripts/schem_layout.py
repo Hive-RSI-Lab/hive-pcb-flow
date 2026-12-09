@@ -1080,7 +1080,8 @@ def _supply(net: Net) -> bool:
 def is_pair(a: tuple, b: tuple) -> bool:
     """Two (polarity, roles): same polarity, one shared control net and one
     shared source net, neither a supply nor ground. A shared gate alone (a
-    mirror off a rail) is not a pair."""
+    mirror off a rail) is not a pair, nor is a differential pair (shared
+    tail, separate gates): those are a later rung."""
     (pa, ra), (pb, rb) = a, b
     return (pa == pb and "ctl" in ra and "src" in ra and ra["ctl"] == rb.get("ctl")
             and ra["src"] == rb.get("src") and not ra["ctl"][1] and not ra["src"][1])

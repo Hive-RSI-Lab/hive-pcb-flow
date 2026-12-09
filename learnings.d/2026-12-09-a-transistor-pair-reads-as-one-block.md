@@ -24,4 +24,8 @@ its hand-wired sheet left alone; pd-trigger-epr 0, already stacked). The
 planted three-FET test is the case it moves: without grouping the redraw
 puts a part between two of them.
 
+It covers parallel and back-to-back sets only. A differential pair (shared
+tail, separate gates) or a mirror off a rail never matches, so `pair_split`
+0 says nothing about them; they are a later rung.
+
 Triage: now L2 | target L2 | owner scripts/schem_layout.py | status done | note tests/test_schem_layout.py (planted three FETs through the real redraw, unrelated and rail-sourced FETs left alone, parts between is a break)
