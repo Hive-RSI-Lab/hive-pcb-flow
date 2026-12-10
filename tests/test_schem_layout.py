@@ -610,6 +610,71 @@ def test_a_level_stub_steps_off_the_row_when_its_name_would_land_on_the_next_bod
     assert plan(False)[3] is None
 
 
+def test_a_riser_keeps_a_pitch_off_its_own_net_and_off_a_names_end():
+    # rf-plasma match: M_N2's stubs stepped off the row side by side, two
+    # wires of one net 1.27 mm apart that read as two nets; lite-main: a
+    # riser ran past the end of a name, on into its letters
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+
+    def plan(own=(), text=()):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        a, b = sl.pos((14, 9)), sl.pos((22, 11))
+        dr.block_box((a[0], a[1], b[0], b[1]))
+        if own:
+            dr.add_path(net, list(own))
+        for c in text:
+            dr.blocked[c] = "text"
+        return sl._plan_stub(dr, net, _OnePin(), pin, "label", "AMP_L_INP")
+
+    # nothing near: it rises one cell out, as before
+    assert plan()[1:4] == (1, (13, 8), ("rise", -1, 2))
+    # planted: its own net rises one pitch beside that riser; it rises a cell
+    # further out instead of running beside it
+    took = plan(own=[(10, y) for y in range(4, 9)])
+    assert took[3][0] == "rise" and took[1] == 2
+    # planted: a name ends one pitch beside that riser
+    assert plan(text=[(10, 8), (10, 9)])[1] == 2
+    # twins the old code got right: its own net two pitches off, or a name
+    # beside where it does not rise, leave the usual riser alone
+    assert plan(own=[(9, y) for y in range(4, 9)])[1] == 1
+    assert plan(text=[(10, 4), (10, 5)])[1] == 1
+
+
+def test_a_two_pin_parts_text_clears_a_body_taller_than_its_usual_rows():
+    # pd-trigger: LED D5 lies level, its arrows and bar reaching 3.05 mm
+    # from its middle; its reference, centred 3.05 mm below, sat half on it
+    led = (127.0, 129.03, 133.0, 135.13)
+    up, dn = sl._passive_rows(led)
+    for y in (up, dn):
+        box = sl.text_box("D5", (130.0, y), None)
+        assert box[3] <= led[1] or box[1] >= led[3]
+    # twin: a resistor's body is short, so its text keeps the usual rows
+    assert sl._passive_rows((127.0, 131.06, 133.0, 133.1)) == (129.03, 135.13)
+
+
+def test_names_on_wires_are_counted_where_kicad_draws_the_text():
+    # lite-main: the drawing kept between the two passes was judged by a
+    # label's text centred on its wire; KiCad draws it a row higher, so a
+    # wire through that row was missed and the drawing with more names on
+    # wires was kept
+    from types import SimpleNamespace
+
+    def hits(kind, rows):
+        dr = sl.Drawing(None, 0)
+        dr.label(kind, "AMP_SDZ", sl.pos((20, 10)), (-1, 0))
+        dr.add_path(sl.Net(2), [(15, y) for y in rows])
+        return sl._name_hits(dr, SimpleNamespace(nets=[]))
+
+    # planted: another net's wire through the row the text is drawn on
+    assert hits("label", [7, 8, 9]) == 1
+    # twins: one only below the wire misses it, and a port's text still
+    # sits in line with its stub
+    assert hits("label", [11, 12, 13]) == 0
+    assert hits("hierarchical_label", [10, 11, 12]) == 1
+    assert hits("hierarchical_label", [7, 8, 9]) == 0
+
+
 def test_a_level_labels_scored_box_sits_above_its_wire():
     # the stub planner scores a net label where KiCad draws its text, above a
     # level wire; scored centred on the wire it looked clear of a body that
