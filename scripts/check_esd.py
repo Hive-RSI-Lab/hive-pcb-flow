@@ -1499,7 +1499,9 @@ def check(pcb: Path, constraints: dict | None = None,
             on_net = [p for p in bg.pads_of(net) if p.ref != ref]
             if not on_net:
                 continue        # a pin wired to nothing else
-            power = is_power(net)
+            # the leaf name too, so a sheet's /12V_IN is a rail (#1578),
+            # and the nets the flow already classes as power
+            power = is_power(net) or is_power(_leaf(net)) or net in rails
             fact = {"connector": ref, "pin": cp.number, "net": net,
                     "power": power}
             lines.append(fact)
@@ -1588,7 +1590,7 @@ def check(pcb: Path, constraints: dict | None = None,
                     fact["not_judged"] = why
                     not_judged.append(f"{ref} pin {cp.number} ({net}): {why}")
                     continue
-                if power or is_power(_leaf(net)) or net in rails:
+                if power:
                     dcap = decoupling_cap(bg, net)
                     via = None
                     if not dcap:
@@ -1656,11 +1658,9 @@ def check(pcb: Path, constraints: dict | None = None,
                         "a second clamp at the connector takes it there)",
                         SOURCE, kind="esd_behind_series"))
                     continue
-                if FUSE_REF_RE.match(series) and (
-                        power or is_power(_leaf(net))):
+                if FUSE_REF_RE.match(series) and power:
                     # a rail's input fuse / PPTC ahead of its TVS is the
-                    # usual order (the TVS's fault current opens it); the
-                    # leaf name too, so a sheet's /12V_IN counts as a rail
+                    # usual order (the TVS's fault current opens it)
                     fact["series_fuse"] = True
                     continue
                 viols.append(checklib.violation(
