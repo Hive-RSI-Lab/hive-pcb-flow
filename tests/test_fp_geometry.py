@@ -1260,6 +1260,30 @@ def test_a_dpak_part_on_a_sot223_land_is_loud(tmp_path, stock):
     assert not any("Q2" in refs for refs in nj.values())
 
 
+def _sot223_tabpin2(pitch):
+    """KiCad's SOT-223-3_TabPin2: leads 1-3 down x=-3.15 `pitch` apart,
+    the middle one numbered 2 like the 3.8 mm tab on the other side."""
+    leads = "".join(pad(str(i + 1), -3.15, -pitch + pitch * i, 2.0, 1.5)
+                    for i in range(3))
+    return leads + pad("2", 3.15, 0, 2.0, 3.8)
+
+
+def test_a_sot223_tabpin2_keeps_its_middle_lead_in_the_pitch_row(tmp_path, stock):
+    """The tab rule reaches SOT-223-3_TabPin2 too: only the tab land leaves
+    the lead row, so its three leads are judged on pitch. KiCad's 2.30 mm
+    passes; the same part at 1.9 mm warns."""
+    v_ = {"Value": "AMS1117-3.3"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _sot223_tabpin2(1.9), props=v_),
+                footprint("Q2", "Mine:Q_custom", _sot223_tabpin2(2.30), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "mpn:AMS1117-3.3", "SOT-223")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("Q1", "warning", "fp_pitch_vs_discrete")]
+    assert not any("Q2" in refs for refs in nj.values())
+
+
 def test_a_sot223_part_on_a_dpak_land_is_a_warning(tmp_path, stock):
     """The other way round: a SOT-223 part's 3.2 mm tab fits under a DPAK's
     5.8 mm tab land, but a land over 1.5 x the 3.8 mm recommended one is

@@ -111,7 +111,9 @@ Kinds (one per ref and source; the worst first):
                                     land (part float or skew, no toe fillet)
   fp_pads_vs_discrete      warning  a discrete part's copper pads (by
                                     number) are not its listed package's
-                                    count (a SOT-23 part on a 5-pad land)
+                                    count (a SOT-23 part on a 5-pad land);
+                                    a tab numbered like a lead may count
+                                    as its own pad (SOT-223-3_TabPin2)
   fp_pitch_vs_discrete     warning  a row of three leads off the package's
                                     pitch, as fp_pitch_vs_name
   fp_tab_vs_discrete       error    the largest pad (the tab land) is
@@ -1405,13 +1407,6 @@ def discrete_findings(fp: FP, lnd: dict) -> tuple[bool, list[tuple[str, str, dic
             f"({d.get('source') or 'reference/discrete_lands.yaml'}) has")
     out: list[tuple[str, str, dict]] = []
     judged = False
-    n = d.get("pad_count")
-    if isinstance(n, int) and len(by) >= 2:
-        judged = True
-        if len(by) != n:
-            out.append(("warning", "fp_pads_vs_discrete",
-                        f"{said} {n} pads, but the footprint has {len(by)}",
-                        {"discrete_pads": n, "pads": len(by)}))
     span = d.get("span_mm")
     cen = _centres([p for p in fp.pads if p.number])
     if span and len(cen) == 2:
@@ -1459,6 +1454,21 @@ def discrete_findings(fp: FP, lnd: dict) -> tuple[bool, list[tuple[str, str, dic
                             f"its leads, but the footprint's (pad {tabno}) is "
                             f"{along:.2f} mm: a land drawn for a bigger package",
                             {"tab_land_rec_mm": tab["land_mm"], "tab_land_mm": round(along, 3)}))
+    n = d.get("pad_count")
+    if isinstance(n, int) and len(by) >= 2:
+        judged = True
+        # a tab numbered like a lead may count as a land of its own
+        # (KiCad's SOT-223-3_TabPin2: 1, 2, 3 and the tab 2, against the
+        # maker's four) or not (SOT-89-3, whose tab is lead 2's metal)
+        x0, y0, x1, y1 = _bbox([tabpad]) if tabpad is not None else (0, 0, 0, 0)
+        shared = tabpad is not None and any(
+            p is not tabpad and not (x0 <= p.x <= x1 and y0 <= p.y <= y1)
+            for p in by[tabno])
+        have = len(by) + (shared and len(by) + 1 == n)
+        if have != n:
+            out.append(("warning", "fp_pads_vs_discrete",
+                        f"{said} {n} pads, but the footprint has {have}",
+                        {"discrete_pads": n, "pads": have}))
     want = d.get("pitch_mm")
     leads = _centres([p for p in fp.pads if p.number and p is not tabpad])
     if want and len(leads) >= 3 and row_gaps(leads):
