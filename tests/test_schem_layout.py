@@ -130,6 +130,28 @@ def test_redraw_is_the_same_every_time(tmp_path):
     assert a == b
 
 
+
+def test_a_drawing_with_names_on_wires_is_drawn_again_without_name_room(tmp_path, monkeypatch):
+    # name room can push a wire to where a late label lands; then the sheet is
+    # drawn again without it and the one with fewer names on wires is kept
+    path = _board(tmp_path)
+    seen = []
+    once = sl._redraw_once
+
+    def fake(sheet, base, fronts):
+        text, rep, b = once(sheet, base, fronts)
+        seen.append(fronts)
+        return text + ("" if fronts else "\n"), {**rep, "name_hits": 3 if fronts else 1}, b
+
+    monkeypatch.setattr(sl, "_redraw_once", fake)
+    text, rep, _b = sl.redraw(sl.Sheet(path))
+    assert seen == [True, False] and rep["name_hits"] == 1 and text.endswith("\n")
+    monkeypatch.setattr(sl, "_redraw_once", lambda s, b, f: ("x", {"name_hits": 0}, b))
+    assert sl.redraw(sl.Sheet(path))[0] == "x"
+    _t, rep, _b = once(sl.Sheet(path), 9000, True)
+    assert rep["name_hits"] >= 0
+
+
 def test_worse_erc_restores_every_sheet(tmp_path, monkeypatch):
     path = _board(tmp_path)
     original = path.read_text(encoding="utf-8")
@@ -347,3 +369,45 @@ def test_a_stub_does_not_run_one_pitch_from_its_own_wire():
     assert not sl._beside_own(dr, other, (12, 10), (1, 0))
     # a level wire one row off a vertical stub isn't beside it
     assert not sl._beside_own(dr, net, (12, 10), (0, 1))
+
+
+
+def test_a_wire_keeps_out_of_another_pins_name_room():
+    # a net routed through the cells out from another net's pin leaves that
+    # pin no room for a name if it ends up labelled: the name lands on the wire
+    for room in ([(0, y) for y in range(1, 10)], [(x, 0) for x in range(1, 10)]):
+        dr = sl.Drawing(None, 0)
+        for c in room:
+            dr.fronts[c] = 2
+        path, _cr = sl._route(dr, sl.Net(1), {(0, 0)}, (10, 10), (-5, -5, 20, 20), 1000, 0)
+        assert not set(path) & set(room)
+        # its own pin's room costs it nothing
+        dr.fronts = {c: 1 for c in room}
+        path, _cr = sl._route(dr, sl.Net(1), {(0, 0)}, (10, 10), (-5, -5, 20, 20), 1000, 0)
+        assert len(path) == 21
+
+
+class _OnePin:
+    ref = "U1"
+
+    def pin_out(self, p):
+        return (1, 0)
+
+    def pin_page(self, p):
+        return sl.pos((10, 10))
+
+
+def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
+    # flex-link: the net's wire left the pin one row up, and its port name's
+    # stub then ran out under it, two lines of one net 1.27 mm apart
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+    for row, beside in ((9, True), (6, False)):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        dr.add_path(net, [(10, 10), (10, 9)] + [(x, row) for x in range(10, 30)] if row == 9
+                    else [(x, row) for x in range(10, 30)])
+        plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3")
+        old = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3", own=False)
+        assert (plan[4] > 0) == beside
+        assert old[4] == 0
+        assert sl._worse_than_old(plan, old) == beside
