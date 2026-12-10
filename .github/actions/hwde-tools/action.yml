@@ -23,9 +23,19 @@ runs:
     # KiCad's SWIG paths need an X display; bin/hwde runs them under xvfb-run.
     # Refresh the package index first: a runner image with a stale index
     # failed main's run at 20b78a9 with "Unable to locate package poppler-utils".
+    # apt-get update only warns when a mirror fetch fails, so the same error
+    # came back on #1840's run 48635759141 with the update in place: retry the
+    # pair three times, and make update fail on any fetch error.
     - name: xvfb
       shell: bash
-      run: sudo apt-get update -qq && sudo apt-get install -y xvfb poppler-utils
+      run: |
+        for i in 1 2 3; do
+          sudo apt-get update -o APT::Update::Error-Mode=any -o Acquire::Retries=3 \
+            && sudo apt-get install -y xvfb poppler-utils && exit 0
+          echo "apt attempt $i failed; retrying in 15 s"
+          sleep 15
+        done
+        exit 1
     - name: cache KiCad's AppImage
       uses: actions/cache@v4
       with:
