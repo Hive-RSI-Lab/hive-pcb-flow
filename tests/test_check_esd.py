@@ -1585,3 +1585,25 @@ def test_blocking_diode_pin_names_beat_pad_order(tmp_path):
     payload, kinds = _run(_pcb(tmp_path, body))
     assert kinds == {"esd_behind_series"}
     assert payload["checked"][0]["lines"][0]["series_chain"] == ["F1", "D1"]
+
+
+def test_a_sheet_rail_is_power_by_its_leaf_name(tmp_path):
+    """k4356: /12V_IN is a power line by its leaf name, so its clamp is
+    rated against the rail's 12 V; an unclamped one is a warning."""
+    payload, kinds = _run(_pcb(tmp_path, _blocked_input()))
+    line = payload["checked"][0]["lines"][0]
+    assert line["power"] is True
+    r = line["rating"]
+    assert r["working_v"] == 12 and r["working_v_from"] == "the rail's name"
+    assert r["vrwm"] == 33 and r["vrwm_check"] == "pass"
+    # a stand-off below the rail's 12 V is caught now
+    low = _blocked_input().replace('"SMBJ33A"', '"SMBJ5.0A"')
+    payload, kinds = _run(_pcb(tmp_path, low))
+    assert "esd_clamp_vrwm" in kinds
+    # and an unclamped sheet rail warns, as a top-level +12V does
+    j = _fp("J1", "Screw terminal", "5 10",
+            [("1", 0, 0, "/12V_IN"), ("2", 0, 2, "GND")])
+    u = _fp("U1", "BUCK", "30 10", [("1", 0, 0, "/12V_IN")])
+    payload, kinds = _run(_pcb(tmp_path, j + u))
+    v = [v for v in payload["violations"] if v["kind"] == "esd_unclamped"]
+    assert v and all(x["severity"] == "warning" for x in v)
