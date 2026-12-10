@@ -662,6 +662,43 @@ def test_two_left_pins_that_face_each_other_are_joined_not_labelled_twice():
     assert len(join(_Two("L2", 10), _Two("L3", 18), block=(14, 10))[2]) == 2
 
 
+def test_a_name_across_its_own_nets_riser_gives_way_to_a_wire():
+    # rf-plasma rails: two VPA_C_PRE pins a few pitches apart each took a stub
+    # and the name; the level one's text, drawn above its wire, ran across the
+    # other's riser: the one name twice, the first cut by its own net's wire
+    def draw(riser_net=1, riser_to=22, body=None, riser_named=True):
+        dr = sl.Drawing(None, 0)
+        net, other = sl.Net(1), sl.Net(2)
+        net.locals, other.locals = ["VPA_C_PRE"], ["VPA_L_PRE"]
+        rn = net if riser_net == 1 else other
+        dr.wire(net, sl.pos((5, 20)), sl.pos((8, 20)))
+        dr.label("label", "VPA_C_PRE", sl.pos((8, 20)), (1, 0))
+        dr.wire(rn, sl.pos((12, 18)), sl.pos((12, riser_to)))
+        if riser_named:
+            dr.label("label", rn.locals[0], sl.pos((12, riser_to)), (0, 1))
+        else:
+            dr.label("label", "VPA_C_PRE", sl.pos((40, 5)), (1, 0))
+        if body:
+            dr.blocked[body] = "body"
+        sl._drop_crossed_names(dr, net)
+        return dr
+
+    # planted: the level stub runs on under its text to the riser, whose name
+    # is the one left
+    dr = draw()
+    assert [x["at"] for x in dr.labels] == [sl.pos((12, 22))]
+    assert ((11, 20), (12, 20)) in dr.wires[1] and dr.nodes[(12, 20)] == 1
+    # twins the old code got right, which dropping names could break: another
+    # net's riser, a riser that stops above the row, a body in the way, a
+    # riser whose island has no name
+    assert len(draw(riser_net=2).labels) == 2
+    assert len(draw(riser_to=19).labels) == 2
+    assert len(draw(body=(10, 20)).labels) == 2
+    # a riser with no name of its own, the second copy elsewhere: dropping
+    # the stub's name would leave stub and riser an island with no name
+    assert len(draw(riser_named=False).labels) == 2
+
+
 def test_a_level_stub_steps_off_the_row_when_its_name_would_land_on_the_next_body():
     # lite-main / rf-plasma: a level pin in a row of level parts; straight out,
     # its label's text, drawn above the wire, ran over the next part's body

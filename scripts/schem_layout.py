@@ -1855,6 +1855,63 @@ def _join_facing(dr: Drawing, net: Net, missed: list) -> list:
     return left
 
 
+def _wired_from(dr: Drawing, net: Net, c) -> set:
+    """Cells of this net's wire reachable from c."""
+    nb: dict = {}
+    for a, b in dr.wires.get(net.id, ()):
+        nb.setdefault(a, []).append(b)
+        nb.setdefault(b, []).append(a)
+    seen, todo = {c}, [c]
+    while todo:
+        for n2 in nb.get(todo.pop(), ()):
+            if n2 not in seen:
+                seen.add(n2)
+                todo.append(n2)
+    return seen
+
+
+def _drop_crossed_names(dr: Drawing, net: Net) -> None:
+    """Two pins of one net a pitch or two apart each take a stub and the name,
+    and the level one's text runs across the other's riser: the name twice,
+    one cut by its own wire. The level stub runs on under its text to the
+    riser instead, and the riser's name serves both."""
+    if not net.locals:
+        return
+    name = net.locals[0]
+    for lab in [x for x in dr.labels if x["kind"] == "label" and x["name"] == name
+                and x["ang"] in (0, 180)]:
+        if sum(1 for x in dr.labels if x["kind"] == "label" and x["name"] == name) < 2:
+            return
+        box = label_text_box(name, lab["at"], lab["just"], False)
+        a = cell(lab["at"])
+        cols = sorted({c[0] for c, nid in dr.vwires.items() if nid == net.id
+                       and box[0] < pos(c)[0] < box[2] and box[1] < pos(c)[1] < box[3]},
+                      key=lambda x: abs(x - a[0]))
+        if not cols:
+            continue
+        xr = cols[0]
+        meet = (xr, a[1])
+        if dr.vwires.get(meet) != net.id:
+            continue        # the riser stops short of the stub's row
+        step = 1 if xr > a[0] else -1
+        run = [(x, a[1]) for x in range(a[0] + step, xr, step)]
+        if any(c in dr.pin_cells or not _clear_for(dr, net, c) or dr.blocked.get(c) == "body"
+               for c in run):
+            continue
+        if meet in _wired_from(dr, net, a):
+            continue        # one stub bent round: its name is the only one it has
+        island = _wired_from(dr, net, meet)
+        if not any(x is not lab and x["kind"] == "label" and x["name"] == name
+                   and cell(x["at"]) in island for x in dr.labels):
+            continue        # the riser has no name of its own: dropping this one splits the net
+        dr.labels.remove(lab)
+        lifted = label_text_box(name, lab["at"], lab["just"], False)
+        if lifted in dr.fixed_text:
+            dr.fixed_text.remove(lifted)
+        dr.wire(net, lab["at"], pos(meet))
+        dr.nodes[meet] = net.id
+
+
 def _stub_label(dr: Drawing, net: Net, s: Sym, p: Pin) -> None:
     """A pin that keeps a name instead of a wire."""
     kind, name = _first_name(net)
@@ -2214,6 +2271,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
         wired["labelled"].append(n.name())
         for s, p in n.pins:
             _stub_label(dr, n, s, p)
+        _drop_crossed_names(dr, n)
     for n, between in to_route:
         max_cost = (MAX_WIRE_MM if between else 160.0) / G + 60
         missed = _route_net(dr, n, bound, max_cost, MAX_CROSSINGS if between else 4)
@@ -2231,6 +2289,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
         missed = _join_facing(dr, n, missed)
         for s, p in missed:
             _stub_label(dr, n, s, p)
+        _drop_crossed_names(dr, n)
 
     # names with nothing to hang on (a net with only labels and flags)
     for n in sheet.nets:
