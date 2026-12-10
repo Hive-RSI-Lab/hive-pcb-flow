@@ -240,6 +240,73 @@ def load(path: Path = MANIFEST, section: str = "boards") -> list[dict]:
     return boards
 
 
+def repo_key(url: str) -> str:
+    """A repository URL reduced to host/owner/repo, so the same repository
+    written with or without a scheme, www, .git, a trailing slash or a
+    /tree/... path compares equal."""
+    u = re.sub(r"^[a-z+]+://", "", url.strip().lower())
+    u = re.sub(r"^(www\.|git@)", "", u).replace(":", "/", 1) if u.startswith("git@") \
+        else re.sub(r"^www\.", "", u)
+    parts = [x for x in u.split("/") if x][:3]
+    if parts:
+        parts[-1] = re.sub(r"\.git$", "", parts[-1])
+    return "/".join(parts)
+
+
+def _fork_source(key: str) -> str | None:
+    """The repository a GitHub fork was made from, as a repo_key, or None
+    (not GitHub, not a fork, or gh unreachable: then the name match below
+    still applies)."""
+    if not key.startswith("github.com/") or key.count("/") != 2:
+        return None
+    try:
+        r = subprocess.run(["gh", "api", "repos/" + key.split("/", 1)[1],
+                            "--jq", ".source.html_url // .parent.html_url // empty"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return repo_key(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+
+
+def known(urls: list[str], path: Path = MANIFEST,
+          forks=None) -> list[tuple[str, str]]:
+    """Each candidate URL with `taken` if the training set or any holdout
+    round, sealed or not, already holds its repository, else `new`.
+
+    It matches on the repository, not the URL text: case, scheme, www,
+    .git and a /tree/... path don't matter, a GitHub fork reads as the
+    repository it was forked from, and a repository of the same name under
+    another owner or host (a mirror, or a fork gh can't see) reads taken
+    too. Erring towards taken costs a candidate; erring the other way costs
+    the round its independence. It answers per URL only and never names the
+    board that holds it, so a round's picker can screen candidates without
+    reading earlier rounds."""
+    held = set()
+    try:
+        rows = [b for section in ("boards", "holdout")
+                for b in _raw(path, section)]
+    except (SystemExit, yaml.YAMLError):
+        # _raw's message, or the YAML parser's quoted line, can name the
+        # board; a picker must not see it
+        raise SystemExit("known: the manifest or a holdout round file is "
+                         "malformed; ask its maintainer to fix it") from None
+    for b in rows:
+        for u in [b.get("url")] + [(b.get(r) or {}).get("url")
+                                   for r in ("rev_a", "rev_b")]:
+            if u:
+                held.add(repo_key(u))
+    names = {k.rsplit("/", 1)[-1] for k in held}
+    forks = forks or _fork_source
+    out = []
+    for u in urls:
+        k = repo_key(u)
+        src = forks(k)
+        hit = k in held or k.rsplit("/", 1)[-1] in names or (
+            src is not None and (src in held or src.rsplit("/", 1)[-1] in names))
+        out.append((u, "taken" if hit else "new"))
+    return out
+
+
 def load_all(path: Path = MANIFEST) -> list[dict]:
     return load(path) + load(path, "holdout")
 
@@ -1516,7 +1583,9 @@ round, pinned and swept before those rules are:
    (`fetch` upgrades a pre-KiCad-6 board with kicad-cli), where a later
    revision fixes a defect the designer's own errata quote, both revisions
    pinned to a commit, and no repository an earlier round or the training
-   set holds.
+   set holds. `errata_corpus.py known URL...` screens candidates without
+   reading those rounds: it prints `new` or `taken` per URL, matching the
+   repository (a fork or a same-named mirror reads taken), and names no board.
 2. Each goes in the round's own sealed file, `holdout/round-N.yaml`
    (a `holdout:` list), with `swept: {flow: SHA, date, round: N}`, SHA
    being main as it stands, and its defects with the designer's quote,
@@ -1636,7 +1705,10 @@ def table(cache: Path, boards: list[dict], holdout: list[dict] | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("cmd", choices=["fetch", "run", "sweep", "table", "score"])
+    ap.add_argument("cmd", choices=["fetch", "run", "sweep", "table", "score",
+                                        "known"],
+                    help="known URL...: new or taken for each candidate "
+                         "repository, naming no board (a round's picker)")
     ap.add_argument("ids", nargs="*")
     ap.add_argument("--cache")
     ap.add_argument("--sealed", type=int, action="append", default=[], metavar="N",
@@ -1652,6 +1724,12 @@ def main(argv: list[str] | None = None) -> int:
                          "ref's LCSC listing (parts_enrich), training boards "
                          "only (G15; off until its before/after is posted)")
     a = ap.parse_args(argv)
+    if a.cmd == "known":
+        if not a.ids:
+            ap.error("known takes one or more repository URLs")
+        for u, v in known(a.ids, Path(a.manifest)):
+            print(v, u)
+        return 0
     if a.listings and a.cmd != "run":
         ap.error("--listings is for `run` on training boards only")
     cache = cache_root(a.cache)

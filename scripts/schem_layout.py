@@ -77,7 +77,9 @@ TURN_NAME = 8.0          # a name longer than this reads level off a vertical pi
 MERGE_RAIL = 7.62        # rail pins this close on a side share one symbol
 SNUG = 0.7               # router's extra cost a cell for running one pitch from a wire
 NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserved stub
-FRONT = 1.5              # router's extra cost a cell for taking another pin's name room
+NAME_REACH_MAX = 14      # the furthest a pin's name room runs, however long the name
+FRONT = 3.0              # router's extra cost a cell for taking another pin's name room:
+                         # past a pin row's names a short detour beats a wire under them
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
@@ -570,7 +572,11 @@ class Drawing:
         vertical = ang in (90, 270)
         self.block_text(name, tx, just, vertical, fixed=kind != "label")
         if kind == "label":
-            self.fixed_text.append(label_text_box(name, at, just, vertical))
+            # KiCad draws the text 1.1 mm off the wire: block where it is
+            # drawn too, so a wire routed later keeps off its letters
+            lifted = label_text_box(name, at, just, vertical)
+            self.block_box(lifted, "text")
+            self.fixed_text.append(lifted)
 
     def power_clone(self, proto: Sym, at, d: tuple[int, int]) -> None:
         """Another copy of this rail's power symbol, its pin at `at`, its body
@@ -1487,13 +1493,23 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
                 if dr.blocked.get(nxt) == "body":
                     dr.blocked.pop(nxt, None)
             # past the stub, the room a name would take if the pin ends up
-            # labelled: a wire of another net there is one the name would sit on
-            for i in range(NAME_ROOM[0], NAME_ROOM[1] + 1):
+            # labelled: a wire of another net there is one the name would sit
+            # on. A long name reaches past the usual room: bldc-drive's
+            # MCU_NRST ran out to an upright wire routed 9 cells off its pin
+            for i in range(NAME_ROOM[0], _name_reach(n) + 1):
                 dr.fronts.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), n.id)
             # the stub and name a pin may still draw, whoever's net it is
             for i in range(1, NAME_ROOM[1] + 1):
                 dr.rooms.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), set()).add(
                     (s.key(), p.num))
+
+
+def _name_reach(net: Net) -> int:
+    """Cells out from a pin the end of its name may reach, stub and all."""
+    if net.rail or not net.names():
+        return NAME_ROOM[1]
+    _kind, name = _first_name(net)
+    return min(max(NAME_ROOM[1], 2 + math.ceil(text_w(name) / G)), NAME_REACH_MAX)
 
 
 def _clear_pin_way(dr: Drawing, s: Sym, p: Pin) -> None:
@@ -1603,6 +1619,12 @@ def _beside_own(dr: Drawing, net: Net, c: tuple, d: tuple) -> bool:
         or table.get((c[0] - side[0], c[1] - side[1])) == net.id
 
 
+def _past_text(dr: Drawing, c: tuple) -> bool:
+    """A level neighbour of this cell is text: an upright wire here runs
+    past the end of a name, close enough to read as part of it."""
+    return dr.blocked.get((c[0] + 1, c[1])) == "text" or dr.blocked.get((c[0] - 1, c[1])) == "text"
+
+
 def _in_rooms(dr: Drawing, me: tuple, cells) -> int:
     """Other pins whose stub and name room the cells cross. A stub turned
     level off a row of pins runs under its neighbours, and their names, drawn
@@ -1691,7 +1713,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
         # (a stub that only runs beside its own wire has its own remedy)
         for sgn in (-1, 1):
             for n in (1, 2):
-                for m in (2, 3, 4):
+                for m in (2, 3, 4, 5, 6):
                     way = [(c[0] + d[0] * i, c[1]) for i in range(1, n + 1)]
                     corner = way[-1]
                     way += [(corner[0], corner[1] + sgn * j) for j in range(1, m + 1)]
@@ -1707,6 +1729,11 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
                     hits += 2 * sum(1 for w in way[:n] + way[n + m:] if _beside_wire(dr, net, w, d))
                     hits += 2 * sum(1 for w in way[n:n + m] if _beside_wire(dr, net, w, (0, sgn)))
+                    # a riser one pitch from another riser of its net reads as
+                    # two wires of two nets, and one past the end of a name
+                    # runs on into its letters
+                    hits += 2 * sum(1 for w in way[n:n + m] if _beside_own(dr, net, w, (0, sgn)))
+                    hits += sum(1 for w in way[n:n + m] if _past_text(dr, w))
                     # the riser costs a little, so a straight stub as clear wins
                     hits += 0.5
                     if hits < best[0]:
@@ -1911,7 +1938,12 @@ def _name_hits(dr: Drawing, sheet: Sheet) -> int:
         d = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}[lb["ang"]]
         off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[lb["kind"]]
         at = (lb["at"][0] + d[0] * off, lb["at"][1] + d[1] * off)
-        box = text_box(lb["name"], at, lb["just"], lb["ang"] in (90, 270))
+        if lb["kind"] == "label":
+            # where KiCad draws it, 1.1 mm off the wire: a box centred on the
+            # wire counted the wrong row and kept the drawing with more
+            box = label_text_box(lb["name"], at, lb["just"], lb["ang"] in (90, 270))
+        else:
+            box = text_box(lb["name"], at, lb["just"], lb["ang"] in (90, 270))
         boxes.append(box)
         mine = ids.get(lb["name"], set())
         # only cells the text covers, not ones it reaches toward
@@ -2201,6 +2233,17 @@ def _self_check(old: Sheet, text: str) -> None:
             raise LayoutError(f"self-check: {sorted(k)[:3]} lost names {names - b[k]}")
 
 
+def _passive_rows(b) -> tuple[float, float]:
+    """The rows a level two-pin part's text goes on, above and below it:
+    3.05 mm off its middle, or clear of its body where that is taller. An
+    LED's arrows and bar reach 3.05 mm, so text that far off sat half on
+    them, its own name over its own symbol."""
+    cy = (b[1] + b[3]) / 2
+    room = TEXT_H / 2 + TEXT_PAD
+    return (round(min(cy - 3.05, b[1] - room), 4),
+            round(max(cy + 3.05, b[3] + room), 4))
+
+
 def _field_spots(s: Sym) -> dict:
     """Where Reference and Value go, by how the part sits."""
     b = s.body_box()
@@ -2211,8 +2254,9 @@ def _field_spots(s: Sym) -> dict:
             x = snap(cx + 1.27 + 1.27)
             return {"Reference": (x, round(cy - 1.27, 4), "left"),
                     "Value": (x, round(cy + 1.27, 4), "left")}
-        return {"Reference": (round(cx, 4), round(cy - 3.05, 4), None),
-                "Value": (round(cx, 4), round(cy + 3.05, 4), None)}
+        up, dn = _passive_rows(b)
+        return {"Reference": (round(cx, 4), up, None),
+                "Value": (round(cx, 4), dn, None)}
     return {"Reference": (round(b[0], 4), round(b[1] - 1.91, 4), "left"),
             "Value": (round(b[0], 4), round(b[3] + 1.91, 4), "left")}
 
@@ -2270,7 +2314,7 @@ def _part_field_places(s: Sym) -> list[dict]:
                     out.append({"Reference": (x, round(cy - 1.27 + dy, 4), j),
                                 "Value": (x, round(cy + 1.27 + dy, 4), j)})
         else:
-            up, dn = round(cy - 3.05, 4), round(cy + 3.05, 4)
+            up, dn = _passive_rows(b)
             for dx in (0.0, 2.54, -2.54, 5.08, -5.08):
                 x = round(cx + dx, 4)
                 out.append({"Reference": (x, up, None), "Value": (x, dn, None)})
