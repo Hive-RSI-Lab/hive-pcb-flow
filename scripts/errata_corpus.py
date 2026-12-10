@@ -285,8 +285,9 @@ def known(urls: list[str], path: Path = MANIFEST,
     try:
         rows = [b for section in ("boards", "holdout")
                 for b in _raw(path, section)]
-    except SystemExit:
-        # _raw's own message names the board; a picker must not see it
+    except (SystemExit, yaml.YAMLError):
+        # _raw's message, or the YAML parser's quoted line, can name the
+        # board; a picker must not see it
         raise SystemExit("known: the manifest or a holdout round file is "
                          "malformed; ask its maintainer to fix it") from None
     for b in rows:

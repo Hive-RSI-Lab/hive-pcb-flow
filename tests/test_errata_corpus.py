@@ -1460,3 +1460,18 @@ def test_known_names_no_board_when_a_round_is_malformed(tmp_path, capsys):
         raise AssertionError("a malformed round must stop known")
     out, err = capsys.readouterr()
     assert "secret-board" not in msg + out + err
+
+
+def test_known_names_no_board_when_a_round_is_not_yaml(tmp_path, capsys):
+    m = _training_manifest(tmp_path, ["caught"])
+    sealed = m.parent.parent / "holdout"
+    sealed.mkdir(exist_ok=True)
+    (sealed / "round-9.yaml").write_text("holdout:\n- id: secret-board\n  url: [\n")
+    try:
+        ec.known(["https://github.com/o/x"], m, forks=lambda k: None)
+    except SystemExit as e:
+        msg = str(e)
+    else:
+        raise AssertionError("a broken round must stop known")
+    out, err = capsys.readouterr()
+    assert "secret-board" not in msg + out + err
