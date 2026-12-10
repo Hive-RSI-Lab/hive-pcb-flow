@@ -11,7 +11,9 @@
   rules_gen wrote into the .kicad_dru (zrules.layer_geometry), so the
   router, rules_gen and DRC agree. W.json = {"F.Cu": 0.0948, "In2.Cu":
   0.0889}. A run that already sets layer_widths (KRT's --impedance) keeps
-  its own.
+  its own. KRT 0.24 also keeps a per-net, per-layer map (net_layer_widths)
+  that outranks layer_widths, filled from an explicit --track-width clamped
+  into each net's rule window; on W's layers W's width is what is clamped.
 
 --via-joint-ends (#529): KRT's connectivity.find_stub_free_ends clusters a
   stub's endpoints per (x, y, layer), so a dog-bone escape (ball -> F.Cu
@@ -117,6 +119,44 @@ def _patch_layer_widths(widths: dict) -> None:
         orig(self, *a, **kw)
 
     cls.__init__ = init
+
+    # KRT 0.24 turns an explicit --track-width into a per-net, per-layer map
+    # (net_layer_widths: the flag clamped into each net's rule window on each
+    # layer), which outranks layer_widths: /D0 drew its 0.1313 outer width on
+    # In2 where the DRU sets 0.1194. So on W's layers the width clamped is W's,
+    # not the flag: every config KRT builds (its reconcile and pair-unit laps
+    # rebuild the map) gets it, and a net whose own rule sets a floor (a power
+    # class's 0.3 min) or a ceiling keeps it. 0.19 has no such map.
+    try:
+        import design_rules
+    except ImportError:
+        return
+    rules = getattr(design_rules, "DesignRules", None)
+    clamp = getattr(rules, "clamp_track_width", None)
+    if clamp is None:
+        # 0.24.1 and 0.24.2 build the same per-net map with the clamp
+        # written inline in route.py: nothing to hook, and the flag's width
+        # would win on W's layers with no word. Stop, as a hook that
+        # doesn't match does for --escape-open.
+        try:
+            with open(os.path.join(os.getcwd(), "route.py"),
+                      encoding="utf-8") as fh:
+                inline = "net_layer_widths" in fh.read()
+        except OSError:
+            inline = False
+        if inline:
+            raise SystemExit(
+                "krt_launch --layer-widths: this KRT builds a per-net width "
+                "map (net_layer_widths) but has no "
+                "DesignRules.clamp_track_width to hook (0.24.1/0.24.2), so "
+                "--track-width would beat W's widths: use KRT 0.19.0 or "
+                "0.24.3 and later")
+        return
+
+    def clamp_w(self, net_id, layer, width):
+        return clamp(self, net_id, layer, widths.get(layer, width))
+
+    rules.clamp_track_width = clamp_w
 
 
 def _patch_free_ends() -> None:

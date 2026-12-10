@@ -23,7 +23,10 @@ gated on the kicad-cli netlist: same net names, same pins on each, same part
 stamps. A sheet that fails the gate is left as it was, and if ERC finds more
 errors than before, all of them are, so a bad redraw can't reach a board. Sheets
 that a person drew (real wires already), and root sheets with sheet boxes, are
-skipped.
+not redrawn. On a root sheet the only change is that a label at the outer end
+of a sheet pin's stub is turned to read away from the box, when its text on
+that side is clear of wires, labels, boxes and the page frame; the netlist gate
+holds for that too.
 
 Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
   0 = every sheet redrawn or rightly skipped, netlist identical
@@ -61,6 +64,8 @@ STUB = 2.54              # pin stub
 PART_GAP = 5.08          # between neighbours on a strip
 ROW_GAP = 2.54           # between strips
 BLOCK_GAP = 15.24        # between blocks
+PAIR_GAP = 12.7          # between the halves of a transistor pair, plus the names that face
+LABEL_ARROW = 3.81       # a global label's arrow and the stub before it, past its text
 BANK_GAP = 7.62          # between decoupling banks
 TEXT_W = 1.1             # mm per character, as kicad-cli draws 1.27 mm text
 NS = uuid.UUID("6f0c2f9e-52a5-4c3e-9d7f-3b1d3c1e7a11")
@@ -71,8 +76,13 @@ MAX_CROSSINGS = 2        # ... or one that would cross more wires than this
 TURN_NAME = 8.0          # a name longer than this reads level off a vertical pin
 MERGE_RAIL = 7.62        # rail pins this close on a side share one symbol
 SNUG = 0.7               # router's extra cost a cell for running one pitch from a wire
+NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserved stub
+NAME_REACH_MAX = 14      # the furthest a pin's name room runs, however long the name
+FRONT = 3.0              # router's extra cost a cell for taking another pin's name room:
+                         # past a pin row's names a short detour beats a wire under them
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
+REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
 SHUNT_TEXT = 5.17        # a shunt's text offset, the next body's half width, a margin
 
 _GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
@@ -112,7 +122,30 @@ def _uuid(*parts) -> str:
 
 
 def text_w(s: str) -> float:
+    """Room to leave for a line of text when laying parts out."""
     return max(len(s), 1) * TEXT_W + 0.3
+
+
+# kicad-cli's stroke font: each glyph's advance, per mm of text size, read
+# from the Type 3 fonts in its PDFs. A word's ink, as schem_lint measures it,
+# is the advances times the size plus the pen, to the hundredth of a mm.
+_ADV = {}
+for _a, _cs in ((0.381, "`"), (0.4762, "!',.:;Iij"), (0.5238, "l"), (0.5714, "^ft"),
+                (0.619, "r"), (0.6667, "()[]{}"), (0.7143, "~"), (0.7619, " *JT_vy"),
+                (0.8095, "Lksxz"), (0.8571, "?AFVYce"), (0.9048, "Eabdghnopqu"),
+                (0.9524, "$0123456789SXZ|"), (1.0, "#BCDGKPR"), (1.0476, "/HNOQUw"),
+                (1.1429, "%MW"), (1.2381, "&+-<=>"), (1.2857, "@"), (1.3333, "m")):
+    _ADV.update(dict.fromkeys(_cs, _a))
+TEXT_SIZE = 1.27
+INK_PEN = 0.1524         # the pen's width, half of it past each end of the word
+
+
+def ink_w(s: str) -> float:
+    """How wide a line of 1.27 mm text is drawn. text_w guesses 1.1 mm a
+    letter: +3V3 is 5.2 mm of ink against 4.7 guessed, 1111 is 4.8 against
+    4.7, IiIi is 2.6 against 4.7, so a name was boxed narrower or wider than
+    it is and placed by a box that wasn't its own."""
+    return TEXT_SIZE * sum(_ADV.get(c, 1.1) for c in s) + INK_PEN
 
 
 # ------------------------------------------------------------------ text forms
@@ -146,12 +179,13 @@ def q(s: str) -> str:
 # ---------------------------------------------------------------------- parse
 
 class Pin:
-    __slots__ = ("num", "name", "type", "lx", "ly", "ang", "unit", "hidden")
+    __slots__ = ("num", "name", "type", "lx", "ly", "ang", "unit", "hidden", "length")
 
-    def __init__(self, num, name, typ, lx, ly, ang, unit, hidden):
+    def __init__(self, num, name, typ, lx, ly, ang, unit, hidden, length=2.54):
         self.num, self.name, self.type = num, name, typ
         self.lx, self.ly, self.ang = lx, ly, ang
         self.unit, self.hidden = unit, hidden
+        self.length = length
 
 
 def _lib_pins(sym) -> list[Pin]:
@@ -169,13 +203,27 @@ def _lib_pins(sym) -> list[Pin]:
             at = sr._nums(sr._kid(p, "at"))
             nm = sr._kid(p, "name")
             no = sr._kid(p, "number")
+            ln = sr._kid(p, "length")
             hidden = sr._yes(p, "hide") or any(
                 sr._tok(x) == "hide" for x in p[1:] if not isinstance(x, list))
             out.append(Pin(str(sr._tok(no[1])) if no else "?",
                            str(sr._tok(nm[1])) if nm else "",
                            str(sr._tok(p[1])), at[0], at[1],
-                           at[2] if len(at) > 2 else 0.0, unit, hidden))
+                           at[2] if len(at) > 2 else 0.0, unit, hidden,
+                           sr._nums(ln)[0] if ln is not None else 2.54))
     return out
+
+
+def _pin_text_style(sym) -> tuple[bool, bool]:
+    """(numbers shown, names drawn outside the body) for a library symbol.
+    A names offset of 0 puts the name over the pin line and the number under it."""
+    pn = sr._kid(sym, "pin_numbers")
+    shown = not (pn is not None and (sr._yes(pn, "hide") or any(
+        sr._tok(x) == "hide" for x in pn[1:] if not isinstance(x, list))))
+    pm = sr._kid(sym, "pin_names")
+    off = sr._kid(pm, "offset") if pm is not None else None
+    outside = off is not None and abs(sr._nums(off)[0]) < 1e-6
+    return shown, outside
 
 
 class Sym:
@@ -207,6 +255,7 @@ class Sym:
         self.placed = False
         self.is_power = self.lib_id.startswith("power:") or self.ref.startswith(("#PWR", "#FLG"))
         self.is_flag = self.is_power and "PWR_FLAG" in self.lib_id
+        self.numbers_shown, self.names_outside = True, False
 
     def key(self):
         return (self.ref, self.unit)
@@ -270,9 +319,10 @@ class Sheet:
         self.text = self.path.read_text(encoding="utf-8")
         self.root = sexpdata.loads(self.text)
         block = sr._kid(self.root, "lib_symbols")
-        libs_pins = {}
+        libs_pins, styles = {}, {}
         for s in (sr._kids(block, "symbol") if block else []):
             libs_pins[str(sr._tok(s[1]))] = _lib_pins(s)
+            styles[str(sr._tok(s[1]))] = _pin_text_style(s)
         self.geo = sr.parse_lib_symbols(self.root)
         top = next(forms(self.text))
         self.body = (top[1] + 1, top[2] - 1)
@@ -282,6 +332,8 @@ class Sheet:
         if len(raw_syms) != len(sym_texts):
             raise LayoutError("symbol forms don't line up")
         self.syms = [Sym(r, t, libs_pins, self.geo) for r, t in zip(raw_syms, sym_texts)]
+        for s in self.syms:
+            s.numbers_shown, s.names_outside = styles.get(s.lib_id, (True, False))
         self.wires = [sr._pts(w) for w in sr._kids(self.root, "wire")]
         self.has_sheets = bool(sr._kids(self.root, "sheet"))
         self.has_bus = bool(sr._kids(self.root, "bus"))
@@ -442,6 +494,8 @@ class Drawing:
         self.ncs: list[tuple] = []
         self.blocked: dict = {}      # cell -> kind
         self.pin_cells: dict = {}    # cell -> net id (a pin: others may not touch)
+        self.fronts: dict = {}       # cell -> net id: room out from a pin for its name
+        self.rooms: dict = {}        # cell -> set of (part, pin) whose name room it is
         self.hwires: dict = {}       # cell -> net id, a horizontal wire through it
         self.vwires: dict = {}
         self.nodes: dict = {}        # cell -> net id: wire ends, bends, pins
@@ -515,7 +569,14 @@ class Drawing:
                             "just": just, "shape": shape})
         off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[kind]
         tx = (at[0] + d[0] * off, at[1] + d[1] * off)
-        self.block_text(name, tx, just, vertical=ang in (90, 270))
+        vertical = ang in (90, 270)
+        self.block_text(name, tx, just, vertical, fixed=kind != "label")
+        if kind == "label":
+            # KiCad draws the text 1.1 mm off the wire: block where it is
+            # drawn too, so a wire routed later keeps off its letters
+            lifted = label_text_box(name, at, just, vertical)
+            self.block_box(lifted, "text")
+            self.fixed_text.append(lifted)
 
     def power_clone(self, proto: Sym, at, d: tuple[int, int]) -> None:
         """Another copy of this rail's power symbol, its pin at `at`, its body
@@ -597,19 +658,61 @@ class Drawing:
 
 def text_box(s: str, at, justify: str | None, vertical=False) -> tuple:
     """(x0, y0, x1, y1) of a line of text at this anchor."""
-    w, h = text_w(s), TEXT_H
+    w, h = ink_w(s), TEXT_H
     x, y = at
+    p = INK_PEN / 2         # justified text starts its ink half a pen before the anchor
     if vertical:
         if justify == "left":     # runs upward
-            return (x - h / 2, y - w, x + h / 2, y)
+            return (x - h / 2, y - w + p, x + h / 2, y + p)
         if justify == "right":
-            return (x - h / 2, y, x + h / 2, y + w)
+            return (x - h / 2, y - p, x + h / 2, y + w - p)
         return (x - h / 2, y - w / 2, x + h / 2, y + w / 2)
     if justify == "left":
-        return (x, y - h / 2, x + w, y + h / 2)
+        return (x - p, y - h / 2, x + w - p, y + h / 2)
     if justify == "right":
-        return (x - w, y - h / 2, x, y + h / 2)
+        return (x - w + p, y - h / 2, x + p, y + h / 2)
     return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+
+
+LABEL_LIFT = 1.09        # a net label's text sits this far off its wire, centre to wire
+
+
+def label_text_box(s: str, at, justify: str, vertical: bool) -> tuple:
+    """Where a net label's text is drawn. KiCad sets it on the wire, not
+    across it: above a level wire, left of an upright one, its centre about
+    1.1 mm off. A box centred on the wire put the text 1.1 mm lower than it
+    is, so a part's value set just above the label looked clear and landed
+    on its letters."""
+    x, y = at
+    if vertical:
+        return text_box(s, (x - LABEL_LIFT, y), justify, True)
+    return text_box(s, (x, y - LABEL_LIFT), justify)
+
+
+PIN_NUM_LIFT = 1.16     # a pin's number sits this far off its line, centre to line
+
+
+def pin_number_boxes(s: Sym) -> list[tuple]:
+    """Where KiCad prints each pin's number: halfway along the pin, over a
+    level pin or left of an upright one (under or right when the names sit
+    outside). Measured off a drawn switch, the "1" runs 0.44 to 1.87 mm over
+    its line. The layout didn't know the number was there, so a switch's
+    reference set just above its top pins was printed across their numbers."""
+    if s.is_power or not s.numbers_shown or passive_like(s):
+        return []
+    out = []
+    side = -1 if not s.names_outside else 1
+    for p in s.pins:
+        if p.hidden or p.length <= 0:
+            continue
+        tx, ty = s.pin_page(p)
+        dx, dy = s.pin_out(p)
+        mx, my = tx - dx * p.length / 2, ty - dy * p.length / 2
+        if dy == 0:
+            out.append(text_box(p.num, (mx, my + side * PIN_NUM_LIFT), None))
+        else:
+            out.append(text_box(p.num, (mx + side * PIN_NUM_LIFT, my), None, True))
+    return out
 
 
 def _power_points_down(proto: Sym) -> bool:
@@ -1102,6 +1205,107 @@ def _layout_singles(sheet: Sheet, used: set) -> Block | None:
     return block if any_ else None
 
 
+# ------------------------------------------------------------------ pairs
+
+_PAIR_ROLE = {"G": "ctl", "B": "ctl", "S": "src", "E": "src", "D": "drn", "C": "drn",
+            "GATE": "ctl", "BASE": "ctl", "SOURCE": "src", "EMITTER": "src", "DRAIN": "drn", "COLLECTOR": "drn"}
+
+
+def q_polarity(s: Sym) -> str:
+    t = (s.lib_id + " " + s.value).upper()
+    return "P" if re.search(r"PMOS|PNP|P-CH|PCH|P-MOSFET|P-FET|PFET|_P\b|Q_P", t) else "N"
+
+
+def q_roles(sheet: Sheet, s: Sym, where: str = "") -> dict:
+    """A transistor's control and source nets: role -> (key, a supply). A net
+    with a global, hierarchical or power name is keyed by that name, so the
+    same net matches across sheets; any other net by (where, its id)."""
+    roles: dict = {}
+    for p in s.visible_pins():
+        r = _PAIR_ROLE.get(p.name.strip().upper())
+        net = sheet.pin_net.get((s.key(), p.num))
+        if r is None or net is None or r in roles:
+            continue
+        named = [g[0] for g in net.globals] + [h[0] for h in net.hiers] + [x.value for x in net.power]
+        roles[r] = (named[0] if named else (where, net.id), _supply(net))
+    return roles
+
+
+def _supply(net: Net) -> bool:
+    """Ground or a net with a supply's name. Not the layout's wider `rail`
+    flag, which also takes a net several power pins share and so marks the
+    common source of a back-to-back load switch; nor a power symbol alone,
+    since a redraw draws such a net with power symbols of its own name."""
+    return bool(net.ground or any(_RAIL.search(x) for x in net.names()))
+
+
+def is_pair(a: tuple, b: tuple) -> bool:
+    """Two (polarity, roles): same polarity, one shared control net and one
+    shared source net, neither a supply nor ground. A shared gate alone (a
+    mirror off a rail) is not a pair, nor is a differential pair (shared
+    tail, separate gates): those are a later rung."""
+    (pa, ra), (pb, rb) = a, b
+    return (pa == pb and "ctl" in ra and "src" in ra and ra["ctl"] == rb.get("ctl")
+            and ra["src"] == rb.get("src") and not ra["ctl"][1] and not ra["src"][1])
+
+
+def _pair_groups(sheet: Sheet, parts: list[Sym]) -> list[list[Sym]]:
+    """Paired transistors on this sheet, joined into groups (a pair of pairs
+    is one group of three or four), in ref order."""
+    qs = [(s, (q_polarity(s), q_roles(sheet, s))) for s in parts if s.ref.startswith("Q")]
+    up = {s.key(): s.key() for s, _ in qs}
+
+    def find(k):
+        while up[k] != k:
+            k = up[k]
+        return k
+    for i, (a, ka) in enumerate(qs):
+        for b, kb in qs[i + 1:]:
+            if is_pair(ka, kb):
+                up[find(b.key())] = find(a.key())
+    groups: dict = defaultdict(list)
+    for s, _ in qs:
+        groups[find(s.key())].append(s)
+    return [sorted(g, key=lambda s: _ref_key(s.ref)) for g in groups.values() if len(g) > 1]
+
+
+def _facing_names(sheet: Sheet, b: Block, side: int) -> float:
+    """Width of the longest net name on a pin of this block that points to
+    `side` (+1 right, -1 left): the text a neighbour must leave room for."""
+    w = 0.0
+    for s in b.syms:
+        for p in s.visible_pins():
+            net = sheet.pin_net.get((s.key(), p.num))
+            if net is not None and s.pin_out(p)[0] == side:
+                w = max(w, text_w(net.name()) + LABEL_ARROW)
+    return w
+
+
+def _join_blocks(group: list[Block], sheet: Sheet) -> Block:
+    """Blocks side by side in one, their parts on one row, so a pair reads as
+    a pair and moves as one. Between two halves: PAIR_GAP and the names each
+    side's pins carry toward the other."""
+    out = Block(group[0].title)
+    x = 0.0
+    for i, b in enumerate(group):
+        if i:
+            x += _facing_names(sheet, group[i - 1], 1) + _facing_names(sheet, b, -1)
+        dx = snap(x - b.box[0], 2.54)
+        for s, at in b.parts:
+            out.place(s, (round(at[0] + dx, 4), at[1], at[2]))
+        for op in b.ops:
+            if op[0] == "wire":
+                _, net, p, q2 = op
+                out.ops.append(("wire", net, (p[0] + dx, p[1]), (q2[0] + dx, q2[1])))
+            else:
+                _, net, p, d = op
+                out.ops.append(("drop", net, (p[0] + dx, p[1]), d))
+        out.grow((b.box[0] + dx, b.box[1], b.box[2] + dx, b.box[3]))
+        out.keys += b.keys
+        x = b.box[2] + dx + PAIR_GAP
+    return out
+
+
 # --------------------------------------------------------------- block ordering
 
 def _block_order(blocks: list[Block], sheet: Sheet) -> list[list[Block]]:
@@ -1247,6 +1451,8 @@ def _route(dr: Drawing, net: Net, starts: set, goal: tuple, bound, max_cost: flo
             if same.get((n[0] + 2 * side[0], n[1] + 2 * side[1]), nid) != nid \
                     or same.get((n[0] - 2 * side[0], n[1] - 2 * side[1]), nid) != nid:
                 cost += SNUG
+            if dr.fronts.get(n, nid) != nid:
+                cost += FRONT
             if cross.get(n, nid) != nid:
                 ncr += 1
                 cost += CROSS
@@ -1286,6 +1492,24 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
                 dr.pin_cells.setdefault(nxt, n.id)
                 if dr.blocked.get(nxt) == "body":
                     dr.blocked.pop(nxt, None)
+            # past the stub, the room a name would take if the pin ends up
+            # labelled: a wire of another net there is one the name would sit
+            # on. A long name reaches past the usual room: bldc-drive's
+            # MCU_NRST ran out to an upright wire routed 9 cells off its pin
+            for i in range(NAME_ROOM[0], _name_reach(n) + 1):
+                dr.fronts.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), n.id)
+            # the stub and name a pin may still draw, whoever's net it is
+            for i in range(1, NAME_ROOM[1] + 1):
+                dr.rooms.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), set()).add(
+                    (s.key(), p.num))
+
+
+def _name_reach(net: Net) -> int:
+    """Cells out from a pin the end of its name may reach, stub and all."""
+    if net.rail or not net.names():
+        return NAME_ROOM[1]
+    _kind, name = _first_name(net)
+    return min(max(NAME_ROOM[1], 2 + math.ceil(text_w(name) / G)), NAME_REACH_MAX)
 
 
 def _clear_pin_way(dr: Drawing, s: Sym, p: Pin) -> None:
@@ -1355,9 +1579,15 @@ def _first_name(net: Net) -> tuple:
 
 
 def _name_box(kind: str, name: str, at, d: tuple[int, int]) -> tuple:
+    """Where a name at the end of a stub is drawn. A net label's text sits off
+    its wire (`label_text_box`); scored on the wire, the text of a label by a
+    level part looked clear of the part's body, which reaches a pitch above
+    the wire, and was drawn across it."""
     off = 0.0 if kind == "label" else 2.54
     ang = {(1, 0): 0, (-1, 0): 180, (0, -1): 90, (0, 1): 270}[d]
     just = "left" if ang in (0, 90) else "right"
+    if kind == "label":
+        return label_text_box(name, at, just, ang in (90, 270))
     return text_box(name, (at[0] + d[0] * off, at[1] + d[1] * off), just, ang in (90, 270))
 
 
@@ -1387,6 +1617,31 @@ def _beside_own(dr: Drawing, net: Net, c: tuple, d: tuple) -> bool:
     table, side = (dr.hwires, (0, 1)) if d[1] == 0 else (dr.vwires, (1, 0))
     return table.get((c[0] + side[0], c[1] + side[1])) == net.id \
         or table.get((c[0] - side[0], c[1] - side[1])) == net.id
+
+
+def _past_text(dr: Drawing, c: tuple) -> bool:
+    """A level neighbour of this cell is text: an upright wire here runs
+    past the end of a name, close enough to read as part of it."""
+    return dr.blocked.get((c[0] + 1, c[1])) == "text" or dr.blocked.get((c[0] - 1, c[1])) == "text"
+
+
+def _in_rooms(dr: Drawing, me: tuple, cells) -> int:
+    """Other pins whose stub and name room the cells cross. A stub turned
+    level off a row of pins runs under its neighbours, and their names, drawn
+    later straight out, would land on its text. One hit per pin, as a text
+    hit is one per text: counting cells made a long name dodge rooms by
+    landing on a part's value instead."""
+    pins = set()
+    for c in cells:
+        pins |= dr.rooms.get(c, set())
+    pins.discard(me)
+    return len(pins)
+
+
+def _box_cells(box) -> list:
+    cx0, cy0 = cell((box[0], box[1]))
+    cx1, cy1 = cell((box[2], box[3]))
+    return [(x, y) for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)]
 
 
 def _worse_than_old(plan: tuple, old: tuple) -> bool:
@@ -1424,6 +1679,10 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                        if _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
         box = _name_box(kind, name, pos(cur), d)
         mine = _on_own_wire(dr, net, kind, box) if own else 0
+        # a straight stub one pitch under a wire of its own net reads as two
+        mine += 2 * sum(1 for i in range(1, n + 1)
+                        if own and _beside_own(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d)
+                        and not _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
         hits = crossed * 2 + dr.text_hits(box, net.id) + mine
         if best is None or hits < best[0]:
             best = (hits, n, cur, None, mine)
@@ -1442,10 +1701,43 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                 mine += 2 * sum(1 for w in way[n:] if own and _beside_own(dr, net, w, (sgn, 0))
                                 and not _beside_wire(dr, net, w, (sgn, 0)))
                 hits = dr.text_hits(box, net.id) + mine
+                hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
                 hits += 2 * sum(1 for w in way[:n] if _beside_wire(dr, net, w, d))
                 hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (sgn, 0)))
                 if hits < best[0] or (hits == best[0] and best[3] is None):
                     best = (hits, n, way[-1], (sgn, 0), mine)
+    if d[1] == 0 and best[0] - best[4] > 0:
+        # a level pin in a row of level parts: straight out, its name runs
+        # over the next part's body. Step up or down off the row, then out,
+        # so the name reads level clear of the parts.
+        # (a stub that only runs beside its own wire has its own remedy)
+        for sgn in (-1, 1):
+            for n in (1, 2):
+                for m in (2, 3, 4, 5, 6):
+                    way = [(c[0] + d[0] * i, c[1]) for i in range(1, n + 1)]
+                    corner = way[-1]
+                    way += [(corner[0], corner[1] + sgn * j) for j in range(1, m + 1)]
+                    top = way[-1]
+                    way += [(top[0] + d[0] * i, top[1]) for i in (1, 2)]
+                    if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
+                        continue
+                    box = _name_box(kind, name, pos(way[-1]), d)
+                    mine = _on_own_wire(dr, net, kind, box) if own else 0
+                    mine += 2 * sum(1 for w in way[n + m:] if own and _beside_own(dr, net, w, d)
+                                    and not _beside_wire(dr, net, w, d))
+                    hits = dr.text_hits(box, net.id) + mine
+                    hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
+                    hits += 2 * sum(1 for w in way[:n] + way[n + m:] if _beside_wire(dr, net, w, d))
+                    hits += 2 * sum(1 for w in way[n:n + m] if _beside_wire(dr, net, w, (0, sgn)))
+                    # a riser one pitch from another riser of its net reads as
+                    # two wires of two nets, and one past the end of a name
+                    # runs on into its letters
+                    hits += 2 * sum(1 for w in way[n:n + m] if _beside_own(dr, net, w, (0, sgn)))
+                    hits += sum(1 for w in way[n:n + m] if _past_text(dr, w))
+                    # the riser costs a little, so a straight stub as clear wins
+                    hits += 0.5
+                    if hits < best[0]:
+                        best = (hits, n, way[-1], ("rise", sgn, m), mine)
     return best
 
 
@@ -1459,8 +1751,48 @@ def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
     dr.wire(net, a, corner)
     if turn is None:
         return corner, d
+    if turn[0] == "rise":
+        top = pos((cell(corner)[0], cell(corner)[1] + turn[1] * turn[2]))
+        dr.wire(net, corner, top)
+        dr.wire(net, top, pos(end))
+        dr.nodes[cell(top)] = net.id
+        return pos(end), d
     dr.wire(net, corner, pos(end))
     return pos(end), turn
+
+
+def _join_facing(dr: Drawing, net: Net, missed: list) -> list:
+    """Two pins the router left that face each other across a clear run, as
+    two parts in series do, are joined by a straight wire. Each kept a stub
+    of its own, the two stubs met on one cell, and two labels of the one net
+    were drawn there, one across the other part. Returns the pins still left."""
+    left = list(missed)
+    for s, p in list(left):
+        if (s, p) not in left:
+            continue
+        a, d = cell(s.pin_page(p)), s.pin_out(p)
+        for s2, p2 in left:
+            if (s2, p2) == (s, p):
+                continue
+            b, d2 = cell(s2.pin_page(p2)), s2.pin_out(p2)
+            if d2 != (-d[0], -d[1]):
+                continue
+            k = (b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1]
+            if not (2 <= k <= 12) or (a[0] + d[0] * k, a[1] + d[1] * k) != b:
+                continue
+            way = [(a[0] + d[0] * i, a[1] + d[1] * i) for i in range(1, k)]
+            if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
+                continue
+            dr.wire(net, s.pin_page(p), s2.pin_page(p2))
+            left.remove((s2, p2))
+            if not net.anchored and len(net.pins) == 2:
+                # the pair is the whole net: it is named on its own wire
+                left.remove((s, p))
+                _name_tree(dr, net, [(s, p), (s2, p2)])
+            # else the pair is an island of a bigger net: one stub still
+            # carries the name, where there were two
+            break
+    return left
 
 
 def _stub_label(dr: Drawing, net: Net, s: Sym, p: Pin) -> None:
@@ -1578,7 +1910,58 @@ def _between(c, a, b) -> bool:
 # ---------------------------------------------------------------------- redraw
 
 def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
-    """The sheet's new text and a report. Raises LayoutError to leave it alone."""
+    """The sheet's new text and a report. Raises LayoutError to leave it alone.
+
+    Wires are first kept out of the room in front of each pin a name may need
+    (`FRONT`). That can push a wire round to where a pin that ends up labelled
+    after all puts its name on it, so when any name lands on another net's
+    wire, the sheet is drawn again without that room and the drawing with fewer
+    names on wires or on each other is kept."""
+    text, rep, base = _redraw_once(sheet, power_base, True)
+    if not rep["name_hits"] or not sheet.path.exists():
+        return text, rep, base
+    try:
+        alt = _redraw_once(Sheet(sheet.path), power_base, False)
+    except LayoutError:
+        return text, rep, base
+    return alt if alt[1]["name_hits"] < rep["name_hits"] else (text, rep, base)
+
+
+def _name_hits(dr: Drawing, sheet: Sheet) -> int:
+    """Names on another net's wire, and pairs of names on each other."""
+    ids: dict = {}
+    for n in sheet.nets:
+        for nm in n.names():
+            ids.setdefault(nm, set()).add(n.id)
+    hits, boxes = 0, []
+    for lb in dr.labels:
+        d = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}[lb["ang"]]
+        off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[lb["kind"]]
+        at = (lb["at"][0] + d[0] * off, lb["at"][1] + d[1] * off)
+        if lb["kind"] == "label":
+            # where KiCad draws it, 1.1 mm off the wire: a box centred on the
+            # wire counted the wrong row and kept the drawing with more
+            box = label_text_box(lb["name"], at, lb["just"], lb["ang"] in (90, 270))
+        else:
+            box = text_box(lb["name"], at, lb["just"], lb["ang"] in (90, 270))
+        boxes.append(box)
+        mine = ids.get(lb["name"], set())
+        # only cells the text covers, not ones it reaches toward
+        cx0, cy0 = math.ceil(box[0] / G), math.ceil(box[1] / G)
+        cx1, cy1 = math.floor(box[2] / G), math.floor(box[3] / G)
+        for x in range(cx0, cx1 + 1):
+            for y in range(cy0, cy1 + 1):
+                for w in (dr.hwires.get((x, y)), dr.vwires.get((x, y))):
+                    if w is not None and w not in mine:
+                        hits += 1
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                hits += 1
+    return hits
+
+
+def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict]:
     used: set = set()
     dr = Drawing(sheet, power_base)
     parts = [s for s in sheet.syms if not s.is_power and not passive_like(s)
@@ -1608,6 +1991,12 @@ def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
 
     links = _layout_links(sheet, used)
     blocks = [_layout_part(sheet, p, used, banks) for p in parts]
+    # a pair of transistors (shared gate, shared source) side by side, as one
+    by_part = {b.syms[0].key(): b for b in blocks}
+    for grp in _pair_groups(sheet, parts):
+        members = [by_part.pop(s.key()) for s in grp]
+        by_part[grp[0].key()] = _join_blocks(members, sheet)
+    blocks = [by_part[p.key()] for p in parts if p.key() in by_part]
     blocks += _layout_leftovers(sheet, used, banks_left)
     if links is not None:
         blocks.append(links)
@@ -1668,6 +2057,8 @@ def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
         for p in s.visible_pins():
             _clear_pin_way(dr, s, p)
     _reserve_pins(dr, sheet)
+    if not fronts:
+        dr.fronts.clear()
 
     # block-owned wires and drops, then rail pins on parts
     for b, dx, dy in moves:
@@ -1771,6 +2162,7 @@ def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
             missed = missed + got
         if missed:
             wired["labelled"].append(n.name())
+        missed = _join_facing(dr, n, missed)
         for s, p in missed:
             _stub_label(dr, n, s, p)
 
@@ -1810,7 +2202,8 @@ def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
     _self_check(sheet, text)
     report = {"parts": len(placed_all), "blocks": len(blocks),
               "wired_nets": wired["wired"], "labelled_nets": sorted(set(wired["labelled"])),
-              "power_symbols_added": dr.power_i - power_base}
+              "power_symbols_added": dr.power_i - power_base,
+              "name_hits": _name_hits(dr, sheet)}
     return text, report, dr.power_i
 
 
@@ -1840,6 +2233,17 @@ def _self_check(old: Sheet, text: str) -> None:
             raise LayoutError(f"self-check: {sorted(k)[:3]} lost names {names - b[k]}")
 
 
+def _passive_rows(b) -> tuple[float, float]:
+    """The rows a level two-pin part's text goes on, above and below it:
+    3.05 mm off its middle, or clear of its body where that is taller. An
+    LED's arrows and bar reach 3.05 mm, so text that far off sat half on
+    them, its own name over its own symbol."""
+    cy = (b[1] + b[3]) / 2
+    room = TEXT_H / 2 + TEXT_PAD
+    return (round(min(cy - 3.05, b[1] - room), 4),
+            round(max(cy + 3.05, b[3] + room), 4))
+
+
 def _field_spots(s: Sym) -> dict:
     """Where Reference and Value go, by how the part sits."""
     b = s.body_box()
@@ -1850,8 +2254,9 @@ def _field_spots(s: Sym) -> dict:
             x = snap(cx + 1.27 + 1.27)
             return {"Reference": (x, round(cy - 1.27, 4), "left"),
                     "Value": (x, round(cy + 1.27, 4), "left")}
-        return {"Reference": (round(cx, 4), round(cy - 3.05, 4), None),
-                "Value": (round(cx, 4), round(cy + 3.05, 4), None)}
+        up, dn = _passive_rows(b)
+        return {"Reference": (round(cx, 4), up, None),
+                "Value": (round(cx, 4), dn, None)}
     return {"Reference": (round(b[0], 4), round(b[1] - 1.91, 4), "left"),
             "Value": (round(b[0], 4), round(b[3] + 1.91, 4), "left")}
 
@@ -1875,7 +2280,11 @@ class Boxes:
             self.buckets[k].append(b)
 
     def hits(self, b, pad: float = TEXT_PAD) -> float:
-        """How much of the box, padded, lies on what's there."""
+        """How much of the box, padded, lies on what's there, and REAL_HIT
+        more for each thing the box itself lies on. By area alone a wire,
+        0.1 mm wide, cost a name less to cross than the margin round a
+        label it only came near, so where every spot touched something
+        the name went onto the wire."""
         area = 0.0
         seen = set()
         g = (b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad)
@@ -1886,6 +2295,8 @@ class Boxes:
                 if w > 0 and h > 0 and o not in seen:
                     seen.add(o)
                     area += max(w * h, 0.05)
+                    if min(b[2], o[2]) > max(b[0], o[0]) and min(b[3], o[3]) > max(b[1], o[1]):
+                        area += REAL_HIT
         return area
 
 
@@ -1903,7 +2314,7 @@ def _part_field_places(s: Sym) -> list[dict]:
                     out.append({"Reference": (x, round(cy - 1.27 + dy, 4), j),
                                 "Value": (x, round(cy + 1.27 + dy, 4), j)})
         else:
-            up, dn = round(cy - 3.05, 4), round(cy + 3.05, 4)
+            up, dn = _passive_rows(b)
             for dx in (0.0, 2.54, -2.54, 5.08, -5.08):
                 x = round(cx + dx, 4)
                 out.append({"Reference": (x, up, None), "Value": (x, dn, None)})
@@ -1951,6 +2362,8 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
     ob = Boxes()
     for s in placed:
         ob.add(tuple(s.body_box()))
+        for box in pin_number_boxes(s):
+            ob.add(box)
     for box in dr.power_boxes + dr.fixed_text:
         ob.add(box)
     for steps in dr.wires.values():
@@ -2288,6 +2701,193 @@ def _fit(path: Path) -> None:
     schlib.fit_sheet(path, "auto")
 
 
+_LABEL_HEAD = re.compile(r'\(label "((?:[^"\\]|\\.)*)"')
+_AT = re.compile(r'\(at ([-\d.]+) ([-\d.]+) ([-\d.]+)\)')
+
+
+def _close(text: str, i: int) -> int:
+    """Index just past the s-expression opening at text[i] == '('."""
+    depth, q = 0, False
+    while i < len(text):
+        c = text[i]
+        if q:
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                q = False
+        elif c == '"':
+            q = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def _label_spans(text: str) -> list[tuple]:
+    """Every local label as (start, end, name, at-match or None). The whole
+    label is spanned, so `fields_autoplaced`, `exclude_from_sim` or a missing
+    justify between its parts does not hide it."""
+    out = []
+    for m in _LABEL_HEAD.finditer(text):
+        end = _close(text, m.start())
+        if end < 0:
+            continue
+        out.append((m.start(), end, m.group(1), _AT.search(text, m.end(), end)))
+    return out
+
+
+def _turn_label(s: str, goal: int) -> str:
+    """One label's text with its angle set to goal and its justify to match;
+    a justify is added when the label had none."""
+    just = "left" if goal == 0 else "right"
+    s = _AT.sub(lambda m: f"(at {m.group(1)} {m.group(2)} {goal})", s, count=1)
+    j = re.search(r'\(justify([^()]*)\)', s)
+    if j:
+        rest = [w for w in j.group(1).split() if w not in ("left", "right")]
+        return s[:j.start()] + f"(justify {' '.join([just, *rest])})" + s[j.end():]
+    e = s.find("(effects")
+    if e >= 0:
+        ee = _close(s, e)
+        return s[:ee - 1] + f" (justify {just})" + s[ee - 1:]
+    a = _AT.search(s)
+    return s[:a.end()] + f" (effects (font (size 1.27 1.27)) (justify {just}))" + s[a.end():]
+
+
+# paper sizes, landscape width x height in mm
+_PAPER = {"A5": (210, 148), "A4": (297, 210), "A3": (420, 297), "A2": (594, 420),
+          "A1": (841, 594), "A0": (1189, 841), "A": (279.4, 215.9),
+          "B": (431.8, 279.4), "C": (558.8, 431.8), "D": (863.6, 558.8),
+          "E": (1117.6, 863.6), "USLetter": (279.4, 215.9),
+          "USLegal": (355.6, 215.9), "USLedger": (431.8, 279.4)}
+
+
+def _paper_width(root) -> float | None:
+    """The page width in mm: a User size gives it, portrait swaps the sides."""
+    pp = sr._kid(root, "paper")
+    if pp is None or len(pp) < 2:
+        return None
+    rest = [str(v) for v in pp[2:]]
+    if str(pp[1]) == "User":
+        try:
+            return float(rest[0])
+        except (IndexError, ValueError):
+            return None
+    wh = _PAPER.get(str(pp[1]))
+    if wh is None:
+        return None
+    return wh[1] if "portrait" in rest else wh[0]
+
+
+def _seg_hits(box, a, b, pad: float = 0.1) -> bool:
+    """Whether segment a-b (horizontal or vertical) enters box."""
+    x0, y0, x1, y1 = box[0] + pad, box[1] + pad, box[2] - pad, box[3] - pad
+    return (min(a[0], b[0]) < x1 and max(a[0], b[0]) > x0
+            and min(a[1], b[1]) < y1 and max(a[1], b[1]) > y0)
+
+
+def _boxes_hit(p, q) -> bool:
+    return p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]
+
+
+def _label_box(name: str, x: float, y: float, ang: int) -> tuple:
+    """A local label's text, bottom-justified on its anchor, for angle 0 or
+    180 (the only two this pass writes)."""
+    w = text_w(name)
+    x0, x1 = (x, x + w) if ang == 0 else (x - w, x)
+    return (x0, y - TEXT_H - 0.2, x1, y - 0.1)
+
+
+FRAME = 10.0             # the page frame's border, mm in from the paper edge
+
+
+def face_root_labels(text: str) -> tuple[str, int, int]:
+    """Turn each local label at the outer end of a sheet pin's stub so its
+    text runs away from the box. A label at angle 0 on the left of a box
+    writes back along its stub, over the box edge and the pin names inside
+    (lumina-carrier's root: all 70 did). Only the angle and justify change;
+    the anchor stays on the wire end, so no connection can move.
+
+    A label turns only when its text on the new side is clear: no wire but
+    its own stub, no other label, no sheet box, and inside the page frame.
+    One that would land on a neighbour is left as it was. Returns the new
+    text, how many labels turned, and how many labels could not be read (no
+    `(at x y angle)`), so a skip is counted, never silent."""
+    root = sexpdata.loads(text)
+    pins, boxes = {}, []
+    for sh in sr._kids(root, "sheet"):
+        at = sr._nums(sr._kid(sh, "at"))
+        sz = sr._nums(sr._kid(sh, "size"))
+        if len(at) >= 2 and len(sz) >= 2:
+            boxes.append((at[0], at[1], at[0] + sz[0], at[1] + sz[1]))
+        for p in sr._kids(sh, "pin"):
+            pa = sr._nums(sr._kid(p, "at"))
+            if len(pa) >= 2:
+                pins[cell(pa)] = pa[:2]
+    if not pins:
+        return text, 0, 0
+    wires = [sr._pts(w) for w in sr._kids(root, "wire")]
+    # the outer end of a straight horizontal stub off a pin -> wanted angle
+    want, stub = {}, {}
+    for pts in wires:
+        if len(pts) != 2 or abs(pts[0][1] - pts[1][1]) > 1e-6:
+            continue
+        for a, b in (pts, pts[::-1]):
+            if cell(b) in pins and cell(a) not in pins:
+                want[cell(a)] = 180 if b[0] > a[0] else 0
+                stub[cell(a)] = (a, b)
+    labels, unparsed = [], 0
+    spans = _label_spans(text)
+    for start, end, n, at in spans:
+        if at is None:
+            unparsed += 1
+            continue
+        x, y = float(at.group(1)), float(at.group(2))
+        labels.append((n, x, y, round(float(at.group(3))) % 360))
+    placed = {(x, y): _label_box(n, x, y, ang) for n, x, y, ang in labels
+              if ang in (0, 180)}
+    paper_w = _paper_width(root)
+    go = set()
+    for n, x, y, ang in labels:
+        goal = want.get(cell((x, y)))
+        if goal is None or ang == goal:
+            continue
+        box = _label_box(n, x, y, goal)
+        own = stub[cell((x, y))]
+        clear = box[0] >= FRAME and (paper_w is None or box[2] <= paper_w - FRAME)
+        clear = clear and not any(_boxes_hit(box, b) for b in boxes)
+        clear = clear and not any(
+            _seg_hits(box, pts[i], pts[i + 1])
+            for pts in wires if not (len(pts) == 2 and {cell(pts[0]), cell(pts[1])}
+                                     == {cell(own[0]), cell(own[1])})
+            for i in range(len(pts) - 1))
+        clear = clear and not any(_boxes_hit(box, q) for k, q in placed.items()
+                                  if k != (x, y))
+        if clear:
+            go.add((x, y))
+            placed[(x, y)] = box
+    out, last, turned = [], 0, 0
+    for start, end, _n, at in spans:
+        if at is None or (float(at.group(1)), float(at.group(2))) not in go:
+            continue
+        goal = want[cell((float(at.group(1)), float(at.group(2))))]
+        out += [text[last:start], _turn_label(text[start:end], goal)]
+        last, turned = end, turned + 1
+    out.append(text[last:])
+    return "".join(out), turned, unparsed
+
+
+def _face_labels(path: Path) -> tuple[int, int]:
+    text = path.read_text(encoding="utf-8")
+    new, n, unparsed = face_root_labels(text)
+    if n:
+        path.write_text(new, encoding="utf-8")
+    return n, unparsed
+
+
 def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     top = Path(top).resolve()
     if out_dir is not None:
@@ -2311,11 +2911,19 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
             sheet = Sheet(path)
             if sheet.has_sheets or sheet.has_bus:
                 # its wiring stays, but the boxes should at least fit the page
+                turned = unparsed = 0
                 if not sheet.hand_drawn():
                     _fit(path)
+                    # after the fit, which can move boxes and grow the page
+                    turned, unparsed = _face_labels(path)
                     if diff_netlists(before, netlist(top)):
                         path.write_text(original, encoding="utf-8")
+                        turned = 0
                 report["sheets"][name] = {"status": "skipped", "why": "has sheet boxes or buses"}
+                if turned:
+                    report["sheets"][name]["labels_turned"] = turned
+                if unparsed:
+                    report["sheets"][name]["labels_unparsed"] = unparsed
                 continue
             if not [s for s in sheet.syms if not s.is_power]:
                 report["sheets"][name] = {"status": "skipped", "why": "no parts"}

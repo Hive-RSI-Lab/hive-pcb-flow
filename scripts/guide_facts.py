@@ -15,6 +15,8 @@ It reads, all read-only:
   fab/prebuy.csv                Extended parts to pre-buy for the build
                                 (bom_cpl.py); absent -> a `todo`
   kicad/parts.json              LCSC / MPN / basic flag / unit price
+                                (else parts/parts.json, where lib_pull
+                                writes it, as the dfm gate reads it)
   reports/bom_cpl.json          rotation corrections to eyeball in JLC preview
   fab/quote.json                estimated cost matrix   (order_quote.py)
   reports/schematic.pdf         the schematic export    (kc.py sch-pdf)
@@ -207,6 +209,12 @@ def collect(ws: Path, do_render: bool = False) -> dict:
         missing.append("state.json board name")
 
     pcb, sch = kind("pcb"), kind("sch")
+    # parts.json where the artifact kind says (kicad/), else where lib_pull
+    # and the pipeline write it (parts/): the same two places, in the same
+    # order, the dfm gate tries (gate.py).
+    parts_p = kind("parts")
+    if not parts_p.is_file() and (ws / "parts" / "parts.json").is_file():
+        parts_p = ws / "parts" / "parts.json"
     zip_p, bom_p, cpl_p = kind("gerbers"), kind("bom"), kind("cpl")
     bom_full_p = kind("bom_full")
     for label, p in (("gerber zip", zip_p), ("BOM.csv", bom_p),
@@ -214,7 +222,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
         if not p.is_file():
             missing.append(f"{label} ({_rel(ws, p)}) - run the dfm-check recipe")
 
-    parts = load_parts_index(kind("parts"))
+    parts = load_parts_index(parts_p)
     lines = bom_lines(bom_full_p, bom_p, parts) if (
         bom_full_p.is_file() or bom_p.is_file()) else []
     placed = [ln for ln in lines
@@ -254,7 +262,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
     elif bom_p.is_file():
         todo.append({"fact": "pre-buy list",
                      "cmd": f"scripts/bom_cpl.py --pcb {_rel(ws, pcb)} "
-                            f"--parts {_rel(ws, kind('parts'))} "
+                            f"--parts {_rel(ws, parts_p)} "
                             f"--out-dir {_rel(ws, bom_p.parent)}"})
 
     quote_p = ws / "fab" / "quote.json"
@@ -264,7 +272,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
     else:
         todo.append({"fact": "cost estimate",
                      "cmd": f"scripts/order_quote.py --pcb {_rel(ws, pcb)} "
-                            f"--parts {_rel(ws, kind('parts'))} --assembly "
+                            f"--parts {_rel(ws, parts_p)} --assembly "
                             f"--out {_rel(ws, quote_p)}"})
 
     cost_p = ws / "reports" / "cost.json"

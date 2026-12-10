@@ -339,6 +339,28 @@ def test_hub_ports_on_a_dual_usba_are_read_port_by_port(tmp_path):
     assert _kinds(p) == ["usb_dm_pullup"]
 
 
+def test_ch334_hub_needs_nothing_outside_on_either_side(tmp_path):
+    """CH334/335 datasheet V3.0: the hub has its own 1.5 k upstream
+    pull-up and downstream pull-downs, and WCH's schematics put nothing
+    on DPU/DMU or DP1-4/DM1-4 (#1654). CH334P pins: DMU 11, DPU 12, DM1 9,
+    DP1 10."""
+    up = ("CH334P", ("12", "DPU_12"), ("11", "DMU_11"))
+    p = _run(tmp_path, *_micro(*up))
+    assert _kinds(p) == []
+    p = _run(tmp_path, *_micro(*up, series={"D+": ("R1", "22R"),
+                                            "D-": ("R2", "22R")}))
+    assert _kinds(p) == ["usb_series_r_unwanted"] * 2
+    assert "CH334DS1" in p["violations"][0]["msg"]
+    p = _run(tmp_path, *_micro(*up, pullup=("R3", "1k5")))
+    assert _kinds(p) == ["usb_dp_pullup_extra"]
+    down = ("CH334P", ("10", "DP1_10"), ("9", "DM1_9"))
+    assert _kinds(_run(tmp_path, *_micro(*down))) == []
+    # CH335F shares the datasheet; CH330 is another part
+    assert _kinds(_run(tmp_path, *_micro("CH335F", *up[1:]))) == []
+    assert _kinds(_run(tmp_path, *_micro("CH330N", *up[1:]))) == [
+        "usb_phy_unknown"]
+
+
 def test_a_dual_usba_is_not_a_typec_receptacle(tmp_path):
     """D+1 and D+2 are two ports, not one port's two rows of pins."""
     assert _kinds(_run(tmp_path, *_dual_usba(open2=True))) == []

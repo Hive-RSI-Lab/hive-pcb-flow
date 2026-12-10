@@ -130,6 +130,28 @@ def test_redraw_is_the_same_every_time(tmp_path):
     assert a == b
 
 
+
+def test_a_drawing_with_names_on_wires_is_drawn_again_without_name_room(tmp_path, monkeypatch):
+    # name room can push a wire to where a late label lands; then the sheet is
+    # drawn again without it and the one with fewer names on wires is kept
+    path = _board(tmp_path)
+    seen = []
+    once = sl._redraw_once
+
+    def fake(sheet, base, fronts):
+        text, rep, b = once(sheet, base, fronts)
+        seen.append(fronts)
+        return text + ("" if fronts else "\n"), {**rep, "name_hits": 3 if fronts else 1}, b
+
+    monkeypatch.setattr(sl, "_redraw_once", fake)
+    text, rep, _b = sl.redraw(sl.Sheet(path))
+    assert seen == [True, False] and rep["name_hits"] == 1 and text.endswith("\n")
+    monkeypatch.setattr(sl, "_redraw_once", lambda s, b, f: ("x", {"name_hits": 0}, b))
+    assert sl.redraw(sl.Sheet(path))[0] == "x"
+    _t, rep, _b = once(sl.Sheet(path), 9000, True)
+    assert rep["name_hits"] >= 0
+
+
 def test_worse_erc_restores_every_sheet(tmp_path, monkeypatch):
     path = _board(tmp_path)
     original = path.read_text(encoding="utf-8")
@@ -347,3 +369,589 @@ def test_a_stub_does_not_run_one_pitch_from_its_own_wire():
     assert not sl._beside_own(dr, other, (12, 10), (1, 0))
     # a level wire one row off a vertical stub isn't beside it
     assert not sl._beside_own(dr, net, (12, 10), (0, 1))
+
+
+
+def test_a_wire_keeps_out_of_another_pins_name_room():
+    # a net routed through the cells out from another net's pin leaves that
+    # pin no room for a name if it ends up labelled: the name lands on the wire
+    for room in ([(0, y) for y in range(1, 10)], [(x, 0) for x in range(1, 10)]):
+        dr = sl.Drawing(None, 0)
+        for c in room:
+            dr.fronts[c] = 2
+        path, _cr = sl._route(dr, sl.Net(1), {(0, 0)}, (10, 10), (-5, -5, 20, 20), 1000, 0)
+        assert not set(path) & set(room)
+        # its own pin's room costs it nothing
+        dr.fronts = {c: 1 for c in room}
+        path, _cr = sl._route(dr, sl.Net(1), {(0, 0)}, (10, 10), (-5, -5, 20, 20), 1000, 0)
+        assert len(path) == 21
+
+
+def test_a_wire_goes_round_a_row_of_name_rooms_not_under_it():
+    # ultra-front: a wire ran straight under LED_R/G/B's and LCD_RST's name
+    # rooms because a short detour cost more than crossing them; once those
+    # pins were labelled their names sat on the wire
+    def route(band):
+        dr = sl.Drawing(None, 0)
+        for x in band:
+            dr.fronts[(x, 0)] = 2
+        path, _cr = sl._route(dr, sl.Net(1), {(0, 0)}, (20, 0), (-5, -5, 25, 5), 1000, 0)
+        return path
+    # going round costs two bends and two cells: 14, against 6 cells of room
+    row = range(7, 13)
+    path = route(row)
+    assert not {(x, 0) for x in row} & set(path)
+    # a short stretch of room is still crossed: going round costs more
+    short = range(8, 12)
+    path = route(short)
+    assert {(x, 0) for x in short} <= set(path)
+    assert len(path) == 21
+    # nothing in the way: straight across
+    assert len(route([])) == 21
+
+
+class _OnePin:
+    ref = "U1"
+
+    def key(self):
+        return "U1"
+
+    def pin_out(self, p):
+        return (1, 0)
+
+    def pin_page(self, p):
+        return sl.pos((10, 10))
+
+
+class _DownPin:
+    ref = "U1"
+
+    def key(self):
+        return "U1"
+
+    def pin_out(self, p):
+        return (0, 1)
+
+    def pin_page(self, p):
+        return sl.pos((10, 10))
+
+
+def test_a_turned_stub_keeps_out_of_its_neighbours_name_room():
+    # lumina-carrier: ETH_CSn's stub turned level off a row of pins pointing
+    # down and ran under its neighbours; their names, drawn later straight
+    # down, landed on its text
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+    name = "ETH_CS_LONGER"
+    assert sl.text_w(name) > sl.TURN_NAME
+
+    def plan(neighbours):
+        dr = sl.Drawing(None, 0)
+        dr.rooms[(10, 12)] = {("U1", "1")}
+        for x in neighbours:
+            for y in range(11, 11 + sl.NAME_ROOM[1]):
+                dr.rooms.setdefault((x, y), set()).add(("U1", str(x)))
+        return sl._plan_stub(dr, sl.Net(1), _DownPin(), pin, "hierarchical_label", name)
+
+    # nothing beside it: a long name turns level
+    assert plan([])[3] is not None
+    # pins on both sides: it stays straight, as theirs do
+    assert plan([6, 8, 12, 14])[3] is None
+    # pins on one side only: it turns the other way
+    assert plan([12, 14, 16])[3] == (-1, 0)
+    # its own room is no hit
+    assert sl._in_rooms(sl.Drawing(None, 0), ("U1", "1"), [(10, 12)]) == 0
+
+
+def test_a_net_labels_text_is_placed_above_its_wire_where_kicad_draws_it():
+    # rf-plasma match: M_COIL_C1B0 ends a stub level at (247.65, 33.02); its
+    # text was taken as centred on the wire, so relay K501's value HFD4/24,
+    # set above it, looked clear and landed on the label's letters
+    dr = sl.Drawing(None, 0)
+    dr.label("label", "M_COIL_C1B0", (247.65, 33.02), (-1, 0))
+    box = dr.fixed_text[-1]
+    # where kicad-cli draws it: 31.16 to 32.70, ending at the anchor
+    assert box[1] < 31.4 and 32.5 < box[3] < 33.02
+    assert abs(box[2] - (247.65 + sl.INK_PEN / 2)) < 0.01     # the pen's half past it
+    ob = sl.Boxes()
+    ob.add(box)
+    assert ob.hits(sl.text_box("HFD4/24", (251.65, 30.48), None)) > 0
+    # upright: the text runs up the wire's left side
+    dr.label("label", "M_C1_0", (427.99, 35.56), (0, -1))
+    box = dr.fixed_text[-1]
+    assert box[0] < 426.3 and 427.4 < box[2] < 427.99
+    assert abs(box[3] - (35.56 + sl.INK_PEN / 2)) < 0.01
+    # ports and globals sit in line with their stub, as before
+    dr.label("hierarchical_label", "P", (10.16, 10.16), (1, 0))
+    box = dr.fixed_text[-1]
+    assert box[1] < 10.16 < box[3]
+
+
+def test_a_power_name_near_a_label_stays_off_a_wire_and_is_boxed_by_its_ink():
+    # electrometer mcu: +3V3 at (128.27, 73.66) pointing left. Its usual spot
+    # only came near a label's text, but by area that margin cost more than
+    # truly crossing a wire 0.1 mm wide, so the name went onto the wire
+    from types import SimpleNamespace
+
+    def settle(label: bool) -> tuple:
+        dr = sl.Drawing(None, 0)
+        dr.fixed_text.append((119.24, 70.48, 123.27, 71.76))   # a name over it, as there
+        if label:
+            dr.fixed_text.append((120.69, 74.47, 128.35, 75.75))
+        dr.wires[sl.Net(1)] = [(sl.cell((116.84, 72.39)), sl.cell((116.84, 74.93)))]
+        dr.clones.append({"proto": SimpleNamespace(value="+3V3"), "pin": (128.27, 73.66),
+                          "d": (-1, 0), "text": (123.19, 73.66, "right")})
+        sl._settle_text(dr, {}, [])
+        return dr.clones[0]["text"]
+
+    # planted: it keeps its usual spot, near the label, not on the wire
+    assert settle(True) == (123.19, 73.66, "right")
+    # quiet twin: no label below, the usual spot as ever
+    assert settle(False) == (123.19, 73.66, "right")
+    # and a box that lies on a thing costs more than one that only comes near
+    ob = sl.Boxes()
+    ob.add((116.79, 72.34, 116.89, 74.98))
+    near = ob.hits((117.0, 73.0, 120.0, 74.3))
+    assert 0 < near < sl.REAL_HIT < ob.hits((115.49, 73.02, 120.73, 74.3))
+    # boxed by its ink, as schem_lint measures it, not 1.1 mm a letter
+    assert abs(sl.ink_w("+3V3") - 5.24) < 0.01
+    assert sl.ink_w("IiIi") < sl.text_w("IiIi") - 2
+    box = sl.text_box("+3V3", (123.19, 73.66), "right")
+    assert abs(box[2] - (123.19 + sl.INK_PEN / 2)) < 1e-9
+
+
+class _Switch(sl.Sym):
+    """usb-buck's tactile switch SW1 at (162.56, 86.36): four pins 3.81 long,
+    two along its top edge, two lower, all with their numbers printed."""
+
+    def __init__(self, shown=True, outside=False):
+        self.ref, self.value, self.uuid, self.unit = "SW1", "SW", "u-sw1", 1
+        self.at, self.new_at, self.mirror, self.geo = (162.56, 86.36, 0.0), None, None, None
+        self.is_power = self.is_flag = False
+        self.numbers_shown, self.names_outside = shown, outside
+        self.pins = [sl.Pin("1", "1", "passive", -6.35, 1.27, 0.0, 0, False, 3.81),
+                     sl.Pin("2", "2", "passive", 6.35, 1.27, 180.0, 0, False, 3.81),
+                     sl.Pin("3", "3", "passive", 6.35, -3.81, 180.0, 0, False, 3.81),
+                     sl.Pin("4", "4", "passive", -6.35, -3.81, 0.0, 0, False, 3.81)]
+
+    def body_box(self, at=None):
+        return (156.21, 85.09, 168.91, 90.17)
+
+
+def test_a_parts_name_keeps_off_its_own_pin_numbers():
+    # usb-buck mcu: SW1's reference went to its usual spot just above the
+    # body, where KiCad prints pin 1's and 2's numbers over their lines;
+    # the layout didn't count the numbers as there, so the name sat on "1"
+    def settle(sw):
+        fields = {sw.uuid: None}
+        sl._settle_text(sl.Drawing(None, 0), fields, [sw])
+        return fields[sw.uuid]["Reference"]
+
+    usual = sl._field_spots(_Switch())["Reference"]
+    # where kicad-cli draws "1": 83.22 to 84.65 over the line at 85.09
+    one = sl.pin_number_boxes(_Switch())[0]
+    assert abs(one[0] - 157.43) < 0.1 and abs(one[2] - 158.8) < 0.1
+    assert one[1] < 83.4 and 84.4 < one[3] < 85.09
+    # planted: the name moves off the numbers
+    ref = settle(_Switch())
+    assert ref != usual
+    ob = sl.Boxes()
+    for b in sl.pin_number_boxes(_Switch()):
+        ob.add(b)
+    assert ob.hits(sl.text_box("SW1", ref[:2], ref[2])) == 0
+    # twins the old code got right, which counting numbers could break:
+    # numbers hidden, nothing printed, the usual spot as ever
+    assert sl.pin_number_boxes(_Switch(shown=False)) == []
+    assert settle(_Switch(shown=False)) == usual
+    # names over the line put the numbers under it, inside the body
+    assert all(b[1] > 85.09 for b in sl.pin_number_boxes(_Switch(outside=True)))
+    assert settle(_Switch(outside=True)) == usual
+
+
+class _Two(sl.Sym):
+    """A two-pin part lying level at cell (x, y): pin 1 leaves left, 2 right."""
+
+    def __init__(self, ref, x, y=10):
+        self.ref, self.unit, self.x, self.y = ref, 1, x, y
+        self.pins = [sl.Pin("1", "1", "passive", 0, 0, 0, 0, False),
+                     sl.Pin("2", "2", "passive", 0, 0, 0, 0, False)]
+
+    def key(self):
+        return self.ref
+
+    def pin_out(self, p):
+        return (-1, 0) if p.num == "1" else (1, 0)
+
+    def pin_page(self, p):
+        return sl.pos((self.x - 2 if p.num == "1" else self.x + 2, self.y))
+
+
+def test_two_left_pins_that_face_each_other_are_joined_not_labelled_twice():
+    # rf-plasma match: L2 and L3 lie in a row and the router left M_LS2's two
+    # pins between them; each got a stub, the stubs met on one cell and two
+    # M_LS2 labels were drawn there, one running over L3's body
+    def join(a, b, others=0, block=None):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        net.locals = ["M_LS2"]
+        net.pins = [(a, a.pins[1]), (b, b.pins[0])]
+        net.pins += [(_Two(f"X{i}", 40 + 6 * i), _Two("X", 0).pins[0]) for i in range(others)]
+        if block:
+            dr.blocked[block] = "body"
+        left = sl._join_facing(dr, net, list(net.pins[:2]))
+        return dr, net, left
+
+    # planted: the pair is the whole net, one wire and one name on it
+    dr, net, left = join(_Two("L2", 10), _Two("L3", 18))
+    assert left == []
+    assert net.anchored and [x["name"] for x in dr.labels] == ["M_LS2"]
+    # an island of a bigger net keeps one stub to carry the name, not two
+    dr, net, left = join(_Two("L2", 10), _Two("L3", 18), others=1)
+    assert len(left) == 1 and dr.labels == []
+    # twins the old code got right, which joining could break: pins out of
+    # line, or with a part's body between, still get a stub each
+    assert len(join(_Two("L2", 10), _Two("L3", 18, y=12))[2]) == 2
+    assert len(join(_Two("L2", 10), _Two("L3", 18), block=(14, 10))[2]) == 2
+
+
+def test_a_level_stub_steps_off_the_row_when_its_name_would_land_on_the_next_body():
+    # lite-main / rf-plasma: a level pin in a row of level parts; straight out,
+    # its label's text, drawn above the wire, ran over the next part's body
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+
+    def plan(body):
+        dr = sl.Drawing(None, 0)
+        if body:
+            a, b = sl.pos((14, 9)), sl.pos((22, 11))
+            dr.block_box((a[0], a[1], b[0], b[1]))
+        return sl._plan_stub(dr, sl.Net(1), _OnePin(), pin, "label", "AMP_L_INP")
+
+    took = plan(True)
+    assert took[3][0] == "rise"
+    # it steps up or down clear of the body and its name hits nothing
+    assert took[0] == 0.5 and took[2][1] != 10
+    # the same pin with the far side clear stays straight: the riser costs more
+    assert plan(False)[3] is None
+
+
+def test_a_riser_keeps_a_pitch_off_its_own_net_and_off_a_names_end():
+    # rf-plasma match: M_N2's stubs stepped off the row side by side, two
+    # wires of one net 1.27 mm apart that read as two nets; lite-main: a
+    # riser ran past the end of a name, on into its letters
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+
+    def plan(own=(), text=()):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        a, b = sl.pos((14, 9)), sl.pos((22, 11))
+        dr.block_box((a[0], a[1], b[0], b[1]))
+        if own:
+            dr.add_path(net, list(own))
+        for c in text:
+            dr.blocked[c] = "text"
+        return sl._plan_stub(dr, net, _OnePin(), pin, "label", "AMP_L_INP")
+
+    # nothing near: it rises one cell out, as before
+    assert plan()[1:4] == (1, (13, 8), ("rise", -1, 2))
+    # planted: its own net rises one pitch beside that riser; it rises a cell
+    # further out instead of running beside it
+    took = plan(own=[(10, y) for y in range(4, 9)])
+    assert took[3][0] == "rise" and took[1] == 2
+    # planted: a name ends one pitch beside that riser
+    assert plan(text=[(10, 8), (10, 9)])[1] == 2
+    # twins the old code got right: its own net two pitches off, or a name
+    # beside where it does not rise, leave the usual riser alone
+    assert plan(own=[(9, y) for y in range(4, 9)])[1] == 1
+    assert plan(text=[(10, 4), (10, 5)])[1] == 1
+
+
+def test_a_two_pin_parts_text_clears_a_body_taller_than_its_usual_rows():
+    # pd-trigger: LED D5 lies level, its arrows and bar reaching 3.05 mm
+    # from its middle; its reference, centred 3.05 mm below, sat half on it
+    led = (127.0, 129.03, 133.0, 135.13)
+    up, dn = sl._passive_rows(led)
+    for y in (up, dn):
+        box = sl.text_box("D5", (130.0, y), None)
+        assert box[3] <= led[1] or box[1] >= led[3]
+    # twin: a resistor's body is short, so its text keeps the usual rows
+    assert sl._passive_rows((127.0, 131.06, 133.0, 133.1)) == (129.03, 135.13)
+
+
+def test_names_on_wires_are_counted_where_kicad_draws_the_text():
+    # lite-main: the drawing kept between the two passes was judged by a
+    # label's text centred on its wire; KiCad draws it a row higher, so a
+    # wire through that row was missed and the drawing with more names on
+    # wires was kept
+    from types import SimpleNamespace
+
+    def hits(kind, rows):
+        dr = sl.Drawing(None, 0)
+        dr.label(kind, "AMP_SDZ", sl.pos((20, 10)), (-1, 0))
+        dr.add_path(sl.Net(2), [(15, y) for y in rows])
+        return sl._name_hits(dr, SimpleNamespace(nets=[]))
+
+    # planted: another net's wire through the row the text is drawn on
+    assert hits("label", [7, 8, 9]) == 1
+    # twins: one only below the wire misses it, and a port's text still
+    # sits in line with its stub
+    assert hits("label", [11, 12, 13]) == 0
+    assert hits("hierarchical_label", [10, 11, 12]) == 1
+    assert hits("hierarchical_label", [7, 8, 9]) == 0
+
+
+def test_a_level_labels_scored_box_sits_above_its_wire():
+    # the stub planner scores a net label where KiCad draws its text, above a
+    # level wire; scored centred on the wire it looked clear of a body that
+    # reaches a pitch above the wire
+    at = sl.pos((12, 10))
+    for d in ((1, 0), (-1, 0)):
+        box = sl._name_box("label", "AMP_L_INP", at, d)
+        assert box[3] <= at[1] and box[1] < at[1]
+
+
+def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
+    # flex-link: the net's wire left the pin one row up, and its port name's
+    # stub then ran out under it, two lines of one net 1.27 mm apart
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+    for row, beside in ((9, True), (6, False)):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        dr.add_path(net, [(10, 10), (10, 9)] + [(x, row) for x in range(10, 30)] if row == 9
+                    else [(x, row) for x in range(10, 30)])
+        plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3")
+        old = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3", own=False)
+        assert (plan[4] > 0) == beside
+        assert old[4] == 0
+        assert sl._worse_than_old(plan, old) == beside
+
+
+def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
+    """Three 2N7002s far apart, gate and source nets as given, with a
+    resistor and a regulator between them: a hand drawing that scatters them."""
+    s = schlib.Sheet("fets")
+    for i, ((g, src), xy) in enumerate(zip(nets, at), 1):
+        s.add_component("Device:Q_NMOS", f"Q{i}", "2N7002", xy)
+        s.wire_pins(f"Q{i}", {"G": g, "S": src, "D": f"OUT{i}"})
+    s.add_component("Device:R", "R1", "1k", (101.6, 101.6))
+    s.wire_pins("R1", {"1": "EN", "2": nets[0][0]})
+    s.add_component("Device:R", "R2", "10", (127.0, 101.6))
+    s.wire_pins("R2", {"1": nets[0][1], "2": "GND"})
+    s.add_component("Regulator_Linear:AMS1117-3.3", "U1", "AMS1117-3.3", (203.2, 76.2))
+    s.wire_pins("U1", {"1": "GND", "2": "+3V3", "3": "EN"})
+    s.add_component("Connector:Conn_01x04_Pin", "J1", "OUT", (25.4, 152.4))
+    s.wire_pins("J1", {"1": "OUT1", "2": "OUT2", "3": "OUT3", "4": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+3V3", (76.2, 127.0), sym="power:+3V3", flag=False)
+    return s.save(tmp_path, readable=False)
+
+
+def test_pair_split_counts_each_break_in_a_matched_group_once(tmp_path):
+    import schem_lint
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3)
+    # three parts, two breaks, each named by the nearest two across it
+    assert [b[:2] for b in schem_lint.pair_split([path])] == [("Q1", "Q3"), ("Q2", "Q3")]
+
+
+def test_pair_split_leaves_unrelated_or_rail_sourced_fets_alone(tmp_path):
+    import schem_lint
+    # three unrelated switches, and a mirror's shared gate over ground
+    assert schem_lint.pair_split([_pair_fets(tmp_path / "a", [(f"CTL{i}", f"COM{i}") for i in (1, 2, 3)])]) == []
+    assert schem_lint.pair_split([_pair_fets(tmp_path / "b", [("BIAS", "GND")] * 3)]) == []
+
+
+def test_pair_split_takes_a_part_between_as_a_break(tmp_path):
+    import schem_lint
+    # Q1 and Q2 near, but R1 drawn in the gap between them
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3, at=((88.9, 101.6), (114.3, 101.6), (101.6, 50.8)))
+    assert ("Q1", "Q2", "parts between") in schem_lint.pair_split([path])
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_the_redraw_keeps_matched_fets_together(tmp_path, monkeypatch):
+    import schem_lint
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3)
+    assert schem_lint.pair_split([path])
+    before = sl.netlist(path)
+    # without grouping, the redraw draws a part between two of them
+    with monkeypatch.context() as m:
+        m.setattr(sl, "_pair_groups", lambda _s, _p: [])
+        report, code = sl.run(path, tmp_path / "ungrouped")
+    assert code == 0 and report["sheets"][path.name]["status"] == "redrawn", report
+    assert schem_lint.pair_split([tmp_path / "ungrouped" / path.name])
+    report, code = sl.run(path)
+    assert code == 0 and report["sheets"][path.name]["status"] == "redrawn", report
+    assert sl.netlist(path) == before
+    assert schem_lint.pair_split([path]) == []
+
+
+def _root(labels, wires=(), paper="A4"):
+    """A root sheet with one box at x 100..125 and pins on its left edge.
+    labels: (name, x, y) at angle 0; wires: ((x0, y0), (x1, y1))."""
+    labels = [(*lab, 0) for lab in labels]
+    pins = "".join(f'(pin "{n}" input (at 100 {y} 180) (effects (font (size 1.27 1.27)) (justify left)))\n'
+                   for n, _x, y, _a in labels)
+    stubs = [((x, y), (100, y)) for _n, x, y, _a in labels]
+    ws = "".join(f"(wire (pts (xy {a[0]} {a[1]}) (xy {b[0]} {b[1]})) (stroke (width 0) (type default)))\n"
+                 for a, b in [*stubs, *wires])
+    ls = "".join(f'(label "{n}" (at {x} {y} {a}) (effects (font (size 1.27 1.27)) (justify left)) (uuid "u{i}"))\n'
+                 for i, (n, x, y, a) in enumerate(labels))
+    return (f'(kicad_sch (version 20250114) (generator "eeschema") (paper "{paper}")\n'
+            f'(sheet (at 100 50) (size 25 40) (fields_autoplaced yes)\n{pins})\n{ws}{ls})\n')
+
+
+def _angles(text):
+    out = {}
+    for start, end, name, at in sl._label_spans(text):
+        j = re.search(r"\(justify ([a-z]+)", text[start:end])
+        out[name] = (int(float(at.group(3))), j and j.group(1))
+    return out
+
+
+def test_a_root_label_on_a_stub_turns_away_from_its_box():
+    t = _root([("ETH_LED_ACT", 88.9, 60)])
+    new, n, _u = sl.face_root_labels(t)
+    assert n == 1 and _angles(new)["ETH_LED_ACT"] == (180, "right")
+    # only the angle and justify change: the anchor stays on the wire end
+    assert "(at 88.9 60 180)" in new and new.count("(wire") == t.count("(wire")
+
+
+def test_a_root_label_already_facing_out_is_left_alone():
+    t = _root([("ETH_LED_ACT", 88.9, 60)])
+    once, _n, _u = sl.face_root_labels(t)
+    again, n, _u = sl.face_root_labels(once)
+    assert n == 0 and again == once
+
+
+def test_a_root_label_stays_when_its_new_side_lands_on_a_wire():
+    # a neighbour's vertical wire at x 80 runs through where the turned text would go
+    t = _root([("ETH_LED_ACT", 88.9, 60)], wires=[((80, 40), (80, 80))])
+    new, n, _u = sl.face_root_labels(t)
+    assert n == 0 and new == t
+
+
+def test_a_root_label_stays_when_its_new_side_leaves_the_frame():
+    t = _root([("A_VERY_LONG_NET_NAME_HERE", 15, 60)])
+    new, n, _u = sl.face_root_labels(t)
+    assert n == 0 and new == t
+
+
+def test_a_root_label_written_by_kicad_8_still_turns():
+    # KiCad 7 and 8 put (fields_autoplaced yes) between the at and the effects
+    t = _root([("ETH_LED_ACT", 88.9, 60)]).replace(
+        "(at 88.9 60 0) (effects", "(at 88.9 60 0) (fields_autoplaced yes) (effects")
+    new, n, u = sl.face_root_labels(t)
+    assert (n, u) == (1, 0) and _angles(new)["ETH_LED_ACT"] == (180, "right")
+    assert "(fields_autoplaced yes)" in new
+
+
+def test_a_root_label_with_no_justify_turns_and_gets_one():
+    t = _root([("ETH_LED_ACT", 88.9, 60)]).replace(
+        "(font (size 1.27 1.27)) (justify left)) (uuid", "(font (size 1.27 1.27))) (uuid")
+    new, n, u = sl.face_root_labels(t)
+    assert (n, u) == (1, 0) and _angles(new)["ETH_LED_ACT"] == (180, "right")
+
+
+def test_a_root_label_it_cannot_read_is_counted():
+    t = _root([("ETH_LED_ACT", 88.9, 60)]).replace("(at 88.9 60 0)", "(at 88.9 60)")
+    new, n, u = sl.face_root_labels(t)
+    assert (n, u, new) == (0, 1, t)
+
+
+def test_the_frame_check_reads_portrait_and_user_paper():
+    import sexpdata
+    w = lambda s: sl._paper_width(sexpdata.loads(f"(kicad_sch {s})"))
+    assert w('(paper "A4")') == 297 and w('(paper "A4" portrait)') == 210
+    assert w('(paper "User" 500 300)') == 500
+    # a pin on the box's right edge at x 160, its label at x 175 facing back
+    # into the box: turned to 0 the name runs right to about x 205, past a
+    # portrait A4 frame (210 - 10) but well inside a landscape one
+    def page(paper):
+        return (f'(kicad_sch (version 20250114) (generator "eeschema") (paper {paper})\n'
+                '(sheet (at 135 50) (size 25 40)\n'
+                '(pin "A_VERY_LONG_NET_NAME_HERE" output (at 160 60 0) (effects (font (size 1.27 1.27)) (justify right))))\n'
+                '(wire (pts (xy 160 60) (xy 175 60)) (stroke (width 0) (type default)))\n'
+                '(label "A_VERY_LONG_NET_NAME_HERE" (at 175 60 180) (effects (font (size 1.27 1.27)) (justify right)) (uuid "u0")))\n')
+    assert sl.face_root_labels(page('"A4"'))[1] == 1
+    assert sl.face_root_labels(page('"A4" portrait'))[1] == 0
+    assert sl.face_root_labels(page('"User" 400 200'))[1] == 1
+
+
+def test_a_fresh_add_sheet_root_writes_its_labels_facing_out(tmp_path):
+    root, ch = schlib.Sheet("rt"), schlib.Sheet("ch")
+    ch.hier_pin("ETH_LED_ACT", at=(50.8, 50.8))
+    p = schlib.Project(root)
+    p.add_sheet(ch, at=(101.6, 50.8), size=(25.4, 25.4), nets=list(ch.hier_pins))
+    p.save(tmp_path)
+    t = (tmp_path / "rt.kicad_sch").read_text()
+    assert {a for a, _j in _angles(t).values()} == {180}
+    assert sl.face_root_labels(t)[1] == 0
+
+
+def test_turning_root_labels_keeps_the_netlist(tmp_path):
+    root, ch = schlib.Sheet("rt"), schlib.Sheet("ch")
+    ch.hier_pin("ETH_LED_ACT", at=(50.8, 50.8))
+    p = schlib.Project(root)
+    p.add_sheet(ch, at=(101.6, 50.8), size=(25.4, 25.4), nets=list(ch.hier_pins))
+    p.save(tmp_path)
+    top = tmp_path / "rt.kicad_sch"
+    t = top.read_text()
+    # write it back the way the old boards have it: angle 0, justify left
+    old = re.sub(r'(\(label "[^"]*"\s+\(at [-\d.]+ [-\d.]+) 180\)', r"\1 0)", t).replace("(justify right", "(justify left")
+    top.write_text(old)
+    before = sl.netlist(top)
+    new, n, _u = sl.face_root_labels(old)
+    assert n == 1
+    top.write_text(new)
+    assert not sl.diff_netlists(before, sl.netlist(top))
+
+
+def test_a_wire_routed_after_a_label_keeps_off_its_letters():
+    # #1818 made Drawing.label() block the row KiCad draws a net label's
+    # text on, a row above a level wire, so a wire routed later keeps off its
+    # letters; nothing planted such a wire
+    def route(kind, row):
+        dr = sl.Drawing(None, 0)
+        dr.label(kind, "AMP_SDZ", sl.pos((20, 10)), (-1, 0))
+        got = sl._route(dr, sl.Net(2), {(25, row)}, (8, row), (0, 0, 40, 20), 400.0, 2)
+        assert got is not None
+        return dr, got[0]
+
+    # planted: a wire along the row the text is drawn on goes round it
+    dr, path = route("label", 9)
+    assert not any(dr.blocked.get(c) == "text" for c in path)
+    assert any(c[1] != 9 for c in path)
+    # twins: a row clear of the text runs straight, and a port's text sits
+    # in line with its stub, so its row above is free
+    _dr, path = route("label", 7)
+    assert all(c[1] == 7 for c in path)
+    _dr, path = route("hierarchical_label", 9)
+    assert all(c[1] == 9 for c in path)
+
+
+def test_a_long_name_keeps_its_room_as_far_as_it_reaches():
+    # bldc-drive's MCU_NRST pin missed the router; its name, placed after
+    # every wire, reached 10 cells out, but the room in front of the pin
+    # stopped at 8 and another net's upright wire was routed through cell 9
+    from types import SimpleNamespace as NS
+
+    def reach(name=None, rail=False):
+        net = sl.Net(5)
+        if name:
+            net.locals.append(name)
+        net.rail = rail
+        pin = sl.Pin("1", "~", "passive", 0, 0, 0, 0, False)
+        sym = NS(ref="U1", is_power=False, placed=True, visible_pins=lambda: [pin],
+                 pin_page=lambda p: sl.pos((10, 10)), key=lambda: "U1",
+                 pin_out=lambda p: (1, 0))
+        sheet = NS(syms=[sym], pin_net={("U1", "1"): net})
+        dr = sl.Drawing(None, 0)
+        sl._reserve_pins(dr, sheet)
+        return max(c[0] for c, nid in dr.fronts.items() if nid == 5) - 10
+
+    # planted: the room runs out to where the name ends, past the usual 8
+    assert reach("MCU_NRST") == 10
+    # twins: a short name, a rail and a net with no name keep the usual
+    # room; a very long name stops at the cap
+    assert reach("EN") == sl.NAME_ROOM[1]
+    assert reach("MCU_NRST", rail=True) == sl.NAME_ROOM[1]
+    assert reach() == sl.NAME_ROOM[1]
+    assert reach("ADC_REFERENCE_BUFFER_OUTPUT") == sl.NAME_REACH_MAX
