@@ -1221,11 +1221,11 @@ def test_landed_package_that_states_nothing_is_not_judged(tmp_path, stock):
     assert v == [] and "landed" not in judged
 
 
-def _dland(tmp_path, key, package):
+def _dland(tmp_path, key, package, category=None):
     """A land_batch report with one discrete part landed on the
-    discrete_lands row its listing's package names."""
+    discrete_lands row its listing's package (and category) names."""
     import discrete_lands
-    r = discrete_lands.row(package)
+    r = discrete_lands.row(package, category)
     d = tmp_path / "dland"
     d.mkdir(exist_ok=True)
     (d / "report.json").write_text(json.dumps({"parts": [], "discrete": [
@@ -1324,3 +1324,134 @@ def test_a_lamp_with_no_lead_size_is_not_judged_by_hole(tmp_path, stock):
     judged, found = g.discrete_findings(fp, lnd)
     assert judged  # its pad count is still judged
     assert not any(k == "fp_hole_vs_discrete" for _, k, _, _ in found)
+
+
+def _chip(span, k="1", mark=-1, w=0.8, h=0.95, fn=("K", "A")):
+    """A two-pad chip land, pads `span` apart along x, pad `k` wired as the
+    cathode (pinfunction fn[0]) and the other as fn[1]; mark -1 draws
+    KiCad's LED_0603 "[" silk round pad 1's end, +1 round pad 2's, 0 two
+    plain bars along the long sides, None no silk."""
+    out = ""
+    for num, x in (("1", -span / 2), ("2", span / 2)):
+        f = fn[0] if num == k else fn[1]
+        out += (f'\t\t(pad "{num}" smd roundrect (at {x:g} 0) (size {w:g} {h:g}) '
+                f'(layers "F.Cu" "F.Paste" "F.Mask") (net {num} "n{num}") '
+                f'(pinfunction "{f}") (pintype "passive"))\n')
+
+    def line(x0, y0, x1, y1):
+        return (f"\t\t(fp_line (start {x0:g} {y0:g}) (end {x1:g} {y1:g}) "
+                f'(stroke (width 0.12) (type solid)) (layer "F.SilkS"))\n')
+    e = span / 2 + w / 2 + 0.2
+    if mark is None:
+        return out
+    if mark == 0:
+        return out + line(-e, -0.735, e, -0.735) + line(-e, 0.735, e, 0.735)
+    s = -1 if mark < 0 else 1
+    return (out + line(-s * 0.8, -0.735, s * e, -0.735) + line(s * e, -0.735, s * e, 0.735)
+            + line(s * e, 0.735, -s * 0.8, 0.735))
+
+
+LED603 = "LED Indication - Discrete"
+
+
+def test_an_0603_led_on_an_0805_land_warns(tmp_path, stock):
+    """Planted: an 0603 LED on an 0805-span land (1.875 mm, KiCad's
+    LED_0805) is a warning: the maker's land is 1.65; KiCad's own LED_0603
+    (1.575) passes."""
+    v_ = {"Value": "APT1608EC", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("D1", "Mine:LED_custom", _chip(1.875), props=v_),
+                footprint("D2", "Mine:LED_custom", _chip(1.575), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "C123456", "0603", LED603)
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("D1", "warning", "fp_span_vs_discrete")]
+    assert "1.65" in v[0]["msg"] and "1.88" in v[0]["msg"]
+    assert "Kingbright" in v[0]["msg"]
+    assert not any("D2" in refs for refs in nj.values())
+
+
+def test_an_led_marked_on_its_anode_is_an_error(tmp_path, stock):
+    """Planted: KiCad's "[" silk drawn round pad 2 while pad 1 is wired as
+    K is an error; the same silk with pad 2 wired as K passes, and two
+    plain bars (no mark) warn."""
+    v_ = {"Value": "APT1608EC", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("D1", "Mine:LED_custom", _chip(1.575, mark=+1), props=v_),
+                footprint("D2", "Mine:LED_custom", _chip(1.575, k="2", mark=+1),
+                          props=v_, at=(70, 50, 0)),
+                footprint("D3", "Mine:LED_custom", _chip(1.575, mark=0), props=v_,
+                          at=(90, 50, 0)),
+                footprint("D4", "Mine:LED_custom",
+                          _chip(1.575, k="2", mark=-1, fn=("CATHODE", "ANODE")),
+                          props=v_, at=(110, 50, 0)))
+    land = _dland(tmp_path, "C123456", "LED_0603", LED603)
+    v, _, _ = g.check(pcb, stock=stock, rows=[], land=land)
+    assert sorted((x["refs"][0], x["severity"], x["kind"]) for x in v) == [
+        ("D1", "error", "fp_polarity_vs_discrete"),
+        ("D3", "warning", "fp_polarity_vs_discrete"),
+        ("D4", "error", "fp_polarity_vs_discrete")]
+    d1 = next(x for x in v if x["refs"][0] == "D1")
+    assert "pad 1" in d1["msg"] and "marks pad 2" in d1["msg"]
+
+
+def test_polarity_is_not_judged_without_a_cathode_pin(tmp_path, stock):
+    """Pads wired with no K/CATHODE pinfunction (a board from a library with
+    numbered pins only) leave the mark unjudged, not guessed."""
+    import discrete_lands
+    lnd = {"mpn": "X", "package": "0603",
+           "land": discrete_lands.land(discrete_lands.row("0603", LED603))}
+    [fp] = g.board_footprints(board(tmp_path, footprint(
+        "D1", "Mine:LED_custom", _chip(1.575, mark=+1, fn=("1", "2")))))
+    judged, found = g.discrete_findings(fp, lnd)
+    assert judged and found == []
+
+
+def test_an_0603_tvs_is_not_landed_as_an_led(tmp_path):
+    """The LED rows name their category: an 0603 TVS diode's listing does
+    not land on them."""
+    import discrete_lands
+    assert discrete_lands.row("0603", "ESD and Surge Protection (TVS/ESD)") is None
+    assert discrete_lands.row("0603", "LED Indication - Discrete")["name"].startswith("LED 0603")
+    assert discrete_lands.row("0402", "LED Indication - Discrete")["name"].startswith("LED 0402")
+
+
+def test_a_dfn1006_diode_on_an_0402_land_warns(tmp_path, stock):
+    """Planted: a DFN1006-2 (SOD-882) diode on KiCad's LED_0402 land (0.97
+    mm span) warns: Diodes' suggested land is 0.70; KiCad's
+    D_SOD-882 (0.70) passes, and no polarity is asked of it."""
+    v_ = {"Value": "ESD5Z", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("D1", "Mine:D_custom", _chip(0.97, w=0.5, h=0.6, mark=None),
+                          props=v_),
+                footprint("D2", "Mine:D_custom", _chip(0.70, w=0.6, h=0.7, mark=None),
+                          props=v_, at=(70, 50, 0)))
+    land = _dland(tmp_path, "C123456", "DFN1006-2(0402)")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("D1", "warning", "fp_span_vs_discrete")]
+    assert not any("D2" in refs for refs in nj.values())
+
+
+def _sot89(pitch, tab_w=1.75):
+    """KiCad's SOT-89-3 shape: leads 1-3 down x=-1.95 `pitch` apart, and
+    the tab numbered 2 like the middle lead, as its own larger pad."""
+    leads = "".join(pad(str(i + 1), -1.95, -pitch + pitch * i, 1.475, 0.9)
+                    for i in range(3))
+    return leads + pad("2", 0.6, 0, 2.7, tab_w)
+
+
+def test_a_sot89_keeps_its_middle_lead_in_the_pitch_row(tmp_path, stock):
+    """Planted: a SOT-89 whose tab is numbered 2 like its middle lead: the
+    tab land alone leaves the lead row, so a 1.27 mm lead pitch is still
+    caught (and a 1.5 mm one passes)."""
+    v_ = {"Value": "BCX56", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _sot89(1.27), props=v_),
+                footprint("Q2", "Mine:Q_custom", _sot89(1.5), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "C123456", "SOT-89-3")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["kind"]) for x in v] == [("Q1", "fp_pitch_vs_discrete")]
+    assert not any("Q2" in refs for refs in nj.values())

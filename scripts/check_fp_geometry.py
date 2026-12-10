@@ -123,6 +123,22 @@ Kinds (one per ref and source; the worst first):
                                     warning). Judged with two or more lead
                                     pads and a tab at least twice the
                                     largest lead's area
+  fp_span_vs_discrete      warning  a two-terminal chip's pads (an 0603
+                                    LED, a DFN1006 diode) more than 0.15
+                                    mm off the maker's recommended land's
+                                    centre-to-centre span (a land for the
+                                    next size: an 0603 LED on an 0805 land)
+  fp_polarity_vs_discrete  error    a cathode-marked part (an LED) whose
+                           or warning  silkscreen marks the anode pad (the
+                                    pad its pinfunction names A, not K):
+                                    an error, the part goes on reversed;
+                                    no clear mark on either pad: a
+                                    warning. The mark is where the silk
+                                    ink sits off the land's middle along
+                                    its two pads (KiCad's "[" outline, a
+                                    bar or dot by the cathode). Judged
+                                    only when a pad's pinfunction names
+                                    K or CATHODE
   fp_hole_vs_discrete      error    a through-hole lamp's smallest hole is
                            or warning  under its lead's diagonal + 0.08 mm
                                     (the plated hole's finish: the lead
@@ -1268,11 +1284,109 @@ TAB_LAND_OVER = 1.5
 # over the lead) it is tight
 PIN_CLEAR_MM = 0.08
 HOLE_CLEAR_C_MM = 0.15
+# a two-terminal chip's pad-centre span off the maker's land by more than
+# this is a land for another size: KiCad's own lands sit within 0.075 of the
+# makers' (LED 0603 1.575 vs 1.65, LED 0402 0.97 vs 0.90, SOD-882 0.70 vs
+# 0.70), and neighbouring sizes are 0.20 apart or more (DFN1006 0.70, LED
+# 0402 0.90)
+SPAN_TOL_MM = 0.15
+# silk ink whose centre sits less than this off the land's middle, along
+# its two pads, marks neither pad
+MARK_OFF_MM = 0.1
+CATHODE_PIN = re.compile(r"^(K|CATHODE)(_\d+)?$", re.I)
 
 
 def _bbox(pads: list[P]) -> tuple[float, float, float, float]:
     return (min(p.x - p.w / 2 for p in pads), min(p.y - p.h / 2 for p in pads),
             max(p.x + p.w / 2 for p in pads), max(p.y + p.h / 2 for p in pads))
+
+
+def _pinfunctions(node) -> dict[str, str]:
+    """{pad number: its pinfunction} for a board footprint's pads (the
+    symbol pin each pad is wired as)."""
+    out = {}
+    for pad in _kids(node, "pad") if node is not None else []:
+        f = _kid(pad, "pinfunction")
+        if len(pad) > 1 and f and len(f) > 1:
+            out[str(_t(pad[1]))] = str(_t(f[1]))
+    return out
+
+
+def _silk_ink(node) -> tuple[float, float, float] | None:
+    """(x, y, length): the length-weighted centre of a footprint's
+    silkscreen graphics (lines, rects, polygons, arcs as their chords, a
+    circle at its centre weighted by its rim), in its own frame; text is
+    left out. None when it has none."""
+    segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    dots: list[tuple[float, float, float]] = []
+    for kind in ("fp_line", "fp_rect", "fp_poly", "fp_arc", "fp_circle"):
+        for gr in _kids(node, kind):
+            if not str(_t((_kid(gr, "layer") or [None, ""])[1])).endswith(".SilkS"):
+                continue
+            if kind == "fp_circle":
+                c, e = _nums(_kid(gr, "center")), _nums(_kid(gr, "end"))
+                if len(c) >= 2 and len(e) >= 2:
+                    dots.append((c[0], c[1], max(2 * math.pi * math.hypot(
+                        e[0] - c[0], e[1] - c[1]), 0.1)))
+                continue
+            if kind == "fp_poly":
+                pts = [_nums(xy)[:2] for xy in _kids(_kid(gr, "pts") or [], "xy")]
+                pts = [q for q in pts if len(q) == 2]
+                segs += list(zip(pts, pts[1:] + pts[:1])) if len(pts) > 2 else []
+                continue
+            a, b = _nums(_kid(gr, "start")), _nums(_kid(gr, "end"))
+            if len(a) < 2 or len(b) < 2:
+                continue
+            if kind == "fp_rect":
+                c = [(a[0], a[1]), (b[0], a[1]), (b[0], b[1]), (a[0], b[1])]
+                segs += list(zip(c, c[1:] + c[:1]))
+            elif kind == "fp_arc" and len(m := _nums(_kid(gr, "mid"))) >= 2:
+                segs += [((a[0], a[1]), (m[0], m[1])), ((m[0], m[1]), (b[0], b[1]))]
+            else:
+                segs.append(((a[0], a[1]), (b[0], b[1])))
+    acc = [((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, math.hypot(q[0] - p[0], q[1] - p[1]))
+           for p, q in segs] + dots
+    w = sum(t for _, _, t in acc)
+    if w <= 0:
+        return None
+    return (sum(x * t for x, _, t in acc) / w, sum(y * t for _, y, t in acc) / w, w)
+
+
+def polarity_finding(fp: FP, cen: dict[str, tuple[float, float]], said: str):
+    """(severity, kind, msg, extra) when a cathode-marked two-terminal
+    part's silk marks the anode pad or neither, else None. Judged only
+    when one pad's pinfunction names the cathode (K, CATHODE) and the
+    other does not."""
+    pf = _pinfunctions(fp.node)
+    k = [n for n in cen if CATHODE_PIN.match(pf.get(n, ""))]
+    if len(cen) != 2 or len(k) != 1:
+        return None
+    kpad = k[0]
+    apad = next(n for n in cen if n != kpad)
+    (kx, ky), (ax, ay) = cen[kpad], cen[apad]
+    span = math.hypot(kx - ax, ky - ay)
+    ink = _silk_ink(fp.node)
+    if span <= 0:
+        return None
+    off = None
+    if ink:
+        # along the land from its middle toward the cathode pad
+        off = ((ink[0] - (kx + ax) / 2) * (kx - ax) + (ink[1] - (ky + ay) / 2) * (ky - ay)) / span
+    who = (f"{said} its cathode marked, and the footprint's pad {kpad} is wired "
+           f"as the cathode ({pf[kpad]})")
+    if off is not None and off >= MARK_OFF_MM:
+        return None
+    if off is not None and off <= -MARK_OFF_MM:
+        return ("error", "fp_polarity_vs_discrete",
+                f"{who}, but its silkscreen marks pad {apad} (the ink sits "
+                f"{-off:.2f} mm toward it): the part goes on reversed",
+                {"cathode_pad": kpad, "marked_pad": apad, "mark_off_mm": round(off, 3)})
+    return ("warning", "fp_polarity_vs_discrete",
+            f"{who}, but its silkscreen marks neither pad"
+            + (f" (the ink sits {abs(off):.2f} mm off the middle)" if off is not None
+               else " (it has no silk graphics)"),
+            {"cathode_pad": kpad, "marked_pad": None,
+             "mark_off_mm": None if off is None else round(off, 3)})
 
 
 def discrete_findings(fp: FP, lnd: dict) -> tuple[bool, list[tuple[str, str, dict]]]:
@@ -1298,17 +1412,38 @@ def discrete_findings(fp: FP, lnd: dict) -> tuple[bool, list[tuple[str, str, dic
             out.append(("warning", "fp_pads_vs_discrete",
                         f"{said} {n} pads, but the footprint has {len(by)}",
                         {"discrete_pads": n, "pads": len(by)}))
+    span = d.get("span_mm")
+    cen = _centres([p for p in fp.pads if p.number])
+    if span and len(cen) == 2:
+        judged = True
+        (x0, y0), (x1, y1) = cen.values()
+        got = math.hypot(x1 - x0, y1 - y0)
+        if abs(got - float(span)) > SPAN_TOL_MM:
+            out.append(("warning", "fp_span_vs_discrete",
+                        f"{said} a land whose pad centres are {float(span):.2f} mm "
+                        f"apart, but the footprint's are {got:.2f} mm: a land "
+                        f"for {'a larger' if got > span else 'a smaller'} package",
+                        {"discrete_span_mm": span, "span_mm": round(got, 3)}))
+    if d.get("polarity") == "cathode" and fp.node is not None:
+        f = polarity_finding(fp, cen, said)
+        if f:
+            judged = True
+            out.append(f)
     tab = d.get("tab")
-    tabno = None
+    tabno = tabpad = None
     if isinstance(tab, dict) and len(by) >= 3:
         area = {k: sum(p.w * p.h for p in v) for k, v in by.items()}
-        tabno = max(area, key=area.get)
-        rest = [c for k, v in by.items() if k != tabno for c in [_centres(v)[k]]]
+        big = max(area, key=area.get)
+        rest = [c for k, v in by.items() if k != big for c in [_centres(v)[k]]]
         sx = max(c[0] for c in rest) - min(c[0] for c in rest)
         sy = max(c[1] for c in rest) - min(c[1] for c in rest)
-        others = sorted(a for k, a in area.items() if k != tabno)
-        if max(sx, sy) > 0.5 and area[tabno] >= 2 * others[-1]:
+        others = sorted(a for k, a in area.items() if k != big)
+        if max(sx, sy) > 0.5 and area[big] >= 2 * others[-1]:
             judged = True
+            tabno = big
+            # the tab land is the number's largest pad: a SOT-89's lead 2
+            # (its own pad, numbered as the tab) stays in the lead row
+            tabpad = max(by[tabno], key=lambda p: p.w * p.h)
             x0, y0, x1, y1 = _bbox(by[tabno])
             along = (x1 - x0) if sx >= sy else (y1 - y0)
             if along < tab["metal_min_mm"] - 0.05:
@@ -1325,8 +1460,7 @@ def discrete_findings(fp: FP, lnd: dict) -> tuple[bool, list[tuple[str, str, dic
                             f"{along:.2f} mm: a land drawn for a bigger package",
                             {"tab_land_rec_mm": tab["land_mm"], "tab_land_mm": round(along, 3)}))
     want = d.get("pitch_mm")
-    leads = {k: c for k, c in _centres([p for p in fp.pads if p.number]).items()
-             if k != tabno}
+    leads = _centres([p for p in fp.pads if p.number and p is not tabpad])
     if want and len(leads) >= 3 and row_gaps(leads):
         judged = True
         out += [("warning", *f) for f in _pitch_off(float(want), leads,
