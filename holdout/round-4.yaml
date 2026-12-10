@@ -1,0 +1,500 @@
+# Holdout round 4: SEALED. For the round's scorers only.
+# Rule builders and anyone not scoring round 4: do not open, grep or quote
+# this file (see "A new holdout round" in docs/errata-corpus.md).
+holdout:
+- id: zxms
+  url: https://github.com/UzixLS/zx-multisound
+  commit: d7f3ac293724e1b69cbe9af9894311de4e07e4d1
+  licence: MIT
+  source: https://github.com/UzixLS/zx-multisound/blob/d7f3ac293724e1b69cbe9af9894311de4e07e4d1/pcb/rev.A1/ERRATA.txt
+  rev_a:
+    name: rev.A1
+    sch: pcb/rev.A1/zx-multisound.kicad_sch
+    pcb: pcb/rev.A1/zx-multisound.kicad_pcb
+  rev_b:
+    name: rev.A2
+    sch: pcb/rev.A2/zx-multisound.kicad_sch
+    pcb: pcb/rev.A2/zx-multisound.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: zxms-1
+    summary: Two resistor reference labels sit at the wrong parts on the silkscreen
+    source_quote: 1. R20 and R34 lables on silkscreen are misplaced
+    source_url: https://github.com/UzixLS/zx-multisound/blob/d7f3ac293724e1b69cbe9af9894311de4e07e4d1/pcb/rev.A1/ERRATA.txt
+    fault_class: 10 Silk pin labels and polarity marks
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "silk reference labels against the part they sit nearest (two resistor labels swapped)"
+  - id: zxms-2
+    summary: The 3.5 mm jack footprint swaps the left and right signals
+    source_quote: 2. Incorrect 3.5mm jack footprint - left-right signals are swapped
+    source_url: https://github.com/UzixLS/zx-multisound/blob/d7f3ac293724e1b69cbe9af9894311de4e07e4d1/pcb/rev.A1/ERRATA.txt
+    fault_class: 12 Footprint geometry vs the maker's drawing
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a jack footprint's tip/ring pads against the part's drawing (left and right swapped)"
+  - id: zxms-3
+    summary: A single buffer is the LVC part where the AHCT one is needed
+    source_quote: 3. U21 should be 74AHCT1G125DB
+    source_url: https://github.com/UzixLS/zx-multisound/blob/d7f3ac293724e1b69cbe9af9894311de4e07e4d1/pcb/rev.A1/ERRATA.txt
+    fault_class: 15 I/O supply domain vs the bus level
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a buffer's logic family against the input threshold the 5 V bus it drives needs (LVC where AHCT is needed)"
+  - id: zxms-4
+    summary: The CPU's clock comes straight from a 3.3 V CPLD though the CPU needs a 5 V swing
+    source_quote: 4. Missing Z80 clock buffering. CPLD produce only up to 3.3V clock, while Z80 require
+      5V amplitude, and that may lead to unstable GS work. It's possible to use U14 for clock buffering.
+    source_url: https://github.com/UzixLS/zx-multisound/blob/d7f3ac293724e1b69cbe9af9894311de4e07e4d1/pcb/rev.A1/ERRATA.txt
+    fault_class: 15 I/O supply domain vs the bus level
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a clock net's driver swing against the receiver's VIH (3.3 V CPLD clock into a 5 V Z80 with no buffer)"
+- id: sz512x
+  url: https://github.com/UzixLS/zx-sizif-512-ext
+  commit: 3083dcbbc1578d26cb1e1ea08bd2bad61be581a8
+  licence: MIT
+  source: https://github.com/UzixLS/zx-sizif-512-ext/blob/3083dcbbc1578d26cb1e1ea08bd2bad61be581a8/pcb/rev.A/ERRATA.txt
+  rev_a:
+    name: rev.A
+    sch: pcb/rev.A/sizif512ext.sch
+    pcb: pcb/rev.A/sizif512ext.kicad_pcb
+  rev_b:
+    name: rev.A1
+    sch: pcb/rev.A1/sizif512ext.kicad_sch
+    pcb: pcb/rev.A1/sizif512ext.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: sz512x-1
+    summary: The MIDI input goes to the wrong pin of its IC
+    source_quote: '- MIDI_IN is connected to U4/pin13, should be U4/pin14'
+    source_url: https://github.com/UzixLS/zx-sizif-512-ext/blob/3083dcbbc1578d26cb1e1ea08bd2bad61be581a8/pcb/rev.A/ERRATA.txt
+    fault_class: 6 Pin function on the wrong net
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a named signal against the pin function of the IC pin it lands on (MIDI_IN on the wrong pin of U4)"
+  - id: sz512x-2
+    summary: Three signal pairs of the edge bus connector are swapped
+    source_quote: '- Incorrect ZX BUS pinout. Following signal pairs should be swapped: NMI/MIX_R, MIX_L/RST,
+      CLKCPU/A1'
+    source_url: https://github.com/UzixLS/zx-sizif-512-ext/blob/3083dcbbc1578d26cb1e1ea08bd2bad61be581a8/pcb/rev.A/ERRATA.txt
+    fault_class: 2 Connector mechanics vs the mate
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "an edge bus connector's pinout against the bus standard (three signal pairs swapped on the ZX bus)"
+  - id: sz512x-3
+    summary: Three IC pins are tied together where they should not be
+    source_quote: '- Incorrect connection between U5/pin4, U10/pin4 and U7/pin28. Should be cutted.'
+    source_url: https://github.com/UzixLS/zx-sizif-512-ext/blob/3083dcbbc1578d26cb1e1ea08bd2bad61be581a8/pcb/rev.A/ERRATA.txt
+    fault_class: 8 Wiring against design intent
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "pins of different functions merged on one net (U5.4, U10.4 and U7.28 tied)"
+- id: m1010
+  url: https://github.com/UzixLS/mist1010-board
+  commit: 803038f2f173a9b4bd2cf95c222a2d7754514df9
+  licence: MIT
+  source: https://github.com/UzixLS/mist1010-board/blob/803038f2f173a9b4bd2cf95c222a2d7754514df9/pcb/rev.A/ERRATA.txt
+  rev_a:
+    name: rev.A
+    sch: pcb/rev.A/mist1010.kicad_sch
+    pcb: pcb/rev.A/mist1010.kicad_pcb
+  rev_b:
+    name: rev.A1
+    sch: pcb/rev.A1/mist1010.kicad_sch
+    pcb: pcb/rev.A1/mist1010.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: m1010-1
+    summary: The VGA DAC resistor ladder has its values in reverse bit order
+    source_quote: "1. VGA_x0 .. VGA_x5 resistors are reversed by value. Should be:\n   VGA_x5 - 1k + 1.1k\
+      \ in parallel\n   VGA_x4 - 1.1k\n   VGA_x3 - 2.2k\n   VGA_x2 - 4.3k\n   VGA_x1 - 9.1k\n   VGA_x0\
+      \ - 18k"
+    source_url: https://github.com/UzixLS/mist1010-board/blob/803038f2f173a9b4bd2cf95c222a2d7754514df9/pcb/rev.A/ERRATA.txt
+    fault_class: 'new class: component value (a part''s value on the schematic wrong for its circuit)'
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "an R-2R / binary-weighted DAC ladder's values against bit order (VGA ladder reversed)"
+  - id: m1010-2
+    summary: The USB data pair is swapped
+    source_quote: 2. USB_DP and USB_DN signals are swapped.
+    source_url: https://github.com/UzixLS/mist1010-board/blob/803038f2f173a9b4bd2cf95c222a2d7754514df9/pcb/rev.A/ERRATA.txt
+    fault_class: 8 Wiring against design intent
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "USB D+/D- net names against the connector and MCU pin functions (swapped pair)"
+  - id: m1010-3
+    summary: A resistor sits on the wrong line of a differential pair
+    source_quote: 3. R49 is connected to RTC_DP net, should be RTC_DN.
+    source_url: https://github.com/UzixLS/mist1010-board/blob/803038f2f173a9b4bd2cf95c222a2d7754514df9/pcb/rev.A/ERRATA.txt
+    fault_class: 8 Wiring against design intent
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a differential pair's termination parts against the line they belong to (R49 on the wrong side)"
+  - id: m1010-4
+    summary: Edge connectors are placed too far in from the board edge
+    source_quote: 4. USB, VGA and jack 3.5 connectors are placed too deep. Jack 3.5 should be soldered
+      2-3mm ahead it's footprint.
+    source_url: https://github.com/UzixLS/mist1010-board/blob/803038f2f173a9b4bd2cf95c222a2d7754514df9/pcb/rev.A/ERRATA.txt
+    fault_class: 2 Connector mechanics vs the mate
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "an edge connector's body overhang against the board outline (USB, VGA and jack set too deep)"
+- id: zu1010
+  url: https://github.com/UzixLS/zxuno1010-board
+  commit: 52e999df54f739c2ad7bc67821f91be7e5371dc4
+  licence: MIT
+  source: https://github.com/UzixLS/zxuno1010-board/blob/52e999df54f739c2ad7bc67821f91be7e5371dc4/pcb/rev.A/ERRATA.txt
+  rev_a:
+    name: rev.A
+    sch: pcb/rev.A/zxuno1010.kicad_sch
+    pcb: pcb/rev.A/zxuno1010.kicad_pcb
+  rev_b:
+    name: rev.A1
+    sch: pcb/rev.A1/zxuno1010.kicad_sch
+    pcb: pcb/rev.A1/zxuno1010.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: zu1010-1
+    summary: A pull-down resistor should be a 0 ohm link
+    source_quote: 1. R8 = 0 ohm;
+    source_url: https://github.com/UzixLS/zxuno1010-board/blob/52e999df54f739c2ad7bc67821f91be7e5371dc4/pcb/rev.A/ERRATA.txt
+    fault_class: 'new class: component value (a part''s value on the schematic wrong for its circuit)'
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a part's value against the circuit role its net names imply (a pull-down that must be a 0 ohm link)"
+  - id: zu1010-2
+    summary: A capacitor has the wrong value
+    source_quote: 2. C13 = 4.3pF;
+    source_url: https://github.com/UzixLS/zxuno1010-board/blob/52e999df54f739c2ad7bc67821f91be7e5371dc4/pcb/rev.A/ERRATA.txt
+    fault_class: 'new class: component value (a part''s value on the schematic wrong for its circuit)'
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a capacitor value against its datasheet role (C13 at 4.3 pF)"
+  - id: zu1010-3
+    summary: The SD activity LED lights the wrong way round
+    source_quote: 3. D1 led behaviour is inverted (led off when SD is active).
+    source_url: https://github.com/UzixLS/zxuno1010-board/blob/52e999df54f739c2ad7bc67821f91be7e5371dc4/pcb/rev.A/ERRATA.txt
+    fault_class: 14 Active-low polarity across a connection
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "an LED's sense against the active level of the signal that drives it (SD activity LED inverted)"
+- id: a2keatx
+  url: https://github.com/jasonsbeer/Amiga-2000-EATX
+  licence: GPL-3.0
+  source: https://github.com/jasonsbeer/Amiga-2000-EATX/issues/
+  rev_a:
+    name: Rev2.2
+    commit: 5f657f1219bbbca6373c35b52386c8a22f2a9871
+    sch: 2000EATX-KiCAD-R22/2000ATX.sch
+    pcb: 2000EATX-KiCAD-R22/2000ATX.kicad_pcb
+  rev_b:
+    name: Rev3.1
+    commit: c801c746a1ee18182e03cabfd3b43b534d4ed020
+    sch: 2000EATX-KiCAD-R31/2000ATX.kicad_sch
+    pcb: 2000EATX-KiCAD-R31/2000ATX.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: a2keatx-1
+    summary: A clock-select input has no pull-up, so the mux can pick an absent clock
+    source_quote: 'ISSUE: The XCLKEN pin is lacking a pullup resistor, which could result in the 74HC258
+      switching to the XCLK signal when there is not one present.'
+    source_url: https://github.com/jasonsbeer/Amiga-2000-EATX/issues/23
+    fault_class: 7 Datasheet application circuit
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a mux select input with no pull, left to float when its source is absent (74HC258 XCLKEN)"
+  - id: a2keatx-2
+    summary: A 3.3 V pin of the ATX connector feeds the oscillator alone, so a 20-pin supply leaves it
+      unpowered
+    source_quote: Updated ATX power connector to include all +3.3V inputs.
+    source_url: https://github.com/jasonsbeer/Amiga-2000-EATX/issues/30
+    fault_class: 2 Connector mechanics vs the mate
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "every supply pin of a power connector used, against the connector's pinout (ATX +3.3 V pins)"
+  - id: a2keatx-3
+    summary: A capacitor's silkscreen value is wrong
+    source_quote: The silkscreen shows 1000pF. The correct value is 0.1uF.
+    source_url: https://github.com/jasonsbeer/Amiga-2000-EATX/issues/31
+    fault_class: 10 Silk pin labels and polarity marks
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "the silk value text against the part's Value field (1000 pF printed for 0.1 uF)"
+  - id: a2keatx-4
+    summary: Bus termination sits on the wrong expansion bus pin
+    source_quote: Confirmed. Pin 96 (_EINT1) is unnecessarily terminated. Pin 95 (_GBG) is not terminated,
+      but is in the Rev 6.x Amiga B2000 design.
+    source_url: https://github.com/jasonsbeer/Amiga-2000-EATX/issues/38
+    fault_class: 8 Wiring against design intent
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "bus termination placed against the bus spec's terminated lines (wrong expansion pin terminated)"
+  - id: a2keatx-5
+    summary: A negative-rail electrolytic's silkscreen polarity mark is reversed
+    source_quote: Confirmed. The polarity of C408 is incorrect. You should install it reversed from the
+      silkscreen.
+    source_url: https://github.com/jasonsbeer/Amiga-2000-EATX/issues/39
+    fault_class: 10 Silk pin labels and polarity marks
+    verdict: caught
+    blind: caught
+    catch: {script: netlist_audit, kind: polarized_cap_reverse, net: -12V, refs: [C408]}
+    note: >-
+      Caught blind with the flow at 82d2076: netlist_audit sees C408's + terminal on -12V, reverse biased at DC; gone on rev B.
+- id: pxls
+  url: https://github.com/VasilKalchev/PXLstick
+  licence: MIT
+  source: https://github.com/VasilKalchev/PXLstick/blob/111df83868c18220f32e8118aa7da31d36e412ee/doc/releaselog.md
+  rev_a:
+    name: v1.0
+    commit: 090617e2c15863b306199cba67a1b9281c0ad847
+    sch: hw/pxl_stick.kicad_sch
+    pcb: hw/pxl_stick.kicad_pcb
+  rev_b:
+    name: v1.1
+    commit: 111df83868c18220f32e8118aa7da31d36e412ee
+    sch: hw/pxl_stick.kicad_sch
+    pcb: hw/pxl_stick.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: pxls-1
+    summary: The module's enable pin has no pull-up
+    source_quote: '- no pull-up resistor on ESP32 pin EN'
+    source_url: https://github.com/VasilKalchev/PXLstick/blob/111df83868c18220f32e8118aa7da31d36e412ee/doc/releaselog.md
+    fault_class: 7 Datasheet application circuit
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a module's EN/reset pin with no pull-up from its datasheet (ESP32 EN)"
+  - id: pxls-2
+    summary: A touch pad is on the module's boot pin
+    source_quote: '- touch button on GPIO0/BOOT doesn''t work properly, leaving the circle shape unused'
+    source_url: https://github.com/VasilKalchev/PXLstick/blob/111df83868c18220f32e8118aa7da31d36e412ee/doc/releaselog.md
+    fault_class: 13 Boot straps on modules
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a touch or user input on a module boot strap pin (GPIO0)"
+  - id: pxls-3
+    summary: The wire holes are too small for the wire
+    source_quote: '- wire holes diameter is too narrow'
+    source_url: https://github.com/VasilKalchev/PXLstick/blob/111df83868c18220f32e8118aa7da31d36e412ee/doc/releaselog.md
+    fault_class: 12 Footprint geometry vs the maker's drawing
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a wire hole's drill against the wire gauge it takes"
+  - id: pxls-4
+    summary: Silkscreen mode icons don't match what the control does
+    source_quote: '- rotary encoder function icons don''t match the actual modes'
+    source_url: https://github.com/VasilKalchev/PXLstick/blob/111df83868c18220f32e8118aa7da31d36e412ee/doc/releaselog.md
+    fault_class: 10 Silk pin labels and polarity marks
+    verdict: not_static
+    blind: not_static
+    catch: null
+    note: >-
+      Not static: the fault is in what the part does for the user, not in anything the schematic or board files state.
+- id: kbnano
+  url: https://github.com/andykarpov/karabas-nano
+  commit: 0ba10ccf7cb8c6738f6162daa09cbc4a83c4de52
+  licence: WTFPL
+  source: https://github.com/andykarpov/karabas-nano/blob/0ba10ccf7cb8c6738f6162daa09cbc4a83c4de52/ERRATA_revB.md
+  rev_a:
+    name: revB
+    sch: pcb/revB/karabas-nano-revB.sch
+    pcb: pcb/revB/karabas-nano-revB.kicad_pcb
+  rev_b:
+    name: revC
+    sch: pcb/revC/karabas-nano-revC.sch
+    pcb: pcb/revC/karabas-nano-revC.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: kbnano-1
+    summary: The CPU footprint is a 10x10 mm QFP but the part is 12x12 mm
+    source_quote: 4) Footprint под Z80 имеет некоррентный размер QFP-10x10mm, а нужен QFP-12x12mm, приходится
+      гнуть ноги у процессора
+    source_url: https://github.com/andykarpov/karabas-nano/blob/0ba10ccf7cb8c6738f6162daa09cbc4a83c4de52/ERRATA_revB.md
+    fault_class: 1 Footprint vs the part's package
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a QFP footprint's body size against the part's package (10x10 footprint for a 12x12 Z80)"
+  - id: kbnano-2
+    summary: A 28 MHz oscillator built on an HC inverter barely starts; the inverter needs a faster family
+    source_quote: '12) Генератор: на 28МГц на 74HTC04 заводится с трудом, выкинуть C1 и заменить перемычкой,
+      заменить в схеме 74HC04 на ACT или F серию, пересчитать номиналы'
+    source_url: https://github.com/andykarpov/karabas-nano/blob/0ba10ccf7cb8c6738f6162daa09cbc4a83c4de52/ERRATA_revB.md
+    fault_class: 'new class: logic family too slow for the clock it buffers'
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a logic family's propagation delay against the clock it runs (74HC04 oscillator at 28 MHz)"
+  - id: kbnano-3
+    summary: A reset-timing capacitor has no discharge resistor in parallel
+    source_quote: 17) Для того, чтобы конденсатор C14 полностью разряжался, для нормального старта конфы
+      DivMMC, необходимо параллельно ему предусмотреть резистор на 47к.
+    source_url: https://github.com/andykarpov/karabas-nano/blob/0ba10ccf7cb8c6738f6162daa09cbc4a83c4de52/ERRATA_revB.md
+    fault_class: 7 Datasheet application circuit
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a reset-timing RC with no discharge path (C14 with no parallel resistor)"
+  - id: kbnano-4
+    summary: The NMI button drives the CPU directly instead of going through the logic that debounces
+      and gates it
+    source_quote: 18) Кнопку NMI лучше заводить не на процессор N_MNI, а через модуль DivMMC, который
+      устранит дребезг и включит NMI только при всех условиях, разрешающих его
+    source_url: https://github.com/andykarpov/karabas-nano/blob/0ba10ccf7cb8c6738f6162daa09cbc4a83c4de52/ERRATA_revB.md
+    fault_class: 8 Wiring against design intent
+    verdict: not_static
+    blind: not_static
+    catch: null
+    note: >-
+      Not static: the fault is in what the part does for the user, not in anything the schematic or board files state.
+- id: kbgo
+  url: https://github.com/andykarpov/karabas-go-pcb
+  licence: CC-BY-NC-SA-4.0
+  source: https://github.com/andykarpov/karabas-go-pcb/blob/77d4afaca4e1833e7ec46f65d08a55f2d447bb2f/Errata-revA.txt
+  rev_a:
+    name: revA
+    commit: fb92bec936d7521f3f056f24bc97f3846a96ce8e
+    sch: karabas-go.kicad_sch
+    pcb: karabas-go.kicad_pcb
+  rev_b:
+    name: revB
+    commit: 77d4afaca4e1833e7ec46f65d08a55f2d447bb2f
+    sch: karabas-go.kicad_sch
+    pcb: karabas-go.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: kbgo-1
+    summary: The MCU's regulator input pin is left unconnected
+    source_quote: 1) RP2040 pin 44 should be tied on +3.3VP.
+    source_url: https://github.com/andykarpov/karabas-go-pcb/blob/77d4afaca4e1833e7ec46f65d08a55f2d447bb2f/Errata-revA.txt
+    fault_class: 7 Datasheet application circuit
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "an MCU's regulator / supply input pins left unconnected against its datasheet (RP2040 pin 44)"
+  - id: kbgo-2
+    summary: The MCU's SPI net names don't match the pins' SPI functions
+    source_quote: '2) MCU SPI signals should be RENAMED as following:
+
+      GPIO22 - MCU_CS to MCU_SCK
+
+      GPIO21 - MCU_MISO to MCU_CS
+
+      GPIO20 - MCU_MOSI to MCU_MISO
+
+      GPIO23 - MCU_SCK to MCU_MOSI'
+    source_url: https://github.com/andykarpov/karabas-go-pcb/blob/77d4afaca4e1833e7ec46f65d08a55f2d447bb2f/Errata-revA.txt
+    fault_class: 6 Pin function on the wrong net
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "SPI net names against the MCU pin's SPI function (RP2040 SPI signals mislabelled)"
+  - id: kbgo-3
+    summary: The video encoder's COMP capacitor goes to ground instead of the supply
+    source_quote: 4) C27 on ADV725 pin 35 (COMP) wrongly connected to GND
+    source_url: https://github.com/andykarpov/karabas-go-pcb/blob/77d4afaca4e1833e7ec46f65d08a55f2d447bb2f/Errata-revA.txt
+    fault_class: 7 Datasheet application circuit
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a COMP / reference pin's capacitor return against the datasheet (ADV725 COMP to GND, not VAA)"
+  - id: kbgo-4
+    summary: A capacitor is 1000x too small
+    source_quote: 4) C38 should be 2.2uF instead of 2.2nF
+    source_url: https://github.com/andykarpov/karabas-go-pcb/blob/77d4afaca4e1833e7ec46f65d08a55f2d447bb2f/Errata-revA.txt
+    fault_class: 'new class: component value (a part''s value on the schematic wrong for its circuit)'
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a capacitor value against its datasheet role (C38 2.2 nF for 2.2 uF)"
+  - id: kbgo-5
+    summary: Two bus buffers have their direction pins tied the wrong way
+    source_quote: '5) Buffers direction (U13, U14) is wrong.
+
+      Pins 1,24 should be tied to GND'
+    source_url: https://github.com/andykarpov/karabas-go-pcb/blob/77d4afaca4e1833e7ec46f65d08a55f2d447bb2f/Errata-revA.txt
+    fault_class: 9 Shared-bus drivers
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "a bus transceiver's DIR pin against which side drives (U13, U14 tied the wrong way)"
+- id: kbmini
+  url: https://github.com/andykarpov/karabas-mini-pcb
+  licence: CC-BY-NC-SA-4.0
+  source: https://github.com/andykarpov/karabas-mini-pcb/blob/4f4a1a26c3f91b0711f3d07508ea49e8905753d1/Errata-revG2.txt
+  rev_a:
+    name: revG2
+    commit: b67b4183a7f68a4c289c5b9ad9e449aaa90341f8
+    sch: karabas-mini.kicad_sch
+    pcb: karabas-mini.kicad_pcb
+  rev_b:
+    name: rev.G3
+    commit: 4f4a1a26c3f91b0711f3d07508ea49e8905753d1
+    sch: karabas-mini.kicad_sch
+    pcb: karabas-mini.kicad_pcb
+  swept:
+    flow: 82d207666bdf5a8e9ae9a4e3a6f95befceda45ac
+    date: '2026-12-10'
+    round: 4
+  defects:
+  - id: kbmini-1
+    summary: The SDRAM chip select is on an FPGA pin the cores use as the config flash select
+    source_quote: '1) SDRAM U11 pin 19 (~CS) is wired to FPGA U7 pin T3 (net ~{SDR_CS}). On the earlier
+      revisions T3 is
+
+      ~{CONF_CS} and SDRAM ~CS is not connected to the FPGA, so the cores treat T3 as the flash chip select
+      and
+
+      drive it high (FLASH_CS_N = 1): the SDRAM is never selected and every core that uses it fails.'
+    source_url: https://github.com/andykarpov/karabas-mini-pcb/blob/4f4a1a26c3f91b0711f3d07508ea49e8905753d1/Errata-revG2.txt
+    fault_class: 6 Pin function on the wrong net
+    verdict: missed
+    blind: missed
+    catch: null
+    follow_up: "an FPGA pin's role against the pin the cores use for it (SDRAM CS on the config flash CS pin)"

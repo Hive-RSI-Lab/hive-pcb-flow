@@ -1545,8 +1545,11 @@ def _board_rows(cache: Path, b: dict, blind: bool) -> list[str]:
     res = json.loads(rf.read_text()) if rf.exists() else {}
     head = "| defect | class | " + ("blind sweep | " if blind else "") + \
         "pcb-flow on rev A | follow-up |"
+    # one checkout at `commit`, or a commit per revision (_checkout)
+    at = f"`{b['commit'][:12]}`" if b.get("commit") else \
+        f"`{b['rev_a']['commit'][:12]}` (rev A), `{b['rev_b']['commit'][:12]}` (rev B)"
     lines = [f"### {b['id']}: {b['rev_a']['name']} -> {b['rev_b']['name']}", "",
-             f"[{b['url']}]({b['url']}) at `{b['commit'][:12]}`, {b['licence']}; "
+             f"[{b['url']}]({b['url']}) at {at}, {b['licence']}; "
              f"errata `{b['source']}`." + (
                  f" Holdout round {b['swept']['round']}, swept blind with "
                  f"pcb-flow `{b['swept']['flow'][:12]}` on "

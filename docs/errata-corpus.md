@@ -22,6 +22,8 @@ only for the round's first reading: each round is swept once.
 - Holdout round 2, with the rules written since: 12 of 21 caught (12 caught, 9 missed).
 - Holdout round 3, blind: 1 of 29 caught (1 caught, 28 missed).
 - Holdout round 3, with the rules written since: 1 of 29 caught (1 caught, 28 missed).
+- Holdout round 4, blind: 1 of 33 caught (1 caught, 30 missed, 2 not_static).
+- Holdout round 4, with the rules written since: 1 of 33 caught (1 caught, 30 missed, 2 not_static).
 
 ## A new holdout round
 
@@ -435,3 +437,7 @@ What it misses or leaves unjudged:
 ## Holdout round 3
 
 Sealed: its boards and defects are in `holdout/round-3-errata.md`, for the round's scorers only. Rule builders don't open it, or the round's boards and errata; see "A new holdout round".
+
+## Holdout round 4
+
+Sealed: its boards and defects are in `holdout/round-4-errata.md`, for the round's scorers only. Rule builders don't open it, or the round's boards and errata; see "A new holdout round".
