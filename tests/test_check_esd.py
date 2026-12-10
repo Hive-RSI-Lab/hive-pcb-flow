@@ -1567,3 +1567,21 @@ def test_tvs_behind_a_blocking_diode_is_behind_series_not_unclamped(
 def test_a_diode_whose_cathode_faces_the_connector_is_not_walked(tmp_path):
     payload, kinds = _run(_pcb(tmp_path, _blocked_input(anode_pad="1")))
     assert kinds == {"esd_unclamped"}
+
+
+def test_blocking_diode_pin_names_beat_pad_order(tmp_path):
+    """Pads named A / K say which side is the anode, whatever the pad
+    numbers: here pad 1 is the anode, on the connector side."""
+    body = _blocked_input(anode_pad="1").replace(
+        '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") '
+        '(net "/12V_IN_F"))',
+        '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") '
+        '(net "/12V_IN_F") (pinfunction "A"))').replace(
+        '(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") '
+        '(net "/VIN"))',
+        '(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") '
+        '(net "/VIN") (pinfunction "K"))')
+    assert body.count("pinfunction") == 2
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert kinds == {"esd_behind_series"}
+    assert payload["checked"][0]["lines"][0]["series_chain"] == ["F1", "D1"]
