@@ -640,6 +640,44 @@ def _fake_fr(tmp_path, body):
     return [sys.executable, "-u", str(script)], dsn, tmp_path / "b.ses"
 
 
+def test_sigterm_to_the_caller_kills_the_freerouting_jvm(tmp_path):
+    """#1557: a bench that SIGTERMs route_auto on its own timeout left the
+    JVM running until Freerouting's job timeout."""
+    import os
+    import signal
+    import subprocess
+    import time
+    pid_file = tmp_path / "fr.pid"
+    cmd, dsn, ses = _fake_fr(tmp_path, (
+        "import os, sys, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "print('start', flush=True)\ntime.sleep(120)\n"))
+    caller = subprocess.Popen([sys.executable, "-c", (
+        "import sys\n"
+        f"sys.path[:0] = [{str(SCRIPTS)!r}, {str(SCRIPTS / 'lib')!r}]\n"
+        "import routelib\nfrom pathlib import Path\n"
+        f"routelib.run_freerouting(None, None, Path({str(dsn)!r}), "
+        f"Path({str(ses)!r}), cmd={cmd!r}, timeout=300, stall_s=300)\n")])
+    deadline = time.monotonic() + 30
+    while not pid_file.is_file() or not pid_file.read_text():
+        assert time.monotonic() < deadline and caller.poll() is None
+        time.sleep(0.05)
+    fr_pid = int(pid_file.read_text())
+    caller.send_signal(signal.SIGTERM)
+    rc = caller.wait(30)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.kill(fr_pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() > deadline:
+            os.kill(fr_pid, signal.SIGKILL)
+            pytest.fail("the fake Freerouting outlived its SIGTERMed caller")
+        time.sleep(0.05)
+    assert rc == 128 + signal.SIGTERM
+
+
 def test_run_freerouting_slow_but_progressing_is_not_killed(tmp_path):
     # 4 passes 0.5 s apart = 2 s total, longer than the 1 s stall budget but
     # never silent for that long: must finish, not be killed.
