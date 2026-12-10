@@ -12,7 +12,10 @@ the only defaults are the ones the family name fixes by JEDEC convention:
   208 mil or 300 mil body is written so: `SOP-8_208mil`, `SOIC-16W`);
 - a plain TSSOP is 0.65 mm pitch;
 - SOT-23 without a count has 3 pins, SC-70 / SOT-323 too; SOT-563 and
-  SOT-666 have 6, SOT-553 5, SOT-583 8;
+  SOT-666 have 6, SOT-553 5, SOT-583 8. A part's listing often writes a
+  5- or 6-lead SOT-23 or SC-70 bare (LCSC's `SOT-23` for TI's DBV), so
+  compare() does not hold a part's bare count against a footprint with
+  more pins (`pins_default` marks it; #1575);
 - a TO-99 metal can has 8 leads, a TO-100 10; other cans state their count;
 - a PowerPAK 1212-8 is a 3.3x3.3 mm, 0.65 mm pitch no-lead body.
 
@@ -225,7 +228,7 @@ def _ipc(m: re.Match, out: dict) -> dict:
 def describe(name: str | None) -> dict:
     """What the package name says (see the module doc)."""
     out = {"mount": None, "family": None, "pins": None, "pitch": None,
-           "width": None, "body": None, "chip": None}
+           "width": None, "body": None, "chip": None, "pins_default": False}
     raw = str(name or "").strip()
     if not raw:
         return out
@@ -262,6 +265,7 @@ def describe(name: str | None) -> dict:
         groups = [g for g in m.groups() if g]
         if fam in ("SOT-23", "SC-70"):
             out["pins"] = _count(m.group(0)) or pins
+            out["pins_default"] = _count(m.group(0)) is None
         elif groups and fam in _PIN_GROUP:
             out["pins"] = int(groups[0])
         elif fam == "TO-CAN":
@@ -361,8 +365,10 @@ def compare(part: dict, fp: dict, fp_pads: int | None = None) -> list[str]:
         fpins = fp["pins"] if fp["pins"] is not None else fp_pads
         if part["pins"] and fpins and part["pins"] != fpins:
             exposed = fp["pins"] is None and fpins == part["pins"] + 1
-            if not exposed and part["family"] not in ("SOT-223", "SOT-89",
-                                                       "TO-252", "TO-263"):
+            # a listing's bare SOT-23 / SC-70 states no count (#1575)
+            unstated = part.get("pins_default") and fpins > part["pins"]
+            if not exposed and not unstated and part["family"] not in (
+                    "SOT-223", "SOT-89", "TO-252", "TO-263"):
                 why.append(f"the part has {part['pins']} pins, the "
                            f"footprint {fpins}")
         if part["pitch"] and fp["pitch"] \
