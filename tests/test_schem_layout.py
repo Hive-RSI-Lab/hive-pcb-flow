@@ -431,12 +431,16 @@ def _root(labels, wires=(), paper="A4"):
 
 
 def _angles(text):
-    return {m.group(2): (int(float(m.group(5))), m.group(7)) for m in sl._LABEL_AT.finditer(text)}
+    out = {}
+    for start, end, name, at in sl._label_spans(text):
+        j = re.search(r"\(justify ([a-z]+)", text[start:end])
+        out[name] = (int(float(at.group(3))), j and j.group(1))
+    return out
 
 
 def test_a_root_label_on_a_stub_turns_away_from_its_box():
     t = _root([("ETH_LED_ACT", 88.9, 60)])
-    new, n = sl.face_root_labels(t)
+    new, n, _u = sl.face_root_labels(t)
     assert n == 1 and _angles(new)["ETH_LED_ACT"] == (180, "right")
     # only the angle and justify change: the anchor stays on the wire end
     assert "(at 88.9 60 180)" in new and new.count("(wire") == t.count("(wire")
@@ -444,22 +448,63 @@ def test_a_root_label_on_a_stub_turns_away_from_its_box():
 
 def test_a_root_label_already_facing_out_is_left_alone():
     t = _root([("ETH_LED_ACT", 88.9, 60)])
-    once, _ = sl.face_root_labels(t)
-    again, n = sl.face_root_labels(once)
+    once, _n, _u = sl.face_root_labels(t)
+    again, n, _u = sl.face_root_labels(once)
     assert n == 0 and again == once
 
 
 def test_a_root_label_stays_when_its_new_side_lands_on_a_wire():
     # a neighbour's vertical wire at x 80 runs through where the turned text would go
     t = _root([("ETH_LED_ACT", 88.9, 60)], wires=[((80, 40), (80, 80))])
-    new, n = sl.face_root_labels(t)
+    new, n, _u = sl.face_root_labels(t)
     assert n == 0 and new == t
 
 
 def test_a_root_label_stays_when_its_new_side_leaves_the_frame():
     t = _root([("A_VERY_LONG_NET_NAME_HERE", 15, 60)])
-    new, n = sl.face_root_labels(t)
+    new, n, _u = sl.face_root_labels(t)
     assert n == 0 and new == t
+
+
+def test_a_root_label_written_by_kicad_8_still_turns():
+    # KiCad 7 and 8 put (fields_autoplaced yes) between the at and the effects
+    t = _root([("ETH_LED_ACT", 88.9, 60)]).replace(
+        "(at 88.9 60 0) (effects", "(at 88.9 60 0) (fields_autoplaced yes) (effects")
+    new, n, u = sl.face_root_labels(t)
+    assert (n, u) == (1, 0) and _angles(new)["ETH_LED_ACT"] == (180, "right")
+    assert "(fields_autoplaced yes)" in new
+
+
+def test_a_root_label_with_no_justify_turns_and_gets_one():
+    t = _root([("ETH_LED_ACT", 88.9, 60)]).replace(
+        "(font (size 1.27 1.27)) (justify left)) (uuid", "(font (size 1.27 1.27))) (uuid")
+    new, n, u = sl.face_root_labels(t)
+    assert (n, u) == (1, 0) and _angles(new)["ETH_LED_ACT"] == (180, "right")
+
+
+def test_a_root_label_it_cannot_read_is_counted():
+    t = _root([("ETH_LED_ACT", 88.9, 60)]).replace("(at 88.9 60 0)", "(at 88.9 60)")
+    new, n, u = sl.face_root_labels(t)
+    assert (n, u, new) == (0, 1, t)
+
+
+def test_the_frame_check_reads_portrait_and_user_paper():
+    import sexpdata
+    w = lambda s: sl._paper_width(sexpdata.loads(f"(kicad_sch {s})"))
+    assert w('(paper "A4")') == 297 and w('(paper "A4" portrait)') == 210
+    assert w('(paper "User" 500 300)') == 500
+    # a pin on the box's right edge at x 160, its label at x 175 facing back
+    # into the box: turned to 0 the name runs right to about x 205, past a
+    # portrait A4 frame (210 - 10) but well inside a landscape one
+    def page(paper):
+        return (f'(kicad_sch (version 20250114) (generator "eeschema") (paper {paper})\n'
+                '(sheet (at 135 50) (size 25 40)\n'
+                '(pin "A_VERY_LONG_NET_NAME_HERE" output (at 160 60 0) (effects (font (size 1.27 1.27)) (justify right))))\n'
+                '(wire (pts (xy 160 60) (xy 175 60)) (stroke (width 0) (type default)))\n'
+                '(label "A_VERY_LONG_NET_NAME_HERE" (at 175 60 180) (effects (font (size 1.27 1.27)) (justify right)) (uuid "u0")))\n')
+    assert sl.face_root_labels(page('"A4"'))[1] == 1
+    assert sl.face_root_labels(page('"A4" portrait'))[1] == 0
+    assert sl.face_root_labels(page('"User" 400 200'))[1] == 1
 
 
 def test_a_fresh_add_sheet_root_writes_its_labels_facing_out(tmp_path):
@@ -482,10 +527,10 @@ def test_turning_root_labels_keeps_the_netlist(tmp_path):
     top = tmp_path / "rt.kicad_sch"
     t = top.read_text()
     # write it back the way the old boards have it: angle 0, justify left
-    old = sl._LABEL_AT.sub(lambda m: f"{m.group(1)}{m.group(3)} {m.group(4)} 0){m.group(6)}left", t)
+    old = re.sub(r'(\(label "[^"]*"\s+\(at [-\d.]+ [-\d.]+) 180\)', r"\1 0)", t).replace("(justify right", "(justify left")
     top.write_text(old)
     before = sl.netlist(top)
-    new, n = sl.face_root_labels(old)
+    new, n, _u = sl.face_root_labels(old)
     assert n == 1
     top.write_text(new)
     assert not sl.diff_netlists(before, sl.netlist(top))
