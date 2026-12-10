@@ -1563,9 +1563,15 @@ def _first_name(net: Net) -> tuple:
 
 
 def _name_box(kind: str, name: str, at, d: tuple[int, int]) -> tuple:
+    """Where a name at the end of a stub is drawn. A net label's text sits off
+    its wire (`label_text_box`); scored on the wire, the text of a label by a
+    level part looked clear of the part's body, which reaches a pitch above
+    the wire, and was drawn across it."""
     off = 0.0 if kind == "label" else 2.54
     ang = {(1, 0): 0, (-1, 0): 180, (0, -1): 90, (0, 1): 270}[d]
     just = "left" if ang in (0, 90) else "right"
+    if kind == "label":
+        return label_text_box(name, at, just, ang in (90, 270))
     return text_box(name, (at[0] + d[0] * off, at[1] + d[1] * off), just, ang in (90, 270))
 
 
@@ -1678,6 +1684,33 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                 hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (sgn, 0)))
                 if hits < best[0] or (hits == best[0] and best[3] is None):
                     best = (hits, n, way[-1], (sgn, 0), mine)
+    if d[1] == 0 and best[0] - best[4] > 0:
+        # a level pin in a row of level parts: straight out, its name runs
+        # over the next part's body. Step up or down off the row, then out,
+        # so the name reads level clear of the parts.
+        # (a stub that only runs beside its own wire has its own remedy)
+        for sgn in (-1, 1):
+            for n in (1, 2):
+                for m in (2, 3, 4):
+                    way = [(c[0] + d[0] * i, c[1]) for i in range(1, n + 1)]
+                    corner = way[-1]
+                    way += [(corner[0], corner[1] + sgn * j) for j in range(1, m + 1)]
+                    top = way[-1]
+                    way += [(top[0] + d[0] * i, top[1]) for i in (1, 2)]
+                    if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
+                        continue
+                    box = _name_box(kind, name, pos(way[-1]), d)
+                    mine = _on_own_wire(dr, net, kind, box) if own else 0
+                    mine += 2 * sum(1 for w in way[n + m:] if own and _beside_own(dr, net, w, d)
+                                    and not _beside_wire(dr, net, w, d))
+                    hits = dr.text_hits(box, net.id) + mine
+                    hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
+                    hits += 2 * sum(1 for w in way[:n] + way[n + m:] if _beside_wire(dr, net, w, d))
+                    hits += 2 * sum(1 for w in way[n:n + m] if _beside_wire(dr, net, w, (0, sgn)))
+                    # the riser costs a little, so a straight stub as clear wins
+                    hits += 0.5
+                    if hits < best[0]:
+                        best = (hits, n, way[-1], ("rise", sgn, m), mine)
     return best
 
 
@@ -1691,8 +1724,48 @@ def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
     dr.wire(net, a, corner)
     if turn is None:
         return corner, d
+    if turn[0] == "rise":
+        top = pos((cell(corner)[0], cell(corner)[1] + turn[1] * turn[2]))
+        dr.wire(net, corner, top)
+        dr.wire(net, top, pos(end))
+        dr.nodes[cell(top)] = net.id
+        return pos(end), d
     dr.wire(net, corner, pos(end))
     return pos(end), turn
+
+
+def _join_facing(dr: Drawing, net: Net, missed: list) -> list:
+    """Two pins the router left that face each other across a clear run, as
+    two parts in series do, are joined by a straight wire. Each kept a stub
+    of its own, the two stubs met on one cell, and two labels of the one net
+    were drawn there, one across the other part. Returns the pins still left."""
+    left = list(missed)
+    for s, p in list(left):
+        if (s, p) not in left:
+            continue
+        a, d = cell(s.pin_page(p)), s.pin_out(p)
+        for s2, p2 in left:
+            if (s2, p2) == (s, p):
+                continue
+            b, d2 = cell(s2.pin_page(p2)), s2.pin_out(p2)
+            if d2 != (-d[0], -d[1]):
+                continue
+            k = (b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1]
+            if not (2 <= k <= 12) or (a[0] + d[0] * k, a[1] + d[1] * k) != b:
+                continue
+            way = [(a[0] + d[0] * i, a[1] + d[1] * i) for i in range(1, k)]
+            if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
+                continue
+            dr.wire(net, s.pin_page(p), s2.pin_page(p2))
+            left.remove((s2, p2))
+            if not net.anchored and len(net.pins) == 2:
+                # the pair is the whole net: it is named on its own wire
+                left.remove((s, p))
+                _name_tree(dr, net, [(s, p), (s2, p2)])
+            # else the pair is an island of a bigger net: one stub still
+            # carries the name, where there were two
+            break
+    return left
 
 
 def _stub_label(dr: Drawing, net: Net, s: Sym, p: Pin) -> None:
@@ -2057,6 +2130,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
             missed = missed + got
         if missed:
             wired["labelled"].append(n.name())
+        missed = _join_facing(dr, n, missed)
         for s, p in missed:
             _stub_label(dr, n, s, p)
 
