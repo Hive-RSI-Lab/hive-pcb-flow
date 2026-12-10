@@ -274,6 +274,29 @@ def test_a_wire_keeps_out_of_another_pins_name_room():
         assert len(path) == 21
 
 
+def test_a_wire_goes_round_a_row_of_name_rooms_not_under_it():
+    # ultra-front: a wire ran straight under LED_R/G/B's and LCD_RST's name
+    # rooms because a short detour cost more than crossing them; once those
+    # pins were labelled their names sat on the wire
+    def route(band):
+        dr = sl.Drawing(None, 0)
+        for x in band:
+            dr.fronts[(x, 0)] = 2
+        path, _cr = sl._route(dr, sl.Net(1), {(0, 0)}, (20, 0), (-5, -5, 25, 5), 1000, 0)
+        return path
+    # going round costs two bends and two cells: 14, against 6 cells of room
+    row = range(7, 13)
+    path = route(row)
+    assert not {(x, 0) for x in row} & set(path)
+    # a short stretch of room is still crossed: going round costs more
+    short = range(8, 12)
+    path = route(short)
+    assert {(x, 0) for x in short} <= set(path)
+    assert len(path) == 21
+    # nothing in the way: straight across
+    assert len(route([])) == 21
+
+
 class _OnePin:
     ref = "U1"
 
