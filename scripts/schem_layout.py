@@ -1738,7 +1738,54 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     hits += 0.5
                     if hits < best[0]:
                         best = (hits, n, way[-1], ("rise", sgn, m), mine)
+    if d[1] == 0 and best[3] is None and _crosses_vwire(dr, net, _name_box(kind, name, pos(best[2]), d)):
+        # a level name whose text runs across another net's upright wire
+        # (the gap to it is shorter than the name) reads as cut in two and
+        # as joined to that wire. Out a little, then up or down a riser with
+        # the name upright along it, in the gap the wire leaves.
+        for sgn in (-1, 1):
+            for n in (1, 2):
+                for m in (1, 2):
+                    way = [(c[0] + d[0] * i, c[1]) for i in range(1, n + 1)]
+                    corner = way[-1]
+                    way += [(corner[0], corner[1] + sgn * j) for j in range(1, m + 1)]
+                    if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
+                        continue
+                    box = _name_box(kind, name, pos(way[-1]), (0, sgn))
+                    if _crosses_vwire(dr, net, box) or _wire_near(dr, net, box):
+                        continue
+                    mine = _on_own_wire(dr, net, kind, box) if own else 0
+                    hits = dr.text_hits(box, net.id) + mine
+                    hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
+                    hits += 2 * sum(1 for w in way[:n] if _beside_wire(dr, net, w, d))
+                    hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (0, sgn)))
+                    hits += 2 * sum(1 for w in way[n:] if _beside_own(dr, net, w, (0, sgn)))
+                    # an upright name reads worse than a level one: only a
+                    # clean one, with a clear cell beside it, wins
+                    if hits:
+                        continue
+                    hits += 0.5
+                    if hits < best[0]:
+                        best = (hits, n, way[-1], ("upright", sgn, m), mine)
     return best
+
+
+def _wire_near(dr: Drawing, net: Net, box) -> bool:
+    """Another net's wire in or one cell around a text box."""
+    cx0, cy0 = cell((box[0], box[1]))
+    cx1, cy1 = cell((box[2], box[3]))
+    return any(t.get((x, y), net.id) != net.id for t in (dr.hwires, dr.vwires)
+               for x in range(cx0 - 1, cx1 + 2) for y in range(cy0 - 1, cy1 + 2))
+
+
+def _crosses_vwire(dr: Drawing, net: Net, box) -> bool:
+    """A level text box with another net's upright wire running through it."""
+    cx0, cy0 = cell((box[0], box[1]))
+    cx1, cy1 = cell((box[2], box[3]))
+    return any(dr.vwires.get((x, y), net.id) != net.id
+               for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)
+               if (x, y - 1) in dr.vwires and (x, y + 1) in dr.vwires
+               and dr.vwires[(x, y - 1)] == dr.vwires[(x, y)] == dr.vwires[(x, y + 1)])
 
 
 def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
@@ -1751,6 +1798,10 @@ def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
     dr.wire(net, a, corner)
     if turn is None:
         return corner, d
+    if turn[0] == "upright":
+        top = pos((cell(corner)[0], cell(corner)[1] + turn[1] * turn[2]))
+        dr.wire(net, corner, top)
+        return top, (0, turn[1])
     if turn[0] == "rise":
         top = pos((cell(corner)[0], cell(corner)[1] + turn[1] * turn[2]))
         dr.wire(net, corner, top)

@@ -664,6 +664,36 @@ def test_a_riser_keeps_a_pitch_off_its_own_net_and_off_a_names_end():
     assert plan(text=[(10, 4), (10, 5)])[1] == 1
 
 
+def test_a_level_name_too_long_for_the_gap_to_a_wire_stands_upright():
+    # pd-trigger FB_K, led-panel GS1_2: a level pin with another net's long
+    # upright wire a few cells out; the gap is shorter than the name, so the
+    # label's text ran across that wire, cut in two and seeming to join it
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+
+    def plan(name, x, text=()):
+        dr = sl.Drawing(None, 0)
+        dr.add_path(sl.Net(2), [(x, y) for y in range(0, 21)])
+        for c in text:
+            dr.blocked[c] = "text"
+        net = sl.Net(1)
+        took = sl._plan_stub(dr, net, _OnePin(), pin, "label", name)
+        d = (0, took[3][1]) if took[3] else (1, 0)
+        return took, sl._crosses_vwire(dr, net, sl._name_box("label", name, sl.pos(took[2]), d))
+
+    # planted: the wire 5 cells out, the name 8 long; it rises and stands upright
+    took, crosses = plan("AMP_FAULTZ", 15)
+    assert took[3][0] == "upright" and not crosses
+    # twins the old code got right, which standing names up could break: a
+    # name that fits the gap, or a wire far off, stays level
+    took, crosses = plan("A", 15)
+    assert took[3] is None and not crosses
+    took, crosses = plan("AMP_FAULTZ", 40)
+    assert took[3] is None and not crosses
+    # no clear column to stand in: it keeps the level name, as before
+    took, _ = plan("AMP_FAULTZ", 15, text=[(x, y) for x in (11, 12) for y in (9, 11)])
+    assert took[3] is None
+
+
 def test_a_two_pin_parts_text_clears_a_body_taller_than_its_usual_rows():
     # pd-trigger: LED D5 lies level, its arrows and bar reaching 3.05 mm
     # from its middle; its reference, centred 3.05 mm below, sat half on it
