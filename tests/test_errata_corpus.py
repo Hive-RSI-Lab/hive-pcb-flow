@@ -1443,3 +1443,20 @@ def test_known_names_no_board(tmp_path, capsys, monkeypatch):
     out, err = capsys.readouterr()
     assert out == "taken https://github.com/o/held\n"
     assert "t-0" not in out + err and '"t"' not in out + err and err == ""
+
+
+def test_known_names_no_board_when_a_round_is_malformed(tmp_path, capsys):
+    import yaml
+    m = _training_manifest(tmp_path, ["caught"])
+    sealed = m.parent.parent / "holdout"
+    sealed.mkdir(exist_ok=True)
+    (sealed / "round-9.yaml").write_text(yaml.safe_dump({"holdout": [
+        {"id": "secret-board", "url": "u", "swept": {"round": 8}}]}))
+    try:
+        ec.known(["https://github.com/o/x"], m, forks=lambda k: None)
+    except SystemExit as e:
+        msg = str(e)
+    else:
+        raise AssertionError("a malformed round must stop known")
+    out, err = capsys.readouterr()
+    assert "secret-board" not in msg + out + err
