@@ -48,7 +48,7 @@ CLI: (--pcb board.kicad_pcb | --netlist board.net) [--netlist N]
      [--ledger calcs.yaml] [--decoupling decoupling.json]
      [--require-ledger] [--out report.json];
      exit 0 pass / 1 violations / 2 error (SPEC 6). At the schematic stage,
-     before a board exists: --netlist reports/top.net.
+     before a board exists: --netlist kicad/<top>.net.
 
 Parent: eng/ledger.py (the design ledger rerun) over a KiCad netlist.
 """
