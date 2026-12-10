@@ -1530,3 +1530,40 @@ def test_one_hop_only(tmp_path):
             + _seg(16.3, 10, 20, 10, "+3V3") + _seg(21.3, 10, 34, 10, "+3V3_B"))
     payload, kinds = _run(_pcb(tmp_path, body))
     assert kinds == {"esd_unclamped"}
+
+
+def _blocked_input(anode_pad: str = "2", fuse: bool = True,
+                   net: str = "/12V_IN") -> Path:
+    """#1578: J1 -> F1 -> D1 (series reverse-polarity Schottky) -> /VIN,
+    where D3 (SMBJ33A) clamps to ground."""
+    cathode_pad = "1" if anode_pad == "2" else "2"
+    mid = net + "_F" if fuse else net
+    j = _fp("J1", "Screw terminal", "5 10",
+            [("1", 0, 0, net), ("2", 0, 2, "GND")])
+    f = (_fp("F1", "Fuse 2A", "10 10", [("1", 0, 0, net), ("2", 1, 0, mid)])
+         if fuse else "")
+    d = _fp("D1", "SS310", "14 10", [(anode_pad, 0, 0, mid),
+                                     (cathode_pad, 1, 0, "/VIN")])
+    t = _fp("D3", "SMBJ33A", "18 10", [("1", 0, 0, "/VIN"), ("2", 0, 2, "GND")])
+    u = _fp("U1", "BUCK", "30 10", [("1", 0, 0, "/VIN")])
+    return j + f + d + t + u + _via(18, 13)
+
+
+@pytest.mark.parametrize("fuse", [True, False])
+def test_tvs_behind_a_blocking_diode_is_behind_series_not_unclamped(
+        tmp_path, fuse):
+    payload, kinds = _run(_pcb(tmp_path, _blocked_input(fuse=fuse)))
+    assert kinds == {"esd_behind_series"}
+    line = payload["checked"][0]["lines"][0]
+    assert line["clamp"] == "D3"
+    assert line["series_chain"] == (["F1", "D1"] if fuse else ["D1"])
+    v = next(v for v in payload["violations"]
+             if v["kind"] == "esd_behind_series")
+    assert v["severity"] == "warning"
+    assert "F1 (fuse)" in v["msg"] or not fuse
+    assert "D1 (blocking diode)" in v["msg"]
+
+
+def test_a_diode_whose_cathode_faces_the_connector_is_not_walked(tmp_path):
+    payload, kinds = _run(_pcb(tmp_path, _blocked_input(anode_pad="1")))
+    assert kinds == {"esd_unclamped"}
