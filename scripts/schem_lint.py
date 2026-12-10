@@ -24,15 +24,11 @@ Example:
 from __future__ import annotations
 
 import argparse
-import html
 import json
-import math
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
-from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -45,45 +41,152 @@ PT_PER_MM = 72 / 25.4
 MIN_PITCH = 2.54         # mm: the pitch of a symbol's pins
 MIN_OVERLAP = 0.25       # mm: both ways, so a kerning touch isn't an overlap
 TITLE_W, TITLE_H = 115.0, 45.0   # the title block, up from the page's corner
-INK = 0.23               # half the glyphs' height, of the word box's line height
-CHAR_ASPECT = 0.42       # a letter's advance, of the word box's line height
 FRAME = 13.0             # the page frame and its tick labels
 
-_WORD = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">'
-                   r'(.*?)</word>')
-_PAGE = re.compile(r'<page width="([\d.]+)" height="([\d.]+)"')
+
+def _mul(a, b):
+    """The PDF matrix product a x b, as six numbers."""
+    return (a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3],
+            a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
+            a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5])
 
 
-def words(pdf_html: str) -> list[tuple]:
-    """(x0, y0, x1, y1, text) in mm, trimmed to the glyphs: a PDF word's box
-    carries the font's whole line height, not the ink."""
-    m = _PAGE.search(pdf_html)
-    pw, ph = float(m.group(1)) / PT_PER_MM, float(m.group(2)) / PT_PER_MM
-    raw = _WORD.findall(pdf_html)
-    # level text has a word box as tall as its font's line, whatever the letters
-    tall = Counter(round((float(w[3]) - float(w[1])) / PT_PER_MM, 2) for w in raw)
-    lines = {h for h, n in tall.items() if n >= max(0.05 * len(raw), 2)}
+class _Font:
+    """A Type 3 font as kicad-cli writes it: each glyph's advance, its ink box
+    (the `d1` operator opening its CharProc) and the character it stands for."""
+
+    def __init__(self, f):
+        f = f.get_object()
+        self.mat = tuple(float(v) for v in f.get("/FontMatrix", (0.001, 0, 0, 0.001, 0, 0)))
+        first = int(f.get("/FirstChar", 0))
+        self.adv = {first + i: float(w) for i, w in enumerate(f.get("/Widths", []))}
+        names = {}
+        code = 0
+        enc = f.get("/Encoding")
+        for d in (enc.get_object().get("/Differences", []) if enc is not None else []):
+            if isinstance(d, (int, float)):
+                code = int(d)
+            else:
+                names[code] = str(d)
+                code += 1
+        procs = f["/CharProcs"].get_object() if "/CharProcs" in f else {}
+        self.ink = {}
+        for code, name in names.items():
+            if name in procs:
+                head = procs[name].get_object().get_data()[:200].decode("latin-1").split()
+                if "d1" in head and head.index("d1") >= 6:
+                    i = head.index("d1")
+                    self.ink[code] = tuple(float(v) for v in head[i - 4:i])
+        self.uni = {}
+        if "/ToUnicode" in f:
+            cmap = f["/ToUnicode"].get_object().get_data().decode("latin-1")
+            for blk in re.findall(r"beginbfchar(.*?)endbfchar", cmap, re.S):
+                for a, b in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk):
+                    self.uni[int(a, 16)] = bytes.fromhex(b).decode("utf-16-be", "replace")
+            for blk in re.findall(r"beginbfrange(.*?)endbfrange", cmap, re.S):
+                for a, b, c in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk):
+                    for k in range(int(a, 16), int(b, 16) + 1):
+                        self.uni[k] = chr(int(c, 16) + k - int(a, 16))
+
+
+def words(pdf: Path) -> list[tuple]:
+    """(x0, y0, x1, y1, text) in mm from the page's top left, one per word on
+    page 1, boxed to the glyphs' ink.
+
+    The ink comes from the PDF's own fonts, not from a text extractor's line
+    box: poppler sizes a Type 3 font by guessing from its first glyph's width,
+    and kicad-cli's font subsets order their glyphs by first use, so the same
+    text got a box 2.5 mm tall on one sheet and 4.1 mm on the next."""
+    from pypdf import PdfReader
+    from pypdf.generic import ContentStream
+
+    page = PdfReader(str(pdf)).pages[0]
+    pw, ph = float(page.mediabox.width), float(page.mediabox.height)
+    fonts = {}
+    res = page.get("/Resources")
+    for name, f in ((res.get_object().get("/Font") or {}) if res is not None else {}).items():
+        try:
+            fonts[name] = _Font(f)
+        except (KeyError, ValueError, TypeError):
+            continue
+    ident = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    ctm, stack, tm, lm = ident, [], ident, ident
+    font, size, hscale, cspace, wspace = None, 0.0, 1.0, 0.0, 0.0
     out = []
-    for w in _WORD.finditer(pdf_html):
-        x0, y0, x1, y1 = (float(w.group(i)) / PT_PER_MM for i in range(1, 5))
-        if x0 < FRAME or y0 < FRAME or x1 > pw - FRAME or y1 > ph - FRAME:
+
+    def show(data: bytes):
+        nonlocal tm
+        word, box = [], None
+
+        def flush():
+            nonlocal word, box
+            if word and box:
+                x0, x1 = box[0] / PT_PER_MM, box[2] / PT_PER_MM
+                y0, y1 = (ph - box[3]) / PT_PER_MM, (ph - box[1]) / PT_PER_MM
+                out.append((x0, y0, x1, y1, "".join(word)))
+            word, box = [], None
+        for code in data:
+            ch = font.uni.get(code, "")
+            trm = _mul(_mul((size * hscale, 0, 0, size, 0, 0), tm), ctm)
+            g = _mul(font.mat, trm)
+            if ch.isspace() or not ch:
+                flush()
+            elif code in font.ink:
+                lx, ly, ux, uy = font.ink[code]
+                pts = [(x * g[0] + y * g[2] + g[4], x * g[1] + y * g[3] + g[5])
+                       for x in (lx, ux) for y in (ly, uy)]
+                b = (min(p[0] for p in pts), min(p[1] for p in pts),
+                     max(p[0] for p in pts), max(p[1] for p in pts))
+                box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]),
+                                             max(box[2], b[2]), max(box[3], b[3]))
+                word.append(ch)
+            adv = font.adv.get(code, 0.0) * font.mat[0] * size + cspace + (wspace if code == 32 else 0)
+            tm = _mul((1, 0, 0, 1, adv * hscale, 0), tm)
+        flush()
+
+    for ops, op in ContentStream(page.get_contents(), page.pdf).operations:
+        if op == b"q":
+            stack.append(ctm)
+        elif op == b"Q":
+            ctm = stack.pop() if stack else ident
+        elif op == b"cm":
+            ctm = _mul(tuple(float(v) for v in ops), ctm)
+        elif op == b"BT":
+            tm = lm = ident
+        elif op == b"Tf":
+            font, size = fonts.get(ops[0]), float(ops[1])
+        elif op == b"Tz":
+            hscale = float(ops[0]) / 100
+        elif op == b"Tc":
+            cspace = float(ops[0])
+        elif op == b"Tw":
+            wspace = float(ops[0])
+        elif op == b"Tm":
+            tm = lm = tuple(float(v) for v in ops)
+        elif op == b"Td":
+            tm = lm = _mul((1, 0, 0, 1, float(ops[0]), float(ops[1])), lm)
+        elif op == b"Tj" and font is not None:
+            show(bytes(ops[0].original_bytes if hasattr(ops[0], "original_bytes") else ops[0]))
+        elif op == b"TJ" and font is not None:
+            for item in ops[0]:
+                if isinstance(item, (int, float)) or type(item).__name__ in ("FloatObject", "NumberObject"):
+                    tm = _mul((1, 0, 0, 1, -float(item) / 1000 * size * hscale, 0), tm)
+                else:
+                    show(bytes(item.original_bytes if hasattr(item, "original_bytes") else item))
+    pw_mm, ph_mm = pw / PT_PER_MM, ph / PT_PER_MM
+    keep, seen = [], set()
+    for x0, y0, x1, y1, t in out:
+        # kicad-cli draws some fields twice on the same spot: that's one word
+        key = (t, round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1))
+        if key in seen:
             continue
-        if x1 > pw - TITLE_W and y1 > ph - TITLE_H:
+        seen.add(key)
+        if x0 < FRAME or y0 < FRAME or x1 > pw_mm - FRAME or y1 > ph_mm - FRAME:
             continue
-        # level text is about CHAR_ASPECT line heights wide per letter, whatever
-        # the font size; on its side the box's ratio is the inverse
-        expect = max(len(html.unescape(w.group(5))), 1) * CHAR_ASPECT
-        level = round(y1 - y0, 2) in lines or (
-            round(x1 - x0, 2) not in lines
-            and math.log((x1 - x0) / (y1 - y0)) * math.log(expect) >= 0)
-        if level:
-            mid, half = (y0 + y1) / 2, (y1 - y0) * INK
-            y0, y1 = mid - half, mid + half
-        else:
-            mid, half = (x0 + x1) / 2, (x1 - x0) * INK
-            x0, x1 = mid - half, mid + half
-        out.append((x0, y0, x1, y1, html.unescape(w.group(5))))
-    return out
+        if x1 > pw_mm - TITLE_W and y1 > ph_mm - TITLE_H:
+            continue
+        keep.append((x0, y0, x1, y1, t))
+    return keep
 
 
 def _hit(a, b, m=MIN_OVERLAP) -> bool:
@@ -136,10 +239,7 @@ def measure(sch: Path, cli: str) -> dict:
         pdf = Path(td) / "s.pdf"
         subprocess.run([cli, "sch", "export", "pdf", "-o", str(pdf), str(sch)],
                        capture_output=True, text=True, check=True, timeout=300)
-        box = Path(td) / "b.html"
-        subprocess.run(["pdftotext", "-f", "1", "-l", "1", "-bbox", str(pdf), str(box)],
-                       capture_output=True, text=True, check=True, timeout=60)
-        ws = words(box.read_text(encoding="utf-8"))
+        ws = words(pdf)
     # what a library symbol prints inside its own body is the library's, not the layout's
     ics = [s.body_box() for s in sheet.syms if not s.is_power and not sl.passive_like(s)]
     # ... and a note's own lines are its author's
@@ -187,8 +287,6 @@ def main(argv=None) -> int:
         return 2
     try:
         cli = sl._cli()
-        if shutil.which("pdftotext") is None:
-            raise RuntimeError("needs pdftotext (poppler-utils)")
         res = {"sheets": {}}
         for f in sl.sheet_files(a.sch):
             res["sheets"][f.name] = measure(f, cli)
