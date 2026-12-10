@@ -560,6 +560,37 @@ def test_diode_forward_left_alone(tmp_path):
     assert _forward(_run(ws)) == []
 
 
+def test_tvs_within_its_own_clamp_warns_and_names_the_fix(tmp_path):
+    """#1577: SMBJ33CA (VRWM 33 V, VC 53.3 V) on a 12 V car input declared
+    at its 53 V clamped load dump: the TVS is judged against the surge it
+    clamps, so a warning naming clamp_v, not an error. Past its own clamp
+    it is still an error."""
+    bom = [{"lcsc": "C9", "mpn": "SMBJ33CA", "attributes": []}]
+    fps = [("D1", "C9", {"1": "/VBAT_F", "2": "GND"})]
+    c = _cons(tmp_path, voltages=[{"net": "/VBAT_F", "voltage": 53}])
+    p = _run(_ws(tmp_path, fps, {}, bom), c)
+    rp = [v for v in p["violations"] if v["kind"] == "rating_reverse_polarity"]
+    assert [(v["pin"], v["severity"]) for v in rp] == [("D1.1", "warning")]
+    assert rp[0]["clamp_v"] == pytest.approx(53.3)
+    assert "within its own 53.3 V clamp" in rp[0]["msg"]
+    assert "`clamp_v`" in rp[0]["msg"]
+    (tmp_path / "b").mkdir()
+    c = _cons(tmp_path / "b", voltages=[{"net": "/VBAT_F", "voltage": 60}])
+    p = _run(_ws(tmp_path / "b", fps, {}, bom), c)
+    errs = [v for v in _errors(p) if v["kind"] == "rating_reverse_polarity"]
+    assert [v["pin"] for v in errs] == ["D1.1"]
+    assert "`clamp_v`" in errs[0]["msg"] and "clamp_v" not in errs[0]
+    # a plain rectifier over its rating is an error with no TVS advice
+    bom = [{"lcsc": "C8", "mpn": "D", "attributes": [
+        {"name": "Reverse Voltage (Vr)", "value": "40V"}]}]
+    (tmp_path / "d").mkdir()
+    c = _cons(tmp_path / "d", voltages=[{"net": "/VBAT_F", "voltage": 53}])
+    p = _run(_ws(tmp_path / "d", [("D1", "C8", {"1": "/VBAT_F",
+                                                 "2": "GND"})], {}, bom), c)
+    errs = [v for v in _errors(p) if v["kind"] == "rating_reverse_polarity"]
+    assert len(errs) == 1 and "clamp_v" not in errs[0]["msg"]
+
+
 def test_clamp_kind():
     assert cr.clamp_kind(TVS) == ("TVS", False)
     assert cr.clamp_kind({"mpn": "SMBJ30CA"}) == ("TVS", True)
