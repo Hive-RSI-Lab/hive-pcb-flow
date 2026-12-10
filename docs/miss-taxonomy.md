@@ -52,6 +52,21 @@ misses, training 6 (2 missed, 4 not_static), holdout round 1: 2, round 2:
 9, round 3: 28. Round 3 was not swept with rules 34-36 here; its re-score
 is a7156's.
 
+**Since then (holdout round 4, swept blind with main at 82d2076,
+2026-12-10).** 9 new boards, 33 defects, 1 caught blind (netlist_audit
+polarized_cap_reverse), 2 not static, 30 missed (members in
+`holdout/round-4-members.md`, scorers only). With them: 77 misses,
+training 6, holdout round 1: 2, round 2: 9, round 3: 28, round 4: 32
+(30 missed, 2 not static). Round 4 adds two classes (16 and 17) and
+re-ranks the table. Of its sweep's findings gone on rev B, 8 name a part
+or net a defect names; 7 of those are other faults on that part (a via in
+a pad, a 3D model path, silk over a pad, an undeclared rail) and are not
+counted. The sweep read absolute-maximum ratings for 11 of its 91 parts
+and pad numbering for 16. Three of the round's board ids were named
+in a job notice after the sweep; the score stands, since the
+flow was pinned before, but a re-score on a newer flow reports those
+three apart, as seen.
+
 ## How classes are cut and ranked
 
 A class is **one check**: misses that a single rule with one data source
@@ -78,26 +93,29 @@ parts on an ordinary board.
 
 | # | Class | Count | Gen. | Rank | Seen by | Data it needs | Why still missed |
 |---|---|---|---|---|---|---|---|
-| 1 | Footprint vs the part's package | 7 | 3 | 21 | footprint + BOM (LCSC/MPN, value) | each part's package, pad count and pitch from its LCSC record (EasyEDA footprint) or MPN ordering code; body widths of SSOP/SOIC/PowerPAK variants; case-size limits for passives (largest C or R a case holds) | a part named only by its value fits several packages, and parts with no LCSC or MPN number can't be decoded at all |
+| 1 | Footprint vs the part's package | 8 | 3 | 24 | footprint + BOM (LCSC/MPN, value) | each part's package, pad count and pitch from its LCSC record (EasyEDA footprint) or MPN ordering code; body widths of SSOP/SOIC/PowerPAK variants; case-size limits for passives (largest C or R a case holds) | a part named only by its value fits several packages, and parts with no LCSC or MPN number can't be decoded at all |
+| 2 | Connector mechanics vs the mate | 10 | 2 | 20 | footprint, 3D | lead sizes per connector footprint, the mate's gender and row pitch (a stated mating side), mounting heights of raised THT parts, power-connector pin order | the mate's pin order and orientation are in no design file and no row states them |
+| 12 | Footprint geometry vs the maker's drawing | 6 | 3 | 18 | footprint | the maker's land pattern: hole sizes, pin-1 corner, pin order seen from the mating face | custom footprints with no land-pattern row, stock match or cached model leave nothing to compare against |
+| 7 | Datasheet application circuit (part landed, #1158) | 8 | 2 | 16 | netlist | per-part required externals and reference networks from the typical-application figure; pins that must be connected (unused CMOS inputs, open-collector inputs' pulls) | the landed rule covers only parts with an application-circuit row; the missed parts have none |
 | 4 | Board-level DFM | 5 | 3 | 15 | footprint, pcb, 3D | none beyond the board: vias inside SMD pads, vias under a part's body, mounting holes; plus body/courtyard collisions with socketed parts and module antenna keep-outs | no rule yet judges clearance between part bodies or the keep-out a module needs |
-| 2 | Connector mechanics vs the mate | 7 | 2 | 14 | footprint, 3D | lead sizes per connector footprint, the mate's gender and row pitch (a stated mating side), mounting heights of raised THT parts, power-connector pin order | the mate's pin order and orientation are in no design file and no row states them |
-| 12 | Footprint geometry vs the maker's drawing | 4 | 3 | 12 | footprint | the maker's land pattern: hole sizes, pin-1 corner, pin order seen from the mating face | custom footprints with no land-pattern row, stock match or cached model leave nothing to compare against |
-| 14 | Active-low polarity across a connection | 3 | 3 | 9 | netlist | the active level of each pin (from its name: ~, /, N suffix; from the symbol) and of each net it is wired to | no rule yet compares a pin's active level with the level the net idles or is driven at |
-| 15 | I/O supply domain vs the bus level | 2 | 3 | 6 | netlist | each IC's I/O supply pins and the level each interface needs; which rail powers the parts on a bus | no row gives each IC's I/O supply pins or the level each interface needs |
-| 13 | Boot straps on modules | 2 | 3 | 6 | netlist | reference/reset_states.yaml rows for modules (ESP-12/ESP8266); check_straps exists, the rows don't | parts with no reset-state row are skipped, and the findings it does make fire on both revisions, so it can't tell the fix apart |
-| 7 | Datasheet application circuit (part landed, #1158) | 3 | 2 | 6 | netlist | per-part required externals and reference networks from the typical-application figure; pins that must be connected (unused CMOS inputs, open-collector inputs' pulls) | the landed rule covers only parts with an application-circuit row; the missed parts have none |
-| 10 | Silk pin labels and polarity marks (two-column legend rule landed, #1172) | 3 | 2 | 6 | footprint + silk | none; extends #1028 to pin-number legends and diode cathode marks | the landed rule reads two-column legends only; other legend layouts and polarity marks aren't judged |
-| 9 | Shared-bus drivers (strobe and I2C-master rules landed, #1087, #1170, #1171) | 5 | 1 | 5 | netlist | driver type per part (push-pull, open drain, tri-state), I2C masters per bus, bus strobes, a pull on a tri-state line | the landed rules don't fire: no row gives each part's driver type |
-| 8 | Wiring against design intent (part landed, #1137) | 5 | 1 | 5 | netlist + a stated fact | netlist_audit rules 34-36 and design_intent (modules, bus_unread) judge a named bus, UART crossover and a '245's DIR; left: a jumper map, ISA IRQ per port, gp8b-v50-2 (pulse timing), ice1usb-r01-2 (E1 NT/TE pinouts) | the intended part or line is a stated fact, not something any design file holds |
+| 6 | Pin function on the wrong net (landed, #1155) | 4 | 3 | 12 | netlist | pin names of the stock symbols, protector cell/load pin names, reference/mcu_pins.yaml debug pins; input-only pins of CPLDs | a programmable part's pin direction isn't in its symbol and no row gives it |
+| 15 | I/O supply domain vs the bus level | 4 | 3 | 12 | netlist | each IC's I/O supply pins and the level each interface needs; which rail powers the parts on a bus | no row gives each IC's I/O supply pins or the level each interface needs |
+| 14 | Active-low polarity across a connection | 4 | 3 | 12 | netlist | the active level of each pin (from its name: ~, /, N suffix; from the symbol) and of each net it is wired to | no rule yet compares a pin's active level with the level the net idles or is driven at |
+| 10 | Silk pin labels and polarity marks (two-column legend rule landed, #1172) | 5 | 2 | 10 | footprint + silk | none; extends #1028 to pin-number legends and diode cathode marks | the landed rule reads two-column legends only; other legend layouts and polarity marks aren't judged |
+| 13 | Boot straps on modules | 3 | 3 | 9 | netlist | reference/reset_states.yaml rows for modules (ESP-12/ESP8266); check_straps exists, the rows don't | parts with no reset-state row are skipped, and the findings it does make fire on both revisions, so it can't tell the fix apart |
+| 8 | Wiring against design intent (part landed, #1137) | 9 | 1 | 9 | netlist + a stated fact | netlist_audit rules 34-36 and design_intent (modules, bus_unread) judge a named bus, UART crossover and a '245's DIR; left: a jumper map, ISA IRQ per port, gp8b-v50-2 (pulse timing), ice1usb-r01-2 (E1 NT/TE pinouts) | the intended part or line is a stated fact, not something any design file holds |
+| 16 | Component value against its circuit (new, round 4) | 4 | 2 | 8 | netlist + BOM value | per-part values a datasheet fixes (load, compensation and bulk capacitors; a link that must be 0 ohm), and the weighting a resistor ladder's bit order implies | no row gives the value a part's circuit role needs, so any value passes |
+| 9 | Shared-bus drivers (strobe and I2C-master rules landed, #1087, #1170, #1171) | 6 | 1 | 6 | netlist | driver type per part (push-pull, open drain, tri-state), I2C masters per bus, bus strobes, a pull on a tri-state line | the landed rules don't fire: no row gives each part's driver type |
 | 5 | Symbol pin map vs the part (landed, #1134) | 1 | 3 | 3 | netlist + symbol | per-part pin tables: KiCad's stock symbol, the LCSC record's symbol, module pinouts | the landed rule fires on another part; the missed part has no pin table to check against |
-| 6 | Pin function on the wrong net (landed, #1155) | 1 | 3 | 3 | netlist | pin names of the stock symbols, protector cell/load pin names, reference/mcu_pins.yaml debug pins; input-only pins of CPLDs | a programmable part's pin direction isn't in its symbol and no row gives it |
+| 17 | Logic family speed against the clock it runs (new, round 4) | 1 | 1 | 1 | netlist + a stated clock | each logic family's propagation delay and the clock frequency on the net (from an oscillator or crystal's value) | no row gives a logic family's speed, and no rule reads a clock's frequency against it |
 | 11 | Load against a source's limit | 1 | 1 | 1 | netlist + a stated load | the off-board load's capacitance | the load is off the board and its size is in no file |
-| 3 | Off-board inputs (landed, #1139) | 0 | 2 | 0 | netlist | reference/pin_abs_max.yaml (abs-max, negative too, cited; part_rows drafts it): netlist_audit rules 23 and 28; identidem-1 by check_pinouts pulsed_load_no_bulk (#1090) | no round-3 member |
-| - | Not static | 4 | - | - | not static | firmware, radio power, MCU timer and interrupt pin choice | no design file holds the fact |
+| 3 | Off-board inputs (landed, #1139) | 0 | 2 | 0 | netlist | reference/pin_abs_max.yaml (abs-max, negative too, cited; part_rows drafts it): netlist_audit rules 23 and 28; identidem-1 by check_pinouts pulsed_load_no_bulk (#1090) | no round-3 or round-4 member |
+| - | Not static | 6 | - | - | not static | firmware, radio power, MCU timer and interrupt pin choice, what a control means to its user, a designer's preference | no design file holds the fact |
 
-Ties go to the check that judges more parts: 15 (every IC) before 13
-(MCUs and modules) before 7 (parts with a row) before 10 (connectors and
-diodes); 5 before 6.
+Ties go to the check that judges more parts: 6 (every pin with a role in
+its name) before 15 (every IC) before 14 (active-low pins); 13 (MCUs and
+modules) before 8 (a stated fact); 17 (logic on a clock) before 11 (a
+stated load).
 
 ## Members
 
@@ -120,6 +138,7 @@ diodes); 5 before 6.
    - Not built yet: a case-size limit per value (the largest C a case holds).
 
    round 3: 3 members, see the holdout file (scorer only).
+   round 4: 1 member, see the holdout file (scorer only).
 
 2. **Connector mechanics vs the mate** (afcfa's area, #1027 and #1052).
    - Gender: gcm-v50-4 and gp8b-v50-1. Caught with a stated mate since #1124 (not independent).
@@ -127,6 +146,7 @@ diodes); 5 before 6.
    - Row spacing against the mate: zxdiag-v10-1. Caught with a stated mate since #1124 (not independent).
    - Raised-part height: minuet-7, in training.
    - round 3: 1 member, see the holdout file (scorer only).
+   - round 4: 3 members, see the holdout file (scorer only).
 
 3. **Off-board inputs.** Rule 28 (offboard_input_*) judges every IC pin
    on a connector net, or one resistor from one, against its row in
@@ -184,6 +204,7 @@ diodes); 5 before 6.
    with 3 hits, all three of these; every fixed revision is quiet.
 
    round 3: 1 member, see the holdout file (scorer only).
+   round 4: 3 members, see the holdout file (scorer only).
 
 7. **Datasheet application circuit.** healthmonitor-1 and -2 are caught
    since #1158 (rows in `reference/pin_requirements.yaml` from the AD8232
@@ -203,10 +224,12 @@ diodes); 5 before 6.
    TPS61023 and RT9080 (no datasheet on file).
 
    round 3: 2 members, see the holdout file (scorer only).
+   round 4: 5 members, see the holdout file (scorer only).
 
 8. **Wiring against design intent.** smart-lcc-1, ice1usb-r01-2,
    pico-if1-v10-2, gp8b-v50-2 and zxdiag-v11-1.
    round 3: 3 members, see the holdout file (scorer only).
+   round 4: 4 members, see the holdout file (scorer only).
 
 9. **Shared-bus drivers.**
    - byte-hamr-1: push-pull onto wired-OR lines.
@@ -217,8 +240,9 @@ diodes); 5 before 6.
      (#1171) stays quiet: U12 and U40 both take BWRITE1 as an input, so
      the clash is in the firmware, not the netlist.
    - round 3: 2 members, see the holdout file (scorer only).
+   - round 4: 1 member, see the holdout file (scorer only).
 
-10. **Silk pin labels and polarity marks.** lofence-1; round 3: 2 members, see the holdout file (scorer only).
+10. **Silk pin labels and polarity marks.** lofence-1; round 3: 2 members, see the holdout file (scorer only); round 4: 2 members, see the holdout file (scorer only). One more round-4 defect of this class is caught blind (netlist_audit polarized_cap_reverse), one is not static.
 
 11. **Load against a source's limit.** pdlc-2, in training.
    - Rule 32 `source_limit` (`rail_over`, `ldo_heat`, `gpio_over`,
@@ -228,28 +252,43 @@ diodes); 5 before 6.
      default current. pdlc-2 stays missed: its load is the off-board
      panel's capacitance, which no netlist states.
 
-12. **Footprint geometry vs the maker's drawing** (new, round 3): round 3: 4 members, see the holdout file (scorer only).
+12. **Footprint geometry vs the maker's drawing** (new, round 3): round 3: 4 members, see the holdout file (scorer only). round 4: 2 members, see the holdout file (scorer only).
 
-13. **Boot straps on modules** (new, round 3): round 3: 2 members, see the holdout file (scorer only).
+13. **Boot straps on modules** (new, round 3): round 3: 2 members, see the holdout file (scorer only). round 4: 1 member, see the holdout file (scorer only).
 
-14. **Active-low polarity across a connection** (new, round 3): round 3: 3 members, see the holdout file (scorer only).
+14. **Active-low polarity across a connection** (new, round 3): round 3: 3 members, see the holdout file (scorer only). round 4: 1 member, see the holdout file (scorer only).
 
-15. **I/O supply domain vs the bus level** (new, round 3): round 3: 2 members, see the holdout file (scorer only).
+15. **I/O supply domain vs the bus level** (new, round 3): round 3: 2 members, see the holdout file (scorer only). round 4: 2 members, see the holdout file (scorer only).
 
-**Not static.** minuet-5, glasgow-8, bedlift-3 and ambient-1, in training.
+16. **Component value against its circuit** (new, round 4): a part's
+   value on the schematic is wrong for its role (a capacitor a decade or
+   three off, a resistor that must be a link, a ladder weighted in reverse).
+   One rule could read each part's value against the value its datasheet
+   role or ladder position needs. round 4: 4 members, see the holdout file (scorer only).
+
+17. **Logic family speed against the clock it runs** (new, round 4): a
+   logic family too slow for the clock it oscillates or buffers. round 4: 1 member, see the holdout file (scorer only).
+
+**Not static.** minuet-5, glasgow-8, bedlift-3 and ambient-1, in training;
+round 4: 2 members, see the holdout file (scorer only).
 
 ## What it says
 
 Most misses are classes the flow has no check for at all, not checks that
 fall short.
+- Round 4 was swept blind before any rule was written from round 3: 1 of
+  33, against 1 of 4, 1 of 21 and 1 of 29 in the first three blind rounds.
+  The flow held rules 34-36 (#1137), written since round 3; none caught
+  a round-4 defect.
 - Round 3 was swept blind before any of its rules: 1 of 29, against 1 of 4
   and 1 of 21 in the first two blind rounds. The classes landed since round
   2 (5 and 6) each missed one defect of their own kind in round 3.
-- Footprint against the part (rows 1 and 12, 11 misses) is now the largest
-  group, and both rows judge every part.
+- Footprint against the part (rows 1 and 12, 14 misses) is still the
+  largest group, and both rows judge every part. Datasheet application
+  circuits (row 7) gained the most from round 4 (5).
 - Rows 8, 9 and 11 need a fact from the designer, so they rank low however
   often they occur.
 
-When a class lands, score it on training plus all three holdout rounds as
+When a class lands, score it on training plus all four holdout rounds as
 **not independent**. The next blind round (see "A new holdout round" in
 errata-corpus.md) comes once two or three classes have landed.

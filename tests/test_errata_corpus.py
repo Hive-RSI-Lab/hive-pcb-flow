@@ -294,6 +294,19 @@ def test_each_holdout_round_is_counted_apart(tmp_path):
     assert t.index("## Holdout round 1") < t.index("## Holdout round 2")
 
 
+def test_a_board_pinned_per_revision_gets_its_table_rows(tmp_path):
+    """A repo that kept its revisions only in history pins a commit per
+    revision and none at the top; `table` read the top one and crashed."""
+    import yaml
+    b = yaml.safe_load(_holdout_manifest(tmp_path).read_text())["holdout"][0]
+    sha = b.pop("commit")
+    b["rev_a"]["commit"], b["rev_b"]["commit"] = sha, "b" * 40
+    m = tmp_path / "per-rev.yaml"
+    m.write_text(yaml.safe_dump({"boards": [], "holdout": [b]}))
+    t = ec.table(tmp_path, [], ec.load(m, "holdout"))
+    assert f"`{sha[:12]}` (rev A), `{'b' * 12}` (rev B)" in t
+
+
 def test_sweep_keeps_what_the_fix_removed(tmp_path, monkeypatch):
     found = {"rev_a": [{"kind": "k", "net": "/A", "refs": ["R1"]},
                        {"kind": "k", "net": "/B", "refs": ["R2"]}],
