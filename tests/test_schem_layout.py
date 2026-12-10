@@ -477,6 +477,36 @@ def test_two_left_pins_that_face_each_other_are_joined_not_labelled_twice():
     assert len(join(_Two("L2", 10), _Two("L3", 18), block=(14, 10))[2]) == 2
 
 
+def test_a_level_stub_steps_off_the_row_when_its_name_would_land_on_the_next_body():
+    # lite-main / rf-plasma: a level pin in a row of level parts; straight out,
+    # its label's text, drawn above the wire, ran over the next part's body
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+
+    def plan(body):
+        dr = sl.Drawing(None, 0)
+        if body:
+            a, b = sl.pos((14, 9)), sl.pos((22, 11))
+            dr.block_box((a[0], a[1], b[0], b[1]))
+        return sl._plan_stub(dr, sl.Net(1), _OnePin(), pin, "label", "AMP_L_INP")
+
+    took = plan(True)
+    assert took[3][0] == "rise"
+    # it steps up or down clear of the body and its name hits nothing
+    assert took[0] == 0.5 and took[2][1] != 10
+    # the same pin with the far side clear stays straight: the riser costs more
+    assert plan(False)[3] is None
+
+
+def test_a_level_labels_scored_box_sits_above_its_wire():
+    # the stub planner scores a net label where KiCad draws its text, above a
+    # level wire; scored centred on the wire it looked clear of a body that
+    # reaches a pitch above the wire
+    at = sl.pos((12, 10))
+    for d in ((1, 0), (-1, 0)):
+        box = sl._name_box("label", "AMP_L_INP", at, d)
+        assert box[3] <= at[1] and box[1] < at[1]
+
+
 def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
     # flex-link: the net's wire left the pin one row up, and its port name's
     # stub then ran out under it, two lines of one net 1.27 mm apart
