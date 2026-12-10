@@ -36,7 +36,9 @@ round, pinned and swept before those rules are:
    (`fetch` upgrades a pre-KiCad-6 board with kicad-cli), where a later
    revision fixes a defect the designer's own errata quote, both revisions
    pinned to a commit, and no repository an earlier round or the training
-   set holds.
+   set holds. `errata_corpus.py known URL...` screens candidates without
+   reading those rounds: it prints `new` or `taken` per URL, matching the
+   repository (a fork or a same-named mirror reads taken), and names no board.
 2. Each goes in the round's own sealed file, `holdout/round-N.yaml`
    (a `holdout:` list), with `swept: {flow: SHA, date, round: N}`, SHA
    being main as it stands, and its defects with the designer's quote,

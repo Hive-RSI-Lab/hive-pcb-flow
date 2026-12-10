@@ -1409,3 +1409,37 @@ def test_listings_training_ids_only(tmp_path, monkeypatch):
         {"id": "t1"}, {"id": "t2"}] if section == "boards" else [{"id": "h"}])
     ec.main(["run", "--listings", "--cache", str(tmp_path)])
     assert ec.LISTINGS == {"t1", "t2"}
+
+
+def test_known_matches_the_repo_not_the_url_text(tmp_path):
+    import yaml
+    m = _training_manifest(tmp_path, ["caught"])
+    d = yaml.safe_load(m.read_text())
+    d["boards"][0]["url"] = "https://github.com/SomeOwner/Held-Board"
+    m.write_text(yaml.safe_dump(d))
+    none = lambda k: None  # noqa: E731
+    same = ["http://github.com/someowner/held-board.git",
+            "https://www.github.com/SomeOwner/Held-Board/",
+            "https://github.com/someowner/held-board/tree/main/hw",
+            "git@github.com:SomeOwner/Held-Board.git",
+            "https://gitlab.com/mirror/held-board",    # a mirror by name
+            "https://github.com/another/held-board"]   # a fork by name
+    assert {v for _, v in ec.known(same, m, forks=none)} == {"taken"}
+    assert ec.known(["https://github.com/other/fresh"], m, forks=none) \
+        == [("https://github.com/other/fresh", "new")]
+    # a renamed fork reads as the repo it came from
+    up = lambda k: "github.com/someowner/held-board"  # noqa: E731
+    assert ec.known(["https://github.com/x/renamed"], m, forks=up)[0][1] == "taken"
+
+
+def test_known_names_no_board(tmp_path, capsys, monkeypatch):
+    import yaml
+    m = _training_manifest(tmp_path, ["caught"])
+    d = yaml.safe_load(m.read_text())
+    d["boards"][0]["url"] = "https://github.com/o/held"
+    m.write_text(yaml.safe_dump(d))
+    monkeypatch.setattr(ec, "_fork_source", lambda k: None)
+    assert ec.main(["known", "https://github.com/o/held", "--manifest", str(m)]) == 0
+    out, err = capsys.readouterr()
+    assert out == "taken https://github.com/o/held\n"
+    assert "t-0" not in out + err and '"t"' not in out + err and err == ""
