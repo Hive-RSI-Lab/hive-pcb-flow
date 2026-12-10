@@ -73,8 +73,9 @@ application circuit is one) and `override_keys:` naming each broken limit.
 3. `scripts/netlist_audit.py --sch kicad/<top>.kicad_sch --constraints
    kicad/constraints.json --decoupling kicad/decoupling.json` when you own
    the root: exit 0 required (missing_net/metadata_mismatch are errors).
-4. `scripts/kc.py netlist kicad/<top>.kicad_sch --out reports/top.net`, then
-   `scripts/check_calcs.py --netlist reports/top.net --decoupling
+4. `scripts/kc.py netlist kicad/<top>.kicad_sch --out kicad/<top>.net` (kicad/, where
+   every later tool and the E2E score look for it), then
+   `scripts/check_calcs.py --netlist kicad/<top>.net --decoupling
    kicad/decoupling.json --require-ledger` when you own the root: no `value_missing`,
    `value_drift` or `margin_negative` error left.
 
