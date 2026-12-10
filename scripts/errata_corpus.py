@@ -282,12 +282,19 @@ def known(urls: list[str], path: Path = MANIFEST,
     board that holds it, so a round's picker can screen candidates without
     reading earlier rounds."""
     held = set()
-    for section in ("boards", "holdout"):
-        for b in _raw(path, section):
-            for u in [b.get("url")] + [(b.get(r) or {}).get("url")
-                                       for r in ("rev_a", "rev_b")]:
-                if u:
-                    held.add(repo_key(u))
+    try:
+        rows = [b for section in ("boards", "holdout")
+                for b in _raw(path, section)]
+    except (SystemExit, yaml.YAMLError):
+        # _raw's message, or the YAML parser's quoted line, can name the
+        # board; a picker must not see it
+        raise SystemExit("known: the manifest or a holdout round file is "
+                         "malformed; ask its maintainer to fix it") from None
+    for b in rows:
+        for u in [b.get("url")] + [(b.get(r) or {}).get("url")
+                                   for r in ("rev_a", "rev_b")]:
+            if u:
+                held.add(repo_key(u))
     names = {k.rsplit("/", 1)[-1] for k in held}
     forks = forks or _fork_source
     out = []
