@@ -137,6 +137,21 @@ phys:
       and USB2514B and their industrial Bi parts. On a downstream port the
       hub's own resistors are the host's pull-downs, so nothing goes outside
       there either (row added 2026-11-13).
+  - name: WCH CH334/CH335 hub (upstream DPU/DMU and downstream DP1-4/DM1-4)
+    match: '^CH33[45]'
+    series_r: none
+    dp_pullup: internal
+    source: >-
+      WCH CH334/335 datasheet V3.0 (wch-ic.com/download/file?id=327,
+      CH334DS1.PDF), section 1: "Built-in 1.5KΩ pull-up resistor on the
+      upstream port, built-in pull-down resistor on the downstream port
+      required for USB Host, streamlined periphery". The datasheet has no
+      sentence on series resistors. Its own schematics (Figures 3-6-1 and
+      3-6-2, and section 6.1's bus-powered CH334R application) run DPU/DMU
+      and DP1-4/DM1-4 straight to the USB connectors with no part between.
+      One datasheet covers the CH334P/F/R/U (and the older S/X/Q/L) and
+      the CH335F, whose port swap doesn't change the pins' needs. Row added
+      2026-12-10 for #1654.
   - name: Microchip USB3320 ULPI hi-speed PHY (USB3320C)
     match: '^USB3320'
     series_r: none

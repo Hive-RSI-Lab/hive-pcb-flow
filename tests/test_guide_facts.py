@@ -337,3 +337,20 @@ def test_part_number_reaches_the_guide(tmp_path, capsys):
     assert payload["part_number"]["pn"] == "PCB-0001-B"
     assert payload["part_number"]["rev"] == "B"
     assert payload["part_number_reason"] is None
+
+
+def test_parts_json_where_lib_pull_writes_it(tmp_path, capsys):
+    """lib_pull and the pipeline write parts/parts.json, not kicad/: the
+    guide still reads the parts from there (#1579), and the quote todo
+    names that file."""
+    ws = make_workspace(tmp_path, with_quote=False)
+    (ws / "parts").mkdir()
+    (ws / "kicad" / "parts.json").rename(ws / "parts" / "parts.json")
+    code, payload = run_main(ws, tmp_path, capsys)
+    assert code == 0, payload
+    row = payload["bom"][0]
+    assert row["jlc_status"] == "basic"
+    assert row["unit_price"] == 0.01
+    assert payload["parts_cost_per_board"] == 0.01
+    quote = next(t for t in payload["todo"] if t["fact"] == "cost estimate")
+    assert "--parts parts/parts.json" in quote["cmd"]
