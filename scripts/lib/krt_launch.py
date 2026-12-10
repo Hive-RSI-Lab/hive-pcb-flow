@@ -134,6 +134,23 @@ def _patch_layer_widths(widths: dict) -> None:
     rules = getattr(design_rules, "DesignRules", None)
     clamp = getattr(rules, "clamp_track_width", None)
     if clamp is None:
+        # 0.24.1 and 0.24.2 build the same per-net map with the clamp
+        # written inline in route.py: nothing to hook, and the flag's width
+        # would win on W's layers with no word. Stop, as a hook that
+        # doesn't match does for --escape-open.
+        try:
+            with open(os.path.join(os.getcwd(), "route.py"),
+                      encoding="utf-8") as fh:
+                inline = "net_layer_widths" in fh.read()
+        except OSError:
+            inline = False
+        if inline:
+            raise SystemExit(
+                "krt_launch --layer-widths: this KRT builds a per-net width "
+                "map (net_layer_widths) but has no "
+                "DesignRules.clamp_track_width to hook (0.24.1/0.24.2), so "
+                "--track-width would beat W's widths: use KRT 0.19.0 or "
+                "0.24.3 and later")
         return
 
     def clamp_w(self, net_id, layer, width):

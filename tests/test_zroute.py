@@ -621,6 +621,34 @@ def test_launcher_widths_win_in_krt_024s_per_net_map(tmp_path):
     assert json.loads(cp.stdout) == [want, want]
 
 
+
+def test_launcher_stops_on_krt_with_inline_clamp(tmp_path):
+    """KRT 0.24.1/0.24.2 build net_layer_widths with the clamp inline in
+    route.py and no DesignRules.clamp_track_width: the launcher stops rather
+    than let --track-width beat W's widths unseen. A design_rules with no
+    clamp and no such map (nothing to beat W) runs as before."""
+    import subprocess
+    (tmp_path / "routing_config.py").write_text(
+        "from dataclasses import dataclass, field\n"
+        "@dataclass\nclass GridRouteConfig:\n"
+        "    track_width: float = 0.2\n"
+        "    layer_widths: dict = field(default_factory=dict)\n",
+        encoding="utf-8")
+    (tmp_path / "design_rules.py").write_text(
+        "class DesignRules:\n    pass\n", encoding="utf-8")
+    (tmp_path / "route_x.py").write_text("print('ran')\n", encoding="utf-8")
+    w = tmp_path / "w.json"
+    w.write_text('{"In2.Cu": 0.1194}', encoding="utf-8")
+    cmd = [sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"),
+           "--layer-widths", str(w), "route_x.py"]
+    cp = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True)
+    assert cp.returncode == 0 and cp.stdout.strip() == "ran", cp.stderr
+    (tmp_path / "route.py").write_text(
+        "_per_net_explicit = {}\nnet_layer_widths = {}\n", encoding="utf-8")
+    cp = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True)
+    assert cp.returncode != 0 and "ran" not in cp.stdout
+    assert "clamp_track_width" in cp.stderr and "0.24.3" in cp.stderr
+
 # ------------------------------------------------------------ live
 
 def _drc(pcb: Path) -> dict:
@@ -672,6 +700,8 @@ def test_live_route_critical_pair_l1_l3_drc_clean(tmp_path):
     # --same-net-pad-clearance)
     layers = facts["impedance"]["layers"]
     assert "In2.Cu" in layers
+    if not (env.find_krt() / "design_rules.py").exists():   # KRT 0.19
+        assert "F.Cu" in layers, layers
     for lay, row in layers.items():
         assert row["zdiff_ohm"] == pytest.approx(100, rel=0.10), (lay, row)
 
