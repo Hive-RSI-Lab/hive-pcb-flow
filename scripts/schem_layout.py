@@ -1900,6 +1900,10 @@ def _drop_crossed_names(dr: Drawing, net: Net) -> None:
             continue
         if meet in _wired_from(dr, net, a):
             continue        # one stub bent round: its name is the only one it has
+        island = _wired_from(dr, net, meet)
+        if not any(x is not lab and x["kind"] == "label" and x["name"] == name
+                   and cell(x["at"]) in island for x in dr.labels):
+            continue        # the riser has no name of its own: dropping this one splits the net
         dr.labels.remove(lab)
         lifted = label_text_box(name, lab["at"], lab["just"], False)
         if lifted in dr.fixed_text:
