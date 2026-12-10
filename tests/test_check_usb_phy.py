@@ -241,6 +241,26 @@ def test_typec_dp_pins_not_joined_fail(tmp_path):
     assert _kinds(p) == ["usb_c_orientation"]
 
 
+def test_power_only_typec_is_not_one_way_up(tmp_path):
+    """#1573: a PD sink with all four D+/D- pins unconnected carries no
+    data, so the join rule has nothing to judge; one side wired still
+    fails."""
+    comps, nets = _typec()
+    del comps["U8"]
+    del nets["/USB_DP"], nets["/USB_DM"]
+    for pin, name in (("A6", "DP1"), ("B6", "DP2"), ("A7", "DN1"),
+                      ("B7", "DN2")):
+        nets[f"unconnected-(J1-{name}-Pad{pin})"] = [
+            ("J1", pin, f"{name}_{pin}")]
+    assert _kinds(_run(tmp_path, comps, nets)) == []
+    # planted twin: A6/A7 wired to a PHY, B6/B7 left open
+    comps["U8"] = "CH340B"
+    del nets["unconnected-(J1-DP1-PadA6)"], nets["unconnected-(J1-DN1-PadA7)"]
+    nets["/USB_DP"] = [("J1", "A6", "DP1_A6"), ("U8", "5", "UD+_5")]
+    nets["/USB_DM"] = [("J1", "A7", "DN1_A7"), ("U8", "6", "UD-_6")]
+    assert _kinds(_run(tmp_path, comps, nets)) == ["usb_c_orientation"] * 2
+
+
 def test_cypd3177_is_its_own_rd(tmp_path):
     """Infineon 002-25383 Table 15: Rd and the dead-battery Rd are inside."""
     assert _kinds(_run(tmp_path, *_typec("CYPD3177-24LQXQ", rd=None))) == []
@@ -317,6 +337,28 @@ def test_hub_ports_on_a_dual_usba_are_read_port_by_port(tmp_path):
     assert p["violations"][0]["refs"] == ["R1", "U1"]
     p = _run(tmp_path, *_dual_usba(pullup={"D-2": ("R4", "1k5")}))
     assert _kinds(p) == ["usb_dm_pullup"]
+
+
+def test_ch334_hub_needs_nothing_outside_on_either_side(tmp_path):
+    """CH334/335 datasheet V3.0: the hub has its own 1.5 k upstream
+    pull-up and downstream pull-downs, and WCH's schematics put nothing
+    on DPU/DMU or DP1-4/DM1-4 (#1654). CH334P pins: DMU 11, DPU 12, DM1 9,
+    DP1 10."""
+    up = ("CH334P", ("12", "DPU_12"), ("11", "DMU_11"))
+    p = _run(tmp_path, *_micro(*up))
+    assert _kinds(p) == []
+    p = _run(tmp_path, *_micro(*up, series={"D+": ("R1", "22R"),
+                                            "D-": ("R2", "22R")}))
+    assert _kinds(p) == ["usb_series_r_unwanted"] * 2
+    assert "CH334DS1" in p["violations"][0]["msg"]
+    p = _run(tmp_path, *_micro(*up, pullup=("R3", "1k5")))
+    assert _kinds(p) == ["usb_dp_pullup_extra"]
+    down = ("CH334P", ("10", "DP1_10"), ("9", "DM1_9"))
+    assert _kinds(_run(tmp_path, *_micro(*down))) == []
+    # CH335F shares the datasheet; CH330 is another part
+    assert _kinds(_run(tmp_path, *_micro("CH335F", *up[1:]))) == []
+    assert _kinds(_run(tmp_path, *_micro("CH330N", *up[1:]))) == [
+        "usb_phy_unknown"]
 
 
 def test_a_dual_usba_is_not_a_typec_receptacle(tmp_path):
