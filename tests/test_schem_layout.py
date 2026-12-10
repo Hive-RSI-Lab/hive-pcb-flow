@@ -845,3 +845,33 @@ def test_a_wire_routed_after_a_label_keeps_off_its_letters():
     assert all(c[1] == 7 for c in path)
     _dr, path = route("hierarchical_label", 9)
     assert all(c[1] == 9 for c in path)
+
+
+def test_a_long_name_keeps_its_room_as_far_as_it_reaches():
+    # bldc-drive's MCU_NRST pin missed the router; its name, placed after
+    # every wire, reached 10 cells out, but the room in front of the pin
+    # stopped at 8 and another net's upright wire was routed through cell 9
+    from types import SimpleNamespace as NS
+
+    def reach(name=None, rail=False):
+        net = sl.Net(5)
+        if name:
+            net.locals.append(name)
+        net.rail = rail
+        pin = sl.Pin("1", "~", "passive", 0, 0, 0, 0, False)
+        sym = NS(ref="U1", is_power=False, placed=True, visible_pins=lambda: [pin],
+                 pin_page=lambda p: sl.pos((10, 10)), key=lambda: "U1",
+                 pin_out=lambda p: (1, 0))
+        sheet = NS(syms=[sym], pin_net={("U1", "1"): net})
+        dr = sl.Drawing(None, 0)
+        sl._reserve_pins(dr, sheet)
+        return max(c[0] for c, nid in dr.fronts.items() if nid == 5) - 10
+
+    # planted: the room runs out to where the name ends, past the usual 8
+    assert reach("MCU_NRST") == 10
+    # twins: a short name, a rail and a net with no name keep the usual
+    # room; a very long name stops at the cap
+    assert reach("EN") == sl.NAME_ROOM[1]
+    assert reach("MCU_NRST", rail=True) == sl.NAME_ROOM[1]
+    assert reach() == sl.NAME_ROOM[1]
+    assert reach("ADC_REFERENCE_BUFFER_OUTPUT") == sl.NAME_REACH_MAX
