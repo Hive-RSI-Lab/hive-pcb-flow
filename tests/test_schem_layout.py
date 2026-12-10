@@ -380,6 +380,54 @@ def test_a_power_name_near_a_label_stays_off_a_wire_and_is_boxed_by_its_ink():
     assert abs(box[2] - (123.19 + sl.INK_PEN / 2)) < 1e-9
 
 
+class _Switch(sl.Sym):
+    """usb-buck's tactile switch SW1 at (162.56, 86.36): four pins 3.81 long,
+    two along its top edge, two lower, all with their numbers printed."""
+
+    def __init__(self, shown=True, outside=False):
+        self.ref, self.value, self.uuid, self.unit = "SW1", "SW", "u-sw1", 1
+        self.at, self.new_at, self.mirror, self.geo = (162.56, 86.36, 0.0), None, None, None
+        self.is_power = self.is_flag = False
+        self.numbers_shown, self.names_outside = shown, outside
+        self.pins = [sl.Pin("1", "1", "passive", -6.35, 1.27, 0.0, 0, False, 3.81),
+                     sl.Pin("2", "2", "passive", 6.35, 1.27, 180.0, 0, False, 3.81),
+                     sl.Pin("3", "3", "passive", 6.35, -3.81, 180.0, 0, False, 3.81),
+                     sl.Pin("4", "4", "passive", -6.35, -3.81, 0.0, 0, False, 3.81)]
+
+    def body_box(self, at=None):
+        return (156.21, 85.09, 168.91, 90.17)
+
+
+def test_a_parts_name_keeps_off_its_own_pin_numbers():
+    # usb-buck mcu: SW1's reference went to its usual spot just above the
+    # body, where KiCad prints pin 1's and 2's numbers over their lines;
+    # the layout didn't count the numbers as there, so the name sat on "1"
+    def settle(sw):
+        fields = {sw.uuid: None}
+        sl._settle_text(sl.Drawing(None, 0), fields, [sw])
+        return fields[sw.uuid]["Reference"]
+
+    usual = sl._field_spots(_Switch())["Reference"]
+    # where kicad-cli draws "1": 83.22 to 84.65 over the line at 85.09
+    one = sl.pin_number_boxes(_Switch())[0]
+    assert abs(one[0] - 157.43) < 0.1 and abs(one[2] - 158.8) < 0.1
+    assert one[1] < 83.4 and 84.4 < one[3] < 85.09
+    # planted: the name moves off the numbers
+    ref = settle(_Switch())
+    assert ref != usual
+    ob = sl.Boxes()
+    for b in sl.pin_number_boxes(_Switch()):
+        ob.add(b)
+    assert ob.hits(sl.text_box("SW1", ref[:2], ref[2])) == 0
+    # twins the old code got right, which counting numbers could break:
+    # numbers hidden, nothing printed, the usual spot as ever
+    assert sl.pin_number_boxes(_Switch(shown=False)) == []
+    assert settle(_Switch(shown=False)) == usual
+    # names over the line put the numbers under it, inside the body
+    assert all(b[1] > 85.09 for b in sl.pin_number_boxes(_Switch(outside=True)))
+    assert settle(_Switch(outside=True)) == usual
+
+
 def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
     # flex-link: the net's wire left the pin one row up, and its port name's
     # stub then ran out under it, two lines of one net 1.27 mm apart

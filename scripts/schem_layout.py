@@ -177,12 +177,13 @@ def q(s: str) -> str:
 # ---------------------------------------------------------------------- parse
 
 class Pin:
-    __slots__ = ("num", "name", "type", "lx", "ly", "ang", "unit", "hidden")
+    __slots__ = ("num", "name", "type", "lx", "ly", "ang", "unit", "hidden", "length")
 
-    def __init__(self, num, name, typ, lx, ly, ang, unit, hidden):
+    def __init__(self, num, name, typ, lx, ly, ang, unit, hidden, length=2.54):
         self.num, self.name, self.type = num, name, typ
         self.lx, self.ly, self.ang = lx, ly, ang
         self.unit, self.hidden = unit, hidden
+        self.length = length
 
 
 def _lib_pins(sym) -> list[Pin]:
@@ -200,13 +201,27 @@ def _lib_pins(sym) -> list[Pin]:
             at = sr._nums(sr._kid(p, "at"))
             nm = sr._kid(p, "name")
             no = sr._kid(p, "number")
+            ln = sr._kid(p, "length")
             hidden = sr._yes(p, "hide") or any(
                 sr._tok(x) == "hide" for x in p[1:] if not isinstance(x, list))
             out.append(Pin(str(sr._tok(no[1])) if no else "?",
                            str(sr._tok(nm[1])) if nm else "",
                            str(sr._tok(p[1])), at[0], at[1],
-                           at[2] if len(at) > 2 else 0.0, unit, hidden))
+                           at[2] if len(at) > 2 else 0.0, unit, hidden,
+                           sr._nums(ln)[0] if ln is not None else 2.54))
     return out
+
+
+def _pin_text_style(sym) -> tuple[bool, bool]:
+    """(numbers shown, names drawn outside the body) for a library symbol.
+    A names offset of 0 puts the name over the pin line and the number under it."""
+    pn = sr._kid(sym, "pin_numbers")
+    shown = not (pn is not None and (sr._yes(pn, "hide") or any(
+        sr._tok(x) == "hide" for x in pn[1:] if not isinstance(x, list))))
+    pm = sr._kid(sym, "pin_names")
+    off = sr._kid(pm, "offset") if pm is not None else None
+    outside = off is not None and abs(sr._nums(off)[0]) < 1e-6
+    return shown, outside
 
 
 class Sym:
@@ -237,6 +252,7 @@ class Sym:
         self.placed = False
         self.is_power = self.lib_id.startswith("power:") or self.ref.startswith(("#PWR", "#FLG"))
         self.is_flag = self.is_power and "PWR_FLAG" in self.lib_id
+        self.numbers_shown, self.names_outside = True, False
 
     def key(self):
         return (self.ref, self.unit)
@@ -300,9 +316,10 @@ class Sheet:
         self.text = self.path.read_text(encoding="utf-8")
         self.root = sexpdata.loads(self.text)
         block = sr._kid(self.root, "lib_symbols")
-        libs_pins = {}
+        libs_pins, styles = {}, {}
         for s in (sr._kids(block, "symbol") if block else []):
             libs_pins[str(sr._tok(s[1]))] = _lib_pins(s)
+            styles[str(sr._tok(s[1]))] = _pin_text_style(s)
         self.geo = sr.parse_lib_symbols(self.root)
         top = next(forms(self.text))
         self.body = (top[1] + 1, top[2] - 1)
@@ -312,6 +329,8 @@ class Sheet:
         if len(raw_syms) != len(sym_texts):
             raise LayoutError("symbol forms don't line up")
         self.syms = [Sym(r, t, libs_pins, self.geo) for r, t in zip(raw_syms, sym_texts)]
+        for s in self.syms:
+            s.numbers_shown, s.names_outside = styles.get(s.lib_id, (True, False))
         self.wires = [sr._pts(w) for w in sr._kids(self.root, "wire")]
         self.has_sheets = bool(sr._kids(self.root, "sheet"))
         self.has_bus = bool(sr._kids(self.root, "bus"))
@@ -661,6 +680,32 @@ def label_text_box(s: str, at, justify: str, vertical: bool) -> tuple:
     if vertical:
         return text_box(s, (x - LABEL_LIFT, y), justify, True)
     return text_box(s, (x, y - LABEL_LIFT), justify)
+
+
+PIN_NUM_LIFT = 1.16     # a pin's number sits this far off its line, centre to line
+
+
+def pin_number_boxes(s: Sym) -> list[tuple]:
+    """Where KiCad prints each pin's number: halfway along the pin, over a
+    level pin or left of an upright one (under or right when the names sit
+    outside). Measured off a drawn switch, the "1" runs 0.44 to 1.87 mm over
+    its line. The layout didn't know the number was there, so a switch's
+    reference set just above its top pins was printed across their numbers."""
+    if s.is_power or not s.numbers_shown or passive_like(s):
+        return []
+    out = []
+    side = -1 if not s.names_outside else 1
+    for p in s.pins:
+        if p.hidden or p.length <= 0:
+            continue
+        tx, ty = s.pin_page(p)
+        dx, dy = s.pin_out(p)
+        mx, my = tx - dx * p.length / 2, ty - dy * p.length / 2
+        if dy == 0:
+            out.append(text_box(p.num, (mx, my + side * PIN_NUM_LIFT), None))
+        else:
+            out.append(text_box(p.num, (mx + side * PIN_NUM_LIFT, my), None, True))
+    return out
 
 
 def _power_points_down(proto: Sym) -> bool:
@@ -2135,6 +2180,8 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
     ob = Boxes()
     for s in placed:
         ob.add(tuple(s.body_box()))
+        for box in pin_number_boxes(s):
+            ob.add(box)
     for box in dr.power_boxes + dr.fixed_text:
         ob.add(box)
     for steps in dr.wires.values():
