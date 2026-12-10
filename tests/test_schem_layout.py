@@ -277,6 +277,9 @@ def test_a_wire_keeps_out_of_another_pins_name_room():
 class _OnePin:
     ref = "U1"
 
+    def key(self):
+        return "U1"
+
     def pin_out(self, p):
         return (1, 0)
 
@@ -426,6 +429,52 @@ def test_a_parts_name_keeps_off_its_own_pin_numbers():
     # names over the line put the numbers under it, inside the body
     assert all(b[1] > 85.09 for b in sl.pin_number_boxes(_Switch(outside=True)))
     assert settle(_Switch(outside=True)) == usual
+
+
+class _Two(sl.Sym):
+    """A two-pin part lying level at cell (x, y): pin 1 leaves left, 2 right."""
+
+    def __init__(self, ref, x, y=10):
+        self.ref, self.unit, self.x, self.y = ref, 1, x, y
+        self.pins = [sl.Pin("1", "1", "passive", 0, 0, 0, 0, False),
+                     sl.Pin("2", "2", "passive", 0, 0, 0, 0, False)]
+
+    def key(self):
+        return self.ref
+
+    def pin_out(self, p):
+        return (-1, 0) if p.num == "1" else (1, 0)
+
+    def pin_page(self, p):
+        return sl.pos((self.x - 2 if p.num == "1" else self.x + 2, self.y))
+
+
+def test_two_left_pins_that_face_each_other_are_joined_not_labelled_twice():
+    # rf-plasma match: L2 and L3 lie in a row and the router left M_LS2's two
+    # pins between them; each got a stub, the stubs met on one cell and two
+    # M_LS2 labels were drawn there, one running over L3's body
+    def join(a, b, others=0, block=None):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        net.locals = ["M_LS2"]
+        net.pins = [(a, a.pins[1]), (b, b.pins[0])]
+        net.pins += [(_Two(f"X{i}", 40 + 6 * i), _Two("X", 0).pins[0]) for i in range(others)]
+        if block:
+            dr.blocked[block] = "body"
+        left = sl._join_facing(dr, net, list(net.pins[:2]))
+        return dr, net, left
+
+    # planted: the pair is the whole net, one wire and one name on it
+    dr, net, left = join(_Two("L2", 10), _Two("L3", 18))
+    assert left == []
+    assert net.anchored and [x["name"] for x in dr.labels] == ["M_LS2"]
+    # an island of a bigger net keeps one stub to carry the name, not two
+    dr, net, left = join(_Two("L2", 10), _Two("L3", 18), others=1)
+    assert len(left) == 1 and dr.labels == []
+    # twins the old code got right, which joining could break: pins out of
+    # line, or with a part's body between, still get a stub each
+    assert len(join(_Two("L2", 10), _Two("L3", 18, y=12))[2]) == 2
+    assert len(join(_Two("L2", 10), _Two("L3", 18), block=(14, 10))[2]) == 2
 
 
 def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
