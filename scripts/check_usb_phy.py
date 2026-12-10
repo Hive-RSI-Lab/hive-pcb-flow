@@ -54,7 +54,8 @@ Findings:
                          footprint shorts the pair)
   usb_c_orientation      error: a USB-C receptacle's (a connector with CC
                          pins) two D+ (or D-) pins aren't joined, so the
-                         device works one way up only
+                         device works one way up only (a power-only
+                         port, all four left open, is not judged)
   usb_cc_rd_missing      error: a sink's CC pin with no Rd at all (no VBUS
                          from a C-to-C cable)
   usb_cc_rd_value        error: CC's total Rd outside 5.1 k +/-20% (two Rd
@@ -257,16 +258,26 @@ def connectors(board: Board) -> dict:
     return out
 
 
+def _pin_open(board, ref, pin) -> bool:
+    g = board.net(ref, pin)
+    return board.unconnected(g) or all(
+        r == ref for r, _ in board.nodes.get(g, []))
+
+
 def check_orientation(board, bg, ref, c) -> list:
     viols = []
+    data = c["dp"] + c["dm"]
+    if data and all(_pin_open(board, ref, p) for p in data):
+        # A power-only receptacle (PD over CC, issue #1573): no D+/D- pin
+        # reaches a net, so no data path works only one way up.
+        return viols
     for key, what in (("dp", "D+"), ("dm", "D-")):
         if len(c[key]) < 2:
             continue
         groups = {p: board.net(ref, p) for p in c[key]}
         if len(set(groups.values())) < 2:
             continue
-        open_ = [p for p, g in groups.items() if board.unconnected(g)
-                 or all(r == ref for r, _ in board.nodes.get(g, []))]
+        open_ = [p for p in groups if _pin_open(board, ref, p)]
         if not open_:
             continue
         viols.append(checklib.violation(
