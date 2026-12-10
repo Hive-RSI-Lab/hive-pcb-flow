@@ -9,6 +9,9 @@ what the layout code thinks it placed. Counts per sheet:
   text_wire   a wire runs through a word
   text_part   a word sits on a two-pin part's body
   close_wires two parallel wires less than MIN_PITCH apart
+  not_upright a transistor drawn against the current: an N part's drain or
+              collector below its source or emitter, a P part's above
+              (dual parts and box symbols are not judged)
 
 Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
   0 = measured, and within --max-* if any were given
@@ -265,16 +268,18 @@ def measure(sch: Path, cli: str) -> dict:
     tp = [w[4] for w in ws if any(_hit(w, b) for b in bodies)]
     tw = text_wire(ws, segs)
     cw = close_wires(segs)
+    nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
     return {"words": len(ws), "text_text": len(tt), "text_wire": len(tw), "text_part": len(tp),
-            "close_wires": len(cw), "examples": {"text_text": tt[:8], "text_wire": tw[:8],
-                                                 "text_part": tp[:8], "close_wires": cw[:6]}}
+            "close_wires": len(cw), "not_upright": len(nu),
+            "examples": {"text_text": tt[:8], "text_wire": tw[:8],
+                         "text_part": tp[:8], "close_wires": cw[:6], "not_upright": nu[:8]}}
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sch", required=True, type=Path)
     ap.add_argument("--out", type=Path)
-    for k in ("text-text", "text-wire", "text-part", "close-wires"):
+    for k in ("text-text", "text-wire", "text-part", "close-wires", "not-upright"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -286,7 +291,8 @@ def main(argv=None) -> int:
         for f in sl.sheet_files(a.sch):
             res["sheets"][f.name] = measure(f, cli)
         tot = {k: sum(s[k] for s in res["sheets"].values())
-               for k in ("words", "text_text", "text_wire", "text_part", "close_wires")}
+               for k in ("words", "text_text", "text_wire", "text_part", "close_wires",
+                         "not_upright")}
         res["total"] = tot
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"error": str(e)}))
@@ -297,7 +303,8 @@ def main(argv=None) -> int:
     else:
         print(text)
     over = [k for k, lim in (("text_text", a.max_text_text), ("text_wire", a.max_text_wire),
-                             ("text_part", a.max_text_part), ("close_wires", a.max_close_wires))
+                             ("text_part", a.max_text_part), ("close_wires", a.max_close_wires),
+                             ("not_upright", a.max_not_upright))
             if lim is not None and tot[k] > lim]
     return 1 if over else 0
 
