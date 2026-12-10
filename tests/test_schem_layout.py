@@ -231,6 +231,119 @@ def test_a_part_text_goes_round_what_is_already_there():
     assert box.hits((1.0, 5.0, 2.0, 6.0)) == 0
 
 
+def _fets(tmp_path: Path) -> Path:
+    """A low-side N switch turned upside down, a high-side P switch as the
+    library draws it (drain up, so upside down too), and an N switch upright."""
+    s = schlib.Sheet("fets")
+    s.add_component("Device:Q_NMOS", "Q1", "2N7002", (76.2, 76.2), rotation=180)
+    s.wire_pins("Q1", {"G": "DRV", "S": "GND", "D": "LOAD"})
+    s.add_component("Device:Q_PMOS", "Q2", "AO3401", (127.0, 76.2))
+    s.wire_pins("Q2", {"G": "EN_N", "S": "+5V", "D": "OUT"})
+    s.add_component("Device:Q_NMOS", "Q3", "2N7002", (177.8, 76.2))
+    s.wire_pins("Q3", {"G": "DRV2", "S": "GND", "D": "LOAD2"})
+    s.add_component("Device:R", "R1", "10k", (76.2, 127.0))
+    s.wire_pins("R1", {"1": "LOAD", "2": "+5V"})
+    s.add_component("Device:R", "R2", "10k", (127.0, 127.0))
+    s.wire_pins("R2", {"1": "OUT", "2": "GND"})
+    s.add_component("Device:R", "R3", "10k", (177.8, 127.0))
+    s.wire_pins("R3", {"1": "LOAD2", "2": "+5V"})
+    s.power_flag("GND", (25.4, 152.4), sym="power:GND")
+    s.power_flag("+5V", (50.8, 152.4), sym="power:+5V")
+    return s.save(tmp_path, readable=False)
+
+
+def test_transistors_are_drawn_upright(tmp_path):
+    path = _fets(tmp_path)
+    old = sl.Sheet(path)
+    q = {s.ref: s for s in old.syms if s.ref.startswith("Q")}
+    assert sl.q_upright(q["Q1"], q["Q1"].at) is False
+    assert sl.q_upright(q["Q2"], q["Q2"].at) is False
+    assert sl.q_upright(q["Q3"], q["Q3"].at) is True
+    text, _report, _ = sl.redraw(old)    # self-checks the partition
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    new = {s.ref: s for s in sl.Sheet(out).syms if s.ref.startswith("Q")}
+    for ref in ("Q1", "Q2", "Q3"):
+        assert sl.q_upright(new[ref], new[ref].at) is True, ref
+        gate = sl.q_pins(new[ref])["ctl"][0]
+        assert new[ref].pin_out(gate, new[ref].at) == (-1, 0), ref   # gate still on the left
+    assert new["Q2"].mirror == "x"       # a P part comes upright by a flip, not a half turn
+    # one already upright keeps its turn and flip
+    assert new["Q3"].at[2] == q["Q3"].at[2] and new["Q3"].mirror == q["Q3"].mirror
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_kicad_agrees_a_flipped_transistor_keeps_its_nets(tmp_path):
+    path = _fets(tmp_path)
+    before = sl.netlist(path)
+    report, code = sl.run(path)
+    assert code == 0, report
+    assert report["sheets"][path.name]["status"] == "redrawn"
+    assert sl.netlist(path) == before
+
+
+def test_only_transistors_are_judged(tmp_path):
+    sheet = sl.Sheet(_fets(tmp_path))
+    r1 = next(s for s in sheet.syms if s.ref == "R1")
+    assert sl.q_pins(r1) is None and sl.q_upright(r1, r1.at) is None
+
+
+def _type3_pdf(path: Path, order: str) -> Path:
+    """A one-page PDF in kicad-cli's shape: a Type 3 font whose glyph codes
+    follow `order` (first use), then "AB" drawn at (100, 700) in it."""
+    glyph = {"A": (600, "0 0 500 700"), "B": (1200, "0 -200 1100 900")}
+    names = " ".join(f"/g{i + 1}" for i in range(len(order)))
+    widths = " ".join(str(glyph[c][0]) for c in order)
+    procs = " ".join(f"/g{i + 1} {7 + i} 0 R" for i in range(len(order)))
+    cmap = "".join(f"<{i + 1:02X}> <{ord(c):04X}>\n" for i, c in enumerate(order))
+    cmap = f"begincmap\n{len(order)} beginbfchar\n{cmap}endbfchar\nendcmap"
+    codes = "".join(f"\\{order.index(c) + 1:03o}" for c in "AB")
+    page = f"q 1 0 0 1 100 700 cm BT /F1 20 Tf ({codes}) Tj ET Q"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 900] "
+            "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            f"<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 1100 900] "
+            f"/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 1 /LastChar {len(order)} "
+            f"/Widths [{widths}] /Encoding << /Type /Encoding /Differences [1 {names}] >> "
+            f"/CharProcs << {procs} >> /ToUnicode 6 0 R >>",
+            f"<< /Length {len(page)} >>\nstream\n{page}\nendstream",
+            f"<< /Length {len(cmap)} >>\nstream\n{cmap}\nendstream"]
+    for c in order:
+        d = f"{glyph[c][0]} 0 {glyph[c][1]} d1 0 0 m 10 10 l S"
+        objs.append(f"<< /Length {len(d)} >>\nstream\n{d}\nendstream")
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += "".join(f"{o:010d} 00000 n \n" for o in offs).encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    path.write_bytes(out)
+    return path
+
+
+def test_a_words_box_is_its_ink_whatever_order_the_font_subset_took(tmp_path):
+    # poppler sized a Type 3 font from its first glyph's width, so the same
+    # word got a taller box when another glyph came first in the subset
+    import schem_lint as sl_
+    sl_.FRAME, frame = 0.0, sl_.FRAME
+    try:
+        a = sl_.words(_type3_pdf(tmp_path / "a.pdf", "AB"))
+        b = sl_.words(_type3_pdf(tmp_path / "b.pdf", "BA"))
+    finally:
+        sl_.FRAME = frame
+    assert [w[4] for w in a] == ["AB"]
+    assert a == b
+    mm = 25.4 / 72
+    x0, y0, x1, y1, _ = a[0]
+    # A's ink starts at the origin; B's runs from 4 pt below the baseline to
+    # 18 pt above, at 20 pt: x from 100, B starting one A-advance (12 pt) on
+    assert (round(x0 / mm, 3), round(x1 / mm, 3)) == (100.0, 112 + 22.0)
+    assert (round(900 - y1 / mm, 3), round(900 - y0 / mm, 3)) == (700 - 4.0, 700 + 18.0)
+
+
 def test_a_port_name_is_not_laid_along_its_own_wire():
     # a port name is drawn in line with its stub, so on a wire its own net
     # already has the line runs through the letters; a label reads above it
@@ -300,63 +413,7 @@ def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
         assert sl._worse_than_old(plan, old) == beside
 
 
-def _type3_pdf(path: Path, order: str) -> Path:
-    """A one-page PDF in kicad-cli's shape: a Type 3 font whose glyph codes
-    follow `order` (first use), then "AB" drawn at (100, 700) in it."""
-    glyph = {"A": (600, "0 0 500 700"), "B": (1200, "0 -200 1100 900")}
-    names = " ".join(f"/g{i + 1}" for i in range(len(order)))
-    widths = " ".join(str(glyph[c][0]) for c in order)
-    procs = " ".join(f"/g{i + 1} {7 + i} 0 R" for i in range(len(order)))
-    cmap = "".join(f"<{i + 1:02X}> <{ord(c):04X}>\n" for i, c in enumerate(order))
-    cmap = f"begincmap\n{len(order)} beginbfchar\n{cmap}endbfchar\nendcmap"
-    codes = "".join(f"\\{order.index(c) + 1:03o}" for c in "AB")
-    page = f"q 1 0 0 1 100 700 cm BT /F1 20 Tf ({codes}) Tj ET Q"
-    objs = ["<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 900] "
-            "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-            f"<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 1100 900] "
-            f"/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 1 /LastChar {len(order)} "
-            f"/Widths [{widths}] /Encoding << /Type /Encoding /Differences [1 {names}] >> "
-            f"/CharProcs << {procs} >> /ToUnicode 6 0 R >>",
-            f"<< /Length {len(page)} >>\nstream\n{page}\nendstream",
-            f"<< /Length {len(cmap)} >>\nstream\n{cmap}\nendstream"]
-    for c in order:
-        d = f"{glyph[c][0]} 0 {glyph[c][1]} d1 0 0 m 10 10 l S"
-        objs.append(f"<< /Length {len(d)} >>\nstream\n{d}\nendstream")
-    out, offs = b"%PDF-1.4\n", []
-    for i, o in enumerate(objs, 1):
-        offs.append(len(out))
-        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
-    xref = len(out)
-    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
-    out += "".join(f"{o:010d} 00000 n \n" for o in offs).encode()
-    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-    path.write_bytes(out)
-    return path
-
-
-def test_a_words_box_is_its_ink_whatever_order_the_font_subset_took(tmp_path):
-    # poppler sized a Type 3 font from its first glyph's width, so the same
-    # word got a taller box when another glyph came first in the subset
-    import schem_lint as sl_
-    sl_.FRAME, frame = 0.0, sl_.FRAME
-    try:
-        a = sl_.words(_type3_pdf(tmp_path / "a.pdf", "AB"))
-        b = sl_.words(_type3_pdf(tmp_path / "b.pdf", "BA"))
-    finally:
-        sl_.FRAME = frame
-    assert [w[4] for w in a] == ["AB"]
-    assert a == b
-    mm = 25.4 / 72
-    x0, y0, x1, y1, _ = a[0]
-    # A's ink starts at the origin; B's runs from 4 pt below the baseline to
-    # 18 pt above, at 20 pt: x from 100, B starting one A-advance (12 pt) on
-    assert (round(x0 / mm, 3), round(x1 / mm, 3)) == (100.0, 112 + 22.0)
-    assert (round(900 - y1 / mm, 3), round(900 - y0 / mm, 3)) == (700 - 4.0, 700 + 18.0)
-
-
-def _fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
+def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
     """Three 2N7002s far apart, gate and source nets as given, with a
     resistor and a regulator between them: a hand drawing that scatters them."""
     s = schlib.Sheet("fets")
@@ -378,7 +435,7 @@ def _fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0,
 
 def test_pair_split_counts_each_break_in_a_matched_group_once(tmp_path):
     import schem_lint
-    path = _fets(tmp_path, [("CTL", "COM")] * 3)
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3)
     # three parts, two breaks, each named by the nearest two across it
     assert [b[:2] for b in schem_lint.pair_split([path])] == [("Q1", "Q3"), ("Q2", "Q3")]
 
@@ -386,21 +443,21 @@ def test_pair_split_counts_each_break_in_a_matched_group_once(tmp_path):
 def test_pair_split_leaves_unrelated_or_rail_sourced_fets_alone(tmp_path):
     import schem_lint
     # three unrelated switches, and a mirror's shared gate over ground
-    assert schem_lint.pair_split([_fets(tmp_path / "a", [(f"CTL{i}", f"COM{i}") for i in (1, 2, 3)])]) == []
-    assert schem_lint.pair_split([_fets(tmp_path / "b", [("BIAS", "GND")] * 3)]) == []
+    assert schem_lint.pair_split([_pair_fets(tmp_path / "a", [(f"CTL{i}", f"COM{i}") for i in (1, 2, 3)])]) == []
+    assert schem_lint.pair_split([_pair_fets(tmp_path / "b", [("BIAS", "GND")] * 3)]) == []
 
 
 def test_pair_split_takes_a_part_between_as_a_break(tmp_path):
     import schem_lint
     # Q1 and Q2 near, but R1 drawn in the gap between them
-    path = _fets(tmp_path, [("CTL", "COM")] * 3, at=((88.9, 101.6), (114.3, 101.6), (101.6, 50.8)))
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3, at=((88.9, 101.6), (114.3, 101.6), (101.6, 50.8)))
     assert ("Q1", "Q2", "parts between") in schem_lint.pair_split([path])
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
 def test_the_redraw_keeps_matched_fets_together(tmp_path, monkeypatch):
     import schem_lint
-    path = _fets(tmp_path, [("CTL", "COM")] * 3)
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3)
     assert schem_lint.pair_split([path])
     before = sl.netlist(path)
     # without grouping, the redraw draws a part between two of them
