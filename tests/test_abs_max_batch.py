@@ -626,3 +626,27 @@ def test_batch_work_dir_still_finds_the_other_revision(tmp_path, monkeypatch):
     assert "--other-pcb" in args
     assert args[args.index("--other-repo") + 1] == str(
         ec.repo_dir(cache, b, "rev_b"))
+
+
+@pytest.mark.parametrize("mod", ["abs_max_batch", "land_batch"])
+def test_batch_refuses_a_set_none_of_whose_revisions_is_fetched(
+        tmp_path, monkeypatch, capsys, mod):
+    """Run before the boards are fetched, a batch read 0 parts, wrote an
+    empty report and exited 0, so the sweep after it ran without the
+    ratings or pad data and said nothing. It now stops and says to fetch
+    first, and writes no report; one fetched revision is enough to run."""
+    m = __import__(mod)
+    board = {"id": "b1", "commit": "a" * 40,
+             "rev_a": {"path": "a"}, "rev_b": {"path": "b"}}
+    monkeypatch.setattr(amb, "set_boards", lambda man, rnd, sealed: [board])
+    monkeypatch.setattr(ec, "holdout_rounds", lambda man: {})
+    cache = tmp_path / "cache"
+    assert m.main(["--cache", str(cache)]) == 2
+    err = capsys.readouterr().err
+    assert "none of the set's 2 revisions is fetched" in err
+    assert "errata_corpus.py fetch first" in err
+    assert not list(cache.rglob("report.json"))
+    ec.repo_dir(cache, board, "rev_a").mkdir(parents=True)
+    assert ec.unfetched(cache, [board], 4) == ""
+    assert ec.unfetched(tmp_path / "other", [board], 4).endswith(
+        "fetch --sealed 4 first")

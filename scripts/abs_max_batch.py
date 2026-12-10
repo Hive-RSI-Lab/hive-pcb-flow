@@ -683,6 +683,10 @@ def main(argv: list[str] | None = None) -> int:
     if not boards:
         print("no boards in that set", file=sys.stderr)
         return 2
+    why = ec.unfetched(cache, boards, a.sealed)
+    if why:
+        print(why, file=sys.stderr)
+        return 2
     out = cache / "abs-max" / (f"round-{rnd}" if rnd else "training")
     parts, skipped = wanted_parts(boards, cache, out / "work")
     todo = sorted(parts)[:a.limit] if a.limit else sorted(parts)

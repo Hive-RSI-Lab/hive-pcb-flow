@@ -1985,6 +1985,10 @@ def main(argv: list[str] | None = None) -> int:
     if not boards:
         print("no boards in that set", file=sys.stderr)
         return 2
+    why = ec.unfetched(cache, boards, a.sealed)
+    if why:
+        print(why, file=sys.stderr)
+        return 2
     label = f"round-{rnd}" if rnd else "training"
     out = cache / "land" / label
     store = cache / "abs-max" / label
