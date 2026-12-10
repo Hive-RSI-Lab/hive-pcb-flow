@@ -209,6 +209,63 @@ def test_a_part_text_goes_round_what_is_already_there():
     assert box.hits((1.0, 5.0, 2.0, 6.0)) == 0
 
 
+def _fets(tmp_path: Path) -> Path:
+    """A low-side N switch turned upside down, a high-side P switch as the
+    library draws it (drain up, so upside down too), and an N switch upright."""
+    s = schlib.Sheet("fets")
+    s.add_component("Device:Q_NMOS", "Q1", "2N7002", (76.2, 76.2), rotation=180)
+    s.wire_pins("Q1", {"G": "DRV", "S": "GND", "D": "LOAD"})
+    s.add_component("Device:Q_PMOS", "Q2", "AO3401", (127.0, 76.2))
+    s.wire_pins("Q2", {"G": "EN_N", "S": "+5V", "D": "OUT"})
+    s.add_component("Device:Q_NMOS", "Q3", "2N7002", (177.8, 76.2))
+    s.wire_pins("Q3", {"G": "DRV2", "S": "GND", "D": "LOAD2"})
+    s.add_component("Device:R", "R1", "10k", (76.2, 127.0))
+    s.wire_pins("R1", {"1": "LOAD", "2": "+5V"})
+    s.add_component("Device:R", "R2", "10k", (127.0, 127.0))
+    s.wire_pins("R2", {"1": "OUT", "2": "GND"})
+    s.add_component("Device:R", "R3", "10k", (177.8, 127.0))
+    s.wire_pins("R3", {"1": "LOAD2", "2": "+5V"})
+    s.power_flag("GND", (25.4, 152.4), sym="power:GND")
+    s.power_flag("+5V", (50.8, 152.4), sym="power:+5V")
+    return s.save(tmp_path, readable=False)
+
+
+def test_transistors_are_drawn_upright(tmp_path):
+    path = _fets(tmp_path)
+    old = sl.Sheet(path)
+    q = {s.ref: s for s in old.syms if s.ref.startswith("Q")}
+    assert sl.q_upright(q["Q1"], q["Q1"].at) is False
+    assert sl.q_upright(q["Q2"], q["Q2"].at) is False
+    assert sl.q_upright(q["Q3"], q["Q3"].at) is True
+    text, _report, _ = sl.redraw(old)    # self-checks the partition
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    new = {s.ref: s for s in sl.Sheet(out).syms if s.ref.startswith("Q")}
+    for ref in ("Q1", "Q2", "Q3"):
+        assert sl.q_upright(new[ref], new[ref].at) is True, ref
+        gate = sl.q_pins(new[ref])["ctl"][0]
+        assert new[ref].pin_out(gate, new[ref].at) == (-1, 0), ref   # gate still on the left
+    assert new["Q2"].mirror == "x"       # a P part comes upright by a flip, not a half turn
+    # one already upright keeps its turn and flip
+    assert new["Q3"].at[2] == q["Q3"].at[2] and new["Q3"].mirror == q["Q3"].mirror
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_kicad_agrees_a_flipped_transistor_keeps_its_nets(tmp_path):
+    path = _fets(tmp_path)
+    before = sl.netlist(path)
+    report, code = sl.run(path)
+    assert code == 0, report
+    assert report["sheets"][path.name]["status"] == "redrawn"
+    assert sl.netlist(path) == before
+
+
+def test_only_transistors_are_judged(tmp_path):
+    sheet = sl.Sheet(_fets(tmp_path))
+    r1 = next(s for s in sheet.syms if s.ref == "R1")
+    assert sl.q_pins(r1) is None and sl.q_upright(r1, r1.at) is None
+
+
 def _type3_pdf(path: Path, order: str) -> Path:
     """A one-page PDF in kicad-cli's shape: a Type 3 font whose glyph codes
     follow `order` (first use), then "AB" drawn at (100, 700) in it."""
