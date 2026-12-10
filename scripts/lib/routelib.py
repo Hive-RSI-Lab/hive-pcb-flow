@@ -39,7 +39,9 @@ import fnmatch
 import json
 import os
 import re
+import signal
 import subprocess
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -239,10 +241,37 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
     produced no output (and no growth of the .ses) for that long. A 4-layer
     board takes ~5 min per pass, so a run that keeps logging passes is let be
     until the hard cap; a silent wedged JVM ends after `stall_s`."""
-    import threading
-    import time
     cmd = cmd or build_fr_cmd(java, jar, dsn, ses, rung,
                               job_timeout_s=fr_job_timeout(timeout))
+    # A SIGTERM to the caller (a bench's own timeout) would end Python
+    # without _run_fr's finally and leave the JVM running until its own
+    # job timeout (#1557): raise instead, so the finally kills it. SIGINT
+    # already raises KeyboardInterrupt. The JVM stays in the caller's
+    # process group, so a killpg on route_auto still reaches it.
+    old_term = _NO_HANDLER
+    if threading.current_thread() is threading.main_thread():
+        old_term = signal.signal(signal.SIGTERM, _exit_on_term)
+    try:
+        return _run_fr(cmd, dsn, ses, timeout, stall_s, log_file)
+    finally:
+        if old_term is not _NO_HANDLER:
+            signal.signal(signal.SIGTERM,
+                          signal.SIG_DFL if old_term is None else old_term)
+
+
+_NO_HANDLER = object()
+
+
+def _exit_on_term(signum, _frame):
+    # Ignore a second SIGTERM while _run_fr's finally kills the JVM;
+    # run_freerouting's finally puts the old handler back.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
+            stall_s: int, log_file: Path | None) -> dict:
+    import time
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, cwd=str(dsn.parent))
     chunks: list[bytes] = []
