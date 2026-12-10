@@ -494,6 +494,17 @@ already yours. Either way, every spawn's brief contains exactly:
 Reviewers (`schematic-reviewer`, `verify-reviewer`) get FRESH context -
 never reuse a generator/router conversation for its own review.
 
+Wall time (D6): never block on one agent while another chain could move.
+While any background work is open (P2 research tasks, P3-exit researchers),
+spawn every other agent in the BACKGROUND too, and act on each as it
+returns: a researcher's return spawns its second reader at once, a second
+reader's REVISE goes straight back to its researcher, a part-sourcer's
+return spawns the datasheet-extractors. A foreground part-sourcer or
+librarian holds every research hand-off behind it (measured on a usbc_ldo
+run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
+`set-phase`) rides in the SAME message as the next spawns, never alone
+before them, one Bash call per phase's batch.
+
 Spawn tiers (T6-measured; escalate one tier when a role must overrule its
 inputs, never silently downgrade):
 | fable/max | router (novel board; proven-chain re-run: sonnet/medium), learner (owner-present teaching) |

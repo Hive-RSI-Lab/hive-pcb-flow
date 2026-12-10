@@ -7,12 +7,12 @@ ONE form - `gate.py --gate <g> <input> --workspace <ws> --out reports/gate-<g>.j
 every attempt, pass and fail: `--workspace` RECORDS the result. `set-phase` past
 a gate with no recorded result warns; H1-H4 are reports - write, carry on.
 
-Phase digest: after each phase write 5-10 lines to `log/P<n>-digest.md` and `state.py
-set-phase`. Spawn only what the design's domains need (an RF board gets an RF researcher and RF
-review emphasis; a USB-C dev board neither). Purely script-driven phases run INLINE (P5 setup,
-gates, P9 fab/dfm, P10 quote/submit) - rule 1 still holds (read script JSON, never design
-files). Judgment roles stay agents; reviewers stay FRESH-context agents always. Small boards
-may use ONE schematic agent (record it).
+Phase digest: after each phase write 5-10 lines to `log/P<n>-digest.md` and `state.py set-phase`.
+Spawn only what the design's domains need (an RF board gets an RF researcher and RF review emphasis;
+a USB-C dev board neither). Purely script-driven phases run INLINE (P5 setup, gates, P9 fab/dfm, P10
+quote/submit) - rule 1 still holds (read script JSON, never design files). Judgment roles stay
+agents; reviewers stay FRESH-context agents always. Small boards may use ONE schematic agent (record
+it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 
 ## The phases
 
