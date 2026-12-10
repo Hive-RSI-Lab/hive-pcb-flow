@@ -436,6 +436,29 @@ def test_a_turned_stub_keeps_out_of_its_neighbours_name_room():
     assert sl._in_rooms(sl.Drawing(None, 0), ("U1", "1"), [(10, 12)]) == 0
 
 
+def test_a_net_labels_text_is_placed_above_its_wire_where_kicad_draws_it():
+    # rf-plasma match: M_COIL_C1B0 ends a stub level at (247.65, 33.02); its
+    # text was taken as centred on the wire, so relay K501's value HFD4/24,
+    # set above it, looked clear and landed on the label's letters
+    dr = sl.Drawing(None, 0)
+    dr.label("label", "M_COIL_C1B0", (247.65, 33.02), (-1, 0))
+    box = dr.fixed_text[-1]
+    # where kicad-cli draws it: 31.16 to 32.70, ending at the anchor
+    assert box[1] < 31.4 and 32.5 < box[3] < 33.02
+    assert abs(box[2] - 247.65) < 0.01
+    ob = sl.Boxes()
+    ob.add(box)
+    assert ob.hits(sl.text_box("HFD4/24", (251.65, 30.48), None)) > 0
+    # upright: the text runs up the wire's left side
+    dr.label("label", "M_C1_0", (427.99, 35.56), (0, -1))
+    box = dr.fixed_text[-1]
+    assert box[0] < 426.3 and 427.4 < box[2] < 427.99 and box[3] == 35.56
+    # ports and globals sit in line with their stub, as before
+    dr.label("hierarchical_label", "P", (10.16, 10.16), (1, 0))
+    box = dr.fixed_text[-1]
+    assert box[1] < 10.16 < box[3]
+
+
 def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
     # flex-link: the net's wire left the pin one row up, and its port name's
     # stub then ran out under it, two lines of one net 1.27 mm apart
