@@ -29,6 +29,17 @@
 #              nominal side is used, not the side's upper tolerance: the
 #              maker's own recommended 0.9 mm hole passes at nominal
 #              (0.707 + 0.15 = 0.857) and would fail at the upper bound.
+#   span_mm    a two-terminal chip's land: the distance between its two
+#              pads' centres on the maker's recommended land. A footprint
+#              whose two pads are more than 0.15 mm off it is a warning (a
+#              land for the next size: an 0603 LED on an 0805 land)
+#   polarity   `cathode`: the part's cathode is marked, and the footprint's
+#              silkscreen must mark the pad its pinfunction names K (or
+#              CATHODE). Marking the anode is an error, no clear mark a
+#              warning
+#   category   a regex the listing's LCSC category must match for the row
+#              to apply (an 0603 package is an LED's land only when the
+#              listing is an LED: an 0603 TVS is not landed by it)
 #
 # Mount type (an SMD land for a THT lamp) and package name are
 # check_fp_package's; TO-92 and TO-220 holes are not judged here (their
@@ -145,6 +156,53 @@ packages:
     sha256: 3773b736e1c76415e19ec3914cd10bce66740ee5a0948766d96db03c9154bd62
     page: 1
     quote: e 1.27 BSC
+- name: LED 0603 (1608)
+  match: '^(0603|1608|0603\(1608\)|LED_0603)$'
+  category: '^LED'
+  pad_count: 2
+  span_mm: 1.65
+  polarity: cathode
+  cite:
+  - doc: Kingbright APT1608EC 1.6 x 0.8 mm SMD chip LED, spec DSAD0924 V.18A
+    sha256: bbc8a9fcec828508b6b823a278cbaab1014a453e19c30db74aeac0aea6311a1a
+    page: 1
+    read: recommended soldering pattern pads 0.8 x 0.8 with a 0.85 gap
+      (centres 1.65 apart); pin 1 the cathode, polarity mark on its side
+- name: LED 0402 (1005)
+  match: '^(0402|1005|0402\(1005\)|LED_0402)$'
+  category: '^LED'
+  pad_count: 2
+  span_mm: 0.90
+  polarity: cathode
+  cite:
+  - doc: Kingbright APHHS1005SURCK 1.0 x 0.5 mm SMD chip LED, spec DSAD0911 V.18A
+    sha256: e9d813a5d05e0c798dbec252ef4dfe7d556386df0fff3d02417cf1c9eec9e881
+    page: 1
+    read: recommended soldering pattern pads 0.7 x 0.5 with a 0.2 gap
+      (centres 0.9 apart); cathode marked
+- name: DFN1006-2
+  match: '^(DFN1006-2(\(0402\))?|X1-DFN1006-2|X2-DFN1006-2|SOD-882|DFN-2\(1x0\.6\)|DFN1006)$'
+  pad_count: 2
+  span_mm: 0.70
+  cite:
+  - doc: Diodes Inc. X1-DFN1006-2 package information, Rev. 2021-11-03
+    sha256: 2351ee84c0fb0d5560cec467e780f296da5a8bac4800c0676df1197c61ae2014
+    page: 1
+    read: e 0.65, D 1.00, E 0.60, b 0.50, L 0.25; suggested pad layout C
+      0.70, G 0.30, X 0.40 (C, the pads' centre span, is span_mm; e 0.65
+      is the terminals'). No polarity - ESD parts in it are often bidirectional
+- name: SOT-89
+  match: '^(SOT-?89(-3L?)?|SOT-?89\(TO-243\)|TO-243(AA)?)$'
+  pad_count: 3
+  pitch_mm: 1.50
+  tab: {metal_min_mm: 1.62, metal_max_mm: 1.83, land_mm: 1.933}
+  cite:
+  - doc: Diodes Inc. SOT89 package information, Rev. 2026-01-16
+    sha256: 7e918198860b429583dadb78657bc0e721091e6835311523aeb69f045724440a
+    page: 1
+    read: e 1.50, D1 (tab) 1.62/1.733/1.83, B 0.56, B1 0.48; suggested pad
+      layout C 1.500, X2 1.933 (tab land along the leads). Three leads by
+      number, lead 2 joined to the tab
 - name: LED T-1 3 mm
   match: '^PLUGIN,D=(2\.9|3|3\.0)MM$'
   lamp: true

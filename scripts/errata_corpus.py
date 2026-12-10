@@ -282,12 +282,19 @@ def known(urls: list[str], path: Path = MANIFEST,
     board that holds it, so a round's picker can screen candidates without
     reading earlier rounds."""
     held = set()
-    for section in ("boards", "holdout"):
-        for b in _raw(path, section):
-            for u in [b.get("url")] + [(b.get(r) or {}).get("url")
-                                       for r in ("rev_a", "rev_b")]:
-                if u:
-                    held.add(repo_key(u))
+    try:
+        rows = [b for section in ("boards", "holdout")
+                for b in _raw(path, section)]
+    except (SystemExit, yaml.YAMLError):
+        # _raw's message, or the YAML parser's quoted line, can name the
+        # board; a picker must not see it
+        raise SystemExit("known: the manifest or a holdout round file is "
+                         "malformed; ask its maintainer to fix it") from None
+    for b in rows:
+        for u in [b.get("url")] + [(b.get(r) or {}).get("url")
+                                   for r in ("rev_a", "rev_b")]:
+            if u:
+                held.add(repo_key(u))
     names = {k.rsplit("/", 1)[-1] for k in held}
     forks = forks or _fork_source
     out = []
@@ -311,6 +318,21 @@ def repo_dir(cache: Path, b: dict, rev: str | None = None) -> Path:
     its own checkout."""
     sha = (b.get(rev) or {}).get("commit") or b["commit"] if rev else b["commit"]
     return cache / "repos" / f"{b['id']}@{sha[:12]}"
+
+
+def unfetched(cache: Path, boards: list[dict], sealed: int | None) -> str:
+    """Why a batch that reads the boards' checkouts (abs_max_batch,
+    land_batch) should not run yet: no revision of the set is fetched, so it
+    would read no part and write an empty report the sweep then reads as
+    "nothing to add". "" when at least one revision is there."""
+    revs = [repo_dir(cache, b, r) for b in boards
+            for r in ("rev_a", "rev_b") if r in b]
+    if not revs or any(d.is_dir() for d in revs):
+        return ""
+    return (f"none of the set's {len(revs)} revisions is fetched: run "
+            "errata_corpus.py fetch"
+            + (f" --sealed {sealed}" if sealed is not None else "")
+            + " first")
 
 
 def fetch(cache: Path, b: dict) -> None:

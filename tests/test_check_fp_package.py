@@ -81,6 +81,12 @@ def run(pcb, live=False, fetch=None, table=None, cache=None):
     ("0402", "Capacitor_SMD:C_0603_1608Metric", "0402"),
     ("SOT-23-5", "Package_TO_SOT_SMD:SOT-23", "5 pins"),
     ("SOT-23-5", "Package_TO_SOT_SMD:SOT-23-5", None),
+    # a listing's bare SOT-23 / SC-70 states no count (#1575): no pin call
+    # against more pins, but a stated count still is one
+    ("SOT-23", "aiee:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR", None),
+    ("SC-70", "Package_TO_SOT_SMD:SOT-363_SC-70-6", None),
+    ("SOT-23-3", "Package_TO_SOT_SMD:SOT-23-6", "3 pins"),
+    ("SOT-323", "Package_TO_SOT_SMD:SOT-363_SC-70-6", "3 pins"),
     ("QFN-32(5x5)", "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm",
      None),
     ("QFN-32(4x4)", "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm",
@@ -262,6 +268,26 @@ def test_lcsc_code_package_against_footprint(tmp_path):
     assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
     assert viols[0]["severity"] == "error" and viols[0]["refs"] == ["U5"]
     assert facts["judged"] == 1
+
+
+def test_bare_sot23_listing_is_no_pin_count(tmp_path):
+    # #1575, car-logger U2: LMR51610XDBVR (C20539658) is listed bare
+    # "SOT-23"; TI's DBV is the 6-lead body its footprint draws. Before,
+    # "the part has 3 pins, the footprint 6" was a false error.
+    parts = [{"lcsc": "C20539658", "mpn": "LMR51610XDBVR",
+              "package": "SOT-23"}]
+    pcb = board(tmp_path, footprint(
+        "U2", "aiee:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR", "LMR51610XDBVR",
+        {"LCSC": "C20539658"}, pads=6), parts=parts)
+    viols, facts = run(pcb)
+    assert viols == [] and facts["judged"] == 1
+    # a listing that states its count is still held to it
+    parts[0]["package"] = "SOT-23-3"
+    pcb = board(tmp_path, footprint(
+        "U2", "aiee:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR", "LMR51610XDBVR",
+        {"LCSC": "C20539658"}, pads=6), parts=parts)
+    viols, _ = run(pcb)
+    assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
 
 
 def test_jlcpn_field_and_value_mismatch(tmp_path):
@@ -1067,7 +1093,7 @@ def test_landing_wins_over_a_jlc_lookup_that_disagrees(tmp_path):
     # name); landing read the bought part's datasheet: SOT-23-5 pads quiet
     land = land_dir(tmp_path, [{"key": "mpn:AP2112K-3.3", "status": "kept"}],
                     AP_EXT)
-    fetch = jlc([row("C9", "AP2112K-3.3", "SOT-23")])
+    fetch = jlc([row("C9", "AP2112K-3.3", "SOT-23-3")])
     pcb = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23-5",
                                     "AP2112K-3.3", pads=5))
     viols, _ = run(pcb, live=True, fetch=fetch)

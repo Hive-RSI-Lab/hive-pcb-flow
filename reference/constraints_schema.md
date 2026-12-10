@@ -83,6 +83,8 @@ Consumers per key (script -> phase):
     // UNDECLARED net on a regulator's switch pin listed in
     // reference/switch_nodes.yaml gets a width at that part's rating (dT 60)
     // and a warning to declare it; an unrated switch pin is only warned.
+    // check_pdn skips a "switch_node" entry by itself (#1576): a switch
+    // node carries no decoupling, so its "pdn": false is no longer needed.
     "net": "/LX", "current_a": 0.6, "min_width_mm": 0.5, "pdn": false,
     "switch_node": {"ref": "U3", "layer": "F.Cu",
                     "keep_away": ["MK1", "U5"], "keep_away_mm": 2.0}
@@ -132,8 +134,9 @@ Consumers per key (script -> phase):
   // .kicad_dru rule pattern: "GND" does not match `/GND`.
   // Behind a fuse, set current_a to what the fuse lets through (about
   // 0.3 A behind a 0.35 A PPTC), or check_current and the rating checks
-  // fail on the fuse. A buck's switch node and the net before the fuse
-  // take "pdn": false.
+  // fail on the fuse. The nets before and around the fuse (a fused input
+  // node with no IC on it) take "pdn": false; check_pdn's error on such a
+  // net says so. A "switch_node" entry needs no "pdn": false.
   // check_irdrop's default injects the whole current_a from the largest
   // pad cluster, and plane_fed downgrades the via findings, so a thin feed
   // between the regulator and its plane can pass unseen. Add "source_ref"

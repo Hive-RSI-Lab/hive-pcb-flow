@@ -529,6 +529,22 @@ def test_a_footprint_that_does_not_settle_the_package_leaves_it_out(
     assert calls == [] and not (out / "ext" / "SO8X.json").exists()
 
 
+def test_a_chip_led_lands_by_its_category(monkeypatch, tmp_path):
+    """An 0603 listed as an LED lands on the LED row, its maker's span and
+    cathode mark with it; an 0603 TVS diode (same package name, another
+    category) is not landed on it."""
+    _rows(monkeypatch, [{"lcsc": "C2", "mpn": "LTST-C191KRKT", "package": "0603",
+                         "category": "LED Indication - Discrete"}])
+    rep = lb.land_discrete("C2", [_disc("LED1", n=2, lcsc="C2")], tmp_path)
+    assert rep["status"] == "landed_discrete" and rep["package"] == "LED 0603 (1608)"
+    land = rep["discrete_land"]
+    assert land["span_mm"] == 1.65 and land["polarity"] == "cathode"
+    _rows(monkeypatch, [{"lcsc": "C3", "mpn": "ESD9B5V", "package": "0603",
+                         "category": "ESD and Surge Protection (TVS/ESD)"}])
+    rep = lb.land_discrete("C3", [_disc("D1", n=2, lcsc="C3")], tmp_path)
+    assert rep["status"] == "discrete: package not in discrete_lands"
+
+
 @pytest.mark.parametrize("rows, why", [
     ([{**SO8X_ROW, "mpn": "SO8X-TR", "lcsc": "C77"},
       {**SO8X_ROW, "mpn": "SO8X-TR-LONG", "lcsc": "C78"},
@@ -2070,7 +2086,7 @@ def test_a_discrete_sold_in_several_packages_is_not_landed(monkeypatch, tmp_path
 
 @pytest.mark.parametrize("rows, why", [
     ([], "discrete: no exact listing"),
-    ([{"lcsc": "C1", "mpn": "BSS84", "package": "SOT-89"}],
+    ([{"lcsc": "C1", "mpn": "BSS84", "package": "SOT-23-6"}],
      "discrete: package not in discrete_lands"),
 ])
 def test_a_discrete_with_no_known_land_is_not_landed(monkeypatch, tmp_path, rows, why):
@@ -2086,7 +2102,11 @@ def test_a_discrete_with_no_known_land_is_not_landed(monkeypatch, tmp_path, rows
     ("SOD-123FL", "SOD-123"), ("SOD-323", "SOD-323"), ("SMA(DO-214AC)", "SMA"),
     ("SMB", "SMB"), ("DO-214AB", "SMC"), ("PDFN-5x6-8L", "DFN5x6"),
     ("Plugin,D=3mm", "LED T-1 3 mm"), ("Plugin,D=5mm", "LED T-1 3/4 5 mm"),
-    ("SOT-89", None), ("SOT-23-6", None), ("Plugin,D=8mm", None), ("SMD0603", None),
+    ("SOT-89", "SOT-89"), ("SOT-89-3", "SOT-89"), ("SOT-89-3L", "SOT-89"),
+    ("0603", "LED 0603 (1608)"), ("LED_0603", "LED 0603 (1608)"),
+    ("0402", "LED 0402 (1005)"), ("DFN1006-2(0402)", "DFN1006-2"),
+    ("SOD-882", "DFN1006-2"), ("X1-DFN1006-2", "DFN1006-2"),
+    ("SOT-23-6", None), ("Plugin,D=8mm", None), ("SMD0603", None), ("0805", None),
 ])
 def test_each_package_name_names_one_row(name, row):
     import discrete_lands

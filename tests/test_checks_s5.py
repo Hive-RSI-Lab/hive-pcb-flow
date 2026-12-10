@@ -544,6 +544,43 @@ def test_pdn_width_only_entry_skipped(tmp_path):
     assert payload["checked"][0]["skipped"].startswith("pdn:false")
 
 
+def _pdn_run(tmp_path, power):
+    import json as _json
+    (tmp_path / "c.json").write_text(_json.dumps({"power": power}),
+                                     encoding="utf-8")
+    (tmp_path / "d.json").write_text(_json.dumps({"associations": []}),
+                                     encoding="utf-8")
+    payload, _ = check_pdn.run([
+        "--pcb", str(GOLDEN / "blinky2" / "blinky2.kicad_pcb"),
+        "--constraints", str(tmp_path / "c.json"),
+        "--decoupling", str(tmp_path / "d.json")])
+    return payload
+
+
+def test_pdn_switch_node_entry_skipped(tmp_path):
+    """#1576: a buck's switch node declared with "switch_node" carries no
+    decoupling by design; it is skipped, not pdn_undecoupled."""
+    payload = _pdn_run(tmp_path, [
+        {"net": "/LED_A", "current_a": 0.8, "switch_node": {"ref": "U1"}},
+        {"net": "/LED", "current_a": 0.8, "switch_node": True}])
+    assert payload["violations"] == []
+    assert [c["skipped"] for c in payload["checked"]] == [
+        "switch_node: never decoupled"] * 2
+
+
+def test_pdn_undecoupled_rail_with_no_ic_names_pdn_false(tmp_path):
+    """#1576: a rail with no cap still errors, and when no IC sits on it (a
+    fused input node in power[] for its current budget) the message names
+    the opt-out; a rail an IC draws from gets no such hint."""
+    payload = _pdn_run(tmp_path, [{"net": "/LED_A", "current_a": 0.3},
+                                  {"net": "/LED", "current_a": 0.3}])
+    by = {v["net"]: v for v in payload["violations"]}
+    assert {v["kind"] for v in by.values()} == {"pdn_undecoupled"}
+    assert '"pdn": false' in by["/LED_A"]["msg"] and by["/LED_A"]["ics"] == []
+    assert "pdn" not in by["/LED"]["msg"].split("capacitors")[1]
+    assert by["/LED"]["ics"] == ["U1"]
+
+
 # ============================================================ pure: diffpair
 
 def test_discover_pairs():

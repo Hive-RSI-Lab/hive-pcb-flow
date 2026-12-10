@@ -80,6 +80,10 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    a TVS or ESD diode by its standoff VRWM, never its clamp, and a
    bidirectional one either way round; diode_code_rating, #1323). Zeners,
    LEDs and families with no row stay unrated.
+   A TVS over its standoff but within its own clamp VC (tvs_clamps, either
+   polarity) is a warning, not an error: the net's declared volts are the
+   surge it clamps (#1577). A TVS's finding names the fix: declare the
+   nominal as `voltage` and the surge as `clamp_v` / `breakdown_v`.
    Either is a warning, not an error, when the net's volts came through a
    pull-up: that resistor may be a deliberate series limit into a clamped
    pin. A supply pin fed through a resistor is not given the rail's volts.
@@ -1608,14 +1612,33 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                          else dio["tier"])
                 vrev = _diode_reverse_v(dio, vk, va)
                 if vrev > dio["vr"] + EPS:
-                    emit("rating_reverse_polarity", "error", ref,
+                    # a TVS over its standoff but within its own clamp is
+                    # judged against the surge it clamps: the net's declared
+                    # volts are its clamp, not a rail it must block (#1577)
+                    bom = bom_by_lcsc.get(b["lcsc"])
+                    own = tvs_clamps(b, None, bom, bi_ok=True)
+                    is_tvs = own is not None or clamp_kind(
+                        bom or {"mpn": b.get("mpn") or b.get("value")}
+                    )[0] == "TVS"
+                    vc = (own or {}).get("vc")
+                    clamping = vc is not None and vrev <= vc + EPS
+                    hint = (f"; if {pads[dio['k']]} is declared at the surge "
+                            "this TVS clamps, declare its nominal as "
+                            "`voltage` and the surge as `clamp_v` (with "
+                            "`breakdown_v`) so the parts behind it are "
+                            "judged at the clamp") if is_tvs else ""
+                    within = (f", within its own {_fmt(vc)} V clamp "
+                              f"[{own['src']}]") if clamping else ""
+                    emit("rating_reverse_polarity",
+                         "warning" if clamping else "error", ref,
                          pads[dio["k"]],
                          f"{ref} is reversed by {_fmt(vrev)} V (cathode "
                          f"{pads[dio['k']]}, anode {pads[dio['a']]}), over "
                          f"its {_fmt(dio['vr'])} V reverse rating "
-                         f"[{dio['src']}; {dio['how']}]",
+                         f"[{dio['src']}; {dio['how']}]{within}{hint}",
                          pin=f"{ref}.{dio['k']}", net_v=vrev,
-                         limit_v=dio["vr"], rating=dio["src"])
+                         limit_v=dio["vr"], rating=dio["src"],
+                         **({"clamp_v": vc} if clamping else {}))
             continue
         if ext is None:
             bom = bom_by_lcsc.get(b["lcsc"])
@@ -3511,7 +3534,8 @@ def _tvs_text_clamps(ext: dict | None) -> dict:
     return {k: v for k, v in got.items() if v > 0}
 
 
-def tvs_clamps(b: dict, ext: dict | None, bom: dict | None) -> dict | None:
+def tvs_clamps(b: dict, ext: dict | None, bom: dict | None,
+               bi_ok: bool = False) -> dict | None:
     """{vbr, vc, src} for a unidirectional TVS: vbr the top of its breakdown
     range (where it may start to conduct, with no surge current: the most a
     rail it guards sits at), vc its clamping voltage at its rated peak pulse
@@ -3519,11 +3543,13 @@ def tvs_clamps(b: dict, ext: dict | None, bom: dict | None) -> dict | None:
     extraction's V(BR)/VC rows, the parts.json Clamping Voltage attribute
     (LCSC's "Voltage - Breakdown" is the range's bottom, so never vbr), then
     its part number's row in diode_vr.yaml (mpn_clamp). None for a part that
-    is not a unidirectional TVS or has neither number (#500)."""
+    is not a unidirectional TVS or has neither number (#500). With bi_ok a
+    bidirectional TVS is read too: its own clamp, for judging the TVS itself
+    (#1577), not a rail's bound."""
     kind, bi = clamp_kind(bom or {"mpn": b.get("mpn") or b.get("value")})
     if kind is None and ext:
         kind, bi = clamp_kind({"mpn": ext.get("mpn")})
-    if kind != "TVS" or bi:
+    if kind != "TVS" or (bi and not bi_ok):
         return None
     got = {k: (v, "datasheet extraction")
            for k, v in _tvs_text_clamps(ext).items()}
@@ -3538,7 +3564,8 @@ def tvs_clamps(b: dict, ext: dict | None, bom: dict | None) -> dict | None:
                (ext or {}).get("mpn")):
         if "vbr" in got and "vc" in got:
             break
-        if (row := diode_vr.mpn_clamp(pn or "")) and not row["bi"]:
+        if (row := diode_vr.mpn_clamp(pn or "")) and (bi_ok
+                                                     or not row["bi"]):
             src = f"part number {pn}: {row['family']} ({row['cite']})"
             got.setdefault("vbr", (row["vbr"], src))
             got.setdefault("vc", (row["vc"], src))

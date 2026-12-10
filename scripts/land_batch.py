@@ -1947,14 +1947,16 @@ def land_discrete(key: str, on_boards: list[dict], store: Path) -> dict:
     if not hits:
         return {**rep, "status": "discrete: no exact listing"}
     pkgs = sorted({(h.get("package") or "").strip() for h in hits})
-    rows = {(discrete_lands.row(p) or {}).get("name") for p in pkgs}
+    found = [discrete_lands.row((h.get("package") or "").strip(), h.get("category"))
+             for h in hits]
+    rows = {(r or {}).get("name") for r in found}
     rep.update({"packages": pkgs, "mpn": hits[0].get("mpn"),
                 "lcsc": hits[0].get("lcsc") if len(hits) == 1 else None})
     if None in rows:
         return {**rep, "status": "discrete: package not in discrete_lands"}
     if len(rows) > 1:
         return {**rep, "status": "discrete: listings name several packages"}
-    r = discrete_lands.row(pkgs[0])
+    r = found[0]
     return {**rep, "status": "landed_discrete", "package": r["name"],
             "discrete_land": discrete_lands.land(r)}
 
@@ -1982,6 +1984,10 @@ def main(argv: list[str] | None = None) -> int:
     boards = amb.set_boards(man, rnd, a.sealed is not None)
     if not boards:
         print("no boards in that set", file=sys.stderr)
+        return 2
+    why = ec.unfetched(cache, boards, a.sealed)
+    if why:
+        print(why, file=sys.stderr)
         return 2
     label = f"round-{rnd}" if rnd else "training"
     out = cache / "land" / label

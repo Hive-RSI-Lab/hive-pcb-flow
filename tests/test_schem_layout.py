@@ -1,6 +1,7 @@
 """schem_layout: the redraw a person can read, and the gate that keeps it honest."""
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import sys
@@ -410,6 +411,54 @@ def test_a_wire_goes_round_a_row_of_name_rooms_not_under_it():
     assert len(route([])) == 21
 
 
+
+def test_a_wire_crossing_a_column_of_level_names_goes_round():
+    # rf-plasma ctrl: CTRL_EN_C looped round four cells off its pins, across
+    # the name rooms of HW_RF_EN and CTRL_EN_B; at the plain room cost the
+    # straight run was cheaper than going round, and both names sat on it
+    def route(level):
+        dr = sl.Drawing(None, 0)
+        lv = {}
+        for y in range(1, 6):
+            for x in range(4, 10):
+                dr.fronts[(x, y)] = 2
+                if level is not None:
+                    lv[(x, y)] = level
+        dr.front_level = lv
+        path, _cr = sl._route(dr, sl.Net(1), {(5, 0)}, (5, 6), (-5, -5, 20, 20), 1000, 0)
+        return {c for c in path if 1 <= c[1] <= 5 and 4 <= c[0] <= 9}
+    # names read level: an upright wire would cut each one, so it goes round
+    assert route(True) == set()
+    # names read upright: the same wire runs along them, as before
+    assert route(False) == {(5, y) for y in range(1, 6)}
+    # room with no reading given costs what it did
+    assert route(None) == {(5, y) for y in range(1, 6)}
+
+
+def test_a_name_along_a_wire_counts_once_when_drawings_are_compared():
+    # rf-plasma ctrl: CTRL_ESTOP_OK lay along one wire for 11 cells and was
+    # counted 11 times, so the drawing with five names across wires won
+    from types import SimpleNamespace
+
+    def net(i, nm):
+        return SimpleNamespace(id=i, names=lambda: [nm])
+
+    sheet = SimpleNamespace(nets=[net(1, "CTRL_ESTOP_OK"), net(2, "B"), net(3, "C")])
+    dr = sl.Drawing(None, 0)
+    at = (10 * sl.G, 10 * sl.G)
+    dr.labels.append({"name": "CTRL_ESTOP_OK", "kind": "label", "at": at,
+                      "ang": 0, "just": "left"})
+    box = sl.label_text_box("CTRL_ESTOP_OK", at, "left", False)
+    x0, x1 = math.ceil(box[0] / sl.G), math.floor(box[2] / sl.G)
+    row = math.ceil(box[1] / sl.G)
+    assert x1 - x0 >= 5 and row <= math.floor(box[3] / sl.G)
+    for x in range(x0, x1 + 1):
+        dr.hwires[(x, row)] = 2
+    assert sl._name_hits(dr, sheet) == 1
+    # a second net under the same name is a second hit
+    dr.vwires[(x0, row)] = 3
+    assert sl._name_hits(dr, sheet) == 2
+
 class _OnePin:
     ref = "U1"
 
@@ -662,6 +711,36 @@ def test_a_riser_keeps_a_pitch_off_its_own_net_and_off_a_names_end():
     # beside where it does not rise, leave the usual riser alone
     assert plan(own=[(9, y) for y in range(4, 9)])[1] == 1
     assert plan(text=[(10, 4), (10, 5)])[1] == 1
+
+
+def test_a_level_name_too_long_for_the_gap_to_a_wire_stands_upright():
+    # pd-trigger FB_K, led-panel GS1_2: a level pin with another net's long
+    # upright wire a few cells out; the gap is shorter than the name, so the
+    # label's text ran across that wire, cut in two and seeming to join it
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+
+    def plan(name, x, text=()):
+        dr = sl.Drawing(None, 0)
+        dr.add_path(sl.Net(2), [(x, y) for y in range(0, 21)])
+        for c in text:
+            dr.blocked[c] = "text"
+        net = sl.Net(1)
+        took = sl._plan_stub(dr, net, _OnePin(), pin, "label", name)
+        d = (0, took[3][1]) if took[3] else (1, 0)
+        return took, sl._crosses_vwire(dr, net, sl._name_box("label", name, sl.pos(took[2]), d))
+
+    # planted: the wire 5 cells out, the name 8 long; it rises and stands upright
+    took, crosses = plan("AMP_FAULTZ", 15)
+    assert took[3][0] == "upright" and not crosses
+    # twins the old code got right, which standing names up could break: a
+    # name that fits the gap, or a wire far off, stays level
+    took, crosses = plan("A", 15)
+    assert took[3] is None and not crosses
+    took, crosses = plan("AMP_FAULTZ", 40)
+    assert took[3] is None and not crosses
+    # no clear column to stand in: it keeps the level name, as before
+    took, _ = plan("AMP_FAULTZ", 15, text=[(x, y) for x in (11, 12) for y in (9, 11)])
+    assert took[3] is None
 
 
 def test_a_two_pin_parts_text_clears_a_body_taller_than_its_usual_rows():

@@ -52,8 +52,11 @@ round, pinned and swept before those rules are:
    (`--sealed-cache`, default ~/.cache/hwde-holdout), apart from the
    training cache, which holds training boards only. To have
    check_ratings read the round's ICs' absolute-maximum ratings, run
-   `abs_max_batch.py --round N` (`--sealed N` for a sealed round) before
-   the sweep: it prints counts only, and the sweep reads its folder.
+   `errata_corpus.py fetch` for the round's boards first, then
+   `abs_max_batch.py --round N` (`--sealed N` for a sealed round), before
+   the sweep: it reads the
+   fetched checkouts, prints counts only, and the sweep reads its folder.
+   Run before the fetch, it stops and says so.
    `land_batch.py --round N` (`--sealed N`) does the same for fp_verify's
    pad numbering, read from the datasheets' pin drawings (#1288).
 3. Each defect's `blind` is then judged from that sweep alone and never
