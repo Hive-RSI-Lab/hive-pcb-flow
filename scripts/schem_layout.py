@@ -23,7 +23,10 @@ gated on the kicad-cli netlist: same net names, same pins on each, same part
 stamps. A sheet that fails the gate is left as it was, and if ERC finds more
 errors than before, all of them are, so a bad redraw can't reach a board. Sheets
 that a person drew (real wires already), and root sheets with sheet boxes, are
-skipped.
+not redrawn. On a root sheet the only change is that a label at the outer end
+of a sheet pin's stub is turned to read away from the box, when its text on
+that side is clear of wires, labels, boxes and the page frame; the netlist gate
+holds for that too.
 
 Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
   0 = every sheet redrawn or rightly skipped, netlist identical
@@ -2390,6 +2393,120 @@ def _fit(path: Path) -> None:
     schlib.fit_sheet(path, "auto")
 
 
+_LABEL_AT = re.compile(r'(\(label "((?:[^"\\]|\\.)*)"\s*\(at )([-\d.]+) ([-\d.]+) ([-\d.]+)\)'
+                       r'(\s*\(effects\s*\(font\s*\(size [-\d. ]+\)\s*\)\s*\(justify )(left|right)')
+
+
+def _seg_hits(box, a, b, pad: float = 0.1) -> bool:
+    """Whether segment a-b (horizontal or vertical) enters box."""
+    x0, y0, x1, y1 = box[0] + pad, box[1] + pad, box[2] - pad, box[3] - pad
+    return (min(a[0], b[0]) < x1 and max(a[0], b[0]) > x0
+            and min(a[1], b[1]) < y1 and max(a[1], b[1]) > y0)
+
+
+def _boxes_hit(p, q) -> bool:
+    return p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]
+
+
+def _label_box(name: str, x: float, y: float, ang: int) -> tuple:
+    """A local label's text, bottom-justified on its anchor, for angle 0 or
+    180 (the only two this pass writes)."""
+    w = text_w(name)
+    x0, x1 = (x, x + w) if ang == 0 else (x - w, x)
+    return (x0, y - TEXT_H - 0.2, x1, y - 0.1)
+
+
+FRAME = 10.0             # the page frame's border, mm in from the paper edge
+
+
+def face_root_labels(text: str) -> tuple[str, int]:
+    """Turn each local label at the outer end of a sheet pin's stub so its
+    text runs away from the box. A label at angle 0 on the left of a box
+    writes back along its stub, over the box edge and the pin names inside
+    (lumina-carrier's root: all 70 did). Only the angle and justify change;
+    the anchor stays on the wire end, so no connection can move.
+
+    A label turns only when its text on the new side is clear: no wire but
+    its own stub, no other label, no sheet box, and inside the page frame.
+    One that would land on a neighbour is left as it was. Returns the new
+    text and how many labels turned."""
+    root = sexpdata.loads(text)
+    pins, boxes = {}, []
+    for sh in sr._kids(root, "sheet"):
+        at = sr._nums(sr._kid(sh, "at"))
+        sz = sr._nums(sr._kid(sh, "size"))
+        if len(at) >= 2 and len(sz) >= 2:
+            boxes.append((at[0], at[1], at[0] + sz[0], at[1] + sz[1]))
+        for p in sr._kids(sh, "pin"):
+            pa = sr._nums(sr._kid(p, "at"))
+            if len(pa) >= 2:
+                pins[cell(pa)] = pa[:2]
+    if not pins:
+        return text, 0
+    wires = [sr._pts(w) for w in sr._kids(root, "wire")]
+    # the outer end of a straight horizontal stub off a pin -> wanted angle
+    want, stub = {}, {}
+    for pts in wires:
+        if len(pts) != 2 or abs(pts[0][1] - pts[1][1]) > 1e-6:
+            continue
+        for a, b in (pts, pts[::-1]):
+            if cell(b) in pins and cell(a) not in pins:
+                want[cell(a)] = 180 if b[0] > a[0] else 0
+                stub[cell(a)] = (a, b)
+    labels = []
+    for m in _LABEL_AT.finditer(text):
+        x, y = float(m.group(3)), float(m.group(4))
+        labels.append((m.group(2), x, y, round(float(m.group(5))) % 360))
+    placed = {(x, y): _label_box(n, x, y, ang) for n, x, y, ang in labels
+              if ang in (0, 180)}
+    paper_w = None
+    pp = sr._kid(root, "paper")
+    if pp is not None and len(pp) > 1:
+        paper_w = {"A4": 297, "A3": 420, "A2": 594, "A1": 841, "A0": 1189,
+                   "A": 279.4, "B": 431.8, "C": 558.8, "D": 863.6,
+                   "E": 1117.6}.get(str(pp[1]))
+    go = set()
+    for n, x, y, ang in labels:
+        goal = want.get(cell((x, y)))
+        if goal is None or ang == goal:
+            continue
+        box = _label_box(n, x, y, goal)
+        own = stub[cell((x, y))]
+        clear = box[0] >= FRAME and (paper_w is None or box[2] <= paper_w - FRAME)
+        clear = clear and not any(_boxes_hit(box, b) for b in boxes)
+        clear = clear and not any(
+            _seg_hits(box, pts[i], pts[i + 1])
+            for pts in wires if not (len(pts) == 2 and {cell(pts[0]), cell(pts[1])}
+                                     == {cell(own[0]), cell(own[1])})
+            for i in range(len(pts) - 1))
+        clear = clear and not any(_boxes_hit(box, q) for k, q in placed.items()
+                                  if k != (x, y))
+        if clear:
+            go.add((x, y))
+            placed[(x, y)] = box
+    turned = 0
+
+    def fix(m: re.Match) -> str:
+        nonlocal turned
+        x, y = float(m.group(3)), float(m.group(4))
+        if (x, y) not in go:
+            return m.group(0)
+        goal = want[cell((x, y))]
+        turned += 1
+        just = "left" if goal == 0 else "right"
+        return f"{m.group(1)}{m.group(3)} {m.group(4)} {goal}){m.group(6)}{just}"
+
+    return _LABEL_AT.sub(fix, text), turned
+
+
+def _face_labels(path: Path) -> int:
+    text = path.read_text(encoding="utf-8")
+    new, n = face_root_labels(text)
+    if n:
+        path.write_text(new, encoding="utf-8")
+    return n
+
+
 def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     top = Path(top).resolve()
     if out_dir is not None:
@@ -2413,11 +2530,17 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
             sheet = Sheet(path)
             if sheet.has_sheets or sheet.has_bus:
                 # its wiring stays, but the boxes should at least fit the page
+                turned = 0
                 if not sheet.hand_drawn():
                     _fit(path)
+                    # after the fit, which can move boxes and grow the page
+                    turned = _face_labels(path)
                     if diff_netlists(before, netlist(top)):
                         path.write_text(original, encoding="utf-8")
+                        turned = 0
                 report["sheets"][name] = {"status": "skipped", "why": "has sheet boxes or buses"}
+                if turned:
+                    report["sheets"][name]["labels_turned"] = turned
                 continue
             if not [s for s in sheet.syms if not s.is_power]:
                 report["sheets"][name] = {"status": "skipped", "why": "no parts"}

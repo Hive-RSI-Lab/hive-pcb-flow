@@ -413,3 +413,79 @@ def test_the_redraw_keeps_matched_fets_together(tmp_path, monkeypatch):
     assert code == 0 and report["sheets"][path.name]["status"] == "redrawn", report
     assert sl.netlist(path) == before
     assert schem_lint.pair_split([path]) == []
+
+
+def _root(labels, wires=(), paper="A4"):
+    """A root sheet with one box at x 100..125 and pins on its left edge.
+    labels: (name, x, y) at angle 0; wires: ((x0, y0), (x1, y1))."""
+    labels = [(*lab, 0) for lab in labels]
+    pins = "".join(f'(pin "{n}" input (at 100 {y} 180) (effects (font (size 1.27 1.27)) (justify left)))\n'
+                   for n, _x, y, _a in labels)
+    stubs = [((x, y), (100, y)) for _n, x, y, _a in labels]
+    ws = "".join(f"(wire (pts (xy {a[0]} {a[1]}) (xy {b[0]} {b[1]})) (stroke (width 0) (type default)))\n"
+                 for a, b in [*stubs, *wires])
+    ls = "".join(f'(label "{n}" (at {x} {y} {a}) (effects (font (size 1.27 1.27)) (justify left)) (uuid "u{i}"))\n'
+                 for i, (n, x, y, a) in enumerate(labels))
+    return (f'(kicad_sch (version 20250114) (generator "eeschema") (paper "{paper}")\n'
+            f'(sheet (at 100 50) (size 25 40) (fields_autoplaced yes)\n{pins})\n{ws}{ls})\n')
+
+
+def _angles(text):
+    return {m.group(2): (int(float(m.group(5))), m.group(7)) for m in sl._LABEL_AT.finditer(text)}
+
+
+def test_a_root_label_on_a_stub_turns_away_from_its_box():
+    t = _root([("ETH_LED_ACT", 88.9, 60)])
+    new, n = sl.face_root_labels(t)
+    assert n == 1 and _angles(new)["ETH_LED_ACT"] == (180, "right")
+    # only the angle and justify change: the anchor stays on the wire end
+    assert "(at 88.9 60 180)" in new and new.count("(wire") == t.count("(wire")
+
+
+def test_a_root_label_already_facing_out_is_left_alone():
+    t = _root([("ETH_LED_ACT", 88.9, 60)])
+    once, _ = sl.face_root_labels(t)
+    again, n = sl.face_root_labels(once)
+    assert n == 0 and again == once
+
+
+def test_a_root_label_stays_when_its_new_side_lands_on_a_wire():
+    # a neighbour's vertical wire at x 80 runs through where the turned text would go
+    t = _root([("ETH_LED_ACT", 88.9, 60)], wires=[((80, 40), (80, 80))])
+    new, n = sl.face_root_labels(t)
+    assert n == 0 and new == t
+
+
+def test_a_root_label_stays_when_its_new_side_leaves_the_frame():
+    t = _root([("A_VERY_LONG_NET_NAME_HERE", 15, 60)])
+    new, n = sl.face_root_labels(t)
+    assert n == 0 and new == t
+
+
+def test_a_fresh_add_sheet_root_writes_its_labels_facing_out(tmp_path):
+    root, ch = schlib.Sheet("rt"), schlib.Sheet("ch")
+    ch.hier_pin("ETH_LED_ACT", at=(50.8, 50.8))
+    p = schlib.Project(root)
+    p.add_sheet(ch, at=(101.6, 50.8), size=(25.4, 25.4), nets=list(ch.hier_pins))
+    p.save(tmp_path)
+    t = (tmp_path / "rt.kicad_sch").read_text()
+    assert {a for a, _j in _angles(t).values()} == {180}
+    assert sl.face_root_labels(t)[1] == 0
+
+
+def test_turning_root_labels_keeps_the_netlist(tmp_path):
+    root, ch = schlib.Sheet("rt"), schlib.Sheet("ch")
+    ch.hier_pin("ETH_LED_ACT", at=(50.8, 50.8))
+    p = schlib.Project(root)
+    p.add_sheet(ch, at=(101.6, 50.8), size=(25.4, 25.4), nets=list(ch.hier_pins))
+    p.save(tmp_path)
+    top = tmp_path / "rt.kicad_sch"
+    t = top.read_text()
+    # write it back the way the old boards have it: angle 0, justify left
+    old = sl._LABEL_AT.sub(lambda m: f"{m.group(1)}{m.group(3)} {m.group(4)} 0){m.group(6)}left", t)
+    top.write_text(old)
+    before = sl.netlist(top)
+    new, n = sl.face_root_labels(old)
+    assert n == 1
+    top.write_text(new)
+    assert not sl.diff_netlists(before, sl.netlist(top))
