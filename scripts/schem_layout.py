@@ -449,6 +449,7 @@ class Drawing:
         self.blocked: dict = {}      # cell -> kind
         self.pin_cells: dict = {}    # cell -> net id (a pin: others may not touch)
         self.fronts: dict = {}       # cell -> net id: room out from a pin for its name
+        self.rooms: dict = {}        # cell -> set of (part, pin) whose name room it is
         self.hwires: dict = {}       # cell -> net id, a horizontal wire through it
         self.vwires: dict = {}
         self.nodes: dict = {}        # cell -> net id: wire ends, bends, pins
@@ -1337,6 +1338,10 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
             # labelled: a wire of another net there is one the name would sit on
             for i in range(NAME_ROOM[0], NAME_ROOM[1] + 1):
                 dr.fronts.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), n.id)
+            # the stub and name a pin may still draw, whoever's net it is
+            for i in range(1, NAME_ROOM[1] + 1):
+                dr.rooms.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), set()).add(
+                    (s.key(), p.num))
 
 
 def _clear_pin_way(dr: Drawing, s: Sym, p: Pin) -> None:
@@ -1440,6 +1445,25 @@ def _beside_own(dr: Drawing, net: Net, c: tuple, d: tuple) -> bool:
         or table.get((c[0] - side[0], c[1] - side[1])) == net.id
 
 
+def _in_rooms(dr: Drawing, me: tuple, cells) -> int:
+    """Other pins whose stub and name room the cells cross. A stub turned
+    level off a row of pins runs under its neighbours, and their names, drawn
+    later straight out, would land on its text. One hit per pin, as a text
+    hit is one per text: counting cells made a long name dodge rooms by
+    landing on a part's value instead."""
+    pins = set()
+    for c in cells:
+        pins |= dr.rooms.get(c, set())
+    pins.discard(me)
+    return len(pins)
+
+
+def _box_cells(box) -> list:
+    cx0, cy0 = cell((box[0], box[1]))
+    cx1, cy1 = cell((box[2], box[3]))
+    return [(x, y) for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)]
+
+
 def _worse_than_old(plan: tuple, old: tuple) -> bool:
     """Keeping a name off its own wire is worth a longer or turned stub, not
     one that lands the name on other text: the new plan stands only if it
@@ -1497,6 +1521,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                 mine += 2 * sum(1 for w in way[n:] if own and _beside_own(dr, net, w, (sgn, 0))
                                 and not _beside_wire(dr, net, w, (sgn, 0)))
                 hits = dr.text_hits(box, net.id) + mine
+                hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
                 hits += 2 * sum(1 for w in way[:n] if _beside_wire(dr, net, w, d))
                 hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (sgn, 0)))
                 if hits < best[0] or (hits == best[0] and best[3] is None):

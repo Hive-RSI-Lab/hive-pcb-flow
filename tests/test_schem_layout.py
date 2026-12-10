@@ -284,6 +284,45 @@ class _OnePin:
         return sl.pos((10, 10))
 
 
+class _DownPin:
+    ref = "U1"
+
+    def key(self):
+        return "U1"
+
+    def pin_out(self, p):
+        return (0, 1)
+
+    def pin_page(self, p):
+        return sl.pos((10, 10))
+
+
+def test_a_turned_stub_keeps_out_of_its_neighbours_name_room():
+    # lumina-carrier: ETH_CSn's stub turned level off a row of pins pointing
+    # down and ran under its neighbours; their names, drawn later straight
+    # down, landed on its text
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+    name = "ETH_CS_LONGER"
+    assert sl.text_w(name) > sl.TURN_NAME
+
+    def plan(neighbours):
+        dr = sl.Drawing(None, 0)
+        dr.rooms[(10, 12)] = {("U1", "1")}
+        for x in neighbours:
+            for y in range(11, 11 + sl.NAME_ROOM[1]):
+                dr.rooms.setdefault((x, y), set()).add(("U1", str(x)))
+        return sl._plan_stub(dr, sl.Net(1), _DownPin(), pin, "hierarchical_label", name)
+
+    # nothing beside it: a long name turns level
+    assert plan([])[3] is not None
+    # pins on both sides: it stays straight, as theirs do
+    assert plan([6, 8, 12, 14])[3] is None
+    # pins on one side only: it turns the other way
+    assert plan([12, 14, 16])[3] == (-1, 0)
+    # its own room is no hit
+    assert sl._in_rooms(sl.Drawing(None, 0), ("U1", "1"), [(10, 12)]) == 0
+
+
 def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
     # flex-link: the net's wire left the pin one row up, and its port name's
     # stub then ran out under it, two lines of one net 1.27 mm apart
