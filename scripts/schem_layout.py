@@ -80,6 +80,7 @@ NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserv
 FRONT = 1.5              # router's extra cost a cell for taking another pin's name room
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
+REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
 SHUNT_TEXT = 5.17        # a shunt's text offset, the next body's half width, a margin
 
 _GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
@@ -119,7 +120,30 @@ def _uuid(*parts) -> str:
 
 
 def text_w(s: str) -> float:
+    """Room to leave for a line of text when laying parts out."""
     return max(len(s), 1) * TEXT_W + 0.3
+
+
+# kicad-cli's stroke font: each glyph's advance, per mm of text size, read
+# from the Type 3 fonts in its PDFs. A word's ink, as schem_lint measures it,
+# is the advances times the size plus the pen, to the hundredth of a mm.
+_ADV = {}
+for _a, _cs in ((0.381, "`"), (0.4762, "!',.:;Iij"), (0.5238, "l"), (0.5714, "^ft"),
+                (0.619, "r"), (0.6667, "()[]{}"), (0.7143, "~"), (0.7619, " *JT_vy"),
+                (0.8095, "Lksxz"), (0.8571, "?AFVYce"), (0.9048, "Eabdghnopqu"),
+                (0.9524, "$0123456789SXZ|"), (1.0, "#BCDGKPR"), (1.0476, "/HNOQUw"),
+                (1.1429, "%MW"), (1.2381, "&+-<=>"), (1.2857, "@"), (1.3333, "m")):
+    _ADV.update(dict.fromkeys(_cs, _a))
+TEXT_SIZE = 1.27
+INK_PEN = 0.1524         # the pen's width, half of it past each end of the word
+
+
+def ink_w(s: str) -> float:
+    """How wide a line of 1.27 mm text is drawn. text_w guesses 1.1 mm a
+    letter: +3V3 is 5.2 mm of ink against 4.7 guessed, 1111 is 4.8 against
+    4.7, IiIi is 2.6 against 4.7, so a name was boxed narrower or wider than
+    it is and placed by a box that wasn't its own."""
+    return TEXT_SIZE * sum(_ADV.get(c, 1.1) for c in s) + INK_PEN
 
 
 # ------------------------------------------------------------------ text forms
@@ -608,18 +632,19 @@ class Drawing:
 
 def text_box(s: str, at, justify: str | None, vertical=False) -> tuple:
     """(x0, y0, x1, y1) of a line of text at this anchor."""
-    w, h = text_w(s), TEXT_H
+    w, h = ink_w(s), TEXT_H
     x, y = at
+    p = INK_PEN / 2         # justified text starts its ink half a pen before the anchor
     if vertical:
         if justify == "left":     # runs upward
-            return (x - h / 2, y - w, x + h / 2, y)
+            return (x - h / 2, y - w + p, x + h / 2, y + p)
         if justify == "right":
-            return (x - h / 2, y, x + h / 2, y + w)
+            return (x - h / 2, y - p, x + h / 2, y + w - p)
         return (x - h / 2, y - w / 2, x + h / 2, y + w / 2)
     if justify == "left":
-        return (x, y - h / 2, x + w, y + h / 2)
+        return (x - p, y - h / 2, x + w - p, y + h / 2)
     if justify == "right":
-        return (x - w, y - h / 2, x, y + h / 2)
+        return (x - w + p, y - h / 2, x + p, y + h / 2)
     return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
 
 
@@ -2028,7 +2053,11 @@ class Boxes:
             self.buckets[k].append(b)
 
     def hits(self, b, pad: float = TEXT_PAD) -> float:
-        """How much of the box, padded, lies on what's there."""
+        """How much of the box, padded, lies on what's there, and REAL_HIT
+        more for each thing the box itself lies on. By area alone a wire,
+        0.1 mm wide, cost a name less to cross than the margin round a
+        label it only came near, so where every spot touched something
+        the name went onto the wire."""
         area = 0.0
         seen = set()
         g = (b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad)
@@ -2039,6 +2068,8 @@ class Boxes:
                 if w > 0 and h > 0 and o not in seen:
                     seen.add(o)
                     area += max(w * h, 0.05)
+                    if min(b[2], o[2]) > max(b[0], o[0]) and min(b[3], o[3]) > max(b[1], o[1]):
+                        area += REAL_HIT
         return area
 
 

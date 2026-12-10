@@ -332,18 +332,52 @@ def test_a_net_labels_text_is_placed_above_its_wire_where_kicad_draws_it():
     box = dr.fixed_text[-1]
     # where kicad-cli draws it: 31.16 to 32.70, ending at the anchor
     assert box[1] < 31.4 and 32.5 < box[3] < 33.02
-    assert abs(box[2] - 247.65) < 0.01
+    assert abs(box[2] - (247.65 + sl.INK_PEN / 2)) < 0.01     # the pen's half past it
     ob = sl.Boxes()
     ob.add(box)
     assert ob.hits(sl.text_box("HFD4/24", (251.65, 30.48), None)) > 0
     # upright: the text runs up the wire's left side
     dr.label("label", "M_C1_0", (427.99, 35.56), (0, -1))
     box = dr.fixed_text[-1]
-    assert box[0] < 426.3 and 427.4 < box[2] < 427.99 and box[3] == 35.56
+    assert box[0] < 426.3 and 427.4 < box[2] < 427.99
+    assert abs(box[3] - (35.56 + sl.INK_PEN / 2)) < 0.01
     # ports and globals sit in line with their stub, as before
     dr.label("hierarchical_label", "P", (10.16, 10.16), (1, 0))
     box = dr.fixed_text[-1]
     assert box[1] < 10.16 < box[3]
+
+
+def test_a_power_name_near_a_label_stays_off_a_wire_and_is_boxed_by_its_ink():
+    # electrometer mcu: +3V3 at (128.27, 73.66) pointing left. Its usual spot
+    # only came near a label's text, but by area that margin cost more than
+    # truly crossing a wire 0.1 mm wide, so the name went onto the wire
+    from types import SimpleNamespace
+
+    def settle(label: bool) -> tuple:
+        dr = sl.Drawing(None, 0)
+        dr.fixed_text.append((119.24, 70.48, 123.27, 71.76))   # a name over it, as there
+        if label:
+            dr.fixed_text.append((120.69, 74.47, 128.35, 75.75))
+        dr.wires[sl.Net(1)] = [(sl.cell((116.84, 72.39)), sl.cell((116.84, 74.93)))]
+        dr.clones.append({"proto": SimpleNamespace(value="+3V3"), "pin": (128.27, 73.66),
+                          "d": (-1, 0), "text": (123.19, 73.66, "right")})
+        sl._settle_text(dr, {}, [])
+        return dr.clones[0]["text"]
+
+    # planted: it keeps its usual spot, near the label, not on the wire
+    assert settle(True) == (123.19, 73.66, "right")
+    # quiet twin: no label below, the usual spot as ever
+    assert settle(False) == (123.19, 73.66, "right")
+    # and a box that lies on a thing costs more than one that only comes near
+    ob = sl.Boxes()
+    ob.add((116.79, 72.34, 116.89, 74.98))
+    near = ob.hits((117.0, 73.0, 120.0, 74.3))
+    assert 0 < near < sl.REAL_HIT < ob.hits((115.49, 73.02, 120.73, 74.3))
+    # boxed by its ink, as schem_lint measures it, not 1.1 mm a letter
+    assert abs(sl.ink_w("+3V3") - 5.24) < 0.01
+    assert sl.ink_w("IiIi") < sl.text_w("IiIi") - 2
+    box = sl.text_box("+3V3", (123.19, 73.66), "right")
+    assert abs(box[2] - (123.19 + sl.INK_PEN / 2)) < 1e-9
 
 
 def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
