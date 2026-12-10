@@ -162,7 +162,11 @@ net-wide budget is unattributable per cluster/segment (LEARNINGS 2026-07-29:
    at the full budget but downgraded to severity "warning" with extras
    advisory=true (a labeled worst-case screen);
  - INSIDE an override region: error at the override current (a declared
-   regulator-feed tap stays enforceable);
+   regulator-feed tap stays enforceable). On a plane-fed rail a via cluster
+   there still gets the branch/ripple rescues and the stub pass below: a
+   leaf tap (caps, or pads with bounded loads) is judged at what it feeds,
+   while a trunk tap, or one whose loads are unbounded, keeps the override
+   error -- the override states the trunk's current, not each leaf's;
  - plane-fed stubs (#828): an advisory track or via cluster that takes
    current off the plane to leaf pads is charged what those pads draw, not
    the plane's whole budget (19 false findings on core, each a resistor, IC
@@ -2843,7 +2847,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         amps = budget if ov is None else ov
         need = max(1, math.ceil(amps / via_amps))
         rip = far = None
-        over = ov is None and len(group) * via_amps < rail
+        # on a plane-fed rail an override states what the region's trunk
+        # carries, not each leaf tap into the plane: a cluster there gets
+        # the rescues one outside gets, at the override current (docstring)
+        rescue = ov is None or plane_fed
+        over = rescue and len(group) * via_amps < rail
         leaf = cluster_leaf_bound(bg, net, group) \
             if len(group) < need else None
         if leaf is not None and leaf[0] < amps:
@@ -2858,7 +2866,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         else:
             leaf = None
             branch = cluster_branch(bg, net, group, sources) if (
-                (len(group) < need or over) and ov is None and sources) else None
+                (len(group) < need or over) and rescue and sources) else None
             if branch:
                 far, copper = branch
                 rip = cap_ripple(bg, net, far, cons)
@@ -2886,8 +2894,10 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                             "refs": far}
                     if rip:
                         item["why"] = rip["why"]
-                    unjudged.append(item)
-                    continue
+                    if ov is None or rip:    # caps: judged as outside
+                        unjudged.append(item)
+                        continue
+                    far = None           # unbounded loads: the override holds
         judged_ripple = rip is not None and "amps" in rip
         if len(group) < need:
             advisory = plane_fed and ov is None and not judged_ripple
@@ -2918,18 +2928,21 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 net, far if judged_ripple else [], msg, SCRIPT,
                 kind="insufficient_transition_vias",
                 vias=len(group), required=need, **extras))
-            if advisory:
+            if advisory or plane_fed and not judged_ripple:
                 via_groups[id(violations[-1])] = group
 
-    # ---- plane-fed stubs: an advisory finding is judged at its stub's loads
+    # ---- plane-fed stubs: an advisory finding is judged at its stub's loads;
+    # so is an error at an override current, which stays when it is a trunk
     if plane_fed and not derived and sources:
         tracks = {id(v): t for v, t in undersized}
-        for v in [x for x in violations if x.get("advisory")]:
+        for v in [x for x in violations
+                  if x.get("advisory") or id(x) in via_groups]:
             items = [tracks[id(v)]] if id(v) in tracks else via_groups.get(id(v))
             refs = stub_refs(bg, net, items) if items else None
             if refs is None or refs != "covered" and stub_feeds(
                     bg, net, refs, sources):
                 if refs is not None and entry.get("source") \
+                        and v.get("advisory") \
                         and set(refs) & set(sources[1]):
                     _source_stub_error(v, tracks.get(id(v)), items,
                                        sorted(set(refs) & set(sources[1])),
@@ -2948,6 +2961,9 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 if t is not None:
                     judge_branch_track(v, t, refs)
                     continue
+                if not v.get("advisory") and any(
+                        not re.fullmatch(r"C\d+", r) for r in refs):
+                    continue             # unbounded load: the override holds
                 unjudged.append({"kind": v["kind"], "pos": v["pos"],
                                  "refs": refs})
             else:

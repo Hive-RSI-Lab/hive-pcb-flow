@@ -227,6 +227,54 @@ def test_plane_fed_stub_undersized_for_its_load_is_error(stub_bg):
     assert via["required"] == 2 and "plane-fed stub" in via["msg"]
 
 
+def _ov(near, amps):
+    return [{"near": near, "radius_mm": 1.0, "current_a": amps}]
+
+
+CAP_TAP_BODY = STUB_BODY.replace(
+    '(property "Reference" "U2" (at 0 0 0))',
+    '(property "Reference" "C2" (at 0 0 0))\n'
+    '    (property "Value" "100nF" (at 0 0 0))')
+
+
+def test_leaf_cap_tap_inside_override_passes(tmp_path_factory):
+    """An override over C2's tap states the region's current, not C2's: the
+    one-via decoupling tap off the plane is left to check_decoupling, as it
+    is outside the override, not charged 1.5 A."""
+    bg = _board(tmp_path_factory, "planecapov", CAP_TAP_BODY)
+    for ov in ([], _ov([12, 5], 1.5)):
+        vs, facts = check_current.check_net(
+            bg, dict(STUB_ENTRY, overrides=ov))
+        assert [v["pos"] for v in _kinds(vs, "insufficient_transition_vias")
+                ] == [[2.0, 5.0]]
+        assert {"kind": "insufficient_transition_vias", "pos": [12.0, 5.0],
+                "refs": ["C2"], "why": "decoupling, 1 uF or less: "
+                "check_decoupling's"} in facts["unjudged"]
+
+
+def test_unbounded_tap_inside_override_stays_error(stub_bg):
+    """U2's draw is unknown: inside the override the tap is not let off as
+    unjudged; it keeps the override current."""
+    vs, _ = check_current.check_net(stub_bg, dict(
+        STUB_ENTRY, overrides=_ov([12, 5], 1.5)))
+    tap = [v for v in _kinds(vs, "insufficient_transition_vias")
+           if v["pos"] == [12.0, 5.0]]
+    assert len(tap) == 1 and tap[0]["severity"] == "error"
+    assert tap[0]["required"] == 3 and "advisory" not in tap[0]
+
+
+def test_series_transition_inside_override_stays_error(stub_bg):
+    """U1's via is the trunk that feeds the plane: inside an override it is
+    still judged at the override's 1.5 A and one via is short."""
+    vs, _ = check_current.check_net(stub_bg, dict(
+        STUB_ENTRY, loads={"U2": 0.1}, overrides=_ov([2, 5], 1.5)))
+    trunk = [v for v in _kinds(vs, "insufficient_transition_vias")
+             if v["pos"] == [2.0, 5.0]]
+    assert len(trunk) == 1 and trunk[0]["severity"] == "error"
+    assert trunk[0]["required"] == 3 and "1.50 A" in trunk[0]["msg"]
+    assert "advisory" not in trunk[0] and not trunk[0].get("source_stub")
+
+
 def test_plane_missing_is_error(tmp_path_factory):
     body = ('  (segment (start 1 5) (end 5 5) (width 1) (layer "F.Cu") '
             '(net "+3V3"))\n')
