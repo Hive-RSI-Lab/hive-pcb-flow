@@ -74,6 +74,7 @@ _TOOLS = "runs the live toolchain (kicad-cli, KiCad's python, java)"
 _BOARD = "runs a whole fixture board's checks or bench stage"
 _INTAKE = "materializes a whole KiCad project through intake"
 SLOW = {
+    "tests/test_schem_lint.py::test_not_upright_counts_upside_down_transistors": _TOOLS,
     "tests/test_check_esd.py::test_pinned_boards_keep_every_real_esd_hit": _BOARD,
     "tests/test_place_spots.py::test_spots_on_a_copy_of_core_pass_drc": _TOOLS,
     "tests/test_krt_via_rules.py::test_live_krt_finish_via_meets_the_board_rules": _TOOLS,
@@ -191,9 +192,11 @@ HOST_SYMBOLS = {
     "tests/test_schem_layout.py::test_already_wired_sheets_are_skipped",
     "tests/test_schem_layout.py::test_a_short_is_caught_before_the_gate",
     "tests/test_schem_layout.py::test_only_reference_and_value_show",
+    "tests/test_schem_layout.py::test_only_transistors_are_judged",
     "tests/test_schem_layout.py::test_redraw_is_the_same_every_time",
     "tests/test_schem_layout.py::test_redraw_keeps_connectivity_and_draws_wires",
     "tests/test_schem_layout.py::test_redrawn_board_has_no_close_wires_or_text_on_text",
+    "tests/test_schem_layout.py::test_transistors_are_drawn_upright",
     "tests/test_schem_layout.py::test_two_nets_never_share_a_wire_end",
     "tests/test_schem_layout.py::test_worse_erc_restores_every_sheet",
     "tests/test_workarounds.py::test_workarounds_table_matches_its_probes",
