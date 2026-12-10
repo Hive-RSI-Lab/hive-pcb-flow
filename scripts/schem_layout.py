@@ -523,7 +523,10 @@ class Drawing:
                             "just": just, "shape": shape})
         off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[kind]
         tx = (at[0] + d[0] * off, at[1] + d[1] * off)
-        self.block_text(name, tx, just, vertical=ang in (90, 270))
+        vertical = ang in (90, 270)
+        self.block_text(name, tx, just, vertical, fixed=kind != "label")
+        if kind == "label":
+            self.fixed_text.append(label_text_box(name, at, just, vertical))
 
     def power_clone(self, proto: Sym, at, d: tuple[int, int]) -> None:
         """Another copy of this rail's power symbol, its pin at `at`, its body
@@ -618,6 +621,21 @@ def text_box(s: str, at, justify: str | None, vertical=False) -> tuple:
     if justify == "right":
         return (x - w, y - h / 2, x, y + h / 2)
     return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+
+
+LABEL_LIFT = 1.09        # a net label's text sits this far off its wire, centre to wire
+
+
+def label_text_box(s: str, at, justify: str, vertical: bool) -> tuple:
+    """Where a net label's text is drawn. KiCad sets it on the wire, not
+    across it: above a level wire, left of an upright one, its centre about
+    1.1 mm off. A box centred on the wire put the text 1.1 mm lower than it
+    is, so a part's value set just above the label looked clear and landed
+    on its letters."""
+    x, y = at
+    if vertical:
+        return text_box(s, (x - LABEL_LIFT, y), justify, True)
+    return text_box(s, (x, y - LABEL_LIFT), justify)
 
 
 def _power_points_down(proto: Sym) -> bool:
