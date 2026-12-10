@@ -71,7 +71,7 @@ def leaks(ids: dict[str, int], files: list[str], root: Path = ROOT) -> list[str]
 
 def test_sealed_rounds_exist_and_load():
     sealed = ec.sealed_files()
-    assert 3 in sealed, "round 3 is the blind test; it should be sealed"
+    assert 4 in sealed, "round 4 is the blind test; it should be sealed"
     holdout = ec.load(section="holdout")
     assert {b["swept"]["round"] for b in holdout} >= set(sealed)
     main = yaml.safe_load(ec.MANIFEST.read_text(encoding="utf-8"))["holdout"]
