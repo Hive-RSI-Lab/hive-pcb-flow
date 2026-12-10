@@ -320,6 +320,21 @@ def repo_dir(cache: Path, b: dict, rev: str | None = None) -> Path:
     return cache / "repos" / f"{b['id']}@{sha[:12]}"
 
 
+def unfetched(cache: Path, boards: list[dict], sealed: int | None) -> str:
+    """Why a batch that reads the boards' checkouts (abs_max_batch,
+    land_batch) should not run yet: no revision of the set is fetched, so it
+    would read no part and write an empty report the sweep then reads as
+    "nothing to add". "" when at least one revision is there."""
+    revs = [repo_dir(cache, b, r) for b in boards
+            for r in ("rev_a", "rev_b") if r in b]
+    if not revs or any(d.is_dir() for d in revs):
+        return ""
+    return (f"none of the set's {len(revs)} revisions is fetched: run "
+            "errata_corpus.py fetch"
+            + (f" --sealed {sealed}" if sealed is not None else "")
+            + " first")
+
+
 def fetch(cache: Path, b: dict) -> None:
     by_dest: dict[Path, tuple[str, set]] = {}
     for r in ("rev_a", "rev_b"):
