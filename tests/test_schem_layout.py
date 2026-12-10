@@ -1,6 +1,7 @@
 """schem_layout: the redraw a person can read, and the gate that keeps it honest."""
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import sys
@@ -409,6 +410,54 @@ def test_a_wire_goes_round_a_row_of_name_rooms_not_under_it():
     # nothing in the way: straight across
     assert len(route([])) == 21
 
+
+
+def test_a_wire_crossing_a_column_of_level_names_goes_round():
+    # rf-plasma ctrl: CTRL_EN_C looped round four cells off its pins, across
+    # the name rooms of HW_RF_EN and CTRL_EN_B; at the plain room cost the
+    # straight run was cheaper than going round, and both names sat on it
+    def route(level):
+        dr = sl.Drawing(None, 0)
+        lv = {}
+        for y in range(1, 6):
+            for x in range(4, 10):
+                dr.fronts[(x, y)] = 2
+                if level is not None:
+                    lv[(x, y)] = level
+        dr.front_level = lv
+        path, _cr = sl._route(dr, sl.Net(1), {(5, 0)}, (5, 6), (-5, -5, 20, 20), 1000, 0)
+        return {c for c in path if 1 <= c[1] <= 5 and 4 <= c[0] <= 9}
+    # names read level: an upright wire would cut each one, so it goes round
+    assert route(True) == set()
+    # names read upright: the same wire runs along them, as before
+    assert route(False) == {(5, y) for y in range(1, 6)}
+    # room with no reading given costs what it did
+    assert route(None) == {(5, y) for y in range(1, 6)}
+
+
+def test_a_name_along_a_wire_counts_once_when_drawings_are_compared():
+    # rf-plasma ctrl: CTRL_ESTOP_OK lay along one wire for 11 cells and was
+    # counted 11 times, so the drawing with five names across wires won
+    from types import SimpleNamespace
+
+    def net(i, nm):
+        return SimpleNamespace(id=i, names=lambda: [nm])
+
+    sheet = SimpleNamespace(nets=[net(1, "CTRL_ESTOP_OK"), net(2, "B"), net(3, "C")])
+    dr = sl.Drawing(None, 0)
+    at = (10 * sl.G, 10 * sl.G)
+    dr.labels.append({"name": "CTRL_ESTOP_OK", "kind": "label", "at": at,
+                      "ang": 0, "just": "left"})
+    box = sl.label_text_box("CTRL_ESTOP_OK", at, "left", False)
+    x0, x1 = math.ceil(box[0] / sl.G), math.floor(box[2] / sl.G)
+    row = math.ceil(box[1] / sl.G)
+    assert x1 - x0 >= 5 and row <= math.floor(box[3] / sl.G)
+    for x in range(x0, x1 + 1):
+        dr.hwires[(x, row)] = 2
+    assert sl._name_hits(dr, sheet) == 1
+    # a second net under the same name is a second hit
+    dr.vwires[(x0, row)] = 3
+    assert sl._name_hits(dr, sheet) == 2
 
 class _OnePin:
     ref = "U1"

@@ -80,6 +80,9 @@ NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserv
 NAME_REACH_MAX = 14      # the furthest a pin's name room runs, however long the name
 FRONT = 3.0              # router's extra cost a cell for taking another pin's name room:
                          # past a pin row's names a short detour beats a wire under them
+FRONT_CUT = 6.0          # ... and more for a wire across that room, not along it: such a
+                         # wire cuts the name in two. rf-plasma's CTRL_EN_C looped round
+                         # four cells off its pins, across HW_RF_EN's and CTRL_EN_B's names
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
@@ -495,6 +498,7 @@ class Drawing:
         self.blocked: dict = {}      # cell -> kind
         self.pin_cells: dict = {}    # cell -> net id (a pin: others may not touch)
         self.fronts: dict = {}       # cell -> net id: room out from a pin for its name
+        self.front_level: dict = {}  # cell -> True when that name reads level
         self.rooms: dict = {}        # cell -> set of (part, pin) whose name room it is
         self.hwires: dict = {}       # cell -> net id, a horizontal wire through it
         self.vwires: dict = {}
@@ -1453,6 +1457,9 @@ def _route(dr: Drawing, net: Net, starts: set, goal: tuple, bound, max_cost: flo
                 cost += SNUG
             if dr.fronts.get(n, nid) != nid:
                 cost += FRONT
+                level = dr.front_level.get(n)
+                if level is not None and level != horiz:
+                    cost += FRONT_CUT
             if cross.get(n, nid) != nid:
                 ncr += 1
                 cost += CROSS
@@ -1497,7 +1504,9 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
             # on. A long name reaches past the usual room: bldc-drive's
             # MCU_NRST ran out to an upright wire routed 9 cells off its pin
             for i in range(NAME_ROOM[0], _name_reach(n) + 1):
-                dr.fronts.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), n.id)
+                f = (c[0] + d[0] * i, c[1] + d[1] * i)
+                dr.fronts.setdefault(f, n.id)
+                dr.front_level.setdefault(f, d[1] == 0)
             # the stub and name a pin may still draw, whoever's net it is
             for i in range(1, NAME_ROOM[1] + 1):
                 dr.rooms.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), set()).add(
@@ -1979,13 +1988,14 @@ def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
 
 
 def _name_hits(dr: Drawing, sheet: Sheet) -> int:
-    """Names on another net's wire, and pairs of names on each other."""
+    """Names on another net's wire, once a net, and pairs of names on each other."""
     ids: dict = {}
     for n in sheet.nets:
         for nm in n.names():
             ids.setdefault(nm, set()).add(n.id)
     hits, boxes = 0, []
-    for lb in dr.labels:
+    on: set = set()
+    for k, lb in enumerate(dr.labels):
         d = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}[lb["ang"]]
         off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[lb["kind"]]
         at = (lb["at"][0] + d[0] * off, lb["at"][1] + d[1] * off)
@@ -2004,7 +2014,11 @@ def _name_hits(dr: Drawing, sheet: Sheet) -> int:
             for y in range(cy0, cy1 + 1):
                 for w in (dr.hwires.get((x, y)), dr.vwires.get((x, y))):
                     if w is not None and w not in mine:
-                        hits += 1
+                        on.add((k, w))
+    # a name once for each net it lies on, as the lint counts it: counted a
+    # cell at a time, rf-plasma's CTRL_ESTOP_OK along one wire weighed 11 and
+    # kept the drawing with five more names across wires
+    hits = len(on)
     for i, a in enumerate(boxes):
         for b in boxes[i + 1:]:
             if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
@@ -2110,6 +2124,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
     _reserve_pins(dr, sheet)
     if not fronts:
         dr.fronts.clear()
+        dr.front_level.clear()
 
     # block-owned wires and drops, then rail pins on parts
     for b, dx, dy in moves:
