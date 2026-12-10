@@ -44,7 +44,11 @@ the barrier and not judged.
 
 Per connector line, the clamp is the clamp pad on the connector's net, or one
 two-pin series part (resistor, bead, inductor, fuse) away. A rail's TVS
-behind its input fuse / PPTC (an F ref) is the usual order and passes. With
+behind its input fuse / PPTC (an F ref) is the usual order and passes. A
+clamp behind a series blocking diode (a D whose anode faces the connector:
+pin named A, else KiCad's pad 2), alone or after a fuse, is found too and
+warns as esd_behind_series with the parts named (series_chain): the order
+is on purpose on a reverse-polarity input, but the strike crosses them. With
 no clamp, a capacitor of at least 1 uF from the line to ground that the
 strike reaches before any IC pin is the charge sink (the IEC source's 150 pF
 x 8 kV is 1.2 uC, 1.2 V on 1 uF; shunt_c records the estimate). Distances
@@ -353,6 +357,7 @@ SHIELD_PIN_RE = re.compile(r"^(SHIELD|SHLD|SH|CHASSIS)\d*$", re.I)
 # constraints esd.barriers adds more
 BARRIER_RE = re.compile(r"HR911105|MAG.?JACK|INTEGRATED.MAGNETICS", re.I)
 FUSE_REF_RE = re.compile(r"^F\d", re.I)
+DIODE_REF_RE = re.compile(r"^D\d", re.I)
 LED_RE = re.compile(r"(?<![A-Z])LED", re.I)
 IC_REF_RE = re.compile(r"^(U|IC)\d", re.I)
 CAP_REF_RE = re.compile(r"^C(?!ONN)[A-Z]*\d", re.I)   # C3, Cin1, CX2
@@ -577,6 +582,36 @@ def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
                     seen.add(q.net)
                     todo.append(q.net)
     return onward
+
+
+def _far_pad(bg, sp, net: str):
+    """The other pad of two-pin part `sp`, when it leads to another
+    net that is not ground; else None."""
+    two = bg.pads_of(ref=sp.ref)
+    if len(two) != 2:
+        return None
+    other = next((p for p in two if p.number != sp.number), None)
+    if (other is None or not other.net or other.net == net
+            or is_ground(other.net)):
+        return None
+    return other
+
+
+def blocking_diode(bg, sp, net: str):
+    """The cathode pad of a two-pin D whose anode `sp` is on `net` (a
+    series blocking diode, #1578), else None. The anode is the pad named
+    A / anode; with no pin names, KiCad's diode pad order (1 K, 2 A)."""
+    if not DIODE_REF_RE.match(sp.ref):
+        return None
+    other = _far_pad(bg, sp, net)
+    if other is None:
+        return None
+    fn = (sp.pinfunction or "").strip().upper()
+    if fn:
+        anode = fn in ("A", "ANODE", "+")
+    else:
+        anode = str(sp.number) == "2" and str(other.number) == "1"
+    return other if anode else None
 
 
 def is_clamp(fp: dict, extra: set, ref: str) -> bool:
@@ -1495,19 +1530,32 @@ def check(pcb: Path, constraints: dict | None = None,
             best = g.paths_from(_pad_node(cp))
             cpads = [p for p in on_net if p.ref in clamps]
             series = None
+            chain = []
             if not cpads:
-                # one two-pin series part away
+                # one two-pin series part away, or a blocking diode after
+                # an optional fuse (#1578: F + reverse-polarity D, the TVS
+                # behind the diode so a reversed battery does not drive it)
                 for sp in on_net:
-                    if not SERIES_REF_RE.match(sp.ref):
-                        continue
-                    two = bg.pads_of(ref=sp.ref)
-                    if len(two) != 2:
-                        continue
-                    other = next(p for p in two if p.number != sp.number)
-                    if not other.net or other.net == net or is_ground(other.net):
+                    if SERIES_REF_RE.match(sp.ref):
+                        other = _far_pad(bg, sp, net)
+                    else:
+                        other = blocking_diode(bg, sp, net)
+                    if other is None:
                         continue
                     far = [p for p in bg.pads_of(other.net)
                            if p.ref in clamps]
+                    if not far and FUSE_REF_RE.match(sp.ref):
+                        for dp in bg.pads_of(other.net):
+                            beyond = blocking_diode(bg, dp, other.net)
+                            if beyond is None or beyond.net == net:
+                                continue
+                            far = [p for p in bg.pads_of(beyond.net)
+                                   if p.ref in clamps]
+                            if far:
+                                chain = [sp.ref, dp.ref]
+                                break
+                    elif far and not SERIES_REF_RE.match(sp.ref):
+                        chain = [sp.ref]
                     if far:
                         series, cpads = sp.ref, far
                         break
@@ -1590,6 +1638,24 @@ def check(pcb: Path, constraints: dict | None = None,
                 line = _line_to(bg, g, best, cp, sp)
                 fact.update(clamp=cpads[0].ref, mm=checklib.rnd(line["mm"], 2),
                             routed=line["routed"])
+                if chain:
+                    # behind a blocking diode: on purpose (a TVS ahead of
+                    # it would conduct forward on a reversed supply), but
+                    # the strike still crosses the diode first
+                    fact["series_chain"] = chain
+                    parts = " + ".join(
+                        f"{r} ({'fuse' if FUSE_REF_RE.match(r) else 'blocking diode'})"
+                        for r in chain)
+                    viols.append(checklib.violation(
+                        SCRIPT, "warning", cp.copper_center, None, net,
+                        [ref, *chain, cpads[0].ref],
+                        f"{ref} pin {cp.number} ({net}): the clamp "
+                        f"{cpads[0].ref} sits behind {parts}, so the strike "
+                        "crosses them first (the usual order for a "
+                        "reverse-polarity input; a bidirectional TVS or "
+                        "a second clamp at the connector takes it there)",
+                        SOURCE, kind="esd_behind_series"))
+                    continue
                 if FUSE_REF_RE.match(series) and (
                         power or is_power(_leaf(net))):
                     # a rail's input fuse / PPTC ahead of its TVS is the
