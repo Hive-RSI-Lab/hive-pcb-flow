@@ -593,7 +593,9 @@ def find_freerouting_jar() -> Path | None:
         if not p.exists():
             raise EnvError(f"{var} does not exist: {pin}")
         return p
-    jars = sorted(tools_dir().glob("freerouting/freerouting-*.jar"))
+    # newest by version, not by string: 2.10.0 > 2.2.0 (#1556)
+    jars = sorted(tools_dir().glob("freerouting/freerouting-*.jar"),
+                  key=lambda j: (parse_version(j.name), j.name))
     return jars[-1] if jars else None
 
 
