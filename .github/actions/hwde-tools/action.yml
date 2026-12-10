@@ -21,9 +21,11 @@ runs:
         distribution: temurin
         java-version: "25"
     # KiCad's SWIG paths need an X display; bin/hwde runs them under xvfb-run.
+    # Refresh the package index first: a runner image with a stale index
+    # failed main's run at 20b78a9 with "Unable to locate package poppler-utils".
     - name: xvfb
       shell: bash
-      run: sudo apt-get install -y xvfb poppler-utils
+      run: sudo apt-get update -qq && sudo apt-get install -y xvfb poppler-utils
     - name: cache KiCad's AppImage
       uses: actions/cache@v4
       with:
