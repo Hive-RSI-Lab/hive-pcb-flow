@@ -203,6 +203,7 @@ class Sym:
         self.at = (at[0], at[1], at[2] if len(at) > 2 else 0.0)
         mir = sr._kid(raw, "mirror")
         self.mirror = str(sr._tok(mir[1])) if mir is not None else None
+        self.mirror0 = self.mirror
         u = sr._kid(raw, "unit")
         self.unit = int(sr._nums(u)[0]) if u is not None else 1
         self.uuid = str(sr._tok(sr._kid(raw, "uuid")[1]))
@@ -707,6 +708,68 @@ def passive_like(s: Sym) -> bool:
     return a == (-b[0], -b[1])
 
 
+_Q_ROLE = {"G": "ctl", "B": "ctl", "S": "src", "E": "src", "D": "drn", "C": "drn"}
+_P_TYPE = re.compile(r"PMOS|PNP|P-CH|PCH|P-MOSFET|P-FET|PFET|Q_P", re.I)
+
+
+def q_pins(s: Sym) -> dict | None:
+    """A transistor's pins by role (ctl, src, drn), or None: a Q part with one
+    gate or base and a source/emitter and drain/collector. A dual part (two
+    gates in one symbol) and a box symbol (an 8-pin power FET, drain and
+    source on its sides) have no single up, so they are None too."""
+    if s.is_power or not s.ref.upper().startswith("Q"):
+        return None
+    roles: dict = {}
+    for p in s.visible_pins():
+        r = _Q_ROLE.get(p.name.strip().upper())
+        if r:
+            roles.setdefault(r, []).append(p)
+    if len(roles.get("ctl", [])) != 1 or not roles.get("src") or not roles.get("drn"):
+        return None
+    src, drn = (_mean([(p.lx, p.ly) for p in roles[r]]) for r in ("src", "drn"))
+    if abs(drn[0] - src[0]) >= abs(drn[1] - src[1]):
+        return None
+    return roles
+
+
+def _mean(pts):
+    return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+
+
+def q_upright(s: Sym, at=None, mirror="keep") -> bool | None:
+    """True if the transistor is drawn the way current flows down the page: an
+    N part's drain or collector above its source or emitter, a P part's source
+    or emitter above its drain or collector. None if it isn't one q_pins judges."""
+    roles = q_pins(s)
+    if roles is None:
+        return None
+    src, drn = (_mean([s.pin_page(p, at, mirror) for p in roles[r]]) for r in ("src", "drn"))
+    p_type = bool(_P_TYPE.search(s.lib_id + " " + s.value))
+    return src[1] < drn[1] if p_type else drn[1] < src[1]
+
+
+def _upright(s: Sym) -> tuple[float, str | None]:
+    """The angle and mirror to draw a transistor at: as it was if it was upright,
+    else the nearest turn or flip that is, its gate or base to the left if it can."""
+    ang0 = s.at[2]
+    if q_upright(s, (0.0, 0.0, ang0)) is not False:
+        return ang0, s.mirror
+    ctl = q_pins(s)["ctl"][0]
+    best = None
+    for mir in (s.mirror, None, "x", "y"):
+        for ang in (ang0, 0.0, 90.0, 180.0, 270.0):
+            at = (0.0, 0.0, ang)
+            if not q_upright(s, at, mir):
+                continue
+            saved, s.mirror = s.mirror, mir
+            left = s.pin_out(ctl, at) == (-1, 0)
+            s.mirror = saved
+            score = (not left, mir != s.mirror, ang != ang0)
+            if best is None or score < best[0]:
+                best = (score, ang, mir)
+    return (best[1], best[2]) if best else (ang0, s.mirror)
+
+
 def _ref_num(ref: str) -> int:
     m = re.search(r"(\d+)", ref)
     return int(m.group(1)) if m else 0
@@ -915,7 +978,8 @@ def _lay_bank(block: Block, caps: list[tuple[Sym, Pin, Pin]], rail: Net, gnd: Ne
 def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
     """A multi-pin part with its strips and banks."""
     block = Block(part.ref)
-    at = (0.0, 0.0, part.at[2])
+    ang, part.mirror = _upright(part) if q_pins(part) else (part.at[2], part.mirror)
+    at = (0.0, 0.0, ang)
     block.place(part, at)
     box0 = part.body_box(at)
 
@@ -2158,7 +2222,12 @@ def _rewrite_symbol(s: Sym, spots: dict | None) -> str:
     at = s.new_at
     head = re.sub(r'\(at \S+ \S+(?: \S+)?\)',
                   f'(at {fmt(at[0])} {fmt(at[1])} {fmt(at[2])})', head, count=1)
-    head = re.sub(r'\s*\(mirror \S+\)', "", head) if passive_like(s) else head
+    if passive_like(s):
+        head = re.sub(r'\s*\(mirror \S+\)', "", head)
+    elif s.mirror != s.mirror0:      # turned upright by a flip
+        head = re.sub(r'\s*\(mirror \S+\)', "", head)
+        if s.mirror:
+            head = re.sub(r'(\(at \S+ \S+ \S+\))', rf'\1 (mirror {s.mirror})', head, count=1)
     head = re.sub(r'\(fields_autoplaced \S+\)', "(fields_autoplaced no)", head)
     body = t[head_end:]
     out, last = [], 0
