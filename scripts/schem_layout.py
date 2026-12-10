@@ -78,7 +78,8 @@ MERGE_RAIL = 7.62        # rail pins this close on a side share one symbol
 SNUG = 0.7               # router's extra cost a cell for running one pitch from a wire
 NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserved stub
 NAME_REACH_MAX = 14      # the furthest a pin's name room runs, however long the name
-FRONT = 1.5              # router's extra cost a cell for taking another pin's name room
+FRONT = 3.0              # router's extra cost a cell for taking another pin's name room:
+                         # past a pin row's names a short detour beats a wire under them
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
