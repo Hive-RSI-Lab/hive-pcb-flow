@@ -822,3 +822,26 @@ def test_turning_root_labels_keeps_the_netlist(tmp_path):
     assert n == 1
     top.write_text(new)
     assert not sl.diff_netlists(before, sl.netlist(top))
+
+
+def test_a_wire_routed_after_a_label_keeps_off_its_letters():
+    # #1818 made Drawing.label() block the row KiCad draws a net label's
+    # text on, a row above a level wire, so a wire routed later keeps off its
+    # letters; nothing planted such a wire
+    def route(kind, row):
+        dr = sl.Drawing(None, 0)
+        dr.label(kind, "AMP_SDZ", sl.pos((20, 10)), (-1, 0))
+        got = sl._route(dr, sl.Net(2), {(25, row)}, (8, row), (0, 0, 40, 20), 400.0, 2)
+        assert got is not None
+        return dr, got[0]
+
+    # planted: a wire along the row the text is drawn on goes round it
+    dr, path = route("label", 9)
+    assert not any(dr.blocked.get(c) == "text" for c in path)
+    assert any(c[1] != 9 for c in path)
+    # twins: a row clear of the text runs straight, and a port's text sits
+    # in line with its stub, so its row above is free
+    _dr, path = route("label", 7)
+    assert all(c[1] == 7 for c in path)
+    _dr, path = route("hierarchical_label", 9)
+    assert all(c[1] == 9 for c in path)

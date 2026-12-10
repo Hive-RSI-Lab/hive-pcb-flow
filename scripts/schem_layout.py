@@ -77,6 +77,7 @@ TURN_NAME = 8.0          # a name longer than this reads level off a vertical pi
 MERGE_RAIL = 7.62        # rail pins this close on a side share one symbol
 SNUG = 0.7               # router's extra cost a cell for running one pitch from a wire
 NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserved stub
+NAME_REACH_MAX = 14      # the furthest a pin's name room runs, however long the name
 FRONT = 1.5              # router's extra cost a cell for taking another pin's name room
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
@@ -1427,13 +1428,23 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
                 if dr.blocked.get(nxt) == "body":
                     dr.blocked.pop(nxt, None)
             # past the stub, the room a name would take if the pin ends up
-            # labelled: a wire of another net there is one the name would sit on
-            for i in range(NAME_ROOM[0], NAME_ROOM[1] + 1):
+            # labelled: a wire of another net there is one the name would sit
+            # on. A long name reaches past the usual room: bldc-drive's
+            # MCU_NRST ran out to an upright wire routed 9 cells off its pin
+            for i in range(NAME_ROOM[0], _name_reach(n) + 1):
                 dr.fronts.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), n.id)
             # the stub and name a pin may still draw, whoever's net it is
             for i in range(1, NAME_ROOM[1] + 1):
                 dr.rooms.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), set()).add(
                     (s.key(), p.num))
+
+
+def _name_reach(net: Net) -> int:
+    """Cells out from a pin the end of its name may reach, stub and all."""
+    if net.rail or not net.names():
+        return NAME_ROOM[1]
+    _kind, name = _first_name(net)
+    return min(max(NAME_ROOM[1], 2 + math.ceil(text_w(name) / G)), NAME_REACH_MAX)
 
 
 def _clear_pin_way(dr: Drawing, s: Sym, p: Pin) -> None:
