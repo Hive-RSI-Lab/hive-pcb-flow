@@ -1607,3 +1607,18 @@ def test_a_sheet_rail_is_power_by_its_leaf_name(tmp_path):
     payload, kinds = _run(_pcb(tmp_path, j + u))
     v = [v for v in payload["violations"] if v["kind"] == "esd_unclamped"]
     assert v and all(x["severity"] == "warning" for x in v)
+
+
+def test_a_rail_by_the_constraints_power_list_is_power(tmp_path):
+    """A net the constraints `power` list names is a rail whatever its
+    name: unclamped, it warns as a named rail does."""
+    j = _fp("J1", "Screw terminal", "5 10",
+            [("1", 0, 0, "MOTOR"), ("2", 0, 2, "GND")])
+    u = _fp("U1", "DRIVER", "30 10", [("1", 0, 0, "MOTOR")])
+    pcb = _pcb(tmp_path, j + u)
+    payload, kinds = _run(pcb)
+    assert payload["checked"][0]["lines"][0]["power"] is False
+    payload, kinds = _run(pcb, {"power": [{"net": "MOTOR"}]})
+    assert payload["checked"][0]["lines"][0]["power"] is True
+    v = [v for v in payload["violations"] if v["kind"] == "esd_unclamped"]
+    assert v and all(x["severity"] == "warning" for x in v)
