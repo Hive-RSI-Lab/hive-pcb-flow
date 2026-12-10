@@ -103,6 +103,17 @@ def test_render_env_finds_appdir_3d_loaders(clean, monkeypatch):
     assert renv["APPDIR"] == str(a)
 
 
+# ------------------------------------------------------------ Freerouting
+
+def test_find_freerouting_jar_picks_newest_by_version(clean):
+    """#1556: a string sort put freerouting-2.2.0 after 2.10.0."""
+    d = clean / "freerouting"
+    d.mkdir(parents=True)
+    for v in ("2.2.0", "2.10.0", "2.9.1"):
+        (d / f"freerouting-{v}.jar").write_text("", encoding="utf-8")
+    assert env.find_freerouting_jar() == d / "freerouting-2.10.0.jar"
+
+
 # ------------------------------------------------------------ KRT
 
 def test_find_krt_in_shared_tools_layout(clean):
