@@ -161,11 +161,14 @@ def _sub_unit(sub) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def _lib_graphics(sym, unit: int | None = None) -> tuple[list, list]:
+def _lib_graphics(sym, unit: int | None = None,
+                  notes: list | None = None) -> tuple[list, list]:
     """(graphic geometries, pin segments) of a lib symbol, in library coords.
 
     With `unit`, only what that unit draws: its own sub-symbol plus the unit-0
-    one common to all units (body style 1 only)."""
+    one common to all units (body style 1 only). Text drawn in the symbol is
+    in the graphics; given `notes`, its boxes go there too, so a caller can
+    tell the drawn part from a note written beside it."""
     graphics, pins = [], []
     for sub in [sym] + _kids(sym, "symbol"):
         if unit is not None and sub is not sym:
@@ -201,6 +204,8 @@ def _lib_graphics(sym, unit: int | None = None) -> tuple[list, list]:
                     size, thick, just, _hid = _effects(g)
                     graphics.append(text_box(str(_tok(g[1])), (a[0], a[1]),
                                              size, thick, just))
+                    if notes is not None:
+                        notes.append(graphics[-1])
             elif h == "pin":
                 a = _nums(_kid(g, "at"))
                 ln = _nums(_kid(g, "length"))
@@ -221,14 +226,25 @@ def parse_lib_symbols(root) -> dict:
         if len(sym) < 2:
             continue
         lib_id = str(_tok(sym[1]))
-        graphics, pins = _lib_graphics(sym)
-        out[lib_id] = {"graphics": graphics, "pins": pins,
+        notes: list = []
+        graphics, pins = _lib_graphics(sym, notes=notes)
+        out[lib_id] = {"graphics": graphics, "pins": pins, "notes": notes,
                        "power": _yes(sym, "power") or lib_id.startswith("power:")}
         nums = {ub[0] for ub in map(_sub_unit, _kids(sym, "symbol")) if ub and ub[0]}
         if len(nums) > 1:
-            out[lib_id]["units"] = {
-                u: dict(zip(("graphics", "pins"), _lib_graphics(sym, u))) for u in nums}
+            units = {}
+            for u in nums:
+                un: list = []
+                g, pn = _lib_graphics(sym, u, notes=un)
+                units[u] = {"graphics": g, "pins": pn, "notes": un}
+            out[lib_id]["units"] = units
     return out
+
+
+def lib_shape(lib: dict) -> list:
+    """The graphics a symbol draws as its part, without text written in it."""
+    notes = lib.get("notes") or []
+    return [g for g in lib["graphics"] if not any(g is n for n in notes)]
 
 
 def lib_unit(lib: dict, unit: int) -> dict:
