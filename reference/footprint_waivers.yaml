@@ -39,3 +39,18 @@ waivers:
       10.0.3 did not. LEARNINGS 2026-08-27: judge against the vendor geometry,
       do not move the pads.
     issue: 813
+  - footprint: "*:USB_C_GCT_USB4105*"
+    constraint: hole_clearance
+    between: own_npth
+    min_mm: 0.19
+    measured_mm:
+      "A1-B12, B1-A12 (GND)": 0.1944
+    fab: >-
+      JLCPCB pcb-capabilities (https://jlcpcb.com/capabilities/pcb-capabilities):
+      'NPTH to Track 0.2mm'; the NPTH annular clearance removes copper within
+      0.2 mm of the peg, a sliver of the 0.6 mm GND pad corner, not a reject.
+    reason: >-
+      Vendor land pattern (GCT USB4105, KiCad stock footprint and the fpgaadc
+      copy with shield pads renumbered 1-4), GND pads against the part's own
+      locating pegs. Same case as the MC-311D entry above. Found on the
+      fpgaadc bench board, 2026-12-02.

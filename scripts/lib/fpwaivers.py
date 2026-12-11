@@ -92,9 +92,9 @@ def rules(entries: list[dict] | None = None,
         out.append({"name": rule_name(e), "constraint": e["constraint"],
                     "min_mm": e["min_mm"], "condition": condition(e),
                     "footprint": e["footprint"], "issue": e.get("issue"),
-                    "comment": (f"{e['footprint']}'s own pads to its own NPTH pegs "
-                                f"(#{e.get('issue', '?')}): vendor geometry, "
-                                "reference/footprint_waivers.yaml")})
+                    "comment": (f"{e['footprint']}'s own pads to its own NPTH pegs"
+                                + (f" (#{e['issue']})" if e.get("issue") else "")
+                                + ": vendor geometry, reference/footprint_waivers.yaml")})
     return out
 
 

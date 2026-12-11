@@ -15,7 +15,7 @@
    "/VIND": 0.2,
    "/VDD": 0.2
   },
-  "rule_count": 20,
+  "rule_count": 21,
   "pro_floor_failures": 0
  },
  "metrics_live": {
@@ -39,7 +39,7 @@
  "known_answer": null,
  "e2e": null,
  "_baseline": {
-  "created": "2026-11-15",
+  "created": "2026-12-10",
   "kicad_version": "10.0.6"
  }
 }
