@@ -6974,8 +6974,8 @@
     36.0
    ],
    "kind": "esd_unclamped",
-   "verdict": "false",
-   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J5 is labelled LOCK: the safety-lock switch input (tie to GND stops the fan and closes the lid) on the fan's own harness, the same net as J4's internal expansion pin"
+   "verdict": "real",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J5 is labelled LOCK: the safety-lock input on the top sheet's EXPANSION PORT section ('while the input is tied to ground, stops the fan, closes the lid, and inhibits operation'), a switch the installer wires in from outside; nothing clamps it"
   },
   {
    "gate": "verify",
