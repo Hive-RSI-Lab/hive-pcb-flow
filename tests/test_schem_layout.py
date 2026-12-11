@@ -1255,3 +1255,96 @@ def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     (_s, _e, name, at), = sl._label_spans(t)
     assert sl._label_box(name, float(at.group(1)), float(at.group(2)), 180)[0] >= sl.FRAME
     assert not sl.diff_netlists(before, sl.netlist(top))
+
+
+def _tia(tmp_path: Path, coupons: int) -> Path:
+    """electrometer's TIA in small: U2's -IN on SUM, R1 and C1 across
+    SUM/OUT, R2 in from IN, and `coupons` guard coupons that sort before U2
+    with a pin on SUM each."""
+    s = schlib.Sheet("tia")
+    s.add_component("Amplifier_Operational:OPA1641", "U2", "OPA1641", (152.4, 76.2))
+    s.wire_pins("U2", {"2": "SUM", "3": "GND", "6": "OUT", "7": "+5V", "4": "GND"})
+    s.add_component("Device:R", "R1", "100M", (50.8, 101.6))
+    s.wire_pins("R1", {"1": "SUM", "2": "OUT"})
+    s.add_component("Device:C", "C1", "10p", (63.5, 101.6))
+    s.wire_pins("C1", {"1": "SUM", "2": "OUT"})
+    s.add_component("Device:R", "R2", "1M", (76.2, 101.6))
+    s.wire_pins("R2", {"1": "IN", "2": "SUM"})
+    s.add_component("Connector:Conn_01x02_Pin", "J1", "IN", (25.4, 50.8))
+    s.wire_pins("J1", {"1": "IN", "2": "GND"})
+    s.add_component("Connector:Conn_01x02_Pin", "J3", "OUT", (203.2, 50.8))
+    s.wire_pins("J3", {"1": "OUT", "2": "GND"})
+    for i in range(coupons):
+        s.add_component("Connector:Conn_01x03_Pin", f"CP{i + 1}", "coupon",
+                        (101.6 + 25.4 * i, 25.4))
+        s.wire_pins(f"CP{i + 1}", {"1": "SUM", "2": f"G{i}", "3": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+5V", (50.8, 127.0), sym="power:+5V")
+    return s.save(tmp_path, readable=False)
+
+
+def _without_labels(text: str) -> str:
+    """The sheet with every label cut out, so only wires join pins."""
+    out, i = [], 0
+    opener = re.compile(r"\((?:label|global_label|hierarchical_label) ")
+    while (m := opener.search(text, i)) is not None:
+        out.append(text[i:m.start()])
+        depth, j = 0, m.start()
+        while True:
+            c = text[j]
+            if c == '"':
+                j = text.index('"', j + 1)
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        i = j + 1
+    out.append(text[i:])
+    return "".join(out)
+
+
+@pytest.mark.parametrize("coupons,typed", [(2, True), (2, False), (1, True), (0, True)])
+def test_an_op_amps_feedback_loop_is_wired_not_labelled(tmp_path, coupons, typed):
+    """electrometer U201: CP201, a guard coupon on SUM1, sorted first and
+    took R201/C201 into its own column, and SUM1, on seven pins in four
+    blocks, was labelled on every pin, so the TIA loop read as names. The
+    op-amp keeps the parts from its output back to its -IN, and the pins of a labelled net
+    that sit in one block are wired there and named once. Twins: with one
+    coupon or none SUM is small enough to wire whole, as before; and the
+    loop is found by pin name when the library draws every pin passive, as
+    electrometer's ADA4530 does."""
+    path = _tia(tmp_path, coupons)
+    if not typed:
+        raw = path.read_text(encoding="utf-8")
+        # every pin passive, named as the ADA4530 names them
+        names = {"output": "OUT", "-": "\u2013IN", "+": "+IN"}
+        flat = re.sub(
+            r'\(pin (input|output) (.*?)\(name "([^"]*)"',
+            lambda m: (f'(pin passive {m.group(2)}(name '
+                       f'"{names.get(m.group(1)) if m.group(1) == "output" else names.get(m.group(3), m.group(3))}"'),
+            raw, flags=re.S)
+        assert flat != raw
+        path.write_text(flat, encoding="utf-8")
+    before = sl.netlist(path)
+    text, report, _ = sl.redraw(sl.Sheet(path))
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    assert ("SUM" in report["labelled_nets"]) == (coupons == 2)
+    bare = tmp_path / "bare.kicad_sch"
+    bare.write_text(_without_labels(text), encoding="utf-8")
+    sheet = sl.Sheet(bare)
+    sym = {s.ref: s for s in sheet.syms}
+
+    def net(ref, pin):
+        return sheet.pin_net[(sym[ref].key(), pin)].id
+
+    for ref in ("R1", "C1"):
+        assert net(ref, "1") == net("U2", "2")      # SUM, by wire
+        assert net(ref, "2") == net("U2", "6")      # OUT, by wire
+    if coupons == 2:
+        # the loop's SUM carries one name, not one per pin
+        assert text.count('(label "SUM"') == 1 + coupons

@@ -1066,6 +1066,37 @@ def _lay_bank(block: Block, caps: list[tuple[Sym, Pin, Pin]], rail: Net, gnd: Ne
     return last + room
 
 
+def _feedback(sheet: Sheet, part: Sym) -> set:
+    """The two-pin parts wired from this part's output back to one of its
+    inputs (an op-amp's feedback), as keys. A bootstrap cap or a sense
+    resistor across two pins that aren't an output and an input is not."""
+    outs, ins = set(), set()
+    for p in part.visible_pins():
+        n = sheet.pin_net.get((part.key(), p.num))
+        if n is None or n.rail:
+            continue
+        # by type, or by name where the library draws them all passive
+        # (electrometer's ADA4530: OUT and -IN)
+        name = p.name.replace("\u2013", "-").replace("~", "").upper()
+        if p.type in ("output", "tri_state") or re.fullmatch(r"V?OUT[A-D]?", name):
+            outs.add(n.id)
+        elif p.type == "input" or re.fullmatch(r"-IN[A-D]?|IN[A-D]?-|INN[A-D]?", name):
+            ins.add(n.id)
+    found = set()
+    if not outs or not ins:
+        return found
+    for s in sheet.syms:
+        if s.is_power or not passive_like(s) or s is part:
+            continue
+        ends = [sheet.pin_net.get((s.key(), p.num)) for p in s.visible_pins()]
+        if len(ends) != 2 or any(n is None for n in ends):
+            continue
+        a, b = ends[0].id, ends[1].id
+        if (a in outs and b in ins) or (b in outs and a in ins):
+            found.add(s.key())
+    return found
+
+
 def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
     """A multi-pin part with its strips and banks."""
     block = Block(part.ref)
@@ -1563,9 +1594,13 @@ def _pin_groups(dr: Drawing, net: Net) -> list[tuple]:
     return out
 
 
-def _route_net(dr: Drawing, net: Net, bound, max_cost: float, max_cross: int) -> list:
-    """Wire what can be wired. Returns the pins left over as [(sym, pin)]."""
+def _route_net(dr: Drawing, net: Net, bound, max_cost: float, max_cross: int,
+               only: list | None = None) -> list:
+    """Wire what can be wired (of `only`, when given, the net's pins in one
+    island). Returns the pins left over as [(sym, pin)]."""
     pins = _pin_groups(dr, net)
+    if only is not None:
+        pins = [t for t in pins if (t[1], t[2]) in only]
     if len(pins) < 2:
         return [(s, p) for _c, s, p in pins]
     # wires this net already has, from a bank or a drop, count as reached
@@ -2157,7 +2192,24 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
             banks_left.append(item)
 
     links = _layout_links(sheet, used)
-    blocks = [_layout_part(sheet, p, used, banks) for p in parts]
+    # a passive across two of a part's own signal pins (an op-amp's
+    # feedback) is kept for that part: in ref order electrometer CP201, a
+    # guard coupon on SUM1, took U201's R201/C201 into its own column and
+    # the TIA loop was left to labels. Nothing else changes hands.
+    kept = {}
+    for p in parts:
+        for k in _feedback(sheet, p):
+            kept.setdefault(k, p.key())
+    blocks = []
+    for p in parts:
+        hold = {k for k, o in kept.items() if o != p.key()} - used
+        used |= hold
+        blocks.append(_layout_part(sheet, p, used, banks))
+        used -= hold
+    # the nets of those loops, whose pins in one block are wired there
+    loop_nets = {sheet.pin_net[(s.key(), q.num)].id for s in sheet.syms
+                 if s.key() in kept for q in s.visible_pins()
+                 if (s.key(), q.num) in sheet.pin_net}
     # a pair of transistors (shared gate, shared source) side by side, as one
     by_part = {b.syms[0].key(): b for b in blocks}
     for grp in _pair_groups(sheet, parts):
@@ -2305,6 +2357,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
     bound = (bx0, by0, bx1, by1)
     # nets that keep labels get their stubs first, so wires go round the text
     to_route = []
+    islands_to_route = []
     for n in signals:
         if not n.pins:
             continue
@@ -2315,7 +2368,40 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
         if not n.names():
             raise LayoutError(f"{n.pins[0][0].ref}.{n.pins[0][1].num}: unnamed lone pin")
         wired["labelled"].append(n.name())
+        # too big to wire across blocks, but the pins it has in one block are
+        # wired there and named once: electrometer's SUM1 is on seven pins in
+        # four blocks, and U201's -IN, R201, C201 and R202, side by side,
+        # each carried a label of their own instead of the TIA's loop
+        by_block: dict = defaultdict(list)
         for s, p in n.pins:
+            by_block[owner.get(s.key())].append((s, p))
+        islands = [g for k, g in by_block.items()
+                   if k is not None and len(g) >= 2 and n.id in loop_nets]
+        inland = {sp for g in islands for sp in g}
+        for s, p in n.pins:
+            if (s, p) not in inland:
+                _stub_label(dr, n, s, p)
+        _drop_crossed_names(dr, n)
+        for g in islands:
+            islands_to_route.append((n, g))
+    for n, g in islands_to_route:
+        missed = _route_net(dr, n, bound, 160.0 / G + 60, 4, only=g)
+        got = [sp for sp in g if sp not in missed]
+        if len(got) >= 2:
+            # the wired island is named once, off the pin with the most room
+            kind, name = _first_name(n)
+            best = None
+            for s, p in got:
+                try:
+                    cost = _plan_stub(dr, n, s, p, kind, name)[0]
+                except LayoutError:
+                    continue
+                if best is None or cost < best[0]:
+                    best = (cost, (s, p))
+            missed = missed + [best[1] if best is not None else got[0]]
+        else:
+            missed = g
+        for s, p in missed:
             _stub_label(dr, n, s, p)
         _drop_crossed_names(dr, n)
     for n, between in to_route:
