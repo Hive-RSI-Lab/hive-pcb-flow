@@ -165,8 +165,12 @@ net-wide budget is unattributable per cluster/segment (LEARNINGS 2026-07-29:
    regulator-feed tap stays enforceable). On a plane-fed rail a via cluster
    there still gets the branch/ripple rescues and the stub pass below: a
    leaf tap (caps, or pads with bounded loads) is judged at what it feeds,
-   while a trunk tap, or one whose loads are unbounded, keeps the override
-   error -- the override states the trunk's current, not each leaf's;
+   while a trunk tap, or one whose loads are unbounded or unknown (no
+   traced copper reaches a pad), or a bulk cap with no ripple figure, keeps
+   the override error -- the override states the trunk's current, not each
+   leaf's. A part bounded by KCL (its other net's power entry) records that
+   entry in leaf_branches "kcl_from": an understated entry there weakens
+   this net's check;
  - plane-fed stubs (#828): an advisory track or via cluster that takes
    current off the plane to leaf pads is charged what those pads draw, not
    the plane's whole budget (19 false findings on core, each a resistor, IC
@@ -975,33 +979,56 @@ def _loads(bg: geom.BoardGeom, refs) -> float | None:
     return total
 
 
-def _kcl_bound(bg: geom.BoardGeom, net: str, ref: str, power) -> float | None:
-    """Most current two-net part `ref` passes into `net` by KCL: what its
-    other net's power entry carries (current_a or an override, the larger),
-    or None when the part touches more nets or the other net has no entry.
-    A freewheel diode from SW to GND passes at most the SW entry's current."""
+def _amps(x) -> float | None:
+    """A declared current as a float, None when it is missing or not a
+    number (a malformed entry bounds nothing)."""
+    try:
+        return None if x is None or isinstance(x, bool) else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _kcl_bound(bg: geom.BoardGeom, net: str, ref: str, power):
+    """(amps, other net): the most current two-net part `ref` passes into
+    `net` by KCL, what its other net's power entries carry (current_a or an
+    override, the largest over all of them; an override is local, but the
+    part's current is bounded by the most that net carries anywhere), or
+    None when the part touches more nets, the other net has no entry, or an
+    entry's current is not a number. A freewheel diode from SW to GND
+    passes at most the SW entry's current. The bound is only as good as
+    that entry: an understated SW entry weakens the GND check, so callers
+    record where it came from (leaf_branches "kcl_from")."""
     nets = {p.net for p in bg.pads_of(ref=ref)}
     if len(nets) != 2 or net not in nets:
         return None
-    e = power.get(next(iter(nets - {net})))
-    if not e or e.get("current_a") is None:
+    other = next(iter(nets - {net}))
+    vals = []
+    for e in power.get(other) or []:
+        vals.append(_amps(e.get("current_a")))
+        vals += [_amps(o.get("current_a")) for o in e.get("overrides") or []
+                 if isinstance(o, dict) and o.get("current_a") is not None]
+    if not vals or None in vals:
         return None
-    return max([float(e["current_a"])]
-               + [float(o["current_a"]) for o in e.get("overrides") or []
-                  if o.get("current_a") is not None])
+    return max(vals), other
 
 
-def _stub_loads(bg: geom.BoardGeom, net: str, refs, power) -> float | None:
-    """_loads, with a part that has no load_bound bounded by _kcl_bound."""
+def _stub_loads(bg: geom.BoardGeom, net: str, refs, power,
+                kcl: list | None = None) -> float | None:
+    """_loads, with a part that has no load_bound bounded by _kcl_bound;
+    each such bound is appended to `kcl` as {"ref", "net", "current_a"}."""
     if not refs:
         return None
     total = 0.0
     for r in sorted(set(refs)):
         b = load_bound(bg, r)
         if b is None:
-            b = _kcl_bound(bg, net, r, power)
-        if b is None:
-            return None
+            k = _kcl_bound(bg, net, r, power)
+            if k is None:
+                return None
+            b = k[0]
+            if kcl is not None:
+                kcl.append({"ref": r, "net": k[1],
+                            "current_a": checklib.rnd(b)})
         total += b
     return total
 
@@ -1568,6 +1595,9 @@ def _declared_volts(cons: dict | None) -> dict:
             if row.get("net") and row.get("voltage") is not None}
 
 
+DECOUPLING_WHY = "decoupling, 1 uF or less: check_decoupling's"
+
+
 def cap_ripple(bg: geom.BoardGeom, net: str, far: list, cons: dict | None):
     """What the capacitors of branch `far` carry (module docstring, capacitor
     branches): {"amps", "terms"} from the rail's converter, {"why"} when it
@@ -1576,7 +1606,7 @@ def cap_ripple(bg: geom.BoardGeom, net: str, far: list, cons: dict | None):
         return None
     values = [_farads(bg, ref) for ref in far]
     if not any(v is not None and v > DECOUPLING_MAX_F for v in values):
-        return {"why": "decoupling, 1 uF or less: check_decoupling's" if all(
+        return {"why": DECOUPLING_WHY if all(
             v is not None for v in values) else "capacitor value not readable"}
     cons = cons or {}
     blocks = cons.get("blocks") or []
@@ -2925,10 +2955,13 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                             "refs": far}
                     if rip:
                         item["why"] = rip["why"]
-                    if ov is None or rip:    # caps: judged as outside
+                    # outside an override caps are judged as before; inside
+                    # one only decoupling (check_decoupling's) is let off: a
+                    # bulk cap with no ripple figure keeps the override error
+                    if ov is None or rip and rip["why"] == DECOUPLING_WHY:
                         unjudged.append(item)
                         continue
-                    far = None           # unbounded loads: the override holds
+                    far = None           # the override holds
         judged_ripple = rip is not None and "amps" in rip
         if len(group) < need:
             advisory = plane_fed and ov is None and not judged_ripple
@@ -2966,8 +2999,10 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
     # so is an error at an override current, which stays when it is a trunk
     if plane_fed and not derived and sources:
         tracks = {id(v): t for v, t in undersized}
-        power = {e.get("net"): e for e in (cons or {}).get("power") or []
-                 if e.get("net") and e.get("net") != net}
+        power: dict[str, list] = {}      # a net declared twice: all count
+        for e in (cons or {}).get("power") or []:
+            if isinstance(e, dict) and e.get("net") and e.get("net") != net:
+                power.setdefault(e["net"], []).append(e)
         cands = []
         for v in [x for x in violations
                   if x.get("advisory") or id(x) in via_groups]:
@@ -2975,7 +3010,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
             cands.append((v, items,
                           stub_refs(bg, net, items) if items else None))
         # via clusters whose stubs reach the same parts, one of them by a
-        # single pad, share that pad's copper: its current splits over all
+        # single pad, share that pad's copper: its current splits over all.
+        # Keying by refs alone is sound only because stub_refs returns a
+        # list just for a cluster that hangs off the plane at one place
+        # (its _places == 1 guard), so clusters with equal refs tap one
+        # local stub; if that guard is loosened, key by position as well.
         pooled = {}
         for v, items, refs in cands:
             if id(v) not in tracks and isinstance(refs, list) and any(
@@ -3007,14 +3046,16 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 if t is not None:
                     judge_branch_track(v, t, refs)
                     continue
-                if not v.get("advisory") and any(
-                        not re.fullmatch(r"C\d+", r) for r in refs):
-                    continue             # unbounded load: the override holds
+                if not v.get("advisory"):
+                    continue             # unbounded or caps: override holds
                 unjudged.append({"kind": v["kind"], "pos": v["pos"],
                                  "refs": refs})
+            elif not refs and not v.get("advisory"):
+                continue                 # loads unknown: the override holds
             else:
                 dc = [r for r in refs if not re.fullmatch(r"C\d+", r)]
-                amps = _stub_loads(bg, net, dc, power) or 0.0
+                kcl: list = []
+                amps = _stub_loads(bg, net, dc, power, kcl) or 0.0
                 need = max(1, math.ceil(amps / via_amps))
                 short = t.width + WIDTH_TOL_MM < required_width_mm(
                     amps, dt_c, cu[t.layer]) if t is not None \
@@ -3022,12 +3063,16 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 if short:
                     _stub_error(v, t, items, amps, dc, net, dt_c, cu, need,
                                 via_amps)
+                    if kcl:
+                        v["kcl_from"] = kcl
                     continue
                 leaf_branches.append({"kind": v["kind"], "pos": v["pos"],
                                       "current_a": checklib.rnd(amps),
                                       "loads": dc, "stub": True})
                 if t is None and pooled.get(frozenset(refs), 0) > len(items):
                     leaf_branches[-1]["pooled_vias"] = pooled[frozenset(refs)]
+                if kcl:
+                    leaf_branches[-1]["kcl_from"] = kcl
             violations = [x for x in violations if x is not v]
             if t is not None:
                 undersized.remove((v, t))

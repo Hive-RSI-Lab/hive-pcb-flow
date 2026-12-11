@@ -330,6 +330,114 @@ def test_series_transition_inside_override_stays_error(stub_bg):
     assert "advisory" not in trunk[0] and not trunk[0].get("source_stub")
 
 
+# ---- review of #1843: unknown loads, bulk caps and KCL sources in overrides
+
+def _island(x0, y0, x1, y1) -> str:
+    return f"""  (zone (net "+3V3") (layer "F.Cu")
+    (polygon (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})))
+    (filled_polygon (layer "F.Cu")
+      (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))))
+"""
+
+
+_U1_VIA = ('  (via (at 2 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
+           '(net "+3V3"))\n')
+
+
+def _tap(vs, pos):
+    return [(v["severity"], v["required"]) for v in vs
+            if v["kind"] == "insufficient_transition_vias" and v["pos"] == pos]
+
+
+def test_pour_island_stitch_inside_override_stays_error(tmp_path_factory):
+    """P1: U2 hangs off an F.Cu pour island stitched to the plane by one via
+    inside a 1.5 A override. Nothing traced reaches the via, so its loads
+    are unknown, not 0 A: the override error stays."""
+    body = STUB_BODY.replace(
+        '  (segment (start 12 5) (end 16 5) (width 0.15) (layer "F.Cu") '
+        '(net "+3V3"))\n', _island(11, 3.5, 17.5, 6.5))
+    bg = _board(tmp_path_factory, "p1island", body)
+    vs, facts = check_current.check_net(bg, dict(
+        STUB_ENTRY, overrides=_ov([12, 5], 1.5)))
+    assert _tap(vs, [12.0, 5.0]) == [("error", 3)]
+    assert not [b for b in facts.get("leaf_branches") or []
+                if b["pos"] == [12.0, 5.0]]
+
+
+def test_source_island_via_inside_override_stays_error(tmp_path_factory):
+    """P4: the source U1 sits on an F.Cu island with one via down to the
+    plane, inside a 1.5 A override: the regulator-feed trunk the override
+    protects. Unknown loads must not pass it at 0 A."""
+    body = STUB_BODY.replace(_U1_VIA, _U1_VIA.replace("at 2 5", "at 5 5")) \
+        + _island(1, 3.5, 6, 6.5)
+    bg = _board(tmp_path_factory, "p4island", body)
+    vs, facts = check_current.check_net(bg, dict(
+        STUB_ENTRY, overrides=_ov([5, 5], 1.5)))
+    assert _tap(vs, [5.0, 5.0]) == [("error", 3)]
+    assert not facts.get("leaf_branches")
+
+
+def test_bulk_cap_inside_override_stays_error(tmp_path_factory):
+    """M2: a 470 uF bulk cap's stub inside a 4 A override has no ripple
+    figure (no converter declared). Outside it the stub is unjudged, as
+    before; inside it the override error stays instead of going silent."""
+    body = STUB_BODY.replace(
+        '(property "Reference" "U2" (at 0 0 0))',
+        '(property "Reference" "C2" (at 0 0 0))\n'
+        '    (property "Value" "470uF" (at 0 0 0))')
+    bg = _board(tmp_path_factory, "bulkcapov", body)
+    vs, facts = check_current.check_net(bg, dict(
+        STUB_ENTRY, overrides=_ov([12, 5], 4.0)))
+    assert _tap(vs, [12.0, 5.0]) == [("error", 8)]
+    assert not [u for u in facts.get("unjudged") or []
+                if u["pos"] == [12.0, 5.0]]
+    vs, facts = check_current.check_net(bg, STUB_ENTRY)
+    assert _tap(vs, [12.0, 5.0]) == []
+    assert [u["why"] for u in facts["unjudged"] if u["pos"] == [12.0, 5.0]
+            and u["kind"] == "insufficient_transition_vias"] == [
+        "no converter to read on +3V3"]
+
+
+def test_kcl_bound_records_its_source_even_understated(kcl_bgs):
+    """M1: the KCL bound is only as good as the other net's entry. An SW
+    entry understated at 0.4 A lets D5's two pooled vias pass (by design),
+    and the leaf_branch names the entry it relied on, so a reader can trace
+    the GND/rail pass back to SW's figure."""
+    cons = {"power": [{"net": "SW", "current_a": 0.4}]}
+    vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY, cons)
+    stubs = [b for b in facts["leaf_branches"] if b["loads"] == ["D5"]]
+    assert [(b["current_a"], b["kcl_from"]) for b in stubs] == [
+        (0.4, [{"ref": "D5", "net": "SW", "current_a": 0.4}])] * 2
+    vs, _ = check_current.check_net(kcl_bgs[False], STUB_ENTRY, KCL_CONS)
+    short = [v for v in vs if v["pos"] == [11.8, 8.0]]
+    assert short[0]["kcl_from"] == [
+        {"ref": "D5", "net": "SW", "current_a": 0.8}]
+
+
+def test_kcl_bound_duplicate_and_malformed_entries(kcl_bgs):
+    """m3: SW declared twice: the larger current bounds D5, whatever the
+    order. m2: a current that is not a number bounds nothing (unjudged)
+    instead of raising."""
+    for power in ([{"net": "SW", "current_a": 1.2},
+                   {"net": "SW", "current_a": 0.3}],
+                  [{"net": "SW", "current_a": 0.3},
+                   {"net": "SW", "current_a": 1.2}]):
+        vs, _ = check_current.check_net(kcl_bgs[True], STUB_ENTRY,
+                                        {"power": power})
+        assert [(v["current_a"], v["required"]) for v in vs
+                if v["pos"] == [11.8, 8.0]] == [(1.2, 3)]
+    for bad in ("lots", {"current_a": "x"}):
+        e = {"net": "SW", "current_a": 0.4}
+        if isinstance(bad, str):
+            e["current_a"] = bad
+        else:
+            e["overrides"] = [bad]
+        vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY,
+                                            {"power": [e]})
+        assert {tuple(u["pos"]) for u in facts["unjudged"]
+                if u["refs"] == ["D5"]} == {(11.8, 8.0), (14.2, 8.0)}
+
+
 def test_plane_missing_is_error(tmp_path_factory):
     body = ('  (segment (start 1 5) (end 5 5) (width 1) (layer "F.Cu") '
             '(net "+3V3"))\n')
