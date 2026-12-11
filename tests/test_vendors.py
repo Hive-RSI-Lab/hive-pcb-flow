@@ -410,6 +410,24 @@ def test_package_for_a_jlc_rotation_vendor_takes_jlcs_cpl(vroot, ws):
     assert got == jlc
 
 
+def test_order_names_the_global_sourcing_route_and_its_terms(vroot, ws):
+    # #1550: a part the vendor doesn't stock is bought in, at a cost in days
+    # and a no-cancel payment; ORDER.md says so when the profile has it
+    vendor.package(ws, "testfab")
+    order = (ws / "fab" / "testfab" / "ORDER.md").read_text("utf-8")
+    assert "Global Sourcing" not in order
+    prof = _profile()
+    prof["assembly"]["global_sourcing"] = {
+        "terms": "paid within one hour, no cancel", "source": "https://x"}
+    (vroot / "testfab.yaml").write_text(yaml.safe_dump(prof), "utf-8")
+    vendor.package(ws, "testfab")
+    order = (ws / "fab" / "testfab" / "ORDER.md").read_text("utf-8")
+    assert "Global Sourcing or is consigned: paid within one hour, no " \
+           "cancel (https://x)" in order
+    jlc = vendors.load("jlcpcb")["assembly"]["global_sourcing"]
+    assert "one hour" in jlc["terms"] and "9-20" in jlc["terms"]
+
+
 def test_bare_board_vendor_gets_gerbers_only(vroot, ws):
     prof = _profile()
     prof["meta"]["services"]["pcba"] = False
