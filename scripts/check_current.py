@@ -975,6 +975,37 @@ def _loads(bg: geom.BoardGeom, refs) -> float | None:
     return total
 
 
+def _kcl_bound(bg: geom.BoardGeom, net: str, ref: str, power) -> float | None:
+    """Most current two-net part `ref` passes into `net` by KCL: what its
+    other net's power entry carries (current_a or an override, the larger),
+    or None when the part touches more nets or the other net has no entry.
+    A freewheel diode from SW to GND passes at most the SW entry's current."""
+    nets = {p.net for p in bg.pads_of(ref=ref)}
+    if len(nets) != 2 or net not in nets:
+        return None
+    e = power.get(next(iter(nets - {net})))
+    if not e or e.get("current_a") is None:
+        return None
+    return max([float(e["current_a"])]
+               + [float(o["current_a"]) for o in e.get("overrides") or []
+                  if o.get("current_a") is not None])
+
+
+def _stub_loads(bg: geom.BoardGeom, net: str, refs, power) -> float | None:
+    """_loads, with a part that has no load_bound bounded by _kcl_bound."""
+    if not refs:
+        return None
+    total = 0.0
+    for r in sorted(set(refs)):
+        b = load_bound(bg, r)
+        if b is None:
+            b = _kcl_bound(bg, net, r, power)
+        if b is None:
+            return None
+        total += b
+    return total
+
+
 def _layer_pieces(bg: geom.BoardGeom, net: str, layer: str):
     """(parts of the net's copper on `layer`; per part, the (track id() or
     id(None), polygon) items it is the union of; per track id(), its parts):
@@ -2935,10 +2966,24 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
     # so is an error at an override current, which stays when it is a trunk
     if plane_fed and not derived and sources:
         tracks = {id(v): t for v, t in undersized}
+        power = {e.get("net"): e for e in (cons or {}).get("power") or []
+                 if e.get("net") and e.get("net") != net}
+        cands = []
         for v in [x for x in violations
                   if x.get("advisory") or id(x) in via_groups]:
             items = [tracks[id(v)]] if id(v) in tracks else via_groups.get(id(v))
-            refs = stub_refs(bg, net, items) if items else None
+            cands.append((v, items,
+                          stub_refs(bg, net, items) if items else None))
+        # via clusters whose stubs reach the same parts, one of them by a
+        # single pad, share that pad's copper: its current splits over all
+        pooled = {}
+        for v, items, refs in cands:
+            if id(v) not in tracks and isinstance(refs, list) and any(
+                    len(bg.pads_of(net=net, ref=r)) == 1 for r in refs
+                    if not re.fullmatch(r"C\d+", r)):
+                k = frozenset(refs)
+                pooled[k] = pooled.get(k, 0) + len(items)
+        for v, items, refs in cands:
             if refs is None or refs != "covered" and stub_feeds(
                     bg, net, refs, sources):
                 if refs is not None and entry.get("source") \
@@ -2956,8 +3001,9 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 v.pop("advisory", None)
                 judge_branch_track(v, t, refs)
                 continue
-            elif refs and _loads(bg, [r for r in refs
-                                      if not re.fullmatch(r"C\d+", r)]) is None:
+            elif refs and _stub_loads(bg, net, [
+                    r for r in refs if not re.fullmatch(r"C\d+", r)],
+                    power) is None:
                 if t is not None:
                     judge_branch_track(v, t, refs)
                     continue
@@ -2968,11 +3014,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                                  "refs": refs})
             else:
                 dc = [r for r in refs if not re.fullmatch(r"C\d+", r)]
-                amps = _loads(bg, dc) or 0.0
+                amps = _stub_loads(bg, net, dc, power) or 0.0
                 need = max(1, math.ceil(amps / via_amps))
                 short = t.width + WIDTH_TOL_MM < required_width_mm(
                     amps, dt_c, cu[t.layer]) if t is not None \
-                    else len(items) < need
+                    else pooled.get(frozenset(refs), len(items)) < need
                 if short:
                     _stub_error(v, t, items, amps, dc, net, dt_c, cu, need,
                                 via_amps)
@@ -2980,6 +3026,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 leaf_branches.append({"kind": v["kind"], "pos": v["pos"],
                                       "current_a": checklib.rnd(amps),
                                       "loads": dc, "stub": True})
+                if t is None and pooled.get(frozenset(refs), 0) > len(items):
+                    leaf_branches[-1]["pooled_vias"] = pooled[frozenset(refs)]
             violations = [x for x in violations if x is not v]
             if t is not None:
                 undersized.remove((v, t))

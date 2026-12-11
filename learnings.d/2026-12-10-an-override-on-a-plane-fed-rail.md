@@ -27,8 +27,21 @@ R61/U7). Several of those carry real current (a freewheel anode carries
 about 0.8 A), so they are not false findings. The board either declares their loads
 or adds vias.
 
+Second pass, same branch: what the stub rescue still missed. A two-net part
+(diode, TVS) with no load_bound could draw the whole rail, but by KCL it
+passes at most the power entry of its other net (current_a or the larger
+override). A freewheel SS210 from SWn (1 A entry) to GND is therefore
+bounded at 1 A, not at the region's 1.5 A. Its anode pad is also reached by
+2-3 single-via clusters, each judged alone. Clusters whose stubs reach the
+same parts, one of them by a single pad, share that pad's copper and are now
+judged on the pooled via count. Real board: 30 to 21. D11-D13 and D3 clear.
+D14 at (21.5, 43.625) has one via for about 0.82 A peak and stays an error (a
+real shortfall). Q21-Q24 sources (taken as rail sources and judged as a
+trunk), two-tap cap stubs and 13 mA-class parts with no declared `loads`
+remain.
+
 Where else it applies: undersized_track inside an override on a plane-fed
 rail is still charged the region current with no stub rescue (same shape,
 not changed here).
 
-Triage: now L2 | target L2 | owner scripts/check_current.py | status done | note override clusters on plane-fed rails get branch/ripple/stub rescues; tests in tests/test_t2_current.py (leaf cap tap inside override passes, unbounded and series taps inside override stay errors)
+Triage: now L2 | target L2 | owner scripts/check_current.py | status done | note override clusters on plane-fed rails get branch/ripple/stub rescues; tests in tests/test_t2_current.py (leaf cap tap inside override passes, unbounded and series taps inside override stay errors; two-net part bounded by KCL with pooled vias, single via short at the bound, no entry stays unjudged)

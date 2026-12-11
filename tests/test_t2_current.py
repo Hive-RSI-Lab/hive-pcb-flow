@@ -29,6 +29,61 @@ import check_current  # noqa: E402
 import geom  # noqa: E402
 
 
+
+def _kcl_body(two: bool) -> str:
+    """STUB_BODY plus freewheel diode D5 from +3V3 to SW: one or two 1-via
+    stubs reach its one +3V3 pad, 2.4 mm apart (two clusters)."""
+    vias = ((11.8,), (11.8, 14.2))[two]
+    return STUB_BODY + "".join(f"""  (via (at {x} 8) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "+3V3"))
+  (segment (start {x} 8) (end 13 8) (width 0.3) (layer "F.Cu") (net "+3V3"))
+""" for x in vias) + """  (footprint "t:D" (at 13 8)
+    (layer "F.Cu")
+    (property "Reference" "D5" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "+3V3"))
+    (pad "2" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net "SW")))
+"""
+
+
+KCL_CONS = {"power": [{"net": "SW", "current_a": 0.4,
+                       "overrides": [{"current_a": 0.8}]}]}
+
+
+@pytest.fixture(scope="module")
+def kcl_bgs(tmp_path_factory):
+    return {two: _board(tmp_path_factory, f"kcl{int(two)}", _kcl_body(two))
+            for two in (False, True)}
+
+
+def test_stub_of_two_net_part_bounded_by_other_net_entry(kcl_bgs):
+    """D5 has no load_bound, but its other pad is on SW, whose entry
+    carries at most 0.8 A (the larger of current_a and its overrides): by
+    KCL that bounds the stub. Its two clusters share D5's one pad, so their
+    vias pool: 2 vias for 0.8 A pass."""
+    vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY, KCL_CONS)
+    assert [v["pos"] for v in vs
+            if v["kind"] == "insufficient_transition_vias"] == [[2.0, 5.0]]
+    stubs = [b for b in facts["leaf_branches"] if b["loads"] == ["D5"]]
+    assert [(b["pos"], b["current_a"], b["pooled_vias"]) for b in stubs] == [
+        ([11.8, 8.0], 0.8, 2), ([14.2, 8.0], 0.8, 2)]
+
+
+def test_single_via_stub_short_at_kcl_bound(kcl_bgs):
+    """One via for D5's 0.8 A is short: an error at the bound."""
+    vs, _ = check_current.check_net(kcl_bgs[False], STUB_ENTRY, KCL_CONS)
+    via = [v for v in vs if v["pos"] == [11.8, 8.0]
+           and v["kind"] == "insufficient_transition_vias"]
+    assert [(v["severity"], v["current_a"], v["required"]) for v in via] == [
+        ("error", 0.8, 2)]
+
+
+def test_two_net_part_without_entry_stays_unjudged(kcl_bgs):
+    """No power entry on SW: D5's draw is unknown and its stubs unjudged."""
+    vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY, {})
+    assert [v["pos"] for v in vs
+            if v["kind"] == "insufficient_transition_vias"] == [[2.0, 5.0]]
+    assert {tuple(u["pos"]) for u in facts["unjudged"]
+            if u["refs"] == ["D5"]} == {(11.8, 8.0), (14.2, 8.0)}
+
 # ---- synthetic boards (helper copied from tests/test_checks.py) ------------
 
 def _board(tmp_path_factory, name: str, body: str) -> geom.BoardGeom:
