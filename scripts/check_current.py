@@ -3146,6 +3146,18 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         single = sum(1 for g in clusters if len(g) == 1)
         if single >= PLANE_HINT_SINGLE_VIA_FRAC * len(clusters):
             facts["plane_fed_candidate"] = True
+            # say it where the agent reads: on each via error (#1574)
+            hint = (f"; {net} looks plane-fed ({single} of {len(clusters)} "
+                    f"via clusters are single vias into a pour): if each is "
+                    f"a leaf tap, declare \"plane_fed\": true for {net} in "
+                    f"constraints")
+            for v in violations:
+                if v.get("kind") == "insufficient_transition_vias" \
+                        and v.get("severity") == "error":
+                    v["msg"] += hint
+                    for it in v.get("items") or []:
+                        it["msg"] = v["msg"]
+                    v["plane_fed_candidate"] = True
     return violations, facts
 
 
