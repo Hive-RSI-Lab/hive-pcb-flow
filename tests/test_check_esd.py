@@ -693,6 +693,16 @@ def test_jst_b2b_part_number_is_not_board_to_board(tmp_path, lib, value):
     assert payload["checked"][0]["internal_by_value"] == []
 
 
+@pytest.mark.parametrize("value", ["B2B-Conn_01x10", "B2B_40P", "B2B"])
+def test_generic_b2b_value_stays_internal(tmp_path, value):
+    """#1856 review: only B2B plus a two-letter JST family is a part
+    number; a generic B2B Value is still board-to-board."""
+    j = _fp_lib("J1", value, "5 10", J_PADS, "cards:CONN_10P")
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert payload["status"] == "pass", kinds
+    assert payload["checked"][0]["internal_by_value"] == ["J1"]
+
+
 # k2293 (G6): connectors that mate with another board or a part inside the
 # same product, by footprint or Value. esd.external keeps a ref judged.
 DF12 = "Connector_Hirose:Hirose_DF12_DF12C3.0-60DS-0.5V_2x30_P0.50mm_Vertical"

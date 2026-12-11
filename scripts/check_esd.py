@@ -229,8 +229,9 @@ SHUT_RE = re.compile(r"bridged|closed|shorted", re.I)
 # touches once it is built (constraints esd.connectors brings one back).
 # B2B followed by a two-letter family (B2B-XH-A, B2B-PH-K, B2B-ZR) is a JST
 # part number, not "board-to-board": INTERNAL_FP_RE judges those (#1548).
+# Exactly two letters, so a generic Value like B2B-Conn stays internal.
 INTERNAL_RE = re.compile(
-    r"\bFFC\b|\bFPC\b|B2B(?!-[A-Z]{2})|BOARD.TO.BOARD", re.I)
+    r"\bFFC\b|\bFPC\b|B2B(?!-[A-Z]{2}(?![A-Z]))|BOARD.TO.BOARD", re.I)
 # internal by footprint (#1496): pin headers and sockets (KiCad
 # PinHeader_/PinSocket_, the aiee/EasyEDA HDR- family) and JST's small
 # wire-to-board families ZH (1.5 mm), SH (1.0 mm) and PH (2.0 mm) carry
