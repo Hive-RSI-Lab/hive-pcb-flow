@@ -16,6 +16,9 @@
 #                on stale/unfilled zones instead of grading phantom clearance
 #                errors (T6; set on drc_routed - the P6 interim gate may
 #                legitimately see boards whose zones predate filling).
+#   ignore_sources  report sections (violation `source`: drc, unconnected,
+#                parity, ...) the gate does not grade; their findings are
+#                counted in the result's `ignored`, never failing (#1649).
 #   fail_severities  severities that count toward failure (default [error]).
 #                    "clean" gates include warning.
 #   max_count    max counted violations allowed to still pass (default 0)
@@ -83,8 +86,11 @@ gates:
     # parity: true since T6 (ladder row 122): a symbol/footprint mismatch
     # introduced by P4-P6 edits must surface BEFORE routing - drc_routed
     # finding it first costs a full re-route cycle. A placed-unrouted board's
-    # unconnected items are warnings and do not fail this [error]-only gate.
+    # unconnected items are KiCad errors by default (neither board_init nor
+    # rules_gen sets their severity), so this gate ignores the unconnected
+    # source (#1649); drc_routed counts them.
     drc_options: {parity: true, all_track_errors: false}
+    ignore_sources: [unconnected]
     fail_severities: [error]
     max_count: 0
     description: Board DRC has no error-level violations (interim placement gate).

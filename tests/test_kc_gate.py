@@ -765,3 +765,68 @@ def test_render_png_renders_a_relinked_copy(tmp_path, monkeypatch):
     assert r["models_missing"] == ["/nowhere/U.wrl"]
     assert pcb.read_bytes() == before
     assert [p.name for p in out.parent.iterdir()] == ["b_top.png"]
+
+
+# ---------------------------------------- #1649: interim drc vs unconnected
+
+# A placed, unrouted board: every pad-to-pad connection is open (KiCad's
+# default severity for unconnected_items is error) and the only other
+# findings are silk warnings. No courtyard, clearance or parity errors.
+RAW_PLACED_UNROUTED = {
+    "coordinate_units": "mm",
+    "violations": [
+        {"type": "silk_overlap", "severity": "warning",
+         "description": "Silkscreen overlap",
+         "items": [{"description": "Reference field of R1 on F.Silkscreen",
+                    "pos": {"x": 10.0, "y": 10.0}, "uuid": "s1"}]},
+    ],
+    "unconnected_items": [
+        {"type": "unconnected_items", "severity": "error",
+         "description": "Missing connection",
+         "items": [{"description": f"Pad 1 [/N{i}] of R{i} on F.Cu",
+                    "pos": {"x": 10.0 + i, "y": 12.0}, "uuid": f"p{i}a"},
+                   {"description": f"Pad 2 [/N{i}] of C{i} on F.Cu",
+                    "pos": {"x": 10.0 + i, "y": 15.0}, "uuid": f"p{i}b"}]}
+        for i in range(1, 6)
+    ],
+    "schematic_parity": [],
+}
+
+
+def _real_gates():
+    return yaml.safe_load(GATES_YAML.read_text(encoding="utf-8"))["gates"]
+
+
+def test_interim_drc_passes_placed_unrouted_board():
+    """#1649: the P6 drc gate's comment says a placed-unrouted board's
+    unconnected items don't fail it, but KiCad grades them error. The gate
+    ignores the unconnected source; drc_routed still fails on them."""
+    gates = _real_gates()
+    report = _report(kc.parse_drc_data(RAW_PLACED_UNROUTED))
+    res = gate.evaluate("drc", gates["drc"], report)
+    assert res["status"] == "pass", res["failing"]
+    assert res["ignored_count"] == 5 and res["ignored"] == {"unconnected": 5}
+    assert res["warnings_count"] == 1              # the silk warning
+    routed = gate.evaluate("drc_routed", gates["drc_routed"], report)
+    assert routed["status"] == "fail"
+    assert sum(v["source"] == "unconnected" for v in routed["failing"]) == 5
+    assert "ignored" not in routed
+
+
+def test_interim_drc_still_fails_real_errors_and_parity():
+    """Ignoring unconnected doesn't blind the interim gate: a clearance
+    error and a parity error on the same unrouted board still fail it."""
+    gates = _real_gates()
+    report = _report(kc.parse_drc_data(RAW_DRC))
+    res = gate.evaluate("drc", gates["drc"], report)
+    assert res["status"] == "fail"
+    assert sorted(v["source"] for v in res["failing"]) == ["drc", "parity"]
+    assert res["ignored"] == {"unconnected": 1}
+
+
+def test_ignored_sources_shown_in_summary():
+    gates = _real_gates()
+    report = _report(kc.parse_drc_data(RAW_PLACED_UNROUTED))
+    res = gate.evaluate("drc", gates["drc"], report)
+    text = "\n".join(gate.summary_lines(res, None, ""))
+    assert "5 unconnected not graded by this gate" in text
