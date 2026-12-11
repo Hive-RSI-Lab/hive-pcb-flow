@@ -47,6 +47,7 @@ Lengths mm, frequencies Hz.
 """
 from __future__ import annotations
 
+import bisect
 import cmath
 import math
 from dataclasses import dataclass, field
@@ -301,7 +302,11 @@ def mesh_axis(fixed, fine_zones, lo, hi, fine, coarse, pinned=(), edges=(), min_
     2.9. So a cell's own line survives another cell unless it sits within
     fine/6 of a conductor edge, and a cell still wider than `fine` with edges
     in it is split at the middle of its widest stretch free of edges, if that
-    leaves min_step each side (the least cell sets the time step)."""
+    leaves min_step (fine/4 when None, the floor emvia.mesh_stats holds) each
+    side: the least cell sets the time step. Last, an edge whose metal still
+    fills half or more of its cell (crowded cells, #1555: eps_eff 4.90 for
+    4.36) gets a line on its metal side that brings it back to about a third,
+    if every cell keeps the floor and the line stays fine/6 off other edges."""
     vals = list(fixed) + [lo, hi]
     for a, b in fine_zones:
         a, b = max(a, lo), min(b, hi)
@@ -312,6 +317,7 @@ def mesh_axis(fixed, fine_zones, lo, hi, fine, coarse, pinned=(), edges=(), min_
     pins = [p for p in pinned if lo - 1e-9 <= p <= hi + 1e-9] + tops
     keep = sorted({round(v, 6) for ab in edges for v in ab if lo - 1e-9 <= v <= hi + 1e-9})
     ls = merge_lines(vals, min_step or fine / 3, pins + keep, tops)
+    floor = min_step or fine / 4
 
     def clear(lines):
         pset = {round(p, 6) for p in pins}
@@ -328,13 +334,56 @@ def mesh_axis(fixed, fine_zones, lo, hi, fine, coarse, pinned=(), edges=(), min_
                     continue
                 stops = [a] + inside + [b]
                 p, q = max(zip(stops[:-1], stops[1:]), key=lambda s: s[1] - s[0])
-                if q - p >= (2 * min_step if min_step else fine / 3):
+                if q - p >= 2 * floor:
                     out = sorted(out + [round((p + q) / 2, 6)])
                     break
             else:
                 return out
         return out
-    return split(clear(smooth_lines(clear(ls), coarse)))
+    def side(e):
+        """+1 when the metal at edge e lies above it, -1 below, 0 unknown: a
+        thirds cell puts a third of itself on the metal side, so the short
+        side of the cell around e is the metal."""
+        for a, b in edges:
+            if a + 1e-6 < e < b - 1e-6 and abs((b - e) - (e - a)) > 1e-6:
+                return 1 if b - e < e - a else -1
+        return 0
+
+    def worst(lines, es):
+        w = 0.0
+        for e in es:
+            s = side(e)
+            j = bisect.bisect_right(lines, e)
+            if not s or j == 0 or j >= len(lines) or lines[j - 1] >= e:
+                continue
+            l, r = lines[j - 1], lines[j]
+            w = max(w, ((r - e) if s > 0 else (e - l)) / (r - l))
+        return w
+
+    def settle(lines):
+        out = sorted(lines)
+        for e in cu_edges:
+            s = side(e)
+            j = bisect.bisect_right(out, e)
+            if not s or j == 0 or j >= len(out) or out[j - 1] >= e:
+                continue
+            l, r = out[j - 1], out[j]
+            if worst(out, [e]) < 0.5:
+                continue
+            # a line on the metal side half the free side's width from e puts a
+            # third of the cell on the metal; held fine/4 off its neighbours
+            x = e + (e - l) / 2 if s > 0 else e - (r - e) / 2
+            x = min(max(x, l + floor), r - floor)
+            if (x - l < floor - 1e-9 or r - x < floor - 1e-9
+                    or any(abs(x - c) < fine / 6 - 1e-9 for c in cu_edges if c != e)):
+                continue
+            near = [c for c in cu_edges if l - 1e-6 <= c <= r + 1e-6]
+            new = sorted(out + [round(x, 6)])
+            if worst(new, near) < worst(out, near):
+                out = new
+        return out
+
+    return settle(split(clear(smooth_lines(clear(ls), coarse))))
 
 
 def _zones(vals, half) -> list[tuple[float, float]]:
