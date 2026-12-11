@@ -69,9 +69,25 @@ def replace_once(text: str, old: str, new: str, what: str) -> str:
     return text.replace(old, new, 1)
 
 
-def remove_block(text: str, anchor: str, opener: str, what: str) -> str:
-    """Remove the paren-balanced block that starts at the nearest `opener`
-    before `anchor` (e.g. anchor='(at 141.9 123.4)', opener='(via')."""
+def power_to_label(sch: str, value: str, at: tuple, new: str, uuid: str,
+                   what: str) -> str:
+    """Replace the one power symbol VALUE whose pin sits at AT=(x, y) with a
+    local label NEW on the same spot (sheets `schlib` writes carry a power
+    symbol, not a local label, where a rail's own symbol names the net,
+    #1549)."""
+    anchor = f'(lib_id "power:{value}")\n\t\t(at {at[0]} {at[1]} 0)'
+    start, end = block_span(sch, anchor, "(symbol", what)
+    label = (f'(label "{new}"\n\t\t(at {at[0]} {at[1]} 0)\n'
+             '\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n'
+             '\t\t\t)\n\t\t\t(justify left bottom)\n\t\t)\n'
+             f'\t\t(uuid "{uuid}")\n\t)')
+    return sch[:start] + label + sch[end:]
+
+
+def block_span(text: str, anchor: str, opener: str,
+               what: str) -> tuple[int, int]:
+    """(start, end) of the paren-balanced block that starts at the nearest
+    `opener` before the unique `anchor`; end is just past its ")"."""
     ai = text.find(anchor)
     if ai < 0 or text.find(anchor, ai + 1) >= 0:
         raise SurgeryError(f"{what}: anchor not unique: {anchor!r}")
@@ -90,13 +106,20 @@ def remove_block(text: str, anchor: str, opener: str, what: str) -> str:
         i += 1
     if depth != 0:
         raise SurgeryError(f"{what}: unbalanced block")
+    return start, i + 1
+
+
+def remove_block(text: str, anchor: str, opener: str, what: str) -> str:
+    """Remove the paren-balanced block that starts at the nearest `opener`
+    before `anchor` (e.g. anchor='(at 141.9 123.4)', opener='(via')."""
+    start, end = block_span(text, anchor, opener, what)
     # swallow leading whitespace back to the previous newline
     ws = start
     while ws > 0 and text[ws - 1] in " \t":
         ws -= 1
     if ws > 0 and text[ws - 1] == "\n":
         ws -= 1
-    return text[:ws] + text[i + 1:]
+    return text[:ws] + text[end:]
 
 
 def footprint_block(text: str, ref: str) -> tuple[int, int]:
