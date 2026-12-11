@@ -593,7 +593,7 @@ class _Switch(sl.Sym):
                      sl.Pin("3", "3", "passive", 6.35, -3.81, 180.0, 0, False, 3.81),
                      sl.Pin("4", "4", "passive", -6.35, -3.81, 0.0, 0, False, 3.81)]
 
-    def body_box(self, at=None):
+    def body_box(self, at=None, notes=True):
         return (156.21, 85.09, 168.91, 90.17)
 
 
@@ -1348,3 +1348,100 @@ def test_an_op_amps_feedback_loop_is_wired_not_labelled(tmp_path, coupons, typed
     if coupons == 2:
         # the loop's SUM carries one name, not one per pin
         assert text.count('(label "SUM"') == 1 + coupons
+
+
+_FLANGE = """(kicad_sch (lib_symbols (symbol "t:R_Flange"
+  (symbol "R_Flange_0_1"
+    (rectangle (start -1.016 -2.54) (end 1.016 2.54))
+    {note})
+  (symbol "R_Flange_1_1"
+    (pin passive line (at 0 3.81 270) (length 1.27) (name "RF") (number "1"))
+    (pin passive line (at 0 -3.81 90) (length 1.27) (name "GND") (number "2"))))))"""
+_NOTE = ('(text "GND via 2x flange straps" (at {x} -3.2 0)'
+         ' (effects (font (size 0.8 0.8)) (justify {j})))')
+
+
+def _flange_geo(note=_NOTE.format(x=1.6, j="left")):
+    import sexpdata
+    sr = sl.sr
+    return sr.parse_lib_symbols(sexpdata.loads(_FLANGE.format(note=note)))["t:R_Flange"]
+
+
+class _Flange(sl.Sym):
+    """rf-load's R1 at (128.27, 67.31): a 50 ohm flange resistor standing up,
+    with a note written in its symbol, below and right of the body."""
+
+    def __init__(self, geo):
+        self.ref, self.value, self.uuid, self.unit = "R1", "50R 500W", "u-r1", 1
+        self.at, self.new_at, self.mirror, self.geo = (128.27, 67.31, 0.0), None, None, geo
+        self.is_power = self.is_flag = False
+        self.numbers_shown, self.names_outside = False, False
+        self.pins = [sl.Pin("1", "RF", "passive", 0, 3.81, 270.0, 0, False, 1.27),
+                     sl.Pin("2", "GND", "passive", 0, -3.81, 90.0, 0, False, 1.27)]
+
+
+def test_a_note_in_a_symbol_does_not_draw_its_name_onto_it(monkeypatch):
+    # rf-load: R1's note "GND via 2x flange straps" counted as body, so the
+    # box its name is centred on ran down to the note and the name sat on it
+    def settle(sym):
+        fields = {sym.uuid: None}
+        sl._settle_text(sl.Drawing(None, 0), fields, [sym])
+        return fields[sym.uuid]
+
+    geo = _flange_geo()
+    r1 = _Flange(geo)
+    assert sl.passive_like(r1)
+    (note,) = r1.note_boxes()
+    assert note[0] > 129 and note[1] > 69.5          # right of and below the body
+    assert r1.body_box()[2] >= note[2] - 1e-9        # the old box takes it in
+    shape = r1.body_box(notes=False)
+    assert abs(shape[2] - 129.286) < 1e-3 and abs(shape[3] - 71.12) < 1e-3
+
+
+    def boxes(fields):
+        ob = sl.Boxes()
+        ob.add(note)
+        return [ob.hits(sl.text_box(t, fields[k][:2], fields[k][2]))
+                for k, t in (("Reference", "R1"), ("Value", "50R 500W"))]
+
+    # as drawn now: beside the body, clear of the note, kept where it goes
+    spots = sl._field_spots(_Flange(geo))
+    assert 0 < spots["Reference"][0] - shape[2] < 2.54
+    assert boxes(spots) == [0, 0]
+    assert settle(_Flange(geo)) == spots
+    # twins: the same part with no note sits exactly where the noted one does
+    bare = _flange_geo(note="")
+    assert bare["notes"] == [] and sl.sr.lib_shape(bare) == bare["graphics"]
+    assert sl._field_spots(_Flange(bare)) == spots
+    assert settle(_Flange(bare)) == settle(_Flange(geo))
+    # a note on the other side, above-left, is kept clear too
+    left = _flange_geo(note=_NOTE.format(x=-1.6, j="right").replace("-3.2", "3.2"))
+    (nb,) = _Flange(left).note_boxes()
+    assert nb[2] < 128.27 and nb[3] < 64.77
+    got = settle(_Flange(left))
+    ob = sl.Boxes()
+    ob.add(nb)
+    assert all(ob.hits(sl.text_box(t, got[k][:2], got[k][2])) == 0
+               for k, t in (("Reference", "R1"), ("Value", "50R 500W")))
+    # the old way, for the record: placed round the stretched box the name
+    # leaves its part (8 mm off, centred on body and note) and then has to
+    # dodge the note-and-body union as one block, so it moves again
+    monkeypatch.setattr(sl, "NOTES_IN_FIELD_BOX", True)
+    far = sl._field_spots(_Flange(geo))
+    assert far["Reference"][0] - shape[2] > 5
+    assert settle(_Flange(geo)) != far
+
+
+def test_a_multi_unit_symbol_keeps_each_units_notes():
+    import sexpdata
+    lib = sl.sr.parse_lib_symbols(sexpdata.loads("""(kicad_sch (lib_symbols
+      (symbol "t:Dual"
+        (symbol "Dual_1_1" (rectangle (start 0 0) (end 2 2))
+          (text "A side" (at 3 0 0) (effects (font (size 1 1))))
+          (pin passive line (at 0 0 0) (length 1) (name "a") (number "1")))
+        (symbol "Dual_2_1" (rectangle (start 0 0) (end 2 2))
+          (pin passive line (at 0 0 0) (length 1) (name "b") (number "2"))))))"""))["t:Dual"]
+    u1, u2 = lib["units"][1], lib["units"][2]
+    assert len(u1["notes"]) == 1 and u2["notes"] == []
+    assert len(sl.sr.lib_shape(u1)) == 1 and len(sl.sr.lib_shape(u2)) == 1
+    assert len(lib["notes"]) == 1

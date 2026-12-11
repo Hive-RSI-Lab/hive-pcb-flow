@@ -329,8 +329,10 @@ def measure(sch: Path, cli: str) -> dict:
     bodies = []
     for s in sheet.syms:
         if not s.is_power and sl.passive_like(s) and s.geo:
-            # the drawn body only: a pin's own line may carry text beside it
-            pts = [sr._xform_geom(g, s.at, s.mirror).bounds for g in s.geo["graphics"]]
+            # the drawn body only: a pin's own line may carry text beside it,
+            # and a note written in the symbol is text, not body (its words
+            # lay on the box it stretched, five hits from one resistor)
+            pts = [sr._xform_geom(g, s.at, s.mirror).bounds for g in sr.lib_shape(s.geo)]
             if pts:
                 bodies.append((min(p[0] for p in pts), min(p[1] for p in pts),
                                max(p[2] for p in pts), max(p[3] for p in pts)))

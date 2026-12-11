@@ -93,6 +93,7 @@ FRONT_CUT_LEFT = 2.0     # ... and a cell's worth for each cell of the name stil
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
+NOTES_IN_FIELD_BOX = False  # a note written in a symbol is text to clear, not part body
 SHUNT_TEXT = 5.17        # a shunt's text offset, the next body's half width, a margin
 
 _GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
@@ -286,19 +287,31 @@ class Sym:
         inner = sr.to_page(pin.lx + math.cos(a), pin.ly + math.sin(a), at, self.mirror)
         return (round(tip[0] - inner[0]), round(tip[1] - inner[1]))
 
-    def body_box(self, at=None):
-        """(x0, y0, x1, y1) of the graphics and pins at this placement."""
+    def body_box(self, at=None, notes: bool = True):
+        """(x0, y0, x1, y1) of the graphics and pins at this placement. With
+        notes=False, without text written in the symbol: a note beside a
+        resistor ("GND via 2x flange straps") stretched the box its name was
+        placed round, so the name went down onto the note."""
         at = at or self.new_at or self.at
         pts = []
         if self.geo:
             geo = sr.lib_unit(self.geo, self.unit)
-            for g in geo["graphics"] + geo["pins"]:
+            drawn = geo["graphics"] if notes else sr.lib_shape(geo)
+            for g in drawn + geo["pins"]:
                 x0, y0, x1, y1 = sr._xform_geom(g, at, self.mirror).bounds
                 pts += [(x0, y0), (x1, y1)]
         if not pts:
             pts = [(at[0], at[1])]
         return (min(p[0] for p in pts), min(p[1] for p in pts),
                 max(p[0] for p in pts), max(p[1] for p in pts))
+
+    def note_boxes(self, at=None) -> list:
+        """Page boxes of text written in the symbol, each on its own."""
+        at = at or self.new_at or self.at
+        if not self.geo:
+            return []
+        geo = sr.lib_unit(self.geo, self.unit)
+        return [tuple(sr._xform_geom(g, at, self.mirror).bounds) for g in geo.get("notes", ())]
 
 
 class Net:
@@ -2503,7 +2516,7 @@ def _passive_rows(b) -> tuple[float, float]:
 
 def _field_spots(s: Sym) -> dict:
     """Where Reference and Value go, by how the part sits."""
-    b = s.body_box()
+    b = s.body_box(notes=NOTES_IN_FIELD_BOX)
     if passive_like(s):
         pins = s.visible_pins()
         cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
@@ -2559,7 +2572,7 @@ class Boxes:
 
 def _part_field_places(s: Sym) -> list[dict]:
     """Where a part's Reference and Value may go, the usual place first."""
-    b = s.body_box()
+    b = s.body_box(notes=NOTES_IN_FIELD_BOX)
     cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
     usual = _field_spots(s)
     out = [usual]
@@ -2618,7 +2631,9 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
     Bodies, wires and names on wires stay; these go round them, and each other."""
     ob = Boxes()
     for s in placed:
-        ob.add(tuple(s.body_box()))
+        ob.add(tuple(s.body_box(notes=NOTES_IN_FIELD_BOX)))
+        for box in s.note_boxes():
+            ob.add(box)
         for box in pin_number_boxes(s):
             ob.add(box)
     for box in dr.power_boxes + dr.fixed_text:

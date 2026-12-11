@@ -25,3 +25,44 @@ def test_not_upright_counts_upside_down_transistors(tmp_path):
     assert m["not_upright"] == 2 and m["examples"]["not_upright"] == ["Q1", "Q2"]
     sl.run(path)
     assert schem_lint.measure(path, sl._cli())["not_upright"] == 0
+
+
+_FLANGE_SHEET = """(kicad_sch (version 20231120) (generator "eeschema")
+ (uuid "0f0f0f0f-0000-4000-8000-000000000001") (paper "A4")
+ (lib_symbols (symbol "t:R_Flange" (pin_numbers (hide yes)) (pin_names (hide yes))
+  (in_bom yes) (on_board yes)
+  (property "Reference" "R" (at 2.032 1.5 90) (effects (font (size 1.27 1.27))))
+  (property "Value" "50R0" (at 2.032 -1.5 90) (effects (font (size 1.27 1.27))))
+  (symbol "R_Flange_0_1"
+   (rectangle (start -1.016 -2.54) (end 1.016 2.54)
+    (stroke (width 0.254) (type default)) (fill (type none)))
+   (text "GND via 2x flange straps" (at 1.6 -3.2 0)
+    (effects (font (size 0.8 0.8)) (justify left))))
+  (symbol "R_Flange_1_1"
+   (pin passive line (at 0 3.81 270) (length 1.27)
+    (name "RF" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+   (pin passive line (at 0 -3.81 90) (length 1.27)
+    (name "GND" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27))))))))
+ (symbol (lib_id "t:R_Flange") (at 128.27 67.31 0) (unit 1) (in_bom yes) (on_board yes)
+  (dnp no) (uuid "0f0f0f0f-0000-4000-8000-000000000002")
+  (property "Reference" "R1" (at 130.81 66.04 0) (effects (font (size 1.27 1.27)) (justify left)))
+  (property "Value" "50R 500W" (at {vx} {vy} 0) (effects (font (size 1.27 1.27)) (justify {vj})))
+  (pin "1" (uuid "0f0f0f0f-0000-4000-8000-000000000003"))
+  (pin "2" (uuid "0f0f0f0f-0000-4000-8000-000000000004"))))
+"""
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_a_note_written_in_a_symbol_is_not_its_body(tmp_path):
+    # rf-load R1: the note's words, and the name and value beside the body,
+    # all counted as text on the part (8), because the body was boxed with
+    # the note in it; the body is the drawn part only
+    path = tmp_path / "flange.kicad_sch"
+    path.write_text(_FLANGE_SHEET.format(vx=130.81, vy=68.58, vj="left"))
+    m = schem_lint.measure(path, sl._cli())
+    assert m["text_part"] == 0, m["examples"]["text_part"]
+    # twin: a value written over the drawn body is still counted
+    path.write_text(_FLANGE_SHEET.format(vx=128.27, vy=67.31, vj="left"))
+    m = schem_lint.measure(path, sl._cli())
+    assert m["text_part"] >= 1 and "50R" in m["examples"]["text_part"]
