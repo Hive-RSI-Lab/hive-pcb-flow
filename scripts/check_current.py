@@ -3049,10 +3049,15 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 if t is not None:
                     judge_branch_track(v, t, refs)
                     continue
-                if not v.get("advisory"):
-                    continue             # unbounded or caps: override holds
+                crip = cap_ripple(bg, net, refs, cons) \
+                    if not v.get("advisory") else None
+                if not v.get("advisory") and not (
+                        crip and crip.get("why") == DECOUPLING_WHY):
+                    continue             # unbounded or bulk: override holds
                 unjudged.append({"kind": v["kind"], "pos": v["pos"],
                                  "refs": refs})
+                if crip:                 # decoupling: check_decoupling's
+                    unjudged[-1]["why"] = crip["why"]
             elif not refs and not v.get("advisory"):
                 continue                 # loads unknown: the override holds
             else:

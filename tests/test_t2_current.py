@@ -399,6 +399,26 @@ def test_bulk_cap_inside_override_stays_error(tmp_path_factory):
         "no converter to read on +3V3"]
 
 
+def test_decoupling_via_stub_inside_override_is_unjudged(tmp_path_factory):
+    """par2 C4/C5: caps of 1 uF or less hang off the plane on their own
+    via stubs (two 1-via clusters, no track to judge) inside a 4 A
+    override: they are check_decoupling's, so the tap is unjudged with that
+    why, as on the cluster path; a 470 uF cap there keeps the error."""
+    ov = dict(STUB_ENTRY, overrides=_ov([11.8, 8], 4.0))
+    for value, err in (("100nF", []), ("470uF", [("error", 8)])):
+        body = _kcl_body(True).replace('"t:D"', '"t:C"').replace(
+            '(property "Reference" "D5" (at 0 0 0))',
+            '(property "Reference" "C5" (at 0 0 0))\n'
+            f'    (property "Value" "{value}" (at 0 0 0))')
+        bg = _board(tmp_path_factory, f"decvia{value}", body)
+        vs, facts = check_current.check_net(bg, ov)
+        assert _tap(vs, [11.8, 8.0]) == err
+        assert [u.get("why") for u in facts.get("unjudged") or []
+                if u["pos"] == [11.8, 8.0]] == (
+            ["decoupling, 1 uF or less: check_decoupling's"] if not err
+            else [])
+
+
 def test_kcl_bound_records_its_source_even_understated(kcl_bgs):
     """M1: the KCL bound is only as good as the other net's entry. An SW
     entry understated at 0.4 A lets D5's two pooled vias pass (by design),
