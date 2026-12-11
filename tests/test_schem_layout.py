@@ -1113,10 +1113,13 @@ def test_a_long_name_keeps_its_room_as_far_as_it_reaches():
     assert reach("ADC_REFERENCE_BUFFER_OUTPUT") == sl.NAME_REACH_MAX
 
 
-def _reserve_one(name, out):
+def _reserve_one(name, out, kind="label"):
     from types import SimpleNamespace as NS
     net = sl.Net(5)
-    net.locals.append(name)
+    if kind == "label":
+        net.locals.append(name)
+    else:
+        net.hiers.append((name, "input"))
     pin = sl.Pin("1", "~", "passive", 0, 0, 0, 0, False)
     sym = NS(ref="U1", is_power=False, placed=True, visible_pins=lambda: [pin],
              pin_page=lambda p: sl.pos((10, 10)), key=lambda: "U1",
@@ -1131,7 +1134,9 @@ def test_a_level_name_keeps_the_row_its_text_sits_on():
     # rf-plasma ctrl: CTRL_ESTOP_OK's text sits a row above its wire; only the
     # wire's own row was its room, so CTRL_LED_RF ran along the text row
     dr = _reserve_one("CTRL_ESTOP_OK", (1, 0))
-    reach = sl._name_reach(_net_of(dr))
+    net = sl.Net(5)
+    net.locals.append("CTRL_ESTOP_OK")
+    reach = sl._name_reach(net)
     row = {c for c, nid in dr.fronts.items() if nid == 5 and c[1] == 9}
     # planted: the row above the wire is room, out to where the name ends
     assert row == {(10 + i, 9) for i in range(2, reach + 1)}
@@ -1142,12 +1147,9 @@ def test_a_level_name_keeps_the_row_its_text_sits_on():
     # an upright pin's name reads along its own column: no side row is taken
     dr = _reserve_one("CTRL_ESTOP_OK", (0, 1))
     assert {c[0] for c in dr.fronts} == {10}
-
-
-def _net_of(dr):
-    net = sl.Net(5)
-    net.locals.append("CTRL_ESTOP_OK")
-    return net
+    # a port name is drawn in line with its stub, not above it: no row taken
+    dr = _reserve_one("CTRL_ESTOP_OK", (1, 0), kind="hierarchical_label")
+    assert {c[1] for c in dr.fronts} == {10}
 
 
 def test_a_wire_does_not_cut_a_long_name_short_of_its_end():
@@ -1166,6 +1168,10 @@ def test_a_wire_does_not_cut_a_long_name_short_of_its_end():
     # planted: with the name's length known, the wire goes round its end
     path = route(True)
     assert not {c for c in path if c[1] == 0 and 4 <= c[0] <= 16}
+    # planted fault: with the name's length left out of the cost, it cuts
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sl, "FRONT_CUT_LEFT", 0.0)
+        assert (5, 0) in route(True)
     # twin: with no length known it cuts straight across, as before
     path = route(False)
     assert (5, 0) in path and len(path) == 9

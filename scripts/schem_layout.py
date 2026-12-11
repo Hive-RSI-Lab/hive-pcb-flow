@@ -88,6 +88,8 @@ FRONT = 3.0              # router's extra cost a cell for taking another pin's n
 FRONT_CUT = 6.0          # ... and more for a wire across that room, not along it: such a
                          # wire cuts the name in two. rf-plasma's CTRL_EN_C looped round
                          # four cells off its pins, across HW_RF_EN's and CTRL_EN_B's names
+FRONT_CUT_LEFT = 2.0     # ... and a cell's worth for each cell of the name still ahead:
+                         # cutting a long name should never beat going round its end
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
@@ -1473,7 +1475,7 @@ def _route(dr: Drawing, net: Net, starts: set, goal: tuple, bound, max_cost: flo
                 level = dr.front_level.get(n)
                 if level is not None and level != horiz:
                     # cutting a name should never beat going round its end
-                    cost += FRONT_CUT + 2 * dr.front_left.get(n, 0)
+                    cost += FRONT_CUT + FRONT_CUT_LEFT * dr.front_left.get(n, 0)
             if cross.get(n, nid) != nid:
                 ncr += 1
                 cost += CROSS
@@ -1525,8 +1527,9 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
                 dr.front_left.setdefault(f, reach - i)
             # a level name's text sits a row above its wire, so that row is
             # the name's too: rf-plasma's CTRL_LED_RF ran along it, right
-            # through CTRL_ESTOP_OK's text
-            if d[1] == 0:
+            # through CTRL_ESTOP_OK's text. Only a plain label's: a port or
+            # global name is drawn in line with its stub (`Drawing.label`)
+            if d[1] == 0 and not n.rail and _first_name(n)[0] == "label":
                 for i in range(2, reach + 1):
                     f = (c[0] + d[0] * i, c[1] - 1)
                     dr.fronts.setdefault(f, n.id)
