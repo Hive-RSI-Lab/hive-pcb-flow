@@ -129,6 +129,8 @@ _PLANE_KEYS = {"net", "layer", "region", "priority", "min_island_mm2",
 _CONNECT_VALUES = {"solid", "thermal"}
 HOLE_EDGE_GAP = 0.5     # mm drill edge-to-edge floor (KiCad hole_to_hole)
 EP_OWN_ARRAY = 4        # existing thru-hole items in the land -> skip grid
+VIA_PAD_GAP = 0.2       # mm copper gap a thermal via keeps to another net's
+                        # pad on a layer the EP is not on
 
 
 # ------------------------------------------------------------------ planning
@@ -773,6 +775,23 @@ def _ep_existing_drills(bg: geom.BoardGeom, ep) -> list:
     return out
 
 
+def _other_layer_pads(bg: geom.BoardGeom, ep) -> list:
+    """Pads a thermal via under `ep` can short: another net's (or no
+    net's) copper on a layer the EP is not on. A through via spans every
+    copper layer, so a B.Cu EP under an F.Cu BGA put its grid on the balls
+    (orangecrab, 4 DRC shorts). On the EP's own layers the EP's copper is
+    nearer than any via, so those pads are not asked."""
+    out = []
+    own = set(ep.layers)
+    for p in bg.pads_of():
+        if p is ep or (ep.net and p.net == ep.net):
+            continue
+        if not (set(p.layers) - own) or p.poly.is_empty:
+            continue
+        out.append(p)
+    return out
+
+
 def thermal_via_ops(bg: geom.BoardGeom, plane_nets: set[str], *,
                     ep_min_mm2: float = EP_MIN_MM2, size: float = VIA_SIZE_MM,
                     drill: float = VIA_DRILL_MM,
@@ -850,6 +869,31 @@ def thermal_via_ops(bg: geom.BoardGeom, plane_nets: set[str], *,
                              "note": "pad inside a rule area that forbids "
                                      "vias; grid skipped"})
                 continue
+        clash, dropped = [], 0
+        if pts:
+            near = ep.poly.buffer(size / 2.0 + 1.0)
+            others = [p for p in _other_layer_pads(bg, ep)
+                      if p.poly.intersects(near)]
+            if others:
+                kept = []
+                for p in pts:
+                    hit = [o for o in others
+                           if o.poly.distance(Point(p)) < size / 2.0 + max(
+                               VIA_PAD_GAP, o.clearance or 0.0) - 1e-9]
+                    if hit:
+                        clash.extend(o.ref for o in hit)
+                        dropped += 1
+                    else:
+                        kept.append(p)
+                if clash and not kept:
+                    pads.append({"ref": ep.ref, "pad": ep.number,
+                                 "net": ep.net, "vias": 0,
+                                 "note": "every grid point lands on another "
+                                         "net's pad on another layer ("
+                                         + ", ".join(sorted(set(clash)))
+                                         + "); grid skipped"})
+                    continue
+                pts = kept
         if not pts:
             continue
         for x, y in pts:
@@ -864,6 +908,10 @@ def thermal_via_ops(bg: geom.BoardGeom, plane_nets: set[str], *,
                          f"constraints.thermal min_vias is {want}: open vias "
                          "here wick the joint (check_wicking); order them "
                          "filled and capped or tented")
+        if clash:
+            notes.append(f"{dropped} grid point(s) dropped where a via "
+                         "would short another net's pad on another layer ("
+                         + ", ".join(sorted(set(clash))) + ")")
         if want and len(pts) < want:
             notes.append(f"grid fits {len(pts)} vias, under "
                          f"constraints.thermal min_vias {want}")
