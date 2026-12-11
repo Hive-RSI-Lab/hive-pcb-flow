@@ -789,7 +789,8 @@ Consumers per key (script -> phase):
 
   // check_esd (run by hand). connectors: the refs a strike reaches (default
   // J*, P*, CN*, X*, USB*, not TP*); internal drops board-to-board ones
-  // nobody touches (pin header / socket and JST ZH, SH, PH footprints are
+  // nobody touches (pin header / socket and JST ZH, SH, PH footprints, by
+  // KiCad's name or EasyEDA's JST part number such as SM02B-SRSS, are
   // internal already); external keeps such a ref judged; barriers: refs
   // whose lines sit behind their own isolation transformer (an RJ45 magjack
   // is found by name), recorded and not judged; exempt_nets drops nets;

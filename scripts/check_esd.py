@@ -226,18 +226,25 @@ OPEN_RE = re.compile(r"(?<![A-Z])open(?![A-Z])", re.I)
 SHUT_RE = re.compile(r"bridged|closed|shorted", re.I)
 # board-to-board by their Value: a flat-flex or board-to-board connector
 # carries lines between two of the product's own boards, which no finger
-# touches once it is built (constraints esd.connectors brings one back)
-INTERNAL_RE = re.compile(r"\bFFC\b|\bFPC\b|B2B|BOARD.TO.BOARD", re.I)
+# touches once it is built (constraints esd.connectors brings one back).
+# B2B followed by a two-letter family (B2B-XH-A, B2B-PH-K, B2B-ZR) is a JST
+# part number, not "board-to-board": INTERNAL_FP_RE judges those (#1548).
+INTERNAL_RE = re.compile(
+    r"\bFFC\b|\bFPC\b|B2B(?!-[A-Z]{2})|BOARD.TO.BOARD", re.I)
 # internal by footprint (#1496): pin headers and sockets (KiCad
 # PinHeader_/PinSocket_, the aiee/EasyEDA HDR- family) and JST's small
 # wire-to-board families ZH (1.5 mm), SH (1.0 mm) and PH (2.0 mm) carry
 # programming, board-to-board and in-housing harness lines; a cable that
 # leaves the product ends in a jack, a USB or RJ receptacle, a terminal
 # block or a power-rated housing (JST VH/XH are left judged: they carry
-# field wiring as often as a harness). A judgement: constraints
-# esd.external lists a ref that is user-facing all the same.
+# field wiring as often as a harness). EasyEDA/LCSC footprints name a JST
+# part by its part number instead (#1548): SH is SM02B-SRSS / BM02B-SRSS,
+# PH is S2B-PH / B2B-PH, ZH is SM02B-ZESS / S2B-ZR / B2B-ZR. A judgement:
+# constraints esd.external lists a ref that is user-facing all the same.
 INTERNAL_FP_RE = re.compile(
-    r"PinHeader_|PinSocket_|:HDR-|JST_(?:ZH|SH|PH)_", re.I)
+    r"PinHeader_|PinSocket_|:HDR-|JST_(?:ZH|SH|PH)_"
+    r"|(?<![A-Z0-9])(?:SM|BM|S|B)\d{1,2}B-(?:SRSS|ZESS|ZR|PH)(?![A-Z])",
+    re.I)
 # board-to-board by family (G6, #1496 follow-up k2293): a backplane edge
 # (DIN 41612 / Eurocard), a module receptacle (TE AMPMODU 5530843), a
 # mezzanine or harness header (Hirose DF12, DF14, DF40) and a flat-flex
