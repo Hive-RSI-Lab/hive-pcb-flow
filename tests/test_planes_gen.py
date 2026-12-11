@@ -499,6 +499,41 @@ def test_thermal_grid_respects_via_keepouts(tmp_path):
     assert all(o["at"][0] > 40 for o in ops)
 
 
+def test_thermal_grid_keeps_off_other_net_pads_on_other_layers(tmp_path):
+    """A through via spans every copper layer: an EP's grid must not land
+    on another net's pad on a layer the EP is not on (orangecrab: a B.Cu
+    WSON EP under an F.Cu BGA put its vias on the balls, 4 DRC shorts).
+    Same-net pads there, and other-net pads on the EP's own layer outside
+    it, cost nothing."""
+    ball = '"B.Cu"'
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U3", 20, 20, _pad("A1", 0, 0, "SIG", 0.4, 0.4, layers=ball)
+                + _pad("A2", 1.2, 0, "SIG", 0.4, 0.4, layers=ball)
+                + _pad("A3", 0, 1.2, "GND", 0.4, 0.4, layers=ball))
+    body += _fp("U2", 45, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U4", 45, 20, _pad("A1", 0, 0, "GND", 0.4, 0.4, layers=ball))
+    bg = _bg(tmp_path, body=body)
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"})
+    by = {p["ref"]: p for p in pads}
+    assert by["U1"]["vias"] == 7
+    assert "2 grid point(s) dropped" in by["U1"]["note"]
+    assert "U3" in by["U1"]["note"]
+    at = {tuple(o["at"]) for o in ops}
+    assert (20.0, 20.0) not in at and (21.2, 20.0) not in at
+    assert (20.0, 21.2) in at                 # the same-net ball keeps its via
+    assert by["U2"]["vias"] == 9 and "note" not in by["U2"]
+
+
+def test_thermal_grid_skips_when_every_point_hits_another_net(tmp_path):
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U3", 20, 20, _pad("X", 0, 0, "SIG", 4, 4, layers='"B.Cu"'))
+    bg = _bg(tmp_path, body=body)
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"})
+    assert ops == []
+    assert pads[0]["vias"] == 0 and "grid skipped" in pads[0]["note"]
+    assert "U3" in pads[0]["note"]
+
+
 def test_thermal_grid_measures_custom_pads_by_their_copper(tmp_path):
     """#435: a custom pad with a 0.005 mm anchor and ~7 mm2 of primitives
     (LMG2100R044 PGND) is an exposed pad by its polygon, not its anchor."""
