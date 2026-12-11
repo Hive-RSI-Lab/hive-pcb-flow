@@ -93,6 +93,8 @@ FRONT_CUT_LEFT = 2.0     # ... and a cell's worth for each cell of the name stil
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
+INK_CLEAR = 0.21         # mm two names' boxes keep apart for their ink to: 0.075 over
+                         # a name's box each side, 0.135 for one with an underscore
 NOTES_IN_FIELD_BOX = False  # a note written in a symbol is text to clear, not part body
 SHUNT_TEXT = 5.17        # a shunt's text offset, the next body's half width, a margin
 
@@ -645,6 +647,13 @@ class Drawing:
             ty = at[1] - 4.57
         if d[1] == 1:
             ty = at[1] + 5.08
+        if d[1] == 0:
+            # set off its row the way a net label's text is, not centred on
+            # it: the next pin's label lifts its text toward this row, and a
+            # rail name centred on its own wire was drawn 0.02 mm from it
+            # (blinky's GND over SWDIO, about 30 boards alike). Lifted, the
+            # two sit a cell apart like any two labels.
+            ty = round(at[1] - LABEL_LIFT, 4)
         self.power_pins.add(cell(at))
         ext = 3.81
         x0, x1 = sorted((at[0], at[0] + d[0] * ext))
@@ -658,7 +667,8 @@ class Drawing:
         # the row next to it as well. A label drawn there, 0.6 mm clear,
         # counted as lying on it and ran its stub far out (electrometer's
         # AIN3_F under -2V5A by U203). Inset like a port's name.
-        self.block_text(proto.value, (tx, ty), just, fixed=False, pad=row_pad(proto.value))
+        self.block_text(proto.value, (tx, ty), just, fixed=False,
+                        pad=row_pad(proto.value) if d[1] else 0.0)
         # its text is settled, and the symbol written, once everything is drawn
         self.clones.append({"proto": proto, "ref": ref, "at": sym_at, "text": (tx, ty, just),
                             "n": self.power_i, "pin": at, "d": d})
@@ -2653,10 +2663,15 @@ def _power_text_places(c: dict) -> list[tuple]:
                 (x, far, None)]
         out += [(round(x + 2.54, 4), ty, "left"), (round(x - 2.54, 4), ty, "right")]
     else:
-        tx = c["text"][0]
-        just = c["text"][2]
-        out += [(tx, round(y - 2.54, 4), just), (tx, round(y + 2.54, 4), just),
-                (round(tx + d[0] * 2.54, 4), y, just)]
+        # lifted off its row like a label first, centred on it next (where
+        # the lift would print it on a label's ink), the rows either side of
+        # it after: two rails facing each other on one row (precision-daq's
+        # AVDD and GND) need a whole row's step to clear
+        tx, ty, just = c["text"]
+        out += [(tx, y, just), (tx, round(y + LABEL_LIFT, 4), just),
+                (tx, round(ty - 2.54, 4), just), (tx, round(ty + 2.54, 4), just),
+                (tx, round(y - 2.54, 4), just), (tx, round(y + 2.54, 4), just),
+                (round(tx + d[0] * 2.54, 4), ty, just)]
     return out
 
 
@@ -2677,10 +2692,19 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
             pa, pb = pos(a), pos(b)
             ob.add((min(pa[0], pb[0]) - 0.05, min(pa[1], pb[1]) - 0.05,
                     max(pa[0], pb[0]) + 0.05, max(pa[1], pb[1]) + 0.05))
+    inks = Boxes()
+    for box in dr.fixed_text:
+        inks.add(box)
     for c in dr.clones:
         best = None
-        for place in _power_text_places(c):
+        for i, place in enumerate(_power_text_places(c)):
             box = text_box(c["proto"].value, place[:2], place[2])
+            if i == 0 and c["d"][1] == 0 and inks.hits(box, pad=INK_CLEAR):
+                # lifted only where its ink clears: a name's ink runs past
+                # its box, and an underscore further, so 0.17 mm between
+                # boxes printed rf-plasma's GND across PA_C_R1 above it;
+                # left on its row, it touched the label below instead
+                continue
             score = ob.hits(box)
             if best is None or score < best[0] - 1e-9:
                 best = (score, place, box)
@@ -2688,6 +2712,7 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
                 break
         c["text"] = best[1]
         ob.add(best[2])
+        inks.add(best[2])
     # parts with least room first would be better; ref order keeps it the same each run
     for s in placed:
         if s.uuid not in fields:
