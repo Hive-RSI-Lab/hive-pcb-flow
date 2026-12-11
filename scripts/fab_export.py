@@ -147,8 +147,10 @@ def write_order_notes(pcb: Path, out_dir: Path) -> Path | None:
 def via_fill_facts(pcb: Path) -> dict:
     """What the board asks of the via process: vias with filling/capping set
     (board default or per via) and vias landing inside an SMD pad
-    (via-in-pad, whose barrel drains paste unless filled). Reuses
-    check_wicking's reader."""
+    (via-in-pad, whose barrel drains paste unless filled: the drill reaching
+    check_wicking.INTRUDE_MM into the pad copper, #1653), plus the vias whose
+    annulus only touches a pad (annulus_on_pad, info). Reuses check_wicking's
+    reader."""
     import sexpdata
     import check_wicking as cw
     root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
@@ -162,17 +164,27 @@ def via_fill_facts(pcb: Path) -> dict:
     vias = cw.read_vias(root, dflt, cu)
     pads = [p for ps in cw.read_pads(root, dflt).values() for p in ps
             if p["kind"] == "smd"]
-    in_pad = []
+    # #1653: the drill circle, not the centre, decides: a hole reaching
+    # INTRUDE_MM into the pad copper drains paste (check_wicking's rule);
+    # a via whose annulus only touches the pad is an info line
+    in_pad, annulus = [], []
     for v in vias:
-        pt = cw.Point(v["at"])
+        drill_in = ring_on = None
         for p in pads:
-            if p["copper"].contains(pt):
-                in_pad.append({"ref": p["ref"], "pad": p["number"],
-                               "at": [round(v["at"][0], 3), round(v["at"][1], 3)],
-                               "filled": bool(v["filled"] or v["capped"])})
+            if cw._intrusion(v, p["copper"]) >= cw.INTRUDE_MM - 1e-9:
+                drill_in = p
                 break
+            if ring_on is None and p["copper"].intersects(
+                    cw.Point(v["at"]).buffer(v["diameter"] / 2.0)):
+                ring_on = p
+        hit = drill_in or ring_on
+        if hit is not None:
+            (in_pad if drill_in else annulus).append({
+                "ref": hit["ref"], "pad": hit["number"],
+                "at": [round(v["at"][0], 3), round(v["at"][1], 3)],
+                "filled": bool(v["filled"] or v["capped"])})
     return {"filled_vias": sum(1 for v in vias if v["filled"] or v["capped"]),
-            "in_pad": in_pad}
+            "in_pad": in_pad, "annulus_on_pad": annulus}
 
 
 def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
@@ -192,6 +204,12 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
         lines += ["| Ref | Pad | x (mm) | y (mm) | Filled in board |", "|---|---|---|---|---|"]
         lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} | "
                   f"{'yes' if e['filled'] else 'NO'} |" for e in f["in_pad"]]
+    if f.get("annulus_on_pad"):
+        lines += ["", "Info: vias whose annular ring touches an SMD pad but "
+                  "whose drill stays outside it (not via-in-pad):", "",
+                  "| Ref | Pad | x (mm) | y (mm) |", "|---|---|---|---|"]
+        lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} |"
+                  for e in f["annulus_on_pad"]]
     path = out_dir / "VIA-FILL.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path, {"filled_vias": f["filled_vias"], "in_pad": len(f["in_pad"])}
