@@ -493,6 +493,25 @@ def test_plain_label_leaves_the_next_pins_text_row():
     assert (sl.cell(at)[0] - 4, 109) in dr.blocked
 
 
+def test_a_ports_name_takes_its_own_row_only():
+    """A port's or global's name is one cell high, centred on its wire, so
+    its edges sit on half-cell lines and a box as drawn rounded into the rows
+    either side. The row below is where the next pin's plain label draws its
+    text, clear of the port's; blocked, that name ran its stub out across
+    another net's upright wire (iso-io's MCU_SWDIO under the USB_DP port)."""
+    for row in (114, 115):          # round() goes to even: try both
+        for kind in ("hierarchical_label", "global_label"):
+            at = (119 * sl.G, row * sl.G)
+            dr = sl.Drawing(None, 0)
+            dr.label(kind, "USB_DP", at, (-1, 0))
+            rows = {c[1] for c, v in dr.blocked.items() if v == "text"}
+            assert rows == {row}, (kind, row, rows)
+            # the next pin's plain label, two rows down, fits
+            nxt = (at[0], at[1] + 2 * sl.G)
+            box = sl.label_text_box("MCU_SWDIO", nxt, "right", False)
+            assert dr.text_hits(box, 1) == 0, (kind, row)
+
+
 class _OnePin:
     ref = "U1"
 
