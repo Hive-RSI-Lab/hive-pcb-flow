@@ -541,6 +541,16 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     fail_sev = set(gate.get("fail_severities") or ["error"])
     max_count = int(gate.get("max_count", 0))
     violations = report.get("violations", [])
+    # ignore_sources (#1649): a report section this gate does not grade. The
+    # P6 interim drc gate ignores "unconnected": a placed-unrouted board's
+    # missing connections are KiCad errors by default (no rules file sets
+    # them lower), and drc_routed is the gate that counts them. Ignored
+    # findings are neither failing nor below the bar: they are counted
+    # per source in `ignored`, so a pass still says how many there were.
+    skip = set(gate.get("ignore_sources") or [])
+    ignored = [v for v in violations if v.get("source") in skip]
+    if skip:
+        violations = [v for v in violations if v.get("source") not in skip]
     failing = [v for v in violations if v.get("severity") in fail_sev]
     waived = []
     invalid_waivers = []
@@ -600,6 +610,12 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     # doesn't swamp the result; warnings_count is always the full number.
     below = [v for v in violations if v.get("severity") not in fail_sev]
     result["warnings_count"] = len(below)
+    if skip:
+        by_src: dict = {}
+        for v in ignored:
+            by_src[v.get("source")] = by_src.get(v.get("source"), 0) + 1
+        result["ignored_count"] = len(ignored)
+        result["ignored"] = by_src
     result["warnings"] = below[:WARNINGS_CAP]
     if len(below) > WARNINGS_CAP:
         result["warnings_truncated"] = True
@@ -905,6 +921,8 @@ def summary_lines(result: dict, origin: list[float] | None,
     nw = result.get("waived_count") or 0
     if nw:
         tail.append(f"{nw} waived")
+    for src, k in sorted((result.get("ignored") or {}).items()):
+        tail.append(f"{k} {src} not graded by this gate")
     if tail:
         lines.append("  (" + "; ".join(tail) + ")")
     return lines
@@ -1033,7 +1051,9 @@ def main(argv: list[str] | None = None) -> int:
     n = result.get("failing_count", 0)
     print(f"gate {args.gate}: {result['status'].upper()} "
           f"({n} failing, {result.get('warnings_count', 0)} below the bar"
-          f" / {result['counts'].get('total', 0)} total)",
+          + (f", {result['ignored_count']} not graded"
+             if result.get("ignored_count") else "")
+          + f" / {result['counts'].get('total', 0)} total)",
           file=sys.stderr)
     for w in result.get("warnings", []):
         print(f"gate {args.gate}: warning: {w}", file=sys.stderr)
