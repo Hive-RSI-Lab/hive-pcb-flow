@@ -49,15 +49,15 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   --workspace <ws> --out log/select-P3.json`): spawn `part-sourcer`; `datasheet-extractor` per
   nontrivial IC (parallel; reuse a prior board's `parts/<lcsc>.json` on LCSC match, re-run
   `--validate`); then `librarian`; then `datasheet_extract.py --screen <ws>` (U9; exit 1 = fix
-  first). Pad-geometry failures block P4. P4 starts HERE, not at the P2 join. At the join, any
-  new, changed or dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs
-  (architecture/, constraints, operating points); knowledge = the join's new and changed records
-  only (dropped listed). It changes a pick where, had that record been in its first pass, it
-  would have chosen differently, naming them on a `CHANGED:` line; for a CHANGED part the
-  orchestrator re-runs datasheet-extractor + librarian + `--screen` and re-spawns the
-  `schematic-block` of each sheet holding it, before P4's gates. Per-part detail: `make-footprint`.
-  **P3 exit = coverage** (`--phase P3`, after the join): per IC, thin/empty `layout_notes` = gap;
-  same mapper + auto-research in BACKGROUND (feeds P6/P7, never P4); close, re-cover before P5.
+  first). Pad-geometry failures block P4. P4 starts HERE: `set-phase P4`, spawn the sheets now,
+  never waiting on P2 research, the join, RE-CHECK or H1. At the join, any new, changed or
+  dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs (architecture/,
+  constraints, operating points); knowledge = the join's new/changed records (dropped listed).
+  It changes a pick only where it would have chosen differently, on a `CHANGED:` line; per
+  CHANGED part: extractor + librarian + `--screen`, `state.py edit --class swap_part_*`, and the
+  sheet's agent swaps that one symbol (no redraw), before P4's gates. Detail: `make-footprint`.
+  **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
+  `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
 - **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where
   independent; the root-sheet agent stitches, runs ERC and `netlist_audit`). Gates `erc`, `sim_due` (after
   the P2 join and any CHANGED sheet). Then `schematic-reviewer` (fresh): errors -> fix loop, warnings ->
