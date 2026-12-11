@@ -60,10 +60,10 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   layout section / app note feed P6/P7, never P4); close + re-run coverage before P5.
 - **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel
   where independent; the root-sheet agent stitches, runs ERC and `netlist_audit`). Gates
-  `erc`, `sim_due`. Then `schematic-reviewer` (fresh context): errors -> fix loop, warnings ->
-  `reports/erc-waivers.md`. Each warning on `sim-analyst`'s GATE line is fixed, or waived there
-  with a reason AND its bench bound + requirement aligned to it: no open sim warning reaches P5.
-  `check_observability.py` (self-reads; weigh). **H2** (report): schematic PDF, findings, waivers.
+  `erc`, `sim_due`. Then `schematic-reviewer` (fresh context): errors -> fix loop, warnings -> waivers in
+  `reports/erc-waivers.md` or P5/P6 notes (never a part swap or a re-review). Each warning on `sim-analyst`'s
+  GATE line is fixed, or waived with a reason AND its bench bound + requirement aligned: no open sim warning
+  reaches P5. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
 - **P5 Board Setup**: inline (`board_init` then `rules_gen`, per `agents/board-setup.md`); spawn
   `board-setup` only for impedance or library-repair boards. Parity 0, setup 0; sidecars beside
   the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
@@ -90,11 +90,11 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 
 ## Simulation legs
 
-- P2/P4: a board with a regulator, amplifier or analog input spawns `sim-analyst`. At P4, after
-  `sim_due` (empty `--sims`) and `sim_board`/`sim_blocks` run once inline: ONE per due part (`SCOPE: <refs>`,
-  <= 2 benches), all in the BACKGROUND beside `schematic-reviewer`, joined before gate `sim_due`. It
-  authors `kicad/sims/*.cir` + `.bounds.json` (generic cards, Tier-B pins; NO vendor models); gate `sim` at
-  P8 runs them, a bench lacking bounds = error. Wrong-value defects - the class no other gate sees - fail here.
+- P2/P4: a board with a regulator, amplifier or analog input spawns `sim-analyst`. At P4 START, with
+  `schematic-block`: ONE per such part (`SCOPE: <refs>`, <= 2 benches, BACKGROUND), drafting from the calc
+  ledger until the netlist exists. After export: `sim_due` (empty `--sims`) + `sim_board`/`sim_blocks` inline,
+  one more analyst per due part not yet covered; join before gate `sim_due`. Benches: `kicad/sims/*.cir` +
+  `.bounds.json` (generic cards, Tier-B pins; NO vendor models; no bounds = error at P8 gate `sim`).
 - P8 layout legs, advisory by default: `check_irdrop.py` (2.5D FDM IR drop + current density on
   the real copper; gates only when `irdrop_mv_max` / `jmax_a_per_mm` are declared; honor
   `grid_unconverged` warnings) and `check_pdn_z.py --metadata decoupling.json` (+ constraints:

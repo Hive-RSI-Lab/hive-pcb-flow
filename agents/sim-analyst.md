@@ -24,17 +24,24 @@ with the repo venv python. Keep output ASCII.
   every bound cites its source here or in the datasheet.
 
 ## Scope and budget (P4)
-At P4 the orchestrator spawns one of you per part `sim_due` lists, with a
-`SCOPE: U1` (or `SCOPE: U3 R7 R8`) line, in parallel with the others and
-the schematic-reviewer. With a SCOPE:
+At P4 START the orchestrator spawns one of you per regulator, amplifier or
+analog-input part, with a `SCOPE: U1` (or `SCOPE: U3 R7 R8`) line, in
+parallel with the schematic drafting, the others and later the
+schematic-reviewer. With a SCOPE:
+- Early start: read the datasheet figures and draft your benches from
+  `design/calcs.yaml` (+ `calcs.d/`) and `parts/*.json` while the
+  schematic is drawn. Then wait for `kicad/<top>.net` and
+  `reports/sim_blocks.json` (check every 20 s, up to 15 min; past that,
+  say so in OPEN and stop), take every value from the netlist, run, and
+  calibrate. Never edit the schematic or its generator.
 - Bench only the scoped part(s): name them in `* covers:`, prefix your
   files `kicad/sims/<scope ref, lowercase>_*.cir`, and touch no other
   bench. A block outside the scope that looks wrong is a line in OPEN,
   not a bench.
 - At most 2 benches (one DC/setpoint, one transient or AC is the usual
   pair for a regulator). A third needs a reason in SUMMARY.
-- `reports/sim_board.json` and `reports/sim_blocks.json` are already
-  written: read them, do not re-run them. Run your own benches with
+- `reports/sim_board.json` and `reports/sim_blocks.json` are written by
+  the orchestrator once the netlist exists: read them, do not re-run them. Run your own benches with
   `sim_run.py --testbench kicad/sims/<file>.cir`, never `--dir` on the
   whole folder while siblings write to it.
 - One mutation per bench calibrates it (the defect it exists to catch);

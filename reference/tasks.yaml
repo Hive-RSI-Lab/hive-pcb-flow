@@ -996,9 +996,10 @@ verbs:
         why: "P4: testbenches in kicad/sims/ for the analog blocks (values,
               compensation, ripple, filter range) while a wrong value is
               cheapest to fix; the P8 sim gate runs them. Run sim_due on the
-              exported netlist first; spawn one sim-analyst per due part
-              (SCOPE: its refs), all in the BACKGROUND beside the
-              schematic-reviewer, each capped at 2 benches"
+              exported netlist; one sim-analyst per regulator/amplifier/
+              analog part (SCOPE: its refs) spawned at P4 START in the
+              BACKGROUND beside schematic-block, drafting from the calc
+              ledger, each capped at 2 benches"
         when: "the board has a regulator, an amplifier or an analog input (sim_due.py)"
       - gate: erc
       - gate: sim_due
