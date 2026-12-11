@@ -1101,14 +1101,80 @@ def test_a_long_name_keeps_its_room_as_far_as_it_reaches():
         sl._reserve_pins(dr, sheet)
         return max(c[0] for c, nid in dr.fronts.items() if nid == 5) - 10
 
-    # planted: the room runs out to where the name ends, past the usual 8
-    assert reach("MCU_NRST") == 10
+    # planted: the room runs out to where the name ends, past the usual 8,
+    # and a cell more for the label's own margin (rf-plasma's CLAMP_SENSE
+    # reached a cell past the bare text width)
+    assert reach("MCU_NRST") == 11
     # twins: a short name, a rail and a net with no name keep the usual
     # room; a very long name stops at the cap
     assert reach("EN") == sl.NAME_ROOM[1]
     assert reach("MCU_NRST", rail=True) == sl.NAME_ROOM[1]
     assert reach() == sl.NAME_ROOM[1]
     assert reach("ADC_REFERENCE_BUFFER_OUTPUT") == sl.NAME_REACH_MAX
+
+
+def _reserve_one(name, out, kind="label"):
+    from types import SimpleNamespace as NS
+    net = sl.Net(5)
+    if kind == "label":
+        net.locals.append(name)
+    else:
+        net.hiers.append((name, "input"))
+    pin = sl.Pin("1", "~", "passive", 0, 0, 0, 0, False)
+    sym = NS(ref="U1", is_power=False, placed=True, visible_pins=lambda: [pin],
+             pin_page=lambda p: sl.pos((10, 10)), key=lambda: "U1",
+             pin_out=lambda p: out)
+    sheet = NS(syms=[sym], pin_net={("U1", "1"): net})
+    dr = sl.Drawing(None, 0)
+    sl._reserve_pins(dr, sheet)
+    return dr
+
+
+def test_a_level_name_keeps_the_row_its_text_sits_on():
+    # rf-plasma ctrl: CTRL_ESTOP_OK's text sits a row above its wire; only the
+    # wire's own row was its room, so CTRL_LED_RF ran along the text row
+    dr = _reserve_one("CTRL_ESTOP_OK", (1, 0))
+    net = sl.Net(5)
+    net.locals.append("CTRL_ESTOP_OK")
+    reach = sl._name_reach(net)
+    row = {c for c, nid in dr.fronts.items() if nid == 5 and c[1] == 9}
+    # planted: the row above the wire is room, out to where the name ends
+    assert row == {(10 + i, 9) for i in range(2, reach + 1)}
+    assert all(dr.front_level[c] for c in row)
+    # twins: the row below stays free, and so does the pin's own stub cell
+    assert not {c for c in dr.fronts if c[1] == 11}
+    assert (11, 9) not in dr.fronts
+    # an upright pin's name reads along its own column: no side row is taken
+    dr = _reserve_one("CTRL_ESTOP_OK", (0, 1))
+    assert {c[0] for c in dr.fronts} == {10}
+    # a port name is drawn in line with its stub, not above it: no row taken
+    dr = _reserve_one("CTRL_ESTOP_OK", (1, 0), kind="hierarchical_label")
+    assert {c[1] for c in dr.fronts} == {10}
+
+
+def test_a_wire_does_not_cut_a_long_name_short_of_its_end():
+    # rf-plasma ctrl: a loop's riser came up through CTRL_LATCH_CLR_N's name
+    # four cells off its pin: one cell across cost less than going round a
+    # name that runs on 12 cells more
+    def route(left):
+        dr = sl.Drawing(None, 0)
+        for x in range(4, 17):
+            dr.fronts[(x, 0)] = 2
+            dr.front_level[(x, 0)] = True
+            if left:
+                dr.front_left[(x, 0)] = 16 - x
+        path, _cr = sl._route(dr, sl.Net(1), {(5, -4)}, (5, 4), (-5, -8, 25, 8), 1000, 0)
+        return path
+    # planted: with the name's length known, the wire goes round its end
+    path = route(True)
+    assert not {c for c in path if c[1] == 0 and 4 <= c[0] <= 16}
+    # planted fault: with the name's length left out of the cost, it cuts
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sl, "FRONT_CUT_LEFT", 0.0)
+        assert (5, 0) in route(True)
+    # twin: with no length known it cuts straight across, as before
+    path = route(False)
+    assert (5, 0) in path and len(path) == 9
 
 
 def test_an_out_dir_copy_names_the_libraries_it_left_behind(tmp_path):

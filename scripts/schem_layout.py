@@ -82,12 +82,14 @@ TURN_NAME = 8.0          # a name longer than this reads level off a vertical pi
 MERGE_RAIL = 7.62        # rail pins this close on a side share one symbol
 SNUG = 0.7               # router's extra cost a cell for running one pitch from a wire
 NAME_ROOM = (4, 8)       # cells out from a pin a name may need, past its reserved stub
-NAME_REACH_MAX = 14      # the furthest a pin's name room runs, however long the name
+NAME_REACH_MAX = 18      # the furthest a pin's name room runs, however long the name
 FRONT = 3.0              # router's extra cost a cell for taking another pin's name room:
                          # past a pin row's names a short detour beats a wire under them
 FRONT_CUT = 6.0          # ... and more for a wire across that room, not along it: such a
                          # wire cuts the name in two. rf-plasma's CTRL_EN_C looped round
                          # four cells off its pins, across HW_RF_EN's and CTRL_EN_B's names
+FRONT_CUT_LEFT = 2.0     # ... and a cell's worth for each cell of the name still ahead:
+                         # cutting a long name should never beat going round its end
 TEXT_H = 1.27            # what a line of text takes, across its run
 TEXT_PAD = 0.3           # clear room kept round text when it is placed
 REAL_HIT = 1.0           # what text costs for lying on a thing, not just near it
@@ -504,6 +506,7 @@ class Drawing:
         self.pin_cells: dict = {}    # cell -> net id (a pin: others may not touch)
         self.fronts: dict = {}       # cell -> net id: room out from a pin for its name
         self.front_level: dict = {}  # cell -> True when that name reads level
+        self.front_left: dict = {}   # cell -> cells of that name still to run past it
         self.rooms: dict = {}        # cell -> set of (part, pin) whose name room it is
         self.hwires: dict = {}       # cell -> net id, a horizontal wire through it
         self.vwires: dict = {}
@@ -1502,7 +1505,8 @@ def _route(dr: Drawing, net: Net, starts: set, goal: tuple, bound, max_cost: flo
                 cost += FRONT
                 level = dr.front_level.get(n)
                 if level is not None and level != horiz:
-                    cost += FRONT_CUT
+                    # cutting a name should never beat going round its end
+                    cost += FRONT_CUT + FRONT_CUT_LEFT * dr.front_left.get(n, 0)
             if cross.get(n, nid) != nid:
                 ncr += 1
                 cost += CROSS
@@ -1546,10 +1550,22 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
             # labelled: a wire of another net there is one the name would sit
             # on. A long name reaches past the usual room: bldc-drive's
             # MCU_NRST ran out to an upright wire routed 9 cells off its pin
-            for i in range(NAME_ROOM[0], _name_reach(n) + 1):
+            reach = _name_reach(n)
+            for i in range(NAME_ROOM[0], reach + 1):
                 f = (c[0] + d[0] * i, c[1] + d[1] * i)
                 dr.fronts.setdefault(f, n.id)
                 dr.front_level.setdefault(f, d[1] == 0)
+                dr.front_left.setdefault(f, reach - i)
+            # a level name's text sits a row above its wire, so that row is
+            # the name's too: rf-plasma's CTRL_LED_RF ran along it, right
+            # through CTRL_ESTOP_OK's text. Only a plain label's: a port or
+            # global name is drawn in line with its stub (`Drawing.label`)
+            if d[1] == 0 and not n.rail and _first_name(n)[0] == "label":
+                for i in range(2, reach + 1):
+                    f = (c[0] + d[0] * i, c[1] - 1)
+                    dr.fronts.setdefault(f, n.id)
+                    dr.front_level.setdefault(f, True)
+                    dr.front_left.setdefault(f, reach - i)
             # the stub and name a pin may still draw, whoever's net it is
             for i in range(1, NAME_ROOM[1] + 1):
                 dr.rooms.setdefault((c[0] + d[0] * i, c[1] + d[1] * i), set()).add(
@@ -1561,7 +1577,7 @@ def _name_reach(net: Net) -> int:
     if net.rail or not net.names():
         return NAME_ROOM[1]
     _kind, name = _first_name(net)
-    return min(max(NAME_ROOM[1], 2 + math.ceil(text_w(name) / G)), NAME_REACH_MAX)
+    return min(max(NAME_ROOM[1], 3 + math.ceil(text_w(name) / G)), NAME_REACH_MAX)
 
 
 def _clear_pin_way(dr: Drawing, s: Sym, p: Pin) -> None:
@@ -2263,6 +2279,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
     if not fronts:
         dr.fronts.clear()
         dr.front_level.clear()
+        dr.front_left.clear()
 
     # block-owned wires and drops, then rail pins on parts
     for b, dx, dy in moves:
