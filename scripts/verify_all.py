@@ -385,13 +385,67 @@ def board_netlist(pcb: Path, reports_dir: Path, given: str | None = None
     return out, {"source": "exported", "from": sch.name, "path": str(out)}
 
 
+_SHIFT_KEYS = ("rect", "region")
+
+
+def _declared_shift(arch, given, ws: Path) -> tuple[float, float] | None:
+    """(dx, dy) when `given` is `arch` with every rect/region ([x0, y0, x1,
+    y1]) moved by one (dx, dy) equal to board_init's outline_origin (to
+    1 um), and nothing else differs but keys starting with "_" (#1562).
+    That is the frame translation LEARNINGS.md tells the designer to apply
+    to the checks' copy; any other difference returns None (real drift)."""
+    if not isinstance(arch, dict):
+        return None
+    try:
+        init = json.loads((ws / "reports" / "board_init.json")
+                          .read_text(encoding="utf-8"))
+        ox, oy = (float(v) for v in init["outline_origin"])
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+    tol = 1e-3
+    moved = [0]
+
+    def num(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    def same(x, y, key=None) -> bool:
+        if isinstance(x, dict) and isinstance(y, dict):
+            # walk items pairwise, no x[k]: a generic compare reads no named
+            # key, so the consumer-keys scan has nothing to list
+            xs, ys = ([(str(k), v) for k, v in d.items()
+                       if not str(k).startswith("_")] for d in (x, y))
+            xs.sort(key=lambda kv: kv[0])
+            ys.sort(key=lambda kv: kv[0])
+            if [k for k, _ in xs] != [k for k, _ in ys]:
+                return False
+            return all(same(u, v, k) for (k, u), (_, v) in zip(xs, ys))
+        if isinstance(x, list) and isinstance(y, list):
+            if len(x) != len(y):
+                return False
+            if (key in _SHIFT_KEYS and len(x) == 4
+                    and all(num(v) for v in x + y)):
+                ok = all(abs(b - a - d) <= tol
+                         for a, b, d in zip(x, y, (ox, oy, ox, oy)))
+                moved[0] += ok and x != y
+                return ok
+            return all(same(u, v) for u, v in zip(x, y))
+        return x == y
+
+    if not same(arch, given) or not moved[0]:
+        return None
+    return round(ox, 6), round(oy, 6)
+
+
 def constraints_drift(constraints_path: str | None) -> dict | None:
     """Twin-sidecar preflight (T6, ladder row 154): the pipeline keeps
     constraints.json in BOTH <ws>/architecture/ and <ws>/kicad/; checks run
     against the given (kicad/) copy. When the architecture twin exists and
     parses to a DIFFERENT object (formatting drift is fine), return a
     warning violation - the 61-vs-53-answers class becomes visible at H4.
-    Reconciliation is an owner decision; no winner is picked here."""
+    Reconciliation is an owner decision; no winner is picked here.
+    Exception (#1562): a declared frame shift - every rect/region moved by
+    board_init's outline_origin, nothing else changed but "_" keys - comes
+    back as an info note (severity "info") that does not touch status."""
     if not constraints_path:
         return None
     given = Path(constraints_path)
@@ -403,9 +457,20 @@ def constraints_drift(constraints_path: str | None) -> dict | None:
         b = json.loads(given.read_text(encoding="utf-8"))
         same = a == b
     except (OSError, json.JSONDecodeError) as exc:
-        same, a = False, f"unreadable twin: {exc}"
+        same, a, b = False, f"unreadable twin: {exc}", None
     if same:
         return None
+    shift = _declared_shift(a, b, given.resolve().parent.parent)
+    if shift is not None:
+        dx, dy = shift
+        return {
+            "severity": "info", "kind": "constraints_frame_shift",
+            "dx": dx, "dy": dy, "twin": str(twin).replace("\\", "/"),
+            "msg": (f"declared frame shift: {given.parent.name}/{given.name} "
+                    f"is architecture/constraints.json with every rect and "
+                    f"region moved by ({dx:g}, {dy:g}) mm, the board's "
+                    "outline_origin - expected, not drift"),
+        }
     return {
         "check": "verify_all", "severity": "warning", "pos": None,
         "layer": None, "net": None, "refs": [],
@@ -594,7 +659,9 @@ def run(argv=None):
     if netlist_note:
         summary["netlist"] = netlist_note
     drift = constraints_drift(args.constraints)
-    if drift is not None:
+    if drift is not None and drift["severity"] == "info":
+        summary["constraints_frame_shift"] = drift
+    elif drift is not None:
         summary["violations"].append(drift)
         counts = checklib.summarize(summary["violations"])
         prior = summary["counts"]["by_check"]

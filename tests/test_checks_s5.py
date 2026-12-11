@@ -1436,6 +1436,73 @@ def test_constraints_drift_no_twin_ok(tmp_path):
     assert summary["status"] == "pass"
 
 
+_ORIGIN = [54.937, 57.192]
+_LOCAL = {"keepouts": [{"rect": [1.0, 2.0, 5.0, 6.0], "side": "front"},
+                       {"rect": [10.0, 0.5, 12.0, 3.25], "side": "both"}],
+          "planes": [{"net": "GND", "layer": "In1.Cu",
+                      "region": [0.0, 0.0, 30.0, 20.0]}]}
+
+
+def _shifted(obj, dx, dy):
+    out = json.loads(json.dumps(obj))
+    for k in out["keepouts"]:
+        x0, y0, x1, y1 = k["rect"]
+        k["rect"] = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+    for pl in out["planes"]:
+        x0, y0, x1, y1 = pl["region"]
+        pl["region"] = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+    out["_coord_note"] = "absolute: architecture copy + outline_origin"
+    return out
+
+
+def _shift_run(tmp_path, kicad_obj, origin=_ORIGIN):
+    board, cons = _drift_ws(tmp_path, kicad_obj, _LOCAL)
+    if origin is not None:
+        (tmp_path / "ws" / "reports").mkdir()
+        (tmp_path / "ws" / "reports" / "board_init.json").write_text(
+            json.dumps({"outline_origin": origin}), encoding="utf-8")
+    summary, _ = verify_all.run(
+        ["--pcb", str(board), "--constraints", str(cons),
+         "--reports-dir", str(tmp_path / "r")])
+    return summary, [v for v in summary["violations"]
+                     if v["kind"] == "constraints_drift"]
+
+
+def test_constraints_declared_frame_shift_is_info(tmp_path):
+    """#1562: the kicad copy is the board-local twin moved by board_init's
+    outline_origin (the LEARNINGS rule), plus a _note key: info, status kept."""
+    summary, drift = _shift_run(tmp_path, _shifted(_LOCAL, *_ORIGIN))
+    assert not drift
+    assert summary["status"] == "pass"
+    note = summary["constraints_frame_shift"]
+    assert note["severity"] == "info"
+    assert (note["dx"], note["dy"]) == (54.937, 57.192)
+    assert note["msg"].startswith("declared frame shift")
+
+
+def test_constraints_frame_shift_one_rect_off_warns(tmp_path):
+    bad = _shifted(_LOCAL, *_ORIGIN)
+    bad["keepouts"][1]["rect"][0] += 0.1        # 0.1 mm further on one rect
+    summary, drift = _shift_run(tmp_path, bad)
+    assert len(drift) == 1 and drift[0]["severity"] == "warning"
+    assert "constraints_frame_shift" not in summary
+    assert summary["status"] == "violations"
+
+
+def test_constraints_frame_shift_needs_origin_and_only_shift(tmp_path):
+    """Not the board's origin, no board_init report, or a real change next
+    to the shift: all still warn."""
+    for i, (obj, origin) in enumerate([
+            (_shifted(_LOCAL, 10.0, 5.0), _ORIGIN),
+            (_shifted(_LOCAL, *_ORIGIN), None)]):
+        _, drift = _shift_run(tmp_path / str(i), obj, origin)
+        assert len(drift) == 1, i
+    real = _shifted(_LOCAL, *_ORIGIN)
+    real["planes"][0]["connect"] = "solid"
+    _, drift = _shift_run(tmp_path / "real", real)
+    assert len(drift) == 1
+
+
 def test_constraints_drift_unreadable_twin_warns(tmp_path):
     obj = {"power": [{"net": "+3V3", "current_a": 0.2}]}
     board, cons = _drift_ws(tmp_path, obj, "{not json")
