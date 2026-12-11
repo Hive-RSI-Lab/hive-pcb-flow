@@ -245,6 +245,70 @@ def test_check_rows_quantity_is_refs_times_boards():
     assert kinds == ["bom_stock_short"]
 
 
+FINDCHIPS = (Path(__file__).resolve().parent / "fixtures" / "keyless_stock"
+             / "findchips.html").read_text(encoding="utf-8")
+
+
+def sourcing(mpn="USB4105-GF-A-120", page=None):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return page if page is not None else \
+            FINDCHIPS.replace("BLM15PX221SN1D", mpn)
+    fetch.asked = asked
+    return fetch
+
+
+USB = {"Comment": "USB4105-GF-A-120", "Designator": "J1", "LCSC": "C5184243"}
+CAP = {"Comment": "100nF", "Designator": "C1", "LCSC": "C1525"}
+
+
+def test_short_row_a_distributor_holds_is_global_sourcing_not_a_pass():
+    # #1550: JLC short, a distributor holds the MPN -> JLC can buy it in
+    src = sourcing()
+    res = stock_check.check_rows(
+        [CAP, USB], boards=5, fetch=fake_fetch(), jobs=1,
+        mpns={"C5184243": {"mpn": "USB4105-GF-A-120"}}, sourcing_fetch=src)
+    j1 = res["rows"][1]
+    assert j1["status"] == "global_sourcing" and j1["jlc_status"] == "short"
+    assert j1["sourcing"]["best"]["stock"] >= 5
+    assert "one hour" in j1["why"] and "9-20" in j1["why"]
+    assert res["status"] == "global_sourcing" and res["blocking"] == []
+    assert [b["refs"] for b in res["global_sourcing"]] == [["J1"]]
+    assert [v["kind"] for v in stock_check.violations(res)] == \
+        ["bom_stock_global_sourcing"]
+    assert len(src.asked) == 1                    # the ok row isn't asked
+
+
+def test_not_found_row_with_a_held_mpn_is_global_sourcing():
+    row = {"Comment": "TPS7A2033", "Designator": "U3", "LCSC": "C999999"}
+    res = stock_check.check_rows(
+        [row], fetch=fake_fetch(), jobs=1, sourcing_fetch=sourcing("TPS7A2033"),
+        mpns={"C999999": {"mpn": "TPS7A2033"}})
+    assert res["rows"][0]["status"] == "global_sourcing"
+    assert res["rows"][0]["jlc_status"] == "not_found"
+
+
+def test_global_sourcing_needs_an_mpn_a_distributor_holds():
+    # quiet twins: no MPN, or no distributor lists it -> still blocks
+    src = sourcing()
+    res = stock_check.check_rows([USB], fetch=fake_fetch(), jobs=1,
+                                 sourcing_fetch=src)
+    assert res["status"] == "fail" and src.asked == []
+    res = stock_check.check_rows(
+        [USB], fetch=fake_fetch(), jobs=1,
+        mpns={"C5184243": {"mpn": "USB4105-GF-A-120"}},
+        sourcing_fetch=sourcing("OTHER-PART-1"))
+    assert res["status"] == "fail"
+    assert res["rows"][0]["status"] == "short"
+    # an injected JLC fetch and no sourcing fetch asks no page
+    res = stock_check.check_rows(
+        [USB], fetch=fake_fetch(), jobs=1,
+        mpns={"C5184243": {"mpn": "USB4105-GF-A-120"}})
+    assert res["rows"][0]["status"] == "short"
+
+
 def _write_bom(path: Path, rows):
     with path.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
@@ -274,6 +338,26 @@ def test_cli_exit_and_report(tmp_path, monkeypatch, capsys):
     assert rep["counts"] == {"ok": 1, "not_for_sale": 1}
     assert "U8" in capsys.readouterr().err
 
+
+
+def test_cli_exits_3_when_only_global_sourcing_is_left(tmp_path, monkeypatch,
+                                                       capsys):
+    import keyless_stock
+    monkeypatch.setenv("HWDE_STOCK_OFFLINE", "0")
+    monkeypatch.setattr(stocklib, "http_fetch", fake_fetch())
+    monkeypatch.setattr(keyless_stock, "http_text", sourcing())
+    ws = tmp_path / "ws"
+    (ws / "fab").mkdir(parents=True)
+    (ws / "parts").mkdir()
+    (ws / "parts" / "parts.json").write_text(json.dumps({"parts": [
+        {"refdes": ["J1"], "lcsc": "C5184243", "mpn": "USB4105-GF-A-120"}]}))
+    _write_bom(ws / "fab" / "BOM.csv", [
+        ["100nF", "C1", "C0402", "C1525"],
+        ["USB4105-GF-A-120", "J1", "USB-C", "C5184243"]])
+    assert stock_check.main(["--workspace", str(ws)]) == 3
+    rep = json.loads((ws / "reports" / "stock_check.json").read_text())
+    assert rep["status"] == "global_sourcing"
+    assert "GLOBAL SOURCING J1" in capsys.readouterr().err
 
 POS = ("Ref,Val,Package,PosX,PosY,Rot,Side\n"
        "C1,100nF,C0402,1.0,-1.0,0,top\n"
