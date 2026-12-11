@@ -179,7 +179,9 @@ What moved where:
   (`tests/test_check_net_tie.py`). `scripts/check_net_tie.py` (+ its
   `checks.d` fragment and the `net-tie-open` mutant) fails a net tie whose
   pads its copper doesn't join. Nothing to offer KRT: upstream had already
-  fixed it (KRT issue #908, closed Sep 11, in 0.24.x), two months before
+  fixed it (KRT issue #908, closed Sep 11, first released in 0.22.1; its
+  writer half, which keeps a component's own copper, covers the net-tie
+  bridge), two months before
   #1008 was found on the pinned 0.19.0. Before writing a KRT patch or an
   "offer upstream" line, check KRT's issues and releases first (#1545).
 - KRT 0.19.0 keeps a track off an NPTH hole at max(`--clearance`, a flat
