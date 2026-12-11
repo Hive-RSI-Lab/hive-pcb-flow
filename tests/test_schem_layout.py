@@ -966,9 +966,30 @@ def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
                     else [(x, row) for x in range(10, 30)])
         plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3")
         old = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3", own=False)
-        assert (plan[4] > 0) == beside
-        assert old[4] == 0
-        assert sl._worse_than_old(plan, old) == beside
+        assert plan[4] == 0 and old[4] == 0
+        # beside its wire, it steps off the row on the side away from it
+        # (down, +y), not up across its own line
+        assert (plan[3] == ("rise", 1, plan[3][2]) if beside else plan[3] is None)
+        assert not sl._worse_than_old(plan, old)
+
+
+def test_a_port_name_on_a_pin_wired_along_its_row_steps_off_the_row():
+    # lumina-par drivers: L361 and R365 face each other, one wire joins them,
+    # and the LED3_A port took a stub off L361 along that wire, its own line
+    # through its letters. A clear step off the row costs only the half that
+    # ranks clear stubs, so it now wins over the stub on the wire.
+    pin = sl.Pin("2", "A", "passive", 0, 0, 0, 0, False)
+    dr = sl.Drawing(None, 0)
+    net = sl.Net(1)
+    dr.add_path(net, [(x, 10) for x in range(10, 23)])
+    for x in range(23, 28):
+        dr.blocked[(x, 10)] = "body"        # R365, past the wire's far end
+    plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A")
+    old = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A", own=False)
+    assert plan[3] is not None and plan[3][0] == "rise"
+    assert plan[4] == 0 and int(plan[0]) == 0
+    assert old[3] is None and old[0] == 0      # the old stub: on the wire
+    assert not sl._worse_than_old(plan, old)
 
 
 def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
@@ -1582,4 +1603,27 @@ def test_a_label_justify_never_comes_from_its_property():
     text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
             '  (property "Intersheetrefs" "${INTERSHEET_REFS}" (at 0 0 0)\n'
             '    (effects (font (size 1.27 1.27)) (justify left) hide)) (uuid "c"))\n')
-    assert sl.match_label_justify(text) == (text, 0)
+    out, n = sl.match_label_justify(text)
+    # the property's justify is left alone; the label, with none of its own,
+    # gets the one its angle wants
+    assert n == 1
+    assert ('(at 10 40 180) (effects (font (size 1.27 1.27)) (justify right)) '
+            '(fields_autoplaced yes)') in out
+    assert '(justify left) hide)' in out
+    assert sl.match_label_justify(out) == (out, 0)
+
+
+def test_a_label_with_no_justify_at_180_or_270_gets_right():
+    # no justify reads as left, so one at 180 or 270 wrote its name back
+    # over its own wire; one at 0 or 90 is already as its angle wants
+    text = ('(label "A" (at 10 20 180) (effects (font (size 1.27 1.27))) (uuid "a"))\n'
+            '(label "B" (at 10 30 270) (effects (font (size 1.27 1.27)) hide) (uuid "b"))\n'
+            '(label "C" (at 10 40 0) (effects (font (size 1.27 1.27))) (uuid "c"))\n'
+            '(label "D" (at 10 50 90) (uuid "d"))\n')
+    out, n = sl.match_label_justify(text)
+    assert n == 2
+    assert '(at 10 20 180) (effects (font (size 1.27 1.27)) (justify right))' in out
+    assert '(at 10 30 270) (effects (font (size 1.27 1.27)) hide (justify right))' in out
+    assert '(label "C" (at 10 40 0) (effects (font (size 1.27 1.27))) (uuid "c"))' in out
+    assert '(label "D" (at 10 50 90) (uuid "d"))' in out
+    assert sl.match_label_justify(out) == (out, 0)

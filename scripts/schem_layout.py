@@ -1763,8 +1763,11 @@ def _box_cells(box) -> list:
 def _worse_than_old(plan: tuple, old: tuple) -> bool:
     """Keeping a name off its own wire is worth a longer or turned stub, not
     one that lands the name on other text: the new plan stands only if it
-    clears its own wire and is no worse on everything else."""
-    return plan[4] > 0 or plan[0] > old[0]
+    clears its own wire and is no worse on everything else. Whole hits are
+    compared: the half a riser or an upright name costs only ranks clear
+    stubs against each other, and it kept lumina-par's LED3_A port on the
+    wire it shares with the next part, its own line through its letters."""
+    return plan[4] > 0 or int(plan[0]) > int(old[0])
 
 
 def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
@@ -1822,11 +1825,11 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                 hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (sgn, 0)))
                 if hits < best[0] or (hits == best[0] and best[3] is None):
                     best = (hits, n, way[-1], (sgn, 0), mine)
-    if d[1] == 0 and best[0] - best[4] > 0:
+    if d[1] == 0 and best[0] > 0:
         # a level pin in a row of level parts: straight out, its name runs
-        # over the next part's body. Step up or down off the row, then out,
-        # so the name reads level clear of the parts.
-        # (a stub that only runs beside its own wire has its own remedy)
+        # over the next part's body, or, where the pin is wired on along the
+        # row, along that wire. Step up or down off the row, then out, so the
+        # name reads level clear of the parts and of its own line.
         for sgn in (-1, 1):
             for n in (1, 2):
                 for m in (2, 3, 4, 5, 6):
@@ -1836,6 +1839,10 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     top = way[-1]
                     way += [(top[0] + d[0] * i, top[1]) for i in (1, 2)]
                     if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
+                        continue
+                    # a riser up through its own level wire crosses its own
+                    # line: the side away from that wire is the one to take
+                    if any(dr.hwires.get(w) == net.id for w in way[n:]):
                         continue
                     box = _name_box(kind, name, pos(way[-1]), d)
                     mine = _on_own_wire(dr, net, kind, box) if own else 0
@@ -3082,8 +3089,9 @@ def match_label_justify(text: str) -> tuple[str, int]:
         # the label's own effects only, never a property's (a global_label's
         # Intersheetrefs carries a justify of its own)
         prop = text.find("(property", m.end(), end)
-        j = _JUSTIFY.search(text, m.end(), prop if prop >= 0 else end)
-        if not a or not j:
+        own = prop if prop >= 0 else end
+        j = _JUSTIFY.search(text, m.end(), own)
+        if not a:
             continue
         try:
             ang = round(float(a.group(3))) % 360
@@ -3092,6 +3100,21 @@ def match_label_justify(text: str) -> tuple[str, int]:
         if ang not in (0, 90, 180, 270):
             continue
         want = "left" if ang in (0, 90) else "right"
+        if not j:
+            # no justify reads as left: one at 180 or 270 gets "right" added,
+            # into its own effects, or effects of its own after its (at)
+            if want == "left":
+                continue
+            e = text.find("(effects", m.end(), own)
+            if e >= 0:
+                ee = _close(text, e)
+                if ee < 0:
+                    continue
+                edits.append((ee - 1, ee - 1, " (justify right)"))
+            else:
+                edits.append((a.end(), a.end(),
+                              " (effects (font (size 1.27 1.27)) (justify right))"))
+            continue
         words = j.group(1).split()
         have = [w for w in words if w in ("left", "right")]
         if have == [want] or (not have and want == "left"):
