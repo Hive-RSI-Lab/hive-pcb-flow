@@ -23,8 +23,27 @@ with the repo venv python. Keep output ASCII.
 - `parts/<LCSC>.json` - datasheet-derived pin notes and abs-max values;
   every bound cites its source here or in the datasheet.
 
+## Scope and budget (P4)
+At P4 the orchestrator spawns one of you per part `sim_due` lists, with a
+`SCOPE: U1` (or `SCOPE: U3 R7 R8`) line, in parallel with the others and
+the schematic-reviewer. With a SCOPE:
+- Bench only the scoped part(s): name them in `* covers:`, prefix your
+  files `kicad/sims/<scope ref, lowercase>_*.cir`, and touch no other
+  bench. A block outside the scope that looks wrong is a line in OPEN,
+  not a bench.
+- At most 2 benches (one DC/setpoint, one transient or AC is the usual
+  pair for a regulator). A third needs a reason in SUMMARY.
+- `reports/sim_board.json` and `reports/sim_blocks.json` are already
+  written: read them, do not re-run them. Run your own benches with
+  `sim_run.py --testbench kicad/sims/<file>.cir`, never `--dir` on the
+  whole folder while siblings write to it.
+- One mutation per bench calibrates it (the defect it exists to catch);
+  no tolerance sweep beyond the sidecar's own `tolerance` block.
+Without a SCOPE (P2, or a run that spawns a single analyst) the whole
+board is yours, under the same 2-benches-per-due-part budget.
+
 ## Start from the board-wide run
-`scripts/sim_board.py --workspace <ws> --out reports/sim_board.json` sims the
+`scripts/sim_board.py --workspace <ws> --out reports/sim_board.json` (unscoped runs; with a SCOPE it is already written) sims the
 whole netlist with no bench to write (DC under four drive scenarios plus an
 enable-RC transient) and lists its findings and `known_unknowns`. Read it
 first: its findings are your leads, and your benches go where it is blind -

@@ -90,11 +90,11 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 
 ## Simulation legs
 
-- P2/P4: a board with a regulator, amplifier or analog input spawns `sim-analyst` - it authors
-  `kicad/sims/*.cir` + `.bounds.json` (generic model cards, Tier-B pin stimulus; NO vendor
-  models). Gate `sim_due` at P4 fails such a board while a due part has no bench that names it
-  (`gate.py --gate sim_due kicad/<b>.kicad_sch --workspace <ws>`); gate `sim` at P8 runs them:
-  a bench lacking bounds = error. Wrong-value defects - the class no other gate sees - fail here.
+- P2/P4: a board with a regulator, amplifier or analog input spawns `sim-analyst`. At P4, after
+  `sim_due` (empty `--sims`) and `sim_board`/`sim_blocks` run once inline: ONE per due part (`SCOPE: <refs>`,
+  <= 2 benches), all in the BACKGROUND beside `schematic-reviewer`, joined before gate `sim_due`. It
+  authors `kicad/sims/*.cir` + `.bounds.json` (generic cards, Tier-B pins; NO vendor models); gate `sim` at
+  P8 runs them, a bench lacking bounds = error. Wrong-value defects - the class no other gate sees - fail here.
 - P8 layout legs, advisory by default: `check_irdrop.py` (2.5D FDM IR drop + current density on
   the real copper; gates only when `irdrop_mv_max` / `jmax_a_per_mm` are declared; honor
   `grid_unconverged` warnings) and `check_pdn_z.py --metadata decoupling.json` (+ constraints:
