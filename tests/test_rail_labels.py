@@ -55,6 +55,17 @@ def test_label_mid_run_beside_the_pin_is_dropped():
     assert plan == ["drop"]
 
 
+def test_label_mid_wire_on_a_run_without_the_pin_is_kept():
+    """A label in the middle of a run that holds no power pin keeps its
+    label even when a same-name label elsewhere reaches one: a power copy's
+    pin there would sit mid-wire, which KiCad doesn't join, so the run
+    would lose GND (adfbe's review of #1861)."""
+    E, M = (30.0, 30.0), (30.0, 20.0)
+    plan = schlib.rail_label_plan(
+        [(A, B), (C, E)], [("GND", B), ("GND", M)], [("GND", A)])
+    assert plan == ["copy", None]
+
+
 def test_local_gnd_without_a_gnd_symbol_keeps_its_label():
     """A child sheet's local GND with no GND symbol of its own is a net
     of that sheet only; a power symbol would join it to global GND."""

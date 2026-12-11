@@ -998,6 +998,8 @@ def rail_label_plan(wires: list[tuple], labels: list[tuple],
         mid = runs_at(p) - ends
         if (name, p) in powers or (mid & has_power[name] and not ends):
             out.append("drop")          # on the pin, or mid-run beside it
+        elif mid and not ends:
+            out.append(None)            # a pin mid-wire would not connect
         else:
             out.append("copy")
     return out
