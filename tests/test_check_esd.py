@@ -652,6 +652,11 @@ J_PADS = [("1", 0, 0, "SIG"), ("2", 0, 2, "GND")]
     "Connector_JST:JST_SH_SM02B-SRSS-TB_1x02-1MP_P1.00mm_Horizontal",
     "Connector_JST:JST_ZH_B2B-ZR_1x02_P1.50mm_Vertical",
     "aiee:HDR-TH_2P-P2.54-V-M",
+    # #1548: EasyEDA names a JST part by its part number
+    "aiee:CONN-SMD_2P-P1.00_SM02B-SRSS-TB-LF-SN",
+    "aiee:CONN-TH_2P-P2.00_S2B-PH-K-S",
+    "aiee:CONN-SMD_4P-P1.50_SM04B-ZESS-TB",
+    "aiee:CONN-TH_4P-P1.50_B4B-ZR",
 ])
 def test_header_footprint_is_internal_and_external_brings_it_back(tmp_path, lib):
     j = _fp_lib("J1", "Conn_01x02", "5 10", J_PADS, lib)
@@ -675,6 +680,19 @@ def test_field_wiring_footprints_stay_judged(tmp_path, lib):
     assert kinds == {"esd_unclamped"}
 
 
+@pytest.mark.parametrize("lib,value", [
+    ("aiee:CONN-TH_2P-P2.50_B2B-XH-A", "B2B-XH-A(LF)(SN)"),
+    ("Connector_JST:JST_XH_B2B-XH-A_1x02_P2.50mm_Vertical", "B2B-XH-A"),
+])
+def test_jst_b2b_part_number_is_not_board_to_board(tmp_path, lib, value):
+    """#1548: a JST XH's part number B2B-XH-A was read as "board-to-board"
+    by its Value and skipped; XH is field wiring and stays judged."""
+    j = _fp_lib("J1", value, "5 10", J_PADS, lib)
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+    assert payload["checked"][0]["internal_by_value"] == []
+
+
 # k2293 (G6): connectors that mate with another board or a part inside the
 # same product, by footprint or Value. esd.external keeps a ref judged.
 DF12 = "Connector_Hirose:Hirose_DF12_DF12C3.0-60DS-0.5V_2x30_P0.50mm_Vertical"
@@ -694,6 +712,8 @@ DF12 = "Connector_Hirose:Hirose_DF12_DF12C3.0-60DS-0.5V_2x30_P0.50mm_Vertical"
     ("gcm:EUROCARD_96", "Conn_03x32"),
     ("gcm:MODULE_RECEPTACLE", "5530843-4"),
     ("cards:FPC-20P_0.5mm", "Conn_01x20"),
+    # #1548: the EasyEDA FH34 with the bare maker part number as Value
+    ("aiee:FFC-SMD_12P-P0.50_FH34SRJ-12S-0.5SH", "FH34SRJ-12S-0.5SH(50)"),
 ])
 def test_board_to_board_family_is_internal(tmp_path, lib, value):
     j = _fp_lib("J1", value, "5 10", J_PADS, lib)
