@@ -946,7 +946,9 @@ verbs:
       - do: "scripts/research.py close --workspace {ws} --task <task>"
         why: "per task: validate clean + every record ruled -> workspace
               LEARNINGS entry + promotion queue (U6); --abandon --reason for
-              a cap-hit task with nothing usable"
+              a cap-hit task with nothing usable. One revise round only: a
+              record refuted again after one rewrite + re-read closes with
+              --accept-drafts (its decision names it), not a third round"
         when: "research tasks were opened"
       - do: "scripts/knowledge.py --coverage --workspace {ws} --phase P2 --out {log}/coverage-P2.json"
         why: "re-run after research: verified workspace records fold in
@@ -954,8 +956,9 @@ verbs:
               this report's covered / provisional / gap per slot"
         when: "research ran"
       - do: "scripts/knowledge.py --select --workspace {ws} --since {log}/select-P3.json --phase P2 --out {log}/select-P3-join.json"
-        why: "the P2 join, before P3 exit: wait until every P2 research task
-              is closed, re-run P2 coverage (the step above), then this. Under
+        why: "the P2 join, in the BACKGROUND beside P4 (P4 starts once P3's
+              parts and library pass --screen) and before P4's gates and P3
+              exit: wait until every P2 research task is closed, re-run P2 coverage (the step above), then this. Under
               the snapshot's keys it names new_ids, changed_ids (same id,
               rewritten) and dropped_ids (refuted, withdrawn or deleted). Exit
               1 = P2 research tasks still open (since.open_tasks lists them,
@@ -971,11 +974,15 @@ verbs:
               change a pick where, had this record been in your first pass,
               you would have chosen differently. It ends with CHANGED: <ref/lcsc>, ...
               or CHANGED: none; the orchestrator re-runs datasheet-extractor +
-              librarian for changed parts; pad-geometry still blocks P4"
+              librarian + --screen for changed parts, state.py edit --class
+              swap_part_*, and the sheet's agent swaps that one symbol (no
+              redraw), before P4's gates; P4 never waits for this step;
+              pad-geometry still blocks P4"
         optional: true
         when: "the --since select named new_ids, changed_ids or dropped_ids"
       - do: "scripts/knowledge.py --coverage --workspace {ws} --phase P3 --out {log}/coverage-P3.json"
-        why: "P3 exit: part slots join (each IC's datasheet extraction - a thin
+        why: "P3 exit, run at --screen beside P4's start (not after the P2
+              join): part slots join (each IC's datasheet extraction - a thin
               or empty layout_notes section is a detectable gap) with the
               blocks' operating points; same exit/mapping protocol as P2"
       - do: "scripts/research.py open --workspace {ws} --gaps {log}/coverage-P3.json --all --phase P3"
@@ -995,7 +1002,11 @@ verbs:
         tier: opus/high
         why: "P4: testbenches in kicad/sims/ for the analog blocks (values,
               compensation, ripple, filter range) while a wrong value is
-              cheapest to fix; the P8 sim gate runs them"
+              cheapest to fix; the P8 sim gate runs them. Run sim_due on the
+              exported netlist; one sim-analyst per regulator/amplifier/
+              analog part (SCOPE: its refs) spawned at P4 START in the
+              BACKGROUND beside schematic-block, drafting from the calc
+              ledger, each capped at 2 benches"
         when: "the board has a regulator, an amplifier or an analog input (sim_due.py)"
       - gate: erc
       - gate: sim_due
