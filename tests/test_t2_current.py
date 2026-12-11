@@ -981,6 +981,22 @@ def test_plane_fed_candidate_hint(plane_fed_bg):
     assert any(v["severity"] == "error" for v in vs)  # unchanged behavior
 
 
+def test_plane_fed_candidate_named_on_via_errors(plane_fed_bg):
+    """#1574: the hint is on each via error, with the one-line fix, so an
+    agent reading only the gate's failure list can see it."""
+    vs, _ = check_current.check_net(plane_fed_bg, dict(ENTRY_A))
+    weak = _kinds(vs, "insufficient_transition_vias")
+    assert weak and all(v["severity"] == "error" for v in weak)
+    for v in weak:
+        assert v["plane_fed_candidate"] is True
+        assert "looks plane-fed" in v["msg"]
+        assert '"plane_fed": true' in v["msg"]
+        assert v["items"][0]["msg"] == v["msg"]
+    vs, _ = check_current.check_net(
+        plane_fed_bg, dict(ENTRY_A, plane_fed=True))
+    assert not any("looks plane-fed" in v["msg"] for v in vs)
+
+
 def test_no_hint_when_plane_fed_declared(plane_fed_bg):
     _, facts = check_current.check_net(
         plane_fed_bg, dict(ENTRY_A, plane_fed=True))

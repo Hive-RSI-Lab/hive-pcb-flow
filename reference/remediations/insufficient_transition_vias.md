@@ -20,6 +20,11 @@ never per-branch.
   transient peak is the wrong basis for a continuous IPC-2152/via rating. Report it; do not edit constraints.
 
 ## Fix ladder (cheapest first)
+0. The message ends "looks plane-fed (N of M via clusters are single vias into a pour)" and the violation carries
+   `plane_fed_candidate: true`: the rail has a pour and almost every tap is one via. If each flagged via is a leaf
+   tap off that pour, the lever is in constraints, not copper: declare `"plane_fed": true` for the net (see
+   `agents/board-setup.md`). The via errors then become advisory warnings judged at each stub's loads. Adding
+   companion vias here is the trap that took one run's DRC from pass to 51 errors (#1574).
 1. Measure before acting: find the via(s) near `pos` in the .kicad_pcb text and check whether the same-net outer
    copper around them exceeds ~0.8 mm. If not, no companion fits and steps 2-3 are wasted attempts.
 2. Room exists -> `route_edit.py --pcb <board> --ops <ops.json>` with
