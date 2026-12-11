@@ -162,7 +162,16 @@ net-wide budget is unattributable per cluster/segment (LEARNINGS 2026-07-29:
    at the full budget but downgraded to severity "warning" with extras
    advisory=true (a labeled worst-case screen);
  - INSIDE an override region: error at the override current (a declared
-   regulator-feed tap stays enforceable);
+   regulator-feed tap stays enforceable). On a plane-fed rail a via cluster
+   there still gets the branch/ripple rescues and the stub pass below: a
+   leaf tap (caps, or pads with bounded loads) is judged at what it feeds,
+   while a trunk tap, or one whose loads are unbounded or unknown (no
+   traced copper reaches a pad), or a bulk cap with no ripple figure (alone
+   or beside a bounded part; with a figure its ripple adds to the bound), keeps
+   the override error -- the override states the trunk's current, not each
+   leaf's. A part bounded by KCL (its other net's power entry) records that
+   entry in leaf_branches "kcl_from": an understated entry there weakens
+   this net's check;
  - plane-fed stubs (#828): an advisory track or via cluster that takes
    current off the plane to leaf pads is charged what those pads draw, not
    the plane's whole budget (19 false findings on core, each a resistor, IC
@@ -971,6 +980,62 @@ def _loads(bg: geom.BoardGeom, refs) -> float | None:
     return total
 
 
+def _amps(x) -> float | None:
+    """A declared current as a float, None when it is missing, not a
+    number, not finite or not above 0 (such an entry bounds nothing)."""
+    try:
+        a = None if x is None or isinstance(x, bool) else float(x)
+    except (TypeError, ValueError):
+        return None
+    # 0 or less is a placeholder (check_irdrop's reading), not 0 A
+    return a if a is not None and math.isfinite(a) and a > 0 else None
+
+
+def _kcl_bound(bg: geom.BoardGeom, net: str, ref: str, power):
+    """(amps, other net): the most current two-net part `ref` passes into
+    `net` by KCL, what its other net's power entries carry (current_a or an
+    override, the largest over all of them; an override is local, but the
+    part's current is bounded by the most that net carries anywhere), or
+    None when the part touches more nets, the other net has no entry, or an
+    entry's current is not a number. A freewheel diode from SW to GND
+    passes at most the SW entry's current. The bound is only as good as
+    that entry: an understated SW entry weakens the GND check, so callers
+    record where it came from (leaf_branches "kcl_from")."""
+    nets = {p.net for p in bg.pads_of(ref=ref)}
+    if len(nets) != 2 or net not in nets:
+        return None
+    other = next(iter(nets - {net}))
+    vals = []
+    for e in power.get(other) or []:
+        vals.append(_amps(e.get("current_a")))
+        vals += [_amps(o.get("current_a")) for o in e.get("overrides") or []
+                 if isinstance(o, dict) and o.get("current_a") is not None]
+    if not vals or None in vals:
+        return None
+    return max(vals), other
+
+
+def _stub_loads(bg: geom.BoardGeom, net: str, refs, power,
+                kcl: list | None = None) -> float | None:
+    """_loads, with a part that has no load_bound bounded by _kcl_bound;
+    each such bound is appended to `kcl` as {"ref", "net", "current_a"}."""
+    if not refs:
+        return None
+    total = 0.0
+    for r in sorted(set(refs)):
+        b = load_bound(bg, r)
+        if b is None:
+            k = _kcl_bound(bg, net, r, power)
+            if k is None:
+                return None
+            b = k[0]
+            if kcl is not None:
+                kcl.append({"ref": r, "net": k[1],
+                            "current_a": checklib.rnd(b)})
+        total += b
+    return total
+
+
 def _layer_pieces(bg: geom.BoardGeom, net: str, layer: str):
     """(parts of the net's copper on `layer`; per part, the (track id() or
     id(None), polygon) items it is the union of; per track id(), its parts):
@@ -1533,6 +1598,9 @@ def _declared_volts(cons: dict | None) -> dict:
             if row.get("net") and row.get("voltage") is not None}
 
 
+DECOUPLING_WHY = "decoupling, 1 uF or less: check_decoupling's"
+
+
 def cap_ripple(bg: geom.BoardGeom, net: str, far: list, cons: dict | None):
     """What the capacitors of branch `far` carry (module docstring, capacitor
     branches): {"amps", "terms"} from the rail's converter, {"why"} when it
@@ -1541,7 +1609,7 @@ def cap_ripple(bg: geom.BoardGeom, net: str, far: list, cons: dict | None):
         return None
     values = [_farads(bg, ref) for ref in far]
     if not any(v is not None and v > DECOUPLING_MAX_F for v in values):
-        return {"why": "decoupling, 1 uF or less: check_decoupling's" if all(
+        return {"why": DECOUPLING_WHY if all(
             v is not None for v in values) else "capacitor value not readable"}
     cons = cons or {}
     blocks = cons.get("blocks") or []
@@ -2843,7 +2911,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         amps = budget if ov is None else ov
         need = max(1, math.ceil(amps / via_amps))
         rip = far = None
-        over = ov is None and len(group) * via_amps < rail
+        # on a plane-fed rail an override states what the region's trunk
+        # carries, not each leaf tap into the plane: a cluster there gets
+        # the rescues one outside gets, at the override current (docstring)
+        rescue = ov is None or plane_fed
+        over = rescue and len(group) * via_amps < rail
         leaf = cluster_leaf_bound(bg, net, group) \
             if len(group) < need else None
         if leaf is not None and leaf[0] < amps:
@@ -2858,7 +2930,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         else:
             leaf = None
             branch = cluster_branch(bg, net, group, sources) if (
-                (len(group) < need or over) and ov is None and sources) else None
+                (len(group) < need or over) and rescue and sources) else None
             if branch:
                 far, copper = branch
                 rip = cap_ripple(bg, net, far, cons)
@@ -2886,8 +2958,13 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                             "refs": far}
                     if rip:
                         item["why"] = rip["why"]
-                    unjudged.append(item)
-                    continue
+                    # outside an override caps are judged as before; inside
+                    # one only decoupling (check_decoupling's) is let off: a
+                    # bulk cap with no ripple figure keeps the override error
+                    if ov is None or rip and rip["why"] == DECOUPLING_WHY:
+                        unjudged.append(item)
+                        continue
+                    far = None           # the override holds
         judged_ripple = rip is not None and "amps" in rip
         if len(group) < need:
             advisory = plane_fed and ov is None and not judged_ripple
@@ -2918,18 +2995,41 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 net, far if judged_ripple else [], msg, SCRIPT,
                 kind="insufficient_transition_vias",
                 vias=len(group), required=need, **extras))
-            if advisory:
+            if advisory or plane_fed and not judged_ripple:
                 via_groups[id(violations[-1])] = group
 
-    # ---- plane-fed stubs: an advisory finding is judged at its stub's loads
+    # ---- plane-fed stubs: an advisory finding is judged at its stub's loads;
+    # so is an error at an override current, which stays when it is a trunk
     if plane_fed and not derived and sources:
         tracks = {id(v): t for v, t in undersized}
-        for v in [x for x in violations if x.get("advisory")]:
+        power: dict[str, list] = {}      # a net declared twice: all count
+        for e in (cons or {}).get("power") or []:
+            if isinstance(e, dict) and e.get("net") and e.get("net") != net:
+                power.setdefault(e["net"], []).append(e)
+        cands = []
+        for v in [x for x in violations
+                  if x.get("advisory") or id(x) in via_groups]:
             items = [tracks[id(v)]] if id(v) in tracks else via_groups.get(id(v))
-            refs = stub_refs(bg, net, items) if items else None
+            cands.append((v, items,
+                          stub_refs(bg, net, items) if items else None))
+        # via clusters whose stubs reach the same parts, one of them by a
+        # single pad, share that pad's copper: its current splits over all.
+        # Keying by refs alone is sound only because stub_refs returns a
+        # list just for a cluster that hangs off the plane at one place
+        # (its _places == 1 guard), so clusters with equal refs tap one
+        # local stub; if that guard is loosened, key by position as well.
+        pooled = {}
+        for v, items, refs in cands:
+            if id(v) not in tracks and isinstance(refs, list) and any(
+                    len(bg.pads_of(net=net, ref=r)) == 1 for r in refs
+                    if not re.fullmatch(r"C\d+", r)):
+                k = frozenset(refs)
+                pooled[k] = pooled.get(k, 0) + len(items)
+        for v, items, refs in cands:
             if refs is None or refs != "covered" and stub_feeds(
                     bg, net, refs, sources):
                 if refs is not None and entry.get("source") \
+                        and v.get("advisory") \
                         and set(refs) & set(sources[1]):
                     _source_stub_error(v, tracks.get(id(v)), items,
                                        sorted(set(refs) & set(sources[1])),
@@ -2943,27 +3043,55 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 v.pop("advisory", None)
                 judge_branch_track(v, t, refs)
                 continue
-            elif refs and _loads(bg, [r for r in refs
-                                      if not re.fullmatch(r"C\d+", r)]) is None:
+            elif refs and _stub_loads(bg, net, [
+                    r for r in refs if not re.fullmatch(r"C\d+", r)],
+                    power) is None:
                 if t is not None:
                     judge_branch_track(v, t, refs)
                     continue
+                crip = cap_ripple(bg, net, refs, cons) \
+                    if not v.get("advisory") else None
+                if not v.get("advisory") and not (
+                        crip and crip.get("why") == DECOUPLING_WHY):
+                    continue             # unbounded or bulk: override holds
                 unjudged.append({"kind": v["kind"], "pos": v["pos"],
                                  "refs": refs})
+                if crip:                 # decoupling: check_decoupling's
+                    unjudged[-1]["why"] = crip["why"]
+            elif not refs and not v.get("advisory"):
+                continue                 # loads unknown: the override holds
             else:
                 dc = [r for r in refs if not re.fullmatch(r"C\d+", r)]
-                amps = _loads(bg, dc) or 0.0
+                # inside an override a bulk cap beside a bounded part is
+                # not dropped: its ripple joins the bound, and with no
+                # figure for it the override error holds
+                crip = cap_ripple(bg, net, [
+                    r for r in refs if re.fullmatch(r"C\d+", r)], cons) \
+                    if len(dc) < len(refs) and not v.get("advisory") else None
+                if crip and "amps" not in crip \
+                        and crip["why"] != DECOUPLING_WHY:
+                    continue
+                kcl: list = []
+                amps = _stub_loads(bg, net, dc, power, kcl) or 0.0
+                if crip and "amps" in crip:
+                    amps += crip["amps"]
                 need = max(1, math.ceil(amps / via_amps))
                 short = t.width + WIDTH_TOL_MM < required_width_mm(
                     amps, dt_c, cu[t.layer]) if t is not None \
-                    else len(items) < need
+                    else pooled.get(frozenset(refs), len(items)) < need
                 if short:
                     _stub_error(v, t, items, amps, dc, net, dt_c, cu, need,
                                 via_amps)
+                    if kcl:
+                        v["kcl_from"] = kcl
                     continue
                 leaf_branches.append({"kind": v["kind"], "pos": v["pos"],
                                       "current_a": checklib.rnd(amps),
                                       "loads": dc, "stub": True})
+                if t is None and pooled.get(frozenset(refs), 0) > len(items):
+                    leaf_branches[-1]["pooled_vias"] = pooled[frozenset(refs)]
+                if kcl:
+                    leaf_branches[-1]["kcl_from"] = kcl
             violations = [x for x in violations if x is not v]
             if t is not None:
                 undersized.remove((v, t))

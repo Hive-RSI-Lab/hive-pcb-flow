@@ -58,6 +58,16 @@ Consumers per key (script -> phase):
     // advisory WARNINGS (extras advisory:true); override regions stay ERROR
     // at their declared current (regulator feed taps). Pour necks stay ERROR
     // at the full budget. No zone fill on the net -> error plane_missing.
+    // Inside a plane_fed override a leaf tap (a stub off the plane to its
+    // own parts) is judged at its loads' bound, not the override current:
+    // a declared load, a chip resistor's bound, or by KCL a two-net part's
+    // other net's entry (the largest current_a or override there; 0 or
+    // less, or not a finite number, bounds nothing). So a wrong loads value
+    // or an understated other-net entry weakens the override too; the
+    // leaf_branches record (and a stub error) names each KCL bound in
+    // kcl_from [{ref, net, current_a}]. Unknown loads, unbounded parts and
+    // caps over 1 uF with no ripple figure keep the override error; caps of
+    // 1 uF or less are check_decoupling's (facts.unjudged).
     // rules_gen sizes a plane_fed rail's tracks (DRU width + net class) for
     // one tap, not current_a: tap_current_a, else via_amps, else 0.5 A. So
     // declare the rail's REAL current and its pour in "planes"; rules_gen
