@@ -1692,7 +1692,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
         mine += 2 * sum(1 for i in range(1, n + 1)
                         if own and _beside_own(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d)
                         and not _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
-        hits = crossed * 2 + dr.text_hits(box, net.id) + mine
+        hits = crossed * 2 + dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
         if best is None or hits < best[0]:
             best = (hits, n, cur, None, mine)
         if hits == 0:
@@ -1709,7 +1709,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                 mine = _on_own_wire(dr, net, kind, box) if own else 0
                 mine += 2 * sum(1 for w in way[n:] if own and _beside_own(dr, net, w, (sgn, 0))
                                 and not _beside_wire(dr, net, w, (sgn, 0)))
-                hits = dr.text_hits(box, net.id) + mine
+                hits = dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
                 hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
                 hits += 2 * sum(1 for w in way[:n] if _beside_wire(dr, net, w, d))
                 hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (sgn, 0)))
@@ -1734,7 +1734,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     mine = _on_own_wire(dr, net, kind, box) if own else 0
                     mine += 2 * sum(1 for w in way[n + m:] if own and _beside_own(dr, net, w, d)
                                     and not _beside_wire(dr, net, w, d))
-                    hits = dr.text_hits(box, net.id) + mine
+                    hits = dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
                     hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
                     hits += 2 * sum(1 for w in way[:n] + way[n + m:] if _beside_wire(dr, net, w, d))
                     hits += 2 * sum(1 for w in way[n:n + m] if _beside_wire(dr, net, w, (0, sgn)))
@@ -1764,7 +1764,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     if _crosses_vwire(dr, net, box) or _wire_near(dr, net, box):
                         continue
                     mine = _on_own_wire(dr, net, kind, box) if own else 0
-                    hits = dr.text_hits(box, net.id) + mine
+                    hits = dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
                     hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
                     hits += 2 * sum(1 for w in way[:n] if _beside_wire(dr, net, w, d))
                     hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (0, sgn)))
@@ -1777,6 +1777,17 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     if hits < best[0]:
                         best = (hits, n, way[-1], ("upright", sgn, m), mine)
     return best
+
+
+def _wire_in_name(dr: Drawing, net: Net, box) -> int:
+    """Another net's wire inside a name's text box. `text_hits` counts it
+    once, as it does a cell of other text, but a line through the letters
+    reads worse than two texts touching, and the lint counts it: one more
+    here, so a step off the row with a little text overlap wins over a stub
+    whose name runs across another net's wire (electrometer AIN3_F over the
+    ADC_CS port stub)."""
+    return sum(1 for c in _box_cells(box)
+               if dr.hwires.get(c, net.id) != net.id or dr.vwires.get(c, net.id) != net.id)
 
 
 def _wire_near(dr: Drawing, net: Net, box) -> bool:
