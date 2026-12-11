@@ -71,7 +71,15 @@ Always on, net-tie copper stays copper (#1008): KRT's writer
   shorts the move is there for). KiCad itself defines a net-tie
   footprint's copper as the tie. hwde starts every KRT script through here
   (route_critical.run_krt, route_escape._run); KRT's KiCad plugin runs its
-  own copy of the move (gui_utils) and is not covered.
+  own copy of the move (gui_utils) and is not covered. Upstream fixed the
+  same bug in KRT issue #908 (closed 2026-09-11; its writer half stops
+  the writer deleting a component's own copper, which covers the net-tie
+  bridge), first released in KRT 0.22.1, so this patch matters only on
+  the pinned 0.19.0 (#1545).
+
+Before adding a patch here, or an "offer upstream" note for one, search
+KRT's issues and releases (github.com/drandyhaas/KiCadRoutingTools): the
+pinned copy can be months behind a fix that is already released (#1545).
 
 The KRT script itself runs unchanged (runpy).
 """
