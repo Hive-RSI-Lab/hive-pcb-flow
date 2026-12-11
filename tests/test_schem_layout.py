@@ -225,6 +225,20 @@ def test_a_label_on_a_level_wire_stays_off_a_wire_rising_through_it():
     assert _label_spot_with(level, [(10, 9), (10, 10)]) == (10, 10)
 
 
+def test_a_label_on_a_level_wire_checks_every_column_its_text_reaches():
+    # ADC_REFOUT is drawn 11.8 mm long: past nine columns' centres into the
+    # tenth, where precision-daq's riser crossed its last letters
+    name = "ADC_REFOUT"
+    end = sl.label_text_box(name, sl.pos((10, 10)), "left", False)[2]
+    last = max(i for i in range(30) if sl.pos((10 + i, 10))[0] < end)
+    dr = sl.Drawing(None, 0)
+    net, other = sl.Net(1), sl.Net(2)
+    dr.add_path(net, [(10, 10), (11, 10)])
+    assert sl._label_spot(dr, net, name) == (10, 10)
+    dr.add_path(other, [(10 + last, 5), (10 + last, 9)])
+    assert sl._label_spot(dr, net, name) is None
+
+
 @pytest.mark.parametrize("x0, clear", [(15.5, True), (15.1, False), (14.0, False)])
 def test_a_label_on_a_level_wire_stays_off_a_body_just_past_its_cells(x0, clear):
     # "SW" at (10, 10) is drawn out to 15.31 mm: lipo-boost's coil started

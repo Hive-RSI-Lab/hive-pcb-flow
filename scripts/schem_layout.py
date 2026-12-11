@@ -2044,7 +2044,10 @@ def _stub_label(dr: Drawing, net: Net, s: Sym, p: Pin) -> None:
 def _label_spot(dr: Drawing, net: Net, name: str):
     """The cell on this net's level wires whose label text has the most clear
     room above it: text over a part is what makes a redraw hard to read."""
-    need = int(text_w(name) / G) + 1
+    # every column whose centre the drawn text reaches: counted from text_w
+    # alone it came one short, and ADC_REFOUT's last letters ran 0.4 mm over
+    # a riser in the column no check looked at (precision-daq adc)
+    need = math.ceil(label_text_box(name, (0.0, 0.0), "left", False)[2] / G - 1e-6)
     best = None
     for c in sorted({x for st in dr.wires.get(net.id, ()) for x in st}):
         if c in dr.pin_cells or not _clear_for(dr, net, c):
