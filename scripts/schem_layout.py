@@ -599,7 +599,16 @@ class Drawing:
         tx = (at[0] + d[0] * off, at[1] + d[1] * off)
         vertical = ang in (90, 270)
         if kind != "label":
-            self.block_text(name, tx, just, vertical)
+            # its text is one cell high, centred on the wire: its edges sit
+            # on the half-cell lines, so a box as drawn rounds into the rows
+            # either side too. The row below is where the next pin's plain
+            # label draws its text, 0.2 mm clear of this one, so that name
+            # ran its stub out across another net's upright wire instead
+            # (iso-io's MCU_SWDIO under the USB_DP port). Inset a hair so
+            # it takes its own row only.
+            box = text_box(name, tx, just, vertical)
+            self.block_box(box, "text", pad=-CELL_EDGE)
+            self.fixed_text.append(box)
         else:
             # KiCad draws the text 1.1 mm off the wire: block where it is
             # drawn, so a wire routed later keeps off its letters. Not a box
@@ -707,6 +716,7 @@ def text_box(s: str, at, justify: str | None, vertical=False) -> tuple:
     return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
 
 
+CELL_EDGE = 0.05         # inset off a box whose edge sits on a half-cell line
 LABEL_LIFT = 1.09        # a net label's text sits this far off its wire, centre to wire
 
 
