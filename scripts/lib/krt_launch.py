@@ -76,6 +76,12 @@ Always on, net-tie copper stays copper (#1008): KRT's writer
   the writer deleting a component's own copper, which covers the net-tie
   bridge), first released in KRT 0.22.1, so this patch matters only on
   the pinned 0.19.0 (#1545).
+  A footprint whose copper graphic touches one of its own pads is held
+  too, net tie or not: a normally closed solder jumper (KiCad's
+  *_Jumper_NC, ulx3s D51/D52/RP3) draws its bridge as a net-less fp_poly
+  across its two pads, and the move opened six of them on ulx3s (DRC's
+  shorting_items went from the board's own 6 to 0, and the bridges left
+  the fab copper). A logo touches no pad of its own, so it still moves.
 
 Before adding a patch here, or an "offer upstream" note for one, search
 KRT's issues and releases (github.com/drandyhaas/KiCadRoutingTools): the
@@ -86,6 +92,7 @@ The KRT script itself runs unchanged (runpy).
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import runpy
@@ -339,12 +346,105 @@ def net_tie_footprints(content: str) -> list[tuple[int, int]]:
     return spans
 
 
+_COPPER_GFX = re.compile(r"\((fp_(?:poly|line|rect|circle|arc|curve))\b")
+_PAD = re.compile(r'\(pad\s+"[^"]*"\s+\w+\s+\w+')
+_AT = re.compile(r"\(at\s+(-?[\d.]+)\s+(-?[\d.]+)")
+_SIZE = re.compile(r"\(size\s+(-?[\d.]+)\s+(-?[\d.]+)")
+_LAYERS = re.compile(r"\(layers((?:\s+\"[^\"]*\")+)\s*\)")
+_LAYER = re.compile(r'\(layer\s+"([^"]+)"')
+_PTS = re.compile(r"\((?:xy|start|end|mid|center)\s+(-?[\d.]+)\s+(-?[\d.]+)")
+_WIDTH = re.compile(r"\(width\s+(-?[\d.]+)")
+
+
+def _children(block: str, pattern: re.Pattern):
+    """The text of each depth-1 child of `block` that `pattern` matches at
+    its opening paren."""
+    depth, i, n = 0, 0, len(block)
+    while i < n:
+        ch = block[i]
+        if ch == '"':
+            i += 1
+            while i < n and block[i] != '"':
+                i += 2 if block[i] == "\\" else 1
+        elif ch == "(":
+            depth += 1
+            if depth == 2 and pattern.match(block, i):
+                end = _sexpr_end(block, i)
+                yield block[i:end]
+                i, depth = end, 1
+                continue
+        elif ch == ")":
+            depth -= 1
+        i += 1
+
+
+def _pad_layers(pad: str) -> set[str]:
+    m = _LAYERS.search(pad)
+    names = set(re.findall(r'"([^"]*)"', m.group(1))) if m else set()
+    if names & {"*.Cu", "F&B.Cu"}:
+        names |= {"F.Cu", "B.Cu"}
+    return names
+
+
+def touches_own_pad(fp: str) -> bool:
+    """Whether a footprint block has a copper graphic (fp_poly, fp_line,
+    ...) on F.Cu or B.Cu whose box meets the box of one of its own pads on
+    that layer. Both are in the footprint's frame; a pad's box is its
+    circumscribed square, so a rotated pad is never missed."""
+    pads = []
+    for pad in _children(fp, _PAD):
+        at, size = _AT.search(pad), _SIZE.search(pad)
+        if not (at and size):
+            continue
+        x, y = float(at.group(1)), float(at.group(2))
+        r = math.hypot(float(size.group(1)), float(size.group(2))) / 2.0
+        pads.append((_pad_layers(pad), (x - r, y - r, x + r, y + r)))
+    if not pads:
+        return False
+    for g in _children(fp, _COPPER_GFX):
+        lay = _LAYER.search(g)
+        if not lay or lay.group(1) not in ("F.Cu", "B.Cu"):
+            continue
+        pts = [(float(a), float(b)) for a, b in _PTS.findall(g)]
+        if not pts:
+            continue
+        w = _WIDTH.search(g)
+        grow = float(w.group(1)) / 2.0 if w else 0.0
+        if g.startswith("(fp_circle") and len(pts) >= 2:
+            grow += math.dist(pts[0], pts[1])
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        box = (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow)
+        for layers, pb in pads:
+            if lay.group(1) in layers and box[0] <= pb[2] and pb[0] <= box[2] \
+                    and box[1] <= pb[3] and pb[1] <= box[3]:
+                return True
+    return False
+
+
+def held_footprints(content: str) -> list[tuple[int, int]]:
+    """(start, end) of each footprint block the mover must not see: the net
+    ties (net_tie_pad_groups) and every footprint whose copper graphic
+    touches one of its own pads, in file order."""
+    spans = set(net_tie_footprints(content))
+    i = 0
+    while True:
+        start = content.find("(footprint ", i)
+        if start < 0:
+            break
+        end = _sexpr_end(content, start)
+        if (start, end) not in spans and touches_own_pad(content[start:end]):
+            spans.add((start, end))
+        i = end
+    return sorted(spans)
+
+
 def keep_net_tie_copper(orig):
     """Wrap KRT's move_copper_graphics_to_silkscreen(content) so that the
-    footprints declaring net_tie_pad_groups keep their copper: the mover
-    sees a placeholder for each and they are put back unchanged."""
+    footprints declaring net_tie_pad_groups, and those whose copper
+    touches their own pads, keep their copper: the mover sees a placeholder
+    for each and they are put back unchanged."""
     def move_copper_graphics_to_silkscreen(content, *a, **kw):
-        spans = net_tie_footprints(content)
+        spans = held_footprints(content)
         if not spans:
             return orig(content, *a, **kw)
         held, parts, last = [], [], 0
