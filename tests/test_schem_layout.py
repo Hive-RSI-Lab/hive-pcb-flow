@@ -470,6 +470,29 @@ def test_a_name_along_a_wire_counts_once_when_drawings_are_compared():
     dr.vwires[(x0, row)] = 3
     assert sl._name_hits(dr, sheet) == 2
 
+def test_plain_label_leaves_the_next_pins_text_row():
+    """A plain label blocks where KiCad draws its text, a row above its wire,
+    not the row below: that is the text row of the next pin's name, two cells
+    down. Blocked, the next name ran its stub out past it and across another
+    net's upright wire (bldc-drive MCU_SWCLK under MCU_SWDIO)."""
+    at = (111 * sl.G, 109 * sl.G)
+    for d, just in (((-1, 0), "right"), ((1, 0), "left")):
+        dr = sl.Drawing(None, 0)
+        dr.label("label", "MCU_SWDIO", at, d)
+        rows = {c[1] for c, v in dr.blocked.items() if v == "text"}
+        assert rows and max(rows) <= 109, rows
+        # the next pin's name fits where it is drawn
+        nxt = (at[0], at[1] + 2 * sl.G)
+        assert dr.text_hits(sl._name_box("label", "MCU_SWCLK", nxt, d), 1) == 0
+        # and its own text is still kept clear
+        box = sl.label_text_box("MCU_SWDIO", at, just, False)
+        assert dr.text_hits(box, 1) > 0
+    # a port's name is drawn on its wire, so it still blocks there
+    dr = sl.Drawing(None, 0)
+    dr.label("hierarchical_label", "MCU_SWDIO", at, (-1, 0))
+    assert (sl.cell(at)[0] - 4, 109) in dr.blocked
+
+
 class _OnePin:
     ref = "U1"
 
