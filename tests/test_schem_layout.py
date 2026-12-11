@@ -780,6 +780,33 @@ def test_a_level_name_too_long_for_the_gap_to_a_wire_stands_upright():
     assert took[3] is None
 
 
+def test_a_level_name_keeps_off_the_tip_of_another_nets_stub():
+    # electrometer AIN3_F: near the pin every spot for the name touched two
+    # cells of text; further out only the tip of another net's upright stub,
+    # one cell, so the name was laid across that wire's end
+    pin = sl.Pin("1", "A", "passive", 0, 0, 0, 0, False)
+
+    def plan(wire):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        if wire:
+            dr.add_path(sl.Net(2), [(29, y) for y in range(3, 10)])
+        # text above the row, and round the pin so it cannot step off the row
+        for c in [(x, 9) for x in range(12, 25)] + [(35, 9), (11, 9), (11, 11), (12, 11)]:
+            dr.blocked[c] = "text"
+        dr.blocked[(35, 10)] = "body"
+        took = sl._plan_stub(dr, net, _OnePin(), pin, "label", "AIN3_F")
+        box = sl._name_box("label", "AIN3_F", sl.pos(took[2]), (1, 0))
+        return took, sl._wire_in_name(dr, net, box)
+
+    # planted: the name takes a little text over a line through its letters
+    took, wire = plan(True)
+    assert wire == 0 and took[1] == 13
+    # twin: with no wire there, the clear spot past the text is taken, as before
+    took, wire = plan(False)
+    assert took[0] == 0 and took[1] == 15
+
+
 def test_a_two_pin_parts_text_clears_a_body_taller_than_its_usual_rows():
     # pd-trigger: LED D5 lies level, its arrows and bar reaching 3.05 mm
     # from its middle; its reference, centred 3.05 mm below, sat half on it
