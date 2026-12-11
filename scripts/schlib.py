@@ -1375,12 +1375,29 @@ def _usable(w: float, h: float) -> tuple[float, float, float, float]:
     return (FRAME, FRAME, w - FRAME, h - FRAME - TITLE_BLOCK[1])
 
 
+def _beside(w: float, h: float) -> tuple[float, float, float, float]:
+    """The full-height page strip left of the title block (x0, y0, x1, y1)."""
+    return (FRAME, FRAME, w - FRAME - TITLE_BLOCK[0], h - FRAME)
+
+
+def _area_for(w: float, h: float, dw: float, dh: float):
+    """The page area a dw x dh drawing goes in on a w x h paper: above the
+    title block if it fits there, else left of it, else None."""
+    for a in (_usable(w, h), _beside(w, h)):
+        if dw <= a[2] - a[0] and dh <= a[3] - a[1]:
+            return a
+    return None
+
+
 def fit_sheet(sch_path: Path, paper: str = "auto") -> dict:
     """Size the sheet to its drawing and centre the drawing on it. With
-    paper "auto", the smallest landscape A-size whose area above the title
-    block holds the drawing (plus FIT_MARGIN all round); any other paper is
-    kept. Everything placed on the sheet moves by one grid-snapped offset,
-    so connectivity is unchanged; the embedded library is not touched."""
+    paper "auto", the smallest landscape A-size that holds the drawing (plus
+    FIT_MARGIN all round) either above the title block or, when it is too
+    tall for that, in the full-height strip left of it; any other paper is
+    kept. pd-trigger-epr's ui sheet missed A4 by 3 mm of height above the
+    title block and went on an A3 with two thirds of it empty. Everything
+    placed on the sheet moves by one grid-snapped offset, so connectivity is
+    unchanged; the embedded library is not touched."""
     bb = drawn_bounds(sch_path)
     if bb is None:
         return {"paper": paper, "moved": [0.0, 0.0]}
@@ -1388,17 +1405,16 @@ def fit_sheet(sch_path: Path, paper: str = "auto") -> dict:
     dh = bb[3] - bb[1] + 2 * FIT_MARGIN
     sizes = {n: (w, h) for n, w, h in PAPERS}
     if paper == "auto":
-        paper = next((n for n, w, h in PAPERS
-                      if dw <= w - 2 * FRAME
-                      and dh <= h - 2 * FRAME - TITLE_BLOCK[1]),
+        paper = next((n for n, w, h in PAPERS if _area_for(w, h, dw, dh)),
                      PAPERS[-1][0])
     out = {"paper": paper, "drawing": [round(dw, 2), round(dh, 2)]}
     text = sch_path.read_text(encoding="utf-8")
     text = re.sub(r'\(paper "[^"]*"\)', f'(paper "{paper}")', text, count=1)
     dx = dy = 0.0
     if paper in sizes:
-        ux0, uy0, ux1, uy1 = _usable(*sizes[paper])
-        if dw <= ux1 - ux0 and dh <= uy1 - uy0:
+        area = _area_for(*sizes[paper], dw, dh)
+        if area is not None:
+            ux0, uy0, ux1, uy1 = area
             dx = snap((ux0 + ux1) / 2 - (bb[0] + bb[2]) / 2)
             dy = snap((uy0 + uy1) / 2 - (bb[1] + bb[3]) / 2)
     out["moved"] = [dx, dy]
