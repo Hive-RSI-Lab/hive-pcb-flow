@@ -69,7 +69,11 @@ application circuit is one) and `override_keys:` naming each broken limit.
 1. Rebuild: run your generator (venv python) - it must write the sheet.
 2. `scripts/kc.py erc kicad/<top>.kicad_sch` (via the root build) or
    ask the orchestrator's top-sheet agent to run the full ERC if the root
-   is not yours - your own sheet must at least build clean.
+   is not yours - your own sheet must at least build clean. ERC on a
+   `schem_layout.py --out-dir` copy shows lib_symbol_issues and
+   footprint_link_issues warnings on every part because the board's
+   `../lib` is not copied (its report names them in `copy_libs_missing`):
+   compare ERC errors only, or run ERC on the board itself.
 3. `scripts/netlist_audit.py --sch kicad/<top>.kicad_sch --constraints
    kicad/constraints.json --decoupling kicad/decoupling.json` when you own
    the root: exit 0 required (missing_net/metadata_mismatch are errors).

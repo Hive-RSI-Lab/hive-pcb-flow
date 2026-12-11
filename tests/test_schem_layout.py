@@ -1098,3 +1098,25 @@ def test_a_long_name_keeps_its_room_as_far_as_it_reaches():
     assert reach("MCU_NRST", rail=True) == sl.NAME_ROOM[1]
     assert reach() == sl.NAME_ROOM[1]
     assert reach("ADC_REFERENCE_BUFFER_OUTPUT") == sl.NAME_REACH_MAX
+
+
+def test_an_out_dir_copy_names_the_libraries_it_left_behind(tmp_path):
+    """#1559: the copy's lib tables point at ${KIPRJMOD}/../lib, which is not
+    copied; the report says so, so its ERC lib warnings are not read as damage."""
+    (tmp_path / "lib").mkdir()
+    copy = tmp_path / "view"
+    copy.mkdir()
+    (copy / "sym-lib-table").write_text(
+        '(sym_lib_table\n  (lib (name "b")(type "KiCad")'
+        '(uri "${KIPRJMOD}/../lib/b.kicad_sym")(options "")(descr ""))\n'
+        '  (lib (name "here")(type "KiCad")(uri "${KIPRJMOD}/here.kicad_sym")'
+        '(options "")(descr ""))\n)\n', encoding="utf-8")
+    (copy / "here.kicad_sym").write_text("(kicad_symbol_lib)\n", encoding="utf-8")
+    (copy / "fp-lib-table").write_text(
+        '(fp_lib_table\n  (lib (name "b")(type "KiCad")'
+        '(uri "${KIPRJMOD}/../lib/b.pretty")(options "")(descr ""))\n)\n',
+        encoding="utf-8")
+    assert sl.unreached_libs(copy) == ["../lib/b.kicad_sym", "../lib/b.pretty"]
+    (tmp_path / "lib" / "b.kicad_sym").write_text("x", encoding="utf-8")
+    (tmp_path / "lib" / "b.pretty").mkdir()
+    assert sl.unreached_libs(copy) == []
