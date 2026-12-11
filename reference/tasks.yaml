@@ -946,7 +946,9 @@ verbs:
       - do: "scripts/research.py close --workspace {ws} --task <task>"
         why: "per task: validate clean + every record ruled -> workspace
               LEARNINGS entry + promotion queue (U6); --abandon --reason for
-              a cap-hit task with nothing usable"
+              a cap-hit task with nothing usable. One revise round only: a
+              record refuted again after one rewrite + re-read closes with
+              --accept-drafts (its decision names it), not a third round"
         when: "research tasks were opened"
       - do: "scripts/knowledge.py --coverage --workspace {ws} --phase P2 --out {log}/coverage-P2.json"
         why: "re-run after research: verified workspace records fold in
@@ -954,8 +956,9 @@ verbs:
               this report's covered / provisional / gap per slot"
         when: "research ran"
       - do: "scripts/knowledge.py --select --workspace {ws} --since {log}/select-P3.json --phase P2 --out {log}/select-P3-join.json"
-        why: "the P2 join, before P3 exit: wait until every P2 research task
-              is closed, re-run P2 coverage (the step above), then this. Under
+        why: "the P2 join, in the BACKGROUND beside P4 (P4 starts once P3's
+              parts and library pass --screen) and before P4's gates and P3
+              exit: wait until every P2 research task is closed, re-run P2 coverage (the step above), then this. Under
               the snapshot's keys it names new_ids, changed_ids (same id,
               rewritten) and dropped_ids (refuted, withdrawn or deleted). Exit
               1 = P2 research tasks still open (since.open_tasks lists them,
@@ -971,7 +974,9 @@ verbs:
               change a pick where, had this record been in your first pass,
               you would have chosen differently. It ends with CHANGED: <ref/lcsc>, ...
               or CHANGED: none; the orchestrator re-runs datasheet-extractor +
-              librarian for changed parts; pad-geometry still blocks P4"
+              librarian + --screen for changed parts and re-spawns the
+              schematic-block of each sheet holding one, before P4's gates;
+              pad-geometry still blocks P4"
         optional: true
         when: "the --since select named new_ids, changed_ids or dropped_ids"
       - do: "scripts/knowledge.py --coverage --workspace {ws} --phase P3 --out {log}/coverage-P3.json"

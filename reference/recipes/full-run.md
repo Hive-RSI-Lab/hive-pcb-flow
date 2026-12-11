@@ -36,34 +36,34 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   `research` recipe): `research.py open --workspace <ws> --gaps log/coverage-P2.json --all
   --phase P2` (one task per gap inside `budgets.research`; cap spent = `--slot` opens one that
   matters past it), per task `researcher` -> FRESH `research-second-reader` -> `research.py
-  close`, in the BACKGROUND: P3 starts now. **The P2 join** (where that research meets P3,
-  before P3 exit): wait until every P2 research task is closed, re-run P2 coverage (verified
-  records fold in as `provisional`), then `knowledge.py --select --workspace <ws> --since
-  log/select-P3.json --phase P2 --out log/select-P3-join.json` (exit 1 = P2 tasks still open,
-  listed in `since.open_tasks`: wait; exit 2 = unreadable prior). A slot still `gap` is a
-  `state.py decision` "designing under coverage gap: ...", never silence. **H1** (report,
-  after the join; H1 now lands after P3 has started, so a rejection at H1 also throws away P3
-  work): blocks, stackup, cost ballpark, key parts, riskiest decision, coverage (covered/
-  provisional/gap per slot), cap state, every spec the mode relaxed (stated -> earned -> why).
+  close`, in the BACKGROUND: P3 starts now. A record refuted after ONE rewrite + re-read is
+  not rewritten again: `research.py close --accept-drafts` (its decision names it). **The P2
+  join** (in the BACKGROUND beside P4, before P4's gates): wait until every P2 research task is
+  closed, re-run P2 coverage (verified records fold in as `provisional`), then `knowledge.py
+  --select --workspace <ws> --since log/select-P3.json --phase P2 --out log/select-P3-join.json`
+  (exit 1 = P2 tasks still open, listed in `since.open_tasks`: wait; exit 2 = unreadable prior).
+  A slot still `gap` is a `state.py decision` "designing under coverage gap: ...", never
+  silence. **H1** (after the join, so P4 has started): blocks, stackup, cost ballpark, key parts,
+  riskiest decision, coverage per slot, cap state, every spec the mode relaxed (stated -> earned).
 - **P3 Parts + Library** (once P2's tasks are OPEN; snapshot first: `knowledge.py --select
   --workspace <ws> --out log/select-P3.json`): spawn `part-sourcer`; `datasheet-extractor` per
   nontrivial IC (parallel; reuse a prior board's `parts/<lcsc>.json` on LCSC match, re-run
-  `--validate`); then `librarian`. Pad-geometry failures block P4. At the join, any new, changed
-  or dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs (architecture/,
-  constraints, operating points); knowledge = the join's new and changed records only (dropped
-  listed). It changes a pick where, had that record been in its first pass, it would have chosen
-  differently, naming them on a `CHANGED:` line; the orchestrator re-runs datasheet-extractor +
-  librarian for changed parts; pad-geometry still blocks P4. Then `datasheet_extract.py --screen
-  <ws>` (U9; exit 1 = fix first), before P3 exit coverage. Per-part detail: `make-footprint`. **P3
-  exit = coverage again** (`--phase P3`): per IC, a thin/empty `layout_notes` = gap; same mapper +
-  auto-research, researchers in the BACKGROUND through P4 (part-level records from the vendor's
-  layout section / app note feed P6/P7, never P4); close + re-run coverage before P5.
-- **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel
-  where independent; the root-sheet agent stitches, runs ERC and `netlist_audit`). Gates
-  `erc`, `sim_due`. Then `schematic-reviewer` (fresh context): errors -> fix loop, warnings -> waivers in
-  `reports/erc-waivers.md` or P5/P6 notes (never a part swap or a re-review). Each warning on `sim-analyst`'s
-  GATE line is fixed, or waived with a reason AND its bench bound + requirement aligned: no open sim warning
-  reaches P5. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
+  `--validate`); then `librarian`; then `datasheet_extract.py --screen <ws>` (U9; exit 1 = fix
+  first). Pad-geometry failures block P4. P4 starts HERE, not at the P2 join. At the join, any
+  new, changed or dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs
+  (architecture/, constraints, operating points); knowledge = the join's new and changed records
+  only (dropped listed). It changes a pick where, had that record been in its first pass, it
+  would have chosen differently, naming them on a `CHANGED:` line; for a CHANGED part the
+  orchestrator re-runs datasheet-extractor + librarian + `--screen` and re-spawns the
+  `schematic-block` of each sheet holding it, before P4's gates. Per-part detail: `make-footprint`.
+  **P3 exit = coverage** (`--phase P3`, after the join): per IC, thin/empty `layout_notes` = gap;
+  same mapper + auto-research in BACKGROUND (feeds P6/P7, never P4); close, re-cover before P5.
+- **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where
+  independent; the root-sheet agent stitches, runs ERC and `netlist_audit`). Gates `erc`, `sim_due` (after
+  the P2 join and any CHANGED sheet). Then `schematic-reviewer` (fresh): errors -> fix loop, warnings ->
+  waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or a re-review). Each warning on
+  `sim-analyst`'s GATE line is fixed, or waived with a reason AND its bench bound + requirement aligned: no
+  open sim warning reaches P5. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
 - **P5 Board Setup**: inline (`board_init` then `rules_gen`, per `agents/board-setup.md`); spawn
   `board-setup` only for impedance or library-repair boards. Parity 0, setup 0; sidecars beside
   the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
