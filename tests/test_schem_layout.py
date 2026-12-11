@@ -225,6 +225,17 @@ def test_a_label_on_a_level_wire_stays_off_a_wire_rising_through_it():
     assert _label_spot_with(level, [(10, 9), (10, 10)]) == (10, 10)
 
 
+@pytest.mark.parametrize("x0, clear", [(15.5, True), (15.1, False), (14.0, False)])
+def test_a_label_on_a_level_wire_stays_off_a_body_just_past_its_cells(x0, clear):
+    # "SW" at (10, 10) is drawn out to 15.31 mm: lipo-boost's coil started
+    # inside that, past the two cells the word was given
+    dr = sl.Drawing(None, 0)
+    net = sl.Net(1)
+    dr.add_path(net, [(10, 10), (11, 10)])
+    dr.block_box((x0, 9.0, x0 + 3.0, 14.0), "body")
+    assert sl._label_spot(dr, net, "SW") == ((10, 10) if clear else None)
+
+
 def test_a_part_text_goes_round_what_is_already_there():
     box = sl.Boxes()
     box.add((0.0, 0.0, 10.0, 2.0))
@@ -1180,3 +1191,61 @@ def test_an_out_dir_copy_names_the_libraries_it_left_behind(tmp_path):
     (tmp_path / "lib" / "b.kicad_sym").write_text("x", encoding="utf-8")
     (tmp_path / "lib" / "b.pretty").mkdir()
     assert sl.unreached_libs(copy) == []
+
+
+def _two_banks(tmp_path: Path, n: int) -> Path:
+    """U1 with n decouplers on each of its two rails, scattered."""
+    s = schlib.Sheet("banks")
+    s.add_component("Regulator_Linear:AMS1117-3.3", "U1", "AMS1117-3.3", (101.6, 76.2))
+    s.wire_pins("U1", {"1": "GND", "2": "+3V3", "3": "+5V"})
+    for i in range(n):
+        s.add_component("Device:C", f"C{i + 1}", "100n", (25.4 + 12.7 * i, 25.4))
+        s.wire_pins(f"C{i + 1}", {"1": "+5V", "2": "GND"})
+        s.add_component("Device:C", f"C{i + 101}", "100n", (25.4 + 12.7 * i, 152.4))
+        s.wire_pins(f"C{i + 101}", {"1": "+3V3", "2": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+5V", (50.8, 127.0), sym="power:+5V")
+    s.power_flag("+3V3", (76.2, 127.0), sym="power:+3V3", flag=False)
+    return s.save(tmp_path, readable=False)
+
+
+@pytest.mark.parametrize("n, rows", [(2, 1), (5, 1), (6, 2)])
+def test_a_bank_that_would_run_past_the_wrap_starts_a_new_row(tmp_path, n, rows):
+    """electrometer U203: two six-cap banks in one row ran 30 mm past the
+    wrap width and pushed the sheet off A3. A bank that would end past the
+    wrap goes on a new row; banks that fit share one."""
+    path = _two_banks(tmp_path, n)
+    text, _report, _ = sl.redraw(sl.Sheet(path))
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    caps = [s for s in sl.Sheet(out).syms if s.ref.startswith("C")]
+    assert len({round(s.at[1], 2) for s in caps}) == rows
+    xs = [s.at[0] for s in caps]
+    assert max(xs) - min(xs) < 120.0
+
+
+@pytest.mark.parametrize("width", [25.4, 50.8, 76.2])
+def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
+    """esp32c3-node's root: fitted first, the drawing went on an A5 with
+    each label 1 mm too close to the frame to turn, so the names stayed
+    written back over the boxes. Turned first, the page is sized to the
+    labels as they end up. Twins: a narrower and a wider box, which fit
+    either way."""
+    root, ch = schlib.Sheet("rt"), schlib.Sheet("ch")
+    ch.hier_pin("VBAT_SENSE", at=(50.8, 50.8))
+    p = schlib.Project(root)
+    p.add_sheet(ch, at=(101.6, 50.8), size=(width, 101.6), nets=list(ch.hier_pins))
+    p.save(tmp_path)
+    top = tmp_path / "rt.kicad_sch"
+    # the way the old boards have it: angle 0, written back into the box
+    old = re.sub(r'(\(label "[^"]*"\s+\(at [-\d.]+ [-\d.]+) 180\)', r"\1 0)",
+                 top.read_text()).replace("(justify right", "(justify left")
+    top.write_text(old)
+    before = sl.netlist(top)
+    report, code = sl.run(top)
+    assert code == 0 and report["sheets"]["rt.kicad_sch"].get("labels_turned") == 1
+    t = top.read_text()
+    assert {a for a, _j in _angles(t).values()} == {180}
+    (_s, _e, name, at), = sl._label_spans(t)
+    assert sl._label_box(name, float(at.group(1)), float(at.group(2)), 180)[0] >= sl.FRAME
+    assert not sl.diff_netlists(before, sl.netlist(top))

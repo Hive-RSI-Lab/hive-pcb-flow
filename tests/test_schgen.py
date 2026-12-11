@@ -584,9 +584,7 @@ def test_fit_sheet_sizes_and_centres(tmp_path):
     w, h = next((w, h) for n, w, h in schlib.PAPERS if n == rep["paper"])
     smaller = [p for p in schlib.PAPERS if p[1] < w]
     for _n, sw, sh in smaller:                       # nothing smaller fits
-        assert (rep["drawing"][0] > sw - 2 * schlib.FRAME
-                or rep["drawing"][1] > sh - 2 * schlib.FRAME
-                - schlib.TITLE_BLOCK[1])
+        assert schlib._area_for(sw, sh, *rep["drawing"]) is None
     text = sch.read_text(encoding="utf-8")
     assert f'(paper "{rep["paper"]}")' in text
     dx, dy = rep["moved"]
@@ -595,7 +593,8 @@ def test_fit_sheet_sizes_and_centres(tmp_path):
     bb1 = schlib.drawn_bounds(sch)
     assert bb1 == pytest.approx((bb0[0] + dx, bb0[1] + dy,
                                  bb0[2] + dx, bb0[3] + dy), abs=1e-3)
-    ux0, uy0, ux1, uy1 = schlib._usable(w, h)
+    ux0, uy0, ux1, uy1 = schlib._area_for(w, h, *rep["drawing"])
+    assert (ux0, uy0, ux1, uy1) == schlib._usable(w, h)
     assert (bb1[0] + bb1[2]) / 2 == pytest.approx((ux0 + ux1) / 2, abs=1.3)
     assert (bb1[1] + bb1[3]) / 2 == pytest.approx((uy0 + uy1) / 2, abs=1.3)
     lib = lambda t: t[t.index("(lib_symbols"):t.index("(lib_symbols")
@@ -606,6 +605,39 @@ def test_fit_sheet_sizes_and_centres(tmp_path):
     # a second fit is a no-op
     assert schlib.fit_sheet(sch)["moved"] == [0.0, 0.0]
 
+
+
+@pytest.mark.parametrize("dw, dh, paper, area", [
+    # pd-trigger-epr ui: 3 mm too tall above A4's title block, fits beside it
+    (110.0, 170.0, "A4", "beside"),
+    # twin: fits above the title block, stays centred there
+    (200.0, 150.0, "A4", "usable"),
+    # twin: too wide for the strip beside A4's title block, goes up a size
+    (180.0, 170.0, "A3", "usable"),
+])
+def test_fit_sheet_uses_the_strip_beside_the_title_block(tmp_path, monkeypatch,
+                                                         dw, dh, paper, area):
+    """A drawing too tall to sit above the title block but narrow enough
+    to stand left of it keeps the smaller paper and is centred in that
+    strip, not sent to the next size up with most of the page empty."""
+    sch = tmp_path / "b.kicad_sch"
+    sch.write_text(REGEN_SCH.read_text(encoding="utf-8"), encoding="utf-8")
+    m = schlib.FIT_MARGIN
+    bb = (50.0, 40.0, 50.0 + dw - 2 * m, 40.0 + dh - 2 * m)
+    monkeypatch.setattr(schlib, "drawn_bounds", lambda _p: bb)
+    rep = schlib.fit_sheet(sch)
+    assert rep["paper"] == paper
+    w, h = next((w, h) for n, w, h in schlib.PAPERS if n == paper)
+    ax0, ay0, ax1, ay1 = getattr(schlib, f"_{area}")(w, h)
+    dx, dy = rep["moved"]
+    assert (bb[0] + bb[2]) / 2 + dx == pytest.approx((ax0 + ax1) / 2, abs=1.3)
+    assert (bb[1] + bb[3]) / 2 + dy == pytest.approx((ay0 + ay1) / 2, abs=1.3)
+    # on the page: inside the frame and clear of the title block
+    tx0, ty0 = w - schlib.FRAME - schlib.TITLE_BLOCK[0], h - schlib.FRAME - schlib.TITLE_BLOCK[1]
+    x0, y0, x1, y1 = bb[0] + dx, bb[1] + dy, bb[2] + dx, bb[3] + dy
+    assert schlib.FRAME <= x0 and x1 <= w - schlib.FRAME
+    assert schlib.FRAME <= y0 and y1 <= h - schlib.FRAME
+    assert x1 <= tx0 or y1 <= ty0
 
 def test_write_project_minimal(tmp_path):
     p = schlib.write_project("demo", tmp_path)

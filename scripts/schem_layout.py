@@ -512,10 +512,13 @@ class Drawing:
         self.power_pins: set = set()
         self.fixed_text: list = []   # boxes of text that sits where it sits
         self.power_boxes: list = []  # boxes of the power symbols drawn
+        self.body_boxes: list = []   # boxes of the parts' bodies, as drawn
 
     # -- obstacles
     def block_box(self, box, kind="body", pad=0.0):
         x0, y0, x1, y1 = box
+        if kind == "body":
+            self.body_boxes.append(box)
         cx0, cy0 = cell((x0 - pad, y0 - pad))
         cx1, cy1 = cell((x1 + pad, y1 + pad))
         for x in range(cx0, cx1 + 1):
@@ -1123,7 +1126,11 @@ def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
             items = by_rail[rid]
             items.sort(key=lambda i: _ref_key(i[0].ref))
             rail, gnd = items[0][3], items[0][4]
-            if x > wrap:
+            # wrap when this bank would end past the edge, not only once a row
+            # already has: electrometer U203's two six-cap banks ran 30 mm past
+            # it, the sheet came out 10 mm too wide for A3 and went on an A2
+            w = 5.08 + sum(_shunt_pitch(i[0]) for i in items) + BANK_GAP
+            if x > snap(block.box[0], 2.54) and x + w > wrap:
                 x = snap(block.box[0], 2.54)
                 ytop = snap(ytop - bank_h - 22.86, 2.54)
             x = snap(_lay_bank(block, [(s, t, b) for s, t, b, *_ in items], rail, gnd,
@@ -1967,6 +1974,12 @@ def _label_spot(dr: Drawing, net: Net, name: str):
         # a wire rising through the text can't be read past, however clear the
         # rest is (one at the anchor only touches the text's end)
         if any((c[0] + i, c[1] - 1) in dr.vwires for i in range(1, need)):
+            continue
+        # the cells round a word's end off: "SW" ran 0.2 mm past its two
+        # cells into a coil set just beyond them (lipo-boost's L1), so the
+        # drawn words are checked against the drawn bodies as well
+        if any(_overlap(label_text_box(name, pos(c), "left", False), b)
+               for b in dr.body_boxes):
             continue
         hits = sum(1 for i in range(need) for j in (1, 2)
                    if (c[0] + i, c[1] - j) in dr.blocked
@@ -2959,7 +2972,7 @@ def _label_box(name: str, x: float, y: float, ang: int) -> tuple:
 FRAME = 10.0             # the page frame's border, mm in from the paper edge
 
 
-def face_root_labels(text: str) -> tuple[str, int, int]:
+def face_root_labels(text: str, frame: bool = True) -> tuple[str, int, int]:
     """Turn each local label at the outer end of a sheet pin's stub so its
     text runs away from the box. A label at angle 0 on the left of a box
     writes back along its stub, over the box edge and the pin names inside
@@ -2967,8 +2980,9 @@ def face_root_labels(text: str) -> tuple[str, int, int]:
     the anchor stays on the wire end, so no connection can move.
 
     A label turns only when its text on the new side is clear: no wire but
-    its own stub, no other label, no sheet box, and inside the page frame.
-    One that would land on a neighbour is left as it was. Returns the new
+    its own stub, no other label, no sheet box, and inside the page frame
+    (with frame False, before the page is sized to the drawing, the frame
+    is not asked). One that would land on a neighbour is left as it was. Returns the new
     text, how many labels turned, and how many labels could not be read (no
     `(at x y angle)`), so a skip is counted, never silent."""
     root = sexpdata.loads(text)
@@ -3012,7 +3026,8 @@ def face_root_labels(text: str) -> tuple[str, int, int]:
             continue
         box = _label_box(n, x, y, goal)
         own = stub[cell((x, y))]
-        clear = box[0] >= FRAME and (paper_w is None or box[2] <= paper_w - FRAME)
+        clear = not frame or (box[0] >= FRAME
+                              and (paper_w is None or box[2] <= paper_w - FRAME))
         clear = clear and not any(_boxes_hit(box, b) for b in boxes)
         clear = clear and not any(
             _seg_hits(box, pts[i], pts[i + 1])
@@ -3035,9 +3050,9 @@ def face_root_labels(text: str) -> tuple[str, int, int]:
     return "".join(out), turned, unparsed
 
 
-def _face_labels(path: Path) -> tuple[int, int]:
+def _face_labels(path: Path, frame: bool = True) -> tuple[int, int]:
     text = path.read_text(encoding="utf-8")
-    new, n, unparsed = face_root_labels(text)
+    new, n, unparsed = face_root_labels(text, frame)
     if n:
         path.write_text(new, encoding="utf-8")
     return n, unparsed
@@ -3095,9 +3110,15 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                 # its wiring stays, but the boxes should at least fit the page
                 turned = unparsed = 0
                 if not sheet.hand_drawn():
+                    # turn first, so the page is sized to the labels as they
+                    # end up: fitted first, esp32c3-node's root went on an A5
+                    # with its labels 1 mm too close to the frame to turn, and
+                    # they stayed written back over the boxes
+                    turned, unparsed = _face_labels(path, frame=False)
                     _fit(path)
-                    # after the fit, which can move boxes and grow the page
-                    turned, unparsed = _face_labels(path)
+                    # then any the fit left clear of the frame
+                    more, _ = _face_labels(path)
+                    turned += more
                     if diff_netlists(before, netlist(top)):
                         path.write_text(original, encoding="utf-8")
                         turned = 0
