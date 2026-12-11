@@ -1405,6 +1405,19 @@ def test_gate_trade_one_for_one_is_not_made(tmp_path):
     assert set(pl["not_escaped"]) == {"/S2_2"}
 
 
+def test_gate_trade_one_ball_trades_a_gate_held_by_an_unescaped_net(tmp_path):
+    """#1824: a group of one whose gate ball is itself unescaped is free to
+    trade. The plan reads balls[0] only, so it lets the one ball out and
+    names the gate as traded (before #1551 it read balls[1] here and
+    raised IndexError)."""
+    bg, b, ep, layers = _fenced(tmp_path)
+    pl = re_.gate_trade_plan(bg, b, ep, layers, {"/S2_2", "/S2_1"}, set(),
+                             set())
+    assert pl["escaped"] == ["/S2_2"] and pl["not_escaped"] == {}
+    assert pl["traded"] == {"/S2_1": ["/S2_2"]}
+    assert [o["op"] for o in pl["ops"]] == ["add_via", "add_path"]
+
+
 def test_live_gate_trade_escapes_the_enclosed_2x2(tmp_path):
     """The planted fault, live: KRT leaves the synthetic field's inner 2x2
     fenced by its ring-B vias. The gate trade lets all four out on an inner
