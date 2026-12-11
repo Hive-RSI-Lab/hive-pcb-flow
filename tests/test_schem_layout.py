@@ -1576,3 +1576,10 @@ def test_a_hand_drawn_sheet_gets_its_labels_justified_with_the_netlist_kept(tmp_
     assert rep["status"] == "skipped" and rep["labels_justified"] == k
     assert sl.match_label_justify(path.read_text(encoding="utf-8"))[1] == 0
     assert sl.netlist(path) == before
+
+
+def test_a_label_justify_never_comes_from_its_property():
+    text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
+            '  (property "Intersheetrefs" "${INTERSHEET_REFS}" (at 0 0 0)\n'
+            '    (effects (font (size 1.27 1.27)) (justify left) hide)) (uuid "c"))\n')
+    assert sl.match_label_justify(text) == (text, 0)

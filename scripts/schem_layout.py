@@ -3064,6 +3064,7 @@ def _turn_label(s: str, goal: int) -> str:
 
 
 _ANY_LABEL_HEAD = re.compile(r'\((?:label|global_label|hierarchical_label) "')
+_JUSTIFY = re.compile(r'\(justify([^()]*)\)')
 
 
 def match_label_justify(text: str) -> tuple[str, int]:
@@ -3078,7 +3079,10 @@ def match_label_justify(text: str) -> tuple[str, int]:
         if end < 0:
             continue
         a = _AT.search(text, m.end(), end)
-        j = re.compile(r'\(justify([^()]*)\)').search(text, m.end(), end)
+        # the label's own effects only, never a property's (a global_label's
+        # Intersheetrefs carries a justify of its own)
+        prop = text.find("(property", m.end(), end)
+        j = _JUSTIFY.search(text, m.end(), prop if prop >= 0 else end)
         if not a or not j:
             continue
         try:
