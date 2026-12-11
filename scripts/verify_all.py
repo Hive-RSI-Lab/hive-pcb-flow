@@ -410,17 +410,22 @@ def _declared_shift(arch, given, ws: Path) -> tuple[float, float] | None:
 
     def same(x, y, key=None) -> bool:
         if isinstance(x, dict) and isinstance(y, dict):
-            ks = {k for k in x if not str(k).startswith("_")}
-            if ks != {k for k in y if not str(k).startswith("_")}:
+            # walk items pairwise, no x[k]: a generic compare reads no named
+            # key, so the consumer-keys scan has nothing to list
+            xs, ys = ([(str(k), v) for k, v in d.items()
+                       if not str(k).startswith("_")] for d in (x, y))
+            xs.sort(key=lambda kv: kv[0])
+            ys.sort(key=lambda kv: kv[0])
+            if [k for k, _ in xs] != [k for k, _ in ys]:
                 return False
-            return all(same(x[k], y[k], k) for k in ks)
+            return all(same(u, v, k) for (k, u), (_, v) in zip(xs, ys))
         if isinstance(x, list) and isinstance(y, list):
             if len(x) != len(y):
                 return False
             if (key in _SHIFT_KEYS and len(x) == 4
                     and all(num(v) for v in x + y)):
-                ok = all(abs(y[i] - x[i] - (ox if i % 2 == 0 else oy)) <= tol
-                         for i in range(4))
+                ok = all(abs(b - a - d) <= tol
+                         for a, b, d in zip(x, y, (ox, oy, ox, oy)))
                 moved[0] += ok and x != y
                 return ok
             return all(same(u, v) for u, v in zip(x, y))
