@@ -37,6 +37,9 @@ Conventions (S1-proven against kicad-cli 10.0.3 ERC, see LEARNINGS [python]):
   numbers under ref_step (default 100) or it raises.
 - Wiring/pinout facts come from datasheet-extract JSON, never from memory
   (SPEC section 5 grounding rule); `expect` pin-name checks are insurance.
+- save() takes the local labels off rails a power symbol already names
+  on the same net (rail_labels_to_power, #1549): KiCad 10.0.8 warns
+  `same_local_global_label` on them; the netlist is unchanged.
 - save() finishes with an automatic schem_refdes field-placement pass
   (electrically inert; place_fields=False opts out; see Sheet.place_report).
 - A project library (lib_pull's `aiee:` parts) is found through the
@@ -246,6 +249,7 @@ class Sheet:
         self._flg_i = pwr_base - 1
         self.uuid_map: dict[str, str] = {}    # save-time ksa uuid -> kept
         self.layout_report: dict | None = None  # save-time redraw (schem_layout)
+        self.rail_report: dict | None = None    # save-time rail labels (#1549)
 
     # ---------------------------------------------------------- components
     def add_component(self, lib_id: str, ref: str, value: str, at,
@@ -536,6 +540,52 @@ class Sheet:
         got = self.sch.get_component_pin_position(c.reference, "1")
         c.translate(round(at[0] - got.x, 4), round(at[1] - got.y, 4))
 
+    def rail_labels_to_power(self) -> dict:
+        """Take the local labels off nets a power symbol already names
+        (#1549). `wire_pin` labels every rail pin with a local `GND`, and
+        `power_flag` / `power_symbol_at_pin` put a `#PWR` symbol on that
+        same net: KiCad 10.0.8's ERC warns `same_local_global_label` once
+        per rail. Only a local label whose net, in this sheet, already
+        holds a power symbol of its name changes, so the netlist stays the
+        same (the redraw's `drop` keeps the same rule):
+        - a power pin of that name sits on the label: the label goes;
+        - the label sits mid-wire on a run that holds such a power pin
+          (`power_flag` with symbol and flag): the label goes;
+        - anywhere else on the net: a copy of that power symbol, pin on
+          the label's spot and a #PWR ref from this sheet's range, stands
+          in for the label.
+        A local `GND` with no GND power symbol on its net in this sheet
+        (a child sheet's own ground) keeps its label: making it a power
+        symbol would join it to the global net. Returns {"dropped": n,
+        "copied": n}; runs at save, before the redraw."""
+        def pt(p):
+            return (round(p.x, 4), round(p.y, 4))
+        wires = [(pt(w.start), pt(w.end)) for w in self.sch.wires]
+        powers, proto = [], {}          # (value, pin point); value -> lib_id
+        for c in list(self.sch.components):
+            if not str(c.reference).startswith("#PWR"):
+                continue
+            p = self.sch.get_component_pin_position(c.reference, "1")
+            if p is not None:
+                powers.append((c.value, pt(p)))
+                proto.setdefault(c.value, c.lib_id)
+        labels = list(self.sch.labels)
+        plan = rail_label_plan(wires, [(lb.text, pt(lb.position))
+                                       for lb in labels], powers)
+        done = {"dropped": 0, "copied": 0}
+        for lb, act in zip(labels, plan):
+            if act is None:
+                continue
+            self.sch.labels.remove(lb.uuid)
+            if act == "copy":
+                self._pwr_i += 1
+                self._place_pin1(proto[lb.text], f"#PWR{self._pwr_i:02d}",
+                                 lb.text, pt(lb.position))
+                done["copied"] += 1
+            else:
+                done["dropped"] += 1
+        return done
+
     # ---------------------------------------------------------- hierarchy
     def hier_pin(self, net: str, shape: str = "passive",
                  ref: str | None = None, pad: str | None = None,
@@ -668,6 +718,9 @@ class Sheet:
         path = out_dir / f"{self.name}.kicad_sch"
         previous = (path.read_text(encoding="utf-8")
                     if keep_uuids and path.exists() else None)
+        # before the file exists: a power copy is a symbol like any other
+        # (refs, UUIDs, fields, the redraw all see it)
+        self.rail_report = self.rail_labels_to_power()
         with _quiet():
             self.sch.save(str(path))
         missing = missing_units(path)
@@ -894,6 +947,60 @@ class Project:
 
 
 _REF_NUM = re.compile(r"^(#?[A-Za-z_]+)(\d+)$")
+
+
+def rail_label_plan(wires: list[tuple], labels: list[tuple],
+                    powers: list[tuple]) -> list[str | None]:
+    """What `Sheet.rail_labels_to_power` does with each local label of one
+    sheet (#1549): "drop", "copy" (a power symbol of its name stands in,
+    pin on the label's spot) or None (kept). wires: [((x, y), (x, y))];
+    labels: [(name, (x, y))]; powers: [(value, pin (x, y))] for the
+    sheet's #PWR symbols (not PWR_FLAG). A label changes only when its
+    net in this sheet holds a power pin of its name, so the netlist is
+    the same before and after."""
+    parent = list(range(len(wires)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    # wires join at an endpoint, or an endpoint on another's run
+    for i, (a, b) in enumerate(wires):
+        for j in range(i):
+            c0, c1 = wires[j]
+            if (_point_on_segment(a, c0, c1) or _point_on_segment(b, c0, c1)
+                    or _point_on_segment(c0, a, b)
+                    or _point_on_segment(c1, a, b)):
+                parent[find(i)] = find(j)
+
+    def runs_at(p, ends_only=False):
+        return {find(i) for i, (a, b) in enumerate(wires)
+                if (p in (a, b) if ends_only else _point_on_segment(p, a, b))}
+
+    # local labels of one name are one net in the sheet; a label with no
+    # wire joins whatever sits on its spot
+    by_name: dict[str, set] = {}
+    for name, p in labels:
+        by_name.setdefault(name, set()).update(runs_at(p) or {("at", p)})
+    # pins connect at wire ends only
+    has_power: dict[str, set] = {}
+    for v, p in powers:
+        has_power.setdefault(v, set()).update(
+            runs_at(p, ends_only=True) | {("at", p)})
+    out: list[str | None] = []
+    for name, p in labels:
+        if not by_name[name] & has_power.get(name, set()):
+            out.append(None)            # no such symbol on its net here
+            continue
+        ends = runs_at(p, ends_only=True)
+        mid = runs_at(p) - ends
+        if (name, p) in powers or (mid & has_power[name] and not ends):
+            out.append("drop")          # on the pin, or mid-run beside it
+        else:
+            out.append("copy")
+    return out
 
 
 def _form_end(text: str, i: int) -> int:
