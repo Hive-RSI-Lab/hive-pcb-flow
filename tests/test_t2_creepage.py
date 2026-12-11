@@ -677,3 +677,95 @@ def test_low_voltage_waiver_without_why_warns(tmp_path_factory, tmp_path):
         "creepage_pair_understated"]
     assert payload["skipped_low_voltage_pairs"] == [
         {"a": "HV", "b": "GND", "voltage": 24.0}]
+
+
+# ---- #1554: conformal coat does not reach under a bottom-terminated body ---
+# A 3x3 mm QFN body (Fab rect) at (10, 5). Each pin runs 0.5 mm under the
+# body and 0.1 mm past its edge; at 114 V the 0.5 mm gaps clear A7/A5
+# (0.40 mm) but not A6 (0.80 mm).
+
+_QFN = "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm"
+_HV_CONF = {**_HV_PAD_VOLT, "coating": "conformal"}
+
+
+def _belly(pins, lib=_QFN, ref="U1", extra=""):
+    """`pins` = [(number, net, x, y, w, h)] in footprint coordinates."""
+    pads = "".join(
+        f'    (pad "{n}" smd rect (at {x} {y}) (size {w} {h}) '
+        f'(layers "F.Cu" "F.Paste" "F.Mask") (net "{net}"))\n'
+        for n, net, x, y, w, h in pins)
+    return (f'  (footprint "{lib}" (at 10 5) (layer "F.Cu")\n'
+            f'    (property "Reference" "{ref}" (at 0 -3 0) (layer "F.SilkS"))\n'
+            f'    (fp_rect (start -1.5 -1.5) (end 1.5 1.5) '
+            f'(stroke (width 0.1)) (fill no) (layer "F.Fab"))\n'
+            f'{pads}  )\n{extra}')
+
+
+# two neighbouring pins 0.5 mm apart, 0.5 mm of each under the body
+_PIN_PAIR = [("1", "HV", -1.3, -0.375, 0.6, 0.25),
+             ("2", "GND", -1.3, 0.375, 0.6, 0.25)]
+
+
+def test_conformal_gap_under_qfn_body_scored_a6(tmp_path_factory, tmp_path):
+    """The issue's case: pin-to-pin gaps under the body clear A7 but not A6.
+    Same footprint, so the land_pattern_pitch warning, at the A6 figure."""
+    bg = _board(tmp_path_factory, "belly_pins", _belly(_PIN_PAIR))
+    payload = _run(bg, _cons(tmp_path, _HV_CONF))
+    vs = payload["violations"]
+    assert len(vs) == 1, json.dumps(vs)
+    v = vs[0]
+    assert v["rows"] == ["A6", "A6"] and v["required_mm"] == 0.80
+    assert v["spacing_mm"] == pytest.approx(0.5, abs=0.005)
+    assert v["under_body"] == "U1" and v["body_source"] == "F.Fab"
+    assert v["severity"] == "warning"
+    assert v["waiver_class"] == "land_pattern_pitch"
+    assert "conformal coat does not reach" in v["msg"]
+    assert payload["under_bodies"] == [
+        {"ref": "U1", "side": "F", "source": "F.Fab"}]
+    pairs = [p for e in payload["checked"] for p in e.get("pairs", [])]
+    assert sum(p["under_body_under"] for p in pairs) == 1
+
+
+def test_conformal_track_under_qfn_body_is_error(tmp_path_factory, tmp_path):
+    """Another net's track routed under the body 0.5 mm from an HV pin:
+    uncoated there (A6 pad / B4 track), an error, not a waiver."""
+    pin = [("1", "HV", -1.35, 0, 0.5, 0.25)]          # inner end x = 8.9
+    track = ('  (segment (start 9.5 4) (end 9.5 6) (width 0.2) '
+             '(layer "F.Cu") (net "GND"))\n')         # edge x = 9.4
+    bg = _board(tmp_path_factory, "belly_trk", _belly(pin, extra=track))
+    payload = _run(bg, _cons(tmp_path, _HV_CONF))
+    vs = payload["violations"]
+    assert len(vs) == 1, json.dumps(vs)
+    v = vs[0]
+    assert v["severity"] == "error" and "waiver_class" not in v
+    assert v["rows"] == ["A6", "B4"] and v["required_mm"] == 0.80
+    assert v["spacing_mm"] == pytest.approx(0.5, abs=0.005)
+    assert v["under_body"] == "U1"
+
+
+def test_conformal_leaded_part_keeps_a7(tmp_path_factory, tmp_path):
+    """A gull-wing part stands off: coat flows under it, A7 stands."""
+    lib = "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+    bg = _board(tmp_path_factory, "soic_pins", _belly(_PIN_PAIR, lib=lib))
+    payload = _run(bg, _cons(tmp_path, _HV_CONF))
+    assert payload["violations"] == []
+    assert payload["under_bodies"] == []
+
+
+def test_conformal_gap_outside_body_keeps_a7(tmp_path_factory, tmp_path):
+    """Pins wholly outside the body outline: the coat reaches the gap."""
+    pins = [("1", "HV", -2.0, -0.375, 0.6, 0.25),
+            ("2", "GND", -2.0, 0.375, 0.6, 0.25)]
+    bg = _board(tmp_path_factory, "belly_out", _belly(pins))
+    payload = _run(bg, _cons(tmp_path, _HV_CONF))
+    assert payload["violations"] == []
+    assert [b["ref"] for b in payload["under_bodies"]] == ["U1"]
+
+
+def test_uncoated_board_ignores_bodies(tmp_path_factory, tmp_path):
+    """Only a conformal board reads bodies; uncoated pins are A6 anyway."""
+    bg = _board(tmp_path_factory, "belly_none", _belly(_PIN_PAIR))
+    payload = _run(bg, _cons(tmp_path, _HV_PAD_VOLT))
+    assert "under_bodies" not in payload
+    v, = payload["violations"]
+    assert v["rows"] == ["A6", "A6"] and "under_body" not in v
