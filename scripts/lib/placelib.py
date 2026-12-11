@@ -330,7 +330,10 @@ class PlaceModel:
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.bg = geom.load_board(self.path)
-        self.outline: Polygon = self.bg.outline
+        # the area parts may sit on: the outline with its interior windows
+        # cut out, not the largest Edge.Cuts face alone (#1558)
+        self.outline: Polygon = geom.board_region(self.bg.outline_faces) \
+            if self.bg.outline_faces else self.bg.outline
         self.rule_areas = self.bg.rule_areas
         self.footprints: dict[str, Footprint] = {}
         # refs carried by more than one footprint: footprints keeps the

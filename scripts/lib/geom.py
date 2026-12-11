@@ -18,6 +18,8 @@ the pcbnew round-trip oracle used only by the S3 tests.
     .outline                        shapely Polygon of Edge.Cuts (largest face)
     .outline_faces                  every closed Edge.Cuts face, largest first
                                     (>1 = interior window / second board)
+    board_region(faces)             -> Polygon: the largest loop with nested
+                                    windows cut out by even-odd (placement)
     .outline_items                  {gr_rect|gr_line|gr_arc|...: count} on
                                     Edge.Cuts, counted before the first-match
                                     return - the only view of what else is there
@@ -1520,6 +1522,53 @@ class BoardGeom:
                            for ra in self.rule_areas],
             "net_area_mm2": nets,
         }
+
+
+def board_region(faces) -> Polygon:
+    """The area parts may sit on, from the board's Edge.Cuts faces:
+    the largest loop, with every loop drawn inside it cut out or added back
+    by even-odd nesting - a window is a hole, an island in a window is board
+    again (#1558).
+
+    `outline` (the largest face) cannot say this: a window drawn as a closed
+    shape (gr_circle, gr_rect, gr_poly) is a face of its own next to the
+    board, and a line-drawn frame whose window outweighs its ring makes the
+    WINDOW the largest face. Each face is read by its outer loop, loops drawn
+    twice (lines over a gr_rect) count once, and a loop outside the largest
+    (a second board in the file) is left out, as `outline` leaves it out.
+
+    Always a Polygon (placement reads `.exterior`): an island inside a window
+    splits the area, and only the largest piece is kept."""
+    loops: list[Polygon] = []
+    for f in faces:
+        if f.is_empty or f.area <= 0:
+            continue
+        s = Polygon(f.exterior)
+        if not s.is_valid:
+            s = s.buffer(0)
+            if not isinstance(s, Polygon):
+                continue
+        tol = 1e-4 * s.area
+        if any(abs(s.area - t.area) <= tol
+               and s.symmetric_difference(t).area <= tol for t in loops):
+            continue
+        loops.append(s)
+    if not loops:
+        return Polygon()
+    loops.sort(key=lambda g: g.area, reverse=True)
+    outer = loops[0]
+    board = outer
+    for s in loops[1:]:
+        pt = s.representative_point()
+        if not outer.contains(pt):
+            continue
+        depth = sum(1 for t in loops
+                    if t is not s and t.area > s.area and t.contains(pt))
+        board = board.difference(s) if depth % 2 else board.union(s)
+    if isinstance(board, Polygon):
+        return board
+    parts = [g for g in getattr(board, "geoms", []) if isinstance(g, Polygon)]
+    return max(parts, key=lambda g: g.area) if parts else Polygon()
 
 
 def patch_region(outline) -> str:
