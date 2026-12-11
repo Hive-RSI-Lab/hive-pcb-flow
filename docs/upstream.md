@@ -178,7 +178,10 @@ What moved where:
   `scripts/route_critical.py` `run_krt` now starts every KRT run through it
   (`tests/test_check_net_tie.py`). `scripts/check_net_tie.py` (+ its
   `checks.d` fragment and the `net-tie-open` mutant) fails a net tie whose
-  pads its copper doesn't join. Offer the writer fix to KRT too.
+  pads its copper doesn't join. Nothing to offer KRT: upstream had already
+  fixed it (KRT issue #908, closed Sep 11, in 0.24.x), two months before
+  #1008 was found on the pinned 0.19.0. Before writing a KRT patch or an
+  "offer upstream" line, check KRT's issues and releases first (#1545).
 - KRT 0.19.0 keeps a track off an NPTH hole at max(`--clearance`, a flat
   `routing_defaults.NPTH_TO_TRACK_CLEARANCE` = 0.20) and never reads the
   board's `min_hole_clearance`. On a 0.25 board the finish laid tracks
