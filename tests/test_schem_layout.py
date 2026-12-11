@@ -1538,3 +1538,41 @@ def test_a_multi_unit_symbol_keeps_each_units_notes():
     assert len(u1["notes"]) == 1 and u2["notes"] == []
     assert len(sl.sr.lib_shape(u1)) == 1 and len(sl.sr.lib_shape(u2)) == 1
     assert len(lib["notes"]) == 1
+
+
+def test_a_label_is_justified_the_way_its_angle_faces():
+    text = ('(hierarchical_label "PD_INT" (shape input) (at 10 20 180)\n'
+            '  (effects (font (size 1.27 1.27)) (justify left)) (uuid "a"))\n'
+            '(label "SDA" (at 10 30 0) (effects (font (size 1.27 1.27)) (justify right bottom)) (uuid "b"))\n'
+            '(global_label "VBUS" (shape input) (at 10 40 270) (effects (font (size 1.27 1.27)) (justify right)) (uuid "c"))\n'
+            '(label "SCL" (at 10 50 90) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "d"))\n')
+    out, n = sl.match_label_justify(text)
+    assert n == 2
+    assert '(at 10 20 180)\n  (effects (font (size 1.27 1.27)) (justify right))' in out
+    assert '(at 10 30 0) (effects (font (size 1.27 1.27)) (justify left bottom))' in out
+    # labels already right stay as they were
+    assert '(at 10 40 270) (effects (font (size 1.27 1.27)) (justify right))' in out
+    assert '(at 10 50 90) (effects (font (size 1.27 1.27)) (justify left bottom))' in out
+    assert sl.match_label_justify(out) == (out, 0)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_hand_drawn_sheet_gets_its_labels_justified_with_the_netlist_kept(tmp_path):
+    # pd-trigger-epr's mcu sheet is skipped as already wired, and its labels
+    # at 180 were left-justified, so kicad-cli wrote them over other wires;
+    # here labels at 0 are right-justified, the same fault the other way
+    path = _board(tmp_path)
+    text, _r, _b = sl.redraw(sl.Sheet(path))
+    flipped, k = re.subn(r'(\(label "[^"]+" \(at [-\d.]+ [-\d.]+ 0\)[^()]*'
+                         r'\(effects \(font \(size [\d.]+ [\d.]+\)\) \(justify )left',
+                         r'\1right', text)
+    assert k, "the redrawn demo has no label at 0 to flip"
+    path.write_text(flipped, encoding="utf-8")
+    assert sl.Sheet(path).hand_drawn()
+    before = sl.netlist(path)
+    report, code = sl.run(path)
+    assert code == 0, report
+    rep = report["sheets"][path.name]
+    assert rep["status"] == "skipped" and rep["labels_justified"] == k
+    assert sl.match_label_justify(path.read_text(encoding="utf-8"))[1] == 0
+    assert sl.netlist(path) == before

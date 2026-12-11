@@ -3063,6 +3063,55 @@ def _turn_label(s: str, goal: int) -> str:
     return s[:a.end()] + f" (effects (font (size 1.27 1.27)) (justify {just}))" + s[a.end():]
 
 
+_ANY_LABEL_HEAD = re.compile(r'\((?:label|global_label|hierarchical_label) "')
+
+
+def match_label_justify(text: str) -> tuple[str, int]:
+    """Every label whose justify contradicts its angle gets the justify the
+    angle wants (0 and 90 left, 180 and 270 right), other justify words kept.
+    kicad-cli draws a label by its justify, so a label at 180 left-justified
+    writes its name back over its own wire: pd-trigger-epr's mcu sheet had
+    five, four of them lying on other nets' wires."""
+    edits = []
+    for m in _ANY_LABEL_HEAD.finditer(text):
+        end = _close(text, m.start())
+        if end < 0:
+            continue
+        a = _AT.search(text, m.end(), end)
+        j = re.compile(r'\(justify([^()]*)\)').search(text, m.end(), end)
+        if not a or not j:
+            continue
+        try:
+            ang = round(float(a.group(3))) % 360
+        except ValueError:
+            continue
+        if ang not in (0, 90, 180, 270):
+            continue
+        want = "left" if ang in (0, 90) else "right"
+        words = j.group(1).split()
+        have = [w for w in words if w in ("left", "right")]
+        if have == [want] or (not have and want == "left"):
+            continue
+        rest = [w for w in words if w not in ("left", "right")]
+        edits.append((j.start(), j.end(), f"(justify {' '.join([want, *rest])})"))
+    for a, b, new in reversed(edits):
+        text = text[:a] + new + text[b:]
+    return text, len(edits)
+
+
+def _justify_sheet(path: Path, top: Path, before) -> int:
+    """match_label_justify on one sheet file, undone if the netlist moves."""
+    old = path.read_text(encoding="utf-8")
+    new, n = match_label_justify(old)
+    if not n:
+        return 0
+    path.write_text(new, encoding="utf-8")
+    if diff_netlists(before, netlist(top)):
+        path.write_text(old, encoding="utf-8")
+        return 0
+    return n
+
+
 # paper sizes, landscape width x height in mm
 _PAPER = {"A5": (210, 148), "A4": (297, 210), "A3": (420, 297), "A2": (594, 420),
           "A1": (841, 594), "A0": (1189, 841), "A": (279.4, 215.9),
@@ -3261,6 +3310,9 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                         path.write_text(original, encoding="utf-8")
                         turned = 0
                 report["sheets"][name] = {"status": "skipped", "why": "has sheet boxes or buses"}
+                justified = _justify_sheet(path, top, before)
+                if justified:
+                    report["sheets"][name]["labels_justified"] = justified
                 if turned:
                     report["sheets"][name]["labels_turned"] = turned
                 if unparsed:
@@ -3271,6 +3323,9 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                 continue
             if sheet.hand_drawn():
                 report["sheets"][name] = {"status": "skipped", "why": "already wired"}
+                justified = _justify_sheet(path, top, before)
+                if justified:
+                    report["sheets"][name]["labels_justified"] = justified
                 continue
             text, rep, base = redraw(sheet, base)
             path.write_text(text, encoding="utf-8")
