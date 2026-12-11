@@ -540,9 +540,10 @@ class Drawing:
             for y in range(cy0, cy1 + 1):
                 self.blocked.setdefault((x, y), kind)
 
-    def block_text(self, s: str, at, justify: str | None, vertical=False, fixed=True):
+    def block_text(self, s: str, at, justify: str | None, vertical=False, fixed=True,
+                   pad=0.0):
         box = text_box(s, at, justify, vertical)
-        self.block_box(box, "text")
+        self.block_box(box, "text", pad=pad)
         if fixed:
             self.fixed_text.append(box)
 
@@ -605,9 +606,9 @@ class Drawing:
             # label draws its text, 0.2 mm clear of this one, so that name
             # ran its stub out across another net's upright wire instead
             # (iso-io's MCU_SWDIO under the USB_DP port). Inset a hair so
-            # it takes its own row only.
+            # it takes its own row only, if its ink stays there (row_pad).
             box = text_box(name, tx, just, vertical)
-            self.block_box(box, "text", pad=-CELL_EDGE)
+            self.block_box(box, "text", pad=row_pad(name))
             self.fixed_text.append(box)
         else:
             # KiCad draws the text 1.1 mm off the wire: block where it is
@@ -652,7 +653,12 @@ class Drawing:
                x1 + 1.27 * abs(d[1]), y1 + 1.27 * abs(d[0]))
         self.block_box(box, "power")
         self.power_boxes.append(box)
-        self.block_text(proto.value, (tx, ty), just, fixed=False)
+        # a rail's name is one cell high too, set 2.54 or 5.08 off the pin:
+        # its edges sit a hair past half-cell lines, and a box as drawn took
+        # the row next to it as well. A label drawn there, 0.6 mm clear,
+        # counted as lying on it and ran its stub far out (electrometer's
+        # AIN3_F under -2V5A by U203). Inset like a port's name.
+        self.block_text(proto.value, (tx, ty), just, fixed=False, pad=row_pad(proto.value))
         # its text is settled, and the symbol written, once everything is drawn
         self.clones.append({"proto": proto, "ref": ref, "at": sym_at, "text": (tx, ty, just),
                             "n": self.power_i, "pin": at, "d": d})
@@ -717,6 +723,16 @@ def text_box(s: str, at, justify: str | None, vertical=False) -> tuple:
 
 
 CELL_EDGE = 0.05         # inset off a box whose edge sits on a half-cell line
+
+
+def row_pad(s: str) -> float:
+    """Pad for a name centred on a row, so it takes that row only when its
+    ink stays inside it. Measured off a drawn sheet, a name without an
+    underscore inks 1.42 mm high and one with it 1.54 mm, 0.13 mm past each
+    half-cell line: two such names a row apart overlap by 0.27 mm (fmcw's
+    LVL_OE_N port moved in between RADAR_MOSI and RADAR_RST_N), so those
+    keep the rows either side."""
+    return 0.0 if "_" in s else -CELL_EDGE
 LABEL_LIFT = 1.09        # a net label's text sits this far off its wire, centre to wire
 
 

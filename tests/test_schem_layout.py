@@ -498,18 +498,55 @@ def test_a_ports_name_takes_its_own_row_only():
     its edges sit on half-cell lines and a box as drawn rounded into the rows
     either side. The row below is where the next pin's plain label draws its
     text, clear of the port's; blocked, that name ran its stub out across
-    another net's upright wire (iso-io's MCU_SWDIO under the USB_DP port)."""
+    another net's upright wire (iso-io's MCU_SWDIO under the USB_DP port).
+    A name with an underscore inks past the edge, so it keeps those rows."""
     for row in (114, 115):          # round() goes to even: try both
         for kind in ("hierarchical_label", "global_label"):
             at = (119 * sl.G, row * sl.G)
             dr = sl.Drawing(None, 0)
-            dr.label(kind, "USB_DP", at, (-1, 0))
+            dr.label(kind, "USBDP", at, (-1, 0))
             rows = {c[1] for c, v in dr.blocked.items() if v == "text"}
             assert rows == {row}, (kind, row, rows)
+            # an underscore inks past the cell's edge: a second such name a
+            # row away would overlap it, so the row past the edge stays taken
+            dr2 = sl.Drawing(None, 0)
+            dr2.label(kind, "USB_DP", at, (-1, 0))
+            rows2 = {c[1] for c, v in dr2.blocked.items() if v == "text"}
+            assert rows2 == {c[1] for c in map(sl.cell, [(0, at[1] - 0.635),
+                                                         (0, at[1] + 0.635)])}, (kind, row, rows2)
             # the next pin's plain label, two rows down, fits
             nxt = (at[0], at[1] + 2 * sl.G)
             box = sl.label_text_box("MCU_SWDIO", nxt, "right", False)
             assert dr.text_hits(box, 1) == 0, (kind, row)
+
+
+def test_a_rails_name_takes_its_own_row_only():
+    """A rail's name is one cell high, set on a row beside or below its
+    pin: its edges sit on half-cell lines, and on odd rows round() put it in
+    the next row as well. A label drawn there, 0.6 mm clear, counted as lying
+    on it and ran its stub far out (electrometer's AIN3_F under -2V5A by
+    U203). Set above the pin, its text really reaches into two rows."""
+    import types
+    proto = types.SimpleNamespace(value="-2V5A", pins=[], lib_id="power:-2V5A", geo=None)
+    for row in (114, 115):          # round() goes to even: try both
+        for d, want in (((1, 0), {row}), ((-1, 0), {row}), ((0, 1), {row + 4}),
+                        ((0, -1), {row - 4, row - 3})):
+            dr = sl.Drawing(None, 0)
+            dr.power_clone(proto, (100 * sl.G, row * sl.G), d)
+            rows = {c[1] for c, v in dr.blocked.items() if v == "text"}
+            assert rows == want, (d, row, rows)
+        # beside a pin pointing right, a label on the next row's wire fits
+        dr = sl.Drawing(None, 0)
+        dr.power_clone(proto, (100 * sl.G, row * sl.G), (1, 0))
+        tx = dr.clones[0]["text"]
+        box = sl.label_text_box("AIN3_F", (tx[0], (row + 2) * sl.G), "left", False)
+        assert dr.text_hits(box, 1) == 0, row
+        # a rail whose name has an underscore keeps its edge rows (row_pad)
+        dr = sl.Drawing(None, 0)
+        p2 = types.SimpleNamespace(value="+3V3_A", pins=[], lib_id="power:+3V3_A", geo=None)
+        dr.power_clone(p2, (100 * sl.G, row * sl.G), (1, 0))
+        rows = {c[1] for c, v in dr.blocked.items() if v == "text"}
+        assert rows == ({row, row + 1} if row % 2 else {row}), (row, rows)
 
 
 class _OnePin:
