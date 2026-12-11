@@ -598,10 +598,15 @@ class Drawing:
         off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[kind]
         tx = (at[0] + d[0] * off, at[1] + d[1] * off)
         vertical = ang in (90, 270)
-        self.block_text(name, tx, just, vertical, fixed=kind != "label")
-        if kind == "label":
+        if kind != "label":
+            self.block_text(name, tx, just, vertical)
+        else:
             # KiCad draws the text 1.1 mm off the wire: block where it is
-            # drawn too, so a wire routed later keeps off its letters
+            # drawn, so a wire routed later keeps off its letters. Not a box
+            # centred on the wire as well: that one reached the row below,
+            # the text row of the next pin's name, which then ran its stub
+            # out past it and across another net's upright wire
+            # (bldc-drive's MCU_SWCLK under MCU_SWDIO)
             lifted = label_text_box(name, at, just, vertical)
             self.block_box(lifted, "text")
             self.fixed_text.append(lifted)
