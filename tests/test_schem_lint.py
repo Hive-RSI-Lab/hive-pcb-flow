@@ -66,3 +66,57 @@ def test_a_note_written_in_a_symbol_is_not_its_body(tmp_path):
     path.write_text(_FLANGE_SHEET.format(vx=128.27, vy=67.31, vj="left"))
     m = schem_lint.measure(path, sl._cli())
     assert m["text_part"] >= 1 and "50R" in m["examples"]["text_part"]
+
+
+_TWO_TEXTS = """(kicad_sch (version 20231120) (generator "eeschema")
+ (uuid "0f0f0f0f-0000-4000-8000-000000000011") (paper "A4")
+ (lib_symbols)
+ (text "-2V5A" (at 120 {ya} 0) (effects (font (size 1.27 1.27)) (justify left bottom))
+  (uuid "0f0f0f0f-0000-4000-8000-000000000012"))
+ (text "GND_S" (at 121 {yb} 0) (effects (font (size 1.27 1.27)) (justify left bottom))
+  (uuid "0f0f0f0f-0000-4000-8000-000000000013"))
+ (text "50R 500W" (at 120 90 0) (effects (font (size 1.27 1.27)) (justify left bottom))
+  (uuid "0f0f0f0f-0000-4000-8000-000000000014")))
+"""
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_text_touch_counts_words_that_meet_without_overlapping(tmp_path):
+    # electrometer U203: GND_S's letters 0.02 mm under -2V5A's read as one
+    # smudge, and text_text (an overlap of 0.25 mm both ways) counted nothing
+    path = tmp_path / "touch.kicad_sch"
+    cli = sl._cli()
+    ink = {}
+    for yb in (71.0, 72.0):
+        path.write_text(_TWO_TEXTS.format(ya=70.0, yb=yb))
+        ws = {w[4]: w for w in schem_lint.words(_pdf(path, cli, tmp_path))}
+        ink[yb] = ws["GND_S"][1] - ws["-2V5A"][3]
+    # where the bottom edge of the upper word's ink sits, from the sheet as drawn
+    step = ink[72.0] - ink[71.0]
+    at = 71.0 + (0.02 - ink[71.0]) / step
+    path.write_text(_TWO_TEXTS.format(ya=70.0, yb=round(at, 3)))
+    m = schem_lint.measure(path, cli)
+    assert m["text_touch"] == 1 and m["text_text"] == 0, m["examples"]
+    assert {"-2V5A", "GND_S"} == set(m["examples"]["text_touch"][0][:2])
+    # twins: a ref-over-value gap (0.1 mm) and half a millimetre read clear
+    for clear in (0.1, 0.5):
+        path.write_text(_TWO_TEXTS.format(ya=70.0, yb=round(at + (clear - 0.02) / step, 3)))
+        m = schem_lint.measure(path, cli)
+        assert m["text_touch"] == 0 and m["text_text"] == 0, (clear, m["examples"])
+    # planted: ink 0.1 mm deep (under text_text's 0.25 both ways) still touches
+    path.write_text(_TWO_TEXTS.format(ya=70.0, yb=round(at - 0.12 / step, 3)))
+    m = schem_lint.measure(path, cli)
+    assert m["text_touch"] == 1 and m["text_text"] == 0, m["examples"]
+    # twin: a real overlap is text_text, not counted twice
+    path.write_text(_TWO_TEXTS.format(ya=70.0, yb=70.5))
+    m = schem_lint.measure(path, cli)
+    assert m["text_text"] == 1 and m["text_touch"] == 0, m["examples"]
+
+
+def _pdf(path, cli, tmp_path):
+    import subprocess
+    out = tmp_path / "s.pdf"
+    subprocess.run([cli, "sch", "export", "pdf", "-o", str(out), str(path)],
+                   capture_output=True, check=True, timeout=300)
+    return out

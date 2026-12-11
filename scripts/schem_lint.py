@@ -6,6 +6,11 @@ the count is of what a person sees (pin names and numbers included), not of
 what the layout code thinks it placed. Counts per sheet:
 
   text_text   two words overlap
+  text_touch  two words whose ink meets, side by side for at least
+              MIN_OVERLAP but less than MIN_OVERLAP deep, or clear by less
+              than TOUCH: one name's letters on the next's read as one smudge
+              (electrometer U203: GND_S 0.02 mm under -2V5A counted nowhere;
+              a part's ref beside its value, 0.06 mm and more, reads fine)
   text_wire   a wire runs through a word
   text_part   a word sits on a two-pin part's body
   close_wires two parallel wires less than MIN_PITCH apart
@@ -47,6 +52,7 @@ import schem_refdes as sr  # noqa: E402
 PT_PER_MM = 72 / 25.4
 MIN_PITCH = 2.54         # mm: the pitch of a symbol's pins
 MIN_OVERLAP = 0.25       # mm: both ways, so a kerning touch isn't an overlap
+TOUCH = 0.05             # mm: two words nearer than this read as touching
 TITLE_W, TITLE_H = 115.0, 45.0   # the title block, up from the page's corner
 FRAME = 13.0             # the page frame and its tick labels
 PAIR_MM = 38.1           # clear gap between a pair's bodies past which it doesn't read as one
@@ -201,6 +207,15 @@ def _hit(a, b, m=MIN_OVERLAP) -> bool:
     return min(a[2], b[2]) - max(a[0], b[0]) > m and min(a[3], b[3]) - max(a[1], b[1]) > m
 
 
+def _touch(a, b) -> bool:
+    """Not an overlap, but closer than TOUCH across while side by side along."""
+    if _hit(a, b):
+        return False
+    ox = min(a[2], b[2]) - max(a[0], b[0])
+    oy = min(a[3], b[3]) - max(a[1], b[1])
+    return (ox > MIN_OVERLAP and oy > -TOUCH) or (oy > MIN_OVERLAP and ox > -TOUCH)
+
+
 def _segs(sheet: sl.Sheet) -> list[tuple]:
     out = []
     for pts in sheet.wires:
@@ -320,11 +335,15 @@ def measure(sch: Path, cli: str) -> dict:
                 ics.append((x, y, x + bw, y + bh))
     inside = [any(b[0] <= (w[0] + w[2]) / 2 <= b[2] and b[1] <= (w[1] + w[3]) / 2 <= b[3]
                   for b in ics) for w in ws]
-    tt = []
+    tt, tc = [], []
     for i, a in enumerate(ws):
         for j, b in enumerate(ws[i + 1:], i + 1):
-            if not (inside[i] and inside[j]) and _hit(a, b):
+            if inside[i] and inside[j]:
+                continue
+            if _hit(a, b):
                 tt.append((a[4], b[4], round(a[0], 1), round(a[1], 1)))
+            elif _touch(a, b):
+                tc.append((a[4], b[4], round(a[0], 1), round(a[1], 1)))
     segs = _segs(sheet)
     bodies = []
     for s in sheet.syms:
@@ -340,9 +359,10 @@ def measure(sch: Path, cli: str) -> dict:
     tw = text_wire(ws, segs)
     cw = close_wires(segs)
     nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
-    return {"words": len(ws), "text_text": len(tt), "text_wire": len(tw), "text_part": len(tp),
+    return {"words": len(ws), "text_text": len(tt), "text_touch": len(tc),
+            "text_wire": len(tw), "text_part": len(tp),
             "close_wires": len(cw), "not_upright": len(nu),
-            "examples": {"text_text": tt[:8], "text_wire": tw[:8],
+            "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
                          "text_part": tp[:8], "close_wires": cw[:6], "not_upright": nu[:8]}}
 
 
@@ -350,7 +370,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sch", required=True, type=Path)
     ap.add_argument("--out", type=Path)
-    for k in ("text-text", "text-wire", "text-part", "close-wires", "not-upright", "pair-split"):
+    for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright", "pair-split"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -362,7 +382,7 @@ def main(argv=None) -> int:
         for f in sl.sheet_files(a.sch):
             res["sheets"][f.name] = measure(f, cli)
         tot = {k: sum(s[k] for s in res["sheets"].values())
-               for k in ("words", "text_text", "text_wire", "text_part", "close_wires",
+               for k in ("words", "text_text", "text_touch", "text_wire", "text_part", "close_wires",
                          "not_upright")}
         ps = pair_split(sl.sheet_files(a.sch))
         tot["pair_split"] = len(ps)
@@ -376,7 +396,8 @@ def main(argv=None) -> int:
         a.out.write_text(text, encoding="utf-8")
     else:
         print(text)
-    over = [k for k, lim in (("text_text", a.max_text_text), ("text_wire", a.max_text_wire),
+    over = [k for k, lim in (("text_text", a.max_text_text), ("text_touch", a.max_text_touch),
+                             ("text_wire", a.max_text_wire),
                              ("text_part", a.max_text_part), ("close_wires", a.max_close_wires),
                              ("not_upright", a.max_not_upright), ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]

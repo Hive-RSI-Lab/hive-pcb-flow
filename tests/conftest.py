@@ -75,6 +75,7 @@ _BOARD = "runs a whole fixture board's checks or bench stage"
 _INTAKE = "materializes a whole KiCad project through intake"
 SLOW = {
     "tests/test_schem_lint.py::test_not_upright_counts_upside_down_transistors": _TOOLS,
+    "tests/test_schem_lint.py::test_text_touch_counts_words_that_meet_without_overlapping": _TOOLS,
     "tests/test_check_esd.py::test_pinned_boards_keep_every_real_esd_hit": _BOARD,
     "tests/test_place_spots.py::test_spots_on_a_copy_of_core_pass_drc": _TOOLS,
     "tests/test_krt_via_rules.py::test_live_krt_finish_via_meets_the_board_rules": _TOOLS,
