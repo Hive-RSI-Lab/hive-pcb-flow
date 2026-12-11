@@ -6931,6 +6931,81 @@
    "kind": "dfm_copper_to_edge",
    "verdict": "?",
    "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO4",
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    98.8,
+    91.275
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J2 is labelled THERMISTOR: the fan's built-in 10 K NTC (schematic note) on a short lead inside the fan housing, not a field wire"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_1)",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    109.0,
+    92.25
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J3 is labelled RAIN: the rain-sensor electrodes are 'exposed to the environment' (schematic note), so the lead leaves the housing to a touched surface; R13 (100K) limits current but nothing clamps the pin"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "LOCK",
+   "refs": [
+    "J5"
+   ],
+   "pos": [
+    97.25,
+    36.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J5 is labelled LOCK: the safety-lock switch input (tie to GND stops the fan and closes the lid) on the fan's own harness, the same net as J4's internal expansion pin"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/lid/OUT1",
+   "refs": [
+    "J9"
+   ],
+   "pos": [
+    108.9625,
+    73.5
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/lid/OUT2",
+   "refs": [
+    "J9"
+   ],
+   "pos": [
+    108.9625,
+    71.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
   }
  ]
 }

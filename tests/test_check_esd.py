@@ -999,7 +999,7 @@ PINNED_ESD = {
 
 
 def test_pinned_boards_keep_every_real_esd_hit():
-    """#1496 bar: all 31 hits triaged real stay found, and what is left
+    """#1496 bar: all 32 hits triaged real stay found, and what is left
     beyond them is the known false ones with a stated reason."""
     real, false, got = set(), set(), set()
     for board, rel in PINNED_ESD.items():
@@ -1016,7 +1016,7 @@ def test_pinned_boards_keep_every_real_esd_hit():
             pcb, json.loads(cons.read_text()) if cons.is_file() else None,
             cdir / "parts" if (cdir / "parts").is_dir() else None)
         got |= {(board, v["kind"], v["net"], tuple(v["refs"])) for v in viols}
-    assert len(real) == 31
+    assert len(real) == 32
     assert real <= got, sorted(real - got)
     assert got - real <= false, sorted(got - real - false)
 
