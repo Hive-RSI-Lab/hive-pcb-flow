@@ -166,7 +166,8 @@ net-wide budget is unattributable per cluster/segment (LEARNINGS 2026-07-29:
    there still gets the branch/ripple rescues and the stub pass below: a
    leaf tap (caps, or pads with bounded loads) is judged at what it feeds,
    while a trunk tap, or one whose loads are unbounded or unknown (no
-   traced copper reaches a pad), or a bulk cap with no ripple figure, keeps
+   traced copper reaches a pad), or a bulk cap with no ripple figure (alone
+   or beside a bounded part; with a figure its ripple adds to the bound), keeps
    the override error -- the override states the trunk's current, not each
    leaf's. A part bounded by KCL (its other net's power entry) records that
    entry in leaf_branches "kcl_from": an understated entry there weakens
@@ -980,12 +981,14 @@ def _loads(bg: geom.BoardGeom, refs) -> float | None:
 
 
 def _amps(x) -> float | None:
-    """A declared current as a float, None when it is missing or not a
-    number (a malformed entry bounds nothing)."""
+    """A declared current as a float, None when it is missing, not a
+    number, not finite or not above 0 (such an entry bounds nothing)."""
     try:
-        return None if x is None or isinstance(x, bool) else float(x)
+        a = None if x is None or isinstance(x, bool) else float(x)
     except (TypeError, ValueError):
         return None
+    # 0 or less is a placeholder (check_irdrop's reading), not 0 A
+    return a if a is not None and math.isfinite(a) and a > 0 else None
 
 
 def _kcl_bound(bg: geom.BoardGeom, net: str, ref: str, power):
@@ -3054,8 +3057,19 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 continue                 # loads unknown: the override holds
             else:
                 dc = [r for r in refs if not re.fullmatch(r"C\d+", r)]
+                # inside an override a bulk cap beside a bounded part is
+                # not dropped: its ripple joins the bound, and with no
+                # figure for it the override error holds
+                crip = cap_ripple(bg, net, [
+                    r for r in refs if re.fullmatch(r"C\d+", r)], cons) \
+                    if len(dc) < len(refs) and not v.get("advisory") else None
+                if crip and "amps" not in crip \
+                        and crip["why"] != DECOUPLING_WHY:
+                    continue
                 kcl: list = []
                 amps = _stub_loads(bg, net, dc, power, kcl) or 0.0
+                if crip and "amps" in crip:
+                    amps += crip["amps"]
                 need = max(1, math.ceil(amps / via_amps))
                 short = t.width + WIDTH_TOL_MM < required_width_mm(
                     amps, dt_c, cu[t.layer]) if t is not None \

@@ -30,10 +30,11 @@ import geom  # noqa: E402
 
 
 
-def _kcl_body(two: bool) -> str:
+def _kcl_body(two: bool, vias=None) -> str:
     """STUB_BODY plus freewheel diode D5 from +3V3 to SW: one or two 1-via
-    stubs reach its one +3V3 pad, 2.4 mm apart (two clusters)."""
-    vias = ((11.8,), (11.8, 14.2))[two]
+    stubs reach its one +3V3 pad, 2.4 mm apart (two clusters); `vias`
+    (x positions on y = 8) places them elsewhere."""
+    vias = vias or ((11.8,), (11.8, 14.2))[two]
     return STUB_BODY + "".join(f"""  (via (at {x} 8) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "+3V3"))
   (segment (start {x} 8) (end 13 8) (width 0.3) (layer "F.Cu") (net "+3V3"))
 """ for x in vias) + """  (footprint "t:D" (at 13 8)
@@ -436,6 +437,68 @@ def test_kcl_bound_duplicate_and_malformed_entries(kcl_bgs):
                                             {"power": [e]})
         assert {tuple(u["pos"]) for u in facts["unjudged"]
                 if u["refs"] == ["D5"]} == {(11.8, 8.0), (14.2, 8.0)}
+
+
+def test_kcl_bound_zero_negative_or_non_finite_bounds_nothing(kcl_bgs):
+    """N2: an SW current_a of 0 or less is a placeholder (check_irdrop's
+    reading), not 0 A, and NaN or inf is no figure: none bounds D5, so its
+    stubs stay unjudged instead of passing at 0 A or raising."""
+    for bad in (0, -1, "0", float("nan"), float("inf")):
+        vs, facts = check_current.check_net(
+            kcl_bgs[True], STUB_ENTRY,
+            {"power": [{"net": "SW", "current_a": bad}]})
+        assert {tuple(u["pos"]) for u in facts["unjudged"]
+                if u["refs"] == ["D5"]} == {(11.8, 8.0), (14.2, 8.0)}
+        assert not [b for b in facts.get("leaf_branches") or []
+                    if b["loads"] == ["D5"]]
+
+
+def test_same_refs_clusters_far_apart_stay_unpooled(tmp_path_factory):
+    """m4/m6: two 1-via stubs reach D5's one pad, but 6 mm apart they do
+    not tap one local stub (stub_refs' single-place guard), so their vias
+    are not pooled: each is judged alone and one via is short for 0.8 A."""
+    bg = _board(tmp_path_factory, "kclfar", _kcl_body(True, (5.8, 11.8)))
+    vs, facts = check_current.check_net(bg, STUB_ENTRY, KCL_CONS)
+    assert not [b for b in facts.get("leaf_branches") or []
+                if b.get("pooled_vias")]
+    assert sorted(v["pos"][0] for v in vs
+                  if v["kind"] == "insufficient_transition_vias"
+                  and v["pos"][1] == 8.0 and v["required"] == 2) == [5.8, 11.8]
+
+
+# M-b: C2 (470 uF) and R7 (10k 0603, at most a few mA) share U2's old stub
+# off the plane: one via at (12, 5).
+_BULK_AND_R = STUB_BODY.replace(
+    '(property "Reference" "U2" (at 0 0 0))',
+    '(property "Reference" "C2" (at 0 0 0))\n'
+    '    (property "Value" "{cap}" (at 0 0 0))') + """  (footprint "t:R0603" (at 14 5.4)
+    (layer "F.Cu")
+    (property "Reference" "R7" (at 0 0 0))
+    (property "Value" "10k" (at 0 0 0))
+    (pad "1" smd rect (at 0 -0.4) (size 0.6 0.5) (layers "F.Cu") (net "+3V3"))
+    (pad "2" smd rect (at 0 0.4) (size 0.6 0.5) (layers "F.Cu") (net "FB")))
+"""
+
+
+def test_bulk_cap_beside_bounded_part_inside_override_stays_error(
+        tmp_path_factory):
+    """N1: a 470 uF cap sharing its stub with R7 inside a 4 A override is
+    not dropped from the loads (passing at R7's few mA): with no ripple
+    figure for it the override error stays. A 100 nF decoupler there is
+    check_decoupling's, so R7's bound judges the tap and it passes."""
+    ov = dict(STUB_ENTRY, overrides=_ov([12, 5], 4.0))
+    bg = _board(tmp_path_factory, "bulkr7",
+                _BULK_AND_R.replace("{cap}", "470uF"))
+    vs, facts = check_current.check_net(bg, ov)
+    assert _tap(vs, [12.0, 5.0]) == [("error", 8)]
+    assert not [b for b in facts.get("leaf_branches") or []
+                if b["pos"] == [12.0, 5.0]]
+    bg = _board(tmp_path_factory, "decr7",
+                _BULK_AND_R.replace("{cap}", "100nF"))
+    vs, facts = check_current.check_net(bg, ov)
+    assert _tap(vs, [12.0, 5.0]) == []
+    assert [b["loads"] for b in facts["leaf_branches"]
+            if b["pos"] == [12.0, 5.0]] == [["R7"]]
 
 
 def test_plane_missing_is_error(tmp_path_factory):
