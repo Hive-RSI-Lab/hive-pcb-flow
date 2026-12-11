@@ -36,6 +36,11 @@ Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
 Examples:
   schem_layout.py --sch boards/b/kicad/b.kicad_sch               # in place
   schem_layout.py --sch b.kicad_sch --out-dir /tmp/view          # a redrawn copy
+
+--out-dir copies only the sheet, project and lib-table files, not the board's
+../lib. ERC on the copy then shows lib_symbol_issues and footprint_link_issues
+warnings for every part; they come from the copy, not the redraw (the report's
+copy_libs_missing names the paths). Compare ERC errors only, as the gate does.
 """
 from __future__ import annotations
 
@@ -3013,6 +3018,28 @@ def _face_labels(path: Path) -> tuple[int, int]:
     return n, unparsed
 
 
+def unreached_libs(out_dir: Path) -> list[str]:
+    """Project-relative library paths the copy's lib tables name but that
+    are not beside the copy (the board's ../lib is not copied, #1559)."""
+    missing = []
+    for table in ("sym-lib-table", "fp-lib-table"):
+        f = out_dir / table
+        if not f.is_file():
+            continue
+        for uri in re.findall(r'\(uri\s+"?([^")]+)"?\)', f.read_text(encoding="utf-8")):
+            if "${KIPRJMOD}" not in uri:
+                continue
+            rel = uri.replace("${KIPRJMOD}", "").lstrip("/\\")
+            if not (out_dir / rel).exists() and rel not in missing:
+                missing.append(rel)
+    return missing
+
+
+COPY_NOTE = ("the board's project libraries were not copied beside this copy, so "
+             "ERC on it shows lib_symbol_issues and footprint_link_issues warnings "
+             "that the board itself does not have; compare ERC errors only")
+
+
 def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     top = Path(top).resolve()
     if out_dir is not None:
@@ -3027,6 +3054,11 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     errors = erc_errors(top)
     originals = {p: p.read_text(encoding="utf-8") for p in sheet_files(top)}
     report = {"top": str(top), "sheets": {}}
+    if out_dir is not None:
+        missing = unreached_libs(out_dir)
+        if missing:
+            report["copy_libs_missing"] = missing
+            report["copy_note"] = COPY_NOTE
     code = 0
     base = 9000
     for path in sheet_files(top):
