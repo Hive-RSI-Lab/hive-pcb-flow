@@ -44,4 +44,15 @@ Where else it applies: undersized_track inside an override on a plane-fed
 rail is still charged the region current with no stub rescue (same shape,
 not changed here).
 
-Triage: now L2 | target L2 | owner scripts/check_current.py | status done | note override clusters on plane-fed rails get branch/ripple/stub rescues; tests in tests/test_t2_current.py (leaf cap tap inside override passes, unbounded and series taps inside override stay errors; two-net part bounded by KCL with pooled vias, single via short at the bound, no entry stays unjudged)
+Review pass: opening the override to the stub rescues let two silent passes
+in. A cluster whose traced copper reaches no pad (a pour-island stitch, a
+source on an island) has unknown loads, and `_stub_loads(...) or 0.0` had
+turned that into 0 A; inside an override it now keeps the error. A bulk cap
+with no ripple figure inside an override now keeps the error too; only
+decoupling is let off. A KCL bound leans on another net's power entry, so
+it is recorded as `kcl_from` (ref, net, amps): an understated SW entry
+weakens the GND check, and the record shows where. Outside an override, a
+source on an island still passes at 0 A when stub_refs finds no pad (base
+behaviour, not changed here).
+
+Triage: now L2 | target L2 | owner scripts/check_current.py | status done | note override clusters on plane-fed rails get branch/ripple/stub rescues; tests in tests/test_t2_current.py (leaf cap tap inside override passes, unbounded and series taps inside override stay errors; two-net part bounded by KCL with pooled vias, single via short at the bound, no entry stays unjudged; review: pour island and source island inside override stay errors, bulk cap inside override stays error, KCL bound records kcl_from, duplicate and malformed entries)
