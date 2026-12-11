@@ -52,5 +52,5 @@ waivers:
     reason: >-
       Vendor land pattern (GCT USB4105, KiCad stock footprint and the fpgaadc
       copy with shield pads renumbered 1-4), GND pads against the part's own
-      locating pegs. Same case as the MC-311D entry above.
-    issue: fpgaadc bench board 2026-12-02
+      locating pegs. Same case as the MC-311D entry above. Found on the
+      fpgaadc bench board, 2026-12-02.
