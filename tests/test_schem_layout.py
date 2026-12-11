@@ -766,6 +766,32 @@ def test_two_left_pins_that_face_each_other_are_joined_not_labelled_twice():
     assert len(join(_Two("L2", 10), _Two("L3", 18), block=(14, 10))[2]) == 2
 
 
+def test_facing_pins_of_a_labelled_net_are_one_wire_with_one_name():
+    # lumina-par thermal: FAULT is on too many pins across blocks to wire, so
+    # every pin was stubbed and named; two of them faced each other four
+    # pitches apart and each name lay across the other's stub
+    def draw(b):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        net.globals = [("FAULT", "passive")]
+        a = _Two("U1", 10)
+        far = [(_Two(f"X{i}", 60 + 8 * i, y=40), _Two("X", 0).pins[0]) for i in range(6)]
+        net.pins = [(a, a.pins[1]), (b, b.pins[0])] + far
+        sl._stub_labels(dr, net, list(net.pins))
+        return dr, net
+
+    dr, net = draw(_Two("U2", 18))
+    # one wire across the gap, and one FAULT there, not two
+    names = [x for x in dr.labels if 9 <= sl.cell(x["at"])[0] <= 20
+             and 5 <= sl.cell(x["at"])[1] <= 15]
+    assert len(names) == 1
+    assert all(dr.hwires.get((x, 10)) == net.id for x in range(13, 16))
+    assert len(dr.labels) == 7
+    # twin: out of line, each still has a stub and a name
+    dr, net = draw(_Two("U2", 18, y=14))
+    assert len(dr.labels) == 8
+
+
 def test_a_name_across_its_own_nets_riser_gives_way_to_a_wire():
     # rf-plasma rails: two VPA_C_PRE pins a few pitches apart each took a stub
     # and the name; the level one's text, drawn above its wire, ran across the

@@ -1946,6 +1946,15 @@ def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
     return pos(end), turn
 
 
+def _stub_labels(dr: Drawing, net: Net, pins: list) -> None:
+    """Each pin of a labelled net gets a stub and the name, except two that
+    face each other across a short clear run: they are one wire with one
+    name. lumina-par's thermal FAULT pins each kept a stub, and each name
+    lay across the other's stub."""
+    for s, p in _join_facing(dr, net, pins):
+        _stub_label(dr, net, s, p)
+
+
 def _join_facing(dr: Drawing, net: Net, missed: list) -> list:
     """Two pins the router left that face each other across a clear run, as
     two parts in series do, are joined by a straight wire. Each kept a stub
@@ -2432,9 +2441,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
         islands = [g for k, g in by_block.items()
                    if k is not None and len(g) >= 2 and n.id in loop_nets]
         inland = {sp for g in islands for sp in g}
-        for s, p in n.pins:
-            if (s, p) not in inland:
-                _stub_label(dr, n, s, p)
+        _stub_labels(dr, n, [sp for sp in n.pins if sp not in inland])
         _drop_crossed_names(dr, n)
         for g in islands:
             islands_to_route.append((n, g))
