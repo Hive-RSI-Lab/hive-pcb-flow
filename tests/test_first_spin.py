@@ -127,6 +127,30 @@ def test_no_console_and_no_mcu(tmp_path):
     assert "no MCU" in msg
 
 
+def test_native_usb_on_gpio_named_pins_is_a_console(tmp_path):
+    """An ESP32-S3 symbol names its native USB pins GPIO19/GPIO20: the MCU
+    reaches the USB-C connector's D+/D- (D- through a 22R) and has a
+    console (#1581)."""
+    mcu = ("U1", "ESP32-S3-WROOM-1", "Module",
+           {**MCU_PINS, "11": ("/USB_DM", "GPIO19"),
+            "12": ("/USB_DP", "GPIO20")})
+    usb = ("J1", "USB_C_Receptacle", "USB_C",
+           {"A6": ("/USB_DP", "D+"), "B6": ("/USB_DP", "D+"),
+            "A7": ("/CONN_DM", "D-"), "B7": ("/CONN_DM", "D-"),
+            "A1": ("GND", "GND")})
+    r = ("R9", "22", "R_0402", {"1": ("/CONN_DM", ""), "2": ("/USB_DM", "")})
+    base = [b for b in BOARD if b[0] not in ("U1", "U4")]
+    _, rep = run_obs(tmp_path, base + [mcu, usb, r])
+    assert rep["console"]["native_usb"] == ["U1"]
+    assert "no_console" not in {v["check"] for v in rep["violations"]}
+    # the planted fault: the connector wired to nothing on the MCU
+    lone = ("J1", "USB_C_Receptacle", "USB_C",
+            {"A6": ("/J_DP", "D+"), "A7": ("/J_DM", "D-"), "A1": ("GND", "GND")})
+    _, rep = run_obs(tmp_path, base + [mcu, lone])
+    assert rep["console"]["native_usb"] == []
+    assert "no_console" in {v["check"] for v in rep["violations"]}
+
+
 def test_monitor_ic_counts(tmp_path):
     board = BOARD + [("U5", "INA186A1", "SOT-23-6", {
         "1": ("+12V", "IN+"), "2": ("/AMP12", "IN-"), "3": ("+3V3", "VS"),

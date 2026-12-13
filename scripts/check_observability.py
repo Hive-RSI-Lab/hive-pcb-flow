@@ -27,9 +27,11 @@ reference/self-observation.md says what is worth adding and what it costs.
     test_point  only a test point
     unwatched   only pull-ups or nothing: warning status_unwatched
   console       a USB-UART bridge (CH340, CP210x, FT23x, PL2303) or an MCU's
-                own USB D+/D- pins on the board - how a first flash and a
-                provisioning script reach it (warning no_console when the
-                board has an MCU and neither)
+                own USB D+/D- pins on the board, by pin name or by a pin
+                on a USB connector's D+/D- net (straight or through a
+                series resistor: ESP32-S3 names them GPIO19/20) - how a
+                first flash and a provisioning script reach it (warning
+                no_console when the board has an MCU and neither)
 
 Facts: `rails`, `status_pins`, `mcus` (ICs with eight or more GPIO-named
 pins that are not I/O expanders), `expanders`,
@@ -204,6 +206,23 @@ def _gpio_pins(net: str, idx: dict, exclude: str) -> list[str]:
     return out
 
 
+def _usb_reached(board: dict, idx: dict, mcus: set[str],
+                 grounds: set[str]) -> set[str]:
+    """MCUs with a pin on another part's USB D+/D- net, straight or through
+    a series resistor (#1581): an ESP32-C3/S3 symbol names its native USB
+    pins GPIO18/GPIO19, so USB_FN never matches the MCU's own pins."""
+    nets = {p["net"] for c in board["comps"].values() if c["ref"] not in mcus
+            for p in c["pins"].values()
+            if any(USB_FN.match(f) for f in p["fn"])} - grounds
+    for n in list(nets):
+        for c, _pin, _fns in idx.get(n, []):
+            other = _two_pin_other(c, n) if c["kind"] == "R" else None
+            if other and other not in grounds:
+                nets.add(other)
+    return {c["ref"] for n in nets for c, _pin, _fns in idx.get(n, [])
+            if c["ref"] in mcus}
+
+
 def analyze(board: dict, parts: dict, rails: dict,
             nc_pins: list[tuple[str, str, str]]) -> dict:
     idx = _index(board)
@@ -236,7 +255,8 @@ def analyze(board: dict, parts: dict, rails: dict,
                      if _is_ic(c) and BRIDGE_RE.match(_mpn(c, parts)))
     native = sorted({c["ref"] for c in board["comps"].values() if c["ref"] in mcus
                      for p in c["pins"].values()
-                     if any(USB_FN.match(f) for f in p["fn"])})
+                     if any(USB_FN.match(f) for f in p["fn"])}
+                    | _usb_reached(board, idx, set(mcus), grounds))
     return {"rails": rv, "status_pins": st, "mcus": mcus,
             "expanders": expanders,
             "console": {"usb_uart": bridges, "native_usb": native}}
