@@ -153,6 +153,14 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
         "required": {"ref": "str", "max": "num"},
         "optional": {"min": "num", "pins": "str_list", "why": "str"},
     },
+    # netlist_audit rule 41 line_input_headroom (#1572): the highest level
+    # an off-board line input's source sends, judged against an ADC's
+    # full scale
+    "line_inputs": {
+        "required": {"ref": "str"},
+        "optional": {"vrms": "num", "dbv": "num", "dbu": "num",
+                     "pins": "str_list", "why": "str"},
+    },
     "voltage_pairs": {
         "required": {"a": "str", "b": "str", "voltage": "num"},
         "optional": {"why": "str"},

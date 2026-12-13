@@ -437,6 +437,16 @@ Consumers per key (script -> phase):
   // a USB connector are bounded without an entry.
   "interface_levels": [{"ref": "J3", "max": 5.0, "pins": ["2", "3"],
                         "why": "RS-232 receiver side clamps to 5 V"}],
+  // line_inputs (netlist_audit line_input_headroom, #1572): an off-board
+  // line input and the HIGHEST level its source sends (its full-scale
+  // output, not its nominal), as vrms, dbv (dB re 1 Vrms) or dbu (dB re
+  // 0.7746 Vrms). Each listed pin (every pin not on ground without
+  // `pins`) is followed through resistors, capacitors and beads to an
+  // ADC input in reference/adc_inputs.yaml; above its full scale it warns
+  // and suggests a divider. Consumer line out is -10 dBV, pro +4 dBu, a
+  // CD player or DJ controller 2 Vrms.
+  "line_inputs": [{"ref": "J4", "vrms": 2.0,
+                   "why": "line in from a DJ controller"}],
   // voltage_pairs (T2): explicit net-PAIR differential that node voltages
   // cannot express (bridge/AC inputs - two 57 V taps carry 114 V between
   // them). Overrides the derived difference for that pair; a pair declared
