@@ -318,6 +318,19 @@ rules as routing constraints; cite the record id when you apply one.
   run's server. `x()` now starts its own Xvfb with `-displayfd`
   (`bin/xvfb-private`), and benchcorpus does the same: 0 of 390 at 30-60 at
   once, against 23 of 150 before (issue #1037).
+- An edit chain you replay from a base board (ops files or specs applied in
+  order) must never remove copper by uuid or uuid prefix: rip by net, layer
+  and endpoints (or a via's `at`) instead. KiCad gives every track a script
+  creates a fresh uuid on each run, so a later step that removes an earlier
+  step's track by uuid matches nothing on a clean rebuild. route_edit treats
+  an absent removal as a no-op (it lists it as "absent" and exits 0), so the
+  run stays quiet. On a radar board this
+  left a 3V3 track in place and shorted it to a GND pad (DRC 0 -> 3 errors),
+  and it only showed when the whole chain was replayed from the base: replays
+  on the session's own intermediate board kept the old uuid and looked clean.
+  After a replay, compare the rebuilt board with the committed one (tracks,
+  vias and footprints as geometric sets) and treat any absent removal as a
+  failure.
 - Snapshot before plane_repair/route_cleanup (ask via state.py snapshot or
   confirm the orchestrator did). Board copies kept for the design doc go in
   `routing/` named `pre-<step>.kicad_pcb` / `post-<step>.kicad_pcb` (hyphen:
