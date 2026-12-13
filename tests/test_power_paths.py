@@ -681,6 +681,57 @@ def test_mlcc_floor_from_the_regulator_row(tmp_path):
     assert "+1V8" in p["floors"]
 
 
+def _amp_board(tmp_path, caps):
+    """#1567: a TPA3116D2 on USB_VBUS (20 V from USB PD) with these
+    [(value, footprint)] capacitors from PVCC to GND."""
+    board = [("J1", "CONN", "Conn", {"1": ("USB_VBUS", "VBUS"),
+                                     "2": ("GND", "GND")}),
+             ("U1", "TPA3116D2", "HTSSOP-32", {
+                 "18": ("USB_VBUS", "PVCC"), "19": ("USB_VBUS", "PVCC"),
+                 "31": ("USB_VBUS", "PVCC"), "32": ("USB_VBUS", "PVCC"),
+                 "17": ("USB_VBUS", "AVCC"), "9": ("GND", "GND"),
+                 "22": ("GND", "GND")})]
+    board += [(f"C{i}", v, fp, {"1": ("USB_VBUS", ""), "2": ("GND", "")})
+              for i, (v, fp) in enumerate(caps, 1)]
+    return write_net(tmp_path / "amp.net", board)
+
+
+def test_mlcc_class_d_pvcc_bulk_floor(tmp_path):
+    # #1567: the outside amp's PVCC: 2x10u 1206 + 0.47u, 25 V X5R, no
+    # bulk; ~9 uF at 20 V against the datasheet's 100 uF or greater
+    bad = _amp_board(tmp_path, [("10uF 25V X5R", "C_1206_3216Metric")] * 2
+                     + [("0.47uF 25V X5R", "C_0603_1608Metric")])
+    p = _mlcc("--net", bad, "--rail", "USB_VBUS=20")
+    errs = [v for v in p["violations"] if v["kind"] == "rail_c_below_min"]
+    assert errs and errs[0]["severity"] == "error", _kinds(p)
+    assert errs[0]["net"] == "USB_VBUS" and "U1" in errs[0]["refs"]
+    fl = p["floors"]["USB_VBUS"]
+    assert fl["min_c"] == 100e-6 and "TPA3116D2 CBULK" in fl["source"]
+    # the twin: a 220 uF electrolytic (no DC-bias loss) holds it
+    good = _amp_board(tmp_path, [("10uF 25V X5R", "C_1206_3216Metric")] * 2
+                      + [("220uF 35V", "CP_Elec_8x10")])
+    p = _mlcc("--net", good, "--rail", "USB_VBUS=20")
+    assert not _kinds(p, "error") and not _kinds(p, "warning"), _kinds(p)
+
+
+def test_pin_part_missing_class_d_pvcc_bulk(tmp_path):
+    # #1567: netlist_audit judges the same row nominally, summed per net
+    import netlist_audit
+    specs = [r for r in netlist_audit.load_pin_requirements()
+             if r["mpn"] == "TPA3116D2"]
+    assert specs and specs[0]["requires"][0]["bulk"] is True
+
+    def miss(caps):
+        parsed = netlist_audit.parse_netlist(_amp_board(tmp_path, caps))
+        viol, _ = netlist_audit.audit(parsed, {}, None,
+                                      pin_requirements=specs)
+        return [v for v in viol if v["kind"] == "pin_part_missing"]
+    v = miss([("10uF 25V X5R", "C_1206_3216Metric")] * 2)
+    assert v and "below its 100 uF minimum" in v[0]["msg"] and \
+        "mlcc_dcbias judges it derated" in v[0]["msg"]
+    assert not miss([("100uF 35V", "CP_Elec_6.3x7.7")] * 2)
+
+
 def test_mlcc_no_floor_is_not_judged_and_50pct_is_info(tmp_path):
     # an LDO with no pin_requirements row: its rail is not judged; a part
     # under the generic 50 % line with no floor is info, not a warning
