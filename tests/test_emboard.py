@@ -420,7 +420,11 @@ def test_overlapping_thirds_cells_keep_their_lines():
     near = [v for v in ys if 9.0 < v < 11.0]
     assert any(abs(v - (e1 + f / 3)) < 2e-6 for v in near), near
     gaps = [b - a for a, b in zip(near, near[1:])]
-    assert all(min(abs(v - e) for e in (e1, e2)) >= f / 6 - 1e-6 for v in near), near
+    # a line nearer than fine/6 is only the settle line on an edge's metal side (#1555)
+    for v in near:
+        for e in (e1, e2):
+            if abs(v - e) < f / 6 - 1e-6:
+                assert v > e and _metal_fill(ys, e, 1) < 0.4, (v, e, near)
     below = [v for v in ys if v < e1][-1]
     above = [v for v in ys if v > e1][0]
     assert above - below < 1.1 * f, (below, above, gaps)
@@ -437,6 +441,52 @@ def test_a_tight_bunch_of_edges_is_not_left_in_one_wide_cell():
         below, above = [v for v in ys if v < e][-1], [v for v in ys if v > e][0]
         assert above - below <= 1.1 * f, (e, below, above)
     assert all(min(abs(v - e) for e in es) >= f / 6 - 1e-6 for v in ys if 9.5 < v < 11)
+
+
+def _metal_fill(ys, e, side):
+    """The share of the cell around edge e that its metal fills (side +1:
+    metal above e)."""
+    l, r = [v for v in ys if v <= e][-1], [v for v in ys if v > e][0]
+    return ((r - e) if side > 0 else (e - l)) / (r - l)
+
+
+def test_split_keeps_a_fine_quarter_floor_without_min_step():
+    """#1555: with min_step None (as deck() calls it) split() cut a stretch
+    of 2*fine/6, leaving a 0.016 mm cell at fine 0.066 that emvia.mesh_stats
+    refuses (it floors at fine/4)."""
+    f = 0.066
+    for es in ([10.096711, 10.429091, 10.452402], [10.443968, 10.453397, 10.517467, 10.541212]):
+        ys = eb.mesh_axis([10.0, 10.6], [], 0.0, 20.0, f, 0.5, cu_edges=es)
+        least = min(b - a for a, b in zip(ys, ys[1:]))
+        assert least >= f / 4 - 1e-6, (es, least)
+
+
+def test_crowded_thirds_cells_settle_to_a_third_of_metal():
+    """#1555: where two strips' thirds cells overlap, an edge was left in a
+    cell its metal filled 0.5 or more (0.64 here), and the line read wider
+    (eps_eff 4.90 for 4.36). Each edge settles to about a third, and no cell
+    falls under fine/4."""
+    f = 0.066
+    for es, ss in (([10.0, 10.061, 10.346, 10.421], [1, -1, 1, -1]),
+                   ([10.0, 10.061, 10.098, 10.337], [1, -1, 1, -1]),
+                   ([10.0, 10.201, 10.437, 10.488], [1, -1, 1, -1])):
+        cells = [tuple(sorted((e + s * f / 3, e - s * 2 * f / 3))) for e, s in zip(es, ss)]
+        ys = eb.mesh_axis([v for c in cells for v in c], [(9, 11)], 0.0, 20.0, f, 0.5,
+                          edges=cells, cu_edges=es)
+        fills = [_metal_fill(ys, e, s) for e, s in zip(es, ss)]
+        assert max(fills) < 0.5, (es, fills)
+        assert min(b - a for a, b in zip(ys, ys[1:])) >= f / 4 - 1e-6, es
+
+
+def test_a_lone_strip_keeps_its_thirds_cells():
+    """The settle pass leaves an edge already at a third alone."""
+    f = 0.066
+    es, ss = [10.0, 10.3], [1, -1]
+    cells = [tuple(sorted((e + s * f / 3, e - s * 2 * f / 3))) for e, s in zip(es, ss)]
+    ys = eb.mesh_axis([v for c in cells for v in c], [(9, 11)], 0.0, 20.0, f, 0.5, edges=cells, cu_edges=es)
+    for (a, b), e, s in zip(cells, es, ss):
+        assert not [v for v in ys if a + 1e-5 < v < b - 1e-5], e
+        assert abs(_metal_fill(ys, e, s) - 1 / 3) < 1e-3
 
 
 def test_refine_refines_every_axis(tmp_path):
