@@ -836,6 +836,37 @@ def test_two_left_pins_that_face_each_other_are_joined_not_labelled_twice():
     assert len(join(_Two("L2", 10), _Two("L3", 18), block=(14, 10))[2]) == 2
 
 
+def test_facing_pins_of_a_labelled_net_are_one_wire_with_one_name():
+    # lumina-par thermal: FAULT is on too many pins across blocks to wire, so
+    # every pin was stubbed and named; two of them faced each other four
+    # pitches apart and each name lay across the other's stub
+    def draw(b):
+        dr = sl.Drawing(None, 0)
+        net = sl.Net(1)
+        net.globals = [("FAULT", "passive")]
+        a = _Two("U1", 10)
+        far = [(_Two(f"X{i}", 60 + 8 * i, y=40), _Two("X", 0).pins[0]) for i in range(6)]
+        net.pins = [(a, a.pins[1]), (b, b.pins[0])] + far
+        sl._stub_labels(dr, net, list(net.pins))
+        return dr, net
+
+    dr, net = draw(_Two("U2", 18))
+    # one wire across the gap, and one FAULT there, not two
+    names = [x for x in dr.labels if 9 <= sl.cell(x["at"])[0] <= 20
+             and 5 <= sl.cell(x["at"])[1] <= 15]
+    assert len(names) == 1
+    assert all(dr.hwires.get((x, 10)) == net.id for x in range(13, 16))
+    assert len(dr.labels) == 7
+    # and the name kept is off its own wire
+    kept = names[0]
+    d = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}[kept["ang"]]
+    box = sl._name_box(kept["kind"], kept["name"], kept["at"], d)
+    assert sl._on_own_wire(dr, net, kept["kind"], box) == 0
+    # twin: out of line, each still has a stub and a name
+    dr, net = draw(_Two("U2", 18, y=14))
+    assert len(dr.labels) == 8
+
+
 def test_a_name_across_its_own_nets_riser_gives_way_to_a_wire():
     # rf-plasma rails: two VPA_C_PRE pins a few pitches apart each took a stub
     # and the name; the level one's text, drawn above its wire, ran across the
@@ -1036,9 +1067,56 @@ def test_a_straight_stub_does_not_run_one_pitch_under_its_own_wire():
                     else [(x, row) for x in range(10, 30)])
         plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3")
         old = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LOOP_N3", own=False)
-        assert (plan[4] > 0) == beside
-        assert old[4] == 0
-        assert sl._worse_than_old(plan, old) == beside
+        assert plan[4] == 0 and old[4] == 0
+        # beside its wire, it steps off the row on the side away from it
+        # (down, +y), not up across its own line
+        assert (plan[3] == ("rise", 1, plan[3][2]) if beside else plan[3] is None)
+        assert not sl._worse_than_old(plan, old)
+
+
+def test_a_port_name_on_a_pin_wired_along_its_row_steps_off_the_row():
+    # lumina-par drivers: L361 and R365 face each other, one wire joins them,
+    # and the LED3_A port took a stub off L361 along that wire, its own line
+    # through its letters. A clear step off the row costs only the half that
+    # ranks clear stubs, so it now wins over the stub on the wire.
+    pin = sl.Pin("2", "A", "passive", 0, 0, 0, 0, False)
+    dr = sl.Drawing(None, 0)
+    net = sl.Net(1)
+    dr.add_path(net, [(x, 10) for x in range(10, 23)])
+    for x in range(23, 28):
+        dr.blocked[(x, 10)] = "body"        # R365, past the wire's far end
+    plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A")
+    old = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A", own=False)
+    assert plan[3] is not None and plan[3][0] == "rise"
+    assert plan[4] == 0 and sl._whole_hits(plan) == 0
+    assert old[3] is None and old[0] == 0      # the old stub: on the wire
+    assert not sl._worse_than_old(plan, old)
+
+
+def test_a_riser_never_runs_up_its_own_upright_wire():
+    # twin of the step off the row: with its own net's upright wire through
+    # the riser's columns on both sides (a pitch clear of the row), every
+    # riser would run along its own line, so none is taken and the straight
+    # stub stands, without raising
+    pin = sl.Pin("2", "A", "passive", 0, 0, 0, 0, False)
+    dr = sl.Drawing(None, 0)
+    net = sl.Net(1)
+    dr.add_path(net, [(x, 10) for x in range(10, 23)])
+    for x in range(23, 28):
+        dr.blocked[(x, 10)] = "body"
+    for x in (11, 12):
+        dr.add_path(net, [(x, y) for y in range(2, 9)])
+        dr.add_path(net, [(x, y) for y in range(12, 19)])
+    plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A")
+    assert plan[3] is None
+
+
+def test_a_fractional_rise_cost_is_not_dropped_when_plans_are_compared():
+    # a riser's cost comes off by name, not by rounding: a plan with a real
+    # quarter hit on top of its riser is worse than a clean straight stub
+    straight = (0, 3, (13, 10), None, 0)
+    assert not sl._worse_than_old((sl.RISE_COST, 1, (14, 12), ("rise", 1, 2), 0), straight)
+    assert sl._worse_than_old((sl.RISE_COST + 0.25, 1, (14, 12), ("rise", 1, 2), 0), straight)
 
 
 def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
@@ -1652,4 +1730,32 @@ def test_a_label_justify_never_comes_from_its_property():
     text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
             '  (property "Intersheetrefs" "${INTERSHEET_REFS}" (at 0 0 0)\n'
             '    (effects (font (size 1.27 1.27)) (justify left) hide)) (uuid "c"))\n')
-    assert sl.match_label_justify(text) == (text, 0)
+    out, n = sl.match_label_justify(text)
+    # the property's justify is left alone; the label, with none of its own,
+    # gets the one its angle wants
+    assert n == 1
+    assert ('(at 10 40 180) (effects (font (size 1.27 1.27)) (justify right)) '
+            '(fields_autoplaced yes)') in out
+    assert '(justify left) hide)' in out
+    assert sl.match_label_justify(out) == (out, 0)
+
+
+def test_a_label_with_no_justify_gets_the_one_its_angle_wants():
+    # kicad-cli 10 draws effects with no justify centred, half the name back
+    # over its own wire, at any angle; a label with no effects at all draws
+    # from its anchor, so one at 0 or 90 is already as its angle wants
+    text = ('(label "A" (at 10 20 180) (effects (font (size 1.27 1.27))) (uuid "a"))\n'
+            '(label "B" (at 10 30 270) (effects (font (size 1.27 1.27)) hide) (uuid "b"))\n'
+            '(label "C" (at 10 40 0) (effects (font (size 1.27 1.27))) (uuid "c"))\n'
+            '(label "D" (at 10 50 90) (uuid "d"))\n'
+            '(label "E" (at 10 60 180) (uuid "e"))\n'
+            '(label "F" (at 10 70 0) (effects (font (size 1.27 1.27)) (justify bottom)) (uuid "f"))\n')
+    out, n = sl.match_label_justify(text)
+    assert n == 5
+    assert '(at 10 20 180) (effects (font (size 1.27 1.27)) (justify right))' in out
+    assert '(at 10 30 270) (effects (font (size 1.27 1.27)) hide (justify right))' in out
+    assert '(at 10 40 0) (effects (font (size 1.27 1.27)) (justify left))' in out
+    assert '(label "D" (at 10 50 90) (uuid "d"))' in out
+    assert '(at 10 60 180) (effects (font (size 1.27 1.27)) (justify right))' in out
+    assert '(at 10 70 0) (effects (font (size 1.27 1.27)) (justify left bottom))' in out
+    assert sl.match_label_justify(out) == (out, 0)

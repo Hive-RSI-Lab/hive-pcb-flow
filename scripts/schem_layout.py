@@ -1770,11 +1770,27 @@ def _box_cells(box) -> list:
     return [(x, y) for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)]
 
 
+# what a riser or an upright name adds to a stub's hits: it ranks clear stubs
+# against each other, a straight one winning over a turned one as clear
+RISE_COST = 0.5
+
+
+def _whole_hits(plan: tuple) -> float:
+    """A stub plan's hits without the cost of its riser or upright name."""
+    turn = plan[3]
+    if isinstance(turn, tuple) and isinstance(turn[0], str):
+        return plan[0] - RISE_COST
+    return plan[0]
+
+
 def _worse_than_old(plan: tuple, old: tuple) -> bool:
     """Keeping a name off its own wire is worth a longer or turned stub, not
     one that lands the name on other text: the new plan stands only if it
-    clears its own wire and is no worse on everything else."""
-    return plan[4] > 0 or plan[0] > old[0]
+    clears its own wire and is no worse on everything else. Whole hits are
+    compared: the half a riser or an upright name costs only ranks clear
+    stubs against each other, and it kept lumina-par's LED3_A port on the
+    wire it shares with the next part, its own line through its letters."""
+    return plan[4] > 0 or _whole_hits(plan) > _whole_hits(old)
 
 
 def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
@@ -1832,11 +1848,11 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                 hits += 2 * sum(1 for w in way[n:] if _beside_wire(dr, net, w, (sgn, 0)))
                 if hits < best[0] or (hits == best[0] and best[3] is None):
                     best = (hits, n, way[-1], (sgn, 0), mine)
-    if d[1] == 0 and best[0] - best[4] > 0:
+    if d[1] == 0 and best[0] > 0:
         # a level pin in a row of level parts: straight out, its name runs
-        # over the next part's body. Step up or down off the row, then out,
-        # so the name reads level clear of the parts.
-        # (a stub that only runs beside its own wire has its own remedy)
+        # over the next part's body, or, where the pin is wired on along the
+        # row, along that wire. Step up or down off the row, then out, so the
+        # name reads level clear of the parts and of its own line.
         for sgn in (-1, 1):
             for n in (1, 2):
                 for m in (2, 3, 4, 5, 6):
@@ -1846,6 +1862,12 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     top = way[-1]
                     way += [(top[0] + d[0] * i, top[1]) for i in (1, 2)]
                     if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
+                        continue
+                    # a riser up through its own level wire crosses its own
+                    # line, and one up its own upright wire runs along it:
+                    # the side away from that wire is the one to take
+                    if any(dr.hwires.get(w) == net.id for w in way[n:]) or \
+                            any(dr.vwires.get(w) == net.id for w in way[n:n + m]):
                         continue
                     box = _name_box(kind, name, pos(way[-1]), d)
                     mine = _on_own_wire(dr, net, kind, box) if own else 0
@@ -1861,7 +1883,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     hits += 2 * sum(1 for w in way[n:n + m] if _beside_own(dr, net, w, (0, sgn)))
                     hits += sum(1 for w in way[n:n + m] if _past_text(dr, w))
                     # the riser costs a little, so a straight stub as clear wins
-                    hits += 0.5
+                    hits += RISE_COST
                     if hits < best[0]:
                         best = (hits, n, way[-1], ("rise", sgn, m), mine)
     if d[1] == 0 and best[3] is None and _crosses_vwire(dr, net, _name_box(kind, name, pos(best[2]), d)):
@@ -1890,7 +1912,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     # clean one, with a clear cell beside it, wins
                     if hits:
                         continue
-                    hits += 0.5
+                    hits += RISE_COST
                     if hits < best[0]:
                         best = (hits, n, way[-1], ("upright", sgn, m), mine)
     return best
@@ -1947,6 +1969,15 @@ def _draw_stub(dr: Drawing, net: Net, s: Sym, p: Pin, plan: tuple) -> tuple:
         return pos(end), d
     dr.wire(net, corner, pos(end))
     return pos(end), turn
+
+
+def _stub_labels(dr: Drawing, net: Net, pins: list) -> None:
+    """Each pin of a labelled net gets a stub and the name, except two that
+    face each other across a short clear run: they are one wire with one
+    name. lumina-par's thermal FAULT pins each kept a stub, and each name
+    lay across the other's stub."""
+    for s, p in _join_facing(dr, net, pins):
+        _stub_label(dr, net, s, p)
 
 
 def _join_facing(dr: Drawing, net: Net, missed: list) -> list:
@@ -2435,9 +2466,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
         islands = [g for k, g in by_block.items()
                    if k is not None and len(g) >= 2 and n.id in loop_nets]
         inland = {sp for g in islands for sp in g}
-        for s, p in n.pins:
-            if (s, p) not in inland:
-                _stub_label(dr, n, s, p)
+        _stub_labels(dr, n, [sp for sp in n.pins if sp not in inland])
         _drop_crossed_names(dr, n)
         for g in islands:
             islands_to_route.append((n, g))
@@ -3093,8 +3122,9 @@ _JUSTIFY = re.compile(r'\(justify([^()]*)\)')
 
 
 def match_label_justify(text: str) -> tuple[str, int]:
-    """Every label whose justify contradicts its angle gets the justify the
-    angle wants (0 and 90 left, 180 and 270 right), other justify words kept.
+    """Every label whose justify contradicts its angle, or leaves it centred,
+    gets the justify the angle wants (0 and 90 left, 180 and 270 right),
+    other justify words kept.
     kicad-cli draws a label by its justify, so a label at 180 left-justified
     writes its name back over its own wire: pd-trigger-epr's mcu sheet had
     five, four of them lying on other nets' wires."""
@@ -3107,8 +3137,9 @@ def match_label_justify(text: str) -> tuple[str, int]:
         # the label's own effects only, never a property's (a global_label's
         # Intersheetrefs carries a justify of its own)
         prop = text.find("(property", m.end(), end)
-        j = _JUSTIFY.search(text, m.end(), prop if prop >= 0 else end)
-        if not a or not j:
+        own = prop if prop >= 0 else end
+        j = _JUSTIFY.search(text, m.end(), own)
+        if not a:
             continue
         try:
             ang = round(float(a.group(3))) % 360
@@ -3117,9 +3148,25 @@ def match_label_justify(text: str) -> tuple[str, int]:
         if ang not in (0, 90, 180, 270):
             continue
         want = "left" if ang in (0, 90) else "right"
+        if not j:
+            # kicad-cli 10 draws a label with no effects of its own from its
+            # anchor (left), but one whose effects have no justify centred,
+            # half its name back over its wire. Effects get the justify the
+            # angle wants; a bare label at 180 or 270 gets effects of its own
+            e = text.find("(effects", m.end(), own)
+            if e >= 0:
+                ee = _close(text, e)
+                if ee < 0:
+                    continue
+                edits.append((ee - 1, ee - 1, f" (justify {want})"))
+            elif want == "right":
+                edits.append((a.end(), a.end(),
+                              " (effects (font (size 1.27 1.27)) (justify right))"))
+            continue
         words = j.group(1).split()
         have = [w for w in words if w in ("left", "right")]
-        if have == [want] or (not have and want == "left"):
+        # a justify with neither word (bottom, say) is centred across
+        if have == [want]:
             continue
         rest = [w for w in words if w not in ("left", "right")]
         edits.append((j.start(), j.end(), f"(justify {' '.join([want, *rest])})"))
