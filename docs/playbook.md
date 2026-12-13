@@ -524,21 +524,22 @@ overrule its inputs, never silently downgrade):
 | sonnet/medium | librarian, fixer (silk/sch/parts/fab), placement (backward-edge re-spawn) |
 | inline-default | board-setup, ordering, dfm (spawn = exception path) |
 
-The tiers name Claude models because that's what upstream measured. A helper
+The tiers name Claude models because that's what upstream measured; the
+opus/max and opus/xhigh rows and schematic-block were measured on Fable and
+hold that tier's Opus substitution, not an Opus measurement. A helper
 runs on whatever model the Hive routes it to, or your harness lets you pick,
 so read a tier as how much reasoning the role needs: ask for that model when
 you can choose, and record what it actually ran on with `state.py spawn
 --model`.
 
-Fable is your call per spawn, not a tier. The router, learner, architect,
-placement, the reviewers, doubter, requirements-analyst and researcher had
-Fable tiers until 2026-12-13; they now default to Opus at the effort above. Give one
-spawn Fable when you judge that spawn needs it (an Opus attempt at the same
-step on this board fell short, or it is the board's hardest call) and say why
-in the ledger: `state.py spawn --model fable --note "..."`. No role requires
-Fable and none forbids it. It costs about 2.5x Opus per token
-(reference/model_prices.yaml): Fable given to every reviewer by habit
-spends a large share of a run's usage there.
+Fable is your call per spawn, not a tier. Give a spawn Fable when you judge
+it needs it (for example, an Opus attempt at the same step on this board fell
+short, or it is the board's hardest call) and say why in the ledger:
+`state.py spawn --role .. --model fable --phase .. --note "why"`. Fable one
+effort step below a row's Opus effort counts as that row (fable/high for an
+opus/xhigh role). No role requires Fable and none forbids it. Its input and
+output rates are 2.5x Opus's (reference/model_prices.yaml): Fable given to
+every reviewer by habit spends a large share of a run's usage there.
 
 Model availability: if a tier's model is unavailable to the session, substitute
 the nearest available model one effort step UP and record the substitution in
