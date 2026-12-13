@@ -28,8 +28,6 @@ output ASCII.
   "why", "source"}], "layout_notes": [...], "errata": [...]}`.
 
 ## Rules
-- Budget: about 15 tool calls. Search, read the top hits, write. A fact you cannot
-  settle in budget goes under OPEN for the architect; never fetch whole datasheets here.
 - Never copy schematic/board files into the project (schematic agents design
   from datasheet JSON + decisions); an uncited decision is an opinion - mark
   it as such or drop it.

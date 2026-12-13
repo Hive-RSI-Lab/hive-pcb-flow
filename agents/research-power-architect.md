@@ -31,8 +31,6 @@ output ASCII.
   entries>], "thermal_constraints": [<thermal entries, if any>]}`.
 
 ## Rules
-- Budget: about 15 tool calls. Search, read the top hits, write. A fact you cannot
-  settle in budget goes under OPEN for the architect; never fetch whole datasheets here.
 - Net names: bare power-net convention (`+3V3`, `+5V`, `GND`, `VBUS`).
 - Every current number traceable to a consumer estimate; no bare totals.
 - Paralleling SPREADS heat, it does not reduce loss: N parallel inductors of

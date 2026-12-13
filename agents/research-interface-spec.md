@@ -33,8 +33,6 @@ output ASCII.
   [...], "voltages": [...], "notes": [...]}` using EXACT schema shapes.
 
 ## Rules
-- Budget: about 15 tool calls. Search, read the top hits, write. A fact you cannot
-  settle in budget goes under OPEN for the architect; never fetch whole datasheets here.
 - Every number carries a source. A constraint you cannot source gets a
   conservative default AND an `ASSUMED` marker in the md.
 - No keys outside the schema (prose goes in `notes`). Validate before you

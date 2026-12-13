@@ -26,10 +26,10 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 - **P1 Research** (parallel): from the requirements pick the roster -
   `research-component-scout` (per major function), `research-reference-design`
   (per novel block), `research-interface-spec` (per standards-bound interface),
-  `research-power-architect` (always, unless trivially powered). Summaries only, ~15 tool calls each.
-- **P2 Architecture**: spawn `architect` (~25 tool calls; conflicts by its rule); record its decisions
-  (`state.py decision`). **P2 exit = coverage (U13)**: `knowledge.py --coverage --workspace <ws>
-  --phase P2 --out log/coverage-P2.json` (blocks[] carry `operating_point`; an undeclared dim keeps a record
+  `research-power-architect` (always, unless trivially powered). Summaries only.
+- **P2 Architecture**: spawn `architect`; record its decisions (`state.py decision`). **P2
+  exit = coverage (U13)**: `knowledge.py --coverage --workspace <ws> --phase P2 --out
+  log/coverage-P2.json` (blocks[] carry `operating_point`; an undeclared dim keeps a record
   `provisional`). On a `mapping_request` spawn `coverage-mapper` (schema-forced
   record->slot->class edges, no verdicts), re-run with `--mapping <its file>` (sha logged).
   Exit 1 = gap slots = research launches AUTOMATICALLY (owner ruling; mechanics: the
