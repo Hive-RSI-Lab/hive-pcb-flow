@@ -1760,6 +1760,19 @@ def _box_cells(box) -> list:
     return [(x, y) for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)]
 
 
+# what a riser or an upright name adds to a stub's hits: it ranks clear stubs
+# against each other, a straight one winning over a turned one as clear
+RISE_COST = 0.5
+
+
+def _whole_hits(plan: tuple) -> float:
+    """A stub plan's hits without the cost of its riser or upright name."""
+    turn = plan[3]
+    if isinstance(turn, tuple) and isinstance(turn[0], str):
+        return plan[0] - RISE_COST
+    return plan[0]
+
+
 def _worse_than_old(plan: tuple, old: tuple) -> bool:
     """Keeping a name off its own wire is worth a longer or turned stub, not
     one that lands the name on other text: the new plan stands only if it
@@ -1767,7 +1780,7 @@ def _worse_than_old(plan: tuple, old: tuple) -> bool:
     compared: the half a riser or an upright name costs only ranks clear
     stubs against each other, and it kept lumina-par's LED3_A port on the
     wire it shares with the next part, its own line through its letters."""
-    return plan[4] > 0 or int(plan[0]) > int(old[0])
+    return plan[4] > 0 or _whole_hits(plan) > _whole_hits(old)
 
 
 def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
@@ -1841,8 +1854,10 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     if not all(_clear_for(dr, net, w) and w not in dr.blocked for w in way):
                         continue
                     # a riser up through its own level wire crosses its own
-                    # line: the side away from that wire is the one to take
-                    if any(dr.hwires.get(w) == net.id for w in way[n:]):
+                    # line, and one up its own upright wire runs along it:
+                    # the side away from that wire is the one to take
+                    if any(dr.hwires.get(w) == net.id for w in way[n:]) or \
+                            any(dr.vwires.get(w) == net.id for w in way[n:n + m]):
                         continue
                     box = _name_box(kind, name, pos(way[-1]), d)
                     mine = _on_own_wire(dr, net, kind, box) if own else 0
@@ -1858,7 +1873,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     hits += 2 * sum(1 for w in way[n:n + m] if _beside_own(dr, net, w, (0, sgn)))
                     hits += sum(1 for w in way[n:n + m] if _past_text(dr, w))
                     # the riser costs a little, so a straight stub as clear wins
-                    hits += 0.5
+                    hits += RISE_COST
                     if hits < best[0]:
                         best = (hits, n, way[-1], ("rise", sgn, m), mine)
     if d[1] == 0 and best[3] is None and _crosses_vwire(dr, net, _name_box(kind, name, pos(best[2]), d)):
@@ -1887,7 +1902,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     # clean one, with a clear cell beside it, wins
                     if hits:
                         continue
-                    hits += 0.5
+                    hits += RISE_COST
                     if hits < best[0]:
                         best = (hits, n, way[-1], ("upright", sgn, m), mine)
     return best
@@ -3082,8 +3097,9 @@ _JUSTIFY = re.compile(r'\(justify([^()]*)\)')
 
 
 def match_label_justify(text: str) -> tuple[str, int]:
-    """Every label whose justify contradicts its angle gets the justify the
-    angle wants (0 and 90 left, 180 and 270 right), other justify words kept.
+    """Every label whose justify contradicts its angle, or leaves it centred,
+    gets the justify the angle wants (0 and 90 left, 180 and 270 right),
+    other justify words kept.
     kicad-cli draws a label by its justify, so a label at 180 left-justified
     writes its name back over its own wire: pd-trigger-epr's mcu sheet had
     five, four of them lying on other nets' wires."""
@@ -3108,23 +3124,24 @@ def match_label_justify(text: str) -> tuple[str, int]:
             continue
         want = "left" if ang in (0, 90) else "right"
         if not j:
-            # no justify reads as left: one at 180 or 270 gets "right" added,
-            # into its own effects, or effects of its own after its (at)
-            if want == "left":
-                continue
+            # kicad-cli 10 draws a label with no effects of its own from its
+            # anchor (left), but one whose effects have no justify centred,
+            # half its name back over its wire. Effects get the justify the
+            # angle wants; a bare label at 180 or 270 gets effects of its own
             e = text.find("(effects", m.end(), own)
             if e >= 0:
                 ee = _close(text, e)
                 if ee < 0:
                     continue
-                edits.append((ee - 1, ee - 1, " (justify right)"))
-            else:
+                edits.append((ee - 1, ee - 1, f" (justify {want})"))
+            elif want == "right":
                 edits.append((a.end(), a.end(),
                               " (effects (font (size 1.27 1.27)) (justify right))"))
             continue
         words = j.group(1).split()
         have = [w for w in words if w in ("left", "right")]
-        if have == [want] or (not have and want == "left"):
+        # a justify with neither word (bottom, say) is centred across
+        if have == [want]:
             continue
         rest = [w for w in words if w not in ("left", "right")]
         edits.append((j.start(), j.end(), f"(justify {' '.join([want, *rest])})"))

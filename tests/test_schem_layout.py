@@ -787,6 +787,11 @@ def test_facing_pins_of_a_labelled_net_are_one_wire_with_one_name():
     assert len(names) == 1
     assert all(dr.hwires.get((x, 10)) == net.id for x in range(13, 16))
     assert len(dr.labels) == 7
+    # and the name kept is off its own wire
+    kept = names[0]
+    d = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}[kept["ang"]]
+    box = sl._name_box(kept["kind"], kept["name"], kept["at"], d)
+    assert sl._on_own_wire(dr, net, kept["kind"], box) == 0
     # twin: out of line, each still has a stub and a name
     dr, net = draw(_Two("U2", 18, y=14))
     assert len(dr.labels) == 8
@@ -1013,9 +1018,35 @@ def test_a_port_name_on_a_pin_wired_along_its_row_steps_off_the_row():
     plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A")
     old = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A", own=False)
     assert plan[3] is not None and plan[3][0] == "rise"
-    assert plan[4] == 0 and int(plan[0]) == 0
+    assert plan[4] == 0 and sl._whole_hits(plan) == 0
     assert old[3] is None and old[0] == 0      # the old stub: on the wire
     assert not sl._worse_than_old(plan, old)
+
+
+def test_a_riser_never_runs_up_its_own_upright_wire():
+    # twin of the step off the row: with its own net's upright wire through
+    # the riser's columns on both sides (a pitch clear of the row), every
+    # riser would run along its own line, so none is taken and the straight
+    # stub stands, without raising
+    pin = sl.Pin("2", "A", "passive", 0, 0, 0, 0, False)
+    dr = sl.Drawing(None, 0)
+    net = sl.Net(1)
+    dr.add_path(net, [(x, 10) for x in range(10, 23)])
+    for x in range(23, 28):
+        dr.blocked[(x, 10)] = "body"
+    for x in (11, 12):
+        dr.add_path(net, [(x, y) for y in range(2, 9)])
+        dr.add_path(net, [(x, y) for y in range(12, 19)])
+    plan = sl._plan_stub(dr, net, _OnePin(), pin, "hierarchical_label", "LED3_A")
+    assert plan[3] is None
+
+
+def test_a_fractional_rise_cost_is_not_dropped_when_plans_are_compared():
+    # a riser's cost comes off by name, not by rounding: a plan with a real
+    # quarter hit on top of its riser is worse than a clean straight stub
+    straight = (0, 3, (13, 10), None, 0)
+    assert not sl._worse_than_old((sl.RISE_COST, 1, (14, 12), ("rise", 1, 2), 0), straight)
+    assert sl._worse_than_old((sl.RISE_COST + 0.25, 1, (14, 12), ("rise", 1, 2), 0), straight)
 
 
 def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
@@ -1639,17 +1670,22 @@ def test_a_label_justify_never_comes_from_its_property():
     assert sl.match_label_justify(out) == (out, 0)
 
 
-def test_a_label_with_no_justify_at_180_or_270_gets_right():
-    # no justify reads as left, so one at 180 or 270 wrote its name back
-    # over its own wire; one at 0 or 90 is already as its angle wants
+def test_a_label_with_no_justify_gets_the_one_its_angle_wants():
+    # kicad-cli 10 draws effects with no justify centred, half the name back
+    # over its own wire, at any angle; a label with no effects at all draws
+    # from its anchor, so one at 0 or 90 is already as its angle wants
     text = ('(label "A" (at 10 20 180) (effects (font (size 1.27 1.27))) (uuid "a"))\n'
             '(label "B" (at 10 30 270) (effects (font (size 1.27 1.27)) hide) (uuid "b"))\n'
             '(label "C" (at 10 40 0) (effects (font (size 1.27 1.27))) (uuid "c"))\n'
-            '(label "D" (at 10 50 90) (uuid "d"))\n')
+            '(label "D" (at 10 50 90) (uuid "d"))\n'
+            '(label "E" (at 10 60 180) (uuid "e"))\n'
+            '(label "F" (at 10 70 0) (effects (font (size 1.27 1.27)) (justify bottom)) (uuid "f"))\n')
     out, n = sl.match_label_justify(text)
-    assert n == 2
+    assert n == 5
     assert '(at 10 20 180) (effects (font (size 1.27 1.27)) (justify right))' in out
     assert '(at 10 30 270) (effects (font (size 1.27 1.27)) hide (justify right))' in out
-    assert '(label "C" (at 10 40 0) (effects (font (size 1.27 1.27))) (uuid "c"))' in out
+    assert '(at 10 40 0) (effects (font (size 1.27 1.27)) (justify left))' in out
     assert '(label "D" (at 10 50 90) (uuid "d"))' in out
+    assert '(at 10 60 180) (effects (font (size 1.27 1.27)) (justify right))' in out
+    assert '(at 10 70 0) (effects (font (size 1.27 1.27)) (justify left bottom))' in out
     assert sl.match_label_justify(out) == (out, 0)
