@@ -13,8 +13,10 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from shapely.geometry import LineString
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -25,6 +27,7 @@ import env  # noqa: E402
 import geom  # noqa: E402
 import place_edit  # noqa: E402
 import route_edit  # noqa: E402
+import teardroplib as tdl  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
 PD_DIR = REPO / "tests" / "fixtures" / "stages" / "pd_trigger" / "route"
@@ -93,7 +96,7 @@ def test_place_edit_validates_pad_and_dnp():
         {"op": "set_dnp", "ref": "R1", "dnp": True}]}
     assert len(place_edit.validate_ops(ok)) == 3
     for op, msg in (({"op": "set_pad", "ref": "R1", "pad": "1"},
-                     "needs net, size and/or zone_connection"),
+                     "needs one of net, size, zone_connection"),
                     ({"op": "set_pad", "ref": "R1", "pad": 1, "net": "A"},
                      "pad must be"),
                     ({"op": "set_pad", "ref": "R1", "pad": "1", "size": 0},
@@ -366,6 +369,108 @@ def test_route_edit_eco2_apply(kicad, pd):
     assert len(after.vias_of(net="/CFG1")) == len(before.vias_of(net="/CFG1"))
 
 
+
+# ------------------------------------- set_point, public (#1140: part_repair
+# cuts a dead tail back with it, so its replay file carries it)
+
+@pytest.mark.parametrize("op, msg", [
+    ({"op": "set_point", "uuid": "u", "which": "mid", "to": [1, 1]},
+     "which must be start, end or at"),
+    ({"op": "set_point", "uuid": "u", "which": "end", "to": "x"},
+     "to must be"),
+    ({"op": "set_point", "uuid": "u", "to": [1, 1]}, r"missing \['which'\]"),
+    ({"op": "set_point", "uuid": "", "which": "at", "to": [1, 1]},
+     "uuid must be"),
+])
+def test_validate_refuses_set_point(op, msg):
+    with pytest.raises(CheckError, match=msg):
+        _v(op)
+
+
+def test_resolve_set_point_checks_the_item(bg):
+    stub = next(t for t in bg.tracks_of(net="/CFG3")
+                if t.uuid.startswith(CFG3_STUB))
+    via = next(v for v in bg.vias_of(net="/CC1") if v.uuid)
+    ok = [{"op": "set_point", "uuid": stub.uuid, "which": "end",
+           "to": [33.25, 30.6432]},
+          {"op": "set_point", "uuid": via.uuid, "which": "at",
+           "to": [22.0, 39.2]}]
+    flat, spans = route_edit.resolve_ops(bg, _v(*ok))
+    assert flat == ok and spans == [[0], [1]]
+    for op, msg in (({**ok[0], "which": "at"}, "which at on a track"),
+                    ({**ok[1], "which": "start"}, "which start on a via"),
+                    ({**ok[0], "uuid": "nope"}, "no track or via nope")):
+        with pytest.raises(CheckError, match=msg):
+            route_edit.resolve_ops(bg, _v(op))
+    # an arc's end moved would bend it through its old mid point
+    arc = SimpleNamespace(uuid="a1",
+                          shape=LineString([(0, 0), (1, 1), (2, 0)]))
+    fake = SimpleNamespace(vias_of=lambda: [], tracks_of=lambda: [arc])
+    with pytest.raises(CheckError, match="is an arc"):
+        route_edit.resolve_ops(fake, _v({"op": "set_point", "uuid": "a1",
+                                         "which": "end", "to": [2, 1]}))
+
+
+def test_route_edit_set_point_applies_and_replays(kicad, pd, tmp_path):
+    """A track's end moves and its uuid stays; an ops file carries the op
+    (the CLI validates it as part_repair's replay does), and a re-run
+    finds it done."""
+    before = geom.BoardGeom.from_file(pd)
+    stub = next(t for t in before.tracks_of(net="/CFG3")
+                if t.uuid.startswith(CFG3_STUB))
+    a, b = list(stub.shape.coords)
+    mid = [round((a[0] + b[0]) / 2, 4), round((a[1] + b[1]) / 2, 4)]
+    f = tmp_path / "cut.route_edit.json"
+    f.write_text(json.dumps({"version": 1, "ops": [
+        {"op": "set_point", "uuid": stub.uuid, "which": "end", "to": mid}]}))
+    for want in ("changed", "exists"):
+        payload, _ = route_edit.run(["--pcb", str(pd), "--ops", str(f)])
+        assert [r["status"] for r in payload["results"]] == [want]
+        got = next(t for t in geom.BoardGeom.from_file(pd).tracks_of()
+                   if t.uuid == stub.uuid)
+        ends = list(got.shape.coords)
+        assert len(ends) == 2 and all(
+            abs(p - q) < 1e-6 for e, w in zip(ends, (a, mid))
+            for p, q in zip(e, w))
+
+
+def test_add_on_an_item_removed_in_the_same_list(kicad, pd, tmp_path):
+    """A via and a track the list removes, and adds again on the same spot
+    (part_repair's push rips a via the route then lays there again): the
+    adds make new items and the run verifies, whichever comes first. The
+    adds used to answer "exists" off the item the removal pass then took,
+    so _verify rolled the run back. A re-run finds both done."""
+    before = geom.BoardGeom.from_file(pd)
+    via = next(v for v in before.vias_of(net="/CC1")
+               if abs(v.at[0] - CC1_VIA[0]) < 1e-3
+               and abs(v.at[1] - CC1_VIA[1]) < 1e-3)
+    stub = next(t for t in before.tracks_of(net="/CFG3")
+                if t.uuid.startswith(CFG3_STUB))
+    a, b = list(stub.shape.coords)
+    ops = [{"op": "remove", "uuid": via.uuid},
+           {"op": "add_via", "at": list(via.at), "size": via.diameter,
+            "drill": via.drill, "net": "/CC1"},
+           {"op": "add_track", "start": list(a), "end": list(b),
+            "width": stub.width, "layer": stub.layer, "net": "/CFG3"},
+           {"op": "remove", "uuid": stub.uuid}]
+    f = tmp_path / "again.route_edit.json"
+    f.write_text(json.dumps({"version": 1, "ops": ops}))
+    for want in (["removed", "added", "added", "removed"],
+                 ["absent", "exists", "exists", "absent"]):
+        payload, _ = route_edit.run(["--pcb", str(pd), "--ops", str(f)])
+        assert [r["status"] for r in payload["results"]] == want
+        text = pd.read_text(encoding="utf-8")
+        assert via.uuid not in text and stub.uuid not in text
+        after = geom.BoardGeom.from_file(pd)
+        assert len(after.vias_of(net="/CC1")) \
+            == len(before.vias_of(net="/CC1"))
+        assert len([v for v in after.vias_of(net="/CC1")
+                    if abs(v.at[0] - via.at[0]) < 1e-3
+                    and abs(v.at[1] - via.at[1]) < 1e-3]) == 1
+        assert len(after.tracks_of(net="/CFG3")) \
+            == len(before.tracks_of(net="/CFG3"))
+
+
 def test_place_edit_silk_clear_region(kicad, pd):
     """silk_clear with a region takes only the silk lying inside it
     (silk_rm.py: one end of U16's body outline)."""
@@ -419,6 +524,46 @@ def test_resolve_fill_vias_picks_vias_only(bg):
     assert {flat[j]["filled"] for j in spans[1]} == {False}
 
 
+# ------------------------------------------------------------ teardrops (#1138)
+
+_VIA = {"op": "add_via", "at": [1, 1], "size": 0.6, "drill": 0.3, "net": "A"}
+
+
+@pytest.mark.parametrize("td, msg", [
+    ([0.5], "must be an object"),
+    ({"length": 0.5}, "unknown keys"),
+    ({"curved": "yes"}, "must be true or"),
+    ({"two_tracks": 1}, "must be true or"),
+    ({"length_ratio": -0.1}, "non-negative"),
+    ({"max_length_mm": -1}, "non-negative"),
+    ({"width_ratio": True}, "non-negative"),
+    ({"filter_ratio": "0.9"}, "non-negative"),
+    ({"max_width_mm": float("inf")}, "non-negative"),
+])
+def test_validate_refuses_teardrops(td, msg):
+    with pytest.raises(CheckError, match=msg):
+        _v(dict(_VIA, teardrops=td))
+
+
+def test_validate_takes_a_zero_teardrop_setting():
+    """KiCad keeps a zero (max_length 0 sets no cap, max_width 0 makes no
+    drop), and part_repair copies a removed via's settings as they are."""
+    td = {"length_ratio": 0, "max_length_mm": 0.0, "max_width_mm": 0}
+    assert _v(dict(_VIA, teardrops=td))[0]["teardrops"] == td
+
+
+def test_resolve_passes_only_the_teardrop_keys_given(bg):
+    """The worker merges the keys onto a via already there and fills the
+    defaults only for a new one (#1138): a key filled in here would reset
+    that via's own setting."""
+    flat, _ = route_edit.resolve_ops(bg, _v(
+        dict(_VIA, teardrops={"length_ratio": 0.6, "curved": True}),
+        dict(_VIA, teardrops={}), _VIA))
+    assert flat[0]["teardrops"] == {"length_ratio": 0.6, "curved": True}
+    assert flat[1]["teardrops"] == {}
+    assert "teardrops" not in flat[2]
+
+
 def test_route_edit_fill_vias_apply(kicad, pd):
     """Per-via filling + capping (IPC-4761 Type VII): check_wicking's reader
     (which fab_export.via_fill_facts reuses) sees exactly those vias filled,
@@ -439,3 +584,183 @@ def test_route_edit_fill_vias_apply(kicad, pd):
     route_edit.run(["--pcb", str(pd), "--op",
                     '{"op": "fill_vias", "net": "/CC1", "filled": false}'])
     assert all(v == (False, False) for v in route_edit._via_fills(pd).values())
+
+
+# ------------------------------------------------------------ fill_vias on a via the list adds (#1147)
+
+# a GND stitching via in the pour (KiCad gives a lone via there the pour's
+# net on save, whatever it was added on)
+_NEW = {"op": "add_via", "at": [36.0, 47.0], "size": 0.6, "drill": 0.3,
+        "net": "GND"}
+
+
+def test_resolve_fill_vias_takes_a_via_added_before_it(bg):
+    """Planted: the add_via before a fill_vias that picks its spot is
+    added filled, and the fill's span names it."""
+    flat, spans = route_edit.resolve_ops(bg, _v(
+        _NEW, {"op": "fill_vias", "at": [36.0, 47.0]}))
+    assert flat[0]["filled"] is True and spans[1][0] == 0
+    assert [flat[j]["op"] for j in spans[1]] == ["add_via"]
+    # by net: the board's GND vias and the new one; filled: false too
+    flat, spans = route_edit.resolve_ops(bg, _v(
+        _NEW, {"op": "fill_vias", "net": "GND", "filled": False}))
+    assert flat[0]["filled"] is False
+    assert [flat[j]["op"] for j in spans[1]] == ["add_via"] + \
+        ["set_via_fill"] * len(bg.vias_of(net="GND"))
+    # a route's via is picked the same way
+    routed = [{"op": "add_via", "at": [30.0, 40.0], "size": 0.6,
+               "drill": 0.3, "net": "/CC1"}]
+    assert route_edit._added_vias(bg, {"kind": "via", "net": "/CC1"},
+                                  routed) == [0]
+
+
+def test_resolve_fill_vias_twins_stay_quiet(bg):
+    """Twins: a fill_vias before the add_via, one that picks elsewhere, one
+    by uuid_prefix (a new via has none yet), another net: no filled key; a
+    via an earlier rip removed is not filled (the worker would refuse
+    its uuid)."""
+    for fill in ({"op": "fill_vias", "at": [10.0, 10.0]},
+                 {"op": "fill_vias", "net": "/CC2"},
+                 {"op": "fill_vias", "uuid_prefix": "82e1b972"}):
+        flat, spans = route_edit.resolve_ops(bg, _v(_NEW, fill))
+        assert "filled" not in flat[0] and 0 not in spans[1]
+    flat, _ = route_edit.resolve_ops(bg, _v(
+        {"op": "fill_vias", "at": [36.0, 47.0]}, _NEW))
+    assert flat == [dict(_NEW)]
+    via = bg.vias_of(net="/CC1")[0]
+    flat, spans = route_edit.resolve_ops(bg, _v(
+        {"op": "rip", "uuid_prefix": via.uuid[:8]},
+        {"op": "fill_vias", "net": "/CC1"}))
+    assert via.uuid not in {flat[j]["uuid"] for j in spans[1]}
+    assert len(spans[1]) == len(bg.vias_of(net="/CC1")) - 1
+
+
+def test_validate_add_via_filled():
+    assert _v(dict(_VIA, filled=True))[0]["filled"] is True
+    with pytest.raises(CheckError, match="filled must be"):
+        _v(dict(_VIA, filled="yes"))
+
+
+def test_verify_catches_an_added_via_left_open(pd):
+    """Mutant: a worker that drops the filled key on add_via leaves the via
+    open; verify names it, so the edit rolls back."""
+    via = geom.BoardGeom.from_file(pd).vias_of(net="/CC1")[0]
+    op = {"op": "add_via", "at": list(via.at), "size": via.diameter,
+          "drill": via.drill, "net": "/CC1"}
+    assert route_edit._verify(pd, [op]) == []
+    assert route_edit._verify(pd, [dict(op, filled=False)]) == []
+    probs = route_edit._verify(pd, [dict(op, filled=True)])
+    assert len(probs) == 1 and "filling/capping not True" in probs[0]
+
+
+def test_route_edit_fill_vias_on_added_via_apply(kicad, pd):
+    """Planted end to end: one list adds a via and fills it; a re-run
+    finds it there and filled. Twins: a via added with no fill in the
+    list stays open, and an add_via on a via already there takes the fill
+    (filled: "set")."""
+    payload, _ = route_edit.run(["--pcb", str(pd), "--op", json.dumps(
+        [_NEW, {"op": "fill_vias", "at": [36.0, 47.0]}])])
+    add, fill = payload["results"]
+    assert add["status"] == "added" and "warnings" not in payload
+    assert fill["status"] == "filled" and fill["count"] == 1
+    assert fill["uuids"] == [add["uuid"]] and fill["segments"] == ["changed"]
+    fills = route_edit._via_fills(pd)
+    assert fills[add["uuid"]] == (True, True)
+    assert sum(f == (True, True) for f in fills.values()) == 1
+    again, _ = route_edit.run(["--pcb", str(pd), "--op", json.dumps(
+        [_NEW, {"op": "fill_vias", "at": [36.0, 47.0]}])])
+    assert again["results"][0]["status"] == "exists"
+    assert again["results"][1] == {"op": "fill_vias", "count": 1,
+                                   "status": "exists", "uuids": [None],
+                                   "segments": ["exists"]}
+    # twin: no fill in the list
+    open_ = dict(_NEW, at=[40.0, 48.0])
+    r, _ = route_edit.run(["--pcb", str(pd), "--op", json.dumps(open_)])
+    assert route_edit._via_fills(pd)[r["results"][0]["uuid"]] \
+        == (False, False)
+    # the via already there, filled by a fill_vias after its add_via
+    r, _ = route_edit.run(["--pcb", str(pd), "--op", json.dumps(
+        [open_, {"op": "fill_vias", "at": [40.0, 48.0]}])])
+    assert r["results"][0] == {"op": "add_via", "status": "exists",
+                               "filled": "set"}
+    assert r["results"][1]["segments"] == ["changed"]
+
+
+def test_route_edit_fill_vias_picking_nothing_warns(kicad, pd, capsys):
+    """A fill_vias that picks no via is not silent any more (#1147): its
+    result and the report carry a warning; one that picks a via has
+    none."""
+    payload, _ = route_edit.run(["--pcb", str(pd), "--op",
+                                 '{"op": "fill_vias", "at": [10, 10]}'])
+    r = payload["results"][0]
+    assert r["status"] == "absent" and r["count"] == 0
+    assert "selected no via" in r["warning"]
+    assert payload["warnings"] == [
+        "ops[0] (fill_vias): selected no via: nothing filled"]
+    assert "selected no via" in capsys.readouterr().err
+    payload, _ = route_edit.run(["--pcb", str(pd), "--op",
+                                 '{"op": "fill_vias", "net": "/CC1"}'])
+    assert "warning" not in payload["results"][0]
+    assert "warnings" not in payload
+
+
+# ------------------------------------------------------------ width (#853)
+# rip a too-thin reroute and keep the net's vias: the selector that replaces
+# the boards' kicad/gen/ripnet_width.py stand-in (tracks <= MAX_WIDTH_MM)
+
+@pytest.mark.parametrize("op, msg", [
+    ({"op": "rip", "net": "A", "max_width": 0}, "max_width must be a pos"),
+    ({"op": "rip", "net": "A", "min_width": -0.1}, "min_width must be a pos"),
+    ({"op": "rip", "net": "A", "max_width": "0.2"}, "max_width must be"),
+    ({"op": "rip", "net": "A", "max_width": True}, "max_width must be"),
+    ({"op": "rip", "net": "A", "min_width": 0.3, "max_width": 0.2},
+     "min_width is over max_width"),
+    ({"op": "rip", "net": "A", "kind": "via", "max_width": 0.2},
+     "never vias"),
+    ({"op": "fill_vias", "net": "A", "max_width": 0.2}, "never vias"),
+])
+def test_validate_refuses_width(op, msg):
+    with pytest.raises(CheckError, match=msg):
+        _v(op)
+
+
+def test_select_max_width_takes_thin_tracks_and_keeps_vias(bg):
+    # the fault: on main a width bound is an unknown key; GND has 0.2 and
+    # 0.3 mm tracks and vias, and the bound takes the 0.2 mm tracks alone
+    thin = route_edit.select_items(bg, {"net": "GND", "max_width": 0.2})
+    want = [t for t in bg.tracks_of(net="GND") if t.width <= 0.2 + 1e-9]
+    assert thin and len(thin) == len(want)
+    assert all(isinstance(t, geom.Track) for t in thin)
+    assert len(thin) < len(bg.tracks_of(net="GND"))
+    wide = route_edit.select_items(bg, {"net": "GND", "min_width": 0.25})
+    assert {t.uuid for t in wide} | {t.uuid for t in thin} \
+        == {t.uuid for t in bg.tracks_of(net="GND")}
+    assert not {t.uuid for t in wide} & {t.uuid for t in thin}
+    band = route_edit.select_items(
+        bg, {"net": "VBUS", "min_width": 1.75, "max_width": 2.0})
+    assert band and {round(t.width, 3) for t in band} <= {1.75, 2.0}
+
+
+def test_select_width_quiet_twins(bg):
+    every = route_edit.select_items(bg, {"net": "GND"})
+    assert any(isinstance(t, geom.Via) for t in every)
+    assert route_edit.select_items(bg, {"net": "GND", "max_width": 0.05}) \
+        == []
+    # a bound over every width is the net's tracks, still no vias
+    allt = route_edit.select_items(bg, {"net": "GND", "max_width": 50})
+    assert len(allt) == len(bg.tracks_of(net="GND"))
+
+
+def test_route_edit_rip_max_width_apply(kicad, pd):
+    before = geom.BoardGeom.from_file(pd)
+    thin = [t for t in before.tracks_of(net="GND") if t.width <= 0.2 + 1e-9]
+    keep = len(before.tracks_of(net="GND")) - len(thin)
+    payload, _ = route_edit.run([
+        "--pcb", str(pd),
+        "--op", '{"op": "rip", "net": "GND", "max_width": 0.2}'])
+    (rip,) = payload["results"]
+    assert rip["status"] == "removed" and rip["count"] == len(thin)
+    after = geom.BoardGeom.from_file(pd)
+    assert len(after.tracks_of(net="GND")) == keep > 0
+    assert all(t.width > 0.2 for t in after.tracks_of(net="GND"))
+    assert len(after.vias_of(net="GND")) == len(before.vias_of(net="GND"))

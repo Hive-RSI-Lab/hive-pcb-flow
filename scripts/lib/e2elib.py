@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import itertools
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -217,6 +218,46 @@ def _r_reach(parsed, start, bottom, stop) -> tuple[set, list]:
     return seen, [r for r in rs if r[1] in seen and r[2] in seen]
 
 
+def _shunted(parsed, net, gnd) -> bool:
+    """A 2-pin C from `net` to gnd sits on it."""
+    return any({c[1], c[2]} == {net, gnd} for c in _two_pin(parsed, "C"))
+
+
+def rc_nets(parsed, spec, bounds, netmap, nin, nout, gnd):
+    """The nets an rc_lowpass deck drives and probes, and why.
+
+    The output is the filter's own: of the nets the `out` pattern finds,
+    the first that carries a shunt C to gnd (a divider node behind the
+    series R matches a sense pattern too).  The drive is `in` when a
+    resistor path reaches the output from it.  When none does, the bias
+    sits on the low side and the off-board part (open in the deck) is what
+    links `in` to the network: the drive is then the net a connector pin
+    joins to `in`, from which resistors reach the output - the sensor
+    node, driven as an ideal source.  Returns (drive, out, stop, note)."""
+    ref = spec.get("out")
+    pat = (ref.get("pattern") if isinstance(ref, dict)
+           else next((n.get("pattern") for n in bounds.get("nets") or []
+                      if n.get("id") == ref), None))
+    hits = match_net(parsed["nets"], pat)[1] if pat else [nout]
+    out = (nout if _shunted(parsed, nout, gnd)
+           else next((h for h in hits if _shunted(parsed, h, gnd)), nout))
+    named = {v for v in netmap.values() if v}
+    stop = named - {nin, nout, out, gnd}
+    if out in _r_reach(parsed, nin, gnd, stop)[0]:
+        return nin, out, stop, (f"probe {out}" if out != nout else "")
+    for ref, pins in sorted(simlib._ref_pins(parsed).items()):
+        nets = {m["net"] for m in pins.values()}
+        if not re.match(r"^J\d", ref or "") or nin not in nets:
+            continue
+        for x in sorted(nets - {nin, gnd, out}):
+            if out in _r_reach(parsed, x, gnd, stop - {x})[0]:
+                return x, out, stop - {x}, (
+                    f"no R path from {nin}: driven at {x}, the net {ref} "
+                    f"joins to {nin} (off-board part, low-side bias); "
+                    f"probe {out}")
+    return nin, out, stop, ""
+
+
 def build_divider(parsed, top, mid, bottom, stop, tol_pct) -> dict:
     """The resistor network from `top` to `bottom`, driven at 1 V on top:
     V(mid) in every tolerance corner."""
@@ -291,6 +332,7 @@ def check_spice(bounds, parsed, netmap, work: Path, dll) -> list:
     for i, s in enumerate(bounds.get("spice") or []):
         cid = f"spice:{s.get('id', i)}"
         lo, hi = s.get("min"), s.get("max")
+        rc_note = ""
         bound = {"min": lo, "max": hi}
         if parsed is None:
             out.append(_check(cid, "electrical", 0.0, bound=bound,
@@ -323,7 +365,8 @@ def check_spice(bounds, parsed, netmap, work: Path, dll) -> list:
                                   note="filter nets not found"))
                 continue
             vref, why = None, ""
-            stop = {v for v in netmap.values() if v} - {nin, nout, gnd}
+            nin, nout, stop, rc_note = rc_nets(parsed, s, bounds, netmap,
+                                               nin, nout, gnd)
             rc = (parsed, nin, nout, gnd, stop, s.get("tol_r_pct", 1.0),
                   s.get("tol_c_pct", 10.0))
             deck = build_rc(*rc)
@@ -360,13 +403,17 @@ def check_spice(bounds, parsed, netmap, work: Path, dll) -> list:
             value={"min": checklib.rnd(min(got), 6) if got else None,
                    "max": checklib.rnd(max(got), 6) if got else None},
             corners=len(ok), corners_in_bounds=sum(ok), vref=vref,
-            vref_from=why or None, parts=deck["parts"], kind=s["kind"]))
+            vref_from=why or None, parts=deck["parts"], kind=s["kind"],
+            **({"nets_note": rc_note} if rc_note else {})))
     return out
 
 
 def run_deck(cir: str, path: Path, dll) -> dict:
     """The bench's deck through sim_run's killable worker (the one engine
     recipe the sim gate uses)."""
+    scripts_dir = Path(__file__).resolve().parents[1]   # python -I
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
     import sim_run
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(cir, encoding="utf-8")
@@ -398,13 +445,16 @@ def check_placement(bounds: dict, pcb: Path | None, decoupling) -> list:
     if pcb is None:
         return [_check(i, "layout", 0.0, note="no board in the workspace")
                 for i in ids]
+    scripts_dir = Path(__file__).resolve().parents[1]   # python -I
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
     import place_metrics
     argv = ["--pcb", str(pcb)]
     if decoupling:
         argv += ["--decoupling", str(decoupling)]
     payload, _ = place_metrics.run(argv)
     m = payload["metrics"]
-    viol = payload["counts"]["total"]
+    viol = len(place_metrics.illegal(payload["violations"]))
     cross = m["crossings_signal"]["count"]
     out = [_check(ids[0], "layout", le_score(viol, 0), value=viol, bound=0),
            _check(ids[1], "layout",
@@ -440,7 +490,57 @@ def price_at(breaks: list[dict], qty: int, flat=None) -> float | None:
     return price
 
 
-def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
+# the MPN field names the fp checks read (case and spacing aside); LCSC
+# fields are bom_cpl.is_lcsc_field's, the names its ref binding reads
+_MPN_FIELDS = {"mpn", "manufacturerpartnumber", "mfrpart", "mfrpn",
+               "partnumber"}
+
+
+def _sym_parts(parsed: dict | None) -> dict[str, tuple[set, set]]:
+    """ref -> ({lcsc codes}, {mpns}) off the netlist's symbol fields (and a
+    Value that names the part), all upper-cased for matching."""
+    scripts = str(Path(__file__).resolve().parents[1])
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from bom_cpl import is_lcsc_field
+    out: dict[str, tuple[set, set]] = {}
+    for ref, c in ((parsed or {}).get("components") or {}).items():
+        lcsc, mpn = set(), set()
+        for name, val in (c.get("fields") or {}).items():
+            key = re.sub(r"[^a-z]", "", name.lower())
+            if is_lcsc_field(name):
+                lcsc.add(val.strip().upper())
+            elif key in _MPN_FIELDS:
+                mpn.add(val.strip().upper())
+        if c.get("value"):
+            mpn.add(str(c["value"]).strip().upper())
+        out[ref] = (lcsc, mpn)
+    return out
+
+
+def _line_refs(p: dict, syms: dict, taken: set) -> list[str]:
+    """The netlist refs a refdes-less parts line stands for: the symbols
+    whose LCSC field carries its lcsc, else those whose MPN field (or Value)
+    is its mpn. A ref another line already holds is not counted twice."""
+    for key, i in (("lcsc", 0), ("mpn", 1)):
+        want = str(p.get(key) or "").strip().upper()
+        if not want:
+            continue
+        refs = sorted(r for r, f in syms.items()
+                      if want in f[i] and r not in taken)
+        if refs:
+            return refs
+    return []
+
+
+def check_cost(bounds: dict, parts_json: Path | None,
+               parsed: dict | None = None) -> tuple[list, dict]:
+    """BOM cost at `qty` boards from parts.json. A line's count is its own
+    refs when it names them; else the netlist symbols carrying its LCSC
+    (or MPN) field, the mapping bom_cpl binds by (`parsed` from
+    simlib.parse_netlist(fields=True)); else its `qty_per_board` (1 when it
+    has none), and the line is flagged in `unmatched`. A sourcer that writes
+    one line per distinct part and no refdes is still costed (#1768)."""
     cost = bounds.get("cost") or {}
     if not cost:
         return [], {}
@@ -450,13 +550,27 @@ def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
         return [_check("cost:bom", "cost", 0.0, bound=target,
                        note="no parts/parts.json in the workspace")], {}
     data = checklib.load_json(parts_json, "parts.json")
-    total, unpriced, lines, priced = 0.0, [], 0, 0
+    total, unpriced, unmatched, lines, priced = 0.0, [], [], 0, 0
     # hwde writes {"parts": [...]}; the bare arm's prompt asks for a plain
     # list of parts with a "unit price", so both shapes and names are read
     rows = data if isinstance(data, list) else data.get("parts") or []
-    for p in rows:
-        # parts.json has carried the refs under both names
-        n = len(p.get("refs") or p.get("refdes") or [])
+    rows = [p for p in rows if isinstance(p, dict)]
+    # parts.json has carried the refs under both names
+    named = [list(p.get("refs") or p.get("refdes") or []) for p in rows]
+    taken = {r for refs in named for r in refs}
+    syms = _sym_parts(parsed)
+    for p, refs in zip(rows, named):
+        n = len(refs)
+        if not n:
+            bound = _line_refs(p, syms, taken)
+            taken.update(bound)
+            n = len(bound)
+        if not n:
+            try:
+                n = max(int(p.get("qty_per_board") or 1), 0)
+            except (TypeError, ValueError):
+                n = 1
+            unmatched.append(p.get("lcsc") or p.get("mpn") or "?")
         if not n:
             continue
         lines += 1
@@ -469,7 +583,8 @@ def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
         priced += 1
     total = checklib.rnd(total, 4)
     facts = {"bom_usd": total, "qty": qty, "bom_lines": lines,
-             "unpriced": sorted(u for u in unpriced if u)}
+             "unpriced": sorted(u for u in unpriced if u),
+             "unmatched": sorted(str(u) for u in unmatched)}
     if not priced:
         return [_check("cost:bom", "cost", 0.0, bound=target, qty=qty,
                        note="no priced BOM line in parts.json")], facts
@@ -478,7 +593,8 @@ def check_cost(bounds: dict, parts_json: Path | None) -> tuple[list, dict]:
     return [_check("cost:bom", "cost",
                    le_score(total, target) * priced / lines, value=total,
                    bound=target, qty=qty, priced_lines=priced,
-                   unpriced=facts["unpriced"])], facts
+                   unpriced=facts["unpriced"],
+                   unmatched=facts["unmatched"])], facts
 
 
 # ------------------------------------------------------------- roll-up

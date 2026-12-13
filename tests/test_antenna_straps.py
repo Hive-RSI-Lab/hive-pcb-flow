@@ -12,13 +12,14 @@ SCRIPTS = REPO / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import check_antenna  # noqa: E402
+import check_reset_drive  # noqa: E402
 import check_straps  # noqa: E402
 import verify_all  # noqa: E402
 
 
 # ------------------------------------------------------------- the antenna
 
-def _module(at: str, value: str = "ESP32-WROOM-32E") -> str:
+def _module(at: str, value: str = "ESP32-WROVER-E") -> str:
     """An 18 x 26 mm module: pads down both long sides from local y -6 to
     +12, so the pad-free end is local -y: 13 - 6.45 = 6.55 mm, less the 1 mm
     PAD_MARGIN_MM by the end pads, 5.55 mm. A pad's
@@ -138,6 +139,171 @@ def test_external_antenna_and_constraints_override(tmp_path):
     assert "antenna_copper" in kinds
 
 
+
+def _part(ref: str, at: str, layer: str = "B.Cu") -> str:
+    """A 2 x 5 mm part whose one pad sits 3.5 mm from its courtyard's -y end,
+    so the courtyard reaches under an antenna its pad doesn't."""
+    side = layer[0]
+    return f"""  (footprint "t:Tall" (at {at}) (layer "{layer}")
+    (property "Reference" "{ref}" (at 0 0 0) (layer "{side}.SilkS"))
+    (property "Value" "Cap" (at 0 0 0) (layer "{side}.Fab"))
+    (fp_rect (start -1 -4) (end 1 1) (stroke (width 0.05)) (fill no)
+      (layer "{side}.CrtYd"))
+    (pad "1" smd rect (at 0 0.5) (size 0.5 0.5) (layers "{layer}")
+      (net "GND")))
+"""
+
+
+def test_planted_part_under_the_antenna_on_the_back_fails(tmp_path):
+    """#1188: a part's body under the antenna, its pad not: no copper in the
+    area, but a body in the near field. The guessed antenna ends at board
+    y 2.55; C9's courtyard (less 0.25 mm) starts at 2.25."""
+    payload, kinds = _antenna(_pcb(tmp_path, _module("30 10")
+                                   + _part("C9", "30 6.0")))
+    assert kinds == {"antenna_part"}, json.dumps(payload["violations"])
+    (v,) = payload["violations"]
+    assert v["severity"] == "error" and v["refs"] == ["C9", "U1"]
+    assert v["side"] == "back" and abs(v["area_mm2"] - 1.5 * 0.3) < 0.02
+
+
+def test_part_moved_clear_of_the_antenna_passes(tmp_path):
+    payload, _ = _antenna(_pcb(tmp_path, _module("30 10")
+                               + _part("C9", "30 7.0")))
+    assert payload["status"] == "pass", json.dumps(payload["violations"])
+
+
+def test_an_outline_footprint_around_the_module_is_not_a_part_under_it(
+        tmp_path):
+    """#1188: mdbt-micro-50q's J1 is the board's own ProMicro pin-out as a
+    footprint, its courtyard round the whole module: an outline, not a part
+    under the antenna. Grown to just short of the module it is one."""
+    def outline(y0):
+        return f"""  (footprint "t:ProMicro" (at 30 10) (layer "B.Cu")
+    (property "Reference" "J1" (at 0 0 0) (layer "B.SilkS"))
+    (property "Value" "ProMicro" (at 0 0 0) (layer "B.Fab"))
+    (fp_rect (start -10 {y0}) (end 10 14) (stroke (width 0.05)) (fill no)
+      (layer "B.CrtYd"))
+    (pad "1" smd rect (at 0 12) (size 0.5 0.5) (layers "B.Cu")
+      (net "GND")))
+"""
+    payload, _ = _antenna(_pcb(tmp_path, _module("30 10") + outline(-14)))
+    assert payload["status"] == "pass", json.dumps(payload["violations"])
+    payload, kinds = _antenna(_pcb(tmp_path, _module("30 10") + outline(-10)))
+    assert kinds == {"antenna_part"}, json.dumps(payload["violations"])
+
+
+def test_an_outline_the_module_pokes_past_is_not_a_part_under_it(tmp_path):
+    """#1188: on both mdbt-micro-50q revs J1's courtyard is on the module's
+    side and holds its centre, but U2's courtyard pokes past J1's edge, so
+    it does not hold the whole module. No real part sits round a module's
+    centre on its own side; an outline does."""
+    outline = """  (footprint "t:ProMicro" (at 30 10) (layer "F.Cu")
+    (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS"))
+    (property "Value" "ProMicro" (at 0 0 0) (layer "F.Fab"))
+    (fp_rect (start -12 -15) (end 8 15) (stroke (width 0.05)) (fill no)
+      (layer "F.CrtYd"))
+    (pad "1" smd rect (at -11 14) (size 0.5 0.5) (layers "F.Cu")
+      (net "GND")))
+"""
+    payload, _ = _antenna(_pcb(tmp_path, _module("30 10") + outline))
+    assert payload["status"] == "pass", json.dumps(payload["violations"])
+
+
+def test_datasheet_antenna_area_replaces_the_guess(tmp_path):
+    """#1188: a WROOM-32E row carries its datasheet's 18 x 6.19 mm antenna
+    area (§11.1 Fig. 13) on the 25.5 mm outline, so the 26 mm courtyard's
+    0.25 mm margin is not antenna: local y -12.75..-6.56 at (30, 10)."""
+    payload, _ = _antenna(_pcb(tmp_path, _module("30 10", "ESP32-WROOM-32E")))
+    mod = payload["checked"][0]["modules"][0]
+    assert mod["antenna_from"] == "datasheet" and mod["depth_mm"] == 6.19
+    assert mod["antenna_bbox"] == [21.0, -2.75, 39.0, 3.44]
+    assert "url" in check_antenna.antenna_kind(
+        "ESP32-WROOM-32E-N4", "", check_antenna.load_modules())[1]["keepout"]
+
+
+def test_a_courtyard_wider_than_the_outline_widens_the_area(tmp_path):
+    """#1188: oasis's WROOM-02 courtyard is 19.5 mm across an 18 mm module.
+    Copper inside the courtyard beside the antenna is still in the clearance
+    round it, so the area spans the courtyard's width: a 19.5 mm courtyard on
+    the WROOM-32E's 18 mm outline gives x 20.25..39.75."""
+    body = _module("30 10", "ESP32-WROOM-32E").replace(
+        "(start -9 -13) (end 9 13)", "(start -9.75 -13) (end 9.75 13)")
+    payload, _ = _antenna(_pcb(tmp_path, body))
+    mod = payload["checked"][0]["modules"][0]
+    assert mod["antenna_from"] == "datasheet"
+    assert mod["antenna_bbox"] == [20.25, -2.75, 39.75, 3.44]
+
+
+def test_a_part_beside_the_antenna_in_the_courtyard_margin_passes(tmp_path):
+    """#1188: the courtyard's margin beside the antenna widens the copper
+    area only. flexgrid's H1 and H4 mounting holes sit in that margin, outside
+    the datasheet's 18 mm, where the module datasheet asks no part clear: a
+    part at x 39.65..41.15 passes, and moved in to x 38.75 it is under the
+    datasheet area."""
+    body = _module("30 10", "ESP32-WROOM-32E").replace(
+        "(start -9 -13) (end 9 13)", "(start -9.75 -13) (end 9.75 13)")
+    payload, kinds = _antenna(_pcb(tmp_path, body + _part("C9", "40.4 2")))
+    # its pad beside the antenna is antenna_side_clearance's, not a body
+    assert kinds == {"antenna_side_clearance"}, \
+        json.dumps(payload["violations"])
+    payload, kinds = _antenna(_pcb(tmp_path, body + _part("C9", "39.5 2")))
+    assert "antenna_part" in kinds, json.dumps(payload["violations"])
+
+
+def test_a_wroom_1_value_on_a_1u_sized_footprint_keeps_the_guess(tmp_path):
+    """#1188: netscore's U1 is a WROOM-1 value on a WROOM-1U footprint
+    (courtyard 19.6 x 20.5). The datasheet's 25.5 mm outline doesn't fit a
+    courtyard 22 mm long, so the area falls back to the pad-free end."""
+    body = _module("30 10", "ESP32-S3-WROOM-1").replace(
+        "(start -9 -13) (end 9 13)", "(start -9 -11) (end 9 11)")
+    payload, _ = _antenna(_pcb(tmp_path, body))
+    mod = payload["checked"][0]["modules"][0]
+    assert mod["antenna_from"] == "footprint (outline mismatch)"
+    assert mod["depth_mm"] == 3.55
+
+
+def _rm2(at: str) -> str:
+    """A 14.5 x 16.5 mm module, pins 1..10 down local x -6.5 from y -7.5,
+    11..20 along the bottom, 21..30 up x +6.5: pin 1 and 21's end is -y."""
+    pads = []
+    for i in range(10):
+        pads.append(f'(pad "{i + 1}" smd rect (at -6.5 {-7.5 + 1.5 * i}) '
+                    '(size 1 0.8) (layers "F.Cu") (net "GND"))')
+        pads.append(f'(pad "{i + 11}" smd rect (at {-5.4 + 1.2 * i} 7.5) '
+                    '(size 0.8 1) (layers "F.Cu") (net "GND"))')
+        pads.append(f'(pad "{30 - i}" smd rect (at 6.5 {-7.5 + 1.5 * i}) '
+                    '(size 1 0.8) (layers "F.Cu") (net "GND"))')
+    return f"""  (footprint "t:RM2" (at {at}) (layer "F.Cu")
+    (property "Reference" "U2" (at 0 0 0) (layer "F.SilkS"))
+    (property "Value" "RM2" (at 0 0 0) (layer "F.Fab"))
+    (fp_rect (start -7.25 -8.25) (end 7.25 8.25) (stroke (width 0.05))
+      (fill no) (layer "F.CrtYd"))
+    {' '.join(pads)})
+"""
+
+
+def test_planted_track_in_the_rm2_keepout_past_the_module_fails(tmp_path):
+    """#1188: RM2 datasheet §2.4 Fig. 6 keeps 13.5 mm beyond the pin-1 end
+    and 10.5 mm each side free of metal. At (30, 30) that is board x
+    12.25..47.75, y 8.25..26.75: a track at x 15 is outside the module but
+    inside its keep-out."""
+    trk = ('  (segment (start 15 10) (end 15 14) (width 0.2) (layer "F.Cu") '
+           '(net "/SPI_CLK"))\n')
+    payload, kinds = _antenna(_pcb(tmp_path, _rm2("30 30") + trk))
+    assert kinds == {"antenna_copper"}, json.dumps(payload["violations"])
+    mod = payload["checked"][0]["modules"][0]
+    assert mod["keepout_bbox"] == [12.25, 8.25, 47.75, 26.75]
+
+
+def test_track_outside_the_rm2_keepout_passes(tmp_path):
+    """Its twin: the track at x 10, and the keep-out's own 13.5 mm run past
+    the module, so no inboard warning (edge_mm: null)."""
+    trk = ('  (segment (start 10 10) (end 10 14) (width 0.2) (layer "F.Cu") '
+           '(net "/SPI_CLK"))\n')
+    payload, _ = _antenna(_pcb(tmp_path, _rm2("30 30") + trk))
+    assert payload["status"] == "pass", json.dumps(payload["violations"])
+
+
 # --------------------------------------------------------------- the straps
 
 def _netlist(tmp_path, comps: dict, nets: dict) -> Path:
@@ -248,13 +414,15 @@ def test_pin_names_normalise():
     assert check_straps.pin_name("GPIO12", "14") == "IO12"
 
 
-def test_no_netlist_without_an_mcu_passes(tmp_path):
+def test_a_known_mcu_without_a_netlist_says_so(tmp_path):
+    """blinky2's STM32F103 has a reset_states row (#885): with no netlist
+    beside the board the check says it couldn't judge, not pass."""
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text((REPO / "tests" / "golden" / "blinky2" /
                     "blinky2.kicad_pcb").read_text(encoding="utf-8"),
                    encoding="utf-8")
     payload, _ = check_straps.run(["--pcb", str(pcb)])
-    assert payload["status"] == "pass"
+    assert [v["kind"] for v in payload["violations"]] == ["no_netlist"]
 
 
 def test_both_checks_join_verify_all():
@@ -288,6 +456,24 @@ def test_c3_gpio6_bare_on_a_connector_warns(tmp_path):
     assert v["net"] == "GPIO6" and v["pin"] == "IO6"
     assert "J4.5" in v["msg"] and "high" in v["msg"]
     assert "strap_level" not in k
+
+
+def test_c3_gpio5_bare_on_a_connector_is_quiet(tmp_path):
+    """MTDI (GPIO5) and MTMS (GPIO4) are "1" in the C3 IO MUX reset column:
+    input, no pull. Only MTCK (GPIO6, "1*") is pulled up, so GPIO5 on
+    minuet's J4.6 is no reset_pull_offboard (it was, before #885)."""
+    c = {"U4": "ESP32-C3-WROOM-02-N4", "R9": "10k", "J4": "Conn_02x08"}
+    nets = {
+        "+3.3V": [("U4", "1", "3V3_1"), ("R9", "2", "")],
+        "GND": [("U4", "19", "GND_19")],
+        "BOOT": [("U4", "8", "GPIO9_8"), ("R9", "1", "")],
+        "GPIO5": [("U4", "4", "GPIO5_4"), ("J4", "6", "Pin_6_6")],
+        "GPIO4": [("U4", "3", "GPIO4_3"), ("J4", "7", "Pin_7_7")],
+    }
+    pcb = _netlist(tmp_path, c, nets)
+    payload, _ = check_straps.run(["--pcb", str(pcb), "--netlist",
+                                   str(tmp_path / "s.net")])
+    assert "reset_pull_offboard" not in _by_kind(payload)
 
 
 def test_c3_gpio6_with_its_own_pull_is_quiet(tmp_path):
@@ -386,3 +572,211 @@ def test_codec_master_clock_pin_still_flags_a_strap(tmp_path):
     input row, so a strap on it stays flagged."""
     k = _codec_on_strap(tmp_path, "ES8388", "1", "SCLK_1")
     assert "strap_unknown" in k
+
+
+# ------------------------------------- switches named by their job (#885)
+
+def _c3_boot(tmp_path, ref, value):
+    comps = {"U1": "ESP32-C3-WROOM-02-N4", ref: value}
+    nets = {"+3V3": [("U1", "1", "3V3_1")], "GND": [("U1", "19", "GND_19"),
+                                                     (ref, "2", "2")],
+            "/EN": [("U1", "2", "EN_2")],
+            "Net-(U1-IO9)": [("U1", "8", "IO9_8"), (ref, "1", "1")]}
+    pcb = _netlist(tmp_path, comps, nets)
+    payload, _ = check_straps.run(["--pcb", str(pcb), "--netlist",
+                                   str(tmp_path / "s.net")])
+    return _by_kind(payload)
+
+
+def test_a_boot_button_named_boot1_is_a_switch(tmp_path):
+    """oasis v0.2's BOOT button is ref boot1, value SW_Push: open at reset,
+    not a part of unknown drive on GPIO9."""
+    assert "strap_unknown" not in _c3_boot(tmp_path, "boot1", "SW_Push")
+
+
+def test_planted_unknown_part_on_io9_still_flags(tmp_path):
+    """Planted fault: the same net with a part of unknown reset state on it
+    is still strap_unknown; only switch values are let through."""
+    assert "strap_unknown" in _c3_boot(tmp_path, "boot1", "74LVC1G125")
+
+
+# ------------------------------------------- STM32F1 (blinky2, #885)
+
+def _f103(tmp_path, boot0_to):
+    """blinky2's STM32F103: BOOT0 through R1 10k to boot0_to, SWDIO and
+    SWCLK out to the debug header J1."""
+    comps = {"U1": "STM32F103C8T6", "R1": "10k", "J1": "Conn_01x04"}
+    nets = {"+3V3": [("U1", "24", "VDD_24")] + (
+                [("R1", "2", "")] if boot0_to == "+3V3" else []),
+            "GND": [("U1", "23", "VSS_23")] + (
+                [("R1", "2", "")] if boot0_to == "GND" else []),
+            "/NRST": [("U1", "7", "NRST_7")],
+            "/BOOT0": [("U1", "44", "BOOT0_44"), ("R1", "1", "")],
+            "/SWDIO": [("U1", "34", "PA13_34"), ("J1", "2", "Pin_2")],
+            "/SWCLK": [("U1", "37", "PA14_37"), ("J1", "3", "Pin_3")]}
+    pcb = _netlist(tmp_path, comps, nets)
+    payload, _ = check_straps.run(["--pcb", str(pcb), "--netlist",
+                                   str(tmp_path / "s.net")])
+    return payload
+
+
+def test_f103_boot0_pulled_down_with_swd_header_passes(tmp_path):
+    p = _f103(tmp_path, "GND")
+    assert p["violations"] == [], p["violations"]
+    assert p["checked"][0]["mcus_unknown"] == []
+
+
+def test_planted_f103_boot0_pulled_up_fails(tmp_path):
+    """Planted fault: BOOT0 to 3V3 boots the ROM loader, not the flash."""
+    (v,) = _by_kind(_f103(tmp_path, "+3V3"))["strap_level"]
+    assert v["strap"] == "BOOT0" and v["severity"] == "error"
+
+
+# ------------------------------- AM62x (a SoC whose straps have no pull)
+
+AM62_UP = {0, 3, 5, 8, 11}      # the BOOTMODE bits pulled up; the rest down
+
+
+def _am62(tmp_path, bank="+1V8", up_rail=None, floating=(),
+          value="AM6254ATCGHAALW", ball=lambda n: f"GPMC0_AD{n}",
+          tie=False):
+    """An AM62x's BOOTMODE00..15 balls, each through its own 10k
+    (R<n + 1>) up to `up_rail` (default: the bank) or down to GND, with
+    VDDSHV3, the balls' IO bank, on `bank`. floating: bits with no pull.
+    tie: bit 5's resistor goes to /BOOT5_SEL, which only JP1 (a 3-pad
+    solder jumper, a net tie: pad 1 the bank, 2 /BOOT5_SEL, 3 GND) sets."""
+    up_rail = up_rail or bank
+    comps = {"U1": value}
+    nets = {bank: [("U1", "W1", "VDDSHV3")], "GND": [("U1", "W2", "VSS")]}
+    nets.setdefault(up_rail, [])
+    for n in range(16):
+        net = f"/BOOTMODE{n:02d}"
+        nets[net] = [("U1", f"B{n + 1}", ball(n))]
+        if n in floating:
+            continue
+        comps[f"R{n + 1}"] = "10k"
+        nets[net].append((f"R{n + 1}", "1", ""))
+        to = "/BOOT5_SEL" if tie and n == 5 else (
+            up_rail if n in AM62_UP else "GND")
+        nets.setdefault(to, []).append((f"R{n + 1}", "2", ""))
+    if tie:
+        comps["JP1"] = "SolderJumper_3_Bridged12"
+        nets[bank].append(("JP1", "1", "A"))
+        nets["/BOOT5_SEL"].append(("JP1", "2", "C"))
+        nets["GND"].append(("JP1", "3", "B"))
+    return _netlist(tmp_path, comps, nets)
+
+
+def _jumper(pcb, bridge_layer, bank="+1V8"):
+    """Rewrite `pcb` with JP1 on it: pads 1 to 3 at x -1.3, 0, 1.3 and
+    its 1-2 bridge drawn on `bridge_layer`."""
+    pads = (("1", -1.3, bank), ("2", 0, "/BOOT5_SEL"), ("3", 1.3, "GND"))
+    pad_text = "".join(
+        f'    (pad "{n}" smd rect (at {x} 0) (size 1 1.5) '
+        f'(layers "F.Cu" "F.Mask") (net "{net}"))\n' for n, x, net in pads)
+    pcb.write_text(f"""(kicad_pcb (version 20260206) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user)
+    (5 "F.SilkS" user) (25 "Edge.Cuts" user))
+  (setup)
+  (gr_rect (start 0 0) (end 60 40) (stroke (width 0.1)) (fill no)
+    (layer "Edge.Cuts"))
+  (footprint "Jumper:SolderJumper-3_Bridged12" (layer "F.Cu") (at 30 20)
+    (property "Reference" "JP1" (at 0 -2 0) (layer "F.SilkS"))
+    (net_tie_pad_groups "1, 2")
+    (fp_poly (pts (xy -0.9 -0.3) (xy -0.4 -0.3) (xy -0.4 0.3) (xy -0.9 0.3))
+      (stroke (width 0) (type solid)) (fill yes) (layer "{bridge_layer}"))
+{pad_text}  ))
+""", encoding="utf-8")
+    return pcb
+
+
+def _run(mod, pcb):
+    return mod.run(["--pcb", str(pcb),
+                    "--netlist", str(pcb.with_name("s.net"))])[0]
+
+
+def _straps_by_name(payload):
+    return {f["strap"]: f for f in payload["checked"][0]["straps"]}
+
+
+def test_am62_every_bootmode_pulled_passes(tmp_path):
+    p = _run(check_straps, _am62(tmp_path))
+    assert p["status"] == "pass", p["violations"]
+    seen = p["checked"][0]
+    assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+    straps = _straps_by_name(p)
+    assert sorted(straps) == [f"BOOTMODE{n:02d}" for n in range(16)]
+    assert {f["want"] for f in straps.values()} == {"defined"}
+    assert {f["vdd"] for f in straps.values()} == {1.8}
+    assert "high" in straps["BOOTMODE05"]["por"]
+    assert "low" in straps["BOOTMODE09"]["por"]
+
+
+def test_planted_am62_floating_bootmode_fails(tmp_path):
+    """Planted fault: the ball has no pull during reset, so one with no
+    resistor latches whatever it drifts to."""
+    (v,) = _by_kind(_run(check_straps, _am62(tmp_path, floating={9})))[
+        "strap_level"]
+    assert v["strap"] == "BOOTMODE09" and v["severity"] == "error"
+    assert "must read a defined level (high or low)" in v["msg"]
+    assert v["events"] == ["mcu_reset", "por"]
+    assert "floating" in v["states"]["por"]
+
+
+def test_am62_thresholds_follow_the_bank_voltage(tmp_path):
+    """A pull-up to 1.8 V is high on a 1.8 V bank (VIH 0.65 x 1.8 = 1.17 V)
+    and undefined on a 3.3 V one (VIH 2.0 V)."""
+    p = _run(check_straps, _am62(tmp_path, bank="+1V8"))
+    assert p["status"] == "pass", p["violations"]
+    bad = _by_kind(_run(check_straps, _am62(tmp_path, bank="+3V3",
+                                            up_rail="+1V8")))["strap_level"]
+    assert sorted(v["strap"] for v in bad) == [
+        f"BOOTMODE{n:02d}" for n in sorted(AM62_UP)]
+    assert all("undefined" in v["states"]["por"] for v in bad)
+    assert all("VIH 2.00 V" in v["states"]["por"] for v in bad)
+
+
+def test_am62_bank_with_no_voltage_in_its_name_takes_the_row_vdd(tmp_path):
+    p = _run(check_straps, _am62(tmp_path, bank="/VIO"))
+    assert {f["vdd"] for f in _straps_by_name(p).values()} == {3.3}
+
+
+def test_am62_sip_and_bootmode_ball_names(tmp_path):
+    """Octavo's OSD62x SiPs carry the AM62x, and a symbol may name the
+    balls BOOTMODE0..15 rather than GPMC0_AD0..15."""
+    p = _run(check_straps, _am62(tmp_path, value="OSD6254-1G-IPM",
+                                 ball=lambda n: f"BOOTMODE{n}"))
+    assert p["status"] == "pass", p["violations"]
+    assert len(_straps_by_name(p)) == 16
+
+
+def test_am62_strap_set_by_a_net_tie_bridged_on_copper(tmp_path):
+    """The netlist keeps each of a net tie's pads on its own net; the
+    jumper's copper bridge joins /BOOT5_SEL to the bank, so BOOTMODE05
+    reads high and the tie is no unknown part."""
+    pcb = _jumper(_am62(tmp_path, tie=True), "F.Cu")
+    p = _run(check_straps, pcb)
+    assert p["status"] == "pass", p["violations"]
+    assert "high" in _straps_by_name(p)["BOOTMODE05"]["por"]
+    (tie,) = p["checked"][0]["net_ties"]
+    assert tie["ref"] == "JP1" and tie["joins"] == [["+1V8", "/BOOT5_SEL"]]
+
+
+def test_planted_am62_net_tie_bridge_on_silk_floats(tmp_path):
+    """Planted fault: the bridge drawn on silk joins nothing, so the
+    strap behind it floats."""
+    pcb = _jumper(_am62(tmp_path, tie=True), "F.SilkS")
+    (v,) = _by_kind(_run(check_straps, pcb))["strap_level"]
+    assert v["strap"] == "BOOTMODE05" and v["severity"] == "error"
+    assert "floating" in v["states"]["por"]
+    assert _run(check_straps, pcb)["checked"][0]["net_ties"][0]["joins"] == []
+
+
+def test_reset_drive_says_it_read_no_am62_pin(tmp_path):
+    """check_reset_drive reads pins named IOn: an AM62x's balls aren't,
+    so it says so rather than passing as if it had read them."""
+    p = _run(check_reset_drive, _am62(tmp_path))
+    assert p["status"] == "pass" and "nothing_to_judge" not in p
+    (line,) = p["not_judged"]
+    assert line.startswith("U1 (AM6254ATCGHAALW): no pin named IOn")

@@ -168,12 +168,12 @@ def _classify_cutouts(cuts, x1, y1, x2, y2, r, notes):
         elif abs(cx2 - x2) <= _CUT_TOL:
             side, span, depth = "right", (cy1, cy2), x2 - cx1
         if side is None:
-            # An interior window is emitted as an inner Edge.Cuts loop, but
-            # geom._parse_outline RETURNS on the first gr_rect it finds on
-            # Edge.Cuts - so the window silently becomes the board outline
-            # (measured: a 10x10 window on a 100x80 board parsed as area 100).
-            # Every downstream consumer then sees a 10x10 board. Refuse rather
-            # than emit something that mis-parses this badly.
+            # An interior window is emitted as an inner Edge.Cuts loop. Before
+            # #1015 geom._parse_outline returned the first gr_rect it found, so
+            # a window became the board outline (a 10x10 window on a 100x80
+            # board parsed as area 100); most consumers still read only
+            # `.outline` and would ignore the window. Refuse rather than emit
+            # a shape the checks do not judge.
             raise RuntimeError(
                 f"interior cutout {a},{b},{w},{h} is not supported - it must "
                 f"touch an outline edge to become a notch. Interior windows "
@@ -400,6 +400,12 @@ def build(job: dict) -> dict:
             notes.append(f"SetFPID {comp['ref']}: {exc}")
         fp.SetReference(comp["ref"])
         fp.SetValue(comp.get("value", ""))
+        # The symbol it came from (#563): KiCad's multichannel tools, the
+        # parity check and place_replicate match by this path.
+        if comp.get("path"):
+            fp.SetPath(pcbnew.KIID_PATH(comp["path"]))
+            fp.SetSheetname(comp.get("sheetname", "/"))
+            fp.SetSheetfile(comp.get("sheetfile", ""))
         # Custom symbol fields (LCSC, MPN, ...) must exist on the footprint or
         # `drc --schematic-parity` warns footprint_symbol_field_mismatch.
         for fname, fval in (comp.get("fields") or {}).items():
@@ -407,6 +413,18 @@ def build(job: dict) -> dict:
         for field in fp.GetFields():
             if field.GetName() in (comp.get("fields") or {}):
                 field.SetVisible(False)  # metadata, not board art
+        # The symbol's Description / Datasheet replace the library
+        # footprint's own: KiCad 10.0.6's parity compares them (#1357).
+        _natives = comp.get("natives") or {}
+        for field in fp.GetFields():
+            if field.GetName() in _natives:
+                field.SetText(_natives[field.GetName()] or "")
+        for fname in _natives:
+            if _natives[fname] and fname not in {f.GetName() for f in fp.GetFields()}:
+                fp.SetField(fname, _natives[fname])
+                for field in fp.GetFields():
+                    if field.GetName() == fname:
+                        field.SetVisible(False)
         # KiCad's native do-not-populate flag and the symbol's in_bom are
         # SYMBOL attributes that must be mirrored on the footprint, else
         # `drc --schematic-parity` reports footprint_symbol_mismatch ("'Do not
@@ -418,8 +436,15 @@ def build(job: dict) -> dict:
         if "exclude_from_bom" in comp:
             fp.SetExcludedFromBOM(bool(comp["exclude_from_bom"]))
         board.Add(fp)
+        pins = comp.get("pins") or {}
         for pad in fp.Pads():
             want = netmap.get(f"{comp['ref']}.{pad.GetNumber()}")
+            # The schematic pin's name and type, as KiCad's own update writes
+            # them (#1220): the pin-name checks find pins by these.
+            pin = pins.get(pad.GetNumber())
+            if pin:
+                pad.SetPinFunction(pin[0])
+                pad.SetPinType(pin[1])
             # `unconnected-(...)` is a name the NETLIST EXPORTER invents for a
             # pin the schematic leaves unconnected, and whether the PCB must
             # carry it is NOT uniform: a flat schematic wants it, a hierarchical

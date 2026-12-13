@@ -340,3 +340,121 @@ def test_lib_pull_fits_the_pulled_footprints_only(tmp_path):
     assert rep["changed"] == 1
     assert [f["footprint"] for f in rep["fixed"]] == ["SOT-23"]
     assert _xf(other)[0] == (1.0, 0.0, 0.0)
+
+
+# ------------------------------------------- stated mounting height (#1191)
+
+# the 1x3 header's body raised on its pins to 5 mm (a standoff part, minuet
+# U1's shape): underside at z 5, lead tips 3 mm below the board top
+RAISED = HDR[:3] + [(-1.27, -6.35, 5.0, 1.27, 1.27, 8.0)]
+
+
+def _heights(tmp_path, **entry):
+    import json
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps({"mechanical": {"mount_heights": {"J1": entry}}}))
+    return str(f)
+
+
+def test_a_model_off_its_stated_mount_height_is_found(tmp_path):
+    pcb = _board(tmp_path, _wrl(tmp_path / "r.wrl", RAISED))
+    payload, _ = cmf.run(["--pcb", str(pcb), "--constraints", _heights(
+        tmp_path, height_mm=6.0, datum="body_underside", tol_mm=0.3,
+        source="drawing: 6 mm spacer")])
+    (v,) = payload["violations"]
+    assert (v["kind"], v["severity"], v["refs"]) == \
+        ("model_mount_height", "error", ["J1"])
+    assert v["measured_mm"] == pytest.approx(5.0, abs=0.01)
+    assert v["height_mm"] == 6.0 and v["datum"] == "body_underside"
+    payload, _ = cmf.run(["--pcb", str(pcb), "--constraints", _heights(
+        tmp_path, height_mm=0.8, datum="lead_protrusion", tol_mm=0.2,
+        source="drawing")])
+    (v,) = payload["violations"]
+    assert v["kind"] == "model_mount_height"
+    assert v["measured_mm"] == pytest.approx(1.4, abs=0.01)
+
+
+def test_a_model_at_its_stated_mount_height_or_unstated_is_quiet(tmp_path):
+    pcb = _board(tmp_path, _wrl(tmp_path / "r.wrl", RAISED))
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    assert payload["status"] == "pass" and "mount_heights_ok" not in payload
+    for datum, h in (("body_underside", 5.2), ("lead_protrusion", 1.4)):
+        payload, _ = cmf.run(["--pcb", str(pcb), "--constraints", _heights(
+            tmp_path, height_mm=h, datum=datum, tol_mm=0.3, source="drawing")])
+        assert payload["status"] == "pass", payload["violations"]
+        assert payload["mount_heights_ok"] == ["J1"]
+    # no model on the board for it, or a model with no flat underside: listed
+    payload, _ = cmf.run(["--pcb", str(_board(tmp_path, tmp_path / "gone.wrl")),
+                          "--constraints", _heights(
+                              tmp_path, height_mm=5, source="drawing")])
+    assert payload["status"] == "pass" and "J1" in payload[
+        "mount_heights_not_judged"]
+    # a body with no flat underside above the seating band (a sloped one)
+    tri = [[(0, 0, 0.0), (4, 0, 3.0), (0, 4, 3.0)],
+           [(4, 0, 3.0), (4, 4, 6.0), (0, 4, 3.0)]]
+    assert cmf.body_underside(tri) is None
+
+
+def test_a_malformed_mount_height_is_an_error(tmp_path):
+    for bad in ({"height_mm": "tall", "source": "d"},
+                {"height_mm": 5, "datum": "top", "source": "d"},
+                {"height_mm": 5}):
+        with pytest.raises(cmf.checklib.CheckError):
+            cmf.mount_heights({"mechanical": {"mount_heights": {"J1": bad}}})
+
+
+# ------------------------------------------- Kelvin sense tabs (#612)
+
+def _kelvin_board(tmp_path, model_path, tab_layers='"F.Cu"'):
+    """An 0805-ish Kelvin resistor: two soldered terminals and two sense
+    tabs beside them. KiCad's R_0805_Kelvin draws the tabs as bare copper
+    under the mask (layers F.Cu only): no lead lands there."""
+    pcb = tmp_path / "k.kicad_pcb"
+    pad = '(pad "{n}" smd rect (at {x} {y}) (size {w} {h}) (layers {L}))'
+    pads = [pad.format(n=1, x=-1.45, y=0, w=0.9, h=1.7, L='"F.Cu" "F.Paste" "F.Mask"'),
+            pad.format(n=2, x=1.45, y=0, w=0.9, h=1.7, L='"F.Cu" "F.Paste" "F.Mask"'),
+            pad.format(n=3, x=-1.45, y=-1.1, w=0.5, h=0.4, L=tab_layers),
+            pad.format(n=4, x=1.45, y=-1.1, w=0.5, h=0.4, L=tab_layers)]
+    pcb.write_text(f"""(kicad_pcb (version 20241229) (generator "t")
+ (general (thickness 1.6))
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+ (gr_rect (start 90 90) (end 110 110) (layer "Edge.Cuts") (stroke (width 0.1)))
+ (footprint "t:R_Kelvin" (layer "F.Cu") (at 100 100)
+  (property "Reference" "R1" (at 0 -3 0))
+  {chr(10).join("  " + p for p in pads)}
+  (model "{model_path}" (offset (xyz 0 0 0)) (scale (xyz 1 1 1))
+   (rotate (xyz 0 0 0)))
+ )
+)
+""", encoding="utf-8")
+    return pcb
+
+
+def _fp(pcb):
+    return next(k for k in cmf.sexpdata.loads(pcb.read_text())
+                if isinstance(k, list) and cmf._tok(k[0]) == "footprint")
+
+
+def test_bare_copper_sense_tabs_are_not_fitted(tmp_path):
+    """Planted: the chip's model sits on its two soldered terminals; the
+    bare sense tabs beside them used to pull the fit off them and report a
+    model_offset on a correct part (slid 0.45 mm onto the tabs)."""
+    wrl = _wrl(tmp_path / "chip.wrl", CHIP)
+    pcb = _kelvin_board(tmp_path, wrl)
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    assert payload["checked"] == 1 and payload["violations"] == []
+    assert [n for n, _, _ in cmf._pads(_fp(pcb), 0.0)] == ["1", "2"]
+
+
+def test_a_sense_tab_with_paste_is_still_a_pad(tmp_path):
+    """Twin: tabs opened for paste and mask are pads a lead lands on; and
+    with bare tabs a model off its terminals is still found."""
+    wrl = _wrl(tmp_path / "chip.wrl", CHIP)
+    pasted = _kelvin_board(tmp_path, wrl, '"F.Cu" "F.Paste" "F.Mask"')
+    assert [n for n, _, _ in cmf._pads(_fp(pasted), 0.0)] == ["1", "2", "3", "4"]
+    masked = _kelvin_board(tmp_path, wrl, '"F.Cu" "F.Mask"')
+    assert [n for n, _, _ in cmf._pads(_fp(masked), 0.0)] == ["1", "2", "3", "4"]
+    bare = cmf._pads(_fp(_kelvin_board(tmp_path, wrl)), 0.0)
+    found = cmf.fit_model(_mesh(tmp_path, CHIP), (0.6, 0.0, 0.0), ONE, Z,
+                          False, bare)
+    assert _kinds(found) == ["model_offset"]

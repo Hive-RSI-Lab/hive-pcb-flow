@@ -204,6 +204,16 @@ def test_validate_report_returns_input(tmp_path):
         gate.validate_report("verify", {"tool": "verify"}, "not-a-dict", None)
 
 
+def test_validate_report_names_a_gate_result_passed_as_a_report(tmp_path):
+    """gate --out writes the gate's own result, not the tool's report: filed
+    as reports/verify_release.json it used to read as a stale schema."""
+    gate_result = {"script": "gate", "gate": "verify_release",
+                   "status": "pass", "board": str(_board(tmp_path))}
+    with pytest.raises(RuntimeError, match="gate.py result, not the tool"):
+        gate.validate_report("verify_release", {"tool": "verify"},
+                             gate_result, None)
+
+
 # ------------------------------------- coverage through evaluate (C7 tail)
 
 def test_evaluate_moves_fully_waived_check_in_coverage():
@@ -890,10 +900,11 @@ BLINKY = GOLDEN / "blinky2" / "blinky2.kicad_pcb"
 ALL_CHECKS = [c["name"] for c in verify_all.CHECKS]
 # check_ratings needs the workspace parts dir, which the golden boards lack
 # check_current is not here: it judges a board without a constraints
-# file too, from the copper alone (#876)
+# file too, from the copper alone (#876); nor is check_thermal, which screens
+# the power ICs reference/thermal_parts.yaml knows (#884) and has none on blinky2
 CONSTRAINT_NEEDING = ["check_return_path",
                       "check_decoupling", "check_creepage",
-                      "check_thermal", "check_pdn", "check_ratings",
+                      "check_pdn", "check_ratings",
                       "check_power_path"]
 
 
@@ -909,6 +920,7 @@ def test_verify_all_nonstrict_skips_are_visible(tmp_path):
         assert summary["checks"][n]["status"] == "skipped"
     assert summary["checks"]["check_current"]["status"] not in (
         "skipped", "skipped_error")
+    assert summary["checks"]["check_thermal"]["status"] == "nothing_to_judge"
     # the summary is a stamped, gate-consumable report
     assert summary["report_schema"] == checklib.REPORT_SCHEMA
     assert summary["input_digest"].startswith("sexpr_no_uuid:")
@@ -920,6 +932,7 @@ def test_verify_all_strict_missing_inputs_fail(tmp_path):
     assert summary["status"] == "error"
     for n in CONSTRAINT_NEEDING:
         assert summary["checks"][n]["status"] == "skipped_error"
+    assert summary["checks"]["check_thermal"]["status"] == "nothing_to_judge"
     assert summary["coverage"]["strict"] is True
     assert sorted(summary["coverage"]["skipped_error"]) \
         == sorted(CONSTRAINT_NEEDING)
@@ -947,31 +960,47 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
             if not shutil.which("kicad-cli", path=d)))
     na = list(CONSTRAINT_NEEDING)
     cpath = tmp_path / "constraints.json"
+    # J1/J2 are blinky2's bench-only headers, declared as its golden
+    # constraints do, so check_esd (#312) has no user-facing port to judge
     cpath.write_text(json.dumps({"verification": {"not_applicable": {
         n: {"reason": "no such nets on this board", "approved": "test 2026"}
-        for n in na}}}), encoding="utf-8")
+        for n in na}}, "esd": {"internal": ["J1", "J2"]}}),
+        encoding="utf-8")
     summary, _ = verify_all.run(["--pcb", str(BLINKY), "--strict",
                                  "--constraints", str(cpath),
                                  "--reports-dir", str(tmp_path / "rep")])
     # blinky2's two stock 1.0 mm header drills under IPC-2222 (#474) are
-    # warnings, below the fail bar; nothing else
+    # warnings, below the fail bar; with KiCad on the host, netlist_audit
+    # also warns that +3V3/+5V aren't declared in this constraints file
+    # (#877). Without KiCad there is no netlist to export, so check_straps
+    # says it couldn't judge blinky2's STM32F103 (no_netlist, #885).
+    # check_ldo_esr warns that the AMS1117's +3V3 output has only ceramic
+    # caps where its datasheet asks for 22 uF tantalum (#356). Nothing else.
     assert summary["status"] in ("pass", "violations")
-    assert summary["counts"]["by_severity"] == {"warning": 2}
+    audit = 0 if no_models else 2
+    straps = 1 if no_models else 0
+    assert summary["counts"]["by_severity"] == {"warning": 3 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
-        == {"check_connector_fit"}
+        == {"check_connector_fit", "check_ldo_esr"} | ({"netlist_audit"} if audit else set()) \
+        | ({"check_straps"} if straps else set())
     cov = summary["coverage"]
     board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style",
                   "check_connector_fit", "check_ep_paste",
                   "check_mating", "check_mate_pins", "check_bom_sync",
                   "check_model_paths", "check_antenna", "check_straps",
                   "check_model_fit", "check_usb_phy", "check_vias",
-                  "check_reset_drive", "check_si", "check_fp_attr",
+                  "check_reset_drive", "check_si", "check_fp_attr", "check_fp_package",
+                  "check_fp_geometry", "check_converter", "check_ldo_esr",
                   "check_length_groups", "check_cap_load",
                   "check_wicking", "check_ddr_timing",
-                  "check_testpoints", "check_rf_match", "check_surge",
+                  "check_testpoints", "check_rf_match", "check_surge", "check_esd",
                   "check_via_stubs", "check_isolation",
                   "check_kelvin", "check_transformer",
-                  "check_stackup", "check_body_clash", "check_current"]
+                  "check_stackup", "check_body_clash", "check_current",
+                  "check_thermal", "check_net_tie", "check_pinouts",
+                  "check_mounting", "mlcc_dcbias", "check_rail_budget", "check_backfeed",
+                  "check_calcs", "check_fw",
+                  "netlist_audit", "fp_verify"]
     assert sorted(cov["required"]) == sorted(board_only)
     assert sorted(cov["ran"]) == sorted(board_only)
     assert cov["skipped_error"] == {}
@@ -1131,6 +1160,31 @@ def test_dfm_open_outline_is_visible_and_fails_strict(tmp_path):
     strict = dfm_check.run(PD_PCB, fab_dir=gdir, polarity=False, strict=True)
     assert strict["status"] == "error"
     assert "copper_to_edge" in strict["error"]
+
+
+def test_dfm_unrecognised_edge_file_says_so_not_open_outline(tmp_path):
+    """#1410: an edge file whose name and header nobody recognises is a
+    different fault from an outline that will not close, and the skip
+    reason says which one it is. The quiet twin is the intact set above."""
+    import dfm_check
+    gdir = tmp_path / "gerbers"
+    shutil.copytree(PD_GERBERS, gdir)
+    edge = gdir / "pd-trigger-Edge_Cuts.gm1"
+    body = [ln for ln in edge.read_text(encoding="utf-8").splitlines()
+            if "FileFunction" not in ln]
+    (gdir / "pd-trigger-board-shape.txt").write_text(
+        "\n".join(body) + "\n", encoding="utf-8")
+    edge.unlink()
+    payload = dfm_check.run(PD_PCB, fab_dir=gdir, polarity=False)
+    reason = payload["coverage"]["skipped_error"]["copper_to_edge"]
+    assert reason == "no Edge.Cuts Gerber recognised in the set"
+    assert not any(v.get("kind") == "dfm_open_outline"
+                   for v in payload["violations"])
+    open_dir = _tampered_gerbers(tmp_path / "open")
+    reason = dfm_check.run(PD_PCB, fab_dir=open_dir, polarity=False)[
+        "coverage"]["skipped_error"]["copper_to_edge"]
+    assert reason == ("Edge.Cuts (pd-trigger-Edge_Cuts.gm1) does not form "
+                      "a closed outline")
 
 
 # ----------------------------------------------- release gates (gates.yaml)

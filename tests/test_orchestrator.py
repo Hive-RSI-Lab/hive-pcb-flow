@@ -178,11 +178,12 @@ def test_state_resume_summary_progression(tmp_path):
     s = st.resume_summary()
     assert s["next_gate"] == {"phase": "P4", "gate": "erc"}
     assert s["gates_passed"] == []
-    st.record_gate("erc", {"status": "pass", "failing_count": 0,
+    for g in ("erc", "sim_due"):          # no kicad/sims: sim_due is owed
+        st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
     st.set_phase("P7", require_gates=False)        # place not run yet (U16)
     s = st.resume_summary()
-    assert s["gates_passed"] == ["erc"]
+    assert s["gates_passed"] == ["erc", "sim_due"]
     assert s["next_gate"] == {"phase": "P6", "gate": "place"}
     # phase P7 is past the P2/P4/P6 checkpoints and none is recorded
     assert s["pending_human"] == ["1", "2", "3"]
@@ -234,6 +235,7 @@ PIPELINE_KINDS = [
     "silk_thin", "pdn_undecoupled", "pdn_no_bulk",
     # S6 fp_verify
     "pad_count", "pin1_missing", "pad_pitch", "pad_size", "no_courtyard",
+    "stroked_pad_primitive",
     # S7 netlist_audit
     "missing_net", "diffpair_naming", "diffpair_unpaired",
     "power_no_consumers", "power_undeclared", "dangling_net", "netlist_diff",
@@ -242,7 +244,7 @@ PIPELINE_KINDS = [
     "keepout_violation", "courtyard_missing", "seed_unplaced",
     "mating_faces_inward", "mating_mouth_inset", "mating_zone_blocked",
     "mating_direction_unknown", "mating_model_reversed",
-    "mating_mate_misaligned", "mating_mate_invalid",
+    "mating_mate_misaligned", "mating_mate_invalid", "mating_mouth_disagrees",
     # S11 routing
     "critical_route_failed", "critical_missing_net", "zone_unfilled",
     "stitch_impossible", "plane_split", "plane_split_unrepairable",
@@ -501,12 +503,27 @@ def test_dryrun_p4_p8_with_kill_and_resume(tmp_path):
         assert inputs and any(v for v in inputs.values()), name
     assert not events(st, "phase_ungated")
     summary = state_mod.State.load(ws / "state.json").resume_summary()
-    assert summary["gates_passed"] == ["erc", "place", "drc_routed", "verify"]
+    assert summary["gates_passed"] == ["erc", "sim_due", "place",
+                                       "drc_routed", "verify"]
     # place ran before the injected mutations + their fixes, so its recorded
-    # pcb hash no longer matches - recorded evidence going stale on its own is
-    # the point of recording it
-    assert summary["gates_passed_fresh"] == ["erc", "drc_routed", "verify"]
-    assert summary["gates_stale"] == ["place"]
+    # pcb hash normally no longer matches - recorded evidence going stale on
+    # its own is the point of recording it. The fixer re-adds each segment
+    # with a fresh random uuid and KiCad saves segments ordered by uuid within
+    # a net, so about 1 run in 60 the new uuid sorts into the old slot and
+    # the fixed board is byte-identical (uuids normalized away) to the placed
+    # one; then place is honestly fresh. Derive the verdict from the hashes
+    # instead of hard-coding the common case (smoke flake, run 43757835923).
+    fr = state_mod.State.load(ws / "state.json").freshness()["gates"]["place"]
+    restored = fr["recorded_inputs"]["pcb"] == fr["current_inputs"]["pcb"]
+    if restored:
+        assert summary["gates_passed_fresh"] == ["erc", "sim_due", "place",
+                                                 "drc_routed", "verify"]
+        assert summary["gates_stale"] == []
+    else:
+        assert summary["gates_passed_fresh"] == ["erc", "sim_due",
+                                                 "drc_routed", "verify"]
+        assert summary["gates_stale"] == ["place"]
+        assert fr["changed_inputs"] == ["pcb"]
     assert summary["next_gate"] == {"phase": "P9", "gate": "dfm"}
 
     # ---- the fixes restored the golden geometry (not just gate-quiet) ----

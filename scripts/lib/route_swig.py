@@ -2,7 +2,8 @@
 
 Runs inside KiCad's bundled python (the only interpreter with pcbnew); invoked
 as `python route_swig.py job.json` by the venv drivers (route_edit.py,
-route_auto.py, planes_gen.py). stdlib + lib/safelib (itself stdlib).
+route_auto.py, planes_gen.py). stdlib + lib/safelib (itself stdlib) +
+lib/teardrop_swig (add_via's teardrops; stdlib at import).
 Every job runs under safelib.board_locks(job): an OS writer lock on the
 "board" and "out" .kicad_pcb (<pcb>.lock), held from LoadBoard to Save;
 a second worker on the same board waits, then refuses (LockBusy).
@@ -15,8 +16,10 @@ file has {"ok": false, ...} when possible). Nothing is saved on failure.
 
 job JSON: {"verb": ..., "result": out.json, ...} with verbs:
 
-  export_dsn: {"board": pcb, "dsn": out.dsn, "layer_types": {"In1.Cu": "power"}}
-      Specctra DSN export. wx asserts suppressed (export wedges headless on a
+  export_dsn: {"board": pcb, "dsn": out.dsn, "layer_types": {"In1.Cu": "power"},
+               "sort_refs": true}
+      Specctra DSN export. sort_refs (optional) puts footprints in reference
+      order first, so the DSN does not follow the board's file order (#1412). wx asserts suppressed (export wedges headless on a
       courtyard-polygon wxASSERT otherwise). layer_types (optional) sets
       LT_POWER/LT_SIGNAL per layer BEFORE export (DSN "(type power)" drives
       Freerouting's plane rules; auto-detection does not exist) - transient,
@@ -38,6 +41,14 @@ job JSON: {"verb": ..., "result": out.json, ...} with verbs:
          "layer": "F.Cu", "net": "NAME"}
         {"op": "add_via", "at": [x,y], "size": mm, "drill": mm, "net": "NAME"}
             # optional, a span (#477): "kind": micro|blind|buried, "top", "bot"
+            # optional (#1138): "teardrops": {teardroplib.ITEM_PARAMS names}
+            #   enables the via's teardrops with those settings; a key left
+            #   out takes the default on a new via and keeps its value on a
+            #   via already there, whose "exists" result says
+            #   "teardrops": "set" when anything changed
+            # optional (#1147): "filled": bool sets filling + capping as
+            #   set_via_fill does; an "exists" result says "filled": "set"
+            #   when that changed the via
         {"op": "remove", "uuid": "..."}        # track, via or zone; absent = no-op
         {"op": "set_net", "uuid": "...", "net": "NAME"}   # renet one item
         {"op": "set_width", "uuid": "...", "width": mm}   # a track or arc
@@ -70,11 +81,14 @@ job JSON: {"verb": ..., "result": out.json, ...} with verbs:
          name and layer (and net, when given; "" names an unnamed zone)
       whose bounding box lies inside the box (0.05 mm slack) - after every
       addition, just before the save (zone_patch.py's replace / remove).
+      An entry with a "uuid" drops that one zone and nothing else
+      (planes_gen's replaced pours, #583).
 """
 import json
 import sys
 
 import safelib  # lib/ is sys.path[0]: the worker runs as lib/route_swig.py
+import teardrop_swig  # add_via teardrops; pcbnew only inside its calls
 
 
 def _wx_quiet():
@@ -108,6 +122,21 @@ def _layer_id(board, name):
     return lid
 
 
+def _set_fill(pcbnew, via, filled):
+    """Filling + capping (IPC-4761 Type VII) on or off; True if it changed
+    the via."""
+    if filled:
+        fm, cm = pcbnew.FILLING_MODE_FILLED, pcbnew.CAPPING_MODE_CAPPED
+    else:
+        fm = pcbnew.FILLING_MODE_NOT_FILLED
+        cm = pcbnew.CAPPING_MODE_NOT_CAPPED
+    if via.GetFillingMode() == fm and via.GetCappingMode() == cm:
+        return False
+    via.SetFillingMode(fm)
+    via.SetCappingMode(cm)
+    return True
+
+
 def _net(board, name):
     net = board.FindNet(str(name))
     if net is None:
@@ -126,12 +155,33 @@ def _set_layer_types(board, layer_types):
         board.SetLayerType(_layer_id(board, lname), kinds[kind])
 
 
+def _sort_footprints(board):
+    """Put the board's footprints in reference order (transient: the
+    export verb never saves). KiCad keeps footprints in file order on load
+    and saves them sorted by UUID, and a footprint written without a UUID
+    gets a random one each load, so the order is arbitrary. The DSN follows
+    it: components, and the name of the image footprints of one shape
+    share (the first one met), and Freerouting's result follows the DSN
+    (#1412)."""
+    fps = sorted(board.Footprints(), key=lambda f: (f.GetReference(),
+                                                    str(f.m_Uuid.AsString())))
+    for fp in fps:
+        board.Remove(fp)
+    import pcbnew
+    append = pcbnew.ADD_MODE_APPEND  # the default INSERT puts each in front
+    for fp in fps:
+        fp.thisown = 0
+        board.AddNative(fp, append)
+
+
 def verb_export_dsn(job):
     import pcbnew
 
     _wx_quiet()
     board = pcbnew.LoadBoard(job["board"])
     _set_layer_types(board, job.get("layer_types"))
+    if job.get("sort_refs"):
+        _sort_footprints(board)
     ok = pcbnew.ExportSpecctraDSN(board, job["dsn"])
     if not ok:
         raise RuntimeError("ExportSpecctraDSN returned False")
@@ -203,9 +253,16 @@ def verb_apply_ops(job):
     board = pcbnew.LoadBoard(job["board"])
     tol = iu(0.001)
 
-    # Read pass: index existing items (before any mutation).
-    tracks = [t for t in board.GetTracks() if t.GetClass() == "PCB_TRACK"]
-    vias = [t for t in board.GetTracks() if t.GetClass() == "PCB_VIA"]
+    # Read pass: index existing items (before any mutation). An item a
+    # remove in this list takes is left out, whatever the order: the
+    # removal pass deletes it, so an add matching it (the push rips a via,
+    # the route lays one on the same spot) makes a new item, not "exists".
+    # A re-run finds that uuid absent and the new item there.
+    gone = {op["uuid"] for op in job["ops"] if op["op"] == "remove"}
+    tracks = [t for t in board.GetTracks() if t.GetClass() == "PCB_TRACK"
+              and t.m_Uuid.AsString() not in gone]
+    vias = [t for t in board.GetTracks() if t.GetClass() == "PCB_VIA"
+            and t.m_Uuid.AsString() not in gone]
     track_keys = {_track_key(t) for t in tracks}
     via_index = {}
     for v in vias:
@@ -221,6 +278,7 @@ def verb_apply_ops(job):
 
     results = []
     to_remove = []
+    drops_taken = set()     # remove_teardrop: zones (load-time uuids) taken
     for i, op in enumerate(job["ops"]):
         kind = op["op"]
         if kind == "add_track":
@@ -258,8 +316,20 @@ def verb_apply_ops(job):
                         and abs(vx - at.x) <= tol and abs(vy - at.y) <= tol:
                     hit = v
                     break
+            td = op.get("teardrops")
             if hit is not None:
-                results.append({"op": kind, "status": "exists"})
+                res = {"op": kind, "status": "exists"}
+                if "filled" in op and _set_fill(pcbnew, hit, op["filled"]):
+                    res["filled"] = "set"     # a fill_vias in the list (#1147)
+                if td is not None:
+                    # merged onto the via's own settings: a key left out
+                    # keeps its value, not the default (#1138)
+                    was = teardrop_swig.get_params(hit, mm)
+                    keep = {k: x for k, x in was.items() if k != "enabled"}
+                    teardrop_swig.set_params(hit, dict(keep, **td), iu)
+                    if teardrop_swig.get_params(hit, mm) != was:
+                        res["teardrops"] = "set"
+                results.append(res)
                 continue
             v = pcbnew.PCB_VIA(board)
             v.SetPosition(at)
@@ -268,6 +338,11 @@ def verb_apply_ops(job):
             v.SetViaType(VIA_TYPES[op.get("kind", "through")](pcbnew))
             v.SetLayerPair(top, bot)
             v.SetNet(net)
+            if td is not None:
+                teardrop_swig.set_params(
+                    v, dict(teardrop_swig.ITEM_DEFAULTS, **td), iu)
+            if "filled" in op:
+                _set_fill(pcbnew, v, op["filled"])
             board.Add(v)
             via_index[(at.x, at.y, op["net"], top, bot)] = v
             results.append({"op": kind, "status": "added",
@@ -313,15 +388,7 @@ def verb_apply_ops(job):
             if item is None or item.GetClass() != "PCB_VIA":
                 raise ValueError("ops[%d]: via %s not on board"
                                  % (i, op["uuid"]))
-            if op["filled"]:
-                fm, cm = pcbnew.FILLING_MODE_FILLED, pcbnew.CAPPING_MODE_CAPPED
-            else:
-                fm = pcbnew.FILLING_MODE_NOT_FILLED
-                cm = pcbnew.CAPPING_MODE_NOT_CAPPED
-            same = item.GetFillingMode() == fm and item.GetCappingMode() == cm
-            if not same:
-                item.SetFillingMode(fm)
-                item.SetCappingMode(cm)
+            same = not _set_fill(pcbnew, item, op["filled"])
             results.append({"op": kind, "status": "exists" if same
                             else "changed"})
         elif kind == "rename_net":
@@ -338,6 +405,31 @@ def verb_apply_ops(job):
                     n += 1
             results.append({"op": kind, "status": "renamed" if n else
                             "absent", "count": n})
+        elif kind == "remove_teardrop":
+            # a teardrop zone has no uuid in the file (#1144): the driver
+            # names it by net, layer and one vertex of its outline
+            at = (iu(op["at"][0]), iu(op["at"][1]))
+            lid = _layer_id(board, op["layer"])
+            hit = None
+            for z in board.Zones():
+                if not z.IsTeardropArea() or z.GetNetname() != op["net"] \
+                        or z.GetLayer() != lid \
+                        or z.m_Uuid.AsString() in drops_taken:
+                    continue
+                o = z.Outline()
+                for k in range(o.TotalVertices()):
+                    v = o.CVertex(k)
+                    if abs(v.x - at[0]) <= tol and abs(v.y - at[1]) <= tol:
+                        hit = z
+                        break
+                if hit is not None:
+                    break
+            if hit is None:
+                results.append({"op": kind, "status": "absent"})
+            else:
+                drops_taken.add(hit.m_Uuid.AsString())
+                to_remove.append(hit)
+                results.append({"op": kind, "status": "removed"})
         elif kind == "remove":
             item = by_uuid.get(op["uuid"]) or zone_by_uuid.get(op["uuid"])
             if item is None:
@@ -403,6 +495,12 @@ def verb_add_zones(job):
         slack = iu(0.05)
         for zone in board.Zones():
             u = zone.m_Uuid.AsString()
+            if r.get("uuid"):
+                # an exact zone (planes_gen #583): uuid alone picks it
+                if u == r["uuid"] and u not in fresh and u not in gone_ids:
+                    gone.append(zone)
+                    gone_ids.add(u)
+                continue
             if u in fresh or u in gone_ids \
                     or zone.GetZoneName() != r["name"] \
                     or (r.get("net") is not None

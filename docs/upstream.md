@@ -37,7 +37,8 @@ What moved where:
     ("Voltage-Supply(Max)", "Working Voltage") and says which parts.json
     lines carry no attributes.
   - `scripts/check_pdn.py` counts a cap the board puts straight across a rail
-    and ground when decoupling.json records none for that rail.
+    and ground when decoupling.json records none for that rail (since
+    widened: such caps join the recorded ones, below).
   - `agents/part-sourcer.md` copies the parts_search row whole (attributes
     included) and writes no refdes.
 - Knowledge the Hive added (offer upstream once approved):
@@ -171,6 +172,175 @@ What moved where:
   gains `--fetch` to download a workspace's part datasheets through it.
   `agents/datasheet-extractor.md` and `reference/recipes/research.md` say so.
   Offer these upstream.
+- KRT's writer (KiCadRoutingTools 0.19.0) moved a net tie's copper bridge to
+  silkscreen with every other net-less copper graphic (#1008).
+  `scripts/lib/krt_launch.py` keeps net-tie footprints out of that move, and
+  `scripts/route_critical.py` `run_krt` now starts every KRT run through it
+  (`tests/test_check_net_tie.py`). `scripts/check_net_tie.py` (+ its
+  `checks.d` fragment and the `net-tie-open` mutant) fails a net tie whose
+  pads its copper doesn't join. Nothing to offer KRT: upstream had already
+  fixed it (KRT issue #908, closed Sep 11, first released in 0.22.1; its
+  writer half, which keeps a component's own copper, covers the net-tie
+  bridge), two months before
+  #1008 was found on the pinned 0.19.0. Before writing a KRT patch or an
+  "offer upstream" line, check KRT's issues and releases first (#1545).
+  The same move opened normally closed solder jumpers (`*_Jumper_NC`),
+  whose net-less bridge touches its own pads but which declare no
+  `net_tie_pad_groups`: all six on ulx3s (DRC's shorting_items 6 to 0).
+  `krt_launch.held_footprints` now holds every footprint whose copper
+  graphic touches one of its own pads too; logos still move. KRT #908
+  covers this as well (a component's own copper), so nothing to offer.
+- KRT 0.19.0 keeps a track off an NPTH hole at max(`--clearance`, a flat
+  `routing_defaults.NPTH_TO_TRACK_CLEARANCE` = 0.20) and never reads the
+  board's `min_hole_clearance`. On a 0.25 board the finish laid tracks
+  0.233 mm from mounting holes and DRC threw the batch away.
+  `scripts/lib/krt_launch.py --npth-clearance MM` raises that floor to the
+  board's rule (never lowers it), and `route_auto`'s KRT finish passes it
+  from the staged `.kicad_pro` (`scripts/route_critical.py` `hole_floor`,
+  `tests/test_krt_npth_floor.py`). KRT 0.24.x reads the rule from the
+  board's `.kicad_pro` itself; offer 0.19's fix only if that line is kept.
+- `scripts/check_thermal.py` holds an entry's `min_vias` on every part,
+  rated and datasheet-theta ones too, not only where the copper estimate
+  already wanted vias, and on 4+ layers credits the inner planes only to a
+  part with vias into them (#1047, `tests/test_thermal_via_floor.py`).
+- `scripts/check_straps.py` and `scripts/check_reset_drive.py` know the TI
+  AM62x (and an Octavo OSD62x SiP that carries one): a
+  `reference/reset_states.yaml` row whose BOOTMODE straps, unpulled during
+  reset, need a defined level each (`want: defined`), VIL/VIH from the
+  bank's rail, and a net tie's copper joining the nets it bridges
+  (`tests/test_antenna_straps.py`).
+- Every script that imports a `scripts/` module, at the top or lazily inside
+  a function, puts `scripts/` on `sys.path` itself, and every one that
+  imports a `scripts/lib` module puts `lib/` there, so each runs under
+  `python -I`. `check_ratings` put only `lib/` there and died on its lazy
+  `import datasheet_extract`; `check_creepage` and `check_pdn` died at their
+  first import. `tests/test_scripts_isolated_imports.py` reads every
+  module's imports, the lazy ones too.
+- `scripts/check_body_clash.py` and `scripts/check_isolation.py` take
+  `--parts`, as the gate passes it to every check. In body_clash a part
+  whose drawing puts its front past the PCB edge (its extraction's
+  `mechanical.edge.overhang_mm`, as `check_connector_fit` reads it) may
+  stand out that far. In isolation `--parts` only names each crossing part's
+  MPN; a rating still comes only from `isolation.parts`.
+- `scripts/cpl_verify.py` reads KiCad's own placement file
+  (`Ref,Val,Package,PosX,PosY,Rot,Side`) as well as a CPL; it raised
+  KeyError 'Mid X' on one. A placement file's Rot is taken with no fab
+  correction, and the report's `cpl_note` says what a wrong_rotation then
+  means (`tests/test_cpl_verify.py`).
+- `scripts/check_pdn.py` counts the caps the board puts straight across a
+  rail and ground together with the ones decoupling.json records, not only
+  when it records none. The file records a cap against an IC pin, so a
+  rail's bulk cap at its regulator output or connector was never in it, and
+  any rail with one recorded 100 nF read as "no bulk reservoir". A footprint
+  KiCad marks `dnp` (a contingency) ships empty and is not counted; `geom`
+  now carries each footprint's `attr` flags for that
+  (`tests/test_false_pass.py`, `tests/test_sourcer_records.py`). The `core`
+  pin's ledger had judged two such findings real (+5VA, +3V3E); the board
+  holds 10 uF caps across both rails, so they are judged false now, a new
+  score baseline.
+- `scripts/check_fw.py` exits 2 only where fw is needed and missing: on a
+  board with an ESP32 (a part whose value, footprint or symbol names one).
+  A board with none, or one that no target in `targets.json` names, passes
+  with `nothing_to_judge`. It finds fw as `hive-fw` or `fw`, in
+  `$HIVE_MODULES` or the modules folder it is installed in
+  (`tests/test_check_fw.py`).
+- `scripts/check_fw.py` also judges a board with no fw target (#1569): the
+  firmware its `requirements.md` names, against the ESP32 module's PSRAM
+  and Bluetooth, from `reference/esp32_fw_needs.yaml`. A Spotify Connect
+  board on an ESP32-WROOM-32E-N4 is `fw_module_need`. It joins the verify
+  suite as `--pcb` (`scripts/checks.d/check_fw.yaml`), which never runs
+  fw; `--board` with a firmware named reports a missing fw as not judged,
+  not exit 2 (`tests/test_check_fw.py`).
+- The playbook's P3 and docs/README.md name `parts_search` then `lib_pull`
+  as every part's first step, and warn off scraping LCSC, JLC or EasyEDA
+  pages, which return empty shells or 403 from a sandbox (#1566,
+  `tests/test_docs_parts.py`).
+- `scripts/rules_gen.py` writes one `A.hasNetclass` clearance rule per net
+  class wider than Default, right after the fab floor: KiCad lets the
+  unconditioned `aiee_clearance_floor` win over every class clearance, so
+  a 0.2 mm class was graded at 0.127. It reads the classes `--pro` writes,
+  else the `.kicad_pro` beside the board, and lists zones whose own
+  clearance a rule still overrides (#1563, `tests/test_rules_gen_board.py`).
+- `zrules.layer_geometry` and `routelib.dru_barriers` read each
+  `.kicad_dru` rule as its own balanced form. A rule closed inline, as
+  KiCad allows, no longer runs on into the rules after it, which used to
+  drop their per-layer widths or give one net another's layer and width
+  (#1564, `tests/test_zroute.py`).
+- Freerouting 2.2.4's CLI could miss the end of a job that hit
+  `--router.job_timeout` and wait for ever with no SES, about 1 run in 4.
+  The overlay in `scripts/lib/freerouting_2_2_4/` now patches
+  `Freerouting.class` as well: the wait ends on TIMED_OUT too and writes
+  that job's SES, as 2.4.1 does. `run_freerouting` kills a CLI still up
+  past its job timeout once a whole SES has sat unchanged for 10 s, and
+  keeps the SES
+  (`kill_reason: after_session`). A route where every rung's session ended
+  at the job timeout with no SES reports `route_session_unwritten`, not
+  `route_timeout`, since more time would not help (#1565,
+  `tests/test_route_auto.py`, `tests/test_fr_fixed_overlap.py`).
+- `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
+  workspace has no `reports/first-spin/` review yet. The schematic and
+  board reviewers' `reports/review-*.json`, if there, are still classed and
+  judged, with `not_judged` saying the first-spin review is missing. An
+  explicit `--dir` that is missing or empty, or a missing workspace, still
+  exits 2 (`tests/test_first_spin.py`).
+- `scripts/check_irdrop.py` solves a net of more than 50k unknowns with CG
+  and a smoothed-aggregation multigrid preconditioner on the grid's 2x2 cell
+  blocks, in place of the sparse LU. The LU's fill grew past linear: a
+  795k-cell net took 4.5 GB and exited 2 with SUPERLU_MALLOC under a 2.5 GB
+  address-space limit. Smaller systems keep the LU, and a CG that stalls
+  falls back to it. Each net's `grid.solver` says which ran. The grid keeps
+  node ids for its in-copper cells only (a dense int64 id per frame cell was
+  300 MB a layer on a thin net), the rasterizer tests a block of rows at a
+  time, and current density is summed per node; `check_kelvin` uses the same
+  numbering. On a board with that net the whole check went from a 4.5 GB
+  peak to 0.75 GB with the same report, and runs in a 1.5 GB cgroup
+  (`tests/test_layout_sim.py`).
+- `scripts/gate.py`'s dfm stage checked every board at JLC's minimums. It
+  now takes the board's fab: the vendor `vendor choose` recorded in
+  `state.json`, else the fab of the `reference/stackups.yaml` build the
+  board's (stackup) block matches, else JLC. The payload's `vendor` and
+  `vendor_from` say which (`tests/test_vendors.py`).
+- `scripts/check_bom_sync.py` reads the fab files a board ships under other
+  names. Its fab leg read only `BOM.csv`, `CPL.csv` and `BOM-full.csv` in
+  the fab dir, so a board whose package is a KiCad pos export and a
+  distributor BOM in a folder of `fab/` had the leg skipped as if it had no
+  fab files. Each role now takes its own name first, else the one
+  `*bom*.csv`, `*cpl*.csv` or `*-pos.csv` (order_submit's patterns, in any
+  case) in the fab dir or a folder directly in it; a `-top-`/`-bottom-pos`
+  pair is read as one CPL. Two files that fit a role leave it unread and the
+  report names them; `--bom` and `--cpl` name the files outright. The
+  designators come from a Designator, Designators, Ref, Reference or RefDes
+  column, split on commas, spaces or semicolons, and a kicad-cli range
+  (`C1-C4`) is each ref in it. Another maker's file is judged on unknown and
+  missing refs only: a KiCad export lists DNP parts unless told not to, so
+  the DNP refs it lists go to `not_judged`, while bom_cpl's own `BOM.csv`
+  and `CPL.csv` are still held to `bom_dnp_populated`. The report's
+  `fab_files` says which file each role read
+  (`tests/test_check_bom_sync.py`).
+- `scripts/fab_export.py` gives the nets of each net tie
+  (`net_tie_pad_groups`) one IPC-D-356 name where the shipped copper joins
+  them (`lib/ipcd356.py` `merge_net_ties`), after the jumper islands are
+  named apart. kicad-cli named them apart, and a fab's tester read the tie
+  as a short. A tie whose copper is cut keeps its names, and `dfm_check`
+  reports it as `dfm_net_tie_open`, which the tester can't see. A tie still
+  named apart is a `dfm_net_short` with `tie` set and says how to fix it
+  (`tests/test_netlist_compare.py`).
+- `scripts/constraints_lint.py` knows every key the checkers read. Its
+  shapes were a hand-kept copy that fell behind: one real board's
+  constraints.json drew 30 warnings, each about a key some checker reads.
+  `tests/_constraint_reads.py` scans `scripts/` statically for every
+  constant key read off a constraints document (`d["k"]`, `d.get("k")`,
+  `"k" in d`, through helpers and across modules).
+  `tests/fixtures/constraints_all_keys.json` holds every path read and the
+  lint passes it with no error or warning, and
+  `reference/constraints_schema.md` names every key, so a new `.get("key")`
+  fails a test until all three know it. `note` and `notes` are prose on any
+  entry or object except the strict sections (`planes[]`,
+  `length_groups[]`, `teardrops`); a `<word>_notes` key warns as unknown,
+  not as a misspelling. A top-level object may be null, meaning none, except
+  `enclosure`. That board now draws no warning
+  (`tests/test_constraints_consumer_keys.py`,
+  `tests/test_constraints_lint.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps

@@ -33,6 +33,22 @@ coverage are TRIGGERED / structural, never self-assessed:
       --packages a,b    explicit package keys
       --interfaces a,b  explicit interface keys
       --parts a,b       explicit part keys (mpn / lcsc)
+      --since PRIOR     a select payload saved earlier with --out: re-select
+                        with PRIOR's keys over today's pool and compare it
+                        with PRIOR's records field by field. `since` names
+                        new_ids (verified since), changed_ids (rewritten
+                        under the same id) and dropped_ids (refuted or gone
+                        since); records/prompt_block carry new + changed,
+                        and the block lists the dropped ones. The P3
+                        part-sourcer can start before P2 research closes;
+                        this is the difference it never saw. With
+                        --workspace it also lists the research tasks still
+                        open (`open_tasks`): exit 1 = a task for --phase
+                        (any phase when --phase is absent) is still open,
+                        no records given - close it, re-run coverage, then
+                        re-run this. Exit 2 = PRIOR missing / not a select
+                        payload, or --out names PRIOR (it would overwrite
+                        the receipt it reads).
   --coverage            the "I know enough to design this" report for a
                         workspace (--workspace required): per block /
                         interface / part slot -> covered | provisional | gap,
@@ -84,6 +100,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import knowledgelib  # noqa: E402
+import researchlib  # noqa: E402
 from checklib import utf8_stdout  # noqa: E402
 
 SCRIPT = "knowledge"
@@ -114,6 +131,16 @@ def do_select(args) -> tuple[dict, int]:
             return {"script": SCRIPT, "status": "error",
                     "error": f"workspace not found: {ws}"}, 2
         keys = knowledgelib.workspace_keys(ws)
+    prior: dict | None = None
+    if args.since:
+        prior, err = _load_prior(args.since)
+        if err:
+            return {"script": SCRIPT, "status": "error", "error": err}, 2
+        # the keys the earlier spawn was selected with, not today's: P3's
+        # packages arrive after it, and their records are P6/P7's business
+        keys = {k: list(prior["keys"].get(k) or [])
+                for k in ("topologies", "packages", "interfaces", "parts")}
+        keys["sources"] = prior["keys"].get("sources") or {}
     keys["topologies"] = sorted(set(keys["topologies"]) | {
         knowledgelib.norm_token(t) for t in _csv(args.blocks)})
     keys["packages"] = sorted(set(keys["packages"]) | set(_csv(args.packages)))
@@ -130,6 +157,23 @@ def do_select(args) -> tuple[dict, int]:
         records = knowledgelib.merge_workspace(records, ws_recs)
     hits = knowledgelib.select(records, keys["topologies"], keys["packages"],
                                keys["interfaces"], keys["parts"])
+    since = None
+    if prior is not None:
+        hits, since = _since_diff(prior["records"], hits)
+        since = {"prior": args.since, "prior_count": len(prior["records"]),
+                 **since}
+        if args.workspace:
+            since["open_tasks"] = _open_tasks(Path(args.workspace))
+            waiting = [t for t in since["open_tasks"]
+                       if not args.phase or t["phase"] == args.phase]
+            if waiting:
+                return {"script": SCRIPT, "status": "waiting", "keys": keys,
+                        "since": since, "phase": args.phase,
+                        "error": f"{len(waiting)} research task(s) still open "
+                                 f"for {args.phase or 'any phase'}: "
+                                 + ", ".join(t["id"] for t in waiting)
+                                 + " - close them, re-run coverage, then "
+                                   "re-run this select"}, 1
     payload = {
         "script": SCRIPT, "status": "pass", "keys": keys, "count": len(hits),
         "records": [{k: r.get(k) for k in
@@ -140,7 +184,73 @@ def do_select(args) -> tuple[dict, int]:
         "workspace_records": sorted(r.get("id") or "" for r in ws_recs),
         "prompt_block": knowledgelib.prompt_block(hits, keys),
     }
+    if since is not None:
+        payload["since"] = since
+        payload["prompt_block"] = _since_block(payload["prompt_block"], since)
     return payload, 0
+
+
+# the fields a select payload saves per record; _path / _workspace say where
+# the record lives, not what it says, so a promoted record is not "changed"
+SINCE_FIELDS = ("classes", "applies", "rule", "prose", "sources", "origin",
+                "level", "maturity", "envelope")
+
+
+def _load_prior(path: str) -> tuple[dict | None, str | None]:
+    p = Path(path)
+    if not p.is_file():
+        return None, f"--since {path}: file not found"
+    try:
+        prior = json.loads(p.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        return None, f"--since {path}: not JSON ({exc})"
+    if (not isinstance(prior, dict) or not isinstance(prior.get("keys"), dict)
+            or not isinstance(prior.get("records"), list)
+            or not all(isinstance(r, dict) and r.get("id")
+                       for r in prior["records"])):
+        return None, (f"--since {path}: not a select payload (want the JSON "
+                      "knowledge.py --select --out wrote)")
+    return prior, None
+
+
+def _norm(rec: dict) -> str:
+    return json.dumps({k: rec.get(k) for k in SINCE_FIELDS}, sort_keys=True,
+                      default=str)
+
+
+def _since_diff(prior_recs: list[dict], hits: list[dict]
+                ) -> tuple[list[dict], dict]:
+    """(new + changed hits, {new_ids, changed_ids, dropped_ids})."""
+    before = {r["id"]: _norm(r) for r in prior_recs}
+    now_ids = {r.get("id") for r in hits}
+    new = [r for r in hits if r.get("id") not in before]
+    changed = [r for r in hits if r.get("id") in before
+               and _norm(r) != before[r.get("id")]]
+    keep = {r.get("id") for r in new + changed}
+    return [r for r in hits if r.get("id") in keep], {
+        "new_ids": [r.get("id") for r in new],
+        "changed_ids": [r.get("id") for r in changed],
+        "dropped_ids": sorted(i for i in before if i not in now_ids)}
+
+
+def _since_block(block: str, since: dict) -> str:
+    lines = [block] if block else []
+    if since["changed_ids"]:
+        lines.append("Rewritten since your first pass (this text replaces "
+                      "what you read then): " + ", ".join(since["changed_ids"]))
+    if since["dropped_ids"]:
+        lines.append("Withdrawn since your first pass (refuted or no longer "
+                     "verified - a pick that rested on one rests on nothing "
+                     "now): " + ", ".join(since["dropped_ids"]))
+    return "\n".join(lines)
+
+
+def _open_tasks(ws: Path) -> list[dict]:
+    """Research tasks still open in the workspace (the task files'
+    status/phase, as researchlib.open_task_for_slot reads them)."""
+    root = researchlib.root_of(ws)
+    return [{"id": t["id"], "phase": t.get("phase"), "slot": t.get("slot")}
+            for t in researchlib.list_tasks(root) if t.get("status") == "open"]
 
 
 def do_coverage(args) -> tuple[dict, int]:
@@ -251,6 +361,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--interfaces", help="--select: explicit interface keys, comma-sep")
     ap.add_argument("--parts", help="--select: explicit part keys (mpn/lcsc), "
                                     "comma-sep")
+    ap.add_argument("--since", metavar="PRIOR",
+                    help="--select: the difference from a select payload "
+                         "saved earlier (new / changed / dropped records), "
+                         "re-selected with its keys")
     ap.add_argument("--strict", action="store_true",
                     help="--validate: require level + maturity on every record")
     ap.add_argument("--maturity-floor", metavar="M",
@@ -262,7 +376,9 @@ def main(argv: list[str] | None = None) -> int:
                          "learning target; use on a phase's FIRST coverage "
                          "call only, never on the post-research re-run)")
     ap.add_argument("--phase", help="--coverage: label (P2 / P3) recorded in "
-                                    "the report")
+                                    "the report; --select --since: the "
+                                    "research phase being joined (its open "
+                                    "tasks make the select wait, exit 1)")
     ap.add_argument("--mapping", help="--coverage: coverage-mapper output JSON "
                                       "(MAPPING_SCHEMA) to fold in")
     ap.add_argument("--dry-run", action="store_true",
@@ -273,6 +389,14 @@ def main(argv: list[str] | None = None) -> int:
                                   "--render-topology; then the JSON summary "
                                   "goes to stdout)")
     args = ap.parse_args(argv)
+    if (args.select and args.since and args.out
+            and Path(args.out).resolve() == Path(args.since).resolve()):
+        print(json.dumps({"script": SCRIPT, "status": "error",
+                          "error": f"--out {args.out} is the --since file: "
+                                   "the join would overwrite the receipt it "
+                                   "reads; save it under another name"},
+                         indent=1, ensure_ascii=True))
+        return 2
 
     try:
         if args.validate:

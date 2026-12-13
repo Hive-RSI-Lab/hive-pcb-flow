@@ -43,18 +43,30 @@ HWDE = os.environ.get("HWDE_BIN", str(ROOT / "bin" / "hwde"))
 SKILL = ROOT / "scripts"
 GATES = ("erc", "drc_routed", "verify", "dfm")
 CRASH = 100
+INFO = "info"   # a note below the warning bar: never charged
+# Kinds that say a check could not judge, not that it judged wrongly: the run
+# itself failed (a model fetch over the network). Each is not judged: it costs
+# nothing and is no catch. A part with no model at all (cpl_no_model) is a
+# finding and stays one.
+NOT_JUDGED = {"cpl_fetch_failed": "fetch failed"}
+# A score never touches the network: the gates read EasyEDA models (and
+# their kept "no model" answers, <LCSC>.none) and stock only from the
+# pinned boards' caches. A part missing from them is cpl_fetch_failed with
+# the offline reason (not judged, so the pin's cache wants filling), never
+# a result that moves with the network.
+OFFLINE = {"HWDE_EASYEDA_OFFLINE": "1", "HWDE_STOCK_OFFLINE": "1"}
 
 # The pinned boards and the sha256 of each one's pin and files (digest()).
 # bin/pin.py writes this block; don't edit it by hand.
 # pins:begin
 PINS = {
-    "core": "a99d9bace26e14c48e9c160d26d24ca5b34903c66a99a4a82a67c6b64030fd8a",
-    "digits-v1": "9e0da1682142b785a75e4273ec6e0e465f2ddb22326fdfb0689ef94cf9aa0241",
-    "hwde-led-test": "7051f8a4ea9babdfc50aeefa9f8288ebd9318a9a382628ad95c3755207704e1c",
-    "lite-main": "2ed9994f7c202a3905a1532b01a4d0faffdb892942bef838166fbd3aa4e2a2ec",
-    "minuet-v3": "28062de8e6609e77331b0a2df54a0f37039009159e11d8d492fce5c624d0fc70",
-    "oasis-v0-2": "9a7af666351feb8d0b4d3792744ad0a34a92558e32cdca6dca69f0c2f1f5a211",
-    "ultra-front": "422227a4e583eb59e90451730b0aa6e7b0254b72e7d93b72fd16cc315a7d5259",
+    "core": "88e1ed0d51fdadfd037b33f90f0aeb09789b5085fae77dc3c6a84392d22b8bd3",
+    "digits-v1": "5dc437cdbbbe91a3fd64daeafc72273b63babde20fff771f8c8adec5f70b0c0c",
+    "hwde-led-test": "f86624731147cb74f1a8158553009777dd8d11b227002f3a10e5cc712ab656ca",
+    "lite-main": "e9dce58401a6893d606363fcab8e141fc03022b7e9b14235f9a4c1ac98e9da58",
+    "minuet-v3": "c1e3b1e338c3fca35007972840069e57c7447d3efa75361277e5a3dd1b3986ec",
+    "oasis-v0-2": "48498f74efd4f4d800509caf4f386da53fca2f02420744ec1f002e42ad144dc5",
+    "ultra-front": "8f5bb5866c46663aa62900277541bbdc045b3295cbe4b45fd94cdc5001d45e88",
 }
 # pins:end
 
@@ -89,10 +101,17 @@ def _local_state(p: Path) -> bool:
             or n.startswith("_autosave-") or n == "fp-info-cache")
 
 
+# A board's top-level learnings/ is its LEARNINGS queue and rulings: a log
+# that grows every time a row is ruled, which no gate or score reads. Pinning
+# it turned main red on a routine ruling (#966), so it stays out of the digest.
+NOT_DESIGN_DIRS = ("learnings",)
+
+
 def files(d: Path) -> list[str]:
     return sorted(str(p.relative_to(d)) for p in d.rglob("*")
                   if p.is_file() and "__pycache__" not in p.parts
-                  and not _local_state(p))
+                  and not _local_state(p)
+                  and p.relative_to(d).parts[0] not in NOT_DESIGN_DIRS)
 
 
 def scripts(d: Path) -> list[str]:
@@ -192,6 +211,8 @@ def finding_of(gate_name: str, v) -> dict:
         f["kind"] = v["kind"]
     if not (f["net"] or f["refs"] or pos):
         f["message"] = str(v.get("message") or v.get("msg") or v.get("description") or "")
+    if f.get("kind") in NOT_JUDGED and v.get("reason"):
+        f["why"] = str(v["reason"])  # why it couldn't judge, for the score line
     return f
 
 
@@ -200,11 +221,16 @@ def gate_findings(gate_name: str, result: dict, waivers: list[dict] | None = Non
     """The findings one gate result reports: those it fails on that no
     waiver covered (the gate already took those out), and every warning no
     waiver covers; and how many warnings sat past the gate's cap, which
-    travel only as a count and so can't be named."""
+    travel only as a count and so can't be named. The gate's `warnings`
+    carry everything below its fail bar, info included; an info note (a
+    screen, or what a check left not judged) is neither, so it costs
+    nothing."""
     import gate  # the skill's: its waiver matching
     out = [finding_of(gate_name, v) for v in result.get("failing") or []]
     warns = result.get("warnings") or []
     for v in warns:
+        if isinstance(v, dict) and v.get("severity") == INFO:
+            continue
         if not (isinstance(v, dict) and any(gate.waiver_matches(w, v) for w in waivers or [])):
             out.append(finding_of(gate_name, v))
     return out, max(0, int(result.get("warnings_count") or 0) - len(warns))
@@ -213,7 +239,7 @@ def gate_findings(gate_name: str, result: dict, waivers: list[dict] | None = Non
 def gate_charges(result: dict, waivers: list[dict] | None = None) -> Counter:
     """Every finding one gate result reports, by check (no ledger)."""
     fs, past = gate_findings("", result, waivers)
-    out = Counter(f["check"] for f in fs)
+    out = Counter(f["check"] for f in fs if f.get("kind") not in NOT_JUDGED)
     out["(warnings past the cap)"] += past
     return +out
 
@@ -262,6 +288,7 @@ class Judged:
     missed: list[dict] = field(default_factory=list)      # known defects, not reported
     false: list[dict] = field(default_factory=list)       # known false, reported
     unjudged: list[dict] = field(default_factory=list)    # reported, verdict "?" or none
+    not_judged: list[dict] = field(default_factory=list)  # the run failed (NOT_JUDGED): free
 
     @property
     def charges(self) -> int:
@@ -271,27 +298,36 @@ class Judged:
 def judge(found: list[dict], known: list[dict], ran: set[str] | None = None) -> Judged:
     """Pair each finding with at most one ledger entry (an entry is one
     finding, so two alike need two entries). A real entry of a gate that
-    didn't run (`ran` leaves it out) isn't missed: that gate charged CRASH."""
+    didn't run (`ran` leaves it out) isn't missed: that gate charged CRASH.
+    A finding whose kind is NOT_JUDGED (the check couldn't run, e.g. a
+    model fetch failed) is set aside: no charge, no catch, no ledger match."""
     j = Judged()
     left = list(known)
     for f in found:
+        if f.get("kind") in NOT_JUDGED:
+            j.not_judged.append(f)
+            continue
         e = next((e for e in left if matches(e, f)), None)
         if e is not None:
             left.remove(e)
         v = (e or {}).get("verdict", "?")
         (j.real if v == "real" else j.false if v == "false" else j.unjudged).append(f)
     j.missed = [e for e in left if e.get("verdict") == "real"
+                and e.get("kind") not in NOT_JUDGED
                 and (ran is None or e.get("gate") in ran)]
     return j
 
 
 def draft_known(pin: Pin, found: list[dict]) -> int:
     """Add each finding the ledger doesn't hold to it, verdict "?"; returns
-    how many. Entries already there keep their verdict and reason."""
+    how many. Entries already there keep their verdict and reason. A
+    NOT_JUDGED finding (a failed run) is no finding to judge: never added."""
     known = read_known(pin)
     left = list(known)
     new = []
     for f in found:
+        if f.get("kind") in NOT_JUDGED:
+            continue
         e = next((e for e in left if matches(e, f)), None)
         if e is not None:
             left.remove(e)
@@ -349,7 +385,8 @@ def run_gate(pin: Pin, ws: Path, g: str, logs: Path, tries: int = 3
             rc = subprocess.run([HWDE, "gate", "--gate", g, inp, "--workspace", ".",
                                  "--out", str(out)], cwd=ws, stdout=f,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                env={**os.environ, "HWDE_GATE_WARNINGS_CAP": "100000"}).returncode
+                                env={**os.environ, **OFFLINE,
+                                     "HWDE_GATE_WARNINGS_CAP": "100000"}).returncode
         try:
             result = json.loads(out.read_text())
         except (OSError, ValueError):
@@ -396,9 +433,15 @@ def measure(p: Pin, ws: Path, logs: Path, draft: bool = False) -> int:
     for name, fs in (("missed", j.missed), ("false", j.false), ("unjudged", j.unjudged)):
         if fs:
             parts.append(f"{name} {len(fs)} ({by_check(fs)})")
+    if j.not_judged:
+        parts.append(f"not judged {len(j.not_judged)} (" + ", ".join(
+            f"{f['gate']}: {NOT_JUDGED[f['kind']]} {' '.join(f['refs'])}"
+            + (f" [{f['why']}]" if f.get("why") else "")
+            for f in j.not_judged) + ", free)")
     parts.append(f"scripts {len(sc)}" + (f" ({', '.join(sc)})" if sc else ""))
     print(f"{p.name} ({p.project} {p.commit[:7]}): {n} charged: {'; '.join(parts)}", flush=True)
-    for name, fs in (("missed", j.missed), ("false", j.false), ("unjudged", j.unjudged)):
+    for name, fs in (("missed", j.missed), ("false", j.false), ("unjudged", j.unjudged),
+                     ("not judged", j.not_judged)):
         for f in fs:
             print(f"  {name}: {json.dumps({k: v for k, v in f.items() if k not in ('verdict', 'reason')})}")
     if draft:
@@ -428,6 +471,7 @@ def main() -> int:
                          "unjudged (then judge them and re-stamp with bin/hwde pin --digests)")
     args = ap.parse_args()
     sys.path.insert(0, str(SKILL))
+    os.environ.update(OFFLINE)  # the planted faults too: nothing here fetches
     try:
         todo = pins()
         bad = [m for p in todo for m in problems(p)]

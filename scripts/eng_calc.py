@@ -29,6 +29,37 @@ notation (4k7, 2.2u, 100n, 1M). Output is one JSON object.
             5.1); pi/T, real parts, MC: hwde rf_synth match
   line      --f 24G (--eeff 3.3 | --er 4.4 [--w 0.3 --h 0.2 [--t 0.035]
             [--bare]]) [--length 12.5]               wavelength, phase
+  copper    --power 0.6 [--dt 40] [--layers 2|4] [--area 300]
+            [--bottom 300] [--vias 9 --fp 6.3 [--drill 0.3]
+            [--board 1.6]]                           heatsink copper by
+            check_thermal's own model: the area a rise needs, or the
+            theta and rise of an area. 2 layers: --area is the top pour
+            on the part's pads, --bottom the back pour (with --vias and
+            no --bottom, assumed equal), --fp the pad hull the back pour
+            must cover for the vias to count; 4+ layers: --area sums the
+            layers, credited with >= 4 vias near the part
+  trace     --current 3 [--dt 10] [--oz 1 | --cu 0.035]
+                                                     min width by
+            check_current's own IPC-2152 table (inner layers: --cu from
+            the stackup), and the vias a layer change needs
+  (copper and trace call the P8 checks' functions, so the figure here
+  is the one the check will judge a copper-model part by in still air.
+  A rating, theta_ja_c_w, top slug or heatsink entry replaces the copper
+  model, airflow scales theta down, and tj_max_c sets dt to tj_max less
+  the air temperature)
+
+The generic modes run any calc in eng/calcs (the domain-neutral core;
+`list` shows them with their parameters, parent law and source):
+
+  list                                               every calc, JSON
+  calc NAME k=v ...    e.g. calc buck vin_max=28 vout=3.3 iout=3 fsw=570k
+  json                 stdin {"calc": NAME, "args": {...}} -> result JSON
+  ledger fill FILE     rerun a design ledger (design/calcs.yaml) and write
+                       each entry's result and margins back into it
+                       (it rewrites the file: YAML comments are lost,
+                       so notes go in req, why and reason)
+  ledger check FILE    rerun it alone (no design values; check_calcs.py
+                       compares it with the schematic)
 
 Exit 0 with the result; 2 with {"status": "error"} on bad input.
 """
@@ -40,9 +71,54 @@ import math
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
-import engcalc  # noqa: E402
+import engcalc  # noqa: E402,I001  (puts the repo root on sys.path)
+from eng import calcs as eng_calcs  # noqa: E402
+from eng import ledger as eng_ledger  # noqa: E402
+
+GENERIC = ("list", "calc", "json", "ledger")
+
+
+def generic(argv: list[str]) -> int:
+    """list / calc / json / ledger over the eng/calcs registry."""
+    mode, rest = argv[0], argv[1:]
+    try:
+        if mode == "list":
+            out = {"calcs": eng_calcs.describe()}
+        elif mode == "json":
+            print(eng_calcs.run_json(sys.stdin.read()))
+            return 0
+        elif mode == "calc":
+            if not rest:
+                raise ValueError("calc NAME k=v ...")
+            args = {}
+            for kv in rest[1:]:
+                k, sep, v = kv.partition("=")
+                if not sep:
+                    raise ValueError(f"not k=v: {kv!r}")
+                args[k.strip()] = v.strip()
+            out = {"calc": rest[0], "args": args,
+                   "result": eng_calcs.run(rest[0], args)}
+        else:
+            if len(rest) != 2 or rest[0] not in ("fill", "check"):
+                raise ValueError("ledger fill|check FILE")
+            led = eng_ledger.load(rest[1])
+            if rest[0] == "fill":
+                eng_ledger.dump(eng_ledger.fill(led), rest[1])
+            out = eng_ledger.check(eng_ledger.load(rest[1]))
+            out["status"] = "fail" if out["summary"]["errors"] else "pass"
+            print(json.dumps(dict(out, script="eng_calc", ledger=rest[1]),
+                             indent=1))
+            return 1 if out["summary"]["errors"] else 0
+    except (KeyError, TypeError, ValueError, ZeroDivisionError,
+            OSError) as exc:
+        print(json.dumps({"script": "eng_calc", "status": "error",
+                          "error": str(exc)}))
+        return 2
+    print(json.dumps(dict(out, script="eng_calc", status="pass"), indent=1))
+    return 0
 
 
 def num(text: str) -> float:
@@ -50,6 +126,10 @@ def num(text: str) -> float:
     s = str(text).strip()
     if s.endswith("%"):
         return float(s[:-1]) / 100.0
+    try:
+        return float(s)  # a plain number, even one shaped like "1206"
+    except ValueError:
+        pass
     for cand in (s, s[:-1] if s[-1:] in "VAWs" else None):
         v = engcalc.parse_value(cand) if cand else None
         if v is not None:
@@ -71,6 +151,168 @@ def pf(text: str) -> float:
     if v is None:
         raise argparse.ArgumentTypeError(f"not a capacitance: {text!r}")
     return v
+
+
+def copper(a) -> dict:
+    """Heatsink copper by check_thermal.check_part's own copper model (a
+    part with no rating, datasheet theta, top slug or heatsink, in still
+    air): with --area, the theta and rise that copper gives; without, the
+    smallest area that holds the rise to --dt, or how far short the
+    check's A_SAT cap leaves it and what the check then asks.
+
+    2 layers: --area is the top pour connected to the part's pads and
+    --bottom the back pour, both within REACH_MM of the part. The area term
+    reads both together (the check sums the net's copper on every layer
+    within reach); the via network credits the back pour only through
+    --vias and only when it is at least the pad hull --fp. 4+ layers:
+    --area is the net's copper summed over the layers within reach, which
+    the check credits only with VIA_CREDIT_MIN vias near the part (short of
+    that, the same area must sit on the part's own layer)."""
+    import check_thermal as ct
+    if a.power <= 0 or a.dt <= 0:
+        raise ValueError("copper needs --power and --dt above 0")
+    for name in ("area", "bottom", "fp", "vias"):
+        v = getattr(a, name)
+        if v is not None and v < 0:
+            raise ValueError(f"copper --{name} can't be negative")
+    if a.drill <= 0 or a.board <= 0:
+        raise ValueError("copper needs --drill and --board above 0")
+    if a.layers < 1:
+        raise ValueError("copper needs --layers of 1 or more")
+    ml = a.layers >= 4
+    two = a.layers == 2
+    if a.vias is not None and not ml and not two:
+        raise ValueError("the check credits vias only on 2 or 4+ layers")
+    if two and a.vias and a.fp is None:
+        raise ValueError("copper --vias needs --fp, the part's pad hull in "
+                         "mm2: the check drops the via path when the back "
+                         "pour is smaller than it")
+    budget = a.dt / a.power                     # the theta the rise allows
+    model = ct.MODEL_ML if ml else ct.MODEL_2L
+    sat = ct.A_SAT_MM2
+    floor = ct.theta_ja(sat, ml)
+    res = {"model": {"theta0_cw": model[0], "theta_floor_cw": model[1],
+                     "tau_mm2": model[2], "a_sat_mm2": sat,
+                     "reach_mm": ct.REACH_MM, "multilayer": ml},
+           "theta_budget_cw": budget}
+    vias = int(a.vias or 0)
+    r_v = (ct.via_array_r_cw([a.drill] * vias, a.board) if two and vias
+           else math.inf)
+    fp = a.fp or 0.0
+
+    def bottom(top):
+        """The back pour: --bottom, else (with vias) assumed equal to top."""
+        if a.bottom is not None:
+            return a.bottom
+        return top if two and vias else 0.0
+
+    def theta_at(top):
+        bot = bottom(top) if two else 0.0
+        th = ct.theta_ja(min(sat, top + bot), ml)
+        if two and vias:
+            th = min(th, ct.theta_2l_network(min(top, sat), min(bot, sat),
+                                             r_v, min_bot=fp))
+        return th
+
+    if two and vias and a.bottom is None:
+        res["bottom_mm2_assumed"] = "equal to the top pour"
+    # under the copper floor the check also warns unless the part has its
+    # via array (fp / pitch^2, 4..VIA_BENEFIT_CAP), whatever the network says
+    if budget < floor:
+        res["vias_check_asks"] = min(ct.VIA_BENEFIT_CAP, max(
+            4, math.ceil(fp / ct.VIA_PITCH_MM ** 2)))
+        if a.fp is None:
+            res["vias_check_asks_note"] = "4 assumed; give --fp for the count"
+        if vias < res["vias_check_asks"]:
+            res["via_warning"] = (
+                f"under the copper floor ({floor:.0f} C/W) the check warns "
+                f"below {res['vias_check_asks']} thermal vias near the part")
+    if ml:
+        res["planes_credit_vias"] = ct.VIA_CREDIT_MIN
+        res["planes_note"] = (
+            f"the area counts the net's planes only with "
+            f">= {ct.VIA_CREDIT_MIN} vias to them near the part; with fewer "
+            "the same area must be on the part's own layer, connected to "
+            "its pads, or the check can't judge it")
+
+    if a.area is not None:
+        th = theta_at(a.area)
+        res.update(area_mm2=a.area, theta_cw=th, rise_c=a.power * th,
+                   meets_dt=a.power * th <= a.dt + 1e-9,
+                   counted_mm2=min(a.area, sat))
+        if two:
+            res["bottom_mm2"] = bottom(a.area)
+            if vias and bottom(a.area) < fp:
+                res["note"] = ("the back pour is smaller than the pad hull "
+                               "(--fp), so the check drops the via path")
+        if a.area > sat:
+            res["note"] = (f"the check counts copper only up to {sat:g} mm2 "
+                           f"within {ct.REACH_MM:.1f} mm of the part")
+        return res
+    th_sat = theta_at(sat)
+    if th_sat > budget:
+        res.update(area_mm2=None, theta_at_sat_cw=th_sat,
+                   rise_at_sat_c=a.power * th_sat, meets_dt=False)
+        if ml:
+            res["note"] = (
+                "the check already credits the planes and has no via lever "
+                "past that: cut the loss, give the part its datasheet "
+                "theta_ja_c_w, or add a heatsink or forced air")
+            return res
+        if not two:
+            res["note"] = ("one layer can't hold this rise: go to 2 layers "
+                           "with a via array, cut the loss, or add a heatsink")
+            return res
+        drill = max(ct.BEST_VIA_DRILL_MM, a.drill)
+        best = ct.theta_2l_network(sat, sat, ct.via_array_r_cw(
+            [drill] * ct.VIA_BENEFIT_CAP, a.board))
+        res.update(theta_best_2l_cw=best, rise_best_2l_c=a.power * best,
+                   best_drill_mm=drill)
+        need = next((n for n in range(1, ct.VIA_BENEFIT_CAP + 1)
+                     if ct.theta_2l_network(sat, sat, ct.via_array_r_cw(
+                         [a.drill] * n, a.board), min_bot=fp) <= budget),
+                    None)
+        res["vias_needed_at_sat"] = need
+        res["vias_needed_assumes"] = (
+            f"{sat:g} mm2 connected on both sides within "
+            f"{ct.REACH_MM:.1f} mm of the part")
+        res["note"] = (
+            "even the best 2-layer case misses: cut the loss, add a "
+            "heatsink, or go to 4 layers" if need is None else
+            "no copper area alone holds this rise: add the via array "
+            "(vias_needed_at_sat, at least vias_check_asks) into a back "
+            "pour, or go to 4 layers")
+        return res
+    lo, hi = 0.0, sat
+    if theta_at(0.0) <= budget:
+        hi = 0.0
+    for _ in range(60):
+        if hi - lo < 0.01:
+            break
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if theta_at(mid) <= budget else (mid, hi)
+    res.update(area_mm2=hi, theta_cw=theta_at(hi),
+               rise_c=a.power * theta_at(hi), meets_dt=True)
+    if two:
+        res["bottom_mm2"] = bottom(hi)
+    return res
+
+
+def trace(a) -> dict:
+    """Minimum trace width by check_current's own IPC-2152 table."""
+    import check_current as cc
+    if a.current <= 0 or a.dt <= 0:
+        raise ValueError("trace needs --current and --dt above 0")
+    cu = a.cu if a.cu is not None else a.oz * cc.OZ1_MM
+    if cu <= 0:
+        raise ValueError("trace needs copper thickness above 0")
+    return {"width_mm": cc.required_width_mm(a.current, a.dt, cu),
+            "cu_mm": cu, "dt_c": a.dt,
+            "width_1oz_10c_mm": cc.width_1oz_10c(a.current),
+            # the check also wants >= 1 via per VIA_AMPS_DEFAULT at a layer
+            # change (an entry's via_amps overrides it)
+            "vias_at_layer_change": max(1, math.ceil(
+                a.current / cc.VIA_AMPS_DEFAULT))}
 
 
 def calc(a) -> dict:
@@ -95,6 +337,10 @@ def calc(a) -> dict:
     if c == "crystal":
         return {"cl_pf": engcalc.crystal_load_pf(a.c1 * 1e12, a.c2 * 1e12,
                                                  a.stray * 1e12)}
+    if c == "copper":
+        return copper(a)
+    if c == "trace":
+        return trace(a)
     if c == "ldo":
         return engcalc.ldo_tj(a.vin, a.vout, a.iout, a.theta, a.ta, a.iq)
     if c == "holdup":
@@ -203,6 +449,9 @@ def line(a) -> dict:
 
 
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in GENERIC:
+        return generic(argv)
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -233,6 +482,13 @@ def main(argv=None) -> int:
     cmd("ldo", ("--vin", dict(req)), ("--vout", dict(req)),
         ("--iout", dict(req)), ("--theta", dict(req)),
         ("--ta", {"default": 25.0}), ("--iq", {"default": 0.0}))
+    cmd("copper", ("--power", dict(req)), ("--dt", {"default": 40.0}),
+        ("--layers", {"type": int, "default": 2}), ("--area", {"default": None}),
+        ("--vias", {"type": int, "default": None}),
+        ("--drill", {"default": 0.3}), ("--bottom", {"default": None}),
+        ("--fp", {"default": None}), ("--board", {"default": 1.6}))
+    cmd("trace", ("--current", dict(req)), ("--dt", {"default": 10.0}),
+        ("--oz", {"default": 1.0}), ("--cu", {"default": None}))
     cmd("holdup", ("--c", dict(req)), ("--vstart", dict(req)),
         ("--vmin", dict(req)), ("--iload", dict(req)))
     cmd("rpower", ("--r", dict(req)), ("--v", dict(req)),

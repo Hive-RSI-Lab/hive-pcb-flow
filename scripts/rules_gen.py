@@ -10,7 +10,10 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
      stackup's own outer copper unless --copper-oz overrides, and an explicit
      mismatch against a named stackup is refused, T6 P5-1) + DESIGN rules from
      constraints:
-       - power nets  -> minimum track width (IPC-2152 via check_current) per net
+       - power nets  -> minimum track width (IPC-2152 via check_current) per net,
+         floored at the entry's min_width_mm; a "switch_node" entry also gets
+         no-via, one-layer and keep-away rules, and (with --pcb) an undeclared
+         regulator switch pin's net gets a width at its rating (#924, #923)
        - diff pairs  -> diff_pair_gap rule + differential width (impedance.py +
          stackup); on an inner STRIPLINE layer (a pour on the layers above and
          below, from constraints planes) a layer-scoped width/gap solved with
@@ -20,6 +23,10 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
          a fact, and a layer-scoped track_width rule per stripline layer
        - voltages / voltage_pairs -> named HV clearance rules from the IPC-2221
          table in check_creepage (T6 P5-3; carrier hand-authored these before)
+       - net classes wider than Default (the ones --pro writes, else those in
+         the .kicad_pro beside the board) -> one `A.hasNetclass` clearance
+         rule each, right after the baseline: the unconditioned floor would
+         otherwise win over every class clearance in KiCad (#1563)
      Baseline rules are emitted FIRST and per-net rules LAST: when two rules of the
      same constraint type match one item, the LATER rule wins (LEARNINGS [drc]), so
      the specific per-net rule overrides the generic floor.
@@ -69,6 +76,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import check_current  # noqa: E402  (required_width_mm)
 import fabfloors  # noqa: E402  (the single source of fab minimums)
 import fabmaterial  # noqa: E402  (which laminate: floors + order)
+import fpwaivers  # noqa: E402  (vendor-geometry floors, #813)
 import impedance as imp  # noqa: E402
 
 REFERENCE = SCRIPTS.parent / "reference"
@@ -124,6 +132,16 @@ class Rule:
             lines.append(f'\t(condition "{self.condition}")')
         lines.append(')')
         return "\n".join(lines)
+
+
+class TextRule(Rule):
+    """A rule another module renders whole (several constraints)."""
+    def __init__(self, name: str, text: str):
+        super().__init__(name, "")
+        self.text = text
+
+    def render(self) -> str:
+        return self.text.rstrip("\n")
 
 
 def baseline_rules(cap: dict) -> list[Rule]:
@@ -194,6 +212,11 @@ def power_rules(constraints: dict, cu_mm: float) -> tuple[list[Rule], list[dict]
                              cur, dt, cu_mm), 4),
                          "plane_declared": net in plane_nets})
         w = check_current.required_width_mm(sized, dt, cu_mm)
+        if entry.get("min_width_mm") is not None:
+            # a stated floor (a switch node's 0.5 mm at 0.6 A): never under
+            # the current's own width, and no dt_c to pick to reach it (#923)
+            fact["declared_min_width_mm"] = float(entry["min_width_mm"])
+            w = max(w, float(entry["min_width_mm"]))
         safe = re.sub(r"[^A-Za-z0-9]", "_", net).strip("_")
         rules.append(Rule(f"aiee_pwr_width_{safe}", "track_width", round(w, 4),
                           condition=f"A.NetName == '{net}' && A.Type == 'track'"))
@@ -243,6 +266,152 @@ def neck_rules(bg, power_facts: list[dict], cap: dict
                           round(narrow[ref], 4), "neck_mm": neck,
                           "width_mm": w, "rule": name})
     return rules, facts
+
+
+SENSE_MARK = "aiee_sensew"  # route_critical.SENSE_MARK: its sense lines' marks
+
+
+def sense_width_rules(constraints: dict, cap: dict, bg=None
+                      ) -> tuple[list[Rule], list[dict]]:
+    """The sense-line width rule (#1042). A power entry's sense_pads lines
+    (route_critical lays each from its sense pad to its declared tap) carry
+    a feedback divider's or SENSE pin's microamps, not the rail's current:
+    the regulator notes ask for a short, thin trace (TI SNVA721A section
+    2.5; LMR33630 SNVSAN3F section 10.1, a 100 kOhm RFBT; knowledge record
+    buck-fb-route-rules). So the line's tracks, and only them, may run at
+    the fab's minimum width: the rule holds a track of the net that lies
+    wholly inside an aiee_sensew_* rule area, the mark route_critical draws
+    a hair round each line it lays. A wider rail track is never enclosed.
+    A line routed by hand that no entry declares (#1077: a shunt's lines
+    into an amplifier) gets the rule too once sense_mark.py has marked it:
+    with the board, a power net with a track inside a mark is a sense net.
+    Emitted after the power width and neck rules (the later rule wins).
+    check_current still judges the rail: it skips only the declared sense
+    pads' own path. Returns (rules, facts)."""
+    rules: list[Rule] = []
+    facts: list[dict] = []
+    floor = round(float(cap["min_trace_width_mm"]), 4)
+    marked = set()
+    if bg is not None:
+        marks = [ra for ra in bg.rule_areas
+                 if str(ra.get("name") or "").startswith(SENSE_MARK + "_")
+                 and not ra["outline"].is_empty]
+        for entry in constraints.get("power", []) or []:
+            net = entry.get("net")
+            if net and any(ly in ra["layers"] and ra["outline"].covers(t.poly)
+                           for t in bg.tracks_of(net=net)
+                           for ly in [t.layer] for ra in marks):
+                marked.add(net)
+    for entry in constraints.get("power", []) or []:
+        if not entry.get("sense_pads") and entry.get("net") not in marked:
+            continue
+        net = entry["net"]
+        name = f"aiee_sense_width_{_safe(net)}"
+        rules.append(Rule(name, "track_width", floor, condition=(
+            f"A.NetName == '{net}' && A.Type == 'track' "
+            f"&& A.enclosedByArea('{SENSE_MARK}_*')"), comment=(
+            f"{net}: its sense lines (route_critical's {SENSE_MARK}_* marks)"
+            " carry microamps; a thin trace at the fab minimum")))
+        facts.append({"net": net, "width_mm": floor, "rule": name,
+                      "sense_pads": sorted(entry.get("sense_pads") or {}),
+                      "marked": net in marked})
+    return rules, facts
+
+
+SWITCH_KEEP_AWAY_MM = 1.0   # switch_node.keep_away_mm default
+
+
+def switch_node_rules(constraints: dict, bg, power_facts: list[dict],
+                      cu_mm: float) -> tuple[list[Rule], list[dict], list[str]]:
+    """Switch-node rules (#924, #923 point 6). A power entry with
+    "switch_node" ({ref?, layer?, keep_away?, keep_away_mm?} or true) is a
+    regulator's SW/LX net: one short run on the regulator's side, so
+    rules_gen forbids vias on it and tracks on every other layer, and keeps
+    its copper keep_away_mm from the pads of each keep_away ref (mic,
+    antenna, crystal). Its width is the entry's own power rule (current_a,
+    min_width_mm) and its neck stays the courtyard neck rule.
+
+    With a board, a switch pin's net that no power entry names gets a width
+    rule too, at the regulator's rated current at check_current's screen dT
+    (the same entry check_current judges it by), so the router no longer
+    lays it at signal width: inferred, warned, no via/layer rules - those
+    need the designer's word. A switch pin on a part the table doesn't know
+    is only warned. Returns (rules, facts, warnings); inferred facts are
+    appended to power_facts so they get a net class."""
+    rules: list[Rule] = []
+    facts: list[dict] = []
+    warnings: list[str] = []
+    width_of = {f["net"]: f["min_width_mm"] for f in power_facts}
+    rows = check_current.switch_rows()
+    for entry in constraints.get("power", []) or []:
+        sw = entry.get("switch_node")
+        if not sw:
+            continue
+        sw = sw if isinstance(sw, dict) else {}
+        net = entry["net"]
+        pins = []
+        if bg is not None:
+            pins = [p for p in bg.pads_of(net=net)
+                    if (p.ref == sw["ref"] if sw.get("ref") else
+                        check_current.is_switch_pin(p, bg, rows))]
+        ref = sw.get("ref") or (pins[0].ref if pins else None)
+        layer = sw.get("layer") or next(
+            (ly for p in pins for ly in p.layers if ly in ("F.Cu", "B.Cu")),
+            "F.Cu")
+        cond = f"A.NetName == '{net}'"
+        safe = _safe(net)
+        rules.append(Rule(f"aiee_sw_novia_{safe}", "disallow via",
+                          condition=cond, comment=(
+                              f"{net}: switch node{f' of {ref}' if ref else ''}"
+                              f" - one run on {layer}, no vias, no other layer")))
+        rules.append(Rule(f"aiee_sw_layer_{safe}", "disallow track",
+                          condition=f"{cond} && A.Layer != '{layer}'"))
+        away = float(sw.get("keep_away_mm", SWITCH_KEEP_AWAY_MM))
+        keep = list(sw.get("keep_away") or [])
+        for r in keep:
+            if any(ch in r for ch in "*?"):
+                raise SystemExit(f"power {net}: switch_node keep_away {r!r} "
+                                 "is a wildcard; name each part")
+            rules.append(Rule(f"aiee_sw_away_{safe}_{_safe(r)}", "clearance",
+                              round(away, 4), condition=(
+                                  f"{cond} && B.memberOfFootprint('{r}')")))
+        if bg is not None and ref is None:
+            warnings.append(f"{net} is declared a switch node but no pad on "
+                            "it is a switch pin (SW/LX/PH or switch_nodes.yaml); name the "
+                            "regulator in switch_node.ref")
+        facts.append({"net": net, "ref": ref, "layer": layer,
+                      "width_mm": width_of.get(net), "keep_away": keep,
+                      "keep_away_mm": away if keep else None})
+    if bg is None:
+        return rules, facts, warnings
+    entries = constraints.get("power", []) or []
+    inferred, unrated = check_current.inferred_switch_entries(
+        entries, bg, rows)
+    for e in inferred:
+        net = e["net"]
+        w = round(check_current.required_width_mm(e["current_a"], e["dt_c"],
+                                                  cu_mm), 4)
+        rules.append(Rule(f"aiee_pwr_width_{_safe(net)}", "track_width", w,
+                          condition=f"A.NetName == '{net}' && A.Type == 'track'",
+                          comment=(f"{net}: {e['from_part']} ({e['part']})'s "
+                                   f"switch node, inferred at its rated "
+                                   f"{e['current_a']:g} A")))
+        power_facts.append({"net": net, "current_a": e["current_a"],
+                            "dt_c": e["dt_c"], "min_width_mm": w,
+                            "inferred_switch_node": True,
+                            "from_part": e["from_part"]})
+        facts.append({"net": net, "ref": e["from_part"], "inferred": True,
+                      "width_mm": w})
+        warnings.append(f"{net} is {e['from_part']} ({e['part']})'s switch "
+                        f"node and no power entry names it: sized for its "
+                        f"rated {e['current_a']:g} A; declare it in power "
+                        "with this board's current and switch_node")
+    for u in unrated:
+        warnings.append(f"{u['net']} is on {u['ref']}'s {u['pin']} pin, a "
+                        "switch node with no power entry and a part "
+                        "switch_nodes.yaml doesn't rate: declare it in power "
+                        "with switch_node")
+    return rules, facts, warnings
 
 
 def _bga_refs(bg) -> list[str]:
@@ -295,19 +464,41 @@ def bga_rules(bg, cap: dict, stackup: dict | None = None
 
     if hdi:
         add_hdi(hdilib.via_type_rules(stackup, caps))
-    for b in bgalib.find_bgas(bg):
-        ep = bgalib.escape_params(b, floors)
+    bgas = bgalib.find_bgas(bg)
+    free = set()
+    if bgas and not hdi:
+        import order_quote
+        free = bgalib.free_fill_layers(
+            order_quote.load_pricing(order_quote.PRICING))
+    for b in bgas:
+        fv = None if hdi else bgalib.fine_via(b, len(bg.copper_layers),
+                                              cap, free)
+        ep = bgalib.escape_params(b, {**floors, **fv} if fv else floors)
+        pv = None
+        if not fv and not hdi:      # route_escape's shrunk in-pad vias (#552)
+            pv = bgalib.pad_via(b, len(bg.copper_layers), cap, free,
+                                ep["via_size"])
+            if pv and not bgalib.holds_pad_vias(bg, b, pv):
+                pv = None
         name = bgalib.rule_name(b.ref)
         clr = float(caps["min_clearance_mm"]) if hdi else ep["clearance"]
         rules.append(Rule(name, "clearance", clr,
                           condition=bgalib.rule_condition(b.ref)))
+        if fv or pv:    # route_escape's fine via (#1252): the same text
+            rules.append(TextRule(bgalib.fine_rule_name(b.ref),
+                                  bgalib.fine_rule(b.ref, fv or pv)))
         if hdi:
             add_hdi(hdilib.field_rules(b.ref, float(caps["min_trace_width_mm"]),
                                        clr, bgalib.rule_condition(b.ref)))
         facts.append({"ref": b.ref, "pitch_mm": b.pitch,
                       "clearance_mm": ep["clearance"],
                       "via_mm": [ep["via_size"], ep["via_drill"]],
-                      "method": ep["method"], "rule": name})
+                      "method": "underpad" if fv else ep["method"],
+                      "rule": name,
+                      **({"fine_via_rule": bgalib.fine_rule_name(b.ref)}
+                         if fv or pv else {}),
+                      **({"pad_via_mm": [pv["via_diameter"],
+                                         pv["via_drill"]]} if pv else {})})
     return rules, facts
 
 
@@ -549,7 +740,10 @@ def impedance_rules(constraints: dict, stackup: dict, pairs: list[dict],
                     ) -> tuple[list[Rule], list[dict]]:
     """Single-ended high_speed nets with impedance_ohm: the outer microstrip
     width (a fact: the router's class is left to the board, RF boards draw
-    their own) and, per stripline layer, a layer-scoped track_width rule."""
+    their own) and, per stripline layer, a layer-scoped track_width rule.
+    An inner layer with no solved stripline gets the same named guard as a
+    diff pair (a disallow-track), so a run there is a DRC error instead of a
+    silent impedance miss at the default width (#1108)."""
     in_pair = {n for dp in pairs for n in (dp["p"], dp["n"])}
     nets = [e for e in constraints.get("high_speed", [])
             if e.get("impedance_ohm") and e.get("net") not in in_pair]
@@ -558,6 +752,8 @@ def impedance_rules(constraints: dict, stackup: dict, pairs: list[dict],
     h, er, cu_oz = outer_microstrip_params(stackup)
     t = imp.CU_OZ_MM.get(cu_oz, 0.035)
     strip = stripline_layers(stackup, constraints)
+    inner = [ly["name"] for ly in stackup.get("stack", [])
+             if ly["type"] == "copper"][1:-1]
     rules: list[Rule] = []
     facts: list[dict] = []
     by_z: dict[float, dict] = {}
@@ -587,6 +783,14 @@ def impedance_rules(constraints: dict, stackup: dict, pairs: list[dict],
             rules.append(Rule(f"aiee_z{_mm_tag(z)}_w_{_layer_tag(lname)}", "track_width",
                               layer=f'"{lname}"', condition=_neckdown(cond, bga_refs),
                               extra=_width_window(g["width_mm"], floor)))
+        unsized = [n for n in inner if "width_mm" not in sol["layers"].get(n, {})]
+        if unsized and len(unsized) == len(inner):
+            rules.append(Rule(f"aiee_z{_mm_tag(z)}_outer_only", "disallow track",
+                              layer="inner", condition=cond))
+        else:
+            for n in unsized:
+                rules.append(Rule(f"aiee_z{_mm_tag(z)}_outer_only_{_layer_tag(n)}",
+                                  "disallow track", layer=f'"{n}"', condition=cond))
     return rules, facts
 
 
@@ -1062,6 +1266,96 @@ def default_class(cap: dict) -> dict:
     }
 
 
+def pro_classes(pro: dict, classes: list[dict], cap: dict) -> list[dict]:
+    """The net classes update_pro writes into `pro`: Default and `classes`,
+    each clearance raised to hole_clearance_floor (the floors being
+    written win: the class floor must see this run's min_hole_clearance,
+    not the one left in the file by the previous run); a Diff class no
+    higher than its pair gap."""
+    ds = (pro.get("board") or {}).get("design_settings") or {}
+    hole_clr = float({**(ds.get("rules") or {}), **fabfloors.pro_rules(cap)}
+                     .get("min_hole_clearance", KICAD_HOLE_CLEARANCE_MM))
+    out = []
+    for c in [default_class(cap)] + classes:
+        floor = hole_clearance_floor(c, hole_clr)
+        if c["name"].startswith("Diff"):
+            # the pair's own gap is a clearance between its two nets
+            floor = min(floor, c["diff_pair_gap"])
+        out.append({**c, "clearance": max(c["clearance"], floor)})
+    return out
+
+
+_HV_CLASS_RE = re.compile(r"(^|_)HV_[0-9p]+mm$")
+
+
+def class_clearance_rules(classes: list[dict], cap: dict
+                          ) -> tuple[list[Rule], list[dict]]:
+    """One clearance rule per net class wider than Default and the fab
+    floor (#1563). aiee_clearance_floor has no condition, and in KiCad a
+    matching custom rule wins outright: without these, every net class
+    clearance in the .kicad_pro (0.2 mm on an LDO board's +5V/+3V3/GND
+    over a 0.127 mm Default) was graded at the floor. `A.hasNetclass('X')`
+    is the 9.0 manual's own net-class rule; sorted by ascending clearance
+    so the widest matching class wins, as KiCad resolves net classes.
+    Inserted right after the baseline, so every design rule after it (a
+    footprint waiver, an HV pair, a package rating) still wins.
+
+    A class at or under Default adds nothing Default nets do not get, and
+    rules_gen's own HV classes (HV_<c>mm, <class>_HV_<c>mm) are carried
+    by their aiee_hv_* rules, which know the pair and land splits. A
+    class only above the inner floor (the outer floor already covers it)
+    gets a `(layer inner)` rule. A zone's own connect_pads clearance is
+    still overridden by the floor and the class rules (a zone is not a net
+    class): main lists those zones under zone_clearance_overridden."""
+    if not classes:
+        return [], []
+    inner = float(cap[fabfloors.DRU_FLOOR_KEYS["aiee_clearance_floor"]])
+    outer = (fabfloors.outer_clearance(cap)
+             if fabfloors.OUTER_CLEARANCE_KEY in cap else inner)
+    default = next((float(c.get("clearance") or 0.0) for c in classes
+                    if c.get("name") == "Default"), 0.0)
+    rows = []
+    for c in classes:
+        name = str(c.get("name") or "")
+        try:
+            clr = round(float(c.get("clearance") or 0.0), 4)
+        except (TypeError, ValueError):
+            continue
+        if (not name or name == "Default" or _HV_CLASS_RE.search(name)
+                or "'" in name or '"' in name or "\\" in name):
+            continue
+        if clr <= max(default, inner) + 1e-9:
+            continue
+        layer = None if clr > outer + 1e-9 else "inner"
+        rows.append((clr, name, layer))
+    rules, facts = [], []
+    seen: set[str] = set()
+    for clr, name, layer in sorted(rows):
+        rname = base = f"aiee_netclass_clr_{_safe(name) or 'class'}"
+        k = 2
+        while rname in seen:
+            rname, k = f"{base}_{k}", k + 1
+        seen.add(rname)
+        rules.append(Rule(rname, "clearance", clr, layer=layer,
+                          condition=f"A.hasNetclass('{name}')"))
+        facts.append({"netclass": name, "clearance_mm": clr,
+                      "layer": layer, "rule": rname})
+    return rules, facts
+
+
+def pro_file_classes(pro_path: Path | None) -> list[dict]:
+    """net_settings.classes of an existing .kicad_pro ([] when none)."""
+    if pro_path is None or not Path(pro_path).is_file():
+        return []
+    try:
+        pro = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    cl = ((pro if isinstance(pro, dict) else {}).get("net_settings")
+          or {}).get("classes") or []
+    return [c for c in cl if isinstance(c, dict)]
+
+
 def update_pro(pro_path: Path, classes: list[dict], patterns: list[dict],
                cap: dict) -> None:
     """Read-modify-write the .kicad_pro: net_settings + design-rule minimums.
@@ -1078,15 +1372,7 @@ def update_pro(pro_path: Path, classes: list[dict], patterns: list[dict],
     ds = board.setdefault("design_settings", {})
     # The floors being written win: the class floor below must see this run's
     # min_hole_clearance, not the one left in the file by the previous run.
-    hole_clr = float({**(ds.get("rules") or {}), **fabfloors.pro_rules(cap)}
-                     .get("min_hole_clearance", KICAD_HOLE_CLEARANCE_MM))
-    all_classes = []
-    for c in [default_class(cap)] + classes:
-        floor = hole_clearance_floor(c, hole_clr)
-        if c["name"].startswith("Diff"):
-            # the pair's own gap is a clearance between its two nets
-            floor = min(floor, c["diff_pair_gap"])
-        all_classes.append({**c, "clearance": max(c["clearance"], floor)})
+    all_classes = pro_classes(pro, classes, cap)
     pro["net_settings"] = {
         "classes": all_classes,
         "meta": {"version": 3},
@@ -1144,11 +1430,21 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
     outer_oz = cap.get("outer_copper_oz", 1.0)
     cu_mm = CU_OZ_MM.get(outer_oz, 0.035)
     rules = baseline_rules(cap)
+    # a vendor footprint's own pads to its own pegs (#813): after the fab
+    # floors, before every design rule, so an HV or class rule still wins
+    waivers = fpwaivers.rules()
+    rules += [Rule(w["name"], w["constraint"], w["min_mm"], condition=w["condition"],
+                   comment=w["comment"]) for w in waivers]
     report: dict = {"power": [], "diff_pairs": [], "classes": [], "patterns": [],
-                    "hv_rules": [], "necks": []}
+                    "hv_rules": [], "necks": [],
+                    "footprint_waivers": [{k: w[k] for k in ("name", "footprint",
+                                                             "min_mm", "issue")}
+                                          for w in waivers]}
     if not baseline_only:
         pr, pf = power_rules(constraints, cu_mm)
+        sr, sf, sw_warn = switch_node_rules(constraints, bg, pf, cu_mm)
         nr, nf = neck_rules(bg, pf, cap) if bg is not None else ([], [])
+        snr, snf = sense_width_rules(constraints, cap, bg)
         pairs = detect_diff_pairs(constraints)
         floor = float(cap.get("min_trace_width_mm", 0.0) or 0.0)
         bga_refs = _bga_refs(bg)
@@ -1163,10 +1459,20 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
         # HV and package-rating clearances stay last: KiCad's later rule
         # wins, and a courtyard's escape clearance must never undercut them
         ir, if_ = isolation_rules(constraints, cap, stackup, hf, bg)
-        rules += pr + nr + dr + zr + br + hr + kr + ir
+        # switch-node width rules ride with the power widths (the necks
+        # after them win in the courtyard); their via/layer/keep-away
+        # rules come after the necks, before HV and isolation
+        sw_width = [r for r in sr if r.constraint == 'track_width']
+        sw_other = [r for r in sr if r.constraint != 'track_width']
+        # the sense-line widths (#1042) come after the necks: they win
+        # on the line's own tracks, inside its aiee_sensew_* marks
+        rules += pr + sw_width + nr + snr + sw_other + dr + zr + br + hr + kr + ir
         report["package_rules"] = kf
         report["isolation_rules"] = if_
         report["necks"] = nf
+        report["sense_widths"] = snf
+        report["switch_nodes"] = sf
+        report["switch_warnings"] = sw_warn
         report["bga_escape"] = bf
         report["renamed_rules"] = unique_rule_names(rules)
         classes, patterns = net_classes(constraints, pf, df, cap, hf)
@@ -1322,6 +1628,35 @@ def main(argv: list[str] | None = None) -> int:
         bg = None if args.baseline_only else board_pads(pcb)
         rules, report = build(constraints, cap, stackup or {}, args.baseline_only,
                               bg)
+        # #1563: the net classes DRC grades must survive the fab floor: the
+        # classes update_pro writes with --pro, else the ones already in the
+        # .kicad_pro beside the board
+        nc_facts: list[dict] = []
+        zones_over: list[dict] = []
+        if not args.baseline_only:
+            if args.pro:
+                pro_path = Path(args.pro)
+                pro_now = (json.loads(pro_path.read_text(encoding="utf-8"))
+                           if pro_path.is_file() else {})
+                pro_cls = pro_classes(pro_now, report["classes"], cap)
+            else:
+                pro_cls = pro_file_classes(
+                    pcb.with_suffix(".kicad_pro") if pcb is not None else None)
+            ncr, nc_facts = class_clearance_rules(pro_cls, cap)
+            n = len(baseline_rules(cap))
+            rules[n:n] = ncr
+            floor_clr = max(
+                float(cap[fabfloors.DRU_FLOOR_KEYS["aiee_clearance_floor"]]),
+                fabfloors.outer_clearance(cap)
+                if fabfloors.OUTER_CLEARANCE_KEY in cap else 0.0)
+            # a zone's own clearance is the largest of it and its net
+            # class's only when no custom rule matches; DRC grades the floor
+            zones_over = [{"net": z.net, "name": z.name,
+                           "layers": list(z.layers),
+                           "clearance_mm": round(z.clearance, 4)}
+                          for z in (bg.zones_of() if bg is not None else [])
+                          if z.clearance is not None
+                          and z.clearance > floor_clr + 1e-9]
         dru_text = render_dru(rules)
 
         if args.out_dru:
@@ -1340,14 +1675,20 @@ def main(argv: list[str] | None = None) -> int:
             "impedance": report.get("impedance", []),
             "stripline_layers": report.get("stripline_layers", {}),
             "hv_rules": report["hv_rules"],
+            "footprint_waivers": report["footprint_waivers"],
             "isolation_rules": report.get("isolation_rules", []),
             "package_rules": report.get("package_rules", []),
             "necks": report["necks"],
+            "sense_widths": report.get("sense_widths", []),
+            "switch_nodes": report.get("switch_nodes", []),
+            "class_clearance_rules": nc_facts,
+            "zone_clearance_overridden": zones_over,
             "warnings": [
                 f"{f['net']} is plane_fed but constraints planes has no pour "
                 "for it: its taps are sized for the plane that isn't there"
                 for f in report["power"]
-                if f.get("plane_fed") and not f.get("plane_declared")],
+                if f.get("plane_fed") and not f.get("plane_declared")]
+            + report.get("switch_warnings", []),
             "pcb": str(pcb) if bg is not None else None,
             "classes": [c["name"] for c in report["classes"]],
             "class_clearances": {c["name"]: c["clearance"]

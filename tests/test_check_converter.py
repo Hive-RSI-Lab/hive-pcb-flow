@@ -1,0 +1,769 @@
+"""check_converter (#355): a buck's or boost's inductor and switch against the
+IC's current limits and minimum on-time, on synthetic boards.
+
+Expected figures are worked by hand from the formulas the check cites:
+TI SLVA477C eq. 1 to 4 (buck), TI SLVA372D eq. 2 to 4 (boost)."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import geom  # noqa: E402
+import check_converter as cv  # noqa: E402
+
+
+def _board(tmp_path_factory, name: str, body: str) -> geom.BoardGeom:
+    text = f"""(kicad_pcb
+  (version 20260206) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (setup)
+  (gr_rect (start 0 0) (end 60 10) (stroke (width 0.1)) (fill no)
+    (layer "Edge.Cuts"))
+{body})
+"""
+    p = tmp_path_factory.mktemp(name) / f"{name}.kicad_pcb"
+    p.write_text(text, encoding="utf-8")
+    return geom.load_board(p)
+
+
+def _rpart(ref, x, pads, value=""):
+    val = f'    (property "Value" "{value}" (at 0 0 0))\n' if value else ""
+    body = "".join(
+        f'    (pad "{i}" smd rect (at {i - 1} 0) (size 0.5 1) (layers "F.Cu") '
+        f'(net "{net}")' + (f' (pinfunction "{fn}")' if fn else "") + ")\n"
+        for i, (net, fn) in enumerate(pads, 1))
+    return (f'  (footprint "t:{ref[0]}" (at {x} 8)\n    (layer "F.Cu")\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n{val}{body}  )\n')
+
+
+def _buck(tmp_path_factory, name, ic="AP63203WU", henries="4.7uH"):
+    """U1 bucks IN to OUT through L1 on /SW."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"), ("GND", "GND"),
+                                    ("OUT", "FB")], ic)
+                  + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], henries))
+
+
+def _cons(vin=5, vout=3.3, iout=2.0, topology="buck", **op):
+    out = "OUT"
+    return {"voltages": [{"net": "IN", "voltage": vin},
+                         {"net": out, "voltage": vout},
+                         {"net": "GND", "voltage": 0}],
+            "power": [{"net": out, "current_a": iout}] if iout is not None else [],
+            "blocks": [{"topology": topology, "block": "B1",
+                        "operating_point": dict(vout_v=vout, **op)}]}
+
+
+def _kinds(vs, kind):
+    return [v for v in vs if v["kind"] == kind]
+
+
+TABLE = cv.load_table()
+
+
+def test_buck_isat_below_peak_is_an_error(tmp_path_factory):
+    # 5 V to 3.3 V, 4.7 uH, 1.1 MHz: dI = 1.7 * 3.3 / (5 * 1.1e6 * 4.7e-6)
+    # = 0.217 A; Ipeak = 2 + 0.109 = 2.109 A, above a 2.0 A Isat.
+    bg = _buck(tmp_path_factory, "isatlow")
+    viols, recs, nj = cv.judge(bg, _cons(inductor_isat_a=2.0, vin_max_v=5.5),
+                               TABLE)
+    hit, = _kinds(viols, "converter_isat_low")
+    assert hit["severity"] == "error" and hit["refs"] == ["L1", "U1"]
+    assert hit["peak_a"] == pytest.approx(2.1085, abs=1e-3)
+    assert recs[0]["ripple_a"] == pytest.approx(0.217, abs=1e-3)
+    # 2.0 A is also under the AP63203's 2.8 A typical peak limit: a warning.
+    assert _kinds(viols, "converter_isat_below_limit")[0]["severity"] == "warning"
+
+
+def test_buck_quiet_twin(tmp_path_factory):
+    bg = _buck(tmp_path_factory, "quiet")
+    viols, recs, nj = cv.judge(bg, _cons(inductor_isat_a=3.5, vin_max_v=5.5),
+                               TABLE)
+    assert viols == [] and nj == []
+    rec, = recs
+    assert rec["status"] == "checked" and rec["limits_row"].startswith("AP6320")
+    # Max load: peak limit 2.5 A min - dI/2 = 2.39 A (valley 2.5 + 0.11 is more).
+    assert rec["iout_max_a"] == pytest.approx(2.3915, abs=1e-3)
+    # 0.217 / 2 A rated = 11 %, under the datasheet's 30-50 %: noted, no finding.
+    assert rec["ripple_in_band"] is False and rec["ripple_ratio"] == pytest.approx(0.109, abs=1e-3)
+
+
+def test_buck_overload(tmp_path_factory):
+    bg = _buck(tmp_path_factory, "overload")
+    viols, _, _ = cv.judge(bg, _cons(iout=2.5, inductor_isat_a=4.0,
+                                     vin_max_v=5.5), TABLE)
+    hit, = _kinds(viols, "converter_overload")
+    assert hit["severity"] == "error" and hit["iout_max_a"] < 2.5
+
+
+def test_buck_min_on_time_at_vin_max(tmp_path_factory):
+    # 12 V to 1.2 V at 1.1 MHz: 91 ns nominal passes 80 ns; at 15 V in it
+    # is 73 ns.
+    bg = _buck(tmp_path_factory, "ton")
+    viols, recs, nj = cv.judge(bg, _cons(vin=12, vout=1.2, iout=1.0,
+                                         inductor_isat_a=4.0, vin_max_v=15),
+                               TABLE)
+    hit, = _kinds(viols, "converter_min_on_time")
+    assert hit["severity"] == "warning" and hit["ton_ns"] == pytest.approx(72.7, abs=0.1)
+    assert "typical" in hit["msg"]
+    viols, _, nj = cv.judge(bg, _cons(vin=12, vout=1.2, iout=1.0,
+                                      inductor_isat_a=4.0), TABLE)
+    assert not _kinds(viols, "converter_min_on_time")
+    assert any("vin_max_v" in n for n in nj)
+
+
+def test_missing_inputs_are_named(tmp_path_factory):
+    bg = _buck(tmp_path_factory, "missing")
+    viols, recs, nj = cv.judge(bg, _cons(iout=None), TABLE)
+    assert viols == []
+    assert any("no power entry current_a" in n for n in nj)
+    viols, recs, nj = cv.judge(bg, {}, TABLE)
+    assert recs == [] and nj == [
+        "L1 on /SW: OUT has no voltage: none declared, no feedback divider "
+        "sets it, and its name gives none"]
+
+
+def test_unlisted_ic_names_the_table(tmp_path_factory):
+    bg = _buck(tmp_path_factory, "unlisted", ic="XYZ1234")
+    viols, recs, nj = cv.judge(bg, _cons(inductor_isat_a=1.0, vin_max_v=5.5,
+                                         fsw_khz=1000), TABLE)
+    # Isat against the peak needs no row; the switch limits do.
+    assert _kinds(viols, "converter_isat_low")
+    assert any("no row in reference/converter_limits.yaml" in n for n in nj)
+
+
+def test_lmr33630_isat_floor_quotes_the_datasheet(tmp_path_factory):
+    # LMR33630B, 1.4 MHz: Isat 2.5 A clears a 1 A load's peak but is under the
+    # 2.9 A low-side limit p. 22 says it must not be below.
+    bg = _buck(tmp_path_factory, "lmr", ic="LMR33630BDDA", henries="4.7uH")
+    viols, _, _ = cv.judge(bg, _cons(vin=12, vout=5, iout=1.0,
+                                     inductor_isat_a=2.5, vin_max_v=13),
+                           TABLE)
+    assert not _kinds(viols, "converter_isat_low")
+    hit, = _kinds(viols, "converter_isat_below_limit")
+    assert hit["limit_a"] == 2.9 and "must not be less than" in hit["msg"]
+
+
+def test_unverified_row_is_not_judged(tmp_path_factory, tmp_path):
+    rows = [dict(r, verified=False) for r in TABLE]
+    bg = _buck(tmp_path_factory, "unverified")
+    viols, recs, nj = cv.judge(bg, _cons(iout=2.5, inductor_isat_a=4.0,
+                                         vin_max_v=5.5), rows)
+    assert viols == [] and recs[0]["status"] == "not_judged"
+    assert any("[unverified:" in n for n in nj)
+
+
+def _boost(tmp_path_factory, name, ic=""):
+    """U9 boosts IN to OUT through L9 (10 uH) and D9."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U9", 10, [("IN", "VIN"), ("/SW", "SW")], ic)
+                  + _rpart("L9", 20, [("IN", ""), ("/SW", "")], "10uH")
+                  + _rpart("D9", 30, [("/SW", ""), ("OUT", "")]))
+
+
+def test_boost_peak_and_rhp_zero(tmp_path_factory):
+    # D = 1 - 5/12 = 0.583; dI = 5 * 0.583 / (5e5 * 10e-6) = 0.583 A;
+    # Ipeak = 0.292 + 0.5 / 0.417 = 1.492 A; RHP zero = 12 * 0.417^2 /
+    # (2 pi * 10e-6 * 0.5) = 66.3 kHz.
+    bg = _boost(tmp_path_factory, "boost")
+    cons = _cons(vin=5, vout=12, iout=0.5, topology="boost", fsw_khz=500,
+                 inductor_isat_a=1.2)
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    hit, = _kinds(viols, "converter_isat_low")
+    assert hit["peak_a"] == pytest.approx(1.4917, abs=1e-3)
+    assert recs[0]["topology"] == "boost"
+    assert recs[0]["rhp_zero_hz"] == pytest.approx(66315, rel=1e-3)
+    cons["blocks"][0]["operating_point"]["inductor_isat_a"] = 2.0
+    viols, _, _ = cv.judge(bg, cons, TABLE)
+    assert viols == []
+
+
+def test_cli_exit_codes(tmp_path_factory, tmp_path):
+    bg = _buck(tmp_path_factory, "cli")
+    c = tmp_path / "c.json"
+    c.write_text(json.dumps(_cons(inductor_isat_a=2.0, vin_max_v=5.5)))
+    out = tmp_path / "r.json"
+    assert cv.main(["--pcb", str(bg.path), "--constraints", str(c),
+                    "--out", str(out)]) == 1
+    rep = json.loads(out.read_text())
+    assert rep["converters"][0]["inductor"] == "L1"
+    c.write_text(json.dumps(_cons(inductor_isat_a=3.5, vin_max_v=5.5)))
+    assert cv.main(["--pcb", str(bg.path), "--constraints", str(c),
+                    "--out", str(out)]) == 0
+    assert cv.main(["--pcb", str(tmp_path / "none.kicad_pcb")]) == 2
+
+
+def test_golden_quiet_twin():
+    """The planted mutant's board and constraints with L1's Isat at 1.5 A, a
+    fit part for a 0.509 A peak but still under the AP63203's 2.8 A typical
+    peak limit: only that part-dependent warning remains."""
+    d = ROOT / "tests" / "golden" / "mutants" / "buck-inductor-isat-low"
+    cons = json.loads((d / "constraints.json").read_text())
+    cons["blocks"][0]["operating_point"]["inductor_isat_a"] = 1.5
+    bg = geom.load_board(d / "usbbuck4.kicad_pcb")
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert [v["kind"] for v in viols] == ["converter_isat_below_limit"]
+    assert recs[0]["peak_a"] == pytest.approx(0.5085, abs=1e-3) and nj == []
+    cons["blocks"][0]["operating_point"]["inductor_isat_a"] = 3.0
+    assert cv.judge(bg, cons, TABLE)[0] == []
+
+
+# The rows added for switcher families the corpus had none for. Each figure
+# is worked from the row and the formulas above.
+
+NEW_ROWS = ("TLV62569DBV/TLV62569PDDC", "TLV62569DRL/TLV62569PDRL", "TPS629203",
+            "TPS62A01/TPS62A01A", "SY7208C", "LM5158", "LM51581", "LMR54406",
+            "TLV61070A", "LMR38010", "SY8301", "SY7200A")
+
+
+def test_new_rows_are_verified_and_cite_a_hashed_datasheet():
+    by = {r["mpn"]: r for r in TABLE}
+    for mpn in NEW_ROWS:
+        r = by[mpn]
+        assert r["verified"] is True and "sha256" in r["source"], mpn
+        assert r.get("peak_limit_a") or r.get("valley_limit_a"), mpn
+
+
+def test_tps629203_overload_and_quiet_twin(tmp_path_factory):
+    # 5 V to 3.3 V, 1 uH at 2.5 MHz (set by the MODE pin, so no fsw row and
+    # the block states it): dI = 1.7 * 3.3 / (5 * 2.5e6 * 1e-6) = 0.4488 A.
+    # Peak limit 0.8 A min less dI/2 = 0.5756 A (valley 0.5 + 0.2244 is more).
+    bg = _buck(tmp_path_factory, "tps629203", ic="TPS629203DRL", henries="1uH")
+    over = _cons(iout=0.7, inductor_isat_a=2.0, vin_max_v=5.5, fsw_khz=2500)
+    viols, recs, nj = cv.judge(bg, over, TABLE)
+    hit, = _kinds(viols, "converter_overload")
+    assert hit["iout_max_a"] == pytest.approx(0.5756, abs=1e-3)
+    assert recs[0]["limits_row"] == "TPS629203"
+    quiet = _cons(iout=0.3, inductor_isat_a=2.0, vin_max_v=5.5, fsw_khz=2500)
+    viols, recs, nj = cv.judge(bg, quiet, TABLE)
+    assert viols == [] and nj == []
+    # 240 ns on at 5.5 V in clears the 40 ns typical minimum.
+    assert recs[0]["ton_s"] == pytest.approx(3.3 / (5.5 * 2.5e6), rel=1e-6)
+
+
+def test_tlv62569_package_sets_the_limit(tmp_path_factory):
+    # 1.5 MHz from converter_fsw.yaml; 2.2 uH: dI = 5.61 / 16.5 = 0.34 A.
+    # At 2.5 A out the DBV's 3.0 A limit allows 2.83 A, the DRL's 2.5 A only
+    # 2.33 A.
+    cons = _cons(iout=2.5, inductor_isat_a=4.0, vin_max_v=5.5)
+    dbv = _buck(tmp_path_factory, "dbv", ic="TLV62569DBVR", henries="2.2uH")
+    viols, recs, _ = cv.judge(dbv, cons, TABLE)
+    assert not _kinds(viols, "converter_overload")
+    assert recs[0]["fsw_hz"] == 1.5e6
+    assert recs[0]["iout_max_a"] == pytest.approx(2.83, abs=1e-3)
+    drl = _buck(tmp_path_factory, "drl", ic="TLV62569DRLR", henries="2.2uH")
+    hit, = _kinds(cv.judge(drl, cons, TABLE)[0], "converter_overload")
+    assert hit["iout_max_a"] == pytest.approx(2.33, abs=1e-3)
+
+
+def test_valley_only_boost_overload_and_quiet_twin(tmp_path_factory):
+    # TLV61070A, 3.3 V to 5 V, 10 uH at 1 MHz: D = 0.34, dI = 3.3 * 0.34 /
+    # (1e6 * 10e-6) = 0.1122 A. SLVSGK6B eq. 1: (1.80 + 0.0561) * 0.66
+    # = 1.2251 A.
+    bg = _boost(tmp_path_factory, "tlv61070a", ic="TLV61070ADBVR")
+    cons = _cons(vin=3.3, vout=5, iout=1.5, topology="boost", fsw_khz=1000,
+                 inductor_isat_a=3.0)
+    viols, recs, _ = cv.judge(bg, cons, TABLE)
+    hit, = viols
+    assert hit["kind"] == "converter_overload"
+    assert hit["iout_max_a"] == pytest.approx(1.2251, abs=1e-3)
+    assert "SLVSGK6B eq. 1" in hit["msg"] and "valley limit 1.8 A" in hit["msg"]
+    cons["power"][0]["current_a"] = 0.5
+    viols, recs, _ = cv.judge(bg, cons, TABLE)
+    assert viols == [] and recs[0]["limits_row"] == "TLV61070A"
+
+
+def test_lmr54406_isat_floor_and_ripple_band(tmp_path_factory):
+    # 12 V to 3.3 V, 10 uH at 1.1 MHz: dI = 8.7 * 3.3 / (12 * 1.1e6 * 10e-6)
+    # = 0.2175 A, 36 % of the rated 0.6 A (inside p. 20's 20-60 %). p. 20's
+    # floor is the high-side limit, 0.85 A min: Isat 1.0 A passes, 0.8 A
+    # (still above the 0.609 A peak) does not.
+    bg = _buck(tmp_path_factory, "lmr54406", ic="LMR54406FDBVR", henries="10uH")
+    cons = _cons(vin=12, vout=3.3, iout=0.5, inductor_isat_a=1.0, vin_max_v=13)
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert viols == [] and nj == [] and recs[0]["ripple_in_band"] is True
+    cons["blocks"][0]["operating_point"]["inductor_isat_a"] = 0.8
+    hit, = cv.judge(bg, cons, TABLE)[0]
+    assert hit["kind"] == "converter_isat_below_limit" and hit["limit_a"] == 0.85
+    assert "must be higher than peak" in hit["msg"]
+
+
+# Rail voltages read from the board (#1433): an LMR54406 (Vref 0.8 V +-1.25 %,
+# SNVSBN2 p. 6) from IN through L1 to an output its FB divider sets.
+def _fb_buck(tmp_path_factory, name, top="31.6k", bottom="10k", vin="IN",
+             out="OUT"):
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [(vin, "VIN"), ("/SW", "SW"), ("GND", "GND"),
+                                    ("/FB", "FB")], "LMR54406FDBVR")
+                  + _rpart("L1", 20, [("/SW", ""), (out, "")], "10uH")
+                  + _rpart("R1", 30, [(out, ""), ("/FB", "")], top)
+                  + _rpart("R2", 40, [("/FB", ""), ("GND", "")], bottom))
+
+
+def _fb_cons(vin=24.0, iout=0.5, out="OUT"):
+    return {"voltages": [{"net": "IN", "voltage": vin}] if vin else [],
+            "power": [{"net": out, "current_a": iout}]}
+
+
+def test_divider_sets_vout_planted_swap_and_quiet_twin(tmp_path_factory):
+    # Quiet: 0.8 * (1 + 31.6 / 10) = 3.328 V; at 24 V in and 1.1 MHz the
+    # on-time is 3.328 / (24 * 1.1e6) = 126 ns, over the 60 ns minimum.
+    bg = _fb_buck(tmp_path_factory, "fbquiet")
+    viols, recs, nj = cv.judge(bg, _fb_cons(), TABLE)
+    assert viols == [] and not any("divider" in n for n in nj)
+    rec, = recs
+    assert rec["status"] == "checked" and rec["vout_source"] == "divider"
+    assert rec["vout_v"] == pytest.approx(3.328, abs=1e-3)
+    assert rec["vin_source"] == "declared"
+    inf = rec["vout_inferred"]
+    assert inf["parts"] == ["R1", "R2"] and inf["ic"] == "U1"
+    assert "R1 31.6k / R2 10k" in inf["how"] and "inferred" in inf["how"]
+    # Vref 0.79-0.81 V with 1 % resistors: 0.79 * (1 + 31.284 / 10.1) = 3.237,
+    # 0.81 * (1 + 31.916 / 9.9) = 3.421.
+    assert inf["window_v"] == pytest.approx([3.237, 3.421], abs=1e-3)
+    # Planted: Rtop and Rbottom swapped, 0.8 * (1 + 10 / 31.6) = 1.053 V;
+    # 1.053 / (24 * 1.1e6) = 39.9 ns, under 60 ns.
+    bg = _fb_buck(tmp_path_factory, "fbswap", top="10k", bottom="31.6k")
+    viols, recs, _ = cv.judge(bg, _fb_cons(), TABLE)
+    hit, = viols
+    assert hit["kind"] == "converter_min_on_time"
+    assert hit["ton_ns"] == pytest.approx(39.9, abs=0.1)
+    assert hit["voltage_basis"] == {"vin": "declared", "vout": "divider"}
+    assert "inferred from U1's divider R1 10k / R2 31.6k" in hit["msg"]
+    assert recs[0]["vout_v"] == pytest.approx(1.0532, abs=1e-3)
+
+
+def test_divider_overload_is_an_error_name_only_is_a_warning(tmp_path_factory):
+    # 24 V to 3.328 V, 10 uH, 1.1 MHz: D = 0.1387, dI = 20.67 * 0.1387 / 11
+    # = 0.2606 A; peak 0.85 A min - 0.1303 = 0.7197 A allowed, under 0.8 A.
+    bg = _fb_buck(tmp_path_factory, "fbover")
+    hit, = cv.judge(bg, _fb_cons(iout=0.8), TABLE)[0]
+    assert hit["kind"] == "converter_overload" and hit["severity"] == "error"
+    assert hit["iout_max_a"] == pytest.approx(0.7197, abs=1e-3)
+    # The same input read from its name "+24V" only: a warning, not an error.
+    bg = _fb_buck(tmp_path_factory, "fbovername", vin="+24V")
+    hit, = cv.judge(bg, _fb_cons(vin=None, iout=0.8), TABLE)[0]
+    assert hit["kind"] == "converter_overload" and hit["severity"] == "warning"
+    assert hit["voltage_basis"] == {"vin": "net name", "vout": "divider"}
+    assert "(a warning, not an error: it rests on +24V read from the net name only)" in hit["msg"]
+
+
+def test_name_and_divider_disagree_is_not_judged(tmp_path_factory):
+    # The output is named 5V but the divider sets 3.33 V: neither is used.
+    bg = _fb_buck(tmp_path_factory, "fbclash", out="+5V")
+    viols, recs, nj = cv.judge(bg, _fb_cons(out="+5V"), TABLE)
+    assert viols == [] and recs == []
+    assert any("+5V's name says 5 V but U1's divider R1 31.6k / R2 10k on /FB "
+               "sets 3.33 V (3.24-3.42 V at Vref 0.8 V), so its voltage is "
+               "unknown" in n for n in nj)
+
+
+def test_unread_input_stays_not_judged(tmp_path_factory):
+    bg = _fb_buck(tmp_path_factory, "fbnovin", vin="VSUP")
+    viols, recs, nj = cv.judge(bg, _fb_cons(vin=None), TABLE)
+    assert viols == [] and recs == []
+    assert any("U1's VIN pin: VSUP has no voltage: none declared, no "
+               "feedback divider sets it, and its name gives none" in n
+               for n in nj)
+
+
+def _sync_boost(tmp_path_factory, name, fns):
+    """U9 (TLV61070A) boosts IN to OUT through L9 with no diode: its output
+    pin is the only sign it's a boost. `fns` names U9's IN, SW and OUT pins."""
+    vin, sw, vout = fns
+    return _board(tmp_path_factory, name,
+                  _rpart("U9", 10, [("IN", vin), ("/SW", sw), ("OUT", vout)],
+                         "TLV61070ADBVR")
+                  + _rpart("L9", 20, [("IN", ""), ("/SW", "")], "10uH"))
+
+
+@pytest.mark.parametrize("fns", [
+    ("V_{IN}_1", "SW_2", "V_{OUT}_3"),     # the TLV61070A's symbol (#1460)
+    ("V^{IN}", "~{SW}", "V_{OUT}"),
+    ("VIN", "SW", "VOUT"),                 # plain names, read as before
+])
+def test_subscript_pin_names_read_a_synchronous_boost(tmp_path_factory, fns):
+    # #1460: KiCad's V_{OUT} pin read as "V_{OUT}" never matched the output
+    # pin pattern, so a synchronous boost with no diode read as a buck and
+    # came back not_judged. Same figures as the valley-only test above:
+    # 1.5 A out is over its 1.2251 A ceiling (planted); 0.5 A is quiet.
+    bg = _sync_boost(tmp_path_factory, "syncboost", fns)
+    cons = _cons(vin=3.3, vout=5, iout=1.5, topology="boost", fsw_khz=1000,
+                 inductor_isat_a=3.0)
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert [v["kind"] for v in viols] == ["converter_overload"], nj
+    assert recs[0]["topology"] == "boost" and nj == []
+    cons["power"][0]["current_a"] = 0.5
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert viols == [] and nj == [] and recs[0]["topology"] == "boost"
+
+
+def test_unmarked_drops_nested_markup_and_keeps_plain_names():
+    un = cv.cc.unmarked
+    assert un("~{V_{OUT}}") == "VOUT" and un("V_{IN}") == "VIN"
+    assert un("V^{2}") == "V2" and un("SW") == "SW" and un("EN_1") == "EN_1"
+
+
+# #1458: an inverter's divider, pin names with pad numbers and subscripts, an
+# RT-set frequency, and the Vref rows read for the not_judged converters.
+
+def test_inverter_ground_off_board_ground_sets_no_rail(tmp_path_factory):
+    # Planted: U1's GND pin on NEG (an inverter's ground is its negative
+    # output), so the 3.33 V its divider would give is not a rail voltage.
+    bg = _board(tmp_path_factory, "fbinv",
+                _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"), ("NEG", "GND"),
+                                  ("/FB", "FB")], "LMR54406FDBVR")
+                + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "10uH")
+                + _rpart("R1", 30, [("OUT", ""), ("/FB", "")], "31.6k")
+                + _rpart("R2", 40, [("/FB", ""), ("GND", "")], "10k"))
+    volts, basis, conflicts = cv.rail_volts(bg, _fb_cons())
+    assert "OUT" not in volts
+    assert conflicts["OUT"].startswith("U1's ground pin is on NEG, not board "
+                                       "ground, so its divider R1 31.6k / R2 "
+                                       "10k")
+    assert conflicts["OUT"].endswith("(an inverting converter)")
+    viols, recs, nj = cv.judge(bg, _fb_cons(), TABLE)
+    assert viols == [] and recs == []
+    assert any("an inverting converter" in n for n in nj)
+    # Quiet twin: the same IC with its GND pin on board ground.
+    volts, basis, conflicts = cv.rail_volts(
+        _fb_buck(tmp_path_factory, "fbinvquiet"), _fb_cons())
+    assert volts["OUT"] == pytest.approx(3.328, abs=1e-3) and conflicts == {}
+    # A declared voltage on the output still stands.
+    cons = _fb_cons()
+    cons["voltages"].append({"net": "OUT", "voltage": -3.3})
+    volts, basis, conflicts = cv.rail_volts(bg, cons)
+    assert volts["OUT"] == -3.3 and "OUT" not in conflicts
+
+
+@pytest.mark.parametrize("name,pad", [("VIN_1", "1"), ("V_{IN}_1", "1"),
+                                      ("~{VIN}", "1"), ("VIN", "1")])
+def test_pin_name_drops_pad_number_and_subscripts(name, pad):
+    class P:
+        pinfunction, number = name, pad
+    assert cv._pin(P) == "VIN" and cv.VIN_PIN.fullmatch(cv._pin(P))
+
+
+def test_pin_name_keeps_a_number_that_is_not_the_pad():
+    class P:
+        pinfunction, number = "VIN_2", "7"
+    assert cv._pin(P) == "VIN_2"
+
+
+def _rt_boost(tmp_path_factory, name, rt="20k", rt_to="GND"):
+    """U9 (LM5158) boosts IN to OUT through L9 and D9; R1 110k / R2 10k on FB
+    (Vref 1.0 V: 12 V); R3 from RT to `rt_to` sets the frequency."""
+    body = (_rpart("U9", 10, [("IN", "VIN"), ("/SW", "SW"), ("/FB", "FB"),
+                              ("/RT", "RT"), ("GND", "AGND")], "LM5158DPRR")
+            + _rpart("L9", 20, [("IN", ""), ("/SW", "")], "10uH")
+            + _rpart("D9", 30, [("/SW", ""), ("OUT", "")])
+            + _rpart("R1", 40, [("OUT", ""), ("/FB", "")], "110k")
+            + _rpart("R2", 45, [("/FB", ""), ("GND", "")], "10k"))
+    if rt:
+        body += _rpart("R3", 50, [("/RT", ""), (rt_to, "")], rt)
+    return _board(tmp_path_factory, name, body)
+
+
+def test_rt_resistor_sets_the_frequency_and_quiet_twins(tmp_path_factory):
+    # SNVSBZ7 Eq. 5: fsw = 2.21e10 / (20000 + 955) = 1.0546 MHz. 5 V to 12 V
+    # (1.0 * (1 + 110 / 10)), 10 uH: D = 0.5833, dI = 5 * 0.5833 /
+    # (1.0546e6 * 10e-6) = 0.2766 A; Ipeak = 0.1383 + 0.5 / 0.4167 = 1.338 A,
+    # under the 3.26 A minimum switch limit.
+    cons = {"voltages": [{"net": "IN", "voltage": 5.0}],
+            "power": [{"net": "OUT", "current_a": 0.5}]}
+    bg = _rt_boost(tmp_path_factory, "rt20k")
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    rec, = recs
+    assert rec["vout_v"] == pytest.approx(12.0) and rec["vout_source"] == "divider"
+    assert rec["fsw_hz"] == pytest.approx(2.21e10 / 20955, rel=1e-9)
+    assert rec["fsw_source"].startswith("R3 20000 ohm on U9's RT pin: fsw = "
+                                        "2.21e+10 / (R + 955) (TI SNVSBZ7")
+    assert rec["ripple_a"] == pytest.approx(0.2766, abs=1e-3)
+    assert rec["limits_row"] == "LM5158"
+    # Planted: 4.7 k gives 2.21e10 / 5655 = 3.908 MHz, past the 2.2 MHz top.
+    viols, recs, nj = cv.judge(_rt_boost(tmp_path_factory, "rt4k7", rt="4.7k"),
+                               cons, TABLE)
+    assert viols == [] and recs == []
+    assert any("U9's RT resistor R3 4700 ohm gives 3908 kHz, outside the "
+               "datasheet's 100-2200 kHz" in n for n in nj)
+    # No resistor on RT, or one to a rail rather than ground: not judged.
+    for nm, kw in (("rtnone", {"rt": ""}), ("rtrail", {"rt_to": "IN"})):
+        viols, recs, nj = cv.judge(_rt_boost(tmp_path_factory, nm, **kw),
+                                   cons, TABLE)
+        assert viols == [] and recs == [], nm
+        assert any("isn't one fitted resistor to ground" in n for n in nj), nm
+
+
+VREF_ROWS = {"TLV61070ADBVR": 0.5, "SY7208DBC": 0.6, "SY8301ABC": 0.8,
+             "SY7208BDBC": None, "SY7200AAAC": None}
+
+
+def test_vref_rows_read_for_the_not_judged_converters():
+    import check_ratings as cr
+    rows = cr.load_vrefs()
+    for mpn, want in VREF_ROWS.items():
+        got = cr.find_vref([mpn], rows)
+        if want is None:
+            assert got is None, mpn
+            continue
+        vref, tol, src, verified = got
+        assert vref == want and verified is True, mpn
+        assert "sha256" in src and "p." in src, mpn
+
+
+# #1459: a converter's input read across a net tie from the rail upstream.
+def _chain(tmp_path_factory, name, up_in="+24V", tie=True, up_top="140k",
+           extra=""):
+    """U2 (LMR54406) bucks up_in to MID, 0.8 * (1 + 140 / 10) = 12 V by its
+    divider R3 / R4; NT1 ties MID to VSUP, the input of the _fb_buck U1."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("VSUP", "VIN"), ("/SW", "SW"),
+                                    ("GND", "GND"), ("/FB", "FB")],
+                         "LMR54406FDBVR")
+                  + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "10uH")
+                  + _rpart("R1", 30, [("OUT", ""), ("/FB", "")], "31.6k")
+                  + _rpart("R2", 40, [("/FB", ""), ("GND", "")], "10k")
+                  + _rpart("U2", 50, [(up_in, "VIN"), ("/SW2", "SW"),
+                                      ("GND", "GND"), ("/FB2", "FB")],
+                           "LMR54406FDBVR")
+                  + _rpart("L2", 60, [("/SW2", ""), ("MID", "")], "10uH")
+                  + _rpart("R3", 70, [("MID", ""), ("/FB2", "")], up_top)
+                  + _rpart("R4", 80, [("/FB2", ""), ("GND", "")], "10k")
+                  + (_rpart("NT1", 90, [("MID", ""), ("VSUP", "")])
+                     if tie else "") + extra)
+
+
+def test_input_tied_to_an_upstream_divider_planted_and_quiet(tmp_path_factory):
+    # Planted: 12 V to 3.328 V, 10 uH, 1.1 MHz: dI = 8.672 * 3.328 / (12 *
+    # 1.1e6 * 10e-6) = 0.2186 A; 0.85 - 0.1093 = 0.7407 A allowed, under 0.8.
+    bg = _chain(tmp_path_factory, "tieover")
+    viols, recs, _ = cv.judge(bg, _fb_cons(vin=None, iout=0.8), TABLE)
+    hit, = viols
+    assert hit["kind"] == "converter_overload" and hit["severity"] == "error"
+    assert hit["iout_max_a"] == pytest.approx(0.7407, abs=1e-3)
+    assert hit["voltage_basis"] == {"vin": "divider", "vout": "divider"}
+    assert ("Vin 12 V on VSUP inferred from U2's divider R3 140k / R4 10k"
+            in hit["msg"])
+    assert "carried from MID across NT1" in hit["msg"]
+    rec = next(r for r in recs if r["ic"] == "U1")
+    inf = rec["vin_inferred"]
+    assert inf["ic"] == "U2" and inf["parts"] == ["R3", "R4"]
+    assert inf["tied_from"] == "MID" and inf["ties"] == "NT1"
+    # Quiet twin: the same chain at 0.5 A out.
+    viols, recs, _ = cv.judge(bg, _fb_cons(vin=None, iout=0.5), TABLE)
+    assert viols == []
+    assert next(r for r in recs if r["ic"] == "U1")["vin_v"] == \
+        pytest.approx(12.0, abs=1e-3)
+    # Without the tie the input has no voltage, as before.
+    bg = _chain(tmp_path_factory, "tienone", tie=False)
+    viols, recs, nj = cv.judge(bg, _fb_cons(vin=None, iout=0.8), TABLE)
+    assert viols == [] and not any(r["ic"] == "U1" for r in recs)
+    assert any("VSUP has no voltage" in n for n in nj)
+
+
+def test_input_tied_to_a_name_only_rail_is_a_warning(tmp_path_factory):
+    # +12V is read from its name only, so the overload is a warning.
+    bg = _board(
+        tmp_path_factory, "tiename",
+        _rpart("U1", 10, [("VSUP", "VIN"), ("/SW", "SW"), ("GND", "GND"),
+                          ("/FB", "FB")], "LMR54406FDBVR")
+        + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "10uH")
+        + _rpart("R1", 30, [("OUT", ""), ("/FB", "")], "31.6k")
+        + _rpart("R2", 40, [("/FB", ""), ("GND", "")], "10k")
+        + _rpart("NT1", 50, [("+12V", ""), ("VSUP", "")]))
+    hit, = cv.judge(bg, _fb_cons(vin=None, iout=0.8), TABLE)[0]
+    assert hit["kind"] == "converter_overload" and hit["severity"] == "warning"
+    assert hit["voltage_basis"] == {"vin": "net name", "vout": "divider"}
+    assert ("read from the net name +12V only, carried from +12V across NT1"
+            in hit["msg"])
+    assert "it rests on VSUP read from the net name only" in hit["msg"]
+
+
+def test_tied_rails_that_disagree_are_not_judged(tmp_path_factory):
+    # NT1 ties VSUP to +12V and NT2 to +5V: two names, no voltage.
+    bg = _board(
+        tmp_path_factory, "tienames",
+        _rpart("U1", 10, [("VSUP", "VIN"), ("/SW", "SW"), ("GND", "GND"),
+                          ("/FB", "FB")], "LMR54406FDBVR")
+        + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "10uH")
+        + _rpart("R1", 30, [("OUT", ""), ("/FB", "")], "31.6k")
+        + _rpart("R2", 40, [("/FB", ""), ("GND", "")], "10k")
+        + _rpart("NT1", 50, [("+12V", ""), ("VSUP", "")])
+        + _rpart("NT2", 60, [("+5V", ""), ("VSUP", "")]))
+    volts, basis, conflicts = cv.rail_volts(bg, _fb_cons(vin=None))
+    assert "VSUP" not in volts
+    assert conflicts["VSUP"] == (
+        "VSUP is tied to nets that disagree: +12V 12 V (net name, across "
+        "NT1), +5V 5 V (net name, across NT2), so its voltage is unknown")
+    viols, recs, nj = cv.judge(bg, _fb_cons(vin=None, iout=0.8), TABLE)
+    assert viols == [] and recs == []
+    assert any("VSUP is tied to nets that disagree" in n for n in nj)
+    # MID is 12 V by U2's divider, but NT2 also ties VSUP to +5V, whose name
+    # then clashes with that divider: VSUP gets no voltage either.
+    bg = _chain(tmp_path_factory, "tieclash",
+                extra=_rpart("NT2", 100, [("+5V", ""), ("VSUP", "")]))
+    volts, basis, conflicts = cv.rail_volts(bg, _fb_cons(vin=None))
+    assert "VSUP" not in volts and volts["MID"] == pytest.approx(12.0)
+    assert conflicts["VSUP"].startswith(
+        "VSUP is tied across NT2 to +5V, whose voltage is unknown: +5V's "
+        "name says 5 V but U2's divider R3 140k / R4 10k")
+    viols, recs, nj = cv.judge(bg, _fb_cons(vin=None, iout=0.8), TABLE)
+    assert viols == [] and not any(r["ic"] == "U1" for r in recs)
+
+
+# -- what needs no load current (#1497) --------------------------------------
+
+def _mpn_board(tmp_path_factory, name, body, ref, mpn):
+    """`body` with an MPN property on `ref`."""
+    tag = f'(property "Reference" "{ref}" (at 0 0 0))\n'
+    assert tag in body
+    return _board(tmp_path_factory, name, body.replace(
+        tag, tag + f'    (property "MPN" "{mpn}" (at 0 0 0))\n'))
+
+
+def _lm5158_body(rt="20k"):
+    body = (_rpart("U9", 10, [("IN", "VIN"), ("/SW", "SW"), ("/FB", "FB"),
+                              ("/RT", "RT"), ("GND", "AGND")], "LM5158DPRR")
+            + _rpart("L9", 20, [("IN", ""), ("/SW", "")], "10uH")
+            + _rpart("D9", 30, [("/SW", ""), ("OUT", "")])
+            + _rpart("R1", 40, [("OUT", ""), ("/FB", "")], "110k")
+            + _rpart("R2", 45, [("/FB", ""), ("GND", "")], "10k")
+            + _rpart("R3", 50, [("/RT", ""), ("GND", "")], rt))
+    return body
+
+
+def test_isat_from_the_inductor_mpn_with_no_load(tmp_path_factory):
+    # No current_a anywhere. Würth 7447714220 (Isat 3.6 A typ, |dL/L| < 10 %)
+    # on an LM5158 (switch limit 3.26 / 3.75 / 4.24 A): under the typical
+    # limit a short drives it to, a warning. 7447714150 (4.1 A) is the twin.
+    cons = {"voltages": [{"net": "IN", "voltage": 5.0}]}
+    bg = _mpn_board(tmp_path_factory, "we220", _lm5158_body(), "L9",
+                    "7447714220")
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    hit, = _kinds(viols, "converter_isat_below_limit")
+    assert hit["severity"] == "warning" and hit["isat_a"] == 3.6
+    assert hit["limit_a"] == 3.75 and "7447714220" in hit["msg"]
+    # the limit is said once, and the divider's Vout note every finding
+    # carries is kept (a local once shadowed it with the limit clause)
+    assert hit["msg"].count("typical peak limit") == 1
+    assert "; Vout " in hit["msg"] and " on OUT " in hit["msg"]
+    rec, = recs
+    assert rec["isat_a"] == 3.6 and "inductor_ratings.yaml" in rec["isat_source"]
+    # the load the switch allows, with none stated: (3.26 - 0.2766 / 2) *
+    # (1 - 0.5833) = 1.3007 A, and the not_judged line names it
+    assert rec["iout_max_a"] == pytest.approx(1.3007, abs=1e-3)
+    assert any("no power entry current_a, so the full-load checks can't run"
+               in n and "allows up to 1.3 A" in n for n in nj)
+    assert not any("states no saturation current" in n for n in nj)
+    bg = _mpn_board(tmp_path_factory, "we150", _lm5158_body(), "L9",
+                    "7447714150")
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert viols == [] and recs[0]["isat_a"] == 4.1
+
+
+def test_no_isat_anywhere_is_named(tmp_path_factory):
+    viols, recs, nj = cv.judge(_buck(tmp_path_factory, "noisat"),
+                               _cons(iout=None), TABLE)
+    assert viols == [] and "isat_a" not in recs[0]
+    assert any("L1 states no saturation current" in n for n in nj)
+
+
+def test_unverified_inductor_row_holds_only_the_isat_findings(tmp_path_factory):
+    # A distributor-only Isat (verified: false) below the AP63203's 2.8 A
+    # typical: that warning goes to not_judged; the overload, which needs no
+    # Isat, is still a violation.
+    rows = cv.load_inductors() + [{"match": "^TESTL2A", "mpn": "test 2 A",
+                                   "isat_a": 2.0, "verified": False,
+                                   "rx": re.compile("^TESTL2A")}]
+    bg = _mpn_board(tmp_path_factory, "unvl",
+                    _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                      ("GND", "GND"), ("OUT", "FB")],
+                           "AP63203WU")
+                    + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "4.7uH"),
+                    "L1", "TESTL2A-01")
+    viols, recs, nj = cv.judge(bg, _cons(iout=2.5, vin_max_v=5.5), TABLE, rows)
+    assert [v["kind"] for v in viols] == ["converter_overload"]
+    assert any("Isat 2 A" in n and "[unverified: test 2 A]" in n for n in nj)
+    rec, = recs
+    assert rec["status"] == "fail" and "(unverified)" in rec["isat_source"]
+
+
+def test_ripple_over_isat_at_no_load_and_quiet_twin(tmp_path_factory):
+    # 5 V to 3.3 V, 4.7 uH, 1.1 MHz; at vin_max 5.5 V dI = 2.2 * 3.3 /
+    # (5.5 * 1.1e6 * 4.7e-6) = 0.2553 A, half 0.1277 A over a 0.1 A Isat.
+    bg = _buck(tmp_path_factory, "ripisat")
+    viols, recs, nj = cv.judge(bg, _cons(iout=None, inductor_isat_a=0.1,
+                                         vin_max_v=5.5), TABLE)
+    hit, = _kinds(viols, "converter_ripple_over_isat")
+    assert hit["severity"] == "error" and "at 5.5 V in" in hit["msg"]
+    assert hit["ripple_peak_a"] == pytest.approx(0.1277, abs=1e-3)
+    assert recs[0]["ripple_max_a"] == pytest.approx(0.2553, abs=1e-3)
+    # the output cap's RMS ripple, dI / sqrt(12), is recorded
+    assert recs[0]["cout_ripple_rms_a"] == pytest.approx(0.2553 / 12 ** 0.5,
+                                                         abs=1e-4)
+    viols, _, _ = cv.judge(bg, _cons(iout=None, inductor_isat_a=0.2,
+                                     vin_max_v=5.5), TABLE)
+    assert not _kinds(viols, "converter_ripple_over_isat")
+
+
+def test_no_headroom_when_ripple_alone_hits_the_limit(tmp_path_factory):
+    # 0.2 uH: at 5.5 V in dI = 2.2 * 3.3 / (5.5 * 1.1e6 * 0.2e-6) = 6.0 A, half
+    # 3.0 A, over the AP63203's 2.5 A minimum peak limit, with no load stated.
+    bg = _buck(tmp_path_factory, "nohead", henries="0.2uH")
+    viols, recs, _ = cv.judge(bg, _cons(iout=None, vin_max_v=5.5), TABLE)
+    hit, = _kinds(viols, "converter_no_headroom")
+    assert hit["severity"] == "error" and hit["limit_a"] == 2.5
+    assert hit["ripple_peak_a"] == pytest.approx(3.0, abs=1e-3)
+    assert "at 5.5 V in" in hit["msg"]
+    assert recs[0]["iout_max_a"] == 0.0
+    viols, recs, _ = cv.judge(_buck(tmp_path_factory, "head"),
+                              _cons(iout=None, vin_max_v=5.5), TABLE)
+    assert viols == [] and recs[0]["iout_max_a"] == pytest.approx(2.3915,
+                                                                  abs=1e-3)
+
+
+# -- Murata DFE322520F / DFE322520FD rows (#1532) ----------------------------
+
+def _dfe_board(tmp_path_factory, name, ic, mpn):
+    return _mpn_board(tmp_path_factory, name,
+                      _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                        ("GND", "GND"), ("OUT", "FB")], ic)
+                      + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "2.2uH"),
+                      "L1", mpn)
+
+
+def test_murata_dfe322520_rows_split_f_from_fd(tmp_path_factory):
+    # The consumer F part is Isat 4.4 A, the automotive FD 5.0 A (both
+    # "max." in Murata's spec sheets). On a buck whose typical peak limit is
+    # 4.7 A (a test row with the AP63203's other values), the F warns and
+    # the FD is quiet; '^DFE322520F-' must not catch the FD.
+    rows = TABLE + [dict(r, match="^TESTBUCK47", mpn="test 4.7 A",
+                         peak_limit_a={"min": 4.0, "typ": 4.7, "max": 5.4},
+                         rx=re.compile("^TESTBUCK47"))
+                    for r in TABLE if r["match"] == "^AP6320[0135]"]
+    cons = _cons(iout=1.0, vin_max_v=5.5, fsw_khz=1100)  # no fsw row
+    bg = _dfe_board(tmp_path_factory, "dfef", "TESTBUCK47", "DFE322520F-2R2M=P2")
+    viols, recs, _ = cv.judge(bg, cons, rows)
+    hit, = _kinds(viols, "converter_isat_below_limit")
+    assert hit["isat_a"] == 4.4 and hit["limit_a"] == 4.7
+    assert "DFE322520F-2R2M" in recs[0]["isat_source"]
+    bg = _dfe_board(tmp_path_factory, "dfefd", "TESTBUCK47",
+                    "DFE322520FD-2R2M=P2")
+    viols, recs, _ = cv.judge(bg, cons, rows)
+    assert viols == [] and recs[0]["isat_a"] == 5.0
+    # the board these rows came for: a TLV62569DBV (peak limit 3.0 A min)
+    # now has an Isat to judge, and clears it
+    bg = _dfe_board(tmp_path_factory, "dfetlv", "TLV62569DBV",
+                    "DFE322520FD-2R2M=P2")
+    viols, recs, nj = cv.judge(bg, _cons(iout=None, vin_max_v=5.5), TABLE)
+    assert not _kinds(viols, "converter_isat_below_limit")
+    assert recs[0]["isat_a"] == 5.0
+    assert not any("states no saturation current" in n for n in nj)

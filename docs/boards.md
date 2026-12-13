@@ -61,7 +61,9 @@ them as `stand_in` scripts of their pins:
   clearance or refill zones (`kicad/gen/refill.py`); it refills with
   `--refill` now, and takes the rip/renet/add-path/rename ECOs and
   place_edit the pad/DNP ones that `kicad/gen/rip*.py`, `add_*.py`,
-  `rename_net.py`, `pad_*.py` and `set_dnp.py` did by hand; no pcb-flow script draws
+  `rename_net.py`, `pad_*.py` and `set_dnp.py` did by hand (and
+  `delete_parts.py` + `rip_dangling.py` are place_edit's `delete` with
+  `rip_dangling`, #854); no pcb-flow script draws
   a copper keep-out (`kicad/gen/keepout.py`, the ESP32 antenna and the NPTH
   pegs); stitch_vias' hole-to-hole misses (`kicad/gen/fix_holes.py`).
 - **lite-main: footprints by hand.** The stacked RCA's courtyard and pegs
@@ -69,7 +71,9 @@ them as `stand_in` scripts of their pins:
 - **core and lite-main: review-2 ECOs by hand.** hifi-receiver-2's
   9da177ca (the first-spin reviews) added about 30 core and 10 lite-main
   scripts: rip-ups (`rip_*`, `ripnet*`), `add_track`/`add_via`, `move_parts`
-  and `find_spots`, pad edits (`pad_*`, `eco_rca`), net edits
+  and `find_spots` (`find_spots` is `scripts/place_spots.py` now, #852: it
+  writes board_update placements and place_edit moves), pad edits (`pad_*`,
+  `eco_rca`), net edits
   (`renet_items`, `rename_net`), `set_dnp`, silk tidies and `via_array`
   power patches. Most do what route_edit, place_edit, board_update or
   planes_gen should take as one op; each pin names the gap.

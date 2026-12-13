@@ -42,6 +42,12 @@ Reported: each victim end's peak, signed, as volts and against
            NOISE_MARGIN_FRAC x its swing for a digital victim (LVCMOS33's
            V_IL 0.8 - V_OL 0.4 = 0.4 V of 3.3), the budget for an analog one.
 
+A victim peak past the aggressor's swing, or one that isn't a number, can't be
+crosstalk (#1728): in auto, an engine that ran away gives way to the other;
+an orientation that still ran away is named in `sim_failed` and the pair is
+judged on the rest. With none left there are no peaks, it is never over
+budget, and the CLI exits 2.
+
 Not modelled: drivers' IBIS (#486), a coupled victim on another layer
 (broadside), third conductors in the cross-section, loss above DC. Exit 0 clean,
 1 over budget at a receiver, 2 cannot run.
@@ -76,6 +82,7 @@ SECTION_STEPS = 50.0         # a coupled run under t_r / this joins a neighbour
 MIN_LINE_MM = 0.01           # uncoupled pieces under this are a node
 LUMPED_STEPS = 50.0          # an uncoupled span under t_r / this is a wire
 DECK_TIMEOUT_S = 30.0        # a deck takes well under a second
+DECK_RETRY_S = 120.0         # a deck that timed out gets one more go (#1377)
 CPL_DISAGREE = 0.10          # CPL vs modal peak, past which CPL isn't believed
 CPL_FLOOR_V = 0.002          # ... when the difference is at least this
 
@@ -334,7 +341,7 @@ def _value(bg, ref):
 def _rail_resistor(bg, pad, power_nets):
     """Ohms of a 2-pad resistor from this pad to a rail, else None."""
     pads = bg.pads_of(ref=pad.ref)
-    if pad.ref[0] != "R" or len(pads) != 2:
+    if not pad.ref.startswith("R") or len(pads) != 2:
         return None
     other = next(q for q in pads if q is not pad)
     if not other.net or not check_si.is_power(other.net, power_nets):
@@ -354,12 +361,12 @@ def side_loads(bg, net, terminals, spec, power_nets):
         if two and p.ref in series:
             continue
         val = _value(bg, p.ref)
-        if two and p.ref[0] == "R":
+        if two and p.ref.startswith("R"):
             ohm = _rail_resistor(bg, p, power_nets)
             if ohm:
                 out.append((p, "r", ohm))
             continue
-        if two and p.ref[0] == "C":
+        if two and p.ref.startswith("C"):
             f = _farads(val)
             if f:
                 out.append((p, "c", f))
@@ -426,12 +433,29 @@ def _line_nodes(deck, prefix, path: NetPath, intervals, marks, min_td=0.0) -> di
         if sum(sp[2] for sp in spans) < min_td:
             nodes[u1] = prev      # a wire: the two breaks are one node
             continue
+        spans = _lump_short(spans, min_td)
         for j, (_, z, td) in enumerate(spans):
             nxt = nodes[u1] if j == len(spans) - 1 else f"{prefix}x{k}"
             k += 1
             deck.line(prev, nxt, z, td)
             prev = nxt
     return {"nodes": nodes, "snap": snap}
+
+
+def _lump_short(spans, min_td):
+    """Spans with each one under min_td joined to a neighbour, keeping the
+    pair's total L (z td) and C (td / z). The interval's sum can pass min_td
+    while one width step inside it is a T line of a few ps: on such a line
+    ngspice's T and CPL and Xyce all ran away to kilovolts (#1728)."""
+    out: list[tuple] = []
+    for ln, z, td in spans:
+        if out and (td < min_td or out[-1][2] < min_td):
+            ln0, z0, td0 = out[-1]
+            ell, c = z0 * td0 + z * td, td0 / z0 + td / z
+            out[-1] = (ln0 + ln, math.sqrt(ell / c), math.sqrt(ell * c))
+        else:
+            out.append((ln, z, td))
+    return out
 
 
 def _clear_of(s, intervals):
@@ -481,7 +505,7 @@ def build_deck(bg, lm, pa, pv, secs, a_driver, v_driver, spec_a, spec_v, swing, 
     for (p, kind, val), s in zip(v_loads, v_marks):
         n = vn["nodes"][vn["snap"](s)]
         (deck.r if kind == "r" else deck.c)(n, 0, val)
-        if kind == "c" and p.ref[0] != "C":
+        if kind == "c" and not p.ref.startswith("C"):
             ends[_pad_name(p)] = {"node": n, "receiver": True}
     delay = sum(sp[2] for sp in pa.spans(0, pa.length)) + sum(sp[2] for sp in pv.spans(0, pv.length))
     rc = 5 * 100 * float(spec_v.get("c_in_pf", C_IN_PF)) * 1e-12
@@ -501,7 +525,8 @@ def _orientations(a, b, known):
 
 
 def simulate_pair(bg, lm, aggressor, victim, specs=None, si=None, power_nets=frozenset(),
-                  t_rise_ns=None, swing=None, engine="auto") -> dict:
+                  t_rise_ns=None, swing=None, engine="auto",
+                  timeout=DECK_TIMEOUT_S) -> dict:
     """One aggressor -> victim. {sections, ends, noise_v, budget_v, margin_v,
     engines, ...}, or {"not_simulated": why}."""
     specs = specs or {}
@@ -521,11 +546,16 @@ def simulate_pair(bg, lm, aggressor, victim, specs=None, si=None, power_nets=fro
     v = float(swing if swing is not None else sa.get("swing_v", check_si.SWING_V))
     drv_a = driver_end(bg, aggressor, sa, *ta, power_nets)
     drv_v = driver_end(bg, victim, sv, *tv, power_nets)
-    best = None
+    best, failed = None, []
     for da in _orientations(*ta, drv_a):
         for dv in _orientations(*tv, drv_v):
             deck, ends = build_deck(bg, lm, pa, pv, secs, da, dv, sa, sv, v, t_r_s, power_nets)
-            got = _run_engines(deck, ends, engine)
+            got = _run_engines(deck, ends, engine, timeout, v)
+            why = implausible(got["peaks"], v)
+            if why:
+                failed.append(f"{_pad_name(da)} driving, victim from "
+                              f"{_pad_name(dv)}: {why}")
+                continue
             rx = max((abs(got["peaks"][n]) for n, e in ends.items() if e["receiver"]), default=0.0)
             if best is None or rx > best["rx"]:
                 best = {"rx": rx, "got": got, "ends": ends, "da": da, "dv": dv}
@@ -535,42 +565,78 @@ def simulate_pair(bg, lm, aggressor, victim, specs=None, si=None, power_nets=fro
     if margin is None:
         margin = budget if vcls == "analog" else \
             NOISE_MARGIN_FRAC * float(sv.get("swing_v", check_si.SWING_V))
-    return {
+    out = {
         "aggressor": aggressor, "victim": victim, "victim_class": vcls,
         "swing_v": v, "t_rise_ns": t_r_s * 1e9,
-        "aggressor_path": {"from": _pad_name(best["da"]), "length_mm": checklib.rnd(pa.length, 2),
+        "aggressor_path": {"from": _pad_name(best["da"]) if best else None,
+                           "length_mm": checklib.rnd(pa.length, 2),
                            "off_path_mm": checklib.rnd(pa.off_path_mm, 1)},
-        "victim_path": {"driver": _pad_name(best["dv"]), "length_mm": checklib.rnd(pv.length, 2),
+        "victim_path": {"driver": _pad_name(best["dv"]) if best else None,
+                        "length_mm": checklib.rnd(pv.length, 2),
                         "off_path_mm": checklib.rnd(pv.off_path_mm, 1)},
         "driver_assumed": {aggressor: drv_a is None, victim: drv_v is None},
         "sections": [{"layer": s["layer"], "length_mm": checklib.rnd(s["a1"] - s["a0"], 2),
                       "gap_mm": checklib.rnd(s["gap"], 3), "dropped": s["dropped"]} for s in secs],
         "coupled_mm": checklib.rnd(sum(s["a1"] - s["a0"] for s in kept), 2),
+        "budget_mv": checklib.rnd(1000 * budget, 1),
+        "margin_mv": checklib.rnd(1000 * margin, 1),
+        "over_budget": False, "over_margin": False,
+    }
+    if failed:
+        out["sim_failed"] = "; ".join(failed)
+    if best is None:
+        return out
+    out.update({
         "ends": {n: {"peak_mv": checklib.rnd(1000 * best["got"]["peaks"][n], 2),
                      "receiver": e["receiver"]} for n, e in best["ends"].items()},
         "noise_v": best["rx"], "noise_mv": checklib.rnd(1000 * best["rx"], 2),
-        "budget_mv": checklib.rnd(1000 * budget, 1), "margin_mv": checklib.rnd(1000 * margin, 1),
         "over_budget": best["rx"] > budget, "over_margin": best["rx"] > margin,
-        "engines": best["got"]["engines"],
-    }
+        "engines": best["got"]["engines"]})
+    return out
 
 
-def _run_engines(deck, ends, engine) -> dict:
+def implausible(peaks: dict, swing: float) -> str | None:
+    """Why a deck's victim peaks can't be real, or None. Crosstalk from a
+    swing-volt edge can't put more than the swing on the victim, so a peak
+    past it, or one that isn't a number, is a deck that ran away (#1728,
+    #1652's 1e44 mV): no hit is drawn from it."""
+    for name, p in peaks.items():
+        if not math.isfinite(p):
+            return f"{name} peaked at {p}"
+        if abs(p) > swing:
+            return (f"{name} peaked at {1000 * p:.0f} mV, "
+                    f"past the {swing:g} V swing")
+    return None
+
+
+def _run_engines(deck, ends, engine, timeout=DECK_TIMEOUT_S,
+                 swing=None) -> dict:
     if engine == "xyce":
-        return {"peaks": _peaks(deck, ends, "modal", "xyce"), "engines": {"used": "xyce modal"}}
+        return {"peaks": _peaks(deck, ends, "modal", "xyce", timeout),
+                "engines": {"used": "xyce modal"}}
     if engine == "cpl":
-        return {"peaks": _peaks(deck, ends, "cpl", "ngspice"), "engines": {"used": "ngspice cpl"}}
-    modal = _peaks(deck, ends, "modal", "ngspice")
+        return {"peaks": _peaks(deck, ends, "cpl", "ngspice", timeout),
+                "engines": {"used": "ngspice cpl"}}
+    modal = _peaks(deck, ends, "modal", "ngspice", timeout)
     if engine == "modal":
         return {"peaks": modal, "engines": {"used": "ngspice modal"}}
-    cpl = _peaks(deck, ends, "cpl", "ngspice")
+    cpl = _peaks(deck, ends, "cpl", "ngspice", timeout)
+    info = {}
+    if swing is not None:
+        # one engine ran away and the other didn't: keep the sane one (#1728)
+        bad_m, bad_c = implausible(modal, swing), implausible(cpl, swing)
+        if bool(bad_m) != bool(bad_c):
+            keep = "cpl" if bad_m else "modal"
+            info = {"used": f"ngspice {keep} ({'modal' if bad_m else 'cpl'} "
+                            f"ran away: {bad_m or bad_c})"}
+            return {"peaks": cpl if bad_m else modal, "engines": info}
     diff = max(abs(cpl[n] - modal[n]) for n in ends)
     top = max(abs(modal[n]) for n in ends) or 1e-12
     bad = diff > CPL_FLOOR_V and diff / top > CPL_DISAGREE
     info = {"used": "ngspice modal (CPL disagreed)" if bad else "ngspice cpl",
             "cpl_vs_modal_mv": checklib.rnd(1000 * diff, 3)}
     if engine == "both":
-        xy = _peaks(deck, ends, "modal", "xyce")
+        xy = _peaks(deck, ends, "modal", "xyce", timeout)
         info["xyce_vs_modal_mv"] = checklib.rnd(
             1000 * max(abs(xy[n] - modal[n]) for n in ends), 3)
     return {"peaks": modal if bad else cpl, "engines": info}
@@ -611,6 +677,8 @@ def run(argv=None):
     specs = check_si.resolve(bg, cons, power)
     res = simulate_pair(bg, lm, args.aggressor, args.victim, specs, cons.get("si") or {}, power,
                         args.t_rise_ns, args.swing, args.engine)
+    if res.get("sim_failed") and "noise_v" not in res:
+        raise CheckError(f"the crosstalk deck ran away: {res['sim_failed']}")
     vs = []
     if res.get("over_budget"):
         vs.append(violation(
@@ -619,7 +687,10 @@ def run(argv=None):
             f"budget {res['budget_mv']:.0f} mV, noise margin {res['margin_mv']:.0f} mV",
             SCRIPT, kind="si_crosstalk_sim", aggressor=args.aggressor,
             noise_mv=res["noise_mv"], budget_mv=res["budget_mv"], margin_mv=res["margin_mv"]))
-    return checklib.report(SCRIPT, args.pcb, vs, xtalk=res), args.out
+    nj = [f"si_sim_failed: {res['sim_failed']}; judged on the other "
+          "orientations"] if res.get("sim_failed") else []
+    return checklib.report(SCRIPT, args.pcb, vs, xtalk=res,
+                           not_judged=nj), args.out
 
 
 def main(argv=None) -> int:

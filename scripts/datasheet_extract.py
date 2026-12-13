@@ -17,18 +17,27 @@ reads the PDF pages); this script owns the deterministic half:
                     directly.
   --fetch WS        download each WS/parts/parts.json line's datasheet to
                     WS/parts/datasheets/<lcsc>.pdf (or only --lcsc's) and
-                    index them in WS/parts/datasheets/index.json. Every hop
+                    index them in WS/parts/datasheets/index.json. A line
+                    with no datasheet URL takes its LCSC id's own listing's
+                    (#692); a line whose URL is missing, or does not come
+                    back a PDF of the part, goes to scripts/lib/dsresolve.py
+                    (the maker's own URL, then LCSC's copy of the maker's
+                    PDF), with the listing's brand. Each entry says where its
+                    URL came from (`via`), and each miss is named. Every hop
                     must be on the research allowlist; LCSC's HTML redirect
                     stubs (wmsc.lcsc.com answers one) are followed, and
                     anything that isn't a PDF in the end is refused, never
                     written. index.json records pages, text chars per page
-                    and status ok|suspect (+ reasons): suspect = the file is
-                    cut off, has no text layer, or nothing ties it to the MPN
-                    (#706, #755: see assess_pdf); a suspect PDF is kept but
-                    check_ratings and the ledger never count what was read
-                    from it verified.
+                    and status ok|suspect|not_judged (+ reasons): suspect =
+                    the file is cut off or nothing ties it to the MPN (#706,
+                    #755: see assess_pdf); not_judged = it has no text layer
+                    (a scan) or prints no part number on pages 1-2, so there
+                    is nothing to judge it by, or it is a host's
+                    placeholder (#413). Either PDF
+                    is kept but check_ratings and the ledger never count what
+                    was read from it verified.
                     exit 0 = every datasheet fetched, 1 = some suspect,
-                    refused or missing, 2 = bad workspace.
+                    not_judged, refused or missing, 2 = bad workspace.
   --assess WS       re-read every index.json entry's PDF on disk (or only
                     --lcsc's) and write its status, with no download. An entry
                     with no status and no PDF becomes status unassessed. Not
@@ -36,7 +45,7 @@ reads the PDF pages); this script owns the deterministic half:
                     judge the PDFs on disk whenever they read the index, and
                     judge again only if the PDF, the MPN or ASSESS_VERSION
                     changed (#768); this forces it. exit 0 = all ok,
-                    1 = some suspect or unassessed, 2 = no index.
+                    1 = some suspect, not_judged or unassessed, 2 = no index.
   --render DIR      with --pdf: render the image-only pages (under
                     IMAGE_ONLY_CHARS of text) and the mechanical-drawing
                     pages to DIR/page-NNN.png with pdftoppm, OCR the
@@ -45,6 +54,19 @@ reads the PDF pages); this script owns the deterministic half:
                     them under "rendered" for the agent to read - a
                     connector drawing's pin and post sizes and its PCB-edge
                     line go into the extraction's `mechanical` block.
+                    A drawing page names a land pattern or a package
+                    drawing (LAND_PHRASES); a page with only a general word
+                    (DRAWING_WORDS: hole, dimension, ...) renders only when
+                    no page has a phrase (#1333). rendered.pages lists every
+                    such page with its words and whether it rendered, and
+                    rendered.note says why.
+  --part CODE       with --render: of those drawing pages, render only the
+                    ones naming CODE, an MPN or a package code such as
+                    DBV0005A (case, spaces and dashes ignored; repeatable).
+                    When no page names it, none is dropped.
+  --render-all      with --render: render every page with a drawing word,
+                    general or not (the rule before #1333); --part is then
+                    ignored.
   --validate FILE   validate a candidate extraction against the schema.
                     exit 0 = valid, 1 = schema violations, 2 = unreadable.
   --schema          print the JSON Schema (single source of truth).
@@ -88,6 +110,12 @@ import sys
 from pathlib import Path
 
 _POS = {"type": "number", "exclusiveMinimum": 0}
+# a land dimension: one number (judged within --size-tol-mm) or the
+# maker's [min, max] range, judged as given (#1331)
+_DIM = {"oneOf": [{"type": "number", "minimum": 0},
+                  {"type": "array", "items": {"type": "number",
+                                              "minimum": 0},
+                   "minItems": 2, "maxItems": 2}]}
 _SRC = {"type": "string", "description": "page and figure it was read from"}
 # A pin or post cross-section: round (dia_mm) or rectangular (w_mm x t_mm),
 # its MAX size (with tolerance) as the drawing gives it.
@@ -111,6 +139,23 @@ MECHANICAL_SCHEMA: dict = {
                                 "recommended finished hole"},
                     "source": _SRC,
                 },
+            },
+        },
+        "entry": {
+            "type": "object",
+            "description": "a horizontal connector's mating end, read by "
+                           "check_mating for its mouth direction (#952)",
+            "additionalProperties": False,
+            "required": ["contacts_at"],
+            "properties": {
+                "contacts_at": {
+                    "enum": ["back", "mouth"],
+                    "description": "which end of the housing the contact "
+                                   "tails (the signal pads) are at, from "
+                                   "the drawing: back (most connectors) or "
+                                   "mouth (Molex 104031 inner-lead microSD, "
+                                   "many push-push card sockets)"},
+                "source": _SRC,
             },
         },
         "posts": {
@@ -163,6 +208,12 @@ DATASHEET_SCHEMA: dict = {
         "lcsc": {"type": "string"},
         "package": {"type": "string"},
         "description": {"type": "string"},
+        # check_ratings holds [lo, hi] (C) against the board's ambient when
+        # parts.json gives no Operating Temperature; the source cites the
+        # datasheet page it was read from (rating_fill writes both)
+        "operating_temp_c": {"type": "array", "items": {"type": "number"},
+                             "minItems": 2, "maxItems": 2},
+        "operating_temp_source": {"type": "string"},
         # a fixed regulator's output, in volts: check_ratings judges its rail
         # against it. Leave it out for an adjustable part.
         "output_voltage": {"type": "number", "exclusiveMinimum": 0},
@@ -181,6 +232,15 @@ DATASHEET_SCHEMA: dict = {
                     # (a reference or charge-pump node): check_ratings
                     # covers it by the part's supply rating (#835)
                     "self_driven": {"type": "boolean"},
+                    # a power_out pin the part regulates itself (an internal
+                    # LDO's core pin): the datasheet's typical volts, which
+                    # check_ratings puts on a net of decoupling only (#843)
+                    "internal_v": {"type": "number"},
+                    # an output pin's own supply: the name of the power_in
+                    # pin its level comes from (an SDO on VSDO, an I/O bank
+                    # on VDDIO). check_ratings takes that pin's rail, not
+                    # the hull of every supply (k2271)
+                    "supply": {"type": "string", "minLength": 1},
                 },
             },
         },
@@ -207,11 +267,71 @@ DATASHEET_SCHEMA: dict = {
                 "package": {"type": "string"},
                 "pad_count": {"type": "integer", "minimum": 1},
                 "pitch_mm": {"type": "number", "exclusiveMinimum": 0},
+                # a footprint with more than one pitch (a micro-SD socket's
+                # contacts and its card-detect pads): each run of pads is
+                # judged at its own pitch, the rest at pitch_mm (#1066)
+                "pitches_mm": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["pads", "pitch_mm"],
+                        "properties": {
+                            "pads": {"oneOf": [
+                                {"type": "string", "minLength": 1},
+                                {"type": "array", "minItems": 2,
+                                 "items": {"type": "string"}}]},
+                            "pitch_mm": {"type": "number",
+                                         "exclusiveMinimum": 0},
+                        },
+                    },
+                },
+                # where each pad sits, from the land-pattern drawing (#1102):
+                # TOP view, origin at the package centre, x right, y DOWN
+                # (KiCad's frame). Most package drawings are bottom views:
+                # mirror x (x -> -x) before writing them here. fp_verify
+                # fits the footprint's numbered pads to these under a
+                # quarter turn and names any pad on another pin's place
+                "pads": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["number", "at_mm"],
+                        "properties": {
+                            "number": {"type": "string", "minLength": 1},
+                            "at_mm": {"type": "array",
+                                      "items": {"type": "number"},
+                                      "minItems": 2, "maxItems": 2},
+                            # [along x, along y] in at_mm's frame;
+                            # fp_verify turns it with the fit (#1331)
+                            "size_mm": {"type": "array", "items": _DIM,
+                                        "minItems": 2, "maxItems": 2},
+                            "source": {"type": "string"},
+                        },
+                    },
+                },
+                # the datasheet page and figure the pads were read from, and
+                # where the numbers came from (a pin-configuration top view)
+                "pads_source": _SRC,
+                # the drawing's numbering direction seen from the top, when
+                # it gives no positions: "ccw_top" (pin 1 then counter-
+                # clockwise, as on a QFN/SOIC top view) (#1102)
+                "numbering": {"enum": ["ccw_top"]},
                 "pad_size_mm": {
                     "type": "array", "items": {"type": "number", "minimum": 0},
                     "minItems": 2, "maxItems": 2,
                 },
                 "row_spacing_mm": {"type": "number", "minimum": 0},
+                # a two-terminal land as the maker draws it (#1331):
+                # gap between the two pads, inner edge to inner edge;
+                # pad length along the line through both centres (IPC
+                # Y, Murata b); pad width across it (IPC X, Murata c).
+                # Each a number or a [min, max] range
+                "gap_mm": _DIM,
+                "pad_length_mm": _DIM,
+                "pad_width_mm": _DIM,
                 "drill_mm": {"type": "number", "exclusiveMinimum": 0},
                 "annulus_mm": {"type": "number", "exclusiveMinimum": 0},
                 "courtyard_excess_mm": {"type": "number", "minimum": 0},
@@ -227,7 +347,14 @@ DATASHEET_SCHEMA: dict = {
                                      "entry direction in footprint-local "
                                      "coords (KiCad y down)"},
                 "pin1": {"type": "string",
-                         "description": "pad number that is pin 1 (default '1')"},
+                         # a pad or ball name, never prose: fp_verify looks
+                         # for a pad of this name (#1127, an MGM240P record's
+                         # "top-left in land pattern view ...")
+                         "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,7}$",
+                         "description": "pad or ball name that is pin 1 "
+                         "(default '1'; 'A1' on a ball grid, even when "
+                         "that ball is depopulated). A name, not a "
+                         "description: put where pin 1 is in notes"},
                 "notes": {"type": "string"},
             },
         },
@@ -278,8 +405,10 @@ DATASHEET_SCHEMA: dict = {
                 "properties": {
                     "pins": {"type": "array", "items": {"type": "string"},
                              "minItems": 1},
+                    # power: watts at the datasheet's stated ambient
+                    # (rating_fill writes it for a resistor; not judged yet)
                     "kind": {"type": "string",
-                             "enum": ["voltage", "current"]},
+                             "enum": ["voltage", "current", "power"]},
                     "level": {"type": "string",
                               "enum": ["abs_max", "recommended"]},
                     "min": {"type": ["number", "string"]},
@@ -427,32 +556,133 @@ def _checked_pdf(path: str) -> tuple[Path | None, dict | None]:
 IMAGE_ONLY_CHARS = 200
 # Pages that hold the mechanical drawing (mechanical: pins, posts, edge) are
 # rendered too: a dimension read off a drawing needs the picture, not the
-# text layer's loose numbers.
-DRAWING_KEYWORDS = ("land pattern", "recommended pcb", "pcb layout",
-                    "pcb edge", "board edge", "panel", "hole", "dimension",
-                    "mounting", "footprint", "package outline", "drawing")
+# text layer's loose numbers. Each phrase here names the land pattern or the
+# package drawing itself.
+LAND_PHRASES = ("land pattern", "recommended land", "land dimension",
+                "land size", "landing pad", "example board layout",
+                "package outline", "outline dimension", "package dimension",
+                "case outline", "outline drawing", "mechanical drawing",
+                "mechanical dimension", "physical dimension",
+                "product dimension", "appearance and dimension",
+                "recommended pcb", "pcb layout", "pc board layout",
+                "pcb pattern", "pcb edge", "board edge", "pad layout",
+                "recommended pad", "solder pad", "mounting pad",
+                "mounting pattern", "recommended footprint",
+                "soldering footprint")
+# These words turn up on most pages of a long datasheet ("dimension" in a
+# table heading, "hole" in a feature list): rendering every page with one
+# drew 25 pages of a 33-page capacitor catalogue (#1333). A page with only
+# these renders when no page of the datasheet has a phrase.
+DRAWING_WORDS = ("panel", "hole", "dimension", "mounting", "drawing",
+                 "footprint")
+DRAWING_KEYWORDS = LAND_PHRASES + DRAWING_WORDS
+# More drawing pages to render than this and the datasheet likely covers a
+# family of parts: the note then asks for --part.
+MANY_DRAWING_PAGES = 4
+
+
+def _drawing_words(text: str) -> list[str]:
+    """The DRAWING_KEYWORDS on a page, with case, line breaks and hyphens
+    ignored ("Land\\nPattern", "PCB-edge")."""
+    flat = " ".join(text.lower().replace("-", " ").split())
+    return [k for k in DRAWING_KEYWORDS if k in flat]
+
+
+def _n_pages(n: int) -> str:
+    return f"{n} page" if n == 1 else f"{n} pages"
+
+
+def pick_pages(pages: list[dict], parts: list[str] | None = None,
+               render_all: bool = False) -> tuple[list[dict], str]:
+    """Which pages of a datasheet to render, and a note saying why (#1333).
+    An image-only page always renders. Of the pages with a drawing word, the
+    ones with a LAND_PHRASES phrase render, or, when no page has one, the
+    ones with a DRAWING_WORDS word. `parts` (MPNs or package codes, compared
+    as _norm) then keeps the pages that name one, unless none does.
+    `render_all` renders every page with a word and ignores `parts`.
+    Returns one row {page, why: image_only | drawing | keyword, words,
+    render} per candidate page, in page order, and the note."""
+    rows, text = [], {}
+    for p in pages:
+        t = p.get("text", "")
+        if len(t.strip()) < IMAGE_ONLY_CHARS:
+            rows.append({"page": p["page"], "why": "image_only", "words": [],
+                         "render": True})
+            continue
+        words = _drawing_words(t)
+        if words:
+            text[p["page"]] = t
+            land = any(w in LAND_PHRASES for w in words)
+            rows.append({"page": p["page"],
+                         "why": "drawing" if land else "keyword",
+                         "words": words, "render": False})
+    found = [r for r in rows if r["why"] != "image_only"]
+    notes = []
+    if render_all:
+        chosen = found
+        if parts:
+            notes.append("--part is ignored with --render-all.")
+    else:
+        land = [r for r in found if r["why"] == "drawing"]
+        chosen = land or found
+        codes = [c for c in (_norm(x) for x in parts or []) if c]
+        named = [r for r in chosen
+                 if any(c in _norm(text[r["page"]]) for c in codes)]
+        verb = "found" if named else "rendered"
+        general = ", ".join(DRAWING_WORDS)
+        if found and not land:
+            notes.append(f"No page names a land pattern or a package "
+                         f"drawing: {verb} the {_n_pages(len(found))} with "
+                         f"a general word ({general}).")
+        elif len(land) < len(found):
+            notes.append(f"{verb.capitalize()} the {_n_pages(len(land))} "
+                         f"naming a land pattern or a package drawing; "
+                         f"listed, not rendered, the "
+                         f"{_n_pages(len(found) - len(land))} with only a "
+                         f"general word ({general}): --render-all renders "
+                         f"those too.")
+        if parts and chosen:
+            asked = " ".join(parts)
+            if named:
+                notes.append(f"--part {asked}: rendered only the "
+                             f"{_n_pages(len(named))} naming it, of "
+                             f"{len(chosen)}.")
+                chosen = named
+            else:
+                notes.append(f"--part {asked}: no drawing page names it, so "
+                             f"none was dropped; try the package code the "
+                             f"drawing pages use (TI's DBV0005A, say).")
+    for r in chosen:
+        r["render"] = True
+    if len(chosen) > MANY_DRAWING_PAGES and not parts and not render_all:
+        notes.append(f"Rendered {len(chosen)} drawing pages: if the "
+                     f"datasheet covers a family, re-run with --part and "
+                     f"the part's MPN or package code to render only the "
+                     f"pages that name it.")
+    return rows, " ".join(notes)
 
 
 def render_pages(pdf: Path, pages: list[dict], out_dir: Path,
-                 dpi: int = 200) -> dict:
-    """Render the image-only and drawing pages of `pdf` to PNGs in `out_dir`
-    with poppler's pdftoppm, OCR the image-only ones with tesseract when it
-    is installed, and put that text into their `pages` entry (`ocr`: true).
-    Neither tool is a hard dependency: without pdftoppm nothing is rendered
-    and `renderer` is null; the agent then reads the PDF pages itself."""
+                 dpi: int = 200, parts: list[str] | None = None,
+                 render_all: bool = False) -> dict:
+    """Render the pages of `pdf` that pick_pages chooses (image-only and
+    drawing pages) to PNGs in `out_dir` with poppler's pdftoppm, OCR the
+    image-only ones with tesseract when it is installed, and put that text
+    into their text_by_page entry (`ocr`: true). `pages` in the result lists
+    every candidate page, rendered or not, and `note` says why. Neither tool
+    is a hard dependency: without pdftoppm nothing is rendered and
+    `renderer` is null; the agent then reads the PDF pages itself."""
     import shutil
     import subprocess
     renderer, ocr = shutil.which("pdftoppm"), shutil.which("tesseract")
     out: dict = {"renderer": renderer, "ocr": ocr, "dir": str(out_dir),
                  "rendered": []}
-    want = []
-    for p in pages:
-        text = p.get("text", "")
-        if len(text.strip()) < IMAGE_ONLY_CHARS:
-            want.append((p, "image_only"))
-        elif any(k in text.lower() for k in DRAWING_KEYWORDS):
-            want.append((p, "drawing"))
-    out["pages"] = [{"page": p["page"], "why": why} for p, why in want]
+    rows, note = pick_pages(pages, parts, render_all)
+    out["pages"] = rows
+    if note:
+        out["note"] = note
+    by_page = {p["page"]: p for p in pages}
+    want = [(by_page[r["page"]], r["why"]) for r in rows if r["render"]]
     if renderer is None or not want:
         return out
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -484,7 +714,8 @@ def do_pdf(args) -> tuple[dict, int]:
         return err, 2
     pages = extract_pdf_text(pdf)
     total_chars = sum(len(p.get("text", "")) for p in pages)
-    rendered = render_pages(pdf, pages, Path(args.render)) \
+    rendered = render_pages(pdf, pages, Path(args.render), parts=args.part,
+                            render_all=args.render_all) \
         if args.render else None
     trimmed = 0
     if not args.full_text:
@@ -508,7 +739,9 @@ def do_pdf(args) -> tuple[dict, int]:
                  "rendered pages directly (--render DIR writes them as PNGs, "
                  "OCR'd when tesseract is installed). Read the mechanical "
                  "drawing into `mechanical` (pin and post cross-sections, "
-                 "where the PCB edge falls) for check_connector_fit."),
+                 "where the PCB edge falls) for check_connector_fit, and "
+                 "for a side-entry connector which end the contact tails "
+                 "are at (mechanical.entry.contacts_at) for check_mating."),
     }
     if rendered is not None:
         payload["rendered"] = rendered
@@ -582,9 +815,10 @@ def stub_notice(data: bytes) -> str | None:
     for needle in _STUB_TEXT:
         if needle in low:
             return f"host notice text {needle!r}"
-    if len(data) <= _STUB_MAX_BYTES and npages == 1 and len(text.strip()) < 400 \
-            and "unavailable" in low:
-        return f"{len(data)}-byte single-page PDF saying 'unavailable'"
+    if len(data) <= _STUB_MAX_BYTES and npages == 1 and len(text.strip()) < 400:
+        for word in ("unavailable", "not available"):
+            if word in low:
+                return f"{len(data)}-byte single-page PDF saying {word!r}"
     return None
 
 
@@ -644,6 +878,22 @@ def mpn_in_text(mpn: str, text: str) -> str | None:
 # Fewer text characters per page than this on average = a scan, not a datasheet.
 MIN_CHARS_PER_PAGE = 20
 
+# A reason that starts with one of these leaves a datasheet not_judged, not
+# suspect: there is nothing in the file to check the MPN against either way.
+NOT_JUDGED_REASONS = ("no text layer:", "MPN not printed:")
+
+# A part number on a page: capitals, digits and dashes, 4+ long, with a letter
+# and 2+ digits; a quantity with its unit (100MHZ, 3000PCS) is not one.
+_PART_NUMBER = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9][A-Z0-9-]{3,}(?![A-Za-z0-9])")
+_QUANTITY = re.compile(r"^\d+(?:-\d+)?[A-Z]{1,4}$")
+
+
+def part_numbers(text: str) -> list[str]:
+    """The part-number-like words in `text` (_PART_NUMBER), sorted, once each."""
+    words = {w.strip("-") for w in _PART_NUMBER.findall(text)}
+    return sorted(w for w in words if re.search(r"[A-Z]", w)
+                  and sum(c.isdigit() for c in w) >= 2 and not _QUANTITY.match(w))
+
 
 # Words on a page that make an MPN found there an entry in a list of parts, not
 # one part named in passing by another part's datasheet.
@@ -676,11 +926,23 @@ def series_match(mpn: str, text: str) -> tuple[dict | None, str | None]:
     return None, None
 
 
+def names_a_series(text: str) -> str | None:
+    """The first scheme in reference/ordering_codes.yaml whose series `text`
+    names, else None: a series document, whichever part it is for."""
+    flat = re.sub(r"\s+", " ", text)
+    for name, sch in _ordering_schemes().items():
+        if all(re.search(r, flat) for r in sch["series"]):
+            return name
+    return None
+
+
 def match_mpn(mpn: str, texts: list[str]) -> tuple[dict | None, str | None]:
     """How `texts` (one per page) tie to `mpn`, strongest first: the whole MPN
     or its base family on pages 1-2; the whole MPN on a later page that lists
     parts; the series' ordering table decoding it (#755). A base family deeper
     in the document never counts: other parts' datasheets cite families.
+    Failing all three, an MPN ending in bracketed packaging codes ("(LF)(SN)")
+    is tried again without them; the match then says what was cut.
     Returns (match, why not)."""
     form = mpn_in_text(mpn, " ".join(texts[:2]))
     if form:
@@ -691,17 +953,45 @@ def match_mpn(mpn: str, texts: list[str]) -> tuple[dict | None, str | None]:
         for n, t in enumerate(texts, 1):
             if whole in _norm(t) and _PART_LIST.search(t):
                 return {"how": "document", "form": whole, "page": n}, None
-    return series_match(mpn, " ".join(texts))
+    got = series_match(mpn, " ".join(texts))
+    # a packaging or finish code in brackets at the end (JST's "(LF)(SN)")
+    # is no part of the name the datasheet lists the part under (#1263)
+    base = PACKAGING_SUFFIX.sub("", mpn)
+    if got[0] is None and base and base != mpn:
+        match, _ = match_mpn(base, texts)
+        if match:
+            return {**match, "cut": mpn[len(base):].strip()}, None
+    return got
+
+
+PACKAGING_SUFFIX = re.compile(r"(?:\s*\([A-Za-z0-9]{1,4}\))+\s*$")
+
+
+def names_no_part(mpn: str, texts: list[str]) -> bool:
+    """Does a document that match_mpn could not tie to `mpn` print nothing to
+    tie it to another part either (#1434)? No part number on pages 1-2, no
+    page that lists parts (_PART_LIST words with a part number), `mpn` and its
+    base family nowhere, and no series in reference/ordering_codes.yaml named:
+    an approval sheet naming only "0603-0.6 green", a brochure naming only
+    "7X Series". Any of those and the file is more likely another part's."""
+    whole = " ".join(texts)
+    return not (part_numbers(" ".join(texts[:2]))
+                or any(_PART_LIST.search(t) and part_numbers(t) for t in texts)
+                or mpn_in_text(mpn, whole) or names_a_series(whole))
 
 
 def assess_pdf(data: bytes, mpn: str | None = None) -> dict:
-    """Is `data` a usable datasheet for `mpn` (#706)? {status: ok|suspect,
-    reasons, pages, chars_per_page, text_chars[, match]}. Suspect when the file
-    is cut off (no %%EOF) or does not parse, has no text layer (a scan: nothing
-    to read facts from), or nothing ties it to the MPN (match_mpn: probably
-    another part's datasheet). `match` says what did. With no `mpn` the name
-    check is skipped. A suspect file is kept for a person to look at; no fact
-    read from it counts as verified."""
+    """Is `data` a usable datasheet for `mpn` (#706)? {status:
+    ok|suspect|not_judged, reasons, pages, chars_per_page, text_chars[, match]}.
+    Suspect when the file is cut off (no %%EOF) or does not parse, or nothing
+    ties it to the MPN (match_mpn: probably another part's datasheet).
+    not_judged when it is whole but has no text layer (a scan or an image PDF),
+    or its pages 1-2 print no part number at all, this one or another, and it
+    names no series in reference/ordering_codes.yaml (an approval sheet naming
+    only "0603 green"):
+    nothing to check the MPN against, so no verdict either way. `match` says
+    what tied it. With no `mpn` the name check is skipped. Either way the file
+    is kept for a person to look at; no fact read from it counts as verified."""
     import logging
     from io import BytesIO
     logging.getLogger("pypdf").setLevel(logging.ERROR)   # repair chatter
@@ -732,19 +1022,30 @@ def assess_pdf(data: bytes, mpn: str | None = None) -> dict:
         match, why = match_mpn(mpn, texts)
         if match:
             out["match"] = match
+        elif not why and names_no_part(mpn, texts):
+            reasons.append(f"MPN not printed: pages 1-2 name no part number at "
+                           f"all, {mpn} or another, no page lists parts, and "
+                           "the document names no series we have an ordering "
+                           "table for, so the name check has nothing to go on")
         else:
             reasons.append(f"MPN {mpn} (or its base family) is not in the text "
                            "of pages 1-2 and no ordering table here decodes it"
                            f"{f' ({why})' if why else ''}: probably another "
                            "part's datasheet")
-    return {"status": "suspect" if reasons else "ok", "reasons": reasons,
-            **out}
+    if not reasons:
+        status = "ok"
+    elif all(r.startswith(NOT_JUDGED_REASONS) for r in reasons):
+        status = "not_judged"
+    else:
+        status = "suspect"
+    return {"status": status, "reasons": reasons, **out}
 
 
 def fetch_datasheet(url: str, dest: Path, transport=None,
                     domains: dict | None = None, mpn: str | None = None) -> dict:
-    """GET one datasheet into dest: {status: fetched|suspect|missing|refused|error, ...}.
-    transport is researchlib.http_transport unless injected (tests)."""
+    """GET one datasheet into dest: {status: fetched|suspect|not_judged|
+    missing|refused|error, ...}; suspect and not_judged are assess_pdf's
+    verdicts. transport is researchlib.http_transport unless injected (tests)."""
     researchlib = _lib("researchlib")
     partslib = _lib("partslib")
     url = partslib.fix_datasheet_url(url)
@@ -758,11 +1059,10 @@ def fetch_datasheet(url: str, dest: Path, transport=None,
         return {**out, "status": "error",
                 "error": f"transport failure: {type(exc).__name__}: {exc}"}
     out["hops"] = resp.get("hops") or [resp.get("final_url") or url]
-    for hop in out["hops"]:
-        hk = researchlib.check_url(hop, domains)
-        if not hk["ok"]:
-            return {**out, "status": "refused",
-                    "error": f"redirect to {hop} refused: {hk['reason']}"}
+    # every hop on the allowlist; an http hop only as a step to https (#1476)
+    why = researchlib.hop_refusal(out["hops"], domains)
+    if why:
+        return {**out, "status": "refused", "error": why}
     blk = researchlib.host_block(resp, url)
     if blk:
         return {**out, "status": "refused", "blocked_by_host": blk,
@@ -784,7 +1084,7 @@ def fetch_datasheet(url: str, dest: Path, transport=None,
     dest.write_bytes(data)
     import hashlib
     ass = assess_pdf(data, mpn)
-    return {**out, "status": "fetched" if ass["status"] == "ok" else "suspect",
+    return {**out, "status": {"ok": "fetched"}.get(ass["status"], ass["status"]),
             "assessment": ass, "file": str(dest),
             "final_url": resp.get("final_url") or url, "bytes": len(data),
             "sha256": hashlib.sha256(data).hexdigest()}
@@ -795,7 +1095,13 @@ _ASSESSED = ("status", "reasons", "pages", "chars_per_page", "text_chars",
 
 # Bump when a change to assess_pdf or match_mpn can change a verdict: the next
 # read of each index judges its PDFs again. 2: the family match keeps to words.
-ASSESS_VERSION = 2
+# 3: a bracketed packaging code at the end of the MPN is cut and tried again.
+# 4: a whole PDF with no text layer, or no part number on pages 1-2, is
+# not_judged, not suspect.
+# 5: a host's placeholder (LCSC's "datasheet temporarily unavailable" sheet,
+# 7438 bytes for Analog Devices parts, #413) is not_judged: it is no
+# datasheet at all, so there is nothing to judge, not a wrong part's.
+ASSESS_VERSION = 5
 _VERDICTS: dict = {}    # this process's verdicts, for a tree it cannot write
 
 
@@ -838,8 +1144,9 @@ def _judge(data: bytes, sha: str, mpn: str | None) -> dict:
         a = assess_pdf(data, mpn)
         why = stub_notice(data)
         if why:
-            a.update(status="suspect", reasons=[
-                f"host placeholder, not a datasheet ({why})"])
+            a.update(status="not_judged", reasons=[
+                f"host placeholder, not a datasheet ({why}): fetch the "
+                "maker's PDF from another source"])
         elif a["status"] == "ok" and not mpn:
             a.update(status="unassessed", reasons=[
                 "no MPN in index.json or parts.json to check this PDF against"])
@@ -900,17 +1207,21 @@ def ensure_assessed(parts_dir: Path) -> dict:
     return idx
 
 
-def suspect_datasheets(parts_dir: Path, lcscs) -> dict[str, str]:
+def suspect_datasheets(parts_dir: Path, lcscs,
+                       statuses=("suspect", "not_judged")) -> dict[str, str]:
     """{lcsc: why} for each part whose datasheet PDF is a placeholder or whose
-    verdict is suspect (truncated, no text layer, nothing ties it to the MPN;
-    #706)."""
+    verdict is in `statuses`: suspect (truncated, nothing ties it to the MPN;
+    #706) or not_judged (nothing to judge it by). Both hold back what was
+    read from the PDF; pass statuses=("suspect",) for only the files judged
+    wrong."""
     ddir = parts_dir / "datasheets"
     idx = ensure_assessed(parts_dir)
     out = {}
     for lcsc in lcscs:
         ent = idx.get(lcsc)
-        if isinstance(ent, dict) and ent.get("status") == "suspect":
-            out[lcsc] = "; ".join(ent.get("reasons") or ["marked suspect"])
+        if isinstance(ent, dict) and ent.get("status") in statuses:
+            out[lcsc] = "; ".join(ent.get("reasons") or
+                                  [f"marked {ent.get('status')}"])
             continue
         pdf = ddir / f"{lcsc}.pdf"
         if pdf.is_file():
@@ -923,7 +1234,8 @@ def suspect_datasheets(parts_dir: Path, lcscs) -> dict[str, str]:
 def unassessed_datasheets(parts_dir: Path, lcscs) -> list[str]:
     """Parts with a datasheet that has no verdict and cannot get one here
     (#755, #768): an index.json entry with no PDF on disk, which takes --fetch,
-    or a PDF with no MPN to check it against."""
+    a PDF with no MPN to check it against, or a PDF with nothing to check
+    it by (not_judged)."""
     idx = ensure_assessed(parts_dir)
     ddir = parts_dir / "datasheets"
     out = []
@@ -952,7 +1264,7 @@ def do_assess(args) -> tuple[dict, int]:
         if (args.lcsc and lcsc != args.lcsc) or not isinstance(ent, dict):
             continue
         if not (ddir / f"{lcsc}.pdf").is_file() \
-                and ent.get("status") not in ("ok", "suspect"):
+                and ent.get("status") not in ("ok", "suspect", "not_judged"):
             # the verdict of a PDF since gone still stands; none was ever made
             idx[lcsc] = {**ent, "status": "unassessed", "reasons": [
                 "no PDF on disk: run --fetch to read it"]}
@@ -962,14 +1274,104 @@ def do_assess(args) -> tuple[dict, int]:
                      "match": e.get("match")})
     _write_index(ddir, idx)
     counts = {st: sum(r["status"] == st for r in rows)
-              for st in ("ok", "suspect", "unassessed")}
+              for st in ("ok", "suspect", "not_judged", "unassessed")}
     clean = counts["ok"] == len(rows)
     return {"script": "datasheet_extract",
             "status": "pass" if clean else "violations", **counts,
             "of": len(rows), "datasheets": rows}, 0 if clean else 1
 
 
-def do_fetch(args, transport=None) -> tuple[dict, int]:
+def _offline() -> bool:
+    """HWDE_EASYEDA_OFFLINE=1 (tests, scratch runs): no JLC search."""
+    return os.environ.get("HWDE_EASYEDA_OFFLINE", "") not in ("", "0")
+
+
+def lcsc_listing(lcsc: str) -> dict | None:
+    """JLC's listing for this exact LCSC code (partslib.normalize's shape:
+    mpn, brand, datasheet), or None when the search shows none. An empty
+    search is also what an unreachable one looks like (live_search)."""
+    if _offline():
+        raise RuntimeError("offline (HWDE_EASYEDA_OFFLINE): no JLC search")
+    partslib = _lib("partslib")
+    rows, _ = partslib.live_search(lcsc, page_size=10)
+    for row in rows:
+        n = partslib.normalize(row)
+        if n["lcsc"].strip().upper() == lcsc.upper():
+            return n
+    return None
+
+
+def _no_search(q):
+    raise RuntimeError("offline (HWDE_EASYEDA_OFFLINE): no LCSC search")
+
+
+def fetch_line(line: dict, dest: Path, transport=None, lookup=None,
+               resolve=None) -> dict:
+    """One parts.json line's datasheet into dest (#692): the line's own URL;
+    with none, its LCSC id's listing's; and when that is missing or does not
+    come back a PDF of the part, dsresolve.resolve by MPN and brand.
+    -> fetch_datasheet's result with `via` (where the URL came from), or a
+    miss {status: missing|suspect|not_judged|refused|error, error, miss?,
+    tried?} that
+    names every step that came up empty."""
+    lcsc = str(line.get("lcsc") or "").strip()
+    mpn = str(line.get("mpn") or "").strip() or None
+    brand = str(line.get("brand") or line.get("manufacturer") or "").strip()
+    url, via, notes = line.get("datasheet"), "parts.json", []
+    if not url:
+        notes.append("no datasheet URL in parts.json")
+        if lcsc:
+            try:
+                lst = (lookup or lcsc_listing)(lcsc)
+            except Exception as exc:  # noqa: BLE001 - a failed search is a note
+                lst = None
+                notes.append(f"LCSC listing {lcsc}: {type(exc).__name__}: "
+                             f"{exc}"[:200])
+            if lst and lst.get("datasheet"):
+                url = lst["datasheet"]
+                brand = brand or str(lst.get("brand") or "").strip()
+                mpn = mpn or str(lst.get("mpn") or "").strip() or None
+                via = f"LCSC listing {lcsc} ({lst.get('brand') or 'no brand'})"
+            elif lst:
+                brand = brand or str(lst.get("brand") or "").strip()
+                mpn = mpn or str(lst.get("mpn") or "").strip() or None
+                notes.append(f"LCSC listing {lcsc} names no datasheet")
+            elif not notes[-1].startswith(f"LCSC listing {lcsc}:"):
+                notes.append(f"JLC search shows no listing {lcsc} (no such "
+                             "code, or the search was unreachable)")
+    r = None
+    if url:
+        r = {**fetch_datasheet(url, dest, transport=transport, mpn=mpn),
+             "via": via}
+        if r["status"] == "fetched":
+            return r
+        notes.append(f"{via} URL: {r['status']}: "
+                     f"{r.get('error') or '; '.join((r.get('assessment') or {}).get('reasons') or [])}"[:240])
+    if not mpn:
+        notes.append("no MPN for the resolver to go by")
+        return {**(r or {"url": None, "file": None, "status": "missing"}),
+                "error": "; ".join(notes)}
+    if resolve is None:
+        dsresolve = _lib("dsresolve")
+
+        def resolve(m, b, d):
+            return dsresolve.resolve(m, b, d, transport=transport,
+                                     search=_no_search if _offline() else None)
+    found = resolve(mpn, brand or None, dest)
+    if found.get("url"):
+        return {**found["got"], "status": "fetched", "via": found["via"],
+                "file": str(dest)}
+    notes.append(f"resolver: {found.get('miss')}"
+                 + (f" ({found['why']})" if found.get("why") else ""))
+    return {**(r or {"url": None, "file": None, "status": "missing"}),
+            "error": "; ".join(notes), "miss": found.get("miss"),
+            "tried": found.get("tried") or []}
+
+
+def do_fetch(args, transport=None, lookup=None, resolve=None
+             ) -> tuple[dict, int]:
+    """--fetch WS. transport, lookup (lcsc_listing) and resolve
+    (dsresolve.resolve) are injected by tests."""
     ws = Path(args.fetch)
     pj = ws / "parts" / "parts.json"
     if not pj.is_file():
@@ -982,13 +1384,14 @@ def do_fetch(args, transport=None) -> tuple[dict, int]:
         lcsc = str(line.get("lcsc") or "").strip()
         if args.lcsc and lcsc != args.lcsc:
             continue
-        if not lcsc or not line.get("datasheet"):
+        if not lcsc:
             results.append({"lcsc": lcsc, "mpn": line.get("mpn"),
                             "status": "missing",
-                            "error": "no lcsc or no datasheet URL"})
+                            "error": "no LCSC id: nowhere under "
+                                     "parts/datasheets/ to file it"})
             continue
-        r = fetch_datasheet(line["datasheet"], ddir / f"{lcsc}.pdf",
-                            transport=transport, mpn=line.get("mpn"))
+        r = fetch_line(line, ddir / f"{lcsc}.pdf", transport=transport,
+                       lookup=lookup, resolve=resolve)
         if r.get("file"):
             r["file"] = Path(r["file"]).relative_to(ws).as_posix()
         results.append({"lcsc": lcsc, "mpn": line.get("mpn"), **r})
@@ -1005,7 +1408,8 @@ def do_fetch(args, transport=None) -> tuple[dict, int]:
                 a = r["assessment"]
                 old[r["lcsc"]] = {
                     **{k: r.get(k) for k in ("mpn", "file", "url",
-                                             "final_url", "bytes", "sha256")},
+                                             "final_url", "bytes", "sha256",
+                                             "via")},
                     **{k: a[k] for k in _ASSESSED if k in a},
                     **({"assessed": _stamp(r["sha256"], r["mpn"])}
                        if r.get("mpn") else {})}
@@ -1014,6 +1418,7 @@ def do_fetch(args, transport=None) -> tuple[dict, int]:
             "status": "pass" if ok else "violations",
             "fetched": sum(r["status"] == "fetched" for r in results),
             "suspect": sum(r["status"] == "suspect" for r in results),
+            "not_judged": sum(r["status"] == "not_judged" for r in results),
             "of": len(results), "datasheets": results,
             "next": ("datasheet_extract.py --pdf parts/datasheets/<lcsc>.pdf "
                      "--lcsc <lcsc> --out parts/<lcsc>.grounding.json")}, \
@@ -1129,6 +1534,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="--pdf: render image-only and drawing pages to "
                          "PNGs in DIR (pdftoppm), OCR the image-only ones "
                          "(tesseract, when installed)")
+    ap.add_argument("--part", action="append", metavar="CODE",
+                    help="--render: render only the drawing pages naming "
+                         "this MPN or package code, when any does "
+                         "(repeatable; case, spaces and dashes ignored)")
+    ap.add_argument("--render-all", action="store_true",
+                    help="--render: render every page with a drawing word, "
+                         "not only those naming a land pattern or a "
+                         "package drawing")
     ap.add_argument("--full-text", action="store_true",
                     help="--pdf: emit full text for EVERY page (no stubbing)")
     ap.add_argument("--out", help="write JSON here instead of stdout")

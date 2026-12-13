@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import shutil
 import sys
 from dataclasses import replace
@@ -549,6 +550,43 @@ def test_cache_order_env_then_board_dir_then_shared(tmp_path, monkeypatch):
     assert cv.default_cache(None) == tmp_path / "env"
 
 
+def test_the_shared_cache_is_read_where_the_env_points_now(tmp_path, monkeypatch):
+    """#1254: the cache was fixed when easyeda was imported, so a suite that
+    imported it during collection read the host's cache, not the test's."""
+    full, empty = tmp_path / "full", tmp_path / "empty"
+    full.mkdir()
+    shutil.copy(FIX / "C106245.json", full)
+    monkeypatch.delenv("HWDE_EASYEDA_PINNED", raising=False)
+    monkeypatch.setenv("HWDE_EASYEDA_CACHE", str(full))
+    assert easyeda.get("C106245", fetch=False) is not None
+    monkeypatch.setenv("HWDE_EASYEDA_CACHE", str(empty))
+    assert easyeda.get("C106245", fetch=False) is None
+
+
+def test_pinned_models_are_read_after_the_caches_and_never_written(
+        tmp_path, monkeypatch):
+    pin, board, shared = tmp_path / "pin", tmp_path / "board", tmp_path / "shared"
+    pin.mkdir()
+    shutil.copy(FIX / "C106245.json", pin)
+    (pin / "C844983.none").write_text('{"lcsc": "C844983", "none": "x"}\n')
+    monkeypatch.setenv("HWDE_EASYEDA_CACHE", str(shared))
+    # the quiet twin: no pin, a cold cache, an offline miss named as such
+    monkeypatch.delenv("HWDE_EASYEDA_PINNED", raising=False)
+    errors = {}
+    assert easyeda.get("C106245", board, fetch=False, errors=errors) is None
+    assert easyeda.get("C844983", board, fetch=False, errors=errors) is None
+    assert sorted(errors) == ["C106245", "C844983"]
+    # pinned: the model is read, EasyEDA's "no model" answer is known
+    monkeypatch.setenv("HWDE_EASYEDA_PINNED", f"{tmp_path / 'nowhere'}{os.pathsep}{pin}")
+    errors = {}
+    assert easyeda.get("C106245", board, fetch=False, errors=errors) is not None
+    assert easyeda.get("C844983", board, fetch=False, errors=errors) is None
+    assert errors == {}
+    # read-only: nothing copied into the board's cache or the shared one
+    assert not board.exists() and not shared.exists()
+    assert sorted(p.name for p in pin.iterdir()) == ["C106245.json", "C844983.none"]
+
+
 def test_failed_fetch_is_fetch_failed_not_no_model(ws, tmp_path, monkeypatch):
     """A fetch that raises must not read as a missing model (and so not as a
     pin-1 result); an API with no data for the part stays no_model."""
@@ -633,6 +671,56 @@ def test_404_or_empty_is_no_model_and_network_error_is_not(tmp_path):
     assert calls.asked == ["C3", "C4"] and easyeda.rate_limited() is None
     assert easyeda.get("C5", tmp_path, fetcher=_http(500), errors=errs) is None
     assert errs["C5"] == "HTTP 500 from EasyEDA"
+
+
+def test_no_model_answer_is_kept_and_read_offline(tmp_path):
+    """404 / empty / padless: EasyEDA answered, kept as <LCSC>.none, read
+    offline as "no model" (no error); a part never asked about is a miss
+    with the reason; a later model replaces the marker."""
+    board, shared = tmp_path / "board", easyeda.shared_cache()
+    assert easyeda.get("C1", board, fetcher=_http(404)) is None
+    assert easyeda.get("C2", board, fetcher=lambda _: {}) is None
+    for c in ("C1", "C2"):
+        assert easyeda.none_known(c, board) and easyeda.none_known(c, shared)
+        errs: dict = {}
+        assert easyeda.get(c, board, fetch=False, errors=errs) is None
+        assert errs == {}, c
+    errs = {}
+    assert easyeda.get("C3", board, fetch=False, errors=errs) is None
+    assert "offline" in errs["C3"] and "not in the cache" in errs["C3"]
+    # a marker only in the shared cache is read, and nothing is written
+    # into the dir an offline run checks (a pinned fixture stays frozen)
+    other = tmp_path / "other"
+    assert easyeda.get("C1", other, fetch=False, errors=errs) is None
+    assert "C1" not in errs and not other.exists()
+    # a network error is not an answer: no marker
+    import urllib.error
+
+    def down(_):
+        raise urllib.error.URLError("x")
+    assert easyeda.get("C4", board, fetcher=down, errors={}) is None
+    assert not easyeda.none_known("C4", board)
+    # a model now: the marker goes
+    raw = json.loads((FIX / "C106245.json").read_text())
+    assert easyeda.get("C1", board, fetcher=lambda _: _raw(raw)) is not None
+    assert not easyeda.none_known("C1", board)
+    assert not easyeda.none_known("C1", shared)
+
+
+def test_offline_cold_cache_names_the_fetch_and_the_way_to_fill_it(
+        ws, tmp_path):
+    pcb, _ = ws
+    cpl = tmp_path / "CPL.csv"
+    cpl.write_text("Designator,Mid X,Mid Y,Layer,Rotation\nU1,10,-10,Top,90\n")
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"U1": {"lcsc": "C116592"}}))
+    vios: list = []
+    dfm_check.check_placement(pcb, cpl, pj, None, tmp_path / "empty",
+                              False, vios)
+    v = [v for v in vios if v["kind"] == "cpl_fetch_failed"][0]
+    assert "EasyEDA footprint model" in v["msg"] and "CPL pin-1" in v["msg"]
+    assert "offline" in v["reason"] and "HWDE_EASYEDA_OFFLINE" in v["msg"]
+    assert "rerun once EasyEDA answers" not in v["msg"]
 
 
 def test_cpl_verify_403_fails_first_part_and_skips_the_rest(ws, tmp_path,
@@ -879,7 +967,8 @@ def test_switch_pads_fit_by_geometry_not_numbers():
     assert a["verdict"] == "ok" and "geometry" in a["basis"] and set(a["corrections"]) == {0.0, 180.0}
     # the turn with pin 1 on pad 1 first: model 1 is (2.05, -0.8), board 1 (-2.05, 0.8)
     assert a["corrections"][0] == 180.0
-    assert cv.analyse(_kfp("U1", board), model)["verdict"] == "no_fit"
+    # not a switch: the pads land, but its pin map is for a person (#1024)
+    assert cv.analyse(_kfp("U1", board), model)["verdict"] == cv.PIN_MAP
     wider = [("1", -3.0, 0.8), ("2", 3.0, 0.8), ("3", 3.0, -0.8), ("4", -3.0, -0.8)]
     assert cv.analyse(_kfp("S1", wider), model)["verdict"] == "no_fit"
 
@@ -1301,12 +1390,24 @@ def test_fetch_failure_on_a_bga_stays_fetch_failed(tmp_path, monkeypatch):
     assert rep["footprint_basis"] is None
 
 
-def test_offline_bga_with_an_uncached_lcsc_number_stays_no_model(tmp_path):
-    """One fetch away from the real model: a convention must not stand in."""
+def test_offline_bga_with_an_uncached_lcsc_number_is_fetch_failed(tmp_path):
+    """One fetch away from the real model: a convention must not stand in,
+    and a cold cache offline is a fetch not made, not "no model"."""
     fp = _ball_fp()
     rep = cv.verify(Path("x.kicad_pcb"), {"U1": {"x": 10.0, "y": 10.0, "rot": 0.0}},
                     {"U1": "C999999"}, tmp_path, fetch=False, fps={"U1": fp})
-    assert rep["parts"][0]["verdict"] == "no_model"
+    row = rep["parts"][0]
+    assert row["verdict"] == "fetch_failed" and "basis" not in row
+    assert "offline" in row["fetch_error"] and "C999999" in row["fetch_error"]
+
+
+def test_offline_bga_easyeda_had_no_model_for_gets_footprint_basis(tmp_path):
+    """A kept "no model" answer (<LCSC>.none) judges offline as online."""
+    (tmp_path / "C999999.none").write_text('{"lcsc": "C999999", "none": "x"}')
+    fp = _ball_fp()
+    rep = cv.verify(Path("x.kicad_pcb"), {"U1": {"x": 10.0, "y": 10.0, "rot": 0.0}},
+                    {"U1": "C999999"}, tmp_path, fetch=False, fps={"U1": fp})
+    assert rep["parts"][0]["verdict"] == cv.FOOTPRINT_MATCH
 
 
 def test_bga_the_api_has_no_model_for_gets_footprint_basis(tmp_path, monkeypatch):
@@ -1666,10 +1767,8 @@ def test_pin_1_mid_side_accepts_either_corner_of_that_side(tmp_path):
 @pytest.mark.parametrize("ref,fpid,pads", [
     ("R1", "Resistor_SMD:R_0603", [("1", -0.8, 0), ("2", 0.8, 0)]),
     ("C1", "Capacitor_SMD:C_0603", [("1", -0.8, 0), ("2", 0.8, 0)]),
-    ("D1", "Diode_SMD:D_SOD-123", [("1", -1.6, 0), ("2", 1.6, 0)]),
-    # no polarity here and no pin-1 convention we read
+    # no polarity here and no pin-1 convention we read (#800 reads D and Q)
     ("J1", "Conn:Header_1x04", [(str(i + 1), i * 1.0, 0) for i in range(4)]),
-    ("Q1", "Package_TO_SOT_SMD:SOT-23", [("1", -1, 1), ("2", 1, 1), ("3", 0, -1)]),
     # an IC ref, but 2-pad or with no pad 1 to compare
     ("U9", "X:TWO", [("1", -0.8, 0), ("2", 0.8, 0)]),
     ("U9", "X:NAMED", [("VIN", -1, 1), ("GND", 1, 1), ("SW", 0, -1)]),
@@ -1691,3 +1790,677 @@ def test_a_ball_grid_is_judged_whatever_its_ref(tmp_path):
     pcb = tmp_path / "m.kicad_pcb"
     pcb.write_text("(kicad_pcb (version 20240108) " + body + ")")
     assert _mark_row(pcb, "M1")[0]["silk_mark"] == "wrong"
+
+
+# ------- polarity marks on two-pad parts and SOT-23 transistors (#800) -------
+# Silk copied from KiCad's own library footprints, so the shapes are real.
+
+def _lines(segs, layer="F.SilkS", sx=1, sy=1):
+    return "".join(f'(fp_line (start {sx * a} {sy * b}) (end {sx * c} {sy * d}) '
+                   f'(layer "{layer}"))' for a, b, c, d in segs)
+
+
+SOD123 = [("1", -1.65, 0), ("2", 1.65, 0)]           # pad 1 is K
+SOD123_SILK = [(-2.36, -1, -2.36, 1), (-2.36, -1, 1.65, -1), (-2.36, 1, 1.65, 1)]
+SOD123_BOX = [(-2.36, -1, -2.36, 1), (2.36, -1, 2.36, 1),    # no bar: a
+              (-2.36, -1, 2.36, -1), (-2.36, 1, 2.36, 1)]    # centred box
+CPELEC = [("1", -1.8, 0), ("2", 1.8, 0)]             # pad 1 is +
+CPELEC_PLUS = [(-3, -1.56, -2.5, -1.56), (-2.75, -1.81, -2.75, -1.31)]
+CPELEC_BODY = [(-2.26, -1.195563, -2.26, -1.06), (-2.26, -1.195563, -1.195563, -2.26),
+               (-2.26, 1.195563, -2.26, 1.06), (-2.26, 1.195563, -1.195563, 2.26),
+               (-1.195563, -2.26, 2.26, -2.26), (-1.195563, 2.26, 2.26, 2.26),
+               (2.26, -2.26, 2.26, -1.06), (2.26, 2.26, 2.26, 1.06)]
+KICAD_SOT23 = [("1", -0.9375, -0.95), ("2", -0.9375, 0.95), ("3", 0.9375, 0)]
+SOT23_BODY = [(-0.76, -1.56, 0.76, -1.56), (-0.76, -1.51, -0.76, -1.56),
+              (-0.76, 0.39, -0.76, -0.39), (-0.76, 1.56, -0.76, 1.51),
+              (0.76, -1.56, 0.76, -0.56), (0.76, 0.56, 0.76, 1.56),
+              (0.76, 1.56, -0.76, 1.56)]
+SOT23_ARROW = ('(fp_poly (pts (xy -1.3 -0.38) (xy -1.06 -0.05) (xy -1.54 -0.05)) '
+               '(layer "F.SilkS") (fill solid))')
+
+
+def _part_board(tmp_path, ref, fpid, pads, silk, r=0, layer="F.Cu",
+                size=(0.9, 1.2)):
+    body = _fp(ref, fpid, 20.0, 20.0, r, pads, size=size, layer=layer, silk=silk)
+    pcb = tmp_path / f"{ref}.kicad_pcb"
+    pcb.write_text("(kicad_pcb (version 20240108) " + body + ")")
+    return pcb
+
+
+def _sod(tmp_path, segs, **kw):
+    return _part_board(tmp_path, "D1", "Diode_SMD:D_SOD-123", SOD123,
+                       _lines(segs, **{k: v for k, v in kw.items()
+                                       if k in ("sx", "layer")}),
+                       **{k: v for k, v in kw.items() if k in ("r",)})
+
+
+def test_a_diode_bar_at_the_cathode_passes(tmp_path):
+    row, rep = _mark_row(_sod(tmp_path, SOD123_SILK), "D1")
+    assert row["silk_mark"] == "ok" and row["silk_pin"] == "1"
+    assert rep["silk_mark_wrong"] == [] and rep["silk_mark_missing"] is None
+
+
+def test_a_diode_bar_at_the_anode_is_wrong_and_says_why(tmp_path):
+    """The same silk mirrored: JLC turns the diode round to match it."""
+    row, rep = _mark_row(_sod(tmp_path, SOD123_SILK, sx=-1), "D1")
+    assert row["silk_mark"] == "wrong" and rep["silk_mark_wrong"] == ["D1"]
+    assert "toward pad 2" in row["silk_why"]
+
+
+def test_a_diode_drawn_as_a_plain_box_warns(tmp_path):
+    row, rep = _mark_row(_sod(tmp_path, SOD123_BOX), "D1")
+    assert row["silk_mark"] == "none" and rep["silk_mark_wrong"] == []
+    assert rep["silk_mark_missing"]["refs"] == ["D1"]
+
+
+@pytest.mark.parametrize("r", [0, 90, 180, 270])
+def test_a_turned_diode_keeps_its_bar(r, tmp_path):
+    row, _ = _mark_row(_part_board(tmp_path, "D1", "Diode_SMD:D_SOD-123", SOD123,
+                                   _lines(SOD123_SILK), r=r), "D1", rot=float(r))
+    assert row["silk_mark"] == "ok"
+
+
+def test_a_bottom_diode_reads_its_own_sides_bar(tmp_path):
+    # KiCad's flip: silk mirrored in y on B.SilkS; a bar is symmetric in y.
+    def board(sx):
+        return _part_board(tmp_path, "D1", "Diode_SMD:D_SOD-123", SOD123,
+                           _lines(SOD123_SILK, "B.SilkS", sx=sx, sy=-1),
+                           layer="B.Cu")
+    assert _mark_row(board(1), "D1", 180.0, "Bottom")[0]["silk_mark"] == "ok"
+    assert _mark_row(board(-1), "D1", 180.0, "Bottom")[0]["silk_mark"] == "wrong"
+
+
+def test_an_electrolytic_plus_beside_its_plus_pad_passes(tmp_path):
+    pcb = _part_board(tmp_path, "C1", "Capacitor_SMD:CP_Elec_4x5.4", CPELEC,
+                      _lines(CPELEC_PLUS + CPELEC_BODY), size=(2.6, 1.6))
+    assert _mark_row(pcb, "C1")[0]["silk_mark"] == "ok"
+
+
+def test_an_electrolytic_plus_beside_its_minus_pad_is_wrong(tmp_path):
+    plus = [(-a, b, -c, d) for a, b, c, d in CPELEC_PLUS]
+    pcb = _part_board(tmp_path, "C1", "Capacitor_SMD:CP_Elec_4x5.4", CPELEC,
+                      _lines(plus + CPELEC_BODY), size=(2.6, 1.6))
+    row, rep = _mark_row(pcb, "C1")
+    assert row["silk_mark"] == "wrong" and rep["silk_mark_wrong"] == ["C1"]
+
+
+def test_an_electrolytic_with_no_plus_is_not_guessed_from_its_body(tmp_path):
+    """A can's chamfered body leans to + on some libraries and to - on
+    others, so without a + there's nothing safe to read."""
+    pcb = _part_board(tmp_path, "C1", "Capacitor_SMD:CP_Elec_4x5.4", CPELEC,
+                      _lines(CPELEC_BODY), size=(2.6, 1.6))
+    row, rep = _mark_row(pcb, "C1")
+    assert row["silk_mark"] is None and rep["silk_mark_missing"] is None
+
+
+def test_a_sot23_transistor_with_its_arrow_at_pin_1_passes(tmp_path):
+    pcb = _part_board(tmp_path, "Q1", "Package_TO_SOT_SMD:SOT-23", KICAD_SOT23,
+                      _lines(SOT23_BODY) + SOT23_ARROW, size=(1.475, 0.6))
+    assert _mark_row(pcb, "Q1")[0]["silk_mark"] == "ok"
+
+
+def test_a_sot23_transistor_with_no_mark_is_left_alone(tmp_path):
+    """Its three pads already fix the way round, so no mark isn't a fault."""
+    pcb = _part_board(tmp_path, "Q1", "Package_TO_SOT_SMD:SOT-23", KICAD_SOT23,
+                      _lines(SOT23_BODY), size=(1.475, 0.6))
+    row, rep = _mark_row(pcb, "Q1")
+    assert row["silk_mark"] is None and rep["silk_mark_missing"] is None
+
+
+def test_a_sot23_transistor_with_a_dot_by_pin_3_is_wrong(tmp_path):
+    pcb = _part_board(tmp_path, "Q1", "Package_TO_SOT_SMD:SOT-23", KICAD_SOT23,
+                      _lines(SOT23_BODY) + _dot(1.3, 1.4), size=(1.475, 0.6))
+    row, rep = _mark_row(pcb, "Q1")
+    assert row["silk_mark"] == "wrong" and rep["silk_mark_wrong"] == ["Q1"]
+
+
+# EasyEDA's LED0603-RD, as on the pd_trigger bench board: an outline with its
+# corners cut at the K end, the right end's stroke across longer than the
+# cut left one's, and a triangle (no bar) pointing at the K pad.
+EASY_LED = [("1", -0.75, 0), ("2", 0.75, 0)]                 # pad 1 is K
+EASY_LED_SILK = [(-1.49, -0.45, -1.19, -0.75), (-1.49, -0.45, -1.49, 0.45),
+                 (-1.49, 0.45, -1.19, 0.75), (-0.14, -0.75, -1.19, -0.75),
+                 (-0.14, 0.75, -1.19, 0.75), (0.24, -0.76, 1.39, -0.76),
+                 (0.24, 0.74, 1.39, 0.74), (1.39, -0.76, 1.39, 0.72),
+                 (0.22, -0.36, 0.22, 0.32), (0.22, -0.35, -0.12, -0.01),
+                 (0.21, 0.32, -0.12, -0.01)]
+
+
+def _easy_led(tmp_path, sx=1, extra=""):
+    return _part_board(tmp_path, "D5", "aiee:LED0603-RD", EASY_LED,
+                       _lines(EASY_LED_SILK, sx=sx) + extra, size=(0.8, 0.8))
+
+
+def test_an_led_outline_cut_at_its_cathode_passes(tmp_path):
+    """Known answer: pd_trigger's D3, D5 and D6 are marked right; the cut
+    corners decide over the longer uncut end and the triangle's base."""
+    row, rep = _mark_row(_easy_led(tmp_path), "D5")
+    assert row["silk_mark"] == "ok" and rep["silk_mark_wrong"] == []
+
+
+def test_an_led_outline_cut_at_its_anode_is_wrong(tmp_path):
+    row, rep = _mark_row(_easy_led(tmp_path, sx=-1), "D5")
+    assert row["silk_mark"] == "wrong" and rep["silk_mark_wrong"] == ["D5"]
+    assert "cut corners are at pad 2" in row["silk_why"]
+
+
+def test_a_dot_is_not_read_as_cut_corners(tmp_path):
+    """A small circle by one pad is drawn in many slanted strokes."""
+    dot = '(fp_circle (center 1.2 0) (end 1.4 0) (layer "F.SilkS"))'
+    row, _ = _mark_row(_part_board(tmp_path, "D5", "aiee:LED0603-RD", EASY_LED,
+                                   _lines(SOD123_BOX) + dot), "D5")
+    assert row["silk_mark"] != "wrong" or "cut corners" not in row["silk_why"]
+
+
+def test_a_battery_holder_is_not_read_as_a_polar_two_pad(tmp_path):
+    pcb = _part_board(tmp_path, "BT1", "Battery:BatteryHolder_CR2032", SOD123,
+                      _lines(SOD123_SILK))
+    assert _mark_row(pcb, "BT1")[0]["silk_mark"] is None
+
+
+def test_planted_mutant_diode_bar_moved_reaches_the_dfm_gate(tmp_path):
+    good = _sod(tmp_path, SOD123_SILK)
+    marks, facts = _dfm_kinds(good, tmp_path, "D1")
+    assert marks == []
+    assert {p["ref"]: p["silk_mark"] for p in facts["parts"]} == {"D1": "ok"}
+    text = good.read_text()
+    bad = text.replace(_lines(SOD123_SILK), _lines(SOD123_SILK, sx=-1))
+    assert bad != text
+    good.write_text(bad)
+    marks, _ = _dfm_kinds(good, tmp_path, "D1")
+    assert [(m["kind"], m["severity"], m["refs"]) for m in marks] == [
+        ("cpl_silk_mark", "error", ["D1"])]
+
+
+# ------- a foreign board's shipped CPL (oasis v0.2, #880) -------
+
+def test_a_keyed_two_pad_housing_goes_on_one_way_only():
+    """oasis v0.2's mister1: a JST PH whose LCSC model numbers its pads the
+    other way to KiCad's. JLC placed it 180 off; a plain two-pad part (a
+    resistor) may sit either way round, a keyed housing may not."""
+    model = _model([("1", 1.0, 0.0), ("2", -1.0, 0.0)], package="CONN-SMD_2P")
+    board = [("1", -1.0, 0.0), ("2", 1.0, 0.0)]
+    jst = cv.analyse(_kfp("mister1", board,
+                          name="Connector_JST:JST_PH_S2B-PH-SM4-TB_1x02"), model)
+    assert jst["verdict"] == "ok" and jst["corrections"] == [180.0]
+    assert cv.analyse(_kfp("BT1", board, name="aiee:CR2032"),
+                      _model(model.pads and [("1", 1.0, 0.0), ("2", -1.0, 0.0)])
+                      )["corrections"] == [180.0]
+    r = cv.analyse(_kfp("R1", board, name="Resistor_SMD:R_0603"),
+                   _model([("1", 1.0, 0.0), ("2", -1.0, 0.0)], package="R0603"))
+    assert r["corrections"] == [0.0, 180.0] and "either way" in r["basis"]
+
+
+def test_an_unkeyed_single_row_header_sits_either_way_round():
+    pads = [(str(i), 0.0, (i - 2.5) * 2.54) for i in range(1, 5)]
+    model = _model([(n, x, -y) for n, x, y in pads], package="HDR-TH_4P")
+    a = cv.analyse(_kfp("J3", pads,
+                        name="Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"),
+                   model)
+    assert a["verdict"] == "ok" and a["corrections"] == [0.0, 180.0]
+    # the same pads as a keyed JST housing: one way only
+    b = cv.analyse(_kfp("J3", pads, name="Connector_JST:JST_XH_B4B-XH-A_1x04"),
+                   model)
+    assert b["corrections"] == [180.0]
+
+
+def test_a_lone_pin_named_a_is_no_polarity():
+    """LCSC's TS-1187A switch (C318884) names pin 1 A: that is not an anode
+    without a K beside it, so the part is not held to one way round."""
+    fp = _kfp("SW1", [("1", -1.0, 0.0), ("2", 1.0, 0.0)], name="aiee:SW-SMD")
+    assert not cv.is_polar(fp, _model([("1", -1, 0), ("2", 1, 0)], {"1": "A", "2": "B"}))
+    assert cv.is_polar(fp, _model([("1", -1, 0), ("2", 1, 0)], {"1": "A", "2": "K"}))
+    assert cv.is_polar(fp, _model([("1", -1, 0), ("2", 1, 0)], {"1": "+", "2": "-"}))
+
+
+def test_a_switch_with_shared_pad_numbers_fits_by_geometry():
+    """oasis's TS-1187A: the board numbers its four pads 1,1,2,2, the model
+    1-4. A number fit lands, but only geometry says the part sits."""
+    model = _model([("1", -3.0, -1.85), ("2", 3.0, -1.85), ("3", -3.0, 1.85),
+                    ("4", 3.0, 1.85)], {"1": "A", "2": "A", "3": "B", "4": "B"},
+                   package="SW-SMD_4P")
+    board = [("1", -3.0, -1.85), ("1", 3.0, -1.85), ("2", -3.0, 1.85),
+             ("2", 3.0, 1.85)]
+    a = cv.analyse(_kfp("SW2", board, name="Button_Switch_SMD:SW_SPST_TL3342"),
+                   model)
+    assert a["verdict"] == "ok" and "geometry" in a["basis"]
+    assert 0.0 in a["corrections"] and 180.0 in a["corrections"]
+
+
+def test_an_exposed_pad_split_differently_is_fitted_on_the_rest():
+    """oasis U1 (ESP32-C3-WROOM-02): the model's thermal pad is three entries
+    round the centre, the board's one off in a corner. Its centre is dragged
+    off; the perimeter pads, alike on both sides, still fit."""
+    ring = [("1", -4.0, -4.0), ("2", 4.0, -4.0), ("3", 4.0, 4.0), ("4", -4.0, 4.0)]
+    model = _model(ring + [("5", x, 0.0) for x in (-1.0, 0.0, 1.0)])
+    board = ring + [("5", 1.5, 1.5)]
+    a = cv.analyse(_kfp("U1", board), model)
+    assert a["verdict"] == "ok" and a["corrections"] == [0.0]
+    # turned, the perimeter fit still finds the turn
+    turned = [(n, -y, x) for n, x, y in ring] + [("5", -1.5, 1.5)]
+    assert cv.analyse(_kfp("U1", turned), model)["corrections"] == [90.0] or \
+        cv.analyse(_kfp("U1", turned), model)["corrections"] == [270.0]
+
+
+def test_pads_a_micron_apart_are_one_row_not_a_two_micron_pitch():
+    fp = _kfp("U7", [("1", -1.174999, 0.0), ("2", -1.175001, 0.5),
+                     ("3", 1.175, 0.0), ("4", 1.175, 0.5)])
+    assert cv.offset_limit_mm(fp) > 0.01
+
+
+def test_read_cpl_reads_past_a_byte_order_mark(tmp_path):
+    p = tmp_path / "positions.csv"
+    p.write_bytes("﻿Designator,Mid X,Mid Y,Layer,Rotation\n"
+                  "MISTER1,10,-10,top,90\n".encode("utf-8"))
+    assert cv.read_cpl(p)["MISTER1"]["rot"] == 90.0
+
+
+_POS = ("Ref,Val,Package,PosX,PosY,Rot,Side\n"
+        '"U1","X","SOT-23-6",10.000000,-10.000000,{u1},top\n'
+        '"U3","X","SOT-23-6",70.000000,-10.000000,0.000000,bottom\n'
+        '"C3","100nF","C0603",80.000000,-10.000000,90.000000,bottom\n')
+
+
+def _run_main(ws, tmp_path, cpl):
+    pcb, cache = ws
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps(LCSC), encoding="utf-8")
+    out = tmp_path / "rep.json"
+    rc = cv.main(["--pcb", str(pcb), "--cpl", str(cpl), "--parts", str(parts),
+                  "--cache-dir", str(cache), "--offline", "--out", str(out)])
+    return rc, json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_kicad_placement_file_is_read_as_the_cpl_it_stands_for(ws, tmp_path):
+    """kicad-cli's own pos CSV raised KeyError 'Mid X' (rc 2). Its PosX/PosY
+    are the CPL's Mid X/Mid Y and its Rot is the board's rotation: U3 at
+    KiCad 0 on the bottom stands for CPL 180, which fits its model."""
+    pos = tmp_path / "board-pos.csv"
+    pos.write_text(_POS.format(u1="90.000000"), encoding="utf-8")
+    fmt, rows = cv.read_placement(pos)
+    assert fmt == "kicad_pos"
+    assert rows["U3"] == {"x": 70.0, "y": 10.0, "rot": 180.0,
+                          "layer": "Bottom"}
+    assert rows["U1"]["rot"] == 90.0 and rows["U1"]["layer"] == "Top"
+    rc, rep = _run_main(ws, tmp_path, pos)
+    v = {p["ref"]: p for p in rep["parts"]}
+    assert rep["status"] != "error", rep
+    assert [v[r]["verdict"] for r in ("U1", "U3", "C3")] == ["ok"] * 3
+    assert rep["cpl_format"] == "kicad_pos"
+    assert "no correction" in rep["cpl_note"]
+
+
+def test_kicad_placement_file_with_a_wrong_rotation_fails(ws, tmp_path):
+    pos = tmp_path / "board-pos.csv"
+    pos.write_text(_POS.format(u1="270.000000"), encoding="utf-8")
+    rc, rep = _run_main(ws, tmp_path, pos)
+    v = {p["ref"]: p for p in rep["parts"]}
+    assert rc == 1 and v["U1"]["verdict"] == "wrong_rotation"
+
+
+def test_kicad_placement_file_with_cpl_column_names_is_kicad_pos(ws, tmp_path):
+    """KiCad's file with PosX/PosY/Rot renamed Mid X/Mid Y/Rotation, Ref and
+    Side kept (one-rom fire-28's fab/*-top-pos.csv) raised 'not a CPL' (rc
+    2): it reads as KiCad's own file, rotation and all."""
+    pos = tmp_path / "board-top-pos.csv"
+    pos.write_text(_POS.format(u1="90.000000").replace(
+        "PosX,PosY,Rot", "Mid X,Mid Y,Rotation"), encoding="utf-8")
+    fmt, rows = cv.read_placement(pos)
+    assert fmt == "kicad_pos"
+    assert rows["U3"] == {"x": 70.0, "y": 10.0, "rot": 180.0,
+                          "layer": "Bottom"}
+    rc, rep = _run_main(ws, tmp_path, pos)
+    v = {p["ref"]: p for p in rep["parts"]}
+    assert rep["status"] != "error", rep
+    assert [v[r]["verdict"] for r in ("U1", "U3", "C3")] == ["ok"] * 3
+    assert rep["cpl_format"] == "kicad_pos"
+
+
+def test_a_cpl_header_is_matched_whatever_its_case(tmp_path):
+    p = tmp_path / "cpl.csv"
+    p.write_text(" designator ,MID X,mid y,LAYER,rotation\nU1,10,-10,Top,450\n",
+                 encoding="utf-8")
+    fmt, rows = cv.read_placement(p)
+    assert fmt == "cpl"
+    assert rows["U1"] == {"x": 10.0, "y": 10.0, "rot": 90.0, "layer": "Top"}
+
+
+def test_a_file_that_is_neither_names_both_column_sets(ws, tmp_path):
+    p = tmp_path / "other.csv"
+    p.write_text("Part,X,Y\nU1,1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Mid X.*PosX.*part, x, y"):
+        cv.read_cpl(p)
+    rc, rep = _run_main(ws, tmp_path, p)
+    assert rc == 2 and "PosX" in rep["error"] and "KeyError" not in rep["error"]
+
+
+def test_designators_match_the_board_whatever_their_case(ws):
+    """Fabrication Toolkit upper-cases designators (mister1 ships MISTER1) and
+    JLC matches them so: the row is the board's part, not 'not on the board'."""
+    pcb, cache = ws
+    cpl = {k.lower(): v for k, v in _cpl(U1=90, C1=0).items()}
+    v, _ = _verdicts(pcb, cache, cpl)
+    assert v["U1"]["verdict"] == "ok" and v["C1"]["verdict"] == "ok"
+
+
+def test_a_row_with_no_lcsc_number_is_not_placed_on_a_foreign_cpl(ws):
+    """oasis's D1-D5 are in its CPL with no LCSC part: JLC does not place
+    them. hwde's own CPL holds only placed parts, so there it still fails."""
+    pcb, cache = ws
+    cpl = _cpl(X1=0, U1=90)
+    rep = cv.verify(pcb, cpl, LCSC, cache, fetch=False, unsourced_placed=False)
+    v = {p["ref"]: p for p in rep["parts"]}
+    assert v["X1"]["verdict"] == "not_placed" and v["U1"]["verdict"] == "ok"
+    own = {p["ref"]: p for p in cv.verify(pcb, cpl, LCSC, cache,
+                                          fetch=False)["parts"]}
+    assert own["X1"]["verdict"] != "not_placed"
+
+
+def test_dfm_checks_a_shipped_cpl_without_parts_json(ws, tmp_path,
+                                                     monkeypatch):
+    """A foreign board ships fab/CPL.csv and no parts.json: placement reads
+    the LCSC numbers off the board, the models kept beside the CPL in
+    fab/easyeda, and skips a row the board gives no LCSC number."""
+    pcb, cache = ws
+    monkeypatch.delenv("HWDE_EASYEDA_CACHE", raising=False)
+    monkeypatch.delenv("AIEE_EASYEDA_CACHE", raising=False)
+    text = pcb.read_text()
+    for ref, code in {"U1": "C116592", "C1": "C106245"}.items():
+        text = text.replace(f'(property "Reference" "{ref}")',
+                            f'(property "Reference" "{ref}") '
+                            f'(property "LCSC" "{code}")')
+    pcb.write_text(text)
+    fab = tmp_path / "fab"
+    shutil.copytree(cache, fab / "easyeda")
+    cpl = _cpl_csv(fab / "CPL.csv", [("U1", 10, 270), ("C1", 40, 0), ("X1", 60, 0)])
+    assert cv.lcsc_map(pcb, None).get("U1") == "C116592"
+    assert dfm_check._placement_cache(cpl, None, True) == fab / "easyeda"
+    vios: list = []
+    facts = dfm_check.check_placement(pcb, cpl, None, None, None, False, vios,
+                                      shipped=True)
+    assert [(v["kind"], v["refs"]) for v in _no_mark_warning_aside(vios)] == [
+        ("cpl_rotation", ["U1"])]
+    assert not any("X1" in (v.get("refs") or []) for v in vios)
+    assert facts
+
+
+def test_a_shipped_package_without_its_models_is_not_written_into(
+        tmp_path, monkeypatch):
+    """A shipped CPL with no fab/easyeda beside it (our own fab package, a
+    bench fixture) reads the shared cache: a dfm run never adds a dir to the
+    package it checks."""
+    monkeypatch.delenv("HWDE_EASYEDA_CACHE", raising=False)
+    monkeypatch.delenv("AIEE_EASYEDA_CACHE", raising=False)
+    cpl = tmp_path / "fab" / "CPL.csv"
+    assert dfm_check._placement_cache(cpl, None, True) == (
+        cv.default_cache(None))
+    parts = tmp_path / "board" / "parts.json"
+    assert dfm_check._placement_cache(cpl, parts, False) == (
+        tmp_path / "board" / "easyeda")
+
+
+# --------------------------------- two-pad part with no model (oasis v0.2 L3)
+
+def _two_pad(ref="L3", fpid="Inductor_SMD:L_Vishay_IHLP-2020", rot=180.0,
+             side="top", g=4.852):
+    pads = [cv.KPad("1", -g / 2, 0, 1.5, 2.0), cv.KPad("2", g / 2, 0, 1.5, 2.0)]
+    return cv.Footprint(ref, fpid, 10.0, 10.0, rot, side, pads)
+
+
+def test_two_pad_part_with_no_model_is_checked_on_its_axis():
+    """oasis v0.2's L3: an IHLP inductor EasyEDA has no model for, CPL at
+    the board's 180. It was a false `no_model` failure; either way round is
+    right, as for a modelled 0603."""
+    fp = _two_pad()
+    for rot in (180.0, 0.0):
+        row = _footprint_row(fp, rot)["parts"][0]
+        assert row["verdict"] == "ok", (rot, row)
+        assert row["basis"] == cv.TWO_PAD_BASIS
+    assert cv.two_pad_stand_in(fp) is not None
+
+
+@pytest.mark.parametrize("turn", [90.0, 270.0])
+def test_two_pad_part_with_no_model_still_fails_turned_across(turn):
+    """The real fault the stand-in must still catch: laid across its pads."""
+    rep = _footprint_row(_two_pad(), 180.0 + turn)
+    row = rep["parts"][0]
+    assert row["verdict"] == "wrong_rotation" and rep["failed"] == ["L3"]
+    assert "no LCSC model" in row["why"]
+
+
+def test_two_pad_part_with_no_model_still_fails_off_its_pads():
+    fp = _two_pad("C9", "Capacitor_SMD:C_0402_1005Metric", 0.0, g=1.0)
+    rep = cv.verify(Path("x.kicad_pcb"),
+                    {"C9": {"x": 11.0, "y": 10.0, "rot": 0.0, "layer": "Top"}},
+                    {}, Path("/nonexistent"), fetch=False, fps={"C9": fp})
+    assert rep["parts"][0]["verdict"] == "wrong_offset"
+
+
+@pytest.mark.parametrize("ref,fpid", [
+    ("D5", "Diode_SMD:D_SOD-123"),           # polar: the cathode is not in the shape
+    ("D6", "LED_SMD:LED_0603_1608Metric"),
+    ("J7", "Connector:Conn_01x02"),          # keyed by its ref
+])
+def test_polar_or_keyed_two_pad_part_with_no_model_stays_no_model(ref, fpid):
+    fp = _two_pad(ref, fpid, 0.0)
+    assert cv.two_pad_stand_in(fp) is None
+    assert _footprint_row(fp, 0.0)["parts"][0]["verdict"] == "no_model"
+
+
+def test_offline_two_pad_part_with_an_uncached_lcsc_number_is_fetch_failed(tmp_path):
+    """One fetch away from the real model: the stand-in waits, as a BGA
+    does, and says the fetch wasn't made (offline), not "no model"."""
+    fp = _two_pad()
+    rep = cv.verify(Path("x.kicad_pcb"), {"L3": {"x": 10.0, "y": 10.0, "rot": 180.0}},
+                    {"L3": "C999999"}, tmp_path, fetch=False, fps={"L3": fp})
+    row = rep["parts"][0]
+    assert row["verdict"] == "fetch_failed" and "offline" in row["fetch_error"]
+    assert rep["fetch_failed"] == ["L3"]
+
+
+def test_offline_two_pad_part_easyeda_had_no_model_for_gets_the_stand_in(tmp_path):
+    """oasis v0.2's L3 in a score run: EasyEDA answered C844983 with no
+    footprint once (kept as C844983.none), so offline it is judged by the
+    stand-in as online, not left `not judged (fetch failed)`."""
+    (tmp_path / "C844983.none").write_text('{"lcsc": "C844983", "none": "x"}')
+    fp = _two_pad()
+    rep = cv.verify(Path("x.kicad_pcb"), {"L3": {"x": 10.0, "y": 10.0, "rot": 180.0}},
+                    {"L3": "C844983"}, tmp_path, fetch=False, fps={"L3": fp})
+    row = rep["parts"][0]
+    assert row["verdict"] == "ok" and row["basis"] == cv.TWO_PAD_BASIS
+    assert rep["fetch_failed"] == [] and rep["failed"] == []
+    # the planted fault still fails offline: laid across its pads
+    rep = cv.verify(Path("x.kicad_pcb"), {"L3": {"x": 10.0, "y": 10.0, "rot": 90.0}},
+                    {"L3": "C844983"}, tmp_path, fetch=False, fps={"L3": fp})
+    assert rep["parts"][0]["verdict"] == "wrong_rotation"
+
+
+def test_pinned_oasis_keeps_easyedas_no_model_answer_for_l3():
+    """The score reads oasis offline: its L3 answer must be in the pin."""
+    pin = Path(__file__).resolve().parent.parent / "pinned" / "oasis-v0-2"
+    if not pin.is_dir():
+        pytest.skip("no pinned oasis")
+    assert easyeda.none_known("C844983", pin / "fab" / "easyeda")
+
+
+def test_two_pad_part_the_api_has_no_model_for_gets_the_stand_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(easyeda, "get", lambda *a, **k: None)
+    fp = _two_pad()
+    rep = cv.verify(Path("x.kicad_pcb"), {"L3": {"x": 10.0, "y": 10.0, "rot": 180.0}},
+                    {"L3": "C844983"}, tmp_path, fetch=True, fps={"L3": fp})
+    row = rep["parts"][0]
+    assert row["verdict"] == "ok" and row["lcsc"] == "C844983"
+    assert rep["failed"] == []
+
+
+# ------------------------- bottom preview only where the reading matters (C4)
+
+def test_bottom_part_right_either_way_round_needs_no_preview(ws):
+    """oasis v0.2's C4: an unpolarised 0805 on the bottom is right under both
+    bottom-side readings (they differ by 180), so no preview ask. A bottom IC
+    beside it still gets one."""
+    pcb, cache = ws
+    v, rep = _verdicts(pcb, cache, _cpl(C3=90, U3=180))
+    assert v["C3"]["verdict"] == "ok" and v["U3"]["verdict"] == "ok"
+    assert rep["bottom_preview"]["refs"] == ["U3"]
+    v, rep = _verdicts(pcb, cache, _cpl(C3=90, C4=135, C5=90))
+    assert rep["bottom_preview"] is None
+
+
+def test_bottom_polar_two_pad_part_still_asks_for_the_preview(ws):
+    """The LED's two readings put its cathode on opposite pads: it asks."""
+    pcb, cache = ws
+    v, rep = _verdicts(pcb, cache, _cpl(D2=0))
+    assert v["D2"]["verdict"] == "ok"
+    assert rep["bottom_preview"]["refs"] == ["D2"]
+
+
+# ------------------------------------- pad numbers in another order (#1024)
+SOT23 = [("1", -0.95, 1.1), ("2", 0.95, 1.1), ("3", 0.0, -1.1)]
+# oasis v0.3 Q1/Q3, lib:SOT-23-3-pinswapped-mosfet: numbered to its symbol,
+# pad 2 sits alone where the part's pin 3 (drain) is
+SOT23_SWAPPED = [("1", -0.95, 1.1), ("3", 0.95, 1.1), ("2", 0.0, -1.1)]
+
+
+def test_pads_that_land_only_by_geometry_are_a_pin_map_warning_not_no_fit():
+    """Matched by number nothing fits, but the model lands on the pads by
+    geometry. JLC places by geometry, so this is no placement fault: it is
+    named as a pin map to check, with the geometric rotation."""
+    fp = _kfp("Q1", SOT23_SWAPPED, rot=270.0,
+              name="lib:SOT-23-3-pinswapped-mosfet")
+    model = _model(SOT23, package="SOT-23")
+    a = cv.analyse(fp, model)
+    assert a["verdict"] == cv.PIN_MAP and "geometry" in a["basis"]
+    assert a["corrections"] == [0.0]
+    assert cv.PIN_MAP not in cv.FAIL_VERDICTS
+    row = cv.check_part(fp, model, {"x": 10.0, "y": 10.0, "rot": 270.0})
+    assert row["verdict"] == cv.PIN_MAP and "pin map" in row["why"]
+    assert row["expected_rot"] == [270.0]
+    # a CPL off every geometric fit lands no pad, and still fails
+    bad = cv.check_part(fp, model, {"x": 10.0, "y": 10.0, "rot": 0.0})
+    assert bad["verdict"] == "wrong_rotation" and "pin map" in bad["why"]
+    # derive_rotation stays a number-fit answer only
+    assert cv.derive_rotation(fp, model) is None
+
+
+def test_pin_map_warning_needs_the_same_pin_numbers():
+    """A footprint whose numbers are not the model's (pads missing or
+    renamed) is no permutation of it: no fit by number stays no_fit."""
+    model = _model(SOT23, package="SOT-23")
+    renamed = [("1", -2.0, 1.1), ("4", 2.0, 1.1), ("5", 0.0, -1.1)]
+    assert cv.analyse(_kfp("Q1", renamed), model)["verdict"] == "no_fit"
+    # the same numbers, but a row of three, which no turn lands it on
+    wide = [("1", -2.5, 0.0), ("3", 0.0, 0.0), ("2", 2.5, 0.0)]
+    assert cv.analyse(_kfp("Q1", wide), model)["verdict"] == "no_fit"
+
+
+# ------------------------- pin-1 and polarity marks drawn on the board (#1380)
+
+def _gr_dot(x, y, r=0.1, layer="F.SilkS"):
+    return (f'(gr_circle (center {x} {y}) (end {x + r} {y}) (layer "{layer}") '
+            f'(stroke (width 0.15) (type solid)))')
+
+
+def _with_board_silk(pcb, *items):
+    """The board with drawings added at board level, beside its footprints."""
+    text = pcb.read_text()
+    pcb.write_text(text[:text.rindex(")")] + " ".join(items) + ")")
+    return pcb
+
+
+def _u401_a1_on_board(sx=1, sy=1, r=0, x=20.0, flip=1, layer="F.SilkS"):
+    """U401's dots drawn on the board at the corner (sx, sy) from A1's: board
+    = origin + rot(stored local, r), stored local already flipped on B.Cu."""
+    out = []
+    for dx, dy, rad in U401_DOTS:
+        bx, by = cv.rot(sx * dx, flip * sy * dy, r)
+        out.append(_gr_dot(x + bx, 20.0 + by, rad, layer))
+    return out
+
+
+@pytest.mark.parametrize("r", [0, 90, 270])
+def test_a_board_dot_at_pin_1_is_read_when_the_footprint_has_none(r, tmp_path):
+    pcb = _with_board_silk(_u401_board(tmp_path, U401_OUTLINE, r=r),
+                           *_u401_a1_on_board(r=r))
+    row, rep = _mark_row(pcb, rot=float(r))
+    assert row["silk_mark"] == "ok" and row["silk_source"] == "board"
+    assert rep["silk_mark_missing"] is None and rep["status"] == "pass"
+
+
+@pytest.mark.parametrize("r", [0, 90])
+def test_a_board_dot_at_the_far_corner_is_wrong(r, tmp_path):
+    pcb = _with_board_silk(_u401_board(tmp_path, U401_OUTLINE, r=r),
+                           *_u401_a1_on_board(-1, -1, r=r))
+    row, rep = _mark_row(pcb, rot=float(r))
+    assert row["silk_mark"] == "wrong" and row["silk_source"] == "board"
+    assert rep["silk_mark_wrong"] == ["U401"] and rep["status"] == "violations"
+
+
+def test_a_bottom_parts_board_dot_is_read_in_its_flipped_frame(tmp_path):
+    def board(s):
+        return _with_board_silk(
+            _u401_board(tmp_path, '(fp_line (start -1 -1) (end 1 -1) '
+                        '(layer "B.SilkS"))', layer="B.Cu"),
+            *_u401_a1_on_board(s, s, flip=-1, layer="B.SilkS"))
+    assert _mark_row(board(1), rot=180.0, layer="Bottom")[0]["silk_mark"] == "ok"
+    assert _mark_row(board(-1), rot=180.0, layer="Bottom")[0]["silk_mark"] == "wrong"
+
+
+def test_a_board_dot_on_the_far_side_is_not_a_mark(tmp_path):
+    pcb = _with_board_silk(_u401_board(tmp_path, U401_OUTLINE),
+                           *_u401_a1_on_board(-1, -1, layer="B.SilkS"))
+    row, _ = _mark_row(pcb)
+    assert row["silk_mark"] == "none" and "silk_source" not in row
+
+
+def test_quiet_twin_a_mounting_hole_circle_changes_nothing(tmp_path):
+    """A 3.2 mm hole's keep-out ring drawn on the silk, near the part: not a
+    mark and not by its pads, so the row is as it was without it."""
+    for silk in (U401_OUTLINE, _u401_silk()):
+        bare, _ = _mark_row(_u401_board(tmp_path, silk))
+        pcb = _with_board_silk(_u401_board(tmp_path, silk),
+                               _gr_dot(20.0 - 5.5, 20.0 - 4.0, 1.7))
+        row, _ = _mark_row(pcb)
+        assert row == bare
+
+
+def test_the_footprints_own_mark_wins_over_the_board(tmp_path):
+    pcb = _with_board_silk(_u401_board(tmp_path, _u401_silk()),
+                           *_u401_a1_on_board(-1, -1))
+    row, _ = _mark_row(pcb)
+    assert row["silk_mark"] == "ok" and "silk_source" not in row
+
+
+def test_a_board_dot_by_two_parts_counts_for_neither(tmp_path):
+    """Two quad parts 4 mm apart, a dot between them by both their pads."""
+    body = (_fp("U1", "X:IC", 20.0, 20.0, 0, QUAD, silk=" ")
+            + _fp("U2", "X:IC", 23.4, 20.0, 0, QUAD, silk=" "))
+    pcb = tmp_path / "two.kicad_pcb"
+    pcb.write_text("(kicad_pcb (version 20240108) " + body
+                   + _gr_dot(21.7, 21.6) + ")")
+    rep = cv.verify(pcb, {r: {"x": x, "y": 20.0, "rot": 0.0, "layer": "Top"}
+                          for r, x in (("U1", 20.0), ("U2", 23.4))},
+                    {}, pcb.parent / "c", fetch=False)
+    rows = {p["ref"]: p for p in rep["parts"]}
+    for ref in ("U1", "U2"):
+        assert rows[ref]["silk_mark"] == "none"
+        assert "count for neither" in rows[ref]["silk_note"]
+
+
+def test_a_board_bar_by_a_diodes_cathode_is_read(tmp_path):
+    bar = ('(gr_line (start {x} 19.0) (end {x} 21.0) (layer "F.SilkS") '
+           '(stroke (width 0.15) (type solid)))')
+    for x, want in ((20.0 - 2.36, "ok"), (20.0 + 2.36, "wrong")):
+        pcb = _with_board_silk(_sod(tmp_path, SOD123_BOX), bar.format(x=x))
+        row, _ = _mark_row(pcb, "D1")
+        assert (row["silk_mark"], row["silk_source"]) == (want, "board")
+
+
+def test_a_board_plus_text_by_an_electrolytic_is_read(tmp_path):
+    for x, want in ((20.0 - 2.75, "ok"), (20.0 + 2.75, "wrong")):
+        pcb = _with_board_silk(
+            _part_board(tmp_path, "C1", "Capacitor_SMD:CP_Elec_4x5.4", CPELEC,
+                        _lines(CPELEC_BODY), size=(2.6, 1.6)),
+            f'(gr_text "+" (at {x} 18.4) (layer "F.SilkS"))')
+        row, _ = _mark_row(pcb, "C1")
+        assert (row["silk_mark"], row["silk_source"]) == (want, "board")

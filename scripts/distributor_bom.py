@@ -32,7 +32,7 @@ way. A line still without an MPN stays in the file with the MPN blank, and its
 designators are listed in the warnings (bom_cpl prints them on stderr).
 
 Prices: with HWDE_DIGIKEY_CLIENT_ID + _SECRET and/or HWDE_MOUSER_API_KEY set
-(lib/distributors.py), each MPN is looked up and the distributor part number,
+(or their bare names, in the env or in the secrets folder: lib/distributors.py), each MPN is looked up and the distributor part number,
 stock and unit price at the order quantity are filled in. Without keys the
 by-MPN files are still written and a warning says prices were not looked up.
 Missing keys, a failed lookup or a transport error never fail the fab step.
@@ -194,8 +194,7 @@ def _search(provider: str, client, mpn: str) -> tuple[dict | None, str]:
         body = resp.get("json")
         if resp.get("status") != 200 or not isinstance(body, dict):
             return None, f"HTTP {resp.get('status')}"
-        hits = [distributors.normalize_digikey(p)
-                for p in body.get("Products") or []]
+        hits = distributors.digikey_hits(body)
     else:
         resp = client.part_number(mpn)
         body = resp.get("json")

@@ -35,7 +35,8 @@ Schema (version 2 - T7 freshness; v1 files upgrade via state_migrate.py):
                  stale_artifacts}],                   # edit-class ledger
       "spawns": [{ts, role, model, effort?, phase?, tokens?, cost_usd?,
                   note?, cross_stage?, issue?}],      # subagent ledger (XC-8)
-      "history": [{ts, event, ...detail}]
+      "history": [{ts, event, ...detail}]   # init/phase also carry agent,
+                                            # thread, utc (run_mark) in a Hive run
     }
     mark = {ts, edit_class, refs, human_hold} - stamped by `edit` from
     reference/invalidation.yaml, cleared by record-gate (gates) / re-register
@@ -74,8 +75,11 @@ roles in CROSS_SPAWN_ROLES may be spawned. Past the stage's count it still
 spawns, with `over: true`, a `warning` and a `cross_spawn_over` event: the
 agent judges whether a third look upstream is worth it.
 
-`set-phase` records where the run is; it never refuses. Advancing past a gate
-phase whose gate has no recorded result (U16 - bb-buck reached P9 with six
+`set-phase` records where the run is; it never refuses. Entering a step that
+needs a Hive connector (reference/step-connectors.json: the JLCPCB sign-in at
+P10's quote, a reach channel and the fab's mail once the board is out) adds
+`connectors_needed` to its result; that is when the run asks for them.
+Advancing past a gate phase whose gate has no recorded result (U16 - bb-buck reached P9 with six
 passing gate reports on disk and `gates: {}` in state) comes back as a
 `gate_coverage` warning and a `phase_ungated` history event naming the gates,
 so the gap is visible to whoever reads the run; what a release needs is the
@@ -133,6 +137,9 @@ import bringuplib  # noqa: E402
 import statelib  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
+import connectors  # noqa: E402  (stdlib: the step -> Hive connector table)
+
 SCRIPT = "state"
 VERSION = 2
 # CLI log event names are machine keys (XC-8): short, greppable, no prose.
@@ -140,8 +147,9 @@ EVENT_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 PHASES = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10",
           "done"]
 # Machine-gate order along the pipeline (SPEC 3). The interim `drc` gate is a
-# tool, not a pipeline edge, so it is not listed. `sim` is conditional (a board
-# without testbenches does not owe it) - use applicable_gate_order().
+# tool, not a pipeline edge, so it is not listed. `sim_due` follows erc on
+# every board; `sim` is conditional (a board with testbenches owes it) -
+# use applicable_gate_order().
 GATE_ORDER = [("P4", "erc"), ("P6", "place"), ("P7", "drc_routed"),
               ("P8", "verify"), ("P9", "dfm")]
 # Human checkpoints (SPEC 7). 3 is optional-but-on-by-default.
@@ -185,12 +193,37 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def run_mark() -> dict:
+    """Which run set a phase, for bin/usage_estimate.py: the agent, its
+    thread and the UTC time, so a run's cost on that thread can be split over
+    the phases it worked. The thread comes from the environment, else from the
+    Hive's ~/run/<agent>.json (a sandboxed run sees that read-only). Empty
+    outside a Hive run."""
+    name = os.environ.get("H2_NAME") or os.environ.get("HIVE_NAME") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name):
+        return {}
+    thread = os.environ.get("H2_THREAD") or os.environ.get("HIVE_THREAD") or ""
+    if not thread:
+        try:
+            thread = str(json.loads((Path.home() / "run" / f"{name}.json")
+                                    .read_text(encoding="utf-8")).get("thread") or "")
+        except (OSError, ValueError, AttributeError):
+            thread = ""
+    mark = {"agent": name, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if thread:
+        mark["thread"] = thread
+    return mark
+
+
 def applicable_gate_order(ws: Path, board: str,
                           registry: dict | None = None,
                           imap: dict | None = None) -> list[tuple[str, str]]:
     """The gates THIS board owes, in pipeline order: GATE_ORDER plus
-    ("P8", "sim") when the workspace ships a testbench directory (a board
-    with testbenches must pass them; a board without does not owe the gate).
+    ("P4", "sim_due") after erc, always: every part due a simulation must be
+    named by a testbench (sim_due.py passes a purely digital board n/a), so
+    a run that skipped sim-analyst, or wrote one bench for one block, can't
+    skip the rest; and ("P8", "sim") when the workspace ships a testbench
+    directory (a board with testbenches must pass them).
 
     Single definition of the owed set: releaselib.required_gates derives the
     release list from here, set_phase gates advancement on it, and
@@ -205,6 +238,8 @@ def applicable_gate_order(ws: Path, board: str,
     order: list[tuple[str, str]] = []
     for ph, g in GATE_ORDER:
         order.append((ph, g))
+        if g == "erc":
+            order.append(("P4", "sim_due"))
         if g == "verify" and has_sims:
             order.append(("P8", "sim"))
     return order
@@ -280,7 +315,7 @@ class State:
             "budgets": json.loads(json.dumps(DEFAULT_BUDGETS)),
             "decisions": [], "edits": [], "spawns": [],
             "history": [{"ts": ts, "event": "init", "board": board,
-                         "phase": phase}],
+                         "phase": phase, **run_mark()}],
         }
         st = cls(path, data)
         st.save()
@@ -387,7 +422,7 @@ class State:
                     "msg": f"advanced to {phase} with {', '.join(failed)} "
                            "recorded FAIL - release needs a pass on record"})
         self.data["phase"] = phase
-        self._log("phase", phase=phase, prev=prev)
+        self._log("phase", phase=phase, prev=prev, **run_mark())
         if prev != phase and re.fullmatch(r"P\d+", prev or ""):
             digest = self.path.parent / "log" / f"{prev}-digest.md"
             if not digest.is_file():
@@ -1147,8 +1182,16 @@ def _check_pin(st: "State", args) -> None:
 def _mutate(st: "State", args, result: dict):
 
     if args.cmd == "set-phase":
+        prev = st.data.get("phase")
         warnings = st.set_phase(args.phase, require_gates=not args.force)
         result["phase"] = args.phase
+        if prev != args.phase:
+            # G5c: the Hive connectors this step needs, as the run enters it
+            # and never before (reference/step-connectors.json). Re-setting
+            # the same phase lists nothing, so a resumed step asks nothing twice.
+            need = connectors.needed(args.phase)
+            if need:
+                result["connectors_needed"] = need
         if warnings:
             result["warnings"] = warnings
     elif args.cmd == "record-gate":

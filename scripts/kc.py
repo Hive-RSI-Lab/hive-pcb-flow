@@ -347,6 +347,33 @@ def run_erc(cli: Path, sch: Path) -> dict:
     }, sch)
 
 
+def dru_ignored_row(pcb: Path) -> dict | None:
+    """A DRC error row for a board whose .kicad_dru KiCad drops whole: one
+    value its rule parser rejects (0.5MM, 20mils, a bare 0.2 on a length)
+    is a parse error, and DRC then checks none of the file's rules while
+    kicad-cli reports nothing (#1273). None when the file is absent or
+    every value in it reads."""
+    dru = Path(pcb).with_suffix(".kicad_dru")
+    try:
+        text = dru.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    lib = str(Path(__file__).resolve().parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import routelib  # noqa: PLC0415 - lazy: only a board with a DRU pays
+    errs = routelib.dru_unit_errors(text)
+    if not errs:
+        return None
+    more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
+    return {"check": "rules_file_ignored", "severity": "error", "pos": None,
+            "layer": None, "net": None, "refs": [],
+            "msg": (f"KiCad ignores every rule in {dru.name}, and DRC checks "
+                    f"none of them: {errs[0]}{more}"),
+            "source": "drc",
+            "items": [{"msg": e, "pos": None, "uuid": None} for e in errs]}
+
+
 def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
             all_track_errors: bool = False, refill: bool = False,
             save_board: bool = False) -> dict:
@@ -361,6 +388,9 @@ def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
             args.append("--save-board")
     data = _run_json_report(cli, args, pcb)
     violations = parse_drc_data(data)
+    ignored = dru_ignored_row(pcb)
+    if ignored:
+        violations.insert(0, ignored)
     return checklib.stamp({
         "script": "kc", "tool": "drc", "input": str(pcb),
         "units": data.get("coordinate_units", "mm"),
@@ -466,7 +496,20 @@ def export_netlist(cli: Path, sch: Path, out_file: Path,
     args = ["sch", "export", "netlist", "-o", str(out_file),
             "--format", fmt, str(sch)]
     cp = run_cli(cli, args)
-    return _export_result("netlist", sch, cp, [out_file])
+    res = _export_result("netlist", sch, cp, [out_file])
+    if res["status"] == "pass":
+        # kicad-cli opens a KiCad 4/5 .sch, exits 0 and writes an empty
+        # netlist: say so, or every check downstream passes on nothing (#1023)
+        from lib import legacy_net  # noqa: PLC0415
+        n = legacy_net.empty_export(sch, out_file)
+        if n:
+            res["status"] = "error"
+            res["error"] = (f"kicad-cli wrote a netlist with 0 components from "
+                            f"{Path(sch).name}, which has {n}"
+                            + (" (a KiCad 4/5 legacy schematic: read it with "
+                               "lib/legacy_net)" if legacy_net.is_legacy(sch)
+                               else ""))
+    return res
 
 
 # ---------------------------------------------------------------- render
@@ -664,7 +707,10 @@ def model_relink(pcb: Path, env_vars: dict | None = None
 
 def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
                width: int = 1600, height: int = 900, quality: str = "high",
-               rotate: str | None = None) -> dict:
+               rotate: str | None = None, pivot: str | None = None,
+               zoom: float | None = None) -> dict:
+    """pivot: 'X,Y,Z' cm from the board centre (y up) the camera turns
+    about and centres on; zoom: kicad-cli's camera zoom (1 = whole board)."""
     out_file.parent.mkdir(parents=True, exist_ok=True)
     renv, err = render_env(cli)
     if err:
@@ -677,6 +723,10 @@ def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
             "--quality", quality]
     if rotate:
         args += ["--rotate", rotate]
+    if pivot:
+        args += ["--pivot", pivot]
+    if zoom:
+        args += ["--zoom", f"{zoom:g}"]
     # models moved since the board was saved: render a relinked copy (in a
     # temp dir beside the output), never the board file itself
     text, relinked = model_relink(pcb, renv)

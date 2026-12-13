@@ -24,7 +24,10 @@ T6 additions:
    paths outside the workspace are listed in commit_result.excluded_dirty.
  - drc gates with drc_options.require_fresh_fills (drc_routed) refuse a
    stale-fill board with exit 2 instead of grading ~375 phantom zone
-   clearance errors (LEARNINGS 2026-07-29, hand-run KRT board).
+   clearance errors (LEARNINGS 2026-07-29, hand-run KRT board). On a fresh
+   board they also list its stale PATCH_<net> zones (#1424): one that fills
+   nothing is a warning drc_routed fails on, one that holds no via of its
+   net is info; each names the zone_patch --remove that takes it.
  - an erc gate on a schematic reports pin_types: how many pins of its
    multi-pin symbols carry an electrical type, and the symbols with none. With
    every pin passive (lib_pin_types with no datasheet extracts) the result
@@ -111,6 +114,16 @@ gate reports on disk and `gates: {}` in state.json):
  - a REQUESTED-but-failed record is an operational error (exit 2), exactly
    like a requested-but-failed commit: a caller keying on exit 0 must not
    believe the evidence was preserved when it was not.
+
+#857: --summary prints a short text summary to stdout in place of the JSON
+(which still goes to --out when given), so a board needs no drc.sh of its
+own. The first line gives the status and the failing count by check. Next
+comes the origin positions are measured from: the top-left of the input
+board's Edge.Cuts outline, the corner board_init reports as outline_origin.
+Then each failing non-silk finding gets one line: check, net, refs, its
+position from that origin, and the item messages. Silk findings are counted
+but not listed; a pos-less finding prints "pos ?". Waived findings are only
+counted. Exit codes are unchanged.
 """
 from __future__ import annotations
 
@@ -139,7 +152,7 @@ DEFAULT_GATES = (Path(__file__).resolve().parent.parent
 # "producing script identity" - a place report must not grade a dfm gate).
 EXPECTED_SCRIPT = {"erc": "kc", "drc": "kc", "verify": "verify_all",
                    "place": "place_metrics", "dfm": "dfm_check",
-                   "sim": "sim_run"}
+                   "sim": "sim_run", "sim_due": "sim_due"}
 
 MAX_REPORT_AGE_H = 24.0
 
@@ -164,6 +177,10 @@ def validate_report(gate_name: str, gate: dict, report,
 
     if not isinstance(report, dict):
         bad("not a JSON object")
+    if report.get("script") == "gate" and "report_schema" not in report:
+        bad("this is a gate.py result, not the tool's report - write the "
+            "report with the tool itself (verify_all --strict / dfm_check "
+            "--strict for the release reports) and pass that")
     if report.get("report_schema") != checklib.REPORT_SCHEMA:
         bad(f"report_schema {report.get('report_schema')!r} (expected "
             f"{checklib.REPORT_SCHEMA}) - regenerate with the current tools")
@@ -254,6 +271,9 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
         return run_dfm(input_file, strict=strict)
     if tool == "sim":
         return run_sim(input_file)
+    if tool == "sim_due":
+        import sim_due  # noqa: E402  (sibling script)
+        return sim_due.check(input_file)
     if tool == "drc":
         opts = gate.get("drc_options") or {}
         if opts.get("require_fresh_fills"):
@@ -262,22 +282,85 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
             # Preflight runs BEFORE kicad-cli resolution so the refusal is
             # deterministic. Gates never mutate the board: no refill/save.
             from lib import geom  # noqa: E402
+            bg = geom.load_board(input_file)
             try:
-                geom.load_board(input_file).assert_fresh()
+                bg.assert_fresh()
             except geom.StaleFillError as exc:
                 raise RuntimeError(
                     "zone fills are stale - refill via kc.py drc "
                     f"--refill --save-board, then re-gate ({exc})") from exc
         cli = kc.resolve_cli()
-        return kc.run_drc(cli, input_file,
-                          parity=bool(opts.get("parity")),
-                          all_track_errors=bool(opts.get("all_track_errors")))
+        rep = kc.run_drc(cli, input_file,
+                         parity=bool(opts.get("parity")),
+                         all_track_errors=bool(opts.get("all_track_errors")))
+        if opts.get("require_fresh_fills"):
+            extra = patch_findings(bg)
+            if extra:
+                rep["violations"] = list(rep.get("violations", [])) + extra
+                rep["counts"] = kc.summarize(rep["violations"])
+        return rep
     cli = kc.resolve_cli()
     if tool == "erc":
         return kc.run_erc(cli, input_file)
     raise RuntimeError(
-        "gate tool must be 'erc', 'drc', 'verify', 'place', 'dfm' or 'sim', "
+        "gate tool must be 'erc', 'drc', 'verify', 'place', 'dfm', 'sim' or "
+        "'sim_due', "
         f"got {tool!r}")
+
+
+def patch_findings(bg) -> list[dict]:
+    """The stale PATCH_<net> zones of a fresh board (geom.stale_patches,
+    #1424) as findings beside its DRC's. One that fills nothing after the
+    refill is a warning (drc_routed fails on it): zone_patch never writes
+    one, so it is left over. One that holds no via of its net but fills is
+    info only: a rip may have left it (route_edit names that at edit time,
+    #1145), but a corridor strip joins pads with no via by design."""
+    from lib import checklib  # noqa: E402
+    out = []
+    for p in bg.stale_patches():
+        where = f"{p['name']} {p['uuid'] or '(no uuid)'}"
+        fix = (f"zone_patch --pcb B --net {p['net']} --layer {{ly}} "
+               f"--region {p['box']} --remove")
+        if p["empty"]:
+            ly = p["empty"][0]
+            out.append(checklib.violation(
+                "stale_patch", "warning", p["at"], ly, p["net"], [],
+                f"{where} fills nothing on {', '.join(p['empty'])} after a "
+                f"refill: left over, remove it ({fix.format(ly=ly)})",
+                "gate", zone=p["uuid"], no_via=p["no_via"]))
+        elif p["no_via"]:
+            ly = p["layers"][0] if p["layers"] else None
+            out.append(checklib.violation(
+                "patch_no_via", "info", p["at"], ly, p["net"], [],
+                f"{where} holds no via of {p['net']}: a via rip may have "
+                f"left it (then {fix.format(ly=ly)}); a strip that joins "
+                f"pads needs none", "gate", zone=p["uuid"]))
+    return out
+
+
+def dfm_vendor(board: Path) -> tuple[str | None, str]:
+    """(vendor id, where it came from) for the dfm stage's minimums: the
+    workspace's chosen vendor (state.json "vendor", from `vendor choose`),
+    else the fab of the stackups.yaml build the board's (stackup) block is,
+    else (None, "default"): JLC's, the pipeline's default. JLC, chosen or
+    matched, is None too, so its run is the default one."""
+    from lib import ledgerlib
+    vid, src = ledgerlib.chosen_vendor(board.parent.parent), "state.json"
+    if not vid:
+        # top-level names, as check_vias imports geom: one GeomError class
+        lib = str(Path(__file__).resolve().parent / "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import geom  # noqa: E402
+        import viastub  # noqa: E402
+        try:
+            vid, known = viastub.board_vendor(geom.load_board(board).stackup)
+        except (geom.GeomError, OSError, ValueError):
+            vid, known = None, False
+        vid, src = (vid, "stackup") if known else (None, "default")
+    if not vid or vid == "jlcpcb":
+        return None, src if vid else "default"
+    return vid, src
 
 
 def run_dfm(board: Path, strict: bool = False) -> dict:
@@ -286,12 +369,17 @@ def run_dfm(board: Path, strict: bool = False) -> dict:
     (pipeline convention) is the CPL-polarity oracle, and parts.json - beside
     the board or in the workspace's parts/ - drives the BOM-completeness and
     CPL-placement legs, the latter on the workspace's fab/CPL.csv and
-    fab/cpl_visual.json when they exist. strict (U2/C7): a
+    fab/cpl_visual.json when they exist. The minimums are the board's fab's
+    (dfm_vendor: the chosen vendor, else its stackup's), JLC's by default;
+    the payload's vendor_from says which. strict (U2/C7): a
     sub-check that could not run (open outline, no netlist, no parts.json)
     is a coverage failure -> the payload comes back status error and the
     gate refuses instead of grading the partial report."""
     import dfm_check  # noqa: E402  (sibling script)
     kwargs: dict = {"strict": strict}
+    vendor, vendor_from = dfm_vendor(board)
+    if vendor:
+        kwargs["vendor"] = vendor
     sch = board.with_suffix(".kicad_sch")
     if sch.exists():
         kwargs["schematic"] = sch
@@ -310,6 +398,8 @@ def run_dfm(board: Path, strict: bool = False) -> dict:
     payload = dfm_check.run(board, **kwargs)
     if payload.get("status") == "error":
         raise RuntimeError(f"dfm could not run: {payload.get('error')}")
+    payload["vendor"] = vendor or "jlcpcb"
+    payload["vendor_from"] = vendor_from
     return payload
 
 
@@ -335,11 +425,13 @@ def run_verify(board: Path, strict: bool = False) -> dict:
         argv = ["--pcb", str(board), "--reports-dir", str(reports)]
         if strict:
             argv.append("--strict")
-        for fname, flag in (("constraints.json", "--constraints"),
-                            ("decoupling.json", "--decoupling")):
-            f = board.parent / fname
-            if f.exists():
-                argv += [flag, str(f)]
+        # a state_snapshots/ copy walks up to its board's constraints.json
+        cons = checklib.find_constraints(board)
+        if cons is not None:
+            argv += ["--constraints", str(cons)]
+        f = board.parent / "decoupling.json"
+        if f.exists():
+            argv += ["--decoupling", str(f)]
         summary, _ = verify_all.run(argv)
     finally:
         shutil.rmtree(reports, ignore_errors=True)
@@ -449,6 +541,16 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     fail_sev = set(gate.get("fail_severities") or ["error"])
     max_count = int(gate.get("max_count", 0))
     violations = report.get("violations", [])
+    # ignore_sources (#1649): a report section this gate does not grade. The
+    # P6 interim drc gate ignores "unconnected": a placed-unrouted board's
+    # missing connections are KiCad errors by default (no rules file sets
+    # them lower), and drc_routed is the gate that counts them. Ignored
+    # findings are neither failing nor below the bar: they are counted
+    # per source in `ignored`, so a pass still says how many there were.
+    skip = set(gate.get("ignore_sources") or [])
+    ignored = [v for v in violations if v.get("source") in skip]
+    if skip:
+        violations = [v for v in violations if v.get("source") not in skip]
     failing = [v for v in violations if v.get("severity") in fail_sev]
     waived = []
     invalid_waivers = []
@@ -508,6 +610,12 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     # doesn't swamp the result; warnings_count is always the full number.
     below = [v for v in violations if v.get("severity") not in fail_sev]
     result["warnings_count"] = len(below)
+    if skip:
+        by_src: dict = {}
+        for v in ignored:
+            by_src[v.get("source")] = by_src.get(v.get("source"), 0) + 1
+        result["ignored_count"] = len(ignored)
+        result["ignored"] = by_src
     result["warnings"] = below[:WARNINGS_CAP]
     if len(below) > WARNINGS_CAP:
         result["warnings_truncated"] = True
@@ -739,6 +847,87 @@ def git_commit_on_pass(msg: str, cwd: Path,
             **extras}
 
 
+SUMMARY_MSG_CHARS = 60
+
+
+def summary_origin(input_file: Path | None) -> tuple[list[float] | None, str]:
+    """(origin, where it came from) for --summary positions (#857).
+
+    The top-left of the input board's Edge.Cuts outline - the corner
+    board_init reports as outline_origin - so a position reads as "from the
+    board's corner". No outline (a schematic, a board without Edge.Cuts) ->
+    (None, why): positions stay absolute and the summary says so.
+    """
+    if input_file is None or Path(input_file).suffix != ".kicad_pcb":
+        return None, "absolute (no board input)"
+    try:
+        from board_init import outline_origin  # sibling script
+        o = outline_origin(Path(input_file))
+    except Exception as exc:  # noqa: BLE001 - said in the summary, not hidden
+        return None, f"absolute (outline unreadable: {type(exc).__name__})"
+    if o is None:
+        return None, "absolute (no Edge.Cuts outline)"
+    return o, f"from the Edge.Cuts outline's top-left ({o[0]:g}, {o[1]:g})"
+
+
+def _is_silk(check) -> bool:
+    return str(check or "").startswith("silk")
+
+
+def summary_lines(result: dict, origin: list[float] | None,
+                  origin_note: str) -> list[str]:
+    """The --summary text (#857): what pinned lite-main's drc.sh printed.
+
+    Line 1: gate, status, failing count, and the count by check (silk
+    included). Line 2: what positions are measured from. Then one line per
+    failing non-silk finding: check, net, refs, position, item messages
+    (each cut to SUMMARY_MSG_CHARS). A last line counts the silk findings
+    left unlisted and the waived ones, when there are any.
+    """
+    failing = [v for v in result.get("failing") or [] if isinstance(v, dict)]
+    by_check: dict[str, int] = {}
+    for v in failing:
+        k = str(v.get("check"))
+        by_check[k] = by_check.get(k, 0) + 1
+    counts = ", ".join(f"{k} {n}" for k, n in
+                       sorted(by_check.items(), key=lambda kv: (-kv[1], kv[0])))
+    head = (f"{result.get('gate')}: {str(result.get('status')).upper()}, "
+            f"{result.get('failing_count', len(failing))} failing")
+    lines = [head + (f" ({counts})" if counts else "")]
+    lines.append(f"positions: {origin_note}")
+    silk = 0
+    for v in failing:
+        if _is_silk(v.get("check")):
+            silk += 1
+            continue
+        p = v.get("pos")
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            x, y = float(p[0]), float(p[1])
+            if origin is not None:
+                x, y = x - origin[0], y - origin[1]
+            where = f"({x:.2f}, {y:.2f})"
+        else:
+            where = "pos ?"
+        refs = ",".join(str(r) for r in v.get("refs") or []) or "-"
+        msgs = [str(i.get("msg") or "")[:SUMMARY_MSG_CHARS]
+                for i in v.get("items") or [] if isinstance(i, dict)]
+        if not msgs and v.get("msg"):
+            msgs = [str(v["msg"])[:SUMMARY_MSG_CHARS]]
+        lines.append(f"  {v.get('check')}  net {v.get('net') or '-'}  "
+                     f"refs {refs}  at {where}  | " + " | ".join(msgs))
+    tail = []
+    if silk:
+        tail.append(f"{silk} silk finding{'s' * (silk != 1)} not listed")
+    nw = result.get("waived_count") or 0
+    if nw:
+        tail.append(f"{nw} waived")
+    for src, k in sorted((result.get("ignored") or {}).items()):
+        tail.append(f"{k} {src} not graded by this gate")
+    if tail:
+        lines.append("  (" + "; ".join(tail) + ")")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -768,6 +957,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="evaluate only - do not record the result in "
                          "state.json")
     ap.add_argument("--list", action="store_true", help="list gates and exit")
+    ap.add_argument("--summary", action="store_true",
+                    help="print a short text summary to stdout instead of the "
+                         "JSON (still written to --out): status, failing "
+                         "count by check, and one line per non-silk finding "
+                         "with its position from the board outline's "
+                         "top-left (#857)")
     args = ap.parse_args(argv)
 
     try:
@@ -846,14 +1041,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text, encoding="utf-8")
-    else:
+    if args.summary:
+        origin, note = summary_origin(eff_input)
+        print("\n".join(summary_lines(result, origin, note)))
+    elif not args.out:
         print(text)
 
     # one-line human summary to stderr; stdout stays pure JSON
     n = result.get("failing_count", 0)
     print(f"gate {args.gate}: {result['status'].upper()} "
           f"({n} failing, {result.get('warnings_count', 0)} below the bar"
-          f" / {result['counts'].get('total', 0)} total)",
+          + (f", {result['ignored_count']} not graded"
+             if result.get("ignored_count") else "")
+          + f" / {result['counts'].get('total', 0)} total)",
           file=sys.stderr)
     for w in result.get("warnings", []):
         print(f"gate {args.gate}: warning: {w}", file=sys.stderr)

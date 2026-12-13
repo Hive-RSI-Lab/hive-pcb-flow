@@ -116,11 +116,11 @@ The maze (`route_finish --no-rip-board`) then runs on the same boards, frozen in
 | part | nets | routed | left unrouted | DRC errors | run time on the loaded tower |
 |---|---|---|---|---|---|
 | TFBGA-54 | 54 | 54, 100 % | 0 | 0 | 2 min |
-| WLCSP-49 | 49 | 42, 85.7 % | 7 | 0 | 9 min, one run |
-| FBGA-153 | 153 | 91, 59.5 % | 62 | 0 | 55 min, one run |
+| WLCSP-49 | 49 | 46, 93.9 % | 3 | 0 | 9 min, one run |
+| FBGA-153 | 153 | 111, 72.5 % | 42 | 0 | 55 min, one run |
 
 The maze keeps a pass only if it helps, so what it leaves is unrouted, not a
-violation in copper. WLCSP-49's 7 and FBGA-153's 62 are work for the escape or
+violation in copper. WLCSP-49's 3 and FBGA-153's 42 are work for the escape or
 the router. On an HDI build a net starts at the floor width unless a rule sizes
 it, inner layers cost the same as F and B, and each open stub tip keeps a short
 corridor (`EXIT_MM`) that other nets stay out of until its own net has run or

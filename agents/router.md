@@ -21,7 +21,9 @@ rules as routing constraints; cite the record id when you apply one.
 ## Steps
 0. Keep-outs, then zones: `scripts/keepout_gen.py --pcb <board>` draws a
    copper rule area (no tracks, vias or pours) for every
-   `placement.keepouts` entry with `"copper": true` (an antenna); then
+   `placement.keepouts` entry with `"copper": true` (an antenna), and
+   with `--edge-band W` (or `placement.edge_band_mm`) a band W mm wide
+   along the board edge where no track or via goes; then
    `scripts/planes_gen.py --pcb <board>` (defaults: 2L B.Cu
    GND; 4L In1 GND + In2 dominant power; every high_speed reference is
    guaranteed a plane; idempotent re-runs are safe). A 5 A rail into
@@ -49,6 +51,13 @@ rules as routing constraints; cite the record id when you apply one.
    (`left_for_routers`) are ordinary route_critical / route_auto work; a
    0.5 mm field that fails the budget needs via-in-pad or HDI, which is
    a fab decision for the person, not a script to write.
+   Power first: before the fan-out, route_escape vias every power pad that
+   has an inner plane (`stitch_vias --nets power --pads-only`, BGA balls
+   left to the fan-out), so the escape routes around the plane vias rather
+   than taking their spots; `--no-power-first` skips it, and a via that
+   adds a DRC fault is dropped (`power_first` in the report). A board
+   with no BGA runs `scripts/stitch_vias.py --pcb <board> --nets power
+   --pads-only` itself before route_critical, for the same reason.
    Escape budget at 0.8 mm pitch: the limits that bind are the board's
    `.kicad_dru` (the `aiee_bga_escape_*` clearance, hole-to-hole edge to
    edge), not the fab floors. With hole-to-hole 0.5 mm the vias must sit on
@@ -79,13 +88,19 @@ rules as routing constraints; cite the record id when you apply one.
    `--fence-net` for RF fences at the constraint's pitch).
 3. `scripts/route_auto.py --pcb <board>` - refill -> DSN export (with the
    board's hole rules: vias kept min_hole_to_hole apart, NPTH holes kept
-   out by their hole/edge clearance) -> the
+   out by their hole/edge clearance, a keepout band along every board edge
+   as wide as min_copper_edge_clearance, and each net's DRU inner-layer
+   bans as its class's `use_layer`, `dsn_track_bans`) -> the
    Freerouting ladder (deterministic flags, per-rung timeouts, wedge
    detection) -> best-SES import -> refill -> DRC -> KRT finish/fallback
    (LQFP fan-outs FR cannot do; sliver-via and hole_to_hole rip; kept only
    if DRC strictly improves; its under-width tracks on power nets are
-   stripped) -> route_finish's maze pass for what is still unconnected.
-   Read facts: completion, rungs, krt_finish, maze_finish, dsn_hole_rules.
+   stripped; nets a filled zone carries are left out, `krt_finish.
+   plane_nets_left`, for the maze pass and stitch_vias to join with vias,
+   unless `--finish-plane-nets`) -> route_finish's maze pass for what is
+   still unconnected. Read facts: completion, rungs, krt_finish,
+   maze_finish, dsn_hole_rules, ses_import_check (nets the SES import
+   dropped although Freerouting reported them routed).
    On a dense board pass `--tries 3`: it keeps the best of three
    differently ordered routes by DRC (facts graded, variance).
    Anything left unconnected after that: `scripts/route_finish.py --pcb
@@ -221,7 +236,9 @@ rules as routing constraints; cite the record id when you apply one.
 6. Gate: `scripts/gate.py --gate drc_routed kicad/<board>.kicad_pcb` -
    exit 0 (parity + all track errors, err+warn zero). Check the exit code,
    not just the report: a wrong board path exits 2 before any check runs
-   and leaves the previous report on disk.
+   and leaves the previous report on disk. Add `--summary --out
+   reports/drc_routed-gate.json` to read the findings as one line each,
+   with positions from the board outline's top-left, and keep the JSON.
 
 ## When nets remain unrouted
 - route_auto already ladders retries. If its facts carry
@@ -257,7 +274,9 @@ rules as routing constraints; cite the record id when you apply one.
   `{"op": "rip", "net": "VBUS", "pads": ["J1"]}`), `add_path` (a polyline),
   `renet` (copper that touches no pad) and `rename_net` (board-wide, routed
   copper included), `set_width` (the selected tracks, in place),
-  `move_via` (drags its tracks along), `join_end` (a free track end to the
+  `move_via` (drags its tracks along), `set_end` (the straight track ends at
+  a point go to another, uuids kept: shorten a track without a rip),
+  `join_end` (a free track end to the
   nearest same-net anchor) and `copy_from` (a selector's copper from an
   older copy of the board: rip it, then copy it back). `--refill` refills
   zones on the staged copy before the swap; use it after any edit that
@@ -282,27 +301,30 @@ rules as routing constraints; cite the record id when you apply one.
   still has a reachable escape (rf-de-20m's OUTL wrap left a 0.138 mm corridor
   and made two nets unroutable on F.Cu).
 - Freerouting's own success signal is untrusted - only kicad-cli DRC gates.
-- Several routes at once on one machine: `build_fr_cmd` starts the JVM with
-  no heap flags, so each takes Java's default maximum heap (a quarter of RAM).
-  On a 32 GB machine large boards grew from about 0.5 GB to 2-3 GB each within
-  10-25 minutes, three at once held about 13 GB, and the memory gate admitted
-  more jobs on what they held early. `-XX:+UseSerialGC` roughly halved the
-  peak on one board, and `-Xmx2000m` held routes that ran without a heap
-  failure (a too-small cap shows as `java.lang.OutOfMemoryError` and exit 3).
-  Neither is measured on a finished large-board route against the default,
-  so cap the heap per board if you share the machine (issue #897).
+- Several routes at once on one machine: with no heap flags each JVM takes
+  Java's default maximum heap (a quarter of RAM), and on a 32 GB machine three
+  large boards at once held about 13 GB. `build_fr_cmd` now passes `-Xmx` at
+  half the job's memory budget (cgroup memory.max/high, else RAM), clamped to
+  512-4096 MB, with `-XX:+ExitOnOutOfMemoryError`; a route out of heap stops
+  with an error naming it. `HWDE_FR_HEAP_MB=N` sets the heap, `0` leaves
+  Java's default (issue #897).
 - Many KiCad SWIG scripts started at once under `xvfb-run -a`: some fail at
   once with `wxEntryStart failed`. An X server resets when its last client
-  leaves, and a client connecting during the reset fails. Adding `-noreset`
-  to the server args took 30 parallel starts from 24 of 180 failing to 0 of
-  180 (`bin/pcb-flow`'s `x()` doesn't pass it yet: issue #898). A rarer
-  `Authorization required` (about 4% at 30 at once) remains either way.
+  leaves, and a client connecting during the reset fails. `-noreset` in the
+  server args took 30 parallel starts from 24 of 180 failing to 0 of 180;
+  `bin/pcb-flow`'s `x()` and benchcorpus pass it (issue #898). The rarer
+  `Authorization required` was `xvfb-run -a` itself: starts at once take the
+  same display, and after 10 lost tries it runs the script anyway, on another
+  run's server. `x()` now starts its own Xvfb with `-displayfd`
+  (`bin/xvfb-private`), and benchcorpus does the same: 0 of 390 at 30-60 at
+  once, against 23 of 150 before (issue #1037).
 - An edit chain you replay from a base board (ops files or specs applied in
   order) must never remove copper by uuid or uuid prefix: rip by net, layer
   and endpoints (or a via's `at`) instead. KiCad gives every track a script
   creates a fresh uuid on each run, so a later step that removes an earlier
   step's track by uuid matches nothing on a clean rebuild. route_edit treats
-  an absent removal as a no-op, so the run stays quiet. On a radar board this
+  an absent removal as a no-op (it lists it as "absent" and exits 0), so the
+  run stays quiet. On a radar board this
   left a 3V3 track in place and shorted it to a GND pad (DRC 0 -> 3 errors),
   and it only showed when the whole chain was replayed from the base: replays
   on the session's own intermediate board kept the old uuid and looked clean.
@@ -313,6 +335,31 @@ rules as routing constraints; cite the record id when you apply one.
   confirm the orchestrator did). Board copies kept for the design doc go in
   `routing/` named `pre-<step>.kicad_pcb` / `post-<step>.kicad_pcb` (hyphen:
   report_gen renders them; `pre_`/`post_` is only read for old workspaces).
+
+## Traps found on boards (2026-08 to 2026-10 runs)
+
+- A 0.5 mm FFC pin can be boxed in by its neighbours' fan-out (SDA trapped between SCL and INT after Freerouting). Rip the neighbour and route both with a small grid A* or `route_edit`; the resulting B.Cu tracks can split the GND pour into islands, which a second GND pour on the other layer rejoins.
+- A zone's default pad connection is thermal relief. In a tight corridor the gaps from the pad and its neighbour overlap and no fill forms: `starved_thermal` plus a real `unconnected_items` (a pad on its own pour island while the layer reports a healthy "2 islands"). Re-pour with `"connect": "solid"` in a planes sidecar entry. A pad geometry-capped at one spoke also clears with a short same-net track from the pad into open fill, before any zone edit. A 3 A pour needs solid pads.
+- Read pad extents from `geom.pads_of().poly.bounds`, never from the raw `(size w h)`: the pad carries its own rotation, and `route_edit` accepts an op that misses its pad by 1.3 mm (the error shows up later as `unconnected_items` and `track_dangling` naming a track by length). Assert every `add_track` endpoint is covered by the target pad's `poly` before emitting ops.
+- Freerouting 2.2.4 can die with `StackOverflowError` in `PolylineTrace.combine` while reading the DSN (KRT guide-wire wedge). Zero pass lines on every rung means the ladder is dead, not slow.
+- Freerouting ignores a declared power pour band (it routes signals across the zone, splitting it, and under connectors) and leaves GND to pours it cannot see. On a small board hand-route the few signals with `route_edit`; route GND as a net first and pour afterwards.
+- `fr_completion` is Freerouting's own count; `completion` is the board's. When the SES import drops connections, `ses_import_check.dropped_nets` names them: trust `completion`.
+- A `placement_adjust_request` naming nets that are plane-carried by design is premature on the 2-layer chain: `stitch_vias` and `plane_repair` run later and own them. Finish the chain, then judge the request.
+- `plane_repair` unrestricted can join pours through a connector body (shorting items, NPTH hole clearance) and still exit 0 `pass`. Snapshot first; only kicad-cli DRC counts. Restore and restrict.
+- `stitch_vias` can miss pads already connected through a multi-segment track to an existing via. Run DRC straight after it and remove the redundant vias.
+- `check_current` charges every transition via with the whole net's current and clusters barrels by distance (two vias 1.99 mm apart read as one, two 4.88 mm apart as two). On a plane-fed rail with through-hole terminals the load return never crosses those vias; the "per-cluster current unattributed" advisory is not a reason to double them or to give up deliberate redundancy.
+- `check_return_path --verify-fill` dies with `StaleFillError` when there is no `.kicad_dru`: it refills through KiCad, there is no independent fill model to disagree. Create the DRU. A layer-change crossing is only cleared when the centerline does not cross the excised disk (`item_radius` + 0.65 mm) around a single via; shortening it does not help.
+- A driven guard ring is a `planes_gen` zone with `connect: solid` on the guarding net (the buffer output). Its leakage is set by what is inside the ring: a pin that starts inside it cannot be intercepted, and the fix can be re-routing the guarded net.
+- `route_critical --only diff` can report `pass` while routing nothing: a Kelvin sense pair whose far end is a net-tie pad loses that pad as an unmatched stub, the net is left with one pad, and KRT's `already_routed` counts as success. Read `diffpair_facts[].routed` and the board's unconnected count, not the status.
+- `route_critical --only power` can time out at 600, 1500 and 1800 s on a loaded box for a 16-net, 10 A pass. Split it with `--only` and raise `--timeout-s`, or put the high-current nets in as `planes_gen` region pours (`region` plus `"connect": "solid"`) tied F.Cu to B.Cu with `stitch_vias` area vias: for 10 A that is the better copper anyway. `stitch_vias --nets GND` then rolls back on its own post-apply verify when its grid lands vias in foreign pads (power-FET drain tabs): `--dry-run`, drop every via within 0.42 mm of a foreign pad's bbox, apply the rest with `route_edit`, one net per call.
+- `route_critical --out-report` into a missing directory crashes after the board is already written (no JSON, nonzero exit on a good run). `mkdir` the report directory first.
+- A pad-to-pad zone connection per pad has no scripted route (`planes_gen` is zone-wide; `route_edit` only tracks and vias): a hand-soldered through-hole pin in a solid pour needs a hand edit and a note.
+- A style fix-up pass run after a clean DRC (a board's own `style_fix` script) brought back clearance errors in copper it hadn't touched. Run DRC again after any such pass.
+- After a pad resize the zone fill is stale, and DRC reports errors that aren't there until the zones are refilled. Refill before you read DRC.
+- KiCad's "dangling" flag includes a track end that only overlaps same-net copper, so deleting every flagged item can cut real connections. Read `route_auto`'s `track_dangling` warnings one by one before any cleanup.
+- `route_cleanup`'s general pass broke connectivity on one board, where `--snap-only --dejog` was safe. Snapshot first and check the unconnected count after it.
+- A DRC exception with `--severity ignore` hides a courtyard overlap from DRC only: the place gate has its own courtyard check and still fails. Fix the overlap.
+- On `JLC04162H-7628A` (see `reference/stackups.yaml`) In2's nearest plane is B.Cu (0.428 mm of prepreg), not In1 (0.55 mm of core). An impedance read that takes In1 as In2's reference is wrong; read the reference from the stack, not from the layer order.
 
 ## Output contract (end your final message with exactly this block)
 FILES: <board + route/ artifacts>

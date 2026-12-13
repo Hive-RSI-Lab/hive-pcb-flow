@@ -2853,11 +2853,26 @@
    ],
    "pos": [
     109.501,
-    163.796
+    163.621
    ],
    "kind": "antenna_copper",
    "verdict": "real",
-   "reason": "measured against Espressif's antenna layout rules for the WROOM-02"
+   "reason": "measured against Espressif's antenna layout rules for the WROOM-02 (#1188: position moved with the datasheet's 18 x 6 mm antenna area on the 20 mm module, 0.25 mm in from the 20.5 mm courtyard)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_antenna",
+   "net": "Net-(D3-K)",
+   "refs": [
+    "U1"
+   ],
+   "pos": [
+    109.598,
+    162.652
+   ],
+   "kind": "antenna_copper",
+   "verdict": "real",
+   "reason": "measured against the WROOM-02 datasheet's 18 x 6 mm antenna area (#1188): a 0.1 mm2 B.Cu piece of the D3 cathode net 6 mm in from the module's antenna end, inside the courtyard beside the antenna"
   },
   {
    "gate": "verify",
@@ -2961,11 +2976,11 @@
    ],
    "pos": [
     100.0,
-    168.75
+    168.5
    ],
    "kind": "antenna_inboard",
    "verdict": "real",
-   "reason": "measured against Espressif's antenna layout rules for the WROOM-02"
+   "reason": "measured against Espressif's antenna layout rules for the WROOM-02 (#1188: position moved with the datasheet's 18 x 6 mm antenna area on the 20 mm module, 0.25 mm in from the 20.5 mm courtyard)"
   },
   {
    "gate": "verify",
@@ -2976,11 +2991,11 @@
    ],
    "pos": [
     100.0,
-    165.8
+    165.5
    ],
    "kind": "antenna_side_clearance",
    "verdict": "real",
-   "reason": "measured against Espressif's antenna layout rules for the WROOM-02"
+   "reason": "measured against Espressif's antenna layout rules for the WROOM-02 (#1188: position moved with the datasheet's 18 x 6 mm antenna area on the 20 mm module, 0.25 mm in from the 20.5 mm courtyard)"
   },
   {
    "gate": "verify",
@@ -3025,18 +3040,6 @@
    "kind": "ep_paste_high",
    "verdict": "real",
    "reason": "measured against the footprint's exposed pad, paste and vias (IPC-7093 coverage)"
-  },
-  {
-   "gate": "verify",
-   "check": "check_straps",
-   "net": null,
-   "refs": [
-    "U1"
-   ],
-   "pos": null,
-   "kind": "no_netlist",
-   "verdict": "false",
-   "reason": "the score doesn't export the schematic netlist check_straps needs, so it can't judge the straps (hwde's gap)"
   },
   {
    "gate": "dfm",
@@ -3295,8 +3298,8 @@
     143.91
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3308,8 +3311,8 @@
     144.003
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3321,8 +3324,8 @@
     44.214
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3334,8 +3337,8 @@
     69.18
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3347,8 +3350,8 @@
     70.138
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3360,8 +3363,8 @@
     72.362
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3373,8 +3376,8 @@
     136.929
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3386,8 +3389,8 @@
     137.11
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3399,8 +3402,8 @@
     139.84
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3412,8 +3415,8 @@
     150.799
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3425,8 +3428,8 @@
     153.76
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3438,8 +3441,8 @@
     154.259
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3539,8 +3542,8 @@
     142.248
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3552,8 +3555,8 @@
     64.695
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3565,8 +3568,8 @@
     63.105
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3578,8 +3581,8 @@
     61.515
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3591,8 +3594,8 @@
     59.925
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3604,8 +3607,8 @@
     58.335
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3617,8 +3620,8 @@
     56.745
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3630,8 +3633,8 @@
     55.156
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3643,8 +3646,8 @@
     53.566
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3656,8 +3659,8 @@
     45.619
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3669,8 +3672,8 @@
     47.209
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3682,8 +3685,8 @@
     48.799
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3695,8 +3698,8 @@
     50.389
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3708,8 +3711,8 @@
     51.979
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3721,8 +3724,8 @@
     53.569
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3734,8 +3737,8 @@
     55.158
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3747,8 +3750,8 @@
     56.748
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3773,8 +3776,8 @@
     71.477
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3786,8 +3789,8 @@
     69.052
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3799,8 +3802,8 @@
     71.023
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3812,8 +3815,8 @@
     73.448
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3825,8 +3828,8 @@
     151.438
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3838,8 +3841,8 @@
     150.299
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3851,8 +3854,8 @@
     153.62
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -3864,8 +3867,8 @@
     154.759
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "verify",
@@ -3881,19 +3884,6 @@
    ],
    "verdict": "real",
    "reason": "erratum: the BOM part for Rfbb1 is an 0402 (C844504) on an 0603 footprint",
-   "source": "https://github.com/justbuchanan/oasis/blob/3462f162f80e11c78705218441af37639d87bfdc/pcb/fabricated-boards/v0.2/errata.md"
-  },
-  {
-   "gate": "verify",
-   "check": "cpl_verify",
-   "kind": "cpl_rotation",
-   "net": null,
-   "refs": [
-    "mister1"
-   ],
-   "pos": null,
-   "verdict": "real",
-   "reason": "erratum: mister1 is placed 180 deg off in the JLC CPL from the KiCad layout",
    "source": "https://github.com/justbuchanan/oasis/blob/3462f162f80e11c78705218441af37639d87bfdc/pcb/fabricated-boards/v0.2/errata.md"
   },
   {
@@ -3930,10 +3920,267 @@
    "refs": [
     "J1"
    ],
-   "pos": null,
+   "pos": [
+    125.206,
+    48.319
+   ],
    "verdict": "real",
    "reason": "erratum: the power input (J1) holes are too big",
    "source": "https://github.com/justbuchanan/oasis/blob/3462f162f80e11c78705218441af37639d87bfdc/pcb/fabricated-boards/v0.2/errata.md"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [
+    "L3"
+   ],
+   "pos": null,
+   "kind": "cpl_no_model",
+   "verdict": "false",
+   "reason": "EasyEDA has no footprint model for L3's part (C844983, Vishay IHLP-2020 10uH; fetched 2026-11-13, no data): the check can't judge it, which says nothing of the board"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [
+    "mister1"
+   ],
+   "pos": null,
+   "kind": "cpl_rotation",
+   "verdict": "real",
+   "reason": "erratum: mister1 is placed 180 deg off in the JLC CPL from the KiCad layout (the designer had JLC support turn it before assembly)",
+   "source": "https://github.com/justbuchanan/oasis/blob/3462f162f80e11c78705218441af37639d87bfdc/pcb/fabricated-boards/v0.2/errata.md"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [
+    "PS1"
+   ],
+   "pos": null,
+   "kind": "cpl_rotation",
+   "verdict": "real",
+   "reason": "the shipped CPL gives PS1 its KiCad rotation (308.75) with no correction; the LCSC model (C17353291, SMD-12 module) is drawn with its pin rows 90 deg from the footprint's, so at 308.75 its pins land across the pads, not on them: the file is wrong for it. Not in the errata: the board works, so JLC's engineers turned it in their review (mister1 they missed until the designer asked)",
+   "source": "https://github.com/justbuchanan/oasis/blob/3462f162f80e11c78705218441af37639d87bfdc/pcb/fabricated-boards/v0.2/positions.csv"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [
+    "U4"
+   ],
+   "pos": null,
+   "kind": "cpl_rotation",
+   "verdict": "real",
+   "reason": "the shipped CPL gives bottom-side U4 (SHT30, C77361, DFN-8) 46 = 180 - 134 with no correction; the LCSC model's pad rows run 90 deg from the footprint's, so at 46 the part can't sit on its pads: the file is wrong for it. Not in the errata: the board works, so JLC's review turned it",
+   "source": "https://github.com/justbuchanan/oasis/blob/3462f162f80e11c78705218441af37639d87bfdc/pcb/fabricated-boards/v0.2/positions.csv"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [
+    "C4"
+   ],
+   "pos": null,
+   "kind": "cpl_bottom_preview",
+   "verdict": "false",
+   "reason": "an ask to confirm C4's bottom-side rotation in JLC's order preview, not a defect: C4 is an unkeyed 0805 cap the CPL places right either way round under the 180 - rotation convention, and the board was built and works"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [],
+   "pos": [
+    30.0,
+    30.0
+   ],
+   "kind": "both_sides_needs_panel",
+   "verdict": "false",
+   "reason": "oasis v0.2 was assembled by JLC from this CPL with parts on both sides (the errata: JLC flagged Rfbb1 and turned mister1 before assembly), with no fiducials on the board: JLC adds the rails and fiducials, so it is a cost note, not a defect (errata.md at the pinned commit)"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "kind": "cpl_fetch_failed",
+   "net": null,
+   "refs": [
+    "L3"
+   ],
+   "pos": null,
+   "verdict": "false",
+   "reason": "a rate-limited run can't ask EasyEDA for L3's model (C844983; every other part's model is pinned in fab/easyeda, and EasyEDA has none for this one): the check couldn't run, not a board fault"
+  },
+  {
+   "gate": "verify",
+   "check": "check_straps",
+   "kind": "reset_pull_offboard",
+   "net": "Net-(J3-Pin_5)",
+   "refs": [
+    "U1"
+   ],
+   "pos": [
+    108.75,
+    155.4
+   ],
+   "verdict": "real",
+   "reason": "GPIO6 (MTCK) is pulled up by the C3 from reset and reaches the experiment header J3.5 with nothing else holding it: anything wired to that header sees it high from power-on until firmware drives it (the minuet v3 erratum's fault; nothing is plugged in on the pinned board) (hwde #885: verify_all exports the schematic netlist; judged against the v0.2 schematic (J3 'unused pins accessible for experimentation'))"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [
+    "C1",
+    "mister"
+   ],
+   "pos": [
+    54.849,
+    126.501
+   ],
+   "kind": "dfm_net_short",
+   "verdict": "false",
+   "reason": "the 'nets' are one net under IPC-D-356's truncated and upper-cased names (MISTER1-PIN_1) vs Net-(mister1-Pin_1)); dfm reads the name change as a short"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/usb_dminus",
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    83.656,
+    162.864
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "micro-USB data at the receptacle with no ESD array"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/usb_dplus",
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    84.287,
+    163.021
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "micro-USB data at the receptacle with no ESD array"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_3)",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    52.329,
+    146.596
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_4)",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    54.156,
+    148.36
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_5)",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    55.983,
+    150.125
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_6)",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    57.811,
+    151.889
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
+  },
+  {
+   "gate": "verify",
+   "check": "check_fp_package",
+   "net": null,
+   "refs": [
+    "Rfbb1"
+   ],
+   "pos": [
+    158.15,
+    119.0
+   ],
+   "kind": "footprint_package_mismatch",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+18V",
+   "refs": [
+    "J1"
+   ],
+   "pos": [
+    133.115,
+    52.177
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "18 V input with 3 uF at the connector and the converter's bulk"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+3.3V",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    50.502,
+    144.831
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
   }
  ]
 }

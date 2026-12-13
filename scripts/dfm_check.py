@@ -10,7 +10,9 @@ disagreement instead of being invisible to a board-file-only checker.
 Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
 <layers>layer_<oz>oz):
 
-  copper   min_trace_width, min_clearance (gap between distinct copper
+  copper   min_trace_width (pour copper too: a neck of a zone narrower
+           than the floor over 2 floors or more, dfm_pour_width, #890),
+           min_clearance (gap between distinct copper
            islands - gerbers carry no nets, so "touching = one conductor",
            which is exactly what the fab's own DFM engine sees),
            min_copper_to_edge. The checks measure the gerbers alone; each
@@ -32,6 +34,11 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            ring, inward pad extension, hole centre on the outline, distance
            to other edges and corners, board size and thickness, and a
            plated hole the outline cuts without the castellated property
+  tombstone  check_tombstone.py over the BOARD file: an 0603-or-smaller
+           2-pad chip whose one end a plane (a pour on the pad, or a via
+           in the pad down to one) ties to far more copper than its other
+           (dfm_tombstone, warning, one per pour listing its parts); unequal
+           by track width alone is info (dfm_tombstone_traces) (#328)
   mask     silk_over_pad (silk ink inside a mask opening = unprintable/
            unsolderable), solder-mask dam between openings
   silk     min silk stroke width
@@ -53,15 +60,22 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            the community exporters' plus the geometry, not JLC's, so any bottom
            part that passes also raises one warning for the run,
            cpl_bottom_preview: confirm them in JLC's order preview
-           (reference/jlc_bottom_cpl.md). A ball grid with no model is checked
+           (reference/jlc_bottom_cpl.md). A part right either way round (an
+           unpolarised two-pad part) is right under both readings and raises
+           none. An unpolarised, unkeyed two-pad part with no model is checked
+           against the shape every LCSC two-pad model has (pads along x,
+           centred): turned across its pads or off them it fails as above,
+           either way along them it passes. A ball grid with no model is checked
            against its footprint's own A1 corner: a turned CPL row is an ERROR
            (cpl_rotation), and a match raises one warning for the run,
            cpl_footprint_basis, because it rests on a convention JLC doesn't
            publish, so confirm it in the preview (reference/jlc_bga_cpl.md).
            JLC places by the silkscreen when it disagrees with the CPL, so on
-           ball grids and U/IC parts a pin-1 dot or chamfer off pin 1's corner
-           is an ERROR (cpl_silk_mark), and no mark at all raises one warning
-           for the run (cpl_no_silk_mark), since JLC emails to confirm.
+           ball grids and U/IC/Q parts a pin-1 dot or chamfer off pin 1's
+           corner, and on two-pad diodes, LEDs and polarised caps a cathode
+           bar or "+" by the A or - pad, is an ERROR (cpl_silk_mark); no mark
+           at all raises one warning for the run (cpl_no_silk_mark), since
+           JLC emails to confirm (a Q with none passes: its land shows pin 1).
            A model fetch that FAILED (EasyEDA 403/429 rate limit, other HTTP
            status, network) is one finding for the run, cpl_fetch_failed,
            listing the parts and the reason - never cpl_no_model. When it is
@@ -75,6 +89,18 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            beside it: a part the two disagree on, or one the image pass left
            out, is an ERROR (cpl_visual_disagree); no image pass at all is a
            coverage hole (family placement_visual) that --strict refuses.
+           All of that is JLC's convention. Under --vendor (the gate passes
+           the chosen one) the vendor profile's assembly.rotation decides
+           (#1068, cpl_verify.convention): `kicad` (PCBWay, Aisler, Seeed,
+           Eurocircuits) checks the vendor's own <vendor>/CPL.csv (vendor.py
+           package; beside the CPL or in the fab dir) row by row against the
+           board footprint: another side or position is an ERROR
+           (cpl_position), another rotation one too (cpl_rotation), with no
+           LCSC model or image pass; a `zero_orientation` (Eurocircuits' IEC
+           zero) leaves the parts of three or more pads unjudged, one warning
+           for the run (cpl_not_judged). No <vendor>/CPL.csv, or a fab with
+           no assembly table (OSH Park), is placement status not_judged,
+           never JLC's CPL judged the JLC way for another assembler.
            A CPL with rows on both sides at JLC only goes as Standard PCBA:
            under its rails, fiducials or 70 x 70 mm is a warning
            (both_sides_needs_panel, castellated_needs_panel for a castellated
@@ -96,10 +122,12 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            (blind/buried by their drill file's span), against the IPC-D-356
            netlist (the package's `<name>.ipc`, else kicad-cli's from the
            board; lib/ipcd356.py). One island holding two nets = ERROR
-           dfm_net_short (net ties exempt); one net in two islands, or a
-           test point on no copper = ERROR dfm_net_open; a D-356 name that
+           dfm_net_short (a net tie's island only while the netlist names
+           its nets apart); one net in two islands, or a test point on no
+           copper = ERROR dfm_net_open; a net tie whose nets the copper
+           leaves in pieces = ERROR dfm_net_tie_open; a D-356 name that
            stands for two board nets (kicad-cli truncates to 14 chars) =
-           WARNING dfm_netlist_name_clash
+           WARNING dfm_netlist_name_clash (not for a net tie's one name)
   release  gerber layer completeness (against the BOARD's declared layer set,
            never the files being audited - a package that dropped a layer must
            read as incomplete, not as a smaller board), drill validity,
@@ -111,7 +139,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
 
 The capability key (<layers>layer_<oz>oz) is derived from the BOARD: layer
 count from its (layers ...) block, copper weight from its (stackup ...) block
-(0.035 mm = 1 oz), unless --copper-oz pins it explicitly.
+(0.035 mm = 1 oz), unless --copper-oz pins it explicitly. With no stackup
+thickness, or a weight the capability table has no rules for (kept as the
+copper_oz_stackup fact), the 1 oz floors are used and not_judged says which.
 
 Severity policy: a JLCPCB manufacturing minimum that is actually violated is an
 ERROR. Where the row carries JLC's absolute floor apart from the value a design
@@ -151,11 +181,13 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import yaml  # noqa: E402
+import shapely  # noqa: E402
 from shapely.geometry import Point  # noqa: E402
 from shapely.ops import nearest_points, unary_union  # noqa: E402
 from shapely.strtree import STRtree  # noqa: E402
 
 import castellation  # noqa: E402
+import check_tombstone  # noqa: E402
 import fabmaterial  # noqa: E402
 import checklib  # noqa: E402
 import gerblib  # noqa: E402
@@ -184,6 +216,12 @@ SILK_OVERLAP_ERROR_MM2 = 0.05
 # by micron-scale flattening error. Two orders of magnitude below the smallest
 # meaningful DFM delta (~0.01 mm), twice the flattening bound.
 GEOM_TOL_MM = 2e-3
+
+
+# KiCad's default arc error (Board Setup, 0.005 mm): a pour's knockout round
+# a hole is a polygon inside the circle, so a pour held 0.2 mm off a hole
+# reads 0.195 mm in the gerber (minuet's USB-C pegs). Hole-to-copper allows it.
+KICAD_ARC_ERROR_MM = 0.005
 
 
 def _below(value: float, limit: float, tol: float = GEOM_TOL_MM) -> bool:
@@ -293,6 +331,66 @@ def check_trace_width(fab, rules, vios: list) -> None:
                     f"trace width {w:.4f} mm below JLC minimum {lo} mm "
                     f"on {name}", SOURCE, kind="dfm_trace_width",
                     width_mm=checklib.rnd(w), min_mm=lo))
+
+
+# A thin piece of pour at least this many trace floors long is a neck the
+# fab cannot etch (#890); a shorter one is the chip off a corner that the
+# floor's round tool leaves at every convex vertex.
+POUR_NECK_FLOORS = 2.0
+
+
+def _thin_pours(lg, lo: float) -> list:
+    """[(piece, width)]: the copper that touches a pour and is narrower than
+    lo: what an opening at lo (shrink then grow by lo / 2) takes off, kept
+    when it runs POUR_NECK_FLOORS * lo or more. Its width is the widest
+    circle that fits it, so the neck is that narrow or narrower."""
+    if not lg.pours:
+        return []
+    pours = unary_union(lg.pours)
+    r = lo / 2.0 - GEOM_TOL_MM
+    out = []
+    for comp in lg.components():
+        if not comp.intersects(pours):
+            continue
+        kept = comp.buffer(-r).buffer(r).buffer(GEOM_TOL_MM)
+        thin = comp.difference(kept)
+        for piece in getattr(thin, "geoms", [thin]):
+            if piece.is_empty or not piece.intersects(pours):
+                continue
+            rect = piece.minimum_rotated_rectangle
+            xy = list(rect.exterior.coords) if rect.geom_type == "Polygon" \
+                else list(rect.coords)
+            run = max((Point(a).distance(Point(b))
+                       for a, b in zip(xy, xy[1:])), default=0.0)
+            if run < POUR_NECK_FLOORS * lo:
+                continue
+            circle = shapely.maximum_inscribed_circle(piece, 1e-4)
+            width = 2.0 * circle.length
+            if _below(width, lo):
+                out.append((piece, width, circle.coords[0]))
+    return out
+
+
+def check_pour_width(fab, rules, vios: list) -> None:
+    """Zone copper held to the trace floor (#890): a pour drawn or shaved
+    narrower than min_trace_width_mm (zcoupon's pair zone at 0.1043 mm
+    against 0.127) passes DRC, since the fill keeps its own clearance, and
+    the gerber's trace widths never see it."""
+    lo = rules.get("min_trace_width_mm")
+    if lo is None:
+        return
+    for name in fab.copper_layer_names():
+        lg = fab.copper(name)
+        if lg is None:
+            continue
+        for piece, w, at in _thin_pours(lg, lo):
+            pos = (checklib.rnd(at[0]), checklib.rnd(at[1]))
+            vios.append(checklib.violation(
+                CHECK, "error", pos, name, None, [],
+                f"pour copper {w:.4f} mm wide, below JLC minimum trace "
+                f"width {lo} mm on {name}, over {piece.length / 2:.2f} mm",
+                SOURCE, kind="dfm_pour_width", width_mm=checklib.rnd(w),
+                min_mm=lo, ends=[list(pos)]))
 
 
 def _pairs_within(polys, limit):
@@ -571,11 +669,19 @@ def _castellated_at(cast, x: float, y: float, r: float = 0.0) -> bool:
                for cx, cy, d in cast)
 
 
+# A pour keeps its clearance around another net's castellated pad, so the pad
+# splits the pour's run along the edge though the run goes on past it (#822).
+# Parts of one piece that come this close (mm) to the same such pad are one
+# run: above the usual pour clearances (0.2 to 0.5 mm), below a pad pitch.
+CAST_BRIDGE_MM = 0.6
+
+
 def check_copper_to_edge(fab, rules, vios: list, cast_pads=()) -> None:
     """cast_pads: castellation.edge_copper(). A castellated pad has to reach the
     edge, so a piece touching its drill loses the pad grown by the floor (the
     sides of a pad crossing the edge fall inside) before it is measured, and a
-    run going on past that cut stays one place."""
+    run going on past that cut stays one place. So does a run going on past
+    another net's castellated pad, which the piece keeps clear of (#822)."""
     hard, lo = _floors(rules, "min_copper_to_edge_mm")
     outline = fab.outline
     if lo is None or outline.is_empty:
@@ -589,8 +695,8 @@ def check_copper_to_edge(fab, rules, vios: list, cast_pads=()) -> None:
         if lg is None:
             continue
         for comp in lg.components():
-            at_holes = [area for drill, area in areas
-                        if comp.intersects(drill)]
+            mine = [comp.intersects(drill) for drill, _ in areas]
+            at_holes = [area for (_, area), m in zip(areas, mine) if m]
             cuts = []
             if at_holes:
                 cut = unary_union(at_holes)    # a close row is one cut
@@ -598,6 +704,10 @@ def check_copper_to_edge(fab, rules, vios: list, cast_pads=()) -> None:
                 comp = comp.difference(cut)    # on the edge by design
             if comp.is_empty or not _below(comp.distance(edge), lo):
                 continue
+            # other nets' pads: nothing is cut, they only join the run
+            cuts += [pad.buffer(CAST_BRIDGE_MM)
+                     for (_, pad), m in zip(cast_pads, mine)
+                     if not m and comp.distance(pad) <= CAST_BRIDGE_MM]
             # Copper crossing the outline reads as distance 0; both cases are
             # the same defect (copper too close to / past the board edge).
             pinches = _pinches(comp, edge, lo, cuts)
@@ -718,7 +828,8 @@ def name_gaps(bg, vios: list) -> None:
     layers: dict = {}
     for v in vios:
         kind = v.get("kind")
-        if kind not in ("dfm_clearance", "dfm_copper_to_edge") or not v.get("ends"):
+        if kind not in ("dfm_clearance", "dfm_copper_to_edge",
+                        "dfm_pour_width") or not v.get("ends"):
             continue
         layer = v["layer"]
         if layer not in layers:
@@ -845,6 +956,10 @@ def check_holes(fab, rules, vios: list, cast=(), bg=None,
                           cast_abs if cast_abs is not None else cast_hh, cast_hh)
 
     check_hole_to_inner(fab, rules, vios)
+    # a board with no vias: every plated hole is a pad hole
+    check_hole_to_track(fab, rules, vios, is_via or (
+        (lambda h: False) if bg is not None else None), cast,
+        _npth_matcher(bg), _same_net_matcher(bg), _pour_matcher(bg))
 
     lo_he = rules.get("min_hole_to_edge_mm")
     outline = fab.outline
@@ -901,6 +1016,197 @@ def check_hole_to_inner(fab, rules, vios: list) -> None:
                 distance_mm=checklib.rnd(d), min_mm=lo))
 
 
+def check_hole_to_track(fab, rules, vios: list, is_via=None,
+                        cast=(), is_npth=None, same_net=None,
+                        pour_at=None) -> None:
+    """A drill or routed slot to outer copper it isn't joined to (#454),
+    from JLC's capabilities page (read 2026-11-15): 'Via hole to Track
+    0.2mm', 'PTH to Track 0.28mm 0.35mm is recommended', 'NPTH to Track
+    0.2mm', 'Copper clearance from routed slots: >=0.2 mm'. The wall is the
+    edge a fab measures to, so a track can be clear of a pad and still too
+    near its drill. Copper the hole lands in (its pad, a plane tied to it)
+    is its own conductor and not measured; castellated holes are the
+    castellation family's. is_via: _via_matcher(bg); with no board every
+    plated hole gets the via figure, the lowest, so nothing is called a pad
+    hole that may be a via. is_npth: _npth_matcher(bg). KiCad's drill file
+    is merged, and a non-plated hole the same size as a plated one shares
+    its diameter, so the file alone reads it as plated (a USB-C peg at 0.65
+    mm beside 0.65 mm pad holes); the board's np_thru_hole pads settle it.
+
+    A via is only warned about, once per board (#454 follow-up). The page
+    names the hole, but JLC's own smallest via (0.15 mm hole, 0.25 mm pad)
+    with its 0.10 mm spacing sits 0.15 mm from the hole, so 0.2 mm from the
+    drill can't be a floor JLC holds every via to. glasgow's 0.3/0.2 vias at
+    0.11 mm copper spacing read 0.16 mm from the drill, about 1600 of them,
+    on a board that was built. Via copper spacing is the clearance check's.
+    same_net: _same_net_matcher(bg). Copper of the hole's own net that the
+    gerber shows apart from its pad on this layer (a via with its unused
+    outer pad left bare, beside its own pour) is the same conductor, so a
+    drill that breaks into it shorts nothing.
+
+    A non-plated hole near a pour (decided on the thread, 2026-11-15) is
+    one warning per board with reason pour_pullback, not an error: the
+    pour is refilled to its zone clearance and fab CAM pulls it back from
+    a bare hole. bedlift was built at JLC with four such holes. A track or
+    pad under the figure stays an error. pour_at: _pour_matcher(bg), is
+    the copper nearest the hole pour only; with no board it stays an
+    error."""
+    hard_p, lo_p = _floors(rules, "min_pth_to_track_mm")
+    lo_v = rules.get("min_via_to_track_mm")
+    lo_n = rules.get("min_npth_to_track_mm")
+    if lo_p is None and lo_v is None and lo_n is None:
+        return
+    lo_v = lo_v if lo_v is not None else lo_p
+    drilled = []   # (shape, pos, what, hard, lo)
+    for h in fab.holes:
+        if _castellated_at(cast, h.x, h.y):
+            continue
+        if not h.plated or (is_npth is not None and is_npth(h)):
+            what, hard, lo = "non-plated hole", lo_n, lo_n
+        elif is_via is None or is_via(h):
+            what, hard, lo = "via hole", None, lo_v
+        else:
+            what, hard, lo = "plated hole", hard_p, lo_p
+        if lo is not None:
+            drilled.append((Point(h.x, h.y).buffer(h.diameter / 2.0, quad_segs=16),
+                            (h.x, h.y), what, hard, lo))
+    for sl in getattr(fab, "slots", None) or []:
+        c = sl.line.centroid
+        if _castellated_at(cast, c.x, c.y, sl.line.length / 2.0):
+            continue
+        what, hard, lo = (("plated slot", hard_p, lo_p) if sl.plated
+                          else ("non-plated slot", lo_n, lo_n))
+        if lo is not None:
+            drilled.append((sl.poly, (c.x, c.y), what, hard, lo))
+    names = getattr(fab, "copper_layer_names", None)
+    if not drilled or names is None:   # a drill-only fab: no copper to measure
+        return
+    reach = max(d[4] for d in drilled)
+    tol = GEOM_TOL_MM + KICAD_ARC_ERROR_MM
+    band: list = []
+    vband: list = []
+    pband: list = []
+    for name in names():
+        if name not in ("F.Cu", "B.Cu"):
+            continue
+        lg = fab.copper(name)
+        if lg is None:
+            continue
+        comps = lg.components()
+        if not comps:
+            continue
+        tree = STRtree(comps)
+        for shape, pos, what, hard, lo in drilled:
+            near = [comps[int(i)] for i in tree.query(shape.buffer(reach))]
+            gaps = [(c.distance(shape), c) for c in near
+                    if not c.intersects(shape)
+                    and not (same_net is not None and same_net(pos, c, name))]
+            if not gaps:
+                continue
+            if pour_at is not None and what.startswith("non-plated"):
+                under = [(g, c) for g, c in gaps if _below(g, hard, tol)]
+                pour = [(g, c) for g, c in under
+                        if pour_at(nearest_points(c, shape)[0], name)]
+                if pour and len(pour) == len(under):
+                    pband.append((min(g for g, _ in pour), pos, name, what))
+                    continue
+                # a track or pad under the figure: judged by it alone
+                poured = {id(c) for _, c in pour}
+                gaps = [(g, c) for g, c in gaps if id(c) not in poured]
+            d = min(g for g, _ in gaps)
+            if hard is None:
+                if _below(d, lo, tol):
+                    vband.append((d, pos, name))
+            elif _below(d, hard, tol):
+                vios.append(checklib.violation(
+                    CHECK, "error", pos, name, None, [],
+                    f"{what} {d:.4f} mm from copper on {name}, JLC minimum "
+                    f"{hard} mm", SOURCE, kind="dfm_hole_to_track",
+                    distance_mm=checklib.rnd(d), min_mm=hard, hole=what))
+            elif _below(d, lo, tol):
+                band.append((d, pos, name))
+    if lo_p is not None and hard_p is not None:
+        _band_warning(vios, band, "dfm_hole_to_track",
+                      "plated holes near copper", hard_p, lo_p)
+    if vband:
+        vband.sort(key=lambda b: b[0])
+        worst, pos, layer = vband[0]
+        v = checklib.violation(
+            CHECK, "warning", pos, layer, None, [],
+            f"{len(vband)} via holes under JLC's 'Via hole to Track' "
+            f"{lo_v} mm from other copper (worst {worst:.4f} mm from the "
+            "drill): JLC's own smallest via at its minimum spacing reads "
+            "under it too, so this is advice, and copper spacing is judged "
+            "by clearance", SOURCE, kind="dfm_via_hole_to_track",
+            count=len(vband), preferred_mm=lo_v,
+            distance_mm=checklib.rnd(worst), hole="via hole")
+        v["items"] = [{"msg": f"via hole {b[0]:.4f} mm",
+                       "pos": [checklib.rnd(b[1][0]), checklib.rnd(b[1][1])]}
+                      for b in vband]
+        vios.append(v)
+    if pband:
+        pband.sort(key=lambda b: b[0])
+        worst, pos, layer, _ = pband[0]
+        v = checklib.violation(
+            CHECK, "warning", pos, layer, None, [],
+            f"{len(pband)} non-plated holes under JLC's 'NPTH to Track' "
+            f"{lo_n} mm from a copper pour (worst {worst:.4f} mm): the pour "
+            "is refilled to its zone clearance and fab CAM pulls it back "
+            "from a bare hole; set the zone clearance to clear it",
+            SOURCE, kind="dfm_hole_to_track", reason="pour_pullback",
+            count=len(pband), min_mm=lo_n,
+            distance_mm=checklib.rnd(worst), hole="non-plated hole")
+        v["items"] = [{"msg": f"{b[3]} {b[0]:.4f} mm",
+                       "pos": [checklib.rnd(b[1][0]), checklib.rnd(b[1][1])]}
+                      for b in pband]
+        vios.append(v)
+
+
+def check_slots(fab, rules, vios: list) -> None:
+    """Routed slot sizes (#454), JLC's capabilities page (read 2026-11-15):
+    'Min. Plated Slots Width 2-layer: 0.5mm Multi-layer: 0.35mm', 'Min.
+    Non-Plated Slots 1.0mm' (errors) and 'The length of the slot should be
+    at least 2 times of the width' (a warning: 'should'). A slot of no
+    length is a round hole KiCad wrote as a route (gerblib.Slot), so it has
+    no slot to judge."""
+    lo_p = rules.get("min_plated_slot_width_mm")
+    lo_n = rules.get("min_npth_slot_width_mm")
+    ratio = rules.get("min_plated_slot_length_ratio")
+    if lo_p is None and lo_n is None and ratio is None:
+        return
+    short = []
+    for sl in getattr(fab, "slots", None) or []:
+        run_mm = sl.line.length
+        if run_mm < 0.01:
+            continue
+        c = sl.line.centroid
+        w, length = sl.diameter, run_mm + sl.diameter
+        lo = lo_p if sl.plated else lo_n
+        what = "plated" if sl.plated else "non-plated"
+        if lo is not None and _below(w, lo):
+            vios.append(checklib.violation(
+                CHECK, "error", (c.x, c.y), None, None, [],
+                f"{what} slot {w:.4f} mm wide, JLC minimum {lo} mm",
+                SOURCE, kind="dfm_slot_size", width_mm=checklib.rnd(w),
+                length_mm=checklib.rnd(length), min_mm=lo,
+                plated=sl.plated))
+        elif sl.plated and ratio is not None and _below(length, ratio * w):
+            short.append((length, w, c))
+    if short:
+        length, w, c = min(short, key=lambda t: t[0] / t[1])
+        v = checklib.violation(
+            CHECK, "warning", (c.x, c.y), None, None, [],
+            f"{len(short)} plated slots shorter than {ratio:g}x their width "
+            f"(shortest {length:.4f} x {w:.4f} mm): JLC asks for at least "
+            f"{ratio:g}x", SOURCE, kind="dfm_slot_size_preferred",
+            count=len(short), length_mm=checklib.rnd(length),
+            width_mm=checklib.rnd(w), ratio=ratio)
+        v["items"] = [{"msg": f"slot {t[0]:.4f} x {t[1]:.4f} mm",
+                       "pos": [checklib.rnd(t[2].x), checklib.rnd(t[2].y)]}
+                      for t in short]
+        vios.append(v)
+
+
 def _via_holes(bg) -> list[tuple[float, float, float]]:
     """(x, y, drill) of every via on the board: the drill file has no
     via/component split gerbonara reads, the board does."""
@@ -924,6 +1230,112 @@ def _via_matcher(bg):
                 return True
         return False
     return is_via
+
+
+def _same_net_matcher(bg):
+    """-> same_net(pos, comp, layer): is gerber copper `comp` on `layer` the
+    net of the via or pad hole at `pos`? None with no board. The gerber
+    has no nets; the board's tracks, pads, vias and zone fills give them."""
+    if bg is None or not all(hasattr(bg, f) for f in
+                             ("vias_of", "pads_of", "tracks_of", "zones_of")):
+        return None
+    holes = [(v.at, v.net) for v in bg.vias_of()]
+    holes += [(p.center, p.net) for p in bg.pads_of() if p.drill]
+    holes = [(at, n) for at, n in holes if n]
+    if not holes:
+        return None
+    htree = STRtree([Point(at) for at, _ in holes])
+    trees: dict = {}
+
+    def layer_tree(layer):
+        if layer not in trees:
+            items = [(t.poly, t.net) for t in bg.tracks_of(layer=layer)]
+            items += [(p.poly, p.net) for p in bg.pads_of(layer=layer)]
+            items += [(v.poly, v.net) for v in bg.vias_of(layer=layer)]
+            for z in bg.zones_of(layer=layer):
+                if z.filled:
+                    items.append((z.fill_on(layer), z.net))
+            items = [(g, n) for g, n in items if n and not g.is_empty]
+            trees[layer] = (STRtree([g for g, _ in items]) if items else None,
+                            items)
+        return trees[layer]
+
+    def same_net(pos, comp, layer) -> bool:
+        p = Point(pos)
+        nets = {holes[int(i)][1] for i in htree.query(p.buffer(0.01))
+                if Point(holes[int(i)][0]).distance(p) < 0.01}
+        if len(nets) != 1:
+            return False
+        net = nets.pop()
+        tree, items = layer_tree(layer)
+        if tree is None:
+            return False
+        probe = comp.buffer(-GEOM_TOL_MM) if comp.area > 1e-4 else comp
+        if probe.is_empty:
+            probe = comp
+        return any(items[int(i)][1] == net and items[int(i)][0].intersects(probe)
+                   for i in tree.query(probe))
+    return same_net
+
+
+def _pour_matcher(bg):
+    """-> pour_at(pt, layer): is the copper at point `pt` on `layer` a zone
+    fill and nothing else (no track, pad or via there)? None with no board.
+    The gerber flattens a pour and the tracks it swallows into one shape,
+    so the board settles which one comes nearest a hole."""
+    if bg is None or not all(hasattr(bg, f) for f in
+                             ("vias_of", "pads_of", "tracks_of", "zones_of")):
+        return None
+    trees: dict = {}
+    near = GEOM_TOL_MM + KICAD_ARC_ERROR_MM
+
+    def layer_trees(layer):
+        if layer not in trees:
+            drawn = [t.poly for t in bg.tracks_of(layer=layer)]
+            drawn += [p.poly for p in bg.pads_of(layer=layer)]
+            drawn += [v.poly for v in bg.vias_of(layer=layer)]
+            drawn = [g for g in drawn if g is not None and not g.is_empty]
+            fills = [z.fill_on(layer) for z in bg.zones_of(layer=layer)
+                     if z.filled]
+            fills = [g for g in fills if g is not None and not g.is_empty]
+            trees[layer] = (STRtree(drawn) if drawn else None, drawn,
+                            STRtree(fills) if fills else None, fills)
+        return trees[layer]
+
+    def pour_at(pt, layer) -> bool:
+        dt, drawn, ft, fills = layer_trees(layer)
+        if ft is None:
+            return False
+        probe = pt.buffer(near)
+        if dt is not None and any(drawn[int(i)].intersects(probe)
+                                  for i in dt.query(probe)):
+            return False
+        return any(fills[int(i)].intersects(probe) for i in ft.query(probe))
+    return pour_at
+
+
+def _npth_matcher(bg):
+    """-> is_npth(hole): a drill hit on a board np_thru_hole pad's hole,
+    same centre and size (None with no board or no such pad). bg.npth,
+    not pads_of(): a non-plated pad with no copper layers (a mask-only
+    0.4 mm peg) is only there."""
+    npth = getattr(bg, "npth", None)
+    if npth is None:
+        return None
+    pads = [(p.center[0], p.center[1], p.drill[0]) for p in npth
+            if p.drill and abs(p.drill[0] - p.drill[1]) < 1e-3]
+    if not pads:
+        return None
+    tree = STRtree([Point(x, y) for x, y, _ in pads])
+
+    def is_npth(h) -> bool:
+        for idx in tree.query(Point(h.x, h.y).buffer(0.01)):
+            x, y, d = pads[int(idx)]
+            if abs(x - h.x) < 0.01 and abs(y - h.y) < 0.01 \
+                    and abs(d - h.diameter) < 0.02:
+                return True
+        return False
+    return is_npth
 
 
 # A breakaway tab's row of holes, as JLC asks for it: 0.5-0.8 mm, 0.2-0.3 mm
@@ -1288,10 +1700,28 @@ def _pad_at(bg, x: float, y: float, side: str):
     return best[1] if best else None
 
 
-def check_mask_dam(fab, rules, vios: list) -> None:
+def mask_dam_floor(rules, by_color: dict | None,
+                   color: str | None) -> float | None:
+    """The mask dam floor for a mask colour (#454): the row's figure, or
+    the colour's if higher. JLC's capabilities page (read 2026-11-15):
+    'Min. pad spacing: 0.10 mm (green, red, yellow, blue, purple) ... 0.13
+    mm (black, white) 2oz: ... 0.20 mm (any color)'; the 2 oz figure is the
+    2 oz rows' own. No colour or one the table doesn't name: green's."""
     lo = rules.get("min_solder_mask_dam_mm")
     if lo is None:
+        return None
+    by = {str(k).strip().lower(): float(v) for k, v in (by_color or {}).items()}
+    return max(lo, by.get(str(color or "").strip().lower(), lo))
+
+
+def check_mask_dam(fab, rules, vios: list, by_color: dict | None = None,
+                   color: str | None = None) -> None:
+    """by_color: the board section's solder_mask_dam_by_color_mm; color: the
+    board's F.Mask colour (fabmaterial.board_stackup_facts)."""
+    lo = mask_dam_floor(rules, by_color, color)
+    if lo is None:
         return
+    shade = {"mask_color": str(color).lower()} if color else {}
     for side in ("F", "B"):
         mask = fab.mask(side)
         if mask is None:
@@ -1309,7 +1739,7 @@ def check_mask_dam(fab, rules, vios: list) -> None:
                 f"{len(thin)} solder-mask dams below {lo} mm "
                 f"(narrowest {d:.4f} mm) on {side}.Mask", SOURCE,
                 kind="dfm_mask_dam", dam_mm=checklib.rnd(d), min_mm=lo,
-                count=len(thin)))
+                count=len(thin), **shade))
 
 
 def check_pad_tented(fab, vios: list) -> None:
@@ -1441,13 +1871,58 @@ def _shipped_file(fab_dir: Path | None, name: str) -> Path | None:
     return None
 
 
+def _placement_cache(cpl: Path, parts: Path | None, shipped: bool) -> Path:
+    """The model cache: a shipped CPL's models where its pin keeps them
+    (fab/easyeda), only if that dir is there - a shipped package checked in
+    place (a bench fixture, a fab/ dir) is never written into - else the
+    board's cache beside parts.json, else the shared one."""
+    import cpl_verify
+    if shipped:
+        kept = Path(cpl).parent / "easyeda"
+        if kept.is_dir():
+            return kept
+        return cpl_verify.default_cache(None)
+    return cpl_verify.default_cache(parts)
+
+
+def vendor_cpl(vid: str, cpl: Path | None,
+               fab_dir: Path | None) -> Path | None:
+    """The CPL `vendor.py package` wrote for this vendor: <dir>/<vid>/CPL.csv
+    beside the shipped (JLC) CPL or in the fab dir (or its parent), or the
+    --cpl itself when it sits in a <vid>/ dir. Never JLC's own CPL: its
+    rotations are JLC's, not this vendor's (#1068)."""
+    if cpl is not None and Path(cpl).parent.name == vid:
+        return Path(cpl)
+    dirs = [Path(cpl).parent] if cpl is not None else []
+    if fab_dir is not None:
+        dirs += [fab_dir, fab_dir.parent]
+    for d in dirs:
+        if (d / vid / "CPL.csv").is_file():
+            return d / vid / "CPL.csv"
+    return None
+
+
 def check_placement(pcb: Path, cpl: Path, parts: Path | None,
                     visual: Path | None, cache: Path | None, fetch: bool,
-                    vios: list) -> dict:
+                    vios: list, shipped: bool = False,
+                    conv: dict | None = None) -> dict:
+    """shipped: the CPL is the one a foreign board sent its assembler (no
+    parts.json): its models are kept beside it (fab/easyeda) and a row the
+    board gives no LCSC number is a part JLC did not place. conv: the
+    assembler's rotation convention (cpl_verify.convention); not JLC's, the
+    CPL is judged by it (verify_vendor) and the image pass, drawn the JLC
+    way, is not read."""
     import cpl_verify
-    rep = cpl_verify.verify(
-        pcb, cpl_verify.read_cpl(cpl), cpl_verify.lcsc_map(pcb, parts),
-        cache or cpl_verify.default_cache(parts), fetch=fetch)
+    if conv is not None and conv["rotation"] != "jlc":
+        rep = cpl_verify.verify_vendor(
+            pcb, cpl_verify.read_vendor_cpl(cpl) if conv["rotation"]
+            else cpl_verify.read_placement(cpl)[1], conv)
+        visual = None
+    else:
+        rep = cpl_verify.verify(
+            pcb, cpl_verify.read_cpl(cpl), cpl_verify.lcsc_map(pcb, parts),
+            cache or _placement_cache(cpl, parts, shipped),
+            fetch=fetch, unsourced_placed=not shipped)
     vis = (json.loads(visual.read_text(encoding="utf-8"))
            if visual is not None else None)
     rows = cpl_verify.merge_visual(rep["parts"], vis)
@@ -1459,12 +1934,16 @@ def check_placement(pcb: Path, cpl: Path, parts: Path | None,
         why = easyeda.rate_limited() or "; ".join(sorted(
             {r.get("fetch_error", "") for r in unfetched} - {""}))
         refs = [r["ref"] for r in unfetched]
+        remedy = (f"run dfm once online (HWDE_EASYEDA_OFFLINE unset) to "
+                  f"fill {rep['cache_dir']} and commit it" if not fetch
+                  else f"rerun once EasyEDA answers (a rate limit clears in "
+                       f"minutes) to fill {rep['cache_dir']}")
         vios.append(checklib.violation(
             CHECK, "error", None, None, None, refs,
-            f"could not fetch the LCSC model for {len(refs)} part(s) "
+            f"could not get the EasyEDA footprint model (the LCSC model "
+            f"fetch of the CPL pin-1 check) for {len(refs)} part(s) "
             f"({why}), so their CPL rotation is unverified - not a pin-1 "
-            f"result; rerun once EasyEDA answers (a rate limit clears in "
-            f"minutes) to fill {rep['cache_dir']}", SOURCE,
+            f"result; {remedy}", SOURCE,
             kind="cpl_fetch_failed", reason=why,
             rate_limited=bool(easyeda.rate_limited())))
     if rep.get("bottom_preview"):
@@ -1479,6 +1958,19 @@ def check_placement(pcb: Path, cpl: Path, parts: Path | None,
             CHECK, "warning", None, None, None, refs,
             f"{len(refs)} ball grid part(s): {rep['footprint_basis']['note']}",
             SOURCE, kind="cpl_footprint_basis"))
+    if rep.get("not_judged") and conv and conv["rotation"]:
+        refs = rep["not_judged"]["refs"]
+        vios.append(checklib.violation(
+            CHECK, "warning", None, None, None, refs,
+            f"{len(refs)} part(s): {rep['not_judged']['note']}",
+            SOURCE, kind="cpl_not_judged", vendor=conv["vendor"]))
+    if rep.get("pin_numbers_differ"):
+        refs = rep["pin_numbers_differ"]["refs"]
+        vios.append(checklib.violation(
+            CHECK, "warning", None, None, None, refs,
+            f"{len(refs)} part(s) ({', '.join(refs)}): "
+            f"{rep['pin_numbers_differ']['note']}",
+            SOURCE, kind="cpl_pin_map"))
     if rep.get("silk_mark_missing"):
         refs = rep["silk_mark_missing"]["refs"]
         vios.append(checklib.violation(
@@ -1488,11 +1980,13 @@ def check_placement(pcb: Path, cpl: Path, parts: Path | None,
     for r in rows:
         where = None
         if r.get("silk_mark") == "wrong":
+            said = r.get("silk_why") or (
+                f"the pin-1 silk mark at "
+                f"{', '.join(f'({x:g}, {y:g})' for x, y in r['silk_off'])} sits "
+                f"nearest a corner other than pin {r['silk_pin']}'s")
             vios.append(checklib.violation(
                 CHECK, "error", where, None, None, [r["ref"]],
-                f"{r['ref']}: the pin-1 silk mark at "
-                f"{', '.join(f'({x:g}, {y:g})' for x, y in r['silk_off'])} sits "
-                f"nearest a corner other than pin {r['silk_pin']}'s. JLC places "
+                f"{r['ref']}: {said}. JLC places "
                 f"by the silkscreen when it disagrees with the CPL, so this "
                 f"part would go on turned: fix the footprint's mark",
                 SOURCE, kind="cpl_silk_mark", pin=r["silk_pin"],
@@ -1502,6 +1996,8 @@ def check_placement(pcb: Path, cpl: Path, parts: Path | None,
         elif r["verdict"] in cpl_verify.FAIL_VERDICTS:
             kind = ("cpl_no_model" if r["verdict"] in ("no_model", "no_fit")
                     else "cpl_offset" if r["verdict"] == "wrong_offset"
+                    else "cpl_position" if r["verdict"] in ("wrong_side",
+                                                            "wrong_position")
                     else "cpl_rotation")
             vios.append(checklib.violation(
                 CHECK, "error", where, None, None, [r["ref"]],
@@ -1522,6 +2018,10 @@ def check_placement(pcb: Path, cpl: Path, parts: Path | None,
                 f"{r['visual'] or 'nothing'} ({r['agreement']})", SOURCE,
                 kind="cpl_visual_disagree", agreement=r["agreement"]))
     return {"cpl": str(cpl), "visual": str(visual) if visual else None,
+            "vendor": rep.get("vendor") or "jlcpcb",
+            "basis": rep.get("basis") or "jlc",
+            "status": rep["status"],
+            "not_judged": (rep.get("not_judged") or {}).get("refs", []),
             "n_checked": rep["n_checked"], "failed": rep["failed"],
             "fetch_failed": [r["ref"] for r in unfetched],
             "rate_limited": rep.get("rate_limited"),
@@ -1728,16 +2228,20 @@ def check_netlist(fab, pcb: Path, bg, gdir: Path, tmp: Path,
     import ipcd356
     src = _shipped_netlist(gdir)
     origin = "package"
+    rename_error = tie_error = None
     if src is None:
         origin = "board"
         try:
             import fab_export
             import kc
             src = tmp / f"{pcb.stem}.ipc"
-            res = fab_export.export_ipc_absolute(kc.resolve_cli(), pcb, src)
+            res = fab_export.export_ipc_absolute(kc.resolve_cli(), pcb, src,
+                                                 gdir, bg)
             if res.get("status") != "pass":
                 return {}, ("kicad-cli ipcd356 export failed: "
                             f"{res.get('stderr_tail')}")
+            rename_error = res.get("jumper_rename_error")
+            tie_error = res.get("tie_rename_error")
         except Exception as exc:  # noqa: BLE001 (no kicad-cli = coverage hole)
             return {}, f"no IPC-D-356 netlist ({type(exc).__name__}: {exc})"
     try:
@@ -1745,9 +2249,15 @@ def check_netlist(fab, pcb: Path, bg, gdir: Path, tmp: Path,
     except ipcd356.D356Error as exc:
         return {}, f"IPC-D-356 netlist unreadable: {exc}"
     clashes = ipcd356.resolve(d356, bg)
-    ties = ipcd356.net_tie_classes(
-        pcb.read_text(encoding="utf-8", errors="replace"), bg)
-    res = ipcd356.compare(fab, d356, ties)
+    pcb_text = pcb.read_text(encoding="utf-8", errors="replace")
+    ties = ipcd356.net_tie_classes(pcb_text, bg)
+    res = ipcd356.compare(fab, d356, ties, ipcd356.jumper_groups(pcb_text),
+                          ipcd356.net_tie_refs(pcb_text))
+    # One name for the nets a tie's copper joins is what the tester needs
+    # (fab_export's name_net_ties), not a clash.
+    clashes = [c for c in clashes if not any(
+        set(c["board_nets"]) <= set(j["nets"]) and c["d356_net"] in j["d356_names"]
+        for j in res["tie_joins"])]
     for c in clashes:
         vios.append(checklib.violation(
             CHECK, "warning", None, None, None, [],
@@ -1764,9 +2274,14 @@ def check_netlist(fab, pcb: Path, bg, gdir: Path, tmp: Path,
             CHECK, "error", (x, y), sh["island"]["layer"], None,
             sorted({p["ref"] for p in sh["near"]} - {"VIA"}),
             f"short in the shipped copper: nets {', '.join(sh['nets'])} are "
-            f"one conductor (nearest test points {near})", SOURCE,
+            f"one conductor (nearest test points {near})"
+            + (" - the IPC-D-356 names these islands apart (jumper pads), "
+               "but the copper joins them: re-export the netlist with the "
+               "gerbers, or fix the copper" if sh.get("jumper") else "")
+            + (_tie_short_note(sh, tie_error) if sh.get("tie") else ""),
+            SOURCE,
             kind="dfm_net_short", nets=sh["nets"], points=sh["points"],
-            island=sh["island"]))
+            island=sh["island"], tie=bool(sh.get("tie"))))
     for op in res["opens"]:
         x, y = op["at"]
         if "no_copper" in op:
@@ -1778,16 +2293,63 @@ def check_netlist(fab, pcb: Path, bg, gdir: Path, tmp: Path,
             msg = (f"open in the shipped copper: net {op['net']} is "
                    f"{op['n_fragments']} pieces "
                    f"({'; '.join(', '.join(f[:4]) for f in op['fragments'][:4])})")
+            if op.get("jumper"):
+                msg = (f"net {op['net']} is {op['n_fragments']} copper islands "
+                       "joined only inside a part (jumper pads), but the "
+                       "IPC-D-356 netlist does not name each island apart "
+                       f"({', '.join(op['shared_names'])}): a bare-board "
+                       "tester reads that as an open and fails a good board. "
+                       "Re-export with fab_export, which names each island "
+                       "apart ("
+                       f"{'; '.join(', '.join(f[:4]) for f in op['fragments'][:4])})")
+                if rename_error:
+                    msg += (" - here the island naming itself failed "
+                            f"({rename_error}): fix that first")
             refs = sorted({lbl.split("-")[0] for f in op["fragments"]
                            for lbl in f} - {"VIA"})
         vios.append(checklib.violation(
             CHECK, "error", (x, y), None, op["net"], refs, msg, SOURCE,
-            kind="dfm_net_open", fragments=op["fragments"]))
+            kind="dfm_net_open", fragments=op["fragments"],
+            jumper=bool(op.get("jumper"))))
+    for to in res["tie_opens"]:
+        x, y = to["at"]
+        near = " / ".join(f"{p['ref']}-{p['pin']}".rstrip("-")
+                          for p in to["near"])
+        vios.append(checklib.violation(
+            CHECK, "error", (x, y), None, None,
+            sorted({p["ref"] for p in to["near"]} - {"VIA"}),
+            f"net tie open in the shipped copper: the board ties nets "
+            f"{', '.join(to['nets'])} (net_tie_pad_groups), but the "
+            f"package's copper leaves them in {len(to['groups'])} pieces "
+            f"({'; '.join(', '.join(g) for g in to['groups'])}; nearest test "
+            f"points {near}). The IPC-D-356 names these nets apart, so a "
+            "bare-board tester can't see it: re-export the package from the "
+            "board, and if check_net_tie fails, put the bridge back first",
+            SOURCE, kind="dfm_net_tie_open", nets=to["nets"],
+            groups=to["groups"]))
     return {"netlist": {
         "source": origin, "file": src.name, "test_points": res["n_points"],
         "nets": res["n_nets"], "plated_holes": res["n_plated_holes"],
         "islands": res["n_islands"], "shorts": len(res["shorts"]),
-        "opens": len(res["opens"]), "name_clashes": len(clashes)}}, None
+        "opens": len(res["opens"]), "name_clashes": len(clashes),
+        "jumper_splits": len(res["jumper_splits"]),
+        "net_ties": len(res["tie_joins"]),
+        "net_tie_opens": len(res["tie_opens"])}}, None
+
+
+def _tie_short_note(sh: dict, tie_error: str | None) -> str:
+    names = ", ".join(sh.get("d356_names") or ())
+    if not sh.get("mergeable", True):
+        return (f" - a net tie joins these nets, but the IPC-D-356 names them "
+                f"apart ({names}) and one of those names also stands for a "
+                "net outside the tie (kicad-cli keeps the last 14 "
+                "characters): rename the nets, then re-export")
+    note = (f" - a net tie joins these nets on purpose, but the IPC-D-356 "
+            f"names them apart ({names}), so a bare-board tester fails a good "
+            "board: re-export with fab_export, which gives each tie one name")
+    if tie_error:
+        note += f" - here the naming itself failed ({tie_error}): fix that first"
+    return note
 
 
 # ------------------------------------------------------------------ driver
@@ -1801,7 +2363,8 @@ DFM_FAMILIES = {
     "copper_to_edge": ("dfm_copper_to_edge",),
     "zone_fill": ("dfm_stale_zone_fill",),
     "drill": ("dfm_hole_size", "dfm_hole_to_hole", "dfm_annular_ring",
-              "dfm_hole_to_inner_copper"),
+              "dfm_hole_to_inner_copper", "dfm_hole_to_track",
+              "dfm_slot_size"),
     "hole_to_edge": ("dfm_hole_to_edge",),
     "silk": ("dfm_silk_width", "dfm_silk_over_pad", "dfm_mask_dam",
              "dfm_pad_tented"),
@@ -1815,8 +2378,10 @@ DFM_FAMILIES = {
             "dfm_assembly_qty_mismatch", "dfm_unplaced_in_package"),
     "release": ("dfm_open_outline", "dfm_missing_layer", "dfm_no_drill"),
     "castellation": castellation.KINDS + ("castellated_rules_unknown",),
-    "netlist": ("dfm_net_short", "dfm_net_open", "dfm_netlist_name_clash"),
+    "netlist": ("dfm_net_short", "dfm_net_open", "dfm_net_tie_open",
+                "dfm_netlist_name_clash"),
     "teardrop": ("dfm_ring_breakout", "dfm_teardrop_missing"),
+    "tombstone": (check_tombstone.KIND, check_tombstone.KIND_TRACES),
 }
 
 
@@ -1867,6 +2432,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         oz, oz_source = derive_copper_oz(pcb)
     else:
         oz, oz_source = float(copper_oz), "cli"
+    stackup_oz = None  # a stackup weight the table has no rules for
 
     # The BOARD's declared copper set (pure text scan) is the truth the
     # package is audited AGAINST - both for completeness and for the
@@ -1906,7 +2472,8 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             rules_material = material
         if oz_source == "stackup" and rule_key(
                 n_layers, oz, rules_material) not in caps["design_rules"]:
-            oz, oz_source = 1.0, "default"  # unknown key: today's behavior
+            # unknown key: today's behavior, but the report says why (#892)
+            stackup_oz, oz, oz_source = oz, 1.0, "default"
         key, rules = pick_rules(caps, n_layers, oz, rules_material)
 
         bg = geom.load_board(pcb)
@@ -1939,6 +2506,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         check_outline(fab, vios)
         if "copper" not in skip:
             check_trace_width(fab, rules, vios)
+            check_pour_width(fab, rules, vios)
             check_clearance(fab, rules, vios)
             check_copper_to_edge(fab, rules, vios,
                                  castellation.edge_copper(bg))
@@ -1954,8 +2522,13 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                             "abs_min_hole_to_hole_mm"))
             check_annular_ring(fab, rules, vios, cast, bg=bg, spans=hdi_stack)
             check_via_sizes(rules, vios, bg)
+            check_slots(fab, rules, vios)
         if "teardrop" not in skip:
             facts["teardrop"] = check_teardrops(pcb, caps, vios)
+        if "tombstone" not in skip:
+            tvios, tfacts = check_tombstone.check(bg, CHECK, SOURCE)
+            vios.extend(tvios)
+            facts.update(tfacts)
         if "castellation" not in skip and "castellated" not in caps:
             # a vendor that publishes no castellation rules: nothing to
             # measure against, so a castellated board can't pass there
@@ -1975,7 +2548,11 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             facts.update(cfacts)
         if "silk" not in skip:
             check_silk(fab, rules, vios, bg=bg)
-            check_mask_dam(fab, rules, vios)
+            mask_color = fabmaterial.board_stackup_facts(pcb)["mask_color"]
+            facts["mask_color"] = mask_color
+            check_mask_dam(fab, rules, vios,
+                           (caps.get("board") or {}).get(
+                               "solder_mask_dam_by_color_mm"), mask_color)
             check_pad_tented(fab, vios)
 
         netlist_skipped = None
@@ -1996,16 +2573,38 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         if fab_dir is not None:
             facts.update(check_via_fill_note(pcb, Path(fab_dir), vios))
 
-        if parts_report is not None and "placement" not in skip:
-            import cpl_verify
-            fd = Path(fab_dir) if fab_dir else None
-            cpl_path = (cpl or _shipped_file(fd, "CPL.csv")
-                        or Path(parts_report["cpl"]))
+        fd = Path(fab_dir) if fab_dir else None
+        shipped_cpl = cpl or _shipped_file(fd, "CPL.csv")
+        # A foreign board has no parts.json but its pin keeps the CPL it
+        # shipped with that CPL's models beside it (pinned oasis-v0-2/fab/
+        # CPL.csv + fab/easyeda): its LCSC numbers then come off the board.
+        # A CPL with no models kept beside it and no parts.json (our own fab
+        # package checked alone) is left as before: its verdicts would hang
+        # on whatever models this machine happens to have cached.
+        foreign = (parts_report is None and shipped_cpl is not None
+                   and (shipped_cpl.parent / "easyeda").is_dir())
+        import cpl_verify
+        conv = cpl_verify.convention(vendor)
+        if conv["rotation"] != "jlc" and "placement" not in skip:
+            # not JLC: its own CPL, judged by its own convention (#1068)
+            vcpl = vendor_cpl(conv["vendor"], cpl, fd)
+            if vcpl is None:
+                facts["placement"] = {
+                    "status": cpl_verify.NOT_JUDGED, "vendor": conv["vendor"],
+                    "reason": f"no {conv['vendor']}/CPL.csv (hwde vendor "
+                              f"package writes it): JLC's CPL carries JLC's "
+                              f"rotations, not {conv['name']}'s"}
+            else:
+                facts["placement"] = check_placement(
+                    pcb, vcpl, parts, None, None, False, vios, conv=conv)
+        elif (parts_report is not None or foreign) \
+                and "placement" not in skip:
+            cpl_path = shipped_cpl or Path(parts_report["cpl"])
             vis = visual or _shipped_file(fd, "cpl_visual.json")
             facts["placement"] = check_placement(
                 pcb, Path(cpl_path), parts, vis, easyeda_cache,
                 (not cpl_verify.offline()) if fetch_models is None
-                else fetch_models, vios)
+                else fetch_models, vios, shipped=parts_report is None)
 
         # JLC's Standard PCBA rule, on the CPL that ships
         pcba_cpl = (cpl or _shipped_file(Path(fab_dir) if fab_dir else None,
@@ -2040,11 +2639,13 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                  for w in lg.trace_widths), default=None),
             "min_hole_mm": min((h.diameter for h in fab.holes), default=None),
         })
+        if stackup_oz is not None:
+            facts["copper_oz_stackup"] = stackup_oz
 
         # U2 coverage (codex C7): record which families never ran and why.
         skipped_cov: dict[str, str] = {}
         for fam in ("copper", "drill", "silk", "castellation", "zone_fill",
-                    "teardrop"):
+                    "teardrop", "tombstone"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -2052,7 +2653,10 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         if netlist_skipped:
             skipped_cov["netlist"] = netlist_skipped
         no_outline = fab.edge_file is None or fab.outline.is_empty
-        edge_reason = "Edge.Cuts missing or does not form a closed outline"
+        edge_reason = ("no Edge.Cuts Gerber recognised in the set"
+                       if fab.edge_file is None else
+                       f"Edge.Cuts ({fab.edge_file.name}) does not form "
+                       "a closed outline")
         if no_outline or "copper" in skip:
             skipped_cov["copper_to_edge"] = (
                 edge_reason if no_outline else "skipped via --skip")
@@ -2088,7 +2692,12 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                     "board: " + ", ".join(pol["refs_only_in_netlist"]))
     if pol.get("status") == "checked" and not pol.get("refs_checked"):
         left.append("polarity: no part could be compared")
-    if facts.get("copper_oz_source") == "default":
+    if facts.get("copper_oz_stackup") is not None:
+        left.append(f"copper weight: the stackup gives "
+                    f"{facts['copper_oz_stackup']:g} oz, which the "
+                    f"capability table has no {facts.get('layer_count')}-layer "
+                    "rules for, so the 1 oz floors were used")
+    elif facts.get("copper_oz_source") == "default":
         left.append("copper weight: no thickness in a (stackup) block, so "
                     "the 1 oz floors were used")
     facts["not_judged"] = left
@@ -2110,6 +2719,9 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         "not_applicable": {},
         "skipped_error": skipped_cov,
     }
+    if not ran and not vios:
+        payload["nothing_to_judge"] = ("no DFM family could run: "
+                                       + ", ".join(skipped_cov)[:160])
     if strict and skipped_cov:
         # A release DFM must not read "pass" (or even a graded "fail") when
         # sub-checks silently never ran - refuse instead (codex C7).
@@ -2164,7 +2776,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip", default="",
                     help="comma list of groups to skip: "
                          "copper,drill,silk,castellation,zone_fill,"
-                         "netlist,placement")
+                         "netlist,placement,teardrop,tombstone")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "
                          "could not run (open outline, no netlist, no "

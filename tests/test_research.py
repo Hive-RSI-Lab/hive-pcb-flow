@@ -635,6 +635,173 @@ def test_seeded_gap_round_trips_to_a_verified_queue_entry(opened, tmp_path):
     assert prior[0]["verdicts"]["llc-transformer-shield"]["verdict"] == "verified"
 
 
+def _close_all_tasks(ws):
+    """Mark every research task closed (the join's precondition) without the
+    close step's record rulings - this file's close tests pin those."""
+    root = researchlib.root_of(ws)
+    for t in researchlib.list_tasks(root):
+        t["status"] = "closed"
+        researchlib.write_task(root, t)
+
+
+def _verify(tmp_path, ws, tid, rid, verdict="verified"):
+    v, code = run(research, tmp_path, [
+        "verify", "--workspace", str(ws), "--task", tid, "--record", rid,
+        "--verdict", verdict, "--note", f"re-read the cited page: {rid}"])
+    assert code == 0, v
+
+
+def _since(tmp_path, ws, recs, early, *extra):
+    return run(knowledge, tmp_path, [
+        "--select", "--workspace", str(ws), "--records-dir", str(recs),
+        "--since", str(early), *extra])
+
+
+def test_select_since_names_only_the_records_an_early_spawn_lacked(opened, tmp_path):
+    """The P3 part-sourcer starts while P2 research is open: its select
+    payload is saved, and --since that payload later names exactly the
+    research records verified after it, re-selected with ITS keys."""
+    ws, tid, lib = opened["ws"], opened["tid"], opened["lib"]
+    recs, _ = lib
+    early = tmp_path / "select-early.json"
+    assert knowledge.main(["--select", "--workspace", str(ws), "--records-dir",
+                           str(recs), "--out", str(early)]) == 0
+    before = json.loads(early.read_text(encoding="utf-8"))
+    write_record(ws, base_record(tid))
+    _verify(tmp_path, ws, tid, "llc-resonant-tank-loop")
+    _close_all_tasks(ws)
+    # P3's parts arrive after the early select: their keys stay out
+    (ws / "parts").mkdir(exist_ok=True)
+    (ws / "parts" / "parts.json").write_text(json.dumps({"parts": [
+        {"ref": "U9", "mpn": "X1", "package": "QFN-16"}]}), encoding="utf-8")
+    since, code = _since(tmp_path, ws, recs, early, "--phase", "P2")
+    assert code == 0, since
+    assert since["since"]["new_ids"] == ["llc-resonant-tank-loop"]
+    assert since["since"]["changed_ids"] == [] == since["since"]["dropped_ids"]
+    assert since["since"]["open_tasks"] == []
+    assert since["since"]["prior_count"] == before["count"]
+    assert since["keys"]["packages"] == before["keys"]["packages"]
+    assert "llc-resonant-tank-loop" in since["prompt_block"]
+
+
+def test_select_since_a_draft_is_never_new_and_open_research_makes_it_wait(
+        opened, tmp_path):
+    """The join waits for the phase it joins: while a P2 task is open the
+    select exits 1 with the open tasks named and no records to paste; a task
+    of another phase does not hold it."""
+    ws, tid, lib = opened["ws"], opened["tid"], opened["lib"]
+    recs, _ = lib
+    early = tmp_path / "select-early.json"
+    assert knowledge.main(["--select", "--workspace", str(ws), "--records-dir",
+                           str(recs), "--out", str(early)]) == 0
+    write_record(ws, base_record(tid))
+    _verify(tmp_path, ws, tid, "llc-resonant-tank-loop")
+    for phase in (["--phase", "P2"], []):        # no --phase: any open task
+        held, code = _since(tmp_path, ws, recs, early, *phase)
+        assert code == 1 and held["status"] == "waiting", held
+        assert [t["id"] for t in held["since"]["open_tasks"]] == [tid]
+        assert held["since"]["open_tasks"][0]["phase"] == "P2"
+        assert "records" not in held and "prompt_block" not in held
+        assert tid in held["error"]
+    other, code = _since(tmp_path, ws, recs, early, "--phase", "P3")
+    assert code == 0 and other["since"]["new_ids"] == ["llc-resonant-tank-loop"]
+    assert [t["id"] for t in other["since"]["open_tasks"]] == [tid]
+    # a draft never counts as new, closed or not
+    _close_all_tasks(ws)
+    write_record(ws, base_record(tid, rid="llc-transformer-shield",
+                                 classes=["emi"]))
+    since, code = _since(tmp_path, ws, recs, early, "--phase", "P2")
+    assert code == 0 and since["since"]["new_ids"] == ["llc-resonant-tank-loop"]
+
+
+def test_select_since_names_a_record_rewritten_under_the_same_id(opened, tmp_path):
+    """Same id, new text: an id-only diff would call it nothing new. The
+    saved fields are compared, the record rides as changed, and the block
+    says its text replaces the old one."""
+    ws, tid, lib = opened["ws"], opened["tid"], opened["lib"]
+    recs, _ = lib
+    write_record(ws, base_record(tid))
+    _verify(tmp_path, ws, tid, "llc-resonant-tank-loop")
+    _close_all_tasks(ws)
+    early = tmp_path / "select-early.json"
+    assert knowledge.main(["--select", "--workspace", str(ws), "--records-dir",
+                           str(recs), "--out", str(early)]) == 0
+    assert json.loads(early.read_text(encoding="utf-8"))["count"] == 1
+    same, code = _since(tmp_path, ws, recs, early, "--phase", "P2")
+    assert code == 0 and same["count"] == 0 and same["prompt_block"] == ""
+    assert same["since"]["changed_ids"] == []
+    p = researchlib.records_dir(researchlib.root_of(ws)) / "llc-resonant-tank-loop.yaml"
+    rec = yaml.safe_load(p.read_text(encoding="utf-8"))
+    rec["prose"] = "Keep the tank loop under 2 cm^2; fig 3 (p2) shows it."
+    p.write_text(yaml.safe_dump(rec, sort_keys=False), encoding="utf-8")
+    since, code = _since(tmp_path, ws, recs, early, "--phase", "P2")
+    assert code == 0, since
+    assert since["since"]["changed_ids"] == ["llc-resonant-tank-loop"]
+    assert since["since"]["new_ids"] == [] == since["since"]["dropped_ids"]
+    assert since["count"] == 1 and "2 cm^2" in since["prompt_block"]
+    assert "Rewritten since your first pass" in since["prompt_block"]
+
+
+def test_select_since_names_a_record_refuted_after_the_snapshot(opened, tmp_path):
+    """A record the early spawn read, refuted afterwards (back to draft), is
+    out of the verified set: dropped, and the block says so."""
+    ws, tid, lib = opened["ws"], opened["tid"], opened["lib"]
+    recs, _ = lib
+    write_record(ws, base_record(tid))
+    _verify(tmp_path, ws, tid, "llc-resonant-tank-loop")
+    early = tmp_path / "select-early.json"
+    assert knowledge.main(["--select", "--workspace", str(ws), "--records-dir",
+                           str(recs), "--out", str(early)]) == 0
+    _verify(tmp_path, ws, tid, "llc-resonant-tank-loop", verdict="refuted")
+    _close_all_tasks(ws)
+    since, code = _since(tmp_path, ws, recs, early, "--phase", "P2")
+    assert code == 0, since
+    assert since["since"]["dropped_ids"] == ["llc-resonant-tank-loop"]
+    assert since["since"]["new_ids"] == [] == since["since"]["changed_ids"]
+    assert since["count"] == 0
+    assert since["prompt_block"].startswith("Withdrawn since your first pass")
+    assert "llc-resonant-tank-loop" in since["prompt_block"]
+    # a record deleted outright drops the same way
+    p = researchlib.records_dir(researchlib.root_of(ws)) / "llc-resonant-tank-loop.yaml"
+    p.unlink()
+    since, code = _since(tmp_path, ws, recs, early, "--phase", "P2")
+    assert code == 0 and since["since"]["dropped_ids"] == ["llc-resonant-tank-loop"]
+
+
+@pytest.mark.parametrize("content, says", [
+    (None, "file not found"),
+    ("{not json", "not JSON"),
+    ("{}", "not a select payload"),
+    ("[1, 2]", "not a select payload"),
+    ('{"keys": {}, "records": [1]}', "not a select payload"),
+    ('{"keys": [], "records": []}', "not a select payload"),
+])
+def test_select_since_refuses_a_bad_prior_cleanly(opened, tmp_path, content, says):
+    ws = opened["ws"]
+    bad = tmp_path / "not-a-select.json"
+    if content is not None:
+        bad.write_text(content, encoding="utf-8")
+    err, code = run(knowledge, tmp_path, ["--select", "--workspace", str(ws),
+                                          "--since", str(bad)])
+    assert code == 2 and says in err["error"], err
+    assert "Error" not in err["error"]          # a message, not an exception
+
+
+def test_select_since_refuses_out_equal_to_since(opened, tmp_path, capsys):
+    """--out over the --since file would overwrite the receipt it reads."""
+    ws, lib = opened["ws"], opened["lib"]
+    early = tmp_path / "select-early.json"
+    assert knowledge.main(["--select", "--workspace", str(ws), "--records-dir",
+                           str(lib[0]), "--out", str(early)]) == 0
+    snap = early.read_bytes()
+    capsys.readouterr()
+    code = knowledge.main(["--select", "--workspace", str(ws), "--since",
+                           str(early), "--out", str(early)])
+    err = json.loads(capsys.readouterr().out)
+    assert code == 2 and "is the --since file" in err["error"]
+    assert early.read_bytes() == snap
+
+
 def test_refuted_record_stays_draft_never_injects_and_can_be_re_read(opened, tmp_path):
     ws, tid, lib = opened["ws"], opened["tid"], opened["lib"]
     recs, _ = lib
@@ -833,6 +1000,59 @@ def test_promote_still_refuses_a_source_that_is_simply_gone(opened, tmp_path):
 # ---------------------------------------------------------------------------
 # 6. distributor clients
 # ---------------------------------------------------------------------------
+def test_digikey_keys_found_under_the_key_box_names(tmp_path, monkeypatch):
+    """A Hive's key box saves DIGIKEY_CLIENT_ID / _SECRET as files in its
+    secrets folder: the client finds them there, or as bare env vars, and an
+    HWDE_ or AIEE_ value still wins."""
+    for v in distributors.DIGIKEY_ENV:
+        monkeypatch.delenv(v, raising=False)
+        monkeypatch.delenv("AIEE_" + v[len("HWDE_"):], raising=False)
+    sec = tmp_path / "secrets"
+    sec.mkdir()
+    monkeypatch.setenv("HWDE_SECRETS_DIR", str(sec))
+    assert distributors.missing_credentials("digikey") == \
+        list(distributors.DIGIKEY_ENV)
+    assert str(sec) in distributors.credential_message("digikey")
+    (sec / "DIGIKEY_CLIENT_ID").write_text("file-cid\n")
+    (sec / "DIGIKEY_CLIENT_SECRET").write_text("file-sec\n")
+    assert distributors.missing_credentials("digikey") == []
+    c = distributors.DigiKeyClient.from_env(transport=lambda *a, **k: {})
+    assert (c.client_id, c.client_secret) == ("file-cid", "file-sec")
+    assert c.base == distributors.DIGIKEY_BASE
+    monkeypatch.setenv("DIGIKEY_CLIENT_ID", "bare-cid")
+    assert distributors.cred_env("HWDE_DIGIKEY_CLIENT_ID") == "bare-cid"
+    monkeypatch.setenv("AIEE_DIGIKEY_CLIENT_ID", "old-cid")
+    assert distributors.cred_env("HWDE_DIGIKEY_CLIENT_ID") == "old-cid"
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "new-cid")
+    assert distributors.cred_env("HWDE_DIGIKEY_CLIENT_ID") == "new-cid"
+    # an empty file is no key; a name that would leave the folder is never read
+    (sec / "MOUSER_API_KEY").write_text("  \n")
+    assert distributors.missing_credentials("mouser") == ["HWDE_MOUSER_API_KEY"]
+    assert distributors._secret_file("../secrets/DIGIKEY_CLIENT_ID") is None
+
+
+def test_digikey_v4_reply_quirks_seen_live():
+    """Shapes from a live v4 keyword reply (2026-12-02): no QuantityAvailable
+    when none is on hand, a protocol-relative datasheet link, and the part
+    only under ExactMatches."""
+    part = {"ManufacturerProductNumber": "GRM155R71C104KA88D",
+            "DatasheetUrl": "//mm.digikey.com/Volume0/x.pdf",
+            "ProductVariations": [
+                {"DigiKeyProductNumber": "490-3261-2-ND",
+                 "QuantityAvailableforPackageType": 0},
+                {"DigiKeyProductNumber": "490-3261-1-ND",
+                 "QuantityAvailableforPackageType": 0}]}
+    hits = distributors.digikey_hits({"Products": [], "ExactMatches": [part]})
+    assert [h["mpn"] for h in hits] == ["GRM155R71C104KA88D"]
+    assert hits[0]["stock"] == 0
+    assert hits[0]["datasheet_url"] == "https://mm.digikey.com/Volume0/x.pdf"
+    part["ProductVariations"][1]["QuantityAvailableforPackageType"] = 12475
+    assert distributors.normalize_digikey(part)["stock"] == 12475
+    del part["ProductVariations"]
+    assert distributors.normalize_digikey(part)["stock"] is None
+    assert distributors.digikey_hits({}) == []
+
+
 def test_parts_exits_2_naming_the_exact_missing_credentials(tmp_path, monkeypatch):
     for v in (*distributors.DIGIKEY_ENV, *distributors.MOUSER_ENV):
         monkeypatch.delenv(v, raising=False)
@@ -891,6 +1111,7 @@ def test_digikey_client_request_shapes_and_normalization():
     assert hit["parameters"] == {"Voltage - Input (Max)": "17V"}
     assert hit["price_breaks"] == [{"qty": 1, "unit_price": 0.5, "currency": "USD"}]
     assert hit["distributor_pn"] == "296-TPS563201DDCRCT-ND"
+    assert hit["stock"] == 1234
     c.details("TPS563201DDCR")
     assert calls[-1]["method"] == "GET"
     assert calls[-1]["url"].endswith("/products/v4/search/TPS563201DDCR/productdetails")
@@ -962,7 +1183,7 @@ def test_research_verb_plans_slot_and_all_variants(opened):
     assert payload["recipe"]["variant"] == "slot"
     assert any("research.py open" in c and "--slot block:PWR" in c for c in cmds)
     roles = [(s["role"], s["tier"]) for s in steps if s["kind"] == "agent"]
-    assert ("researcher", "fable/high") in roles
+    assert ("researcher", "opus/xhigh") in roles
     assert ("research-second-reader", "opus/high") in roles
     assert any("research.py close" in c for c in cmds)
     assert payload["recipe"]["human_hold"] == 1 and payload["recipe"]["gates"] == []

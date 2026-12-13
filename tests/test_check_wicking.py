@@ -3,6 +3,7 @@ under paste (#475). Known answers on small planted-fault boards; the slow
 test cross-checks the mask-merge decision against kicad-cli's F.Mask."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -12,7 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
+import check_paste  # noqa: E402
 import check_wicking  # noqa: E402
+from _boards import stock_footprints  # noqa: E402
 
 SMD = '(layers "F.Cu" "F.Paste" "F.Mask")'
 LAYERS = """(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (9 "F.Adhes" user)
@@ -167,6 +170,56 @@ def test_exposed_pad_vias_are_left_to_check_ep_paste(tmp_path):
     assert kinds == [] and seen["ep_vias_skipped"] == 4
 
 
+def _stock_flipped(lib, name, x=20, y=20):
+    """A stock KiCad footprint at (x, y), front and flipped to the back
+    (every F. layer to B. and back; the geometry needn't mirror)."""
+    root = stock_footprints()
+    mod = root and root / f"{lib}.pretty" / f"{name}.kicad_mod"
+    if not (mod and mod.is_file()):
+        pytest.skip("needs KiCad's footprint library")
+    first, rest = mod.read_text(encoding="utf-8").split("\n", 1)
+    body = (first + f"\n  (at {x} {y})\n"
+            + rest.replace('"REF**"', '"U1"', 1) + "\n")
+    flip = re.sub(r'"([FB])\.', lambda m: '"B.' if m[1] == "F" else '"F.',
+                  body)
+    return ((body, "F"), (flip, "B"))
+
+
+@pytest.mark.parametrize("lib,name,ep,own", [
+    ("Package_SO", "MSOP-8-1EP_3x3mm_P0.65mm_EP1.5x1.8mm_ThermalVias",
+     "9", 4),
+    ("Package_DFN_QFN", "QFN-44-1EP_9x9mm_P0.65mm_EP7.5x7.5mm_ThermalVias",
+     "45", 5)])
+def test_stock_thermal_via_exposed_pad_is_found_on_either_side(
+        tmp_path, lib, name, ep, own):
+    # hive-pcb-flow #1197: the stock footprint's far-side copy of the EP
+    # (the copper its vias land on) is as big as the EP; on a flipped part
+    # it is on the board's front and was taken as the exposed pad, so a
+    # board via in the real EP read as an open via in an ordinary pad.
+    # Its own via pads (#1198) are counted with it, for check_ep_paste.
+    for body, side in _stock_flipped(lib, name):
+        pcb = _board(tmp_path, _setup(tent=("no", "no")), body,
+                     _via(20, 20))
+        kinds, _, seen = _kinds(pcb)
+        assert kinds == [], side
+        assert seen["ep_vias_skipped"] == own + 1, side
+        pads = check_paste.read_pads(pcb)[0]["U1"]
+        assert check_paste.exposed_pad(pads)["number"] == ep, side
+
+
+def test_a_via_in_an_ordinary_pad_of_a_flipped_part_still_warns(tmp_path):
+    # the quiet twin: a board via in a lead pad of the same flipped part
+    (_, _), (body, _) = _stock_flipped(
+        "Package_SO", "MSOP-8-1EP_3x3mm_P0.65mm_EP1.5x1.8mm_ThermalVias")
+    m = re.search(r"\(pad \"1\" smd \w+\s+\(at (\S+) ([^\s)]+)", body)
+    pcb = _board(tmp_path, _setup(tent=("no", "no")), body,
+                 _via(20 + float(m[1]), 20 + float(m[2]), size=0.3,
+                      drill=0.15))
+    kinds, _, seen = _kinds(pcb)
+    assert "wick_via_in_pad" in kinds
+    assert seen["ep_vias_skipped"] == 4
+
+
 def test_kicad8_list_form_tenting(tmp_path):
     pcb = _board(tmp_path, "(setup (pad_to_mask_clearance 0.1) "
                  "(tenting back))", _r0603(margin=0.1), _via(BESIDE, 10.0))
@@ -221,3 +274,131 @@ def test_a_drill_grazing_the_pad_edge_is_not_a_via_in_pad(tmp_path):
     pcb = _board(tmp_path, _setup(), _r0603(), _via(11.175 + 0.15 - 0.08, 10.0),
                  name="c")
     assert _kinds(pcb)[0] == ["wick_via_in_pad"]
+
+
+@pytest.mark.parametrize("into, where", [
+    (0.08, "in_pad"),            # centre outside the pad, drill 0.08 mm in
+    (0.05, "in_pad"),            # #1653's VBUS via: drill edge 0.05 mm in
+    (0.03, "annulus_on_pad"),    # a graze: only the ring is on the pad
+    (-0.2, None)])               # ring 0.05 mm clear of the pad
+def test_via_fill_facts_test_the_drill_not_the_centre(tmp_path, into, where):
+    """#1653: fab_export listed a via as via-in-pad only when its centre was
+    in the pad, so VIA-FILL.md missed drills overlapping a pad edge. It now
+    uses check_wicking's rule (drill INTRUDE_MM into the pad)."""
+    import fab_export
+    pcb = _board(tmp_path, _setup(), _r0603(),
+                 _via(11.175 + 0.15 - into, 10.0))
+    f = fab_export.via_fill_facts(pcb)
+    got = {k: [(e["ref"], e["pad"]) for e in f[k]]
+           for k in ("in_pad", "annulus_on_pad")}
+    want = {"in_pad": [], "annulus_on_pad": []}
+    if where:
+        want[where] = [("R1", "2")]
+    assert got == want
+    out = fab_export.write_via_fill_note(pcb, tmp_path)
+    if where == "in_pad":
+        assert "| R1 | 2 |" in out[0].read_text() and out[1]["in_pad"] == 1
+    else:
+        assert out is None
+
+
+# --- via_under_body (#1088) ---------------------------------------------
+
+def _body_fp(lib, x, y, w, h, ref="Y1", layer="F", crtyd=False) -> str:
+    """A footprint with one pad off to the side and its body drawn as a Fab
+    rectangle (or, with crtyd, only a courtyard 0.25 mm larger)."""
+    lay, g = (f"{layer}.CrtYd", 0.25) if crtyd else (f"{layer}.Fab", 0.0)
+    return (f'(footprint "{lib}" (layer "{layer}.Cu") (at {x} {y})\n'
+            f' (property "Reference" "{ref}" (at 0 -3 0) (layer "F.SilkS"))\n'
+            f' (fp_rect (start {-w / 2 - g} {-h / 2 - g}) '
+            f'(end {w / 2 + g} {h / 2 + g}) (stroke (width 0.1) (type solid)) '
+            f'(fill no) (layer "{lay}"))\n'
+            f' (pad "1" smd rect (at {w / 2 - 0.4} 0) (size 0.6 0.6) '
+            f'(layers "{layer}.Cu" "{layer}.Paste" "{layer}.Mask") '
+            f'(net "N1")))\n')
+
+
+XTAL = "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm"
+
+
+def test_open_via_under_a_crystal_warns(tmp_path):
+    pcb = _board(tmp_path, _setup(tent=("no", "no")),
+                 _body_fp(XTAL, 20, 20, 3.2, 2.5), _via(19.0, 20.0))
+    kinds, vios, seen = _kinds(pcb)
+    assert kinds == ["via_under_body"]
+    assert vios[0]["refs"] == ["Y1"] and vios[0]["body"] == "crystal"
+    assert seen["low_standoff_bodies"] == 1
+
+
+def test_tented_via_under_a_crystal_passes(tmp_path):
+    # the quiet twin: the same via, tented on top
+    pcb = _board(tmp_path, _setup(tent=("no", "no")),
+                 _body_fp(XTAL, 20, 20, 3.2, 2.5),
+                 _via(19.0, 20.0, extra="(tenting (front yes) (back no))"))
+    assert _kinds(pcb)[0] == []
+
+
+def test_plugged_or_filled_via_under_a_body_passes(tmp_path):
+    for setup in (_setup(tent=("no", "no"), plug=("yes", "no")),
+                  _setup(tent=("no", "no"), fill="yes", cap="yes")):
+        pcb = _board(tmp_path, setup, _body_fp(XTAL, 20, 20, 3.2, 2.5),
+                     _via(19.0, 20.0))
+        assert _kinds(pcb)[0] == []
+
+
+def test_gull_wing_parts_stand_off_and_pass(tmp_path):
+    pcb = _board(tmp_path, _setup(tent=("no", "no")),
+                 _body_fp("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", 20, 20,
+                          3.9, 4.9, ref="U1"), _via(19.0, 20.0))
+    assert _kinds(pcb)[0] == []
+
+
+def test_body_from_the_courtyard_and_classes(tmp_path):
+    cases = [("Package_DFN_QFN:QFN-20-1EP_4x4mm_P0.5mm", "belly"),
+             ("Package_SON:WSON-8-1EP_2x2mm_P0.5mm", "belly"),
+             ("Inductor_SMD:L_Bourns_SRN6045TA", "inductor"),
+             ("Connector_USB:USB_C_Receptacle_GCT_USB4085", "shell")]
+    for i, (lib, cls) in enumerate(cases):
+        pcb = _board(tmp_path, _setup(tent=("no", "no")),
+                     _body_fp(lib, 20, 20, 4, 4, ref="U1", crtyd=True),
+                     _via(18.5, 20.0), name=f"c{i}")
+        kinds, vios, _ = _kinds(pcb)
+        assert kinds == ["via_under_body"] and vios[0]["body"] == cls, lib
+    # a chip inductor (0603) is not a molded power inductor
+    assert check_wicking.body_class("Inductor_SMD:L_0603_1608Metric") is None
+
+
+def test_via_just_outside_the_body_passes(tmp_path):
+    # body edge at x = 18.4; a 0.6 mm via centred 0.35 mm out clears it
+    pcb = _board(tmp_path, _setup(tent=("no", "no")),
+                 _body_fp(XTAL, 20, 20, 3.2, 2.5), _via(18.05, 20.0))
+    assert _kinds(pcb)[0] == []
+
+
+def test_bottom_side_body_only_sees_the_back(tmp_path):
+    fp = _body_fp(XTAL, 20, 20, 3.2, 2.5, layer="B")
+    open_top = _board(tmp_path, _setup(tent=("no", "yes")), fp,
+                      _via(19.0, 20.0), name="t")
+    open_back = _board(tmp_path, _setup(tent=("yes", "no")), fp,
+                       _via(19.0, 20.0), name="k")
+    assert _kinds(open_top)[0] == []
+    assert _kinds(open_back)[0] == ["via_under_body"]
+
+
+def test_kicad5_viasonmask_plots_every_via_open(tmp_path):
+    setup = ("(setup (pad_to_mask_clearance 0) "
+             "(pcbplotparams (viasonmask true)))")
+    pcb = _board(tmp_path, setup, _body_fp(XTAL, 20, 20, 3.2, 2.5),
+                 _via(19.0, 20.0))
+    kinds, _, seen = _kinds(pcb)
+    assert kinds == ["via_under_body"] and not seen.get("tenting_assumed")
+
+
+def test_kicad6_fp_text_reference_names_the_part():
+    import sexpdata
+    k8 = sexpdata.loads('(footprint "X" (property "Reference" "U7"))')
+    k6 = sexpdata.loads('(footprint "X" (fp_text reference "U301" (at 0 0)))')
+    bare = sexpdata.loads('(footprint "X" (fp_text value "10k" (at 0 0)))')
+    assert check_wicking._fp_ref(k8) == "U7"
+    assert check_wicking._fp_ref(k6) == "U301"
+    assert check_wicking._fp_ref(bare) == "?"

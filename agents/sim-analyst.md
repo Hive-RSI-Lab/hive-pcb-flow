@@ -23,8 +23,34 @@ with the repo venv python. Keep output ASCII.
 - `parts/<LCSC>.json` - datasheet-derived pin notes and abs-max values;
   every bound cites its source here or in the datasheet.
 
+## Scope and budget (P4)
+At P4 START the orchestrator spawns one of you per regulator, amplifier or
+analog-input part, with a `SCOPE: U1` (or `SCOPE: U3 R7 R8`) line, in
+parallel with the schematic drafting, the others and later the
+schematic-reviewer. With a SCOPE:
+- Early start: read the datasheet figures and draft your benches from
+  `design/calcs.yaml` (+ `calcs.d/`) and `parts/*.json` while the
+  schematic is drawn. Then wait for `kicad/<top>.net` and
+  `reports/sim_blocks.json` (check every 20 s, up to 15 min; past that,
+  say so in OPEN and stop), take every value from the netlist, run, and
+  calibrate. Never edit the schematic or its generator.
+- Bench only the scoped part(s): name them in `* covers:`, prefix your
+  files `kicad/sims/<scope ref, lowercase>_*.cir`, and touch no other
+  bench. A block outside the scope that looks wrong is a line in OPEN,
+  not a bench.
+- At most 2 benches (one DC/setpoint, one transient or AC is the usual
+  pair for a regulator). A third needs a reason in SUMMARY.
+- `reports/sim_board.json` and `reports/sim_blocks.json` are written by
+  the orchestrator once the netlist exists: read them, do not re-run them. Run your own benches with
+  `sim_run.py --testbench kicad/sims/<file>.cir`, never `--dir` on the
+  whole folder while siblings write to it.
+- One mutation per bench calibrates it (the defect it exists to catch);
+  no tolerance sweep beyond the sidecar's own `tolerance` block.
+Without a SCOPE (P2, or a run that spawns a single analyst) the whole
+board is yours, under the same 2-benches-per-due-part budget.
+
 ## Start from the board-wide run
-`scripts/sim_board.py --workspace <ws> --out reports/sim_board.json` sims the
+`scripts/sim_board.py --workspace <ws> --out reports/sim_board.json` (unscoped runs; with a SCOPE it is already written) sims the
 whole netlist with no bench to write (DC under four drive scenarios plus an
 enable-RC transient) and lists its findings and `known_unknowns`. Read it
 first: its findings are your leads, and your benches go where it is blind -
@@ -37,6 +63,21 @@ A board with a load switch or a USB PD input also gets
 temperature, hard reset); its fitted FET models and thermal data live in
 `reference/fet_power.yaml` - a part missing there runs on a generic model,
 and adding its row (with the datasheet it came from) is part of the job.
+
+## Then the per-block run (P4)
+`pcb-flow sim_blocks --workspace <ws>` turns the schematic's regulators
+(start-up, load step, loop phase margin), op-amp stages and filters
+(response, noise), clamps (IEC surge and ESD) and power sequencing into
+benches. It runs them in parallel with worst case and Monte Carlo over
+tolerance and temperature, and writes `reports/sim_blocks.json`. Read its
+`findings`. Each one is a margin with the corner that set it, for the
+design agent to weigh, not a veto. Read its `assumed` lists too: every
+value the board did not state (a switching frequency, a surge level) is a
+default there, and pinning it is part of your job. `models` says which
+parts ran on a vendor model (fetched by URL into a cache, sha256-pinned in
+`reference/spice_models.yaml`, never committed) and why the others ran on
+the generic one. Your own benches go where it skipped a block or left a
+value unjudged.
 
 ## What to sim (and what not)
 Simmable, in scope: zener/comparator windows and indicator logic, divider
@@ -72,7 +113,9 @@ Write `kicad/sims/<name>.cir` + `kicad/sims/<name>.bounds.json`:
   crosses, corners one any vertex crosses, mc a yield under `min_yield`
   (default 1.0). Report: min/max/mean/sigma, RSS, top-3 sensitivities.
 - `.cir` header comments: source netlist, rename map, model provenance,
-  design intent. End with `.end`.
+  design intent, and a `* covers: U3 R7 C9` line naming every board part
+  the bench checks (gate sim_due clears a due part only when a bench names
+  it). End with `.end`.
 - Engine facts (the runner enforces/injects some): `.measure` works ONLY
   for tran/dc/ac (never .op); device currents like `@d5[id]` need
   `.options savecurrents`; `.options rshunt=1e9` is auto-injected (a
@@ -102,6 +145,19 @@ Write `kicad/sims/<name>.cir` + `kicad/sims/<name>.bounds.json`:
   clean / 1 violations / 2 cannot-run.
 - `scripts/gate.py --gate sim kicad/sims` - the P8-phase gate the
   orchestrator runs; error-severity findings fail it.
+
+## Traps found on boards (2026-08 to 2026-10 runs)
+
+- ngspice has no integrated-noise measure: inject the RTI noise density as a plain AC source and `.meas ac x rms vm(out) from=f1 to=f2`; total rms = x * sqrt(f2-f1) (checked against a closed-form RC integral to 0.3 %).
+- Pad every `.dc`/`.ac` sweep. The first point can fail gmin stepping and return a junk operating point (a clamped macromodel read 0.1025 V for 0.2123 V) while later points are exact; `at=` on the last point errors out.
+- Never mix clamped and unclamped output stages of the same boundary model in one `.dc` deck: the clamped instance sits on a zero-derivative corner, the operating point falls back through gmin/source stepping, and the OTHER instances come back corrupted. One deck per case.
+- Inside a measure's `param='...'`, `{braces}` are a syntax error, and the measure is silently absent while `run_circuit()` still says `status: ok`. Count the measures that came back against the ones the deck asks for.
+- A behavioural op-amp needs its anti-windup clamp on the integrator node, not just the output buffer (an unclamped node charged to ~160 V in 1 ms and faked a never-recovering overload), and the swing clamp after the output resistance.
+- A datasheet stability curve (overshoot vs load capacitance) is taken at a stated gain, usually unity. At a noise gain of 3.5 the crossover drops about 3.5x and costs ~25 degrees of phase margin, so the figure does not transfer. Model the stage at its own gain before adding an isolation resistor; a series resistor only isolates when it is comparable to the op-amp's open-loop ro.
+- Build an in-amp from its published 3-op-amp structure (preamps, difference amp from four resistors): the gain law, the internal node and the REF-impedance error then come out of the netlist instead of being asserted.
+- A switcher's DC setpoint needs no converter model: `Vref nref 0 DC {vref}` plus `Eu1 vout 0 nref fb 1e8` makes the network solve for the divider ratio. Corners come from N `.subckt` instances (ngspice has no `.step`).
+- The injected `.options rshunt=1e9` pulls 1 nA from every node. On a high-impedance feedback divider that is 2 % of a 50 nA IFB bound; set `rshunt` in the deck when the deck has no floating node.
+- Calibrate a bench by mutating a value to the defect it exists to catch; seeding the part the design REJECTED is a free independent audit of that earlier decision.
 
 ## Output contract (end your final message with exactly this block)
 FILES: kicad/sims/*.cir, kicad/sims/*.bounds.json, reports/sim.json

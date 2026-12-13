@@ -544,6 +544,43 @@ def test_pdn_width_only_entry_skipped(tmp_path):
     assert payload["checked"][0]["skipped"].startswith("pdn:false")
 
 
+def _pdn_run(tmp_path, power):
+    import json as _json
+    (tmp_path / "c.json").write_text(_json.dumps({"power": power}),
+                                     encoding="utf-8")
+    (tmp_path / "d.json").write_text(_json.dumps({"associations": []}),
+                                     encoding="utf-8")
+    payload, _ = check_pdn.run([
+        "--pcb", str(GOLDEN / "blinky2" / "blinky2.kicad_pcb"),
+        "--constraints", str(tmp_path / "c.json"),
+        "--decoupling", str(tmp_path / "d.json")])
+    return payload
+
+
+def test_pdn_switch_node_entry_skipped(tmp_path):
+    """#1576: a buck's switch node declared with "switch_node" carries no
+    decoupling by design; it is skipped, not pdn_undecoupled."""
+    payload = _pdn_run(tmp_path, [
+        {"net": "/LED_A", "current_a": 0.8, "switch_node": {"ref": "U1"}},
+        {"net": "/LED", "current_a": 0.8, "switch_node": True}])
+    assert payload["violations"] == []
+    assert [c["skipped"] for c in payload["checked"]] == [
+        "switch_node: never decoupled"] * 2
+
+
+def test_pdn_undecoupled_rail_with_no_ic_names_pdn_false(tmp_path):
+    """#1576: a rail with no cap still errors, and when no IC sits on it (a
+    fused input node in power[] for its current budget) the message names
+    the opt-out; a rail an IC draws from gets no such hint."""
+    payload = _pdn_run(tmp_path, [{"net": "/LED_A", "current_a": 0.3},
+                                  {"net": "/LED", "current_a": 0.3}])
+    by = {v["net"]: v for v in payload["violations"]}
+    assert {v["kind"] for v in by.values()} == {"pdn_undecoupled"}
+    assert '"pdn": false' in by["/LED_A"]["msg"] and by["/LED_A"]["ics"] == []
+    assert "pdn" not in by["/LED"]["msg"].split("capacitors")[1]
+    assert by["/LED"]["ics"] == ["U1"]
+
+
 # ============================================================ pure: diffpair
 
 def test_discover_pairs():
@@ -672,6 +709,46 @@ def test_silk_rotated_refdes_no_false_positive(tmp_path_factory):
     assert [v for v in vs if v["kind"] == "silk_over_pad"] == []
 
 
+def _phase_conn(tmp_path_factory, name, nets, label=None):
+    pads = "".join(f'    (pad "{i}" thru_hole circle (at {i * 2.5} 0) '
+                   f'(size 1.8 1.8) (drill 1) (layers "*.Cu") (net "{n}"))\n'
+                   for i, n in enumerate(nets, 1))
+    body = ('  (footprint "t:Conn" (at 5 5) (layer "F.Cu")\n'
+            '    (property "Reference" "J8" (at 0 -3 0) (layer "F.SilkS"))\n'
+            + pads + '  )\n')
+    if label:
+        body += (f'  (gr_text "{label}" (at 10 8.5 0) (layer "F.SilkS") '
+                 '(effects (font (size 1 1) (thickness 0.15))))\n')
+    bg = _board(tmp_path_factory, name, body)
+    root = __import__("sexpdata").loads(bg.path.read_text(encoding="utf-8"))
+    return [v for v in check_silk.check_pin_labels(bg, check_silk.parse_silk(root))
+            if v["kind"] == "pin_labels_missing"]
+
+
+def test_silk_pin_labels_missing_on_phase_connector(tmp_path_factory):
+    """#886 planted fault: minuet J8 carries the fan motor's three phases
+    with no A/B/C on silk; any cable order fits."""
+    vs = _phase_conn(tmp_path_factory, "ph", ["/fan/A", "/fan/B", "/fan/C"])
+    assert len(vs) == 1 and vs[0]["refs"] == ["J8"]
+    assert vs[0]["phases"] == ["A", "B", "C"]
+    # U/V/W behind a prefix is the same fault
+    assert _phase_conn(tmp_path_factory, "uvw",
+                       ["/m/PH_U", "/m/PH_V", "/m/PH_W"])
+
+
+def test_silk_pin_labels_present_or_not_phases(tmp_path_factory):
+    nets = ["/fan/A", "/fan/B", "/fan/C"]
+    # labelled one by one, or run together, beside the pins: clean
+    assert _phase_conn(tmp_path_factory, "lab", nets, "A B C") == []
+    assert _phase_conn(tmp_path_factory, "lab2", nets, "ABC") == []
+    # a label naming only some phases does not count
+    assert _phase_conn(tmp_path_factory, "lab3", nets, "A B")
+    # a two-pin power input is not a phase connector (oasis J1, digits J3)
+    assert _phase_conn(tmp_path_factory, "pwr", ["+18V", "GND"]) == []
+    assert _phase_conn(tmp_path_factory, "sig",
+                       ["/SDA", "/SCL", "/VCC"]) == []
+
+
 def _silk_just_hits(tmp_path_factory, name, x, justify, side="F"):
     eff = f" (justify {justify})" if justify else ""
     body = (f'  (footprint "t:J" (at 10 6) (layer "{side}.Cu")\n'
@@ -795,7 +872,7 @@ def test_golden_clean_pdn(board):
 
 
 GOLDEN_KNOWN_WARNINGS = {
-    "blinky2": {"check_connector_fit": 2},
+    "blinky2": {"check_connector_fit": 2, "check_ldo_esr": 1},
     "rf4": {"check_silk": 1, "check_wicking": 3, "check_connector_fit": 1},
     "usbbuck4": {"check_wicking": 1, "check_connector_fit": 2,
                  "check_body_clash": 1},
@@ -814,7 +891,10 @@ def test_verify_all_goldens_clean(tmp_path):
         # edge-SMA ground pads (top and bottom) and U1 pad 1, usbbuck4's
         # Y1 pad 4; KiCad's stock 1.0 mm header drill under IPC-2222 (#474:
         # tht_hole_ipc2222, one per header: blinky2 J1 J2, rf4 J2,
-        # usbbuck4 J2 J3)
+        # usbbuck4 J2 J3); blinky2's AMS1117 with only ceramics on its
+        # output (#356: ldo_esr_low, a warning, recorded real in triage.yaml).
+        # usbbuck4's VBUS at the micro-USB (14.7 uF, no clamp) is quiet since
+        # #1496 credits a >=1 uF shunt at the pin (fp in triage.yaml, #312)
         known = GOLDEN_KNOWN_WARNINGS.get(board, {})
         by_check = {k: v for k, v in summary["counts"]["by_check"].items()
                     if v}
@@ -1189,19 +1269,19 @@ def test_cluster_missing_source_no_crash():
 def test_verify_all_no_stale_report(tmp_path):
     """A check that ERRORS this run must not be reported as pass from a stale
     report file left by a previous run."""
-    # board with an unfilled zone -> the zone-reading checks exit 2
+    # a power entry without "current_a" -> check_current exits 2 (an
+    # unfilled zone no longer does: it's judged on a refill, or noted; nor
+    # does a net the board lacks: that entry is skipped and noted, #1291)
     board = tmp_path / "stale.kicad_pcb"
     board.write_text("""(kicad_pcb (version 20260206) (generator "test")
   (general (thickness 1.6))
   (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (setup)
   (gr_rect (start 0 0) (end 20 10) (stroke (width 0.1)) (fill no)
     (layer "Edge.Cuts"))
-  (segment (start 1 1) (end 9 1) (width 0.25) (layer "F.Cu") (net "+3V3"))
-  (zone (net "GND") (layer "B.Cu")
-    (polygon (pts (xy 0 0) (xy 20 0) (xy 20 10) (xy 0 10)))))
+  (segment (start 1 1) (end 9 1) (width 0.25) (layer "F.Cu") (net "+3V3")))
 """, encoding="utf-8")
     cons = tmp_path / "constraints.json"
-    cons.write_text(json.dumps({"power": [{"net": "+3V3", "current_a": 0.4}]}),
+    cons.write_text(json.dumps({"power": [{"net": "+3V3"}]}),
                     encoding="utf-8")
     reports = tmp_path / "reports"
     reports.mkdir()
@@ -1354,6 +1434,73 @@ def test_constraints_drift_no_twin_ok(tmp_path):
     assert not [v for v in summary["violations"]
                 if v["kind"] == "constraints_drift"]
     assert summary["status"] == "pass"
+
+
+_ORIGIN = [54.937, 57.192]
+_LOCAL = {"keepouts": [{"rect": [1.0, 2.0, 5.0, 6.0], "side": "front"},
+                       {"rect": [10.0, 0.5, 12.0, 3.25], "side": "both"}],
+          "planes": [{"net": "GND", "layer": "In1.Cu",
+                      "region": [0.0, 0.0, 30.0, 20.0]}]}
+
+
+def _shifted(obj, dx, dy):
+    out = json.loads(json.dumps(obj))
+    for k in out["keepouts"]:
+        x0, y0, x1, y1 = k["rect"]
+        k["rect"] = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+    for pl in out["planes"]:
+        x0, y0, x1, y1 = pl["region"]
+        pl["region"] = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+    out["_coord_note"] = "absolute: architecture copy + outline_origin"
+    return out
+
+
+def _shift_run(tmp_path, kicad_obj, origin=_ORIGIN):
+    board, cons = _drift_ws(tmp_path, kicad_obj, _LOCAL)
+    if origin is not None:
+        (tmp_path / "ws" / "reports").mkdir()
+        (tmp_path / "ws" / "reports" / "board_init.json").write_text(
+            json.dumps({"outline_origin": origin}), encoding="utf-8")
+    summary, _ = verify_all.run(
+        ["--pcb", str(board), "--constraints", str(cons),
+         "--reports-dir", str(tmp_path / "r")])
+    return summary, [v for v in summary["violations"]
+                     if v["kind"] == "constraints_drift"]
+
+
+def test_constraints_declared_frame_shift_is_info(tmp_path):
+    """#1562: the kicad copy is the board-local twin moved by board_init's
+    outline_origin (the LEARNINGS rule), plus a _note key: info, status kept."""
+    summary, drift = _shift_run(tmp_path, _shifted(_LOCAL, *_ORIGIN))
+    assert not drift
+    assert summary["status"] == "pass"
+    note = summary["constraints_frame_shift"]
+    assert note["severity"] == "info"
+    assert (note["dx"], note["dy"]) == (54.937, 57.192)
+    assert note["msg"].startswith("declared frame shift")
+
+
+def test_constraints_frame_shift_one_rect_off_warns(tmp_path):
+    bad = _shifted(_LOCAL, *_ORIGIN)
+    bad["keepouts"][1]["rect"][0] += 0.1        # 0.1 mm further on one rect
+    summary, drift = _shift_run(tmp_path, bad)
+    assert len(drift) == 1 and drift[0]["severity"] == "warning"
+    assert "constraints_frame_shift" not in summary
+    assert summary["status"] == "violations"
+
+
+def test_constraints_frame_shift_needs_origin_and_only_shift(tmp_path):
+    """Not the board's origin, no board_init report, or a real change next
+    to the shift: all still warn."""
+    for i, (obj, origin) in enumerate([
+            (_shifted(_LOCAL, 10.0, 5.0), _ORIGIN),
+            (_shifted(_LOCAL, *_ORIGIN), None)]):
+        _, drift = _shift_run(tmp_path / str(i), obj, origin)
+        assert len(drift) == 1, i
+    real = _shifted(_LOCAL, *_ORIGIN)
+    real["planes"][0]["connect"] = "solid"
+    _, drift = _shift_run(tmp_path / "real", real)
+    assert len(drift) == 1
 
 
 def test_constraints_drift_unreadable_twin_warns(tmp_path):

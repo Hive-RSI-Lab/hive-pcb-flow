@@ -27,9 +27,11 @@ page covers how an agent runs it inside the Hive.
   Hive that has no `/hive/tools` (a fresh install on a laptop), run
   `pcb-flow tools`: it downloads all three into `~/.cache/hwde/tools` (about
   0.6 GB, no root, each file checked against a pinned sha256; Linux x86_64),
-  adds a Java 21 runtime if the system has none below 17, and tells you if
-  xvfb is missing (that one needs `sudo apt install xvfb`). In a Hive that
-  has `/hive/tools`, ask a warden; don't install KiCad yourself.
+  and adds a Java 25 runtime if the system has no Java 25 or newer, uv if
+  none is on PATH, and an Xvfb if the system has none (Debian 12's, unpacked
+  from its packages, about 17 MB; with a glibc older than 2.35 it says so,
+  and `sudo apt install xvfb` is the way). In a Hive that has `/hive/tools`,
+  ask a warden; don't install KiCad yourself.
 - In another project's test or score check (a fresh HOME, only `/work` and
   `/hive/tools` mounted, no `$HIVE_MODULES`), run pcb-flow as
   `/hive/tools/hwde/bin/pcb-flow`. That's a published copy: `pcb-flow publish <dir>`
@@ -62,6 +64,12 @@ page covers how an agent runs it inside the Hive.
   `PYTHONPATH=$HWDE_MODULE/scripts:$HWDE_MODULE/scripts/lib $HWDE_PY kicad/gen/root.py`.
   `HWDE_SKILL`, its old name, is still set to the same path for boards that
   use it.
+- Parts: `pcb-flow parts_search --query ...` (or `--kind`, `--category`;
+  `--list-kinds` lists the kinds) finds each part in JLC's parts list, with
+  its LCSC code, stock and price; then `pcb-flow lib_pull --lcsc Cxxxx`
+  brings its symbol (with its pins), footprint and 3D model. Run both for every
+  part before the schematic; don't scrape LCSC, JLC or EasyEDA pages, which
+  return empty shells or 403 from a sandbox (docs/playbook.md, P3).
 - Part datasheets: `pcb-flow datasheet_extract --fetch boards/<name>` puts
   each parts.json line's PDF in `parts/datasheets/<lcsc>.pdf` (not
   committed; `index.json` beside them keeps URL and sha256). LCSC's
@@ -71,10 +79,18 @@ page covers how an agent runs it inside the Hive.
   index and again only if the PDF, the MPN or the check changed (`--assess
   boards/<name>` forces it): a datasheet matches by naming the MPN or by an
   ordering table (`reference/ordering_codes.yaml`) that decodes it, else it is
-  suspect. An entry with no PDF on disk stays unassessed until `--fetch`.
+  suspect; a scan with no text layer, or a sheet whose pages 1-2 print no
+  part number at all, is not_judged (nothing to judge it by, its facts held
+  back all the same). An entry with no PDF on disk stays
+  unassessed until `--fetch`.
   A part with no `parts/<lcsc>.json` is rated from pcb-flow's own library,
   `reference/extractions/<lcsc>.json`, when it has an entry (rules in its
   README: every number cited to a datasheet page).
+- A passive record (or a JST PH header) with no rating rows
+  (rating_unrated): `pcb-flow rating_fill --parts boards/<name>/parts
+  --write [--fetch]` (`--fetch` brings a missing datasheet first, paced and
+  cited) reads the voltage, power, current and
+  temperature from its datasheet PDF, citing page and table (docs/playbook.md).
 - Every board with a netlist gets `pcb-flow sim_board --workspace boards/<name>
   --out boards/<name>/reports/sim_board.json`: ngspice over the board's own
   passives and discretes (KiCad 10's bundled libngspice, found by this
@@ -108,6 +124,16 @@ page covers how an agent runs it inside the Hive.
   folklore, and the ngspice traps (`x^3` drops the sign; THD needs a
   max timestep) are in
   [reference/ingest/analog-audio.md](../reference/ingest/analog-audio.md).
+- netlist_audit's datasheet-table rules (pin states, MCU pins, I2C
+  addresses, pin leakage, I/O levels, supply ratings) only know the
+  parts in their `reference/*.yaml` tables. Add a part with `bin/hwde
+  part_rows PART --pdf DATASHEET.pdf`: it drafts rows from the PDF, each
+  with a `cite` (page, table and a quote), and lists the pages an
+  address table or AF matrix is on as leads. A reader fixes the draft,
+  and `bin/hwde part_rows --verify reference/*.yaml --pdf ...` checks
+  every quote is on its cited page and table and every cited number is
+  in its quote before the part gets `verified: true`. Until then a
+  finding that needs the row is reported as not judged, not as a fault.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
@@ -120,9 +146,22 @@ page covers how an agent runs it inside the Hive.
   input-only GPIO 34-39 nothing drives or pulls, and an I2C line with no
   pull-up. Its `targets[].needs` are what
   a netlist can't settle (antenna keep-out, address straps); weigh each.
-  Exit 0 pass, 1 problems, 2 when fw (one with `constraints`) isn't found:
-  it looks at `--fw`, `$HWDE_FW`, then hive-fw in `$HIVE_MODULES`. A check
-  sandbox sees neither, so it is an agent's check, not a per-PR one.
+  Exit 0 pass, 1 problems, 2 when an ESP32 board's fw (one with
+  `constraints`) isn't found: it looks at `--fw`, `$HWDE_FW`, then the fw
+  module's `bin/fw` (named hive-fw or fw) in `$HIVE_MODULES` or beside this
+  module. A board with no ESP32 and no `--target`, or one that no target
+  names, passes with `nothing_to_judge` and needs no fw. A check sandbox
+  sees no fw, so on an ESP32 board it is an agent's check, not a per-PR one.
+  It also judges the module against the firmware the board's
+  `requirements.md` names (or `--requirements`), with no fw at all:
+  `reference/esp32_fw_needs.yaml` says what each needs (squeezelite-esp32
+  4 MB PSRAM, cspot none, a Bluetooth A2DP sink a chip with Classic BT),
+  each row quoted from its source. "Spotify Connect" on an
+  ESP32-WROOM-32E-N4 is `fw_module_need` (error), suggesting the
+  ESP32-WROVER-E-N8R8; a module whose PSRAM its value doesn't say is not
+  judged. The verify suite runs it as `--pcb` (this part only, never fw);
+  with `--board` and a firmware named, a missing fw or target is not judged,
+  not exit 2.
 - Start from `pcb-flow task_router --task "<the ask>" --workspace boards/<name>`
   and follow its recipe (`reference/recipes/<verb>.md`). The whole pipeline
   is `full-run`.
@@ -186,7 +225,12 @@ A board isn't ready to order (attest refuses, order-ready drops) while any
 fact is failed or unknown. Stock is good for 72 hours, so run
 `bin/pcb-flow stock_check --workspace <ws>` right before the order packet; the
 person's flow is "I order it, it arrives, I plug it in", with no surprise at
-JLC's BOM review.
+JLC's BOM review. A row JLC is short of or doesn't know, whose MPN a
+distributor holds, comes back `global_sourcing` (exit 3): JLC can buy it in,
+at 9-20 business days and a one-hour, no-cancel payment, or you consign it. A BOM bought by MPN (a US-sourced one, no LCSC column, no
+DigiKey or Mouser keys) is checked with `stock_check --mpn --bom <BOM.csv>`
+against the distributor pages that answer without a key; a row no page
+answers for is not judged and blocks, never "in stock".
 
 ## Checklists count without the person's sign-off
 
@@ -272,6 +316,18 @@ in. Fix it in this module if it's small and yours to make. Otherwise file it
 as its own change: `hive agent brief --project hive-pcb-flow --title ...
 --done ...`. Board-local workarounds are the failure mode. List what you hit
 in your account.
+
+Every run ends with this as a step, not a hope: the upkeep step in
+[upkeep.md](../reference/upkeep.md) has the board fix or
+generalise a tool it used, build or file the one it wished for, and write the
+lesson, and `scripts/upkeep.py check --workspace <ws>` fails the run close
+until it has. What pcb-flow can compute or check is listed in
+[eng/CAPABILITIES.md](../eng/CAPABILITIES.md) (`bin/pcb-flow capmap --write`
+regenerates it; CI fails while it is stale), grouped by general parent. A new
+tool names its parent and has a known-answer test
+([agents/tool-reviewer.md](../agents/tool-reviewer.md)). Across boards,
+[agents/gap-miner.md](../agents/gap-miner.md) ranks the tools still missing and
+[agents/requestion.md](../agents/requestion.md) questions one that exists.
 
 A fix to a script goes in with a test under `tests/` (run them with
 `eval "$(bin/pcb-flow env)"; $HWDE_PY -m pytest -q tests`), and a line in
@@ -525,7 +581,13 @@ couples in (M·dI/dt, Grover's partial mutual, by images over a ground plane)
 against the victim pins' abs max (`--parts`, `esd.victim_abs_max_v`). The
 corridor's width is a judgement derived from those volts (`esd.corridor_mm`,
 `esd.corridor_v`). `constraints.json` `esd.internal`, `esd.exempt_nets`,
-`esd.clamps` and `esd.level_kv` tune the rest. The rules behind
+`esd.clamps` and `esd.level_kv` tune the rest. Each clamp is also rated
+from its datasheet row in `reference/esd_clamps.yaml`: its capacitance
+against the interface's per-line budget (USB full and high speed,
+SuperSpeed, CC; `esd.interfaces`), its stand-off voltage against the line's
+working voltage (`esd.line_v`), and the two clamps of a USB D+/D- pair
+matched. A clamp with no row, and an interface with no cited limit (HDMI,
+Ethernet, RF), is not judged. The rules behind
 it, and which EMC, ESD and thermal rules of thumb are verified, disputed or
 folklore, are in [`reference/ingest/emc-thermal.md`](../reference/ingest/emc-thermal.md),
 with the scripts that reproduce them.
@@ -589,7 +651,7 @@ HTSSOP-32 stays `smd`. Parts marked `board_only`, `exclude_from_bom` or
 `virtual` aren't judged.
 
 - `fpfix` rule G writes the type the pads give into the library, so
-  `lib_pull` fixes it on every pull. `fpfix.py --pcb` does the same for
+  `lib_pull` fixes it on every pull. `pcb-flow fpfix --pcb` does the same for
   footprints already placed on a board. A footprint with both kinds of pad
   and no type at all is residue: only the part's drawing settles it.
 - `bom_cpl` classes a part by its pads where the attr contradicts them,
@@ -598,13 +660,98 @@ HTSSOP-32 stays `smd`. Parts marked `board_only`, `exclude_from_bom` or
   pads contradict (`fp_attr_mismatch`), or that has both kinds of pad and no
   type (`fp_attr_unspecified`, which the position export drops). Planted
   fault `attr-tht-on-smd`: blinky2's SOT-223 U2 marked through_hole.
+- `check_fp_package` (verify suite) judges each footprint against the
+  package of the part it names: the LCSC or JLC number on the footprint
+  (parts.json's `refdes` wins over a stale field), read from parts.json or
+  `reference/lcsc_packages.json`. It compares mount, family (SOD-123 vs
+  SOD-323, DO-41 vs SMD), pin count, pitch, SOIC body width, QFN/DFN body,
+  and a passive's case size (`footprint_package_mismatch`), and an R/C/L
+  Value against the record's value, 2 % apart or more
+  (`lcsc_value_mismatch`). A name that gives only a mount, or a package name
+  equal to the footprint name, is not judged. `--live` asks JLC for codes
+  it has no record of, and looks up an MPN (or a D/Q/U Value) when every
+  JLC row of that exact model agrees on one package; that's a warning, for
+  sweeps, not the gate. With no record, or one that names no package, the
+  package is read from the MPN's ordering code (`reference/mpn_packages.yaml`:
+  TI, ST, Microchip, onsemi, Nexperia, Vishay and Infineon tables, each row
+  cited to a datasheet page). An MPN that matches no entry in full is not
+  judged, never guessed (#1202). Each C or R on a chip footprint is also
+  held to its case (`passive_case_limit`, a warning):
+  `reference/case_limits.yaml` holds the Yageo and KEMET lineup charts
+  (largest C per case, dielectric and voltage; resistor power per case).
+  It flags a capacitor above 2.5x its case's largest, or a resistor above
+  2x its case's rating. A Y5V, electrolytic, tantalum or film part, or a
+  resistor with no stated power, is not judged. `facts.judged` counts the
+  parts it judged, `facts.case_limits_judged` the passives. A capacitor's
+  dielectric (C0G/NP0, X5R, X7R...) named in its Value, a Dielectric or
+  Temperature Coefficient field, its parts.json value, an MPN field beside
+  its LCSC code, or its row in `architecture/sheets.md` (`--sheets`) must be
+  the one it is bought as: the record's Temperature Coefficient or
+  description, else the dielectric code in its model or MPN (Murata,
+  Samsung, KEMET, AVX, Walsin, Fenghua, or a name such as X7R written in it).
+  A mismatch is `dielectric_mismatch`, a warning (#1588), that names any
+  second LCSC/JLC field holding another part (`other_codes`: a stale twin
+  of the code bought, the usual cause);
+  `facts.dielectrics_judged` counts the capacitors both sides were read for.
+  Miss class 1 in [miss-taxonomy.md](miss-taxonomy.md). Planted fault
+  `lcsc-0402-on-0603`: blinky2's C3 (C_0603) given C1525, an 0402 part.
+
+## Net ties and their bridges
+
+A net-tie footprint (KiCad's `net_tie_pad_groups`: a Bridged solder jumper,
+a NetTie, a part whose own copper ties two of its pads) joins each group's
+pads with copper it draws itself. KiCad's connectivity doesn't read footprint
+graphics and each pad keeps its own net, so DRC passes the board the same
+with that copper or without it.
+
+- KiCadRoutingTools 0.19.0's writer moves every copper graphic with no net
+  to silkscreen when it saves a board, so a stray logo can't short nets. A
+  footprint's graphics never carry a net in the file, so it moved net-tie
+  bridges too (#1008). `scripts/lib/krt_launch.py` keeps the graphics of a
+  footprint with `net_tie_pad_groups` where they are, and every KRT run that
+  writes a board goes through it (`route_critical`, `route_escape`, and
+  `route_auto`'s finish pass). Other copper with no net still moves, a
+  footprint's logo included. KRT's own KiCad plugin isn't covered.
+- `check_net_tie` (verify suite) fails each group whose pads the footprint's
+  own copper (its pads and its copper graphics, layer by layer) leaves in
+  more than one piece (`net_tie_open`). The finding names the footprint, the
+  pads and the layer the bridge belongs on. `moved_to` names the silkscreen
+  layer of a drawing of the footprint's that spans the pieces: the bridge,
+  moved off copper. A group with fewer than two of its pads on the board
+  isn't judged.
+- A fab's E-test knows a net by its IPC-D-356 name, and kicad-cli names the
+  nets of a tie apart, so the tester reads the tie's copper as a short and
+  fails a good board. `fab_export` gives the nets of each tie one name where
+  the shipped copper joins them (`ipc_tie_renames` in its manifest): of the
+  tie's names, the one with the most records stays. A tie whose copper is
+  cut keeps its names, and a tie whose nets sit in a short with other nets
+  isn't renamed. `dfm_check`'s netlist compare reports a tie still named
+  apart as `dfm_net_short` with `tie` set: re-export the package, or, where
+  one of the names also stands for a net outside the tie (kicad-cli keeps
+  the last 14 characters), rename the nets first. A tie's one name isn't a
+  `dfm_netlist_name_clash`. A tie whose nets the copper leaves in pieces is
+  `dfm_net_tie_open`: each net is whole, so the tester can't see it.
+  Re-export a stale package, and if `check_net_tie` fails too, put the
+  bridge back.
+
+The hit: two SolderJumper-3 Bridged12 boot straps on a 6-layer board lost
+their bridges to F.SilkS at the escape step, and a later silk clean-up
+deleted them. Both boot pins were left floating with every gate green.
+Update the footprint from its library to put the bridge back. A jumper
+meant to be open takes an Open variant, which has no `net_tie_pad_groups`.
+Planted fault `net-tie-open`: blinky2 gains a jumper strapping /BOOT0 to GND
+with its bridge on F.SilkS.
 
 ## A USB device's PHY
 
 `check_usb_phy` (verify suite) reads the board's netlist from each connector
 pin named D+/D-/DP/DM/DP1... to the first IC, through 0 R and ferrites. A
-resistor of 100 ohm or less on the way is a series element, and a larger one
-is a pull. A 4-pad common-mode choke (L, FL, CMC, T or FB with four pins) is
+stacked dual USB-A's D+1/D-1 and D+2/D-2 are two ports, read one by one:
+each D+ is paired with the D- that reaches the same PHY on the pin named as
+its partner (a hub's USBDP_DN2 with USBDM_DN2, a SoC's USB0_DP with
+USB0_DM). A link from IC to IC (a SoC to a hub's upstream port) isn't read.
+A resistor of 100 ohm or less on the way is a series element, and a larger
+one is a pull. A 4-pad common-mode choke (L, FL, CMC, T or FB with four pins) is
 walked through by its `chokes` row's windings (Murata DLW21HN): D+ on a
 winding's one end carries on from its other end. A choke with no row is a
 warning `usb_choke_unknown` (add its windings), and a choke wired so D+
@@ -612,26 +759,30 @@ reaches D- through one winding, as one turned on its footprint, is an error
 `usb_choke_shorts_pair`. Faults `usb-choke-pullup-weak` and
 `usb-choke-turned` (issue #647). It holds the IC to what its own vendor's document says, row by
 row in `reference/usb_phys.yaml` (WCH CH340, the STM32 lines of AN4879
-Rev 5, NXP LPC per AN11392, RP2040, ESP32-S3):
+Rev 5, NXP LPC per AN11392, RP2040, ESP32-S3, Microchip's USB2512B/13B/14B
+hubs per DS00001692C, TI AM62x per SPRADO3B and the Octavo OSD62x-PM SiP
+built on it):
 
 - series resistors only where the PHY wants them: an error for a series R
-  on ST's or WCH's PHYs, which embed USB 2.0's 28-44 ohm driver impedance,
-  and an error for none on an LPC (33 ohm) or RP2040 (27 ohm). The
-  "22-27 ohm always" rule is folklore.
+  on ST's, WCH's, Microchip's hub or TI's AM62x PHYs, which embed USB 2.0's
+  28-44 ohm driver impedance, and an error for none on an LPC (33 ohm) or
+  RP2040 (27 ohm). The "22-27 ohm always" rule is folklore.
 - the D+ pull-up where the PHY has none: 1.5 k +/-5% to 3.0-3.6 V (USB 2.0
   pull-up ECN, 7.1.5.1). A Blue Pill's 10 k fails, and so does a pull-up to
   VBUS. An extra pull-up beside a PHY's own is a warning, and a pull-up on
   D- is an error.
-- on USB-C, both D+ pins (and both D-) joined, and on a sink each CC pin's
-  total Rd 5.1 k +/-20%, internal Rd included (Type-C R2.5 Table 4-28). That
-  catches a bare receptacle with none, and a CH224K/A/Q (Rd inside) with an
-  external 5.1 k beside it. Outside +/-10% is a warning: the sink attaches
-  but can't read the source's current. A CC with an Rp is a source port and
-  isn't judged.
+- on USB-C (a connector with CC pins), both D+ pins (and both D-) joined,
+  and on a sink each CC pin's total Rd 5.1 k +/-20%, internal Rd included
+  (Type-C R2.5 Table 4-28). That catches a bare receptacle with none, and a
+  CH224K/A/Q or an Infineon CYPD3177 (Rd inside) with an external 5.1 k
+  beside it. Outside +/-10% is a warning: the sink attaches but can't read
+  the source's current. A CC with an Rp is a source port and isn't judged.
 
 An IC the file doesn't know is a warning naming it. Add its row with the
 datasheet's section rather than copying another vendor's habit. lite-main
-and core (CH340B, CH224A/Q) pass clean.
+and core (CH340B, CH224A/Q) pass clean, and so does a voice SBC (an
+OSD6254-1G-IPM, a USB2514B hub on a stacked dual USB-A, a CYPD3177) that
+had four warnings before those rows.
 
 ## A transformer's phasing
 
@@ -691,7 +842,9 @@ same routing options, and no loop of your own. It runs `route_finish` in chunks
 and keeps each good one, and every open connection gets a try each round. It
 resumes from its state on disk if run again, undoes a chunk that changes
 protected copper (`constraints.json` diff pairs by default), and stops when a
-round closes nothing. Its `facts` give the count left, the failing connections
+round closes nothing. Before it stops it routes the failing connections and
+the open ones near them together (`route_edit`'s `route_group`), and keeps
+that only if fewer stay open (`facts.grouped`). Its `facts` give the count left, the failing connections
 and nets, and what to try next, so there is no chunk log to read. Each chunk
 goes through `--runner` (`heavy --quick` where `heavy` exists, else run
 directly).
@@ -718,6 +871,19 @@ ripped, one Freerouting rung left 54 unconnected and 16 DRC errors.
 `route_auto` with `route_finish` then took it to a handful unconnected with
 no DRC errors. What remained was a 0.4 mm-pitch QFN pocket walled in by a
 VBUS_IN track and a 77 mm long haul.
+
+Before the planes go in, fan out the power and ground pins that need a via:
+`pcb-flow route_escape --pcb ... --pads U5.3,U5.7,L1.1` puts a via next to
+each named pad of any part (a QFN or SOT pin, an inductor's pad) where it
+clears every other net's copper and hole at the board's rules, with a stub on
+the pad's own layer. It looks outward first, never under the part, and skips
+a pad that already has a via of its net nearby. A pad with no spot is joined
+to its own copper close by, or is reported as a `pad_fanout_incomplete`
+warning. `--via-in-pad` puts that pad's via at its centre instead, when the
+pad holds the whole via, and sets it filled and capped so `fab_export`'s
+`VIA-FILL.md` asks the fab for it; it stops on a board whose layer count the
+fab doesn't fill vias on. `--plan` only reports, `--out-ops` writes the
+`route_edit` ops.
 
 ## Boards from other EDA tools, and back
 

@@ -36,7 +36,14 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
    to get the image-only pages and the mechanical-drawing pages as PNGs
    (`rendered` in the payload; a scan is OCR'd into text_by_page when
    tesseract is installed) - read the drawings from those images, not from
-   the text layer's loose numbers.
+   the text layer's loose numbers. A drawing page names a land pattern or
+   a package drawing; a page with only a general word (dimension, hole,
+   ...) renders only when no page does. `rendered.pages` lists every
+   candidate page with its words and whether it rendered, and
+   `rendered.note` says why. For a datasheet that covers a family, add
+   `--part <MPN or package code>` to render only the drawing pages that
+   name your part. If the drawing you need is on a listed page that did
+   not render, open that page yourself or re-run with `--render-all`.
 2. Fill the template -> write `parts/<lcsc>.json`.
 3. `scripts/datasheet_extract.py --validate parts/<lcsc>.json` - MUST exit 0
    (schema errors come back with precise paths; fix and re-validate).
@@ -58,6 +65,14 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   the body), `land_pattern.courtyard_mm` [w, h], and for a connector
   `land_pattern.wire_entry_local` (+X/-X/+Y/-Y, KiCad y down). A missing one
   is a gap the P3 screen reports, never a number you guess.
+  pad_size_mm is compared sorted, so it can't tell a pad turned a quarter
+  (#1331). For a two-terminal land (a chip passive, a SOD diode) give the
+  maker's `gap_mm` (between the pads' inner edges), `pad_length_mm` (along
+  the line through both pads) and `pad_width_mm` (across it); with
+  `land_pattern.pads`, give each pad's `size_mm` as x by y in the drawing's
+  own frame, never sorted. Each is one number, or `[min, max]` when the
+  drawing gives a range (Murata GRM03: gap 0.2-0.25, length 0.2-0.3, width
+  0.25-0.35), and a range replaces fp_verify's tolerance.
 - Mechanical (every through-hole part and every connector): the
   `mechanical` block from the dimensioned drawing and its PCB layout -
   `pins` (the leads' MAX cross-section, dia_mm or w_mm x t_mm, with the
@@ -69,6 +84,16 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   footprint to these - a missing post hole or an under-size hole for the
   leads (hifi-receiver-2 DFM-1) fails verify. A field the drawing does not
   give stays out and goes in OPEN.
+- Required parts and pin states: fill `pin_requirements` from the
+  external-components table and the application circuit (a part between
+  two of the IC's pins, its value; reference/pin_requirements.yaml's
+  header gives the fields). For strap, boot, mode, reset and enable pins,
+  draft the level each needs (pulled high, must not float, tied to a rail
+  no higher than ...) with `bin/hwde part_rows PART --pdf FILE`, check each
+  draft against the page, and list the rows for reference/pin_states.yaml
+  in OPEN. A pin the datasheet gives an internal pull goes in too (allow
+  `open`): a pin with a row is judged by that row alone, and without one
+  netlist_audit's name-based contracts flag it as floating.
 - Layout notes: transcribe the vendor's layout section as terse bullets
   (loop areas, Kelvin connections, keepouts, plane advice).
 - abs_max: supply, IO, temperature - the schematic reviewer and

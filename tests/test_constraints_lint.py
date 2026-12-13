@@ -65,7 +65,8 @@ def test_entry_keys_cover_schema_md_documented_entry_keys():
     dp = constraints_lint.SECTIONS["diff_pairs"]
     assert "term_pair_mm" in dp["optional"]
     pw = constraints_lint.SECTIONS["power"]
-    assert {"plane_fed", "pdn", "overrides"} <= set(pw["optional"])
+    assert {"plane_fed", "pdn", "overrides", "min_width_mm",
+            "switch_node"} <= set(pw["optional"])
     th = constraints_lint.SECTIONS["thermal"]
     assert {"airflow_lfm", "airflow_m_s", "rating",
             "theta_ja_c_w", "theta_source"} <= set(th["optional"])
@@ -101,11 +102,34 @@ def test_wrong_value_type_is_error(tmp_path):
     assert [e["kind"] for e in errors(vs)] == ["bad_type"]
 
 
+def test_voltages_max_under_voltage_warns(tmp_path):
+    # #1761: `max` is a positive rail's worst case
+    vs, _ = lint_doc(tmp_path, {"voltages": [
+        {"net": "X", "voltage": 48, "max": 54}]})
+    assert vs == []
+    vs, _ = lint_doc(tmp_path, {"voltages": [
+        {"net": "X", "voltage": 48, "max": 40}]})
+    assert [(v["severity"], v["kind"]) for v in vs] == [
+        ("warning", "max_below_voltage")]
+    assert "40 is under its voltage 48" in vs[0]["msg"]
+    vs, _ = lint_doc(tmp_path, {"voltages": [
+        {"net": "X", "voltage": 48, "max": "54"}]})
+    assert [e["kind"] for e in errors(vs)] == ["bad_type"]
+
+
 def test_pin_modes_shape(tmp_path):
     vs, _ = lint_doc(tmp_path, {"pin_modes": {"U1": {"PB11": "analog"}}})
     assert vs == []
     vs, _ = lint_doc(tmp_path, {"pin_modes": {"U1": "analog"}})
     assert [e["kind"] for e in errors(vs)] == ["bad_type"]
+
+
+def test_io_supply_shape(tmp_path):
+    vs, _ = lint_doc(tmp_path, {"io_supply": {"U101": "VDDD", "U3": "23"}})
+    assert vs == []
+    for bad in ({"U101": {"pin": "VDDD"}}, {"U101": ""}, ["U101", "VDDD"]):
+        vs, _ = lint_doc(tmp_path, {"io_supply": bad})
+        assert [e["kind"] for e in errors(vs)] == ["bad_type"], bad
 
 
 def test_bool_is_not_a_number(tmp_path):
@@ -176,13 +200,15 @@ def test_invalid_json_is_error(tmp_path):
 
 def test_unknown_entry_key_without_close_match_warns(tmp_path):
     """The shipped carrier power.json class: thermal entries carrying
-    prose keys 'role'/'notes' stay advisory."""
+    prose keys stay advisory. 'role' warns; 'notes' is prose the schema
+    page allows on any entry, so it does not."""
     vs, _ = lint_doc(tmp_path, {"thermal_constraints": [
         {"ref": "U2", "power_w": 0.8, "role": "PoE switcher",
          "notes": "datasheet 8.2"}]})
     assert not errors(vs)
-    assert sorted(w["kind"] for w in warnings(vs)) == [
-        "unknown_key", "unknown_key"]
+    ws = warnings(vs)
+    assert [w["kind"] for w in ws] == ["unknown_key"]
+    assert "key 'role'" in ws[0]["msg"]
 
 
 def test_underscore_keys_allowed_everywhere(tmp_path):
@@ -340,6 +366,57 @@ def test_note_beside_a_documented_key_is_not_a_misspelling(tmp_path):
     assert "misspelled_key" not in kinds and "unknown_key" in kinds
 
 
+def test_note_and_notes_are_prose_on_entries_and_objects(tmp_path):
+    """"note" and "notes" pass on any entry or object section, with any
+    value, without a warning."""
+    vs, _ = lint_doc(tmp_path, {
+        "power": [{"net": "+5V", "current_a": 1, "note": "fan header",
+                   "notes": ["two", "lines"]}],
+        "esd": {"connectors": ["J1"], "notes": {"why": "front panel"}},
+        "placement": {"note": "edge parts first"}})
+    assert vs == [], vs
+
+
+def test_strict_sections_take_no_prose_keys(tmp_path):
+    """planes[] and teardrops stop their consumer on a key it does not
+    know, so neither takes note or notes; length_groups[] takes "note"
+    (its own key) and reads "notes" as a misspelling of it."""
+    plane = {"layer": "In1.Cu", "net": "GND"}
+    for doc, consumer in (
+            ({"planes": [dict(plane, note="x")]}, "planes_gen"),
+            ({"planes": [dict(plane, notes="x")]}, "planes_gen"),
+            ({"teardrops": {"enabled": True, "note": "x"}}, "teardroplib"),
+            ({"teardrops": {"enabled": True, "notes": "x"}}, "teardroplib"),
+            ({"length_groups": [{"nets": ["D*"], "notes": "x"}]},
+             "check_length_groups")):
+        vs, _ = lint_doc(tmp_path, doc)
+        assert any(consumer in v["msg"] for v in vs), (doc, vs)
+    vs, _ = lint_doc(tmp_path, {"length_groups": [
+        {"nets": ["D*"], "note": "byte lane 0"}]})
+    assert vs == [], vs
+    vs, _ = lint_doc(tmp_path, {"length_groups": [
+        {"nets": ["D*"], "notes": "byte lane 0"}]})
+    assert [v["kind"] for v in errors(vs)] == ["misspelled_key"]
+
+
+def test_word_notes_key_warns_and_is_no_misspelling(tmp_path):
+    """exempt_notes beside esd's exempt_nets is prose about it: an unknown-
+    key warning, not a misspelled_key error."""
+    vs, _ = lint_doc(tmp_path, {"esd": {"exempt_nets": ["/SENSE"],
+                                        "exempt_notes": "inside the box"}})
+    assert not errors(vs)
+    assert [w["kind"] for w in warnings(vs)] == ["unknown_key"]
+
+
+def test_null_top_object_means_none(tmp_path):
+    """A top object read with .get(key) or {} may be null; enclosure may
+    not, because check_thermal indexes one it finds."""
+    vs, _ = lint_doc(tmp_path, {"pd_source": None, "esd": None})
+    assert vs == [], vs
+    vs, _ = lint_doc(tmp_path, {"enclosure": None})
+    assert [v["kind"] for v in errors(vs)] == ["bad_type"]
+
+
 def test_documented_top_keys_without_a_branch_are_not_unknown(tmp_path):
     """si, antennas and pcb_antennas are in SCHEMA_TOP_KEYS but had no branch
     of their own, so the lint called each one unknown and suggested itself
@@ -357,3 +434,29 @@ def test_package_ratings_accept_the_layer_rules_gen_reads(tmp_path):
         {"ref": "U2", "clearance_mm": 0.1, "why": "0.4 mm WLCSP",
          "layer": "F.Cu"}]})
     assert not [v for v in violations if "layer" in v["msg"]], violations
+
+
+def test_switch_node_entry_shape(tmp_path):
+    """#924: a switch_node object takes only ref/layer/keep_away/keep_away_mm;
+    a misspelled key inside it is a bad_type error."""
+    ok = {"net": "/LX", "current_a": 0.6, "min_width_mm": 0.5,
+          "switch_node": {"keep_away": ["MK1"], "keep_away_mm": 2.0}}
+    vs, _ = lint_doc(tmp_path, {"power": [ok, dict(ok, net="/SW",
+                                                   switch_node=True)]})
+    assert errors(vs) == []
+    vs, _ = lint_doc(tmp_path, {"power": [dict(ok, switch_node={
+        "keepaway": ["MK1"]})]})
+    assert any(v["kind"] == "bad_type" and "switch_node" in v["msg"]
+               for v in errors(vs))
+
+
+def test_sense_pads_entry_shape(tmp_path):
+    """#936: power[].sense_pads maps the sense line's end pad to the pad it
+    must tap, both as REF.PAD; anything else is a bad_type error."""
+    ok = {"net": "+5V", "current_a": 1, "sense_pads": {"R113.1": "C114.1"}}
+    vs, _ = lint_doc(tmp_path, {"power": [ok]})
+    assert errors(vs) == [] and not [v for v in vs if "sense_pads" in v["msg"]]
+    for bad in ("C114.1", {"R113.1": "C114"}, {"R113.1": 1}, {}):
+        vs, _ = lint_doc(tmp_path, {"power": [dict(ok, sense_pads=bad)]})
+        assert any(v["kind"] == "bad_type" and "sense_pads" in v["msg"]
+                   for v in errors(vs)), bad

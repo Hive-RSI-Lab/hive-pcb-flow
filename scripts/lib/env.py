@@ -15,12 +15,17 @@ never silently ignored - a wrong pin must fail loudly):
   HWDE_KICAD_ROOT       KiCad install root containing bin/
   HWDE_JAVA             full path to a java executable (for Freerouting)
   HWDE_FREEROUTING_JAR  full path to a freerouting jar
+  HWDE_FR_HEAP_MB       Freerouting JVM heap cap in MB (default: half the job's
+                        memory budget, 512-1536; 0 = Java's default; #897)
   HWDE_PDFLATEX         full path to a pdflatex executable (for report_gen)
   HWDE_NGSPICE_DLL      full path to a shared ngspice library (for sim_run)
   HWDE_BOARDS_ROOT      where board workspaces live (default ~/dev/boards, the
                         boards repo; hwde itself holds no boards)
   HWDE_EASYEDA_CACHE    LCSC model cache (default: the board's easyeda/ dir,
                         made on the first fetch, else ~/.cache/hwde/easyeda)
+  HWDE_EASYEDA_PINNED   read-only LCSC model dirs (os.pathsep-separated), read
+                        after the caches and never written (the test suite's
+                        tests/fixtures/easyeda_pinned; #1254)
   HWDE_TOOLS_DIR        the tools/ dir holding jre/, freerouting/ and krt/
                         (default: this checkout's tools/ when it has one, else
                         ~/dev/ai-ee/tools - a vendored copy of the skill, as in
@@ -79,8 +84,27 @@ _VERSION_TIMEOUT = 120
 # wx-backed pcbnew paths refuse to run without an X display ("Unable to access
 # the X Display"). The container starts an Xvfb on :99 (docker/project-init);
 # hand it to every child process when the caller has no display of its own.
+# Only a live server: a socket file left by an Xvfb that died answers nothing,
+# and a DISPLAY that points at it makes Java and wx fail where no DISPLAY
+# lets them run headless or under bin/xvfb-private (#1166).
+
+
+def _x_live(sock: str) -> bool:
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1.0)
+    try:
+        s.connect(sock)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 if (sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
-        and Path("/tmp/.X11-unix/X99").exists()):
+        and Path("/tmp/.X11-unix/X99").exists()
+        and _x_live("/tmp/.X11-unix/X99")):
     os.environ["DISPLAY"] = ":99"
 
 
@@ -528,7 +552,11 @@ def java_major(java: Path) -> int:
         cp = _run([str(java), "-version"])
     except (OSError, subprocess.TimeoutExpired):
         return 0
-    ver = parse_version(cp.stderr or cp.stdout)
+    text = cp.stderr or cp.stdout
+    # The quoted version first: a GA release prints a bare major ('openjdk version "25"'), which has no
+    # dotted group for parse_version to find. bin/tools.py reads it the same way (tests/test_tools.py).
+    m = re.search(r'version "(\d+)(?:\.(\d+))?', text)
+    ver = (int(m.group(1)), int(m.group(2) or 0)) if m else parse_version(text)
     if not ver:
         return 0
     return ver[1] if ver[0] == 1 and len(ver) > 1 else ver[0]  # "1.8" -> 8
@@ -565,7 +593,9 @@ def find_freerouting_jar() -> Path | None:
         if not p.exists():
             raise EnvError(f"{var} does not exist: {pin}")
         return p
-    jars = sorted(tools_dir().glob("freerouting/freerouting-*.jar"))
+    # newest by version, not by string: 2.10.0 > 2.2.0 (#1556)
+    jars = sorted(tools_dir().glob("freerouting/freerouting-*.jar"),
+                  key=lambda j: (parse_version(j.name), j.name))
     return jars[-1] if jars else None
 
 
@@ -577,6 +607,8 @@ def find_krt() -> Path | None:
     scripts sys.path-insert relative dirs, so callers must run them with
     cwd=plugins). Override with HWDE_KRT_DIR (the plugins dir; a release
     root or its parent, with plugins/ under it, is followed down to it).
+    KRT 0.24 moved its scripts to plugins/py_router, so a plugins dir with
+    no route_diff.py of its own but one there resolves to py_router.
     """
     pin, var = skill_env("KRT_DIR")
     if pin:
@@ -587,12 +619,22 @@ def find_krt() -> Path | None:
             down = sorted(p.glob("plugins")) + sorted(
                 p.glob("KiCadRoutingTools-*/plugins"))
             if down:
-                return down[-1]
-        return p
+                return _krt_scripts(down[-1])
+        return _krt_scripts(p)
     dirs = [d for sub in ("krt", "kicad-routing-tools")
             for d in tools_dir().glob(f"{sub}/KiCadRoutingTools-*/plugins")]
     dirs.sort(key=lambda d: parse_version(d.parent.name))
-    return dirs[-1] if dirs else None
+    return _krt_scripts(dirs[-1]) if dirs else None
+
+
+def _krt_scripts(plugins: Path) -> Path:
+    """The dir KRT's route scripts are in: plugins/ up to 0.19, its
+    py_router/ from 0.24 on."""
+    sub = plugins / "py_router"
+    if not (plugins / "route_diff.py").exists() and \
+            (sub / "route_diff.py").exists():
+        return sub
+    return plugins
 
 
 # ---------------------------------------------------------------- ngspice (optional)

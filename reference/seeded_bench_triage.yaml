@@ -1,0 +1,861 @@
+# Verdicts on netlist_audit findings on the clean training boards of the seeded bench
+# (scripts/seeded_bench.py). A finding with no entry counts as false. One entry per finding.
+verdicts:
+  - artifact: ambient
+    kind: polarity_mismatch
+    net: '/SAM4L_RESET'
+    refs: [P4, U2]
+    verdict: "false"
+    reason: 'P4 is a TC2030 debug connector whose RESET pin is the debugger''s active-low nRESET; a connector pin name carries no polarity, so it matches U2 RESET_N.'
+  - artifact: bedlift
+    kind: offboard_input_weak_pull
+    net: 'Net-(J5-Pin_2)'
+    refs: [J5, R11, R17, U4]
+    verdict: real
+    reason: 'Net-(J5-Pin_2) carries a span limit switch over the J5 cable into U4 with only a 22K pull-up and 2.2K series resistor, no ESD diode and no filter cap, while the J4 lift limits have ESD diodes and 100n caps.'
+  - artifact: bedlift
+    kind: offboard_input_weak_pull
+    net: 'Net-(J5-Pin_3)'
+    refs: [J5, R10, R16, U4]
+    verdict: real
+    reason: 'Net-(J5-Pin_3) carries a span limit switch over the J5 cable into U4 with only a 22K pull-up and 2.2K series resistor, no ESD diode and no filter cap, while the J4 lift limits have ESD diodes and 100n caps.'
+  - artifact: bedlift
+    kind: offboard_input_weak_pull
+    net: 'Net-(J5-Pin_4)'
+    refs: [J5, R15, R9, U4]
+    verdict: real
+    reason: 'Net-(J5-Pin_4) carries a span limit switch over the J5 cable into U4 with only a 22K pull-up and 2.2K series resistor, no ESD diode and no filter cap, while the J4 lift limits have ESD diodes and 100n caps.'
+  - artifact: bedlift
+    kind: offboard_input_weak_pull
+    net: 'Net-(J5-Pin_5)'
+    refs: [J5, R14, R8, U4]
+    verdict: real
+    reason: 'Net-(J5-Pin_5) carries a span limit switch over the J5 cable into U4 with only a 22K pull-up and 2.2K series resistor, no ESD diode and no filter cap, while the J4 lift limits have ESD diodes and 100n caps.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PA8'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PA8 reaches only U1.119, an STM32 GPIO whose own pin name is PA8; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PB10'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PB10 reaches only U1.79, an STM32 GPIO whose own pin name is PB10; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PB2'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PB2 reaches only U1.58, an STM32 GPIO whose own pin name is PB2; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PB6'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PB6 reaches only U1.164, an STM32 GPIO whose own pin name is PB6; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PC13'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PC13 reaches only U1.8, an STM32 GPIO whose own pin name is PC13; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PC8'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PC8 reaches only U1.117, an STM32 GPIO whose own pin name is PC8; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PC9'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PC9 reaches only U1.118, an STM32 GPIO whose own pin name is PC9; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PD11'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PD11 reaches only U1.99, an STM32 GPIO whose own pin name is PD11; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PD12'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PD12 reaches only U1.100, an STM32 GPIO whose own pin name is PD12; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PD13'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PD13 reaches only U1.101, an STM32 GPIO whose own pin name is PD13; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PD4'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PD4 reaches only U1.146, an STM32 GPIO whose own pin name is PD4; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PD5'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PD5 reaches only U1.147, an STM32 GPIO whose own pin name is PD5; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PD6'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PD6 reaches only U1.150, an STM32 GPIO whose own pin name is PD6; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PD7'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PD7 reaches only U1.151, an STM32 GPIO whose own pin name is PD7; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PE3'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PE3 reaches only U1.2, an STM32 GPIO whose own pin name is PE3; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PE4'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PE4 reaches only U1.3, an STM32 GPIO whose own pin name is PE4; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PE5'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PE5 reaches only U1.4, an STM32 GPIO whose own pin name is PE5; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PE6'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PE6 reaches only U1.5, an STM32 GPIO whose own pin name is PE6; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PF10'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PF10 reaches only U1.28, an STM32 GPIO whose own pin name is PF10; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PF6'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PF6 reaches only U1.24, an STM32 GPIO whose own pin name is PF6; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PF7'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PF7 reaches only U1.25, an STM32 GPIO whose own pin name is PF7; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PF8'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PF8 reaches only U1.26, an STM32 GPIO whose own pin name is PF8; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PF9'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PF9 reaches only U1.27, an STM32 GPIO whose own pin name is PF9; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PG12'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PG12 reaches only U1.155, an STM32 GPIO whose own pin name is PG12; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PG13'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PG13 reaches only U1.156, an STM32 GPIO whose own pin name is PG13; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PG14'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PG14 reaches only U1.157, an STM32 GPIO whose own pin name is PG14; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PG3'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PG3 reaches only U1.107, an STM32 GPIO whose own pin name is PG3; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PG7'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PG7 reaches only U1.111, an STM32 GPIO whose own pin name is PG7; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PG9'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PG9 reaches only U1.152, an STM32 GPIO whose own pin name is PG9; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PH2'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PH2 reaches only U1.43, an STM32 GPIO whose own pin name is PH2; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PH3'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PH3 reaches only U1.44, an STM32 GPIO whose own pin name is PH3; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: dangling_net
+    net: '/PH8'
+    refs: [U1]
+    verdict: "false"
+    reason: '/PH8 reaches only U1.85, an STM32 GPIO whose own pin name is PH8; it is an unused port pin labelled with its pin name, not a broken connection.'
+  - artifact: cmm2-jlc
+    kind: offboard_input_weak_pull
+    net: '/RESET'
+    refs: [J7, R51, U1]
+    verdict: "false"
+    reason: '/RESET is NRST on the J7 SWD header; besides R51 100k it has C19 1u to GND and the NRST internal pull-up, so a long or open cable cannot glitch it.'
+  - artifact: digits
+    kind: dangling_net
+    net: 'USB_DM'
+    refs: [U3]
+    verdict: "false"
+    reason: 'USB_DM reaches only U3.46 and that pin carries a no_connect pin type in the netlist, so USB is deliberately left unused on this MCU.'
+  - artifact: digits
+    kind: dangling_net
+    net: 'USB_DP'
+    refs: [U3]
+    verdict: "false"
+    reason: 'USB_DP reaches only U3.47 and that pin carries a no_connect pin type in the netlist, so USB is deliberately left unused on this MCU.'
+  - artifact: echoplayer
+    kind: diffpair_unpaired
+    net: '/cpu/usb_dfu_d+'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /cpu/usb_dfu_d+ exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: echoplayer
+    kind: diffpair_unpaired
+    net: '/cpu/usb_dfu_d-'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /cpu/usb_dfu_d- exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: echoplayer
+    kind: diffpair_unpaired
+    net: '/usb/usbport_d+'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /usb/usbport_d+ exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: echoplayer
+    kind: diffpair_unpaired
+    net: '/usb/usbport_d-'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /usb/usbport_d- exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: flexgrid-v3
+    kind: ground_island
+    net: 'MotorGND'
+    refs: [C9, D4, J5, Q1]
+    verdict: "false"
+    reason: 'MotorGND is the low-side switched node: Q1 drain with its source on GND, the motor on J5 between VBAT and MotorGND, flyback D4; it is meant to float when Q1 is off.'
+  - artifact: flexgrid-v3
+    kind: rail_over
+    net: '+3V3'
+    refs: [U3]
+    verdict: real
+    reason: 'U3 TPS7A03 is a 200mA LDO feeding +3V3 to the ESP32-S3 module, whose radio peaks exceed 300mA, plus the SD card; the regulator is undersized.'
+  - artifact: flexgrid-v4
+    kind: ground_island
+    net: 'MotorGND'
+    refs: [C9, D4, J5, Q1]
+    verdict: "false"
+    reason: 'MotorGND is the low-side switched node: Q1 drain with its source on GND, the motor on J5 between VBAT and MotorGND, flyback D4; it is meant to float when Q1 is off.'
+  - artifact: flexgrid-v4
+    kind: rail_over
+    net: '+3V3'
+    refs: [U3]
+    verdict: real
+    reason: 'U3 TPS7A03 is a 200mA LDO feeding +3V3 to the ESP32-S3 module, whose radio peaks exceed 300mA, plus the SD card; the regulator is undersized.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/Connector/BPCS_3'
+    refs: [J6]
+    verdict: "false"
+    reason: '/Connector/BPCS_3 is a backplane connector pin (J6.c27) whose signal this card does not use; the label just names the bus line on the unused pin.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/Connector/BPCS_4'
+    refs: [J6]
+    verdict: "false"
+    reason: '/Connector/BPCS_4 is a backplane connector pin (J6.c28) whose signal this card does not use; the label just names the bus line on the unused pin.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/Connector/BPCS_5'
+    refs: [J6]
+    verdict: "false"
+    reason: '/Connector/BPCS_5 is a backplane connector pin (J6.c29) whose signal this card does not use; the label just names the bus line on the unused pin.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/Connector/FEEDBACK'
+    refs: [J6]
+    verdict: "false"
+    reason: '/Connector/FEEDBACK is a backplane connector pin (J6.a32) whose signal this card does not use; the label just names the bus line on the unused pin.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/MemorySlot1/MEMFEEDBACK'
+    refs: [J10]
+    verdict: "false"
+    reason: '/MemorySlot1/MEMFEEDBACK is a single spare pin of the memory slot header (J10.10) that this card does not drive or read; an unused header pin, not a broken net.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/MemorySlot2/MEMFEEDBACK'
+    refs: [J13]
+    verdict: "false"
+    reason: '/MemorySlot2/MEMFEEDBACK is a single spare pin of the memory slot header (J13.10) that this card does not drive or read; an unused header pin, not a broken net.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/~COUNTER_RESET'
+    refs: [J6]
+    verdict: "false"
+    reason: '/~COUNTER_RESET is a backplane connector pin (J6.c22) whose signal this card does not use; the label just names the bus line on the unused pin.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/~CS_MODULE_6'
+    refs: [U7]
+    verdict: "false"
+    reason: '/~CS_MODULE_6 is an unused output of the U7 3-to-8 decoder (U7.10); modules 6-8 are write-only output latches that never need a read select, so the output is left open on purpose.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/~CS_MODULE_7'
+    refs: [U7]
+    verdict: "false"
+    reason: '/~CS_MODULE_7 is an unused output of the U7 3-to-8 decoder (U7.9); modules 6-8 are write-only output latches that never need a read select, so the output is left open on purpose.'
+  - artifact: gcm-v50
+    kind: dangling_net
+    net: '/~CS_MODULE_8'
+    refs: [U7]
+    verdict: "false"
+    reason: '/~CS_MODULE_8 is an unused output of the U7 3-to-8 decoder (U7.7); modules 6-8 are write-only output latches that never need a read select, so the output is left open on purpose.'
+  - artifact: glasgow
+    kind: pull_vs_leakage
+    net: '/F_MCU_~{RST}'
+    refs: [R274, U76, U8]
+    verdict: real
+    reason: 'R274 10k against the unconfigured ECP5 pull-down (up to about 150uA) leaves /F_MCU_~{RST} near 1.8V at the 74LVC1G08 input that drives STM32 NRST, until the FX2 configures the FPGA.'
+  - artifact: glasgow
+    kind: offboard_input_floating
+    net: '/FPGA/RAM + LVDS/DETECT'
+    refs: [J6, U8]
+    verdict: "false"
+    reason: 'DETECT goes to an ECP5 I/O whose pull is set in gateware and is pulled down while unconfigured, so the input never floats; info-level only.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U24, U30]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U24, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U30, U31]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U31, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U30, U33]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U33, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U29, U30]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U29, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U26, U30]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U26, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U27, U30]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U27, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U30, U6]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U6, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U18, U30]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U18, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_0'
+    refs: [U1, U30]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U1, which is driven by the 5V parts on that bus.'
+  - artifact: gp8b-v50
+    kind: io_domain_underdrive
+    net: '/NUMBER_2'
+    refs: [U2, U30]
+    verdict: "false"
+    reason: 'U30 SN74LVC8T245 has DIR tied to +3V3 so it drives A to B; its A pins on the /NUMBER bus are inputs and never drive U2, which is driven by the 5V parts on that bus.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/e1bias/bias_a_n'
+    refs: []
+    verdict: "false"
+    reason: '/e1bias/bias_a_n is a passive DC bias node (10k resistor networks, 0R links, caps) for the E1 receiver, not a differential signal; its lower-case partner exists and the checker missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/e1bias/bias_a_p'
+    refs: []
+    verdict: "false"
+    reason: '/e1bias/bias_a_p is a passive DC bias node (10k resistor networks, 0R links, caps) for the E1 receiver, not a differential signal; its lower-case partner exists and the checker missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/e1bias/bias_b_n'
+    refs: []
+    verdict: "false"
+    reason: '/e1bias/bias_b_n is a passive bias node (10k resistor networks, 0R links, 1u and 100n caps only) setting the E1 receiver DC level; it is a DC reference, not half of a differential signal, so it needs no _p partner.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1A_rx_hi_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1A_rx_hi_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1A_rx_hi_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1A_rx_hi_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1A_rx_lo_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1A_rx_lo_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1A_rx_lo_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1A_rx_lo_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1B_rx_hi_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1B_rx_hi_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1B_rx_hi_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1B_rx_hi_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1B_rx_lo_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1B_rx_lo_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/fpga/e1B_rx_lo_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /fpga/e1B_rx_lo_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r01
+    kind: diffpair_unpaired
+    net: '/usb_dp'
+    refs: []
+    verdict: "false"
+    reason: '/usb_dn exists in the netlist as the partner of /usb_dp; the checker looked for /usb_DM, a dp/dm suffix convention the design does not use.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1A_rj3'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj3 is RJ45 pin X5.3 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1A_rj6'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj6 is RJ45 pin X5.6 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1A_rj7'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj7 is RJ45 pin X5.7 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1A_rj8'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj8 is RJ45 pin X5.8 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1B_rj3'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj3 is RJ45 pin X5.15 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1B_rj6'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj6 is RJ45 pin X5.18 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1B_rj7'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj7 is RJ45 pin X5.19 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r01
+    kind: dangling_net
+    net: '/e1B_rj8'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj8 is RJ45 pin X5.20 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1A/rx_bias_n'
+    refs: []
+    verdict: "false"
+    reason: '/e1A/rx_bias_n is a passive DC bias node (10k resistor networks, 0R links, caps) for the E1 receiver, not a differential signal; its lower-case partner exists and the checker missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1A/rx_bias_p'
+    refs: []
+    verdict: "false"
+    reason: '/e1A/rx_bias_p is a passive DC bias node (10k resistor networks, 0R links, caps) for the E1 receiver, not a differential signal; its lower-case partner exists and the checker missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1A/rx_hi_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1A/rx_hi_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1A/rx_hi_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1A/rx_hi_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1A/rx_lo_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1A/rx_lo_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1A/rx_lo_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1A/rx_lo_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1B/rx_hi_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1B/rx_hi_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1B/rx_hi_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1B/rx_hi_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1B/rx_lo_n'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1B/rx_lo_n exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/e1B/rx_lo_p'
+    refs: []
+    verdict: "false"
+    reason: 'the partner of /e1B/rx_lo_p exists in the netlist with a lower-case suffix; the checker built an upper-case partner name and missed it with a case-sensitive lookup.'
+  - artifact: ice1usb-r10
+    kind: diffpair_unpaired
+    net: '/usb_dp'
+    refs: []
+    verdict: "false"
+    reason: '/usb_dn exists in the netlist as the partner of /usb_dp; the checker looked for /usb_DM, a dp/dm suffix convention the design does not use.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1A_rj3'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj3 is RJ45 pin X5.3 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1A_rj6'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj6 is RJ45 pin X5.6 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1A_rj7'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj7 is RJ45 pin X5.7 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1A_rj8'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1A_rj8 is RJ45 pin X5.8 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1B_rj3'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj3 is RJ45 pin X5.15 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1B_rj6'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj6 is RJ45 pin X5.18 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1B_rj7'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj7 is RJ45 pin X5.19 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: ice1usb-r10
+    kind: dangling_net
+    net: '/e1B_rj8'
+    refs: [X5]
+    verdict: "false"
+    reason: '/e1B_rj8 is RJ45 pin X5.20 of X5; an E1 port uses only pairs 1/2 and 4/5, so pins 3, 6, 7, 8 are unused and the pin is marked no_connect.'
+  - artifact: lofence
+    kind: ground_island
+    net: 'BAT_GND'
+    refs: [R6, U3]
+    verdict: "false"
+    reason: 'BAT_GND is driven by MCU pin PC5 as a GPIO-switched low side for the R6 battery divider to BAT_ADC, so it is a switched return, not a lost ground.'
+  - artifact: lofence
+    kind: power_good_unused
+    net: 'Net-(R21-Pad1)'
+    refs: [R21, U5]
+    verdict: "false"
+    reason: 'U5 is the only rail (a charge pump) and feeds an ATmega with its own brown-out reset, so leaving PGOOD on a pull-up only needs no sequencing.'
+  - artifact: mdbt-micro-50q
+    kind: polarity_mismatch
+    net: 'RESET'
+    refs: [J1, U2]
+    verdict: "false"
+    reason: 'J1 is the ProMicro footprint symbol and its RST pin is the active-low reset of that module, matching U2 ~RESET; a connector pin name carries no polarity.'
+  - artifact: minuet
+    kind: offboard_input_weak_pull
+    net: 'GPIO6'
+    refs: [J5, R13, U3]
+    verdict: "false"
+    reason: 'GPIO6 has C9 100n to GND as well as R13 100K, and J5 is a 2x8 board-to-board socket rather than a cable, so pickup is not a concern.'
+  - artifact: netscore-big
+    kind: dangling_net
+    net: '/DCSOUT'
+    refs: [U1]
+    verdict: "false"
+    reason: '/DCSOUT reaches only U1.6, an output of U1 that the design does not use; leaving an unused output open is fine.'
+  - artifact: netscore-big
+    kind: dangling_net
+    net: '/GPIO_47'
+    refs: [TP1]
+    verdict: real
+    reason: '/GPIO_47 sits only on test pad TP1.1: the GPIO signal it was meant to probe now runs as ENC_A_ALT on A1, so the test pad is orphaned and probes nothing.'
+  - artifact: netscore-big
+    kind: dangling_net
+    net: '/GPIO_48'
+    refs: [TP3]
+    verdict: real
+    reason: '/GPIO_48 sits only on test pad TP3.1: the GPIO signal it was meant to probe now runs as ENC_B_ALT on A1, so the test pad is orphaned and probes nothing.'
+  - artifact: pico-if1-v10
+    kind: mcu_i2c_role
+    net: null
+    refs: [U301]
+    verdict: real
+    reason: 'U301 GPIO4 is wired to OLED_SCK and GPIO5 to OLED_SDA, crossed against the I2C0 pinout (SDA=GPIO4, SCL=GPIO5), so hardware I2C cannot drive the OLED; v13 swaps them.'
+  - artifact: pico-if1-v10
+    kind: io_domain_overdrive
+    net: 'ROM_READ_INV'
+    refs: [U1, U5]
+    verdict: real
+    reason: 'U1 4075 runs on +5V and drives Pico GPIO8 directly on ROM_READ_INV, above its 3.3V input rating; v13 routes this signal through a level-shifting 245 instead.'
+  - artifact: pico-if1-v13
+    kind: dangling_net
+    net: 'SWDCLK_P1'
+    refs: [U5]
+    verdict: "false"
+    reason: 'SWDCLK_P1 labels the Pico module SWD pad U5.41; those debug pads are normally left unwired on a carrier and reached with a probe, so a single-pin net is expected.'
+  - artifact: pico-if1-v13
+    kind: dangling_net
+    net: 'SWDCLK_P2'
+    refs: [U201]
+    verdict: "false"
+    reason: 'SWDCLK_P2 labels the Pico module SWD pad U201.41; those debug pads are normally left unwired on a carrier and reached with a probe, so a single-pin net is expected.'
+  - artifact: pico-if1-v13
+    kind: dangling_net
+    net: 'SWDCLK_P3'
+    refs: [U301]
+    verdict: "false"
+    reason: 'SWDCLK_P3 labels the Pico module SWD pad U301.41; those debug pads are normally left unwired on a carrier and reached with a probe, so a single-pin net is expected.'
+  - artifact: pico-if1-v13
+    kind: dangling_net
+    net: 'SWDIO_P1'
+    refs: [U5]
+    verdict: "false"
+    reason: 'SWDIO_P1 labels the Pico module SWD pad U5.43; those debug pads are normally left unwired on a carrier and reached with a probe, so a single-pin net is expected.'
+  - artifact: pico-if1-v13
+    kind: dangling_net
+    net: 'SWDIO_P2'
+    refs: [U201]
+    verdict: "false"
+    reason: 'SWDIO_P2 labels the Pico module SWD pad U201.43; those debug pads are normally left unwired on a carrier and reached with a probe, so a single-pin net is expected.'
+  - artifact: pico-if1-v13
+    kind: dangling_net
+    net: 'SWDIO_P3'
+    refs: [U301]
+    verdict: "false"
+    reason: 'SWDIO_P3 labels the Pico module SWD pad U301.43; those debug pads are normally left unwired on a carrier and reached with a probe, so a single-pin net is expected.'
+  - artifact: pico-if1-v13
+    kind: dangling_net
+    net: 'TEST_BLIPPER_P2'
+    refs: [U201]
+    verdict: real
+    reason: 'TEST_BLIPPER_P2 on U201 GPIO10 (U201.14) goes nowhere, while the matching TEST_BLIPPER_P3 is brought out to J301.9; the second debug signal is labelled but never reaches a header.'
+  - artifact: sizif
+    kind: offboard_input_weak_pull
+    net: '~RST'
+    refs: [J17, R49, U6]
+    verdict: "false"
+    reason: '~RST is an RC reset (R49 100k, C50 100n to GND) with push-button SW3, and J17 is a two-pin button header to GND; the cap holds the line against pickup.'
+  - artifact: sizif
+    kind: symbol_pinmap
+    net: null
+    refs: [U13]
+    verdict: "false"
+    reason: 'the custom 4053 symbol uses datasheet names (A/B/C on 11/10/9 are the selects, X/Y/Z the commons), which matches the real pinout; the stock symbol uses A/B/C for the commons, so the names only collide.'
+  - artifact: sizif
+    kind: symbol_pinmap
+    net: null
+    refs: [U14]
+    verdict: "false"
+    reason: 'the AY-3-8910 datasheet puts channel B on pin 3 and channel A on pin 4, which the custom symbol matches; the stock YM2149 symbol swaps them, and here the outputs only feed a stereo mix.'
+  - artifact: zxdiag-v10
+    kind: dangling_net
+    net: '3V3_PICO2'
+    refs: [U102]
+    verdict: "false"
+    reason: '3V3_PICO2 is the 3V3 regulator output of the second Pico module (U102.36); the board powers its logic from elsewhere, so the unused module output is left open.'
+  - artifact: zxdiag-v10
+    kind: dangling_net
+    net: 'P1_SWCLK'
+    refs: [U101]
+    verdict: "false"
+    reason: 'P1_SWCLK labels the Pico module SWD pad U101.41; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v10
+    kind: dangling_net
+    net: 'P1_SWDIO'
+    refs: [U101]
+    verdict: "false"
+    reason: 'P1_SWDIO labels the Pico module SWD pad U101.43; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v10
+    kind: dangling_net
+    net: 'P2_SWCLK'
+    refs: [U102]
+    verdict: "false"
+    reason: 'P2_SWCLK labels the Pico module SWD pad U102.41; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v10
+    kind: dangling_net
+    net: 'P2_SWDIO'
+    refs: [U102]
+    verdict: "false"
+    reason: 'P2_SWDIO labels the Pico module SWD pad U102.43; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v10
+    kind: dangling_net
+    net: 'ZX12VAC'
+    refs: [Z101]
+    verdict: "false"
+    reason: 'ZX12VAC reaches only edge connector pin Z101.A23, which carries a no_connect pin type; the AC supply line of the host is deliberately not used.'
+  - artifact: zxdiag-v10
+    kind: offboard_input_rail_absent
+    net: 'MIN5V_DIV'
+    refs: [D103, J202, R101, R102, U101]
+    verdict: real
+    reason: 'with the host +5V absent, the 1K5/1K5 divider from -5V pulls MIN5V_DIV below -0.5V into the Pico ADC pin with only a 1N4148 clamp; v11 fixes it with Schottky clamps and a 390R resistor.'
+  - artifact: zxdiag-v10
+    kind: offboard_input_clamp
+    net: 'MIN5V_DIV'
+    refs: [D103, J202, R101, R102, U101]
+    verdict: real
+    reason: 'with the host +5V absent, the 1K5/1K5 divider from -5V pulls MIN5V_DIV below -0.5V into the Pico ADC pin with only a 1N4148 clamp; v11 fixes it with Schottky clamps and a 390R resistor.'
+  - artifact: zxdiag-v10
+    kind: bus_member_dropped
+    net: 'ZXIORQ'
+    refs: [J201, U101, Z101]
+    verdict: real
+    reason: 'ZXIORQ reaches only J201 and Z101, so the Pico reads MREQ, RD and WR but cannot tell I/O cycles from memory cycles; v11 adds IORQ on GPIO20.'
+  - artifact: zxdiag-v11
+    kind: dangling_net
+    net: '3V3_PICO2'
+    refs: [U102]
+    verdict: "false"
+    reason: '3V3_PICO2 is the 3V3 regulator output of the second Pico module (U102.36); the board powers its logic from elsewhere, so the unused module output is left open.'
+  - artifact: zxdiag-v11
+    kind: dangling_net
+    net: 'P1_SWCLK'
+    refs: [U101]
+    verdict: "false"
+    reason: 'P1_SWCLK labels the Pico module SWD pad U101.41; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v11
+    kind: dangling_net
+    net: 'P1_SWDIO'
+    refs: [U101]
+    verdict: "false"
+    reason: 'P1_SWDIO labels the Pico module SWD pad U101.43; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v11
+    kind: dangling_net
+    net: 'P2_SWCLK'
+    refs: [U102]
+    verdict: "false"
+    reason: 'P2_SWCLK labels the Pico module SWD pad U102.41; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v11
+    kind: dangling_net
+    net: 'P2_SWDIO'
+    refs: [U102]
+    verdict: "false"
+    reason: 'P2_SWDIO labels the Pico module SWD pad U102.43; those debug pads are normally left unwired on a carrier, so a single-pin net is expected.'
+  - artifact: zxdiag-v11
+    kind: dangling_net
+    net: 'ZX12VAC'
+    refs: [Z101]
+    verdict: "false"
+    reason: 'ZX12VAC reaches only edge connector pin Z101.A23, which carries a no_connect pin type; the AC supply line of the host is deliberately not used.'

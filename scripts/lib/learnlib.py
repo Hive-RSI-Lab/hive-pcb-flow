@@ -199,6 +199,47 @@ def _exists(rel: str) -> bool:
     return (SKILL / rel).is_file() or (REPO / rel).is_file()
 
 
+_FROZEN_ROOT = ("LEARNINGS.md", "design/ladder-triage.md")
+
+
+def _artifact_exists(rel: str, ws: Path | None = None) -> bool:
+    """A promotion artifact lives in the module, or (a workspace that keeps
+    its own copy of what it was promoted into, e.g. an archive the module no
+    longer carries) in the workspace - but never the workspace's own
+    LEARNINGS.md: an entry is not promoted into the file it came from - and
+    never the module's own closed archive pair at its root (LEARNINGS.md,
+    design/ladder-triage.md): nothing is promoted into them any more (a root
+    lesson is a file in learnings.d/), so a ruling that cites them points at
+    nothing it wrote. Rows promoted into the archive while it was open cite a
+    workspace copy of it instead (e.g. archive/ai-ee/LEARNINGS.md#N)."""
+    if rel not in _FROZEN_ROOT and _exists(rel):
+        return True
+    if ws is None:
+        return False
+    p = Path(ws) / rel
+    return p.is_file() and p.resolve() != learnings_path(ws).resolve()
+
+
+def _target_exists(rel: str, ws: Path | None = None, board: str | None = None) -> bool:
+    """A target is a file the entry NAMES: a module file, or (U15) one of the
+    workspace's own research outputs. Those were compiled as
+    `boards/<board>/research/...` while workspaces lived under the repo's
+    boards/; a workspace elsewhere (HWDE_BOARDS_ROOT) still holds them, at the
+    same path under the workspace. Promotion artifacts do not use this: they
+    name what a ruling wrote into the module."""
+    if _exists(rel):
+        return True
+    if ws is None:
+        return False
+    ws = Path(ws)
+    if (ws / rel).is_file():
+        return True
+    parts = Path(rel).parts
+    return (len(parts) > 2 and parts[0] == "boards"
+            and parts[1] in {ws.name, board}
+            and (ws.joinpath(*parts[2:])).is_file())
+
+
 _TARGET_PATTERNS = (
     (re.compile(r"(?<![\w/])scripts/lib/([a-z_0-9]+)\.py"), "scripts/lib/{}.py"),
     (re.compile(r"(?<![\w/])lib/([a-z_0-9]+)\.py"), "scripts/lib/{}.py"),
@@ -217,14 +258,15 @@ _TARGET_PATTERNS = (
 )
 
 
-def scan_targets(text: str, limit: int = 8) -> list[str]:
+def scan_targets(text: str, limit: int = 8, ws: Path | None = None,
+                 board: str | None = None) -> list[str]:
     """Artifacts the entry NAMES and that exist here. Deterministic: this is a
     compile step, not a judgment - a promoter edits the list when ruling."""
     hits: set[str] = set()
     for rx, shape in _TARGET_PATTERNS:
         for m in rx.finditer(text):
             rel = shape.format(m.group(1))
-            if _exists(rel):
+            if _target_exists(rel, ws, board):
                 hits.add(rel)
     return sorted(hits)[:limit]
 
@@ -276,7 +318,8 @@ def compile_queue(ws: Path, board: str | None = None) -> tuple[dict, dict]:
             "title": e["title"], "tags": e["tags"], "stage": e["stage"],
             "proposed_level": (prev or {}).get("proposed_level"),
             "targets": (prev or {}).get("targets")
-                       or scan_targets(f"{e['title']}\n{e['body']}"),
+                       or scan_targets(f"{e['title']}\n{e['body']}", ws=ws,
+                                       board=board or old.get("board")),
             "status": (prev or {}).get("status", "pending"),
         }
         if (prev or {}).get("resolution"):
@@ -305,8 +348,13 @@ def validate_queue(ws: Path) -> tuple[list[str], list[str]]:
     ws = Path(ws)
     problems: list[str] = []
     warnings: list[str] = []
+    if not ws.is_dir():
+        return [f"{ws}: workspace does not exist"], []
     queue = load_queue(ws)
     if queue is None:
+        if not learnings_path(ws).is_file():
+            # A workspace that never wrote a LEARNINGS.md has nothing to rule.
+            return [], [f"{ws.name}: no LEARNINGS.md and no queue - nothing to rule"]
         return [f"{queue_path(ws)}: no queue (run `learnings.py compile`)"], []
     try:
         jsonschema.validate(queue, QUEUE_SCHEMA)
@@ -335,7 +383,7 @@ def validate_queue(ws: Path) -> tuple[list[str], list[str]]:
             warnings.append(f"{where}: line {row['line']} moved to {e['line']}"
                             " - re-compile")
         for t in row["targets"]:
-            if not _exists(t):
+            if not _target_exists(t, ws, queue.get("board")):
                 problems.append(f"{where}: target {t} does not exist")
         res = row.get("resolution")
         if row["status"] == "pending":
@@ -354,7 +402,7 @@ def validate_queue(ws: Path) -> tuple[list[str], list[str]]:
                 problems.append(f"{where}: promoted with no artifacts - a "
                                 "promotion writes somewhere")
             for a in res.get("artifacts") or []:
-                if not _exists(a.split("#")[0]):
+                if not _artifact_exists(a.split("#")[0], ws):
                     problems.append(f"{where}: artifact {a} does not exist")
             if not row["proposed_level"]:
                 problems.append(f"{where}: promoted with no level")
@@ -528,14 +576,21 @@ def archive_rows(triage_file: Path | None = None) -> list[dict]:
     return rows
 
 
-def _need_root_files(root: Path, tri: Path) -> None:
-    """A copy of the skill vendored outside the hwde repo (the boards repo)
-    has no root LEARNINGS.md or triage register: say so as a ValueError, which
-    a promotion pass reports per entry, instead of a bare FileNotFoundError."""
-    for f in (root, tri):
-        if not f.is_file():
-            raise ValueError(f"{f} not found - root promotion runs from the "
-                             "hwde checkout, not a vendored copy of the skill")
+def _need_lessons_dir(lessons: Path) -> None:
+    """The lesson files are the root learnings' home: the module ships
+    learnings.d/ (with its README) so a promotion always has somewhere to go.
+    A copy without it says so as a ValueError, which a promotion pass reports
+    per entry, instead of quietly creating a directory nobody reads."""
+    if not lessons.is_dir():
+        raise ValueError(f"{lessons} not found - root lessons live in the "
+                         "module's learnings.d/; restore it from main")
+
+
+def _archive_texts(root: Path, tri: Path) -> list[str]:
+    """The closed archive, when this checkout carries one. The archive and
+    its triage register come as a pair; neither is required, because new
+    lessons are files of their own."""
+    return [root.read_text(encoding="utf-8")] if root.is_file() else []
 
 
 def promote_to_root(ws: Path, entry_id: str, triage: dict,
@@ -572,8 +627,8 @@ def promote_to_root(ws: Path, entry_id: str, triage: dict,
     if not block.isascii():
         raise ValueError(f"{entry_id}: non-ASCII text cannot be promoted")
 
-    _need_root_files(root, tri)
-    carried = [root.read_text(encoding="utf-8")] + [
+    _need_lessons_dir(lessons)
+    carried = _archive_texts(root, tri) + [
         p.read_text(encoding="utf-8") for p in lesson_files(lessons)]
     if any(header in t.splitlines() for t in carried):
         raise ValueError(f"{entry_id}: the root learnings already carry "
@@ -583,9 +638,36 @@ def promote_to_root(ws: Path, entry_id: str, triage: dict,
     while path.exists():
         k += 1
         path = lessons / f"{base}-{k}.md"
-    lessons.mkdir(parents=True, exist_ok=True)
     path.write_text(block, encoding="utf-8", newline="\n")
     return {"file": f"{lessons.name}/{path.name}", "row": row}
+
+
+def _register_problems(rows: list[dict], archive: list[tuple[int, str]],
+                       root: Path, tri: Path) -> list[str]:
+    """The register and the archive are checked against each other: row `#`
+    is the entry's order in the archive and `LN` its heading line, one row
+    per entry. Without this a stale or truncated register still prints a
+    clean pass and its counts silently stop meaning the archive."""
+    out: list[str] = []
+    if not archive:
+        out.append(f"{root} carries no `## YYYY-MM-DD [tag] title` entries")
+    seen: dict[int, int] = {}
+    for r in rows:
+        n = r["n"]
+        seen[n] = seen.get(n, 0) + 1
+        where = f"{tri.name} row {n}"
+        out += [f"{where}: {p}" for p in triage_problems(r)]
+        if not 1 <= n <= len(archive):
+            out.append(f"{where}: no entry {n} in {root.name} "
+                       f"({len(archive)} entries)")
+        elif r["line"] != archive[n - 1][0]:
+            out.append(f"{where}: LN {r['line']} but entry {n} is at "
+                       f"line {archive[n - 1][0]} of {root.name}")
+    out += [f"{tri.name} row {n}: {k} rows for one entry"
+            for n, k in sorted(seen.items()) if k > 1]
+    out += [f"{tri.name}: no row for entry {i} (line {ln}) of {root.name}"
+            for i, (ln, _) in enumerate(archive, 1) if i not in seen]
+    return out
 
 
 def triage_summary(triage_file: Path | None = None,
@@ -596,16 +678,27 @@ def triage_summary(triage_file: Path | None = None,
     design/ladder-triage.md restates these numbers, so nothing goes stale."""
     tri = Path(triage_file) if triage_file else TRIAGE
     root = Path(root) if root else ROOT_LEARNINGS
-    if not (tri.is_file() and root.is_file()):
-        return {"rows": 0, "learnings_entries": 0, "archive_entries": 0,
-                "lessons": 0, "levels": {}, "by_status": {}, "climbing": 0,
-                "open_by_owner": {}, "problems": [],
-                "absent": "no root LEARNINGS.md / triage register here "
-                          "(vendored copy of the skill)"}
-    rows = archive_rows(tri)
-    archive = _root_entries(root.read_text(encoding="utf-8"))
+    lessons = Path(lessons_dir) if lessons_dir else LESSONS
     problems: list[str] = []
-    files = lesson_files(lessons_dir)
+    # The archive (root LEARNINGS.md) and its register come as a pair: both
+    # present is a hwde checkout, both absent is the module, where the
+    # archive was retired. One without the other, or no learnings.d/, is a
+    # broken checkout and must not print a clean pass with zero counts.
+    if root.is_file() != tri.is_file():
+        gone = tri if root.is_file() else root
+        problems.append(f"{gone} not found but "
+                        f"{root if gone is tri else tri} is - the archive "
+                        "and its triage register come as a pair")
+    if not lessons.is_dir():
+        problems.append(f"{lessons} not found - the root lessons' home "
+                        "is missing, so these counts would be empty")
+    has_archive = root.is_file() and tri.is_file()
+    rows = archive_rows(tri) if has_archive else []
+    archive = (_root_entries(root.read_text(encoding="utf-8"))
+               if has_archive else [])
+    if has_archive:
+        problems += _register_problems(rows, archive, root, tri)
+    files = lesson_files(lessons)
     for p in files:
         lesson, bad = parse_lesson(p)
         problems += bad
@@ -629,6 +722,9 @@ def triage_summary(triage_file: Path | None = None,
                             and LEVELS.index(r["target"]) > LEVELS.index(r["now"])),
             "open_by_owner": dict(sorted(owners.items(),
                                          key=lambda kv: (-kv[1], kv[0]))),
+            "sources": {"archive": root.as_posix() if has_archive else None,
+                        "register": tri.as_posix() if has_archive else None,
+                        "lessons": lessons.as_posix()},
             "problems": problems}
 
 

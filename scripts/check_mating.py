@@ -21,14 +21,27 @@ in front of it.
  - mating_direction_unknown (warning): the mouth cannot be read from the
    pad layout.
 
-CLI: --pcb board.kicad_pcb [--constraints c.json] [--out report.json]
+CLI: --pcb board.kicad_pcb [--constraints c.json] [--parts DIR]
+[--out report.json]
 constraints.json defaults to the board's own directory, as in the place
-gate.   exit 0/1/2 per SPEC section 6.
+gate; the parts dir to the board dir's parent's parts/ (P3's parts.json and
+extractions). With it a connector whose footprint name no family matches is
+matched on its value, MPN or LCSC category (#953), and a part's extraction
+saying which end its contacts are at (mechanical.entry.contacts_at) sets its
+mouth over the yaml and the pad rule (#952):
+ - mating_mouth_disagrees (warning): the extraction and the yaml `mouth`
+   entry or the pad rule read the mouth opposite ways.
+exit 0/1/2 per SPEC section 6.
 
 A J/P/CN/CON part whose footprint no family matches isn't judged: the report's
 not_judged names each (a side-entry wire-to-board socket no row knows reads
 the same as a test pad, until a row is added), and a board where nothing was
-judged reports nothing_to_judge.
+judged reports nothing_to_judge. One of them whose courtyard comes within
+matinglib.EDGE_NEAR_MM of the outline is also in edge_unjudged ({ref,
+footprint, pos, edge_gap_mm}): an edge connector nobody showed faces off the
+board (#911, the laptop board's backwards microSD). verify_all --strict
+makes each an error (mating_edge_unjudged), so the release gate fails until
+a family row, a placement.mates entry or a waiver naming it covers it.
 """
 from __future__ import annotations
 
@@ -51,6 +64,9 @@ def run(argv=None):
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--constraints", default=None,
                     help="constraints.json (default: next to the board)")
+    ap.add_argument("--parts", default=None,
+                    help="parts dir with parts.json and extractions "
+                         "(default: ../parts from the board's dir)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -62,16 +78,21 @@ def run(argv=None):
     if args.constraints or cpath.is_file():
         placement = checklib.load_json(cpath, "constraints").get("placement")
     model = placelib.PlaceModel(pcb)
-    violations, facts = matinglib.violations(model, pcb, placement)
+    parts = Path(args.parts) if args.parts else pcb.parent.parent / "parts"
+    violations, facts = matinglib.violations(
+        model, pcb, placement, parts if parts.is_dir() else None)
     for v in violations:
         v["check"] = "mating"
         v["source"] = SCRIPT
     judged = {f["ref"] for f in facts}
-    left = sorted(f"{r} ({matinglib._name(f.fpid)})"
-                  for r, f in model.footprints.items()
-                  if CONNECTOR_REF.match(r) and r not in judged)
+    unjudged = sorted(r for r in model.footprints
+                      if CONNECTOR_REF.match(r) and r not in judged)
+    left = [f"{r} ({matinglib._name(model.footprints[r].fpid)})"
+            for r in unjudged]
+    edge = matinglib.edge_unjudged(model, facts)
     return checklib.report(
         SCRIPT, str(pcb), violations, connectors=facts, not_judged=left,
+        edge_unjudged=edge,
         nothing_to_judge=None if facts else
         "no connector reference/connector_mating.yaml knows"), args.out
 

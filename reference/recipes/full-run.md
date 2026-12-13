@@ -7,62 +7,66 @@ ONE form - `gate.py --gate <g> <input> --workspace <ws> --out reports/gate-<g>.j
 every attempt, pass and fail: `--workspace` RECORDS the result. `set-phase` past
 a gate with no recorded result warns; H1-H4 are reports - write, carry on.
 
-Phase digest: after each phase write 5-10 lines to `log/P<n>-digest.md` and
-`state.py set-phase`. Spawn only what the design's domains need (an RF board
-gets an RF researcher and RF review emphasis; a USB-C dev board neither). Purely
-script-driven phases run INLINE (P5 setup, gates, P9 fab/dfm, P10 quote/submit) -
-rule 1 still holds (read script JSON, never design files). Judgment roles stay
-agents; reviewers stay FRESH-context agents always. Small boards may use ONE
-schematic agent (record it).
+Phase digest: after each phase write 5-10 lines to `log/P<n>-digest.md` and `state.py set-phase`.
+Spawn only what the design's domains need (an RF board gets an RF researcher and RF review emphasis;
+a USB-C dev board neither). Purely script-driven phases run INLINE (P5 setup, gates, P9 fab/dfm, P10
+quote/submit) - rule 1 still holds (read script JSON, never design files). Judgment roles stay
+agents; reviewers stay FRESH-context agents always. Small boards may use ONE schematic agent (record
+it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 
 ## The phases
 
-- **P0 Intake**: spawn `requirements-analyst`; OPEN questions go to the user in
-  ONE batch; lint with `check_requirements.py` (it fails an artifact that does
-  not name its mode, or states a size the binding relaxes without marking it).
-  A brief opening with a mode token names a TARGET deriving a scope tier and a
-  BINDING (`reference/build-modes.md`): `state.py mode --token "<it>"` records
-  both plus any geometry relaxation; carry them into P2, P5, P6 and every
-  reviewer spawn. Safety unknowns (mains / battery / >3 A) are never guessed -
-  an unattended run records delegate answers as PROVISIONAL, re-confirmed at H1.
+- **P0 Intake**: spawn `requirements-analyst`; OPEN questions go to the user in ONE batch; lint
+  with `check_requirements.py` (it fails an artifact that does not name its mode, or states a
+  size the binding relaxes without marking it). A brief opening with a mode token names a
+  TARGET deriving a scope tier and a BINDING (`reference/build-modes.md`): `state.py mode
+  --token "<it>"` records both plus any geometry relaxation; carry them into P2, P5, P6 and
+  every reviewer spawn. Safety unknowns (mains / battery / >3 A) are never guessed - an
+  unattended run records delegate answers as PROVISIONAL, re-confirmed at H1.
 - **P1 Research** (parallel): from the requirements pick the roster -
   `research-component-scout` (per major function), `research-reference-design`
   (per novel block), `research-interface-spec` (per standards-bound interface),
   `research-power-architect` (always, unless trivially powered). Summaries only.
-- **P2 Architecture**: spawn `architect`; record its decisions (`state.py
-  decision`). **P2 exit = coverage (U13)**: `knowledge.py --coverage --workspace
-  <ws> --phase P2 --out log/coverage-P2.json` (blocks[] carry `operating_point`;
-  an undeclared dim keeps a record `provisional`). On a `mapping_request` spawn
-  `coverage-mapper` (schema-forced record->slot->class edges, no verdicts),
-  re-run with `--mapping <its file>` (sha logged in the report). Exit 1 = gap
-  slots = research launches AUTOMATICALLY (owner ruling; the `research` recipe
-  carries the mechanics): `research.py open --workspace <ws> --gaps
-  log/coverage-P2.json --all --phase P2` (one task per gap inside
-  `budgets.research`; cap spent = `--slot` opens one that matters past it),
-  per task `researcher` -> FRESH `research-second-reader` -> `research.py
-  close`, then re-run coverage (verified records fold in as `provisional`). A
-  slot still `gap` is a `state.py decision` "designing under coverage gap:
-  ...", never silence. **H1** (report): blocks, stackup, cost ballpark, key
-  parts, riskiest decision, coverage (covered/provisional/gap per slot), cap
-  state, every spec the mode relaxed (stated -> earned -> why).
-- **P3 Parts + Library**: spawn `part-sourcer`; `datasheet-extractor` per
-  nontrivial IC (parallel) - reuse a prior board's `parts/<lcsc>.json` on LCSC
-  match (re-run `--validate`); then `librarian`. Pad-geometry failures block P4.
-  Per-part detail: the `make-footprint` recipe. **P3 exit = coverage again**
-  (`--phase P3`): part slots join - per IC, extraction `layout_notes` thin/empty
-  = gap; same mapper + auto-research protocol (part-level records from the
-  vendor's layout section / app note). Then `datasheet_extract.py --screen <ws>`
-  (U9); exit 1 = fix first.
-- **P4 Schematic**: one `schematic-block` per sheet from
-  `architecture/sheets.md` (parallel where independent; the root-sheet agent
-  stitches, runs ERC and `netlist_audit`). Gate `erc`. Then `schematic-reviewer`
-  (fresh context): errors -> fix loop, warnings -> `reports/erc-waivers.md`;
-  `check_observability.py` (what the board can read of itself; weigh it).
-  **H2** (report): schematic PDF + reviewer findings + waivers.
-- **P5 Board Setup**: inline (`board_init` then `rules_gen`, per
-  `agents/board-setup.md`); spawn `board-setup` only for impedance or
-  library-repair boards. Parity 0, setup 0; sidecars beside the board; generous
-  `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
+- **P2 Architecture**: spawn `architect`; record its decisions (`state.py decision`). **P2
+  exit = coverage (U13)**: `knowledge.py --coverage --workspace <ws> --phase P2 --out
+  log/coverage-P2.json` (blocks[] carry `operating_point`; an undeclared dim keeps a record
+  `provisional`). On a `mapping_request` spawn `coverage-mapper` (schema-forced
+  record->slot->class edges, no verdicts), re-run with `--mapping <its file>` (sha logged).
+  Exit 1 = gap slots = research launches AUTOMATICALLY (owner ruling; mechanics: the
+  `research` recipe): `research.py open --workspace <ws> --gaps log/coverage-P2.json --all
+  --phase P2` (one task per gap inside `budgets.research`; cap spent = `--slot` opens one that
+  matters past it), per task `researcher` -> FRESH `research-second-reader` -> `research.py
+  close`, in the BACKGROUND: P3 starts now. A record refuted after ONE rewrite + re-read is
+  not rewritten again: `research.py close --accept-drafts` (its decision names it). **The P2
+  join** (in the BACKGROUND beside P4, before P4's gates): wait until every P2 research task is
+  closed, re-run P2 coverage (verified records fold in as `provisional`), then `knowledge.py
+  --select --workspace <ws> --since log/select-P3.json --phase P2 --out log/select-P3-join.json`
+  (exit 1 = P2 tasks still open, listed in `since.open_tasks`: wait; exit 2 = unreadable prior).
+  A slot still `gap` is a `state.py decision` "designing under coverage gap: ...", never
+  silence. **H1** (after the join, so P4 has started): blocks, stackup, cost ballpark, key parts,
+  riskiest decision, coverage per slot, cap state, every spec the mode relaxed (stated -> earned).
+- **P3 Parts + Library** (once P2's tasks are OPEN; snapshot first: `knowledge.py --select
+  --workspace <ws> --out log/select-P3.json`): spawn `part-sourcer`; `datasheet-extractor` per
+  nontrivial IC (parallel; reuse a prior board's `parts/<lcsc>.json` on LCSC match, re-run
+  `--validate`); then `librarian`; then `datasheet_extract.py --screen <ws>` (U9; exit 1 = fix
+  first). Pad-geometry failures block P4. P4 starts HERE: `set-phase P4`, spawn the sheets now,
+  never waiting on P2 research, the join, RE-CHECK or H1. At the join, any new, changed or
+  dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs (architecture/,
+  constraints, operating points); knowledge = the join's new/changed records (dropped listed).
+  It changes a pick only where it would have chosen differently, on a `CHANGED:` line; per
+  CHANGED part: extractor + librarian + `--screen`, `state.py edit --class swap_part_*`, and the
+  sheet's agent swaps that one symbol (no redraw), before P4's gates. Detail: `make-footprint`.
+  **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
+  `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
+- **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where
+  independent; the root-sheet agent stitches, runs ERC and `netlist_audit`). Gates `erc`, `sim_due` (after
+  the P2 join and any CHANGED sheet). Then `schematic-reviewer` (fresh): errors -> fix loop, warnings ->
+  waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or a re-review). Each warning on
+  `sim-analyst`'s GATE line is fixed, or waived with a reason AND its bench bound + requirement aligned: no
+  open sim warning reaches P5. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
+- **P5 Board Setup**: inline (`board_init` then `rules_gen`, per `agents/board-setup.md`); spawn
+  `board-setup` only for impedance or library-repair boards. Parity 0, setup 0; sidecars beside
+  the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
 - **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit
   iterations). Gate `place` (approved residuals: `reports/place-waivers.json`).
   At a geometry-OUTPUT binding placement targets the canonical layout, not the
@@ -70,47 +74,43 @@ schematic agent (record it).
   if it grew) earns the size. **H3** (report, optional): top/bottom render.
   Silk/refdes collisions are scripted fixes (`silk_place`, `move_text`); agents
   verify with a full kicad-cli DRC - never trust one checker.
-- **P7 Routing**: spawn `router` (chain order is board-class dependent - its
-  prompt carries the verified 2L/4L orders). Gate `drc_routed`. A
-  `placement_adjust_request` takes the SANCTIONED backward edge: snapshot,
-  re-spawn `placement` scoped to the request's refs/region, re-run P7
+- **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the
+  verified 2L/4L orders). Gate `drc_routed`. A `placement_adjust_request` takes the SANCTIONED
+  backward edge: snapshot, re-spawn `placement` scoped to the request's refs/region, re-run P7
   (`freerouting_retries` guards the loop). Dead end: `state.py cross-spawn`.
-- **P8 Verification**: run the `verify` gate (all 8 checks), then
-  `verify-reviewer` (fresh context) with the summary (`reports/checks/summary.json`) + renders. Triage:
-  script-check errors -> fix loop; reviewer errors -> fix loop or a waiver;
-  warnings -> `reports/verify-waivers.json` (re-gate with it). After ANY
-  copper/placement fix re-run `drc_routed` BEFORE `verify`. Then the
-  first-spin review, scaled to the board (reference/first-spin.md;
-  `first_spin.py`). **H4** (report; a rejection vetoes release): summary +
-  renders + waivers + what first_spin.py still lists open.
+- **P8 Verification**: run the `verify` gate (all 8 checks), then `verify-reviewer` (fresh
+  context) with the summary (`reports/checks/summary.json`) + renders. Triage: script-check
+  errors -> fix loop; reviewer errors -> fix loop or a waiver; warnings ->
+  `reports/verify-waivers.json` (re-gate with it). After ANY copper/placement fix re-run
+  `drc_routed` BEFORE `verify`. Then the first-spin review, scaled to the board
+  (reference/first-spin.md; `first_spin.py`). **H4** (report; a rejection vetoes release):
+  summary + renders + waivers + what first_spin.py still lists open.
 - **P9 DFM**: the `dfm-check` recipe, inline (`dfm` agent only for narrative).
-- **P10 Ordering**: the `order` recipe, including H5 and the creation latch.
+- **P10 Ordering**: the `order` recipe, including H5 and the creation latch. Ask for a connector only when `set-phase` lists it (`connectors_needed`).
 
 ## Simulation legs
 
-- P2/P4: for boards with nontrivial analog content spawn `sim-analyst` - it
-  authors `kicad/sims/*.cir` + `.bounds.json` (generic model cards from
-  datasheet parameters + Tier-B pin stimulus; NO vendored vendor models). Gate
-  `sim` at P8 (`gate.py --gate sim kicad/sims --workspace <ws>`): every bench
-  needs a bounds sidecar (missing OR empty = error by design). Wrong-value
-  defects - the class no other gate sees - fail here.
-- P8 layout legs, advisory by default: `check_irdrop.py` (2.5D FDM IR drop +
-  current density on the real copper; gates only when `irdrop_mv_max` /
-  `jmax_a_per_mm` are declared; honor `grid_unconverged` warnings) and
-  `check_pdn_z.py --metadata decoupling.json` (+ constraints: a rail with
-  `transient_a` gets Z_t = V*ripple/dI judged to the package corner, VRM in
-  the chain; see its docstring. Rails without one: `targets_missing`). Fold both into the P8 review; never block on them
-  without constraints-declared bounds.
+- P2/P4: a board with a regulator, amplifier or analog input spawns `sim-analyst`. At P4 START, with
+  `schematic-block`: ONE per such part (`SCOPE: <refs>`, <= 2 benches, BACKGROUND), drafting from the calc
+  ledger until the netlist exists. After export: `sim_due` (empty `--sims`) + `sim_board`/`sim_blocks` inline,
+  one more analyst per due part not yet covered; join before gate `sim_due`. Benches: `kicad/sims/*.cir` +
+  `.bounds.json` (generic cards, Tier-B pins; NO vendor models; no bounds = error at P8 gate `sim`).
+- P8 layout legs, advisory by default: `check_irdrop.py` (2.5D FDM IR drop + current density on
+  the real copper; gates only when `irdrop_mv_max` / `jmax_a_per_mm` are declared; honor
+  `grid_unconverged` warnings) and `check_pdn_z.py --metadata decoupling.json` (+ constraints:
+  a rail with `transient_a` gets Z_t = V*ripple/dI judged to the package corner, VRM in the
+  chain; see its docstring. Rails without one: `targets_missing`). Fold both into the P8
+  review; never block on them without constraints-declared bounds.
 
 ## Run close, resuming, and what not to do
 
-Before the run is finished: append what this board taught to
-`~/dev/boards/<b>/LEARNINGS.md` (dated, stage-tagged, one claim per heading), then
-`learnings.py compile --workspace ~/dev/boards/<b>` - at the END, an entry's value is
-often only clear two phases later. Compiling is not promoting: entries stay
-`pending` for the `promote` pass. `compile` also exits 1 naming research the
-second reader never cleared: drafts never inject, so the board shipped without
-it. Bring-up is the `bring-up` verb (`state.py bringup`, then `knowledge.py --prove`).
+Before the run is finished: append what this board taught to `~/dev/boards/<b>/LEARNINGS.md`
+(dated, stage-tagged, one claim per heading), then `learnings.py compile --workspace
+~/dev/boards/<b>` - at the END, an entry's value is often only clear two phases later.
+Compiling is not promoting: entries stay `pending` for `promote`; `compile` exits 1 naming
+research the second reader never cleared (drafts never inject). Then upkeep (reference/upkeep.md):
+fix or generalise a tool this board used, build or file the one you wished you had; `upkeep.py
+check --workspace <ws>` exits 1 until done. Bring-up is the `bring-up` verb (`state.py bringup`, then `knowledge.py --prove`).
 
 A killed run resumes through `resume-phase`. A change of mind after P5 is not a
 rewind: `add-part` / `swap-part` / `remove-part` preserve placement and routing;

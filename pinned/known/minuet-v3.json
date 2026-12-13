@@ -4984,8 +4984,8 @@
     92.404
    ],
    "kind": "paste_on_via",
-   "verdict": "real",
-   "reason": "measured against the footprint's exposed pad, paste and vias (IPC-7093 coverage)"
+   "verdict": "false",
+   "reason": "U3 pad 25's paste windows reach only 0.01-0.02 mm past the 0.3 mm via rims, within stencil registration: a graze, not paste on the via (measured for #1198; check_ep_paste.RIM_MM)"
   },
   {
    "gate": "verify",
@@ -4999,8 +4999,8 @@
     92.404
    ],
    "kind": "paste_on_via",
-   "verdict": "real",
-   "reason": "measured against the footprint's exposed pad, paste and vias (IPC-7093 coverage)"
+   "verdict": "false",
+   "reason": "U3 pad 25's paste windows reach only 0.01-0.02 mm past the 0.3 mm via rims, within stencil registration: a graze, not paste on the via (measured for #1198; check_ep_paste.RIM_MM)"
   },
   {
    "gate": "verify",
@@ -5014,8 +5014,8 @@
     91.104
    ],
    "kind": "paste_on_via",
-   "verdict": "real",
-   "reason": "measured against the footprint's exposed pad, paste and vias (IPC-7093 coverage)"
+   "verdict": "false",
+   "reason": "U3 pad 25's paste windows reach only 0.01-0.02 mm past the 0.3 mm via rims, within stencil registration: a graze, not paste on the via (measured for #1198; check_ep_paste.RIM_MM)"
   },
   {
    "gate": "verify",
@@ -5029,8 +5029,8 @@
     91.104
    ],
    "kind": "paste_on_via",
-   "verdict": "real",
-   "reason": "measured against the footprint's exposed pad, paste and vias (IPC-7093 coverage)"
+   "verdict": "false",
+   "reason": "U3 pad 25's paste windows reach only 0.01-0.02 mm past the 0.3 mm via rims, within stencil registration: a graze, not paste on the via (measured for #1198; check_ep_paste.RIM_MM)"
   },
   {
    "gate": "verify",
@@ -5164,18 +5164,6 @@
    "kind": "ep_paste_low",
    "verdict": "real",
    "reason": "measured against the footprint's exposed pad, paste and vias (IPC-7093 coverage)"
-  },
-  {
-   "gate": "verify",
-   "check": "check_straps",
-   "net": null,
-   "refs": [
-    "U4"
-   ],
-   "pos": null,
-   "kind": "no_netlist",
-   "verdict": "false",
-   "reason": "the score doesn't export the schematic netlist check_straps needs, so it can't judge the straps (hwde's gap)"
   },
   {
    "gate": "dfm",
@@ -5759,8 +5747,8 @@
     93.715
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5772,8 +5760,8 @@
     81.426
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5884,8 +5872,8 @@
     84.287
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5897,8 +5885,8 @@
     83.93
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5910,8 +5898,8 @@
     71.555
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5923,8 +5911,8 @@
     71.516
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5936,8 +5924,8 @@
     62.025
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5949,8 +5937,8 @@
     63.664
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5962,8 +5950,8 @@
     62.569
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5975,8 +5963,8 @@
     65.831
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -5988,8 +5976,8 @@
     64.736
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -6001,8 +5989,8 @@
     49.211
    ],
    "kind": "dfm_silk_over_pad",
-   "verdict": "real",
-   "reason": "silk runs onto a pad's mask opening; the fab clips it, so that silk doesn't print as drawn"
+   "verdict": "false",
+   "reason": "main's gerber reader drew a rotated rectangle pad's mask opening as its axis-aligned bounding box; the true rotated opening (#454's RotRect fix) doesn't reach this silk"
   },
   {
    "gate": "dfm",
@@ -6038,7 +6026,10 @@
    "refs": [
     "J8"
    ],
-   "pos": null,
+   "pos": [
+    107.7,
+    56.321
+   ],
    "verdict": "real",
    "reason": "erratum: the fan motor connector carries no A/B/C phase labels on the silkscreen",
    "source": "https://github.com/brown-studios/minuet/blob/1e43aa3df01b33522db23f4b2139f89b5689da99/hardware/minuet/v3/design-and-errata.md"
@@ -6073,11 +6064,14 @@
    "gate": "verify",
    "check": "check_thermal",
    "kind": "thermal_area",
-   "net": null,
+   "net": "GND",
    "refs": [
     "U5"
    ],
-   "pos": null,
+   "pos": [
+    98.0,
+    55.75
+   ],
    "verdict": "real",
    "reason": "erratum: areas reach over 50 C at 4 A per phase and over-temperature at 4.5 A; it needs front copper and thermal vias",
    "source": "https://github.com/brown-studios/minuet/blob/1e43aa3df01b33522db23f4b2139f89b5689da99/hardware/minuet/v3/design-and-errata.md"
@@ -6110,6 +6104,908 @@
    "verdict": "real",
    "reason": "erratum: the IR receiver's 3D model is raised 17 mm; the built standoff is 16 mm",
    "source": "https://github.com/brown-studios/minuet/blob/1e43aa3df01b33522db23f4b2139f89b5689da99/hardware/minuet/v3/design-and-errata.md"
+  },
+  {
+   "gate": "verify",
+   "check": "check_reset_drive",
+   "kind": "gate_floating",
+   "net": "Net-(Q1-B)",
+   "refs": [
+    "Q1",
+    "U4"
+   ],
+   "pos": [
+    81.062,
+    83.05
+   ],
+   "verdict": "real",
+   "reason": "GPIO10 drives Q1's base through R6 10k with no base pull-down: from reset until firmware drives GPIO10 the base floats (and GPIO10 glitches low at power-up), so Q1's load can switch on by itself (hwde #885: verify_all exports the schematic netlist, so check_straps/check_reset_drive read minuet's straps; judged against the v3 schematic)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_straps",
+   "kind": "strap_unknown",
+   "net": "BOOT",
+   "refs": [
+    "U4"
+   ],
+   "pos": [
+    51.316,
+    92.061
+   ],
+   "verdict": "real",
+   "reason": "GPIO9 (BOOT) also reaches the expansion header J4.1: an accessory that pulls it low at power-up boots the download mode; the board can't tell the boot level (hwde #885: verify_all exports the schematic netlist, so check_straps/check_reset_drive read minuet's straps; judged against the v3 schematic)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_straps",
+   "kind": "strap_unknown",
+   "net": "SCL",
+   "refs": [
+    "U4"
+   ],
+   "pos": [
+    50.255,
+    91.001
+   ],
+   "verdict": "real",
+   "reason": "GPIO8 strap doubles as SCL and reaches J4.7, J7.4 and U5 (MCF8316D): any of them holding SCL low at reset changes the boot mode, which the board leaves to its accessories (hwde #885: verify_all exports the schematic netlist, so check_straps/check_reset_drive read minuet's straps; judged against the v3 schematic)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_straps",
+   "kind": "strap_unknown",
+   "net": "GPIO2_STRAP",
+   "refs": [
+    "U4"
+   ],
+   "pos": [
+    58.387,
+    74.383
+   ],
+   "verdict": "real",
+   "reason": "GPIO2 strap is the TSOP39238 IR receiver's output: an IR burst at power-up pulls it low against Espressif's ask that GPIO2 be high at boot (hwde #885: verify_all exports the schematic netlist, so check_straps/check_reset_drive read minuet's straps; judged against the v3 schematic)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_straps",
+   "kind": "io_reset_holds",
+   "net": null,
+   "refs": [
+    "U3",
+    "U4"
+   ],
+   "pos": [
+    58.51,
+    92.24
+   ],
+   "verdict": "real",
+   "reason": "the TCA9555 expander U3 has no RESET pin, so an ESP32 reset (EN, watchdog) leaves its outputs where firmware last set them; only a power cycle clears them (hwde #885: verify_all exports the schematic netlist, so check_straps/check_reset_drive read minuet's straps; judged against the v3 schematic)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/keypad/LED_AUTO",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    74.0,
+    55.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/keypad/LED_RAIN",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    72.204,
+    56.796
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO6",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    68.612,
+    60.388
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO2",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    66.816,
+    62.184
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO4",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    65.02,
+    63.98
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO3",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    63.224,
+    65.776
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO5",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    61.428,
+    67.572
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/keypad/LED_AUTO",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    74.43,
+    97.75
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/keypad/LED_RAIN",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    73.16,
+    95.21
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO6",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    70.62,
+    95.21
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO2",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    69.35,
+    97.75
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO4",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    68.08,
+    95.21
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO3",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    66.81,
+    97.75
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO5",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    65.54,
+    95.21
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO5",
+   "refs": [
+    "J12"
+   ],
+   "pos": [
+    88.405,
+    97.75
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO3",
+   "refs": [
+    "J12"
+   ],
+   "pos": [
+    87.135,
+    95.21
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO7",
+   "refs": [
+    "J12"
+   ],
+   "pos": [
+    84.595,
+    95.21
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "keypad / wall-control line at the RJ modular jack: a field cable to a wall unit, touched, and nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "BOOT",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    66.69,
+    72.885
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "RESET",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    64.894,
+    71.089
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO1",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    68.486,
+    71.089
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO0",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    66.69,
+    69.293
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO6",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    70.282,
+    69.293
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO5",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    68.486,
+    67.496
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "SCL",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    72.078,
+    67.496
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "SDA",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    70.282,
+    65.7
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "UART_RXD",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    73.874,
+    65.7
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "UART_TXD",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    72.078,
+    63.904
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "LOCK",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    73.874,
+    62.108
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "J4 is the 2x8 expansion socket (PPPC082): board-to-board"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/core/CC1",
+   "refs": [
+    "J6"
+   ],
+   "pos": [
+    54.25,
+    104.57
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "USB-C CC at the receptacle: D2 (PESD3V3S2UT) clamps only the data pair"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/core/CC2",
+   "refs": [
+    "J6"
+   ],
+   "pos": [
+    57.25,
+    104.57
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "USB-C CC at the receptacle: D2 (PESD3V3S2UT) clamps only the data pair"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "SDA",
+   "refs": [
+    "J7"
+   ],
+   "pos": [
+    38.4,
+    102.5
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Qwiic JST SH port: short harness to a module inside the housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "SCL",
+   "refs": [
+    "J7"
+   ],
+   "pos": [
+    38.4,
+    103.5
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Qwiic JST SH port: short harness to a module inside the housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/fan/A",
+   "refs": [
+    "J8"
+   ],
+   "pos": [
+    107.7,
+    59.96
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "BLDC fan motor phases on the internal motor harness, driven by the bridge's body diodes. Left by #1496: J8 is a JST VH housing, a family that carries field wiring as often as a harness, so the footprint rule leaves it judged; list J8 in esd.internal."
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/fan/B",
+   "refs": [
+    "J8"
+   ],
+   "pos": [
+    107.7,
+    56.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "BLDC fan motor phases on the internal motor harness, driven by the bridge's body diodes. Left by #1496: J8 is a JST VH housing, a family that carries field wiring as often as a harness, so the footprint rule leaves it judged; list J8 in esd.internal."
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/fan/C",
+   "refs": [
+    "J8"
+   ],
+   "pos": [
+    107.7,
+    52.04
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "BLDC fan motor phases on the internal motor harness, driven by the bridge's body diodes. Left by #1496: J8 is a JST VH housing, a family that carries field wiring as often as a harness, so the footprint rule leaves it judged; list J8 in esd.internal."
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/12V_IN",
+   "refs": [
+    "D1",
+    "F1",
+    "J1"
+   ],
+   "pos": [
+    86.7,
+    46.55
+   ],
+   "kind": "esd_behind_series",
+   "verdict": "false",
+   "reason": "F1 is the 4 A input polyfuse ahead of the TVS: the standard power-input order (the fuse opens if the TVS fails short) and a PPTC passes an ESD edge without harm"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+3.3V",
+   "refs": [
+    "J10"
+   ],
+   "pos": [
+    70.408,
+    58.592
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "3.3 V rail with 47 uF bulk on board: a rail pin, not a signal"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+3.3V",
+   "refs": [
+    "J11"
+   ],
+   "pos": [
+    71.89,
+    97.75
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "3.3 V rail with 47 uF bulk on board: a rail pin, not a signal. Left by #1496: the LMV331 supply pin is 11 to 17 mm from the jacks (J12, J11) and the 47 uF bulk about 70 mm, beyond it, so the shunt rule (a >=1 uF cap reached before any IC pin) does not credit it."
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+3.3V",
+   "refs": [
+    "J12"
+   ],
+   "pos": [
+    89.675,
+    95.21
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "3.3 V rail with 47 uF bulk on board: a rail pin, not a signal. Left by #1496: the LMV331 supply pin is 11 to 17 mm from the jacks (J12, J11) and the 47 uF bulk about 70 mm, beyond it, so the shunt rule (a >=1 uF cap reached before any IC pin) does not credit it."
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+3.3V",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    75.67,
+    60.312
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "3.3 V rail with 47 uF bulk on board: a rail pin, not a signal"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+12V",
+   "refs": [
+    "D1",
+    "F1",
+    "J4"
+   ],
+   "pos": [
+    85.111,
+    52.71
+   ],
+   "kind": "esd_branch_first",
+   "verdict": "false",
+   "reason": "J4 is the internal expansion socket, not the power input: the 12 V there is a supply pin of a board-to-board connector"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+12V",
+   "refs": [
+    "D1",
+    "J4"
+   ],
+   "pos": [
+    94.275,
+    48.525
+   ],
+   "kind": "esd_clamp_far",
+   "verdict": "false",
+   "reason": "J4 is the internal expansion socket, not the power input: D1 is the input TVS and is not meant to clamp J4"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "+3.3V",
+   "refs": [
+    "J7"
+   ],
+   "pos": [
+    38.4,
+    101.5
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "3.3 V rail with 47 uF bulk on board: a rail pin, not a signal"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO3",
+   "refs": [
+    "D1",
+    "J4"
+   ],
+   "pos": [
+    76.702,
+    55.398
+   ],
+   "kind": "esd_corridor_coupled",
+   "verdict": "false",
+   "reason": "the 'strike' stretch is J4 pin 16, an internal expansion socket: no ESD enters there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "LOCK",
+   "refs": [
+    "D1",
+    "J4"
+   ],
+   "pos": [
+    84.96,
+    43.04
+   ],
+   "kind": "esd_corridor_coupled",
+   "verdict": "false",
+   "reason": "the 'strike' stretch is J4 pin 16, an internal expansion socket: no ESD enters there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/core/CC1",
+   "refs": [
+    "D2",
+    "J6"
+   ],
+   "pos": [
+    54.25,
+    104.57
+   ],
+   "kind": "esd_corridor_coupled",
+   "verdict": "real",
+   "reason": "CC1 runs 0.3 mm beside the USB D- stretch from J6 to D2 and is itself unclamped: a D- strike couples ~9 V into the CC pin"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "GND",
+   "refs": [],
+   "pos": [
+    47.0,
+    100.0
+   ],
+   "kind": "dfm_copper_to_edge",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "GND",
+   "refs": [],
+   "pos": [
+    93.414,
+    33.586
+   ],
+   "kind": "dfm_copper_to_edge",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "GND",
+   "refs": [],
+   "pos": [
+    102.0,
+    45.0
+   ],
+   "kind": "dfm_copper_to_edge",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "GND",
+   "refs": [],
+   "pos": [
+    102.0,
+    100.0
+   ],
+   "kind": "dfm_copper_to_edge",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO4",
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    98.8,
+    91.275
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J2 is labelled THERMISTOR: the fan's built-in 10 K NTC (schematic note) on a short lead inside the fan housing, not a field wire"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_1)",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    109.0,
+    92.25
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J3 is labelled RAIN: the rain-sensor electrodes are 'exposed to the environment' (schematic note), so the lead leaves the housing to a touched surface; R13 (100K) limits current but nothing clamps the pin"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "LOCK",
+   "refs": [
+    "J5"
+   ],
+   "pos": [
+    97.25,
+    36.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J5 is labelled LOCK: the safety-lock input on the top sheet's EXPANSION PORT section ('while the input is tied to ground, stops the fan, closes the lid, and inhibits operation'), a switch the installer wires in from outside; nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/lid/OUT1",
+   "refs": [
+    "J9"
+   ],
+   "pos": [
+    108.9625,
+    73.5
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/lid/OUT2",
+   "refs": [
+    "J9"
+   ],
+   "pos": [
+    108.9625,
+    71.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
   }
  ]
 }

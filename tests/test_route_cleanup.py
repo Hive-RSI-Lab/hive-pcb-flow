@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -143,6 +143,72 @@ def test_via_with_single_track_and_no_fill_removed():
     assert gone_s == ["s1"]  # the stub follows once its via is gone
 
 
+def test_via_met_on_one_layer_only_goes_with_a_join():
+    """#1709 (/A1_3 on the polarity board): an escape via whose inner route
+    was never made, met on F.Cu by the escape stub and by a later track that
+    runs over its pad. It goes; each track gets a short join to its centre
+    so the two pieces stay one."""
+    segs = [S("stub", (0, 0), (2, 0), width=0.2),
+            S("later", (2.1, 1), (2.1, -1), width=0.2)]
+    vias = [V("v1", (2, 0))]
+    gone, ops = rcl.find_one_layer_vias(segs, vias, [], EMPTY)
+    assert gone == ["v1"]
+    assert ops == [{"op": "add_track", "start": [2.1, 0.0], "end": [2, 0],
+                    "width": 0.2, "layer": "F.Cu", "net": "N"}]
+
+
+def test_one_layer_via_bend_met_by_width_is_one_contact():
+    """#823 (/B0_5 on the 6-layer polarity board, /B5_2 on its HDI copy): a
+    route ends at the via's centre and the segment before its last bend meets
+    the pad only by its width. The two are joined copper, one contact with a
+    track reaching in, so the one-layer via still goes."""
+    segs = [S("stub", (30.7, 30.6), (30.7, 30.8), width=0.2),
+            S("bend", (31, 32), (31, 31.1733), width=0.2),
+            S("last", (31, 31.1733), (30.8066, 30.9799), width=0.2)]
+    via = V("v1", (30.8066, 30.9799), size=0.5, drill=0.2)
+    gone, ops = rcl.find_one_layer_vias(segs, [via], [], EMPTY)
+    assert gone == ["v1"]
+    assert ops == [{"op": "add_track", "start": [30.7, 30.8],
+                    "end": [30.8066, 30.9799], "width": 0.2,
+                    "layer": "F.Cu", "net": "N"}]
+
+
+def test_one_layer_via_width_only_track_not_joined_stays():
+    """Quiet twin: the same track meeting the pad only by its width, but not
+    joined to the one that reaches in, keeps the via (no join can be made
+    inside its pad)."""
+    segs = [S("stub", (30.7, 30.6), (30.7, 30.8), width=0.2),
+            S("bend", (31, 32), (31, 31.1733), width=0.2)]
+    via = V("v1", (30.8066, 30.9799), size=0.5, drill=0.2)
+    assert rcl.find_one_layer_vias(segs, [via], [], EMPTY) == ([], [])
+
+
+def test_via_met_on_two_layers_or_held_stays():
+    """Quiet twins: a via met on two layers joins them; one met by a single
+    track is find_dangling's; one in a fill, on a pad, in an HDI stack, met
+    only by a track's width, or without a uuid stays."""
+    two = [S("stub", (0, 0), (2, 0)), S("b", (2, 0), (4, 0), layer="B.Cu")]
+    assert rcl.find_one_layer_vias(two, [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    segs = [S("stub", (0, 0), (2, 0), width=0.2),
+            S("later", (2.1, 1), (2.1, -1), width=0.2)]
+    assert rcl.find_one_layer_vias(segs[:1], [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    fill = lambda net, layer: box(1.5, -0.5, 2.5, 0.5)  # noqa: E731
+    assert rcl.find_one_layer_vias(segs, [V("v1", (2, 0))], [], fill) \
+        == ([], [])
+    assert rcl.find_one_layer_vias(segs, [V("v1", (2, 0))],
+                                   [PD((2, 0), half=0.2)], EMPTY) == ([], [])
+    stack = [V("v1", (2, 0), layers=("F.Cu", "In1.Cu")),
+             V("v2", (2, 0), layers=("In1.Cu", "In2.Cu"))]
+    assert rcl.find_one_layer_vias(segs, stack, [], EMPTY) == ([], [])
+    edge = [segs[0], S("later", (2.38, 1), (2.38, -1), width=0.2)]
+    assert rcl.find_one_layer_vias(edge, [V("v1", (2, 0))], [], EMPTY) \
+        == ([], [])
+    assert rcl.find_one_layer_vias(segs, [V("", (2, 0))], [], EMPTY) \
+        == ([], [])
+
+
 def test_via_in_same_net_fill_kept():
     pads = [PD((0, 0))]
     segs = [S("s1", (0, 0), (2, 0))]
@@ -198,6 +264,98 @@ def test_via_and_pad_touch_use_copper_overlap():
     pads2 = [PD((0, 0)), PD((2.6, 0), half=0.5)]   # pad edge at x=2.1
     gone_s2, _ = rcl.find_dangling(segs, [], pads2, EMPTY)
     assert gone_s2 == []
+
+
+# ============================================================ pure: both ends
+
+def test_short_spur_across_a_track_dangles():
+    """KiCad 10 counts a track that touches both ends of another for one
+    end only, so a spur shorter than the track is wide dangles though both
+    its ends lie in copper (DRC's track_dangling)."""
+    pads = [PD((0, 0)), PD((4, 0))]
+    segs = [S("s1", (0, 0), (2, 0)), S("s2", (2, 0), (4, 0)),
+            S("s3", (2, 0), (2, 0.05))]
+    gone_s, _ = rcl.find_dangling(segs, [], pads, EMPTY)
+    assert gone_s == ["s3"]
+
+
+def test_short_jog_between_two_tracks_is_kept():
+    """A jog as short as that spur joins two tracks: each counts for the
+    jog end it is nearer, so both ends hold."""
+    pads = [PD((0, 0)), PD((4, 0.05))]
+    segs = [S("s1", (0, 0), (2, 0)), S("s2", (2, 0), (2, 0.05)),
+            S("s3", (2, 0.05), (4, 0.05))]
+    gone_s, _ = rcl.find_dangling(segs, [], pads, EMPTY)
+    assert gone_s == []
+
+
+def test_spur_end_within_tol_of_the_track_copper_is_kept():
+    """Out of the both-ends case a contact gets TOL more than KiCad gives:
+    a spur whose far end misses the track's copper by under TOL stays (the
+    safe side) and one that misses it by more goes."""
+    pads = [PD((0, 0)), PD((4, 0))]
+    base = [S("s1", (0, 0), (2, 0)), S("s2", (2, 0), (4, 0))]
+    near = base + [S("s3", (2, 0), (2, 0.255))]
+    assert rcl.find_dangling(near, [], pads, EMPTY)[0] == []
+    far = base + [S("s3", (2, 0), (2, 0.27))]
+    assert rcl.find_dangling(far, [], pads, EMPTY)[0] == ["s3"]
+
+
+def test_stacked_short_spurs_cascade():
+    """s4 holds s3's free end until s4 goes; then s3 goes too."""
+    pads = [PD((0, 0)), PD((4, 0))]
+    segs = [S("s1", (0, 0), (2, 0)), S("s2", (2, 0), (4, 0)),
+            S("s3", (2, 0), (2, 0.05)), S("s4", (2, 0.05), (2, 0.1))]
+    gone_s, _ = rcl.find_dangling(segs, [], pads, EMPTY)
+    assert gone_s == ["s4", "s3"]
+
+
+# T runs pad to pad; a short stub s has both ends on T's copper, so by
+# KiCad's rule T holds only one of them. When s also carries other copper
+# that does not touch T, s is the only link and must stay.
+_T_PADS = [PD((0, 0)), PD((10, 0))]
+
+
+def _t_track():
+    return S("T", (0, 0), (10, 0), width=0.2)
+
+
+def test_stub_bridging_track_to_pad_is_kept():
+    """Pad P sits 0.1 mm clear of T's copper; s overlaps both. Dropping s
+    would make P an island (review F1, case A)."""
+    p = PD((4.9, 0.7))
+    segs = [_t_track(), S("s", (4.9, 0.15), (5.05, 0), width=0.2)]
+    assert not p.poly.intersects(_body_of(segs[0]))
+    assert rcl.find_dangling(segs, [], _T_PADS + [p], EMPTY)[0] == []
+
+
+def test_stub_bridging_track_to_track_is_kept():
+    """Track U ends 0.18 mm clear of T's copper and overlaps s's end, so
+    s is U's only link to T. Dropping s would cascade into U (review F1,
+    case D)."""
+    u_pad = rcl.PadItem("N", ("F.Cu",), (4.9, 3.2), box(4.4, 2.9, 5.4, 3.5))
+    segs = [_t_track(), S("U", (4.9, 3.0), (4.9, 0.38), width=0.2),
+            S("s", (4.9, 0.19), (5.09, 0), width=0.2)]
+    assert rcl.find_dangling(segs, [], _T_PADS + [u_pad], EMPTY)[0] == []
+
+
+def test_stub_bridging_track_to_fill_piece_is_kept():
+    """The same holds when the other copper is one polygon of a fill that
+    does not reach T; a stub with nothing but T still goes."""
+    piece = box(4.4, 0.2, 5.4, 1.2)
+    far = box(20, 20, 21, 21)
+
+    def fill(net, layer):
+        return MultiPolygon([piece, far]) if net == "N" else Polygon()
+
+    segs = [_t_track(), S("s", (4.9, 0.15), (5.05, 0), width=0.2)]
+    assert rcl.find_dangling(segs, [], _T_PADS, fill)[0] == []
+    bare = [_t_track(), S("s", (4.9, 0.05), (5.05, 0), width=0.2)]
+    assert rcl.find_dangling(bare, [], _T_PADS, EMPTY)[0] == ["s"]
+
+
+def _body_of(seg):
+    return LineString([seg.a, seg.b]).buffer(seg.width / 2.0)
 
 
 def test_regression_pd_trigger_vbus_stubs_survive():
@@ -690,3 +848,68 @@ def test_cleanup_acceptance_blinky2(dirty_board, tmp_path):
     tr = bg1.tracks_of(net=net, layer="F.Cu")
     assert len(tr) == n_before + 1          # 2 legs -> 2 short legs + diagonal
     assert sum(t.length for t in tr) < len_before - 0.05  # corner got shorter
+
+
+# ============================================================ #1531: stub trim
+
+def _escape(routed: bool):
+    """A ball's escape: a pad, an F.Cu dog-bone to a via, an In2.Cu stub out
+    of the ball field. routed: the maze later carried the net on from the
+    stub's end, through a second via to the connector pad."""
+    pads = [PD((0, 0)), PD((6, 0), layers=("F.Cu",))]
+    segs = [S("dog", (0, 0), (1, 0)),
+            S("stub", (1, 0), (3, 0), layer="In2.Cu")]
+    vias = [V("v1", (1, 0), layers=("F.Cu", "In2.Cu", "B.Cu"))]
+    if routed:
+        segs += [S("run", (3, 0), (5, 0), layer="In2.Cu"),
+                 S("tail", (5, 0), (6, 0))]
+        vias += [V("v2", (5, 0), layers=("F.Cu", "In2.Cu", "B.Cu"))]
+    return segs, vias, pads
+
+
+def test_failed_escape_stub_is_trimmed_back_to_the_pad():
+    """#1531 planted fault: the maze never reached this stub, so the stub,
+    its via and the dog-bone all go; the pad is left bare, as before the
+    escape."""
+    segs, vias, pads = _escape(routed=False)
+    trims: dict = {}
+    gone_s, gone_v = rcl.find_dangling(segs, vias, pads, EMPTY, trims=trims)
+    assert sorted(gone_s) == ["dog", "stub"]
+    assert gone_v == ["v1"]
+    assert trims == {}
+
+
+def test_escape_stub_a_routed_track_joins_is_kept():
+    """#1531 quiet twin: the same stub, but a routed track carries on from
+    its end. Nothing on the route is free, so nothing goes or moves."""
+    segs, vias, pads = _escape(routed=True)
+    trims: dict = {}
+    assert rcl.find_dangling(segs, vias, pads, EMPTY, trims=trims) == ([], [])
+    assert trims == {}
+
+
+def test_t_joined_track_is_cut_back_to_its_joint():
+    """#1531: a maze route that ends on the middle of an old track leaves the
+    old track's far end dangling. Removing the old track whole would cut
+    the new route off its pad; it is cut back to the joint instead."""
+    pads = [PD((0, 0)), PD((5, 3))]
+    segs = [S("old", (0, 0), (10, 0)), S("new", (5, 3), (5, 0))]
+    trims: dict = {}
+    assert rcl.find_dangling(segs, [], pads, EMPTY, trims=trims) == ([], [])
+    assert trims == {"old": ((0, 0), (5.0, 0.0))}
+    assert rcl.trim_ops(segs, trims) == [
+        {"op": "set_point", "uuid": "old", "which": "end", "to": [5.0, 0.0]}]
+    # without trims (the old caller) the whole track goes, and the new
+    # route after it
+    assert sorted(rcl.find_dangling(segs, [], pads, EMPTY)[0]) == [
+        "new", "old"]
+
+
+def test_free_track_with_no_joint_on_it_still_goes_whole():
+    """A trim needs a joint on the body: a track with one end on a pad and
+    nothing along it is removed whole, as without trims."""
+    pads = [PD((0, 0))]
+    segs = [S("s", (0, 0), (4, 0))]
+    trims: dict = {}
+    assert rcl.find_dangling(segs, [], pads, EMPTY, trims=trims)[0] == ["s"]
+    assert trims == {}

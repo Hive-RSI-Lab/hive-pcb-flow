@@ -103,7 +103,7 @@ import check_paste  # noqa: E402
 import check_wicking  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
-from geom import _kid, _kids, _nums, _strs, _tok  # noqa: E402
+from geom import _kid, _kids, _nums, _strs, _tok, fp_field  # noqa: E402
 
 SCRIPT = "check_testpoints"
 SOURCE = SCRIPT
@@ -140,9 +140,7 @@ def is_power(net: str) -> bool:
 # ------------------------------------------------------------ board read
 
 def _ref(fp) -> str:
-    return next((pv[1] for prop in _kids(fp, "property")
-                 if len(pv := _strs(prop)) >= 2 and pv[0] == "Reference"),
-                "?")
+    return fp_field(fp, "Reference", "?")
 
 
 def _graphic_points(fp, layer: str) -> list[tuple[float, float]]:
@@ -218,6 +216,7 @@ def read_board(root, dflt: dict, pcb: Path) -> list[dict]:
     import matinglib
     metas = matinglib.board_meta(pcb)
     fps = []
+    legacy = geom.legacy_fill(root)
     for fp in _kids(root, "footprint"):
         fpid = str(_tok(fp[1])) if len(fp) > 1 and not geom._is_node(fp[1]) \
             else ""
@@ -255,7 +254,7 @@ def read_board(root, dflt: dict, pcb: Path) -> list[dict]:
             rr = _kid(pad, "roundrect_rratio")
             rratio = _nums(rr)[0] if rr is not None and _nums(rr) else 0.0
             if shape == "custom" and \
-                    (cg := geom._custom_pad(pad, w, h)) is not None:
+                    (cg := geom._custom_pad(pad, w, h, legacy)) is not None:
                 cg = affinity.rotate(cg, -angle, origin=(0, 0),
                                      use_radians=False)
                 copper = affinity.translate(cg, c[0], c[1])

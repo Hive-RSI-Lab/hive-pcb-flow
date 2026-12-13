@@ -1,0 +1,34 @@
+# Which supply pin each group of a part's I/O pins swings to, for parts
+# whose I/O pins sit in groups (banks, ports) on separate supply pins that
+# a board may tie to rails of different volts. lib/signal_domains.py's
+# io_rail reads it: an I/O pin whose function name matches a group's `pins`
+# swings to the rail on the pins its `supply` matches (the first group that
+# matches wins). Without a row, a part whose bank-numbered I/O supply pins
+# (VCCIO0, VDDIO2, VCCO_1...) or I/O supply pins sit on rails of more than
+# one level is listed in not_judged ("I/O on several rails, no group row"),
+# not judged by one guessed rail.
+#
+# mpn: a label. match: a regex tried against the part's MPN and its value
+# (case-insensitive); unless (optional): one that must not match.
+# groups: [{supply: regex on pin function names, pins: regex on the I/O
+# pin's function name}], both upper case. source: where it came from, with a
+# date. `verified: false` means typed from memory of the datasheet: the
+# review that relies on it reads the datasheet once and flips it (with the
+# date); the overdrive and underdrive findings it gives stay advisory until
+# then.
+parts:
+  - mpn: STM32L496 port G on VDDIO2
+    match: '^STM32L496'
+    groups:
+      - supply: '^VDDIO2$'
+        pins: '^PG([2-9]|1[0-5])(\D|$)'
+      - supply: '^VDD$'
+        pins: '^P[A-I]\d+(\D|$)'
+    source: >-
+      ST DS11585 Rev 20 (STM32L496xx datasheet), section 3.9.1, page 23:
+      "VDDIO2 = 1.08 to 3.6 V: external power supply for 14 I/Os
+      (PG[15:2]). The VDDIO2 voltage level is independent from the VDD
+      voltage" and "VDDIOx represents VDDIO1 or VDDIO2, with VDDIO1 = VDD".
+      Table 22, page 126: VDDIO2 "PG[15:2] I/Os supply voltage" 1.08 to
+      3.6 V (read 2026-12-05)
+    verified: true

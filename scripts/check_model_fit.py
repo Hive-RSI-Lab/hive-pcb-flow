@@ -44,6 +44,32 @@ Findings, one per footprint per kind, kind:
                      edge are outside the outline, so they pass.
   model_unmatched    warning: under half its pads are met and no slide or
                      turn fits better: a wrong model, or one tilted on X/Y
+  model_into_board_edge
+                     error (lib_pull's fit only, #405): an edge-mount
+                     footprint draws the board edge as an open Edge.Cuts
+                     line (fpfix.edge_mark), and its model's material in the
+                     board's band reaches past it into the board whichever
+                     way it faces, within EDGE_SLIDE_MM of sliding out. When
+                     the model or its 180 deg turn clears the line within
+                     that slide with its leads still on their pads, the fit
+                     writes that (kind model_edge) and fpfix rule I then
+                     moves the line to Dwgs.User.
+  model_mount_height error: the part's stated mounting height (constraints
+                     mechanical.mount_heights, #980/#1191) and its model's
+                     disagree by more than tol_mm. The model is the part as
+                     the render, the STEP and the enclosure see it, so a
+                     standoff drawn at the wrong height there is a wrong
+                     part height everywhere. Datum body_underside: the
+                     lowest flat level of the model's faces above the
+                     seating band whose merged area is at least
+                     MOUNT_AREA_FRAC of the model's footprint box (a lead's
+                     shoulder is no underside); lead_protrusion: how far
+                     the model reaches below the board's bottom face. A
+                     part with no entry is not judged; one whose model
+                     can't be read or shows no such face is listed in
+                     facts mount_heights_not_judged. The check measures the
+                     model against the stated figure only: a stated figure
+                     that is itself wrong passes.
 A model with no file on disk is check_model_paths' / render's concern, and a
 hidden one is never drawn: both are skipped (counted in the report's facts).
 
@@ -51,7 +77,7 @@ The repair belongs in the footprint library (fix the (model) there and
 update the board from it, so the next update doesn't bring the old one
 back); `fit` in each finding is the (offset)/(rotate) to write.
 
-CLI: --pcb board.kicad_pcb [--out report.json]
+CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
 """
 from __future__ import annotations
@@ -73,7 +99,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import kc  # noqa: E402
 import modelgeom  # noqa: E402
-from geom import _kid, _kids, _nums, _strs, _tok  # noqa: E402
+from geom import _kid, _kids, _nums, _strs, _tok, fp_field  # noqa: E402
 
 SCRIPT = "check_model_fit"
 SOURCE = SCRIPT
@@ -96,6 +122,11 @@ FLOAT_MM = 0.15          # mm: a model this far above the board floats
 SINK_MM = 0.3            # mm: a model detail this deep in the board is noise
 HOLE_SLACK_MM = 0.3      # a pin's corner may stand this far past its drill
 UNIT_EPS = 1e-3
+EDGE_SLACK_MM = 0.1      # mm: a body this far past an edge mark is flush on it
+EDGE_SLIDE_MM = 2.0      # mm: the farthest an edge fit slides a model out
+LIB_BOARD_MM = 1.6       # a library footprint's board: 1.6 mm thick
+MOUNT_AREA_FRAC = 0.2    # a body underside covers this share of the xy box
+MOUNT_DATUMS = ("body_underside", "lead_protrusion")
 
 
 def _sval(x) -> str:
@@ -148,7 +179,10 @@ def _hidden(node) -> bool:
 
 def _pads(fp, angle: float) -> list[tuple[str, bool, object]]:
     """(number, through, copper or hole polygon in the footprint's file
-    frame) of every pad with copper or a hole."""
+    frame) of every pad with copper or a hole. An SMD pad with neither a
+    paste nor a mask opening is bare copper under the mask, a Kelvin
+    footprint's sense tab (R0805_Kelvin pads 3 and 4, #612) or a net tie's
+    bridge: no lead lands on it, so the model is not fitted to it."""
     out = []
     for pad in _kids(fp, "pad"):
         ps = _strs(pad)
@@ -159,6 +193,8 @@ def _pads(fp, angle: float) -> list[tuple[str, bool, object]]:
                           is not None else [])
         if not through and ".Cu" not in layers:
             continue                       # a paste or mask aperture
+        if not through and ".Paste" not in layers and ".Mask" not in layers:
+            continue                       # bare copper: no lead lands on it
         at = _nums(_kid(pad, "at")) if _kid(pad, "at") is not None else [0, 0]
         if through and _kid(pad, "drill") is not None:
             d = _nums(_kid(pad, "drill"))
@@ -193,8 +229,7 @@ def footprints(pcb: Path):
     for every footprint with a shown model."""
     tree = sexpdata.loads(pcb.read_text(encoding="utf-8"))
     for fp in _kids(tree, "footprint"):
-        ref = next((_strs(p)[1] for p in _kids(fp, "property")
-                    if len(_strs(p)) >= 2 and _strs(p)[0] == "Reference"), "?")
+        ref = fp_field(fp, "Reference", "?")
         at = _nums(_kid(fp, "at")) if _kid(fp, "at") is not None else [0, 0]
         angle = at[2] if len(at) > 2 else 0.0
         layer = _kid(fp, "layer")
@@ -581,6 +616,87 @@ def refit(mesh, offset, scale, rotate, pads):
     return (*xf, kinds, found)
 
 
+def _edge_reach(mesh, offset, scale, rotate, pads, a, n) -> float | None:
+    """How far the placed model's material (the board's band, as in_board
+    reads it, outside every hole) reaches past the edge line through `a`
+    into the board, `n` the line's normal pointing off the board (file
+    frame); negative when it all stands clear. None: nothing in the band."""
+    import shapely
+    from shapely.ops import unary_union
+    holes = unary_union([p for _, t, p in pads if t]).buffer(HOLE_SLACK_MM) \
+        if any(t for _, t, _ in pads) else None
+    f = modelgeom.transform(offset, scale, rotate, False)
+    pts = [q for face in mesh.faces for q in map(f, face)
+           if SINK_MM - LIB_BOARD_MM < q[2] < -SINK_MM]
+    if holes is not None and pts:
+        keep = ~shapely.contains_xy(holes, [q[0] for q in pts], [q[1] for q in pts])
+        pts = [q for q, k in zip(pts, keep) if k]
+    if not pts:
+        return None
+    return -min((q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1] for q in pts)
+
+
+def edge_fit(mesh, offset, scale, rotate, pads, mark) -> dict | None:
+    """Face and seat an edge-mount model on its footprint's edge mark
+    (fpfix.edge_mark, #405). The board is the side of the mark the pads'
+    centre lies on. A model whose material in the board's band reaches
+    more than EDGE_SLACK_MM past the mark into the board (EasyEDA's
+    BWSMA-KE-P001 SMA, its barrel laid across the board, after the pad fit
+    slid it to the pads) is tried as placed and turned 180 deg about the
+    footprint's origin, each slid off the board just far enough to clear
+    the mark; the shorter slide (a turn pays TURN_PENALTY_MM) wins among
+    those of at most EDGE_SLIDE_MM after which fit_model still finds its
+    leads on their pads. Returns None (no mark, no material in the band, or
+    already clear), {"offset", "rotate", "turned", "slide_mm", "reach_mm"},
+    or {"finding": model_into_board_edge} when nothing clears."""
+    import math
+    (x1, y1), (x2, y2) = mark
+    span = math.hypot(x2 - x1, y2 - y1)
+    n = ((y2 - y1) / span, -(x2 - x1) / span)
+    if not pads:
+        return None
+    from shapely.ops import unary_union
+    c = unary_union([p for _, _, p in pads]).centroid
+    side = (c.x - x1) * n[0] + (c.y - y1) * n[1]
+    if abs(side) < EDGE_SLACK_MM:
+        return None                       # pads on the mark: no board side
+    if side > 0:
+        n = (-n[0], -n[1])
+    reach = _edge_reach(mesh, offset, scale, rotate, pads, (x1, y1), n)
+    if reach is None or reach <= EDGE_SLACK_MM:
+        return None
+    best = None
+    turned = ((-offset[0], -offset[1], offset[2]),
+              (rotate[0], rotate[1], (rotate[2] + 180.0) % 360.0))
+    for (off, rot), turn in (((tuple(offset), tuple(rotate)), False),
+                             (turned, True)):
+        r = _edge_reach(mesh, off, scale, rot, pads, (x1, y1), n)
+        slide = round(max(r, 0.0), 2) if r is not None else 0.0
+        if slide > EDGE_SLIDE_MM:
+            continue
+        # off the board along n, in the file frame (Y down): offset y is up
+        moved = (_r(off[0] + n[0] * slide, 4), _r(off[1] - n[1] * slide, 4),
+                 off[2])
+        if any(h["kind"] in REFIT
+               for h in fit_model(mesh, moved, scale, rot, False, pads)):
+            continue
+        cost = slide + (TURN_PENALTY_MM if turn else 0.0)
+        if best is None or cost < best[0]:
+            best = (cost, moved, rot, turn, slide)
+    if best is None:
+        return {"finding": {
+            "kind": "model_into_board_edge", "severity": "error",
+            "reach_mm": _r(reach),
+            "msg": f"the model reaches {reach:.2f} mm past the footprint's "
+                   "edge mark into the board, and neither it nor its 180 deg "
+                   f"turn clears the mark within {EDGE_SLIDE_MM:g} mm with "
+                   "its leads still on their pads: check the model against "
+                   "the part's drawing"}}
+    _, off, rot, turn, slide = best
+    return {"offset": off, "rotate": tuple(float(v) for v in rot),
+            "turned": turn, "slide_mm": _r(slide), "reach_mm": _r(reach)}
+
+
 def _xyz_text(node: str, key: str, v) -> str:
     """The (model ...) node text with its (key (xyz ...)) set to v."""
     put = f"({key} (xyz {' '.join(f'{_r(c, 4):g}' for c in v)}))"
@@ -628,6 +744,15 @@ def fit_footprint(fp_file: Path, dry_run: bool = False) -> dict:
             row["skipped"] = "no geometry"
             continue
         off, sc, rot, kinds, left = refit(mesh, offset, scale, rotate, pads)
+        mark = fpfix.edge_mark(text)
+        edge = edge_fit(mesh, off, sc, rot, pads, mark) if mark else None
+        if edge and "finding" in edge:
+            left = list(left) + [edge["finding"]]
+        elif edge:
+            off, rot = edge["offset"], edge["rotate"]
+            kinds = list(kinds) + ["model_edge"]
+            row["edge"] = {k: edge[k] for k in ("turned", "slide_mm",
+                                                 "reach_mm")}
         if left:
             row["left"] = [{"kind": h["kind"], "severity": h["severity"],
                             "msg": h["msg"]} for h in left]
@@ -675,12 +800,94 @@ def fit_lib(pretty: Path, names: list[str] | None = None,
                        if r.get("error")}}
 
 
+# ------------------------------------------------------------ mount heights
+
+def mount_heights(constraints: dict | None) -> dict[str, dict]:
+    """constraints mechanical.mount_heights, checked: {ref: {height_mm,
+    datum, tol_mm, source[, model]}}. A malformed entry is a CheckError."""
+    mech = (constraints or {}).get("mechanical") or {}
+    raw = mech.get("mount_heights") or {}
+    if not isinstance(raw, dict):
+        raise checklib.CheckError("mechanical.mount_heights must be a mapping "
+                                  "{ref: {height_mm, datum, tol_mm, source}}")
+    out = {}
+    for ref, e in raw.items():
+        if not isinstance(e, dict):
+            raise checklib.CheckError(f"mount_heights.{ref}: not a mapping")
+        try:
+            h, tol = float(e["height_mm"]), float(e.get("tol_mm", 0.3))
+        except (KeyError, TypeError, ValueError):
+            raise checklib.CheckError(
+                f"mount_heights.{ref}: height_mm (and tol_mm) must be numbers")
+        datum = e.get("datum", "body_underside")
+        if datum not in MOUNT_DATUMS:
+            raise checklib.CheckError(f"mount_heights.{ref}: datum {datum!r} "
+                                      f"is not one of {', '.join(MOUNT_DATUMS)}")
+        if tol < 0 or not str(e.get("source") or "").strip():
+            raise checklib.CheckError(f"mount_heights.{ref}: tol_mm must be "
+                                      ">= 0 and source (the drawing) given")
+        out[str(ref)] = {"height_mm": h, "datum": datum, "tol_mm": tol,
+                         "source": str(e["source"]),
+                         "model": str(e.get("model") or "")}
+    return out
+
+
+def body_underside(faces) -> float | None:
+    """The lowest flat level above the seating band covering MOUNT_AREA_FRAC
+    of the model's xy box (merged level by level), or None."""
+    from shapely.geometry import MultiPoint
+    from shapely.ops import unary_union
+    if not faces:
+        return None
+    xs = [p[0] for f in faces for p in f]
+    ys = [p[1] for f in faces for p in f]
+    need = (max(xs) - min(xs)) * (max(ys) - min(ys)) * MOUNT_AREA_FRAC
+    flat: dict[int, list] = {}
+    for face in faces:
+        zs = [p[2] for p in face]
+        if len(face) >= 3 and max(zs) - min(zs) < FLAT_MM \
+                and min(zs) > SEAT_Z[1]:
+            flat.setdefault(round(min(zs) / FLAT_MM), []).append(
+                MultiPoint([(x, y) for x, y, _ in face]).convex_hull)
+    for lvl in sorted(flat):
+        if need > 0 and unary_union(flat[lvl]).area >= need:
+            return lvl * FLAT_MM
+    return None
+
+
+def judge_mount(entry: dict, mesh, offset, scale, rotate, back,
+                thickness) -> tuple[dict | None, str | None]:
+    """(finding or None, why not judged or None) for one stated height."""
+    faces = modelgeom.place(mesh, offset, scale, rotate, back)
+    if entry["datum"] == "body_underside":
+        got = body_underside(faces)
+        if got is None:
+            return None, "the model shows no flat body underside"
+    else:
+        zmin = min((p[2] for f in faces for p in f), default=0.0)
+        got = -zmin - thickness()
+    want, tol = entry["height_mm"], entry["tol_mm"]
+    if abs(got - want) <= tol + UNIT_EPS:
+        return None, None
+    what = "body underside" if entry["datum"] == "body_underside" else \
+        "lead protrusion below the board"
+    return {"kind": "model_mount_height", "severity": "error",
+            "msg": f"its {what} is {got:.2f} mm, the part is stated at "
+                   f"{want:g} mm +-{tol:g} ({entry['source']})",
+            "measured_mm": _r(got, 2), "height_mm": want,
+            "datum": entry["datum"], "tol_mm": tol,
+            "height_source": entry["source"]}, None
+
+
 # ------------------------------------------------------------ the check
 
-def check(pcb: Path) -> tuple[list[dict], dict]:
+def check(pcb: Path, constraints: dict | None = None
+          ) -> tuple[list[dict], dict]:
     resolve = resolver(pcb)
     facts = {"models": 0, "checked": 0, "hidden": 0, "missing": [],
              "unreadable": {}}
+    heights = mount_heights(constraints)
+    pending = dict(heights)   # refs whose height is still to be judged
     cache: dict = {}
     board = _Board(pcb)
     viols = []
@@ -710,6 +917,18 @@ def check(pcb: Path) -> tuple[list[dict], dict]:
             mesh, found = cache[key] or (None, None)
             if found is None:
                 continue
+            entry = pending.get(ref)
+            if entry is not None and mesh is not None and (
+                    entry["model"] in path if entry["model"] else True):
+                del pending[ref]
+                h, why = judge_mount(entry, mesh, offset, scale, rotate, back,
+                                     lambda: board.thickness)
+                if why:
+                    facts.setdefault("mount_heights_not_judged", {})[ref] = why
+                elif h:
+                    found = found + [h]
+                else:
+                    facts.setdefault("mount_heights_ok", []).append(ref)
             if mesh is not None and not any(
                     h["kind"] in ("model_offset", "model_rotation")
                     for h in found) and modelgeom.placed_box(
@@ -738,18 +957,25 @@ def check(pcb: Path) -> tuple[list[dict], dict]:
                     None, [ref], f"{ref}: 3D model {name}: {h['msg']}. "
                     f"Fix: {fix}", SOURCE, kind=h["kind"], model_path=path,
                     fix=fix, **extra))
+    for ref in pending:
+        facts.setdefault("mount_heights_not_judged", {})[ref] = \
+            "no shown, readable 3D model for this part on the board"
     return viols, facts
 
 
 def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
+    ap.add_argument("--constraints", help="constraints.json "
+                    "(mechanical.mount_heights)")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
     if not pcb.is_file():
         raise checklib.CheckError(f"board not found: {pcb}")
-    viols, facts = check(pcb)
+    cons = checklib.load_json(args.constraints, "constraints") \
+        if args.constraints else None
+    viols, facts = check(pcb, cons)
     return checklib.report(SCRIPT, pcb, viols, **facts,
                            nothing_to_judge=None if facts.get("checked") else
                            "no 3D model could be read"), args.out

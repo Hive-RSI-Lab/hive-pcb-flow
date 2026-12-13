@@ -15,7 +15,11 @@ reviewer would otherwise work out by hand:
               models follow on their own. Not driven: a net named as
               analog (ADC_x, x_SNS, x_DIV), and pins constraints
               `pin_modes` / --pin-mode mark analog, input or nc
-    io_high   every IC I/O net driven to its IC's supply
+    io_high   every IC I/O net driven to its IC's I/O supply: the
+              highest rail on its power pins, or the pin
+              reference/io_supply.yaml, constraints `io_supply` or
+              --io-supply names (a USB-PD sink fed from VBUS whose GPIOs
+              run from its own 3.3 V VDDD)
     io_run    io_high, but status lines (PG, FAULT, INT...) asserted low:
               the powered-up state load switches and enables see
   plus one transient: rails ramp 0 -> V over --ramp-ms with every R, C, L
@@ -32,11 +36,21 @@ Findings (violation kind; severity):
                           chip size's D/CRCW e3 Umax): an 0805 2 MOhm on a
                           400 V bus dissipates 0.08 W but is over 150 V
   cap_overvoltage         DC across a cap above its rated voltage (error);
-  cap_dc_bias             class-II ceramic at more than half its rating
-                          (warning: it loses much of its capacitance)
+  cap_dc_bias             class-II ceramic losing its capacitance to DC
+                          bias: warning when its rail's stated floor
+                          (constraints power[].min_cout or a regulator's
+                          cited effective pin_requirements row, as
+                          mlcc_dcbias) is missed on the low curve and this
+                          part keeps less than the share it needs; info
+                          above half its rating or under half its nominal
+                          otherwise (an uncited screen), with a rail that
+                          states no floor listed as not judged
   fb_divider_mismatch     an adjustable regulator's FB divider sets a Vout
                           more than 3 % (warning) / 5 % (error) off the
-                          output rail's declared voltage
+                          output rail's declared voltage; a constraints
+                          voltage is the rail's worst case, so one from
+                          the divider's lowest output to 10 % over its
+                          nominal fits (check_ratings.worst_case_fits)
   led_overcurrent         LED current above 20 mA, or the part's own
                           figure, in some scenario (warning)
   led_dark                an LED that never reaches 0.5 mA (warning)
@@ -52,7 +66,10 @@ Findings (violation kind; severity):
                           reaches 90 % (warning). One an IC pin drives is
                           listed, not judged.
   i2c_pullup_*            missing (warning), too strong for 3 mA sink
-                          (error), too weak for the bus speed (warning)
+                          (error), too weak for the bus speed (warning).
+                          A line is a net named SDA/SCL or on an SDA/SCL
+                          pin, except a pin pin_modes marks input or nc
+                          (a strap sharing the name)
   mosfet_vgs              |Vgs| over the part's rating (error), or over
                           12 V with no rating known (warning)
   mosfet_underdrive       the FET's on-state |Vgs| (the scenario that
@@ -67,9 +84,13 @@ currents, FB-set voltages with their tolerance spread, RC corners, EN
 delays, crystal loads. `known_unknowns` lists what the tool could not
 decide (parts it did not model, a regulator Vref it does not know or has
 not verified, a MOSFET with no Vgs rating, assumed I2C bus capacitance) -
-the review takes those to a datasheet. This is a screen with ideal ICs, not
-a sign-off: digital pin drive, regulator dynamics and switching are not in
-it (docs/playbook.md "Sim legs").
+the review takes those to a datasheet. An engine failure (ngspice errors,
+times out, or leaves no vectors) is no crash: the passes that need no
+operating point still run, and `not_judged` says what was left out; a
+board with nothing to simulate says so in `nothing_to_judge`. A crystal
+with a 0 F load cap gets no load figure and a `not_judged` line. This is a
+screen with ideal ICs, not a sign-off: digital pin drive, regulator
+dynamics and switching are not in it (docs/playbook.md "Sim legs").
 
 Rail ranges: a constraints.json `voltages` entry may carry `min` (volts),
 the lowest the rail runs at - a USB-PD VBUS at its lowest allowed
@@ -89,7 +110,8 @@ CLI:
   sim_board.py --workspace boards/<b> [--out reports/sim_board.json]
   sim_board.py --net x.net [--constraints c.json] [--parts parts/]
                [--rail VBUS=20] [--rail-min VBUS=9] [--vref U2=0.596]
-               [--pin-mode U1.PB11=analog] [--i2c-khz 400]
+               [--pin-mode U1.PB11=analog] [--io-supply U3=VDDD]
+               [--i2c-khz 400]
                [--i2c-cb-pf 50] [--ramp-ms 1] [--timeout 120]
 Exit 0 pass / 1 violations / 2 error.
 """
@@ -121,6 +143,8 @@ from lib import env  # noqa: E402
 SCRIPT = "sim_board"
 SOURCE = "sim_board"
 VREF_YAML = SCRIPTS.parent / "reference" / "regulator_vref.yaml"
+IO_SUPPLY_YAML = SCRIPTS.parent / "reference" / "io_supply.yaml"
+GPIO_DRIVE_YAML = SCRIPTS.parent / "reference" / "gpio_drive.yaml"
 
 GPIO_FN = re.compile(
     r"^(GPIO\d*|IO\d+|P[A-K]?\d+|PIO\d+|D\d+|A\d+|RXD?\d?|TXD?\d?|U\d?[RT]XD?"
@@ -168,6 +192,12 @@ VGS_SPEC_TOL_V = 0.05
 
 # ------------------------------------------------------------------ board
 
+PORT_ALT = re.compile(r"^(P[A-K]\d{1,2})-(\w+)$")
+# a port pin whose alternate is the chip's reset (STM32 PG10-NRST): reset
+# by default, so not driven as a GPIO
+RESET_ALT = re.compile(r"^N?(RST|RESET)$")
+
+
 def norm_fn(fn: str, pin: str) -> list[str]:
     """EasyEDA-style 'EN_3' on pin 3 -> ['EN']; '~{RESET}' -> ['RESET'];
     'CFG2/SCL_2' -> ['CFG2', 'SCL']. Upper-case alternatives."""
@@ -175,13 +205,21 @@ def norm_fn(fn: str, pin: str) -> list[str]:
     if s.endswith(f"_{pin}"):
         s = s[: -len(pin) - 1]
     s = s.replace("~{", "").replace("}", "")
-    return [a.strip().upper() for a in s.split("/") if a.strip()]
+    out = []
+    for a in (a.strip().upper() for a in s.split("/")):
+        # STM32 symbols name a pin with its alternate after a '-':
+        # PC14-OSC32_IN, PB8-BOOT0 are the port pin and that function (#465)
+        m = PORT_ALT.match(a)
+        out += [m.group(1), m.group(2)] if m else [a] if a else []
+    return out
 
 
 def load_board(net_path: Path) -> dict:
-    parsed = simlib.parse_netlist(net_path)
+    parsed = simlib.parse_netlist(net_path, fields=True)
     comps = {r: {"ref": r, "value": c.get("value") or "",
-                 "footprint": c.get("footprint") or "", "pins": {}}
+                 "footprint": c.get("footprint") or "", "pins": {},
+                 "mpn": next((c["fields"][k] for k in check_ratings.MPN_PROPS
+                              if (c.get("fields") or {}).get(k)), "")}
              for r, c in parsed["components"].items()}
     for net, nodes in parsed["nets"].items():
         if net.startswith("unconnected-"):
@@ -200,12 +238,23 @@ def load_board(net_path: Path) -> dict:
                                             for p in c["pins"].values()})}
 
 
-def load_parts(parts_dir: Path | None) -> dict[str, dict]:
-    """parts.json rows by refdes, attributes flattened to {name: value}."""
+def _mpn_key(mpn: str) -> str:
+    return re.sub(r"[\s\-_/.]", "", mpn or "").upper()
+
+
+def load_parts(parts_dir: Path | None, board: dict | None = None,
+               unmatched: list | None = None) -> dict[str, dict]:
+    """parts.json rows by refdes, attributes flattened to {name: value}.
+    A row with no `refdes` falls back to its `mpn`: given the board, every
+    comp whose netlist MPN field is the same part (case, spaces, dashes,
+    slashes and dots aside) gets the row, unless a refdes row already names that comp
+    (#1260). Such a row that matches no comp goes on `unmatched` as
+    {mpn, why}."""
     out: dict[str, dict] = {}
     pj = parts_dir / "parts.json" if parts_dir else None
     if not pj or not pj.is_file():
         return out
+    by_mpn: list[tuple[str, dict]] = []
     for p in checklib.load_json(pj, "parts.json").get("parts") or []:
         attrs = {a.get("name", ""): str(a.get("value", ""))
                  for a in p.get("attributes") or []}
@@ -213,6 +262,21 @@ def load_parts(parts_dir: Path | None) -> dict[str, dict]:
                p.get("description") or "", "attrs": attrs}
         for r in p.get("refdes") or []:
             out[r] = row
+        if not p.get("refdes") and _mpn_key(row["mpn"]):
+            by_mpn.append((_mpn_key(row["mpn"]), row))
+    if board is None:
+        return out
+    comps: dict[str, list[str]] = {}
+    for ref, c in sorted(board["comps"].items()):
+        if c.get("mpn"):
+            comps.setdefault(_mpn_key(c["mpn"]), []).append(ref)
+    for key, row in by_mpn:
+        refs = [r for r in comps.get(key, []) if r not in out]
+        for r in refs:
+            out[r] = {**row, "matched_by": "mpn"}
+        if not comps.get(key) and unmatched is not None:
+            unmatched.append({"mpn": row["mpn"], "why": "parts.json row with "
+                              "no refdes and no netlist comp with that MPN"})
     return out
 
 
@@ -264,6 +328,8 @@ def resolve_rails(board: dict, parts: dict, constraints: dict | None,
 
 
 PASSIVE_KINDS = {"R", "C", "L", "FB", "TP"}
+# reference prefixes that take a net off the board (an I2C bus's peer)
+OFFBOARD_KINDS = {"J", "P", "CN", "CON", "TP"}
 
 
 def _passive_only_nets(board: dict) -> set[str]:
@@ -564,13 +630,147 @@ def _natural(ref: str):
     return (m.group(1), int(m.group(2) or 0), ref) if m else (ref, 0, ref)
 
 
+# A pin that watches a rail rather than powering the IC: a USB bridge's
+# or MCU's VBUS, VBUS_SENSE, VBUSDET, VSENSE, VDD_SENSE, VSNS.
+SENSE_FN = re.compile(r"^(VBUS\w*|\w*SENSE\w*|\w*SNS\w*|\w*DET\w*)$")
+# A logic or analog supply pin. While one is on a powered rail, sense pins
+# are not the IC's supply; a charger's VSYS/VBAT or a PD chip's VHV is not
+# one, so VBUS stays the supply of those.
+LOGIC_FN = re.compile(r"^(V(DD|CC)\w*|[ADP]V(DD|CC)\w*|AVCC|PVCC|VS\d?|3V3"
+                      r"|V3)$")
+
+
+def _sense_pin(p: dict) -> bool:
+    """Every power-named function of the pin is a sense one (a pin named
+    'VBUS/VDD' also powers the IC)."""
+    fs = [f for f in p["fn"] if POWER_FN.match(f)]
+    return bool(fs) and all(SENSE_FN.match(f) for f in fs)
+
+
+def _supply_pins(c: dict, rails: dict) -> list[dict]:
+    """An IC's power-named pins that may be its supply. A USB bridge's VBUS
+    pin senses the bus, and its I/O runs from VDD, so VBUS and sense pins
+    are left out while a logic supply pin (LOGIC_FN) sits on a rail above
+    0 V (#1724). An IC with none there (a USB-PD sink whose VDDD is its own
+    regulator's output, a charger with VBUS and VSYS) keeps VBUS, as
+    before. A logic supply named VIN* (VIN_3V3) does not count, so such a
+    part still reads VBUS; VIN is a regulator's or charger's input."""
+    pw = [p for p in c["pins"].values()
+          if any(POWER_FN.match(f) for f in p["fn"])]
+    own = [p for p in pw if not _sense_pin(p)]
+    logic = any(p["net"] in rails and rails[p["net"]][0] > 0
+                and any(LOGIC_FN.match(f) for f in p["fn"]) for p in own)
+    return own if logic else pw
+
+
 def ic_supply(c: dict, rails: dict) -> float | None:
-    """An IC's supply: the highest rail on a power-named pin, else on any."""
-    pw = [rails[p["net"]][0] for p in c["pins"].values()
-          if p["net"] in rails and any(POWER_FN.match(f) for f in p["fn"])]
+    """An IC's supply: the highest rail on a power-named pin (_supply_pins),
+    else on any."""
+    pw = [rails[p["net"]][0] for p in _supply_pins(c, rails)
+          if p["net"] in rails]
     anyr = [rails[p["net"]][0] for p in c["pins"].values() if p["net"] in rails]
     v = max(pw) if pw else max(anyr) if anyr else None
     return v if v and v > 0 else None
+
+
+def load_io_supply(path: Path = IO_SUPPLY_YAML) -> list[dict]:
+    if not path.is_file():
+        return []
+    rows = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) \
+        .get("parts") or []
+    return [{**r, "_m": re.compile(r["match"], re.I),
+             "_p": re.compile(r["supply_pins"])} for r in rows]
+
+
+def io_supply_pinned(constraints: dict | None,
+                     overrides: list[str] | None = None
+                     ) -> dict[str, tuple[str, str]]:
+    """{ref: (pin number or function, source)} from constraints `io_supply`
+    ({"U3": "VDDD"}) and --io-supply REF=PIN (which wins)."""
+    raw = (constraints or {}).get("io_supply") or {}
+    if not isinstance(raw, dict) or not all(
+            isinstance(v, str) and v.strip() for v in raw.values()):
+        raise checklib.CheckError("constraints io_supply: want {ref: pin}")
+    out = {str(r).strip(): (v.strip(), "constraints io_supply")
+           for r, v in raw.items()}
+    for it in overrides or []:
+        r, sep, k = it.partition("=")
+        if not sep or not r.strip() or not k.strip():
+            raise checklib.CheckError(f"--io-supply {it!r}: want REF=PIN")
+        out[r.strip()] = (k.strip(), "--io-supply")
+    return out
+
+
+def io_supply_specs(board: dict, parts: dict, rails: dict, pinned: dict,
+                    table: list[dict], unknowns: list[dict]) -> dict:
+    """{ref: {pins, volts, source}}: the pins whose rail an IC's I/O swings
+    to, where that is not its highest supply. `pinned` (io_supply_pinned)
+    first: its pin must exist and be on a rail. Then the first
+    reference/io_supply.yaml row that matches the part's MPN or value; a
+    row whose pins the IC lacks, or that are off every rail with no volts
+    in the row, goes to `unknowns` and leaves the IC on its highest
+    supply."""
+    out: dict[str, dict] = {}
+    for ref, (key, src) in sorted(pinned.items()):
+        c = board["comps"].get(ref)
+        if c is None or c["kind"] not in ("U", "IC"):
+            raise checklib.CheckError(f"{src} {ref}={key}: no IC {ref} on "
+                                      "the board")
+        k = key.upper()
+        pins = sorted((pin for pin, p in c["pins"].items()
+                       if pin.upper() == k or k in p["fn"]), key=_natural)
+        if not pins:
+            raise checklib.CheckError(f"{src} {ref}={key}: {ref} has no pin "
+                                      f"{key}")
+        if not any(c["pins"][pin]["net"] in rails for pin in pins):
+            raise checklib.CheckError(
+                f"{src} {ref}={key}: {ref} pin {key} is on "
+                f"{c['pins'][pins[0]]['net']}, not a rail: give its voltage "
+                "in constraints voltages or --rail")
+        out[ref] = {"pins": pins, "volts": None, "source": src}
+    for c in sorted(board["comps"].values(), key=lambda x: _natural(x["ref"])):
+        if c["kind"] not in ("U", "IC") or c["ref"] in out:
+            continue
+        names = [x for x in ((parts.get(c["ref"]) or {}).get("mpn"),
+                             c["value"]) if x]
+        row = next((r for r in table
+                    if any(r["_m"].search(x) for x in names)), None)
+        if row is None:
+            continue
+        pins = sorted((pin for pin, p in c["pins"].items()
+                       if any(row["_p"].match(f) for f in p["fn"])),
+                      key=_natural)
+        volts = row.get("volts")
+        src = ("reference/io_supply.yaml: "
+               + " ".join(str(row.get("source", "")).split())
+               + ("" if row.get("verified") else ", not re-read"))
+        if pins and (volts or any(c["pins"][p]["net"] in rails
+                                  for p in pins)):
+            out[c["ref"]] = {"pins": pins,
+                             "volts": float(volts) if volts else None,
+                             "source": src}
+            continue
+        unknowns.append({
+            "ref": c["ref"], "what": f"{c['value']} I/O supply",
+            "why": ("reference/io_supply.yaml gives its I/O supply as the "
+                    f"pin {row['supply_pins']}, but "
+                    + ("no pin matches" if not pins else
+                       "that pin is on no rail and the row gives no volts")
+                    + ": its I/O is driven at its highest supply (name the "
+                      "pin in constraints io_supply)")})
+    return out
+
+
+def ic_io_supply(c: dict, rails: dict, spec: dict | None) -> float | None:
+    """The level an IC's I/O pins swing to: the highest rail on its
+    io_supply pins, else the row's volts, else its supply (ic_supply)."""
+    if spec:
+        on = [rails[c["pins"][p]["net"]][0] for p in spec["pins"]
+              if c["pins"][p]["net"] in rails]
+        v = max(on) if on else spec.get("volts")
+        if v and v > 0:
+            return v
+    return ic_supply(c, rails)
 
 
 OPEN_DRAIN_FN = re.compile(r"^N?(PG|PGOOD|POK|FAULT\w*|INT\w*|IRQ|ALERT"
@@ -620,7 +820,8 @@ def pin_role(c: dict, pin: str, p: dict, modes: dict | None
     fns = p["fn"]
     if any(OPEN_DRAIN_FN.match(f) for f in fns):
         return "od", "status name"
-    gp = any(GPIO_FN.match(f) for f in fns)
+    gp = any(GPIO_FN.match(f) for f in fns) \
+        and not any(RESET_ALT.match(f) for f in fns)
     soc = not gp and any(SOC_PAD_FN.match(f) and not SOC_NOT_IO.match(f)
                          for f in fns)
     if not (gp or soc):
@@ -631,16 +832,18 @@ def pin_role(c: dict, pin: str, p: dict, modes: dict | None
 
 
 def io_nets(board: dict, rails: dict, model: dict,
-            modes: dict | None = None, skipped: list | None = None
-            ) -> tuple[dict, set]:
+            modes: dict | None = None, skipped: list | None = None,
+            io_supply: dict | None = None) -> tuple[dict, set]:
     """({net: drive volts}, open-drain nets) for IC I/O nets: a net on a
     GPIO-named IC pin or an SoC pad named by its function (ENET2_TX_EN),
     not a rail, not an analog-named net (ADC_x, x_SNS), with `modes`
     (pin_modes) overriding per pin. Nets joined by a 0-ohm link count as one
     and get one drive (on the first of them), at the lowest supply of the
-    ICs on any of them. Open-drain nets are those with a status-named pin
-    (PG, FAULT, INT...). `skipped` collects the pins left undriven by
-    pin_modes or an analog net name."""
+    ICs on any of them: a driven pin counts its IC's I/O supply
+    (`io_supply`, io_supply_specs), any other pin its highest supply.
+    Open-drain nets are those with a status-named pin (PG, FAULT, INT...).
+    `skipped` collects the pins left undriven by pin_modes or an analog net
+    name."""
     grp = _groups_by_zero_ohm(model)
     supply: dict[str, float] = {}
     io: set[str] = set()
@@ -650,13 +853,15 @@ def io_nets(board: dict, rails: dict, model: dict,
         if c["kind"] not in ("U", "IC"):
             continue
         vs = ic_supply(c, rails)
+        vio = ic_io_supply(c, rails, (io_supply or {}).get(c["ref"]))
         for pin, p in c["pins"].items():
             n = p["net"]
             if n in rails or n in model["grounds"] or vs is None:
                 continue
             g = grp[n]
-            supply[g] = min(supply.get(g, vs), vs)
             mode, why = pin_role(c, pin, p, modes)
+            v = vio if mode in ("io", "od") else vs
+            supply[g] = min(supply.get(g, v), v)
             if mode == "off":
                 if why == "pin_modes":
                     off.add(g)
@@ -675,6 +880,55 @@ def io_nets(board: dict, rails: dict, model: dict,
     io -= off
     return ({first[g]: supply[g] for g in sorted(io)},
             {first[g] for g in od if g in io})
+
+
+def io_drivers(board: dict, rails: dict, model: dict,
+               modes: dict | None = None) -> dict[str, list[tuple]]:
+    """{io net (as io_nets names it): [(comp, pin, pin dict)]}: the IC pins
+    io_nets reads as driven (io or od) on each net or its 0-ohm group."""
+    grp = _groups_by_zero_ohm(model)
+    first: dict[str, str] = {}
+    for n in sorted(grp):
+        first.setdefault(grp[n], n)
+    out: dict[str, list[tuple]] = {}
+    for c in board["comps"].values():
+        if c["kind"] not in ("U", "IC") or ic_supply(c, rails) is None:
+            continue
+        for pin, p in c["pins"].items():
+            n = p["net"]
+            if n in rails or n in model["grounds"] or n not in grp:
+                continue
+            if pin_role(c, pin, p, modes)[0] in ("io", "od"):
+                out.setdefault(first[grp[n]], []).append((c, pin, p))
+    return out
+
+
+def load_gpio_drive(path: Path = GPIO_DRIVE_YAML) -> list[dict]:
+    if not path.is_file():
+        return []
+    rows = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) \
+        .get("parts") or []
+    return [{**r, "_m": re.compile(r["match"], re.I),
+             "_p": re.compile(r["pins"]) if r.get("pins") else None}
+            for r in rows]
+
+
+def gpio_limit(c: dict, p: dict, part: dict | None, table: list[dict],
+               sinks: bool) -> tuple[float, str | None]:
+    """(amps, source) a driven IC pin may sink (or source): its
+    gpio_drive.yaml row's iol_a (ioh_a), else GPIO_MAX_A with source None."""
+    names = [x for x in ((part or {}).get("mpn"), c["value"]) if x]
+    fns = _pin_fns(p)
+    for r in table:
+        if any(r["_m"].search(x) for x in names) and \
+                (r["_p"] is None or any(r["_p"].match(f) for f in fns)):
+            v = r.get("iol_a" if sinks else "ioh_a")
+            if v is not None:
+                return float(v), ("reference/gpio_drive.yaml: "
+                                  + " ".join(str(r.get("source", "")).split())
+                                  + ("" if r.get("verified") else
+                                     ", not re-read"))
+    return GPIO_MAX_A, None
 
 
 RAIL_RANK = {"--rail": 0, "constraints": 1, "power_tree": 2}
@@ -927,9 +1181,10 @@ def enable_nets(board: dict, model: dict, rails: dict) -> list[dict]:
 
 
 def supply_net(c: dict, rails: dict) -> str | None:
+    """The net of an IC's supply: the highest rail on _supply_pins."""
     best = None
-    for p in c["pins"].values():
-        if p["net"] in rails and any(POWER_FN.match(f) for f in p["fn"]):
+    for p in _supply_pins(c, rails):
+        if p["net"] in rails:
             if best is None or rails[p["net"]][0] > rails[best][0]:
                 best = p["net"]
     return best
@@ -939,7 +1194,11 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
     model = build_model(board, parts, rails)
     grounds = model["grounds"]
     skipped: list[dict] = []
-    io, od = io_nets(board, rails, model, opts.get("pin_modes"), skipped)
+    sup_unknowns: list[dict] = []
+    io_sup = io_supply_specs(board, parts, rails, opts.get("io_supply") or {},
+                             load_io_supply(), sup_unknowns)
+    io, od = io_nets(board, rails, model, opts.get("pin_modes"), skipped,
+                     io_sup)
     # io_run: outputs high and status lines (PG, FAULT...) asserted low -
     # the powered-up, running state most enables and load switches see.
     scen = {"default": {}, "io_low": {n: 0.0 for n in io}, "io_high": io,
@@ -960,7 +1219,8 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
     if mins:
         lo = {n: ((mins[n], src) if n in mins else (v, src))
               for n, (v, src) in rails.items()}
-        io_lo, od_lo = io_nets(board, lo, model, opts.get("pin_modes"))
+        io_lo, od_lo = io_nets(board, lo, model, opts.get("pin_modes"),
+                               io_supply=io_sup)
         runs += [(f"{name}@min", lo, d) for name, d in
                  (("default", {}), ("io_low", {n: 0.0 for n in io_lo}),
                   ("io_high", io_lo),
@@ -969,7 +1229,17 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
     decks = [circuit(model, r, "op", d) for _, r, d in runs]
     if ens:
         decks.append(circuit(model, rails, "tran", ramp_s=ramp, tstop=tstop))
-    plots, version = run_engine(decks, opts["dll"], opts["timeout"])
+    if not model["elems"]:
+        # nothing to put in a deck: ngspice answers an empty .op with "no
+        # vectors" (#1261)
+        return (model, None, None, scen, ens, [], [], {}, None,
+                "no passive or modelled device to simulate")
+    try:
+        plots, version = run_engine(decks, opts["dll"], opts["timeout"])
+    except checklib.CheckError as exc:
+        # an engine failure loses the operating point, not the board: the
+        # passes that need no simulation still run (#1261)
+        return model, None, None, scen, ens, [], [], {}, None, str(exc)
     ops = {}
     for (name, r, drive), plot in zip(runs, plots):
         view = op_view(plot, model)
@@ -981,9 +1251,14 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
     unknowns: list[dict] = [
         {"ref": u["ref"], "what": f"{u['value']} not simulated",
          "why": u["why"]} for u in model["unmodelled"]
-        if not u["why"].startswith("IC/")]
+        if not u["why"].startswith("IC/")] + sup_unknowns
     facts: dict = {"scenarios": {k: {"io_nets_driven": len(d)}
                                  for k, _, d in runs}}
+    if io_sup:
+        facts["io_supply"] = [
+            {"ref": r, "pins": s["pins"],
+             "volts": ic_io_supply(board["comps"][r], rails, s),
+             "source": s["source"]} for r, s in sorted(io_sup.items())]
     if skipped:
         facts["io_pins_not_driven"] = skipped[:50]
     if mins:
@@ -1057,6 +1332,7 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
 
     # capacitors: DC across against rating and DC-bias derating
     cfacts = []
+    crows: list[dict] = []
     for e in (x for x in model["elems"] if x["kind"] == "C"):
         vs = [abs(volts(sc, e["nets"][0]) - volts(sc, e["nets"][1]))
               for sc in ops if volts(sc, e["nets"][0]) is not None
@@ -1077,6 +1353,14 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
                        "c_eff": checklib.rnd(eff["c_eff"], 12),
                        "c_eff_low": checklib.rnd(eff["c_eff_low"], 12),
                        "c_eff_curve": eff["curve"]})
+        ends = [n for n in e["nets"] if n not in model["grounds"]]
+        crows.append({"ref": e["ref"], "net": e["nets"][0], "vdc": vdc,
+                      "rail": ends[0] if len(ends) == 1 else None,
+                      "rating_v": rating, "dielectric": diel,
+                      "class2": bool(re.match(r"[XYZ]\d[A-Z]", diel.upper())),
+                      "c_nom": e["value"], "c_eff": eff["c_eff"],
+                      "c_eff_low": eff["c_eff_low"],
+                      "fraction": eff["fraction"], "curve": eff["curve"]})
         if rating is None:
             if vdc >= 6.0:
                 unknowns.append({"ref": e["ref"], "what": "voltage rating",
@@ -1088,19 +1372,7 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
                              e["nets"][0], f"{e['ref']} sees {vdc:.3g} V DC "
                              f"over its {rating:g} V rating ({rsrc})",
                              vdc=vdc, rating_v=rating))
-        elif re.match(r"[XYZ]\d[A-Z]", diel.upper()) and (
-                vdc > 0.5 * rating or eff["fraction"] < 0.5):
-            vios.append(_vio("cap_dc_bias", "warning", [e["ref"]],
-                             e["nets"][0],
-                             f"{e['ref']} ({_f(e['value'], 'F')} {diel}) at "
-                             f"{vdc:.3g} V DC is {vdc / rating:.0%} of its "
-                             f"{rating:g} V rating: about "
-                             f"{_f(eff['c_eff'], 'F')} effective "
-                             f"({_f(eff['c_eff_low'], 'F')} low, "
-                             f"{eff['curve']} curve, mlcc_dcbias.py) - check "
-                             "the maker's DC-bias curve", vdc=vdc,
-                             rating_v=rating, c_eff=eff["c_eff"],
-                             c_eff_low=eff["c_eff_low"]))
+    cap_dc_bias_findings(crows, opts.get("cap_floors") or {}, vios, unknowns)
     facts["capacitors_dc"] = sorted(cfacts, key=lambda r: -r["vdc"])[:25]
     facts["rail_currents_a"] = {
         net: checklib.rnd(-ops["default"]["src"].get(
@@ -1111,7 +1383,76 @@ def analyze(board: dict, parts: dict, rails: dict, opts: dict) -> tuple:
         sc: {n: checklib.rnd(v, 4) for n, v in sorted(o["v"].items())
              if n in o["driven"] and n not in rails and n not in grounds}
         for sc, o in ops.items()}
-    return model, ops, tran, scen, ens, vios, unknowns, facts, version
+    return (model, ops, tran, scen, ens, vios, unknowns, facts, version,
+            None)
+
+
+# The generic screen below is lib/mlcc.py's +-25 % class-II curve and a
+# half-rating line no datasheet sets, so on its own it is info (#1232).
+# What warns is a rail's stated floor - constraints power[].min_cout or a
+# regulator's cited `effective: true` pin_requirements row, the lookup
+# mlcc_dcbias uses (#1067) - missed on the low curve.
+DC_BIAS_SCREEN = 0.5
+
+
+def cap_dc_bias_findings(rows: list[dict], floors: dict[str, dict],
+                         vios: list, unknowns: list) -> None:
+    """cap_dc_bias per class-II part. rows: every capacitor with a known DC
+    ({ref, net, rail, vdc, rating_v, dielectric, class2,
+    c_nom, c_eff, c_eff_low, fraction, curve}); floors: {net: {min_c,
+    source}}. Warning only for a part keeping (low curve) less than the
+    share of the rail's nominal its floor needs, on a rail whose low-curve
+    total misses that floor; a screened part anywhere else is info, and its
+    rail, with no floor stated, goes to known_unknowns as not judged."""
+    totals: dict[str, dict] = {}
+    for r in rows:
+        if r["rail"]:
+            t = totals.setdefault(r["rail"], {"c_nom": 0.0, "c_eff_low": 0.0})
+            t["c_nom"] += r["c_nom"]
+            t["c_eff_low"] += r["c_eff_low"]
+    unjudged: set[str] = set()
+    for r in rows:
+        if not r["class2"] or r["rating_v"] is None or \
+                r["vdc"] > r["rating_v"]:
+            continue
+        fl = floors.get(r["rail"]) if r["rail"] else None
+        t = totals.get(r["rail"]) if r["rail"] else None
+        need = fl["min_c"] / t["c_nom"] if fl and t and t["c_nom"] else None
+        keeps_low = r["c_eff_low"] / r["c_nom"] if r["c_nom"] else 1.0
+        part = (f"{r['ref']} ({_f(r['c_nom'], 'F')} {r['dielectric']}) at "
+                f"{r['vdc']:.3g} V DC is {r['vdc'] / r['rating_v']:.0%} of "
+                f"its {r['rating_v']:g} V rating: about "
+                f"{_f(r['c_eff'], 'F')} effective "
+                f"({_f(r['c_eff_low'], 'F')} low, {r['curve']} curve, "
+                "mlcc_dcbias.py)")
+        common = dict(vdc=r["vdc"], rating_v=r["rating_v"], c_eff=r["c_eff"],
+                      c_eff_low=r["c_eff_low"])
+        if need is not None and keeps_low < need and \
+                t["c_eff_low"] < fl["min_c"]:
+            vios.append(_vio(
+                "cap_dc_bias", "warning", [r["ref"]], r["net"],
+                part + f"; {r['rail']} holds its {_f(fl['min_c'], 'F')} "
+                f"effective floor ({fl['source']}) only if every part keeps "
+                f"{need:.0%} of its {_f(t['c_nom'], 'F')} nominal",
+                need_fraction=checklib.rnd(need, 4),
+                floor_source=fl["source"], **common))
+        elif r["vdc"] > DC_BIAS_SCREEN * r["rating_v"] or \
+                r["fraction"] < DC_BIAS_SCREEN:
+            why = (f"{r['rail']} holds its {_f(fl['min_c'], 'F')} floor "
+                   f"({fl['source']})" if fl else
+                   "no effective-capacitance floor stated for "
+                   f"{r['rail'] or r['net']}: not judged")
+            vios.append(_vio(
+                "cap_dc_bias", "info", [r["ref"]], r["net"],
+                part + f" (generic 50 % screen; {why})", **common))
+            if not fl and (r["rail"] or r["net"]) not in unjudged:
+                unjudged.add(r["rail"] or r["net"])
+                unknowns.append({
+                    "ref": r["ref"], "what": "effective-capacitance floor",
+                    "why": f"{r['rail'] or r['net']}: no constraints "
+                           "power[].min_cout or regulator pin_requirements "
+                           "row marked effective, so its DC-bias loss is "
+                           "not judged"})
 
 
 def regulator_findings(board, parts, rails, model, opts, vios, unknowns,
@@ -1175,7 +1516,11 @@ def regulator_findings(board, parts, rails, model, opts, vios, unknowns,
                 row.update({"declared_v": declared[0],
                             "declared_source": declared[1],
                             "delta": checklib.rnd(d, 4)})
-                if abs(d) > 0.03:
+                # a constraints voltage is the rail's worst case, not its
+                # set point: 5.25 V over a 4.99 V divider is that rail
+                worst_ok = declared[1] == "constraints" and \
+                    check_ratings.worst_case_fits(fbv, declared[0])
+                if abs(d) > 0.03 and not worst_ok:
                     vios.append(_vio(
                         "fb_divider_mismatch",
                         "error" if abs(d) > 0.05 else "warning",
@@ -1218,7 +1563,7 @@ def _other(e: dict, net: str) -> str:
 
 
 def device_findings(board, parts, rails, model, ops, scen, vios, unknowns,
-                    facts):
+                    facts, modes=None):
     # LEDs
     leds = []
     for e in (x for x in model["elems"] if x["kind"] == "D"
@@ -1251,8 +1596,13 @@ def device_findings(board, parts, rails, model, ops, scen, vios, unknowns,
                                     f"{e['vf_source']}"})
     facts["leds"] = leds
 
-    # GPIO drive currents in the io scenarios
+    # GPIO drive currents in the io scenarios, each judged against the
+    # driving pin's own IOH (sourcing) or IOL (sinking) where
+    # reference/gpio_drive.yaml has it, else a flat GPIO_MAX_A
     rev = {nd: n for n, nd in model["node"].items()}
+    drivers = io_drivers(board, rails, model, modes)
+    drive_tab = load_gpio_drive()
+    assumed: dict[str, set] = {}
     gp = []
     for sc in ("io_low", "io_high", "io_run"):
         for name, i in ops[sc]["src"].items():
@@ -1263,14 +1613,34 @@ def device_findings(board, parts, rails, model, ops, scen, vios, unknowns,
                 continue
             gp.append({"net": net, "scenario": sc,
                        "current_a": checklib.rnd(-i, 6)})
-            if abs(i) > GPIO_MAX_A:
-                vios.append(_vio("gpio_overcurrent", "warning", [], net,
-                                 f"{net} {'sinks' if i > 0 else 'sources'} "
-                                 f"{_f(abs(i), 'A')} when driven "
-                                 f"({sc}): "
-                                 "past the ~20 mA most MCU pins allow - "
-                                 "check the pin's datasheet limit",
-                                 current_a=i, scenario=sc))
+            sinks = i > 0
+            # the weakest of the pins the sim drives the net from
+            lim, src, ref = GPIO_MAX_A, None, None
+            for c, _pin, p in drivers.get(net, []):
+                lv, ls = gpio_limit(c, p, parts.get(c["ref"]), drive_tab,
+                                    sinks)
+                if ls is None:
+                    assumed.setdefault(c["ref"], set()).add(net)
+                if ref is None or lv < lim:
+                    lim, src, ref = lv, ls, c["ref"]
+            if abs(i) <= lim:
+                continue
+            io_dir = "IOL" if sinks else "IOH"
+            why = (f"past the {_f(lim, 'A')} {io_dir} {ref}'s pin is "
+                   f"specified at ({src})" if src else
+                   "past the ~20 mA most MCU pins allow - check the pin's "
+                   "datasheet limit")
+            vios.append(_vio("gpio_overcurrent", "warning",
+                             [ref] if ref else [], net,
+                             f"{net} {'sinks' if sinks else 'sources'} "
+                             f"{_f(abs(i), 'A')} when driven ({sc}): {why}",
+                             current_a=i, scenario=sc, limit_a=lim,
+                             limit_source=src or "assumed"))
+    for ref in sorted(assumed):
+        unknowns.append({"ref": ref, "what": "GPIO drive limit",
+                         "why": f"assumed {_f(GPIO_MAX_A, 'A')}: no "
+                                "reference/gpio_drive.yaml row for its "
+                                f"driven pins ({', '.join(sorted(assumed[ref]))})"})
     facts["io_currents"] = sorted(gp, key=lambda r: -abs(r["current_a"]))[:25]
 
     # IC pins above their own supply (default scenario), or above their
@@ -1532,17 +1902,32 @@ def i2c_findings(board, rails, model, opts, vios, unknowns, facts):
     for n, r in grp.items():
         members.setdefault(r, set()).add(n)
     buses = {}
+    modes = opts.get("pin_modes")
     for c in board["comps"].values():
-        for p in c["pins"].values():
+        for pin, p in c["pins"].items():
             r = grp.get(p["net"])
             if r is None or p["net"] in rails:
                 continue
             name = check_ratings.base_net(p["net"])
-            if I2C_RE.search(name) or {"SDA", "SCL"} & set(p["fn"]):
-                buses.setdefault(r, {"ics": set()})
-            if r in buses and c["kind"] in ("U", "IC"):
-                buses[r]["ics"].add(c["ref"])
-    out = []
+            # an SDA/SCL pin pin_modes marks input/nc is a strap sharing the
+            # name (a hub's CFG_SEL0/SCL), not a bus by itself
+            by_fn = bool({"SDA", "SCL"} & set(p["fn"])) and \
+                pin_role(c, pin, p, modes) != ("off", "pin_modes")
+            if I2C_RE.search(name) or by_fn:
+                buses.setdefault(r, {"ics": set(), "off": set(), "pins": 0})
+    # a second pass, so an IC met before the pin that names the bus counts
+    for c in board["comps"].values():
+        for p in c["pins"].values():
+            b = buses.get(grp.get(p["net"]))
+            if b is None or p["net"] in rails:
+                continue
+            if {"SDA", "SCL"} & set(p["fn"]):
+                b["pins"] += 1
+            if c["kind"] in ("U", "IC"):
+                b["ics"].add(c["ref"])
+            elif c["kind"] in OFFBOARD_KINDS:
+                b["off"].add(c["ref"])
+    out, lone, straps = [], [], []
     for r, b in sorted(buses.items()):
         nets = members[r]
         pulls = [(e, _other(e, n)) for e in model["elems"] if e["kind"] == "R"
@@ -1550,6 +1935,25 @@ def i2c_findings(board, rails, model, opts, vios, unknowns, facts):
                  and _other(e, n) in rails and rails[_other(e, n)][0] > 0]
         label = "/".join(sorted(nets))
         if len(b["ics"]) < 1:
+            continue
+        # a strap (#511): one SDA/SCL pin, held low by a pull-down and with
+        # no pull-up, cannot idle high, so it is not a bus whatever else is
+        # on the net (a GPIO setting the strap, a test point): a hub's
+        # SCL/SMBCLK/CFG_SEL0 strapped to 0
+        downs = [e["ref"] for e in model["elems"] if e["kind"] == "R"
+                 and e["value"] > 1 for n in nets if n in e["nets"]
+                 and _other(e, n) in model["grounds"]]
+        if downs and not pulls and b["pins"] < 2:
+            straps.append({"nets": sorted(nets), "ics": sorted(b["ics"]),
+                           "pulldowns": sorted(downs)})
+            continue
+        # a bus needs a peer: a second IC, or a connector or test point
+        # taking it off the board; one IC alone is a port left unused (or
+        # strapped) and is not judged
+        if len(b["ics"]) < 2 and not b["off"]:
+            (ic,) = b["ics"]
+            lone.append({"nets": sorted(nets), "ic": ic,
+                         "pullups": [e["ref"] for e, _ in pulls]})
             continue
         if not pulls:
             vios.append(_vio("i2c_pullup_missing", "warning", sorted(b["ics"]),
@@ -1568,6 +1972,14 @@ def i2c_findings(board, rails, model, opts, vios, unknowns, facts):
                "cb_assumed": not opts["i2c_cb_pf"], "khz": opts["i2c_khz"],
                **{k: checklib.rnd(v, 2) if isinstance(v, float) else v
                   for k, v in calc.items()}}
+        if b["off"]:
+            row["off_board"] = sorted(b["off"])
+            unknowns.append({"ref": ",".join(sorted(b["off"])),
+                             "what": "I2C bus capacitance off the board",
+                             "why": f"{label} leaves the board through "
+                                    f"{', '.join(sorted(b['off']))}: the "
+                                    "cable and far-end devices are not in "
+                                    f"the {cb:g} pF counted"})
         out.append(row)
         refs = [e["ref"] for e, _ in pulls]
         if rp < calc["rmin"]:
@@ -1588,6 +2000,21 @@ def i2c_findings(board, rails, model, opts, vios, unknowns, facts):
                                 f"pin + {engcalc.I2C_TRACE_PF:g} pF trace; "
                                 "pass --i2c-cb-pf once the layout is known"})
     facts["i2c"] = out
+    facts["i2c_no_peer"] = lone
+    facts["i2c_straps"] = straps
+    for x in straps:
+        unknowns.append({"ref": ",".join(x["ics"]),
+                         "what": "I2C pin used as a strap",
+                         "why": f"{'/'.join(x['nets'])} has one SDA/SCL pin "
+                                f"held low by {', '.join(x['pulldowns'])} and "
+                                "no pull-up: read as a strap, not a bus, and "
+                                "not judged"})
+    for ic in sorted({x["ic"] for x in lone}):
+        nets = [n for x in lone if x["ic"] == ic for n in x["nets"]]
+        unknowns.append({"ref": ic, "what": "I2C port with no peer",
+                         "why": "no I2C peer on the board (no second IC, "
+                                "connector or test point): unused or "
+                                f"off-board, not judged ({', '.join(nets)})"})
 
 
 def r_tolerance(board, parts, ref) -> float:
@@ -1626,7 +2053,8 @@ def element_tol(board, parts, e) -> tolerance.Param | None:
         footprint=e.get("footprint") or "", nom=e["value"], name=e["ref"])
 
 
-def passive_facts(board, rails, model, facts, parts=None):
+def passive_facts(board, rails, model, facts, parts=None,
+                  not_judged=None):
     caps_to_gnd: dict[str, list] = {}
     for e in model["elems"]:
         if e["kind"] == "C":
@@ -1644,6 +2072,10 @@ def passive_facts(board, rails, model, facts, parts=None):
                     or src in model["grounds"]:
                 continue
             c = sum(x["value"] for x in caps_to_gnd[n])
+            if not c > 0:
+                # a 0 F (or unparsed) cap has no corner: not an RC network
+                # (#1261)
+                continue
             fc = engcalc.rc_corner_hz(e["value"], c)
             row = {"type": "low-pass", "r": e["ref"],
                    "c": [x["ref"] for x in caps_to_gnd[n]],
@@ -1654,7 +2086,8 @@ def passive_facts(board, rails, model, facts, parts=None):
             rp = element_tol(board, parts or {}, e)
             cps = [element_tol(board, parts or {}, x)
                    for x in caps_to_gnd[n]]
-            if rp is not None and all(cps):
+            if rp is not None and all(cps) \
+                    and rp.lo > 0 and sum(p.lo for p in cps) > 0:
                 # fc falls with R and every C: the corners are R and C all
                 # high (min) and all low (max)
                 c_lo = sum(p.lo for p in cps)
@@ -1675,6 +2108,13 @@ def passive_facts(board, rails, model, facts, parts=None):
         if len(sides) == 2:
             c1, c2 = (sum(x["value"] for x in caps_to_gnd[n]) * 1e12
                       for n in sides)
+            if not (c1 > 0 and c2 > 0):
+                # a 0 F load cap (unfitted or a placeholder value) leaves no
+                # load to work out (#1261)
+                (not_judged if not_judged is not None else []).append(
+                    f"{c['ref']}: crystal load not worked out, a load cap "
+                    f"is 0 F")
+                continue
             xtals.append({"ref": c["ref"], "value": c["value"],
                           "c1_pf": c1, "c2_pf": c2, "stray_pf_assumed":
                           engcalc.CRYSTAL_STRAY_PF,
@@ -1728,7 +2168,8 @@ def run(a) -> dict:
             "no ngspice shared library found - install KiCad 10 with its "
             "simulator or set HWDE_NGSPICE_DLL")
     board = load_board(inp["net"])
-    parts = load_parts(inp["parts"])
+    unmatched: list[dict] = []
+    parts = load_parts(inp["parts"], board, unmatched)
     cons = checklib.load_json(inp["constraints"], "constraints") \
         if inp["constraints"] else None
     rails = resolve_rails(board, parts, cons, inp["power_tree"],
@@ -1737,25 +2178,40 @@ def run(a) -> dict:
             "rail_min": rail_mins(rails, cons,
                                   _pairs(a.rail_min, "--rail-min")),
             "pin_modes": pin_modes(cons, a.pin_mode),
+            "io_supply": io_supply_pinned(cons, a.io_supply),
             "vref": _pairs(a.vref, "--vref"), "i2c_khz": a.i2c_khz,
             "i2c_cb_pf": a.i2c_cb_pf,
             "ambient_c": (cons or {}).get("ambient_c")
             if isinstance((cons or {}).get("ambient_c"), (int, float))
             else None}
+    import mlcc_dcbias  # noqa: PLC0415 - it imports this module
+    opts["cap_floors"] = mlcc_dcbias.floors_for(
+        board, parts, cons, {}, mlcc_dcbias.load_pin_requirements())
     (model, ops, tran, scen, ens, vios, unknowns, facts,
-     version) = analyze(board, parts, rails, opts)
+     version, sim_error) = analyze(board, parts, rails, opts)
+    not_judged = []
+    nothing = sim_error if not model["elems"] else None
+    if sim_error and not nothing:
+        not_judged.append(
+            f"operating point and enable transient not simulated "
+            f"({sim_error}), so resistor, capacitor, device and timing "
+            f"findings are not judged")
     regulator_findings(board, parts, rails, model, opts, vios, unknowns, facts)
-    device_findings(board, parts, rails, model, ops, scen, vios, unknowns,
-                    facts)
-    timing_findings(board, rails, model, ops, tran, ens, opts, vios, facts)
+    if ops is not None:
+        device_findings(board, parts, rails, model, ops, scen, vios, unknowns,
+                        facts, opts.get("pin_modes"))
+        timing_findings(board, rails, model, ops, tran, ens, opts, vios,
+                        facts)
     i2c_findings(board, rails, model, opts, vios, unknowns, facts)
-    passive_facts(board, rails, model, facts, parts)
+    passive_facts(board, rails, model, facts, parts, not_judged)
     unknowns += [{"ref": "", "what": f"{n} not a rail",
                   "why": "named like a rail but only passives on this "
                          "sheet-local net: left to the network (give "
                          "--rail if it is one)"}
                  for n in sorted(_passive_only_nets(board))
                  if n not in rails and check_ratings.volts_from_name(n)]
+    unknowns += [{"ref": "", "what": f"parts.json row {u['mpn']}",
+                  "why": u["why"]} for u in unmatched]
     ics = sorted(u["ref"] for u in model["unmodelled"]
                  if u["why"].startswith("IC/"))
     return checklib.report(
@@ -1765,7 +2221,8 @@ def run(a) -> dict:
         rails={n: {"volts": v, "source": s} for n, (v, s) in
                sorted(rails.items())},
         modelled=len(model["elems"]), left_open=ics,
-        known_unknowns=unknowns, **facts)
+        known_unknowns=unknowns, not_judged=not_judged,
+        nothing_to_judge=nothing, **facts)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1783,6 +2240,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pin-mode", action="append", default=[],
                     help="REF.PIN=MODE (io/output, od, analog/input/nc): "
                          "how the io scenarios treat an IC pin")
+    ap.add_argument("--io-supply", action="append", default=[],
+                    help="REF=PIN (number or function): the supply pin an "
+                         "IC's I/O swings to, over reference/io_supply.yaml")
     ap.add_argument("--vref", action="append", default=[],
                     help="REF=volts, a regulator's FB reference")
     ap.add_argument("--i2c-khz", type=int, default=400,

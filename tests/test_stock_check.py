@@ -176,12 +176,61 @@ def test_lcsc_zero_with_jlc_stock_is_noted_not_failed():
     assert any("LCSC shows 0" in n for n in v["notes"])
 
 
-def test_value_tokens():
-    assert stocklib.value_tokens("100nF") == {"100nf"}
-    assert stocklib.value_tokens("4K7") == {"4.7k"}
-    assert stocklib.value_tokens("470R") == {"470ω"}
-    assert stocklib.value_tokens("470uF/50V") == {"470uf"}
-    assert stocklib.value_tokens("CH340C") == set()
+def test_value_quantity():
+    q = stocklib.value_quantity
+    assert q("100nF") == pytest.approx((1e-7, "F"))
+    assert q("4K7") == (4700.0, "")
+    assert q("470R") == (470.0, "Ω")
+    assert q("470uF/50V") == pytest.approx((470e-6, "F"))
+    assert q("CH340C") is None
+    # m is milli, M is mega - in both spellings (issue #762)
+    assert q("1M") == (1e6, "")
+    assert q("1mΩ") == (1e-3, "Ω")
+    assert q("4M7") == pytest.approx((4.7e6, ""))
+    assert q("4m7") == pytest.approx((4.7e-3, ""))
+    assert q("0.5R") == q("500mΩ") == q("500mOhm") == (0.5, "Ω")
+    # a space between the number and its prefix (BOMs from KiCad fields)
+    assert q("100 nF") == q("100nF")
+    assert q("2.2 uF") == pytest.approx((2.2e-6, "F"))
+    assert q("100 / 50V") == (100.0, "")
+
+
+def _desc_match(bom_value, describe):
+    return stocklib.matches("", bom_value, {"model": "X",
+                                            "description": describe})[0]
+
+
+@pytest.mark.parametrize("bom,describe", [
+    # issue #762: SI-prefix equivalents of the same value
+    ("0.5R", "500mΩ ±1% 2W 2512 Current Sense Resistor"),
+    ("100nF", "0.1uF 50V X7R ±10% 0402 MLCC"),
+    ("1nF", "1000pF 50V C0G ±5% 0402 MLCC"),
+    ("4K7", "4.7kΩ 62.5mW Thick Film Resistor ±1% 0402"),
+    ("4K7", "RES 4.7K 1% 0402"),
+    ("2.2uH", "2.2µH ±20% 3A SMD Power Inductor"),
+    ("100 nF", "100nF 50V X7R ±10% 0603 MLCC"),
+    ("1.00k", "100mW 1kΩ 75V Thin Film Resistor ±0.1% 0603"),
+])
+def test_value_matches_its_si_prefix_equivalent(bom, describe):
+    assert _desc_match(bom, describe) is True
+
+
+@pytest.mark.parametrize("bom,describe", [
+    ("1M", "1mΩ ±1% 3W 2512 Current Sense Resistor"),   # mega is not milli
+    ("1mΩ", "1MΩ 62.5mW Thick Film Resistor ±1% 0402"),
+    ("4m7", "4.7MΩ 62.5mW Thick Film Resistor ±1% 0402"),
+    ("100nF", "100nH ±5% 0402 Inductor"),               # same number, not F
+    ("0.5R", "5Ω ±1% 0402"),
+])
+def test_value_does_not_match_another_magnitude_or_unit(bom, describe):
+    assert _desc_match(bom, describe) is False
+
+
+def test_a_value_that_is_the_model_matches_though_it_reads_as_a_number():
+    rec = {"model": "750315240",
+           "description": "1:1.1 1A 440uH 5V 5kV SMD-6P Power Transformers"}
+    assert stocklib.matches("", "750315240", rec)[0] is True
+    assert stocklib.matches("", "750315241", rec)[0] is False
 
 
 def test_check_rows_quantity_is_refs_times_boards():
@@ -194,6 +243,70 @@ def test_check_rows_quantity_is_refs_times_boards():
     assert [b["refs"] for b in res["blocking"]] == [["J1"]]
     kinds = [v["kind"] for v in stock_check.violations(res)]
     assert kinds == ["bom_stock_short"]
+
+
+FINDCHIPS = (Path(__file__).resolve().parent / "fixtures" / "keyless_stock"
+             / "findchips.html").read_text(encoding="utf-8")
+
+
+def sourcing(mpn="USB4105-GF-A-120", page=None):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return page if page is not None else \
+            FINDCHIPS.replace("BLM15PX221SN1D", mpn)
+    fetch.asked = asked
+    return fetch
+
+
+USB = {"Comment": "USB4105-GF-A-120", "Designator": "J1", "LCSC": "C5184243"}
+CAP = {"Comment": "100nF", "Designator": "C1", "LCSC": "C1525"}
+
+
+def test_short_row_a_distributor_holds_is_global_sourcing_not_a_pass():
+    # #1550: JLC short, a distributor holds the MPN -> JLC can buy it in
+    src = sourcing()
+    res = stock_check.check_rows(
+        [CAP, USB], boards=5, fetch=fake_fetch(), jobs=1,
+        mpns={"C5184243": {"mpn": "USB4105-GF-A-120"}}, sourcing_fetch=src)
+    j1 = res["rows"][1]
+    assert j1["status"] == "global_sourcing" and j1["jlc_status"] == "short"
+    assert j1["sourcing"]["best"]["stock"] >= 5
+    assert "one hour" in j1["why"] and "9-20" in j1["why"]
+    assert res["status"] == "global_sourcing" and res["blocking"] == []
+    assert [b["refs"] for b in res["global_sourcing"]] == [["J1"]]
+    assert [v["kind"] for v in stock_check.violations(res)] == \
+        ["bom_stock_global_sourcing"]
+    assert len(src.asked) == 1                    # the ok row isn't asked
+
+
+def test_not_found_row_with_a_held_mpn_is_global_sourcing():
+    row = {"Comment": "TPS7A2033", "Designator": "U3", "LCSC": "C999999"}
+    res = stock_check.check_rows(
+        [row], fetch=fake_fetch(), jobs=1, sourcing_fetch=sourcing("TPS7A2033"),
+        mpns={"C999999": {"mpn": "TPS7A2033"}})
+    assert res["rows"][0]["status"] == "global_sourcing"
+    assert res["rows"][0]["jlc_status"] == "not_found"
+
+
+def test_global_sourcing_needs_an_mpn_a_distributor_holds():
+    # quiet twins: no MPN, or no distributor lists it -> still blocks
+    src = sourcing()
+    res = stock_check.check_rows([USB], fetch=fake_fetch(), jobs=1,
+                                 sourcing_fetch=src)
+    assert res["status"] == "fail" and src.asked == []
+    res = stock_check.check_rows(
+        [USB], fetch=fake_fetch(), jobs=1,
+        mpns={"C5184243": {"mpn": "USB4105-GF-A-120"}},
+        sourcing_fetch=sourcing("OTHER-PART-1"))
+    assert res["status"] == "fail"
+    assert res["rows"][0]["status"] == "short"
+    # an injected JLC fetch and no sourcing fetch asks no page
+    res = stock_check.check_rows(
+        [USB], fetch=fake_fetch(), jobs=1,
+        mpns={"C5184243": {"mpn": "USB4105-GF-A-120"}})
+    assert res["rows"][0]["status"] == "short"
 
 
 def _write_bom(path: Path, rows):
@@ -225,6 +338,26 @@ def test_cli_exit_and_report(tmp_path, monkeypatch, capsys):
     assert rep["counts"] == {"ok": 1, "not_for_sale": 1}
     assert "U8" in capsys.readouterr().err
 
+
+
+def test_cli_exits_3_when_only_global_sourcing_is_left(tmp_path, monkeypatch,
+                                                       capsys):
+    import keyless_stock
+    monkeypatch.setenv("HWDE_STOCK_OFFLINE", "0")
+    monkeypatch.setattr(stocklib, "http_fetch", fake_fetch())
+    monkeypatch.setattr(keyless_stock, "http_text", sourcing())
+    ws = tmp_path / "ws"
+    (ws / "fab").mkdir(parents=True)
+    (ws / "parts").mkdir()
+    (ws / "parts" / "parts.json").write_text(json.dumps({"parts": [
+        {"refdes": ["J1"], "lcsc": "C5184243", "mpn": "USB4105-GF-A-120"}]}))
+    _write_bom(ws / "fab" / "BOM.csv", [
+        ["100nF", "C1", "C0402", "C1525"],
+        ["USB4105-GF-A-120", "J1", "USB-C", "C5184243"]])
+    assert stock_check.main(["--workspace", str(ws)]) == 3
+    rep = json.loads((ws / "reports" / "stock_check.json").read_text())
+    assert rep["status"] == "global_sourcing"
+    assert "GLOBAL SOURCING J1" in capsys.readouterr().err
 
 POS = ("Ref,Val,Package,PosX,PosY,Rot,Side\n"
        "C1,100nF,C0402,1.0,-1.0,0,top\n"

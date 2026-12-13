@@ -175,6 +175,11 @@ def test_fetch_workspace_reports_stub_as_missing():
         assert not (ws / "parts/datasheets/index.json").exists()
 
 
+def test_notice_saying_not_available_hits_size_backstop_too():
+    # #413: LCSC's sheet for Analog Devices parts is 7438 bytes, one page
+    assert datasheet_extract.stub_notice(_pdf(["Datasheet not available for this part."]))
+
+
 def test_pdf_mode_refuses_a_stub_on_disk():
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "C1.pdf"
@@ -213,15 +218,46 @@ def test_assess_truncated_file_is_suspect():
     assert any("truncated" in r for r in a["reasons"]), a
 
 
-def test_assess_no_text_layer_is_suspect():
+def test_assess_no_text_layer_is_not_judged():
+    # a scan: nothing to check the MPN against, so no verdict either way
     a = datasheet_extract.assess_pdf(NOTEXT, MPN)
-    assert a["status"] == "suspect" and a["text_chars"] == 0, a
-    assert any("no text layer" in r for r in a["reasons"]), a
+    assert a["status"] == "not_judged" and a["text_chars"] == 0, a
+    assert a["reasons"] and all(r.startswith("no text layer:")
+                                for r in a["reasons"]), a
+
+
+def test_a_cut_off_scan_is_still_suspect():
+    a = datasheet_extract.assess_pdf(NOTEXT[:len(NOTEXT) * 2 // 3], MPN)
+    assert a["status"] == "suspect", a
 
 
 def test_assess_without_an_mpn_skips_only_the_name_check():
     assert datasheet_extract.assess_pdf(WRONG, None)["status"] == "ok"
-    assert datasheet_extract.assess_pdf(NOTEXT, None)["status"] == "suspect"
+    assert datasheet_extract.assess_pdf(NOTEXT, None)["status"] == "not_judged"
+
+
+def test_fetch_of_a_scan_is_not_judged_kept_and_indexed():
+    with tempfile.TemporaryDirectory() as d:
+        ws = Path(d)
+        (ws / "parts").mkdir()
+        (ws / "parts" / "parts.json").write_text(json.dumps({"parts": [
+            {"lcsc": "C1", "mpn": MPN, "datasheet": WMSC}]}))
+        out, code = datasheet_extract.do_fetch(
+            Namespace(fetch=str(ws), lcsc=None), transport=_serve(NOTEXT),
+            resolve=lambda *_a: {"miss": "not_found"})
+        assert code == 1, out
+        assert (out["fetched"], out["suspect"], out["not_judged"]) == (0, 0, 1)
+        assert out["datasheets"][0]["status"] == "not_judged", out
+        assert (ws / "parts/datasheets/C1.pdf").is_file()
+        idx = json.loads((ws / "parts/datasheets/index.json").read_text())
+        assert idx["C1"]["status"] == "not_judged" and idx["C1"]["reasons"]
+        parts = ws / "parts"
+        # it holds its facts back, but is not called wrong: it is unassessed
+        assert list(datasheet_extract.suspect_datasheets(parts, ["C1"])) \
+            == ["C1"]
+        assert datasheet_extract.suspect_datasheets(
+            parts, ["C1"], statuses=("suspect",)) == {}
+        assert datasheet_extract.unassessed_datasheets(parts, ["C1"]) == ["C1"]
 
 
 def test_fetch_suspect_is_not_fetched_but_is_kept_and_indexed():
@@ -281,13 +317,35 @@ UNIROYAL = ("Thick Film Chip Resistors Part Name 01005/0201/0402/0603/0805/"
             "codes: Resistance Value 12th code T=Tape/Reel")
 JST = ("SH CONNECTOR Model No. BM06B-SRSS-TB BM07B-SRSS-TB "
        "SM05B-SRSS-TB SM06B-SRSS-TB SM07B-SRSS-TB")
+# SiTime's guide as pypdf reads it, curly quotes and all; the PDF helper
+# here can't set those, so the PDF copy has straight ones.
+SITIME_TEXT = ("Ordering Information The Part No. Guide is for reference only. "
+               "Packaging \u201cD\u201d: 8 mm Tape & Reel, 3 ku reel \u201cT\u201d: "
+               "12/16 mm Tape & Reel, 3 ku reel \u201cE\u201d: 8 mm Tape & Reel, "
+               "1 ku reel Blank for Bulk Frequency Refer to Frequency List below "
+               "Part Family \u201cSiT1602\u201d Revision Letter \u201cB\u201d is the "
+               "revision Temperature Range \u201cC\u201d Commercial, -20 to 70\u00baC "
+               "\u201cI\u201d Industrial, -40 to 85\u00baC Output Drive Strength "
+               "\u201c\u2013\u201d Default (datasheet limits) \u201cL\u201d \u201cT\u201d "
+               "Package Size \u201c7\u201d 2.0 x 1.6 mm \u201c1\u201d 2.5 x 2.0 mm "
+               "\u201c2\u201d 3.2 x 2.5 mm Frequency Stability \u201c1\u201d for "
+               "\u00b120 ppm \u201c2\u201d for \u00b125 ppm \u201c3\u201d for \u00b150 ppm "
+               "Feature Pin \u201cE\u201d for Output Enable \u201cS\u201d for Standby "
+               "\u201cN\u201d for No Connect Supply Voltage \u201c18\u201d for 1.8 V "
+               "\u00b110% \u201c33\u201d for 3.3 V \u00b110% \u201cXX\u201d for 2.25 V "
+               "to 3.63 V")
+SITIME = SITIME_TEXT.translate({0x201c: '"', 0x201d: '"', 0x2013: "-",
+                                0xb1: "+/-", 0xba: " deg "})
 FAMILY_DOCS = {"samsung": SAMSUNG, "yageo_rt": YAGEO_RT, "yageo_cc": YAGEO_CC,
-               "uniroyal": UNIROYAL, "jst": JST}
+               "uniroyal": UNIROYAL, "jst": JST, "sitime": SITIME}
 FAMILY_MPNS = {"samsung": ["CL05B104KO5NNNC", "CL10A106KP8NNNC"],
                "yageo_rt": ["RT0402BRD0712KL"],
                "yageo_cc": ["CC0402KRX5R6BB474"],
                "uniroyal": ["0402WGF1001TCE", "0603WAF100JT5E"],
-               "jst": ["SM06B-SRSS-TB"]}
+               "jst": ["SM06B-SRSS-TB"],
+               "sitime": ["SIT1602BI-22-18E-25.000000E",
+                          "SiT1602BC-12-18E-66.666660D",
+                          "SiT1602BIL22-XXE-25.000000T"]}
 
 
 def _doc(section: str) -> bytes:
@@ -308,6 +366,20 @@ def test_cl_series_datasheet_for_c1525_says_how_it_matched():
     assert a["match"]["fields"]["size"] == "05"
     assert a["match"]["fields"]["dielectric"] == "B"
     assert a["match"]["fields"]["voltage"] == "O"
+
+
+def test_sitime_guide_decodes_with_its_own_curly_quotes():
+    match, why = datasheet_extract.series_match("SIT1602BI-22-18E-25.000000E",
+                                                SITIME_TEXT)
+    assert why is None and match["scheme"] == "sitime_osc", (match, why)
+    f = match["fields"]
+    assert (f["family"], f["revision"], f["temperature"], f["drive"]) == \
+        ("1602", "B", "I", "")
+    assert (f["size"], f["stability"], f["voltage"], f["feature"],
+            f["packing"]) == ("2", "2", "18", "E", "E")
+    match, why = datasheet_extract.series_match("SIT1602BI-22-18E-25.000000E",
+                                                SITIME_TEXT.replace("\u201c2\u201d 3.2", "x"))
+    assert match is None and "size=2" in why, (match, why)
 
 
 def test_named_datasheet_says_how_it_matched():
@@ -336,17 +408,94 @@ def test_the_right_series_with_a_field_it_cannot_decode_stays_suspect():
                      ("CC0402KRX7R6BB474", YAGEO_CC),   # the X5R-only document
                      ("CC9999KRX5R6BB474", YAGEO_CC),
                      ("RT9999BRD0712KL", YAGEO_RT),
-                     ("0402WZF1001TCE", UNIROYAL)]:     # no power code WZ
+                     ("0402WZF1001TCE", UNIROYAL),      # no power code WZ
+                     ("SIT1602BI-92-18E-25.000000E", SITIME),   # no size 9
+                     ("SIT1602BI-25-18E-25.000000E", SITIME),   # no stability 5
+                     ("SIT1602BX-22-18E-25.000000E", SITIME),   # no range X
+                     ("SIT1602BI-22-15E-25.000000E", SITIME),   # no 15 supply
+                     ("SIT1602BI-22-18Q-25.000000E", SITIME),   # no feature Q
+                     ("SIT1602BI-22-18E-25.000000Z", SITIME),   # no packing Z
+                     ("SIT1602CI-22-18E-25.000000E", SITIME),   # revision C
+                     ("SIT8008BI-22-18E-25.000000E", SITIME)]:  # another family
         a = datasheet_extract.assess_pdf(_doc(doc), mpn)
         assert a["status"] == "suspect", (mpn, a)
         assert any(mpn in r for r in a["reasons"]), a
 
 
 def test_a_series_name_alone_decodes_nothing():
-    # names the series word, has no ordering table
+    # names the series word, has no ordering table: never ok. It prints no
+    # part number either, so it is not judged (#1434), not suspect
     prose = "CL = Multi layer Ceramic Capacitors, RT series, general catalog"
     for mpn in ("CL05B104KO5NNNC", "RT0402BRD0712KL"):
-        assert datasheet_extract.assess_pdf(_doc(prose), mpn)["status"] == "suspect"
+        a = datasheet_extract.assess_pdf(_doc(prose), mpn)
+        assert a["status"] == "not_judged" and "match" not in a, a
+    # with another part's number on page 1 it is suspect
+    a = datasheet_extract.assess_pdf(_pdf([prose + " GRM155R71C104KA88", JUNK]),
+                                     "CL05B104KO5NNNC")
+    assert a["status"] == "suspect", a
+
+
+# #1434: what an approval sheet or a series brochure prints, as pypdf reads it
+KENTO_SHEET = ("湖北匡通电子股份有限公司 0603-0.6翠绿 第 1 页 共 11 页 承 认 书 "
+               "Specification for approval 客户料号(Customer part NO)： "
+               "版本(Revision)： A.0 发件日期(Issue date)： 2018-12-06 "
+               "外观尺寸/ Package ( L/W/H ) : 1.6*0.8*0.6 mm 颜色/ Color: 翠绿 / "
+               "Green light Meet ROHS, Green Product " + "x" * 200)
+KENTO_TESTS = ("Reliability: JESD22-A103 high temperature storage, JESD22-A108 "
+               "operating life, 85 C RH60 " + "x" * 200)
+TXC_BROCHURE = ("1. Output Frequency：1 ~ 200MHz 3. Supply Voltage ： 1.8 , 2.5 , "
+                "3.3V Think of Frequency, Think of TXC CMOS XO 7X Series "
+                "Table 1 . Electrical Specifications Rev. A (2023.11.27) Page 1 "
+                "of 3 www.txc.com.tw Supply Voltage Vdd 1.8 , 2.5 , 3.3 V " + "x" * 200)
+
+
+def test_a_sheet_that_prints_no_part_number_is_not_judged():
+    for mpn, pages in (("KT-0603G", [KENTO_SHEET, KENTO_SHEET, KENTO_TESTS]),
+                       ("7X80000600", [TXC_BROCHURE, TXC_BROCHURE, JUNK])):
+        a = datasheet_extract.assess_pdf(_pdf(pages), mpn)
+        assert a["status"] == "not_judged" and "match" not in a, a
+        assert len(a["reasons"]) == 1 and a["reasons"][0].startswith(
+            "MPN not printed: pages 1-2 name no part number at all"), a
+    assert datasheet_extract.part_numbers(KENTO_SHEET + TXC_BROCHURE) == []
+    # a quantity and its unit is not a part number; a test standard on a
+    # later page is not on pages 1-2
+    assert datasheet_extract.part_numbers("200MHZ 3000PCS 0603-0") == []
+
+
+# #1434: LCSC's sheet for Fenghua's 2 kV 1206B102K202NT (C9196) is the
+# general series, whose table stops at 50 V: a scheme, no part number
+FENGHUA_GENERAL = (
+    "GENERA L TYPE MLCC 产品规格书 PRODUCT SPECIFICATION PART NAME： General "
+    "Series Multi-layer Ceramic Capacitors SPECIFICATION: 1005～1812TYPE " + "x" * 200)
+FENGHUA_ORDERING = (
+    "How To Order 0805 尺寸规格 Si zeCode 1206 1206 3.20×1.60 CG 介质种类 "
+    "Dielectric Code B X7R 102 标称容量 Nominal Capacitance 500 额定电压 Rated "
+    "Voltage 6R3 6.3 500 50×100 201 20×101 Conventional Voltage （Ur≤50V） products")
+
+
+def test_another_series_sheet_that_prints_no_part_number_is_not_judged_too():
+    # the known miss: nothing in the text tells the general series from the
+    # high-voltage one, so a wrong sheet is not_judged, not suspect. Its
+    # facts are held back all the same and it is never ok.
+    a = datasheet_extract.assess_pdf(
+        _pdf([FENGHUA_GENERAL, FENGHUA_GENERAL, FENGHUA_ORDERING]), "1206B102K202NT")
+    assert a["status"] == "not_judged" and "match" not in a, a
+    assert a["reasons"][0].startswith("MPN not printed"), a
+
+
+def test_a_sheet_that_prints_another_part_number_stays_suspect():
+    for page1 in ("0603-0.6 Green light KT-0805G", "7X Series 8Z25000001"):
+        a = datasheet_extract.assess_pdf(_pdf([page1 + " " + "x" * 200, JUNK]),
+                                         "KT-0603G")
+        assert a["status"] == "suspect", (page1, a)
+    # a later page that lists parts names them
+    a = datasheet_extract.assess_pdf(
+        _pdf([KENTO_SHEET, KENTO_SHEET, "Part No. KT-0805G KT-0805R"]), "KT-0603G")
+    assert a["status"] == "suspect", a
+    # a cut-off file is suspect whatever it prints
+    pdf = _pdf([KENTO_SHEET, KENTO_SHEET])
+    a = datasheet_extract.assess_pdf(pdf[:pdf.rindex(b"%%EOF")], "KT-0603G")
+    assert a["status"] == "suspect", a
 
 
 def test_the_whole_mpn_deep_in_another_parts_datasheet_stays_suspect():
@@ -401,6 +550,42 @@ def test_assess_writes_a_status_into_old_entries_and_keeps_the_rest():
         assert idx["C2"]["status"] == "suspect" and idx["C2"]["reasons"]
         # no PDF to read: stays unassessed, never ok
         assert idx["C3"]["status"] == "unassessed" and idx["C3"]["reasons"]
+
+
+def test_a_placeholder_on_disk_is_not_judged_and_still_held_back():
+    # #413: a host's placeholder is no datasheet, so nothing to judge; it is
+    # still warned of as suspect (check_ratings) and held back (the ledger)
+    old = {"file": "x", "url": "u", "sha256": "s", "mpn": MPN}
+    with tempfile.TemporaryDirectory() as d:
+        ws = _assess_ws(d, {"C1": old}, {"C1": NOTICE})
+        out, code = datasheet_extract.do_assess(Namespace(assess=str(ws),
+                                                          lcsc=None))
+        assert code == 1 and out["not_judged"] == 1 and out["suspect"] == 0, out
+        idx = json.loads((ws / "parts/datasheets/index.json").read_text())
+        assert idx["C1"]["status"] == "not_judged", idx
+        assert "host placeholder" in idx["C1"]["reasons"][0], idx
+        for statuses in (("suspect",), ("suspect", "not_judged")):
+            held = datasheet_extract.suspect_datasheets(
+                ws / "parts", {"C1"}, statuses=statuses)
+            assert "host placeholder" in held["C1"], held
+
+
+def test_assess_counts_a_scan_as_not_judged_and_its_verdict_outlives_the_pdf():
+    old = {"file": "x", "url": "u", "sha256": "s", "mpn": MPN}
+    with tempfile.TemporaryDirectory() as d:
+        ws = _assess_ws(d, {"C1": old, "C2": old},
+                        {"C1": RIGHT, "C2": NOTEXT})
+        out, code = datasheet_extract.do_assess(Namespace(assess=str(ws),
+                                                          lcsc=None))
+        assert code == 1, out
+        assert (out["ok"], out["suspect"], out["not_judged"],
+                out["unassessed"]) == (1, 0, 1, 0), out
+        (ws / "parts/datasheets/C2.pdf").unlink()
+        out, _ = datasheet_extract.do_assess(Namespace(assess=str(ws),
+                                                       lcsc="C2"))
+        assert out["not_judged"] == 1, out
+        idx = json.loads((ws / "parts/datasheets/index.json").read_text())
+        assert idx["C2"]["status"] == "not_judged"
 
 
 def test_assess_takes_the_mpn_from_parts_json_for_an_entry_without_one():
@@ -672,6 +857,200 @@ def test_the_suspect_remediation_page_covers_each_case():
             / "rating_datasheet_suspect.md").read_text(encoding="utf-8")
     assert page.startswith("# rating_datasheet_suspect")
     for section in ("## Is it real?", "## Fix ladder", "## Do not", "## Verify",
-                    "no text layer", "never names", "ordering table",
+                    "never names", "ordering table",
                     "ordering_codes.yaml", "--force", "--fetch"):
         assert section in page, section
+    # a scan is not suspect (not_judged): the unassessed page says what to do
+    assert "not_judged" in page
+    page = (Path(__file__).resolve().parent.parent / "reference" / "remediations"
+            / "rating_datasheet_unassessed.md").read_text(encoding="utf-8")
+    assert "not_judged" in page and "no text layer" in page
+
+
+def test_a_bracketed_packaging_code_is_cut_and_tried_again():
+    # JST's catalogue lists the part on a later page, under "Model No."
+    texts = ["PH connector", "Disconnectable Crimp style connectors",
+             "Model No. S2B-PH-SM4-TB S10B-PH-SM4-TB"]
+    assert datasheet_extract.match_mpn("S10B-PH-SM4-TB", texts)[0]
+    m, _ = datasheet_extract.match_mpn("S10B-PH-SM4-TB(LF)(SN)", texts)
+    assert m and m["cut"]
+    m, _ = datasheet_extract.match_mpn("S10B-XH-SM4-TB(LF)(SN)", texts)
+    assert m is None
+
+
+# ---- a line with no datasheet URL (#692) -----------------------------------
+#
+# fmcw-radar's parts.json named no datasheet for any of its 44 lines, so
+# --fetch got 0 of 44. A line with none takes its LCSC id's own listing's URL,
+# and a line whose URL is missing or brings another part's PDF goes to
+# dsresolve.resolve with the listing's brand.
+
+def _no_url_ws(tmp_path, line):
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts/parts.json").write_text(json.dumps({"parts": [line]}))
+    return tmp_path
+
+
+def _never(*a, **k):
+    raise AssertionError("not to be called")
+
+
+def test_a_line_with_no_url_takes_its_lcsc_listings(tmp_path):
+    ws = _no_url_ws(tmp_path, {"lcsc": "C1", "mpn": MPN})
+    asked = []
+
+    def lookup(lcsc):
+        asked.append(lcsc)
+        return {"lcsc": "C1", "mpn": MPN, "brand": "Acme", "datasheet": WMSC}
+    out, code = datasheet_extract.do_fetch(
+        Namespace(fetch=str(ws), lcsc=None), transport=_serve(RIGHT),
+        lookup=lookup, resolve=_never)
+    r = out["datasheets"][0]
+    assert code == 0 and r["status"] == "fetched" and asked == ["C1"], out
+    assert r["via"] == "LCSC listing C1 (Acme)", r
+    idx = _index_of(ws)["C1"]
+    assert idx["url"] == WMSC and idx["via"] == r["via"] and idx["status"] == "ok"
+
+
+def test_a_line_with_its_own_url_is_not_looked_up():
+    with tempfile.TemporaryDirectory() as d:
+        ws = _no_url_ws(Path(d), {"lcsc": "C1", "mpn": MPN, "datasheet": WMSC})
+        out, code = datasheet_extract.do_fetch(
+            Namespace(fetch=str(ws), lcsc=None), transport=_serve(RIGHT),
+            lookup=_never, resolve=_never)
+        assert code == 0 and out["datasheets"][0]["via"] == "parts.json", out
+
+
+def test_no_url_anywhere_goes_to_the_resolver_with_the_listings_brand(tmp_path):
+    ws = _no_url_ws(tmp_path, {"lcsc": "C1", "mpn": MPN})
+    seen = []
+
+    def resolve(mpn, brand, dest):
+        seen.append((mpn, brand))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(RIGHT)
+        got = datasheet_extract.fetch_datasheet(WMSC, dest, mpn=mpn,
+                                                transport=_serve(RIGHT))
+        return {"url": WMSC, "got": got, "tried": [],
+                "via": "Acme URL pattern for TESTPART123"}
+    out, code = datasheet_extract.do_fetch(
+        Namespace(fetch=str(ws), lcsc=None), transport=_serve(RIGHT),
+        lookup=lambda lcsc: {"lcsc": "C1", "mpn": MPN, "brand": "Acme",
+                             "datasheet": ""},
+        resolve=resolve)
+    r = out["datasheets"][0]
+    assert code == 0 and r["status"] == "fetched", out
+    assert seen == [(MPN, "Acme")] and r["via"].startswith("Acme URL"), r
+    assert (ws / "parts/datasheets/C1.pdf").read_bytes() == RIGHT
+
+
+def test_another_parts_pdf_goes_to_the_resolver_and_a_miss_keeps_it_suspect(
+        tmp_path):
+    """The listing serves another part's sheet (the planted case): the
+    resolver is asked, finds none, and the file stays as suspect, with every
+    step named."""
+    ws = _no_url_ws(tmp_path, {"lcsc": "C1", "mpn": MPN})
+    out, code = datasheet_extract.do_fetch(
+        Namespace(fetch=str(ws), lcsc=None), transport=_serve(WRONG),
+        lookup=lambda lcsc: {"lcsc": "C1", "mpn": MPN, "brand": "Acme",
+                             "datasheet": WMSC},
+        resolve=lambda m, b, d: {"miss": "refused", "tried": [
+            {"url": "https://acme.example/x.pdf", "kind": "wrong"}]})
+    r = out["datasheets"][0]
+    assert code == 1 and r["status"] == "suspect" and r["miss"] == "refused", r
+    assert "no datasheet URL in parts.json" in r["error"], r
+    assert "LCSC listing C1 (Acme) URL: suspect" in r["error"], r
+    assert "resolver: refused" in r["error"] and r["tried"], r
+    assert _index_of(ws)["C1"]["status"] == "suspect"
+
+
+def test_a_resolved_pdf_replaces_another_parts(tmp_path):
+    ws = _no_url_ws(tmp_path, {"lcsc": "C1", "mpn": MPN, "datasheet": WMSC})
+
+    def resolve(mpn, brand, dest):
+        dest.write_bytes(RIGHT)
+        got = datasheet_extract.fetch_datasheet(WMSC, dest, mpn=mpn,
+                                                transport=_serve(RIGHT))
+        return {"url": WMSC, "got": got, "tried": [], "via": "maker pattern"}
+    out, code = datasheet_extract.do_fetch(
+        Namespace(fetch=str(ws), lcsc=None), transport=_serve(WRONG),
+        lookup=_never, resolve=resolve)
+    assert code == 0 and out["datasheets"][0]["via"] == "maker pattern", out
+    assert _index_of(ws)["C1"]["status"] == "ok"
+
+
+def test_offline_no_url_names_each_step_and_asks_no_one(tmp_path):
+    """conftest sets HWDE_EASYEDA_OFFLINE: the listing lookup and the LCSC
+    search refuse; a part whose maker the table does not know is a miss."""
+    ws = _no_url_ws(tmp_path, {"lcsc": "C1", "mpn": "QQZ9"})
+    out, code = datasheet_extract.do_fetch(
+        Namespace(fetch=str(ws), lcsc=None), transport=_serve(RIGHT))
+    r = out["datasheets"][0]
+    assert code == 1 and r["status"] == "missing", r
+    assert "offline (HWDE_EASYEDA_OFFLINE)" in r["error"], r
+    assert r["miss"] == "maker not known" and "resolver: maker not known" \
+        in r["error"], r
+    assert not (ws / "parts/datasheets").exists()
+
+
+def test_a_line_with_no_lcsc_id_is_named():
+    with tempfile.TemporaryDirectory() as d:
+        ws = _no_url_ws(Path(d), {"mpn": MPN})
+        out, code = datasheet_extract.do_fetch(
+            Namespace(fetch=str(ws), lcsc=None), transport=_serve(RIGHT),
+            lookup=_never, resolve=_never)
+        assert code == 1 and "no LCSC id" in out["datasheets"][0]["error"]
+
+
+# --- #1476: an http hop only as a step to https -----------------------------
+LC_S = "https://datasheet.lcsc.com/szlcsc/1912111437_ST-LPS25HBTR_C87898.pdf"
+LC_H = "http://datasheet.lcsc.com/lcsc/1912111437_ST-LPS25HBTR_C87898.pdf"
+LC_U = "https://datasheet.lcsc.com/lcsc/1912111437_ST-LPS25HBTR_C87898.pdf"
+ST = "https://www.st.com/resource/en/datasheet/lps25hb.pdf"
+
+
+@pytest.mark.parametrize("hops", [
+    [LC_S, LC_H, LC_U, "https://www.lcsc.com/datasheet/C87898.pdf"],  # LPS25HB
+    [LC_S, LC_H, LC_U],                       # same URL, scheme upgraded
+    [LC_S, "http://www.lcsc.com/x.pdf", ST],  # LCSC http -> maker https
+])
+def test_http_step_to_https_is_followed(hops):
+    assert researchlib.hop_refusal(hops) is None
+
+
+@pytest.mark.parametrize("hops,bad", [
+    ([LC_S, LC_H], LC_H),                                  # http is the last hop
+    ([LC_S, LC_H, "https://evil.example/x.pdf"], LC_H),    # http -> other host
+    ([LC_S, LC_H, LC_U.replace("C87898", "C1")], LC_H),    # path changed
+    ([LC_S, LC_H, LC_U + "?x=1"], LC_H),                   # query changed
+    ([LC_S, LC_H, "https://www.lcsc.com/datasheet/C87898.pdf"], LC_H),  # LCSC -> distributor
+    ([LC_S, "http://www.st.com/a.pdf", "https://www.ti.com/a.pdf"],
+     "http://www.st.com/a.pdf"),                           # maker -> maker is not LCSC
+    ([LC_S, "http://evil.example/x.pdf", "https://evil.example/x.pdf"],
+     "http://evil.example/x.pdf"),                         # upgrade of an off-list host
+    ([LC_S, "http://u@datasheet.lcsc.com/x.pdf",
+      "https://u@datasheet.lcsc.com/x.pdf"], "http://u@datasheet.lcsc.com/x.pdf"),
+    ([LC_S, "ftp://datasheet.lcsc.com/x.pdf", LC_U], "ftp://datasheet.lcsc.com/x.pdf"),
+])
+def test_other_http_hops_stay_refused(hops, bad):
+    why = researchlib.hop_refusal(hops)
+    assert why and bad in why and "https only" in why, why
+
+
+def _hops(hops: list[str], body: bytes):
+    return lambda u: {"status": 200, "final_url": hops[-1], "hops": hops,
+                      "body": body}
+
+
+def test_fetch_follows_lcsc_scheme_upgrade_and_refuses_its_twin():
+    with tempfile.TemporaryDirectory() as d:
+        dest = Path(d) / "x.pdf"
+        r = datasheet_extract.fetch_datasheet(
+            LC_S, dest, transport=_hops([LC_S, LC_H, LC_U], PDF))
+        assert r["status"] == "fetched" and dest.read_bytes() == PDF, r
+        dest.unlink()
+        r = datasheet_extract.fetch_datasheet(
+            LC_S, dest, transport=_hops(
+                [LC_S, LC_H, "https://evil.example/x.pdf"], PDF))
+        assert r["status"] == "refused" and LC_H in r["error"], r
+        assert not dest.exists()

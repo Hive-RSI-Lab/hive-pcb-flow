@@ -8,13 +8,17 @@
 # Gate fields:
 #   phase        pipeline phase this gate guards (documentation)
 #   tool         kc.py report to run: "erc" (needs a .kicad_sch) or
-#                "drc" (needs a .kicad_pcb)
+#                "drc" (needs a .kicad_pcb); "sim_due" (a .kicad_sch:
+#                sim_due.py, analog content against kicad/sims/ testbenches)
 #   drc_options  for tool: drc - {parity, all_track_errors, require_fresh_fills}
 #                (all default false; gates never refill/save, so evaluation
 #                cannot mutate the board). require_fresh_fills: refuse (exit 2)
 #                on stale/unfilled zones instead of grading phantom clearance
 #                errors (T6; set on drc_routed - the P6 interim gate may
 #                legitimately see boards whose zones predate filling).
+#   ignore_sources  report sections (violation `source`: drc, unconnected,
+#                parity, ...) the gate does not grade; their findings are
+#                counted in the result's `ignored`, never failing (#1649).
 #   fail_severities  severities that count toward failure (default [error]).
 #                    "clean" gates include warning.
 #   max_count    max counted violations allowed to still pass (default 0)
@@ -60,14 +64,33 @@ gates:
     max_count: 0
     description: Schematic ERC clean (errors and warnings; waivers are manual).
 
+  sim_due:
+    phase: P4
+    tool: sim_due
+    fail_severities: [error]
+    max_count: 0
+    description: >-
+      A board with analog content has a testbench before P4 closes
+      (sim_due.py): a regulator (converter pins, or supply in and out), an
+      amplifier (two op-amp inputs) or an analog input (thermistor, ADC pin,
+      an R or C on a sensed net) on the netlist must be named by a *.cir
+      (or its .bounds.json, or a `* covers: REF` header line) in
+      kicad/sims/, which the P8 sim gate then runs. Owed on every board
+      (state.applicable_gate_order), so one bench for one block does not
+      cover the rest. A purely digital board passes n/a. A part that truly
+      needs no sim takes a human-approved waiver.
+
   drc:
     phase: P6
     tool: drc
     # parity: true since T6 (ladder row 122): a symbol/footprint mismatch
     # introduced by P4-P6 edits must surface BEFORE routing - drc_routed
     # finding it first costs a full re-route cycle. A placed-unrouted board's
-    # unconnected items are warnings and do not fail this [error]-only gate.
+    # unconnected items are KiCad errors by default (neither board_init nor
+    # rules_gen sets their severity), so this gate ignores the unconnected
+    # source (#1649); drc_routed counts them.
     drc_options: {parity: true, all_track_errors: false}
+    ignore_sources: [unconnected]
     fail_severities: [error]
     max_count: 0
     description: Board DRC has no error-level violations (interim placement gate).
@@ -147,7 +170,10 @@ gates:
       check is a coverage failure (exit 2). Checks may only be excused via
       constraints.json verification.not_applicable entries carrying reason +
       approved, or per-violation waivers (reason + approved) in
-      verify-waivers.json.
+      verify-waivers.json. A connector check (check_mating,
+      check_connector_fit) that judged no connector on a board that has some
+      is an error (connector_check_unjudged, #910), waived only by an entry
+      whose refs name every connector.
 
   dfm_release:
     phase: P10

@@ -463,6 +463,8 @@ def score_p6(ctx):
         argv += ["--decoupling", str(ctx["files"]["decoupling"])]
     payload, _ = place_metrics.run(argv)
     m = payload["metrics"]
+    # notes such as an unjudged edge connector (#954) are not illegality
+    illegal = place_metrics.illegal(payload["violations"])
     # decap gradient (T6 P6A-1): caps the sidecar EXPLICITLY classes "bulk"
     # have no distance requirement (bulk-at-entry is a design position, e.g.
     # pd-trigger's VBUS caps at the connector).  The exemption requires the
@@ -485,8 +487,8 @@ def score_p6(ctx):
                "congestion_max": m["congestion"]["max"],
                "congestion_signal_max": m["congestion_signal_max"],
                "congestion_mean_nonzero": m["congestion"]["mean_nonzero"],
-               "violations_total": payload["counts"]["total"],
-               "by_kind": _kinds(payload["violations"]),
+               "violations_total": len(illegal),
+               "by_kind": _kinds(illegal),
                "decap_worst_mm": decap_worst,
                "utilization": m["utilization"]["ratio"]}
     # penalty KEY names unchanged (benchlib.WEIGHTS untouched); the crossing/
@@ -676,11 +678,13 @@ def score_e2e(ctx):
                              "or pass --artifact)")
     art = e2elib.resolve_workspace(ws) if ws else \
         dict.fromkeys(("netlist", "pcb", "sch", "decoupling", "parts"))
-    parsed = e2elib.simlib.parse_netlist(art["netlist"]) \
+    # fields: check_cost binds a refdes-less parts line to its symbols by
+    # their LCSC/MPN field
+    parsed = e2elib.simlib.parse_netlist(art["netlist"], fields=True) \
         if art["netlist"] else None
     bg = geom.BoardGeom.from_file(art["pcb"]) if art["pcb"] else None
     nets, netmap = e2elib.check_nets(bounds, parsed)
-    cost, bom = e2elib.check_cost(bounds, art["parts"])
+    cost, bom = e2elib.check_cost(bounds, art["parts"], parsed)
     offline = (nets + e2elib.check_parts(bounds, parsed)
                + e2elib.check_area(bounds, bg)
                + e2elib.check_placement(bounds, art["pcb"], art["decoupling"])

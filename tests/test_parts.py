@@ -15,6 +15,7 @@ so an offline run of check.cmd does not hard-fail on a third-party API.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import sys
 from pathlib import Path
@@ -235,6 +236,630 @@ def test_fp_verify_flags_missing_pin1(tmp_path, capsys):
                     "--svg", str(tmp_path / "o.svg")], tmp_path, capsys)
     assert code == 1
     assert any(v["kind"] == "pin1_missing" for v in payload["violations"])
+
+
+
+# #1127: a depopulated A1 ball, and a pin1 that is prose, are not a missing
+# pin 1. Infineon S28HS512T's BGA-24: a 5 x 5 grid at 1.0 mm, A1 left off.
+def _bga24(tmp_path, mark: str = "", depop=("A1",)) -> Path:
+    pads = [f'  (pad "{r}{c}" smd circle (at {(c - 3) * 1.0:g} {(i - 2) * 1.0:g}) '
+            '(size 0.4 0.4) (layers "F.Cu" "F.Paste" "F.Mask"))'
+            for i, r in enumerate("ABCDE") for c in range(1, 6)
+            if f"{r}{c}" not in depop]
+    fp = tmp_path / "bga24.kicad_mod"
+    fp.write_text('(footprint "BGA-24_5x5" (layer "F.Cu")\n' + "\n".join(pads)
+                  + ("\n" + mark if mark else "") + "\n)\n", encoding="utf-8")
+    return fp
+
+
+def _dot(x, y):
+    return (f'  (fp_circle (center {x} {y}) (end {x + 0.1} {y}) '
+            '(stroke (width 0.1) (type solid)) (layer "F.SilkS"))')
+
+
+def _bga_ds(tmp_path, pin1="A1", pinout_a1=False):
+    pins = [{"pin": f"{r}{c}", "name": f"{r}{c}", "type": "passive"}
+            for r in "ABCDE" for c in range(1, 6) if pinout_a1 or (r, c) != ("A", 1)]
+    return write_ds(tmp_path, {"mpn": "S28HS512T", "pinout": pins,
+                               "land_pattern": {"pad_count": 24, "pin1": pin1}})
+
+
+def _fpv(tmp_path, capsys, fp, ds):
+    return run_main(fp_verify, ["--footprint", str(fp), "--datasheet-json",
+                                str(ds), "--svg", str(tmp_path / "o.svg")],
+                    tmp_path, capsys)
+
+
+def test_fp_verify_depopulated_a1_mark_at_corner(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys, _bga24(tmp_path, _dot(-2.8, -2.8)),
+                         _bga_ds(tmp_path))
+    assert code == 0, payload["violations"]
+    v, = [v for v in payload["violations"] if v["kind"].startswith("pin1")]
+    assert v["kind"] == "pin1_depopulated" and v["severity"] == "info"
+    assert v["site_mm"] == [-2.0, -2.0] and v["mark"] == "ok"
+
+
+def test_fp_verify_depopulated_a1_no_mark_is_info(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys, _bga24(tmp_path), _bga_ds(tmp_path))
+    assert code == 0
+    v, = [v for v in payload["violations"] if v["kind"].startswith("pin1")]
+    assert v["kind"] == "pin1_depopulated" and v["mark"] == "none"
+
+
+def test_fp_verify_depopulated_a1_mark_off_corner_warns(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys, _bga24(tmp_path, _dot(2.8, 2.8)),
+                         _bga_ds(tmp_path))
+    assert code == 0
+    v, = [v for v in payload["violations"] if v["kind"].startswith("pin1")]
+    assert v["kind"] == "pin1_mark_off_corner" and v["severity"] == "warning"
+    assert v["marks_off"] == [[2.8, 2.8]]
+
+
+def test_fp_verify_depopulated_corners_large_grid(tmp_path, capsys):
+    """OSD62x-PM class: all four corner balls left off; A1's site still found."""
+    fp = _bga24(tmp_path, _dot(-2.8, -2.8), depop=("A1", "A5", "E1", "E5"))
+    ds = write_ds(tmp_path, {"mpn": "OSD", "pinout": [{"pin": "B2", "type": "passive"}],
+                             "land_pattern": {"pad_count": 21, "pin1": "A1"}})
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0
+    v, = [v for v in payload["violations"] if v["kind"].startswith("pin1")]
+    assert v["kind"] == "pin1_depopulated" and v["site_mm"] == [-2.0, -2.0]
+
+
+def test_fp_verify_a1_in_pinout_but_no_pad_is_still_missing(tmp_path, capsys):
+    """The quiet twin: the record says ball A1 exists, so its absence is real."""
+    code, payload = _fpv(tmp_path, capsys, _bga24(tmp_path, _dot(-2.8, -2.8)),
+                         _bga_ds(tmp_path, pinout_a1=True))
+    assert code == 1
+    assert any(v["kind"] == "pin1_missing" for v in payload["violations"])
+
+
+def test_fp_verify_pin1_prose_not_judged(tmp_path, capsys):
+    """MGM240P class: the record's pin1 is a sentence, not a pad name."""
+    prose = "top-left in land pattern view (Fig 8.3); pins 1-14 left column"
+    ds = write_ds(tmp_path, {**CAP_DS, "land_pattern": {
+        **CAP_DS["land_pattern"], "pin1": prose}})
+    code, payload = _fpv(tmp_path, capsys, LEGACY_FP, ds)
+    assert code == 0
+    assert not any(v["kind"].startswith("pin1") for v in payload["violations"])
+    nj, = [n for n in payload["not_judged"] if n["check"] == "pin1"]
+    assert "not a pad name" in nj["why"]
+
+
+# #1102: which pad carries which pin. Each wrong footprint is the issue's.
+def _numbered_fp(tmp_path, name, pads, npth=()) -> Path:
+    """pads: (number, x, y, w, h) in KiCad's y-down frame."""
+    lines = [f'  (pad "{n}" smd rect (at {x:g} {y:g}) (size {w:g} {h:g}) '
+             '(layers "F.Cu" "F.Paste" "F.Mask"))' for n, x, y, w, h in pads]
+    lines += [f'  (pad "" np_thru_hole circle (at {x:g} {y:g}) (size {d:g} {d:g}) '
+              f'(drill {d:g}) (layers "*.Cu" "*.Mask"))' for x, y, d in npth]
+    fp = tmp_path / f"{name}.kicad_mod"
+    fp.write_text(f'(footprint "{name}" (layer "F.Cu")\n' + "\n".join(lines)
+                  + "\n)\n", encoding="utf-8")
+    return fp
+
+
+SIT_RIGHT = {"1": (-1.1, 0.95), "2": (1.1, 0.95), "3": (1.1, -0.95),
+             "4": (-1.1, -0.95)}
+SIT_WRONG = {"1": (-1.1, -0.95), "2": (-1.1, 0.95), "3": (1.1, 0.95),
+             "4": (1.1, -0.95)}
+
+
+def _sit_ds(tmp_path, pads=SIT_RIGHT, **extra):
+    return write_ds(tmp_path, {"mpn": "SiT1602B", "pinout": [
+        {"pin": str(i), "name": n, "type": "passive"}
+        for i, n in enumerate(["OE", "GND", "OUT", "VDD"], 1)],
+        "land_pattern": {"pad_count": 4, "pin1": "1", **extra, "pads": [
+            {"number": k, "at_mm": list(xy)} for k, xy in pads.items()]}})
+
+
+def _sit_fp(tmp_path, pads, turn=False):
+    return _numbered_fp(tmp_path, "SiT", [
+        (k, -y if turn else x, x if turn else y, 1.4, 1.2)
+        for k, (x, y) in pads.items()])
+
+
+def test_fp_verify_sit1602_numbered_round_the_short_side_fails(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys, _sit_fp(tmp_path, SIT_WRONG),
+                         _sit_ds(tmp_path))
+    assert code == 1
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_numbering"]
+    assert v["severity"] == "error" and v["hint"] == "numbering_rotated"
+    assert {"pad": "1", "drawing_pin": "4"} in v["misplaced"]
+    assert payload["pad_numbering"]["fit"] is False
+
+
+def test_fp_verify_sit1602_right_numbering_passes_turned(tmp_path, capsys):
+    for turn in (False, True):
+        code, payload = _fpv(tmp_path, capsys,
+                             _sit_fp(tmp_path, SIT_RIGHT, turn), _sit_ds(tmp_path))
+        assert code == 0, payload["violations"]
+        f = payload["pad_numbering"]
+        assert f["fit"] is True and f["turn_deg"] in ((90, 270) if turn else (0,))
+
+
+# #1409: a round can's drawing turned off a quarter turn (KiCad's TO-46-3,
+# its own pads turned 45 degrees: the issue's repro)
+TO46 = {"1": (0.0, 0.0), "2": (1.27, 1.27), "3": (2.54, 0.0)}
+
+
+def _to46_ds(tmp_path, deg=45.0, scale=1.0):
+    a = math.radians(deg)
+    return write_ds(tmp_path, {"mpn": "probe", "land_pattern": {
+        "pad_count": 3, "pin1": "1", "pads": [
+            {"number": k, "at_mm": [round(scale * (x * math.cos(a) + y * math.sin(a)), 4),
+                                    round(scale * (-x * math.sin(a) + y * math.cos(a)), 4)]}
+            for k, (x, y) in TO46.items()]}})
+
+
+def _to46_fp(tmp_path, swap=False):
+    pos = dict(TO46)
+    if swap:
+        pos["1"], pos["2"] = pos["2"], pos["1"]
+    return _numbered_fp(tmp_path, "TO46", [(k, x, y, 0.8, 0.8)
+                                           for k, (x, y) in pos.items()])
+
+
+def test_fp_verify_can_drawn_off_a_quarter_turn(tmp_path, capsys):
+    for deg in (10, 30, 45):
+        code, payload = _fpv(tmp_path, capsys, _to46_fp(tmp_path),
+                             _to46_ds(tmp_path, deg))
+        assert code == 0, (deg, payload["violations"])
+        f = payload["pad_numbering"]
+        assert f["fit"] is True and f["turn_deg"] == pytest.approx(deg)
+    # misnumbered (pads 1 and 2 swapped): still an error at the same angle
+    code, payload = _fpv(tmp_path, capsys, _to46_fp(tmp_path, swap=True),
+                         _to46_ds(tmp_path, 45))
+    assert code == 1
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_numbering"]
+    assert {"pad": "1", "drawing_pin": "2"} in v["misplaced"]
+    # a drawing a third the size: no pad within 0.4 x the pin spacing (or
+    # half a pad) of a pin, so not_judged, not a misplaced-pad error
+    code, payload = _fpv(tmp_path, capsys, _to46_fp(tmp_path, swap=True),
+                         _to46_ds(tmp_path, 45, scale=0.3))
+    assert not [v for v in payload["violations"] if v["kind"] == "pad_numbering"]
+    nj, = [n for n in payload["not_judged"] if n["check"] == "pad_numbering"]
+    assert "0.4 x" in nj["why"]
+
+
+T5848_RIGHT = {"7": (-1.364, -0.9), "6": (-0.544, -0.9), "2": (-0.544, 0.9),
+               "1": (-1.364, 0.9), "8": (-1.364, 0.0), "5": (1.473, -1.05),
+               "4": (1.473, 1.05)}
+
+
+def _t5848(tmp_path, swap: bool):
+    pos = dict(T5848_RIGHT)
+    if swap:
+        for a, b in (("1", "7"), ("2", "6"), ("4", "5")):
+            pos[a], pos[b] = pos[b], pos[a]
+    pads = [(k, x, y, 0.3 if k in "45" else 0.522, 0.3 if k in "45" else 0.6)
+            for k, (x, y) in pos.items()]
+    pads.append(("3", 0.708, 0.0, 1.0, 1.0))
+    return _numbered_fp(tmp_path, "T5848", pads, npth=[(0.708, 0.0, 0.5)])
+
+
+def test_fp_verify_t5848_bottom_view_numbering_fails(tmp_path, capsys):
+    ref = {**T5848_RIGHT, "3": (0.708, 0.0)}
+    ds = write_ds(tmp_path, {"mpn": "T5848", "pinout": [
+        {"pin": k, "type": "passive"} for k in ref],
+        "land_pattern": {"pad_count": 8, "pin1": "1", "pads": [
+            {"number": k, "at_mm": list(xy)} for k, xy in ref.items()]}})
+    code, payload = _fpv(tmp_path, capsys, _t5848(tmp_path, True), ds)
+    assert code == 1
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_numbering"]
+    assert v["hint"] == "bottom_view_numbering"
+    assert {"pad": "1", "drawing_pin": "7"} in v["misplaced"]
+    code, payload = _fpv(tmp_path, capsys, _t5848(tmp_path, False), ds)
+    assert code == 0, payload["violations"]
+    assert payload["pad_numbering"]["fit"] is True
+
+
+def test_fp_verify_ball_grid_numbered_from_the_bottom(tmp_path, capsys):
+    ds = _bga_ds(tmp_path, pinout_a1=True)
+    code, payload = _fpv(tmp_path, capsys, _bga24(tmp_path, depop=()), ds)
+    assert not [v for v in payload["violations"] if v["kind"] == "pad_numbering"]
+    assert payload["pad_numbering"] == {"from": "ball_names", "fit": True}
+    fp = _bga24(tmp_path, depop=())
+    fp.write_text(fp.read_text().replace("(at -", "(at M").replace(
+        "(at ", "(at -").replace("(at -M", "(at ").replace("(at -0 ", "(at 0 "))
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 1
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_numbering"]
+    assert v["hint"] == "bottom_view_numbering"
+
+
+# #377: a ball grid against the datasheet's ball map (the record's pinout
+# named as balls): a missing ball, a pad on a depopulated site, a row
+# lettered differently (JEDEC skips I), two balls' names swapped
+def _ballgrid(tmp_path, rows, ncols, drop=(), swap=None, name="bga") -> Path:
+    """Rows top to bottom in `rows`' order, columns 1.. left to right, 1 mm."""
+    pads = {f"{r}{c}": ((c - 1) * 1.0, i * 1.0)
+            for i, r in enumerate(rows) for c in range(1, ncols + 1)
+            if f"{r}{c}" not in drop}
+    if swap:
+        a, b = swap
+        pads[a], pads[b] = pads[b], pads[a]
+    fp = tmp_path / f"{name}.kicad_mod"
+    fp.write_text(f'(footprint "{name}" (layer "F.Cu")\n' + "\n".join(
+        f'  (pad "{n}" smd circle (at {x:g} {y:g}) (size 0.4 0.4) '
+        '(layers "F.Cu" "F.Paste" "F.Mask"))' for n, (x, y) in pads.items())
+        + "\n)\n", encoding="utf-8")
+    return fp
+
+
+def _ballmap(tmp_path, rows, ncols, drop=(), whole=True):
+    balls = [f"{r}{c}" for r in rows for c in range(1, ncols + 1)
+             if f"{r}{c}" not in drop]
+    lp = {"pin1": "A1", **({"pad_count": len(balls)} if whole else {})}
+    return write_ds(tmp_path, {"mpn": "BGA-T", "land_pattern": lp, "pinout": [
+        {"pin": b, "name": f"IO_{b}", "type": "io"} for b in balls]})
+
+
+def _bga_kinds(payload):
+    return {v["problem"]: v for v in payload["violations"]
+            if v["kind"] == "bga_numbering"}
+
+
+def test_fp_verify_ball_map_quiet_twin(tmp_path, capsys):
+    """A grid that is the datasheet's map, a depopulated C3 left off in both."""
+    for drop in ((), ("C3",)):
+        code, payload = _fpv(tmp_path, capsys,
+                             _ballgrid(tmp_path, "ABCDE", 5, drop=drop),
+                             _ballmap(tmp_path, "ABCDE", 5, drop=drop))
+        assert code == 0, payload["violations"]
+        assert not _bga_kinds(payload)
+        assert payload["coverage"]["ball_map"] == "judged"
+        assert payload["ball_map"]["off_site"] == 0
+        assert payload["ball_map"]["shared"] == 25 - len(drop)
+
+
+def test_fp_verify_ball_on_depopulated_site(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys, _ballgrid(tmp_path, "ABCDE", 5),
+                         _ballmap(tmp_path, "ABCDE", 5, drop=("C3",)))
+    assert code == 1
+    v = _bga_kinds(payload)["ball_not_in_map"]
+    assert v["balls"] == ["C3"] and v["depopulated"] is True
+    # a pinout that is not the whole map can't say C3 isn't there
+    code, payload = _fpv(tmp_path, capsys, _ballgrid(tmp_path, "ABCDE", 5),
+                         _ballmap(tmp_path, "ABCDE", 5, drop=("C3",), whole=False))
+    assert code == 0 and not _bga_kinds(payload)
+    nj, = [n for n in payload["not_judged"] if n["check"] == "ball_map"]
+    assert "C3" in nj["why"] and "not the whole map" in nj["why"]
+    assert payload["coverage"]["ball_map"] == "not_judged"
+
+
+def test_fp_verify_ball_missing(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys,
+                         _ballgrid(tmp_path, "ABCDE", 5, drop=("D4",)),
+                         _ballmap(tmp_path, "ABCDE", 5))
+    assert code == 1
+    assert _bga_kinds(payload)["ball_missing"]["balls"] == ["D4"]
+
+
+def test_fp_verify_ball_rows_lettered_with_i(tmp_path, capsys):
+    """The datasheet skips I (JEDEC); the footprint letters its ninth row I."""
+    code, payload = _fpv(tmp_path, capsys, _ballgrid(tmp_path, "ABCDEFGHI", 3),
+                         _ballmap(tmp_path, "ABCDEFGHJ", 3))
+    assert code == 1
+    got = _bga_kinds(payload)
+    assert got["ball_missing"]["balls"] == ["J1", "J2", "J3"]
+    v = got["ball_not_in_map"]
+    assert v["balls"] == ["I1", "I2", "I3"] and v["depopulated"] is False
+    assert "without I" in v["msg"]
+
+
+def test_fp_verify_ball_rows_skipping_i_against_a_map_with_i(tmp_path, capsys):
+    """The other way: the maker's map has an I row, the footprint skips it,
+    so its J row sits on the map's I site."""
+    code, payload = _fpv(tmp_path, capsys, _ballgrid(tmp_path, "ABCDEFGHJK", 3),
+                         _ballmap(tmp_path, "ABCDEFGHIJ", 3))
+    assert code == 1
+    got = _bga_kinds(payload)
+    assert got["ball_off_site"]["balls"] == ["J1", "J2", "J3"]
+    assert got["ball_missing"]["balls"] == ["I1", "I2", "I3"]
+    assert got["ball_not_in_map"]["balls"] == ["K1", "K2", "K3"]
+
+
+def test_fp_verify_ball_names_swapped(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys,
+                         _ballgrid(tmp_path, "ABCDE", 5, swap=("B2", "C4")),
+                         _ballmap(tmp_path, "ABCDE", 5))
+    assert code == 1
+    assert _bga_kinds(payload)["ball_off_site"]["balls"] == ["B2", "C4"]
+
+
+def test_fp_verify_ball_map_not_judged(tmp_path, capsys):
+    """Pads not named as balls against a ball map, and a ball grid against a
+    record with no map: not_judged, never a finding."""
+    ds = _ballmap(tmp_path, "ABCDE", 5)
+    code, payload = _fpv(tmp_path, capsys, LEGACY_FP, ds)
+    assert not _bga_kinds(payload)
+    nj, = [n for n in payload["not_judged"] if n["check"] == "ball_map"]
+    assert "aren't named as balls" in nj["why"]
+    ds = write_ds(tmp_path, {"mpn": "X", "pinout": [{"pin": "1", "type": "io"}],
+                             "land_pattern": {"pad_count": 25, "pin1": "A1"}})
+    code, payload = _fpv(tmp_path, capsys, _ballgrid(tmp_path, "ABCDE", 5), ds)
+    assert code == 0 and not _bga_kinds(payload)
+    nj, = [n for n in payload["not_judged"] if n["check"] == "ball_map"]
+    assert "names no ball grid" in nj["why"]
+
+
+# #1455: a USB-C receptacle's pads A1..A12, B1..B12 and S1 parse as three
+# rows of balls. HRO TYPE-C-31-M-12 as placed on a training board: A and B
+# interleave on one line, the shield tabs off it.
+_USB_C = ([("A1", -3.2), ("A4", -2.4), ("A5", -1.25), ("A6", -0.25),
+           ("A7", 0.25), ("A8", 1.25), ("A9", 2.4), ("A12", 3.2),
+           ("B1", 3.2), ("B4", 2.4), ("B5", 1.75), ("B6", 0.75),
+           ("B7", -0.75), ("B8", -1.75), ("B9", -2.4), ("B12", -3.2)])
+
+
+def _usb_c(tmp_path) -> Path:
+    pads = [f'  (pad "{n}" smd rect (at {x:g} -1.07) (size 0.3 1.14) '
+            '(layers "F.Cu" "F.Paste" "F.Mask"))' for n, x in _USB_C]
+    pads += [f'  (pad "S1" thru_hole oval (at {x:g} {y:g}) (size 0.9 1.7) '
+             '(drill oval 0.6 1.4) (layers "*.Cu" "*.Mask"))'
+             for x in (-4.325, 4.325) for y in (3.68, -0.5)]
+    fp = tmp_path / "usb_c.kicad_mod"
+    fp.write_text('(footprint "USB_C_Receptacle_HRO_TYPE-C-31-M-12" '
+                  '(layer "F.Cu")\n' + "\n".join(pads) + "\n)\n",
+                  encoding="utf-8")
+    return fp
+
+
+def test_fp_verify_usb_c_is_not_a_ball_grid(tmp_path, capsys):
+    """Planted: a USB-C with a record that has no ball map. Its names parse as
+    balls, its geometry is no grid, so ball_map leaves it alone (it read the
+    socket as a ball grid with no map before). Quiet twin: a 5 x 5 grid
+    against the same record is still a ball grid with no map."""
+    ds = write_ds(tmp_path, {"mpn": "TYPE-C-31-M-12", "pinout": [
+        {"pin": n, "type": "io"} for n, _ in _USB_C],
+        "land_pattern": {"pad_count": 20, "pin1": "A1"}})
+    assert fp_verify._ball_names([n for n, _ in _USB_C] + ["S1"]) is not None
+    code, payload = _fpv(tmp_path, capsys, _usb_c(tmp_path), ds)
+    assert not _bga_kinds(payload)
+    assert not [n for n in payload["not_judged"] if n["check"] == "ball_map"]
+    assert payload["coverage"].get("ball_map") != "not_judged"
+    code, payload = _fpv(tmp_path, capsys, _ballgrid(tmp_path, "ABCDE", 5), ds)
+    assert not _bga_kinds(payload)
+    nj, = [n for n in payload["not_judged"] if n["check"] == "ball_map"]
+    assert "names no ball grid" in nj["why"]
+
+
+def test_fp_verify_ccw_numbering_and_not_judged(tmp_path, capsys):
+    ccw = {"1": (-1.1, -0.95), "2": (-1.1, 0.95), "3": (1.1, 0.95),
+           "4": (1.1, -0.95)}  # down the left, back up the right: CCW on screen
+    cw = {k: (-x, y) for k, (x, y) in ccw.items()}
+    lp = {"pad_count": 4, "pin1": "1"}
+    for pads, code_want in ((ccw, 0), (cw, 1)):
+        ds = write_ds(tmp_path, {"mpn": "X", "pinout": [{"pin": "1", "type": "passive"}],
+                                 "land_pattern": {**lp, "numbering": "ccw_top"}})
+        code, payload = _fpv(tmp_path, capsys, _sit_fp(tmp_path, pads), ds)
+        assert code == code_want, payload["violations"]
+    ds = write_ds(tmp_path, {"mpn": "X", "pinout": [{"pin": "1", "type": "passive"}],
+                             "land_pattern": lp})
+    code, payload = _fpv(tmp_path, capsys, _sit_fp(tmp_path, cw), ds)
+    assert code == 0 and payload["pad_numbering"] is None
+    assert [n for n in payload["not_judged"] if n["check"] == "pad_numbering"]
+
+
+# KiCad's SOT-223-3_TabPin2: pins 1, 2, 3 down one side, the tab across
+# the body repeating pin 2
+SOT223_TAB2 = [("1", -3.15, -2.3, 2, 1.5), ("2", -3.15, 0, 2, 1.5),
+               ("3", -3.15, 2.3, 2, 1.5), ("2", 3.15, 0, 2, 3.8)]
+
+
+def test_fp_verify_ccw_numbering_leaves_a_repeated_tab_out(tmp_path, capsys):
+    """#1444: pin 2's mean with its tab sat mid-body, so 1 -> 2 -> 3 down
+    one row read as clockwise and an AMS1117 was called numbered from the
+    bottom view. Three pins in a row run neither way: not_judged. The same
+    SOT-223 with its tab numbered 4 still goes round, mirrored or not."""
+    ds = write_ds(tmp_path, {"mpn": "AMS1117-3.3", "pinout": [], "land_pattern": {
+        "pad_count": 4, "pin1": "1", "numbering": "ccw_top"}})
+    for name, mirror in (("SOT-223-3_TabPin2", 1), ("SOT-223-3_TabPin2", -1)):
+        fp = _numbered_fp(tmp_path, name, [(n, mirror * x, y, w, h)
+                                           for n, x, y, w, h in SOT223_TAB2])
+        code, payload = _fpv(tmp_path, capsys, fp, ds)
+        assert code == 0 and not _found(payload, "pad_numbering"), mirror
+        assert payload["pad_numbering"] is None
+        why, = [n["why"] for n in payload["not_judged"]
+                if n["check"] == "pad_numbering"]
+        assert "ccw_top" in why and "one line" in why
+    tab4 = [(n if (n, x) != ("2", 3.15) else "4", x, y, w, h)
+            for n, x, y, w, h in SOT223_TAB2]
+    for mirror, code_want in ((1, 0), (-1, 1)):
+        fp = _numbered_fp(tmp_path, "SOT-223", [(n, mirror * x, y, w, h)
+                                                for n, x, y, w, h in tab4])
+        code, payload = _fpv(tmp_path, capsys, fp, ds)
+        assert code == code_want, payload["violations"]
+        assert payload["pad_numbering"]["from"] == "numbering"
+    v, = _found(payload, "pad_numbering")
+    assert v["hint"] == "bottom_view_numbering"
+
+
+def test_datasheet_validate_land_pattern_pads(tmp_path, capsys):
+    ds = {"mpn": "X", "pinout": [], "land_pattern": {
+        "pad_count": 2, "numbering": "ccw_top", "pads": [
+            {"number": "1", "at_mm": [0, 0], "size_mm": [1, 1],
+             "source": "POD fig 3, mirrored"},
+            {"number": "2", "at_mm": [1, 0]}]}}
+
+    def check(name):
+        return run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, ds))],
+                        tmp_path, capsys, name=name)[0]
+    assert check("ok") == 0
+    ds["land_pattern"]["pads"][1]["at_mm"] = [1]
+    assert check("short") == 1
+    ds["land_pattern"]["pads"][1]["at_mm"] = [1, 0]
+    ds["land_pattern"]["numbering"] = "cw"
+    assert check("dir") == 1
+
+
+# #1066: a footprint with two pitches. A micro-SD socket: eight contacts at
+# 1.1 mm, a card-detect pad of another size 0.95 mm past contact 8, and four
+# shield tabs. The nearest pair of pads (contact 8 to the switch) is no pitch.
+def _microsd(tmp_path, move=None, extra=()) -> Path:
+    def pad(n, x, y, w, h):
+        return (f'  (pad "{n}" smd rect (at {x:g} {y:g}) (size {w:g} {h:g}) '
+                '(layers "F.Cu" "F.Paste" "F.Mask"))')
+    pads = [pad(i, (i - 1) * 1.1 + (move[1] if move and move[0] == i else 0),
+                0, 0.7, 1.6) for i in range(1, 9)]
+    pads.append(pad("CD", 7 * 1.1 + 0.95, 0, 0.5, 1.0))
+    pads += [pad(f"S{i}", x, y, 1.2, 2.2) for i, (x, y) in
+             enumerate([(-2.5, 4), (10.2, 4), (-2.5, 9), (10.2, 9)], 1)]
+    pads += [pad(n, x, y, 0.7, 1.6) for n, x, y in extra]
+    lib = tmp_path / "lib.pretty"
+    lib.mkdir(exist_ok=True)
+    fp = lib / "microSD.kicad_mod"
+    fp.write_text('(footprint "microSD" (layer "F.Cu")\n' + "\n".join(pads)
+                  + "\n)\n", encoding="utf-8")
+    return fp
+
+
+def _microsd_ds(tmp_path, n=13, **land):
+    return write_ds(tmp_path, {"mpn": "TF-01A", "land_pattern": {
+        "pad_count": n, "pitch_mm": 1.1, "pin1": "1", **land}})
+
+
+def test_fp_verify_two_pitch_microsd_passes(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys, _microsd(tmp_path), _microsd_ds(tmp_path))
+    assert code == 0, payload["violations"]
+    assert not any(v["kind"] == "pad_pitch" for v in payload["violations"])
+    assert payload["measured_pitch_mm"] == pytest.approx(1.1, abs=1e-3)
+    row, = payload["pitch_rows"]
+    assert row["pads"] == "1..8 (8 pads)" and row["ok"]
+
+
+def test_fp_verify_contact_moved_along_row_fails(tmp_path, capsys):
+    code, payload = _fpv(tmp_path, capsys, _microsd(tmp_path, move=(5, 0.1)),
+                         _microsd_ds(tmp_path))
+    assert code == 1
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_pitch"]
+    assert v["severity"] == "error" and "moved" in v["msg"]
+    assert set(v["pads"]) == {"4", "5", "6"}
+
+
+def test_fp_verify_pitches_mm_judges_each_run(tmp_path, capsys):
+    """A second row at 2.0 mm: unstated it is not judged; stated, it is."""
+    fp = _microsd(tmp_path, extra=[("9", 0, 6), ("10", 2, 6), ("11", 4, 6)])
+    code, payload = _fpv(tmp_path, capsys, fp, _microsd_ds(tmp_path, n=16))
+    assert code == 0, payload["violations"]
+    nj, = [n for n in payload.get("not_judged", []) if n["check"] == "pitch"]
+    assert "9..11" in nj["why"] and "pitches_mm" in nj["why"]
+    code, payload = _fpv(tmp_path, capsys, fp, _microsd_ds(
+        tmp_path, n=16, pitches_mm=[{"pads": "9-11", "pitch_mm": 2.0}]))
+    assert code == 0, payload["violations"]
+    assert not [n for n in payload.get("not_judged", []) if n["check"] == "pitch"]
+    code, payload = _fpv(tmp_path, capsys, fp, _microsd_ds(
+        tmp_path, n=16, pitches_mm=[{"pads": ["9", "10", "11"], "pitch_mm": 2.5}]))
+    assert code == 1
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_pitch"]
+    assert v["expected_mm"] == 2.5 and v["pads"] == ["9", "10", "11"]
+
+
+def test_fp_verify_svg_stays_out_of_the_library(tmp_path, capsys):
+    fp = _microsd(tmp_path)
+    ds = _microsd_ds(tmp_path)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    out = reports / "fp_verify_J1.json"
+    assert fp_verify.main(["--footprint", str(fp), "--datasheet-json",
+                           str(ds), "--out", str(out)]) == 0
+    capsys.readouterr()
+    assert [p.name for p in fp.parent.iterdir()] == ["microSD.kicad_mod"]
+    svg = reports / "fp_verify_J1.overlay.svg"
+    assert svg.read_text(encoding="utf-8").startswith("<svg")
+    assert json.loads(out.read_text(encoding="utf-8"))["svg"] == str(svg)
+    # to stdout: no report folder, so no SVG at all
+    assert fp_verify.main(["--footprint", str(fp), "--datasheet-json", str(ds)]) == 0
+    assert "svg" not in json.loads(capsys.readouterr().out)
+    assert [p.name for p in fp.parent.iterdir()] == ["microSD.kicad_mod"]
+
+
+def test_fp_verify_makes_the_report_folder_for_its_svg(tmp_path, capsys):
+    # The overlay is written before the report: an --out (or --svg) folder
+    # that doesn't exist yet ended in exit 2 with no report at all
+    fp = _microsd(tmp_path)
+    ds = _microsd_ds(tmp_path)
+    out = tmp_path / "new" / "reports" / "fp_verify_J1.json"
+    assert fp_verify.main(["--footprint", str(fp), "--datasheet-json",
+                           str(ds), "--out", str(out)]) == 0
+    capsys.readouterr()
+    svg = out.with_suffix(".overlay.svg")
+    assert svg.read_text(encoding="utf-8").startswith("<svg")
+    assert json.loads(out.read_text(encoding="utf-8"))["svg"] == str(svg)
+    svg = tmp_path / "other" / "o.svg"
+    assert fp_verify.main(["--footprint", str(fp), "--datasheet-json",
+                           str(ds), "--svg", str(svg)]) == 0
+    assert json.loads(capsys.readouterr().out)["svg"] == str(svg)
+    assert svg.read_text(encoding="utf-8").startswith("<svg")
+
+
+def test_datasheet_validate_pitches_mm(tmp_path, capsys):
+    ds = {"mpn": "X", "pinout": [], "land_pattern": {"pad_count": 9, "pitches_mm": [
+        {"pads": "1-8", "pitch_mm": 1.1}, {"pads": ["CD", "SW"], "pitch_mm": 0.9}]}}
+    code, _ = run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, ds))],
+                       tmp_path, capsys)
+    assert code == 0
+    ds["land_pattern"]["pitches_mm"] = [{"pads": "1-8"}]
+    code, _ = run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, ds))],
+                       tmp_path, capsys, name="bad")
+    assert code == 1
+
+
+def test_datasheet_validate_rejects_prose_pin1(tmp_path, capsys):
+    ds = {**CAP_DS, "land_pattern": {**CAP_DS["land_pattern"],
+                                     "pin1": "top-left in land pattern view"}}
+    code, payload = run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, ds))],
+                             tmp_path, capsys)
+    assert code == 1 and payload["errors"][0]["path"] == "land_pattern/pin1"
+    for name in ("1", "A1", "EP", "SH2"):
+        ds["land_pattern"]["pin1"] = name
+        code, _ = run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, ds))],
+                           tmp_path, capsys, name=name)
+        assert code == 0, name
+
+def _custom_pad(tmp_path, capsys, prims):
+    """fp_verify one custom SMD pad with the given primitives."""
+    fp = tmp_path / "m.kicad_mod"
+    fp.write_text(
+        '(footprint "M" (layer "F.Cu")\n'
+        '  (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd") (width 0.05))\n'
+        '  (pad "1" smd custom (at 0 0 0) (size 0.3 0.3) (layers "F.Cu" "F.Mask")\n'
+        f'    (primitives {prims})))\n', encoding="utf-8")
+    ds = write_ds(tmp_path, {"mpn": "X", "package": "M",
+                             "land_pattern": {"package": "M"}})
+    code, payload = run_main(
+        fp_verify, ["--footprint", str(fp), "--datasheet-json", str(ds),
+                    "--svg", str(tmp_path / "o.svg")], tmp_path, capsys)
+    return code, [v for v in payload["violations"]
+                  if v["kind"] == "stroked_pad_primitive"]
+
+
+def test_fp_verify_warns_stroked_pad_ring(tmp_path, capsys):
+    # #1133: the T5848 GND ring, r 0.6625 with a 0.3 stroke; DRC sees only r 0.6625
+    code, w = _custom_pad(tmp_path, capsys,
+                          "(gr_circle (center 0 0) (end 0.6625 0) (width 0.3) (fill no))")
+    assert code == 0 and len(w) == 1 and w[0]["severity"] == "warning"
+    assert w[0]["primitives"] == ["gr_circle (width 0.3)"]
+    # the new stroke form, an explicit (fill none), and a circle with no fill token
+    _, w = _custom_pad(tmp_path, capsys,
+                       "(gr_rect (start -0.5 -0.5) (end 0.5 0.5) (stroke (width 0.2)) (fill no))"
+                       " (gr_poly (pts (xy 0 0) (xy 1 0) (xy 0 1)) (width 0.1) (fill none))"
+                       " (gr_circle (center 0 0) (end 0.5 0) (width 0.2))")
+    assert w[0]["primitives"] == ["gr_rect (width 0.2)", "gr_poly (width 0.1)",
+                                  "gr_circle (width 0.2)"]
+
+
+def test_fp_verify_filled_or_open_pad_primitives_pass(tmp_path, capsys):
+    # the fix (filled polys), a filled circle, a zero-width outline and a line
+    for prims in ("(gr_poly (pts (xy 0 0) (xy 1 0) (xy 0 1)) (width 0) (fill yes))",
+                  "(gr_circle (center 0 0) (end 0.5 0) (width 0.2) (fill solid))",
+                  "(gr_circle (center 0 0) (end 0.5 0) (width 0) (fill no))",
+                  "(gr_line (start 0 0) (end 1 0) (width 0.2))",
+                  # KiCad 5 / easyeda2kicad: no fill token, and KiCad fills it
+                  "(gr_poly (pts (xy 0 0) (xy 1 0) (xy 0 1)) (width 0.1))",
+                  "(gr_rect (start -0.5 -0.5) (end 0.5 0.5) (width 0.1))"):
+        assert _custom_pad(tmp_path, capsys, prims) == (0, [])
 
 
 def test_fp_verify_courtyard_is_warning_not_failure(tmp_path, capsys):
@@ -793,6 +1418,18 @@ def test_partslib_rewrites_www_datasheet_urls():
     assert partslib.fix_datasheet_url(_WMSC_URL) == _WMSC_URL      # idempotent
     assert partslib.fix_datasheet_url("https://x.com/a.pdf") == "https://x.com/a.pdf"
     assert partslib.fix_datasheet_url("") == ""
+    # #1476: the older datasheet.lcsc.com forms, which redirect to the shell
+    stem = "1912111437_STMicroelectronics-LPS25HBTR_C87898.pdf"
+    wmsc = "https://wmsc.lcsc.com/wmsc/upload/file/pdf/v2/lcsc/" + stem
+    for old in ("https://datasheet.lcsc.com/szlcsc/", "https://datasheet.lcsc.com/lcsc/",
+                "http://datasheet.lcsc.com/lcsc/"):
+        assert partslib.fix_datasheet_url(old + stem) == wmsc
+    # planted faults: the stub's own target, a deeper path, a query, another host
+    for keep in ("https://datasheet.lcsc.com/datasheet/pdf/b576f6.pdf?productCode=C87898",
+                 "https://datasheet.lcsc.com/lcsc/x/" + stem,
+                 "https://datasheet.lcsc.com/lcsc/" + stem + "?a=1",
+                 "https://datasheet.lcsc.com.evil.example/lcsc/" + stem):
+        assert partslib.fix_datasheet_url(keep) == keep
     # applied inside normalize so no agent ever sees the unfetchable form
     row = partslib.normalize({"lcsc": "C142961", "datasheet": _WWW_URL})
     assert row["datasheet"] == _WMSC_URL
@@ -1128,6 +1765,177 @@ def test_lib_pin_types_dry_run_and_stale_extract(tmp_path, capsys):
     assert lib_pin_types.main(["--lib", str(tmp_path / "nope.kicad_sym")]) == 2
 
 
+def _imported_sch(tmp_path: Path, io: str = "bidirectional",
+                  gnd: str = "power_in", flag: str = "power_out") -> Path:
+    """A schematic as eda_io import-sch leaves an Eagle board (#528): its
+    lib_symbols name symbols "LIB:SYM" (LIB as KiCad's importer names it,
+    "<stem>-eagle-import"), the IC's pins all typed from Eagle's `io`, and a
+    GND symbol and a PWR_FLAG carrying KiCad's power flag."""
+    ic = "\n".join([_pin("1", "VDDIO", io), _pin("2", "USB_VDD", io),
+                    _pin("3", "ADC_VDD", io), _pin("4", "VDD_1V1", io),
+                    _pin("5", "GND", io), _pin("6", "GPIO0", io),
+                    _pin("7", "DVDD", "power_out"), _pin("8", "GND", "power_out")])
+    sch = tmp_path / "pro-micro.kicad_sch"
+    sch.write_text(
+        '(kicad_sch (version 20231120) (generator eda_io)\n'
+        ' (lib_symbols\n'
+        '  (symbol "pro-micro-eagle-import:RP2040" (property "Reference" "U" (at 0 0 0))\n'
+        '    (property "Value" "RP2040 (\\"B2\\")" (at 0 0 0))\n'
+        '    (property "Description" "(pin number consists of a letter)" (at 0 0 0))\n'
+        '    (symbol "RP2040_1_1"\n' + ic + '))\n'
+        '  (symbol "power:GND" (power) (property "Reference" "#PWR" (at 0 0 0))\n'
+        '    (symbol "GND_0_1"\n' + _pin("1", "GND", gnd) + '))\n'
+        '  (symbol "power:PWR_FLAG" (power) (property "Reference" "#FLG" (at 0 0 0))\n'
+        '    (symbol "PWR_FLAG_0_1"\n' + _pin("1", "pwr", flag) + ')))\n'
+        ' (symbol (lib_id "pro-micro-eagle-import:RP2040") (at 50 50 0)\n'
+        '  (property "Reference" "U1" (at 0 0 0))\n'
+        '  (pin "1" (uuid "a")) (pin "6" (uuid "b"))))\n', encoding="utf-8")
+    return sch
+
+
+def _sch_types(sch: Path) -> list[str]:
+    import re as _re
+    return _re.findall(r"\(pin (\w+) line", sch.read_text(encoding="utf-8"))
+
+
+def test_lib_pin_types_on_an_imported_schematic(tmp_path, capsys):
+    # planted (#528): main read no symbols from a .kicad_sch, so every pin went
+    # passive: GND and PWR_FLAG lost their rail types, the IC its supplies
+    sch = _imported_sch(tmp_path)
+    tail = sch.read_text(encoding="utf-8").split("(symbol (lib_id")[1]
+    code, payload = run_main(lib_pin_types, ["--lib", str(sch)], tmp_path, capsys)
+    assert code == 0 and payload["status"] == "pass" and payload["symbols"] == 3
+    # DVDD typed power_out (an internal regulator's output) keeps it; a GND
+    # typed power_out is a library slip and becomes power_in
+    assert _sch_types(sch) == ["power_in"] * 5 + [
+        "passive", "power_out", "power_in", "power_in", "power_out"]
+    assert {c["symbol"] for c in payload["changes"]} == {"pro-micro-eagle-import:RP2040"}
+    assert sch.read_text(encoding="utf-8").split("(symbol (lib_id")[1] == tail
+    assert "(pin number consists" in sch.read_text(encoding="utf-8")
+
+
+def test_lib_pin_types_leaves_a_typed_schematic_alone(tmp_path, capsys):
+    # quiet twin: pins already as ERC wants them, power symbols included
+    sch = _imported_sch(tmp_path)
+    run_main(lib_pin_types, ["--lib", str(sch)], tmp_path, capsys)
+    before = sch.read_text(encoding="utf-8")
+    code, payload = run_main(lib_pin_types, ["--lib", str(sch)], tmp_path,
+                             capsys, name="again")
+    assert code == 0 and payload["changed"] == 0
+    assert sch.read_text(encoding="utf-8") == before
+
+
+def _two_symbol_sch(tmp_path: Path, first: str, first_pins: str,
+                    second: str = "", second_pins: str = "",
+                    footprint: str = "") -> Path:
+    """A schematic whose lib_symbols hold one or two Reference-U symbols."""
+    def sym(name: str, pins: str) -> str:
+        unit = name.split(":")[-1]
+        return (f'  (symbol "{name}" (property "Reference" "U" (at 0 0 0))\n'
+                f'    (property "Footprint" "{footprint}" (at 0 0 0))\n'
+                f'    (symbol "{unit}_1_1"\n{pins}))\n')
+    body = sym(first, first_pins) + (sym(second, second_pins) if second else "")
+    sch = tmp_path / "board.kicad_sch"
+    sch.write_text('(kicad_sch (version 20231120) (generator eeschema)\n'
+                   ' (lib_symbols\n' + body + ' ))\n', encoding="utf-8")
+    return sch
+
+
+def _hidden(pin: str, style: str = "(hide yes)") -> str:
+    return pin.replace("(length 2.54)", f"(length 2.54) {style}")
+
+
+def test_lib_pin_types_keeps_a_kicad_drawn_schematic(tmp_path, capsys):
+    # planted (#1494, bedlift): a symbol drawn in KiCad keeps its types; main
+    # made the MCU's bidirectional SPAN_SCS passive and pin_state fired. The
+    # imported symbol beside it is still retyped (quiet twin of the gate).
+    mcu = "\n".join([_pin("1", "SPAN_SCS", "bidirectional"),
+                     _pin("2", "VDD", "power_in"), _pin("3", "PA0", "input")])
+    imp = "\n".join([_pin("1", "SCS", "bidirectional"),
+                     _pin("2", "VDD", "bidirectional")])
+    sch = _two_symbol_sch(tmp_path, "MCU_ST_STM32F0:STM32F030F4Px", mcu,
+                          "board-eagle-import:ATTINY", imp)
+    code, payload = run_main(lib_pin_types, ["--lib", str(sch)], tmp_path, capsys)
+    assert code == 0 and payload["kept_kicad_drawn"] == 1
+    assert _sch_types(sch) == ["bidirectional", "power_in", "input",
+                               "passive", "power_in"]
+    assert {c["symbol"] for c in payload["changes"]} == {"board-eagle-import:ATTINY"}
+
+
+def test_lib_pin_types_imported_name_is_read_from_the_file():
+    assert lib_pin_types.imported("x-eagle-import:R")
+    assert lib_pin_types.imported("SparkFun_ProMicro-RP2040-altium-import:U")
+    # a KiCad library, or a library merely named "import", is not imported
+    assert not lib_pin_types.imported("Device:R")
+    assert not lib_pin_types.imported("import:R")
+    assert not lib_pin_types.imported("my-import-lib:R")
+
+
+def test_lib_pin_types_hidden_supply_not_judged(tmp_path, capsys):
+    # planted (#1494, glasgow rev_b): a hidden VCC made power_in is joined by
+    # KiCad into a net named VCC; it keeps its type. Twin: the same pin shown
+    # becomes power_in. Both hide spellings, and a hidden NAME text (inside
+    # the name's effects) does not hide the pin.
+    pins = "\n".join([
+        _hidden(_pin("1", "VCC", "bidirectional")),
+        _hidden(_pin("2", "VDD", "bidirectional"), "hide"),
+        _pin("3", "VCC", "bidirectional"),
+        _pin("4", "VDDIO", "bidirectional").replace(
+            "(size 1.27 1.27)))", "(size 1.27 1.27)) (hide yes))", 1)])
+    sch = _two_symbol_sch(tmp_path, "b-eagle-import:LDO", pins)
+    code, payload = run_main(lib_pin_types, ["--lib", str(sch)], tmp_path, capsys)
+    assert code == 0
+    assert _sch_types(sch) == ["bidirectional", "bidirectional",
+                               "power_in", "power_in"]
+    assert [(u["pin"], u["why"]) for u in payload["not_judged"]] == [
+        ("1", "hidden"), ("2", "hidden")]
+
+
+def test_lib_pin_types_module_supply_not_judged(tmp_path, capsys):
+    # planted (#1494, the Pro Micro and zxdiag's Pico): a module's VCC or 3V3
+    # is its input or its regulator's output, so the name alone does not make
+    # it power_in; its ground and signals are still retyped
+    pins = "\n".join([_pin("1", "VCC", "bidirectional"),
+                      _pin("2", "GND", "bidirectional"),
+                      _pin("3", "D2", "bidirectional")])
+    sch = _two_symbol_sch(tmp_path, "pm-eagle-import:PRO_MICRO", pins)
+    code, payload = run_main(lib_pin_types, ["--lib", str(sch)], tmp_path, capsys)
+    assert code == 0
+    assert _sch_types(sch) == ["bidirectional", "power_in", "passive"]
+    assert payload["not_judged"] == [{
+        "symbol": "pm-eagle-import:PRO_MICRO", "pin": "1", "name": "VCC",
+        "type": "bidirectional", "why": "module supply"}]
+    # by footprint too: a Pico footprint on a plainly named symbol
+    sch2 = _two_symbol_sch(tmp_path, "pm-eagle-import:U1", pins,
+                           footprint="pm-eagle-import:RPI_PICO_W")
+    run_main(lib_pin_types, ["--lib", str(sch2)], tmp_path, capsys, name="fp")
+    assert _sch_types(sch2)[0] == "bidirectional"
+
+
+def test_lib_pin_types_plain_ic_supply_still_judged(tmp_path, capsys):
+    # quiet twin: an IC that is not a module, its library named after a
+    # module's source file, still gets power_in on VCC
+    pins = "\n".join([_pin("1", "VCC", "bidirectional"),
+                      _pin("2", "NANOAMP", "bidirectional")])
+    sch = _two_symbol_sch(tmp_path, "pro-micro-eagle-import:ATMEGA32U4", pins)
+    code, payload = run_main(lib_pin_types, ["--lib", str(sch)], tmp_path, capsys)
+    assert code == 0 and payload["not_judged"] == []
+    assert _sch_types(sch) == ["power_in", "passive"]
+
+
+def test_lib_pin_types_keeps_power_symbols_in_a_library(tmp_path, capsys):
+    lib = tmp_path / "power.kicad_sym"
+    lib.write_text(
+        '(kicad_symbol_lib (version 20211014) (generator test)\n'
+        '  (symbol "+3V3" (power) (property "Reference" "#PWR" (at 0 0 0))\n'
+        '    (symbol "+3V3_0_1"\n' + _pin("1", "+3V3", "power_in") + '))\n'
+        '  (symbol "PWR_FLAG" (property "Reference" "#FLG" (at 0 0 0))\n'
+        '    (symbol "PWR_FLAG_0_1"\n' + _pin("1", "pwr", "power_out") + ')))\n',
+        encoding="utf-8")
+    code, payload = run_main(lib_pin_types, ["--lib", str(lib)], tmp_path, capsys)
+    assert code == 0 and payload["changed"] == 0
+
+
 # ============================================================ live (net) tests
 
 def _skip_if_offline():
@@ -1168,3 +1976,549 @@ def test_net_lib_pull_loads_in_kicad(tmp_path):
     # the pulled footprint is parseable and has copper pads
     fp_file = data["results"][0]["footprints"][0]["file"]
     assert len(fplib.parse_footprint(fp_file).copper_pads) >= 2
+
+
+def _two_rows(tmp_path, half_span: float, per_row: int = 4,
+              pitch: float = 1.27) -> Path:
+    """A SOIC-like footprint: two pad columns at x = +-half_span."""
+    pads = []
+    for i in range(per_row):
+        y = (i - (per_row - 1) / 2) * pitch
+        pads.append(f'  (pad {i + 1} smd rect (at {-half_span} {y:.3f}) '
+                    '(size 1.5 0.6) (layers F.Cu F.Paste F.Mask))')
+        pads.append(f'  (pad {2 * per_row - i} smd rect (at {half_span} '
+                    f'{y:.3f}) (size 1.5 0.6) (layers F.Cu F.Paste F.Mask))')
+    return _mk_fp(tmp_path, pads, name=f"R{int(half_span * 1000)}")
+
+
+def test_fp_verify_flags_a_wrong_row_spacing(tmp_path, capsys):
+    """SOP-20 class miss: rows 6.00 mm apart against a 5.75 mm land passed
+    pad count and pitch - row spacing was never compared."""
+    ds = write_ds(tmp_path, {"land_pattern": {
+        "pad_count": 8, "pitch_mm": 1.27, "row_spacing_mm": 5.75}})
+    bad = _two_rows(tmp_path, 3.0)
+    code, payload = run_main(
+        fp_verify, ["--footprint", str(bad), "--datasheet-json", str(ds),
+                    "--svg", str(tmp_path / "o.svg")], tmp_path, capsys)
+    rows = [v for v in payload["violations"] if v["kind"] == "row_spacing"]
+    assert code == 1 and len(rows) == 1 and rows[0]["severity"] == "error"
+    assert 6.0 in rows[0]["measured_mm"]
+    assert "pad_pitch" not in {v["kind"] for v in payload["violations"]}
+
+    good = _two_rows(tmp_path, 2.875)
+    code, payload = run_main(
+        fp_verify, ["--footprint", str(good), "--datasheet-json", str(ds),
+                    "--svg", str(tmp_path / "o2.svg")], tmp_path, capsys,
+        name="good")
+    assert code == 0
+    assert payload["measured_row_spacing_mm"] == [5.75]
+    assert not [v for v in payload["violations"]
+                if v["kind"].startswith("row_spacing")]
+
+
+def test_fp_verify_row_spacing_on_a_quad_and_unmeasurable(tmp_path, capsys):
+    """A QFP's rows run both ways: either axis matching passes. A SOT-23 has
+    no row pair: the datasheet value is then a warning to check by hand,
+    never a silent pass."""
+    pads, n = [], 1
+    for i in range(4):
+        o = (i - 1.5) * 0.5
+        for at in (f"-4.25 {o}", f"{o} 4.25", f"4.25 {-o}", f"{-o} -4.25"):
+            pads.append(f'  (pad {n} smd rect (at {at}) (size 0.3 1.2) '
+                        '(layers F.Cu F.Paste F.Mask))')
+            n += 1
+    quad = _mk_fp(tmp_path, pads, name="Q")
+    ds = write_ds(tmp_path, {"land_pattern": {"pad_count": 16,
+                                              "row_spacing_mm": 8.5}})
+    code, payload = run_main(
+        fp_verify, ["--footprint", str(quad), "--datasheet-json", str(ds),
+                    "--svg", str(tmp_path / "o.svg")], tmp_path, capsys)
+    assert payload["measured_row_spacing_mm"] == [8.5, 8.5]
+    assert code == 0
+
+    sot = _mk_fp(tmp_path, [
+        '  (pad 1 smd rect (at -1 -0.95) (size 0.6 0.7) (layers F.Cu))',
+        '  (pad 2 smd rect (at -1 0.95) (size 0.6 0.7) (layers F.Cu))',
+        '  (pad 3 smd rect (at 1.2 0) (size 0.6 0.7) (layers F.Cu))'],
+        name="S")
+    ds2 = tmp_path / "sot.json"
+    ds2.write_text(json.dumps({"land_pattern": {"pad_count": 3,
+                                                "row_spacing_mm": 2.2}}),
+                   encoding="utf-8")
+    code, payload = run_main(
+        fp_verify, ["--footprint", str(sot), "--datasheet-json", str(ds2),
+                    "--svg", str(tmp_path / "o3.svg")], tmp_path, capsys,
+        name="sot")
+    un = [v for v in payload["violations"]
+          if v["kind"] == "row_spacing_unmeasured"]
+    assert code == 0 and len(un) == 1 and un[0]["severity"] == "warning"
+
+
+SO8_PINS = {str(i): ((-2.5 if i <= 4 else 2.5),
+                     (-1.905 + 1.27 * (i - 1) if i <= 4 else 1.905 - 1.27 * (i - 5)))
+            for i in range(1, 9)}
+
+
+def _so8_ds(tmp_path, rows=3.85):
+    """The maker's land: rows `rows` apart, not the footprint's 5 mm."""
+    k = rows / 5.0
+    return write_ds(tmp_path, {"mpn": "SO8", "pinout": [
+        {"pin": str(i), "name": f"P{i}", "type": "passive"} for i in range(1, 9)],
+        "land_pattern": {"pad_count": 8, "pin1": "1",
+                         "pads_source": "p.33 example board layout",
+                         "pads": [{"number": n, "at_mm": [x * k, y]}
+                                  for n, (x, y) in SO8_PINS.items()]}})
+
+
+def test_fp_verify_pads_judged_by_nearest_pin_not_tolerance(tmp_path, capsys):
+    ds = _so8_ds(tmp_path)
+    right = _numbered_fp(tmp_path, "SO8", [(n, x, y, 1.5, 0.6)
+                                           for n, (x, y) in SO8_PINS.items()])
+    code, payload = _fpv(tmp_path, capsys, right, ds)
+    assert code == 0, payload["violations"]
+    assert payload["pad_numbering"]["fit"] is True
+    assert payload["coverage"]["pad_numbering"] == "judged"
+    mirror = _numbered_fp(tmp_path, "SO8", [(n, -x, y, 1.5, 0.6)
+                                            for n, (x, y) in SO8_PINS.items()])
+    code, payload = _fpv(tmp_path, capsys, mirror, ds)
+    assert code == 1
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_numbering"]
+    assert v["hint"] == "bottom_view_numbering"
+    assert v["drawing"] == "p.33 example board layout"
+
+
+def test_fp_verify_pads_two_pad_land_and_other_shape_not_judged(tmp_path, capsys):
+    ds = write_ds(tmp_path, {"mpn": "D", "pinout": [], "land_pattern": {
+        "pad_count": 2, "pads": [{"number": "1", "at_mm": [-1.6, 0]},
+                                 {"number": "2", "at_mm": [1.6, 0]}]}})
+    fp = _numbered_fp(tmp_path, "D", [("1", 1.6, 0, 1, 1), ("2", -1.6, 0, 1, 1)])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0 and payload["pad_numbering"] is None
+    assert "mirror" in [n for n in payload["not_judged"]
+                        if n["check"] == "pad_numbering"][0]["why"]
+    # three pads in a line on the drawing, a triangle on the footprint
+    ds = write_ds(tmp_path, {"mpn": "Q", "pinout": [], "land_pattern": {
+        "pad_count": 3, "pads": [{"number": str(i), "at_mm": [i - 2.0, 0]}
+                                 for i in (1, 2, 3)]}})
+    fp = _numbered_fp(tmp_path, "Q", [("1", -0.95, 1, 1, 1), ("2", 0.95, 1, 1, 1),
+                                      ("3", 0, -1, 1, 1)])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0 and payload["coverage"]["pad_numbering"] == "not_judged"
+
+
+def test_fp_verify_pairs_coverage_counts(tmp_path, capsys):
+    ds = _so8_ds(tmp_path)
+    fp = _numbered_fp(tmp_path, "SO8", [(n, x, y, 1.5, 0.6)
+                                        for n, (x, y) in SO8_PINS.items()])
+    (tmp_path / "b").mkdir()
+    bare = write_ds(tmp_path / "b", {"mpn": "B", "pinout": [],
+                                     "land_pattern": {"pad_count": 8, "pin1": "1"}})
+    pairs = tmp_path / "pairs.tsv"
+    pairs.write_text(f"{fp}\t{ds}\n{fp}\t{bare}\n", encoding="utf-8")
+    code, payload = run_main(fp_verify, ["--pairs", str(pairs)], tmp_path, capsys)
+    assert code == 0
+    c = payload["coverage"]["pad_numbering"]
+    # the bare record places no pin, but the SO8's direction is read (#1285)
+    assert (c["judged"], c["not_judged"], payload["pairs"]) == (2, 0, 2)
+    assert payload["errors"] == []
+    # a one-step shift on a judged pair is listed with its kind and message
+    shifted = _numbered_fp(tmp_path / "b", "SO8s", [
+        (str(int(n) % 8 + 1), x, y, 1.5, 0.6) for n, (x, y) in SO8_PINS.items()])
+    pairs.write_text(f"{shifted}\t{ds}\n", encoding="utf-8")
+    code, payload = run_main(fp_verify, ["--pairs", str(pairs)], tmp_path, capsys)
+    assert [e["kind"] for e in payload["errors"]] == ["pad_numbering"]
+    assert code == 1 and payload["errors"][0]["message"]
+
+
+# #1331: pad size axis by axis, and a two-terminal land's gap. The sorted
+# pad_size_mm check passed a pad turned a quarter, and row spacing (centre
+# to centre) never saw the gap that turn moves under the body.
+def _chip_ds(tmp_path, **land):
+    return write_ds(tmp_path, {"mpn": "CHIP", "pinout": [], "land_pattern": {
+        "pad_count": 2, "pin1": "1", **land}})
+
+
+def _chip_fp(tmp_path, along, across, half, name="CHIP"):
+    """Two pads on the x axis at +-half, `along` x `across` mm."""
+    return _numbered_fp(tmp_path, name, [("1", -half, 0, along, across),
+                                         ("2", half, 0, along, across)])
+
+
+def _kinds(payload):
+    return sorted(v["kind"] for v in payload["violations"])
+
+
+def test_fp_verify_turned_chip_pad_fails_on_gap_and_axes(tmp_path, capsys):
+    ds = _chip_ds(tmp_path, pad_length_mm=0.3, pad_width_mm=0.5, gap_mm=0.3,
+                  pad_size_mm=[0.3, 0.5])
+    code, payload = _fpv(tmp_path, capsys, _chip_fp(tmp_path, 0.3, 0.5, 0.3), ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    assert payload["two_terminal_land"]["gap_mm"] == pytest.approx(0.3)
+    assert payload["coverage"]["pad_size"] == payload["coverage"]["land_gap"] == "judged"
+    # the same pads turned a quarter: the sorted size still matches, the
+    # centres don't move, and the gap shrinks to 0.1 mm
+    code, payload = _fpv(tmp_path, capsys, _chip_fp(tmp_path, 0.5, 0.3, 0.3), ds)
+    assert code == 1 and _kinds(payload) == ["land_gap", "no_courtyard", "pad_turned"]
+    gap, = [v for v in payload["violations"] if v["kind"] == "land_gap"]
+    assert gap["measured_mm"] == pytest.approx(0.1)
+    assert gap["expected_mm"] == pytest.approx([0.2, 0.4])
+    assert "bridge" in gap["msg"]
+    turned, = [v for v in payload["violations"] if v["kind"] == "pad_turned"]
+    assert turned["severity"] == "error" and turned["pads"] == ["1", "2"]
+
+
+def test_fp_verify_stock_0201_misses_murata_land_ranges(tmp_path, capsys):
+    """KiCad's C_0201_0603Metric (0.46 x 0.40 pads at +-0.32, a 0.18 mm gap)
+    against Murata GRM033's land, given as ranges."""
+    ds = _chip_ds(tmp_path, gap_mm=[0.2, 0.25], pad_length_mm=[0.2, 0.3],
+                  pad_width_mm=[0.25, 0.35])
+    code, payload = _fpv(tmp_path, capsys, _chip_fp(tmp_path, 0.46, 0.40, 0.32), ds)
+    assert code == 1 and _kinds(payload) == ["land_gap", "no_courtyard", "pad_size"]
+    gap, = [v for v in payload["violations"] if v["kind"] == "land_gap"]
+    assert gap["measured_mm"] == pytest.approx(0.18)
+    assert gap["expected_mm"] == [0.2, 0.25] and "0.2..0.25" in gap["msg"]
+    size, = [v for v in payload["violations"] if v["kind"] == "pad_size"]
+    assert size["severity"] == "warning" and size["pads"] == ["1", "2"]
+    assert size["expected_mm"] == {"length": [0.2, 0.3], "width": [0.25, 0.35]}
+    # the middle of each range passes, and so does the land turned upright
+    code, payload = _fpv(tmp_path, capsys, _chip_fp(tmp_path, 0.25, 0.3, 0.2375), ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    upright = _numbered_fp(tmp_path, "UP", [("1", 0, -0.2375, 0.3, 0.25),
+                                            ("2", 0, 0.2375, 0.3, 0.25)])
+    code, payload = _fpv(tmp_path, capsys, upright, ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    t = payload["two_terminal_land"]
+    assert t["gap_mm"] == pytest.approx(0.225)
+    assert [(p["along_mm"], p["across_mm"]) for p in t["pads"]] == [(0.25, 0.3)] * 2
+
+
+def _so8_sized_ds(tmp_path):
+    return write_ds(tmp_path, {"mpn": "SO8", "pinout": [], "land_pattern": {
+        "pad_count": 8, "pin1": "1", "pad_size_mm": [1.5, 0.6],
+        "pads_source": "p.33 example board layout",
+        "pads": [{"number": n, "at_mm": [x, y], "size_mm": [[1.4, 1.6], 0.6]}
+                 for n, (x, y) in SO8_PINS.items()]}})
+
+
+def test_fp_verify_per_pad_size_in_the_drawings_frame(tmp_path, capsys):
+    ds = _so8_sized_ds(tmp_path)
+    # the footprint turned a quarter against the drawing, pads and all
+    turned_fp = _numbered_fp(tmp_path, "SO8", [(n, -y, x, 0.6, 1.5)
+                                               for n, (x, y) in SO8_PINS.items()])
+    code, payload = _fpv(tmp_path, capsys, turned_fp, ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    f = payload["pad_size_by_axis"]
+    assert f["turn_deg"] in (90, 270) and len(f["pads"]) == 8
+    assert payload["coverage"]["pad_size"] == "judged"
+    # pad 3 alone turned within the footprint: sorted, its size still
+    # matches pad_size_mm, so only the per-pad check sees it
+    pads = [(n, x, y, 0.6 if n == "3" else 1.5, 1.5 if n == "3" else 0.6)
+            for n, (x, y) in SO8_PINS.items()]
+    code, payload = _fpv(tmp_path, capsys, _numbered_fp(tmp_path, "SO8", pads), ds)
+    assert code == 1 and _kinds(payload) == ["no_courtyard", "pad_turned"]
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_turned"]
+    assert v["pads"] == ["3"] and v["drawing"] == "p.33 example board layout"
+    assert "1.4..1.6 x 0.6+-0.1" in v["msg"]
+    # pad 5 too long: a warning, not a turn
+    pads = [(n, x, y, 2.0 if n == "5" else 1.5, 0.6) for n, (x, y) in SO8_PINS.items()]
+    code, payload = _fpv(tmp_path, capsys, _numbered_fp(tmp_path, "SO8", pads), ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard", "pad_size"]
+    v, = [v for v in payload["violations"] if v["kind"] == "pad_size"]
+    assert v["pads"] == ["5"] and v["expected_mm"] == [[[1.4, 1.6], [0.5, 0.7]]]
+
+
+def test_fp_verify_pads_unjudged_by_axis_left_out_of_sorted_size(tmp_path, capsys):
+    """A pad the drawing sizes one by one that can't be judged there (split,
+    custom or at an odd angle) is left out of the sorted pad_size_mm check
+    too: pad_size_mm isn't its size, and a custom pad's size is only its
+    anchor's (a MEMS mic's custom ring pad warned on its 0.3 mm anchor)."""
+    ds = _so8_sized_ds(tmp_path)
+
+    def pads(but):
+        return [f'  (pad "{n}" smd rect (at {x:g} {y:g}) (size 1.5 0.6) '
+                '(layers "F.Cu" "F.Paste" "F.Mask"))'
+                for n, (x, y) in SO8_PINS.items() if n != but]
+
+    # pad 3 custom: a 0.3 mm anchor under a 1.5 x 0.6 polygon
+    x, y = SO8_PINS["3"]
+    fp = _mk_fp(tmp_path, pads("3") + [
+        f'  (pad "3" smd custom (at {x:g} {y:g} 0) (size 0.3 0.3) '
+        '(layers "F.Cu" "F.Paste" "F.Mask")\n'
+        '    (primitives (gr_poly (pts (xy -0.75 -0.3) (xy 0.75 -0.3) (xy 0.75 0.3)'
+        ' (xy -0.75 0.3)) (width 0) (fill yes))))'], "SO8")
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    why, = [n["why"] for n in payload["not_judged"] if n["check"] == "pad_size"]
+    assert why.startswith("pads 3: split in parts, custom-shaped")
+    assert sorted(payload["pad_size_by_axis"]["pads"]) == ["1", "2", "4", "5", "6", "7", "8"]
+    # pad 6 split in two 0.75 mm halves: neither half is pad_size_mm
+    rec = json.loads(ds.read_text(encoding="utf-8"))
+    rec["land_pattern"]["pad_count"] = 9
+    ds = write_ds(tmp_path, rec)
+    x, y = SO8_PINS["6"]
+    fp = _mk_fp(tmp_path, pads("6") + [
+        f'  (pad "6" smd rect (at {x + d:g} {y:g}) (size 0.75 0.6) '
+        '(layers "F.Cu" "F.Paste" "F.Mask"))' for d in (-0.375, 0.375)], "SO8")
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    why, = [n["why"] for n in payload["not_judged"] if n["check"] == "pad_size"]
+    assert why.startswith("pads 6: split in parts")
+
+
+def test_fp_verify_land_size_and_gap_not_judged(tmp_path, capsys):
+    ds = _chip_ds(tmp_path, gap_mm=0.3, pad_length_mm=0.3, pad_width_mm=0.5)
+    # three pads: no two-terminal land to measure
+    fp = _numbered_fp(tmp_path, "Q", [("1", -0.95, 1, 0.6, 0.7), ("2", 0.95, 1, 0.6, 0.7),
+                                      ("3", 0, -1, 0.6, 0.7)])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert payload["coverage"]["land_gap"] == payload["coverage"]["pad_size"] == "not_judged"
+    assert "3 copper pads" in [n for n in payload["not_judged"]
+                               if n["check"] == "land_gap"][0]["why"]
+    assert "land_gap" not in _kinds(payload)
+    # a custom pad has no one length
+    fp = _mk_fp(tmp_path, [
+        '  (pad 1 smd custom (at -0.3 0 0) (size 0.3 0.3) (layers F.Cu F.Mask)\n'
+        '    (primitives (gr_poly (pts (xy -0.15 -0.25) (xy 0.15 -0.25) (xy 0.15 0.25)'
+        ' (xy -0.15 0.25)) (width 0) (fill yes))))',
+        '  (pad 2 smd rect (at 0.3 0) (size 0.3 0.5) (layers F.Cu F.Mask))'])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert payload["coverage"]["land_gap"] == "not_judged"
+    assert payload["two_terminal_land"] is None
+    # a pad at 45 degrees to the line through both
+    fp = _mk_fp(tmp_path, [
+        '  (pad 1 smd rect (at -0.3 0 45) (size 0.3 0.5) (layers F.Cu F.Mask))',
+        '  (pad 2 smd rect (at 0.3 0) (size 0.3 0.5) (layers F.Cu F.Mask))'])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert "odd angle" in [n for n in payload["not_judged"]
+                           if n["check"] == "pad_size"][0]["why"]
+    # nothing stated: not_stated, not judged and not a pass
+    code, payload = _fpv(tmp_path, capsys, _chip_fp(tmp_path, 0.3, 0.5, 0.3),
+                         _chip_ds(tmp_path))
+    assert payload["coverage"]["land_gap"] == payload["coverage"]["pad_size"] == "not_stated"
+    assert payload["two_terminal_land"] is None and payload["pad_size_by_axis"] is None
+
+
+def test_datasheet_schema_land_ranges(tmp_path, capsys):
+    rec = {**CAP_DS, "land_pattern": {**CAP_DS["land_pattern"], "gap_mm": [0.2, 0.25],
+                                      "pad_length_mm": 0.25, "pad_width_mm": [0.25, 0.35]}}
+    code, payload = run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, rec))],
+                             tmp_path, capsys)
+    assert code == 0, payload
+    rec["land_pattern"]["gap_mm"] = [0.2, 0.25, 0.3]
+    code, payload = run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, rec))],
+                             tmp_path, capsys)
+    assert code == 1 and "gap_mm" in " ".join(e["msg"] + str(e.get("path", ""))
+                                              for e in payload["errors"])
+
+
+# #1332: a land exactly at the tolerance passes (float slack), a SOT-23-5's
+# rows of three and two are a row pair, a hole of another kind than the
+# record's one drill_mm is listed rather than failed, and a land_gap finding
+# carries the maker's own gap beside the bound it was judged on.
+def _row_of(tmp_path, xs, name="ROW"):
+    return _numbered_fp(tmp_path, name, [(str(i), x, 0, 0.3, 1.0)
+                                         for i, x in enumerate(xs, 1)])
+
+
+def test_fp_verify_pitch_exactly_at_tolerance_passes(tmp_path, capsys):
+    """0.55 - 0.50 is 0.0500000000000000444 in floats: a bare `> 0.05`
+    called a row exactly 0.05 mm off its pitch a finding."""
+    ds = write_ds(tmp_path, {"mpn": "ROW", "pinout": [], "land_pattern": {
+        "pad_count": 3, "pitch_mm": 0.5, "pin1": "1"}})
+    code, payload = _fpv(tmp_path, capsys, _row_of(tmp_path, [0, 0.55, 1.1]), ds)
+    assert code == 0 and "pad_pitch" not in _kinds(payload), payload["violations"]
+    code, payload = _fpv(tmp_path, capsys, _row_of(tmp_path, [0, 0.56, 1.12]), ds)
+    assert code == 1 and "pad_pitch" in _kinds(payload)
+
+
+SOT23_5 = [(-1.1, -0.95), (-1.1, 0), (-1.1, 0.95), (1.1, 0.95), (1.1, -0.95)]
+
+
+def test_fp_verify_sot23_5_rows_of_three_and_two(tmp_path, capsys):
+    assert sorted(fp_verify._row_spacings(SOT23_5)) == pytest.approx([1.9, 2.2])
+    # a SOT-23's lone pad 3 is no row
+    assert fp_verify._row_spacings([(-1, -0.95), (-1, 0.95), (1.2, 0)]) == []
+    fp = _numbered_fp(tmp_path, "SOT5", [(str(i), x, y, 1.06, 0.65)
+                                         for i, (x, y) in enumerate(SOT23_5, 1)])
+    ds = write_ds(tmp_path, {"mpn": "SOT5", "pinout": [], "land_pattern": {
+        "pad_count": 5, "pin1": "1", "row_spacing_mm": 2.2}})
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0, payload["violations"]
+    assert not [k for k in _kinds(payload) if k.startswith("row_spacing")]
+    assert sorted(payload["measured_row_spacing_mm"]) == pytest.approx([1.9, 2.2])
+
+
+def _usb_a(tmp_path, pin_drills=(0.92,) * 4):
+    """Four 0.92 mm pins and two 2.3 mm shield legs, a USB-A's two kinds."""
+    pads = [f'  (pad {i} thru_hole circle (at {x:g} 0) (size 1.7 1.7) '
+            f'(drill {d:g}) (layers *.Cu *.Mask))'
+            for i, (x, d) in enumerate(zip((-3.5, -1, 1, 3.5), pin_drills), 1)]
+    pads += [f'  (pad {n} thru_hole circle (at {x:g} 2.7) (size 3 3) '
+             '(drill 2.3) (layers *.Cu *.Mask))' for n, x in ((5, -6.57), (6, 6.57))]
+    return _mk_fp(tmp_path, pads, name="USBA")
+
+
+def test_fp_verify_hole_of_another_kind_is_listed_not_failed(tmp_path, capsys):
+    ds = write_ds(tmp_path, {"mpn": "USBA", "pinout": [], "land_pattern": {
+        "pad_count": 6, "pin1": "1", "drill_mm": 0.92}})
+    fp = _usb_a(tmp_path)
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0 and "drill_mismatch" not in _kinds(payload), payload["violations"]
+    nj, = [n for n in payload["not_judged"] if n["check"] == "drill"]
+    assert "pads 5, 6" in nj["why"] and "2.3 mm" in nj["why"]
+    # the coverage report keeps the pair: "drill" is no COVERED check
+    rep = fp_verify.coverage_report([(str(fp), str(ds))], 0.05, 0.1)
+    assert rep["pairs"] == 1 and rep["unreadable"] == [] and rep["errors"] == []
+    # a pin drilled 1.2 mm is the same kind of hole, and wrong
+    code, payload = _fpv(tmp_path, capsys,
+                         _usb_a(tmp_path, (0.92, 1.2, 0.92, 0.92)), ds)
+    assert code == 1
+    bad, = [v for v in payload["violations"] if v["kind"] == "drill_mismatch"]
+    assert bad["measured_mm"] == pytest.approx(1.2)
+
+
+def test_fp_verify_land_gap_carries_the_stated_gap(tmp_path, capsys):
+    fp = _chip_fp(tmp_path, 0.3, 0.5, 0.3)          # a 0.3 mm gap
+    code, payload = _fpv(tmp_path, capsys, fp, _chip_ds(tmp_path, gap_mm=0.8))
+    gap, = [v for v in payload["violations"] if v["kind"] == "land_gap"]
+    assert gap["stated_mm"] == [0.8, 0.8]
+    assert gap["measured_mm"] == pytest.approx(0.3)
+    code, payload = _fpv(tmp_path, capsys, fp, _chip_ds(tmp_path, gap_mm=[0.8, 0.6]))
+    gap, = [v for v in payload["violations"] if v["kind"] == "land_gap"]
+    assert gap["stated_mm"] == [0.6, 0.8]
+
+
+# #1285: what #1286 had that main lacked, ported. A perimeter part's
+# numbering direction when nothing places its pins, numbering: cw_top, the
+# mirrored_footprint and numbers_differ causes, tied pins, and a bad
+# land_pattern.pads entry that warns instead of stopping the run.
+SO8_CW = {n: (x, -y) for n, (x, y) in SO8_PINS.items()}   # bottom-view numbering
+
+
+def _so8_fp(tmp_path, name="SOIC-8_3.9x4.9mm_P1.27mm", pins=SO8_PINS):
+    return _numbered_fp(tmp_path, name, [(n, x, y, 1.5, 0.6)
+                                         for n, (x, y) in pins.items()])
+
+
+def _found(payload, kind=None):
+    """The findings, less the missing courtyard every fixture here has."""
+    return [v for v in payload["violations"] if v["kind"] != "no_courtyard"
+            and (kind is None or v["kind"] == kind)]
+
+
+def _bare_ds(tmp_path, **land):
+    return write_ds(tmp_path, {"mpn": "B", "pinout": [], "land_pattern": {
+        "pad_count": 8, "pin1": "1", **land}})
+
+
+def test_fp_verify_direction_without_record_pads(tmp_path, capsys):
+    ds = _bare_ds(tmp_path)
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path), ds)
+    assert code == 0 and not _found(payload)
+    assert payload["pad_numbering"]["from"] == "direction"
+    assert payload["pad_numbering"]["direction"] == "ccw"
+    assert payload["coverage"]["pad_numbering"] == "judged"
+    # numbered from the bottom view: a warning, since the record says nothing
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path, pins=SO8_CW), ds)
+    v, = _found(payload)
+    assert (code, v["kind"], v["severity"]) == (
+        0, "pad_numbering_direction", "warning")
+    assert "cw_top" in v["msg"]
+    assert payload["pad_numbering"]["hint"] == "bottom_view_numbering"
+
+
+def test_fp_verify_direction_leaves_connectors_and_unknown_alone(tmp_path, capsys):
+    ds = _bare_ds(tmp_path)
+    for name in ("Conn_02x04_P1.27mm", "Mystery8"):
+        code, payload = _fpv(tmp_path, capsys,
+                             _so8_fp(tmp_path, name, SO8_CW), ds)
+        assert code == 0 and not _found(payload), name
+        assert payload["coverage"]["pad_numbering"] == "not_judged", name
+
+
+def test_fp_verify_direction_leaves_through_hole_alone(tmp_path, capsys):
+    ds = _bare_ds(tmp_path)
+    fp = tmp_path / "DIP-8_W7.62mm.kicad_mod"
+    fp.write_text('(footprint "DIP-8_W7.62mm" (layer "F.Cu") (attr through_hole)\n'
+                  + "\n".join(
+                      f'  (pad "{n}" thru_hole circle (at {x:g} {y:g}) '
+                      '(size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask"))'
+                      for n, (x, y) in SO8_CW.items()) + "\n)\n", encoding="utf-8")
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0 and not _found(payload)
+    assert payload["coverage"]["pad_numbering"] == "not_judged"
+
+
+def test_fp_verify_numbering_cw_top(tmp_path, capsys):
+    ds = _bare_ds(tmp_path, numbering="cw_top")
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path, pins=SO8_CW), ds)
+    assert code == 0 and not _found(payload)
+    assert payload["pad_numbering"]["fit"] is True
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path), ds)
+    v, = _found(payload, "pad_numbering")
+    assert (code, v["severity"], v["hint"]) == (1, "error", "numbers_differ")
+    # a numbering that is no choice warns and is read as unstated
+    ds = _bare_ds(tmp_path, numbering="clockwise")
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path), ds)
+    w, = _found(payload, "land_pattern_invalid")
+    assert code == 0 and w["severity"] == "warning"
+    assert payload["pad_numbering"]["from"] == "direction"
+
+
+def test_fp_verify_mirrored_footprint_and_numbers_differ(tmp_path, capsys):
+    # four pads no turn maps onto their mirror image: drawn mirrored,
+    # the pads fit the record only mirrored, not just their numbers
+    ell = {"1": (0, 0), "2": (3, 0), "3": (3, 1), "4": (0, 3)}
+    ds = write_ds(tmp_path, {"mpn": "Q4", "pinout": [], "land_pattern": {
+        "pad_count": 4, "pin1": "1",
+        "pads": [{"number": n, "at_mm": list(xy)} for n, xy in ell.items()]}})
+    fp = _numbered_fp(tmp_path, "Q4", [(n, -x, y, 0.4, 0.4)
+                                       for n, (x, y) in ell.items()])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    v, = _found(payload, "pad_numbering")
+    assert code == 1 and v["hint"] == "mirrored_footprint"
+    assert "fix the record instead" in v["msg"]
+    ds = _so8_ds(tmp_path)
+    # numbers no turn or mirror explains
+    shuffled = dict(zip(SO8_PINS, [SO8_PINS[k] for k in
+                                   ("1", "3", "2", "4", "5", "7", "6", "8")]))
+    fp = _numbered_fp(tmp_path, "SO8x", [(n, x, y, 1.5, 0.6)
+                                         for n, (x, y) in shuffled.items()])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    v, = _found(payload, "pad_numbering")
+    assert code == 1 and v["hint"] == "numbers_differ"
+
+
+@pytest.mark.parametrize("rec_pin,fp_pad,rule", [
+    ("EP", "4", "shared"), ("4", "9", "repeated"), ("4", "", "repeated")])
+def test_fp_verify_tied_pins_warn(tmp_path, capsys, rec_pin, fp_pad, rule):
+    # a small extra land just past pin 4, which the record calls rec_pin and
+    # the footprint numbers fp_pad
+    ds = _so8_ds(tmp_path, rows=5.0)
+    data = json.loads(ds.read_text(encoding="utf-8"))
+    # listed before pin 4's own entry, so a repeated 4 keeps its place
+    data["land_pattern"]["pads"].insert(3, {"number": rec_pin,
+                                            "at_mm": [-2.5, 2.9]})
+    data["land_pattern"]["pad_count"] = 9
+    ds.write_text(json.dumps(data), encoding="utf-8")
+    fp = _numbered_fp(tmp_path, "SO8X", [(n, x, y, 1.5, 0.6)
+                                         for n, (x, y) in SO8_PINS.items()]
+                      + [(fp_pad, -2.5, 2.9, 0.6, 0.6)])
+    code, payload = _fpv(tmp_path, capsys, fp, ds)
+    assert code == 0 and payload["pad_numbering"]["fit"] is True
+    v, = _found(payload, "pad_numbering_tied")
+    assert v["severity"] == "warning" and v["rule"] == rule
+    assert rec_pin in v["msg"]
+
+
+@pytest.mark.parametrize("bad", [{"number": "1"}, {"number": "1", "at_mm": "0,0"},
+                                 {"at_mm": [0, 0]}, "1"])
+def test_fp_verify_bad_record_pad_warns_and_the_rest_runs(tmp_path, capsys, bad):
+    ds = _so8_ds(tmp_path)
+    data = json.loads(ds.read_text(encoding="utf-8"))
+    data["land_pattern"]["pads"][0] = bad
+    ds.write_text(json.dumps(data), encoding="utf-8")
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path, "SO8"), ds)
+    w, = _found(payload, "land_pattern_invalid")
+    assert code == 0 and w["severity"] == "warning"
+    assert payload["pad_numbering"]["fit"] is True

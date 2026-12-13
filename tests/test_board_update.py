@@ -10,6 +10,7 @@ sexpdata surgery on the frozen netlists - nothing extra is committed.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -35,9 +36,10 @@ PD = REPO / "tests" / "fixtures" / "stages" / "pd_trigger"
 PD_PCB = PD / "route" / "pd-trigger.kicad_pcb"
 PD_NET = PD / "pd-trigger.net"
 PD_LIB = PD / "lib"
-# DRC on the routed pd-trigger since KiCad 10.0.5: J1's own pads against its own
-# peg holes, 0.18 and 0.21 mm against the 0.25 mm hole clearance. Vendor geometry.
-USBC_OWN_HOLES = 4
+# DRC on the routed pd-trigger: J1's own pads sit 0.18 and 0.21 mm from its own
+# peg holes (vendor geometry); since #813 the board's .kicad_dru carries the
+# footprint waiver (reference/footprint_waivers.yaml), so none remain.
+USBC_OWN_HOLES = 0
 CARRIER = REPO / "tests" / "fixtures" / "stages" / "lumina_carrier"
 CA_PCB = CARRIER / "routed.kicad_pcb"
 CA_NET = CARRIER / "lumina-carrier.net"
@@ -686,9 +688,8 @@ def test_replace_c2_reaches_drc_zero(tmp_path):
     import kc
     rep = kc.run_drc(env_mod.find_kicad_cli(), pcb, refill=True,
                      save_board=True)
-    # no warnings and nothing but J1's own holes
-    assert {v["check"] for v in rep["violations"]} == {"hole_clearance"}
-    assert all("J1" in v["refs"] for v in rep["violations"])
+    # no warnings, and J1's own holes are waived (#813)
+    assert rep["violations"] == []
     assert rep["counts"]["total"] == USBC_OWN_HOLES
 
 
@@ -912,6 +913,122 @@ def test_noop_apply_short_circuits(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# the symbol's Description / Datasheet win over the library footprint's
+# (#1357: KiCad 10.0.6 parity compares both, an empty one included)
+# ---------------------------------------------------------------------------
+
+LIB_NATIVES = ('\n\t(property "Description" "Murata GRM03 library text")'
+               '\n\t(property "Datasheet" "https://lib.example/ds.pdf")')
+
+
+def _fp_props(pcb: Path, ref: str) -> dict[str, str]:
+    """{property name: value} of REF's footprint in the board file."""
+    tree = sexpdata.loads(pcb.read_text(encoding="utf-8"))
+    for fp in tree[1:]:
+        if _head(fp) != "footprint":
+            continue
+        props = {k[1]: k[2] for k in fp[1:]
+                 if _head(k) == "property" and len(k) > 2}
+        if props.get("Reference") == ref:
+            return props
+    raise AssertionError(f"{ref} not on the board")
+
+
+def _set_natives(tree, ref: str, desc: str | None,
+                 ds: str | None) -> None:
+    """REF's Description/Datasheet as KiCad writes them: a valueless
+    `(field (name "Description"))` when None."""
+    for c in _comps_sec(tree)[1:]:
+        if _head(c) == "comp" and _kidval(c, "ref") == ref:
+            for k in c[1:]:
+                if _head(k) == "fields":
+                    k[:] = [x for x in k if not (
+                        _head(x) == "field" and _kidval(x, "name")
+                        in ("Description", "Datasheet"))]
+                    for name, val in (("Datasheet", ds),
+                                      ("Description", desc)):
+                        f = [S("field"), [S("name"), name]]
+                        if val is not None:
+                            f.append(val)
+                        k.append(f)
+                    return
+    raise AssertionError(f"{ref} not in netlist")
+
+
+def test_parse_netlist_natives_reach_the_plan():
+    """The plan's add entry carries the symbol's Description/Datasheet,
+    an empty one as "" (no toolchain)."""
+    tree = _load_net(PD_NET)
+    _add_comp(tree, "C99", "100nF", "aiee:C0603", {"1": "VBUS", "2": "GND"})
+    _set_natives(tree, "C99", None, "https://sym.example/ds.pdf")
+    import board_init
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as d:
+        comps, _ = board_init.parse_netlist(
+            _dump_net(tree, Path(d) / "m.net"))
+    c99 = {c["ref"]: c for c in comps}["C99"]
+    assert c99["natives"] == {"Description": "",
+                              "Datasheet": "https://sym.example/ds.pdf"}
+    assert "Description" not in c99["fields"]
+
+
+@pytest.mark.smoke
+def test_add_takes_the_symbol_description_not_the_library_one(tmp_path):
+    """Planted: C98's library footprint has a Description and Datasheet,
+    its symbol has neither; the board must carry "" for both, or parity
+    warns footprint_symbol_field_mismatch. Quiet twin in the same run:
+    C99's symbol sets both, and the board keeps the symbol's."""
+    lib = _variant_lib(tmp_path, "C0603_D", "C0603", LIB_NATIVES)
+    pcb = _stage(tmp_path, PD_PCB)
+    tree = _load_net(PD_NET)
+    for ref in ("C98", "C99"):
+        _add_comp(tree, ref, "100nF", "aiee:C0603_D",
+                  {"1": "VBUS", "2": "GND"})
+    _set_natives(tree, "C98", None, None)
+    _set_natives(tree, "C99", "100nF 0201 cap", "https://sym.example/c.pdf")
+    pl = tmp_path / "p.json"
+    pl.write_text(json.dumps({"C98": {"region": [40.0, 40.0, 50.0, 50.0]},
+                              "C99": {"region": [40.0, 40.0, 50.0, 50.0]}}))
+    payload = _run(pcb, _dump_net(tree, tmp_path / "m.net"),
+                   "--placements", str(pl), "--lib", str(lib))
+    assert payload["status"] == "pass"
+    c98, c99 = _fp_props(pcb, "C98"), _fp_props(pcb, "C99")
+    assert c98.get("Description", "") == ""
+    assert c98.get("Datasheet", "") == ""
+    assert c99["Description"] == "100nF 0201 cap"
+    assert c99["Datasheet"] == "https://sym.example/c.pdf"
+    assert c98["LCSC"] == "C14663"  # custom fields as before
+
+
+@pytest.mark.smoke
+def test_swap_new_fp_takes_the_symbol_description(tmp_path):
+    """Planted: C5 swapped onto a library footprint with its own
+    Description; the symbol's empty one wins. A netlist without the
+    fields (hand-written) leaves the library's alone: the quiet twin."""
+    lib = _variant_lib(tmp_path, "C0603_D", "C0603", LIB_NATIVES)
+    tree = _load_net(PD_NET)
+    _set_footprint(tree, "C5", "aiee:C0603_D")
+    _set_natives(tree, "C5", None, None)
+    pcb = _stage(tmp_path, PD_PCB)
+    assert _run(pcb, _dump_net(tree, tmp_path / "m.net"),
+                "--lib", str(lib))["status"] == "pass"
+    assert _fp_props(pcb, "C5").get("Description", "") == ""
+    assert _fp_props(pcb, "C5").get("Datasheet", "") == ""
+
+    tree = _load_net(PD_NET)
+    _set_footprint(tree, "C5", "aiee:C0603_D")
+    _remove_field(tree, "C5", "Description")
+    _remove_field(tree, "C5", "Datasheet")
+    pcb2 = tmp_path / "b2" / PD_PCB.name
+    pcb2.parent.mkdir()
+    pcb2 = _stage(pcb2.parent, PD_PCB)
+    assert _run(pcb2, _dump_net(tree, tmp_path / "m2.net"),
+                "--lib", str(lib))["status"] == "pass"
+    assert _fp_props(pcb2, "C5")["Description"] \
+        == "Murata GRM03 library text"
+
+
+# ---------------------------------------------------------------------------
 # copper-keeping footprint swap (U-ECO: swap_fp.py + rip_ep.py on PR #68)
 # ---------------------------------------------------------------------------
 
@@ -1063,10 +1180,622 @@ def test_swap_dry_run_names_the_clash(tmp_path):
     # the track it lands on, and any other net within its clearance
     assert "/CFG2" in {c["net"] for c in entry["clashes"]}
     assert not {c["net"] for c in entry["clashes"]} & {"GND", "/VDD"}
+    # each says how close and why (#1146); only the new pad 3 is new copper
+    for c in entry["clashes"]:
+        assert {"clearance_mm", "gap_mm", "pad", "rule"} <= set(c), c
+        assert c["gap_mm"] < c["clearance_mm"] and c["pad"] == "3", c
+    assert min(c["gap_mm"] for c in entry["clashes"]
+               if c["net"] == "/CFG2") == 0.0
     payload = _run(pcb, net, "--lib", str(lib), "--dry-run",
                    "--no-keep-copper")
     assert payload["plan"]["swap_new_fp"][0]["keep_copper"] is False
     assert any("--no-keep-copper" in n for n in payload["plan"]["notes"])
+
+
+def _dru_board(tmp_path: Path, name: str, *rules) -> Path:
+    """PD_PCB staged in tmp_path/name, its .kicad_dru given clearance rules
+    (rule name, min mm, condition[, layer])."""
+    (tmp_path / name).mkdir()
+    pcb = _stage(tmp_path / name, PD_PCB)
+    dru = pcb.with_suffix(".kicad_dru")
+    dru.write_text(dru.read_text(encoding="utf-8") + "".join(
+        f'(rule "{r[0]}"\n'
+        + (f"\t(layer {r[3]})\n" if len(r) > 3 else "")
+        + f"\t(constraint clearance (min {r[1]}mm))\n"
+        f'\t(condition "{r[2]}")\n)\n' for r in rules), encoding="utf-8")
+    return pcb
+
+
+def _clash_nets(found) -> set:
+    return {it.net for it, _ in found}
+
+
+def test_swap_clash_weighs_footprint_rules_per_pair(tmp_path):
+    """A .kicad_dru clearance rule held to a footprint counts only where it
+    may hold (#1146): the voice board's package ratings (0.19 mm on J801's
+    pads) ripped copper at every swap on the board. C5's nearest other-net
+    copper is a /CFG2 track 0.19 mm off, clear of the 0.1524 mm floor."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    pads = bg.pads_of(ref="C5")
+    pcb = _dru_board(tmp_path, "far", (
+        "d3_court", 0.5,
+        "A.intersectsCourtyard('D3') && B.intersectsCourtyard('D3')"), (
+        "j1_member", 0.5,
+        "A.memberOfFootprint('J1') && B.memberOfFootprint('J1')"))
+    assert bu.swap_clash_details(bg, "C5", pads, pcb) == []
+    pcb = _dru_board(tmp_path, "r4", (
+        "r4_court", 0.5,
+        "A.intersectsCourtyard('R4') && B.intersectsCourtyard('R4')"))
+    assert bu.swap_clash_details(bg, "C5", pads, pcb) == []
+    # R4 swapped in the same update: its new courtyard is not known yet
+    assert _clash_nets(bu.swap_clash_details(
+        bg, "C5", pads, pcb, pending={"R4"})) == {"/CFG2"}
+    pcb = _dru_board(tmp_path, "c5", (
+        "c5_court", 0.5,
+        "A.intersectsCourtyard('C5') || B.intersectsCourtyard('C5')"))
+    found = bu.swap_clash_details(bg, "C5", pads, pcb)
+    assert _clash_nets(found) == {"/CFG2"}
+    assert all(info["clearance_mm"] == 0.5 and info["rule"]
+               == "rule c5_court" and info["gap_mm"] < 0.5
+               for _, info in found)
+    # the same rule held to B.Cu leaves C5's front pads alone
+    pcb = _dru_board(tmp_path, "c5b", (
+        "c5_back", 0.5,
+        "A.intersectsCourtyard('C5') || B.intersectsCourtyard('C5')",
+        "B.Cu"))
+    assert bu.swap_clash_details(bg, "C5", pads, pcb) == []
+
+
+def _class_board(tmp_path: Path, name: str, **ns) -> Path:
+    """PD_PCB staged in tmp_path/name, its .kicad_pro given an HV class
+    (0.5 mm) and the net_settings keys in ns."""
+    (tmp_path / name).mkdir()
+    pcb = _stage(tmp_path / name, PD_PCB)
+    pro = pcb.with_suffix(".kicad_pro")
+    proj = json.loads(pro.read_text(encoding="utf-8"))
+    proj["net_settings"]["classes"].append(
+        {"name": "HV", "clearance": 0.5, "priority": 2})
+    proj["net_settings"].update(ns)
+    pro.write_text(json.dumps(proj), encoding="utf-8")
+    return pcb
+
+
+def test_swap_clash_reads_netclass_assignments(tmp_path):
+    """#1274: a net the board's netclass_assignments puts in a class keeps
+    that class's clearance at a swap: C5's /CFG2 track, 0.19 mm off, clashes
+    once /CFG2 is assigned to a 0.5 mm class. Net settings that can't be
+    read hold every net to the largest clearance a class sets, never to
+    the floor ("no clearances")."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    pads = bg.pads_of(ref="C5")
+    pcb = _class_board(tmp_path, "none")
+    assert bu.swap_clash_details(bg, "C5", pads, pcb) == []
+    for name, ns in (("str", {"netclass_assignments": {"/CFG2": "HV"}}),
+                     ("list", {"netclass_assignments": {"/CFG2": ["HV"]}})):
+        found = bu.swap_clash_details(
+            bg, "C5", pads, _class_board(tmp_path, name, **ns))
+        assert _clash_nets(found) == {"/CFG2"}, name
+        assert all(info["clearance_mm"] == 0.5 for _, info in found)
+    pcb = _class_board(tmp_path, "unread", netclass_patterns=[
+        {"netclass": "Power", "pattern": "VBUS"}, "/CFG2 -> HV"])
+    found = bu.swap_clash_details(bg, "C5", pads, pcb)
+    assert "/CFG2" in _clash_nets(found)
+    assert all(info["clearance_mm"] == 0.5 for _, info in found
+               if info["gap_mm"] > 0.1524)
+
+
+# #1275: what KiCad 10.0.6's DRC holds C5's pads to, case by case. C5 sits
+# 0.1895 and 0.233 mm from two /CFG2 tracks and 0.54 mm from a /CFG3 one;
+# pad 1 (/VDD) spans x 27.2..28.0, y 30.75..31.65.
+_C5_P1 = '''		(pad "1" smd rect
+			(at -0.7 0)
+			(size 0.8 0.9)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(net "/VDD")
+'''
+_C5_P2 = _C5_P1.replace('"1"', '"2"').replace("-0.7", "0.7") \
+    .replace("/VDD", "GND")
+_C5_AT = '''		(at 28.3 31.2)
+		(descr "100nF (104) ±10% 50V")'''
+_HOLE_VIA = ('\t(via (at 27.6 32.15) (size 0.6) (drill 0.3) '
+             '(layers "F.Cu" "B.Cu") (net "GND") '
+             '(uuid "00000000-0000-0000-0000-00000000c576"))\n')
+
+
+def _drc_rule(name, cons, mm, cond=None, layer=None) -> str:
+    return (f'(rule "{name}"\n' + (f"\t(layer {layer})\n" if layer else "")
+            + f"\t(constraint {cons} (min {mm}mm))\n"
+            + (f'\t(condition "{cond}")\n' if cond else "") + ")\n")
+
+
+_ISO = ("aiee_iso_x_outer", "clearance", 0.5)
+_ISO_AB = "(A.NetName == '/VDD' || A.NetName == 'GND') && (B.NetName == '/CFG2')"
+_ISO_BA = "(A.NetName == '/CFG2') && (B.NetName == '/VDD' || B.NetName == 'GND')"
+_LOCAL01 = {"pad1": "(clearance 0.1)", "pad2": "(clearance 0.1)"}
+_LOCAL03 = {"pad1": "(clearance 0.3)", "pad2": "(clearance 0.3)"}
+
+
+def _hv(net: str, mm: float):
+    def edit(proj):
+        ns = proj["net_settings"]
+        ns["classes"].append(dict(ns["classes"][0], name="HV", clearance=mm,
+                                  priority=0))
+        ns["netclass_patterns"].append({"netclass": "HV", "pattern": net})
+    return edit
+
+
+def _setup(**rules):
+    def edit(proj):
+        proj["board"]["design_settings"]["rules"].update(rules)
+    return edit
+
+
+# name -> (board edits, {(other net, clearance mm, rule)} swap_clash_details
+# finds, whether kicad-cli DRC flags the same other-net pairs)
+_C5_CASES = {
+    "base": ({}, set(), True),
+    # a pad's own clearance, or its footprint's, replaces every netclass,
+    # rule and barrier, up or down; the pad's beats the footprint's
+    "pad03": (_LOCAL03, {("/CFG2", 0.3, "pad clearance")}, True),
+    "fp03": ({"fp": "(clearance 0.3)"},
+             {("/CFG2", 0.3, "pad clearance")}, True),
+    "pad03_rule07": (dict(_LOCAL03, rules=_drc_rule(
+        "cfg3", "clearance", 0.7, "A.NetName == '/CFG3'")),
+        {("/CFG2", 0.3, "pad clearance")}, True),
+    "pad03_class07": (dict(_LOCAL03, pro=_hv("/CFG3", 0.7)),
+                      {("/CFG2", 0.3, "pad clearance")}, True),
+    "rule07": ({"rules": _drc_rule("cfg3", "clearance", 0.7,
+                                   "A.NetName == '/CFG3'")},
+               {("/CFG3", 0.7, "net /CFG3")}, True),
+    "pad01_rule03": (dict(_LOCAL01, rules=_drc_rule(
+        "cfg2", "clearance", 0.3, "A.NetName == '/CFG2'")), set(), True),
+    "fp03_pad01": (dict(_LOCAL01, fp="(clearance 0.3)"), set(), True),
+    "dru25": ({"rules": _drc_rule("f25", "clearance", 0.25)},
+              {("/CFG2", 0.25, "board floor")}, True),
+    "dru25_pad01": (dict(_LOCAL01, rules=_drc_rule("f25", "clearance",
+                                                   0.25)), set(), True),
+    # only the board setup's minimum floors a pad's own clearance
+    "min25_pad01": (dict(_LOCAL01, pro=_setup(min_clearance=0.25)),
+                    {("/CFG2", 0.25, "board minimum")}, True),
+    # physical_clearance holds whatever the pad sets
+    "phys_cfg2": ({"rules": _drc_rule("phys", "physical_clearance", 0.3,
+                                      "A.NetName == '/CFG2'")},
+                  {("/CFG2", 0.3, "rule phys")}, True),
+    "phys_cfg2_pad01": (dict(_LOCAL01, rules=_drc_rule(
+        "phys", "physical_clearance", 0.3, "A.NetName == '/CFG2'")),
+        {("/CFG2", 0.3, "rule phys")}, True),
+    # held to every net; KiCad names one violation per item, here C5's
+    # pads against their own nets' copper, so DRC is not compared
+    "phys03": ({"rules": _drc_rule("phys", "physical_clearance", 0.3)},
+               {("/CFG2", 0.3, "rule phys")}, False),
+    # an isolation barrier, in either A/B order; a pad's own clearance
+    # replaces it
+    "iso": ({"rules": _drc_rule(*_ISO, _ISO_AB, "outer")},
+            {("/CFG2", 0.5, "isolation barrier")}, True),
+    "iso_rev": ({"rules": _drc_rule(*_ISO, _ISO_BA, "outer")},
+                {("/CFG2", 0.5, "isolation barrier")}, True),
+    "iso_pad01": (dict(_LOCAL01, rules=_drc_rule(*_ISO, _ISO_AB, "outer")),
+                  set(), True),
+    # a later, lower rule overrides the barrier in KiCad; the barrier is
+    # still held here (conservative)
+    "iso_rule_lower": ({"rules": _drc_rule(*_ISO, _ISO_AB, "outer")
+                        + _drc_rule("cfg2lo", "clearance", 0.12,
+                                    "A.NetName == '/CFG2'")},
+                       {("/CFG2", 0.5, "isolation barrier")}, False),
+    # a GND via 0.2 mm below pad 1: its drill 0.35 mm off the pad
+    "hole": ({"extra": _HOLE_VIA, "pro": _setup(min_hole_clearance=0.5)},
+             {("GND", 0.5, "board hole clearance")}, True),
+    "hole_ok": ({"extra": _HOLE_VIA, "pro": _setup(min_hole_clearance=0.3)},
+                set(), True),
+    "hole_pad01": ({"extra": _HOLE_VIA, "pad1": "(clearance 0.1)",
+                    "pro": _setup(min_hole_clearance=0.5)},
+                   {("GND", 0.5, "board hole clearance")}, True),
+    "hole_pad03": ({"extra": _HOLE_VIA, "pad1": "(clearance 0.3)",
+                    "pro": _setup(min_hole_clearance=0.1)},
+                   {("GND", 0.3, "pad clearance"),
+                    ("/CFG2", 0.3, "pad clearance")}, True),
+    "hole_rule": ({"extra": _HOLE_VIA, "pro": _setup(min_hole_clearance=0.1),
+                   "rules": _drc_rule("hc", "hole_clearance", 0.5,
+                                      "A.NetName == 'GND'")},
+                  {("GND", 0.5, "rule hc")}, True),
+}
+
+
+def _c5_case(tmp_path: Path, name: str, pad1="", pad2="", fp="", rules="",
+             pro=None, extra="") -> Path:
+    """PD_PCB staged in tmp_path/name with C5's pads given text pad1 and
+    pad2, its footprint fp, the .kicad_dru rules, the .kicad_pro edited
+    by pro, and extra items on the board."""
+    (tmp_path / name).mkdir()
+    pcb = _stage(tmp_path / name, PD_PCB)
+    t = pcb.read_text(encoding="utf-8")
+    assert _C5_P1 in t and _C5_P2 in t and _C5_AT in t
+    if pad1:
+        t = t.replace(_C5_P1, _C5_P1 + f"\t\t\t{pad1}\n")
+    if pad2:
+        t = t.replace(_C5_P2, _C5_P2 + f"\t\t\t{pad2}\n")
+    if fp:
+        t = t.replace(_C5_AT, _C5_AT + f"\n\t\t{fp}")
+    if extra:
+        i = t.rstrip().rfind(")")
+        t = t[:i] + extra + t[i:]
+    pcb.write_text(t, encoding="utf-8")
+    dru = pcb.with_suffix(".kicad_dru")
+    dru.write_text(dru.read_text(encoding="utf-8") + rules, encoding="utf-8")
+    if pro:
+        p = pcb.with_suffix(".kicad_pro")
+        proj = json.loads(p.read_text(encoding="utf-8"))
+        pro(proj)
+        p.write_text(json.dumps(proj), encoding="utf-8")
+    return pcb
+
+
+def _c5_found(pcb: Path) -> set:
+    bg = geom.BoardGeom.from_file(pcb)
+    found = bu.swap_clash_details(bg, "C5", bg.pads_of(ref="C5"), pcb)
+    for _, info in found:
+        assert info["gap_mm"] < info["clearance_mm"], info
+    return {(it.net, info["clearance_mm"], info["rule"]) for it, info in found}
+
+
+def test_pad_clearance_read():
+    """geom.Pad.clearance: the pad's own (clearance), else its
+    footprint's, else None."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    assert {p.clearance for p in bg.pads_of(ref="C5")} == {None}
+
+
+@pytest.mark.parametrize("name", sorted(_C5_CASES))
+def test_swap_clash_holds_what_kicad_holds(tmp_path, name):
+    """#1275: a pad's or footprint's own clearance, physical_clearance,
+    hole clearance and isolation barriers, each as KiCad 10.0.6's DRC
+    holds C5's pads to them (test_swap_clash_matches_kicad_drc checks
+    the cases against kicad-cli)."""
+    edits, want, _ = _C5_CASES[name]
+    pcb = _c5_case(tmp_path, name, **edits)
+    if "pad1" in edits or "fp" in edits:
+        own = {p.number: p.clearance
+               for p in geom.BoardGeom.from_file(pcb).pads_of(ref="C5")}
+        assert own["1"] == float(
+            (edits.get("pad1") or edits["fp"]).split()[1].rstrip(")"))
+    assert _c5_found(pcb) == want
+
+
+def test_swap_clash_old_pad_with_another_own_clearance(tmp_path):
+    """The copper an old pad held is left alone only where it set the same
+    own clearance as the new pad: a swap that gives C5's pads 0.3 mm still
+    rips the /CFG2 track 0.19 mm off, and one that keeps 0.3 mm does not."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    old = bg.pads_of(ref="C5")
+    new = [dataclasses.replace(p, clearance=0.3) for p in old]
+    found = bu.swap_clash_details(bg, "C5", new, PD_PCB, old_pads=old)
+    assert {(it.net, info["rule"]) for it, info in found} \
+        == {("/CFG2", "pad clearance")}
+    assert bu.swap_clash_details(bg, "C5", new, PD_PCB, old_pads=new) == []
+
+
+@pytest.mark.smoke
+def test_swap_clash_matches_kicad_drc(tmp_path):
+    """The _C5_CASES kicad-cli DRC agrees on: the other nets it flags
+    against C5's pads, at the clearance it names, are what
+    swap_clash_details finds."""
+    import re
+
+    import env
+    cli = env.find_kicad_cli()
+    if cli is None:
+        pytest.skip("kicad-cli not installed")
+    item = re.compile(r"^(Pad \S+|Track|Via) \[([^\]]*)\]( of C5)?")
+    for name, (edits, want, compare) in sorted(_C5_CASES.items()):
+        if not compare:
+            continue
+        pcb = _c5_case(tmp_path, name, **edits)
+        out = pcb.with_suffix(".json")
+        subprocess.run([str(cli), "pcb", "drc", "--format", "json",
+                        "--severity-all", "--all-track-errors", "-o",
+                        str(out), str(pcb)],
+                       check=True, capture_output=True, timeout=300)
+        flagged = set()
+        for v in json.loads(out.read_text())["violations"]:
+            if v["type"] not in ("clearance", "hole_clearance"):
+                continue
+            ms = [item.match(i["description"]) for i in v["items"]]
+            if None in ms or len(ms) != 2 or \
+                    [bool(m[3]) for m in ms].count(True) != 1:
+                continue
+            pad, other = sorted(ms, key=lambda m: not m[3])
+            if pad[2] != other[2]:
+                mm = re.search(r"clearance ([\d.]+) mm", v["description"])
+                flagged.add((other[2], float(mm[1])))
+        assert flagged == {(n, c) for n, c, _ in want}, name
+
+
+def test_swap_clash_leaves_copper_the_old_pad_held(tmp_path):
+    """Copper the board already held as close to the old pad is not the
+    swap's to rip (#1146); a new pad's own clash still is."""
+    from shapely.geometry import Point
+    from shapely.ops import nearest_points
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    old = bg.pads_of(ref="C5")
+    pcb = _dru_board(tmp_path, "m", (
+        "c5_member", 0.5,
+        "A.memberOfFootprint('C5') || B.memberOfFootprint('C5')"))
+    assert _clash_nets(bu.swap_clash_details(bg, "C5", old, pcb)) \
+        == {"/CFG2"}
+    assert bu.swap_clash_details(bg, "C5", old, pcb, old_pads=old) == []
+    smaller = [dataclasses.replace(p, size=(p.size[0] - 0.2,
+                                            p.size[1] - 0.2)) for p in old]
+    assert bu.swap_clash_details(bg, "C5", smaller, pcb,
+                                 old_pads=old) == []
+    # a third (GND) pad on the nearest /CFG2 track
+    c = Point(placelib.PlaceModel(PD_PCB).footprints["C5"].pos)
+    t = min(bg.tracks_of(net="/CFG2"), key=lambda t: t.shape.distance(c))
+    q = nearest_points(t.shape, c)[0]
+    pad3 = dataclasses.replace(old[0], number="3", net="GND", shape="rect",
+                               size=(0.3, 0.3), center=(q.x, q.y),
+                               angle=0.0, rratio=0.0)
+    found = bu.swap_clash_details(bg, "C5", old + [pad3], pcb, old_pads=old)
+    assert found and {info["pad"] for _, info in found} == {"3"}
+    assert min(info["gap_mm"] for it, info in found
+               if it.net == "/CFG2") == 0.0
+    # swap_clashes: the same items, without the detail
+    assert bu.swap_clashes(bg, "C5", old + [pad3], pcb, old_pads=old) \
+        == [it for it, _ in found]
+
+
+def _c5_spot() -> dict:
+    fp = placelib.PlaceModel(PD_PCB).footprints["C5"]
+    return {"x": fp.pos[0], "y": fp.pos[1], "deg": fp.angle, "side": fp.side}
+
+
+def _c0603_court(tmp_path: Path, name: str, grow: bool = False,
+                 extra: str = "") -> Path:
+    """The .kicad_mod of aiee:<name>: C0603 with `extra` text, its F.CrtYd
+    outline (+-0.8 x +-0.4 mm) grown to +-1.5 x +-0.75 mm when grow."""
+    lib = _variant_lib(tmp_path, name, "C0603", extra)
+    mod = lib / "aiee.pretty" / f"{name}.kicad_mod"
+    if grow:
+        mod.write_text("".join(
+            ln.replace("0.80", "1.50").replace("0.40", "0.75")
+            if "F.CrtYd" in ln else ln
+            for ln in mod.read_text().splitlines(True)))
+    return mod
+
+
+def _dru_text_board(tmp_path: Path, name: str, text: str) -> Path:
+    """PD_PCB staged in tmp_path/name, `text` added to its .kicad_dru."""
+    (tmp_path / name).mkdir()
+    pcb = _stage(tmp_path / name, PD_PCB)
+    dru = pcb.with_suffix(".kicad_dru")
+    dru.write_text(dru.read_text(encoding="utf-8") + text, encoding="utf-8")
+    return pcb
+
+
+def _grown(pads: list) -> list:
+    """C5's pads at 0.83 x 0.93 mm: pad 2 comes 0.1683 mm from the /CFG2
+    track the 0.8 x 0.9 mm pad clears by 0.1895 mm."""
+    return [dataclasses.replace(p, size=(0.83, 0.93)) for p in pads]
+
+
+def test_swap_clash_reads_the_new_footprint(tmp_path):
+    """A footprint test reads the swapped part as the update leaves it
+    (#1163): its new library id and courtyard. The same pads in a library
+    a 0.5 mm rule names, or under a courtyard grown over the /CFG2 tracks,
+    need copper the old pad never did; a courtyard that cannot be read may
+    hold. KiCad's DRC agrees on each board (two /CFG2 tracks, 0.233 and
+    0.1895 mm off)."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    old = bg.pads_of(ref="C5")
+    spot = _c5_spot()
+    c0603 = PD_LIB / "aiee.pretty" / "C0603.kicad_mod"
+
+    def clash(pcb, fpid, mod):
+        return bu.swap_clash_details(
+            bg, "C5", old, pcb, old_pads=old,
+            new_fps={"C5": bu._placed_footprint("C5", fpid, mod, spot)})
+
+    pcb = _dru_board(tmp_path, "hv", (
+        "hv_member", 0.5, "A.memberOfFootprint('HV:*')"))
+    found = clash(pcb, "HV:C0603", c0603)
+    assert len(found) == 2 and _clash_nets(found) == {"/CFG2"}
+    assert {info["rule"] for _, info in found} == {"rule hv_member"}
+    assert clash(pcb, "aiee:C0603", c0603) == []
+    pcb = _dru_board(tmp_path, "court", (
+        "c5_court", 0.5,
+        "A.intersectsCourtyard('C5') && B.intersectsCourtyard('C5') "
+        "&& A.Type != 'Zone' && B.Type != 'Zone'"))
+    assert clash(pcb, "aiee:C0603", c0603) == []
+    grown = _c0603_court(tmp_path, "C0603_G", grow=True)
+    found = clash(pcb, "aiee:C0603_G", grown)
+    assert len(found) == 2 and _clash_nets(found) == {"/CFG2"}
+    # a courtyard line that does not close into the outline
+    odd = _c0603_court(tmp_path, "C0603_O", extra=(
+        "\n\t(fp_line (start 0.80 0.40) (end 1.20 0.80) (layer F.CrtYd) "
+        "(width 0.05))"))
+    assert _clash_nets(clash(pcb, "aiee:C0603_O", odd)) == {"/CFG2"}
+
+
+def test_swap_clash_reads_far_side_courtyards(tmp_path):
+    """A courtyard test reads both sides' courtyards, as KiCad does
+    (#1163): R4, a front part, carries a back courtyard over the /CFG2
+    track by C5's pad 2, so a 0.18 mm rule held to R4's courtyard holds
+    there, and not once the update deletes R4."""
+    pcb = _dru_board(tmp_path, "far", (
+        "r4_court", 0.18, "A.intersectsCourtyard('R4')"))
+    bg = geom.BoardGeom.from_file(pcb)
+    old = bg.pads_of(ref="C5")
+    assert bu.swap_clash_details(bg, "C5", _grown(old), pcb,
+                                 old_pads=old) == []
+    s = pcb.read_text(encoding="utf-8")
+    j = s.index("\n\t)\n", s.index('"Reference" "R4"')) + 1
+    pcb.write_text(s[:j] + (
+        '\t\t(fp_rect (start -3.2 -2.1) (end -2.6 -1.4) (stroke (width '
+        '0.05) (type solid)) (fill no) (layer "B.CrtYd"))\n') + s[j:],
+        encoding="utf-8")
+    found = bu.swap_clash_details(bg, "C5", _grown(old), pcb, old_pads=old)
+    assert [(it.net, info["pad"], info["clearance_mm"], info["gap_mm"],
+             info["rule"]) for it, info in found] \
+        == [("/CFG2", "2", 0.18, 0.1683, "rule r4_court")]
+    assert bu.swap_clash_details(bg, "C5", _grown(old), pcb, old_pads=old,
+                                 gone={"R4"}) == []
+
+
+def test_swap_clash_reads_one_line_rules(tmp_path):
+    """A rule written on one line is read as itself (#1163): one with no
+    condition raises the board floor, and one held to J1 neither lends its
+    condition to the rule after it nor sets the floor."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    old = bg.pads_of(ref="C5")
+    for name, text in (
+            ("floor_first",
+             '(rule "oneline_floor" (constraint clearance (min 0.18mm)))\n'
+             '(rule "j1_keepout"\n\t(constraint clearance (min 0.16mm))\n'
+             "\t(condition \"A.memberOfFootprint('J1')\")\n)\n"),
+            ("j1_first",
+             "(rule \"j1_hv\" (condition \"A.memberOfFootprint('J1')\") "
+             "(constraint clearance (min 0.5mm)))\n"
+             '(rule "board_floor_018"\n'
+             "\t(constraint clearance (min 0.18mm))\n)\n")):
+        pcb = _dru_text_board(tmp_path, name, text)
+        assert bu.swap_clash_details(bg, "C5", old, pcb, old_pads=old) == []
+        found = bu.swap_clash_details(bg, "C5", _grown(old), pcb,
+                                      old_pads=old)
+        assert [(it.net, info["pad"], info["clearance_mm"], info["rule"])
+                for it, info in found] \
+            == [("/CFG2", "2", 0.18, "board floor")], name
+
+
+def test_swap_clash_parts_without_a_known_footprint(tmp_path):
+    """A courtyard test of a part the update adds or swaps with no footprint
+    given, or of a reference two footprints carry, cannot be answered and
+    counts as holding (#1163); one given its footprint is read."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    old = bg.pads_of(ref="C5")
+    r4 = placelib.PlaceModel(PD_PCB).footprints["R4"]
+    pcb = _dru_board(tmp_path, "two", (
+        "r4_court", 0.5,
+        "A.intersectsCourtyard('R4') && B.intersectsCourtyard('R4')"), (
+        "d3_court", 0.5,
+        "A.intersectsCourtyard('D3') && B.intersectsCourtyard('D3')"))
+    assert bu.swap_clash_details(bg, "C5", old, pcb, pending={"R4"},
+                                 new_fps={"R4": r4}) == []
+    found = bu.swap_clash_details(bg, "C5", old, pcb, pending={"R4", "D3"},
+                                  new_fps={"R4": r4})
+    assert _clash_nets(found) == {"/CFG2"}
+    assert {info["rule"] for _, info in found} == {"rule d3_court"}
+    # R3 renamed R4: KiCad's test reads both footprints
+    s = pcb.read_text(encoding="utf-8")
+    assert s.count('"Reference" "R3"') == 1
+    pcb.write_text(s.replace('"Reference" "R3"', '"Reference" "R4"'),
+                   encoding="utf-8")
+    found = bu.swap_clash_details(bg, "C5", old, pcb)
+    assert _clash_nets(found) == {"/CFG2"}
+    assert {info["rule"] for _, info in found} == {"rule r4_court"}
+
+
+def test_swap_clash_loads_footprints_only_for_a_rule_that_reads_them(
+        tmp_path):
+    """model and new_fps may be given as functions, each called once and
+    only when a rule's footprint test first needs a part (#1163): with no
+    such rule, part_repair loads no board model."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    old = bg.pads_of(ref="C5")
+    r4 = placelib.PlaceModel(PD_PCB).footprints["R4"]
+    calls: list = []
+
+    def model():
+        calls.append("model")
+        return placelib.PlaceModel(PD_PCB)
+
+    def new_fps():
+        calls.append("new_fps")
+        return {"R4": r4}
+
+    kw = {"model": model, "pending": {"R4", "D3"}, "new_fps": new_fps}
+    assert bu.swap_clash_details(bg, "C5", old, PD_PCB, **kw) == []
+    assert calls == []
+    pcb = _dru_board(tmp_path, "two", (
+        "r4_court", 0.5,
+        "A.intersectsCourtyard('R4') && B.intersectsCourtyard('R4')"), (
+        "d3_court", 0.5,
+        "A.intersectsCourtyard('D3') && B.intersectsCourtyard('D3')"))
+    found = bu.swap_clash_details(bg, "C5", old, pcb, **kw)
+    assert sorted(calls) == ["model", "new_fps"]
+    # R4 read from new_fps: only D3, with no footprint, may hold
+    assert {info["rule"] for _, info in found} == {"rule d3_court"}
+
+
+def test_swap_clash_reads_net_tests_per_pair(tmp_path):
+    """A NetName test is read per pair as KiCad reads it (#1163): case
+    aside, and inside an || with a footprint test. A NetClass rule raises
+    the floor; copper the old pad held as close stays, and is reported in
+    kept."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    old = bg.pads_of(ref="C5")
+    for name, cond in (("or", "A.NetName == 'VBUS' || "
+                              "A.memberOfFootprint('C5')"),
+                       ("case", "A.NetName == '/cfg2'")):
+        pcb = _dru_board(tmp_path, name, (name, 0.5, cond))
+        found = bu.swap_clash_details(bg, "C5", old, pcb)
+        assert _clash_nets(found) == {"/CFG2"}, name
+        assert {info["rule"] for _, info in found} == {f"rule {name}"}, name
+    pcb = _dru_board(tmp_path, "class", (
+        "default_class", 0.5, "A.NetClass == 'Default'"))
+    kept: list = []
+    assert bu.swap_clash_details(bg, "C5", old, pcb, old_pads=old,
+                                 kept=kept) == []
+    assert _clash_nets(kept) == {"/CFG2"}
+    assert {(info["rule"], info["clearance_mm"]) for _, info in kept} \
+        == {("board floor", 0.5)}
+    assert _clash_nets(bu.swap_clash_details(bg, "C5", old, pcb)) \
+        == {"/CFG2"}
+
+
+def test_swap_clash_old_pad_on_an_open_net(tmp_path):
+    """An open pad's net name churns (_nets_equal): the old pad on its
+    unconnected-* net and the new one with no net are one net, so copper
+    the old pad held as close stays (#1163), unless a rule that reads the
+    name answers otherwise for the two."""
+    bg = geom.BoardGeom.from_file(PD_PCB)
+    pads = bg.pads_of(ref="C5")
+    old = [dataclasses.replace(p, net="unconnected-(C5-Pad1)")
+           if p.number == "1" else p for p in pads]
+    new = [dataclasses.replace(p, net=None) if p.number == "1" else p
+           for p in pads]
+    kept: list = []
+    assert bu.swap_clash_details(bg, "C5", new, PD_PCB, old_pads=old,
+                                 kept=kept) == []
+    assert _clash_nets(kept) == {"/VDD"}
+    pcb = _dru_board(tmp_path, "open", (
+        "open_c5", 0.5, "A.NetName == 'unconnected-(C5-Pad1)'"))
+    found = bu.swap_clash_details(bg, "C5", new, pcb, old_pads=old)
+    assert _clash_nets(found) == {"/VDD"}
+    assert {info["rule"] for _, info in found} == {"board floor"}
+
+
+def test_swap_dry_run_notes_kept_copper(tmp_path):
+    """The dry run says which other-net copper a kept swap leaves closer
+    than the clearance because the old pad already came as close."""
+    lib, net = _swap_c5(tmp_path)
+    pcb = _dru_board(tmp_path, "k", (
+        "default_class", 0.5, "A.NetClass == 'Default'"))
+    payload = _run(pcb, net, "--lib", str(lib), "--dry-run")
+    entry = payload["plan"]["swap_new_fp"][0]
+    assert entry["ref"] == "C5" and entry["keep_copper"] is True
+    assert entry["clashes"] == []
+    assert any(n.startswith("C5: kept 2 track(s)/via(s) of other nets "
+                            "(/CFG2)") for n in payload["plan"]["notes"])
+
+
+def test_rule_layer_ok():
+    ok = bu._rule_layer_ok
+    assert ok(None, "In2.Cu") and ok("outer", "B.Cu")
+    assert not ok("outer", "In1.Cu")
+    assert ok("inner", "In12.Cu") and not ok("inner", "F.Cu")
+    assert ok("F.Cu", "F.Cu") and not ok("F.Cu", "B.Cu")
+    assert not ok("In1.Cu", "In2.Cu")
+    # a name it does not read takes in every layer: the stricter reading
+    assert ok("F.Silkscreen", "F.Cu") and ok("Edge.Cuts", "In1.Cu")
 
 
 @pytest.mark.smoke

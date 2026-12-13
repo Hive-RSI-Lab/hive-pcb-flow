@@ -111,6 +111,76 @@ def test_rules_come_from_the_board(tmp_path):
     assert rules.clr("SIG", "GND") == 0.15 + rules.margin
 
 
+VIA_DRU = """(version 1)
+(rule "aiee_via_drill_floor"
+	(constraint hole_size (min 0.1270mm))
+	(condition "A.Type == 'via'")
+)
+(rule "aiee_via_diameter_floor"
+	(constraint via_diameter (min 0.2540mm))
+	(condition "A.Type == 'via'")
+)
+"""
+ANNULAR_DRU = VIA_DRU + """(rule "aiee_annular_floor"
+	(constraint annular_width (min 0.0635mm))
+	(condition "A.Type == 'via'")
+)
+"""
+
+
+def _via_floor(tmp_path, dru, pro_annular=None):
+    pcb = _board(tmp_path, _pad("U1", 5, 15, "SIG"), dru=dru)
+    rules = {"min_via_diameter": 0.254, "min_through_hole_diameter": 0.127}
+    if pro_annular is not None:
+        rules["min_via_annular_width"] = pro_annular
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps(
+        {"board": {"design_settings": {"rules": rules}}}), encoding="utf-8")
+    return rf.board_rules(pcb, geom.BoardGeom.from_file(pcb)).via_floor
+
+
+def test_via_floor_reads_the_projects_annular_ring(tmp_path):
+    """#981: the .kicad_pro's 0.0635 mm ring lets the 0.127 drill take a
+    0.254 via; the stock 0.1 mm ring sized it 0.327 and left balls out."""
+    assert _via_floor(tmp_path, VIA_DRU, pro_annular=0.0635) == (0.254, 0.127)
+    # neither file sets a ring: KiCad's 0.1 mm stock one
+    assert _via_floor(tmp_path, VIA_DRU) == (0.327, 0.127)
+    # a ring wider than the floor via's sizes it up
+    assert _via_floor(tmp_path, VIA_DRU, pro_annular=0.1) == (0.327, 0.127)
+
+
+def test_via_floor_reads_a_via_only_dru_rule(tmp_path):
+    """#981: rules_gen writes the fab's via floors on `A.Type == 'via'`;
+    they are board floors, not conditioned rules to skip."""
+    assert _via_floor(tmp_path, ANNULAR_DRU) == (0.254, 0.127)
+    # the DRU's ring wins over a narrower one in the project
+    wide = ANNULAR_DRU.replace("0.0635mm", "0.1000mm")
+    assert _via_floor(tmp_path, wide, pro_annular=0.0635) == (0.327, 0.127)
+    # a ring on some vias only is not a board floor: the project's holds
+    some = VIA_DRU + """(rule "aiee_annular_X"
+	(constraint annular_width (min 0.1000mm))
+	(condition "A.Type == 'via' && A.NetName == 'X'")
+)
+"""
+    assert _via_floor(tmp_path, some, pro_annular=0.0635) == (0.254, 0.127)
+
+def test_via_floor_pairs_the_project_via_with_the_dru_drill(tmp_path):
+    """oasis: a 0.4 min via over a 0.508 .kicad_pro drill, and a DRU hole
+    floor of 0.2. grading_floors grows its via to 0.708 around the 0.508
+    drill; the floor here pairs a via with the DRU's 0.2 drill, so it starts
+    from the project's 0.4 (0.2 + 2 * 0.1 = 0.4 passes), not 0.708."""
+    dru = """(version 1)
+(rule "Hole diameter"
+	(constraint hole_size (min 0.2mm))
+)
+"""
+    pcb = _board(tmp_path, _pad("U1", 5, 15, "SIG"), dru=dru)
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps({"board": {
+        "design_settings": {"rules": {
+            "min_via_diameter": 0.4, "min_through_hole_diameter": 0.508,
+            "min_via_annular_width": 0.1}}}}), encoding="utf-8")
+    assert rf.board_rules(pcb, geom.BoardGeom.from_file(pcb)).via_floor \
+        == (0.4, 0.2)
+
 # ----------------------------------------------------------------- routes
 
 def test_routes_around_a_wall_on_one_layer(tmp_path):
@@ -213,6 +283,105 @@ def test_via_in_pad_refs_take_a_via_in_their_pads(tmp_path):
     for x, y in vias:
         if abs(x - 25) < 5:
             assert max(abs(x - 25) - 1.0, abs(y - 15) - 1.0) >= keep - 0.05
+
+
+def _mpad(ref, x, y, net, size, margin=None):
+    m = f" (solder_mask_margin {margin})" if margin is not None else ""
+    return (f'  (footprint "t:{ref}" (layer "F.Cu") (at {x} {y})\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+            f'    (pad "1" smd rect (at 0 0) (size {size} {size})'
+            f' (layers "F.Cu" "F.Mask") (net "{net}"){m}))\n')
+
+
+def _ringed(tmp_path, margin=None, setup="(setup)"):
+    """U1 walled in on F.Cu by a +3V3 ring 0.4 mm off its 2 mm pad: the
+    route has to drop to B.Cu close beside both pads."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    body = _mpad("U1", 5, 15, "SIG", 2.0, margin) \
+        + _mpad("U2", 25, 15, "SIG", 2.0, margin)
+    ring = [(2.6, 12.6), (7.4, 12.6), (7.4, 17.4), (2.6, 17.4), (2.6, 12.6)]
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
+        body += _seg(x1, y1, x2, y2, 0.25, "F.Cu", "+3V3")
+    pcb = _board(tmp_path, body)
+    if setup != "(setup)":
+        pcb.write_text(pcb.read_text("utf-8").replace("(setup)", setup, 1),
+                       encoding="utf-8")
+    rules, jobs = _plan(pcb, [_pair("SIG", (5, 15), (25, 15))])
+    job = jobs[0]
+    assert job["status"] == "routed", job
+    vias = [op for op in job["ops"] if op["op"] == "add_via"]
+    text = pcb.read_text("utf-8").rstrip()[:-1]
+    for v in vias:
+        text += (f'  (via (at {v["at"][0]} {v["at"][1]}) (size {v["size"]})'
+                 f' (drill {v["drill"]}) (layers "F.Cu" "B.Cu")'
+                 f' (net "SIG"))\n')
+    pcb.write_text(text + ")\n", encoding="utf-8")
+    import check_wicking
+    vios, _ = check_wicking.check(pcb)
+    return rules, vias, vios
+
+
+def test_a_via_keeps_its_hole_out_of_a_pad_mask_opening(tmp_path):
+    """#636: route_finish kept a via 0.1 mm off its own net's pad copper,
+    but a pad whose mask opens 0.2 mm wider than its copper then held the
+    via's hole in the opening (check_wicking wick_via_in_pad, as on
+    twin-side). Planted: margin 0.2, the via moves out and the check is
+    quiet. Twin: no margin, the via sits where it always did."""
+    rules, vias, vios = _ringed(tmp_path / "m", margin=0.2)
+    assert vios == [], vios
+    assert rules.pad_via_keep("U2", "1", 0.3, 0.3) == pytest.approx(0.45)
+    near2 = max(v["at"][0] for v in vias)
+    assert 24.0 - near2 >= 0.45 - 0.05
+    rules0, vias0, vios0 = _ringed(tmp_path / "q")
+    assert vios0 == []
+    assert rules0.mask is None          # nothing to read: the fast path
+    assert rules0.pad_via_keep("U2", "1", 0.3, 0.3) == pytest.approx(0.25)
+    assert max(v["at"][0] for v in vias0) > near2
+
+
+def test_an_untented_via_keeps_a_mask_dam_from_a_pad(tmp_path):
+    """#636: with vias untented, the via's own opening must keep a full
+    dam from the pad's (wick_via_mask_web). Planted: untented, the keep
+    grows to the via's ring plus the dam, and the check is quiet. Twin:
+    the same board tented keeps the plain hole keep."""
+    open_ = "(setup (tenting (front no) (back no)))"
+    rules, vias, vios = _ringed(tmp_path / "u", setup=open_)
+    assert vios == [], vios
+    assert rules.mask["open"] == {"F": True, "B": True}
+    keep = rules.pad_via_keep("U2", "1", 0.3, 0.3)
+    assert keep > 0.3
+    rules_t, _, vios_t = _ringed(
+        tmp_path / "t", setup="(setup (tenting (front yes) (back yes)))")
+    assert vios_t == []
+    assert rules_t.pad_via_keep("U2", "1", 0.3, 0.3) == pytest.approx(0.25)
+
+
+def test_a_route_that_needs_a_via_in_a_pad_names_the_pad(tmp_path):
+    """#636: a route that only goes through with a via in a pad fails, as
+    #912 has it (via-in-pad is a paid fab option), but says which pad and
+    how to allow it. Twin: a net walled in on both layers fails with no
+    pad named."""
+    body = _pad("U1", 5, 15, "SIG", size=2.0) + _pad("U2", 25, 15, "SIG",
+                                                       size=2.0)
+    ring = [(3.6, 13.6), (6.4, 13.6), (6.4, 16.4), (3.6, 16.4), (3.6, 13.6)]
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
+        body += _seg(x1, y1, x2, y2, 0.25, "F.Cu", "+3V3")
+    (tmp_path / "p").mkdir()
+    (tmp_path / "q").mkdir()
+    pcb = _board(tmp_path / "p", body)
+    _, jobs = _plan(pcb, [_pair("SIG", (5, 15), (25, 15))], rip_board=False)
+    job = jobs[0]
+    assert job["status"] == "failed"
+    assert job["via_in_pad"] == ["U1 pad 1"]
+    assert "--via-in-pad-refs U1" in job["reason"]
+    assert not [op for op in job.get("ops") or () if op["op"] == "add_via"]
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
+        body += _seg(x1, y1, x2, y2, 0.25, "B.Cu", "+3V3")
+    pcb = _board(tmp_path / "q", body)
+    _, jobs = _plan(pcb, [_pair("SIG", (5, 15), (25, 15))], rip_board=False)
+    assert jobs[0]["status"] == "failed"
+    assert "via_in_pad" not in jobs[0]
+    assert "via-in-pad" not in jobs[0]["reason"]
 
 
 def test_via_in_pad_refs_is_a_routing_flag():
@@ -370,6 +539,35 @@ def test_a_walled_in_pad_rips_the_signal_track_in_the_way(tmp_path):
     assert job["vias"] == 0 or len(rip) == 1        # one layer crossed
 
 
+def test_a_pad_walled_in_by_five_nets_waits_for_a_wider_rip(tmp_path):
+    """#1374 (the 6-layer bench's U2 /B5_2, boxed in by six nets): five
+    signal walls on both layers are one more than the default rip budget,
+    so the job fails with rip_over_budget 5; a budget of 6 routes it,
+    ripping all five. Quiet twin: when one wall is a net never ripped no
+    budget frees it, and no rip_over_budget is set."""
+    body = _pad("U1", 5, 15, "SIG") + _pad("U2", 25, 15, "SIG")
+    walls = [f"W{i}" for i in range(5)]
+    for i, w in enumerate(walls):
+        x = 11 + 2 * i
+        body += _seg(x, 0.1, x, 29.9, 0.25, "F.Cu", w, f"u-{w}f")
+        body += _seg(x, 0.1, x, 29.9, 0.25, "B.Cu", w, f"u-{w}b")
+    pcb = _board(tmp_path, body)
+    pairs = [_pair("SIG", (5, 15), (25, 15))]
+    _, jobs = _plan(pcb, pairs, rip_board=True, ripped_out=[])
+    assert jobs[0]["status"] == "failed"
+    assert jobs[0]["rip_refused"] == walls
+    assert jobs[0]["rip_over_budget"] == 5
+    rip: list = []
+    _, jobs = _plan(pcb, pairs, rip_board=True, ripped_out=rip,
+                    rip_board_nets=6)
+    assert jobs[0]["status"] == "routed"
+    assert jobs[0]["ripped_nets"] == walls
+    _, jobs = _plan(pcb, pairs, rip_board=True, ripped_out=[],
+                    rip_board_nets=6, keep_nets_extra={"W2"})
+    assert jobs[0]["status"] == "failed"
+    assert "rip_over_budget" not in jobs[0]
+
+
 def test_power_and_pour_copper_is_never_ripped(tmp_path):
     body = _pad("U1", 5, 15, "+3V3") + _pad("U2", 25, 15, "+3V3")
     # SIG carries a .kicad_dru width rule: sized by rule, never ripped
@@ -404,6 +602,33 @@ def test_a_diff_pair_is_never_ripped(tmp_path):
     assert jobs[0]["status"] == "failed"
     assert "ripped_nets" not in jobs[0]
     assert rip == []
+
+
+def test_a_dru_layer_ban_holds_in_plan_routes(tmp_path):
+    """#1140: under a full F.Cu wall SIG goes by B.Cu; a DRU rule that
+    keeps it off B.Cu leaves no way, and one that keeps it off both
+    layers fails it for that reason without a search."""
+    body = _pad("U1", 5, 15, "SIG") + _pad("U2", 25, 15, "SIG")
+    body += _seg(15, 0.1, 15, 29.9, 0.25, "F.Cu", "+3V3")
+    off = ('(rule "off"\n\t(layer "{ly}")\n\t(constraint disallow track)\n'
+           "\t(condition \"A.NetName == 'SIG'\")\n)\n")
+    pcb = _board(tmp_path, body, dru=DRU + off.format(ly="B.Cu"))
+    rules, jobs = _plan(pcb, [_pair("SIG", (5, 15), (25, 15))])
+    assert rules.net_layers("SIG", ["F.Cu", "B.Cu"]) == ["F.Cu"]
+    assert rules.net_layers("+3V3", ["F.Cu", "B.Cu"]) == ["F.Cu", "B.Cu"]
+    assert jobs[0]["status"] == "failed"
+    assert not [op for op in jobs[0].get("ops", ())
+                if op.get("layer") == "B.Cu"]
+    facts = json.loads(json.dumps(rf._rules_facts(rules)))
+    assert facts["bans"]["track"] == [
+        {"nets": ["SIG"], "not": [], "classes": [], "not_classes": [],
+         "layers": ["B.Cu"]}]
+    pcb = _board(tmp_path, body, dru=DRU + off.format(ly="F.Cu")
+                 + off.format(ly="B.Cu"))
+    _, jobs = _plan(pcb, [_pair("SIG", (5, 15), (25, 15))])
+    assert jobs[0]["status"] == "failed"
+    assert jobs[0]["reason"] == ("the .kicad_dru keeps its tracks off every"
+                                 " routable layer")
 
 
 def test_rules_facts_of_an_hdi_board_are_json():
@@ -602,3 +827,265 @@ def test_straights_split_where_the_neck_ends():
     # the step off the last neck cell is still the neck's
     assert got == [((0, 0), (2, 0), 0.2), ((2, 0), (4, 0), 0.8),
                    ((4, 0), (4, 1), 0.8)]
+
+
+# ------------------------------------------------------- fine pitch (#923)
+
+BGA_DRU = """(version 1)
+(rule "aiee_clearance_floor"
+	(constraint clearance (min 0.0750mm))
+)
+(rule "aiee_track_width_floor"
+	(constraint track_width (min 0.0762mm))
+)
+"""
+
+
+def _bga(ref, x, y):
+    """A 3 x 3 corner of a 0.5 mm-pitch BGA, 0.25 mm pads: the middle ball
+    +3V3, its ring GND. Every way out runs between two ring balls 0.25 mm
+    apart."""
+    pads = "".join(
+        f'    (pad "{3 * r + c + 1}" smd rect (at {(c - 1) * 0.5} {(r - 1) * 0.5})'
+        f' (size 0.25 0.25) (layers "F.Cu")'
+        f' (net "{"+3V3" if (r, c) == (1, 1) else "GND"}"))\n'
+        for r in range(3) for c in range(3))
+    return (f'  (footprint "t:{ref}" (layer "F.Cu") (at {x} {y})\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+            + pads + "  )\n")
+
+
+def _bga_plan(tmp_path):
+    body = _bga("U1", 10, 15) + _pad("U2", 10, 5, "+3V3", size=1.5)
+    pcb = _board(tmp_path, body, dru=BGA_DRU)
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps({"board": {
+        "design_settings": {"rules": {"min_track_width": 0.0762}}}}),
+        encoding="utf-8")
+    return _plan(pcb, [_pair("+3V3", (10, 15), (10, 5),
+                              amsg="Pad 5 [+3V3] of U1 on F.Cu",
+                              bmsg="Pad 1 [+3V3] of U2 on F.Cu")])
+
+
+def test_the_fine_rung_takes_a_ball_out_between_its_neighbours(tmp_path):
+    """#923 point 3: at the default grid and clearance margin a 0.077 mm
+    floor track needs 0.077 + 2 x (0.075 + 0.02) = 0.267 mm between two
+    balls 0.25 mm apart. The fine rung's margin lets it through."""
+    rules, jobs = _bga_plan(tmp_path)
+    assert rules.margin == 0.02 and rules.track_floor == 0.0762
+    job = jobs[0]
+    assert job["status"] == "routed", job
+    tracks = _tracks(job)
+    assert {op["width"] for op in tracks} == {rules.width_floor("+3V3")}
+    # every run keeps DRC's clearance (not the margin) off the GND balls
+    balls = [box(10 + c * 0.5 - 0.125, 15 + r * 0.5 - 0.125,
+                 10 + c * 0.5 + 0.125, 15 + r * 0.5 + 0.125)
+             for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)]
+    for op in tracks:
+        seg = LineString([op["start"], op["end"]])
+        for b in balls:
+            assert seg.distance(b) - op["width"] / 2 >= 0.075 - 1e-6
+    route_edit.validate_ops({"version": 1, "ops": job["ops"]})
+
+
+def test_at_the_coarse_margin_the_ball_is_boxed_in(tmp_path, monkeypatch):
+    """The planted fault: the fine rung at the global 0.02 mm margin."""
+    monkeypatch.setattr(rf, "FINE_MARGIN_MM", 0.02)
+    _, jobs = _bga_plan(tmp_path)
+    assert jobs[0]["status"] != "routed"
+
+
+# ----------------------------------------------- #682: pair and courtyard rules
+
+HV_DRU = DRU + """(rule "aiee_hv_SIG"
+	(constraint clearance (min 0.5000mm))
+	(condition "A.NetName == 'SIG'")
+)
+"""
+
+HV_WAIVER = """(rule "aiee_hv_waived_SIG_GND"
+	(constraint clearance (min 0.1500mm))
+	(condition "A.NetName == 'SIG' && B.NetName == 'GND'")
+)
+"""
+
+HV_COURT = """(rule "aiee_pkg_rating_U1"
+	(constraint clearance (min 0.1200mm))
+	(condition "A.intersectsCourtyard('U1') && B.intersectsCourtyard('U1') && A.Type != 'Zone' && B.Type != 'Zone'")
+)
+"""
+
+
+def _hv_part(ref, x, y):
+    """_fine_pitch with the middle pad SIG: 0.25 mm from its GND
+    neighbours, inside SIG's 0.5 mm HV clearance."""
+    return _fine_pitch(ref, x, y).replace('"+3V3"', '"SIG"')
+
+
+def _hv_board(tmp_path, dru):
+    # a +3V3 pad beside the way out, which SIG's 0.5 mm still holds off
+    body = (_hv_part("U1", 10, 15) + _pad("U2", 10, 5, "SIG")
+            + _pad("U3", 11.6, 10, "+3V3"))
+    return _board(tmp_path, body, dru=dru)
+
+
+def _hv_pair():
+    return _pair("SIG", (10, 15), (10, 5), amsg="Pad 3 [SIG] of U1 on F.Cu",
+                 bmsg="Pad 1 [SIG] of U2 on F.Cu")
+
+
+def _gaps(job, bg, net):
+    """min gap of the job's tracks to each other net's pads."""
+    out: dict = {}
+    for op in _tracks(job):
+        seg = LineString([op["start"], op["end"]]).buffer(op["width"] / 2)
+        for p in rf.Obstacles(bg).items:
+            if p.kind != "pad" or p.net in (net, ""):
+                continue
+            d = seg.distance(p.shape) - p.half
+            out[p.net] = min(out.get(p.net, 9.0), d)
+    return out
+
+
+@pytest.mark.parametrize("extra", [HV_WAIVER, HV_COURT],
+                         ids=["waiver", "courtyard"])
+def test_a_pair_or_courtyard_rule_frees_an_hv_fine_pitch_escape(tmp_path,
+                                                                extra):
+    """The planted fault of #682: the HV value read net-wide walls the pad
+    in; the later waiver or package rule DRC reads lets it out, and the
+    route holds that rule's value, no less, and 0.5 mm to +3V3."""
+    pcb = _hv_board(tmp_path, HV_DRU + extra)
+    rules, jobs = _plan(pcb, [_hv_pair()], grid=0.05, margin=4)
+    job = jobs[0]
+    assert job["status"] == "routed", job
+    assert rules.net_clr("SIG", "GND") == 0.5 and rules.pair is not None
+    bg = geom.BoardGeom.from_file(pcb)
+    gaps = _gaps(job, bg, "SIG")
+    low = 0.15 if extra is HV_WAIVER else 0.12
+    assert gaps["GND"] >= low - 1e-6 and gaps["GND"] < 0.5
+    assert gaps.get("+3V3", 9.0) >= 0.5 - 1e-6
+    route_edit.validate_ops({"version": 1, "ops": job["ops"]})
+
+
+def test_an_hv_pad_with_no_waiver_is_walled_in(tmp_path):
+    """The quiet twin: no rule lowers SIG to GND, so the pad stays failed,
+    and the reason says it is walled in, by what, at what value."""
+    pcb = _hv_board(tmp_path, HV_DRU)
+    rules, jobs = _plan(pcb, [_hv_pair()], grid=0.05, margin=4)
+    assert rules.pair is None
+    job = jobs[0]
+    assert job["status"] == "failed" and job.get("walled"), job
+    assert job["reason"] == ("no path: U1 pad 3 walled in: SIG held 0.5 mm"
+                             " (rule aiee_hv_SIG) from GND"), job["reason"]
+    assert "via_in_pad" not in job and "rip_uuids" not in job
+
+
+def test_a_pad_boxed_in_by_tracks_is_not_walled_in(tmp_path):
+    """A pad held only by tracks that may move is no wall: the old reason."""
+    body = _pad("U1", 10, 15, "SIG", size=0.4) + _pad("U2", 10, 5, "SIG")
+    for y in (14.2, 15.8):
+        body += _seg(8, y, 12, y, 0.3, "F.Cu", "GND", uuid=f"g{y}")
+    for x in (9.2, 10.8):
+        body += _seg(x, 13, x, 17, 0.3, "F.Cu", "GND", uuid=f"h{x}")
+    one = HDR.replace('(2 "B.Cu" signal) ', "")
+    p = tmp_path / "t.kicad_pcb"
+    p.write_text(one + '  (gr_rect (start 0 0) (end 30 30) (stroke (width'
+                 ' 0.1)) (fill no) (layer "Edge.Cuts"))\n' + body + ")\n",
+                 encoding="utf-8")
+    p.with_suffix(".kicad_dru").write_text(DRU, encoding="utf-8")
+    rules, jobs = _plan(p, [_pair("SIG", (10, 15), (10, 5))], grid=0.1,
+                        margin=4)
+    job = jobs[0]
+    assert job["status"] != "routed"
+    assert not job.get("walled") and "walled" not in job["reason"]
+
+
+def test_pair_rules_resolve_the_last_rule_that_holds(tmp_path):
+    pcb = _hv_board(tmp_path, HV_DRU + HV_WAIVER + HV_COURT)
+    bg = geom.BoardGeom.from_file(pcb)
+    rules = rf.board_rules(pcb, bg)
+    pr = rules.pair
+    obs = rf.Obstacles(bg)
+    pads = {(it.ref, it.number): it for it in obs.items if it.kind == "pad"}
+    gnd, v33 = pads[("U1", "2")], pads[("U3", "1")]
+    out = rf.Probe("SIG", "track", (), {"F.Cu"})
+    inside = rf.Probe("SIG", "track", pr.courts_of(pads[("U1", "3")]),
+                      {"F.Cu"})
+    # the waiver: SIG to GND anywhere; the courtyard rule, last, wins inside
+    assert pr.value(out, gnd) == (0.15, "aiee_hv_waived_SIG_GND")
+    assert pr.value(inside, gnd) == (0.12, "aiee_pkg_rating_U1")
+    # the +3V3 pad is outside U1's courtyard: the package rule can't hold
+    assert pr.value(inside, v33) == (0.5, None)
+    # no rule for SIG to +3V3: the net-wide HV value
+    assert pr.value(out, v33) == (0.5, None)
+    assert rules.item_clr(out, v33) == pytest.approx(0.5 + rules.margin)
+    # a via is no track: the waiver names no type, so it holds for one too
+    via = rf.Probe("SIG", "via", (), {"F.Cu", "B.Cu"})
+    assert pr.value(via, gnd)[0] == 0.15
+
+
+# ------------------------- #1484: a BGA escape's courtyard clearance rule
+
+COURT_DRU = """(version 1)
+(rule "aiee_bga_escape_U1"
+	(constraint clearance (min 0.1000mm))
+	(condition "A.intersectsCourtyard('U1') || B.intersectsCourtyard('U1')")
+)
+"""
+
+
+def _slot_part(ref, x, y, gap):
+    """SIG pad 1 boxed in by GND walls, a `gap` slot out of the right wall,
+    all on a 4 x 4 courtyard."""
+    walls = [(0, -0.6, 2.6, 0.3), (0, 0.6, 2.6, 0.3), (-1.15, 0, 0.3, 1.5)]
+    h = (1.5 - gap) / 2
+    walls += [(1.15, -(gap + h) / 2, 0.3, h), (1.15, (gap + h) / 2, 0.3, h)]
+    pads = '    (pad "1" smd rect (at 0 0) (size 0.3 0.3) (layers "F.Cu")' \
+        ' (net "SIG"))\n'
+    pads += "".join(
+        f'    (pad "{n}" smd rect (at {wx} {wy}) (size {sx} {sy})'
+        f' (layers "F.Cu") (net "GND"))\n'
+        for n, (wx, wy, sx, sy) in enumerate(walls, start=2))
+    return (f'  (footprint "t:{ref}" (layer "F.Cu") (at {x} {y})\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+            '    (fp_rect (start -2 -2) (end 2 2)'
+            ' (stroke (width 0.05)) (layer "F.CrtYd"))\n'
+            + pads + "  )\n")
+
+
+def _slot_plan(tmp_path, dru):
+    # 0.2 + 2 * 0.12 = 0.44 fits the 0.5 slot; 0.2 + 2 * 0.22 does not
+    pcb = _board(tmp_path, _slot_part("U1", 10, 15, 0.5)
+                 + _pad("U2", 17, 15, "SIG", size=0.5), dru=dru)
+    bg = geom.BoardGeom.from_file(pcb)
+    rules = rf.board_rules(pcb, bg)
+    pair = _pair("SIG", (10, 15), (17, 15))
+    return bg, rf.plan_routes(bg, rules, [pair], ["F.Cu"],
+                              grid=0.05, margin=4), rules
+
+
+def test_without_the_courtyard_rule_the_slot_is_shut(tmp_path):
+    _, jobs, _ = _slot_plan(tmp_path, "(version 1)\n")
+    assert jobs[0]["status"] != "routed"
+
+
+def test_a_bga_escape_courtyard_rule_routes_through_the_slot(tmp_path):
+    """#1484: the BGA escape's 0.1 mm courtyard rule on a signal net with no
+    HV rating, which the maze held at the 0.2 netclass, so U1's ring-2 balls
+    stayed unrouted; #682's per-item rules read it."""
+    bg, jobs, _ = _slot_plan(tmp_path, COURT_DRU)
+    job = jobs[0]
+    assert job["status"] == "routed", job
+    gnd = [p.poly for p in bg.pads_of("GND", "F.Cu")]
+    near = min(LineString([op["start"], op["end"]]).buffer(
+        op["width"] / 2).distance(g) for op in _tracks(job) for g in gnd)
+    assert 0.1 <= near < 0.2
+    route_edit.validate_ops({"version": 1, "ops": job["ops"]})
+
+
+def test_rules_facts_with_a_courtyard_rule_are_json(tmp_path):
+    """#1501: a Rules carrying #682's PairRules still writes a JSON report;
+    route_auto lost a 19-minute route to this at the very end."""
+    _, _, rules = _slot_plan(tmp_path, COURT_DRU)
+    assert rules.pair is not None
+    facts = json.loads(json.dumps(rf._rules_facts(rules)))
+    assert facts["pair"] == ["aiee_bga_escape_U1"]

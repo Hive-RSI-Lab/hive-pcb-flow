@@ -1,0 +1,122 @@
+"""schem_lint: counts of what makes a drawn sheet hard to read."""
+from __future__ import annotations
+
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import schem_layout as sl  # noqa: E402
+import schem_lint  # noqa: E402
+from test_schem_layout import _fets  # noqa: E402
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_not_upright_counts_upside_down_transistors(tmp_path):
+    path = _fets(tmp_path)
+    m = schem_lint.measure(path, sl._cli())
+    assert m["not_upright"] == 2 and m["examples"]["not_upright"] == ["Q1", "Q2"]
+    sl.run(path)
+    assert schem_lint.measure(path, sl._cli())["not_upright"] == 0
+
+
+_FLANGE_SHEET = """(kicad_sch (version 20231120) (generator "eeschema")
+ (uuid "0f0f0f0f-0000-4000-8000-000000000001") (paper "A4")
+ (lib_symbols (symbol "t:R_Flange" (pin_numbers (hide yes)) (pin_names (hide yes))
+  (in_bom yes) (on_board yes)
+  (property "Reference" "R" (at 2.032 1.5 90) (effects (font (size 1.27 1.27))))
+  (property "Value" "50R0" (at 2.032 -1.5 90) (effects (font (size 1.27 1.27))))
+  (symbol "R_Flange_0_1"
+   (rectangle (start -1.016 -2.54) (end 1.016 2.54)
+    (stroke (width 0.254) (type default)) (fill (type none)))
+   (text "GND via 2x flange straps" (at 1.6 -3.2 0)
+    (effects (font (size 0.8 0.8)) (justify left))))
+  (symbol "R_Flange_1_1"
+   (pin passive line (at 0 3.81 270) (length 1.27)
+    (name "RF" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+   (pin passive line (at 0 -3.81 90) (length 1.27)
+    (name "GND" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27))))))))
+ (symbol (lib_id "t:R_Flange") (at 128.27 67.31 0) (unit 1) (in_bom yes) (on_board yes)
+  (dnp no) (uuid "0f0f0f0f-0000-4000-8000-000000000002")
+  (property "Reference" "R1" (at 130.81 66.04 0) (effects (font (size 1.27 1.27)) (justify left)))
+  (property "Value" "50R 500W" (at {vx} {vy} 0) (effects (font (size 1.27 1.27)) (justify {vj})))
+  (pin "1" (uuid "0f0f0f0f-0000-4000-8000-000000000003"))
+  (pin "2" (uuid "0f0f0f0f-0000-4000-8000-000000000004"))))
+"""
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_a_note_written_in_a_symbol_is_not_its_body(tmp_path):
+    # rf-load R1: the note's words, and the name and value beside the body,
+    # all counted as text on the part (8), because the body was boxed with
+    # the note in it; the body is the drawn part only
+    path = tmp_path / "flange.kicad_sch"
+    path.write_text(_FLANGE_SHEET.format(vx=130.81, vy=68.58, vj="left"))
+    m = schem_lint.measure(path, sl._cli())
+    assert m["text_part"] == 0, m["examples"]["text_part"]
+    # twin: a value written over the drawn body is still counted
+    path.write_text(_FLANGE_SHEET.format(vx=128.27, vy=67.31, vj="left"))
+    m = schem_lint.measure(path, sl._cli())
+    assert m["text_part"] >= 1 and "50R" in m["examples"]["text_part"]
+
+
+_TWO_TEXTS = """(kicad_sch (version 20231120) (generator "eeschema")
+ (uuid "0f0f0f0f-0000-4000-8000-000000000011") (paper "A4")
+ (lib_symbols)
+ (text "-2V5A" (at 120 {ya} 0) (effects (font (size 1.27 1.27)) (justify left bottom))
+  (uuid "0f0f0f0f-0000-4000-8000-000000000012"))
+ (text "GND_S" (at 121 {yb} 0) (effects (font (size 1.27 1.27)) (justify left bottom))
+  (uuid "0f0f0f0f-0000-4000-8000-000000000013"))
+ (text "50R 500W" (at 120 90 0) (effects (font (size 1.27 1.27)) (justify left bottom))
+  (uuid "0f0f0f0f-0000-4000-8000-000000000014")))
+"""
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_text_touch_counts_words_that_meet_without_overlapping(tmp_path):
+    # electrometer U203: GND_S's letters 0.02 mm under -2V5A's read as one
+    # smudge, and text_text (an overlap of 0.25 mm both ways) counted nothing
+    path = tmp_path / "touch.kicad_sch"
+    cli = sl._cli()
+    ink = {}
+    for yb in (71.0, 72.0):
+        path.write_text(_TWO_TEXTS.format(ya=70.0, yb=yb))
+        ws = {w[4]: w for w in schem_lint.words(_pdf(path, cli, tmp_path))}
+        ink[yb] = ws["GND_S"][1] - ws["-2V5A"][3]
+    # where the bottom edge of the upper word's ink sits, from the sheet as drawn
+    step = ink[72.0] - ink[71.0]
+    at = 71.0 + (0.02 - ink[71.0]) / step
+    path.write_text(_TWO_TEXTS.format(ya=70.0, yb=round(at, 3)))
+    m = schem_lint.measure(path, cli)
+    assert m["text_touch"] == 1 and m["text_text"] == 0, m["examples"]
+    assert {"-2V5A", "GND_S"} == set(m["examples"]["text_touch"][0][:2])
+    # twins: a ref-over-value gap (0.1 mm) and half a millimetre read clear
+    for clear in (0.1, 0.5):
+        path.write_text(_TWO_TEXTS.format(ya=70.0, yb=round(at + (clear - 0.02) / step, 3)))
+        m = schem_lint.measure(path, cli)
+        assert m["text_touch"] == 0 and m["text_text"] == 0, (clear, m["examples"])
+    # planted: ink 0.1 mm deep (under text_text's 0.25 both ways) still touches
+    path.write_text(_TWO_TEXTS.format(ya=70.0, yb=round(at - 0.12 / step, 3)))
+    m = schem_lint.measure(path, cli)
+    assert m["text_touch"] == 1 and m["text_text"] == 0, m["examples"]
+    # twin: a real overlap is text_text, not counted twice
+    path.write_text(_TWO_TEXTS.format(ya=70.0, yb=70.5))
+    m = schem_lint.measure(path, cli)
+    assert m["text_text"] == 1 and m["text_touch"] == 0, m["examples"]
+
+
+def _pdf(path, cli, tmp_path):
+    import subprocess
+    out = tmp_path / "s.pdf"
+    subprocess.run([cli, "sch", "export", "pdf", "-o", str(out), str(path)],
+                   capture_output=True, check=True, timeout=300)
+    return out

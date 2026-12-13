@@ -9,8 +9,11 @@
 # catch is a miss: `follow_up` is the check to build or the brief filed for it.
 #
 # verdict: caught (an hwde check finds it on rev A, unprompted by any
-# constraint a designer would only write after knowing the bug) | missed |
-# not_static (a fact no file holds: a firmware choice, a vendor's chip bug).
+# constraint a designer would only write after knowing the bug) |
+# caught_with_constraints (found once constraints.json states a fact the files
+# lack, such as which mate a cable goes to: the catch's `constraints`) |
+# missed | not_static (a fact no file holds: a firmware choice, a vendor's
+# chip bug).
 boards:
 - id: digits
   url: https://github.com/justinlindh/digits
@@ -62,9 +65,11 @@ boards:
   commit: 3462f162f80e11c78705218441af37639d87bfdc
   licence: Apache-2.0
   rev_a: {name: v0.2, sch: pcb/fabricated-boards/v0.2/kicad/pcb.kicad_sch,
-          pcb: pcb/fabricated-boards/v0.2/kicad/pcb.kicad_pcb}
+          pcb: pcb/fabricated-boards/v0.2/kicad/pcb.kicad_pcb,
+          cpl: pcb/fabricated-boards/v0.2/positions.csv}
   rev_b: {name: mainboard-v0.3, sch: pcb/fabricated-boards/mainboard-v0.3/kicad/pcb.kicad_sch,
-          pcb: pcb/fabricated-boards/mainboard-v0.3/kicad/pcb.kicad_pcb}
+          pcb: pcb/fabricated-boards/mainboard-v0.3/kicad/pcb.kicad_pcb,
+          cpl: pcb/fabricated-boards/mainboard-v0.3/positions.csv}
   source: pcb/fabricated-boards/v0.2/errata.md
   defects:
   - id: oasis-1
@@ -82,15 +87,41 @@ boards:
     catch: {script: check_bom_sync, kind: bom_package_mismatch, refs: [Rfbb1]}
     note: >-
       check_bom_sync --live reads each LCSC number off the board and JLC's
-      package for it; on an hwde fab package stock_check makes the same
+      package for it; on a pcb-flow fab package stock_check makes the same
       comparison against BOM.csv's footprint. v0.3 buys C844759, an 0603.
   - id: oasis-3
     summary: MISTER1 connector placed 180 deg off at JLC assembly
     source_quote: "the part on the jlcpcb order is rotated 180 from what I have in my pcb layout"
     fault_class: DFA (CPL rotation)
-    verdict: missed
-    note: cpl_verify renders the CPL against the footprint for hwde's own fab package; the foreign board has no CPL in the tree, so nothing was there to read.
-    follow_up: none new - cpl_verify covers it on an hwde fab package
+    verdict: caught
+    catch: {script: dfm, kind: cpl_rotation, refs: [mister1]}
+    note: >-
+      The board published the CPL it sent JLC (v0.2/positions.csv). dfm's
+      shipped-CPL check fits each part's LCSC model to the board's pads:
+      mister1 (a keyed JST-PH) is at 119 deg where the model needs 299, the
+      180 the designer had JLC fix. v0.3's CPL puts it on the bottom at a
+      rotation that fits, and the finding is gone. The same run flags more,
+      judged by hand: PS1 (LDD-700LS) and U4 (SHT30) on v0.2 and PS1 on v0.3
+      are real, 90 deg off (the LCSC model's pin rows run along x, KiCad's
+      along y, and the Fabrication-Toolkit CPL adds no offset; JLC's own
+      placement review most likely fixed them, as the boards work). J2's
+      1.48 mm offset on v0.3 is real too: the footprint origin sits on the
+      shield pad, not the body. Q1/Q3's no_fit on v0.3 is false: the board's
+      lib:SOT-23-3-pinswapped-mosfet renumbers the pads, so a fit by pad
+      number fails where one by geometry holds (sent to cpl_verify's owner).
+  - id: oasis-4
+    summary: J1 power-input wire holes too big (SolderWire-2.5sqmm, 3.0 mm drill)
+    source_quote: "power input connection/holes are too big"
+    fault_class: DFA (THT hole vs lead)
+    verdict: caught
+    catch: {script: check_connector_fit, kind: tht_hole_loose, refs: [J1]}
+    note: >-
+      J1 is a solder-wire footprint with no part to hold it to, so
+      check_connector_fit sizes the wire from the copper feeding the pads:
+      +18V's only feed is a pour's four 0.5 mm thermal spokes, about 5.4 A
+      at a 20 degC rise (IPC-2221), a 0.75 mm^2 wire with a 1.25 mm
+      conductor, which leaves 1.75 mm in the 3.0 mm hole. v0.3 drops the
+      solder-wire pads for a header, and the finding is gone.
 - id: minuet
   url: https://github.com/brown-studios/minuet
   commit: 1e43aa3df01b33522db23f4b2139f89b5689da99
@@ -127,8 +158,15 @@ boards:
     summary: board areas over 50 C at 4 A per motor phase
     source_quote: "Some areas of the PCB reach over 50 C when operating the motor at 4 A peak per phase"
     fault_class: TH (copper area under a power IC)
-    verdict: caught_with_constraints
-    note: check_thermal estimates rise from the power and copper constraints.json gives; on the foreign board it has no input. v4's 4-layer pours are the fix.
+    verdict: caught
+    catch: {script: check_thermal, kind: thermal_area, net: GND}
+    note: >-
+      With no constraints.json check_thermal screens the power ICs
+      reference/thermal_parts.yaml knows (#884): v3's MCF8316D (U5) sheds heat
+      into 2-layer copper that gives 58 C/W against the datasheet's 25.7, so
+      its 135 C thermal warning comes at ~4.2 A peak per phase from 25 C
+      ambient (6.4 A on the datasheet's board). v4's 4-layer pours give U4
+      42 C/W (1.65x, under the 2x bar) and the finding is gone.
   - id: minuet-4
     summary: ESP32-C3 GPIO6 (MTCK) pulled up by the ROM at reset turns the LED strip on before firmware runs
     source_quote: "The bootloader enables the GPIO6 pull-up on reset which interferes with its use for the Minuet light accessory"
@@ -148,3 +186,1549 @@ boards:
     source_quote: "The microcontroller spontaneously resets ... Reducing the WiFi output power to 19 dB resolves the issue"
     fault_class: FW (radio power)
     verdict: not_static
+  - id: minuet-6
+    summary: fan motor connector J8 has no A/B/C phase labels on silk
+    source_quote: "Should add motor phase labels to the silkscreen for clarity"
+    fault_class: DFA (connector pin labels)
+    verdict: caught
+    catch: {script: check_silk, kind: pin_labels_missing, refs: [J8]}
+    note: >-
+      J8's three pins carry /fan/A, /fan/B and /fan/C; check_silk reads a
+      connector whose nets name three motor phases (A/B/C or U/V/W, bare or
+      after PH/OUT/MOTOR) and looks for silk within 5 mm of its pads that
+      names each one. On J8 only its refdes and two capacitors' are there;
+      v4 labels the phases and the finding is gone. Two-pin power inputs are
+      not judged: which pin is + is a polarity mark, not a pin label.
+  - id: minuet-7
+    summary: IR receiver U1's 3D model raised 17 mm where the built standoff is 16 mm
+    source_quote: "The 3D model for the IR receiver should have a 16 mm standoff, currently it's set to 17 mm"
+    fault_class: MECH (3D model height)
+    verdict: missed
+    note: >-
+      U1's (model) is offset 20 mm in Z (v4: 19). Placed, the upstream STEP
+      (library/TSOP39238/82827TVCastnonSMD.stp, not in the KiCad files the
+      corpus reads) has its body's underside 16.0 mm above the board and its
+      lead tips 1.4 mm past the bottom: a part that fits, and no reading of
+      the model gives the 17 mm the designer names. What is wrong is the
+      model against the build (a 16 mm printed standoff, the leads' reach),
+      which no file of the board records.
+    follow_up: a stated mounting height (constraints or a mech block) for raised THT parts (#980)
+- id: glasgow
+  url: https://github.com/GlasgowEmbedded/glasgow
+  commit: 70cb38c9b03471acd2eabb76c82308891bec2ca5
+  licence: 0BSD
+  rev_a: {name: revD0, sch: hardware/boards/glasgow/revD0/glasgow.kicad_sch,
+          pcb: hardware/boards/glasgow/revD0/glasgow.kicad_pcb}
+  rev_b: {name: revD1, sch: hardware/boards/glasgow/revD1/glasgow.kicad_sch,
+          pcb: hardware/boards/glasgow/revD1/glasgow.kicad_pcb}
+  source: https://github.com/GlasgowEmbedded/glasgow/issues/1184
+  defects:
+  - id: glasgow-1
+    summary: U24/U25 nRESET left floating
+    source_quote: "U24/U25 pin nRESET cannot be left floating"
+    fault_class: SCH (datasheet pin state)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_state, refs: [U24, U25]}
+    note: >-
+      reference/pin_states.yaml (#1033): TCA6416A/PCA6416A RESET must not be
+      open (TI SCPS194F, NXP PCA6416A Table 3). revD0 leaves both on
+      unconnected-* nets; revD1 ties them up.
+  - id: glasgow-2
+    summary: U3 TMP112 and U21 DAC43204 answer on the same I2C address
+    source_quote: "U3 TMP112 address conflicts with U21 DAC43204"
+    fault_class: SCH (I2C address map)
+    verdict: caught
+    catch: {script: netlist_audit, kind: i2c_address_collision, refs: [U21, U3]}
+    note: >-
+      reference/i2c_addresses.yaml (#1034): TMP112 ADD0 and DAC43204 A0 both
+      on GND put both at 0x48 on /SCL (SBOS473L Table 7-4, SLASEX3A Table
+      7-16). revD1 moves ADD0 to V+ (0x49).
+  - id: glasgow-3
+    summary: U25 ADDR strap tied to the wrong power domain
+    source_quote: "U25 pin ADDR connected to wrong power domain"
+    fault_class: SCH (strap supply domain)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_state, refs: [U25]}
+    note: >-
+      reference/pin_states.yaml's ADDR row with rail_pin VDD_P (#1034): the
+      PCA6416A reads ADDR against VCCP (VIH 0.7 x VCCP, TI SCPS194F), so a
+      tie to +3V3 while VDD_P is +5V5 reads low and lands on U24's 0x20.
+      revD1 ties it to VDD_P's rail.
+  - id: glasgow-4
+    summary: U4 FUSB302 SCL and SDA swapped on the schematic
+    source_quote: "U4 FUSB302 address `0100011` does not scan on the bus (fix: swap SCL/SDA on schematic for revD1"
+    fault_class: SCH (bus pin map)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_net_swap, refs: [U4]}
+    note: >-
+      netlist_audit's pin_net_swap reads U4's SCL pin on /SDA and its SDA pin
+      on /SCL; revD1 swaps them back and the finding is gone.
+  - id: glasgow-5
+    summary: STM32G031 MCU_nRST held near 1.2 V by an unprogrammed FX2/FPGA
+    source_quote: "U6 STM32G031 has MCU_nRST input held at approx. +1.2V with unprogrammed FX2/FPGA"
+    fault_class: ANA (pull vs pin leakage)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pull_vs_leakage, net: "/MCU_~{RST}"}
+    note: >-
+      reference/pin_leakage.yaml (#1026): R26 47k and the STM32's own 25-55k
+      pull-up against the unconfigured ECP5's 150 uA pull-down and the FX2's
+      and ECP5's 10 uA leakage solves to 0 V, below the NRST VIL (an error).
+      revD1 gates NRST through a 74LVC1G08 and the old net carries a 10k
+      pull-down that holds the gate input at 0.15 V.
+  - id: glasgow-6
+    summary: FX2 U8B and U2 can both drive MCU_nRST
+    source_quote: "U8B and U2 can contend on MCU_nRST"
+    fault_class: SCH (driver contention)
+    verdict: caught
+    catch: {script: netlist_audit, kind: driver_contention, net: "/MCU_~{RST}", refs: [U2, U8]}
+    note: >-
+      reference/pin_leakage.yaml (#1026) marks the STM32G031 PF2-NRST as a
+      reset input; revD0 puts FX2 PD3 and ECP5 PT13B, both bidirectional, on
+      it (a warning). revD1 drives NRST from a 74LVC1G08 alone.
+  - id: glasgow-7
+    summary: R9 100k pull-up loses to the unconfigured FPGA's 150 uA pull-down, so nALERT sits asserted
+    source_quote: "value of R9 is too small; when unconfigured, FPGA U8B has an active pull-down of 150 uA (datasheet table 3.7, IPD), which is much bigger than the 33 uA required to drop all 3.3 V on the 100k resistor"
+    fault_class: ANA (pull vs pin leakage)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pull_vs_leakage, net: "/~{ALERT}"}
+    note: >-
+      reference/pin_leakage.yaml (#1026): R9 100k against the ECP5's 150 uA
+      IPD (FPGA-DS-02012 Table 3.7) and 20 uA of leakage solves to 0 V (an
+      error). revD1's 2.2k holds 2.9 V, above the FX2's 2 V VIH.
+  - id: glasgow-8
+    summary: INTB/DRDY lines on U6 pins that cannot take an interrupt
+    source_quote: "move INTB/DRDY connections to U6 to interrupt-capable pins"
+    fault_class: FW-HW (pin function)
+    verdict: not_static
+    note: >-
+      every STM32G0 GPIO can take an EXTI line, so no pin table rules a pin
+      out; which pins the firmware wants for interrupts is its own choice
+      (#1032).
+  - id: glasgow-9
+    summary: ADC AICOM pin left off GND though single-ended mode is referenced to it
+    source_quote: "AICOM should be connected to GND (§7.3.2.2.1) since SE mode is referenced to AICOM"
+    fault_class: SCH (datasheet pin state)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_state, refs: [U7]}
+    note: >-
+      reference/pin_states.yaml (#1033): NAFE71388 AICOM belongs on ground,
+      directly or through its series resistor (section 7.3.2.2.1). revD0 runs
+      it through R34 to /ADC/REMOTE_COM; revD1 takes it to GND. A warning.
+  - id: glasgow-10
+    summary: BUSY/CSSPIN on RD instead of a FLAG pin
+    source_quote: "connect BUSY/CSSPIN to one of FLAG{A,C,D} (instead of RD) via R40 and populate R40"
+    fault_class: FW-HW (pin function)
+    verdict: caught
+    catch: {script: netlist_audit, kind: mcu_input_only_drive, refs: [U2, U9]}
+    note: >-
+      reference/mcu_pins.yaml (#1032): the FX2's RDY0/SLRD is input-only
+      (38-08032 Rev. *K Table 4-1), and revD0 joins flash U9's ~{CS} to it
+      over 0R R40. revD1 moves it to a FLAG pin. A warning.
+- id: echoplayer
+  url: https://github.com/amachronic/echoplayer
+  commit: 50f31a141c4c171ea014890c1445da6ae1125143
+  licence: CERN-OHL-S-2.0
+  rev_a: {name: r1-rev1, commit: e14b09d176ed4ae50ebee3c8a1b28d569ed9379b, sch: r1-rev1/echo-r1-rev1.kicad_sch, pcb: r1-rev1/echo-r1-rev1.kicad_pcb}
+  rev_b: {name: r1-rev1.1, sch: r1-rev1.1/echo-r1-rev1.1.kicad_sch, pcb: r1-rev1.1/echo-r1-rev1.1.kicad_pcb}
+  source: r1-rev1/docs/errata.md
+  defects:
+  - id: echoplayer-1
+    summary: USB3320C ID pin grounded on a device-only board, so the core starts as a host
+    source_quote: "the ID pin is connected to ground, which causes the DWC2 USB core to go into host mode"
+    fault_class: SCH (datasheet pin state)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_state, refs: [U8]}
+    note: >-
+      reference/pin_states.yaml (#1033): USB3320 ID grounded makes an
+      A-device (DS00001792F Table 2-1, 5.6.1), a warning as a host board may
+      mean it. rev1.1 ties U8's ID to 3V3, as the datasheet allows.
+  - id: echoplayer-2
+    summary: HP/LO 3.5 mm jacks wired against the standard headphone pinout
+    source_quote: "Due to a mistake in the pin assignment for the 3.5mm jack footprint, both jacks are incorrectly wired and will not work with standard headphones."
+    fault_class: LIB (standard connector pinout)
+    verdict: caught
+    catch: {script: check_pinouts, kind: pinout_mismatch, refs: [J4]}
+    note: >-
+      check_pinouts reads J4's pads T/R1/R2/S from their names: rev1 has the
+      tip on /audio/hp_com and left on R1 (J5, the line out, has its tip on
+      GND and fires too); rev1.1 has both in the CTIA order.
+  - id: echoplayer-3
+    summary: ESD diodes D1-D4 load the SDMMC lines past the bus's capacitance limit
+    source_quote: "Diodes D1-D4 should be left unpopulated since they add too much capacitance and cause the SDMMC bus to fail at higher speeds."
+    fault_class: SI (bus capacitive load)
+    verdict: caught
+    catch: {script: netlist_audit, kind: bus_cap_load, refs: [D2]}
+    note: >-
+      reference/bus_load.yaml (#1031): a CESD3V3AP is 120 pF typ at 0 V
+      (JSCJ rev C), four times the 30 pF an SD host side may add (NXP
+      AN10911 Table 2). rev A is pinned at e14b09d, the board as built: the
+      errata commit a0d0b02 also marked D1-D4 DNP in r1-rev1, and the rule
+      leaves a DNP part out, as it isn't fitted. r1-rev1.1 has no clamps on
+      the SDMMC lines.
+- id: bedlift
+  url: https://github.com/j9brown/bed-lift
+  commit: 6b50533452337175c8b3f47198b3920d8391fd2b
+  licence: MIT
+  rev_a: {name: v0.2, sch: hardware/v0.2/bed-lift.kicad_sch, pcb: hardware/v0.2/bed-lift.kicad_pcb}
+  rev_b: {name: v1, sch: hardware/v1/bed-lift.kicad_sch, pcb: hardware/v1/bed-lift.kicad_pcb}
+  source: hardware/v0.2/design-and-errata.md
+  defects:
+  - id: bedlift-1
+    summary: lift actuator connectors J8/J9 pins 2 and 3 swapped, reversing the hall sensors' supply
+    source_quote: "The lift actuator connector pins 2 and 3 are swapped which reverses the polarity of the power supply to the hall sensors."
+    fault_class: SCH (off-board connector pinout)
+    verdict: caught_with_constraints
+    catch:
+      script: check_pinouts
+      kind: pinout_mismatch
+      refs: [J8]
+      constraints:
+        rev_a: {pinouts: [{ref: J8, standard: bedlift-lift-actuator}]}
+        rev_b: {pinouts: [{ref: J10, standard: bedlift-lift-actuator}]}
+    note: >-
+      v0.2 has pin 2 on VHALL and pin 3 on GND; v1 has pin 2 on GND and pin 3
+      on +5V. Only the actuator's own pinout says which is right, so the
+      catch states the mate (reference/connector_pinouts.yaml
+      bedlift-lift-actuator) on J8 (v1's actuator connector is J10).
+  - id: bedlift-2
+    summary: DRV8434S nSCS tied to GND, but the part needs a falling edge to start each SPI frame
+    source_quote: "nSCS was tied to ground because it was believed no chip select was needed due to the absence of other devices on the SPI bus."
+    fault_class: SCH (datasheet pin state)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_state, net: GND, refs: [U7]}
+    note: >-
+      reference/pin_states.yaml (#1033): DRV8434S nSCS must be driven, as each
+      frame needs it high between (SLOSE70 7.5.1.2). v0.2 ties U7-U10's nSCS
+      to GND; v1 drives them from the MCU.
+  - id: bedlift-3
+    summary: DRV8434S STEP not on a hardware-timer pin, so stall detection sees jitter
+    source_quote: "The STEP pulses must be generated by a hardware timer instead."
+    fault_class: FW-HW (pin function)
+    verdict: not_static
+    note: >-
+      the DRV8434S also takes steps over SPI, and which timer the firmware
+      gives STEP is its own choice; no pin table rules the wiring out (#1032).
+  - id: bedlift-4
+    summary: DRV8434S VREF wired straight to DVDD, 5 V where 3.3 V is recommended
+    source_quote: "The DRV8434S VREF pin is directly connected to DVDD without a voltage divider which results it in receiving 5 V instead of the recommended 3.3 V."
+    fault_class: SCH (datasheet pin range)
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_state, refs: [U7]}
+    note: >-
+      reference/pin_states.yaml (#1033): DRV8434S VREF is limited to 3.3 V and
+      DVDD is 5 V (SLOSE70 6.3, 8.2.2.2), so VREF on the part's own DVDD
+      fires. v1 feeds it through a divider.
+  - id: bedlift-5
+    summary: LIFT1 IN2 on an MCU pin with no timer channel, so the motor cannot be driven by PWM
+    source_quote: "Unfortunately, one of the motor driver inputs must be relocated to use the timer function."
+    fault_class: FW-HW (pin function)
+    verdict: caught
+    catch: {script: netlist_audit, kind: mcu_pwm_timer, refs: [U3, U5, U6]}
+    note: >-
+      reference/mcu_pins.yaml (#1032): with PMODE high both DRV8874s are in
+      PWM mode (SLVSF66A Table 2), and v0.2's four inputs (PB0, PA15, PC6,
+      PA8) fit no single timer of the STM32C031. v1's PA0-PA3 all sit on
+      TIM1 of its STM32C051. A warning.
+  - id: bedlift-6
+    summary: actuator hall sensors powered at 3.3 V where they are meant for 5 V
+    source_quote: "They are intended to be driven at 5 V and while they seem to tolerate 3.3 V most of the time, sometimes they produce inconsistent pulses or no pulses at all."
+    fault_class: SCH (off-board part supply)
+    verdict: caught_with_constraints
+    catch:
+      script: check_pinouts
+      kind: pinout_supply_volts
+      net: /VHALL
+      constraints:
+        rev_a: {pinouts: [{ref: J8, standard: bedlift-lift-actuator}]}
+        rev_b: {pinouts: [{ref: J10, standard: bedlift-lift-actuator}]}
+    note: >-
+      /VHALL is U4's output (a 74LVC1G17 on +3.3V), so check_pinouts puts it
+      at 3.3 V against the 5 V the actuator row asks on its supply pin; v1
+      feeds pin 3 from +5V.
+- id: pdlc
+  url: https://github.com/brown-studios/pdlc
+  commit: 423481719baefe24c1663eb4cf88b208b6401eb4
+  licence: MIT
+  rev_a: {name: v1, sch: hardware/v1/pdlc.kicad_sch, pcb: hardware/v1/pdlc.kicad_pcb}
+  rev_b: {name: v2, sch: hardware/v2/pdlc.kicad_sch, pcb: hardware/v2/pdlc.kicad_pcb}
+  source: hardware/v1/design-and-errata.md
+  defects:
+  - id: pdlc-1
+    summary: the driver does not wait for power-good before driving the panel
+    source_quote: "The driver does not wait for the power-good signal to be asserted before driving the panel which results in hiccups."
+    fault_class: PI (power-good sequencing)
+    verdict: caught
+    catch: {script: netlist_audit, kind: power_good_unused, net: PGOOD}
+    note: >-
+      #1030: v1's LM5158 PGOOD reaches only R1 2.2k and the D2 power LED, so
+      nothing holds the half-bridge off until the boost is in regulation; v2
+      takes every PG (/HV_PG, /PDLC_PG_A, /PDLC_PG_B) into a 74LVC1G08 and
+      STM32 inputs.
+  - id: pdlc-2
+    summary: no current limit on the panel drive, so large panels drain the output capacitor
+    source_quote: "The driver does not limit the current to the panel so it exceeds the available charge in the output capacitor when driving larger panels and hiccups."
+    fault_class: PI (load current limit)
+    verdict: caught_with_constraints
+    catch:
+      script: netlist_audit
+      kind: switched_load_droop
+      net: VPDLC
+      constraints:
+        rev_a: {switched_loads: [{nets: ["/OUTA", "/OUTB"], capacitance_f: 1.23e-5}]}
+        rev_b: {switched_loads: [{nets: ["/PDLC_OUT_A", "/PDLC_OUT_B"], capacitance_f: 1.23e-5}]}
+    note: >-
+      #1093: the panel's capacitance is not on the schematic, so the catch
+      states it. v1's README asks for a "~60 V AC square wave at 100 Hz" and
+      "300 mA maximum continous load", so C = 0.3 / (4 x 61 x 100) = 12.3 uF.
+      Each edge swings it 2 x 61 V straight from VPDLC's ~105 uF through the
+      DMN10H120SE bridge; the LM5158 (3.26 A min limit) cannot refill it
+      before the output falls 21%, past its 90% FB undervoltage threshold,
+      so it hiccups. v1 trips from about 5.5 uF. v2 drives the panel through
+      L2 (68 uH), which the rule leaves not judged.
+  - id: pdlc-3
+    summary: the EN input is too sensitive when left floating
+    source_quote: "The `EN` input is much too sensitive when left floating."
+    fault_class: SCH (input pull strength)
+    verdict: caught
+    catch: {script: netlist_audit, kind: offboard_input_weak_pull, net: "/~{EN}"}
+    note: >-
+      #1079: v1's EN terminal (J1.3) is held only by R4 100k to +12V, with no
+      clamp, into Q1's base through R5 20k (C7 100n at the base did not
+      save it): above TI SPRACK9's 10k for a line that may be disconnected,
+      and no TVS as Microchip AN2587 asks on external I/O. v2's
+      /~{CTRL_EN_IN} has 22k to +3.3V and the D4 PESD3V3L5UY array; it is
+      the clamp that keeps v2 quiet.
+- id: megabuzz
+  url: https://github.com/andykarpov/karabas-megabuzz
+  commit: b3a026f15f440507760da5281632fed66bef03fe
+  licence: MIT
+  rev_a: {name: revA, sch: pcb/revA/karabas-megabuzz.kicad_sch, pcb: pcb/revA/karabas-megabuzz.kicad_pcb}
+  rev_b: {name: revA1, sch: pcb/revA1/karabas-megabuzz.kicad_sch, pcb: pcb/revA1/karabas-megabuzz.kicad_pcb}
+  source: ERRATA.en.md
+  defects:
+  - id: megabuzz-1
+    summary: OPL3 at 5 V drives the FPGA's 3.3 V inputs through dropping resistors only
+    source_quote: "5 V signals from the OPL3 to the FPGA currently go by a simplified circuit through dropping resistors."
+    fault_class: SCH (I/O supply domain)
+    verdict: caught
+    catch: {script: netlist_audit, kind: io_overvoltage, net: YM_DATA}
+    note: >-
+      reference/io_levels.yaml (#1029): the YMF262's VOH min VDD-1.0 V on its
+      5 V rail is 4 V at the Spartan-6 IO_ pins through R13-R16 27 ohm, over
+      DS162's 3.95 V VIN max (YM_DATA, YM_DCLK, YM_SMP1, YM_SMP2); revA1 runs
+      it from +3V3. The errata's /RST items are fixed in the revA files at
+      this commit, and the revA1 items have no next revision here, so only
+      this one is judged.
+- id: sizif
+  url: https://github.com/UzixLS/zx-sizif-512
+  commit: d9b1f4d7138359cc4a0e54e57f7025f2e0c5747c
+  licence: MIT
+  rev_a: {name: rev.C, sch: pcb/rev.C/sizif512.sch, pcb: pcb/rev.C/sizif512.kicad_pcb}
+  rev_b: {name: rev.C1, sch: pcb/rev.C1/sizif512.sch, pcb: pcb/rev.C1/sizif512.kicad_pcb}
+  source: pcb/rev.C/ERRATA.txt
+  defects:
+  - id: sizif-1
+    summary: JTAG header pinout differs from the Altera standard
+    source_quote: "JTAG pinout differs from Altera standard"
+    fault_class: SCH (standard connector pinout)
+    verdict: caught
+    catch: {script: check_pinouts, kind: pinout_mismatch, refs: [J11]}
+    note: >-
+      A KiCad 5 legacy schematic, read through lib/legacy_net. J11's net
+      names follow the Altera pinout on both revisions; the fault is at the
+      FPGA end (rev.C puts /TCK on U6's TDO, /TDI on its TCK, /TDO on its
+      TDI). check_pinouts judges each header pin by the JTAG pin function it
+      meets on the IC, so rev.C fires and rev.C1 is clean.
+  - id: sizif-2
+    summary: J3 header's silkscreen is wrong
+    source_quote: "Incorrect silkscreen for J3 header"
+    fault_class: DFA (silk labels)
+    verdict: caught
+    catch: {script: check_silk, kind: pin_label_wrong, refs: [J3]}
+- id: ambient
+  url: https://github.com/lab11/signpost
+  commit: f8f9efe01185763a943f949eddcd1a2ed87dd32c
+  licence: Apache-2.0
+  rev_a: {name: rev_c, sch: modules/ambient/rev_c/ambient.sch, pcb: modules/ambient/rev_c/ambient.kicad_pcb}
+  rev_b: {name: rev_d, sch: modules/ambient/rev_d/ambient.sch, pcb: modules/ambient/rev_d/ambient.kicad_pcb}
+  source: modules/ambient/rev_c/errata.txt
+  defects:
+  - id: ambient-1
+    summary: no pull-ups on SWDIO and SWDCLK
+    source_quote: "Need pull up resistors for SWDIO and SWDCLK lines"
+    fault_class: SCH (datasheet pin state)
+    verdict: not_pinnable
+    note: >-
+      Not pinnable: the fix is present in every commit. The only commit that
+      touches rev_c's ambient.sch (a0fae20) already has R7 and R8, so no
+      revision holds the defect and it is left out of the count (#1498).
+      At the pinned commit rev_c's own files already carry the fix: its
+      ambient.sch, kicad_pcb, shipped .net and BOM all have R7 and R8, 100k
+      from /SAM4L_SWDIO and /SAM4L_SWDCLK to +3V3, as rev_d has R1 and R2.
+      The files were patched after the boards were made, so none holds the
+      defect and no check can see it (#1044). The errata's other line,
+      "Random trace on pin32?", is a question with no stated fix, so it is
+      not judged.
+
+# Boards no rule was written from (see `holdout` in scripts/errata_corpus.py).
+# Each was swept with every check, both revisions, at `swept.flow` before its
+# findings were read against the errata; `blind` is that judgement and stays.
+# Chosen as the training boards were: a licence, a pinned commit, the
+# designer's own words. Errata a later revision did not fix are left out (no
+# rev B to tell a catch from a rule that fires on everything); each board's
+# note says which.
+- id: one-rom-fire28
+  url: https://github.com/piersfinlayson/one-rom
+  commit: 1b189260d85a5feced19e969399986f5f1d1cabe
+  licence: CERN-OHL-W-2.0
+  rev_a: {name: fire-28-a2, sch: hardware/pcb/verified/fire-28-a2/kicad/fire-28-a2.kicad_sch,
+          pcb: hardware/pcb/verified/fire-28-a2/kicad/fire-28-a2.kicad_pcb,
+          cpl: hardware/pcb/verified/fire-28-a2/fab/fire-28-a2-top-pos.csv}
+  rev_b: {name: fire-28-a3, sch: hardware/pcb/verified/fire-28-a3/kicad/fire-28-a3.kicad_sch,
+          pcb: hardware/pcb/verified/fire-28-a3/kicad/fire-28-a3.kicad_pcb,
+          cpl: hardware/pcb/verified/fire-28-a3/fab/fire-28-a3-top-pos.csv}
+  source: hardware/pcb/verified/fire-28-a2/README.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  defects:
+  - id: one-rom-1
+    summary: SWD header silk labels CLK and DIO swapped
+    source_quote: "The silkscreen on this revision mislabels the SWD CLK and DIO pins.  The CLK is DIO and DIO is CLK."
+    fault_class: SILK (pin label vs net)
+    blind: missed
+    verdict: caught
+    catch: {script: check_silk, kind: pin_label_wrong, refs: [J2]}
+    note: >-
+      Swept blind as a holdout board (missed, with the flow at db43cb8), then
+      moved here: check_silk's per-pin pin_label_wrong form (#1028) was
+      written knowing this defect, so its catch is a training catch. The
+      blind and swept fields are kept as the record.
+- id: byte-hamr
+  url: https://github.com/robertrico/project_byte_hamr
+  commit: f3e105fb7585f033e00b76cff71ce3e86d2bcfd3
+  licence: MIT
+  rev_a: {name: Rev 2, sch: hardware/byte_hamr/kicad/project_byte_hamr.kicad_sch,
+          pcb: hardware/byte_hamr/kicad/project_byte_hamr.kicad_pcb}
+  rev_b: {name: Rev 3, sch: hardware/byte_hamr/kicad_rev3/project_byte_hamr.kicad_sch,
+          pcb: hardware/byte_hamr/kicad_rev3/project_byte_hamr.kicad_pcb}
+  source: hardware/byte_hamr/rev2_errata.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  defects:
+  - id: byte-hamr-1
+    summary: U14 SN74LVC8T245 drives the Apple II slot's wired-OR lines (IRQ, NMI, DMA, INH, RES) push-pull, DIR and OE tied to GND
+    source_quote: "DIR (pin 2) and OE (pin 22) are tied to GND, so it always drives B -> A, push-pull."
+    fault_class: SCH (driver type on a shared line)
+    blind: missed
+    verdict: caught
+    catch: {script: check_pinouts, kind: wired_or_push_pull, refs: [U14]}
+    note: >-
+      Swept blind as a holdout board (missed, with the flow at db43cb8), then
+      moved here: check_pinouts' wired_or_push_pull (#1087) was seeded from
+      the I2C specification, the Apple II manual's open-collector slot lines
+      and TI's 74LVC8T245 function table, but written knowing this defect,
+      so its catch is a training catch. Rev 3 drives the slot lines through
+      open-drain 74LVC07s and is clean. The blind and swept fields are kept as the record.
+- id: identidem-breakout
+  url: https://github.com/acornelissen/IDENTIDEM.design-MRF2
+  commit: e495d6494dc63f787853599f9da19c583d280a12
+  licence: GPL-3.0
+  rev_a: {name: MRF-Pro-v7.5 breakout, sch: PCBs/v1.0/Breakout/KiCAD/MRF-Pro-v7.5-breakout.kicad_sch,
+          pcb: PCBs/v1.0/Breakout/KiCAD/MRF-Pro-v7.5-breakout.kicad_pcb,
+          cpl: PCBs/v1.0/Breakout/JLCPCB/positions.csv}
+  rev_b: {name: MRF-Pro-v8 breakout, sch: PCBs/v2.0/Breakout/KiCAD/MRF-Pro-v8-breakout.kicad_sch,
+          pcb: PCBs/v2.0/Breakout/KiCAD/MRF-Pro-v8-breakout.kicad_pcb,
+          cpl: PCBs/v2.0/Breakout/JLCPCB/positions.csv}
+  source: Documentation/hardware-errata/lidar-stage1-decoupling.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  defects:
+  - id: identidem-1
+    summary: pulsed-laser LiDAR on J7 fed 3.3 V over a long path with no decoupling capacitor near it
+    source_quote: "with no decoupling capacitor anywhere near the sensor."
+    fault_class: PI (local decoupling)
+    blind: missed
+    verdict: caught
+    catch: {script: check_pinouts, kind: pulsed_load_no_bulk, refs: [J7]}
+    note: >-
+      Swept blind as a holdout board (missed, with the flow at db43cb8), then
+      moved here: check_pinouts' pulsed_load_no_bulk (#1090) was seeded from
+      makers' supply notes for pulsed loads (Garmin's LIDAR-Lite, SIMCom's
+      SIM800), but written knowing this defect, so its catch is a training
+      catch. J7's supply, /3.3V, has no capacitor of 10 uF or more; v8 feeds
+      J7 from its own filtered rail with 47 uF on it and is clean. The blind and swept fields are kept as the
+      record.
+- id: smart-lcc
+  url: https://github.com/magnusnordlander/smart-lcc
+  commit: 8f4f0c26a3d17ff0c846170c0741dc469ed158e7
+  licence: CERN-OHL-P-2.0
+  rev_a: {name: Rev A, commit: 0da2e0994198e0421076b9e808ffcb825b447d44,
+          sch: pcb/smart-lcc/smart-lcc.sch, pcb: pcb/smart-lcc/smart-lcc.kicad_pcb}
+  rev_b: {name: Rev B, commit: 8a939a5f3801481efa9ddee81d55864d9bed8a62,
+          sch: pcb/smart-lcc/smart-lcc.sch, pcb: pcb/smart-lcc/smart-lcc.kicad_pcb}
+  source: pcb/errata.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  note: >-
+    Each revision is a commit ("Added Mk 1 manufacturing data", "Rev B as
+    sent to manufacturing"); the licence is pcb/LICENSE.
+  defects:
+  - id: smart-lcc-1
+    summary: auxiliary UART RX and TX crossed the wrong way
+    source_quote: "Aux RX and TX should be flipped"
+    fault_class: SCH (signal direction)
+    blind: missed
+    verdict: caught_with_constraints
+    caught_by: "#1137"
+    catch:
+      script: netlist_audit
+      kind: uart_direction
+      net: RX_FROM_AUX
+      constraints:
+        rev_a: {design_intent: {modules: [{ref: U1, is: Arduino Nano RP2040 Connect, why: "the README and firmware target the Nano RP2040 Connect; the symbol's ABX00027 is a Nano 33 IoT"}]}}
+        rev_b: {design_intent: {modules: [{ref: U1, is: Arduino Nano RP2040 Connect, why: "the README and firmware target the Nano RP2040 Connect; the symbol's ABX00027 is a Nano 33 IoT"}]}}
+    follow_up: "off-board and standard connector pinouts, with the mate stated (#1027)"
+    note: >-
+      Not an independent catch: rule 35 was written after this defect was
+      read. U1's Value is ABX00027, which is a Nano 33 IoT, so the catch
+      states the module it really is. Then the Nano RP2040 Connect's D8 and
+      D9 (GPIO20, UART1 TX; GPIO21, UART1 RX, ArduinoCore-mbed variant.cpp)
+      sit on RX_FROM_AUX and TX_TO_AUX on rev A, and the other way round on
+      rev B, which is quiet.
+  - id: smart-lcc-2
+    summary: no zener/diode protection on the RX and TX ports
+    source_quote: "Add Zeners to RX, and diodes to TX (primary and auxilliary) to protect those ports from burning out accidentally"
+    fault_class: SCH (port protection)
+    blind: missed
+    verdict: caught
+    catch: {script: netlist_audit, kind: offboard_input_unprotected, net: TX_TO_CONTROL_BOARD}
+    follow_up: "check_esd counting a bare zener to ground as a port clamp, seeded from a training board"
+    note: >-
+      Swept with check_esd (#1089): rev A's RX_FROM_AUX, TX_TO_AUX,
+      RX_FROM_CONTROL_BOARD_5V and TX_TO_CONTROL_BOARD are esd_unclamped, but
+      so are they on rev B, whose fix is four Device:D_Zener_Small parts
+      (D5-D8) with no part number, which CLAMP_RE does not read as clamps.
+      A finding the fix leaves standing isn't a catch. Swept blind as a
+      holdout board (round 1), then moved here: netlist_audit rule 24's
+      offboard_input_unprotected (TX_TO_CONTROL_BOARD on J1, a cable that
+      also carries +12V, straight onto U1's TX pin) was written knowing this
+      defect, and rev B's zeners D5-D8 count as its clamps, so the catch is
+      a training catch. The blind and swept fields are kept as the record.
+- id: fc980c
+  url: https://github.com/wlhlm/fc980c-controller
+  commit: 6e5bdc90e22744e33c552bb7725e03fd9a6de9f5
+  licence: CERN-OHL-S-2.0
+  rev_a: {name: rev1, sch: rev1/fc980c-controller.kicad_sch, pcb: rev1/fc980c-controller.kicad_pcb,
+          cpl: rev1/jlcpcb/production_files/CPL-fc980c-controller.csv}
+  rev_b: {name: rev2, sch: rev2/fc980c-controller.kicad_sch, pcb: rev2/fc980c-controller.kicad_pcb,
+          cpl: rev2/jlcpcb/production_files/CPL-fc980c-controller.csv}
+  source: README.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  note: The licence is rev1/LICENSE.txt and the README's "CERN OHL-S v2".
+  defects:
+  - id: fc980c-1
+    summary: SWD header's SWDIO routed to PA15 instead of the STM32's SWDIO pin PA13
+    source_quote: "SWDIO has been routed to the wrong pin on the MCU (PA15 instead of PA13)"
+    fault_class: SCH (pin function vs datasheet)
+    blind: missed
+    verdict: caught
+    catch: {script: netlist_audit, kind: debug_pin_wrong, net: SWDIO}
+    follow_up: "SWD header rows, and the MCU's own SWDIO/SWCLK pins (#1070)"
+    note: >-
+      Caught by netlist_audit rule 31 (class 6), written knowing this
+      defect: a net named SWDIO reaches the STM32F401 on PA15, and
+      reference/mcu_pins.yaml (from ST's open pin data) puts SWDIO only on
+      PA13. A training catch, not an independent one; quiet on rev2.
+  - id: fc980c-2
+    summary: KEY_STATE open-collector line has no 5V pull-up
+    source_quote: "the KEY_STATE pin is missing a 5V pull-up resistor"
+    fault_class: SCH (missing pull-up)
+    blind: missed
+    verdict: caught
+    catch: {script: netlist_audit, kind: offboard_input_floating, net: KEY_STATE}
+    follow_up: "an off-board control input left floating needs a stiff pull (#1079)"
+    note: >-
+      Swept blind as a holdout board (round 1), then moved here: netlist_audit
+      rule 24's offboard_input_floating (KEY_STATE on J3, a cable that brings
+      +5V, read by the 3.3 V STM32 with no pull) was written knowing this
+      defect, so its catch is a training catch. The blind and swept fields are
+      kept as the record.
+- id: zxdiag-v11
+  url: https://github.com/derekfountain/zx-spectrum-diagnostics
+  commit: 1d701d1ba594a27bab07d94cc576350a4e535c09
+  licence: GPL-3.0
+  rev_a: {name: v1.1, commit: a6d874e92e14834dd6f81a66c2ae44a377eacba6, sch: pcb/zx-spectrum-diagnostics.kicad_sch, pcb: pcb/zx-spectrum-diagnostics.kicad_pcb}
+  rev_b: {name: v1.2, commit: 1d701d1ba594a27bab07d94cc576350a4e535c09, sch: pcb/zx-spectrum-diagnostics.kicad_sch, pcb: pcb/zx-spectrum-diagnostics.kicad_pcb}
+  source: pcb/errata.txt
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: zxdiag-v11-1
+    summary: /IORQ not connected to the Pico
+    source_quote: "Missing off /IORQ was a mistake."
+    fault_class: SCH (missing connection)
+    blind: missed
+    verdict: caught
+    caught_by: "#1137"
+    catch: {script: netlist_audit, kind: bus_member_dropped, net: ZXIORQ}
+    follow_up: "a named bus checked complete at the MCU: a Z80 control line the target needs left off the Pico (#1137)"
+    note: >-
+      Not an independent catch: rule 34 was written after this defect was
+      read. U101 reads MREQ, RD and WR while ZXIORQ goes only to the edge
+      connector Z101 and the J201 breakout; v1.2 wires it to the Pico and
+      is quiet. zxdiag-v10's v1.1 (the same commit) carries the finding too.
+  - id: zxdiag-v11-2
+    summary: 1N4148 clamps on the -5V input let -0.7 V reach the Pico ADC, whose minimum is -0.5 V
+    source_quote: "Due to the standard 1N4148 diodes I used for clamping the -5V input to the Pico, I have the possibility of -0.7V going into the ADC. The minimum allowed by the Pico is -0.5V."
+    fault_class: SCH (input beyond absolute maximum)
+    blind: missed
+    verdict: caught
+    catch: {script: netlist_audit, kind: offboard_input_clamp, net: MIN5V_DIV}
+    follow_up: "a clamp diode's forward drop against the clamped pin's negative abs-max (-0.5 V on the RP2040 ADC)"
+    note: >-
+      Swept blind as a holdout board (round 2), then moved here with
+      zxdiag-v11-3: netlist_audit rule 24's offboard_input_clamp (D103's 1N4148
+      vf_max of 1.0 V lets MIN5V_DIV to -1 V against the RP2040's -0.5 V) was
+      written knowing this defect, so its catch is a training catch. The blind
+      and swept fields are kept as the record.
+  - id: zxdiag-v11-3
+    summary: Top of the -5V divider fed from the system-under-test +5V, not a reliable reference
+    source_quote: "The top of the -5V voltage divider comes from +5V, which is from the system under test and hence isn't reliable."
+    fault_class: SCH (reference from an unreliable rail)
+    blind: missed
+    verdict: caught
+    catch: {script: netlist_audit, kind: offboard_input_rail_absent, net: MIN5V_DIV}
+    follow_up: "a measurement divider whose reference comes from an off-board rail"
+    note: >-
+      Moved with zxdiag-v11-2: rule 24's offboard_input_rail_absent solves
+      the divider with the system-under-test +5V gone and finds -5 V at the
+      Pico pin. zxdiag-v10 (v1.0 and v1.1, still holdout) carries the same
+      divider unfixed; rule 24 flags it there too, on both revisions.
+- id: netscore-main
+  url: https://github.com/arcticlula/Netscore
+  commit: 4426f309aab51d447e32f062f66db48317256ff4
+  licence: MIT
+  rev_a: {name: main-board v3.0, sch: hardware/pcb/v3.0/main-board/main-board.kicad_sch,
+          pcb: hardware/pcb/v3.0/main-board/main-board.kicad_pcb,
+          cpl: hardware/pcb/v3.0/main-board/production/positions.csv}
+  rev_b: {name: main-board v3.1, sch: hardware/pcb/v3.1/main-board/main-board.kicad_sch,
+          pcb: hardware/pcb/v3.1/main-board/main-board.kicad_pcb,
+          cpl: hardware/pcb/v3.1/main-board/production/positions.csv}
+  source: hardware/docs/versions.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  note: >-
+    v3.1 fixes both in the schematic only; its PCB is v3.0's. The C9
+    footprint polarity ("pad 1 (the footprint's +) is on GND") is on v3.1
+    too, so it is not judged. Swept blind as a holdout board (round 1),
+    then moved here: rule 30 (class 6) was written knowing netscore-2, so
+    its catch is a training catch. The blind and swept fields are kept.
+  defects:
+  - id: netscore-1
+    summary: Q3 power-mux FET source and drain swapped, body diode VCC to +BATT
+    source_quote: "Q3 power mux FET reversed — source/drain swapped, body diode points VCC→+BATT"
+    fault_class: SCH (part orientation)
+    blind: missed
+    verdict: caught
+    caught_by: "#1085"
+    catch: {script: netlist_audit, kind: power_path_body_diode, net: +BATT, refs: [Q3]}
+    note: >-
+      Not an independent catch: the rule was written after this defect was
+      read, though seeded from datasheets (TI SLVA139, Microchip AN1149),
+      not from this board. The warning is on v3.0 and gone on v3.1.
+  - id: netscore-2
+    summary: BMS1 FS312MH GND (cell negative) and BAT- (load negative) swapped
+    source_quote: "BMS1 (FS312MH) GND and BAT- swapped — datasheet §6/§8: pin 1 GND is the cell negative and pin 3 BAT- is \"negative of charger or load\""
+    fault_class: SCH (pin function vs datasheet)
+    blind: missed
+    verdict: caught
+    catch: {script: netlist_audit, kind: protector_cell_side, net: -BATT, refs: [BMS1]}
+    follow_up: "protector pins named GND and BAT- (FS312-style): #1085 reads only VDD/VSS/VM/DO/CO protectors"
+    note: >-
+      Caught by netlist_audit rule 30 (class 6), written knowing this
+      defect, so not independent: BMS1's cell-side pin GND is on the board
+      ground and its load-side BAT- on the cell's -BATT. Quiet on v3.1.
+- id: flexgrid-v4
+  url: https://github.com/Open-Muscle/OpenMuscle-FlexGrid
+  commit: d3529287a8998dba79bdf6f593d1d67532386edc
+  licence: CERN-OHL-S-2.0
+  rev_a: {name: V4 as ordered, commit: 2dc7881049a434334ef6d609ab18f7a98c45d129, sch: KiCad/OM-FlexGrid V4/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_sch, pcb: KiCad/OM-FlexGrid V4/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_pcb}
+  rev_b: {name: V4-2, commit: a5997da259c307a4a0a97f9a49eea153a3eb2127, sch: KiCad/OM-FlexGrid V4/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_sch, pcb: KiCad/OM-FlexGrid V4/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_pcb}
+  source: KiCad/OM-FlexGrid V4/README.md
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  note: >-
+    Swept blind as a holdout board (round 2), then moved here: rule 29
+    (class 6) was written knowing flexgrid-v4-1, so its catch is a training
+    catch. The blind and swept fields are kept as the record.
+  defects:
+  - id: flexgrid-v4-1
+    summary: USBLC6 with pin 2 on VBUS and pin 5 on GND; the part has pin 2 GND, pin 5 VCC
+    source_quote: "The V4 KiCad schematic wired the USBLC6 with pin 2 on VBUS and pin 5 on GND. The actual chip pinout is the other way around (pin 2 = GND, pin 5 = VCC)."
+    fault_class: SCH (pin function vs datasheet)
+    blind: missed
+    verdict: caught
+    catch: {script: netlist_audit, kind: pin_role_net, net: GND, refs: [U5]}
+    follow_up: "pin maps of common TVS arrays (USBLC6: pin 2 GND, pin 5 VBUS) in check_pinouts"
+    note: >-
+      Caught by netlist_audit rule 29 (class 6), written knowing this
+      defect, so not independent: KiCad's stock USBLC6-2SC6 symbol names
+      pin 5 VBUS and pin 2 GND, and rev A wires VBUS to GND and GND to
+      VBUS. Quiet on V4-2.
+  - id: flexgrid-v4-2
+    summary: 29 vias inside SMD pads that wick solder in reflow
+    source_quote: "The June layout had 29 vias sitting inside SMD pads (ESP32 module pads, mux, LDO, charger, buttons, microSD socket, several resistors). An unplugged via inside a pad wicks solder away from the joint during reflow."
+    fault_class: DFM (via in pad)
+    blind: missed
+    verdict: caught
+    caught_by: "#1088"
+    catch: {script: check_wicking, kind: wick_via_in_pad, refs: [U1, U2, U3, U4, U5, IC1, J9, Q3]}
+    note: >-
+      Not an independent catch: check_wicking's via-in-pad rule (#475) is
+      older than this round, but it joined the corpus runners (#1088) after
+      this defect was read. 29 open vias in SMD pads on V4 as ordered (the
+      erratum's 29), across 18 parts, and none on V4-2.
+holdout:
+- id: netscore-big
+  url: https://github.com/arcticlula/Netscore
+  commit: 4426f309aab51d447e32f062f66db48317256ff4
+  licence: MIT
+  rev_a: {name: display-board-big v2.0, sch: hardware/pcb/v2.0/display-board-big/display-board.kicad_sch,
+          pcb: hardware/pcb/v2.0/display-board-big/display-board.kicad_pcb,
+          cpl: hardware/pcb/v2.0/display-board-big/production/positions.csv}
+  rev_b: {name: display-board-big v3.0, sch: hardware/pcb/v3.0/display-board-big/display-board.kicad_sch,
+          pcb: hardware/pcb/v3.0/display-board-big/display-board.kicad_pcb,
+          cpl: hardware/pcb/v3.0/display-board-big/production/positions.csv}
+  source: hardware/docs/versions.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  note: >-
+    The DCSCK-on-shift-clock fault is reworked on v3.0 boards too, so it is
+    not judged.
+  defects:
+  - id: netscore-big-1
+    summary: 0.8 in score digits placed with the 0.2 in digit symbol, so common anode and two segments land wrong
+    source_quote: "placed with the 7Seg 0.2in (GS-2011AB) symbol, whose pin numbering does not match the 0.8\" part; the common-anode and two segment pins land wrong"
+    fault_class: LIB (symbol pin map vs part)
+    blind: missed
+    verdict: caught
+    caught_by: "#1134"
+    catch: {script: netlist_audit, kind: symbol_value_mismatch, refs: [U2, U4, U9, U11]}
+    note: >-
+      Not an independent catch: the rule (#1086) was written after this
+      defect was read. It reads the symbol's own size or part number against
+      the Value, not this board. The warning names all four 0.8 in digits on
+      v2.0 and is gone on v3.0.
+- id: cmm2-jlc
+  url: https://github.com/Manawyrm/CMM2-JLC
+  commit: 318b012b10ac030cdc8469f89d6df7e5b2cf0741
+  licence: GPL-3.0
+  rev_a: {name: Rev.A, commit: 1e5cae8825122915fe3d53ce2bb309bd67f631a2,
+          sch: CMM2-JLC.sch, pcb: CMM2-JLC.kicad_pcb,
+          cpl: gerbers/RevA/CMM2-JLC/CMM2-JLC_cpl_jlc.csv}
+  rev_b: {name: Rev.B, commit: 303e179a44d47570990be31921f977698ea9ae3b,
+          sch: CMM2-JLC.sch, pcb: CMM2-JLC.kicad_pcb,
+          cpl: gerbers/RevB/CMM2-JLC/CMM2-JLC_cpl_jlc.csv}
+  source: README.md
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  note: >-
+    Each revision is a commit ("Add final-2 revA gerber", "Rev B: Hook up
+    SDRAM address line A12"). The SRV05 pin-1 mark and the reversed Nunchuck
+    footprint are in Rev.B's errata too, so they are not judged.
+  defects:
+  - id: cmm2-1
+    summary: no mounting holes
+    source_quote: "Missing mounting holes"
+    fault_class: MECH (mounting)
+    blind: missed
+    verdict: missed
+    follow_up: "a board with no mounting holes (#1088)"
+    note: >-
+      check_mounting's no_mounting_holes (#1088) was written knowing this
+      defect and fires on this 130x102 mm board, but on Rev.B too: no later
+      revision in the repository adds holes, so there is no fixed revision to
+      tell a catch from a rule that fires on every board. Left missed. The
+      board stays in the holdout because the rule's finding is not counted;
+      a revision that adds holes would make it a training catch. Both
+      revisions also carry the same 8 wick_via_in_pad warnings (C22, C34,
+      U2, U3 x4, U6): real (small pads on a JLC-assembled board, vias open),
+      not an erratum.
+  - id: cmm2-2
+    summary: SDRAM address line A12 not connected
+    source_quote: "SDRAM pinout is missing A12 line"
+    fault_class: SCH (net connectivity)
+    blind: caught
+    verdict: caught
+    catch: {script: netlist_audit, kind: dangling_net, net: /PG2, refs: [U1]}
+    note: >-
+      PG2 is the STM32H743's FMC_A12. Rev.A labels it on U1 pin 106 alone,
+      and Rev.B joins it to U2 (SDRAM) A12. The finding is one of 33
+      dangling_net warnings on Rev.A (32 stay on Rev.B, PG3 among them), so
+      the flow names the fault, but a reader has to pick it out of the list.
+- id: lofence
+  url: https://github.com/kiu/lofence
+  commit: 9a1d09bd57b84be4a4ec193df7fd8c69c1f981a8
+  licence: MIT
+  rev_a: {name: rev_a, sch: rev_a/hardware/kicad/lofence.sch, pcb: rev_a/hardware/kicad/lofence.kicad_pcb}
+  rev_b: {name: rev_b, sch: rev_b/hardware/kicad/lofence.sch, pcb: rev_b/hardware/kicad/lofence.kicad_pcb}
+  source: rev_b/errata.txt
+  swept: {flow: db43cb8459ff0a339304ebdf951b4eaf3e7e8dcf, date: 2026-11-14, round: 1}
+  note: >-
+    The errata's other lines are a part left unpopulated, a divider the
+    designer would do differently, and a BOM value; none is a fix rev_b's
+    files hold.
+  defects:
+  - id: lofence-1
+    summary: ISP header silk marks RES where 3V3 is
+    source_quote: "Fixed silkscreen for ISP connector (3V3 in upper right corner instead of RES)"
+    fault_class: SILK (pin label vs net)
+    blind: missed
+    verdict: missed
+    follow_up: "check_silk reading a header's labels against its pins' nets (#1028)"
+    note: >-
+      check_mounting (#1088) flags rev_a, a 100x50 mm board with no
+      mounting hole, and rev_b adds MH2-MH6. Real, but the errata does not
+      name it, so it is not a defect here.
+      check_silk's two-column legend rule (#1172) stays quiet here,
+      rightly by the files: rev_a's ISP legend matches the copper as
+      placed, since J1 pin 2 is on an unnamed net, not 3V3, so the
+      mislabel the erratum fixes is not in the published board.
+- id: ice1usb-r01
+  url: https://github.com/osmocom/osmo-e1-hardware
+  commit: 85acea8b6d656add7c098d51f816f4ac34084fa2
+  licence: CERN-OHL-S-2.0
+  rev_a: {name: icE1usb r0.1, sch: hardware/icE1usb/r0.1/icE1usb.sch, pcb: hardware/icE1usb/r0.1/icE1usb.kicad_pcb}
+  rev_b: {name: icE1usb r1.0, sch: hardware/icE1usb/r1.0/icE1usb.sch, pcb: hardware/icE1usb/r1.0/icE1usb.kicad_pcb}
+  source: hardware/icE1usb/ecn.md
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  note: >-
+    check_mounting (#1088) flagged both revisions (86x53 mm, no hole), a
+    false finding: the board slides into its case by four 4 x 1 mm tabs at
+    the ends of its long edges. check_mounting now reads mirrored edge tabs
+    as a rail mount (mounts_by rail, from edge tabs) and is quiet on all
+    four revisions; the rule was built from this board alone (no other
+    corpus or hwde board has such tabs). A rail-held board without tabs
+    still says so with mechanical.mounting {by: rail, why}.
+  defects:
+  - id: ice1usb-r01-1
+    summary: SPI flash footprint is the wide SO8; the part is the narrow one
+    source_quote: "Flash footprint is wrong. The selected flash is not using the \"wide\" variant of SO8."
+    fault_class: LIB (wrong footprint variant)
+    blind: missed
+    verdict: missed
+    follow_up: "the footprint against the part's package: a SPI flash MPN in SOIC-8 150 mil on a 208 mil SO8 footprint"
+  - id: ice1usb-r01-2
+    summary: NT/TE selection pin header wired wrongly
+    source_quote: "The NT/TE selection pin-header is completely wrong"
+    fault_class: SCH (wrong header wiring)
+    blind: missed
+    verdict: missed
+    follow_up: "a stated jumper map for configuration headers, so their wiring can be checked"
+    note: >-
+      Read for #1137 and left missed: the NT/TE choice here is the order of
+      the RJ45 pairs that J4 and J5 carry through F1-F8 to U7 and U12, which
+      changes between revisions, not a jumper with a stated default. Only
+      the E1 NT and TE pinouts would judge it, and no design file holds
+      them.
+- id: ice1usb-r10
+  url: https://github.com/osmocom/osmo-e1-hardware
+  commit: 85acea8b6d656add7c098d51f816f4ac34084fa2
+  licence: CERN-OHL-S-2.0
+  rev_a: {name: icE1usb r1.0, sch: hardware/icE1usb/r1.0/icE1usb.sch, pcb: hardware/icE1usb/r1.0/icE1usb.kicad_pcb}
+  rev_b: {name: icE1usb r1.1, sch: hardware/icE1usb/r1.1/icE1usb.kicad_sch, pcb: hardware/icE1usb/r1.1/icE1usb.kicad_pcb}
+  source: hardware/icE1usb/ecn.md
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  note: >-
+    check_mounting (#1088) flagged both revisions (86x53 mm, no hole), a
+    false finding: the board slides into its case by four 4 x 1 mm tabs at
+    the ends of its long edges. check_mounting now reads mirrored edge tabs
+    as a rail mount (mounts_by rail, from edge tabs) and is quiet on all
+    four revisions; the rule was built from this board alone (no other
+    corpus or hwde board has such tabs). A rail-held board without tabs
+    still says so with mechanical.mounting {by: rail, why}.
+  defects:
+  - id: ice1usb-r10-1
+    summary: GPS I2C shares the extension port's lines and the GPS module drives them as a master; r1.1 adds jumpers
+    source_quote: "The I2C connection to the GPS conflicts with usage for the extension port. Turns out the chinese GPS module act as a master on those lines."
+    fault_class: SCH (bus conflict, no isolation)
+    blind: missed
+    verdict: missed
+    follow_up: "I2C masters per bus: a module that drives I2C as a master (from its datasheet) sharing lines with an off-board port"
+    note: >-
+      check_pinouts i2c_single_master (#1170) judges a part its datasheet
+      calls a master that cannot arbitrate (TUSB8041 in master mode). It
+      stays quiet here, rightly: the GPS is a u-blox MAX-M8W, whose DDC
+      (I2C) port the maker documents as a slave. The erratum's "acts as a
+      master" is the clone module's own behaviour, which no datasheet
+      states and no design file holds. Not independent either way: the
+      rule was written after this defect was read.
+- id: zxdiag-v10
+  url: https://github.com/derekfountain/zx-spectrum-diagnostics
+  commit: a6d874e92e14834dd6f81a66c2ae44a377eacba6
+  licence: GPL-3.0
+  rev_a: {name: v1.0, commit: 80e1018182639653b5e81a10dac66d1ddd4cdd03, sch: pcb/zx-spectrum-diagnostics.kicad_sch, pcb: pcb/zx-spectrum-diagnostics.kicad_pcb}
+  rev_b: {name: v1.1, commit: a6d874e92e14834dd6f81a66c2ae44a377eacba6, sch: pcb/zx-spectrum-diagnostics.kicad_sch, pcb: pcb/zx-spectrum-diagnostics.kicad_pcb}
+  source: pcb/errata.txt
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: zxdiag-v10-1
+    summary: Edge connector footprint has its rows about 2.5 mm apart instead of 5 mm
+    source_quote: "Wrong footprint for the Spectrum edge connector. I used zxbus:ZX_Bus_Pin_Header, which is two rows of pin headers about 2.5mm apart. They should be 5mm apart."
+    fault_class: LIB (wrong footprint geometry)
+    blind: missed
+    verdict: caught_with_constraints
+    caught_by: "#1124"
+    catch:
+      script: check_mate_pins
+      kind: mate_row_spacing
+      refs: [Z101]
+      constraints:
+        rev_a: {mating_pairs: [{ref: Z101, mate_standard: zx-spectrum-edge}]}
+        rev_b: {mating_pairs: [{ref: Z101, mate_standard: zx-spectrum-edge}]}
+    note: >-
+      Not an independent catch: the rule was written after this holdout
+      defect was read (#1124), though the row spacings come from the Sullins
+      ABC card-edge socket datasheet, not from this board. v1.0's Z101 has
+      its rows 2.54 mm apart; v1.1's Spectrum_Edge_Connector 5.08 mm, which
+      the edge socket takes. Only the stated mate says which is right.
+  - id: zxdiag-v10-2
+    summary: Edge connector header holes too small for the pins
+    source_quote: "Further, the holes are too small."
+    fault_class: PCB (drill size)
+    blind: missed
+    verdict: caught
+    caught_by: "#1123"
+    catch: {script: check_connector_fit, kind: tht_pin_tight, refs: [Z101]}
+    note: >-
+      Not an independent catch: the rule was written after this holdout
+      defect was read (#1123). v1.0 is a KiCad 6 board, whose footprints
+      placelib read no reference from until intake's kicad-cli upgrade was
+      applied here; Z101 is a project-library pin header (2.54 mm holes
+      apart) drilled 0.76 mm for a 0.64 mm square post (Samtec TSW), 0.91 mm
+      across its corners. v1.1's edge connector has no such holes.
+- id: pico-if1-v10
+  url: https://github.com/derekfountain/zx-spectrum-pico-interface-one
+  commit: 7d1be0cb53fe19f4c43f2c90e31ed24b3ee89d19
+  licence: GPL-2.0
+  rev_a: {name: v1.0, commit: 0ccc1a10e388caf57d66576753b5436b80c99b33, sch: srom/srom.kicad_sch, pcb: srom/srom.kicad_pcb}
+  rev_b: {name: v1.1, commit: 9ac8699a4d5c1a6a73c1dd15ce1137b2ef6402d7, sch: srom/srom.kicad_sch, pcb: srom/srom.kicad_pcb}
+  source: errata.txt
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: pico-if1-v10-1
+    summary: Transistor Q1 footprint rotated 90 degrees
+    source_quote: "Transistor Q1 is rotated. Needs turning 90deg anticlockwise."
+    fault_class: PCB (part rotation)
+    blind: caught
+    verdict: caught
+    catch: {script: netlist_audit, kind: sot23_pinout, refs: [Q1]}
+    note: >-
+      The erratum calls it a rotation; the flow names the same part's fault
+      as pin order (an E-B-C symbol on a B-E-C SOT-23), and the finding is
+      gone on rev B. Counted caught on the part and the fault.
+  - id: pico-if1-v10-2
+    summary: Data bus level shifter direction on /RD instead of ROM_READ_INV
+    source_quote: "The direction for the data bus level shifter needs to be ROM_READ_INV, not /RD."
+    fault_class: SCH (wrong net)
+    blind: missed
+    verdict: caught
+    caught_by: "#1137"
+    catch: {script: netlist_audit, kind: transceiver_drives_host_bus, net: ZXRD}
+    follow_up: "a level shifter's DIR pin checked against a stated direction (read strobe) net"
+    note: >-
+      Not an independent catch: rule 36 was written after this defect was
+      read. U4 (74LS245) has OE on GND and DIR on the edge connector's raw
+      ZXRD, so it drives the Spectrum's data bus on every read, whoever is
+      addressed. v1.1 drives DIR from ROM_READ_INV, which the 4075 decodes
+      on this board, and is quiet.
+  - id: pico-if1-v10-3
+    summary: GND via for U4 pin 19 (/OE) sits under the chip where it can't be reached
+    source_quote: "Move the GND via from pin 19 on U4, it's under the chip and I can't get to it. This is /OE."
+    fault_class: PCB (via placement)
+    blind: missed
+    verdict: missed
+    follow_up: "a via under a part's body tying one of its own pins, on a hand-built board"
+    note: >-
+      Not caught, by design: U4 is an SO-20, and check_wicking's
+      via_under_body (#1088) judges only bodies that sit on the board (QFN
+      and SON bellies, crystals, shielded inductors, connector shells); a
+      via under a gull-wing SOIC drains nothing. The erratum is about reach
+      for hand rework. The same board's wick_via_in_pad warnings (U2 19,
+      U4 20, U201 18, U5 42, U301 9-11; rev B keeps U201, U5 and U301) are
+      real geometry but harmless on a hand-soldered board, and U301 is a
+      Pico module's plated castellations.
+- id: pico-if1-v13
+  url: https://github.com/derekfountain/zx-spectrum-pico-interface-one
+  commit: 7d1be0cb53fe19f4c43f2c90e31ed24b3ee89d19
+  licence: GPL-2.0
+  rev_a: {name: v1.3, commit: a8e8439e5f3d5466313a7ae8f92c5a9d4ebe5d77, sch: srom/srom.kicad_sch, pcb: srom/srom.kicad_pcb}
+  rev_b: {name: v1.4, commit: 65d046d3552024503588587d0b167d4eb13605a8, sch: srom/srom.kicad_sch, pcb: srom/srom.kicad_pcb}
+  source: errata.txt
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: pico-if1-v13-1
+    summary: OLED CLK and SDA transposed
+    source_quote: "OLED CLK and SDA signals are transposed."
+    fault_class: SCH (swapped signals)
+    blind: missed
+    verdict: caught
+    caught_by: "#1134"
+    catch: {script: netlist_audit, kind: mcu_i2c_role, refs: [U301]}
+    note: >-
+      Not an independent catch: the rule was written after this defect was
+      read, from the RP2040's I2C pin functions (pico-sdk io_bank0.h), not
+      from this board. It sees the swap on the Pico side: GPIO4 (I2C0 SDA)
+      on OLED_SCK and GPIO5 (I2C0 SCL) on OLED_SDA. It fires on v1.0 and
+      v1.1 too (the same wiring, before the erratum was written) and is
+      gone on v1.4.
+  - id: pico-if1-v13-2
+    summary: SD card reader card-detect pin not connected
+    source_quote: "SD Card reader card detect pin needs connecting up."
+    fault_class: SCH (missing connection)
+    blind: missed
+    verdict: missed
+    follow_up: "a per-part list of pins that must be connected (SD socket card-detect)"
+- id: gcm-v50
+  url: https://github.com/JonathSpirit/GCM
+  commit: d33fcd27bed27621cedde043fbc9fd96f63cd549
+  licence: CERN-OHL-W-2.0
+  rev_a: {name: V5.0, commit: 31abb530bd4c9ba995e866ab1447c6a4ae9b642c, sch: Project_GCM.sch, pcb: Project_GCM.kicad_pcb}
+  rev_b: {name: V5.1, commit: d33fcd27bed27621cedde043fbc9fd96f63cd549, sch: Project_GCM.sch, pcb: Project_GCM.kicad_pcb}
+  source: CHANGELOG
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: gcm-v50-1
+    summary: U12 on the BWRITE1 bus, in conflict with U40; V5.1 moves it to BWRITE2
+    source_quote: "Fix conflict between U40 and U12, the BWRITE1 bus have been replaced by BWRITE2 on U12"
+    fault_class: SCH (bus conflict)
+    blind: missed
+    verdict: missed
+    follow_up: "bus contention: two drivers enabled by one bus strobe (U12 and U40 on BWRITE1)"
+    note: >-
+      check_pinouts bus_driver_contention (#1171) stays quiet here, rightly:
+      in V5.0's netlist U12 and U40 both take BWRITE1 as an input (a latch
+      clock), so no net has two outputs on it. The conflict is in what
+      the firmware writes on that strobe, which no design file holds. Not
+      independent: the rule was written after this defect was read.
+  - id: gcm-v50-2
+    summary: A symbol's pins flipped and out of order, causing a clock problem
+    source_quote: "Fix a symbol issue where pins was flipped and not ordered causing a clock problem"
+    fault_class: LIB (symbol pinout)
+    blind: missed
+    verdict: caught
+    caught_by: "#1134"
+    catch: {script: netlist_audit, kind: bus_order_flipped, refs: [U26, U27, U33, U34]}
+    note: >-
+      Not an independent catch: the rule was written after this defect was
+      read. On V5.0 one unit of each SN74LV393A divider chain counts its
+      QA..QD outputs onto the clock nets the other way round from its twin
+      unit. The warning is gone on V5.1.
+  - id: gcm-v50-3
+    summary: J7 on the wrong footprint
+    source_quote: "Footprint of J7 have been correctly replaced"
+    fault_class: LIB (wrong footprint)
+    blind: missed
+    verdict: missed
+    follow_up: "the footprint against the part's MPN package"
+  - id: gcm-v50-4
+    summary: J12 the wrong gender; V5.1 uses a male connector
+    source_quote: "J12 have been correctly replaced with a male connector"
+    fault_class: PCB (connector gender)
+    blind: missed
+    verdict: caught_with_constraints
+    caught_by: "#1124"
+    catch:
+      script: check_mate_pins
+      kind: mate_gender_mismatch
+      refs: [J12]
+      constraints:
+        rev_a: {mating_pairs: [{ref: J12, mate_standard: pin-socket-2.54}]}
+        rev_b: {mating_pairs: [{ref: J12, mate_standard: pin-socket-2.54}]}
+    note: >-
+      Not an independent catch: the rule was written after this holdout
+      defect was read (#1124). V5.0's J12 is a PinSocket_2x21 where it mates
+      with a socket; V5.1's is a PinHeader. Only the stated mate says which
+      gender is right. A KiCad 5 board, read through intake's upgrade.
+- id: gp8b-v50
+  url: https://github.com/JonathSpirit/GP8B
+  commit: 6335b5a59bfc2553559fee35edc3b826b83e146f
+  licence: CERN-OHL-W-2.0
+  rev_a: {name: V5.0, commit: b6e3ff0a42202cad634200a7e15061f29bf76aa4, sch: Project_GP8B.sch, pcb: Project_GP8B.kicad_pcb}
+  rev_b: {name: V5.1, commit: 6335b5a59bfc2553559fee35edc3b826b83e146f, sch: Project_GP8B.sch, pcb: Project_GP8B.kicad_pcb}
+  source: CHANGELOG
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: gp8b-v50-1
+    summary: J1 not a male connector
+    source_quote: "J1 wasn't a male connector"
+    fault_class: PCB (connector gender)
+    blind: missed
+    verdict: caught_with_constraints
+    caught_by: "#1124"
+    catch:
+      script: check_mate_pins
+      kind: mate_gender_mismatch
+      refs: [J1]
+      constraints:
+        rev_a: {mating_pairs: [{ref: J1, mate_standard: pin-socket-2.54}]}
+        rev_b: {mating_pairs: [{ref: J1, mate_standard: pin-socket-2.54}]}
+    note: >-
+      Not an independent catch: the rule was written after this holdout
+      defect was read (#1124). V5.0's J1 is a PinSocket_1x06 where it mates
+      with a socket; V5.1's is a PinHeader. A KiCad 5 board, read through
+      intake's upgrade.
+  - id: gp8b-v50-2
+    summary: ADDSCR_CLK not sending the right pulses to the motherboard
+    source_quote: "ADDSCR_CLK was not sending the right pulses to the motherboard"
+    fault_class: SCH (wrong net)
+    blind: missed
+    verdict: missed
+    follow_up: "the erratum does not name the fault; read the v5.0 to v5.1 ADDSCR_CLK change to find a rule"
+    note: >-
+      Read for #1137 and left missed: what was wrong with ADDSCR_CLK is the
+      pulses the motherboard sees, a timing fact, not which pins the net
+      reaches, so no wiring rule against a stated fact can judge it.
+- id: mdbt-micro-50q
+  url: https://github.com/siderakb/mdbt-micro
+  commit: 7821d9046258f650ddf8d9424e21c6a3fc065c32
+  licence: MIT
+  rev_a: {name: 50q-v1.1, commit: bfe8530801c43ba67b6d7adea17d13b99677be56, sch: MDBTMicro_50Q/MDBTMicro_50Q.kicad_sch, pcb: MDBTMicro_50Q/MDBTMicro_50Q.kicad_pcb}
+  rev_b: {name: 50q-v1.2, commit: 51e4fb3beae6bf5ce8edd638668a67f5f40aba8f, sch: MDBTMicro_50Q/MDBTMicro_50Q.kicad_sch, pcb: MDBTMicro_50Q/MDBTMicro_50Q.kicad_pcb}
+  source: Changelog.md
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: mdbt-micro-50q-1
+    summary: Pro Micro 2.54 mm header holes 0.7 mm, too small; 1 mm in v1.2
+    source_quote: "Fixed the ProMicro board 2.54mm pin headers hole size from 0.7mm to 1mm."
+    fault_class: DFM (hole size)
+    blind: missed
+    verdict: caught
+    caught_by: "#1123"
+    catch: {script: check_connector_fit, kind: tht_pin_tight, refs: [J1]}
+    note: >-
+      Not an independent catch: the rule was written after this holdout
+      defect was read (#1123). J1 is the project's Pro Micro footprint, which
+      no stock lead row knew; it now takes a 2.54 mm header's 0.64 mm square
+      post (Samtec TSW) when its holes stand 2.54 mm apart. v1.1 drills
+      0.80 mm (the erratum says 0.7), too small for the post's 0.91 mm
+      corners; v1.2's 1.00 mm holes fit, with an IPC-2222 warning only.
+- id: flexgrid-v3
+  url: https://github.com/Open-Muscle/OpenMuscle-FlexGrid
+  commit: d3529287a8998dba79bdf6f593d1d67532386edc
+  licence: CERN-OHL-S-2.0
+  rev_a: {name: V3, sch: KiCad/OM-FlexGrid V3/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_sch, pcb: KiCad/OM-FlexGrid V3/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_pcb}
+  rev_b: {name: V4, sch: KiCad/OM-FlexGrid V4/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_sch, pcb: KiCad/OM-FlexGrid V4/OM-FlexGrid-Rigid-PCB/OM-FlexGrid-Rigid-PCB.kicad_pcb}
+  source: KiCad/OM-FlexGrid V4/README.md
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: flexgrid-v3-1
+    summary: 1N5819 and 1N4007 on D_SOD-123F; the fab stocks the SOD-123 W parts
+    source_quote: "**1N5819 and 1N4007** previously used the `D_SOD-123F` footprint. LCSC primarily stocks the `1N5819W` and `1N4007W` variants in **SOD-123** (no `F` suffix)."
+    fault_class: LIB (wrong footprint variant)
+    blind: missed
+    verdict: missed
+    follow_up: "the footprint against the stocked part's package (SOD-123F against SOD-123W)"
+  - id: flexgrid-v3-2
+    summary: C9 (100 uF) on an 0603 footprint that cannot hold the part
+    source_quote: "**C9 (100 uF)** previously sat on an 0603 footprint that cannot physically host a 100 uF cap."
+    fault_class: LIB (footprint too small for part)
+    blind: missed
+    verdict: caught
+    caught_by: "#1129"
+    catch: {script: check_fp_package, kind: lcsc_value_mismatch, refs: [C9]}
+    note: >-
+      Not an independent catch: the rule was written after this defect was
+      read. It sees C9 through its JLC number, C12530, a 2.2 uF 0402 part
+      (also footprint_package_mismatch, 0402 on 0603), not through the case
+      size a 100 uF part needs. Needs --live (JLC's record). On V3, not on V4.
+- id: healthmonitor
+  url: https://github.com/konstantinosfragkoulis/HealthMonitor
+  commit: 2d22f3d8d10ca25a549e55dbbcf16ec4b56cc00f
+  licence: MIT
+  rev_a: {name: HM-Rev1, sch: hardware/HM-Rev1/HM-Rev1.kicad_sch, pcb: hardware/HM-Rev1/HM-Rev1.kicad_pcb}
+  rev_b: {name: HM-Rev2, sch: hardware/HM-Rev2/HM-Collector-Rev2.kicad_sch, pcb: hardware/HM-Rev2/HM-Collector-Rev2.kicad_pcb}
+  source: hardware/HM-Rev1/ERRATA.md
+  swept: {flow: 4540a94bce114d14c6f3fb003841f20e42009b91, date: 2026-11-14, round: 2}
+  defects:
+  - id: healthmonitor-1
+    summary: AD8232 missing its 4.7 uF capacitor between IOUT and SW
+    source_quote: "One 4.7 uF capacitor is missing between IOUT and SW"
+    fault_class: SCH (missing component)
+    blind: missed
+    verdict: caught
+    caught_by: "#1158"
+    catch: {script: netlist_audit, kind: pin_part_missing, net: Net-(IC3-IAOUT), refs: [IC3]}
+    note: >-
+      Not an independent catch: the rows were written after this defect was
+      read, from the AD8232 datasheet (Rev. A, Table 3 pin 6 and Figure 55),
+      not from this board. HM-Rev1 ties SW straight to IAOUT, which the
+      rule's `distinct` check reports as an error; HM-Rev2's C28 between
+      them is quiet.
+  - id: healthmonitor-2
+    summary: AD8232 resistor and capacitor between REFIN and GND wired wrongly
+    source_quote: "One resistor and one capacitor are wired incorrectly between REFIN and GND"
+    fault_class: SCH (wrong connectivity)
+    blind: missed
+    verdict: caught
+    caught_by: "#1158"
+    catch: {script: netlist_audit, kind: pin_part_missing, net: Net-(IC3-REFIN), refs: [IC3]}
+    note: >-
+      Not an independent catch: the rows were written after this defect was
+      read, from the AD8232 datasheet (Rev. A, Figure 47 and Application
+      Circuits). HM-Rev1 has only the upper 10 M from REFIN to +VS: the
+      missing lower resistor is an error and the missing filter capacitor a
+      warning. HM-Rev2's 10 M / 10 M / 100 n divider is quiet. A REFIN
+      driven by another part is not judged (`when: undriven`).
+- id: scanlight-driver
+  url: https://github.com/jackw01/scanlight
+  commit: 889b7e06159af45786a8c1b99bf8e7d1bb035e14
+  licence: CERN-OHL-W-2.0
+  rev_a: {name: bsl_driver v1_a, sch: pcb/bsl_driver_v1_a/bsl_drv_v1.kicad_sch, pcb: pcb/bsl_driver_v1_a/bsl_drv_v1.kicad_pcb}
+  rev_b: {name: bsl_driver v1_b, sch: pcb/bsl_driver_v1_b/bsl_drv_v1.kicad_sch, pcb: pcb/bsl_driver_v1_b/bsl_drv_v1.kicad_pcb}
+  source: pcb/bsl_driver_v1_a/errata.md
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  defects:
+  - id: scanlight-driver-1
+    summary: J101 pin 9 is on net TH where it should be TH+
+    source_quote: "TH net on J101 pin 9 should be renamed TH+"
+    fault_class: SCH (wrong net)
+    blind: caught
+    verdict: caught
+    catch: {script: netlist_audit, kind: dangling_net, net: /TH, refs: [J101]}
+    note: >-
+      Caught blind with the flow at ba7c056: netlist_audit sees /TH with one
+      pin (J101.9) on v1_a; v1_b has no such net.
+- id: thermometer-hw
+  url: https://github.com/sullin/thermometer-hw
+  commit: 609fc2459e178f1b63130fd8cfd302f769b6b889
+  licence: GPL-3.0
+  rev_a: {name: v1.0, sch: v1.0/thermometer.sch, pcb: v1.0/thermometer.kicad_pcb}
+  rev_b: {name: v2.0, sch: v2.0/thermometer-hw2.kicad_sch, pcb: v2.0/thermometer-hw2.kicad_pcb}
+  source: v1.0/ERRATA.txt
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  defects:
+  - id: thermometer-hw-1
+    summary: R9 must be left off, it stops the module booting
+    source_quote: "Unload R9: prevents boot"
+    fault_class: SCH (datasheet pin state)
+    blind: missed
+    verdict: missed
+    follow_up: "a module's boot straps against what the board hangs on them (R9 on an ESP8266 strap pin; reset_states.yaml has no ESP-12 row)"
+  - id: thermometer-hw-2
+    summary: 1-wire bus on D8, a boot strap that cannot take a pull-up; move it to D0
+    source_quote: "Use D0 (J1.6) for 1-wire, D8 can not have pull-ups."
+    fault_class: SCH (pin function vs datasheet)
+    blind: missed
+    verdict: missed
+    follow_up: "a bus pull-up on a boot strap that must idle low (1-wire on ESP8266 GPIO15/D8)"
+  - id: thermometer-hw-3
+    summary: 1-wire sensors powered from 5 V while the bus runs at 3.3 V
+    source_quote: "Chinese 1-wire sensors do not work well with 5V power and 3.3V io. Rework PCB to provide 3.3V to J1.3."
+    fault_class: SCH (off-board part supply)
+    blind: missed
+    verdict: missed
+    follow_up: "a sensor's supply against the logic level of the bus it drives (5 V DS18B20s on a 3.3 V bus)"
+- id: kharon386-main
+  url: https://github.com/UzixLS/pc-kharon-386
+  commit: 83f08c6beea183fbf4421722469d7efb46206c52
+  licence: CC-BY-SA-4.0
+  rev_a: {name: main rev.A, sch: pcb_main/rev.A/kharon386_main.kicad_sch, pcb: pcb_main/rev.A/kharon386_main.kicad_pcb}
+  rev_b: {name: main rev.A1, sch: pcb_main/rev.A1/kharon386_main.kicad_sch, pcb: pcb_main/rev.A1/kharon386_main.kicad_pcb}
+  source: pcb_main/rev.A/ERRATA.txt
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    Rev.A1's own errata lists only C3, so the four defects below count as
+    fixed in rev.A1. The reset circuit and the -12 V load are left out:
+    the errata do not say what is wrong with the first, and the second is
+    a bench fault.
+  defects:
+  - id: kharon386-1
+    summary: BIOS PLCC socket collides with the CF card slot
+    source_quote: "BIOS PLCC socked interferes with CF card slot"
+    fault_class: MECH (part collision)
+    blind: missed
+    verdict: missed
+    follow_up: "courtyard overlap between a socketed part's full body and a card slot (PLCC socket against CF slot)"
+  - id: kharon386-2
+    summary: U15 is the wrong part; it should be a TXS0104PW
+    source_quote: "U15 should be TXS0104PW"
+    fault_class: LIB (wrong part)
+    blind: missed
+    verdict: missed
+    follow_up: "a level-shifter part number against the direction and voltage of the lines it sits on (U15 should be TXS0104)"
+  - id: kharon386-3
+    summary: COM3 and COM4 IRQs routed to the wrong lines
+    source_quote: "Incorrent IRQ routing for COM3 and COM4"
+    fault_class: SCH (wiring against design intent)
+    blind: missed
+    verdict: missed
+    follow_up: "ISA IRQ lines against the port each UART is assigned (COM3/COM4)"
+  - id: kharon386-4
+    summary: ESP8266 CTS and RTS connected the wrong way round
+    source_quote: "Incorrect CTS/RTS connection on ESP8266"
+    fault_class: SCH (swapped signals)
+    blind: missed
+    verdict: missed
+    follow_up: "UART flow-control pairs crossed between DTE and DCE (ESP8266 CTS/RTS)"
+- id: karabas-pro
+  url: https://github.com/andykarpov/karabas-pro
+  commit: bcbf68d5f4934f50b3e857b7f114ccf6210e7c69
+  licence: MIT
+  rev_a: {name: revA, sch: pcb/revA/karabas-pro-revA.sch, pcb: pcb/revA/karabas-pro-revA.kicad_pcb}
+  rev_b: {name: revB, sch: pcb/revB/karabas-pro-revB.sch, pcb: pcb/revB/karabas-pro-revB.kicad_pcb}
+  source: ERRATA-REVA.md
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    Same author as karabas-megabuzz in the corpus, but a different
+    repository and board. The /AVR_CS and BTN pull-ups are in revB's errata
+    too, so they are not judged; resistor values, the power switch, the
+    flash part and "more labels" are left out as not board faults a
+    reader could quote a fix for.
+  defects:
+  - id: karabas-pro-1
+    summary: no 10k pull-ups on the FDC inputs RDATA, WPRT, TR00, INTRQ, DRQ
+    source_quote: "missing 10k pullups for FDC_RDATA,FDC_WPRT, FDC_TR00, FDC_INTRQ, FDC_DRQ"
+    fault_class: SCH (missing pull-up)
+    blind: missed
+    verdict: missed
+    follow_up: "the pulls a floppy controller's open-collector inputs need from its datasheet (RDATA, WPRT, TR00, INTRQ, DRQ)"
+  - id: karabas-pro-2
+    summary: ESP-12 module has no keep-out under its antenna
+    source_quote: "ESP-12 module needs a restrict zone under antenna"
+    fault_class: PCB (antenna keep-out)
+    blind: missed
+    verdict: missed
+    follow_up: "copper and parts inside a module's antenna keep-out (ESP-12)"
+  - id: karabas-pro-3
+    summary: CF card footprint holes do not match the connector
+    source_quote: "CF-card has incorrect holes layout, doesn't fit the connector"
+    fault_class: LIB (footprint vs part)
+    blind: missed
+    verdict: missed
+    follow_up: "a connector footprint's holes against its maker's drawing (CF card socket)"
+- id: rosco-m68k
+  url: https://github.com/rosco-m68k/rosco_m68k
+  commit: ec229f9e64b4f0c1ea988ff9d26bd230c544f4a8
+  licence: CERN-OHL-1.2
+  rev_a: {name: r0 (KiCad import), sch: design/r0/r0-kicad-import/rosco_m68k.sch, pcb: design/r0/r0-kicad-import/rosco_m68k.kicad_pcb}
+  rev_b: {name: r1, sch: design/r1/kicad/rosco_m68k.sch, pcb: design/r1/kicad/rosco_m68k.kicad_pcb}
+  source: design/r0/r0-errata.md
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    The hardware licence is LICENCE.hardware.txt (CERN OHL v1.2); GitHub
+    reports NOASSERTION because the repository holds several. r0 was drawn
+    in EAGLE; its KiCad import is what is swept. The crystal change is a
+    firmware-driven value change and is left out.
+  defects:
+  - id: rosco-m68k-1
+    summary: MC68901 MFP address lines wired in reverse order
+    source_quote: "The MFP address lines are reversed"
+    fault_class: SCH (bus pin map)
+    blind: missed
+    verdict: missed
+    follow_up: "bus-indexed nets on a peripheral against its address pins (MC68901 register-select lines in reverse order)"
+  - id: rosco-m68k-2
+    summary: top silkscreen labels expansion pin 2 as pin 64
+    source_quote: "The top silkscreen incorrectly labels expansion pin 2 as pin 64"
+    fault_class: SILK (pin label vs net)
+    blind: missed
+    verdict: missed
+    follow_up: "silk pin-number labels against the pad they sit next to (expansion pin 2 labelled 64)"
+- id: libcm-motherboard
+  url: https://github.com/doppelhub/Honda_Insight_LiBCM
+  commit: 16e12d8ae7f1e0d1b77c5cc114b1cc9f43eccd68
+  licence: CC-BY-SA-4.0
+  rev_a: {name: Motherboard RevB, sch: Electronics/PCB (KiCAD)/Motherboard/RevB/LiBCM/LiBCM.sch, pcb: Electronics/PCB (KiCAD)/Motherboard/RevB/LiBCM/LiBCM.kicad_pcb}
+  rev_b: {name: Motherboard RevC, sch: Electronics/PCB (KiCAD)/Motherboard/RevC/KiCAD/LiBCM.sch, pcb: Electronics/PCB (KiCAD)/Motherboard/RevC/KiCAD/LiBCM.kicad_pcb}
+  source: Electronics/PCB (KiCAD)/Motherboard/RevB/CARs/CAR028 - Errata.txt
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    The C151 pick-and-place limit is a machine fault and the cell 18/19
+    shared trace has no fix ("I don't see a way to fix this"), so only the
+    silkscreen is judged.
+  defects:
+  - id: libcm-1
+    summary: D5 diode silkscreen drawn backwards
+    source_quote: "D5 'diode' silkcreen is backwards... need to flip silkscreen symbol 180 degrees."
+    fault_class: SILK (polarity mark)
+    blind: missed
+    verdict: missed
+    follow_up: "a diode's silk polarity mark against its cathode pad (D5)"
+- id: switch-v5
+  url: https://github.com/ben5049/switch-v5-hardware
+  commit: 05c302550e90c5a234d781ed75413bdc865bffd4
+  licence: AGPL-3.0
+  rev_a: {name: 5.0.0, commit: 69dfdb7b8c0b5b75e6ea7c2a8c24811104de215b, sch: pcbs/switch-main-v5/switch-main-v5.kicad_sch, pcb: pcbs/switch-main-v5/switch-main-v5.kicad_pcb}
+  rev_b: {name: 5.1.0, commit: 05c302550e90c5a234d781ed75413bdc865bffd4, sch: pcbs/switch-main-v5/switch-main-v5.kicad_sch, pcb: pcbs/switch-main-v5/switch-main-v5.kicad_pcb}
+  source: docs/errata.md
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    Rev B is the commit "Fixed bug with IO voltage of connection between
+    switch 0 and switch 1".
+  defects:
+  - id: switch-v5-1
+    summary: SJA1105Q switch 1 ports 3 and 4 I/O supply on 3.3 V where the link needs 1.8 V
+    source_quote: "The IO voltage on the SJA1105Q switch chip 1 ports 3 and 4 is incorrectly set to 3.3V when it should be set to 1.8V."
+    fault_class: SCH (I/O supply domain)
+    blind: missed
+    verdict: missed
+    follow_up: "a switch port's I/O supply against the interface standard it is strapped for (SJA1105Q ports 3/4 need 1.8 V)"
+- id: spitfire
+  url: https://github.com/rob-smallshire/spitfire
+  commit: 5ba22d2acb77d62d9292d507970c2e7855ebd48c
+  licence: GPL-3.0
+  rev_a: {name: Rev 1, commit: a0b62e126da2f4750ace9131fdb34c9a86eead38, sch: hardware/SPItFIRE/SPItFIRE.kicad_sch, pcb: hardware/SPItFIRE/SPItFIRE.kicad_pcb}
+  rev_b: {name: Rev 2, commit: 5ba22d2acb77d62d9292d507970c2e7855ebd48c, sch: hardware/SPItFIRE/SPItFIRE.kicad_sch, pcb: hardware/SPItFIRE/SPItFIRE.kicad_pcb}
+  source: docs/spitfire-rev-1-errata.md
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    Rev 1 is the last layout commit before the "towards Rev 2" silkscreen
+    work; Rev 2 is "Rev 2 fabrication files".
+  defects:
+  - id: spitfire-1
+    summary: custom male DE-9 footprint for J13 is mirrored
+    source_quote: "Peripheral DE-9 (J13) footprint is mirrored"
+    fault_class: LIB (footprint vs part)
+    blind: missed
+    verdict: missed
+    follow_up: "a male D-sub footprint's pin order against the mating face (J13 mirrored)"
+  - id: spitfire-2
+    summary: SPI MISO has no pull-up, so it floats with no device selected
+    source_quote: "MISO has no pull-up ... Nothing pulls MISO when no device drives it"
+    fault_class: SCH (missing pull-up)
+    blind: missed
+    verdict: missed
+    follow_up: "a tri-state shared line with no pull (SPI MISO with no device selected)"
+  - id: spitfire-3
+    summary: decoder Y7, the resting all-ones state, selects expansion header J9 instead of nothing
+    source_quote: "Reallocate the decoder outputs: Y7 is \"no device\""
+    fault_class: SCH (wiring against design intent)
+    blind: missed
+    verdict: missed
+    follow_up: "a decoder's idle output against what it selects (74HC138 Y7, the all-ones state, enables J9)"
+  - id: spitfire-4
+    summary: crystal load capacitors C2 and C6 on 0201 footprints with no value
+    source_quote: "Crystal load capacitors C2 and C6 are 0201"
+    fault_class: LIB (footprint vs part)
+    blind: missed
+    verdict: missed
+    follow_up: "a crystal's load capacitors with no value and an implausible case size (C2/C6 0201)"
+- id: k30-sbc
+  url: https://github.com/transistorfet/computie
+  commit: 2dd38015045b8f7563c6943802e8af3b21205883
+  licence: GPL-3.0
+  rev_a: {name: Rev 1, commit: 870d97ae9dd6abf80c96afde5ea4fbd36f762f92, sch: hardware/k30-SBC/k30-SBC.sch, pcb: hardware/k30-SBC/k30-SBC.kicad_pcb}
+  rev_b: {name: Rev 2, commit: 2dd38015045b8f7563c6943802e8af3b21205883, sch: hardware/k30-SBC/k30-SBC.kicad_sch, pcb: hardware/k30-SBC/k30-SBC.kicad_pcb}
+  source: hardware/k30-SBC/revisions/k30-SBC-rev1-errata.txt
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    Rev 1 is "Final fixes to remove narrow traces" (KiCad 5); Rev 2 is
+    "k30-SBC Revision 2 is complete". The HALT label, the hedged CF reset
+    and the broken traces under the 74HC08 are left out.
+  defects:
+  - id: k30-sbc-1
+    summary: 74HC253s on a 4.9 mm SSOP-16 footprint; the parts are 6.2 mm wide
+    source_quote: "the footprint for the 74HC253s is too small.  I used the 16SSOP - 4.9mm wide, but the chips are actually 6.2mm wide."
+    fault_class: LIB (footprint vs part)
+    blind: missed
+    verdict: missed
+    follow_up: "an SSOP footprint's body width against the part's (74HC253 4.9 mm against 6.2 mm)"
+  - id: k30-sbc-2
+    summary: ATA DSACK output not inverted into an active-low NAND input
+    source_quote: "the ATA DSACK output needs to be inverted.  The input into the NAND gate should be active-low, but the output from the counter is going straight into the NAND input."
+    fault_class: SCH (signal polarity)
+    blind: missed
+    verdict: missed
+    follow_up: "an active-low output into a gate input without the inversion the logic needs (ATA DSACK)"
+  - id: k30-sbc-3
+    summary: spare DTACK input on the NAND gate left floating
+    source_quote: "the extra DTACK input into the NAND gate should be pulled high to disable it, or else it could trigger DTACK erroneously"
+    fault_class: SCH (floating input)
+    blind: missed
+    verdict: missed
+    follow_up: "an unused logic gate input left floating (NAND spare DTACK input)"
+- id: z280-sbc
+  url: https://github.com/transistorfet/z280
+  commit: 483d8537dfc0709118ca28acd0bfc7ca5f3d0435
+  licence: GPL-3.0
+  rev_a: {name: Rev 1, commit: 483e421b69f2726f8b8099e7d68f4b1298703e00, sch: hardware/Z280-SBC/Z280-SBC.kicad_sch, pcb: hardware/Z280-SBC/Z280-SBC.kicad_pcb}
+  rev_b: {name: Rev 1 fixed, commit: 483d8537dfc0709118ca28acd0bfc7ca5f3d0435, sch: hardware/Z280-SBC/Z280-SBC.kicad_sch, pcb: hardware/Z280-SBC/Z280-SBC.kicad_pcb}
+  source: hardware/Z280-SBC/revisions/Z280-SBC-rev1-errata.txt
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    Same author as k30-sbc, another repository. Rev A is "Z280-SBC Revision
+    1 is complete"; rev B is the three fix commits after it ("Fixed vias and
+    orientation of the flash chip", "Fixed most of the issues with Rev.1",
+    "Moved the CTIN pins to output pins on the CPLD"). The Timer1 glitch and
+    the CPLD size are left out.
+  defects:
+  - id: z280-sbc-1
+    summary: power connectors upside down (ground on top) and unlabelled
+    source_quote: "Power connectors are upside-down (ground on top), and are unlabelled"
+    fault_class: PCB (connector vs mate)
+    blind: missed
+    verdict: missed
+    follow_up: "power connector pin order and markings against the convention (ground on top, no labels)"
+  - id: z280-sbc-2
+    summary: flash chip footprint rotated, pin 1 in the wrong corner
+    source_quote: "Somehow I managed to rotate the footprint for the flash chip.  Pin 1 is the bottom right corner instead of the top left."
+    fault_class: LIB (footprint vs part)
+    blind: missed
+    verdict: missed
+    follow_up: "a footprint's pin 1 against the part's pin-1 corner (flash rotated)"
+  - id: z280-sbc-3
+    summary: 74HC573 LE driven by /AS directly where it needs the inverse
+    source_quote: "/AS is wired to it because we want it to latch only when /AS is low (address an AD bus is valid), which is backwards.  It needs to be inverted before going into LE."
+    fault_class: SCH (signal polarity)
+    blind: missed
+    verdict: missed
+    follow_up: "a latch enable's polarity against the strobe that drives it (74HC573 LE on /AS)"
+  - id: z280-sbc-4
+    summary: CTIN1 and CTIN2 on CPLD input-only pins where the CPLD must drive them
+    source_quote: "I put CTIN1 and CTIN2 onto input-only pins of the CPLD, when they should be output pins"
+    fault_class: SCH (pin function vs datasheet)
+    blind: missed
+    verdict: missed
+    follow_up: "CPLD input-only pins carrying nets the CPLD must drive (CTIN1/CTIN2)"
+- id: relaymux
+  url: https://github.com/PetteriAimonen/relaymux
+  commit: 77163be0b735defcbfa55ce91e0e08451060297e
+  licence: BSD-2-Clause
+  rev_a: {name: first layout, commit: 1c4a8717395bd586de0d58f3eccf3dbb52348174, sch: pcb/relaymux.kicad_sch, pcb: pcb/relaymux.kicad_pcb}
+  rev_b: {name: smaller LED holes, commit: 77163be0b735defcbfa55ce91e0e08451060297e, sch: pcb/relaymux.kicad_sch, pcb: pcb/relaymux.kicad_pcb}
+  source: pcb/errata.txt
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    Rev B is the commit "Smaller holes for reverse mount LEDs". The switch
+    NPTH misalignment has no fix commit and is left out.
+  defects:
+  - id: relaymux-1
+    summary: reverse-mount LED footprint hole too large
+    source_quote: "Reverse led footprint, hole too large"
+    fault_class: LIB (footprint vs part)
+    blind: missed
+    verdict: missed
+    follow_up: "a reverse-mount LED's hole size against the LED body"
+- id: mmm-v1-alpha
+  url: https://github.com/techy-robot/Mighty-Micro-Motors
+  commit: f2471eab10ce7c932bcc07bac4c89c711445ac51
+  licence: CERN-OHL-S-2.0
+  rev_a: {name: V1 Alpha, commit: a401caf32b81d3d368ef843c2592fceaec9e773e,
+          sch: Kicad/stm32g070 and DRV8311 single motor board - V1 Alpha/stm32g070 and DRV8311 single motor board - V1 Alpha.kicad_sch,
+          pcb: Kicad/stm32g070 and DRV8311 single motor board - V1 Alpha/stm32g070 and DRV8311 single motor board - V1 Alpha.kicad_pcb}
+  rev_b: {name: V1 Alpha fixed, commit: f2471eab10ce7c932bcc07bac4c89c711445ac51,
+          sch: Kicad/stm32g070 and DRV8311 single motor board - V1 Alpha/stm32g070 and DRV8311 single motor board - V1 Alpha.kicad_sch,
+          pcb: Kicad/stm32g070 and DRV8311 single motor board - V1 Alpha/stm32g070 and DRV8311 single motor board - V1 Alpha.kicad_pcb}
+  source: Design Errata.md
+  swept: {flow: ba7c0560553c12dce8db2b4d345d08097e65020d, date: 2026-11-15, round: 3}
+  note: >-
+    The errata name the fix commit f2471eab for both defects below. The
+    MOSFET voltage drop, the enable-pin loop and the 220 uF part are not
+    fixed there and are left out.
+  defects:
+  - id: mmm-1
+    summary: MOSFETs bought for the footprint are far smaller than it (PowerPAK size mix-up)
+    source_quote: "I bought the wrong mosfets, which ended up being way to small for the footprint. I had a bodge fix put in place. Fixed in commit #f2471eab10ce7c932bcc07bac4c89c711445ac51"
+    fault_class: LIB (footprint vs part)
+    blind: missed
+    verdict: missed
+    follow_up: "a MOSFET's package size against its footprint (PowerPAK size mix-up)"
+  - id: mmm-2
+    summary: LED circuit designed for a tri-state output, but the driver's status pin is not tri-state
+    source_quote: "The LED circuit initially was designed for a tri-state, however the status indicator on the driver chip is not a tri-state."
+    fault_class: SCH (pin function vs datasheet)
+    blind: missed
+    verdict: missed
+    follow_up: "an LED driven from a status pin whose output type does not suit it (the LED circuit assumes a tri-state output; the status pin is not)"

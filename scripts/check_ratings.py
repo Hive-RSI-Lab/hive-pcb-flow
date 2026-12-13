@@ -7,28 +7,47 @@ asked for more than it can give. No DRC sees this class; it is a respin.
 
 Inputs (pure Python, no KiCad run):
  - the board (--pcb): footprint refs, their `LCSC` / `LCSC Part` property,
-   and the net on every pad;
+   and the net on every pad. A footprint with no LCSC code is keyed by its
+   MPN (#1119: the `MPN` property, else the parts.json line naming its ref)
+   when parts/<MPN>.json or a parts.json line with that mpn exists, as on a
+   US-sourced board; its findings carry `part_key` "MPN <mpn>";
  - the parts directory (--parts, default <ws>/parts beside <ws>/kicad):
    parts.json (the P3 BOM, per-part `attributes`) and the per-part
    extraction <LCSC>.json that datasheet_extract.py validates (pinout +
-   abs_max, optional pin_ratings);
+   abs_max, optional pin_ratings); then hwde's library
+   (reference/extractions), then --extractions DIR, a batch reading of
+   absolute-maximum ratings that abs_max_batch.py writes (#1339);
  - rail voltages, first source wins per net: constraints.json `voltages`
    (--constraints; worst-case volts), the power tree's rail table
    (--power-tree, default <ws>/architecture/power_tree.md: a markdown table
    whose second header cell says V/volt), a fixed-output regulator's output
    pin (AMS1117-3.3, L78L33: the MPN's voltage on its VOUT/OUT power_out
-   pin), then the net name (+5V, 3V3, +12V, -5V, VBUS = 5 V; GND*/VSS* = 0).
+   pin), then the net name (+5V, 3V3, +12V, -5V, VBUS = 5 V; GND*/VSS* = 0),
+   then a power_out pin the part regulates itself (an internal LDO's DVDD)
+   whose extraction row gives `internal_v`, on a net that holds only that
+   pin and capacitors to ground: decoupling only, so the datasheet's
+   internal value is the rail (#843). Anything else on the net (an outside
+   supply, a load) leaves it unknown.
    A signal net with no voltage of its own takes the highest rail it is
    pulled up to through a 2-pad resistor.
-   A net with no voltage of its own that carries a zener clamp (a 2-pad K/A
-   part with a recommended K-vs-A max, K on a known net) and nothing but
-   resistors, capacitors, input pins and the clamp is bounded (#864): it lies
-   in the hull of what its feed resistors reach (a known net's volts, else the
-   board's rails), narrowed by the clamp to K - Vz .. K + a diode drop. The
-   other parts on it are judged at both ends of that bound (a warning: the
-   bound is derived). The clamp is not judged against the bound it makes: it
-   passes when the current its feed can force through it, times its Vz, stays
-   under the parts.json Pd; over it, rating_over_current.
+   A net with no voltage of its own is bounded (#864) when everything on it
+   is a resistor, a capacitor, an input pin, a clamp or a driver. A clamp is
+   a 2-pad K/A part with a recommended K-vs-A max, or one parts.json or its
+   MPN calls a unidirectional TVS/zener: its V(BR)/VZ top, else VC, else an
+   absolute K-vs-A max (#867). A driver is an output pin of a part whose
+   supplies are all known (#869). The net lies in the hull of what its feed
+   resistors reach (a known or bounded net's span, else the board's rails)
+   and its drivers' rails - a push-pull output's rail alone, unless a feed
+   from a stated or driven net pulls it past (an open drain typed output),
+   and a driver with no ground pin swings down to the board's lowest rail,
+   not 0 V (#1006) - narrowed by each clamp from its other side: A in K - Vz .. K + a diode drop, K in
+   A - a diode drop .. A + Vz (#868). Bounded nets feed each other until
+   nothing moves. The other parts on it are judged at both ends of that
+   bound (a warning: the bound is derived). The parts that make the bound
+   are not judged against it: a driver is covered by its supply rating
+   unless such a feed pulls the net past its rail, a
+   clamp passes when the current its feed can force through it, times its
+   Vz, stays under the parts.json Pd; over it, rating_over_current.
 
 Ratings per pin: the extraction's structured `pin_ratings` entries first
 (pins, kind voltage|current, level abs_max|recommended, min/max as a number
@@ -44,10 +63,27 @@ A named pin outranks a class; the tightest bound of the best tier wins.
 Findings (kind = violation `kind`, remediations under reference/remediations/):
  - rating_over_voltage (error): net above an absolute maximum - including a
    bound relative to the part's own supply (an input above supply);
-   a 2-pad part's `Voltage Rated` attribute below the volts across it.
+   a 2-pad part's `Voltage Rated` attribute below the volts across it; an
+   unlisted capacitor's rating read from its maker's voltage code in the MPN
+   (reference/mlcc_voltage_codes.yaml: Samsung CL, Murata GRM/GCM/GCJ/GRT,
+   Yageo CC/CX, KEMET C, Taiyo Yuden, Fenghua, TDK C; each series cited to
+   the maker's part-numbering guide) or a voltage written in its Value field
+   ("220u/16V", "_10V_"), the lower when the two differ (cap_code_rating,
+   #1307). A diode's Value voltage is a clamp voltage, so it is not read.
  - rating_reverse_polarity (error): net below an absolute minimum (a
    negative single figure, as P-channel parts print, is that minimum), or
-   a ground pin sitting on a positive rail.
+   a ground pin sitting on a positive rail. A 2-terminal diode with no
+   datasheet read and no reverse-voltage attribute is rated from its part
+   number's family (reference/diode_vr.yaml: 1N4148, 1N400x, 1N581x, SS1x,
+   SS3x, B2xx, B581xW, BAT54L, MBRS140, MBR0520, SMAJ/SMBJ/SMCJ, SMF, ESD5Z,
+   PESD5V0S1B and TI ESD parts; each family cited to a maker's datasheet;
+   a TVS or ESD diode by its standoff VRWM, never its clamp, and a
+   bidirectional one either way round; diode_code_rating, #1323). Zeners,
+   LEDs and families with no row stay unrated.
+   A TVS over its standoff but within its own clamp VC (tvs_clamps, either
+   polarity) is a warning, not an error: the net's declared volts are the
+   surge it clamps (#1577). A TVS's finding names the fix: declare the
+   nominal as `voltage` and the surge as `clamp_v` / `breakdown_v`.
    Either is a warning, not an error, when the net's volts came through a
    pull-up: that resistor may be a deliberate series limit into a clamped
    pin. A supply pin fed through a resistor is not given the rail's volts.
@@ -111,7 +147,9 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    also come from the extraction. Adjustable (#832): the Vout its FB divider
    and datasheet Vref (reference/regulator_vref.yaml) make, worst case over
    both tolerances (engcalc.fb_vout), outside the rail the divider's top
-   sits on or the vout_v of a constraints block that names the ref; FB
+   sits on or the vout_v of a constraints block that names the ref; a
+   constraints `voltages` figure is the rail's worst case, so it fits from
+   the window's bottom to 10 % over the nominal (worst_case_fits); FB
    straight on a stated rail makes Vref, judged only for a part nothing
    calls fixed.
  - rating_regulator_output_unjudged (warning): a regulator where nothing says
@@ -124,14 +162,18 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    (R-REL-2). The ambient is constraints ambient_c, else the enclosure air
    check_thermal works out, else 25 C, said so in `ambient`.
  - rating_datasheet_suspect (warning): a part whose datasheet PDF is a host
-   placeholder or was judged suspect (index.json: cut off, no text layer, nothing
-   ties it to the MPN; #706). The PDFs on disk are judged when the index is read
+   placeholder or was judged suspect (index.json: cut off, or nothing ties it
+   to the MPN; #706). The PDFs on disk are judged when the index is read
    (#768). The ledger facts read from that PDF (the extraction's source_pdf
    says which one) are unknown, never verified; a rating that came from the
    distributor or a package table was not read from it and is untouched (#781).
  - rating_datasheet_unassessed (warning, one per board): parts whose datasheet
-   can't be judged here: an index.json entry with no PDF on disk, or a PDF with
-   no MPN to check it against. `datasheet_extract --fetch` gets the PDF (#755).
+   can't be judged here: an index.json entry with no PDF on disk, a PDF with
+   no MPN to check it against, or a PDF with nothing to check it by (a scan,
+   or one that prints no part number; status not_judged: no verdict either
+   way). `datasheet_extract --fetch` gets the PDF (#755); a not_judged one
+   takes a person's eye. Facts read from a not_judged PDF
+   are held back as from a suspect one.
  - rating_no_datasheet_read (warning, one per board): parts whose rating fact
    is `listed`, a number compared with no datasheet behind it (#781). It names
    the way to `verified`: `datasheet_extract --fetch`, then extraction.
@@ -142,24 +184,55 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    rating check read: `datasheet` (an extracted part is never judged on its
    listing), or `none` when no pin met a known rail. Every comparison is in
    facts `listing_comparison`.
+ - rating_over_clamp (warning; info for a capacitor rated within 15% of
+   the clamping voltage, judged only at the clamp level): on a rail of
+   known voltage that a
+   unidirectional TVS holds to ground (or a constraints `voltages` entry's
+   clamp_v, with breakdown_v), a part's rating judged at the TVS's breakdown
+   max (`level` breakdown: no surge current yet) and at its clamping voltage
+   (`level` clamp: a surge at its rated peak pulse current), not the nominal
+   (#500). The TVS's numbers come from its extraction's V(BR)/VC rows, its
+   listing's clamping voltage, else its part number's family in
+   reference/diode_vr.yaml. Facts `clamped_rails` names each rail, its clamp
+   and the parts judged on it.
 Sources and verified/disputed tags: docs/ingest/safety-components.md.
 A pin on a net of unknown voltage is not a finding (counted in facts); a
 supply pin on one is named in not_judged by rail, since nothing compared it
 (#601). A connected pad the extraction's pinout has no row for is
-rating_unrated. A board where nothing could be compared with known volts
-reports nothing_to_judge.
+rating_unrated. A part with no voltage rating row at all (an extraction with
+no pin_ratings or abs_max row it can read, a part with no extraction and no
+voltage field on its parts row) is also named in not_judged, one line per
+part with the reason, so it never reads as a pass; a trusted ref is not. A board where nothing could be compared with known volts
+reports nothing_to_judge, led by the reason that kept out the most parts (no
+part number, a passive with no voltage field, no datasheet read, a datasheet
+with no pin rating, or no known voltage on its nets), and facts
+`parts_not_compared` lists each part under its reason (#1330). Facts `parts_rated_unextracted` names each part
+compared with no extraction behind it (a distributor's listing, a part-number
+voltage code or diode family, a package table), which pins_checked does not count (#1307).
 
 The fact ledger (lib/ledgerlib.py): each refdes gets a `rating` fact (verified
 when a datasheet's rating was compared with known volts and held, listed when
-the number was the distributor's or a package table's, `rated_from` says which;
+the number was the distributor's, a capacitor's part-number voltage code or
+Value field's or a diode's part-number family (part_code), or a package
+table's, `rated_from` says which;
 failed on an error finding, unknown when unrated or nothing could be compared)
 and a
 `pinout` fact (pinout_fact: the board's pad numbers and names against the
 extraction's pinout; no extraction is unknown). Written into <ws>/ledger.json
 when the board sits in a workspace; `ledger_counts` in the report.
 
+Pins go by where the copper puts them (#843): when the extraction has a land
+drawing (land_pattern.pads, top-view places) and its places fall on the
+footprint's pads under one quarter turn only, each pad is read as the pin
+drawn at its place, whatever its number, before any rating, name or pinout
+fact is read. A symbol and footprint renumbered alike (a mirrored drawing)
+then rate right, and a footprint whose numbers agree with the datasheet but
+whose pads sit on other pins rates by the copper. Facts `pins_by_position`
+({ref: {pad: pin}}, the pads that moved) and `pins_by_number_why` (a drawing
+that could not settle it, so pins kept their numbers).
+
 CLI: --pcb board.kicad_pcb [--parts DIR] [--constraints c.json]
-     [--power-tree power_tree.md] [--out report.json]
+     [--power-tree power_tree.md] [--extractions DIR] [--out report.json]
 Exit 0 pass / 1 findings / 2 error (SPEC 6 contract).
 """
 from __future__ import annotations
@@ -173,9 +246,12 @@ from pathlib import Path
 import sexpdata
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
+import mlcc  # noqa: E402
+import diode_vr  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "check_ratings"
@@ -222,8 +298,12 @@ def _kids(n, name):
     return [c for c in n[1:] if isinstance(c, list) and c and _t(c[0]) == name]
 
 
+MPN_PROPS = ("MPN", "Manufacturer Part Number", "Manufacturer_Part_Number",
+             "Part Number", "PN")
+
+
 def load_parts_on_board(pcb: Path) -> list[dict]:
-    """[{ref, lcsc, pads{number: net}}] from the .kicad_pcb text."""
+    """[{ref, lcsc, mpn, pads{number: net}}] from the .kicad_pcb text."""
     try:
         root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001
@@ -238,11 +318,22 @@ def load_parts_on_board(pcb: Path) -> list[dict]:
         for p in _kids(fp, "property"):
             if len(p) >= 3 and isinstance(p[1], str):
                 props[p[1]] = str(p[2])
-        pads, fns, nums = {}, {}, set()
+        pads, fns, nums, xy = {}, {}, set(), {}
+        bottom = any(str(_t(x)).startswith("B.")
+                     for x in (_kids(fp, "layer") or [[None, ""]])[0][1:2])
         for pad in _kids(fp, "pad"):
             num = str(pad[1]) if len(pad) > 1 else ""
             if num:
                 nums.add(num)
+                at = (_kids(pad, "at") or [[]])[0]
+                if len(at) >= 3 and all(isinstance(_t(c), (int, float))
+                                        for c in at[1:3]):
+                    # the pad in its footprint's own frame; KiCad stores a
+                    # flipped footprint's pads mirrored, so undo that to
+                    # get the part's own top view
+                    xy.setdefault(num, []).append(
+                        (float(at[1]), -float(at[2]) if bottom
+                         else float(at[2])))
             net = None
             for nn in _kids(pad, "net"):
                 strs = [x for x in nn[1:] if isinstance(x, str)]
@@ -253,17 +344,145 @@ def load_parts_on_board(pcb: Path) -> list[dict]:
             if num and net and not net.startswith("unconnected-"):
                 pads.setdefault(num, net)
         attrs = {str(_t(x)) for a in _kids(fp, "attr") for x in a[1:]}
-        out.append({"ref": props.get("Reference", "?"),
+        dnp = "dnp" in attrs or any(str(_t(x)).lower() == "yes"
+                                    for a in _kids(fp, "dnp") for x in a[1:])
+        out.append({"ref": props.get("Reference", "?"), "dnp": dnp,
                     "in_bom": not (attrs & {"exclude_from_bom", "board_only"}),
                     "lcsc": (props.get("LCSC") or props.get("LCSC Part")
                              or "").strip(),
+                    "mpn": next((props[k].strip() for k in MPN_PROPS
+                                 if (props.get(k) or "").strip()), ""),
                     "value": props.get("Value", ""),
                     "footprint": str(fp[1]) if len(fp) > 1 else "",
-                    "pads": pads, "fns": fns, "nums": sorted(nums)})
+                    "pads": pads, "fns": fns, "nums": sorted(nums),
+                    "pad_xy": {k: (sum(x for x, _ in v) / len(v),
+                                   sum(y for _, y in v) / len(v))
+                               for k, v in xy.items()}})
     return out
 
 
+POS_TOL_MM = 0.1  # turns within this of the best fit are equally good
+
+
+def pin_map(b: dict, ext: dict | None) -> tuple[dict | None, str | None]:
+    """(pad -> extraction pin, None) when the extraction's land drawing
+    (land_pattern.pads, top-view at_mm) places the footprint's pads on other
+    pins than their numbers, else (None, why not or None). Pins are matched
+    the way the copper maps them, not by number (#843): a symbol and
+    footprint renumbered alike (hifi-receiver's PLR237, pads 1 and 3 the
+    drawing's 3 and 1) put the datasheet's pin 1 on the footprint's pad 3.
+    Only quarter turns are tried, never the mirror: a part on its own side
+    can be turned, not flipped. The map is used only when every turn that
+    fits gives the same one, so a symmetric row of pins with nothing to fix
+    its turn keeps matching by number."""
+    stated = ((ext or {}).get("land_pattern") or {}).get("pads") or []
+    got = b.get("pad_xy") or {}
+    if not stated or not got:
+        return None, None
+    import fp_verify as fpv
+    acc: dict[str, list] = {}
+    for q in stated:
+        try:
+            acc.setdefault(str(q["number"]), []).append(
+                (float(q["at_mm"][0]), float(q["at_mm"][1])))
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+    # a number drawn twice (a SOT-223's lead and tab) is its places' mean
+    ref_all = {k: (sum(x for x, _ in v) / len(v), sum(y for _, y in v) / len(v))
+               for k, v in acc.items()}
+    common = sorted(set(ref_all) & set(got))
+    if len(common) < 2:
+        return None, None
+    maps = [(t, m) for t, m, _ in fpv._clean({k: ref_all[k] for k in common},
+                                             {k: got[k] for k in common},
+                                             POS_TOL_MM)]
+    if not maps:
+        return None, ("its pads don't fall one to one on the land "
+                      "drawing's places, so pins were matched by number")
+    if len({tuple(sorted(m.items())) for _, m in maps}) > 1:
+        return None, ("the land drawing fits its pads at more than one turn "
+                      "with different pins, so pins were matched by number")
+    moved = {k: r for k, r in maps[0][1].items() if k != r}
+    return (moved or None), None
+
+
+def apply_pin_map(b: dict, moved: dict) -> None:
+    """Renumber a board part's pads, names and numbers into the
+    extraction's pin space (pin_map's {pad: pin})."""
+    b["pads"] = {moved.get(k, k): v for k, v in b["pads"].items()}
+    b["fns"] = {moved.get(k, k): v for k, v in b["fns"].items()}
+    b["nums"] = sorted(moved.get(k, k) for k in b["nums"])
+    b["pin_map"] = dict(sorted(moved.items()))
+
+
 # --- net voltages -------------------------------------------------------------
+
+def _safe_name(key: str) -> bool:
+    return bool(key) and not re.search(r"[/\\]|^\.", key)
+
+
+def value_mpn(b: dict) -> str:
+    """The footprint's Value when it reads as a part number (#815): one
+    word of at least four characters with a letter and a digit
+    (TPS62086, AMS1117-3.3, 74LVC1G3157), not a component value like
+    3.3V or 100nF. Many boards carry an IC's number only there. Else ''."""
+    v = str(b.get("value") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_#-]{3,}", v):
+        return ""
+    if not (re.search(r"[A-Za-z]", v) and re.search(r"\d", v)):
+        return ""
+    if re.fullmatch(r"\d+(?:\.\d+)?[A-Za-z]{0,3}", v):
+        return ""
+    return v
+
+
+def key_by_mpn(board: list[dict], bom: list[dict], parts_dir: Path,
+               bom_by_lcsc: dict,
+               extractions: Path | None = None) -> dict[str, str]:
+    """#1119: give a footprint with no LCSC code its MPN as the part key
+    when a record is found under it - parts/<MPN>.json (or the library's),
+    or a parts.json line with that mpn and no lcsc, which then joins
+    bom_by_lcsc under the MPN. The MPN is the footprint's MPN property,
+    else the mpn of the parts.json line that lists its ref, else (#815)
+    its Value when that reads as a part number and a record is on disk
+    under it (a parts.json line alone doesn't key a Value). {ref: mpn}."""
+    from mpn_decode import norm
+    by_ref = {r: p for p in bom for r in (p.get("refs") or [])
+              if isinstance(r, str)}
+    by_mpn = {norm(p["mpn"]): p for p in bom
+              if p.get("mpn") and not str(p.get("lcsc") or "").strip()}
+    keyed = {}
+    for b in board:
+        if b["lcsc"]:
+            continue
+        mpn = b.get("mpn") or str((by_ref.get(b["ref"]) or {}).get("mpn")
+                                  or "").strip()
+        from_value = not mpn
+        mpn = mpn or value_mpn(b)
+        if not mpn:
+            continue
+        line = None if from_value else by_mpn.get(norm(mpn))
+        # the record's file name: the MPN as written, knowledgelib's safe
+        # name ('#' and '/' made '-'), or that with '.' made '-' too, as
+        # hand-made records are named (ABM8G-24.000MHZ-18-D2Y-T is stored
+        # as ABM8G-24-000MHZ-18-D2Y-T.json)
+        stems = [x for x in (mpn, re.sub(r"[^A-Za-z0-9._-]", "-", mpn),
+                             re.sub(r"[^A-Za-z0-9_-]", "-", mpn))
+                 if _safe_name(x)]
+        if not stems:
+            continue
+        on_disk = next((s for s in stems
+                        for d in _ext_dirs(parts_dir, extractions)
+                        if (d / f"{s}.json").is_file()), None)
+        if not (on_disk or line):
+            continue
+        mpn = on_disk or stems[0]
+        b["lcsc"] = mpn
+        if line is not None:
+            bom_by_lcsc.setdefault(mpn, line)
+        keyed[b["ref"]] = mpn
+    return keyed
+
 
 def base_net(net: str) -> str:
     return net.rsplit("/", 1)[-1].upper()
@@ -600,6 +819,23 @@ def parse_term(term: str, scale: float):
     return (name, off)
 
 
+def _row_words(p: str) -> str:
+    """The param's wording less a note's own figures: a 'min' after a voltage
+    inside a parenthesis qualifies that voltage, not the row (IRF640's VDSS
+    row notes "(headline p.1; V(BR)DSS 200 V min at VGS=0 V ...)"). Outside
+    a parenthesis it stays the row's: "VIN 4.5 V min" is a minimum."""
+    out, depth, last = [], 0, 0
+    for m in re.finditer(r"[()]|\d(?:\.\d+)?\s*[KM]?V\s+MIN(?![A-Z])", p):
+        if m.group(0) == "(":
+            depth += 1
+        elif m.group(0) == ")":
+            depth = max(0, depth - 1)
+        elif depth:
+            out.append(p[last:m.start()] + " ")
+            last = m.end()
+    return "".join(out) + p[last:]
+
+
 def parse_bounds(value, param: str, scale: float, rec: bool = False,
                  kind: str = "voltage"):
     """(lo, hi) from an abs_max value; either side None, a float or an expr.
@@ -612,7 +848,13 @@ def parse_bounds(value, param: str, scale: float, rec: bool = False,
             return None, None   # a sub-volt single figure is a characteristic
         if v < 0:
             return v, None      # P-channel figures print negative: a floor
-        if re.search(r"(?<![A-Z])MIN(?![A-Z])", p):
+        # 'VCC supply (min -0.5)' = 6.5: the value is the max, the
+        # parenthesis the table's own min column. A positive min (a
+        # breakdown's) is no limit and falls through to the rule below.
+        m = re.search(r"\(MIN\s+(-\d+(?:\.\d+)?|0(?:\.0+)?)\)", p)
+        if m:
+            return float(m.group(1)) * scale, v
+        if re.search(r"(?<![A-Z])MIN(?![A-Z])", _row_words(p)):
             return (v, None) if v <= 0 or rec else (None, None)
         if re.search(r"(?<![A-Z])MAX(?![A-Z])", p):
             return None, v
@@ -657,6 +899,24 @@ def pin_index(pinout: list[dict]) -> dict[str, list[dict]]:
     return idx
 
 
+def ref_hits(name, idx: dict, pinout: list[dict]) -> list[dict]:
+    """The pins a rating's reference names: by alias, then by a name
+    aliases() drops (a passive's "2", rating_fill), V+ for VS, a V-less
+    name, and a prefix (VDDIOX -> VDDIO*)."""
+    hits = idx.get(str(name).upper()) or []
+    if not hits:
+        hits = [q for q in pinout if str(name) in (q["pin"], q["name"])]
+    if not hits and str(name).upper() in ("VS", "V+"):
+        hits = idx.get("V+") or []
+    if not hits and str(name).upper().startswith("V"):
+        hits = idx.get(str(name).upper()[1:]) or []
+    if not hits:
+        stem = str(name).upper().rstrip("X")
+        hits = [p for a, ps in idx.items() if a.startswith(stem)
+                for p in ps]
+    return hits
+
+
 def classify_row(param: str, idx: dict, pinout: list[dict]):
     """-> (explicit pins set, class name or None, ref pin name or None)."""
     p = param.upper()
@@ -676,6 +936,13 @@ def classify_row(param: str, idx: dict, pinout: list[dict]):
         if not hits and len(tok) > 1 and tok[0] in "VI":
             hits = idx.get(tok[1:])
         if not hits and len(tok) == 3 and tok[0] == "V" \
+                and idx.get(tok[1]) and idx.get(tok[2]):
+            hits, ref = idx[tok[1]], idx[tok[2]][0]["name"]
+        # JEDEC's third-terminal suffix: VDSS / VGSS (gate or drain shorted
+        # to source), VCEO / VCBO / VEBO (third terminal open) name the same
+        # two pins as VDS / VGS / VCE.
+        if not hits and len(tok) == 4 and tok[0] == "V" \
+                and tok[1] != tok[2] and (tok[3] == "O" or tok[3] == tok[2]) \
                 and idx.get(tok[1]) and idx.get(tok[2]):
             hits, ref = idx[tok[1]], idx[tok[2]][0]["name"]
         for h in hits or []:
@@ -815,36 +1082,180 @@ def _watts(text: str | None) -> float | None:
     return float(m.group(1)) * (1e-3 if m.group(2) else 1.0)
 
 
-def clamp_row(b: dict, ext: dict | None) -> tuple[str, float] | None:
-    """A zener-style clamp: two pads, a K pin whose recommended voltage row
-    is a max against A. (K net's pad, Vz top), else None."""
+def _clamp_text_volts(ext: dict) -> float | None:
+    """A TVS or zener's conducting voltage from its free-text rows (#867):
+    the top of its V(BR)/VZ breakdown range, else its clamping voltage VC.
+    None when it prints neither."""
+    best: dict[int, float] = {}
+    for row in ext.get("abs_max") or []:
+        kind, scale = unit_kind(str(row.get("unit") or ""))
+        if kind != "voltage":
+            continue
+        p = str(row.get("param") or "").upper()
+        if re.search(r"\bV\s*\(?BR\)?|\bVZ\b|BREAKDOWN|ZENER VOLTAGE", p):
+            tier = 0
+        elif re.search(r"\bVC\b|CLAMPING VOLTAGE", p):
+            tier = 1
+        else:
+            continue
+        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?",
+                                             str(row.get("value")))]
+        if nums:
+            best[tier] = max(best.get(tier, 0.0), max(nums) * scale)
+    for tier in (0, 1):
+        if best.get(tier, 0.0) > 0:
+            return best[tier]
+    return None
+
+
+def clamp_row(b: dict, ext: dict | None,
+              bom: dict | None = None) -> tuple[str, float] | None:
+    """A zener or TVS clamp: two pads named K and A. (K's pad, the voltage it
+    clamps at) from, in order: a recommended K-vs-A max (#864); for a part
+    that parts.json or its MPN calls a unidirectional TVS/zener, the top of
+    its free-text V(BR)/VZ row, else its VC row, else an absolute K-vs-A max
+    (#867). None otherwise: a plain diode's reverse rating is not a clamp."""
     if ext is None or len(b["pads"]) != 2:
         return None
     names = {p["pin"]: p["name"] for p in ext.get("pinout") or []}
     if sorted(names.get(k, "") for k in b["pads"]) != ["A", "K"]:
         return None
-    rows = part_ratings(ext)
-    for pin, nm in names.items():
-        if nm != "K":
+    kpin = next(k for k in b["pads"] if names.get(k) == "K")
+    rows = part_ratings(ext).get(kpin, {})
+    for r in rows.get(("voltage", "rec"), []):
+        if r["ref"] == "A" and isinstance(r["hi"], float) and r["hi"] > 0:
+            return kpin, r["hi"]
+    kind, bi = clamp_kind(bom) if bom else (None, False)
+    if kind is None:
+        kind, bi2 = clamp_kind({"mpn": ext.get("mpn")})
+        bi = bi or bi2
+    if kind is None or bi:
+        return None
+    v = _clamp_text_volts(ext)
+    if v is not None:
+        return kpin, v
+    for r in rows.get(("voltage", "abs"), []):
+        if r["ref"] == "A" and isinstance(r["hi"], float) and r["hi"] > 0:
+            return kpin, r["hi"]
+    return None
+
+
+def _supply_rail(b: dict, ext: dict | None, volts: dict,
+                 floor: float = 0.0,
+                 pad: str | None = None) -> tuple[float, float] | None:
+    """(lo, hi) of a part's supplies: every power_in pin on the board on a
+    known net (at least one), and its ground pins. None when any supply's
+    net is unknown - the rail an output swings between is then unknown.
+    With no ground pin on the board the low side is the board's lowest
+    rail (floor), not 0 V: the part may sit on a negative rail (#1006).
+    When pad's pinout entry names its `supply` (an SDO fed from VSDO), only
+    the power_in pins of that name count, not a motor or charge supply
+    the pin never swings to (k2271)."""
+    pins = (ext or {}).get("pinout") or []
+    own = next((p.get("supply") for p in pins if p["pin"] == pad), None)
+    sup, gnd = [], []
+    for p in pins:
+        net = b["pads"].get(p["pin"])
+        if net is None or p["type"] not in ("power_in", "ground"):
             continue
-        for r in rows.get(pin, {}).get(("voltage", "rec"), []):
-            if r["ref"] == "A" and isinstance(r["hi"], float) and r["hi"] > 0:
-                return pin, r["hi"]
+        if own and p["type"] == "power_in" and p["name"] != own:
+            continue
+        if net not in volts:
+            return None
+        (sup if p["type"] == "power_in" else gnd).append(volts[net])
+    if not sup:
+        return None
+    vals = sup + (gnd or [floor])
+    return min(vals), max(vals)
+
+
+# A connector pin's interface level when the board states none: USB 2.0
+# D+/D- signal at most 3.6 V, Type-C CC at most 5.5 V (VCONN). Matched on the
+# pin's own name (the extraction's, else the footprint's pinfunction) on a
+# connector whose value, footprint or MPN says USB (#1006).
+USB_LEVELS = ((re.compile(r"^(?:USB_?)?D(?:[PN]|[+-])\d?$|^D\d[+-]$"), 3.6,
+               "USB 2.0 D+/D- signal level"),
+              (re.compile(r"^CC\d?$"), 5.5, "USB Type-C CC level"))
+USB_RE = re.compile(r"USB|TYPE.?C", re.I)
+
+
+def connector_levels(board: list[dict], exts: dict,
+                     constraints: dict | None) -> dict:
+    """{(ref, pad): (lo, hi, why)} for connector pins whose level is
+    declared: constraints interface_levels[] ({ref, max, min?, pins?}), then
+    a USB connector's D+/D- and CC pins by name. A pin with neither stays
+    unknown: the far side is off the board (#1006)."""
+    out: dict[tuple, tuple] = {}
+    by_ref = {b["ref"]: b for b in board}
+    for e in (constraints or {}).get("interface_levels") or []:
+        b = by_ref.get(e.get("ref"))
+        hi = e.get("max")
+        if b is None or not isinstance(hi, (int, float)):
+            continue
+        lo = e.get("min", 0.0)
+        pins = e.get("pins")
+        for pad in b["pads"]:
+            if pins is None or pad in pins:
+                out[(b["ref"], pad)] = (float(lo), float(hi),
+                                        f"constraints interface_levels {b['ref']}")
+    for b in board:
+        if not INPUT_CONN_RE.match(b["ref"]):
+            continue
+        ext = exts.get(b["lcsc"]) or {}
+        if not USB_RE.search(" ".join(str(x) for x in (
+                b.get("value"), b.get("footprint"), ext.get("mpn")))):
+            continue
+        names = {p["pin"]: p["name"] for p in ext.get("pinout") or []}
+        for pad in b["pads"]:
+            name = str(names.get(pad) or (b.get("fns") or {}).get(pad) or "")
+            name = name.upper().replace(" ", "")
+            for rx, hi, why in USB_LEVELS:
+                if rx.match(name):
+                    out.setdefault((b["ref"], pad), (0.0, hi, f"{b['ref']} {why}"))
+    return out
+
+
+def _out_amps(ext: dict | None, pad: str) -> tuple[float, str] | None:
+    """The current a driver's pin is rated to source or sink: its abs-max
+    current row, else its recommended one."""
+    rows = part_ratings(ext).get(pad, {}) if ext else {}
+    for level in ("abs", "rec"):
+        for r in rows.get(("current", level), []):
+            if isinstance(r["hi"], float) and r["hi"] != 0:
+                return abs(r["hi"]), r["src"]
     return None
 
 
 def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
-                        volts: dict) -> tuple[dict, dict]:
+                        volts: dict, levels: dict | None = None,
+                        not_judged: list | None = None) -> tuple[dict, dict]:
     """(bounds, clamp_power) for nets with no stated voltage.
 
-    bounds[net] = (lo, hi, why): the voltage the net can reach. A net is
-    bounded only when everything on it is a resistor, a capacitor, an input
-    pin or a clamp (no driver we do not know about). Each resistor to a
-    known net contributes that net's voltage, each to an unknown net the
-    board's rails; the net lies in the hull of those. A zener clamp whose K
-    is on a known net then narrows it: A >= K - Vz, A <= K + a diode drop.
+    bounds[net] = (lo, hi, why, makers): the voltage the net can reach, and
+    the refs whose own pins made that bound (they are not judged against
+    it). A net is bounded only when everything on it is a resistor, a
+    capacitor, an input pin, a clamp or a driver - an output pin of a part
+    whose supplies are all known (#869), never a connector's. Each resistor
+    to a known or bounded net contributes that net's span, each to any other
+    net the board's rails; a driver adds its rail to the feeds' hull. A
+    push-pull output takes only the feeds from nets that are stated or
+    themselves driven: one to any other net (a series resistor to an LED,
+    hysteresis into a divider) is held at its rail, but a pull-up past its
+    rail reaches the net, as it would through an open-drain pin typed
+    `output` (#1006). A driver is a maker of the bound, and so not judged
+    against it, unless a feed from a stated or driven net pulls the net
+    past its own rail: a soft hull of the board's rails does not count. A zener/TVS clamp then narrows it from its other side: A
+    in K - Vz .. K + a diode drop, K in A - a diode drop .. A + Vz (#868).
+    Bounded nets feed each other, so the passes repeat until nothing moves.
     clamp_power[ref] = (watts the clamp can dissipate, its Pd): a clamp is
-    judged by the power it can carry, not against the bound it makes."""
+    judged by the power it can carry, not against the bound it makes. On a
+    driven net that power is the current the driver's pin is rated for
+    times what the clamp holds, when the driver's rail reaches past the
+    clamp; a rail inside the clamp's window puts nothing through it. With no
+    current row it is not judged (noted in not_judged) (#1006).
+    levels: connector_levels(); a connector pin with a declared level acts
+    as a push-pull driver of that level."""
+    levels = levels or {}
     floor = min([0.0, *volts.values()])
     ceil = max([0.0, *volts.values()])
     on: dict[str, list] = {}
@@ -852,14 +1263,20 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
         for pad, net in b["pads"].items():
             if net not in volts:
                 on.setdefault(net, []).append((b, pad))
-    bounds: dict[str, tuple] = {}
-    clamp_power: dict[str, tuple] = {}
+    clamps = {b["ref"]: cr for b in board
+              if (cr := clamp_row(b, exts.get(b["lcsc"]),
+                                  bom_by_lcsc.get(b["lcsc"])))}
+    info: dict[str, tuple] = {}
     for net, pins in on.items():
-        pts, ohms, clamps, ok = [], [], [], True
+        feeds, cl, drv, ok = [], [], [], True
         for b, pad in pins:
             ref, ext = b["ref"], exts.get(b["lcsc"])
-            if clamp_row(b, ext):
-                clamps.append(b)
+            if (ref, pad) in levels:
+                lo_l, hi_l, _ = levels[(ref, pad)]
+                drv.append((ref, "output", (lo_l, hi_l), pad, None))
+                continue
+            if ref in clamps:
+                cl.append(b)
                 continue
             if re.match(r"^R\d", ref) and len(b["pads"]) == 2:
                 other = next((n for q, n in b["pads"].items() if q != pad), None)
@@ -867,50 +1284,195 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
                 if other is None or other == net or r is None or r <= 0:
                     ok = False
                     break
-                pts.append(volts.get(other, None))
-                ohms.append((r, volts.get(other)))
+                feeds.append((r, other))
                 continue
             if re.match(r"^C\d", ref):
                 continue
             ptype = next((p["type"] for p in (ext or {}).get("pinout") or []
                           if p["pin"] == pad), None)
-            if ptype not in ("input", "passive"):
+            if ptype in ("input", "passive"):
+                continue
+            # a connector's pins are driven from off the board: its own
+            # supply pins say nothing about what arrives on the others
+            rail = (_supply_rail(b, ext, volts, floor, pad)
+                    if ptype in OUT_TYPES and not INPUT_CONN_RE.match(ref)
+                    else None)
+            if rail is None:
                 ok = False
                 break
-        if not ok or not ohms or not clamps:
-            continue    # a bare hull of the board's rails proves nothing
-        lo = min(floor if v is None else v for v in pts)
-        hi = max(ceil if v is None else v for v in pts)
-        why = "feed resistors"
-        feed_lo, feed_hi = lo, hi
-        for c in clamps:
-            kpin, vz = clamp_row(c, exts.get(c["lcsc"]))
-            knet = c["pads"][kpin]
-            if knet in volts:
-                lo, hi = max(lo, volts[knet] - vz), min(hi, volts[knet] + DIODE_DROP_V)
-                why = f"feed resistors, clamped by {c['ref']}"
-        if lo > hi + EPS:
-            continue
-        bounds[net] = (lo, hi, why)
-        for c in clamps:  # the clamp's own evidence excludes itself
-            kpin, vz = clamp_row(c, exts.get(c["lcsc"]))
-            pd = _watts(_attr(bom_by_lcsc.get(c["lcsc"]), PD_ATTR_RE))
-            if pd is None or c["pads"][kpin] not in volts:
+            drv.append((ref, ptype, rail, pad, ext))
+        # a connector's declared level and a part on the board whose rail
+        # reaches past it (a PD controller's CC pin on a VBUS-fed supply):
+        # its rail says what it is fed from, not what it drives the line
+        # to, so the net is left unbounded rather than given that rail
+        lv = [d for d in drv if (d[0], d[3]) in levels]
+        past = sorted({f"{d[0]}.{d[3]}" for d in drv if d not in lv and any(
+            d[2][0] < l[2][0] - EPS or d[2][1] > l[2][1] + EPS for l in lv)})
+        if ok and lv and past:
+            ok = False
+            if not_judged is not None:
+                not_judged.append(
+                    f"{net}: {', '.join(past)} sits on a rail past "
+                    f"{lv[0][0]}.{lv[0][3]}'s {_fmt(lv[0][2][1])} V level "
+                    f"({levels[(lv[0][0], lv[0][3])][2]}), so the net was "
+                    "not bounded")
+        # a bare hull of the board's rails proves nothing
+        if ok and ((feeds and cl) or drv):
+            info[net] = (feeds, cl, drv)
+
+    bounds: dict[str, tuple] = {}
+
+    def span(n):
+        if n in volts:
+            return volts[n], volts[n]
+        return bounds[n][:2] if n in bounds else None
+
+    def other_pad(c, pad):
+        return next(n for q, n in c["pads"].items() if q != pad)
+
+    for _ in range(len(info) + 1):
+        moved = False
+        for net, (feeds, cl, drv) in info.items():
+            pts = [span(o) or (floor, ceil) for _, o in feeds]
+            # held: a feed from a stated or itself driven net; one bounded
+            # only by resistors is a soft hull of the rails, not a source
+            held = [s for _, o in feeds if (s := span(o)) and (
+                o in volts or (o in info and info[o][2]))]
+            if drv:
+                use = [d[2] for d in drv]
+                if any(d[1] == "output" for d in drv):
+                    # a push-pull pin holds the net to its rail, but a
+                    # pull-up to a held net past it says the pin is open
+                    # drain in fact, typed `output` (#1006)
+                    known = held
+                else:
+                    known = pts
+                use += known
+                why = "driven by " + ", ".join(sorted({d[0] for d in drv})) \
+                    + " from its rail"
+                lv = sorted({levels[(d[0], d[3])][2] for d in drv
+                             if (d[0], d[3]) in levels})
+                if lv:
+                    why += " (" + "; ".join(lv) + ")"
+                if known:
+                    why += " and feed resistors"
+            else:
+                use, why = pts, "feed resistors"
+            lo, hi = min(u[0] for u in use), max(u[1] for u in use)
+            makers = set()
+            for c in cl:
+                kpin, vz = clamps[c["ref"]]
+                knet = c["pads"][kpin]
+                anet = other_pad(c, kpin)
+                if knet == anet:
+                    continue
+                s = span(anet if net == knet else knet)
+                if s is None:
+                    continue
+                if net == anet:
+                    lo, hi = max(lo, s[0] - vz), min(hi, s[1] + DIODE_DROP_V)
+                else:
+                    lo, hi = max(lo, s[0] - DIODE_DROP_V), min(hi, s[1] + vz)
+                why += f", clamped by {c['ref']}"
+                makers.add(c["ref"])
+            if lo > hi + EPS:
                 continue
-            amps = sum(max(abs(volts[c["pads"][kpin]] - (floor if v is None else v)),
-                           abs(volts[c["pads"][kpin]] - (ceil if v is None else v))) / r
-                       for r, v in ohms)
-            clamp_power[c["ref"]] = (amps * vz, pd)
+            # a driver made the bound unless a held feed pulls the net past
+            # its rail: then its own pin is judged at that pull (#1006)
+            hard = [d[2] for d in drv] + held
+            hlo = max(lo, min(u[0] for u in hard)) if hard else lo
+            hhi = min(hi, max(u[1] for u in hard)) if hard else hi
+            makers |= {d[0] for d in drv if d[2][0] - EPS <= hlo
+                       and hhi <= d[2][1] + EPS}
+            new = (lo, hi, why, frozenset(makers))
+            old = bounds.get(net)
+            if old is None or abs(old[0] - lo) > EPS or abs(old[1] - hi) > EPS \
+                    or old[2:] != new[2:]:
+                bounds[net] = new
+                moved = True
+        if not moved:
+            break
+
+    clamp_power: dict[str, tuple] = {}
+    for net, (feeds, cl, drv) in info.items():
+        if net not in bounds:
+            continue
+        for c in cl:  # the clamp's own evidence excludes itself
+            kpin, vz = clamps[c["ref"]]
+            pd = _watts(_attr(bom_by_lcsc.get(c["lcsc"]), PD_ATTR_RE))
+            far = c["pads"][kpin]
+            if far == net:
+                far = other_pad(c, kpin)
+            s = span(far) if far != net else None
+            if s is None:
+                continue
+            if drv:
+                # what the drivers force through the clamp: K on the net
+                # conducts below A - a drop and above A + Vz; A on it, below
+                # K - Vz and above K + a drop
+                k_side = c["pads"][kpin] == net
+                lo_ok, hi_ok = ((s[1] - DIODE_DROP_V, s[0] + vz) if k_side
+                                else (s[1] - vz, s[0] + DIODE_DROP_V))
+                watts, why, src = 0.0, [], []
+                for d in drv:
+                    r_lo, r_hi = d[2]
+                    if r_lo >= lo_ok - EPS and r_hi <= hi_ok + EPS:
+                        continue
+                    amps = _out_amps(d[4], d[3])
+                    if amps is None:
+                        why.append(f"{d[0]}.{d[3]}")
+                        continue
+                    held = vz if (r_hi > hi_ok + EPS) == k_side else DIODE_DROP_V
+                    watts += amps[0] * held
+                    src.append(f"{d[0]}.{d[3]} at its rated "
+                               f"{amps[0] * 1000:.3g} mA [{amps[1]}]")
+                if why:
+                    if not_judged is not None:
+                        not_judged.append(
+                            f"{c['ref']}: a clamp on {net} that "
+                            f"{', '.join(why)} drives past its "
+                            f"{_fmt(vz)} V, with no current rating on that "
+                            "pin, so its power was not judged")
+                    continue
+                if watts == 0.0 or pd is not None:
+                    clamp_power[c["ref"]] = (
+                        watts, pd if pd is not None else float("inf"),
+                        "from " + ", ".join(src) if src else "from its drivers")
+                continue
+            if pd is None:
+                continue
+            amps = 0.0
+            for r, o in feeds:
+                f = span(o) or (floor, ceil)
+                amps += max(abs(x - y) for x in s for y in f) / r
+            clamp_power[c["ref"]] = (amps * vz, pd, "from its feed")
     return bounds, clamp_power
+
+
+def decoupling_only(board: list[dict], net: str, ref: str) -> bool:
+    """True when net holds pads of `ref` and at least one 2-pad capacitor
+    whose other pad is a ground net, and nothing else (#843)."""
+    caps = 0
+    for b in board:
+        if net not in b["pads"].values() or b["ref"] == ref:
+            continue
+        others = set(b["pads"].values()) - {net}
+        if not (re.match(r"^C\d", b["ref"]) and len(b["pads"]) == 2
+                and len(others) == 1 and is_ground(next(iter(others)))):
+            return False
+        caps += 1
+    return caps > 0
 
 
 def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
               power_tree: Path | None,
               cons_dir: Path | None = None,
-              trusted: set[str] | None = None) -> tuple[list[dict], dict]:
+              trusted: set[str] | None = None,
+              extractions: Path | None = None) -> tuple[list[dict], dict]:
     """trusted: refdes whose rating a person checked and recorded verified in
     the ledger (#429) - their 'unrated' warnings are dropped (a real
-    over-rating error still fires)."""
+    over-rating error still fires). extractions: a further folder of
+    extractions, read after the board's parts/ and the library (#1339)."""
     pj = parts_dir / "parts.json"
     bom = checklib.load_json(pj, "parts.json").get("parts", []) \
         if pj.is_file() else []
@@ -923,10 +1485,20 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     trusted = set(trusted or ())
     bom_by_lcsc = {str(p.get("lcsc") or "").strip(): p for p in bom
                    if p.get("lcsc")}
+    by_mpn = key_by_mpn(board, bom, parts_dir, bom_by_lcsc, extractions)
     exts: dict[str, dict] = {}
     for lcsc in {b["lcsc"] for b in board if b["lcsc"]}:
-        if (ext := load_extraction(parts_dir, lcsc)) is not None:
+        if (ext := load_extraction(parts_dir, lcsc, extractions)) is not None:
             exts[lcsc] = ext
+    # pins as the copper maps them (#843), before any pin is read
+    by_position, position_not_used = {}, {}
+    for b in board:
+        moved, why = pin_map(b, exts.get(b["lcsc"]))
+        if moved:
+            apply_pin_map(b, moved)
+            by_position[b["ref"]] = b["pin_map"]
+        elif why:
+            position_not_used[b["ref"]] = why
 
     nets = {n for b in board for n in b["pads"].values()}
     volts: dict[str, float] = {}
@@ -951,6 +1523,14 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
             continue
         for pin in reg_out_pins(b, ext):
             setv(b["pads"][pin], v, f"regulator {b['ref']}")
+    for b in board:
+        for p in (exts.get(b["lcsc"]) or {}).get("pinout") or []:
+            net = b["pads"].get(p["pin"])
+            if p["type"] == "power_out" and p.get("internal_v") is not None \
+                    and net and decoupling_only(board, net, b["ref"]):
+                setv(net, p["internal_v"], f"internal regulator {b['ref']}."
+                     f"{p['pin']} {p['name']}, datasheet value, decoupling "
+                     "only on the net")
     # pull-ups: a 2-pad resistor from an unknown net to a known rail. A net
     # that also has a resistor to ground or to another unknown net is a
     # divider or a series path - its voltage stays unknown.
@@ -979,10 +1559,20 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     checked_pins = 0
 
     def emit(kind, sev, ref, net, msg, **extra):
+        if ref in by_mpn:
+            extra.setdefault("part_key", f"MPN {by_mpn[ref]}")
+        pin = str(extra.get("pin") or "")
+        back = {v: k for k, v in by_position.get(ref, {}).items()}
+        if pin.startswith(f"{ref}.") and (pad := back.get(pin[len(ref) + 1:])):
+            # pins are the datasheet's here (#843): name the copper too
+            extra["board_pad"] = pad
+            msg += (f" (datasheet pin {pin[len(ref) + 1:]} is the "
+                    f"footprint's pad {pad}, by the land drawing)")
         out.append(violation(SCRIPT, sev, None, None, net, [ref], msg, SCRIPT,
                              kind=kind, **extra))
 
     unrated_passives: list[str] = []
+    no_row: dict[str, str] = {}     # ref -> why no rating row judged it
     covered_pins: list[str] = []
     checked_by_ref: dict[str, int] = {}
     rated_by_ref: dict[str, set[str]] = {}
@@ -993,13 +1583,20 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
         rated_by_ref.setdefault(ref, set()).add(tier)
 
     netfns = net_pinfunctions(pcb)
+    for ref, moved in by_position.items():  # into the extraction's pins too
+        if ref in netfns:
+            netfns[ref] = {moved.get(k, k): v for k, v in netfns[ref].items()}
     fb_ctx = {"board": board, "bom_by_lcsc": bom_by_lcsc, "volts": volts,
               "vsrc": vsrc, "blocks": block_vouts(constraints),
-              "vrefs": load_vrefs()}
+              "vrefs": load_vrefs(), "not_judged": []}
     diodes = {b["ref"]: d for b in board
               if (d := diode_reverse(b, exts.get(b["lcsc"]),
                                      bom_by_lcsc.get(b["lcsc"]), netfns))}
-    bounds, clamp_power = unstated_net_bounds(board, exts, bom_by_lcsc, volts)
+    clamp_not_judged: list[str] = []
+    bounds, clamp_power = unstated_net_bounds(
+        board, exts, bom_by_lcsc, volts,
+        connector_levels(board, exts, constraints), clamp_not_judged)
+    power_judged: set[str] = set()
     for b in sorted(board, key=lambda x: x["ref"]):
         ref, pads = b["ref"], b["pads"]
         if not pads:
@@ -1011,16 +1608,37 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
         if ext is None and dio:
             vk, va = volts.get(pads[dio["k"]]), volts.get(pads[dio["a"]])
             if vk is not None and va is not None:
-                compared(ref, "distributor")
-                if vk - va > dio["vr"] + EPS:
-                    emit("rating_reverse_polarity", "error", ref,
+                compared(ref, "distributor" if dio["tier"] == "datasheet"
+                         else dio["tier"])
+                vrev = _diode_reverse_v(dio, vk, va)
+                if vrev > dio["vr"] + EPS:
+                    # a TVS over its standoff but within its own clamp is
+                    # judged against the surge it clamps: the net's declared
+                    # volts are its clamp, not a rail it must block (#1577)
+                    bom = bom_by_lcsc.get(b["lcsc"])
+                    own = tvs_clamps(b, None, bom, bi_ok=True)
+                    is_tvs = own is not None or clamp_kind(
+                        bom or {"mpn": b.get("mpn") or b.get("value")}
+                    )[0] == "TVS"
+                    vc = (own or {}).get("vc")
+                    clamping = vc is not None and vrev <= vc + EPS
+                    hint = (f"; if {pads[dio['k']]} is declared at the surge "
+                            "this TVS clamps, declare its nominal as "
+                            "`voltage` and the surge as `clamp_v` (with "
+                            "`breakdown_v`) so the parts behind it are "
+                            "judged at the clamp") if is_tvs else ""
+                    within = (f", within its own {_fmt(vc)} V clamp "
+                              f"[{own['src']}]") if clamping else ""
+                    emit("rating_reverse_polarity",
+                         "warning" if clamping else "error", ref,
                          pads[dio["k"]],
-                         f"{ref} is reversed by {_fmt(vk - va)} V (cathode "
+                         f"{ref} is reversed by {_fmt(vrev)} V (cathode "
                          f"{pads[dio['k']]}, anode {pads[dio['a']]}), over "
                          f"its {_fmt(dio['vr'])} V reverse rating "
-                         f"[{dio['src']}; {dio['how']}]",
-                         pin=f"{ref}.{dio['k']}", net_v=vk - va,
-                         limit_v=dio["vr"], rating=dio["src"])
+                         f"[{dio['src']}; {dio['how']}]{within}{hint}",
+                         pin=f"{ref}.{dio['k']}", net_v=vrev,
+                         limit_v=dio["vr"], rating=dio["src"],
+                         **({"clamp_v": vc} if clamping else {}))
             continue
         if ext is None:
             bom = bom_by_lcsc.get(b["lcsc"])
@@ -1033,33 +1651,37 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                 continue
             why = power_ic_why_unrated(b, bom, volts, vsrc, netfns) if power_ic \
                 else None
-            if _check_unextracted(b, bom_by_lcsc.get(b["lcsc"]), volts, emit,
-                                  unrated_passives, why):
-                compared(ref, "distributor"
-                         if bom_volts(bom_by_lcsc.get(b["lcsc"])) is not None
-                         else "package")
+            if tier := _check_unextracted(b, bom_by_lcsc.get(b["lcsc"]), volts,
+                                          emit, unrated_passives, why,
+                                          no_row):
+                compared(ref, tier)
             continue
         extracted_output_findings(b, ext, bom_by_lcsc.get(b["lcsc"]), volts,
                                   vsrc, emit, fb_ctx)
         ratings = part_ratings(ext)
+        has_row = any(k[0] == "voltage" for rows in ratings.values()
+                      for k in rows)
         name_of = {p["pin"]: p for p in ext.get("pinout") or []}
         pair_refs = {r["ref"] for rows in ratings.values()
                      for lst in rows.values() for r in lst if r["ref"]}
         idx = pin_index(ext.get("pinout") or [])
 
         def ref_volts(name):
-            hits = idx.get(str(name).upper()) or []
-            if not hits and str(name).upper() in ("VS", "V+"):
-                hits = idx.get("V+") or []
-            if not hits and str(name).upper().startswith("V"):
-                hits = idx.get(str(name).upper()[1:]) or []
-            if not hits:  # VDDIOX -> VDDIO*, VDD*: prefix match
-                stem = str(name).upper().rstrip("X")
-                hits = [p for a, ps in idx.items() if a.startswith(stem)
-                        for p in ps]
+            hits = ref_hits(name, idx, ext.get("pinout") or [])
             vs = [volts[pads[h["pin"]]] for h in hits
                   if h["pin"] in pads and pads[h["pin"]] in volts]
             return max(vs) if vs else None
+
+        gnd_all = {pads[q["pin"]] for q in ext.get("pinout") or []
+                   if q["type"] == "ground" and q["pin"] in pads}
+        # a rating that names no reference is measured from the part's own
+        # ground: 0 V, unless all its ground pins sit on one negative rail
+        # (#1006); a part with a 0 V ground too keeps 0 V
+        gnd_nets = sorted(gnd_all) if gnd_all and all(
+            volts.get(n, 0.0) < -EPS for n in gnd_all) and len(
+            {volts[n] for n in gnd_all}) == 1 else []
+        gnd_v = volts[gnd_nets[0]] if gnd_nets else 0.0
+        gnd_rel = f" vs its ground {gnd_nets[0]}" if gnd_nets else ""
 
         def resolve(bound):
             if bound is None or isinstance(bound, float):
@@ -1152,7 +1774,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                         # is judged, against that supply rating
                         if v is not None and vsrc[net] != "pull-up":
                             for hi, hi_name, src in sup:
-                                vr = ref_volts(hi_name) if hi_name else 0.0
+                                vr = ref_volts(hi_name) if hi_name else gnd_v
                                 if vr is None:
                                     continue
                                 if v - vr > hi + EPS:
@@ -1184,17 +1806,38 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                     and p["type"] == "power_in":
                 v = None  # a series resistor into a supply pin: drop unknown
             if v is None and net in bounds:
-                lo_n, hi_n, bwhy = bounds[net]
+                lo_n, hi_n, bwhy, makers = bounds[net]
+                if ref in makers:
+                    # the bound's own evidence is not judged against it: a
+                    # clamp by the power its feed can force through it, a
+                    # driver by its supply rating
+                    if ref in clamp_power and ref not in power_judged:
+                        power_judged.add(ref)
+                        if clamp_power[ref][0] > clamp_power[ref][1]:
+                            emit("rating_over_current", "warning", ref, net,
+                                 f"{label} is a clamp that can carry "
+                                 f"{clamp_power[ref][0]:.2g} W {clamp_power[ref][2]}, "
+                                 f"over its {clamp_power[ref][1]:.2g} W "
+                                 "power rating", pin=f"{ref}.{pin}")
+                        checked_pins += 1
+                        compared(ref, "datasheet")
+                    elif ref in clamp_power:
+                        checked_pins += 1
+                    else:
+                        covered_by_rule.append(
+                            f"{ref}.{pin} {p['name']}: makes the bound on "
+                            f"{net} ({bwhy}) itself")
+                    continue
                 judged = True
                 for r in vabs:
-                    vr = ref_volts(r["ref"]) if r["ref"] else 0.0
+                    vr = ref_volts(r["ref"]) if r["ref"] else gnd_v
                     lo, _ = resolve(r["lo"])
                     hi, _ = resolve(r["hi"])
                     if vr is None or isinstance(r["lo"], tuple) \
                             or isinstance(r["hi"], tuple):
                         judged = False
                         continue
-                    rel = f" vs {r['ref']}" if r["ref"] else ""
+                    rel = f" vs {r['ref']}" if r["ref"] else gnd_rel
                     span = f"{_fmt(lo_n)}..{_fmt(hi_n)} V ({bwhy})"
                     base = dict(pin=f"{ref}.{pin}", rating=r["src"],
                                 bound_v=[lo_n, hi_n])
@@ -1226,7 +1869,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
             hit_abs = False
             for level, lst in (("abs", vabs), ("rec", vrec)):
                 for r in lst:
-                    vp, rel = v, ""
+                    vp, rel = v - gnd_v, gnd_rel
                     if r["ref"]:
                         vr = ref_volts(r["ref"])
                         if vr is None and ref in clamp_power \
@@ -1235,7 +1878,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                         if vr is None and ref in clamp_power:
                             emit("rating_over_current", "warning", ref, net,
                                  f"{label} is a clamp that can carry "
-                                 f"{clamp_power[ref][0]:.2g} W from its feed, "
+                                 f"{clamp_power[ref][0]:.2g} W {clamp_power[ref][2]}, "
                                  f"over its {clamp_power[ref][1]:.2g} W "
                                  "power rating", pin=f"{ref}.{pin}")
                             continue
@@ -1296,6 +1939,13 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                              f"..{_fmt(hi) if hi is not None else '-'} V "
                              f"[{r['src']}]", **base)
         covered_pins.extend(covered_by_rule)
+        if unrated and not has_row:
+            some = ext.get("pin_ratings") or ext.get("abs_max")
+            no_row[ref] = (
+                f"{ref} ({b['lcsc'] or 'no LCSC'}, {ext.get('mpn') or 'no MPN'})"
+                f": no ratings row - its extraction has no pin_ratings or "
+                f"abs_max voltage row{' it can read' if some else ''}, so its "
+                f"{len(unrated)} connected pin(s) were not judged")
         if unrated:
             emit("rating_unrated", "warning", ref, None,
                  f"{ref} ({ext.get('mpn')}): {len(unrated)} connected pin(s) "
@@ -1313,28 +1963,44 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
         for ref, dio in sorted(diodes.items()):
             pads = next(b["pads"] for b in board if b["ref"] == ref)
             vk, va = rev.get(pads[dio["k"]]), rev.get(pads[dio["a"]])
-            if vk is None or va is None or vk - va <= dio["vr"] + EPS:
+            if vk is None or va is None:
+                continue
+            vrev = _diode_reverse_v(dio, vk, va)
+            if vrev <= dio["vr"] + EPS:
                 continue
             emit("rating_reverse_polarity", "warning", ref, rail,
-                 f"{conn['ref']} plugged in reversed puts {_fmt(vk - va)} V "
+                 f"{conn['ref']} plugged in reversed puts {_fmt(vrev)} V "
                  f"across {ref} the wrong way (cathode {pads[dio['k']]}, "
                  f"anode {pads[dio['a']]}; {rail} = {_fmt(volts[rail])} V, "
                  "no drop in the series parts while it blocks), over its "
                  f"{_fmt(dio['vr'])} V reverse rating [{dio['src']}; "
-                 f"{dio['how']}]", pin=f"{ref}.{dio['k']}", net_v=vk - va,
+                 f"{dio['how']}]", pin=f"{ref}.{dio['k']}", net_v=vrev,
                  limit_v=dio["vr"], rating=dio["src"],
                  scenario=f"{conn['ref']} reversed")
     diode_forward_findings(board, bom_by_lcsc, exts, netfns, volts, vsrc,
                            emit)
+    clamped = clamp_findings(board, exts, bom_by_lcsc, netfns, volts, vsrc,
+                             constraints, diodes, emit)
     amb = ambient(constraints, cons_dir)
     before_fuses = dict(checked_by_ref)
     fuse_facts = fuse_findings(board, bom_by_lcsc, volts, vsrc, currents,
-                               amb, emit, checked_by_ref, unrated_passives)
+                               amb, emit, checked_by_ref, unrated_passives,
+                               exts)
+    fuse_tier = {f["ref"]: ("datasheet" if f.get("rated_v_from") and
+                            f["rated_a"] is None else "distributor")
+                 for f in fuse_facts}
     for ref, n in checked_by_ref.items():
-        if n > before_fuses.get(ref, 0):    # a fuse is rated off its parts.json row
-            rated_by_ref.setdefault(ref, set()).add("distributor")
+        if n > before_fuses.get(ref, 0):    # a fuse is rated off its parts.json
+            rated_by_ref.setdefault(ref, set()).add(   # row, or the datasheet's
+                fuse_tier.get(ref, "distributor"))
     temp_facts = temperature_findings(board, bom_by_lcsc, exts, amb, emit)
     unrated_passives = [r for r in unrated_passives if r not in trusted]
+    for r in unrated_passives:
+        no_row.setdefault(r, (
+            f"{r} ({next(b['lcsc'] for b in board if b['ref'] == r) or 'no LCSC'})"
+            ": no ratings row - a two-terminal part with no extraction and "
+            "no voltage field on its parts row, so it was not judged"))
+    no_row = {r: w for r, w in no_row.items() if r not in trusted}
     out = [v for v in out if not (v.get("kind") == "rating_unrated"
                                   and set(v.get("refs") or []) <= trusted
                                   and v.get("refs"))]
@@ -1353,7 +2019,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
         out[-1]["refs"] = sorted(unrated_passives)
     import datasheet_extract
     lcscs = {b["lcsc"] for b in board if b["lcsc"]}
-    suspect = datasheet_extract.suspect_datasheets(parts_dir, lcscs)
+    suspect = datasheet_extract.suspect_datasheets(parts_dir, lcscs,
+                                                   statuses=("suspect",))
     for lcsc, why in sorted(suspect.items()):
         refs = sorted(b["ref"] for b in board if b["lcsc"] == lcsc)
         emit("rating_datasheet_suspect", "warning", refs[0] if refs else None,
@@ -1369,16 +2036,20 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
         emit("rating_datasheet_unassessed", "warning", refs[0], None,
              f"{len(unassessed)} part(s) have a datasheet that can't be judged "
              f"here ({', '.join(unassessed[:8])}"
-             f"{', ...' if len(unassessed) > 8 else ''}): no PDF on disk, or no "
-             "MPN to check it against, so it may be another part's. Run "
-             "`datasheet_extract --fetch <ws>`, which downloads and judges it",
+             f"{', ...' if len(unassessed) > 8 else ''}): no PDF on disk, no "
+             "MPN to check it against, or nothing to check it by (a scan, or "
+             "no part number printed), so it may be another part's and "
+             "nothing read from it counts as verified. Run "
+             "`datasheet_extract --fetch <ws>`, which downloads and judges it; "
+             "a not_judged one takes a check by eye",
              pins=refs)
         out[-1]["refs"] = refs
     # what an extraction was read from may be another part's PDF, off this
-    # board: it holds that fact back without being this board's to warn about
+    # board: it holds that fact back without being this board's to warn about.
+    # A not_judged PDF holds its facts back too, warned of as unassessed.
     read_from = {c: extraction_pdf(e, c) for c, e in exts.items()}
-    held_back = {**suspect, **datasheet_extract.suspect_datasheets(
-        parts_dir, set(read_from.values()) - lcscs)}
+    held_back = datasheet_extract.suspect_datasheets(
+        parts_dir, lcscs | set(read_from.values()))
     lfacts = ledger_facts(board, exts, out, checked_by_ref, bom_by_lcsc,
                           held_back, rated_by_ref)
     unread = sorted(f["subject"] for f in lfacts if f["kind"] == "rating"
@@ -1386,8 +2057,9 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                     and f["subject"] not in trusted)
     if unread:
         emit("rating_no_datasheet_read", "warning", unread[0], None,
-             f"{len(unread)} part(s) were rated from a distributor's attribute "
-             f"or a package table, with no datasheet read ({', '.join(unread[:8])}"
+             f"{len(unread)} part(s) were rated from a distributor's attribute,"
+             f" a part number's voltage code or family or a package table,"
+             f" with no datasheet read ({', '.join(unread[:8])}"
              f"{', ...' if len(unread) > 8 else ''}). This doesn't block "
              "release. To make them verified: run `datasheet_extract --fetch "
              "<ws>` and extract each PDF. A part with no number at all: "
@@ -1396,20 +2068,30 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     listing_compared, listing_skipped = listing_findings(
         board, exts, bom_by_lcsc, read_from, held_back, rated_by_ref, trusted,
         emit, out)
+    nothing, unjudged = (None, None) if checked_by_ref else \
+        why_nothing_judged(board, exts, out, volts, bom_by_lcsc)
     facts = {"parts_on_board": len(board), "extractions": sorted(exts),
+             "keyed_by_mpn": by_mpn,
              "net_volts": {n: {"v": volts[n], "src": vsrc[n]}
                            for n in sorted(volts)},
              "pins_checked": checked_pins,
+             "parts_rated_unextracted": sorted(
+                 r for r, t in rated_by_ref.items() if "datasheet" not in t),
              "pins_covered_by_rule": covered_pins,
+             "pins_by_position": by_position,
+             "pins_by_number_why": position_not_used,
              "reversed_inputs": reversed_inputs,
+             "clamped_rails": clamped,
              "pins_on_unknown_nets": unknown_net_pins,
              "not_judged": [
                  f"{net}: no known voltage, so {len(pins)} supply pin(s) were "
                  f"not compared ({', '.join(pins[:6])}"
                  f"{' ...' if len(pins) > 6 else ''})"
-                 for net, pins in sorted(unknown_rails.items())],
-             "nothing_to_judge": None if checked_by_ref else
-             "no rating could be compared with a known voltage",
+                 for net, pins in sorted(unknown_rails.items())]
+             + clamp_not_judged + fb_ctx["not_judged"]
+             + [no_row[r] for r in sorted(no_row)],
+             "nothing_to_judge": nothing,
+             "parts_not_compared": unjudged,
              "ambient": amb, "fuses": fuse_facts,
              "operating_range": temp_facts,
              "suspect_datasheets": suspect,
@@ -1423,13 +2105,20 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
 LIBRARY_DIR = HERE.parent / "reference" / "extractions"
 
 
-def load_extraction(parts_dir: Path, lcsc: str) -> dict | None:
+def _ext_dirs(parts_dir: Path, extractions: Path | None) -> list[Path]:
+    return [parts_dir, LIBRARY_DIR, *([extractions] if extractions else [])]
+
+
+def load_extraction(parts_dir: Path, lcsc: str,
+                    extractions: Path | None = None) -> dict | None:
     """The part's extraction: the board's own parts/<lcsc>.json, else hwde's
     library entry reference/extractions/<lcsc>.json (read from the maker's
     datasheet, every rating row citing its page - see that folder's
-    README.md), else None. The board's own wins: it may be a later
-    revision of the part."""
-    for f in (parts_dir / f"{lcsc}.json", LIBRARY_DIR / f"{lcsc}.json"):
+    README.md), else <extractions>/<lcsc>.json (--extractions: a batch
+    reading, abs_max_batch.py, #1339), else None. The board's own wins: it
+    may be a later revision of the part."""
+    for d in _ext_dirs(parts_dir, extractions):
+        f = d / f"{lcsc}.json"
         if f.is_file():
             return checklib.load_json(f, f"extraction {f.name}")
     return None
@@ -1442,40 +2131,81 @@ NO_VOLTAGE_RATING_RE = re.compile(r"^(?:L|FB)\d")
 
 def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
                        unrated_passives: list[str],
-                       why: str | None = None) -> bool:
+                       why: str | None = None,
+                       no_row: dict[str, str] | None = None) -> str | None:
     """A part with no extraction: a 2-net part's `Voltage Rated` attribute
-    is checked across it; anything else is an explicit unrated finding
-    (two-terminal BOM parts are collected into one finding by the caller).
-    True when a rating was compared with known volts."""
+    is checked across it, else a capacitor's voltage code (cap_code_rating),
+    else a resistor's package limit; anything else is an explicit unrated
+    finding (two-terminal BOM parts are collected into one finding by the
+    caller). The tier the compared rating came from (distributor, part_code,
+    package) when a rating was compared with known volts, else None. A part
+    with no rating row at all (no why from a power-IC table) goes into
+    no_row by ref, with the reason."""
     ref, pads = b["ref"], b["pads"]
     nets = sorted(set(pads.values()))
     rated = bom_volts(bom)
-    src = "parts.json"
+    src, tier = "parts.json", "distributor"
+    if rated is None and len(nets) == 2 and (code := cap_code_rating(b, bom)):
+        (rated, src), tier = code, "part_code"
     if rated is None and len(nets) == 2 and re.match(r"^R\d", ref):
         rated = engcalc.resistor_umax_v(b.get("footprint"))
-        src = _package_src(b.get("footprint"))
+        src, tier = _package_src(b.get("footprint")), "package"
     if rated is not None and len(nets) == 2:
         va, vb = volts.get(nets[0]), volts.get(nets[1])
         if va is None or vb is None:
-            return False
+            return None
         if abs(va - vb) > rated + EPS:
             emit("rating_over_voltage", "error", ref, nets[0],
                  f"{ref} is rated {_fmt(rated)} V [{src}] but sits across "
                  f"{nets[0]} = {_fmt(va)} V and {nets[1]} = {_fmt(vb)} V",
                  limit_v=rated, net_v=abs(va - vb), rating=src)
-        return True
+        return tier
     if len(nets) <= 1:
-        return False  # a single-net part stresses nothing
+        return None  # a single-net part stresses nothing
+    rowless = why is None
     why = why or ("no datasheet extraction" if bom or b["lcsc"] else
                   "no LCSC part on the footprint and no extraction")
     if len(nets) == 2 and NO_VOLTAGE_RATING_RE.match(ref):
-        return False
+        return None
     if bom is not None and len(nets) == 2:
         unrated_passives.append(ref)
-        return False
+        return None
     emit("rating_unrated", "warning", ref, None,
          f"{ref} ({b['lcsc'] or 'no LCSC'}): {why}", pins=[why])
-    return False
+    if no_row is not None and rowless:
+        no_row[ref] = (f"{ref} ({b['lcsc'] or 'no LCSC'}): no ratings row - "
+                       f"{why}, so it was not judged")
+    return None
+
+
+CAP_REF_RE = re.compile(r"^C\d")
+
+
+def cap_code_rating(b: dict, bom: dict | None) -> tuple[float, str] | None:
+    """(volts, source) for a capacitor with no listed rating, read from the
+    maker's voltage code in its MPN (reference/mlcc_voltage_codes.yaml, each
+    series cited to the maker's part-numbering guide) or from a voltage
+    written in its Value field ("220u/16V"). When both give one and they
+    differ, the lower is held and the source names both. None for a part
+    that is not a capacitor (a diode's "5V1" is a clamp voltage, not a
+    rating) or that states neither."""
+    if not CAP_REF_RE.match(b["ref"]):
+        return None
+    mpn = b.get("mpn") or (bom or {}).get("mpn") or ""
+    code = mlcc.mpn_voltage(mpn)
+    val = mlcc.value_voltage(b.get("value"))
+    msrc = (f"part-number voltage code {code['code']} of {mpn}, "
+            f"{code['series']} ({code['cite']})") if code else ""
+    vsrc = f"Value field {b.get('value')!r} states {val['text']}" if val else ""
+    if code and val and abs(code["v"] - val["v"]) > EPS:
+        lo = min(code["v"], val["v"])
+        return lo, (f"{vsrc}, but the {msrc} says {_fmt(code['v'])} V: "
+                    f"the lower, {_fmt(lo)} V, is held")
+    if code:
+        return code["v"], msrc + (f"; {vsrc}" if val else "")
+    if val:
+        return val["v"], vsrc
+    return None
 
 
 def _package_src(footprint: str | None) -> str:
@@ -1743,7 +2473,9 @@ def regulator_findings(b: dict, bom: dict | None, volts: dict, vsrc: dict,
                 sign if vsrc.get(net) in RAIL_SOURCES else None)
     judged, hit = divider_findings(b, part, [b.get("value") or "", mpn],
                                    fb_pins_unextracted(b, names, mpn), fb_ctx,
-                                   emit, fixed=made is not None)
+                                   emit, fixed=made is not None,
+                                   gnd_pins=[p for p, n in names.items()
+                                             if GND_PAD_RE.match(n)])
     if judged:
         return found or hit
     if not made and not NOT_REG_RE.search(" ".join(str(bom.get(k) or "")
@@ -1848,74 +2580,363 @@ def find_vref(texts: list[str], table: list[dict]):
     return None
 
 
+BLOCK_REF_KEYS = ("name", "block", "ref", "refs")
+
+
 def block_vouts(constraints: dict | None) -> dict[str, tuple[float, str]]:
-    """ref -> (vout_v, block) from the constraints blocks that name a ref in
-    their name ("U2 TPS54302 5 V") and give an operating_point vout_v."""
+    """ref -> (vout_v, block) from the constraints blocks that name a ref
+    (in BLOCK_REF_KEYS) and give an operating_point vout_v."""
     out: dict[str, tuple[float, str]] = {}
     for blk in (constraints or {}).get("blocks") or []:
         v = (blk.get("operating_point") or {}).get("vout_v")
         if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
             continue
         label = str(blk.get("block") or blk.get("name") or "")
-        for ref in re.findall(r"\b([A-Z]{1,3}\d+)\b", str(blk.get("name")
-                                                            or "")):
+        # the ref may sit in the name ("U2 TPS54302 5 V") or a field of its
+        # own (#847)
+        text = " ".join(str(blk.get(k) or "") for k in BLOCK_REF_KEYS)
+        for ref in re.findall(r"\b([A-Z]{1,3}\d+)\b", text):
             out.setdefault(ref, (float(v), label))
     return out
 
 
+# --- the FB network (#847) ---------------------------------------------------
+# Refdes classes on an FB network. A resistor is R plus an optional letter
+# tag (RA1, Rfbt1), not a pot (RV), array (RN), relay (RLY) or thermistor
+# (RT/RTH); a cap is C plus a tag, not a connector (CN/CON) or diode (CR).
+FB_RES_RE = re.compile(r"^R[A-Za-z_]*\d")
+FB_NOT_RES_RE = re.compile(r"^(RV|RN|RLY|RT|RTH)\d", re.I)
+FB_CAP_RE = re.compile(r"^C[A-Za-z_]*\d")
+FB_NOT_CAP_RE = re.compile(r"^(CN|CON|CR)\d", re.I)
+FB_POT_RE = re.compile(r"^(RV|VR|POT|TRIM)\d", re.I)
+FB_POT_FP_RE = re.compile(r"Potentiometer|Trimmer", re.I)
+FB_TIE_FP_RE = re.compile(r"NetTie", re.I)
+FB_DNP_VALUE_RE = re.compile(r"^(DNP|DNF|DNI|NC|N/C|NF|NP|NOPOP)\b", re.I)
+FB_BEAD_RE = re.compile(r"^(L|FB|FL)\d")
+FB_MAX_PARTS = 16
+POT_TOL = 0.20      # a trim pot's end-to-end tolerance when none is stated
+POT_STEPS = 20
+
+
+def _is_dnp(r: dict) -> bool:
+    return bool(r.get("dnp")) or bool(FB_DNP_VALUE_RE.match(
+        str(r.get("value") or "").strip()))
+
+
+def _fb_kind(r: dict) -> str:
+    """res / pot / cap / tie / other: how a part reads on an FB network."""
+    ref, fp = r["ref"], str(r.get("footprint") or "")
+    pads = set(r["pads"])
+    if re.match(r"^NT\d", ref) or FB_TIE_FP_RE.search(fp):
+        return "tie"
+    if (FB_POT_RE.match(ref) or FB_POT_FP_RE.search(fp)) and \
+            pads <= {"1", "2", "3"} and len(r.get("nums") or pads) == 3:
+        return "pot"
+    if FB_RES_RE.match(ref) and not FB_NOT_RES_RE.match(ref):
+        return "res"
+    if FB_CAP_RE.match(ref) and not FB_NOT_CAP_RE.match(ref):
+        return "cap"
+    return "other"
+
+
+def _r_tol(r: dict, ctx: dict) -> float:
+    """A resistor's tolerance band as a fraction (1 % floor)."""
+    try:
+        import tolerance
+        p = tolerance.part_tolerance(
+            "R", r["value"], _attr(ctx["bom_by_lcsc"].get(r["lcsc"]),
+                                   TOL_ATTR_RE), nom=1.0)
+        if p is not None:
+            return max(0.01, 1 - p.lo, p.hi - 1)
+    except Exception:  # noqa: BLE001 - a band we can't read: 1 %
+        pass
+    return 0.01
+
+
+def _solve_fb(edges: list[tuple[str, str, float]], fixed: dict[str, float],
+              fb: str) -> float | None:
+    """V(fb) of a resistor network (edges: net, net, ohms) with the fixed
+    nets held at their volts and no current out of the rest (nodal analysis,
+    Gaussian elimination). None when fb floats."""
+    nodes = sorted({n for a, b, _ in edges for n in (a, b)} - set(fixed))
+    if fb in fixed:
+        return fixed[fb]
+    if fb not in nodes:
+        return None
+    ix = {n: i for i, n in enumerate(nodes)}
+    k = len(nodes)
+    g = [[0.0] * (k + 1) for _ in range(k)]
+    for a, b, ohm in edges:
+        y = 1.0 / max(ohm, 1e-6)
+        for p, q in ((a, b), (b, a)):
+            if p in ix:
+                g[ix[p]][ix[p]] += y
+                if q in ix:
+                    g[ix[p]][ix[q]] -= y
+                else:
+                    g[ix[p]][k] += y * fixed[q]
+    for c in range(k):
+        piv = max(range(c, k), key=lambda i: abs(g[i][c]))
+        if abs(g[piv][c]) < 1e-15:
+            return None
+        g[c], g[piv] = g[piv], g[c]
+        for i in range(k):
+            if i != c and g[i][c]:
+                f = g[i][c] / g[c][c]
+                g[i] = [x - f * y for x, y in zip(g[i], g[c])]
+    return g[ix[fb]][k] / g[ix[fb]][ix[fb]]
+
+
+def _fb_network(b: dict, fb: str, ctx: dict) -> dict:
+    """Walk the resistor network hanging off a regulator's FB net. Caps are
+    open at DC, net ties and 0 ohm parts merge nets, DNP parts are open; a net
+    that carries only resistors, caps and ties is internal, any other net
+    (ground, a stated rail, a net with another part on it) is a terminal.
+    {'reason': why not judged} or {fb, out, how, ratio_lo, ratio_nom,
+    ratio_hi, notes}: the ratio Vout/Vfb with every resistor at the edge of
+    its band and any trim pot over its whole travel."""
+    board = ctx["board"]
+    if ctx["vsrc"].get(fb) in RAIL_SOURCES:
+        return {"fb": fb, "out": fb, "how": f"FB on {fb}", "plain": False,
+                "ratio_lo": 1.0, "ratio_nom": 1.0, "ratio_hi": 1.0,
+                "notes": [], "top": None, "pots": False}
+    parent: dict[str, str] = {}
+
+    def find(n: str) -> str:
+        while parent.get(n, n) != n:
+            n = parent[n]
+        return n
+
+    notes: list[str] = []
+    elems = []          # (part, kind)
+    for r in board:
+        if r["ref"] == b["ref"] or not r["pads"]:
+            continue
+        kind = _fb_kind(r)
+        if kind == "other":
+            continue
+        if _is_dnp(r):
+            elems.append((r, "dnp"))
+            continue
+        nets = set(r["pads"].values())
+        if kind == "tie" or (kind == "res" and len(nets) == 2 and
+                             engcalc.parse_value(r["value"]) == 0 and
+                             re.match(r"^\s*0", str(r["value"]))):
+            if len(nets) == 2:
+                a, c = (find(x) for x in sorted(nets))
+                if a != c:
+                    parent[max(a, c)] = min(a, c)
+            continue
+        elems.append((r, kind))
+    fbn = find(fb)
+    by_net: dict[str, list] = {}
+    for r, kind in elems:
+        for n in {find(x) for x in r["pads"].values()}:
+            by_net.setdefault(n, []).append((r, kind))
+    others: dict[str, list[str]] = {}
+    for r in board:
+        if (_fb_kind(r) != "other" or _is_dnp(r)) and r["ref"] != b["ref"]:
+            continue
+        for p, n in r["pads"].items():
+            if r["ref"] == b["ref"] and find(n) == fbn:
+                continue        # the regulator's own FB pad
+            others.setdefault(find(n), [])
+            if r["ref"] not in others[find(n)]:
+                others[find(n)].append(r["ref"])
+    if others.get(fbn):
+        return {"reason": f"{fb} also carries {', '.join(others[fbn][:3])}, "
+                f"which can move the output, so the divider alone doesn't "
+                f"set it"}
+    stated = {find(n) for n, s in ctx["vsrc"].items() if s in RAIL_SOURCES}
+
+    def terminal(n: str) -> bool:
+        # a net reached by one resistor and nothing else is where the
+        # divider senses the output (an unnamed rail with no other part)
+        return n != fbn and (
+            is_ground(n) or bool(others.get(n)) or n in stated
+            or len([e for e in by_net.get(n, []) if e[1] != "dnp"]) == 1)
+
+    seen, todo, used = {fbn}, [fbn], {}
+    while todo:
+        n = todo.pop()
+        if n != fbn and terminal(n):
+            continue
+        for r, kind in by_net.get(n, []):
+            if kind in ("cap",) or r["ref"] in used:
+                continue
+            if kind == "dnp":
+                notes.append(f"{r['ref']} is DNP (left open)")
+                used[r["ref"]] = (r, kind)
+                continue
+            used[r["ref"]] = (r, kind)
+            for m in {find(x) for x in r["pads"].values()}:
+                if m not in seen:
+                    seen.add(m)
+                    todo.append(m)
+        if len(used) > FB_MAX_PARTS:
+            return {"reason": f"the network on {fb} has more than "
+                    f"{FB_MAX_PARTS} parts, more than this check solves"}
+    res = [(r, k) for r, k in used.values() if k in ("res", "pot")]
+    if not res:
+        return {}
+    edges0, tols, pots = [], [], []
+    for r, kind in res:
+        v = engcalc.parse_value(r["value"])
+        if not v:
+            return {"reason": f"{r['ref']}'s value {r['value']!r} doesn't "
+                    f"parse, so the divider's ratio is unknown"}
+        if kind == "res":
+            nets = sorted({find(x) for x in r["pads"].values()})
+            if len(nets) != 2:
+                continue
+            edges0.append((nets[0], nets[1], v))
+            tols.append(_r_tol(r, ctx))
+        else:
+            pots.append((r, v))
+    terms = sorted(n for n in seen if n != fbn and terminal(n))
+    gnd = [n for n in terms if is_ground(n)]
+    tops = [n for n in terms if not is_ground(n)]
+    if not tops:
+        return {"reason": f"no resistor on {fb} reaches an output or rail "
+                f"(only {', '.join(gnd) or 'nothing'}), so there is no "
+                f"divider to read"}
+    if len(tops) > 1:
+        return {"reason": f"the network on {fb} is fed from "
+                f"{', '.join(tops[:4])}, so its output depends on more than "
+                f"one source"}
+    out = tops[0]
+    rtol = max(tols or [0.01])
+
+    def ratio(scale: list[float], wipers: list[float],
+              pot_scale: float = 1.0) -> float | None:
+        edges = [(a, c, ohm * s) for (a, c, ohm), s in zip(edges0, scale)]
+        for (r, tot), w in zip(pots, wipers):
+            p = {k: find(n) for k, n in r["pads"].items()}
+            tot *= pot_scale
+            if "2" not in p:            # wiper open: the whole track
+                if "1" in p and "3" in p:
+                    edges.append((p["1"], p["3"], tot))
+                continue
+            for end, part in (("1", w), ("3", 1 - w)):
+                if end in p:
+                    edges.append((p[end], p["2"], max(tot * part, 1e-3)))
+        fixed = {n: 0.0 for n in gnd}
+        fixed[out] = 1.0
+        v = _solve_fb(edges, fixed, fbn)
+        return 1.0 / v if v and v > 1e-9 else None
+
+    nom_w = [0.5] * len(pots)
+    nom = ratio([1.0] * len(edges0), nom_w)
+    if nom is None:
+        return {"reason": f"{fb} sits at 0 V through the network, so no "
+                f"output sets it"}
+    # each resistor at the band edge that pushes the ratio up (or down)
+    signs = []
+    for i in range(len(edges0)):
+        s = [1.0] * len(edges0)
+        s[i] = 1.0 + rtol
+        up = ratio(s, nom_w)
+        signs.append(1.0 if up is not None and up >= nom else -1.0)
+    grid = [[]]
+    for _ in pots:
+        grid = [g + [i / POT_STEPS] for g in grid for i in range(POT_STEPS + 1)]
+    los, his = [], []
+    for w in grid:
+        for d, ps in ((1.0, 1 + POT_TOL), (-1.0, 1 - POT_TOL),
+                      (1.0, 1 - POT_TOL), (-1.0, 1 + POT_TOL)):
+            if not pots and ps != 1 + POT_TOL:
+                continue
+            x = ratio([1 + d * sg * rtol for sg in signs], w,
+                      ps if pots else 1.0)
+            if x is not None:
+                (his if d > 0 else los).append(x)
+    if not los or not his:
+        return {"reason": f"{fb}'s network can't be solved at its corners"}
+    parts = sorted(r["ref"] for r, _ in res)
+    plain = not pots and len(res) == 2 and len(gnd) == 1
+    if plain:
+        top = next(r for r, _ in res if out in {find(x) for x in
+                                                 r["pads"].values()})
+        bot = next(r for r, _ in res if r is not top)
+        how = f"{top['ref']} {top['value']} / {bot['ref']} {bot['value']} " \
+              f"on {fb}"
+    else:
+        names = ", ".join(f"{r['ref']} {r['value']}" for r, _ in
+                          sorted(res, key=lambda x: x[0]["ref"]))
+        trims = ", ".join(r["ref"] for r, _ in pots)
+        how = (f"the network {names} on {fb}"
+               + (f" (trim {trims} over its whole travel)" if pots else ""))
+    return {"fb": fb, "out": out, "how": how, "plain": plain,
+            "ratio_lo": min(los), "ratio_nom": nom, "ratio_hi": max(his),
+            "notes": notes, "top": parts, "pots": bool(pots)}
+
+
+def _rail_beyond(net: str, b: dict, ctx: dict) -> str | None:
+    """A stated rail one 2-pad bead or inductor beyond net, when the
+    regulator itself has no pad on net (else net may be its switch node)."""
+    if net in b["pads"].values():
+        return None
+    for r in ctx["board"]:
+        nets = set(r["pads"].values())
+        if FB_BEAD_RE.match(r["ref"]) and len(r["pads"]) == 2 and \
+                len(nets) == 2 and net in nets and not _is_dnp(r):
+            (o,) = nets - {net}
+            if ctx["vsrc"].get(o) in RAIL_SOURCES:
+                return o
+    return None
+
+
 def fb_divider(b: dict, fb_pins: list[str], ctx: dict) -> dict | None:
-    """The divider on a regulator's FB pad: {fb, out, r_top, r_bot, ratio,
-    rtol}; out is the net the top resistor's other end sits on, and an FB pad
-    straight on a rail the board states has ratio 1. None when the FB net has
-    no plain one-top/one-bottom divider of parsed values."""
+    """The divider on a regulator's FB pad (_fb_network): {fb, out, rail,
+    how, ratio_lo, ratio_nom, ratio_hi, notes}, or {reason} when the network
+    can't be read, or None when the FB pad has no resistor on it."""
+    first = None
     for fb in sorted({b["pads"][p] for p in fb_pins if p in b["pads"]}):
         if is_ground(fb):
             continue
-        if ctx["vsrc"].get(fb) in RAIL_SOURCES:
-            return {"fb": fb, "out": fb, "ratio": 1.0, "rtol": 0.0,
-                    "r_top": None, "r_bot": None}
-        tops, bots = [], []
-        for r in ctx["board"]:
-            nets = set(r["pads"].values())
-            if not re.match(r"^R\d", r["ref"]) or len(nets) != 2 or \
-                    fb not in nets:
-                continue
-            (other,) = nets - {fb}
-            (bots if is_ground(other) else tops).append((r, other))
-        if len(tops) != 1 or len(bots) != 1:
-            continue
-        (rt, out), (rb, _) = tops[0], bots[0]
-        vt, vb = (engcalc.parse_value(x["value"]) for x in (rt, rb))
-        if not vt or not vb:
-            continue
-        rtol = 0.01
-        for r in (rt, rb):
-            try:
-                import tolerance
-                p = tolerance.part_tolerance(
-                    "R", r["value"], _attr(ctx["bom_by_lcsc"].get(r["lcsc"]),
-                                           TOL_ATTR_RE), nom=1.0)
-                if p is not None:
-                    rtol = max(rtol, 1 - p.lo, p.hi - 1)
-            except Exception:  # noqa: BLE001 - a band we can't read: 1 %
-                pass
-        return {"fb": fb, "out": out, "ratio": 1 + vt / vb, "rtol": rtol,
-                "r_top": f"{rt['ref']} {rt['value']}",
-                "r_bot": f"{rb['ref']} {rb['value']}"}
-    return None
+        net = _fb_network(b, fb, ctx)
+        if net.get("out"):
+            out = net["out"]
+            net["rail"] = out if ctx["vsrc"].get(out) in RAIL_SOURCES else \
+                _rail_beyond(out, b, ctx)
+            return net
+        if net.get("reason") and first is None:
+            first = {**net, "fb": fb}
+    return first
+
+
+def worst_case_top(fbv: dict) -> float:
+    """The highest worst case a rail stated in constraints `voltages` may
+    give over a divider that makes fbv (engcalc.fb_vout): REG_OUT_TOL over
+    its nominal, as a fixed part's rail may sit, and never under its window."""
+    return max(fbv["max"], fbv["nom"] * (1 + REG_OUT_TOL))
+
+
+def worst_case_fits(fbv: dict, v: float) -> bool:
+    """constraints `voltages` give a rail's worst case, not its set point
+    (reference/constraints_schema.md), so the figure fits from the divider's
+    lowest output up to worst_case_top: +5V's 5.25 V over a 4.99 V divider is
+    that rail, over a 3.32 V one it is not."""
+    return fbv["min"] - EPS <= abs(v) <= worst_case_top(fbv) + EPS
 
 
 def divider_findings(b: dict, part: str, texts: list[str],
                      fb_pins: list[str], ctx: dict | None, emit,
-                     fixed: bool = False) -> tuple[bool, bool]:
+                     fixed: bool = False,
+                     gnd_pins: list[str] = ()) -> tuple[bool, bool]:
     """An adjustable regulator's output from its FB divider and the datasheet
     Vref (reference/regulator_vref.yaml), against what the board says it makes:
     the rail its top resistor sits on, when the board states that rail, and
     the vout_v of a constraints block that names the part (#832). Only a
     stated value outside the worst-case window (engcalc.fb_vout over Vref and
-    resistor tolerance) is an error. An FB pad straight on a rail is judged
-    only with a known Vref and when nothing calls the part fixed (fixed: its
-    row, extraction or MPN names an output, so FB may be its output sense).
+    resistor tolerance) is an error, except that a rail's constraints voltage
+    is its worst case and may sit above the window (worst_case_fits). An FB
+    pad straight on a rail is judged only with a known Vref and when nothing
+    calls the part fixed (fixed: its row, extraction or MPN names an output,
+    so FB may be its output sense). A part whose own ground pad (gnd_pins)
+    sits off ground is an inverting or floating-ground converter: its
+    divider sets the output against that pad, not the board's ground, so it
+    is not judged and says why (k2271).
     (judged, emitted): judged when a divider was found, so the output needs
     no other 'unjudged' warning; emitted when it raised a finding."""
     if not ctx or not fb_pins:
@@ -1924,11 +2945,27 @@ def divider_findings(b: dict, part: str, texts: list[str],
     if div is None:
         return False, False
     ref = b["ref"]
+    off = sorted({b["pads"][p] for p in gnd_pins if p in b["pads"]
+                  and not is_ground(b["pads"][p])})
+    if off and not div.get("reason"):
+        div = {"fb": div["fb"], "reason": (
+            f"its ground pad sits on {off[0]}, not on ground: an inverting "
+            f"or floating-ground converter, whose divider sets the output "
+            f"against its own ground pad, which this check doesn't model")}
+    if div.get("reason"):
+        if fixed:       # FB may be a fixed part's output sense
+            return False, False
+        emit("rating_regulator_output_unjudged", "warning", ref, div["fb"],
+             f"{part}'s output wasn't judged from its FB divider: "
+             f"{div['reason']}")
+        ctx.setdefault("not_judged", []).append(
+            f"{ref} output: {div['reason']}")
+        return True, False
     vr = find_vref(texts, ctx["vrefs"])
-    if not div["r_top"] and (fixed or vr is None):
+    if not div["top"] and (fixed or vr is None):
         return False, False
-    how = (f"{div['r_top']} / {div['r_bot']} on {div['fb']}"
-           if div["r_top"] else f"FB on {div['fb']}")
+    how = div["how"] + "".join(f"; {n}" for n in div["notes"])
+    rail = div.get("rail")
     if vr is None:
         emit("rating_regulator_output_unjudged", "warning", ref, div["out"],
              f"{part} sets its output with {how}, but its Vref isn't in "
@@ -1936,29 +2973,39 @@ def divider_findings(b: dict, part: str, texts: list[str],
              f"Add a row with the datasheet's VFB")
         return True, False
     vref, vtol, src, verified = vr
-    if div["r_top"]:
-        rt = div["ratio"] - 1.0
-        fbv = engcalc.fb_vout(vref, rt, 1.0, div["rtol"], vtol)
-    else:
-        fbv = {"nom": vref, "min": vref * (1 - vtol), "max": vref * (1 + vtol)}
+    # engcalc.fb_vout's corners, over the whole network (_fb_network)
+    fbv = {"nom": vref * div["ratio_nom"],
+           "min": vref * (1 - vtol) * div["ratio_lo"],
+           "max": vref * (1 + vtol) * div["ratio_hi"]}
     lo, hi = fbv["min"], fbv["max"]
     rating = f"Vref {_fmt(vref)} V ±{_fmt(vtol * 100)}% ({src}" + \
         ("" if verified else "; unverified") + ")"
     stated = []
-    if ctx["vsrc"].get(div["out"]) in RAIL_SOURCES:
-        stated.append((div["out"], ctx["volts"][div["out"]],
-                       f"{div['out']} = {_fmt(ctx['volts'][div['out']])} V"))
+    via = (f" (through the bead or inductor from {div['out']})"
+           if rail and rail != div["out"] else "")
+    if rail:
+        v = ctx["volts"][rail]
+        if ctx["vsrc"][rail] == "constraints":
+            stated.append((rail, v, True,
+                           f"constraints give {rail}{via} a worst case of "
+                           f"{_fmt(v)} V (over this divider it may be "
+                           f"{_fmt(lo)}-{_fmt(worst_case_top(fbv))} V)"))
+        else:
+            stated.append((rail, v, False, f"{rail}{via} = {_fmt(v)} V"))
     if ref in ctx["blocks"]:
         v, blk = ctx["blocks"][ref]
-        stated.append((div["out"], v, f"constraints {blk} vout_v = {_fmt(v)} V"))
+        stated.append((rail or div["out"], v, False,
+                       f"constraints {blk} vout_v = {_fmt(v)} V"))
     on = sorted(p for p, n in b["pads"].items() if n == div["fb"])
     emitted = False
-    for net, v, what in stated:
-        if lo - EPS <= abs(v) <= hi + EPS:
+    for net, v, worst, what in stated:
+        if worst_case_fits(fbv, v) if worst else lo - EPS <= abs(v) <= hi + EPS:
             continue
         emit("rating_regulator_output", "error", ref, net,
-             f"{part} makes {_fmt(fbv['nom'])} V ({_fmt(lo)}-{_fmt(hi)} V) "
-             f"from {how}, but {what} [{rating}]",
+             (f"{part} can be trimmed to {_fmt(lo)}-{_fmt(hi)} V "
+              if div.get("pots") else
+              f"{part} makes {_fmt(fbv['nom'])} V ({_fmt(lo)}-{_fmt(hi)} V) ")
+             + f"from {how}, but {what} [{rating}]",
              pin=f"{ref}.{on[0]}" if on else None, net_v=v,
              limit_v=fbv["nom"], rating=rating)
         emitted = True
@@ -1969,7 +3016,12 @@ def fb_pins_unextracted(b: dict, names: dict, mpn: str) -> list[str]:
     """An unextracted adjustable part's FB pads, by pad name."""
     if reg_fixed_part(mpn) is not None:
         return []
-    return [p for p, n in names.items() if FB_PAD_RE.match(n)]
+    return [p for p, n in names.items()
+            if any(FB_PAD_RE.match(a) for a in aliases(n))]
+
+
+# an unextracted regulator's ground pads, by pad name
+GND_PAD_RE = re.compile(r"^(?:[APSD]?GND|VSS|GROUND)\d*$")
 
 
 def fb_pins_extracted(b: dict, ext: dict, mpn: str) -> list[str]:
@@ -2016,7 +3068,9 @@ def extracted_output_findings(b: dict, ext: dict, bom: dict | None,
                                 made, emit, sign)
     if divider_findings(b, part, [b.get("value") or "", known_mpn],
                         fb_pins_extracted(b, ext, known_mpn), fb_ctx,
-                        emit, fixed=made is not None)[0]:
+                        emit, fixed=made is not None,
+                        gnd_pins=[p["pin"] for p in ext.get("pinout") or []
+                                  if p["type"] == "ground"])[0]:
         return
     if not made and nets and not NOT_REG_RE.search(" ".join(
             [desc] + [str(bom.get(k) or "") for k in REG_ROW_TEXT])):
@@ -2141,9 +3195,25 @@ def is_pptc(bom: dict | None) -> bool:
     return bool(PPTC_TEXT_RE.search(text))
 
 
+def _ext_fuse_vmax(ext: dict | None) -> tuple[float, str] | None:
+    """A fuse's Vmax from its extraction: the widest voltage row on one of
+    its leads (a two-terminal part is rated pin 1 against `ref` 2), with the
+    row's source. None when the extraction has no such row."""
+    best = None
+    for r in (ext or {}).get("pin_ratings") or []:
+        if r.get("kind") != "voltage" or r.get("level") == "recommended":
+            continue
+        v = max((abs(x) for x in (r.get("min"), r.get("max"))
+                 if isinstance(x, (int, float))), default=None)
+        if v and (best is None or v > best[0]):
+            best = (float(v), r.get("source") or "extraction")
+    return best
+
+
 def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                   vsrc: dict, currents: dict, amb: dict, emit,
-                  checked: dict, unrated_passives: list[str]) -> list[dict]:
+                  checked: dict, unrated_passives: list[str],
+                  exts: dict | None = None) -> list[dict]:
     """Fuses and PPTCs (F*, or a parts.json hold-current attribute) at the
     board's ambient (R-RAT-3, R-RAT-4). The current is the larger
     constraints power[].current_a of its two nets; its voltage is the
@@ -2153,7 +3223,9 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
             k_T x I_rated is an error;
       PPTC: Ihold(T) = Ihold x the typical derating table, under I_op is an
             error (it trips in normal running), under 1.1 x I_op warns;
-      either: a voltage rating (Vmax) under the rail is an error."""
+      either: a voltage rating (Vmax) under the rail is an error.
+    With no Vmax attribute, the extraction's voltage row (board or library)
+    gives it."""
     t = amb["c"]
     out = []
     for b in sorted(board, key=lambda x: x["ref"]):
@@ -2166,11 +3238,17 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
         irated = engcalc.parse_amps(_attr(bom, HOLD_ATTR_RE) if pptc else
                                     _attr(bom, FUSE_I_ATTR_RE))
         vrated = engcalc.parse_volts(_attr(bom, FUSE_V_ATTR_RE))
+        vfrom = "parts.json"
+        if vrated is None and (row := _ext_fuse_vmax((exts or {}).get(
+                b["lcsc"]))):
+            vrated, vfrom = row[0], "datasheet"
         iop = max((currents[n] for n in nets if n in currents), default=None)
         vs = [abs(volts[n]) for n in nets if n in volts]
         vop = max(vs) if vs else None
         fact = {"ref": ref, "kind": kind, "rated_a": irated,
                 "rated_v": vrated, "op_a": iop, "op_v": vop, "ambient_c": t}
+        if vfrom == "datasheet":
+            fact["rated_v_from"] = "datasheet"
         out.append(fact)
         if irated is None and vrated is None:
             unrated_passives.append(ref)
@@ -2183,8 +3261,8 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                 emit("rating_over_voltage", "error", ref, net,
                      f"{ref} ({kind}) is rated {_fmt(vrated)} V but sits on "
                      f"{_fmt(vop)} V ({'/'.join(vsrc[n] for n in nets if n in vsrc)}): "
-                     "once it opens it must hold off the rail [parts.json]",
-                     limit_v=vrated, net_v=vop, rating="parts.json")
+                     f"once it opens it must hold off the rail [{vfrom}]",
+                     limit_v=vrated, net_v=vop, rating=vfrom)
         if irated is not None and iop is not None:
             did = True
             if pptc:
@@ -2303,15 +3381,19 @@ def net_pinfunctions(pcb: Path) -> dict[str, dict[str, str]]:
 def diode_reverse(b: dict, ext: dict | None, bom: dict | None,
                   netfns: dict) -> dict | None:
     """A 2-terminal diode's reverse-voltage rating and its pads:
-    {k, a, vr, src, how}. The rating is the extraction's reverse row (rated
-    K against A) or a parts.json reverse-voltage attribute; the cathode is
-    the extraction's K pin, else the pad named K/cathode, else pad 1 (the
-    KiCad diode and LED convention, said in `how`). None for anything else."""
+    {k, a, vr, src, how, tier, bi}. The rating is the extraction's reverse
+    row (rated K against A), else a parts.json reverse-voltage attribute,
+    else the family table its part number belongs to (diode_vr: SS14 = 40 V,
+    a TVS's standoff; tier part_code, bi for a part that blocks both ways);
+    the cathode is the extraction's K pin, else the pad named K/cathode,
+    else pad 1 (the KiCad diode and LED convention, said in `how`). None for
+    anything else."""
     if not re.match(r"^(?:D|LED)\d", b["ref"]) or len(b["pads"]) != 2:
         return None
     vr = src = None
     k = a = None
     how = "pinout"
+    tier, bi = "datasheet", False
     if ext:
         idx = pin_index(ext.get("pinout") or [])
         ks, as_ = idx.get("K") or [], idx.get("A") or []
@@ -2329,13 +3411,42 @@ def diode_reverse(b: dict, ext: dict | None, bom: dict | None,
                 if m:
                     vr = float(m.group(1)) * (1000 if m.group(2) else 1)
                     src = f"parts.json {att.get('name')} = {att.get('value')}"
+                    tier = "distributor"
+    if vr is None and (code := diode_code_rating(b, bom)):
+        vr, src, bi = code["v"], code["src"], code["bi"]
+        tier = "part_code"
     if vr is None:
         return None
     if k is None:
         k, a, how = _cathode_by_pads(b, netfns)
     if k not in b["pads"] or a not in b["pads"]:
         return None
-    return {"k": k, "a": a, "vr": vr, "src": src, "how": how}
+    return {"k": k, "a": a, "vr": vr, "src": src, "how": how, "tier": tier,
+            "bi": bi}
+
+
+def diode_code_rating(b: dict, bom: dict | None) -> dict | None:
+    """{v, bi, src} for a D*/LED* part whose part number (the board's MPN,
+    else parts.json's, else its Value) belongs to a family in
+    reference/diode_vr.yaml; None for a family or code with no row."""
+    if not re.match(r"^(?:D|LED)\d", b["ref"]):
+        return None
+    for pn in (b.get("mpn"), (bom or {}).get("mpn"), b.get("value")):
+        if code := diode_vr.mpn_reverse(pn or ""):
+            what = "standoff VRWM" if code["rating"] == "VRWM" else \
+                f"reverse rating {code['rating']}"
+            return {"v": code["v"], "bi": code["bi"],
+                    "src": f"part number {pn}: {code['family']} {what} "
+                           f"{_fmt(code['v'])} V"
+                           + (", bidirectional" if code["bi"] else "")
+                           + f" ({code['cite']})"}
+    return None
+
+
+def _diode_reverse_v(dio: dict, vk: float, va: float) -> float:
+    """The volts a diode is asked to block: cathode over anode, or either
+    way round for a bidirectional part."""
+    return abs(vk - va) if dio.get("bi") else vk - va
 
 
 def _cathode_by_pads(b: dict, netfns: dict) -> tuple[str, str, str]:
@@ -2403,6 +3514,253 @@ def clamp_kind(bom: dict | None) -> tuple[str | None, bool]:
         re.match(r"^(?:SMBJ|SMAJ|SMCJ|SMDJ|P4SMA|P6SMB|P6KE|1\.5KE)"
                  r"[\d.]+CA\b", mpn, re.I))
     return kind, bi
+
+
+def _tvs_text_clamps(ext: dict | None) -> dict:
+    """{vbr, vc} (each where printed) from a TVS extraction's free-text
+    rows: the top of its V(BR) breakdown row and its VC clamping row."""
+    got: dict[str, float] = {}
+    for row in (ext or {}).get("abs_max") or []:
+        kind, scale = unit_kind(str(row.get("unit") or ""))
+        if kind != "voltage":
+            continue
+        p = str(row.get("param") or "").upper()
+        key = "vbr" if re.search(r"\bV\s*\(?BR\)?|BREAKDOWN", p) else \
+            "vc" if re.search(r"\bVC\b|CLAMPING VOLTAGE", p) else None
+        nums = [float(x) * scale for x in
+                re.findall(r"\d+(?:\.\d+)?", str(row.get("value")))]
+        if key and nums:
+            got[key] = max(got.get(key, 0.0), max(nums))
+    return {k: v for k, v in got.items() if v > 0}
+
+
+def tvs_clamps(b: dict, ext: dict | None, bom: dict | None,
+               bi_ok: bool = False) -> dict | None:
+    """{vbr, vc, src} for a unidirectional TVS: vbr the top of its breakdown
+    range (where it may start to conduct, with no surge current: the most a
+    rail it guards sits at), vc its clamping voltage at its rated peak pulse
+    current (what a surge drives the rail to). Each from, in order: the
+    extraction's V(BR)/VC rows, the parts.json Clamping Voltage attribute
+    (LCSC's "Voltage - Breakdown" is the range's bottom, so never vbr), then
+    its part number's row in diode_vr.yaml (mpn_clamp). None for a part that
+    is not a unidirectional TVS or has neither number (#500). With bi_ok a
+    bidirectional TVS is read too: its own clamp, for judging the TVS itself
+    (#1577), not a rail's bound."""
+    kind, bi = clamp_kind(bom or {"mpn": b.get("mpn") or b.get("value")})
+    if kind is None and ext:
+        kind, bi = clamp_kind({"mpn": ext.get("mpn")})
+    if kind != "TVS" or (bi and not bi_ok):
+        return None
+    got = {k: (v, "datasheet extraction")
+           for k, v in _tvs_text_clamps(ext).items()}
+    for a in (bom or {}).get("attributes") or []:
+        if "vc" not in got and re.search(r"clamping voltage",
+                                         str(a.get("name") or ""), re.I):
+            m = re.search(r"(\d+(?:\.\d+)?)\s*V", str(a.get("value") or ""))
+            if m:
+                got["vc"] = (float(m.group(1)),
+                             f"parts.json {a.get('name')} = {a.get('value')}")
+    for pn in (b.get("mpn"), (bom or {}).get("mpn"), b.get("value"),
+               (ext or {}).get("mpn")):
+        if "vbr" in got and "vc" in got:
+            break
+        if (row := diode_vr.mpn_clamp(pn or "")) and (bi_ok
+                                                     or not row["bi"]):
+            src = f"part number {pn}: {row['family']} ({row['cite']})"
+            got.setdefault("vbr", (row["vbr"], src))
+            got.setdefault("vc", (row["vc"], src))
+    if not got:
+        return None
+    return {"vbr": got.get("vbr", (None,))[0], "vc": got.get("vc", (None,))[0],
+            "src": "; ".join(dict.fromkeys(s for _, s in got.values()))}
+
+
+def rail_clamps(board: list[dict], exts: dict, bom_by_lcsc: dict,
+                netfns: dict, volts: dict, vsrc: dict,
+                constraints: dict | None) -> dict[str, dict]:
+    """{rail: {vbr, vc, by, src}} for each rail of known positive voltage a
+    clamp holds (#500): a constraints `voltages` entry's clamp_v (and
+    breakdown_v), else the unidirectional TVS (tvs_clamps) whose cathode
+    sits on the rail and anode on a 0 V net; with several, the lowest of
+    each number. A rail whose clamp is not above its own voltage is left
+    out: that is the TVS's own rating, judged as a diode."""
+    out: dict[str, dict] = {}
+    for b in board:
+        if not re.match(r"^D\d", b["ref"]):
+            continue
+        ext = exts.get(b["lcsc"])
+        tvs = tvs_clamps(b, ext, bom_by_lcsc.get(b["lcsc"]))
+        dp = diode_pads(b, ext, netfns) if tvs else None
+        if not dp:
+            continue
+        rail, gnd = b["pads"][dp["k"]], b["pads"][dp["a"]]
+        v = volts.get(rail)
+        if v is None or v <= 0 or vsrc.get(rail) == "pull-up" or not (
+                volts.get(gnd) == 0 or is_ground(base_net(gnd))):
+            continue
+        cur = out.setdefault(rail, {"vbr": None, "vc": None, "by": [],
+                                    "src": []})
+        for k in ("vbr", "vc"):
+            if tvs[k] is not None and (cur[k] is None or tvs[k] < cur[k]):
+                cur[k] = tvs[k]
+        cur["by"].append(b["ref"])
+        cur["src"].append(f"{b['ref']}: {tvs['src']}")
+    for e in (constraints or {}).get("voltages") or []:
+        net = e.get("net")
+        if e.get("clamp_v") is None or volts.get(net) is None:
+            continue
+        out[net] = {"vbr": None if e.get("breakdown_v") is None
+                    else float(e["breakdown_v"]),
+                    "vc": float(e["clamp_v"]), "by": ["constraints"],
+                    "src": ["constraints voltages clamp_v"]}
+    for net in list(out):
+        c = out[net]
+        if c["vbr"] is not None and c["vc"] is not None and c["vc"] < c["vbr"]:
+            c["vc"] = c["vbr"]
+        if max(x for x in (c["vbr"], c["vc"], 0.0) if x is not None) \
+                <= volts[net] + EPS:
+            del out[net]
+    return out
+
+
+# A capacitor's rating has surge room a TVS clamp only reaches at its full
+# peak pulse current: aluminium electrolytics are surge-rated 1.15x rated
+# (IEC 60384-4), MLCCs pass a 2.5x dielectric withstanding test (EIA-198).
+# Within the smaller of the two the clamp-level finding is info (G15).
+CAP_SURGE_PCT = 15
+CAP_SURGE_MARGIN = 1 + CAP_SURGE_PCT / 100
+
+
+def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
+                   netfns: dict, volts: dict, vsrc: dict,
+                   constraints: dict | None, diodes: dict, emit) -> dict:
+    """rating_over_clamp (#500): on a rail a TVS clamps, each part's voltage
+    rating is judged at the TVS's breakdown max (no clamp current yet) and at
+    its clamping voltage (a surge), not at the rail's nominal. Rated: an
+    extracted part's pins on the rail by their absolute-max voltage rows
+    (from ground, or from a named pin on a known net), and by another pin's
+    row taken from them, read backwards (k2271); an unextracted 2-net
+    part by its voltage-rated attribute or a capacitor's voltage code; a
+    diode by its reverse rating. The clamps themselves, and a part the
+    nominal already breaks (rating_over_voltage says so), are not judged.
+    Returns facts: {rail: {vbr, vc, by, src, judged}}."""
+    clamps = rail_clamps(board, exts, bom_by_lcsc, netfns, volts, vsrc,
+                         constraints)
+    if not clamps:
+        return {}
+    for c in clamps.values():
+        c["judged"] = []
+
+    def judge(ref, net, rating, src, vref, nominal, pin, what, cap=False):
+        c = clamps[net]
+        if rating <= nominal + EPS:
+            return  # the rail itself breaks it: rating_over_voltage
+        c["judged"].append(pin or ref)
+        for level, top in (("breakdown", c["vbr"]), ("clamp", c["vc"])):
+            if top is None or top - vref <= rating + EPS:
+                continue
+            why = ("before it conducts, with no surge current: its breakdown "
+                   "max" if level == "breakdown" else
+                   "in a surge, at its rated peak pulse current: its clamping "
+                   "voltage")
+            # a capacitor over its rating by no more than its surge margin
+            # only in a surge at the TVS's full peak pulse current: info
+            margin = (cap and level == "clamp"
+                      and top - vref <= rating * CAP_SURGE_MARGIN + EPS)
+            if margin:
+                why += (f", within a capacitor's {CAP_SURGE_PCT}% surge "
+                        f"margin over its rating")
+            emit("rating_over_clamp", "info" if margin else "warning",
+                 ref, net,
+                 f"{what} is rated {_fmt(rating)} V [{src}] on {net} "
+                 f"({_fmt(nominal)} V nominal), which {', '.join(c['by'])} "
+                 f"lets reach {_fmt(top - vref)} V {why} "
+                 f"[{'; '.join(c['src'])}]",
+                 pin=pin, net_v=top - vref, limit_v=rating, rating=src,
+                 level=level, clamp=c["by"])
+            return
+
+    for b in sorted(board, key=lambda x: x["ref"]):
+        ref, pads = b["ref"], b["pads"]
+        on = sorted({n for n in pads.values() if n in clamps})
+        if not on or any(ref in c["by"] for c in clamps.values()):
+            continue
+        ext = exts.get(b["lcsc"])
+        bom = bom_by_lcsc.get(b["lcsc"])
+        if re.match(r"^(?:D|U|TVS|ESD)\d", ref) and (
+                (clamp_kind(bom)[0] if bom else None)
+                or clamp_kind({"mpn": b.get("mpn") or b.get("value")})[0]
+                or clamp_kind({"mpn": (ext or {}).get("mpn")})[0]):
+            continue  # a clamp in its own right
+        if ext is not None:
+            ratings = part_ratings(ext)
+            pinout = ext.get("pinout") or []
+            idx = pin_index(pinout)
+            for pin, net in sorted(pads.items()):
+                if net not in clamps:
+                    continue
+                p = next((q for q in pinout if q["pin"] == pin), None)
+                if p is None or p["type"] in ("ground", "nc"):
+                    continue
+                best = None
+                for r in ratings.get(pin, {}).get(("voltage", "abs"), []):
+                    if not isinstance(r["hi"], float) or r["hi"] <= 0:
+                        continue
+                    if r["ref"]:
+                        vs = [volts.get(pads.get(h["pin"]))
+                              for h in ref_hits(r["ref"], idx, pinout)]
+                        vs = [x for x in vs if x is not None]
+                        if not vs:
+                            continue
+                        vref = min(vs)
+                    else:
+                        vref = 0.0
+                    if best is None or r["hi"] + vref < best[0] + best[1]:
+                        best = (r["hi"], vref, r["src"])
+                # a row on another pin taken from this one (a 2-terminal
+                # part rated across its terminals from pin 1, a P-FET's VDS
+                # from S), read backwards: V(this) <= V(other) - its min
+                for q, rows in sorted(ratings.items()):
+                    vq = volts.get(pads.get(q))
+                    if q == pin or vq is None:
+                        continue
+                    for r in rows.get(("voltage", "abs"), []):
+                        if not r["ref"] or not isinstance(r["lo"], float) \
+                                or r["lo"] >= 0 or not any(
+                                    h["pin"] == pin for h in
+                                    ref_hits(r["ref"], idx, pinout)):
+                            continue
+                        if best is None or vq - r["lo"] < best[0] + best[1]:
+                            best = (-r["lo"], vq, r["src"])
+                if best:
+                    judge(ref, net, best[0], best[2], best[1],
+                          volts[net] - best[1], f"{ref}.{pin}",
+                          f"{ref}.{pin} ({p['name']})",
+                          cap=bool(re.match(r"^C\d", ref)))
+            continue
+        dio = diodes.get(ref)
+        if dio:
+            k, a = pads[dio["k"]], pads[dio["a"]]
+            if k in clamps and volts.get(a) is not None:
+                judge(ref, k, dio["vr"], dio["src"], volts[a],
+                      volts[k] - volts[a], f"{ref}.{dio['k']}",
+                      f"{ref} (reverse, cathode on {k})")
+            continue
+        nets = sorted(set(pads.values()))
+        if len(nets) != 2:
+            continue
+        rated, src = bom_volts(bom), "parts.json"
+        if rated is None and (code := cap_code_rating(b, bom)):
+            rated, src = code
+        if rated is None:
+            continue
+        net = on[0]
+        other = nets[1] if nets[0] == net else nets[0]
+        if other in clamps or volts.get(other) is None:
+            continue
+        judge(ref, net, rated, src, volts[other], volts[net] - volts[other],
+              None, ref, cap=bool(re.match(r"^C\d", ref)))
+    return clamps
 
 
 FWD_MIN = 0.5    # V: a forward bias past this conducts in any silicon diode
@@ -2499,10 +3857,24 @@ def _pin_name(s: str) -> str:
     return re.sub(r"[^0-9A-Z]", "", str(s or "").upper())
 
 
+# A 4053 triple 2-channel mux under two namings (#1522): a CD4053-style
+# symbol (A/B/C select X/Y/Z; X0/X1/X; INH; VDD/VSS) and the 74HC4053
+# datasheets' (S1/S2/S3 select 1/2/3; 1Y0/1Y1/1Z; E; VCC/GND). Same pins.
+# Only for an extraction whose MPN names a 4053: a 4051 or 4052 maps its
+# selects otherwise (A is S0 there).
+MUX_4053_NAMES = {"A": "S1", "B": "S2", "C": "S3", "INH": "E",
+                  "X0": "1Y0", "X1": "1Y1", "X": "1Z",
+                  "Y0": "2Y0", "Y1": "2Y1", "Y": "2Z",
+                  "Z0": "3Y0", "Z1": "3Y1", "Z": "3Z",
+                  "VDD": "VCC", "VSS": "GND"}
+MUX_4053_RE = re.compile(r"(?<!\d)4053(?!\d)")
+
+
 def pinout_fact(b: dict, ext: dict | None) -> tuple[str, str]:
     """(status, value) for a part's pin map: the board's pad numbers must all
     be pins of the datasheet extraction, and where the pad carries a pin
-    name, it must be that pin's name (or an alias of it). A name that
+    name, it must be that pin's name (or an alias of it; for a 4053, its
+    other naming, MUX_4053_NAMES). A name that
     disagrees is unknown, not failed: the two may spell one pin differently,
     and a reader has to look."""
     if ext is None or not ext.get("pinout"):
@@ -2516,20 +3888,27 @@ def pinout_fact(b: dict, ext: dict | None) -> tuple[str, str]:
         return "failed", (f"board pad(s) {', '.join(missing[:8])} are not "
                           f"pins of the {ext.get('mpn')} extraction")
     differ = []
+    mux = MUX_4053_NAMES if MUX_4053_RE.search(str(ext.get("mpn") or "")) \
+        else {}
     for n, fn in sorted((b.get("fns") or {}).items()):
         p = pins.get(n)
         if p is None or not fn:
             continue
         a, c = _pin_name(fn), _pin_name(p.get("name"))
         if a and c and not (a in c or c in a or aliases(fn) & aliases(
-                str(p.get("name")))):
+                str(p.get("name"))) or mux.get(a) == c or mux.get(c) == a):
             differ.append(f"{n}: board {fn} / datasheet {p.get('name')}")
     if differ:
         return "unknown", ("pin names differ, check by eye: "
                            + "; ".join(differ[:6]))
     named = sum(1 for n in nums if (b.get("fns") or {}).get(n))
+    moved = b.get("pin_map") or {}
     return "verified", (f"{len(nums)} pads are pins of the extraction"
-                        + (f", {named} named alike" if named else ""))
+                        + (f", {named} named alike" if named else "")
+                        + (" (matched by place on the land drawing: "
+                           + ", ".join(f"pad {k} is pin {v}"
+                                       for k, v in list(moved.items())[:6])
+                           + ")" if moved else ""))
 
 
 PDF_NAME_RE = re.compile(r"[^/\\\s]+\.pdf", re.I)
@@ -2669,7 +4048,8 @@ def listing_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
         if not listing_ratings(bom_by_lcsc.get(lcsc)):
             continue
         if read_from.get(lcsc, lcsc) in held_back:
-            skipped[lcsc] = "suspect datasheet"
+            skipped[lcsc] = (f"{_doubt(held_back[read_from.get(lcsc, lcsc)])}"
+                             " datasheet")
             continue
         comps = listing_comparisons(bom_by_lcsc.get(lcsc), exts[lcsc])
         if not comps:
@@ -2718,20 +4098,91 @@ def _rating_wording(tiers: set[str], n: int) -> str:
     if "package" in tiers:
         return (f"{pins}the generic limiting voltage for its package{rails}; "
                 "no datasheet or distributor rating")
+    if "part_code" in tiers:
+        return (f"{pins}the voltage its part number's maker code or its Value "
+                f"field states{rails}; no datasheet or distributor rating")
     if "datasheet" in tiers:
         return (f"{pins}their datasheet rating or the distributor's listed "
                 f"rating{rails}; not all of it read from a datasheet")
     return f"{pins}the distributor's listed rating{rails}; no datasheet read"
 
 
-def _rating_source(tiers: set[str], b: dict, src: str) -> str:
+def _rating_source(tiers: set[str], b: dict, src: str,
+                   bom: dict | None = None) -> str:
     """Where the numbers of a rating fact came from; src is the extraction's."""
     listing = f"parts.json attributes of {b['lcsc']}"
     if "package" in tiers:
         return _package_src(b.get("footprint"))
+    if "part_code" in tiers:
+        code = cap_code_rating(b, bom) or (
+            (0.0, d["src"]) if (d := diode_code_rating(b, bom)) else None)
+        return (code or (0.0, listing))[1]
     if "distributor" not in tiers:
         return src
     return f"{src}; {listing}" if "datasheet" in tiers else listing
+
+
+# Two-terminal parts rated by a field on their parts row (a voltage), not a
+# datasheet's pin table.
+PASSIVE_REF = re.compile(r"^(C|R|RN|D|LED|F|FB|L|Y|X|TVS|Z)\d", re.I)
+
+
+def why_nothing_judged(board: list[dict], exts: dict, vios: list[dict],
+                       volts: dict, bom_by_lcsc: dict | None = None
+                       ) -> tuple[str, dict[str, list[str]]]:
+    """Why a board where no rating met a known voltage judged nothing: each
+    part with a non-ground net by the first thing that kept it out (#1330).
+    A part with a rating source (a datasheet read, or a field on its parts
+    row) that the check didn't call unrated: no net it touches has a known
+    voltage. Any other part: no part number, a two-terminal part whose parts
+    row has no voltage field, a part number with no datasheet read, or a
+    datasheet read whose pins carry no rating it uses. The reason reads
+    biggest group first, with its count; the rest follow in brackets."""
+    bom_by_lcsc = bom_by_lcsc or {}
+    unrated = {r for v in vios if v.get("kind") in
+               ("rating_unrated", "rating_no_attributes")
+               for r in v.get("refs") or () if r}
+    why: dict[str, list[str]] = {}
+    for b in sorted(board, key=lambda x: x["ref"]):
+        nets = set(b["pads"].values()) - {""}
+        if not nets or all(is_ground(n) for n in nets):
+            continue
+        has_src = b["lcsc"] in exts or bool(
+            (bom_by_lcsc.get(b["lcsc"]) or {}).get("attributes"))
+        if b["ref"] not in unrated and has_src:
+            r = "no known voltage on its nets"
+        elif PASSIVE_REF.match(b["ref"]) and len(nets) <= 2:
+            r = "passive with no voltage field on its parts row"
+        elif not (b["lcsc"] or b.get("mpn")):
+            r = "no part number"
+        elif b["lcsc"] in exts:
+            r = "datasheet read but no pin rating it can use"
+        else:
+            r = "no datasheet read for its part number"
+        why.setdefault(r, []).append(b["ref"])
+    if not why:
+        return "no connected part on the board", why
+    if not any(v for n, v in volts.items() if not is_ground(n)):
+        lead = "no net on the board has a known voltage; "
+    else:
+        lead = ""
+    total = sum(len(v) for v in why.values())
+    order = sorted(why.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    (top, refs), rest = order[0], order[1:]
+    text = f"{lead}{top} ({len(refs)} of {total} parts not compared)"
+    if rest:      # bracketed, so the corpus's blocker label is the top reason
+        text += " [also " + "; ".join(f"{r}: {len(v)}" for r, v in rest) + "]"
+    return text, why
+
+
+def _doubt(why: str) -> str:
+    """What a held-back datasheet's reason makes it: one with nothing to judge
+    it by (a scan, or no part number printed) is not judged either way
+    (datasheet_extract.assess_pdf), the rest suspect."""
+    import datasheet_extract
+    return ("not judged" if why.startswith(
+        (*datasheet_extract.NOT_JUDGED_REASONS, "marked not_judged"))
+            else "suspect")
 
 
 def ledger_facts(board: list[dict], exts: dict, vios: list[dict],
@@ -2780,18 +4231,19 @@ def ledger_facts(board: list[dict], exts: dict, vios: list[dict],
             st, val = "unknown", ("no pin of it sits on a net of known "
                                   "voltage" if b["pads"] else "no connected pad")
         if sus and st in ("verified", "listed") and "datasheet" in tiers:
-            st, val = "unknown", f"datasheet suspect, not verified: {sus}"
+            st, val = "unknown", f"datasheet {_doubt(sus)}, not verified: {sus}"
         fact = {"subject": ref, "kind": "rating", "status": st, "value": val,
                 "source": "", "lcsc": b["lcsc"]}
         if st != "unknown":
-            weakest = next(t for t in ("package", "distributor", "datasheet")
-                           if t in tiers)
-            fact.update(source=_rating_source(tiers, b, src),
+            weakest = next(t for t in ("package", "part_code", "distributor",
+                                       "datasheet") if t in tiers)
+            fact.update(source=_rating_source(tiers, b, src,
+                                              bom_by_lcsc.get(b["lcsc"])),
                         rated_from=weakest)
         out.append(fact)
         pst, pval = pinout_fact(b, ext)
         if sus and pst == "verified":
-            pst, pval = "unknown", f"datasheet suspect, not verified: {sus}"
+            pst, pval = "unknown", f"datasheet {_doubt(sus)}, not verified: {sus}"
         out.append({"subject": ref, "kind": "pinout", "status": pst,
                     "value": pval, "lcsc": b["lcsc"],
                     "source": src if pst != "unknown" else ""})
@@ -2805,6 +4257,9 @@ def run(argv=None):
     ap.add_argument("--constraints", help="constraints.json (voltages, power)")
     ap.add_argument("--power-tree", help="power_tree.md "
                     "(default <ws>/architecture/power_tree.md)")
+    ap.add_argument("--extractions", help="a further folder of <part>.json "
+                    "extractions, read after --parts and the library "
+                    "(abs_max_batch.py's output)")
     ap.add_argument("--out", help="write the report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -2829,7 +4284,9 @@ def run(argv=None):
     trusted = {f["subject"] for f in held.values() if f["kind"] == "rating"}
     viol, facts = run_check(pcb, parts, cons, tree,
                             Path(args.constraints).resolve().parent
-                            if args.constraints else None, trusted=trusted)
+                            if args.constraints else None, trusted=trusted,
+                            extractions=Path(args.extractions)
+                            if args.extractions else None)
     lf = facts.pop("ledger_facts")
     for f in lf:
         h = held.get(ledgerlib.key(f["subject"], f["kind"]))

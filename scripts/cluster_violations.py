@@ -54,7 +54,7 @@ FIXER_HINTS = {
     "gnd_stub_long": "placement", "metadata_mismatch": "schematic",
     "diffpair_skew": "router", "diffpair_uncoupled": "router",
     "diffpair_via_asymmetry": "router", "diffpair_missing_net": "schematic",
-    "diffpair_open_trunk": "router",
+    "diffpair_open_trunk": "router", "diffpair_width_imbalance": "router",
     "creepage": "placement", "plane_missing": "plane",
     # a voltage_pairs entry below its own nets' declared voltage: the fix is
     # the constraints entry (raise it or give a why), not the copper
@@ -77,6 +77,7 @@ FIXER_HINTS = {
     "rating_datasheet_suspect": "parts", "rating_datasheet_unassessed": "parts",
     "rating_no_datasheet_read": "parts",
     "rating_listing_disagrees": "parts",
+    "rating_over_clamp": "schematic",
     # sim gate (sim_run.py) - a failed bound is a schematic-value defect;
     # engine/measure trouble needs triage, not a copper fixer
     "sim_bound_fail": "schematic", "sim_measure_missing": "review",
@@ -88,6 +89,7 @@ FIXER_HINTS = {
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",
     "mating_zone_blocked": "placement",
     "mating_direction_unknown": "placement",
+    "mating_mouth_disagrees": "library",
     "mating_mate_misaligned": "placement",
     # a placement.mates entry in constraints.json that cannot be used
     "mating_mate_invalid": "review",
@@ -96,14 +98,18 @@ FIXER_HINTS = {
     "mating_model_reversed": "library",
     # S11 routing pipeline
     "critical_route_failed": "router", "critical_missing_net": "schematic",
+    "power_width_blocked": "router", "escape_starved_thermal": "plane",
     "zone_unfilled": "plane", "stitch_impossible": "router",
     "plane_split": "plane", "plane_split_unrepairable": "plane",
     "cleanup_regression": "router",
     # S12 DFM (gerber-level)
     "dfm_trace_width": "router", "dfm_clearance": "router",
+    "dfm_pour_width": "plane",
     "dfm_copper_to_edge": "router", "dfm_hole_size": "router",
     "dfm_hole_to_hole": "router", "dfm_hole_to_edge": "router",
     "dfm_annular_ring": "router",
+    "dfm_hole_to_track": "router", "dfm_via_hole_to_track": "router",
+    "dfm_slot_size": "library",
     "dfm_silk_width": "silk", "dfm_silk_over_pad": "silk",
     "dfm_mask_dam": "silk",
     "dfm_missing_layer": "fab", "dfm_no_drill": "fab",
@@ -112,6 +118,7 @@ FIXER_HINTS = {
     # S6 footprint verification
     "pad_count": "library", "pin1_missing": "library", "pad_pitch": "library",
     "pad_size": "library", "no_courtyard": "library",
+    "stroked_pad_primitive": "library",
     # S7 netlist audit
     "missing_net": "schematic", "diffpair_naming": "schematic",
     "diffpair_unpaired": "schematic", "power_no_consumers": "schematic",
@@ -124,7 +131,7 @@ FIXER_HINTS = {
     "via_dangling": "router", "track_dangling": "router",
     "track_angle": "router", "via_diameter": "router",
     "solder_mask_bridge": "router", "copper_edge_clearance": "router",
-    # disallow-rule hits (T6 P5-4: aiee_diff_outer_only_* inner-layer guard)
+    # disallow-rule hits (T6 P5-4 / #1108: aiee_diff_outer_only_*, aiee_z*_outer_only*)
     "items_not_allowed": "router",
     "courtyards_overlap": "placement", "footprint": "placement",
     "silk_over_copper": "silk", "silk_overlap": "silk",

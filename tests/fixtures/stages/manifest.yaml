@@ -195,7 +195,7 @@ fixtures:
         sha256: 08386dbb29ae3da044d5f13010bc8e105c5e550ac24d43559f070ad10300af5e
       constraints:
         path: tests/golden/blinky2/constraints.json
-        sha256: 0dbe43889997a249e90850fc8010d65069c97f95af278625a84c454a479fb33e
+        sha256: b59b25066b86f421b76e5bdf5c34f6663bac6da219dff0d4463f4e9e898dfff5
       decoupling:
         path: tests/golden/blinky2/decoupling.json
         sha256: 930ee0e4a20cc5c62bd99800da194dee67398e740fa443306558a3466f74f3c9
@@ -216,7 +216,7 @@ fixtures:
         sha256: 3b9c6ea6b1ab97a7b2c27f29ba33ba8b775fee82b3beba08e241a84ae2b0b01f
       dru:
         path: tests/fixtures/stages/pd_trigger/route/pd-trigger.kicad_dru
-        sha256: d8c96e0ddbb028bd451aadbde6060770ff612158f29562cce1e0405a3c56db68
+        sha256: 544830abc9ef6e74bf482cd77e26b59c4e8a79a76d6e5f8bbaebaee2b7914aa7
   golden_usbbuck4_route:
     stage: P7
     board: usbbuck4
@@ -269,6 +269,14 @@ fixtures:
       # over their GND vias (the hifi-receiver-2 review's DFM-9 fault)
       - check: check_ep_paste
         kind: paste_on_via
+      # #312: the USB-C receptacle's CC1/CC2 run straight to the CH224K
+      # (pins 7/6) with no clamp; only VBUS has one (D1, TVS2200)
+      - check: check_esd
+        kind: esd_unclamped
+        net: /CC1
+      - check: check_esd
+        kind: esd_unclamped
+        net: /CC2
   carrier_verify:
     stage: P8
     board: lumina-carrier
@@ -362,7 +370,7 @@ fixtures:
         sha256: 3ac7ed8d3c261be03403a2d24f1e36a4d5bcfbc9860b06cfafdd415fa83316e8
       constraints:
         path: tests/golden/rf4/constraints.json
-        sha256: 34960e4e90b85fd466bf0aa5cdb86e70411d2556b0cdfdb5f2c572d1164a3d64
+        sha256: 2cb36e0035dfd1b7b4b6ad82878d16500e93696e404f8e6dfef44797721c2287
       decoupling:
         path: tests/golden/rf4/decoupling.json
         sha256: 36ff8f8b71d898c27917a5dc4456600ce0d2aa278d2e0bb98bb3f74a777faa8b
@@ -385,7 +393,7 @@ fixtures:
         sha256: 60d3bbee96811efa0d4e8ae1a41bd8e1c81187724c8adf1fafacc704c6e72532
       constraints:
         path: tests/golden/usbbuck4/constraints.json
-        sha256: 8576cdd920259e23419fd5866093a774d5e2c6a4af1cda300291905e5d990070
+        sha256: 4b3971be42a2ca1eda5bbedc75ed1e1b9e4fde52326abeb44b06e89627a03c59
       decoupling:
         path: tests/golden/usbbuck4/decoupling.json
         sha256: f824f8231eae404995bb8ff06747ea2510a6e8aa82b529eee6d006dce5a5232a
@@ -415,6 +423,39 @@ fixtures:
         sha256: 1c6b3a6e40bec353a8ac9e1a34772eacd31e36210d95253ad6e000ba9a01fe8e
     args:
       copper_oz: 2.0
+  pd_trigger_cpl_dfm:
+    stage: P9
+    board: pd-trigger
+    provenance:
+      source: boards/pd-trigger/fab (gerbers + CPL.csv) with the LCSC models of its BOM from the
+        hwde EasyEDA cache, 2026-11-13
+      method: copy
+      captured: '2026-11-13'
+      note: 'the CPL in pd-trigger''s fab package, written 2026-08 by the old jlc_rotations.csv
+        table, which added the KiCad-library SOT-23/SOT-363 +180 to EasyEDA-imported footprints:
+        D2 (BZX84C6V2, C841160) at 180 and Q1 (BC847BS, C41375126) at 0, each 180 degrees off its
+        model (#971). Never ordered. bom_cpl now writes the model''s rotation (0 and 180)'
+    files:
+      pcb:
+        path: tests/fixtures/stages/pd_trigger/route/pd-trigger.kicad_pcb
+        sha256: 55104b0fe93d72deb9301fd6a35a1ebeecccf5b28b45c4e1f3cfdaa41a58cb8e
+      netlist:
+        path: tests/fixtures/stages/pd_trigger/pd-trigger.net
+        sha256: 7100c1fad6d436c3696efabb0a8a31392854a4d74a3bfa57b403284560e2de2d
+    dirs:
+      gerbers:
+        path: tests/fixtures/stages/pd_trigger_cpl/gerbers
+        sha256: 11dc996e59d343d9c135a71bd930ac5254e73a2d85a99ccda35c4dae82ac30aa
+    args:
+      copper_oz: 2.0
+    known_answer:
+      expected:
+      - check: dfm
+        kind: cpl_rotation
+        ref: D2
+      - check: dfm
+        kind: cpl_rotation
+        ref: Q1
   mutant_cpl_dfm:
     stage: P9
     board: blinky2
@@ -442,6 +483,35 @@ fixtures:
       - check: dfm
         kind: cpl_polarity
         ref: D1
+  oasis_cpl_dfm:
+    stage: P9
+    board: oasis
+    provenance:
+      source: pinned/oasis-v0-2 (justbuchanan/oasis 3462f16, pcb/fabricated-boards/v0.2, Apache-2.0;
+        LICENSE beside it); gerbers via fab_export and oasis.net via sch export netlist,
+        2026-11-13, kicad-cli 10.0.6
+      method: copy
+      captured: '2026-11-13'
+      note: 'the CPL the board shipped to JLC (positions.csv, as fab/CPL.csv) with its EasyEDA models:
+        mister1 (a keyed JST-PH, #880), PS1 and U4 went on 180 degrees off; no parts.json'
+    files:
+      pcb:
+        path: tests/fixtures/stages/oasis_cpl/oasis.kicad_pcb
+        sha256: f47744ca2c5f011763e303172cf58bfaaf43815e76ab676b9b67afada04a2e75
+      netlist:
+        path: tests/fixtures/stages/oasis_cpl/oasis.net
+        sha256: cb98f2447083112dadedc9fddc9c40bfa59654b08c614851948a0db7411f5d75
+    dirs:
+      gerbers:
+        path: tests/fixtures/stages/oasis_cpl/gerbers
+        sha256: b2e9508a0912a02bdc0ac675b12c9b764bb66ab57e8070f04110482f26d89af9
+    args:
+      copper_oz: 1.0
+    known_answer:
+      expected:
+      - check: dfm
+        kind: cpl_rotation
+        ref: mister1
   pd_trigger_order:
     stage: P10
     board: pd-trigger

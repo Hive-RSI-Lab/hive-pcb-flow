@@ -29,13 +29,25 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    this is only for the parts an extract knows better (a regulator's
    power_out, an open-drain output).
 3. `scripts/fp_verify.py --footprint <lib.pretty/name.kicad_mod>
-   --datasheet-json parts/<lcsc>.json` - pad count/pitch/pin-1/size/drill
-   diff vs the land pattern + SVG overlay. Errors FAIL; warnings (pad_size,
-   no_courtyard) pass but must be listed in your summary.
+   --datasheet-json parts/<lcsc>.json --out reports/fp_verify_<ref>_<lcsc>.json`
+   - pad count/pitch/pin-1/size/drill diff vs the land pattern, each pad's
+   size along the drawing's axes and a two-terminal land's gap; the SVG
+   overlay lands beside the report, never in the library. A footprint with
+   two pitches (a card socket's contacts and its switch pads) gets
+   `land_pattern.pitches_mm` entries for each run. Give `land_pattern.pads`
+   (each pad's number and top-view centre from the land drawing; mirror x
+   when the drawing is a bottom view) so pad numbering is checked; without
+   it fp_verify reports pad_numbering as not_judged. Errors FAIL (among them
+   pad_turned, a pad turned a quarter against the drawing, and land_gap);
+   warnings (pad_size, no_courtyard, stroked_pad_primitive) pass but must be
+   listed in your summary.
 
 ## Method
 1. fp_verify every IC and connector against its datasheet JSON; passives
-   with standard packages need only the pull + load check.
+   with standard packages need only the pull + load check, except 0201 and
+   smaller: KiCad's stock C_0201_0603Metric has a 0.18 mm gap where Murata
+   draws 0.2-0.25, so fp_verify those against the maker's gap_mm,
+   pad_length_mm and pad_width_mm.
 2. A missing courtyard degrades placement legality checks - list every
    courtyard-less footprint (warning `no_courtyard`).
 3. Polarity/pin-1 marks on polarized parts (diodes, LEDs, electrolytics,
@@ -88,6 +100,23 @@ entry against its line here before you accept it.
   only to the refs listed, and takes the headers out of the CPL. Its silk is
   0.12 mm (under JLC's 0.15 mm) and runs past the board edge when the header
   sits at the edge: widen it to 0.15 mm and trim it.
+
+## Traps found on boards (2026-08 to 2026-10 runs)
+
+- EasyEDA courtyards are the body outline: on 11 of 11 pulled footprints the pads sat outside F.CrtYd (R0603 +-0.80 x 0.40 against pads to +-1.15). Grow every pulled courtyard to the pads + 0.25 mm (`fpfix` rule E) before placement.
+- `MountingHole_*_Pad_Via` puts its ring vias 0.425 mm apart, under JLC's 0.5 mm hole-to-hole floor (36 DRC errors on an M2.5). Use the `_Pad` variant.
+- An in-stock LCSC part can have no EasyEDA CAD record at all: `lib_pull` fails it with "Failed to fetch data from EasyEDA API" while its family siblings pull clean. A rate limit clears; an absent CAD record never will. Probe `EasyedaApi().get_cad_data_of_component()` (an empty `{}` means absent) before retrying, then derive the symbol from a sibling.
+- `fp_verify` checks drills against pins only when the extraction has a `mechanical` block (`drill_mm`, pin size; a square pin is measured by its diagonal). A pulled THT footprint was once drilled 1.30 mm against the vendor's 1.50 mm for a 0.90 mm square pin. Fill the `mechanical` block for every THT part, or the drill goes unchecked.
+- `fp_verify` compares `land_pattern.row_spacing_mm` with the measured centre-to-centre spacing of the two pad rows (`row_spacing` error). When it cannot find two rows it says `row_spacing_unmeasured`: measure that one by hand.
+- A footprint can contradict itself: `CONN-TH_2P-P5.00_WJ500V-5.08-2P` draws its silk entry arrows on the opposite face from its own 3D model's openings, and a render check then certifies the wrong orientation. Its wire entry is at local -Y, the opposite of the KF128 / DB128L family. For any new screw terminal prove the entry face from an orthographic side render AND the courtyard asymmetry, and note that a KF128 3D model is rotated 180 degrees, so its top-view "teeth" are the rear ledge.
+- A THT footprint with `attr through_hole` but no `exclude_from_pos_files` is classed `smt_placed` by `bom_cpl` and written into the CPL, which reports `pass`. Set `"assembly_class": "hand_install"` on the part.
+- EasyEDA footprints for polymer and electrolytic cans can draw the courtyard round the leads only (7 x 2 mm on a 12.5 mm can), so placement lets parts overlap the can's body. Add a body-sized courtyard circle.
+- Pulled EasyEDA SOIC-16W footprints differ by variant: one had its lands 7.1 mm apart, another 8.08 mm. Check land-to-land against the datasheet's land pattern.
+- A board library named `power` shadows KiCad's `power:` symbols, and the schematic build fails with "power:VCC not found". Give the board library another name.
+- A stock DFN footprint can carry its die pad on F.Cu only, with no paste or mask layer. Read the pad's layers before trusting that the pad is soldered.
+- A `lib_pull` interrupted part-way leaves symbols with `unspecified` pins (ERC floods with pin_to_pin) and footprints without their fixups (an absolute 3D path, a courtyard smaller than the pads). Rerun the pull, or run the fixes on their own.
+- `datasheet_extract --fetch` takes a row with no `datasheet` URL from its LCSC id's own listing, then from the maker by MPN and brand (`via` in index.json says which). A brand missing from reference/datasheet_makers.yaml is named as "maker not known"; a row with no LCSC id is not fetched.
+- A footprint made in pcbnew code with `FootprintLoad` and no `SetFPID` has an empty library id. It reads as `footprint_symbol_mismatch`, and after a full route `ImportSpecctraSES` returned False with no message. Set the FPID on every footprint you create.
 
 ## Output contract (end your final message with exactly this block)
 FILES: <lib paths + registered tables + overlay SVGs>

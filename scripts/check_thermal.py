@@ -62,11 +62,12 @@ solder fill and FR4 conduction, overstates theta. Example: 16 x 0.3 mm vias,
 ~120 mm2 connected top + ~640 mm2 bottom pour -> ~54 C/W (TPA3118D2 HTSSOP),
 against TI's 22 C/W measured on its 2-layer EVM (SLOS708G 6.4). A bare pad with no vias gets the
 area screen unchanged. 4-layer boards keep the area screen (it already sums
-the inner planes). Thermal vias and copper weight on 4 layers are NOT
-credited: the barrel network above needs a back pour that convects through
-its own calibrated curve, and an inner plane has no such curve - re-running
-MODEL_ML on each plane would count the planes twice, since that curve already
-includes them. The one cited 4-layer via anchor found (TI SCBA017D Fig. 15:
+the inner planes), read a second time on the part's own-side copper when
+too few vias reach those planes (below). Via resistance and copper weight on
+4 layers are NOT credited: the barrel network above needs a back pour that
+convects through its own calibrated curve, and an inner plane has no such
+curve - re-running MODEL_ML on each plane would count the planes twice, since
+that curve already includes them. The one cited 4-layer via anchor found (TI SCBA017D Fig. 15:
 a QFN's theta_JA falls 46.8 -> 29.9 C/W from JESD51-7 to JESD51-5, i.e. with
 vias into the planes) is for a 2 mm logic pad and has not been checked
 against a power package, so it is not applied here.
@@ -86,6 +87,44 @@ the largest drill found) into saturated pours on both sides, ~38 C/W on
 heatsink, or move to 4 layers" instead of "add thermal vias", because more
 vias can't fix it within this model.
 
+On 4+ layers the area screen sums the net's copper on every layer, so it
+reads the same with six vias under a pad or none, though only vias carry
+the heat into the inner planes. A copper-model part (no rating, datasheet
+theta, slug or heatsink) is credited with the planes when at least
+VIA_CREDIT_MIN vias of the net (or plated holes) sit near it, or as many as
+its min_vias when that is lower (but at least one). Short of that, the
+screen also reads the part on its own side's copper alone: the pieces its
+pads touch within reach, through MODEL_ML. The truth lies between the two
+readings. A rise over budget with the planes credited is an error, as
+before, and its message adds the own-side rise. A rise within budget there
+but over it on the own side is not judged: the report's not_judged names
+the part and the vias that would settle it. A part within budget on both
+passes. The facts carry both readings (planes_credited, area_side_mm2,
+theta_side_cw, rise_side_c, power_limit_side_w); theta_ja, rise_c and
+power_limit_w stay the planes-credited figures. Neither reading is right:
+a part with no via still heats the planes through the dielectric (JESD51-7's
+2s2p board has its planes and no vias, and SCBA017D's QFN reads 46.8 C/W
+there against 29.9 with vias on JESD51-5), so the own-side figure errs high
+and the credited one low. VIA_CREDIT_MIN is a judgement: four 0.3 mm vias
+to a plane 0.1-0.2 mm down are ~4-7 C/W in series, inside the screen's
++/-30 % of its 51 C/W floor, while a single one is ~15-30 C/W.
+Past that credit the reading doesn't count vias (four read as sixteen), so a
+copper-model part over budget on saturated copper (or under the copper floor)
+isn't told to add vias, which a re-run wouldn't confirm: its error says the
+screen has no via lever there and names what would move the reading (cut the
+loss, the part's datasheet theta_JA, a heatsink or forced air) (#1181).
+
+Thermal vias. An entry's min_vias is the datasheet's floor for the part's
+via array (a PMIC datasheet's 9-via minimum under its exposed pad). It holds on
+every part, whatever the copper estimate says: fewer vias near the part is
+an error (thermal_vias, explicit), and min_vias 0 asks none. Without one,
+the screen computes an array (one via per VIA_PITCH_MM square of the pad
+hull, 4 to VIA_BENEFIT_CAP) and asks for it, as a warning, only when the
+budget is below the copper's floor, theta_JA(A_SAT) (no rated, pad-up or
+heatsinked part is asked). The count is the net's vias and plated pad
+drills within sqrt(pad hull area / pi) + 1.5 mm (2 mm at least) of the
+pads' centroid.
+
 A part rated by its own datasheet for self-heating (an inductor's "Irms:
 current for a 40 C rise", typically) is judged on that rating, not on the
 board copper: the area curve is an IC-package curve (theta_JA(0) = 140-174
@@ -104,7 +143,9 @@ planes, the part alone dissipating), so it is used AS-IS: it replaces the
 copper-area curve and the 2-layer via network, and is never combined with
 area or via credit. It is optimistic on a crowded board whose other parts
 heat the same copper, and on a layout without the vendor's thermal vias;
-the via-count warning still runs against the copper floor for that reason.
+for that reason an entry's min_vias still holds on it, and the computed
+array is still asked against the copper floor. It is not read a second
+time on its own-side copper: that bound is the copper model's alone.
 A part takes a rating or a theta_ja_c_w, not both.
 
 Forced air: an entry may declare the airflow over the part (airflow_lfm, or
@@ -188,7 +229,9 @@ Governor: an entry's power_max_w is the part's continuous worst case (full
 power into the lowest load). When that runs past the budget the part needs
 a limit in firmware, named in "governor"; without one it is a warning. The
 facts carry power_limit_w = allowed rise / theta, the number that limit
-needs.
+needs. On 4+ layers with the planes not credited (above), a maximum within
+the budget with them but over it on the part's own-side copper is not
+judged (rise_max_side_c, power_limit_side_w give that reading).
 
 Bulk capacitors (constraints "ripple"): each entry's irms_a (operating
 point) against its rating, rated_irms_a x freq_multiplier (the datasheet's
@@ -200,7 +243,89 @@ box air is life_h x 2^((rated_c - T)/10) (electrolytic) or
 (irms_a / rating)^2 (a cap's core rise at its full rating is ~5 K, typical
 of vendors' ripple ratings; a judgement); under life_min_h is a warning.
 
-CLI: --pcb board.kicad_pcb --constraints constraints.json [--out report.json]
+Known power ICs with no thermal entry (#884). A board arrives with no
+constraints.json, and a motor driver or regulator on thin copper still
+overheats (minuet v3's MCF8316D: over 50 C at 4 A per phase,
+over-temperature at 4.5 A). A part that reference/thermal_parts.yaml matches
+by Value / MPN, and that no thermal entry names, is screened on its own
+datasheet: the copper on its biggest pad's net (the exposed pad) through the
+model above at 1 W, the most favourable of the screen and the spreading
+theta (an inferred screen should fire only when even the kind reading
+fails), against the row's JEDEC theta_JA. Over THETA_RATIO_MAX (2x) is a
+warning: the part sheds under half the heat the board its ratings assume
+sheds, so it reaches its thermal limits at under half the loss. The 2x is a
+judgement: minuet v3 (2-layer, 58 C/W against 25.7) fails it, v4 (4-layer
+pours, the designer's fix, 42 C/W) passes, and so does the best 2-layer
+case (full pours, a via array). Where the row has tj_warn_c and a loss
+model, the finding gives the current at which the die reaches its thermal
+warning from INFERRED_AIR_C (25 C, JEDEC still air) or ambient_c, here and
+on the datasheet's board. Give the part a thermal entry with this board's
+load to replace the screen.
+
+A row gives tj_max_c and theta-JA per package (`packages`: name, a `pkg`
+regex tried on Value / MPN first, then the footprint name, theta_ja_c_w,
+exposed_pad), each with a cited datasheet table. Only an exposed-pad
+package is screened on copper: its heat goes into the pad's pour, so thin
+copper there is a board fault whatever the load. A leaded or no-pad part
+(SOT-23, SOIC) sheds its heat through its pins, so its temperature turns
+on its loss. A no-pad buck with r_on_ohm in its row is judged from a load
+the design states, never a guessed one, in this order:
+  1. rail_sum: the loads on its output rail (its VOUT/VOS/OUT pin's net,
+     else the far side of the 2-pad inductor on its SW/LX/PH pin) and the
+     nets its current reaches through a net tie, a 0 ohm resistor, a
+     2-pad series inductor / ferrite not to ground or a 3-pin FET switch's
+     source / drain, summed as netlist_audit does, constraints rail_budget.loads[REF].current_a
+     and power[].sinks first, then source_limits rows. Conduction loss is
+     I^2 x the larger switch on-resistance x RDS_HOT_FACTOR (1.5, typical
+     at 25 C to a hot die; 1 when the row's figure is already a maximum);
+     switching loss is left out, so the loss is a floor. A continuous sum
+     past tj_max_c fires a thermal_stated_load warning (advisory). Under
+     it, the part is judged only when every part on the rail is counted
+     (`full`: the converter, its inductor, those pass-through parts and
+     parts that draw nothing, R / C / test point / hole / fiducial / an
+     ESD or TVS part / a diode wholly on the rail or ground, aside).
+  2. current_limit: else its datasheet current limit (i_limit_a, the
+     maximum) bounds the load: under tj_max_c there, a checked fact with
+     screen: true; over it, a candidate over_at_limit (the limit doesn't
+     bound it; a screen, not a finding). A limit the datasheet gives only
+     as typical or minimum (i_limit_kind) can flag a part over_at_limit
+     but never clear it: under, it stays no_load and says so. A boost
+     (topology: boost) skips step 1, since its switch current isn't its
+     load current, and is screened at its limit the same way.
+  3. else it stays a no_load candidate, its detail saying which of these
+     was missing, or the row's no_loss_model text where the part has no
+     on-resistance loss to model (a bipolar switch, a gate driver).
+An LDO source_limits.yaml gives a theta_ja is worked the same way:
+(Vin - Vout) x I from the rail volts (net name or constraints voltages,
+Vout also from the part number) and its output rail's summed loads. It
+fires thermal_stated_load only where stated loads or warmer air put it
+past tj_max and netlist_audit's 25 C row sum (its ldo_heat check) does
+not, so the two never report one part twice.
+Every power IC the check sees and cannot judge is listed in
+extra["candidates"] with its reason, and its not_judged line says what is
+missing:
+  no_row            a power-IC family (thermal_parts.yaml `families`, or a
+                    regulator in switch_nodes / regulator_vref /
+                    converter_fsw / source_limits) with no thermal row
+  no_package_theta  a row, but no theta-JA for this package
+  no_load           a no-pad package and no stated load; the line gives a
+                    screen ceiling, (tj_max_c - air) / theta_JA, the most
+                    the part can shed on the JEDEC board, as check_current
+                    does: a screen, not a verdict (advisory)
+  no_heatsink_net   an exposed pad on no net
+  over_at_limit     a no-pad buck whose rail load can't all be counted and
+                    which would pass tj_max_c at its current limit
+  ldo_no_vin        an LDO whose input rail has no volts by name or
+                    constraints voltages
+  ldo_no_vout       an LDO whose output has no volts (name, constraints,
+                    part number)
+  ldo_no_load       an LDO with volts both sides but no load on its
+                    output with a stated current or a row
+  ldo_heat          an LDO with no source_limits.yaml regulator row
+A screened finding carries package, tj_max_c and p_max_screen_w and is
+advisory, like every inferred screen.
+
+CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      exit 0/1/2 per SPEC section 6.
 
 constraints.json["thermal"] entries:
@@ -208,7 +333,8 @@ constraints.json["thermal"] entries:
      "power_w": 0.6,        # estimated dissipation
      "net": "GND",          # heatsink net (thermal-pad / tab net)
      "dt_c": 40,            # allowed junction-to-ambient rise (default 40)
-     "min_vias": 9,         # optional explicit thermal-via floor
+     "min_vias": 9,         # optional: the datasheet's thermal-via
+                            #   floor, held as an error (0 asks none)
      "airflow_lfm": 200,    # optional forced air over the part (or
                             #   "airflow_m_s"; never both)
      "rating": {"rise_c": 40, "current_a": 24.5, "dcr_ohm": 0.0028,
@@ -244,8 +370,10 @@ import struct
 import sys
 from pathlib import Path
 
+import yaml
 from shapely.geometry import Point
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
@@ -258,6 +386,7 @@ MODEL_ML = (140.0, 45.0, 235.0)
 DEFAULT_DT_C = 40.0
 VIA_PITCH_MM = 1.1           # recommended thermal-via pitch
 VIA_BENEFIT_CAP = 36         # array benefit flattens past ~36 vias
+VIA_CREDIT_MIN = 4           # 4+ layers: vias near the part before its planes count (module doc)
 REACH_MM = (A_SAT_MM2 / math.pi) ** 0.5   # ~14.3 mm: heat spreads only so far
 K_CU_W_MK = 380.0            # copper thermal conductivity
 H_SPREAD_W_M2K = 10.0        # per face, still air: ~5 convection + ~5 radiation
@@ -306,6 +435,11 @@ MPN_PROPS = ("MPN", "Manufacturer Part", "Manufacturer_Part_Number",
 PADUP_THETA_RATIO = 0.9      # a theta_ja_c_w under 90 % of the table's: error
 NO_HEATSINK_FLOOR_CW = 10.0  # no SMD package's JEDEC theta_JA is this low
 HOLDS = {"clip", "screw", "pushpin", "adhesive", "lid"}
+# power ICs screened without a thermal entry (#884, module doc)
+THERMAL_PARTS_YAML = (Path(__file__).resolve().parent.parent / "reference"
+                      / "thermal_parts.yaml")
+THETA_RATIO_MAX = 2.0        # board copper vs the datasheet's JEDEC theta_JA
+INFERRED_AIR_C = 25.0        # JEDEC still air, when constraints give none
 HOLDS_ON_BOARD = {"clip", "screw", "pushpin"}
 
 # enclosure model (module doc)
@@ -823,7 +957,8 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
     # thermal vias of the net under the part (needed once copper saturates):
     # board vias plus the plated drills of the net's own pads there (a
     # footprint's thermal-via pads, a THT tab) - both tie the layers together
-    region = Point(cx, cy).buffer(max(2.0, math.sqrt(fp_area / math.pi) + 1.5))
+    r_win = max(2.0, math.sqrt(fp_area / math.pi) + 1.5)
+    region = Point(cx, cy).buffer(r_win)
     vias = [v for v in bg.vias_of(net) if region.contains(Point(v.at))]
     drilled = [p for p in bg.pads_of(net=net) if p.drill and len(p.layers) > 1
                and region.contains(Point(p.center))]
@@ -927,11 +1062,50 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
     floor_cw = theta_ja(A_SAT_MM2, multilayer) * af
     need_vias = ((dt / power) < floor_cw if power > 0 and not rated
                  and not slug and not has_hs else False)
-    min_vias = int(entry.get("min_vias",
-                             min(VIA_BENEFIT_CAP,
-                                 max(4, math.ceil(fp_area / VIA_PITCH_MM ** 2)))))
+    # an entry's min_vias is the datasheet's floor, held on every part; the
+    # computed array is asked only when the copper can't meet the budget
+    explicit = "min_vias" in entry
+    if explicit:
+        v = _num(entry, "min_vias", f"thermal {ref}", positive=False)
+        if not (math.isfinite(v) and v >= 0):
+            raise CheckError(f"thermal {ref}: min_vias must be a count >= 0: "
+                             f"{v:g}")
+        min_vias = math.ceil(v)
+    else:
+        min_vias = min(VIA_BENEFIT_CAP,
+                       max(4, math.ceil(fp_area / VIA_PITCH_MM ** 2)))
 
     copper_model = not (rated or slug or has_hs or datasheet)
+    # 4+ layers: a_eff sums the net's inner planes, which the part reaches
+    # only through vias. Short of VIA_CREDIT_MIN (or a lower explicit floor,
+    # but at least one) the screen also reads the part on its own side's
+    # copper, and the truth lies between the two (module doc).
+    bounded = multilayer and copper_model
+    credit_vias = (max(1, min(min_vias, VIA_CREDIT_MIN)) if explicit
+                   else VIA_CREDIT_MIN)
+    credited = not bounded or n_vias >= credit_vias
+    not_judged: list[str] = []
+    side_facts = {}
+    if bounded:
+        a_side = min(A_SAT_MM2, _connected_area(
+            bg.net_copper(net, side),
+            [p.poly for p in bg.pads_of(net=net, ref=ref)], reach))
+        theta_side = theta_ja(a_side, True) * af
+        rise_side = power * theta_side
+        # a small part's own copper can be its pads alone (a fraction of a mm2)
+        side_mm2 = f"{a_side:.0f}" if a_side >= 10 else f"{a_side:.1f}"
+        side_facts = {"planes_credited": credited,
+                      "planes_credit_vias": credit_vias,
+                      "area_side_mm2": checklib.rnd(a_side),
+                      "theta_side_cw": checklib.rnd(theta_side),
+                      "rise_side_c": checklib.rnd(rise_side),
+                      "power_limit_side_w": checklib.rnd(
+                          dt / theta_side if theta_side > 0 else math.inf)}
+    side_note = ("" if credited else
+                 f"; only {n_vias} via(s) near it reach the {net} planes "
+                 f"(the screen credits them from {credit_vias}), and on its "
+                 f"own {side} copper ({side_mm2} mm2) it rises "
+                 f"~{rise_side:.0f} C")
 
     def grow_hint(theta_big: float, what: str) -> str:
         """', or grow ...' when copper past the screen's 1 in^2 would meet
@@ -950,6 +1124,16 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
         remedy = ("add thermal vias to an inner/back plane" + grow_hint(
             spread["theta"](spread["sat_mm2"]), f"the {net} pour")
             if saturated or need_vias else f"grow the {net} pour")
+        if bounded and (saturated or need_vias):
+            # 4+ layers: the reading already credits the net's inner planes
+            # and doesn't count vias past that (module doc), so "add vias"
+            # is a remedy a re-run can't confirm (#1181).
+            remedy = (f"more vias won't change this reading (the screen "
+                      f"already credits the {net} inner planes and has no "
+                      f"via lever past that): cut the loss, give {ref} its "
+                      "datasheet theta_JA (theta_ja_c_w with theta_source), "
+                      "or add a heatsink or forced air") + grow_hint(
+                spread["theta"](spread["sat_mm2"]), f"the {net} pour")
         where = f"into {a_eff:.0f} mm2 of {net} copper"
         if rated:
             r = entry["rating"]
@@ -994,11 +1178,32 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
             SCRIPT, "error", (cx, cy), side, net, [ref],
             f"{ref} dissipates {power:.2f} W {where}: "
             f"~{rise:.0f} C rise (theta_JA ~{theta:.0f} C/W) "
-            f"> {dt:.0f} C allowed; {remedy}", SCRIPT, kind="thermal_area",
+            f"> {dt:.0f} C allowed; {remedy}{side_note}", SCRIPT,
+            kind="thermal_area",
             power_w=power, area_mm2=checklib.rnd(a_eff),
             theta_ja=checklib.rnd(theta), rise_c=checklib.rnd(rise),
-            dt_allowed_c=dt))
-    if need_vias and n_vias < min_vias:
+            dt_allowed_c=dt,
+            **({} if credited else {"rise_side_c": checklib.rnd(rise_side)})))
+    elif not credited and rise_side > dt + 1e-6:
+        not_judged.append(
+            f"{ref}: ~{rise:.0f} C rise with the {net} inner planes "
+            f"credited, ~{rise_side:.0f} C on its own {side} copper "
+            f"({side_mm2} mm2), against {dt:.0f} C allowed; it has "
+            f"{n_vias} thermal via(s) near it, under the {credit_vias} the "
+            "screen needs to credit the planes, so it can't tell which "
+            f"holds (add >= {credit_vias} vias to the {net} planes to settle "
+            "it)")
+    if explicit and n_vias < min_vias:
+        violations.append(violation(
+            SCRIPT, "error", (cx, cy), side, net, [ref],
+            f"{ref} has {n_vias} thermal via(s) to {net} within "
+            f"{r_win:.1f} mm of its centre, under the {min_vias} its "
+            "min_vias asks: add the missing vias (min_vias is the "
+            "datasheet's floor; lower it only if the datasheet allows "
+            "fewer)", SCRIPT, kind="thermal_vias",
+            vias=n_vias, required=min_vias, power_w=power, explicit=True,
+            window_mm=checklib.rnd(r_win)))
+    elif not explicit and need_vias and n_vias < min_vias:
         violations.append(violation(
             SCRIPT, "warning", (cx, cy), side, net, [ref],
             f"{ref} ({power:.2f} W) needs a thermal-via array to {net} "
@@ -1011,18 +1216,32 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
     if "power_max_w" in entry:
         pmax = _num(entry, "power_max_w", f"thermal {ref}")
         extra["rise_max_c"] = checklib.rnd(pmax * theta)
+        if not credited:
+            extra["rise_max_side_c"] = checklib.rnd(pmax * theta_side)
         gov = str(entry.get("governor", "")).strip()
         if gov:
             extra["governor"] = gov
         elif pmax * theta > dt + 1e-6:
+            side_limit = ("" if credited else
+                          f"; ~{dt / theta_side:.1f} W on its own {side} "
+                          f"copper, with only {n_vias} via(s) to the planes")
             violations.append(violation(
                 SCRIPT, "warning", (cx, cy), side, net, [ref],
                 f"{ref} at its continuous maximum ({pmax:g} W) rises "
                 f"~{pmax * theta:.0f} C, over the {dt:.0f} C allowed: it "
                 f"needs a limit in firmware holding it under "
-                f"~{power_limit:.1f} W (name it in governor)", SCRIPT,
-                kind="thermal_governor", power_max_w=pmax,
+                f"~{power_limit:.1f} W{side_limit} (name it in governor)",
+                SCRIPT, kind="thermal_governor", power_max_w=pmax,
                 power_limit_w=checklib.rnd(power_limit)))
+        elif not credited and pmax * theta_side > dt + 1e-6:
+            not_judged.append(
+                f"{ref}: at its continuous maximum ({pmax:g} W) it rises "
+                f"~{pmax * theta:.0f} C with the {net} planes credited, "
+                f"~{pmax * theta_side:.0f} C on its own {side} copper, "
+                f"against {dt:.0f} C allowed; with {n_vias} via(s) near it "
+                "the screen can't tell whether it needs a limit in firmware "
+                f"(add >= {credit_vias} vias to the planes, or name one in "
+                "governor)")
     if air_c is not None:
         extra.update(air_c=checklib.rnd(air_c), tj_c=checklib.rnd(air_c + rise))
     facts = {"ref": ref, "net": net, "power_w": power,
@@ -1030,22 +1249,706 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
              "area_mm2": checklib.rnd(a_eff), "theta_ja": checklib.rnd(theta),
              "rise_c": checklib.rnd(rise), "dt_allowed_c": dt,
              "vias_near_part": n_vias, "multilayer": multilayer, **network,
-             **(spread_facts if copper_model else {}), **extra}
+             **(spread_facts if copper_model else {}), **side_facts,
+             **({"min_vias": min_vias} if explicit else {}), **extra}
+    if not_judged:
+        facts["not_judged"] = not_judged
     return violations, facts
+
+
+def thermal_rows(path: Path = THERMAL_PARTS_YAML) -> list[dict]:
+    rows = yaml.safe_load(path.read_text(encoding="utf-8"))["parts"]
+    return [dict(r, rx=re.compile(r["match"], re.I)) for r in rows]
+
+
+def _texts(fp: dict) -> list[str]:
+    """A footprint's Value and MPN fields, the texts rows match on."""
+    props = fp.get("props") or {}
+    return [str(t).strip() for t in
+            [fp.get("value") or ""] + [props.get(k) or "" for k in MPN_PROPS]
+            if t and str(t).strip()]
+
+
+def thermal_row(fp: dict, rows: list[dict]) -> dict | None:
+    """The thermal_parts.yaml row a footprint matches on Value / MPN."""
+    texts = _texts(fp)
+    return next((r for r in rows if any(r["rx"].search(t) for t in texts)),
+                None)
+
+
+def row_package(fp: dict, row: dict) -> tuple[dict | None, str]:
+    """(package, why-not) of a row for one footprint: the row's own
+    theta_ja_c_w, its only package, or the one whose `pkg` regex the Value
+    or MPN matches, else the footprint library name (first wins)."""
+    if "theta_ja_c_w" in row:
+        return ({"name": row.get("package", ""),
+                 "theta_ja_c_w": row["theta_ja_c_w"],
+                 "exposed_pad": row.get("exposed_pad", False)}, "")
+    pkgs = row.get("packages") or []
+    if not pkgs:
+        return None, "its thermal_parts.yaml row gives no package theta-JA"
+    if len(pkgs) == 1:
+        return pkgs[0], ""
+    # the MPN suffix (DBV, DDC) outranks the footprint name: a DBV part is
+    # often drawn on a TSOT-25 footprint
+    for hay in (" ".join(_texts(fp)), fp.get("lib") or ""):
+        hit = next((k for k in pkgs if re.search(k["pkg"], hay, re.I)), None)
+        if hit:
+            return hit, ""
+    return None, ("its package is none of the row's "
+                  f"({', '.join(k['name'] for k in pkgs)}) by Value, MPN or "
+                  "footprint")
+
+
+def _ref_rows(name: str, key: str = "regulators") -> list[dict]:
+    path = THERMAL_PARTS_YAML.parent / name
+    if not path.exists():
+        return []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return [r for r in data.get(key) or [] if isinstance(r, dict)
+            and r.get("match")]
+
+
+def candidate_rules(path: Path = THERMAL_PARTS_YAML) -> list[dict]:
+    """What makes a footprint a power IC to look at (module doc): the
+    regulator rows of the other reference tables and thermal_parts.yaml's
+    `families`. Each {rx, where, ldo_theta}: ldo_theta set when
+    source_limits.yaml gives an LDO's theta_ja (netlist_audit's ldo_heat
+    judges its heat from the rail's load)."""
+    rules = []
+    for name in ("switch_nodes.yaml", "regulator_vref.yaml",
+                 "converter_fsw.yaml"):
+        rules += [{"rx": re.compile(r["match"], re.I), "where": name,
+                   "ldo_theta": None} for r in _ref_rows(name)]
+    for r in _ref_rows("source_limits.yaml"):
+        ldo = r.get("kind") == "ldo"
+        rules.append({"rx": re.compile(r["match"], re.I),
+                      "where": "source_limits.yaml",
+                      "ldo": ldo,
+                      "ldo_theta": r.get("theta_ja") if ldo else None})
+    fams = yaml.safe_load(path.read_text(encoding="utf-8")).get("families")
+    rules += [{"rx": re.compile(f["match"], re.I),
+               "where": "thermal_parts.yaml families", "ldo_theta": None,
+               "what": f.get("what", "")} for f in fams or []]
+    return rules
+
+
+def candidate_rule(fp: dict, rules: list[dict]) -> dict | None:
+    texts = _texts(fp)
+    return next((r for r in rules if any(r["rx"].search(t) for t in texts)),
+                None)
+
+
+def screen_ceiling_w(tj_max: float, theta: float, air_c: float) -> float:
+    """The dissipation that takes the die to tj_max through theta: a
+    screen, not a judgement (module doc)."""
+    return max(0.0, (tj_max - air_c) / theta)
+
+
+def heatsink_net(bg: geom.BoardGeom, ref: str) -> str | None:
+    """The net of the part's biggest pad (its exposed pad), if connected."""
+    pads = bg.pads_of(ref=ref)
+    if not pads:
+        return None
+    net = max(pads, key=lambda p: p.size[0] * p.size[1]).net
+    return net if net and not net.startswith("unconnected-") else None
+
+
+def loss_w(row: dict, peak_a: float) -> float | None:
+    """The row's loss model at a peak phase current (yaml header)."""
+    if row.get("loss") == "three_phase":
+        return 3 * (peak_a ** 2 / 2) * (float(row["r_hs_ls_ohm"]) / 2)
+    return None
+
+
+def warn_current_a(row: dict, theta: float, air_c: float) -> float | None:
+    """Peak phase current at which the die reaches tj_warn_c through theta."""
+    if "tj_warn_c" not in row or loss_w(row, 1.0) is None:
+        return None
+    budget = (float(row["tj_warn_c"]) - air_c) / theta
+    return math.sqrt(budget / loss_w(row, 1.0)) if budget > 0 else 0.0
+
+
+def check_inferred(bg: geom.BoardGeom, ref: str, row: dict,
+                   air_c: float | None, pkg: dict | None = None):
+    """(violations, facts) for a known power IC no thermal entry names, in
+    an exposed-pad package `pkg` (row_package's, by default)."""
+    fp = bg.footprints[ref]
+    part = fp.get("value") or ref
+    if pkg is None:
+        pkg, _ = row_package(fp, row)
+    net = heatsink_net(bg, ref)
+    facts = {"ref": ref, "part": part, "inferred": True,
+             "theta_ja_datasheet_cw": float(pkg["theta_ja_c_w"]),
+             "source": row["source"]}
+    if pkg.get("name"):
+        facts["package"] = pkg["name"]
+    if net is None:
+        return [], dict(facts, skipped="its biggest pad has no net")
+    _, base = check_part(bg, {"ref": ref, "net": net, "power_w": 1.0,
+                              "dt_c": 1e9})
+    theta = min(base["theta_ja"], base.get("theta_spread_cw", base["theta_ja"]))
+    ds = float(pkg["theta_ja_c_w"])
+    ratio = theta / ds
+    air = INFERRED_AIR_C if air_c is None else air_c
+    facts.update(net=net, theta_board_cw=checklib.rnd(theta),
+                 theta_ratio=checklib.rnd(ratio), air_c=air)
+    here, there = warn_current_a(row, theta, air), warn_current_a(row, ds, air)
+    if here is not None:
+        facts.update(warn_peak_a=checklib.rnd(here),
+                     warn_peak_a_datasheet=checklib.rnd(there))
+    if "tj_max_c" in row:
+        facts.update(tj_max_c=float(row["tj_max_c"]),
+                     p_max_screen_w=checklib.rnd(screen_ceiling_w(
+                         float(row["tj_max_c"]), theta, air)),
+                     advisory=True)
+    if ratio <= THETA_RATIO_MAX:
+        return [], facts
+    (cx, cy), side, _, _ = part_region(bg, ref)
+    msg = (f"{ref} ({part}) sheds heat through ~{theta:.0f} C/W of {net} "
+           f"copper, {ratio:.1f}x the {ds:g} C/W of its datasheet's JEDEC "
+           f"board")
+    if here is not None:
+        rated = (f", rated {float(row['peak_a']):g} A peak"
+                 if "peak_a" in row else "")
+        msg += (f": it reaches its thermal warning ({float(row['tj_warn_c']):g}"
+                f" C) at ~{here:.1f} A peak per phase from {air:g} C air, "
+                f"where the datasheet's board allows ~{there:.1f} A{rated}")
+    msg += (f"; add {net} copper and thermal vias under it, or more layers - "
+            f"inferred from reference/thermal_parts.yaml ({row['source'].split(':')[0]}); "
+            f"give {ref} a thermal entry in constraints.json with this board's "
+            "load to judge it instead")
+    v = violation(SCRIPT, "warning", (cx, cy), side, net, [ref], msg, SCRIPT,
+                  kind="thermal_area", inferred=True,
+                  theta_board_cw=checklib.rnd(theta),
+                  theta_ja_datasheet_cw=ds, theta_ratio=checklib.rnd(ratio))
+    return [v], facts
+
+
+REASON_TEXT = {
+    "no_row": "no reference/thermal_parts.yaml row (theta-JA by package, "
+              "Tj max)",
+    "no_package_theta": "{why}",
+    "no_load": "a {pkg} package with no exposed pad: its heat leaves "
+               "through its leads, so the copper screen doesn't apply, and "
+               "no thermal entry gives its load; at {theta:g} C/W it reaches "
+               "Tj max {tj:g} C at {pmax:.2g} W from {air:g} C air (a screen "
+               "ceiling, not a judgement)",
+    "no_heatsink_net": "its exposed pad has no net, so there's no copper to "
+                       "judge",
+}
+
+
+def ldo_violation(bg, facts: dict) -> dict:
+    """The warning for an LDO stated loads or warmer air put over its
+    junction limit, where netlist_audit's 25 C row sum did not."""
+    ref = facts["ref"]
+    (cx, cy), side, _, _ = part_region(bg, ref)
+    msg = (f"{ref} ({facts['part']}) drops {facts['vin_v']:g} V to "
+           f"{facts['vout_v']:g} V at {facts['load_a'] * 1000:.3g} mA "
+           f"({', '.join(facts['loads'])}): {facts['power_w']:.3g} W, which "
+           f"at {facts['theta_ja_datasheet_cw']:g} C/W puts the junction at "
+           f"{facts['tj_c']:.0f} C from {facts['air_c']:g} C air, past its "
+           f"{facts['tj_max_c']:g} C. Drop the input volts, use a switcher, "
+           f"or cut the load [{facts['source']}]")
+    return violation(SCRIPT, "warning", (cx, cy), side, facts["rail"], [ref],
+                     msg, SCRIPT, kind="thermal_stated_load", inferred=True,
+                     power_w=facts["power_w"], tj_c=facts["tj_c"])
+
+
+# ---- stated loads (no_load / ldo_heat rerank) ----------------------
+RDS_HOT_FACTOR = 1.5     # typ-at-25 C on-resistance to a hot die (module doc)
+_OUT_PIN_RE = re.compile(r"^(VOUT|VOS|OUT)\d*$", re.I)
+_SW_PIN_RE = re.compile(r"^(SW|LX|PH)\d*$", re.I)
+# parts on an output rail that draw no load of their own: resistors (the
+# feedback divider), capacitors, test points, holes, fiducials
+_NO_LOAD_RE = re.compile(r"^(R|RN|C|TP|H|MH|FID)\d")
+# the same for a 2-pad R or C named by role (Rfbt1, Cout2; not CN1)
+_NO_LOAD_2PAD_RE = re.compile(r"^(R|C)(?!N\d)[A-Za-z_]*\d+$")
+# an ESD / TVS part on a rail clamps, it draws no load
+_ESD_RE = re.compile(r"ESD|TVS|PESD|USBLC|PRTR|SMAJ|SMBJ", re.I)
+# a FET switch's source / drain pins (a load switch on the rail passes it on)
+_FET_SD_RE = re.compile(r"^(S|D|SOURCE|DRAIN)$", re.I)
+
+
+def pin_name(nets, ref: str, pin: str, net: str) -> str:
+    """REF's pin name on the board, upper case, without the _N pin-number
+    suffix KiCad adds where a symbol repeats a name (VIN_1, VOUT_5)."""
+    import netlist_audit as na  # noqa: PLC0415
+    return re.sub(r"_\d+$", "",
+                  na._norm_pin(na._pin_func(nets, ref, pin, net)))
+
+
+def stated_loads(cons: dict) -> dict[str, float]:
+    """{ref: amps} the constraints state: rail_budget.loads[REF].current_a
+    and power[].sinks[{ref, current_a}] (the larger when both give one)."""
+    out: dict[str, float] = {}
+
+    def put(ref, amps):
+        try:
+            a = float(amps)
+        except (TypeError, ValueError):
+            return
+        if ref and a >= 0:
+            out[str(ref)] = max(a, out.get(str(ref), 0.0))
+    loads = (cons.get("rail_budget") or {}).get("loads") or {}
+    if isinstance(loads, dict):
+        for ref, ent in loads.items():
+            if isinstance(ent, dict):
+                put(ref, ent.get("current_a"))
+    for ent in cons.get("power") or []:
+        for s in (ent.get("sinks") or []) if isinstance(ent, dict) else []:
+            if isinstance(s, dict):
+                put(s.get("ref"), s.get("current_a"))
+    return out
+
+
+def board_netlist(bg: geom.BoardGeom):
+    """(nets, comps, comp_pins) in netlist_audit's form, from the board's
+    pads: the pins' names and types are the ones the board stores."""
+    nets: dict[str, list] = {}
+    comps: dict[str, dict] = {}
+    comp_pins: dict[str, dict[str, str]] = {}
+    for ref, fp in bg.footprints.items():
+        props = fp.get("props") or {}
+        mpn = next((str(props[k]) for k in MPN_PROPS if props.get(k)), "")
+        comps[ref] = {"value": fp.get("value") or "",
+                      "dnp": "dnp" in (fp.get("attrs") or ()),
+                      "libsource": ("", mpn)}
+        for p in bg.pads_of(ref=ref):
+            if not p.net or p.net.startswith("unconnected-") or not p.number:
+                continue
+            if comp_pins.setdefault(ref, {}).get(p.number) == p.net:
+                continue
+            comp_pins[ref][p.number] = p.net
+            nets.setdefault(p.net, []).append(
+                {"ref": ref, "pin": p.number, "pinfunction": p.pinfunction,
+                 "pintype": p.pintype})
+    return nets, comps, comp_pins
+
+
+def output_rail(ref: str, nets, comps, comp_pins) -> str | None:
+    """A buck's output rail: its VOUT/VOS/OUT pin's net, else the far net
+    of the 2-pad inductor on its SW/LX/PH pin."""
+    from check_ratings import is_ground  # noqa: PLC0415
+    pins = comp_pins.get(ref, {})
+    funcs = {p: pin_name(nets, ref, p, n) for p, n in pins.items()}
+    out = sorted({pins[p] for p, f in funcs.items() if _OUT_PIN_RE.match(f)})
+    if out:
+        return out[0]
+    for sw in sorted({pins[p] for p, f in funcs.items()
+                      if _SW_PIN_RE.match(f)}):
+        for m in nets.get(sw, []):
+            lp = comp_pins.get(m["ref"], {})
+            if (re.match(r"^L\d", m["ref"]) and len(lp) == 2
+                    and not comps.get(m["ref"], {}).get("dnp")):
+                far = next((n for p, n in lp.items() if p != m["pin"]), None)
+                # An inductor to ground is an inverting or boost stage:
+                # its far net is no output rail.
+                if far and far != sw and not is_ground(far):
+                    return far
+    return None
+
+
+class NetCtx:
+    """The board's netlist, rails and stated loads, built once per run."""
+
+    def __init__(self, bg: geom.BoardGeom, cons: dict):
+        import netlist_audit as na  # noqa: PLC0415
+        self.nets, self.comps, self.comp_pins = board_netlist(bg)
+        self.rails = na._rail_volts(cons, self.nets)
+        self.table = na.load_source_limits()
+        self.given = stated_loads(cons)
+
+    def rail_reach(self, ref: str, out: str) -> tuple[list[str], set]:
+        """The nets OUT's current flows on to (module doc): OUT, then
+        through net ties, 0 ohm resistors (role-named too), 2-pad series
+        inductors / ferrites that aren't REF's own and don't end on
+        ground, and a 3-pin FET switch with source or drain on a reached
+        net. Returns (nets, the pass-through refs)."""
+        import engcalc  # noqa: PLC0415
+        from check_ratings import is_ground  # noqa: PLC0415
+        nets, todo, via = [out], [out], set()
+        while todo:
+            n = todo.pop(0)
+            for m in self.nets.get(n, []):
+                r = m["ref"]
+                if r == ref or r in via:
+                    continue
+                c = self.comps.get(r, {})
+                pins = self.comp_pins.get(r, {})
+                far = [nn for p, nn in pins.items() if p != m["pin"]]
+                if c.get("dnp"):
+                    continue
+                if len(pins) == 2 and (
+                        re.match(r"^NT\d", r)
+                        or (re.match(r"^R[A-Za-z_]*\d", r)
+                            and engcalc.parse_value(c.get("value")) == 0)
+                        or (re.match(r"^(L|FB)\d", r)
+                            and far and not is_ground(far[0])
+                            and ref not in {
+                                mm["ref"] for nn in pins.values()
+                                for mm in self.nets.get(nn, [])})):
+                    nxt = far
+                elif (re.match(r"^Q\d", r) and len(pins) == 3
+                      and _FET_SD_RE.match(pin_name(self.nets, r,
+                                                    m["pin"], n))):
+                    nxt = [nn for p, nn in pins.items()
+                           if p != m["pin"] and _FET_SD_RE.match(
+                               pin_name(self.nets, r, p, nn))]
+                else:
+                    continue
+                via.add(r)
+                for nn in nxt:
+                    if nn and nn not in nets and not is_ground(nn):
+                        nets.append(nn)
+                        todo.append(nn)
+        return nets, via
+
+    def rail_load(self, ref: str, out: str, given: bool = True) -> dict:
+        """netlist_audit's sum of what hangs on OUT and the nets its
+        current reaches (rail_reach), the stated loads first, and whether
+        it is full: every part on them counted but the converter, its
+        inductor, the pass-through parts and parts that draw nothing (DNP,
+        R / C / test point / hole / fiducial, a diode with every pad on
+        the rail or ground, an ESD / TVS part). `uncounted` names the
+        rest."""
+        import netlist_audit as na  # noqa: PLC0415
+        from check_ratings import is_ground  # noqa: PLC0415
+        reach, via = self.rail_reach(ref, out)
+        ld = {"peak": 0.0, "cont": 0.0, "known": [], "unknown": [],
+              "rows": [], "refs": []}
+        counted = {ref} | via
+        for n in reach:
+            sub = na._sl_rail_load(n, self.nets, self.comps, self.comp_pins,
+                                   self.table, self.rails, set(counted),
+                                   given=self.given if given else None)
+            for k in ld:
+                ld[k] += sub[k]
+            counted |= set(sub["refs"])
+            counted |= {u.split(" (")[0] for u in sub["unknown"]}
+        reach = list(dict.fromkeys(
+            reach + [x for n in reach for x in na._zero_ohm_reach(
+                n, self.nets, self.comps, self.comp_pins)]))
+        counted = set(ld["refs"]) | {ref} | via
+        unc = []
+        for n in reach:
+            for m in self.nets.get(n, []):
+                r = m["ref"]
+                c = self.comps.get(r, {})
+                pins = self.comp_pins.get(r, {})
+                if (r in counted or c.get("dnp") or _NO_LOAD_RE.match(r)
+                        or (len(pins) == 2 and _NO_LOAD_2PAD_RE.match(r))
+                        or _ESD_RE.search(str(c.get("value") or ""))):
+                    continue
+                if re.match(r"^D\d", r) and all(
+                        nn in reach or is_ground(nn) for nn in pins.values()):
+                    continue
+                if (re.match(r"^L\d", r) and ref in {
+                        mm["ref"] for nn in pins.values()
+                        for mm in self.nets.get(nn, [])}):
+                    continue    # the converter's own inductor
+                counted.add(r)
+                unc.append(f"{r} ({c.get('value')})")
+        unk = [u for u in ld["unknown"] if u not in unc]
+        ld["uncounted"] = unc + unk
+        ld["full"] = not ld["uncounted"]
+        return ld
+
+
+def conduction_w(r_on, amps: float, r_on_max: bool) -> float:
+    """A buck's conduction loss at AMPS out: I^2 x the larger of the two
+    switches' on-resistance (D x Rhs + (1 - D) x Rls never exceeds it),
+    x RDS_HOT_FACTOR unless the figure is already a maximum. Switching
+    loss is left out (module doc)."""
+    r = max(float(x) for x in (r_on if isinstance(r_on, list) else [r_on]))
+    return amps ** 2 * r * (1.0 if r_on_max else RDS_HOT_FACTOR)
+
+
+def judge_stated(bg, ref: str, row: dict, pkg: dict, ctx: NetCtx,
+                 air: float):
+    """(violations, facts or None, candidate update) for a no-pad switcher
+    from a stated load (module doc): the rail's summed loads, else its
+    datasheet current limit as a ceiling. Facts None: still a candidate,
+    with the update's reason and detail."""
+    fp = bg.footprints[ref]
+    part = fp.get("value") or ref
+    theta = float(pkg["theta_ja_c_w"])
+    tj_max = float(row["tj_max_c"])
+    r_on = pkg.get("r_on_ohm", row.get("r_on_ohm"))
+    is_max = bool(pkg.get("r_on_max", row.get("r_on_max")))
+    boost = row.get("topology") == "boost"
+    out = (None if boost else
+           output_rail(ref, ctx.nets, ctx.comps, ctx.comp_pins))
+    if row.get("no_loss_model"):
+        return [], None, {"why": " ".join(str(row["no_loss_model"]).split())}
+    if r_on is None:
+        return [], None, {"why": "its thermal_parts.yaml row gives no "
+                          "on-resistance (r_on_ohm), so no buck loss model "
+                          "turns a load into heat"}
+    base = {"ref": ref, "part": part, "inferred": True, "rail": out,
+            "package": pkg.get("name", ""), "theta_ja_datasheet_cw": theta,
+            "tj_max_c": tj_max, "air_c": air, "r_on_ohm": r_on,
+            "rds_hot_factor": 1.0 if is_max else RDS_HOT_FACTOR,
+            "source": row["source"]}
+    if boost:
+        return judge_limit(row, pkg, base, r_on, is_max, air, (
+            "a boost's switch current isn't its load current (its "
+            "inductor's far side is its input), so no rail sum bounds it"))
+    if out is None:
+        pins = ctx.comp_pins.get(ref, {})
+        if not any(pin_name(ctx.nets, ref, p, n) for p, n in pins.items()):
+            return [], None, {"why": "no output rail found: its pads carry "
+                              "no pin names, so its SW or VOUT pin can't "
+                              "be told"}
+        return [], None, {"why": "no output rail found (no VOUT/VOS/OUT "
+                          "pin, no SW pin to an inductor but to ground)"}
+    base["rail"] = out
+    ld = ctx.rail_load(ref, out)
+    p_cont = conduction_w(r_on, ld["cont"], is_max)
+    tj_cont = air + p_cont * theta
+    if ld["cont"] and tj_cont > tj_max:
+        facts = dict(base, load_source="rail_sum",
+                     load_a=checklib.rnd(ld["cont"]),
+                     power_w=checklib.rnd(p_cont), tj_c=checklib.rnd(tj_cont),
+                     loads=ld["known"], full=ld["full"], advisory=True)
+        (cx, cy), side, _, _ = part_region(bg, ref)
+        msg = (f"{ref} ({part}) feeds '{out}', whose loads draw "
+               f"{ld['cont'] * 1000:.3g} mA ({', '.join(ld['known'])}): "
+               f"{p_cont:.3g} W of conduction loss at its "
+               f"{max(r_on if isinstance(r_on, list) else [r_on]) * 1000:g}"
+               f" mOhm switch{'' if is_max else f' x{RDS_HOT_FACTOR:g} hot'},"
+               f" which at {theta:g} C/W puts the junction at "
+               f"{tj_cont:.0f} C from {air:g} C air, past its {tj_max:g} C; "
+               "switching loss adds to it. Use a part with lower "
+               "on-resistance or a better package, or split the rail - "
+               f"inferred from reference/thermal_parts.yaml "
+               f"({row['source'].split(':')[0]})")
+        v = violation(SCRIPT, "warning", (cx, cy), side, out, [ref], msg,
+                      SCRIPT, kind="thermal_stated_load", inferred=True,
+                      power_w=checklib.rnd(p_cont), tj_c=checklib.rnd(tj_cont))
+        return [v], facts, {}
+    p_peak = conduction_w(r_on, ld["peak"], is_max)
+    tj_peak = air + p_peak * theta
+    if ld["full"] and ld["peak"]:
+        return [], dict(base, load_source="rail_sum",
+                        load_a=checklib.rnd(ld["peak"]),
+                        power_w=checklib.rnd(p_peak),
+                        tj_c=checklib.rnd(tj_peak), loads=ld["known"],
+                        full=True), {}
+    unc = ld["uncounted"] or ["no load the constraints or a row states"]
+    loads_why = (f"the loads on '{out}' can't all be counted "
+                 f"({', '.join(unc[:4])}{', ...' if len(unc) > 4 else ''})")
+    return judge_limit(row, pkg, base, r_on, is_max, air, loads_why)
+
+
+def judge_limit(row, pkg, base, r_on, is_max, air, loads_why):
+    """judge_stated's last source: the datasheet current limit as a
+    ceiling on the load (module doc). A limit the datasheet gives only as
+    typical or minimum (i_limit_kind) can't clear a part, only flag it."""
+    theta = base["theta_ja_datasheet_cw"]
+    tj_max = base["tj_max_c"]
+    lim = pkg.get("i_limit_a", row.get("i_limit_a"))
+    kind = pkg.get("i_limit_kind", row.get("i_limit_kind"))
+    if lim is None:
+        return [], None, {"why": loads_why + ", and its row gives no "
+                          "current limit (i_limit_a) to bound them"}
+    lim = float(lim)
+    p_lim = conduction_w(r_on, lim, is_max)
+    tj_lim = air + p_lim * theta
+    nums = dict(load_source="current_limit", i_limit_a=lim,
+                power_at_limit_w=checklib.rnd(p_lim),
+                tj_at_limit_c=checklib.rnd(tj_lim))
+    if kind:
+        nums["i_limit_kind"] = kind
+    said = (f"{kind}, the datasheet gives no maximum" if kind
+            else "datasheet max")
+    if tj_lim <= tj_max and not kind:
+        return [], dict(base, **nums, screen=True, advisory=True), {}
+    if tj_lim <= tj_max:
+        return [], None, dict(nums, why=(
+            f"{loads_why}; at its {lim:g} A current limit ({said}) it "
+            f"would lose {p_lim:.3g} W and reach {tj_lim:.0f} C, under its "
+            f"{tj_max:g} C, but a {kind} limit isn't a ceiling on the "
+            "current, so it can't clear the part"))
+    return [], None, dict(nums, reason="over_at_limit", why=(
+        f"{loads_why}; at its {lim:g} A current limit ({said}) it "
+        f"would lose {p_lim:.3g} W and reach {tj_lim:.0f} C, past its "
+        f"{tj_max:g} C, so the limit doesn't bound it (a screen, not a "
+        "finding)"))
+
+
+def judge_ldo(ref: str, fp: dict, ctx: NetCtx, air: float):
+    """(facts or None, reason, detail) for an LDO source_limits.yaml gives
+    a theta_ja: (Vin - Vout) x I from the rails and the loads it can
+    count, stated loads first (module doc)."""
+    import netlist_audit as na  # noqa: PLC0415
+    from check_ratings import reg_out_volts  # noqa: PLC0415
+    comp = ctx.comps.get(ref, {})
+    reg = na._sl_row(ctx.table["regulators"], comp)
+    if reg is None:
+        return None, "ldo_heat", "no source_limits.yaml regulator row"
+    pins = ctx.comp_pins.get(ref, {})
+
+    def side(key):
+        return sorted({n for p, n in pins.items() if re.search(
+            reg[key], pin_name(ctx.nets, ref, p, n), re.I)})
+    ins, outs = side("in"), side("out")
+    val = str(comp.get("value") or "")
+    vout = (ctx.rails.get(outs[0], reg_out_volts(val)) if outs
+            else reg_out_volts(val))
+    vin = next((ctx.rails[n] for n in ins if n in ctx.rails), None)
+    if not any(pin_name(ctx.nets, ref, p, n) for p, n in pins.items()):
+        return None, "ldo_no_vin", (
+            "its pads carry no pin names, so neither its input nor its "
+            "output can be told")
+    if vin is None:
+        return None, "ldo_no_vin", (
+            f"its input ({', '.join(ins) or 'no input pin found'}) has no "
+            "volts by name or constraints voltages")
+    if not outs or vout is None:
+        return None, "ldo_no_vout", (
+            f"its output ({', '.join(outs) or 'no output pin found'}) has "
+            "no volts by name, constraints voltages or part number")
+    ld = ctx.rail_load(ref, outs[0])
+    if not ld["cont"]:
+        unc = ld["uncounted"] or ["nothing with a current"]
+        return None, "ldo_no_load", (
+            f"no load on '{outs[0]}' has a stated current or a row "
+            f"({', '.join(unc[:4])}{', ...' if len(unc) > 4 else ''})")
+    p = max(0.0, vin - vout) * ld["cont"]
+    theta = float(reg["theta_ja"])
+    tj = air + p * theta
+    # netlist_audit judges it from 25 C and the rows alone: over here only
+    # when stated loads or warmer air put it over, it fires here instead
+    ld0 = ctx.rail_load(ref, outs[0], given=False)
+    tj0 = 25.0 + max(0.0, vin - vout) * ld0["cont"] * theta
+    tjm = float(reg["tj_max"]) if reg.get("tj_max") is not None else None
+    over_here = tjm is not None and tj > tjm and not tj0 > tjm
+    return {"over_here": over_here, "ref": ref, "part": comp.get("value") or ref, "inferred": True,
+            "kind": "ldo", "rail": outs[0], "vin_v": vin, "vout_v": vout,
+            "load_a": checklib.rnd(ld["cont"]), "loads": ld["known"],
+            "full": ld["full"], "power_w": checklib.rnd(p),
+            "theta_ja_datasheet_cw": theta, "tj_c": checklib.rnd(tj),
+            "tj_max_c": (float(reg["tj_max"]) if reg.get("tj_max")
+                         is not None else None),
+            "air_c": air, "judged_by": ("check_thermal" if over_here else
+                                        "netlist_audit ldo_heat"),
+            "source": reg.get("source", "")}, "", ""
+
+
+def screen_power_ics(bg: geom.BoardGeom, listed: set, air_c: float | None,
+                     cons: dict | None = None):
+    """(violations, checked facts, candidates) for the power ICs no thermal
+    entry names (module doc). A row with an exposed-pad package is screened
+    by check_inferred; every other power IC becomes a candidate with its
+    reason: no_row, no_package_theta, no_load / over_at_limit (no exposed
+    pad, no load stated that judges it), no_heatsink_net, or
+    ldo_no_vin / ldo_no_vout / ldo_no_load / ldo_heat (an LDO whose
+    (Vin - Vout) x I can't be worked out)."""
+    rows, rules = thermal_rows(), candidate_rules()
+    air = INFERRED_AIR_C if air_c is None else air_c
+    violations, checked, candidates = [], [], []
+    ctx = None
+    for ref in sorted(bg.footprints):
+        fp = bg.footprints[ref]
+        if ref in listed or not bg.pads_of(ref=ref):
+            continue
+        row = thermal_row(fp, rows)
+        rule = None if row else candidate_rule(fp, rules)
+        if row is None and rule is None:
+            continue
+        cand = {"ref": ref, "part": fp.get("value") or ref}
+        if row is None:
+            if rule.get("ldo_theta") is not None:
+                ctx = ctx or NetCtx(bg, cons or {})
+                facts, reason, why = judge_ldo(ref, fp, ctx, air)
+                if facts is not None:
+                    if facts.pop("over_here"):
+                        violations.append(ldo_violation(bg, facts))
+                    checked.append(facts)
+                    continue
+                candidates.append(dict(
+                    cand, reason=reason,
+                    detail=f"{why}, so (Vin - Vout) x I can't be worked "
+                           "out (source_limits.yaml theta_ja "
+                           f"{float(rule['ldo_theta']):g} C/W)"))
+                continue
+            cand.update(reason="no_row", seen_in=rule["where"])
+            if rule.get("ldo"):
+                cand["reason"] = "no_package_theta"
+                cand["detail"] = ("its source_limits.yaml LDO row gives no "
+                                  "theta_ja, so neither check can judge its "
+                                  "heat")
+            else:
+                cand["detail"] = REASON_TEXT["no_row"]
+        else:
+            pkg, why = row_package(fp, row)
+            if pkg is None:
+                cand.update(reason="no_package_theta", detail=why)
+            elif pkg.get("exposed_pad"):
+                if heatsink_net(bg, ref) is None:
+                    cand.update(reason="no_heatsink_net",
+                                package=pkg.get("name", ""),
+                                detail=REASON_TEXT["no_heatsink_net"])
+                else:
+                    vs, facts = check_inferred(bg, ref, row, air_c, pkg)
+                    violations.extend(vs)
+                    checked.append(facts)
+                    continue
+            else:
+                theta = float(pkg["theta_ja_c_w"])
+                upd = {}
+                if "tj_max_c" in row:
+                    ctx = ctx or NetCtx(bg, cons or {})
+                    vs, facts, upd = judge_stated(bg, ref, row, pkg, ctx, air)
+                    if facts is not None:
+                        violations.extend(vs)
+                        checked.append(facts)
+                        continue
+                cand.update(reason="no_load", package=pkg.get("name", ""),
+                            theta_ja_datasheet_cw=theta)
+                if "tj_max_c" in row:
+                    tj = float(row["tj_max_c"])
+                    pmax = screen_ceiling_w(tj, theta, air)
+                    cand.update(tj_max_c=tj,
+                                p_max_screen_w=checklib.rnd(pmax),
+                                advisory=True,
+                                detail=REASON_TEXT["no_load"].format(
+                                    pkg=pkg.get("name") or "leaded",
+                                    theta=theta, tj=tj, pmax=pmax, air=air))
+                    why = upd.pop("why", "")
+                    cand.update(upd)
+                    if why:
+                        cand["detail"] = (why if cand["reason"] ==
+                                          "over_at_limit" else
+                                          f"{why}; {cand['detail']}")
+                else:
+                    cand["detail"] = (f"a {pkg.get('name') or 'leaded'} "
+                                      "package with no exposed pad and no "
+                                      "load stated")
+        cand["not_judged"] = (f"{ref} ({cand['part']}): {cand['reason']}: "
+                              f"{cand['detail']}; give it a thermal entry "
+                              "with its loss to judge it")
+        candidates.append(cand)
+    return violations, checked, candidates
 
 
 def run(argv=None):
     ap = argparse.ArgumentParser(
         description="Dissipation vs copper heatsink area (theta_JA screen).")
     ap.add_argument("--pcb", required=True, help="path to .kicad_pcb")
-    ap.add_argument("--constraints", required=True,
-                    help="constraints.json with a thermal list")
+    ap.add_argument("--constraints",
+                    help="constraints.json with a thermal list; without it "
+                         "only the known power ICs are screened")
     ap.add_argument("--out", help="write JSON report here instead of stdout")
     args = ap.parse_args(argv)
 
-    cons = checklib.load_json(args.constraints, "constraints")
-    bg = geom.load_board(Path(args.pcb))
-    bg.assert_fresh()
+    cons = (checklib.load_json(args.constraints, "constraints")
+            if args.constraints else {})
+    # unfilled zones: judged on a refilled scratch copy, or (kicad-cli can't
+    # refill) as committed with findings on their nets cut to warnings
+    bg, fill = geom.fresh_board(Path(args.pcb))
 
     violations: list[dict] = []
     checked: list[dict] = []
@@ -1055,18 +1958,31 @@ def run(argv=None):
     if "enclosure" in cons:
         heat = sum(float(e.get("power_w", 0) or 0) for e in entries)
         air_c, extra["enclosure"], vs = enclosure_air(
-            cons["enclosure"], heat, Path(args.constraints).resolve().parent)
+            cons["enclosure"], heat,
+            Path(args.constraints or args.pcb).resolve().parent)
         violations.extend(vs)
     elif air_c is not None:
         air_c = float(air_c)
+    not_judged: list[str] = []
     for entry in entries:
         vs, facts = check_part(bg, entry, air_c)
         violations.extend(vs)
+        not_judged.extend(facts.pop("not_judged", []))
         checked.append(facts)
+
+    # a known power IC nobody gave a thermal entry: its datasheet's board;
+    # one it can't judge goes into candidates with what's missing
+    listed = {e.get("ref") for e in entries}
+    vs, inferred, candidates = screen_power_ics(bg, listed, air_c, cons)
+    violations.extend(vs)
+    checked.extend(inferred)
+    not_judged.extend(c.pop("not_judged") for c in candidates
+                      if "not_judged" in c)
+    if candidates:
+        extra["candidates"] = candidates
 
     # a pad-up part nobody gave a thermal entry: nothing says how its slug
     # is cooled
-    listed = {e.get("ref") for e in entries}
     for ref in sorted(bg.footprints):
         if ref in listed:
             continue
@@ -1090,10 +2006,17 @@ def run(argv=None):
     if ripple:
         extra["ripple"] = ripple
 
+    extra_fill = checklib.zone_fill_facts(violations, fill)
     payload = checklib.report(
         SCRIPT, args.pcb, violations, checked=checked,
         nothing_to_judge=None if checked or ripple else
-        "no thermal or ripple entries in constraints", **extra)
+        "no thermal or ripple entries in constraints, and no power IC "
+        "reference/thermal_parts.yaml knows" if not candidates else
+        f"no thermal or ripple entries in constraints, and none of the "
+        f"{len(candidates)} power IC(s) it found can be judged without one: "
+        "candidates says what each lacks",
+        not_judged=not_judged + extra_fill.pop("not_judged", []), **extra,
+        **extra_fill)
     return payload, args.out
 
 

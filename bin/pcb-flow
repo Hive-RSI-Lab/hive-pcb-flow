@@ -8,6 +8,8 @@
 #   pcb-flow check            check_env: every tool the pipeline needs
 #   pcb-flow test [args]      the scripts' unit tests and the workaround probes,
 #                         no KiCad runs of whole boards (the per-PR test)
+#   pcb-flow lint [args]      ruff on scripts, bin and tests with ruff.toml's rules
+#                         (CI runs it before the suite)
 #   pcb-flow test-slow [args] the tests test leaves out as slow (tests/conftest.py
 #                         SLOW): live toolchain, whole fixture boards
 #   pcb-flow test-em [args]   the long full-wave solves, `em` (tests/conftest.py EM),
@@ -24,6 +26,13 @@
 #                         pcb-flow's planted faults (the score; docs/score.md)
 #   pcb-flow pin BOARD --from CLONE --commit SHA
 #                         refresh a pinned board (bin/pin.py)
+#   pcb-flow frozen CMD [args]  run `pcb-flow CMD` (test, check-all, score...)
+#                         on a copy of the checkout as it is now, edits and
+#                         untracked files included, so a run that waits in the
+#                         heavy queue judges the tree it was asked about
+#                         (bin/frozen.py); `frozen -- CMD` runs any command there
+#                         `frozen --root DIR ...` freezes DIR (another checkout,
+#                         an old commit's worktree) instead of this one
 #   pcb-flow publish <dir>    put a self-contained copy at <dir>/hwde (a warden
 #                         runs it into the Hive's tools folder, so a check
 #                         sandbox, which mounts only /work and /hive/tools,
@@ -33,6 +42,17 @@
 #                         follows main at every merge) whenever it can see
 #                         it and both pin the same requirements.lock, so
 #                         only a lock change needs a new publish.
+#   pcb-flow usage-estimate [--json]  the usage a board job posts before its first
+#                         design step: each step's planned model and what past
+#                         board jobs here spent on it, "no data yet" for a step
+#                         none reached (bin/usage_estimate.py; stdlib, no venv)
+#   pcb-flow connectors [--phase P] [--json]  the Hive connectors (accounts,
+#                         channels) each board step needs; a run asks for one
+#                         only when it reaches that step (bin/connectors.py;
+#                         stdlib, no venv)
+#   pcb-flow fpfix --lib DIR.pretty | --pcb BOARD  repair footprints (courtyard,
+#                         attr, body text...); it lives in scripts/lib/fpfix.py,
+#                         since other scripts import it as fpfix
 #   pcb-flow <script> [args]  run scripts/<script>.py with the venv python
 #                         (or the published copy's own)
 #
@@ -45,8 +65,10 @@
 #
 # Nothing here installs anything outside HOME but publish's <dir>: KiCad and
 # freerouting are the Hive's (in its shared tools folder, put there through a
-# warden) or, with none, `pcb-flow tools` fetches them into HOME; the venv is built from requirements.lock with the Hive's uv on
-# first use, and the knowledge records' source PDFs are fetched from upstream
+# warden) or, with none, `pcb-flow tools` fetches them into HOME, with an Xvfb
+# when the system has none; the venv is built from requirements.lock with uv
+# (the Hive's, or a pinned one fetched into HOME) on first use, and the
+# knowledge records' source PDFs are fetched from upstream
 # (bin/sources.py). A published copy carries its own Python 3.14 with the
 # packages installed in it, and its own PDFs, and uses those instead.
 set -e
@@ -70,10 +92,19 @@ pub=${HWDE_PUBLISHED:-$here}
 tools=${HIVE_TOOLS:-/hive/tools}
 state=${HWDE_HOME:-$HOME/.cache/hwde}
 venv=${HWDE_VENV:-$state/venv}
+# uv: on PATH, in the shared tools folder, or the pinned one `pcb-flow tools`
+# puts in $state/tools, fetched here the first time it is needed.
 finduv() {
 	uv=$(command -v uv || true)
-	[ -z "$uv" ] && [ -x "$tools/uv/bin/uv" ] && uv=$tools/uv/bin/uv
-	[ -n "$uv" ] || { echo "pcb-flow: needs uv (hive agent install --tool uv)" >&2; exit 127; }
+	for u in "$tools/uv/bin/uv" ${HWDE_TOOLS_DIR:+"$HWDE_TOOLS_DIR/uv/bin/uv"} "$state/tools/uv/bin/uv"; do
+		[ -z "$uv" ] && [ -x "$u" ] && uv=$u
+	done
+	if [ -z "$uv" ]; then
+		echo "pcb-flow: no uv on PATH: fetching the pinned one into $state/tools" >&2
+		python3 "$here/bin/tools.py" --only uv "$state/tools" >&2 || true
+		[ -x "$state/tools/uv/bin/uv" ] && uv=$state/tools/uv/bin/uv
+	fi
+	[ -n "$uv" ] || { echo "pcb-flow: needs uv: run \`pcb-flow tools\` or put uv on PATH" >&2; exit 127; }
 }
 
 # pin copies files with git: no KiCad, no venv.
@@ -81,11 +112,30 @@ if [ "${1:-}" = pin ]; then
 	shift
 	exec python3 "$here/bin/pin.py" "$@"
 fi
-# tools fetches KiCad, freerouting and KiCadRoutingTools into $state/tools
-# (no root, no venv; stdlib python): for a Hive with no shared tools folder.
+# frozen copies the checkout to $TMPDIR and runs the command there (stdlib
+# python, before the venv): the copy is taken now, not when the heavy queue
+# lets the run start.
+if [ "${1:-}" = frozen ]; then
+	shift
+	exec python3 "$here/bin/frozen.py" "$@"
+fi
+# tools fetches KiCad, freerouting and KiCadRoutingTools into $state/tools,
+# with Java, uv and an Xvfb when the system has none (no root, no venv; stdlib
+# python): for a Hive with no shared tools folder.
 if [ "${1:-}" = tools ]; then
 	shift
 	exec python3 "$here/bin/tools.py" "$@"
+fi
+# usage-estimate reads the run log and the boards' state.json (stdlib python, no
+# venv): a board job posts it before any tool is fetched.
+if [ "${1:-}" = usage-estimate ]; then
+	shift
+	exec python3 "$here/bin/usage_estimate.py" "$@"
+fi
+# connectors prints reference/step-connectors.json (stdlib python, no venv).
+if [ "${1:-}" = connectors ]; then
+	shift
+	exec python3 "$here/bin/connectors.py" "$@"
 fi
 # The score measures pcb-flow as it is, not as its shims patch it: every shim is
 # off for it and for the gates it runs.
@@ -104,7 +154,7 @@ if [ "${1:-}" = publish ]; then
 	rm -rf "$new"
 	trap 'rm -rf "$new"' EXIT
 	mkdir -p "$new"
-	(cd "$here" && tar cf - bin docs agents scripts reference requirements.lock module.json LICENSE NOTICE README.md) | (cd "$new" && tar xf -)
+	(cd "$here" && tar cf - --exclude=eng/tests bin docs agents eng scripts reference requirements.lock ruff.toml module.json LICENSE NOTICE README.md) | (cd "$new" && tar xf -)
 	"$uv" python install -q --install-dir "$new/python" --no-bin 3.14 >&2
 	find "$new/python" -maxdepth 1 -type l -exec rm {} + # absolute links to $new
 	py=$(ls -d "$new"/python/cpython-3.14.*/bin/python3.14 | sort -V | tail -n 1)
@@ -206,10 +256,27 @@ export HWDE_KNOWLEDGE_SOURCES HWDE_BOARDS_ROOT HWDE_HOUSE_STYLE
 [ -n "${HWDE_PDF_MATERIAL_BUILDER:-}" ] && export HWDE_PDF_MATERIAL_BUILDER
 [ -n "${HWDE_DIAGRAM_MAKER:-}" ] && export HWDE_DIAGRAM_MAKER
 # KiCad's SWIG paths need an X display: with none, a script runs under its own
-# Xvfb (xvfb-run), gone when the script ends. GLX stays off: H0's Xvfb crashes
-# loading it through the NVIDIA EGL libraries, and KiCad doesn't need it here.
+# Xvfb (bin/xvfb-private), gone when the script ends. Not `xvfb-run -a` (#1037):
+# runs that start together pick the same display, and one that loses 10 times
+# runs its script on another run's server ("Authorization required").
+# GLX stays off: H0's Xvfb crashes loading it through the NVIDIA EGL
+# libraries, and KiCad doesn't need it here.
+# -noreset (#898): an X server resets when its last client disconnects, and wx
+# probes the display and reconnects; a connect that lands in the reset fails
+# with "wxEntryStart failed", about 1 start in 8 with many at once on a busy box.
+# With no system Xvfb, the one `pcb-flow tools` fetched (Debian 12's, unpacked
+# into HOME with its libraries and keymaps) goes on PATH for xvfb-private.
+if ! { command -v Xvfb && command -v xauth; } >/dev/null 2>&1; then
+	for x in "$HWDE_TOOLS_DIR/xvfb/bin" "$state/tools/xvfb/bin"; do
+		if [ -x "$x/Xvfb" ]; then
+			PATH=$x:$PATH
+			export PATH
+			break
+		fi
+	done
+fi
 xvfb=
-[ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1 && xvfb=1
+[ -z "${DISPLAY:-}" ] && command -v Xvfb >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1 && xvfb=1
 # A heavy command (a pytest suite, the router, whole-board gates) runs under
 # `hive heavy`, which runs one heavy command at a time on the machine: on
 # 10-28 ten pcb-flow suites and freerouting at once took a 20-core load to 137.
@@ -222,7 +289,7 @@ lease() {
 		hive heavy </dev/null 2>&1 | grep -q '^usage: hive heavy'
 }
 x() {
-	[ -n "$xvfb" ] && set -- xvfb-run -a -s "-extension GLX" "$@"
+	[ -n "$xvfb" ] && set -- "$here/bin/xvfb-private" -extension GLX -noreset -- "$@"
 	if lease; then
 		export HWDE_HEAVY_HELD=1
 		exec hive heavy --what "$heavy" --patience 10m -- "$@"
@@ -280,6 +347,8 @@ test | test-slow | test-em | test-smoke)
 	# slowest tests. test-slow runs the `slow` ones it leaves out, test-em the
 	# long full-wave solves (`em`, also `slow`), test-smoke the `smoke` ones:
 	# whole flows on a live KiCad, which CI runs on every PR and daily.
+	# A published copy that can't see its module has no tests/ to run.
+	[ -d "$here/tests" ] || { echo "pcb-flow $1: $here has no tests/ (a published copy carries none): run it from the installed module, or give the copy its module in \$HIVE_MODULES" >&2; exit 2; }
 	marks="not smoke and not net and not slow"
 	[ "$1" = test-slow ] && marks="slow and not em and not smoke and not net"
 	[ "$1" = test-em ] && marks="em and not smoke and not net"
@@ -305,6 +374,19 @@ test | test-slow | test-em | test-smoke)
 		"$py" -m pytest -m "$marks" --basetemp="$scratch/pytest" \
 		--durations=15 "$@"
 	;;
+lint)
+	# ruff is pinned in requirements.lock; a published copy built before the pin
+	# has none until the next publish.
+	shift
+	"$py" -c 'import ruff' 2>/dev/null || { echo "pcb-flow lint: ruff is not in $py's packages (a copy published before #1149: publish again)" >&2; exit 1; }
+	cd "$here"
+	# A published copy carries no tests/ (publish doesn't ship them): lint the
+	# code it does carry rather than fail on the missing folder.
+	dirs="scripts bin"
+	[ -d eng ] && dirs="eng $dirs"
+	[ -d tests ] && dirs="$dirs tests"
+	exec "$py" -m ruff check "$@" $dirs
+	;;
 check-all)
 	shift
 	export HWDE_BIN="$here/bin/pcb-flow" HWDE_STATE="$state"
@@ -326,14 +408,24 @@ check)
 	x "$py" "$here/scripts/check_env.py" "$@"
 	;;
 "" | -h | --help)
-	sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+	# the header up to its second bare '#' line, so a new usage line can't
+	# fall off the end of a fixed range (it did twice: #894, #1417)
+	awk 'NR==1{next} /^#$/{if(++n==2)exit} {print}' "$0" | sed 's/^# \{0,1\}//'
 	;;
 *)
 	s=${1%.py}
 	shift
+	# Tools that live in scripts/lib, where other scripts import them by the
+	# same name (a scripts/fpfix.py would shadow lib's fpfix for a script that
+	# puts scripts/ ahead of lib/), so `pcb-flow fpfix`, which the courtyard,
+	# attr and CPL checks tell the user to run, runs lib's main() (#895).
+	lib_tools="fpfix"
+	case " $lib_tools " in
+	*" $s "*) x "$py" "$here/scripts/lib/$s.py" "$@" ;;
+	esac
 	# The scripts that run KiCad over a whole board, the router or a sim.
 	case $s in
-	route_auto | route_critical | route_escape | route_tune | place_anneal | gate | verify_all | bench | render | sim_run | sim_si | sim_solve | fab_export)
+	route_auto | route_critical | route_escape | route_tune | place_anneal | part_repair | gate | verify_all | bench | render | sim_run | sim_si | sim_solve | sim_blocks | fab_export)
 		heavy="pcb-flow $s" ;;
 	esac
 	x "$py" "$here/scripts/$s.py" "$@"

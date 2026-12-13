@@ -55,15 +55,44 @@ def _warnings(payload):
     return found
 
 
-def _answers(payload, *, before, after, warnings):
-    f = payload["facts"]
-    assert f["unconnected_before"] == before
-    assert f["unconnected_after"] == after
-    assert f["errors_after"] == {}
+# What the maze does on each fixture with --no-rip-board: the status counts of
+# each pass, then the answers. Exact, so a route lost fails as well as one
+# gained; test_maze_record_fails_on_a_lost_route keeps it so.
+MAZES = {
+    "tfbga54_0.8": dict(
+        passes=[{"routed": 54}], before=54, after=0,
+        warnings={"track_dangling": 31, "lib_footprint_issues": 2,
+                  "silk_over_copper": 2}),
+    "wlcsp49_0.4": dict(
+        passes=[{"routed": 45, "failed": 4}, {"routed": 1, "failed": 3},
+                {"failed": 3}],
+        before=49, after=3,
+        warnings={"track_dangling": 15, "silk_over_copper": 15,
+                  "lib_footprint_issues": 2}),
+    "fbga153_0.5": dict(
+        passes=[{"routed": 109, "failed": 44}, {"routed": 2, "failed": 42},
+                {"failed": 42}],
+        before=153, after=42,
+        warnings={"track_dangling": 106, "lib_footprint_issues": 2,
+                  "silk_over_copper": 2}),
+}
+
+
+def _kicad_version():
     ver = subprocess.run([str(env.find_kicad_cli()), "version"],
                          capture_output=True, text=True).stdout
-    if re.match(r"\d+\.\d+\.\d+", ver).group(0) == RECORDED:
-        assert _warnings(payload) == warnings
+    return re.match(r"\d+\.\d+\.\d+", ver).group(0)
+
+
+def _answers(payload, case, kicad):
+    """Assert the payload matches MAZES[case]; warnings only on RECORDED."""
+    want, f = MAZES[case], payload["facts"]
+    assert [p["by_status"] for p in f["passes"]] == want["passes"]
+    assert f["unconnected_before"] == want["before"]
+    assert f["unconnected_after"] == want["after"]
+    assert f["errors_after"] == {}
+    if kicad == RECORDED:
+        assert _warnings(payload) == want["warnings"]
 
 
 @pytest.mark.parametrize("case,nets", [
@@ -78,40 +107,62 @@ def test_live_fixture_starts_escaped_with_every_net_open(tmp_path, case, nets):
 def test_live_tfbga54_maze_finishes(tmp_path):
     _need_tools()
     payload = _maze(tmp_path, "tfbga54_0.8", "--no-rip-board")
-    assert [p["by_status"] for p in payload["facts"]["passes"]] == [{"routed": 54}]
-    _answers(payload, before=54, after=0, warnings={
-        "track_dangling": 31, "lib_footprint_issues": 2, "silk_over_copper": 2})
+    _answers(payload, "tfbga54_0.8", _kicad_version())
 
 
 @pytest.mark.smoke
-def test_live_wlcsp49_maze_stops_at_5_of_49(tmp_path):
-    """Smoke, not test-slow: 9 min on the loaded tower, one run. 89.8 % routed; pass
-    3 gains nothing, so the maze stops there. The 5 left are real work for the
-    escape or the router, not a goal. Before the maze kept its vias out of
-    their own net's SMD pads it was 41/1/0 routed and 7 left."""
+def test_live_wlcsp49_maze_stops_at_3_of_49(tmp_path):
+    """Smoke, not test-slow: 9 min on the loaded tower, one run. 93.9 % routed; pass
+    3 gains nothing, so the maze stops there. The 3 left are real work for the
+    escape or the router, not a goal. It was 42/3 routed and 4 left until
+    main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 41/3
+    and 5 left until main's routing work of 2026-11 (#1403); before the maze
+    kept its vias out of their own net's SMD pads, 41/1/0 and 7 left."""
     _need_tools()
     payload = _maze(tmp_path, "wlcsp49_0.4", "--no-rip-board")
-    assert [p["by_status"] for p in payload["facts"]["passes"]] == [
-        {"routed": 41, "failed": 8},
-        {"routed": 3, "failed": 5},
-        {"failed": 5}]
-    _answers(payload, before=49, after=5, warnings={
-        "track_dangling": 20, "silk_over_copper": 15, "lib_footprint_issues": 2})
+    _answers(payload, "wlcsp49_0.4", _kicad_version())
 
 
 @pytest.mark.smoke
-def test_live_fbga153_maze_stops_at_62_of_153(tmp_path):
-    """Smoke, not test-slow: 55 min on the loaded tower, one run. 59.5 % routed;
-    pass 3 gains nothing, so the maze stops there. The 62 left are real work for
-    the escape or the router, not a goal."""
+def test_live_fbga153_maze_stops_at_42_of_153(tmp_path):
+    """Smoke, not test-slow: 55 min on the loaded tower, one run. 72.5 % routed;
+    pass 3 gains nothing, so the maze stops there. The 42 left are real work for
+    the escape or the router, not a goal. It was 93/9 routed and 51 left until
+    main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 85/6 and
+    62 left until main's routing work of 2026-11 (#1403)."""
     _need_tools()
     payload = _maze(tmp_path, "fbga153_0.5", "--no-rip-board")
-    assert [p["by_status"] for p in payload["facts"]["passes"]] == [
-        {"routed": 85, "failed": 68},
-        {"failed": 62, "routed": 6},
-        {"failed": 62}]
-    _answers(payload, before=153, after=62, warnings={
-        "track_dangling": 122, "lib_footprint_issues": 2, "silk_over_copper": 2})
+    _answers(payload, "fbga153_0.5", _kicad_version())
+
+
+def _recorded_payload(case):
+    """A payload that is exactly MAZES[case]."""
+    want = MAZES[case]
+    return {"facts": {"passes": [{"by_status": dict(s)} for s in want["passes"]],
+                      "unconnected_before": want["before"],
+                      "unconnected_after": want["after"], "errors_after": {}},
+            "violations": [{"check": c, "severity": "warning"}
+                           for c, n in want["warnings"].items() for _ in range(n)]}
+
+
+@pytest.mark.parametrize("case", sorted(MAZES))
+def test_maze_record_fails_on_a_lost_route(case):
+    """#1403: the live maze tests are smoke, so a loosened record would go
+    unseen. The record itself passes; one route lost in pass 1, one more net
+    left at the end, or one DRC error each fail, on any KiCad."""
+    _answers(_recorded_payload(case), case, RECORDED)
+    lost = _recorded_payload(case)
+    first = lost["facts"]["passes"][0]["by_status"]
+    first["routed"] -= 1
+    first["failed"] = first.get("failed", 0) + 1
+    more_left = _recorded_payload(case)
+    more_left["facts"]["unconnected_after"] += 1
+    error = _recorded_payload(case)
+    error["facts"]["errors_after"] = {"clearance": 1}
+    for bad in (lost, more_left, error):
+        for kicad in (RECORDED, "9.0.0"):
+            with pytest.raises(AssertionError):
+                _answers(bad, case, kicad)
 
 
 def _stub_board(tracks):
@@ -148,6 +199,26 @@ def test_exit_keepouts_hold_only_other_nets_open_ends():
         ("/B", {"In1.Cu"}, [(2, 1), (3, 1)], 0.05)]
     assert rf.exit_keepouts(exits, open_nets=[], routing="/A",
                             length=1.0, half=lambda net: 0.05) == []
+
+
+def test_landing_keepouts_hold_other_open_balls_microvia_landings():
+    """#823: on the HDI copy of the polarity board the finish ran other nets
+    across the In1 landing of an unrouted 0.5 mm ball, and the ball had no
+    way down. Each open net's landing is held as its own via on its layer."""
+    sites = [("U2", "/B2_4", "In1.Cu", 0.25, 1.0, 2.0),
+             ("U2", "/B4_3", "In1.Cu", 0.25, 1.5, 2.0)]
+    items = rf.landing_keepouts(sites, ["/B2_4", "/B4_3"], routing="/B2_4")
+    assert [(i.net, set(i.layers), i.shape.coords[0], i.half, i.kind)
+            for i in items] == [("/B4_3", {"In1.Cu"}, (1.5, 2.0), 0.125, "via")]
+
+
+def test_landing_keepouts_quiet_for_own_or_finished_nets():
+    """Quiet twin: the routing net's own landing and a net no longer open
+    (its ball has its via) hold nothing."""
+    sites = [("U2", "/B2_4", "In1.Cu", 0.25, 1.0, 2.0),
+             ("U2", "/B4_3", "In1.Cu", 0.25, 1.5, 2.0)]
+    assert rf.landing_keepouts(sites, ["/B2_4"], routing="/B2_4") == []
+    assert rf.landing_keepouts(sites, [], routing="/X") == []
 
 
 def _small_grid(walls, **kw):
@@ -207,3 +278,46 @@ def test_too_close_via_names_a_route_crowding_its_own_vias():
     assert rf.too_close_via(gr, far, rules) is None
     stacked = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (1, 0, 0), (4, 1, 0)]
     assert rf.too_close_via(gr, stacked, rules) is None
+
+
+def test_through_via_route_merges_its_close_layer_changes():
+    """#1531: on a board with no HDI spans the maze took /A3_0 down a through
+    via, one In1 hop, and a second through via 0.57 mm away: a hole_to_hole
+    warning. Both layer changes now happen at the first via and the hop
+    rides the next layer; where that layer is shut along the hop, the
+    spacing check names the second via so the search goes round it."""
+    rules = SimpleNamespace(spans=[], hole_to_hole=0.25, margin=0.02)
+    # 0.1 mm cells, 0.3 mm drill: vias 0.2 mm apart are 0.1 mm hole to hole
+    hop = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (2, 0, 1), (3, 0, 1),
+           (3, 0, 0), (4, 0, 0), (4, 1, 0)]
+    gr = _small_grid((set(), set()))
+    # two layers: the hop lands back on layer 0, so no via is left at all
+    assert rf._merged(gr, hop, rules) == [
+        (0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 0), (4, 1, 0)]
+    assert rf.too_close_via(gr, hop, rules) is None
+    assert not [o for o in rf.path_to_ops(gr, hop, "N", 0.2, rules)
+                if o["op"] == "add_via"]
+    # layer 0 walled under the hop: nothing moves and the check names the
+    # second via, (3, 0) on layer 1, cell 3
+    shut = _small_grid(({2}, set()))
+    assert rf._merged(shut, hop, rules) == hop
+    assert rf.too_close_via(shut, hop, rules) == (1, 3)
+    far = [(0, 0, 0), (0, 0, 1), (4, 1, 1), (4, 1, 0)]
+    assert rf.too_close_via(shut, far, rules) is None
+
+
+def test_landing_open_nets_keep_a_failed_balls_landing_held():
+    """#823 /B2_4: the ball failed in pass 1, its landing was let go, and
+    a later re-search ran B1_3 across it. A failed net is still open."""
+    todo = [{"net": "/B2_4", "status": "failed"},
+            {"net": "/B4_3", "status": "ripped"},
+            {"net": "/B1_1"}]
+    assert rf.landing_open_nets(todo) == ["/B2_4", "/B4_3", "/B1_1"]
+
+
+def test_landing_open_nets_quiet_for_routed_or_skipped():
+    """Quiet twin: a routed net holds nothing, and a net cut by --max-conns
+    (skipped) is not this pass's to hold."""
+    todo = [{"net": "/B2_4", "status": "routed"},
+            {"net": "/B4_3", "status": "skipped"}]
+    assert rf.landing_open_nets(todo) == []

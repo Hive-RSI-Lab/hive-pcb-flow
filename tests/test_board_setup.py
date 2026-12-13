@@ -345,7 +345,9 @@ def test_dru_templates_exist_and_parse():
         p = REFERENCE / "design_rules" / f"{name}.kicad_dru"
         text = p.read_text("utf-8")
         assert text.startswith("(version 1)")
-        assert text.count("(rule ") == text.count(")\n(rule ") + 1  # each rule closes
+        lines = [ln for ln in text.splitlines() if not ln.startswith("#")]
+        opens = sum(ln.startswith("(rule ") for ln in lines)
+        assert opens and opens == lines.count(")")  # each rule closes
         assert "track_width" in text and "clearance" in text
 
 
@@ -584,6 +586,10 @@ def test_parse_netlist_custom_fields(tmp_path):
     by_ref = {c["ref"]: c for c in comps}
     assert by_ref["R1"]["fields"] == {"LCSC": "C25804"}  # natives excluded
     assert by_ref["C1"]["fields"] == {}
+    # #1357: the two natives KiCad's parity compares come back on their
+    # own; a netlist without them gives {} (leave the footprint's alone)
+    assert by_ref["R1"]["natives"] == {"Datasheet": "url"}
+    assert by_ref["C1"]["natives"] == {}
 
 
 def test_parse_netlist_dnp_and_exclude_from_bom(tmp_path):
@@ -1235,6 +1241,48 @@ def test_board_init_lcsc_fields_and_inplace_schematic(cli, usbbuck4_net, tmp_pat
 
 
 @pytest.mark.smoke
+def test_board_init_takes_the_symbol_description(cli, usbbuck4_net, tmp_path):
+    """#1357, initial build: a project footprint that carries its own
+    Description and Datasheet (C_0603 here) must take the symbol's (empty
+    on the golden board), or
+    KiCad 10.0.6's parity warns footprint_symbol_field_mismatch on all
+    eight caps. The quiet twin is test_board_init_end_to_end: the stock
+    library, parity clean as before."""
+    import env
+    bp = env.find_kicad_python(cli)
+    stock = (bp.parents[1] / "share" / "kicad" / "footprints"
+             / "Capacitor_SMD.pretty" / "C_0603_1608Metric.kicad_mod"
+             if bp else None)
+    if stock is None or not stock.is_file():
+        pytest.skip("KiCad's stock footprint library not installed")
+    lib = tmp_path / "fp" / "Capacitor_SMD.pretty"
+    lib.mkdir(parents=True)
+    text = stock.read_text("utf-8").rstrip()
+    assert text.endswith(")")
+    (lib / stock.name).write_text(
+        text[:-1] + '\t(property "Description" "Library text")\n'
+        '\t(property "Datasheet" "https://lib.example/c.pdf")\n)\n', "utf-8")
+    out = tmp_path / "kicad"
+    rep = tmp_path / "report.json"
+    rc = board_init.main([
+        "--netlist", str(usbbuck4_net), "--name", "usbbuck4",
+        "--out", str(out), "--layers", "4", "--mounting-holes", "0",
+        "--schematic", str(GOLDEN / "usbbuck4" / "usbbuck4.kicad_sch"),
+        "--fp-lib", str(tmp_path / "fp"), "--out-report", str(rep)])
+    r = json.loads(rep.read_text("utf-8"))
+    assert rc == 0 and r["status"] == "pass", r
+    assert r["self_check"]["parity_count"] == 0, r["self_check"]
+    board = (out / "usbbuck4.kicad_pcb").read_text("utf-8")
+    assert "C_0603_1608Metric" in board
+    assert '"Library text"' not in board
+    assert '"https://lib.example/c.pdf"' not in board
+    # the golden symbols leave Description and Datasheet empty, so the
+    # footprints must too: parity compares the symbol's field, not the
+    # libsource text
+    assert board.count('(property "Description" ""') >= 8
+
+
+@pytest.mark.smoke
 def test_board_init_mirrors_in_bom(cli, tmp_path):
     """#439: a symbol with (in_bom no) must give a footprint with
     exclude_from_bom, else parity reports footprint_symbol_mismatch and the
@@ -1699,6 +1747,27 @@ def test_stripline_single_ended_rule_no_class():
     assert not [c for c in rep["classes"] if c["name"].startswith("Z")]
 
 
+def test_single_ended_impedance_inner_guard():
+    """#1108: a 50 ohm net on an inner layer with no solved stripline is a
+    named DRC error (the pair's guard), not a silent miss at the default
+    width; the stripline layer keeps its width rule and no guard."""
+    rules, _ = rules_gen.build(_ddr_cons(), _cap("6layer_1oz"),
+                               _stackup("JLC06161H-3313"), False)
+    byname = {r.name: r for r in rules}
+    for lay in ("In1", "In3", "In4"):
+        g = byname[f"aiee_z50_outer_only_{lay}"]
+        assert g.constraint == "disallow track" and g.layer == f'"{lay}.Cu"'
+        assert "'/D0'" in g.condition and "'/CK_P'" not in g.condition
+    assert "aiee_z50_outer_only_In2" not in byname
+    assert "aiee_z50_outer_only" not in byname
+    # no stripline layer at all: one guard over every inner layer
+    cons, stk = _ddr_cons(), _stackup("JLC06161H-3313")
+    pairs = rules_gen.detect_diff_pairs(cons)
+    zr, _ = rules_gen.impedance_rules({**cons, "planes": []}, stk, pairs, 0.0889)
+    guards = [r for r in zr if r.constraint == "disallow track"]
+    assert [(r.name, r.layer) for r in guards] == [("aiee_z50_outer_only", "inner")], zr
+
+
 def test_stripline_width_necks_down_in_bga_fields():
     """BGA escape stubs run at the fab floor inside the field (#325): the
     stripline width rules exclude every ball grid's courtyard."""
@@ -1778,6 +1847,19 @@ def test_check_dru_parses_hand_edited_style():
                  f'\t(condition "!(A.Type == \'Pad\' && B.Type == \'Pad\')")'
                  f'\t(severity error))\n')
     assert fabfloors.check_dru(hand, cap) == []
+
+
+def test_check_dru_fails_a_file_kicad_drops():
+    """#1273: one value KiCad's rule parser rejects drops the whole file,
+    the aiee_* floors with it, while kicad-cli says nothing: check_dru names
+    it first, even when every floor is in place."""
+    cap = _cap("2layer_2oz")
+    dru = rules_gen.render_dru(rules_gen.baseline_rules(cap))
+    rule = '(rule "hv" (constraint clearance (min {})))\n'
+    msgs = fabfloors.check_dru(dru + rule.format("0.5MM"), cap)
+    assert msgs and msgs[0].startswith("KiCad ignores every rule in this file")
+    assert "'MM'" in msgs[0]
+    assert fabfloors.check_dru(dru + rule.format("20mil"), cap) == []
 
 
 def test_rules_gen_check_dru_cli(tmp_path, capsys):

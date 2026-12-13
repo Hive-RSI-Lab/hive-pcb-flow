@@ -35,6 +35,14 @@ def _fp(ref: str, x: float, y: float, pads: str = "") -> str:
             f'    (property "Reference" "{ref}" (at 0 0 0))\n{pads})\n')
 
 
+def _ring(net: str | None = None) -> str:
+    """Four corner pins round a 4x4 mm pad at the origin: what makes it an
+    exposed pad (check_paste's rule) rather than a lone big pad (#636)."""
+    return "".join(_pad(f"r{i}", x, y, net, 0.5, 0.5) for i, (x, y) in
+                   enumerate([(-2.8, -2.8), (2.8, -2.8), (2.8, 2.8),
+                              (-2.8, 2.8)]))
+
+
 def _pad(num: str, x: float, y: float, net: str | None = None,
          w: float = 0.6, h: float = 0.6, kind: str = "smd rect",
          layers: str = '"F.Cu"') -> str:
@@ -284,6 +292,7 @@ def test_worker_zone_dicts_and_layer_types(tmp_path):
     plan, _ = planes_gen.build_plan(bg, con)
     zones = planes_gen.worker_zones(plan)
     assert zones[0] == {"net": "GND", "layer": "In1.Cu",
+                        "name": "PLANE_GND",
                         "rect": [0.5, 0.5, 59.5, 39.5], "priority": 0,
                         "min_island_mm2": None, "clearance": None,
                         "min_width": planes_gen.MIN_WIDTH_MM,
@@ -358,11 +367,11 @@ def test_via_grid_math():
 
 def test_ep_candidates(tmp_path):
     body = _fp("U1", 20, 20,                       # EP on GND, 16 mm2
-               _pad("9", 0, 0, "GND", 4, 4)
+               _pad("9", 0, 0, "GND", 4, 4) + _ring()
                + _pad("", 0, 0, None, 5, 5)        # bigger NO-NET overlap
                + _pad("1", -3, 0, "SIG"))          # must not deter
     body += _fp("U2", 45, 20,                      # EP on VCC -> skipped
-                _pad("9", 0, 0, "VCC", 4, 4) + _pad("1", -3, 0, "GND", 3, 3))
+                _pad("9", 0, 0, "VCC", 4, 4) + _ring() + _pad("1", -3, 0, "GND", 3, 3))
     body += _fp("C1", 10, 35, _pad("1", 0, 0, "GND", 0.5, 0.5))  # under floor
     body += _fp("J1", 50, 35,                      # THT only -> no SMD EP
                 _pad("1", 0, 0, "GND", 3, 3, kind="thru_hole circle",
@@ -379,9 +388,51 @@ def test_ep_candidates(tmp_path):
     eps2 = planes_gen.ep_pads(bg, {"GND"}, min_mm2=0.2)
     assert {p.ref for p in eps2} == {"U1", "C1"}
     ops2, pads2 = planes_gen.thermal_via_ops(bg, {"GND"}, ep_min_mm2=0.2)
-    assert {p["ref"] for p in pads2} == {"U1"}
+    # C1's lone pad is no exposed pad: skipped with a note (#636)
+    assert {p["ref"]: p["vias"] for p in pads2} == {"U1": 9, "C1": 0}
     assert len(ops2) == 9
 
+
+def test_thermal_grid_skips_a_big_pad_that_is_no_exposed_pad(tmp_path):
+    """#636: planes_gen stitched vias into an inductor's big plane pad,
+    inside its mask opening, where they drain the joint (check_wicking
+    wick_via_in_pad; it exempts only check_paste's exposed pad). Planted:
+    a two-pad 4x4 mm inductor on GND gets no grid and says why. Twin: the
+    same pad with a ring of pins round it is an exposed pad and keeps its
+    3x3 grid."""
+    body = _fp("L1", 20, 20, _pad("1", 0, 0, "GND", 4, 4)
+               + _pad("2", 6, 0, "SW", 3, 4))
+    body += _fp("U1", 45, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    bg = _bg(tmp_path, body=body)
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"})
+    by = {p["ref"]: p for p in pads}
+    assert by["L1"]["vias"] == 0 and "not an exposed pad" in by["L1"]["note"]
+    assert by["U1"] == {"ref": "U1", "pad": "9", "net": "GND", "vias": 9}
+    assert len(ops) == 9 and all(abs(o["at"][0] - 45) < 2.1 for o in ops)
+
+
+
+def test_thermal_floor_grids_a_tab_that_is_no_exposed_pad(tmp_path):
+    """#636 follow-up: a power tab (TO-263, SOT-223) that a thermal
+    constraint asks vias for (min_vias > 0) still gets its grid, with a
+    note that open vias there wick; check_thermal holds that floor, so
+    skipping it left an error planes_gen could not clear. Twins: no
+    constraint, and min_vias 0, both skip."""
+    body = _fp("L1", 20, 20, _pad("1", 0, 0, "GND", 4, 4)
+               + _pad("2", 6, 0, "SW", 3, 4))
+    bg = _bg(tmp_path, body=body)
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"}, min_vias={"L1": 4})
+    assert len(ops) == 9 and pads[0]["vias"] == 9
+    assert "gridded because constraints.thermal min_vias is 4" \
+        in pads[0]["note"] and "under" not in pads[0]["note"]
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"}, min_vias={"L1": 12})
+    assert "not an exposed pad" in pads[0]["note"]
+    assert "grid fits 9 vias, under constraints.thermal min_vias 12" \
+        in pads[0]["note"]
+    for mv in ({}, {"L1": 0}):
+        ops, pads = planes_gen.thermal_via_ops(bg, {"GND"}, min_vias=mv)
+        assert ops == [] and pads[0]["vias"] == 0
+        assert "grid skipped" in pads[0]["note"]
 
 _VIA = ('  (via (at {x} {y}) (size 0.6) (drill 0.3)'
         ' (layers "F.Cu" "B.Cu") (net "GND"))\n')
@@ -391,7 +442,7 @@ def test_thermal_grid_avoids_existing_drills(tmp_path):
     """T6 (P7A-5a / LEARNINGS 1327a): grid points inside the hole floor of
     drills already in the land are dropped (U22 shipped 15 vias-in-pad;
     planes_gen stacked 21 more on top -> 24 hole_to_hole)."""
-    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4))
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
     for dx in (-1.2, 0.0, 1.2):
         body += _VIA.format(x=20 + dx, y=20)
     bg = _bg(tmp_path, body=body)
@@ -403,7 +454,7 @@ def test_thermal_grid_avoids_existing_drills(tmp_path):
 
 
 def test_thermal_grid_skips_land_with_own_via_array(tmp_path):
-    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4))
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
     for dx, dy in ((-1.2, 0), (0, 0), (1.2, 0), (0, 1.2)):
         body += _VIA.format(x=20 + dx, y=20 + dy)
     bg = _bg(tmp_path, body=body)
@@ -419,7 +470,7 @@ def test_thermal_grid_counts_same_footprint_tht_pads(tmp_path):
     tht = ('    (pad "{n}" thru_hole circle (at {x} {y}) (size 0.6 0.6)'
            ' (drill 0.3) (layers "*.Cu") (net "GND"))\n')
     spots = ((-1.2, 0), (1.2, 0), (0, -1.2), (0, 1.2))
-    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4)
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring()
                + "".join(tht.format(n=10 + i, x=x, y=y)
                          for i, (x, y) in enumerate(spots)))
     bg = _bg(tmp_path, body=body)
@@ -431,8 +482,8 @@ def test_thermal_grid_counts_same_footprint_tht_pads(tmp_path):
 def test_thermal_grid_respects_via_keepouts(tmp_path):
     """#435 (hc-power): a rule area that forbids vias (a top-only heater
     coupon) gets no thermal vias; a rule area that allows them does."""
-    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4))
-    body += _fp("U2", 45, 20, _pad("9", 0, 0, "GND", 4, 4))
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U2", 45, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
     ra = ('  (zone (net 0) (net_name "") (layers "In1.Cu" "B.Cu") (name "{n}")'
           ' (hatch edge 0.5) (keepout (tracks allowed) (vias {v}) (pads allowed)'
           ' (copperpour allowed) (footprints allowed))'
@@ -448,6 +499,41 @@ def test_thermal_grid_respects_via_keepouts(tmp_path):
     assert all(o["at"][0] > 40 for o in ops)
 
 
+def test_thermal_grid_keeps_off_other_net_pads_on_other_layers(tmp_path):
+    """A through via spans every copper layer: an EP's grid must not land
+    on another net's pad on a layer the EP is not on (orangecrab: a B.Cu
+    WSON EP under an F.Cu BGA put its vias on the balls, 4 DRC shorts).
+    Same-net pads there, and other-net pads on the EP's own layer outside
+    it, cost nothing."""
+    ball = '"B.Cu"'
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U3", 20, 20, _pad("A1", 0, 0, "SIG", 0.4, 0.4, layers=ball)
+                + _pad("A2", 1.2, 0, "SIG", 0.4, 0.4, layers=ball)
+                + _pad("A3", 0, 1.2, "GND", 0.4, 0.4, layers=ball))
+    body += _fp("U2", 45, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U4", 45, 20, _pad("A1", 0, 0, "GND", 0.4, 0.4, layers=ball))
+    bg = _bg(tmp_path, body=body)
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"})
+    by = {p["ref"]: p for p in pads}
+    assert by["U1"]["vias"] == 7
+    assert "2 grid point(s) dropped" in by["U1"]["note"]
+    assert "U3" in by["U1"]["note"]
+    at = {tuple(o["at"]) for o in ops}
+    assert (20.0, 20.0) not in at and (21.2, 20.0) not in at
+    assert (20.0, 21.2) in at                 # the same-net ball keeps its via
+    assert by["U2"]["vias"] == 9 and "note" not in by["U2"]
+
+
+def test_thermal_grid_skips_when_every_point_hits_another_net(tmp_path):
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U3", 20, 20, _pad("X", 0, 0, "SIG", 4, 4, layers='"B.Cu"'))
+    bg = _bg(tmp_path, body=body)
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"})
+    assert ops == []
+    assert pads[0]["vias"] == 0 and "grid skipped" in pads[0]["note"]
+    assert "U3" in pads[0]["note"]
+
+
 def test_thermal_grid_measures_custom_pads_by_their_copper(tmp_path):
     """#435: a custom pad with a 0.005 mm anchor and ~7 mm2 of primitives
     (LMG2100R044 PGND) is an exposed pad by its polygon, not its anchor."""
@@ -455,7 +541,7 @@ def test_thermal_grid_measures_custom_pads_by_their_copper(tmp_path):
               ' (net "GND") (options (clearance outline) (anchor rect))'
               ' (primitives (gr_poly (pts (xy -1.5 -1.25) (xy 1.5 -1.25)'
               ' (xy 1.5 1.25) (xy -1.5 1.25)) (width 0) (fill yes))))\n')
-    bg = _bg(tmp_path, body=_fp("U1", 20, 20, custom))
+    bg = _bg(tmp_path, body=_fp("U1", 20, 20, custom + _ring()))
     eps = planes_gen.ep_pads(bg, {"GND"})
     assert [(p.ref, p.number) for p in eps] == [("U1", "9")]
     ops, _ = planes_gen.thermal_via_ops(bg, {"GND"})
@@ -465,7 +551,7 @@ def test_thermal_grid_measures_custom_pads_by_their_copper(tmp_path):
 def test_thermal_grid_needs_a_pour_on_another_layer(tmp_path):
     """#435: vias from an F.Cu pad to a net poured only on F.Cu connect
     nothing (hc-power load bank LDk)."""
-    bg = _bg(tmp_path, body=_fp("U1", 20, 20, _pad("9", 0, 0, "LDK", 4, 4)))
+    bg = _bg(tmp_path, body=_fp("U1", 20, 20, _pad("9", 0, 0, "LDK", 4, 4) + _ring()))
     ops, pads = planes_gen.thermal_via_ops(
         bg, {"LDK"}, pour_layers={"LDK": {"F.Cu"}})
     assert ops == [] and "no pour on another" in pads[0]["note"]
@@ -476,6 +562,28 @@ def test_thermal_grid_needs_a_pour_on_another_layer(tmp_path):
                                        {"net": "GND", "layer": "B.Cu"}]) \
         == {"GND": {"In1.Cu", "B.Cu"}}
 
+
+
+def test_thermal_grid_honours_min_vias(tmp_path):
+    """#967: constraints.thermal[ref].min_vias 0 must stop the grid (an
+    LDO's live VOUT tab on the plane net would be drilled into GND), and a
+    grid short of a positive floor says so."""
+    body = _fp("U1", 20, 20, _pad("4", 0, 0, "+3V3", 4, 4) + _ring())
+    body += _fp("U2", 45, 20, _pad("9", 0, 0, "+3V3", 4, 4) + _ring())
+    bg = _bg(tmp_path, body=body)
+    mv = planes_gen.thermal_min_vias(
+        {"thermal": [{"ref": "U1", "power_w": 0.5, "min_vias": 0},
+                     {"ref": "U2", "power_w": 1, "min_vias": 12},
+                     {"ref": "U3", "power_w": 1}]})
+    assert mv == {"U1": 0, "U2": 12}
+    ops, pads = planes_gen.thermal_via_ops(bg, {"+3V3"}, min_vias=mv)
+    by = {p["ref"]: p for p in pads}
+    assert by["U1"]["vias"] == 0 and "min_vias is 0" in by["U1"]["note"]
+    assert by["U2"]["vias"] == 9 and "under" in by["U2"]["note"]
+    assert len(ops) == 9 and all(abs(o["at"][0] - 45) < 3 for o in ops)
+    # without the constraints both grids are laid, as before
+    ops, _ = planes_gen.thermal_via_ops(bg, {"+3V3"})
+    assert len(ops) == 18
 
 # ============================================================ pure: validation
 
@@ -497,6 +605,18 @@ def test_plan_validation_errors(tmp_path):
     ]:
         with pytest.raises(CheckError, match=re.escape(frag)):
             planes_gen.build_plan(bg, con)
+
+
+def test_comment_keys_pass_and_typos_still_stop(tmp_path):
+    """#1097: constraints_lint passes `_` comment keys, so planes_gen must
+    too; a misspelled data key still stops the plan."""
+    bg = _bg(tmp_path)
+    plan, _ = planes_gen.build_plan(bg, {"planes": [
+        {"net": "GND", "layer": "B.Cu", "_why": "solid return under U1"}]})
+    assert [z["net"] for z in plan] == ["GND"]
+    with pytest.raises(CheckError, match="unknown keys"):
+        planes_gen.build_plan(bg, {"planes": [
+            {"net": "GND", "layer": "B.Cu", "prority": 1}]})
 
 
 def test_cli_missing_board_exits_2():
@@ -562,9 +682,13 @@ def test_verify_zones_missing_zone_is_hard_error(tmp_path):
 
 def test_existing_cover_skips_replan(tmp_path):
     bg = _bg(tmp_path, body=_basic_body() + _FILLED_ZONE)
-    # partial fill (~23%) does NOT skip; a small covered region does
+    # a partial fill (~23%) is not cover enough to skip, but this zone's
+    # outline IS the planned region: it is the plane, and adding it again
+    # would be a duplicate (#583), so it is current, not re-added
     plan, meta = planes_gen.build_plan(bg, {})
-    assert not plan[0].get("_existing")
+    assert plan[0]["_current"] and plan[0]["_existing"]
+    assert not plan[0].get("_replace") and not plan[0].get("_regrow")
+    # a small covered region inside the 1..20 fill skips on cover
     con = {"planes": [{"net": "GND", "layer": "B.Cu",
                        "region": [2, 2, 18, 18]}]}   # inside the 1..20 fill
     plan2, meta2 = planes_gen.build_plan(bg, con)
@@ -783,6 +907,10 @@ _EP_FP = '''  (footprint "aiee:EPTEST"
       (effects (font (size 1 1) (thickness 0.15)))
     )
     (pad "9" smd rect (at 0 0) (size 4 4) (layers "F.Cu") (net "GND"))
+    (pad "1" smd rect (at -2.8 -2.8) (size 0.5 0.5) (layers "F.Cu"))
+    (pad "2" smd rect (at 2.8 -2.8) (size 0.5 0.5) (layers "F.Cu"))
+    (pad "3" smd rect (at 2.8 2.8) (size 0.5 0.5) (layers "F.Cu"))
+    (pad "4" smd rect (at -2.8 2.8) (size 0.5 0.5) (layers "F.Cu"))
   )
 '''
 
@@ -872,3 +1000,157 @@ def test_no_thermal_vias_flag(cli, blinky2_seeded, tmp_path):
     r = json.loads(rep.read_text("utf-8"))
     assert r["facts"]["thermal_vias"] == 0
     assert geom.BoardGeom.from_file(pcb).vias_of(net="GND") == []
+
+
+# ======================================== #583: a plane whose region changed
+
+def _zone(net, layer, x1, y1, x2, y2, name="", uuid="", fill=True):
+    nm = f' (name "{name}")' if name else ""
+    uu = f' (uuid "{uuid}")' if uuid else ""
+    pts = f"(xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2})"
+    fl = (f'    (filled_polygon (layer "{layer}") (pts {pts}))\n'
+          if fill else "")
+    return (f'  (zone (net "{net}") (layer "{layer}"){uu}{nm}\n'
+            f'    (polygon (pts {pts}))\n{fl}  )\n')
+
+
+def _gnd(region):
+    return {"planes": [{"net": "GND", "layer": "B.Cu", "region": region}]}
+
+
+def _plan583(tmp_path, zones, con, name="b"):
+    bg = _bg(tmp_path, name=name, body=_basic_body() + zones)
+    return planes_gen.build_plan(bg, con)
+
+
+def test_named_plane_whose_region_moved_is_replaced(tmp_path):
+    """Planted #583: planes_gen poured GND on 2..30, the region moved to
+    20..58. The old PLANE_GND zone used to stay beside the new one
+    (zones_intersect); it is removed by uuid and the new one added."""
+    old = _zone("GND", "B.Cu", 2, 2, 30, 38, "PLANE_GND", "z-old")
+    plan, meta = _plan583(tmp_path, old, _gnd([20, 2, 58, 38]))
+    assert not plan[0].get("_existing") and not plan[0].get("_regrow")
+    assert plan[0]["_replace"] == [{"name": "PLANE_GND", "net": "GND",
+                                    "layer": "B.Cu", "uuid": "z-old",
+                                    "inside": [2.0, 2.0, 30.0, 38.0]}]
+    assert any("region on B.Cu changed" in n for n in meta["notes"])
+    # the quiet twin: the region did not change, nothing goes, nothing added
+    plan2, meta2 = _plan583(tmp_path, old, _gnd([2, 2, 30, 38]), "twin")
+    assert plan2[0]["_current"] and plan2[0]["_existing"]
+    assert not plan2[0].get("_replace") and not plan2[0].get("_regrow")
+
+
+def test_named_plane_whose_region_shrank_is_replaced_not_kept(tmp_path):
+    # the old fill covers ALL of the smaller region: cover alone said
+    # "existing" and the region change never reached the board
+    old = _zone("GND", "B.Cu", 2, 2, 58, 38, "PLANE_GND", "z-old")
+    plan, _ = _plan583(tmp_path, old, _gnd([2, 2, 30, 38]))
+    assert not plan[0].get("_existing")
+    assert [r["uuid"] for r in plan[0]["_replace"]] == ["z-old"]
+    # and a grown one goes the same way
+    old = _zone("GND", "B.Cu", 2, 2, 30, 38, "PLANE_GND", "z-old")
+    plan, _ = _plan583(tmp_path, old, _gnd([2, 2, 58, 38]), "grew")
+    assert [r["uuid"] for r in plan[0]["_replace"]] == ["z-old"]
+
+
+def test_unfilled_plane_with_the_planned_outline_is_not_added_again(tmp_path):
+    # the issue's second zone: an unfilled copy of the same plane. Zero fill
+    # cover used to mean "add it", which put a duplicate on the board
+    z = _zone("GND", "B.Cu", 2, 2, 30, 38, "PLANE_GND", "z-1", fill=False)
+    plan, _ = _plan583(tmp_path, z, _gnd([2, 2, 30, 38]))
+    assert plan[0]["_current"] and plan[0]["_existing"]
+    assert not plan[0].get("_replace")
+
+
+def test_earlier_duplicates_go_and_split_entries_keep_their_own(tmp_path):
+    zones = (_zone("GND", "B.Cu", 2, 2, 20, 38, "PLANE_GND", "z-a")
+             + _zone("GND", "B.Cu", 2, 2, 20, 38, "PLANE_GND", "z-dup")
+             + _zone("GND", "B.Cu", 40, 2, 58, 38, "PLANE_GND", "z-b"))
+    con = {"planes": [{"net": "GND", "layer": "B.Cu", "region": [2, 2, 20, 38]},
+                      {"net": "GND", "layer": "B.Cu",
+                       "region": [40, 2, 58, 38]}]}
+    plan, meta = _plan583(tmp_path, zones, con)
+    assert all(z["_current"] for z in plan)
+    gone = [r["uuid"] for z in plan for r in z.get("_replace") or []]
+    assert gone == ["z-dup"]
+    assert any("match no planned region" in n for n in meta["notes"])
+    # one of two split regions moved: only its zone is replaced
+    con["planes"][1]["region"] = [36, 2, 58, 38]
+    plan, _ = _plan583(tmp_path, zones.replace(
+        _zone("GND", "B.Cu", 2, 2, 20, 38, "PLANE_GND", "z-dup"), ""), con,
+        "split")
+    assert plan[0]["_current"] and not plan[0].get("_replace")
+    assert [r["uuid"] for r in plan[1]["_replace"]] == ["z-b"]
+
+
+def test_other_names_nets_and_layers_are_never_replaced(tmp_path):
+    zones = (_zone("GND", "B.Cu", 2, 2, 30, 38, "PATCH_GND", "z-patch")
+             + _zone("GND", "B.Cu", 2, 2, 30, 38, "MY_POUR", "z-hand")
+             + _zone("VCC", "B.Cu", 2, 2, 30, 38, "PLANE_VCC", "z-vcc")
+             + _zone("GND", "F.Cu", 2, 2, 30, 38, "PLANE_GND", "z-front"))
+    plan, _ = _plan583(tmp_path, zones, _gnd([20, 2, 58, 38]))
+    assert not plan[0].get("_replace") and not plan[0].get("_regrow")
+
+
+def test_unnamed_pour_of_a_moved_region_is_replaced(tmp_path):
+    """A board poured before planes_gen named its zones: an unnamed zone
+    mostly inside a region that moved is the old pour of it."""
+    old = _zone("GND", "B.Cu", 2, 2, 30, 38, uuid="z-old")
+    plan, meta = _plan583(tmp_path, old, _gnd([14, 2, 58, 38]))
+    assert [r["uuid"] for r in plan[0]["_replace"]] == ["z-old"]
+    assert any("the region moved" in n for n in meta["notes"])
+    # mostly outside the region: may be hand copper, kept
+    plan, _ = _plan583(tmp_path, old, _gnd([24, 2, 58, 38]), "out")
+    assert not plan[0].get("_replace") and not plan[0].get("_existing")
+    # an unnamed zone still drawn to the planned outline is current
+    plan, _ = _plan583(tmp_path, old, _gnd([2, 2, 30, 38]), "same")
+    assert plan[0]["_current"] and not plan[0].get("_replace")
+
+
+def test_unnamed_pour_past_a_shrunk_region_is_kept_and_named(tmp_path):
+    old = _zone("GND", "B.Cu", 2, 2, 58, 38, uuid="z-old")
+    plan, meta = _plan583(tmp_path, old, _gnd([2, 2, 30, 38]))
+    assert plan[0]["_existing"] and not plan[0].get("_replace")
+    assert any(n.startswith("kept [[2.0, 2.0, 58.0, 38.0]]")
+               for n in meta["notes"])
+
+
+@pytest.mark.smoke
+def test_rerun_after_a_region_move_replaces_the_plane_live(cli, blinky2_seeded,
+                                                          tmp_path):
+    """#583 end to end: pour GND on one region, move the region, re-run.
+    One PLANE_GND zone at the new place, no zones_intersect; the same
+    region again (the quiet twin) is a no-op."""
+    import kc
+    pcb = _copy_board(blinky2_seeded, tmp_path / "b")
+    x1, y1, x2, y2 = geom.BoardGeom.from_file(pcb).outline.bounds
+    mid = round((x1 + x2) / 2, 1)
+    rep, con = tmp_path / "planes.json", tmp_path / "c.json"
+
+    def pour(region):
+        con.write_text(json.dumps({"planes": [
+            {"net": "GND", "layer": "B.Cu", "region": region}]}))
+        assert planes_gen.main(["--pcb", str(pcb), "--constraints", str(con),
+                                "--no-thermal-vias",
+                                "--out-report", str(rep)]) == 0
+        r = json.loads(rep.read_text("utf-8"))
+        zs = geom.BoardGeom.from_file(pcb).zones_of(net="GND", layer="B.Cu")
+        return r["facts"]["zones"][0]["status"], zs
+
+    a = [x1 + 1, y1 + 1, mid + 3, y2 - 1]
+    b = [mid - 3, y1 + 1, x2 - 1, y2 - 1]
+    assert pour(a)[0] == "added"
+    status, zs = pour(b)
+    assert status == "replaced"
+    assert [(z.name, tuple(round(v, 2) for v in box(
+        *_bounds(z.outline)).bounds)) for z in zs] == [
+        ("PLANE_GND", tuple(round(v, 2) for v in b))]
+    assert not [v for v in kc.run_drc(cli, pcb)["violations"]
+                if v["check"] == "zones_intersect"]
+    status, zs = pour(b)
+    assert status == "existing" and len(zs) == 1
+
+
+def _bounds(outline):
+    xs, ys = [p[0] for p in outline], [p[1] for p in outline]
+    return min(xs), min(ys), max(xs), max(ys)

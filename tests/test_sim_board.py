@@ -41,6 +41,9 @@ BOARD = [
                              "7": ("/GATE_PULL", "IO7")}),
     ("R4", "470", "R_0402_1005Metric", {"1": ("+3V3", ""), "2": ("/SDA", "")}),
     ("R5", "4.7k", "R_0402_1005Metric", {"1": ("+3V3", ""), "2": ("/SCL", "")}),
+    # the bus's peer: it leaves the board here
+    ("J1", "Conn_01x02", "PinHeader_1x02_P2.54mm_Vertical",
+     {"1": ("/SDA", ""), "2": ("/SCL", "")}),
     ("R6", "22", "R_0402_1005Metric", {"1": ("/LED", ""), "2": ("/LED_A", "")}),
     ("D1", "red", "LED_0603_1608Metric", {"1": ("GND", "K"),
                                           "2": ("/LED_A", "A")}),
@@ -97,6 +100,7 @@ def test_parse_ratings():
     assert engcalc.parse_volts("470uF/50V") == 50
     assert engcalc.parse_watts("100mW") == pytest.approx(0.1)
     assert engcalc.parse_watts("1/4W") == pytest.approx(0.25)
+    assert engcalc.parse_watts("R_0402_.1W") == pytest.approx(0.1)
     assert engcalc.parse_tolerance("±1%") == pytest.approx(0.01)
 
 
@@ -176,7 +180,8 @@ def test_board_model(tmp_path):
     assert d1["type"] == "led" and d1["a"] == "/LED_A"
     q1 = next(e for e in model["elems"] if e["ref"] == "Q1")
     assert q1["type"] == "pmos" and q1["roles"]["G"] == "/GATE"
-    assert {u["ref"] for u in model["unmodelled"]} == {"U1", "U2", "U3"}
+    assert {u["ref"] for u in model["unmodelled"]} == {"U1", "U2", "U3",
+                                                        "J1"}
     io, od = sim_board.io_nets(board, rails, model)
     assert io == {"/SDA": 3.3, "/SCL": 3.3, "/LED": 3.3, "/GATE_PULL": 3.3}
     assert "/EN" not in io and not od
@@ -242,6 +247,11 @@ def test_norm_fn():
     assert sim_board.norm_fn("EN_3", "3") == ["EN"]
     assert sim_board.norm_fn("~{RESET}", "1") == ["RESET"]
     assert sim_board.norm_fn("CFG2/SCL_2", "2") == ["CFG2", "SCL"]
+    # STM32 port pin named with its alternate (#465)
+    assert sim_board.norm_fn("PC14-OSC32_IN", "3") == ["PC14", "OSC32_IN"]
+    assert sim_board.norm_fn("PB8-BOOT0", "60") == ["PB8", "BOOT0"]
+    assert sim_board.norm_fn("USB_D-", "4") == ["USB_D-"]
+    assert sim_board.norm_fn("IN-", "2") == ["IN-"]
 
 
 def test_vref_table_entries_are_well_formed():
@@ -318,8 +328,10 @@ def test_engine_fb_divider(report):
     # 0.596 * (1 + 100k/15k) = 4.57 V against +5V: -8.6 %
     assert v["severity"] == "error" and v["refs"] == ["R1", "R2", "U1"]
     assert v["vout"]["nom"] == pytest.approx(4.569, abs=1e-3)
-    assert any(u["ref"] == "U1" and "Vref" in u["what"]
-               for u in report["known_unknowns"])
+    # #847 re-read the TPS5430x Vref in its datasheet, so it is no longer
+    # an unknown
+    assert not any(u["ref"] == "U1" and "Vref" in u["what"]
+                   for u in report["known_unknowns"])
 
 
 def test_engine_i2c(report):
@@ -480,6 +492,44 @@ def test_fb_divider_series_bottom_chain(tmp_path):
     assert v["refs"] == ["R1", "R2", "R3", "U4"]
 
 
+@pytest.mark.parametrize("mpn, top, bot, rail, volts, how, kinds", [
+    # a voice board's U102 (4.99 V) and U201 (3.32 V) under their rails'
+    # constraints worst cases, 4.9 % and 4.4 % above the dividers' nominals
+    ("TPS56637RPAR", "73.2k", "10k", "+5V", 5.25, "constraints", []),
+    ("TLV62595DMQR", "453k", "100k", "+3V3", 3.47, "constraints", []),
+    # the same 5.25 V given with --rail is a set point, 4.9 % off
+    ("TPS56637RPAR", "73.2k", "10k", "+5V", 5.25, "--rail",
+     [("fb_divider_mismatch", "warning")]),
+    # a 3.32 V divider under +5V's worst case is not that rail
+    ("TLV62595DMQR", "453k", "100k", "+5V", 5.25, "constraints",
+     [("fb_divider_mismatch", "error")])])
+def test_fb_divider_constraints_voltage_is_a_worst_case(tmp_path, mpn, top,
+                                                        bot, rail, volts,
+                                                        how, kinds):
+    """constraints `voltages` give a rail's worst case (constraints_schema.md),
+    not its set point: one from the divider's lowest output to 10 % over its
+    nominal is that rail, as check_ratings judges it."""
+    board = [
+        ("U1", mpn, "QFN-16", {"1": ("GND", "GND"), "2": ("+9V", "VIN"),
+                               "3": ("/FB", "FB")}),
+        ("R1", top, "R_0402_1005Metric", {"1": (rail, ""), "2": ("/FB", "")}),
+        ("R2", bot, "R_0402_1005Metric", {"1": ("/FB", ""), "2": ("GND", "")}),
+    ]
+    b = sim_board.load_board(write_net(tmp_path / "b.net", board))
+    cons = {"voltages": [{"net": rail, "voltage": volts}]}
+    rails = (sim_board.resolve_rails(b, {}, cons, None, {})
+             if how == "constraints" else
+             sim_board.resolve_rails(b, {}, None, None, {rail: volts}))
+    assert rails[rail] == (volts, how)
+    model = sim_board.build_model(b, {}, rails)
+    vios, unknowns, facts = [], [], {}
+    sim_board.regulator_findings(b, {}, rails, model, {"vref": {}}, vios,
+                                 unknowns, facts)
+    (row,) = facts["regulators_fb"]
+    assert row["vref_verified"] and row["declared_source"] == how
+    assert [(v["kind"], v["severity"]) for v in vios] == kinds
+
+
 # ------------------------------------- SoC pads, pin modes, pin ratings
 
 # An i.MX-style SoC whose pads carry their default function: ENET2_TX_EN
@@ -580,6 +630,85 @@ def test_pin_rating():
         "switch_node"
 
 
+# Shunt inputs ride the bus, not VS (#521): each pin form KiCad's own
+# symbols and boards use (Vin+ on INA226/233, bare + on INA240, per-channel
+# IN+2 on INA3221, SENSE1+ on PAC19xx, +IN on NCS21x and AD82xx, Vin+ on
+# AD8211, -INS on LTC6102, RS+ on MAX4080/471, SENSE+ on LTC4151) reads its
+# own rating; a control or supply pin of the same part does not.
+@pytest.mark.parametrize("value,fn,lim", [
+    ("INA3221AIRGVR", "IN+2", 26), ("INA3221", "IN3-", 26),
+    ("INA3221AIRGVR", "VPU", 26), ("INA3221AIRGVR", "SCL", None),
+    ("INA233AIDGSR", "VIN+", 36), ("INA233AIDGSR", "VBUS", 36),
+    ("INA226AIDGSR", "VIN-", 36), ("INA240A1D", "+", 80),
+    ("INA240A1D", "-", 80), ("INA4181A1", "IN2+", 26),
+    ("INA2180A1", "IN1-", 26), ("INA260AIPWR", "VIN+", 36),
+    ("INA234AIYBJR", "IN-", 28), ("PAC1934T-I/JQ", "SENSE1+", 32),
+    ("PAC1934T-I/JQ", "SENSE4-", 32), ("PAC1934T-I/JQ", "VDD", None),
+    ("INA200AIDR", "V_{IN+", 80), ("INA225AIDGSR", "IN+", 36),
+    ("INA253A1IPW", "IS-", 80), ("INA233AIDGSR", "SDA", None),
+    ("PAC1954T-E/4MX", "SENSE3+", 32), ("PAC1944T-E/4MX", "SENSE1+", 9),
+    ("NCS210RSQT2G", "+IN", 26), ("NCV214RMUTAG", "-IN", 26),
+    ("NCS210RSQT2G", "REF", None),
+    ("AD8202YRZ", "+IN", 28), ("AD8203YRZ", "-IN", 30),
+    ("AD8205YRZ", "+IN", 65), ("AD8208WBRZ", "-IN", 45),
+    ("AD8210YRZ", "+IN", 65), ("AD8211YRJZ", "VIN+", 65),
+    ("AD8213YRMZ", "+IN1", 65), ("AD8212YRMZ", "VSNS", 65),
+    ("AD8216WYRZ", "-IN", 65), ("AD8217BRMZ", "+IN", 80),
+    ("AD8218BRMZ", "-IN", 80), ("AD8219WBRMZ", "+IN", 80),
+    ("AD8218BRMZ", "VS", None), ("LTC6102CMS8", "-INS", 60),
+    ("LTC6102HVCMS8", "+IN", 100), ("LTC6102CMS8", "V-", None),
+    ("LTC4151CMS", "SENSE+", 80), ("LTC4151CMS", "ADIN", None),
+    ("MAX4080SASA+", "RS-", 76), ("MAX4081TAUA+", "RS+", 76),
+    ("MAX471CSA", "RS+", 36), ("MAX472ESA", "SENSE-", 36),
+    ("MAX472ESA", "VCC", None), ("PAC1942T-E/J6CX", "SENSE2-", 9),
+    ("PAC1941T-E/J6CX", "VDD", None),
+])
+def test_current_sense_pin_ratings(value, fn, lim):
+    table = sim_board.load_pin_ratings()
+    got, src = sim_board.pin_rating({"ref": "U1", "value": value},
+                                    {"fn": [fn]}, None, table)
+    assert got == lim, (value, fn, src)
+    if lim is not None:
+        assert "not re-read" not in src
+
+
+# An INA3221 on a 3.3 V VS measuring a 5 V rail is at spec (IN+/IN- to 26 V
+# regardless of VS); an INA219 on a 28 V rail is over its 26 V and flags.
+CSA_BOARD = [
+    ("U1", "INA3221AIRGVR", "VQFN-16", {
+        "3": ("+3V3", "VS"), "2": ("GND", "GND"),
+        "6": ("/SNS2_P", "IN+2"), "7": ("/SNS2_N", "IN-2")}),
+    ("R1", "0.01", "R_2512_6332Metric", {"1": ("+5V", ""),
+                                         "2": ("/SNS2_P", "")}),
+    ("R2", "0.01", "R_2512_6332Metric", {"1": ("/SNS2_P", ""),
+                                         "2": ("/SNS2_N", "")}),
+    ("R3", "10k", "R_0603_1608Metric", {"1": ("/SNS2_N", ""),
+                                        "2": ("GND", "")}),
+    ("U2", "INA219AIDCNR", "SOT-23-8", {
+        "4": ("+3V3", "VS"), "3": ("GND", "GND"),
+        "1": ("/SNS3_P", "IN+"), "2": ("/SNS3_N", "IN-")}),
+    ("R4", "0.01", "R_2512_6332Metric", {"1": ("+28V", ""),
+                                         "2": ("/SNS3_P", "")}),
+    ("R5", "0.01", "R_2512_6332Metric", {"1": ("/SNS3_P", ""),
+                                         "2": ("/SNS3_N", "")}),
+    ("R6", "10k", "R_0603_1608Metric", {"1": ("/SNS3_N", ""),
+                                        "2": ("GND", "")}),
+]
+
+
+def test_engine_current_sense_inputs(tmp_path, need_engine):
+    (tmp_path / "kicad").mkdir()
+    write_net(tmp_path / "kicad" / "c.net", CSA_BOARD)
+    out = tmp_path / "sim.json"
+    subprocess.run([sys.executable, str(SCRIPTS / "sim_board.py"),
+                    "--workspace", str(tmp_path), "--out", str(out)],
+                   capture_output=True, text=True, timeout=300)
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    hits = [v for v in rep["violations"] if v["kind"] == "input_above_supply"]
+    assert sorted(v["refs"][0] for v in hits) == ["U2", "U2"]
+    assert all(v["rating"] == 26 and "SBOS448" in json.dumps(v) for v in hits)
+
+
 def test_underdrive_at_rdson_vgs_is_at_spec():
     e = {"ref": "Q501", "type": "nmos", "roles": {"G": "/G"}}
     part = {"attrs": {"Vgs(th) max": "1V", "RDS(on)": "20mΩ@2.5V"}}
@@ -610,3 +739,682 @@ def test_engine_soc_board(tmp_path, need_engine):
                for u in rep["known_unknowns"])
     assert any(u["ref"] == "U8" and u["what"].startswith("pin 2 (HB)")
                for u in rep["known_unknowns"])
+
+
+# A USB-PD sink fed from VBUS_IN (21 V) whose GPIOs run from its own 3.3 V
+# regulator (VDDD, only decoupled): its FAULT drives a 220 R + red LED. At
+# its highest supply the io scenarios would push ~77 mA through a pin the
+# datasheet gives 4 mA. A USB hub's SDA/SCL pins double as config straps
+# (NON_REM1, CFG_SEL0) held by pull-downs: no I2C bus once pin_modes says
+# input.
+PDSINK_BOARD = [
+    ("U101", "CYPD3177-24LQXQ", "QFN-24", {
+        "1": ("VBUS_IN", "VBUS_IN"), "23": ("/VDDD", "VDDD"),
+        "25": ("GND", "GND"), "9": ("/FAULT", "FAULT")}),
+    ("C101", "1uF", "C_0402_1005Metric", {"1": ("/VDDD", ""),
+                                          "2": ("GND", "")}),
+    ("R109", "220", "R_0402_1005Metric", {"1": ("/FAULT", ""),
+                                          "2": ("/FAULT_A", "")}),
+    ("D104", "red", "LED_0603_1608Metric", {"1": ("GND", "K"),
+                                            "2": ("/FAULT_A", "A")}),
+    ("U701", "USB2514B", "QFN-36", {
+        "5": ("+3V3", "VDD33"), "37": ("GND", "GND"),
+        "22": ("/HUB_NON_REM1", "SDA/SMBDATA/NON_REM1"),
+        "24": ("/HUB_CFG_SEL0", "SCL/SMBCLK/CFG_SEL0")}),
+    ("R701", "10k", "R_0402_1005Metric", {"1": ("/HUB_NON_REM1", ""),
+                                          "2": ("GND", "")}),
+    ("R702", "10k", "R_0402_1005Metric", {"1": ("/HUB_CFG_SEL0", ""),
+                                          "2": ("GND", "")}),
+]
+PDSINK_VOLTS = [{"net": "VBUS_IN", "voltage": 21}]
+HUB_STRAPS = {"U701": {"22": "input", "24": "input"}}
+
+
+def _pdsink(tmp_path, volts=PDSINK_VOLTS):
+    b = sim_board.load_board(write_net(tmp_path / "pd.net", PDSINK_BOARD))
+    rails = sim_board.resolve_rails(b, {}, {"voltages": volts}, None, {})
+    return b, rails, sim_board.build_model(b, {}, rails)
+
+
+def test_io_supply_table_rows_are_well_formed():
+    rows = sim_board.load_io_supply()
+    assert rows
+    for r in rows:
+        assert r["match"] and r["supply_pins"] and r["source"].strip()
+        assert isinstance(r.get("verified"), bool)
+        assert r.get("volts") is None or 0.8 <= float(r["volts"]) <= 5.5
+
+
+def test_io_supply_from_table(tmp_path):
+    b, rails, model = _pdsink(tmp_path)
+    assert rails["VBUS_IN"][0] == 21 and "/VDDD" not in rails
+    # no row: the old answer, FAULT driven at VBUS
+    io, od = sim_board.io_nets(b, rails, model)
+    assert io["/FAULT"] == 21 and "/FAULT" in od
+    unknowns = []
+    spec = sim_board.io_supply_specs(b, {}, rails, {},
+                                     sim_board.load_io_supply(), unknowns)
+    assert spec["U101"]["pins"] == ["23"] and spec["U101"]["volts"] == 3.3
+    assert "002-25383" in spec["U101"]["source"] and unknowns == []
+    io, od = sim_board.io_nets(b, rails, model, None, None, spec)
+    assert io["/FAULT"] == 3.3 and "/FAULT" in od
+    # the MPN in parts.json matches too; a declared VDDD rail wins over
+    # the row's volts
+    b, rails, model = _pdsink(tmp_path, PDSINK_VOLTS + [
+        {"net": "/VDDD", "voltage": 3.0}])
+    parts = {"U101": {"mpn": "CYPD3177-24LQXQT"}}
+    b["comps"]["U101"]["value"] = "PD_SINK"
+    spec = sim_board.io_supply_specs(b, parts, rails, {},
+                                     sim_board.load_io_supply(), [])
+    assert sim_board.ic_io_supply(b["comps"]["U101"], rails,
+                                  spec["U101"]) == 3.0
+    assert sim_board.io_nets(b, rails, model, None, None,
+                             spec)[0]["/FAULT"] == 3.0
+
+
+def test_io_supply_row_that_does_not_fit(tmp_path):
+    b, rails, _ = _pdsink(tmp_path)
+    yml = tmp_path / "io_supply.yaml"
+    for pins, volts, why in (("^VCCIO$", "3.3", "no pin matches"),
+                             ("^VDDD$", "null", "on no rail")):
+        yml.write_text(f"parts:\n  - match: '^CYPD3177'\n"
+                       f"    supply_pins: '{pins}'\n    volts: {volts}\n"
+                       f"    source: test\n    verified: false\n",
+                       encoding="utf-8")
+        unknowns = []
+        assert sim_board.io_supply_specs(
+            b, {}, rails, {}, sim_board.load_io_supply(yml), unknowns) == {}
+        (u,) = unknowns
+        assert u["ref"] == "U101" and why in u["why"], u
+
+
+def test_io_supply_pinned(tmp_path):
+    pinned = sim_board.io_supply_pinned({"io_supply": {"U101": "VDDD"}},
+                                        ["U101=23"])
+    assert pinned == {"U101": ("23", "--io-supply")}
+    assert sim_board.io_supply_pinned(None) == {}
+    for cons, cli in (({"io_supply": {"U101": ""}}, None),
+                      ({"io_supply": ["U101"]}, None),
+                      (None, ["U101"]), (None, ["=VDDD"]), (None, ["U1="])):
+        with pytest.raises(sim_board.checklib.CheckError):
+            sim_board.io_supply_pinned(cons, cli)
+    b, rails, model = _pdsink(tmp_path, PDSINK_VOLTS + [
+        {"net": "/VDDD", "voltage": 3.3}])
+    spec = sim_board.io_supply_specs(
+        b, {}, rails, {"U101": ("vddd", "constraints io_supply")}, [], [])
+    assert spec["U101"] == {"pins": ["23"], "volts": None,
+                            "source": "constraints io_supply"}
+    assert sim_board.io_nets(b, rails, model, None, None,
+                             spec)[0]["/FAULT"] == 3.3
+    b, rails, _ = _pdsink(tmp_path)
+    for ref, key, msg in (("U9", "VDDD", "no IC U9"),
+                          ("R109", "1", "no IC R109"),
+                          ("U101", "VCCQ", "has no pin VCCQ"),
+                          ("U101", "VDDD", "/VDDD, not a rail")):
+        with pytest.raises(sim_board.checklib.CheckError, match=msg):
+            sim_board.io_supply_specs(b, {}, rails,
+                                      {ref: (key, "--io-supply")}, [], [])
+
+
+def test_i2c_strap_pins_sharing_the_name(tmp_path):
+    b, rails, model = _pdsink(tmp_path)
+    opts = {"i2c_cb_pf": None, "i2c_khz": 400}
+    vios, facts = [], {}
+    sim_board.i2c_findings(b, rails, model, opts, vios, [], facts)
+    # pulled down with no pull-up: straps, not judged (#511; before it, one
+    # IC and no connector made them ports with no peer, #1063)
+    assert vios == [] and facts["i2c"] == []
+    assert sorted(n for x in facts["i2c_straps"] for n in x["nets"]) == \
+        ["/HUB_CFG_SEL0", "/HUB_NON_REM1"]
+    vios = []
+    sim_board.i2c_findings(b, rails, model, {**opts, "pin_modes":
+                           sim_board.pin_modes({"pin_modes": HUB_STRAPS},
+                                               None)}, vios, [], facts)
+    assert vios == [] and facts["i2c"] == []
+
+
+def test_engine_pd_sink_fault_led(tmp_path, need_engine):
+    (tmp_path / "kicad").mkdir()
+    net = write_net(tmp_path / "kicad" / "pd.net", PDSINK_BOARD)
+    (tmp_path / "kicad" / "constraints.json").write_text(json.dumps(
+        {"voltages": PDSINK_VOLTS, "pin_modes": HUB_STRAPS}),
+        encoding="utf-8")
+    out = tmp_path / "sim.json"
+    subprocess.run([sys.executable, str(SCRIPTS / "sim_board.py"),
+                    "--workspace", str(tmp_path), "--out", str(out)],
+                   capture_output=True, text=True, timeout=300)
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    (led,) = rep["leds"]
+    # (3.3 - ~1.9) / (220 + 25 + RS), not (21 - ~2) / ...
+    assert 4e-3 < led["current_a"]["io_high"] < 7e-3
+    for kind in ("led_overcurrent", "resistor_overpower",
+                 "i2c_pullup_missing"):
+        assert _kinds(rep, kind) == [], kind
+    # 5.6 mA sourced is past the 4 mA IOH the CYPD3177's high level is
+    # specified at (reference/gpio_drive.yaml), not the flat 20 mA (#1063)
+    (g,) = {v["scenario"]: v for v in _kinds(rep, "gpio_overcurrent")
+            }.values()
+    assert g["refs"] == ["U101"] and g["limit_a"] == 0.004
+    assert "IOH" in g["msg"] and "002-25383" in g["msg"]
+    (s,) = rep["io_supply"]
+    assert (s["ref"], s["pins"], s["volts"]) == ("U101", ["23"], 3.3)
+    cp = subprocess.run([sys.executable, str(SCRIPTS / "sim_board.py"),
+                         "--net", str(net), "--io-supply", "U101"],
+                        capture_output=True, text=True, timeout=300)
+    assert cp.returncode == 2 and "want REF=PIN" in cp.stdout
+
+
+# --- #1063: per-pin drive limits, and an I2C bus needs a peer ------------
+
+def test_gpio_drive_table_rows_are_well_formed():
+    rows = sim_board.load_gpio_drive()
+    assert rows
+    for r in rows:
+        assert r["match"] and r["source"].strip()
+        assert isinstance(r.get("verified"), bool)
+        for k in ("ioh_a", "iol_a"):
+            assert r.get(k) is None or 0 < float(r[k]) <= 0.1
+
+
+DRIVE_BOARD = [
+    ("U1", "MCU", "QFN-24", {"1": ("+3V3", "VDD"), "2": ("GND", "GND"),
+                             "3": ("/LED", "IO3")}),
+    ("R1", "1k", "R_0402_1005Metric", {"1": ("/LED", ""),
+                                       "2": ("/LED_A", "")}),
+    ("D1", "red", "LED_0603_1608Metric", {"1": ("GND", "K"),
+                                          "2": ("/LED_A", "A")})]
+
+
+def _drive_run(tmp_path, mcu, r_led):
+    """(gpio_overcurrent findings, unknowns) for an IC pin driving an LED
+    through r_led from 3.3 V."""
+    rows = [(r, mcu if r == "U1" else v, f,
+             p) if r != "R1" else (r, r_led, f, p)
+            for r, v, f, p in DRIVE_BOARD]
+    net = write_net(tmp_path / f"d{r_led}.net", rows)
+    out = net.with_suffix(".json")
+    subprocess.run([sys.executable, str(SCRIPTS / "sim_board.py"),
+                    "--net", str(net), "--out", str(out)],
+                   capture_output=True, text=True, timeout=300)
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    return _kinds(rep, "gpio_overcurrent"), rep["known_unknowns"]
+
+
+def test_gpio_limit_from_table_quiet_and_fault(tmp_path, need_engine):
+    # quiet: a CYPD3177 pin sourcing ~1.4 mA is inside its 4 mA IOH
+    got, unknowns = _drive_run(tmp_path, "CYPD3177-24LQXQ", "1k")
+    assert got == []
+    assert not any(u["what"] == "GPIO drive limit" for u in unknowns)
+    # fault kept: ~5.6 mA is past it, though under the flat 20 mA
+    got, _ = _drive_run(tmp_path, "CYPD3177-24LQXQ", "220")
+    (v,) = {x["scenario"]: x for x in got if x["scenario"] == "io_high"
+            }.values()
+    assert v["refs"] == ["U1"] and v["limit_a"] == 0.004
+    assert "IOH" in v["msg"]
+
+
+def test_gpio_limit_without_row_assumed_and_said(tmp_path, need_engine):
+    # no row: ~11 mA passes the flat 20 mA, and the report says it assumed
+    got, unknowns = _drive_run(tmp_path, "SOME_MCU", "100")
+    assert got == []
+    (u,) = [u for u in unknowns if u["what"] == "GPIO drive limit"]
+    assert u["ref"] == "U1" and "20 mA" in u["why"]
+    # fault kept: ~30 mA is still flagged against it
+    got, _ = _drive_run(tmp_path, "SOME_MCU", "22")
+    assert got and all(v["limit_source"] == "assumed" and "20 mA" in v["msg"]
+                       for v in got)
+
+
+def _i2c_board(tmp_path, extra, r_pull="2.2k"):
+    rows = [("U1", "SOC", "QFN-24", {"1": ("+3V3", "VDD"), "2": ("GND", "GND"),
+                                     "3": ("/I2C0_SDA", "SDA"),
+                                     "4": ("/I2C0_SCL", "SCL")}),
+            ("R1", r_pull, "R_0402_1005Metric", {"1": ("+3V3", ""),
+                                                 "2": ("/I2C0_SDA", "")}),
+            ("R2", r_pull, "R_0402_1005Metric", {"1": ("+3V3", ""),
+                                                 "2": ("/I2C0_SCL", "")})]
+    b = sim_board.load_board(write_net(tmp_path / "i.net", rows + extra))
+    rails = sim_board.resolve_rails(
+        b, {}, {"voltages": [{"net": "+3V3", "voltage": 3.3}]}, None, {})
+    model = sim_board.build_model(b, {}, rails)
+    vios, unknowns, facts = [], [], {}
+    sim_board.i2c_findings(b, rails, model, {"i2c_cb_pf": None,
+                                             "i2c_khz": 400},
+                           vios, unknowns, facts)
+    return vios, unknowns, facts
+
+
+PEER = ("U2", "SENSOR", "DFN-8", {"1": ("+3V3", "VDD"), "2": ("GND", "GND"),
+                                  "3": ("/I2C0_SDA", "SDA"),
+                                  "4": ("/I2C0_SCL", "SCL")})
+
+
+def test_i2c_one_ic_net_is_not_a_bus(tmp_path):
+    # quiet: an SoC port pulled up with nothing else on it, even with a
+    # pull-up too strong for a bus
+    vios, unknowns, facts = _i2c_board(tmp_path, [], "330")
+    assert vios == [] and facts["i2c"] == []
+    assert [x["ic"] for x in facts["i2c_no_peer"]] == ["U1", "U1"]
+    (u,) = [u for u in unknowns if u["what"] == "I2C port with no peer"]
+    assert u["ref"] == "U1" and "unused or off-board" in u["why"]
+    # and with no pull-up at all
+    rows = [PEER[:3] + ({"1": ("+3V3", "VDD"), "2": ("GND", "GND"),
+                         "3": ("/X_SDA", "SDA")},)]
+    vios, _, _ = _i2c_board(tmp_path, rows)
+    assert [v for v in vios if v["net"] == "/X_SDA"] == []
+
+
+def test_i2c_bus_with_a_peer_still_judged(tmp_path):
+    # fault kept: a second IC makes it a bus, and 330 ohm is too strong
+    vios, _, facts = _i2c_board(tmp_path, [PEER], "330")
+    assert {v["kind"] for v in vios} == {"i2c_pullup_strong"}
+    assert facts["i2c_no_peer"] == []
+    # fault kept: a bus with a peer and no pull-up
+    rows = [PEER, ("U3", "SENSOR", "DFN-8", {
+        "1": ("+3V3", "VDD"), "2": ("GND", "GND"), "3": ("/B_SDA", "SDA")})]
+    rows[0] = PEER[:3] + ({**PEER[3], "5": ("/B_SDA", "SDA")},)
+    vios, _, _ = _i2c_board(tmp_path, rows)
+    assert [v["kind"] for v in vios if v["net"] == "/B_SDA"] == \
+        ["i2c_pullup_missing"]
+
+
+def test_i2c_off_board_bus_judged_with_capacitance_unknown(tmp_path):
+    j = ("J5", "Conn_01x04", "PinHeader_1x04", {"1": ("/I2C0_SDA", ""),
+                                                "2": ("/I2C0_SCL", "")})
+    vios, unknowns, facts = _i2c_board(tmp_path, [j], "330")
+    assert {v["kind"] for v in vios} == {"i2c_pullup_strong"}
+    assert all(r["off_board"] == ["J5"] for r in facts["i2c"])
+    assert any(u["what"] == "I2C bus capacitance off the board"
+               and "J5" in u["why"] for u in unknowns)
+
+
+
+# --- #511: an SDA/SCL pin held low by a pull-down is a strap, not a bus ---
+
+def _hub_strap(tmp_path, extra, down="100k"):
+    """USB2514B-style: U5's SCL/SMBCLK/CFG_SEL0 on /HUB_CFG_SEL0, pulled to
+    GND through R5, plus whatever extra puts on the net."""
+    hub = ("U5", "USB2514B", "QFN-36", {
+        "1": ("+3V3", "VDD33"), "2": ("GND", "GND"),
+        "24": ("/HUB_CFG_SEL0", "SCL/SMBCLK/CFG_SEL0")})
+    rows = [hub]
+    if down:
+        rows.append(("R5", down, "R_0402_1005Metric",
+                     {"1": ("/HUB_CFG_SEL0", ""), "2": ("GND", "")}))
+    return _i2c_board(tmp_path, rows + extra)
+
+
+GPIO = ("U6", "MCU", "QFN-24", {"1": ("+3V3", "VDD"), "2": ("GND", "GND"),
+                                "7": ("/HUB_CFG_SEL0", "PA5")})
+TP = ("TP5", "TestPoint", "TestPoint_Pad_D1.0mm",
+      {"1": ("/HUB_CFG_SEL0", "1")})
+
+
+@pytest.mark.parametrize("extra", [[GPIO], [TP], [GPIO, TP]],
+                         ids=["gpio", "testpoint", "both"])
+def test_i2c_strap_with_a_second_ic_or_test_point_is_quiet(tmp_path, extra):
+    # quiet twin: on main the GPIO (or test point) made this a "bus" and it
+    # fired i2c_pullup_missing on the hub's strap
+    vios, unknowns, facts = _hub_strap(tmp_path, extra)
+    assert [v for v in vios if v["net"] == "/HUB_CFG_SEL0"] == []
+    (x,) = facts["i2c_straps"]
+    assert x["nets"] == ["/HUB_CFG_SEL0"] and x["pulldowns"] == ["R5"]
+    (u,) = [u for u in unknowns if u["what"] == "I2C pin used as a strap"]
+    assert "R5" in u["why"] and "not judged" in u["why"]
+
+
+def test_i2c_two_sda_scl_pins_with_no_pull_up_still_fire(tmp_path):
+    # planted fault kept: a pull-down does not make a real bus a strap when
+    # two SDA/SCL pins share it and nothing pulls it up
+    peer = ("U7", "SENSOR", "DFN-8", {"1": ("+3V3", "VDD"), "2": ("GND", "GND"),
+                                      "3": ("/HUB_CFG_SEL0", "SCL")})
+    vios, _, facts = _hub_strap(tmp_path, [peer])
+    assert [v["kind"] for v in vios if v["net"] == "/HUB_CFG_SEL0"] == \
+        ["i2c_pullup_missing"]
+    assert facts["i2c_straps"] == []
+
+
+def test_i2c_no_pull_down_and_a_gpio_still_fires(tmp_path):
+    # fault kept: with no pull-down nothing says strap, and a hub SCL shared
+    # with a GPIO and no pull-up is still judged as before
+    vios, _, facts = _hub_strap(tmp_path, [GPIO], down=None)
+    assert [v["kind"] for v in vios if v["net"] == "/HUB_CFG_SEL0"] == \
+        ["i2c_pullup_missing"]
+    assert facts["i2c_straps"] == []
+
+
+# --- #1232: cap_dc_bias warns on a rail's stated floor, not a flat 50 % ---
+
+def _cap_row(ref, c_nom, keeps_low, rail="+5V", vdc=6.0, rating=10.0,
+             diel="X5R"):
+    return {"ref": ref, "net": rail, "rail": rail, "vdc": vdc,
+            "rating_v": rating, "dielectric": diel,
+            "class2": diel.startswith("X"), "c_nom": c_nom,
+            "c_eff": c_nom * (keeps_low + 0.1),
+            "c_eff_low": c_nom * keeps_low, "fraction": keeps_low + 0.1,
+            "curve": "generic"}
+
+
+FLOOR_5V = {"+5V": {"min_c": 10e-6, "refs": [],
+                    "source": "constraints power[].min_cout"}}
+
+
+def test_cap_dc_bias_planted_floor_missed_warns():
+    # planted: two 10 uF parts keeping 40 % on the low curve give 8 uF,
+    # under the rail's stated 10 uF effective floor
+    vios, unknowns = [], []
+    sim_board.cap_dc_bias_findings(
+        [_cap_row("C1", 10e-6, 0.4), _cap_row("C2", 10e-6, 0.4)],
+        FLOOR_5V, vios, unknowns)
+    assert [(v["refs"], v["severity"]) for v in vios] == [
+        (["C1"], "warning"), (["C2"], "warning")]
+    assert "constraints power[].min_cout" in vios[0]["msg"]
+    assert vios[0]["floor_source"] == "constraints power[].min_cout"
+    assert unknowns == []
+
+
+def test_cap_dc_bias_quiet_twin_floor_held_is_info():
+    # quiet twin: the same parts and DC, three of them, hold the floor
+    # (12 uF low): the 50 % screen still notes them, never as a warning
+    vios, unknowns = [], []
+    sim_board.cap_dc_bias_findings(
+        [_cap_row(f"C{i}", 10e-6, 0.4) for i in (1, 2, 3)],
+        FLOOR_5V, vios, unknowns)
+    assert {v["severity"] for v in vios} == {"info"}
+    assert all("holds its" in v["msg"] for v in vios)
+    assert unknowns == []
+
+
+def test_cap_dc_bias_no_floor_is_info_and_not_judged():
+    # the old flat line warned here (50 % of rating, under half nominal);
+    # with no floor stated it is info and the rail is listed as not judged
+    vios, unknowns = [], []
+    sim_board.cap_dc_bias_findings(
+        [_cap_row("C1", 10e-6, 0.4), _cap_row("C2", 10e-6, 0.4),
+         _cap_row("C3", 1e-6, 0.9, vdc=1.0)], {}, vios, unknowns)
+    assert [(v["refs"], v["severity"]) for v in vios] == [
+        (["C1"], "info"), (["C2"], "info")]
+    (u,) = unknowns
+    assert u["what"] == "effective-capacitance floor" and "+5V" in u["why"]
+
+
+def test_cap_dc_bias_class1_and_unrated_parts_count_toward_the_floor():
+    # a C0G part adds to the rail's total but is never itself screened;
+    # with it the rail holds its floor, so no warning
+    vios, unknowns = [], []
+    rows = [_cap_row("C1", 10e-6, 0.4), _cap_row("C2", 10e-6, 0.4),
+            _cap_row("C3", 3e-6, 1.0, diel="C0G", rating=None)]
+    sim_board.cap_dc_bias_findings(rows, FLOOR_5V, vios, unknowns)
+    assert {v["severity"] for v in vios} == {"info"}
+    assert all(v["refs"] != ["C3"] for v in vios)
+
+
+def test_run_takes_the_floor_from_constraints(tmp_path, monkeypatch):
+    # run() hands analyze the rail floors mlcc_dcbias would use
+    net = write_net(tmp_path / "f.net", [
+        ("C1", "10u", "C_0805_2012Metric", {"1": ("+5V", ""),
+                                            "2": ("GND", "")})])
+    cons = tmp_path / "constraints.json"
+    cons.write_text(json.dumps({
+        "voltages": [{"net": "+5V", "voltage": 5.0}],
+        "power": [{"net": "+5V", "min_cout": 4.7e-6}]}), encoding="utf-8")
+    seen = {}
+
+    def stop(board, parts, rails, opts):
+        seen.update(opts)
+        raise sim_board.checklib.CheckError("stop")
+
+    monkeypatch.setattr(sim_board.env, "find_ngspice_dll",
+                        lambda: tmp_path / "libngspice.so")
+    monkeypatch.setattr(sim_board, "analyze", stop)
+    sim_board.main(["--net", str(net), "--constraints", str(cons),
+                    "--out", str(tmp_path / "r.json")])
+    assert seen["cap_floors"]["+5V"]["min_c"] == 4.7e-6
+
+
+# #1261: an error turns into not_judged with a reason, never a crash.
+# RC1/C11 is a series RC with a 0 F cap (the planted shape: lofence's "0nF"),
+# RC2/C12 the quiet twin with a real cap; Y1 sits on two 0 F load caps.
+RC_BOARD = [
+    ("U1", "MCU", "QFN-32", {"1": ("+3V3", "VDD"), "2": ("GND", "GND"),
+                             "3": ("/A", "IO3"), "4": ("/B", "IO4"),
+                             "5": ("/XI", "XI"), "6": ("/XO", "XO")}),
+    ("R21", "10k", "R_0402_1005Metric", {"1": ("/A", ""), "2": ("/AF", "")}),
+    ("C11", "0nF", "C_0402_1005Metric", {"1": ("/AF", ""), "2": ("GND", "")}),
+    ("R22", "10k", "R_0402_1005Metric", {"1": ("/B", ""), "2": ("/BF", "")}),
+    ("C12", "100nF", "C_0402_1005Metric", {"1": ("/BF", ""),
+                                           "2": ("GND", "")}),
+    ("Y1", "16MHz", "Crystal_SMD_3225-4Pin_3.2x2.5mm",
+     {"1": ("/XI", ""), "3": ("/XO", "")}),
+    ("C13", "0nF", "C_0402_1005Metric", {"1": ("/XI", ""), "2": ("GND", "")}),
+    ("C14", "0nF", "C_0402_1005Metric", {"1": ("/XO", ""), "2": ("GND", "")}),
+]
+
+
+def _rc_facts(tmp_path):
+    board = sim_board.load_board(str(write_net(tmp_path / "rc.net",
+                                               RC_BOARD)))
+    rails = {"+3V3": (3.3, "name")}
+    model = sim_board.build_model(board, {}, rails)
+    facts, not_judged = {}, []
+    sim_board.passive_facts(board, rails, model, facts, {}, not_judged)
+    return facts, not_judged
+
+
+def test_passive_facts_zero_cap_is_no_rc_network(tmp_path):
+    facts, _ = _rc_facts(tmp_path)
+    rs = {r["r"] for r in facts["rc_networks"]}
+    assert "R21" not in rs          # planted: 0 F, no corner, no crash
+    assert "R22" in rs              # quiet twin: 10k/100n still a low-pass
+    row = next(r for r in facts["rc_networks"] if r["r"] == "R22")
+    assert row["fc_hz"] == pytest.approx(159.15, rel=1e-3)
+
+
+def test_passive_facts_zero_load_cap_crystal_not_judged(tmp_path):
+    facts, not_judged = _rc_facts(tmp_path)
+    assert facts["crystals"] == []
+    assert any(s.startswith("Y1:") and "0 F" in s for s in not_judged)
+
+
+def _fake_dll(monkeypatch, tmp_path):
+    monkeypatch.setattr(sim_board.env, "find_ngspice_dll",
+                        lambda: tmp_path / "libngspice.so")
+
+
+def test_engine_failure_is_not_judged_not_a_crash(tmp_path, monkeypatch,
+                                                   capsys):
+    # identidem's shape: ngspice leaves no vectors. The run completes, the
+    # passes that need no operating point keep their facts.
+    def no_vectors(decks, dll, timeout):
+        raise sim_board.checklib.CheckError(
+            "engine: circuit 0: NgSpiceCommandError: Error: There are no "
+            "vectors currently active.")
+
+    _fake_dll(monkeypatch, tmp_path)
+    monkeypatch.setattr(sim_board, "run_engine", no_vectors)
+    net = write_net(tmp_path / "rc.net", RC_BOARD)
+    out = tmp_path / "r.json"
+    rc = sim_board.main(["--net", str(net), "--out", str(out)])
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert rc == 0 and rep["status"] == "pass"
+    assert any("no vectors" in s and "not judged" in s
+               for s in rep["not_judged"])
+    assert {r["r"] for r in rep["rc_networks"]} == {"R22"}
+
+
+def test_nothing_to_simulate_skips_the_engine(tmp_path, monkeypatch):
+    # a connector-only board: no deck goes to ngspice at all
+    def boom(*_a):
+        raise AssertionError("engine run on an empty deck")
+
+    _fake_dll(monkeypatch, tmp_path)
+    monkeypatch.setattr(sim_board, "run_engine", boom)
+    net = write_net(tmp_path / "j.net", [
+        ("J1", "Conn_01x02", "PinHeader_1x02_P2.54mm_Vertical",
+         {"1": ("+3V3", ""), "2": ("GND", "")})])
+    out = tmp_path / "r.json"
+    assert sim_board.main(["--net", str(net), "--out", str(out)]) == 0
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert "nothing_to_simulate" not in rep
+    assert "no passive or modelled device" in rep["nothing_to_judge"]
+    assert "not_judged" not in rep
+
+
+def test_engine_rc_board_runs_clean(tmp_path, need_engine):
+    # the quiet twin of the engine failure: the same board through ngspice
+    net = write_net(tmp_path / "rc.net", RC_BOARD)
+    out = tmp_path / "r.json"
+    sim_board.main(["--net", str(net), "--out", str(out)])
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert rep["status"] != "error"
+    assert not any("not simulated" in s for s in rep.get("not_judged", []))
+    assert "node_volts" in rep
+
+
+def test_load_parts_matches_an_mpn_row_and_a_refdes_row_wins(tmp_path):
+    # #1260: a row with no refdes reaches every comp whose netlist MPN is
+    # the same part (case, spaces, dashes and dots aside); a refdes row
+    # naming the comp wins; a row matching nothing is listed
+    net = tmp_path / "m.net"
+    net.write_text("""(export (version "E") (components
+ (comp (ref "C1") (value "10uF") (footprint "C_0603")
+  (fields (field (name "MPN") "CL10A106KP8NNNC")))
+ (comp (ref "C2") (value "10uF") (footprint "C_0603")
+  (property (name "MPN") (value "CL10A106KP8NNNC")))
+ (comp (ref "C3") (value "10uF") (footprint "C_0603")
+  (property (name "MPN") (value "CL10A106KP8NNNC"))))
+ (nets (net (code "1") (name "+3V3")
+  (node (ref "C1") (pin "1")) (node (ref "C2") (pin "1"))
+  (node (ref "C3") (pin "1")))
+ (net (code "2") (name "GND")
+  (node (ref "C1") (pin "2")) (node (ref "C2") (pin "2"))
+  (node (ref "C3") (pin "2")))))
+""", encoding="utf-8")
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "parts.json").write_text(json.dumps({"parts": [
+        {"mpn": "cl10a106kp8-nnnc", "attributes": [
+            {"name": "Voltage Rated", "value": "10V"}]},
+        {"mpn": "OTHER", "refdes": ["C3"], "attributes": [
+            {"name": "Voltage Rated", "value": "25V"}]},
+        {"mpn": "NOPE123", "attributes": []}]}))
+    board = sim_board.load_board(net)
+    assert board["comps"]["C2"]["mpn"] == "CL10A106KP8NNNC"
+    missed: list = []
+    rows = sim_board.load_parts(parts, board, missed)
+    assert rows["C1"]["matched_by"] == "mpn"
+    assert rows["C2"]["attrs"]["Voltage Rated"] == "10V"
+    assert rows["C3"]["mpn"] == "OTHER" and "matched_by" not in rows["C3"]
+    assert [m["mpn"] for m in missed] == ["NOPE123"]
+    # without the board, only refdes rows are known (old callers)
+    assert set(sim_board.load_parts(parts)) == {"C3"}
+
+
+# An STM32 whose LED hangs off PC14-OSC32_IN, the way its KiCad symbol
+# names the pin (#465). Through 10 R the pin is asked for ~140 mA; through
+# 1k (the quiet twin) it lights the LED inside the pin's limit. PG10-NRST
+# is the reset pin: an LED there is not driven as a GPIO.
+def _stm32_alt(r_led):
+    return [
+        ("U9", "STM32G031K8T6", "LQFP-32", {
+            "4": ("+3V3", "VDD"), "5": ("GND", "VSS"),
+            "2": ("/LED", "PC14-OSC32_IN"), "6": ("/NRST", "PG10-NRST")}),
+        ("R40", r_led, "R_0402_1005Metric", {"1": ("/LED", ""),
+                                             "2": ("/LED_A", "")}),
+        ("D40", "red", "LED_0603_1608Metric", {"1": ("GND", "K"),
+                                               "2": ("/LED_A", "A")}),
+        ("R41", "1k", "R_0402_1005Metric", {"1": ("/NRST", ""),
+                                            "2": ("/RST_A", "")}),
+        ("D41", "red", "LED_0603_1608Metric", {"1": ("GND", "K"),
+                                               "2": ("/RST_A", "A")}),
+    ]
+
+
+def _run_sim(tmp_path, board):
+    (tmp_path / "kicad").mkdir()
+    write_net(tmp_path / "kicad" / "s.net", board)
+    out = tmp_path / "sim.json"
+    subprocess.run([sys.executable, str(SCRIPTS / "sim_board.py"),
+                    "--workspace", str(tmp_path), "--out", str(out)],
+                   capture_output=True, text=True, timeout=300)
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_stm32_alt_suffix_pin_driven_planted(tmp_path, need_engine):
+    rep = _run_sim(tmp_path, _stm32_alt("10"))
+    assert any(v["net"] == "/LED" for v in _kinds(rep, "gpio_overcurrent"))
+    assert not any(v["net"] == "/NRST"
+                   for v in _kinds(rep, "gpio_overcurrent"))
+
+
+def test_stm32_alt_suffix_pin_quiet_twin(tmp_path, need_engine):
+    rep = _run_sim(tmp_path, _stm32_alt("1k"))
+    assert _kinds(rep, "gpio_overcurrent") == []
+    led = next(x for x in rep["leds"] if x["ref"] == "D40")
+    assert led["current_a"]["io_high"] > 5e-4
+    rst = [x for x in rep["leds"] if x["ref"] == "D41"]
+    assert all(x["current_a"]["io_high"] < 1e-6 for x in rst)
+
+
+def _ic(pins: dict) -> dict:
+    return {"ref": "U1", "kind": "U",
+            "pins": {n: {"net": net, "fn": fn.split("/")}
+                     for n, (net, fn) in pins.items()}}
+
+
+RAILS_5_3 = {"+5V": (5.0, "name"), "+3V3": (3.3, "name"),
+             "+3V8": (3.8, "name"), "GND": (0.0, "name")}
+
+
+@pytest.mark.parametrize("pins,want,net", [
+    # a USB bridge: VBUS senses the bus, its I/O runs from VDD (#1724)
+    ({"6": ("+3V3", "VDD"), "8": ("+5V", "VBUS"), "3": ("GND", "GND")},
+     3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBUS_SENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBUSDET")}, 3.3, "+3V3"),
+    # sense pins whose names do not start with VBUS
+    ({"1": ("+3V3", "VCC"), "2": ("+5V", "VSENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VDD_SENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VIN_DET")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBATSNS")}, 3.3, "+3V3"),
+    # a current monitor: VBUS senses the bus, VS is its supply
+    ({"1": ("+3V3", "VS"), "2": ("+5V", "VBUS")}, 3.3, "+3V3"),
+    # a USB-PD sink controller: VBUS is its only power pin, so it runs from
+    # it, and a ground pin named VSS (0 V) does not count as a supply
+    ({"1": ("+5V", "VBUS"), "2": ("/CC1", "CC1"), "3": ("GND", "GND")},
+     5.0, "+5V"),
+    ({"1": ("+5V", "VBUS"), "2": ("/VDDD", "VDDD"), "3": ("GND", "VSS")},
+     5.0, "+5V"),
+    # a VDD pin tied to ground is not a powered logic supply
+    ({"1": ("+5V", "VBUS"), "2": ("GND", "VDD")}, 5.0, "+5V"),
+    # VDD on a net of unknown voltage (a PD sink's own VDDD regulator
+    # output): VBUS stays its supply, as before
+    ({"1": ("/VDDD", "VDDD"), "2": ("+5V", "VBUS_IN")}, 5.0, "+5V"),
+    # a charger: VBUS is its input, VSYS/VBAT are not logic supplies
+    ({"1": ("+5V", "VBUS"), "2": ("+3V8", "VSYS")}, 5.0, "+5V"),
+    ({"1": ("+5V", "VBUS"), "2": ("+3V8", "VBAT")}, 5.0, "+5V"),
+    # a pin that is both VBUS and VDD powers the IC
+    ({"1": ("+5V", "VBUS/VDD"), "2": ("+3V3", "VDDIO")}, 5.0, "+5V"),
+    # an ordinary IC is unchanged: the highest power-named rail
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VIN")}, 5.0, "+5V"),
+])
+def test_ic_supply_leaves_out_a_vbus_sense_pin(pins, want, net):
+    c = _ic(pins)
+    assert sim_board.ic_supply(c, RAILS_5_3) == want
+    assert sim_board.supply_net(c, RAILS_5_3) == net
+
+
+def test_a_usb_bridge_pin_above_vdd_is_judged_against_vdd(tmp_path,
+                                                         need_engine):
+    """A CP2102N's TXD pulled up to +5V: VBUS only senses the bus, so the
+    pin is judged against VDD's 3.3 V, not VBUS's 5 V (#1724)."""
+    rep = _run_sim(tmp_path, [
+        ("U1", "CP2102N-A02-GQFN24", "QFN-24", {
+            "6": ("+3V3", "VDD"), "8": ("+5V", "VBUS"), "3": ("GND", "GND"),
+            "26": ("/TXD", "TXD")}),
+        ("R1", "10k", "R_0603_1608Metric", {"1": ("+5V", ""),
+                                            "2": ("/TXD", "")}),
+    ])
+    (v,) = [v for v in _kinds(rep, "input_above_supply")
+            if v["net"] == "/TXD"]
+    assert v["refs"] == ["U1"] and v["supply"] == 3.3, v

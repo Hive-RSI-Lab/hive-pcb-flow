@@ -18,6 +18,8 @@ the pcbnew round-trip oracle used only by the S3 tests.
     .outline                        shapely Polygon of Edge.Cuts (largest face)
     .outline_faces                  every closed Edge.Cuts face, largest first
                                     (>1 = interior window / second board)
+    board_region(faces)             -> Polygon: the largest loop with nested
+                                    windows cut out by even-odd (placement)
     .outline_items                  {gr_rect|gr_line|gr_arc|...: count} on
                                     Edge.Cuts, counted before the first-match
                                     return - the only view of what else is there
@@ -46,7 +48,9 @@ the pcbnew round-trip oracle used only by the S3 tests.
     .unfilled_zones()               -> [Zone] with an outline but no fill
     .assert_fresh(refill=False)     raise StaleFillError on unfilled (or, with
                                     refill=True, on fills that differ from a fresh
-                                    `kicad-cli drc --refill-zones` via the S0 path)
+                                    `kicad-cli drc --refill-zones` via the S0 path);
+                                    KicadCliMissing when that refill has no
+                                    kicad-cli (a missing tool, not a stale fill)
 
 Flipped (back-side) footprints need no special handling anywhere: pcbnew bakes
 the mirror into the stored file (pad locals mirrored, angles negated, layers
@@ -80,6 +84,13 @@ _FR4_ER = 4.5
 # Typical finished-copper thicknesses (mm): 1 oz outer, 0.5 oz inner.
 _CU_OUTER = 0.035
 _CU_INNER = 0.0152
+# KiCad's ZONE_CONNECTION as `(zone_connect N)` stores it: how a zone joins a
+# pad of its net (Pad.zone_connect, Zone.connect).
+ZONE_CONNECT_INHERIT = -1
+ZONE_CONNECT_NONE = 0
+ZONE_CONNECT_THERMAL = 1
+ZONE_CONNECT_SOLID = 2
+ZONE_CONNECT_THT_THERMAL = 3       # thermal for a through-hole pad, else solid
 
 
 class GeomError(RuntimeError):
@@ -88,6 +99,12 @@ class GeomError(RuntimeError):
 
 class StaleFillError(GeomError):
     """Zones are unfilled or their fill is stale (see assert_fresh)."""
+
+
+class KicadCliMissing(GeomError):
+    """A refill was needed but no kicad-cli could be found (env.find_kicad_cli
+    returned None, or a pin such as HWDE_KICAD_CLI points at nothing). A
+    missing tool, not a stale fill."""
 
 
 # ============================================================ s-expr helpers
@@ -123,7 +140,53 @@ def _nums(n) -> list[float]:
 
 
 def _strs(n) -> list[str]:
-    return [x for x in n[1:] if isinstance(x, str)]
+    # plain str: a bare token (KiCad <= 5 writes `(net 1 GND)`, `(layer
+    # F.Cu)`) is a sexpdata.Symbol, which never equals the same str, so a
+    # constraints net or "F.Cu" would never match it
+    return [_tok(x) if isinstance(x, sexpdata.Symbol) else x
+            for x in n[1:] if isinstance(x, str)]
+
+
+def fp_field(fp, name: str, default=None):
+    """A footprint's Reference or Value: KiCad 8's (property "Reference" ..)
+    or KiCad 6's (fp_text reference ..); a property wins (#1429)."""
+    for prop in _kids(fp, "property"):
+        if len(pv := _strs(prop)) >= 2 and pv[0] == name:
+            return pv[1]
+    for txt in _kids(fp, "fp_text"):
+        if len(txt) > 2 and str(_tok(txt[1])) == name.lower():
+            return str(_tok(txt[2]))
+    return default
+
+
+def _num_of(n, *names):
+    """The first number of n's first child named one of `names`, or None."""
+    for name in names:
+        k = _kid(n, name)
+        if k is not None and _nums(k):
+            return _nums(k)[0]
+    return None
+
+
+def _thermal_of(n) -> dict:
+    """A pad's or footprint's own zone connection and thermal overrides
+    (Pad.zone_connect ...): None where it does not say. KiCad 7 renamed
+    (thermal_width) to (thermal_bridge_width)."""
+    zc = _num_of(n, "zone_connect")
+    return {"zone_connect": int(zc) if zc is not None else None,
+            "thermal_gap": _num_of(n, "thermal_gap"),
+            "spoke_width": _num_of(n, "thermal_bridge_width", "thermal_width"),
+            "spoke_angle": _num_of(n, "thermal_bridge_angle")}
+
+
+def _locked_of(node) -> bool:
+    """(locked yes) (KiCad 7+) or a bare `locked` word (KiCad 6) on a board
+    item; (locked no) is unlocked."""
+    lk = _kid(node, "locked")
+    if lk is not None and (len(lk) < 2 or _tok(lk[1]) != "no"):
+        return True
+    return any(isinstance(t, sexpdata.Symbol) and _tok(t) == "locked"
+               for t in node[1:])
 
 
 def _uuid_of(node) -> "Optional[str]":
@@ -135,13 +198,25 @@ def _uuid_of(node) -> "Optional[str]":
     return None
 
 
-def _pts(node) -> list[tuple[float, float]]:
-    """Coordinates from a (pts (xy x y) ...) node."""
+def _pts(node, arcs: bool = False,
+         tol: float | None = None) -> list[tuple[float, float]]:
+    """Coordinates from a (pts (xy x y) ...) node. A KiCad 7+ outline may
+    hold (arc (start x y) (mid x y) (end x y)) segments among its points (a
+    custom pad with rounded corners); with `arcs` each is sampled in its
+    place (_arc_points, to within tol mm when given), without it they are
+    skipped, as zone and rule-area outlines are still read."""
     out = []
-    for xy in _kids(node, "xy"):
-        v = _nums(xy)
-        if len(v) >= 2:
-            out.append((v[0], v[1]))
+    for c in node[1:]:
+        h = _head(c)
+        if h == "xy":
+            v = _nums(c)
+            if len(v) >= 2:
+                out.append((v[0], v[1]))
+        elif h == "arc" and arcs:
+            ends = [_kid(c, k) for k in ("start", "mid", "end")]
+            ends = [_nums(e)[:2] if e else [] for e in ends]
+            if all(len(e) == 2 for e in ends):
+                out += _arc_points(*(tuple(e) for e in ends), tol=tol)
     return out
 
 
@@ -163,6 +238,9 @@ class Track:
     # KiCad item uuid (T8): lets board_update/route_edit name this exact item
     # for removal. None on synthetic boards without (uuid ...) tokens.
     uuid: Optional[str] = None
+    # (locked yes) / a bare `locked` word: copper a person fixed in place,
+    # which route_finish and route_auto must keep as drawn (#664)
+    locked: bool = False
 
     @cached_property
     def poly(self) -> Polygon:
@@ -191,6 +269,7 @@ class Via:
     # KiCad's via type: through | blind | buried | micro (the word after
     # `(via`; KiCad 10 writes none for a through via)
     kind: str = "through"
+    locked: bool = False  # see Track.locked
 
     @cached_property
     def poly(self) -> Polygon:
@@ -236,6 +315,21 @@ class Pad:
     # The symbol pin's electrical type, `(pintype "power_out")` ("" when the
     # board has none); a "+no_connect" suffix is dropped.
     pintype: str = ""
+    # How a zone of its net joins it: the pad's `(zone_connect N)`, else its
+    # footprint's, as ZONE_CONNECT_* (-1: the zone's own). The thermal
+    # overrides likewise (the pad's `(thermal_gap x)`, `(thermal_bridge_width
+    # x)` and `(thermal_bridge_angle x)`, or the footprint's): None to take
+    # the zone's, and KiCad's spoke angle default (thermal_spokes) for it.
+    zone_connect: int = -1
+    thermal_gap: Optional[float] = None
+    spoke_width: Optional[float] = None
+    spoke_angle: Optional[float] = None
+    # The pad's own `(clearance x)`, else its footprint's: None when neither
+    # sets one. KiCad 10's DRC holds a pair with one to it in place of every
+    # netclass and .kicad_dru clearance (barriers included), floored only by
+    # the board setup's minimum clearance; physical and hole clearances
+    # still hold (checked with kicad-cli, #1275).
+    clearance: Optional[float] = None
 
     @cached_property
     def copper_center(self) -> tuple[float, float]:
@@ -303,13 +397,30 @@ class Zone:
     # teardropped via or pad. It is copper of that net but not a pour, so a
     # "nets with a zone are planes" rule must skip it (#633).
     teardrop: bool = False
+    # How the fill joins its net's pads, `(connect_pads [yes|no|
+    # thru_hole_only] ...)`: ZONE_CONNECT_* (thermal when the token has no
+    # keyword, as KiCad reads it).
+    connect: int = 1
+    # `(fill (thermal_gap x) (thermal_bridge_width x))` and
+    # `(min_thickness x)`; None when the zone does not say (KiCad's 0.5,
+    # 0.5 and 0.25 then).
+    thermal_gap: Optional[float] = None
+    spoke_width: Optional[float] = None
+    min_thickness: Optional[float] = None
+    uuid: Optional[str] = None  # see Track.uuid
 
     @property
     def filled(self) -> bool:
         return any(polys for polys in self.fills.values())
 
     def fill_on(self, layer: str) -> MultiPolygon | Polygon:
-        return _union(self.fills.get(layer, []))
+        """The union of this zone's fill on `layer`, built once: fills are
+        never changed after parsing, and callers that compare geometry by
+        identity (check_current's pour stages) need the same object back."""
+        cache = self.__dict__.setdefault("_fill_on", {})
+        if layer not in cache:
+            cache[layer] = _union(self.fills.get(layer, []))
+        return cache[layer]
 
     def fill_area(self, layer: str) -> float:
         return self.fill_on(layer).area
@@ -421,9 +532,43 @@ def _pad_polygon(shape: str, w: float, h: float, rratio: float,
     return affinity.translate(g, center[0], center[1])
 
 
-def _copper_prim(n):
+# The last pcbnew file version without fill tokens: KiCad fills a gr_poly or
+# gr_rect that names no fill in a file this old (#1165).
+LEGACY_FILL_VERSION = 20210108
+
+
+def _has_fill_token(node) -> bool:
+    """Whether any (fill ...) node is anywhere under `node`."""
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if _head(n) == "fill":
+            return True
+        stack.extend(x for x in n[1:] if _is_node(x))
+    return False
+
+
+def legacy_fill(root) -> bool:
+    """Whether a closed poly or rect that names no fill is filled in this file,
+    decided per file (#1165): yes when it is KiCad 5 format - a `(module` head,
+    no (version), or a version up to LEGACY_FILL_VERSION - or when it has no
+    fill token anywhere (easyeda2kicad writes `(gr_poly (pts ...) (width 0.1))`
+    and nothing else). A newer file that writes fill tokens means no fill by
+    leaving one out, so its stroked, fill-less shapes stay outlines."""
+    if _head(root) == "module":
+        return True
+    vn = _kid(root, "version")
+    ver = _nums(vn)[0] if vn is not None and _nums(vn) else None
+    if ver is None or ver <= LEGACY_FILL_VERSION:
+        return True
+    return not _has_fill_token(root)
+
+
+def _copper_prim(n, legacy=False):
     """One copper graphic's shape in its own frame: a pad primitive (gr_*) or a
-    footprint graphic (fp_*), filled or stroked. None when it isn't one."""
+    footprint graphic (fp_*), filled or stroked. None when it isn't one.
+    `legacy` (see legacy_fill): a poly or rect with no fill token is filled; a
+    circle with none stays a ring, as KiCad 5 drew it."""
     kind = _head(n)[3:]
     wn = _kid(n, "width")
     st = _kid(n, "stroke")
@@ -431,10 +576,13 @@ def _copper_prim(n):
         wn = _kid(st, "width")
     sw = _nums(wn)[0] if wn is not None and _nums(wn) else 0.0
     fill = _kid(n, "fill")
-    filled = fill is not None and any(_tok(x) in ("yes", "solid", "true") for x in fill[1:])
+    if fill is None:
+        filled = legacy and kind in ("poly", "rect")
+    else:
+        filled = any(_tok(x) in ("yes", "solid", "true") for x in fill[1:])
     try:
         if kind == "poly":
-            pts = _pts(_kid(n, "pts"))
+            pts = _pts(_kid(n, "pts"), arcs=True)
             if len(pts) >= 3:
                 g = Polygon(pts)
                 if not g.is_valid:
@@ -464,7 +612,7 @@ def _copper_prim(n):
     return None
 
 
-def _custom_pad(pad, w: float, h: float):
+def _custom_pad(pad, w: float, h: float, legacy=False):
     """A custom pad's copper in its own frame: the anchor (rect or circle,
     `size`) unioned with its primitives - gr_poly (filled, or its outline
     stroked), gr_rect, gr_circle, gr_line, gr_arc. None when it has none,
@@ -480,7 +628,7 @@ def _custom_pad(pad, w: float, h: float):
              else box(-w / 2, -h / 2, w / 2, h / 2)]
     for n in prims[1:]:
         if _is_node(n):
-            parts.append(_copper_prim(n))
+            parts.append(_copper_prim(n, legacy))
     return _union(parts)
 
 
@@ -506,8 +654,11 @@ def _arc_radius(start, mid, end) -> Optional[float]:
     return math.hypot(x1 - cx, y1 - cy)
 
 
-def _arc_points(start, mid, end, n: int = 16) -> list[tuple[float, float]]:
-    """Sample a circular arc through three points (used for track/edge arcs)."""
+def _arc_points(start, mid, end, n: int = 16,
+                tol: float | None = None) -> list[tuple[float, float]]:
+    """Sample a circular arc through three points (used for track/edge
+    arcs) in n steps, or more where tol (mm) is given: enough that no
+    chord strays further than tol from the arc."""
     (x1, y1), (x2, y2), (x3, y3) = start, mid, end
     d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
     if abs(d) < 1e-12:
@@ -529,12 +680,10 @@ def _arc_points(start, mid, end, n: int = 16) -> list[tuple[float, float]]:
     a2u = norm(a2, a1)
     if not (a1 <= a2u <= a3u):  # sweep the other way
         a3u = a3 - 2 * math.pi if a3 > a1 else a3
-        pts = [(cx + math.cos(a1 + (a3u - a1) * t / n) * math.hypot(x1 - cx, y1 - cy),
-                cy + math.sin(a1 + (a3u - a1) * t / n) * math.hypot(x1 - cx, y1 - cy))
-               for t in range(n + 1)]
-        pts[0], pts[-1] = start, end
-        return pts
     r = math.hypot(x1 - cx, y1 - cy)
+    if tol is not None and tol > 0 and r > tol:
+        # a chord over angle t strays r * (1 - cos(t / 2)) from the arc
+        n = max(n, math.ceil(abs(a3u - a1) / (2 * math.acos(1 - tol / r))))
     pts = [(cx + r * math.cos(a1 + (a3u - a1) * t / n),
             cy + r * math.sin(a1 + (a3u - a1) * t / n)) for t in range(n + 1)]
     # Pin the sampled ends to the DECLARED endpoints. Recomputing them from the
@@ -639,13 +788,22 @@ class BoardGeom:
     def __init__(self, path: Path, root: list):
         self.path = Path(path)
         self._union_cache: dict[tuple, object] = {}
+        # an absent fill on a poly or rect means filled in this file (#1165)
+        self.legacy_fill = legacy_fill(root)
 
         # ---- layers (copper order = file order, top->bottom) ----
         self._layer_by_ord: dict[int, str] = {}
+        # canonical name -> the board's own name for it (`(5 "F.SilkS" user
+        # "F.Silkscreen")`), which a DRU rule may name the layer by (#1140)
+        self.layer_user_names: dict[str, str] = {}
         copper: list[str] = []
         layers_node = _kid(root, "layers")
         if layers_node is None:
             raise GeomError(f"no (layers) block in {path}")
+        # KiCad 5 and older let a copper layer be renamed (cmm2-jlc's "GND"
+        # and "POWER"), and every item then names it so: map those names to
+        # the canonical In<n>.Cu by ordinal before anything reads a layer.
+        self.layer_aliases = _canonical_copper_names(root, layers_node)
         for entry in layers_node[1:]:
             if not _is_node(entry):
                 continue
@@ -653,6 +811,10 @@ class BoardGeom:
             name = _strs(entry)[0] if _strs(entry) else None
             if name is None:
                 continue
+            own = [x for x in entry[2:] if isinstance(x, str)
+                   and not isinstance(x, sexpdata.Symbol)]
+            if own and own[0] != name:
+                self.layer_user_names[name] = own[0]
             if ordn is not None:
                 self._layer_by_ord[ordn] = name
             if name.endswith(".Cu"):
@@ -682,6 +844,8 @@ class BoardGeom:
         self._pads: list[Pad] = []
         self._zones: list[Zone] = []
         self.rule_areas: list[dict] = []  # keepout areas: {name, layers, outline}
+        # zones on layers missing from the stack (not copper; see _parse_zones)
+        self.off_stack_zones: list[dict] = []
         self.footprint_rule_areas: list[dict] = []  # the same, inside footprints
         # every np_thru_hole pad, with or without copper layers (a pad with
         # none is not in _pads): route_auto keeps the router off them and
@@ -690,7 +854,16 @@ class BoardGeom:
         # copper a footprint draws outside its pads, e.g. a net tie's bridge:
         # {"ref", "layer", "shape", "nets"}, nets being those of its pads
         self.fp_copper: list[dict] = []
+        # each footprint that declares net_tie_pad_groups (KiCad's net tie: a
+        # Bridged solder jumper, a NetTie), whose own copper joins each
+        # group's pads (check_net_tie): {"ref", "lib", "layer" (its side),
+        # "at", "groups" (lists of pad numbers), "pads" (its Pads),
+        # "graphics" (its drawings on every layer: {"layer", "shape"})}
+        self.net_ties: list[dict] = []
         self.footprints: dict[str, dict] = {}  # ref -> {"lib", "value", "props"}
+        # refs two or more footprints share (unannotated REF** copies):
+        # their pads are pooled under one ref, so a per-part check skips them
+        self.dup_refs: set[str] = set()
         self._parse_tracks(root)
         self._parse_vias(root)
         self._parse_footprints(root)
@@ -772,7 +945,7 @@ class BoardGeom:
             self._tracks.append(Track(
                 net=self._resolve_net(seg) or "", layer=ln,
                 width=_nums(w)[0], shape=LineString([tuple(a[:2]), tuple(b[:2])]),
-                uuid=_uuid_of(seg)))
+                uuid=_uuid_of(seg), locked=_locked_of(seg)))
         for arc in _kids(root, "arc"):
             s, m, e = _kid(arc, "start"), _kid(arc, "mid"), _kid(arc, "end")
             w, layer = _kid(arc, "width"), _kid(arc, "layer")
@@ -784,7 +957,8 @@ class BoardGeom:
             pts = _arc_points(tuple(_nums(s)[:2]), tuple(_nums(m)[:2]), tuple(_nums(e)[:2]))
             self._tracks.append(Track(
                 net=self._resolve_net(arc) or "", layer=ln,
-                width=_nums(w)[0], shape=LineString(pts), uuid=_uuid_of(arc)))
+                width=_nums(w)[0], shape=LineString(pts), uuid=_uuid_of(arc),
+                locked=_locked_of(arc)))
 
     def _parse_vias(self, root):
         for via in _kids(root, "via"):
@@ -813,7 +987,8 @@ class BoardGeom:
                 diameter=_nums(size)[0],
                 drill=_nums(drill)[0] if drill and _nums(drill) else 0.0,
                 layers=spanned, uuid=_uuid_of(via),
-                kind=_VIA_KINDS.get(kind, "through")))
+                kind=_VIA_KINDS.get(kind, "through"),
+                locked=_locked_of(via)))
 
     def _parse_footprints(self, root):
         for fp in _kids(root, "footprint"):
@@ -834,33 +1009,71 @@ class BoardGeom:
                     value = pv[1]
                 elif len(pv) >= 2:
                     props[pv[0]] = pv[1]
+            # KiCad 6 and older keep the ref and value as (fp_text
+            # reference "U5" ..) / (fp_text value ..), not properties; read
+            # without this, every part on such a board shared ref "?" (#1429)
+            for txt in _kids(fp, "fp_text"):
+                if len(txt) > 2 and str(_tok(txt[1])) == "reference" and ref == "?":
+                    ref = str(_tok(txt[2]))
+                elif len(txt) > 2 and str(_tok(txt[1])) == "value" and value is None:
+                    value = str(_tok(txt[2]))
             lib = _strs(fp)[0] if _strs(fp) else ""
             # ref -> lib id + Value field (check_current bounds a resistor
             # branch's current from these; check_thermal knows a package by
             # its LCSC/MPN props); the last duplicate ref wins
+            # attrs: KiCad's (attr smd dnp ...) flags; check_pdn leaves a
+            # dnp cap out of a rail's reservoir
+            attr = _kid(fp, "attr")
+            if ref in self.footprints:
+                self.dup_refs.add(ref)
             self.footprints[ref] = {"lib": lib, "value": value, "props": props,
-                                    "at": (fx, fy), "angle": fangle}
+                                    "at": (fx, fy), "angle": fangle,
+                                    "attrs": tuple(str(_tok(x)) for x in _strs(attr))
+                                    if attr is not None else ()}
             first_pad = len(self._pads)
+            fp_th = dict(_thermal_of(fp), clearance=_num_of(fp, "clearance"))
             for pad in _kids(fp, "pad"):
-                self._add_pad(pad, fx, fy, fangle, ref)
+                self._add_pad(pad, fx, fy, fangle, ref, fp_th)
             nets = frozenset(p.net for p in self._pads[first_pad:] if p.net)
             self._add_fp_copper(fp, fx, fy, fangle, ref, nets)
+            tie = _kid(fp, "net_tie_pad_groups")
+            if tie is not None:
+                side = _kid(fp, "layer")
+                self.net_ties.append({
+                    "ref": ref, "lib": lib,
+                    "layer": _strs(side)[0] if side and _strs(side) else "F.Cu",
+                    "at": (fx, fy),
+                    # KiCad splits each group string on commas
+                    "groups": [nums for nums in (
+                        [t.strip() for t in g.split(",") if t.strip()]
+                        for g in _strs(tie)) if nums],
+                    "pads": self._pads[first_pad:],
+                    "graphics": [{"layer": ln, "shape": shape} for ln, shape in
+                                 self._fp_graphics(fp, fx, fy, fangle)]})
 
-    def _add_fp_copper(self, fp, fx, fy, fangle, ref, nets):
+    def _fp_graphics(self, fp, fx, fy, fangle, layers=None):
+        """(layer, board-frame shape) of each fp_poly, fp_rect, fp_circle,
+        fp_line and fp_arc the footprint draws, on `layers` (a set) or on
+        any layer. check_wicking calls it unbound, with self None: then a
+        fill-less shape reads as the modern format has it."""
+        legacy = self.legacy_fill if self is not None else False
         c, s = _rot(1.0, 0.0, -fangle)
         for kind in ("fp_poly", "fp_rect", "fp_circle", "fp_line", "fp_arc"):
             for n in _kids(fp, kind):
                 layer = _kid(n, "layer")
                 ln = _strs(layer)[0] if layer is not None and _strs(layer) else None
-                if ln not in self._copper_set:
+                if ln is None or (layers is not None and ln not in layers):
                     continue
-                g = _copper_prim(n)
+                g = _copper_prim(n, legacy)
                 if g is not None and not g.is_empty:
-                    self.fp_copper.append({
-                        "ref": ref, "layer": ln, "nets": nets,
-                        "shape": affinity.affine_transform(g, [c, -s, s, c, fx, fy])})
+                    yield ln, affinity.affine_transform(g, [c, -s, s, c, fx, fy])
 
-    def _add_pad(self, pad, fx, fy, fangle, ref):
+    def _add_fp_copper(self, fp, fx, fy, fangle, ref, nets):
+        for ln, shape in self._fp_graphics(fp, fx, fy, fangle, self._copper_set):
+            self.fp_copper.append({"ref": ref, "layer": ln, "nets": nets,
+                                   "shape": shape})
+
+    def _add_pad(self, pad, fx, fy, fangle, ref, fp_th=None):
         """Back-side (flipped) footprints need NO special handling: pcbnew
         Flip() bakes the mirror into the stored values - pad locals are
         already mirrored, angles negated, and the pad (layers) list renamed
@@ -904,7 +1117,12 @@ class BoardGeom:
                 on = _nums(onode)
                 if len(on) >= 2:
                     drill_off = (on[0], on[1])
-        custom = _custom_pad(pad, w, h) if pshape == "custom" else None
+        custom = _custom_pad(pad, w, h, self.legacy_fill) if pshape == "custom" else None
+        th = dict(_thermal_of(pad), clearance=_num_of(pad, "clearance"))
+        for k, v in (fp_th or {}).items():
+            if th[k] is None or (k == "zone_connect"
+                                 and th[k] == ZONE_CONNECT_INHERIT):
+                th[k] = v
         made = Pad(
             custom=custom,
             ref=ref, number=number, net=self._resolve_net(pad),
@@ -919,7 +1137,12 @@ class BoardGeom:
                           if len(pf) > 1 and isinstance(pf[1], str)), ""),
             castellated=any(_tok(x) == "pad_prop_castellated"
                             for prop in _kids(pad, "property")
-                            for x in prop[1:]))
+                            for x in prop[1:]),
+            zone_connect=ZONE_CONNECT_INHERIT if th["zone_connect"] is None
+            else th["zone_connect"],
+            thermal_gap=th["thermal_gap"] or None,
+            spoke_width=th["spoke_width"] or None,
+            spoke_angle=th["spoke_angle"], clearance=th["clearance"])
         if npth and drill:
             self.npth.append(made)
         if layers:
@@ -945,6 +1168,18 @@ class BoardGeom:
         zid = 0
         for zone in _kids(root, "zone"):
             declared = self._zone_layers(zone)
+            if not declared:
+                named = [t for n in (_kid(zone, "layer"), _kid(zone, "layers"))
+                         if n is not None for t in _strs(n)]
+                if named and not any(t in self._copper_set or "*" in t
+                                     or t == "F&B.Cu" for t in named):
+                    # A zone on a layer the stack doesn't have (ambient rev_d,
+                    # a 2-layer KiCad 4 board, keeps zones on In1/In2.Cu):
+                    # no copper is made of it, so it can't be stale either.
+                    self.off_stack_zones.append(
+                        {"net": self._resolve_net(zone) or "",
+                         "layers": named})
+                    continue
             if _kid(zone, "keepout") is not None:
                 # Rule area: never fills, carries no copper. It must NOT enter
                 # the zone list or the freshness gate would flag it as an
@@ -969,6 +1204,9 @@ class BoardGeom:
                         fills.setdefault(fln, []).append(poly)
             cp = _kid(zone, "connect_pads")
             cl = _kid(cp, "clearance") if cp is not None else None
+            kw = [_tok(x) for x in cp[1:] if isinstance(x, sexpdata.Symbol)] \
+                if cp is not None else []
+            fnode = _kid(zone, "fill")
             nm = _kid(zone, "name")
             at = _kid(zone, "attr")
             pg = _kid(zone, "polygon")
@@ -982,7 +1220,22 @@ class BoardGeom:
                                     and _strs(nm) else "",
                                     outline=tuple(ring),
                                     teardrop=at is not None
-                                    and _kid(at, "teardrop") is not None))
+                                    and _kid(at, "teardrop") is not None,
+                                    connect={
+                                        "yes": ZONE_CONNECT_SOLID,
+                                        "no": ZONE_CONNECT_NONE,
+                                        "thru_hole_only":
+                                            ZONE_CONNECT_THT_THERMAL,
+                                    }.get(kw[0] if kw else "",
+                                          ZONE_CONNECT_THERMAL),
+                                    thermal_gap=_num_of(fnode, "thermal_gap")
+                                    if fnode is not None else None,
+                                    spoke_width=_num_of(
+                                        fnode, "thermal_bridge_width")
+                                    if fnode is not None else None,
+                                    min_thickness=_num_of(zone,
+                                                          "min_thickness"),
+                                    uuid=_uuid_of(zone)))
             zid += 1
 
     def _parse_outline(self, root) -> Polygon:
@@ -998,10 +1251,10 @@ class BoardGeom:
         polygon's AREA carries the sampling bias, so a board re-edited through
         board_edit would inflate its own radius a little each time.
 
-        `self.outline_items` counts the Edge.Cuts primitives BY KIND, before
-        any of the early returns below. That matters: this parser returns on
-        the FIRST gr_rect it finds, so a second one (an interior window) never
-        reaches `.outline` - the counts are the only place it shows up."""
+        `self.outline_items` counts the Edge.Cuts primitives BY KIND. Every
+        closed shape (gr_rect, gr_poly, gr_circle) is a face of its own next to
+        the faces the lines and arcs close, and the largest wins: a mounting
+        hole drawn as a circle is a window, never the board (#1015)."""
         self.outline_faces: list[Polygon] = []
         self.outline_arc_radii: list[float] = []
         self.outline_items: dict[str, int] = {}
@@ -1011,32 +1264,31 @@ class BoardGeom:
             if n:
                 self.outline_items[kind] = n
         edges = []
+        # closed shapes are faces in their own right; they compete with the
+        # line/arc faces on area, so a mounting-hole circle or an inner rect
+        # window never stands in for a line-drawn outline (#1015)
+        shapes: list[Polygon] = []
         for rect in _kids(root, "gr_rect"):
             if _layer_name(rect) != "Edge.Cuts":
                 continue
             s, e = _nums(_kid(rect, "start")), _nums(_kid(rect, "end"))
             if len(s) >= 2 and len(e) >= 2:
-                got = box(min(s[0], e[0]), min(s[1], e[1]),
-                          max(s[0], e[0]), max(s[1], e[1]))
-                self.outline_faces = [got]
-                return got
+                shapes.append(box(min(s[0], e[0]), min(s[1], e[1]),
+                                  max(s[0], e[0]), max(s[1], e[1])))
         for poly in _kids(root, "gr_poly"):
             if _layer_name(poly) != "Edge.Cuts":
                 continue
             pts = _pts(_kid(poly, "pts")) if _kid(poly, "pts") else _pts(poly)
             if len(pts) >= 3:
-                got = Polygon(pts)
-                self.outline_faces = [got]
-                return got
+                shapes.append(Polygon(pts))
         for circ in _kids(root, "gr_circle"):
             if _layer_name(circ) != "Edge.Cuts":
                 continue
             c, e = _nums(_kid(circ, "center")), _nums(_kid(circ, "end"))
             if len(c) >= 2 and len(e) >= 2:
                 r = math.hypot(e[0] - c[0], e[1] - c[1])
-                got = Point(c[0], c[1]).buffer(r, quad_segs=_QUAD_SEGS * 2)
-                self.outline_faces = [got]
-                return got
+                shapes.append(Point(c[0], c[1]).buffer(
+                    r, quad_segs=_QUAD_SEGS * 2))
         for gl in _kids(root, "gr_line"):
             if _layer_name(gl) != "Edge.Cuts":
                 continue
@@ -1054,12 +1306,11 @@ class BoardGeom:
                 r = _arc_radius(sp, mp, ep)
                 if r is not None:
                     self.outline_arc_radii.append(r)
-        if edges:
-            faces = sorted(polygonize(unary_union(edges)),
-                           key=lambda g: g.area, reverse=True)
-            if faces:
-                self.outline_faces = faces
-                return faces[0]
+        faces = list(polygonize(unary_union(edges))) if edges else []
+        faces = sorted(shapes + faces, key=lambda g: g.area, reverse=True)
+        if faces:
+            self.outline_faces = faces
+            return faces[0]
         return Polygon()
 
     # -------------------------------------------------- accessors
@@ -1083,7 +1334,11 @@ class BoardGeom:
                 and (layer is None or layer in z.layers or layer in z.fills)]
 
     def zone_fill(self, net: str, layer: str) -> MultiPolygon | Polygon:
-        return _union([z.fill_on(layer) for z in self.zones_of(net, layer)])
+        key = ("zone_fill", net, layer)
+        if key not in self._union_cache:
+            self._union_cache[key] = _union(
+                [z.fill_on(layer) for z in self.zones_of(net, layer)])
+        return self._union_cache[key]
 
     def net_copper(self, net: str, layer: str) -> MultiPolygon | Polygon:
         """Union of ALL copper (tracks+pads+vias+zone fill) of `net` on `layer`."""
@@ -1145,9 +1400,12 @@ class BoardGeom:
         unfilled = [z for z in self.unfilled_zones()
                     if z.zone_id not in self._empty_by_refill()]
         if unfilled:
+            why = getattr(self, "_refill_why", None)
             raise StaleFillError(
                 f"{len(unfilled)} zone(s) unfilled in {self.path.name}: "
-                f"ids {[z.zone_id for z in unfilled]}")
+                f"ids {[z.zone_id for z in unfilled]}"
+                + (f" (and KiCad could not be asked whether a refill leaves "
+                   f"them empty too: {why})" if why else ""))
         if not refill:
             return
         fresh = _refill_copy(self.path)
@@ -1175,15 +1433,31 @@ class BoardGeom:
         if getattr(self, "_refill_empty", None) is not None:
             return self._refill_empty
         self._refill_empty = set()
+        self._refill_why = None
+        self._refilled = None
         unfilled = self.unfilled_zones()
         if not unfilled:
             return self._refill_empty
         try:
             fresh = _refill_copy(self.path)
-        except Exception:                       # no kicad-cli, or it failed
+        except KicadCliMissing as exc:          # say so in assert_fresh
+            self._refill_why = str(exc)
+            return self._refill_empty
+        except Exception as exc:                # kicad-cli failed: say why
+            self._refill_why = (f"the kicad-cli refill failed: "
+                                f"{type(exc).__name__}: {str(exc)[:300]}")
             return self._refill_empty
         try:
-            other = BoardGeom.from_file(fresh)
+            try:
+                other = BoardGeom.from_file(fresh)
+            except Exception as exc:
+                self._refill_why = (f"the refilled copy did not parse: "
+                                    f"{type(exc).__name__}: {str(exc)[:300]}")
+                return self._refill_empty
+            # judged in place of this board by fresh_board(); its path points
+            # back here so sibling files (.kicad_pro, schematic) still resolve
+            other.path = self.path
+            self._refilled = other
             filled = {(z.net, z.layers, z.outline) for z in other._zones if z.filled}
             known = {(z.net, z.layers, z.outline) for z in other._zones}
             self._refill_empty = {z.zone_id for z in unfilled
@@ -1192,6 +1466,39 @@ class BoardGeom:
         finally:
             _cleanup(fresh)
         return self._refill_empty
+
+    def stale_patches(self) -> list[dict]:
+        """The PATCH_<net> zones (zone_patch) that look left behind (#1424):
+        one that holds no via of its net (a via is held when its copper
+        meets the outline on one of the zone's layers, as route_edit's
+        #1145 check reads it), and one with a layer it fills nothing on.
+        Read the second on a fresh board only: after assert_fresh() an
+        empty zone is one KiCad's own refill leaves empty too. Each:
+        {uuid, name, net, layers, at (a point inside the outline), box
+        (patch_region: the outline's bounds for zone_patch), no_via:
+        bool, empty: [layers it fills nothing on]}; a zone with
+        neither is not listed. zone_patch never writes an empty patch, but
+        a strip it pours in corridor mode joins pads and holds no via by
+        design, so no_via alone is a hint, not proof."""
+        from shapely.geometry import Polygon
+        out = []
+        for z in self._zones:
+            if z.teardrop or not z.outline or z.name != f"PATCH_{z.net}":
+                continue
+            ring = Polygon(z.outline)
+            ring = ring if ring.is_valid else ring.buffer(0)
+            lys = [ly for ly in z.layers if ly in self._copper_set]
+            no_via = not any(ring.intersects(v.poly)
+                             for v in self.vias_of(net=z.net)
+                             if any(v.spans(ly) for ly in lys))
+            empty = [ly for ly in lys if z.fill_on(ly).is_empty]
+            if no_via or empty:
+                p = ring.representative_point()
+                out.append({"uuid": z.uuid, "name": z.name, "net": z.net,
+                            "layers": lys, "at": [p.x, p.y],
+                            "box": patch_region(z.outline),
+                            "no_via": no_via, "empty": empty})
+        return out
 
     # -------------------------------------------------- summary
     def summary(self) -> dict:
@@ -1215,6 +1522,62 @@ class BoardGeom:
                            for ra in self.rule_areas],
             "net_area_mm2": nets,
         }
+
+
+def board_region(faces) -> Polygon:
+    """The area parts may sit on, from the board's Edge.Cuts faces:
+    the largest loop, with every loop drawn inside it cut out or added back
+    by even-odd nesting - a window is a hole, an island in a window is board
+    again (#1558).
+
+    `outline` (the largest face) cannot say this: a window drawn as a closed
+    shape (gr_circle, gr_rect, gr_poly) is a face of its own next to the
+    board, and a line-drawn frame whose window outweighs its ring makes the
+    WINDOW the largest face. Each face is read by its outer loop, loops drawn
+    twice (lines over a gr_rect) count once, and a loop outside the largest
+    (a second board in the file) is left out, as `outline` leaves it out.
+
+    Always a Polygon (placement reads `.exterior`): an island inside a window
+    splits the area, and only the largest piece is kept."""
+    loops: list[Polygon] = []
+    for f in faces:
+        if f.is_empty or f.area <= 0:
+            continue
+        s = Polygon(f.exterior)
+        if not s.is_valid:
+            s = s.buffer(0)
+            if not isinstance(s, Polygon):
+                continue
+        tol = 1e-4 * s.area
+        if any(abs(s.area - t.area) <= tol
+               and s.symmetric_difference(t).area <= tol for t in loops):
+            continue
+        loops.append(s)
+    if not loops:
+        return Polygon()
+    loops.sort(key=lambda g: g.area, reverse=True)
+    outer = loops[0]
+    board = outer
+    for s in loops[1:]:
+        pt = s.representative_point()
+        if not outer.contains(pt):
+            continue
+        depth = sum(1 for t in loops
+                    if t is not s and t.area > s.area and t.contains(pt))
+        board = board.difference(s) if depth % 2 else board.union(s)
+    if isinstance(board, Polygon):
+        return board
+    parts = [g for g in getattr(board, "geoms", []) if isinstance(g, Polygon)]
+    return max(parts, key=lambda g: g.area) if parts else Polygon()
+
+
+def patch_region(outline) -> str:
+    """A zone outline's bounds as zone_patch --region takes them
+    ("x0,y0,x1,y1", rounded out to 0.01 mm), so the region holds it."""
+    xs, ys = [p[0] for p in outline], [p[1] for p in outline]
+    box = [math.floor(min(xs) * 100) / 100, math.floor(min(ys) * 100) / 100,
+           math.ceil(max(xs) * 100) / 100, math.ceil(max(ys) * 100) / 100]
+    return ",".join(f"{v:g}" for v in box)
 
 
 # ============================================================ layer helpers
@@ -1249,8 +1612,8 @@ def _edge_shape_parts(node, tx, closed: list, open_: list, prefix: str) -> None:
 def _edge_faces(root) -> list[Polygon]:
     """Every closed face Edge.Cuts draws, largest first and with no interior
     rings: board-level shapes of every kind and footprint-level ones (a milled
-    slot in a footprint). `.outline` stops at the first gr_rect and ignores
-    footprints, so it can't answer "where are the slots"."""
+    slot in a footprint). `.outline` is only the largest board-level face and
+    ignores footprints, so it can't answer "where are the slots"."""
     closed: list = []
     open_: list = []
     shapes = ("rect", "poly", "circle", "line", "arc")
@@ -1293,9 +1656,15 @@ def _refill_copy(pcb: Path) -> Path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))      # scripts/
     import env  # type: ignore
     import kc   # type: ignore
-    cli = env.find_kicad_cli()
+    try:
+        cli = env.find_kicad_cli()
+    except env.EnvError as exc:                 # a pin that points at nothing
+        raise KicadCliMissing(f"kicad-cli not found for the refill: {exc}") \
+            from exc
     if cli is None:
-        raise StaleFillError("no kicad-cli for refill (env.find_kicad_cli None)")
+        raise KicadCliMissing(
+            "kicad-cli not found for the refill (set HWDE_KICAD_CLI or "
+            "HWDE_KICAD_ROOT, or put kicad-cli on PATH)")
     tmp = Path(tempfile.mkdtemp(prefix="geom_refill_"))
     dst = tmp / pcb.name
     shutil.copy2(pcb, dst)
@@ -1320,6 +1689,77 @@ def _cleanup(pcb: Path) -> None:
 # ============================================================ module cache
 
 _CACHE: dict[str, tuple[tuple, BoardGeom]] = {}
+
+
+def fresh_board(path) -> "tuple[BoardGeom, Optional[dict]]":
+    """The board to judge, and a note on its zone fill (None when the
+    committed fill is usable). Like BoardGeom.assert_fresh, but never raises
+    on unfilled zones: when kicad-cli can refill them, the geometry of a
+    refilled scratch copy is returned (the board file is not touched); when
+    it can't, the board as committed, with the reason. Either way the note
+    names the zones: {"refilled": bool, "zones": [{"id", "net", "layers"}],
+    "why": str|None}."""
+    bg = load_board(path)
+    unfilled = [z for z in bg.unfilled_zones()
+                if z.zone_id not in bg._empty_by_refill()]
+    if not unfilled:
+        return bg, None
+    note = {"zones": [{"id": z.zone_id, "net": z.net, "layers": list(z.layers)}
+                      for z in unfilled]}
+    if bg._refilled is not None:
+        note.update(refilled=True, why=None)
+        return bg._refilled, note
+    note.update(refilled=False, why=bg._refill_why or
+                "kicad-cli gave no refilled copy")
+    return bg, note
+
+
+def fill_note_text(note: dict) -> str:
+    """One line for a report's not_judged / notes on a fresh_board() note."""
+    zs = ", ".join(f"{z['id']} ({z['net'] or 'no net'} on "
+                   f"{'/'.join(z['layers']) or '?'})" for z in note["zones"])
+    if note["refilled"]:
+        return (f"zone(s) {zs} are unfilled in the committed board: judged on "
+                "a kicad-cli refill of a scratch copy (refill and save the "
+                "board in KiCad)")
+    return (f"zone(s) {zs} are unfilled and could not be refilled "
+            f"({note['why']}): judged with them empty, so copper on their "
+            "nets is undercounted and findings there are only warnings")
+
+
+def _canonical_copper_names(root, layers_node) -> dict[str, str]:
+    """Rename user-named copper layers (KiCad <= 5 files, where items name a
+    layer by its user name) to KiCad's canonical names, in place, by ordinal:
+    0 F.Cu, 31 B.Cu, 1..30 In<n>.Cu. Returns {user name: canonical}."""
+    aliases: dict[str, str] = {}
+    for entry in layers_node[1:]:
+        if not _is_node(entry) or not isinstance(entry[0], (int, float)):
+            continue
+        strs = _strs(entry)
+        if len(strs) < 2 or strs[0].endswith(".Cu"):
+            continue
+        if _tok(strs[1]) not in ("signal", "power", "mixed", "jumper"):
+            continue
+        n = int(entry[0])
+        aliases[str(strs[0])] = ("F.Cu" if n == 0 else "B.Cu" if n == 31
+                                 else f"In{n}.Cu" if 0 < n < 31 else str(strs[0]))
+    aliases = {k: v for k, v in aliases.items() if k != v}
+    if not aliases:
+        return aliases
+    for entry in layers_node[1:]:
+        if _is_node(entry) and len(entry) > 1 and str(entry[1]) in aliases:
+            entry[1] = aliases[str(entry[1])]
+
+    def walk(node):
+        for i, c in enumerate(node):
+            if _is_node(c):
+                if _head(c) in ("layer", "layers"):
+                    for j in range(1, len(c)):
+                        if isinstance(c[j], str) and str(c[j]) in aliases:
+                            c[j] = aliases[str(c[j])]
+                walk(c)
+    walk(root)
+    return aliases
 
 
 def load_board(path, *, refresh: bool = False) -> BoardGeom:

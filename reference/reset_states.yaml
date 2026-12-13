@@ -8,6 +8,17 @@
 # an EasyEDA "_<pin number>" suffix and KiCad's ~{...} overbar dropped
 # ("IO0_25" -> IO0, "~{INT}_1" -> INT); `aliases` maps other names a
 # symbol may use onto those.
+# straps: {pin: {pull, want, severity, why}}: pull is the chip's own at reset
+# (up | down | none); want is the level the pin must read: high, low, any (no
+# level is wrong, the finding is the reading) or defined (high or low, never
+# undefined or floating: a boot-mode pin the chip latches with no pull of
+# its own, where either level is a choice and no level is a fault).
+# vil, vih: the input thresholds, x VDD. vdd_pins: a regex on the names of
+# the supply pins of the IO bank the straps sit on (a SoC's boot pins on a
+# bank that runs at 1.8 V or 3.3 V): the rail on them, where the netlist's
+# net name gives one, is the straps' VDD in place of `vdd`, and `levels`
+# ([{vdd, vil, vih}], one per bank voltage) gives the thresholds of the
+# entry nearest it.
 # glitch: pins the chip itself drives or pulls during power-up, before
 # firmware runs (Espressif's "pins with glitches at power-up" tables, and
 # the ROM boot log on U0TXD), for check_reset_drive.py: `pins` a regex on
@@ -17,8 +28,9 @@
 # reads the datasheet once and flips it (with the date) here.
 # mcu_like: part Values that are an MCU, known here or not. A board with one
 # the `mcus` rows don't match has had nothing judged, and check_straps says so
-# (mcu_unknown) rather than passing.
-mcu_like: '^(STM32|STM8|GD32|CH32|CH5[0-9]|AT32|APM32|HC32|MM32|PY32|N32|ESP32|ESP8266|ESP8285|ESP8684|RP2040|RP2350|NRF5|NRF9|ATMEGA|ATTINY|ATSAM|AT90|SAM[DEL][0-9]|PIC1[0268]|PIC24|PIC32|DSPIC|MSP430|MSPM0|TM4C|TMS320|LPC[0-9]|MK[LEVWS][0-9]|MIMX|MCIMX|EFM32|EFR32|R7FA|R5F|CY8C|XMC[0-9]|LGT8|W80[0-9]|BL60[0-9])'
+# (mcu_unknown) rather than passing. SAM[34]x is Microchip's SAM3/SAM4 (not
+# SAM2695, a synth chip); ABX000nn is an Arduino board's SKU (an MCU module).
+mcu_like: '^(ESP-?(01|07|12)[A-Z]?\b|ESP-WROOM-02|ESP-M[0-9]?\b|(Raspberry_?Pi_?)?Pico\b|MDBT[0-9]|STM32|STM8|GD32|CH32|CH5[0-9]|AT32|APM32|HC32|MM32|PY32|N32|ESP32|ESP8266|ESP8285|ESP8684|RP2040|RP2350|NRF5|NRF9|ATMEGA|ATTINY|ATSAM|AT90|SAM[DEL][0-9]|SAM[34][A-Z]|PIC1[0268]|PIC24|PIC32|DSPIC|MSP430|MSPM0|TM4C|TMS320|LPC[0-9]|MK[LEVWS][0-9]|MIMX|MCIMX|EFM32|EFR32|R7FA|R5F|CY8C|XMC[0-9]|LGT8|W80[0-9]|BL60[0-9]|AM62[035]|OSD62[035]|ABX000[0-9][0-9]\b)'
 
 mcus:
   - family: ESP32
@@ -28,6 +40,14 @@ mcus:
     vih: 0.75
     pull_ohm: 45000  # internal weak pull-up/down, nominal
     enable: [EN, CHIP_PU, CHIP_EN]
+    # enable_rc: the RC delay EN (CHIP_PU / CHIP_EN) needs, for
+    # check_straps' enable_rc (#1571): Espressif's Hardware Design
+    # Guidelines (schematic checklist, chip power-up and reset timing):
+    # "it is advised to add an RC delay circuit at the CHIP_PU pin. The
+    # recommended setting ... is usually R = 10 kΩ and C = 1 μF", and a
+    # reset chip where the supply rises slowly. min_ms is the floor
+    # judged (10 kΩ with 100 nF); the guideline's own pair is 10 ms.
+    enable_rc: {min_ms: 1}
     aliases: {MTDI: IO12, MTDO: IO15, MTMS: IO14, MTCK: IO13, BOOT: IO0,
               U0TXD: IO1, TXD0: IO1, U0RXD: IO3, RXD0: IO3}
     glitch:
@@ -56,6 +76,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [EN, CHIP_PU, CHIP_EN]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO0, U0TXD: IO43, TXD0: IO43, U0RXD: IO44, RXD0: IO44,
               USB_D-: IO19, USB_D+: IO20}
     glitch:
@@ -94,6 +115,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [EN, CHIP_EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO9, MTCK: IO6, MTDO: IO7, U0RXD: IO20, RXD0: IO20,
               U0TXD: IO21, TXD0: IO21}
     glitch:
@@ -120,10 +142,11 @@ mcus:
     # them: check_straps flags a load these switch on, or a connector they
     # reach with no other pull (load_on_at_reset, reset_pull_offboard).
     reset_pulls:
-      IO4: {pull: up, why: "MTMS: the JTAG pad's pull-up is on from reset"}
-      IO5: {pull: up, why: "MTDI: the JTAG pad's pull-up is on from reset"}
+      # Only MTCK: in the IO MUX table's reset column MTMS (GPIO4) and
+      # MTDI (GPIO5) are "1" (input, no pull); MTCK (GPIO6) is "1*", input
+      # with the pull-up on while EFUSE_DIS_PAD_JTAG = 0.
       IO6: {pull: up, why: "MTCK: the JTAG pad's pull-up is on from reset (minuet v3: the LED strip came on early)"}
-    source: ESP32-C3 datasheet v1.x §2.4 Strapping Pins, §2 power-up glitches (MTCK/MTDO high, GPIO10/U0RXD low, ~5 ns), Table 2-4 IO MUX reset column; ESP32-C3 Hardware Design Guidelines §2.6; minuet v3 design-and-errata.md (GPIO6 pull-up at reset)
+    source: ESP32-C3 datasheet v1.x §2.4 Strapping Pins, §2 power-up glitches (MTCK/MTDO high, GPIO10/U0RXD low, ~5 ns), Table 2-4 IO MUX reset column (MTMS/MTDI "1", MTCK "1*"); ESP32-C3 Hardware Design Guidelines §2.6; minuet v3 design-and-errata.md (GPIO6 pull-up at reset)
     verified: false
 
   - family: ESP32-C6
@@ -133,6 +156,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [EN, CHIP_EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO9, U0TXD: IO16, TXD0: IO16, U0RXD: IO17, RXD0: IO17}
     glitch:
       - pins: '^IO16$'
@@ -151,6 +175,159 @@ mcus:
     source: ESP32-C6 datasheet v1.x §3 Boot Configurations and the IO MUX reset column
     verified: false
 
+  # ESP32-H2: boot mode from GPIO9 (weak pull-up, 1 = SPI boot) and GPIO8
+  # (no pull; Joint Download needs GPIO8 = 1 with GPIO9 = 0). GPIO25, the
+  # third strapping pin, only picks the JTAG source when
+  # EFUSE_STRAP_JTAG_SEL_ENABLE is burnt (off by default), so it is no row.
+  - family: ESP32-H2
+    match: '^ESP32[-_ ]?H2'
+    vdd: 3.3
+    vil: 0.25
+    vih: 0.75
+    pull_ohm: 45000
+    enable: [CHIP_EN, EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
+    aliases: {BOOT: IO9, MTCK: IO4, U0RXD: IO23, RXD0: IO23, U0TXD: IO24,
+              TXD0: IO24}
+    glitch:
+      - pins: '^IO24$'
+        level: toggle
+        us: 20000
+        why: "U0TXD carries the ROM boot log from reset"
+    straps:
+      IO9: {pull: up, want: high, severity: error,
+            why: "GPIO9 = 0 boots the download mode instead of the flash"}
+      IO8: {pull: none, want: high, severity: warning,
+            why: "download mode needs GPIO8 = 1 with GPIO9 = 0"}
+    reset_pulls:
+      # Table 2-1 note 4: MTCK's pull-up is on after reset while
+      # EFUSE_DIS_PAD_JTAG = 0 (the default); MTMS, MTDO, MTDI have none.
+      IO4: {pull: up, why: "MTCK: the JTAG pad's pull-up is on from reset"}
+    cite:
+      - {doc: esp32-h2_datasheet_en.pdf, sha256: c93da18527f397cdd2553c072a37f13bb8fba91950bd1cebc18a1be3361b8c9a, page: 22, table: 'Table 3-1', quote: 'GPIO9 Weak pull-up 1', fields: [straps]}
+    source: ESP32-H2 datasheet v1.3 Table 3-1 (GPIO8 floating, GPIO9 weak pull-up, GPIO25 floating), Table 3-3 Chip Boot Mode Control (SPI boot GPIO9 = 1; Joint Download GPIO9 = 0, GPIO8 = 1), §3.3 (GPIO25 JTAG source, eFuse-gated), Table 2-1 pin settings and note 4 (MTCK WPU), Table 2-3 IO MUX (U0RXD GPIO23, U0TXD GPIO24), DC table (VIH 0.75 VDD, VIL 0.25 VDD, RPU 45 k)
+    verified: true    # read 2026-12-04
+
+  # ESP32-C2 (sold as the ESP8684 series): boot mode from GPIO9 (weak
+  # pull-up, 1 = SPI boot) and GPIO8 (no pull of its own; Joint Download
+  # needs GPIO8 = 1 with GPIO9 = 0).
+  - family: ESP32-C2
+    match: '^(ESP32[-_ ]?C2|ESP8684)'
+    vdd: 3.3
+    vil: 0.25
+    vih: 0.75
+    pull_ohm: 45000
+    enable: [CHIP_EN, EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
+    aliases: {BOOT: IO9, U0RXD: IO19, RXD0: IO19, U0TXD: IO20, TXD0: IO20}
+    glitch:
+      - pins: '^IO20$'
+        level: toggle
+        us: 20000
+        why: "U0TXD carries the ROM boot log from reset"
+    straps:
+      IO9: {pull: up, want: high, severity: error,
+            why: "GPIO9 = 0 boots the download mode instead of the flash"}
+      IO8: {pull: none, want: high, severity: warning,
+            why: "download mode needs GPIO8 = 1 with GPIO9 = 0 (it also sets the ROM log)"}
+    cite:
+      - {doc: esp8684_datasheet_en.pdf, sha256: 5d5e6894fbcd9ab56e4b805369d1ffab53f3df3fae2863ba17b06963a57341f4, page: 24, table: 'Table 10', quote: 'GPIO9 Internal weak pull-up 1', fields: [straps]}
+    source: ESP8684 datasheet v2.3 ("belongs to the ESP32-C2 group") Table 10 (GPIO8 N/A, GPIO9 internal weak pull-up), Table 12 Chip Boot Mode Control (SPI boot GPIO9 = 1; Joint Download GPIO9 = 0, GPIO8 = 1), Table 2 pin settings (no JTAG pad pulls at reset), IO MUX (U0RXD GPIO19, U0TXD GPIO20), DC table (VIH 0.75 VDD, VIL 0.25 VDD, RPU 45 k)
+    verified: true    # read 2026-12-04
+
+  # ESP8266EX / ESP8285 and the modules that are the chip and its flash
+  # with no strap resistors of their own (ESP-WROOM-02: its schematic, p.17,
+  # has R1, the 12 k bias, and R3, the 200 R in SD_CLK, nothing else). The
+  # boot mode is latched from MTDO (GPIO15), GPIO0 and GPIO2: flash boot is
+  # 0 1 1. Module pads are named IO15, IO2, IO0, EN, TXD, RXD, RST.
+  - family: ESP8266
+    match: '^(ESP8266|ESP8285|ESP-WROOM-02(?![DU]))'
+    vdd: 3.3
+    vil: 0.25
+    vih: 0.75
+    pull_ohm: 45000   # not given by Espressif; the ESP32's nominal
+    enable: [EN, CHIP_EN, CHIP_PU, CH_PD, CH_PU]
+    aliases: &esp8266_aliases
+      {MTDO: IO15, MTDI: IO12, MTMS: IO14, MTCK: IO13, U0TXD: IO1,
+       TXD0: IO1, TXD: IO1, U0RXD: IO3, RXD0: IO3, RXD: IO3,
+       CHIP_EN: EN, CHIP_PU: EN, CH_PD: EN, CH_PU: EN, CH_PD/EN: EN,
+       CH_EN: EN}
+    straps: &esp8266_straps
+      IO15: {pull: none, want: low, severity: error,
+             why: "MTDO (GPIO15) must be low at power-on: high boots the SDIO mode, not the flash"}
+      IO0: {pull: up, want: high, severity: error,
+            why: "GPIO0 = 0 boots the UART download mode instead of the flash"}
+      IO2: {pull: up, want: high, severity: error,
+            why: "GPIO2 must be high for both flash boot and UART download"}
+      EN: {pull: none, want: defined, severity: error,
+           why: "CHIP_EN cannot be left floating (high runs the chip, low holds it off)"}
+    cite:
+      - {doc: 0a-esp8266ex_datasheet_en.pdf, sha256: 3a038e2fd3040ad06d95d41b16afc8292090339e9f8e728ce46a83db439cecf1, page: 11, table: '', quote: 'GPIO2, GPIO0, and MTDO are used to select booting mode and the SDIO mode;', fields: []}
+      - {doc: 0a-esp8266ex_datasheet_en.pdf, sha256: 3a038e2fd3040ad06d95d41b16afc8292090339e9f8e728ce46a83db439cecf1, page: 24, table: '', quote: 'VIH 0.75 VIO', fields: [vih]}
+      - {doc: 0a-esp8266ex_datasheet_en.pdf, sha256: 3a038e2fd3040ad06d95d41b16afc8292090339e9f8e728ce46a83db439cecf1, page: 24, table: '', quote: '0.25 VIO', fields: [vil]}
+      - {doc: esp8266_hardware_design_guidelines_en.pdf, sha256: ff98aeeed7fd07e2fac43cdeca9b0170e03de395b0c79d28a35a40408a16638c, page: 16, table: '', quote: 'GPIO15, the strapping pin of ESP8266EX, needs to be at low-voltage level when the chip is powered on.', fields: []}
+      - {doc: esp8266_hardware_design_guidelines_en.pdf, sha256: ff98aeeed7fd07e2fac43cdeca9b0170e03de395b0c79d28a35a40408a16638c, page: 13, table: '', quote: 'cannot be left', fields: []}
+      - {doc: 0c-esp-wroom-02_datasheet_en.pdf, sha256: 092893b04e97d5a8e5c224f03d02062ca5e9523ff86bdc8b689b0c6ba0668750, page: 9, table: '', quote: 'Floating (internal pull-up) or pull up.', fields: []}
+      - {doc: 0c-esp-wroom-02_datasheet_en.pdf, sha256: 092893b04e97d5a8e5c224f03d02062ca5e9523ff86bdc8b689b0c6ba0668750, page: 9, table: '', quote: 'UART download: pull down.', fields: []}
+      - {doc: 0a-esp8285_datasheet_en.pdf, sha256: dce7d19cb67c8ef99d820888f08cc02e1ee75f878676837df953b2f5f3e06d9d, page: 11, table: '', quote: 'GPIO2, GPIO0, and MTDO are used to select booting mode and the SDIO mode;', fields: []}
+    source: Espressif ESP8266EX datasheet p.11 (GPIO2, GPIO0, MTDO select the boot mode) and p.24 (VIL 0.25, VIH 0.75 VIO); ESP8266 Hardware Design Guidelines 2024.10 p.13 (CHIP_EN cannot be left floating), p.16 (GPIO15 low at power-on); ESP-WROOM-02 datasheet p.9 Table 2-1 (IO15 pull down, IO2 floating (internal pull-up) or pull up, IO0 floating or pull up for flash boot) and p.17 module schematic (no strap resistors); ESP8285 datasheet p.11
+    verified: true    # read 2026-11-15
+
+  # ESP8266 modules from other makers (Ai-Thinker ESP-01/07/12E/F/S, the
+  # WROOM-02D/U, Doit ESP-M): the same chip and straps, but each may carry
+  # strap resistors of its own that no datasheet here gives (onboard:
+  # unknown). A strap the board leaves floating is then not judged (the
+  # module may pull it); one the board pulls to the wrong level still is.
+  - family: ESP8266 module
+    match: '^(ESP-?(01|07|12)[A-Z]?\b|ESP-WROOM-02[DU]|ESP-M[0-9]?\b)'
+    like: ESP8266
+    onboard: unknown
+    source: as the ESP8266 row; the module's own strap resistors are unknown
+    verified: true    # read 2026-11-15 (the chip's rows)
+
+  # ESP32-S2 and its modules (ESP32-S2-WROOM(-I), -WROVER(-I), -SOLO,
+  # -MINI-1): flash and PSRAM at 3.3 V, so GPIO45 = 1 (VDD_SPI 1.8 V)
+  # stops the module booting.
+  - family: ESP32-S2
+    match: '^ESP32-S2'
+    vdd: 3.3
+    vil: 0.25
+    vih: 0.75
+    pull_ohm: 45000
+    enable: [EN, CHIP_PU, CHIP_EN]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
+    aliases: {BOOT: IO0, U0TXD: IO43, TXD0: IO43, U0RXD: IO44, RXD0: IO44,
+              CHIP_PU: EN, CHIP_EN: EN}
+    straps:
+      IO0: {pull: up, want: high, severity: error,
+            why: "GPIO0 = 0 boots the download mode instead of the flash"}
+      IO45: {pull: down, want: low, severity: error,
+             why: "GPIO45 = 1 sets VDD_SPI to 1.8 V; 3.3 V flash then fails (unless the eFuse overrides it)"}
+      IO46: {pull: down, want: low, severity: warning,
+             why: "GPIO46 = 1 with GPIO0 = 0 is an invalid boot combination; download needs it low"}
+    cite:
+      - {doc: esp32-s2_datasheet_en.pdf, sha256: 7c0c54f11e79cc77b09ae070221f056e2c21a3746a8f3a23a0371c4efcf8e02d, page: 29, table: 'Default Configuration of Strapping Pins', quote: 'GPIO0 Weak pull-up 1', fields: []}
+      - {doc: esp32-s2_datasheet_en.pdf, sha256: 7c0c54f11e79cc77b09ae070221f056e2c21a3746a8f3a23a0371c4efcf8e02d, page: 29, table: 'Default Configuration of Strapping Pins', quote: 'GPIO45 Weak pull-down 0', fields: []}
+      - {doc: esp32-s2_datasheet_en.pdf, sha256: 7c0c54f11e79cc77b09ae070221f056e2c21a3746a8f3a23a0371c4efcf8e02d, page: 29, table: 'Default Configuration of Strapping Pins', quote: 'GPIO46 Weak pull-down 0', fields: []}
+      - {doc: esp32-s2-wroom_esp32-s2-wroom-i_datasheet_en.pdf, sha256: ee6d88b23241323c7ea8f833ea00ff522696daf2a32a51ca8cfefb755c8d2ca7, page: 11, table: '', quote: 'Chip boot mode – GPIO0 and GPIO46', fields: []}
+    source: ESP32-S2 Series Datasheet v1.9 p.29 Table 3-1 (GPIO0 weak pull-up, GPIO45 and GPIO46 weak pull-down; GPIO45 VDD_SPI, GPIO0/GPIO46 boot mode); ESP32-S2-WROOM datasheet p.11 §3.3
+    verified: true    # read 2026-11-15
+
+  # Nordic nRF52840 and modules on it (Raytac MDBT50Q-1MV2/-P1MV2): no
+  # strapping pins ("the device will always start independently of the
+  # levels present on any of the GPIOs"), so there is nothing to latch;
+  # the row is here so the part is judged, not mcu_unknown.
+  - family: nRF52840
+    match: '^(NRF52840|MDBT50Q-(P|X)?1MV2)'
+    vdd: 3.3
+    enable: []
+    straps: {}
+    cite:
+      - {doc: nRF52840_PS_v1.5.pdf, sha256: 0ce32d92af358ebd4daf2a9d50c56219468b9e988628f0d512e3feaee96709de, page: 45, table: '', quote: 'independently of the levels present on any of the GPIOs.', fields: []}
+      - {doc: MDBT50Q-1MV2_spec_L.pdf, sha256: 61fec8c0c9f8c33175be2237a8ebba73c6cfc0a3572fe3835fd341079c103d03, page: 4, table: '', quote: 'designed based on Nordic nRF52840 SoC solution', fields: []}
+    source: Nordic nRF52840 Product Specification v1.5 p.45 §4.5.1.4 PSELRESET (no GPIO level decides the start); Raytac MDBT50Q-1MV2 spec version L p.4 (built on the nRF52840)
+    verified: true    # read 2026-11-15
+
 # Parts whose pins pull or drive a net at reset.
 #   kind: expander  - every IO pin (pins: regex on the pin name) is an input
 #                     at power-on with the internal `pull`; registers are
@@ -161,6 +338,29 @@ mcus:
 #   kind: input     - the named pins are inputs at reset (loads, not drivers)
   # Every GPIO is pulled down from reset (RP2040 datasheet Pinout table,
   # Reset State column; PADS_BANK0 GPIOn reset PDE=1, PUE=0).
+  - family: STM32F1
+    match: '^STM32F10[0-7]'
+    vdd: 3.3
+    vil: 0.35              # VIL 0.28 (VDD - 2) + 0.8 V = 1.16 V at 3.3 V
+    vih: 0.55              # VIH 0.41 (VDD - 2) + 1.3 V = 1.83 V at 3.3 V
+    pull_ohm: 40000        # RPU, RPD 30-50 k
+    enable: [NRST]
+    aliases: {SWDIO: PA13, JTMS: PA13, SWCLK: PA14, JTCK: PA14, JTDI: PA15,
+              NJTRST: PB4, BOOT1: PB2}
+    straps:
+      BOOT0: {pull: none, want: low, severity: error,
+              why: "BOOT0 = 1 boots the system memory (or SRAM with BOOT1 = 1) instead of the main flash"}
+    reset_pulls:
+      # The serial-wire/JTAG pins come out of reset in their debug function
+      # with pulls on; every other GPIO is a floating input. offboard: false,
+      # because these pins leave the board to a debug header by design.
+      PA13: {pull: up, offboard: false, why: "JTMS/SWDIO's pull-up is on from reset"}
+      PA14: {pull: down, offboard: false, why: "JTCK/SWCLK's pull-down is on from reset"}
+      PA15: {pull: up, offboard: false, why: "JTDI's pull-up is on from reset"}
+      PB4: {pull: up, offboard: false, why: "NJTRST's pull-up is on from reset"}
+    source: ST RM0008 §3.4 Boot configuration (BOOT0, BOOT1 = PB2), §9.1.1 GPIO reset state (floating input; JTAG pins PA15/PA13/PB4 pull-up, PA14 pull-down, PB3 floating); STM32F103x8/B datasheet DS5319 I/O static characteristics (VIL, VIH, RPU/RPD 30-50 k)
+    verified: false
+
   - family: RP2040
     match: '^RP2040'
     vdd: 3.3
@@ -213,6 +413,214 @@ mcus:
       SWD: {pull: up, why: "SWD's pull-up is on from reset"}
     source: RP2040 datasheet build 2025-02-20 (3184e62) Pinout section Reset State column (GPIO pull-down, QSPI_CSn/SWCLK/SWD/RUN pull-up, TESTEN pull-down), PADS_BANK0 GPIOn register, IO electrical table (VIH 2 V, VIL 0.8 V at 3.3 V, RPU/RPD 50-80 k), bootrom "Check if SPI CS pin is tied low", section 1.4.3 "TESTEN Factory test mode pin. Tie to GND."
     verified: true
+
+  # Raspberry Pi Pico and Pico W: an RP2040 board whose header pins are
+  # the chip's GPIOs (named GPIOn, GPn or GPIOn_ADCm on the symbols) and its
+  # RUN pin. The RP2040's straps (QSPI_SS, TESTEN) don't reach the header,
+  # so what is judged is the reset pull-downs on the GPIOs (a load they
+  # switch on). Not the Pico 2 (RP2350).
+  - family: Raspberry Pi Pico
+    match: '^(Raspberry_?Pi_?)?Pico(_?W|_?H|_?WH)?(?![0-9 ]?2(\b|W))\b'
+    like: RP2040
+    cite:
+      - {doc: pico-datasheet.pdf, sha256: 757ff485227493b9fcc0c2c96c4dea9de020e1d8b2b11e2aa4f9ee8b25aa89eb, page: 20, table: '', quote: 'The Pico exposes 26 of the 30 possible RP2040 GPIO pins by routing them straight out to Pico header pins.', fields: []}
+      - {doc: pico-datasheet.pdf, sha256: 757ff485227493b9fcc0c2c96c4dea9de020e1d8b2b11e2aa4f9ee8b25aa89eb, page: 9, table: '', quote: 'RUN is the RP2040 enable pin, and has an internal (on-chip) pull-up resistor to 3.3 V of about ~50 kΩ.', fields: []}
+      - {doc: pico-w-datasheet.pdf, sha256: ba8649ba98437301b9f1621504569a27f1d2ba6111795b4df76783adb08de7c5, page: 14, table: '', quote: 'Pico W exposes 26 of the 30 possible RP2040 GPIO pins by routing them straight out to Pico W header pins.', fields: []}
+    source: Raspberry Pi Pico datasheet p.9 (RUN, on-chip pull-up) and p.20 (GPIOs routed straight to the header); Pico W datasheet p.14; the RP2040 row for the pulls
+    verified: true    # read 2026-11-15
+
+  # RP2350 (A and B, QFN-60 and QFN-80). The boot ROM samples QSPI CSn
+  # shortly after reset: pulled low (the BOOTSEL button) it skips the
+  # flash. No TESTEN pin. Bank 0 pads come out of reset pulled down, with
+  # input off and their isolation latches set until firmware clears them.
+  # QSPI SD1 high selects the UART bootloader, but only once CSn is low, so
+  # it is no row.
+  - family: RP2350
+    match: '^RP2350'
+    vdd: 3.3
+    vil: 0.242             # VIL 0.8 V at IOVDD 3.3 V
+    vih: 0.606             # VIH 2.0 V at IOVDD 3.3 V
+    pull_ohm: 59000        # RPU 32-86 k at 3.3 V
+    enable: [RUN]
+    aliases: {QSPI_CS: QSPI_SS, QSPI_CSN: QSPI_SS, QSPI_SS_N: QSPI_SS,
+              QSPI_SSN: QSPI_SS, SWDIO: SWD}
+    straps:
+      QSPI_SS: {pull: up, want: high, severity: error,
+                why: "the boot ROM enters BOOTSEL instead of the flash when the QSPI chip select reads low"}
+    reset_pulls:
+      # offboard: false, as on the RP2040: every GPIO has this pull.
+      IO0: &rp2350_pd {pull: down, offboard: false,
+                       why: "RP2350 GPIOs are pulled down from reset"}
+      IO1: *rp2350_pd
+      IO2: *rp2350_pd
+      IO3: *rp2350_pd
+      IO4: *rp2350_pd
+      IO5: *rp2350_pd
+      IO6: *rp2350_pd
+      IO7: *rp2350_pd
+      IO8: *rp2350_pd
+      IO9: *rp2350_pd
+      IO10: *rp2350_pd
+      IO11: *rp2350_pd
+      IO12: *rp2350_pd
+      IO13: *rp2350_pd
+      IO14: *rp2350_pd
+      IO15: *rp2350_pd
+      IO16: *rp2350_pd
+      IO17: *rp2350_pd
+      IO18: *rp2350_pd
+      IO19: *rp2350_pd
+      IO20: *rp2350_pd
+      IO21: *rp2350_pd
+      IO22: *rp2350_pd
+      IO23: *rp2350_pd
+      IO24: *rp2350_pd
+      IO25: *rp2350_pd
+      IO26: *rp2350_pd
+      IO27: *rp2350_pd
+      IO28: *rp2350_pd
+      IO29: *rp2350_pd
+      IO30: *rp2350_pd
+      IO31: *rp2350_pd
+      IO32: *rp2350_pd
+      IO33: *rp2350_pd
+      IO34: *rp2350_pd
+      IO35: *rp2350_pd
+      IO36: *rp2350_pd
+      IO37: *rp2350_pd
+      IO38: *rp2350_pd
+      IO39: *rp2350_pd
+      IO40: *rp2350_pd
+      IO41: *rp2350_pd
+      IO42: *rp2350_pd
+      IO43: *rp2350_pd
+      IO44: *rp2350_pd
+      IO45: *rp2350_pd
+      IO46: *rp2350_pd
+      IO47: *rp2350_pd
+      SWCLK: {pull: up, why: "SWCLK's pull-up is on from reset"}
+      SWD: {pull: up, why: "SWDIO's pull-up is on from reset"}
+    source: RP2350 datasheet (build 2026-11-19, f6dffdf503a8) §5.2.8 BOOTSEL boot (CSn "Pulled high" by the ROM, "driven low externally" enters BOOTSEL), §9 GPIO reset state and §9.7 pad isolation latches, Tables 1674/1675 Reset State column (GPIOn pull-down; QSPI_SS, QSPI_SD2/SD3 pull-up; QSPI_SCLK/SD0/SD1 pull-down; RUN, SWCLK, SWDIO pull-up), Table 1683 (VIH 2 V, VIL 0.8 V at 3.3 V; RPU 32-86 k)
+    verified: true    # read 2026-12-04
+
+  # Raspberry Pi Pico 2 (and 2 W): an RP2350 board whose header pins are
+  # the chip's GPIOs and its RUN pin, as the Pico is the RP2040's.
+  - family: Raspberry Pi Pico 2
+    match: '^(Raspberry_?Pi_?)?Pico[-_ ]?2(_?W)?\b'
+    like: RP2350
+    cite:
+      - {doc: pico-2-datasheet.pdf, sha256: cbcfaf881018c686495a2e53c7bd281e7e0a8217d79447d73eda7c8f74b7f675, page: 15, table: '', quote: 'The Pico 2 exposes 26 of the 30 possible RP2350 GPIO pins by routing them straight out to Pico 2 header pins.', fields: []}
+      - {doc: pico-2-datasheet.pdf, sha256: cbcfaf881018c686495a2e53c7bd281e7e0a8217d79447d73eda7c8f74b7f675, page: 10, table: '', quote: 'RUN is the RP2350 enable pin, and has an internal (on-chip) pull-up resistor to 3.3 V of about ~50 kΩ.', fields: []}
+    source: Raspberry Pi Pico 2 datasheet (build 2026-03-07) p.10 (RUN, on-chip pull-up) and p.15 (GPIOs routed straight to the header); the RP2350 row for the pulls
+    verified: true    # read 2026-12-04
+
+  # TI AM62x (AM625, AM623, AM620) and Octavo's OSD62x SiPs built on it,
+  # whose symbols name the AM62x's own balls. BOOTMODE[15:0] share the
+  # GPMC0_AD0..15 balls, which have no pull during reset (Table 5-1, "during
+  # reset": RX on, pull off) and are latched on PORz_OUT's rising edge, so
+  # each needs a pull of its own to VDDSHV3 or VSS (Table 5-74): a ball left
+  # floating boots whatever level it drifts to.
+  - family: AM62x
+    match: '^(AM62[035]|OSD62[035])'
+    vdd: 3.3               # when the netlist names no rail on VDDSHV3
+    vdd_pins: '^VDDSHV3$'  # the BOOTMODE balls' IO bank, 1.8 V or 3.3 V
+    levels:                # LVCMOS VIL/VIH x VDDSHV3 (section 6.8.6)
+      - {vdd: 1.8, vil: 0.35, vih: 0.65}
+      - {vdd: 3.3, vil: 0.242, vih: 0.606}   # VIL 0.8 V, VIH 2.0 V
+    vil: 0.242
+    vih: 0.606
+    pull_ohm: 22000        # RPU, RPD 15-30 k
+    enable: [MCU_PORZ]
+    aliases: {GPMC0_AD0: BOOTMODE00, GPMC0_AD1: BOOTMODE01,
+              GPMC0_AD2: BOOTMODE02, GPMC0_AD3: BOOTMODE03,
+              GPMC0_AD4: BOOTMODE04, GPMC0_AD5: BOOTMODE05,
+              GPMC0_AD6: BOOTMODE06, GPMC0_AD7: BOOTMODE07,
+              GPMC0_AD8: BOOTMODE08, GPMC0_AD9: BOOTMODE09,
+              GPMC0_AD10: BOOTMODE10, GPMC0_AD11: BOOTMODE11,
+              GPMC0_AD12: BOOTMODE12, GPMC0_AD13: BOOTMODE13,
+              GPMC0_AD14: BOOTMODE14, GPMC0_AD15: BOOTMODE15,
+              BOOTMODE0: BOOTMODE00, BOOTMODE1: BOOTMODE01,
+              BOOTMODE2: BOOTMODE02, BOOTMODE3: BOOTMODE03,
+              BOOTMODE4: BOOTMODE04, BOOTMODE5: BOOTMODE05,
+              BOOTMODE6: BOOTMODE06, BOOTMODE7: BOOTMODE07,
+              BOOTMODE8: BOOTMODE08, BOOTMODE9: BOOTMODE09}
+    straps:
+      BOOTMODE00: &am62_boot {pull: none, want: defined, severity: error,
+                              why: "the boot mode is latched from BOOTMODE[15:0] on PORz_OUT's rising edge, and these balls have no pull during reset: each needs its own pull up or down (SPRSP58C Table 5-74)"}
+      BOOTMODE01: *am62_boot
+      BOOTMODE02: *am62_boot
+      BOOTMODE03: *am62_boot
+      BOOTMODE04: *am62_boot
+      BOOTMODE05: *am62_boot
+      BOOTMODE06: *am62_boot
+      BOOTMODE07: *am62_boot
+      BOOTMODE08: *am62_boot
+      BOOTMODE09: *am62_boot
+      BOOTMODE10: *am62_boot
+      BOOTMODE11: *am62_boot
+      BOOTMODE12: *am62_boot
+      BOOTMODE13: *am62_boot
+      BOOTMODE14: *am62_boot
+      BOOTMODE15: *am62_boot
+    source: TI SPRSP58C (AM625, AM623, AM620-Q1 datasheet, rev. C, October 2025) Table 5-1 Pin Attributes (GPMC0_AD0..15 carry BOOTMODE00..15 on VDDSHV3, 1.8 V / 3.3 V, pull off during and after reset), Table 5-74 Connectivity Requirements (each through its own external pull to the supply or VSS to select the boot mode), Table 6-15 BOOTMODE Timing Requirements (valid before PORz_OUT goes high), section 6.8.6 LVCMOS Electrical Characteristics (1.8 V mode VIL 0.35 VDD, VIH 0.65 VDD; 3.3 V mode VIL 0.8 V, VIH 2.0 V; RPU/RPD 15-30 k)
+    verified: true
+
+  # Dev-board carriers: a whole board (D1 mini, NodeMCU, ESP32-DevKitC,
+  # Arduino Nano / Pro Mini) drawn as one part, named after the board, its
+  # pins named as the board's header prints them (D0.., A0, RX/TX, RST,
+  # 3V3/5V/VIN). `like` gives the chip's straps; `carrier` maps each header
+  # pin to the chip pin behind it (added to the aliases), and
+  # `onboard_pulls` the board's own strap resistors, which stand in for
+  # the chip's weak pull on that strap. `no_straps: true`: the chip has no
+  # boot-strap pin at all, so check_straps says so rather than "no MCU".
+  - family: D1 mini (ESP8266 carrier)
+    match: '^((WeMos|LOLIN)[-_ ]?)?D1[-_ ]?mini(?![-_ ]?(Pro|Lite|light|ESP32|C3|S2|S3|32))'
+    like: ESP8266
+    carrier: {D0: IO16, D1: IO5, D2: IO4, D3: IO0, D4: IO2, D5: IO14,
+              D6: IO12, D7: IO13, D8: IO15, TX: IO1, RX: IO3}
+    onboard_pulls:
+      IO0: {pull: up, ohm: 10000}
+      IO2: {pull: up, ohm: 10000}
+      IO15: {pull: down, ohm: 10000}
+    source: "WEMOS D1 mini V3.1.0 page (wemos.cc/en/latest/d1/d1_mini_3.1.0.html), Pin table (D3 \"IO, 10k Pull-up\" GPIO0; D4 \"IO, 10k Pull-up, BUILTIN_LED\" GPIO2; D8 \"IO, 10k Pull-down, SS\" GPIO15; D0 GPIO16, D1 GPIO5, D2 GPIO4, D5 GPIO14, D6 GPIO12, D7 GPIO13); the ESP8266 row for the straps"
+    verified: true    # read 2026-12-05
+
+  - family: NodeMCU (ESP8266 carrier)
+    match: '^NodeMCU(?![-_ ]?(ESP)?[-_ ]?(32|C3|S2|S3))'
+    like: ESP8266
+    carrier: {D0: IO16, D1: IO5, D2: IO4, D3: IO0, D4: IO2, D5: IO14,
+              D6: IO12, D7: IO13, D8: IO15, D9: IO3, D10: IO1, RX: IO3,
+              TX: IO1}
+    onboard: unknown
+    source: "NodeMCU firmware docs, modules/gpio.md, IO index table (index n is the DevKit's Dn pin; 3 GPIO0, 4 GPIO2, 8 GPIO15, 0 GPIO16, 1 GPIO5, 2 GPIO4, 5 GPIO14, 6 GPIO12, 7 GPIO13, 9 GPIO3, 10 GPIO1); nodemcu-devkit-v1.0 README pin map. The DevKit's own strap resistors aren't given there (onboard unknown); the ESP8266 row for the straps"
+    verified: true    # read 2026-12-05
+
+  - family: ESP32-DevKitC (ESP32 carrier)
+    match: '^ESP32[-_ ]?DevKit[-_ ]?C(?![-_ ]?(S2|S3|C3|C6|H2))'
+    like: ESP32
+    onboard: unknown
+    source: "Espressif esp-dev-kits docs, esp32-devkitc/user_guide.rst, Header Block J2/J3 (pins named IO0 \"GPIO0, ... Boot\", IO2, IO12 \"MTDI\", IO15 \"MTDO\", EN; Boot and EN buttons on the board, whose own resistors the guide doesn't give: onboard unknown); the ESP32 row for the straps (WROOM-32/WROVER, 3.3 V flash)"
+    verified: true    # read 2026-12-05
+
+  - family: Arduino Nano (AVR carrier)
+    match: '^(Arduino[-_ ]?)?Nano(?:[-_ ]?v?[23](\.[0-9x]+)?)?(?![A-Za-z0-9]|[-_ ]?(Every|33|ESP32|RP2040|Matter|R4|BLE|IoT))'
+    no_straps: true
+    why: "an ATmega328 has no boot-strap pin: the bootloader is chosen by a fuse (BOOTRST), not by a pin's level at reset"
+    vdd: 5.0
+    enable: [RST, RESET, "~{RESET}", "/RESET"]
+    straps: {}
+    cite:
+      - {doc: A000005-datasheet.pdf, sha256: c5a3c3949cf4920f120bd0d4d58ee27352b7da129653ba9a009daf08338653e7, page: 1, table: '', quote: 'At the heart of the board is ATmega328 microcontroller', fields: []}
+    source: "Arduino Nano datasheet A000005 p.1 (ATmega328) and p.10 pinout tables (D0-D13, A0-A7, Reset, VIN, +5V, 3V3); ATmega328P datasheet, Boot Loader Support (BOOTRST fuse selects the reset vector; no boot-mode pin)"
+    verified: true    # read 2026-12-05
+
+  - family: Arduino Pro Mini (AVR carrier)
+    match: '^(Arduino[-_ ]?)?Pro[-_ ]?Mini(?![A-Za-z0-9])'
+    like: Arduino Nano (AVR carrier)
+    cite:
+      - {doc: Arduino-Pro-Mini-schematic.pdf, sha256: a9e0a3b366454e04c6a894b96883fd43e5012b1578e655b6b9895437ea33e584, page: 1, table: '', quote: 'PC6(/RESET)', fields: []}
+    source: "Arduino Pro Mini schematic (arduino.cc, ATmega328 in TQFP-32 with PC6(/RESET), PD0(RXD), PD1(TXD) to the header); as the Nano row (no boot-strap pin)"
+    verified: true    # read 2026-12-05
 
 parts:
   - match: '^(TCA9555|PCA9555)'

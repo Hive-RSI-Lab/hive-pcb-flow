@@ -50,6 +50,11 @@ built as asked and the report says the size did not come from the placement
 (`build_mode.fixed_outline_override`, a worker note): the usual route is
 `--outline auto`, place, then `board_edit --outline fit`.
 
+A footprint listed in reference/footprint_waivers.yaml (#813: the MC-311D
+USB-C's pads sit 0.18 mm from its own pegs, under KiCad's 0.25 mm default)
+gets its cited floor merged into the board's .kicad_dru before the setup DRC,
+scoped to that footprint's own pads and pegs (lib/fpwaivers.py).
+
 Self-check acceptance (SPEC S8): schematic parity == 0 (every part+net imported
 correctly) AND zero setup DRC violations, EXCLUDING unconnected_items (the board
 is unrouted by design), AND the written project's floors >= the fab profile.
@@ -88,6 +93,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 from lib import env  # noqa: E402
 from lib import fabfloors  # noqa: E402
+from lib import fpwaivers  # noqa: E402
 import fabmaterial  # noqa: E402
 from lib import statelib  # noqa: E402
 import kc  # noqa: E402
@@ -131,8 +137,16 @@ def _find1(node, name):
 _NATIVE_FIELDS = {"Reference", "Value", "Footprint", "Datasheet", "Description"}
 
 
-def _comp_fields(comp) -> dict[str, str]:
-    """Custom symbol fields of a netlist (comp ...): {name: value}."""
+# Of those natives, the two KiCad 10.0.6's parity compares with the
+# footprint's own text (measured: a footprint Description or Datasheet the
+# symbol lacks gives footprint_symbol_field_mismatch). A library footprint
+# brings its own, so the symbol's, empty included, must replace it (#1357)
+PARITY_NATIVES = ("Description", "Datasheet")
+
+
+def _all_fields(comp) -> dict[str, str]:
+    """Every symbol field of a netlist (comp ...): {name: value}; a
+    valueless `(field (name "Description"))` is ""."""
     fields: dict[str, str] = {}
     fnode = _find1(comp, "fields")
     if fnode:
@@ -140,16 +154,57 @@ def _comp_fields(comp) -> dict[str, str]:
             nnode = _find1(f, "name")
             name = _sym(nnode[1]) if nnode and len(nnode) > 1 else None
             value = _sym(f[-1]) if len(f) > 2 else ""
-            if name and name not in _NATIVE_FIELDS:
+            if name:
                 fields[name] = value
     return fields
 
 
+def _comp_fields(comp) -> dict[str, str]:
+    """Custom symbol fields of a netlist (comp ...): {name: value}."""
+    return {k: v for k, v in _all_fields(comp).items()
+            if k not in _NATIVE_FIELDS}
+
+
+def _comp_natives(comp) -> dict[str, str]:
+    """The symbol's PARITY_NATIVES the netlist carries: {name: value}. A
+    netlist without them (a hand-written one) gives {}: leave the
+    footprint's as they are."""
+    return {k: v for k, v in _all_fields(comp).items()
+            if k in PARITY_NATIVES}
+
+
+def _comp_sheet(comp) -> dict:
+    """The footprint's place in the hierarchy, as KiCad's "Update PCB from
+    Schematic" writes it (#563): path "/<sheet uuid>.../<symbol uuid>"
+    (root uuid left out), sheetname the human sheet path ("/ch2/", "/" on
+    the root), sheetfile the sheet's file. {} for a netlist without
+    tstamps (hand-written test netlists)."""
+    ts = _find1(comp, "tstamps")
+    if not ts or len(ts) < 2:
+        return {}
+    sym = str(_sym(ts[1]))      # multi-unit: one uuid per unit, the first
+    sp = _find1(comp, "sheetpath")
+    names, stamps = "/", "/"
+    if sp:
+        n, s = _find1(sp, "names"), _find1(sp, "tstamps")
+        names = str(_sym(n[1])) if n and len(n) > 1 else "/"
+        stamps = str(_sym(s[1])) if s and len(s) > 1 else "/"
+    out = {"path": stamps.rstrip("/") + "/" + sym, "sheetname": names}
+    for pr in _find(comp, "property"):
+        nm, val = _find1(pr, "name"), _find1(pr, "value")
+        if nm and val and len(val) > 1 and _sym(nm[1]) == "Sheetfile":
+            out["sheetfile"] = str(_sym(val[1]))
+    return out
+
+
 def parse_netlist(path: Path) -> tuple[list[dict], dict]:
-    """kicadsexpr netlist -> ([{ref, value, fp, dnp, exclude_from_bom, fields}], {"REF.PAD": net})."""
+    """kicadsexpr netlist -> ([{ref, value, fp, dnp, exclude_from_bom,
+    fields, path, sheetname, sheetfile, pins}], {"REF.PAD": net}); pins is
+    {pad number: [pin name, pin type]} from the netlist's nodes."""
     data = sexpdata.loads(path.read_text(encoding="utf-8"))
     components: list[dict] = []
     netmap: dict[str, str] = {}
+    pins: dict[str, dict[str, list[str]]] = {}
     for section in data[1:]:
         if _head(section) == "components":
             for comp in _find(section, "comp"):
@@ -169,7 +224,9 @@ def parse_netlist(path: Path) -> tuple[list[dict], dict]:
                                    "dnp": "dnp" in props,
                                    "exclude_from_bom":
                                        "exclude_from_bom" in props,
-                                   "fields": _comp_fields(comp)})
+                                   "fields": _comp_fields(comp),
+                                   "natives": _comp_natives(comp),
+                                   **_comp_sheet(comp)})
         elif _head(section) == "nets":
             for net in _find(section, "net"):
                 nm = _sym(_find1(net, "name")[1])
@@ -177,6 +234,21 @@ def parse_netlist(path: Path) -> tuple[list[dict], dict]:
                     r = _sym(_find1(node, "ref")[1])
                     p = _sym(_find1(node, "pin")[1])
                     netmap[f"{r}.{p}"] = nm
+                    # The symbol pin's name and electrical type (#1220).
+                    # KiCad's "Update PCB from Schematic" copies both onto
+                    # the pad; without them every check that finds a pin by
+                    # name can't judge the board.
+                    pf, pt = _find1(node, "pinfunction"), _find1(node, "pintype")
+                    fn = str(_sym(pf[1])) if pf and len(pf) > 1 else ""
+                    # kicad-cli's netlist suffixes the pin number onto a
+                    # name ("IN-_1" on pin 1); the pad keeps the symbol's
+                    # own name ("IN-"), as Update PCB writes it.
+                    if fn.endswith(f"_{p}") and len(fn) > len(str(p)) + 1:
+                        fn = fn[: -len(str(p)) - 1]
+                    pins.setdefault(str(r), {})[str(p)] = [
+                        fn, str(_sym(pt[1])) if pt and len(pt) > 1 else ""]
+    for c in components:
+        c["pins"] = pins.get(str(c["ref"]), {})
     missing = [c["ref"] for c in components if not c["fp"]]
     if missing:
         raise ValueError(f"netlist components without a footprint: {missing}")
@@ -278,6 +350,22 @@ SETUP_IGNORE_SOURCES = {"unconnected"}  # unrouted board -> unconnected expected
 # A SINGLE-footprint silk violation (own silk over own pad) is a library
 # defect and still fails (S14 finding: easyeda2kicad ships such footprints).
 _TRANSIENT_SILK_CHECKS = {"silk_overlap", "silk_over_copper"}
+
+
+def write_waivers(dru_path: Path, footprints: list[str]) -> list[str]:
+    """Merge the footprint waivers (#813) for the board's footprints into its
+    .kicad_dru, so the setup DRC holds a vendor footprint's own pads to its own
+    pegs at the cited floor and not at KiCad's 0.25 mm default. Only the
+    aiee_fpwaive_* rules are rewritten: a rules_gen .kicad_dru from an
+    earlier run keeps every other rule. Returns the rule names written."""
+    rules = fpwaivers.rules(footprints=footprints)
+    old = dru_path.read_text(encoding="utf-8") if dru_path.is_file() else None
+    if old is None and not rules:
+        return []
+    new = fpwaivers.merge_dru(old, rules)
+    if new != old:
+        dru_path.write_text(new, encoding="utf-8")
+    return [r["name"] for r in rules]
 
 
 def _rejects_unconnected_nets(check: dict) -> bool:
@@ -700,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.copy(args.schematic, sch_dst)
             has_sch = True
 
+        waivers = write_waivers(out_dir / f"{args.name}.kicad_dru",
+                                [c["fp"] for c in components])
         check = self_check(cli, pcb_path, has_sch)
         unconnected_nets_skipped = False
         if _rejects_unconnected_nets(check):
@@ -740,6 +830,7 @@ def main(argv: list[str] | None = None) -> int:
             "origin_source": origin_source,
             "aux_origin": worker.get("aux_origin"),
             "cutouts": worker.get("cutouts", []),
+            "footprint_waivers": waivers,
             "self_check": check, "worker_notes": worker_notes,
             "unconnected_nets_skipped": unconnected_nets_skipped,
         }

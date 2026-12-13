@@ -1,8 +1,9 @@
-"""Run a KRT script with hwde's patches (#489, #529).
+"""Run a KRT script with hwde's patches (#489, #529, #552, #547, #1008).
 
   cd <krt plugins>
   python krt_launch.py [--layer-widths W.json] [--via-joint-ends]
-                       [--hole-to-hole MM] [--escape-open O.json] SCRIPT ARGS...
+                       [--hole-to-hole MM] [--npth-clearance MM]
+                       [--escape-open O.json] SCRIPT ARGS...
 
 --layer-widths (#489): KRT (KiCadRoutingTools 0.19.0) draws each layer at
   GridRouteConfig.layer_widths[layer] when that map is set, but only its own
@@ -10,7 +11,9 @@
   rules_gen wrote into the .kicad_dru (zrules.layer_geometry), so the
   router, rules_gen and DRC agree. W.json = {"F.Cu": 0.0948, "In2.Cu":
   0.0889}. A run that already sets layer_widths (KRT's --impedance) keeps
-  its own.
+  its own. KRT 0.24 also keeps a per-net, per-layer map (net_layer_widths)
+  that outranks layer_widths, filled from an explicit --track-width clamped
+  into each net's rule window; on W's layers W's width is what is clamped.
 
 --via-joint-ends (#529): KRT's connectivity.find_stub_free_ends clusters a
   stub's endpoints per (x, y, layer), so a dog-bone escape (ball -> F.Cu
@@ -31,6 +34,17 @@
   hole_clearance errors DRC rips both nets for. The constant is raised to
   MM (never lowered) before KRT imports it.
 
+--npth-clearance MM: KRT 0.19.0 keeps tracks off an NPTH hole at
+  max(--clearance, routing_defaults.NPTH_TO_TRACK_CLEARANCE), JLC's 0.20
+  floor, and never reads the board's min_hole_clearance, which KiCad's
+  hole_clearance check grades against. linux-computer declares 0.25: KRT's
+  finish laid tracks 0.233 mm from its mounting holes, 23 hole_clearance
+  errors, and the batch was thrown away. The constant is raised to MM
+  (never lowered) before KRT imports it, so every pass that reads it (the
+  NPTH track keep-out, the DRC grader, the nudge and joint passes) holds
+  max(clearance, MM). KRT 0.24 reads the rule itself
+  (obstacle_map.resolve_hole_clearance); the flag is harmless there.
+
 --escape-open O.json (#547): KRT's dog-bone engine escapes every ball and
   every coupled pair toward the NEARER edge of the ball field. O.json =
   {"open": {"/DRAM_SDCLK0_P": ["left", "up"], ...}} names, per net, the
@@ -43,12 +57,44 @@
   OPEN side. Nets not named escape as before. Each edit must match KRT's
   source exactly once, else the launch fails (a KRT bump needs a look).
 
+Always on, net-tie copper stays copper (#1008): KRT's writer
+  (kicad_writer.move_copper_graphics_to_silkscreen) moves every copper
+  graphic without a (net ...) to silkscreen, so that routed copper and pours
+  can't short to a net-less copper logo. A footprint's graphics never carry
+  a net in the file, so the move also took the bridge of a net-tie footprint
+  (net_tie_pad_groups) off copper and left its pads open, which DRC can't
+  see (KiCad's connectivity ignores footprint graphics; check_net_tie
+  catches it). The mover now gets the board with every net-tie footprint
+  held out, and those footprints come back byte for byte. Logos and other
+  net-less copper still move, footprint logos included (a copper logo is
+  often a footprint, and keeping all footprint copper would bring back the
+  shorts the move is there for). KiCad itself defines a net-tie
+  footprint's copper as the tie. hwde starts every KRT script through here
+  (route_critical.run_krt, route_escape._run); KRT's KiCad plugin runs its
+  own copy of the move (gui_utils) and is not covered. Upstream fixed the
+  same bug in KRT issue #908 (closed 2026-09-11; its writer half stops
+  the writer deleting a component's own copper, which covers the net-tie
+  bridge), first released in KRT 0.22.1, so this patch matters only on
+  the pinned 0.19.0 (#1545).
+  A footprint whose copper graphic touches one of its own pads is held
+  too, net tie or not: a normally closed solder jumper (KiCad's
+  *_Jumper_NC, ulx3s D51/D52/RP3) draws its bridge as a net-less fp_poly
+  across its two pads, and the move opened six of them on ulx3s (DRC's
+  shorting_items went from the board's own 6 to 0, and the bridges left
+  the fab copper). A logo touches no pad of its own, so it still moves.
+
+Before adding a patch here, or an "offer upstream" note for one, search
+KRT's issues and releases (github.com/drandyhaas/KiCadRoutingTools): the
+pinned copy can be months behind a fix that is already released (#1545).
+
 The KRT script itself runs unchanged (runpy).
 """
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import runpy
 import sys
 
@@ -89,6 +135,44 @@ def _patch_layer_widths(widths: dict) -> None:
 
     cls.__init__ = init
 
+    # KRT 0.24 turns an explicit --track-width into a per-net, per-layer map
+    # (net_layer_widths: the flag clamped into each net's rule window on each
+    # layer), which outranks layer_widths: /D0 drew its 0.1313 outer width on
+    # In2 where the DRU sets 0.1194. So on W's layers the width clamped is W's,
+    # not the flag: every config KRT builds (its reconcile and pair-unit laps
+    # rebuild the map) gets it, and a net whose own rule sets a floor (a power
+    # class's 0.3 min) or a ceiling keeps it. 0.19 has no such map.
+    try:
+        import design_rules
+    except ImportError:
+        return
+    rules = getattr(design_rules, "DesignRules", None)
+    clamp = getattr(rules, "clamp_track_width", None)
+    if clamp is None:
+        # 0.24.1 and 0.24.2 build the same per-net map with the clamp
+        # written inline in route.py: nothing to hook, and the flag's width
+        # would win on W's layers with no word. Stop, as a hook that
+        # doesn't match does for --escape-open.
+        try:
+            with open(os.path.join(os.getcwd(), "route.py"),
+                      encoding="utf-8") as fh:
+                inline = "net_layer_widths" in fh.read()
+        except OSError:
+            inline = False
+        if inline:
+            raise SystemExit(
+                "krt_launch --layer-widths: this KRT builds a per-net width "
+                "map (net_layer_widths) but has no "
+                "DesignRules.clamp_track_width to hook (0.24.1/0.24.2), so "
+                "--track-width would beat W's widths: use KRT 0.19.0 or "
+                "0.24.3 and later")
+        return
+
+    def clamp_w(self, net_id, layer, width):
+        return clamp(self, net_id, layer, widths.get(layer, width))
+
+    rules.clamp_track_width = clamp_w
+
 
 def _patch_free_ends() -> None:
     import connectivity
@@ -109,6 +193,15 @@ def raise_hole_to_hole(mm: float) -> float:
 
     v = max(float(routing_defaults.HOLE_TO_HOLE_CLEARANCE), float(mm))
     routing_defaults.HOLE_TO_HOLE_CLEARANCE = v
+    return v
+
+
+def raise_npth_clearance(mm: float) -> float:
+    """Set KRT's NPTH-to-track floor to max(KRT's, mm); returns it."""
+    import routing_defaults
+
+    v = max(float(routing_defaults.NPTH_TO_TRACK_CLEARANCE), float(mm))
+    routing_defaults.NPTH_TO_TRACK_CLEARANCE = v
     return v
 
 
@@ -213,9 +306,191 @@ def _patch_escape_open(plan: dict) -> None:
     exec(compile(src, up.__file__, "exec"), up.__dict__)
 
 
+_NET_TIE = re.compile(r'\(net_tie_pad_groups\s+"[^"]')
+_HELD = "[hwde-net-tie-held-{}]"
+
+
+def _sexpr_end(text: str, start: int) -> int:
+    """Index just past the s-expression opening at text[start] (quoted
+    strings, with their escapes, are skipped)."""
+    depth, i, n = 0, start, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def net_tie_footprints(content: str) -> list[tuple[int, int]]:
+    """(start, end) of each footprint block that declares
+    net_tie_pad_groups, in file order."""
+    spans: list[tuple[int, int]] = []
+    for m in _NET_TIE.finditer(content):
+        if spans and m.start() < spans[-1][1]:
+            continue
+        start = content.rfind("(footprint ", 0, m.start())
+        if start < 0:
+            continue
+        end = _sexpr_end(content, start)
+        if m.start() < end and (not spans or start >= spans[-1][1]):
+            spans.append((start, end))
+    return spans
+
+
+_COPPER_GFX = re.compile(r"\((fp_(?:poly|line|rect|circle|arc|curve))\b")
+_PAD = re.compile(r'\(pad\s+"[^"]*"\s+\w+\s+\w+')
+_AT = re.compile(r"\(at\s+(-?[\d.]+)\s+(-?[\d.]+)")
+_SIZE = re.compile(r"\(size\s+(-?[\d.]+)\s+(-?[\d.]+)")
+_LAYERS = re.compile(r"\(layers((?:\s+\"[^\"]*\")+)\s*\)")
+_LAYER = re.compile(r'\(layer\s+"([^"]+)"')
+_PTS = re.compile(r"\((?:xy|start|end|mid|center)\s+(-?[\d.]+)\s+(-?[\d.]+)")
+_WIDTH = re.compile(r"\(width\s+(-?[\d.]+)")
+
+
+def _children(block: str, pattern: re.Pattern):
+    """The text of each depth-1 child of `block` that `pattern` matches at
+    its opening paren."""
+    depth, i, n = 0, 0, len(block)
+    while i < n:
+        ch = block[i]
+        if ch == '"':
+            i += 1
+            while i < n and block[i] != '"':
+                i += 2 if block[i] == "\\" else 1
+        elif ch == "(":
+            depth += 1
+            if depth == 2 and pattern.match(block, i):
+                end = _sexpr_end(block, i)
+                yield block[i:end]
+                i, depth = end, 1
+                continue
+        elif ch == ")":
+            depth -= 1
+        i += 1
+
+
+def _pad_layers(pad: str) -> set[str]:
+    m = _LAYERS.search(pad)
+    names = set(re.findall(r'"([^"]*)"', m.group(1))) if m else set()
+    if names & {"*.Cu", "F&B.Cu"}:
+        names |= {"F.Cu", "B.Cu"}
+    return names
+
+
+def touches_own_pad(fp: str) -> bool:
+    """Whether a footprint block has a copper graphic (fp_poly, fp_line,
+    ...) on F.Cu or B.Cu whose box meets the box of one of its own pads on
+    that layer. Both are in the footprint's frame; a pad's box is its
+    circumscribed square, so a rotated pad is never missed."""
+    pads = []
+    for pad in _children(fp, _PAD):
+        at, size = _AT.search(pad), _SIZE.search(pad)
+        if not (at and size):
+            continue
+        x, y = float(at.group(1)), float(at.group(2))
+        r = math.hypot(float(size.group(1)), float(size.group(2))) / 2.0
+        pads.append((_pad_layers(pad), (x - r, y - r, x + r, y + r)))
+    if not pads:
+        return False
+    for g in _children(fp, _COPPER_GFX):
+        lay = _LAYER.search(g)
+        if not lay or lay.group(1) not in ("F.Cu", "B.Cu"):
+            continue
+        pts = [(float(a), float(b)) for a, b in _PTS.findall(g)]
+        if not pts:
+            continue
+        w = _WIDTH.search(g)
+        grow = float(w.group(1)) / 2.0 if w else 0.0
+        if g.startswith("(fp_circle") and len(pts) >= 2:
+            grow += math.dist(pts[0], pts[1])
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        box = (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow)
+        for layers, pb in pads:
+            if lay.group(1) in layers and box[0] <= pb[2] and pb[0] <= box[2] \
+                    and box[1] <= pb[3] and pb[1] <= box[3]:
+                return True
+    return False
+
+
+def held_footprints(content: str) -> list[tuple[int, int]]:
+    """(start, end) of each footprint block the mover must not see: the net
+    ties (net_tie_pad_groups) and every footprint whose copper graphic
+    touches one of its own pads, in file order."""
+    spans = set(net_tie_footprints(content))
+    i = 0
+    while True:
+        start = content.find("(footprint ", i)
+        if start < 0:
+            break
+        end = _sexpr_end(content, start)
+        if (start, end) not in spans and touches_own_pad(content[start:end]):
+            spans.add((start, end))
+        i = end
+    return sorted(spans)
+
+
+def keep_net_tie_copper(orig):
+    """Wrap KRT's move_copper_graphics_to_silkscreen(content) so that the
+    footprints declaring net_tie_pad_groups, and those whose copper
+    touches their own pads, keep their copper: the mover sees a placeholder
+    for each and they are put back unchanged."""
+    def move_copper_graphics_to_silkscreen(content, *a, **kw):
+        spans = held_footprints(content)
+        if not spans:
+            return orig(content, *a, **kw)
+        held, parts, last = [], [], 0
+        for k, (s, e) in enumerate(spans):
+            held.append(content[s:e])
+            parts += [content[last:s], _HELD.format(k)]
+            last = e
+        parts.append(content[last:])
+        out = orig("".join(parts), *a, **kw)
+        for k, block in enumerate(held):
+            mark = _HELD.format(k)
+            if out.count(mark) != 1:
+                raise RuntimeError(
+                    f"krt_launch: net-tie footprint placeholder {mark} came "
+                    f"back {out.count(mark)}x from KRT's mover (expected 1)")
+            out = out.replace(mark, block, 1)
+        return out
+    move_copper_graphics_to_silkscreen.__wrapped__ = orig
+    return move_copper_graphics_to_silkscreen
+
+
+def _patch_net_tie_copper() -> None:
+    try:
+        import kicad_writer
+    except ModuleNotFoundError as exc:
+        if exc.name != "kicad_writer":
+            raise
+        return          # no KRT writer, so no mover to wrap (a test's stand-in)
+    orig = getattr(kicad_writer, "move_copper_graphics_to_silkscreen", None)
+    if orig is None:
+        raise SystemExit("krt_launch: KRT's kicad_writer has no "
+                         "move_copper_graphics_to_silkscreen (a KRT bump "
+                         "needs a look, #1008)")
+    patched = keep_net_tie_copper(orig)
+    # kicad_writer's own calls read its module global; output_writer and
+    # plane_io import the function by name, so any module already holding
+    # it is rebound (the ones the script imports later get the patched one)
+    for mod in list(sys.modules.values()):
+        if getattr(mod, "__dict__", {}).get(
+                "move_copper_graphics_to_silkscreen") is orig:
+            mod.move_copper_graphics_to_silkscreen = patched
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    widths, joints, h2h, opened = None, False, None, None
+    widths, joints, h2h, npth, opened = None, False, None, None, None
     while argv and argv[0].startswith("--"):
         flag = argv.pop(0)
         if flag == "--layer-widths":
@@ -225,6 +500,8 @@ def main(argv: list[str] | None = None) -> None:
             joints = True
         elif flag == "--hole-to-hole":
             h2h = float(argv.pop(0))
+        elif flag == "--npth-clearance":
+            npth = float(argv.pop(0))
         elif flag == "--escape-open":
             with open(argv.pop(0), encoding="utf-8") as fh:
                 opened = json.load(fh)
@@ -242,8 +519,11 @@ def main(argv: list[str] | None = None) -> None:
         _patch_free_ends()
     if h2h is not None:
         raise_hole_to_hole(h2h)
+    if npth is not None:
+        raise_npth_clearance(npth)
     if opened:
         _patch_escape_open(opened)
+    _patch_net_tie_copper()
     sys.argv = [script, *argv]
     runpy.run_path(script, run_name="__main__")
 

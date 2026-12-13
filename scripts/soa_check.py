@@ -43,6 +43,10 @@ SCRIPT = "soa_check"
 
 
 def _val(text: str, what: str) -> float:
+    try:
+        return float(text)  # a plain number, even one shaped like "1206"
+    except (TypeError, ValueError):
+        pass
     v = engcalc.parse_value(text)
     if v is None:
         raise checklib.CheckError(f"{what} {text!r} does not read as a value")

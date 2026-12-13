@@ -95,6 +95,20 @@ def test_failing_connections_do_not_starve_the_long_ones(tmp_path):
     assert "placement or topology" in f["next"]
 
 
+def test_a_walled_in_connection_is_set_aside_for_every_round(tmp_path):
+    """#682: a pad walled in by fixed copper fails the same way every round,
+    so it is tried once; a plain failure is tried again each round."""
+    world = {"a:x": "walled", "b:x": "fail", "z:y": "ok"}
+    pcb = _setup(tmp_path, world)
+    p, f = _run(tmp_path, pcb)
+    assert sorted(_open(pcb)) == ["a:x", "b:x"]
+    assert f["rounds"] == 2
+    assert f["failed_nets"]["b"]["fails"] == 2
+    assert f["failed_nets"]["a"]["fails"] == 1
+    assert [w["net"] for w in f["walled"]] == ["a"]
+    assert "walled in" in f["walled"][0]["reason"]
+
+
 def test_all_closed_and_later_chunks_reuse_the_last_report(tmp_path):
     pcb = _setup(tmp_path, {f"n{i}:x": "ok" for i in range(9)})
     p, f = _run(tmp_path, pcb)
@@ -190,6 +204,47 @@ def test_resumes_after_being_killed(tmp_path):
     # it picked up from disk: no new measure, and the original start count
     assert not any(c["measure"] for c in _calls(tmp_path)[n:])
     assert f["unconnected_start"] == 8
+
+
+def test_a_resume_with_changed_options_ends_its_round(tmp_path):
+    """A resume with a routing option changed on an unchanged board starts a
+    new round from the last report, not from nothing (aac52: the round's end
+    compared the open count with None)."""
+    world = {f"n{i}:x": "ok" for i in range(8)}
+    world["a:x"] = "fail"
+    world["kill_at"] = 3
+    pcb = _setup(tmp_path, world)
+    p, f = _run(tmp_path, pcb, chunk_conns=2, check=False)
+    assert p.returncode != 0 and f is None
+    world["kill_at"] = -1
+    (tmp_path / "world.json").write_text(json.dumps(world))
+    n = len(_calls(tmp_path))
+    p, f = _run(tmp_path, pcb, "--grid", "0.05", chunk_conns=2)
+    assert "routing options changed" in p.stderr
+    assert "TypeError" not in p.stdout + p.stderr
+    assert not any(c["measure"] for c in _calls(tmp_path)[n:])
+    assert _open(pcb) == ["a:x"]
+    assert f["stop_reason"] in ("no_progress", "closed")
+
+
+def test_a_state_saved_without_a_round_start_gets_one(tmp_path):
+    """A state.json an older route_close saved with round_start None (the
+    resume above, before the fix) is mended from the last report."""
+    world = {f"n{i}:x": "ok" for i in range(8)}
+    world["a:x"] = "fail"
+    world["kill_at"] = 3
+    pcb = _setup(tmp_path, world)
+    _run(tmp_path, pcb, chunk_conns=2, check=False)
+    world["kill_at"] = -1
+    (tmp_path / "world.json").write_text(json.dumps(world))
+    state = pcb.parent / "route_close" / "state.json"
+    st = json.loads(state.read_text())
+    st["round_start"] = None
+    state.write_text(json.dumps(st))
+    p, f = _run(tmp_path, pcb, chunk_conns=2)
+    assert "TypeError" not in p.stdout + p.stderr
+    assert _open(pcb) == ["a:x"]
+    assert f["stop_reason"] in ("no_progress", "closed")
 
 
 def test_fresh_and_a_changed_board_measure_again(tmp_path):
@@ -439,3 +494,61 @@ def test_routing_flags_match_the_parser():
     ap = argparse.ArgumentParser()
     rf.add_routing_args(ap)
     assert {a.dest for a in ap._actions} - {"help"} == set(rf.ROUTING_FLAGS)
+
+
+# ------------------------------------------------------------ group step (#938)
+
+def test_group_end_reads_drc_items():
+    assert rc.group_end({"msg": "Pad 1 [C] of C1 on F.Cu",
+                         "pos": [5, 12]}) == "C1.1"
+    assert rc.group_end({"msg": "Pad A3 [D0] of U1 on F.Cu",
+                         "pos": [5, 12]}) == "U1.A3"
+    assert rc.group_end({"msg": "Track [GND] on B.Cu, length 6.8 mm",
+                         "pos": [15.0, 1.5]}) == "15.0,1.5@B.Cu"
+    assert rc.group_end({"msg": "Via [GND] on F.Cu - B.Cu",
+                         "pos": [1, 2]}) == "1,2"
+    assert rc.group_end({"msg": "Zone [GND] on F.Cu", "pos": [1, 2]}) is None
+
+
+def _group_tight(tmp_path):
+    import shutil
+    src = REPO / "tests" / "fixtures" / "mazeroute"
+    for f in src.glob("group_tight.*"):
+        shutil.copy2(f, tmp_path / f.name)
+    return tmp_path / "group_tight.kicad_pcb"
+
+
+def _live_close(tmp_path):
+    pcb = _group_tight(tmp_path)
+    payload, _ = rc.run(["--pcb", str(pcb), "--layers", "F.Cu",
+                         "--runner", "none", "--budget", "280"])
+    return payload["facts"]
+
+
+@pytest.fixture
+def kicad():
+    import env
+    cli = env.find_kicad_cli()
+    if cli is None or env.find_kicad_python(cli) is None:
+        pytest.skip("KiCad bundled python not installed")
+    return cli
+
+
+def test_live_group_step_closes_a_shared_channel(kicad, tmp_path):
+    """Three nets through one 1.33 mm gap: one at a time C never fits, the
+    group step routes A, B and C together. GND (the wall's own gap) stays:
+    power nets are never grouped."""
+    f = _live_close(tmp_path)
+    assert f["grouped"] == 1
+    assert set(f["open_by_net"]) == {"GND"}
+    assert f["errors_after"] == {}
+
+
+def test_live_without_the_group_step_c_stays_open(kicad, tmp_path,
+                                                  monkeypatch):
+    """The planted fault: no group grids, no group route - one of A, B, C
+    (which one depends on the order) is left."""
+    monkeypatch.setattr(rc, "GROUP_GRIDS", ())
+    f = _live_close(tmp_path)
+    assert f["grouped"] == 0
+    assert set(f["open_by_net"]) & {"A", "B", "C"}

@@ -148,6 +148,71 @@ def test_cost_counts_refs_under_either_key_and_zero_priced_scores_zero(tmp_path)
     assert checks[0]["priced_lines"] == 2
 
 
+def _fields_netlist(path: Path, comps: list[tuple]) -> dict:
+    """A kicadsexpr netlist of (ref, value, {field: value}) symbols, parsed
+    the way bench.py parses it for the cost check."""
+    body = "".join(
+        f'(comp (ref "{r}") (value "{v}") (footprint "x:y") (fields '
+        + "".join(f'(field (name "{k}") "{fv}")' for k, fv in f.items())
+        + "))" for r, v, f in comps)
+    path.write_text(f'(export (version "E") (components {body}) (nets))',
+                    encoding="utf-8")
+    return e2elib.simlib.parse_netlist(path, fields=True)
+
+
+def test_cost_takes_ref_counts_from_the_netlist_when_parts_name_no_refdes(
+        tmp_path):
+    """#1768: a sourcer that follows its brief writes one line per distinct
+    part and no refdes; the cost check read that as an empty BOM and scored
+    0. Each line now counts the symbols whose LCSC Part (or MPN) field names
+    it, the mapping bom_cpl binds by."""
+    bounds = {"cost": {"qty": 10, "target_usd": 1.0}}
+    parsed = _fields_netlist(tmp_path / "n.net", [
+        ("R1", "10k", {"LCSC Part": "C25804"}),
+        ("R2", "10k", {"LCSC Part": "C25804"}),
+        ("R3", "10k", {"LCSC": "C25804"}),
+        ("C1", "100n", {"LCSC Part #": "C14663"}),
+        ("U1", "AMS1117-3.3", {"MPN": "AMS1117-3.3"}),
+        ("U2", "TPS54302DDCR", {})])
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"parts": [
+        {"lcsc": "C25804", "mpn": "0603WAF1002T5E", "price": 0.01},
+        {"lcsc": "C14663", "price": 0.02},
+        {"mpn": "AMS1117-3.3", "price": 0.2},
+        {"mpn": "TPS54302DDCR", "price": 0.5}]}), encoding="utf-8")
+    checks, facts = e2elib.check_cost(bounds, pj, parsed)
+    # 3x0.01 + 0.02 + 0.2 (MPN field) + 0.5 (a Value naming the part)
+    assert facts["bom_usd"] == pytest.approx(0.75)
+    assert facts["bom_lines"] == 4 and facts["unmatched"] == []
+    assert checks[0]["score"] == 1.0
+    # without the netlist the old reading scored this BOM 0; it now falls
+    # back to one per line and says which lines it could not place
+    checks, facts = e2elib.check_cost(bounds, pj)
+    assert checks[0]["score"] > 0
+    assert facts["unmatched"] == ["AMS1117-3.3", "C14663", "C25804",
+                                  "TPS54302DDCR"]
+
+
+def test_cost_counts_an_unmatched_line_by_qty_per_board_and_flags_it(
+        tmp_path):
+    bounds = {"cost": {"qty": 10, "target_usd": 1.0}}
+    parsed = _fields_netlist(tmp_path / "n.net", [
+        ("R1", "10k", {"LCSC Part": "C25804"}),
+        ("R2", "10k", {"LCSC Part": "C25804"})])
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"parts": [
+        # R1 is named here, so the refdes-less C25804 line gets R2 only
+        {"refs": ["R1"], "lcsc": "C25804", "price": 0.01},
+        {"lcsc": "C25804", "price": 0.01},
+        {"lcsc": "C99999", "mpn": "NOPE", "qty_per_board": 3,
+         "price": 0.1}]}), encoding="utf-8")
+    checks, facts = e2elib.check_cost(bounds, pj, parsed)
+    assert facts["bom_usd"] == pytest.approx(0.01 + 0.01 + 0.3)
+    assert facts["unmatched"] == ["C99999"]
+    assert checks[0]["unmatched"] == ["C99999"]
+    assert checks[0]["score"] == 1.0
+
+
 @pytest.mark.parametrize("value,volts", [
     ("TPS54302DDCR", 0.596), ("TPS5430DDAR", 1.221), ("TPS5450DDAR", 1.221),
     ("TPS54360DDAR", 0.8), ("TPS54540DDAR", 0.8), ("TPS54331DR", 0.8),
@@ -255,6 +320,76 @@ def test_spice_checks_at_corners(tmp_path):
     bounds["spice"][1]["max"] = 6.0          # now the low-C corners fail
     _, rc = e2elib.check_spice(bounds, parsed, netmap, tmp_path, dll)
     assert rc["score"] == 0.5
+
+
+def _ntc(tmp_path, low_side):
+    """An NTC front end: 10k bias, 15k + 4.7u filter to /NTC_OUT, the NTC
+    off-board on J1.  High side: the bias from +3V3 and the NTC to GND.
+    Low side: the NTC from +3V3 and the bias to GND."""
+    bias, j1 = (("/NTC_DIV", "GND"), ("+3V3", "/NTC_DIV")) if low_side \
+        else (("+3V3", "/NTC_DIV"), ("/NTC_DIV", "GND"))
+    nets = {"+3V3": ["J2.1"], "/NTC_DIV": ["R2.1"],
+            "/NTC_OUT": ["R2.2", "C1.1", "J2.3"],
+            "GND": ["C1.2", "J2.2", "C2.2"]}
+    nets["+3V3"].append("C2.1")
+    for pin, net in zip(("R1.1", "R1.2"), bias):
+        nets[net].append(pin)
+    for pin, net in zip(("J1.1", "J1.2"), j1):
+        nets[net].append(pin)
+    return _netlist(tmp_path, {"R1": "10k", "R2": "15k", "C1": "4.7u",
+                               "C2": "100n", "J1": "JST", "J2": "HDR"}, nets)
+
+
+_NTC_BOUNDS = {"nets": [{"id": "vdd", "pattern": "(?i)^/?\\+?3V3$"},
+                        {"id": "sense", "pattern": "(?i)NTC|SENSE"},
+                        {"id": "gnd", "pattern": "^GND$"}],
+               "spice": [{"id": "lp", "kind": "rc_lowpass", "in": "vdd",
+                          "out": "sense", "gnd": "gnd", "min": 0.5,
+                          "max": 5}]}
+
+
+@pytest.mark.parametrize("low_side", [False, True])
+def test_rc_nets_find_the_filter_output_and_a_low_side_drive(tmp_path,
+                                                             low_side):
+    parsed = _ntc(tmp_path, low_side)
+    _, netmap = e2elib.check_nets(_NTC_BOUNDS, parsed)
+    assert netmap["sense"] == "/NTC_DIV"     # first sorted match
+    drive, out, stop, note = e2elib.rc_nets(
+        parsed, _NTC_BOUNDS["spice"][0], _NTC_BOUNDS, netmap,
+        "+3V3", "/NTC_DIV", "GND")
+    assert out == "/NTC_OUT"                 # the net with the shunt C
+    assert drive == ("/NTC_DIV" if low_side else "+3V3")
+    assert "/NTC_DIV" not in stop
+    assert ("low-side" in note) == low_side
+
+
+def test_rc_nets_leave_a_shunted_out_and_a_reached_one_alone(tmp_path):
+    parsed = _batt(tmp_path)
+    bounds = {"nets": [{"id": "vbat", "pattern": "VBAT"},
+                       {"id": "vs", "pattern": "SENSE"},
+                       {"id": "gnd", "pattern": "^GND$"}]}
+    _, netmap = e2elib.check_nets(bounds, parsed)
+    got = e2elib.rc_nets(parsed, {"out": "vs"}, bounds, netmap,
+                         "+VBAT", "/SENSE", "GND")
+    assert got[:2] == ("+VBAT", "/SENSE") and got[3] == ""
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("low_side", [False, True])
+def test_rc_lowpass_scores_either_bias_side(tmp_path, low_side):
+    """The filter, not the bias side, sets the score: the off-board NTC is
+    open, so the high side sees 25k into 4.7u (1.35 Hz) and the low side,
+    driven at the sensor node, 15k into 4.7u (2.26 Hz)."""
+    dll = env.find_ngspice_dll()
+    if dll is None:
+        pytest.skip("no ngspice library on this host")
+    parsed = _ntc(tmp_path, low_side)
+    _, netmap = e2elib.check_nets(_NTC_BOUNDS, parsed)
+    rc, = e2elib.check_spice(_NTC_BOUNDS, parsed, netmap, tmp_path, dll)
+    assert rc["score"] == 1.0 and rc["corners"] == 8
+    nominal = 1 / (2 * 3.14159265 * (15e3 if low_side else 25e3) * 4.7e-6)
+    assert rc["value"]["min"] < nominal < rc["value"]["max"]
+    assert rc["value"]["max"] < nominal * 1.15
 
 
 # ------------------------------------------------------------- the stage

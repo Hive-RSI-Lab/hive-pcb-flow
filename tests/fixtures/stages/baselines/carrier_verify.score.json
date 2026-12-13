@@ -4,11 +4,11 @@
  "fixture": "carrier_verify",
  "board": "lumina-carrier",
  "metrics": {
-  "errors": 190,
+  "errors": 192,
   "warnings": 209,
   "by_check": {
    "check_return_path": 4,
-   "check_current": 22,
+   "check_current": 21,
    "check_decoupling": 14,
    "check_diffpair": 3,
    "check_creepage": 26,
@@ -19,21 +19,33 @@
    "check_pdn": 0,
    "check_ratings": 0,
    "check_antenna": 1,
+   "check_backfeed": 0,
    "check_body_clash": 1,
    "check_bom_sync": 0,
+   "check_calcs": 0,
    "check_cap_load": 0,
    "check_connector_fit": 0,
+   "check_converter": 0,
    "check_courtyard": 105,
    "check_ddr_timing": 0,
-   "check_ep_paste": 13,
+   "check_ep_paste": 12,
+   "check_esd": 4,
    "check_fp_attr": 0,
+   "check_fp_geometry": 0,
+   "check_fp_package": 0,
+   "check_fw": 0,
    "check_isolation": 0,
    "check_kelvin": 0,
+   "check_ldo_esr": 0,
    "check_length_groups": 0,
    "check_mate_pins": 0,
    "check_model_fit": 0,
    "check_model_paths": 23,
+   "check_mounting": 0,
+   "check_net_tie": 0,
+   "check_pinouts": 0,
    "check_power_path": 1,
+   "check_rail_budget": 0,
    "check_reset_drive": 0,
    "check_rf_match": 0,
    "check_si": 0,
@@ -45,11 +57,15 @@
    "check_usb_phy": 0,
    "check_via_stubs": 0,
    "check_vias": 0,
-   "check_wicking": 74
+   "check_wicking": 74,
+   "fp_verify": 0,
+   "mlcc_dcbias": 7,
+   "netlist_audit": 0
   },
   "by_kind": {
    "antenna_side_clearance": 1,
    "body_unjudged": 1,
+   "cap_dc_bias_low": 7,
    "corridor_void": 4,
    "courtyard_pads": 105,
    "creepage": 26,
@@ -59,7 +75,7 @@
    "diffpair_phase": 2,
    "diffpair_skew": 1,
    "ep_paste_low": 1,
-   "ep_paste_missing": 1,
+   "esd_unclamped": 4,
    "gnd_stub_long": 1,
    "insufficient_transition_vias": 6,
    "model_path_absolute": 2,
@@ -70,7 +86,7 @@
    "route_style": 108,
    "silk_misattributed": 3,
    "strap_unknown": 1,
-   "undersized_track": 14,
+   "undersized_track": 13,
    "wick_via_in_pad": 74
   },
   "si": {
@@ -83,7 +99,7 @@
  },
  "metrics_live": null,
  "penalties": {
-  "errors": 190.0,
+  "errors": 192.0,
   "warnings": 209.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
@@ -98,7 +114,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-11-13",
+  "created": "2026-12-13",
   "kicad_version": null
  }
 }

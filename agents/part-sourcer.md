@@ -41,6 +41,18 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    stub width), rank the extracted candidates with `scripts/datasheet_extract.py
    --implications A.json B.json --needs '{"min_thermal_vias": 16}'` and
    prefer a candidate with no `fails`; name the fail you accept otherwise.
+7. Cost: per IC/connector slot, pick the candidate with the lowest landed
+   cost that meets the slot's numbers (rail, current, dropout, package rules
+   above). Landed cost = unit price, plus for a JLC Extended part (not
+   Basic, and not already on the BOM) its one-off loading fee (about $3 per
+   order, reference/self-observation.md) divided by the brief's build
+   quantity. A pick over 1.5x the cheapest fitting landed cost carries a
+   `why_not_cheapest` key naming the number the cheaper part misses. Before
+   you finish, sum landed cost x qty over parts.json. With a unit-cost
+   target in the brief, a sum over it is a line in SUMMARY with the parts
+   that make up the gap. With none, SUMMARY lists every pick that lacks a
+   cheaper-fit check (no `why_not_cheapest` where one is due); a pick is
+   not judged against a total built from the picks themselves.
 
 ## Write `parts/parts.json`
 Each line is the parts_search row you picked, copied WHOLE, plus your keys:
@@ -70,9 +82,32 @@ refs to parts from the board.
 - Do not invent parts from memory; parts_search or it does not exist.
 - parts_search drops JLC placeholder rows; no fetchable datasheet = unverified.
 
+## Traps found on boards (2026-08 to 2026-10 runs)
+
+- A JLC "External" reference attribute can lie: the 8-pin MCP3202 bonds VDD and VREF to one pin. Check the pin table, not the parametrics.
+- Compare gain error and offset in volts, not LSBs and not INL: a 12-bit part's +-5 LSB gain error is 6.10 mV at 5 V full scale, bigger than a 16-bit part's.
+- One LCSC search term can return a genuine row and six clone brands under the same MPN pattern; a clone's datasheet can give 5 mV offset against tens of microvolts. Check the brand.
+- A reference family's dropout is per member and not monotonic in output voltage; the "300 mV at 2 mA" headline applies to VOUT >= 3 V only. Use the per-member row.
+- LCSC's datasheet URL can resolve to a "Datasheet temporarily unavailable" stub for a real, in-stock part that `parts_search` passes through as sourced. Fetch the datasheet before accepting the part.
+- A half-pitch DIP switch's datasheet rarely says which side is ON. Read it off the LCSC product photo (the printed ON arrow) before the schematic fixes the default state.
+- Source impedance and divider total resistance are one decision: 1 kohm into 100 kohm is 1 % of reading, 10x a 5 mV budget, while each number looks conservative.
+
+## Re-check mode (the P2 join)
+
+You may start while P2's coverage research is still open. If the brief says RE-CHECK, you get
+the same first-pass inputs as before (`architecture/`, the constraints, the blocks' operating
+points) plus `parts/parts.json`. As knowledge you get only the records that are new or changed
+since your first pass (`knowledge.py --select --since`); records withdrawn since then are listed
+too, so a pick that leaned on one can be looked at again. Read each record against the parts and
+change a pick where, had this record been in your first pass, you would have chosen differently.
+Cite the record id in that part's `notes`. Otherwise change nothing. Name every changed part on
+the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + librarian for changed parts;
+pad-geometry still blocks P4.
+
 ## Output contract (end your final message with exactly this block)
 FILES: <paths written>
 GATE: none
 SUMMARY: <up to 10 lines: part count, Basic/Extended split, total part cost
   at build qty, single-source risks>
 OPEN: <unresolvable sourcing gaps, or "none">
+CHANGED: <ref/lcsc>, ... (RE-CHECK only: each part whose pick changed; "CHANGED: none" if none)

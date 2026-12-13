@@ -13,7 +13,11 @@ JLC guidance replicated here:
   - Drill: Excellon, millimetres (kicad-cli defaults pos+drill sanely once the
     kc.py wrappers force units; LEARNINGS [kicad-cli]).
   - IPC-D-356 netlist `<name>.ipc` (kicad-cli pcb export ipcd356) in the
-    gerber dir and zip: the fab's flying-probe E-test runs against it.
+    gerber dir and zip: the fab's flying-probe E-test runs against it. A net
+    joined only inside a part (jumper_pad_groups) gets one name per bare-board
+    island (`USB_DP`, `USB_DP~J1`), else the tester reads it as open (#962).
+    The nets a net tie joins (net_tie_pad_groups: a Bridged solder jumper)
+    get one name where the copper joins them, else it reads them as shorted.
   - Pos (CPL source): both sides, csv, mm. bom_cpl.py reformats it into JLC's
     CPL with rotation corrections.
   - Gerbers use KiCad's standard extensions/X2, which current JLC accepts. No
@@ -31,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import zipfile
@@ -142,8 +147,10 @@ def write_order_notes(pcb: Path, out_dir: Path) -> Path | None:
 def via_fill_facts(pcb: Path) -> dict:
     """What the board asks of the via process: vias with filling/capping set
     (board default or per via) and vias landing inside an SMD pad
-    (via-in-pad, whose barrel drains paste unless filled). Reuses
-    check_wicking's reader."""
+    (via-in-pad, whose barrel drains paste unless filled: the drill reaching
+    check_wicking.INTRUDE_MM into the pad copper, #1653), plus the vias whose
+    annulus only touches a pad (annulus_on_pad, info). Reuses check_wicking's
+    reader."""
     import sexpdata
     import check_wicking as cw
     root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
@@ -157,17 +164,27 @@ def via_fill_facts(pcb: Path) -> dict:
     vias = cw.read_vias(root, dflt, cu)
     pads = [p for ps in cw.read_pads(root, dflt).values() for p in ps
             if p["kind"] == "smd"]
-    in_pad = []
+    # #1653: the drill circle, not the centre, decides: a hole reaching
+    # INTRUDE_MM into the pad copper drains paste (check_wicking's rule);
+    # a via whose annulus only touches the pad is an info line
+    in_pad, annulus = [], []
     for v in vias:
-        pt = cw.Point(v["at"])
+        drill_in = ring_on = None
         for p in pads:
-            if p["copper"].contains(pt):
-                in_pad.append({"ref": p["ref"], "pad": p["number"],
-                               "at": [round(v["at"][0], 3), round(v["at"][1], 3)],
-                               "filled": bool(v["filled"] or v["capped"])})
+            if cw._intrusion(v, p["copper"]) >= cw.INTRUDE_MM - 1e-9:
+                drill_in = p
                 break
+            if ring_on is None and p["copper"].intersects(
+                    cw.Point(v["at"]).buffer(v["diameter"] / 2.0)):
+                ring_on = p
+        hit = drill_in or ring_on
+        if hit is not None:
+            (in_pad if drill_in else annulus).append({
+                "ref": hit["ref"], "pad": hit["number"],
+                "at": [round(v["at"][0], 3), round(v["at"][1], 3)],
+                "filled": bool(v["filled"] or v["capped"])})
     return {"filled_vias": sum(1 for v in vias if v["filled"] or v["capped"]),
-            "in_pad": in_pad}
+            "in_pad": in_pad, "annulus_on_pad": annulus}
 
 
 def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
@@ -187,6 +204,12 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
         lines += ["| Ref | Pad | x (mm) | y (mm) | Filled in board |", "|---|---|---|---|---|"]
         lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} | "
                   f"{'yes' if e['filled'] else 'NO'} |" for e in f["in_pad"]]
+    if f.get("annulus_on_pad"):
+        lines += ["", "Info: vias whose annular ring touches an SMD pad but "
+                  "whose drill stays outside it (not via-in-pad):", "",
+                  "| Ref | Pad | x (mm) | y (mm) |", "|---|---|---|---|"]
+        lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} |"
+                  for e in f["annulus_on_pad"]]
     path = out_dir / "VIA-FILL.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path, {"filled_vias": f["filled_vias"], "in_pad": len(f["in_pad"])}
@@ -200,7 +223,90 @@ def aux_origin(pcb: Path) -> tuple[float, float] | None:
     return None
 
 
-def export_ipc_absolute(cli: Path, pcb: Path, ipc_file: Path) -> dict:
+def name_jumper_islands(pcb: Path, ipc_file: Path, gerber_dir: Path,
+                        bg=None) -> list[dict]:
+    """#962: a net a part joins only inside itself (the footprint's
+    `jumper_pad_groups`, e.g. a flow-through USBLC6's pins 1-6 and 3-4) is
+    two copper islands on the bare board, but kicad-cli names both alike, so
+    the fab's E-test reads a good board as open. Give each island its own
+    D-356 name, from the gerbers' own connectivity. -> the renames."""
+    import geom
+    import ipcd356
+    pcb_text = pcb.read_text(encoding="utf-8", errors="replace")
+    jumpers = ipcd356.jumper_groups(pcb_text)
+    if not jumpers:
+        return []
+    # bytes, so a CRLF file stays CRLF
+    text = ipc_file.read_bytes().decode("utf-8", errors="replace")
+    d = ipcd356.parse(text)
+    bg = bg if bg is not None else geom.load_board(pcb)
+    ipcd356.resolve(d, bg)
+    res = ipcd356.compare(gerblib.open_fab(gerber_dir), d,
+                          ipcd356.net_tie_classes(pcb_text, bg), jumpers)
+    new, renames = ipcd356.split_jumper_islands(text, res["jumper_splits"])
+    if renames:
+        # beside the file, then one rename: a failed write ships no half file
+        part = ipc_file.with_name(ipc_file.name + ".part")
+        part.write_text(new, encoding="utf-8", newline="")
+        os.replace(part, ipc_file)
+    return renames
+
+
+def name_net_ties(pcb: Path, ipc_file: Path, gerber_dir: Path,
+                  bg=None) -> list[dict]:
+    """A net tie (the footprint's `net_tie_pad_groups`: a Bridged solder
+    jumper, a NetTie) joins two nets with its own copper on purpose, but
+    kicad-cli names each net apart, so the fab's E-test reads the good board
+    as a short between them. Give the nets of each tie one D-356 name where
+    the gerbers' copper joins them (ipcd356.merge_net_ties); a tie whose
+    copper is cut keeps its names. Runs after name_jumper_islands, on the
+    file as it left. -> the renames."""
+    import geom
+    import ipcd356
+    pcb_text = pcb.read_text(encoding="utf-8", errors="replace")
+    if "net_tie_pad_groups" not in pcb_text:
+        return []
+    bg = bg if bg is not None else geom.load_board(pcb)
+    ties = ipcd356.net_tie_classes(pcb_text, bg)
+    if not ties:
+        return []
+    # bytes, so a CRLF file stays CRLF
+    text = ipc_file.read_bytes().decode("utf-8", errors="replace")
+    d = ipcd356.parse(text)
+    ipcd356.resolve(d, bg)
+    res = ipcd356.compare(gerblib.open_fab(gerber_dir), d, ties,
+                          ipcd356.jumper_groups(pcb_text))
+    new, renames = ipcd356.merge_net_ties(text, res["tie_joins"])
+    if renames:
+        part = ipc_file.with_name(ipc_file.name + ".part")
+        part.write_text(new, encoding="utf-8", newline="")
+        os.replace(part, ipc_file)
+    return renames
+
+
+def export_ipc_absolute(cli: Path, pcb: Path, ipc_file: Path,
+                        gerber_dir: Path | None = None, bg=None) -> dict:
+    """The netlist, then (with `gerber_dir`, the gerbers it ships beside)
+    each jumper island named apart (name_jumper_islands) and the nets of
+    each net tie given one name (name_net_ties). If a naming fails, the
+    file stays as it was before it (a later netlist compare reports the
+    jumper open or the tie short) and `jumper_rename_error` or
+    `tie_rename_error` says why."""
+    res = _export_ipc_absolute(cli, pcb, ipc_file)
+    if gerber_dir is not None and res.get("status") == "pass":
+        try:
+            res["jumper_renames"] = name_jumper_islands(pcb, ipc_file,
+                                                        gerber_dir, bg)
+        except Exception as exc:  # noqa: BLE001 (the export itself stands)
+            res["jumper_rename_error"] = f"{type(exc).__name__}: {exc}"
+        try:
+            res["tie_renames"] = name_net_ties(pcb, ipc_file, gerber_dir, bg)
+        except Exception as exc:  # noqa: BLE001 (the export itself stands)
+            res["tie_rename_error"] = f"{type(exc).__name__}: {exc}"
+    return res
+
+
+def _export_ipc_absolute(cli: Path, pcb: Path, ipc_file: Path) -> dict:
     """IPC-D-356 in the gerbers' coordinates. kicad-cli writes it from the
     board's aux (drill/place) origin when the board has one, while gerbers
     and drill are absolute: an Altium import keeps Altium's origin there, and
@@ -367,9 +473,17 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
     # against a netlist they extract from the same gerbers (so an export
     # defect would test good). dfm_check compares the gerbers with it.
     ipc_file = gerber_dir / f"{name}.ipc"
-    n = export_ipc_absolute(cli, pcb, ipc_file)
+    n = export_ipc_absolute(cli, pcb, ipc_file, gerber_dir)
     if n.get("status") != "pass":
         raise RuntimeError(f"ipcd356 export failed: {n.get('stderr_tail') or n}")
+    if n.get("jumper_rename_error"):
+        print(f"fab_export: jumper islands not named apart in {ipc_file.name} "
+              f"({n['jumper_rename_error']}); dfm_check will report the "
+              "E-test open", file=sys.stderr)
+    if n.get("tie_rename_error"):
+        print(f"fab_export: net ties not given one name in {ipc_file.name} "
+              f"({n['tie_rename_error']}); dfm_check will report the "
+              "E-test short", file=sys.stderr)
     pos_file = out_dir / f"{name}-pos.csv"
     p = kc.export_pos(cli, pcb, pos_file, side="both", fmt="csv", units="mm")
     if p.get("status") != "pass":
@@ -405,6 +519,14 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
         "gerber_dir": str(gerber_dir),
         "pos_file": str(pos_file),
         "ipc_netlist": str(ipc_file),
+        **({"ipc_jumper_renames": n["jumper_renames"]}
+           if n.get("jumper_renames") else {}),
+        **({"ipc_jumper_rename_error": n["jumper_rename_error"]}
+           if n.get("jumper_rename_error") else {}),
+        **({"ipc_tie_renames": n["tie_renames"]}
+           if n.get("tie_renames") else {}),
+        **({"ipc_tie_rename_error": n["tie_rename_error"]}
+           if n.get("tie_rename_error") else {}),
         "files": files_meta,
         "gerber_zip": str(zip_path) if zip_path else None,
         "gerber_zip_sha256": zip_sha,

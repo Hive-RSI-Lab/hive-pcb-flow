@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from shapely.geometry import Point
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -150,6 +151,150 @@ def test_back_side_parsed_literally(tmp_path_factory):
     m = _model(tmp_path_factory, "back", body)
     assert m.footprints["B1"].side == "back"
     assert not m.footprints["B1"].courtyard_missing  # B.CrtYd found
+
+
+# ------------------------------------- exact courtyards for rule tests (#1146)
+
+def _g(head: str, body: str, layer: str = "F.CrtYd") -> str:
+    """One courtyard graphic for _fp's raw tail."""
+    return (f'    ({head} {body} (stroke (width 0.05) (type solid))'
+            f' (layer "{layer}"))\n')
+
+
+def _lines(*pts, layer="F.CrtYd") -> str:
+    """fp_lines joining pts in order (not closed unless pts repeats)."""
+    return "".join(_g("fp_line", f"(start {a} {b}) (end {c} {d})", layer)
+                   for (a, b), (c, d) in zip(pts, pts[1:]))
+
+
+def test_courtyard_exact_keeps_pieces_and_far_side(tmp_path_factory):
+    """KiCad's rule test reads each disjoint courtyard piece and both
+    sides; placement keeps reading the hull of the own side."""
+    tail = (_g("fp_rect", "(start -3 -1) (end -1 1)")
+            + _g("fp_rect", "(start 1 -1) (end 3 1)")
+            + _g("fp_rect", "(start -0.5 -0.5) (end 0.5 0.5)", "B.CrtYd"))
+    m = _model(tmp_path_factory, "exact_pieces",
+               _fp("J1", 10, 10, courtyard=None, pads=tail))
+    j1 = m.footprints["J1"]
+    own, far = j1.courtyard_exact
+    assert j1.courtyard_unreadable == (False, False)
+    assert own.geom_type == "MultiPolygon" and len(own.geoms) == 2
+    assert own.area == pytest.approx(2 * 1.99 * 1.99)  # 0.005 mm shrink
+    assert not own.contains(Point(0, 0))      # the gap
+    assert j1.courtyard_local.contains(Point(0, 0))  # hull
+    assert far.bounds == pytest.approx((-0.495, -0.495, 0.495, 0.495))
+
+
+def test_courtyard_exact_reads_curves_and_poly_arcs(tmp_path_factory):
+    """An fp_curve closing an outline and an arc inside an fp_poly are in
+    the rule courtyard; placement still reads neither."""
+    curve = (_lines((1, 1), (-1, 1), (-1, -1), (1, -1))
+             + _g("fp_curve", "(pts (xy 1 -1) (xy 2.3333333 -1)"
+                  " (xy 2.3333333 1) (xy 1 1))"))
+    poly = _g("fp_poly", "(pts (xy -1 -1) (xy 1 -1)"
+              " (arc (start 1 -1) (mid 2 0) (end 1 1)) (xy -1 1))"
+              " (fill no)")
+    body = (_fp("A1", 5, 5, courtyard=None, pads=curve)
+            + _fp("A2", 15, 5, courtyard=None, pads=poly))
+    m = _model(tmp_path_factory, "exact_curves", body)
+    for ref in ("A1", "A2"):
+        f = m.footprints[ref]
+        assert f.courtyard_unreadable == (False, False), ref
+        own = f.courtyard_exact[0]
+        assert own.contains(Point(1.9, 0)), ref
+        assert not own.contains(Point(2.1, 0)), ref
+        assert not f.courtyard_local.contains(Point(1.9, 0)), ref
+
+
+def test_courtyard_exact_holds_big_arcs(tmp_path_factory):
+    """A big courtyard arc, in an fp_poly or an fp_arc, is read to within
+    COURTYARD_ARC_TOL (#1163): a half disc of 10 mm radius comes inside
+    KiCad's own edge (0.005 mm in) by no more than that, where 16 or 64
+    even steps strayed 0.048 or 0.003 mm."""
+    r = 10
+    poly = _g("fp_poly", f"(pts (xy 0 {-r}) (arc (start 0 {-r}) (mid {r} 0)"
+              f" (end 0 {r})) (xy 0 {r})) (fill no)")
+    arc = (_lines((0, r), (0, -r))
+           + _g("fp_arc", f"(start 0 {-r}) (mid {r} 0) (end 0 {r})"))
+    m = _model(tmp_path_factory, "big_arcs",
+               _fp("H1", 30, 30, courtyard=None, pads=poly)
+               + _fp("H2", 60, 30, courtyard=None, pads=arc))
+    edge = r - placelib.COURTYARD_MAX_ERROR - placelib.COURTYARD_ARC_TOL \
+        - 0.0005
+    for ref in ("H1", "H2"):
+        f = m.footprints[ref]
+        assert f.courtyard_unreadable == (False, False), ref
+        own = f.courtyard_exact[0]
+        for k in range(1, 400):
+            a = math.pi * (k / 400 - 0.5)
+            assert own.contains(Point(edge * math.cos(a),
+                                      edge * math.sin(a))), (ref, k)
+        assert not own.contains(Point(r - 0.004, 0)), ref
+
+
+@pytest.mark.parametrize("tail", [
+    _lines((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))
+    + _lines((1, 0), (2, 0)),                              # dangling line
+    _lines((-1, -1), (1, -1), (1, 1), (-1, 1)),            # never closes
+    _g("fp_arc", "(start 0 0) (end 1 0) (angle 90)"),      # KiCad 5 arc
+    _g("fp_rect", "(start -2 -2) (end 2 2)")
+    + _g("fp_rect", "(start -1 -1) (end 1 1)"),            # one in another
+    _g("fp_rect", "(start -2 -1) (end 0 1)")
+    + _g("fp_rect", "(start 0 -1) (end 2 1)"),             # pieces touch
+    _g("fp_curve", "(pts (xy 0 0) (xy 1 1) (xy 2 0))"),    # 3-point curve
+    _g("fp_rect", "(start 0 0) (end 2 0)"),                # no area
+    _g("fp_circle", "(center 0 0) (end 0 0)"),             # no radius
+], ids=["dangling", "open", "kicad5_arc", "nested", "touching",
+        "short_curve", "flat_rect", "zero_circle"])
+def test_courtyard_unreadable_for_rule_tests(tmp_path_factory, tail):
+    """A courtyard KiCad may build otherwise (a hole, a malformed outline,
+    a graphic placement skips) cannot answer a rule's courtyard test; the
+    model still loads (a KiCad 5 arc used to stop it)."""
+    m = _model(tmp_path_factory, "unreadable",
+               _fp("U1", 10, 10, courtyard=None, pads=tail))
+    assert m.footprints["U1"].courtyard_unreadable == (True, False)
+
+
+def test_courtyard_exact_clean_rect_and_empty_side(tmp_path_factory):
+    m = _model(tmp_path_factory, "exact_clean", _fp("R1", 10, 10))
+    r1 = m.footprints["R1"]
+    assert r1.courtyard_unreadable == (False, False)
+    assert r1.courtyard_exact[1] is None            # nothing on B.CrtYd
+    assert r1.courtyard_exact[0].bounds == pytest.approx(
+        (-0.995, -0.995, 0.995, 0.995))
+
+
+def test_courtyard_exact_flips_with_mirror(tmp_path_factory):
+    tail = (_g("fp_rect", "(start 0 0) (end 2 1)")
+            + _g("fp_rect", "(start -1 -3) (end 0 -2)", "B.CrtYd"))
+    m = _model(tmp_path_factory, "exact_flip",
+               _fp("Q1", 10, 10, courtyard=None, pads=tail))
+    q1 = m.footprints["Q1"]
+    own, far = (g.bounds for g in q1.courtyard_exact)
+    q1.mirror()
+    assert q1.side == "back"
+    flipped = tuple(g.bounds for g in q1.courtyard_exact)
+    assert flipped[0] == pytest.approx((own[0], -own[3], own[2], -own[1]))
+    assert flipped[1] == pytest.approx((far[0], -far[3], far[2], -far[1]))
+    q1.mirror()
+    assert tuple(g.bounds for g in q1.courtyard_exact) == (own, far)
+
+
+def test_back_part_reads_own_side_first(tmp_path_factory):
+    tail = (_g("fp_rect", "(start -1 -1) (end 1 1)", "B.CrtYd")
+            + _g("fp_rect", "(start -3 -3) (end 3 3)", "F.CrtYd"))
+    m = _model(tmp_path_factory, "exact_back",
+               _fp("B2", 10, 10, layer="B.Cu", courtyard=None, pads=tail))
+    own, far = m.footprints["B2"].courtyard_exact
+    assert own.bounds == pytest.approx((-0.995, -0.995, 0.995, 0.995))
+    assert far.bounds == pytest.approx((-2.995, -2.995, 2.995, 2.995))
+
+
+def test_duplicate_refs_recorded(tmp_path_factory):
+    body = _fp("R1", 5, 5) + _fp("R1", 15, 5) + _fp("R2", 25, 5)
+    m = _model(tmp_path_factory, "dups", body)
+    assert m.dup_refs == {"R1"}
+    assert m.footprints["R1"].pos == (15.0, 5.0)    # the last one kept
 
 
 # ------------------------------------------------- per-pad rotation (T6)
@@ -463,6 +608,80 @@ def test_effective_courtyard_catches_pad_overlap():
     ea = placelib.affinity.translate(a.extents_local(), 100.0, 100.0)
     eb = placelib.affinity.translate(b.extents_local(), 108.0, 100.0)
     assert ea.intersects(eb)
+
+
+def _stock_0402(ref, x, y, courtyard="kicad"):
+    """KiCad C_0402_1005Metric: pads +-0.48, 0.56 x 0.62; courtyard drawn
+    0.15 mm beyond the pad field (+-0.91 x +-0.46)."""
+    from shapely.geometry import box as _box
+    pads = [placelib.FpPad("1", "A", (-0.48, 0.0), (0.56, 0.62), False),
+            placelib.FpPad("2", "B", (0.48, 0.0), (0.56, 0.62), False)]
+    cy = {"kicad": _box(-0.91, -0.46, 0.91, 0.46),
+          "body": _box(-0.5, -0.25, 0.5, 0.25),     # EasyEDA body-only
+          None: None}[courtyard]
+    return _fp_with_courtyard(ref, x, y, cy, pads)
+
+
+def _legal_model(*fps):
+    from types import SimpleNamespace
+    from shapely.geometry import box as _box
+    return SimpleNamespace(footprints={f.ref: f for f in fps},
+                           outline=_box(0, 0, 50, 50), rule_areas=[])
+
+
+def _overlaps(*fps, placement=None):
+    return [x for x in placelib.legality_violations(_legal_model(*fps),
+                                                    placement)
+            if x["kind"] == "courtyard_overlap"]
+
+
+def test_stock_0402_pair_with_clear_courtyards_is_quiet():
+    """#1062: two stock 0402s 0.3 mm pad to pad, drawn courtyards touching
+    but clear - KiCad DRC passes them; the 0.25 mm pad grow flagged them."""
+    a = _stock_0402("C1", 10.0, 10.0)
+    b = _stock_0402("C2", 10.0 + 1.52 + 0.30, 10.0)
+    assert a.courtyard_holds_pads()
+    assert _overlaps(a, b) == []
+    # the same pair under an explicit 0.25 mm grow is still flagged, and the
+    # message says it is the pad fields, not the courtyards
+    ov = _overlaps(a, b, placement={"pad_margin_mm": 0.25})
+    assert len(ov) == 1 and ov[0]["drawn_courtyards_clear"] is True
+    assert ov[0]["pad_gap_mm"] == pytest.approx(0.30, abs=0.01)
+    assert ov[0]["msg"].startswith("pad fields too close C1/C2")
+
+
+def test_diagonal_pair_judged_by_true_distance():
+    """#1062: the square grow reached 0.25 mm in x AND y at a corner, so a
+    diagonal pair 0.537 mm apart corner to corner (0.38 in x and y) was
+    flagged at a 0.25 mm grow. Round corners judge the true distance."""
+    a = _stock_0402("C1", 10.0, 10.0, courtyard=None)
+    b = _stock_0402("C2", 10.0 + 1.52 + 0.38, 10.0 + 0.62 + 0.38,
+                    courtyard=None)
+    assert _overlaps(a, b) == []
+    # 0.35 mm corner to corner is inside 2 x 0.25: still caught
+    c = _stock_0402("C3", 10.0 + 1.52 + 0.25, 10.0 + 0.62 + 0.25,
+                    courtyard=None)
+    assert len(_overlaps(a, c)) == 1
+
+
+def test_real_courtyard_overlap_still_flagged():
+    a = _stock_0402("C1", 10.0, 10.0)
+    b = _stock_0402("C2", 10.0 + 1.72, 10.0)     # courtyards overlap 0.1 mm
+    ov = _overlaps(a, b)
+    assert len(ov) == 1 and ov[0]["msg"].startswith("courtyard overlap")
+    assert "drawn_courtyards_clear" not in ov[0]
+
+
+def test_body_only_courtyard_keeps_pad_grow():
+    """#438 kept: an EasyEDA courtyard smaller than its pads is no proper
+    courtyard, so its pads still grow 0.25 mm and a 0.3 mm pad gap is
+    flagged."""
+    a = _stock_0402("C1", 10.0, 10.0, courtyard="body")
+    b = _stock_0402("C2", 10.0 + 1.52 + 0.30, 10.0, courtyard="body")
+    assert not a.courtyard_holds_pads()
+    ov = _overlaps(a, b)
+    assert len(ov) == 1 and ov[0]["drawn_courtyards_clear"] is True
+    assert ov[0]["pad_margin_mm"] == [0.25, 0.25]
 
 
 def test_validate_text_ops_good():
@@ -1405,3 +1624,29 @@ def test_pad_margin_and_artwork_in_legality(tmp_path_factory):
     m = _model(tmp_path_factory, "padm2", body)
     v = placelib.legality_violations(m, {"pad_margin_mm": 0.0})
     assert not any(x["kind"] == "courtyard_overlap" and x["refs"] == ["R1", "R2"] for x in v)
+
+
+def test_seed_back_caps_leave_deep_signal_balls_a_via(tmp_path_factory):
+    """A back-side cap's pad over a deep signal ball's via sites leaves the
+    ball no way down (the gate's pad_under_ball, #994): a7f9f's ECP5 board
+    had 5 of 21 seeded caps under U201 do it. With every signal ball on a
+    net that reaches a header, the seed offers only spots that leave each
+    ball that needs a via a site, and the seeded board passes the gate."""
+    import place_edit
+    p, dec = _bga_board(tmp_path_factory, "bgavia")
+    text = p.read_text()
+    sig = [f"{'ABCDEFGH'[r]}{c + 1}" for r in range(8) for c in range(8)]
+    rails = {a["pin"] for a in dec["associations"]}
+    hdr = "".join(_pad(str(i + 1), 0, i * 0.3, f"S{b}", size=0.2)
+                  for i, b in enumerate(b for b in sig if b not in rails))
+    tail = text.rstrip().rstrip(")")
+    p.write_text(tail + _fp("J1", 36, 3, pads=hdr, cy=(-0.2, -0.2, 0.2, 20))
+                 + ")\n")
+    ops, viol, _f, model = place_seed.seed(p, {"placement": {}}, dec,
+                                           1.0, 0.8)
+    assert not viol
+    assert {model.footprints[a["cap"]].side
+            for a in dec["associations"]} == {"back"}
+    place_edit.apply_ops(p, ops)
+    errs, _hits = place_metrics.under_ball(p)
+    assert errs == [], [(e["ball"], e["pad"]) for e in errs]

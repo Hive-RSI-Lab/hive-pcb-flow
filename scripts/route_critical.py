@@ -13,7 +13,10 @@ Critical-net sources (constraints.json, sidecar default like place_metrics):
               max_skew_mm?, max_uncoupled_mm?}] PLUS auto-discovery over the
               high_speed net names via check_diffpair.discover_pairs - the S5
               checker's own suffix rules (_P/_N, DP/DM, D+/D-), so the pipeline
-              and the checker can never pair differently.
+              and the checker can never pair differently. A pair of kind
+              sense / kelvin / dc_sense / low_frequency (or a discovered
+              pair with a shunt-sense name) is NOT routed here: it needs
+              equal legs, not a coupled run, so it goes to facts.skipped.
   rf          constraints["rf"] [{net, impedance_ohm}] plus high_speed entries
               carrying impedance_ohm that are not half of a diff pair; routed
               single-ended at solve_width() impedance width. Via FENCING is
@@ -21,7 +24,23 @@ Critical-net sources (constraints.json, sidecar default like place_metrics):
               (stitch_vias.py --fence-net <net> owns the fence).
   power       constraints["power"] [{net, current_a, dt_c?}]; width = IPC-2152
               minimum (check_current.required_width_mm, rules_gen's helper)
-              * 1.5 margin, clamped >= 0.3 mm.
+              * 1.5 margin, clamped >= 0.3 mm. An entry's sense_pads
+              {sense pad: Kelvin tap pad} (#936) is honoured (#1043): KRT
+              routes the rail with each sense pad detached (netless, so it
+              never tees the rail into it), then route_sense_lines lays each
+              sense line from its sense pad to its tap pad on copper of its
+              own (mazeroute, every other piece of rail copper a wall) and
+              keeps the pour off it with an aiee_sense_* rule area. The
+              line is a signal, not the rail (#1042): it is laid at the
+              board's Default netclass width (sense_width), never the
+              rail's IPC width, and an aiee_sensew_* rule area that hugs
+              it (nothing disallowed) is the mark rules_gen's
+              aiee_sense_width_<net> rule lets down to the fab minimum.
+              After the final refill sense_verdicts walks each line
+              (check_kelvin.sense_walk): a line that joins rail copper
+              before its tap is an error, sense_route_off_pad. Marks it
+              did not lay (sense_mark.py's, on lines routed by hand, #1077)
+              are kept when it redraws its own.
 
 KRT facts this adapter encodes (all machine-verified against KRT 0.19.0):
   * KRT scripts are invoked as subprocesses of THIS python with
@@ -132,7 +151,9 @@ Contract (SPEC section 6):
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import fnmatch
+import functools
 import json
 import math
 import re
@@ -140,13 +161,15 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
-from shapely.geometry import Point, box  # noqa: E402
+from shapely import STRtree  # noqa: E402
+from shapely.geometry import LineString, Point, box  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 
 import check_current  # noqa: E402  (required_width_mm - rules_gen's helper)
@@ -157,10 +180,13 @@ import env  # noqa: E402
 import geom  # noqa: E402
 import impedance as imp  # noqa: E402
 import kc  # noqa: E402
+import check_kelvin  # noqa: E402  (#1043 sense_walk / _pad_named)
+import sense_mark  # noqa: E402  (#1077 mark_areas)
+import mazeroute  # noqa: E402  (#1043 sense lines)
 import pairlaunch  # noqa: E402  (#546 pair stubs a coupled router can launch from)
 import route_edit  # noqa: E402  (width normalization ops)
 import zrules  # noqa: E402  (#489 rules_gen's per-layer impedance widths)
-import routelib  # noqa: E402  (fresh_work_dir / swap_in)
+import routelib  # noqa: E402  (fresh_work_dir / swap_in / dru_forms)
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "route_critical"
@@ -203,6 +229,9 @@ KICAD_DEFAULTS = {
     "via_drill": 0.3,        # board setup min through hole
     "edge_clearance": 0.5,   # board setup copper-to-edge
 }
+
+# KiCad's stock min_via_annular_width (board setup) when a .kicad_pro sets none.
+KICAD_ANNULAR = 0.1
 
 
 # ------------------------------------------------------------ pure helpers
@@ -249,9 +278,14 @@ def default_impedance(p: str, n: str) -> int:
     return 90 if "USB" in (p + n).upper() else 100
 
 
-def diff_specs(constraints: dict, board_nets) -> list[dict]:
+def diff_specs(constraints: dict, board_nets, *,
+               sense: list | None = None) -> list[dict]:
     """Explicit constraints['diff_pairs'] entries PLUS S5-discovered pairs
-    over the high_speed net names. Returns [{p, n, impedance_ohm, ...}]."""
+    over the high_speed net names. Returns [{p, n, impedance_ohm, ...}].
+    A sense / low-frequency pair (check_diffpair.is_sense, or on discovery
+    is_sense_name) is left out: it wants equal legs, not a coupled run at
+    an impedance, and coupling it to a gap breaks the symmetry it needs.
+    Its [p, n] goes into `sense` when a list is given."""
     hs = constraints.get("high_speed", []) or []
     imp_of = {e.get("net"): e.get("impedance_ohm") for e in hs}
     specs: list[dict] = []
@@ -259,6 +293,11 @@ def diff_specs(constraints: dict, board_nets) -> list[dict]:
     for entry in constraints.get("diff_pairs", []) or []:
         p, n = entry.get("p"), entry.get("n")
         if not p or not n:
+            continue
+        if check_diffpair.is_sense(entry):
+            used.update((p, n))
+            if sense is not None:
+                sense.append([p, n])
             continue
         spec = dict(entry)
         spec.setdefault("impedance_ohm",
@@ -268,6 +307,11 @@ def diff_specs(constraints: dict, board_nets) -> list[dict]:
     hs_nets = [e.get("net") for e in hs if e.get("net")]
     for p, n in check_diffpair.discover_pairs(hs_nets):
         if p in used or n in used:
+            continue
+        if check_diffpair.is_sense_name(p, n):
+            used.update((p, n))
+            if sense is not None:
+                sense.append([p, n])
             continue
         z = imp_of.get(p) or imp_of.get(n) or default_impedance(p, n)
         specs.append({"p": p, "n": n, "impedance_ohm": z})
@@ -304,10 +348,16 @@ def power_specs(constraints: dict, cu_mm: float = 0.035) -> list[dict]:
         cur = float(entry["current_a"])
         dt = float(entry.get("dt_c", 10.0))
         ipc = round(check_current.required_width_mm(cur, dt, cu_mm), 4)
+        w = power_width_mm(cur, dt, cu_mm)
+        if entry.get("min_width_mm") is not None:   # rules_gen's floor (#923)
+            w = round(max(w, float(entry["min_width_mm"])), 4)
         specs.append({"net": net, "current_a": cur, "dt_c": dt,
-                      "ipc_min_mm": ipc,
-                      "width_mm": power_width_mm(cur, dt, cu_mm)})
-    return specs
+                      "ipc_min_mm": ipc, "width_mm": w,
+                      "switch_node": bool(entry.get("switch_node")),
+                      "sense_pads": dict(entry.get("sense_pads") or {})})
+    # a switch node goes first, while the pins to its inductor are open
+    # (#924): its one short run on one layer has no detour to fall back on
+    return sorted(specs, key=lambda s: not s["switch_node"])
 
 
 def plan_order(only: str | None, plan: dict | None) -> list[str]:
@@ -374,12 +424,104 @@ def grading_floors(pro_path: Path | None) -> dict:
         floors["via_drill"] = float(rules["min_through_hole_diameter"])
     if rules.get("min_hole_to_hole"):
         floors["hole_to_hole"] = float(rules["min_hole_to_hole"])
+    # DRC grades the via's annular ring too: a min_via_diameter that is less
+    # than the drill plus two rings is no floor at all. On oasis (0.4 via,
+    # 0.508 min_through_hole_diameter, 0.1 ring) the bare floor laid 0.4/0.508
+    # vias, 52 annular_width errors on KRT 0.24.3 and 17 hidden on 0.19.0. So
+    # the via grows to drill + 2 * the ring: the wider of min_via_annular_width
+    # and a board-wide (or via-only) annular_width in the .kicad_dru beside it,
+    # as route_finish.board_rules reads it (KiCad's stock 0.1 mm when neither
+    # sets one).
+    ring = max(float(rules.get("min_via_annular_width") or 0.0),
+               dru_via_ring(Path(pro_path).with_suffix(".kicad_dru"))) \
+        or KICAD_ANNULAR
+    floors["via_diameter"] = max(
+        floors["via_diameter"], round(floors["via_drill"] + 2 * ring, 6))
     classes = proj.get("net_settings", {}).get("classes", []) or []
     clearances = [c.get("clearance") for c in classes
                   if isinstance(c.get("clearance"), (int, float))]
     if clearances:
         floors["clearance"] = float(max(clearances))
     return floors
+
+
+def dru_via_ring(dru: Path) -> float:
+    """The widest annular_width min a .kicad_dru sets on every via: an
+    unconditioned rule or one on `A.Type == 'via'` alone (0 when none). A
+    ring on some nets only is not a board floor."""
+    if not dru.is_file():
+        return 0.0
+    try:
+        text = dru.read_text(encoding="utf-8")
+    except OSError:
+        return 0.0
+    return max((r["min_mm"] for r in parse_dru_rules(text)
+                if r["constraint"] == "annular_width" and not r["nets"]
+                and (r["condition"] is None
+                     or r["condition"].strip() == "A.Type == 'via'")),
+               default=0.0)
+
+
+def hole_floor(pro_path: Path | None) -> float:
+    """The board's min_hole_clearance from its .kicad_pro (0 when unset):
+    the copper-to-hole floor KiCad's hole_clearance check grades at."""
+    try:
+        proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+    except (TypeError, OSError, json.JSONDecodeError):
+        return 0.0
+    rules = proj.get("board", {}).get("design_settings", {}) \
+        .get("rules", {}) or {}
+    v = rules.get("min_hole_clearance")
+    return float(v) if isinstance(v, (int, float)) and v > 0 else 0.0
+
+
+def board_via(pro_path: Path | None, floors: dict) -> dict:
+    """The via a KRT finish lays, from the board's own via and hole rules.
+
+    grading_floors' via is the board's minimum diameter over its minimum
+    drill: on linux-computer that is 0.45/0.2, a 0.125 ring against the
+    board's 0.15 min_via_annular_width, and KRT's batch of 12 came back with
+    24 annular_width errors and was thrown away. So start from the Default
+    netclass via (what the board's designer lays), take the drill up to
+    min_through_hole_diameter, and grow the diameter until the ring meets
+    min_via_annular_width (or a .kicad_dru ring on every via, whichever is
+    wider) and min_hole_clearance (the ring plus the tightest
+    netclass clearance KRT keeps to foreign copper is the hole-to-copper
+    gap). hole_to_hole is the board's min_hole_to_hole (0 when unset).
+    Values are rounded up to 0.005 mm. Returns {via_diameter, via_drill,
+    hole_to_hole}."""
+    def up(x: float) -> float:
+        return math.ceil(round(x * 200, 6)) / 200
+    dia, drill = floors["via_diameter"], floors["via_drill"]
+    rules: dict = {}
+    clear = floors["clearance"]
+    dru_ring = 0.0
+    if pro_path is not None and Path(pro_path).is_file():
+        dru_ring = dru_via_ring(Path(pro_path).with_suffix(".kicad_dru"))
+        try:
+            proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            proj = {}
+        rules = proj.get("board", {}).get("design_settings", {}) \
+            .get("rules", {}) or {}
+        classes = proj.get("net_settings", {}).get("classes", []) or []
+        dflt = next((c for c in classes if c.get("name") == "Default"), None)
+        if dflt:
+            if isinstance(dflt.get("via_diameter"), (int, float)):
+                dia = max(dia, float(dflt["via_diameter"]))
+            if isinstance(dflt.get("via_drill"), (int, float)):
+                drill = max(drill, float(dflt["via_drill"]))
+        cl = [c.get("clearance") for c in classes
+              if isinstance(c.get("clearance"), (int, float))]
+        if cl:
+            clear = float(min(cl))
+    ring = (dia - drill) / 2
+    need = max(float(rules.get("min_via_annular_width") or 0.0), dru_ring,
+               float(rules.get("min_hole_clearance") or 0.0) - clear)
+    if ring < need - 1e-9:
+        dia = drill + 2 * need
+    return {"via_diameter": up(dia), "via_drill": up(drill),
+            "hole_to_hole": float(rules.get("min_hole_to_hole") or 0.0)}
 
 
 def pair_via_size(floors: dict) -> float:
@@ -397,43 +539,309 @@ def pair_via_size(floors: dict) -> float:
 
 # ------------------------------------------------------------ DRU parsing
 
-_DRU_RULE_RE = re.compile(r'\(rule\s+"([^"]+)"(.*?)\n\)', re.S)
-_DRU_CONSTRAINT_RE = re.compile(
-    r'\(constraint\s+(\w+)\s+\(min\s+([\d.]+)\s*mm\)\)')
+# the head of a (rule ...) form and its name, quoted or bare
+_DRU_RULE_HEAD_RE = re.compile(
+    r'\(\s*rule(?![^\s()"])\s*(?:"((?:[^"\\\n]|\\.)*)"?|([^\s()"]+))?')
 _DRU_NETNAME_RE = re.compile(r"\.NetName\s*==\s*'([^']+)'")
 _DRU_CONDITION_RE = re.compile(r'\(condition\s+"((?:[^"\\]|\\.)*)"\s*\)')
 _DRU_LAYER_RE = re.compile(r'\(layer\s+"?([^\s")]+)"?\s*\)')
+# the constraint types whose min is a length floor: not a count or angle,
+# and not length or skew, whose min is a tuning target (#1273)
+_DRU_FLOOR_TYPES = (routelib.DRU_VALUE_TYPES - routelib.DRU_UNITLESS_TYPES
+                    - routelib.DRU_TIME_TYPES)
+_DRU_WARNED: set[str] = set()
+
+
+def _dru_warn(msg: str) -> None:
+    """One stderr line per DRU problem per run: the readers call
+    parse_dru_rules once per constraint type they want (#1273)."""
+    if msg not in _DRU_WARNED:
+        _DRU_WARNED.add(msg)
+        print(f"route_critical: {msg}", file=sys.stderr)
+
+
+def dru_rule_forms(text: str):
+    """(name, body) of each top-level (rule ...) form of a .kicad_dru, in
+    file order, read as KiCad reads the file (routelib.dru_forms, #1163):
+    the name unquoted, the body the rest of the form."""
+    for form in routelib.dru_forms(text):
+        m = _DRU_RULE_HEAD_RE.match(form)
+        if not m:
+            continue
+        name = re.sub(r"\\(.)", r"\1", m.group(1)) \
+            if m.group(1) is not None else m.group(2) or ""
+        yield name, form[m.end():]
 
 
 def parse_dru_rules(text: str) -> list[dict]:
-    """Named (rule ...) blocks with a (min Xmm) constraint ->
-    [{name, constraint, min_mm, nets, condition, layer}]. nets = NetName
-    literals in the condition ([] for unconditioned/baseline rules);
-    condition = the raw condition string (None when absent); layer = the
-    (layer ...) clause token (None when absent). Only the shapes rules_gen
-    emits are recognized; anything else simply yields no row. A barrier rule
-    (aiee_iso_*) yields none on purpose: it holds between two domains, and every
-    reader here takes a NetName as net-wide, which would hold a net 8 mm from
-    its own domain. routelib.dru_barriers reads those."""
+    """Named (rule ...) blocks -> [{name, constraint, min_mm, nets,
+    condition, layer}], one row per (constraint ...) clause whose min KiCad
+    reads as a length (routelib.dru_value): 0.2mm, 20mil (0.508), 0.01in,
+    wherever the min sits beside opt and max, and the later of two mins in
+    one clause, as KiCad holds it. constraint is the type KiCad checks (an
+    old name such as hole reads as hole_size). nets = NetName literals in
+    the condition ([] for unconditioned/baseline rules); condition = the raw
+    condition string (None when absent); layer = the (layer ...) clause
+    token (None when absent). The rules are the file's top-level forms as
+    KiCad reads them (routelib.dru_forms), so a rule may close on any line
+    and comment lines are skipped (#1163). A barrier rule (aiee_iso_*)
+    yields none on purpose: it holds between two domains, and every reader
+    here takes a NetName as net-wide, which would hold a net 8 mm from its
+    own domain. routelib.dru_barriers reads those.
+
+    One value KiCad rejects (0.5MM, 20mils, a bare 0.2 on a length) drops
+    the whole file in KiCad, and DRC then holds none of its rules: this
+    returns [] for such a file, as DRC reads it, and says why on stderr;
+    kc.run_drc fails the board on it (#1273). A floor's min that KiCad reads
+    but this does not evaluate (0.1mm + 0.05mm, an angle) gives no row and
+    a stderr line, so a reader can tell the floor is unknown, not absent."""
+    errs = routelib.dru_unit_errors(text)
+    if errs:
+        more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
+        _dru_warn("KiCad ignores every rule in this .kicad_dru, so none is "
+                  f"read: {errs[0]}{more}")
+        return []
     out: list[dict] = []
-    for m in _DRU_RULE_RE.finditer(text or ""):
-        name, body = m.group(1), m.group(2)
-        if name.startswith("aiee_iso_"):
+    for form in routelib.dru_forms(text):
+        m = _DRU_RULE_HEAD_RE.match(form)
+        rule = routelib.dru_rule_constraints(form) if m else None
+        if rule is None:
             continue
-        c = _DRU_CONSTRAINT_RE.search(body)
-        if not c:
+        name = re.sub(r"\\(.)", r"\1", m.group(1)) \
+            if m.group(1) is not None else m.group(2) or ""
+        body = form[m.end():]
+        if name.startswith("aiee_iso_"):
             continue
         cond = _DRU_CONDITION_RE.search(body)
         lay = _DRU_LAYER_RE.search(body)
-        out.append({"name": name, "constraint": c.group(1),
-                    "min_mm": float(c.group(2)),
-                    "nets": sorted(set(_DRU_NETNAME_RE.findall(body))),
-                    "condition": cond.group(1) if cond else None,
-                    "layer": lay.group(1) if lay else None})
+        nets = sorted(set(_DRU_NETNAME_RE.findall(body)))
+        for ctype, vals in rule[1]:
+            mins = [v for key, v in vals if key == "min"]
+            mm = routelib.dru_value(mins[-1], ctype)[0] if mins else None
+            if mm is None:
+                if mins and ctype in _DRU_FLOOR_TYPES:
+                    _dru_warn(f'rule "{name}": ({ctype} (min {mins[-1]})) '
+                              "is not a length this reader evaluates, so no "
+                              "floor is read from it")
+                continue
+            out.append({"name": name, "constraint": ctype,
+                        "min_mm": mm, "nets": nets,
+                        "condition": cond.group(1) if cond else None,
+                        "layer": lay.group(1) if lay else None})
     return out
 
 
 _DRU_COURTYARD_RE = re.compile(r"intersectsCourtyard\('([^']+)'\)")
+
+
+# ------------------------------------------- DRU condition reading (#1146)
+# Lets a caller ask whether a rule MAY hold between two items instead of
+# taking its min as board-wide (board_update.swap_clash_details). Answers
+# are True, False, or None for "cannot tell", which a caller takes as may
+# hold: a term this reader does not know only ever makes it stricter.
+
+# KiCad's footprint tests -> the courtyard they read ("member" is
+# memberOfFootprint, no courtyard). inside* is read as intersects*: an item
+# clear of a courtyard is inside it neither way, the one answer that rules
+# a rule out.
+_DRU_SCOPE_FNS = {
+    "memberoffootprint": "member",
+    "intersectscourtyard": "court", "insidecourtyard": "court",
+    "intersectsfrontcourtyard": "front", "insidefrontcourtyard": "front",
+    "intersectsbackcourtyard": "back", "insidebackcourtyard": "back",
+}
+_DRU_SCOPE_TERM_RE = re.compile(r"([AB])\.(\w+)\(\s*'([^']*)'\s*\)")
+_DRU_CMP_TERM_RE = re.compile(r"([AB])\.(\w+)\s*(==|!=)\s*'([^']*)'")
+# the A.Type names of board items; a name outside these is not read
+_DRU_TYPES = {"pad", "via", "track", "arc", "zone", "text", "graphic",
+              "footprint"}
+_WX_RX: dict[str, re.Pattern] = {}
+
+
+def _dru_split(text: str, op: str) -> list[str] | None:
+    """text cut at each `op` outside parens and single quotes; None when
+    its parens or quotes do not balance."""
+    parts, depth, quoted, start, i = [], 0, False, 0, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch in "()":
+            depth += 1 if ch == "(" else -1
+            if depth < 0:
+                return None
+        elif not quoted and depth == 0 and text.startswith(op, i):
+            parts.append(text[start:i])
+            i += len(op)
+            start = i
+            continue
+        i += 1
+    if depth or quoted:
+        return None
+    return parts + [text[start:]]
+
+
+def _dru_unwrap(text: str) -> str:
+    """text without its outer whitespace and the parens around all of it."""
+    text = text.strip()
+    while text[:1] == "(" and text[-1:] == ")" and \
+            _dru_split(text[1:-1], "||") is not None:
+        text = text[1:-1].strip()
+    return text
+
+
+def _dru_parse(text: str) -> tuple:
+    text = _dru_unwrap(text)
+    for op, kind in (("||", "or"), ("&&", "and")):
+        parts = _dru_split(text, op)
+        if parts is None:
+            return ("other", text)
+        if len(parts) > 1:
+            return (kind, [_dru_parse(p) for p in parts])
+    m = _DRU_SCOPE_TERM_RE.fullmatch(text)
+    if m and m.group(2).lower() in _DRU_SCOPE_FNS:
+        return ("scope", m.group(1), _DRU_SCOPE_FNS[m.group(2).lower()],
+                m.group(3))
+    m = _DRU_CMP_TERM_RE.fullmatch(text)
+    if m and m.group(2).lower() in ("type", "netname"):
+        return ("type" if m.group(2).lower() == "type" else "net",
+                m.group(1), m.group(3), m.group(4))
+    return ("other", text)
+
+
+def parse_dru_condition(text: str | None) -> tuple:
+    """A .kicad_dru condition string -> a small tree (#1146): ("or", kids)
+    and ("and", kids) for || and &&; ("scope", ab, fn, selector) for
+    A./B.memberOfFootprint (fn "member") and the intersects/inside
+    Courtyard tests (fn "court", or "front"/"back" for the Front/Back
+    ones); ("type", ab, op, value) and ("net", ab, op, value) for A./B.Type
+    and A./B.NetName held == or != to a quoted literal; ("other", text)
+    for anything else (negation, Layer, NetClass, malformed text). No
+    condition -> ("and", []), which holds for every pair."""
+    if not (text or "").strip():
+        return ("and", [])
+    return _dru_parse(text)
+
+
+def dru_condition_scoped(tree) -> bool:
+    """True when a parsed condition can hold only at a footprint: a
+    footprint test, an && with a scoped part, an || of scoped parts. Such
+    a rule's min is no board-wide floor (#1146)."""
+    if not tree:
+        return False
+    if tree[0] == "scope":
+        return True
+    if tree[0] == "and":
+        return any(dru_condition_scoped(t) for t in tree[1])
+    if tree[0] == "or":
+        return bool(tree[1]) and all(dru_condition_scoped(t)
+                                     for t in tree[1])
+    return False
+
+
+def _wx_matches(pattern: str, text: str) -> bool:
+    """wxString::Matches, how KiCad tests a footprint selector: * and ?
+    wildcards, case-sensitive, every other character ([ too) literal."""
+    rx = _WX_RX.get(pattern)
+    if rx is None:
+        rx = _WX_RX[pattern] = re.compile("".join(
+            ".*" if ch == "*" else "." if ch == "?" else re.escape(ch)
+            for ch in pattern), re.S)
+    return rx.fullmatch(text) is not None
+
+
+def dru_selector_matches(selector: str, ref: str, fpid: str | None = None):
+    """KiCad's footprint selector (testFootprintSelector) against a part
+    known by its reference and, when given, its library id: True, False,
+    or None when they cannot tell - a ${CLASS:...} component class, or a
+    library-id pattern (one with a ':') that the reference misses and no
+    fpid is given for."""
+    if selector.upper().startswith("${CLASS:") and selector.endswith("}"):
+        return None
+    if _wx_matches(selector, ref):
+        return True
+    if ":" not in selector:
+        return False
+    return None if fpid is None else _wx_matches(selector, fpid)
+
+
+def _dru_str_eq(value: str, literal: str) -> bool:
+    """KiCad's == between a string and a quoted literal: case-insensitive,
+    and a literal holding * or ? is a wildcard."""
+    if "*" in literal or "?" in literal:
+        return _wx_matches(literal.lower(), value.lower())
+    return value.lower() == literal.lower()
+
+
+def _dru_type_eq(item, literal: str):
+    """A.Type == literal for a geom item, or None when it cannot tell: a
+    wildcard or unknown name, an item that is no pad, via or track. A geom
+    Track may be a KiCad track or arc; a via is left open to 'Track'."""
+    lit = literal.lower()
+    if "*" in lit or "?" in lit or lit not in _DRU_TYPES:
+        return None
+    if isinstance(item, geom.Pad):
+        return lit == "pad"
+    if isinstance(item, geom.Via):
+        return True if lit == "via" else None if lit == "track" else False
+    if isinstance(item, geom.Track):
+        return None if lit in ("track", "arc") else False
+    return None
+
+
+def _and3(vals):
+    out = True
+    for v in vals:
+        if v is False:
+            return False
+        if v is None:
+            out = None
+    return out
+
+
+def _or3(vals):
+    out = False
+    for v in vals:
+        if v is True:
+            return True
+        if v is None:
+            out = None
+    return out
+
+
+def dru_condition_eval(tree, a, b, scope):
+    """A parsed condition (parse_dru_condition) for geom items a and b with
+    a as KiCad's A: True, False, or None when this reader cannot tell.
+    scope(fn, selector, item) answers a footprint test for one item, the
+    same three ways."""
+    kind = tree[0]
+    if kind == "and":
+        return _and3(dru_condition_eval(t, a, b, scope) for t in tree[1])
+    if kind == "or":
+        return _or3(dru_condition_eval(t, a, b, scope) for t in tree[1])
+    if kind not in ("scope", "type", "net"):
+        return None
+    item = a if tree[1] == "A" else b
+    if kind == "scope":
+        return scope(tree[2], tree[3], item)
+    hit = _dru_type_eq(item, tree[3]) if kind == "type" else \
+        _dru_str_eq(getattr(item, "net", None) or "", tree[3])
+    return hit if hit is None or tree[2] == "==" else not hit
+
+
+def dru_rule_holds(tree, x, y, scope):
+    """Whether a parsed condition holds for the item pair x, y: True,
+    False, or None when this reader cannot tell. KiCad tries a condition
+    with each item as A (DRC_RULE_CONDITION::EvaluateFor), so it holds
+    when either way does and fails only when both ways do."""
+    return _or3((dru_condition_eval(tree, x, y, scope),
+                 dru_condition_eval(tree, y, x, scope)))
+
+
+def dru_rule_may_hold(tree, x, y, scope) -> bool:
+    """Whether a parsed condition may hold for the item pair x, y: only
+    False both ways (dru_rule_holds) rules it out."""
+    return dru_rule_holds(tree, x, y, scope) is not False
 
 
 def _dru_text(dru_path: Path | None) -> str | None:
@@ -459,9 +867,43 @@ def dru_net_floors(dru_path: Path | None, constraint: str) -> dict[str, float]:
             continue
         if _DRU_COURTYARD_RE.search(rule["condition"] or ""):
             continue
+        if rule["layer"] and constraint == "track_width":
+            continue
         for net in rule["nets"]:
             floors[net] = max(floors.get(net, 0.0), rule["min_mm"])
     return floors
+
+
+_DRU_SIZED_RE = re.compile(r"\(constraint\s+(track_width|diff_pair_gap)\b")
+_DRU_NETCLASS_RE = re.compile(r"\.NetClass\s*==\s*'([^']+)'")
+
+
+def dru_sized_nets(dru_path: Path | None, nets=(),
+                   net_classes: dict | None = None) -> set[str]:
+    """Of `nets`, those a .kicad_dru track_width or diff_pair_gap rule
+    names, by NetName or NetClass (KiCad's wildcards), whatever the rule's
+    bounds and the rest of its condition. A reroute that rips such a net
+    puts it back at the router's width, alone: past an impedance rule's
+    (max ..) or off its pair (#1140: a part move pushed the USB pairs
+    aside, and 43 In2.Cu tracks came back at 0.2 against a 0.1778 max).
+    parse_dru_rules gives a row only for a min it reads as a length, and
+    reads NetName terms only, so this reads the blocks itself. A barrier
+    rule (aiee_iso_*) names no sized net.
+    net_classes = routelib.pro_net_classes' {net: (class, ...)}."""
+    text = _dru_text(dru_path)
+    if text is None:
+        return set()
+    names, classes = set(), set()
+    for name, body in dru_rule_forms(text):
+        if name.startswith("aiee_iso_") or not _DRU_SIZED_RE.search(body):
+            continue
+        names |= set(_DRU_NETNAME_RE.findall(body))
+        classes |= set(_DRU_NETCLASS_RE.findall(body))
+    nc = net_classes or {}
+    return {n for n in nets
+            if any(routelib._kicad_match(p, n) for p in names)
+            or any(routelib._kicad_match(p, c)
+                   for p in classes for c in nc.get(n, ()))}
 
 
 def dru_neck_rules(dru_path: Path | None,
@@ -475,49 +917,110 @@ def dru_neck_rules(dru_path: Path | None,
     out = []
     for rule in parse_dru_rules(text):
         refs = _DRU_COURTYARD_RE.findall(rule["condition"] or "")
-        if rule["constraint"] != constraint or not refs:
+        if rule["constraint"] != constraint or not refs or rule["layer"] \
+                or not dru_condition_scoped(
+                    parse_dru_condition(rule["condition"])):
             continue
         out += [{"net": net, "ref": ref, "min_mm": rule["min_mm"]}
                 for net in rule["nets"] for ref in refs]
     return out
 
 
+NOT_JUDGED = "not_judged"
+
+
+def _net_settings_unread(proj) -> bool:
+    """Whether a .kicad_pro's net_settings has a part build_net_clearances
+    cannot read: not an object, a class or netclass_patterns entry that
+    isn't one (or whose name, pattern or class isn't text), a clearance
+    that is set but not a number, or a netclass_assignments value that is
+    neither a class name nor a list of them (#1274). Any of them could
+    put some net in a class, or set a clearance, that a reading which
+    skipped it would miss."""
+    if not isinstance(proj, dict):
+        return True
+    ns = proj.get("net_settings")
+    if ns is None:
+        return False
+    if not isinstance(ns, dict):
+        return True
+    classes = ns.get("classes") or []
+    pats = ns.get("netclass_patterns") or []
+    assigned = ns.get("netclass_assignments") or {}
+    if not (isinstance(classes, list) and isinstance(pats, list)
+            and isinstance(assigned, dict)):
+        return True
+    for c in classes:
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str):
+            return True
+        v = c.get("clearance")
+        if v is not None and (isinstance(v, bool)
+                              or not isinstance(v, (int, float))):
+            return True
+    for e in pats:
+        if not isinstance(e, dict) or not isinstance(e.get("pattern"), str) \
+                or not isinstance(e.get("netclass"), str):
+            return True
+    for v in assigned.values():
+        if not (isinstance(v, str) or v is None or (isinstance(v, list) and all(
+                isinstance(x, str) for x in v))):
+            return True
+    return False
+
+
+def class_clearances(proj, nets) -> dict[str, float]:
+    """{net: clearance} the .kicad_pro's netclasses give each of nets as
+    KiCad 10 composes them (#1274): the net's classes from its
+    netclass_assignments entry (a name or a list) and every matching
+    netclass_patterns entry (routelib.pro_net_classes), in priority order,
+    the first that sets a clearance giving it; a class with none falls
+    through to the next. KiCad 10's DRC holds a net in classes A (priority
+    0, 0.5 mm) and B (priority 1, 0.8 mm) to 0.5 mm, and to 0.8 mm when A
+    sets no clearance. A net none of whose classes sets one is left out
+    (the board's Default)."""
+    import routelib  # noqa: PLC0415
+    ns = (proj or {}).get("net_settings") or {}
+    clr = {c["name"]: float(c["clearance"]) for c in ns.get("classes") or []
+           if isinstance(c, dict) and isinstance(c.get("clearance"), (int, float))
+           and not isinstance(c.get("clearance"), bool)}
+    out: dict[str, float] = {}
+    for net, names in routelib.pro_net_classes(proj, nets).items():
+        v = next((clr[n] for n in names if n in clr), None)
+        if v is not None:
+            out[net] = v
+    return out
+
+
 def build_net_clearances(pro_path: Path | None, dru_path: Path | None,
-                         board_nets) -> dict[str, float] | None:
+                         board_nets) -> dict[str, float] | str:
     """Per-net clearance map for KRT's --net-clearances (LEARNINGS 1522):
     KRT's --clearance is a CAP on its auto-read netclass map (it silently
     pulled 0.635 mm HV nets DOWN to 0.2), and KRT cannot read a .kicad_dru,
     so DRU-only HV clearance never reaches the router without this file.
 
-    Values = max(netclass clearance, DRU per-net clearance rules) - the max
-    over the class value means nothing is ever capped DOWN. Fails OPEN
-    (returns None -> no file emitted -> today's behavior) on anything
-    unparseable rather than emit wrong values."""
+    Values = max(netclass clearance, DRU per-net clearance rules), the
+    netclass clearance composed as KiCad 10 does from netclass_assignments
+    and netclass_patterns (class_clearances): nothing is ever capped DOWN.
+    {} when nothing sets a net's clearance. NOT_JUDGED when the .kicad_pro
+    or its net_settings can't be read (_net_settings_unread), never a
+    reading that skipped what it couldn't read (#1274): KRT's caller then
+    emits no file (KRT's own netclass map, as before), and a checking
+    caller holds every net to the largest clearance it can find
+    (route_cleanup._rules_clearance)."""
     try:
         out: dict[str, float] = {}
         nets = list(board_nets)
         if pro_path is not None and Path(pro_path).is_file():
             proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
-            ns = proj.get("net_settings") or {}
-            classes = {c.get("name"): c for c in ns.get("classes") or []
-                       if isinstance(c, dict)}
-            for pat in ns.get("netclass_patterns") or []:
-                cls = classes.get(pat.get("netclass"))
-                pattern = pat.get("pattern")
-                if not cls or not pattern \
-                        or not isinstance(cls.get("clearance"), (int, float)):
-                    continue
-                for net in nets:
-                    if fnmatch.fnmatchcase(net, pattern):
-                        out[net] = max(out.get(net, 0.0),
-                                       float(cls["clearance"]))
+            if _net_settings_unread(proj):
+                return NOT_JUDGED
+            out.update(class_clearances(proj, nets))
         for net, clr in dru_net_floors(dru_path, "clearance").items():
             if net in board_nets:
                 out[net] = max(out.get(net, 0.0), clr)
-        out = {n: round(v, 4) for n, v in sorted(out.items()) if v > 0}
-        return out or None
-    except Exception:  # noqa: BLE001 - fail open, never emit wrong values
-        return None
+        return {n: round(v, 4) for n, v in sorted(out.items()) if v > 0}
+    except Exception:  # noqa: BLE001 - not judged, never wrong values
+        return NOT_JUDGED
 
 
 def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
@@ -929,12 +1432,26 @@ class KrtTimeout(CheckError):
     pair failing, so the pairs already on the staged board still get reported."""
 
 
+@functools.lru_cache(maxsize=None)
+def krt_takes_flag(krt_dir: Path, script: str, flag: str) -> bool:
+    """Whether KRT's `script` declares `flag` (an option one KRT version
+    has and another lacks: passing it to the other is an argparse error)."""
+    try:
+        src = (Path(krt_dir) / script).read_text(encoding="utf-8",
+                                                 errors="replace")
+    except OSError:
+        return False
+    return f'"{flag}"' in src
+
+
 def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
             extra: list[str], floors: dict, fab_file: Path,
             grid_step: float, timeout_s: int,
             net_clearances: Path | None = None,
             stdout_sink: list | None = None,
-            layer_widths: dict[str, float] | None = None) -> dict:
+            layer_widths: dict[str, float] | None = None,
+            npth_clearance: float = 0.0,
+            via_in_pad: bool = False) -> dict:
     """One KRT run staged -> fresh out. Returns the parsed LAST JSON_SUMMARY.
     Args are a list (no shell) so net names like '/USB_DP' survive.
     net_clearances: optional per-net clearance JSON for KRT's
@@ -942,21 +1459,38 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
     the only path a DRU-only HV clearance reaches the router).
     stdout_sink: when given, KRT's full stdout is appended to it (the
     Coverage / no-route diagnostics live there, not in the summary).
+    Every run goes through lib/krt_launch.py, which always keeps net-tie
+    footprints' copper on copper (#1008: KRT's writer moved their bridges
+    to silkscreen).
     layer_widths: {layer: mm} drawn per layer (#489: rules_gen's stripline
-    widths), through lib/krt_launch.py, since KRT only fills its
-    per-layer widths from its own impedance solver.
-    route_diff.py always goes through the launcher with --via-joint-ends
-    (#529): a pair escaped by route_escape starts at its stub tips, not at
-    the dog-bone via inside the ball field."""
+    widths), through the launcher, since KRT only fills its per-layer
+    widths from its own impedance solver.
+    route_diff.py always runs with --via-joint-ends (#529): a pair escaped
+    by route_escape starts at its stub tips, not at the dog-bone via inside
+    the ball field.
+    npth_clearance: the board's min_hole_clearance, passed to the launcher
+    (--npth-clearance) so KRT 0.19 keeps tracks that far off NPTH holes,
+    not at its flat 0.20 floor; 0 leaves KRT's floor alone.
+    via_in_pad: False (every caller today, route_auto's KRT finish too)
+    keeps KRT's vias off same-net SMD pads. KRT 0.19 never put a via in a
+    pad; KRT 0.24 does by default (pad-centre swap vias, via-in-pad
+    rescue: a 0.5 mm pitch pair went straight down through both pads onto
+    In2), and a via in a pad is a filled via the fab must be asked for
+    (route_finish --via-in-pad-refs, fab_export VIA-FILL.md). So a KRT
+    whose script takes --same-net-pad-clearance gets it at the board
+    clearance unless the caller allows via-in-pad or passes the flag
+    itself."""
     flags: list[str] = []
+    if npth_clearance > 0:
+        flags += ["--npth-clearance", f"{npth_clearance:g}"]
     if layer_widths:
         wpath = out.with_suffix(".layer_widths.json")
         wpath.write_text(json.dumps(layer_widths, sort_keys=True), encoding="utf-8")
         flags += ["--layer-widths", str(wpath)]
     if script == "route_diff.py":
         flags.append("--via-joint-ends")
-    launch = ([sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"), *flags,
-               script] if flags else [sys.executable, script])
+    launch = [sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"), *flags,
+              script]
     args = [*launch, str(staged), "--output", str(out),
             "--no-fix-drc-settings",
             "--grid-step", str(grid_step),
@@ -967,6 +1501,9 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
             "--fab-overrides", str(fab_file)]
     if net_clearances is not None:
         args += ["--net-clearances", str(net_clearances)]
+    if not via_in_pad and "--same-net-pad-clearance" not in extra \
+            and krt_takes_flag(krt_dir, script, "--same-net-pad-clearance"):
+        args += ["--same-net-pad-clearance", str(floors["clearance"])]
     args += extra
     try:
         cp = subprocess.run(args, cwd=str(krt_dir), capture_output=True,
@@ -1422,7 +1959,29 @@ _SEG_FIELD_RES = {
 CRUMB_MM = 0.05
 
 
-def normalize_power_widths(staged: Path, specs: list[dict]) -> dict:
+def _widen_fits(poly, net: str, layer: str, trees: dict, added: list,
+                clearance: float, keep_in) -> bool:
+    """True when `poly` (a widened `net` segment on `layer`) keeps
+    `clearance` from every other net's wired copper on that layer - the
+    board's own (trees[layer]: STRtree + nets) and segments widened earlier
+    in this pass (`added`) - and stays inside `keep_in` (the outline eroded
+    by the edge clearance) when that is given."""
+    if keep_in is not None and not poly.within(keep_in):
+        return False
+    grown = poly.buffer(clearance - 1e-4) if clearance > 0 else poly
+    tree, polys, nets = trees.get(layer, (None, [], []))
+    if tree is not None:
+        for i in tree.query(grown):
+            if nets[int(i)] != net and grown.intersects(polys[int(i)]):
+                return False
+    return not any(ly == layer and n != net and grown.intersects(q)
+                   for ly, n, q in added)
+
+
+def normalize_power_widths(staged: Path, specs: list[dict],
+                           clearance: float = 0.0,
+                           edge_clearance: float | None = None,
+                           fence: set | None = None) -> dict:
     """Post-KRT width discipline (S11 acceptance finding): KRT can emit a few
     base-width segments and sub-grid crumbs on power nets even with
     --no-power-tap-neckdown, which violate rules_gen's aiee_pwr_width_* DRU
@@ -1431,10 +1990,35 @@ def normalize_power_widths(staged: Path, specs: list[dict]) -> dict:
     (remove + re-add via route_edit - atomic, verified) and drop crumbs
     (< 0.05 mm). Targeting the floor, not the 1.5x-margined command, keeps
     legitimate fine-pitch neckdowns of low-current nets intact.
-    Returns {"widened": n, "crumbs_removed": n}."""
+
+    #957: a widen is applied only when the widened segment keeps `clearance`
+    from every other net's tracks, pads and vias (unnetted pads included)
+    and, with `edge_clearance`, stays that far inside the outline. KRT's
+    narrow segments are pad entries between foreign pads; widening them
+    blind (the voice board's +5V to 1.56 mm round its buck) shorted 18
+    places and bridged mask at 40. A segment that can't take its floor is
+    left as KRT drew it and listed in "blocked" - the honest track_width
+    error, which the caller reports, instead of a short.
+    fence: (ref, pad number) pads kept clear as if they were another net's -
+    the Kelvin sense pads (#1043), which no rail segment may be widened onto.
+    Returns {"widened": n, "crumbs_removed": n, "blocked": [...]}."""
     want = {s["net"]: s["ipc_min_mm"] for s in specs}
     text = staged.read_text(encoding="utf-8")
-    ops = []
+    bg = geom.BoardGeom.from_file(staged)
+    keep_in = None
+    if edge_clearance is not None and bg.outline is not None \
+            and not bg.outline.is_empty:
+        keep_in = bg.outline.buffer(-edge_clearance + 1e-4)
+    trees: dict = {}
+    for layer in bg.copper_layers:
+        items = [(t.poly, t.net) for t in bg.tracks_of(layer=layer)]
+        items += [(p.poly, SENSE_FENCE if (p.ref, p.number) in (fence or ())
+                   else p.net) for p in bg.pads_of(layer=layer)]
+        items += [(v.poly, v.net) for v in bg.vias_of(layer=layer)]
+        if items:
+            polys = [q for q, _n in items]
+            trees[layer] = (STRtree(polys), polys, [n for _q, n in items])
+    ops, added, blocked = [], [], []
     widened = crumbs = 0
     for m in _SEG_BLOCK_RE.finditer(text):
         block, uid = m.group(0), m.group(1)
@@ -1448,16 +2032,26 @@ def normalize_power_widths(staged: Path, specs: list[dict]) -> dict:
         sx, sy = map(float, _SEG_FIELD_RES["start"].search(block).groups())
         ex, ey = map(float, _SEG_FIELD_RES["end"].search(block).groups())
         layer = _SEG_FIELD_RES["layer"].search(block).group(1)
-        ops.append({"op": "remove", "uuid": uid})
         if math.hypot(ex - sx, ey - sy) < CRUMB_MM:
+            ops.append({"op": "remove", "uuid": uid})
             crumbs += 1
             continue
+        line = LineString([(sx, sy), (ex, ey)])
+        poly = line.buffer(want[net] / 2.0)
+        if not _widen_fits(poly, net, layer, trees, added, clearance,
+                           keep_in):
+            blocked.append({"net": net, "layer": layer,
+                            "start": [sx, sy], "end": [ex, ey],
+                            "width_mm": w, "want_mm": want[net]})
+            continue
+        ops.append({"op": "remove", "uuid": uid})
         ops.append({"op": "add_track", "start": [sx, sy], "end": [ex, ey],
                     "width": want[net], "layer": layer, "net": net})
+        added.append((layer, net, poly))
         widened += 1
     if ops:
         route_edit.apply_ops(staged, ops)
-    return {"widened": widened, "crumbs_removed": crumbs}
+    return {"widened": widened, "crumbs_removed": crumbs, "blocked": blocked}
 
 
 def power_net_clearances(ctx: dict, obstacle_nets: list[str]) -> Path | None:
@@ -1509,7 +2103,8 @@ def route_power_item(ctx: dict, specs: list[dict]) -> tuple[list, list]:
                  "PTH pads via thermal spokes"}
         for s in plane_carried]
     if not live:
-        return plane_facts, violations
+        f, v = route_sense_lines(ctx, plane_carried)
+        return plane_facts + f, violations + v
     outer = _outer_layers(bg)
     costs = ["1"] if len(outer) == 1 else ["1", "2"]
     # Per-net neckdown policy (S11 acceptance finding): KRT necks power taps
@@ -1524,6 +2119,13 @@ def route_power_item(ctx: dict, specs: list[dict]) -> tuple[list, list]:
     ncl = power_net_clearances(ctx, sorted(
         {tk.net for tk in bg.tracks_of() if tk.net} - power))
     facts, vs = list(plane_facts), []
+    # #1043: KRT sees each sense pad netless, an obstacle, so it never tees
+    # the rail into it; the sense line is laid after, from pad to tap
+    fence = sense_pad_targets(bg, live)
+    staged = ctx["staged"]
+    text, restores = detach_stub_pads(staged.read_text(encoding="utf-8"),
+                                      fence)
+    staged.write_text(text, encoding="utf-8")
     for group, extra in ((strict, ["--no-power-tap-neckdown"]), (relaxed, [])):
         if not group:
             continue
@@ -1541,10 +2143,300 @@ def route_power_item(ctx: dict, specs: list[dict]) -> tuple[list, list]:
             ncl)
         facts.extend(f)
         vs.extend(v)
-    norm = normalize_power_widths(ctx["staged"], live)
+    if restores:
+        staged.write_text(restore_stub_pads(
+            staged.read_text(encoding="utf-8"), restores), encoding="utf-8")
+    norm = normalize_power_widths(ctx["staged"], live,
+                                  clearance=ctx["floors"]["clearance"],
+                                  edge_clearance=ctx["floors"][
+                                      "edge_clearance"],
+                                  fence={(r, n) for r, _net, n in fence})
     if facts:
         facts[0]["width_normalization"] = norm
-    return facts, violations + vs
+    vs.extend(power_width_blocked(norm["blocked"]))
+    f, v = route_sense_lines(ctx, plane_carried + live)
+    return facts + f, violations + vs + v
+
+
+def power_width_blocked(blocked: list[dict]) -> list[dict]:
+    """One error per power net with segments normalize_power_widths could
+    not raise to the net's floor without breaking clearance (#957)."""
+    by_net: dict[str, list[dict]] = {}
+    for b in blocked:
+        by_net.setdefault(b["net"], []).append(b)
+    out = []
+    for net, segs in sorted(by_net.items()):
+        first = segs[0]
+        out.append(violation(
+            SCRIPT, "error", first["start"], first["layer"], net, [],
+            f"power net {net}: {len(segs)} segment(s) below its "
+            f"{first['want_mm']} mm floor could not be widened without "
+            "breaking clearance to other nets' copper - left narrow; "
+            "pour fan-in or a neck rule at those pads "
+            "(reference/remediations/track_width.md step 4)",
+            SCRIPT, kind="power_width_blocked", segments=segs[:20],
+            want_mm=first["want_mm"]))
+    return out
+
+
+SENSE_FENCE = "~sense"      # a net name no board carries (#1043)
+SENSE_PREFIX = "aiee_sense"  # route_critical's sense-line pour keepouts
+SENSE_TAP_KEEP_MM = 0.4      # the pour may still meet the line this near its
+#                              tap (under check_kelvin.SENSE_SLACK_MM)
+SENSE_TAP_SHARE_MM = 0.45    # rail copper this near the tap pad is the tap
+SENSE_MARK = "aiee_sensew"   # rules_gen's sense-width mark (#1042); the
+#                              set_rule_areas prefix SENSE_PREFIX covers it
+SENSE_MARK_MM = 0.02         # the mark's margin round the line's copper:
+#                              wide enough for KiCad's arc error, too thin
+#                              to enclose any wider (rail) track
+
+
+def sense_width(pro_path: Path | None) -> float:
+    """The width a sense line is laid at (#1042): the board's Default
+    netclass track width, never under its min_track_width. A feedback
+    divider or SENSE pin draws microamps, so the rail's IPC width does not
+    apply; the regulator notes ask for a short, thin trace (TI SNVA721A
+    section 2.5; knowledge record buck-fb-route-rules)."""
+    floors = grading_floors(pro_path)
+    w = None
+    if pro_path is not None and Path(pro_path).is_file():
+        try:
+            proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+            for c in (proj.get("net_settings", {}).get("classes") or []):
+                if c.get("name") == "Default" \
+                        and isinstance(c.get("track_width"), (int, float)):
+                    w = float(c["track_width"])
+        except (OSError, json.JSONDecodeError):
+            pass
+    return max(w or floors["track_width"], floors["track_width"])
+
+
+def sense_pairs(specs: list[dict]) -> list[tuple[str, str, str]]:
+    """(net, sense pad, tap pad) for each declared sense line (#936)."""
+    return [(s["net"], sense, tap) for s in specs
+            for sense, tap in sorted((s.get("sense_pads") or {}).items())]
+
+
+def sense_pad_targets(bg: geom.BoardGeom, specs: list[dict]
+                      ) -> list[tuple[str, str, str]]:
+    """detach_stub_pads targets (ref, net, number): each declared sense pad
+    that is on its rail and has no copper yet. A bad name is skipped here;
+    check_kelvin reports it (sense_tap_bad)."""
+    out = []
+    for net, s_name, t_name in sense_pairs(specs):
+        sense = check_kelvin._pad_named(bg, s_name)
+        tap = check_kelvin._pad_named(bg, t_name)
+        if sense is None or tap is None or sense is tap \
+                or sense.net != net or tap.net != net \
+                or _pad_copper(bg, sense):
+            continue
+        out.append((sense.ref, net, sense.number))
+    return sorted(set(out))
+
+
+def _pad_copper(bg: geom.BoardGeom, pad) -> bool:
+    """True when a track or via of the pad's net already touches it."""
+    for ly in pad.layers:
+        for t in bg.tracks_of(net=pad.net, layer=ly):
+            if t.poly.intersects(pad.poly):
+                return True
+    return any(v.poly.intersects(pad.poly) for v in bg.vias_of(net=pad.net)
+               if set(v.layers) & set(pad.layers))
+
+
+def fence_rail(router, net: str, sense, tap) -> int:
+    """Make every piece of `net`'s copper a wall for the sense line (#1043),
+    except its two ends and the rail copper within SENSE_TAP_SHARE_MM of the
+    tap pad (the rail lands on the tap too, and the line may meet it there:
+    that is the tap). A track that crosses that ring is split: the near piece
+    stays the rail's, the rest becomes a wall. Pours stay the rail's at the
+    router's pour cost; route_sense_lines keeps them off the line after.
+    Returns the number of items fenced."""
+    fenced = 0
+    for it in router.obs.items:
+        if it.net != net:
+            continue
+        if it.ref and (it.shape.equals(sense.poly)
+                       or it.shape.equals(tap.poly)):
+            continue
+        near = tap.poly.buffer(max(0.0, SENSE_TAP_SHARE_MM - it.half))
+        if it.half > 0 and it.shape.intersects(near):
+            rest = it.shape.difference(near)
+            if rest.is_empty:
+                continue            # all of it is at the tap
+            router.obs.added.append(dataclasses.replace(
+                it, shape=it.shape.intersection(near)))
+            it.shape = rest
+        it.net = SENSE_FENCE
+        fenced += 1
+    return fenced
+
+
+def sense_keepout(bg: geom.BoardGeom, net: str, new_uuids: set[str], sense,
+                  tap, clearance: float) -> list[dict]:
+    """aiee_sense_* rule areas (pours not allowed) round a laid sense line:
+    its new tracks and vias and its sense pad, grown by clearance, less the
+    ring round its tap pad where the pour meets the rail anyway (on the tap
+    pad's own layers only, #1356). Also the
+    line's aiee_sensew_* marks (#1042): its new tracks grown by
+    SENSE_MARK_MM, nothing disallowed, for rules_gen's sense width rule."""
+    by_layer: dict[str, list] = {}
+    for t in bg.tracks_of(net=net):
+        if t.uuid in new_uuids:
+            by_layer.setdefault(t.layer, []).append(t.poly.buffer(clearance))
+    for v in bg.vias_of(net=net):
+        if v.uuid in new_uuids:
+            for ly in v.layers:
+                if ly in bg.copper_layers:
+                    by_layer.setdefault(ly, []).append(
+                        v.poly.buffer(clearance))
+    for ly in sense.layers:
+        if ly in bg.copper_layers:
+            by_layer.setdefault(ly, []).append(sense.poly.buffer(clearance))
+    cut = tap.poly.buffer(SENSE_TAP_KEEP_MM)
+    areas = []
+    tag = re.sub(r"[^A-Za-z0-9]+", "_", f"{sense.ref}_{sense.number}")
+    # the sense-width mark (#1042): the line's own tracks, tap end and all,
+    # grown by SENSE_MARK_MM; KiCad's enclosedByArea takes no wider track
+    areas += sense_mark.mark_areas(
+        [t for t in bg.tracks_of(net=net) if t.uuid in new_uuids], tag)
+    for ly in sorted(by_layer):
+        # the ring is cut only on the tap pad's own layers: on another layer
+        # (an SMD tap's back or inner pour) nothing of the tap is there, and
+        # a cut let that pour meet the line's via beside the pad (#1356)
+        shape = unary_union(by_layer[ly])
+        if ly in tap.layers:
+            shape = shape.difference(cut)
+        polys = getattr(shape, "geoms", [shape])
+        for k, poly in enumerate(q for q in polys
+                                 if q.geom_type == "Polygon" and not q.is_empty):
+            pts = [[round(x, 4), round(y, 4)]
+                   for x, y in list(poly.simplify(0.005).exterior.coords)[:-1]]
+            areas.append({"name": f"{SENSE_PREFIX}_{tag}_{k}", "layers": [ly],
+                          "poly": pts, "tracks": False, "vias": False,
+                          "pours": True, "tag": tag})
+    return areas
+
+
+def _kept_sense_areas(bg: geom.BoardGeom, areas: list[dict]) -> list[dict]:
+    """The board's aiee_sense*_ areas of lines not re-laid now (#1077):
+    sense_mark's marks on hand-routed lines, and an earlier run's keepouts
+    round a pre-routed line. set_rule_areas replaces every area under
+    SENSE_PREFIX, so these go back in as they are."""
+    tags = {a["tag"] for a in areas if a.get("tag")}
+    keep = []
+    for ra in bg.rule_areas:
+        name = str(ra.get("name") or "")
+        if not name.startswith(SENSE_PREFIX) or ra["outline"].is_empty:
+            continue
+        if any(name.startswith(f"{p}_{t}_") for t in tags
+               for p in (SENSE_PREFIX, SENSE_MARK)):
+            continue
+        f = ra.get("flags") or {}
+        keep.append({"name": name, "layers": list(ra["layers"]),
+                     "poly": [[round(x, 4), round(y, 4)] for x, y in
+                              list(ra["outline"].exterior.coords)[:-1]],
+                     **{k: f.get(w) == "not_allowed" for k, w in
+                        (("tracks", "tracks"), ("vias", "vias"),
+                         ("pours", "copperpour"), ("pads", "pads"),
+                         ("footprints", "footprints"))}})
+    return keep
+
+
+def _set_sense_keepouts(staged: Path, areas: list[dict]) -> dict:
+    areas = areas + _kept_sense_areas(geom.BoardGeom.from_file(staged), areas)
+    cli = env.find_kicad_cli()
+    bp = env.find_kicad_python(cli) if cli else None
+    if bp is None:
+        raise CheckError("KiCad bundled python not found (env.py)")
+    stage = Path(tempfile.mkdtemp(prefix=".aiee_sense_", dir=staged.parent))
+    try:
+        return routelib.run_worker(
+            bp, {"verb": "set_rule_areas", "board": str(staged),
+                 "out": str(staged), "prefix": SENSE_PREFIX,
+                 "areas": areas}, stage)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def route_sense_lines(ctx: dict, specs: list[dict]) -> tuple[list, list]:
+    """Lay each declared sense line (#1043): from its sense pad to its Kelvin
+    tap pad on a track of its own (mazeroute; fence_rail walls off the rest
+    of the rail), then keep the pour off it (sense_keepout). A sense pad that
+    already has copper is left as it is (pre_routed): sense_verdicts judges
+    it with the rest after the final refill."""
+    staged = ctx["staged"]
+    facts, vios, areas = [], [], []
+    for net, s_name, t_name in sense_pairs(specs):
+        bg = geom.BoardGeom.from_file(staged)
+        sense = check_kelvin._pad_named(bg, s_name)
+        tap = check_kelvin._pad_named(bg, t_name)
+        fact = {"kind": "sense", "nets": [net], "sense": s_name,
+                "tap": t_name}
+        if sense is None or tap is None or sense is tap \
+                or sense.net != net or tap.net != net:
+            continue        # check_kelvin's sense_tap_bad names it
+        if _pad_copper(bg, sense):
+            facts.append({**fact, "pre_routed": True})
+            continue
+        before = {t.uuid for t in bg.tracks_of(net=net)} \
+            | {v.uuid for v in bg.vias_of(net=net)}
+        try:
+            router = mazeroute.Router(bg)
+            fence_rail(router, net, sense, tap)
+            ops = router.route(net, s_name, t_name,
+                               ctx.get("sense_width") or sense_width(None),
+                               pull=True)
+            route_edit.apply_ops(staged, ops)
+        except CheckError as exc:
+            vios.append(violation(
+                SCRIPT, "error", [checklib.rnd(c, 2) for c in sense.center],
+                None, net, sorted({sense.ref, tap.ref}),
+                f"sense line {s_name} -> {t_name} on {net} could not be laid "
+                f"on copper of its own: {str(exc)[:200]}. Make room for it "
+                f"from {s_name} to {t_name}, or route it by hand",
+                SCRIPT, kind="sense_route_failed"))
+            continue
+        bg = geom.BoardGeom.from_file(staged)
+        new = ({t.uuid for t in bg.tracks_of(net=net)}
+               | {v.uuid for v in bg.vias_of(net=net)}) - before
+        areas += sense_keepout(bg, net, new, sense, tap,
+                               ctx["floors"]["clearance"])
+        facts.append({**fact, "tracks": sum(o["op"] == "add_track"
+                                            for o in ops),
+                      "vias": sum(o["op"] != "add_track" for o in ops)})
+    if areas:
+        _set_sense_keepouts(staged, areas)
+    return facts, vios
+
+
+def sense_verdicts(bg: geom.BoardGeom, facts: list[dict]) -> list[dict]:
+    """Walk each sense line route_critical laid (#1043) on the refilled
+    board: one error, sense_route_off_pad, for a line that joins rail copper
+    before its tap pad or never reaches it."""
+    out = []
+    for f in facts:
+        if f.get("kind") != "sense" or f.get("pre_routed"):
+            continue
+        sense = check_kelvin._pad_named(bg, f["sense"])
+        tap = check_kelvin._pad_named(bg, f["tap"])
+        if sense is None or tap is None:
+            continue
+        w = check_kelvin.sense_walk(bg, sense, tap)
+        f["joins"], f["reached"] = len(w["joins"]), w["reached"]
+        if w["joins"] or not w["reached"]:
+            at = (w["joins"][0]["at"] if w["joins"]
+                  else [checklib.rnd(c, 2) for c in sense.center])
+            what = ("joins " + ", ".join(j["label"] for j in w["joins"][:3])
+                    if w["joins"] else "never reaches it")
+            out.append(violation(
+                SCRIPT, "error", at, None, f["nets"][0],
+                sorted({sense.ref, tap.ref}),
+                f"sense line {f['sense']} -> {f['tap']} on {f['nets'][0]} "
+                f"{what} before its tap pad: it reads the rail there, not "
+                f"at {f['tap']}", SCRIPT, kind="sense_route_off_pad",
+                joins=len(w["joins"])))
+    return out
 
 
 def route_rf_item(ctx: dict, specs: list[dict]) -> tuple[list, list]:
@@ -1801,7 +2693,8 @@ def run(argv: list[str] | None = None):
     bg0 = geom.BoardGeom.from_file(pcb)
     cu_outer = bg0.stackup.copper_thickness.get(bg0.copper_layers[0], 0.035)
 
-    d_specs = diff_specs(constraints, bg0.nets)
+    sense_pairs: list = []
+    d_specs = diff_specs(constraints, bg0.nets, sense=sense_pairs)
     pair_nets = {x for s in d_specs for x in (s["p"], s["n"])}
     r_specs = rf_specs(constraints, pair_nets)
     p_specs = [s for s in power_specs(constraints, cu_outer)
@@ -1811,6 +2704,11 @@ def run(argv: list[str] | None = None):
     todo = [(k, by_kind[k]) for k in order if by_kind[k]]
     skipped = [{"kind": k, "count": len(by_kind[k]), "why": "not in --only/plan"}
                for k in DEFAULT_ORDER if by_kind[k] and k not in order]  # bus is opt-in
+    if sense_pairs:
+        skipped.append({"kind": "diff", "count": len(sense_pairs),
+                        "pairs": sense_pairs,
+                        "why": "sense / low-frequency pair: routed for "
+                               "symmetry, not coupled to an impedance"})
 
     if not todo:
         payload = checklib.report(SCRIPT, str(pcb), [], facts={
@@ -1831,17 +2729,24 @@ def run(argv: list[str] | None = None):
            "fab_file": write_fab_overrides(work, floors),
            "grid_step": args.grid_step, "timeout_s": args.timeout_s,
            # #489: rules_gen's per-layer (stripline) impedance widths
-           "zgeo": zrules.board_layer_geometry(staged)}
+           "zgeo": zrules.board_layer_geometry(staged),
+           # #1042: a sense line is laid thin, not at its rail's width
+           "sense_width": sense_width(work / (pcb.stem + ".kicad_pro"))}
     # Per-net clearances for KRT (T6, LEARNINGS 1522): --clearance is a CAP
     # on KRT's auto-read netclass map and KRT cannot read a .kicad_dru, so
     # HV clearance must travel in an explicit --net-clearances file.
     ncl = build_net_clearances(work / (pcb.stem + ".kicad_pro"),
                                work / (pcb.stem + ".kicad_dru"), bg0.nets)
-    if ncl:
+    if isinstance(ncl, dict) and ncl:
         ncl_file = work / "net_clearances.json"
         ncl_file.write_text(json.dumps(ncl, indent=1, sort_keys=True) + "\n",
                             encoding="utf-8")
         ctx["net_clearances"] = ncl_file
+    elif ncl == NOT_JUDGED:
+        # #1274: say so rather than route as if no net had its own clearance
+        print("route_critical: per-net clearances not judged: the "
+              ".kicad_pro's net_settings can't be read; KRT routes by its "
+              "own netclass map", file=sys.stderr)
 
     # fresh fills before the baseline so stale pours don't skew the DRC delta
     if bg0.zones_of():
@@ -1931,6 +2836,9 @@ def run(argv: list[str] | None = None):
     dp_viol, dp_facts = diffpair_postcheck(
         staged, [f for f in routed if f["kind"] == "diff"])
     violations.extend(dp_viol)
+    if any(f["kind"] == "sense" for f in routed):
+        violations.extend(sense_verdicts(geom.BoardGeom.from_file(staged),
+                                         routed))
 
     board_updated = bool(routed)
     if board_updated:

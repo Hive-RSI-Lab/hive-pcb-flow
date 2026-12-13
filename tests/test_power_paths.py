@@ -293,6 +293,59 @@ def test_a_rail_budget_does_not_carry_on(tmp_path):
     assert plan and not [p for p in plan if p["origin"].startswith("series")]
 
 
+def test_power_path_via_on_a_tracks_body_joins_it(tmp_path):
+    # J1 -> F.Cu A -> two vias on A's and B's bodies -> B.Cu B -> one via
+    # on B's and C's bodies, off their centrelines -> F.Cu C -> Q1;
+    # no via sits at a track's end
+    body = """  (segment (start 2 5) (end 14 5) (width 2) (layer "F.Cu") (net "VBUS"))
+  (segment (start 10 5) (end 20 5) (width 2) (layer "B.Cu") (net "VBUS"))
+  (segment (start 17 5) (end 28 5) (width 2) (layer "F.Cu") (net "VBUS"))
+  (via (at 12 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "VBUS"))
+  (via (at 13 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "VBUS"))
+  (via (at 18 5.6) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "VBUS"))
+"""
+    bg = geom.BoardGeom.from_file(_board(tmp_path, body))
+    r = check_power_path.path_flow(bg, "VBUS", "J1", "Q1", 10, 0.5, 0.02)
+    assert r["amps"] == pytest.approx(0.5)  # the lone via is the cut; the pair adds up
+    assert [v["at"] for v in r["neck_vias"]] == [[18, 5.6]]
+    # a via whose pad only grazes a track's edge is not joined to it
+    grazing = body.replace("(at 18 5.6)", "(at 18 6.2)")
+    bg = geom.BoardGeom.from_file(_board(tmp_path, grazing))
+    r = check_power_path.path_flow(bg, "VBUS", "J1", "Q1", 10, 0.5, 0.02)
+    assert r["amps"] == 0.0
+
+
+def test_power_path_track_through_a_pad_joins_it(tmp_path):
+    """#785, hc-power: +5V_AUX L1 -> D2 read as open, the F.Cu track running
+    through D2's pad 2 with both ends outside it."""
+    # J1 -> F.Cu dogleg -> a track through C1's pad (14.5..15.5, 7.5..8.5),
+    # neither of its ends in the pad
+    lead = '  (segment (start 2 5) (end 10 {y}) (width 0.5) (layer "F.Cu") (net "VBUS"))\n'
+    run = '  (segment (start 10 {y}) (end 20 {y}) (width 0.5) (layer "F.Cu") (net "VBUS"))\n'
+    through = (lead + run).format(y=8)
+    bg = geom.BoardGeom.from_file(_board(tmp_path, through))
+    r = check_power_path.path_flow(bg, "VBUS", "J1", "C1", 10, None, 0.02)
+    assert r["amps"] == pytest.approx(
+        check_power_path.amps_for_width(0.5, 0.035, 10), rel=1e-6)
+    rc, rep = _cli("check_power_path.py", "--pcb", str(_board(tmp_path, through)),
+                   "--path", "VBUS:J1:C1:0.5")
+    assert rc == 0, rep
+    assert not [v for v in rep["violations"] if v["kind"] == "path_open"]
+    # the quiet twin: the same track run beside the pad, its copper clear
+    # of it, is still open
+    beside = (lead + run).format(y=9.2)
+    rc, rep = _cli("check_power_path.py", "--pcb", str(_board(tmp_path, beside)),
+                   "--path", "VBUS:J1:C1:0.5")
+    assert rc == 1
+    assert [v["kind"] for v in rep["violations"]] == ["path_open"]
+    # and one whose copper only grazes the pad's edge is not joined either,
+    # as for a via
+    grazing = (lead + run).format(y=8.6)
+    bg = geom.BoardGeom.from_file(_board(tmp_path, grazing))
+    r = check_power_path.path_flow(bg, "VBUS", "J1", "C1", 10, None, 0.02)
+    assert r["amps"] == 0.0
+
+
 def test_power_path_vias_and_overlapping_pours(tmp_path):
     # J1 -> F.Cu pour -> 1 via -> two overlapping B.Cu pours -> via -> Q1
     body = """  (zone (net "VBUS") (layer "F.Cu")
@@ -562,3 +615,232 @@ def test_soa_check_hotswap_uses_the_ramp_vds():
     _rc, at = _cli("soa_check.py", "--fet", "BSC010N04LS", "--at", "1m",
                    "--vds", "20")
     assert at["soa_power_w"] == pytest.approx(2 * 150 / 4.4, rel=1e-3)
+
+
+# ------------------------------------------------------- mlcc_dcbias floor
+
+def _mlcc_board(tmp_path, cap=("22uF 10V X5R", "C_0805_2012Metric"),
+                ldo=None):
+    """+3V3 (named rail, 3.3 V) with one cap; ldo=(value, cap) adds an
+    LDO from +3V3 onto +1V8 with that one output cap."""
+    board = [("J1", "CONN", "Conn", {"1": ("+3V3", "VCC"),
+                                     "2": ("GND", "GND")}),
+             ("C1", cap[0], cap[1], {"1": ("+3V3", ""), "2": ("GND", "")})]
+    if ldo:
+        board += [("U9", ldo[0], "X2SON-4", {"4": ("+3V3", "IN"),
+                                             "2": ("GND", "GND"),
+                                             "1": ("+1V8", "OUT")}),
+                  ("C9", ldo[1][0], ldo[1][1], {"1": ("+1V8", ""),
+                                                "2": ("GND", "")})]
+    return write_net(tmp_path / "b.net", board)
+
+
+def _mlcc(*args):
+    import mlcc_dcbias
+    payload, _ = mlcc_dcbias.run([*map(str, args)])
+    return payload
+
+
+def _kinds(p, sev=None):
+    return [(v["kind"], v["severity"]) for v in p["violations"]
+            if sev is None or v["severity"] == sev]
+
+
+def test_mlcc_floor_from_constraints_catches_the_issue_case(tmp_path):
+    # #1067: 15 uF effective asked; one 22u 0805 X5R 10V at 3.3 V keeps
+    # ~15.1 uF typical, ~12.5 uF low: below on the low curve, no --min-c
+    net = _mlcc_board(tmp_path)
+    cons = tmp_path / "c.json"
+    cons.write_text(json.dumps({"power": [
+        {"net": "+3V3", "current_a": 0.5, "voltage": 3.3,
+         "min_cout": 15e-6}]}))
+    p = _mlcc("--net", net, "--constraints", cons)
+    assert ("rail_c_below_min", "warning") in _kinds(p)
+    assert p["floors"]["+3V3"]["source"].startswith("constraints")
+    t = p["rail_totals"]["+3V3"]
+    assert 14e-6 < t["c_eff"] < 16e-6 and t["c_eff_low"] < 15e-6
+    # the twin: a 10 uF floor holds on the low curve; no finding
+    cons.write_text(json.dumps({"power": [
+        {"net": "+3V3", "current_a": 0.5, "voltage": 3.3,
+         "min_cout": 10e-6}]}))
+    p = _mlcc("--net", net, "--constraints", cons)
+    assert not _kinds(p, "error") and not _kinds(p, "warning")
+
+
+def test_mlcc_floor_from_the_regulator_row(tmp_path):
+    bad = _mlcc_board(tmp_path, ldo=("TPS7A2018PDQNR",
+                                     ("0.47uF 6.3V X5R", "C_0201_0603Metric")))
+    p = _mlcc("--net", bad)
+    errs = [v for v in p["violations"] if v["kind"] == "rail_c_below_min"]
+    assert errs and errs[0]["severity"] == "error"
+    assert "U9" in errs[0]["refs"] and errs[0]["net"] == "+1V8"
+    good = _mlcc_board(tmp_path, ldo=("TPS7A2018PDQNR",
+                                      ("1uF 6.3V X5R", "C_0402_1005Metric")))
+    p = _mlcc("--net", good)
+    assert not _kinds(p, "error") and not _kinds(p, "warning")
+    assert "+1V8" in p["floors"]
+
+
+def _amp_board(tmp_path, caps):
+    """#1567: a TPA3116D2 on USB_VBUS (20 V from USB PD) with these
+    [(value, footprint)] capacitors from PVCC to GND."""
+    board = [("J1", "CONN", "Conn", {"1": ("USB_VBUS", "VBUS"),
+                                     "2": ("GND", "GND")}),
+             ("U1", "TPA3116D2", "HTSSOP-32", {
+                 "18": ("USB_VBUS", "PVCC"), "19": ("USB_VBUS", "PVCC"),
+                 "31": ("USB_VBUS", "PVCC"), "32": ("USB_VBUS", "PVCC"),
+                 "17": ("USB_VBUS", "AVCC"), "9": ("GND", "GND"),
+                 "22": ("GND", "GND")})]
+    board += [(f"C{i}", v, fp, {"1": ("USB_VBUS", ""), "2": ("GND", "")})
+              for i, (v, fp) in enumerate(caps, 1)]
+    return write_net(tmp_path / "amp.net", board)
+
+
+def test_mlcc_class_d_pvcc_bulk_floor(tmp_path):
+    # #1567: the outside amp's PVCC: 2x10u 1206 + 0.47u, 25 V X5R, no
+    # bulk; ~9 uF at 20 V against the datasheet's 100 uF or greater
+    bad = _amp_board(tmp_path, [("10uF 25V X5R", "C_1206_3216Metric")] * 2
+                     + [("0.47uF 25V X5R", "C_0603_1608Metric")])
+    p = _mlcc("--net", bad, "--rail", "USB_VBUS=20")
+    errs = [v for v in p["violations"] if v["kind"] == "rail_c_below_min"]
+    assert errs and errs[0]["severity"] == "error", _kinds(p)
+    assert errs[0]["net"] == "USB_VBUS" and "U1" in errs[0]["refs"]
+    fl = p["floors"]["USB_VBUS"]
+    assert fl["min_c"] == 100e-6 and "TPA3116D2 CBULK" in fl["source"]
+    # the twin: a 220 uF electrolytic (no DC-bias loss) holds it
+    good = _amp_board(tmp_path, [("10uF 25V X5R", "C_1206_3216Metric")] * 2
+                      + [("220uF 35V", "CP_Elec_8x10")])
+    p = _mlcc("--net", good, "--rail", "USB_VBUS=20")
+    assert not _kinds(p, "error") and not _kinds(p, "warning"), _kinds(p)
+
+
+def test_pin_part_missing_class_d_pvcc_bulk(tmp_path):
+    # #1567: netlist_audit judges the same row nominally, summed per net
+    import netlist_audit
+    specs = [r for r in netlist_audit.load_pin_requirements()
+             if r["mpn"] == "TPA3116D2"]
+    assert specs and specs[0]["requires"][0]["bulk"] is True
+
+    def miss(caps):
+        parsed = netlist_audit.parse_netlist(_amp_board(tmp_path, caps))
+        viol, _ = netlist_audit.audit(parsed, {}, None,
+                                      pin_requirements=specs)
+        return [v for v in viol if v["kind"] == "pin_part_missing"]
+    v = miss([("10uF 25V X5R", "C_1206_3216Metric")] * 2)
+    assert v and "below its 100 uF minimum" in v[0]["msg"] and \
+        "mlcc_dcbias judges it derated" in v[0]["msg"]
+    assert not miss([("100uF 35V", "CP_Elec_6.3x7.7")] * 2)
+
+
+def test_mlcc_no_floor_is_not_judged_and_50pct_is_info(tmp_path):
+    # an LDO with no pin_requirements row: its rail is not judged; a part
+    # under the generic 50 % line with no floor is info, not a warning
+    net = _mlcc_board(tmp_path, cap=("10uF 6.3V X5R", "C_0402_1005Metric"),
+                      ldo=("XYZ123LDO", ("1uF 6.3V X5R",
+                                          "C_0402_1005Metric")))
+    p = _mlcc("--net", net)
+    assert any(s.startswith("+1V8: fed by U9") for s in p["not_judged"])
+    assert not _kinds(p, "warning") and not _kinds(p, "error")
+    assert ("cap_dc_bias_low", "info") in _kinds(p)
+
+
+def test_mlcc_min_c_overrides_and_run_contract(tmp_path):
+    import mlcc_dcbias
+    net = _mlcc_board(tmp_path)
+    payload, out = mlcc_dcbias.run(["--net", str(net), "--min-c",
+                                    "+3V3=20u", "--out", "x.json"])
+    assert out == "x.json"
+    assert payload["floors"]["+3V3"]["source"] == "--min-c"
+    assert ("rail_c_below_min", "error") in _kinds(payload)
+
+
+def test_constraints_lint_knows_min_cout(tmp_path):
+    import constraints_lint
+    f = tmp_path / "constraints.json"
+    f.write_text(json.dumps({"power": [
+        {"net": "+3V3", "current_a": 0.5, "voltage": 3.3,
+         "min_cout": 15e-6}]}))
+    vios, _ = constraints_lint.lint_file(f)
+    assert vios == []
+
+
+def test_ldo_mutant_twin_is_quiet(tmp_path):
+    sys.path.insert(0, str(REPO / "tests" / "golden" / "mutations"))
+    import ldo_cout_derated_below_min as m
+    for quiet, bad in ((False, True), (True, False)):
+        net = tmp_path / f"q{int(quiet)}.net"
+        net.write_text(m.netlist(quiet=quiet), encoding="utf-8")
+        p = _mlcc("--net", net)
+        hit = [v for v in p["violations"] if v["kind"] == "rail_c_below_min"
+               and "U97" in v["refs"]]
+        assert bool(hit) is bad
+
+
+_MPN_NET = """(export (version "E") (components
+ (comp (ref "J1") (value "CONN") (footprint "Conn"))
+ (comp (ref "C1") (value "22uF") (footprint "C_0805_2012Metric")
+  (fields (field (name "MPN") "GRM21BR60G226ME39L"))))
+ (nets (net (code "1") (name "+3V3")
+  (node (ref "J1") (pin "1") (pinfunction "VCC") (pintype "passive"))
+  (node (ref "C1") (pin "1") (pinfunction "") (pintype "passive")))
+ (net (code "2") (name "GND")
+  (node (ref "J1") (pin "2") (pinfunction "GND") (pintype "passive"))
+  (node (ref "C1") (pin "2") (pinfunction "") (pintype "passive")))))
+"""
+
+
+def _mlcc_by_mpn(tmp_path, row_mpn):
+    """C1 says only "22uF" on the board; its MPN is a netlist field. The
+    parts.json row has no refdes: only an MPN (written lower case) with a
+    4 V rating and X5R. A 10 uF floor on +3V3 at 3.3 V (#1260)."""
+    net = tmp_path / "b.net"
+    net.write_text(_MPN_NET, encoding="utf-8")
+    parts = tmp_path / "parts"
+    parts.mkdir(exist_ok=True)
+    (parts / "parts.json").write_text(json.dumps({"parts": [
+        {"mpn": row_mpn, "attributes": [
+            {"name": "Voltage Rated", "value": "4V"},
+            {"name": "Dielectric", "value": "X5R"}]}]}))
+    cons = tmp_path / "c.json"
+    cons.write_text(json.dumps({"power": [
+        {"net": "+3V3", "current_a": 0.5, "voltage": 3.3,
+         "min_cout": 10e-6}]}))
+    return _mlcc("--net", net, "--parts", parts, "--constraints", cons)
+
+
+def test_mlcc_row_matched_by_mpn_finds_the_4v_cap(tmp_path):
+    # planted: a 4 V 22 uF X5R at 3.3 V keeps well under 10 uF; the row
+    # reaches C1 only through its MPN, so before #1260 it went unread
+    p = _mlcc_by_mpn(tmp_path, "grm21br60g226me39l")
+    assert ("rail_c_below_min", "warning") in _kinds(p)
+    assert ("cap_dc_bias_low", "warning") in _kinds(p)
+    c1 = next(c for c in p["capacitors"] if c["ref"] == "C1")
+    assert c1["rated_v"] == 4.0
+    assert not any("parts.json row" in k["what"] for k in p["known_unknowns"])
+
+
+def test_mlcc_row_with_an_mpn_on_no_part_stays_quiet_and_is_listed(tmp_path):
+    # the twin: the same row under an MPN no part carries reaches nothing;
+    # C1 is judged on the generic curve (no finding) and the row is named
+    p = _mlcc_by_mpn(tmp_path, "NOPE123")
+    assert not _kinds(p, "error") and not _kinds(p, "warning")
+    c1 = next(c for c in p["capacitors"] if c["ref"] == "C1")
+    assert c1["rated_v"] is None
+    assert any(k["what"] == "parts.json row NOPE123"
+               for k in p["known_unknowns"])
+
+
+def test_mlcc_floor_on_a_rail_of_unknown_dc_is_not_judged():
+    # glasgow revD0/D1 VDDA (corpus sweep): U19 TPS7A20 states 0.47 uF,
+    # 25 uF nominal sits on the rail but its DC is not named. That is
+    # not_judged, not a missing-capacitor error; a rail with no cap is.
+    import mlcc_dcbias
+    caps = [{"ref": "C24", "nets": ["GND", "VDDA"], "vdc": None,
+             "c_nom": 4.7e-6, "kind": "class2"}]
+    fl = {"VDDA": {"min_c": 0.47e-6, "source": "U19 row", "refs": ["U19"]}}
+    skipped = []
+    vios, _ = mlcc_dcbias.findings(caps, fl, skipped)
+    assert vios == [] and skipped and skipped[0].startswith("VDDA:")
+    vios, _ = mlcc_dcbias.findings([], fl, [])
+    assert [(v["kind"], v["severity"]) for v in vios] == [
+        ("rail_c_below_min", "error")]

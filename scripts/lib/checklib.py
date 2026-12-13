@@ -106,6 +106,13 @@ def utf8_stdout() -> None:
         pass
 
 
+def data_keys(d: dict) -> set:
+    """The keys of a constraints object that carry data: a key starting
+    with "_" is a comment (`_why`, `_note`), which constraints_lint passes,
+    so a consumer's unknown-key check must pass it too (#1097)."""
+    return {k for k in d if not (isinstance(k, str) and k.startswith("_"))}
+
+
 def rnd(v: float, nd: int = 4) -> float:
     return round(float(v), nd)
 
@@ -136,6 +143,31 @@ def violation(check: str, severity: str, pos, layer, net, refs, msg: str,
     }
     v.update(extras)
     return v
+
+
+def zone_fill_facts(violations: list[dict], fill) -> dict:
+    """Report facts for a geom.fresh_board() fill note (None: nothing).
+    Refilled: a zone_fill fact says the board was judged on a refilled
+    scratch copy. Not refilled: the reason goes to not_judged, and an error
+    on a net with an unfilled zone (or on no net: a part's copper may be one
+    of those zones) is cut to a warning, its copper being undercounted."""
+    if not fill:
+        return {}
+    import geom  # noqa: E402  (lib/ is on sys.path for every check)
+    out = {"zone_fill": dict(fill, note=geom.fill_note_text(fill))}
+    if fill["refilled"]:
+        return out
+    nets = {z["net"] for z in fill["zones"]}
+    for v in violations:
+        if v.get("severity") == "error" and (v.get("net") is None
+                                             or v.get("net") in nets):
+            v["severity"] = "warning"
+            v["msg"] += ("; zone fill not current (unfilled zones on this "
+                         "board could not be refilled), copper undercounted")
+            for it in v.get("items", []):
+                it["msg"] = v["msg"]
+    out["not_judged"] = [out["zone_fill"]["note"]]
+    return out
 
 
 def summarize(violations: list[dict]) -> dict:
@@ -178,10 +210,55 @@ def load_json(path, what: str) -> dict:
         raise CheckError(f"{what} {p} is not valid JSON: {exc}") from exc
 
 
+SNAPSHOT_DIRS = ("state_snapshots", "snapshots")
+
+
+def _board_folder(d: Path) -> Path | None:
+    """The nearest folder at or above d that holds a state_snapshots/ (or
+    snapshots/) folder: a board folder keeping its saved copies."""
+    while True:
+        if any((d / n).is_dir() for n in SNAPSHOT_DIRS):
+            return d
+        if d.parent == d:
+            return None
+        d = d.parent
+
+
+def find_constraints(pcb) -> Path | None:
+    """The constraints.json that governs a board file: the one beside it, or,
+    for a copy kept inside a board folder (one that holds a state_snapshots/
+    or snapshots/ folder: the copy may sit in the snapshots, work/, route/
+    ...), the nearest one above it, up to that board folder (checking each
+    level and its kicad/). A board with no such folder above it gets only
+    its sibling: walking up from an ordinary board could pick up another
+    board's file. The caller still checks that the file's nets are on the
+    copy (check_current: constraints_mismatch)."""
+    p = Path(pcb).resolve()
+    own = p.parent / "constraints.json"
+    if own.is_file():
+        return own
+    parts = p.parent.parts
+    idx = [i for i, n in enumerate(parts) if n in SNAPSHOT_DIRS]
+    top = Path(*parts[:idx[-1]]) if idx else _board_folder(p.parent.parent)
+    if top is None:
+        return None
+    d = p.parent
+    while True:
+        for c in (d / "constraints.json", d / "kicad" / "constraints.json"):
+            if c.is_file():
+                return c
+        if d == top or d.parent == d:
+            return None
+        d = d.parent
+
+
 def emit(payload: dict, out: str | None) -> int:
     """Write/print the report; return the SPEC exit code for its status."""
     text = json.dumps(payload, indent=1)
     if out:
+        # a report path into a directory that does not exist yet must not
+        # crash AFTER the script has already changed the board
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
         Path(out).write_text(text, encoding="utf-8")
     else:
         print(text)

@@ -37,7 +37,9 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     in high_speed (check_return_path reports those itself). Its findings keep
     check_return_path's kinds (corridor_void, missing_return_via, ...) so
     their remediations reach the fixer; a corridor_void counts only where
-    the trace's centreline crosses the gap MIN_CROSSING_MM or more.
+    the trace's centreline crosses the gap MIN_CROSSING_MM or more. A net
+    with a z0_ohm target over a hatched plane also gets check_return_path's
+    hatch_impedance estimate, or its not_judged reason (#1010).
  6. CROSSTALK (si_crosstalk). Each fast net is an aggressor to every other
     signal net running beside it on the same layer within CROSSTALK_GAP_H x
     the dielectric height. Along the aggressor every SAMPLE_MM the nearest
@@ -64,7 +66,9 @@ still shows its length, delay, Z0 and critical length.
     estimate vs simulated for each. The estimate is the launched-step formula
     at the full swing on matched ends, so the two differ by the driver's divider
     and by what the ends reflect. No ngspice here: `not_run` says so and the
-    estimates stand.
+    estimates stand. An orientation whose deck ran away (a victim peak past
+    the swing, #1728) is named in the pair's `si_sim_failed` and in
+    not_judged; the pair is judged on the rest, or by the estimate alone.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      [--xtalk-sim N]. exit 0/1/2 per SPEC section 6.
@@ -153,6 +157,14 @@ NAME_RULES = [
     (r"(^|_)(MOSI|MISO|SDO|SDI|COPI|CIPO)$", "spi"),
     (r"^USB\d?_?(D[PM]|DP|DN|D_?P|D_?N|D\+|D-)$", "usb_fs"),
     (r"^(ETH|PHY|MDI)\d?_?(TX|RX|TD|RD)[PN+-]$", "eth_mdi"),
+    # 1000BASE-T's four bidirectional pairs A-D (#510): MDI1_A_P, BI_DA+,
+    # TRD0_P, TXRX1P_A (Microchip switches), MDI0+ (Realtek), and the line
+    # side after the magnetics as a port's L1_A_P
+    (r"^((ETH|PHY)\d?_?)?MDI\d?_?([A-D]|[0-3])_?[PN+-]$", "eth_mdi"),
+    (r"^((ETH|PHY)\d?_?)?(BI_?D[A-D][PN+-]|D[A-D][+-])$", "eth_mdi"),
+    (r"^((ETH|PHY)\d?_?)?TRD\d_?[PN+-]$", "eth_mdi"),
+    (r"^TXRX\d?_?[PM]_[A-D]$", "eth_mdi"),
+    (r"^L\d_[A-D]_[PN]$", "eth_mdi"),
 ]
 
 POWER_RE = re.compile(r"^(GND|AGND|DGND|PGND|EARTH|VSS|VCC|VDD|VBUS|VIN|VBAT|"
@@ -474,12 +486,19 @@ def pair_of(net, specs) -> str | None:
     name = net
     for a, b in (("DP", "DM"), ("DP", "DN"), ("D+", "D-"), ("TXP", "TXN"),
                  ("RXP", "RXN"), ("TDP", "TDN"), ("RDP", "RDN"), ("TX+", "TX-"),
-                 ("RX+", "RX-"), ("_P", "_N")):
+                 ("RX+", "RX-"), ("_P", "_N"), ("+", "-"), ("P", "N")):
         for x, y in ((a, b), (b, a)):
             if name.upper().endswith(x):
                 cand = name[: -len(x)] + (y if name[-len(x):].isupper() else y.lower())
                 if cand in specs:
                     return cand
+    # a pair letter after the polarity: TXRX1P_A / TXRX1M_A (#510)
+    m = re.search(r"([PMpm])(_[A-Da-d])$", name)
+    if m:
+        y = {"P": "M", "M": "P", "p": "m", "m": "p"}[m.group(1)]
+        cand = name[: m.start()] + y + m.group(2)
+        if cand in specs:
+            return cand
     return None
 
 
@@ -631,6 +650,11 @@ def run(argv=None):
         if tline and net not in declared_hs and lm.planar:
             entry = {"net": net, "t_rise_ns": spec["t_rise_ns"],
                      "reference": spec.get("reference", "GND")}
+            if spec.get("z0_ohm"):
+                # over a hatch, check_return_path estimates the Z0 the
+                # solid-plane line model above cannot see (#1010)
+                entry.update(z0_ohm=spec["z0_ohm"], z0_tol_pct=float(
+                    spec.get("z0_tol_pct", Z_TOL_PCT_SE)))
             try:
                 vs, rp = check_return_path.check_net(bg, entry, check_return_path.K_DEFAULT)
             except CheckError:
@@ -645,6 +669,8 @@ def run(argv=None):
                 v.update(si_class=spec["class"])
             violations.extend(vs)
             facts["return_via_radius_mm"] = rp and rp.get("return_via_radius_mm")
+            if rp and spec.get("z0_ohm"):
+                not_judged.extend(rp.get("not_judged", []))
 
         # 6. crosstalk from this net
         if spec.get("aggressor", True):
@@ -709,7 +735,8 @@ def run(argv=None):
 
     # 8. the worst estimates, simulated
     top = args.xtalk_sim if args.xtalk_sim is not None else si.get("xtalk_sim_top", XTALK_SIM_TOP)
-    sim_out = simulate_worst(bg, lm, estimates, int(top), specs, si, power_nets, violations)
+    sim_out = simulate_worst(bg, lm, estimates, int(top), specs, si, power_nets, violations,
+                             not_judged)
 
     payload = checklib.report(SCRIPT, args.pcb, violations, nets=nets_out,
                               groups=group_out, stackup_assumed=bool(bg.stackup.assumed),
@@ -720,8 +747,15 @@ def run(argv=None):
     return payload, args.out
 
 
-def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations) -> dict:
-    """Module doc item 8: estimate vs simulated for the top pairs."""
+def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
+                   not_judged=None) -> dict:
+    """Module doc item 8: estimate vs simulated for the top pairs. A deck that
+    runs past its limit (a loaded machine) gets one retry at sim_si's longer
+    limit; a pair the simulator still couldn't run goes in not_judged, so a
+    lost simulation is never silent (#1377). A deck whose victim peaks pass
+    the aggressor's swing ran away (sim_si.implausible): the same note, with
+    si_sim_failed, and the pair is judged on the orientations that didn't
+    (#1728)."""
     if top <= 0:
         return {"not_run": "off"}
     worst = sorted((e for e in estimates
@@ -742,11 +776,29 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations) ->
                "estimate_mv": checklib.rnd(1000 * e["swing"] * e["noise"], 1),
                "estimate_next_mv": checklib.rnd(1000 * e["swing"] * e["next"], 1),
                "estimate_fext_mv": checklib.rnd(1000 * e["swing"] * e["fext"], 1)}
+        failed = None
         try:
-            r = sim_si.simulate_pair(bg, lm, a, v, specs, si, power_nets)
+            try:
+                r = sim_si.simulate_pair(bg, lm, a, v, specs, si, power_nets)
+            except solvers.SolverTimeout as ex:
+                rec["retried"] = str(ex)[:200]
+                r = sim_si.simulate_pair(bg, lm, a, v, specs, si, power_nets,
+                                         timeout=sim_si.DECK_RETRY_S)
         except (CheckError, solvers.SolverError, ValueError, FloatingPointError) as ex:
-            r = {"not_simulated": str(ex)[:300]}
+            failed = str(ex)[:300]
+            r = {"not_simulated": failed}
+        if failed is not None and not_judged is not None:
+            not_judged.append(f"{a} -> {v}: crosstalk not simulated ({failed}); "
+                              f"only the estimate judged it")
         rec.update(r)
+        if rec.get("sim_failed"):
+            rec["si_sim_failed"] = rec.pop("sim_failed")
+            if not_judged is not None:
+                rest = "the other orientations" if "noise_v" in r \
+                    else f"only the estimate ({rec['estimate_mv']:.0f} mV)"
+                not_judged.append(
+                    f"{a} -> {v}: si_sim_failed, the crosstalk deck ran "
+                    f"away ({rec['si_sim_failed']}); {rest} judged it")
         if "noise_v" in r:
             rec.pop("noise_v")
             rec["sim_over_estimate"] = checklib.rnd(r["noise_mv"] / rec["estimate_mv"], 3) \

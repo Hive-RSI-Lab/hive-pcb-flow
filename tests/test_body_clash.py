@@ -4,6 +4,7 @@ board is the shape of hifi core's RCA jack, an ear past a too-small courtyard.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -321,3 +322,242 @@ def test_rasterise_fills_a_box_exactly():
     # 40 x 20 x 10 cells of solid, give or take a cell of surface each side
     assert 40 * 20 * 10 <= int(b.cells.sum()) <= 42 * 22 * 12
     assert not b.cells[0, 0, 0]
+
+
+# --parts: a part whose drawing puts its front past the PCB edge line (the
+# extraction's mechanical.edge.overhang_mm, as check_connector_fit reads it)
+
+def _lcsc(code, prop="LCSC"):
+    return f'(property "{prop}" "{code}" (at 0 0) (layer "F.Fab"))'
+
+
+def _extraction(tmp_path, code, edge):
+    d = tmp_path / "parts"
+    d.mkdir(exist_ok=True)
+    (d / f"{code}.json").write_text(
+        json.dumps({"mechanical": {"edge": edge}}), encoding="utf-8")
+    (d / "parts.json").write_text('{"parts": []}', encoding="utf-8")
+    return d
+
+
+SMA = [(-3, -3, 0, 12, 3, 6)]          # at x 95: 7 mm past the outline at 100
+
+
+def test_a_part_drawn_past_the_edge_may_stand_out_that_far(tmp_path):
+    sma = _wrl(tmp_path / "sma.wrl", SMA)
+    pcb = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5, extra=_lcsc("C123")))
+    # without the drawing: past the outline and past its courtyard
+    kinds = _kinds(pcb)[0]
+    assert "body_off_board" in kinds and "body_past_courtyard" in kinds
+    parts = _extraction(tmp_path, "C123", {"overhang_mm": 7.0})
+    viols, facts = cbc.check(pcb, None, (), parts)
+    kinds = sorted(v["kind"] for v in viols)
+    assert "body_off_board" not in kinds and "body_past_courtyard" not in kinds
+    assert facts["drawn_edges"] == {"U5": 7.0}
+    # parts.json stands for its folder; the "LCSC Part" name and a lower-case
+    # code are read as check_connector_fit reads them
+    pcb2 = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5,
+                                extra=_lcsc("c123", "LCSC Part")))
+    assert cbc.check(pcb2, None, (), parts / "parts.json")[1][
+        "drawn_edges"] == {"U5": 7.0}
+
+
+def test_planted_a_body_farther_out_than_its_drawing_still_warns(tmp_path):
+    sma = _wrl(tmp_path / "sma.wrl", SMA)
+    pcb = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5, extra=_lcsc("C123")))
+    parts = _extraction(tmp_path, "C123", {"overhang_mm": 6.0})
+    viols = cbc.check(pcb, None, (), parts)[0]
+    hit = [v for v in viols if v["kind"] == "body_off_board"]
+    assert len(hit) == 1 and hit[0]["drawing_overhang_mm"] == 6.0
+    assert "C123.json" in hit[0]["msg"]
+    # the drawing's own tolerance widens the allowance
+    parts = _extraction(tmp_path, "C123", {"overhang_mm": 6.0, "tol_mm": 1.5})
+    assert "body_off_board" not in [
+        v["kind"] for v in cbc.check(pcb, None, (), parts)[0]]
+
+
+def test_parts_with_no_drawn_edge_are_judged_as_before(tmp_path):
+    sma = _wrl(tmp_path / "sma.wrl", SMA)
+    pcb = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5, extra=_lcsc("C9")),
+                 _fp("U6", 95, 20, sma, cy=5.5))
+    for edge in ({"overhang_mm": 0}, {"overhang_mm": -1.0}):
+        parts = _extraction(tmp_path, "C9", edge)
+        viols, facts = cbc.check(pcb, None, (), parts)
+        assert sorted(v["refs"][0] for v in viols
+                      if v["kind"] == "body_off_board") == ["U5", "U6"]
+        assert facts["drawn_edges"] == {}
+    assert "drawn_edges" not in cbc.check(pcb)[1]
+
+
+def test_a_parts_dir_or_drawing_it_cant_read_is_an_error(tmp_path):
+    import checklib
+    sma = _wrl(tmp_path / "sma.wrl", SMA)
+    pcb = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5, extra=_lcsc("C123")))
+    with pytest.raises(checklib.CheckError, match="parts dir not found"):
+        cbc.check(pcb, None, (), tmp_path / "nowhere")
+    parts = _extraction(tmp_path, "C123", {"overhang_mm": "far"})
+    with pytest.raises(checklib.CheckError, match="overhang_mm"):
+        cbc.check(pcb, None, (), parts)
+
+
+def test_cli_takes_parts(tmp_path):
+    sma = _wrl(tmp_path / "sma.wrl", SMA)
+    pcb = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5, extra=_lcsc("C123")))
+    parts = _extraction(tmp_path, "C123", {"overhang_mm": 7.0})
+    out = tmp_path / "r.json"
+    assert cbc.main(["--pcb", str(pcb), "--parts", str(parts),
+                     "--out", str(out)]) == 0
+    got = json.loads(out.read_text(encoding="utf-8"))
+    assert got["drawn_edges"] == {"U5": 7.0}
+    assert cbc.main(["--pcb", str(pcb), "--parts", str(tmp_path / "nowhere"),
+                     "--out", str(out)]) == 2
+
+
+# ------------------------------------------- raised parts (#1187)
+
+def _tht(pins) -> str:
+    return "".join(f'(pad "{i + 1}" thru_hole circle (at {x} {y}) (size 1.7 1.7)'
+                   ' (drill 1.0) (layers "*.Cu"))' for i, (x, y) in enumerate(pins))
+
+
+ROW = [(0, i * IN) for i in range(5)]                  # a 1x05 at 2.54
+NANO = [(x, y) for x in (0, 6 * IN) for _, y in ROW]   # two rows 15.24 apart
+SOCKET = [(-1.27, -4 * IN - 1.27, 0, 1.27, 1.27, 8.5)]   # model y is up
+# a module's PCB as KiCad draws it, on the board
+BOARD_PCB = [(-1.27, -4 * IN - 1.27, 0, 6 * IN + 1.27, 1.27, 1.6)]
+
+
+def _plugged(tmp_path, under, module=True):
+    """U1 on two PinSocket_1x05 strips J1 (x 40) and J2 (x 55.24); C1 stands
+    between them under the module."""
+    sock = _wrl(tmp_path / "sock.wrl", SOCKET)
+    mod = _wrl(tmp_path / "nano.wrl", BOARD_PCB) if module else None
+    cap = _wrl(tmp_path / "cap.wrl", under)
+    sname = "Connector_PinSocket_2.54mm:PinSocket_1x05_P2.54mm_Vertical"
+    return _board(
+        tmp_path,
+        _fp("J1", 40, 50, sock, pad=False, name=sname, extra=_tht(ROW)),
+        _fp("J2", 40 + 6 * IN, 50, sock, pad=False, name=sname, extra=_tht(ROW)),
+        _fp("U1", 40, 50, mod, pad=False, name="Module:Arduino_Nano",
+            extra=_tht(NANO)),
+        _fp("C1", 40 + 3 * IN, 50 + 2 * IN, cap))
+
+
+def test_planted_tall_part_under_a_module_on_sockets_fails(tmp_path):
+    # a 12 mm can under a module whose PCB stands 8.5 + 2.54 mm up
+    pcb = _plugged(tmp_path, [(-3, -3, 0, 3, 3, 12)])
+    kinds, viols, facts = _kinds(pcb)
+    v = next(x for x in viols if x["kind"] == "body_under_module")
+    assert v["severity"] == "error" and set(v["refs"]) == {"U1", "C1"}
+    assert v["overlap"]["z"][0] == pytest.approx(11.04, abs=0.25)
+    assert facts["raised"]["U1"]["standoff_mm"] == pytest.approx(11.04, abs=0.01)
+    assert facts["raised"]["U1"]["sockets"] == ["J1", "J2"]
+    assert "body_clash" not in kinds          # the module and its sockets
+
+
+def test_low_part_under_a_module_on_sockets_passes(tmp_path):
+    # 5 mm fits under the 11 mm gap; drawn at the board, it would have hit
+    pcb = _plugged(tmp_path, [(-3, -3, 0, 3, 3, 5)])
+    kinds, _, facts = _kinds(pcb)
+    assert "body_under_module" not in kinds and "body_clash" not in kinds
+    assert facts["raised"]["U1"]["lift_mm"] == pytest.approx(11.04, abs=0.45)
+
+
+def test_a_module_with_no_model_on_sockets_is_its_underside(tmp_path):
+    pcb = _plugged(tmp_path, [(-3, -3, 0, 3, 3, 12)], module=False)
+    kinds, _, facts = _kinds(pcb)
+    assert "body_under_module" in kinds
+    assert "U1" not in facts["not_judged"]
+    assert facts["raised"]["U1"]["drawn"].startswith("its courtyard")
+    low = _plugged(tmp_path, [(-3, -3, 0, 3, 3, 5)], module=False)
+    assert "body_under_module" not in _kinds(low)[0]
+
+
+def test_a_stated_standoff_lifts_a_module_with_no_sockets(tmp_path):
+    mod = _wrl(tmp_path / "nano.wrl", BOARD_PCB)
+    cap = _wrl(tmp_path / "cap.wrl", [(-3, -3, 0, 3, 3, 5)])
+    pcb = _board(tmp_path,
+                 _fp("U1", 40, 50, mod, pad=False, name="Module:Arduino_Nano",
+                     extra=_tht(NANO)),
+                 _fp("C1", 40 + 3 * IN, 50 + 2 * IN, cap))
+    kinds, _, facts = _kinds(pcb)
+    assert "body_clash" in kinds               # drawn flat, as the design says
+    assert facts["standoff_unstated"] == ["U1"]
+    cons = {"mechanical": {"module_standoff": [
+        {"refs": ["U1"], "height_mm": 8.0, "why": "on 8 mm spacers"}]}}
+    kinds, _, facts = _kinds(pcb, cons)
+    assert "body_clash" not in kinds and "body_under_module" not in kinds
+    assert facts["raised"]["U1"]["standoff_mm"] == 8.0
+    flat = {"mechanical": {"module_standoff": [
+        {"refs": ["U1"], "height_mm": 0, "why": "soldered flat"}]}}
+    kinds, _, facts = _kinds(pcb, flat)
+    assert "body_clash" in kinds and "standoff_unstated" not in facts
+    import checklib
+    with pytest.raises(checklib.CheckError, match="module_standoff"):
+        cbc.check(pcb, {"mechanical": {"module_standoff": [
+            {"refs": ["U1"], "height_mm": 8.0}]}})
+
+
+def test_a_plug_in_module_with_no_model_and_no_height_is_not_judged(tmp_path):
+    pcb = _board(tmp_path, _fp("U1", 40, 50, None, pad=False,
+                               name="Module:Arduino_Nano", extra=_tht(NANO)))
+    _, _, facts = _kinds(pcb)
+    assert "U1" in facts["not_judged"] and "raised" not in facts
+
+
+DIP8 = [(x, y * IN) for x in (0, 3 * IN) for y in range(4)]
+CHIP = [(0.6, -8.6, 0.5, 7.0, 1.0, 3.8)]     # a bare DIP-8 body, on the board
+DIP_NAME = "Package_DIP:DIP-8_W7.62mm_Socket"
+
+
+def test_planted_overhang_meets_a_socketed_chip_fails(tmp_path):
+    # a ledge at 5-7 mm over the chip: clear of the bare chip KiCad draws,
+    # into the chip as it sits in its 4.19 mm socket
+    chip = _wrl(tmp_path / "DIP-8_W7.62mm.wrl", CHIP)
+    ledge = _wrl(tmp_path / "ledge.wrl", [(-3, -3, 0, 3, 3, 7), (-12, -3, 5, -3, 3, 7)])
+    pcb = _board(tmp_path, _fp("U1", 40, 50, chip, pad=False, name=DIP_NAME,
+                               extra=_tht(DIP8)),
+                 _fp("J1", 40 + 3 * IN + 8, 50 + 1.5 * IN, ledge))
+    kinds, viols, facts = _kinds(pcb)
+    assert "body_clash" in kinds
+    assert facts["raised_dips"]["U1"]["lift_mm"] == pytest.approx(4.19 - 0.5, abs=0.45)
+    assert facts["raised_dips"]["U1"]["socket"].startswith("drawn")
+
+
+def test_overhang_clear_of_a_socketed_chip_passes(tmp_path):
+    chip = _wrl(tmp_path / "DIP-8_W7.62mm.wrl", CHIP)
+    ledge = _wrl(tmp_path / "ledge.wrl", [(-3, -3, 0, 3, 3, 10), (-12, -3, 8.5, -3, 3, 10)])
+    pcb = _board(tmp_path, _fp("U1", 40, 50, chip, pad=False, name=DIP_NAME,
+                               extra=_tht(DIP8)),
+                 _fp("J1", 40 + 3 * IN + 8, 50 + 1.5 * IN, ledge))
+    assert "body_clash" not in _kinds(pcb)[0]
+
+
+def test_a_socket_model_alone_is_not_judged_for_its_chip(tmp_path):
+    sock = _wrl(tmp_path / "DIP-8_W7.62mm_Socket.wrl",
+                [(-1.27, -3 * IN - 1.27, 0, 3 * IN + 1.27, 1.27, 4.2)])
+    pcb = _board(tmp_path, _fp("U1", 40, 50, sock, pad=False, name=DIP_NAME,
+                               extra=_tht(DIP8)))
+    _, _, facts = _kinds(pcb)
+    assert "U1" in facts["not_judged"] and "chip" in facts["not_judged_why"]["U1"]
+    assert facts["bodies"] == 1                 # the socket itself is judged
+
+
+def test_footprints_sharing_ref_star_star_are_each_their_own_body(tmp_path):
+    """bedlift rev_b: four logos all REF** were each measured against one
+    REF** courtyard, 20 to 87 mm away. Each keeps its body, keyed REF**#n,
+    and none is held to a courtyard it can't be told is its own."""
+    post = _wrl(tmp_path / "post.wrl", POST)
+    pcb = _board(tmp_path, _fp("REF**", 20, 20, post, cy=4),
+                 _fp("REF**", 80, 80, post, cy=4))
+    kinds, _, facts = _kinds(pcb)
+    assert "body_past_courtyard" not in kinds and facts["bodies"] == 2
+
+
+def test_planted_two_ref_star_star_bodies_overlapping_still_clash(tmp_path):
+    post = _wrl(tmp_path / "post.wrl", POST)
+    pcb = _board(tmp_path, _fp("REF**", 50, 50, post, cy=4),
+                 _fp("REF**", 53, 50, post, cy=4))
+    kinds, viols, _ = _kinds(pcb)
+    v = next(x for x in viols if x["kind"] == "body_clash")
+    assert v["refs"] == ["REF**#1", "REF**#2"]

@@ -39,10 +39,14 @@ import fnmatch
 import json
 import os
 import re
+import signal
 import subprocess
+import threading
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import loadlib
 from checklib import CheckError
 
 WORKER = Path(__file__).resolve().parent / "route_swig.py"
@@ -52,12 +56,52 @@ FR_BASE_FLAGS = ["--gui.enabled=false", "-mt", "1", "-is", "sequential",
                  "-da", "--logging.file.enabled=false"]
 
 # Freerouting 2.2.4 hangs when a routed trace lies along a fixed wire
-# (BasicBoard.normalize_traces never ends; #477, #657, #665). This folder holds
-# that one class with the loop bounded, ahead of the jar on the classpath; its
-# README says how it was built. A later jar gets no overlay: 2.5.0 has its own cap.
+# (BasicBoard.normalize_traces never ends; #477, #657, #665), and its CLI can
+# miss the end of a timed-out job and hang with no SES (#1565). This folder
+# holds those two classes patched (BasicBoard, Freerouting), ahead of the jar
+# on the classpath; its README says how they were built. A later jar gets no
+# overlay: 2.5.0 has its own cap and the CLI fix.
 FR_OVERLAY = Path(__file__).resolve().parent / "freerouting_2_2_4"
 FR_OVERLAY_JAR = "freerouting-2.2.4.jar"
 FR_MAIN_CLASS = "app.freerouting.Freerouting"
+
+# Freerouting's JVM heap (#897). With no -Xmx Java takes a quarter of the
+# machine's RAM, so several routes at once outgrow a shared machine and get
+# killed for memory. The cap is a share of the job's own memory budget
+# (loadlib.memory_budget_mb: the tightest cgroup limit, else RAM), kept
+# between a floor a small board needs and a ceiling no board here has needed.
+# HWDE_FR_HEAP_MB sets it outright; 0 leaves Java's default. A JVM that runs
+# out exits at once (ExitOnOutOfMemoryError) instead of thrashing in GC, and
+# run_freerouting reports it as "oom".
+# Why the ceiling is 1536 and not 4096: the JVM fills whatever -Xmx allows
+# before a full GC, so the cap, not the board, sets its size. On a 6-layer
+# two-BGA bench (2026-11-15) the heap reached 2783 MB, a full GC left 157 MB
+# live, and the job's tree peaked at 4.3 GB, past heavy's 4500 MB job
+# reservation once Xvfb and python are added; memguard killed three such runs.
+# 1536 is ~10x that live set; full GCs come every few minutes at ~0.5 s each.
+FR_HEAP_SHARE = 0.5     # the rest is the JVM's own overhead and our process
+FR_HEAP_MIN_MB = 512
+FR_HEAP_MAX_MB = 1536
+FR_OOM_EXIT = "-XX:+ExitOnOutOfMemoryError"
+_OOM_RE = re.compile(r"java\.lang\.OutOfMemoryError")
+
+
+def fr_heap_mb(budget_mb: int | None = None) -> int | None:
+    """Freerouting's -Xmx in MB, or None for no cap (see FR_HEAP_SHARE)."""
+    env = os.environ.get("HWDE_FR_HEAP_MB", "").strip()
+    if env:
+        try:
+            mb = int(env)
+        except ValueError:
+            raise CheckError(f"HWDE_FR_HEAP_MB={env!r} is not a whole number "
+                             "of MB (0 = no cap)") from None
+        return mb if mb > 0 else None
+    if budget_mb is None:
+        budget_mb = loadlib.memory_budget_mb()
+    if budget_mb is None:
+        return FR_HEAP_MAX_MB
+    return int(max(FR_HEAP_MIN_MB,
+                   min(FR_HEAP_MAX_MB, budget_mb * FR_HEAP_SHARE)))
 
 # Escalation ladder for route_auto: each rung re-runs Freerouting on the same
 # DSN with more effort. mp = max passes; oit = optimizer improvement threshold
@@ -73,11 +117,14 @@ DEFAULT_LADDER = [
 # ("...score of 997.76."), which `[\d.]+` swallows -> float("997.76.") ValueError.
 # The bug fired ONLY on success, because the suffix otherwise terminated the match
 # at the space. Found on bb-buck P6 (route probe, completion 1.00).
+# With clearance violations the suffix is "(N unrouted and M violations)";
+# missing that form reported 250 unrouted as completion 1.0.
 _PASS_RE = re.compile(
-    r"Auto-router pass #(\d+).*?score of (\d+(?:\.\d+)?)(?: \((\d+) unrouted\))?")
+    r"Auto-router pass #(\d+).*?score of (\d+(?:\.\d+)?)(?: \((\d+) unrouted(?: and \d+ violations?)?\))?")
 _SESSION_RE = re.compile(
-    r"Auto-router session completed: started with (\d+) unrouted nets"
-    r".*?final score: (\d+(?:\.\d+)?)(?: \((\d+) unrouted\))?")
+    r"Auto-router session completed( with timeout)?: started with (\d+) "
+    r"unrouted nets"
+    r".*?final score: (\d+(?:\.\d+)?)(?: \((\d+) unrouted(?: and \d+ violations?)?\))?")
 
 
 WORK_MARKER = ".aiee_route_work"
@@ -130,14 +177,16 @@ def run_worker(bundled_python: Path, job: dict, stage: Path,
     job["result"] = str(result_file)
     job_file.write_text(json.dumps(job), encoding="utf-8")
     try:
-        cp = subprocess.run(
+        # `timeout` stretches on a busy machine, never for a wedged call (#970)
+        cp = loadlib.run(
             [str(bundled_python), str(worker or WORKER), str(job_file)],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise CheckError(
             f"{(worker or WORKER).stem} {job.get('verb')} timed out after "
-            f"{timeout}s (wedged SWIG/wx call - board untouched)") from exc
+            f"{exc.timeout:.0f}s (limit {timeout}s; wedged SWIG/wx call - "
+            "board untouched)") from exc
     if not result_file.is_file():
         tail = (cp.stderr or cp.stdout or "").strip()[-300:]
         raise CheckError(
@@ -151,14 +200,31 @@ def run_worker(bundled_python: Path, job: dict, stage: Path,
     return result
 
 
+def fr_job_timeout(timeout_s: float) -> int:
+    """Freerouting's own stop, ahead of run_freerouting's hard kill: at
+    --router.job_timeout it ends the session ("session completed with
+    timeout") and writes the SES so far, where the kill leaves no SES at
+    all (an escaped 6-layer BGA bench: every rung killed at 600 s while
+    still improving). Stock 2.2.4's CLI wrote it only if it saw the job's
+    brief COMPLETED state before the timeout monitor turned it TIMED_OUT,
+    and about 1 run in 4 hung with no SES (#1565); the overlay's
+    Freerouting.class writes it on TIMED_OUT too, and run_freerouting
+    kills a CLI that stays up after a whole session is written. A tenth
+    of the cap, at least 20 s, is left for the SES write."""
+    return max(10, int(timeout_s - max(20, timeout_s / 10)))
+
+
 def build_fr_cmd(java: Path, jar: Path, dsn: Path, ses: Path,
-                 rung: dict | None = None) -> list[str]:
+                 rung: dict | None = None,
+                 job_timeout_s: int | None = None) -> list[str]:
     rung = rung or {}
     if jar.name == FR_OVERLAY_JAR:
         launch = ["-cp", os.pathsep.join((str(FR_OVERLAY), str(jar))), FR_MAIN_CLASS]
     else:
         launch = ["-jar", str(jar)]
-    cmd = [str(java)] + launch + FR_BASE_FLAGS
+    heap = fr_heap_mb()
+    jvm = ([f"-Xmx{heap}m"] if heap else []) + [FR_OOM_EXIT]
+    cmd = [str(java)] + jvm + launch + FR_BASE_FLAGS
     cmd += ["-mp", str(rung.get("mp", 20))]
     if rung.get("oit") is not None:
         cmd += ["-oit", str(rung["oit"])]
@@ -166,6 +232,9 @@ def build_fr_cmd(java: Path, jar: Path, dsn: Path, ses: Path,
         cmd += ["-us", str(rung["us"])]
     if rung.get("inc"):
         cmd += ["-inc", str(rung["inc"])]
+    if job_timeout_s:
+        h, rest = divmod(int(job_timeout_s), 3600)
+        cmd += [f"--router.job_timeout={h:02d}:{rest // 60:02d}:{rest % 60:02d}"]
     cmd += ["-de", str(dsn), "-do", str(ses)]
     return cmd
 
@@ -180,9 +249,37 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
     produced no output (and no growth of the .ses) for that long. A 4-layer
     board takes ~5 min per pass, so a run that keeps logging passes is let be
     until the hard cap; a silent wedged JVM ends after `stall_s`."""
-    import threading
+    cmd = cmd or build_fr_cmd(java, jar, dsn, ses, rung,
+                              job_timeout_s=fr_job_timeout(timeout))
+    # A SIGTERM to the caller (a bench's own timeout) would end Python
+    # without _run_fr's finally and leave the JVM running until its own
+    # job timeout (#1557): raise instead, so the finally kills it. SIGINT
+    # already raises KeyboardInterrupt. The JVM stays in the caller's
+    # process group, so a killpg on route_auto still reaches it.
+    old_term = _NO_HANDLER
+    if threading.current_thread() is threading.main_thread():
+        old_term = signal.signal(signal.SIGTERM, _exit_on_term)
+    try:
+        return _run_fr(cmd, dsn, ses, timeout, stall_s, log_file)
+    finally:
+        if old_term is not _NO_HANDLER:
+            signal.signal(signal.SIGTERM,
+                          signal.SIG_DFL if old_term is None else old_term)
+
+
+_NO_HANDLER = object()
+
+
+def _exit_on_term(signum, _frame):
+    # Ignore a second SIGTERM while _run_fr's finally kills the JVM;
+    # run_freerouting's finally puts the old handler back.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
+            stall_s: int, log_file: Path | None) -> dict:
     import time
-    cmd = cmd or build_fr_cmd(java, jar, dsn, ses, rung)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, cwd=str(dsn.parent))
     chunks: list[bytes] = []
@@ -197,6 +294,8 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
     t.start()
     start = time.monotonic()
     ses_size = -1
+    ses_seen = start
+    job_s = _cmd_job_timeout(cmd)
     timed_out = False
     kill_reason = None
     try:
@@ -209,7 +308,17 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
                 sz = -1
             if sz != ses_size:
                 ses_size = sz
+                ses_seen = now
                 last[0] = max(last[0], now)
+            if (job_s is not None and sz > 0 and now - start > job_s
+                    and now - ses_seen > FR_SES_GRACE_S
+                    and _ses_complete(ses)):
+                # Past Freerouting's job timeout with a whole session
+                # written and untouched since: the job is over but the CLI
+                # did not exit (#1565). Keep the session.
+                kill_reason = "after_session"
+                proc.kill()
+                break
             if now - start > timeout:
                 kill_reason = "hard"
             elif now - last[0] > stall_s:
@@ -229,10 +338,43 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
     if log_file is not None:
         log_file.write_text(out, encoding="utf-8")
     facts = parse_fr_log(out)
+    heap = next((a[4:-1] for a in cmd if a.startswith("-Xmx")), None)
+    facts["oom"] = (not timed_out and rc != 0
+                    and bool(_OOM_RE.search(out)))
+    facts["heap_mb"] = int(heap) if heap and heap.isdigit() else None
     facts.update({"rc": rc, "timed_out": timed_out,
                   "ses_written": ses.is_file(), "cmd": cmd,
                   "kill_reason": kill_reason})
     return facts
+
+
+FR_SES_GRACE_S = 10
+
+
+def _cmd_job_timeout(cmd: list[str]) -> int | None:
+    """Seconds of the --router.job_timeout=HH:MM:SS in cmd, else None."""
+    for a in cmd:
+        m = re.fullmatch(r"--router\.job_timeout=(\d+):(\d+):(\d+)", a)
+        if m:
+            h, mi, se = map(int, m.groups())
+            return h * 3600 + mi * 60 + se
+    return None
+
+
+def _ses_complete(ses: Path) -> bool:
+    """The session file is a whole s-expression: it starts with "(" and
+    its parens balance (quoted text aside), so the write has finished."""
+    try:
+        text = ses.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    text = text.strip()
+    if not text.startswith("("):
+        return False
+    try:
+        return _sexp_end(text, 0) == len(text)
+    except CheckError:
+        return False
 
 
 def parse_fr_log(text: str) -> dict:
@@ -245,16 +387,17 @@ def parse_fr_log(text: str) -> dict:
     started = None
     score = None
     if session:
-        started = int(session.group(1))
-        score = float(session.group(2))
-        unrouted = int(session.group(3)) if session.group(3) else None
+        started = int(session.group(2))
+        score = float(session.group(3))
+        unrouted = int(session.group(4)) if session.group(4) else None
     if unrouted is None and passes:
         unrouted = passes[-1]["unrouted"]
     if unrouted is None and session:
         unrouted = 0  # session completed, no pass lines captured
     return {"passes": passes, "unrouted": unrouted,
             "started_unrouted": started, "final_score": score,
-            "session_completed": bool(session)}
+            "session_completed": bool(session),
+            "job_timeout_hit": bool(session and session.group(1))}
 
 
 def completion_fraction(facts: dict) -> float | None:
@@ -356,14 +499,351 @@ def dsn_apply_net_rules(dsn_text: str, widths: dict[str, float],
     return "".join(out), moved
 
 
+# one token of a .kicad_dru as KiCad's DSN lexer reads it: a line whose first
+# non-blank character is '#' is a comment, a "..." string takes backslash
+# escapes and ends at the end of its line if left open, and a paren inside a
+# string is text
+_DRU_TOKEN_RE = re.compile(
+    r'(?P<comment>^[ \t\r\f\v]*#[^\n]*)'
+    r'|(?P<str>"(?:[^"\\\n]|\\.)*"?)'
+    r'|(?P<open>\()|(?P<close>\))'
+    r'|(?P<text>[^()"\n]+|\n)', re.M)
+
+
+def dru_forms(dru_text: str) -> list[str]:
+    """The top-level (...) forms of a .kicad_dru in file order, each as its
+    own text with its comment lines dropped (#1163). Parens are balanced as
+    KiCad reads them, so a rule may close anywhere: on a line of its own in
+    column 0 (as rules_gen writes), indented, or at the end of a one-line
+    rule (as KiCad's own help and eda_io write). A form left open runs to the
+    end of the file; a stray ')' outside any form is dropped."""
+    forms: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for m in _DRU_TOKEN_RE.finditer(dru_text or ""):
+        kind, tok = m.lastgroup, m.group()
+        if kind == "comment":
+            continue
+        if kind == "open":
+            depth += 1
+        elif kind == "close":
+            if not depth:
+                continue
+            depth -= 1
+        if depth or kind == "close":
+            buf.append(tok)
+            if not depth:
+                forms.append("".join(buf))
+                buf = []
+    if buf:
+        forms.append("".join(buf))
+    return forms
+
+
+# KiCad 10 reads each (min/opt/max ...) value of a rule through its
+# expression evaluator, and one value it rejects is a parse error that drops
+# the WHOLE .kicad_dru while kicad-cli says nothing (#1273). What follows was
+# read from its drc_rule_parser.cpp and measured on 10.0.6: a length takes mm,
+# mil or in, spelled exactly so (a blank before the unit is fine); 20mil and
+# 0.02in hold at 0.508 mm, and 0.5, 500um, 0.05cm, 0.5MM, 20mils, 1e-2mm and
+# .5mm each void the file.
+DRU_LENGTH_UNITS = {"mm": 1.0, "mil": 0.0254, "in": 25.4}
+# every unit it reads, by kind: an angle and two delays besides the lengths
+DRU_UNIT_KINDS = {"mm": "length", "mil": "length", "in": "length",
+                  "deg": "angle", "fs": "time", "ps": "time"}
+# the constraint types whose values it reads that way; assertion, disallow,
+# zone_connection and min_resolved_spokes are written in other forms
+DRU_VALUE_TYPES = frozenset((
+    "annular_width", "bridged_mask", "clearance", "connection_width",
+    "courtyard_clearance", "creepage", "diff_pair_gap", "diff_pair_uncoupled",
+    "edge_clearance", "hole_clearance", "hole_size", "hole_to_hole", "length",
+    "physical_clearance", "physical_hole_clearance", "silk_clearance", "skew",
+    "solder_mask_expansion", "solder_mask_sliver", "solder_paste_abs_margin",
+    "solder_paste_rel_margin", "text_height", "text_thickness",
+    "thermal_relief_gap", "thermal_spoke_width", "track_angle",
+    "track_segment_length", "track_width", "via_count", "via_dangling",
+    "via_diameter"))
+# old type names it still takes, as the type each stands for
+DRU_TYPE_ALIASES = {"hole": "hole_size",
+                    "mechanical_clearance": "physical_clearance",
+                    "mechanical_hole_clearance": "physical_hole_clearance"}
+# types whose values are plain numbers: a unit on one voids the file, and a
+# bare number is fine (on every other type a bare number voids it)
+DRU_UNITLESS_TYPES = frozenset(("bridged_mask", "track_angle", "via_count",
+                                "via_dangling"))
+# the only types a delay (fs, ps) may be given for
+DRU_TIME_TYPES = frozenset(("length", "skew"))
+# the kind of a value is the kind of its last unit, an angle or no unit at
+# all reading as unitless; each value of a clause must be of the kind of the
+# one before it (#1309)
+_DRU_KIND_NAMES = {"length": "a length", "time": "a delay",
+                   "unitless": "a unitless value"}
+# a value's own tokens: a number (a comma reads as a point), a word, an
+# operator or paren, a run of blanks, or any other character; ASCII only, as
+# KiCad's evaluator reads no other digit or letter
+_DRU_EXPR_RE = re.compile(
+    r"(?P<num>\d+(?:[.,]\d*)?)|(?P<word>[^\W\d]\w*)|(?P<op>[-+*/()])"
+    r"|(?P<blank> +)|(?P<other>.)", re.S | re.ASCII)
+# the first token of a list: its keyword, bare or quoted. A bare one stops at
+# a form feed or vertical tab too, leaving it in the value to be flagged:
+# KiCad's lexer reads neither as a blank, so (min\f0.1mm) voids the file
+_DRU_HEAD_RE = re.compile(
+    r'[ \t\r\n]*(?:"(?:[^"\\\n]|\\.)*"?|[^ \t\r\n\f\v()"]+)')
+
+
+class DruList(list):
+    """One (...) of a form read by dru_tree: its items, and as .raw the text
+    between its parens as written (#1273)."""
+    __slots__ = ("raw",)
+
+    def __init__(self, raw: str = ""):
+        super().__init__()
+        self.raw = raw
+
+
+def dru_tree(form: str) -> list:
+    """One form of dru_forms as nested lists, read with the same lexer: a
+    (...) is a DruList, a "..." string one atom without its quotes and
+    escapes, and other text splits at blanks. A list left open closes at
+    the end of the form (#1273)."""
+    form = form or ""
+    stack: list[tuple[DruList, int]] = [(DruList(), 0)]
+    for m in _DRU_TOKEN_RE.finditer(form):
+        kind, tok = m.lastgroup, m.group()
+        if kind == "open":
+            stack.append((DruList(), m.end()))
+        elif kind == "close" and len(stack) > 1:
+            done, start = stack.pop()
+            done.raw = form[start:m.start()]
+            stack[-1][0].append(done)
+        elif kind == "str":
+            body = tok[1:-1] if len(tok) > 1 and tok.endswith('"') else tok[1:]
+            stack[-1][0].append(re.sub(r"\\(.)", r"\1", body))
+        elif kind == "text":
+            stack[-1][0].extend(tok.split())
+    while len(stack) > 1:
+        done, start = stack.pop()
+        done.raw = form[start:]
+        stack[-1][0].append(done)
+    return next((x for x in stack[0][0] if isinstance(x, list)), DruList())
+
+
+def dru_rule_constraints(form: str) -> tuple[str, list] | None:
+    """A (rule NAME ...) form -> (NAME, [(TYPE, [(KEY, VALUE), ...])]): one
+    entry per (constraint TYPE ...) clause in file order, an old type name
+    read as the one it stands for (hole is hole_size), and each (min|opt|max
+    VALUE) of the clause in its own order with VALUE as written, blanks
+    inside it kept. KiCad holds every clause of a rule and checks min and
+    max wherever they sit beside opt (#1273). None for a form that is not a
+    rule."""
+    tree = dru_tree(form)
+    if not tree or tree[0] != "rule":
+        return None
+    name = tree[1] if len(tree) > 1 and isinstance(tree[1], str) else ""
+    out = []
+    for node in tree[2:]:
+        if not (isinstance(node, list) and len(node) > 1
+                and node[0] == "constraint" and isinstance(node[1], str)):
+            continue
+        vals = []
+        for sub in node[2:]:
+            if isinstance(sub, DruList) and sub and sub[0] in ("min", "opt",
+                                                               "max"):
+                head = _DRU_HEAD_RE.match(sub.raw)
+                rest = sub.raw[head.end():] if head else sub.raw
+                vals.append((sub[0], rest.strip(" \t\r\n")))
+        out.append((DRU_TYPE_ALIASES.get(node[1], node[1]), vals))
+    return name, out
+
+
+def _dru_wrapped(toks: list) -> bool:
+    """Whether a value's tokens are one (...) from first to last."""
+    depth = 0
+    for i, tok in enumerate(toks):
+        if tok == ("op", "("):
+            depth += 1
+        elif tok == ("op", ")"):
+            depth -= 1
+            if depth <= 0:
+                return depth == 0 and i == len(toks) - 1
+    return False
+
+
+def _dru_expr_error(toks: list) -> str | None:
+    """Why KiCad 10's evaluator cannot parse a value made of numbers and
+    + - * / ( ), each number's unit taken off: a sign may stand before any
+    number or '(', and every other operator goes between two values. None
+    for one it parses (#1309)."""
+    depth, want_value = 0, True
+    for kind, tok in toks:
+        if want_value:
+            if kind == "num":
+                want_value = False
+            elif tok == "(":
+                depth += 1
+            elif tok not in ("+", "-"):
+                return f"has {tok!r} where a number goes"
+        elif kind == "num" or tok == "(":
+            return "has two values with no operator between them"
+        elif tok == ")":
+            if not depth:
+                return "has a ')' with no '(' before it"
+            depth -= 1
+        else:
+            want_value = True
+    if not toks:
+        return "has no value"
+    if want_value:
+        return f"ends in {toks[-1][1]!r}"
+    if depth:
+        return "has a '(' that is not closed"
+    return None
+
+
+def _dru_scan(value: str | None, ctype: str) -> tuple:
+    """One value of a `ctype` constraint as KiCad 10's rule parser reads it
+    -> (mm, kind, why): mm for a plain length (20mil, -0.1mm, (0.2 mm)); its
+    kind, the kind of its last unit (length or time), an angle or no unit at
+    all reading as unitless, as 1mm + 1deg does; and why KiCad rejects it.
+    kind is None for a value it rejects and where this reader cannot follow
+    the value (a string, a name, a character it does not know), and it then
+    gives no verdict (#1273, #1309)."""
+    text = (value or "").strip(" \t\r\n")
+    if not text:
+        return None, None, "has no value"
+    if '"' in text or "'" in text:
+        return None, None, None
+    if re.search(r"[\f\v]", text):
+        return None, None, ("has a form feed or vertical tab, which KiCad "
+                            "does not read as a blank")
+    if re.search(r"[\t\n\r]", text):
+        return None, None, ("has a tab or line break inside, which KiCad's "
+                            "evaluator rejects")
+    if re.search(r"(?<!\w)\.\d", text):
+        return None, None, ("has a number with no digit before its point "
+                            "(write 0.5, not .5)")
+    toks = [(m.lastgroup, m.group()) for m in _DRU_EXPR_RE.finditer(text)
+            if m.lastgroup != "blank"]
+    unitless = ctype in DRU_UNITLESS_TYPES
+    kind, unit, follow = "unitless", None, True
+    for i, (cls, tok) in enumerate(toks):
+        before = toks[i - 1] if i else ("", "")
+        if cls == "other":
+            follow = False
+        elif cls != "word":
+            continue
+        elif before[0] == "num":
+            if re.match(r"[eE](\d|$)", tok):
+                return None, None, "has an exponent, which KiCad does not read"
+            if unitless:
+                return None, None, (f"has unit {tok!r}, but {ctype} takes a "
+                                    "plain number")
+            if tok not in DRU_UNIT_KINDS:
+                return None, None, (f"has unit {tok!r}, which KiCad does not "
+                                    "read (mm, mil, in)")
+            kind, unit = DRU_UNIT_KINDS[tok], tok
+            if kind == "angle":
+                kind = "unitless"
+        elif tok in DRU_UNIT_KINDS and not unitless:
+            # KiCad reads a unit only as part of the number before it
+            if not i:
+                return None, None, (f"has unit {tok!r} with no number before "
+                                    "it, which KiCad does not read")
+            return None, None, (f"has unit {tok!r} after {before[1]!r}, which "
+                                "KiCad reads only right after a number")
+        else:
+            follow = False
+    if not follow:
+        return None, None, None
+    why = _dru_expr_error([t for t in toks if t[0] != "word"])
+    if why:
+        return None, None, why
+    core = toks
+    while core:
+        if core[0] == ("op", "+"):
+            core = core[1:]
+        elif _dru_wrapped(core):
+            core = core[1:-1]
+        else:
+            break
+    if not core:
+        return None, None, None
+    if len(core) == 1 and core[0][0] == "num" and not unitless:
+        return None, None, "has no unit"
+    if kind == "time" and ctype not in DRU_TIME_TYPES:
+        return None, None, (f"is a delay (its last unit is {unit!r}), which "
+                            "KiCad takes only for length and skew")
+    mm = None
+    body = core[1:] if core[0] == ("op", "-") else core
+    if (len(body) == 2 and body[0][0] == "num"
+            and body[1][1] in DRU_LENGTH_UNITS):
+        mm = float(body[0][1].replace(",", ".")) * DRU_LENGTH_UNITS[body[1][1]]
+        mm = -mm if body is not core else mm
+    return mm, kind, None
+
+
+def dru_value(value: str | None, constraint: str) -> tuple:
+    """One (min/opt/max ...) value of a constraint as KiCad 10 reads it ->
+    (mm, None) for a plain length, 20mil read as 0.508; (None, None) for one
+    it reads that is not a plain length (a count, an angle, a delay, a sum)
+    or that this reader cannot follow; (None, why) for one it rejects, which
+    voids the whole file (#1273). An old type name reads as the one it stands
+    for; a type whose values are not read this way gives (None, None)."""
+    ctype = DRU_TYPE_ALIASES.get(constraint, constraint)
+    if ctype not in DRU_VALUE_TYPES:
+        return None, None
+    mm, _, why = _dru_scan(value, ctype)
+    return mm, why
+
+
+def dru_unit_errors(dru_text: str) -> list[str]:
+    """Each value in a .kicad_dru that KiCad 10's rule parser rejects, as
+    'rule "NAME": (TYPE (KEY VALUE)) why': a unit it does not read, or one
+    not right after a number; a bare number where a unit is due; a unit on
+    a count; a sum it cannot parse; a delay where only a length goes; a
+    value of another kind than the one before it in its clause (a value is
+    of the kind of its last unit, deg or none reading as unitless, so -1
+    after 0.1mm is one). One is enough for KiCad to drop the whole file: DRC
+    then holds none of its rules, kicad-cli says nothing, and the board
+    falls back to its netclass, zone and board-setup values (#1273, #1309).
+    [] for a file whose values KiCad reads. Other parse errors (a misspelled
+    keyword, a bad condition, a type given twice) are not looked for
+    here."""
+    out = []
+    for form in dru_forms(dru_text):
+        rule = dru_rule_constraints(form)
+        for ctype, vals in rule[1] if rule else ():
+            if ctype not in DRU_VALUE_TYPES:
+                continue
+            last = None
+            for key, value in vals:
+                _, kind, why = _dru_scan(value, ctype)
+                if not why and kind and last and kind != last:
+                    why = (f"is {_DRU_KIND_NAMES[kind]} after "
+                           f"{_DRU_KIND_NAMES[last]}, and KiCad takes one "
+                           "kind per constraint (a value reads as its last "
+                           "unit; deg or none is unitless)")
+                if not why:
+                    last = kind
+                if why:
+                    shown = value.translate({9: "\\t", 10: "\\n", 11: "\\v",
+                                             12: "\\f", 13: "\\r"})
+                    out.append(f'rule "{rule[0]}": ({ctype} ({key}'
+                               f'{" " + shown if shown else ""})) {why}')
+    return out
+
+
 def dru_barriers(dru_text: str) -> list[dict]:
     """rules_gen's aiee_iso_<barrier>_* rules as [{a: [globs], b: [globs],
     clearance_mm}], one per pair of domains, at the larger of its outer and
     inner rules: the DSN holds a pair's clearance for every layer. A part's own
     pad exception isn't a barrier, so it isn't read."""
     pairs: dict[tuple, float] = {}
-    for m in re.finditer(r'\(rule\s+"aiee_iso_[^"]*"(.*?)\n\)', dru_text or "", re.S):
-        body = m.group(1)
+    for body in dru_forms(dru_text):
+        # each rule as its own balanced form (#1564), so one closed inline
+        # doesn't run on into the next
+        if not re.match(r'\(\s*rule\s+"aiee_iso_', body):
+            continue
         if "memberOfFootprint" in body:
             continue
         mm = re.search(r"\(constraint\s+clearance\s+\(min\s+([\d.]+)\s*mm\)\)", body)
@@ -515,6 +995,422 @@ def dsn_apply_layer_widths(dsn_text: str,
     return "".join(out), done
 
 
+# ------------------------------------------------ DRU layer bans (#1140)
+
+# The via kinds (route_finish's through via, hdilib.Span.kind) each item a
+# `disallow` constraint names keeps out: `via` and `hole` are every via,
+# each of KiCad 10's through_via, micro_via, blind_via and buried_via its
+# own kind (drc_rule_parser.cpp: DRC_DISALLOW_BLIND_VIAS and _BURIED_VIAS
+# are separate flags).
+_ALL_VIAS = frozenset({"through", "micro", "blind", "buried"})
+_VIA_KINDS = {"via": _ALL_VIAS, "hole": _ALL_VIAS,
+              "through_via": frozenset({"through"}),
+              "micro_via": frozenset({"micro"}),
+              "blind_via": frozenset({"blind"}),
+              "buried_via": frozenset({"buried"})}
+# KiCad's canonical layer names besides the copper ones (LSET::Name), for a
+# rule's `(layer ...)` that names a layer no route is on.
+_KICAD_LAYERS = tuple(
+    [f"In{i}.Cu" for i in range(1, 31)] + ["F.Cu", "B.Cu"]
+    + [f"{s}.{k}" for k in ("Adhes", "Paste", "SilkS", "Mask", "CrtYd", "Fab")
+       for s in "FB"]
+    + ["Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User", "Edge.Cuts",
+       "Margin", "Rescue"] + [f"User.{i}" for i in range(1, 46)])
+_DNF_CAP = 256          # alternatives one condition may expand to, or
+#                         its token count when that is more: an || chain
+#                         grows with its text (rules_gen ORs every net of
+#                         an impedance class), only && of ||s blows up
+_COND_TOKEN = re.compile(
+    r"\s*(?:('[^']*')|(&&|\|\||==|!=|!|\(|\))|([A-Za-z_][A-Za-z0-9_.]*))")
+
+
+class _Unread(Exception):
+    """A DRU condition this reader does not follow."""
+
+
+def _kicad_match(pattern: str, text: str, case: bool = False) -> bool:
+    """KiCad's string `==` in a rule: case-insensitive, `*` and `?` wild
+    when the pattern has one (re, not fnmatch: a net name may hold [ ])."""
+    if "*" not in pattern and "?" not in pattern:
+        return pattern == text if case else pattern.lower() == text.lower()
+    rx = re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".")
+    return re.fullmatch(rx, text, 0 if case else re.I) is not None
+
+
+_COND_SLOT = {"A.NetName": 0, "A.Layer": 2, "A.NetClass": 4}
+
+
+def _cond_dnf(cond: str) -> list[tuple]:
+    """A rule condition as alternatives (any one matches), each a tuple
+    (names, not_names, layers, not_layers, classes, not_classes) of
+    patterns that must all hold: the item's net matches every name and no
+    not_name, its layer every layer and no not_layer, its net class every
+    class and no not_class. Only `A.NetName`, `A.Layer` and `A.NetClass`
+    compared with == or != to a quoted string, && || and brackets are
+    read; anything else raises _Unread."""
+    toks: list[tuple] = []
+    pos = 0
+    while pos < len(cond):
+        m = _COND_TOKEN.match(cond, pos)
+        if not m or m.end() == pos:
+            if cond[pos:].strip():
+                raise _Unread(cond[pos:pos + 20])
+            break
+        pos = m.end()
+        if m.group(1) is not None:
+            toks.append(("str", m.group(1)[1:-1]))
+        elif m.group(2) is not None:
+            toks.append(("op", m.group(2)))
+        elif m.group(3) is not None:
+            toks.append(("id", m.group(3)))
+    at = [0]
+    cap = max(_DNF_CAP, len(toks))
+
+    def peek():
+        return toks[at[0]] if at[0] < len(toks) else (None, None)
+
+    def take():
+        tok = peek()
+        at[0] += 1
+        return tok
+
+    def expr():
+        alts = conj()
+        while peek() == ("op", "||"):
+            take()
+            alts = alts + conj()
+            if len(alts) > cap:
+                raise _Unread("too many alternatives")
+        return alts
+
+    def conj():
+        alts = atom()
+        while peek() == ("op", "&&"):
+            take()
+            rhs = atom()
+            alts = [tuple(a + b for a, b in zip(x, y))
+                    for x in alts for y in rhs]
+            if len(alts) > cap:
+                raise _Unread("too many alternatives")
+        return alts
+
+    def atom():
+        kind, val = take()
+        if (kind, val) == ("op", "("):
+            alts = expr()
+            if take() != ("op", ")"):
+                raise _Unread("unbalanced brackets")
+            return alts
+        if kind != "id" or val not in _COND_SLOT:
+            raise _Unread(str(val))
+        op = take()
+        lit = take()
+        if op not in (("op", "=="), ("op", "!=")) or lit[0] != "str":
+            raise _Unread(f"{val} {op[1]} {lit[1]}")
+        slot = _COND_SLOT[val] + (op[1] == "!=")
+        return [tuple((lit[1],) if i == slot else () for i in range(6))]
+
+    alts = expr() if toks else [((),) * 6]
+    if at[0] != len(toks):
+        raise _Unread(str(peek()[1]))
+    return alts
+
+
+def _sexp_bodies(text: str, head: str):
+    """(name, body) of each top-level `(head "name" ...)` in an
+    s-expression file, quote-aware; `#` comment lines dropped."""
+    text = "\n".join(ln for ln in text.splitlines()
+                     if not ln.lstrip().startswith("#"))
+    for m in re.finditer(r"\(\s*" + head + r'\s+(?:"((?:[^"\\]|\\.)*)"|(\S+))',
+                         text):
+        name = m.group(1) if m.group(1) is not None else m.group(2)
+        try:
+            end = _sexp_end(text, m.start())
+        except CheckError:
+            raise CheckError(f"unbalanced s-expression at ({head} {name}"
+                             ")") from None
+        yield name, text[m.end():end - 1]
+
+
+@dataclass
+class DruBans:
+    """What a .kicad_dru's `disallow` rules keep the router from (#1140).
+    track: [(names, not_names, layers, classes, not_classes)]: a net whose
+        name matches every name pattern (any net when there are none) and
+        no not_name, and whose net class matches every class pattern and no
+        not_class, may not have a track on any of `layers`;
+    via: [(names, not_names, kinds, classes, not_classes)]: such a net may
+        not have a via of those kinds (through, micro, blind, buried);
+    net_classes: {net: (class, ...)}, the .kicad_pro's (pro_net_classes);
+        a net not in it is in KiCad's Default class;
+    unread: the disallow rules this can't follow (a B., Type or
+        intersectsCourtyard term, `!`, a layer KiCad has no name for): DRC
+        is left to judge them."""
+    track: list = field(default_factory=list)
+    via: list = field(default_factory=list)
+    unread: list = field(default_factory=list)
+    net_classes: dict = field(default_factory=dict)
+
+    def _class_is(self, pattern: str, net: str) -> bool:
+        """KiCad 10's `A.NetClass == pattern` (pcbexpr_evaluator.cpp,
+        PCBEXPR_NETCLASS_VALUE): one of the net's classes, or their
+        comma-joined name, matches (case-insensitive, wildcards); `!=` is
+        true when neither does."""
+        classes = tuple(self.net_classes.get(net) or ("Default",))
+        return any(_kicad_match(pattern, c) for c in classes) \
+            or _kicad_match(pattern, ",".join(classes))
+
+    def _hits(self, names, not_names, classes, not_classes, net: str
+              ) -> bool:
+        return all(_kicad_match(p, net) for p in names) \
+            and not any(_kicad_match(p, net) for p in not_names) \
+            and all(self._class_is(p, net) for p in classes) \
+            and not any(self._class_is(p, net) for p in not_classes)
+
+    def track_layers(self, net: str) -> set:
+        """The layers the net may not have a track on."""
+        out: set = set()
+        for names, not_names, layers, classes, not_classes in self.track:
+            if self._hits(names, not_names, classes, not_classes, net):
+                out |= layers
+        return out
+
+    def via_kinds(self, net: str) -> set:
+        """The via kinds the net may not have."""
+        out: set = set()
+        for names, not_names, kinds, classes, not_classes in self.via:
+            if self._hits(names, not_names, classes, not_classes, net):
+                out |= kinds
+        return out
+
+    def via_banned(self, net: str) -> bool:
+        """True when the net may have no through via."""
+        return "through" in self.via_kinds(net)
+
+    def facts(self) -> dict:
+        """JSON for a report."""
+        def one(n, x, c, nc):
+            return {"nets": list(n), "not": list(x), "classes": list(c),
+                    "not_classes": list(nc)}
+        return {"track": [dict(one(n, x, c, nc), layers=sorted(ly))
+                          for n, x, ly, c, nc in self.track],
+                "via": [dict(one(n, x, c, nc), kinds=sorted(k))
+                        for n, x, k, c, nc in self.via],
+                "unread": list(self.unread)}
+
+
+def pro_net_classes(pro: dict | None, nets) -> dict[str, tuple]:
+    """{net: (class, ...)}: the net classes KiCad 10 gives each of `nets`
+    from a .kicad_pro's net_settings (NET_SETTINGS::GetEffectiveNetClass):
+    its netclass_assignments entry (a name or a list of them), then every
+    netclass_patterns entry whose pattern matches the whole name, as a
+    case-sensitive wildcard or, when it compiles, an anchored regex. A
+    class the pro doesn't define is dropped, and a net with none is left
+    out (KiCad's Default). Each net's classes go in priority order."""
+    ns = (pro or {}).get("net_settings") or {}
+    defined = {}
+    for i, c in enumerate(ns.get("classes") or []):
+        if isinstance(c, dict) and isinstance(c.get("name"), str):
+            pr = c.get("priority")
+            defined[c["name"]] = pr if isinstance(pr, int) else 2 ** 31 - 1
+    pats = []
+    for e in ns.get("netclass_patterns") or []:
+        pat = e.get("pattern") if isinstance(e, dict) else None
+        cls = e.get("netclass") if isinstance(e, dict) else None
+        if not isinstance(pat, str) or not pat or not isinstance(cls, str):
+            continue
+        rxs = [re.compile(re.escape(pat).replace(r"\*", ".*")
+                          .replace(r"\?", "."), re.S)]
+        try:
+            rxs.append(re.compile(pat))
+        except re.error:
+            pass
+        pats.append((rxs, cls))
+    assigned = ns.get("netclass_assignments")
+    assigned = assigned if isinstance(assigned, dict) else {}
+    out: dict[str, tuple] = {}
+    for net in nets:
+        got = []
+        a = assigned.get(net)
+        got += [a] if isinstance(a, str) else \
+            [x for x in a if isinstance(x, str)] if isinstance(a, list) else []
+        got += [cls for rxs, cls in pats
+                if any(r.fullmatch(net) for r in rxs)]
+        got = [c for c in dict.fromkeys(got)
+               if c in defined or c == "Default" or not defined]
+        if got:
+            out[net] = tuple(sorted(got, key=lambda c: (
+                defined.get(c, 2 ** 31 - 1), c)))
+    return out
+
+
+def _layer_hit(pattern: str, layer: str, own: dict) -> bool:
+    """KiCad's layer pattern (wxString::Matches: case-sensitive, `*` and
+    `?` wild) against the layer's canonical name or the board's own."""
+    return _kicad_match(pattern, layer, True) or (
+        layer in own and _kicad_match(pattern, own[layer], True))
+
+
+def dru_layer_bans(dru_text: str, signal_layers: list[str], *,
+                   net_classes: dict | None = None,
+                   layer_names: dict | None = None) -> DruBans:
+    """The .kicad_dru's `disallow track` and `disallow via` rules (rules_gen
+    writes aiee_diff_outer_only_*, aiee_z<Z>_outer_only*: an inner layer
+    with no solved stripline geometry; aiee_sw_layer_*, aiee_sw_novia_*: a
+    switch node on one layer, no vias), as DruBans. A rule's layer is a
+    quoted or bare layer name (KiCad's wildcards, matched against the
+    canonical name and the board's own, `layer_names` {canonical: own}),
+    `inner` or `outer`; a rule with none is on every layer, one whose layer
+    is a KiCad layer but no copper layer here on none, one whose layer
+    names nothing KiCad knows unread (KiCad reports it as a rules error).
+    A rule at `(severity ignore)` keeps nothing out (KiCad's disallow test
+    skips it). A via ban on any layer is a ban of those via kinds anywhere
+    (a through via crosses every layer; a span that would miss the layer
+    is kept out too). signal_layers: the board's copper layer names, front
+    first; net_classes: pro_net_classes'. CheckError on an unbalanced
+    file."""
+    signal = list(signal_layers)
+    own = dict(layer_names or {})
+    outer = {ly for ly in signal if ly in ("F.Cu", "B.Cu")}
+    known = set(_KICAD_LAYERS) | set(own) | set(signal)
+    bans = DruBans(net_classes=dict(net_classes or {}))
+    for name, body in _sexp_bodies(dru_text or "", "rule"):
+        if re.search(r"\(\s*severity\s+ignore\s*\)", body):
+            continue
+        kinds: set = set()
+        for cm in re.finditer(r"\(\s*constraint\s+disallow\b([^()]*)\)", body):
+            kinds |= set(cm.group(1).split())
+        track = "track" in kinds
+        via = frozenset().union(*(_VIA_KINDS.get(k, ()) for k in kinds))
+        if not track and not via:
+            continue
+        layers = set(signal)
+        lm = re.search(r'\(\s*layer\s+(?:"([^"]*)"|([^\s()]+))\s*\)', body)
+        if lm:
+            ly = lm.group(1) if lm.group(1) is not None else lm.group(2)
+            if ly == "inner":
+                layers = {x for x in signal if x not in outer}
+            elif ly == "outer":
+                layers = outer
+            else:
+                layers = {x for x in signal if _layer_hit(ly, x, own)}
+                if not layers and not any(_layer_hit(ly, x, own)
+                                          for x in known):
+                    bans.unread.append(name)
+                    continue
+        if not layers:      # on no copper layer here: whatever it holds
+            continue
+        cm = re.search(r'\(\s*condition\s+"((?:[^"\\]|\\.)*)"\s*\)', body)
+        try:
+            alts = _cond_dnf(cm.group(1) if cm else "")
+        except _Unread:
+            bans.unread.append(name)
+            continue
+        for names, not_names, eq, ne, classes, not_classes in alts:
+            on = {x for x in layers     # a layer compares case and all
+                  if all(_layer_hit(p, x, own) for p in eq)
+                  and not any(_layer_hit(p, x, own) for p in ne)}
+            if not on:
+                continue
+            if track:
+                bans.track.append((names, not_names, frozenset(on),
+                                   classes, not_classes))
+            if via:
+                bans.via.append((names, not_names, via, classes,
+                                 not_classes))
+    return bans
+
+
+def dru_track_bans(dru_text: str, signal_layers: list[str], *,
+                   layer_names: dict | None = None) -> dict[str, set]:
+    """The layers a .kicad_dru `disallow track` rule keeps each named net
+    off, as {net: {layer, ...}}, for the DSN (dsn_apply_track_bans, #1108):
+    dru_layer_bans' alternatives that name one net, no wildcard, nothing it
+    must not be and no net class; any other condition is left to DRC.
+    signal_layers: the board's copper layer names, front first."""
+    bans: dict[str, set] = {}
+    for names, not_names, layers, classes, not_classes in dru_layer_bans(
+            dru_text, signal_layers, layer_names=layer_names).track:
+        if len(names) == 1 and not not_names and not classes \
+                and not not_classes \
+                and not any(ch in names[0] for ch in "*?"):
+            bans.setdefault(names[0], set()).update(layers)
+    return bans
+
+
+def dsn_apply_track_bans(dsn_text: str, bans: dict[str, set]
+                         ) -> tuple[str, list]:
+    """Keep each net's tracks off the layers `bans` names (dru_track_bans)
+    by giving its class a Specctra `(circuit (use_layer ...))` of the
+    signal layers it may use, which Freerouting reads as the class's active
+    routing layers (#1108: the DRU kept the CK pair off In4, the DSN didn't,
+    and Freerouting drew it there). A class whose nets are banned
+    differently is split, the banned nets each to their own class (rules
+    and vias kept). A net banned from every layer is left alone, for DRC to
+    name. Returns (text, [{net, use_layer: the layers it may use}]); a DSN not in
+    `(resolution um N)` comes back unchanged."""
+    if not bans or not re.search(r"\(resolution\s+um\s+\d+\)", dsn_text):
+        return dsn_text, []
+    scan = _parser_blanked(dsn_text)
+    span = _structure_span(scan)
+    if span is None:
+        return dsn_text, []
+    signal = re.findall(r"\(layer\s+\"?([^\s\"()]+)\"?\s*\(type\s+(?:signal|mixed)\)",
+                        scan[span[0]:span[1]])
+
+    def allowed(net: str) -> tuple:
+        ban = bans.get(net) or set()
+        keep = tuple(ly for ly in signal if ly not in ban)
+        return keep if ban & set(signal) and keep else ()
+
+    def with_layers(body: str, keep: tuple) -> str:
+        use = f"(use_layer {' '.join(keep)})"
+        m = re.search(r"\(circuit\b", body)
+        if m:
+            end = _sexp_end(body, m.start())
+            return body[:end - 1].rstrip() + f"\n        {use}\n      )" \
+                + body[end:]
+        return f"(circuit\n        {use}\n      )\n      " + body
+
+    out, done, pos = [], [], 0
+    for m in re.finditer(r"\(class\s", dsn_text):
+        if m.start() < pos:
+            continue
+        end = _sexp_end(dsn_text, m.start())
+        block = dsn_text[m.start():end]
+        head_end = next((j for j, t in enumerate(_quote_mask(block))
+                         if j and t == "("), -1)
+        head = block[:head_end] if head_end > 0 else block[:-1]
+        body = (block[head_end:-1] if head_end > 0 else "").strip()
+        toks = _DSN_TOKEN_RE.findall(head)[1:]
+        name, members = toks[0], toks[1:]
+        out.append(dsn_text[pos:m.start()])
+        pos = end
+        hit = {t: allowed(t.strip('"')) for t in members}
+        hit = {t: k for t, k in hit.items() if k}
+        if not hit:
+            out.append(block)
+            continue
+        keep = [t for t in members if t not in hit]
+        alone = not keep and len(set(hit.values())) == 1
+        parts = []
+        if keep:
+            parts.append(f"(class {name} {' '.join(keep)}\n      {body}\n    )")
+        if alone:
+            k = next(iter(hit.values()))
+            parts.append(f"(class {name} {' '.join(members)}\n      "
+                         f"{with_layers(body, k)}\n    )")
+        else:
+            for tok, k in hit.items():
+                cname = "aiee_ban_" + re.sub(r"[^A-Za-z0-9_]", "_", tok.strip('"'))
+                parts.append(f"(class {cname} {tok}\n      "
+                             f"{with_layers(body, k)}\n    )")
+        done += [{"net": t.strip('"'), "use_layer": list(k)} for t, k in hit.items()]
+        out.append("\n    ".join(parts))
+    out.append(dsn_text[pos:])
+    return "".join(out), done
+
+
 _DSN_SEXP_TOKEN_RE = re.compile(r'"[^"]*"|[()]|[^\s()"]+')
 _DSN_HEAD_RE = re.compile(r"\(\s*([^\s()]+)")
 
@@ -564,6 +1460,53 @@ def _parse_dsn_wire(text: str, s: int, e: int) -> dict | None:
     return {"span": (s, e), "path": (ps, pe), "layer": toks[1],
             "width": toks[2], "key": (toks[1], toks[2], attrs),
             "pts": pts, "fpts": fpts}
+
+
+_DSN_UNIT_MM = {"um": 0.001, "mm": 1.0, "mil": 0.0254, "inch": 25.4}
+
+
+def dsn_fixed_copper(dsn_text: str) -> dict:
+    """The wires and vias a DSN gives Freerouting as `(type fix)`, in board
+    mm (DSN y is up): {"segs": [(layer, (x1, y1), (x2, y2)), ...], "vias":
+    [(x, y), ...]}. Freerouting sends no fix wire back in its SES, and
+    KiCad's import deletes every unlocked track, so an unlocked segment
+    KiCad's export folded into a locked chain's fix wire is lost (#664).
+    Empty for a DSN this can't read."""
+    out: dict = {"segs": [], "vias": []}
+    scan = re.sub(r'\(string_quote\s+"\s*\)',
+                  lambda q: q.group(0).replace('"', " "), dsn_text)
+    mask = _quote_mask(scan)
+    u = re.search(r"\(unit\s+(\w+)\s*\)", mask)
+    k = _DSN_UNIT_MM.get(u.group(1) if u else "um")
+    m = re.search(r"\(wiring[\s)]", mask)
+    if k is None or not m:
+        return out
+    try:
+        wend = _sexp_end(scan, m.start())
+        for s, e in _child_spans(scan, m.start(), wend):
+            body = _quote_mask(scan[s:e])
+            if not re.search(r"\(type\s+fix\s*\)", body):
+                continue
+            head = _sexp_head(scan, s, e)
+            if head == "wire":
+                w = _parse_dsn_wire(scan, s, e)
+                if not w:
+                    continue
+                pts = [(x * k, -y * k) for x, y in w["fpts"]]
+                out["segs"] += [(w["layer"], a, b)
+                                for a, b in zip(pts, pts[1:])]
+            elif head == "via":
+                cut = _quote_mask(scan[s + 1:e]).find("(")
+                stop = s + 1 + cut if cut >= 0 else e - 1
+                toks = _DSN_TOKEN_RE.findall(scan[s + 1:stop])
+                try:
+                    out["vias"].append((float(toks[2]) * k,
+                                        -float(toks[3]) * k))
+                except (IndexError, ValueError):
+                    pass
+    except CheckError:
+        return {"segs": [], "vias": []}
+    return out
 
 
 def _cut_span(text: str, s: int, e: int) -> tuple[int, int]:
@@ -719,6 +1662,202 @@ def dsn_class_clearances(dsn_text: str) -> list[float]:
     the structure's default and each class's own."""
     return [float(m.group(1)) for m in
             re.finditer(r"\(clearance\s+([\d.]+)\s*\)", dsn_text)]
+
+
+def dsn_net_class_clearances(dsn_text: str) -> dict[str, float]:
+    """{net: um} - the clearance each net's DSN class rule sets (a net in
+    no class with its own clearance is left out)."""
+    blank = _parser_blanked(dsn_text)
+    scan = _quote_mask(blank)
+    out: dict[str, float] = {}
+    for m in re.finditer(r"\(class\s+", scan):
+        end = _sexp_end(blank, m.start())
+        body = scan[m.end():end - 1]
+        c = re.search(r"\(clearance\s+([\d.]+)\s*\)", body)
+        if not c:
+            continue
+        head = body.find("(")
+        names = dsn_text[m.end():m.end() + (head if head >= 0 else len(body))]
+        toks = [_dsn_unq(t) for t in _DSN_TOKEN_RE.findall(names)]
+        for net in toks[1:]:
+            out[net] = float(c.group(1))
+    return out
+
+
+def _dsn_unq(tok: str) -> str:
+    return tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] == '"' else tok
+
+
+def _dsn_shrunk_shape(shape: str, d: float) -> str | None:
+    """One padstack `(shape (...))` with its copper pulled in by d um on
+    every side, or None for a form it can't shrink (polygon, too small)."""
+    m = re.match(r"\(shape\s*\(\s*(circle|rect|path)\s+(\S+)\s+([^()]*)\)",
+                 shape)
+    if not m:
+        return None
+    kind, layer = m.group(1), m.group(2)
+    try:
+        nums = [float(v) for v in m.group(3).split()]
+    except ValueError:
+        return None
+    if kind == "circle" and nums and nums[0] > 2 * d:
+        nums[0] -= 2 * d
+    elif kind == "rect" and len(nums) == 4:
+        x1, y1, x2, y2 = (min(nums[0], nums[2]), min(nums[1], nums[3]),
+                          max(nums[0], nums[2]), max(nums[1], nums[3]))
+        if x2 - x1 <= 2 * d or y2 - y1 <= 2 * d:
+            return None
+        nums = [x1 + d, y1 + d, x2 - d, y2 - d]
+    elif kind == "path" and nums and nums[0] > 2 * d:
+        nums[0] -= 2 * d
+    else:
+        return None
+    return (f"(shape ({kind} {layer} "
+            f"{' '.join(f'{v:g}' for v in nums)}))")
+
+
+def dsn_shrink_part_pads(dsn_text: str, shrink_um: dict[str, float],
+                         keep_nets: set[str] | frozenset = frozenset()
+                         ) -> tuple[str, dict]:
+    """Give Freerouting a part's own, smaller pads where the board holds
+    copper nearer to that part than the class clearance: a KiCad rule
+    `(condition "A.intersectsCourtyard('U1') || ...")` with a lower
+    clearance never reaches the DSN, so Freerouting keeps the class's
+    clearance from every ball and finds no 0.2 mm track through a 0.45 mm
+    BGA street (#1512). Each pad of the part is pulled in by d um a side,
+    so the class clearance from the smaller pad is (class - d) from the real
+    one, which the rule allows. The part's image is cloned under its own
+    name (another part sharing the image keeps its pads) and its place
+    moved to the clone. A pin on a net in keep_nets keeps its pad (a net
+    holding more than the class wants it from everything). The SES import
+    finds footprints by reference, so nothing is undone after routing.
+    Returns (text, {ref: {"shrink_um", "image", "pads"}}); only a um DSN
+    is handled."""
+    if not shrink_um or not re.search(r"\(resolution\s+um\s+\d+\)",
+                                       dsn_text) \
+            or not re.search(r"\(unit\s+um\)", dsn_text):
+        return dsn_text, {}
+    blank = _parser_blanked(dsn_text)
+    scan = _quote_mask(blank)
+    tok = r'("[^"]*"|[^\s()]+)'
+
+    pin_net: dict[str, str] = {}
+    for m in re.finditer(r"\(net\s+" + tok, scan):
+        end = _sexp_end(blank, m.start())
+        net = _dsn_unq(dsn_text[m.start(1):m.end(1)])
+        pm = re.search(r"\(pins\s+([^()]*)\)", scan[m.start():end])
+        if not pm:
+            continue
+        body = dsn_text[m.start() + pm.start(1):m.start() + pm.end(1)]
+        for p in _DSN_TOKEN_RE.findall(body):
+            pin_net[_dsn_unq(p)] = net
+
+    comps = []          # (start, end, image token, [(place start, end, ref)])
+    for m in re.finditer(r"\(component\s+" + tok, scan):
+        end = _sexp_end(blank, m.start())
+        places = []
+        for p in re.finditer(r"\(place\s+" + tok, scan[m.start():end]):
+            ps = m.start() + p.start()
+            places.append((ps, _sexp_end(blank, ps),
+                           _dsn_unq(dsn_text[m.start() + p.start(1):
+                                             m.start() + p.end(1)])))
+        comps.append((m.start(), end, dsn_text[m.start(1):m.end(1)], places))
+
+    images = {}
+    for m in re.finditer(r"\(image\s+" + tok, scan):
+        images[_dsn_unq(dsn_text[m.start(1):m.end(1)])] = \
+            (m.start(), _sexp_end(blank, m.start()))
+    stacks = {}
+    for m in re.finditer(r"\(padstack\s+" + tok, scan):
+        stacks[_dsn_unq(dsn_text[m.start(1):m.end(1)])] = \
+            (m.start(), _sexp_end(blank, m.start()))
+
+    edits: list[tuple[int, int, str]] = []
+    new_stacks: dict[str, str] = {}
+    facts: dict = {}
+    for ref, d in sorted(shrink_um.items()):
+        if d <= 0:
+            continue
+        hit = next(((c, pl) for c in comps for pl in c[3] if pl[2] == ref),
+                    None)
+        if hit is None:
+            continue
+        comp, place = hit
+        img_name = _dsn_unq(comp[2])
+        if img_name not in images:
+            continue
+        i0, i1 = images[img_name]
+        block, bscan = dsn_text[i0:i1], scan[i0:i1]
+        out, pos, pads = [], 0, 0
+        for pm in re.finditer(r"\(pin\s+" + tok, bscan):
+            pend = _sexp_end(blank, i0 + pm.start()) - i0
+            rest = re.sub(r"\(rotate[^()]*\)", lambda r: " " * len(r[0]),
+                          bscan[pm.end(1):pend - 1])
+            idm = _DSN_TOKEN_RE.search(rest)
+            if not idm:
+                continue
+            pin_id = _dsn_unq(block[pm.end(1) + idm.start():
+                                    pm.end(1) + idm.end()])
+            if pin_net.get(f"{ref}-{pin_id}") in keep_nets:
+                continue
+            stack = _dsn_unq(block[pm.start(1):pm.end(1)])
+            if stack not in stacks:
+                continue
+            new = f"{stack}_cy{d:g}"
+            if new not in new_stacks:
+                s0, s1 = stacks[stack]
+                sblock = dsn_text[s0:s1]
+                shapes = [(s.start(), _sexp_end(_parser_blanked(sblock),
+                                                s.start()))
+                          for s in re.finditer(r"\(shape\b",
+                                               _quote_mask(sblock))]
+                shrunk = [_dsn_shrunk_shape(sblock[a:b], d)
+                          for a, b in shapes]
+                if not shapes or any(s is None for s in shrunk):
+                    new_stacks[new] = ""
+                else:
+                    body = sblock
+                    for (a, b), s in reversed(list(zip(shapes, shrunk))):
+                        body = body[:a] + s + body[b:]
+                    hm = re.match(r"\(padstack\s+" + tok, body)
+                    new_stacks[new] = (f'\n    (padstack "{new}"'
+                                       + body[hm.end():])
+            if not new_stacks[new]:
+                continue
+            out.append(block[pos:pm.start(1)])
+            out.append(f'"{new}"')
+            pos = pm.end(1)
+            pads += 1
+        if not pads:
+            continue
+        out.append(block[pos:])
+        clone = "".join(out)
+        new_img = f"{img_name}_cy_{ref}"
+        hm = re.match(r"\(image\s+" + tok, clone)
+        clone = f'(image "{new_img}"' + clone[hm.end():]
+        edits.append((i1, i1, "\n    " + clone))
+        c0, c1, ctok, places = comp
+        if len(places) == 1:
+            m = re.match(r"\(component\s+" + tok, dsn_text[c0:c1])
+            edits.append((c0 + m.start(1), c0 + m.end(1), f'"{new_img}"'))
+        else:
+            ptxt = dsn_text[place[0]:place[1]]
+            ls = dsn_text.rfind("\n", 0, place[0])
+            edits.append((ls if ls > c0 else place[0], place[1], ""))
+            edits.append((c1, c1, f'\n    (component "{new_img}"\n      '
+                                  f'{ptxt}\n    )'))
+        facts[ref] = {"shrink_um": d, "image": new_img, "pads": pads}
+    if not edits:
+        return dsn_text, {}
+    last = max(e for _, e in stacks.values()) if stacks else None
+    if last is None:
+        return dsn_text, {}
+    add = "".join(t for t in new_stacks.values() if t)
+    edits.append((last, last, add))
+    out_text = dsn_text
+    for a, b, t in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+        out_text = out_text[:a] + t + out_text[b:]
+    return out_text, facts
 
 
 def dsn_layer_names(dsn_text: str) -> list[str]:
@@ -918,10 +2057,118 @@ def dsn_npth_keepouts(dsn_text: str, holes: list[dict], margin_mm: float
     return text, len(holes)
 
 
+def dsn_site_keepouts(dsn_text: str, sites: list[tuple],
+                      name: str = "aiee_hdi_site") -> tuple[str, int]:
+    """Put a round keepout on one layer at each site: [(layer, diameter mm,
+    x, y)] in board mm. A layer the DSN doesn't declare is skipped. Used to
+    hold a fine BGA's microvia landing sites free on an HDI build (#1708):
+    Freerouting gets no microvia spans, so it would run other nets across
+    the field on the layers the finish's microvias-in-pad land on. Returns
+    (text, keepouts added); anything not in um comes back unchanged."""
+    if not sites or not re.search(r"\(unit\s+um\)", dsn_text):
+        return dsn_text, 0
+    scan = _parser_blanked(dsn_text)
+    span = _structure_span(scan)
+    if span is None:
+        return dsn_text, 0
+    s, e = span
+    layers = set(re.findall(
+        r"\(layer\s+(\S+)\s+\(type\s+(?:signal|power|mixed)\)", scan[s:e]))
+    lines = [f'    (keepout "{name}" (circle {ly} {d * 1000:.1f} '
+             f'{x * 1000:.1f} {-y * 1000:.1f}))'
+             for ly, d, x, y in sites if ly in layers and d > 0]
+    if not lines:
+        return dsn_text, 0
+    close = e - 1
+    text = dsn_text[:close].rstrip() + "\n" + "\n".join(lines) + "\n  " \
+        + dsn_text[close:]
+    return text, len(lines)
+
+
+def edge_segments(rings, tol_mm: float = 0.01) -> list[tuple]:
+    """Each board-edge segment once: rings are point lists (mm) of the
+    outline faces, exterior and windows alike (a ring is simplified to
+    `tol_mm` first, so an arc's many chords collapse). Returns
+    [((x0, y0), (x1, y1)), ...]."""
+    from shapely.geometry import LineString
+    seen, out = set(), []
+    for ring in rings:
+        pts = list(ring)
+        if len(pts) < 2:
+            continue
+        line = LineString(pts)
+        if tol_mm > 0:
+            line = line.simplify(tol_mm, preserve_topology=False)
+        cs = list(line.coords)
+        for a, b in zip(cs, cs[1:]):
+            if abs(a[0] - b[0]) < 1e-9 and abs(a[1] - b[1]) < 1e-9:
+                continue
+            key = tuple(sorted(((round(a[0], 4), round(a[1], 4)),
+                               (round(b[0], 4), round(b[1], 4)))))
+            if key not in seen:
+                seen.add(key)
+                out.append(((a[0], a[1]), (b[0], b[1])))
+    return out
+
+
+def dsn_edge_keepouts(dsn_text: str, segments: list[tuple], margin_mm: float
+                      ) -> tuple[str, int]:
+    """Put a keepout on every signal layer along each board-edge segment:
+    a rectangle `margin_mm` either side of it, run on `margin_mm` past
+    each end so corners stay covered. KiCad grades copper by
+    min_copper_edge_clearance from Edge.Cuts; the DSN boundary carries no
+    such rule, so Freerouting keeps only its copper clearance from the
+    edge (ultra-front: tracks 0.28 mm from it against a 0.3 mm rule).
+    segments: edge_segments() output in board mm. Returns (text,
+    keepouts added); with no margin, or anything not in um, the text
+    comes back unchanged."""
+    import math
+    if margin_mm <= 0 or not segments \
+            or not re.search(r"\(unit\s+um\)", dsn_text):
+        return dsn_text, 0
+    scan = _parser_blanked(dsn_text)
+    span = _structure_span(scan)
+    if span is None:
+        return dsn_text, 0
+    s, e = span
+    layers = re.findall(r"\(layer\s+(\S+)\s+\(type\s+(?:signal|power|mixed)\)",
+                        scan[s:e])
+    if not layers:
+        return dsn_text, 0
+    m = margin_mm
+    lines = []
+    for (x0, y0), (x1, y1) in segments:
+        ln = math.hypot(x1 - x0, y1 - y0)
+        dx, dy = (x1 - x0) / ln, (y1 - y0) / ln
+        nx, ny = -dy, dx
+        a = (x0 - dx * m, y0 - dy * m)
+        b = (x1 + dx * m, y1 + dy * m)
+        pts = [(a[0] + nx * m, a[1] + ny * m), (b[0] + nx * m, b[1] + ny * m),
+               (b[0] - nx * m, b[1] - ny * m), (a[0] - nx * m, a[1] - ny * m)]
+        pts.append(pts[0])
+        coords = "  ".join(f"{px * 1000:.1f} {-py * 1000:.1f}"
+                           for px, py in pts)
+        lines += [f'    (keepout "aiee_edge" (polygon {ly} 0  {coords}))'
+                  for ly in layers]
+    close = e - 1
+    text = dsn_text[:close].rstrip() + "\n" + "\n".join(lines) + "\n  " \
+        + dsn_text[close:]
+    return text, len(segments)
+
+
 def _shuffle_children(text: str, scan: str, head: str, child: str,
                       rng) -> str:
     """Shuffle the order of the `(child ...)` children of the first
     `(head ...)` section; every other child keeps its place."""
+    return _reorder_children(text, scan, head, child,
+                             lambda order, _blocks: rng.shuffle(order))
+
+
+def _reorder_children(text: str, scan: str, head: str, child: str,
+                      reorder) -> str:
+    """Reorder the `(child ...)` children of the first `(head ...)` section;
+    every other child keeps its place. reorder(order, blocks) permutes the
+    index list `order` in place (blocks: the children's text)."""
     m = re.search(r"\(" + head + r"[\s)]", _quote_mask(scan))
     if not m:
         return text
@@ -932,7 +2179,7 @@ def _shuffle_children(text: str, scan: str, head: str, child: str,
         return text
     blocks = [text[s:e] for s, e in spans]
     order = list(range(len(blocks)))
-    rng.shuffle(order)
+    reorder(order, blocks)
     out, pos = [], 0
     for (s, e), k in zip(spans, order):
         out.append(text[pos:s])
@@ -941,6 +2188,47 @@ def _shuffle_children(text: str, scan: str, head: str, child: str,
     out.append(text[pos:])
     return "".join(out)
 
+
+_DSN_NET_NAME_RE = re.compile(r'\(net\s+("(?:[^"\\]|\\.)*"|[^\s()]+)')
+
+
+def dsn_sort_nets(dsn_text: str) -> str:
+    """The same design with its network nets in name order. KiCad numbers
+    nets in the order it meets them as it loads the board, which follows
+    the footprint order, and the DSN lists nets by number; Freerouting
+    takes them in file order (see dsn_shuffle). With the export's
+    sort_refs (route_swig) and dsn_sort_wiring this makes the DSN
+    independent of the board's footprint order (#1412). Unparseable input
+    comes back unchanged."""
+    def by_name(order, blocks):
+        def key(k):
+            m = _DSN_NET_NAME_RE.match(blocks[k])
+            return (m.group(1).strip('"') if m else "", k)
+        order.sort(key=key)
+    try:
+        return _reorder_children(dsn_text, _parser_blanked(dsn_text),
+                                 "network", "net", by_name)
+    except CheckError:
+        return dsn_text
+
+
+
+def dsn_sort_wiring(dsn_text: str) -> str:
+    """The same design with its pre-routed wiring in text order: wires
+    among the wires' places and vias among the vias'. KiCad exports tracks
+    in board order, which is the order a step added them (route_escape
+    fans each BGA out in footprint order), and Freerouting reads them in
+    file order (#1412). Unparseable input comes back unchanged."""
+    def by_text(order, blocks):
+        order.sort(key=lambda k: (blocks[k], k))
+    try:
+        out = dsn_text
+        for child in ("wire", "via"):
+            out = _reorder_children(out, _parser_blanked(out), "wiring",
+                                    child, by_text)
+        return out
+    except CheckError:
+        return dsn_text
 
 def dsn_shuffle(dsn_text: str, seed: int) -> str:
     """The same design with its placement components and network nets in a

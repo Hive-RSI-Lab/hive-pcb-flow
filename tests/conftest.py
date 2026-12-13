@@ -9,7 +9,6 @@ re-recording fails tests/test_kicad_pin.py, so the tests can't go quiet (#795).
 import functools
 import os
 import shutil
-import signal
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,6 +16,8 @@ from pathlib import Path
 import pytest
 
 RECORDED_KICAD = (10, 0, 6)
+# the LCSC models the boards under tests/ use (#1254; _easyeda_offline)
+EASYEDA_PINNED = Path(__file__).resolve().parent / "fixtures" / "easyeda_pinned"
 _STRANDED = pytest.StashKey[tuple]()
 
 
@@ -73,9 +74,19 @@ _TOOLS = "runs the live toolchain (kicad-cli, KiCad's python, java)"
 _BOARD = "runs a whole fixture board's checks or bench stage"
 _INTAKE = "materializes a whole KiCad project through intake"
 SLOW = {
+    "tests/test_schem_lint.py::test_not_upright_counts_upside_down_transistors": _TOOLS,
+    "tests/test_schem_lint.py::test_text_touch_counts_words_that_meet_without_overlapping": _TOOLS,
+    "tests/test_check_esd.py::test_pinned_boards_keep_every_real_esd_hit": _BOARD,
+    "tests/test_place_spots.py::test_spots_on_a_copy_of_core_pass_drc": _TOOLS,
+    "tests/test_krt_via_rules.py::test_live_krt_finish_via_meets_the_board_rules": _TOOLS,
+    "tests/test_dsn_order.py::test_export_dsn_is_the_same_whatever_the_footprint_order": _TOOLS,
+    "tests/test_power_layers.py::test_live_dsn_export_types_in2_as_the_list_says": _TOOLS,
     "tests/test_zone_patch.py::test_live_drop_and_rebuild_the_patches_on_a_copy_of_core": _TOOLS,
     "tests/test_zone_patch.py::test_live_via_array_on_a_copy_of_core": _TOOLS,
+    "tests/test_route_edit_patches.py::test_live_rip_names_then_takes_the_patch": _TOOLS,
+    "tests/test_necks.py::test_live_freerouting_neckdown_passes_the_neck_rule": _TOOLS,
     "tests/test_fr_fixed_overlap.py::test_live_route_along_a_fixed_stub_finishes_and_keeps_the_stub": _TOOLS,
+    "tests/test_xvfb_noreset.py::test_live_kicad_starts_at_once_all_come_up": "starts KiCad's python 8 times at once, each on its own Xvfb",
     "tests/test_isolation_rules.py::test_live_drc_and_check_isolation_agree_on_the_same_copper": _TOOLS,
     "tests/test_isolation_rules.py::test_live_a_domains_own_nets_keep_their_ordinary_spacing": _TOOLS,
     "tests/test_isolation_rules.py::test_live_slot_board_rule_falls_to_the_clearance": _TOOLS,
@@ -94,8 +105,16 @@ SLOW = {
     "tests/test_hdi_route.py::test_live_fab_package_ships_a_drill_file_per_span_and_passes_dfm": "escape, DRC, fab_export and dfm_check on a ball field",
     "tests/test_hdi_route.py::test_live_plane_balls_join_through_the_stack": "escapes a ball field, refills and runs kicad-cli DRC",
     "tests/test_route_escape.py::test_live_escape_synthetic_bga": "runs KRT bga_fanout and kicad-cli DRC on a synthetic BGA",
+    "tests/test_route_escape.py::test_live_power_first_lands_before_the_escape": "runs KRT bga_fanout and kicad-cli DRC on a synthetic BGA",
+    "tests/test_route_escape.py::test_live_fault_via_on_a_neighbours_pad_is_ripped": "runs KRT bga_fanout and kicad-cli DRC on a synthetic BGA",
+    "tests/test_route_escape.py::test_live_fault_track_between_two_pads_is_ripped": "runs KRT bga_fanout and kicad-cli DRC on a synthetic BGA",
+    "tests/test_route_escape.py::test_live_fine_via_escape_6_layer_quiet": "runs KRT bga_fanout and kicad-cli DRC on a synthetic 6-layer BGA",
+    "tests/test_route_escape.py::test_live_fault_fine_via_outside_the_courtyard_is_ripped": "runs KRT bga_fanout and kicad-cli DRC on a synthetic 6-layer BGA",
+    "tests/test_route_escape.py::test_live_pad_via_0_8mm_keeps_every_ball": "runs KRT bga_fanout and kicad-cli DRC on a synthetic 6-layer 0.8 mm BGA",
+    "tests/test_route_escape.py::test_live_fault_unshrunk_pad_vias_clash": "runs KRT bga_fanout and kicad-cli DRC on a synthetic 6-layer 0.8 mm BGA",
     "tests/test_zroute.py::test_live_route_critical_pair_l1_l3_drc_clean": "runs KRT route_diff/route and kicad-cli DRC on a synthetic 6-layer board",
     "tests/test_zroute.py::test_live_freerouting_draws_dsn_layer_widths": "runs Freerouting and kicad-cli DRC on a synthetic 6-layer board",
+    "tests/test_check_net_tie.py::test_stock_net_tie_footprints_pass_and_keep_their_copper": "runs KRT's writer on every net-tie footprint KiCad ships, front and back",
     "tests/test_solvers.py::test_live_solver_validates": "runs ngspice, Xyce, FastHenry, FasterCap from the IIC-OSIC-TOOLS tree; machine-load sensitive",
     "tests/test_solvers.py::test_live_palace_validates": "runs Palace (FEM eigenmode) on the IIC-OSIC-TOOLS tree",
     "tests/test_planecav.py::test_live_palace_l_shape_is_the_benchmark": "runs Palace eigenmode on an L-shaped plane cavity",
@@ -130,6 +149,7 @@ SLOW = {
     "tests/test_silk_fix.py::test_live_over_pads_and_edge_mm_on_a_copy_of_core": _TOOLS,
     "tests/test_teardrops.py::test_live_teardrops_led_count_drc_idempotent": _TOOLS,
     "tests/test_teardrops.py::test_live_teardrops_bb_adc_count": _TOOLS,
+    "tests/test_route_edit_teardrops.py::test_live_rip_matches_what_a_refill_leaves": _TOOLS,
     "tests/test_dfm_zone_fill.py::test_live_refill_confirms_dfm1": _TOOLS,
     "tests/test_bench.py::test_known_answers_fire_where_expected": _BOARD,
     "tests/test_mcp_server.py::test_dfm_check_is_read_only": _BOARD,
@@ -154,6 +174,15 @@ SLOW = {
     "tests/test_tolerance.py::test_live_ngspice_divider_wca_and_mc": "runs ~60 ngspice decks in sim_run batch workers",
     "tests/test_tolerance.py::test_live_ngspice_rc_fc_corners": "runs ngspice AC sweeps in sim_run batch workers",
     "tests/test_tolerance.py::test_live_xyce_sampling_agrees_with_python_mc": "runs Xyce .sampling from the IIC-OSIC-TOOLS tree",
+    "tests/test_part_repair.py::test_live_renumber_r6_applies_and_replays": _TOOLS,
+    "tests/test_part_repair.py::test_live_swap_fp_r6_to_0805_leaves_the_board": _TOOLS,
+    "tests/test_part_repair.py::test_live_move_r6_replays_from_the_place_file": _TOOLS,
+    "tests/test_part_repair.py::test_live_rotate_and_flip_r6_rejoin_and_replay": _TOOLS,
+    "tests/test_part_repair.py::test_live_a_join_that_must_push_other_nets_aside": _TOOLS,
+    "tests/test_part_repair.py::test_live_a_worse_board_writes_nothing_and_names_why": _TOOLS,
+    "tests/test_part_repair.py::test_live_the_late_prune_folds_each_pass_into_the_ops": _TOOLS,
+    "tests/test_part_repair.py::test_live_a_net_that_fails_joins_again_first": _TOOLS,
+    "tests/test_schem_layout.py::test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part": _TOOLS,
 }
 
 
@@ -163,11 +192,15 @@ HOST_SYMBOLS = {
     "tests/test_lib_hygiene.py::test_write_preserves_lib_symbols",
     "tests/test_schem_layout.py::test_a_changed_netlist_leaves_the_sheet_alone",
     "tests/test_schem_layout.py::test_already_wired_sheets_are_skipped",
+    "tests/test_schem_layout.py::test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part",
+    "tests/test_schem_layout.py::test_a_text_move_that_changes_the_netlist_is_undone",
     "tests/test_schem_layout.py::test_a_short_is_caught_before_the_gate",
     "tests/test_schem_layout.py::test_only_reference_and_value_show",
+    "tests/test_schem_layout.py::test_only_transistors_are_judged",
     "tests/test_schem_layout.py::test_redraw_is_the_same_every_time",
     "tests/test_schem_layout.py::test_redraw_keeps_connectivity_and_draws_wires",
     "tests/test_schem_layout.py::test_redrawn_board_has_no_close_wires_or_text_on_text",
+    "tests/test_schem_layout.py::test_transistors_are_drawn_upright",
     "tests/test_schem_layout.py::test_two_nets_never_share_a_wire_end",
     "tests/test_schem_layout.py::test_worse_erc_restores_every_sheet",
     "tests/test_workarounds.py::test_workarounds_table_matches_its_probes",
@@ -192,23 +225,28 @@ EM = {
 
 # What one test may take before it fails by name, seconds: a hang then costs its
 # limit and the rest of the run still reports, where it used to look like a suite
-# that never ends. About twice the slowest test of each tier, under load.
+# that never ends. About twice the slowest test of each tier on a quiet box; on a
+# busy one the limit stretches (loadlib, up to 4x) while the test is still getting
+# CPU, so the tower's load is not a red (#970) and a stuck test still is.
 TEST_LIMIT = {"em": 2700, "slow": 900}
 
 
 @contextmanager
-def time_limit(seconds: float, what: str = "this test"):
-    """Fail `what` after `seconds`. The exception lands in the main thread, and
-    subprocess.run kills its child on the way out, so no solver is left running."""
-    def expired(signum, frame):
-        pytest.fail(f"{what} ran past its limit of {seconds:g} s", pytrace=True)
-    old = signal.signal(signal.SIGALRM, expired)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
+def time_limit(seconds: float, what: str = "this test", **lim_kw):
+    """Fail `what` after `seconds`, stretched for CPU pressure while the test's
+    process tree still uses CPU (loadlib.Limit). The exception lands in the main
+    thread, and subprocess.run kills its child on the way out, so no solver is
+    left running."""
+    lib = str(Path(__file__).resolve().parents[1] / "scripts" / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import loadlib
+
+    def expired(lim):
+        pytest.fail(f"{what} ran past its limit of {seconds:g} s "
+                    f"({lim.why}, after {lim.elapsed():.0f} s)", pytrace=True)
+    with loadlib.alarm(seconds, expired, **lim_kw):
         yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
 
 
 @pytest.fixture(autouse=True)
@@ -316,12 +354,29 @@ def _never_file_documents(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_owner_distributor_keys(monkeypatch, tmp_path_factory):
+    """distributors.cred_env falls back to the bare key names and to the
+    owner's secrets folder: no test reads the owner's real DigiKey or Mouser
+    keys, so each sees an empty folder and no bare-name env var."""
+    for k in ("DIGIKEY_CLIENT_ID", "DIGIKEY_CLIENT_SECRET", "DIGIKEY_SANDBOX",
+              "MOUSER_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HWDE_SECRETS_DIR",
+                       str(tmp_path_factory.mktemp("no-secrets")))
+
+
+@pytest.fixture(autouse=True)
 def _easyeda_offline(monkeypatch, tmp_path_factory):
     """No test fetches an LCSC footprint model or reads the user's cache: a
-    test that needs models copies tests/fixtures/easyeda into its own dir."""
+    test that needs models copies tests/fixtures/easyeda into its own dir.
+    Every test reads tests/fixtures/easyeda_pinned (read-only) after its
+    own cache: the models the boards under tests/ use."""
     monkeypatch.setenv("HWDE_EASYEDA_OFFLINE", "1")
     # nor asks JLC or LCSC for stock (test_stock_check fakes the sources)
     monkeypatch.setenv("HWDE_STOCK_OFFLINE", "1")
+    # nor reads or fills the user's keyless stock cache (#1241)
+    monkeypatch.setenv("HWDE_STOCK_CACHE",
+                       str(tmp_path_factory.mktemp("stock_cache_empty")))
     # and writes no board's ledger.json unless it says so (test_ledger)
     monkeypatch.setenv("HWDE_LEDGER_WRITE", "0")
     # and fsyncs nothing (safelib): every file here is scratch, and on a
@@ -329,6 +384,9 @@ def _easyeda_offline(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("HWDE_NO_FSYNC", "1")
     monkeypatch.setenv("HWDE_EASYEDA_CACHE",
                        str(tmp_path_factory.mktemp("easyeda_empty")))
+    # The models the boards under tests/ use, pinned read-only, so this host
+    # and CI (which has no shared cache) judge the same footprints (#1254)
+    monkeypatch.setenv("HWDE_EASYEDA_PINNED", str(EASYEDA_PINNED))
     # The rate-limit latch is process state: one test's mocked 403 must not
     # skip every later test's fetches.
     mod = sys.modules.get("easyeda")

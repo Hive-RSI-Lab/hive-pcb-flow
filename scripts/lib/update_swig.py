@@ -16,6 +16,7 @@ One verb:
                  "adds": [{"ref": R, "value": V, "fpid": "Lib:Name",
                            "x": mm, "y": mm, "deg": d, "side": "front"|"back",
                            "fields": {n: v}, "pad_nets": {"1": "NET", ...},
+                           "pad_pins": {"1": [pin name, pin type], ...},
                            "dnp": bool, "inherit": {"texts": bool}?}],
                  "pad_nets": [{"ref": R, "pad_nets": {"1": "NET" | ""}}],
                  "fp_paths": [dir, ...],
@@ -99,6 +100,22 @@ def apply_fields(fp, value, fields):
     for f in fp.GetFields():
         if f.GetName() in (fields or {}) and f.GetName() not in had:
             f.SetVisible(False)
+
+
+def apply_natives(fp, natives):
+    """The symbol's Description / Datasheet onto a footprint fresh from its
+    library, which brings its own: KiCad 10.0.6's schematic parity compares
+    both with the symbol's, an empty one included (#1357). Visibility is the
+    library's; only the text changes."""
+    have = {f.GetName(): f for f in fp.GetFields()}
+    for name, val in (natives or {}).items():
+        if name in have:
+            have[name].SetText(val or "")
+        elif val:
+            fp.SetField(name, val)
+            for f in fp.GetFields():
+                if f.GetName() == name:
+                    f.SetVisible(False)
 
 
 def inherit(fp, old, texts):
@@ -224,9 +241,17 @@ def verb_apply_update(job):
         fp.SetDNP(bool(add.get("dnp")))
         if add.get("inherit") and ref in replaced:
             inherit(fp, fps[ref], add["inherit"].get("texts"))
+        apply_natives(fp, add.get("natives"))
         pad_nets = add.get("pad_nets") or {}
+        pad_pins = add.get("pad_pins") or {}
         netted = 0
         for pad in fp.Pads():
+            # the schematic pin's name and type, as KiCad's update writes
+            # them (#1220)
+            pin = pad_pins.get(pad.GetNumber())
+            if pin:
+                pad.SetPinFunction(pin[0])
+                pad.SetPinType(pin[1])
             want = pad_nets.get(pad.GetNumber())
             if want:
                 pad.SetNet(net_of(board, want, nets_cache))

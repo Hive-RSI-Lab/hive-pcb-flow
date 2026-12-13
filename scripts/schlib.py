@@ -30,9 +30,16 @@ Conventions (S1-proven against kicad-cli 10.0.3 ERC, see LEARNINGS [python]):
   sheets via hierarchical labels (child) + sheet pins (root).
 - Component references must be unique across ALL sheets (each sheet is its
   own file; nothing re-annotates). Give each sheet its own numbering range,
-  including pwr_base for the invisible #PWR/#FLG refs.
+  including pwr_base for the invisible #PWR/#FLG refs. The one exception is
+  an INSTANCED sheet (Project.add_sheet(child, instances=[...]), #563): one
+  child file placed N times, its refs renumbered per block by ref_base
+  (R1 -> R101/R201/..., #PWR9001 -> #PWR19001/...); keep the child's own
+  numbers under ref_step (default 100) or it raises.
 - Wiring/pinout facts come from datasheet-extract JSON, never from memory
   (SPEC section 5 grounding rule); `expect` pin-name checks are insurance.
+- save() takes the local labels off rails a power symbol already names
+  on the same net (rail_labels_to_power, #1549): KiCad 10.0.8 warns
+  `same_local_global_label` on them; the netlist is unchanged.
 - save() finishes with an automatic schem_refdes field-placement pass
   (electrically inert; place_fields=False opts out; see Sheet.place_report).
 - A project library (lib_pull's `aiee:` parts) is found through the
@@ -75,8 +82,10 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import env  # noqa: E402
+import fplib  # noqa: E402
 
 env.export_kicad_symbol_dir()   # before kicad-sch-api's first library scan
 
@@ -230,29 +239,65 @@ class Sheet:
         self._lib_ids: dict[str, str] = {}    # ref -> lib_id
         self._rotations: dict[str, float] = {}
         self._anchors: dict[str, tuple[float, float]] = {}
+        # multi-unit parts (#378): ref -> {unit: (component, anchor)}, and
+        # ref -> {pad: unit} for each pad drawn on a unit past the first
+        self._units: dict[str, dict[int, tuple]] = {}
+        self._pad_unit: dict[str, dict[str, int]] = {}
         self._wires: list[tuple] = []         # segments, for the label guard
         self._pin_nets: dict[tuple[str, str], str] = {}  # (ref, pad) -> net
         self._pwr_i = pwr_base - 1
         self._flg_i = pwr_base - 1
         self.uuid_map: dict[str, str] = {}    # save-time ksa uuid -> kept
         self.layout_report: dict | None = None  # save-time redraw (schem_layout)
+        self.rail_report: dict | None = None    # save-time rail labels (#1549)
 
     # ---------------------------------------------------------- components
     def add_component(self, lib_id: str, ref: str, value: str, at,
                       rotation: float = 0, footprint: str | None = None,
                       fields: dict | None = None, expect: dict | None = None,
-                      fixups: list[dict] | None = None):
+                      fixups: list[dict] | None = None,
+                      unit_at: dict | None = None):
         """Place a symbol. `expect` maps pad number -> substring the library
         pin NAME must contain (wiring insurance against wrong symbols).
         `fixups` repair kicad-sch-api's silent renumbering of alphanumeric
         pin numbers on save: [{"pin_name": "Shield", "wrong": "6",
-        "right": "SH"}] (LEARNINGS [python])."""
+        "right": "SH"}] (LEARNINGS [python]).
+        A symbol drawn as several units (a dual op-amp, a quad gate) gets
+        every unit, all as `ref` (#378): unit 1 at `at`, each further unit
+        to the right of the one before, clear of its stubs and labels, or
+        at `unit_at[unit]`. pin_pos/wire_pin find each pad on its own unit.
+        Returns unit 1's component."""
         assert_on_grid(at[:2], f"{ref} anchor")
         self._project_lib(lib_id)
         with _quiet():
             c = self.sch.components.add(lib_id, reference=ref, value=value,
                                         position=tuple(at[:2]),
                                         rotation=rotation)
+        fields = self._dress(c, lib_id, footprint, fields)
+        self._lib_ids[ref] = lib_id
+        self._rotations[ref] = rotation
+        self._anchors[ref] = (at[0], at[1])
+        units = lib_units(lib_id)
+        if len([u for u in units if u > 0]) > 1:
+            self._place_units(c, lib_id, ref, value, at, rotation, units,
+                              footprint, fields, unit_at or {})
+        for fx in fixups or []:
+            fx = dict(fx, lib_id=lib_id)
+            self._fixups.append(fx)
+            self._api_num[(lib_id, fx["right"])] = fx["wrong"]
+        if expect:
+            names = {p.number: p.name for p in c.pins}
+            for pad, want in expect.items():
+                got = names.get(pad, "<missing>")
+                if want not in got:
+                    raise ValueError(
+                        f"{ref} pin {pad}: expected name ~'{want}', got '{got}'")
+        return c
+
+    def _dress(self, c, lib_id: str, footprint: str | None,
+               fields: dict | None) -> dict:
+        """The library symbol's footprint, LCSC field and flags onto a placed
+        instance (each unit of a part gets the same). Returns the fields."""
         if footprint is None:
             # kicad-sch-api leaves the instance's Footprint empty even when
             # the library symbol names one (lib_pull's symbols all do); KiCad
@@ -278,21 +323,39 @@ class Sheet:
         for flag, on in lib_flags(lib_id).items():
             if not on:
                 setattr(c, flag, False)
-        self._lib_ids[ref] = lib_id
-        self._rotations[ref] = rotation
-        self._anchors[ref] = (at[0], at[1])
-        for fx in fixups or []:
-            fx = dict(fx, lib_id=lib_id)
-            self._fixups.append(fx)
-            self._api_num[(lib_id, fx["right"])] = fx["wrong"]
-        if expect:
-            names = {p.number: p.name for p in c.pins}
-            for pad, want in expect.items():
-                got = names.get(pad, "<missing>")
-                if want not in got:
-                    raise ValueError(
-                        f"{ref} pin {pad}: expected name ~'{want}', got '{got}'")
-        return c
+        return fields
+
+    def _place_units(self, c, lib_id: str, ref: str, value: str, at,
+                     rotation: float, units: dict, footprint: str | None,
+                     fields: dict, unit_at: dict) -> None:
+        """Units 2..N of a multi-unit part (add_component). Pads shared by
+        every unit (the symbol's unit 0) are wired on unit 1."""
+        common = units.get(0, [])
+
+        def half(u):
+            pts = units.get(u, []) + common
+            return max([max(abs(x), abs(y)) for _, x, y in pts] or [STUB])
+
+        self._units[ref] = {1: (c, (at[0], at[1]))}
+        self._pad_unit[ref] = {}
+        x, prev = at[0], 1
+        for u in sorted(k for k in units if k > 1):
+            if u in unit_at:
+                pos = tuple(unit_at[u][:2])
+            else:
+                gap = half(prev) + half(u) + 2 * (STUB + 12.7)
+                x = round(x + max(25.4, math.ceil(gap / 2.54 - 1e-9) * 2.54), 4)
+                pos = (x, at[1])
+            assert_on_grid(pos, f"{ref} unit {u} anchor")
+            with _quiet():
+                cu = self.sch.components.add(lib_id, reference=ref,
+                                             value=value, position=pos,
+                                             rotation=rotation, unit=u)
+            self._dress(cu, lib_id, footprint, fields)
+            self._units[ref][u] = (cu, (pos[0], pos[1]))
+            for num, _, _ in units[u]:
+                self._pad_unit[ref][num] = u
+            prev = u
 
     def _project_lib(self, lib_id: str) -> None:
         """Register the project's libraries the first time a lib_id names a
@@ -335,7 +398,17 @@ class Sheet:
         return self._api_num.get((self._lib_ids.get(ref, ""), pad), pad)
 
     def pin_pos(self, ref: str, pad: str) -> tuple[float, float]:
-        p = self.sch.get_component_pin_position(ref, self._api_pad(ref, pad))
+        u = self._pad_unit.get(ref, {}).get(pad, 1)
+        if u > 1:
+            # ksa's ref lookup finds unit 1, and would put this pad where
+            # unit 1's copy of it would be: ask the pad's own unit (#378)
+            from kicad_sch_api.core import pin_utils
+            comp, anchor = self._units[ref][u]
+            p = pin_utils.get_component_pin_position(
+                comp, self._api_pad(ref, pad))
+        else:
+            p = self.sch.get_component_pin_position(ref, self._api_pad(ref, pad))
+            anchor = self._anchors.get(ref)
         if p is None:
             raise ValueError(f"{ref} pin {pad}: no such pin in symbol")
         x, y = p.x, p.y
@@ -346,7 +419,7 @@ class Sheet:
             # correction R(2t) = -I at right angles). Real KiCad puts a
             # rot-90 Device:R pin1 (lib (0,+3.81)) at anchor x-3.81; ksa
             # says x+3.81. Reflect back through the anchor.
-            ax, ay = self._anchors[ref]
+            ax, ay = anchor
             x, y = 2 * ax - x, 2 * ay - y
         return (round(x, 4), round(y, 4))
 
@@ -466,6 +539,52 @@ class Sheet:
                 c.value = value
         got = self.sch.get_component_pin_position(c.reference, "1")
         c.translate(round(at[0] - got.x, 4), round(at[1] - got.y, 4))
+
+    def rail_labels_to_power(self) -> dict:
+        """Take the local labels off nets a power symbol already names
+        (#1549). `wire_pin` labels every rail pin with a local `GND`, and
+        `power_flag` / `power_symbol_at_pin` put a `#PWR` symbol on that
+        same net: KiCad 10.0.8's ERC warns `same_local_global_label` once
+        per rail. Only a local label whose net, in this sheet, already
+        holds a power symbol of its name changes, so the netlist stays the
+        same (the redraw's `drop` keeps the same rule):
+        - a power pin of that name sits on the label: the label goes;
+        - the label sits mid-wire on a run that holds such a power pin
+          (`power_flag` with symbol and flag): the label goes;
+        - anywhere else on the net: a copy of that power symbol, pin on
+          the label's spot and a #PWR ref from this sheet's range, stands
+          in for the label.
+        A local `GND` with no GND power symbol on its net in this sheet
+        (a child sheet's own ground) keeps its label: making it a power
+        symbol would join it to the global net. Returns {"dropped": n,
+        "copied": n}; runs at save, before the redraw."""
+        def pt(p):
+            return (round(p.x, 4), round(p.y, 4))
+        wires = [(pt(w.start), pt(w.end)) for w in self.sch.wires]
+        powers, proto = [], {}          # (value, pin point); value -> lib_id
+        for c in list(self.sch.components):
+            if not str(c.reference).startswith("#PWR"):
+                continue
+            p = self.sch.get_component_pin_position(c.reference, "1")
+            if p is not None:
+                powers.append((c.value, pt(p)))
+                proto.setdefault(c.value, c.lib_id)
+        labels = list(self.sch.labels)
+        plan = rail_label_plan(wires, [(lb.text, pt(lb.position))
+                                       for lb in labels], powers)
+        done = {"dropped": 0, "copied": 0}
+        for lb, act in zip(labels, plan):
+            if act is None:
+                continue
+            self.sch.labels.remove(lb.uuid)
+            if act == "copy":
+                self._pwr_i += 1
+                self._place_pin1(proto[lb.text], f"#PWR{self._pwr_i:02d}",
+                                 lb.text, pt(lb.position))
+                done["copied"] += 1
+            else:
+                done["dropped"] += 1
+        return done
 
     # ---------------------------------------------------------- hierarchy
     def hier_pin(self, net: str, shape: str = "passive",
@@ -599,8 +718,21 @@ class Sheet:
         path = out_dir / f"{self.name}.kicad_sch"
         previous = (path.read_text(encoding="utf-8")
                     if keep_uuids and path.exists() else None)
+        # before the file exists: a power copy is a symbol like any other
+        # (refs, UUIDs, fields, the redraw all see it)
+        self.rail_report = self.rail_labels_to_power()
         with _quiet():
             self.sch.save(str(path))
+        missing = missing_units(path)
+        if missing:
+            # a sheet built past add_component (sch.components.add) that
+            # placed one unit of a dual op-amp: the rest of its pins float
+            raise ValueError(
+                f"{path.name}: "
+                + "; ".join(f"{r} lacks unit(s) {', '.join(map(str, u))}"
+                            for r, u in missing.items())
+                + " - place every unit (Sheet.add_component does), or ERC "
+                "reports missing_unit and those pins are in no net (#378)")
         import schem_refdes as sr  # sibling script; deferred (shapely)
         sr.strip_private_properties(path)   # KiCad-10 stock-lib notes ksa mangles (exit 3 at ERC)
         apply_pin_number_fixups(self._fixups, path)
@@ -649,25 +781,85 @@ class Project:
     """Root sheet + hierarchical children; stitches sheet pins and saves
     the whole set (root's name names the project)."""
 
-    def __init__(self, root: Sheet):
+    def __init__(self, root: Sheet, ref_step: int = 100):
         self.root = root
         self.children: list[Sheet] = []
+        self.ref_step = ref_step
+        # child name -> [(sheet block name, ref_base)] for a repeated sheet
+        self.instances: dict[str, list[tuple[str, int]]] = {}
+        self._block_names: set[str] = set()
 
-    def add_sheet(self, child: Sheet, at, size, nets=(),
-                  label_stub: float = 3 * STUB) -> None:
+    def add_sheet(self, child: Sheet, at=None, size=None, nets=(),
+                  label_stub: float = 3 * STUB, *,
+                  instances: list[dict] | None = None,
+                  name: str | None = None,
+                  ref_base: int | None = None) -> None:
         """Instantiate `child` on the root at `at` (top-left) with `size`
         (w, h). `nets`: the child hier pins to expose, as names (root label
         = same name) or (child_net, root_label) pairs. Sheet pins stack on
         the LEFT edge top-down; each is wired outward to a root local label.
-        Rails via power symbols are global and need no entry here."""
-        assert_on_grid(at[:2], f"sheet {child.name}")
+        Rails via power symbols are global and need no entry here.
+
+        One channel, N copies (#563): `instances=[{"at": (x, y), "nets":
+        [...], "name": "ch2", "ref_base": 200}, ...]` puts N sheet blocks on
+        the root that all point at the ONE file `<child.name>.kicad_sch`.
+        Each block's parts are annotated from its `ref_base` (default 100*k
+        for the k-th, 1-based): R1 -> R101 / R201 / R301, #PWR9001 ->
+        #PWR19001 ...; a child ref numbered >= ref_step (default 100) raises.
+        `size` (and `nets`, `label_stub`) are the defaults for every entry;
+        `name` defaults to `<child.name><k>`. The same thing one block at a
+        time: add_sheet(child, at, size, nets, name=..., ref_base=...)."""
+        if instances is not None:
+            if at is not None or name is not None or ref_base is not None:
+                raise ValueError(f"sheet {child.name}: give at/name/ref_base "
+                                 "per entry in instances=, not beside it")
+            if not instances:
+                raise ValueError(f"sheet {child.name}: instances= is empty")
+            for k, inst in enumerate(instances, 1):
+                unknown = set(inst) - {"at", "size", "nets", "name",
+                                       "ref_base", "label_stub"}
+                if unknown:
+                    raise ValueError(f"sheet {child.name} instance {k}: "
+                                     f"unknown keys {sorted(unknown)}")
+                self.add_sheet(child, inst["at"], inst.get("size", size),
+                               inst.get("nets", nets),
+                               inst.get("label_stub", label_stub),
+                               name=inst.get("name", f"{child.name}{k}"),
+                               ref_base=inst.get("ref_base", 100 * k))
+            return
+        if at is None or size is None:
+            raise ValueError(f"sheet {child.name}: add_sheet needs at and size")
+        block = name or child.name
+        insts = self.instances.get(child.name)
+        if ref_base is None:
+            if insts or child in self.children:
+                raise ValueError(
+                    f"sheet {child.name}: placed twice without ref_base; a "
+                    "repeated sheet needs per-instance numbering")
+        else:
+            if child in self.children and not insts:
+                raise ValueError(
+                    f"sheet {child.name}: already placed without ref_base")
+            if not isinstance(ref_base, int) or ref_base <= 0 \
+                    or ref_base % self.ref_step:
+                raise ValueError(
+                    f"sheet {child.name}: ref_base {ref_base!r} must be a "
+                    f"positive multiple of ref_step {self.ref_step}")
+            taken = [(n, b) for ins in self.instances.values()
+                     for n, b in ins]
+            if any(b == ref_base for _n, b in taken):
+                raise ValueError(f"sheet {block}: ref_base {ref_base} "
+                                 "already used")
+        if block in self._block_names:
+            raise ValueError(f"sheet block name {block!r} used twice")
+        assert_on_grid(at[:2], f"sheet {block}")
         entries = [(n, n) if isinstance(n, str) else tuple(n) for n in nets]
         missing = [n for n, _ in entries if n not in child.hier_pins]
         if missing:
             raise ValueError(
                 f"sheet {child.name}: no hier_pin for {missing} "
                 f"(has {sorted(child.hier_pins)})")
-        suid = self.root.sch.add_sheet(child.name, f"{child.name}.kicad_sch",
+        suid = self.root.sch.add_sheet(block, f"{child.name}.kicad_sch",
                                        position=tuple(at[:2]),
                                        size=tuple(size[:2]))
         h = size[1]
@@ -678,7 +870,7 @@ class Project:
                                  f"height {h}")
             self.root.sch.add_sheet_pin(suid, net, child.hier_pins[net],
                                         "left", along)
-        sh = self.root.sch.sheets.get_sheet_by_name(child.name)
+        sh = self.root.sch.sheets.get_sheet_by_name(block)
         for (net, root_label), sp in zip(entries, sh["pins"]):
             px, py = sp["position"]["x"], sp["position"]["y"]
             assert_on_grid((px, py), f"sheet pin {net}")
@@ -686,14 +878,41 @@ class Project:
             seg = self.root._add_wire((px, py), end)
             self.root._assert_label_clear(end, root_label, own=seg)
             self.root.sch.add_label(root_label, position=end, rotation=180.0)
+        self._block_names.add(block)
+        if ref_base is not None:
+            self.instances.setdefault(child.name, []).append((block, ref_base))
         if child not in self.children:
             self.children.append(child)
+
+    def instance_ref(self, ref: str, ref_base: int) -> str:
+        """`ref` of a repeated sheet's part as annotated in the instance
+        numbered from `ref_base`: R1 -> R101 (ref_base 100). Power and flag
+        refs (#PWR9001) move up a whole range: #PWR19001."""
+        m = _REF_NUM.match(ref)
+        if not m:
+            raise ValueError(f"reference {ref!r}: no trailing number to "
+                             "annotate per instance")
+        pre, num = m.group(1), int(m.group(2))
+        if pre.startswith("#"):
+            return f"{pre}{ref_base * 100 + num}"
+        if num >= self.ref_step:
+            raise ValueError(
+                f"reference {ref}: number {num} >= ref_step {self.ref_step} "
+                "would run into the next instance's range")
+        return f"{pre}{ref_base + num}"
 
     @property
     def decoupling(self) -> list[dict]:
         out = list(self.root.decoupling)
         for c in self.children:
-            out.extend(c.decoupling)
+            insts = self.instances.get(c.name)
+            if not insts:
+                out.extend(c.decoupling)
+                continue
+            for _block, base in insts:
+                for a in c.decoupling:
+                    out.append({**a, "cap": self.instance_ref(a["cap"], base),
+                                "ic": self.instance_ref(a["ic"], base)})
         return out
 
     def save(self, out_dir: Path | str,
@@ -719,7 +938,181 @@ class Project:
                          encoding="utf-8")
         if readable:
             self.root.layout_report = _readable(path)
+        # Last, after the redraw (which renumbers power symbols): each
+        # repeated child's symbols get one (path) per sheet block.
+        if self.instances:
+            _write_instances(path, out_dir, self.instances,
+                             self.instance_ref)
         return path
+
+
+_REF_NUM = re.compile(r"^(#?[A-Za-z_]+)(\d+)$")
+
+
+def rail_label_plan(wires: list[tuple], labels: list[tuple],
+                    powers: list[tuple]) -> list[str | None]:
+    """What `Sheet.rail_labels_to_power` does with each local label of one
+    sheet (#1549): "drop", "copy" (a power symbol of its name stands in,
+    pin on the label's spot) or None (kept). wires: [((x, y), (x, y))];
+    labels: [(name, (x, y))]; powers: [(value, pin (x, y))] for the
+    sheet's #PWR symbols (not PWR_FLAG). A label changes only when its
+    net in this sheet holds a power pin of its name, so the netlist is
+    the same before and after."""
+    parent = list(range(len(wires)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    # wires join at an endpoint, or an endpoint on another's run
+    for i, (a, b) in enumerate(wires):
+        for j in range(i):
+            c0, c1 = wires[j]
+            if (_point_on_segment(a, c0, c1) or _point_on_segment(b, c0, c1)
+                    or _point_on_segment(c0, a, b)
+                    or _point_on_segment(c1, a, b)):
+                parent[find(i)] = find(j)
+
+    def runs_at(p, ends_only=False):
+        return {find(i) for i, (a, b) in enumerate(wires)
+                if (p in (a, b) if ends_only else _point_on_segment(p, a, b))}
+
+    # local labels of one name are one net in the sheet; a label with no
+    # wire joins whatever sits on its spot
+    by_name: dict[str, set] = {}
+    for name, p in labels:
+        by_name.setdefault(name, set()).update(runs_at(p) or {("at", p)})
+    # pins connect at wire ends only
+    has_power: dict[str, set] = {}
+    for v, p in powers:
+        has_power.setdefault(v, set()).update(
+            runs_at(p, ends_only=True) | {("at", p)})
+    out: list[str | None] = []
+    for name, p in labels:
+        if not by_name[name] & has_power.get(name, set()):
+            out.append(None)            # no such symbol on its net here
+            continue
+        ends = runs_at(p, ends_only=True)
+        mid = runs_at(p) - ends
+        if (name, p) in powers or (mid & has_power[name] and not ends):
+            out.append("drop")          # on the pin, or mid-run beside it
+        elif mid and not ends:
+            out.append(None)            # a pin mid-wire would not connect
+        else:
+            out.append("copy")
+    return out
+
+
+def _form_end(text: str, i: int) -> int:
+    """Index just past the s-expression opening at text[i] == "("."""
+    depth = 0
+    for m in _SEXP_TOK.finditer(text, i):
+        tok = m.group(0)
+        if tok == "(":
+            depth += 1
+        elif tok == ")":
+            depth -= 1
+            if depth == 0:
+                return m.end()
+    raise ValueError("unbalanced s-expression")
+
+
+def _write_instances(root_path: Path, out_dir: Path,
+                     instances: dict[str, list[tuple[str, int]]],
+                     annotate) -> None:
+    """Rewrite every repeated child file's symbol (instances) as one
+    (path "/<root uuid>/<sheet block uuid>") per block, each with that
+    block's reference, and give the root's blocks the project name and
+    their own page numbers. KiCad annotates a reused sheet file this way;
+    without it every block would show the child's own refs and the
+    netlist would carry each part N times under one ref."""
+    root_text = root_path.read_text(encoding="utf-8")
+    top = next(f for f in _sexp(root_text) if isinstance(f, list)
+               and f and f[0] == "kicad_sch")
+    root_uuid = next(_unq(f[1]) for f in top
+                     if isinstance(f, list) and f and f[0] == "uuid")
+    project = root_path.stem
+    blocks: dict[str, str] = {}
+    for f in top:
+        if not (isinstance(f, list) and f and f[0] == "sheet"):
+            continue
+        uid = next(_unq(g[1]) for g in f
+                   if isinstance(g, list) and g and g[0] == "uuid")
+        for g in f:
+            if isinstance(g, list) and len(g) >= 3 and g[0] == "property" \
+                    and _unq(g[1]) == "Sheetname":
+                blocks[_unq(g[2])] = uid
+    seen: dict[tuple[str, str], str] = {}   # (ref, unit) -> block
+    for child, insts in instances.items():
+        missing = [b for b, _ in insts if b not in blocks]
+        if missing:
+            raise ValueError(f"{root_path.name}: no sheet block {missing}")
+        path = out_dir / f"{child}.kicad_sch"
+        text = path.read_text(encoding="utf-8")
+        out, pos = [], 0
+        for m in re.finditer(r"\(instances\b", text):
+            if m.start() < pos:
+                continue
+            end = _form_end(text, m.start())
+            body = text[m.start():end]
+            r = re.search(r'\(reference "([^"]*)"\)', body)
+            u = re.search(r"\(unit (\d+)\)", body)
+            if r is None:
+                raise ValueError(f"{path.name}: symbol instances without "
+                                 "a reference")
+            ind = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+            lines = ["(instances", f'{ind}\t(project "{project}"']
+            unit = u.group(1) if u else "1"
+            for block, base in insts:
+                ref = annotate(r.group(1), base)
+                # a multi-unit part is one ref on several symbols (#378)
+                if (ref, unit) in seen:
+                    raise ValueError(f"{ref} annotated twice "
+                                     f"({seen[(ref, unit)]}, {block})")
+                seen[(ref, unit)] = block
+                lines += [f'{ind}\t\t(path "/{root_uuid}/{blocks[block]}"',
+                          f'{ind}\t\t\t(reference "{ref}")',
+                          f'{ind}\t\t\t(unit {unit})',
+                          f"{ind}\t\t)"]
+            lines += [f"{ind}\t)", f"{ind})"]
+            out.append(text[pos:m.start()])
+            out.append("\n".join(lines))
+            pos = end
+        out.append(text[pos:])
+        path.write_text("".join(out), encoding="utf-8")
+    # the root's own refs must not land in a repeated sheet's range
+    blocks_of = {ref: block for (ref, _), block in seen.items()}
+    for m in re.finditer(r'\(reference "([^"]*)"\)', root_text):
+        if m.group(1) in blocks_of:
+            raise ValueError(f"root reference {m.group(1)} collides with "
+                             f"sheet block {blocks_of[m.group(1)]}")
+    # each repeated block: this project, a page of its own
+    want = {b for ins in instances.values() for b, _ in ins}
+    used = {1}
+    for m in re.finditer(r"\(sheet\b(?!_)", root_text):
+        body = root_text[m.start():_form_end(root_text, m.start())]
+        nm = re.search(r'\(property "Sheetname" "([^"]*)"', body)
+        if nm and nm.group(1) not in want:
+            used |= {int(p) for p in re.findall(r'\(page "(\d+)"\)', body)}
+    nxt = max(used) + 1
+    out, pos = [], 0
+    for m in re.finditer(r"\(sheet\b(?!_)", root_text):
+        if m.start() < pos:
+            continue
+        end = _form_end(root_text, m.start())
+        body = root_text[m.start():end]
+        nm = re.search(r'\(property "Sheetname" "([^"]*)"', body)
+        if nm and nm.group(1) in want:
+            body = re.sub(r'\(project "[^"]*"', f'(project "{project}"', body)
+            body = re.sub(r'\(page "\d+"\)', f'(page "{nxt}")', body)
+            nxt += 1
+        out.append(root_text[pos:m.start()])
+        out.append(body)
+        pos = end
+    out.append(root_text[pos:])
+    root_path.write_text("".join(out), encoding="utf-8")
 
 
 def _readable(path: Path) -> dict:
@@ -925,22 +1318,34 @@ def apply_native_dnp(refs: list[str], sch_path: Path) -> None:
     `(dnp `), so the nearest preceding `(dnp no)` before that property
     belongs unambiguously to this instance - the same nearest-neighbour
     technique `apply_pin_number_fixups` uses. Leaves in_bom/on_board and
-    every custom field (e.g. `Variant`) untouched."""
+    every custom field (e.g. `Variant`) untouched. A multi-unit part is
+    one ref on several symbols (#378): each unit's instance is flipped."""
     if not refs:
         return
     text = sch_path.read_text(encoding="utf-8")
+    old = "(dnp no)"
     for ref in refs:
         needle = f'(property "Reference" "{ref}"'
-        ri = text.find(needle)
-        if ri < 0:
+        hits = [m.start() for m in re.finditer(re.escape(needle), text)]
+        if not hits:
             raise ValueError(f"dnp fixup: reference {ref} not found")
-        if text.find(needle, ri + 1) >= 0:
+        # several hits are one part only as distinct units of one symbol;
+        # two parts sharing a ref have no instance that is the ref's own
+        units = []
+        for ri in hits:
+            li = text.rfind("(lib_id ", 0, ri)
+            head = text[li:ri] if li >= 0 else ""
+            lid = re.match(r'\(lib_id "([^"]*)"', head)
+            un = re.search(r"\(unit (\d+)\)", head)
+            units.append((lid.group(1) if lid else "", un.group(1) if un else "1"))
+        if len(set(units)) < len(units) or len({u[0] for u in units}) > 1:
             raise ValueError(f"dnp fixup: reference {ref} is not unique")
-        old = "(dnp no)"
-        dn = text.rfind(old, 0, ri)
-        if dn < 0:
-            raise ValueError(f"dnp fixup: no preceding '{old}' for {ref}")
-        text = text[:dn] + "(dnp yes)" + text[dn + len(old):]
+        for ri in reversed(hits):   # from the end: earlier offsets hold
+            dn = text.rfind(old, 0, ri)
+            # another instance's (dnp ...) is not this one's
+            if dn < 0 or text.rfind("(property \"Reference\"", dn, ri) >= 0:
+                raise ValueError(f"dnp fixup: no preceding '{old}' for {ref}")
+            text = text[:dn] + "(dnp yes)" + text[dn + len(old):]
     sch_path.write_text(text, encoding="utf-8")
 
 
@@ -1079,12 +1484,29 @@ def _usable(w: float, h: float) -> tuple[float, float, float, float]:
     return (FRAME, FRAME, w - FRAME, h - FRAME - TITLE_BLOCK[1])
 
 
+def _beside(w: float, h: float) -> tuple[float, float, float, float]:
+    """The full-height page strip left of the title block (x0, y0, x1, y1)."""
+    return (FRAME, FRAME, w - FRAME - TITLE_BLOCK[0], h - FRAME)
+
+
+def _area_for(w: float, h: float, dw: float, dh: float):
+    """The page area a dw x dh drawing goes in on a w x h paper: above the
+    title block if it fits there, else left of it, else None."""
+    for a in (_usable(w, h), _beside(w, h)):
+        if dw <= a[2] - a[0] and dh <= a[3] - a[1]:
+            return a
+    return None
+
+
 def fit_sheet(sch_path: Path, paper: str = "auto") -> dict:
     """Size the sheet to its drawing and centre the drawing on it. With
-    paper "auto", the smallest landscape A-size whose area above the title
-    block holds the drawing (plus FIT_MARGIN all round); any other paper is
-    kept. Everything placed on the sheet moves by one grid-snapped offset,
-    so connectivity is unchanged; the embedded library is not touched."""
+    paper "auto", the smallest landscape A-size that holds the drawing (plus
+    FIT_MARGIN all round) either above the title block or, when it is too
+    tall for that, in the full-height strip left of it; any other paper is
+    kept. pd-trigger-epr's ui sheet missed A4 by 3 mm of height above the
+    title block and went on an A3 with two thirds of it empty. Everything
+    placed on the sheet moves by one grid-snapped offset, so connectivity is
+    unchanged; the embedded library is not touched."""
     bb = drawn_bounds(sch_path)
     if bb is None:
         return {"paper": paper, "moved": [0.0, 0.0]}
@@ -1092,17 +1514,16 @@ def fit_sheet(sch_path: Path, paper: str = "auto") -> dict:
     dh = bb[3] - bb[1] + 2 * FIT_MARGIN
     sizes = {n: (w, h) for n, w, h in PAPERS}
     if paper == "auto":
-        paper = next((n for n, w, h in PAPERS
-                      if dw <= w - 2 * FRAME
-                      and dh <= h - 2 * FRAME - TITLE_BLOCK[1]),
+        paper = next((n for n, w, h in PAPERS if _area_for(w, h, dw, dh)),
                      PAPERS[-1][0])
     out = {"paper": paper, "drawing": [round(dw, 2), round(dh, 2)]}
     text = sch_path.read_text(encoding="utf-8")
     text = re.sub(r'\(paper "[^"]*"\)', f'(paper "{paper}")', text, count=1)
     dx = dy = 0.0
     if paper in sizes:
-        ux0, uy0, ux1, uy1 = _usable(*sizes[paper])
-        if dw <= ux1 - ux0 and dh <= uy1 - uy0:
+        area = _area_for(*sizes[paper], dw, dh)
+        if area is not None:
+            ux0, uy0, ux1, uy1 = area
             dx = snap((ux0 + ux1) / 2 - (bb[0] + bb[2]) / 2)
             dy = snap((uy0 + uy1) / 2 - (bb[1] + bb[3]) / 2)
     out["moved"] = [dx, dy]
@@ -1202,6 +1623,59 @@ def _merge_kept(new: dict, old: dict) -> dict:
     return out
 
 
+def lib_units(lib_id: str) -> dict[int, list[tuple[str, float, float]]]:
+    """{unit: [(pin number, x, y)]} of the library symbol `lib_id` as the
+    kicad-sch-api cache has it (fplib.unit_pins; an `extends` alias reads
+    its parent's), or {} when it is unknown. Unit 0: pins every unit shares."""
+    try:
+        with _quiet():
+            cache = ksa.get_symbol_cache()
+            sym = cache.get_symbol(lib_id)
+            units = fplib.unit_pins(getattr(sym, "raw_kicad_data", None))
+            if not units and getattr(sym, "extends", None):
+                nick = lib_id.split(":", 1)[0]
+                parent = cache.get_symbol(f"{nick}:{sym.extends}")
+                units = fplib.unit_pins(getattr(parent, "raw_kicad_data", None))
+    except Exception:  # noqa: BLE001 - unknown lib/symbol: no units
+        return {}
+    return units
+
+
+def missing_units(sch_path: Path) -> dict[str, list[int]]:
+    """{ref: [unit, ...]} for each part on a saved sheet drawn as several
+    units (its embedded lib_symbols copy says how many) but not placed as
+    all of them (#378): those units' pins are in no net, and KiCad's ERC
+    says missing_unit. Power symbols (#...) are skipped."""
+    top = next((f for f in _sexp(sch_path.read_text(encoding="utf-8"))
+                if isinstance(f, list) and f and f[0] == "kicad_sch"), None)
+    if top is None:
+        return {}
+    libs = _child(top, "lib_symbols") or []
+    want = {}
+    for s in libs[1:]:
+        if isinstance(s, list) and len(s) > 1 and s[0] == "symbol":
+            # sub-symbols NAME_<unit>_<body style>; unit 0 is shared
+            n = {int(m.group(1)) for sub in s[2:]
+                 if isinstance(sub, list) and len(sub) > 1
+                 and sub[0] == "symbol"
+                 for m in [re.search(r"_(\d+)_\d+$", _unq(sub[1]))]
+                 if m and int(m.group(1)) > 0}
+            if len(n) > 1:
+                want[_unq(s[1])] = n
+    have: dict[tuple[str, str], set[int]] = {}
+    for f in top[1:]:
+        if not (isinstance(f, list) and f and f[0] == "symbol"):
+            continue
+        lid, ref = _child(f, "lib_id"), _prop(f, "Reference") or ""
+        if lid is None or ref.startswith("#") or _unq(lid[1]) not in want:
+            continue
+        unit = _child(f, "unit")
+        have.setdefault((ref, _unq(lid[1])), set()).add(
+            int(_unq(unit[1])) if unit else 1)
+    return {ref: sorted(want[lid] - got)
+            for (ref, lid), got in sorted(have.items()) if want[lid] - got}
+
+
 def lib_footprint(lib_id: str) -> str | None:
     """The Footprint property of the library symbol `lib_id` as the
     kicad-sch-api cache has it (a project lib must be registered first:
@@ -1279,16 +1753,23 @@ def pin_table(lib_id: str, lib_paths: list | None = None) -> dict:
         sch =ksa.create_schematic("_pins")
         c = sch.components.add(lib_id, reference="X1", value="x",
                                position=(127.0, 63.5))
+    unit_of = {num: u for u, ps in lib_units(lib_id).items()
+               for num, _, _ in ps}
     pins = []
     for p in c.pins:
         row = {"number": p.number, "name": p.name}
+        if p.number in unit_of:
+            row["unit"] = unit_of[p.number]
         for attr in ("electrical_type", "type", "pin_type"):
             v = getattr(p, attr, None)
             if v is not None:
                 row["type"] = str(getattr(v, "value", v))
                 break
         pins.append(row)
-    return {"lib_id": lib_id, "pin_count": len(pins), "pins": pins}
+    # units: how many a board places (unit 0 pins are on every one)
+    units = len({u for u in unit_of.values() if u > 0}) or 1
+    return {"lib_id": lib_id, "pin_count": len(pins), "units": units,
+            "pins": pins}
 
 
 def main(argv=None) -> int:

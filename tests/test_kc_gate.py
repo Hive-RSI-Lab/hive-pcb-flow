@@ -213,8 +213,10 @@ def test_gates_yaml_valid():
         # S5 added the "verify" tool (verify_all.py aggregate); S9 added
         # "place" (place_metrics.py legality); S12 added "dfm" (dfm_check.py
         # on the exported gerbers); post-v1 added "sim" (sim_run.py testbench
-        # bounds) - gate.py wires all four.
-        assert g["tool"] in ("erc", "drc", "verify", "place", "dfm", "sim"), \
+        # bounds), then "sim_due" (sim_due.py: analog content owes a
+        # testbench at P4) - gate.py wires them all.
+        assert g["tool"] in ("erc", "drc", "verify", "place", "dfm", "sim",
+                             "sim_due"), \
             f"{name}: bad tool {g['tool']}"
         for sev in g.get("fail_severities", ["error"]):
             assert sev in ("error", "warning", "exclusion")
@@ -242,6 +244,37 @@ def test_drc_gate_parity_flows_to_kc(monkeypatch, tmp_path):
     board.write_text("(kicad_pcb)", encoding="utf-8")
     gate.run_report_for_gate(data["gates"]["drc"], board)
     assert seen == {"parity": True, "all_track_errors": False}
+
+
+def test_run_drc_fails_a_board_whose_rules_kicad_drops(monkeypatch, tmp_path):
+    """#1273: one value KiCad's rule parser rejects drops the whole
+    .kicad_dru, and kicad-cli then checks none of its rules and reports
+    nothing of it; run_drc puts an error row ahead of what DRC did find, so
+    the gate fails."""
+    found = []
+    monkeypatch.setattr(kc, "_run_json_report", lambda cli, args, pcb: {
+        "coordinate_units": "mm", "violations": list(found)})
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)\n", encoding="utf-8")
+    assert kc.run_drc(Path("kicad-cli"), board)["status"] == "pass"
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text('(version 1)\n(rule "hv" (constraint clearance '
+                   '(min 0.5MM))\n  (condition "A.NetName == \'HV\'"))\n',
+                   encoding="utf-8")
+    found[:] = RAW_DRC["violations"][:1]
+    rep = kc.run_drc(Path("kicad-cli"), board)
+    assert rep["status"] == "violations" and len(rep["violations"]) == 2
+    assert rep["violations"][1]["check"] == "track_width"
+    row = rep["violations"][0]
+    assert all(key in row for key in kc.SCHEMA_KEYS)
+    assert row["check"] == "rules_file_ignored" and row["severity"] == "error"
+    assert "b.kicad_dru" in row["msg"] and "0.5MM" in row["msg"]
+    g = {"tool": "drc", "fail_severities": ["error"], "max_count": 0}
+    assert gate.evaluate("drc", g, rep)["status"] == "fail"
+    found.clear()
+    dru.write_text('(version 1)\n(rule "hv" (constraint clearance '
+                   '(min 20mil)))\n', encoding="utf-8")
+    assert kc.run_drc(Path("kicad-cli"), board)["status"] == "pass"
 
 
 def test_drc_routed_gate_refuses_stale_fills(tmp_path):
@@ -732,3 +765,68 @@ def test_render_png_renders_a_relinked_copy(tmp_path, monkeypatch):
     assert r["models_missing"] == ["/nowhere/U.wrl"]
     assert pcb.read_bytes() == before
     assert [p.name for p in out.parent.iterdir()] == ["b_top.png"]
+
+
+# ---------------------------------------- #1649: interim drc vs unconnected
+
+# A placed, unrouted board: every pad-to-pad connection is open (KiCad's
+# default severity for unconnected_items is error) and the only other
+# findings are silk warnings. No courtyard, clearance or parity errors.
+RAW_PLACED_UNROUTED = {
+    "coordinate_units": "mm",
+    "violations": [
+        {"type": "silk_overlap", "severity": "warning",
+         "description": "Silkscreen overlap",
+         "items": [{"description": "Reference field of R1 on F.Silkscreen",
+                    "pos": {"x": 10.0, "y": 10.0}, "uuid": "s1"}]},
+    ],
+    "unconnected_items": [
+        {"type": "unconnected_items", "severity": "error",
+         "description": "Missing connection",
+         "items": [{"description": f"Pad 1 [/N{i}] of R{i} on F.Cu",
+                    "pos": {"x": 10.0 + i, "y": 12.0}, "uuid": f"p{i}a"},
+                   {"description": f"Pad 2 [/N{i}] of C{i} on F.Cu",
+                    "pos": {"x": 10.0 + i, "y": 15.0}, "uuid": f"p{i}b"}]}
+        for i in range(1, 6)
+    ],
+    "schematic_parity": [],
+}
+
+
+def _real_gates():
+    return yaml.safe_load(GATES_YAML.read_text(encoding="utf-8"))["gates"]
+
+
+def test_interim_drc_passes_placed_unrouted_board():
+    """#1649: the P6 drc gate's comment says a placed-unrouted board's
+    unconnected items don't fail it, but KiCad grades them error. The gate
+    ignores the unconnected source; drc_routed still fails on them."""
+    gates = _real_gates()
+    report = _report(kc.parse_drc_data(RAW_PLACED_UNROUTED))
+    res = gate.evaluate("drc", gates["drc"], report)
+    assert res["status"] == "pass", res["failing"]
+    assert res["ignored_count"] == 5 and res["ignored"] == {"unconnected": 5}
+    assert res["warnings_count"] == 1              # the silk warning
+    routed = gate.evaluate("drc_routed", gates["drc_routed"], report)
+    assert routed["status"] == "fail"
+    assert sum(v["source"] == "unconnected" for v in routed["failing"]) == 5
+    assert "ignored" not in routed
+
+
+def test_interim_drc_still_fails_real_errors_and_parity():
+    """Ignoring unconnected doesn't blind the interim gate: a clearance
+    error and a parity error on the same unrouted board still fail it."""
+    gates = _real_gates()
+    report = _report(kc.parse_drc_data(RAW_DRC))
+    res = gate.evaluate("drc", gates["drc"], report)
+    assert res["status"] == "fail"
+    assert sorted(v["source"] for v in res["failing"]) == ["drc", "parity"]
+    assert res["ignored"] == {"unconnected": 1}
+
+
+def test_ignored_sources_shown_in_summary():
+    gates = _real_gates()
+    report = _report(kc.parse_drc_data(RAW_PLACED_UNROUTED))
+    res = gate.evaluate("drc", gates["drc"], report)
+    text = "\n".join(gate.summary_lines(res, None, ""))
+    assert "5 unconnected not graded by this gate" in text

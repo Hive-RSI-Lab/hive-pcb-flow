@@ -22,9 +22,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-_RULE_RE = re.compile(r'\(rule\s+"([^"]+)"(.*?)\n\)', re.S)
-_LAYER_RE = re.compile(r'\(layer\s+"([^"]+)"\s*\)')
-_CONSTRAINT_RE = re.compile(r"\(constraint\s+(track_width|diff_pair_gap)\s+(.*?)\)\s*\n")
+from routelib import DruList, dru_forms, dru_tree
+
+_QUOTED_LAYER_RE = re.compile(r'\s*layer\s+"')
 _VAL_RE = re.compile(r"\((min|opt|max)\s+([\d.]+)\s*mm\)")
 _NET_RE = re.compile(r"\.NetName\s*==\s*'([^']+)'")
 _NAME_RE = re.compile(r"^aiee_(diff_w|diff_gap|z[0-9p]+_w)_")
@@ -36,24 +36,32 @@ def layer_geometry(dru_text: str) -> dict[str, dict[str, dict]]:
     a quoted (layer "X") and an (opt ...) value count; a later rule for the
     same net/layer wins, as in KiCad."""
     out: dict[str, dict[str, dict]] = {}
-    for m in _RULE_RE.finditer(dru_text or ""):
-        name, body = m.group(1), m.group(2)
-        kind = _NAME_RE.match(name)
-        lay = _LAYER_RE.search(body)
-        con = _CONSTRAINT_RE.search(body + "\n")
+    # each rule read as its own balanced form (#1564): KiCad lets a rule
+    # close anywhere, so one closed inline must not run on into the next
+    for form in dru_forms(dru_text or ""):
+        tree = dru_tree(form)
+        if not (len(tree) > 2 and tree[0] == "rule" and isinstance(tree[1], str)):
+            continue
+        kind = _NAME_RE.match(tree[1])
+        nodes = [n for n in tree[2:] if isinstance(n, DruList) and len(n) > 1]
+        lay = next((n for n in nodes if n[0] == "layer" and isinstance(n[1], str)
+                    and _QUOTED_LAYER_RE.match(n.raw)), None)
+        con = next((n for n in nodes if n[0] == "constraint"
+                    and n[1] in ("track_width", "diff_pair_gap")), None)
         if not (kind and lay and con):
             continue
-        vals = {k: float(v) for k, v in _VAL_RE.findall(con.group(2))}
+        vals = {k: float(v) for k, v in _VAL_RE.findall(con.raw)}
         if "opt" not in vals:
             continue
-        cond = body[body.find("(condition"):] if "(condition" in body else ""
+        cond = next((n[1] for n in nodes if n[0] == "condition"
+                     and isinstance(n[1], str)), "")
         # the BGA neck-down clause names courtyards, not nets: only the
         # NetName terms before it are members
         nets = _NET_RE.findall(cond.split("&& !(")[0])
-        layer = lay.group(1)
+        layer = lay[1]
         for net in nets:
             g = out.setdefault(net, {}).setdefault(layer, {})
-            if con.group(1) == "track_width":
+            if con[1] == "track_width":
                 g["width_mm"] = vals["opt"]
                 g["width_min_mm"] = vals.get("min", vals["opt"])
                 g["width_max_mm"] = vals.get("max", vals["opt"])

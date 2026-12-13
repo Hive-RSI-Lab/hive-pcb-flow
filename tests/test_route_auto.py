@@ -26,6 +26,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import env  # noqa: E402
 import geom  # noqa: E402
+import kc  # noqa: E402
 import route_auto  # noqa: E402
 import route_edit  # noqa: E402
 import routelib  # noqa: E402
@@ -47,6 +48,14 @@ INFO  Auto-router session completed: started with 40 unrouted nets, completed in
 
 
 # ---------------------------------------------------------------- pure: parse
+
+def test_parse_fr_log_unrouted_with_violations():
+    log = FR_LOG_PARTIAL.replace("(7 unrouted)",
+                                 "(7 unrouted and 2 violations)")
+    facts = routelib.parse_fr_log(log)
+    assert facts["unrouted"] == 7
+    assert facts["passes"][-1]["unrouted"] == 7
+    assert routelib.completion_fraction(facts) < 1.0
 
 def test_parse_fr_log_complete_run():
     facts = routelib.parse_fr_log(FR_LOG_COMPLETE)
@@ -101,6 +110,31 @@ def test_build_fr_cmd_flags():
     assert cmd[-4:] == ["-de", "in.dsn", "-do", "out.ses"]
 
 
+def test_freerouting_stops_itself_before_the_hard_kill():
+    """A rung still improving at the cap used to be killed with no SES; its
+    own --router.job_timeout ends the session and writes the SES so far
+    (Freerouting 2.2.4 checked on an escaped 6-layer bench: rc 0, SES
+    written, "session completed with timeout")."""
+    assert routelib.fr_job_timeout(600) == 540
+    assert routelib.fr_job_timeout(90) == 70
+    assert routelib.fr_job_timeout(5) == 10
+    cmd = routelib.build_fr_cmd(Path("java"), Path("fr.jar"), Path("in.dsn"),
+                                Path("out.ses"), {"mp": 20}, job_timeout_s=3725)
+    assert "--router.job_timeout=01:02:05" in cmd
+    assert cmd[-4:] == ["-de", "in.dsn", "-do", "out.ses"]
+    assert not any("job_timeout" in c for c in routelib.build_fr_cmd(
+        Path("java"), Path("fr.jar"), Path("in.dsn"), Path("out.ses")))
+    log = ("Auto-router pass #3 completed with a score of 886.87 (32 unrouted)\n"
+           "Auto-router session completed with timeout: started with 72 "
+           "unrouted nets, completed in 1 minute 30.60 seconds, final score: "
+           "886.87 (32 unrouted), using 46.13 total CPU seconds\n")
+    f = routelib.parse_fr_log(log)
+    assert f["session_completed"] and f["job_timeout_hit"]
+    assert (f["started_unrouted"], f["unrouted"]) == (72, 32)
+    assert routelib.completion_fraction(f) == 1 - 32 / 72
+    assert not routelib.parse_fr_log(FR_LOG_COMPLETE)["job_timeout_hit"]
+
+
 def test_default_ladder_escalates():
     mps = [r["mp"] for r in routelib.DEFAULT_LADDER]
     assert mps == sorted(mps) and len(set(mps)) == len(mps)
@@ -148,6 +182,35 @@ def test_validate_ops_rejects(doc):
 def test_auto_power_layers_on_golden_usbbuck4():
     bg = geom.BoardGeom.from_file(GOLDEN / "usbbuck4" / "usbbuck4.kicad_pcb")
     assert route_auto._auto_power_layers(bg) == ["In1.Cu", "In2.Cu"]
+
+
+def test_krt_finish_leaves_plane_carried_nets():
+    # bb-ldo: KRT joined GND's SMD pads with F.Cu traces through the +3V3
+    # thermal pour; a net a filled zone carries is left to the vias
+    bg = geom.BoardGeom.from_file(GOLDEN / "usbbuck4" / "usbbuck4.kicad_pcb")
+    planes = route_auto._plane_carried(bg)
+    assert "GND" in planes and "/MCO" not in planes
+    nets, rip, left = route_auto._finish_targets(
+        ["GND", "/MCO"], [("u1", "GND"), ("u2", "/SWDIO")], planes)
+    assert nets == ["/MCO", "/SWDIO"]
+    assert rip == [("u2", "/SWDIO")]
+    assert left == ["GND"]
+    nets, rip, _ = route_auto._finish_targets(["GND"], [("u1", "GND")], set())
+    assert nets == ["GND"] and rip == [("u1", "GND")]
+
+
+def test_ses_import_check_names_what_the_import_dropped():
+    drc = {"violations": [
+        {"source": "unconnected", "net": "GND"},
+        {"source": "unconnected", "net": "+3V3"},
+        {"source": "drc", "net": "X", "check": "clearance"}]}
+    got = route_auto._ses_import_check({"unrouted": 0}, drc)
+    assert got["dropped_nets"] == ["+3V3", "GND"]
+    # Freerouting said some were left: not a drop
+    assert route_auto._ses_import_check({"unrouted": 2}, drc) is None
+    assert route_auto._ses_import_check(None, drc) is None
+    assert route_auto._ses_import_check({"unrouted": 0},
+                                        {"violations": []}) is None
 
 
 def test_routable_nets_and_adjust_request_on_golden():
@@ -332,6 +395,71 @@ def test_route_auto_full_flow(seeded_poured_blinky, fr_tools, tmp_path):
     assert len(bg.tracks_of()) == facts["tracks_after"]
 
 
+def test_route_auto_every_rung_timed_out_is_not_judged(
+        seeded_poured_blinky, fr_tools, tmp_path, monkeypatch):
+    """An escaped 6-layer BGA board runs Freerouting passes of 30 s to
+    3.5 min, so every rung can hit the time limit before writing a session.
+    That must end with a clear not-judged report naming the time limit,
+    never a bare error with no SES (a03cb, 2026-11-15), and the board must
+    be untouched. Planted: every rung killed at the hard limit. Quiet twin:
+    a rung killed with a session written is not a timeout report."""
+    pcb = _copy_board(seeded_poured_blinky, tmp_path / "to")
+    before = pcb.read_bytes()
+    monkeypatch.setattr(routelib, "run_freerouting", lambda *a, **k: {
+        "timed_out": True, "kill_reason": "hard", "ses_written": False,
+        "passes": [{"pass": 1}, {"pass": 2}], "unrouted": 7, "rc": -9})
+    payload, _ = route_auto.run([
+        "--pcb", str(pcb), "--work-dir", str(tmp_path / "w"),
+        "--max-rungs", "2", "--timeout-s", "60", "--no-krt-finish"])
+    facts = payload["facts"]
+    assert payload["status"] == "violations"
+    assert facts["timed_out"] is True and facts["completion"] is None
+    assert "route_timeout" in facts["nothing_to_judge"]
+    assert "60 s limit" in facts["nothing_to_judge"]
+    (v,) = payload["violations"]
+    assert v["kind"] == "route_timeout"
+    assert [r["passes"] for r in v["rungs"]] == [2, 2]
+    assert pcb.read_bytes() == before
+    # quiet twin: a session was written, so this is not "all timed out"
+    assert not route_auto._all_timed_out(
+        [{"timed_out": True, "ses_written": True}])
+    assert not route_auto._all_timed_out([])
+    assert not route_auto._all_timed_out(
+        [{"timed_out": False, "ses_written": False}])
+
+
+def test_maze_finish_retries_without_rip_when_a_rip_split_a_net():
+    """The U1 dog-bone regression (a03cb, 2026-11-15): on the escaped
+    6-layer bench the maze finish ripped /A4_1, left it split, and the
+    island guard undid every pass, 19 unconnected kept where no escape
+    ends at 1 U1 net. Planted: the ripping try comes back split and undone,
+    so a second try runs with rip_board off and is the one kept. Quiet
+    twins: a kept first try, and an unkept one with no split, run once."""
+    calls = []
+
+    def maze(results):
+        def f(rip_board):
+            calls.append(rip_board)
+            return dict(results[rip_board])
+        return f
+
+    split = {"kept": False, "unconnected_before": 19,
+             "unconnected_after": 19, "rip_split_undone": {"/A4_1": [0, 1]},
+             "drc": {}}
+    good = {"kept": True, "unconnected_before": 19, "unconnected_after": 7}
+    f = route_auto._maze_no_rip_retry(maze({True: split, False: good}))
+    assert calls == [True, False]
+    assert f["kept"] and f["unconnected_after"] == 7
+    assert f["retry_no_rip_board"] == {
+        "unconnected_before": 19, "unconnected_after": 19,
+        "rip_split_undone": {"/A4_1": [0, 1]}}
+    for first in (good, {"kept": False, "unconnected_before": 5,
+                         "unconnected_after": 5}):
+        calls.clear()
+        f = route_auto._maze_no_rip_retry(maze({True: first, False: good}))
+        assert calls == [True] and "retry_no_rip_board" not in f
+
+
 @pytest.mark.smoke
 def test_dedup_copper_removes_exact_echoes(tmp_path):
     """S14 (#27): FR's SES echoes pre-session copper back through import as
@@ -421,6 +549,95 @@ def test_dsn_apply_net_rules_moves_a_floored_net_to_its_own_class():
     assert routelib.dsn_apply_net_rules(_DSN_CLASS, {}, {}) == (_DSN_CLASS, [])
 
 
+# --- Freerouting heap cap (#897) ----------------------------------------------
+
+def test_fr_heap_is_a_clamped_share_of_the_budget(monkeypatch):
+    monkeypatch.delenv("HWDE_FR_HEAP_MB", raising=False)
+    assert routelib.fr_heap_mb(3000) == int(3000 * routelib.FR_HEAP_SHARE)
+    assert routelib.fr_heap_mb(200) == routelib.FR_HEAP_MIN_MB
+    assert routelib.fr_heap_mb(64 * 1024) == routelib.FR_HEAP_MAX_MB
+    monkeypatch.setattr(routelib.loadlib, "memory_budget_mb", lambda: None)
+    assert routelib.fr_heap_mb() == routelib.FR_HEAP_MAX_MB
+
+
+def test_fr_heap_ceiling_fits_a_heavy_job():
+    # the JVM grows to its -Xmx before a full GC, so the ceiling sets its
+    # footprint; with the JVM's own overhead, Xvfb and python it has to stay
+    # well inside heavy's 4500 MB job reservation (bench peak 4.3 GB at 4096)
+    assert routelib.FR_HEAP_MAX_MB <= 2048
+    assert routelib.fr_heap_mb(12 * 1024) == routelib.FR_HEAP_MAX_MB
+
+
+def test_fr_heap_env_override(monkeypatch):
+    monkeypatch.setenv("HWDE_FR_HEAP_MB", "1500")
+    assert routelib.fr_heap_mb(64 * 1024) == 1500
+    monkeypatch.setenv("HWDE_FR_HEAP_MB", "0")
+    assert routelib.fr_heap_mb(3000) is None
+    monkeypatch.setenv("HWDE_FR_HEAP_MB", "2g")
+    with pytest.raises(CheckError, match="HWDE_FR_HEAP_MB"):
+        routelib.fr_heap_mb(3000)
+
+
+def test_fr_cmd_caps_the_heap_before_the_jar(monkeypatch):
+    monkeypatch.setenv("HWDE_FR_HEAP_MB", "777")
+    cmd = routelib.build_fr_cmd(Path("java"), Path("t/freerouting-2.5.0.jar"),
+                                Path("i.dsn"), Path("o.ses"))
+    j = cmd.index("-jar")    # JVM options only count before the jar
+    assert cmd.index("-Xmx777m") < j and cmd.index(routelib.FR_OOM_EXIT) < j
+    monkeypatch.setenv("HWDE_FR_HEAP_MB", "0")
+    cmd = routelib.build_fr_cmd(Path("java"), Path("t/freerouting-2.5.0.jar"),
+                                Path("i.dsn"), Path("o.ses"))
+    assert not any(a.startswith("-Xmx") for a in cmd)
+    assert routelib.FR_OOM_EXIT in cmd
+
+
+_OOM_BODY = ("import sys\n"
+             "print('Terminating due to java.lang.OutOfMemoryError: Java heap space')\n"
+             "sys.exit({rc})\n")
+
+
+def test_run_freerouting_reports_out_of_heap(tmp_path):
+    cmd, dsn, ses = _fake_fr(tmp_path, _OOM_BODY.format(rc=3))
+    facts = routelib.run_freerouting(None, None, dsn, ses,
+                                     cmd=cmd + ["-Xmx64m"], timeout=30, stall_s=10)
+    assert facts["oom"] is True and facts["heap_mb"] == 64
+
+
+def test_oom_text_in_a_clean_or_killed_run_is_not_oom(tmp_path):
+    # planted near-misses: the words in a run that exited 0, and in one the
+    # stall timer killed, are not a heap failure
+    cmd, dsn, ses = _fake_fr(tmp_path, _OOM_BODY.format(rc=0))
+    assert routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                    timeout=30, stall_s=10)["oom"] is False
+    cmd, dsn, ses = _fake_fr(tmp_path, (
+        "import time\nprint('java.lang.OutOfMemoryError')\ntime.sleep(60)\n"))
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=30, stall_s=1)
+    assert facts["timed_out"] and facts["oom"] is False
+
+
+def test_route_probe_out_of_heap_is_a_clean_error(tmp_path, monkeypatch):
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    before = pcb.read_bytes()
+    monkeypatch.setattr(route_auto, "_tools", lambda: (None, None, None, None))
+    monkeypatch.setattr(routelib, "run_worker", lambda *a, **k: None)
+    monkeypatch.setattr(route_auto.geom.BoardGeom, "from_file",
+                        classmethod(lambda cls, f: type(
+                            "BG", (), {"zones_of": lambda self: []})()))
+    for name in ("_auto_power_layers", "_dsn_net_rules", "_dsn_layer_widths",
+                 "_dsn_hole_rules", "_dsn_hdi_sites", "_dsn_merge_wires",
+                 "_dsn_barriers", "_export_dsn"):
+        monkeypatch.setattr(route_auto, name, lambda *a, **k: [])
+    monkeypatch.setattr(route_auto, "_closed_layers",
+                        lambda *a, **k: ([], {}, []))
+    monkeypatch.setattr(routelib, "run_freerouting", lambda *a, **k: {
+        "oom": True, "heap_mb": 512, "rc": 3, "timed_out": False})
+    with pytest.raises(CheckError, match="ran out of its 512 MB heap"):
+        route_auto.route_probe(pcb, work_dir=tmp_path / "w")
+    assert pcb.read_bytes() == before
+
+
 # --- run_freerouting: stall-based timeout (2026-10-06) -----------------------
 
 def _fake_fr(tmp_path, body):
@@ -429,6 +646,44 @@ def _fake_fr(tmp_path, body):
     dsn = tmp_path / "b.dsn"
     dsn.write_text("x", encoding="utf-8")
     return [sys.executable, "-u", str(script)], dsn, tmp_path / "b.ses"
+
+
+def test_sigterm_to_the_caller_kills_the_freerouting_jvm(tmp_path):
+    """#1557: a bench that SIGTERMs route_auto on its own timeout left the
+    JVM running until Freerouting's job timeout."""
+    import os
+    import signal
+    import subprocess
+    import time
+    pid_file = tmp_path / "fr.pid"
+    cmd, dsn, ses = _fake_fr(tmp_path, (
+        "import os, sys, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "print('start', flush=True)\ntime.sleep(120)\n"))
+    caller = subprocess.Popen([sys.executable, "-c", (
+        "import sys\n"
+        f"sys.path[:0] = [{str(SCRIPTS)!r}, {str(SCRIPTS / 'lib')!r}]\n"
+        "import routelib\nfrom pathlib import Path\n"
+        f"routelib.run_freerouting(None, None, Path({str(dsn)!r}), "
+        f"Path({str(ses)!r}), cmd={cmd!r}, timeout=300, stall_s=300)\n")])
+    deadline = time.monotonic() + 30
+    while not pid_file.is_file() or not pid_file.read_text():
+        assert time.monotonic() < deadline and caller.poll() is None
+        time.sleep(0.05)
+    fr_pid = int(pid_file.read_text())
+    caller.send_signal(signal.SIGTERM)
+    rc = caller.wait(30)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.kill(fr_pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() > deadline:
+            os.kill(fr_pid, signal.SIGKILL)
+            pytest.fail("the fake Freerouting outlived its SIGTERMed caller")
+        time.sleep(0.05)
+    assert rc == 128 + signal.SIGTERM
 
 
 def test_run_freerouting_slow_but_progressing_is_not_killed(tmp_path):
@@ -479,6 +734,78 @@ def test_run_freerouting_silent_but_growing_ses_is_not_killed(tmp_path):
     assert not facts["timed_out"] and facts["rc"] == 0
 
 
+_HUNG_AFTER_SES = (
+    "import time\n"
+    "print('INFO  [X] Auto-router session completed with timeout: started "
+    "with 5 unrouted nets, completed in 1 seconds, final score: 905.0 "
+    "(2 unrouted)')\n"
+    "open('b.ses', 'w').write({ses!r})\n"
+    "time.sleep(120)\n")
+
+
+def test_run_freerouting_cli_hung_after_its_session_is_killed_and_kept(
+        tmp_path, monkeypatch):
+    """#1565: Freerouting 2.2.4's CLI could miss the end of a timed-out job
+    and never exit. Planted: a fake CLI that logs the timed-out session,
+    writes a whole SES and hangs. Past its job timeout plus the grace it
+    is killed long before the hard cap, and the session counts."""
+    import time
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 1)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10))\n)\n'))
+    cmd += ["--router.job_timeout=00:00:01"]
+    t0 = time.monotonic()
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=60, stall_s=60)
+    assert time.monotonic() - t0 < 30
+    assert facts["kill_reason"] == "after_session"
+    assert facts["timed_out"] is False and facts["ses_written"]
+    assert facts["job_timeout_hit"] and facts["unrouted"] == 2
+
+
+def test_run_freerouting_half_written_session_is_not_cut_short(
+        tmp_path, monkeypatch):
+    """Quiet twin of #1565: a session still being written (its parens
+    open) is left to the hard cap, and so is a run with no job timeout."""
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 0)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10)'))
+    facts = routelib.run_freerouting(
+        None, None, dsn, ses, cmd=cmd + ["--router.job_timeout=00:00:00"],
+        timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard" and facts["timed_out"]
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b")\n'))
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard"
+    assert routelib._cmd_job_timeout(["x", "--router.job_timeout=01:02:03"]) \
+        == 3723
+
+
+def test_timeout_report_names_an_unwritten_session_apart():
+    """#1565: every rung's session ended at Freerouting's job timeout and
+    still no SES. More time would not help, so the kind is its own and the
+    reason drops the raise --timeout-s advice. Quiet twin: one rung killed
+    mid-run keeps route_timeout."""
+    rung = {"rung": 1, "passes": 3, "unrouted": 4, "timed_out": True,
+            "kill_reason": "hard", "ses_written": False,
+            "job_timeout_hit": True}
+    rep = route_auto._timeout_report(Path("b.kicad_pcb"),
+                                     [rung, dict(rung, rung=2)], 60,
+                                     Path("w"), "the KRT fallback is off")
+    (v,) = rep["violations"]
+    assert v["kind"] == "route_session_unwritten"
+    assert "#1565" in rep["facts"]["nothing_to_judge"]
+    assert "--timeout-s" not in rep["facts"]["nothing_to_judge"]
+    assert [r["job_timeout_hit"] for r in v["rungs"]] == [True, True]
+    rep = route_auto._timeout_report(
+        Path("b.kicad_pcb"), [rung, dict(rung, rung=2, job_timeout_hit=False)],
+        60, Path("w"), "the KRT fallback is off")
+    assert rep["violations"][0]["kind"] == "route_timeout"
+    assert "--timeout-s" in rep["facts"]["nothing_to_judge"]
+
+
 def test_run_freerouting_interrupt_kills_the_process(tmp_path, monkeypatch):
     cmd, dsn, ses = _fake_fr(tmp_path, "import time\ntime.sleep(60)\n")
     procs = []
@@ -499,3 +826,539 @@ def test_run_freerouting_interrupt_kills_the_process(tmp_path, monkeypatch):
         routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
                                  timeout=30, stall_s=5)
     assert procs[0].poll() is not None and procs[0].stdout.closed
+
+
+_TD_BOARD = """(kicad_pcb
+  (version 20260206) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal)
+    (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (setup)
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1)) (fill no)
+    (layer "Edge.Cuts"))
+  (via (at 5 5) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (net "/A")
+    (uuid "0b8c4f3e-1a2b-4c3d-8e9f-0a1b2c3d4e5f")%s)
+  (via (at 10 10) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (net "/B")
+    (uuid "1c9d5a4f-2b3c-4d4e-9f0a-1b2c3d4e5f60"))
+  (segment (start 5 5) (end 5 9) (width 0.15) (layer "F.Cu") (net "/A")
+    (uuid "2d0e6b5a-3c4d-4e5f-8a1b-2c3d4e5f6071"))
+)
+"""
+_TD_ON = (" (teardrops (best_length_ratio 0.5) (max_length 1)"
+          " (best_width_ratio 1) (max_width 2) (curved_edges no)"
+          " (filter_ratio 0.9) (enabled yes) (allow_two_segments yes)"
+          " (prefer_zone_connections yes))")
+
+
+def test_ses_import_keeps_the_escape_teardrop_setting(tmp_path):
+    """route_escape turns teardrops on for its inner-layer ring breakouts;
+    KiCad's SES import replaces every via and the setting went with it (the
+    6-layer bench: 12 set at escape, 0 on the routed board). route_auto
+    notes them before routing and turns them back on after, on the via at
+    the same spot and net only."""
+    pre = tmp_path / "pre.kicad_pcb"
+    pre.write_text(_TD_BOARD % _TD_ON, encoding="utf-8")
+    td = route_auto._teardrop_vias(pre)
+    assert td == [("/A", (5.0, 5.0))]
+    routed = tmp_path / "routed.kicad_pcb"
+    routed.write_text(_TD_BOARD % "", encoding="utf-8")
+    assert route_auto._teardrop_vias(routed) == []
+    cli = env.find_kicad_cli()
+    bp = env.find_kicad_python(cli) if cli else None
+    if bp is None:
+        pytest.skip("KiCad bundled python not installed")
+    work = tmp_path / "w"
+    work.mkdir()
+    assert route_auto._restore_teardrops(bp, routed, work, td) == 1
+    assert route_auto._teardrop_vias(routed) == [("/A", (5.0, 5.0))]
+    # a second pass finds nothing left to do
+    assert route_auto._restore_teardrops(bp, routed, work, td) == 0
+
+
+def test_restored_teardrops_are_built_before_the_report_drc(tmp_path):
+    """The setting alone makes no copper: KiCad builds the teardrop zones on
+    a refill. route_auto turned them back on after its last refill, so the
+    bench board kept 0 drops and 12 dfm_ring_breakout. _teardrops_back
+    refills and re-runs the DRC when it restored any; with none to restore
+    it touches nothing."""
+    import teardroplib as tdl
+    cli = env.find_kicad_cli()
+    bp = env.find_kicad_python(cli) if cli else None
+    if bp is None:
+        pytest.skip("KiCad bundled python not installed")
+    pre = tmp_path / "pre.kicad_pcb"
+    pre.write_text(_TD_BOARD % _TD_ON, encoding="utf-8")
+    td = route_auto._teardrop_vias(pre)
+    routed = tmp_path / "routed.kicad_pcb"
+    routed.write_text(_TD_BOARD % "", encoding="utf-8")
+    work = tmp_path / "w"
+    work.mkdir()
+    assert route_auto._teardrops_back(bp, cli, routed, work, [],
+                                      parity=False) == (0, None)
+    n, drc = route_auto._teardrops_back(bp, cli, routed, work, td,
+                                        parity=False)
+    assert n == 1 and drc is not None and "counts" in drc
+    assert tdl.read(routed, tdl.config(None)).drop_count >= 1
+
+
+def test_routed_tracks_too_wide_for_a_restored_drop_neck(tmp_path):
+    """#1320, planted fault: the route lays a 0.5 mm /A track on the
+    0.5 mm via whose teardrops the run turns back on, where KiCad makes no
+    drop over 0.45 mm: _neck_routed lays it again at /A's 0.2 mm from the
+    via out past the drop's end (0.55 mm from its centre), the rest at
+    0.5 mm. Quiet twin: a 0.5 mm track there before routing stays."""
+    cli = env.find_kicad_cli()
+    bp = env.find_kicad_python(cli) if cli else None
+    if bp is None:
+        pytest.skip("KiCad bundled python not installed")
+    old = ('  (segment (start 5 5) (end 2 5) (width 0.5) (layer "B.Cu")'
+           ' (net "/A") (uuid "3e1f7c6b-4d5e-4f60-9b2c-3d4e5f607182"))\n')
+    new = ('  (segment (start 5 5) (end 9 5) (width 0.5) (layer "F.Cu")'
+           ' (net "/A") (uuid "4f2a8d7c-5e6f-4a71-8c3d-4e5f60718293"))\n')
+    body = _TD_BOARD % _TD_ON
+    pre = tmp_path / "pre.kicad_pcb"
+    pre.write_text(body[:-2] + old + ")\n", encoding="utf-8")
+    staged = tmp_path / "routed.kicad_pcb"
+    staged.write_text(body[:-2] + old + new + ")\n", encoding="utf-8")
+    snap = route_auto._preexisting(geom.BoardGeom.from_file(pre))
+    work = tmp_path / "w"
+    work.mkdir()
+    necks = route_auto._neck_routed(bp, staged, work, snap)
+    assert [(n["net"], n["layer"], n["width"], n["was"]) for n in necks] \
+        == [("/A", "F.Cu", 0.2, 0.5)]
+    bg = geom.BoardGeom.from_file(staged)
+    got = sorted((t.layer, t.width, [tuple(round(c, 4) for c in xy)
+                                     for xy in t.shape.coords])
+                 for t in bg.tracks_of("/A"))
+    assert got == [("B.Cu", 0.5, [(5.0, 5.0), (2.0, 5.0)]),
+                   ("F.Cu", 0.15, [(5.0, 5.0), (5.0, 9.0)]),
+                   ("F.Cu", 0.2, [(5.0, 5.0), (5.55, 5.0)]),
+                   ("F.Cu", 0.5, [(5.55, 5.0), (9.0, 5.0)])]
+    # run again: nothing left too wide
+    assert route_auto._neck_routed(bp, staged, work, snap) == []
+
+
+# ---- row 129: per-ball escape keep-if-better ------------------------------
+
+def _seg(x0, y0, x1, y1, net, uid, layer="F.Cu", w=0.1):
+    return (f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) '
+            f'(layer "{layer}") (net "{net}") (uuid "{uid}"))\n')
+
+
+def _escaped(tmp_path, extra="", name="b"):
+    """test_route_escape's 6 x 6 U1 with J1, /S0_0 (A1 at 18, 13) escaped by
+    a dog-bone: a stub to (18.4, 13.4) and a through via there."""
+    from test_route_escape import _via, board
+    dog = (_seg(18, 13, 18.4, 13.4, "/S0_0", "esc-s")
+           + _via(18.4, 13.4, "/S0_0", "esc-v"))
+    return board(tmp_path, extra=dog + extra, name=name)
+
+
+def test_escape_drop_takes_a_cut_off_balls_dog_bone(tmp_path):
+    """Planted fault: /S0_0 is unrouted and its ball's island is the ball
+    plus its own dog-bone, laid before routing: the dog-bone goes."""
+    bg = geom.BoardGeom.from_file(_escaped(tmp_path))
+    drops = route_auto._escape_drops(bg, ["/S0_0"], {"esc-s", "esc-v"})
+    assert drops == [{"ref": "U1", "ball": "A1", "net": "/S0_0",
+                      "uuids": ["esc-s", "esc-v"]}]
+
+
+def test_escape_drop_keeps_routed_joined_zoned_and_router_copper(tmp_path):
+    """Quiet twins: the same dog-bone stays when the net is routed, when
+    its island already reaches J1's pad, when a zone carries the net, and
+    when the copper is the router's own (not pre-routing)."""
+    bg = geom.BoardGeom.from_file(_escaped(tmp_path))
+    protect = {"esc-s", "esc-v"}
+    assert route_auto._escape_drops(bg, [], protect) == []
+    assert route_auto._escape_drops(bg, ["/S0_0"], set()) == []
+    assert route_auto._escape_drops(bg, ["/S1_1"], protect) == []
+    # a track from the dog-bone's stub end to J1's /S0_0 pad
+    j1 = [p for p in bg.pads_of(net="/S0_0") if p.ref == "J1"][0]
+    joined = _seg(18.4, 13.4, j1.center[0], j1.center[1], "/S0_0", "r1",
+                  layer="F.Cu")
+    bg2 = geom.BoardGeom.from_file(_escaped(tmp_path, joined, name="j"))
+    assert route_auto._escape_drops(bg2, ["/S0_0"], protect) == []
+    zone = ('  (zone (net "/S0_0") (layer "B.Cu") (uuid "z9")\n'
+            '    (polygon (pts (xy 1 1) (xy 5 1) (xy 5 5) (xy 1 5)))\n  )\n')
+    bg3 = geom.BoardGeom.from_file(_escaped(tmp_path, zone, name="z"))
+    assert route_auto._escape_drops(bg3, ["/S0_0"], protect) == []
+
+
+def test_escape_drop_keeps_an_enclosed_fine_balls_escape(tmp_path):
+    """Planted fault (the 6-layer bench's U2 /B3_2): a 0.5 mm field's C3
+    (/S2_2, two rings deep) escaped by a via in its pad and an In1.Cu
+    track, unrouted after the route: its bare pad has no way out, so the
+    escape stays. Quiet twins: the same escape on a ring-1 ball (B2,
+    /S1_1) still goes, and so does C3's on a 0.8 mm field."""
+    from test_route_escape import _via, board
+
+    def esc(pitch, row, col, name):
+        net = f"/S{row}_{col}"
+        bare = geom.BoardGeom.from_file(board(
+            tmp_path, pitch=pitch, pad=0.25, name=name + "0"))
+        (pad,) = [p for p in bare.pads_of(ref="U1") if p.net == net]
+        x, y = pad.center
+        extra = (_via(x, y, net, "e-v", size=0.25, drill=0.15)
+                 + _seg(x, y, 10, y, net, "e-s", layer="In1.Cu"))
+        bg = geom.BoardGeom.from_file(board(
+            tmp_path, pitch=pitch, pad=0.25, extra=extra, name=name))
+        return route_auto._escape_drops(bg, [net], {"e-v", "e-s"})
+
+    assert esc(0.5, 2, 2, "c3") == []
+    assert [d["ball"] for d in esc(0.5, 1, 1, "b2")] == ["B2"]
+    assert [d["ball"] for d in esc(0.8, 2, 2, "c3w")] == ["C3"]
+
+
+def test_stub_trim_may_cut_escape_copper_but_not_a_hand_route(tmp_path):
+    """#1531, planted fault: /S0_0's dog-bone was laid before routing, so
+    5d's protect set shielded it and the failed stub stayed: _escape_pre
+    picks it out (its island reaches one pad, a ball) so 5d may trim it,
+    and once it is gone _trimmed_pre drops it from the lost-copper audit.
+    Quiet twin: a hand route from the same kind of dog-bone (/S1_1) to
+    J1's pad reaches two pads and stays protected and audited."""
+    bg0 = geom.BoardGeom.from_file(_escaped(tmp_path))
+    j1 = [p for p in bg0.pads_of(net="/S1_1") if p.ref == "J1"][0]
+    u1 = [p for p in bg0.pads_of(net="/S1_1") if p.ref == "U1"][0]
+    (x, y) = u1.center
+    hand = (_seg(x, y, x + 0.4, y + 0.4, "/S1_1", "hand-s")
+            + _seg(x + 0.4, y + 0.4, j1.center[0], j1.center[1], "/S1_1",
+                   "hand-j"))
+    before = _escaped(tmp_path, hand, name="h")
+    bg = geom.BoardGeom.from_file(before)
+    pre = route_auto._preexisting(bg)
+    esc = route_auto._escape_pre(pre, bg)
+    assert [v[0] for v in esc["vias"]] == ["/S0_0"]
+    assert [t[0] for t in esc["tracks"]] == ["/S0_0"]
+    protect = (route_auto._protect_uuids(pre, bg)
+               - route_auto._protect_uuids(esc, bg))
+    assert {"hand-s", "hand-j"} <= protect
+    assert not {"esc-s", "esc-v"} & protect
+    # 5d trims the dog-bone: the audit no longer counts it lost
+    from test_route_escape import board
+    after = geom.BoardGeom.from_file(board(tmp_path, extra=hand, name="a"))
+    assert len(route_auto._lost_preexisting(pre, after)) == 2
+    pre2, k = route_auto._trimmed_pre(pre, esc, bg, after)
+    assert k == 2 and route_auto._lost_preexisting(pre2, after) == []
+    assert len(pre2["tracks"]) == len(pre["tracks"]) - 1
+    # nothing cut: pre comes back as it was
+    assert route_auto._trimmed_pre(pre, esc, bg, bg) == (pre, 0)
+
+
+def test_needs_hdi_takes_inner_balls_of_a_dense_field_off_unrouted(
+        tmp_path):
+    """#1539, planted fault (the 4-layer bench's U2): a 0.5 mm field
+    of 0.25 mm pads fails street, gap and channel at the 0.45/0.2 via
+    floor, on a stack with no HDI spans and paid via-in-pad, so its
+    unrouted inner balls (/S1_1 ring 1, /S2_2 ring 2) are "needs HDI",
+    not unrouted. Quiet twin: an unrouted outer-ring ball (/S0_3) of the
+    same field stays unrouted - a track can leave it on the top layer."""
+    from test_route_escape import board
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, name="hd")
+    bg = geom.BoardGeom.from_file(pcb)
+    got = route_auto._needs_hdi(bg, pcb.with_suffix(".kicad_pro"),
+                                ["/S0_3", "/S1_1", "/S2_2"])
+    assert [(h["net"], h["ball"], h["ring"]) for h in got] \
+        == [("/S1_1", "B2", 1), ("/S2_2", "C3", 2)]
+    assert "gap" in got[0]["why"] and "channel" in got[0]["why"]
+
+
+def test_needs_hdi_leaves_coarse_hdi_and_via_in_pad_boards_unrouted(
+        tmp_path, monkeypatch):
+    """#1539, quiet twins: the same inner balls stay unrouted on a
+    0.8 mm field (a dog-bone fits), on 6 layers (filled via-in-pad is
+    free there) and on a board whose stack is an HDI build (microvias in
+    the pad); nothing unrouted is nothing."""
+    from test_route_escape import board
+    nets = ["/S1_1", "/S2_2"]
+
+    def hdi(**kw):
+        pcb = board(tmp_path, **kw)
+        return route_auto._needs_hdi(geom.BoardGeom.from_file(pcb),
+                                     pcb.with_suffix(".kicad_pro"), nets)
+    assert hdi(pitch=0.8, pad=0.35, name="co") == []
+    assert hdi(pitch=0.5, pad=0.25, layers=6, name="l6") == []
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, name="b4")
+    bg = geom.BoardGeom.from_file(pcb)
+    assert route_auto._needs_hdi(bg, pcb.with_suffix(".kicad_pro"), []) \
+        == []
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: ("HDI-6", {"hdi": True}))
+    assert route_auto._needs_hdi(bg, pcb.with_suffix(".kicad_pro"),
+                                 nets) == []
+
+
+def test_maze_wide_rip_runs_when_a_pad_needs_up_to_six_nets():
+    """#1374: the maze's last pass left U2 /B5_2 refused for the count
+    (rip_over_budget 6): the maze runs once more with a budget of 6. Quiet
+    twins: a refusal over 6, one not about the count (a never-ripped net),
+    a connection that routed, and a refusal only in an earlier pass start
+    nothing."""
+    calls = []
+
+    def maze(rip_board, rip_nets=4):
+        calls.append((rip_board, rip_nets))
+        return {"kept": True, "unconnected_after": 2}
+
+    def facts(*last, earlier=()):
+        return {"passes": [{"connections": list(earlier)},
+                           {"connections": list(last)}]}
+    b52 = {"net": "/B5_2", "status": "failed", "rip_over_budget": 6,
+           "rip_refused": ["/B3_4", "/B4_2", "/B4_3", "/B5_1", "/B5_3",
+                           "/B5_4"]}
+    gate = {"net": "/B2_1", "status": "failed"}
+    got = route_auto._maze_wide_rip(maze, facts(gate, b52))
+    assert got == {"kept": True, "unconnected_after": 2}
+    assert calls == [(True, route_auto.WIDE_RIP_NETS)] == [(True, 6)]
+    calls.clear()
+    for f in (facts(gate, dict(b52, rip_over_budget=7)),
+              facts(gate, {"net": "/X", "status": "failed",
+                           "rip_refused": ["GND"]}),
+              facts(dict(b52, status="routed")),
+              facts(gate, earlier=[b52]), {}):
+        assert route_auto._maze_wide_rip(maze, f) is None
+    assert calls == []
+
+
+def _snap(tmp_path):
+    """_escaped's dog-bone with a 0.5/0.2 via, the board's own rule (0.45
+    breaks its 0.15 annular ring): the copy taken before the drop."""
+    from test_route_escape import _via, board
+    dog = (_seg(18, 13, 18.4, 13.4, "/S0_0", "esc-s")
+           + _via(18.4, 13.4, "/S0_0", "esc-v", size=0.5))
+    return board(tmp_path, extra=dog, name="snap")
+
+
+def _dropped(tmp_path, extra="", name="d"):
+    """_escaped's board after the drop: /S0_0's ball bare."""
+    from test_route_escape import board
+    return board(tmp_path, extra=extra, name=name)
+
+
+def _drc_live():
+    cli = env.find_kicad_cli()
+    if cli is None:
+        pytest.skip("kicad-cli not installed")
+    return cli
+
+
+def test_escapes_back_returns_an_unrouted_balls_dog_bone(tmp_path):
+    """#1374, planted fault: the drop took /S0_0's dog-bone and the
+    finishes left /S0_0 unrouted: its stub and via come back from the
+    snapshot (same places, net and size), the grade no worse."""
+    cli = _drc_live()
+    snap = _snap(tmp_path)
+    staged = _dropped(tmp_path)
+    drc = kc.run_drc(cli, staged, all_track_errors=True)
+    drops = [{"ref": "U1", "ball": "A1", "net": "/S0_0",
+              "uuids": ["esc-s", "esc-v"]}]
+    back, after = route_auto._escapes_back(
+        staged, snap, drops, drc,
+        lambda: kc.run_drc(cli, staged, all_track_errors=True),
+        tmp_path / "spare.kicad_pcb")
+    assert back == [{"ref": "U1", "ball": "A1", "net": "/S0_0"}]
+    assert route_auto._grade(after) <= route_auto._grade(drc)
+    bg = geom.BoardGeom.from_file(staged)
+    assert [(round(v.at[0], 3), round(v.at[1], 3)) for v in
+            bg.vias_of(net="/S0_0")] == [(18.4, 13.4)]
+    assert [[tuple(round(c, 3) for c in xy) for xy in t.shape.coords]
+            for t in bg.tracks_of(net="/S0_0")] == [[(18, 13), (18.4, 13.4)]]
+
+
+def test_escapes_back_leaves_a_routed_or_blocked_ball_bare(tmp_path):
+    """Quiet twins: a dropped ball whose net routed gets nothing back, and
+    one whose via would now sit too close to another net's track (a /S5_5
+    track on In1.Cu 0.02 mm from it) stays bare: the board is as it was."""
+    cli = _drc_live()
+    snap = _snap(tmp_path)
+    drops = [{"ref": "U1", "ball": "A1", "net": "/S0_0",
+              "uuids": ["esc-s", "esc-v"]}]
+    staged = _dropped(tmp_path)
+    before = staged.read_text()
+    drc = kc.run_drc(cli, staged, all_track_errors=True)
+    routed = dict(drc, violations=[
+        v for v in drc["violations"]
+        if not (v.get("source") == "unconnected" and v.get("net") == "/S0_0")])
+    back, _ = route_auto._escapes_back(
+        staged, snap, drops, routed, lambda: pytest.fail("no DRC needed"),
+        tmp_path / "spare.kicad_pcb")
+    assert back == [] and staged.read_text() == before
+    staged = _dropped(tmp_path, _seg(17.0, 13.72, 19.8, 13.72, "/S5_5",
+                                     "block", layer="In1.Cu"), name="blk")
+    before = staged.read_text()
+    drc = kc.run_drc(cli, staged, all_track_errors=True)
+    assert "/S0_0" in route_auto._drc_unrouted(drc)
+    back, after = route_auto._escapes_back(
+        staged, snap, drops, drc,
+        lambda: kc.run_drc(cli, staged, all_track_errors=True),
+        tmp_path / "spare.kicad_pcb")
+    assert back == [] and after is drc
+    assert staged.read_text() == before
+
+
+def test_drop_pre_forgets_only_the_dropped_copper(tmp_path):
+    """The lost-copper audit must not report a drop escape_drops reports:
+    the dropped stub and via leave pre, another pre-routed track stays."""
+    other = _seg(30, 30, 31, 30, "/S5_5", "keep")
+    bg = geom.BoardGeom.from_file(_escaped(tmp_path, other))
+    pre = route_auto._preexisting(bg)
+    out = route_auto._drop_pre(pre, bg, {"esc-s", "esc-v"})
+    assert out["vias"] == []
+    assert [t[0] for t in out["tracks"]] == ["/S5_5"]
+
+
+def test_merged_wires_come_out_in_one_order_however_the_track_was_split(
+        tmp_path):
+    """#1412: two saves of one board list a track's pieces in another
+    order (each piece keeps its direction); they join into the same wires,
+    which then go to Freerouting in one order."""
+    def dsn(*wires):
+        body = "\n".join("    " + w for w in wires)
+        return ("(pcb t.dsn\n  (parser\n    (string_quote \")\n  )\n"
+                "  (network\n    (net /A\n      (pins U1-1 J1-1)\n    )\n"
+                "    (net /B\n      (pins U1-2 J1-2)\n    )\n  )\n"
+                f"  (wiring\n{body}\n  )\n)\n")
+
+    def w(pts, net):
+        return f"(wire (path F.Cu 200  {pts})(net {net})(type route))"
+    a = tmp_path / "a.dsn"
+    b = tmp_path / "b.dsn"
+    a.write_text(dsn(w("0 0  100 0", "/A"), w("100 0  200 0", "/A"),
+                     w("0 500  100 500", "/B"), w("100 500  200 500", "/B")))
+    b.write_text(dsn(w("100 500  200 500", "/B"), w("100 0  200 0", "/A"),
+                     w("0 500  100 500", "/B"), w("0 0  100 0", "/A")))
+    assert a.read_text() != b.read_text()
+    for f in (a, b):
+        assert route_auto._dsn_merge_wires(f) == 4
+    ta, tb = a.read_text(), b.read_text()
+    assert sorted(ta.splitlines()) == sorted(tb.splitlines())
+    assert ta == tb
+
+
+def test_krt_finish_batches_keep_progress_and_skip_ripup():
+    """linux-computer: one KRT process for the 151 finish nets grew to
+    3.2 GB, hit its 600 s cap and the whole pass was thrown away. Planted:
+    30 nets go in 3 batches without rip-up, the third runs out of time,
+    and the first two stand. Quiet twin: 12 nets run as the one call they
+    always were (no --max-ripup), and a first batch that fails raises as
+    before."""
+    nets = [f"/N{i}" for i in range(30)]
+    batches = route_auto._krt_batches(nets)
+    assert [len(b) for b in batches] == [12, 12, 6]
+    calls, adopted = [], []
+
+    def run(fail_at):
+        def f(extra, t):
+            calls.append(extra)
+            if len(calls) == fail_at:
+                raise CheckError("KRT route.py timed out after 600s")
+        return f
+    ran = route_auto._krt_run_batches(
+        run(3), batches, ["--layers", "F.Cu"], {"/N13": 0.4}, 600,
+        on_done=lambda: adopted.append(1))
+    assert ran == {"total": 3, "done": 2, "nets_done": 24,
+                   "cut": "KRT route.py timed out after 600s"}
+    assert len(adopted) == 2
+    assert all(c[-2:] == ["--max-ripup", "0"] for c in calls)
+    assert calls[1][calls[1].index("--power-nets") + 1] == "/N13"
+    assert "--power-nets" not in calls[0]
+
+    calls.clear()
+    one = route_auto._krt_batches(nets[:12])
+    ran = route_auto._krt_run_batches(run(0), one, [], {"/N3": 0.4}, 600,
+                                      on_done=lambda: None)
+    assert ran == {"total": 1, "done": 1, "nets_done": 12}
+    assert calls == [["--nets", *nets[:12], "--power-nets", "/N3",
+                      "--power-nets-widths", "0.4",
+                      "--no-power-tap-neckdown"]]
+    calls.clear()
+    with pytest.raises(CheckError):
+        route_auto._krt_run_batches(run(1), batches, [], {}, 600,
+                                    on_done=lambda: None)
+
+
+def test_maze_retries_stop_at_the_finish_deadline():
+    """linux-computer: the maze finish ran its rip round, the no-rip retry
+    and the wide-rip round, 35 min each, with no deadline. Planted: past
+    --finish-s the retries are skipped and say so. Quiet twin: before the
+    deadline both retries run as before."""
+    import time as _t
+    calls = []
+
+    def maze(rip_board, rip_nets=4):
+        calls.append((rip_board, rip_nets))
+        return {"kept": False, "rip_split_undone": {"/A": [0]},
+                "passes": [{"connections": [
+                    {"net": "/B", "status": "failed",
+                     "rip_over_budget": 5}]}]}
+    past = _t.monotonic() - 1
+    f = route_auto._maze_no_rip_retry(maze, past)
+    assert calls == [(True, 4)] and f["deadline_skipped"] == ["no_rip_retry"]
+    assert route_auto._maze_wide_rip(maze, f, past) is None
+    # both skips stay in the facts: wide_rip no longer overwrites the first
+    assert f["deadline_skipped"] == ["no_rip_retry", "wide_rip"]
+    assert len(calls) == 1
+
+    calls.clear()
+    later = _t.monotonic() + 3600
+    f = route_auto._maze_no_rip_retry(maze, later)
+    assert calls == [(True, 4), (False, 4)]
+    assert "deadline_skipped" not in f
+    assert route_auto._maze_wide_rip(maze, f, later) is not None
+    assert calls[-1] == (True, route_auto.WIDE_RIP_NETS)
+
+
+_DSN6 = ("(pcb x\n  (resolution um 10)\n  (unit um)\n  (structure\n"
+         + "".join(f"    (layer {ly} (type signal))\n" for ly in
+                   ("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"))
+         + "    (rule (width 100) (clearance 100))\n  )\n"
+         "  (library)\n)\n")
+
+
+def test_hdi_sites_hold_the_fine_fields_microvia_landings(tmp_path,
+                                                          monkeypatch):
+    """#1708: on an HDI build with no spans offered, every netted ball of a
+    0.5 mm field whose pad holds no via gets a keepout on In1 (F.Cu-In1
+    microvia, 0.25 + 2 x 0.1 clearance); a ball holding its via is left."""
+    from test_route_escape import _via, board
+    hd = "JLCH06161HN1-1078"
+    entry = route_auto.hdilib.load_stackups()[hd]
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: (hd, entry))
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="h6")
+    bg = geom.BoardGeom.from_file(pcb)
+    balls = [p for p in bg.pads_of() if p.ref == "U1" and p.net]
+    x, y = balls[0].center
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="h6v",
+                extra=_via(x, y, balls[0].net, "vip", size=0.25, drill=0.1))
+    bg = geom.BoardGeom.from_file(pcb)
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN6)
+    got = route_auto._dsn_hdi_sites(dsn, bg)
+    assert got == {"balls": {"U1": len(balls) - 1},
+                   "keepouts": len(balls) - 1}
+    text = dsn.read_text()
+    assert text.count('(circle In1.Cu 450.0 ') == len(balls) - 1
+    assert "(circle F.Cu" not in text and "(circle In4.Cu" not in text
+    assert f"{x * 1000:.1f} {-y * 1000:.1f}))" not in text
+
+
+def test_hdi_sites_quiet_on_standard_coarse_or_offered_builds(tmp_path,
+                                                             monkeypatch):
+    """Quiet twins: a standard build, a 0.8 mm field and a build whose
+    spans Freerouting is offered leave the DSN alone."""
+    from test_route_escape import board
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN6)
+    fine = geom.BoardGeom.from_file(
+        board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="f6"))
+    assert route_auto._dsn_hdi_sites(dsn, fine) == {}
+    hd = "JLCH06161HN1-1078"
+    entry = route_auto.hdilib.load_stackups()[hd]
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: (hd, entry))
+    coarse = geom.BoardGeom.from_file(
+        board(tmp_path, pitch=0.8, pad=0.35, layers=6, name="c6"))
+    assert route_auto._dsn_hdi_sites(dsn, coarse) == {}
+    monkeypatch.setattr(route_auto, "OFFER_SPANS", True)
+    assert route_auto._dsn_hdi_sites(dsn, fine) == {}
+    assert dsn.read_text() == _DSN6

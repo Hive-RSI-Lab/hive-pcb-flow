@@ -67,7 +67,13 @@ are open circuit.
   sense divider at full input).
 - `rc_lowpass`: `in`, `out`, `gnd`, and the -3 dB frequency of V(out)/V(in)
   relative to its own low-frequency gain. It takes two decks, because
-  ngspice's `.meas` cannot subtract one measure from another.
+  ngspice's `.meas` cannot subtract one measure from another. The probe is
+  the filter's output: of the nets the `out` pattern finds, the first with a
+  shunt C to `gnd`. A divider node in front of the series R matches a sense
+  pattern too. Off-board parts are open, so when no resistor path reaches the
+  output from `in` (the bias sits on the low side and the sensor runs from
+  `in`), the deck drives the net that a connector pin joins to `in` as an
+  ideal source. The check's `nets_note` says which nets it used.
 
 The check scores the fraction of corners that land inside `[min, max]`.
 Briefs only carry SPICE where the answer does not hang on which IC the agent
@@ -85,6 +91,13 @@ scored checks.
 | electrical | nets, parts, ERC errors (live), SPICE (live) |
 | layout | area, placement legality, signal crossings, decap distance (with a decoupling sidecar), DRC errors (live), routing completion (live) |
 | cost | BOM at `qty`, scaled by the fraction of BOM lines that carry a price |
+
+A parts.json line counts the refs it names (`refs` or `refdes`). A line with
+none, the sourcer's one-line-per-distinct-part shape, counts the netlist
+symbols whose LCSC field (`LCSC Part`, `LCSC`, `LCSC Part #`) carries its
+`lcsc`, else whose MPN field or Value is its `mpn`; a ref another line names
+is not counted twice. A line that matches no symbol counts its
+`qty_per_board` (1 without one) and is listed in the check's `unmatched`.
 
 A "less is better" value scores 1 at or under its bound and falls linearly to
 0 at twice the bound. A bound of 0 scores `1/(1+n)`.

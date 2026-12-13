@@ -13,8 +13,10 @@ emits route_edit ops:
      INSIDE its copper - KiCad-connected, DRC 0 unconnected - and the old
      centerline test called them free and cut the net). On a DRC-clean board
      real gaps keep centerline distance >= (w1+w2)/2 + clearance, so the
-     widened test cannot join across a legal gap.
-     A free end INSIDE same-net fill is a legal pour termination (kept); a via
+     widened test cannot join across a legal gap. As in KiCad's own test, a
+     track touching BOTH ends of a segment counts for the nearer end only,
+     so a short jog or spur lying across a track is free (DRC flags it).
+     A free end in same-net fill is a legal pour termination (kept); a via
      is kept when it joins 2+ same-net items or sits in same-net fill on any
      layer it spans. Our own graph analysis is the source of truth; DRC's
      track_dangling/via_dangling warnings are reported as a cross-check only.
@@ -100,6 +102,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -282,35 +285,210 @@ def _fill_touches(fillfn, net, layer, p, tol) -> bool:
 
 # ============================================================ pass 1: dangling
 
-def _endpoint_free(seg: Seg, p, segs, vias, pads, fillfn, arcs, tol) -> bool:
-    """True if endpoint p of `seg` touches no other same-net item.
+def _seg_free(seg: Seg, segs, vias, pads, fillfn, arcs, tol,
+              bridges: bool = True) -> bool:
+    """True if `seg` dangles: one of its ends touches no other same-net item.
+
+    This is KiCad 10's rule (CONNECTIVITY_DATA::TestTrackEndpointDangling,
+    which DRC's track_dangling calls with aIgnoreTracksInPads=true): each
+    item counts for the end it touches. A track or arc that touches BOTH
+    ends counts only for the end nearer one of its own ends (KiCad's
+    getMinDist; a tie goes to `b`, KiCad's end), so a short jog or spur
+    lying across a track still dangles. A pad or via that touches both ends
+    counts for both (that is what aIgnoreTracksInPads=true does), and so
+    does a fill.
+
+    One exception keeps the safe side: when that one-end rule is all that
+    makes `seg` dangle, and the same-net copper `seg` meets falls into two
+    or more pieces that do not touch each other (`_bridges`), `seg` stays.
+    It is then the only local link between, say, the track it lies across
+    and a pad or track at its other end, and dropping it could split the
+    net. DRC may still flag it; route_cleanup leaves it rather than raise
+    an island count. bridges=False skips that exception, for a caller
+    that checks the net's connectivity itself (part_repair).
 
     "Touches" is COPPER overlap, not centerline proximity (T6/V13 fix): the
-    endpoint's round cap (radius seg.width/2) overlapping another item's
-    body counts as connected - exactly KiCad's connectivity model. On a
-    DRC-clean board this cannot join across a real gap (centerline distance
-    of legally separated copper >= (w1+w2)/2 + clearance > every reach used
-    here)."""
-    pt = Point(p)
+    end's round cap (radius seg.width/2) overlapping another item's body
+    counts as connected, as in KiCad's connectivity model. KiCad's test has
+    no tolerance and neither has the both-ends case here; every other
+    contact gets `tol` more, so this never drops a segment KiCad would keep.
+    On a DRC-clean board that cannot join across a real gap (centerline
+    distance of legally separated copper >= (w1+w2)/2 + clearance > every
+    reach used here)."""
+    hit_a, hit_b, both = _seg_ends(seg, segs, vias, pads, fillfn, arcs, tol)
+    if hit_a and hit_b:
+        return False
+    return not (both and bridges
+                and _bridges(seg, segs, vias, pads, fillfn, arcs, tol))
+
+
+def _seg_ends(seg: Seg, segs, vias, pads, fillfn, arcs, tol):
+    """(hit_a, hit_b, both) under _seg_free's rule: whether each end of
+    `seg` touches other same-net copper, and whether a track or arc
+    touched both ends (KiCad's nearer-end case)."""
     half = seg.width / 2.0
+    pa, pb = Point(seg.a), Point(seg.b)
+    hit_a = _fill_touches(fillfn, seg.net, seg.layer, seg.a, half + tol)
+    hit_b = _fill_touches(fillfn, seg.net, seg.layer, seg.b, half + tol)
+    if hit_a and hit_b:
+        return True, True, False
+    both = False                           # a track/arc touched both ends
+
+    def track(da, db, reach, ends) -> bool:
+        nonlocal hit_a, hit_b, both
+        if da < reach and db < reach:      # KiCad's hit at both ends
+            both = True
+            ma = min(math.dist(seg.a, e) for e in ends)
+            mb = min(math.dist(seg.b, e) for e in ends)
+            if ma < mb - 1e-6:
+                hit_a = True
+            else:
+                hit_b = True
+        else:
+            hit_a = hit_a or da <= reach + tol
+            hit_b = hit_b or db <= reach + tol
+        return hit_a and hit_b
+
     for o in segs:
         if o is seg or o.net != seg.net or o.layer != seg.layer:
             continue
-        if _pt_seg_dist(p, o.a, o.b) <= (seg.width + o.width) / 2.0 + tol:
-            return False
+        if track(_pt_seg_dist(seg.a, o.a, o.b), _pt_seg_dist(seg.b, o.a, o.b),
+                 (seg.width + o.width) / 2.0, (o.a, o.b)):
+            return True, True, both
     for net, layer, line, aw in arcs:
-        if net == seg.net and layer == seg.layer \
-                and line.distance(pt) <= (seg.width + aw) / 2.0 + tol:
-            return False
+        if net == seg.net and layer == seg.layer and track(
+                line.distance(pa), line.distance(pb), (seg.width + aw) / 2.0,
+                (line.coords[0], line.coords[-1])):
+            return True, True, both
     for v in vias:
-        if (v.net == seg.net and seg.layer in v.layers
-                and math.dist(p, v.at) <= v.size / 2.0 + half + tol):
-            return False
+        if v.net == seg.net and seg.layer in v.layers:
+            r = v.size / 2.0 + half + tol
+            hit_a = hit_a or math.dist(seg.a, v.at) <= r
+            hit_b = hit_b or math.dist(seg.b, v.at) <= r
     for pd in pads:
-        if (pd.net == seg.net and seg.layer in pd.layers
-                and pd.poly.distance(pt) <= half + tol):
-            return False
-    return not _fill_touches(fillfn, seg.net, seg.layer, p, tol)
+        if pd.net == seg.net and seg.layer in pd.layers:
+            hit_a = hit_a or pd.poly.distance(pa) <= half + tol
+            hit_b = hit_b or pd.poly.distance(pb) <= half + tol
+    return hit_a, hit_b, both
+
+
+TRIM_MIN = 0.02     # mm: a cut-back stub shorter than this goes whole
+
+
+def _trim_span(seg: Seg, segs, vias, pads, arcs, tol, hit_a, hit_b):
+    """The part of a free-ended `seg` that still carries current, as new
+    (a, b) end points, or None when nothing on it is worth keeping.
+
+    A maze route that ends on the middle of an old track makes a T: the
+    old track's far end then dangles past the joint, and removing the whole
+    track cuts the new route off (#1531). KiCad joins two items when an
+    anchor of one (a track or arc end, a via or pad centre) lies in the
+    other's copper, so each same-net anchor inside `seg`'s copper, away
+    from its ends, is a joint on its body. The span kept runs from the
+    touching end (or the first joint, when neither end touches) to the
+    farthest joint. Fill is not a joint here: a zone joins a track only
+    through the track's own ends."""
+    half = seg.width / 2.0
+    length = seg.length
+    if length <= TRIM_MIN:
+        return None
+    dx, dy = seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]
+    ts: list[float] = []
+
+    def anchor(p, reach):
+        t = ((p[0] - seg.a[0]) * dx + (p[1] - seg.a[1]) * dy) / length ** 2
+        if 0.0 <= t <= 1.0 and _pt_seg_dist(p, seg.a, seg.b) <= reach:
+            ts.append(t)
+
+    for o in segs:
+        if o is not seg and o.net == seg.net and o.layer == seg.layer \
+                and o.uuid != seg.uuid:
+            for e in (o.a, o.b):
+                anchor(e, half + tol)
+    for net, layer, line, aw in arcs:
+        if net == seg.net and layer == seg.layer:
+            for e in (line.coords[0], line.coords[-1]):
+                anchor(e, half + tol)
+    for v in vias:
+        if v.net == seg.net and seg.layer in v.layers:
+            anchor(v.at, half + tol)
+    for pd in pads:
+        if pd.net == seg.net and seg.layer in pd.layers:
+            anchor(pd.center, half + tol)
+    if hit_a:
+        ts.append(0.0)
+    if hit_b:
+        ts.append(1.0)
+    if not ts:
+        return None
+    lo, hi = min(ts), max(ts)
+    if (hi - lo) * length < TRIM_MIN:
+        return None
+    if lo * length <= tol and (1.0 - hi) * length <= tol:
+        return None                 # nothing to cut: the old rule decides
+
+    def at(t):
+        if t <= 0.0:
+            return seg.a
+        if t >= 1.0:
+            return seg.b
+        return (round(seg.a[0] + t * dx, 6), round(seg.a[1] + t * dy, 6))
+    return at(lo if lo * length > tol else 0.0), \
+        at(hi if (1.0 - hi) * length > tol else 1.0)
+
+
+def _body(a, b):
+    """Centerline of a track as a shapely geometry (a point if it has no
+    length, which LineString would reject)."""
+    return LineString([a, b]) if tuple(a) != tuple(b) else Point(a)
+
+
+def _bridges(seg: Seg, segs, vias, pads, fillfn, arcs, tol) -> bool:
+    """True if the same-net copper meeting `seg` (within seg.width/2 + tol
+    of its centerline, on its layer) falls into 2+ pieces that do not
+    overlap one another: `seg` is then the only local link between them.
+
+    The pieces are the other tracks and arcs, the vias that span the layer,
+    the pads, and each polygon of the fill, grouped by real overlap. Copper
+    that joins further away still counts as two pieces here, so this errs
+    towards keeping `seg`."""
+    reach = seg.width / 2.0 + tol
+    body = _body(seg.a, seg.b)
+    shapes = []
+
+    def add(g):
+        if g is not None and not g.is_empty and g.distance(body) <= reach:
+            shapes.append(g)
+
+    for o in segs:
+        if o is not seg and o.net == seg.net and o.layer == seg.layer:
+            add(_body(o.a, o.b).buffer(o.width / 2.0))
+    for net, layer, line, aw in arcs:
+        if net == seg.net and layer == seg.layer:
+            add(line.buffer(aw / 2.0))
+    for v in vias:
+        if v.net == seg.net and seg.layer in v.layers:
+            add(Point(v.at).buffer(v.size / 2.0))
+    for pd in pads:
+        if pd.net == seg.net and seg.layer in pd.layers:
+            add(pd.poly)
+    fill = fillfn(seg.net, seg.layer)
+    if fill is not None and not fill.is_empty:
+        for piece in getattr(fill, "geoms", [fill]):
+            add(piece)
+    parent = list(range(len(shapes)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(shapes)):
+        for j in range(i + 1, len(shapes)):
+            if find(i) != find(j) and shapes[i].intersects(shapes[j]):
+                parent[find(i)] = find(j)
+    return len({find(i) for i in range(len(shapes))}) > 1
 
 
 def _via_keep(v: ViaItem, segs, pads, fillfn, tol, vias=()) -> bool:
@@ -346,32 +524,162 @@ def _via_keep(v: ViaItem, segs, pads, fillfn, tol, vias=()) -> bool:
     return False
 
 
+def find_one_layer_vias(segs, vias, pads, fillfn, tol=TOL
+                        ) -> tuple[list[str], list[dict]]:
+    """Vias whose copper joins only on one layer (KiCad's via_dangling:
+    "connected on only one layer"), each with the route_edit add_track ops
+    that keep what it joined together once it goes (#1709). Such a via is
+    an escape's dog-bone whose inner route was never made, while a later
+    route met its pad on the escape's own layer (/A1_3 on the polarity
+    board). Every same-net track on that layer that meets the via's pad
+    gets a short track from its nearest point to the via's centre, at its
+    own width: copper inside the via's pad, so no clearance gets smaller.
+    Left alone: a via that meets a fill, another via (an HDI stack), a pad,
+    or fewer than two tracks, and one without a uuid (an anchor). Returns
+    (via uuids, add_track ops)."""
+    gone: list[str] = []
+    ops: list[dict] = []
+    for v in vias:
+        if not v.uuid or any(_fill_touches(fillfn, v.net, ly, v.at, tol)
+                             for ly in v.layers):
+            continue
+        r = v.size / 2.0 + tol
+        pt = Point(v.at)
+        if any(pd.net == v.net and set(pd.layers) & set(v.layers)
+               and pd.poly.distance(pt) <= r for pd in pads):
+            continue
+        if any(o is not v and o.net == v.net and set(o.layers) & set(v.layers)
+               and math.dist(o.at, v.at) <= r + o.size / 2.0 for o in vias):
+            continue
+        hits = [s for s in segs if s.net == v.net and s.layer in v.layers
+                and _pt_seg_dist(v.at, s.a, s.b) <= r + s.width / 2.0]
+        if len(hits) < 2 or len({s.layer for s in hits}) != 1:
+            continue
+        near = [_nearest_on(v.at, s.a, s.b) for s in hits]
+        inside = _joined_inside(hits, [math.dist(q, v.at) <= v.size / 2.0
+                                       for q in near])
+        add = []
+        for s, q, ok in zip(hits, near, inside):
+            if math.dist(q, v.at) > 1e-4:
+                if math.dist(q, v.at) > v.size / 2.0:
+                    if ok:
+                        continue   # joined to a track that reaches in
+                    break          # the track meets the pad only by its width
+                add.append({"op": "add_track",
+                            "start": [round(q[0], 6), round(q[1], 6)],
+                            "end": [v.at[0], v.at[1]], "width": s.width,
+                            "layer": s.layer, "net": v.net})
+        else:
+            gone.append(v.uuid)
+            ops += add
+    return gone, ops
+
+
+def _joined_inside(hits, inside) -> list[bool]:
+    """For each of a via's tracks: whether it, or a track its copper joins
+    among them (centrelines no further apart than their half-widths), reaches
+    into the via's pad. A bend's next segment often meets the pad only by its
+    width while the segment before it ends inside; the pair is one contact."""
+    grp = list(range(len(hits)))
+
+    def root(i):
+        while grp[i] != i:
+            grp[i] = grp[grp[i]]
+            i = grp[i]
+        return i
+    lines = [LineString([s.a, s.b]) if s.a != s.b else Point(s.a)
+             for s in hits]
+    for i in range(len(hits)):
+        for j in range(i + 1, len(hits)):
+            if (lines[i].distance(lines[j])
+                    <= (hits[i].width + hits[j].width) / 2.0):
+                grp[root(i)] = root(j)
+    reach = {root(i) for i, ok in enumerate(inside) if ok}
+    return [root(i) in reach for i in range(len(hits))]
+
+
+def _nearest_on(p, a, b) -> tuple[float, float]:
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-18:
+        return (ax, ay)
+    t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / l2))
+    return (ax + t * dx, ay + t * dy)
+
+
 def find_dangling(segs, vias, pads, fillfn, arcs=(), tol=TOL,
-                  cap=DANGLING_CAP) -> tuple[list[str], list[str]]:
+                  cap=DANGLING_CAP, trims: dict | None = None
+                  ) -> tuple[list[str], list[str]]:
     """Fixpoint removal of free-ended segments/vias. Returns uuid lists
     (segments, vias) in removal order. Items without a uuid are anchors only
-    (they can never be removed)."""
+    (they can never be removed).
+
+    With a `trims` dict, a free segment that other copper joins on its body
+    (a T: `_trim_span`) is cut back to its last joint instead of removed;
+    trims[uuid] = (a, b), its new start and end. Without one (the default)
+    every free segment goes whole, as before."""
     alive_s = list(segs)
     alive_v = list(vias)
     gone_s: list[str] = []
     gone_v: list[str] = []
     for _ in range(cap):
-        drop_s = [s for s in alive_s if s.uuid and (
-            _endpoint_free(s, s.a, alive_s, alive_v, pads, fillfn, arcs, tol)
-            or _endpoint_free(s, s.b, alive_s, alive_v, pads, fillfn, arcs,
-                              tol))]
+        drop_s, cut = [], {}
+        for s in alive_s:
+            if not s.uuid:
+                continue
+            hit_a, hit_b, both = _seg_ends(s, alive_s, alive_v, pads, fillfn,
+                                           arcs, tol)
+            if hit_a and hit_b or (both and _bridges(
+                    s, alive_s, alive_v, pads, fillfn, arcs, tol)):
+                continue
+            span = None if trims is None or both else _trim_span(
+                s, alive_s, alive_v, pads, arcs, tol, hit_a, hit_b)
+            if span is None:
+                drop_s.append(s)
+            else:
+                cut[id(s)] = span
         drop_v = [v for v in alive_v
                   if v.uuid and not _via_keep(v, alive_s, pads, fillfn, tol,
                                               alive_v)]
-        if not drop_s and not drop_v:
+        if not drop_s and not drop_v and not cut:
             break
         ds = {id(x) for x in drop_s}
         dv = {id(x) for x in drop_v}
-        alive_s = [s for s in alive_s if id(s) not in ds]
+        nxt = []
+        for s in alive_s:
+            if id(s) in ds:
+                continue
+            if id(s) in cut:
+                a, b = cut[id(s)]
+                s = Seg(s.uuid, s.net, s.layer, s.width, a, b)
+                trims[s.uuid] = (a, b)
+            nxt.append(s)
+        alive_s = nxt
         alive_v = [v for v in alive_v if id(v) not in dv]
         gone_s += sorted(s.uuid for s in drop_s)
         gone_v += sorted(v.uuid for v in drop_v)
+        if trims is not None:
+            for s in drop_s:
+                trims.pop(s.uuid, None)
     return gone_s, gone_v
+
+
+def trim_ops(segs, trims: dict) -> list[dict]:
+    """route_edit set_point ops for find_dangling's `trims`: each moved end
+    of each cut-back segment (#1531)."""
+    by = {s.uuid: s for s in segs if s.uuid}
+    ops = []
+    for u in sorted(trims):
+        a, b = trims[u]
+        s = by[u]
+        if tuple(a) != tuple(s.a):
+            ops.append({"op": "set_point", "uuid": u, "which": "start",
+                        "to": [a[0], a[1]]})
+        if tuple(b) != tuple(s.b):
+            ops.append({"op": "set_point", "uuid": u, "which": "end",
+                        "to": [b[0], b[1]]})
+    return ops
 
 
 # ============================================================ pass 2: loops
@@ -915,8 +1223,9 @@ def _snap_legs(ops):
             for op in ops if op["op"] == "add_track"]
 
 
-def _rules_clearance(pcb: Path, nets) -> tuple[dict, float, float,
-                                                dict | None, float, float]:
+def _rules_clearance(pcb: Path, nets, *, scoped: bool = True
+                     ) -> tuple[dict, float, float, dict | None, float,
+                                float]:
     """(per-net clearance, board floor, copper-to-edge, hard per-net, hard
     floor, hole clearance) from the .kicad_pro netclasses and the .kicad_dru
     beside the board. hard is None unless the .kicad_dru carries a
@@ -926,18 +1235,39 @@ def _rules_clearance(pcb: Path, nets) -> tuple[dict, float, float,
     depends on the pair there, so the fallback takes the conservative
     maximum and a scoped rule can only make it stricter. Hole
     clearance: the board setup's min_hole_clearance (KiCad's 0.25 mm when
-    unset), raised by any .kicad_dru hole_clearance rule."""
+    unset), raised by any .kicad_dru hole_clearance rule. scoped=False
+    keeps a clearance rule held to a footprint (a courtyard or
+    memberOfFootprint test, route_critical.dru_condition_scoped) out of
+    the floor, for a caller that weighs such rules per pair itself
+    (board_update.swap_clash_details, #1146), which counts a rule it
+    cannot answer for a pair as holding there. Netclass clearances that
+    can't be read (route_critical.build_net_clearances' NOT_JUDGED) hold
+    every net to the largest clearance any class sets (#1274)."""
     import json  # noqa: PLC0415
     import route_critical as rc  # noqa: PLC0415 - heavy, lazy
     pro, dru = pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_dru")
     floor, edge = KICAD_CLEARANCE, KICAD_EDGE
     try:
-        proj = json.loads(pro.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = pro.read_text(encoding="utf-8")
+    except OSError:
+        raw = ""
+    try:
+        proj = json.loads(raw)
+    except ValueError:
         proj = {}
-    rules = ((proj.get("board") or {}).get("design_settings") or {}).get(
-        "rules") or {}
-    for c in (proj.get("net_settings") or {}).get("classes") or []:
+
+    def obj(v) -> dict:
+        return v if isinstance(v, dict) else {}
+
+    def lst(v) -> list:
+        return [x for x in v if isinstance(x, dict)] \
+            if isinstance(v, list) else []
+
+    proj = obj(proj)
+    rules = obj(obj(obj(proj.get("board")).get("design_settings")).get(
+        "rules"))
+    classes = lst(obj(proj.get("net_settings")).get("classes"))
+    for c in classes:
         if c.get("name") == "Default" and \
                 isinstance(c.get("clearance"), (int, float)):
             floor = float(c["clearance"])
@@ -964,14 +1294,29 @@ def _rules_clearance(pcb: Path, nets) -> tuple[dict, float, float,
         if r["nets"]:
             continue
         if r["constraint"] == "clearance":
-            floor = max(floor, r["min_mm"])
+            if scoped or not rc.dru_condition_scoped(
+                    rc.parse_dru_condition(r["condition"])):
+                floor = max(floor, r["min_mm"])
         elif r["constraint"] == "edge_clearance":
             edge = max(edge, r["min_mm"])
     if hard is not None and isinstance(rules.get("min_clearance"),
                                        (int, float)):
         hard_floor = max(hard_floor, float(rules["min_clearance"]))
     per_net = rc.build_net_clearances(pro if pro.is_file() else None,
-                                      dru, nets) or {}
+                                      dru, nets)
+    if per_net == rc.NOT_JUDGED:
+        # the netclasses can't be read (#1274): hold every net to the
+        # largest clearance a class sets, and its .kicad_dru rules on top
+        # (from the text where it isn't JSON: only a netclass has a key
+        # named just "clearance")
+        held = max([floor] + [
+            float(c["clearance"]) for c in classes
+            if isinstance(c.get("clearance"), (int, float))] + [
+            float(m) for m in re.findall(
+                r'"clearance"\s*:\s*([0-9]+(?:\.[0-9]+)?)', raw)])
+        dru_nets = rc.dru_net_floors(dru, "clearance")
+        per_net = {n: round(max(held, dru_nets.get(n, 0.0)), 4)
+                   for n in nets}
     return per_net, floor, edge, hard, hard_floor, hole
 
 

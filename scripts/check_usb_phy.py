@@ -13,19 +13,24 @@ On USB-C, Rd is 5.1 k +/-20% total, internal included (Type-C R2.5 Table
 receptacle with none. ERC sees resistors either way. Each part's needs are
 in reference/usb_phys.yaml, row by row from the vendor's own document.
 
-How the lines are read: from each connector pin named D+/DP/DP1/D-/DM/DN...,
-the net is walked through 0 R, ferrites and inductors (joined), and through
-any resistor of series_max_ohm (100) or less (a series element). A larger
-resistor is a pull: to a rail (its volts from the net name), or to a GPIO
-or a transistor (switched). A two-pad solder jumper (JP/SJ/SB/NT) is walked
-through as closed; a solder-pad breakout of more pads is an access point on
-the line, not a PHY. A 4-pad common-mode choke in reference/usb_phys.yaml
-`chokes` is walked through along the winding the line enters on, to the
-PHY behind it; one the file doesn't know stops the walk with a warning. The first IC reached is the PHY, unless it is
-in not_phy (an ESD array, a charger sink watching DP/DM). CC is read the
-same way from pins named CC/CC1/CC2: a pull to GND is an Rd, to a positive
-rail an Rp (a source or DRP port, not checked), and a known sink controller
-adds its own Rd behind any series resistor.
+How the lines are read: from each connector pin named D+/DP/DP1/D-/DM/DN...
+(D+1/D-1 and D+2/D-2 on a stacked dual USB-A), the net is walked through
+0 R, ferrites and inductors (joined), and through any resistor of
+series_max_ohm (100) or less (a series element). A larger resistor is a
+pull: to a rail (its volts from the net name), or to a GPIO or a transistor
+(switched). A two-pad solder jumper (JP/SJ/SB/NT) is walked through as
+closed; a solder-pad breakout of more pads is an access point on the line,
+not a PHY. A 4-pad common-mode choke in reference/usb_phys.yaml `chokes` is
+walked through along the winding the line enters on, to the PHY behind it;
+one the file doesn't know stops the walk with a warning. The first IC
+reached is the PHY, unless it is in not_phy (an ESD array, a charger sink
+watching DP/DM). Each D+ is judged with the D- that reaches its PHY on the
+matching pin (USBDP_DN2 with USBDM_DN2, USB0_DP with USB0_DM), so each port
+of a hub or of a dual connector is read whole. A USB link between two ICs on
+the board (a SoC to a hub's upstream port) has no connector on it and isn't
+read. CC is read the same way from pins named CC/CC1/CC2: a pull to GND is
+an Rd, to a positive rail an Rp (a source or DRP port, not checked), and a
+known sink controller adds its own Rd behind any series resistor.
 
 Findings:
   usb_series_r_unwanted  error: a series resistor between the connector and
@@ -47,8 +52,10 @@ Findings:
   usb_choke_shorts_pair  error: D+ walks into D- through a choke's winding
                          (D+ and D- on one winding: a turned or mis-pinned
                          footprint shorts the pair)
-  usb_c_orientation      error: a USB-C receptacle's two D+ (or D-) pins
-                         aren't joined, so the device works one way up only
+  usb_c_orientation      error: a USB-C receptacle's (a connector with CC
+                         pins) two D+ (or D-) pins aren't joined, so the
+                         device works one way up only (a power-only
+                         port, all four left open, is not judged)
   usb_cc_rd_missing      error: a sink's CC pin with no Rd at all (no VBUS
                          from a C-to-C cable)
   usb_cc_rd_value        error: CC's total Rd outside 5.1 k +/-20% (two Rd
@@ -57,6 +64,14 @@ Findings:
                          (attaches, but can't read the source's current)
   usb_cc_unknown         warning: an IC on CC the file doesn't know, so its
                          internal Rd can't be counted
+  usb_pd_sink_switch_unused  warning: a PD sink controller's power-path
+                         enable output (usb_phys.yaml pd_sink_switches:
+                         STUSB4500 VBUS_EN_SNK) is unconnected while an IC
+                         sits on the raw VBUS (the controller's VDD and
+                         sense pins), so that IC gets whatever is negotiated
+                         from attach, unguarded by the controller's VBUS
+                         checks, with nothing limiting inrush (#1570). The row's
+                         factory-default request rides along as bringup.
 
 The netlist is the board's own `<board>.net` beside the .kicad_pcb, or
 --netlist. A board with no netlist, or no connector with USB-named pins,
@@ -88,8 +103,9 @@ from check_straps import (CONNECTOR_PREFIXES, PASSIVE_PREFIXES, Board,  # noqa: 
 SCRIPT = "check_usb_phy"
 SOURCE = SCRIPT
 KB_YAML = HERE.parent / "reference" / "usb_phys.yaml"
-DP_RE = re.compile(r"^(D\+|DP[12]?|D_P|USB_?D\+|USB_?DP)$")
-DM_RE = re.compile(r"^(D-|D[MN][12]?|D_[MN]|USB_?D-|USB_?D[MN])$")
+# D+1/D-1, D+2/D-2: a stacked dual USB-A's two ports
+DP_RE = re.compile(r"^(D\+[12]?|DP[12]?|D_P|USB_?D\+|USB_?DP)$")
+DM_RE = re.compile(r"^(D-[12]?|D[MN][12]?|D_[MN]|USB_?D-|USB_?D[MN])$")
 CC_RE = re.compile(r"^CC[12]?$")
 SWITCH_PREFIXES = ("Q", "U", "IC")
 # solder jumpers and solder pads: never a PHY. Two pads in line are walked
@@ -116,6 +132,8 @@ def load_kb(path: Path = KB_YAML) -> dict:
             row["_pins"] = re.compile(row["pins"], re.I) \
                 if row.get("pins") else None
     for row in doc.get("chokes") or []:
+        row["_match"] = re.compile(row["match"], re.I)
+    for row in doc.get("pd_sink_switches") or []:
         row["_match"] = re.compile(row["match"], re.I)
     doc["_not_phy"] = re.compile(doc.get("not_phy") or "$^", re.I)
     return doc
@@ -250,16 +268,26 @@ def connectors(board: Board) -> dict:
     return out
 
 
+def _pin_open(board, ref, pin) -> bool:
+    g = board.net(ref, pin)
+    return board.unconnected(g) or all(
+        r == ref for r, _ in board.nodes.get(g, []))
+
+
 def check_orientation(board, bg, ref, c) -> list:
     viols = []
+    data = c["dp"] + c["dm"]
+    if data and all(_pin_open(board, ref, p) for p in data):
+        # A power-only receptacle (PD over CC, issue #1573): no D+/D- pin
+        # reaches a net, so no data path works only one way up.
+        return viols
     for key, what in (("dp", "D+"), ("dm", "D-")):
         if len(c[key]) < 2:
             continue
         groups = {p: board.net(ref, p) for p in c[key]}
         if len(set(groups.values())) < 2:
             continue
-        open_ = [p for p, g in groups.items() if board.unconnected(g)
-                 or all(r == ref for r, _ in board.nodes.get(g, []))]
+        open_ = [p for p in groups if _pin_open(board, ref, p)]
         if not open_:
             continue
         viols.append(checklib.violation(
@@ -390,6 +418,15 @@ def check_pullup(board, bg, kb, phy, row, dp, dpw, dmw) -> list:
     return viols
 
 
+def partner(dp_name: str, dm_name: str) -> bool:
+    """dm_name is dp_name with its D+ mark turned into D-'s, and nothing
+    else changed: USBDP_DN1 / USBDM_DN1, USB0_DP / USB0_DM, UD+ / UD-."""
+    if len(dp_name) != len(dm_name):
+        return False
+    diff = [(a, b) for a, b in zip(dp_name, dm_name) if a != b]
+    return len(diff) == 1 and diff[0][0] in "P+" and diff[0][1] in "MN-"
+
+
 def check_data(board, bg, kb, conns) -> tuple[list, list]:
     bus = kb["usb_bus"]
     viols, facts = [], []
@@ -467,14 +504,14 @@ def check_data(board, bg, kb, conns) -> tuple[list, list]:
                                   "skipped": f"pin {ent['name']} isn't "
                                              f"{row['name']}"})
                     continue
-                dm, dmw = None, None
-                for w in dmws:
-                    for e in w["ics"]:
-                        if e["ref"] == phy:
-                            dm, dmw = e, w
-                            break
-                    if dm:
-                        break
+                # this D+'s own D-: the PHY pin named as its partner
+                # (USBDM_DN2 for USBDP_DN2), else the first that reaches
+                # the PHY at all (STM32's PA11/PA12 carry no D+/D- mark)
+                cands = [(e, w) for w in dmws for e in w["ics"]
+                         if e["ref"] == phy]
+                dm, dmw = next(((e, w) for e, w in cands
+                                if partner(ent["name"], e["name"])),
+                               cands[0] if cands else (None, None))
                 viols += check_phy(board, bg, kb, phy, row, ent, dm)
                 viols += check_pullup(board, bg, kb, phy, row, ent, dpw, dmw)
                 facts.append({
@@ -582,6 +619,61 @@ def check_cc(board, bg, kb, cref, c) -> tuple[list, list]:
     return viols, facts
 
 
+def _pins_named(board, ref, name) -> list:
+    return [p for p, m in board.pins.get(ref, {}).items()
+            if m["name"].upper() == name.upper()]
+
+
+def check_pd_switch(board, bg, kb) -> tuple[list, list]:
+    """A PD sink's power-path enable output left open while ICs sit on the
+    raw VBUS it senses (#1570)."""
+    viols, facts = [], []
+    for ref in sorted(board.pins):
+        row = row_for(kb.get("pd_sink_switches"), board.value(ref))
+        if row is None or not is_ic(board, ref):
+            continue
+        en = _pins_named(board, ref, row["enable"])
+        names_ = row["sense"] if isinstance(row["sense"], list) \
+            else [row["sense"]]
+        sense = [p for n in names_ for p in _pins_named(board, ref, n)]
+        fact = {"ref": ref, "part": row["name"], "enable": row["enable"]}
+        groups = [g for g in dict.fromkeys(board.net(ref, p) for p in sense)
+                  if not board.unconnected(g)]
+        if not groups:
+            fact["not_judged"] = (f"{ref}: no {'/'.join(names_)} pin on a "
+                                  "net, so its raw VBUS isn't known")
+            facts.append(fact)
+            continue
+        fact["vbus"] = board.label(groups[0])
+        loads = sorted({r for g in groups for r, _ in board.nodes.get(g, [])
+                        if r != ref and is_ic(board, r)
+                        and not kb["_not_phy"].search(board.value(r))})
+        fact["raw_vbus_loads"] = loads
+        is_open = not en or all(_pin_open(board, ref, p) for p in en)
+        fact["enable_open"] = is_open
+        if not is_open:
+            g_en = board.net(ref, en[0])
+            fact["enable_drives"] = sorted({r for r, _ in board.nodes.get(
+                g_en, []) if r != ref})
+        facts.append(fact)
+        if not is_open or not loads:
+            continue
+        names = ", ".join(f"{r} {board.value(r)}" for r in loads)
+        viols.append(checklib.violation(
+            SCRIPT, "warning", pad_pos(bg, ref, en[0]) if en else None,
+            None, fact["vbus"], [ref] + loads,
+            f"{ref} {board.value(ref)}'s {row['enable']} (its power-path "
+            f"enable) is unconnected, and {names} sit on the raw VBUS "
+            f"({fact['vbus']}): they get VBUS from attach, 5 V and then "
+            "whatever is negotiated, the controller's VBUS checks switch "
+            "nothing off, and nothing limits inrush into their capacitors. "
+            f"Put them behind a switch {row['enable']} drives. "
+            f"Bring-up: {row.get('bringup', 'check the default request')}",
+            row["source"], kind="usb_pd_sink_switch_unused",
+            pin=row["enable"], bringup=row.get("bringup")))
+    return viols, facts
+
+
 def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     kb = load_kb() if kb is None else kb
     netlist = netlist or find_netlist(pcb)
@@ -593,16 +685,21 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     conns = connectors(board)
     viols, cc_facts = [], []
     for cref, c in sorted(conns.items()):
-        viols += check_orientation(board, bg, cref, c)
+        # only a USB-C receptacle (it has CC pins) carries one port's D+
+        # twice; a stacked dual USB-A's D+1/D+2 are two ports
         if c["cc"]:
+            viols += check_orientation(board, bg, cref, c)
             v, f = check_cc(board, bg, kb, cref, c)
             viols += v
             cc_facts += f
     v, data = check_data(board, bg, kb, conns)
     viols += v
+    v, pd_facts = check_pd_switch(board, bg, kb)
+    viols += v
     seen = {"netlist": str(netlist), "connectors": sorted(conns),
-            "phys": data, "cc": cc_facts}
-    left = [f["not_judged"] for f in data + cc_facts if f.get("not_judged")]
+            "phys": data, "cc": cc_facts, "pd_switches": pd_facts}
+    left = [f["not_judged"] for f in data + cc_facts + pd_facts
+            if f.get("not_judged")]
     if left:
         seen["not_judged"] = sorted(set(left))
     if not conns:

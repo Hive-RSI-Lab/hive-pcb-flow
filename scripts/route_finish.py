@@ -12,7 +12,9 @@ time, on a fine grid (default 0.1 mm) with 8-way moves and through vias:
 - The rules are the board's own: track width per net from the .kicad_dru
   (rules_gen's power widths), clearance from the .kicad_dru baseline or the
   netclass, per-net clearance floors, hole-to-hole, hole clearance, copper to
-  edge, rule-area keepouts. Vias match the board's most common through via.
+  edge, rule-area keepouts. A clearance rule for a net pair or a part's
+  courtyard (rules_gen's HV waivers and package ratings) is read per item
+  pair as DRC reads it, the last rule that holds winning (#682). Vias match the board's most common through via.
   On an HDI build (#477) a layer change may also take any span the build
   laminates, at its own size and JLC's HDI numbers, for a share of a through
   via's cost (SPAN_COST): a microvia is the cheap way down one layer.
@@ -30,12 +32,17 @@ time, on a fine grid (default 0.1 mm) with 8-way moves and through vias:
   board copper is passable at a price, ripping the fewest signal nets in the
   way (never a pour net or a net with a width rule; at most 4 nets). Ripped
   nets come back unconnected and the next pass routes them again.
+  A side no track can leave even then, with only fixed copper about (every
+  cell of its own copper inside a neighbour's clearance), fails with the
+  pad, the value and the rule that wall it in, and no rip is tried (#682).
 - Every route is applied through route_edit, the board refilled and DRC run.
   A connection whose copper DRC names in an error is taken out again. A pass
   is kept when the unconnected count drops and no error type grows; a pass
   that ripped board copper may hold provisionally, and the run must then
-  beat the board as it was before it. Stubs the rips leave hanging are swept
-  (route_cleanup's dangling pass). Everything runs on a staged copy.
+  beat the board as it was before it. A ripped net must also end in no more
+  pieces (DRC unconnected items) than before its rip, or the run goes back
+  to the board before its first rip (#939). Stubs the rips leave hanging are
+  swept (route_cleanup's dangling pass). Everything runs on a staged copy.
 - --rip-errors (route_auto passes it) first takes out the tracks and vias DRC
   names in a short, clearance, crossing, hole or width error, and routes
   them again; kept only if errors + unconnected end lower with no error type
@@ -64,6 +71,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import dataclasses
+import fnmatch
 import hashlib
 import heapq
 import json
@@ -83,27 +91,40 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import numpy as np  # noqa: E402
 import shapely  # noqa: E402
+import shapely.affinity  # noqa: E402
 import shapely.ops  # noqa: E402
 from shapely.geometry import LineString, Point, box  # noqa: E402
 from shapely.strtree import STRtree  # noqa: E402
 from scipy import ndimage  # noqa: E402
 
+import check_wicking  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import hdilib  # noqa: E402
 import kc  # noqa: E402
+from necklib import NECK_REACH_MM, board_necks  # noqa: E402,F401  (#937)
 import routelib  # noqa: E402
+import teardroplib as tdl  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
 KICAD_HOLE_CLEARANCE = 0.25   # board setup default min hole clearance
 KICAD_HOLE_TO_HOLE = 0.25     # board setup default min hole to hole
 SAME_NET_HOLE_MM = 0.13       # JLC HDI, one net, edge to edge (jlc_capabilities hdi)
 EXIT_MM = 1.0                 # #784, how far an open stub tip's corridor runs
-VIA_PAD_KEEP_MM = 0.1         # drill edge to an own-net SMD pad: past its
-#                               mask opening and registration (check_wicking)
-NECK_REACH_MM = 0.75          # #924, how far past its pads a neck may run:
-#                               inside check_current's 1 mm pad exit
+SPOKES_MIN = 2                # KiCad's min_resolved_spokes default: fewer
+#                               is DRC's starved thermal (#1140)
+SPOKE_DEFAULTS = (0.5, 0.5, 0.25)   # KiCad's thermal gap, spoke width and zone
+#                                     min thickness when the board says none
+VIA_PAD_KEEP_MM = 0.1         # drill edge to an own-net SMD pad's mask
+#                               opening: past its registration (check_wicking)
+VIA_WEB_NEAR_MM = 0.25        # check_wicking NEAR_MM: an untented via this
+#                               close to a pad needs a full mask dam
+PAD_VIA_TRIES = 3             # parts tried one at a time to name the pads a
+#                               failed route needs a via in (#636)
+FINE_MARGIN_MM = 0.005        # #923 point 3, the fine rung's clearance margin:
+#                               0.5 mm-pitch balls leave ~0.25 mm, which a floor
+#                               track fits under 0.005 but not the default 0.02
 VIA_RETRIES = 6               # #784, searches again for a route's too-close vias
 
 
@@ -131,6 +152,44 @@ class Rules:
     #                                          take a via (filled + capped)
     necks: dict = field(default_factory=dict)  # net -> {layer: [(zone,
     #                    width)]}: where its tracks may narrow (#924)
+    bans: object = None   # routelib.DruBans: the .kicad_dru's disallow
+    #                       track and via rules (#1140)
+    sized_nets: frozenset = frozenset()   # nets a DRU width or gap rule
+    #       sizes, whatever its bounds: never ripped (#1140)
+    mask: dict | None = None   # check_wicking.via_keep_model: pad mask
+    #       margins and untented sides, None when the board sets none (#636)
+    pad_vias: bool = False   # every own-net SMD pad takes a via: only the
+    #       search that names the pad a failed route needs (#636)
+    pair: object = None   # PairRules: the DRU's clearance rules held per
+    #       net pair or courtyard, None when it has none (#682)
+    net_clearance_rule: dict = field(default_factory=dict)   # net -> the
+    #       DRU rule its net_clearance floor comes from
+
+    def pad_via_keep(self, ref: str, number: str, via_r: float,
+                     drill: float) -> float:
+        """How far a via's centre keeps off an own-net SMD pad's copper
+        (#636): its hole out of the pad's mask opening by VIA_PAD_KEEP_MM,
+        and an untented via's own opening a full dam from the pad's (or
+        VIA_WEB_NEAR_MM off its copper), as check_wicking measures them."""
+        m = self.mask or {}
+        side, margin = (m.get("pads") or {}).get((ref, number), (None, 0.0))
+        margin = max(margin, 0.0)
+        keep = drill / 2 + margin + VIA_PAD_KEEP_MM
+        if side and (m.get("open") or {}).get(side):
+            keep = max(keep, via_r + 0.01 + min(
+                VIA_WEB_NEAR_MM, m["via_margin"] + margin + m["dam"]))
+        return keep
+
+    def net_layers(self, net: str, layers) -> list:
+        """Of `layers`, those the board's DRU lets the net have a track on
+        (#1140: a route on a layer a disallow rule bans fails DRC)."""
+        banned = self.bans.track_layers(net) if self.bans else set()
+        return [ly for ly in layers if ly not in banned]
+
+    def via_bans(self, net: str) -> set:
+        """The via kinds (through, micro, blind, buried) a DRU disallow
+        rule keeps off the net."""
+        return self.bans.via_kinds(net) if self.bans else set()
 
     def width(self, net: str) -> float:
         w = max(self.net_width.get(net, 0.0) + 0.001, self.min_width)
@@ -143,8 +202,30 @@ class Rules:
         return min(self.width(net), math.ceil(w * 1000 - 1e-6) / 1000)
 
     def clr(self, a: str | None, b: str | None) -> float:
+        return self.net_clr(a, b) + self.margin
+
+    def net_clr(self, a: str | None, b: str | None) -> float:
+        """The net-wide clearance of a net pair, no margin."""
         return max(self.clearance, self.net_clearance.get(a or "", 0.0),
-                   self.net_clearance.get(b or "", 0.0)) + self.margin
+                   self.net_clearance.get(b or "", 0.0))
+
+    def item_clr(self, a, b) -> float:
+        """clr() for two items (Item or Probe), lowered where a pair or
+        courtyard rule of the DRU holds them closer (#682)."""
+        if self.pair is None:
+            return self.clr(a.net, b.net)
+        return self.pair.value(a, b)[0] + self.margin
+
+    def held_by(self, net: str) -> str:
+        """The rule a net's clearance floor comes from, or ''."""
+        return self.net_clearance_rule.get(net, "")
+
+
+# A DRU rule conditioned on just this applies to every via, so its via
+# constraints are board floors (rules_gen writes the fab's that way, #981).
+VIA_ONLY = "A.Type == 'via'"
+VIA_CONSTRAINTS = ("via_diameter", "hole_size", "annular_width")
+KICAD_ANNULAR = 0.1
 
 
 def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
@@ -152,7 +233,8 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
                 via_drill: float | None = None) -> Rules:
     """The rules DRC grades this board at: the .kicad_dru's unconditioned
     rules win over the .kicad_pro netclass floors (KiCad custom rules take
-    precedence), per-net rules on top."""
+    precedence), per-net rules on top. A rule on `A.Type == 'via'` alone
+    counts as unconditioned for the via's size, drill and annular ring."""
     import route_critical as rc
     pro = pcb.with_suffix(".kicad_pro")
     dru = pcb.with_suffix(".kicad_dru")
@@ -160,15 +242,24 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
     base: dict[str, float] = {}
     if dru.is_file():
         for r in rc.parse_dru_rules(dru.read_text(encoding="utf-8")):
-            if not r["nets"] and r["condition"] is None:
+            if not r["nets"] and (r["condition"] is None or (
+                    r["constraint"] in VIA_CONSTRAINTS
+                    and r["condition"].strip() == VIA_ONLY)):
                 base[r["constraint"]] = max(base.get(r["constraint"], 0.0),
                                             r["min_mm"])
-    pro_rules = {}
+    pro_json: dict = {}
     try:
-        pro_rules = json.loads(pro.read_text(encoding="utf-8")).get(
-            "board", {}).get("design_settings", {}).get("rules", {})
+        pro_json = json.loads(pro.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
+    pro_json = pro_json if isinstance(pro_json, dict) else {}
+    pro_rules = (pro_json.get("board") or {}).get(
+        "design_settings", {}).get("rules", {}) or {}
+    # The via's annular ring: the DRU's, or the .kicad_pro's, whichever is
+    # larger (KiCad's 0.1 mm stock default when neither sets one).
+    annular = max(base.get("annular_width", 0.0),
+                  float(pro_rules.get("min_via_annular_width") or 0.0)) \
+        or KICAD_ANNULAR
     vias = {}
     for v in bg.vias_of():
         if v.kind != "through":     # the through via is what's being sized
@@ -180,6 +271,23 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
         floors["via_diameter"], base.get("via_diameter", 0.0), 0.6))
     vd = via_drill or (common[1] if common else max(
         floors["via_drill"], base.get("hole_size", 0.0), 0.3))
+    classes = routelib.pro_net_classes(pro_json, bg.nets)
+    dru_text = dru.read_text(encoding="utf-8") if dru.is_file() else ""
+    net_clr = rc.dru_net_floors(dru, "clearance")
+    held: dict[str, tuple] = {}
+    for r in rc.parse_dru_rules(dru_text) if dru_text else []:
+        if r["constraint"] == "clearance" and not re.search(
+                r"intersectsCourtyard", r["condition"] or ""):
+            for n in r["nets"]:
+                if r["min_mm"] >= held.get(n, (-1.0, ""))[0]:
+                    held[n] = (r["min_mm"], r["name"])
+    clearance = base.get("clearance", floors["clearance"])
+
+    def old(a, b):
+        return max(clearance, net_clr.get(a or "", 0.0),
+                   net_clr.get(b or "", 0.0))
+    pair = pair_rules(pcb, dru_text, old, float(
+        pro_rules.get("min_clearance") or 0.0)) if dru_text else None
     build, entry = hdilib.board_build(bg)
     hdi: dict = {}
     if build:
@@ -189,7 +297,8 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
                "span_hole_to_hole": float(caps["hole_to_hole_diff_net_mm"]),
                "copper": list(bg.copper_layers)}
     return Rules(
-        clearance=base.get("clearance", floors["clearance"]),
+        clearance=clearance, pair=pair,
+        net_clearance_rule={n: v[1] for n, v in held.items()},
         hole_clearance=max(base.get("hole_clearance", 0.0), float(
             pro_rules.get("min_hole_clearance", KICAD_HOLE_CLEARANCE))),
         hole_to_hole=max(base.get("hole_to_hole", 0.0), float(
@@ -197,46 +306,284 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
         edge_clearance=base.get("edge_clearance", floors["edge_clearance"]),
         min_width=max(min_width, floors["track_width"]),
         track_floor=max(floors["track_width"], base.get("track_width", 0.0)),
-        via_floor=(min(vs, max(base.get("via_diameter", floors["via_diameter"]),
+        # the .kicad_pro's own min_via_diameter, not grading_floors' grown
+        # one: that grew around the .kicad_pro drill, and a DRU hole_size
+        # below it would pair it here with a smaller drill (oasis: 0.708
+        # over 0.2 where 0.4/0.2 passes); the ring term below covers it
+        via_floor=(min(vs, max(base.get("via_diameter", float(
+                               pro_rules.get("min_via_diameter")
+                               or rc.KICAD_DEFAULTS["via_diameter"])),
                                base.get("hole_size", floors["via_drill"])
-                               + 2 * base.get("annular_width", 0.1))),
+                               + 2 * annular)),
                    min(vd, base.get("hole_size", floors["via_drill"]))),
         via_size=vs, via_drill=vd,
         net_width=rc.dru_net_floors(dru, "track_width"),
-        net_clearance=rc.dru_net_floors(dru, "clearance"),
+        net_clearance=net_clr,
         necks=board_necks(pcb, bg, rc.dru_neck_rules(dru, "track_width")),
+        bans=routelib.dru_layer_bans(
+            dru.read_text(encoding="utf-8") if dru.is_file() else "",
+            list(bg.copper_layers), net_classes=classes,
+            layer_names=getattr(bg, "layer_user_names", None)),
+        sized_nets=frozenset(rc.dru_sized_nets(dru, bg.nets, classes)),
+        mask=check_wicking.via_keep_model(pcb),
         margin=margin, **hdi)
 
 
-def board_necks(pcb: Path, bg: geom.BoardGeom, neck_rules: list) -> dict:
-    """Where a net's tracks may run at its courtyard-held neck width (#924,
-    rules_gen's aiee_pwr_neck): {net: {layer: [(zone, width)]}}. A zone is
-    the footprint's courtyard (what the rule's intersectsCourtyard reads) cut
-    to NECK_REACH_MM round the net's own pads of that part on the layer, so
-    a neck stays the pad's escape check_current accepts (its 1 mm pad-exit
-    bound), not a narrow trace across the part."""
-    if not neck_rules:
-        return {}
-    import check_courtyard
-    import placelib
-    fps = placelib.PlaceModel(pcb).footprints
-    out: dict = {}
-    for r in neck_rules:
-        f = fps.get(r["ref"])
-        cy = check_courtyard.courtyard_abs(f) if f is not None else None
-        if cy is None or cy.is_empty:
-            continue
-        for layer in bg.copper_layers:
-            pads = [p.poly for p in bg.pads_of(r["net"], layer)
-                    if p.ref == r["ref"]]
-            if not pads:
-                continue
-            zone = cy.intersection(
-                shapely.union_all(pads).buffer(NECK_REACH_MM))
-            if not zone.is_empty:
-                out.setdefault(r["net"], {}).setdefault(layer, []).append(
-                    (zone, r["min_mm"]))
+# ------------------------------------------------------ pair rules (#682)
+
+PAIR_TRIES = 4        # searches again when a found path's track misses a
+#                       courtyard rule's value: the grid reads the rule per
+#                       cell, DRC per whole segment
+PAIR_COURTS_MAX = 3   # courtyards near one item the grid tells apart; past
+#                       it the item keeps its net-wide clearance
+_PAIR_TYPES = {"pad", "via", "track", "arc", "zone", "text", "graphic",
+               "footprint"}
+
+
+class Probe:
+    """A track or via not laid yet as a DRU condition reads it (#682): its
+    net, its type (track or via) and the courtyards it meets."""
+    __slots__ = ("net", "kind", "courts", "layers", "ref")
+
+    def __init__(self, net: str, kind: str, courts=frozenset(), layers=()):
+        self.net, self.kind, self.courts = net, kind, frozenset(courts)
+        self.layers, self.ref = frozenset(layers), ""
+
+
+def _dru_terms(tree, out: list) -> list:
+    """Every leaf term of a parsed DRU condition."""
+    if tree[0] in ("and", "or"):
+        for t in tree[1]:
+            _dru_terms(t, out)
+    else:
+        out.append(tree)
     return out
+
+
+def _rule_layer_ok(layer: str | None, ly: str) -> bool:
+    """Whether a .kicad_dru rule's (layer ...) clause takes in copper layer
+    ly (board_update._rule_layer_ok): outer, inner, or one layer's name;
+    no clause or a name this reader does not know takes in every layer."""
+    if layer == "outer":
+        return ly in ("F.Cu", "B.Cu")
+    if layer == "inner":
+        return re.fullmatch(r"In\d+\.Cu", ly) is not None
+    if layer is not None and re.fullmatch(r"(F|B|In\d+)\.Cu", layer):
+        return layer == ly
+    return True
+
+
+class PairRules:
+    """The .kicad_dru clearance rules that hold for a pair of items, not a
+    net (#682): a net pair (A.NetName == 'x' && B.NetName == 'y', rules_gen's
+    aiee_hv_waived_*) or a part's courtyard (A.intersectsCourtyard('U2') &&
+    B.intersectsCourtyard('U2'), its aiee_pkg_rating_*), which Rules.clr's
+    net-wide floors hold at the HV value. value() resolves a pair as KiCad
+    does: the last rule in the file that holds wins, floored by the board's
+    minimum clearance and any isolation barrier, and never above Rules.clr's
+    net-wide value: a term this reader cannot answer keeps that value."""
+
+    def __init__(self, rows: list, fps: dict, courts: dict, floor: float,
+                 barriers: list, old):
+        self.rows = rows            # [(min, layer, tree, name)], file order
+        self.fps = fps              # ref -> placelib.Footprint, None: dup
+        self.courts = courts        # (ref, side 0 own / 1 far) -> polygon
+        self.keys = list(courts)
+        self.tree = STRtree([courts[k] for k in self.keys]) \
+            if self.keys else None
+        self.floor = floor
+        self.barriers = barriers    # routelib.dru_barriers
+        self.old = old              # (net, net) -> net-wide value, no margin
+        self._named: dict = {}
+        self._memo: dict = {}
+        self._held: dict = {}       # id(item) -> (item, courts)
+
+    # -- the items' courtyards
+    def courts_of(self, it, keep: bool = True) -> frozenset:
+        """The (ref, side) courtyards an item's copper meets."""
+        if isinstance(it, Probe):
+            return it.courts
+        got = self._held.get(id(it))
+        if got is not None and got[0] is it:
+            return got[1]
+        out = frozenset()
+        if self.tree is not None:
+            shape = it.shape if it.half <= 0 else it.shape.buffer(
+                it.half, quad_segs=4)
+            out = frozenset(self.keys[i] for i in self.tree.query(
+                shape, predicate="intersects"))
+        if keep:
+            self._held[id(it)] = (it, out)
+        return out
+
+    def near(self, shape, reach: float) -> list:
+        """The courtyards within reach of shape."""
+        if self.tree is None:
+            return []
+        return [self.keys[i] for i in self.tree.query(
+            shape, predicate="dwithin", distance=reach)]
+
+    # -- the condition
+    def _fpid(self, ref: str, sel: str):
+        fp = self.fps.get(ref)
+        return fp.fpid if fp is not None and ":" in sel else None
+
+    def _scope(self, fn: str, sel: str, it):
+        import route_critical as rc
+        if fn == "member":
+            if getattr(it, "kind", "") != "pad":
+                return False
+            return rc.dru_selector_matches(sel, it.ref, self._fpid(it.ref,
+                                                                    sel))
+        if sel in ("A", "B"):
+            return False
+        if sel not in self._named:
+            self._named[sel] = [
+                (ref, m) for ref in self.fps
+                if (m := rc.dru_selector_matches(
+                    sel, ref, self._fpid(ref, sel))) is not False]
+        mine = self.courts_of(it)
+        out = False
+        for ref, m in self._named[sel]:
+            fp = self.fps.get(ref)
+            if fp is None:
+                out = None
+                continue
+            sides = (0, 1) if fn == "court" else (0 if fn == fp.side else 1,)
+            hit = rc._or3(None if fp.courtyard_unreadable[s] else
+                          False if fp.courtyard_exact[s] is None else
+                          (ref, s) in mine for s in sides)
+            if hit is False:
+                continue
+            if m is True and hit is True:
+                return True
+            out = None
+        return out
+
+    @staticmethod
+    def _type_eq(it, literal: str):
+        lit = literal.lower()
+        if "*" in lit or "?" in lit or lit not in _PAIR_TYPES:
+            return None
+        kind = getattr(it, "kind", "")
+        if kind in ("pad", "zone"):
+            return lit == kind
+        if kind == "via":
+            return True if lit == "via" else None if lit == "track" else False
+        if kind == "segment":       # a board track or arc
+            return None if lit in ("track", "arc") else False
+        if kind == "track":         # a straight one laid here
+            return lit == "track"
+        return None
+
+    def _eval(self, tree, a, b):
+        import route_critical as rc
+        kind = tree[0]
+        if kind == "and":
+            return rc._and3(self._eval(t, a, b) for t in tree[1])
+        if kind == "or":
+            return rc._or3(self._eval(t, a, b) for t in tree[1])
+        if kind not in ("scope", "type", "net"):
+            return None
+        it = a if tree[1] == "A" else b
+        if kind == "scope":
+            return self._scope(tree[2], tree[3], it)
+        hit = self._type_eq(it, tree[3]) if kind == "type" else \
+            rc._dru_str_eq(getattr(it, "net", None) or "", tree[3])
+        return hit if hit is None or tree[2] == "==" else not hit
+
+    def _barrier(self, x: str, y: str) -> float:
+        x, y = x.lower(), y.lower()
+
+        def hit(gs, n):
+            return any(fnmatch.fnmatchcase(n, g.lower()) for g in gs)
+        return max([b["clearance_mm"] for b in self.barriers
+                    if (hit(b["a"], x) and hit(b["b"], y))
+                    or (hit(b["a"], y) and hit(b["b"], x))] or [0.0])
+
+    def _sig(self, it) -> tuple:
+        kind = getattr(it, "kind", "")
+        return (it.net or "", kind, self.courts_of(it),
+                it.ref if kind == "pad" else "")
+
+    def resolve(self, a, b, layer: str) -> tuple[float, str | None]:
+        """(clearance, rule) DRC holds a and b to on layer, no margin; rule
+        None when it is the net-wide value."""
+        import route_critical as rc
+        key = (self._sig(a), self._sig(b), layer)
+        got = self._memo.get(key)
+        if got is not None:
+            return got
+        old = self.old(a.net, b.net)
+        win, maybe = None, []
+        for mn, ly, tree, name in reversed(self.rows):
+            if not _rule_layer_ok(ly, layer):
+                continue
+            h = rc._or3((self._eval(tree, a, b), self._eval(tree, b, a)))
+            if h is True:
+                win = (mn, name)
+                break
+            if h is None:
+                maybe.append(mn)
+        got = (old, None)
+        if win is not None:
+            v = max([win[0], self.floor, self._barrier(a.net or "",
+                                                        b.net or "")] + maybe)
+            if v < old - 1e-9:
+                got = (v, win[1])
+        self._memo[key] = got
+        return got
+
+    def value(self, a, b) -> tuple[float, str | None]:
+        """The largest of resolve() over the layers a and b share (all
+        either has when they share none)."""
+        lys = (a.layers & b.layers) or (a.layers | b.layers)
+        best = (-1.0, None)
+        for ly in sorted(lys):
+            v = self.resolve(a, b, ly)
+            if v[0] > best[0]:
+                best = v
+        return best if best[0] >= 0 else (self.old(a.net, b.net), None)
+
+
+def pair_rules(pcb: Path, dru_text: str, old, floor: float):
+    """PairRules for the board, or None when its .kicad_dru has no
+    clearance rule a pair or courtyard conditions (#682)."""
+    import placelib
+    import route_critical as rc
+    rows, selectors = [], set()
+    pairwise = False
+    for r in rc.parse_dru_rules(dru_text):
+        if r["constraint"] != "clearance":
+            continue
+        tree = rc.parse_dru_condition(r["condition"])
+        terms = _dru_terms(tree, [])
+        sides = {t[1] for t in terms if t[0] == "net"}
+        scoped = [t for t in terms if t[0] == "scope"]
+        pairwise |= bool(scoped) or sides == {"A", "B"}
+        selectors |= {t[3] for t in scoped if t[2] != "member"}
+        rows.append((r["min_mm"], r["layer"], tree, r["name"]))
+    if not pairwise:
+        return None
+    model = placelib.PlaceModel.__new__(placelib.PlaceModel)
+    model.footprints, model.dup_refs = {}, set()
+    model._parse(pcb)
+    fps = dict(model.footprints)
+    fps.update(dict.fromkeys(model.dup_refs))
+    courts = {}
+    for ref, fp in fps.items():
+        if fp is None or not any(
+                rc.dru_selector_matches(s, ref, fp.fpid) is not False
+                for s in selectors):
+            continue
+        for s in (0, 1):
+            g = fp.courtyard_exact[s]
+            if g is not None and not fp.courtyard_unreadable[s]:
+                courts[ref, s] = shapely.affinity.translate(
+                    shapely.affinity.rotate(g, -fp.angle, origin=(0, 0)),
+                    *fp.pos)
+    return PairRules(rows, fps, courts, floor,
+                     routelib.dru_barriers(dru_text), old)
 
 
 # ---------------------------------------------------------------- islands
@@ -311,28 +658,57 @@ class Item:
     tied: frozenset = frozenset()  # nets this copper may touch (a net tie's)
     smd: bool = False      # an SMD pad: no via of its own net inside it
     ref: str = ""          # a pad's footprint ref
+    number: str = ""       # and its number
+    locked: bool = False   # (locked yes) board copper: a wall, never ripped
+    kind: str = ""         # pad, via, segment (a board track or arc), track
+    #   (one routed here), "" (footprint copper): what a rule's A.Type
+    #   reads (#682)
 
 
 class Obstacles:
-    """The board's copper and holes, indexed for windowed rasterising."""
+    """The board's copper and holes, indexed for windowed rasterising.
+    spokes=True: spokes_near() also gives the thermal spokes a route must
+    leave (#1140); off, it gives none, as before. links=True (the default):
+    it also gives the bands where a pour alone joins a via or pad to the
+    rest of its net (pour_links, #1311)."""
 
-    def __init__(self, bg: geom.BoardGeom):
+    def __init__(self, bg: geom.BoardGeom, *, spokes: bool = False,
+                 links: bool = True):
         self.bg = bg
+        self.spokes = spokes
+        self.links = links
+        self._link_tree = None
+        # pockets a found path walled off with a pour link, kept clear on
+        # the next search (pour_cuts): (zone net, layer, shape, clearance)
+        self.guards: list = []
+        # #682: items a pair or courtyard rule let a route pass closer than
+        # the net-wide value (id -> item), checked exactly on a found path;
+        # those it missed against, read stricter on the next search (id ->
+        # 1: a track meets a courtyard only where its copper does, 2: the
+        # net-wide value)
+        self.pair_soft: dict = {}
+        self.pair_strict: dict = {}
+        self._spoke_pads = None      # (pad, zone, layer, gap, width, min)
+        self._spoke_tree = None
+        self._spoke_live: dict = {}  # index into _spoke_pads -> live spokes
+        self._net_cu: dict = {}      # (net, layer) -> its copper (_net_copper)
         cu = frozenset(bg.copper_layers)
         items: list[Item] = []
         for t in bg.tracks_of():
             items.append(Item(t.net or "", frozenset({t.layer}), t.shape,
-                              t.width / 2, uuid=t.uuid))
+                              t.width / 2, uuid=t.uuid, locked=t.locked,
+                              kind="segment"))
         for v in bg.vias_of():
             items.append(Item(v.net or "", frozenset(v.layers) or cu,
                               Point(v.at), v.diameter / 2,
                               Point(v.at).buffer(v.drill / 2, quad_segs=4),
-                              uuid=v.uuid))
+                              uuid=v.uuid, locked=v.locked, kind="via"))
         for p in bg.pads_of():
             dp = p.drill_poly if p.drill else None
             items.append(Item(p.net or "", frozenset(p.layers) & cu, p.poly,
                               0.0, dp if dp is not None and not dp.is_empty
-                              else None, smd=p.kind == "smd", ref=p.ref))
+                              else None, smd=p.kind == "smd", ref=p.ref,
+                              number=p.number, kind="pad"))
         # DRC sees this copper as netless, so a track through it is a short
         for c in bg.fp_copper:
             items.append(Item("", frozenset({c["layer"]}), c["shape"], 0.0,
@@ -347,6 +723,9 @@ class Obstacles:
         #                          net's board tracks/vias cost, not block
         self.fills = [(z.net, layer, p) for z in bg.zones_of()
                       for layer, ps in z.fills.items() for p in ps]
+        # beside fills: a teardrop's, which meets no via for KiCad (#1140)
+        self.fill_teardrop = [bool(z.teardrop) for z in bg.zones_of()
+                              for ps in z.fills.values() for _ in ps]
         self.fill_tree = STRtree([p for _, _, p in self.fills]) \
             if self.fills else None
 
@@ -362,6 +741,513 @@ class Obstacles:
         if self.fill_tree is None:
             return []
         return [self.fills[i] for i in self.fill_tree.query(win)]
+
+    def _thermal_index(self):
+        if self._spoke_pads is None:
+            self._spoke_pads = thermal_pads(self.bg)
+            self._spoke_tree = STRtree([
+                box(*p.poly.buffer(gap + mt + sw).bounds)
+                for p, _, _, gap, sw, mt in self._spoke_pads]) \
+                if self._spoke_pads else None
+        return self._spoke_pads
+
+    def _net_copper(self, net: str, layer: str):
+        """(shapes, owners, STRtree) of `net`'s copper on `layer` as KiCad's
+        connectivity meets a zone with it: a pad or via by its copper, a
+        track by its ends, another fill by its polygon. Owners are ("pad",
+        ref, number), ("via" or "track", uuid) or ("zone", id, index).
+        Built on first use."""
+        key = (net, layer)
+        if key not in self._net_cu:
+            shapes, owners = [], []
+            for p in self.bg.pads_of():
+                if (p.net or "") == net and layer in p.layers:
+                    shapes.append(p.poly)
+                    owners.append(("pad", p.ref, p.number))
+            for v in self.bg.vias_of():
+                if (v.net or "") == net and (not v.layers
+                                             or v.spans(layer)):
+                    shapes.append(v.poly)
+                    owners.append(("via", v.uuid))
+            for t in self.bg.tracks_of():
+                if (t.net or "") == net and t.layer == layer:
+                    c = list(t.shape.coords)
+                    shapes.append(shapely.multipoints([c[0], c[-1]]))
+                    owners.append(("track", t.uuid))
+            for z in self.bg.zones_of():
+                if (z.net or "") == net and not z.teardrop:
+                    for i, f in enumerate(z.fills.get(layer, ())):
+                        shapes.append(f)
+                        owners.append(("zone", id(z), i))
+            self._net_cu[key] = (shapes, owners,
+                                 STRtree(shapes) if shapes else None)
+        return self._net_cu[key]
+
+    def _joined(self, pad, zone, layer: str):
+        """A test of whether a fill polygon of `zone` on `layer` meets copper
+        of its net other than `pad` and itself: KiCad's DRC does not count
+        spokes into an island that joins only the pad
+        (m_SingleConnectionOutlines, connectivity_algo.cpp)."""
+        shapes, owners, tree = self._net_copper(zone.net or "", layer)
+
+        def joined(poly) -> bool:
+            if tree is None:
+                return False
+            for i in tree.query(poly, predicate="intersects"):
+                o = owners[int(i)]
+                if o == ("pad", pad.ref, pad.number):
+                    continue
+                if o[0] == "zone" and shapes[int(i)].equals(poly):
+                    continue
+                return True
+            return False
+        return joined
+
+    def _live(self, i: int) -> list:
+        if i not in self._spoke_live:
+            p, z, layer, gap, sw, mt = self._spoke_pads[i]
+            self._spoke_live[i] = thermal_spokes(
+                p, z.fills.get(layer, ()), gap, sw, mt,
+                joined=self._joined(p, z, layer))
+        return self._spoke_live[i]
+
+    def spokes_near(self, win) -> list:
+        """(zone net, layer, keep-out, zone clearance) of the pour links near
+        win (links_near), then of the spokes kept for each thermal pad near
+        win: its best SPOKES_MIN live ones in the
+        board's fill (thermal_spokes). Other-net copper held its clearance
+        off them leaves the refill those spokes, so a route does not starve
+        a thermal pad (C221 on the voice board). Built per pad on first use.
+        No spokes unless the Obstacles were made with spokes=True."""
+        out = self.links_near(win)
+        if not self.spokes or not self._thermal_index():
+            return out
+        for i in self._spoke_tree.query(win):
+            p, z, layer = self._spoke_pads[int(i)][:3]
+            out += [(z.net, layer, shape, z.clearance)
+                    for _, shape in self._live(int(i))[:SPOKES_MIN]]
+        return out
+
+    def links_near(self, win) -> list:
+        """(zone net, layer, band, zone clearance) of each pour link near
+        win (pour_links): where a pour's fill alone joins a via or pad to
+        the rest of its net. [] unless the Obstacles were made with
+        links=True."""
+        if not self.links:
+            return []
+        out = [self.link(int(i)) for i in self.link_index().query(win)]
+        return out + [g for g in self.guards if g[2].intersects(win)]
+
+    def link_index(self):
+        """STRtree of the pour links' bands (pour_links), built on first
+        use."""
+        if self._link_tree is None:
+            self._links = pour_links(self.bg)
+            self._link_tree = STRtree([b for _, _, b, _, _ in self._links])
+        return self._link_tree
+
+    def link(self, i: int) -> tuple:
+        return self._links[i][:4]
+
+    def spoke_count(self, i: int) -> int:
+        """The spokes KiCad's DRC counts for thermal pad i (zones/zc.cpp):
+        its live spokes into fill that meets other copper of the net, then,
+        short of SPOKES_MIN, each net track from inside the pad's ring to
+        the fill; only when that gives none, its spokes into an island only
+        it meets. -1 when no fill reaches it, which DRC leaves to its
+        connectivity check."""
+        p, z, layer, gap, *_ = self._spoke_pads[i]
+        live = self._live(i)
+        if not live:
+            return -1
+        n = sum(1 for (tied, *_), _ in live if tied)
+        if n < SPOKES_MIN:
+            ring = p.poly.buffer(gap / 2)
+            fills = z.fills.get(layer, ())
+            anchor = Point(p.copper_center)
+            for t in self.bg.tracks_of():
+                if (t.net or "") != (p.net or "") or t.layer != layer:
+                    continue
+                c = list(t.shape.coords)
+                a, b = Point(c[0]), Point(c[-1])
+                # only a track joined to the pad itself: an end in its
+                # copper or its anchor on the track (GetConnectedTracks)
+                if not (p.poly.intersects(a) or p.poly.intersects(b)
+                        or t.shape.distance(anchor) <= t.width / 2):
+                    continue
+                for x, y in ((a, b), (b, a)):
+                    if ring.contains(x) and any(f.intersects(y)
+                                                for f in fills):
+                        n += 1
+                        break
+        return n if n else len(live)
+
+    def short_spokes(self, refs) -> list:
+        """(ref, pad number, layer, spokes) of refs' thermal pads that
+        KiCad's DRC finds joined by fewer spokes than it asks (spoke_count:
+        between none and SPOKES_MIN; with none the pad is not joined there
+        at all, which DRC leaves to its connectivity check). No route mends
+        that: the fill around the pad is what starves it."""
+        refs = set(refs)
+        out = []
+        for i, (p, z, layer, *_) in enumerate(self._thermal_index()):
+            if p.ref in refs:
+                n = self.spoke_count(i)
+                if 0 < n < SPOKES_MIN:
+                    out.append((p.ref, p.number, layer, n))
+        return out
+
+
+def zone_join(pad, zone) -> int:
+    """How `zone` joins `pad` (a pad of its net), as geom.ZONE_CONNECT_*:
+    the pad's or its footprint's own setting, else the zone's; a
+    through-hole-only zone is thermal to a through-hole pad and solid to
+    others. A .kicad_dru zone_connection rule is not read."""
+    c = pad.zone_connect if pad.zone_connect != geom.ZONE_CONNECT_INHERIT \
+        else zone.connect
+    if c == geom.ZONE_CONNECT_THT_THERMAL:
+        c = geom.ZONE_CONNECT_THERMAL if pad.kind == "thru_hole" \
+            else geom.ZONE_CONNECT_SOLID
+    return c
+
+
+def pour_nets(bg: geom.BoardGeom) -> set:
+    """The nets with a pour: a zone of the net that is not a teardrop. KiCad
+    builds a teardrop zone per teardropped track end, so counting those made
+    nearly every signal net of a teardropped board a pour net that no router
+    would rip (#1140)."""
+    return {z.net for z in bg.zones_of() if z.net and not z.teardrop}
+
+
+def thermal_pads(bg: geom.BoardGeom) -> list:
+    """(pad, zone, layer, thermal gap, spoke width, zone min thickness) for
+    each pad a zone of its net joins by thermal spokes on a layer the zone
+    has fill on. A teardrop zone is not a pour and joins nothing."""
+    zones: dict = {}
+    for z in bg.zones_of():
+        if z.net and not z.teardrop and z.filled:
+            zones.setdefault(z.net, []).append(z)
+    gap0, sw0, mt0 = SPOKE_DEFAULTS
+    out = []
+    for p in bg.pads_of():
+        for z in zones.get(p.net or "", ()):
+            if zone_join(p, z) != geom.ZONE_CONNECT_THERMAL:
+                continue
+            gap = p.thermal_gap or z.thermal_gap or gap0
+            sw = p.spoke_width or z.spoke_width or sw0
+            mt = z.min_thickness or mt0
+            out += [(p, z, layer, gap, sw, mt) for layer in p.layers
+                    if z.fills.get(layer)]
+    return out
+
+
+LINK_TOL = 1e-3               # copper this near is joined (_net_graph)
+
+
+def _net_graph(bg: geom.BoardGeom, net: str) -> tuple[list, list]:
+    """`net`'s copper as a graph: nodes (kind, owner, layers, shape, zone),
+    kind "pad", "via", "track" or "fill" (a fill polygon of one layer;
+    zone None for the others), and edges (node, node, layer), two nodes
+    whose copper meets on a layer they share. Close to KiCad's
+    connectivity: a track joins by any of its copper, not only its ends."""
+    cu = tuple(bg.copper_layers)
+    nodes = []
+    for p in bg.pads_of(net=net):
+        nodes.append(("pad", (p.ref, p.number), set(p.layers) & set(cu),
+                      p.poly, None))
+    for v in bg.vias_of(net=net):
+        nodes.append(("via", v.uuid, set(v.layers or cu), v.poly, None))
+    for t in bg.tracks_of(net=net):
+        nodes.append(("track", t.uuid, {t.layer}, t.poly, None))
+    for z in bg.zones_of(net):
+        for layer, ps in z.fills.items():
+            for p in ps:
+                nodes.append(("fill", id(z), {layer}, p, z))
+    edges = []
+    for layer in cu:
+        on = [i for i, n in enumerate(nodes) if layer in n[2]]
+        if len(on) < 2:
+            continue
+        tree = STRtree([nodes[i][3] for i in on])
+        a, b = tree.query([nodes[i][3] for i in on], predicate="dwithin",
+                          distance=LINK_TOL)
+        edges += [(on[i], on[j], layer) for i, j in zip(a, b) if i < j]
+    return nodes, edges
+
+
+def _bridges(n: int, edges: list, weight: list) -> list:
+    """(edge index, weight on the far side, weight of its component) of each
+    bridge of the graph (Tarjan, iterative): the edge whose loss splits its
+    component, the far side being the DFS child's subtree."""
+    adj: list[list] = [[] for _ in range(n)]
+    for e, (a, b, _) in enumerate(edges):
+        adj[a].append((b, e))
+        adj[b].append((a, e))
+    tin = [-1] * n
+    low = [0] * n
+    sub = list(weight)
+    out, timer = [], 0
+    for root in range(n):
+        if tin[root] != -1:
+            continue
+        found = []
+        tin[root] = low[root] = timer
+        timer += 1
+        stack = [(root, -1, iter(adj[root]))]
+        while stack:
+            v, pe, it = stack[-1]
+            for w, e in it:
+                if e == pe:
+                    continue
+                if tin[w] == -1:
+                    tin[w] = low[w] = timer
+                    timer += 1
+                    stack.append((w, e, iter(adj[w])))
+                    break
+                low[v] = min(low[v], tin[w])
+            else:
+                stack.pop()
+                if stack:
+                    u = stack[-1][0]
+                    low[u] = min(low[u], low[v])
+                    sub[u] += sub[v]
+                    if low[v] > tin[u]:
+                        found.append((pe, v))
+        out += [(e, sub[v], sub[root]) for e, v in found]
+    return out
+
+
+def pour_links(bg: geom.BoardGeom) -> list:
+    """(net, layer, band, zone clearance, owner) for each via, and each pad
+    a pour joins solid, whose join to a fill polygon of its pour is all
+    that keeps pads of its net together: an edge of the net's copper graph
+    (_net_graph) whose loss leaves pads on both sides (#1311; U202.1's via
+    to the In3.Cu +0V75 pour on the voice board). band is that fill within
+    the zone's min thickness of the item's copper: other nets' copper held
+    the zone's clearance off it leaves the refill the join, as with a
+    thermal pad's spokes. owner is ("via", uuid) or ("pad", ref, number).
+    A thermal pad is left to its spokes (Obstacles.spokes_near). Built once
+    per board: its copper is not changed after parsing."""
+    cache = bg.__dict__.setdefault("_pour_links", {})
+    if "all" in cache:
+        return cache["all"]
+    out, detail = [], []
+    for net in sorted(pour_nets(bg)):
+        nodes, edges = _net_graph(bg, net)
+        pads = [1 if nd[0] == "pad" else 0 for nd in nodes]
+        adj: dict = {}
+        for a, b, layer in edges:
+            adj.setdefault((a, layer), []).append(b)
+            adj.setdefault((b, layer), []).append(a)
+        for e, far, total in _bridges(len(nodes), edges, pads):
+            if not 0 < far < total:
+                continue
+            a, b, layer = edges[e]
+            if nodes[a][0] == "fill":
+                a, b = b, a
+            item, fill = nodes[a], nodes[b]
+            z = fill[4]
+            if fill[0] != "fill" or z.teardrop or item[0] not in (
+                    "via", "pad"):
+                continue
+            if item[0] == "pad":
+                p = next(q for q in bg.pads_of(net=net)
+                         if (q.ref, q.number) == item[1])
+                if zone_join(p, z) != geom.ZONE_CONNECT_SOLID:
+                    continue
+            mt = z.min_thickness or SPOKE_DEFAULTS[2]
+            band = fill[3].intersection(item[3].buffer(mt + LINK_TOL,
+                                                       quad_segs=8))
+            if band.is_empty:
+                continue
+            out.append((net, layer, band, z.clearance,
+                        (item[0],) + (item[1] if item[0] == "pad"
+                                      else (item[1],))))
+            # what pour_cuts needs: the item's copper, the zone, the fill's
+            # other copper on the layer (not more of the zone's fill), the
+            # min thickness
+            detail.append((item[3], z, [
+                nodes[k][3] for k in adj.get((b, layer), ())
+                if k != a and nodes[k][4] is not z], mt))
+    cache["all"] = out
+    cache["detail"] = detail
+    return out
+
+
+LINK_ROUNDS = 4          # searches again round a pocket a path walls off
+LINK_WINDOW_MM = 3.0     # how far round a pour link pour_cuts looks
+
+
+def pour_cuts(obs: Obstacles, ops: list, net: str, rules: Rules) -> list:
+    """(owner, layer, pocket, zone net, zone clearance) of each pour link
+    (pour_links) of another net that the copper of `ops` would cut from
+    the rest of its pour (#1311). Predicts the refill round the link: the
+    fill less the new copper, held max(zone clearance, rule clearance) off,
+    opened by the zone's min thickness; the link is cut when no piece of
+    that fill both meets the item and reaches the fill's other copper or
+    the edge of the LINK_WINDOW_MM window, past which the fill goes on.
+    pocket is what a search again keeps the clearance off: the fill the new
+    copper walls in with the item, or, when it only thins the fill to
+    nothing, the band and what is left of the fill at the item. [] with
+    links off."""
+    if not obs.links or not ops:
+        return []
+    cu: dict = {}
+    for it in ops_items(ops, 0, obs.bg.copper_layers):
+        shape = it.shape.buffer(it.half, quad_segs=8)
+        for layer in it.layers:
+            cu.setdefault(layer, []).append(shape)
+    if not any(cu.values()):
+        return []
+    cu = {k: shapely.union_all(v) for k, v in cu.items()}
+    tree = obs.link_index()
+    detail = obs.bg.__dict__["_pour_links"]["detail"]
+    reach = shapely.union_all(list(cu.values())).buffer(LINK_WINDOW_MM)
+    out = []
+    for i in sorted(int(i) for i in tree.query(reach, predicate="intersects")):
+        znet, layer, band, zclr, owner = obs._links[i]
+        if znet == net or layer not in cu:
+            continue
+        item, z, others, mt = detail[i]
+        fill = _zone_fill(obs.bg, z, layer)
+        x0, y0, x1, y1 = band.bounds
+        win = box(x0 - LINK_WINDOW_MM, y0 - LINK_WINDOW_MM,
+                  x1 + LINK_WINDOW_MM, y1 + LINK_WINDOW_MM)
+        copper = cu[layer].intersection(win)
+        if copper.is_empty:
+            continue
+        c = max(zclr or 0.0, rules.clr(net, znet))
+        f = fill.intersection(win)
+        left = f.difference(copper.buffer(c, quad_segs=8)).buffer(
+            -mt / 2 + LINK_TOL, quad_segs=8).buffer(mt / 2 - LINK_TOL,
+                                                     quad_segs=8)
+        edge = win.exterior
+        if fill.difference(win).is_empty:
+            edge = None                    # the fill ends inside the window
+        outer = [o.intersection(win) for o in others]
+        outer = [o for o in outer if not o.is_empty]
+
+        def joined(piece):
+            return (edge is not None and piece.distance(edge) <= LINK_TOL) \
+                or any(piece.distance(o) <= LINK_TOL for o in outer)
+
+        pieces = [g for g in getattr(left, "geoms", [left])
+                  if not g.is_empty and g.distance(item) <= LINK_TOL]
+        if any(joined(g) for g in pieces):
+            continue
+        walled = f.difference(copper)
+        walled = [g for g in getattr(walled, "geoms", [walled])
+                  if not g.is_empty and g.distance(item) <= LINK_TOL]
+        pocket = [g for g in walled if not joined(g)]
+        pocket = shapely.union_all(pocket or [band.buffer(mt)] + pieces)
+        out.append((owner, layer, pocket, znet, zclr))
+    return out
+
+
+def _zone_fill(bg: geom.BoardGeom, z, layer: str):
+    """z's fill on layer as one shape, made once per board."""
+    cache = bg.__dict__["_pour_links"].setdefault("fill", {})
+    if (id(z), layer) not in cache:
+        cache[(id(z), layer)] = shapely.union_all(z.fills.get(layer, []))
+    return cache[(id(z), layer)]
+
+
+def cut_note(cuts: list) -> str:
+    """pour_cuts' links, one line."""
+    return "; ".join(
+        f"cuts the {layer} {znet} pour off "
+        + (f"via {o[1]}" if o[0] == "via" else f"pad {o[1]}.{o[2]}")
+        for o, layer, _, znet, _ in cuts)
+
+
+def thermal_spokes(pad, fills, gap: float, sw: float, mt: float,
+                   joined=None, mids: bool = False) -> list:
+    """The live thermal spokes of `pad` in `fills` (one zone's polygons on
+    one layer), best first, as (score, keep-out). A spoke is where a fill
+    polygon crosses the pad outline grown by half the thermal gap, as
+    KiCad's DRC counts them for DRCE_STARVED_THERMAL (zones/zc.cpp). Its
+    keep-out is a bar the spoke's width from the pad edge to where KiCad's
+    refill ends the spoke and tests it for fill (spoke_end), with a disc
+    there as wide as the zone's min thickness: the refill keeps a spoke
+    whose end lands in fill that width allows. joined(poly) says whether
+    other copper of the net meets that polygon (default: all do); DRC does
+    not count a spoke into an island only the pad meets. Best is joined,
+    then in the largest polygon, then with the most fill within 1 mm of
+    its end. mids=True: (score, keep-out, (x, y)), the last where the
+    spoke crosses the ring (its middle there)."""
+    sw = min(sw, min(pad.size)) if min(pad.size) > 0 else sw
+    edge = pad.poly.buffer(gap / 2).exterior
+    out = []
+    for poly in fills:
+        if not poly.intersects(edge):
+            continue
+        lines = [g for g in shapely.get_parts(poly.intersection(edge))
+                 if g.geom_type == "LineString" and g.length > 1e-6]
+        if not lines:
+            continue
+        merged = shapely.line_merge(shapely.multilinestrings(lines))
+        tied = joined(poly) if joined is not None else True
+        for piece in shapely.get_parts(merged):
+            if piece.is_ring:          # fill all round the ring: no spoke
+                continue
+            m = piece.interpolate(0.5, normalized=True)
+            end = spoke_end(pad, (m.x, m.y), gap, mt)
+            if end is None:
+                continue
+            ux, uy = end[1]
+            p_in = (m.x - ux * gap / 2, m.y - uy * gap / 2)
+            p_out = end[0]
+            if (p_out[0] - p_in[0]) * ux + (p_out[1] - p_in[1]) * uy < 1e-6:
+                p_out = (m.x + ux * (gap + mt) / 2, m.y + uy * (gap + mt) / 2)
+            shape = shapely.union(
+                LineString([p_in, p_out]).buffer(sw / 2, cap_style="flat"),
+                Point(p_out).buffer(max(mt, sw) / 2))
+            near = poly.intersection(Point(p_out).buffer(1.0)).area
+            out.append(((bool(tied), round(poly.area, 6), round(near, 6)),
+                        shape) + (((m.x, m.y),) if mids else ()))
+    out.sort(key=lambda f: f[0], reverse=True)
+    return out
+
+
+SPOKE_EPS = 0.005    # KiCad's max error, which its refill grows the box by
+
+
+def spoke_end(pad, through, gap: float, mt: float):
+    """((x, y), (ux, uy)): where KiCad's refill ends the thermal spoke of
+    `pad` that crosses its thermal ring at `through`, and the spoke's
+    direction; None at the spoke's origin. zone_filler.cpp runs a spoke
+    from the centre of the pad's own-frame bounding box (its copper box,
+    unturned) to that box grown by the thermal gap and half the zone's min
+    thickness, and keeps it if that end is in fill; a round pad's box is
+    met on its axis whatever the spoke's angle. A custom pad's spokes along
+    its own segments (KiCad's proxy spokes) are not modelled."""
+    if pad.custom is not None and not pad.custom.is_empty:
+        x0, y0, x1, y1 = pad.custom.bounds
+    else:
+        w, h = pad.size
+        x0, y0, x1, y1 = -w / 2, -h / 2, w / 2, h / 2
+    a = math.radians(pad.angle)
+    ca, sa = math.cos(a), math.sin(a)
+    # the pad's frame turns to the board's by -angle (geom._pad_polygon)
+    lx, ly = (x0 + x1) / 2, (y0 + y1) / 2
+    cx0, cy0 = pad.copper_center
+    ox, oy = cx0 + lx * ca + ly * sa, cy0 - lx * sa + ly * ca
+    dx, dy = through[0] - ox, through[1] - oy
+    d = math.hypot(dx, dy)
+    if d < 1e-9:
+        return None
+    ux, uy = dx / d, dy / d
+    vx, vy = ux * ca - uy * sa, ux * sa + uy * ca      # in the pad's frame
+    grow = gap + SPOKE_EPS + mt / 2
+    hx, hy = (x1 - x0) / 2 + grow, (y1 - y0) / 2 + grow
+    round_pad = pad.shape == "circle" or (
+        pad.shape == "oval" and abs(pad.size[0] - pad.size[1]) < 1e-9)
+    if round_pad and pad.custom is None:
+        reach = hx
+    else:
+        reach = min(hx / abs(vx) if abs(vx) > 1e-12 else math.inf,
+                    hy / abs(vy) if abs(vy) > 1e-12 else math.inf)
+    return ((ox + ux * reach, oy + uy * reach), (ux, uy))
 
 
 # ------------------------------------------------------------------- grid
@@ -419,6 +1305,72 @@ def _on_board(window, outline, slack: float = 1.0):
     return cut if cut[0] < cut[2] and cut[1] < cut[3] else window
 
 
+def _pair_split(obs: Obstacles, rules: Rules, net: str, it: Item,
+                kind: str, layers, reach: float) -> tuple | None:
+    """For a route of net past item it (#682): (courts, values), values[code]
+    the clearance (margin in) a kind ("track" or "via") of copper holds to
+    it when it meets the courts code's bits name, or None when the net-wide
+    value holds wherever it runs."""
+    pr = rules.pair
+    if pr is None:
+        return None
+    old = rules.clr(net, it.net)
+    if obs.pair_strict.get(id(it), 0) >= 2:
+        return None
+    cand = pr.near(it.shape, reach)
+    if len(cand) > PAIR_COURTS_MAX:
+        return None
+    lys = frozenset(layers)
+    vals = []
+    for code in range(1 << len(cand)):
+        S = [cand[j] for j in range(len(cand)) if code >> j & 1]
+        vals.append(min(old, rules.item_clr(Probe(net, kind, S, lys), it)))
+    if min(vals) >= old - 1e-9:
+        return None
+    obs.pair_soft[id(it)] = it
+    return cand, vals
+
+
+def pair_misses(obs: Obstacles, rules: Rules, ops: list, net: str) -> list:
+    """The items of obs.pair_soft a path's copper (ops) comes closer to
+    than the rule DRC reads for the pair (#682), as ids: the grid read a
+    track's courtyards per cell, DRC reads the whole segment."""
+    pr = rules.pair
+    if pr is None or not obs.pair_soft:
+        return []
+    mine = [(op, Probe(net, op.kind, pr.courts_of(op, keep=False), op.layers))
+            for op in ops_items(ops, -1, obs.bg.copper_layers)]
+    out = []
+    for i, it in obs.pair_soft.items():
+        for op, probe in mine:
+            if not op.layers & it.layers:
+                continue
+            gap = op.shape.distance(it.shape) - op.half - it.half
+            if gap < rules.net_clr(net, it.net) and gap < (
+                    pr.value(probe, it)[0] - 1e-4):
+                out.append(i)
+                break
+    return out
+
+
+def _pair_mask(pr, cand, vals, it_shape, rad, r_in, X, Y, args):
+    """_mask with a radius per grid point: rad(values[code]), code the
+    courts (of cand) within r_in of the point."""
+    m = _mask(it_shape, max(rad(v) for v in vals), *args)
+    if not m or len(set(vals)) == 1 or not m[1].any():
+        return m
+    at, hit = m
+    sub = np.nonzero(hit)
+    pts = shapely.points(X[at][sub], Y[at][sub])
+    code = np.zeros(len(pts), int)
+    for j, key in enumerate(cand):
+        code |= (shapely.distance(pr.courts[key], pts) <= r_in).astype(int) << j
+    r = np.array([rad(v) for v in vals])[code]
+    out = np.zeros_like(hit)
+    out[sub] = shapely.distance(it_shape, pts) <= r
+    return at, out
+
+
 def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
                side_b: dict, layers: list, window, g: float,
                pour_cost: float = 3.0, inner_cost: float = 2.0,
@@ -426,8 +1378,18 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
                rip_cost: float = 40.0, necks: bool = True) -> Grid:
     """The search grid of one connection. Where the net has a neck zone
     (Rules.necks) a cell is cleared for the neck width, and path_to_ops lays
-    the neck width there (#924). necks=False: the full width everywhere."""
+    the neck width there (#924). necks=False: the full width everywhere.
+    The grid's layers are `layers` less those a DRU disallow rule keeps the
+    net's tracks off (#1140; Grid.layers): a through via still crosses
+    them, held off their other-net copper by vblk; a side on one is reached
+    by a via into it, as a plane's is. A via kind the DRU disallows the
+    net (Rules.via_bans) is left out. CheckError when no layer is left."""
     bg = obs.bg
+    allowed = rules.net_layers(net, layers)
+    if not allowed:
+        raise CheckError(f"{net}: the board's .kicad_dru keeps its tracks"
+                         f" off every layer asked for ({', '.join(layers)})")
+    layers = allowed
     minx, miny, maxx, maxy = _on_board(window, bg.outline)
     x0 = math.floor(minx / g) * g
     y0 = math.floor(miny / g) * g
@@ -448,40 +1410,66 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
     args = (X, Y, x0, y0, g, nx, ny)
 
     soft = obs.soft_board
+    pr = rules.pair
+    obs.pair_soft = {}
+    vh = via_drill / 2 + rules.hole_clearance + rules.margin
+
+    def track_mask(it, on):
+        # a pair or courtyard rule may hold it closer to some cells (#682);
+        # a track meets a courtyard where any of it does, so a cell this
+        # near one reads as in it, and the found path is checked exactly
+        c = rules.clr(net, it.net)
+        sp = _pair_split(obs, rules, net, it, "track",
+                         [layers[k] for k in on], it.half + w + 2 * c) \
+            if on else None
+        if sp is None:
+            return _mask(it.shape, it.half + w / 2 + c, *args)
+        r_in = w / 2 + (0 if obs.pair_strict.get(id(it)) else c)
+        return _pair_mask(pr, sp[0], sp[1], it.shape,
+                          lambda v: it.half + w / 2 + v, r_in, X, Y, args)
+
+    def via_mask(it):
+        c = rules.clr(net, it.net)
+        sp = _pair_split(obs, rules, net, it, "via", it.layers,
+                         it.half + 2 * vr + c)
+        if sp is None:
+            return _mask(it.shape, it.half + max(vr + c, vh), *args)
+        return _pair_mask(pr, sp[0], sp[1], it.shape,
+                          lambda v: it.half + max(vr + v, vh), vr, X, Y, args)
+
     for it in obs.near(win):
         other = it.net != net and net not in it.tied
-        if other and soft is not None and it.uuid and it.net not in soft:
+        if other and soft is not None and it.uuid and it.net not in soft \
+                and not it.locked:
             # crossing it means ripping it: passable, at a price
             on = [k for k, layer in enumerate(layers) if layer in it.layers]
-            m = _mask(it.shape, it.half + w / 2 + rules.clr(net, it.net),
-                      *args)
+            m = track_mask(it, on)
             if m:
                 for k in on:
                     cost[k][m[0]][m[1]] += rip_cost
             other = False   # its copper is passable; its hole still counts
         if other:
-            c = rules.clr(net, it.net)
             on = [k for k, layer in enumerate(layers) if layer in it.layers]
             if on:
-                m = _mask(it.shape, it.half + w / 2 + c, *args)
+                m = track_mask(it, on)
                 if m:
                     for k in on:
                         blk[k][m[0]] |= m[1]
             if it.layers:
                 # the via's ring keeps the clearance, its hole the hole
                 # clearance, from other-net copper
-                m = _mask(it.shape, it.half + max(
-                    vr + c, via_drill / 2 + rules.hole_clearance
-                    + rules.margin), *args)
+                m = via_mask(it)
                 if m:
                     vblk[m[0]] |= m[1]
-        if it.smd and not other and it.ref not in rules.via_in_pad_refs:
+        if it.smd and not other and not rules.pad_vias \
+                and it.ref not in rules.via_in_pad_refs:
             # no via in its own net's SMD pad: the open barrel wicks the
             # joint's solder (check_wicking wick_via_in_pad), and via-in-pad
             # is a paid fab option a route may not take on its own; only
             # --via-in-pad-refs parts take one (fill them after: route_edit
-            # fill_vias)
-            m = _mask(it.shape, via_drill / 2 + VIA_PAD_KEEP_MM, *args)
+            # fill_vias). The keep is from the pad's mask opening (#636).
+            m = _mask(it.shape, rules.pad_via_keep(it.ref, it.number, vr,
+                                                   via_drill), *args)
             if m:
                 vblk[m[0]] |= m[1]
         if it.hole is not None:
@@ -506,6 +1494,19 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
         k = layers.index(layer)
         inside = shapely.contains_xy(poly, X, Y)
         cost[k][inside] *= pour_cost
+
+    for znet, layer, shape, zclr in obs.spokes_near(win):
+        # a thermal pad's kept spokes (#1140): the zone's clearance off them
+        if znet == net:
+            continue
+        c = max((zclr or 0.0) + rules.margin, rules.clr(net, znet))
+        if layer in layers:
+            m = _mask(shape, c + w / 2, *args)
+            if m:
+                blk[layers.index(layer)][m[0]] |= m[1]
+        m = _mask(shape, c + vr, *args)
+        if m:
+            vblk[m[0]] |= m[1]
 
     for ra in bg.rule_areas + bg.footprint_rule_areas:
         fl = ra.get("flags", {})
@@ -554,6 +1555,12 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
                       neck, dict(pour_cost=pour_cost, inner_cost=inner_cost,
                                  rip_cost=rip_cost))
     span_moves = _span_moves(obs, rules, net, layers, win, args, K, blk, outline)
+    no_via = rules.via_bans(net)
+    if "through" in no_via:
+        vblk[:] = True
+    if no_via and span_moves:
+        span_moves = [[mv for mv in ms if mv[1].kind not in no_via]
+                      for ms in span_moves]
     return Grid(
         x0=x0, y0=y0, nx=nx, ny=ny, g=g, layers=list(layers),
         blk=[m.ravel().astype(np.uint8).tobytes() for m in blk],
@@ -640,6 +1647,12 @@ def _span_moves(obs, rules: Rules, net: str, layers: list, win, args, K: int,
                     stack = shapely.dwithin(
                         it.hole.centroid, shapely.points(X[hit[0]], Y[hit[0]]), 0.01)
                     m[hit[0]] |= hit[1] & ~stack
+        for znet, layer, shape, zclr in obs.spokes_near(win):
+            if znet != net and layer in on:
+                hit = _mask(shape, max((zclr or 0.0) + rules.margin,
+                                       rules.clr(net, znet)) + vr, *args)
+                if hit:
+                    m[hit[0]] |= hit[1]
         for ra in obs.bg.rule_areas + obs.bg.footprint_rule_areas:
             if ra.get("flags", {}).get("vias") == "not_allowed" \
                     and not ra["outline"].is_empty and ra["outline"].intersects(win):
@@ -972,29 +1985,54 @@ def too_close_via(gr: Grid, path: list, rules: Rules) -> tuple | None:
     """(k, cell) of a layer change this path makes too near its own last one,
     where merge_close_vias couldn't help, or None. The search can't see this:
     one net's vias don't block each other while it runs, and DRC would take the
-    whole route out afterwards (#784)."""
-    if not rules.spans or any(q[2] == -1 for q in path):
+    whole route out afterwards (#784). A build with no HDI spans checks its
+    through vias against the board's hole_to_hole (#1531: two /A3_0 vias
+    0.57 mm apart with one In1 hop between them)."""
+    if any(q[2] == -1 for q in path):
         return None
     path = _merged(gr, path, rules)
+    lim = rules.span_hole_to_hole if rules.spans else rules.hole_to_hole
     vias = []
     for (i, j, k), (i2, j2, k2) in zip(path, path[1:]):
         if k != k2:
-            sp = span_for(gr, k, k2, j * gr.nx + i)
+            sp = span_for(gr, k, k2, j * gr.nx + i) if rules.spans else None
             drill = sp.drill if sp else gr.via[1]
             for x, y, d in vias:
                 gap = math.dist((x, y), (i, j)) * gr.g - (d + drill) / 2
-                if (x, y) != (i, j) \
-                        and gap < rules.span_hole_to_hole + rules.margin:
+                if (x, y) != (i, j) and gap < lim + rules.margin:
                     return k, j * gr.nx + i
             vias.append((i, j, drill))
     return None
 
 
 def _merged(gr: Grid, path: list, rules: Rules) -> list:
-    """path_to_ops' own merge of an HDI route's close vias."""
-    return merge_close_vias(
-        path, (SAME_NET_HOLE_MM + rules.via_floor[1]) / gr.g,
-        lambda run, k2: _can_move_run(gr, run, k2))
+    """path_to_ops' own merge of a route's close vias. A through via joins
+    every layer, so a run between two of them moves to the next layer when
+    that layer is open along it (#1531)."""
+    if rules.spans:
+        return merge_close_vias(
+            path, (SAME_NET_HOLE_MM + rules.via_floor[1]) / gr.g,
+            lambda run, k2: _can_move_run(gr, run, k2))
+    return _drop_bounces(merge_close_vias(
+        path, (rules.hole_to_hole + gr.via[1]) / gr.g,
+        lambda run, k2: not any(gr.blk[k2][y * gr.nx + x]
+                                for x, y, _ in run)))
+
+
+def _drop_bounces(path: list) -> list:
+    """A merged hop that lands back on the layer it left is a layer change
+    there and straight back: a via joining one layer, which DRC calls
+    via_dangling. Drop the round trip."""
+    out: list = []
+    for q in path:
+        if len(out) >= 2 and out[-1][:2] == out[-2][:2] == q[:2] \
+                and out[-2][2] == q[2] != out[-1][2]:
+            out.pop()
+            continue
+        if out and out[-1] == q:
+            continue
+        out.append(q)
+    return out
 
 
 def _straights(gr: Grid, run: list, width: float) -> list:
@@ -1021,8 +2059,7 @@ def path_to_ops(gr: Grid, path, net: str, width: float, rules: Rules) -> list:
     """Grid path -> route_edit ops: one track per straight run, a via at
     every layer change and at a plane drop (k = -1). A layer change on an HDI
     build takes the span the search priced it at (#477)."""
-    if rules.spans:
-        path = _merged(gr, path, rules)
+    path = _merged(gr, path, rules)
     ops = []
     vias = []
     runs: list[list] = []
@@ -1060,7 +2097,7 @@ def ops_items(ops: list, conn: int, copper_layers) -> list[Item]:
         if op["op"] == "add_track":
             out.append(Item(op["net"], frozenset({op["layer"]}),
                             LineString([op["start"], op["end"]]),
-                            op["width"] / 2, conn=conn))
+                            op["width"] / 2, conn=conn, kind="track"))
         else:
             on = list(copper_layers)
             if "top" in op:
@@ -1068,7 +2105,8 @@ def ops_items(ops: list, conn: int, copper_layers) -> list[Item]:
             out.append(Item(op["net"], frozenset(on),
                             Point(op["at"]), op["size"] / 2,
                             Point(op["at"]).buffer(op["drill"] / 2,
-                                                   quad_segs=4), conn=conn))
+                                                   quad_segs=4), conn=conn,
+                            kind="via"))
     return out
 
 
@@ -1178,9 +2216,35 @@ def exit_keepouts(exits: dict, open_nets, routing: str, length: float,
     width. routing: the net being routed, whose own corridors aren't needed."""
     return [Item(net, frozenset({layer}),
                  LineString([(x, y), (x + dx * length, y + dy * length)]),
-                 half(net))
+                 half(net), kind="track")
             for net in dict.fromkeys(open_nets) if net != routing
             for layer, (x, y), (dx, dy) in exits.get(net, ())]
+
+
+def landing_sites(bg: geom.BoardGeom) -> list[tuple]:
+    """route_auto.hdi_landing_sites: (ref, net, layer, size, x, y) of each
+    fine BGA ball still without its microvia, on the layers it lands on."""
+    import route_auto
+    return route_auto.hdi_landing_sites(bg)
+
+
+def landing_keepouts(sites: list, open_nets, routing: str) -> list[Item]:
+    """The microvia landings of open_nets' fine BGA balls, as that net's own
+    via, so no other net's track or via takes them (#823). The DSN keepouts
+    hold them through Freerouting; without this the finish ran other nets
+    across an unrouted ball's In1 landing and left it no way down."""
+    keep = set(open_nets) - {routing}
+    return [Item(net, frozenset({layer}), Point(x, y), size / 2, kind="via")
+            for _, net, layer, size, x, y in sites if net in keep]
+
+
+def landing_open_nets(todo: list[dict]) -> list[str]:
+    """The nets whose ball landings stay held: every one not yet routed,
+    a failed one too. Holding only the unsearched and ripped ones let a
+    re-search after rip_board take a failed ball's In1 landing, and the
+    ball lost its last way down in the next pass (#823, /B2_4)."""
+    return [j["net"] for j in todo
+            if j.get("status") in (None, "ripped", "failed")]
 
 
 def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
@@ -1261,16 +2325,22 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             j.update(status="skipped", reason="over --max-conns")
         todo = todo[:max_conns]
     exits = stub_exits(bg) if rules.spans else {}
+    landings = landing_sites(bg) if rules.spans else []
     inner_cost = {"inner_cost": 1.0} if rules.spans else {}
 
-    def search(job, hide=False, board=False):
+    def search(job, hide=False, board=False, base=None):
         """(path, grid, width) over the ladder: the window, a wider window,
         then a finer grid at the net's floor width for a pad boxed in by
         its neighbours, kept close to the ends: under a large --margin that
-        grid is several GB. An HDI build's net with no rule on its copper takes
+        grid is several GB. That rung's clearance margin is FINE_MARGIN_MM,
+        so a floor track fits between 0.5 mm-pitch balls (#923). An HDI build's net with no rule on its copper takes
         the floor width from the start. hide: leave this pass's own routes
-        out."""
+        out. base: the rules to search under (default: the pass's)."""
+        rules_ = base or rules
         net = job["net"]
+        if not rules.net_layers(net, layers):
+            job["banned"] = sorted(layers)      # #1140: DRC would fail it
+            return None, None, None
         floor = rules.width_floor(net), rules.via_floor
         start = (floor if rules.spans and net not in keep_nets
                  else (rules.width(net), None))
@@ -1281,40 +2351,81 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             exits, [j["net"] for j in todo
                     if j.get("status") in (None, "ripped")],
             net, EXIT_MM, lambda nt: rules.width_floor(nt) / 2)
+        obs.added = obs.added + landing_keepouts(
+            landings, landing_open_nets(todo), net)
         if board:
             obs.soft_board = keep_nets
+        fine = dataclasses.replace(
+            rules_, margin=min(rules.margin, FINE_MARGIN_MM))
+        guards = list(obs.guards)
+        strict = dict(obs.pair_strict)
         try:
-            for m, g, (w, v) in (
-                    (margin, grid, start),
-                    (margin * 2.5, grid, start),
-                    (min(margin, 4.0), grid / 2, floor)):
+            for m, g, (w, v), rr in (
+                    (margin, grid, start, rules_),
+                    (margin * 2.5, grid, start, rules_),
+                    (min(margin, 4.0), grid / 2, floor, fine)):
                 (ax, ay), (bx, by) = job["pa"], job["pb"]
                 win = (min(ax, bx) - m, min(ay, by) - m,
                        max(ax, bx) + m, max(ay, by) + m)
-                gr = build_grid(obs, rules, net, job["side_a"],
-                                job["side_b"], layers, win, g, width=w,
-                                via=v, **inner_cost)
-                if no_path(gr):
-                    continue
-                target = (int(round((bx - gr.x0) / g)),
-                          int(round((by - gr.y0) / g)))
-                for _ in range(VIA_RETRIES + 1):
-                    path = astar(gr, target, via_cost=via_cost_mm / g,
-                                 max_nodes=max_nodes, deadline=deadline,
-                                 search_weight=search_weight)
-                    near = path and too_close_via(gr, path, rules)
-                    if not near:
+                hit = None
+                rounds = tries = 0
+                # a path that cuts a pour off a via or pad only the pour
+                # joins is searched again round the pocket it walls off
+                # (#1311); one that still cuts is kept and noted. One that
+                # misses a pair or courtyard rule's exact value is searched
+                # again with that item read stricter (#682)
+                while True:
+                    gr = build_grid(obs, rr, net, job["side_a"],
+                                    job["side_b"], layers, win, g, width=w,
+                                    via=v, **inner_cost)
+                    if no_path(gr):
                         break
-                    # search again with that layer change's cell closed
-                    k, c = near
-                    gr.blk[k] = gr.blk[k][:c] + b"\1" + gr.blk[k][c + 1:]
-                    path = None
-                if path:
+                    target = (int(round((bx - gr.x0) / g)),
+                              int(round((by - gr.y0) / g)))
+                    for _ in range(VIA_RETRIES + 1):
+                        path = astar(gr, target, via_cost=via_cost_mm / g,
+                                     max_nodes=max_nodes, deadline=deadline,
+                                     search_weight=search_weight)
+                        near = path and too_close_via(gr, path, rr)
+                        if not near:
+                            break
+                        # search again with that layer change's cell closed
+                        k, c = near
+                        gr.blk[k] = gr.blk[k][:c] + b"\1" + gr.blk[k][c + 1:]
+                        path = None
+                    if not path:
+                        if hit is None:
+                            job["gave_up"] = job.get("gave_up") or gr.gave_up
+                        break
+                    ops = path_to_ops(gr, path, net, w, rules)
+                    miss = pair_misses(obs, rr, ops, net)
+                    if miss:
+                        if tries >= PAIR_TRIES:
+                            break
+                        tries += 1
+                        for i in miss:
+                            obs.pair_strict[i] = obs.pair_strict.get(i, 0) + 1
+                        continue
+                    cuts = pour_cuts(obs, ops, net, rules)
+                    if hit is None or not cuts:
+                        hit = (path, gr, w, cuts)
+                    if not cuts or rounds >= LINK_ROUNDS:
+                        break
+                    rounds += 1
+                    obs.guards += [(zn, ly, pk, zc)
+                                   for _, ly, pk, zn, zc in cuts]
+                if hit:
+                    path, gr, w, cuts = hit
+                    if cuts:
+                        job["pour_cut"] = cut_note(cuts)
+                    else:
+                        job.pop("pour_cut", None)
                     return path, gr, w
-                job["gave_up"] = job.get("gave_up") or gr.gave_up
         finally:
             obs.added = held
             obs.soft_board = None
+            obs.guards = guards
+            obs.pair_strict = strict
         return None, None, None
 
     def commit(n, job, path, gr, w):
@@ -1325,11 +2436,118 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
 
     # power and pour nets are never ripped: their copper is sized by rule
     # nor are constraints diff pairs: a pair ripped here comes back single-ended (#613)
-    keep_nets = {z.net for z in bg.zones_of()} | set(rules.net_width) | {""}
+    keep_nets = pour_nets(bg) | set(rules.net_width) | rules.sized_nets | {""}
     keep_nets |= set(keep_nets_extra or ())
 
     def expired():
         return deadline is not None and time.monotonic() >= deadline
+
+    def _in_pads(path, gr, w, net) -> list:
+        """(ref, pad) of the own-net SMD pads a path's vias sit in."""
+        out = []
+        for op in path_to_ops(gr, path, net, w, rules):
+            if op["op"] != "add_via":
+                continue
+            at = Point(op["at"])
+            vr, vd = op["size"] / 2, op["drill"]
+            for it in obs.near(at.buffer(vr + 1.0)):
+                if it.smd and it.net == net \
+                        and it.ref not in rules.via_in_pad_refs \
+                        and it.shape.distance(at) < rules.pad_via_keep(
+                            it.ref, it.number, vr, vd) - 1e-6 \
+                        and (it.ref, it.number) not in out:
+                    out.append((it.ref, it.number))
+        return sorted(out)
+
+    def _needs_pad_via(job) -> list:
+        """(ref, pad) of the own-net SMD pads a failed job's route would
+        put a via in: searched with every pad's via keep lifted, then, when
+        that takes more than one part, with one part's lifted at a time
+        (the fewest to name). [] when it fails that way too."""
+        net = job["net"]
+        # a search that ran out of nodes would only run out again
+        if expired() or job.get("gave_up") or not any(
+                it.smd and it.net == net
+                and it.ref not in rules.via_in_pad_refs for it in obs.items):
+            return []
+        held = {k: job[k] for k in ("gave_up", "pour_cut") if k in job}
+        try:
+            path, gr, w = search(job, base=dataclasses.replace(
+                rules, pad_vias=True))
+            found = _in_pads(path, gr, w, net) if path else []
+            refs = sorted({r for r, _ in found})
+            for r in refs[:PAD_VIA_TRIES] if len(refs) > 1 else ():
+                if expired():
+                    break
+                path, gr, w = search(job, base=dataclasses.replace(
+                    rules, via_in_pad_refs=rules.via_in_pad_refs | {r}))
+                if path:
+                    return [(r, n) for rr, n in _in_pads(path, gr, w, net)
+                            if rr == r] or found
+            return found
+        finally:
+            for k in ("gave_up", "pour_cut"):
+                job.pop(k, None)
+            job.update(held)
+
+    def _walled(job) -> str:
+        """#682: why a failed job's side can't be left even by a floor-width
+        track on the fine rung with only fixed copper about (pads, locked
+        copper, fills; no other route): every cell of its own copper is
+        inside a neighbour's clearance and it has no plane to drop to. ''
+        when neither side is so held, or a side spans 10 mm or more."""
+        net = job["net"]
+        w, v = rules.width_floor(net), rules.via_floor
+        fine = dataclasses.replace(
+            rules, margin=min(rules.margin, FINE_MARGIN_MM))
+        held = obs.added, set(obs.hidden)
+        obs.added = []
+        obs.hidden |= {it.uuid for it in obs.items
+                       if it.uuid and not it.locked}
+        try:
+            for key in ("side_a", "side_b"):
+                sd = job[key]
+                u = shapely.union_all([p for ps in sd.values() for p in ps])
+                x0, y0, x1, y1 = u.bounds
+                if max(x1 - x0, y1 - y0) >= 10.0:
+                    continue
+                try:
+                    gr = build_grid(obs, fine, net, sd, sd, layers,
+                                    (x0 - 1, y0 - 1, x1 + 1, y1 + 1),
+                                    grid / 2, width=w, via=v, **inner_cost)
+                except CheckError:
+                    return ""
+                if any(gr.a_plane) or any(
+                        ((np.frombuffer(a, np.uint8) > 0)
+                         & (np.frombuffer(b, np.uint8) == 0)).any()
+                        for a, b in zip(gr.in_a, gr.blk)):
+                    continue
+                by: dict = {}
+                for it in obs.near(u.buffer(1.0)):
+                    if not it.net or it.net == net or net in it.tied \
+                            or not it.layers & set(gr.layers):
+                        continue
+                    c = rules.item_clr(Probe(net, "track", (), gr.layers),
+                                       it) - rules.margin
+                    if it.shape.distance(u) - it.half < c + w:
+                        by[it.net] = max(by.get(it.net, 0.0), c)
+                if not by:
+                    continue
+                top = max(by.values())
+                rule = rules.held_by(net) or next(
+                    (rules.held_by(n) for n in sorted(by)
+                     if by[n] >= top - 1e-9 and rules.held_by(n)), "")
+                pads = sorted({f"{it.ref} pad {it.number}"
+                               for it in obs.near(u) if it.kind == "pad"
+                               and it.net == net and it.ref
+                               and it.shape.intersects(u)})
+                return (f"no path: {', '.join(pads) or 'its copper'} walled "
+                        f"in: {net} held {top:g} mm"
+                        + (f" (rule {rule})" if rule else "")
+                        + f" from {', '.join(sorted(by))}")
+            return ""
+        finally:
+            obs.added, obs.hidden = held
 
     queue = list(range(len(todo)))
     ripped_once: set[int] = set()
@@ -1346,8 +2564,14 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
         if on_try:
             on_try(job)
         path, gr, w = search(job)
+        walled = ""
         if path:
             commit(n, job, path, gr, w)
+        elif not (job.get("banned") or job.get("gave_up") or expired()):
+            # #682: a side only fixed copper holds in; no rip frees it
+            walled = _walled(job)
+        if walled:
+            pass
         elif n not in ripped_once:
             # rip-up and reroute: when only this pass's own routes are in
             # the way, take out the ones the free path runs into, route
@@ -1365,7 +2589,8 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                     for m in mine:
                         if not (it.layers & m.layers):
                             continue
-                        if it.shape.distance(m.shape) < it.half + m.half + c:
+                        d = it.shape.distance(m.shape) - it.half - m.half
+                        if d < c and d < rules.item_clr(m, it):
                             block.add(it.conn)
                             break
                 if block:
@@ -1377,7 +2602,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                         queue.append(c)
                     commit(n, job, path, gr, w)
                     job["ripped"] = len(block)
-        if job.get("status") != "routed" and rip_board \
+        if job.get("status") != "routed" and rip_board and not walled \
                 and n not in ripped_board:
             # still walled in: the tracks and vias of other nets in the
             # way (pads, pours and holes stay) are ripped, and their nets
@@ -1387,19 +2612,23 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             if path:
                 mine = ops_items(path_to_ops(gr, path, job["net"], w, rules),
                                  n, bg.copper_layers)
-                rip, nets = [], set()
+                rip, nets, locked = [], set(), []
                 win = shapely.union_all([m.shape for m in mine]).buffer(1.0)
                 for it in obs.near(win) + obs.added:
                     if it.net == job["net"]:
                         continue
                     c = rules.clr(job["net"], it.net)
-                    if any(((it.layers & m.layers) and it.shape.distance(
-                            m.shape) < it.half + m.half + c) or (
+                    if any(((it.layers & m.layers) and (d := it.shape.distance(
+                            m.shape) - it.half - m.half) < c
+                            and d < rules.item_clr(m, it)) or (
                             it.hole is not None and m.hole is not None
                             and it.hole.distance(m.hole)
                             < rules.hole_to_hole + rules.margin)
                             for m in mine):
-                        if it.uuid:
+                        if it.locked:
+                            # a person fixed it in place (#664): no rip
+                            locked.append(it.uuid)
+                        elif it.uuid:
                             rip.append(it.uuid)
                             nets.add(it.net)
                         elif it.conn >= 0:
@@ -1407,8 +2636,15 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 own = {u[1] for u in rip if isinstance(u, tuple)}
                 board_rip = [u for u in rip if not isinstance(u, tuple)]
                 fixed = sorted(nt for nt in nets if nt in keep_nets)
-                if fixed or len(nets) > rip_board_nets:
+                if locked:
+                    job["rip_refused"] = sorted(nets)
+                    job["locked_kept"] = sorted(set(locked))
+                elif fixed or len(nets) > rip_board_nets:
                     job["rip_refused"] = fixed or sorted(nets)
+                    if not fixed:
+                        # only the count stopped it: a wider budget may
+                        # free the ball (route_auto's wide-rip retry)
+                        job["rip_over_budget"] = len(nets)
                 else:
                     obs.hidden.update(board_rip)
                     obs.added = [it for it in obs.added if it.conn not in own]
@@ -1424,8 +2660,26 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 job.update(status="skipped", reason="cut by the deadline")
             else:
                 job.update(status="failed", reason=(
+                    "the .kicad_dru keeps its tracks off every routable layer"
+                    if job.get("banned") else
                     "search stopped at --max-nodes; a path may exist"
                     if job.get("gave_up") else "no path on the grid"))
+                if walled:
+                    # #682: no rip or pad via frees it; route_close sets
+                    # it aside rather than trying it every round
+                    job.update(walled=True, reason=walled)
+                elif not job.get("banned"):
+                    in_pad = _needs_pad_via(job)
+                    if in_pad:
+                        # #636: no via in a pad unasked; say which pad
+                        # would take one, and how to allow it
+                        refs = sorted({r for r, _ in in_pad})
+                        job["via_in_pad"] = [f"{r} pad {n}" for r, n in in_pad]
+                        job["reason"] = (
+                            "routes only with a via in "
+                            + ", ".join(job["via_in_pad"])
+                            + "; to allow it (filled and capped), pass "
+                            f"--via-in-pad-refs {','.join(refs)}")
         if log:
             log(f"{steps} {job['net']}: {job['status']}")
     for j in jobs:
@@ -1450,6 +2704,72 @@ def _named_conns(after: dict, uuid_conn: dict) -> dict[int, list]:
     return bad
 
 
+def board_drop_vias(pcb: Path, bg: geom.BoardGeom) -> list:
+    """The board's vias with teardrops on, as teardroplib drop_vias has
+    them; [] without reading the file's tree when it has no teardrop
+    setting at all."""
+    import sexpdata
+    text = Path(pcb).read_text(encoding="utf-8")
+    if "(teardrops" not in text:
+        return []
+    return tdl.drop_vias(bg, tdl.via_params(sexpdata.loads(text)))
+
+
+def neck_fns(bg: geom.BoardGeom, rules: Rules, vias: list, skip=()):
+    """(width_of, board_at) for teardroplib neck_ops on board bg (#1320).
+    width_of(via, p): the widths a track into the drop via may narrow to,
+    best first (neck_widths): the board's own tracks into that via that
+    take a drop, widest first, then the net's width, then its floor.
+    board_at(net, layer, pt): board copper of the net there, which ends a
+    neck's walk; the tracks in skip (uuids: those the neck walks) and the
+    drop vias (neck_ops' list ends a walk at one) left out."""
+    on = {v["uuid"] for v in vias} | set(skip)
+
+    def width_of(v, p):
+        c, size = tuple(v["at"]), float(v["size"])
+        had = [t.width for t in bg.tracks_of(v["net"])
+               if t.uuid not in skip and tdl.takes_drop(t.width, size, p)
+               and min(math.dist(t.shape.coords[0], c),
+                       math.dist(t.shape.coords[-1], c))
+               <= size / 2 + tdl.NECK_TOL]
+        return tdl.neck_widths(size, p, had, rules.width(v["net"]),
+                               rules.width_floor(v["net"]))
+
+    def board_at(net, layer, pt) -> bool:
+        q = Point(pt)
+        return any(it.poly.distance(q) <= tdl.NECK_TOL
+                   for it in bg.tracks_of(net, layer)
+                   + bg.vias_of(net, layer) + bg.pads_of(net, layer)
+                   if getattr(it, "uuid", None) not in on)
+    return width_of, board_at
+
+
+def neck_jobs(pcb: Path, bg: geom.BoardGeom, rules: Rules,
+              jobs: list, rip=()) -> list:
+    """Neck the routed jobs' tracks that end too wide for a drop on a via
+    of the board with teardrops on (#1320): a join is laid at the net's
+    width, and KiCad makes no drop for a track at or over filter_ratio x
+    the via's size, so the track narrows from the via out past where the
+    drop ends (teardroplib neck_ops) to a width neck_fns gives. Each job's
+    ops change in place, and its "necks" lists what narrowed. The board
+    copper in rip (uuids the plan takes off) is not there for it. Returns
+    every job's necks."""
+    rip = set(rip)
+    vias = [v for v in board_drop_vias(pcb, bg) if v["uuid"] not in rip]
+    if not vias:
+        return []
+    width_of, board_at = neck_fns(bg, rules, vias, rip)
+    out = []
+    for j in jobs:
+        if j.get("status") != "routed" or not j.get("ops"):
+            continue
+        necks = tdl.neck_ops(j["ops"], vias, width_of, board_at)
+        if necks:
+            j["necks"] = necks
+            out += necks
+    return out
+
+
 def _one_pass(cli, staged, drc, opts, *, parity, refill, log):
     """Plan, apply, DRC, take out connections DRC names in an error.
     Returns (jobs, drc_after or None when nothing was applied)."""
@@ -1466,6 +2786,7 @@ def _one_pass(cli, staged, drc, opts, *, parity, refill, log):
     jobs = plan_routes(bg, rules, pairs, lays, grid=opts["grid"],
                        margin=opts["margin"], max_conns=opts["max_conns"],
                        rip_board=opts["rip_board"], ripped_out=rip, log=log,
+                       rip_board_nets=opts["rip_board_nets"],
                        skip=opts["skip"], keep_nets_extra=opts["keep_nets"],
                        deadline=opts["deadline"], on_try=opts["on_try"],
                        max_nodes=opts["max_nodes"],
@@ -1475,6 +2796,8 @@ def _one_pass(cli, staged, drc, opts, *, parity, refill, log):
         # chunk's later passes don't spend their time on them
         opts["skip"].update(conn_key(j["net"], j["a"], j["b"]) for j in jobs
                             if j["status"] == "failed")
+    # a join at the net's width can end too wide for a via's drop (#1320)
+    neck_jobs(staged, bg, rules, jobs, rip)
     all_ops, op_conn = [], []
     for c, j in enumerate(jobs):
         if j["status"] == "routed":
@@ -1526,23 +2849,33 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
                   refill: bool = True, dry_run: bool = False,
                   passes: int = 6, rip_errors: bool = False,
                   rip_board: bool = True, keep_nets: set | None = None,
-                  log=None, skip_conns=None,
+                  log=None, skip_conns=None, rip_board_nets: int = 4,
                   deadline: float | None = None, on_try=None,
                   max_nodes: int = 3_000_000,
                   search_weight: float = 1.0,
-                  via_in_pad_refs=None) -> dict:
+                  via_in_pad_refs=None, protect_uuids=None) -> dict:
     """Route the staged board's unconnected pairs in place, in passes: a
     route can split another net's pour, and the next pass joins the piece.
     A pass is kept only when the unconnected count drops and no error type
     grows against the start of the pass. Returns facts with "kept" and,
-    when kept, "drc" (the report after)."""
+    when kept, "drc" (the report after).
+
+    rip_errors takes out the tracks and vias DRC names in a copper error,
+    but never one in protect_uuids (the caller's copper from before
+    routing, #655); facts "ripped_items" and "protected_kept" list both by
+    net and position.
+
+    rip_board_nets: the most other nets one walled-in connection may rip
+    (rip_board); a connection refused only for the count carries
+    rip_over_budget, the count it needed."""
     import shutil
 
     opts = dict(nets=set(nets) if nets else None, layers=layers, grid=grid,
                 margin=margin, min_width=min_width,
                 clearance_margin=clearance_margin, via_size=via_size,
                 via_drill=via_drill, max_conns=max_conns,
-                rip_board=rip_board, drc_s=0.0, deadline=deadline,
+                rip_board=rip_board, rip_board_nets=rip_board_nets,
+                drc_s=0.0, deadline=deadline,
                 skip=None if skip_conns is None else set(skip_conns),
                 keep_nets=keep_nets, on_try=on_try, max_nodes=max_nodes,
                 search_weight=search_weight,
@@ -1560,7 +2893,7 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
         jobs = plan_routes(bg, rules, unconnected_pairs(drc, opts["nets"]),
                            lays, grid=grid, margin=margin,
                            max_conns=max_conns, rip_board=rip_board, log=log,
-                           skip=opts["skip"], keep_nets_extra=keep_nets,
+                           rip_board_nets=rip_board_nets, skip=opts["skip"], keep_nets_extra=keep_nets,
                            max_nodes=max_nodes, search_weight=search_weight)
         facts.update(kept=False, rules=_rules_facts(rules), layers=lays,
                      connections=jobs,
@@ -1574,11 +2907,28 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
     touched: set = set()   # nets whose board copper a pass ripped
     rip_nets: set = set()
     ckpt_file = staged.with_name("ckpt_maze_" + staged.name)
+    # the island guard (#939): the board before the first pass that ripped
+    # board copper, and each ripped net's unconnected count before its rip
+    rip_file = staged.with_name("preripnets_maze_" + staged.name)
+    rip_start = None    # (drc, kept_any) at rip_file
+    rip_base: dict[str, int] = {}
     ripped = []
     if rip_errors:
         # an autorouter's shorts and clearance misses: take out the tracks
         # and vias DRC names, and route those connections again
-        ripped = _error_copper(staged, drc)
+        kept_uuids: list[str] = []
+        ripped = _error_copper(staged, drc, protect=protect_uuids,
+                               kept=kept_uuids)
+        if ripped or kept_uuids:
+            bg0 = geom.BoardGeom.from_file(staged)
+            facts["ripped_items"] = describe_copper(bg0, ripped)
+            lk = locked_uuids(bg0)
+            facts["protected_kept"] = describe_copper(
+                bg0, [u for u in kept_uuids if u not in lk])
+            if lk & set(kept_uuids):
+                # DRC named locked copper (#664): it stays, the error too
+                facts["locked_kept"] = describe_copper(
+                    bg0, [u for u in kept_uuids if u in lk])
         rip_nets = {v.get("net") for v in drc["violations"]
                     if v.get("check") in RIP_CHECKS and v.get("net")}
         if ripped:
@@ -1595,6 +2945,7 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
                 shutil.copy2(origin, staged)
                 origin.unlink(missing_ok=True)
                 facts["rip_error"] = str(exc)[:300]
+                facts.pop("ripped_items", None)
                 ripped, cur = [], drc
         facts["ripped"] = len(ripped)
     try:
@@ -1631,6 +2982,14 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
             entry.update(unconnected_before=b_un, unconnected_after=a_un,
                          grew=grew)
             board_rip = any(j.get("rip_uuids") for j in jobs)
+            if board_rip:
+                if rip_start is None:
+                    shutil.copy2(backup, rip_file)
+                    rip_start = (cur, kept_any)
+                was = unconnected_by_net(cur)
+                for j in jobs:
+                    for net in j.get("ripped_nets", []):
+                        rip_base.setdefault(net, was.get(net, 0))
             for j in jobs:
                 touched.update(j.get("ripped_nets", []))
                 if board_rip and j["status"] == "routed":
@@ -1665,9 +3024,14 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
                 facts["provisional_undone"] = True
             else:
                 kept_any = True
+        if rip_start is not None:
+            cur, kept_any, touched = _island_guard(
+                staged, rip_file, rip_start, rip_base, cur, kept_any,
+                touched, facts)
     finally:
         backup.unlink(missing_ok=True)
         ckpt_file.unlink(missing_ok=True)
+        rip_file.unlink(missing_ok=True)
     if kept_any and (ripped or touched):
         cur = _sweep_dangling(cli, staged, touched | rip_nets, cur,
                               parity=parity, refill=refill, facts=facts)
@@ -1694,10 +3058,54 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
     return facts
 
 
+def _island_guard(staged, rip_file, rip_start, rip_base, cur, kept_any,
+                  touched, facts):
+    """A ripped net must end in no more pieces than it had before its rip
+    (#939). The board-wide count can drop while one ripped net is left
+    split: A joined, B cut in two and no path back for B. Its pieces show as
+    DRC unconnected items on B, so B's count is compared with its count
+    before the pass that ripped it; when any ripped net's count went up, the
+    run goes back to the board before its first rip. At DRC's unconnected
+    cap the per-net counts are cut short and say nothing: the split is
+    reported, not undone. Returns (cur, kept_any, touched)."""
+    import shutil
+
+    now = unconnected_by_net(cur)
+    split = {n: [b, now.get(n, 0)] for n, b in sorted(rip_base.items())
+             if now.get(n, 0) > b}
+    if not split:
+        return cur, kept_any, touched
+    start_drc, start_kept = rip_start
+    if max(sum(now.values()), sum(unconnected_by_net(start_drc).values())) \
+            >= DRC_UNCONNECTED_CAP:
+        facts["rip_split_capped"] = split
+        return cur, kept_any, touched
+    shutil.copy2(rip_file, staged)
+    facts["rip_split_undone"] = split
+    return start_drc, start_kept, set()
+
+
 def _sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts):
     """Ripping a segment out of another net leaves the rest of its old path
-    hanging: remove the free-ended tracks and vias of the nets touched (the
-    route_cleanup dangling pass), kept only if DRC holds."""
+    hanging: trim the free-ended tracks and vias of the nets touched back
+    to their last joint (route_cleanup's dangling pass), kept only if DRC
+    holds."""
+    n, cur = sweep_dangling(cli, staged, nets, cur, parity=parity,
+                            refill=refill, facts=facts)
+    facts["dangling_removed"] = n
+    return cur
+
+
+def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
+                   protect=(), key="dangling"):
+    """Remove the free-ended tracks and vias of `nets` and cut back the
+    tracks a later route joins on their body (route_cleanup.find_dangling
+    with trims, #1531). Locked copper and `protect` uuids stay as anchors.
+    Kept only if DRC holds: no more unconnected items and no error type
+    grows. When the unconnected count grows, the nets that grew keep their
+    copper and the rest is tried once more. Returns (items changed, drc);
+    facts[key + "_nets_kept"] names the nets left alone, facts[key +
+    "_error"] a failed edit."""
     import route_cleanup
     import route_edit
     import shutil
@@ -1706,6 +3114,8 @@ def _sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts):
     segs, vias = route_cleanup.parse_items(staged, bg.copper_layers)[:2]
     pads = [route_cleanup.PadItem(p.net, tuple(p.layers), p.center, p.poly)
             for p in bg.pads_of()]
+    arcs = tuple((t.net, t.layer, t.shape, t.width) for t in bg.tracks_of()
+                 if len(t.shape.coords) > 2 and t.net in nets)
     cache: dict = {}
 
     def fillfn(net, layer):
@@ -1715,42 +3125,86 @@ def _sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts):
 
     segs = [x for x in segs if x.net in nets]
     vias = [x for x in vias if x.net in nets]
-    gone_s, gone_v = route_cleanup.find_dangling(segs, vias, pads, fillfn)
-    if not gone_s and not gone_v:
-        return cur
-    keep = staged.with_name("predangle_maze_" + staged.name)
-    shutil.copy2(staged, keep)
-    try:
-        route_edit.apply_ops(staged, [{"op": "remove", "uuid": u}
-                                      for u in gone_s + gone_v])
+    # #664: a locked stub stays; with no uuid it is an anchor only
+    keep = locked_uuids(bg) | set(protect)
+    segs = [dataclasses.replace(x, uuid=None) if x.uuid in keep
+            else x for x in segs]
+    vias = [dataclasses.replace(x, uuid=None) if x.uuid in keep
+            else x for x in vias]
+    trims: dict = {}
+    gone_s, gone_v = route_cleanup.find_dangling(segs, vias, pads, fillfn,
+                                                 arcs, trims=trims)
+    net_of = {x.uuid: x.net for x in segs + vias if x.uuid}
+    ops = ([{"op": "remove", "uuid": u} for u in gone_s + gone_v]
+           + route_cleanup.trim_ops(segs, trims))
+    # a via left joining copper on one layer only goes too, its pad's
+    # joint kept by a track to its centre (#1709)
+    out_s, out_v = set(gone_s), set(gone_v)
+    live = [dataclasses.replace(x, a=tuple(trims[x.uuid][0]),
+                                b=tuple(trims[x.uuid][1]))
+            if x.uuid in trims else x for x in segs if x.uuid not in out_s]
+    one_v, joins = route_cleanup.find_one_layer_vias(
+        live, [x for x in vias if x.uuid not in out_v], pads, fillfn)
+    if one_v:
+        ops += [{"op": "remove", "uuid": u} for u in one_v] + joins
+        facts[key + "_one_layer_vias"] = len(one_v)
+    if not ops:
+        return 0, cur
+    back = staged.with_name("predangle_" + key + "_" + staged.name)
+    shutil.copy2(staged, back)
+    b_un = unconnected_by_net(cur)
+    b_err = err_counts(cur)
+
+    def attempt(todo):
+        shutil.copy2(back, staged)
+        route_edit.apply_ops(staged, todo)
         if refill:
             kc.run_drc(cli, staged, refill=True, save_board=True)
-        after = kc.run_drc(cli, staged, parity=parity, all_track_errors=True)
-        b_err, a_err = err_counts(cur), err_counts(after)
-        if sum(unconnected_by_net(after).values()) > sum(
-                unconnected_by_net(cur).values()) or any(
-                v > b_err.get(k, 0) for k, v in a_err.items()):
-            shutil.copy2(keep, staged)
-            facts["dangling_removed"] = 0
-            return cur
-        facts["dangling_removed"] = len(gone_s) + len(gone_v)
-        return after
+        return kc.run_drc(cli, staged, parity=parity, all_track_errors=True)
+
+    try:
+        after = attempt(ops)
+        a_un = unconnected_by_net(after)
+        grew = sorted(n for n in a_un if a_un[n] > b_un.get(n, 0))
+        if grew and sum(a_un.values()) > sum(b_un.values()):
+            ops = [o for o in ops
+                   if net_of.get(o.get("uuid"), o.get("net")) not in set(grew)]
+            facts[key + "_nets_kept"] = grew
+            after = attempt(ops) if ops else cur
+        a_err = err_counts(after)
+        if not ops or sum(unconnected_by_net(after).values()) > sum(
+                b_un.values()) or any(v > b_err.get(k, 0)
+                                      for k, v in a_err.items()):
+            shutil.copy2(back, staged)
+            return 0, cur
+        return len({o["uuid"] for o in ops if "uuid" in o}), after
     except CheckError as exc:
-        shutil.copy2(keep, staged)
-        facts["dangling_error"] = str(exc)[:200]
-        return cur
+        shutil.copy2(back, staged)
+        facts[key + "_error"] = str(exc)[:200]
+        return 0, cur
     finally:
-        keep.unlink(missing_ok=True)
+        back.unlink(missing_ok=True)
 
 
 RIP_CHECKS = {"shorting_items", "clearance", "tracks_crossing",
               "hole_clearance", "hole_to_hole", "track_width"}
 
 
-def _error_copper(staged: Path, drc: dict) -> list[str]:
-    """uuids of the tracks and vias DRC names in a copper error."""
+def locked_uuids(bg) -> set[str]:
+    """uuids of the board's (locked yes) tracks and vias (#664)."""
+    return {x.uuid for x in list(bg.tracks_of()) + list(bg.vias_of())
+            if x.locked and x.uuid}
+
+
+def _error_copper(staged: Path, drc: dict, protect=None,
+                  kept: list | None = None) -> list[str]:
+    """uuids of the tracks and vias DRC names in a copper error. A uuid in
+    `protect` (copper placed on purpose before routing, #655) is never
+    taken: it goes to `kept` instead, and the error stays for the report."""
     bg = geom.BoardGeom.from_file(staged)
     mine = {t.uuid for t in bg.tracks_of()} | {v.uuid for v in bg.vias_of()}
+    # locked copper (#664) is kept the same way as protected copper
+    protect = set(protect or ()) | locked_uuids(bg)
     out: list[str] = []
     for v in drc["violations"]:
         if v.get("severity") != "error" or v.get("check") not in RIP_CHECKS:
@@ -1759,7 +3213,31 @@ def _error_copper(staged: Path, drc: dict) -> list[str]:
             u = it.get("uuid")
             if u in mine and u not in out and (
                     it.get("msg", "").startswith(("Track", "Via"))):
+                if u in protect:
+                    if kept is not None and u not in kept:
+                        kept.append(u)
+                    continue
                 out.append(u)
+    return out
+
+
+def describe_copper(bg, uuids) -> list[dict]:
+    """Each named track or via by net and position, so a report says what
+    a rip took (#655): {kind, net, layer|layers, at|start+end}."""
+    want = set(uuids)
+    out = []
+    for v in bg.vias_of():
+        if v.uuid in want:
+            out.append({"kind": "via", "net": v.net,
+                        "at": [round(v.at[0], 4), round(v.at[1], 4)],
+                        "layers": list(v.layers), "uuid": v.uuid})
+    for t in bg.tracks_of():
+        if t.uuid in want:
+            (x1, y1), (x2, y2) = t.shape.coords[0], t.shape.coords[-1]
+            out.append({"kind": "track", "net": t.net, "layer": t.layer,
+                        "start": [round(x1, 4), round(y1, 4)],
+                        "end": [round(x2, 4), round(y2, 4)],
+                        "uuid": t.uuid})
     return out
 
 
@@ -1769,6 +3247,12 @@ def _rules_facts(rules: Rules) -> dict:
     if facts.get("spans"):
         facts["spans"] = [dataclasses.asdict(s) for s in facts["spans"]]
     facts["via_in_pad_refs"] = sorted(facts.get("via_in_pad_refs", ()))
+    facts["sized_nets"] = sorted(facts.get("sized_nets", ()))
+    if facts.get("bans") is not None:
+        facts["bans"] = facts["bans"].facts()
+    # A PairRules holds geometry and memos, not JSON: name its rules (#1501).
+    if facts.get("pair") is not None:
+        facts["pair"] = [name for _, _, _, name in facts["pair"].rows]
     return facts
 
 

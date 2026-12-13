@@ -1,0 +1,303 @@
+# What each power source can give, and what each load asks of it, for
+# netlist_audit.py's source_limit rule (class 11 of docs/miss-taxonomy.md:
+# a load against its source's limit).
+#
+# regulators: a linear regulator's rated output and its heat limit.
+#   match      regex tried against the part's Value, then its symbol name
+#              (case-insensitive)
+#   kind       ldo (input current = output current)
+#   out / in   regex on the output / input pin function
+#   iout_max   A: the most output current the datasheet rates the part for
+#              (recommended operating conditions, or a guaranteed figure)
+#   tj_max     degC: the operating junction temperature limit
+#   theta_ja   degC/W: the lowest junction-to-ambient thermal resistance
+#              of any package the datasheet lists, so a heat finding holds
+#              whichever package is fitted
+#   (tj_max and theta_ja are left out when the datasheet gives neither,
+#   as Torex's XC6206 gives only package Pd: the heat check is then
+#   reported as not judged)
+# loads: a part's demand on the rail its supply pins are on.
+#   supply     regex on the supply pin function
+#   i_supply   A: the current the datasheet says the supply must be able to
+#              deliver
+#   peak       true when that is a peak the part draws in bursts (a radio's
+#              transmit): it counts against iout_max but not as heat
+# gpio: an MCU's limits on current from its I/O pins.
+#   pins       regex on the I/O pin functions the limits cover
+#   supply     regex on the supply pin whose rail drives the pins
+#   pin_max    A: the most one pin may source or sink
+#   total_max  A: the most all the covered pins together may source (or
+#              sink)
+# converters: a switching converter's output limits, for the
+#   switched_load_droop rule (a capacitive load the constraints declare,
+#   switched hard from the converter's output).
+#   kind       boost
+#   fb         regex on the feedback pin function: the divider on it gives
+#              the output volts (vref x (1 + top / bottom))
+#   vref       V: the feedback reference
+#   uv_pct     %: the FB-falling undervoltage threshold, of vref (PGOOD
+#              drops below it)
+#   ilim_min   A: the switch current limit's minimum
+#   hiccup_cycles  cycles of current limiting that start hiccup mode
+# usb: what a USB port gives with no power-delivery negotiation (USB 2.0
+#   section 7.2.1 and USB 3.2 section 11.4.1: one unit load after
+#   configuration is 100 mA for USB 2, 150 mA for USB 3; a high-power port
+#   gives five units, 500 mA, or six, 900 mA).
+#
+# cite / verified as in io_levels.yaml: `bin/hwde part_rows --verify`
+# checks each quote is on its page and each cited number is in the quote.
+# A finding only an unverified row makes is reported as not judged.
+#
+# Seeded from the corpus survey for #1168: every LDO the training and
+# holdout boards use that has a datasheet in hand, the ESP32 modules on
+# those LDOs' rails, and the MCUs that drive LEDs.
+
+usb:
+  usb2_a: 0.5
+  usb3_a: 0.9
+
+regulators:
+- mpn: TPS7A03
+  match: ^TPS7A03
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.2
+  tj_max: 125
+  theta_ja: 179.1
+  source: TI SBVS371 (TPS7A03), 7.3 Recommended Operating Conditions, 7.4 Thermal Information
+  cite:
+  - {doc: tps7a03.pdf, sha256: 380a29471a259514a129855475f0c3761eefb59a1c1d849fe7a70076e47cf9eb, page: 5, table: '', quote: 'IOUT Output current 0 200 mA', fields: [iout_max]}
+  - {doc: tps7a03.pdf, sha256: 380a29471a259514a129855475f0c3761eefb59a1c1d849fe7a70076e47cf9eb, page: 5, table: '', quote: 'TJ Operating junction temperature –40 125 °C', fields: [tj_max]}
+  - {doc: tps7a03.pdf, sha256: 380a29471a259514a129855475f0c3761eefb59a1c1d849fe7a70076e47cf9eb, page: 5, table: '', quote: 'RθJA Junction-to-ambient thermal resistance 179.1 181.9 201.1 °C/W', fields: [theta_ja]}
+- mpn: TPS7A05
+  match: ^TPS7A05
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.2
+  tj_max: 125
+  theta_ja: 144.1
+  source: TI SBVS286 (TPS7A05), 7.3 Recommended Operating Conditions, 7.4 Thermal Information
+  cite:
+  - {doc: tps7a05.pdf, sha256: 4e552a784da45faa63f0104e7fd2ebee4cc080adfa070e78acd6a162886b9a65, page: 6, table: '', quote: 'IOUT Output current (1) 0 200 mA', fields: [iout_max]}
+  - {doc: tps7a05.pdf, sha256: 4e552a784da45faa63f0104e7fd2ebee4cc080adfa070e78acd6a162886b9a65, page: 6, table: '', quote: 'TJ Operating junction temperature –40 125 °C', fields: [tj_max]}
+  - {doc: tps7a05.pdf, sha256: 4e552a784da45faa63f0104e7fd2ebee4cc080adfa070e78acd6a162886b9a65, page: 6, table: '', quote: 'RθJA Junction-to-ambient thermal resistance 267.3 185.6 144.1 198.0 °C/W', fields: [theta_ja]}
+- mpn: TPS7A20
+  match: ^TPS7A20
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.3
+  tj_max: 125
+  theta_ja: 166.1
+  source: TI SBVS338 (TPS7A20), 6.3 Recommended Operating Conditions, 6.4 Thermal Information
+  cite:
+  - {doc: tps7a20.pdf, sha256: 3b7c1495906b88f48223f21a9bba1aad2f1d90a673fc3394aa6b5b5ece52ff53, page: 5, table: '', quote: 'IOUT Output current 0 300 mA', fields: [iout_max]}
+  - {doc: tps7a20.pdf, sha256: 3b7c1495906b88f48223f21a9bba1aad2f1d90a673fc3394aa6b5b5ece52ff53, page: 5, table: '', quote: 'TJ Operating junction temperature –40 125 °C', fields: [tj_max]}
+  - {doc: tps7a20.pdf, sha256: 3b7c1495906b88f48223f21a9bba1aad2f1d90a673fc3394aa6b5b5ece52ff53, page: 6, table: '', quote: 'RθJA Junction-to-ambient thermal resistance 187.1 166.1 199.6 201.4 °C/W', fields: [theta_ja]}
+- mpn: TLV755
+  match: ^TLV755
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.5
+  tj_max: 125
+  theta_ja: 60.3
+  source: TI SBVS320 (TLV755P), 6.3 Recommended Operating Conditions, 6.4 Thermal Information
+  cite:
+  - {doc: tlv755.pdf, sha256: 3b41288e9288966d0d96e835efc1a50ac1194dc828dba94c7261b2c558aa343e, page: 4, table: '', quote: 'IOUT Output current 0 500 mA', fields: [iout_max]}
+  - {doc: tlv755.pdf, sha256: 3b41288e9288966d0d96e835efc1a50ac1194dc828dba94c7261b2c558aa343e, page: 4, table: '', quote: 'TJ Junction temperature –40 125 °C', fields: [tj_max]}
+  - {doc: tlv755.pdf, sha256: 3b41288e9288966d0d96e835efc1a50ac1194dc828dba94c7261b2c558aa343e, page: 5, table: '', quote: 'RθJA Junction-to-ambient thermal resistance 60.3 N/A 100.8 N/A', fields: [theta_ja]}
+- mpn: MIC5504
+  match: ^MIC5504
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.3
+  tj_max: 125
+  theta_ja: 250
+  source: Microchip DS20005698 (MIC5501/2/3/4), Features, Operating Ratings
+  cite:
+  - {doc: mic5504.pdf, sha256: ccd7fb69d16512749dfc3ddae750c3e763932df514742ec780bc87accc03a1f7, page: 1, table: '', quote: '300 mA Guaranteed Output Current', fields: [iout_max]}
+  - {doc: mic5504.pdf, sha256: ccd7fb69d16512749dfc3ddae750c3e763932df514742ec780bc87accc03a1f7, page: 5, table: '', quote: 'Operating Junction Temperature Range TJ –40 — +125 °C', fields: [tj_max]}
+  - {doc: mic5504.pdf, sha256: ccd7fb69d16512749dfc3ddae750c3e763932df514742ec780bc87accc03a1f7, page: 5, table: '', quote: 'JA — 250 — °C/W', fields: [theta_ja]}
+- mpn: AMS1117
+  match: ^AMS1117
+  verified: true
+  kind: ldo
+  out: ^V?OUT$|^VO$
+  in: ^V?IN$|^VI$
+  iout_max: 1.0
+  tj_max: 125
+  theta_ja: 46
+  source: Advanced Monolithic Systems AMS1117 datasheet, Features, Absolute Maximum Ratings (SOT-223 46 to over 90 degC/W by mounting)
+  cite:
+  - {doc: ams1117.pdf, sha256: 189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0, page: 1, table: '', quote: 'designed to provide up to1A output current', fields: [iout_max]}
+  - {doc: ams1117.pdf, sha256: 189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0, page: 2, table: '', quote: 'Power Transistor -40 °C to 125 °C', fields: [tj_max]}
+  - {doc: ams1117.pdf, sha256: 189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0, page: 2, table: '', quote: '46 °C/W to >90 °C/W depending on mounting technique', fields: [theta_ja]}
+- mpn: AP2112
+  match: ^AP2112
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.6
+  tj_max: 150
+  theta_ja: 114
+  source: Diodes DS39724 Rev. 2-2 (AP2112), Absolute Maximum Ratings, Electrical Characteristics (no operating TJ is given; the absolute TJ stands in)
+  cite:
+  - {doc: ap2112.pdf, sha256: ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f, page: 4, table: '', quote: 'IOUT(MAX) Maximum Output Current VIN = 2.5V, VOUT = 1.182V to 1.218V 600 — — mA', fields: [iout_max]}
+  - {doc: ap2112.pdf, sha256: ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f, page: 3, table: '', quote: 'TJ Operating Junction Temperature Range +150 °C', fields: [tj_max]}
+  - {doc: ap2112.pdf, sha256: ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f, page: 3, table: '', quote: 'SO-8 114', fields: [theta_ja]}
+- mpn: XC6206P33
+  match: ^XC6206P(3|4|5)\d
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.2
+  source: Torex XC6206 Series datasheet, Features and Absolute Maximum Ratings
+  cite:
+  - {doc: xc6206.pdf, sha256: 8fda1e40ea3e7c17178353aceba9c9a9794e56a1960d02b105c576429ce418ed, page: 1, table: '', table: 'Maximum Output Current', quote: '200mA (3.0V type)', fields: [iout_max]}
+- mpn: XC6220
+  match: ^XC6220
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 1.0
+  tj_max: 125
+  theta_ja: 66.67
+  source: Torex XC6220 Series datasheet, Electrical Characteristics and Power Dissipation (board mount)
+  cite:
+  - {doc: xc6220.pdf, sha256: 36c8215b268fff0c5639ebb77568148075a60efae11801a025ecd3c91648e8ea, page: 5, table: 'Output Current', quote: '1000 1200', fields: [iout_max]}
+  - {doc: xc6220.pdf, sha256: 36c8215b268fff0c5639ebb77568148075a60efae11801a025ecd3c91648e8ea, page: 29, table: '', quote: 'Board Mount (Tj max = 125', fields: [tj_max]}
+  - {doc: xc6220.pdf, sha256: 36c8215b268fff0c5639ebb77568148075a60efae11801a025ecd3c91648e8ea, page: 29, table: 'SOP-8FD Power Dissipation', quote: '66.67', fields: [theta_ja]}
+- mpn: HT7533-1
+  match: ^HT75\d\d-1
+  verified: true
+  kind: ldo
+  out: ^V?OUT$
+  in: ^V?IN$
+  iout_max: 0.07
+  tj_max: 150
+  theta_ja: 200
+  source: Holtek HT75xx-1 datasheet Rev. 2.80, Absolute Maximum Ratings, Thermal Information, Electrical Characteristics
+  cite:
+  - {doc: ht75xx-1.pdf, sha256: d43d4670a7758308c5a77b3047e4da561468308ac04a869be46d4d0470cbc4ae, page: 7, table: '', quote: 'IOUT Output Current VIN=5.3V 70 100', fields: [iout_max]}
+  - {doc: ht75xx-1.pdf, sha256: d43d4670a7758308c5a77b3047e4da561468308ac04a869be46d4d0470cbc4ae, page: 4, table: 'Maximum Junction Temperature', quote: '150°C', fields: [tj_max]}
+  - {doc: ht75xx-1.pdf, sha256: d43d4670a7758308c5a77b3047e4da561468308ac04a869be46d4d0470cbc4ae, page: 4, table: 'Thermal Information', quote: 'SOT89 200', fields: [theta_ja]}
+
+loads:
+- mpn: ESP32-S3-WROOM-1
+  match: ESP32-S3-WROOM-1
+  verified: true
+  supply: ^3V3$
+  i_supply: 0.5
+  peak: true
+  source: Espressif ESP32-S3-WROOM-1 datasheet, Recommended Operating Conditions
+  cite:
+  - {doc: esp32s3wroom1.pdf, sha256: 27d71971da07c280c6068d08c74720d1a25b8f20cf8494dc1765bdd28d40d435, page: 27, table: '', quote: 'IV DD Current delivered by external power supply 0.5 — — A', fields: [i_supply]}
+- mpn: ESP32-C3-WROOM-02
+  match: ESP32-C3-WROOM-02
+  verified: true
+  supply: ^3V3$
+  i_supply: 0.5
+  peak: true
+  source: Espressif ESP32-C3-WROOM-02 datasheet, Recommended Operating Conditions
+  cite:
+  - {doc: esp32c3wroom02.pdf, sha256: 622db737a711a75e89185aed850f3854c77d515c32ddf0ba9886653663cfdabe, page: 21, table: '', quote: 'IV DD Current delivered by external power supply 0.5 — — A', fields: [i_supply]}
+- mpn: ESP32-C6-MINI-1
+  match: ESP32-C6-MINI-1
+  verified: true
+  supply: ^3V3$
+  i_supply: 0.5
+  peak: true
+  source: Espressif ESP32-C6-MINI-1 datasheet, Recommended Operating Conditions
+  cite:
+  - {doc: esp32c6mini1.pdf, sha256: 26691033f31cbebf623842c16624e61151b152533c13a850c091c8e858c510a2, page: 26, table: '', quote: 'IV DD Current delivered by external power supply 0.5 — — A', fields: [i_supply]}
+- mpn: STM32G030
+  match: ^STM32G030
+  verified: true
+  supply: ^VDD
+  i_supply: 0.0083
+  source: ST DS12991 Rev 3 (STM32G030x6/x8), Table 25 Current consumption in Run mode, 64 MHz from Flash, max at 85 C. That table is measured with all peripherals disabled, so a busy part may draw more; GPIO loads (LEDs) are summed on their own.
+  cite:
+  - {doc: stm32g030f6.pdf, sha256: bd4d70f72b2e82c5965a2b92ef3b9c96ad48c0ecdf195cf900d14cd47bff09f5, page: 44, table: 'Table 25', quote: '64 MHz Flash memory 5.7 5.9 8.0 8.3', fields: [i_supply]}
+- mpn: STM32F103
+  match: ^STM32F103
+  verified: true
+  supply: ^VDD
+  i_supply: 0.0503
+  source: ST DS5319 Rev 18 (STM32F103x8/xB), Table 13 Maximum current consumption in Run mode from Flash, 72 MHz, all peripherals enabled, TA 105 C.
+  cite:
+  - {doc: stm32f103c8.pdf, sha256: 0596dd57693c93d214c9cb69186429883c853bad8650926def57c1ed3cdf2e9f, page: 41, table: 'Table 13', quote: '72 MHz 50.0 50.3', fields: [i_supply]}
+- mpn: SHT4x
+  match: ^SHT4[0135]-
+  verified: true
+  supply: ^VDD$
+  i_supply: 0.1
+  peak: true
+  source: Sensirion SHT4x datasheet Version 7.3 (June 2026), Electrical Specifications, supply current with the 200 mW heater on (max 100 mA). It draws this only while firmware runs the heater; measuring it takes 500 uA max.
+  cite:
+  - {doc: sht4x.pdf, sha256: 8db4a43f17149b76811cfb504caaeca4ef844ddc710cb9b45905c51c7ddfe3c2, page: 9, table: '', quote: 'Nomin. heater “200 mW” - 60 100 mA', fields: [i_supply]}
+
+gpio:
+- mpn: RP2040
+  match: ^RP2040$
+  verified: true
+  pins: ^(GPIO|QSPI)
+  supply: ^IOVDD
+  total_max: 0.05
+  source: RP2040 Datasheet (build 2024-10), 5.5.3 Pin Specifications, Table 625
+  cite:
+  - {doc: rp2040.pdf, sha256: be56fbb75ba0ae9e26558a73c93ac3e75c2ad4e6878d3b6703de2a76d886ea8c, page: 617, table: '', quote: 'IIOVDD_MAX 50 mA Sum of all current', fields: [total_max]}
+- mpn: ATmega328PB
+  match: ATmega328PB
+  verified: true
+  pins: ^P[BCDE]\d
+  supply: ^VCC
+  pin_max: 0.04
+  total_max: 0.1
+  source: Microchip DS40001906 (ATmega328PB), 33.1 Absolute Maximum Ratings and 33.2 DC Characteristics notes 3 and 4
+  cite:
+  - {doc: atmega328pb.pdf, sha256: 3fecad6c2b7954a10b0df4d3a096354599bff2e4aaad766b616f2340d6e998ca, page: 350, table: '', quote: 'DC Current per I/O Pin 40.0mA', fields: [pin_max]}
+  - {doc: atmega328pb.pdf, sha256: 3fecad6c2b7954a10b0df4d3a096354599bff2e4aaad766b616f2340d6e998ca, page: 350, table: '', quote: 'DC Current VCC and GND Pins 100.0mA', fields: [total_max]}
+
+converters:
+- mpn: LM5158
+  match: ^LM5158(?!1)
+  verified: true
+  kind: boost
+  fb: ^FB$
+  vref: 1.0
+  uv_pct: 90
+  ilim_min: 3.26
+  hiccup_cycles: 64
+  source: TI SNVSBZ7 (LM5158x), 7.5 Electrical Characteristics
+  cite:
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'ILIM Internal MOSFET current limit LM5158 3.26 3.75 4.24 A', fields: [ilim_min]}
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'VREF FB reference 0.99 1 1.01 V', fields: [vref]}
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'VUVTH Undervoltage threshold FB falling (reference to VREF) 87% 90% 93%', fields: [uv_pct]}
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'Hiccup enable cycles 64 Cycles', fields: [hiccup_cycles]}
+- mpn: LM51581
+  match: ^LM51581
+  verified: true
+  kind: boost
+  fb: ^FB$
+  vref: 1.0
+  uv_pct: 90
+  ilim_min: 1.63
+  hiccup_cycles: 64
+  source: TI SNVSBZ7 (LM5158x), 7.5 Electrical Characteristics
+  cite:
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'Internal MOSFET current limit LM51581 1.63 1.875 2.12 A', fields: [ilim_min]}
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'VREF FB reference 0.99 1 1.01 V', fields: [vref]}
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'VUVTH Undervoltage threshold FB falling (reference to VREF) 87% 90% 93%', fields: [uv_pct]}
+  - {doc: lm5158.pdf, sha256: 7b9f95c93b3552ce2319676102e94d5f83863107dde2ae57eb91d2b86847c39f, page: 8, table: '', quote: 'Hiccup enable cycles 64 Cycles', fields: [hiccup_cycles]}

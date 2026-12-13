@@ -10,6 +10,8 @@ MECH-05, a declared mated pair (constraints.json "mating_pairs"):
  - mate_family_mismatch: the two footprints are known families that do not
    plug into each other, or their pad patterns do not overlay.
  - mate_pair_unresolved: a declared ref, or the mate board, is not there.
+ - mate_row_spacing: both are 2-row connectors at one pitch whose rows are
+   a different distance apart (#1124).
  - mate_mirrored: a pair with a connector on B.Cu whose pins meet the wrong
    nets, and would all meet their own nets mirrored (the other mount): a
    bottom-side connector mirrored against its mate (#474; 5 of 18 bring-up
@@ -23,7 +25,21 @@ standard_headers, a mate whose pinout is a standard):
    below, whose pad pattern seen from above is the mirror of the mate's: a
    footprint numbered for F.Cu (PinHeader_2x20) flipped to the back. No
    rotation mates it; the odd and even rows swap (digits v1 J1). A connector
-   in a declared pair is left to the pair rules.
+   in a declared pair is left to the pair rules. Each header judged is in the
+   standard_headers fact (a run that judged one is not nothing_to_judge,
+   #893); one whose pins 1-3 aren't the two-row pattern is named in
+   not_judged.
+
+MECH-05, a mate stated without its board (mating_pairs "mate_standard",
+connector_pinmap.yaml mate_standards or a family name, #1124):
+ - mate_gender_mismatch: the connector's family and the stated mate have the
+   same gender (a socket where the mating side is a socket too).
+ - mate_row_spacing: a 2-row connector whose rows are not the stated mate's
+   row_pitch_mm apart (an edge connector footprint with 2.54 mm rows where
+   the edge socket's are 5.08, zxdiag v1.0 Z101).
+ - mate_family_mismatch: its pin pitch is not the mate's pitch_mm.
+Each one judged is in the stated_mates fact; a connector no family knows the
+gender of, or whose pads are not straight rows, is named in not_judged.
 
 MECH-06, on this board alone:
  - mate_unkeyed_rail_swap: two connectors with the same footprint in an
@@ -57,6 +73,8 @@ constraints.json "mating_pairs" entries:
    "mount": "stack",            # stack | flip | cable (default stack)
    "rotation": 0,               # mate board turn, degrees CCW, top view
    "net_map": {"+3V3": "VDD"}}  # this board's net -> the mate's name for it
+  {"ref": "Z101", "mate_standard": "zx-spectrum-edge"}  # mate with no board:
+                                # a mate_standards row or a family name
 Nets are compared by their last path segment, case-insensitive, so "/SWDIO"
 on one board meets "SWDIO" on the other. Pads with no net, or an
 "unconnected-" net, on either side are not compared.
@@ -103,7 +121,8 @@ def load_table(path=TABLE) -> dict:
     socks = [{**f, "re": re.compile(f["match"], re.I)}
              for f in doc.get("ffc_sockets") or []]
     return {"tol": float((doc.get("defaults") or {}).get("overlay_tol_mm", 0.2)),
-            "families": fams, "standards": stds, "ffc_sockets": socks}
+            "families": fams, "standards": stds, "ffc_sockets": socks,
+            "mate_standards": list(doc.get("mate_standards") or [])}
 
 
 def family(fpid: str, table: dict) -> dict | None:
@@ -181,6 +200,129 @@ def meetings(a_fp, b_fp, mount, rotation, tol):
     return pairs
 
 
+def _clusters(vals, tol):
+    out: list[list[float]] = []
+    for v in sorted(vals):
+        if out and v - out[-1][-1] <= tol:
+            out[-1].append(v)
+        else:
+            out.append([v])
+    return [sum(c) / len(c) for c in out]
+
+
+def row_geometry(fp, tol: float = 0.1) -> dict | None:
+    """{rows, row_pitch, pitch} of a connector's numbered pads in its own
+    frame: 1 or 2 straight rows (row_pitch None for one). None for any other
+    pattern, or fewer than 2 pads."""
+    pts = {(round(p.local[0], 3), round(p.local[1], 3))
+           for p in fp.pads if p.number}
+    if len(pts) < 2:
+        return None
+    xs = _clusters([x for x, _ in pts], tol)
+    ys = _clusters([y for _, y in pts], tol)
+    for across, along in ((xs, ys), (ys, xs)):
+        if len(across) <= 2 and len(along) >= 2 and \
+                len(across) * len(along) >= len(pts):
+            steps = sorted(b - a for a, b in zip(along, along[1:]))
+            return {"rows": len(across),
+                    "row_pitch": (round(across[1] - across[0], 3)
+                                  if len(across) == 2 else None),
+                    "pitch": round(steps[0], 3)}
+    return None
+
+
+def stated_mate(name: str, table: dict) -> dict | None:
+    """The mate_standards row, or the family, a pair's mate_standard names."""
+    for row in table["mate_standards"]:
+        if row["name"] == name:
+            return {**row, "family": False}
+    for f in table["families"]:
+        if f["name"] == name:
+            return {**f, "family": True,
+                    "pitch_mm": f.get("row_pitch_mm"),
+                    "row_pitch_mm": None}
+    return None
+
+
+def stated_violations(model, pairs: list, table: dict
+                      ) -> tuple[list[dict], list[dict], list[str]]:
+    """MECH-05 against a mate named by mate_standard (no mate board, #1124):
+    gender, pin pitch and row spacing. (violations, facts, not judged)."""
+    out, facts, left = [], [], []
+    tol = table["tol"]
+    for pair in pairs:
+        ref, name = pair["ref"], pair["mate_standard"]
+        std = stated_mate(name, table)
+        if std is None:
+            raise checklib.CheckError(
+                f"mating_pairs {ref}: mate_standard {name!r} is not a "
+                "mate_standards row or family in connector_pinmap.yaml")
+        fp = model.footprints.get(ref)
+        if fp is None:
+            out.append(checklib.violation(
+                "mate_pins", "error", None, None, None, [ref],
+                f"declared mate {ref} -> {name}: {ref} is not on this board",
+                SCRIPT, kind="mate_pair_unresolved", connector=ref,
+                mate=name))
+            continue
+        fam = family(fp.fpid, table)
+        geo = row_geometry(fp)
+        short = fp.fpid.split(":")[-1]
+        where = fp.center_abs()
+        fact = {"ref": ref, "mate_standard": name,
+                "family": fam["name"] if fam else None,
+                "geometry": geo, "judged": []}
+        g_a, g_b = (fam or {}).get("gender"), std.get("gender")
+        if g_a and g_b:
+            fact["judged"].append("gender")
+            if g_a == g_b and name not in (fam.get("mates") or []):
+                out.append(checklib.violation(
+                    "mate_pins", "error", where, None, None, [ref],
+                    f"{ref} ({short}) is {g_a}, and so is the {name} it is "
+                    f"stated to mate with: a {g_a} part cannot take a "
+                    f"{g_b} one. Use the other gender",
+                    SCRIPT, kind="mate_gender_mismatch", connector=ref,
+                    mate=name, gender=g_a, mate_gender=g_b))
+        elif not g_a:
+            left.append(f"{ref} ({short}): no connector family gives its "
+                        f"gender, so it was not judged against {name}")
+        if geo is None:
+            if std.get("pitch_mm") or std.get("row_pitch_mm"):
+                left.append(f"{ref} ({short}): its pads are not one or two "
+                            f"straight rows, so pitch and row spacing were "
+                            f"not judged against {name}")
+        else:
+            pitch = std.get("pitch_mm")
+            if pitch:
+                fact["judged"].append("pitch")
+                if abs(geo["pitch"] - float(pitch)) > tol:
+                    out.append(checklib.violation(
+                        "mate_pins", "error", where, None, None, [ref],
+                        f"{ref} ({short}) has its pins {geo['pitch']:g} mm "
+                        f"apart, and {name} {float(pitch):g} mm",
+                        SCRIPT, kind="mate_family_mismatch", connector=ref,
+                        mate=name, pitch_mm=geo["pitch"],
+                        mate_pitch_mm=float(pitch)))
+            want = std.get("row_pitch_mm")
+            want = [float(w) for w in (want if isinstance(want, list)
+                                       else [want] if want else [])]
+            if want and geo["rows"] == 2:
+                fact["judged"].append("row_spacing")
+                if all(abs(geo["row_pitch"] - w) > tol for w in want):
+                    ok = " or ".join(f"{w:g}" for w in want)
+                    src = f" ({std['source']})" if std.get("source") else ""
+                    out.append(checklib.violation(
+                        "mate_pins", "error", where, None, None, [ref],
+                        f"{ref} ({short}) has its two rows "
+                        f"{geo['row_pitch']:g} mm apart; {name} needs {ok} mm"
+                        f"{src}, so it cannot go in",
+                        SCRIPT, kind="mate_row_spacing", connector=ref,
+                        mate=name, row_pitch_mm=geo["row_pitch"],
+                        mate_row_pitch_mm=want))
+        facts.append(fact)
+    return out, facts, left
+
+
 def _resolve_mate(pair: dict, pcb: Path, cons_dir: Path | None, model,
                   cache: dict):
     rel = pair.get("mate_pcb")
@@ -247,6 +389,22 @@ def pair_violations(model, pcb: Path, pairs: list, cons_dir: Path | None,
             met = meetings(a_fp, b_fp, mount, float(pair.get("rotation", 0)),
                            table["tol"])
             fam_bad = fa and fb and fb["name"] not in (fa.get("mates") or [])
+        if met is None and not fam_bad and mount != "cable":
+            ga, gb = row_geometry(a_fp), row_geometry(b_fp)
+            if ga and gb and ga["rows"] == gb["rows"] == 2 \
+                    and abs(ga["pitch"] - gb["pitch"]) <= table["tol"] \
+                    and abs(ga["row_pitch"] - gb["row_pitch"]) > table["tol"]:
+                out.append(checklib.violation(
+                    "mate_pins", "error", a_fp.center_abs(), None, None,
+                    [ref],
+                    f"{ref} ({a_fp.fpid.split(':')[-1]}) has its two rows "
+                    f"{ga['row_pitch']:g} mm apart and {mref} "
+                    f"({b_fp.fpid.split(':')[-1]}) on {mpath.name} "
+                    f"{gb['row_pitch']:g} mm: they cannot mate",
+                    SCRIPT, kind="mate_row_spacing", connector=ref,
+                    mate=mref, row_pitch_mm=ga["row_pitch"],
+                    mate_row_pitch_mm=[gb["row_pitch"]]))
+                continue
         if met is None or fam_bad:
             why = (f"{fa['name']} does not plug into {fb['name']}" if fam_bad
                    else f"pad patterns do not line up ({mount} mount)")
@@ -353,7 +511,14 @@ def standard_match(pads, std: dict) -> dict | None:
     return hits
 
 
-def standard_violations(model, table: dict, declared: set) -> list[dict]:
+def standard_violations(model, table: dict, declared: set,
+                        judged: list | None = None,
+                        left: list | None = None) -> list[dict]:
+    """Back-side headers that match a standard and face down mirrored.
+
+    judged gets each header whose handedness was read (pass or fail), so
+    a run that checked one is not nothing_to_judge (#893); left gets each
+    match whose handedness couldn't be read."""
     out = []
     for fp in sorted(model.footprints.values(), key=lambda f: f.ref):
         if fp.side != "back" or fp.ref in declared:
@@ -364,7 +529,17 @@ def standard_violations(model, table: dict, declared: set) -> list[dict]:
             if hits is None:
                 continue
             h = handedness(pads, float(std["pitch_mm"]), table["tol"])
-            if h is None or h == std["face_up_handedness"]:
+            if h is None:
+                if left is not None:
+                    left.append(
+                        f"{fp.ref} ({fp.fpid.split(':')[-1]}) on B.Cu matches "
+                        f"a {std['title']}'s supply pins but its pins 1-3 "
+                        "aren't its two-row pattern, so whether it is "
+                        "mirrored was not judged")
+                break
+            if judged is not None:
+                judged.append(fp.ref)
+            if h == std["face_up_handedness"]:
                 break
             # rows swap: pin 2k-1 meets the mate's pin 2k and back
             nets = {p[0]: p[1] for p in pads}
@@ -423,14 +598,16 @@ def unkeyed_violations(model, table: dict) -> list[dict]:
 CONNECTOR_REF_RE = re.compile(r"^(J|P|CN|CON|X)\d")
 
 
-def identical_connectors(model, table: dict) -> tuple[int, list[str]]:
+def identical_connectors(model, table: dict) -> tuple[list[str], list[str]]:
     """(identical unkeyed connector groups the rail-swap rule judges, the
-    same-footprint connectors it can't: no family says if they are keyed)."""
+    same-footprint connectors it can't: no family says if they are keyed).
+    The judged groups go in the report, so a run that judged only them
+    shows its evidence (#1285 follow-up: it read as "judged nothing")."""
     groups: dict[str, list] = {}
     for fp in sorted(model.footprints.values(), key=lambda f: f.ref):
         if CONNECTOR_REF_RE.match(fp.ref):
             groups.setdefault(fp.fpid, []).append(fp.ref)
-    judged, left = 0, []
+    judged, left = [], []
     for fpid, refs in groups.items():
         if len(refs) < 2:
             continue
@@ -440,7 +617,7 @@ def identical_connectors(model, table: dict) -> tuple[int, list[str]]:
                         "connector family knows this footprint, so a plug in "
                         "the wrong one was not judged")
         elif not fam.get("keyed", True):
-            judged += 1
+            judged.append(f"{', '.join(refs)} ({fpid.split(':')[-1]})")
     return judged, left
 
 
@@ -460,33 +637,44 @@ def run(argv=None):
         if args.constraints else {}
     pairs = cons.get("mating_pairs") or []
     if not isinstance(pairs, list) or not all(
-            isinstance(p, dict) and p.get("ref") and p.get("mate_ref")
+            isinstance(p, dict) and p.get("ref")
+            and bool(p.get("mate_ref")) != bool(p.get("mate_standard"))
             for p in pairs):
         raise checklib.CheckError(
-            "constraints mating_pairs must be a list of {ref, mate_ref, ...}")
+            "constraints mating_pairs must be a list of {ref, mate_ref, ...} "
+            "or {ref, mate_standard}")
+    stated = [p for p in pairs if p.get("mate_standard")]
+    pairs = [p for p in pairs if p.get("mate_ref")]
     table = load_table()
     model = placelib.PlaceModel(pcb)
     cons_dir = Path(args.constraints).parent if args.constraints else None
     cables: list = []
     violations, facts = pair_violations(model, pcb, pairs, cons_dir, table,
                                         cables)
+    found, stated_facts, stated_left = stated_violations(model, stated, table)
+    violations += found
     if args.wireviz:
         Path(args.wireviz).write_text(
             yaml.safe_dump(cablelib.wireviz(cables), sort_keys=False),
             encoding="utf-8")
+    judged: list = []
+    unread: list = []
     violations += standard_violations(
-        model, table, {p.get("ref") for p in pairs})
+        model, table, {p.get("ref") for p in pairs + stated}, judged, unread)
     violations += unkeyed_violations(model, table)
     for v in violations:
         v["check"] = "mate_pins"
     groups, left = identical_connectors(model, table)
     left += [f"{f['ref']} <-> {f['mate_ref']}: no pin has a net on both sides"
-             for f in facts if not f["compared"]]
-    compared = any(f["compared"] for f in facts)
+             for f in facts if not f["compared"]] + unread + stated_left
+    compared = any(f["compared"] for f in facts) or any(
+        f["judged"] for f in stated_facts)
     return checklib.report(
-        SCRIPT, str(pcb), violations, pairs=facts, not_judged=left,
-        nothing_to_judge=None if compared or groups else
-        "no mating_pairs compared and no identical unkeyed connectors"), args.out
+        SCRIPT, str(pcb), violations, pairs=facts, stated_mates=stated_facts,
+        standard_headers=judged, unkeyed_groups=groups, not_judged=left,
+        nothing_to_judge=None if compared or groups or judged else
+        "no mating_pairs compared, no identical unkeyed connectors and no "
+        "standard header on B.Cu"), args.out
 
 
 def main(argv=None) -> int:

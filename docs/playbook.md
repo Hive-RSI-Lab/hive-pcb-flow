@@ -114,6 +114,16 @@ P4 Schematic -[G:erc + review][H2]- P5 Board Setup - P6 Placement
 -[H5: pay]
 ```
 
+P3 starts every part the same way: find it with `scripts/parts_search.py`
+(`--query`, `--kind`, or `--category` with `--attr`; it asks JLC's parts list
+directly and returns LCSC codes with stock and price), then pull its symbol
+(the pins every later step reads), footprint and 3D model with
+`scripts/lib_pull.py --lcsc Cxxxx`.
+A part parts_search can't find doesn't exist for this board (agents/part-sourcer.md);
+a schematic step that says the pin tables don't exist means lib_pull hasn't run.
+Don't scrape LCSC, JLC or EasyEDA web pages for parts: from a sandbox they
+return empty shells or 403, and the run ends up asking the person for codes.
+
 The phases are where a run usually is, in the order that usually works; H1-H4
 are reports, H5 (pay) is the person's. `[G:...]` are the checks worth running
 before moving on - run them when they can run, and before release they must
@@ -154,6 +164,25 @@ weighed like any other report:
   regulator, cap or known power IC with an empty row fails verify as `rating_no_attributes`:
   verify reads the row and never fetches, so the same board gets the same
   answer offline and on any machine.
+- `scripts/rating_fill.py --parts <ws>/parts [--mpn X] [--write] [--fetch]`: fills
+  a two-pin passive record's `pin_ratings` (voltage across its ends, power,
+  current) and `operating_temp_c` from its own datasheet PDF, each row
+  citing the page and table it came from. Readers: Yageo RC chip
+  resistors (sqrt(P x R) capped at the max working voltage), Murata GRM
+  and Samsung CL MLCCs (checked against the part number's voltage code),
+  Murata BLM beads (current and temperature only: a bead's datasheet gives
+  no voltage, so it stays unrated), JST PH headers (the one multi-pin
+  record filled: voltage between neighbouring contacts, current on every
+  contact, mounting pads left out). A figure that disagrees with the part
+  number or the record's abs_max is reported, not written; rows written by
+  hand are kept, and a rerun changes nothing. Without `--write` it only
+  reports. `--fetch` first fetches a datasheet the board lacks (the
+  record's or parts.json's URL, through datasheet_extract's fetcher, paced
+  per host with 429/503 backoff), saves it as parts/datasheets/<file
+  name>.pdf with an index.json entry, and cites the URL; a suspect PDF is
+  never read. The report marks each record rated or not_judged with the
+  reason, and lists under `no_record` each parts.json line with no record
+  to fill. Then rerun check_ratings: the filled parts leave rating_unrated.
 - `scripts/sim_board.py --workspace <ws>`: ngspice on the board's own
   netlist, no testbench to write. Rails are sources, ICs open, every R, C,
   L, diode, LED, zener and recognised BJT/MOSFET in place (a dual, e.g.
@@ -168,7 +197,19 @@ weighed like any other report:
   fact it could not decide (a Vref not verified, a Vgs rating not known).
   Each known unknown gets a datasheet answer or a stated margin in the
   review; pin what you learn with `--vref`/`--rail` or in
-  `reference/regulator_vref.yaml`.
+  `reference/regulator_vref.yaml`. An IC whose I/O runs from its own
+  regulator rather than its highest supply (a USB-PD sink's VDDD) gets a
+  row in `reference/io_supply.yaml` or `io_supply` in constraints, or the
+  io scenarios drive its pins at VBUS.
+- `scripts/sim_blocks.py --workspace <ws>`: one bench per functional
+  block, read from the netlist: regulators (start-up, load step, loop
+  phase margin), op-amp stages and filters (gain, bandwidth, noise),
+  clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. Worst
+  case or Monte Carlo over tolerance and temperature, all in parallel, in
+  seconds. A vendor model is used where `reference/spice_models.yaml` has
+  one, and its absence is said. `reports/sim_blocks.json` gives each
+  block's margins; a failed bound is a finding, never a veto (exit 0).
+  The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
   against a USB PD source (`lib/pdsource.py`: slewed steps behind a cable,
   a source that cannot sink, a hard reset). Same netlist model as
@@ -201,10 +242,23 @@ weighed like any other report:
   capacitance at its DC (`lib/mlcc.py`: the part's curve from
   `reference/mlcc_dcbias.yaml` by MPN, else a generic class-II curve,
   typical and low) and each rail's total, against a regulator's Cout floor.
-  sim_board's DC-bias warning carries the same numbers.
-- `scripts/eng_calc.py <divider|fb|rc|led|i2c|crystal|ldo|holdup|rpower>`:
+  sim_board's DC-bias warning carries the same numbers. A parts.json row
+  with no `refdes` reaches every part whose netlist MPN field is the same
+  part (case, spaces, dashes and dots aside); a refdes row wins, and a row
+  matching no part is listed under known_unknowns.
+- `scripts/eng_calc.py <divider|fb|rc|led|i2c|crystal|ldo|holdup|rpower|copper|trace>`:
   the same formulas (`lib/engcalc.py`) for a margin a review writes down,
   so the number cites a command anyone can re-run.
+- Sizing for the P8 checks: `eng_calc copper --power W [--dt C]
+  [--layers 2|4] [--area mm2] [--bottom mm2] [--vias N --fp mm2
+  [--drill mm] [--board mm]]` calls check_thermal's own theta-JA curve and
+  via network (the area a rise needs, the theta of an area, or the vias a
+  2-layer board needs once the pour saturates; the back pour must cover
+  the pad hull `--fp` for the vias to count), and `eng_calc trace
+  --current A [--dt C] [--oz N | --cu mm]` check_current's IPC-2152 width
+  and the vias a layer change needs, so the architect's figure is the one
+  the layout is judged by (copper-model parts in still air; a rating,
+  datasheet theta, slug or heatsink entry replaces it).
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the
@@ -237,8 +291,9 @@ recorded at `fab/attestation.json`) and `state.py resume` reports the derived
 (`scripts/lib/ledgerlib.py`): every fact the design relies on - per BOM code
 its stock, part match and lifecycle at JLC; per part its pin ratings, pinout
 and footprint - as verified (source and date), failed, or unknown, and a rating
-whose number came from the distributor or a package table, with no datasheet
-read, as listed (`rated_from` says which). The checks
+whose number came from the distributor, a capacitor's part-number voltage code
+or Value field, a diode's part-number family (`reference/diode_vr.yaml`), or a
+package table, with no datasheet read, as listed (`rated_from` says which). The checks
 write it as they run (`stock_check.py` and `bom_cpl.py`'s live run,
 `check_ratings.py` in verify, `cpl_verify.py` in dfm); a check that cannot
 tell records unknown, never a pass. `ledger.py report --workspace <ws>` lists
@@ -246,12 +301,23 @@ the gaps; `ledger.py set ... --source` records one you checked yourself (`--forc
 over a suspect datasheet). Facts about a part that left the board
 (swapped or removed refdes or LCSC code) show as `orphaned` in the report and
 in `attest build`, never count as evidence; `ledger.py prune --workspace <ws>`
-lists them, `--apply` deletes them.
+lists them, `--apply` deletes them. So do a check's rating, pinout or footprint
+facts about a ref the board no longer buys (a DNP, board_feature or
+customer_supplied line, or a hole, test point or fiducial), and every ledger
+write drops those itself, naming them once on stderr; a fact set by hand is
+kept, only ignored (#791).
 Release refuses while any fact is failed or unknown. A listed fact passes and
 `attest` names it, with a `rating_no_datasheet_read` warning saying how to read
 the datasheet. Where a part has both, a listing that differs from the datasheet
 by over 10 % gets a `rating_listing_disagrees` warning that says which number the
-check used; `listing_survey.py <boards>` measures the rate by part class. Stock older than 72 h reads unknown, so re-run `stock_check.py --workspace <ws>` before the order.
+check used; `listing_survey.py <boards> [--corpus DIR] [--sample FILE]` measures the rate by
+part class. A connector's listed voltage is often its dielectric withstand (1000 V AC), not its
+rating (250 V), and LCSC sometimes serves another maker's PDF: read the rating row on the part's own sheet. Stock older than 72 h reads unknown, so re-run `stock_check.py --workspace <ws>` before the order.
+On a rail a unidirectional TVS holds (or a constraints `voltages` entry gives a `clamp_v`),
+`check_ratings` judges each part at the TVS's breakdown max and at its clamping voltage, not at
+the rail's nominal, and warns `rating_over_clamp` for a part the surge can break: pick a TVS whose
+clamp sits under every part's abs-max on the rail, or parts rated for it. A capacitor within 15%
+of the clamp, at the clamp level only, is info: its own surge margin covers it.
 
 ## Works first time, watches itself, brought up unattended
 
@@ -376,6 +442,24 @@ JLCPCB and what it cost to design. It never gates anything, but a full run is
 NOT done until the guide exists: a build failure is reported at H5 with the
 .tex path, never skipped silently. It sits beside the design doc.
 
+## Run close - every board leaves the tools better (upkeep)
+
+After the first pass builds the tools, each board that gets designed
+improves them. So the last step of every run, before the order, is upkeep
+(`reference/upkeep.md`): fix or generalise a tool this board used, build the one you wished you had or file it
+(`gap: ...` issue on hive-pcb-flow), and write the lesson in LEARNINGS.
+`scripts/upkeep.py draft --workspace <ws>` starts the record
+(`log/upkeep.json`); `scripts/upkeep.py check --workspace <ws>` is the
+run-closing check and exits 1 until the record names a tool improved or
+wished for, each with a PR or issue that exists, and a LEARNINGS heading this
+run added. A full run is not done while it fails; the partial-run verbs
+(a single fix, check or report) are exempt, and nothing yet stops a run
+from ordering without it: the agent runs the check. A new or reshaped tool names its general parent and
+shows in `eng/CAPABILITIES.md` (`bin/pcb-flow capmap --write`;
+`agents/tool-reviewer.md` has the rules). Across boards, `agents/gap-miner.md`
+ranks what is still missing and `agents/requestion.md` questions a tool that
+exists.
+
 ## Human checkpoint presentation format
 
 Digest + artifact, never raw logs. Message shape:
@@ -409,6 +493,9 @@ already yours. Either way, every spawn's brief contains exactly:
    <ws>` and paste its `prompt_block` here - deterministic knowledge
    retrieval keyed by the P2 block list + P3 packages (empty = omit); the
    workspace's VERIFIED research records ride along, drafts never do.
+   P3 starts while P2 research is open: save its select with `--out`, and
+   at the P2 join (every P2 task closed, coverage re-run) `--select --since
+   <that file> --phase P2` names the new, changed and dropped records.
    For a researcher spawn: paste the task's brief (`research.py open` /
    `research.py brief`); design and fixer agents get no web tools, ever.
 4. Termination: "return the output contract; do not start other phases'
@@ -417,26 +504,46 @@ already yours. Either way, every spawn's brief contains exactly:
 Reviewers (`schematic-reviewer`, `verify-reviewer`) get FRESH context -
 never reuse a generator/router conversation for its own review.
 
-Spawn tiers (T6-measured; escalate one tier when a role must overrule its
-inputs, never silently downgrade):
-| fable/max | router (novel board; proven-chain re-run: sonnet/medium), learner (owner-present teaching) |
-| fable/high | architect, placement, schematic-reviewer, verify-reviewer, domain-reviewer (first spin, one per domain), doubter (a board's own questions, a check for each), requirements-analyst, researcher (coverage-gap research; the ONLY role with web tools, allowlisted, acquisitions through research.py fetch) |
-| fable/medium | schematic-block (thin root-stitch: sonnet/high) |
-| opus/high | research-interface-spec, research-power-architect, sim-analyst, fixer (copper/route), research-second-reader (fresh context; refutes or verifies a task's records), checklist-verifier (fresh context; rules a blinded checklist packet with planted faults, `checklist_verify.py`) |
+Wall time (D6): never block on one agent while another chain could move.
+While any background work is open (P2 research tasks, P3-exit researchers),
+spawn every other agent in the BACKGROUND too, and act on each as it
+returns: a researcher's return spawns its second reader at once, a second
+reader's REVISE goes straight back to its researcher, a part-sourcer's
+return spawns the datasheet-extractors. A foreground part-sourcer or
+librarian holds every research hand-off behind it (measured on a usbc_ldo
+run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
+`set-phase`) rides in the SAME message as the next spawns, never alone
+before them, one Bash call per phase's batch.
+
+Spawn tiers (the default per role; escalate one tier when a role must
+overrule its inputs, never silently downgrade):
+| opus/max | router (novel board; proven-chain re-run: sonnet/medium), learner (owner-present teaching) |
+| opus/xhigh | architect, placement, schematic-reviewer, verify-reviewer, domain-reviewer (first spin, one per domain), doubter (a board's own questions, a check for each), requirements-analyst, researcher (coverage-gap research; the ONLY role with web tools, allowlisted, acquisitions through research.py fetch) |
+| opus/high | schematic-block (thin root-stitch: sonnet/high), research-interface-spec, research-power-architect, sim-analyst, fixer (copper/route), research-second-reader (fresh context; refutes or verifies a task's records), checklist-verifier (fresh context; rules a blinded checklist packet with planted faults, `checklist_verify.py`) |
 | sonnet/high | research-component-scout, research-reference-design, part-sourcer, datasheet-extractor, coverage-mapper (schema-forced record->slot edges at P2/P3 exit), board-guide (owner PDF at P9 close) |
 | sonnet/medium | librarian, fixer (silk/sch/parts/fab), placement (backward-edge re-spawn) |
 | inline-default | board-setup, ordering, dfm (spawn = exception path) |
 
-The tiers name Claude models because that's what upstream measured. A helper
+The tiers name Claude models because that's what upstream measured; the
+opus/max and opus/xhigh rows and schematic-block were measured on Fable and
+hold that tier's Opus substitution, not an Opus measurement. A helper
 runs on whatever model the Hive routes it to, or your harness lets you pick,
 so read a tier as how much reasoning the role needs: ask for that model when
 you can choose, and record what it actually ran on with `state.py spawn
 --model`.
 
+Fable is your call per spawn, not a tier. Give a spawn Fable when you judge
+it needs it (for example, an Opus attempt at the same step on this board fell
+short, or it is the board's hardest call) and say why in the ledger:
+`state.py spawn --role .. --model fable --phase .. --note "why"`. Fable one
+effort step below a row's Opus effort counts as that row (fable/high for an
+opus/xhigh role). No role requires Fable and none forbids it. Its input and
+output rates are 2.5x Opus's (reference/model_prices.yaml): Fable given to
+every reviewer by habit spends a large share of a run's usage there.
+
 Model availability: if a tier's model is unavailable to the session, substitute
-the nearest available model one effort step UP (fable/max -> opus/max,
-fable/high -> opus/xhigh, fable/medium -> opus/high) and record the
-substitution in the spawn ledger. Never silently drop to a weaker tier.
+the nearest available model one effort step UP and record the substitution in
+the spawn ledger. Never silently drop to a weaker tier.
 
 ## Known limits (be honest about these)
 
@@ -467,7 +574,11 @@ substitution in the spawn ledger. Never silently drop to a weaker tier.
   no track or via touches them - an unrouted board, or pads not yet routed.
   A rewire or net rename on ROUTED pads it refuses (dry-run exit 1,
   `plan.unsupported[].routed_pads`): that is a schematic + re-route job, not
-  surgery. Its region scan for added parts is front-side only.
+  surgery. Its region scan for added parts is front-side only. A part whose
+  footprint was wrong (pad numbers, pad shapes) is re-padded in place with
+  `part_repair.py` (`swap_fp` from the fixed library, or `renumber`): it rips
+  the copper round the part, re-routes the nets and keeps it only if no net
+  gains an island, DRC is no worse and no violation is new near the part.
 - order_quote figures are estimated:true; the JLC cart is the only real quote.
 - JLCPCB Open API: PCB ordering only - there is NO assembly/PCBA API
   (BOM/CPL ordering stays the JLC web flow), and 4-layer boards are the

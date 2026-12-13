@@ -8,7 +8,8 @@ row). This module gets that model from the EasyEDA endpoint easyeda2kicad reads
 only the shapes a placement check needs, and caches them one JSON per LCSC
 number so tests and reruns never touch the network.
 
-Cache file `<cache_dir>/<LCSC>.json`:
+Cache file `<cache_dir>/<LCSC>.json` (and `<LCSC>.none` for a part EasyEDA
+answered with no footprint, which an offline run reads as "no model"):
   {"lcsc", "title", "package", "origin": [x, y], "pads": [PAD~ strings],
    "silk": [package shapes on the top silk layer], "pins": [symbol P~ strings]}
 Coordinates are EasyEDA canvas units (10 mil = 0.254 mm), y pointing down,
@@ -40,8 +41,6 @@ UNIT_MM = 0.254
 # The top copper layer, and EasyEDA's multi-layer (through-hole) pads.
 PAD_LAYERS = {"1", "11"}
 TOP_SILK = "3"
-DEFAULT_CACHE = Path(os.environ.get("HWDE_EASYEDA_CACHE")
-                     or Path.home() / ".cache" / "hwde" / "easyeda")
 
 
 @dataclass
@@ -220,9 +219,11 @@ def get(lcsc: str, cache_dir: Path | None = None, fetch: bool = True,
         pace_s: float = 0.0, fetcher=None,
         errors: dict | None = None) -> Model | None:
     """The part's model from cache, else (fetch=True) from EasyEDA, cached.
-    A part the API has no footprint for returns None and is not cached, so a
-    later run asks again. A fetch that RAISES (network, 403) still returns
-    None, but when `errors` is given it records `errors[lcsc] = "<why>"`, so a
+    A part the API has no footprint for returns None; a fetching run asks
+    again, but the answer is kept as `<LCSC>.none` beside the models, so an
+    offline run (fetch=False: tests, score) knows it and only a part never
+    asked about is a miss, recorded in `errors` with the reason. A fetch
+    that RAISES (network, 403) still returns None, but when `errors` is given it records `errors[lcsc] = "<why>"`, so a
     caller can tell "could not ask" from "EasyEDA has nothing". Once a 403/429
     has latched the rate limit, an uncached part is not fetched at all: it
     returns None with the skip recorded the same way."""
@@ -230,15 +231,35 @@ def get(lcsc: str, cache_dir: Path | None = None, fetch: bool = True,
     lcsc = (lcsc or "").strip().upper()
     if not lcsc:
         return None
-    path = cache_path(lcsc, cache_dir or DEFAULT_CACHE)
+    # the shared cache as it is now, not when this module was imported: a
+    # test suite that imported it during collection read the tower's cache
+    # while CI read none (#1254)
+    shared_dir = shared_cache()
+    path = cache_path(lcsc, cache_dir or shared_dir)
     if path.is_file():
         return parse(json.loads(path.read_text(encoding="utf-8")))
-    shared = cache_path(lcsc, shared_cache())
+    shared = cache_path(lcsc, shared_dir)
     if shared != path and shared.is_file():
         cached = json.loads(shared.read_text(encoding="utf-8"))
         _keep(path, cached)  # into the board's cache, to be committed
         return parse(cached)
+    pins = pinned_caches()
+    for pin in pins:
+        if cache_path(lcsc, pin).is_file():
+            return parse(json.loads(cache_path(lcsc, pin).read_text(
+                encoding="utf-8")))
     if not fetch:
+        # offline: a part EasyEDA was asked about and had nothing for is a
+        # known "no model"; one never asked about is a miss the caller
+        # passing `errors` must not read as "no model" (a cold cache)
+        # (read, never written: an offline run adds nothing to the dir it
+        # checks, so a test or score leaves a pinned fixture as it was)
+        if none_known(lcsc, path.parent) or none_known(lcsc, shared.parent) \
+                or any(none_known(lcsc, pin) for pin in pins):
+            return None
+        if errors is not None:
+            errors[lcsc] = (f"offline (HWDE_EASYEDA_OFFLINE): {lcsc}'s model "
+                            f"is not in the cache {path.parent}")
         return None
     if _RATE_LIMITED:
         if errors is not None:
@@ -250,8 +271,9 @@ def get(lcsc: str, cache_dir: Path | None = None, fetch: bool = True,
         raw = (fetcher or _fetch_raw)(lcsc)
     except Exception as exc:  # noqa: BLE001 - reported, never "no model"
         code, why = classify(exc)
-        if code == 404:
-            return None  # EasyEDA answered: it has no such part
+        if code == 404:     # EasyEDA answered: it has no such part
+            _keep_none(lcsc, path, shared, why)
+            return None
         if code in RATE_LIMIT_CODES:
             _RATE_LIMITED = why
             print(f"easyeda: {why} at {lcsc}; skipping every further model "
@@ -261,14 +283,39 @@ def get(lcsc: str, cache_dir: Path | None = None, fetch: bool = True,
             errors[lcsc] = why
         return None
     if not raw.get("packageDetail"):
+        _keep_none(lcsc, path, shared, "no package in EasyEDA's answer")
         return None
     cached = trim(raw, lcsc)
     if not cached["pads"]:
+        _keep_none(lcsc, path, shared, "no pads in EasyEDA's footprint")
         return None
+    for d in {path.parent, shared.parent}:
+        none_path(lcsc, d).unlink(missing_ok=True)
     _keep(path, cached)
     if shared != path:
         _keep(shared, cached)
     return parse(cached)
+
+
+def none_path(lcsc: str, cache_dir: Path) -> Path:
+    """`<cache_dir>/<LCSC>.none`: EasyEDA was asked and has no model."""
+    return Path(cache_dir) / f"{lcsc.strip().upper()}.none"
+
+
+def none_known(lcsc: str, cache_dir: Path) -> bool:
+    return none_path(lcsc, cache_dir).is_file()
+
+
+def _keep_none(lcsc: str, path: Path, shared: Path, why: str) -> None:
+    """Keep EasyEDA's "no model" answer beside the models (board and shared
+    cache), so an offline run can tell it from a part never asked about."""
+    text = json.dumps({"lcsc": lcsc, "none": why}) + "\n"
+    for d in {path.parent, shared.parent}:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            none_path(lcsc, d).write_text(text, encoding="utf-8")
+        except OSError:
+            pass
 
 
 def shared_cache() -> Path:
@@ -277,6 +324,15 @@ def shared_cache() -> Path:
     cache lacks a part, and filled beside it on every fetch."""
     import env
     return env.easyeda_cache()
+
+
+def pinned_caches() -> list[Path]:
+    """Read-only model dirs, read after the board's and the shared cache and
+    never written: $HWDE_EASYEDA_PINNED (os.pathsep-separated). The test
+    suite pins tests/fixtures/easyeda_pinned here, so CI and a host with a
+    full shared cache judge the same footprints (#1254)."""
+    return [Path(d).expanduser() for d in
+            os.environ.get("HWDE_EASYEDA_PINNED", "").split(os.pathsep) if d]
 
 
 def _keep(path: Path, cached: dict) -> None:

@@ -1128,6 +1128,647 @@
    "kind": "rating_over_voltage",
    "verdict": "real",
    "reason": "real: VBUS is 21 V (constraints: PD 20 V +5%) and the HRO TYPE-C-31-M-12 drawing (2020.12.08, REV A) p.1 Note 4 rates every contact 'VOLTAGE RATING: 20V'; a 20 V PD contract runs the receptacle above its rating"
+  },
+  {
+   "gate": "verify",
+   "check": "mating",
+   "net": null,
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    105.665,
+    66.023
+   ],
+   "kind": "mating_faces_inward",
+   "verdict": "real",
+   "reason": "J4 (DIBO DB128V-5.08, 4-way screw terminal) has its wire entries facing into the board: the DB128V datasheet, the silk arrows and the 3D render agree; a board fault the new screw_terminal_side row (#951) now reads, not an hwde misreading"
+  },
+  {
+   "gate": "verify",
+   "check": "mating",
+   "net": null,
+   "refs": [
+    "C26",
+    "C50",
+    "C51",
+    "C52",
+    "C53",
+    "C54",
+    "C55",
+    "C59",
+    "C60",
+    "C61",
+    "C62",
+    "C63",
+    "C64",
+    "C65",
+    "C66",
+    "C67",
+    "C69",
+    "C70",
+    "C71",
+    "C80",
+    "J4",
+    "L2",
+    "L3",
+    "L4",
+    "R50",
+    "R51",
+    "R52",
+    "R54",
+    "R62",
+    "R63",
+    "R65",
+    "R68",
+    "SW3",
+    "U8",
+    "U9"
+   ],
+   "pos": [
+    105.665,
+    114.3013
+   ],
+   "kind": "mating_zone_blocked",
+   "verdict": "real",
+   "reason": "follows from J4's inward wire entries: the wires' path runs across the board's parts"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [],
+   "pos": [
+    77.035,
+    62.923
+   ],
+   "kind": "dfm_slot_size_preferred",
+   "verdict": "real",
+   "reason": "plated slots shorter than twice their width (JLC asks for length >= 2x width); the slots in the footprint are drawn that way"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    100.59,
+    104.048
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    100.59,
+    104.898
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    100.59,
+    105.748
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    100.59,
+    106.598
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    101.44,
+    104.048
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    101.44,
+    104.898
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    101.44,
+    105.748
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    101.44,
+    106.598
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    102.29,
+    104.048
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    102.29,
+    104.898
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    102.29,
+    105.748
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    102.29,
+    106.598
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    103.14,
+    104.048
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    103.14,
+    104.898
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    103.14,
+    105.748
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ep_paste",
+   "net": "GND",
+   "refs": [
+    "U8"
+   ],
+   "pos": [
+    103.14,
+    106.598
+   ],
+   "kind": "paste_on_via",
+   "verdict": "real",
+   "reason": "U8 pad 33's paste windows lie over the footprint's own 0.3 mm via holes, more than 0.1 mm past each rim: solder runs down the barrels (found once check_ep_paste saw a footprint's own via pads, #1198)"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "PVDD",
+   "refs": [
+    "C56",
+    "C57"
+   ],
+   "pos": [
+    93.39,
+    102.323
+   ],
+   "kind": "dfm_tombstone",
+   "verdict": "real",
+   "reason": "the PVDD pour is set to join pads solid (connect_pads yes) and touches one end of each listed 0603-or-smaller part on F.Cu, while the other end leaves on a 0.2-0.9 mm track: the pour end lags at reflow, the tombstoning setup IPC-7351 cures with a thermal relief (#328)"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "GND",
+   "refs": [
+    "C1",
+    "C10",
+    "C11",
+    "C13",
+    "C15",
+    "C16",
+    "C17",
+    "C18",
+    "C20",
+    "C21",
+    "C22",
+    "C23",
+    "C24",
+    "C26",
+    "C30",
+    "C31",
+    "C32",
+    "C33",
+    "C34",
+    "C35",
+    "C36",
+    "C37",
+    "C38",
+    "C39",
+    "C40",
+    "C42",
+    "C45",
+    "C5",
+    "C50",
+    "C61",
+    "C63",
+    "C80",
+    "C81",
+    "C83",
+    "D2",
+    "R1",
+    "R10",
+    "R12",
+    "R14",
+    "R16",
+    "R18",
+    "R31",
+    "R34",
+    "R37",
+    "R39",
+    "R50",
+    "R52",
+    "R67",
+    "R69",
+    "R8"
+   ],
+   "pos": [
+    74.665,
+    76.548
+   ],
+   "kind": "dfm_tombstone",
+   "verdict": "real",
+   "reason": "the GND pour is set to join pads solid (connect_pads yes) and touches one end of each listed 0603-or-smaller part on F.Cu, while the other end leaves on a 0.2-0.9 mm track: the pour end lags at reflow, the tombstoning setup IPC-7351 cures with a thermal relief (#328)"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "PVDD",
+   "refs": [
+    "C53",
+    "C54"
+   ],
+   "pos": [
+    109.59,
+    102.323
+   ],
+   "kind": "dfm_tombstone",
+   "verdict": "real",
+   "reason": "the PVDD pour is set to join pads solid (connect_pads yes) and touches one end of each listed 0603-or-smaller part on F.Cu, while the other end leaves on a 0.2-0.9 mm track: the pour end lags at reflow, the tombstoning setup IPC-7351 cures with a thermal relief (#328)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/CC1",
+   "refs": [
+    "J1"
+   ],
+   "pos": [
+    82.615,
+    67.778
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "USB-C CC line at the receptacle with no clamp: a touched, cable-facing connector"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/USB_DP",
+   "refs": [
+    "J1"
+   ],
+   "pos": [
+    81.615,
+    67.778
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "USB data at the receptacle with no ESD array"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/USB_DM",
+   "refs": [
+    "J1"
+   ],
+   "pos": [
+    81.115,
+    67.778
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "USB data at the receptacle with no ESD array"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/CC2",
+   "refs": [
+    "J1"
+   ],
+   "pos": [
+    79.615,
+    67.778
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "USB-C CC line at the receptacle with no clamp: a touched, cable-facing connector"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/LINEIN_L",
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    46.465,
+    77.073
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "RCA line-in with no clamp: a touched external plug"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/LINEIN_R",
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    38.465,
+    77.073
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "RCA line-in with no clamp: a touched external plug"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/SUB_L",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    68.665,
+    77.073
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "RCA sub-out with no clamp: a touched external plug"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/SUB_R",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    60.665,
+    77.073
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "RCA sub-out with no clamp: a touched external plug"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/SPK_L_P",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    98.045,
+    65.923
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "speaker output with a 1 uF shunt at the terminal"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/SPK_L_N",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    103.125,
+    65.923
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "speaker output with a 1 uF shunt at the terminal"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/SPK_R_P",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    108.205,
+    65.923
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "speaker output with a 1 uF shunt at the terminal"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/SPK_R_N",
+   "refs": [
+    "J4"
+   ],
+   "pos": [
+    113.285,
+    65.923
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "speaker output with a 1 uF shunt at the terminal"
+  },
+  {
+   "gate": "verify",
+   "check": "check_ratings",
+   "net": "VBUS",
+   "refs": [
+    "U1"
+   ],
+   "pos": null,
+   "kind": "rating_over_clamp",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_ratings",
+   "net": "VBUS",
+   "refs": [
+    "U1"
+   ],
+   "pos": null,
+   "kind": "rating_over_clamp",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_ratings",
+   "net": "VBUS",
+   "refs": [
+    "U2"
+   ],
+   "pos": null,
+   "kind": "rating_over_clamp",
+   "verdict": "?",
+   "reason": ""
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [
+    "D2"
+   ],
+   "pos": null,
+   "kind": "cpl_silk_mark",
+   "verdict": "?",
+   "reason": ""
   }
  ]
 }

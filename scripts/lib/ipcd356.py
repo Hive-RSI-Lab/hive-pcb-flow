@@ -29,7 +29,33 @@ Public API:
     parse(text) -> D356
     resolve(d356, bg) -> list[name clash dict]   (sets point.board_net)
     net_tie_classes(pcb_text, bg) -> {net: class id}
-    compare(fab, d356, ties=None) -> {"shorts": [...], "opens": [...], ...}
+    net_tie_refs(pcb_text) -> {ref, ...}
+    jumper_groups(pcb_text) -> [(ref, (pin, ...)), ...]
+    compare(fab, d356, ties=None, jumpers=None, tie_refs=None)
+        -> {"shorts": [...], "opens": [...], "jumper_splits": [...],
+            "tie_joins": [...], "tie_opens": [...], ...}
+    split_jumper_islands(text, splits) -> (text, renames)
+    merge_net_ties(text, joins) -> (text, renames)
+
+A footprint's jumper pads (`jumper_pad_groups`, or
+`duplicate_pad_numbers_are_jumpers`) join copper inside the part: a
+flow-through ESD diode's pins 1 and 6 carry one net, but on the bare board
+they are two islands. kicad-cli names both islands alike, so a tester would
+read the net as open (#962). compare() reports such a net under
+`jumper_splits`, as an open only while its islands share a D-356 name;
+split_jumper_islands() gives each island its own name, which fab_export
+writes into the shipped netlist.
+
+A net tie (`net_tie_pad_groups`: a Bridged solder jumper, a NetTie) is the
+other way round: the footprint's own copper joins two nets on purpose, and
+kicad-cli names each net apart, so a tester reads the island as a short.
+compare() lists each island whose nets one tie joins under `tie_joins`, and
+as a short (`tie`) while it carries more than one D-356 name;
+merge_net_ties() gives those names one, which fab_export writes into the
+shipped netlist. A tie whose nets the copper leaves in more than one piece
+(the package is older than the footprint's bridge, or the bridge is off
+copper) is listed under `tie_opens`: the netlist names those nets apart, so
+the tester can't see it.
 """
 from __future__ import annotations
 
@@ -74,6 +100,7 @@ class TestPoint:
     plated: bool | None = None
     size: tuple[float, float] = (0.0, 0.0)
     board_net: str | None = None
+    line: int = -1              # index in the text's lines
 
     @property
     def key(self) -> str:
@@ -104,6 +131,9 @@ class D356Error(ValueError):
     pass
 
 
+_REF_FIELD = 6   # columns 21-26: kicad-cli cuts a longer ref to 6
+
+
 def parse(text: str) -> D356:
     """IPC-D-356(A) text -> D356 (board space, mm)."""
     d = D356()
@@ -115,14 +145,14 @@ def parse(text: str) -> D356:
     scale = _UNIT_MM.get(d.units)
     if scale is None:
         raise D356Error(f"IPC-D-356 units {d.units!r} not understood")
-    for raw in text.splitlines():
+    for n_line, raw in enumerate(text.splitlines()):
         code = raw[:3]
         if code not in ("317", "327", "367"):
             continue
         line = raw.ljust(80)
         net = line[3:17].strip()
         net = d.aliases.get(net, net)
-        ref = line[20:26].strip()
+        ref = line[20:20 + _REF_FIELD].strip()
         pin = line[27:31].strip() if line[26] == "-" else ""
         m = _TAIL.search(line, 31)
         if m is None:
@@ -136,7 +166,8 @@ def parse(text: str) -> D356:
             hole_mm=int(hole) * scale if hole else None,
             plated=(m.group("plated") == "P") if hole else None,
             size=(int(m.group("sx") or 0) * scale,
-                  int(m.group("sy") or 0) * scale)))
+                  int(m.group("sy") or 0) * scale),
+            line=n_line))
     if not d.points:
         raise D356Error("IPC-D-356 file holds no test points")
     return d
@@ -166,9 +197,14 @@ def resolve(d: D356, bg) -> list[dict]:
         elif (tp.ref, tp.pin) in pads:
             net = pads[(tp.ref, tp.pin)]
         else:
-            # the pin field holds 4 characters ("A1-B12" -> "A1-B"): the
-            # ref's pad under the point whose number starts with it
-            for p in by_ref.get(tp.ref, ()):
+            # the pin field holds 4 characters ("A1-B12" -> "A1-B") and the
+            # ref field 6 ("mister1" -> "mister", #1281): the pad under the
+            # point whose ref and number start with them
+            cands = by_ref.get(tp.ref, ())
+            if not cands and len(tp.ref) >= _REF_FIELD:
+                cands = [p for r, ps in by_ref.items()
+                         if r.startswith(tp.ref) for p in ps]
+            for p in cands:
                 if str(p.number).startswith(tp.pin) \
                         and abs(p.center[0] - tp.x) < 0.01 \
                         and abs(p.center[1] - tp.y) < 0.01:
@@ -237,6 +273,58 @@ def net_tie_classes(pcb_text: str, bg) -> dict[str, int]:
     return {n: roots.index(find(n)) for n in parent}
 
 
+def net_tie_refs(pcb_text: str) -> set[str]:
+    """The refs of the footprints that carry `net_tie_pad_groups`."""
+    out = set()
+    for m in re.finditer(r"\(footprint\s", pcb_text):
+        block = pcb_text[m.start():_sexp_end(pcb_text, m.start())]
+        ref = _REF.search(block)
+        if ref and _NET_TIE.search(block):
+            out.add(ref.group(1))
+    return out
+
+
+_JUMPER = re.compile(r"\(jumper_pad_groups((?:\s*\((?:\s*\"[^\"]*\")+\s*\))+)\s*\)")
+_DUP_JUMPER = re.compile(r"\(duplicate_pad_numbers_are_jumpers\s+yes\s*\)")
+_PAD_NUM = re.compile(r'\(pad\s+"([^"]*)"')
+_DNP = re.compile(r"\(attr\b[^)]*\bdnp\b|\(dnp\s+yes\s*\)")
+_JUMPER_NAME = re.compile(r"~J\d+$")
+
+
+def jumper_groups(pcb_text: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Pads a footprint joins inside the part -> [(ref, pad numbers)]:
+    each `jumper_pad_groups` group, and with
+    `duplicate_pad_numbers_are_jumpers yes` each number used by more than
+    one pad (a group of one: its pads share the number).
+
+    Left out, so a split there stays an open: a do-not-populate part (on
+    the assembled board nothing joins its pads), and a group whose pin
+    numbers, cut to D-356's 4 characters, match another pad of the part."""
+    if ("jumper_pad_groups" not in pcb_text
+            and "duplicate_pad_numbers_are_jumpers" not in pcb_text):
+        return []
+    out = []
+    for m in re.finditer(r"\(footprint\s", pcb_text):
+        block = pcb_text[m.start():_sexp_end(pcb_text, m.start())]
+        ref = _REF.search(block)
+        if not ref or _DNP.search(block):
+            continue
+        nums = _PAD_NUM.findall(block)
+        jg = _JUMPER.search(block)
+        if jg:
+            for group in re.findall(r"\(((?:\s*\"[^\"]*\")+)\s*\)", jg.group(1)):
+                pins = tuple(re.findall(r'"([^"]*)"', group))
+                cut = {p[:4] for p in pins}
+                if len(pins) > 1 and not any(
+                        n[:4] in cut for n in nums if n not in pins):
+                    out.append((ref.group(1), pins))
+        if _DUP_JUMPER.search(block):
+            for num in sorted({n for n in nums if n and nums.count(n) > 1}):
+                if not any(n[:4] == num[:4] for n in nums if n != num):
+                    out.append((ref.group(1), (num,)))
+    return out
+
+
 # ------------------------------------------------------------ copper side
 
 class _DSU:
@@ -275,8 +363,64 @@ def drill_span(path, n_layers: int) -> tuple[int, int]:
     return 1, n_layers
 
 
-def compare(fab, d: D356, ties: dict[str, int] | None = None) -> dict:
-    """Connectivity of the shipped copper vs the D-356 netlist."""
+def _tie_opens(nets_in: dict, roots_of: dict, ties: dict[str, int],
+               tie_refs: set) -> list[dict]:
+    """Net ties whose nets the shipped copper leaves in more than one
+    piece: the package lacks the bridge the board's footprint draws (a
+    package older than the board, a bridge moved off copper). The netlist
+    names those nets apart, so a tester passes the board with the tie open."""
+    if not ties:
+        return []
+    joined = _DSU()
+    present: dict = defaultdict(set)          # class -> its nets on copper
+    for by_net in nets_in.values():
+        by_cls: dict = defaultdict(list)
+        for nm in by_net:
+            if nm in ties:
+                by_cls[ties[nm]].append(nm)
+        for c, nets in by_cls.items():
+            present[c].update(nets)
+            for nm in nets:
+                joined.union(nets[0], nm)
+    out = []
+    for c, nets in sorted(present.items()):
+        parts: dict = defaultdict(list)
+        for nm in sorted(nets):
+            parts[joined.find(nm)].append(nm)
+        if len(parts) < 2:
+            continue
+        groups = sorted(parts.values())
+        # where to look: the tie's own pads, the bridge between them, when
+        # both pieces hold one; else the nearest points of the pieces
+        pts = {nm: [p for tps in roots_of[nm].values() for p in tps]
+               for nm in nets}
+        a = [p for nm in groups[0] for p in pts[nm]]
+        b = [p for g in groups[1:] for nm in g for p in pts[nm]]
+        ta = [p for p in a if p.ref in tie_refs]
+        tb = [p for p in b if p.ref in tie_refs]
+        if ta and tb:
+            a, b = ta, tb
+        if len(a) > len(b):
+            a, b = b, a
+        tree = STRtree([Point(p.x, p.y) for p in b])
+        pa, pb = min(((p, b[int(tree.nearest(Point(p.x, p.y)))]) for p in a),
+                     key=lambda ab: ((ab[0].x - ab[1].x) ** 2
+                                     + (ab[0].y - ab[1].y) ** 2))
+        out.append({"nets": sorted(nets), "class": c, "groups": groups,
+                    "near": [pa.as_dict(), pb.as_dict()],
+                    "at": [round((pa.x + pb.x) / 2, 3),
+                           round((pa.y + pb.y) / 2, 3)]})
+    return out
+
+
+def compare(fab, d: D356, ties: dict[str, int] | None = None,
+            jumpers: list | None = None, tie_refs=None) -> dict:
+    """Connectivity of the shipped copper vs the D-356 netlist. `jumpers`
+    (jumper_groups()) are the pads parts join inside: a net whose islands
+    meet only through them is a jumper split, not an open, as long as each
+    island has a D-356 name of its own; the tester then never probes
+    through the part. `tie_refs` (net_tie_refs()) places a tie open at the
+    tie's own pads."""
     import gerblib
 
     ties = ties or {}
@@ -361,14 +505,9 @@ def compare(fab, d: D356, ties: dict[str, int] | None = None) -> dict:
         x0, y0, x1, y1 = islands[layer][i].bounds
         return {"layer": layer, "bbox": [round(v, 3) for v in (x0, y0, x1, y1)]}
 
-    shorts = []
-    for root, by_net in nets_in.items():
-        if len(by_net) < 2:
-            continue
-        nets = sorted(by_net)
-        if len({ties.get(nm, ("solo", nm)) for nm in nets}) == 1:
-            continue          # a net tie joins exactly these nets
+    def short(root, by_net, **extra) -> dict:
         # the nearest pair of points from different nets: where to look
+        nets = sorted(by_net)
         best = None
         for a in range(len(nets)):
             for b in range(a + 1, len(nets)):
@@ -378,17 +517,99 @@ def compare(fab, d: D356, ties: dict[str, int] | None = None) -> dict:
                         if best is None or dd < best[0]:
                             best = (dd, pa, pb)
         _, pa, pb = best
-        shorts.append({
+        return {
             "nets": nets,
             "near": [pa.as_dict(), pb.as_dict()],
             "at": [round((pa.x + pb.x) / 2, 3), round((pa.y + pb.y) / 2, 3)],
             "points": {nm: [p.label for p in by_net[nm]][:6] for nm in nets},
+            "island": where(root), **extra}
+
+    # D-356 name -> the board nets its resolved points belong to: a name
+    # that also stands for a net outside a tie can't take the tie's nets
+    name_nets: dict = defaultdict(set)
+    for tp in d.points:
+        if tp.board_net and tp.net != NO_NET:
+            name_nets[tp.net].add(tp.board_net)
+
+    shorts = []
+    tie_joins = []
+    for root, by_net in nets_in.items():
+        by_name: dict = defaultdict(list)
+        for tps in by_net.values():
+            for p in tps:
+                by_name[p.net].append(p)
+        if len(by_net) < 2:
+            # one board net, but islands named apart (split_jumper_islands)
+            # meet in this copper: the tester reads the two names as a short
+            if len(by_name) > 1 and any(_JUMPER_NAME.search(n) for n in by_name):
+                shorts.append(short(root, by_name, jumper=True))
+            continue
+        nets = sorted(by_net)
+        cls = {ties.get(nm, ("solo", nm)) for nm in nets}
+        if len(cls) > 1:
+            shorts.append(short(root, by_net))
+            continue
+        # A net tie joins exactly these nets: the copper is the design. The
+        # tester knows the island only by its D-356 names, and reads two
+        # names in one island as a short (merge_net_ties gives it one).
+        (c,) = cls
+        members = {nm for nm, k in ties.items() if k == c}
+        names = sorted(by_name)
+        mergeable = all(name_nets[nm] <= members for nm in names)
+        tie_joins.append({
+            "nets": nets, "class": c, "d356_names": names,
+            "mergeable": mergeable,
+            "n_points": sum(len(t) for t in by_net.values()),
             "island": where(root)})
+        if len(names) > 1:
+            shorts.append(short(root, by_net, tie=True, d356_names=names,
+                                mergeable=mergeable))
+    # D-356 keeps 6 characters of a ref
+    tie_opens = _tie_opens(nets_in, roots_of, ties,
+                           {r[:6] for r in tie_refs or ()})
+    # pad label -> the jumper group ids it is in. D-356 keeps 4 characters
+    # of a pin number.
+    jump_of: dict = defaultdict(set)
+    for k, (ref, pins) in enumerate(jumpers or ()):
+        for pin in pins:
+            jump_of[(ref, pin[:4])].add(k)
+
+    def jumper_joined(by_root) -> bool:
+        if not jump_of:
+            return False
+        dj = _DSU()
+        for root, tps in by_root.items():
+            dj.find(("r", root))
+            for tp in tps:
+                for k in jump_of.get((tp.ref, tp.pin), ()):
+                    dj.union(("r", root), ("j", k))
+        return len({dj.find(("r", r)) for r in by_root}) == 1
+
     opens = []
+    jumper_splits = []
     for net, by_root in roots_of.items():
         if len(by_root) < 2:
             continue
         frags = sorted(by_root.values(), key=len, reverse=True)
+        if jumper_joined(by_root):
+            names = [sorted({p.net for p in f}) for f in frags]
+            shared = sorted(set.intersection(*(set(n) for n in names))) \
+                or sorted(set().union(*names))
+            own = all(len(set(a) & set(b)) == 0
+                      for i, a in enumerate(names) for b in names[i + 1:])
+            jumper_splits.append({
+                "net": net, "n_fragments": len(frags),
+                "fragments": [[p.label for p in f][:8] for f in frags],
+                "d356_names": names, "own_names": own,
+                "points": [[p.line for p in f] for f in frags]})
+            if own:
+                continue
+            opens.append({
+                "net": net, "jumper": True, "shared_names": shared,
+                "fragments": [[p.label for p in f][:8] for f in frags],
+                "n_fragments": len(frags),
+                "at": [round(frags[-1][0].x, 3), round(frags[-1][0].y, 3)]})
+            continue
         opens.append({
             "net": net,
             "fragments": [[p.label for p in f][:8] for f in frags],
@@ -400,7 +621,99 @@ def compare(fab, d: D356, ties: dict[str, int] | None = None) -> dict:
                       "at": [round(tp.x, 3), round(tp.y, 3)]})
     shorts.sort(key=lambda s: s["nets"])
     opens.sort(key=lambda o: (o["net"], "no_copper" in o))
-    return {"shorts": shorts, "opens": opens, "n_points": n_points,
+    jumper_splits.sort(key=lambda j: j["net"])
+    tie_joins.sort(key=lambda j: j["nets"])
+    return {"shorts": shorts, "opens": opens, "jumper_splits": jumper_splits,
+            "tie_joins": tie_joins, "tie_opens": tie_opens,
+            "n_points": n_points,
             "n_nets": len(roots_of), "n_plated_holes": n_holes,
             "n_islands": {k: len(v) for k, v in islands.items()},
             "fragments_per_net": {net: len(r) for net, r in roots_of.items()}}
+
+
+JUMPER_SUFFIX = "~J"
+
+
+def split_jumper_islands(text: str, splits: list[dict]) -> tuple[str, list[dict]]:
+    """Give each island of a jumper split its own D-356 net name: the
+    largest island keeps the name, each other one gets `<name>~J<k>`
+    (cut from the left to the 14-character field, unique in the file).
+    `splits` is compare()'s `jumper_splits`; a split whose islands already
+    have names of their own is left. -> (new text, renames)."""
+    lines = text.splitlines()
+    eol = "\r\n" if "\r\n" in text else "\n"
+    aliases = {m.group(1): m.group(2) for ln in lines if (m := _ALIAS.match(ln))}
+    used = set(aliases.values()) | {
+        ln[3:17].strip() for ln in lines if ln[:3] in ("317", "327", "367")}
+    renames = []
+    for sp in splits:
+        if sp.get("own_names"):
+            continue
+        for frag in sp["points"][1:]:
+            base = lines[frag[0]][3:17].strip()
+            base = aliases.get(base, base)
+            k = 1
+            while True:
+                sfx = f"{JUMPER_SUFFIX}{k}"
+                name = (base[-(14 - len(sfx)):] if len(base) + len(sfx) > 14
+                        else base) + sfx
+                if name not in used:
+                    break
+                k += 1
+            used.add(name)
+            for i in frag:
+                ln = lines[i].ljust(17)
+                lines[i] = ln[:3] + f"{name:<14}" + ln[17:]
+            renames.append({"net": sp["net"], "from": base, "to": name,
+                            "points": len(frag)})
+    return eol.join(lines) + (eol if text.endswith("\n") else ""), renames
+
+
+_RECORD = ("317", "327", "367")
+
+
+def merge_net_ties(text: str, joins: list[dict]) -> tuple[str, list[dict]]:
+    """Give the D-356 names of each net-tie island (compare()'s
+    `tie_joins`) one name, so the tester expects the continuity the tie's
+    copper makes. Of the names an island carries, the one with the most
+    records in the file stays (then the first in sort order), and every
+    record of the others takes it, wherever it lies: the points of one net
+    keep one name, so an open in it is still an open. A join whose names
+    also stand for a net outside the tie (`mergeable` false: a 14-character
+    clash) is left. -> (new text, renames)."""
+    lines = text.splitlines()
+    eol = "\r\n" if "\r\n" in text else "\n"
+    aliases = {m.group(1): m.group(2) for ln in lines if (m := _ALIAS.match(ln))}
+    recs: dict[str, list[int]] = defaultdict(list)
+    raw_of: dict[str, str] = {}
+    for i, ln in enumerate(lines):
+        if ln[:3] not in _RECORD:
+            continue
+        raw = ln.ljust(17)[3:17]
+        name = aliases.get(raw.strip(), raw.strip())
+        recs[name].append(i)
+        raw_of.setdefault(name, raw)
+    dsu = _DSU()
+    joins = [j for j in joins if j.get("mergeable", True)
+             and len([n for n in j["d356_names"] if n in recs]) > 1]
+    for j in joins:
+        names = [n for n in j["d356_names"] if n in recs]
+        for nm in names[1:]:
+            dsu.union(names[0], nm)
+    groups: dict = defaultdict(set)
+    nets_of: dict = defaultdict(set)
+    for j in joins:
+        names = [n for n in j["d356_names"] if n in recs]
+        root = dsu.find(names[0])
+        groups[root].update(names)
+        nets_of[root].update(j["nets"])
+    renames = []
+    for root, members in sorted(groups.items(), key=lambda kv: sorted(kv[1])):
+        win = min(members, key=lambda nm: (-len(recs[nm]), nm))
+        for nm in sorted(members - {win}):
+            for i in recs[nm]:
+                ln = lines[i].ljust(17)
+                lines[i] = ln[:3] + raw_of[win] + ln[17:]
+            renames.append({"nets": sorted(nets_of[root]), "from": nm,
+                            "to": win, "points": len(recs[nm])})
+    return eol.join(lines) + (eol if text.endswith("\n") else ""), renames

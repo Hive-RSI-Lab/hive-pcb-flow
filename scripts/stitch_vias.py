@@ -6,7 +6,9 @@ Three jobs (SPEC P7.4: "GND stitching at rise-time-derived pitch"):
    NOT carry that net's plane gets a through via tying it to the plane.
    Candidates form a small ring just past the pad edge (on-pad vias short
    neighbours at fine pitch - prior-attempt fact; 0.65 mm from pad centre
-   verified safe), tried away-from-body first. A spot whose via disc misses
+   verified safe for a 1.0 mm pad), measured from the pad's own edge along
+   each bearing so a big pad's drill never lands on it (an open barrel
+   under the paste wicks solder away), tried away-from-body first. A spot whose via disc misses
    the pad's own copper gets a short connecting track (corridor clearance-
    checked against foreign copper too). A pad with no clear spot is SKIPPED
    with a note, never forced. Pads already within 0.2 mm of a same-net via
@@ -38,10 +40,19 @@ standard 0.3-drill vias, stricter only where drills are bigger. When
 stitching several nets, power nets go first and GND always last (prior-
 attempt fact: GND candidates are numerous and box power pads out otherwise).
 
+--nets power (#923 point 1) expands to the constraints' power nets that
+have a plane fill on an inner layer (power_plane_nets): the nets whose SMD
+pads want a via straight down. A switch node (switch_node, or a net whose
+only pour is an outer-layer patch) is not one. --pads-only skips job 2, and
+--skip-refs leaves named parts alone (route_escape runs this before its
+ball-grid escape so the power pads get their plane vias before signal
+escapes take the room beside them; the ball fields stay the escape's).
+
 Contract (SPEC section 6):
   stitch_vias.py --pcb B.kicad_pcb [--constraints c.json] [--nets GND[,+3V3]]
       [--pitch MM|auto] [--max-vias N] [--via-size MM] [--via-drill MM]
       [--clearance MM] [--dry-run] [--strict] [--out-report r.json]
+      [--pads-only] [--skip-refs U1,U2]  (--nets power: see above)
       [--fence-net NET [--fence-offset MM] [--fence-pitch MM]]
   Payload: {mode, requested, placed, skipped: [{ref|at, reason}], pitch_mm,
       fence_net?, nets: {...per-net facts...}, ops: [...]}. A net with no
@@ -99,6 +110,19 @@ _QS = 16                        # shapely quad segs for via discs
 
 # ============================================================ pure helpers
 
+
+def via_keepouts(rule_areas: list[dict]) -> list:
+    """Outlines of the rule areas a new via must keep out of: those on a
+    copper layer whose keepout forbids vias ("(vias not_allowed)"). An area
+    that keeps out only tracks or pour (keepout_gen's copper dict with
+    "vias": false, e.g. around a 50 ohm line) leaves room for its via fence;
+    planes_gen.via_keepouts draws the same line."""
+    return [ra["outline"] for ra in rule_areas
+            if ra.get("layers") and ra.get("outline") is not None
+            and not ra["outline"].is_empty
+            and str((ra.get("flags") or {}).get("vias", "")) == "not_allowed"]
+
+
 def rise_pitch_mm(constraints: dict | None,
                   clamp: tuple[float, float] = PITCH_CLAMP
                   ) -> tuple[float, float]:
@@ -134,18 +158,44 @@ def outward_deg(pad_center: tuple[float, float],
     return math.degrees(math.atan2(dy, dx))
 
 
+def _edge_reach(center: tuple[float, float], a: float, pad_poly) -> float:
+    """Distance from `center` to `pad_poly`'s far boundary along bearing
+    `a` (radians); 0 when the ray never leaves the pad's outline."""
+    far = max(pad_poly.bounds[2] - pad_poly.bounds[0],
+              pad_poly.bounds[3] - pad_poly.bounds[1]) + 1.0
+    ray = LineString([center, (center[0] + far * math.cos(a),
+                               center[1] + far * math.sin(a))])
+    hit = ray.intersection(pad_poly.boundary)
+    if hit.is_empty:
+        return 0.0
+    parts = getattr(hit, "geoms", [hit])
+    return max(math.dist(center, c) for g in parts for c in g.coords)
+
+
 def ring_candidates(center: tuple[float, float], outward: float,
                     radii: tuple[float, ...] = RING_RADII,
-                    offsets: tuple[float, ...] = RING_OFFSETS
+                    offsets: tuple[float, ...] = RING_OFFSETS,
+                    pad_poly=None, drill_r: float = 0.15
                     ) -> list[tuple[float, float]]:
     """Candidate via spots around a pad: rings just past the pad edge,
-    nearest radius first, away-from-body angles first. Deterministic."""
+    nearest radius first, away-from-body angles first. Deterministic.
+
+    With `pad_poly` the rings are measured from the pad EDGE along each
+    bearing, so the drill stays off the pad: the first ring puts the drill
+    edge on the pad edge (as 0.65 mm does for a 1.0 mm pad and a 0.3 mm
+    drill), the later ones step out as before. Radii from the centre alone
+    put a big pad's via inside it, an open barrel under the paste."""
     out = []
     for r in radii:
         for off in offsets:
             a = math.radians(outward + off)
-            out.append((round(center[0] + r * math.cos(a), 3),
-                        round(center[1] + r * math.sin(a), 3)))
+            if pad_poly is not None:
+                r_eff = max(r, _edge_reach(center, a, pad_poly) + drill_r
+                            + (r - radii[0]))
+            else:
+                r_eff = r
+            out.append((round(center[0] + r_eff * math.cos(a), 3),
+                        round(center[1] + r_eff * math.sin(a), 3)))
     return out
 
 
@@ -394,10 +444,10 @@ def build_scene(bg: geom.BoardGeom, clearance: float,
     sc = Scene(bg.copper_layers, foreign_of, bg.outline, clearance,
                new_drill=new_drill, hole_gap=hole_gap)
     # rule-area keepouts block ring/fence candidates too, not only the area
-    # grid (S11 review finding); a through via spans every layer, so any
-    # rule area on a copper layer counts.
-    sc.keepouts = [ra["outline"] for ra in bg.rule_areas
-                   if ra.get("outline") is not None]
+    # grid (S11 review finding); a through via spans every layer, so a via
+    # keepout on any copper layer counts. Only areas that forbid vias: one
+    # that keeps out tracks or pour alone (an RF line's) still takes a fence.
+    sc.keepouts = via_keepouts(bg.rule_areas)
     # Holes are DRILL EXTENTS (T6, P7A-4). A via with no recorded drill is
     # assumed the standard 0.3 mm (never weaker than the old centre floor).
     sc.holes = [Point(v.at).buffer(max(v.drill, 0.3) / 2.0, quad_segs=_QS)
@@ -430,10 +480,30 @@ def _bump(counts: dict, key: str) -> None:
 
 # ============================================================ stitch jobs
 
+def power_plane_nets(constraints: dict | None,
+                     bg: geom.BoardGeom) -> list[str]:
+    """The constraints' power nets on this board that have a filled zone on
+    an inner copper layer, in constraints order. A switch_node entry is
+    left out (its patch is an outer-layer pour, and a via field on it is
+    EMI); so is a net with no inner plane (nothing to stitch down to)."""
+    inner = set(bg.copper_layers[1:-1])
+    out: list[str] = []
+    for entry in (constraints or {}).get("power") or []:
+        net = entry.get("net") if isinstance(entry, dict) else None
+        if (not net or net in out or net not in bg.nets
+                or entry.get("switch_node")):
+            continue
+        if inner & set(bg.layers_with_zone(net)):
+            out.append(net)
+    return out
+
+
 def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                    via_size: float, via_drill: float, max_vias: int,
-                   min_track: float):
-    """Pad stitching + area grid for one net. Returns
+                   min_track: float, area: bool = True,
+                   skip_refs: frozenset = frozenset()):
+    """Pad stitching + area grid for one net (area=False: pads only; pads
+    of skip_refs are left alone). Returns
     (ops, skipped, facts, violation_or_None)."""
     via_r = via_size / 2.0
     pad_edge_margin = via_r + scene.clearance
@@ -453,7 +523,8 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
 
     # ---- job 1: SMD pads whose layer does not carry the plane
     pads = sorted((p for p in bg.pads_of(net=net)
-                   if len(p.layers) == 1 and p.layers[0] not in plane_layers),
+                   if len(p.layers) == 1 and p.layers[0] not in plane_layers
+                   and p.ref not in skip_refs),
                   key=lambda p: (p.ref, p.number))
     requested = placed = 0
     impossible_refs: list[str] = []
@@ -466,9 +537,13 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         requested += 1
         bearing = outward_deg(pad.center, cents.get(pad.ref, pad.center))
         hit = None
-        for x, y in ring_candidates(pad.center, bearing):
+        for x, y in ring_candidates(pad.center, bearing,
+                                    pad_poly=pad.poly,
+                                    drill_r=via_drill / 2.0):
             if not fill.covers(Point(x, y)):
                 continue  # via would miss the plane entirely
+            if pad.poly.distance(Point(x, y)) < via_drill / 2.0 - 1e-6:
+                continue  # drill on its own pad: paste wicks down it
             if scene.via_check(x, y, via_r, net, pad_edge_margin):
                 continue
             track_op = None
@@ -514,9 +589,9 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                      "skipped": requested - placed}
 
     # ---- job 2: pitch grid across the plane fill
-    keepouts = [ra["outline"] for ra in bg.rule_areas
-                if ra["layers"] and not ra["outline"].is_empty]
-    cands = grid_candidates(fill, bg.outline, keepouts, pitch)
+    keepouts = via_keepouts(bg.rule_areas)
+    cands = (grid_candidates(fill, bg.outline, keepouts, pitch)
+             if area else [])
     rejected: dict[str, int] = {}
     area_placed = 0
     capped = False
@@ -624,7 +699,12 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--constraints", default=None,
                     help="constraints.json (high_speed t_rise for --pitch auto)")
     ap.add_argument("--nets", default="GND",
-                    help='comma list; power nets before GND (default "GND")')
+                    help='comma list; power nets before GND (default "GND"); '
+                         '"power" = the constraints\' inner-plane power nets')
+    ap.add_argument("--pads-only", action="store_true",
+                    help="pad stitching only, no area grid")
+    ap.add_argument("--skip-refs", default=None,
+                    help="comma list of parts whose pads are left alone")
     ap.add_argument("--pitch", default="auto",
                     help='area-stitch grid pitch mm, or "auto" (rise-time)')
     ap.add_argument("--max-vias", type=int, default=200,
@@ -660,15 +740,26 @@ def run(argv: list[str] | None = None):
     min_track = float(_pro_rules(pcb).get("min_track_width") or 0.15)
     scene = build_scene(bg, clearance, new_drill=args.via_drill,
                         hole_gap=board_hole_to_hole(pcb))
-    nets = [s.strip() for s in (args.nets or "").split(",") if s.strip()]
-    if not nets:
+    nets: list[str] = []
+    for s in (args.nets or "").split(","):
+        s = s.strip()
+        if s == "power" and "power" not in bg.nets:
+            nets += [n for n in power_plane_nets(constraints, bg)
+                     if n not in nets]
+        elif s and s not in nets:
+            nets.append(s)
+    if not nets and "power" not in (args.nets or ""):
         raise CheckError("--nets is empty")
+    skip_refs = frozenset(r.strip() for r in (args.skip_refs or "").split(",")
+                          if r.strip())
 
     violations: list[dict] = []
     skipped: list[dict] = []
     ops: list[dict] = []
 
     if args.fence_net:
+        if not nets:
+            raise CheckError("--fence-net needs a via net in --nets")
         if args.fence_pitch is not None:
             fpitch, t_used = float(args.fence_pitch), None
         else:
@@ -704,7 +795,8 @@ def run(argv: list[str] | None = None):
                 raise CheckError(f"net '{net}' not on board")
             nops, nskip, nfacts, viol = stitch_one_net(
                 bg, scene, net, pitch, args.via_size, args.via_drill,
-                args.max_vias, min_track)
+                args.max_vias, min_track, area=not args.pads_only,
+                skip_refs=skip_refs)
             ops += nops
             for s in nskip:
                 s["net"] = net
@@ -715,6 +807,7 @@ def run(argv: list[str] | None = None):
             if viol is not None:
                 violations.append(viol)
         extra = {"mode": "stitch", "pitch_mm": round(pitch, 3),
+                 "pads_only": bool(args.pads_only),
                  "t_rise_ns": t_used, "nets": net_facts}
 
     applied = refilled = False

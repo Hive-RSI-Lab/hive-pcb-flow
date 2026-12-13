@@ -28,10 +28,16 @@ invocation applies the whole diff atomically):
                      an exposed pad, 0603 -> 0805). Copper of other nets the
                      new pads would short or crowd under the clearance is
                      ripped, with what it alone held up (the fix loop
-                     reroutes those nets). The new footprint inherits the
-                     old one's schematic link, BOM/pos exclusions and field
-                     texts. Otherwise (or --no-keep-copper) it is composed
-                     as del_part + add_part and the plan's notes say why.
+                     reroutes those nets). The clearance is weighed per
+                     pair: a .kicad_dru rule held to a footprint or a net
+                     name counts only where it may hold on the board the
+                     update leaves, and copper the old pad already came as
+                     close to under the same rules stays (the plan's notes
+                     list it; DRC still flags it) (#1146). The new
+                     footprint inherits the old one's schematic link,
+                     BOM/pos exclusions and field texts. Otherwise (or
+                     --no-keep-copper) it is composed as del_part +
+                     add_part and the plan's notes say why.
                      PR #68 (hifi-receiver-2 core: TPA3220 to its EP
                      package) did this with swap_fp.py + rip_ep.py.
   DNP                the netlist's `(property (name "dnp"))` is the truth:
@@ -82,6 +88,16 @@ Known limitations (adversarial-review verdicts, accepted with reasons):
    zones; a zone regression would surface at refill/DRC, not silently).
  - Region search is front-side only and conservatively treats
    opposite-side courtyards and to-be-deleted parts' copper as obstacles.
+ - A swap's clash clearance (swap_clash_details, #1146) takes the largest
+   rule that may hold for a pair, not KiCad's last matching one, and
+   counts a rule it cannot answer for a pair as holding (a test it does
+   not read; a part the update adds or swaps with no spot yet, as a dry
+   run's adds; a courtyard it cannot build as KiCad does): both can only
+   rip more. DRC on the staged board stays the truth. It weighs only the
+   rules route_critical.parse_dru_rules reads: a barrier rule (aiee_iso_*)
+   or a min it does not evaluate (a sum such as 0.1mm + 0.05mm) is left
+   out, where KiCad holds it, and a file KiCad drops whole for a value it
+   rejects holds none, in KiCad as here (#1273).
 
 CLI (SPEC section 6):
   board_update.py --pcb B.kicad_pcb --netlist NEW.net
@@ -98,8 +114,11 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import fnmatch
+import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -232,6 +251,8 @@ def build_plan(model: placelib.PlaceModel, board_fields: dict,
             continue
         plan["add"].append({"ref": ref, "fp": c["fp"], "value": c["value"],
                             "fields": c["fields"], "pads": pads_of_ref(ref),
+                            "natives": c.get("natives") or {},
+                            "pins": c.get("pins") or {},
                             "dnp": bool(c.get("dnp"))})
 
     for ref in sorted(set(board_fps) & set(by_ref)):
@@ -248,7 +269,9 @@ def build_plan(model: placelib.PlaceModel, board_fields: dict,
             plan["swap_new_fp"].append({
                 "ref": ref, "fp_old": f.fpid, "fp_new": c["fp"],
                 "value": c["value"], "fields": c["fields"],
+                "natives": c.get("natives") or {},
                 "pads": pads_of_ref(ref), "dnp": bool(c.get("dnp")),
+                "pins": c.get("pins") or {},
                 "pos": [round(f.pos[0], 4), round(f.pos[1], 4)],
                 "deg": f.angle, "side": f.side,
                 "nets_old": sorted({p.net for p in f.pads if p.net})})
@@ -365,6 +388,9 @@ def placed_pads(bg, mod_path: Path, ref: str, place: dict,
     def name(t) -> str:
         return str(t.value() if isinstance(t, sexpdata.Symbol) else t)
 
+    # the footprint's own clearance, which its pads take where they set
+    # none (#1275)
+    fp_th = {"clearance": geom._num_of(root, "clearance")}
     for pad in geom._kids(root, "pad"):
         pad = copy.deepcopy(pad)
         at = geom._kid(pad, "at")
@@ -387,9 +413,34 @@ def placed_pads(bg, mod_path: Path, ref: str, place: dict,
                 o[2] = -o[2]
         at[1:] = [lx, ly, a + deg]
         geom.BoardGeom._add_pad(sink, pad, float(place["x"]),
-                                float(place["y"]), deg, ref)
+                                float(place["y"]), deg, ref, fp_th)
     return [dataclasses.replace(p, net=nets.get(p.number) or None)
             for p in sink._pads]
+
+
+def _placed_footprint(ref: str, fpid: str, mod_path: Path | None,
+                      place: dict):
+    """The placelib.Footprint a .kicad_dru footprint test reads of a
+    library footprint once placed at `place` ({x, y, deg, side}), as
+    placed_pads places its pads: library id, side and both sides'
+    courtyards (Footprint.courtyard_exact), flipped TOP_BOTTOM for the
+    back; no pads. None when the footprint cannot be read
+    (swap_clash_details then cannot tell what a test of it answers)."""
+    try:
+        root = sexpdata.loads(Path(mod_path).read_text(encoding="utf-8"))
+        _, front, front_bad = placelib._courtyard_read(root, "F.CrtYd")
+        _, back, back_bad = placelib._courtyard_read(root, "B.CrtYd")
+        fp = placelib.Footprint(
+            ref=ref, fpid=fpid, pos=(float(place["x"]), float(place["y"])),
+            angle=float(place.get("deg") or 0.0), side="front",
+            attrs=frozenset(), locked=False, pads=[], courtyard_local=None,
+            courtyard_missing=True, courtyard_exact=(front, back),
+            courtyard_unreadable=(front_bad, back_bad))
+        if place.get("side") == "back":
+            fp.mirror()
+        return fp
+    except Exception:  # noqa: BLE001 - unread reads as "cannot tell"
+        return None
 
 
 def _touching(bg, pad) -> list:
@@ -431,34 +482,399 @@ def swap_keeps_copper(bg, ref: str, new_pads: list,
     return None
 
 
-def swap_clashes(bg, ref: str, new_pads: list, pcb: Path) -> list:
-    """Tracks and vias of another net that the new footprint's pads would
-    short or come closer to than the clearance - rip_ep.py, which cleared
-    the copper an HTSSOP's new exposed pad and its thermal vias landed on.
-    Clearance: the larger of the two nets' netclass/.kicad_dru clearance
-    and the board floor (route_cleanup's reading of the rules)."""
+def _board_minimums(pcb: Path) -> tuple[float, float]:
+    """(minimum clearance, minimum hole clearance) of the board setup in
+    the .kicad_pro beside pcb: KiCad's 0 and route_cleanup's hole default
+    where it sets none. A pad's own clearance is floored by the first only;
+    no netclass or rule reaches below it (kicad-cli DRC, #1275)."""
     import route_cleanup  # noqa: PLC0415 - heavy, lazy
+    least, hole = 0.0, route_cleanup.KICAD_HOLE_CLEARANCE
+    try:
+        proj = json.loads(pcb.with_suffix(".kicad_pro").read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError):
+        return least, hole
+    rules = proj
+    for key in ("board", "design_settings", "rules"):
+        rules = rules.get(key) if isinstance(rules, dict) else None
+    rules = rules if isinstance(rules, dict) else {}
+    if isinstance(rules.get("min_clearance"), (int, float)):
+        least = float(rules["min_clearance"])
+    if isinstance(rules.get("min_hole_clearance"), (int, float)):
+        hole = float(rules["min_hole_clearance"])
+    return least, hole
 
-    nets = sorted(set(bg.nets))
-    per_net, floor, *_ = route_cleanup._rules_clearance(pcb, nets)
 
-    def clr(a, b) -> float:
-        return max(floor, per_net.get(a or "", floor),
-                   per_net.get(b or "", floor))
+def _rule_layer_ok(layer: str | None, ly: str) -> bool:
+    """Whether a .kicad_dru rule's (layer ...) clause takes in copper layer
+    ly: outer is F.Cu and B.Cu, inner the In*.Cu layers, a copper layer's
+    name only itself; no clause, or a name this reader does not know,
+    takes in every layer."""
+    if layer == "outer":
+        return ly in ("F.Cu", "B.Cu")
+    if layer == "inner":
+        return re.fullmatch(r"In\d+\.Cu", ly) is not None
+    if layer is not None and re.fullmatch(r"(F|B|In\d+)\.Cu", layer):
+        return layer == ly
+    return True
 
-    hits: dict[int, object] = {}
-    for n in new_pads:
-        for t in bg.tracks_of():
-            if t.layer in n.layers and (not n.net or t.net != n.net) \
-                    and t.poly.distance(n.poly) < clr(n.net, t.net) - 1e-6:
-                hits[id(t)] = t
-        for v in bg.vias_of():
-            if (n.net and v.net == n.net) or not any(
-                    v.spans(ly) for ly in n.layers):
+
+# the reads of a .kicad_dru condition that a swapped part's old pad and its
+# same-numbered new pad on the same net share against the same item: both
+# are pads of one net, so a test of these answers the same for either
+# (swap_clash_details)
+_PAIR_READS = frozenset({"type", "net", "netname", "netclass", "indiffpair",
+                         "iscoupleddiffpair"})
+
+
+def _dru_reads(tree) -> set[str]:
+    """What a parsed .kicad_dru condition (route_critical.
+    parse_dru_condition) reads of its items, lowercased: "footprint" for a
+    footprint test, "type" and "net" for the Type and NetName tests the
+    reader parses, the A./B. names in any other text, and "?" for a text
+    that names none."""
+    kind = tree[0]
+    if kind in ("and", "or"):
+        return set().union(*(_dru_reads(t) for t in tree[1]))
+    if kind == "scope":
+        return {"footprint"}
+    if kind in ("type", "net"):
+        return {kind}
+    return {w.lower() for w in re.findall(r"\b[AB]\.(\w+)", tree[1])} or \
+        {"?"}
+
+
+def swap_clash_details(bg, ref: str, new_pads: list, pcb: Path,
+                       old_pads: list | None = None, model=None,
+                       pending=(), new_fps=None, gone=(),
+                       kept: list | None = None) -> list:
+    """[(item, info)]: the tracks and vias of another net that ref's new
+    pads would short or come closer to than the clearance, each once with
+    its worst shortfall: info {clearance_mm, gap_mm, pad, rule}, rule
+    naming where the clearance came from. rip_ep.py did this by hand for
+    an HTSSOP's new exposed pad and its thermal vias.
+
+    The clearance is taken per pad, item and shared layer (#1146): the
+    board floor, raised by either net's netclass or .kicad_dru per-net
+    clearance (route_cleanup._rules_clearance with scoped=False), then by
+    the largest .kicad_dru clearance rule held to a footprint or a net
+    name that may hold for the pair on that layer (route_critical.
+    dru_rule_may_hold): a memberOfFootprint or courtyard test
+    (dru_condition_scoped), or a NetName test, read per pair as KiCad
+    reads it (case-insensitive, wildcards, ||) where the per-net reading
+    takes each name literally and leaves out a rule held to a courtyard
+    (#924). Where the new pad sets its own clearance (geom.Pad.clearance,
+    the pad's or its footprint's), that is the clearance instead, floored
+    only by the board setup's minimum: KiCad 10's DRC lets it override
+    every netclass and clearance rule, up or down. Then, for both, the
+    largest physical_clearance rule that may hold for the pair. A pair
+    across one of rules_gen's isolation barriers (routelib.dru_barriers,
+    either net on either side) is held to the barrier as to a rule. A via's
+    drill and the pad's copper, and the pad's drill and the item's copper,
+    are held to the hole clearance: the board setup's, raised by a
+    hole_clearance rule that may hold; no pad clearance lowers it (#1275,
+    each checked with kicad-cli DRC).
+
+    A footprint test reads the board as the update leaves it: model (a
+    placelib.PlaceModel of pcb, by default loaded from pcb) without the
+    refs in gone (parts the update deletes), with ref and the refs in
+    pending (parts it adds or swaps) given their footprint from new_fps
+    (ref -> placelib.Footprint, _placed_footprint). Either may be given
+    as a function that returns it, called only when a rule first needs a
+    footprint, as the default model is loaded (#1163). A courtyard
+    test reads both sides' courtyards as KiCad builds them
+    (Footprint.courtyard_exact). A part whose footprint is not known (no
+    new_fps entry, or a reference two footprints carry) or whose courtyard
+    cannot be read answers "cannot tell", which counts as may hold.
+
+    With old_pads (ref's pads before the swap) a pair is left alone where
+    a same-numbered old pad, on the same net (_nets_equal) and layer,
+    already came at least as close to the item, and every clearance rule
+    that reads more of an item than its type and net (_dru_reads) answers
+    the same, and knowingly, for the old pad on the board before the
+    update as for the new pad after it, and the two set the same own
+    clearance: the old pad needed the same clearance, so copper the board held next to it is not this swap's to
+    rip. Where the two net names differ (an open pad's unconnected-* name
+    against no net) the per-net clearance must match too, and every
+    clearance rule must answer the same. Such pairs go into kept (when a
+    list is given) as (item, info), worst per item, for items not ripped
+    anyway: a violation the board already had, which DRC still flags."""
+    import route_cleanup  # noqa: PLC0415 - heavy, lazy
+    import route_critical as rc  # noqa: PLC0415 - heavy, lazy
+
+    per_net, floor, *_ = route_cleanup._rules_clearance(
+        pcb, sorted(set(bg.nets)), scoped=False)
+    least, hole_least = _board_minimums(pcb)
+    try:
+        text = pcb.with_suffix(".kicad_dru").read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    rules, compared, every = [], [], []
+    phys: list = []     # physical_clearance rules, every one
+    holes: list = []    # hole_clearance rules, every one
+    for r in rc.parse_dru_rules(text):
+        if r["constraint"] not in ("clearance", "physical_clearance",
+                                   "hole_clearance"):
+            continue
+        tree = rc.parse_dru_condition(r["condition"])
+        row = (r["min_mm"], r["layer"], tree, r["name"])
+        if r["constraint"] == "physical_clearance":
+            phys.append(row)
+        elif r["constraint"] == "hole_clearance":
+            holes.append(row)
+        elif r["nets"] or rc.dru_condition_scoped(tree):
+            rules.append(row)
+        every.append((r["layer"], tree))
+        if _dru_reads(tree) - _PAIR_READS:
+            compared.append((r["layer"], tree))
+    for group in (rules, phys, holes):
+        group.sort(key=lambda r: -r[0])
+    barriers = [(b["clearance_mm"], [g.lower() for g in b["a"]],
+                 [g.lower() for g in b["b"]])
+                for b in routelib.dru_barriers(text)]
+    barriers.sort(key=lambda b: -b[0])
+    pending = set(pending) - {ref}
+    held = {"model": model, "fps": new_fps}
+
+    def loaded(key: str, load):
+        """held[key], called first if a function, or load() if None."""
+        if held[key] is None:
+            held[key] = load()
+        elif callable(held[key]):
+            held[key] = held[key]()
+        return held[key]
+
+    def placed() -> dict:
+        fps = loaded("fps", dict)
+        return {k: fps.get(k) for k in pending | {ref}}
+
+    def world(over):
+        """scope(fn, sel, item) for the board before the update (over
+        None) or after it: the refs in gone removed, those over() names
+        given their footprint (None: not known)."""
+        cache: dict = {}
+        picks: dict[str, list] = {}
+        courts: dict[tuple, object] = {}
+        hits: dict[tuple, bool | None] = {}
+
+        def parts() -> dict:
+            if "parts" not in cache:
+                m = loaded("model", lambda: placelib.PlaceModel(pcb))
+                out = dict(m.footprints)
+                if over is not None:
+                    for name in gone:
+                        out.pop(name, None)
+                    out.update(over())
+                # KiCad's tests read every footprint a reference names;
+                # the model keeps one of them
+                out.update(dict.fromkeys(m.dup_refs))
+                cache["parts"] = out
+            return cache["parts"]
+
+        def fpid(name: str, sel: str) -> str | None:
+            # a library id is read only for a selector that can name one
+            if ":" not in sel:
+                return None
+            fp = parts().get(name)
+            return None if fp is None else fp.fpid
+
+        def named(sel: str) -> list:
+            """[(name, m)]: the parts sel may name, m True or None."""
+            if sel not in picks:
+                picks[sel] = [
+                    (name, m) for name in parts()
+                    if (m := rc.dru_selector_matches(
+                        sel, name, fpid(name, sel))) is not False]
+            return picks[sel]
+
+        def court(name: str, fp, side: int):
+            if (name, side) not in courts:
+                g = fp.courtyard_exact[side]
+                courts[name, side] = None if g is None else prep(
+                    affinity.translate(affinity.rotate(
+                        g, -fp.angle, origin=(0, 0)), *fp.pos))
+            return courts[name, side]
+
+        def meets(fn: str, name: str, item):
+            """Whether item meets part name's courtyard (fn court: either
+            side's; front or back: that side's), or None: cannot tell."""
+            key = (fn, name, id(item))
+            if key not in hits:
+                fp = parts().get(name)
+                if fp is None:
+                    hits[key] = None
+                else:
+                    # courtyard_exact is (own side, far side)
+                    sides = (0, 1) if fn == "court" else \
+                        (0 if fn == fp.side else 1,)
+                    hits[key] = rc._or3(
+                        None if fp.courtyard_unreadable[s] else
+                        False if fp.courtyard_exact[s] is None else
+                        court(name, fp, s).intersects(item.poly)
+                        for s in sides)
+            return hits[key]
+
+        def scope(fn: str, sel: str, item):
+            if fn == "member":
+                if not isinstance(item, geom.Pad):
+                    return False
+                return rc.dru_selector_matches(sel, item.ref,
+                                               fpid(item.ref, sel))
+            if sel in ("A", "B"):
+                # KiCad reads the item itself as the footprint: no pad or
+                # copper is one
+                return False
+            out = False
+            for name, m in named(sel):
+                hit = meets(fn, name, item)
+                if hit is False:
+                    continue
+                if m is True and hit is True:
+                    return True
+                out = None
+            return out
+
+        return scope
+
+    before = world(None)
+    after = world(placed)
+
+    def first(group, c: float, n, it, ly: str):
+        """The largest min above c of a rule in group (sorted largest
+        first) that may hold for n, it on ly, as (min, name), or None."""
+        for mn, layer, tree, name in group:
+            if mn <= c:
+                return None
+            if _rule_layer_ok(layer, ly) and \
+                    rc.dru_rule_may_hold(tree, n, it, after):
+                return mn, name
+        return None
+
+    def crosses(a: list, b: list, x: str, y: str) -> bool:
+        return any(fnmatch.fnmatchcase(x, g) for g in a) and \
+            any(fnmatch.fnmatchcase(y, g) for g in b)
+
+    def clr(n, it, ly: str) -> tuple[float, str]:
+        """The copper clearance KiCad 10 holds n and it to on ly: a pad's
+        own clearance in place of every netclass and clearance rule,
+        floored by the board minimum; then any physical_clearance rule
+        above it (#1275)."""
+        if n.clearance is not None:
+            c, src = (n.clearance, "pad clearance") \
+                if n.clearance >= least else (least, "board minimum")
+        else:
+            c, src = floor, "board floor"
+            for net in (n.net, it.net):
+                v = per_net.get(net or "")
+                if v is not None and v > c:
+                    c, src = v, f"net {net}"
+            x, y = (n.net or "").lower(), (it.net or "").lower()
+            for mn, a, b in barriers:
+                if mn <= c:
+                    break
+                if x and y and (crosses(a, b, x, y) or crosses(a, b, y, x)):
+                    c, src = mn, "isolation barrier"
+                    break
+            got = first(rules, c, n, it, ly)
+            if got:
+                c, src = got[0], f"rule {got[1]}"
+        got = first(phys, c, n, it, ly)
+        return (got[0], f"rule {got[1]}") if got else (c, src)
+
+    def hole_clr(n, it, ly: str) -> tuple[float, str]:
+        """The hole clearance between n and it on ly: the board setup's,
+        raised by a hole_clearance rule; no pad clearance lowers it."""
+        got = first(holes, hole_least, n, it, ly)
+        return (got[0], f"rule {got[1]}") if got else \
+            (hole_least, "board hole clearance")
+
+    def hole_gap(p, it) -> float | None:
+        """The gap between a hole and the other one's copper: it's via
+        drill and p's copper, p's drill and it's copper, the less; None
+        when neither has a hole."""
+        gaps = []
+        if isinstance(it, geom.Via) and it.drill > 0:
+            gaps.append(p.poly.distance(
+                Point(it.at).buffer(it.drill / 2.0, quad_segs=16)))
+        if not p.drill_poly.is_empty:
+            gaps.append(it.poly.distance(p.drill_poly))
+        return min(gaps) if gaps else None
+
+    def same(tree, p, n, it) -> bool:
+        """Whether a rule's answer for old pad p is known and the same
+        as for new pad n, each against it on its own board."""
+        was = rc.dru_rule_holds(tree, p, it, before)
+        return was is not None and \
+            was == rc.dru_rule_holds(tree, n, it, after)
+
+    def old_held(n, it, ly: str, d: float, gap=None) -> bool:
+        gap = gap or (lambda p: it.poly.distance(p.poly))
+        for p in old_pads or []:
+            if p.number != n.number or not _nets_equal(p.net, n.net) or \
+                    not p.on(ly) or p.clearance != n.clearance:
                 continue
-            if v.poly.distance(n.poly) < clr(n.net, v.net) - 1e-6:
-                hits[id(v)] = v
-    return list(hits.values())
+            g = gap(p)
+            if g is None or g > d + 1e-6:
+                continue
+            # an open pad's net name churns (_nets_equal): where the names
+            # differ, a rule or netclass that reads the name may not
+            # answer the same, so each must
+            if (p.net or None) == (n.net or None):
+                tests = compared
+            elif per_net.get(p.net or "") == per_net.get(n.net or ""):
+                tests = every
+            else:
+                continue
+            if all(same(tree, p, n, it) for layer, tree in tests
+                   if _rule_layer_ok(layer, ly)):
+                return True
+        return False
+
+    top = max([0.0] + [g[0][0] for g in (rules, phys, holes, barriers) if g]
+              + [hole_least])
+    items = bg.tracks_of() + bg.vias_of()
+    worst: dict[int, tuple] = {}
+    spared: dict[int, tuple] = {}
+    for n in new_pads:
+        for it in items:
+            if n.net and it.net == n.net:
+                continue
+            lays = [ly for ly in n.layers
+                    if (it.layer == ly if isinstance(it, geom.Track)
+                        else it.spans(ly))]
+            if not lays:
+                continue
+            d = it.poly.distance(n.poly)
+            # a hole lies inside its own copper, so no hole gap is less
+            if d >= max(floor, top, n.clearance or 0.0,
+                        per_net.get(n.net or "", floor),
+                        per_net.get(it.net or "", floor)) - 1e-6:
+                continue
+            dh = hole_gap(n, it)
+            for ly in lays:
+                checks = [(*clr(n, it, ly), d, None)]
+                if dh is not None:
+                    checks.append((*hole_clr(n, it, ly), dh,
+                                   lambda p, it=it: hole_gap(p, it)))
+                for c, src, g, gap in checks:
+                    if g >= c - 1e-6:
+                        continue
+                    out = spared if old_held(n, it, ly, g, gap) else worst
+                    if id(it) not in out or c - g > out[id(it)][0]:
+                        out[id(it)] = (c - g, it, {
+                            "clearance_mm": round(c, 4),
+                            "gap_mm": round(g, 4),
+                            "pad": n.number, "rule": src})
+    if kept is not None:
+        kept.extend((it, info) for k, (_, it, info) in spared.items()
+                    if k not in worst)
+    return [(it, info) for _, it, info in worst.values()]
+
+
+def swap_clashes(bg, ref: str, new_pads: list, pcb: Path, **kw) -> list:
+    """The items of swap_clash_details (same arguments), without the
+    detail."""
+    return [it for it, _ in swap_clash_details(bg, ref, new_pads, pcb, **kw)]
 
 
 # ----------------------------------------------------------- orphan analysis
@@ -910,10 +1326,20 @@ def resolve_placement(ref: str, spec: dict, mod_path: Path,
 
 
 def analyse_swaps(plan: dict, resolved: dict, bg, fp_paths: list[Path],
-                  pcb: Path, no_keep: bool) -> list:
+                  pcb: Path, no_keep: bool, model=None,
+                  pending=None) -> list:
     """Decide per swap_new_fp entry whether it keeps the part's routing
     (entry["keep_copper"], or a note saying why not) and return the other
-    nets' copper the kept swaps' new pads clash with, to rip."""
+    nets' copper the kept swaps' new pads clash with, to rip. model (the
+    board's placelib.PlaceModel) and pending (the refs the update adds or
+    swaps; by default the plan's) go to swap_clash_details, with the
+    plan's deletions and, for each added or swapped part resolved holds a
+    spot for, its new footprint there; a pending part without one is one
+    a rule's footprint test cannot be answered for."""
+    if pending is None:
+        pending = {e["ref"] for e in plan["swap_new_fp"] + plan["add"]}
+    gone = {e["ref"] for e in plan["del"]}
+    new_fps: dict | None = None
     clashes: list = []
     for entry in plan["swap_new_fp"]:
         ref = entry["ref"]
@@ -938,13 +1364,32 @@ def analyse_swaps(plan: dict, resolved: dict, bg, fp_paths: list[Path],
             plan["notes"].append(f"{ref}: footprint swap rips its routing "
                                  f"(del + add): {why}")
             continue
-        hit = swap_clashes(bg, ref, new_pads, pcb)
+        if new_fps is None:
+            new_fps = {}
+            for e in plan["swap_new_fp"] + plan["add"]:
+                if e["ref"] in resolved:
+                    fpid = e.get("fp") or e["fp_new"]
+                    new_fps[e["ref"]] = _placed_footprint(
+                        e["ref"], fpid, find_mod(fpid, fp_paths),
+                        resolved[e["ref"]])
+        kept: list = []
+        found = swap_clash_details(
+            bg, ref, new_pads, pcb, old_pads=bg.pads_of(ref=ref),
+            model=model, pending=set(pending) - {ref}, new_fps=new_fps,
+            gone=gone, kept=kept)
+        if kept:
+            nets = sorted({it.net or "(no net)" for it, _ in kept})
+            plan["notes"].append(
+                f"{ref}: kept {len(kept)} track(s)/via(s) of other nets "
+                f"({', '.join(nets)}) closer to the new pads than the "
+                "clearance, as close as the old pad already came; DRC "
+                "still flags them")
         entry["clashes"] = [
-            {"kind": "via", "net": it.net, "at": list(it.at)}
+            {"kind": "via", "net": it.net, "at": list(it.at), **info}
             if isinstance(it, geom.Via) else
             {"kind": "track", "net": it.net, "layer": it.layer,
-             "uuid": it.uuid} for it in hit]
-        clashes += hit
+             "uuid": it.uuid, **info} for it, info in found]
+        clashes += [it for it, _ in found]
     return clashes
 
 
@@ -1164,7 +1609,11 @@ def apply_update(pcb: Path, plan: dict, resolved: dict, orphans: dict,
                      "fpid": entry.get("fp") or entry["fp_new"],
                      "x": want["x"], "y": want["y"], "deg": want["deg"],
                      "side": want["side"], "fields": entry["fields"],
+                     # the symbol's Description/Datasheet replace the
+                     # library footprint's own (#1357)
+                     "natives": entry.get("natives") or {},
                      "pad_nets": entry["pads"],
+                     "pad_pins": entry.get("pins") or {},
                      "dnp": bool(entry.get("dnp")),
                      # a swap keeps the old part's schematic link and,
                      # at the same spot, its field texts (swap_fp.py)
@@ -1345,7 +1794,9 @@ def run(argv: list[str] | None = None):
         if spots:
             analyse_swaps({**plan, "swap_new_fp": [
                 e for e in plan["swap_new_fp"] if e["ref"] in spots]},
-                spots, bg, fp_paths, pcb, args.no_keep_copper)
+                spots, bg, fp_paths, pcb, args.no_keep_copper, model=model,
+                pending={e["ref"] for e in plan["swap_new_fp"]
+                         + plan["add"]})
         # classification never reads zone fills - a stale-fill board may
         # still be PLANNED against (apply below does demand freshness)
         if plan["unsupported"]:
@@ -1406,7 +1857,7 @@ def run(argv: list[str] | None = None):
                 extra_obstacles=placed_courts)
 
     clashes = analyse_swaps(plan, resolved, bg, fp_paths, pcb,
-                            args.no_keep_copper)
+                            args.no_keep_copper, model=model)
     orphans = plan_orphans(
         bg, [e["ref"] for e in plan["del"] + plan["swap_new_fp"]
              if not e.get("keep_copper")], removed=clashes)

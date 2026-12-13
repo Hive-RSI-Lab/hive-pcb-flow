@@ -317,20 +317,561 @@ class _BG:
         return self._vias
 
 
-def test_net_tie_short_is_the_design(tmp_path):
-    pcb = ('(kicad_pcb (footprint "NetTie-2"\n'
+TIE_PCB = ('(kicad_pcb (footprint "NetTie-2"\n'
            '  (property "Reference" "NT1")\n'
            '  (net_tie_pad_groups "1, 2")\n'
            '  (pad "1" smd) (pad "2" smd)))\n')
-    bg = _BG([_Pad("NT1", "1", "GND_A"), _Pad("NT1", "2", "GND_B")])
-    ties = ipcd356.net_tie_classes(pcb, bg)
+
+
+def _tie_case(tmp_path, gap=0.4, eol="\n"):
+    """NT1 ties GND_A (pad 1) to GND_B (pad 2); C1 sits on GND_B. The two
+    pads' flashes touch at a 0.4 mm pitch and stand apart at a larger one
+    (the tie's copper cut)."""
+    bg = _BG([_Pad("NT1", "1", "GND_A"), _Pad("NT1", "2", "GND_B"),
+              _Pad("C1", "1", "GND_B")])
+    fab = stack(tmp_path, {"F.Cu": [flash(1, 1), flash(1 + gap, 1),
+                                    flash(1 + gap, 3), "D11*",
+                                    f"X{gx(1 + gap)}Y{gx(-1)}D02*",
+                                    f"X{gx(1 + gap)}Y{gx(-3)}D01*"],
+                           "B.Cu": []}, {})
+    text = d356(rec("327", "GND_A", "NT1", "1", 1, 1, 1),
+                rec("327", "GND_B", "NT1", "2", 1 + gap, 1, 1),
+                rec("327", "GND_B", "C1", "1", 1 + gap, 3, 1))
+    return fab, text.replace("\n", eol), bg
+
+
+def test_net_tie_short_is_the_design_once_its_nets_share_a_name(tmp_path):
+    fab, text, bg = _tie_case(tmp_path)
+    ties = ipcd356.net_tie_classes(TIE_PCB, bg)
     assert ties["GND_A"] == ties["GND_B"]
-    fab = stack(tmp_path, {"F.Cu": [flash(1, 1), flash(1.4, 1)], "B.Cu": []},
-                {})
-    d = ipcd356.parse(d356(rec("327", "GND_A", "NT1", "1", 1, 1, 1),
-                           rec("327", "GND_B", "NT1", "2", 1.4, 1, 1)))
-    assert ipcd356.compare(fab, d)["shorts"] != []
-    assert ipcd356.compare(fab, d, ties)["shorts"] == []
+    d = ipcd356.parse(text)
+    ipcd356.resolve(d, bg)
+    (sh,) = ipcd356.compare(fab, d)["shorts"]
+    assert not sh.get("tie")
+    # the copper is the design, but a tester knows the island by its D-356
+    # names, and reads two names in one island as a short
+    res = ipcd356.compare(fab, d, ties)
+    (sh,) = res["shorts"]
+    assert sh["tie"] and sh["mergeable"]
+    assert sh["d356_names"] == ["GND_A", "GND_B"]
+    (j,) = res["tie_joins"]
+    assert j["nets"] == ["GND_A", "GND_B"] and j["n_points"] == 3
+    assert res["tie_opens"] == []
+
+    new, (r,) = ipcd356.merge_net_ties(text, res["tie_joins"])
+    # GND_B has the most records, so it stays
+    assert (r["from"], r["to"], r["points"]) == ("GND_A", "GND_B", 1)
+    assert r["nets"] == ["GND_A", "GND_B"]
+    assert len(new.splitlines()) == len(text.splitlines())
+    d2 = ipcd356.parse(new)
+    assert [p.net for p in d2.points] == ["GND_B"] * 3
+    (clash,) = ipcd356.resolve(d2, bg)
+    assert clash == {"d356_net": "GND_B", "board_nets": ["GND_A", "GND_B"]}
+    res2 = ipcd356.compare(fab, d2, ties)
+    assert res2["shorts"] == [] and res2["opens"] == []
+    assert res2["tie_joins"][0]["d356_names"] == ["GND_B"]
+    # merging again changes nothing
+    assert ipcd356.merge_net_ties(new, res2["tie_joins"]) == (new, [])
+
+
+def test_a_cut_tie_keeps_its_names_and_is_a_tie_open(tmp_path):
+    fab, text, bg = _tie_case(tmp_path, gap=2)
+    d = ipcd356.parse(text)
+    ipcd356.resolve(d, bg)
+    res = ipcd356.compare(fab, d, ipcd356.net_tie_classes(TIE_PCB, bg))
+    assert res["shorts"] == [] and res["opens"] == [] and res["tie_joins"] == []
+    assert ipcd356.merge_net_ties(text, res["tie_joins"]) == (text, [])
+    # the board ties the nets and this copper doesn't: the netlist names
+    # them apart, so a tester passes it, and only the tie open tells
+    (to,) = res["tie_opens"]
+    assert to["nets"] == ["GND_A", "GND_B"]
+    assert to["groups"] == [["GND_A"], ["GND_B"]]
+    assert [(p["ref"], p["pin"]) for p in to["near"]] == [("NT1", "1"),
+                                                         ("NT1", "2")]
+    assert to["at"] == pytest.approx([2.0, 1.0], abs=0.01)   # D-356 rounds
+    # R1 spans the two nets closer than the tie's pads: the open is still
+    # placed at the tie, where the bridge is missing
+    plant(tmp_path, "s-F_Cu.gtl", flash(1, 6) + "\n" + flash(1.8, 6))
+    text_r = text.replace("999", rec("327", "GND_A", "R1", "1", 1, 6, 1) + "\n"
+                          + rec("327", "GND_B", "R1", "2", 1.8, 6, 1) + "\n999")
+    bg_r = _BG(bg._pads + [_Pad("R1", "1", "GND_A"), _Pad("R1", "2", "GND_B")])
+    d = ipcd356.parse(text_r)
+    ipcd356.resolve(d, bg_r)
+    fab_r = gerblib.open_fab(tmp_path)
+    ties = ipcd356.net_tie_classes(TIE_PCB, bg_r)
+    assert ipcd356.net_tie_refs(TIE_PCB) == {"NT1"}
+    (to,) = ipcd356.compare(fab_r, d, ties)["tie_opens"]
+    assert {p["ref"] for p in to["near"]} == {"R1"}
+    (to,) = ipcd356.compare(fab_r, d, ties, tie_refs={"NT1"})["tie_opens"]
+    assert [p["ref"] + p["pin"] for p in to["near"]] == ["NT11", "NT12"]
+    # a three-net tie that two islands hold, one joining two of its nets
+    pcb3 = TIE_PCB.replace('"1, 2"', '"1, 2, 3"').replace(
+        '(pad "2" smd)', '(pad "2" smd) (pad "3" smd)')
+    bg._pads.append(_Pad("NT1", "3", "GND_C"))
+    plant(tmp_path, "s-F_Cu.gtl", flash(3.4, 1))
+    text3 = text.replace("999", rec("327", "GND_C", "NT1", "3", 3.4, 1, 1)
+                         + "\n999")
+    d = ipcd356.parse(text3)
+    ipcd356.resolve(d, bg)
+    res = ipcd356.compare(gerblib.open_fab(tmp_path), d,
+                          ipcd356.net_tie_classes(pcb3, bg))
+    (to,) = res["tie_opens"]
+    assert to["nets"] == ["GND_A", "GND_B", "GND_C"]
+    assert to["groups"] == [["GND_A"], ["GND_B", "GND_C"]]
+    assert [p["ref"] + p["pin"] for p in to["near"]] == ["NT11", "NT12"]
+
+
+def test_the_tie_name_with_most_records_stays_and_aliases_resolve():
+    lines = ["P  CODE 00", "P  UNITS CUST 0", "P  NNAME1     /BOOT5_SEL",
+             "P  NNAME2     /BOOT9_SEL",
+             rec("327", "+1V8", "JP1", "1", 1, 1, 1),
+             rec("327", "NNAME1", "JP1", "2", 2, 1, 1),
+             rec("327", "NNAME1", "R1", "1", 3, 1, 1),
+             rec("327", "GND", "JP2", "1", 1, 5, 1),
+             rec("317", "GND", "VIA", "", 1, 6, 0, hole=0.3),
+             rec("327", "NNAME2", "JP2", "2", 2, 5, 1), "999"]
+    text = "\r\n".join(lines) + "\r\n"
+    joins = [{"nets": ["+1V8", "/BOOT5_SEL"], "d356_names": ["+1V8", "/BOOT5_SEL"],
+              "mergeable": True},
+             {"nets": ["/BOOT9_SEL", "GND"], "d356_names": ["/BOOT9_SEL", "GND"],
+              "mergeable": True}]
+    new, renames = ipcd356.merge_net_ties(text, joins)
+    # /BOOT5_SEL has 2 records to +1V8's 1, though +1V8 sorts first; the
+    # winner's own field (its alias) goes into the loser's record
+    assert [(r["from"], r["to"], r["points"]) for r in renames] == \
+        [("+1V8", "/BOOT5_SEL", 1), ("/BOOT9_SEL", "GND", 1)]
+    assert [p.net for p in ipcd356.parse(new).points] == \
+        ["/BOOT5_SEL"] * 3 + ["GND"] * 3
+    assert new.splitlines()[4][:17] == "327NNAME1        "
+    assert new.count("\r\n") == text.count("\r\n") and "\n\n" not in new
+    # a three-net tie seen as two islands that share a name is one group
+    text = d356(rec("327", "A", "U1", "1", 1, 1, 1),
+                rec("327", "B", "U1", "2", 2, 1, 1),
+                rec("327", "B", "U1", "3", 3, 1, 1),
+                rec("327", "C", "U1", "4", 4, 1, 1))
+    joins = [{"nets": ["A", "B"], "d356_names": ["A", "B"], "mergeable": True},
+             {"nets": ["B", "C"], "d356_names": ["B", "C"], "mergeable": True}]
+    new, renames = ipcd356.merge_net_ties(text, joins)
+    assert [(r["from"], r["to"], r["nets"]) for r in renames] == \
+        [("A", "B", ["A", "B", "C"]), ("C", "B", ["A", "B", "C"])]
+    assert {p.net for p in ipcd356.parse(new).points} == {"B"}
+
+
+def test_a_tie_name_that_also_stands_for_another_net_is_left(tmp_path):
+    # kicad-cli cut GND_A and C9's OTHER to one name, X: renaming X would
+    # put OTHER on the tie too
+    fab, text, bg = _tie_case(tmp_path)
+    bg._pads.append(_Pad("C9", "1", "OTHER"))
+    plant(tmp_path, "s-F_Cu.gtl", flash(8, 8))
+    text = text.replace("327GND_A", "327X    ").replace(
+        "999", rec("327", "X", "C9", "1", 8, 8, 1) + "\n999")
+    d = ipcd356.parse(text)
+    (clash,) = ipcd356.resolve(d, bg)
+    assert clash["board_nets"] == ["GND_A", "OTHER"]
+    res = ipcd356.compare(gerblib.open_fab(tmp_path), d,
+                          ipcd356.net_tie_classes(TIE_PCB, bg))
+    (sh,) = res["shorts"]
+    assert sh["tie"] and not sh["mergeable"] and sh["d356_names"] == ["GND_B", "X"]
+    assert ipcd356.merge_net_ties(text, res["tie_joins"]) == (text, [])
+
+
+def test_dfm_check_passes_a_tie_once_export_names_it_once(tmp_path, monkeypatch):
+    import fab_export
+    pcb = tmp_path / "t.kicad_pcb"
+    pcb.write_text(TIE_PCB)
+    gdir = tmp_path / "g"
+    fab, text, bg = _tie_case(gdir, eol="\r\n")
+    ipc = gdir / "t.ipc"
+    ipc.write_bytes(text.encode())
+    vios: list = []
+    facts, skip = dfm_check.check_netlist(fab, pcb, bg, gdir, tmp_path, vios)
+    assert skip is None and facts["netlist"]["net_ties"] == 1
+    (v,) = vios
+    assert v["kind"] == "dfm_net_short" and v["tie"] and v["severity"] == "error"
+    assert "a net tie joins these nets on purpose" in v["msg"]
+    assert "(GND_A, GND_B)" in v["msg"] and v["refs"] == ["NT1"]
+
+    monkeypatch.setattr(geom, "load_board", lambda p: bg)
+    (r,) = fab_export.name_net_ties(pcb, ipc, gdir)
+    assert (r["from"], r["to"]) == ("GND_A", "GND_B")
+    raw = ipc.read_bytes()
+    assert raw.count(b"\n") == raw.count(b"\r\n") and b"GND_A" not in raw
+    assert not list(gdir.glob("*.part"))
+    vios = []
+    facts, _ = dfm_check.check_netlist(fab, pcb, bg, gdir, tmp_path, vios)
+    # GND_B now stands for both of the tie's nets: that is no name clash
+    assert vios == [] and facts["netlist"]["shorts"] == 0
+    assert facts["netlist"]["name_clashes"] == 0
+    assert facts["netlist"]["net_ties"] == 1
+    # and naming again changes nothing
+    assert fab_export.name_net_ties(pcb, ipc, gdir) == []
+    assert ipc.read_bytes() == raw
+
+
+def test_dfm_check_reports_a_cut_tie_the_tester_cant_see(tmp_path):
+    pcb = tmp_path / "t.kicad_pcb"
+    pcb.write_text(TIE_PCB)
+    gdir = tmp_path / "g"
+    fab, text, bg = _tie_case(gdir, gap=2)
+    (gdir / "t.ipc").write_text(text)
+    vios: list = []
+    facts, skip = dfm_check.check_netlist(fab, pcb, bg, gdir, tmp_path, vios)
+    assert skip is None and facts["netlist"]["net_tie_opens"] == 1
+    assert facts["netlist"]["shorts"] == facts["netlist"]["opens"] == 0
+    (v,) = vios
+    assert v["kind"] == "dfm_net_tie_open" and v["severity"] == "error"
+    assert v["refs"] == ["NT1"] and v["nets"] == ["GND_A", "GND_B"]
+    assert v["groups"] == [["GND_A"], ["GND_B"]]
+    assert "leaves them in 2 pieces" in v["msg"]
+    assert "NT1-1 / NT1-2" in v["msg"] and "re-export the package" in v["msg"]
+    assert "netlist" in dfm_check.DFM_FAMILIES and \
+        "dfm_net_tie_open" in dfm_check.DFM_FAMILIES["netlist"]
+
+
+def test_dfm_check_names_a_failed_tie_rename(tmp_path, monkeypatch):
+    import fab_export
+    import kc
+    pcb = tmp_path / "t.kicad_pcb"
+    pcb.write_text(TIE_PCB)
+    fab, text, bg = _tie_case(tmp_path / "g")
+
+    def export(cli, pcb, f, gdir, bg):
+        f.write_text(text)
+        return {"status": "pass", "tie_rename_error": "D356Error: bad"}
+    monkeypatch.setattr(fab_export, "export_ipc_absolute", export)
+    monkeypatch.setattr(kc, "resolve_cli", lambda: Path("cli"))
+    vios: list = []
+    facts, skip = dfm_check.check_netlist(fab, pcb, bg, tmp_path / "g",
+                                          tmp_path, vios)
+    assert skip is None and facts["netlist"]["source"] == "board"
+    (v,) = vios
+    assert v["tie"] and "naming itself failed (D356Error: bad)" in v["msg"]
+
+
+def test_dfm_check_tells_a_tie_whose_name_clashes_to_rename_nets(tmp_path):
+    pcb = tmp_path / "t.kicad_pcb"
+    pcb.write_text(TIE_PCB)
+    gdir = tmp_path / "g"
+    fab, text, bg = _tie_case(gdir)
+    bg._pads.append(_Pad("C9", "1", "OTHER"))
+    plant(gdir, "s-F_Cu.gtl", flash(8, 8))
+    (gdir / "t.ipc").write_text(text.replace("327GND_A", "327X    ").replace(
+        "999", rec("327", "X", "C9", "1", 8, 8, 1) + "\n999"))
+    vios: list = []
+    facts, _ = dfm_check.check_netlist(gerblib.open_fab(gdir), pcb, bg, gdir,
+                                       tmp_path, vios)
+    assert sorted(v["kind"] for v in vios) == ["dfm_net_short",
+                                               "dfm_netlist_name_clash"]
+    (sh,) = [v for v in vios if v["kind"] == "dfm_net_short"]
+    assert "also stands for a net outside the tie" in sh["msg"]
+    assert facts["netlist"]["name_clashes"] == 1
+
+
+def test_export_names_ties_after_jumpers_and_survives_a_failed_tie_rename(
+        tmp_path, monkeypatch):
+    import fab_export
+    pcb = tmp_path / "t.kicad_pcb"
+    pcb.write_text(TIE_PCB.replace("net_tie_pad_groups", "x"))
+    _, text, _ = _tie_case(tmp_path / "g")
+    ipc = tmp_path / "t.ipc"
+    ipc.write_text(text)
+    # no tie on the board: nothing to read, nothing written
+    assert fab_export.name_net_ties(pcb, ipc, tmp_path / "g") == []
+    assert ipc.read_text() == text
+
+    calls = []
+    monkeypatch.setattr(fab_export, "_export_ipc_absolute",
+                        lambda cli, pcb, f: {"status": "pass"})
+    monkeypatch.setattr(fab_export, "name_jumper_islands",
+                        lambda *a: calls.append("jumpers") or [])
+    def boom(*a, **k):
+        calls.append("ties")
+        raise ipcd356.D356Error("no gerbers")
+    monkeypatch.setattr(fab_export, "name_net_ties", boom)
+    res = fab_export.export_ipc_absolute(Path("cli"), pcb, ipc, tmp_path)
+    assert calls == ["jumpers", "ties"] and res["status"] == "pass"
+    assert res["tie_rename_error"] == "D356Error: no gerbers"
+    assert "jumper_rename_error" not in res
+    assert ipc.read_text() == text
+
+
+def test_kicad_cli_keeps_the_last_14_characters_upper_cased():
+    """What the name clash and the tie checks lean on: kicad-cli writes a
+    net's name upper-cased, cut to its last 14 characters."""
+    bg = geom.load_board(PD_PCB)
+    d = ipcd356.parse(PD_IPC.read_text())
+    ipcd356.resolve(d, bg)
+    pairs = {(p.net, p.board_net) for p in d.points if p.board_net}
+    assert any(len(b) > 14 and b != b.upper() for _, b in pairs)
+    assert all(name == board[-14:].upper() for name, board in pairs)
+
+
+# #962: a flow-through ESD part (USBLC6-2SC6) joins pins 1-6 and 3-4 inside
+# the package. Pin 6 goes to the connector, pin 1 to the MCU: two islands of
+# USB_DP on the bare board.
+JUMPER_PCB = ('(kicad_pcb (footprint "SOT-23-6"\n'
+              '  (property "Reference" "U1")\n'
+              '  (jumper_pad_groups ("1" "6") ("3" "4"))\n'
+              '  (pad "1" smd) (pad "3" smd) (pad "4" smd) (pad "6" smd)))\n')
+
+
+def _jumper_case(tmp_path, ipc_net_6="USB_DP"):
+    # U1-1 (1, 1) is joined by a track to J1-1 (4, 1); U1-6 (1, 2) is alone
+    # with J2-1 at (4, 2): two islands, one net.
+    fab = stack(tmp_path, {"F.Cu": [flash(1, 1), flash(4, 1), flash(1, 2),
+                                    flash(4, 2), "D11*",
+                                    f"X{gx(1)}Y{gx(-1)}D02*",
+                                    f"X{gx(4)}Y{gx(-1)}D01*",
+                                    f"X{gx(1)}Y{gx(-2)}D02*",
+                                    f"X{gx(4)}Y{gx(-2)}D01*"],
+                            "B.Cu": []}, {})
+    text = d356(rec("327", "USB_DP", "U1", "1", 1, 1, 1),
+                rec("327", "USB_DP", "J1", "1", 4, 1, 1),
+                rec("327", ipc_net_6, "U1", "6", 1, 2, 1),
+                rec("327", ipc_net_6, "J2", "1", 4, 2, 1))
+    bg = _BG([_Pad("U1", "1", "USB_DP"), _Pad("U1", "6", "USB_DP"),
+              _Pad("J1", "1", "USB_DP"), _Pad("J2", "1", "USB_DP")])
+    return fab, text, bg
+
+
+def test_jumper_groups_read_both_forms():
+    assert ipcd356.jumper_groups(JUMPER_PCB) == [("U1", ("1", "6")),
+                                                ("U1", ("3", "4"))]
+    dup = ('(kicad_pcb (footprint "SW"\n  (property "Reference" "SW1")\n'
+           '  (duplicate_pad_numbers_are_jumpers yes)\n'
+           '  (pad "1" smd) (pad "1" smd) (pad "2" smd)))\n'
+           '(footprint "R" (property "Reference" "R1")\n'
+           '  (duplicate_pad_numbers_are_jumpers no) (pad "1" smd) (pad "1" smd))')
+    assert ipcd356.jumper_groups(dup) == [("SW1", ("1",))]
+
+
+def test_jumper_split_with_one_name_is_an_open_and_renaming_clears_it(tmp_path):
+    fab, text, bg = _jumper_case(tmp_path)
+    jumpers = ipcd356.jumper_groups(JUMPER_PCB)
+    d = ipcd356.parse(text)
+    ipcd356.resolve(d, bg)
+    assert [o["net"] for o in ipcd356.compare(fab, d)["opens"]] == ["USB_DP"]
+    res = ipcd356.compare(fab, d, jumpers=jumpers)
+    (op,) = res["opens"]
+    assert op["jumper"] and op["shared_names"] == ["USB_DP"]
+    (sp,) = res["jumper_splits"]
+    assert not sp["own_names"]
+
+    new, renames = ipcd356.split_jumper_islands(text, res["jumper_splits"])
+    assert [(r["from"], r["to"], r["points"]) for r in renames] == \
+        [("USB_DP", "USB_DP~J1", 2)]
+    d2 = ipcd356.parse(new)
+    assert sorted({p.net for p in d2.points}) == ["USB_DP", "USB_DP~J1"]
+    assert len(new.splitlines()) == len(text.splitlines())
+    ipcd356.resolve(d2, bg)
+    res2 = ipcd356.compare(fab, d2, jumpers=jumpers)
+    assert res2["opens"] == [] and res2["shorts"] == []
+    assert res2["jumper_splits"][0]["own_names"]
+    # renaming again changes nothing
+    assert ipcd356.split_jumper_islands(new, res2["jumper_splits"])[1] == []
+
+
+def test_a_real_open_on_a_jumper_net_stays_an_open(tmp_path):
+    # J2 loses its track: three islands, one of them not at a jumper pad
+    fab = stack(tmp_path, {"F.Cu": [flash(1, 1), flash(4, 1), flash(1, 2),
+                                    flash(4, 2), "D11*",
+                                    f"X{gx(1)}Y{gx(-1)}D02*",
+                                    f"X{gx(4)}Y{gx(-1)}D01*"],
+                           "B.Cu": []}, {})
+    d = ipcd356.parse(d356(rec("327", "USB_DP", "U1", "1", 1, 1, 1),
+                           rec("327", "USB_DP", "J1", "1", 4, 1, 1),
+                           rec("327", "USB_DP", "U1", "6", 1, 2, 1),
+                           rec("327", "USB_DP", "J2", "1", 4, 2, 1)))
+    res = ipcd356.compare(fab, d, jumpers=ipcd356.jumper_groups(JUMPER_PCB))
+    (op,) = res["opens"]
+    assert not op.get("jumper") and op["n_fragments"] == 3
+    assert res["jumper_splits"] == []
+
+
+def test_long_names_are_cut_to_the_field():
+    text = d356(rec("327", "_USB_D_P_LONG", "U1", "1", 1, 1, 1),
+                rec("327", "_USB_D_P_LONG", "U1", "6", 1, 2, 1))
+    sp = {"net": "x", "own_names": False, "points": [[2], [3]]}
+    new, (r,) = ipcd356.split_jumper_islands(text, [sp])
+    assert r["to"] == "SB_D_P_LONG~J1" and len(r["to"]) == 14
+    assert ipcd356.parse(new).points[1].net == r["to"]
+
+
+def test_dfm_check_passes_a_jumper_split_named_apart(tmp_path, monkeypatch):
+    pcb = tmp_path / "j.kicad_pcb"
+    pcb.write_text(JUMPER_PCB)
+    fab, text, bg = _jumper_case(tmp_path / "g")
+    gdir = tmp_path / "g"
+    (gdir / "j.ipc").write_text(text)
+    vios: list = []
+    facts, skip = dfm_check.check_netlist(fab, pcb, bg, gdir, tmp_path, vios)
+    assert skip is None and facts["netlist"]["opens"] == 1
+    (v,) = vios
+    assert v["kind"] == "dfm_net_open" and v["jumper"]
+
+    # fab_export's rename, on the same gerbers
+    import fab_export
+    monkeypatch.setattr(geom, "load_board", lambda p: bg)
+    renames = fab_export.name_jumper_islands(pcb, gdir / "j.ipc", gdir)
+    assert [r["to"] for r in renames] == ["USB_DP~J1"]
+    vios = []
+    facts, _ = dfm_check.check_netlist(fab, pcb, bg, gdir, tmp_path, vios)
+    assert vios == [] and facts["netlist"]["opens"] == 0
+    assert facts["netlist"]["jumper_splits"] == 1
+
+def test_the_rename_keeps_a_crlf_file_crlf(tmp_path, monkeypatch):
+    import fab_export
+    pcb = tmp_path / "j.kicad_pcb"
+    pcb.write_text(JUMPER_PCB)
+    fab, text, bg = _jumper_case(tmp_path / "g")
+    ipc = tmp_path / "g" / "j.ipc"
+    ipc.write_bytes(text.replace("\n", "\r\n").encode())
+    monkeypatch.setattr(geom, "load_board", lambda p: bg)
+    (r,) = fab_export.name_jumper_islands(pcb, ipc, tmp_path / "g")
+    raw = ipc.read_bytes()
+    assert b"USB_DP~J1" in raw and raw.count(b"\n") == raw.count(b"\r\n")
+    assert not list((tmp_path / "g").glob("*.part"))
+
+
+def test_dfm_check_names_a_failed_rename(tmp_path, monkeypatch):
+    import fab_export
+    import kc
+    pcb = tmp_path / "j.kicad_pcb"
+    pcb.write_text(JUMPER_PCB)
+    fab, text, bg = _jumper_case(tmp_path / "g")
+
+    def export(cli, pcb, f, gdir, bg):
+        f.write_text(text)
+        return {"status": "pass", "jumper_rename_error": "D356Error: bad"}
+    monkeypatch.setattr(fab_export, "export_ipc_absolute", export)
+    monkeypatch.setattr(kc, "resolve_cli", lambda: Path("cli"))
+    vios: list = []
+    facts, skip = dfm_check.check_netlist(fab, pcb, bg, tmp_path / "g",
+                                          tmp_path, vios)
+    assert skip is None and facts["netlist"]["source"] == "board"
+    (v,) = vios
+    assert v["jumper"] and "naming itself failed (D356Error: bad)" in v["msg"]
+
+
+def test_dnp_and_cut_pin_clashes_are_no_jumpers():
+    # nothing joins a do-not-populate part's pads on the assembled board
+    for dnp in ('(attr smd dnp)', '(dnp yes)'):
+        assert ipcd356.jumper_groups(JUMPER_PCB.replace(
+            "(jumper_pad_groups", dnp + " (jumper_pad_groups")) == []
+    # D-356 keeps 4 characters: SHLD1/SHLD2 would also catch SHLD3
+    shld = ('(kicad_pcb (footprint "USB" (property "Reference" "J1")\n'
+            '  (jumper_pad_groups ("SHLD1" "SHLD2") ("A1" "B1"))\n'
+            '  (pad "SHLD1" smd) (pad "SHLD2" smd) (pad "SHLD3" smd)\n'
+            '  (pad "A1" smd) (pad "B1" smd)))\n')
+    assert ipcd356.jumper_groups(shld) == [("J1", ("A1", "B1"))]
+    assert ipcd356.jumper_groups('(kicad_pcb (footprint "R"))') == []
+    # and a duplicated pin cut to 4 characters would catch its neighbour
+    dup = ('(kicad_pcb (footprint "SW" (property "Reference" "S1")\n'
+           '  (duplicate_pad_numbers_are_jumpers yes)\n'
+           '  (pad "ABCD1" smd) (pad "ABCD1" smd) (pad "ABCD2" smd)\n'
+           '  (pad "7" smd) (pad "7" smd)))\n')
+    assert ipcd356.jumper_groups(dup) == [("S1", ("7",))]
+
+
+def test_islands_named_apart_but_joined_in_copper_are_a_short(tmp_path):
+    # a stale rename: the copper now joins U1-1's island and U1-6's
+    fab = stack(tmp_path, {"F.Cu": [flash(1, 1), flash(4, 1), flash(1, 2),
+                                    flash(4, 2), "D11*",
+                                    f"X{gx(1)}Y{gx(-1)}D02*",
+                                    f"X{gx(4)}Y{gx(-1)}D01*",
+                                    f"X{gx(1)}Y{gx(-2)}D02*",
+                                    f"X{gx(4)}Y{gx(-2)}D01*",
+                                    f"X{gx(4)}Y{gx(-1)}D02*",
+                                    f"X{gx(4)}Y{gx(-2)}D01*"],
+                            "B.Cu": []}, {})
+    _, text, bg = _jumper_case(tmp_path / "x", ipc_net_6="USB_DP~J1")
+    d = ipcd356.parse(text)
+    ipcd356.resolve(d, bg)
+    res = ipcd356.compare(fab, d, jumpers=ipcd356.jumper_groups(JUMPER_PCB))
+    (sh,) = res["shorts"]
+    assert sh["nets"] == ["USB_DP", "USB_DP~J1"] and sh["jumper"]
+    assert res["opens"] == []
+
+
+def test_duplicate_number_jumpers_split_and_rename(tmp_path):
+    pcb = ('(kicad_pcb (footprint "SW" (property "Reference" "U1")\n'
+           '  (duplicate_pad_numbers_are_jumpers yes)\n'
+           '  (pad "1" smd) (pad "1" smd)))\n')
+    fab, text, bg = _jumper_case(tmp_path)
+    text = text.replace("U1    -6   ", "U1    -1   ")
+    jumpers = ipcd356.jumper_groups(pcb)
+    assert jumpers == [("U1", ("1",))]
+    d = ipcd356.parse(text)
+    ipcd356.resolve(d, bg)
+    res = ipcd356.compare(fab, d, jumpers=jumpers)
+    assert [o.get("jumper") for o in res["opens"]] == [True]
+    new, (r,) = ipcd356.split_jumper_islands(text, res["jumper_splits"])
+    d2 = ipcd356.parse(new)
+    ipcd356.resolve(d2, bg)
+    assert ipcd356.compare(fab, d2, jumpers=jumpers)["opens"] == []
+
+
+def test_a_jumper_island_joined_through_a_via(tmp_path):
+    # U1-6's island runs F.Cu -> via at (3, 2) -> B.Cu to J2-1
+    fab = stack(tmp_path, {"F.Cu": [flash(1, 1), flash(4, 1), flash(1, 2),
+                                    flash(3, 2), "D11*",
+                                    f"X{gx(1)}Y{gx(-1)}D02*",
+                                    f"X{gx(4)}Y{gx(-1)}D01*",
+                                    f"X{gx(1)}Y{gx(-2)}D02*",
+                                    f"X{gx(3)}Y{gx(-2)}D01*"],
+                           "In1.Cu": [], "In2.Cu": [],
+                           "B.Cu": [flash(3, 2), flash(4, 2), "D11*",
+                                    f"X{gx(3)}Y{gx(-2)}D02*",
+                                    f"X{gx(4)}Y{gx(-2)}D01*"]},
+                {"s.drl": drill([(3, 2)])})
+    text = d356(rec("327", "USB_DP", "U1", "1", 1, 1, 1),
+                rec("327", "USB_DP", "J1", "1", 4, 1, 1),
+                rec("327", "USB_DP", "U1", "6", 1, 2, 1),
+                rec("327", "USB_DP", "J2", "1", 4, 2, 4))
+    jumpers = ipcd356.jumper_groups(JUMPER_PCB)
+    res = ipcd356.compare(fab, ipcd356.parse(text), jumpers=jumpers)
+    (sp,) = res["jumper_splits"]
+    assert sp["n_fragments"] == 2 and [o["jumper"] for o in res["opens"]] == [True]
+    new, (r,) = ipcd356.split_jumper_islands(text, res["jumper_splits"])
+    assert r["points"] == 2
+    res2 = ipcd356.compare(fab, ipcd356.parse(new), jumpers=jumpers)
+    assert res2["opens"] == [] and res2["shorts"] == []
+
+
+def test_renames_resolve_aliases_stay_unique_and_keep_crlf():
+    lines = ["P  CODE 00", "P  UNITS CUST 0", "P  NNAME1     /USB_DP",
+             rec("327", "NNAME1", "U1", "1", 1, 1, 1),
+             rec("327", "NNAME1", "U1", "6", 1, 2, 1),
+             rec("327", "/USB_DP~J1", "U9", "1", 9, 9, 1), "999"]
+    text = "\r\n".join(lines) + "\r\n"
+    sp = {"net": "/USB_DP", "own_names": False, "points": [[3], [4]]}
+    new, (r,) = ipcd356.split_jumper_islands(text, [sp])
+    assert (r["from"], r["to"]) == ("/USB_DP", "/USB_DP~J2")
+    assert new.count("\r\n") == text.count("\r\n") and "\n\n" not in new
+    assert [p.net for p in ipcd356.parse(new).points] == \
+        ["/USB_DP", "/USB_DP~J2", "/USB_DP~J1"]
+
+
+def test_export_leaves_a_board_without_jumpers_and_survives_a_failed_rename(
+        tmp_path, monkeypatch):
+    import fab_export
+    pcb = tmp_path / "r.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "R" (property "Reference" "R1")))\n')
+    ipc = tmp_path / "r.ipc"
+    text = d356(rec("327", "A", "R1", "1", 1, 1, 1))
+    ipc.write_text(text)
+    assert fab_export.name_jumper_islands(pcb, ipc, tmp_path) == []
+    assert ipc.read_text() == text
+
+    monkeypatch.setattr(fab_export, "_export_ipc_absolute",
+                        lambda cli, pcb, f: {"status": "pass"})
+    def boom(*a, **k):
+        raise ipcd356.D356Error("no gerbers")
+    monkeypatch.setattr(fab_export, "name_jumper_islands", boom)
+    res = fab_export.export_ipc_absolute(Path("cli"), pcb, ipc, tmp_path)
+    assert res["status"] == "pass"
+    assert res["jumper_rename_error"] == "D356Error: no gerbers"
+    assert ipc.read_text() == text
 
 
 def test_truncated_names_are_told_apart_and_reported():
@@ -429,14 +970,15 @@ def test_pinned_board_ships_a_netlist_its_gerbers_match(board, tmp_path):
     res = ipcd356.compare(gerblib.open_fab(man["gerber_dir"]), d,
                           ipcd356.net_tie_classes(pcb.read_text(), bg))
     assert res["shorts"] == [] and res["opens"] == []
+    assert res["tie_opens"] == []
     for net, frags in res["fragments_per_net"].items():
         assert frags <= _netconn_pad_components(bg, net), net
 
     rep = dfm_check.run(pcb, fab_dir=tmp_path / "fab", polarity=False,
                         skip=("zone_fill", "placement"))
     assert rep["netlist"]["source"] == "package"
-    assert not [v for v in rep["violations"]
-                if v["kind"] in ("dfm_net_short", "dfm_net_open")]
+    assert not [v for v in rep["violations"] if v["kind"] in (
+        "dfm_net_short", "dfm_net_open", "dfm_net_tie_open")]
 
 
 def test_layers_named_by_the_board_are_found_by_protel_extension(tmp_path):
@@ -497,3 +1039,48 @@ def test_roundrect_flash_is_one_pad_of_its_full_size(tmp_path):
     assert len(lg.pads) == 1
     x0, y0, x1, y1 = lg.pads[0].bounds
     assert x1 - x0 == pytest.approx(1.524, abs=0.01) and y1 - y0 == pytest.approx(1.778, abs=0.01)
+
+
+# #1281: the D-356 ref field holds 6 characters, so "mister1" reads back as
+# "mister". The point found no pad, kept its upper-cased D-356 name, and
+# stood beside its board-named neighbour as a short.
+def _long_ref_case(tmp_path, refs=("C1", "mister1")):
+    bg = _BG([_Pad(refs[0], "1", "/mist", (1, 1)),
+              _Pad(refs[1], "1", "/mist", (1, 3))])
+    fab = stack(tmp_path, {"F.Cu": [flash(1, 1), flash(1, 3), "D11*",
+                                    f"X{gx(1)}Y{gx(-1)}D02*",
+                                    f"X{gx(1)}Y{gx(-3)}D01*"],
+                           "B.Cu": []}, {})
+    text = d356(rec("327", "/MIST", refs[0], "1", 1, 1, 1),
+                rec("327", "/MIST", refs[1], "1", 1, 3, 1))
+    return fab, text, bg
+
+
+def test_a_ref_cut_to_six_characters_finds_its_pad(tmp_path):
+    fab, text, bg = _long_ref_case(tmp_path)
+    d = ipcd356.parse(text)
+    assert [p.ref for p in d.points] == ["C1", "mister"]
+    ipcd356.resolve(d, bg)
+    assert [p.board_net for p in d.points] == ["/mist", "/mist"]
+    assert ipcd356.compare(fab, d)["shorts"] == []
+
+
+def test_short_refs_and_cut_refs_off_their_pad_are_unchanged(tmp_path):
+    # quiet twin: a ref that fits the field resolves as before
+    fab, text, bg = _long_ref_case(tmp_path, ("C1", "R12"))
+    d = ipcd356.parse(text)
+    ipcd356.resolve(d, bg)
+    assert [p.board_net for p in d.points] == ["/mist", "/mist"]
+    assert ipcd356.compare(fab, d)["shorts"] == []
+    # two refs share the cut prefix: the point's position picks the pad
+    bg2 = _BG([_Pad("mister1", "1", "/a", (1, 1)),
+               _Pad("mister2", "1", "/b", (1, 3))])
+    d = ipcd356.parse(d356(rec("327", "/B", "mister2", "1", 1, 3, 1)))
+    ipcd356.resolve(d, bg2)
+    assert d.points[0].board_net == "/b"
+    # a cut ref with no pad under the point stays unresolved, and so does a
+    # short ref whose prefix happens to match a longer one
+    d = ipcd356.parse(d356(rec("327", "/B", "mister9", "1", 5, 5, 1),
+                           rec("327", "/B", "mist", "1", 1, 3, 1)))
+    ipcd356.resolve(d, bg2)
+    assert [p.board_net for p in d.points] == [None, None]

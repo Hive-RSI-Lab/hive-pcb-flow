@@ -72,11 +72,20 @@ Findings:
                                (its gap is always in the facts as pin_gap_mm)
   iso_net_undeclared  warning  a net in no domain and not in `floating`
   iso_part_absent     warning  a rated part that isn't on the board
+  iso_pair_undeclared error    two domains with copper and no barrier between
+                               them: their gap is judged by nothing, so the
+                               finding names their closest copper
 
 A declaration the check can't read (missing value, unknown domain, one net in
 two domains, a voltage off the table) is exit 2, never a pass.
 
-CLI: bin/hwde check_isolation --pcb board.kicad_pcb --constraints c.json [--out F]
+With --parts (the workspace parts dir, or its parts.json), each part that
+crosses a barrier is named with its parts.json MPN in its finding and in the
+facts, so whoever declares its rating knows which datasheet to read. A rating
+still comes only from isolation.parts: the parts list never rates a part.
+
+CLI: bin/hwde check_isolation --pcb board.kicad_pcb --constraints c.json
+     [--parts DIR] [--out F]
 """
 from __future__ import annotations
 
@@ -562,6 +571,53 @@ def _floating_pass(bg, per_layer, b, req, netmap, viols, report):
 
 # ---------------------------------------------------------------------- parts
 
+def _unpaired_pass(bg, per_layer, domains, empty, pairs, span, netmap, viols):
+    """Two domains that both have copper but no barrier between them: nothing
+    above judged their gap, so it could be 0.1 mm and pass. Each such pair is an
+    error naming its closest copper, because the declaration is incomplete,
+    not because the gap is known to be short: declare a barrier for the pair
+    (functional, if that is all it needs) or merge the two domains."""
+    live = sorted(d for d in domains if d not in empty)
+    out = []
+    for i, da in enumerate(live):
+        for db in live[i + 1:]:
+            if frozenset((da, db)) in pairs:
+                continue
+            best = None
+            for layer in bg.copper_layers:
+                keys = per_layer[layer]
+                sa = [(k, g) for k, g in keys.items() if netmap.get(k[0]) == da]
+                sb = [(k, g) for k, g in keys.items() if netmap.get(k[0]) == db]
+                for ka, ga in sa:
+                    for kb, gb in sb:
+                        if ka[1] is not None and ka[1] == kb[1]:
+                            continue    # a part's own pins
+                        d = ga.distance(gb)
+                        if best is None or d < best[0]:
+                            best = (d, layer, ka[0], kb[0], ga, gb)
+            parts = sorted(ref for ref, doms in span.items()
+                           if {da, db} <= set(doms))
+            row = {"domains": [da, db], "parts": parts,
+                   "closest_mm": None if best is None else checklib.rnd(best[0])}
+            out.append(row)
+            if best is None:
+                where, layer, na, nb, gap = None, None, None, None, "no shared layer"
+            else:
+                d, layer, na, nb, ga, gb = best
+                pa, pb = nearest_points(ga, gb)
+                where = ((pa.x + pb.x) / 2.0, (pa.y + pb.y) / 2.0)
+                gap = f"closest copper {na} to {nb}, {d:.3f} mm on {layer}"
+            viols.append(violation(
+                SCRIPT, "error", where, layer, na, parts,
+                f"domains {da} and {db} both have copper and no barrier is "
+                f"declared between them, so their spacing is never judged "
+                f"({gap}): declare a barrier for the pair (functional if that "
+                f"is all it needs) or merge the domains", SOURCE,
+                kind="iso_pair_undeclared", domains=[da, db],
+                other_net=nb, spacing_mm=row["closest_mm"]))
+    return out
+
+
 def spanning_parts(bg, netmap) -> dict[str, dict[str, list]]:
     """ref -> {domain: [pads]} for every part with pads in at least two domains."""
     by_ref: dict = {}
@@ -613,7 +669,28 @@ def _pin_gap(pads_a, pads_b) -> tuple[float | None, tuple | None]:
     return best, where
 
 
-def _part_pass(ref, doms, b, req, rated, viols, report):
+def load_mpns(parts: Path | None) -> dict[str, str]:
+    """ref -> MPN from parts.json (`parts` is its folder or the file);
+    empty without --parts."""
+    if parts is None:
+        return {}
+    pj = parts if parts.is_file() else parts / "parts.json"
+    if not pj.is_file():
+        raise CheckError(f"parts.json not found: {pj}")
+    data = checklib.load_json(pj, "parts.json")
+    out = {}
+    for p in (data.get("parts") if isinstance(data, dict) else None) or []:
+        if not isinstance(p, dict):
+            continue
+        mpn = str(p.get("mpn") or "").strip()
+        refs = p.get("refdes") or []
+        for r in [refs] if isinstance(refs, str) else refs:
+            if mpn:
+                out[str(r)] = mpn
+    return out
+
+
+def _part_pass(ref, doms, b, req, rated, viols, report, mpns=None):
     da, db = b["between"]
     if da not in doms or db not in doms:
         return
@@ -625,13 +702,17 @@ def _part_pass(ref, doms, b, req, rated, viols, report):
         pa, pb = nearest_points(where[0].poly, where[1].poly)
         pos = ((pa.x + pb.x) / 2.0, (pa.y + pb.y) / 2.0)
     rating = rated.get(ref)
+    mpn = (mpns or {}).get(ref)
     row = {"ref": ref, "barrier": b["name"], "rated": rating is not None,
            "pin_gap_mm": None if gap is None else checklib.rnd(gap), "nets": nets}
+    if mpn:
+        row["mpn"] = mpn
     report.append(row)
     if rating is None:
+        who = f"{ref} ({mpn})" if mpn else ref
         viols.append(violation(
             SCRIPT, "error", pos, None, nets[0] if nets else None, [ref],
-            f"{ref} has pins in {da} and {db} ({', '.join(nets)}) and no declared "
+            f"{who} has pins in {da} and {db} ({', '.join(nets)}) and no declared "
             f"rating in isolation.parts: nothing but a rated part may cross "
             f"barrier {b['name']}", SOURCE, kind="iso_part_unrated",
             barrier=b["name"], nets=nets))
@@ -657,10 +738,12 @@ def _part_pass(ref, doms, b, req, rated, viols, report):
 
 # ----------------------------------------------------------------------- check
 
-def check(pcb: Path, cons: dict | None) -> tuple[list[dict], dict]:
+def check(pcb: Path, cons: dict | None,
+          parts_dir: Path | None = None) -> tuple[list[dict], dict]:
     iso = (cons or {}).get("isolation")
     if not iso:
         return [], {"judged": False, "why": "no isolation block in constraints"}
+    mpns = load_mpns(parts_dir)
     bg = geom.load_board(pcb)
     bg.assert_fresh()
     netmap, empty = domain_map(iso, sorted(bg.nets))
@@ -710,7 +793,7 @@ def check(pcb: Path, cons: dict | None) -> tuple[list[dict], dict]:
         _solid_pass(bg, per_layer, b, req, netmap, viols, layers)
         _floating_pass(bg, per_layer, b, req, netmap, viols, layers)
         for ref, doms in sorted(span.items()):
-            _part_pass(ref, doms, b, req, rated, viols, parts)
+            _part_pass(ref, doms, b, req, rated, viols, parts, mpns)
         facts_b.append({
             "name": b["name"], "between": b["between"], "standard": b["standard"],
             "grade": b["grade"], "required": req, "layers": layers, "parts": parts,
@@ -720,9 +803,12 @@ def check(pcb: Path, cons: dict | None) -> tuple[list[dict], dict]:
     no_barrier = [{"ref": ref, "domains": sorted(doms)}
                   for ref, doms in sorted(span.items())
                   if not any(p <= set(doms) for p in pairs)]
+    unpaired = _unpaired_pass(bg, per_layer, domains, empty, pairs, span, netmap,
+                              viols)
     return viols, {"judged": True, "barriers": facts_b,
                    "domains_without_copper": sorted(empty),
                    "spanning_without_barrier": no_barrier,
+                   "pairs_without_barrier": unpaired,
                    "nets_undeclared": undeclared}
 
 
@@ -730,6 +816,8 @@ def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--constraints")
+    ap.add_argument("--parts", help="the workspace parts dir (or its "
+                    "parts.json): names each crossing part's MPN")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -737,7 +825,7 @@ def run(argv=None):
         raise CheckError(f"board not found: {pcb}")
     cons = (checklib.load_json(args.constraints, "constraints")
             if args.constraints else None)
-    viols, facts = check(pcb, cons)
+    viols, facts = check(pcb, cons, Path(args.parts) if args.parts else None)
     return checklib.report(SCRIPT, pcb, viols, checked=[facts],
                            nothing_to_judge=None if facts.get("judged", True)
                            else facts.get("why")), args.out

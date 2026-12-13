@@ -2,7 +2,8 @@
 # controller does with its CC pins. check_usb_phy reads it.
 #
 # Every row comes from the vendor's own document, read for this file
-# (2026-10-31, task 261031-013152-62102f19cb). The section is given so the next
+# (2026-10-31, task 261031-013152-62102f19cb; the USB251xB hub, AM62x /
+# OSD62x-PM and CYPD3177 rows on 2026-11-13). The section is given so the next
 # reader can check it. A part not listed here gets a usb_phy_unknown or
 # usb_cc_unknown warning. Add it, with its datasheet, rather than copying
 # another vendor's habit. The "22-27 ohm always" folk rule is wrong both ways:
@@ -99,6 +100,17 @@ phys:
       require any additional pull-ups or pull-downs ... these I/Os do require
       27 ohm series termination resistors (R3 and R4 in Figure 9), placed
       close to the chip".
+  - name: Espressif ESP32-C3 (chip and modules)
+    match: 'ESP32-C3'
+    series_r: optional
+    ohm: 22
+    dp_pullup: internal
+    source: >-
+      Espressif ESP Hardware Design Guidelines, ESP32-C3 schematic checklist
+      (docs.espressif.com, latest): GPIO18/GPIO19 are USB D-/D+; "It is
+      recommended to reserve series resistors (initial value can be 22/33
+      ohm) and capacitors to ground ... close to the chip". The USB pull-up
+      is the chip's own (USB_SERIAL_JTAG_DP_PULLUP; GPIO19 reset code 0*).
   - name: Espressif ESP32-S3 (chip and modules)
     match: 'ESP32-S3'
     series_r: optional
@@ -110,6 +122,73 @@ phys:
       recommended to reserve series resistors (initial value can be 22/33
       ohm) and capacitors to ground ... close to the chip". The USB pull-up
       is the chip's own (USB_SERIAL_JTAG_DP_PULLUP).
+  - name: Microchip USB2512B/USB2513B/USB2514B hub (upstream and downstream ports)
+    match: '^USB251[234]B'
+    series_r: none
+    dp_pullup: internal
+    source: >-
+      Microchip USB251xB/xBi data sheet DS00001692C, section 1.0: every
+      series termination resistor and D+/D- pull-up and pull-down is inside
+      the hub. Verbatim: "All required resistors on the USB ports are
+      integrated into the hub. This includes all series termination
+      resistors and all required pull-down and pull-up resistors on D+ and
+      D- pins." Features list: "Fully integrated USB termination and
+      pull-up/pull-down resistors". Table 1-1 covers the USB2512B, USB2513B
+      and USB2514B and their industrial Bi parts. On a downstream port the
+      hub's own resistors are the host's pull-downs, so nothing goes outside
+      there either (row added 2026-11-13).
+  - name: WCH CH334/CH335 hub (upstream DPU/DMU and downstream DP1-4/DM1-4)
+    match: '^CH33[45]'
+    series_r: none
+    dp_pullup: internal
+    source: >-
+      WCH CH334/335 datasheet V3.0 (wch-ic.com/download/file?id=327,
+      CH334DS1.PDF), section 1: "Built-in 1.5KΩ pull-up resistor on the
+      upstream port, built-in pull-down resistor on the downstream port
+      required for USB Host, streamlined periphery". The datasheet has no
+      sentence on series resistors. Its own schematics (Figures 3-6-1 and
+      3-6-2, and section 6.1's bus-powered CH334R application) run DPU/DMU
+      and DP1-4/DM1-4 straight to the USB connectors with no part between.
+      One datasheet covers the CH334P/F/R/U (and the older S/X/Q/L) and
+      the CH335F, whose port swap doesn't change the pins' needs. Row added
+      2026-12-10 for #1654.
+  - name: Microchip USB3320 ULPI hi-speed PHY (USB3320C)
+    match: '^USB3320'
+    series_r: none
+    dp_pullup: internal
+    source: >-
+      Microchip USB3320 data sheet DS00001792F (2023), section 5.2.2: the
+      USB3320 "fully integrates all of the USB termination resistors on both
+      DP and DM. This includes 1.5kohm pull-up resistors, 15kohm pull-down
+      resistors and the 45ohm high speed termination resistors." DP is pin
+      18, DM pin 19 (Table 2-1). Read 2026-11-14 for #1033.
+  - name: TI AM62x (AM620/AM623/AM625) and Octavo OSD62x-PM, USB0/USB1
+    match: '^([XP]?AM62(0[124]|3[124]|5[124])|OSD6254-1G-IPM)'
+    pins: '^USB[01]_D[PM]$'
+    series_r: none
+    dp_pullup: internal
+    source: >-
+      TI SPRADO3B (AM62x schematic design guidelines and review checklist,
+      revised September 2025), section 7.4.2.1: USBn_DP/USBn_DM go straight
+      to the connector, with no series resistor or capacitor. Verbatim: "The
+      recommendation is to connect USBn_DM (n = 0-1) and USBn_DP (n = 0-1)
+      signals directly (without any series resistor or filter capacitor)";
+      its schematic review list, item 2: "Direct connection of the USB
+      signals from the processor to the USB connector". TI's AM62x data
+      sheet SPRSP58C, section 6.8.9: USB0 and USB1 are "compliant with
+      Universal Serial Bus Revision 2.0 Specification". Neither document
+      names a D+ pull-up: this row reads it as internal because TI wants
+      nothing but the pins on the lines. Octavo OSD62x-PM datasheet revision
+      2.0 (2026-01-16), section 5.1: the SiP's signals "have the same
+      function as the equivalent pin in the AM62x"; Table 5-7 maps USB0/USB1
+      DP/DM to the AM62x balls, and Table 4-1's only USB resistor inside is
+      RCALIB's 499 ohm. Octavo's OSD62x-PM schematic checklist, 62_USB_7:
+      "USBx_DP and USBx_DM should never have any series resistors or
+      capacitance on these signals". The match is the orderable parts:
+      SPRSP58C's package addendum (AM6201/02/04, AM6231/32/34,
+      AM6251/52/54, with TI's X or P prefix), and Octavo's Tables 2-2 to
+      2-6 (OSD6254-1G-IPM, -ES for samples). AM625SIP has its own data sheet
+      and isn't matched (row added 2026-11-13).
 
 # Parts that sit on D+/D- without being the device's PHY: ESD arrays, and
 # charger/PD sinks that only watch DP/DM for BC1.2 or QC.
@@ -147,3 +226,45 @@ cc_sinks:
     source: >-
       WCH CH224 datasheet V2.0, section 6.3 (CH224D) and 6.4 (CH221K)
       reference schematics: a 5.1 kohm from each of CC1 and CC2 to GND.
+  - name: Infineon EZ-PD BCR CYPD3177
+    match: '^CYPD3177'
+    rd: internal
+    rd_ohm: 5100
+    source: >-
+      Infineon EZ-PD BCR datasheet 002-25383 revision *C (2024-09-18), Table
+      15: Rd (UFP CC termination) 4.59-5.1-5.61 kohm, and the dead-battery
+      Rd_DB 4.08-5.1-6.12 kohm, both inside the part. Section 1.1.1: "The
+      USBPD block includes the termination resistor RD and its switch as
+      required by the USBPD spec ... EZ-PD BCR has a dead battery RD resistor
+      bonded to both the CC pins", so CC1/CC2 go to the receptacle with
+      nothing to GND (row added 2026-11-13).
+
+# PD sink controllers with a power-path enable output. A sink negotiates
+# above 5 V on its own; whatever sits on the receptacle's VBUS sees that
+# voltage from attach, before the contract, with nothing limiting inrush.
+# enable: the output pin's name; sense: the pins that sit on the receptacle's
+# VBUS (the raw net; a pin behind a series discharge resistor still counts
+# through the others). check_usb_phy warns (usb_pd_sink_switch_unused) when
+# the enable output is unconnected while an IC sits on the raw VBUS.
+# bringup: the factory NVM/default request, a bring-up item.
+pd_sink_switches:
+  - name: ST STUSB4500
+    match: '^STUSB4500'
+    enable: VBUS_EN_SNK
+    sense: [VDD, VBUS_VS_DISCH]
+    bringup: >-
+      the factory NVM asks for 5 V 1.5 A, 15 V 1.5 A or 20 V 1.0 A, and
+      VBUS_EN_SNK closes at any voltage (POWER_ONLY_ABOVE_5V = 0); program
+      the PDOs and that bit for the board's own need
+    source: >-
+      ST STUSB4500 datasheet DS12499 Rev 8 (November 2022). Table 2, pin 16:
+      VBUS_EN_SNK "VBUS sink power path enable, active low open drain", to
+      a power switch; pin 18 VBUS_VS_DISCH "VBUS voltage monitoring and
+      discharge path", from the receptacle's VBUS; pin 24 VDD "Power supply
+      from USB power line", from VBUS, receptacle side. Section 2.2.10: it
+      "allows a PMOS transistor to be directly driven to enable the VBUS
+      power path", and POWER_ONLY_ABOVE_5V = 1 enables it only on a PDO2
+      or PDO3 contract. Section 6.1.1: "If VBUS voltage meets the expected
+      conditions, the STUSB4500 closes the switch to power the
+      application". Table 16 defaults: 3 PDOs, PDO1 1.5 A, PDO2 15 V
+      1.5 A, PDO3 20 V 1.0 A (issue #1570).

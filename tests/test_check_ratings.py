@@ -92,6 +92,13 @@ def test_real_shipped_board_passes():
     (-30, "VDS (max)", False, (-30.0, None)),     # P-channel: a floor
     (0.4, "VOL output low", False, (None, None)),  # a characteristic
     (200, "BVDSS_min", False, (None, None)),       # abs 'min' above 0
+    (6.5, "VCC supply (min -0.5)", False, (-0.5, 6.5)),  # TI min column
+    (18.5, "VBR at 1 mA (min 16.7)", False, (None, None)),  # breakdown min
+    # IRF640's own VDSS row: the 'min' is its note's breakdown figure (#810)
+    (200, "Vdss drain-to-source voltage (headline p.1; V(BR)Dss 200 V min at "
+          "Vgs=0 V, Id=250 uA, p.2)", False, (None, 200.0)),
+    (4.5, "VIN 4.5 V min", False, (None, None)),   # quiet twin: the row's own min
+    (200, "V(BR)DSS breakdown (min)", False, (None, None)),
     (2.2, "operating range min", True, (2.2, None)),
     ("3.0 / 3.3 / 3.6", "VDD33 recommended", True, (3.0, 3.6)),
     ("-0.5 to (VS) + 0.5", "ALERT", False, (-0.5, ("VS", 0.5))),
@@ -155,8 +162,8 @@ def test_power_tree_range_and_tolerance_cells(tmp_path):
 
 def _ws(tmp_path: Path, fps: list[tuple], parts: dict, bom=None,
         tree: str | None = None) -> Path:
-    """fps: (ref, lcsc, {pad: net}[, footprint[, value]]); parts: {lcsc:
-    extraction}."""
+    """fps: (ref, lcsc, {pad: net or (net, x, y)}[, footprint[, value]]);
+    parts: {lcsc: extraction}."""
     ws = tmp_path / "ws"
     (ws / "kicad").mkdir(parents=True)
     (ws / "parts").mkdir()
@@ -168,7 +175,11 @@ def _ws(tmp_path: Path, fps: list[tuple], parts: dict, bom=None,
                      + (f' (property "Value" "{fp[1]}")' if len(fp) > 1
                         else ""))
         for num, net in pads.items():
-            lines.append(f'    (pad "{num}" smd rect (net "{net}"))')
+            at = ""
+            if isinstance(net, tuple):  # (net, x, y): a placed pad
+                net, x, y = net
+                at = f" (at {x} {y})"
+            lines.append(f'    (pad "{num}" smd rect{at} (net "{net}"))')
         lines.append("  )")
     lines.append(")")
     (ws / "kicad" / "board.kicad_pcb").write_text("\n".join(lines))
@@ -263,6 +274,101 @@ def test_capacitor_voltage_attribute(tmp_path):
     ws2 = _ws(tmp_path / "b", [("C1", "C9", {"1": "+5V", "2": "GND"})],
               {}, bom)
     assert _findings(_run(ws2)) == []
+
+
+def _us_ws(tmp_path: Path, pa0: str, mpn_prop: bool = True,
+           record: str | None = "TESTMCU", bom=None,
+           mpn: str = "TESTMCU", value: str = "") -> Path:
+    """A US-sourced board (#1119): U1 carries an MPN, no LCSC code."""
+    ws = _ws(tmp_path, [], {}, bom)
+    prop = f' (property "MPN" "{mpn}")' if mpn_prop else ""
+    prop += f' (property "Value" "{value}")' if value else ""
+    (ws / "kicad" / "board.kicad_pcb").write_text(
+        '(kicad_pcb (version 20240108)\n'
+        f'  (footprint "x" (property "Reference" "U1"){prop}\n'
+        '    (pad "1" smd rect (net "+3V3"))\n'
+        '    (pad "2" smd rect (net "GND"))\n'
+        f'    (pad "3" smd rect (net "{pa0}")))\n'
+        '  (footprint "x" (property "Reference" "C1")\n'
+        '    (property "MPN" "GRM-6V3")\n'
+        '    (pad "1" smd rect (net "+12V"))\n'
+        '    (pad "2" smd rect (net "GND"))))')
+    if record:
+        (ws / "parts" / f"{record}.json").write_text(json.dumps(MCU))
+    return ws
+
+
+def test_mpn_keyed_records_load_on_a_us_sourced_board(tmp_path):
+    """#1119: a part with no LCSC code finds parts/<MPN>.json by its MPN
+    property, and a parts.json line by its mpn: the planted PA0 on +5V is
+    an error that names the key, its quiet twin on +3V3 is clean."""
+    bom = [{"mpn": "GRM-6V3", "refs": ["C1"],
+            "attributes": [{"name": "Voltage Rated", "value": "6.3V"}]}]
+    p = _run(_us_ws(tmp_path, "+5V", bom=bom))
+    errs = sorted(_errors(p), key=lambda e: e["refs"])
+    assert [(e["kind"], e["refs"], e.get("part_key")) for e in errs] == [
+        ("rating_over_voltage", ["C1"], "MPN GRM-6V3"),
+        ("rating_over_voltage", ["U1"], "MPN TESTMCU")]
+    assert errs[1]["pin"] == "U1.3"
+    assert p["keyed_by_mpn"] == {"C1": "GRM-6V3", "U1": "TESTMCU"}
+    bom[0]["attributes"][0]["value"] = "25V"
+    quiet = _run(_us_ws(tmp_path / "b", "+3V3", bom=bom))
+    assert _errors(quiet) == []
+    assert "TESTMCU" in quiet["extractions"]
+
+
+def test_mpn_key_from_the_parts_json_ref_and_none_without_a_record(tmp_path):
+    # no MPN property: the parts.json line that lists U1 gives the MPN
+    bom = [{"mpn": "TESTMCU", "refs": ["U1"]}]
+    p = _run(_us_ws(tmp_path, "+5V", mpn_prop=False, bom=bom))
+    assert [e["refs"] for e in _errors(p)] == [["U1"]]
+    # an MPN with no record under it stays unkeyed, as before
+    p = _run(_us_ws(tmp_path / "b", "+5V", record=None))
+    assert _errors(p) == []
+    assert p["keyed_by_mpn"] == {}
+    assert not any(v.get("part_key") for v in p["violations"])
+
+
+def test_mpn_key_finds_a_record_saved_under_a_sanitized_name(tmp_path):
+    # ABM8G-24.000MHZ is stored as ABM8G-24-000MHZ.json, a '#' as '-'
+    p = _run(_us_ws(tmp_path, "+5V", mpn="TEST.MCU#2A", record="TEST-MCU-2A"))
+    assert p["keyed_by_mpn"] == {"U1": "TEST-MCU-2A"}
+    assert [e["refs"] for e in _errors(p)] == [["U1"]]
+    p = _run(_us_ws(tmp_path / "b", "+3V3", mpn="TEST.MCU#2A",
+                    record="TEST-MCU-2A"))
+    assert _errors(p) == []
+    # an MPN with a '/' is looked up only under its safe name
+    p = _run(_us_ws(tmp_path / "c", "+5V", mpn="TEST/MCU", record="TEST-MCU"))
+    assert p["keyed_by_mpn"] == {"U1": "TEST-MCU"}
+
+
+def test_value_field_keys_a_part_with_no_number_only_with_a_record(tmp_path):
+    """#815: an IC whose number is only in its Value field finds the record
+    saved under it; its quiet twin on +3V3 is clean; with no record, or a
+    parts.json line alone, it stays unkeyed."""
+    p = _run(_us_ws(tmp_path, "+5V", mpn_prop=False, value="TESTMCU1"))
+    assert p["keyed_by_mpn"] == {}      # the record is TESTMCU, not TESTMCU1
+    p = _run(_us_ws(tmp_path / "b", "+5V", mpn_prop=False, value="TESTMCU1",
+                    record="TESTMCU1"))
+    assert p["keyed_by_mpn"] == {"U1": "TESTMCU1"}
+    assert [(e["kind"], e["pin"]) for e in _errors(p)] == [
+        ("rating_over_voltage", "U1.3")]
+    quiet = _run(_us_ws(tmp_path / "c", "+3V3", mpn_prop=False,
+                        value="TESTMCU1", record="TESTMCU1"))
+    assert _errors(quiet) == []
+    bom = [{"mpn": "TESTMCU1"}]
+    p = _run(_us_ws(tmp_path / "d", "+5V", mpn_prop=False, value="TESTMCU1",
+                    record=None, bom=bom))
+    assert p["keyed_by_mpn"] == {}
+
+
+def test_value_mpn_reads_part_numbers_not_component_values():
+    for v in ("TPS62086", "AMS1117-3.3", "74LVC1G3157", "XC6220B331MR",
+              "LM2596T-ADJ"):
+        assert cr.value_mpn({"value": v}) == v
+    for v in ("", "3.3V", "100nF", "10k", "4.7uF", "MCU", "LDO 3V3", "U1",
+              "~"):
+        assert cr.value_mpn({"value": v}) == ""
 
 
 def test_constraints_and_power_tree_outrank_net_names(tmp_path):
@@ -452,6 +558,37 @@ def test_diode_forward_left_alone(tmp_path):
                               ("D1", "C9", {"1": "GND", "2": "/LED_A"})],
              {}, [TVS])
     assert _forward(_run(ws)) == []
+
+
+def test_tvs_within_its_own_clamp_warns_and_names_the_fix(tmp_path):
+    """#1577: SMBJ33CA (VRWM 33 V, VC 53.3 V) on a 12 V car input declared
+    at its 53 V clamped load dump: the TVS is judged against the surge it
+    clamps, so a warning naming clamp_v, not an error. Past its own clamp
+    it is still an error."""
+    bom = [{"lcsc": "C9", "mpn": "SMBJ33CA", "attributes": []}]
+    fps = [("D1", "C9", {"1": "/VBAT_F", "2": "GND"})]
+    c = _cons(tmp_path, voltages=[{"net": "/VBAT_F", "voltage": 53}])
+    p = _run(_ws(tmp_path, fps, {}, bom), c)
+    rp = [v for v in p["violations"] if v["kind"] == "rating_reverse_polarity"]
+    assert [(v["pin"], v["severity"]) for v in rp] == [("D1.1", "warning")]
+    assert rp[0]["clamp_v"] == pytest.approx(53.3)
+    assert "within its own 53.3 V clamp" in rp[0]["msg"]
+    assert "`clamp_v`" in rp[0]["msg"]
+    (tmp_path / "b").mkdir()
+    c = _cons(tmp_path / "b", voltages=[{"net": "/VBAT_F", "voltage": 60}])
+    p = _run(_ws(tmp_path / "b", fps, {}, bom), c)
+    errs = [v for v in _errors(p) if v["kind"] == "rating_reverse_polarity"]
+    assert [v["pin"] for v in errs] == ["D1.1"]
+    assert "`clamp_v`" in errs[0]["msg"] and "clamp_v" not in errs[0]
+    # a plain rectifier over its rating is an error with no TVS advice
+    bom = [{"lcsc": "C8", "mpn": "D", "attributes": [
+        {"name": "Reverse Voltage (Vr)", "value": "40V"}]}]
+    (tmp_path / "d").mkdir()
+    c = _cons(tmp_path / "d", voltages=[{"net": "/VBAT_F", "voltage": 53}])
+    p = _run(_ws(tmp_path / "d", [("D1", "C8", {"1": "/VBAT_F",
+                                                 "2": "GND"})], {}, bom), c)
+    errs = [v for v in _errors(p) if v["kind"] == "rating_reverse_polarity"]
+    assert len(errs) == 1 and "clamp_v" not in errs[0]["msg"]
 
 
 def test_clamp_kind():
@@ -727,8 +864,9 @@ def test_bare_cap_blocks_and_one_finding_names_every_ref_on_the_code(tmp_path):
     {"mpn": "LP5907-3.3"},                                # output in the MPN
     {"mpn": "AP2112", "description": "LDO regulator"},    # the row's words
     {"mpn": "SY8303AIC", "role": "VBUS to 5.1 V"},        # what it converts
-    # the family's code, and no word says regulator (#751, linux-computer U603)
-    {"mpn": "XC6206P332MR-G", "lcsc": "C5446"},
+    # the family's code, and no word says regulator (#751, linux-computer U603;
+    # its real code C5446 now has a library entry, so the part is extracted)
+    {"mpn": "XC6206P332MR-G"},
     {"mpn": "TLV75733PDBVR", "description": "", "category": ""},
     # a switching family, and no word or code says regulator (#763)
     {"mpn": "AP63205WU-7", "role": "5V"},             # rf-plasma U102
@@ -1804,6 +1942,59 @@ def test_adjustable_divider_with_no_vref_says_so(tmp_path):
     assert "regulator_vref.yaml" in u[0]["msg"]
 
 
+@pytest.mark.parametrize("mpn, top, bot, rail, other", [
+    ("TPS56637RPAR", "73.2k", "10k", "+5V", "+3V3"),    # 0.6 x 8.32 = 4.99 V
+    ("TLV62595DMQR", "453k", "100k", "+3V3", "+5V")])   # 0.6 x 5.53 = 3.32 V
+def test_verified_ti_vref_rows_judge_known_dividers(tmp_path, mpn, top, bot,
+                                                    rail, other):
+    """Known answer: a voice board's U102 TPS56637 and U201 TLV62595 dividers
+    make their rails from the datasheets' 0.6 V VFB, judged on verified rows
+    (before the rows, both outputs were left unjudged), and the same divider
+    on the other rail blocks."""
+    p = _run(_adj_ws(tmp_path / "ok", rail, top, bot, mpn))
+    assert _out_errs(p) == [] and _unjudged(p) == []
+    errs = _out_errs(_run(_adj_ws(tmp_path / "bad", other, top, bot, mpn)))
+    assert len(errs) == 1 and errs[0]["net"] == other
+    assert "Vref 0.6 V" in errs[0]["msg"]
+    assert "unverified" not in errs[0]["msg"]
+
+
+@pytest.mark.parametrize("mpn, top, bot, rail, worst, errs", [
+    ("TPS56637RPAR", "73.2k", "10k", "+5V", 5.25, 0),    # 4.99 V (4.83-5.16)
+    ("TLV62595DMQR", "453k", "100k", "+3V3", 3.47, 0),   # 3.32 V (3.23-3.41)
+    ("TLV62595DMQR", "453k", "100k", "+3V3", 3.32, 0),   # a set point fits
+    ("TLV62595DMQR", "453k", "100k", "+5V", 5.25, 1),    # 3.32 V isn't +5V
+    ("TPS56637RPAR", "73.2k", "10k", "+5V", 5.6, 1),     # > 10 % over 4.99
+    ("TPS56637RPAR", "73.2k", "10k", "+5V", 4.75, 1)])   # under the window
+def test_constraints_voltage_is_the_rails_worst_case(tmp_path, mpn, top, bot,
+                                                     rail, worst, errs):
+    """constraints `voltages` give a rail's worst case, not its set point
+    (constraints_schema.md): a voice board's +5V at 5.25 V over U102's 4.99 V
+    divider fits, as it would over a fixed 5.0 V part; a worst case more than
+    10 % over the divider's nominal, or under its window, still blocks."""
+    c = tmp_path / "c.json"
+    c.write_text(json.dumps({"voltages": [{"net": rail, "voltage": worst}]}))
+    found = _out_errs(_run(_adj_ws(tmp_path, rail, top, bot, mpn), c))
+    assert len(found) == errs
+    if errs:
+        assert f"a worst case of {worst:g} V" in found[0]["msg"]
+
+
+def test_power_tree_voltage_is_still_a_set_point(tmp_path):
+    """Only a constraints voltage is a worst case: the power tree's 5.25 V
+    over the same 4.99 V divider is a set point outside its window."""
+    tree = "| Rail | Nom V |\n|---|---|\n| /V5 | 5.25 |\n"
+    ws = _ws(tmp_path, [("U4", "C9", _buck_pads("FB_DIV")),
+                        ("R1", "C1", {"1": "/V5", "2": "FB_DIV"}, "R_0402",
+                         "73.2k"),
+                        ("R2", "C2", {"1": "FB_DIV", "2": "GND"}, "R_0402",
+                         "10k")],
+             {"C9": _fixed_buck("TPS56637RPAR", **ADJ)}, tree=tree)
+    errs = _out_errs(_run(ws))
+    assert [e["net"] for e in errs] == ["/V5"]
+    assert "/V5 = 5.25 V" in errs[0]["msg"]
+
+
 def test_fixed_part_with_a_vref_row_keeps_its_fixed_judgement(tmp_path):
     """AP63205 matches the AP6320x Vref row too, but its FB on its own rail
     is a fixed output, not a 0.8 V divider tap."""
@@ -2361,6 +2552,41 @@ def test_suspect_datasheet_facts_are_not_verified(tmp_path):
     assert not _errors({"violations": viol})
 
 
+def test_a_scan_is_not_judged_not_suspect_and_its_facts_wait(tmp_path):
+    # a03cb, hwde-voice-faults: 4 of fmcw-radar's 7 suspect sheets were scans
+    from test_datasheet_fetch import NOTEXT
+    ws = _suspect_ws(tmp_path, {"url": "u", "sha256": "s", "mpn": "TESTMCU"})
+    (ws / "parts" / "datasheets" / "C1.pdf").write_bytes(NOTEXT)
+    viol, facts = cr.run_check(ws / "kicad" / "board.kicad_pcb",
+                               ws / "parts", None, None)
+    assert not [v for v in viol if v["kind"] == "rating_datasheet_suspect"]
+    assert facts["suspect_datasheets"] == {}
+    w = [v for v in viol if v["kind"] == "rating_datasheet_unassessed"]
+    assert len(w) == 1 and "scan" in w[0]["msg"], viol
+    assert facts["unassessed_datasheets"] == ["C1"]
+    for kind in ("rating", "pinout"):
+        f = _u1(facts, kind)
+        assert f["status"] == "unknown", f
+        assert f["value"].startswith("datasheet not judged, not verified"), f
+
+
+def test_a_sheet_that_prints_no_part_number_is_not_judged_too(tmp_path):
+    # a03cb, hwde-voice-faults: the other 3 were sheets naming no part number
+    from test_datasheet_fetch import KENTO_SHEET, _pdf
+    ws = _suspect_ws(tmp_path, {"url": "u", "sha256": "s", "mpn": "TESTMCU"})
+    (ws / "parts" / "datasheets" / "C1.pdf").write_bytes(
+        _pdf([KENTO_SHEET, KENTO_SHEET]))
+    viol, facts = cr.run_check(ws / "kicad" / "board.kicad_pcb",
+                               ws / "parts", None, None)
+    assert not [v for v in viol if v["kind"] == "rating_datasheet_suspect"]
+    assert facts["unassessed_datasheets"] == ["C1"]
+    f = _u1(facts, "rating")
+    assert f["status"] == "unknown", f
+    assert f["value"].startswith("datasheet not judged, not verified"), f
+    assert cr._doubt("MPN not printed: pages 1-2 ...") == "not judged"
+    assert cr._doubt("MPN X is not in the text ...") == "suspect"
+
+
 def test_ok_datasheet_index_still_verifies(tmp_path):
     ws = _suspect_ws(tmp_path, {"status": "ok", "reasons": []})
     viol, facts = cr.run_check(ws / "kicad" / "board.kicad_pcb",
@@ -2438,6 +2664,217 @@ def test_package_table_resistor_is_not_called_the_distributors(tmp_path):
     assert "package" in f["value"] and "distributor" not in \
         f["value"].replace("no datasheet or distributor", "")
     assert "D/CRCW" in f["source"] and "parts.json" not in f["source"]
+
+
+# ---------------- a capacitor rated from its part number or Value (#1307)
+
+def _cap_ws(tmp_path, mpn="", value="", net="+12V", ref="C1"):
+    """One 2-pad part on net/GND with no voltage attribute; the MPN as a
+    footprint property, as KiCad libraries carry it."""
+    ws = _ws(tmp_path, [(ref, "", {"1": net, "2": "GND"},
+                         "Capacitor_SMD:C_0402_1005Metric", value)], {})
+    pcb = ws / "kicad" / "board.kicad_pcb"
+    if mpn:
+        pcb.write_text(pcb.read_text().replace(
+            '(property "LCSC" "")', f'(property "LCSC" "") (property "MPN" '
+            f'"{mpn}")'))
+    viol, facts = cr.run_check(pcb, ws / "parts", None, None)
+    over = [v for v in viol if v["kind"] == "rating_over_voltage"]
+    fact = next(f for f in facts["ledger_facts"]
+                if f["subject"] == ref and f["kind"] == "rating")
+    return over, fact, facts
+
+
+def test_cap_rated_from_samsung_voltage_code_planted(tmp_path):
+    # CL05A105KQ5NNNC: 10th character Q = 6.3 V, on a 12 V rail
+    over, fact, facts = _cap_ws(tmp_path, "CL05A105KQ5NNNC")
+    assert len(over) == 1 and over[0]["limit_v"] == 6.3
+    assert "voltage code Q" in over[0]["msg"] and "Samsung" in over[0]["msg"]
+    assert fact["status"] == "failed"
+
+
+def test_cap_rated_from_samsung_voltage_code_quiet_twin(tmp_path):
+    # the same part with code A = 25 V holds 12 V: listed, from the code
+    over, fact, facts = _cap_ws(tmp_path, "CL05A105KA5NNNC")
+    assert over == []
+    assert (fact["status"], fact["rated_from"]) == ("listed", "part_code")
+    assert "voltage code A" in fact["source"]
+    assert facts["parts_rated_unextracted"] == ["C1"]
+    assert not any(v.get("refs") == ["C1"] for v in cr.run_check(
+        tmp_path / "ws" / "kicad" / "board.kicad_pcb",
+        tmp_path / "ws" / "parts", None, None)[0]
+        if v["kind"] == "rating_unrated")
+
+
+def test_cap_rated_from_value_field(tmp_path):
+    over, _, _ = _cap_ws(tmp_path, value="220u/16V", net="+24V")
+    assert len(over) == 1 and over[0]["limit_v"] == 16
+    assert "Value field" in over[0]["msg"]
+
+
+def test_cap_value_field_quiet_twin(tmp_path):
+    over, fact, _ = _cap_ws(tmp_path, value="C_0.1u_0402_35V_10%_JB",
+                            net="+24V")
+    assert over == [] and fact["rated_from"] == "part_code"
+
+
+def test_cap_code_and_value_disagree_lower_held(tmp_path):
+    # code A says 25 V, the Value says 10 V: 12 V is over the lower
+    over, _, _ = _cap_ws(tmp_path, "CL05A105KA5NNNC", value="1u 10V")
+    assert len(over) == 1 and over[0]["limit_v"] == 10
+    assert "the lower" in over[0]["msg"]
+
+
+def test_unknown_code_and_diode_value_are_not_read(tmp_path):
+    # a Samsung code letter with no row is never guessed
+    over, fact, _ = _cap_ws(tmp_path, "CL05A105KZ5NNNC")
+    assert over == [] and fact["status"] == "unknown"
+    # a zener's "5V1" is its clamp voltage, not a rating
+    over, fact, _ = _cap_ws(tmp_path / "d", value="5V1", ref="D1")
+    assert over == [] and fact["status"] == "unknown"
+
+
+@pytest.mark.parametrize("mpn, volts, maker", [
+    # each maker's own example or a part its page decodes
+    ("CL05A105KA5NNNC", 25, "Samsung"),
+    ("CL10B104KB8NNNC", 50, "Samsung"),
+    ("GRM155R71C104KA88D", 16, "Murata"),
+    ("GCM188R71H104KA57D", 50, "Murata"),
+    ("CC0402KRX7R9BB104", 50, "Yageo"),
+    ("CX0805MRX7R8BB223", 25, "Yageo"),
+    ("C0402C132J5GACTU", 50, "KEMET"),
+    ("UMK107B7474KA-TR", 50, "Taiyo Yuden"),
+    ("MCASJ31LSB5106KTNA01", 6.3, "Taiyo Yuden"),
+    ("0402CG101J500NT", 50, "Fenghua"),
+    ("C1005X7R1C104K050BC", 16, "TDK"),
+])
+def test_mpn_voltage_code_per_maker(mpn, volts, maker):
+    import mlcc
+    r = mlcc.mpn_voltage(mpn)
+    assert r["v"] == volts and maker in r["series"]
+    assert "http" in r["cite"]
+
+
+@pytest.mark.parametrize("mpn", [
+    "CL05A105KZ5NNNC",       # Samsung code with no row
+    "GRM31CR72E104KW03L",    # Murata 2E is a row; W03L tail still decodes
+    "CGA3E2X7R1H104K080AA",  # TDK CGA: no entry
+    "RC0402FR-0710KL",       # a resistor
+])
+def test_mpn_voltage_code_never_guessed(mpn):
+    import mlcc
+    r = mlcc.mpn_voltage(mpn)
+    if mpn.startswith("GRM"):
+        assert r["v"] == 250
+    else:
+        assert r is None
+
+
+def test_every_voltage_code_table_cites_a_page():
+    import mlcc
+    for e in mlcc.load_vcodes():
+        assert e["codes"] and "http" in e["cite"] and "p" in e["cite"]
+        assert "v" in e["_rx"].groupindex
+
+
+# ---------------- a diode rated from its part number's family (#1323)
+
+def _diode_ws(tmp_path, mpn="", value="", pads=None, ref="D1"):
+    """One 2-pad diode with no extraction and no attribute, pad 1 the
+    cathode (KiCad's convention); the MPN as a footprint property."""
+    ws = _ws(tmp_path, [(ref, "", pads or {"1": "+48V", "2": "GND"},
+                         "Diode_SMD:D_SMA", value)], {})
+    pcb = ws / "kicad" / "board.kicad_pcb"
+    if mpn:
+        pcb.write_text(pcb.read_text().replace(
+            '(property "LCSC" "")', f'(property "LCSC" "") (property "MPN" '
+            f'"{mpn}")'))
+    viol, facts = cr.run_check(pcb, ws / "parts", None, None)
+    rev = [v for v in viol if v["kind"] == "rating_reverse_polarity"]
+    fact = next(f for f in facts["ledger_facts"]
+                if f["subject"] == ref and f["kind"] == "rating")
+    return rev, fact
+
+
+def test_diode_rated_from_family_table_planted(tmp_path):
+    # SS14 is a 40 V Schottky: on a 48 V rail, cathode up, it is over
+    rev, fact = _diode_ws(tmp_path, "SS14")
+    assert len(rev) == 1 and rev[0]["limit_v"] == 40
+    assert rev[0]["severity"] == "error" and rev[0]["pin"] == "D1.1"
+    assert "SS14" in rev[0]["msg"] and "vishay.com" in rev[0]["msg"]
+    assert fact["status"] == "failed"
+
+
+def test_diode_rated_from_family_table_quiet_twin(tmp_path):
+    # SS16 (60 V) holds the same 48 V: listed, from the part number
+    rev, fact = _diode_ws(tmp_path, "SS16")
+    assert rev == []
+    assert (fact["status"], fact["rated_from"]) == ("listed", "part_code")
+    assert "SS12, SS13, SS14, SS15, SS16" in fact["source"]
+    # the Value field names the part when there is no MPN
+    rev, fact = _diode_ws(tmp_path / "v", value="1N4007")
+    assert rev == [] and fact["rated_from"] == "part_code"
+
+
+def test_tvs_rated_by_its_standoff_not_its_clamp(tmp_path):
+    # SMAJ16A: 16 V standoff (17.8 V breakdown, 26 V clamp); an 18 V rail
+    # is over the standoff, a 15 V one is not
+    rev, _ = _diode_ws(tmp_path, "SMAJ16A", pads={"1": "+18V", "2": "GND"})
+    assert len(rev) == 1 and rev[0]["limit_v"] == 16
+    assert "standoff VRWM" in rev[0]["msg"]
+    rev, fact = _diode_ws(tmp_path / "q", "SMAJ16A",
+                          pads={"1": "+15V", "2": "GND"})
+    assert rev == [] and fact["rated_from"] == "part_code"
+
+
+def test_bidirectional_tvs_is_checked_either_way_round(tmp_path):
+    # SMBJ24CA blocks both ways: 48 V on its anode pad is still over 24 V
+    rev, _ = _diode_ws(tmp_path, "SMBJ24CA", pads={"1": "GND", "2": "+48V"})
+    assert len(rev) == 1 and rev[0]["limit_v"] == 24
+    assert "bidirectional" in rev[0]["msg"]
+    # the unidirectional part the same way round is forward, not reversed
+    rev, _ = _diode_ws(tmp_path / "u", "SMBJ24A",
+                       pads={"1": "GND", "2": "+48V"})
+    assert rev == []
+
+
+@pytest.mark.parametrize("ref, mpn, value", [
+    ("D1", "XYZ54", ""),            # a family with no row
+    ("D1", "SMF16CA", ""),          # onsemi SMF has no bidirectional row
+    ("D1", "BZT52C8V2T", ""),       # a Zener: 8.2 V is its clamp
+    ("D1", "", "BZT52C5V1"),
+    ("LED1", "NCD0603R1", "red"),   # an LED
+])
+def test_diode_with_no_family_row_stays_unrated(tmp_path, ref, mpn, value):
+    rev, fact = _diode_ws(tmp_path, mpn, value, ref=ref)
+    assert rev == [] and fact["status"] == "unknown"
+
+
+@pytest.mark.parametrize("mpn, volts, bi", [
+    ("1N4148", 75, False), ("1N4001", 50, False), ("1N4007-T", 1000, False),
+    ("1N5819", 40, False), ("1N5819HW-7-F", 40, False),
+    ("SS14-E3/61T", 40, False), ("SS34", 40, False), ("B5819W", 40, False),
+    ("BAT54LT1G", 30, False), ("MBRS140T3G", 40, False),
+    ("MBR0520LT1G", 20, False), ("B240A-13-F", 40, False),
+    ("B2100-13-F", 100, False), ("SMAJ16A", 16, False),
+    ("SMAJ33CA", 33, True), ("SMBJ5.0A", 5.0, False), ("SMBJ24CA", 24, True),
+    ("SMCJ48A", 48, False), ("SMF16A", 16, False), ("SMF70A", 70, False),
+    ("ESD5Z3.3T1G", 3.3, False), ("PESD5V0S1BL", 5, True),
+    ("ESD441DPYR", 5.5, False), ("TPD1E04U04DPYR", 3.6, False),
+])
+def test_diode_family_codes(mpn, volts, bi):
+    import diode_vr
+    r = diode_vr.mpn_reverse(mpn)
+    assert (r["v"], r["bi"]) == (volts, bi) and "http" in r["cite"]
+
+
+def test_every_diode_family_cites_a_sheet_and_no_clamp_is_a_rating():
+    import diode_vr
+    for e in diode_vr.load_families():
+        assert e["codes"] and "http" in e["cite"]
+        assert "k" in e["_rx"].groupindex
+        assert e["rating"] in ("VR", "VDC", "VRWM")
+        assert (e["rating"] == "VRWM") == (e["kind"] in ("tvs", "esd"))
 
 
 def test_extracted_rating_stays_verified_and_says_datasheet(tmp_path):
@@ -2892,6 +3329,94 @@ def test_a_vds_listing_is_not_judged_against_the_gate_row():
     assert cr.listing_comparisons(bom, ext) == []
 
 
+IRF640_VDSS = {"param": "Vdss drain-to-source voltage (headline p.1; V(BR)Dss "
+                        "200 V min at Vgs=0 V, Id=250 uA, p.2)",
+               "value": 200, "unit": "V"}
+
+
+@pytest.mark.parametrize("listed,agree,side", [("200V", True, None),
+                                               ("400V", False, "high")])
+def test_irf640s_vdss_row_now_answers_its_vds_listing(listed, agree, side):
+    """#810: the row whose note says '200 V min' is read, so the listing is
+    compared against it, not left out; a planted 400 V listing is high."""
+    bom = {"attributes": [{"name": "Drain to Source Voltage", "value": listed}]}
+    ext = {"abs_max": [IRF640_VDSS, {"param": "Vgs gate-to-source voltage",
+                                     "value": "+/-20", "unit": "V"}]}
+    [c] = cr.listing_comparisons(bom, ext)
+    assert c["datasheet_v"] == pytest.approx(200) and "Vdss" in c["datasheet_row"]
+    assert (c["agree"], c["side"]) == (agree, side)
+
+
+# NTMFS5C628NL's own abs-max table names the drain row VDSS and the gate row
+# VGS; SSM3K2615R and DMP3013 name the gate row VGSS. The JEDEC suffix (S:
+# third terminal shorted to source, O: open) names the same two pins.
+NFET = {"mpn": "TESTNFET", "pinout": [
+    {"pin": "1", "name": "G", "type": "input"},
+    {"pin": "2", "name": "S", "type": "passive"},
+    {"pin": "3", "name": "D", "type": "passive"}],
+    "abs_max": [
+        {"param": "Drain-to-Source Voltage VDSS", "value": 60, "unit": "V"},
+        {"param": "Gate-to-Source Voltage VGSS", "value": "+/-20", "unit": "V"}]}
+
+
+def _fet_ws(tmp_path, drain, gate="+12V", part=NFET):
+    return _ws(tmp_path, [("Q1", "C5", {"1": gate, "2": "GND", "3": drain})],
+               {"C5": part})
+
+
+def test_vdss_row_rates_the_drain_and_catches_a_planted_overvoltage(tmp_path):
+    p = _run(_fet_ws(tmp_path, "+80V"))
+    [e] = _errors(p)
+    assert e["kind"] == "rating_over_voltage" and e["pin"] == "Q1.3"
+    assert e["limit_v"] == pytest.approx(60) and "VDSS" in e["rating"]
+
+
+def test_vdss_quiet_twin_within_rating_is_rated_and_silent(tmp_path):
+    p = _run(_fet_ws(tmp_path, "+48V"))
+    assert _errors(p) == []
+    assert not [v for v in p["violations"] if v["kind"] == "rating_unrated"]
+
+
+def test_vgss_row_rates_the_gate(tmp_path):
+    assert [e["pin"] for e in _errors(_run(_fet_ws(tmp_path, "+48V",
+                                                   gate="+24V")))] == ["Q1.1"]
+
+
+def test_p_channel_vdss_is_a_floor_not_a_ceiling(tmp_path):
+    """DMP3013's row is -30 V: a drain 12 V above source is outside the
+    P-channel's rating, one at source is not."""
+    pfet = dict(NFET, abs_max=[
+        {"param": "Drain-source voltage VDSS", "value": -30, "unit": "V"},
+        {"param": "Gate-source voltage VGSS", "value": "+/-20", "unit": "V"}])
+    ws = _ws(tmp_path, [("Q1", "C5", {"1": "GND", "2": "+12V", "3": "+12V"})],
+             {"C5": pfet})
+    p = _run(ws)
+    assert _errors(p) == []
+    assert not [v for v in p["violations"] if v["kind"] == "rating_unrated"]
+
+
+@pytest.mark.parametrize("sym,pins,ref", [
+    ("VDSS", {"3"}, "S"), ("VGSS", {"1"}, "S"), ("VCEO", {"3"}, "E"),
+    ("VDS", {"3"}, "S")])
+def test_jedec_symbol_names_its_two_pins(sym, pins, ref):
+    pin = [{"pin": "1", "name": "G", "type": "input"},
+           {"pin": "2", "name": "S", "type": "passive"},
+           {"pin": "3", "name": "D", "type": "passive"}]
+    if sym == "VCEO":
+        pin = [{"pin": "1", "name": "B", "type": "input"},
+               {"pin": "2", "name": "E", "type": "passive"},
+               {"pin": "3", "name": "C", "type": "passive"}]
+    got = cr.classify_row(f"{sym} max", cr.pin_index(pin), pin)
+    assert got[0] == pins and got[2] == ref
+
+
+def test_a_four_letter_word_that_is_no_symbol_binds_nothing():
+    """VDDS is no JEDEC symbol (third letter is not the suffix)."""
+    pin = [{"pin": "1", "name": "D", "type": "power_in"},
+           {"pin": "2", "name": "S", "type": "passive"}]
+    assert not cr.classify_row("VDDS", cr.pin_index(pin), pin)[0]
+
+
 # ---------------------------------------------------- the extraction library
 # reference/extractions/<lcsc>.json: hwde's own datasheet reads, which a board
 # with no parts/<lcsc>.json falls back to, so a common part is judged on every
@@ -3118,3 +3643,958 @@ def test_a_clamp_its_feed_could_burn_is_flagged(tmp_path):
     p = _gate(tmp_path, 8, pd="0.5mW")
     assert any(v["kind"] == "rating_over_current" and v["refs"] == ["D1"]
                for v in p["violations"])
+
+
+# --- #867-869: TVS and abs-level clamps, K-side bounds, driver rails --------
+
+def _tvs(vbr="8.89 to 9.83", mpn="SMF8.0A"):
+    """A TVS as the extractor writes it: free-text rows, no pin_ratings."""
+    return {"mpn": mpn, "pinout": [
+        {"pin": "1", "name": "K", "type": "passive"},
+        {"pin": "2", "name": "A", "type": "passive"}],
+        "abs_max": [
+            {"param": "VRWM reverse standoff voltage", "value": 8, "unit": "V"},
+            {"param": "VBR breakdown voltage at IT = 1 mA, min to max",
+             "value": vbr, "unit": "V"},
+            {"param": "VC maximum clamping voltage at IPP", "value": 13.6,
+             "unit": "V"}]}
+
+
+def _tvs_gate(tmp_path, ext):
+    fps = [("Q1", "C20", {"1": "/G", "2": "+12V"}),
+           ("D1", "C21", {"1": "+12V", "2": "/G"}),
+           ("R1", "C22", {"1": "+12V", "2": "/G"}, "x", "100k"),
+           ("R2", "C22", {"1": "/G", "2": "/PD"}, "x", "100k")]
+    return _run(_ws(tmp_path, fps, {"C20": PFET, "C21": ext}))
+
+
+def _q1(p):
+    return [v for v in p["violations"] if v["refs"] == ["Q1"]]
+
+
+def test_a_tvs_free_text_breakdown_is_a_clamp(tmp_path):
+    # VBR top 9.83 V: gate in 2.17..12 V, Vgs -9.83..0 inside +-10
+    assert not _q1(_tvs_gate(tmp_path, _tvs()))
+    assert cr.clamp_row({"pads": {"1": "a", "2": "b"}}, _tvs()) == ("1", 9.83)
+
+
+def test_a_tvs_too_loose_for_the_gate_is_caught(tmp_path):
+    p = _tvs_gate(tmp_path, _tvs("13.3 to 14.7", "SMF12A"))
+    assert [v["kind"] for v in _q1(p)] == ["rating_reverse_polarity"]
+
+
+def test_tvs_clamp_falls_back_to_vc_then_abs_row():
+    pads = {"pads": {"1": "a", "2": "b"}}
+    ext = _tvs()
+    ext["abs_max"] = [r for r in ext["abs_max"] if "VBR" not in r["param"]]
+    assert cr.clamp_row(pads, ext) == ("1", 13.6)
+    abs_only = {"mpn": "BZT52C5V1", "pinout": ext["pinout"], "pin_ratings": [
+        {"pins": ["K"], "kind": "voltage", "level": "abs_max", "max": 5.4,
+         "ref": "A", "source": "test p.1"}]}
+    assert cr.clamp_row(pads, abs_only) == ("1", 5.4)
+
+
+def test_a_plain_or_bidirectional_diode_is_not_a_clamp():
+    pads = {"pads": {"1": "a", "2": "b"}}
+    plain = {"mpn": "1N4148W", "pinout": _tvs()["pinout"], "pin_ratings": [
+        {"pins": ["K"], "kind": "voltage", "level": "abs_max", "max": 75,
+         "ref": "A", "source": "test p.1 VR"}]}
+    assert cr.clamp_row(pads, plain) is None
+    assert cr.clamp_row(pads, _tvs(mpn="SMAJ8.0CA")) is None
+    assert cr.clamp_row(pads, _tvs(), {"mpn": "X", "attributes": [
+        {"name": "Type", "value": "TVS"},
+        {"name": "Polarity", "value": "Bidirectional"}]}) is None
+
+
+SINK = {"mpn": "TESTSINK", "pinout": [
+    {"pin": "1", "name": "VIN", "type": "input"},
+    {"pin": "2", "name": "GND", "type": "ground"}]}
+
+
+def _sink(vmax):
+    return {**SINK, "abs_max": [{"param": "Input voltage VIN", "value": vmax,
+                                 "unit": "V"}]}
+
+
+def _over(p, ref="U9"):
+    return [v for v in p["violations"] if v["refs"] == [ref]
+            and v["kind"] == "rating_over_voltage"]
+
+
+def _kside(tmp_path, vmax, extra=(), parts=None):
+    # /X: fed from a floating /IN, clamped by D1 with K on /X and A on GND
+    fps = [("R1", "C22", {"1": "/IN", "2": "/X"}, "x", "1k"),
+           ("D1", "C21", {"1": "/X", "2": "GND"}),
+           ("U9", "C30", {"1": "/X", "2": "GND"}),
+           ("J1", "C31", {"1": "+5V", "2": "GND"}), *extra]
+    return _run(_ws(tmp_path, fps, {"C21": _zener(3.3), "C30": _sink(vmax),
+                                    **(parts or {})}))
+
+
+def test_a_clamp_with_its_cathode_on_the_unknown_net_bounds_it(tmp_path):
+    hit = _over(_kside(tmp_path, 1))       # /X in 0..3.3 V
+    assert hit and hit[0]["bound_v"] == [0.0, 3.3]
+    assert not _over(_kside(tmp_path / "b", 5))
+
+
+def test_clamped_nets_chain_through_a_resistor(tmp_path):
+    # /Z fed from /X (0..3.3 V), clamped by D2 from +5V: 1.7..3.3 V
+    extra = [("R2", "C22", {"1": "/X", "2": "/Z"}, "x", "1k"),
+             ("D2", "C21", {"1": "+5V", "2": "/Z"}),
+             ("U8", "C30", {"1": "/Z", "2": "GND"})]
+    p = _kside(tmp_path, 3.0, extra)
+    hit = _over(p, "U8")
+    assert hit and hit[0]["bound_v"] == [pytest.approx(1.7), pytest.approx(3.3)]
+
+
+DRIVER = {"mpn": "TESTDRVOUT", "pinout": [
+    {"pin": "1", "name": "VDD", "type": "power_in"},
+    {"pin": "2", "name": "VSS", "type": "ground"},
+    {"pin": "3", "name": "OUT", "type": "output"}]}
+
+
+def _driven(tmp_path, vmax, supply="+3V3", ref="U1"):
+    fps = [(ref, "C40", {"1": supply, "2": "GND", "3": "/D"}),
+           ("U9", "C30", {"1": "/D", "2": "GND"}),
+           ("J1", "C31", {"1": "+5V", "2": "GND"})]
+    return _run(_ws(tmp_path, fps, {"C40": DRIVER, "C30": _sink(vmax)}))
+
+
+def test_a_net_is_bounded_by_its_drivers_rail(tmp_path):
+    hit = _over(_driven(tmp_path, 1))
+    assert hit and hit[0]["bound_v"] == [0.0, 3.3] and "U1" in hit[0]["msg"]
+    p = _driven(tmp_path / "b", 3.6)
+    assert not _over(p)
+    assert not [v for v in p["violations"] if v["refs"] == ["U1"]
+                and v["kind"] != "rating_unrated"]
+
+
+def test_a_driver_with_an_unknown_supply_bounds_nothing(tmp_path):
+    assert not _over(_driven(tmp_path, 1, supply="/VX"))
+
+
+def test_a_connector_is_not_a_driver(tmp_path):
+    # J2's far side is off the board: its supply pins don't bound its others
+    assert not _over(_driven(tmp_path, 1, ref="J2"))
+
+
+SINK_MIN = {"mpn": "TESTSINKMIN", "pinout": SINK["pinout"], "pin_ratings": [
+    {"pins": ["VIN"], "kind": "voltage", "level": "abs_max", "min": -0.3,
+     "max": 6, "ref": "GND", "source": "test p.1"}]}
+
+
+def _rev(p, ref="U9"):
+    return [v for v in p["violations"] if v["refs"] == [ref]
+            and v["kind"] == "rating_reverse_polarity"]
+
+
+def test_a_driver_with_no_ground_pin_swings_to_the_lowest_rail(tmp_path):
+    # U1's VSS is not on the board: its low side is -5V, not 0 V (#1006)
+    fps = [("U1", "C40", {"1": "+3V3", "3": "/D"}),
+           ("U9", "C32", {"1": "/D", "2": "GND"}),
+           ("J1", "C31", {"1": "+5V", "2": "-5V", "3": "GND"})]
+    hit = _rev(_run(_ws(tmp_path, fps, {"C40": DRIVER, "C32": SINK_MIN})))
+    assert hit and hit[0]["bound_v"] == [-5.0, 3.3]
+    assert cr._supply_rail({"pads": {"1": "+3V3", "3": "/D"}}, DRIVER,
+                           {"+3V3": 3.3}, -5.0) == (-5.0, 3.3)
+    assert cr._supply_rail({"pads": {"1": "+3V3", "2": "GND", "3": "/D"}},
+                           DRIVER, {"+3V3": 3.3, "GND": 0.0}, -5.0) == (0.0, 3.3)
+
+
+def _pulled(tmp_path, vmax, supply="+5V"):
+    # U1's OUT is typed push-pull but pulled up through R1 from /P, which
+    # U2 drives from its own rail: if OUT is open drain in fact, /D reaches
+    # U2's rail, not U1's (#1006)
+    fps = [("U1", "C40", {"1": "+3V3", "2": "GND", "3": "/D"}),
+           ("U2", "C40", {"1": supply, "2": "GND", "3": "/P"}),
+           ("R1", "C22", {"1": "/P", "2": "/D"}, "x", "4.7k"),
+           ("U9", "C30", {"1": "/D", "2": "GND"}),
+           ("J1", "C31", {"1": "+5V", "2": "GND"})]
+    return _run(_ws(tmp_path, fps, {"C40": DRIVER, "C30": _sink(vmax)}))
+
+
+def test_a_pull_up_past_an_outputs_rail_reaches_the_net(tmp_path):
+    hit = _over(_pulled(tmp_path, 3.6))
+    assert hit and hit[0]["bound_v"] == [0.0, 5.0]
+    assert "feed resistors" in hit[0]["msg"]
+    # a pull-up from a net inside the driver's own rail keeps /D in it
+    assert not _over(_pulled(tmp_path / "b", 3.6, supply="+3V3"))
+
+
+def test_a_driver_is_judged_when_the_bound_leaves_its_rail(tmp_path):
+    bounds, _ = cr.unstated_net_bounds(
+        [{"ref": "U1", "lcsc": "C40", "pads": {"1": "+3V3", "2": "GND",
+                                                "3": "/D"}},
+         {"ref": "R1", "lcsc": "C22", "value": "4.7k",
+          "pads": {"1": "+5V", "2": "/D"}}],
+        {"C40": DRIVER}, {}, {"+3V3": 3.3, "GND": 0.0, "+5V": 5.0})
+    assert bounds["/D"][:2] == (0.0, 5.0) and "U1" not in bounds["/D"][3]
+
+
+def test_a_push_pull_output_is_held_by_its_rail_past_an_unknown_net():
+    # R1 to /EXT, which nothing bounds, does not lift /D off U1's rail
+    bounds, _ = cr.unstated_net_bounds(
+        [{"ref": "U1", "lcsc": "C40", "pads": {"1": "+3V3", "2": "GND",
+                                                "3": "/D"}},
+         {"ref": "R1", "lcsc": "C22", "value": "100",
+          "pads": {"1": "/D", "2": "/EXT"}},
+         {"ref": "J2", "lcsc": "C31", "pads": {"1": "/EXT"}}],
+        {"C40": DRIVER}, {}, {"+3V3": 3.3, "GND": 0.0})
+    assert bounds["/D"][:2] == (0.0, 3.3) and "U1" in bounds["/D"][3]
+
+
+OC_DRIVER = {"mpn": "TESTOC", "pinout": [
+    *DRIVER["pinout"][:2], {"pin": "3", "name": "OUT",
+                            "type": "open_collector"}]}
+
+
+def test_a_soft_hull_does_not_judge_the_driver_or_lift_a_push_pull_pin():
+    # lumina-par's /FAULT shape: an open-collector pin pulled up to its own
+    # rail, with hysteresis into a net nothing holds; the 0..48 V hull that
+    # net gives is the board's rails, not a pull past the pin's rail
+    for drv, lcsc in ((OC_DRIVER, "C41"), (DRIVER, "C40")):
+        bounds, _ = cr.unstated_net_bounds(
+            [{"ref": "U1", "lcsc": lcsc, "pads": {"1": "+3V3", "2": "GND",
+                                                  "3": "/D"}},
+             {"ref": "R1", "lcsc": "C22", "value": "100k",
+              "pads": {"1": "+3V3", "2": "/D"}},
+             {"ref": "R2", "lcsc": "C22", "value": "100k",
+              "pads": {"1": "/D", "2": "/HYS"}},
+             {"ref": "J2", "lcsc": "C31", "pads": {"1": "/HYS"}}],
+            {lcsc: drv}, {}, {"+3V3": 3.3, "GND": 0.0, "+48V": 48.0})
+        assert "U1" in bounds["/D"][3]
+        want = (0.0, 48.0) if drv is OC_DRIVER else (0.0, 3.3)
+        assert bounds["/D"][:2] == want
+
+
+# --- #1006: clamp power on driven nets, connector levels, negative grounds -
+
+def _drv_amps(ma):
+    return {**DRIVER, "pin_ratings": [
+        {"pins": ["OUT"], "kind": "current", "level": "abs_max",
+         "min": -ma / 1000, "max": ma / 1000, "source": "test p.2 IOUT"}]}
+
+
+def _clamped_gpio(tmp_path, supply="+5V", ma=25.0, pd="200mW", vz=3.3):
+    # U1 drives /D from its rail; D1 (K on /D, A on GND) clamps it at Vz
+    fps = [("U1", "C40", {"1": supply, "2": "GND", "3": "/D"}),
+           ("D1", "C21", {"1": "/D", "2": "GND"}),
+           ("J1", "C31", {"1": "+5V", "2": "GND"})]
+    bom = [{"lcsc": "C21", "mpn": "TESTZ", "attributes": [
+        {"name": "Pd - Power Dissipation", "value": pd}]}]
+    parts = {"C40": DRIVER if ma is None else _drv_amps(ma),
+             "C21": _zener(vz)}
+    return _run(_ws(tmp_path, fps, parts, bom=bom))
+
+
+def _d1_power(p):
+    return [v for v in p["violations"] if v["refs"] == ["D1"]
+            and v["kind"] == "rating_over_current"]
+
+
+def test_a_clamp_a_driver_pushes_past_is_judged_on_the_pins_current(tmp_path):
+    # 5 V rail into a 3.3 V zener: 25 mA x 3.3 V = 83 mW, over a 50 mW Pd
+    hit = _d1_power(_clamped_gpio(tmp_path, pd="50mW"))
+    assert hit and "U1.3 at its rated 25 mA" in hit[0]["msg"]
+    assert not _d1_power(_clamped_gpio(tmp_path / "b", pd="200mW"))
+
+
+def test_a_drivers_rail_inside_the_clamp_puts_nothing_through_it(tmp_path):
+    # a 3.3 V rail into a 5.1 V zener never conducts, whatever the Pd
+    p = _clamped_gpio(tmp_path, supply="+3V3", pd="0.1mW", vz=5.1)
+    assert not _d1_power(p)
+    assert not any("D1" in n for n in p.get("not_judged") or [])
+
+
+def test_a_clamp_with_no_driver_current_row_is_not_judged(tmp_path):
+    p = _clamped_gpio(tmp_path, ma=None, pd="0.1mW")
+    assert not _d1_power(p)
+    assert any(n.startswith("D1: a clamp on /D") and "not judged" in n
+               for n in p["not_judged"])
+
+
+def _usb(tmp_path, vmax, value="USB_C_Receptacle", pin_name="D+"):
+    fp = "USB_C" if "USB" in value else "Conn"
+    fps = [("J2", "C50", {"A6": "/DP", "A1": "GND"}, fp, value),
+           ("U9", "C30", {"1": "/DP", "2": "GND"}),
+           ("J1", "C31", {"1": "+5V", "2": "GND"})]
+    conn = {"mpn": "TESTCONN", "pinout": [
+        {"pin": "A6", "name": pin_name, "type": "passive"},
+        {"pin": "A1", "name": "GND", "type": "ground"}]}
+    return _run(_ws(tmp_path, fps, {"C30": _sink(vmax), "C50": conn}))
+
+
+def test_a_usb_data_pin_bounds_its_net_at_the_signal_level(tmp_path):
+    hit = _over(_usb(tmp_path, 3.3))
+    assert hit and hit[0]["bound_v"] == [0.0, 3.6]
+    assert "USB 2.0 D+/D- signal level" in hit[0]["msg"]
+    assert not _over(_usb(tmp_path / "b", 5))
+    # the same pin on a connector that is not USB says nothing
+    assert not _over(_usb(tmp_path / "c", 3.3, value="Conn_02"))
+    assert not _over(_usb(tmp_path / "d", 3.3, pin_name="SBU1"))
+
+
+def test_a_declared_interface_level_bounds_the_connectors_net(tmp_path):
+    fps = [("J2", "C31", {"1": "/RX", "2": "GND"}),
+           ("U9", "C30", {"1": "/RX", "2": "GND"}),
+           ("J1", "C31", {"1": "+5V", "2": "GND"})]
+    for sub, vmax, want in (("a", 3.6, True), ("b", 6, False)):
+        ws = _ws(tmp_path / sub, fps, {"C30": _sink(vmax)})
+        c = ws / "constraints.json"
+        c.write_text(json.dumps({"interface_levels": [
+            {"ref": "J2", "max": 5.0, "pins": ["1"]}]}))
+        hit = _over(_run(ws, c))
+        assert bool(hit) is want
+        if want:
+            assert hit[0]["bound_v"] == [0.0, 5.0]
+            assert "constraints interface_levels J2" in hit[0]["msg"]
+    # no entry: J2's far side is off the board, so /RX stays unknown
+    assert not _over(_run(_ws(tmp_path / "c", fps, {"C30": _sink(3.6)})))
+
+
+def _neg_gnd(tmp_path, gnd="-5V", vin="-3V"):
+    # U9's only ground pin sits on -5V: its no-ref -0.3 V minimum is
+    # measured from there, not from 0 V
+    fps = [("U9", "C32", {"1": vin, "2": gnd}),
+           ("J1", "C31", {"1": "+5V", "2": "-5V", "3": "GND"})]
+    return _run(_ws(tmp_path, fps, {"C32": {**SINK_MIN, "pin_ratings": [
+        {**SINK_MIN["pin_ratings"][0], "ref": None}]}}))
+
+
+def test_a_rating_with_no_reference_is_measured_from_a_negative_ground(
+        tmp_path):
+    assert not _rev(_neg_gnd(tmp_path))          # -3 V is +2 V over -5V
+    hit = _rev(_neg_gnd(tmp_path / "b", gnd="GND"))   # -3 V under GND
+    assert hit
+    # +3V3 over -5V is 8.3 V, past the 6 V maximum
+    assert _over(_neg_gnd(tmp_path / "c", vin="+3V3"))
+    assert not _over(_neg_gnd(tmp_path / "d", gnd="GND", vin="+3V3"))
+
+
+def test_a_driver_on_a_rail_past_the_usb_level_leaves_the_net_unbounded(
+        tmp_path):
+    # a PD controller's CC pin on a VBUS-fed supply: its rail is what it is
+    # fed from, not what it drives CC to, so neither bound is taken
+    def run(sub, rail):
+        fps = [("J2", "C50", {"A6": "/DP", "A1": "GND"}, "USB_C",
+                "USB_C_Receptacle"),
+               ("U9", "C30", {"1": "/DP", "2": "GND"}),
+               ("U1", "C40", {"1": rail, "2": "GND", "3": "/DP"}),
+               ("J1", "C31", {"1": "+5V", "2": "GND"})]
+        conn = {"mpn": "TESTCONN", "pinout": [
+            {"pin": "A6", "name": "D+", "type": "passive"},
+            {"pin": "A1", "name": "GND", "type": "ground"}]}
+        return _run(_ws(tmp_path / sub, fps, {"C30": _sink(3.3),
+                                              "C40": DRIVER, "C50": conn}))
+    p = run("a", "+5V")
+    assert not _over(p)
+    assert any(n.startswith("/DP: U1.3 sits on a rail past J2.A6")
+               for n in p["not_judged"])
+    # a 3.3 V rail stays inside the level: the net is bounded at 3.6 V
+    hit = _over(run("b", "+3V3"))
+    assert hit and hit[0]["bound_v"] == [0.0, 3.6]
+
+
+# ---------------------------------------- pins by where the copper puts them
+
+# A regulator whose land drawing has a post (pin 4) off the row, so only one
+# turn fits: pins 1 VIN, 2 GND, 3 VOUT in a row, 4 the post above pin 2
+REG = {"mpn": "TESTREG", "pinout": [
+    {"pin": "1", "name": "VIN", "type": "power_in"},
+    {"pin": "2", "name": "GND", "type": "ground"},
+    {"pin": "3", "name": "VOUT", "type": "power_out"},
+    {"pin": "4", "name": "NC", "type": "no_connect"}],
+    "abs_max": [
+        {"param": "Voltage on VIN", "value": "-0.3 to 20", "unit": "V"},
+        {"param": "Voltage on VOUT", "value": "-0.3 to 6", "unit": "V"}],
+    "land_pattern": {"pads": [
+        {"number": "1", "at_mm": [-2.0, 0.0]},
+        {"number": "2", "at_mm": [0.0, 0.0]},
+        {"number": "3", "at_mm": [2.0, 0.0]},
+        {"number": "4", "at_mm": [0.0, -3.0]}]}}
+
+
+def test_pins_follow_the_copper_not_the_numbers(tmp_path):
+    """#843. The quiet twin: symbol and footprint numbered mirrored alike
+    (hifi-receiver's PLR237), so pad 3 is the copper under the datasheet's
+    VIN and carries +12V. By number that was VOUT on 12 V; by place it is
+    VIN, and quiet. The planted fault: the numbers agree with the
+    datasheet, but the footprint's pad 1 (on +12V) sits where the drawing
+    has VOUT."""
+    twin = _ws(tmp_path, [("U1", "C7", {"3": ("+12V", -2.0, 0.0),
+                                        "2": ("GND", 0.0, 0.0),
+                                        "1": ("+5V", 2.0, 0.0),
+                                        "4": ("", 0.0, -3.0)})], {"C7": REG})
+    p = _run(twin)
+    assert _errors(p) == []
+    assert p["pins_by_position"] == {"U1": {"1": "3", "3": "1"}}
+    by_number = json.loads(json.dumps(REG))
+    del by_number["land_pattern"]
+    p = _run(_ws(tmp_path / "n", [("U1", "C7", {"3": ("+12V", -2.0, 0.0),
+                                                "2": ("GND", 0.0, 0.0),
+                                                "1": ("+5V", 2.0, 0.0)})],
+                 {"C7": by_number}))
+    assert [e["pin"] for e in _errors(p)] == ["U1.3"]   # the old false error
+    fault = _ws(tmp_path / "f", [("U1", "C7", {"1": ("+12V", 2.0, 0.0),
+                                               "2": ("GND", 0.0, 0.0),
+                                               "3": ("+5V", -2.0, 0.0),
+                                               "4": ("", 0.0, -3.0)})],
+                {"C7": REG})
+    errs = _errors(_run(fault))
+    assert [(e["kind"], e["pin"], e["board_pad"]) for e in errs] == \
+        [("rating_over_voltage", "U1.3", "1")]
+    assert "the footprint's pad 1" in errs[0]["msg"]
+
+
+def test_a_row_with_no_fixed_turn_keeps_the_numbers(tmp_path):
+    """Three pins in a row fit at 0 and 180 degrees with different pins:
+    nothing says which, so pins stay matched by number, and the facts
+    say why."""
+    row = json.loads(json.dumps(REG))
+    row["land_pattern"]["pads"] = row["land_pattern"]["pads"][:3]
+    p = _run(_ws(tmp_path, [("U1", "C7", {"3": ("+12V", -2.0, 0.0),
+                                          "2": ("GND", 0.0, 0.0),
+                                          "1": ("+5V", 2.0, 0.0)})],
+                 {"C7": row}))
+    assert p["pins_by_position"] == {}
+    assert "more than one turn" in p["pins_by_number_why"]["U1"]
+    assert [e["pin"] for e in _errors(p)] == ["U1.3"]
+
+
+# ------------------------------- FB networks beyond a plain divider (#847)
+
+def _net_ws(tmp_path, net, pads=None, ext=None, bom=None):
+    """AP63200 (Vref 0.8 V) with FB on FB_DIV and the parts in net:
+    (ref, lcsc, pads[, footprint[, value]])."""
+    fps = [("U4", "C9", pads or _buck_pads("FB_DIV"))] + list(net)
+    return _ws(tmp_path, fps, {"C9": ext or _fixed_buck("AP63200WU-7",
+                                                         **ADJ)}, bom)
+
+
+def _r(ref, a, b, val, fp="R_0402"):
+    return (ref, "C1", {"1": a, "2": b}, fp, val)
+
+
+def _bot():
+    return _r("R2", "FB_DIV", "GND", "32k")
+
+
+@pytest.mark.parametrize("rail,bad", [("+3V3", False), ("+5V", True)])
+@pytest.mark.parametrize("top", [
+    [_r("R1", "{rail}", "MID", "47k"), _r("R3", "MID", "FB_DIV", "53k")],
+    [_r("R1", "{rail}", "FB_DIV", "200k"), _r("R3", "{rail}", "FB_DIV",
+                                              "200k")],
+    [_r("RFBT1", "{rail}", "FB_DIV", "100k")],
+    [_r("R1", "{rail}", "FB_DIV", "100k"),
+     ("C5", "C2", {"1": "{rail}", "2": "FB_DIV"}, "C_0402", "22p")],
+    [_r("R0", "{rail}", "SENSE", "0R"), _r("R1", "SENSE", "FB_DIV", "100k")],
+    [("NT1", "C3", {"1": "{rail}", "2": "SENSE"}, "NetTie_2_SMD", "NT"),
+     _r("R1", "SENSE", "FB_DIV", "100k")],
+    [_r("R1", "{rail}", "FB_DIV", "100k"), _r("R5", "FB_DIV", "GND", "DNP")],
+], ids=["series", "parallel", "rfbt-ref", "ff-cap", "zero-ohm", "net-tie",
+        "dnp-value"])
+def test_fb_networks_that_still_make_3v3(tmp_path, top, rail, bad):
+    """Every network here makes 3.3 V: on +3V3 it is quiet, on +5V the
+    planted fault blocks."""
+    net = [(ref, lcsc, {k: v.format(rail=rail) for k, v in pads.items()},
+            *rest) for ref, lcsc, pads, *rest in top] + [_bot()]
+    p = _run(_net_ws(tmp_path, net))
+    errs = _out_errs(p)
+    assert _unjudged(p) == []
+    if not bad:
+        assert errs == []
+        return
+    assert len(errs) == 1 and errs[0]["net"] == "+5V"
+    assert errs[0]["limit_v"] == pytest.approx(3.3, abs=0.02)
+
+
+@pytest.mark.parametrize("rail,bad", [("+3V3", False), ("+5V", True)])
+def test_a_dnp_attribute_leaves_the_option_open(tmp_path, rail, bad):
+    """R5 10k across R2 would make 9.9 V; it is DNP on the board."""
+    ws = _net_ws(tmp_path, [_r("R1", rail, "FB_DIV", "100k"), _bot(),
+                            _r("R5", "FB_DIV", "GND", "10k")])
+    pcb = ws / "kicad" / "board.kicad_pcb"
+    pcb.write_text(pcb.read_text().replace(
+        '(property "Reference" "R5")', '(property "Reference" "R5") '
+        '(attr smd dnp)'))
+    p = _run(ws)
+    errs = _out_errs(p)
+    assert _unjudged(p) == []
+    assert (len(errs) == 1) == bad
+    if bad:
+        assert "R5 is DNP" in errs[0]["msg"]
+
+
+@pytest.mark.parametrize("rail,bad", [("+3V3", False), ("+12V", True)])
+def test_a_trim_pot_is_judged_over_its_travel(tmp_path, rail, bad):
+    """R1 91k + RV1 20k pot (as a rheostat) over R2 32k: 0.8 * (1 + 91..111 /
+    32) is about 3.1-3.6 V with the pot's 20 %; 3.3 V is in reach, 12 V is
+    not."""
+    net = [_r("R1", rail, "TR", "91k"),
+           ("RV1", "C4", {"1": "TR", "2": "FB_DIV", "3": "FB_DIV"},
+            "Potentiometer_Bourns_3296W", "20k"), _bot()]
+    p = _run(_net_ws(tmp_path, net))
+    errs = _out_errs(p)
+    assert _unjudged(p) == []
+    assert (len(errs) == 1) == bad
+    if bad:
+        assert "can be trimmed to" in errs[0]["msg"]
+
+
+@pytest.mark.parametrize("rail,bad", [("+3V3", False), ("+5V", True)])
+def test_the_divider_reads_its_rail_through_a_bead(tmp_path, rail, bad):
+    """The top resistor senses VOUT_RAW, which reaches the stated rail through
+    a ferrite bead."""
+    net = [_r("R1", "VOUT_RAW", "FB_DIV", "100k"), _bot(),
+           ("FB1", "C6", {"1": "VOUT_RAW", "2": rail}, "L_0603", "600R"),
+           ("C7", "C2", {"1": "VOUT_RAW", "2": "GND"}, "C_0805", "22u")]
+    p = _run(_net_ws(tmp_path, net))
+    errs = _out_errs(p)
+    assert (len(errs) == 1) == bad
+    if bad:
+        assert errs[0]["net"] == "+5V" and "bead" in errs[0]["msg"]
+
+
+def test_a_bead_hop_is_not_taken_from_the_switch_node(tmp_path):
+    """The regulator's own pad on the net (its SW) stops the hop."""
+    net = [_r("R1", "SW_NODE", "FB_DIV", "100k"), _bot(),
+           ("L1", "C6", {"1": "SW_NODE", "2": "+5V"}, "L_1210", "4.7u")]
+    assert _out_errs(_run(_net_ws(tmp_path, net))) == []
+
+
+@pytest.mark.parametrize("net,why", [
+    ([_r("R1", "+5V", "FB_DIV", "100k"), _bot(),
+      ("U5", "C8", {"1": "FB_DIV", "2": "GND"}, "SOT-23", "DAC")],
+     "also carries U5"),
+    ([_r("R1", "+5V", "FB_DIV", "100k"), _bot(),
+      _r("R3", "+12V", "FB_DIV", "1M")], "more than one source"),
+    ([_bot()], "no resistor on FB_DIV reaches"),
+    ([_r("R1", "+5V", "FB_DIV", "100k"), _r("R2", "FB_DIV", "GND", "TBD")],
+     "doesn't parse"),
+], ids=["other-part", "two-sources", "no-top", "bad-value"])
+def test_fb_networks_it_cannot_read_are_not_judged(tmp_path, net, why):
+    """Each would make 3.3 V or worse on +5V; the check names why it can't
+    judge them and leaves them out of the errors."""
+    p = _run(_net_ws(tmp_path, net))
+    assert _out_errs(p) == []
+    [u] = _unjudged(p)
+    assert why in u["msg"] and u["severity"] == "warning"
+    assert any(n.startswith("U4 output:") and why in n
+               for n in p["not_judged"])
+
+
+@pytest.mark.parametrize("key", ["block", "ref", "refs"])
+@pytest.mark.parametrize("vout,bad", [(3.3, False), (5.0, True)])
+def test_a_block_naming_the_part_in_its_own_field(tmp_path, key, vout, bad):
+    ws = _net_ws(tmp_path, [_r("R1", "VOUT_A", "FB_DIV", "100k"), _bot()])
+    c = tmp_path / "constraints.json"
+    c.write_text(json.dumps({"blocks": [
+        {"name": "main buck", key: ["U4"] if key == "refs" else "U4",
+         "operating_point": {"vout_v": vout}}]}))
+    errs = _out_errs(_run(ws, c))
+    assert (len(errs) == 1) == bad
+    if bad:
+        assert "vout_v = 5" in errs[0]["msg"]
+
+
+@pytest.mark.parametrize("rail,bad", [("+3V3", False), ("+5V", True)])
+def test_a_combined_fb_vout_pad_name_is_read_as_fb(tmp_path, rail, bad):
+    ext = _fixed_buck("AP63200WU-7", **ADJ)
+    ext["pinout"][0] = {"pin": "1", "name": "FB/VOUT", "type": "input"}
+    p = _run(_net_ws(tmp_path, [_r("R1", rail, "FB_DIV", "100k"), _bot()],
+                     ext=ext))
+    assert (len(_out_errs(p)) == 1) == bad
+
+
+# ------------------------------------------------- ratings over a TVS (#500)
+
+BUS_DRIVER = {"mpn": "TEST-DRV", "pinout": [
+    {"pin": "1", "name": "VM", "type": "power_in"},
+    {"pin": "2", "name": "GND", "type": "ground"},
+    {"pin": "3", "name": "VDRAIN", "type": "power_in"}],
+    "abs_max": [{"param": "VM supply", "value": "-0.3~80", "unit": "V"}],
+    "pin_ratings": [
+        {"pins": ["VM"], "kind": "voltage", "level": "abs_max",
+         "min": -0.3, "max": 80, "source": "seeded VM row"},
+        {"pins": ["VDRAIN"], "kind": "voltage", "level": "abs_max",
+         "min": -0.3, "max": 102, "source": "seeded VDRAIN row"}]}
+
+
+def _cap_bom(lcsc, volts):
+    return {"lcsc": lcsc, "mpn": f"CAP-{lcsc}", "attributes": [
+        {"name": "Voltage Rated", "value": f"{volts}V"}]}
+
+
+def _bus_ws(tmp_path, tvs_mpn="SMCJ58A", rail="+56V", tvs_attrs=None,
+            tvs_ext=None, cap_v=63):
+    """The #500 bus: a TVS (cathode pad 1 on the rail, anode on GND), a
+    capacitor rated cap_v and a driver whose VM pin is rated 80 V."""
+    fps = [("C1", "C11", {"1": rail, "2": "GND"}),
+           ("U1", "C12", {"1": rail, "2": "GND", "3": rail})]
+    bom = [_cap_bom("C11", cap_v)]
+    parts = {"C12": BUS_DRIVER}
+    if tvs_mpn:
+        fps.append(("D1", "C10", {"1": rail, "2": "GND"}, "Diode_SMD:D_SMC"))
+        bom.append({"lcsc": "C10", "mpn": tvs_mpn,
+                    "attributes": tvs_attrs or []})
+        if tvs_ext:
+            parts["C10"] = tvs_ext
+    return _ws(tmp_path, fps, parts, bom)
+
+
+def _clamp_hits(p):
+    return sorted((v["refs"][0], v["pin"], v["level"], v["net_v"],
+                   v["limit_v"]) for v in p["violations"]
+                  if v["kind"] == "rating_over_clamp")
+
+
+def test_tvs_on_bus_judges_parts_at_breakdown_and_clamp(tmp_path):
+    """The issue's known answer: SMCJ58A (71.2 V breakdown max, 93 V
+    clamp) on a 56 V bus breaks a 63 V capacitor before it conducts and
+    an 80 V supply pin in a surge; a 102 V pin holds."""
+    p = _run(_bus_ws(tmp_path))
+    assert _clamp_hits(p) == [("C1", None, "breakdown", 71.2, 63.0),
+                              ("U1", "U1.1", "clamp", 93.0, 80.0)]
+    for v in p["violations"]:
+        if v["kind"] == "rating_over_clamp":
+            assert v["severity"] == "warning" and v["clamp"] == ["D1"]
+            assert "SMCJ58A" in v["msg"] and "Vishay" in v["msg"]
+    rail = p["clamped_rails"]["+56V"]
+    assert (rail["vbr"], rail["vc"], rail["by"]) == (71.2, 93.0, ["D1"])
+    assert rail["judged"] == ["C1", "U1.1", "U1.3"]
+
+
+def test_no_tvs_no_clamp_finding(tmp_path):
+    p = _run(_bus_ws(tmp_path, tvs_mpn=None))
+    assert _clamp_hits(p) == [] and p["clamped_rails"] == {}
+
+
+def test_bidirectional_tvs_is_not_read_as_a_clamp(tmp_path):
+    p = _run(_bus_ws(tmp_path, tvs_mpn="SMCJ58CA"))
+    assert _clamp_hits(p) == [] and p["clamped_rails"] == {}
+
+
+def test_a_part_the_nominal_breaks_is_left_to_over_voltage(tmp_path):
+    p = _run(_bus_ws(tmp_path, cap_v=50))
+    assert [h[0] for h in _clamp_hits(p)] == ["U1"]
+    assert any(v["kind"] == "rating_over_voltage" and v["refs"] == ["C1"]
+               for v in p["violations"])
+
+
+def test_tvs_extraction_rows_win_over_its_part_number(tmp_path):
+    """A free-text V(BR)/VC extraction is read before the family table."""
+    ext = {"mpn": "SMCJ58A", "pinout": [
+        {"pin": "1", "name": "K", "type": "passive"},
+        {"pin": "2", "name": "A", "type": "passive"}], "abs_max": [
+        {"param": "VBR breakdown voltage at IT, min to max",
+         "value": "64.4 to 62.0", "unit": "V"},
+        {"param": "VC maximum clamping voltage at IPP", "value": 78,
+         "unit": "V"}]}
+    p = _run(_bus_ws(tmp_path, tvs_ext=ext))
+    assert _clamp_hits(p) == [("C1", None, "breakdown", 64.4, 63.0)]
+    assert "datasheet extraction" in p["clamped_rails"]["+56V"]["src"][0]
+
+
+def test_listing_breakdown_is_not_the_clamp_top(tmp_path):
+    """LCSC's "Voltage - Breakdown" is the range's bottom: never the
+    breakdown max. Its "Clamping Voltage" is read as VC."""
+    attrs = [{"name": "Voltage - Breakdown (Min)", "value": "64.4V"},
+             {"name": "Clamping Voltage", "value": "90V"}]
+    p = _run(_bus_ws(tmp_path, tvs_mpn="TVS-NO-FAMILY-58", tvs_attrs=attrs))
+    rail = p["clamped_rails"]["+56V"]   # no family row: vc only
+    assert (rail["vbr"], rail["vc"]) == (None, 90.0)
+    assert [h[:3] for h in _clamp_hits(p)] == [("C1", None, "clamp"),
+                                               ("U1", "U1.1", "clamp")]
+    p = _run(_bus_ws(tmp_path / "b", tvs_attrs=attrs))
+    rail = p["clamped_rails"]["+56V"]
+    assert (rail["vbr"], rail["vc"]) == (71.2, 90.0)
+
+
+def test_constraints_clamp_v_states_the_clamp(tmp_path):
+    ws = _bus_ws(tmp_path, tvs_mpn=None, rail="+12V", cap_v=16)
+    cons = _cons(tmp_path, voltages=[
+        {"net": "+12V", "voltage": 12, "clamp_v": 20, "breakdown_v": 15}])
+    p = _run(ws, cons)
+    assert _clamp_hits(p) == [("C1", None, "clamp", 20.0, 16.0)]
+    assert p["clamped_rails"]["+12V"]["by"] == ["constraints"]
+
+
+@pytest.mark.parametrize("clamp_v,sev", [(26, "info"), (28.75, "info"),
+                                          (30, "warning")])
+def test_a_cap_within_its_surge_margin_of_the_clamp_is_info(tmp_path,
+                                                             clamp_v, sev):
+    """G15 (bedlift): a 25 V cap under a 26 V clamp is over its rating only
+    at the TVS's full peak pulse current, within its 15% surge margin:
+    info. 30 V is past the margin: warning. The driver's 80 V pin has no
+    margin: a clamp over it stays a warning."""
+    ws = _bus_ws(tmp_path, tvs_mpn=None, rail="+12V", cap_v=25)
+    cons = _cons(tmp_path, voltages=[
+        {"net": "+12V", "voltage": 12, "clamp_v": clamp_v}])
+    p = _run(ws, cons)
+    [h] = [v for v in p["violations"] if v["kind"] == "rating_over_clamp"]
+    assert h["refs"] == ["C1"] and h["severity"] == sev
+    assert ("surge margin" in h["msg"]) == (sev == "info")
+    # the twin: an 80 V cap and an 80 V IC pin under the same 82 V clamp
+    (tmp_path / "ic").mkdir()
+    ws = _bus_ws(tmp_path / "ic", tvs_mpn=None, rail="+56V", cap_v=80)
+    cons = _cons(tmp_path / "ic", voltages=[
+        {"net": "+56V", "voltage": 56, "clamp_v": 82}])
+    p = _run(ws, cons)
+    assert sorted((v["refs"][0], v["severity"]) for v in p["violations"]
+                  if v["kind"] == "rating_over_clamp") == [
+        ("C1", "info"), ("U1", "warning")]
+
+
+def test_a_cap_rated_by_its_datasheet_pins_gets_the_surge_margin(tmp_path):
+    """G15 (bedlift's caps): a polarized cap whose 25 V rating comes from
+    its own datasheet's pin_ratings (+ rated against -) is judged on the
+    per-pin path, not the 2-terminal one; under a 26 V clamp it is info too,
+    and at 30 V a warning."""
+    ecap = {"mpn": "TEST-ECAP", "pinout": [
+        {"pin": "1", "name": "+", "type": "passive"},
+        {"pin": "2", "name": "-", "type": "passive"}],
+        "pin_ratings": [{"pins": ["+"], "ref": "-", "kind": "voltage",
+                         "level": "abs_max", "max": 25,
+                         "source": "test p.1: rated voltage 25 V DC"}]}
+    for clamp_v, sev in ((26, "info"), (30, "warning")):
+        d = tmp_path / str(clamp_v)
+        d.mkdir()
+        ws = _ws(d, [("C1", "C11", {"1": "+12V", "2": "GND"})],
+                 {"C11": ecap}, [_cap_bom("C11", 25)])
+        cons = _cons(d, voltages=[
+            {"net": "+12V", "voltage": 12, "clamp_v": clamp_v}])
+        [h] = [v for v in _run(ws, cons)["violations"]
+               if v["kind"] == "rating_over_clamp"]
+        assert (h["pin"], h["severity"]) == ("C1.1", sev)
+
+
+def test_mpn_clamp_reads_the_family_row():
+    import diode_vr
+    r = diode_vr.mpn_clamp("SMCJ58A")
+    assert (r["vbr"], r["vc"], r["bi"]) == (71.2, 93.0, False)
+    assert "88394" in r["cite"]
+    assert diode_vr.mpn_clamp("SMCJ58CA")["bi"] is True
+    assert diode_vr.mpn_clamp("SS14") is None
+    assert diode_vr.mpn_clamp("") is None
+
+
+# ------------------------------------------------------------ internal regulator
+
+CORE = {"mpn": "TESTDAC", "pinout": [
+    {"pin": "1", "name": "DVCC", "type": "power_in"},
+    {"pin": "2", "name": "GND", "type": "ground"},
+    {"pin": "3", "name": "DVDD", "type": "power_out", "internal_v": 3.3}],
+    "pin_ratings": [
+        {"pins": ["DVCC"], "kind": "voltage", "level": "abs_max",
+         "max": 6.0, "source": "test p.1"},
+        {"pins": ["DVDD"], "kind": "voltage", "level": "abs_max",
+         "max": 3.6, "source": "test p.1"}]}
+
+
+def _dvdd_cap(rated):
+    return [{"lcsc": "C9", "mpn": "CAP",
+             "attributes": [{"name": "Voltage Rated", "value": rated}]}]
+
+
+def test_internal_regulator_pin_with_decoupling_only_is_rated(tmp_path):
+    """#843: a power_out pin with `internal_v` and only a cap to ground on
+    its net puts the datasheet's internal value on the net. Planted: the cap
+    is rated 2.5 V under a 3.3 V internal rail, an error; its quiet twin at
+    6.3 V is clean and the pin itself is compared, not left unknown."""
+    fps = [("U1", "C1", {"1": "+5V", "2": "GND", "3": "/DVDD"}),
+           ("C2", "C9", {"1": "/DVDD", "2": "GND"})]
+    p = _run(_ws(tmp_path, fps, {"C1": CORE}, _dvdd_cap("2.5V")))
+    assert p["net_volts"]["/DVDD"]["v"] == pytest.approx(3.3)
+    assert p["net_volts"]["/DVDD"]["src"].startswith(
+        "internal regulator U1.3 DVDD")
+    assert [(e["kind"], e["refs"]) for e in _errors(p)] == \
+        [("rating_over_voltage", ["C2"])]
+    ws = _ws(tmp_path / "b", fps, {"C1": CORE}, _dvdd_cap("6.3V"))
+    assert _findings(_run(ws)) == []
+    _, facts = cr.run_check(ws / "kicad" / "board.kicad_pcb", ws / "parts",
+                            None, None)
+    u1 = next(f for f in facts["ledger_facts"] if f["subject"] == "U1"
+              and f["kind"] == "rating")
+    assert u1["status"] == "verified" and u1["value"].startswith("2 ")  # DVCC and DVDD
+
+
+def test_internal_regulator_net_with_more_than_decoupling_stays_unknown(tmp_path):
+    """#843: an outside supply or a load on the net, a cap not to ground, or
+    no `internal_v` keeps the net unknown: the internal value is only the
+    rail when nothing else can set it."""
+    base = [("U1", "C1", {"1": "+5V", "2": "GND", "3": "/DVDD"}),
+            ("C2", "C9", {"1": "/DVDD", "2": "GND"})]
+    for i, extra in enumerate([
+            [("U2", "C1", {"1": "/DVDD", "2": "GND"})],
+            [("C3", "C9", {"1": "/DVDD", "2": "/OTHER"})],
+            [("R1", "", {"1": "/DVDD", "2": "GND"})]]):
+        p = _run(_ws(tmp_path / str(i), base + extra, {"C1": CORE},
+                     _dvdd_cap("2.5V")))
+        assert "/DVDD" not in p["net_volts"], extra
+    bare = {**CORE, "pinout": [{k: v for k, v in r.items()
+                                if k != "internal_v"} for r in CORE["pinout"]]}
+    p = _run(_ws(tmp_path / "n", base, {"C1": bare}, _dvdd_cap("2.5V")))
+    assert "/DVDD" not in p["net_volts"]
+
+
+# --- a part with no ratings row is not_judged by name, never a quiet pass ----
+
+ROWLESS = {"mpn": "ROWLESS1", "pinout": [
+    {"pin": "1", "name": "VCC", "type": "power_in"},
+    {"pin": "2", "name": "GND", "type": "ground"},
+    {"pin": "3", "name": "IN", "type": "input"}]}
+
+
+def _rowless_nj(p, ref="U1"):
+    return [n for n in p.get("not_judged") or []
+            if n.startswith(f"{ref} ") and "no ratings row" in n]
+
+
+@pytest.mark.parametrize("ext,why", [
+    (ROWLESS, "has no pin_ratings or abs_max voltage row, so its 2"),
+    ({**ROWLESS, "abs_max": [{"param": "ESD (HBM)", "value": "2",
+                              "unit": "kV"}]},
+     "row it can read, so its 2"),
+])
+def test_an_extraction_with_no_ratings_row_is_not_judged_by_part(
+        tmp_path, ext, why):
+    # +24V on a pin nothing rates: not a pass, the part is named with its reason
+    fps = [("U1", "C1", {"1": "+3V3", "2": "GND", "3": "+24V"})]
+    p = _run(_ws(tmp_path, fps, {"C1": ext}))
+    assert _errors(p) == []
+    [nj] = _rowless_nj(p)
+    assert "U1 (C1, ROWLESS1)" in nj and why in nj
+    # the twin with a row on IN fires, and is no longer listed
+    rated = {**ext, "pin_ratings": [{"pins": ["IN"], "kind": "voltage",
+                                     "level": "abs_max", "min": -0.3,
+                                     "max": 6, "source": "test"}]}
+    p = _run(_ws(tmp_path / "b", fps, {"C1": rated}))
+    assert [v["pin"] for v in _errors(p)] == ["U1.3"]
+    assert _rowless_nj(p) == []
+
+
+def test_an_ic_with_no_extraction_and_no_rating_field_is_not_judged(tmp_path):
+    bom = [{"lcsc": "C7", "mpn": "BAREIC", "attributes": []}]
+    fps = [("U1", "C7", {"1": "+3V3", "2": "GND", "3": "+24V"})]
+    p = _run(_ws(tmp_path, fps, {}, bom))
+    [nj] = _rowless_nj(p)
+    assert "U1 (C7)" in nj and "no datasheet extraction" in nj
+    # its twin with an extraction carrying a row is judged, not listed
+    rated = {**ROWLESS, "mpn": "BAREIC", "abs_max": [
+        {"param": "Input voltage IN", "value": "-0.3 to 6", "unit": "V"}]}
+    p = _run(_ws(tmp_path / "b", fps, {"C7": rated}, bom))
+    assert [v["pin"] for v in _errors(p)] == ["U1.3"]
+    assert _rowless_nj(p) == []
+
+
+def test_a_two_terminal_part_with_no_voltage_field_is_not_judged(tmp_path):
+    bom = [{"lcsc": "C8", "mpn": "CAPX", "attributes": [
+        {"name": "Capacitance", "value": "100nF"}]}]
+    fps = [("C1", "C8", {"1": "+24V", "2": "GND"})]
+    [nj] = _rowless_nj(_run(_ws(tmp_path, fps, {}, bom)), "C1")
+    assert "C1 (C8)" in nj and "two-terminal" in nj
+    # with its voltage field it is judged, and fails, and is not listed
+    bom[0]["attributes"].append({"name": "Voltage Rated", "value": "16V"})
+    p = _run(_ws(tmp_path / "b", fps, {}, bom))
+    assert [v["refs"] for v in _errors(p)] == [["C1"]]
+    assert _rowless_nj(p, "C1") == []
+
+
+def test_a_trusted_part_with_no_row_is_not_listed(tmp_path):
+    fps = [("U1", "C1", {"1": "+3V3", "2": "GND", "3": "+24V"})]
+    ws = _ws(tmp_path, fps, {"C1": ROWLESS})
+    out, facts = cr.run_check(ws / "kicad" / "board.kicad_pcb", ws / "parts",
+                              None, None, trusted={"U1"})
+    assert not any("U1 " in n for n in facts["not_judged"])
+
+
+# --- k2271: rules the new library rows needed ------------------------------
+
+def _mlcc(vmax):
+    """A 2-terminal part rated across its terminals from pin 1, as the
+    library's capacitor rows are: the ref names the other pin by number."""
+    return {"mpn": f"MLCC-{vmax}V", "pinout": [
+        {"pin": "1", "name": "1", "type": "passive"},
+        {"pin": "2", "name": "2", "type": "passive"}], "pin_ratings": [
+        {"pins": ["1"], "kind": "voltage", "level": "abs_max",
+         "min": -vmax, "max": vmax, "ref": "2", "source": "test p.1"}]}
+
+
+@pytest.mark.parametrize("pads", [{"1": "+56V", "2": "GND"},
+                                  {"1": "GND", "2": "+56V"}])
+def test_a_row_from_a_numbered_pin_is_read_either_way_on_a_clamped_rail(
+        tmp_path, pads):
+    # pin 1 on the rail reads its row against pin "2" (a name the alias
+    # index drops); pin 2 on the rail reads pin 1's row backwards
+    fps = [("C1", "C11", pads),
+           ("D1", "C10", {"1": "+56V", "2": "GND"}, "Diode_SMD:D_SMC")]
+    bom = [{"lcsc": "C10", "mpn": "SMCJ58A", "attributes": []}]
+    p = _run(_ws(tmp_path, fps, {"C11": _mlcc(63)}, bom))
+    pin = "C1.1" if pads["1"] == "+56V" else "C1.2"
+    assert _clamp_hits(p) == [("C1", pin, "breakdown", 71.2, 63.0)]
+    # its quiet twin, rated past the clamp, holds
+    p = _run(_ws(tmp_path / "b", fps, {"C11": _mlcc(100)}, bom))
+    assert _clamp_hits(p) == []
+    assert p["clamped_rails"]["+56V"]["judged"] == [pin]
+
+
+def test_an_inverting_converters_divider_is_not_judged(tmp_path):
+    # the +5V wrong-rail divider blocks with the buck's ground pad on GND;
+    # with that pad on its own local ground (an inverting buck-boost) the
+    # divider sets the output against it, so it is unjudged, with why
+    pads = {**_buck_pads("FB_DIV"), "4": "/LOCALGND"}
+    fps = [("U4", "C9", pads),
+           ("R1", "C1", {"1": "+5V", "2": "FB_DIV"}, "R_0402", "100k"),
+           ("R2", "C2", {"1": "FB_DIV", "2": "GND"}, "R_0402", "32k")]
+    p = _run(_ws(tmp_path, fps, {"C9": _fixed_buck("AP63200WU-7", **ADJ)}))
+    assert _out_errs(p) == []
+    [u] = _unjudged(p)
+    assert "ground pad sits on /LOCALGND" in u["msg"]
+    assert _out_errs(_run(_adj_ws(tmp_path / "b", "+5V")))
+    assert all(cr.GND_PAD_RE.match(n) for n in ("GND", "PGND", "AGND2", "VSS"))
+    assert not any(cr.GND_PAD_RE.match(n) for n in ("FB", "GNDSENSE", "SW"))
+
+
+SDO_DRV = {"mpn": "TESTSDO", "pinout": [
+    {"pin": "1", "name": "VM", "type": "power_in"},
+    {"pin": "2", "name": "GND", "type": "ground"},
+    {"pin": "3", "name": "SDO", "type": "output"},
+    {"pin": "4", "name": "VSDO", "type": "power_in"}]}
+
+
+@pytest.mark.parametrize("supply,hit", [(None, [0.0, 12.0]), ("VSDO", None)])
+def test_an_output_with_a_named_supply_swings_to_that_rail(tmp_path, supply,
+                                                            hit):
+    ext = json.loads(json.dumps(SDO_DRV))
+    if supply:
+        ext["pinout"][2]["supply"] = supply
+    fps = [("U1", "C40", {"1": "+12V", "2": "GND", "3": "/D", "4": "+3V3"}),
+           ("U9", "C30", {"1": "/D", "2": "GND"}),
+           ("J1", "C31", {"1": "+12V", "2": "+3V3", "3": "GND"})]
+    got = _over(_run(_ws(tmp_path, fps, {"C40": ext, "C30": _sink(6)})))
+    assert (got[0]["bound_v"] if got else None) == hit
+
+
+def test_a_pptc_with_no_vmax_field_is_rated_from_its_extraction(tmp_path):
+    # the BOM row has a hold current and no Vmax: a library row (pin 1
+    # against "2", +-16 V) rates it rail-to-ground, so 20 V fails, cited
+    bom = [{**PPTC_BOM[0], "attributes": [
+        a for a in PPTC_BOM[0]["attributes"] if a["name"] != "Voltage - Max"]}]
+    fps = [("F1", "C70069", {"1": "/VIN_RAW", "2": "/VIN"})]
+
+    def run(sub, rail, ext):
+        d = tmp_path / sub
+        d.mkdir()
+        c = _cons(d, voltages=[{"net": "/VIN_RAW", "voltage": rail},
+                               {"net": "/VIN", "voltage": rail}])
+        return _run(_ws(d, fps, ext, bom), c)
+    p = run("a", 20, {"C70069": _mlcc(16)})
+    (e,) = _errors(p)
+    assert (e["kind"], e["limit_v"], e["rating"]) == \
+        ("rating_over_voltage", 16, "datasheet")
+    assert _rowless_nj(p, "F1") == []
+    # its quiet twin on 12 V holds, and is not listed as row-less
+    p = run("b", 12, {"C70069": _mlcc(16)})
+    assert _errors(p) == [] and _rowless_nj(p, "F1") == []
+    # with no extraction the hold current alone still judges it (no Vmax)
+    assert _errors(run("c", 20, {})) == []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -78,6 +79,79 @@ def test_gate_charges_count_failing_and_unwaived_warnings():
     c = score.gate_charges(result, [w])
     assert c == {"check_thermal": 1, "check_route_style": 1, "(warnings past the cap)": 2}
     assert sum(score.gate_charges({"failing": [], "warnings": [], "warnings_count": 0}).values()) == 0
+
+
+def test_an_info_note_costs_nothing():
+    # gate.evaluate ships everything below the fail bar as `warnings`, info
+    # included. mlcc_dcbias's 50 % screen on a rail it left not_judged (no
+    # floor stated, #1067) is info: it must not charge as an unjudged finding
+    note = {"check": "mlcc_dcbias", "kind": "cap_dc_bias_low", "severity": "info",
+            "net": "+5V", "refs": ["C10"]}
+    warn = dict(note, severity="warning", refs=["C11"])
+    result = {"failing": [], "warnings": [note, warn], "warnings_count": 2}
+    assert score.gate_charges(result) == {"mlcc_dcbias": 1}
+    fs, past = score.gate_findings("verify", result)
+    assert [f["refs"] for f in fs] == [["C11"]] and past == 0
+    j = score.judge(fs, [], {"verify"})
+    assert j.charges == 1 and [f["refs"] for f in j.unjudged] == [["C11"]]
+
+
+def test_a_failed_model_fetch_is_not_judged_and_costs_nothing():
+    # dfm's cpl_fetch_failed says EasyEDA didn't answer (rate limit,
+    # network): the check could not judge those parts. It must charge 0 and
+    # be no catch. A part EasyEDA has no model for (cpl_no_model) is a real
+    # finding and still charges as before.
+    fetch = {"check": "dfm", "kind": "cpl_fetch_failed", "severity": "error",
+             "refs": ["L3"], "reason": "HTTP 429"}
+    nomodel = {"check": "dfm", "kind": "cpl_no_model", "severity": "error",
+               "refs": ["U2"]}
+    result = {"failing": [fetch, nomodel], "warnings": [], "warnings_count": 0}
+    fs, past = score.gate_findings("dfm", result)
+    assert past == 0 and len(fs) == 2          # both still reported
+    j = score.judge(fs, [], {"dfm"})
+    assert j.charges == 1
+    assert [f["refs"] for f in j.not_judged] == [["L3"]]
+    assert [f["refs"] for f in j.unjudged] == [["U2"]]
+    assert score.gate_charges(result) == {"dfm": 1}
+    # a ledger entry, even one marked real, can't turn it into a catch
+    real = dict(score.finding_of("dfm", fetch), verdict="real", reason="r")
+    j = score.judge(fs, [real], {"dfm"})
+    assert j.real == [] and j.charges == 1 and len(j.not_judged) == 1
+    # and the old scorer (no NOT_JUDGED) charged it
+    old = score.NOT_JUDGED
+    try:
+        score.NOT_JUDGED = {}
+        assert score.judge(fs, [], {"dfm"}).charges == 2
+    finally:
+        score.NOT_JUDGED = old
+
+
+def test_not_judged_says_why_and_score_gates_run_offline(monkeypatch, tmp_path):
+    fetch = {"check": "dfm", "kind": "cpl_fetch_failed", "severity": "error",
+             "refs": ["L3"], "reason": "offline (HWDE_EASYEDA_OFFLINE): C844983"}
+    f = score.finding_of("dfm", fetch)
+    assert f["why"] == fetch["reason"]
+    # a judged finding carries no why: the ledger match is unchanged
+    assert "why" not in score.finding_of("dfm", {**fetch, "kind": "cpl_no_model"})
+    # every gate a score runs is offline: the network can't move a score
+    seen = {}
+
+    class Done:
+        returncode = 0
+
+    def run(cmd, **kw):
+        seen.update(kw["env"])
+        Path(cmd[cmd.index("--out") + 1]).write_text(
+            json.dumps({"failing": [fetch], "warnings": []}))
+        return Done()
+    monkeypatch.setattr(score.subprocess, "run", run)
+    monkeypatch.delenv("HWDE_EASYEDA_OFFLINE", raising=False)
+    monkeypatch.delenv("HWDE_STOCK_OFFLINE", raising=False)
+    monkeypatch.setattr(score, "board_file", lambda ws, n, ext: ws / f"b{ext}")
+    pin = type("P", (), {"name": "b"})()
+    fs, _ = score.run_gate(pin, tmp_path, "dfm", tmp_path)
+    assert seen["HWDE_EASYEDA_OFFLINE"] == "1" and seen["HWDE_STOCK_OFFLINE"] == "1"
+    assert fs[0]["why"].startswith("offline")
 
 
 def test_gate_charges_take_a_plain_string_warning():
@@ -163,6 +237,20 @@ def test_digest_ignores_kicad_local_state(tmp_path):
     assert score.files(tmp_path) == before == ["a.kicad_pcb"]
 
 
+def test_digest_ignores_the_learnings_log_but_not_the_design(tmp_path):
+    """#966 ruled rows in pinned/ultra-front/learnings/ and every score on
+    main stopped on a digest mismatch. The learnings log is not the design;
+    a file under a design folder must still move the digest."""
+    (tmp_path / "a.kicad_pcb").write_text("x", encoding="utf-8")
+    before = score.files(tmp_path)
+    (tmp_path / "learnings").mkdir()
+    (tmp_path / "learnings" / "queue.yaml").write_text("- row", encoding="utf-8")
+    assert score.files(tmp_path) == before
+    (tmp_path / "kicad" / "learnings").mkdir(parents=True)
+    (tmp_path / "kicad" / "learnings" / "x.kicad_sch").write_text("s", encoding="utf-8")
+    assert score.files(tmp_path) == ["a.kicad_pcb", "kicad/learnings/x.kicad_sch"]
+
+
 def _parts(pin, rows):
     (pin.dir / "parts").mkdir(exist_ok=True)
     (pin.dir / "parts" / "parts.json").write_text(json.dumps({"parts": rows}))
@@ -243,3 +331,55 @@ def test_foreign_pin_copies_only_kicad_sources_and_the_licence(tmp_path):
                    "kicad/x.kicad_pro", "state.json"]
     st = json.loads((dest / "state.json").read_text())
     assert st["workspace"] == "pinned/x"
+
+
+def test_foreign_pin_keeps_the_cpl_it_shipped_as_fab_cpl(tmp_path):
+    """--cpl: the pick-and-place file the project sent its assembler is pinned
+    byte for byte as fab/CPL.csv (oasis v0.2's positions.csv, with its BOM
+    mark), where the dfm gate checks its rotations."""
+    import subprocess
+    import pin as pinmod
+    repo = tmp_path / "repo"
+    (repo / "hw" / "fab").mkdir(parents=True)
+    body = "﻿Designator,Mid X,Mid Y,Layer,Rotation\nJ1,1,-1,top,90\n"
+    for rel, text in {"LICENSE": "MIT", "hw/x.kicad_pro": "{}",
+                      "hw/x.kicad_pcb": "(kicad_pcb)",
+                      "hw/fab/positions.csv": body}.items():
+        (repo / rel).write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git[:3] + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", "."], check=True)
+    subprocess.run(git + ["commit", "-qm", "x"], check=True)
+    sha = subprocess.run(git[:3] + ["rev-parse", "HEAD"], check=True,
+                         capture_output=True, text=True).stdout.strip()
+    dest = tmp_path / "pinned" / "x"
+    pinmod.foreign(repo, sha, "hw", "x", dest, cpl="hw/fab/positions.csv")
+    assert (dest / "fab" / "CPL.csv").read_bytes() == body.encode("utf-8")
+    # the CSV is no KiCad source: only the --cpl copy lands in the pin
+    assert not (dest / "kicad" / "fab").exists()
+
+
+def test_a_pinned_shipped_cpl_keeps_its_models():
+    """oasis-v0-2 ships its CPL; the LCSC models its dfm run needs are pinned
+    beside it, so a scratch copy never asks EasyEDA (rate-limited) again."""
+    d = ROOT / "pinned" / "oasis-v0-2"
+    src = json.loads((ROOT / "pinned" / "oasis-v0-2.json").read_text())["source"]
+    assert src["cpl"].endswith("positions.csv") and (d / "fab" / "CPL.csv").is_file()
+    assert len(list((d / "fab" / "easyeda").glob("C*.json"))) >= 20
+
+
+def test_the_planted_faults_run_offline_too(monkeypatch):
+    """score's own process (the planted faults' dfm) never fetches either."""
+    monkeypatch.delenv("HWDE_EASYEDA_OFFLINE", raising=False)
+    monkeypatch.delenv("HWDE_STOCK_OFFLINE", raising=False)
+    monkeypatch.setattr(score, "pins", lambda: ["p"])
+    monkeypatch.setattr(score, "problems", lambda p: [])
+    seen = {}
+
+    def planted():
+        seen.update(os.environ)
+        raise RuntimeError("stop here")
+    monkeypatch.setattr(score, "planted", planted)
+    monkeypatch.setattr(sys, "argv", ["score.py"])
+    assert score.main() == 1
+    assert seen["HWDE_EASYEDA_OFFLINE"] == "1" and seen["HWDE_STOCK_OFFLINE"] == "1"

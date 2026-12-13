@@ -4,6 +4,7 @@ that it is not called a fault, and that the judged twin still judges."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from test_check_cap_load import PCB as CAP_PCB  # noqa: E402
 from test_check_cap_load import _netlist as cap_netlist  # noqa: E402
 from test_check_ratings import MCU, _run as ratings_run, _ws  # noqa: E402
 from test_check_si import board as si_board, fp as si_fp, seg  # noqa: E402
-from test_check_wicking import _board as wick_board, _setup, _via  # noqa: E402
+from test_check_wicking import _board as wick_board, _setup  # noqa: E402
 from test_mate_pins import HDR4, _board as mate_board, _fp as mate_fp  # noqa: E402
 
 
@@ -153,9 +154,19 @@ def test_supply_pin_on_a_known_rail_is_judged_not_named(tmp_path):
 
 
 def test_signal_pin_on_an_unknown_net_is_only_counted(tmp_path):
+    # VDD on a rail of unknown voltage (counted too): U1 can't bound /SIG
+    # by its rail (#869)
+    ws = _ws(tmp_path, [("U1", "C1", {"1": "VDD_X", "3": "/SIG"})], {"C1": MCU})
+    p = ratings_run(ws)
+    assert p["pins_on_unknown_nets"] == 2 and "/SIG" not in _text(p)
+
+
+def test_a_signal_pin_driven_from_a_known_rail_makes_its_own_bound(tmp_path):
     ws = _ws(tmp_path, [("U1", "C1", {"1": "+3V3", "3": "/SIG"})], {"C1": MCU})
     p = ratings_run(ws)
-    assert p["pins_on_unknown_nets"] == 1 and "/SIG" not in _text(p)
+    assert p["pins_on_unknown_nets"] == 0
+    assert any(c.startswith("U1.3 ") and "makes the bound on /SIG" in c
+               for c in p["pins_covered_by_rule"])
 
 
 def test_pad_missing_from_the_pinout_is_unrated(tmp_path):
@@ -183,7 +194,48 @@ def test_extraction_with_no_pinout_is_unrated(tmp_path):
 
 def test_ratings_with_nothing_compared_is_nothing_to_judge(tmp_path):
     ws = _ws(tmp_path, [("U1", "C1", {"1": "VDD_MAIN"})], {"C1": MCU})
-    assert "no rating could be compared" in ratings_run(ws)["nothing_to_judge"]
+    p = ratings_run(ws)
+    assert p["nothing_to_judge"] == (
+        "no net on the board has a known voltage; no known voltage on its "
+        "nets (1 of 1 parts not compared)")
+    assert p["parts_not_compared"] == {"no known voltage on its nets": ["U1"]}
+
+
+def test_ratings_nothing_judged_names_each_reason(tmp_path):
+    """A board where no rating met a known voltage says why, part by part, in
+    the reasons the coverage breakdown uses (#1330): biggest group first."""
+    ws = _ws(tmp_path, [
+        ("U1", "", {"1": "+5V", "2": "GND"}),
+        ("U2", "", {"1": "+5V", "2": "GND"}),
+        ("U3", "C9", {"1": "+5V", "2": "GND"}),
+        ("U4", "C8", {"1": "+5V", "2": "GND"}),
+        ("C1", "C7", {"1": "+5V", "2": "GND"}),
+        ("U5", "C1", {"1": "VDD_X", "2": "GND"})],
+        {"C1": MCU, "C8": {"mpn": "BARE", "pinout": []}})
+    p = ratings_run(ws)
+    assert p["parts_not_compared"] == {
+        "no part number": ["U1", "U2"],
+        "no datasheet read for its part number": ["U3"],
+        "datasheet read but no pin rating it can use": ["U4"],
+        "passive with no voltage field on its parts row": ["C1"],
+        "no known voltage on its nets": ["U5"]}
+    nj = p["nothing_to_judge"]
+    assert nj == (
+        "no part number (2 of 6 parts not compared) [also datasheet read but "
+        "no pin rating it can use: 1; no datasheet read for its part number: "
+        "1; no known voltage on its nets: 1; passive with no voltage field on "
+        "its parts row: 1]")
+    from errata_corpus import blocker_label
+    assert blocker_label(nj) == "no part number"
+    assert not re.search(r"\b[UC]\d", nj)
+
+
+def test_ratings_judging_something_gives_no_reason(tmp_path):
+    ws = _ws(tmp_path, [("U1", "C1", {"1": "+3V3", "2": "GND"}),
+                        ("U2", "", {"1": "+3V3", "2": "GND"})], {"C1": MCU})
+    p = ratings_run(ws)
+    assert p.get("nothing_to_judge") is None
+    assert p.get("parts_not_compared") is None
 
 
 # ------------------------------------------- empty constraints: nothing judged
@@ -233,7 +285,29 @@ def _mate(tmp_path, body, cons=None):
 
 def test_no_pairs_and_no_identical_connectors_is_nothing_to_judge(tmp_path):
     p = _mate(tmp_path, mate_fp("J1", HDR4, 5, 5, ["+5V", "A", "B", "GND"]))
-    assert "no mating_pairs" in p["nothing_to_judge"]
+    assert "no standard header on B.Cu" in p["nothing_to_judge"]
+
+
+def test_a_back_side_standard_header_that_was_judged_is_not_nothing(tmp_path):
+    """#893: the B.Cu header rule ran and passed, so this is a pass."""
+    from test_mate_pins import _pi_board
+    pcb = _pi_board(tmp_path, False)
+    p, _ = check_mate_pins.run(["--pcb", str(pcb)])
+    assert not p["violations"]
+    assert "nothing_to_judge" not in p
+    assert p["standard_headers"] == ["J1"]
+
+
+def test_a_standard_header_off_its_pattern_is_named_not_passed(tmp_path):
+    """Pi nets on a 1x40 row: the mirror can't be read, so it is not judged."""
+    import mech_05_pi_header_mirrored as m
+    nets = [m.NETS.get(str(i + 1)) for i in range(40)]
+    p = _mate(tmp_path, mate_fp("J1", "Vendor:Row_1x40", 5, 5, nets,
+                                layer="B.Cu"))
+    assert not p["violations"]
+    assert "J1 (Row_1x40) on B.Cu matches" in _text(p)
+    assert "not judged" in _text(p)
+    assert "nothing_to_judge" in p
 
 
 def test_identical_unkeyed_connectors_are_judged(tmp_path):
@@ -241,6 +315,20 @@ def test_identical_unkeyed_connectors_are_judged(tmp_path):
               + mate_fp("J2", HDR4, 5, 15, ["A", "+5V", "B", "GND"]))
     assert "nothing_to_judge" not in p
     assert {v["kind"] for v in p["violations"]} == {"mate_unkeyed_rail_swap"}
+
+
+def test_identical_unkeyed_connectors_that_pass_show_as_judged(tmp_path):
+    """Two same-net unkeyed headers: the rail-swap rule ran and passed, so the
+    report names the group and the corpus reads it as judged, not as a run
+    that judged nothing with no reason given."""
+    import errata_corpus as ec
+    nets = ["+5V", "A", "B", "GND"]
+    p = _mate(tmp_path, mate_fp("J1", HDR4, 5, 5, nets)
+              + mate_fp("J2", HDR4, 5, 15, nets))
+    assert not p["violations"]
+    assert "nothing_to_judge" not in p
+    assert p["unkeyed_groups"] and "J1, J2" in p["unkeyed_groups"][0]
+    assert ec.coverage(p, "check_mate_pins")["status"] == "judged"
 
 
 def test_identical_connector_no_family_knows_is_named(tmp_path):
@@ -428,3 +516,17 @@ def test_polarity_counts_only_parts_it_compared(tmp_path):
     assert facts["refs_checked"] == 0
     assert facts["refs_no_common_pads"] == ["D1"]
     assert facts["refs_only_in_netlist"] == ["D2"]
+
+
+def test_ratings_reason_needs_a_rating_source(tmp_path):
+    """Only a part with something to rate it by is held back by its nets: a
+    passive with no part number is a passive with no field, and a part on
+    nothing but ground isn't counted (#1330)."""
+    ws = _ws(tmp_path, [
+        ("R1", "", {"1": "NET_A", "2": "NET_B"}),
+        ("U1", "", {"1": "NET_A", "2": "NET_C", "3": "NET_D"}),
+        ("NT1", "", {"1": "GND", "2": "GND"})], {})
+    p = ratings_run(ws)
+    assert p["parts_not_compared"] == {
+        "passive with no voltage field on its parts row": ["R1"],
+        "no part number": ["U1"]}

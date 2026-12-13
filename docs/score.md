@@ -30,7 +30,14 @@ Each board is a pin, `pinned/<board>.json`:
   their KiCad sources and licence are copied, into `pinned/<board>/kicad/`,
   with a fresh `state.json` (every gate owed), by `bin/pcb-flow pin <board> --from
   <clone> --commit <sha> --path <dir> --url <url> --license <spdx> --errata
-  <file>`. The pin's `source` names the project, its licence and its errata
+  <file>`. A board that published the CPL it sent its assembler is pinned
+  with `--cpl <file>` too: the pin copies it to `fab/CPL.csv` and keeps the
+  EasyEDA models its checks fetch beside it in `fab/easyeda` (kept across a
+  re-pin). dfm then checks that CPL's rotations with no `parts.json`: the
+  LCSC numbers come off the board's footprints, and a row with none is a part
+  the assembler did not place. A CPL with no models kept beside it and no
+  `parts.json` is not checked, so a verdict never depends on what one
+  machine has cached. The pin's `source` names the project, its licence and its errata
   file, and lists what in the errata is not a defect of the board (a design
   note, a firmware bug) and so is not in the ledger. Every erratum that is a
   defect of the board is a `real` entry carrying the errata's URL at the
@@ -79,7 +86,17 @@ For every pinned board, a scratch copy goes through `erc`, `drc_routed`,
 shim in `bin/pcb-flow` is off (`HWDE_NO_SHIMS`), so a gate gets no help pcb-flow
 doesn't ship. The findings are each finding a gate fails on that no waiver
 covers (the board's own `reports/verify-waivers.json`, applied by the gate
-as always) and each warning no waiver in that file covers. One charge is:
+as always) and each warning no waiver in that file covers. An info note
+(severity `info`: a screen with no limit behind it, or a part of what a
+check left `not_judged`) is not a warning and is never charged, though the
+gate's result carries it among its `warnings`. A finding that says the
+check could not run, not that it judged wrongly, is set aside as not
+judged: dfm's `cpl_fetch_failed` (EasyEDA did not answer: a rate limit or
+the network). It costs nothing, is no catch, is never drafted into the
+ledger, and shows on the board's line as `not judged N (dfm: fetch failed
+<refs>, free)`. A part EasyEDA has no model for (`cpl_no_model`) is a
+finding and charges as before. The kinds are `NOT_JUDGED` in bin/score.py.
+One charge is:
 
 1. each finding the ledger holds **false**;
 2. each finding the ledger doesn't hold as judged (`?`, or not in it): an

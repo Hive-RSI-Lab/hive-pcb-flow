@@ -651,3 +651,59 @@ def test_a_microvia_gets_the_hdi_hole_spacing():
     assert by_name["micro_hole_to_hole"][1:3] == (
         "hole_to_hole", caps["hole_to_hole_diff_net_mm"])
     assert "B.Via_Type == 'Micro'" in by_name["micro_hole_to_hole"][3]
+
+
+# ------------------------------------------------------------ #1678 rules
+
+def _plans(p: Path):
+    bg = geom.BoardGeom.from_file(p)
+    return [{"bga": b, "ep": {"clearance": 0.09}} for b in bgalib.find_bgas(bg)]
+
+
+def test_escape_rules_write_the_hdi_lines_rules_on_an_hdi_build(tmp_path):
+    """Planted fault (#1678): route_escape lays an HDI field at the HDI
+    line's 3 mil track and clearance; with only the courtyard rule in the
+    .kicad_dru, DRC flags every escape track and rips the lot."""
+    p = make_board(tmp_path, grid(7, 0.4), 0.25)
+    caps = hdilib.load_hdi_caps()
+    text, changed = route_escape.escape_rules("", _plans(p), STACKUPS[TEN], caps)
+    pre = hdilib.HDI_RULE_PREFIX
+    for nm in ("micro_hole", "micro_hole_to_hole", "buried_hole",
+               "field_track_U1", "field_clearance_U1"):
+        assert f'(rule "{pre}{nm}"' in text, nm
+    assert pre + "field_track_U1" in changed
+    # the courtyard rule takes the HDI clearance, as rules_gen writes it
+    assert f"(min {float(caps['min_clearance_mm']):.4f}mm)" in text
+    # the same rows rules_gen writes: writing them again changes nothing
+    rows = hdilib.via_type_rules(STACKUPS[TEN], caps) + hdilib.field_rules(
+        "U1", float(caps["min_trace_width_mm"]), float(caps["min_clearance_mm"]),
+        bgalib.rule_condition("U1"))
+    assert hdilib.ensure_rules(text, rows) == (text, [])
+    # and a second staging pass is a no-op
+    again, more = route_escape.escape_rules(text, _plans(p), STACKUPS[TEN], caps)
+    assert again == text and more == []
+
+
+def test_escape_rules_leave_a_standard_build_alone(tmp_path):
+    """Quiet twin: a through-via build gets its courtyard rule at the
+    escape's own clearance and no HDI rules."""
+    p = make_board(tmp_path, grid(7, 0.8), 0.35, stackup="JLC10161H-2116")
+    text, changed = route_escape.escape_rules("", _plans(p), None,
+                                              hdilib.load_hdi_caps())
+    assert hdilib.HDI_RULE_PREFIX not in text
+    assert "(min 0.0900mm)" in text
+    assert changed == [bgalib.rule_name("U1")]
+
+
+def test_live_hdi_escape_survives_drc_without_rules_gen(tmp_path):
+    """#1678 live: route_escape on an HDI board whose .kicad_dru rules_gen
+    never wrote keeps its escape - DRC rips nothing."""
+    _need_tools()
+    p = make_board(tmp_path, grid(7, 0.4), 0.25)
+    payload, _ = route_escape.run(["--pcb", str(p)])
+    f = payload["facts"]
+    assert f["board_updated"] is True
+    assert not f.get("ripped_by_drc"), f.get("ripped_by_drc")
+    assert f["bgas"][0]["left_for_routers"] == []
+    dru = p.with_suffix(".kicad_dru").read_text("utf-8")
+    assert hdilib.HDI_RULE_PREFIX + "field_track_U1" in dru

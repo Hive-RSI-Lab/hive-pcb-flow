@@ -184,6 +184,18 @@ def test_correct_rotation_strips_library_prefix():
     assert (final, corr) == (180.0, 180.0) and pat == "^LED_0805"
 
 
+def test_easyeda_imported_sot_gets_no_kicad_offset():
+    """#971: pd-trigger's CPL went out with D2 (SOT-23) at 180 and Q1
+    (SOT-363) at 0 because ^SOT-23 / ^SOT-363 +180 - KiCad-library offsets -
+    matched these EasyEDA-imported names. Their pads already sit in the
+    LCSC model's frame, so the table must leave them alone."""
+    rules = bom_cpl.load_rotations(REFERENCE / "jlc_rotations.csv")
+    for fp, base in (("aiee:SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR", 0.0),
+                     ("aiee:SOT-363-6_L2.2-W1.3-P0.65-LS2.1-BL", 180.0)):
+        final, corr, _ = bom_cpl.correct_rotation(fp, base, rules)
+        assert (final, corr) == (base, 0.0), fp
+
+
 def test_rotation_wraps_mod_360():
     rules = [(__import__("re").compile("^X"), 270.0)]
     final, _, _ = bom_cpl.correct_rotation("XPART", 180.0, rules)
@@ -281,6 +293,113 @@ def test_gerblib_classifies_layers(tmp_path):
     assert set(fab.silk_files) == {"F", "B"}
     assert set(fab.mask_files) == {"F", "B"}
     assert fab.edge_file is not None and len(fab.drill_files) == 1
+
+
+# #1410: the same 2-layer set under each naming family. A hot flash 0.05 mm
+# inside the left edge has to fire copper_to_edge whatever the files are called.
+_KICAD_NAMES = {"F.Cu": "e-F_Cu.gtl", "B.Cu": "e-B_Cu.gbl",
+                "F.Silk": "e-F_Silkscreen.gto", "B.Silk": "e-B_Silkscreen.gbo",
+                "F.Mask": "e-F_Mask.gts", "B.Mask": "e-B_Mask.gbs",
+                "Edge": "e-Edge_Cuts.gm1"}
+_DOTTED_NAMES = {"F.Cu": "e-F.Cu.gbr", "B.Cu": "e-B.Cu.gbr",
+                 "F.Silk": "e-F.SilkS.gbr", "B.Silk": "e-B.SilkS.gbr",
+                 "F.Mask": "e-F.Mask.gbr", "B.Mask": "e-B.Mask.gbr",
+                 "Edge": "e-Edge.Cuts.gbr"}
+_JLC_NAMES = {"F.Cu": "e-CuTop.gbr", "B.Cu": "e-CuBottom.gbr",
+              "F.Silk": "e-SilkTop.gbr", "B.Silk": "e-SilkBottom.gbr",
+              "F.Mask": "e-MaskTop.gbr", "B.Mask": "e-MaskBottom.gbr",
+              "Edge": "e-EdgeCuts.gbr"}
+_X2_FUNCTION = {"F.Cu": "Copper,L1,Top", "B.Cu": "Copper,L2,Bot",
+                "F.Silk": "Legend,Top", "B.Silk": "Legend,Bot",
+                "F.Mask": "Soldermask,Top", "B.Mask": "Soldermask,Bot",
+                "Edge": "Profile,NP"}
+
+
+def _named_set(d: Path, names: dict, x2: bool = False):
+    d.mkdir()
+    for layer, name in names.items():
+        kw = {}
+        if layer == "F.Cu":
+            kw["flashes"] = [(0.6, 0.35, 10.0)]     # pad edge 0.05 mm in
+        if layer == "Edge":
+            kw["traces"] = [(0.1, 0.0, 0.0, 20.0, 0.0),
+                            (0.1, 20.0, 0.0, 20.0, 20.0),
+                            (0.1, 20.0, 20.0, 0.0, 20.0),
+                            (0.1, 0.0, 20.0, 0.0, 0.0)]
+        write_gerber(d / name, **kw)
+        if x2:
+            p = d / name
+            p.write_text(f"%TF.FileFunction,{_X2_FUNCTION[layer]}*%\n"
+                         + p.read_text(encoding="utf-8"), encoding="utf-8")
+    write_drill(d / "e.drl")
+    return gerblib.open_fab(d)
+
+
+def _named_set_findings(fab) -> list:
+    vios: list = []
+    dfm_check.check_outline(fab, vios)
+    dfm_check.check_copper_to_edge(fab, RULES_2L, vios)
+    return [v["kind"] for v in vios]
+
+
+@pytest.mark.parametrize("names,x2", [
+    (_DOTTED_NAMES, False), (_JLC_NAMES, False),
+    ({k: f"e-layer{i}.gbr" for i, k in enumerate(_KICAD_NAMES)}, True)],
+    ids=["kicad-dotted", "jlc-plugin", "x2-header-only"])
+def test_gerblib_reads_other_layer_names_like_kicads(tmp_path, names, x2):
+    """Planted: on main none of these sets had an edge file (or copper), the
+    outline was empty and copper_to_edge never ran. Quiet twin: the KiCad
+    underscore set gives the same layers and the same single finding."""
+    twin = _named_set(tmp_path / "kicad", _KICAD_NAMES)
+    fab = _named_set(tmp_path / "other", names, x2=x2)
+    for f in (twin, fab):
+        assert f.copper_layer_names() == ["F.Cu", "B.Cu"]
+        assert set(f.silk_files) == set(f.mask_files) == {"F", "B"}
+        assert f.edge_file is not None
+        assert f.outline.area == pytest.approx(400.0, abs=0.01)
+    assert _named_set_findings(fab) == _named_set_findings(twin) == ["dfm_copper_to_edge"]
+
+
+def test_gerblib_kicad_names_win_over_other_names(tmp_path):
+    """The later passes only fill empty slots: a set the KiCad names already
+    read keeps the same files when an odd-named one sits beside it."""
+    d = tmp_path / "both"
+    d.mkdir()
+    write_gerber(d / "a-F.Cu.gbr")                 # sorts first
+    write_gerber(d / "b-F_Cu.gtl")
+    write_gerber(d / "a-EdgeCuts.gbr")
+    write_gerber(d / "b-Edge_Cuts.gm1")
+    p = d / "c-outline.gbr"
+    write_gerber(p)
+    p.write_text("%TF.FileFunction,Profile,NP*%\n"
+                 + p.read_text(encoding="utf-8"), encoding="utf-8")
+    fab = gerblib.open_fab(d)
+    assert fab.copper_files["F.Cu"].name == "b-F_Cu.gtl"
+    assert fab.edge_file.name == "b-Edge_Cuts.gm1"
+
+
+def test_gerblib_inner_copper_from_other_names(tmp_path):
+    d = tmp_path / "inner"
+    d.mkdir()
+    for name in ("x-CuIn1.gbr", "y-In2.Cu.gbr"):
+        write_gerber(d / name)
+    p = d / "z-l3.gbr"
+    write_gerber(p)
+    p.write_text("%TF.FileFunction,Copper,L4,Inr*%\n"
+                 + p.read_text(encoding="utf-8"), encoding="utf-8")
+    fab = gerblib.open_fab(d)
+    assert {k: v.name for k, v in fab.copper_files.items()} == {
+        "In1.Cu": "x-CuIn1.gbr", "In2.Cu": "y-In2.Cu.gbr",
+        "In3.Cu": "z-l3.gbr"}
+
+
+def test_gerblib_outline_by_extension_only_when_nothing_names_one(tmp_path):
+    d = tmp_path / "gko"
+    d.mkdir()
+    write_gerber(d / "board.GKO")
+    assert gerblib.open_fab(d).edge_file.name == "board.GKO"
+    write_gerber(d / "board-Edge_Cuts.gbr")
+    assert gerblib.open_fab(d).edge_file.name == "board-Edge_Cuts.gbr"
 
 
 def test_gerblib_copper_layer_physical_order():
@@ -690,6 +809,70 @@ def test_dfm_run_derives_capability_key_from_board():
     assert rep2["copper_oz_source"] == "cli"
 
 
+def _copper_line(rep) -> list[str]:
+    return [x for x in rep.get("not_judged", [])
+            if x.startswith("copper weight")]
+
+
+@pytest.mark.parametrize("thick, oz, line", [
+    ("0.07", 2.0, None),
+    ("0.105", 1.0, "the stackup gives 3 oz, which the capability table has "
+                   "no 2-layer rules for, so the 1 oz floors were used"),
+    (None, 1.0, "no thickness in a (stackup) block, so the 1 oz floors "
+                "were used"),
+])
+def test_dfm_copper_weight_fallback_is_named_not_passed(tmp_path, thick, oz,
+                                                         line):
+    """#892: a board judged at the 1 oz floors because its own weight
+    couldn't be keyed says so, and says why: no stackup thickness, or one
+    the capability table has no rules for (a 3 oz board is not 'no
+    thickness'). A keyed 2 oz board carries no such line."""
+    text = PD_PCB.read_text(encoding="utf-8")
+    assert "(thickness 0.07)" in text
+    if thick is None:
+        text = text.replace("(stackup", "(xstackup")
+    else:
+        text = text.replace("(thickness 0.07)", f"(thickness {thick})")
+    pcb = tmp_path / "pd-trigger.kicad_pcb"
+    pcb.write_text(text, encoding="utf-8")
+    rep = dfm_check.run(pcb, fab_dir=PD_GERBERS, polarity=False,
+                        skip=("copper", "drill", "silk"))
+    assert rep["copper_oz"] == oz
+    assert rep["capability_key"] == f"2layer_{oz:g}oz"
+    assert _copper_line(rep) == ([] if line is None
+                                 else [f"copper weight: {line}"])
+    assert ("copper_oz_stackup" in rep) == (thick == "0.105")
+    if thick == "0.105":
+        assert rep["copper_oz_stackup"] == 3.0
+
+
+def test_dfm_copper_weight_pinned_on_the_cli_is_not_a_fallback():
+    rep = dfm_check.run(PD_PCB, fab_dir=PD_GERBERS, copper_oz=1.0,
+                        polarity=False, skip=("copper", "drill", "silk"))
+    assert _copper_line(rep) == []
+
+
+def test_dfm_not_judged_names_polarity_gaps_and_copper_together(tmp_path):
+    """#892: run() builds not_judged from the polarity facts and the copper
+    fallback; a part only in the schematic, and no part compared, are both
+    named beside the 1 oz line rather than passing as a clean polarity."""
+    pcb = tmp_path / "pd-trigger.kicad_pcb"
+    pcb.write_text(PD_PCB.read_text(encoding="utf-8")
+                   .replace("(stackup", "(xstackup"), encoding="utf-8")
+    net = tmp_path / "x.net"
+    net.write_text('(export (version "E") (nets (net (code "1") '
+                   '(name "/X") (node (ref "Z9") (pin "1")))))\n',
+                   encoding="utf-8")
+    rep = dfm_check.run(pcb, fab_dir=PD_GERBERS, netlist=net,
+                        skip=("copper", "drill", "silk"))
+    assert rep["polarity"]["status"] == "checked"
+    left = rep["not_judged"]
+    assert "polarity: in the schematic, no connected pad on the board: Z9" \
+        in left
+    assert "polarity: no part could be compared" in left
+    assert left[-1].startswith("copper weight: no thickness")
+
+
 # ==================================== T6 P9-2: unclosable Edge.Cuts outline
 
 def test_dfm_open_outline_is_error(tmp_path):
@@ -766,6 +949,58 @@ def test_outline_snaps_nanometre_corner_gaps(tmp_path):
     fab = gerblib.open_fab(d)
     assert not fab.outline.is_empty
     assert fab.outline.area == pytest.approx(100.0, abs=0.01)
+
+
+def _lite_main_outline(d: Path, miss_nm: int, flashes=()) -> object:
+    """lite-main's outline as KiCad's Gerber writer puts it at board_init's
+    non-round origin (#858): a 100 x 90 mm board with 2 mm corner arcs at
+    x = 22.864999, and the first arc's end, recomputed from its centre,
+    missing the top edge's start by miss_nm nm."""
+    x0, y0, w, h, r = 22.864999, -60.323, 100.0, 90.0, 2.0
+    x1, y1 = x0 + w, y0 - h
+    e = miss_nm * 1e-6
+    write_gerber(d / "lm-F_Cu.gtl", flashes=flashes)
+    write_gerber(d / "lm-Edge_Cuts.gm1", traces=[
+        (0.1, x0 + r, y0, x1 - r, y0), (0.1, x1, y0 - r, x1, y1 + r),
+        (0.1, x1 - r, y1, x0 + r, y1), (0.1, x0, y1 + r, x0, y0 - r)],
+        arcs=[(0.1, x0, y0 - r, x0 + r + e, y0 + e, r, 0.0, False),
+              (0.1, x1 - r, y0, x1, y0 - r, 0.0, -r, False),
+              (0.1, x1, y1 + r, x1 - r, y1, -r, 0.0, False),
+              (0.1, x0 + r, y1, x0, y1 + r, 0.0, r, False)])
+    return gerblib.open_fab(d)
+
+
+def test_outline_joins_kicad_corner_arcs_missing_by_51_nm(tmp_path):
+    """#858 planted fault and quiet twin: a corner arc 51 nm off the edge
+    (the worst KiCad wrote over 40 shifted copies of lite-main) straddles
+    the 0.01 um snap grid and read as an open outline, so neither edge check
+    ran. Joined, it closes at the board's area: the flash 0.1 mm off the
+    edge fires and the one 1 mm in does not."""
+    x0, y0 = 22.864999, -60.323
+    hot, legal = (x0 + 50.0, y0 - 0.1), (x0 + 50.0, y0 - 45.0)
+    d = tmp_path / "lm"
+    d.mkdir()
+    fab = _lite_main_outline(d, 51, flashes=[(0.2, *hot), (0.2, *legal)])
+    assert fab.outline.area == pytest.approx(
+        100.0 * 90.0 - (4 - math.pi) * 2.0 ** 2, abs=0.01)
+    vios: list = []
+    dfm_check.check_outline(fab, vios)
+    dfm_check.check_copper_to_edge(fab, {"min_copper_to_edge_mm": 0.3}, vios)
+    c2e = [v for v in vios if v["kind"] == "dfm_copper_to_edge"]
+    assert [v["kind"] for v in vios] == ["dfm_copper_to_edge"]
+    assert c2e[0]["pos"] == pytest.approx([hot[0], -hot[1]], abs=0.3)
+
+
+def test_outline_gap_over_the_join_stays_open(tmp_path):
+    """#858: only ends within 0.1 um are joined. An arc 1 um off its edge is
+    a real gap, still read as open and reported."""
+    d = tmp_path / "gap"
+    d.mkdir()
+    fab = _lite_main_outline(d, 1000)
+    assert fab.outline.is_empty
+    vios: list = []
+    dfm_check.check_outline(fab, vios)
+    assert [v["kind"] for v in vios] == ["dfm_open_outline"]
 
 
 def test_rounded_corner_outline_measures_the_arc_not_the_chord(tmp_path):

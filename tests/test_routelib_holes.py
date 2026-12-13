@@ -157,7 +157,48 @@ def test_npth_keepouts_rotated_slot_and_no_holes():
 
 
 def test_dsn_shuffle_reorders_components_and_nets_only():
-    dsn = DSN.replace("  (network\n", """  (placement
+    dsn = _three_nets()
+    outs = {routelib.dsn_shuffle(dsn, s) for s in range(1, 8)}
+    assert len(outs) > 1                         # the seed matters
+    assert routelib.dsn_shuffle(dsn, 3) == routelib.dsn_shuffle(dsn, 3)
+    for out in outs:
+        assert sorted(out.splitlines()) == sorted(dsn.splitlines())
+        # classes stay after the nets, sections stay in place
+        assert out.index("(class kicad_default") > out.index('(net "C(1)"')
+        assert out.index("(placement") < out.index("(network")
+    assert routelib.dsn_shuffle("(pcb x", 1) == "(pcb x"
+
+
+def _net_names(text):
+    return re.findall(r'^    \(net ("[^"]*"|\S+)', text, re.M)
+
+
+def test_dsn_sort_nets_puts_nets_in_name_order_whatever_the_load_order():
+    # #1412: KiCad numbers nets in load order, so the same board saved
+    # with its footprints in another order exports its nets in another
+    # order, and Freerouting routes them in another order
+    dsn = _three_nets()
+    scrambled = dsn.replace("    (net A\n      (pins R1-1 R2-1)\n    )\n", "")
+    scrambled = scrambled.replace(
+        "    (class kicad_default",
+        "    (net A\n      (pins R1-1 R2-1)\n    )\n    (class kicad_default")
+    assert _net_names(scrambled) == ["B", '"C(1)"', "A"]
+    out = routelib.dsn_sort_nets(scrambled)
+    assert _net_names(out) == ["A", "B", '"C(1)"']
+    assert out == routelib.dsn_sort_nets(dsn)
+    assert routelib.dsn_sort_nets(out) == out    # idempotent
+    # the class stays after the nets, components keep their order
+    assert out.index("(class kicad_default") > out.index('(net "C(1)"')
+    assert out.index("R_A") < out.index("R_B") < out.index("R_C")
+    for s in range(1, 8):
+        shuffled = routelib.dsn_shuffle(dsn, s)
+        assert _net_names(routelib.dsn_sort_nets(shuffled)) == \
+            ["A", "B", '"C(1)"']
+    assert routelib.dsn_sort_nets("(pcb x") == "(pcb x"
+
+
+def _three_nets():
+    return DSN.replace("  (network\n", """  (placement
     (component R_A
       (place R1 0 0 front 0)
     )
@@ -179,12 +220,58 @@ def test_dsn_shuffle_reorders_components_and_nets_only():
       (pins R3-2 R1-2)
     )
 """)
-    outs = {routelib.dsn_shuffle(dsn, s) for s in range(1, 8)}
-    assert len(outs) > 1                         # the seed matters
-    assert routelib.dsn_shuffle(dsn, 3) == routelib.dsn_shuffle(dsn, 3)
-    for out in outs:
-        assert sorted(out.splitlines()) == sorted(dsn.splitlines())
-        # classes stay after the nets, sections stay in place
-        assert out.index("(class kicad_default") > out.index('(net "C(1)"')
-        assert out.index("(placement") < out.index("(network")
-    assert routelib.dsn_shuffle("(pcb x", 1) == "(pcb x"
+
+
+def test_edge_keepouts_band_every_edge_on_every_layer():
+    # a 20 x 10 board with a 4 x 4 window: 8 segments, each once
+    outer = [(0, 0), (20, 0), (20, 10), (0, 10), (0, 0)]
+    window = [(8, 3), (12, 3), (12, 7), (8, 7), (8, 3)]
+    segs = routelib.edge_segments([outer, window, list(reversed(window))])
+    assert len(segs) == 8
+    text, n = routelib.dsn_edge_keepouts(DSN, segs, 0.3)
+    assert n == 8
+    polys = re.findall(r'\(keepout "aiee_edge" \(polygon (\S+) 0  ([^)]*)\)\)',
+                       text)
+    assert len(polys) == 16
+    assert {ly for ly, _ in polys} == {"F.Cu", "B.Cu"}
+    # the bottom edge (y = 0): 0.3 mm either side, 0.3 mm past each end
+    bottom = [[float(v) for v in c.split()] for _, c in polys
+              if all(abs(float(y)) <= 300.1
+                     for y in c.split()[1::2])][0]
+    xs, ys = bottom[0::2], bottom[1::2]
+    assert min(xs) == -300.0 and max(xs) == 20300.0
+    assert min(ys) == -300.0 and max(ys) == 300.0
+    s, e = routelib._structure_span(routelib._parser_blanked(text))
+    assert text.index("aiee_edge") > s and text.rindex("aiee_edge") < e
+
+
+def test_edge_keepouts_need_a_margin():
+    segs = routelib.edge_segments([[(0, 0), (5, 0), (5, 5), (0, 0)]])
+    assert routelib.dsn_edge_keepouts(DSN, segs, 0.0) == (DSN, 0)
+    assert routelib.dsn_edge_keepouts(DSN, [], 0.3) == (DSN, 0)
+
+
+def test_site_keepouts_hold_landing_sites_on_their_layer():
+    """#1708: a fine BGA's microvia landing sites get a round keepout on the
+    layer each lands on, inside the structure (y flipped)."""
+    sites = [("B.Cu", 0.45, 10.0, 20.0), ("B.Cu", 0.45, 10.5, 20.0)]
+    text, n = routelib.dsn_site_keepouts(DSN, sites)
+    assert n == 2
+    assert '(keepout "aiee_hdi_site" (circle B.Cu 450.0 10000.0 -20000.0))' \
+        in text
+    assert '(keepout "aiee_hdi_site" (circle B.Cu 450.0 10500.0 -20000.0))' \
+        in text
+    assert text.count("aiee_hdi_site") == 2
+    s, e = routelib._structure_span(routelib._parser_blanked(text))
+    assert text.index("aiee_hdi_site") > s and text.rindex("aiee_hdi_site") < e
+
+
+def test_site_keepouts_quiet_without_sites_or_layer():
+    """Quiet twins: no sites, a layer the DSN lacks, a zero size and a DSN
+    not in um all leave the text alone."""
+    assert routelib.dsn_site_keepouts(DSN, []) == (DSN, 0)
+    assert routelib.dsn_site_keepouts(DSN, [("In1.Cu", 0.45, 1, 1)]) \
+        == (DSN, 0)
+    assert routelib.dsn_site_keepouts(DSN, [("F.Cu", 0, 1, 1)]) == (DSN, 0)
+    mil = DSN.replace("(unit um)", "(unit mil)")
+    assert routelib.dsn_site_keepouts(mil, [("F.Cu", 0.4, 1, 1)]) == (mil, 0)
