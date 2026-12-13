@@ -220,6 +220,13 @@ def agent_env(run: Path) -> dict:
     keep = ("LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "HIVE_TOOLS",
             "HWDE_TOOLS_DIR")
     env = {k: os.environ[k] for k in keep if k in os.environ}
+    # The Hive's model-alias pins (ANTHROPIC_DEFAULT_FABLE_MODEL, ...): a
+    # helper spawned at a playbook tier runs on whatever model the Hive
+    # routes that alias to (playbook "Spawn tiers"). Dropped, the run's
+    # claude fell back to its built-in alias, and a Hive that sends `fable`
+    # to Opus for unattended work got Fable helpers on every bench run.
+    env.update({k: v for k, v in os.environ.items()
+                if k.startswith("ANTHROPIC_DEFAULT_") and k.endswith("_MODEL")})
     env.update(
         HOME=str(home), TMPDIR=str(run / "tmp"),
         PATH=f"{run / 'bin'}:{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin",
