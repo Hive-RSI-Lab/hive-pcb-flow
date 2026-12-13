@@ -86,6 +86,8 @@
                 "clamp_v": 19.9, "breakdown_v": 14.7}],
   "interface_levels": [{"ref": "J3", "max": 5.0, "min": 0.0,
                         "pins": ["2", "3"]}],
+  "line_inputs": [{"ref": "J3", "vrms": 2.0, "dbv": 6.0, "dbu": 8.2,
+                   "pins": ["2"], "why": "line in"}],
   "voltage_pairs": [{"a": "+12V", "b": "GND", "voltage": 12,
                      "why": "input to return"}],
   "nets": [{"net": "+12V", "voltage": 12}],

@@ -377,6 +377,16 @@ schematic-level structural problems BEFORE board work starts:
    datasheet's (lib/audio_clocks.py _MODES: PCM510xA always the slave,
    PCM1808 by MD1/MD0), else the pin types; neither is not_judged. Fact
    i2s_converters_checked (#1568).
+ - line_input_headroom (warning): an off-board line input constraints
+   `line_inputs` declares (the highest level its source sends: vrms, dbv
+   or dbu) reaches an ADC input through passives only and arrives above
+   the converter's full scale, so it clips (2 Vrms from a DJ controller
+   straight into a PCM1808, whose full scale is 0.6 x VCC = 3 Vp-p). The
+   gain is a 1 kHz nodal solve of the R/C/L path with the converter's
+   input impedance; the full scale is reference/adc_inputs.yaml's. An IC
+   output on the path, a value that doesn't parse, an entry with no
+   level or an analog input not in the table is not_judged. Fact
+   line_inputs_checked (#1572).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -428,6 +438,7 @@ IO_GROUPS = HERE.parent / "reference" / "io_groups.yaml"
 I2C_ADDRESSES = HERE.parent / "reference" / "i2c_addresses.yaml"
 BUS_LOAD = HERE.parent / "reference" / "bus_load.yaml"
 PIN_LEAKAGE = HERE.parent / "reference" / "pin_leakage.yaml"
+ADC_INPUTS = HERE.parent / "reference" / "adc_inputs.yaml"
 IO_LEVELS = HERE.parent / "reference" / "io_levels.yaml"
 PART_PINOUTS = HERE.parent / "reference" / "part_pinouts.yaml"
 
@@ -1759,6 +1770,16 @@ def load_pin_leakage(path: Path = PIN_LEAKAGE) -> list[dict]:
     except (OSError, yaml.YAMLError) as exc:
         raise checklib.CheckError(f"pin leakage {path}: {exc}") from exc
     return doc.get("parts") or []
+
+
+def load_adc_inputs(path: Path = ADC_INPUTS) -> list[dict]:
+    """reference/adc_inputs.yaml's parts (its header says the form)."""
+    import yaml  # noqa: PLC0415
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise checklib.CheckError(f"adc inputs {path}: {exc}") from exc
+    return doc.get("adcs") or []
 
 
 def _leak_row(specs: list[dict], comp: dict, m: dict
@@ -4049,6 +4070,8 @@ def _constraint_refs(constraints: dict) -> dict[str, list[str]]:
                 add(r, f"placement.separation[{i}].{side}[{j}]")
     for i, t in enumerate(constraints.get("thermal") or []):
         add(t.get("ref"), f"thermal[{i}].ref")
+    for i, t in enumerate(constraints.get("line_inputs") or []):
+        add(t.get("ref"), f"line_inputs[{i}].ref")
     return where
 
 
@@ -5271,7 +5294,8 @@ def audit(parsed: dict, constraints: dict,
           part_pinouts: list[dict] | None = None,
           source_limits: dict | None = None,
           io_tolerance: list[dict] | None = None,
-          supply_ratings: list[dict] | None = None
+          supply_ratings: list[dict] | None = None,
+          adc_inputs: list[dict] | None = None
           ) -> tuple[list[dict], dict]:
     """stock_symbols: KiCad's stock symbol dir for the pin-map rule;
     None looks it up (lib/env.kicad_symbol_dir), "" turns the rule off.
@@ -6739,6 +6763,40 @@ def audit(parsed: dict, constraints: dict,
               f"{hit['func']}",
               at=[f"{ref}.{hit['pin']}"], pin=hit["func"])
 
+    # 41. an off-board line input whose declared level reaches an ADC
+    # input above its full scale through passives only: it clips (#1572;
+    # lib/input_headroom.py).
+    import input_headroom  # noqa: PLC0415
+    ih_h = dict(ac_h, spec_matches=_spec_matches, rail_volts=pl_rails)
+    ih_checked = 0
+    for hit in input_headroom.findings(
+            nets, comps, comp_pins, constraints.get("line_inputs"),
+            load_adc_inputs() if adc_inputs is None else adc_inputs, ih_h):
+        if "checked" in hit:
+            ih_checked = hit["checked"]
+        elif hit["kind"] == "not_judged":
+            not_judged.append(hit["msg"])
+        else:
+            ref, row = hit["ref"], hit["row"]
+            rp = (f"{hit['rp'] / 1e3:.3g}k to ground (with its "
+                  f"{hit['zin'] / 1e3:g}k input that is a "
+                  f"{hit['g_need']:.2f} divider)" if hit["rp"] else
+                  "less series resistance")
+            vt(row.get("verified") is True, "warning", "line_input_headroom",
+               hit["adc_net"], [hit["conn"], ref],
+               f"{hit['conn']} pin {hit['conn_pin']} ('{hit['net']}') is a "
+               f"line input at {hit['level']}: it reaches {ref} "
+               f"({comps[ref].get('value')}) {hit['func']} (pin "
+               f"{hit['pin']}) at {hit['vpp']:.2f} Vp-p (path gain "
+               f"{hit['gain']:.2f} at 1 kHz), over its full scale of "
+               f"{hit['fs_how']}: {-hit['margin_db']:.1f} dB over, so it "
+               f"clips. Add a divider before the input, {hit['rs'] / 1e3:g}k "
+               f"in series and {rp}, or state a lower level if the source "
+               f"never sends this much "
+               f"[{' '.join(str(row.get('source') or row.get('mpn')).split())}]",
+               at=[f"{ref}.{hit['pin']}", f"{hit['conn']}.{hit['conn_pin']}"],
+               margin_db=round(hit["margin_db"], 2), part=row.get("mpn"))
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -6796,6 +6854,7 @@ def audit(parsed: dict, constraints: dict,
         "pin_contracts_checked": pc_checked,
         "supply_pins_judged": sr_checked,
         "i2s_converters_checked": ac_checked,
+        "line_inputs_checked": ih_checked,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated
