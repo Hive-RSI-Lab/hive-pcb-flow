@@ -6877,8 +6877,8 @@
     104.57
    ],
    "kind": "esd_corridor_coupled",
-   "verdict": "real",
-   "reason": "CC1 runs 0.3 mm beside the USB D- stretch from J6 to D2 and is itself unclamped: a D- strike couples ~9 V into the CC pin"
+   "verdict": "false",
+   "reason": "CC1 runs 0.3 mm beside the USB D- stretch from J6 to D2, but it reaches only J6 and its 5.1k pull-down R18: no IC pin to hurt (#1581 item 2). Its own lack of a clamp stays a real esd_unclamped hit"
   },
   {
    "gate": "dfm",

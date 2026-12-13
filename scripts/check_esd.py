@@ -162,8 +162,10 @@ times cos(angle). Over a ground plane (the nearest other layer whose GND fill
 covers the aggressor) the strike returns in the plane, so M is the loop
 mutual by images, M(d) - M(d_image); with no plane it is the free-space
 partial mutual (an upper bound). Ground nets are not victims; another
-clamped connector line (the pair partner) and power rails (decoupled) are
-listed, not judged. Victim abs max: constraints esd.victim_abs_max_v (a
+clamped connector line (the pair partner), power rails (decoupled) and a
+net that reaches no IC pin (only connectors, test points, passives and
+LEDs, walked across series parts: a USB-C CC line to its 5.1k pull-down)
+are listed, not judged. Victim abs max: constraints esd.victim_abs_max_v (a
 number or {net glob: V}), else the lowest numeric abs max of the ICs' pins on
 that net (sim_inrush.pin_abs_max: the datasheet extractions in --parts, by
 default the board's own parts/, then reference/pin_ratings.yaml), else
@@ -592,6 +594,40 @@ def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
     return onward
 
 
+# Parts on a neighbour net that cannot be hurt by the volts coupled into it:
+# connectors, test points, jumpers and two-pin passives (#1581 item 2).
+PASSIVE_REF_RE = re.compile(r"^(R|C|L|FB|F|TP)\d", re.I)
+
+
+def reaches_ic(bg, net: str) -> bool | None:
+    """Whether neighbour `net` reaches a part the coupled volts could hurt
+    (an IC, a transistor, a diode that is no LED). The net is walked across
+    two-pin series parts (R, FB, L, F) onto other nets, never into ground;
+    connectors, test points, jumpers, passives and LEDs are not victims. A
+    USB-C CC line that reaches only its 5.1k pull-down and the connector
+    reaches none. None when the net has no pads (a bare track: judged)."""
+    seen, todo, pads = {net}, [net], False
+    while todo:
+        n = todo.pop()
+        for p in bg.pads_of(n):
+            pads = True
+            fp = bg.footprints.get(p.ref) or {}
+            if (CONNECTOR_RE.match(p.ref) or JUMPER_RE.search(p.ref)
+                    or (p.ref.upper().startswith("D")
+                        and LED_RE.search(fp_text(fp)))):
+                continue
+            if not PASSIVE_REF_RE.match(p.ref):
+                return True
+            two = bg.pads_of(ref=p.ref)
+            if SERIES_REF_RE.match(p.ref) and len(two) == 2:
+                for q in two:
+                    if (q.number != p.number and q.net and q.net not in seen
+                            and not is_ground(q.net)):
+                        seen.add(q.net)
+                        todo.append(q.net)
+    return False if pads else None
+
+
 def _far_pad(bg, sp, net: str):
     """The other pad of two-pin part `sp`, when it leads to another
     net that is not ground; else None."""
@@ -954,7 +990,9 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
     for n, e in sorted(by_net.items()):
         m = abs(e["m"])
         lim, lsrc = victim_limit(cfg, n, rated)
-        judged = not (n in clamped_nets or is_power(n))
+        no_ic = (not (n in clamped_nets or is_power(n))
+                 and reaches_ic(bg, n) is False)
+        judged = not (n in clamped_nets or is_power(n) or no_ic)
         out.append({"net": n, "layers": sorted(e["layers"]),
                     "parallel_mm": checklib.rnd(e["parallel_mm"], 2),
                     "gap_mm": checklib.rnd(e["gap_mm"], 3),
@@ -963,7 +1001,8 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
                     "limit_source": lsrc, "judged": judged,
                     "why_not": None if judged else
                     ("clamped connector line" if n in clamped_nets
-                     else "power rail (decoupled)"),
+                     else "power rail (decoupled)" if is_power(n)
+                     else "reaches no IC pin"),
                     "_at": e["at"]})
     return fact, out
 
