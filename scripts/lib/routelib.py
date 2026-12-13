@@ -792,8 +792,11 @@ def dru_barriers(dru_text: str) -> list[dict]:
     inner rules: the DSN holds a pair's clearance for every layer. A part's own
     pad exception isn't a barrier, so it isn't read."""
     pairs: dict[tuple, float] = {}
-    for m in re.finditer(r'\(rule\s+"aiee_iso_[^"]*"(.*?)\n\)', dru_text or "", re.S):
-        body = m.group(1)
+    for body in dru_forms(dru_text):
+        # each rule as its own balanced form (#1564), so one closed inline
+        # doesn't run on into the next
+        if not re.match(r'\(\s*rule\s+"aiee_iso_', body):
+            continue
         if "memberOfFootprint" in body:
             continue
         mm = re.search(r"\(constraint\s+clearance\s+\(min\s+([\d.]+)\s*mm\)\)", body)

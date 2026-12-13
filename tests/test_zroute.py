@@ -90,6 +90,54 @@ def test_layer_geometry_empty_and_missing(tmp_path):
     assert zrules.board_layer_geometry(tmp_path / "x.kicad_pcb") == {}
 
 
+# #1564: KiCad lets a rule close inline; each rule must be read on its own
+_Z_A = ('(rule "aiee_z50_w_A_In1.Cu"\n  (layer "In1.Cu")\n'
+        '  (constraint track_width (min 0.1mm) (opt 0.12mm) (max 0.13mm))\n'
+        '  (condition "A.NetName == \'A\'"))')
+_Z_B = ('(rule "aiee_z50_w_B_In2.Cu"\n  (layer "In2.Cu")\n'
+        '  (constraint track_width (min 0.19mm) (opt 0.21mm) (max 0.23mm))\n'
+        '  (condition "A.NetName == \'B\'")\n)')
+_HV_INLINE = ('(rule "HV_clearance" (constraint clearance (min 1.0mm)) '
+              '(condition "A.NetClass == \'HV\'"))')
+
+
+def _w(geo, net):
+    return {lay: g["width_mm"] for lay, g in geo.get(net, {}).items()}
+
+
+def test_layer_geometry_after_a_rule_closed_inline():
+    a_own_line = _Z_A[:-1] + "\n)"
+    geo = zrules.layer_geometry("(version 1)\n" + _HV_INLINE + "\n" + a_own_line + "\n")
+    assert _w(geo, "A") == {"In1.Cu": pytest.approx(0.12)}
+
+
+def test_layer_geometry_inline_rule_does_not_swallow_the_next():
+    geo = zrules.layer_geometry("(version 1)\n" + _Z_A + "\n" + _Z_B + "\n")
+    assert _w(geo, "A") == {"In1.Cu": pytest.approx(0.12)}
+    assert _w(geo, "B") == {"In2.Cu": pytest.approx(0.21)}
+    # every rule closed inline, on one line each
+    flat = "\n".join(r.replace("\n", " ") for r in (_HV_INLINE, _Z_A, _Z_B))
+    geo = zrules.layer_geometry("(version 1)\n" + flat + "\n")
+    assert _w(geo, "A") == {"In1.Cu": pytest.approx(0.12)}
+    assert _w(geo, "B") == {"In2.Cu": pytest.approx(0.21)}
+
+
+def test_layer_geometry_needs_a_quoted_layer():
+    geo = zrules.layer_geometry(_Z_A.replace('(layer "In1.Cu")', "(layer inner)"))
+    assert geo == {}
+
+
+def test_dru_barriers_after_a_rule_closed_inline():
+    iso = ('(rule "aiee_iso_mains_outer" (constraint clearance (min 3.0mm)) '
+           '(condition "A.NetName == \'L\' && B.NetName == \'/5V\'"))')
+    iso2 = ('(rule "aiee_iso_mains_inner"\n  (layer inner)\n'
+            '  (constraint clearance (min 1.5mm))\n'
+            '  (condition "A.NetName == \'N\' && B.NetName == \'/3V3\'")\n)')
+    got = routelib.dru_barriers("(version 1)\n" + iso + "\n" + iso2 + "\n")
+    assert sorted((b["a"], b["b"], b["clearance_mm"]) for b in got) == [
+        (["L"], ["/5V"], 3.0), (["N"], ["/3V3"], 1.5)]
+
+
 # ------------------------------------------------------------ DSN layer rules
 
 _DSN = '''(pcb x
