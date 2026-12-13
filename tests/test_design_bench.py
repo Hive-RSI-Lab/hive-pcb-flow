@@ -577,14 +577,20 @@ def test_time_breakdown_lists_the_roles_spawned(tmp_path):
 
 
 def test_agent_env_keeps_the_hives_model_alias_pins(tmp_path, monkeypatch):
-    # A Hive that routes `fable` elsewhere for unattended runs must reach
-    # the bench's helpers; other ANTHROPIC_ names and secrets stay out.
+    # The Hive's alias routing reaches the bench's claude and its helpers;
+    # other ANTHROPIC_ names and secrets stay out.
     monkeypatch.setenv("ANTHROPIC_DEFAULT_FABLE_MODEL", "claude-opus-5-5")
     monkeypatch.setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-opus-5-5")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
     monkeypatch.setenv("GH_TOKEN", "secret")
+    # Near misses: the default-model name and look-alikes are not alias pins.
+    for k in ("ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+              "ANTHROPIC_DEFAULT_X_API_KEY_MODEL"):
+        monkeypatch.setenv(k, "x")
     env = db.agent_env(tmp_path)
     assert env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == "claude-opus-5-5"
     assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "claude-opus-5-5"
-    assert "ANTHROPIC_API_KEY" not in env and "GH_TOKEN" not in env
+    assert not [k for k in env if k.startswith("ANTHROPIC_") and k not in
+                ("ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL")]
+    assert "GH_TOKEN" not in env
     assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "login")
