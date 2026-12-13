@@ -39,6 +39,8 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
   (script-written, never typed out); P2/P3 read only the slim file.
 
 ## Rules
+- Budget: about 15 tool calls. Search, read the top hits, write. A fact you cannot
+  settle in budget goes under OPEN for the architect; never fetch whole datasheets here.
 - Only parts parts_search can see, with stock today; note single-source risk
   when no pin-compatible alternate exists.
 - Workspace writes only (research/, log/); scraped pages/scratch -> temp dir.

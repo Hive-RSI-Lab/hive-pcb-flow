@@ -85,6 +85,11 @@ output ASCII.
    lead parts, anything rejected with a reason.
 
 ## Rules
+- Budget: about 25 tool calls. Read the research summaries and the schema once, decide, write.
+  A research conflict is settled by a rule, not a hunt: the source citing a datasheet table wins,
+  else the more conservative figure (more dropout, more dissipation, less margin), and the loser
+  goes under OPEN for P3's datasheet pass. Do not download datasheets (P3's datasheet-extractor
+  does) and do not read `scripts/` source, `LEARNINGS.md` or pricing tables to learn a key.
 - A build mode named in `requirements.md` section 1
   (`reference/build-modes.md`) binds SCOPE: no block, rail or protection the
   scope tier excludes, and the fewest layers the blocks honestly need. It does
