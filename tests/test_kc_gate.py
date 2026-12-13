@@ -277,6 +277,36 @@ def test_run_drc_fails_a_board_whose_rules_kicad_drops(monkeypatch, tmp_path):
     assert kc.run_drc(Path("kicad-cli"), board)["status"] == "pass"
 
 
+
+def test_drc_warns_on_a_rule_that_needs_b_on_one_item(monkeypatch, tmp_path):
+    """A custom track_width rule whose condition needs B. never fires in
+    KiCad and DRC says nothing (#1581 item 4): run_drc puts a
+    rule_never_matches warning first; a file KiCad drops whole gets only its
+    rules_file_ignored error."""
+    monkeypatch.setattr(kc, "_run_json_report", lambda cli, args, pcb: {
+        "coordinate_units": "mm", "violations": []})
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)\n", encoding="utf-8")
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text('(version 1)\n(rule "w" (constraint track_width '
+                   '(min 0.3mm))\n  (condition "A.NetName == \'VIN\' && '
+                   'B.NetName == \'GND\'"))\n', encoding="utf-8")
+    rep = kc.run_drc(Path("kicad-cli"), board)
+    assert [v["check"] for v in rep["violations"]] == ["rule_never_matches"]
+    row = rep["violations"][0]
+    assert all(key in row for key in kc.SCHEMA_KEYS)
+    assert row["severity"] == "warning" and '"w"' in row["msg"]
+    g = {"tool": "drc", "fail_severities": ["error"], "max_count": 0}
+    assert gate.evaluate("drc", g, rep)["status"] == "pass"
+    dru.write_text(dru.read_text(encoding="utf-8").replace("0.3mm", "0.3MM"),
+                   encoding="utf-8")
+    rep = kc.run_drc(Path("kicad-cli"), board)
+    assert [v["check"] for v in rep["violations"]] == ["rules_file_ignored"]
+    dru.write_text('(version 1)\n(rule "w" (constraint track_width '
+                   '(min 0.3mm))\n  (condition "A.NetName == \'VIN\'"))\n',
+                   encoding="utf-8")
+    assert kc.run_drc(Path("kicad-cli"), board)["status"] == "pass"
+
 def test_drc_routed_gate_refuses_stale_fills(tmp_path):
     """A board with an unfilled zone exits 2 with a stale-fill message
     instead of being graded (offline: the preflight runs before kicad-cli

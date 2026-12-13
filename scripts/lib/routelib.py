@@ -833,6 +833,52 @@ def dru_unit_errors(dru_text: str) -> list[str]:
     return out
 
 
+
+# types KiCad checks on one item at a time: it passes no second item, so a
+# B. term in such a rule's condition is never true (#1581)
+DRU_ONE_ITEM_TYPES = frozenset((
+    "annular_width", "hole_size", "text_height", "text_thickness",
+    "track_angle", "track_segment_length", "track_width", "via_count",
+    "via_diameter"))
+_DRU_B_TERM_RE = re.compile(r"(?<![\w.])B\.[A-Za-z_]")
+
+
+def _dru_cond_dead_on_b(cond: str) -> bool:
+    """Whether a condition can never hold when KiCad gives it no B item: it
+    reads B. and has no || or ! that could let it hold without B. A quoted
+    'B.Cu' is a layer name, not a term. On KiCad 10.0.8, A && B.NetName ==
+    'X' and A && B.Type != 'via' never fire, while A || B..., and A &&
+    !B.intersectsCourtyard(...) do, so those are not called dead."""
+    bare = re.sub(r"'[^']*'", "''", cond)
+    return (bool(_DRU_B_TERM_RE.search(bare)) and "||" not in bare
+            and not re.search(r"!(?!=)", bare))
+
+
+def dru_dead_conditions(dru_text: str) -> list[str]:
+    """Each rule in a .kicad_dru that holds a constraint KiCad checks on one
+    item (track_width, via_diameter, hole_size ...) under a condition that
+    needs B. to hold, as 'rule "NAME": (constraint TYPE) ... why'. KiCad
+    gives such a check no B item, so the rule never fires for that type and
+    DRC says nothing; a scripted edit that turned a width rule's condition
+    into an A && B pair did this on a board (#1581 item 4). A rule with no
+    condition, or one with || or ! in it, is not judged. [] for a file with
+    no such rule."""
+    out = []
+    for form in dru_forms(dru_text):
+        rule = dru_rule_constraints(form)
+        if not rule:
+            continue
+        tree = dru_tree(form)
+        conds = [n[1] for n in tree[2:] if isinstance(n, list) and len(n) > 1
+                 and n[0] == "condition" and isinstance(n[1], str)]
+        if not any(_dru_cond_dead_on_b(c) for c in conds):
+            continue
+        for ctype in sorted({t for t, _ in rule[1]} & DRU_ONE_ITEM_TYPES):
+            out.append(f'rule "{rule[0]}": (constraint {ctype}) never '
+                       "fires: its condition needs B., and KiCad checks "
+                       f"{ctype} on one item with no B")
+    return out
+
 def dru_barriers(dru_text: str) -> list[dict]:
     """rules_gen's aiee_iso_<barrier>_* rules as [{a: [globs], b: [globs],
     clearance_mm}], one per pair of domains, at the larger of its outer and
