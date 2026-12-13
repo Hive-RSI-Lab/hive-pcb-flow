@@ -33,6 +33,7 @@ def _run(tmp_path, stamp=None, python=True):
     out = subprocess.run([str(ROOT / "bin" / "hwde"), "route_critical"], env=env, cwd=tmp_path,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
+    _run.stderr = out.stderr
     return log.read_text().splitlines(), venv
 
 
@@ -62,3 +63,30 @@ def test_missing_python_builds_from_scratch(tmp_path):
     calls, _ = _run(tmp_path, python=False)
     assert calls[0].startswith("venv ") and "--clear" in calls[0]
     assert calls[1].startswith("pip install")
+    assert "has no current .hwde-lock" not in _run.stderr  # nothing to put back
+
+
+def test_named_venv_says_the_lock_goes_back_in(tmp_path):
+    """#1647: a caller's HWDE_VENV with no stamp (a version bench) gets the
+    lock reinstalled; the wrapper says so and lets uv list what it changed."""
+    calls, venv = _run(tmp_path)
+    assert "has no current .hwde-lock" in _run.stderr
+    assert f'cp requirements.lock "{venv}/.hwde-lock"' in _run.stderr
+    assert len(calls) == 1 and calls[0].startswith("pip install")
+    assert " -q " not in f" {calls[0]} "
+
+
+def test_test_end_line_carries_pytests_rc(tmp_path):
+    """#1647: `pcb-flow test` ends with pytest's rc, not only the time."""
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text("#!/bin/sh\nexit 3\n")
+    py.chmod(0o755)
+    (venv / ".hwde-lock").write_text(LOCK.read_text())
+    env = dict(os.environ, HWDE_VENV=str(venv), HWDE_HOME=str(tmp_path / "state"),
+               DISPLAY=":99")
+    out = subprocess.run([str(ROOT / "bin" / "pcb-flow"), "test", "-k", "none"], env=env,
+                         cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 3
+    assert ", rc 3 (scratch on " in out.stdout + out.stderr
