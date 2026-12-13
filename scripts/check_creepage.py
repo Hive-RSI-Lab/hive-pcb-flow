@@ -24,11 +24,12 @@ SON or LGA body, which stands about 0.05 mm off the board, so on a
 conformal board a gap that runs under such a body is scored as uncoated
 copper under soldermask (pad A6, track/via/zone B4), not A7/A5. The body
 is check_wicking's: the hull of the part's Fab drawing, else its courtyard
-less 0.25 mm; the package is told by check_wicking.body_class. A gap counts
-as under the body when either (a) the copper of both items under the body
-(each item clipped to the hull) is closer than the uncoated requirement -
-the clipped path is straight inside a convex hull, so it lies wholly under
-the body - or (b) the gap's nearest path itself crosses the hull. Such a
+less 0.25 mm; the package is told by check_wicking.body_class. Only a body
+that both items reach under is judged; then a gap counts as under it when
+either (a) the copper of both items under the body (each item clipped to
+the hull) is closer than the uncoated requirement - the clipped path is
+straight inside a convex hull, so it lies wholly under the body - or (b)
+the gap's nearest path itself crosses the hull. Such a
 finding carries under_body (the part's reference) and body_source; the
 report lists the bodies it judged under under_bodies. A path that leaves
 the body is scored whole on the uncoated row: no length weighting. Pins of
