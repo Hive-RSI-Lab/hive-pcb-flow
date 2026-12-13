@@ -251,6 +251,68 @@ def test_snap_neckdowns_widens_a_hair_thin_stub_in_the_zone(tmp_path):
     assert route_auto._snap_neckdowns(plain, set()) == []
 
 
+def _pro(pcb, min_w):
+    import json
+    rules = {"min_track_width": min_w} if min_w is not None else {}
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps(
+        {"board": {"design_settings": {"rules": rules}}}), encoding="utf-8")
+
+
+# KiCad gives a non-uuid id a fresh one on save: route_edit needs real ones
+THIN = "00000000-0000-4000-8000-000000001646"
+OK = "00000000-0000-4000-8000-000000000001"
+OLD = "00000000-0000-4000-8000-000000000002"
+NECK = "00000000-0000-4000-8000-000000000003"
+PWR = "00000000-0000-4000-8000-000000000004"
+
+
+def test_strip_sub_floor_takes_freeroutings_thin_segments(tmp_path):
+    """Freerouting 2.6 lays a 0.1874 mm segment on a 0.2 mm board and
+    reports no violation; route_auto strips it after the SES import (#1646)."""
+    body = (_seg(5, 5, 5, 5.23, 0.1874, "F.Cu", "GND", THIN)
+            + _seg(5, 5.23, 5, 9, 0.2, "F.Cu", "GND", OK)
+            + _seg(6, 5, 6, 9, 0.1874, "F.Cu", "GND", OLD)
+            + _seg(10, 15, 10, 14.0, 0.25, "F.Cu", "+3V3", NECK)
+            + _seg(10, 14.0, 10, 5, 0.5, "F.Cu", "+3V3", PWR)
+            + _fine_pitch("U1", 10, 15))
+    pcb = _board(tmp_path, body, dru=NECK_DRU)
+    _pro(pcb, 0.2)
+    # new and under the floor: the thin signal stub and the power track under
+    # its 1 mm rule; the neck in its zone and the track already there keep
+    assert sorted(route_auto._strip_sub_floor(pcb, {OLD})) \
+        == sorted([PWR, THIN])
+    left = {t.uuid for t in geom.BoardGeom.from_file(pcb).tracks_of()}
+    assert left == {OK, OLD, NECK}
+    # the planted fault: with no board minimum the 0.1874 stub is legal
+    plain = _board(_sub(tmp_path, "p"), body, dru=NO_NECK)
+    _pro(plain, None)
+    assert sorted(route_auto._strip_sub_floor(plain, {OLD})) \
+        == sorted([NECK, PWR])
+
+
+def test_strip_sub_floor_clears_the_drc_track_width_error(tmp_path):
+    """The issue's check: one 0.187 mm segment on a 0.2 mm board comes out
+    of KiCad's DRC with no track_width error once it is stripped."""
+    import env
+    import kc
+    cli = env.find_kicad_cli()
+    if cli is None:
+        pytest.skip("needs kicad-cli")
+    body = (_seg(5, 5, 5, 5.23, 0.187, "F.Cu", "SIG", THIN)
+            + _seg(5, 5.23, 5, 9, 0.2, "F.Cu", "SIG", OK))
+
+    def track_width(pcb):
+        d = kc.run_drc(cli, pcb, parity=False, all_track_errors=True)
+        return [v for v in d["violations"] if v["check"] == "track_width"]
+    raw = _board(_sub(tmp_path, "raw"), body, dru=None)
+    _pro(raw, 0.2)
+    assert track_width(raw), "the planted fault: DRC flags the thin stub"
+    pcb = _board(_sub(tmp_path, "fix"), body, dru=None)
+    _pro(pcb, 0.2)
+    assert route_auto._strip_sub_floor(pcb, set()) == [THIN]
+    assert track_width(pcb) == []
+
+
 @pytest.mark.parametrize("snap", [True, False], ids=["snap", "without"])
 def test_live_freerouting_neckdown_passes_the_neck_rule(tmp_path, snap,
                                                         monkeypatch):
