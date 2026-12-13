@@ -215,6 +215,53 @@ def test_tvs_headrooms():
     assert r["breakdown_headroom_v"] == approx(1.15)
 
 
+def test_hotplug_rings_a_ceramic_input():
+    # 5 V onto 10 uF through 0.6 uH, 0.1 ohm: zeta = 0.05 sqrt(10/0.6)
+    # = 0.2041, overshoot exp(-pi 0.2041 / sqrt(1 - 0.0417)) = 0.5193,
+    # peak 7.60 V against a 6.5 V-abs pin; zeta 0.5 needs 2 0.5 0.2449 - 0.1
+    r = calcs.run("hotplug", dict(v=5.0, c=10e-6, v_abs_max=6.5))
+    assert r["zeta"] == approx(0.2041, rel=1e-3)
+    assert r["v_peak_v"] == approx(7.597, rel=1e-3)
+    assert r["headroom_v"] == approx(-1.097, rel=1e-2)
+    assert r["f_ring_hz"] == approx(65.0e3, rel=1e-2)
+    assert r["r_damp_ohm"] == approx(0.1449, rel=1e-3)
+
+
+def test_hotplug_overdamped_has_no_overshoot():
+    # a 1 ohm resistor in the input line: zeta = 0.55 sqrt(100/0.6) = 7.1
+    r = calcs.run("hotplug", dict(v=20.0, c=100e-6, r=0.1, esr=1.0,
+                                  v_abs_max=24))
+    assert r["zeta"] > 1
+    assert r["v_peak_v"] == approx(20.0)
+    assert r["headroom_v"] == approx(4.0)
+    assert r["r_damp_ohm"] == 0.0
+
+
+def test_hotplug_bulk_leg_is_parallel_not_series():
+    # 10 uF ceramic with a 100 uF bulk beside it. Erickson's optimum for
+    # n = 10: sqrt(0.6/10) sqrt(12 34 / (2 100 14)) = 0.0935 ohm.
+    base = dict(v=5.0, c=10e-6, v_abs_max=6.5)
+    r = calcs.run("hotplug", base)
+    assert r["c_bulk_f"] == approx(40e-6)
+    r = calcs.run("hotplug", dict(base, c_bulk=100e-6, esr_bulk=0.0935))
+    assert r["r_bulk_opt_ohm"] == approx(0.0935, rel=1e-2)
+    assert r["headroom_v"] > 1.0
+    # a 3 ohm bulk ESR barely loads the ring: the ceramic still rings to
+    # about 7.1 V, where reading 3 ohm as series ESR would say no overshoot
+    r = calcs.run("hotplug", dict(base, c_bulk=100e-6, esr_bulk=3.0))
+    assert r["v_peak_v"] > 7.0
+    assert r["headroom_v"] < 0
+    assert calcs.run("hotplug", dict(base, esr=3.0))["v_peak_v"] == approx(5.0)
+    # a tiny bulk leaves the bare ceramic answer
+    r = calcs.run("hotplug", dict(base, c_bulk=1e-9, esr_bulk=1.0))
+    assert r["v_peak_v"] == approx(7.597, rel=2e-3)
+
+
+def test_hotplug_bulk_inputs_go_together():
+    with pytest.raises(ValueError):
+        calcs.run("hotplug", dict(v=5.0, c=10e-6, c_bulk=100e-6))
+
+
 def test_bolt_preload():
     # F = T / (K d): 1 N m on an M3 at K = 0.2 is 1667 N
     r = calcs.run("bolt_preload", dict(torque=1.0, d=3e-3, k=0.2, f_need=1e3))

@@ -14,7 +14,7 @@ ruling); the caps are what bound it, and a cap hit is a VISIBLE checkpoint.
 - **research.py** (`scripts/research.py`) - the mechanical spine: task file
   + source ledger, allowlisted fetch into quarantine, verdicts, validate,
   close (queue entry), promote, caps. `lib/researchlib.py` owns the logic.
-- **researcher** (`agents/researcher.md`, fable/high) - the ONLY agent with
+- **researcher** (`agents/researcher.md`, opus/xhigh) - the ONLY agent with
   web tools; acquires through `research.py fetch` only, reads cited pages
   VISUALLY, writes `research/records/<id>.yaml` (+ a draft checklist when the
   slot has none), runs validate. One instance per task; tasks are disjoint.

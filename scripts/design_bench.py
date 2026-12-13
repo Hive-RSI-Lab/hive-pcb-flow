@@ -215,11 +215,22 @@ def score_sandbox(run: Path, *checkouts: Path) -> list[str]:
     return a + ["--bind", str(run), str(run), "--chdir", str(run)]
 
 
+def model_pins() -> dict:
+    """The Hive's model-alias pins (ANTHROPIC_DEFAULT_<ALIAS>_MODEL, the
+    pattern claude itself reads): the run's claude and the helpers it spawns
+    resolve `opus`, `fable` and the rest as the Hive routes them (playbook
+    "Spawn tiers"), not by the CLI's built-in aliases. run.json records them,
+    since the same `--model opus` can mean a different model per Hive."""
+    return {k: v for k, v in os.environ.items()
+            if re.fullmatch(r"ANTHROPIC_DEFAULT_[A-Z]+_MODEL", k)}
+
+
 def agent_env(run: Path) -> dict:
     home = Path.home()
     keep = ("LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "HIVE_TOOLS",
             "HWDE_TOOLS_DIR")
     env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update(model_pins())
     env.update(
         HOME=str(home), TMPDIR=str(run / "tmp"),
         PATH=f"{run / 'bin'}:{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin",
@@ -433,7 +444,8 @@ def _run_one(brief_arg: str, out: Path, flow: Path, model: str, timeout: int,
                "--setting-sources", "user"]
         if use_sandbox:
             cmd = sandbox(run, real_login) + cmd
-        meta = {"brief": name, "board": board, "model": model, "cmd": cmd[-9:],
+        meta = {"brief": name, "board": board, "model": model, "model_pins": model_pins(),
+                "cmd": cmd[-9:],
                 "sandbox": use_sandbox, "flow": str(flow), "flow_commit": git_head(flow),
                 "start": time.time()}
         t0 = time.monotonic()

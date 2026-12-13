@@ -110,7 +110,7 @@ def _ledger_files(path: Path) -> list[Path]:
 def ledger_files(near: Path) -> tuple[Path, list[Path]]:
     """(the design/ folder, its ledger files): beside `near`, else in its
     parent folder (the workspace root when `near` is kicad/x.kicad_pcb or
-    reports/top.net)."""
+    kicad/top.net)."""
     here = near.parent / "design"
     for d in (here, near.parent.parent / "design"):
         if d.is_dir() and _ledger_files(d):

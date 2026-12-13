@@ -221,12 +221,12 @@ def test_a_listing_the_netlist_does_not_bear_out_exempts_nothing(
 
 
 def test_schematic_stage_netlist_only_finds_workspace_ledger(tmp_path):
-    """P4 has no board yet: --netlist reports/top.net finds the workspace's
+    """P4 has no board yet: --netlist kicad/top.net finds the workspace's
     design/calcs.yaml one level up; the planted drift still fails."""
-    (tmp_path / "reports").mkdir()
+    (tmp_path / "kicad").mkdir()
     (tmp_path / "design").mkdir()
     (tmp_path / "design" / "calcs.yaml").write_text(yaml.safe_dump(LEDGER))
-    net = tmp_path / "reports" / "top.net"
+    net = tmp_path / "kicad" / "top.net"
     net.write_text(_netlist(PARTS))
     p, _ = check_calcs.run(["--netlist", str(net)])
     assert p["status"] == "pass" and p["summary"]["backed_by_calc"] == 4

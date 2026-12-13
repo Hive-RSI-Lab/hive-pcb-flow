@@ -32,6 +32,7 @@ fixes or generalises the tools the run used.
 | `eng.calcs:fuse` | protect | thermal rerating of a current limit | test_eng_calcs.py | A fuse runs at no more than 75 % of its rerated rating; a PPTC's hold current at the ambient clears the load by 10 %. |
 | `eng.calcs:gate_drive` | analog | charging a capacitance through a resistance | test_eng_calcs.py | MOSFET gate drive: peak current Vdrive / (Rdrv + Rg + Rg_int); a first-order switching time Qg / (Ipk/2); driver power Qg Vdrive fsw,... |
 | `eng.calcs:holdup` | power | constant-current discharge of a capacitor | test_eng_calcs.py | Time a capacitor alone holds a constant-current load above v_min; with t_need, the headroom t / t_need - 1 and the C it takes. |
+| `eng.calcs:hotplug` | protect | step response of a series RLC circuit | test_eng_calcs.py | A cable plugged into a live source steps the input ceramic through the cable's L and R: zeta = (R/2) sqrt(C/L) with R = cable + ESR;... |
 | `eng.calcs:i2c` | digital | RC rise time between logic thresholds plus a sink current limit | test_eng_calcs.py | Pull-up window: Rp(min) = (VDD - VOL)/IOL, Rp(max) = tr / (0.8473 Cb) (Cb in farads). |
 | `eng.calcs:inrush` | power | charging a capacitor (energy and C dV/dt) | test_eng_calcs.py | Through a resistance the peak is V/R and the resistor takes 1/2 C V^2 again; with a controlled ramp t_rise it is C V / t_rise. |
 | `eng.calcs:ldo` | power | power balance plus a thermal resistance | test_eng_calcs.py | Pd = (Vin - Vout) Iout + Vin Iq, Tj = Ta + Pd theta_ja, and the headroom to tj_max; with the dropout vdrop, the input headroom Vin -... |
@@ -298,6 +299,7 @@ shared engine; a family of one is a parent with a single case.
 - **small-signal circuit analysis (lib/analogcalc)** (1): `analog_calc`
 - **solder surface tension balance on two-terminal parts** (1): `check_tombstone`
 - **steady-state heat flow through a thermal resistance** (1): `eng.calcs:thermal`
+- **step response of a series RLC circuit** (1): `eng.calcs:hotplug`
 - **thermal rerating of a current limit** (1): `eng.calcs:fuse`
 - **torque-tension relation with a nut factor** (1): `eng.calcs:bolt_preload`
 - **transmission line field solution (2D cross-section)** (1): `lib/impedance`

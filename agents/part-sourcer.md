@@ -41,6 +41,18 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    stub width), rank the extracted candidates with `scripts/datasheet_extract.py
    --implications A.json B.json --needs '{"min_thermal_vias": 16}'` and
    prefer a candidate with no `fails`; name the fail you accept otherwise.
+7. Cost: per IC/connector slot, pick the candidate with the lowest landed
+   cost that meets the slot's numbers (rail, current, dropout, package rules
+   above). Landed cost = unit price, plus for a JLC Extended part (not
+   Basic, and not already on the BOM) its one-off loading fee (about $3 per
+   order, reference/self-observation.md) divided by the brief's build
+   quantity. A pick over 1.5x the cheapest fitting landed cost carries a
+   `why_not_cheapest` key naming the number the cheaper part misses. Before
+   you finish, sum landed cost x qty over parts.json. With a unit-cost
+   target in the brief, a sum over it is a line in SUMMARY with the parts
+   that make up the gap. With none, SUMMARY lists every pick that lacks a
+   cheaper-fit check (no `why_not_cheapest` where one is due); a pick is
+   not judged against a total built from the picks themselves.
 
 ## Write `parts/parts.json`
 Each line is the parts_search row you picked, copied WHOLE, plus your keys:

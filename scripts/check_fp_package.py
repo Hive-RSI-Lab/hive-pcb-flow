@@ -91,12 +91,22 @@ Kinds:
                               and dielectric (X5R, X7R; C0G or unstated is
                               held to any dielectric's), or a power over 2x Yageo RC_L's
                               rating (lib/case_limits.py; a warning)
+  dielectric_mismatch         a capacitor's dielectric (C0G/NP0, X5R,
+                              X7R...) named in its Value, a Dielectric or
+                              Temperature Coefficient field, its parts.json
+                              value, an MPN field beside its LCSC code or
+                              its architecture/sheets.md row is not the one
+                              it is bought as: its record's Temperature
+                              Coefficient or description, else the
+                              dielectric code in its model or MPN (Murata,
+                              Samsung, KEMET, AVX, Walsin, Fenghua, or a
+                              name such as X7R in it; #1588, a warning)
 
 The report's `judged` counts parts both sides could be read for; `not_judged`
 says why each other part wasn't.
 
-CLI: --pcb board.kicad_pcb [--parts parts.json] [--live] [--cache DIR]
-     [--out report.json]
+CLI: --pcb board.kicad_pcb [--parts parts.json] [--sheets sheets.md]
+     [--live] [--cache DIR] [--land DIR] [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
 """
 from __future__ import annotations
@@ -220,6 +230,151 @@ def part_number(fp: dict) -> tuple[str | None, str | None, str]:
     return None, None, ""
 
 
+# ------------------------------------------------------------------ dielectric
+
+# a ceramic capacitor's dielectric class written out: EIA class-1 C0G (also
+# written COG, NP0, NPO) and the class-2 codes (#1588)
+_DIEL = re.compile(r"(?<![A-Z0-9])(C0G|COG|NP0|NPO|X5R|X5S|X6S|X6T|X7R|X7S|"
+                   r"X7T|X8R|X8L|Y5V|Z5U)(?![A-Z0-9])", re.I)
+_DIEL_IN_MPN = re.compile(r"(C0G|NP0|NPO|X5R|X5S|X6S|X6T|X7R|X7S|X7T|X8R|"
+                          r"X8L|Y5V|Z5U)", re.I)
+_TC_FIELD = re.compile(r"^(?:DIELECTRIC|TEMP(?:ERATURE)?[_\s]*(?:COEFF?"
+                       r"(?:ICIENT)?|CHARACTERISTICS?)|TEMPCO|TC|TCC)$", re.I)
+# the dielectric letter(s) in the makers' ordering codes, each from its
+# catalogue's part-numbering page
+_DIEL_CODES = (
+    # Murata GRM/GCM/GRT/GCJ/GJM/GCQ: series, case (2 digits), height,
+    # then the temperature characteristic (GRM18 8R7 1H104 KA01: R7 = X7R)
+    (re.compile(r"^G(?:RM|CM|RT|CJ|JM|CQ)\d{2}[0-9A-Z]([0-9A-Z]{2})"),
+     {"5C": "C0G", "R6": "X5R", "R7": "X7R", "C7": "X7S", "C8": "X6S",
+      "D7": "X7T", "F5": "Y5V", "L8": "X8L", "C6": "X5S"}),
+    # Samsung CL: case (2 digits), then the characteristic letter
+    (re.compile(r"^CL\d{2}([ABCF])\d{3}"),
+     {"A": "X5R", "B": "X7R", "C": "C0G", "F": "Y5V"}),
+    # KEMET C0603C104K5RAC: case, C, capacitance, tolerance, voltage, then
+    # the dielectric letter
+    (re.compile(r"^C(?:0201|0402|0603|0805|1206|1210|1812|2220)C\d{3}[A-Z]"
+                r"[0-9A-Z]([GRPUV])"),
+     {"G": "C0G", "R": "X7R", "P": "X5R", "U": "Z5U", "V": "Y5V"}),
+    # Walsin and Fenghua: case, dielectric, capacitance, tolerance
+    (re.compile(r"^(?:0201|0402|0603|0805|1206|1210)(CG|N|B|X|F)\d{3}[A-Z]"),
+     {"CG": "C0G", "N": "C0G", "B": "X7R", "X": "X5R", "F": "Y5V"}),
+    # AVX/KYOCERA 0603YC104KAT2A: case, voltage, dielectric, capacitance,
+    # tolerance, A
+    (re.compile(r"^(?:0402|0603|0805|1206|1210)[1-9YZ]([ACDG])\d{3}[A-Z]A"),
+     {"A": "C0G", "C": "X7R", "D": "X5R", "G": "Y5V"}),
+)
+
+
+def dielectric_of(text: str) -> set[str]:
+    """The dielectric classes written in a piece of text, COG/NP0/NPO
+    read as C0G."""
+    out = set()
+    for m in _DIEL.finditer(str(text or "")):
+        d = m.group(1).upper()
+        out.add("C0G" if d in ("COG", "NP0", "NPO") else d)
+    return out
+
+
+def dielectric_from_mpn(mpn: str) -> str | None:
+    """The dielectric a ceramic capacitor's part number codes for, or None
+    when no maker's numbering is read in full."""
+    m_ = re.sub(r"[\s\-]", "", str(mpn or "")).upper()
+    for pat, table in _DIEL_CODES:
+        m = pat.match(m_)
+        if m and m.group(1) in table:
+            return table[m.group(1)]
+    # Yageo CC0603KRX7R9BB104, TDK C1608X7R1H104K: the name itself
+    found = {("C0G" if d in ("NP0", "NPO") else d)
+             for d in (x.upper() for x in _DIEL_IN_MPN.findall(m_))}
+    return found.pop() if len(found) == 1 else None
+
+
+def bought_dielectric(rec: dict | None, mpn: str | None
+                      ) -> tuple[str | None, str]:
+    """(class, where read) for the part a capacitor is bought as: its
+    record's Temperature Coefficient, else one class its description
+    names, else the record's model decoded; with no record, the MPN
+    decoded."""
+    if rec:
+        d = dielectric_of(rec.get("dielectric") or "")
+        if len(d) == 1:
+            return d.pop(), f"{rec['source']}'s Temperature Coefficient"
+        d = dielectric_of(rec.get("description") or "")
+        if len(d) == 1:
+            return d.pop(), f"{rec['source']}'s description"
+        if rec.get("model"):
+            d1 = dielectric_from_mpn(rec["model"])
+            if d1:
+                return d1, f"its model {rec['model']} ({rec['source']})"
+        return None, ""
+    if mpn:
+        d1 = dielectric_from_mpn(mpn)
+        if d1:
+            return d1, f"its MPN {mpn}"
+    return None, ""
+
+
+def find_sheets_md(pcb: Path) -> Path | None:
+    for p in (pcb.parent / "architecture" / "sheets.md",
+              pcb.parent.parent / "architecture" / "sheets.md"):
+        if p.is_file():
+            return p
+    return None
+
+
+_REF = re.compile(r"^([A-Z]+)(\d+)$")
+
+
+def _refs_in_cell(cell: str) -> list[str] | None:
+    """The refs a table cell lists ("C5", "C1-C4", "C7, C8"), or None when
+    it is anything else."""
+    out = []
+    for tok in re.split(r"\s*[,/;]\s*|\s+", cell.strip()):
+        if not tok:
+            continue
+        ends = [_REF.match(x.upper())
+                for x in re.split("[-\u2013]", tok, maxsplit=1)]
+        if not all(ends):
+            return None
+        if len(ends) == 1:
+            out.append(tok.upper())
+            continue
+        (p, lo), (q, hi) = ends[0].groups(), ends[1].groups()
+        if p != q or not 0 <= int(hi) - int(lo) < 200:
+            return None
+        out += [f"{p}{n}" for n in range(int(lo), int(hi) + 1)]
+    return out or None
+
+
+def sheet_dielectrics(path: Path | None) -> dict[str, tuple[str, str]]:
+    """ref -> (class, the row) from architecture/sheets.md: table rows
+    whose first cell lists only refs and that name exactly one dielectric
+    class ("| C7, C8 | 1 nF | C0G/NP0 50 V 0603 |")."""
+    out: dict[str, tuple[str, str]] = {}
+    if not path or not path.is_file():
+        return out
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        s = line.strip()
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        refs = _refs_in_cell(cells[0].strip("*` ")) if cells else None
+        if not refs:
+            continue
+        d = dielectric_of(" ".join(cells[1:]))
+        if len(d) != 1:
+            continue
+        cls = d.pop()
+        for r in refs:
+            out[r] = (cls, s if len(s) <= 120 else s[:117] + "...")
+    return out
+
+
 # ------------------------------------------------------------------ records
 
 def parts_json_records(path: Path | None) -> tuple[dict, dict]:
@@ -240,7 +395,13 @@ def parts_json_records(path: Path | None) -> tuple[dict, dict]:
             code = str(r["lcsc"]).strip().upper()
             rec = {"package": str(r["package"]),
                    "description": str(r.get("description") or ""),
-                   "model": r.get("mpn") or None, "source": "parts.json"}
+                   "model": r.get("mpn") or None, "source": "parts.json",
+                   "value": str(r.get("value") or ""),
+                   "dielectric": next(
+                       (str(a.get("value") or "")
+                        for a in r.get("attributes") or []
+                        if isinstance(a, dict)
+                        and _TC_FIELD.match(str(a.get("name") or ""))), "")}
             codes[code] = rec
             for ref in r.get("refdes") or []:
                 refs[str(ref)] = (code, rec)
@@ -262,8 +423,11 @@ class Records:
     def __init__(self, local: dict, table: dict, live: bool,
                  cache: Path | None, fetch=None, refs: dict | None = None,
                  part_recs: dict | None = None,
-                 land: landing.Landing | None = None):
+                 land: landing.Landing | None = None,
+                 sheets: dict | None = None):
         self.local, self.table, self.live = local, table, live
+        self.sheets = sheets or {}  # sheet_dielectrics(): ref -> (class, row)
+        self._codes: dict[str, dict | None] = {}
         self.land = land  # --land: what land_batch read for the board's parts
         self.refs = refs or {}
         self.part_recs = part_recs or {}  # part_records(): the parts dir
@@ -303,7 +467,13 @@ class Records:
 
     def by_code(self, code: str) -> dict | None:
         """{package, description, model, source} or None (with why in
-        self.errors when JLC could not be asked)."""
+        self.errors when JLC could not be asked). Asked once a run: the
+        dielectric check asks again for the code the package check read."""
+        if code not in self._codes:
+            self._codes[code] = self._by_code(code)
+        return self._codes[code]
+
+    def _by_code(self, code: str) -> dict | None:
         if code in self.local:
             return self.local[code]
         live = None
@@ -374,6 +544,51 @@ class Records:
                 "source": f"JLC's parts named {mpn}"
                           + (f" and {dec['maker']}" if dec else ""),
                 "candidates": cands, "open": True, "rows": len(exact)}, ""
+
+
+def dielectric_verdict(fp: dict, code: str | None, mpn: str | None,
+                       recs: Records) -> dict | None:
+    """#1588: the dielectric a capacitor is bought as (bought_dielectric)
+    held to each place the design states one: its Value, a Dielectric or
+    Temperature Coefficient field, its parts.json row's value, an MPN field
+    beside the LCSC code it is bought by, and its row in
+    architecture/sheets.md. None when the bought class or every stated one
+    is unread; else {bought, from, stated: [(where, classes, text)], off:
+    the stated ones that don't name it}."""
+    rec = recs.by_code(code) if code else None
+    bought, src = bought_dielectric(rec, None if code else mpn)
+    if not bought:
+        return None
+    stated = []
+
+    def say(where: str, text: str) -> None:
+        d = dielectric_of(text)
+        if d:
+            stated.append((where, d, text))
+
+    say("Value", fp["value"])
+    for k, v in fp["props"].items():
+        if _TC_FIELD.match(k.strip()):
+            say(f"{k} field", v)
+        elif code and _MPN_FIELD.match(k.strip()):
+            d1 = dielectric_from_mpn(v)
+            if d1:
+                stated.append((f"{k} field ({v})", {d1}, v))
+    if rec and rec.get("source") == "parts.json" and rec.get("value"):
+        say("parts.json value", rec["value"])
+    if fp["ref"] in recs.sheets:
+        cls, row = recs.sheets[fp["ref"]]
+        stated.append(("architecture/sheets.md row", {cls}, row))
+    if not stated:
+        return None
+    # a second LCSC/JLC field naming another part: the first one is bought
+    # (part_number), and a stale twin is the usual cause of a mismatch
+    others = [(k, v.strip().upper()) for k, v in fp["props"].items()
+              if (bom_cpl.is_lcsc_field(k) or is_jlc_field(k))
+              and _CODE.match(v.strip().upper()) and v.strip().upper() != code]
+    return {"bought": bought, "from": src, "stated": stated,
+            "off": [s for s in stated if bought not in s[1]],
+            "other_codes": others}
 
 
 def _landed_reads(package: str) -> bool:
@@ -735,6 +950,7 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
     not_judged: dict[str, int] = {}
     values = 0
     limits = 0
+    diels = 0
 
     def skip(why: str) -> None:
         not_judged[why] = not_judged.get(why, 0) + 1
@@ -809,6 +1025,32 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
                         SCRIPT, kind="passive_case_limit", case=cl["case"],
                         value=fp["value"], stated=cl["stated"],
                         limit=cl["limit"], unit=unit))
+        dv = dielectric_verdict(fp, code, mpn, recs) if kind == "C" else None
+        if dv:
+            diels += 1
+            if dv["off"]:
+                said = "; ".join(f"its {w} says {'/'.join(sorted(d))} "
+                                 f"({t!r})" for w, d, t in dv["off"])
+                viols.append(checklib.violation(
+                    SCRIPT, "warning", fp["at"], fp["layer"], None, [ref],
+                    f"{ref} is bought as "
+                    f"{'an' if dv['bought'][0] == 'X' else 'a'} "
+                    f"{dv['bought']} part (from "
+                    f"{dv['from']}), but {said}"
+                    + "".join(f"; its {k} field names another part, {v}, "
+                              f"so one of the two codes is stale"
+                              for k, v in dv["other_codes"])
+                    + ". A class-2 part loses "
+                    "capacitance with bias and temperature that a C0G does "
+                    "not, and one class-2 code is not another's. Fix: the "
+                    "part number of the dielectric the design calls for, "
+                    "or the Value, parts.json and sheets.md made to name "
+                    "the one bought",
+                    SCRIPT, kind="dielectric_mismatch", bought=dv["bought"],
+                    bought_from=dv["from"],
+                    other_codes=[v for _, v in dv["other_codes"]],
+                    stated=[{"where": w, "dielectric": sorted(d), "text": t}
+                            for w, d, t in dv["off"]]))
         if not landed and not code and not mpn and kind in ("C", "R"):
             # a passive with no part number is judged against its case:
             # the case its Value names, and the value the case can hold
@@ -1035,6 +1277,7 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
     return viols, {"judged": len(judged), "not_judged": not_judged,
                    "nothing_to_judge": nothing,
                    "values_judged": values, "case_limits_judged": limits,
+                   "dielectrics_judged": diels,
                    "parts": judged,
                    "lookup_errors": recs.errors[:20]}
 
@@ -1053,6 +1296,9 @@ def run(argv=None):
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--parts", help="parts.json (default: found beside the "
                     "board)")
+    ap.add_argument("--sheets", help="architecture/sheets.md whose rows "
+                    "name a capacitor's dielectric (default: found beside "
+                    "or above the board)")
     ap.add_argument("--live", action="store_true",
                     help="ask JLC for codes and MPNs the files don't give")
     ap.add_argument("--cache", default=str(CACHE),
@@ -1073,7 +1319,9 @@ def run(argv=None):
     recs = Records(codes, lcsc_packages.load(), args.live,
                    Path(args.cache) if args.cache else None, refs=refs,
                    part_recs=part_records(parts),
-                   land=landing.Landing(args.land) if args.land else None)
+                   land=landing.Landing(args.land) if args.land else None,
+                   sheets=sheet_dielectrics(Path(args.sheets) if args.sheets
+                                            else find_sheets_md(pcb)))
     viols, facts = check(pcb, recs)
     return checklib.report(SCRIPT, pcb, viols, **facts), args.out
 
