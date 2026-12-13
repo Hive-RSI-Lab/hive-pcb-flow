@@ -41,6 +41,13 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    stub width), rank the extracted candidates with `scripts/datasheet_extract.py
    --implications A.json B.json --needs '{"min_thermal_vias": 16}'` and
    prefer a candidate with no `fails`; name the fail you accept otherwise.
+7. Cost: per IC/connector slot, pick the cheapest candidate that meets the
+   slot's numbers (rail, current, dropout, package rules above); one that
+   costs over 1.5x the cheapest fitting one carries a `why_not_cheapest`
+   key naming the number the cheaper part misses. Before you finish, sum
+   unit price x qty over parts.json; over the brief's unit-cost target (or,
+   with none stated, over what the cheapest fits would sum to) is a line in
+   SUMMARY with the parts that make up the gap.
 
 ## Write `parts/parts.json`
 Each line is the parts_search row you picked, copied WHOLE, plus your keys:
