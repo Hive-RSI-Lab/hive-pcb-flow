@@ -27,6 +27,24 @@ skipped. Pins the
 chip pulls at reset (straps, reset_pulls) are check_straps'
 load_on_at_reset; this check leaves their pull to it.
 
+The general question it answers is the logic level of a driven input
+before its driver is configured, for any MCU. Which pins are GPIOs: the
+names an MCU's symbol gives its port pins, whatever the family - IOn,
+GPIOn and GPn (Espressif, RP2040), PA0..PK15 (STM32, GD32 and the other
+port-letter families), P0.13 / P1_02 (nRF, NXP, MSP430). A pin whose name
+carries other functions after a "/", "," or "-" (PB8-BOOT0, AIN0/P0.02)
+is read by its port name, after the row's aliases (SWDIO -> PA13).
+
+An MCU reset_states.yaml has no row for (check_straps' mcu_unknown) is
+judged too: an MCU's GPIOs are inputs or off from reset (STM32 RM0008
+9.1.1 floating input, RM0440 analog mode; nRF52 PIN_CNF reset value a
+disconnected input), so what holds a load off is the board's own pull.
+What isn't known without a row is the chip's own reset pull on a pin (an
+STM32's debug pins) and any power-up glitch, so there a gate with no pull
+is a warning, not an error, and every finding carries no_row: true; a
+pull that holds the load on or between the levels is the board's own and
+keeps its severity.
+
 Findings:
   gate_floating       error: a FET gate an MCU pin drives has no pull, so
                       it floats from power-on until firmware drives the pin
@@ -47,10 +65,9 @@ Findings:
 
 The netlist is the board's own `<board>.net` beside the .kicad_pcb, or
 --netlist, read as check_straps reads it (a net tie joins the nets its
-copper joins); with none, or with no MCU reset_states.yaml knows, this check
-reports nothing_to_judge (check_straps raises no_netlist / mcu_unknown). It
-reads the pins named IOn or GPIOn; a known MCU with none (an STM32's PA0, a
-SoC's ball names) goes in not_judged.
+copper joins); with none, or with no MCU at all to judge, this check
+reports nothing_to_judge. An MCU with no GPIO-named pin (a SoC's ball
+names, a dev-board carrier's D0/A0 header pins) goes in not_judged.
 
 CLI: --pcb board.kicad_pcb [--netlist board.net] [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
@@ -79,7 +96,20 @@ DEFAULT_VTH = 0.5
 GLITCH_ERROR_US = 1.0
 # a BJT base this far from its emitter conducts (VBE(on) at low current)
 VBE_ON = 0.5
-PIN_RE = re.compile(r"^IO\d+$")
+# the canonical GPIO names: IOn (GPIOn and GPn fold onto it), a port
+# letter and bit (PA0..PK15), or a port number and bit (P0.13; P1_02 is
+# read as P1.02)
+PIN_RE = re.compile(r"^(IO\d+|P[A-K]\d{1,2}|P\d\.\d{1,2})$")
+# the row an MCU reset_states.yaml has none for is judged with: no straps,
+# no reset pulls, no glitch table, no enable pin
+NO_ROW = {"enable": [], "verified": False, "no_row": True}
+
+
+def gpio_name(tok: str) -> str | None:
+    """The canonical GPIO name of one pin-name token, or None."""
+    tok = re.sub(r"^(?:GPIO|GP)(\d+)(?:_.*)?$", r"IO\1", tok.strip().upper())
+    tok = re.sub(r"^P(\d)[._](\d{1,2})$", r"P\1.\2", tok)
+    return tok if PIN_RE.match(tok) else None
 
 
 def load_glitches(row: dict) -> list[dict]:
@@ -90,11 +120,19 @@ def load_glitches(row: dict) -> list[dict]:
 
 
 def gpio_pins(board, mcu) -> dict[str, str]:
-    """{pin number: canonical IO name} for the MCU's GPIOs."""
+    """{pin number: canonical GPIO name} for the MCU's GPIOs: each pin by
+    the first of its "/", "," or "-" separated names that is a GPIO name,
+    after the row's aliases."""
+    aliases = {k.upper(): v.upper() for k, v in
+               (mcu["row"].get("aliases") or {}).items()}
     out = {}
-    for name, pin in cs.mcu_pins(board, mcu).items():
-        if PIN_RE.match(name):
-            out.setdefault(pin, name)
+    for pin, meta in board.pins[mcu["ref"]].items():
+        for tok in re.split(r"[/,-]", meta["name"]):
+            tok = tok.strip().upper()
+            name = gpio_name(aliases.get(tok, tok))
+            if name:
+                out[pin] = name
+                break
     return out
 
 
@@ -148,8 +186,15 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
     row = mcu["row"]
     vdd = row.get("vdd", cs.DEFAULT_VDD)
     ohm = row.get("pull_ohm", 45000)
-    unverified = "" if row.get("verified", False) else \
+    no_row = bool(row.get("no_row"))
+    unverified = "" if row.get("verified", False) or no_row else \
         " (reset_states.yaml: unverified)"
+    # no row: a pull of the chip's own on the pin isn't known, so a load
+    # with no board pull may still be held off by it
+    rowless = (" (reset_states.yaml has no row for this MCU, so a reset "
+               "pull of the chip's own on the pin isn't known)"
+               if no_row else "")
+    extra = {"no_row": True} if no_row else {}
     pulled = reset_pulled(row)
     names = gpio_pins(board, mcu)
     mpulls = {}
@@ -233,12 +278,13 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
                            "the FET can turn on from a touch or its drain's "
                            "dV/dt")
                     viols.append(checklib.violation(
-                        SCRIPT, "warning" if bjt else "error", pos, None,
-                        board.label(gg), refs,
+                        SCRIPT, "warning" if bjt or no_row else "error",
+                        pos, None, board.label(gg), refs,
                         f"{head} drives {what} with no pull on it, so the "
                         f"{switch} floats from power-on until firmware "
                         f"drives the pin ({why}): add a pull to {to} at the "
-                        f"{switch}", SOURCE, kind="gate_floating", pin=name))
+                        f"{switch}{rowless}", SOURCE, kind="gate_floating",
+                        pin=name, **extra))
                     continue
                 vgs = abs(st["volts"] - vs)
                 if vgs < vth:
@@ -255,7 +301,8 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
                     f"runs. Pull the {switch} to {to} unless the load is "
                     "meant to start on", SOURCE,
                     kind="gate_on_at_reset", pin=name,
-                    volts=checklib.rnd(st["volts"], 3), vth_min=vth))
+                    volts=checklib.rnd(st["volts"], 3), vth_min=vth,
+                    **extra))
                 continue
             if st["state"] == "floating":
                 if st["unknown"]:
@@ -266,8 +313,9 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
                     "floats from power-on until firmware drives the pin: add "
                     f"a pull to {'ground' if on_level == 'high' else 'its supply'}"
                     " (the off level) unless the part's datasheet gives the "
-                    "pin an internal one", SOURCE, kind="enable_floating",
-                    pin=name, part_pin=meta["name"]))
+                    f"pin an internal one{rowless}", SOURCE,
+                    kind="enable_floating", pin=name, part_pin=meta["name"],
+                    **extra))
             elif st["state"] == "undefined":
                 viols.append(checklib.violation(
                     SCRIPT, "error", pos, None, board.label(gg), refs,
@@ -276,7 +324,7 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
                     "before firmware runs. Make the pulls agree on the off "
                     "level", SOURCE, kind="enable_undefined", pin=name,
                     part_pin=meta["name"],
-                    volts=checklib.rnd(st["volts"], 3)))
+                    volts=checklib.rnd(st["volts"], 3), **extra))
             elif st["state"] == on_level:
                 viols.append(checklib.violation(
                     SCRIPT, "warning", pos, None, board.label(gg), refs,
@@ -285,7 +333,7 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
                     "firmware runs. Pull it to the off level unless the "
                     "load is meant to start on", SOURCE,
                     kind="enable_on_at_reset", pin=name,
-                    part_pin=meta["name"]))
+                    part_pin=meta["name"], **extra))
     return viols, facts
 
 
@@ -299,26 +347,33 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     board, _ = cs.netlist_board(netlist, bg)
     viols, loads, left = [], [], []
     mcus = cs.find_mcus(board, kb)
-    for mcu in mcus:
+    unknown = cs.unknown_mcus(board, kb, known={m["ref"] for m in mcus})
+    # an MCU with no row is judged too, on its GPIO names and board pulls
+    rowless = [{"ref": r, "row": NO_ROW, "value": board.value(r)}
+               for r in sorted(unknown)]
+    judged = []
+    for mcu in mcus + rowless:
         if mcu["row"].get("no_straps"):
             # a chip with no boot straps (a Nano's ATmega328): its pins come
             # up as inputs with no pull, so they drive nothing at reset;
             # mcu_verdict says "no straps"
             continue
         if not gpio_pins(board, mcu):
-            left.append(f"{mcu['ref']} ({mcu['value']}): no pin named IOn "
-                        "or GPIOn, the GPIO names this check reads, so "
-                        "nothing it drives was read")
+            left.append(f"{mcu['ref']} ({mcu['value']}): no pin with a "
+                        "GPIO name (IOn, GPIOn, PA0, P0.13), so nothing it "
+                        "drives was read")
             continue
         v, f = check_mcu(board, kb, mcu, bg)
         viols += v
         loads += f
-    unknown = cs.unknown_mcus(board, kb, known={m["ref"] for m in mcus})
+        judged.append(mcu["ref"])
     seen = {"netlist": str(netlist), "mcus": [m["ref"] for m in mcus],
-            "mcus_unknown": sorted(unknown), "loads": loads}
+            "mcus_unknown": sorted(unknown),
+            "mcus_judged_no_row": [r for r in judged if r in unknown],
+            "loads": loads}
     if left:
         seen["not_judged"] = left
-    why = cs.mcu_verdict(mcus, unknown)
+    why = None if judged else cs.mcu_verdict(mcus, unknown)
     if why:
         seen["nothing_to_judge"] = why
     return viols, seen

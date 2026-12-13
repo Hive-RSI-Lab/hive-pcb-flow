@@ -168,5 +168,92 @@ def test_fet_on_an_unnamed_rail_is_skipped(tmp_path):
     assert payload["status"] == "pass"
 
 
+# ------------------------------------------- any MCU's GPIO names, any MCU
+
+def test_port_pin_name_is_read():
+    """PA5, PB8-BOOT0, AIN0/P0.02, P1_09, GPIO7 and an alias all read as
+    GPIOs; a supply or a ball name doesn't."""
+    g = check_reset_drive.gpio_name
+    assert [g(t) for t in ("PA5", "pb15", "P0.02", "P1_09", "GPIO7",
+                           "GP26_ADC0", "IO12")] == \
+        ["PA5", "PB15", "P0.02", "P1.09", "IO7", "IO26", "IO12"]
+    assert [g(t) for t in ("VDD", "NRST", "BOOT0", "PA", "PZ1", "A3",
+                           "OSC_IN", "P10.1")] == [None] * 8
+
+    class B:
+        pins = {"U1": {"1": {"name": "PB8-BOOT0"}, "2": {"name": "AIN0/P0.02"},
+                       "3": {"name": "SWDIO"}, "4": {"name": "VDD"},
+                       "5": {"name": "PG10-NRST"}}}
+    mcu = {"ref": "U1", "row": {"aliases": {"SWDIO": "PA13"}}}
+    assert check_reset_drive.gpio_pins(B, mcu) == {
+        "1": "PB8", "2": "P0.02", "3": "PA13", "5": "PG10"}
+
+
+def test_stm32f1_port_pin_gate_floating_fails(tmp_path):
+    """The STM32F1 row was found but never read (its pins are PA0, not
+    IOn): a bare low-side gate on PA5 now fails as on an ESP32."""
+    comps, nets = _heater(pin="15", io="PA5")
+    nets["/HEAT_IO"][0] = ("U1", "15", "PA5")
+    k, payload = _s3(tmp_path, comps, nets, mcu="STM32F103C8T6")
+    (v,) = k["gate_floating"]
+    assert v["severity"] == "error" and v["pin"] == "PA5"
+    assert "no_row" not in v
+    assert "not_judged" not in payload
+
+
+def test_stm32f1_debug_pin_pull_is_left_to_check_straps(tmp_path):
+    """PA13 (SWDIO) has a reset pull-up in the row: check_straps'."""
+    comps, nets = _heater(pin="34", io="PA13")
+    nets["/HEAT_IO"][0] = ("U1", "34", "PA13")
+    k, _ = _s3(tmp_path, comps, nets, mcu="STM32F103C8T6")
+    assert not ({"gate_floating", "gate_on_at_reset"} & set(k))
+
+
+def test_rowless_mcu_is_judged_and_floating_gate_warns(tmp_path):
+    """A G4 motor drive with no reset_states.yaml row was nothing_to_judge;
+    its bare gate on PA5 is now a warning (the chip's own reset pull isn't
+    known without a row) marked no_row."""
+    comps, nets = _heater(pin="15", io="PA5")
+    nets["/HEAT_IO"][0] = ("U1", "15", "PA5")
+    k, payload = _s3(tmp_path, comps, nets, mcu="STM32G431CBT6")
+    (v,) = k["gate_floating"]
+    assert v["severity"] == "warning" and v["no_row"] is True
+    assert "has no row" in v["msg"]
+    assert "nothing_to_judge" not in payload
+    assert payload["checked"][0]["mcus_judged_no_row"] == ["U1"]
+
+
+def test_rowless_mcu_divider_past_vth_still_fails(tmp_path):
+    """The board's own 10 k / 10 k divider holds the gate at 1.65 V: an
+    error with a row or without."""
+    comps, nets = _heater(pin="15", io="PA5", pulldown="10k")
+    nets["/HEAT_IO"][0] = ("U1", "15", "PA5")
+    comps["R3"] = "10k"
+    nets["/HEAT_G"].append(("R3", "1", ""))
+    nets["+3V3"] = [("R3", "2", "")]
+    k, _ = _s3(tmp_path, comps, nets, mcu="STM32G431CBT6")
+    (v,) = k["gate_on_at_reset"]
+    assert v["severity"] == "error" and abs(v["volts"] - 1.65) < 0.01
+    assert v["no_row"] is True
+
+
+def test_rowless_nrf_enable_floating_warns(tmp_path):
+    """An nRF-style P0.11 on a load-switch ON pin with no pull."""
+    k, payload = _s3(tmp_path, {"U2": "TPS22918"},
+                     {"/SENS_EN": [("U1", "7", "P0.11"), ("U2", "3", "ON_3")]},
+                     mcu="NRF52833-QDAA")
+    (v,) = k["enable_floating"]
+    assert v["pin"] == "P0.11" and v["severity"] == "warning"
+    assert v["no_row"] is True
+
+
+def test_rowless_pulled_down_gate_passes(tmp_path):
+    comps, nets = _heater(pin="15", io="PA5", pulldown="10k")
+    nets["/HEAT_IO"][0] = ("U1", "15", "PA5")
+    k, payload = _s3(tmp_path, comps, nets, mcu="STM32G431CBT6")
+    assert payload["status"] == "pass", payload["violations"]
+    assert "nothing_to_judge" not in payload
+
+
 def test_joins_verify_all():
     assert "check_reset_drive" in {c["name"] for c in verify_all.CHECKS}
