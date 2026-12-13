@@ -242,8 +242,17 @@ if [ -z "$own" ] && venv_stale; then
 		req=$(mktemp "$state/requirements.XXXXXX")
 		trap 'rm -f "$req"' EXIT
 		grep -v '^pywin32==' "$here/requirements.lock" >"$req"
+		q=-q
+		if [ -x "$py" ] && [ -n "${HWDE_VENV:-}" ]; then
+			# A venv the caller named may hold pins of its own (a version
+			# bench): say that the lock goes back in, and list what uv
+			# changes, so a bench never passes on the locked version
+			# unseen (#1647). A stamp keeps the venv as it is.
+			echo "pcb-flow: HWDE_VENV=$venv has no current .hwde-lock: installing requirements.lock into it; to keep its own pins, cp requirements.lock \"$venv/.hwde-lock\" first" >&2
+			q=
+		fi
 		[ -x "$py" ] || "$uv" venv -q --clear --python 3.14 "$venv" >&2
-		VIRTUAL_ENV=$venv "$uv" pip install -q -r "$req" >&2
+		VIRTUAL_ENV=$venv "$uv" pip install $q -r "$req" >&2
 		cp "$here/requirements.lock" "$venv/.hwde-lock.new"
 		mv "$venv/.hwde-lock.new" "$venv/.hwde-lock"
 	) 9>"$state/venv-build.lock"
@@ -369,7 +378,7 @@ test | test-slow | test-em | test-smoke)
 	x sh -c 'scratch=$1; shift; t0=$(date +%s)
 		TMPDIR=$scratch/tmp "$@"; rc=$? # the probes and scripts temp files too
 		rm -rf "$scratch"
-		echo "pcb-flow test: $(($(date +%s) - t0))s (scratch on ${scratch%/*})"
+		echo "pcb-flow test: $(($(date +%s) - t0))s, rc $rc (scratch on ${scratch%/*})"
 		exit $rc' sh "$scratch" \
 		"$py" -m pytest -m "$marks" --basetemp="$scratch/pytest" \
 		--durations=15 "$@"
