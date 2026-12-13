@@ -244,6 +244,13 @@ What moved where:
   with `nothing_to_judge`. It finds fw as `hive-fw` or `fw`, in
   `$HIVE_MODULES` or the modules folder it is installed in
   (`tests/test_check_fw.py`).
+- `scripts/check_fw.py` also judges a board with no fw target (#1569): the
+  firmware its `requirements.md` names, against the ESP32 module's PSRAM
+  and Bluetooth, from `reference/esp32_fw_needs.yaml`. A Spotify Connect
+  board on an ESP32-WROOM-32E-N4 is `fw_module_need`. It joins the verify
+  suite as `--pcb` (`scripts/checks.d/check_fw.yaml`), which never runs
+  fw; `--board` with a firmware named reports a missing fw as not judged,
+  not exit 2 (`tests/test_check_fw.py`).
 - `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
   workspace has no `reports/first-spin/` review yet. The schematic and
   board reviewers' `reports/review-*.json`, if there, are still classed and

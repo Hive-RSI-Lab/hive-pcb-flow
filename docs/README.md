@@ -146,6 +146,16 @@ page covers how an agent runs it inside the Hive.
   module. A board with no ESP32 and no `--target`, or one that no target
   names, passes with `nothing_to_judge` and needs no fw. A check sandbox
   sees no fw, so on an ESP32 board it is an agent's check, not a per-PR one.
+  It also judges the module against the firmware the board's
+  `requirements.md` names (or `--requirements`), with no fw at all:
+  `reference/esp32_fw_needs.yaml` says what each needs (squeezelite-esp32
+  4 MB PSRAM, cspot none, a Bluetooth A2DP sink a chip with Classic BT),
+  each row quoted from its source. "Spotify Connect" on an
+  ESP32-WROOM-32E-N4 is `fw_module_need` (error), suggesting the
+  ESP32-WROVER-E-N8R8; a module whose PSRAM its value doesn't say is not
+  judged. The verify suite runs it as `--pcb` (this part only, never fw);
+  with `--board` and a firmware named, a missing fw or target is not judged,
+  not exit 2.
 - Start from `pcb-flow task_router --task "<the ask>" --workspace boards/<name>`
   and follow its recipe (`reference/recipes/<verb>.md`). The whole pipeline
   is `full-run`.
