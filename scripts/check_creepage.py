@@ -12,10 +12,27 @@ Row adjudication (IPC-2221 6.3.4 - exposed lands do NOT fall back to B2):
     outer, coating none:  track/via/zone-> B2   pad -> A6
     outer, soldermask:    track/via/zone-> B4   pad -> A6 (mask relief exposes lands)
     outer, conformal:     track/via/zone-> A5   pad -> A7
+    outer, conformal, gap under a bottom-terminated body (below)
+                          track/via/zone-> B4   pad -> A6
 Pair requirement = max(row(item_a), row(item_b)). Every violating item pair is
 reported (not just the worst per net pair - LEARNINGS 2026-07-29: worst-only
 hid 216 siblings), spatially deduped at 0.1 mm and capped at 500 per
 (net pair, layer).
+
+Under the body (#1554): conformal coat does not flow under a QFN, DFN,
+SON or LGA body, which stands about 0.05 mm off the board, so on a
+conformal board a gap that runs under such a body is scored as uncoated
+copper under soldermask (pad A6, track/via/zone B4), not A7/A5. The body
+is check_wicking's: the hull of the part's Fab drawing, else its courtyard
+less 0.25 mm; the package is told by check_wicking.body_class. A gap counts
+as under the body when either (a) the copper of both items under the body
+(each item clipped to the hull) is closer than the uncoated requirement -
+the clipped path is straight inside a convex hull, so it lies wholly under
+the body - or (b) the gap's nearest path itself crosses the hull. Such a
+finding carries under_body (the part's reference) and body_source; the
+report lists the bodies it judged under under_bodies. A path that leaves
+the body is scored whole on the uncoated row: no length weighting. Pins of
+one footprint keep the land_pattern_pitch warning, now at the A6 figure.
 
 Waiver class (T6, follows check_return_path's precedent): a violating PAD pair
 whose two pads belong to ONE footprint is the vendor land pattern - unfixable
@@ -92,6 +109,7 @@ import sys
 from pathlib import Path
 
 from shapely import affinity
+from shapely.geometry import LineString
 from shapely.ops import nearest_points
 from shapely.strtree import STRtree
 
@@ -386,6 +404,40 @@ def _layer_items(bg: geom.BoardGeom, net: str, layer: str, cache: dict) -> list:
     return cache[key]
 
 
+def read_bellies(pcb: Path) -> list[dict]:
+    """Bottom-terminated bodies (check_wicking.read_bodies class 'belly'):
+    where conformal coat cannot reach (#1554)."""
+    import sexpdata
+    import check_wicking
+    root = sexpdata.loads(Path(pcb).read_text(encoding="utf-8"))
+    return [b for b in check_wicking.read_bodies(root)
+            if b["class"] == "belly"]
+
+
+def _under_body(a, b, dist, pa, pb, bodies):
+    """Worst gap of items a, b that runs under one of `bodies`:
+    (dist, pa, pb, body) or None. Module docstring: Under the body."""
+    best = None
+    seg = None
+    for bd in bodies:
+        hull = bd["body"]
+        if not (hull.intersects(a[1]) and hull.intersects(b[1])):
+            continue
+        if seg is None:
+            seg = LineString([pa, pb]) if dist > 0 else pa
+        if dist > 0 and seg.intersection(hull).length > 1e-6:
+            cand = (dist, pa, pb, bd)
+        else:
+            ca, cb = a[1].intersection(hull), b[1].intersection(hull)
+            if ca.is_empty or cb.is_empty:
+                continue
+            qa, qb = nearest_points(ca, cb)
+            cand = (ca.distance(cb), qa, qb, bd)
+        if best is None or cand[0] < best[0]:
+            best = cand
+    return best
+
+
 def _same_fp(a, b) -> bool:
     return (a[0] == "pad" and b[0] == "pad"
             and bool(a[3]) and a[3] == b[3])
@@ -413,14 +465,16 @@ def _waiver(a, b, pa, pb, dist: float, scopes, layer=None):
 
 
 def sweep_pair(bg: geom.BoardGeom, prim: str, sec: str, dv: float,
-               coating: str, cache: dict, prim_label: str, scopes=()):
+               coating: str, cache: dict, prim_label: str, scopes=(),
+               bellies=()):
     """Item-level sweep of one net pair across all copper layers.
 
     Emits one violation PER violating item pair at the actual gap location
     (midpoint of the nearest points), spatially deduped within DEDUP_MM and
     capped at MAX_EMIT_PER_PAIR_LAYER per (net pair, layer); a waived gap
-    never dedups away an error beside it. Returns (violations, per-(pair,layer)
-    summaries)."""
+    never dedups away an error beside it. `bellies` are read_bellies() rows,
+    judged on a conformal board only. Returns (violations,
+    per-(pair,layer) summaries)."""
     violations: list[dict] = []
     summaries: list[dict] = []
     for layer in bg.copper_layers:
@@ -430,9 +484,14 @@ def sweep_pair(bg: geom.BoardGeom, prim: str, sec: str, dv: float,
             continue
         outer = bg.stackup.is_outer(layer)
         types = {it[0] for it in ia} | {it[0] for it in ib}
+        side = "F" if layer == bg.copper_layers[0] else "B"
+        bodies = [bd for bd in bellies if bd["side"] == side] \
+            if outer and coating == "conformal" else []
+        # under a body the coat does not reach: rows as uncoated under mask
+        coats = (coating, "soldermask") if bodies else (coating,)
         # prefilter bound: the largest requirement any item-type pair can carry
-        req_max = max(row_clearance_mm(dv, item_row(t, outer, coating))
-                      for t in types)
+        req_max = max(row_clearance_mm(dv, item_row(t, outer, c))
+                      for t in types for c in coats)
         tree = STRtree([it[1] for it in ib])
         hits = []      # (dist, midpoint, item_a, item_b, [row_a,row_b], req)
         min_gap = None
@@ -447,8 +506,29 @@ def sweep_pair(bg: geom.BoardGeom, prim: str, sec: str, dv: float,
                     min_gap = dist
                 row_b = item_row(b[0], outer, coating)
                 req = max(req_a, row_clearance_mm(dv, row_b))
+                pa = pb = None
+                if bodies:
+                    rows_u = [item_row(a[0], outer, "soldermask"),
+                              item_row(b[0], outer, "soldermask")]
+                    req_u = max(row_clearance_mm(dv, r) for r in rows_u)
+                    if dist + 1e-6 < req_u:
+                        pa, pb = nearest_points(a[1], b[1])
+                        ub = _under_body(a, b, dist, pa, pb, bodies)
+                        if ub is not None and ub[0] + 1e-6 < req_u:
+                            d_u, qa, qb, bd = ub
+                            mid = ((qa.x + qb.x) / 2.0, (qa.y + qb.y) / 2.0)
+                            wv = _waiver(a, b, qa, qb, d_u, scopes, layer)
+                            ext = {**wv[1], "under_body": bd["ref"],
+                                   "body_source": bd["source"]}
+                            sfx = (f"; under {bd['ref']}'s body, where "
+                                   "conformal coat does not reach "
+                                   "(scored uncoated)")
+                            hits.append((d_u, mid, a, b, rows_u, req_u,
+                                         (wv[0], ext, sfx + wv[2])))
+                            continue
                 if dist + 1e-6 < req:
-                    pa, pb = nearest_points(a[1], b[1])
+                    if pa is None:
+                        pa, pb = nearest_points(a[1], b[1])
                     mid = ((pa.x + pb.x) / 2.0, (pa.y + pb.y) / 2.0)
                     hits.append((dist, mid, a, b, [row_a, row_b], req,
                                  _waiver(a, b, pa, pb, dist, scopes, layer)))
@@ -469,6 +549,7 @@ def sweep_pair(bg: geom.BoardGeom, prim: str, sec: str, dv: float,
 
         sf_under = sum(1 for h in hits if h[6][0] == "land_pattern_pitch")
         dru_under = sum(1 for h in hits if h[6][0] == "dru_footprint_scope")
+        body_under = sum(1 for h in hits if "under_body" in h[6][1])
         for dist, mid, a, b, rows, req, wv in kept[:MAX_EMIT_PER_PAIR_LAYER]:
             refs = [r for r in (a[3], b[3]) if r]
             msg = (f"{prim_label} to {sec} on {layer}: {dist:.3f} mm copper "
@@ -486,6 +567,7 @@ def sweep_pair(bg: geom.BoardGeom, prim: str, sec: str, dv: float,
             "pairs_under_requirement": n_under,
             "same_footprint_under": sf_under,
             "dru_footprint_scope_under": dru_under,
+            "under_body_under": body_under,
             # min gap among prefiltered candidates; None = all pairs on this
             # layer are farther apart than the largest possible requirement
             "min_gap_mm": checklib.rnd(min_gap) if min_gap is not None else None,
@@ -495,12 +577,12 @@ def sweep_pair(bg: geom.BoardGeom, prim: str, sec: str, dv: float,
 
 def check_net(bg: geom.BoardGeom, hv: str, v_hv: float, vmap: dict,
               coating: str = "none", overrides: frozenset = frozenset(),
-              cache: dict | None = None, scopes=()):
+              cache: dict | None = None, scopes=(), bellies=()):
     """Check the primary net `hv` against every other net that sits >30 V away.
     The violation is attributed to whichever net of the pair has the higher
     magnitude voltage (the one a fixer should move). Net pairs listed in
     `overrides` (frozensets of two net names) are owned by voltage_pairs;
-    `scopes` are dru_footprint_scopes() rows."""
+    `scopes` are dru_footprint_scopes() rows, `bellies` read_bellies() rows."""
     if hv not in bg.nets:
         raise CheckError(f"voltage net {hv!r} not on board")
     cache = {} if cache is None else cache
@@ -522,7 +604,7 @@ def check_net(bg: geom.BoardGeom, hv: str, v_hv: float, vmap: dict,
         if frozenset((hv, other)) in overrides:
             continue           # explicit voltage_pairs entry owns this pair
         vs, summ = sweep_pair(bg, hv, other, dv, coating, cache,
-                              f"{hv} ({v_hv:.0f} V)", scopes)
+                              f"{hv} ({v_hv:.0f} V)", scopes, bellies)
         violations.extend(vs)
         pair_summaries.extend(summ)
         checked += len(summ)   # (other_net, layer) combos with copper on both
@@ -551,6 +633,7 @@ def run(argv=None):
     bg = geom.load_board(Path(args.pcb))
     bg.assert_fresh()
     scopes = dru_footprint_scopes(Path(args.pcb))
+    bellies = read_bellies(Path(args.pcb)) if coating == "conformal" else []
 
     overrides = frozenset(frozenset((a, b)) for a, b, _v in vpairs)
     cache: dict = {}
@@ -567,7 +650,7 @@ def run(argv=None):
             continue
         vs, facts = check_net(bg, net, v, vmap, coating=coating,
                               overrides=overrides, cache=cache,
-                              scopes=scopes)
+                              scopes=scopes, bellies=bellies)
         violations.extend(vs)
         if facts["pairs_checked"] or vs:
             checked.append(facts)
@@ -580,7 +663,7 @@ def run(argv=None):
             skipped.extend(n for n in absent if n not in skipped)
             continue
         vs, summ = sweep_pair(bg, a, b, v, coating, cache,
-                              f"{a} (pair {v:.0f} V)", scopes)
+                              f"{a} (pair {v:.0f} V)", scopes, bellies)
         violations.extend(vs)
         checked.append({"net": a, "other_net": b, "voltage": v,
                         "voltage_pair": True, "pairs_checked": len(summ),
@@ -636,6 +719,10 @@ def run(argv=None):
                                       if s["layer"] else {})}
                                   for s in scopes],
                               nothing_to_judge=nothing, not_judged=not_judged,
+                              **({"under_bodies": [
+                                  {"ref": b["ref"], "side": b["side"],
+                                   "source": b["source"]} for b in bellies]}
+                                 if coating == "conformal" else {}),
                               **hint)
     return payload, args.out
 
