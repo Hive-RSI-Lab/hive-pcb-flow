@@ -1796,6 +1796,91 @@ def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
     assert copy.read_text(encoding="utf-8") == src
 
 
+
+def _wired_tia(tmp_path: Path) -> Path:
+    """_tia with two coupons, drawn and saved: SUM is labelled on each
+    coupon and once at U2, so the sheet is a drawn one with a label loop."""
+    path = _tia(tmp_path, 2)
+    text, _r, _b = sl.redraw(sl.Sheet(path))
+    path.write_text(text, encoding="utf-8")
+    sl._fit(path)
+    assert sl.Sheet(path).hand_drawn()
+    return path
+
+
+def _paper(path: Path) -> str:
+    return re.search(r'\(paper "([^"]*)"\)', path.read_text(encoding="utf-8")).group(1)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_the_site_copy_of_a_wired_sheet_wires_its_label_loops_and_fits_a_smaller_paper(tmp_path):
+    # electrometer analog: U201's feedback parts sat far left, tied on by
+    # the SUM1 and OUT1 labels alone, and a cap row hung 30 mm past an A3;
+    # the site's copy draws the loop as wires and moves the row inside
+    import schem_lint as lint
+    path = _wired_tia(tmp_path / "b")
+    src, paper = path.read_text(encoding="utf-8"), _paper(path)
+    cli = sl._cli()
+    was = lint.measure(path, cli)
+    before = sl.netlist(path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    rep = report["sheets"][path.name]
+    assert rep["status"] == "skipped" and "SUM" in rep["loops_wired"], rep
+    copy = tmp_path / "view" / path.name
+    assert sl.netlist(copy) == before
+    papers = [n for n, _w, _h in schlib.PAPERS]
+    assert rep["paper"] == _paper(copy)
+    assert papers.index(_paper(copy)) < papers.index(paper)
+    # the labels stay; the copy has more wire than the source
+    assert copy.read_text(encoding="utf-8").count('(label "SUM"') == src.count('(label "SUM"')
+    assert copy.read_text(encoding="utf-8").count("(wire") > src.count("(wire")
+    now = lint.measure(copy, cli)
+    assert not [k for k, v in now.items() if isinstance(v, int) and v > was[k]], (was, now)
+    assert path.read_text(encoding="utf-8") == src
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("step", ["_wire_label_loops", "_repack_wired"])
+def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
+    path = _wired_tia(tmp_path / "b")
+    real = sl.diff_netlists
+
+    def fake(a, b):
+        # only this step's own check (or one nested in it) is told a net moved
+        if sys._getframe(1).f_code.co_qualname.split(".")[0] == step:
+            return ["a net moved"]
+        return real(a, b)
+
+    monkeypatch.setattr(sl, "diff_netlists", fake)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0, report
+    key = "loops_wired" if step == "_wire_label_loops" else "paper"
+    assert key not in rep, rep
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
+def test_a_repack_moves_only_the_group_past_the_smaller_paper():
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
+    area = schlib._usable(w, h)
+    x0 = math.ceil((area[0] + schlib.FIT_MARGIN) / sl.G) + 4
+    y0 = math.ceil((area[1] + schlib.FIT_MARGIN) / sl.G) + 4
+    big = {(x0 + i, y0 + j) for i in range(30) for j in range(20)}
+    # a small group well past the right edge of an A4
+    far = {(x0 + 200 + i, y0 + j) for i in range(4) for j in range(3)}
+    plan = sl._repack_plan([("big", big), ("far", far)], w, h, 2, 1)
+    assert plan is not None and [s for s, _d in plan] == ["far"]
+    (_s, (dx, dy)), = plan
+    moved = {(c[0] + dx, c[1] + dy) for c in far}
+    # clear of the big group by the pad, and inside the window
+    assert not any((c[0] + ex, c[1] + ey) in big for c in moved
+                   for ex in (-1, 0, 1) for ey in (-1, 0, 1))
+    assert max(c[0] for c in moved) < x0 + 200
+    # more than a third of the sheet never moves: two halves stay apart
+    twin = {(c[0] + 200, c[1]) for c in big}
+    assert sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1) is None
+
 def test_a_label_justify_never_comes_from_its_property():
     text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
             '  (property "Intersheetrefs" "${INTERSHEET_REFS}" (at 0 0 0)\n'
