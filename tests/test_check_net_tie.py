@@ -158,13 +158,45 @@ def test_held_mover_keeps_net_tie_footprints_byte_for_byte():
     assert layer_of(bare, "JP2-23") == "B.SilkS"
 
 
-def test_held_mover_leaves_a_board_without_net_ties_to_krt():
+def test_held_mover_leaves_a_board_with_nothing_to_hold_to_krt():
     mod = fake_writer()
-    src = board(jumper("JP1", groups=None), LOGO)
+    src = board(LOGO, ART)
     out = krt_launch.keep_net_tie_copper(mod.move_copper_graphics_to_silkscreen)(src)
     assert mod.seen[0][0] is src
-    # a jumper that doesn't declare net_tie_pad_groups isn't held
-    assert layer_of(out, "JP1-12") == "F.SilkS"
+    assert layer_of(out, "LOGO1-art") == "F.SilkS"
+
+
+def test_held_mover_keeps_a_solder_jumper_bridge_without_net_ties():
+    # a normally closed solder jumper (*_Jumper_NC, ulx3s D51/RP3) has no
+    # net_tie_pad_groups; its net-less bridge touches its own pads, and
+    # moving it to silk opens the jumper
+    mod = fake_writer()
+    jp = jumper("JP1", groups=None)
+    out = krt_launch.keep_net_tie_copper(
+        mod.move_copper_graphics_to_silkscreen)(board(jp, LOGO, ART))
+    assert jp in out and layer_of(out, "JP1-12") == "F.Cu"
+    assert layer_of(out, "LOGO1-art") == "F.SilkS"
+    assert layer_of(out, "art") == "F.SilkS"
+
+
+def test_held_footprints_needs_copper_on_a_pad_of_its_own():
+    off = jumper("JP1", groups=None, extra=[
+        poly("fp_poly", 4, 5, "F.Cu", "JP1-off")], bridges={})
+    on = jumper("JP2", groups=None, at="60 40")
+    back = jumper("JP3", groups=None, at="70 40", bridges={"12": "B.Cu"})
+    tht = jumper("JP4", groups=None, at="80 40", bridges={"12": "B.Cu"})
+    tht = tht.replace('(layers "F.Cu" "F.Mask")', '(layers "*.Cu" "*.Mask")')
+    line = jumper("JP5", groups=None, at="90 40", bridges={}, extra=[
+        '(fp_line (start -2.5 0) (end -2 0) (stroke (width 0.2) '
+        '(type solid)) (layer "F.Cu") (uuid "JP5-l"))'])
+    tie = jumper("JP6", at="100 40")
+    text = board(off, on, back, tht, LOGO, line, ART, tie)
+    held = [text[s:e] for s, e in krt_launch.held_footprints(text)]
+    # off: copper 1.8 mm clear of its pads; back: a B.Cu bridge over F.Cu
+    # pads; tht: the same bridge over *.Cu pads; line: a stroked fp_line
+    # running into pad 1
+    assert held == [on.strip(), tht.strip(), line.strip(), tie.strip()]
+    assert krt_launch.held_footprints(board(LOGO, ART)) == []
 
 
 def test_held_mover_fails_loud_on_a_lost_or_doubled_footprint():
@@ -284,14 +316,17 @@ def _through_krt(tmp_path, boards):
 
 def test_real_krt_mover_keeps_net_tie_bridges(tmp_path):
     jp2 = jumper("JP2", side="B", at="60 40")
+    nc = jumper("JP3", groups=None, at="90 40")
     bare, kept = _through_krt(
-        tmp_path, {"b": board(jumper("JP1"), LOGO, jp2, ART)})
+        tmp_path, {"b": board(jumper("JP1"), LOGO, jp2, nc, ART)})
     was = (bare / "b.kicad_pcb").read_text(encoding="utf-8")
     now = (kept / "b.kicad_pcb").read_text(encoding="utf-8")
     assert layer_of(was, "JP1-12") == "F.SilkS"     # #1008
     assert layer_of(was, "JP2-12") == "B.SilkS"
     assert layer_of(now, "JP1-12") == "F.Cu"
     assert layer_of(now, "JP2-12") == "B.Cu"
+    assert layer_of(was, "JP3-12") == "F.SilkS"
+    assert layer_of(now, "JP3-12") == "F.Cu"
     for text in (was, now):
         assert layer_of(text, "LOGO1-art") == "F.SilkS"
         assert layer_of(text, "art") == "F.SilkS"

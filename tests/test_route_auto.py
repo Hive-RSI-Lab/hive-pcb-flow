@@ -49,6 +49,14 @@ INFO  Auto-router session completed: started with 40 unrouted nets, completed in
 
 # ---------------------------------------------------------------- pure: parse
 
+def test_parse_fr_log_unrouted_with_violations():
+    log = FR_LOG_PARTIAL.replace("(7 unrouted)",
+                                 "(7 unrouted and 2 violations)")
+    facts = routelib.parse_fr_log(log)
+    assert facts["unrouted"] == 7
+    assert facts["passes"][-1]["unrouted"] == 7
+    assert routelib.completion_fraction(facts) < 1.0
+
 def test_parse_fr_log_complete_run():
     facts = routelib.parse_fr_log(FR_LOG_COMPLETE)
     assert facts["session_completed"] is True

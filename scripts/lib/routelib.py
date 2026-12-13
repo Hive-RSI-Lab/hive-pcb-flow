@@ -115,12 +115,14 @@ DEFAULT_LADDER = [
 # ("...score of 997.76."), which `[\d.]+` swallows -> float("997.76.") ValueError.
 # The bug fired ONLY on success, because the suffix otherwise terminated the match
 # at the space. Found on bb-buck P6 (route probe, completion 1.00).
+# With clearance violations the suffix is "(N unrouted and M violations)";
+# missing that form reported 250 unrouted as completion 1.0.
 _PASS_RE = re.compile(
-    r"Auto-router pass #(\d+).*?score of (\d+(?:\.\d+)?)(?: \((\d+) unrouted\))?")
+    r"Auto-router pass #(\d+).*?score of (\d+(?:\.\d+)?)(?: \((\d+) unrouted(?: and \d+ violations?)?\))?")
 _SESSION_RE = re.compile(
     r"Auto-router session completed( with timeout)?: started with (\d+) "
     r"unrouted nets"
-    r".*?final score: (\d+(?:\.\d+)?)(?: \((\d+) unrouted\))?")
+    r".*?final score: (\d+(?:\.\d+)?)(?: \((\d+) unrouted(?: and \d+ violations?)?\))?")
 
 
 WORK_MARKER = ".aiee_route_work"

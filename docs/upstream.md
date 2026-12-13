@@ -184,6 +184,12 @@ What moved where:
   bridge), two months before
   #1008 was found on the pinned 0.19.0. Before writing a KRT patch or an
   "offer upstream" line, check KRT's issues and releases first (#1545).
+  The same move opened normally closed solder jumpers (`*_Jumper_NC`),
+  whose net-less bridge touches its own pads but which declare no
+  `net_tie_pad_groups`: all six on ulx3s (DRC's shorting_items 6 to 0).
+  `krt_launch.held_footprints` now holds every footprint whose copper
+  graphic touches one of its own pads too; logos still move. KRT #908
+  covers this as well (a component's own copper), so nothing to offer.
 - KRT 0.19.0 keeps a track off an NPTH hole at max(`--clearance`, a flat
   `routing_defaults.NPTH_TO_TRACK_CLEARANCE` = 0.20) and never reads the
   board's `min_hole_clearance`. On a 0.25 board the finish laid tracks
