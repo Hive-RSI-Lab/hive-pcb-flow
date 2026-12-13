@@ -387,7 +387,8 @@ def test_joins_verify_all():
 
 def test_every_row_names_its_source():
     kb = check_usb_phy.load_kb()
-    for row in kb["phys"] + kb["cc_sinks"] + kb["chokes"]:
+    for row in (kb["phys"] + kb["cc_sinks"] + kb["chokes"]
+                + kb["pd_sink_switches"]):
         assert row.get("source"), row["name"]
     for row in kb["chokes"]:
         pads = [p for w in row["windings"] for p in w]
@@ -403,3 +404,78 @@ def test_usb3320_ulpi_phy_is_known(tmp_path):
     p = _run(tmp_path, *_micro("USB3320C-EZK", ("18", "DP_18"),
                                ("19", "DM_19"), pullup=("R3", "1k5")))
     assert "usb_phy_unknown" not in _kinds(p) and _kinds(p)
+
+
+def _pd_sink(switched=False, en_open=True, loads=("U5",)):
+    """#1570: a 30 W amp on a USB-C PD input. U4 STUSB4500 senses VBUS on
+    VBUS_VS_DISCH; VBUS_EN_SNK either drives Q1 (a PMOS from VBUS to
+    VBUS_SW) or is left open; U5 TPA3116D2 and U6 a buck sit on whichever
+    net `switched` picks."""
+    comps, nets = _typec()
+    del comps["U8"], nets["/USB_DP"], nets["/USB_DM"]
+    comps.update({"U4": "STUSB4500QTR", "D1": "SMBJ24A",
+                  "U5": "TPA3116D2", "U6": "TPS54331"})
+    # VDD on VBUS, VBUS_VS_DISCH behind ST's 1 k discharge resistor
+    comps["R40"] = "1k"
+    nets["VBUS"] += [("U4", "24", "VDD"), ("R40", "1", ""), ("D1", "1", "K")]
+    nets["/PD_VS"] = [("R40", "2", ""), ("U4", "18", "VBUS_VS_DISCH")]
+    loadnet = "VBUS"
+    if switched:
+        comps["Q1"] = "AO3401A"
+        comps["R30"] = "100k"
+        nets["VBUS"] += [("Q1", "2", "S"), ("R30", "1", "")]
+        nets["VBUS_SW"] = [("Q1", "3", "D")]
+        loadnet = "VBUS_SW"
+    if en_open:
+        nets["unconnected-(U4-VBUS_EN_SNK-Pad16)"] = [
+            ("U4", "16", "VBUS_EN_SNK")]
+    else:
+        nets["/EN_SNK"] = [("U4", "16", "VBUS_EN_SNK")]
+        if switched:
+            nets["/EN_SNK"] += [("Q1", "1", "G"), ("R30", "2", "")]
+        else:   # read by an MCU instead
+            comps["U9"] = "ESP32-S3-WROOM-1"
+            nets["/EN_SNK"].append(("U9", "5", "IO5"))
+    for ref, pin in (("U5", "PVCC"), ("U6", "VIN")):
+        if ref in loads:
+            nets[loadnet].append((ref, "1", pin))
+        else:
+            del comps[ref]
+    return comps, nets
+
+
+def test_pd_sink_enable_open_with_amp_on_raw_vbus_warns(tmp_path):
+    """#1570's measure: U4 VBUS_EN_SNK unconnected, the TPA3116D2 (and a
+    buck) straight on VBUS."""
+    p = _run(tmp_path, *_pd_sink(loads=("U5", "U6")))
+    assert _kinds(p) == ["usb_pd_sink_switch_unused"]
+    v = p["violations"][0]
+    assert v["pin"] == "VBUS_EN_SNK"
+    assert v["refs"] == ["U4", "U5", "U6"]   # the TVS D1 is no load
+    assert "TPA3116D2" in v["msg"] and "20 V 1.0 A" in v["bringup"]
+    f = p["checked"][0]["pd_switches"][0]
+    assert f["enable_open"] and f["raw_vbus_loads"] == ["U5", "U6"]
+
+
+def test_pd_sink_enable_driving_a_pmos_passes(tmp_path):
+    p = _run(tmp_path, *_pd_sink(switched=True, en_open=False))
+    assert _kinds(p) == []
+    f = p["checked"][0]["pd_switches"][0]
+    assert f["raw_vbus_loads"] == [] and f["enable_drives"] == ["Q1", "R30"]
+
+
+def test_pd_sink_enable_open_with_nothing_on_raw_vbus_passes(tmp_path):
+    """The loads already sit behind a switch something else drives."""
+    assert _kinds(_run(tmp_path, *_pd_sink(switched=True))) == []
+
+
+def test_pd_sink_enable_wired_but_loads_on_raw_vbus_passes(tmp_path):
+    """VBUS_EN_SNK to an MCU or a POWER_OK-style flag is a design choice
+    this rule doesn't judge; only the open pin is the miss."""
+    assert _kinds(_run(tmp_path, *_pd_sink(en_open=False))) == []
+    # a pin that goes to a net of its own, touching nothing else, is open
+    comps, nets = _pd_sink(en_open=False)
+    del comps["U9"]
+    nets["/EN_SNK"] = [("U4", "16", "VBUS_EN_SNK")]
+    assert _kinds(_run(tmp_path, comps, nets)) == \
+        ["usb_pd_sink_switch_unused"]

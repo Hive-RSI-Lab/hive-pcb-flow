@@ -64,6 +64,14 @@ Findings:
                          (attaches, but can't read the source's current)
   usb_cc_unknown         warning: an IC on CC the file doesn't know, so its
                          internal Rd can't be counted
+  usb_pd_sink_switch_unused  warning: a PD sink controller's power-path
+                         enable output (usb_phys.yaml pd_sink_switches:
+                         STUSB4500 VBUS_EN_SNK) is unconnected while an IC
+                         sits on the raw VBUS (the controller's VDD and
+                         sense pins), so that IC gets whatever is negotiated
+                         from attach, unguarded by the controller's VBUS
+                         checks, with nothing limiting inrush (#1570). The row's
+                         factory-default request rides along as bringup.
 
 The netlist is the board's own `<board>.net` beside the .kicad_pcb, or
 --netlist. A board with no netlist, or no connector with USB-named pins,
@@ -124,6 +132,8 @@ def load_kb(path: Path = KB_YAML) -> dict:
             row["_pins"] = re.compile(row["pins"], re.I) \
                 if row.get("pins") else None
     for row in doc.get("chokes") or []:
+        row["_match"] = re.compile(row["match"], re.I)
+    for row in doc.get("pd_sink_switches") or []:
         row["_match"] = re.compile(row["match"], re.I)
     doc["_not_phy"] = re.compile(doc.get("not_phy") or "$^", re.I)
     return doc
@@ -609,6 +619,61 @@ def check_cc(board, bg, kb, cref, c) -> tuple[list, list]:
     return viols, facts
 
 
+def _pins_named(board, ref, name) -> list:
+    return [p for p, m in board.pins.get(ref, {}).items()
+            if m["name"].upper() == name.upper()]
+
+
+def check_pd_switch(board, bg, kb) -> tuple[list, list]:
+    """A PD sink's power-path enable output left open while ICs sit on the
+    raw VBUS it senses (#1570)."""
+    viols, facts = [], []
+    for ref in sorted(board.pins):
+        row = row_for(kb.get("pd_sink_switches"), board.value(ref))
+        if row is None or not is_ic(board, ref):
+            continue
+        en = _pins_named(board, ref, row["enable"])
+        names_ = row["sense"] if isinstance(row["sense"], list) \
+            else [row["sense"]]
+        sense = [p for n in names_ for p in _pins_named(board, ref, n)]
+        fact = {"ref": ref, "part": row["name"], "enable": row["enable"]}
+        groups = [g for g in dict.fromkeys(board.net(ref, p) for p in sense)
+                  if not board.unconnected(g)]
+        if not groups:
+            fact["not_judged"] = (f"{ref}: no {'/'.join(names_)} pin on a "
+                                  "net, so its raw VBUS isn't known")
+            facts.append(fact)
+            continue
+        fact["vbus"] = board.label(groups[0])
+        loads = sorted({r for g in groups for r, _ in board.nodes.get(g, [])
+                        if r != ref and is_ic(board, r)
+                        and not kb["_not_phy"].search(board.value(r))})
+        fact["raw_vbus_loads"] = loads
+        is_open = not en or all(_pin_open(board, ref, p) for p in en)
+        fact["enable_open"] = is_open
+        if not is_open:
+            g_en = board.net(ref, en[0])
+            fact["enable_drives"] = sorted({r for r, _ in board.nodes.get(
+                g_en, []) if r != ref})
+        facts.append(fact)
+        if not is_open or not loads:
+            continue
+        names = ", ".join(f"{r} {board.value(r)}" for r in loads)
+        viols.append(checklib.violation(
+            SCRIPT, "warning", pad_pos(bg, ref, en[0]) if en else None,
+            None, fact["vbus"], [ref] + loads,
+            f"{ref} {board.value(ref)}'s {row['enable']} (its power-path "
+            f"enable) is unconnected, and {names} sit on the raw VBUS "
+            f"({fact['vbus']}): they get VBUS from attach, 5 V and then "
+            "whatever is negotiated, the controller's VBUS checks switch "
+            "nothing off, and nothing limits inrush into their capacitors. "
+            f"Put them behind a switch {row['enable']} drives. "
+            f"Bring-up: {row.get('bringup', 'check the default request')}",
+            row["source"], kind="usb_pd_sink_switch_unused",
+            pin=row["enable"], bringup=row.get("bringup")))
+    return viols, facts
+
+
 def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     kb = load_kb() if kb is None else kb
     netlist = netlist or find_netlist(pcb)
@@ -629,9 +694,12 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             cc_facts += f
     v, data = check_data(board, bg, kb, conns)
     viols += v
+    v, pd_facts = check_pd_switch(board, bg, kb)
+    viols += v
     seen = {"netlist": str(netlist), "connectors": sorted(conns),
-            "phys": data, "cc": cc_facts}
-    left = [f["not_judged"] for f in data + cc_facts if f.get("not_judged")]
+            "phys": data, "cc": cc_facts, "pd_switches": pd_facts}
+    left = [f["not_judged"] for f in data + cc_facts + pd_facts
+            if f.get("not_judged")]
     if left:
         seen["not_judged"] = sorted(set(left))
     if not conns:

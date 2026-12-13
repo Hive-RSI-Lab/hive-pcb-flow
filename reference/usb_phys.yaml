@@ -238,3 +238,33 @@ cc_sinks:
       required by the USBPD spec ... EZ-PD BCR has a dead battery RD resistor
       bonded to both the CC pins", so CC1/CC2 go to the receptacle with
       nothing to GND (row added 2026-11-13).
+
+# PD sink controllers with a power-path enable output. A sink negotiates
+# above 5 V on its own; whatever sits on the receptacle's VBUS sees that
+# voltage from attach, before the contract, with nothing limiting inrush.
+# enable: the output pin's name; sense: the pins that sit on the receptacle's
+# VBUS (the raw net; a pin behind a series discharge resistor still counts
+# through the others). check_usb_phy warns (usb_pd_sink_switch_unused) when
+# the enable output is unconnected while an IC sits on the raw VBUS.
+# bringup: the factory NVM/default request, a bring-up item.
+pd_sink_switches:
+  - name: ST STUSB4500
+    match: '^STUSB4500'
+    enable: VBUS_EN_SNK
+    sense: [VDD, VBUS_VS_DISCH]
+    bringup: >-
+      the factory NVM asks for 5 V 1.5 A, 15 V 1.5 A or 20 V 1.0 A, and
+      VBUS_EN_SNK closes at any voltage (POWER_ONLY_ABOVE_5V = 0); program
+      the PDOs and that bit for the board's own need
+    source: >-
+      ST STUSB4500 datasheet DS12499 Rev 8 (November 2022). Table 2, pin 16:
+      VBUS_EN_SNK "VBUS sink power path enable, active low open drain", to
+      a power switch; pin 18 VBUS_VS_DISCH "VBUS voltage monitoring and
+      discharge path", from the receptacle's VBUS; pin 24 VDD "Power supply
+      from USB power line", from VBUS, receptacle side. Section 2.2.10: it
+      "allows a PMOS transistor to be directly driven to enable the VBUS
+      power path", and POWER_ONLY_ABOVE_5V = 1 enables it only on a PDO2
+      or PDO3 contract. Section 6.1.1: "If VBUS voltage meets the expected
+      conditions, the STUSB4500 closes the switch to power the
+      application". Table 16 defaults: 3 PDOs, PDO1 1.5 A, PDO2 15 V
+      1.5 A, PDO3 20 V 1.0 A (issue #1570).
