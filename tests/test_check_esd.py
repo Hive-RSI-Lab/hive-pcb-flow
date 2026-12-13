@@ -302,6 +302,33 @@ def test_corridor_victim_limits_and_partners(tmp_path):
     assert nb and nb[0]["judged"] is False and "power" in nb[0]["why_not"]
 
 
+
+def test_cc_line_with_no_ic_is_listed_not_judged(tmp_path):
+    """#1581 item 2: a CC line beside the USB stretch that reaches only the
+    connector and its 5.1k pull-down (across a series 0R onto CC_R) has no
+    IC pin to hurt: listed, not judged. Planted fault: the same line on to
+    a PD controller's pin is judged and flagged."""
+    body = _usb_stretch(None)
+    body += (_fp("J2", "USB-C", "5 30", [("1", 0, 0, "CC2")])
+             + _fp("R7", "0R", "20 30", [("1", 0, 0, "CC2"),
+                                         ("2", 2, 0, "CC_R")])
+             + _fp("R5", "5.1k", "30 30", [("1", 0, 0, "CC_R"),
+                                           ("2", 0, 2, "GND")])
+             + _seg(8, 10.4, 26, 10.4, net="CC2"))
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert "esd_corridor_coupled" not in kinds, payload["violations"]
+    nb = payload["checked"][0]["lines"][0]["corridor"]["neighbours"]
+    assert nb and nb[0]["net"] == "CC2" and nb[0]["judged"] is False
+    assert nb[0]["why_not"] == "reaches no IC pin"
+    body += _fp("U5", "FUSB302", "40 30", [("1", 0, 0, "CC_R"),
+                                           ("2", 0, 2, "SDA")])
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert "esd_corridor_coupled" in kinds, kinds
+    v = next(v for v in payload["violations"]
+             if v["kind"] == "esd_corridor_coupled")
+    assert v["victim"] == "CC2"
+
+
 CORE = REPO / "pinned" / "core" / "kicad" / "core.kicad_pcb"
 
 
@@ -999,7 +1026,7 @@ PINNED_ESD = {
 
 
 def test_pinned_boards_keep_every_real_esd_hit():
-    """#1496 bar: all 33 hits triaged real stay found, and what is left
+    """#1496 bar: all 32 hits triaged real stay found, and what is left
     beyond them is the known false ones with a stated reason."""
     real, false, got = set(), set(), set()
     for board, rel in PINNED_ESD.items():
@@ -1016,7 +1043,7 @@ def test_pinned_boards_keep_every_real_esd_hit():
             pcb, json.loads(cons.read_text()) if cons.is_file() else None,
             cdir / "parts" if (cdir / "parts").is_dir() else None)
         got |= {(board, v["kind"], v["net"], tuple(v["refs"])) for v in viols}
-    assert len(real) == 33
+    assert len(real) == 32
     assert real <= got, sorted(real - got)
     assert got - real <= false, sorted(got - real - false)
 
