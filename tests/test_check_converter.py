@@ -195,6 +195,9 @@ def test_cli_exit_codes(tmp_path_factory, tmp_path):
                     "--out", str(out)]) == 1
     rep = json.loads(out.read_text())
     assert rep["converters"][0]["inductor"] == "L1"
+    # #1581 item 3: the layout is not judged, and the report says so
+    assert rep["converters"][0]["layout"] == "not judged"
+    assert rep["layout"].startswith("layout not judged (switch-node copper")
     c.write_text(json.dumps(_cons(inductor_isat_a=3.5, vin_max_v=5.5)))
     assert cv.main(["--pcb", str(bg.path), "--constraints", str(c),
                     "--out", str(out)]) == 0

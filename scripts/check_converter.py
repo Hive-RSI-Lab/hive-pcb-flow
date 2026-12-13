@@ -97,6 +97,11 @@ converter_limits.yaml or converter_fsw.yaml not `verified: true` sends its
 findings to not_judged, and so does an inductor_ratings.yaml row not
 `verified: true` for the findings that use its Isat.
 
+Layout is not judged (#1581 item 3): the switch node's copper area and the
+hot loop's length from the input cap to the switch pins are not measured,
+so a converter that passes here passed on its parts alone. Each record says
+layout "not judged", and the report's layout fact says what was left out.
+
 CLI: --pcb board.kicad_pcb [--constraints c.json] [--table limits.yaml]
      [--out report.json]; exit 0 pass / 1 violations / 2 error (SPEC 6).
 """
@@ -548,6 +553,10 @@ def _fmt(a: float) -> str:
     return f"{a:.3g} A"
 
 
+LAYOUT_NOT_JUDGED = ("layout not judged (switch-node copper area, hot loop "
+                     "from the input cap to the switch pins)")
+
+
 def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
           inductors: list[dict] | None = None):
     """(violations, records, not_judged) over every converter on the board.
@@ -590,7 +599,8 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
                "L_h": henries, "fsw_hz": fsw,
                "fsw_source": rd["fsw_source"], "duty": checklib.rnd(duty, 4),
                "ripple_a": checklib.rnd(ripple, 4),
-               "limits_row": row["mpn"] if row else None}
+               "limits_row": row["mpn"] if row else None,
+               "layout": "not judged"}
         for side, bs in (("vin", vb), ("vout", ob)):
             if bs["source"] != DECLARED:
                 rec[f"{side}_inferred"] = {k: v for k, v in bs.items()
@@ -813,6 +823,8 @@ def run(argv=None):
     return checklib.report(
         SCRIPT, pcb, viols, checked=[{"converters": len(records)}],
         converters=records,
+        **({"layout": f"{LAYOUT_NOT_JUDGED}: a pass judges the parts only"}
+           if records else {}),
         nothing_to_judge=None if records or not_judged else
         "no inductor on a switch node driven by one switcher IC",
         not_judged=not_judged), args.out
