@@ -11,7 +11,7 @@ eng/calcs/            deterministic calcs, dict in, dict out, each with @calc(na
   _registry.py        calc(), run(), run_json(), describe(), names()
   power.py            buck boost comp_type2 fb uvlo softstart inrush rail_input ldo holdup battery bootstrap
   analog.py           divider rc antialias shunt led_r ntc bjt_switch opamp gate_drive
-  protect.py          fuse tvs thermal
+  protect.py          fuse tvs hotplug thermal
   digital.py          i2c crystal
   mech.py             cantilever bolt_preload (the non-PCB proof)
 eng/ledger.py         the design ledger (eng-ledger/1): load, check, fill; calc and sim entries

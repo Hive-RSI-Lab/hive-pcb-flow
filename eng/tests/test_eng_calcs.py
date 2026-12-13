@@ -215,6 +215,27 @@ def test_tvs_headrooms():
     assert r["breakdown_headroom_v"] == approx(1.15)
 
 
+def test_hotplug_rings_a_ceramic_input():
+    # 5 V onto 10 uF through 0.6 uH, 0.1 ohm: zeta = 0.05 sqrt(10/0.6)
+    # = 0.2041, overshoot exp(-pi 0.2041 / sqrt(1 - 0.0417)) = 0.5193,
+    # peak 7.60 V against a 6.5 V-abs pin; zeta 0.5 needs 2 0.5 0.2449 - 0.1
+    r = calcs.run("hotplug", dict(v=5.0, c=10e-6, v_abs_max=6.5))
+    assert r["zeta"] == approx(0.2041, rel=1e-3)
+    assert r["v_peak_v"] == approx(7.597, rel=1e-3)
+    assert r["headroom_v"] == approx(-1.097, rel=1e-2)
+    assert r["f_ring_hz"] == approx(65.0e3, rel=1e-2)
+    assert r["r_damp_ohm"] == approx(0.1449, rel=1e-3)
+
+
+def test_hotplug_overdamped_has_no_overshoot():
+    # an electrolytic's 1 ohm ESR: zeta = 0.55 sqrt(100/0.6) = 7.1
+    r = calcs.run("hotplug", dict(v=20.0, c=100e-6, esr=1.0, v_abs_max=24))
+    assert r["zeta"] > 1
+    assert r["v_peak_v"] == approx(20.0)
+    assert r["headroom_v"] == approx(4.0)
+    assert r["r_damp_ohm"] == 0.0
+
+
 def test_bolt_preload():
     # F = T / (K d): 1 N m on an M3 at K = 0.2 is 1667 N
     r = calcs.run("bolt_preload", dict(torque=1.0, d=3e-3, k=0.2, f_need=1e3))

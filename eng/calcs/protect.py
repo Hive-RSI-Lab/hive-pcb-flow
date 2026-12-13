@@ -1,8 +1,11 @@
-"""Protection and thermal calcs: fuses, PPTCs, TVS, junction temperature.
+"""Protection and thermal calcs: fuses, PPTCs, TVS, hot plug, junction
+temperature.
 
 The rerating tables are re-exported by scripts/lib/engcalc.py.
 """
 from __future__ import annotations
+
+import math
 
 from eng.calcs._registry import calc
 
@@ -68,6 +71,45 @@ def tvs(vwm, v_rail_max, vc=None, v_abs_max=None, vbr_min=None):
         out["clamp_headroom_v"] = v_abs_max - vc
     if vbr_min is not None:
         out["breakdown_headroom_v"] = vbr_min - v_rail_max
+    return out
+
+
+# Hot plug: 1 m of USB-C (scripts/lib/pdsource.py, the cable sim_inrush
+# drives); a live source steps the input ceramic through it at once.
+HOTPLUG_CABLE_L = 0.6e-6
+HOTPLUG_CABLE_R = 0.1
+
+
+@calc("hotplug", parent="step response of a series RLC circuit",
+      source="Linear Technology AN88 (ceramic input capacitors can cause "
+      "overvoltage transients)")
+def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
+            v_abs_max=None, zeta_target=0.5):
+    """A cable plugged into a live source steps the input ceramic through
+    the cable's L and R: zeta = (R/2) sqrt(C/L) with R = cable + ESR; below
+    1 the input rings to v (1 + exp(-pi zeta / sqrt(1 - zeta^2))), up to
+    twice the source voltage. c is the ceramic's DC-bias value at v.
+    headroom_v >= 0 against the pin's abs-max is a pass; r_damp_ohm is the
+    series resistance (an electrolytic's ESR or a resistor in series with a
+    bulk capacitor) that would bring zeta to zeta_target."""
+    if v is None or v <= 0 or c is None or c <= 0 or l is None or l <= 0:
+        raise ValueError("v, c and l must be positive")
+    if r < 0 or esr < 0:
+        raise ValueError("r and esr must not be negative")
+    rt = r + esr
+    zeta = rt / 2 * math.sqrt(c / l)
+    w0 = 1 / math.sqrt(l * c)
+    if zeta < 1:
+        overshoot = math.exp(-math.pi * zeta / math.sqrt(1 - zeta * zeta))
+        t_peak = math.pi / (w0 * math.sqrt(1 - zeta * zeta))
+    else:
+        overshoot, t_peak = 0.0, 0.0
+    out = {"zeta": zeta, "v_peak_v": v * (1 + overshoot),
+           "overshoot": overshoot, "f_ring_hz": w0 / (2 * math.pi),
+           "t_peak_s": t_peak,
+           "r_damp_ohm": max(0.0, 2 * zeta_target * math.sqrt(l / c) - rt)}
+    if v_abs_max is not None:
+        out["headroom_v"] = v_abs_max - out["v_peak_v"]
     return out
 
 
