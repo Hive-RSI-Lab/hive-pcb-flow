@@ -255,6 +255,12 @@ What moved where:
   as every part's first step, and warn off scraping LCSC, JLC or EasyEDA
   pages, which return empty shells or 403 from a sandbox (#1566,
   `tests/test_docs_parts.py`).
+- `scripts/rules_gen.py` writes one `A.hasNetclass` clearance rule per net
+  class wider than Default, right after the fab floor: KiCad lets the
+  unconditioned `aiee_clearance_floor` win over every class clearance, so
+  a 0.2 mm class was graded at 0.127. It reads the classes `--pro` writes,
+  else the `.kicad_pro` beside the board, and lists zones whose own
+  clearance a rule still overrides (#1563, `tests/test_rules_gen_board.py`).
 - `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
   workspace has no `reports/first-spin/` review yet. The schematic and
   board reviewers' `reports/review-*.json`, if there, are still classed and
