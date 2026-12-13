@@ -101,6 +101,10 @@ authoritative datasheet links (lib/distributors.py). Exits 2 naming the exact mi
 vars (HWDE_DIGIKEY_CLIENT_ID + HWDE_DIGIKEY_CLIENT_SECRET, HWDE_MOUSER_API_KEY) until the
 owner registers keys. A key under its bare name (DIGIKEY_CLIENT_ID, ...) as an env var or
 a file in `$HWDE_SECRETS_DIR` (default `~/.config/h2/secrets`, the key box) counts too.
+The DigiKey token call and keyword search were checked live once (2026-11-28); a raw
+keyword-search reply holds its parts one level down, under `Products` (or `ExactMatches`),
+so read it through `distributors.digikey_hits()` (what `research.py parts` and
+`distributor_bom.py` use) rather than by hand.
 
 ## Bench hook (research quality)
 
