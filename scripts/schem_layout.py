@@ -3385,12 +3385,40 @@ LOOP_BEND = 4            # cells a turn costs a run of wire: fewer, longer legs
 LOOP_MAX = 300           # a run costing more (cells, turns, crossings) stays a label
 LOOP_PAD = 0.4           # mm a run keeps from a body, a pin's text, a name
 LOOP_CROSS = 12          # cells a square crossing of another wire costs
+LOOP_STEPS = 60          # runs drawn on one sheet at most
+LOOP_ROOM = 16           # cells a run may stray past its two ends' box
 
 
 def _wired_parts(sheet: Sheet) -> tuple[dict, dict]:
     """The wire-joined pieces of a drawn sheet, labels left out: cell -> piece
     id for every cell a wire runs through or a pin ends on, and piece id ->
     the local label names on it."""
+    d = _Drawn(sheet)
+    return _parts(d.wires, d.joints, [p[0] for p in d.pins], d.labels)
+
+
+class _Drawn:
+    """What _wire_label_loops reads off a drawn sheet, kept up to date as runs
+    go in rather than parsed again for each: its text, its wires (point
+    lists), junctions and local labels ((name, at)) in mm, and its pins as
+    (cell, symbol index, pins the symbol shows, is a power symbol)."""
+
+    def __init__(self, sheet: "Sheet"):
+        self.text = sheet.text
+        self.wires = [list(w) for w in sheet.wires]
+        self.joints = [tuple(sr._nums(sr._kid(j, "at"))[:2])
+                       for j in sr._kids(sheet.root, "junction")]
+        self.labels = [(str(sr._tok(lb[1])), tuple(sr._nums(sr._kid(lb, "at"))[:2]))
+                       for lb in sr._kids(sheet.root, "label")]
+        self.pins = []
+        for i, s in enumerate(sheet.syms):
+            vis = s.visible_pins()
+            for q in vis:
+                self.pins.append((cell(s.pin_page(q)), i, len(vis), s.is_power))
+
+
+def _parts(wires: list, joints: list, pins: list, labels: list) -> tuple[dict, dict]:
+    """_wired_parts on _Drawn's lists; PINS are cells."""
     parent: dict = {}
 
     def find(a):
@@ -3401,37 +3429,36 @@ def _wired_parts(sheet: Sheet) -> tuple[dict, dict]:
         return a
 
     segs = []
-    for pts in sheet.wires:
+    for pts in wires:
         for a, b in zip(pts, pts[1:]):
             segs.append((cell(a), cell(b)))
     cells = {}
+    on = defaultdict(list)       # cell -> an end of every wire through it
     for a, b in segs:
         for c in _run_cells(a, b):
             cells[c] = True
+            on[c].append(a)
         parent[find(a)] = find(b)
 
     def join_at(c):
-        for a, b in segs:
-            if c in _run_cells(a, b):
-                parent[find(c)] = find(a)
+        for a in on.get(c, ()):
+            parent[find(c)] = find(a)
 
     for a, b in segs:
         join_at(a)
         join_at(b)
-    for j in sr._kids(sheet.root, "junction"):
-        join_at(cell(sr._nums(sr._kid(j, "at"))))
-    for s in sheet.syms:
-        for p in s.visible_pins():
-            c = cell(s.pin_page(p))
-            cells[c] = True
-            join_at(c)
-            find(c)
+    for j in joints:
+        join_at(cell(j))
+    for c in pins:
+        cells[c] = True
+        join_at(c)
+        find(c)
     piece = {c: find(c) for c in cells}
     names = defaultdict(set)
-    for lb in sr._kids(sheet.root, "label"):
-        c = cell(sr._nums(sr._kid(lb, "at")))
+    for n, at in labels:
+        c = cell(at)
         if c in piece:
-            names[piece[c]].add(str(sr._tok(lb[1])))
+            names[piece[c]].add(n)
     return piece, names
 
 
@@ -3453,41 +3480,80 @@ def _cells_of(bounds, pad: float = LOOP_PAD) -> set:
     return {(x, y) for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)}
 
 
-def _loop_blocked(path: Path, name: str) -> tuple[set, dict]:
-    """Cells a new run may not pass through: every body with its pin text,
-    every printed field and name, junction and no-connect, padded. The
-    run's own labels don't block it (a run may leave a pin's stub straight
-    through its name; that label then goes, the wire saying it instead):
-    returned apart, anchor cell -> the cells its text covers."""
+def _loop_words(path: Path) -> list:
+    """The words of a sheet as KiCad prints them: a field's angle on a
+    turned symbol is KiCad's to resolve, and schem_lint counts what's
+    printed. A wire adds none, so one export serves a sheet's every run."""
     import schem_lint as lint     # it imports this module: here, not at the top
 
-    rs = sr.Sheet(path)
-    boxes = [g.bounds for k, g, n in rs.statics if k in ("junction", "no_connect")]
-    for sym in rs.symbols:
-        ob = rs.body_obstacle(sym)
-        if ob is not None and not ob.is_empty:
-            boxes.append(ob.bounds)
-    # the words as KiCad prints them: a field's angle on a turned symbol is
-    # KiCad's to resolve, and schem_lint counts what's printed
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "s.pdf"
         subprocess.run([_cli(), "sch", "export", "pdf", "-o", str(pdf), str(path)],
                        capture_output=True, text=True, check=True, timeout=300)
-        ws = lint.words(pdf)
-    anchors = [sr._nums(sr._kid(lb, "at")) for lb in sr._kids(rs.root, "label")
-               if str(sr._tok(lb[1])) == name]
-    own = {cell(a): set() for a in anchors}
-    for w in ws:
-        g = sr.box(*w[:4])
-        near_ = [a for a in anchors if g.distance(sr.Point(a[0], a[1])) < 2.0]
-        if w[4] == name and near_:
-            a = min(near_, key=lambda a: g.distance(sr.Point(a[0], a[1])))
-            own[cell(a)] |= _cells_of(w[:4], 0.2)
-        else:
-            boxes.append(w[:4])
+        return lint.words(pdf)
+
+
+def _loop_fixed(path: Path) -> set:
+    """The cells every body with its pin text and every no-connect covers,
+    padded: what no added wire moves, so worked out once a sheet."""
+    rs = sr.Sheet(path)
+    boxes = [g.bounds for k, g, n in rs.statics if k == "no_connect"]
+    for sym in rs.symbols:
+        ob = rs.body_obstacle(sym)
+        if ob is not None and not ob.is_empty:
+            boxes.append(ob.bounds)
     out = set()
     for b in boxes:
         out |= _cells_of(b)
+    return out
+
+
+def _loop_blocked(path: Path, name: str, ws: list | None = None,
+                  drawn: "_Drawn | None" = None, fixed: set | None = None,
+                  memo: dict | None = None) -> tuple[set, dict]:
+    """Cells a new run may not pass through: every body with its pin text
+    and no-connect (FIXED, _loop_fixed's), every printed field and name
+    (WS, _loop_words'), every junction, padded. The run's own labels don't
+    block it (a run may leave a pin's stub straight through its name; that
+    label then goes, the wire saying it instead): returned apart, anchor
+    cell -> the cells its text covers. DRAWN is PATH read, if it is; MEMO,
+    a dict kept across calls on one WS, holds what doesn't hang on NAME."""
+    if drawn is None:
+        drawn = _Drawn(Sheet(path))
+    if fixed is None:
+        fixed = _loop_fixed(path)
+    if ws is None:
+        ws = _loop_words(path)
+    if memo is None or memo.get("ws") is not ws or memo.get("fixed") is not fixed:
+        cover: dict = defaultdict(int)
+        cells = []
+        for w in ws:
+            cs = _cells_of(w[:4])
+            cells.append(cs)
+            for c in cs:
+                cover[c] += 1
+        base = set(fixed)
+        base.update(cover)
+        if memo is None:
+            memo = {}
+        memo.update(ws=ws, fixed=fixed, cells=cells, cover=cover, base=base)
+    cells, cover, base = memo["cells"], memo["cover"], memo["base"]
+    anchors = [at for n, at in drawn.labels if n == name]
+    own = {cell(a): set() for a in anchors}
+    mine: dict = defaultdict(int)
+    for i, w in enumerate(ws):
+        if w[4] != name or not anchors:
+            continue
+        g = sr.box(*w[:4])
+        near_ = [a for a in anchors if g.distance(sr.Point(a[0], a[1])) < 2.0]
+        if near_:
+            a = min(near_, key=lambda a: g.distance(sr.Point(a[0], a[1])))
+            own[cell(a)] |= _cells_of(w[:4], 0.2)
+            for c in cells[i]:
+                mine[c] += 1
+    out = base - {c for c, k in mine.items() if k == cover[c] and c not in fixed}
+    for x, y in drawn.joints:
+        out |= _cells_of((x - 0.5, y - 0.5, x + 0.5, y + 0.5))
     return out, own
 
 
@@ -3497,17 +3563,27 @@ def _loop_route(src: set, dst: set, wires: dict, stops: set, near: dict,
     or beside a wire of another piece; it may cross one square on, straight
     through, where that wire has neither end nor bend and no pin sits
     (LOOP_CROSS a crossing); never through what is blocked; turns cost
-    LOOP_BEND. None when there's none under LOOP_MAX."""
+    LOOP_BEND. None when there's none under LOOP_MAX. Searched A*-wise, by
+    the cells left to DST's box: a run that can't be had is given up once
+    every way costs past LOOP_MAX, not after the whole sheet."""
     steps = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    if not dst:
+        return None
+    dx0, dx1 = min(c[0] for c in dst), max(c[0] for c in dst)
+    dy0, dy1 = min(c[1] for c in dst), max(c[1] for c in dst)
+
+    def left(c):
+        return max(dx0 - c[0], 0, c[0] - dx1) + max(dy0 - c[1], 0, c[1] - dy1)
+
     heap, best, back = [], {}, {}
     for c in src:
         for d in steps:
-            heapq.heappush(heap, (0, c, d))
+            heapq.heappush(heap, (left(c), 0, c, d))
             best[(c, d)] = 0
             back[(c, d)] = None
     while heap:
-        cost, c, d = heapq.heappop(heap)
-        if cost > best.get((c, d), 1e9) or cost > LOOP_MAX:
+        _f, cost, c, d = heapq.heappop(heap)
+        if cost > best.get((c, d), 1e9) or _f > LOOP_MAX:
             continue
         if c in dst and back[(c, d)] is not None:
             out, k = [], (c, d)
@@ -3534,16 +3610,15 @@ def _loop_route(src: set, dst: set, wires: dict, stops: set, near: dict,
                 if any(o == along for p_, o in near.get(n, ()) if p_ not in ok_near):
                     continue
             nc = cost + 1 + extra + (LOOP_BEND if nd != d and back[(c, d)] is not None else 0)
-            if nc < best.get((n, nd), 1e9):
+            if nc < best.get((n, nd), 1e9) and nc + left(n) <= LOOP_MAX:
                 best[(n, nd)] = nc
                 back[(n, nd)] = (c, d)
-                heapq.heappush(heap, (nc, n, nd))
+                heapq.heappush(heap, (nc + left(n), nc, n, nd))
     return None
 
 
-def _loop_forms(run: list, joined: set, ends: dict, stem: str) -> list[str]:
-    """Wire forms for one run of cells, a junction where it lands on a wire's
-    middle or on a point that already joins two things."""
+def _loop_legs(run: list) -> list:
+    """A run of cells as its straight legs, (from cell, to cell)."""
     legs, start = [], run[0]
     for i in range(1, len(run) - 1):
         a, b, c = run[i - 1], run[i], run[i + 1]
@@ -3551,16 +3626,27 @@ def _loop_forms(run: list, joined: set, ends: dict, stem: str) -> list[str]:
             legs.append((start, b))
             start = b
     legs.append((start, run[-1]))
+    return legs
+
+
+def _loop_joints(run: list, joined, ends: dict) -> list:
+    """The ends of a run that need a junction: on a wire's middle, or on a
+    point that already joins two things."""
+    return [c for c in (run[0], run[-1]) if c in joined and ends.get(c, 0) != 1]
+
+
+def _loop_forms(run: list, joined: set, ends: dict, stem: str) -> list[str]:
+    """Wire forms for one run of cells, a junction where it lands on a wire's
+    middle or on a point that already joins two things."""
     out = []
-    for a, b in legs:
+    for a, b in _loop_legs(run):
         pa, pb = pos(a), pos(b)
         out.append(f'(wire (pts (xy {fmt(pa[0])} {fmt(pa[1])}) (xy {fmt(pb[0])} {fmt(pb[1])})) '
                    f'(stroke (width 0) (type default)) (uuid "{_uuid(stem, "lw", a, b)}"))')
-    for c in (run[0], run[-1]):
-        if c in joined and ends.get(c, 0) != 1:
-            p = pos(c)
-            out.append(f'(junction (at {fmt(p[0])} {fmt(p[1])}) (diameter 0) '
-                       f'(color 0 0 0 0) (uuid "{_uuid(stem, "lj", c)}"))')
+    for c in _loop_joints(run, joined, ends):
+        p = pos(c)
+        out.append(f'(junction (at {fmt(p[0])} {fmt(p[1])}) (diameter 0) '
+                   f'(color 0 0 0 0) (uuid "{_uuid(stem, "lj", c)}"))')
     return out
 
 
@@ -3587,14 +3673,21 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
     only by a local label gets a wire between them where a clear run exists:
     electrometer's TIA drew U201's feedback R201/R202/C201 far left of it,
     tied on by the SUM1 and OUT1 labels alone. Each run goes round every
-    body, name and field, never crosses or runs beside another wire, and is
-    added one at a time: undone if the netlist moves or any schem_lint count
-    on the sheet rises. The labels stay. Rails and grounds are left to their
-    symbols. Returns the names wired."""
+    body, name and field and never crosses or runs beside another wire.
+    A label stays unless a run leaves through its own name; then it goes
+    and the wire says it, but the joined net always keeps one label the run
+    leaves clear (its name, and its tie to any third piece), or no run is
+    drawn. Rails and grounds are left to their symbols.
+
+    The runs are all drawn first, then the netlist and every schem_lint
+    count on the sheet are checked once (kicad-cli takes seconds a call,
+    and rf-plasma's ctrl sheet has dozens of runs). If the netlist moves or
+    a count rises, the longest run of steps that passes is found by halving,
+    the step after it is barred, and the drawing goes on from there. At
+    most LOOP_STEPS runs a sheet. Returns the names wired."""
     import schem_lint as lint     # it imports this module: here, not at the top
 
     cli = _cli()
-    done = []
     sheet = Sheet(path)
     piece, names = _wired_parts(sheet)
     by_name = defaultdict(set)
@@ -3604,14 +3697,63 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
                 by_name[n].add(p)
     todo = sorted(n for n, ps in by_name.items() if len(ps) >= 2)
     if not todo:
-        return done
-    was = lint.measure(path, cli)
-    for name in todo:
+        return []
+    ws = _loop_words(path)
+    barred: set = set()
+    was = None
+
+    def good() -> bool:
+        if diff_netlists(before, netlist(top)):
+            return False
+        now = lint.measure(path, cli)
+        return not any(now[k] > was[k] for k in now if isinstance(now[k], int))
+
+    steps: list = []          # (text before, name index, name, (src, hit), words before)
+    first = 0
+    for _round in range(LOOP_STEPS):
+        _draw_loops(path, todo, first, ws, barred, steps)
+        if not steps:
+            return []
+        if was is None:       # the sheet as it came: only once there are runs
+            drawn = path.read_text(encoding="utf-8")
+            path.write_text(steps[0][0], encoding="utf-8")
+            was = lint.measure(path, cli)
+            path.write_text(drawn, encoding="utf-8")
+        if good():
+            return [s[2] for s in steps]
+        # steps[:lo] pass, steps[:hi] don't
+        lo, hi = 0, len(steps)
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            path.write_text(steps[mid][0], encoding="utf-8")
+            if good():
+                lo = mid
+            else:
+                hi = mid
+        bad = steps[hi - 1]
+        path.write_text(bad[0], encoding="utf-8")
+        barred.add((bad[2], bad[3]))
+        first, ws = bad[1], bad[4]
+        del steps[hi - 1:]
+    # out of rounds: the sheet holds steps[:lo], which passed
+    return [s[2] for s in steps]
+
+
+def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
+                steps: list) -> None:
+    """_wire_label_loops' drawing, from name TODO[FIRST] on: each run is
+    logged in STEPS and the sheet written to PATH at the end; WS, the
+    printed words, loses each label a run takes over. A (name, (src, hit))
+    pair in BARRED is never drawn."""
+    fixed = _loop_fixed(path)
+    d = _Drawn(Sheet(path))
+    memo: dict = {}
+    pin_cells = [q[0] for q in d.pins]
+    for ni in range(first, len(todo)):
+        name = todo[ni]
         tried = set()
-        while True:
-            text = path.read_text(encoding="utf-8")
-            sheet = Sheet(path)
-            piece, names = _wired_parts(sheet)
+        while len(steps) < LOOP_STEPS:
+            piece, names = _parts(d.wires, d.joints, pin_cells, d.labels)
             mine = defaultdict(set)
             for c, p in piece.items():
                 if name in names.get(p, ()):
@@ -3620,14 +3762,11 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
                 break
             pins = defaultdict(int)
             ic_piece = set()
-            for s in sheet.syms:
-                vis = s.visible_pins()
-                for q2 in vis:
-                    c = cell(s.pin_page(q2))
-                    if c in piece:
-                        pins[piece[c]] += 1
-                        if len(vis) >= 3 and not s.is_power:
-                            ic_piece.add(piece[c])
+            for c, _i, shown, power in d.pins:
+                if c in piece:
+                    pins[piece[c]] += 1
+                    if shown >= 3 and not power:
+                        ic_piece.add(piece[c])
             # from a chip pin's piece (the op-amp's) outward, and only then:
             # a loop back to a chip (a feedback, a sense line) reads as a
             # wire; wiring every split name crosses the sheet with long runs
@@ -3636,36 +3775,38 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
             src_p = order[0]
             if src_p not in ic_piece:
                 break
-            others = [p for p in order[1:] if (src_p, p) not in tried]
+            others = [p for p in order[1:] if (src_p, p) not in tried
+                      and (name, (src_p, p)) not in barred]
             if not others:
                 break
             wires = defaultdict(set)
             stops = set()
-            for pts in sheet.wires:
+            for pts in d.wires:
                 for a, b in zip(pts, pts[1:]):
                     ca, cb = cell(a), cell(b)
                     o = "h" if ca[1] == cb[1] else "v" if ca[0] == cb[0] else "s"
                     for c in _run_cells(ca, cb):
                         wires[c].add(o)
                     stops.update((ca, cb))
-            for j in sr._kids(sheet.root, "junction"):
-                stops.add(cell(sr._nums(sr._kid(j, "at"))))
-            for s_ in sheet.syms:
-                for q2 in s_.visible_pins():
-                    stops.add(cell(s_.pin_page(q2)))
+            stops.update(cell(j) for j in d.joints)
+            stops.update(pin_cells)
             near = defaultdict(set)
             for c, os_ in wires.items():
-                for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                for dd in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     for o in os_:
-                        near[(c[0] + d[0], c[1] + d[1])].add((piece.get(c), o))
-            blocked, own = _loop_blocked(path, name)
+                        near[(c[0] + dd[0], c[1] + dd[1])].add((piece.get(c), o))
+            blocked, own = _loop_blocked(path, name, ws, d, fixed, memo)
             for c, cs in own.items():
                 if c not in piece or not (piece[c] == src_p or piece[c] in others):
                     blocked |= cs
-            xs = [c[0] for c in piece] or [0]
-            ys = [c[1] for c in piece] or [0]
-            box = (min(xs) - 4, min(ys) - 4, max(xs) + 4, max(ys) + 4)
             dst = set().union(*(mine[p] for p in others))
+            # a run strays at most LOOP_ROOM cells past its ends' box: past
+            # that it is a long way round, and a failed search stays small
+            ends_ = mine[src_p] | dst
+            xs = [c[0] for c in ends_]
+            ys = [c[1] for c in ends_]
+            box = (min(xs) - LOOP_ROOM, min(ys) - LOOP_ROOM,
+                   max(xs) + LOOP_ROOM, max(ys) + LOOP_ROOM)
             run = _loop_route(mine[src_p], dst, wires, stops - dst, near, blocked,
                               {src_p, *others}, box)
             if run is None:
@@ -3673,31 +3814,39 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
             hit = piece[run[-1]]
             tried.add((src_p, hit))
             ends = defaultdict(int)
-            for pts in sheet.wires:
+            for pts in d.wires:
                 for a in (pts[0], pts[-1]):
                     ends[cell(a)] += 1
-            for s in sheet.syms:
-                for q2 in s.visible_pins():
-                    ends[cell(s.pin_page(q2))] += 1
+            for c in pin_cells:
+                ends[c] += 1
+            text = d.text
             forms_ = _loop_forms(run, wires, ends, f"{path.name}/{name}")
             m = text.rfind("(sheet_instances")
             at = m if m >= 0 else text.rstrip().rfind(")")
             new = text[:at] + "\n\t".join(forms_) + "\n\t" + text[at:]
             ran = set(run)
-            for c, cs in own.items():
-                if (cs - {c}) & ran:
-                    new = _drop_label(new, name, pos(c))
-            path.write_text(new, encoding="utf-8")
-            if diff_netlists(before, netlist(top)):
-                path.write_text(text, encoding="utf-8")
+            drop = sorted(c for c, cs in own.items() if (cs - {c}) & ran)
+            # the joined pair keeps a label its run leaves clear: with none
+            # left its net is renamed and a third piece of the name is cut
+            # off from it (rf-plasma's M_C1_3); one the run lies along is a
+            # text_wire hit
+            if not any(piece.get(c) in (src_p, hit) for c in own if c not in drop):
                 continue
-            now = lint.measure(path, cli)
-            if any(now[k] > was[k] for k in now if isinstance(now[k], int)):
-                path.write_text(text, encoding="utf-8")
-                continue
-            was = now
-            done.append(name)
-    return done
+            gone = []
+            for c in drop:
+                new = _drop_label(new, name, pos(c))
+                gone.append(pos(c))
+            steps.append((text, ni, name, (src_p, hit), ws))
+            d.text = new
+            d.wires += [[pos(a), pos(b)] for a, b in _loop_legs(run)]
+            d.joints += [pos(c) for c in _loop_joints(run, wires, ends)]
+            if gone:
+                d.labels = [(n, at) for n, at in d.labels if not (n == name and any(
+                    abs(at[0] - g[0]) < 0.01 and abs(at[1] - g[1]) < 0.01 for g in gone))]
+                ws = [w for w in ws if not (w[4] == name and any(
+                    sr.box(*w[:4]).distance(sr.Point(g[0], g[1])) < 2.0 for g in gone))]
+    path.write_text(d.text, encoding="utf-8")
+
 
 REPACK_PAD = 2.54     # clear space kept round a moved group, mm
 

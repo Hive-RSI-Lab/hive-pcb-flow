@@ -1847,8 +1847,8 @@ def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypat
     real = sl.diff_netlists
 
     def fake(a, b):
-        # only this step's own check is told a net moved
-        if sys._getframe(1).f_code.co_name == step:
+        # only this step's own check (or one nested in it) is told a net moved
+        if sys._getframe(1).f_code.co_qualname.split(".")[0] == step:
             return ["a net moved"]
         return real(a, b)
 
