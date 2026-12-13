@@ -29,7 +29,10 @@ what the design states, first match wins:
      effective, as TPS7A20's "Effective output capacitance of 0.47 uF
      minimum") between the regulator's output pin and ground; the net that
      pin is on gets the row's `min`. Several regulators on one net: the
-     largest.
+     largest. A `bulk: true` row does the same for a supply pin's
+     reservoir (TPA3116D2 PVCC, 100 uF or greater, #1567): the charge a
+     ceramic standing in for it stores is its derated value, and an
+     electrolytic's is its nominal.
 A rail a regulator feeds (an LDO's OUT/VOUT/VO pin, or a switcher's
 inductor off its SW/LX/PH pin) with capacitors on it and no floor from any
 of these goes under `not_judged`: it is not a pass.
@@ -143,7 +146,8 @@ def regulator_floors(board: dict, parts: dict, reqs: list[dict]
                      ) -> dict[str, dict]:
     """{net: {min_c, source, refs}} from pin_requirements rows: a verified
     part's `effective: true` capacitor requirement from an output pin to
-    ground. A row without `effective` states a nominal part (the
+    ground, or its `bulk: true` one from a supply pin (a class-D amp's
+    PVCC reservoir, #1567). A row with neither states a nominal part (the
     pin_part_missing rule's business), never a derated floor."""
     out: dict[str, dict] = {}
     for c in sorted(board["comps"].values(), key=lambda c: c["ref"]):
@@ -158,7 +162,8 @@ def regulator_floors(board: dict, parts: dict, reqs: list[dict]
             aliases = {k.upper(): v.upper()
                        for k, v in (row.get("aliases") or {}).items()}
             for req in row.get("requires") or []:
-                if not req.get("effective") or req.get("min") is None or \
+                if not (req.get("effective") or req.get("bulk")) or \
+                        req.get("min") is None or \
                         "C" not in (req.get("kinds") or []) or \
                         not GND_PINS.match(str(req.get("to", "")).upper()):
                     continue

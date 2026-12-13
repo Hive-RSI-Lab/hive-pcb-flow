@@ -5680,7 +5680,8 @@ def audit(parsed: dict, constraints: dict,
                        f"together give {req['_sum'] * 1e6:.3g} uF, below "
                        f"its {float(req['min']) * 1e6:.3g} uF minimum"
                        + (" (nominal; mlcc_dcbias judges it derated)"
-                          if req.get("effective") else ""))
+                          if req.get("effective") or req.get("bulk")
+                          else ""))
             vt(judged, sev, "pin_part_missing", net, [ic],
               f"{what}: {why}",
               part=req["id"], pin=req["pin"], to=req["to"],
