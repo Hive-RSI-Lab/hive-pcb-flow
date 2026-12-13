@@ -682,7 +682,17 @@ HTSSOP-32 stays `smd`. Parts marked `board_only`, `exclude_from_bom` or
   It flags a capacitor above 2.5x its case's largest, or a resistor above
   2x its case's rating. A Y5V, electrolytic, tantalum or film part, or a
   resistor with no stated power, is not judged. `facts.judged` counts the
-  parts it judged, `facts.case_limits_judged` the passives.
+  parts it judged, `facts.case_limits_judged` the passives. A capacitor's
+  dielectric (C0G/NP0, X5R, X7R...) named in its Value, a Dielectric or
+  Temperature Coefficient field, its parts.json value, an MPN field beside
+  its LCSC code, or its row in `architecture/sheets.md` (`--sheets`) must be
+  the one it is bought as: the record's Temperature Coefficient or
+  description, else the dielectric code in its model or MPN (Murata,
+  Samsung, KEMET, AVX, Walsin, Fenghua, or a name such as X7R written in it).
+  A mismatch is `dielectric_mismatch`, a warning (#1588), that names any
+  second LCSC/JLC field holding another part (`other_codes`: a stale twin
+  of the code bought, the usual cause);
+  `facts.dielectrics_judged` counts the capacitors both sides were read for.
   Miss class 1 in [miss-taxonomy.md](miss-taxonomy.md). Planted fault
   `lcsc-0402-on-0603`: blinky2's C3 (C_0603) given C1525, an 0402 part.
 
