@@ -574,3 +574,19 @@ def test_time_breakdown_lists_the_roles_spawned(tmp_path):
     assert db.time_breakdown(tmp_path, wall=8)["roles"] == ["architect", "fixer", "sim-analyst"]
     r = db.row({"brief": "x", "status": "ok", "wall_s": 6, "sim_guard": {"status": "miss"}})
     assert r["sim_guard"] == "miss"
+
+
+def test_a_login_ending_inside_the_run_stops_it_before_any_agent(tmp_path):
+    import time
+    lg = tmp_path / "login"
+    lg.mkdir()
+    db.check_login(lg, 5400)                    # no credentials file: an API key, passes
+    (lg / ".credentials.json").write_text(json.dumps(
+        {"claudeAiOauth": {"expiresAt": (time.time() + 1800) * 1000}}))
+    try:
+        db.check_login(lg, 5400)
+    except SystemExit as e:
+        assert e.code == 2
+    else:
+        raise AssertionError("a token with 0.5 h left must stop a 1.5 h run")
+    db.check_login(lg, 900)                     # enough left for a short run
