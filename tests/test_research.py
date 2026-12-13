@@ -1012,7 +1012,8 @@ def test_digikey_keys_found_under_the_key_box_names(tmp_path, monkeypatch):
     monkeypatch.setenv("HWDE_SECRETS_DIR", str(sec))
     assert distributors.missing_credentials("digikey") == \
         list(distributors.DIGIKEY_ENV)
-    assert str(sec) in distributors.credential_message("digikey")
+    msg = distributors.credential_message("digikey")
+    assert str(sec) in msg and "DIGIKEY_CLIENT_ID, as an env var" in msg
     (sec / "DIGIKEY_CLIENT_ID").write_text("file-cid\n")
     (sec / "DIGIKEY_CLIENT_SECRET").write_text("file-sec\n")
     assert distributors.missing_credentials("digikey") == []

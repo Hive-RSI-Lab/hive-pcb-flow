@@ -97,10 +97,10 @@ verdicts and caps.
 ## Distributor data
 
 `research.py parts --mpn <mpn> [--provider digikey|mouser|all]` - parametric values +
-authoritative datasheet links (lib/distributors.py). Exits 2 naming the exact missing env
-vars (HWDE_DIGIKEY_CLIENT_ID + HWDE_DIGIKEY_CLIENT_SECRET, HWDE_MOUSER_API_KEY) until the
-owner registers keys. A key under its bare name (DIGIKEY_CLIENT_ID, ...) as an env var or
-a file in `$HWDE_SECRETS_DIR` (default `~/.config/h2/secrets`, the key box) counts too.
+datasheet links (lib/distributors.py). Exits 2 naming the missing env vars until keys exist
+(HWDE_DIGIKEY_CLIENT_ID + HWDE_DIGIKEY_CLIENT_SECRET, HWDE_MOUSER_API_KEY; a bare name or a file
+in `$HWDE_SECRETS_DIR`, default `~/.config/h2/secrets`, counts too). DigiKey was checked live
+2026-11-28: a keyword reply nests parts under `Products`, so use `distributors.digikey_hits()`.
 
 ## Bench hook (research quality)
 

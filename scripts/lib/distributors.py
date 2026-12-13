@@ -22,9 +22,14 @@ environment, then as a file of that bare name in the secrets folder
 ($HWDE_SECRETS_DIR, else ~/.config/h2/secrets, where a Hive's key box saves
 them). The first one set wins, in that order.
 
-Request shapes (public docs; UNVERIFIED LIVE until keys exist - verify-later
-V21; every network leg goes through an injectable transport so tests pin the
-shapes without touching the network):
+Request shapes (public docs; every network leg goes through an injectable
+transport so tests pin the shapes without touching the network). Checked live
+once, 2026-11-28: the DigiKey token call and the v4 keyword search (a real
+part came back with price, datasheet and product links). Still UNVERIFIED LIVE
+(verify-later V21): DigiKey productdetails, the sandbox host and Mouser.
+A caller that reads a raw keyword-search body by hand finds the parts one
+level down, under "Products" (or "ExactMatches"); use digikey_hits(), which
+lookup() and distributor_bom.py share, instead of parsing it again:
     DigiKey  POST {base}/v1/oauth2/token   form: client_id, client_secret,
                                             grant_type=client_credentials
              POST {base}/products/v4/search/keyword
@@ -119,8 +124,9 @@ def credential_message(provider: str) -> str | None:
     if not missing:
         return None
     return (f"{provider}: missing env var{'s' if len(missing) > 1 else ''} "
-            f"{' and '.join(missing)} (or a file of the name without HWDE_ "
-            f"in {secrets_dir()}) - {REGISTER[provider]}")
+            f"{' and '.join(missing)} (or the name without HWDE_, e.g. "
+            f"{missing[0][len('HWDE_'):]}, as an env var or a file in "
+            f"{secrets_dir()}) - {REGISTER[provider]}")
 
 
 # ---------------------------------------------------------------- transport
