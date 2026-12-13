@@ -333,6 +333,12 @@ schematic-level structural problems BEFORE board work starts:
    open-drain pull above or below a receiver's limits; a receiver with
    no row is not_judged. Class 15 of the gaps list; fact
    io_domain_pairs_checked.
+ - io_series_drop (warning): a push-pull high through one series
+   resistor of any size into an input whose pin_leakage.yaml row gives
+   the current it draws (ipd, else leak): the pin sits at vd - R*I, and
+   a level below its VIH is flagged with the largest resistor that
+   works, (vd - VIH) / I. A receiver net with another resistor to a rail
+   or ground is not_judged (GAPS.md gap 7).
  - pair_polarity_swap (error for USB 2.0 and LVDS, else a warning),
    pair_split (error), pair_lane_order (error): a differential line's
    P/N, or an LVDS lane's place, across a connector against the
@@ -5230,6 +5236,23 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                   f"may never read high")
                + f". Pull it to the receiver's rail, or use a translator"
                f"{src}", pull_rail=hit["rail"], receiver=r)
+            continue
+        if hit["rule"] == "io_series_drop":
+            d, r = hit["driver"], hit["receiver"]
+            key = (hit["rule"], d, r, hit["net"])
+            vt(key in ok, "warning", "io_series_drop", hit["net"], [d, r],
+               f"{d} ({comps[d].get('value')}) {hit['dfunc']} drives "
+               f"{r} ({comps[r].get('value')}) {hit['rfunc']} high at "
+               f"{hit['vd']:g} V ({hit['dwhy']}) through {hit['series']} "
+               f"({hit['ohm']:g} ohm) on '{hit['net']}': the input draws up "
+               f"to {hit['current'] * 1e6:g} uA, so the pin sits at "
+               f"{hit['vpin']:.2f} V, below the {hit['limit']:.2f} V VIH it "
+               f"needs. Keep the series resistor at or under "
+               f"{hit['r_max'] / 1e3:.3g} kohm, or drive the pin directly"
+               f"{src}", nets=[hit["net"]], driver_v=hit["vd"],
+               pin_v=round(hit["vpin"], 3), vih_v=hit["limit"],
+               series_ohm=hit["ohm"], r_max_ohm=round(hit["r_max"]),
+               driver=d, receiver=r)
             continue
         d, r = hit["driver"], hit["receiver"]
         nets_s = ", ".join(f"'{n}'" for n in hit["nets"][:6]) + (

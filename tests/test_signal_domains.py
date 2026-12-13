@@ -46,7 +46,7 @@ sys.path.insert(0, str(REPO / "scripts" / "lib"))
 import netlist_audit  # noqa: E402
 import signal_domains  # noqa: E402
 
-KINDS = ("polarity_", "idle_pull_asserted", "io_domain_",
+KINDS = ("polarity_", "idle_pull_asserted", "io_domain_", "io_series_drop",
          "latch_enable_held", "latch_enable_polarity",
          "drive_level_mismatch")
 
@@ -59,14 +59,15 @@ def _m(ref, pin, func="", ptype="passive"):
     return {"ref": ref, "pin": pin, "pintype": ptype, "pinfunction": func}
 
 
-def _audit(comps, nets, io_tolerance=None):
+def _audit(comps, nets, io_tolerance=None, pin_leakage=None):
     parsed = {"components": {r: {"value": v, "footprint": "",
                                  "libsource": ("", "")}
                              for r, v in comps.items()},
               "nets": nets}
     viol, facts = netlist_audit.audit(
         parsed, {}, None, pin_requirements=[], pin_states=[],
-        stock_symbols="", io_tolerance=io_tolerance or [])
+        stock_symbols="", io_tolerance=io_tolerance or [],
+        pin_leakage=pin_leakage)
     return [x for x in viol if x["kind"].startswith(KINDS)], facts
 
 
@@ -1031,3 +1032,77 @@ def test_a_nameless_part_reads_only_its_family_pin():
         "74HC166", "Package_DFN_QFN:DHVQFN-16-1EP_2.5x3.5mm_P0.5mm", "GND"))
     assert hits == []
     assert any("no pin names" in n for n in facts.get("not_judged", []))
+
+
+# ------------------------------------------------- series drop (gap 7)
+
+def _leak_row(ipd=50e-6, vih=2.0, verified=True, key="ipd"):
+    return {"mpn": "SENSOR_Y", "match": "^SENSOR_Y$", "verified": verified,
+            "source": "test datasheet table 6",
+            "pins": [{"pin": "^DIN$", key: ipd, "vih": vih,
+                      "source": "test datasheet table 6"}]}
+
+
+def _rp2040_through(ohm, pull=None):
+    """U1 RP2040 GPIO3 (3.3 V) through R3 into U2 SENSOR_Y DIN."""
+    comps = {"U1": "RP2040", "U2": "SENSOR_Y", "R3": ohm}
+    nets = _rails(("U1", "1", "+3V3", "IOVDD"), ("U2", "1", "+3V3", "VDD"))
+    nets["GP3"] = [_m("U1", "5", "GPIO3", "bidirectional"), _m("R3", "1")]
+    nets["DIN"] = [_m("R3", "2"), _m("U2", "3", "DIN", "input")]
+    if pull:
+        comps["R4"] = "100k"
+        nets["DIN"].append(_m("R4", "1"))
+        nets[pull].append(_m("R4", "2"))
+    return comps, nets
+
+
+def test_a_100k_series_resistor_starves_a_50ua_input():
+    # GAPS.md gap 7: 3.3 V through 100k into a 50 uA (at 3.3 V) pull-down,
+    # a 66k resistor: the pin sits at 3.3 66 / 166 = 1.312 V < VIH 2.0;
+    # the largest that works is 66k (3.3 - 2.0) / 2.0 = 42.9k
+    hits, _ = _audit(*_rp2040_through("100k"), pin_leakage=[_leak_row()])
+    assert _kinds(hits) == [("io_series_drop", "warning", ["U1", "U2"])]
+    h = hits[0]
+    assert h["pin_v"] == 1.312 and h["vih_v"] == 2.0
+    assert h["r_max_ohm"] == 42900
+    assert "42.9 kohm" in h["msg"] and "R3" in h["msg"]
+
+
+def test_a_leakage_current_never_drives_the_pin_below_ground():
+    # a 50 uA leak through 100k: 3.3 - 5.0 would be -1.7 V; the pin is at 0
+    hits, _ = _audit(*_rp2040_through("100k"),
+                     pin_leakage=[_leak_row(key="leak")])
+    assert hits[0]["pin_v"] == 0.0 and hits[0]["r_max_ohm"] == 26000
+
+
+def test_a_series_resistor_under_the_limit_is_quiet():
+    assert _audit(*_rp2040_through("22k"),
+                  pin_leakage=[_leak_row()])[0] == []
+
+
+def test_leakage_counts_when_the_row_has_no_pull_down():
+    # 1 uA leakage: 1.3 V of margin allows 1.3 Mohm
+    row = _leak_row(ipd=1e-6, key="leak")
+    assert _audit(*_rp2040_through("100k"), pin_leakage=[row])[0] == []
+    hits, _ = _audit(*_rp2040_through("2.2M"), pin_leakage=[row])
+    assert [h["kind"] for h in hits] == ["io_series_drop"]
+
+
+def test_no_current_row_is_quiet():
+    assert _audit(*_rp2040_through("100k"), pin_leakage=[])[0] == []
+
+
+def test_a_divider_or_pull_on_the_input_is_not_judged():
+    for rail in ("GND", "+3V3"):
+        hits, facts = _audit(*_rp2040_through("100k", pull=rail),
+                             pin_leakage=[_leak_row()])
+        assert hits == []
+        assert any("io_series_drop" in n and "R4" in n
+                   for n in facts["not_judged"])
+
+
+def test_an_unverified_current_row_is_not_judged():
+    hits, facts = _audit(*_rp2040_through("100k"),
+                         pin_leakage=[_leak_row(verified=False)])
+    assert hits == []
+    assert facts.get("unverified_findings", 0) >= 1
