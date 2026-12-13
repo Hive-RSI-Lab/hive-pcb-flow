@@ -76,6 +76,11 @@ Supply domain:
  - io_domain_pull_rail (error over, warning under): an open-drain line
    (an open-collector pin or I2C SDA/SCL) pulled up to a rail above a
    listed receiver's limit, or below its VIH.
+ - io_series_drop (warning): a high through one series resistor of any
+   size into an input whose pin_leakage.yaml row gives the current it
+   draws (ipd, else leak) sits at vd - R*I; below the input's VIH it is
+   flagged with the largest resistor that works. A net with another
+   resistor to a rail or ground is not judged (GAPS.md gap 7).
 A part's I/O rail is the io_levels.yaml driver row's supply, an
 io_supply.yaml row, a row's own supply regex, the rails of pins named as
 the I/O supply (VIO, VDDIO, VCCIO, IOVDD, OVDD, VCCO, VDDQ, VL), and on a
@@ -1717,6 +1722,103 @@ def _pullups(net, nets, comps, comp_pins, rails, h):
     return out
 
 
+def _r_to_rail_or_ground(net, nets, comp_pins, rails, h, skip):
+    """The first 2-pin resistor other than SKIP from NET to a rail or
+    ground, or None."""
+    for m in nets.get(net, []):
+        rp = comp_pins.get(m["ref"], {})
+        if (m["ref"] == skip or h["part_kind"](m["ref"]) != "R"
+                or len(rp) != 2):
+            continue
+        far = next((n for p, n in rp.items() if p != m["pin"]), None)
+        if far and (far in rails or h["is_ground"](far)):
+            return m["ref"]
+    return None
+
+
+def _series_drop(nets, comps, comp_pins, rails, h, tables, rail):
+    """io_series_drop (GAPS.md gap 7): a push-pull high through one series
+    resistor of any size into an input whose pin_leakage row gives the
+    current it draws (ipd, else leak): the pin sits at vd - R*I and fails
+    when that is below its VIH. A receiver net with another resistor to a
+    rail or ground (a divider or a pull) is not judged here."""
+    seen = set()
+    for net, ms in sorted(nets.items()):
+        if (net in rails or h["is_ground"](net)
+                or net.startswith("unconnected-") or _od_net(ms, h)):
+            continue
+        for d in ms:
+            dref = d["ref"]
+            dt = h["base_type"](d.get("pintype"))
+            dfunc = h["norm_pin"](d.get("pinfunction"))
+            if (not _IC.match(dref) or dt not in _LOGIC_OUT
+                    or _ANALOG_OR_DIFF.search(dfunc)):
+                continue
+            dr = rail(dref, dfunc)
+            if dr is None:
+                continue
+            vd = dr[0]
+            for rnet, rs, sref in _reach(net, nets, comps, comp_pins, rails,
+                                         h, max_series=float("inf")):
+                if sref is None or rs <= 0:
+                    continue
+                rms = nets.get(rnet, [])
+                if _od_net(rms, h) or any(
+                        m["ref"] != dref and _IC.match(m["ref"])
+                        and h["base_type"](m.get("pintype"))
+                        in ("output", "tri_state")
+                        for m in rms):
+                    continue
+                other = _r_to_rail_or_ground(rnet, nets, comp_pins, rails,
+                                             h, sref)
+                for r in rms:
+                    rref = r["ref"]
+                    if rref == dref or not _IC.match(rref):
+                        continue
+                    rt = h["base_type"](r.get("pintype"))
+                    rfunc = h["norm_pin"](r.get("pinfunction"))
+                    if (rt not in ("input", "bidirectional", "passive",
+                                   "unspecified")
+                            or _ANALOG_OR_DIFF.search(rfunc)):
+                        continue
+                    lk = h["leak_row"](tables.get("pin_leakage") or [],
+                                       comps.get(rref, {}), r)
+                    if not lk:
+                        continue
+                    spec, prow = lk
+                    cur = prow.get("ipd")
+                    if cur is None:
+                        cur = prow.get("leak")
+                    if not cur:
+                        continue
+                    cur = float(cur)
+                    rr = rail(rref, rfunc)
+                    vr = rr[0] if rr else None
+                    _, _, vih, hrow = _limits(rref, r, vr, nets, comps,
+                                              comp_pins, rails, h, tables)
+                    if vih is None or vd < vih - 1e-6:
+                        continue  # no VIH, or underdrive's own finding
+                    vpin = vd - rs * cur
+                    key = (dref, rref, rnet)
+                    if vpin >= vih - 1e-6 or key in seen:
+                        continue
+                    seen.add(key)
+                    if other:
+                        yield {"rule": "io_series_drop", "not_judged": (
+                            f"io_series_drop on '{rnet}': {dref} drives "
+                            f"{rref} {rfunc or r['pin']} through {sref} "
+                            f"({rs:g} ohm), and {other} also loads the net, "
+                            f"so the input's level isn't judged")}
+                        continue
+                    yield {"rule": "io_series_drop", "driver": dref,
+                           "receiver": rref, "net": rnet, "series": sref,
+                           "ohm": rs, "vd": vd, "dwhy": dr[1], "vr": vr,
+                           "current": cur, "vpin": vpin, "limit": vih,
+                           "r_max": (vd - vih) / cur, "row": spec,
+                           "dfunc": dfunc or d["pin"],
+                           "rfunc": rfunc or r["pin"]}
+
+
 def domains(nets, comps, comp_pins, rails, h, tables):
     """Yield io_domain_* findings and not-judged notes (rule 'unrated');
     the last item is {'checked': n} (IC-to-IC pin pairs with both rails
@@ -1832,6 +1934,7 @@ def domains(nets, comps, comp_pins, rails, h, tables):
                     if sref and sref not in hit["series"]:
                         hit["series"].append(sref)
     yield from pairs.values()
+    yield from _series_drop(nets, comps, comp_pins, rails, h, tables, rail)
     # open-drain lines: the pull-up's rail against each pin on the line
     for net, ms in sorted(nets.items()):
         if (net in rails or h["is_ground"](net)
