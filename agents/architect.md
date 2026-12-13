@@ -91,8 +91,11 @@ output ASCII.
   `design/calcs.yaml`: the source's top voltage, the input ceramic's DC-bias
   value and the first IC's VIN abs-max as `v_abs_max` (from the scout or
   researcher summary). A negative `headroom_v` is settled HERE, in the lead
-  parts: an IC rated above `v_peak_v`, bulk with ESR near `r_damp_ohm`, or a
-  TVS (`tvs` calc). A peak left for P3 or P4 to find costs a part swap and a
+  parts: an IC rated above `v_peak_v`, a bulk capacitor of at least
+  `c_bulk_f` with ESR near `r_bulk_opt_ohm` beside the ceramic (then rerun the
+  calc with its `c_bulk` and `esr_bulk` and keep it only if `headroom_v` is
+  not negative; a bulk ESR is never the `esr` input, which is the ceramic's
+  own), or a TVS (`tvs` calc). A peak left for P3 or P4 to find costs a part swap and a
   second review.
 - A build mode named in `requirements.md` section 1
   (`reference/build-modes.md`) binds SCOPE: no block, rail or protection the

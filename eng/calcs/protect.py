@@ -80,22 +80,68 @@ HOTPLUG_CABLE_L = 0.6e-6
 HOTPLUG_CABLE_R = 0.1
 
 
+def _hotplug_peak(v, c, l, r, esr, cb, rb):
+    """Peak pin voltage of a step v through L and R into the ceramic C (its
+    own ESR in series) in parallel with a bulk leg Cb + Rb, by RK4."""
+    if esr * c < 1e-3 * math.sqrt(l * c):
+        esr = 0.0
+    t_end = 6 * 2 * math.pi * math.sqrt(l * (c + cb))
+    taus = [2 * math.pi * math.sqrt(l * c) / 200, rb * c * cb / (c + cb) / 4]
+    if esr:
+        taus.append(esr * c / 4)
+    dt = max(min(taus), t_end / 400000)
+
+    def node(il, vc, vb):
+        if esr:
+            return (il + vc / esr + vb / rb) / (1 / esr + 1 / rb)
+        return vc
+
+    def f(st):
+        il, vc, vb = st
+        vn = node(il, vc, vb)
+        ib = (vn - vb) / rb
+        return ((v - r * il - vn) / l, (il - ib) / c, ib / cb)
+
+    st, peak, t = (0.0, 0.0, 0.0), 0.0, 0.0
+    while t < t_end:
+        k1 = f(st)
+        k2 = f(tuple(x + dt / 2 * k for x, k in zip(st, k1)))
+        k3 = f(tuple(x + dt / 2 * k for x, k in zip(st, k2)))
+        k4 = f(tuple(x + dt * k for x, k in zip(st, k3)))
+        st = tuple(x + dt / 6 * (a + 2 * b + 2 * cc + d)
+                   for x, a, b, cc, d in zip(st, k1, k2, k3, k4))
+        peak = max(peak, node(*st))
+        t += dt
+    return peak
+
+
 @calc("hotplug", parent="step response of a series RLC circuit",
       source="Linear Technology AN88 (ceramic input capacitors can cause "
-      "overvoltage transients)")
+      "overvoltage transients); Erickson and Maksimovic, Fundamentals of "
+      "Power Electronics 10.4.2 (parallel R-Cb damping)")
 def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
-            v_abs_max=None, zeta_target=0.5):
+            v_abs_max=None, zeta_target=0.5, c_bulk=None, esr_bulk=None):
     """A cable plugged into a live source steps the input ceramic through
     the cable's L and R: zeta = (R/2) sqrt(C/L) with R = cable + ESR; below
     1 the input rings to v (1 + exp(-pi zeta / sqrt(1 - zeta^2))), up to
-    twice the source voltage. c is the ceramic's DC-bias value at v.
-    headroom_v >= 0 against the pin's abs-max is a pass; r_damp_ohm is the
-    series resistance (an electrolytic's ESR or a resistor in series with a
-    bulk capacitor) that would bring zeta to zeta_target."""
+    twice the source voltage. c is the ceramic's DC-bias value at v and esr
+    the ceramic's OWN ESR (milliohms); a bulk capacitor beside it is not
+    esr: give it as c_bulk with its ESR esr_bulk, and the peak is then
+    solved in time for the cable, the ceramic and the bulk leg together.
+    headroom_v >= 0 against the pin's abs-max is a pass. r_damp_ohm is a
+    resistance in series with the ceramic path (a resistor in the input
+    line) that brings zeta to zeta_target. r_bulk_opt_ohm is the bulk ESR
+    that damps the ring best for a bulk of c_bulk_f (c_bulk, else 4 x c),
+    Erickson's optimum; confirm it by running again with c_bulk and
+    esr_bulk."""
     if v is None or v <= 0 or c is None or c <= 0 or l is None or l <= 0:
         raise ValueError("v, c and l must be positive")
     if r < 0 or esr < 0:
         raise ValueError("r and esr must not be negative")
+    if (c_bulk is None) != (esr_bulk is None):
+        raise ValueError("c_bulk and esr_bulk go together")
+    if c_bulk is not None and (c_bulk <= 0 or esr_bulk <= 0):
+        raise ValueError("c_bulk and esr_bulk must be positive")
     rt = r + esr
     zeta = rt / 2 * math.sqrt(c / l)
     w0 = 1 / math.sqrt(l * c)
@@ -104,10 +150,19 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
         t_peak = math.pi / (w0 * math.sqrt(1 - zeta * zeta))
     else:
         overshoot, t_peak = 0.0, 0.0
+    cb = c_bulk if c_bulk is not None else 4 * c
+    n = cb / c
+    r_opt = math.sqrt(l / c) * math.sqrt(
+        (2 + n) * (4 + 3 * n) / (2 * n * n * (4 + n)))
     out = {"zeta": zeta, "v_peak_v": v * (1 + overshoot),
            "overshoot": overshoot, "f_ring_hz": w0 / (2 * math.pi),
            "t_peak_s": t_peak,
-           "r_damp_ohm": max(0.0, 2 * zeta_target * math.sqrt(l / c) - rt)}
+           "r_damp_ohm": max(0.0, 2 * zeta_target * math.sqrt(l / c) - rt),
+           "c_bulk_f": cb, "r_bulk_opt_ohm": r_opt}
+    if c_bulk is not None:
+        peak = _hotplug_peak(v, c, l, r, esr, c_bulk, esr_bulk)
+        out.update({"v_peak_v": peak, "overshoot": peak / v - 1,
+                    "zeta": None, "t_peak_s": None})
     if v_abs_max is not None:
         out["headroom_v"] = v_abs_max - out["v_peak_v"]
     return out

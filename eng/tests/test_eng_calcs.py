@@ -228,12 +228,38 @@ def test_hotplug_rings_a_ceramic_input():
 
 
 def test_hotplug_overdamped_has_no_overshoot():
-    # an electrolytic's 1 ohm ESR: zeta = 0.55 sqrt(100/0.6) = 7.1
-    r = calcs.run("hotplug", dict(v=20.0, c=100e-6, esr=1.0, v_abs_max=24))
+    # a 1 ohm resistor in the input line: zeta = 0.55 sqrt(100/0.6) = 7.1
+    r = calcs.run("hotplug", dict(v=20.0, c=100e-6, r=0.1, esr=1.0,
+                                  v_abs_max=24))
     assert r["zeta"] > 1
     assert r["v_peak_v"] == approx(20.0)
     assert r["headroom_v"] == approx(4.0)
     assert r["r_damp_ohm"] == 0.0
+
+
+def test_hotplug_bulk_leg_is_parallel_not_series():
+    # 10 uF ceramic with a 100 uF bulk beside it. Erickson's optimum for
+    # n = 10: sqrt(0.6/10) sqrt(12 34 / (2 100 14)) = 0.0935 ohm.
+    base = dict(v=5.0, c=10e-6, v_abs_max=6.5)
+    r = calcs.run("hotplug", base)
+    assert r["c_bulk_f"] == approx(40e-6)
+    r = calcs.run("hotplug", dict(base, c_bulk=100e-6, esr_bulk=0.0935))
+    assert r["r_bulk_opt_ohm"] == approx(0.0935, rel=1e-2)
+    assert r["headroom_v"] > 1.0
+    # a 3 ohm bulk ESR barely loads the ring: the ceramic still rings to
+    # about 7.1 V, where reading 3 ohm as series ESR would say no overshoot
+    r = calcs.run("hotplug", dict(base, c_bulk=100e-6, esr_bulk=3.0))
+    assert r["v_peak_v"] > 7.0
+    assert r["headroom_v"] < 0
+    assert calcs.run("hotplug", dict(base, esr=3.0))["v_peak_v"] == approx(5.0)
+    # a tiny bulk leaves the bare ceramic answer
+    r = calcs.run("hotplug", dict(base, c_bulk=1e-9, esr_bulk=1.0))
+    assert r["v_peak_v"] == approx(7.597, rel=2e-3)
+
+
+def test_hotplug_bulk_inputs_go_together():
+    with pytest.raises(ValueError):
+        calcs.run("hotplug", dict(v=5.0, c=10e-6, c_bulk=100e-6))
 
 
 def test_bolt_preload():
