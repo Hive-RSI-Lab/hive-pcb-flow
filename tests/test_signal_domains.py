@@ -1057,13 +1057,22 @@ def _rp2040_through(ohm, pull=None):
 
 
 def test_a_100k_series_resistor_starves_a_50ua_input():
-    # GAPS.md gap 7: 3.3 V through 100k, IIH 50 uA, VIH 2.0 V
+    # GAPS.md gap 7: 3.3 V through 100k into a 50 uA (at 3.3 V) pull-down,
+    # a 66k resistor: the pin sits at 3.3 66 / 166 = 1.312 V < VIH 2.0;
+    # the largest that works is 66k (3.3 - 2.0) / 2.0 = 42.9k
     hits, _ = _audit(*_rp2040_through("100k"), pin_leakage=[_leak_row()])
     assert _kinds(hits) == [("io_series_drop", "warning", ["U1", "U2"])]
     h = hits[0]
-    assert h["pin_v"] == -1.7 and h["vih_v"] == 2.0
-    assert h["r_max_ohm"] == 26000
-    assert "26 kohm" in h["msg"] and "R3" in h["msg"]
+    assert h["pin_v"] == 1.312 and h["vih_v"] == 2.0
+    assert h["r_max_ohm"] == 42900
+    assert "42.9 kohm" in h["msg"] and "R3" in h["msg"]
+
+
+def test_a_leakage_current_never_drives_the_pin_below_ground():
+    # a 50 uA leak through 100k: 3.3 - 5.0 would be -1.7 V; the pin is at 0
+    hits, _ = _audit(*_rp2040_through("100k"),
+                     pin_leakage=[_leak_row(key="leak")])
+    assert hits[0]["pin_v"] == 0.0 and hits[0]["r_max_ohm"] == 26000
 
 
 def test_a_series_resistor_under_the_limit_is_quiet():
