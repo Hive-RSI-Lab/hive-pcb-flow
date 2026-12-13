@@ -368,6 +368,15 @@ schematic-level structural problems BEFORE board work starts:
    Anything else is not_judged: a modem names RTS from its own DCE side.
    A GPIO pin that also lists other roles isn't read. Fact
    uart_flow_pairs_checked (#1734).
+ - i2s_mclk_domain (error; a warning when only the symbol's pin types
+   say the converter is the slave): an I2S/TDM converter whose BCK and
+   LRCK come from another IC while its MCLK (SCKI, SCK, SYSCLK) comes from
+   an oscillator or crystal that doesn't clock that IC, so the two drift
+   and it drops samples (a PCM1808 strapped slave with SCKI off its own
+   12.288 MHz oscillator under an ESP32's BCK/LRCK). The mode is the
+   datasheet's (lib/audio_clocks.py _MODES: PCM510xA always the slave,
+   PCM1808 by MD1/MD0), else the pin types; neither is not_judged. Fact
+   i2s_converters_checked (#1568).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -6698,6 +6707,37 @@ def audit(parsed: dict, constraints: dict,
            at=[f"{ref}.{p}" for p, _ in pins], volts=hit["volts"],
            limit_v=hit["limit"], part=row["mpn"])
 
+    # 40. an I2S/TDM converter clocked as the slave (BCK/LRCK from another
+    # IC) whose MCLK comes from a free-running oscillator that doesn't
+    # clock that IC: the two drift and it drops samples (#1568;
+    # lib/audio_clocks.py).
+    import audio_clocks  # noqa: PLC0415
+    ac_h = {"norm_pin": _norm_pin, "part_kind": _part_kind,
+            "parse_value": engcalc.parse_value, "is_ground": _is_ground_name,
+            "base_type": _base_type,
+            "supply": lambda n: _supply_net(n, nets.get(n, []), pl_rails)}
+    ac_checked = 0
+    for hit in audio_clocks.findings(nets, comps, comp_pins, ac_h):
+        if "checked" in hit:
+            ac_checked = hit["checked"]
+        elif hit["kind"] == "not_judged":
+            not_judged.append(hit["msg"])
+        else:
+            ref, osc, host = hit["ref"], "/".join(hit["oscs"]), \
+                "/".join(hit["hosts"])
+            v("error" if hit["by_table"] else "warning", "i2s_mclk_domain",
+              hit["net"], [ref, *hit["oscs"], *hit["hosts"]],
+              f"{ref} ({comps[ref].get('value')}) is the I2S clock slave "
+              f"({hit['why']}): BCK '{hit['bck']}' and LRCK '{hit['lrck']}' "
+              f"come from {host}, but its {hit['func']} (pin {hit['pin']}) "
+              f"on '{hit['net']}' comes from {osc}, which doesn't clock "
+              f"{host}. The two clocks drift, so it drops or repeats "
+              f"samples. Drive {hit['func']} from {host}'s MCLK output "
+              f"(an ESP32's GPIO0/CLK_OUT, an STM32's I2S MCK), or make "
+              f"{ref} the clock master so BCK/LRCK come from its own "
+              f"{hit['func']}",
+              at=[f"{ref}.{hit['pin']}"], pin=hit["func"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -6754,6 +6794,7 @@ def audit(parsed: dict, constraints: dict,
         "bus_orders_checked": bus_orders,
         "pin_contracts_checked": pc_checked,
         "supply_pins_judged": sr_checked,
+        "i2s_converters_checked": ac_checked,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated
