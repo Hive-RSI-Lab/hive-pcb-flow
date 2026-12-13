@@ -182,6 +182,7 @@ SLOW = {
     "tests/test_part_repair.py::test_live_a_worse_board_writes_nothing_and_names_why": _TOOLS,
     "tests/test_part_repair.py::test_live_the_late_prune_folds_each_pass_into_the_ops": _TOOLS,
     "tests/test_part_repair.py::test_live_a_net_that_fails_joins_again_first": _TOOLS,
+    "tests/test_schem_layout.py::test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part": _TOOLS,
 }
 
 
@@ -191,6 +192,8 @@ HOST_SYMBOLS = {
     "tests/test_lib_hygiene.py::test_write_preserves_lib_symbols",
     "tests/test_schem_layout.py::test_a_changed_netlist_leaves_the_sheet_alone",
     "tests/test_schem_layout.py::test_already_wired_sheets_are_skipped",
+    "tests/test_schem_layout.py::test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part",
+    "tests/test_schem_layout.py::test_a_text_move_that_changes_the_netlist_is_undone",
     "tests/test_schem_layout.py::test_a_short_is_caught_before_the_gate",
     "tests/test_schem_layout.py::test_only_reference_and_value_show",
     "tests/test_schem_layout.py::test_only_transistors_are_judged",

@@ -3188,6 +3188,197 @@ def _justify_sheet(path: Path, top: Path, before) -> int:
     return n
 
 
+
+# ------------------------------------------------- text on already-wired sheets
+
+WIRED_STEP = 0.635       # mm: a moved field steps a quarter pin pitch at a time
+WIRED_REACH = 5.08       # mm: and goes no further than two pitches from where it was
+WIRED_CLEAR = 0.25       # mm: clear room it keeps from other ink once moved
+WIRE_HALF = 0.13         # mm: half a wire's drawn width, as schem_lint pads it
+
+
+def _wired_fields(sheet: Sheet) -> list[dict]:
+    """Each shown Reference and Value on the sheet: its symbol, its text, the
+    span of its `(at ...)` in the file, and where that puts it."""
+    spans = [(a, b) for h, a, b in sheet.top_forms if h == "symbol"]
+    out = []
+    for s, (a, b) in zip(sheet.syms, spans):
+        for h, pa, pb in forms(sheet.text, a + 1, b - 1):
+            if h != "property":
+                continue
+            f = sheet.text[pa:pb]
+            m = re.match(r'\(property\s+"(Reference|Value)"\s+"((?:[^"\\]|\\.)*)"', f)
+            if m is None or re.search(r'\(hide yes\)|\bhide\)', f):
+                continue
+            name, val = m.group(1), m.group(2).replace('\\"', '"').replace("\\\\", "\\")
+            if not val.strip() or val == "~":
+                continue
+            am = re.search(r'\(at (\S+) (\S+)( \S+)?\)', f)
+            if am is None:
+                continue
+            out.append({"sym": s, "name": name, "value": val,
+                        "at": (float(am.group(1)), float(am.group(2))),
+                        "span": (pa + am.start(), pa + am.end()), "rest": am.group(3) or "",
+                        "head": a, "words": []})
+    return out
+
+
+def _wired_ink(sheet: Sheet, fields: list[dict], ws: list[tuple]) -> list[tuple]:
+    """Tie each field to the words kicad-cli printed for it (the nearest of
+    each of its words to its anchor), and return the words no field owns.
+    A field not found on the page (off it, or under the title block) keeps
+    no words and so is never moved."""
+    used = set()
+    for fd in fields:
+        reach = ink_w(fd["value"]) + 1.5
+        got = []
+        for tok in fd["value"].split():
+            best = None
+            for i, w in enumerate(ws):
+                if i in used or w[4] != tok:
+                    continue
+                d = math.hypot((w[0] + w[2]) / 2 - fd["at"][0], (w[1] + w[3]) / 2 - fd["at"][1])
+                if d <= reach and (best is None or d < best[0]):
+                    best = (d, i)
+            if best is None:
+                got = []
+                break
+            got.append(best[1])
+            used.add(best[1])
+        if got:
+            fd["words"] = [ws[i][:4] for i in got]
+        else:
+            for i in got:
+                used.discard(i)
+    return [w[:4] for i, w in enumerate(ws) if i not in used]
+
+
+def _wired_fixed(sheet: Sheet) -> tuple[list, list]:
+    """What text may not sit on: wires and pin lines (as thin boxes), and the
+    drawn bodies of parts and power symbols."""
+    lines, bodies = [], []
+    for pts in sheet.wires:
+        for a, b in zip(pts, pts[1:]):
+            lines.append((min(a[0], b[0]) - WIRE_HALF, min(a[1], b[1]) - WIRE_HALF,
+                          max(a[0], b[0]) + WIRE_HALF, max(a[1], b[1]) + WIRE_HALF))
+    for s in sheet.syms:
+        for p in s.pins:
+            if p.hidden or p.length <= 0:
+                continue
+            tx, ty = s.pin_page(p)
+            dx, dy = s.pin_out(p)
+            ix, iy = tx - dx * p.length, ty - dy * p.length
+            lines.append((min(tx, ix) - WIRE_HALF, min(ty, iy) - WIRE_HALF,
+                          max(tx, ix) + WIRE_HALF, max(ty, iy) + WIRE_HALF))
+        if s.geo:
+            geo = sr.lib_unit(s.geo, s.unit)
+            pts = [sr._xform_geom(g, s.at, s.mirror).bounds for g in sr.lib_shape(geo)]
+            if pts:
+                bodies.append((min(p[0] for p in pts), min(p[1] for p in pts),
+                               max(p[2] for p in pts), max(p[3] for p in pts)))
+    return lines, bodies
+
+
+def _ink_meets(a, b, gap: float) -> bool:
+    return min(a[2], b[2]) - max(a[0], b[0]) > -gap and min(a[3], b[3]) - max(a[1], b[1]) > -gap
+
+
+def _settle_wired_text(path: Path, top: Path, before) -> int:
+    """On the site's copy of a sheet drawn by hand, step each part name, value
+    and power name that sits on other text, a wire, a pin or a part off it, to
+    the nearest spot within WIRED_REACH where its printed ink is clear. Only a
+    field's `(at x y)` changes: no wire, label, pin or symbol moves, so no
+    connection can. The ink is what kicad-cli prints, read back the way
+    schem_lint reads it, so the pass sees the words lint counts. Undone if the
+    netlist moves or any of schem_lint's text counts on the sheet rises.
+    Returns how many fields moved."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    old = path.read_text(encoding="utf-8")
+    sheet = Sheet(path)
+    cli = _cli()
+    with tempfile.TemporaryDirectory() as td:
+        pdf = Path(td) / "s.pdf"
+        subprocess.run([cli, "sch", "export", "pdf", "-o", str(pdf), str(path)],
+                       capture_output=True, text=True, check=True, timeout=300)
+        ws = lint.words(pdf)
+        from pypdf import PdfReader
+        box = PdfReader(str(pdf)).pages[0].mediabox
+        pw, ph = float(box.width) / lint.PT_PER_MM, float(box.height) / lint.PT_PER_MM
+    fields = _wired_fields(sheet)
+    others = _wired_ink(sheet, fields, ws)
+    lines, bodies = _wired_fixed(sheet)
+
+    def clash(boxes, own) -> bool:
+        """Whether these word boxes touch another's ink, a line or a body."""
+        for b in boxes:
+            for o in others:
+                if _ink_meets(b, o, lint.TOUCH):
+                    return True
+            for fd in fields:
+                if fd is own:
+                    continue
+                for o in fd["words"]:
+                    if _ink_meets(b, o, lint.TOUCH):
+                        return True
+            if any(_ink_meets(b, ln, 0.0) for ln in lines):
+                return True
+            if any(_ink_meets(b, bd, 0.0) for bd in bodies):
+                return True
+        return False
+
+    def clear(boxes, own) -> bool:
+        """Clash-free with room to spare, and on the page."""
+        for b in boxes:
+            if b[0] < lint.FRAME or b[1] < lint.FRAME or b[2] > pw - lint.FRAME \
+                    or b[3] > ph - lint.FRAME:
+                return False
+            if b[2] > pw - lint.TITLE_W and b[3] > ph - lint.TITLE_H:
+                return False
+        grown = [(b[0] - WIRED_CLEAR, b[1] - WIRED_CLEAR, b[2] + WIRED_CLEAR, b[3] + WIRED_CLEAR)
+                 for b in boxes]
+        return not clash(grown, own)
+
+    n = int(WIRED_REACH / WIRED_STEP)
+    steps = sorted(((i * WIRED_STEP, j * WIRED_STEP) for i in range(-n, n + 1)
+                    for j in range(-n, n + 1) if (i or j)),
+                   key=lambda d: (math.hypot(*d), abs(d[1]), d[0], d[1]))
+    steps = [d for d in steps if math.hypot(*d) <= WIRED_REACH + 1e-6]
+    moves = []
+    for fd in fields:
+        if not fd["words"] or not clash(fd["words"], fd):
+            continue
+        for dx, dy in steps:
+            moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
+            if clear(moved, fd):
+                fd["words"] = moved
+                moves.append((fd, dx, dy))
+                break
+    if not moves:
+        return 0
+    text = old
+    heads = set()
+    for fd, dx, dy in sorted(moves, key=lambda m: -m[0]["span"][0]):
+        a, b = fd["span"]
+        x, y = fd["at"]
+        text = text[:a] + f'(at {fmt(x + dx)} {fmt(y + dy)}{fd["rest"]})' + text[b:]
+        heads.add(fd["head"])
+    for h in sorted(heads, reverse=True):
+        # a field put by hand: KiCad must not put it back on its next autoplace
+        end = text.find("(property", h)
+        text = text[:h] + re.sub(r'\(fields_autoplaced \S+\)', "(fields_autoplaced no)",
+                                 text[h:end]) + text[end:]
+    was = lint.measure(path, cli)
+    path.write_text(text, encoding="utf-8")
+    if diff_netlists(before, netlist(top)):
+        path.write_text(old, encoding="utf-8")
+        return 0
+    now = lint.measure(path, cli)
+    if any(now[k] > was[k] for k in ("text_text", "text_touch", "text_wire", "text_part")):
+        path.write_text(old, encoding="utf-8")
+        return 0
+    return len(moves)
+
 # paper sizes, landscape width x height in mm
 _PAPER = {"A5": (210, 148), "A4": (297, 210), "A3": (420, 297), "A2": (594, 420),
           "A1": (841, 594), "A0": (1189, 841), "A": (279.4, 215.9),
@@ -3402,6 +3593,11 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                 justified = _justify_sheet(path, top, before)
                 if justified:
                     report["sheets"][name]["labels_justified"] = justified
+                if out_dir is not None:
+                    # the site's copy only: the board's own source keeps its text
+                    moved = _settle_wired_text(path, top, before)
+                    if moved:
+                        report["sheets"][name]["text_moved"] = moved
                 continue
             text, rep, base = redraw(sheet, base)
             path.write_text(text, encoding="utf-8")
