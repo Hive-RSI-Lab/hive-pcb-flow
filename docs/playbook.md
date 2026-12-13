@@ -114,6 +114,16 @@ P4 Schematic -[G:erc + review][H2]- P5 Board Setup - P6 Placement
 -[H5: pay]
 ```
 
+P3 starts every part the same way: find it with `scripts/parts_search.py`
+(`--query`, `--kind`, or `--category` with `--attr`; it asks JLC's parts list
+directly and returns LCSC codes with stock and price), then pull its symbol
+(the pins every later step reads), footprint and 3D model with
+`scripts/lib_pull.py --lcsc Cxxxx`.
+A part parts_search can't find doesn't exist for this board (agents/part-sourcer.md);
+a schematic step that says the pin tables don't exist means lib_pull hasn't run.
+Don't scrape LCSC, JLC or EasyEDA web pages for parts: from a sandbox they
+return empty shells or 403, and the run ends up asking the person for codes.
+
 The phases are where a run usually is, in the order that usually works; H1-H4
 are reports, H5 (pay) is the person's. `[G:...]` are the checks worth running
 before moving on - run them when they can run, and before release they must

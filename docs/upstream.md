@@ -251,6 +251,10 @@ What moved where:
   suite as `--pcb` (`scripts/checks.d/check_fw.yaml`), which never runs
   fw; `--board` with a firmware named reports a missing fw as not judged,
   not exit 2 (`tests/test_check_fw.py`).
+- The playbook's P3 and docs/README.md name `parts_search` then `lib_pull`
+  as every part's first step, and warn off scraping LCSC, JLC or EasyEDA
+  pages, which return empty shells or 403 from a sandbox (#1566,
+  `tests/test_docs_parts.py`).
 - `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
   workspace has no `reports/first-spin/` review yet. The schematic and
   board reviewers' `reports/review-*.json`, if there, are still classed and
