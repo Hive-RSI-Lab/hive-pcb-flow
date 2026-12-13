@@ -92,7 +92,7 @@ verbs:
           - note: "verify checks reported `skipped` were not run (no constraints
                    sidecar) - say so; do not report them as passes."
           - agent: verify-reviewer
-            tier: fable/high
+            tier: opus/xhigh
             why: "fresh-context judgment over the digest + renders + verify_all.json"
           - note: "A cold design review where the board earns one (your call,
                    never a gate): one fresh domain-reviewer per domain it has,
@@ -123,7 +123,7 @@ verbs:
           - note: "the verify check reports are {checks}/summary.json and
                    {checks}/<check>.json - give the reviewer that directory"
           - agent: verify-reviewer
-            tier: fable/high
+            tier: opus/xhigh
             why: "fresh context over verify_all.json + renders"
           - note: "A cold design review where the board earns one (your call,
                    never a gate): one fresh domain-reviewer per domain it has,
@@ -252,7 +252,7 @@ verbs:
         optional: true
         when: "the replacement part is not already sourced"
       - agent: schematic-block
-        tier: fable/medium
+        tier: opus/high
         why: "edit the symbol's Value/MPN/LCSC fields (schlib.py); footprint field
               too if the package changes - that makes it swap_part_new_fp"
       - gate: erc
@@ -301,7 +301,7 @@ verbs:
         why: "only when the part is not already in the project library"
         optional: true
       - agent: schematic-block
-        tier: fable/medium
+        tier: opus/high
         why: "add the symbol + wiring on the right sheet; keep the refdes free"
       - gate: erc
         why: "a floating pin or missing PWR_FLAG fails here, not later"
@@ -337,7 +337,7 @@ verbs:
       not: ['\bremove\b.*\b(track|trace|copper|via|stub|silk|label)\b']
     steps:
       - agent: schematic-block
-        tier: fable/medium
+        tier: opus/high
         why: "delete the symbol and heal the wiring (a dangling wire is an ERC error)"
       - gate: erc
       - do: "scripts/kc.py netlist {sch} --out {netlist}"
@@ -744,7 +744,7 @@ verbs:
                   templates + commands). status checkpoint = the per-run cap
                   is spent: present it, never silently skip the gap"
           - agent: researcher
-            tier: fable/high
+            tier: opus/xhigh
             why: "web tools ONLY here, allowlisted (domains.yaml) and only
                   through research.py fetch (quarantine + ledger); reads
                   cited pages VISUALLY; writes draft records + envelope_note;
@@ -778,7 +778,7 @@ verbs:
                   the slots the cap left unopened - present those, never
                   silently drop them"
           - agent: researcher
-            tier: fable/high
+            tier: opus/xhigh
             why: "one instance per opened task (parallel is fine - tasks own
                   disjoint records; the ledger is per task)"
           - agent: research-second-reader
@@ -833,7 +833,7 @@ verbs:
         optional: true
         when: "a workspace is bound"
       - agent: learner
-        tier: fable/max
+        tier: opus/max
         why: "owns ONE stage's artifact set; loop = isolated stage agent on
               frozen input -> render -> owner grades -> classed artifact edit
               -> fresh re-run"
@@ -932,7 +932,7 @@ verbs:
               part-sourcer's prompt; saved as the snapshot the P2 join's
               --since compares against (new, changed and dropped records)"
       - agent: researcher
-        tier: fable/high
+        tier: opus/xhigh
         why: "one per opened task: allowlisted acquisition (research.py fetch
               -> research/sources quarantine + ledger), VISUAL page reads,
               page-cited draft records with envelope_note; research.py
@@ -990,7 +990,7 @@ verbs:
               / app note -> part-level records); same caps, same checkpoint"
         when: "the P3 coverage report exited 1 (gap slots)"
       - agent: researcher
-        tier: fable/high
+        tier: opus/xhigh
         why: "per opened P3 task, spawned in the BACKGROUND: P4 starts at
               once (its part-level records feed P6/P7 spawns, never P4)"
         when: "research tasks were opened at P3"

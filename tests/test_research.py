@@ -1183,7 +1183,7 @@ def test_research_verb_plans_slot_and_all_variants(opened):
     assert payload["recipe"]["variant"] == "slot"
     assert any("research.py open" in c and "--slot block:PWR" in c for c in cmds)
     roles = [(s["role"], s["tier"]) for s in steps if s["kind"] == "agent"]
-    assert ("researcher", "fable/high") in roles
+    assert ("researcher", "opus/xhigh") in roles
     assert ("research-second-reader", "opus/high") in roles
     assert any("research.py close" in c for c in cmds)
     assert payload["recipe"]["human_hold"] == 1 and payload["recipe"]["gates"] == []
