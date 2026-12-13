@@ -272,8 +272,8 @@ def module_needs(parsed: dict, esps: list[str], named: list[dict], req: Path | N
                         "fw_module_need", "error", None, None, None, [ref],
                         f"[{f['name']}] {ref} {part} has {has} ({family} ordering code); "
                         f"{asked}, which needs {want}: use a module that has it, "
-                        f"e.g. {SUGGEST}", "esp32_fw_needs",
-                        firmware=f["name"], need_psram_mb=need, psram_mb=psram,
+                        f"e.g. {SUGGEST}", SCRIPT,
+                        kind="fw_psram", firmware=f["name"], need_psram_mb=need, psram_mb=psram,
                         requirement_line=n["line"]))
                 elif psram is None or (psram == "some" and need):
                     nj.append(f"{ref} {part}: {f['name']} needs {want}, and the part name "
@@ -285,8 +285,8 @@ def module_needs(parsed: dict, esps: list[str], named: list[dict], req: Path | N
                     "fw_module_need", "error", None, None, None, [ref],
                     f"[{f['name']}] {ref} {part} is an {chip}, which has no Bluetooth Classic "
                     f"(only {', '.join(sorted(bt_chips))} have it); {asked}, which needs it: "
-                    f"use e.g. {SUGGEST}", "esp32_fw_needs",
-                    firmware=f["name"], chip=chip, requirement_line=n["line"]))
+                    f"use e.g. {SUGGEST}", SCRIPT,
+                    kind="fw_classic_bt", firmware=f["name"], chip=chip, requirement_line=n["line"]))
     return v, nj
 
 
