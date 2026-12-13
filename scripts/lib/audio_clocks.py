@@ -21,7 +21,8 @@ not_judged when the rest of the fault is there. The nets are followed
 through series resistors of 1 kohm or less. The host is every other IC on
 the BCK or LRCK line that isn't itself a slave converter; MCLK is shared
 when its line reaches one of them, or when the oscillator also drives a
-line that reaches one. A line that reaches no other IC (a header) isn't
+line that reaches one. An MCLK pin on a ground or supply net is tied off
+(a PCM510xA's SCK to ground runs its PLL off BCK) and passes. A line that reaches no other IC (a header) isn't
 judged: the host is off the board.
 """
 from __future__ import annotations
@@ -162,7 +163,14 @@ def findings(nets, comps, comp_pins, h):
             clk |= _refs(_group(pins[role]["net"], nets, comps, comp_pins, h),
                          nets, _IC_REF, ref)
         hosts = clk - slaves
-        mgroup = _group(pins["mclk"]["net"], nets, comps, comp_pins, h)
+        mnet = pins["mclk"]["net"]
+        if h["is_ground"](mnet) or h["supply"](mnet):
+            # tied off: no oscillator clocks it (a PCM510xA with SCK to
+            # ground runs its PLL off BCK, SLAS859C 9.3.5). Not the MCLK
+            # line: an oscillator's ground pin is on that net too.
+            checked += 1 if md == "slave" else 0
+            continue
+        mgroup = _group(mnet, nets, comps, comp_pins, h)
         oscs = sorted(_refs(mgroup, nets, _OSC_REF, ref))
         if not hosts or not oscs:
             checked += 1 if md == "slave" else 0
