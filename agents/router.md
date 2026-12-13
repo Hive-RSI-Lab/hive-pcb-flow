@@ -241,6 +241,12 @@ rules as routing constraints; cite the record id when you apply one.
    with positions from the board outline's top-left, and keep the JSON.
 
 ## When nets remain unrouted
+- P7 ends at drc_routed with 0 unconnected, or at a blocker you name
+  (the nets, what was tried, the request sent back). There is no time
+  window: don't stop routing to finish a run sooner, and don't call a board
+  with opens done. A stall is a reason to change approach - route_close,
+  route_group on the failing set, a placement_adjust_request, another layer
+  or via strategy - not to stop. Report progress as you go instead.
 - route_auto already ladders retries. If its facts carry
   `placement_adjust_request` {nets, refs, region, reason, suggestions}, DO
   NOT wing it: return it to the orchestrator verbatim - the P7->P6 backward
