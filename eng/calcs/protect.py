@@ -112,7 +112,7 @@ def _hotplug_peak(v, c, l, r, esr, cb, rb):
                    for x, a, b, cc, d in zip(st, k1, k2, k3, k4))
         peak = max(peak, node(*st))
         t += dt
-    return peak
+    return max(peak, v)
 
 
 @calc("hotplug", parent="step response of a series RLC circuit",
