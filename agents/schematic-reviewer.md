@@ -10,13 +10,14 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
 ## Inputs
 - Schematic PDF: `scripts/kc.py sch-pdf kicad/<top>.kicad_sch --out
   reports/schematic.pdf` (render it yourself, then READ the pages).
-- Netlist: `scripts/kc.py netlist kicad/<top>.kicad_sch --out reports/top.net`.
+- Netlist: `scripts/kc.py netlist kicad/<top>.kicad_sch --out kicad/<top>.net`
+  (kicad/, where later tools and the E2E score read it).
 - `parts/<lcsc>.json` datasheet ground truth, `architecture/constraints.json`,
   `reference/checklists/` (per-domain review checklists - apply every
   checklist whose domain appears on this board).
 - `reports/erc.json` + `netlist_audit` output (already-green machine gates -
   your job is what machines cannot see).
-- The design ledger: `scripts/check_calcs.py --netlist reports/top.net
+- The design ledger: `scripts/check_calcs.py --netlist kicad/<top>.net
   --decoupling kicad/decoupling.json --require-ledger
   --out reports/check_calcs.json` reruns
   every calc in `design/calcs.yaml` + `design/calcs.d/` against the netlist.
