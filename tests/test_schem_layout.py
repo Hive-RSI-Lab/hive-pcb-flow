@@ -1726,6 +1726,76 @@ def test_a_hand_drawn_sheet_gets_its_labels_justified_with_the_netlist_kept(tmp_
     assert sl.netlist(path) == before
 
 
+def _value_on_its_body(tmp_path: Path) -> tuple[Path, str]:
+    """The demo board drawn and wired, then R1's value put on R1's own body:
+    a hand-drawn sheet with a part name schem_layout would skip."""
+    path = _board(tmp_path)
+    report, code = sl.run(path)
+    assert code == 0 and report["sheets"][path.name]["status"] == "redrawn", report
+    sheet = sl.Sheet(path)
+    r1 = next(s for s in sheet.syms if s.ref == "R1")
+    fd = next(f for f in sl._wired_fields(sheet) if f["sym"] is r1 and f["name"] == "Value")
+    a, b = fd["span"]
+    text = sheet.text[:a] + f'(at {sl.fmt(r1.at[0])} {sl.fmt(r1.at[1])}{fd["rest"]})' + sheet.text[b:]
+    path.write_text(text, encoding="utf-8")
+    assert sl.Sheet(path).hand_drawn()
+    return path, text
+
+
+def _r1_value(path: Path) -> tuple[float, float]:
+    sheet = sl.Sheet(path)
+    return next(f["at"] for f in sl._wired_fields(sheet)
+                if f["sym"].ref == "R1" and f["name"] == "Value")
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part(tmp_path):
+    # electrometer analog, bms-4s afe and lite-main are skipped as already
+    # wired, so their names stayed on pins and parts in the site's drawing;
+    # the site's copy (--out-dir) now steps each one clear, the source keeps it
+    import schem_lint as lint
+    path, src = _value_on_its_body(tmp_path / "b")
+    cli = sl._cli()
+    assert lint.measure(path, cli)["text_part"] >= 1
+    before = sl.netlist(path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    rep = report["sheets"][path.name]
+    assert rep["status"] == "skipped" and rep["text_moved"] == 1
+    copy = tmp_path / "view" / path.name
+    now = lint.measure(copy, cli)
+    assert now["text_part"] == 0
+    assert all(now[k] == 0 for k in ("text_text", "text_touch", "text_wire"))
+    assert sl.netlist(copy) == before
+    # only R1's value moved, and not far
+    (x0, y0), (x1, y1) = _r1_value(path), _r1_value(copy)
+    assert 0 < math.hypot(x1 - x0, y1 - y0) <= sl.WIRED_REACH
+    assert '(fields_autoplaced no)' in copy.read_text(encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == src
+    # in place, with no copy, the board's text is never touched
+    report, code = sl.run(path)
+    assert code == 0 and "text_moved" not in report["sheets"][path.name]
+    assert path.read_text(encoding="utf-8") == src
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
+    path, src = _value_on_its_body(tmp_path / "b")
+    real = sl.diff_netlists
+
+    def fake(a, b):
+        # only the text pass's own check is told a net moved
+        if sys._getframe(1).f_code.co_name == "_settle_wired_text":
+            return ["a net moved"]
+        return real(a, b)
+
+    monkeypatch.setattr(sl, "diff_netlists", fake)
+    copy = tmp_path / "view" / path.name
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0 and "text_moved" not in report["sheets"][path.name], report
+    assert copy.read_text(encoding="utf-8") == src
+
+
 def test_a_label_justify_never_comes_from_its_property():
     text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
             '  (property "Intersheetrefs" "${INTERSHEET_REFS}" (at 0 0 0)\n'
