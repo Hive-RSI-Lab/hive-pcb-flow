@@ -1,0 +1,78 @@
+# What the open ESP32 firmware a board's requirements name needs from its
+# module, and what an Espressif module part number says it has. Read by
+# check_fw (#1569) when requirements.md names one of these firmwares, so a
+# board whose firmware is an open project rather than a hive-fw target still
+# has its module judged. Every need is copied from the page named in
+# `source` (the repo, the commit read and the file's sha256, with the line
+# quoted). Add a row only from a page or datasheet in hand, never from memory.
+#
+# firmware[]:
+#   name: the project.
+#   says: regexes tried against requirements.md (case-insensitive); a hit on
+#     any of them means the requirements name this firmware.
+#   psram_mb: the module must have at least this much PSRAM (0: some PSRAM,
+#     any size).
+#   classic_bt: true when it needs Bluetooth Classic (BR/EDR), which only
+#     the chips in classic_bt_chips have.
+# classic_bt_chips: the ESP32 chips with Bluetooth Classic.
+# modules[]: the PSRAM of an Espressif module, from its datasheet's Series
+#   Comparison table.
+#   match: a regex for the module family in the part's Value or footprint.
+#   psram_mb_by_code: the ordering code's R digit is the PSRAM in MB
+#     (-N8R2: 2 MB); a code with no R digit (-N4, -H8) has none.
+#   psram_default: what the module has when the part names no ordering code
+#     ("some": every variant has PSRAM; absent: not known from the name).
+firmware:
+  - name: squeezelite-esp32
+    says: ['squeezelite', '\bAirPlay\b', 'Logitech Media Server']
+    psram_mb: 4
+    classic_bt: false
+    source: >-
+      sle118/squeezelite-esp32 README.md at 81abc726ca9116e155e4696faade0e3817ea185e
+      (sha256 deb4878b5c3a430441f7b114119f6718af0f2ec22aaeb580772e6f8634a07bab):
+      "Any esp32-based hardware with at least 4MB of flash and 4MB of PSRAM will be
+      capable of running squeezelite-esp32"; "For the sake of clarity, WROOM modules
+      DO NOT work as they don't include PSRAM"; it plays "from an AirPlay controller"
+      and Spotify through cspot. Its Bluetooth output (to a speaker) needs Classic BT:
+      "the s3 does not include BT classic". It is the open ESP32 firmware for AirPlay.
+  - name: cspot
+    says: ['Spotify Connect', '\bcspot\b']
+    psram_mb: 0
+    classic_bt: false
+    source: >-
+      feelfreelinux/cspot targets/esp32/README.md at 12d06ec5ffc25e0df9c151f479e29712db076ec2
+      (sha256 818d01da9cd22d9bad49a5958458ffc2eaadeb5f131eef27ad938a2c98e64964):
+      "the typical ESP32 RAM size is 160-520kb, which is not enough to run CSpot. To run
+      CSpot, select a ESP32 with PSRAM. ESP32-WROVER are confirmed to work. CSpot will
+      not run on a ESP32-WROOM unless the board has external PSRAM."
+  - name: Bluetooth A2DP sink (ESP-IDF / ESP-ADF)
+    says: ['\bA2DP\b', 'Bluetooth (audio|streaming|receiver|sink|speaker)', '\bBT (audio|streaming|receiver|sink)\b']
+    psram_mb: null
+    classic_bt: true
+    source: >-
+      espressif/esp-idf examples/bluetooth/bluedroid/classic_bt/a2dp_sink_stream/README.md
+      at 2bb28fd1763266c9687ff395a05189ee48ae66d9 (sha256
+      3ba9d6e0046bf3707c4c52192cb3ec4c805f776cf5a117670dd5bb201fcd868b): "| Supported
+      Targets | ESP32 | ESP32-S31 |". A2DP is a Bluetooth Classic profile.
+classic_bt_chips: [ESP32, ESP32-S31]
+modules:
+  - family: ESP32-WROOM-32E / WROOM-32UE
+    match: 'ESP32[-_]?WROOM[-_]?32U?E(?![A-Z0-9])'
+    psram_mb_by_code: true
+    source: >-
+      ESP32-WROOM-32E & WROOM-32UE datasheet v2.1, p. 3, Table 1 "ESP32-WROOM-32E Series
+      Comparison" (https://www.espressif.com/sites/default/files/documentation/esp32-wroom-32e_esp32-wroom-32ue_datasheet_en.pdf,
+      sha256 4c7a345d1c1bfec34c38665639e39a7f43b79a35a12f6adcc2c7c0f83850f8b8):
+      "ESP32-WROOM-32E-N4 4 MB (Quad SPI) —", -N8, -N16, -H4, -H8 PSRAM "—";
+      "ESP32-WROOM-32E-N4R2 4 MB (Quad SPI) 2 MB (Quad SPI)", -N8R2, -N16R2 2 MB.
+  - family: ESP32-WROVER-E / WROVER-IE
+    match: 'ESP32[-_]?WROVER[-_]?I?E(?![A-Z0-9])'
+    psram_mb_by_code: true
+    psram_default: some
+    source: >-
+      ESP32-WROVER-E & ESP32-WROVER-IE datasheet v2.4, p. 3, Series Comparison
+      (https://www.espressif.com/sites/default/files/documentation/esp32-wrover-e_esp32-wrover-ie_datasheet_en.pdf,
+      sha256 611e8506f352225e9ab09b4c2c3286885022b2f77a44ee8f0ab88a6302616f32):
+      "ESP32-WROVER-E-N4R8 4 MB (Quad SPI) 8 MB (Quad SPI)", -N8R8, -N16R8 8 MB;
+      "ESP32-WROVER-E-N4R2 (EOL) 4 MB (Quad SPI) 2 MB (Quad SPI)", -N8R2, -N16R2 2 MB.
+      Every variant has PSRAM.

@@ -243,3 +243,132 @@ def test_fw_is_found_beside_this_module(tmp_path, monkeypatch):
     monkeypatch.delenv("HIVE_MODULES", raising=False)
     monkeypatch.setattr(check_fw, "HERE", scripts)
     assert check_fw.find_fw(None) == stub.resolve()
+
+
+# --- #1569: the module against the open firmware requirements.md names ------
+
+def with_requirements(world, text: str, value: str) -> None:
+    """boards/demo/requirements.md says text; U1 is value."""
+    (world["board"] / "requirements.md").write_text(
+        "# Requirements\n\n" + text + "\n", encoding="utf-8")
+    netlist(world["kicad"] / "demo.net", NETS, values={"U1": value})
+
+
+def test_spotify_connect_flags_a_wroom_without_psram_with_no_fw(world, monkeypatch):
+    """The issue's board: Spotify Connect and AirPlay asked for, an
+    ESP32-WROOM-32E-N4 fitted (no PSRAM), and no hive-fw target for its
+    open firmware. Used to exit 2 (no fw) or pass (no target)."""
+    with_requirements(world, "Streams Spotify Connect and AirPlay over Wi-Fi.",
+                      "ESP32-WROOM-32E-N4")
+    monkeypatch.setattr(check_fw, "find_fw", lambda given: None)
+    rc, rep = run(world)
+    assert rc == 1 and rep["status"] == "violations"
+    assert [v["firmware"] for v in rep["violations"]] == ["squeezelite-esp32", "cspot"]
+    for v in rep["violations"]:
+        assert v["check"] == "fw_module_need" and v["severity"] == "error"
+        assert v["refs"] == ["U1"] and v["psram_mb"] == 0
+        assert "no PSRAM" in v["msg"] and "ESP32-WROVER-E-N8R8" in v["msg"]
+        assert "line 3" in v["msg"]
+    assert any("fw_unavailable" in x for x in rep["not_judged"])
+
+
+def test_requirements_need_is_judged_when_fw_has_no_target(world):
+    with_requirements(world, "Spotify Connect receiver.", "ESP32-WROOM-32E-N8")
+    (world["fw"] / "targets.json").write_text("{}", encoding="utf-8")
+    rc, rep = run(world)
+    assert rc == 1
+    assert checks(rep) == ["fw_module_need"]
+    assert any("give --target" in x for x in rep["not_judged"])
+    assert "nothing_to_judge" not in rep
+
+
+@pytest.mark.parametrize("value,text,want", [
+    ("ESP32-WROVER-E-N8R8", "Spotify Connect and AirPlay", []),
+    ("ESP32-WROOM-32E-N4R2", "Spotify Connect", []),                   # 2 MB: cspot runs
+    ("ESP32-WROOM-32E-N4R2", "an AirPlay receiver", ["squeezelite-esp32"]),  # under 4 MB
+    ("ESP32-WROOM-32UE-H8", "cspot", ["cspot"]),
+    ("ESP32-S3-WROOM-1-N8R8", "a Bluetooth A2DP sink", ["Bluetooth A2DP sink (ESP-IDF / ESP-ADF)"]),
+    ("ESP32-C3-MINI-1", "Bluetooth audio receiver", ["Bluetooth A2DP sink (ESP-IDF / ESP-ADF)"]),
+    ("ESP32-WROVER-E-N8R8", "A2DP sink", []),
+    ("ESP32-WROOM-32E-N4", "Wi-Fi sensor node", []),                   # no firmware named
+])
+def test_module_against_the_named_firmware(world, monkeypatch, value, text, want):
+    with_requirements(world, text, value)
+    monkeypatch.setattr(check_fw, "find_fw", lambda given: None)
+    out = world["proj"] / "out.json"
+    rc = check_fw.main(["--pcb", str(world["kicad"] / "demo.kicad_pcb"), "--out", str(out)])
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert [v["firmware"] for v in rep["violations"]] == want
+    assert rc == (1 if want else 0)
+    if not want and "Wi-Fi" in text:
+        assert "names no firmware" in rep["nothing_to_judge"]
+
+
+def test_a_part_with_no_ordering_code_is_not_judged(world, monkeypatch):
+    """ESP32-WROOM-32E comes with and without PSRAM (-N4, -N4R2): the bare
+    name doesn't say. A WROVER-E always has some, enough for cspot but not
+    known to be 4 MB for squeezelite."""
+    monkeypatch.setattr(check_fw, "find_fw", lambda given: None)
+    with_requirements(world, "Spotify Connect", "ESP32-WROOM-32E")
+    rc, rep = run(world)
+    assert rc == 0 and rep["violations"] == []
+    assert any("no ordering code" in x for x in rep["not_judged"])
+    with_requirements(world, "Spotify Connect", "ESP32-WROVER-E")
+    rc, rep = run(world)
+    assert rc == 0 and not any("PSRAM" in x for x in rep["not_judged"])
+    with_requirements(world, "AirPlay", "ESP32-WROVER-E")
+    rc, rep = run(world)
+    assert rc == 0 and any("4 MB of PSRAM" in x for x in rep["not_judged"])
+
+
+def pcb_run(world, *extra) -> tuple[int, dict]:
+    out = world["proj"] / "out.json"
+    rc = check_fw.main(["--pcb", str(world["kicad"] / "demo.kicad_pcb"), "--out", str(out), *extra])
+    return rc, json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_the_pcb_run_never_runs_fw(world):
+    """--pcb is the verify suite's run: requirements only, fw given or not."""
+    with_requirements(world, "Spotify Connect", "ESP32-WROVER-E-N8R8")
+    out = world["proj"] / "out.json"
+    rc = check_fw.main(["--pcb", str(world["kicad"] / "demo.kicad_pcb"),
+                        "--fw", str(world["fw"] / "bin" / "fw"), "--out", str(out)])
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert rc == 0 and rep["firmware_named"] == [{"firmware": "cspot", "line": 3}]
+    assert not (world["fw"] / "calls").exists()
+
+
+def test_requirements_are_not_read_above_the_workspace(world, monkeypatch, tmp_path):
+    """requirements.md is the workspace's own: one above the folder holding
+    state.json belongs to something else."""
+    (world["proj"] / "boards" / "requirements.md").write_text("Spotify Connect\n", encoding="utf-8")
+    netlist(world["kicad"] / "demo.net", NETS, values={"U1": "ESP32-WROOM-32E-N4"})
+    (world["board"] / "state.json").write_text("{}", encoding="utf-8")
+    rc, rep = pcb_run(world)
+    assert rc == 0 and rep["requirements"] is None
+    (world["board"] / "state.json").unlink()
+    rc, rep = pcb_run(world)
+    assert rc == 1 and checks(rep) == ["fw_module_need"]
+
+
+def test_without_requirements_naming_a_firmware_nothing_changes(world, monkeypatch, capsys):
+    """No firmware named: the old rules (exit 2 without fw)."""
+    with_requirements(world, "A Wi-Fi sensor node.", "ESP32-WROOM-32E-N4")
+    monkeypatch.setattr(check_fw, "find_fw", lambda given: None)
+    assert check_fw.main(["--board", str(world["board"])]) == 2
+    assert "fw_unavailable" in capsys.readouterr().out
+
+
+def test_the_verify_suite_runs_it():
+    import verify_all
+    c, = [c for c in verify_all.load_checks() if c["name"] == "check_fw"]
+    assert c["needs"] == []
+    assert c["args"]({"netlist": "b.net"}) == ["--netlist", "b.net"]
+    assert c["args"]({}) == []
+
+
+def test_the_needs_table_quotes_a_page_for_every_row():
+    t = check_fw.load_needs()
+    for row in t["firmware"] + t["modules"]:
+        assert len(row["source"]) > 80, row
+    assert {r["name"] for r in t["firmware"]} >= {"cspot", "squeezelite-esp32"}

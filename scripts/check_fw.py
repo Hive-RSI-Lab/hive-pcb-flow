@@ -16,8 +16,18 @@ this board and adds what only the board side can check:
    reaches nothing but the ESP32 (no pull-ups inside those pins).
  - fw_i2c_pullup (error): an I2C line the firmware drives with no resistor
    to a supply.
+ - fw_module_need (error): requirements.md names an open ESP32 firmware
+   (squeezelite-esp32 / AirPlay, cspot / Spotify Connect, a Bluetooth A2DP
+   sink) and the ESP32 module can't run it: no PSRAM, or less than the
+   firmware needs, from the part number's ordering code (ESP32-WROOM-32E-N4
+   has none), or a chip without Bluetooth Classic (an S3 or C3) for A2DP.
+   What each firmware needs and each module has is reference/
+   esp32_fw_needs.yaml, every row quoted from its page. A part whose name
+   gives no ordering code, or a module family the table doesn't hold, goes
+   to not_judged.
  - fw_unavailable (error, exit 2): no fw, or one without `constraints`, on
-   a board that needs it.
+   a board that needs it. When requirements.md names a firmware the table
+   holds, the module is judged anyway and the fw run goes to not_judged.
 
 A board with no ESP32 on it (no part whose value, footprint or symbol
 names one, fw's own test) and no --target has no firmware for fw to check:
@@ -28,7 +38,13 @@ The board's firmware targets come from fw's targets.json: every target
 whose constraints board is this board's netlist (core: hifi-plus and
 hifi-ultra), with the firmware read beside the board when the board's
 project holds it (an agent's checkout), else from the target's project.
---target names them instead. Needs the board side can't check from a
+--target names them instead. A board whose firmware is an open project
+rather than a hive-fw target (#1569) is judged from requirements.md:
+--requirements, else the first requirements.md at or above the netlist
+(three levels at most, stopping at the workspace's state.json).
+--pcb (the verify suite's run, scripts/checks.d/check_fw.yaml) judges only
+that and never runs fw: the netlist beside the board, nothing to judge when
+the requirements name no firmware the table holds. Needs the board side can't check from a
 netlist (antenna keep-out, crystal, I2C address straps) come back under
 "needs" for the agent to weigh.
 
@@ -40,6 +56,8 @@ seconds; nothing here runs KiCad.
 CLI:
   check_fw.py --board boards/core [--target hifi-plus ...]
               [--netlist X.net] [--constraints c.json] [--fw PATH] [--out F]
+              [--requirements requirements.md]
+  check_fw.py --pcb kicad/x.kicad_pcb [--netlist X.net] [--requirements R]
 """
 from __future__ import annotations
 
@@ -55,6 +73,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 
+import yaml  # noqa: E402
+
 import checklib  # noqa: E402
 from netlist_audit import _is_ground_name, parse_netlist  # noqa: E402
 
@@ -62,6 +82,14 @@ SCRIPT = "check_fw"
 SOURCE = "fw.constraints"
 RADIO_PEAK_A = 0.5  # Espressif's module datasheets, when fw's need gives no number
 _RAIL_RE = re.compile(r"^\+|^(VDD|VCC)|^3V3$|^5V$", re.I)
+NEEDS_TABLE = HERE.parent / "reference" / "esp32_fw_needs.yaml"
+SUGGEST = "ESP32-WROVER-E-N8R8 (8 MB PSRAM, Bluetooth Classic)"
+# The chip inside a part named for an ESP32: the suffix after ESP32 (S3,
+# C3, ...), else the original ESP32 (WROOM-32E, WROVER-E, PICO, D0WD).
+_CHIP_RE = re.compile(r"ESP32[-_]?(S31|S2|S3|C2|C3|C5|C61|C6|H2|H4|P4)(?![0-9A-Z])", re.I)
+# An Espressif module's ordering code: flash (N4: 4 MB, H: high temperature)
+# and the PSRAM in MB after R (N8R2: 2 MB).
+_CODE_RE = re.compile(r"[-_]?[NH](\d+)(?:R(\d+))?(?![0-9A-Z])", re.I)
 
 
 def find_fw(given: str | None) -> Path | None:
@@ -146,6 +174,127 @@ def targets_for(fw: Path, netlist: Path, names: list[str]) -> list[dict]:
         if n not in targets:
             out.append({"name": n, "project": None})
     return out
+
+
+def find_requirements(given: str | None, start: Path) -> Path | None:
+    """--requirements, else requirements.md at start's folder or the two
+    above it (<ws>/kicad/x.net: kicad/ then <ws>), stopping at the folder
+    holding the workspace's state.json."""
+    if given:
+        p = Path(given).resolve()
+        if not p.is_file():
+            raise checklib.CheckError(f"--requirements {given}: no such file")
+        return p
+    d = start if start.is_dir() else start.parent
+    for folder in [d, *d.parents][:3]:
+        if (folder / "requirements.md").is_file():
+            return folder / "requirements.md"
+        if (folder / "state.json").is_file():
+            break
+    return None
+
+
+def load_needs(path: Path = NEEDS_TABLE) -> dict:
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise checklib.CheckError(f"cannot read {path}: {exc}") from exc
+    return doc
+
+
+def named_firmware(req: Path | None, table: dict) -> list[dict]:
+    """[{firmware row, line, text}]: each firmware of the table that
+    requirements.md names, with the first line naming it."""
+    if req is None:
+        return []
+    lines = req.read_text(encoding="utf-8", errors="replace").splitlines()
+    out = []
+    for fwrow in table.get("firmware") or []:
+        pats = [re.compile(x, re.I) for x in fwrow.get("says") or []]
+        for i, line in enumerate(lines, 1):
+            if any(p.search(line) for p in pats):
+                out.append({"fw": fwrow, "line": i, "text": line.strip()[:160]})
+                break
+    return out
+
+
+def part_text(c: dict) -> str:
+    """The part's names that say which ESP32 it is: value first, then
+    footprint and symbol."""
+    return " ".join(x for x in [c.get("value") or "", c.get("footprint") or "",
+                                *(c.get("libsource") or ())] if x)
+
+
+def chip_of(text: str) -> str:
+    """ESP32-S3, ESP32-C3, ... from the first ESP32 name, else ESP32."""
+    m = _CHIP_RE.search(text)
+    return f"ESP32-{m.group(1).upper()}" if m else "ESP32"
+
+
+def psram_of(text: str, table: dict) -> tuple[int | str | None, str | None]:
+    """(PSRAM, module family): MB from the ordering code, "some" when the
+    family always has PSRAM but the part names no code, None when the name
+    doesn't say."""
+    for row in table.get("modules") or []:
+        m = re.search(row["match"], text, re.I)
+        if not m:
+            continue
+        code = _CODE_RE.match(text[m.end():]) if row.get("psram_mb_by_code") else None
+        if code:
+            return int(code.group(2) or 0), row["family"]
+        return ("some" if row.get("psram_default") == "some" else None), row["family"]
+    return None, None
+
+
+def module_needs(parsed: dict, esps: list[str], named: list[dict], req: Path | None,
+                 table: dict) -> tuple[list[dict], list[str]]:
+    """(violations, not_judged): each ESP32 part against each firmware the
+    requirements name (#1569)."""
+    v: list[dict] = []
+    nj: list[str] = []
+    bt_chips = {c.upper() for c in table.get("classic_bt_chips") or []}
+    where = req.name if req else "requirements.md"
+    for ref in esps:
+        c = parsed["components"][ref]
+        text = part_text(c)
+        part = c.get("value") or c.get("footprint") or ref
+        chip = chip_of(text)
+        psram, family = psram_of(text, table)
+        for n in named:
+            f = n["fw"]
+            asked = f"{where} line {n['line']} asks for {f['name']} (\"{n['text']}\")"
+            need = f.get("psram_mb")
+            if need is not None:
+                want = "PSRAM" if not need else f"{need} MB of PSRAM or more"
+                if isinstance(psram, int) and psram < max(need, 1):
+                    has = "no PSRAM" if psram == 0 else f"{psram} MB of PSRAM"
+                    v.append(checklib.violation(
+                        "fw_module_need", "error", None, None, None, [ref],
+                        f"[{f['name']}] {ref} {part} has {has} ({family} ordering code); "
+                        f"{asked}, which needs {want}: use a module that has it, "
+                        f"e.g. {SUGGEST}", "esp32_fw_needs",
+                        firmware=f["name"], need_psram_mb=need, psram_mb=psram,
+                        requirement_line=n["line"]))
+                elif psram is None or (psram == "some" and need):
+                    nj.append(f"{ref} {part}: {f['name']} needs {want}, and the part name "
+                              + ("gives no ordering code (-N8R8: 8 MB)" if family else
+                                 "is no module family in reference/esp32_fw_needs.yaml")
+                              + ", so its PSRAM is not known")
+            if f.get("classic_bt") and chip.upper() not in bt_chips:
+                v.append(checklib.violation(
+                    "fw_module_need", "error", None, None, None, [ref],
+                    f"[{f['name']}] {ref} {part} is an {chip}, which has no Bluetooth Classic "
+                    f"(only {', '.join(sorted(bt_chips))} have it); {asked}, which needs it: "
+                    f"use e.g. {SUGGEST}", "esp32_fw_needs",
+                    firmware=f["name"], chip=chip, requirement_line=n["line"]))
+    return v, nj
+
+
+def _status(payload: dict) -> dict:
+    """An error is a violation; warnings alone pass."""
+    payload["status"] = ("violations" if any(x["severity"] == "error"
+                                             for x in payload["violations"]) else "pass")
+    return payload
 
 
 def run_fw(fw: Path, target: dict, netlist: Path) -> dict:
@@ -267,43 +416,82 @@ def board_checks(res: dict, parsed: dict, constraints: dict | None, tag: str) ->
 
 def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--board", required=True, help="the board dir (boards/<name>) or its .net")
+    ap.add_argument("--board", help="the board dir (boards/<name>) or its .net")
+    ap.add_argument("--pcb", help="the board's .kicad_pcb (the verify suite): judge only the module "
+                    "against the firmware requirements.md names, from the netlist beside it; no fw")
     ap.add_argument("--netlist", help="the netlist, instead of the board's kicad/*.net")
     ap.add_argument("--constraints", help="constraints.json, instead of the board's")
     ap.add_argument("--target", action="append", default=[], help="a firmware target in fw's targets.json")
     ap.add_argument("--fw", help="hive-fw's bin/fw")
+    ap.add_argument("--requirements", help="requirements.md, instead of the one at or above the netlist")
     ap.add_argument("--out", help="write the JSON report here")
     a = ap.parse_args(argv)
+    if bool(a.board) == bool(a.pcb):
+        ap.error("give --board (fw's checks) or --pcb (the requirements' firmware only)")
 
-    board = Path(a.board).resolve()
-    netlist, cpath = board_files(board)
+    if a.board:
+        board = Path(a.board).resolve()
+        netlist, cpath = board_files(board)
+    else:
+        board = Path(a.pcb).resolve()
+        beside = board.with_suffix(".net")
+        netlist = beside if beside.is_file() else board_files(board.parent)[0]
+        cpath = checklib.find_constraints(board)
     if a.netlist:
         netlist = Path(a.netlist).resolve()
     if a.constraints:
         cpath = Path(a.constraints).resolve()
     if netlist is None or not netlist.is_file():
+        if a.pcb:
+            return checklib.report(SCRIPT, str(board), [], nothing_to_judge=(
+                "no netlist beside the board to read its ESP32 module from")), a.out
         raise checklib.CheckError(f"no netlist for {board} (export one: kicad-cli sch export netlist)")
     parsed = parse_netlist(netlist)
     esps = esp32_refs(parsed)
+
+    table = load_needs()
+    req = find_requirements(a.requirements, netlist if not a.pcb else board)
+    named = named_firmware(req, table)
+    need_v, not_judged = module_needs(parsed, esps, named, req, table)
+    facts = {"esp32": esps, "requirements": str(req) if req else None,
+             "firmware_named": [{"firmware": n["fw"]["name"], "line": n["line"]} for n in named]}
+
+    if a.pcb:
+        why = None
+        if not esps:
+            why = "no ESP32 on the board (no part's value, footprint or symbol names one)"
+        elif not named:
+            why = (f"{', '.join(esps)}: " + (f"{req} names no firmware in reference/esp32_fw_needs.yaml"
+                                             if req else "no requirements.md at or above the netlist"))
+        return _status(checklib.report(SCRIPT, str(netlist), need_v, nothing_to_judge=why,
+                                       not_judged=not_judged, **facts)), a.out
+
     if not esps and not a.target:
-        return checklib.report(SCRIPT, str(netlist), [], esp32=[], nothing_to_judge=(
+        return checklib.report(SCRIPT, str(netlist), [], nothing_to_judge=(
             "no ESP32 on the board (no part's value, footprint or symbol names one), "
-            "so no firmware for fw to check; give --target if one runs here")), a.out
+            "so no firmware for fw to check; give --target if one runs here"), **facts), a.out
     fw = find_fw(a.fw)
-    if fw is None:
-        raise checklib.CheckError(
-            f"fw_unavailable: {', '.join(esps) or 'the board'} needs fw's checks, and there is no "
-            "bin/fw (--fw, $HWDE_FW, hive-fw or fw in $HIVE_MODULES or beside this module)")
-    if not has_constraints(fw):
-        raise checklib.CheckError(f"fw_unavailable: {fw} has no `fw constraints` (hive-fw older than issue #22)")
+    if fw is None or not has_constraints(fw):
+        miss = (f"fw_unavailable: {', '.join(esps) or 'the board'} needs fw's checks, and there is no "
+                "bin/fw (--fw, $HWDE_FW, hive-fw or fw in $HIVE_MODULES or beside this module)"
+                if fw is None else
+                f"fw_unavailable: {fw} has no `fw constraints` (hive-fw older than issue #22)")
+        if named:  # the module is judged from the requirements; fw's own checks are left out
+            return _status(checklib.report(SCRIPT, str(netlist), need_v,
+                                           not_judged=not_judged + [miss], **facts)), a.out
+        raise checklib.CheckError(miss)
     targets = targets_for(fw, netlist, a.target)
     if not targets:
-        return checklib.report(SCRIPT, str(netlist), [], fw=str(fw), esp32=esps, nothing_to_judge=(
-            f"{', '.join(esps)}: no firmware target in {fw.parent.parent / 'targets.json'} names "
-            f"{netlist.name} as its board: give --target")), a.out
+        none = (f"{', '.join(esps)}: no firmware target in {fw.parent.parent / 'targets.json'} names "
+                f"{netlist.name} as its board: give --target")
+        if named:
+            return _status(checklib.report(SCRIPT, str(netlist), need_v, fw=str(fw),
+                                           not_judged=not_judged + [none], **facts)), a.out
+        return checklib.report(SCRIPT, str(netlist), [], fw=str(fw), nothing_to_judge=none,
+                               **facts), a.out
 
     constraints = checklib.load_json(cpath, "constraints") if cpath else None
-    violations: list[dict] = []
+    violations: list[dict] = list(need_v)
     ran = []
     for t in targets:
         res = run_fw(fw, t, netlist)
@@ -315,11 +503,10 @@ def run(argv=None):
         violations += board_checks(res, parsed, constraints, t["name"])
         ran.append({"target": t["name"], "firmware": str(t["project"] or "the target's project"),
                     "needs": res.get("needs", []), "fw_ok": res.get("ok")})
-    payload = checklib.report(SCRIPT, str(netlist), violations, fw=str(fw), esp32=esps,
-                              constraints=str(cpath) if cpath else None, targets=ran)
-    payload["status"] = ("violations" if any(x["severity"] == "error" for x in violations)
-                         else "pass")
-    return payload, a.out
+    payload = checklib.report(SCRIPT, str(netlist), violations, fw=str(fw),
+                              constraints=str(cpath) if cpath else None, targets=ran,
+                              not_judged=not_judged, **facts)
+    return _status(payload), a.out
 
 
 def main(argv=None) -> int:
