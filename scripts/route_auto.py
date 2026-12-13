@@ -820,6 +820,46 @@ def _snap_neckdowns(staged: Path, before: set) -> list[str]:
     return done
 
 
+def _board_min_width(staged: Path) -> float:
+    """The .kicad_pro's rules.min_track_width beside `staged`, 0 when it
+    names none (no stock default: a guessed floor would strip good copper)."""
+    try:
+        proj = json.loads(staged.with_suffix(".kicad_pro").read_text(
+            encoding="utf-8"))
+        rules = proj["board"]["design_settings"]["rules"]
+        return float(rules.get("min_track_width") or 0.0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def _strip_sub_floor(staged: Path, before: set) -> list[str]:
+    """Strip the tracks the SES import laid under their width floor (#1646).
+
+    Freerouting 2.5/2.6 lay short segments a hair under the board's
+    min_track_width (0.1874 against 0.2 mm) and report 0 violations; KiCad's
+    DRC then fails the rung on track_width. The floor is the larger of the
+    board minimum and the net's .kicad_dru width rule; a track wholly in its
+    net's neck zone at no less than the neck width keeps (as for KRT's
+    tracks, necklib.under_width_rules). Only tracks not on the board before
+    the import go. The finishes relay the gap at the rule width. Returns the
+    uuids stripped."""
+    import route_critical as rc
+    board_min = _board_min_width(staged)
+    dru = rc.dru_net_floors(staged.with_suffix(".kicad_dru"), "track_width")
+    bg = geom.BoardGeom.from_file(staged)
+    new = {t.uuid for t in bg.tracks_of() if t.uuid and t.uuid not in before}
+    if not new:
+        return []
+    floors = {t.net: max(board_min, dru.get(t.net, 0.0))
+              for t in bg.tracks_of() if t.uuid in new}
+    gone = [r["uuid"] for r in necklib.under_width_rules(
+        bg, floors, necklib.read_necks(staged), new)]
+    if gone:
+        route_edit.apply_ops(staged, [{"op": "remove", "uuid": u}
+                                      for u in gone])
+    return gone
+
+
 def _seg_len(block: str) -> float:
     import route_critical as rc
     try:
@@ -1729,6 +1769,9 @@ def run(argv: list[str] | None = None):
         dd["fix_restored"] = _restore_fixed(pristine, trial, fixed)
         # 4d. Freerouting's pin neckdowns a hair under a neck rule (#998)
         dd["neckdowns_snapped"] = len(_snap_neckdowns(trial, uuids_before))
+        # 4e. what is still under its width floor goes before the rung is
+        # graded; the finishes relay it at the rule width (#1646)
+        dd["sub_floor_stripped"] = len(_strip_sub_floor(trial, uuids_before))
         if args.tries <= 1:
             imported, dedup_facts = imp, dd
             best_i, best_facts, fr_ok = i, facts, True
