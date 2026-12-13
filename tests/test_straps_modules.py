@@ -135,10 +135,11 @@ def test_esp_psram_is_no_mcu(tmp_path):
 
 
 def _s2(tmp_path, io45_to):
-    comps = {"U1": "ESP32-S2-WROOM", "R1": "10k", "R2": "10k"}
+    # EN: 10 k and 1 uF, Espressif's RC delay (enable_rc, #1571)
+    comps = {"U1": "ESP32-S2-WROOM", "R1": "10k", "R2": "10k", "C1": "1u"}
     nets = {"+3V3": [("U1", "2", "3V3"), ("R2", "2", "")],
-            "GND": [("U1", "1", "GND")],
-            "/EN": [("U1", "45", "EN"), ("R2", "1", "")],
+            "GND": [("U1", "1", "GND"), ("C1", "2", "")],
+            "/EN": [("U1", "45", "EN"), ("R2", "1", ""), ("C1", "1", "")],
             "/IO45": [("U1", "38", "IO45"), ("R1", "1", "")]}
     nets[io45_to].append(("R1", "2", ""))
     return _board(tmp_path, comps, nets)

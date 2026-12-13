@@ -40,6 +40,14 @@ mcus:
     vih: 0.75
     pull_ohm: 45000  # internal weak pull-up/down, nominal
     enable: [EN, CHIP_PU, CHIP_EN]
+    # enable_rc: the RC delay EN (CHIP_PU / CHIP_EN) needs, for
+    # check_straps' enable_rc (#1571): Espressif's Hardware Design
+    # Guidelines (schematic checklist, chip power-up and reset timing):
+    # "it is advised to add an RC delay circuit at the CHIP_PU pin. The
+    # recommended setting ... is usually R = 10 kΩ and C = 1 μF", and a
+    # reset chip where the supply rises slowly. min_ms is the floor
+    # judged (10 kΩ with 100 nF); the guideline's own pair is 10 ms.
+    enable_rc: {min_ms: 1}
     aliases: {MTDI: IO12, MTDO: IO15, MTMS: IO14, MTCK: IO13, BOOT: IO0,
               U0TXD: IO1, TXD0: IO1, U0RXD: IO3, RXD0: IO3}
     glitch:
@@ -68,6 +76,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [EN, CHIP_PU, CHIP_EN]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO0, U0TXD: IO43, TXD0: IO43, U0RXD: IO44, RXD0: IO44,
               USB_D-: IO19, USB_D+: IO20}
     glitch:
@@ -106,6 +115,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [EN, CHIP_EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO9, MTCK: IO6, MTDO: IO7, U0RXD: IO20, RXD0: IO20,
               U0TXD: IO21, TXD0: IO21}
     glitch:
@@ -146,6 +156,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [EN, CHIP_EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO9, U0TXD: IO16, TXD0: IO16, U0RXD: IO17, RXD0: IO17}
     glitch:
       - pins: '^IO16$'
@@ -175,6 +186,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [CHIP_EN, EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO9, MTCK: IO4, U0RXD: IO23, RXD0: IO23, U0TXD: IO24,
               TXD0: IO24}
     glitch:
@@ -206,6 +218,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [CHIP_EN, EN, CHIP_PU]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO9, U0RXD: IO19, RXD0: IO19, U0TXD: IO20, TXD0: IO20}
     glitch:
       - pins: '^IO20$'
@@ -282,6 +295,7 @@ mcus:
     vih: 0.75
     pull_ohm: 45000
     enable: [EN, CHIP_PU, CHIP_EN]
+    enable_rc: {min_ms: 1}   # see the ESP32 row
     aliases: {BOOT: IO0, U0TXD: IO43, TXD0: IO43, U0RXD: IO44, RXD0: IO44,
               CHIP_PU: EN, CHIP_EN: EN}
     straps:
