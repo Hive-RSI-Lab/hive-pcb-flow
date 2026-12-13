@@ -115,3 +115,17 @@ def test_unlisted_part_unknown_mode_not_judged():
     assert not _hits(viol)
     assert any("i2s_mclk_domain on U5" in s
                for s in facts.get("not_judged", [])), facts.get("not_judged")
+
+
+def test_tied_off_sck_on_other_ground_passes():
+    # PCM5102A in BCK-PLL mode: SCK to AGND, which Y1's ground pin is also
+    # on while U1 sits only on GND. A tied-off MCLK isn't an oscillator's
+    # line (it was flagged as one before).
+    comps, nets = _board(adc="PCM5102APWR")
+    sck = [m for m in nets.pop("/MCLK") if m["ref"] == "U5"]
+    nets["/OSC_NC"] = [_m("Y1", "3", "OUT", "output")]
+    nets["AGND"] = sck + [m for m in nets["GND"] if m["ref"] == "Y1"]
+    nets["GND"] = [m for m in nets["GND"] if m["ref"] != "Y1"]
+    viol, facts = _audit(comps, nets)
+    assert not _hits(viol), _hits(viol)
+    assert facts["i2s_converters_checked"] == 1
