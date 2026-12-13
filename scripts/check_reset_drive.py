@@ -29,14 +29,17 @@ load_on_at_reset; this check leaves their pull to it.
 
 The general question it answers is the logic level of a driven input
 before its driver is configured, for any MCU. Which pins are GPIOs: the
-names an MCU's symbol gives its port pins, whatever the family - IOn,
-GPIOn and GPn (Espressif, RP2040), PA0..PK15 (STM32, GD32 and the other
-port-letter families), P0.13 / P1_02 (nRF, NXP, MSP430). A pin whose name
-carries other functions after a "/", "," or "-" (PB8-BOOT0, AIN0/P0.02)
-is read by its port name, after the row's aliases (SWDIO -> PA13).
+names an MCU's symbol gives its port pins: IOn, GPIOn and GPn
+(Espressif, RP2040), PA0..PK15 (STM32, GD32 and the other port-letter
+families), P0.13 / P0_13 (nRF and other port-dot-bit names). A pin whose
+name carries other functions after a "/", "," or "-" (PB8-BOOT0,
+AIN0/P0.02) is read by its port name, after the row's aliases (SWDIO ->
+PA13, USB_D- -> IO19); SAM's PA00 is PA0. Other schemes (LPC PIO0_13,
+Kinetis PTA0, SoC balls such as GPIO1_IO03) aren't read: the MCU goes to
+not_judged.
 
-An MCU reset_states.yaml has no row for (check_straps' mcu_unknown) is
-judged too: an MCU's GPIOs are inputs or off from reset (STM32 RM0008
+An MCU not matched to a reset_states.yaml row (check_straps'
+mcu_unknown) is judged too: an MCU's GPIOs are inputs or off from reset (STM32 RM0008
 9.1.1 floating input, RM0440 analog mode; nRF52 PIN_CNF reset value a
 disconnected input), so what holds a load off is the board's own pull.
 What isn't known without a row is the chip's own reset pull on a pin (an
@@ -107,8 +110,15 @@ NO_ROW = {"enable": [], "verified": False, "no_row": True}
 
 def gpio_name(tok: str) -> str | None:
     """The canonical GPIO name of one pin-name token, or None."""
-    tok = re.sub(r"^(?:GPIO|GP)(\d+)(?:_.*)?$", r"IO\1", tok.strip().upper())
+    tok = tok.strip().upper()
+    # GPIO26_ADC0 (RP2040) is GPIO26, but a suffix that is another port
+    # index makes it a SoC bank-and-bit ball name (i.MX GPIO1_IO03,
+    # Rockchip GPIO0_A1), not a GPIO number: left unread
+    if re.match(r"^(?:GPIO|GP)\d+_(?:IO\d|[A-D]\d)", tok):
+        return None
+    tok = re.sub(r"^(?:GPIO|GP)(\d+)(?:_.*)?$", r"IO\1", tok)
     tok = re.sub(r"^P(\d)[._](\d{1,2})$", r"P\1.\2", tok)
+    tok = re.sub(r"^P([A-K])0(\d)$", r"P\1\2", tok)   # SAM's PA00 is PA0
     return tok if PIN_RE.match(tok) else None
 
 
@@ -127,9 +137,17 @@ def gpio_pins(board, mcu) -> dict[str, str]:
                (mcu["row"].get("aliases") or {}).items()}
     out = {}
     for pin, meta in board.pins[mcu["ref"]].items():
-        for tok in re.split(r"[/,-]", meta["name"]):
+        name = None
+        # the row's aliases first, on the "/" "," names check_straps reads
+        # (USB_D- is a whole name), then a "-" suffix split off what's left
+        for tok in re.split(r"[/,]", meta["name"]):
             tok = tok.strip().upper()
-            name = gpio_name(aliases.get(tok, tok))
+            if tok in aliases:
+                name = gpio_name(aliases[tok])
+            else:
+                name = next(filter(None, (
+                    gpio_name(aliases.get(t.strip(), t))
+                    for t in tok.split("-"))), None)
             if name:
                 out[pin] = name
                 break
@@ -191,7 +209,7 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
         " (reset_states.yaml: unverified)"
     # no row: a pull of the chip's own on the pin isn't known, so a load
     # with no board pull may still be held off by it
-    rowless = (" (reset_states.yaml has no row for this MCU, so a reset "
+    rowless = (" (MCU not matched to a reset_states.yaml row, so a reset "
                "pull of the chip's own on the pin isn't known)"
                if no_row else "")
     extra = {"no_row": True} if no_row else {}
@@ -354,9 +372,10 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     judged = []
     for mcu in mcus + rowless:
         if mcu["row"].get("no_straps"):
-            # a chip with no boot straps (a Nano's ATmega328): its pins come
-            # up as inputs with no pull, so they drive nothing at reset;
-            # mcu_verdict says "no straps"
+            # a chip with no boot straps (a Nano's ATmega328): mcu_verdict
+            # says "no straps". Its pins come up as inputs with no pull, the
+            # floating-gate mode this check is for, so judging it here is
+            # open (no_straps should mean no strap check only)
             continue
         if not gpio_pins(board, mcu):
             left.append(f"{mcu['ref']} ({mcu['value']}): no pin with a "

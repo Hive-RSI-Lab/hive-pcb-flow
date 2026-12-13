@@ -178,15 +178,32 @@ def test_port_pin_name_is_read():
                            "GP26_ADC0", "IO12")] == \
         ["PA5", "PB15", "P0.02", "P1.09", "IO7", "IO26", "IO12"]
     assert [g(t) for t in ("VDD", "NRST", "BOOT0", "PA", "PZ1", "A3",
-                           "OSC_IN", "P10.1")] == [None] * 8
+                           "OSC_IN", "P10.1", "GPIO1_IO03", "GPIO0_A1",
+                           "PIO0_13", "PTA0")] == [None] * 12
 
     class B:
         pins = {"U1": {"1": {"name": "PB8-BOOT0"}, "2": {"name": "AIN0/P0.02"},
                        "3": {"name": "SWDIO"}, "4": {"name": "VDD"},
-                       "5": {"name": "PG10-NRST"}}}
-    mcu = {"ref": "U1", "row": {"aliases": {"SWDIO": "PA13"}}}
+                       "5": {"name": "PC14-OSC32_IN"},
+                       "6": {"name": "USB_D-"}, "7": {"name": "PA00"}}}
+    mcu = {"ref": "U1", "row": {"aliases": {"SWDIO": "PA13",
+                                            "USB_D-": "IO19"}}}
+    # an alias with a "-" in it is a whole name, looked up before the split;
+    # SAM-style PA00 is PA0
     assert check_reset_drive.gpio_pins(B, mcu) == {
-        "1": "PB8", "2": "P0.02", "3": "PA13", "5": "PG10"}
+        "1": "PB8", "2": "P0.02", "3": "PA13", "5": "PC14", "6": "IO19",
+        "7": "PA0"}
+
+
+def test_s3_usb_dminus_pin_name_still_reads(tmp_path):
+    """An S3 symbol pin named USB_D- (the row's alias for IO19) on a bare
+    gate: the glitch and the floating gate are both found, as before the
+    "-" split."""
+    comps, nets = _heater(pin="13", io="USB_D-")
+    k, payload = _s3(tmp_path, comps, nets)
+    assert k["gate_floating"][0]["pin"] == "IO19"
+    assert k["drive_glitch"][0]["pin"] == "IO19"
+    assert "not_judged" not in payload
 
 
 def test_stm32f1_port_pin_gate_floating_fails(tmp_path):
@@ -218,7 +235,7 @@ def test_rowless_mcu_is_judged_and_floating_gate_warns(tmp_path):
     k, payload = _s3(tmp_path, comps, nets, mcu="STM32G431CBT6")
     (v,) = k["gate_floating"]
     assert v["severity"] == "warning" and v["no_row"] is True
-    assert "has no row" in v["msg"]
+    assert "not matched to a reset_states.yaml row" in v["msg"]
     assert "nothing_to_judge" not in payload
     assert payload["checked"][0]["mcus_judged_no_row"] == ["U1"]
 
@@ -253,6 +270,49 @@ def test_rowless_pulled_down_gate_passes(tmp_path):
     k, payload = _s3(tmp_path, comps, nets, mcu="STM32G431CBT6")
     assert payload["status"] == "pass", payload["violations"]
     assert "nothing_to_judge" not in payload
+
+
+def test_rowless_hard_pull_up_warns(tmp_path):
+    """A 10 k pull-up alone holds the gate hard on: a load meant to start
+    on, a warning with a row or without."""
+    comps, nets = _heater(pin="15", io="PA5")
+    nets["/HEAT_IO"][0] = ("U1", "15", "PA5")
+    comps["R3"] = "10k"
+    nets["/HEAT_G"].append(("R3", "1", ""))
+    nets["+3V3"] = [("R3", "2", "")]
+    k, _ = _s3(tmp_path, comps, nets, mcu="STM32G431CBT6")
+    (v,) = k["gate_on_at_reset"]
+    assert v["severity"] == "warning" and v["no_row"] is True
+
+
+def test_rowless_soc_ball_names_go_to_not_judged(tmp_path):
+    """An i.MX-style SoC with bank-and-bit ball names: no GPIO name is
+    read, so it lands in not_judged and the board is nothing_to_judge."""
+    comps, nets = _heater(pin="A1", io="GPIO1_IO03")
+    k, payload = _s3(tmp_path, comps, nets, mcu="MIMX8MM6DVTLZAA")
+    assert not k
+    (left,) = payload["checked"][0]["not_judged"]
+    assert left.startswith("U1 (MIMX8MM6DVTLZAA): no pin with a GPIO name")
+    assert payload["checked"][0]["mcus_judged_no_row"] == []
+    assert payload["checked"][0].get("nothing_to_judge")
+
+
+def test_known_and_rowless_mcu_on_one_board(tmp_path):
+    """An S3 with a row and a row-less G4 beside it: both are judged, only
+    the G4 is listed as judged with no row, and only its finding is
+    marked no_row."""
+    comps, nets = _heater()
+    comps["U3"] = "STM32G431CBT6"
+    comps.update({"R4": "100R", "Q2": "2N7002"})
+    nets.update({"/FAN_IO": [("U3", "15", "PA5"), ("R4", "1", "")],
+                 "/FAN_G": [("R4", "2", ""), ("Q2", "1", "G")],
+                 "/FAN_LS": [("Q2", "3", "D")]})
+    nets["GND"].append(("Q2", "2", "S"))
+    k, payload = _s3(tmp_path, comps, nets)
+    by_pin = {v["pin"]: v for v in k["gate_floating"]}
+    assert by_pin["IO5"]["severity"] == "error" and "no_row" not in by_pin["IO5"]
+    assert by_pin["PA5"]["severity"] == "warning" and by_pin["PA5"]["no_row"]
+    assert payload["checked"][0]["mcus_judged_no_row"] == ["U3"]
 
 
 def test_joins_verify_all():
