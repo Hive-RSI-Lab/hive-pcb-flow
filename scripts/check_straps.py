@@ -49,6 +49,13 @@ Findings:
   reset_pull_offboard warning: a reset_pulls pin's net leaves the board on
                       a connector with no pull but the chip's own (a debug
                       header excepted): whatever is plugged in sees it
+  enable_rc           warning: an ESP32-family EN (CHIP_PU, CHIP_EN) has a
+                      pull-up, or a straight tie to a rail, with no
+                      capacitor to ground or an RC under the row's
+                      enable_rc min_ms, and no IC (a reset supervisor)
+                      driving it: the chip leaves reset while its supply
+                      is still rising (#1571); not on a dev board drawn as one
+                      part (a `like:` row), which has its own RC
   io_reset_undefined  error: an expander pin sits between VIL and VIH of its
                       supply at power-on (its pull fights an external one)
   fet_on_at_reset     error: a MOSFET gate on an expander pin (directly or
@@ -736,6 +743,95 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
     return viols, facts
 
 
+def check_enable_rc(board, mcu, bg) -> tuple[list, list]:
+    """An EN pin with a bare pull-up (#1571). Espressif's design guidelines
+    want an RC delay on CHIP_PU/CHIP_EN (10 k and 1 uF) so the chip leaves
+    reset only after its supply has settled, or a reset chip where the
+    supply rises slowly. Judged: the pull-up resistors from the EN net to a
+    rail, in parallel, against the capacitors from it to ground; any other
+    IC pin on the net (a supervisor, a USB bridge's line) holds EN itself
+    and is left alone, a transistor or a button is not."""
+    row = mcu["row"]
+    spec = row.get("enable_rc")
+    if not spec or row.get("carrier") or row.get("like"):
+        return [], []   # a dev board (`like:` the chip) has its own RC
+    names = [e.upper() for e in row.get("enable") or []]
+    pin = next((p for p, m in sorted(board.pins[mcu["ref"]].items())
+                if m["name"] in names), None)
+    if pin is None:
+        return [], []
+    g = board.net(mcu["ref"], pin)
+    if board.unconnected(g):
+        return [], []   # a floating EN is pin_state's (netlist_audit)
+    name = board.pins[mcu["ref"]][pin]["name"]
+    fact = {"mcu": mcu["ref"], "pin": pin, "name": name,
+            "net": board.label(g)}
+    min_ms = float(spec.get("min_ms", 1))
+    rail = board.rail(g)
+    pulls, caps, drivers, cap_refs = [], 0.0, [], []
+    if rail is not None:
+        if rail <= 0:
+            fact["skipped"] = "EN is on ground: the chip is held off"
+            return [], [fact]
+        pulls.append((0.0, board.label(g), None))
+    else:
+        for ref, p in board.nodes.get(g, []):
+            if ref == mcu["ref"]:
+                continue
+            pre = prefix(ref)
+            two = len(board.pins[ref]) == 2
+            if two and pre in ("R", "C"):
+                other = [q for q in board.pins[ref] if q != p][0]
+                ov = board.rail(board.net(ref, other))
+                val = engcalc.parse_value(board.value(ref))
+                if pre == "R" and ov and ov > 0 and val:
+                    pulls.append((val, board.label(board.net(ref, other)),
+                                  ref))
+                elif pre == "C" and ov == 0 and val:
+                    caps += val
+                    cap_refs.append(ref)
+                continue
+            if pre in PASSIVE_PREFIXES or pre in CONNECTOR_PREFIXES \
+                    or pre == "R" or ref in board.shorts \
+                    or PASSIVE_VALUE.match(board.value(ref) or ""):
+                continue
+            drivers.append(f"{ref}.{p} ({board.value(ref)})")
+    if drivers:
+        fact["driven_by"] = sorted(drivers)
+        return [], [fact]
+    if not pulls:
+        fact["skipped"] = "no pull-up to a rail on EN"
+        return [], [fact]
+    if pulls[0][2] is None:
+        ohm = 0.0
+        pulled = f"tied straight to {pulls[0][1]}"
+    else:
+        ohm = 1 / sum(1 / r for r, _, _ in pulls)
+        pulled = " and ".join(
+            f"{ref} {board.value(ref)} to {lab}" for _, lab, ref in pulls)
+    tau_ms = ohm * caps * 1e3
+    fact.update(pull_ohm=ohm, cap_f=caps, rc_ms=round(tau_ms, 3),
+                min_ms=min_ms)
+    if caps and tau_ms >= min_ms * 0.999:
+        return [], [fact]
+    have = (f"{' + '.join(cap_refs)} to ground gives RC = {tau_ms:.2g} ms"
+            if caps and ohm else
+            f"{' + '.join(cap_refs)} to ground has no resistor to charge "
+            "through" if caps else "no capacitor to ground")
+    viol = checklib.violation(
+        SCRIPT, "warning", pad_pos(bg, mcu["ref"], pin), None,
+        board.label(g), [mcu["ref"]] + [r for _, _, r in pulls if r]
+        + cap_refs,
+        f"{mcu['ref']} {name} (pin {pin}, {board.label(g)}) is {pulled}, "
+        f"but {have}: the chip leaves reset while its supply is still "
+        "rising and may not boot, or loop in brown-out. Espressif's design "
+        f"guidelines put an RC delay on it (10 kΩ and 1 µF; at least "
+        f"{min_ms:g} ms here) or a reset supervisor driving it",
+        SOURCE, kind="enable_rc", pin=pin, rc_ms=round(tau_ms, 3),
+        min_ms=min_ms)
+    return [viol], [fact]
+
+
 def check_expanders(board, kb, mcu, bg) -> tuple[list, list]:
     viols, facts = [], []
     res = Resolver(board, kb, mcu)
@@ -1048,7 +1144,7 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     board, ties = netlist_board(netlist, bg)
     viols, straps, ios = [], [], []
     mcus = find_mcus(board, kb)
-    pulls = []
+    pulls, enables = [], []
     for mcu in mcus:
         v, f = check_mcu(board, kb, mcu, bg)
         viols += v
@@ -1056,6 +1152,9 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
         v, f = check_reset_pulls(board, kb, mcu, bg)
         viols += v
         pulls += f
+        v, f = check_enable_rc(board, mcu, bg)
+        viols += v
+        enables += f
     v, f = check_expanders(board, kb, mcus[0] if mcus else None, bg)
     viols += v
     ios += f
@@ -1071,6 +1170,7 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             "mcus": [m["ref"] for m in mcus],
             "mcus_unknown": sorted(unknown),
             "straps": straps, "reset_pulls": pulls,
+            "enables": enables,
             "expander_pins": ios, "net_ties": ties}
     left = [f"{f['mcu']} {f['strap']}: {f['not_judged']}" for f in straps
             if f.get("not_judged")]
