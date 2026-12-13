@@ -374,6 +374,28 @@ def dru_ignored_row(pcb: Path) -> dict | None:
             "items": [{"msg": e, "pos": None, "uuid": None} for e in errs]}
 
 
+def dru_dead_rows(pcb: Path) -> list[dict]:
+    """A DRC warning row per custom rule that holds a one-item constraint
+    (track_width, via_diameter, hole_size ...) under a condition that needs
+    B.: KiCad checks it with no B item, so the rule never fires and DRC says
+    nothing (#1581 item 4; seen on KiCad 10.0.8). [] when the file is
+    absent or has no such rule."""
+    dru = Path(pcb).with_suffix(".kicad_dru")
+    try:
+        text = dru.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    lib = str(Path(__file__).resolve().parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import routelib  # noqa: PLC0415 - lazy: only a board with a DRU pays
+    return [{"check": "rule_never_matches", "severity": "warning",
+             "pos": None, "layer": None, "net": None, "refs": [],
+             "msg": f"{dru.name}: {why}", "source": "drc",
+             "items": [{"msg": why, "pos": None, "uuid": None}]}
+            for why in routelib.dru_dead_conditions(text)]
+
+
 def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
             all_track_errors: bool = False, refill: bool = False,
             save_board: bool = False) -> dict:
@@ -391,6 +413,9 @@ def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
     ignored = dru_ignored_row(pcb)
     if ignored:
         violations.insert(0, ignored)
+    else:
+        # a file KiCad drops whole has no rule left to judge one by one
+        violations[:0] = dru_dead_rows(pcb)
     return checklib.stamp({
         "script": "kc", "tool": "drc", "input": str(pcb),
         "units": data.get("coordinate_units", "mm"),

@@ -156,3 +156,34 @@ def test_dru_rule_constraints_keeps_every_clause_in_order():
                        ("min", "0.4mm")]),
         ("disallow", [])])
     assert routelib.dru_rule_constraints("(version 1)") is None
+
+
+def test_dru_dead_conditions_names_rules_that_need_b_on_one_item():
+    """#1581 item 4: a scripted edit gave a width rule an A && B condition,
+    so it never fired and DRC said nothing. KiCad 10.0.8 checks track_width,
+    via_diameter, hole_size and annular_width with no B item: A && B.NetName
+    == 'X' and A && B.Type != 'via' never fired there, while A || B... and
+    A && !B.fn(...) did. Only the first kind is named."""
+    text = ('(version 1)\n'
+            '(rule "dead" (constraint track_width (min 0.3mm))\n'
+            "  (condition \"A.NetName == 'VIN' && B.NetName == 'GND'\"))\n"
+            '(rule "ne" (constraint via_diameter (min 0.6mm))\n'
+            '  (constraint clearance (min 0.2mm))\n'
+            "  (condition \"A.NetName == 'VIN' && B.Type != 'via'\"))\n"
+            '(rule "either" (constraint track_width (min 0.1mm))\n'
+            "  (condition \"A.intersectsCourtyard('U1') || "
+            "B.intersectsCourtyard('U1')\"))\n"
+            '(rule "not" (constraint hole_size (min 0.3mm))\n'
+            "  (condition \"A.NetName == 'VIN' && "
+            "!B.intersectsCourtyard('U1')\"))\n"
+            '(rule "pair" (constraint clearance (min 0.3mm))\n'
+            "  (condition \"A.NetName == 'VIN' && B.NetName == 'GND'\"))\n"
+            '(rule "silk" (constraint text_thickness (min 0.15mm))\n'
+            "  (condition \"A.Type == 'text' && A.Layer == 'B.Silkscreen'\"))\n"
+            '(rule "plain" (constraint track_width (min 0.2mm)))\n')
+    assert routelib.dru_dead_conditions(text) == [
+        'rule "dead": (constraint track_width) never fires: its condition '
+        "needs B., and KiCad checks track_width on one item with no B",
+        'rule "ne": (constraint via_diameter) never fires: its condition '
+        "needs B., and KiCad checks via_diameter on one item with no B"]
+    assert routelib.dru_dead_conditions("") == []
