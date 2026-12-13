@@ -56,9 +56,11 @@ FR_BASE_FLAGS = ["--gui.enabled=false", "-mt", "1", "-is", "sequential",
                  "-da", "--logging.file.enabled=false"]
 
 # Freerouting 2.2.4 hangs when a routed trace lies along a fixed wire
-# (BasicBoard.normalize_traces never ends; #477, #657, #665). This folder holds
-# that one class with the loop bounded, ahead of the jar on the classpath; its
-# README says how it was built. A later jar gets no overlay: 2.5.0 has its own cap.
+# (BasicBoard.normalize_traces never ends; #477, #657, #665), and its CLI can
+# miss the end of a timed-out job and hang with no SES (#1565). This folder
+# holds those two classes patched (BasicBoard, Freerouting), ahead of the jar
+# on the classpath; its README says how they were built. A later jar gets no
+# overlay: 2.5.0 has its own cap and the CLI fix.
 FR_OVERLAY = Path(__file__).resolve().parent / "freerouting_2_2_4"
 FR_OVERLAY_JAR = "freerouting-2.2.4.jar"
 FR_MAIN_CLASS = "app.freerouting.Freerouting"
@@ -200,11 +202,15 @@ def run_worker(bundled_python: Path, job: dict, stage: Path,
 
 def fr_job_timeout(timeout_s: float) -> int:
     """Freerouting's own stop, ahead of run_freerouting's hard kill: at
-    --router.job_timeout it ends the session and writes the SES so far
-    (2.2.4: "session completed with timeout", rc 0), where the kill leaves
-    no SES at all (an escaped 6-layer BGA bench: every rung
-    killed at 600 s while still improving). A tenth of the cap, at least
-    20 s, is left for the SES write."""
+    --router.job_timeout it ends the session ("session completed with
+    timeout") and writes the SES so far, where the kill leaves no SES at
+    all (an escaped 6-layer BGA bench: every rung killed at 600 s while
+    still improving). Stock 2.2.4's CLI wrote it only if it saw the job's
+    brief COMPLETED state before the timeout monitor turned it TIMED_OUT,
+    and about 1 run in 4 hung with no SES (#1565); the overlay's
+    Freerouting.class writes it on TIMED_OUT too, and run_freerouting
+    kills a CLI that stays up after a whole session is written. A tenth
+    of the cap, at least 20 s, is left for the SES write."""
     return max(10, int(timeout_s - max(20, timeout_s / 10)))
 
 
@@ -288,6 +294,8 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
     t.start()
     start = time.monotonic()
     ses_size = -1
+    ses_seen = start
+    job_s = _cmd_job_timeout(cmd)
     timed_out = False
     kill_reason = None
     try:
@@ -300,7 +308,17 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
                 sz = -1
             if sz != ses_size:
                 ses_size = sz
+                ses_seen = now
                 last[0] = max(last[0], now)
+            if (job_s is not None and sz > 0 and now - start > job_s
+                    and now - ses_seen > FR_SES_GRACE_S
+                    and _ses_complete(ses)):
+                # Past Freerouting's job timeout with a whole session
+                # written and untouched since: the job is over but the CLI
+                # did not exit (#1565). Keep the session.
+                kill_reason = "after_session"
+                proc.kill()
+                break
             if now - start > timeout:
                 kill_reason = "hard"
             elif now - last[0] > stall_s:
@@ -328,6 +346,35 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
                   "ses_written": ses.is_file(), "cmd": cmd,
                   "kill_reason": kill_reason})
     return facts
+
+
+FR_SES_GRACE_S = 10
+
+
+def _cmd_job_timeout(cmd: list[str]) -> int | None:
+    """Seconds of the --router.job_timeout=HH:MM:SS in cmd, else None."""
+    for a in cmd:
+        m = re.fullmatch(r"--router\.job_timeout=(\d+):(\d+):(\d+)", a)
+        if m:
+            h, mi, se = map(int, m.groups())
+            return h * 3600 + mi * 60 + se
+    return None
+
+
+def _ses_complete(ses: Path) -> bool:
+    """The session file is a whole s-expression: it starts with "(" and
+    its parens balance (quoted text aside), so the write has finished."""
+    try:
+        text = ses.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    text = text.strip()
+    if not text.startswith("("):
+        return False
+    try:
+        return _sexp_end(text, 0) == len(text)
+    except CheckError:
+        return False
 
 
 def parse_fr_log(text: str) -> dict:

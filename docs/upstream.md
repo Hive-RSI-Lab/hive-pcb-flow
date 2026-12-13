@@ -266,6 +266,17 @@ What moved where:
   KiCad allows, no longer runs on into the rules after it, which used to
   drop their per-layer widths or give one net another's layer and width
   (#1564, `tests/test_zroute.py`).
+- Freerouting 2.2.4's CLI could miss the end of a job that hit
+  `--router.job_timeout` and wait for ever with no SES, about 1 run in 4.
+  The overlay in `scripts/lib/freerouting_2_2_4/` now patches
+  `Freerouting.class` as well: the wait ends on TIMED_OUT too and writes
+  that job's SES, as 2.4.1 does. `run_freerouting` kills a CLI still up
+  past its job timeout once a whole SES has sat unchanged for 10 s, and
+  keeps the SES
+  (`kill_reason: after_session`). A route where every rung's session ended
+  at the job timeout with no SES reports `route_session_unwritten`, not
+  `route_timeout`, since more time would not help (#1565,
+  `tests/test_route_auto.py`, `tests/test_fr_fixed_overlap.py`).
 - `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
   workspace has no `reports/first-spin/` review yet. The schematic and
   board reviewers' `reports/review-*.json`, if there, are still classed and
