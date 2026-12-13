@@ -515,12 +515,11 @@ run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
 `set-phase`) rides in the SAME message as the next spawns, never alone
 before them, one Bash call per phase's batch.
 
-Spawn tiers (T6-measured; escalate one tier when a role must overrule its
-inputs, never silently downgrade):
-| fable/max | router (novel board; proven-chain re-run: sonnet/medium), learner (owner-present teaching) |
-| fable/high | architect, placement, schematic-reviewer, verify-reviewer, domain-reviewer (first spin, one per domain), doubter (a board's own questions, a check for each), requirements-analyst, researcher (coverage-gap research; the ONLY role with web tools, allowlisted, acquisitions through research.py fetch) |
-| fable/medium | schematic-block (thin root-stitch: sonnet/high) |
-| opus/high | research-interface-spec, research-power-architect, sim-analyst, fixer (copper/route), research-second-reader (fresh context; refutes or verifies a task's records), checklist-verifier (fresh context; rules a blinded checklist packet with planted faults, `checklist_verify.py`) |
+Spawn tiers (the default per role; escalate one tier when a role must
+overrule its inputs, never silently downgrade):
+| opus/max | router (novel board; proven-chain re-run: sonnet/medium), learner (owner-present teaching) |
+| opus/xhigh | architect, placement, schematic-reviewer, verify-reviewer, domain-reviewer (first spin, one per domain), doubter (a board's own questions, a check for each), requirements-analyst, researcher (coverage-gap research; the ONLY role with web tools, allowlisted, acquisitions through research.py fetch) |
+| opus/high | schematic-block (thin root-stitch: sonnet/high), research-interface-spec, research-power-architect, sim-analyst, fixer (copper/route), research-second-reader (fresh context; refutes or verifies a task's records), checklist-verifier (fresh context; rules a blinded checklist packet with planted faults, `checklist_verify.py`) |
 | sonnet/high | research-component-scout, research-reference-design, part-sourcer, datasheet-extractor, coverage-mapper (schema-forced record->slot edges at P2/P3 exit), board-guide (owner PDF at P9 close) |
 | sonnet/medium | librarian, fixer (silk/sch/parts/fab), placement (backward-edge re-spawn) |
 | inline-default | board-setup, ordering, dfm (spawn = exception path) |
@@ -531,10 +530,19 @@ so read a tier as how much reasoning the role needs: ask for that model when
 you can choose, and record what it actually ran on with `state.py spawn
 --model`.
 
+Fable is your call per spawn, not a tier. The router, learner, architect,
+placement, the reviewers, doubter, requirements-analyst and researcher had
+Fable tiers until 2026-12-13; they now default to Opus at the effort above. Give one
+spawn Fable when you judge that spawn needs it (an Opus attempt at the same
+step on this board fell short, or it is the board's hardest call) and say why
+in the ledger: `state.py spawn --model fable --note "..."`. No role requires
+Fable and none forbids it. It costs about 2.5x Opus per token
+(reference/model_prices.yaml): Fable given to every reviewer by habit
+spends a large share of a run's usage there.
+
 Model availability: if a tier's model is unavailable to the session, substitute
-the nearest available model one effort step UP (fable/max -> opus/max,
-fable/high -> opus/xhigh, fable/medium -> opus/high) and record the
-substitution in the spawn ledger. Never silently drop to a weaker tier.
+the nearest available model one effort step UP and record the substitution in
+the spawn ledger. Never silently drop to a weaker tier.
 
 ## Known limits (be honest about these)
 

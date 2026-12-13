@@ -41,7 +41,7 @@ never a gate), and how many domains.
 ## The review: one reviewer per domain, fresh eyes
 
 Spawn `agents/domain-reviewer.md` once per domain the board has (tier
-fable/high; opus/high for parts and DFM). The usual domains:
+opus/xhigh; opus/high for parts and DFM). The usual domains:
 
 | Domain | What it works out |
 |---|---|
