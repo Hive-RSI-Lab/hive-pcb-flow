@@ -539,11 +539,13 @@ def test_a_rails_name_takes_its_own_row_only():
     pin: its edges sit on half-cell lines, and on odd rows round() put it in
     the next row as well. A label drawn there, 0.6 mm clear, counted as lying
     on it and ran its stub far out (electrometer's AIN3_F under -2V5A by
-    U203). Set above the pin, its text really reaches into two rows."""
+    U203). Set above the pin, its text really reaches into two rows; beside
+    it, the name is lifted off its row as a label's is, into the half row
+    above it."""
     import types
     proto = types.SimpleNamespace(value="-2V5A", pins=[], lib_id="power:-2V5A", geo=None)
     for row in (114, 115):          # round() goes to even: try both
-        for d, want in (((1, 0), {row}), ((-1, 0), {row}), ((0, 1), {row + 4}),
+        for d, want in (((1, 0), {row - 1, row}), ((-1, 0), {row - 1, row}), ((0, 1), {row + 4}),
                         ((0, -1), {row - 4, row - 3})):
             dr = sl.Drawing(None, 0)
             dr.power_clone(proto, (100 * sl.G, row * sl.G), d)
@@ -555,12 +557,80 @@ def test_a_rails_name_takes_its_own_row_only():
         tx = dr.clones[0]["text"]
         box = sl.label_text_box("AIN3_F", (tx[0], (row + 2) * sl.G), "left", False)
         assert dr.text_hits(box, 1) == 0, row
-        # a rail whose name has an underscore keeps its edge rows (row_pad)
+        # set above or below its pin, a rail whose name has an underscore
+        # keeps its edge rows (row_pad)
         dr = sl.Drawing(None, 0)
         p2 = types.SimpleNamespace(value="+3V3_A", pins=[], lib_id="power:+3V3_A", geo=None)
-        dr.power_clone(p2, (100 * sl.G, row * sl.G), (1, 0))
+        dr.power_clone(p2, (100 * sl.G, row * sl.G), (0, 1))
         rows = {c[1] for c, v in dr.blocked.items() if v == "text"}
-        assert rows == ({row, row + 1} if row % 2 else {row}), (row, rows)
+        assert rows == ({row + 4, row + 5} if row % 2 else {row + 4}), (row, rows)
+
+
+def test_a_sideways_rails_name_is_lifted_off_its_row_like_a_label():
+    # blinky: GND pointing right at (223.52, 161.29) had its name centred on
+    # its own row; SWDIO's label on the next row down lifts its text toward
+    # it, and the two inks were drawn 0.02 mm apart (about 30 boards alike)
+    import types
+    gnd = types.SimpleNamespace(value="GND", pins=[], lib_id="power:GND", geo=None)
+
+    def gap(a, b):
+        return max(a[1], b[1]) - min(a[3], b[3])
+
+    for row in (127, 128):
+        y = row * sl.G
+        for d, just in (((1, 0), "left"), ((-1, 0), "right")):
+            dr = sl.Drawing(None, 0)
+            dr.power_clone(gnd, (100 * sl.G, y), d)
+            tx, ty, j = dr.clones[0]["text"]
+            name = sl.text_box("GND", (tx, ty), j)
+            below = sl.label_text_box("SWDIO", (tx, y + 2 * sl.G), just, False)
+            above = sl.label_text_box("SWCLK", (tx, y - 2 * sl.G), just, False)
+            # planted: centred on its row, as before, it nearly meets the label below
+            centred = sl.text_box("GND", (tx, y), j)
+            assert gap(centred, below) < 0.3
+            # lifted, it sits a label's spacing from the labels either side
+            assert gap(name, below) > 1.2, (d, row, name, below)
+            assert gap(above, name) > 1.2, (d, row, above, name)
+            assert abs(ty - (y - sl.LABEL_LIFT)) < 1e-6
+            # its own row's wire stays clear of the ink
+            assert name[3] < y
+    # twins: above or below its pin the name is placed as before
+    for d, off in (((0, 1), 5.08), ((0, -1), -4.57)):
+        dr = sl.Drawing(None, 0)
+        dr.power_clone(gnd, (127.0, 127.0), d)
+        assert dr.clones[0]["text"] == (127.0, round(127.0 + off, 4), None)
+
+
+def test_a_lifted_rails_name_stays_on_its_row_where_its_ink_meets_a_label():
+    # rf-plasma: GND pointing left, lifted, its box 0.17 mm under PA_C_R1's;
+    # the inks run past the boxes (an underscore further) and were printed
+    # across each other. Centred on its row it only touched the label below.
+    import types
+    gnd = types.SimpleNamespace(value="GND", pins=[], lib_id="power:GND", geo=None)
+
+    def settled(gap_above, d=(-1, 0)):
+        dr = sl.Drawing(None, 0)
+        y = 127 * sl.G
+        dr.power_clone(gnd, (100 * sl.G, y), d)
+        tx, ty, j = dr.clones[0]["text"]
+        top = sl.text_box("GND", (tx, ty), j)[1]
+        dr.fixed_text.append((tx - 8, top - gap_above - sl.TEXT_H, tx + 1, top - gap_above))
+        # and a label on the next row down, as near its centred spot
+        bot = sl.text_box("GND", (tx, y), j)[3]
+        dr.fixed_text.append((tx - 8, bot + 0.17, tx + 1, bot + 0.17 + sl.TEXT_H))
+        sl._settle_text(dr, {}, [])
+        return dr.clones[0]["text"], (tx, ty, j), y
+
+    # planted: the label's box 0.17 mm above the lifted name's
+    text, lifted, y = settled(0.17)
+    assert text == (lifted[0], y, lifted[2]), text
+    # twins: a label clear of its ink leaves the name lifted
+    for gap in (0.35, 2.0):
+        text, lifted, y = settled(gap)
+        assert text == lifted, (gap, text)
+    # and a name above or below its pin isn't held to it
+    text, first, y = settled(0.17, d=(0, 1))
+    assert text != (first[0], y, first[2])
 
 
 class _OnePin:
