@@ -1155,16 +1155,30 @@ def _timeout_report(pcb: Path, rungs: list[dict], limit: int, work: Path,
     with no session (an escaped board: passes of 30 s to 3.5 min on a
     6-layer BGA field). Not a crash and not a routed board: the board is
     untouched, the routing is NOT JUDGED, and the reason says why, with
-    the last pass each rung reached so the caller can raise --timeout-s."""
+    the last pass each rung reached so the caller can raise --timeout-s.
+    When every rung's log says the session completed with Freerouting's own
+    job timeout and still no SES came, the time limit was not the cause:
+    the CLI missed writing it (#1565), more time would not help, and the
+    kind is route_session_unwritten."""
     last = [{"rung": r["rung"], "passes": r.get("passes"),
              "unrouted_at_kill": r.get("unrouted"),
-             "kill_reason": r.get("kill_reason")} for r in rungs]
-    why = (f"route_timeout: every Freerouting rung ({len(rungs)}) hit the "
-           f"{limit} s limit before writing a session and {fallback}; the "
-           "board is untouched and its routing not judged (raise "
-           "--timeout-s, or fewer passes per rung)")
+             "kill_reason": r.get("kill_reason"),
+             "job_timeout_hit": r.get("job_timeout_hit")} for r in rungs]
+    if all(r.get("job_timeout_hit") for r in rungs):
+        kind = "route_session_unwritten"
+        why = (f"{kind}: every Freerouting rung ({len(rungs)}) ended its "
+               "session at Freerouting's job timeout but wrote no SES, and "
+               f"{fallback}; the board is untouched and its routing not "
+               "judged (a Freerouting CLI fault, #1565: more time will not "
+               "help; check the overlay class is on the classpath)")
+    else:
+        kind = "route_timeout"
+        why = (f"{kind}: every Freerouting rung ({len(rungs)}) hit the "
+               f"{limit} s limit before writing a session and {fallback}; "
+               "the board is untouched and its routing not judged (raise "
+               "--timeout-s, or fewer passes per rung)")
     v = checklib.violation("route_auto", "error", None, None, None, [], why,
-                           "route_auto", kind="route_timeout",
+                           "route_auto", kind=kind,
                            rungs=last, limit_s=limit)
     return {"script": "route_auto", "status": "violations",
             "board": str(pcb), "counts": checklib.summarize([v]),
@@ -1595,7 +1609,9 @@ def run(argv: list[str] | None = None):
                  "passes": len(facts.get("passes", [])),
                  "timed_out": facts.get("timed_out"),
                  "kill_reason": facts.get("kill_reason"),
-                 "ses_written": facts.get("ses_written")}
+                 "ses_written": facts.get("ses_written"),
+                 "session_completed": facts.get("session_completed"),
+                 "job_timeout_hit": facts.get("job_timeout_hit")}
         rungs.append(entry)
         if facts.get("oom"):
             # Out of its heap cap (#897): a later rung asks more of the same

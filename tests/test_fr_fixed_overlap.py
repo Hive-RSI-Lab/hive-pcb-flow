@@ -54,6 +54,11 @@ def test_the_overlay_carries_its_class_and_source():
     board = routelib.FR_OVERLAY / "app" / "freerouting" / "board"
     assert (board / "BasicBoard.class").read_bytes()[:4] == b"\xca\xfe\xba\xbe"
     assert "MAX_NORMALIZE_PASSES" in (board / "BasicBoard.java").read_text(encoding="utf-8")
+    app = routelib.FR_OVERLAY / "app" / "freerouting"
+    # #1565: the CLI class that writes a timed-out job's SES
+    assert (app / "Freerouting.class").read_bytes()[:4] == b"\xca\xfe\xba\xbe"
+    src = (app / "Freerouting.java").read_text(encoding="utf-8")
+    assert "RoutingJobState.TIMED_OUT" in src and "hive-pcb-flow#1565" in src
 
 
 def test_live_freerouting_out_of_heap_fails_fast_as_oom(tmp_path, monkeypatch):

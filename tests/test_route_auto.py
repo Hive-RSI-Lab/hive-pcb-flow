@@ -734,6 +734,78 @@ def test_run_freerouting_silent_but_growing_ses_is_not_killed(tmp_path):
     assert not facts["timed_out"] and facts["rc"] == 0
 
 
+_HUNG_AFTER_SES = (
+    "import time\n"
+    "print('INFO  [X] Auto-router session completed with timeout: started "
+    "with 5 unrouted nets, completed in 1 seconds, final score: 905.0 "
+    "(2 unrouted)')\n"
+    "open('b.ses', 'w').write({ses!r})\n"
+    "time.sleep(120)\n")
+
+
+def test_run_freerouting_cli_hung_after_its_session_is_killed_and_kept(
+        tmp_path, monkeypatch):
+    """#1565: Freerouting 2.2.4's CLI could miss the end of a timed-out job
+    and never exit. Planted: a fake CLI that logs the timed-out session,
+    writes a whole SES and hangs. Past its job timeout plus the grace it
+    is killed long before the hard cap, and the session counts."""
+    import time
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 1)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10))\n)\n'))
+    cmd += ["--router.job_timeout=00:00:01"]
+    t0 = time.monotonic()
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=60, stall_s=60)
+    assert time.monotonic() - t0 < 30
+    assert facts["kill_reason"] == "after_session"
+    assert facts["timed_out"] is False and facts["ses_written"]
+    assert facts["job_timeout_hit"] and facts["unrouted"] == 2
+
+
+def test_run_freerouting_half_written_session_is_not_cut_short(
+        tmp_path, monkeypatch):
+    """Quiet twin of #1565: a session still being written (its parens
+    open) is left to the hard cap, and so is a run with no job timeout."""
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 0)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10)'))
+    facts = routelib.run_freerouting(
+        None, None, dsn, ses, cmd=cmd + ["--router.job_timeout=00:00:00"],
+        timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard" and facts["timed_out"]
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b")\n'))
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard"
+    assert routelib._cmd_job_timeout(["x", "--router.job_timeout=01:02:03"]) \
+        == 3723
+
+
+def test_timeout_report_names_an_unwritten_session_apart():
+    """#1565: every rung's session ended at Freerouting's job timeout and
+    still no SES. More time would not help, so the kind is its own and the
+    reason drops the raise --timeout-s advice. Quiet twin: one rung killed
+    mid-run keeps route_timeout."""
+    rung = {"rung": 1, "passes": 3, "unrouted": 4, "timed_out": True,
+            "kill_reason": "hard", "ses_written": False,
+            "job_timeout_hit": True}
+    rep = route_auto._timeout_report(Path("b.kicad_pcb"),
+                                     [rung, dict(rung, rung=2)], 60,
+                                     Path("w"), "the KRT fallback is off")
+    (v,) = rep["violations"]
+    assert v["kind"] == "route_session_unwritten"
+    assert "#1565" in rep["facts"]["nothing_to_judge"]
+    assert "--timeout-s" not in rep["facts"]["nothing_to_judge"]
+    assert [r["job_timeout_hit"] for r in v["rungs"]] == [True, True]
+    rep = route_auto._timeout_report(
+        Path("b.kicad_pcb"), [rung, dict(rung, rung=2, job_timeout_hit=False)],
+        60, Path("w"), "the KRT fallback is off")
+    assert rep["violations"][0]["kind"] == "route_timeout"
+    assert "--timeout-s" in rep["facts"]["nothing_to_judge"]
+
+
 def test_run_freerouting_interrupt_kills_the_process(tmp_path, monkeypatch):
     cmd, dsn, ses = _fake_fr(tmp_path, "import time\ntime.sleep(60)\n")
     procs = []
