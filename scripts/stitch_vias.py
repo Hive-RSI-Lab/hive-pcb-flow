@@ -40,6 +40,11 @@ standard 0.3-drill vias, stricter only where drills are bigger. When
 stitching several nets, power nets go first and GND always last (prior-
 attempt fact: GND candidates are numerous and box power pads out otherwise).
 
+A via also keeps PAD_WEB_MM of mask web to every SMD pad of its OWN net
+(#1580 item 2). A pad-stitch via with no such spot falls back to "drill off
+the pads" and the pad is listed in that net's pads.on_pad (tent or move
+those); grid and fence vias are simply not placed there.
+
 --nets power (#923 point 1) expands to the constraints' power nets that
 have a plane fill on an inner layer (power_plane_nets): the nets whose SMD
 pads want a via straight down. A switch node (switch_node, or a net whose
@@ -104,6 +109,7 @@ RING_RADII = (0.65, 0.9, 1.15)  # pad-stitch spot radii from pad centre, mm
 RING_OFFSETS = (0, 45, -45, 90, -90, 135, -135, 180)  # deg from outward
 NEAR_VIA_MM = 0.2               # pad counts as stitched: copper gap to via
 MAX_TRACK_W = 0.3               # connecting-track width cap, mm
+PAD_WEB_MM = 0.1                # mask web between a via and a same-net SMD pad
 PAD_BITE_MM = 0.05              # min via-disc overlap into the pad copper
 _QS = 16                        # shapely quad segs for via discs
 
@@ -290,7 +296,9 @@ class Scene:
 
     def __init__(self, copper_layers, foreign_of, outline, clearance: float,
                  min_hole: float = MIN_HOLE_DIST, new_drill: float = 0.3,
-                 hole_gap: float = 0.0):
+                 hole_gap: float = 0.0, smd_of=None):
+        self._smd_of = smd_of
+        self._smd_cache: dict = {}
         self.copper_layers = list(copper_layers)
         self._foreign_of = foreign_of
         self._cache: dict = {}
@@ -317,6 +325,13 @@ class Scene:
             self._cache[key] = g
         return self._cache[key]
 
+    def smd(self, net: str):
+        """Union of `net`'s own SMD pads on every layer (None: no pads)."""
+        if net not in self._smd_cache:
+            g = self._smd_of(net) if self._smd_of else None
+            self._smd_cache[net] = None if g is None or g.is_empty else g
+        return self._smd_cache[net]
+
     @property
     def edge_gap(self) -> float:
         return max(self.min_hole - 0.3, self.hole_gap)
@@ -341,9 +356,12 @@ class Scene:
         return True
 
     def via_check(self, x: float, y: float, via_r: float, net: str,
-                  edge_margin: float) -> str | None:
+                  edge_margin: float,
+                  pad_web: float | None = PAD_WEB_MM) -> str | None:
         """None if a through via (radius via_r, net `net`) is legal at
-        (x, y); else the rejection reason."""
+        (x, y); else the rejection reason. The via stays `pad_web` clear of
+        every SMD pad of its own net, else solder wicks into the barrel;
+        pad_web=None keeps only the drill off them."""
         pt = Point(x, y)
         if self.outline is not None and not self.outline.is_empty:
             if (not self.outline.covers(pt)
@@ -357,6 +375,11 @@ class Scene:
             return "keepout"
         if not self.copper_ok(disc, net):
             return "foreign_copper"
+        smd = self.smd(net)
+        if smd is not None:
+            keep = self.new_drill_r if pad_web is None else via_r + pad_web
+            if smd.distance(pt) < keep - 1e-3:     # 1e-3: coordinate rounding
+                return "smd_pad"
         return None
 
     def track_ok(self, a, b, width: float, net: str, layer: str) -> bool:
@@ -441,8 +464,11 @@ def build_scene(bg: geom.BoardGeom, clearance: float,
         geoms += [p.poly for p in bg.pads_of(layer=layer) if p.net != net]
         geoms += [v.poly for v in bg.vias_of(layer=layer) if v.net != net]
         return unary_union(geoms)
+    def smd_of(net):
+        return unary_union([p.poly for p in bg.pads_of(net=net)
+                            if len(p.layers) == 1])
     sc = Scene(bg.copper_layers, foreign_of, bg.outline, clearance,
-               new_drill=new_drill, hole_gap=hole_gap)
+               new_drill=new_drill, hole_gap=hole_gap, smd_of=smd_of)
     # rule-area keepouts block ring/fence candidates too, not only the area
     # grid (S11 review finding); a through via spans every layer, so a via
     # keepout on any copper layer counts. Only areas that forbid vias: one
@@ -528,6 +554,7 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                   key=lambda p: (p.ref, p.number))
     requested = placed = 0
     impossible_refs: list[str] = []
+    on_pad: list[str] = []
     for pad in pads:
         label = f"{pad.ref}.{pad.number}"
         if any(pad.poly.distance(Point(at)) <= NEAR_VIA_MM + dia / 2.0
@@ -537,29 +564,39 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         requested += 1
         bearing = outward_deg(pad.center, cents.get(pad.ref, pad.center))
         hit = None
-        for x, y in ring_candidates(pad.center, bearing,
-                                    pad_poly=pad.poly,
-                                    drill_r=via_drill / 2.0):
-            if not fill.covers(Point(x, y)):
-                continue  # via would miss the plane entirely
-            if pad.poly.distance(Point(x, y)) < via_drill / 2.0 - 1e-6:
-                continue  # drill on its own pad: paste wicks down it
-            if scene.via_check(x, y, via_r, net, pad_edge_margin):
-                continue
-            track_op = None
-            disc = Point(x, y).buffer(via_r, quad_segs=_QS)
-            # hairline contact is not a reliable connection: require the via
-            # disc to bite >= PAD_BITE_MM into the pad, else add a track
-            if not disc.buffer(-PAD_BITE_MM).intersects(pad.poly):
-                w = round(max(min_track, min(min(pad.size), MAX_TRACK_W)), 3)
-                start = (round(pad.center[0], 3), round(pad.center[1], 3))
-                if not scene.track_ok(start, (x, y), w, net, pad.layers[0]):
+        # first a spot whose annulus clears the pads; only if a pad has
+        # none, one where just the drill does (reported as on_pad)
+        for web in (PAD_WEB_MM, None):
+            keep = via_drill / 2.0 if web is None else via_r + web
+            for x, y in ring_candidates(pad.center, bearing,
+                                        pad_poly=pad.poly, drill_r=keep):
+                if not fill.covers(Point(x, y)):
+                    continue  # via would miss the plane entirely
+                if scene.via_check(x, y, via_r, net, pad_edge_margin,
+                                   pad_web=web):
                     continue
-                track_op = {"op": "add_track",
-                            "start": [start[0], start[1]], "end": [x, y],
-                            "width": w, "layer": pad.layers[0], "net": net}
-            hit = ((x, y), track_op)
-            break
+                track_op = None
+                disc = Point(x, y).buffer(via_r, quad_segs=_QS)
+                # hairline contact is not a reliable connection: require the
+                # via disc to bite >= PAD_BITE_MM into the pad, else a track
+                if not disc.buffer(-PAD_BITE_MM).intersects(pad.poly):
+                    w = round(max(min_track,
+                                  min(min(pad.size), MAX_TRACK_W)), 3)
+                    start = (round(pad.center[0], 3),
+                             round(pad.center[1], 3))
+                    if not scene.track_ok(start, (x, y), w, net,
+                                          pad.layers[0]):
+                        continue
+                    track_op = {"op": "add_track",
+                                "start": [start[0], start[1]], "end": [x, y],
+                                "width": w, "layer": pad.layers[0],
+                                "net": net}
+                hit = ((x, y), track_op)
+                break
+            if hit is not None:
+                if web is None:
+                    on_pad.append(label)
+                break
         if hit is None:
             # S14: a pad already carrying a same-net TRACK is connected to
             # the net's copper elsewhere (the router routed it) - "no local
@@ -587,6 +624,8 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         placed += 1
     facts["pads"] = {"requested": requested, "placed": placed,
                      "skipped": requested - placed}
+    if on_pad:
+        facts["pads"]["on_pad"] = on_pad
 
     # ---- job 2: pitch grid across the plane fill
     keepouts = via_keepouts(bg.rule_areas)

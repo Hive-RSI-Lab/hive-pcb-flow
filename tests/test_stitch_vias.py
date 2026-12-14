@@ -110,9 +110,51 @@ def test_dry_run_keeps_the_drill_off_a_big_pad(tmp_path):
     assert len(vias) == 1
     pad = box(8.5, 8.5, 11.5, 11.5)
     assert pad.distance(Point(vias[0]["at"])) >= 0.15 - 1e-6
-    # the disc still bites the pad, so no stub track is needed
-    assert Point(vias[0]["at"]).buffer(0.3).intersects(pad)
-    assert [op for op in payload["ops"] if op["op"] == "add_track"] == []
+    # the whole via clears the pad by the mask web, joined by a stub track
+    assert pad.distance(Point(vias[0]["at"])) >= 0.3 + 0.1 - 1e-3
+    assert len([op for op in payload["ops"] if op["op"] == "add_track"]) == 1
+
+
+def _rect(at, size=1.0):
+    x, y = at
+    return box(x - size / 2, y - size / 2, x + size / 2, y + size / 2)
+
+
+def test_pads_only_vias_touch_no_smd_pad(tmp_path):
+    """#1580 item 2: --pads-only vias touching SMD pads (the pad's own or a
+    neighbour on the same net, either side) wick solder into the barrel."""
+    body = _fp("U1", 10, 10, _pad("1", 0, 0, "GND")
+               + _pad("2", 1.6, 0, "GND"))
+    body += _fp("C1", 10, 11.4, _pad("1", 0, 0, "GND")
+                .replace('"F.Cu"', '"B.Cu"'))
+    body += _zone(1, "GND", "In1.Cu", 1, 1, 29, 29)
+    pcb = tmp_path / "touch.kicad_pcb"
+    pcb.write_text(PCB4_HDR + '  (gr_rect (start 0 0) (end 30 30) (stroke'
+                   ' (width 0.1)) (fill no) (layer "Edge.Cuts"))\n'
+                   + body + ")\n", encoding="utf-8")
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--pads-only"])
+    vias = [op for op in payload["ops"] if op["op"] == "add_via"]
+    assert len(vias) == 3
+    for op in vias:
+        for at in ((10, 10), (11.6, 10), (10, 11.4)):
+            # 0.3 via radius + 0.1 mask web
+            assert _rect(at).distance(Point(op["at"])) >= 0.4 - 1e-3, (op, at)
+    assert "on_pad" not in payload["nets"]["GND"]["pads"]
+
+
+def test_pad_with_no_clear_spot_falls_back_and_says_so(tmp_path):
+    """No room for a via clear of the pad: keep the connection, drill off
+    the pad, and name the pad in pads.on_pad."""
+    body = _fp("U1", 10, 10, _pad("1", 0, 0, "GND"))
+    body += _zone(1, "GND", "B.Cu", 9.25, 9.25, 10.75, 10.75)
+    pcb = _board(tmp_path, "tight", body)
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--pads-only"])
+    pads = payload["nets"]["GND"]["pads"]
+    assert pads["placed"] == 1 and pads["on_pad"] == ["U1.1"]
+    at = Point(payload["ops"][0]["at"])
+    assert _rect((10, 10)).distance(at) >= 0.15 - 1e-3
 
 
 def test_outward_deg():
@@ -293,8 +335,7 @@ def test_dry_run_respects_tht_drill_edges(tmp_path):
         ["--pcb", str(pcb), "--dry-run", "--pitch", "8"])
     assert payload["status"] == "pass"
     drill_edge = Point(12, 10).buffer(0.6)
-    for op in payload["ops"]:
-        assert op["op"] == "add_via"
+    for op in [o for o in payload["ops"] if o["op"] == "add_via"]:
         # centre >= edge_gap(0.2) + new drill r (0.15) from the drill edge
         assert drill_edge.distance(Point(op["at"])) >= 0.35 - 1e-9, op
 
@@ -380,7 +421,7 @@ def test_dry_run_pad_and_area_stitch(tmp_path):
     assert payload["mode"] == "stitch"
     assert payload["pitch_mm"] == 5.0
     ops = payload["ops"]
-    assert ops and ops[0] == {"op": "add_via", "at": [10.65, 10.0],
+    assert ops and ops[0] == {"op": "add_via", "at": [10.9, 10.0],
                               "size": 0.6, "drill": 0.3, "net": "GND"}
     gnd = payload["nets"]["GND"]
     assert gnd["plane_layers"] == ["B.Cu"]
@@ -389,10 +430,11 @@ def test_dry_run_pad_and_area_stitch(tmp_path):
     assert gnd["area"]["placed"] == 0
     assert gnd["area"]["rejected"].get("single_layer_contact", 0) >= 10
     assert payload["placed"] == gnd["pads"]["placed"] + gnd["area"]["placed"]
-    assert payload["placed"] == len(ops)             # all vias, no tracks
+    vias = [op for op in ops if op["op"] == "add_via"]
+    assert payload["placed"] == len(vias)
     # no via may sit inside the foreign SIG pad + clearance
     sig_pad = box(23.5, 23.5, 24.5, 24.5)
-    for op in ops:
+    for op in vias:
         assert sig_pad.distance(Point(op["at"])) >= 0.3 + 0.2 - 1e-9
     # ops validate against the route_edit schema
     route_edit.validate_ops({"version": 1, "ops": ops})
@@ -490,7 +532,7 @@ def test_pads_only_skips_the_area_grid(tmp_path):
     assert payload["pads_only"] is True
     assert gnd["pads"]["placed"] == 1
     assert gnd["area"]["candidates"] == 0 and gnd["area"]["placed"] == 0
-    assert payload["ops"] == full["ops"][:1]
+    assert payload["ops"] == full["ops"][:2]     # via + its stub
 
 
 PCB4_HDR = """(kicad_pcb (version 20260206) (generator "test")
