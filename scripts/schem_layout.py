@@ -3494,12 +3494,15 @@ def _loop_words(path: Path) -> list:
         return lint.words(pdf)
 
 
-def _loop_fixed(path: Path) -> set:
+def _loop_fixed(path: Path, skip: frozenset = frozenset()) -> set:
     """The cells every body with its pin text and every no-connect covers,
-    padded: what no added wire moves, so worked out once a sheet."""
+    padded: what no added wire moves, so worked out once a sheet. Symbols
+    whose ref is in SKIP are left out."""
     rs = sr.Sheet(path)
     boxes = [g.bounds for k, g, n in rs.statics if k == "no_connect"]
     for sym in rs.symbols:
+        if sym["ref"] in skip:
+            continue
         ob = rs.body_obstacle(sym)
         if ob is not None and not ob.is_empty:
             boxes.append(ob.bounds)
@@ -3742,6 +3745,29 @@ def _wire_label_loops(path: Path, top: Path, before,
     return [s[2] for s in steps]
 
 
+def _level(cells: set) -> bool:
+    """Whether a name's text cells lie wider than tall: printed level."""
+    if not cells:
+        return False
+    xs = [c[0] for c in cells]
+    ys = [c[1] for c in cells]
+    return max(xs) - min(xs) > max(ys) - min(ys)
+
+
+def _seg_box(a: tuple, b: tuple) -> tuple:
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+
+
+def _crosses(name: str, at: tuple, ws: list, legs: list) -> bool:
+    """Whether a leg in LEGS runs through the printed words of NAME's label
+    at AT, by schem_lint's text_wire test."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    mine = [w for w in ws if w[4] == name
+            and sr.box(*w[:4]).distance(sr.Point(at[0], at[1])) < 2.0]
+    return bool(lint.text_wire(mine, legs))
+
+
 def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
                 steps: list, cap: int = LOOP_MAX) -> None:
     """_wire_label_loops' drawing, from name TODO[FIRST] on: each run is
@@ -3782,22 +3808,7 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
                       and (name, (src_p, p)) not in barred]
             if not others:
                 break
-            wires = defaultdict(set)
-            stops = set()
-            for pts in d.wires:
-                for a, b in zip(pts, pts[1:]):
-                    ca, cb = cell(a), cell(b)
-                    o = "h" if ca[1] == cb[1] else "v" if ca[0] == cb[0] else "s"
-                    for c in _run_cells(ca, cb):
-                        wires[c].add(o)
-                    stops.update((ca, cb))
-            stops.update(cell(j) for j in d.joints)
-            stops.update(pin_cells)
-            near = defaultdict(set)
-            for c, os_ in wires.items():
-                for dd in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                    for o in os_:
-                        near[(c[0] + dd[0], c[1] + dd[1])].add((piece.get(c), o))
+            wires, stops, near = _wire_maps(d, piece, pin_cells)
             blocked, own = _loop_blocked(path, name, ws, d, fixed, memo)
             for c, cs in own.items():
                 if c not in piece or not (piece[c] == src_p or piece[c] in others):
@@ -3834,7 +3845,17 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
             # off from it (rf-plasma's M_C1_3); one the run lies along is a
             # text_wire hit
             if not any(piece.get(c) in (src_p, hit) for c in own if c not in drop):
-                continue
+                # all would go: a level name the run only grazes may stay
+                # (pd-trigger's HV_OK, run up through Q1's turned name and
+                # in under D6's), if no leg of the run crosses its words:
+                # the sheet's lint check alone misses a hit another run's
+                # dropped label makes up for (iso-io's USB_UDN)
+                legs = [_seg_box(pos(a), pos(b)) for a, b in _loop_legs(run)]
+                keep = [c for c in drop if piece.get(c) in (src_p, hit)
+                        and _level(own[c]) and not _crosses(name, pos(c), ws, legs)]
+                if not keep:
+                    continue
+                drop = [c for c in drop if c != keep[0]]
             gone = []
             for c in drop:
                 new = _drop_label(new, name, pos(c))
@@ -3849,6 +3870,213 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
                 ws = [w for w in ws if not (w[4] == name and any(
                     sr.box(*w[:4]).distance(sr.Point(g[0], g[1])) < 2.0 for g in gone))]
     path.write_text(d.text, encoding="utf-8")
+
+
+RAIL_TIE_MAX = 200       # LOOP_MAX for a rail's run between connectors
+_CONNECTOR = re.compile(r"^(J|P|CN|X|USB)\d", re.I)
+
+
+def _rail_tie_nets(sheet: Sheet) -> list:
+    """Supply rails (not grounds) on pins of two or more connectors: a power
+    path through the board, drawn only as its rail's arrows. pd-trigger's
+    VBUS ran J1 to J2 as eight arrows and no wire."""
+    out = []
+    for n in sheet.nets:
+        if not n.rail or n.ground or not n.power:
+            continue
+        conns = {s.ref for s, _p in n.pins if not s.is_power and _CONNECTOR.match(s.ref)}
+        if len(conns) >= 2:
+            out.append(n)
+    return out
+
+
+def _rail_syms(path: Path, sheet: Sheet, net) -> list[dict]:
+    """NET's power symbols on PATH: ref, pin cell, the cells its body and
+    printed name cover (padded), and its form's span in the text."""
+    rs = sr.Sheet(path)
+    props = {(d["ref"], round(d["at"][0], 2), round(d["at"][1], 2)): d for d in rs.symbols}
+    spans = {}
+    for head, a, b in sheet.top_forms:
+        if head == "symbol":
+            m = re.search(r'\(uuid "?([^")\s]+)"?\)', sheet.text[a:b])
+            if m:
+                spans.setdefault(m.group(1), (a, b))
+    out = []
+    for s in net.power:
+        if s.is_flag or s.uuid not in spans:
+            continue
+        pins = s.visible_pins()
+        if len(pins) != 1:
+            continue
+        body = set()
+        d = props.get((s.ref, round(s.at[0], 2), round(s.at[1], 2)))
+        texts = []
+        if d is not None:
+            ob = rs.body_obstacle(d)
+            if ob is not None and not ob.is_empty:
+                body |= _cells_of(ob.bounds)
+            for p in d["props"].values():
+                if p["hidden"] or p["at"] is None or not p["value"]:
+                    continue
+                tb = sr.text_box(p["value"], p["at"], p["size"], p["thick"],
+                                 p["justify"], p["angle"]).bounds
+                texts.append(tb)
+                body |= _cells_of(tb)
+        out.append(dict(ref=s.ref, pin=cell(s.pin_page(pins[0])), cells=body,
+                        texts=texts, span=spans[s.uuid]))
+    return out
+
+
+def _cut_span(text: str, a: int, b: int) -> str:
+    """TEXT without the form at [a, b) and the blank it sat on."""
+    while a > 0 and text[a - 1] in " \t":
+        a -= 1
+    if b < len(text) and text[b] == "\n":
+        b += 1
+    return text[:a] + text[b:]
+
+
+def _wire_maps(d: "_Drawn", piece: dict, pin_cells: list) -> tuple[dict, set, dict]:
+    """Cell -> the ways a wire runs through it; the cells a new run may not
+    pass (wire ends, joints, pins); cell -> (piece, way) of each wire beside
+    it."""
+    wires = defaultdict(set)
+    stops = set()
+    for pts in d.wires:
+        for a, b in zip(pts, pts[1:]):
+            ca, cb = cell(a), cell(b)
+            o = "h" if ca[1] == cb[1] else "v" if ca[0] == cb[0] else "s"
+            for c in _run_cells(ca, cb):
+                wires[c].add(o)
+            stops.update((ca, cb))
+    stops.update(cell(j) for j in d.joints)
+    stops.update(pin_cells)
+    near = defaultdict(set)
+    for c, os_ in wires.items():
+        for dd in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            for o in os_:
+                near[(c[0] + dd[0], c[1] + dd[1])].add((piece.get(c), o))
+    return wires, stops, near
+
+
+def _rail_tie_step(path: Path, net, tried: set, cap: int) -> str | None:
+    """One run of NET's rail on PATH from a connector's piece to another of
+    the rail's pieces, or None. An arrow the run passes through goes, the
+    wire carrying the rail on from its pin, so a run must take in the pin of
+    each arrow it touches and leave every joined piece one arrow."""
+    sheet = Sheet(path)
+    name = net.name()
+    syms = _rail_syms(path, sheet, net)
+    if not syms:
+        return None
+    d = _Drawn(sheet)
+    pin_cells = [q[0] for q in d.pins]
+    piece, _names = _parts(d.wires, d.joints, pin_cells, [])
+    conn = set()
+    for s, p in net.pins:
+        if not s.is_power and _CONNECTOR.match(s.ref):
+            c = cell(s.pin_page(p))
+            if c in piece:
+                conn.add(piece[c])
+    if len(conn) < 2:
+        return None
+    arrows = defaultdict(list)
+    for a in syms:
+        if a["pin"] in piece:
+            arrows[piece[a["pin"]]].append(a)
+    cells_of = defaultdict(set)
+    for c, p in piece.items():
+        cells_of[p].add(c)
+    rail_pieces = set(arrows) | conn
+    ws = [w for w in _loop_words(path)
+          if not (w[4] == name and any(_overlap(w[:4], t) for a in syms for t in a["texts"]))]
+    fixed = _loop_fixed(path, frozenset(a["ref"] for a in syms))
+    blocked = set(fixed)
+    for w in ws:
+        blocked |= _cells_of(w[:4])
+    for x, y in d.joints:
+        blocked |= _cells_of((x - 0.5, y - 0.5, x + 0.5, y + 0.5))
+    wires, stops, near = _wire_maps(d, piece, pin_cells)
+    for src_p in sorted(conn, key=lambda p: min(cells_of[p])):
+        others = [p for p in rail_pieces if p != src_p and (src_p, p) not in tried]
+        if not others:
+            continue
+        mine = {src_p, *others}
+        # the arrows of pieces the run can't join block it; its own may go
+        bl = set(blocked)
+        for p in rail_pieces:
+            if p not in mine:
+                for a in arrows.get(p, ()):
+                    bl |= a["cells"]
+        dst = set().union(*(cells_of[p] for p in others))
+        ends_ = cells_of[src_p] | dst
+        xs = [c[0] for c in ends_]
+        ys = [c[1] for c in ends_]
+        box = (min(xs) - LOOP_ROOM, min(ys) - LOOP_ROOM, max(xs) + LOOP_ROOM, max(ys) + LOOP_ROOM)
+        run = _loop_route(cells_of[src_p], dst, wires, stops - dst, near, bl,
+                          mine, box, cap)
+        if run is None:
+            continue
+        hit = piece[run[-1]]
+        tried.add((src_p, hit))
+        ran = set(run)
+        drop = [a for p in (src_p, hit) for a in arrows.get(p, ()) if a["cells"] & ran]
+        if any(a["pin"] not in ran for a in drop):
+            return ""
+        if not [a for a in arrows.get(src_p, []) + arrows.get(hit, []) if a not in drop]:
+            return ""
+        dropped = {a["pin"] for a in drop}
+        ends = defaultdict(int)
+        for pts in d.wires:
+            for e in (pts[0], pts[-1]):
+                ends[cell(e)] += 1
+        for c, _i, _shown, power in d.pins:
+            if not (power and c in dropped):
+                ends[c] += 1
+        text = d.text
+        for a in sorted(drop, key=lambda a: -a["span"][0]):
+            text = _cut_span(text, *a["span"])
+        forms_ = _loop_forms(run, wires, ends, f"{path.name}/rail/{name}")
+        m = text.rfind("(sheet_instances")
+        at = m if m >= 0 else text.rstrip().rfind(")")
+        return text[:at] + "\n\t".join(forms_) + "\n\t" + text[at:]
+    return None
+
+
+def _wire_rail_ties(path: Path, top: Path, before, cap: int = RAIL_TIE_MAX) -> list[str]:
+    """On the site's copy, a supply rail that runs between connectors gets a
+    wire where a clear run joins its pieces, connector first: a pass-through
+    reads as a wire, not as arrows far apart. Each run is kept only if the
+    netlist holds and no schem_lint count rises. Returns the rails wired."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    cli = _cli()
+    done = []
+    was = None
+    for net_name in [n.name() for n in _rail_tie_nets(Sheet(path))]:
+        tried: set = set()
+        for _step in range(LOOP_STEPS):
+            nets = [n for n in _rail_tie_nets(Sheet(path)) if n.name() == net_name]
+            if not nets:
+                break
+            old = path.read_text(encoding="utf-8")
+            new = _rail_tie_step(path, nets[0], tried, cap)
+            if new is None:
+                break
+            if not new:
+                continue
+            if was is None:
+                was = lint.measure(path, cli)
+            path.write_text(new, encoding="utf-8")
+            now = lint.measure(path, cli)
+            if diff_netlists(before, netlist(top)) or any(
+                    now[k] > was[k] for k in now if isinstance(now[k], int)):
+                path.write_text(old, encoding="utf-8")
+                continue
+            was = now
+            if net_name not in done:
+                done.append(net_name)
+    return done
 
 
 REPACK_PAD = 2.54     # clear space kept round a moved group, mm
@@ -4021,6 +4249,9 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
 GATHER_ROOM = 12      # cells past its partner's box a gathered group may land
 GATHER_GAIN = 0.5     # a move must at least halve its ties' length
 GATHER_SHARE = 0.1    # groups over this share of the sheet's ink stay put
+GATHER_LONE = 0.25    # unless under this share and tied to one group by
+GATHER_TIES = 3       # this many names: pd-trigger's CH224K, alone at the
+                      # page's edge, tied to its CFG switch by three labels
 
 
 def _gather_plan(groups, pad: int = 2):
@@ -4058,11 +4289,13 @@ def _gather_plan(groups, pad: int = 2):
         moved = False
         for i in sorted(cl, key=lambda k: (len(cl[k]["cells"]), k)):
             a = cl[i]
-            if i == biggest or len(a["cells"]) > total * GATHER_SHARE:
+            if i == biggest or len(a["cells"]) > total * GATHER_LONE:
                 continue
             shared = [(len(names(a) & names(cl[j])), -len(cl[j]["cells"]), j)
                       for j in cl if j != i and names(a) & names(cl[j])]
             if not shared:
+                continue
+            if len(a["cells"]) > total * GATHER_SHARE and max(shared)[0] < GATHER_TIES:
                 continue
             j = max(shared)[2]
             b = cl[j]
@@ -4486,6 +4719,79 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     return report, code
 
 
+PIN_TEXT_DRAWN = 3     # polylines that make a symbol a drawing, not a box
+PIN_NUM_LONG = 2.0     # a number wider than this many pin lengths overruns
+
+
+def _crowded_pin_text(text: str) -> list[tuple[int, str]]:
+    """Where the pin text of a sheet's embedded symbols prints over the
+    symbol: names on a drawn part of three pins or more (pd-trigger's
+    BC847BS printed E, B, C across its transistors, the DIP switch A1-A6
+    across its levers), and numbers too long for the pin (USB4105's
+    "A1-B12" ran into its own GND name). Returns (offset, text) inserts."""
+    import schlib
+    b0, b1 = schlib._body(text)
+    lib = next((f for f in schlib._forms(text, b0, b1) if f[0] == "lib_symbols"),
+               None)
+    if lib is None:
+        return []
+    out = []
+    for head, s0, s1 in schlib._forms(text, lib[1] + 1, lib[2] - 1):
+        if head != "symbol":
+            continue
+        block = text[s0:s1]
+        if re.search(r"\(power\b", block):
+            continue
+        pins = re.findall(r'\(pin \S+ \S+\s*\(at [^)]*\)\s*\(length (-?[\d.]+)\)'
+                          r'.*?\(name "((?:[^"\\]|\\.)*)".*?\(number "((?:[^"\\]|\\.)*)"'
+                          r'\s*\(effects\s*\(font\s*\(size (-?[\d.]+)', block, re.S)
+        if len(pins) < 3:
+            continue
+        inner = list(schlib._forms(text, s0 + 1, s1 - 1))
+        top_ = {f[0]: f for f in inner}
+        add = []
+        named = any(nm not in ("", "~", num) for _l, nm, num, _s in pins)
+        pn = top_.get("pin_names")
+        if named and block.count("(polyline") >= PIN_TEXT_DRAWN and not (
+                pn and re.search(r"\(hide yes\)|\bhide\b", text[pn[1]:pn[2]])):
+            add.append("pin_names")
+        long_ = any(len(num) * float(sz) * 0.9 > PIN_NUM_LONG * float(ln)
+                    for ln, _nm, num, sz in pins)
+        pu = top_.get("pin_numbers")
+        if long_ and not (pu and re.search(r"\(hide yes\)|\bhide\b", text[pu[1]:pu[2]])):
+            add.append("pin_numbers")
+        for k in add:
+            f = top_.get(k)
+            if f is None:
+                at = inner[0][1] if inner else s1 - 1
+                out.append((at, f"({k} (hide yes)) "))
+            else:
+                out.append((f[2] - 1, " (hide yes)"))
+    return out
+
+
+def _hide_crowded_pin_text(path: Path, top: Path, before) -> int:
+    """On the site's copy, hide what _crowded_pin_text finds; undone if
+    the netlist moves or a schem_lint count rises. Returns forms changed."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+    text = path.read_text(encoding="utf-8")
+    edits = _crowded_pin_text(text)
+    if not edits:
+        return 0
+    new = text
+    for at, s in sorted(edits, reverse=True):
+        new = new[:at] + s + new[at:]
+    cli = _cli()
+    was = lint.measure(path, cli)
+    path.write_text(new, encoding="utf-8")
+    now = lint.measure(path, cli)
+    if diff_netlists(before, netlist(top)) or any(
+            v > was[k] for k, v in now.items() if isinstance(v, int)):
+        path.write_text(text, encoding="utf-8")
+        return 0
+    return len(edits)
+
+
 def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
     """After a redraw, on the site's copy: wire the label-only ties that
     have a clear run, repack and settle the text, as on a drawn sheet. Each
@@ -4493,6 +4799,10 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
     if anything still differs at the end the redraw alone stays."""
     redrawn = path.read_text(encoding="utf-8")
     try:
+        # first: the text it hides frees room for the runs after
+        hidden = _hide_crowded_pin_text(path, top, before)
+        if hidden:
+            rep["pin_text_hidden"] = hidden
         gathered = _gather_islands(path, top, before)
         if gathered:
             rep["groups_gathered"] = gathered
@@ -4501,6 +4811,9 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         loops = _wire_label_loops(path, top, before, LOOP_SHORT)
         if loops:
             rep["loops_wired"] = loops
+        rails = _wire_rail_ties(path, top, before)
+        if rails:
+            rep["rails_wired"] = rails
         paper = _repack_wired(path, top, before)
         if paper:
             rep["paper"] = paper
@@ -4511,7 +4824,8 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
             raise LayoutError("netlist changed after the site passes")
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw
         path.write_text(redrawn, encoding="utf-8")
-        for k in ("groups_gathered", "loops_wired", "paper", "text_moved"):
+        for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
+                  "pin_text_hidden", "rails_wired"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 
