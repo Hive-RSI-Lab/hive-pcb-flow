@@ -406,14 +406,21 @@ def _deck_defaults(geo, ports, f_max, fine, zstep) -> dict:
     zstep = zstep or min(lam / 30, max(fine, 0.05))
     far = max([math.hypot(*r) for r in via.get("returns", []) if math.hypot(*r) < 3.0] or [0.0])
     zone = max(far + 2 * fine, via.get("antipad", 2 * via["drill"]) / 2 + 3 * fine)
-    h = min(st.gap(p.layer, _nearest(st, p.layer)) for p in ports)
+    sig = {p.layer for p in ports}
+    h = min(st.gap(p.layer, _nearest(st, p.layer, sig)) for p in ports)
     feed = max(lam / 2, 12 * h)
     return {"fine": fine, "zstep": zstep, "zone": zone, "feed_len": feed, "pad": min(lam / 8, 2.0),
             "zcells": max(4, math.ceil(h / zstep))}
 
 
-def _nearest(st, layer: str) -> str:
-    return min((l for l in st.layers if l != layer), key=lambda l: st.gap(l, layer))
+def _nearest(st, layer: str, signals=()) -> str:
+    """The layer closest to `layer`: its reference. `signals` are the other
+    signal layers, which carry no plane, so they are passed over unless nothing
+    else is left (#1648 item 7: a via from F.Cu to In1 whose In1 lies nearer
+    F.Cu than In2's plane took In1 for F.Cu's reference)."""
+    others = [l for l in st.layers if l != layer]
+    planes = [l for l in others if l not in signals] or others
+    return min(planes, key=lambda l: st.gap(l, layer))
 
 
 def build(geo, ports, f_max: float, excite: int = 0, *, fine=None, zstep=None, then=None, refine: float = 1.0):
@@ -433,7 +440,13 @@ def _run_to_tail(csx, where, work: Path, timeout: float, threads: int) -> dict:
     """openEMS until the probes have rung down: emboard.study's loop, plus the
     log's dt. Each pass reruns from zero with twice the record, so `timeout`
     bounds the passes together: the loop stops, marked, when the next pass
-    wouldn't fit, or at STEPS_MAX. A run still ringing is marked, not hidden."""
+    wouldn't fit, or at STEPS_MAX. A run still ringing is marked, not hidden.
+
+    The next pass is judged at 2.2x the last, so one rerun needs `timeout` to
+    cover about 3.2x the first pass (#1648 item 6). A caller that sets
+    `timeout` from a cells x steps rate must budget that 3.2x, or a slow
+    machine stops after one pass and a run that would ring down comes back
+    rang_down False."""
     from . import solvers
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -1090,7 +1103,7 @@ def palace_geo(spec: ViaSpec, fine: float = 0.15, coarse: float = 1.5, air: floa
     st_o = eb.Stack.from_dict(st)
     p_faces = []
     for x, layer, w in ((x0, spec.in_layer, spec.w_in), (x1, spec.out_layer, spec.w_out)):
-        ref = _nearest(st_o, layer)
+        ref = _nearest(st_o, layer, (spec.in_layer, spec.out_layer))
         za, zb = sorted((z[layer], z[ref]))
         s = ns()
         out.append(f"Rectangle({s}) = {{{x},{-w / 2},{za},{zb - za},{w}}};")
@@ -1182,7 +1195,7 @@ def palace_config(mesh: str, spec: ViaSpec, f_min_ghz: float, f_max_ghz: float, 
     st_o = eb.Stack.from_dict(st)
 
     def direction(layer):
-        return "+Z" if z[layer] > z[_nearest(st_o, layer)] else "-Z"
+        return "+Z" if z[layer] > z[_nearest(st_o, layer, (spec.in_layer, spec.out_layer))] else "-Z"
     mats = [{"Attributes": [i + 1], "Permittivity": float(s[2])} for i, s in enumerate(st["slabs"])]
     mats.append({"Attributes": [100], "Permittivity": 1.0})
     return {
