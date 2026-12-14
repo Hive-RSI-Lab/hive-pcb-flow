@@ -275,3 +275,32 @@ def test_site_keepouts_quiet_without_sites_or_layer():
     assert routelib.dsn_site_keepouts(DSN, [("F.Cu", 0, 1, 1)]) == (DSN, 0)
     mil = DSN.replace("(unit um)", "(unit mil)")
     assert routelib.dsn_site_keepouts(mil, [("F.Cu", 0.4, 1, 1)]) == (mil, 0)
+
+
+def test_poly_keepouts_wall_footprint_copper_on_its_layer():
+    """ulx3s: KiCad's DSN gives a solder jumper's copper bridge (RP1, a
+    net-less fp_poly) to the image only as an outline, so Freerouting ran
+    BTN_U across it. Each ring becomes a polygon keepout on its layer,
+    closed, y flipped, inside the structure."""
+    ring = [(10.0, 20.0), (11.0, 20.0), (11.0, 20.5), (10.0, 20.5)]
+    text, n = routelib.dsn_poly_keepouts(DSN, [("F.Cu", ring)])
+    assert n == 1
+    assert ('(keepout "aiee_fp_copper" (polygon F.Cu 0  10000.0 -20000.0  '
+            '11000.0 -20000.0  11000.0 -20500.0  10000.0 -20500.0  '
+            '10000.0 -20000.0))') in text
+    s, e = routelib._structure_span(routelib._parser_blanked(text))
+    assert s < text.index("aiee_fp_copper") < e
+    # a ring given closed is not closed twice
+    closed = ring + [ring[0]]
+    assert routelib.dsn_poly_keepouts(DSN, [("F.Cu", closed)])[0] == text
+
+
+def test_poly_keepouts_quiet_without_rings_or_layer():
+    """Quiet twins: no rings, a layer the DSN lacks, a ring of two points
+    and a DSN not in um all leave the text alone."""
+    ring = [(0, 0), (1, 0), (1, 1)]
+    assert routelib.dsn_poly_keepouts(DSN, []) == (DSN, 0)
+    assert routelib.dsn_poly_keepouts(DSN, [("In1.Cu", ring)]) == (DSN, 0)
+    assert routelib.dsn_poly_keepouts(DSN, [("F.Cu", ring[:2])]) == (DSN, 0)
+    mil = DSN.replace("(unit um)", "(unit mil)")
+    assert routelib.dsn_poly_keepouts(mil, [("F.Cu", ring)]) == (mil, 0)
