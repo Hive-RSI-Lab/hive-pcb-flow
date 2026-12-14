@@ -3391,9 +3391,8 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
 # ------------------------------------------- label-only loops on wired sheets
 
 LOOP_BEND = 4            # cells a turn costs a run of wire: fewer, longer legs
-LOOP_MAX = 300           # a run costing more (cells, turns, crossings) stays a label
+LOOP_MAX = 300           # a run costing more (cells, turns) stays a label
 LOOP_PAD = 0.4           # mm a run keeps from a body, a pin's text, a name
-LOOP_CROSS = 12          # cells a square crossing of another wire costs
 LOOP_STEPS = 60          # runs drawn on one sheet at most
 LOOP_ROOM = 16           # cells a run may stray past its two ends' box
 LOOP_FAN = 4             # pieces of one name that make it a supply drawn as labels
@@ -3575,10 +3574,11 @@ def _loop_blocked(path: Path, name: str, ws: list | None = None,
 
 def _loop_route(src: set, dst: set, wires: dict, stops: set, near: dict,
                 blocked: set, ok_near: set, box, cap: int = LOOP_MAX) -> list | None:
-    """Cheapest run of cells from a src cell to a dst cell. It never lies on
-    or beside a wire of another piece; it may cross one square on, straight
-    through, where that wire has neither end nor bend and no pin sits
-    (LOOP_CROSS a crossing); never through what is blocked; turns cost
+    """Cheapest run of cells from a src cell to a dst cell. It never lies on,
+    beside or across a wire of another piece (a crossing with no dot is
+    schem_lint's wire_cross, and every site pass is gated on it: drawn, each
+    one cost a round of kicad-cli calls to find and bar, and rf-plasma's
+    layout went from 47 s to 873 s); never through what is blocked; turns cost
     LOOP_BEND. None when there's none under CAP (LOOP_MAX). Searched A*-wise, by
     the cells left to DST's box: a run that can't be had is given up once
     every way costs past LOOP_MAX, not after the whole sheet."""
@@ -3607,25 +3607,19 @@ def _loop_route(src: set, dst: set, wires: dict, stops: set, near: dict,
                 out.append(k[0])
                 k = back[k]
             return out[::-1]
-        crossing = c in wires and c not in src
         for nd in steps:
-            if nd == (-d[0], -d[1]) or (crossing and nd != d):
+            if nd == (-d[0], -d[1]):
                 continue
             n = (c[0] + nd[0], c[1] + nd[1])
             if not (box[0] <= n[0] <= box[2] and box[1] <= n[1] <= box[3]):
                 continue
             along = "h" if nd[1] == 0 else "v"
-            extra = 0
             if n not in dst:
-                if n in blocked or n in src or n in stops:
+                if n in blocked or n in src or n in stops or n in wires:
                     continue
-                if n in wires:
-                    if wires[n] != {"v" if along == "h" else "h"}:
-                        continue
-                    extra = LOOP_CROSS
                 if any(o == along for p_, o in near.get(n, ()) if p_ not in ok_near):
                     continue
-            nc = cost + 1 + extra + (LOOP_BEND if nd != d and back[(c, d)] is not None else 0)
+            nc = cost + 1 + (LOOP_BEND if nd != d and back[(c, d)] is not None else 0)
             if nc < best.get((n, nd), 1e9) and nc + left(n) <= cap:
                 best[(n, nd)] = nc
                 back[(n, nd)] = (c, d)
@@ -4644,7 +4638,6 @@ PULL_SPOTS = 40     # clear spots routed per tail, nearest first
 PULL_TRIES = 3      # of those, the cheapest runs checked (a lint run each)
 PULL_STEPS = 12     # tails pulled on one sheet at most
 PULL_CAP = 40       # LOOP_MAX for the run back to the partner
-PULL_CROSS = 12     # cost of a run crossing another wire, in cells
 PULL_TEXT = {"text_text", "text_touch", "text_wire", "text_part"}  # counts a text step may clear
 
 
@@ -4901,20 +4894,6 @@ def _pull_cands(path: Path, tried: set) -> list:
     return out
 
 
-def _cell_crossings(legs: list, segs: list) -> int:
-    """How often the straight LEGS cross SEGS (cell pairs), neither ending
-    on the other."""
-    n = 0
-    for a, b in legs:
-        for c, d in segs:
-            for (p, q), (r, s) in (((a, b), (c, d)), ((c, d), (a, b))):
-                if p[1] == q[1] and r[0] == s[0] and p[0] != q[0] and r[1] != s[1]:
-                    if (min(p[0], q[0]) < r[0] < max(p[0], q[0])
-                            and min(r[1], s[1]) < p[1] < max(r[1], s[1])):
-                        n += 1
-    return n
-
-
 def _pull_texts(path: Path, cand: dict) -> list[str]:
     """The sheet's text with CAND's tail moved to a clear spot by its
     partner pin and wired to it, its old tie gone: the cheapest few runs
@@ -5024,10 +5003,6 @@ def _pull_texts(path: Path, cand: dict) -> list[str]:
         if run is None:
             continue
         cost = len(run) + LOOP_BEND * (len(_loop_legs(run)) - 1)
-        # a run across another wire costs more than going round: pd-trigger's
-        # R12 ran D5_A down through ZBIAS, an undotted crossing
-        segs = [tuple(cell(p) for p in ab) for pts in wires for ab in zip(pts, pts[1:])]
-        cost += PULL_CROSS * _cell_crossings(_loop_legs(run), segs)
         ends = defaultdict(int)
         for pts in wires:
             ends[cell(pts[0])] += 1

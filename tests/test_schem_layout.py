@@ -212,12 +212,16 @@ def test_a_level_and_an_upright_wire_that_cross_are_flagged():
     assert not sl_.wire_cross([level, (10.0, 0.0, 10.0, 10.0)])
 
 
-def test_a_pulled_run_is_charged_for_each_wire_it_crosses():
-    # a run's leg across another net's wire counts once; one beside it, none
-    legs = [((0, 5), (10, 5))]
-    assert sl._cell_crossings(legs, [((4, 0), (4, 10))]) == 1
-    assert sl._cell_crossings(legs, [((4, 0), (4, 5))]) == 0
-    assert sl._cell_crossings(legs, [((12, 0), (12, 10))]) == 0
+def test_a_run_goes_round_another_wire_and_never_across_it():
+    # every site pass is gated on wire_cross: a run drawn across a wire was
+    # only found and barred by a round of kicad-cli calls (rf-plasma 47 s to 873 s)
+    riser = {(5, y): {"v"} for y in range(0, 11)}
+    run = sl._loop_route({(0, 5)}, {(10, 5)}, riser, set(), {}, set(), set(), (0, 0, 12, 12))
+    assert run is not None and not set(run) & set(riser)
+    assert max(c[1] for c in run) > 10          # round the riser's top end
+    # a riser the whole box tall: no run, the name stays a label
+    wall = {(5, y): {"v"} for y in range(0, 13)}
+    assert sl._loop_route({(0, 5)}, {(10, 5)}, wall, set(), {}, set(), set(), (0, 0, 12, 12)) is None
 
 
 def test_redrawn_board_has_no_close_wires_or_text_on_text(tmp_path):
