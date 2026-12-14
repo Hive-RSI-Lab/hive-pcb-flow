@@ -4639,6 +4639,8 @@ PULL_TRIES = 3      # of those, the cheapest runs checked (a lint run each)
 PULL_STEPS = 12     # tails pulled on one sheet at most
 PULL_CAP = 40       # LOOP_MAX for the run back to the partner
 PULL_TEXT = {"text_text", "text_touch", "text_wire", "text_part"}  # counts a text step may clear
+PULL_SEATS = 4      # pulls on one sheet whose own marks or names may be re-seated
+PULL_SEAT_TRIES = 8  # places tried per mark then (a lint run each; MARK_TRIES costs minutes)
 
 
 def _pull_cands(path: Path, tried: set) -> list:
@@ -5054,6 +5056,7 @@ def _pull_tails(path: Path, top: Path, before) -> list[str]:
     was = None
     tried: set = set()
     out = []
+    seats = 0
     for _step in range(PULL_STEPS):
         moved = False
         for cand in _pull_cands(path, tried):
@@ -5076,11 +5079,15 @@ def _pull_tails(path: Path, top: Path, before) -> list[str]:
                     # the last pass would, and judge the move after that
                     got = lint.measure(path, _cli())
                     up = {n for n, v in got.items() if isinstance(v, int) and v > was[n]}
-                if up and up <= PULL_TEXT and _reseat_clear(
-                        path, top, before, was, _cli(), cand.get("marks", ()),
-                        cand.get("labels", ())):
-                    # or the tail's own supply or net name did: turn it
-                    up = set()
+                if up and up <= PULL_TEXT and seats < PULL_SEATS and (
+                        cand.get("marks") or cand.get("labels")):
+                    # or the tail's own supply or net name did: turn it (a
+                    # few pulls a sheet, a few places each: on core each
+                    # full try cost 15 s and none cleared)
+                    seats += 1
+                    if _reseat_clear(path, top, before, was, _cli(), cand.get("marks", ()),
+                                     cand.get("labels", ()), PULL_SEAT_TRIES):
+                        up = set()
                 if not up and not diff_netlists(before, netlist(top)):
                     out.append(cand["ref"])
                     moved = True
@@ -5251,13 +5258,13 @@ LABEL_JUSTIFY = {0: "left bottom", 90: "left bottom", 180: "right bottom",
 
 
 def _reseat_clear(path: Path, top: Path, before, ceil: dict, cli, refs,
-                  labels=()) -> bool:
+                  labels=(), tries: int = MARK_TRIES) -> bool:
     """Re-seat power symbols REFS and turn the local labels with uuids in
     LABELS, one at a time, until no schem_lint count passes CEIL: a pulled
     tail's own name can land on a part, as pd-trigger's R8 VIND label did
     on R7 when R8 came up beside R9. Each try is kept only if the netlist
     holds and the counts over CEIL fall. Returns whether every count is
-    back under CEIL."""
+    back under CEIL. At most TRIES places are tried per symbol."""
     import schem_lint as lint     # it imports this module: here, not at the top
 
     def over(m):
@@ -5275,7 +5282,7 @@ def _reseat_clear(path: Path, top: Path, before, ceil: dict, cli, refs,
         i, s = hit[0]
         base = sheet.text
         home = cell(s.pin_page(s.visible_pins()[0]))
-        for tr in _mark_tries(sheet, s):
+        for tr in _mark_tries(sheet, s)[:tries]:
             path.write_text(_mark_try_text(path, base, spans[i], s, home, tr), encoding="utf-8")
             if not diff_netlists(before, netlist(top)):
                 got = lint.measure(path, cli)
