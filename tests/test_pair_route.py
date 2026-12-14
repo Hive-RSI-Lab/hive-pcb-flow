@@ -230,6 +230,42 @@ def test_every_rung_rejected_keeps_nothing(tmp_path, monkeypatch):
     assert staged.read_text() == before
 
 
+@pytest.mark.parametrize("own_classes,want", [({"HV": 0.5}, 0.1),
+                                               ({"/A_P": 0.3}, 0.3)])
+def test_pair_routes_at_its_own_class_clearance(tmp_path, monkeypatch,
+                                               own_classes, want):
+    """#1580: KRT reads --clearance as a floor, so a looser class on some
+    other net must not reach the pair's run."""
+    ctx, staged, calls = _ladder_ctx(tmp_path, monkeypatch, [([], {})])
+    ctx["floors"] = {**rc.KICAD_DEFAULTS, "clearance": 0.5}
+    ctx["net_clearance_map"] = own_classes
+    ctx["default_clearance"] = 0.1
+    seen = []
+    fake = rc.run_krt
+
+    def spy(krt, script, st, out, extra, floors, fab, *a, **kw):
+        seen.append((floors["clearance"], fab.read_text()))
+        return fake(krt, script, st, out, extra, floors, fab, *a, **kw)
+
+    ctx["fab_file"].write_text("")
+    monkeypatch.setattr(rc, "run_krt", spy)
+    rc.route_diff_item(ctx, {"p": "/A_P", "n": "/A_N", "impedance_ohm": 100})
+    assert seen[0][0] == want
+    assert f"clearance={want}" in seen[0][1].replace(" ", "")
+
+
+def test_pair_pinch_names_the_close_stubs(tmp_path):
+    def track(y, net):
+        return (f'(segment (start 10 {y}) (end 13 {y}) (width 0.15) '
+                f'(layer "F.Cu") (net "{net}"))\n')
+
+    bg = rc.geom.BoardGeom.from_file(_pcb(tmp_path, track(10, "/A_P") + track(10.2, "/A_N"),
+                           "pinch"))
+    msg = rc.pair_pinch(bg, "/A_P", "/A_N", 0.1)
+    assert "0.0500 mm apart on F.Cu" in msg
+    assert rc.pair_pinch(bg, "/A_P", "/A_N", 0.05) == ""
+
+
 def test_krt_timeout_fails_only_that_pair(tmp_path, monkeypatch):
     ctx, staged, calls = _ladder_ctx(tmp_path, monkeypatch, [])
     before = staged.read_text()
