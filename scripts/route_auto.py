@@ -378,6 +378,59 @@ def hdi_landing_sites(bg: geom.BoardGeom) -> list[tuple]:
     return out
 
 
+def _hole_free(poly) -> list:
+    """`poly` (a shapely Polygon) as hole-free pieces: split by a vertical
+    line through each hole until none is left, since a DSN keepout polygon
+    has no holes and dropping a hole would cover what sits in it."""
+    from shapely.geometry import LineString
+    from shapely.ops import split
+    if not poly.interiors:
+        return [poly]
+    x = poly.interiors[0].centroid.x
+    _, y0, _, y1 = poly.bounds
+    out = []
+    for part in split(poly, LineString([(x, y0 - 1), (x, y1 + 1)])).geoms:
+        if part.geom_type == "Polygon":
+            out += _hole_free(part)
+    return out
+
+
+def _dsn_fp_copper(dsn: Path, bg: geom.BoardGeom) -> dict:
+    """Make every footprint copper graphic an obstacle to Freerouting.
+    KiCad's DSN export gives a footprint's copper fp_poly / fp_rect /
+    fp_circle / fp_line / fp_arc to its image only as an outline, which
+    Freerouting doesn't route around; DRC sees the graphic as net-less
+    copper, so a track across it is a short. On ulx3s a BTN_U track crossed
+    RP1's bridge (a normally closed solder jumper, `*_Jumper_NC`). Each
+    graphic, less its own footprint's pads on that layer so their nets
+    still reach them, becomes a polygon keepout on its layer (Freerouting
+    keeps its copper clearance from a keepout). Returns the facts."""
+    from shapely.ops import unary_union
+    if not bg.fp_copper:
+        return {}
+    text = dsn.read_text(encoding="utf-8")
+    pads: dict[str, list] = {}
+    for p in bg.pads_of():
+        pads.setdefault(p.ref, []).append(p)
+    polys, refs = [], set()
+    for c in bg.fp_copper:
+        g = c["shape"]
+        own = [p.poly for p in pads.get(c["ref"], ()) if p.on(c["layer"])]
+        if own:
+            g = g.difference(unary_union(own))
+        for part in getattr(g, "geoms", [g]):
+            if part.geom_type != "Polygon" or part.area < 1e-4:
+                continue
+            for piece in _hole_free(part.simplify(0.005)):
+                if piece.area >= 1e-4:
+                    polys.append((c["layer"], list(piece.exterior.coords)))
+                    refs.add(c["ref"])
+    text, added = routelib.dsn_poly_keepouts(text, polys)
+    if added:
+        dsn.write_text(text, encoding="utf-8")
+    return {"refs": sorted(refs), "keepouts": added} if added else {}
+
+
 def _dsn_hdi_sites(dsn: Path, bg: geom.BoardGeom) -> dict:
     """On an HDI build whose spans Freerouting isn't offered (OFFER_SPANS),
     hold every fine BGA's microvia landing sites free (#1708). Freerouting
@@ -928,6 +981,7 @@ def route_probe(pcb: Path, *, passes: int = 4, timeout_s: int = 180,
     _dsn_courtyards(staged, dsn)
     _dsn_hole_rules(staged, dsn, bg)
     _dsn_hdi_sites(dsn, bg)
+    _dsn_fp_copper(dsn, bg)
     merged = _dsn_merge_wires(dsn)
     _dsn_barriers(staged, dsn)
     facts = routelib.run_freerouting(
@@ -1625,6 +1679,7 @@ def run(argv: list[str] | None = None):
     hole_rules = _dsn_hole_rules(staged, dsn, bg)
     grown = hole_rules.pop("grown")
     dsn_hdi_sites = _dsn_hdi_sites(dsn, bg)
+    dsn_fp_copper = _dsn_fp_copper(dsn, bg)
     dsn_wires_merged = _dsn_merge_wires(dsn)
     fixed = routelib.dsn_fixed_copper(dsn.read_text(encoding="utf-8"))
     dsn_barriers = _dsn_barriers(staged, dsn)
@@ -2004,6 +2059,7 @@ def run(argv: list[str] | None = None):
             "dsn_track_bans": dsn_track_bans,
             "dsn_barriers": dsn_barriers,
             **({"dsn_hdi_sites": dsn_hdi_sites} if dsn_hdi_sites else {}),
+            **({"dsn_fp_copper": dsn_fp_copper} if dsn_fp_copper else {}),
             "dsn_hole_rules": hole_rules,
             "dsn_wires_merged": dsn_wires_merged,
             "krt_finish": finish_facts,

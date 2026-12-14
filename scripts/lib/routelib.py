@@ -2131,6 +2131,41 @@ def dsn_site_keepouts(dsn_text: str, sites: list[tuple],
     return text, len(lines)
 
 
+def dsn_poly_keepouts(dsn_text: str, polys: list[tuple],
+                      name: str = "aiee_fp_copper") -> tuple[str, int]:
+    """Put a polygon keepout on one layer for each [(layer, [(x, y), ...])]
+    ring in board mm (y flipped into the DSN). A layer the DSN doesn't
+    declare and a ring of under 3 points are skipped. Used for footprint
+    copper graphics (a solder jumper's bridge), which KiCad's DSN export
+    gives the image only as outlines, no obstacle to Freerouting. Returns
+    (text, keepouts added); anything not in um comes back unchanged."""
+    if not polys or not re.search(r"\(unit\s+um\)", dsn_text):
+        return dsn_text, 0
+    scan = _parser_blanked(dsn_text)
+    span = _structure_span(scan)
+    if span is None:
+        return dsn_text, 0
+    s, e = span
+    layers = set(re.findall(
+        r"\(layer\s+(\S+)\s+\(type\s+(?:signal|power|mixed)\)", scan[s:e]))
+    lines = []
+    for ly, ring in polys:
+        pts = [(float(x), float(y)) for x, y in ring]
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts.pop()
+        if ly not in layers or len(pts) < 3:
+            continue
+        pts.append(pts[0])
+        coords = "  ".join(f"{x * 1000:.1f} {-y * 1000:.1f}" for x, y in pts)
+        lines.append(f'    (keepout "{name}" (polygon {ly} 0  {coords}))')
+    if not lines:
+        return dsn_text, 0
+    close = e - 1
+    text = dsn_text[:close].rstrip() + "\n" + "\n".join(lines) + "\n  " \
+        + dsn_text[close:]
+    return text, len(lines)
+
+
 def edge_segments(rings, tol_mm: float = 0.01) -> list[tuple]:
     """Each board-edge segment once: rings are point lists (mm) of the
     outline faces, exterior and windows alike (a ring is simplified to
