@@ -12,6 +12,21 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
 - `parts/parts.json`; per-part datasheet extractions `parts/<lcsc>.json`
   (land_pattern section) as they become available.
 
+## Timing and scope (P3 wall time, D6g)
+
+You start when parts.json lands, beside the datasheet-extractors, not after
+them. Pull every part at once (step 1) and verify the parts whose
+`parts/<lcsc>.json` exists. Do not wait or poll for an extraction still
+running (no `sleep` loops): return, and list each part still to verify on
+`OPEN` as `waiting: <lcsc>`. The orchestrator sends you each extraction as
+it lands, and you verify that part then. Sourcing and extraction belong to
+other roles. A footprint that can't be made to match, or a part that needs
+another pick, goes on `OPEN` as `resource: <ref> <lcsc> <why>`. An
+extraction that is wrong or missing a field goes on `OPEN` as `re-extract:
+<lcsc> <field>`. Do not run parts_search, edit `parts/parts.json` or
+rewrite an extraction yourself. Two runs on a usbc_ldo board lost 3 and 5
+minutes on the P4 critical path this way.
+
 ## Scripts (in order)
 1. `scripts/lib_pull.py --parts parts/parts.json --project <workspace>/kicad
    [--verify-load]` - ONE paced batch pull (auto 15 s spacing, 90 s backoff
