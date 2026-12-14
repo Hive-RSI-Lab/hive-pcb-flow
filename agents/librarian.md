@@ -21,7 +21,8 @@ running (no `sleep` loops): return, and list each part still to verify on
 `OPEN` as `waiting: <lcsc>`. The orchestrator resumes you with each
 extraction as it lands: then run steps 2-3 for that part only (no batch
 pull; `lib_pull --lcsc` only if the part is not in the library yet).
-Step 2 is idempotent, so re-run it for each new extract.
+Step 2 is idempotent, so re-run it for each new extract. A librarian briefed
+for one part (a fresh spawn after the first has ended) works the same way.
 
 Sourcing belongs to the part-sourcer, and an IC's extraction belongs to its
 extractor. A part that needs another pick goes on `OPEN` as
