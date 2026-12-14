@@ -45,23 +45,29 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    cost that meets the slot's numbers (rail, current, dropout, package rules
    above). The numbers come from requirements, calcs and datasheets. A
    package, tab net, pinout or part class named at P2 is a layout
-   preference, not a slot number, unless a calc in `design/calcs.yaml`
-   needs it (theta_JA for the dissipation, say). Search every package
-   that meets the numbers. Put the cheapest fitting part from each other
-   package in `alternates`. Landed cost = unit price, plus for a JLC
-   Extended part (not Basic, and not already on the BOM) its one-off loading fee (about $3 per
-   order, reference/self-observation.md) divided by the brief's build
-   quantity. A pick over 1.5x the cheapest fitting landed cost carries a
-   `why_not_cheapest` key naming the number the cheaper part misses, for
-   each cheaper alternate by MPN or package. "Same footprint" or "tab on
-   GND" is not a number: weigh the layout cost and say so, or take the
-   cheaper part. Before you finish, run `scripts/check_parts_cost.py --parts
-   parts/parts.json --build-qty N [--target USD]`. It sums landed cost x
-   qty and fails a pick whose cheaper alternates go unanswered. With a
-   unit-cost target in the brief, a sum over it is a line in SUMMARY with the parts
-   that make up the gap. With none, SUMMARY lists every pick that lacks a
-   cheaper-fit check (no `why_not_cheapest` where one is due); a pick is
-   not judged against a total built from the picks themselves.
+   preference, not a slot number, unless a calc in `design/calcs.yaml`,
+   `requirements.md` or rules 3 and 6 need it (theta_JA for the
+   dissipation, a hand-solder package limit, a thermal-via count). Search
+   every package that meets the numbers, and list the cheapest fitting part
+   from each other package under `cheaper_considered` (its parts_search
+   `mpn`, `lcsc`, `package`, `type`, `price`, `price_breaks`). These are not
+   drop-ins: `alternates` stays for rule 4's pin-compatible parts. Landed
+   cost = unit price, plus for a JLC Extended part (not Basic or Preferred,
+   and not already on the BOM) its one-off loading fee (about $3 per order,
+   reference/self-observation.md) divided by the brief's build quantity. A
+   pick over 1.5x (and $0.05 over) the cheapest fitting landed cost carries a
+   `why_not_cheapest` key that answers each cheaper part by MPN with the
+   number it misses. "Same footprint" or "tab on GND" is not a number:
+   weigh the layout cost and say so, or take the cheaper part. Before you
+   finish, run `scripts/check_parts_cost.py --parts parts/parts.json
+   --build-qty N [--target USD]`. It sums landed cost (each line once where
+   no count is known yet, so a lower bound), and fails a pick whose
+   cheaper parts go unanswered or are listed without a price. With a
+   unit-cost target in the brief, a sum over it is a line in SUMMARY with
+   the parts that make up the gap. With none, SUMMARY lists
+   every pick that lacks a cheaper-fit check (no `why_not_cheapest` where
+   one is due); a pick is not judged against a total built from the picks
+   themselves.
 
 ## Write `parts/parts.json`
 Each line is the parts_search row you picked, copied WHOLE, plus your keys:
@@ -70,7 +76,9 @@ Each line is the parts_search row you picked, copied WHOLE, plus your keys:
 "basic": false, "stock": 12345, "price": 1.23, "datasheet": "<url>",
 "brand": "...", "description": "...", "price_breaks": [...],
 "attributes": [{"name": "Voltage Rating", "value": "16V"}, ...],
-"alternates": [{"mpn": "...", "lcsc": "..."}], "role": "one line"}]}`
+"alternates": [{"mpn": "...", "lcsc": "..."}],
+"cheaper_considered": [{"mpn": "...", "lcsc": "...", "package": "...",
+"type": "Extended", "price": 0.48}], "role": "one line"}]}`
 Never drop `attributes`: check_ratings (P8) reads a passive's or a
 connector's voltage rating from them, and a line without them leaves the
 part unrated. One entry per DISTINCT part, not per refdes. Refdes don't
