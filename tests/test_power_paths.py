@@ -754,6 +754,111 @@ def test_mlcc_min_c_overrides_and_run_contract(tmp_path):
     assert ("rail_c_below_min", "error") in _kinds(payload)
 
 
+# ------------------------------------------------------ mlcc_dcbias ceiling
+
+def _ldo_window_board(tmp_path, out_caps, far_caps=(), link=None):
+    """gap 10: an LP5907 (0.7-10 uF effective COUT) from +5V onto 3V3_RF
+    with these [(value, footprint)] caps; far_caps sit on 3V3_RF_A, reached
+    through `link` (ref, value, footprint)."""
+    board = [("J1", "CONN", "Conn", {"1": ("+5V", "VCC"),
+                                     "2": ("GND", "GND")}),
+             ("U1", "LP5907MFX-3.3", "SOT-23-5", {
+                 "1": ("+5V", "IN"), "3": ("+5V", "EN"),
+                 "2": ("GND", "GND"), "5": ("3V3_RF", "OUT")})]
+    board += [(f"C{i}", v, fp, {"1": ("3V3_RF", ""), "2": ("GND", "")})
+              for i, (v, fp) in enumerate(out_caps, 1)]
+    if link:
+        board.append((link[0], link[1], link[2], {"1": ("3V3_RF", ""),
+                                                  "2": ("3V3_RF_A", "")}))
+    board += [(f"C{i}", v, fp, {"1": ("3V3_RF_A", ""), "2": ("GND", "")})
+              for i, (v, fp) in enumerate(far_caps, 20)]
+    return write_net(tmp_path / "ldo.net", board)
+
+
+def test_mlcc_ceiling_catches_the_vna_ldo_rail(tmp_path):
+    # vna PARTS-2: 3V3_RF on an LP5907 carried 10u + 3x4.7u + 2x1u + 8x0.1u
+    # (26.9 uF nominal, ~16.5 uF at 3.3 V) against its 10 uF maximum
+    caps = ([("10uF 10V X5R", "C_0805_2012Metric")]
+            + [("4.7uF 10V X5R", "C_0603_1608Metric")] * 3
+            + [("1uF 10V X5R", "C_0402_1005Metric")] * 2
+            + [("100nF 16V X7R", "C_0402_1005Metric")] * 8)
+    p = _mlcc("--net", _ldo_window_board(tmp_path, caps),
+              "--rail", "3V3_RF=3.3")
+    errs = [v for v in p["violations"] if v["kind"] == "rail_c_above_max"]
+    assert errs and errs[0]["severity"] == "error", _kinds(p)
+    assert errs[0]["net"] == "3V3_RF" and "U1" in errs[0]["refs"]
+    assert errs[0]["c_nom"] == pytest.approx(26.9e-6)
+    assert 10e-6 < errs[0]["c_eff"] < errs[0]["c_nom"]
+    cl = p["ceilings"]["3V3_RF"]
+    assert cl["max_c"] == 10e-6 and "LP5907 COUT" in cl["source"]
+    # the floor from the same row holds: no rail_c_below_min
+    assert "rail_c_below_min" not in [k for k, _ in _kinds(p)]
+
+
+def test_mlcc_ceiling_quiet_inside_the_window(tmp_path):
+    # one 10 uF X5R 0603 6.3 V at 0 V bias is 10 uF: inside 1-10 uF
+    import mlcc
+    r = mlcc.c_eff(10e-6, 0.0, footprint="C_0603_1608Metric", value="10uF",
+                   text="X5R", rated_v=6.3, table=mlcc.load_table())
+    assert r["c_eff"] == pytest.approx(10e-6, rel=0.01)
+    p = _mlcc("--net", _ldo_window_board(
+        tmp_path, [("10uF 6.3V X5R", "C_0603_1608Metric")]),
+        "--max-c", "3V3_RF=10u", "--min-c", "3V3_RF=1u",
+        "--rail", "3V3_RF=3.3")
+    assert not _kinds(p, "error") and not _kinds(p, "warning"), _kinds(p)
+    assert p["ceilings"]["3V3_RF"]["source"] == "--max-c"
+    # two 1 uF on the LP5907's own row: quiet too
+    p = _mlcc("--net", _ldo_window_board(
+        tmp_path, [("1uF 10V X5R", "C_0402_1005Metric")] * 2),
+        "--rail", "3V3_RF=3.3")
+    assert not _kinds(p, "error") and not _kinds(p, "warning"), _kinds(p)
+
+
+def test_mlcc_ceiling_counts_across_a_ferrite_and_a_0r(tmp_path):
+    # 4.7u on the LDO plus 2x4.7u behind a bead: over 10 uF only together
+    near = [("4.7uF 10V X7R", "C_0805_2012Metric")]
+    far = [("4.7uF 10V X7R", "C_0805_2012Metric")] * 2
+    alone = _mlcc("--net", _ldo_window_board(tmp_path, near, far),
+                  "--rail", "3V3_RF=3.3")
+    assert "rail_c_above_max" not in [k for k, _ in _kinds(alone)]
+    for link in (("FB1", "600R@100MHz", "L_0603_1608Metric"),
+                 ("L2", "BLM18PG221", "L_0603_1608Metric"),
+                 ("R5", "0R", "R_0402_1005Metric")):
+        p = _mlcc("--net", _ldo_window_board(tmp_path, near, far, link),
+                  "--rail", "3V3_RF=3.3")
+        errs = [v for v in p["violations"]
+                if v["kind"] == "rail_c_above_max"]
+        assert errs, (link, _kinds(p))
+        assert errs[0]["via"] == {"C20": [link[0]], "C21": [link[0]]}
+        assert f"C20 via {link[0]}" in errs[0]["msg"]
+    # a 10 ohm resistor or a power inductor is not a link
+    for link in (("R5", "10R", "R_0402_1005Metric"),
+                 ("L2", "2.2uH", "L_1210_3225Metric")):
+        p = _mlcc("--net", _ldo_window_board(tmp_path, near, far, link),
+                  "--rail", "3V3_RF=3.3")
+        assert "rail_c_above_max" not in [k for k, _ in _kinds(p)], link
+
+
+def test_mlcc_ceiling_from_constraints_and_rows_without_effective(tmp_path):
+    import constraints_lint
+    f = tmp_path / "constraints.json"
+    f.write_text(json.dumps({"power": [
+        {"net": "+3V3", "current_a": 0.5, "voltage": 3.3,
+         "max_cout": 10e-6}]}))
+    vios, _ = constraints_lint.lint_file(f)
+    assert vios == []
+    net = _mlcc_board(tmp_path)   # one 22u 0805 at 3.3 V, ~15 uF
+    p = _mlcc("--net", net, "--constraints", f)
+    assert ("rail_c_above_max", "error") in _kinds(p)
+    # BQ24074 OUT 4.7-47 uF has no `effective`: no ceiling from it
+    import mlcc_dcbias
+    reqs = [r for r in mlcc_dcbias.load_pin_requirements()
+            if r["mpn"] == "BQ24074"]
+    board = {"comps": {"U1": {"ref": "U1", "kind": "U", "value": "BQ24074",
+                              "pins": {"1": {"net": "SYS", "fn": ["OUT"]}}}}}
+    assert mlcc_dcbias.regulator_ceilings(board, {}, reqs) == {}
+
+
 def test_constraints_lint_knows_min_cout(tmp_path):
     import constraints_lint
     f = tmp_path / "constraints.json"

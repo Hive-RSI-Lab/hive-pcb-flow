@@ -237,11 +237,13 @@ weighed like any other report:
 - `scripts/soa_check.py --fet <mpn> --hotswap --c 940u --v 28 --t-ramp 10m`
   (or `--csv` of a simulated t,vds,id; `--at 10m` for the SOA power):
   a MOSFET's peak Tj through one pulse, for a written margin.
-- `scripts/mlcc_dcbias.py --workspace <ws> [--min-c NET=22u]` or `--c 22u
-  --package 0805 --rated 25 --vdc 5.2`: every ceramic's effective
-  capacitance at its DC (`lib/mlcc.py`: the part's curve from
-  `reference/mlcc_dcbias.yaml` by MPN, else a generic class-II curve,
-  typical and low) and each rail's total, against a regulator's Cout floor.
+- `scripts/mlcc_dcbias.py --workspace <ws> [--min-c NET=22u] [--max-c
+  NET=10u]` or `--c 22u --package 0805 --rated 25 --vdc 5.2`: every
+  ceramic's effective capacitance at its DC (`lib/mlcc.py`: the part's
+  curve from `reference/mlcc_dcbias.yaml` by MPN, else a generic class-II
+  curve, typical and low) and each rail's total, against a regulator's
+  Cout floor and its ceiling (an LDO's maximum output C, counted with the
+  caps behind a ferrite or a 0R: `rail_c_above_max`).
   sim_board's DC-bias warning carries the same numbers. A parts.json row
   with no `refdes` reaches every part whose netlist MPN field is the same
   part (case, spaces, dashes and dots aside); a refdes row wins, and a row

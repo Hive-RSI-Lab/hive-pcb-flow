@@ -28,7 +28,11 @@
 #           cited quote says so). mlcc_dcbias.py then holds the net `pin` is
 #           on to it, derated; pin_part_missing still checks the nominal
 #           (#1067). A min the datasheet gives as a nominal part stays
-#           without it.
+#           without it. A `max` on such a row is the rail's ceiling:
+#           mlcc_dcbias.py adds the capacitors on that net and those
+#           across a ferrite or <= 1 ohm resistor, derated, and errors
+#           when they pass it (gap 10). A max on a row without `effective`
+#           may be one part's range and is not judged there.
 #   bulk    true: min is the reservoir capacitance a supply pin's net needs
 #           (a class-D amp's PVCC bulk). The datasheet means it as charge
 #           to ride out load peaks, so mlcc_dcbias.py holds the net to it
@@ -177,6 +181,17 @@ parts:
          source: "TPS7A20 pin table OUT and Recommended Operating Conditions note 3: 0.47 uF to 200 uF effective, required for stability",
          cite: [{doc: tps7a20.pdf, sha256: 3b7c1495906b88f48223f21a9bba1aad2f1d90a673fc3394aa6b5b5ece52ff53, page: 3, table: '', quote: 'A low equivalent series resistance (ESR) capacitor is required from OUT to ground for stability.', fields: []},
                 {doc: tps7a20.pdf, sha256: 3b7c1495906b88f48223f21a9bba1aad2f1d90a673fc3394aa6b5b5ece52ff53, page: 5, table: 'Recommended Operating Conditions', quote: 'Effective output capacitance of 0.47 μF minimum and 200 μF maximum is required for stability.', fields: [min, max]}]}
+
+  - mpn: LP5907
+    match: '^LP5907'
+    verified: true   # TI SNVS798Q (Jul 2025) read 2026-12-14
+    aliases: {VIN: IN, VOUT: OUT}
+    requires:
+      - {id: COUT, pin: OUT, to: GND, kinds: [C], min: 0.7e-6, max: 10.0e-6,
+         effective: true,
+         source: "LP5907 SNVS798Q 5.6 note 1 and Table 7-1: output capacitor range 0.7 uF to 10 uF, the minimum over the full range of operating conditions (effective)",
+         cite: [{doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 6, table: '', quote: 'The minimum capacitance must be greater than 0.7µF over the full range of operating conditions.', fields: [min]},
+                {doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 13, table: 'Design Parameters', quote: 'Output capacitor range 0.7µF to 10µF', fields: [min, max]}]}
 
   # PCB-0021 lipo-boost (#1226). XC61C (U3, voltage detector) has no row:
   # the Torex datasheet could not be fetched from the tower and no LCSC copy

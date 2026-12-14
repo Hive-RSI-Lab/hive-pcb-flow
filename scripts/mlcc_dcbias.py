@@ -12,7 +12,7 @@ nominal against effective.
              [--dielectric X5R] [--mpn GRM21BR61E226] [--temp 85]
   a board:   mlcc_dcbias.py --workspace boards/<b> [--temp 60]
              mlcc_dcbias.py --net x.net [--constraints c.json] [--parts p/]
-             [--rail NET=V] [--min-c NET=22u]
+             [--rail NET=V] [--min-c NET=22u] [--max-c NET=10u]
   verify:    mlcc_dcbias.py --pcb b.kicad_pcb [--netlist b.net] (checks.d)
 
 The DC across a board capacitor comes from the rails sim_board resolves
@@ -33,6 +33,19 @@ what the design states, first match wins:
      reservoir (TPA3116D2 PVCC, 100 uF or greater, #1567): the charge a
      ceramic standing in for it stores is its derated value, and an
      electrolytic's is its nominal.
+A rail's ceiling, the effective capacitance it must not pass (gap 10: an
+LDO past its maximum output C can ring or start slowly), comes the same way:
+  1. `--max-c NET=F`;
+  2. constraints.json `power[].max_cout` (farads, effective) on that net;
+  3. a verified pin_requirements row with `effective: true` and a `max`
+     from the regulator's output pin to ground (LP5907 "0.7 uF to 10 uF",
+     TPS7A20 "200 uF maximum"). A row without `effective` may state a
+     part's range, not the rail's, and is not judged here. Several
+     regulators on one net: the smallest.
+The ceiling counts the rail's capacitors and those reached from it through
+a ferrite bead (FB, or an L whose value or footprint says bead/ferrite) or
+a resistor of 1 ohm or less, followed on; a far capacitor whose own DC is
+unknown is derated at the rail's.
 A rail a regulator feeds (an LDO's OUT/VOUT/VO pin, or a switcher's
 inductor off its SW/LX/PH pin) with capacitors on it and no floor from any
 of these goes under `not_judged`: it is not a pass.
@@ -48,6 +61,9 @@ Findings:
                     Anywhere else: info under the generic 50 % screen
                     (lib/mlcc.py's curve is a +-25 % screen, not a
                     datasheet limit, so it never warns on its own).
+  rail_c_above_max  error when the rail's typical effective capacitance
+                    (joined nets included) is over its ceiling, warning
+                    when only its nominal is
   cap_overvoltage   error: DC over the rating.
 Exit 0 pass / 1 violations / 2 error.
 """
@@ -201,6 +217,170 @@ def floors_for(board: dict, parts: dict, cons: dict | None,
     for net, f in regulator_floors(board, parts, reqs).items():
         out.setdefault(net, f)
     return out
+
+
+def regulator_ceilings(board: dict, parts: dict, reqs: list[dict]
+                       ) -> dict[str, dict]:
+    """{net: {max_c, source, refs}} from verified pin_requirements rows: an
+    `effective: true` capacitor requirement with a `max`, from an output pin
+    to ground. Smallest wins on a net."""
+    out: dict[str, dict] = {}
+    for c in sorted(board["comps"].values(), key=lambda c: c["ref"]):
+        if c["kind"] != "U":
+            continue
+        names = [c["value"], (parts.get(c["ref"]) or {}).get("mpn") or ""]
+        for row in reqs:
+            if not row.get("verified") or not any(
+                    n and re.search(row.get("match") or "^$", n, re.I)
+                    for n in names):
+                continue
+            aliases = {k.upper(): v.upper()
+                       for k, v in (row.get("aliases") or {}).items()}
+            for req in row.get("requires") or []:
+                if not req.get("effective") or req.get("max") is None or \
+                        "C" not in (req.get("kinds") or []) or \
+                        not GND_PINS.match(str(req.get("to", "")).upper()):
+                    continue
+                pin = str(req.get("pin", "")).upper()
+                for p in c["pins"].values():
+                    if pin not in _pin_fns(p, aliases) or \
+                            sim_board.check_ratings.is_ground(p["net"]):
+                        continue
+                    ceil = float(req["max"])
+                    cur = out.get(p["net"])
+                    if cur is None or ceil < cur["max_c"]:
+                        out[p["net"]] = {
+                            "max_c": ceil, "refs": [c["ref"]],
+                            "source": f"{c['ref']} {row.get('mpn')} "
+                                      f"{req.get('id')}: "
+                                      f"{req.get('source', '')}".strip()}
+    return out
+
+
+def ceilings_for(board: dict, parts: dict, cons: dict | None,
+                 overrides: dict[str, float], reqs: list[dict]
+                 ) -> dict[str, dict]:
+    """{net: {max_c, source, refs}}: --max-c, then constraints
+    power[].max_cout, then the regulator rows."""
+    out: dict[str, dict] = {}
+    for net, v in overrides.items():
+        out[net] = {"max_c": v, "source": "--max-c", "refs": []}
+    for e in (cons or {}).get("power") or []:
+        v = e.get("max_cout")
+        if e.get("net") and isinstance(v, (int, float)) and \
+                not isinstance(v, bool) and e["net"] not in out:
+            out[e["net"]] = {"max_c": float(v), "refs": [],
+                             "source": "constraints power[].max_cout"}
+    for net, f in regulator_ceilings(board, parts, reqs).items():
+        out.setdefault(net, f)
+    return out
+
+
+BEAD = re.compile(r"bead|ferrite|^FB|BLM|MPZ|_FB", re.I)
+
+
+def _is_link(c: dict, part: dict | None) -> bool:
+    """A ferrite bead or a resistor of 1 ohm or less: a DC short a rail's
+    capacitance reaches across."""
+    if c["kind"] == "FB":
+        return True
+    if c["kind"] == "L":
+        return bool(BEAD.search(c["value"] or "") or
+                    BEAD.search(c["footprint"] or "") or
+                    BEAD.search(part_text(part)))
+    if c["kind"] == "R":
+        v = engcalc.parse_value(c["value"] or "")
+        return v is not None and v <= 1.0
+    return False
+
+
+def joined_nets(board: dict, parts: dict, net: str) -> dict[str, list[str]]:
+    """{far net: [link refs on the way]} for nets reached from `net` through
+    ferrite beads and <= 1 ohm resistors, followed on; grounds excluded."""
+    links: dict[str, list[tuple[str, str]]] = {}
+    for c in board["comps"].values():
+        nets = sorted({p["net"] for p in c["pins"].values()})
+        if len(c["pins"]) != 2 or len(nets) != 2 or \
+                not _is_link(c, parts.get(c["ref"])):
+            continue
+        a, b = nets
+        links.setdefault(a, []).append((b, c["ref"]))
+        links.setdefault(b, []).append((a, c["ref"]))
+    seen: dict[str, list[str]] = {net: []}
+    todo = [net]
+    while todo:
+        n = todo.pop()
+        for m, ref in sorted(links.get(n, [])):
+            if m in seen or sim_board.check_ratings.is_ground(m):
+                continue
+            seen[m] = seen[n] + [ref]
+            todo.append(m)
+    del seen[net]
+    return seen
+
+
+def ceiling_totals(board: dict, parts: dict, caps: list[dict],
+                   ceilings: dict[str, dict], rails: dict, temp_c: float,
+                   table: list[dict]) -> dict[str, dict]:
+    """{net: {c_nom, c_eff, c_eff_low, refs, via}} for each ceiling net: its
+    own capacitors to ground with those on joined nets; a far capacitor with
+    no known DC is derated at the rail's (a bead or 0R drops ~nothing)."""
+    grounds = {n for n in board["nets"]
+               if sim_board.check_ratings.is_ground(n)}
+    out: dict[str, dict] = {}
+    for net in ceilings:
+        far = joined_nets(board, parts, net)
+        t = {"c_nom": 0.0, "c_eff": 0.0, "c_eff_low": 0.0, "refs": [],
+             "via": {}}
+        for r in caps:
+            nets = r.get("nets") or []
+            hot = [n for n in nets if n not in grounds]
+            if len(hot) != 1 or len(nets) != 2 or \
+                    (hot[0] != net and hot[0] not in far):
+                continue
+            if r.get("vdc") is None:
+                if net not in rails:
+                    continue
+                c = board["comps"][r["ref"]]
+                part = parts.get(r["ref"])
+                r = dict(r, **mlcc.c_eff(
+                    r["c_nom"], rails[net][0], footprint=c["footprint"],
+                    value=c["value"], text=part_text(part),
+                    mpn=(part or {}).get("mpn", ""), rated_v=r.get("rated_v"),
+                    temp_c=temp_c, table=table))
+            t["c_nom"] += r["c_nom"]
+            t["c_eff"] += r["c_eff"]
+            t["c_eff_low"] += r["c_eff_low"]
+            t["refs"].append(r["ref"])
+            if hot[0] != net:
+                t["via"][r["ref"]] = far[hot[0]]
+        if t["refs"]:
+            out[net] = t
+    return out
+
+
+def ceiling_findings(totals: dict[str, dict], ceilings: dict[str, dict]
+                     ) -> list[dict]:
+    vios = []
+    for net, cl in sorted(ceilings.items()):
+        t = totals.get(net)
+        if t is None or t["c_nom"] <= cl["max_c"]:
+            continue
+        sev = "error" if t["c_eff"] > cl["max_c"] else "warning"
+        via = "; ".join(f"{r} via {'+'.join(v)}"
+                        for r, v in sorted(t["via"].items()))
+        vios.append(_vio(
+            "rail_c_above_max", sev, t["refs"] + cl["refs"], net,
+            f"{net}: {_f(t['c_nom'])} nominal is {_f(t['c_eff'])} typical / "
+            f"{_f(t['c_eff_low'])} low at its DC, over a {_f(cl['max_c'])} "
+            f"effective ceiling ({cl['source']})"
+            + (f"; counted across links: {via}" if via else "")
+            + ("" if sev == "error" else
+               "; under it at the typical curve, over it near 0 V bias"),
+            max_c=cl["max_c"], ceiling_source=cl["source"],
+            via=t["via"], **{k: checklib.rnd(t[k], 9)
+                             for k in ("c_nom", "c_eff", "c_eff_low")}))
+    return vios
 
 
 def regulator_fed(board: dict) -> dict[str, list[str]]:
@@ -358,8 +538,19 @@ def judge(a) -> dict:
         min_c[net] = fv
     floors = floors_for(board, parts, cons, min_c,
                         load_pin_requirements(Path(a.pin_requirements)))
+    max_c: dict[str, float] = {}
+    for item in a.max_c:
+        net, _, v = item.partition("=")
+        fv = engcalc.parse_value(v)
+        if not net or fv is None:
+            raise checklib.CheckError(f"--max-c {item!r}: want NET=value")
+        max_c[net] = fv
+    ceilings = ceilings_for(board, parts, cons, max_c,
+                            load_pin_requirements(Path(a.pin_requirements)))
     skipped: list[str] = []
     vios, totals = findings(caps, floors, skipped)
+    ctot = ceiling_totals(board, parts, caps, ceilings, rails, a.temp, table)
+    vios += ceiling_findings(ctot, ceilings)
     fed = regulator_fed(board)
     not_judged = skipped + [f"{net}: fed by {', '.join(refs)}, no effective-"
                   "capacitance floor stated (constraints power[].min_cout or "
@@ -379,6 +570,11 @@ def judge(a) -> dict:
                      for n, t in sorted(totals.items())},
         floors={n: {"min_c": f["min_c"], "source": f["source"]}
                 for n, f in sorted(floors.items())},
+        ceilings={n: {"max_c": f["max_c"], "source": f["source"],
+                      **({k: (checklib.rnd(x, 9) if isinstance(x, float)
+                              else x) for k, x in ctot[n].items()}
+                         if n in ctot else {})}
+                  for n, f in sorted(ceilings.items())},
         not_judged=not_judged,
         nothing_to_judge=None if totals else
         "no capacitor to ground on a rail with a known DC",
@@ -412,6 +608,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--rail", action="append", default=[])
     ap.add_argument("--min-c", action="append", default=[],
                     help="NET=value: a rail's effective-capacitance floor")
+    ap.add_argument("--max-c", action="append", default=[],
+                    help="NET=value: a rail's effective-capacitance ceiling")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     if not (a.c or a.workspace or a.net or a.netlist or a.pcb):
