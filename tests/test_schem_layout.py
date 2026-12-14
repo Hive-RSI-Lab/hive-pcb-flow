@@ -1498,11 +1498,19 @@ def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     assert not sl.diff_netlists(before, sl.netlist(top))
 
 
-def _tia(tmp_path: Path, coupons: int) -> Path:
+def _tia(tmp_path: Path, coupons: int, rail: bool = False) -> Path:
     """electrometer's TIA in small: U2's -IN on SUM, R1 and C1 across
     SUM/OUT, R2 in from IN, and `coupons` guard coupons that sort before U2
-    with a pin on SUM each."""
+    with a pin on SUM each. RAIL: +5V comes in on J4 and goes on out of J5,
+    through C2, as pd-trigger's VBUS ran J1 to J2."""
     s = schlib.Sheet("tia")
+    if rail:
+        s.add_component("Connector:Conn_01x02_Pin", "J4", "5V IN", (25.4, 152.4))
+        s.wire_pins("J4", {"1": "+5V", "2": "GND"})
+        s.add_component("Device:C", "C2", "10u", (63.5, 152.4))
+        s.wire_pins("C2", {"1": "+5V", "2": "GND"})
+        s.add_component("Connector:Conn_01x02_Pin", "J5", "5V OUT", (101.6, 152.4))
+        s.wire_pins("J5", {"1": "+5V", "2": "GND"})
     s.add_component("Amplifier_Operational:OPA1641", "U2", "OPA1641", (152.4, 76.2))
     s.wire_pins("U2", {"2": "SUM", "3": "GND", "6": "OUT", "7": "+5V", "4": "GND"})
     s.add_component("Device:R", "R1", "100M", (50.8, 101.6))
@@ -1934,6 +1942,34 @@ def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkey
         assert rep["site_passes"].startswith("undone"), rep
         assert not {"groups_gathered", "loops_wired", "paper", "text_moved"} & set(rep)
     monkeypatch.setattr(sl, "diff_netlists", real)
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("undo", [False, True])
+def test_a_rail_between_connectors_is_wired_in_the_site_copy_only(tmp_path, monkeypatch, undo):
+    """Fix I: a supply rail on two connectors' pins gets a wire in the
+    --out-dir copy; the source is untouched, the netlist kept, and a run
+    that moves the netlist is undone."""
+    path = _tia(tmp_path / "b", 2, rail=True)
+    src = path.read_text(encoding="utf-8")
+    assert [n.name() for n in sl._rail_tie_nets(sl.Sheet(path))] == ["+5V"]
+    real = sl.diff_netlists
+    if undo:
+        def fake(a, b):
+            if sys._getframe(1).f_code.co_qualname.split(".")[0] == "_wire_rail_ties":
+                return ["a net moved"]
+            return real(a, b)
+        monkeypatch.setattr(sl, "diff_netlists", fake)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    monkeypatch.setattr(sl, "diff_netlists", real)
+    rep = report["sheets"][path.name]
+    assert code == 0, report
+    if undo:
+        assert "rails_wired" not in rep, rep
+    else:
+        assert rep.get("rails_wired") == ["+5V"], rep
+    assert path.read_text(encoding="utf-8") == src
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
 
