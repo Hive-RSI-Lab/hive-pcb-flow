@@ -1920,7 +1920,8 @@ def test_a_redrawn_sheet_site_copy_wires_short_ties_and_keeps_the_netlist(tmp_pa
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-@pytest.mark.parametrize("step", ["_gather_islands", "_wire_label_loops", "_site_wire_redrawn"])
+@pytest.mark.parametrize("step", ["_gather_islands", "_pull_tails", "_wire_label_loops",
+                                  "_site_wire_redrawn"])
 def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
     path = _tia(tmp_path / "b", 2)
     real = sl.diff_netlists
@@ -1936,11 +1937,14 @@ def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkey
     assert code == 0, report
     if step == "_gather_islands":
         assert "groups_gathered" not in rep, rep
+    elif step == "_pull_tails":
+        assert "tails_pulled" not in rep, rep
     elif step == "_wire_label_loops":
         assert "loops_wired" not in rep, rep
     else:
         assert rep["site_passes"].startswith("undone"), rep
-        assert not {"groups_gathered", "loops_wired", "paper", "text_moved"} & set(rep)
+        assert not {"groups_gathered", "loops_wired", "paper", "text_moved",
+                    "tails_pulled"} & set(rep)
     monkeypatch.setattr(sl, "diff_netlists", real)
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
@@ -2117,3 +2121,71 @@ def test_cutting_a_form_takes_its_indent_and_line():
     a = text.index("(b")
     b = text.index(")", a) + 1
     assert sl._cut_span(text, a, b) == "(a\n  (c 2)\n)\n"
+
+
+def test_a_lead_takes_its_own_partner_along_to_the_connector():
+    """Fix J: pd-trigger's U1 goes to J1 (CC1, CC2) as the lead, and SW1's
+    group, tied to U1 only (CFG1-3), joins U1 first so the two arrive
+    together rather than SW1 left behind at U1's old spot."""
+    j1 = {(i, j) for i in range(40) for j in range(40)}               # 1600
+    u1 = {(400 + i, 300 + j) for i in range(20) for j in range(20)}   # 400
+    sw = {(600 + i, 10 + j) for i in range(10) for j in range(10)}    # 100
+    groups = [("j1", j1, [("CC1", (39, 10)), ("CC2", (39, 12))]),
+              ("u1", u1, [("CC1", (400, 300)), ("CC2", (400, 302)),
+                          ("CFG1", (419, 310)), ("CFG2", (419, 312)), ("CFG3", (419, 314))]),
+              ("sw", sw, [("CFG1", (600, 10)), ("CFG2", (600, 12)), ("CFG3", (600, 14))])]
+    plan = dict(sl._gather_plan(groups, anchors=("j1",)))
+    assert "j1" not in plan and "u1" in plan and "sw" in plan, plan
+    at = {k: {(c[0] + plan.get(k, (0, 0))[0], c[1] + plan.get(k, (0, 0))[1]) for c in cs}
+          for k, cs, _l in groups}
+
+    def gap(a, b):
+        return min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at[a] for q in at[b])
+    assert not at["j1"] & at["u1"] and not at["u1"] & at["sw"] and not at["j1"] & at["sw"]
+    assert gap("u1", "j1") < 40 and gap("sw", "u1") < 40, plan
+
+
+def test_a_group_goes_to_the_partner_it_shares_a_signal_with_not_a_rail():
+    """Fix J: D5 (VIND, FB_K) went to R2's corner by VIND, a name on four
+    groups; it goes to Q1, which shares only FB_K with it."""
+    def box(x, y, n):
+        return {(x + i, y + j) for i in range(n) for j in range(n)}
+    d5 = box(500, 10, 4)
+    groups = [("big", box(0, 0, 60), [("VIND", (59, 10))]),
+              ("q1", box(300, 300, 30), [("FB_K", (300, 305))]),
+              ("r2", box(10, 400, 30), [("VIND", (13, 400))]),
+              ("c9", box(200, 100, 30), [("VIND", (200, 100))]),
+              ("d5", d5, [("VIND", (500, 10)), ("FB_K", (503, 13))])]
+    plan = dict(sl._gather_plan(groups))
+    assert set(plan) == {"d5"}, plan
+    moved = {(c[0] + plan["d5"][0], c[1] + plan["d5"][1]) for c in d5}
+    near = min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in moved for q in groups[1][1])
+    assert near < 30, plan
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_pulled_tail_is_kept_only_when_the_netlist_holds(tmp_path, monkeypatch):
+    """Fix J: _pull_tails tries each candidate's texts and keeps one only
+    if the netlist is the same and no schem_lint count rises; a text that
+    renames a net is put back."""
+    path = _tia(tmp_path / "b", 2)
+    src = path.read_text(encoding="utf-8")
+    before = sl.netlist(path)
+    renamed = src.replace('(label "SUM"', '(label "SUMX"', 1)
+    assert sl.diff_netlists(before, sl.netlist(_write(tmp_path / "r", path.name, renamed)))
+    cands = [{"ref": "R1", "pin": "1"}]
+    monkeypatch.setattr(sl, "_fit", lambda p: None)
+    monkeypatch.setattr(sl, "_pull_cands",
+                        lambda p, tried: [c for c in cands if (c["ref"], c["pin"]) not in tried])
+    monkeypatch.setattr(sl, "_pull_texts", lambda p, c: [renamed])
+    assert sl._pull_tails(path, path, before) == []
+    assert path.read_text(encoding="utf-8") == src
+    monkeypatch.setattr(sl, "_pull_texts", lambda p, c: [renamed, src + "\n"])
+    assert sl._pull_tails(path, path, before) == ["R1"]
+    assert sl.netlist(path) == before
+
+
+def _write(d: Path, name: str, text: str) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(text, encoding="utf-8")
+    return d / name
