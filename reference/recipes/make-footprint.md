@@ -71,10 +71,11 @@ Without `smd` (no type at all) check_fp_attr reports `fp_attr_unspecified`.
 With `exclude_from_pos_files` alone, bom_cpl classes the jumper
 `hand_install` and lists it as a part to fit by hand. The schematic symbol
 must say `in_bom no` too, or KiCad DRC's `footprint_symbol_mismatch` fails
-drc_routed: a symbol made in the library with `in_bom no` keeps it, because
-schlib copies the library symbol's `in_bom`/`on_board` flags onto each
-instance (`schlib.lib_flags`). Older generated schematics wrote `in_bom
-yes` on the instance; regenerate or fix the saved .kicad_sch.
+drc_routed. `Sheet.add_component` writes it on the instance when the library
+symbol says `in_bom no` or the footprint says `exclude_from_bom` (KiCad's
+TestPoint pads do, under a symbol that says yes); `in_bom=` overrides.
+Older generated schematics wrote `in_bom yes` on the instance; regenerate or
+fix the saved .kicad_sch.
 
 ## When the librarian is needed
 

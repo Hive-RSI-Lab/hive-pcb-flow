@@ -103,11 +103,13 @@ _SCRIPT = "schlib"
 _LIB_TABLE = re.compile(r'\(lib\s+\(name\s+"?([^")\s]+)"?\)(?:.*?)\(uri\s+"([^"]+)"\)', re.S)
 
 
-def lib_table(project: Path | str) -> dict[str, Path]:
-    """nickname -> .kicad_sym path from <project>/sym-lib-table, with
-    ${KIPRJMOD} read as the project dir. Missing table -> {}."""
+def lib_table(project: Path | str,
+              name: str = "sym-lib-table") -> dict[str, Path]:
+    """nickname -> library path from <project>/sym-lib-table (or `name`, the
+    fp-lib-table), with ${KIPRJMOD} read as the project dir. Missing table
+    -> {}."""
     project = Path(project)
-    table = project / "sym-lib-table"
+    table = project / name
     if not table.is_file():
         return {}
     out = {}
@@ -256,7 +258,8 @@ class Sheet:
                       rotation: float = 0, footprint: str | None = None,
                       fields: dict | None = None, expect: dict | None = None,
                       fixups: list[dict] | None = None,
-                      unit_at: dict | None = None):
+                      unit_at: dict | None = None,
+                      in_bom: bool | None = None):
         """Place a symbol. `expect` maps pad number -> substring the library
         pin NAME must contain (wiring insurance against wrong symbols).
         `fixups` repair kicad-sch-api's silent renumbering of alphanumeric
@@ -266,6 +269,9 @@ class Sheet:
         every unit, all as `ref` (#378): unit 1 at `at`, each further unit
         to the right of the one before, clear of its stubs and labels, or
         at `unit_at[unit]`. pin_pos/wire_pin find each pad on its own unit.
+        `in_bom` sets the symbol's "not in BOM" flag; left None it is False
+        when the library symbol or the footprint says so (a stock test-point
+        pad, solder jumper, fiducial), else True.
         Returns unit 1's component."""
         assert_on_grid(at[:2], f"{ref} anchor")
         self._project_lib(lib_id)
@@ -273,14 +279,14 @@ class Sheet:
             c = self.sch.components.add(lib_id, reference=ref, value=value,
                                         position=tuple(at[:2]),
                                         rotation=rotation)
-        fields = self._dress(c, lib_id, footprint, fields)
+        fields = self._dress(c, lib_id, footprint, fields, in_bom)
         self._lib_ids[ref] = lib_id
         self._rotations[ref] = rotation
         self._anchors[ref] = (at[0], at[1])
         units = lib_units(lib_id)
         if len([u for u in units if u > 0]) > 1:
             self._place_units(c, lib_id, ref, value, at, rotation, units,
-                              footprint, fields, unit_at or {})
+                              footprint, fields, unit_at or {}, in_bom)
         for fx in fixups or []:
             fx = dict(fx, lib_id=lib_id)
             self._fixups.append(fx)
@@ -295,7 +301,7 @@ class Sheet:
         return c
 
     def _dress(self, c, lib_id: str, footprint: str | None,
-               fields: dict | None) -> dict:
+               fields: dict | None, in_bom: bool | None = None) -> dict:
         """The library symbol's footprint, LCSC field and flags onto a placed
         instance (each unit of a part gets the same). Returns the fields."""
         if footprint is None:
@@ -320,14 +326,25 @@ class Sheet:
         # test point came out in_bom yes against its footprint's
         # exclude_from_bom, which KiCad's DRC flags as
         # footprint_symbol_mismatch
-        for flag, on in lib_flags(lib_id).items():
+        flags = lib_flags(lib_id)
+        for flag, on in flags.items():
             if not on:
                 setattr(c, flag, False)
+        # A footprint can say it too: KiCad's TestPoint pads carry
+        # exclude_from_bom under a symbol that says (in_bom yes), and
+        # board_init lets the symbol win (#439), leaving SMD pads with no
+        # placement type for check_fp_attr to fail (#1580).
+        if in_bom is None and footprint and flags.get("in_bom", True) \
+                and fp_excluded_from_bom(footprint, self.project):
+            in_bom = False
+        if in_bom is not None:
+            c.in_bom = in_bom
         return fields
 
     def _place_units(self, c, lib_id: str, ref: str, value: str, at,
                      rotation: float, units: dict, footprint: str | None,
-                     fields: dict, unit_at: dict) -> None:
+                     fields: dict, unit_at: dict,
+                     in_bom: bool | None = None) -> None:
         """Units 2..N of a multi-unit part (add_component). Pads shared by
         every unit (the symbol's unit 0) are wired on unit 1."""
         common = units.get(0, [])
@@ -351,7 +368,7 @@ class Sheet:
                 cu = self.sch.components.add(lib_id, reference=ref,
                                              value=value, position=pos,
                                              rotation=rotation, unit=u)
-            self._dress(cu, lib_id, footprint, fields)
+            self._dress(cu, lib_id, footprint, fields, in_bom)
             self._units[ref][u] = (cu, (pos[0], pos[1]))
             for num, _, _ in units[u]:
                 self._pad_unit[ref][num] = u
@@ -1674,6 +1691,33 @@ def missing_units(sch_path: Path) -> dict[str, list[int]]:
             int(_unq(unit[1])) if unit else 1)
     return {ref: sorted(want[lid] - got)
             for (ref, lid), got in sorted(have.items()) if want[lid] - got}
+
+
+_FP_NO_BOM = re.compile(r"\(attr\b[^()]*\bexclude_from_bom\b")
+
+
+def fp_excluded_from_bom(footprint: str, project=None) -> bool:
+    """True when the footprint "Nick:Name" declares exclude_from_bom, read
+    from the project's fp-lib-table, else KiCad's stock libraries; False when
+    the file isn't found."""
+    nick, _, name = footprint.partition(":")
+    if not name:
+        return False
+    for d in _project_dirs(project):
+        table = lib_table(d, "fp-lib-table")
+        if nick in table:
+            pretty = table[nick]
+            break
+    else:
+        symbols = env.kicad_symbol_dir()
+        if symbols is None:
+            return False
+        pretty = symbols.parent / "footprints" / f"{nick}.pretty"
+    mod = pretty / f"{name}.kicad_mod"
+    if not mod.is_file():
+        return False
+    return bool(_FP_NO_BOM.search(mod.read_text(encoding="utf-8",
+                                                errors="replace")))
 
 
 def lib_footprint(lib_id: str) -> str | None:
