@@ -88,6 +88,8 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      # mlcc_dcbias (#1067): effective output-capacitance
                      # floor, farads, judged on the derated parts
                      "min_cout": "num",
+                     # and its ceiling (gap 10)
+                     "max_cout": "num",
                      "f_max_mhz": "num", "edge_ns": "num",
                      "package": "package", "vrm": "vrm"},
     },
