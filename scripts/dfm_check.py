@@ -2182,7 +2182,7 @@ def check_via_fill_note(pcb: Path, fab_dir: Path, vios: list) -> dict:
     import fab_export
     f = fab_export.via_fill_facts(pcb)
     facts = {"via_fill": {"filled_vias": f["filled_vias"],
-                          "in_pad": len(f["in_pad"])}}
+                          "in_pad": fab_export.count_vias(f["in_pad"])}}
     if not f["filled_vias"] and not f["in_pad"]:
         return facts
     fab_dir = Path(fab_dir)
@@ -2197,7 +2197,7 @@ def check_via_fill_note(pcb: Path, fab_dir: Path, vios: list) -> dict:
                 if f["filled_vias"] else "")
         if f["in_pad"]:
             what += (" and " if what else "") + \
-                f"{len(f['in_pad'])} via(s) sit inside SMD pads"
+                f"{fab_export.count_vias(f['in_pad'])} via(s) sit inside SMD pads"
         vios.append(checklib.violation(
             CHECK, "error" if f["filled_vias"] else "warning",
             None, None, None, sorted({e["ref"] for e in f["in_pad"]}),
@@ -2205,7 +2205,8 @@ def check_via_fill_note(pcb: Path, fab_dir: Path, vios: list) -> dict:
             f"(fab/VIA-FILL.md or ORDER-NOTES.md naming the via process): "
             f"the gerber job carries no via-fill field, so the request is "
             f"lost at order time", SOURCE, kind="dfm_via_fill_note_missing",
-            filled_vias=f["filled_vias"], in_pad=len(f["in_pad"])))
+            filled_vias=f["filled_vias"],
+            in_pad=fab_export.count_vias(f["in_pad"])))
     return facts
 
 
