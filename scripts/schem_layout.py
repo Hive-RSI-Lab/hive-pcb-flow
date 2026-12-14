@@ -3387,7 +3387,10 @@ LOOP_PAD = 0.4           # mm a run keeps from a body, a pin's text, a name
 LOOP_CROSS = 12          # cells a square crossing of another wire costs
 LOOP_STEPS = 60          # runs drawn on one sheet at most
 LOOP_ROOM = 16           # cells a run may stray past its two ends' box
-LOOP_SHORT = 60          # LOOP_MAX on a redrawn sheet: only short ties become wires
+LOOP_FAN = 4             # pieces of one name that make it a supply drawn as labels
+LOOP_NEAR = 30           # its LOOP_MAX on a redrawn sheet: only labels side by side
+LOOP_SHORT = 80          # LOOP_MAX on a redrawn sheet: only short ties become wires
+                         # (pd-trigger's CC2 crosses CC1 and VBUS by J1: 60 left it a label)
 
 
 def _wired_parts(sheet: Sheet) -> tuple[dict, dict]:
@@ -3673,7 +3676,7 @@ def _drop_label(text: str, name: str, at) -> str:
 
 
 def _wire_label_loops(path: Path, top: Path, before,
-                      cap: int = LOOP_MAX) -> list[str]:
+                      cap: int = LOOP_MAX, fan_cap: int | None = None) -> list[str]:
     """On the site's copy of a drawn sheet, a signal whose pieces are joined
     only by a local label gets a wire between them where a clear run exists:
     electrometer's TIA drew U201's feedback R201/R202/C201 far left of it,
@@ -3689,8 +3692,9 @@ def _wire_label_loops(path: Path, top: Path, before,
     and rf-plasma's ctrl sheet has dozens of runs). If the netlist moves or
     a count rises, the longest run of steps that passes is found by halving,
     the step after it is barred, and the drawing goes on from there. At
-    most LOOP_STEPS runs a sheet, none costing past CAP. Returns the
-    names wired."""
+    most LOOP_STEPS runs a sheet, none costing past CAP; with FAN_CAP, a
+    name split in LOOP_FAN pieces or more (a supply drawn as labels, as
+    pd-trigger's VIND) costs at most that. Returns the names wired."""
     import schem_lint as lint     # it imports this module: here, not at the top
 
     cli = _cli()
@@ -3704,6 +3708,8 @@ def _wire_label_loops(path: Path, top: Path, before,
     todo = sorted(n for n, ps in by_name.items() if len(ps) >= 2)
     if not todo:
         return []
+    caps = {n: min(cap, fan_cap) for n, ps in by_name.items()
+            if fan_cap is not None and len(ps) >= LOOP_FAN}
     ws = _loop_words(path)
     barred: set = set()
     was = None
@@ -3717,7 +3723,7 @@ def _wire_label_loops(path: Path, top: Path, before,
     steps: list = []          # (text before, name index, name, (src, hit), words before)
     first = 0
     for _round in range(LOOP_STEPS):
-        _draw_loops(path, todo, first, ws, barred, steps, cap)
+        _draw_loops(path, todo, first, ws, barred, steps, cap, caps)
         if not steps:
             return []
         if was is None:       # the sheet as it came: only once there are runs
@@ -3769,11 +3775,11 @@ def _crosses(name: str, at: tuple, ws: list, legs: list) -> bool:
 
 
 def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
-                steps: list, cap: int = LOOP_MAX) -> None:
+                steps: list, cap: int = LOOP_MAX, caps=None) -> None:
     """_wire_label_loops' drawing, from name TODO[FIRST] on: each run is
     logged in STEPS and the sheet written to PATH at the end; WS, the
     printed words, loses each label a run takes over. A (name, (src, hit))
-    pair in BARRED is never drawn."""
+    pair in BARRED is never drawn; CAPS holds a name's own CAP."""
     fixed = _loop_fixed(path)
     d = _Drawn(Sheet(path))
     memo: dict = {}
@@ -3822,7 +3828,7 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
             box = (min(xs) - LOOP_ROOM, min(ys) - LOOP_ROOM,
                    max(xs) + LOOP_ROOM, max(ys) + LOOP_ROOM)
             run = _loop_route(mine[src_p], dst, wires, stops - dst, near, blocked,
-                              {src_p, *others}, box, cap)
+                              {src_p, *others}, box, (caps or {}).get(name, cap))
             if run is None:
                 break
             hit = piece[run[-1]]
@@ -4082,12 +4088,12 @@ def _wire_rail_ties(path: Path, top: Path, before, cap: int = RAIL_TIE_MAX) -> l
 REPACK_PAD = 2.54     # clear space kept round a moved group, mm
 
 
-def _wired_groups(path: Path):
-    """The wire-joined groups of a drawn sheet, for moving whole: a list of
-    (form spans, cells the group's ink covers). A group is the symbols, wires,
-    junctions, no-connects and labels joined through their points; a note is a
-    group of its own. None when the sheet holds a form this does not know how
-    to bound (a drawn line, an image, a bus entry): nothing is moved then."""
+def _sheet_items(path: Path):
+    """Each placed form of a drawn sheet, as (head, (a, b) its span, its
+    points, its ink boxes, its Sym or None), with the Sheet read: what
+    _wired_groups joins and _pull_tails moves. None when the sheet holds a
+    form this does not know how to bound (a drawn line, an image, a bus
+    entry)."""
     from shapely.geometry import LineString, box as sbox
     sheet = Sheet(path)
     rs = sr.Sheet(path)
@@ -4096,17 +4102,7 @@ def _wired_groups(path: Path):
     for d in rs.symbols:
         props[(d["ref"], d["unit"], round(d["at"][0], 2), round(d["at"][1], 2))] = d
     by_uuid = {s.uuid: s for s in sheet.syms}
-    parent: dict = {}
-
-    def find(a):
-        parent.setdefault(a, a)
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    items = []        # (span, points, ink boxes)
-    segs = []
+    items = []
     for head, a, b in sheet.top_forms:
         f = text[a:b]
         if head in ("lib_symbols", "title_block", "paper", "uuid", "version",
@@ -4130,13 +4126,11 @@ def _wired_groups(path: Path):
                         continue
                     ink.append(sr.text_box(p["value"], p["at"], p["size"], p["thick"],
                                            p["justify"], p["angle"]).bounds)
-            items.append(((a, b), pts, ink))
+            items.append((head, (a, b), pts, ink, s))
         elif head == "wire":
             pts = [tuple(map(float, m)) for m in
                    re.findall(r'\(xy (-?[\d.]+) (-?[\d.]+)\)', f)]
-            for p, q in zip(pts, pts[1:]):
-                segs.append((cell(p), cell(q)))
-            items.append(((a, b), pts, [LineString(pts).bounds]))
+            items.append((head, (a, b), pts, [LineString(pts).bounds], None))
         elif head in ("junction", "no_connect", "label", "global_label",
                       "hierarchical_label", "text"):
             m = re.search(r'\(at (-?[\d.]+) (-?[\d.]+)', f)
@@ -4150,9 +4144,36 @@ def _wired_groups(path: Path):
                                                   at[0] + 0.3, at[1] + 0.3)) \
                             and n.split(" ", 1)[-1] == re.match(r'\(\w+ "((?:[^"\\]|\\.)*)"', f).group(1):
                         ink.append(g.bounds)
-            items.append(((a, b), [] if head == "text" else [at], ink))
+            items.append((head, (a, b), [] if head == "text" else [at], ink, None))
         else:
             return None
+    return sheet, items
+
+
+def _wired_groups(path: Path):
+    """The wire-joined groups of a drawn sheet, for moving whole: a list of
+    (form spans, cells the group's ink covers). A group is the symbols, wires,
+    junctions, no-connects and labels joined through their points; a note is a
+    group of its own. None when the sheet holds a form this does not know how
+    to bound (a drawn line, an image, a bus entry): nothing is moved then."""
+    got = _sheet_items(path)
+    if got is None:
+        return None
+    parent: dict = {}
+
+    def find(a):
+        parent.setdefault(a, a)
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    items = [(span, pts, ink) for _h, span, pts, ink, _s in got[1]]
+    segs = []
+    for head, _span, pts, _ink, _s in got[1]:
+        if head == "wire":
+            for p, q in zip(pts, pts[1:]):
+                segs.append((cell(p), cell(q)))
     # joins: shared points, and a point lying on a wire run
     on_run = {}
     for k, (p, q) in enumerate(segs):
@@ -4252,9 +4273,15 @@ GATHER_SHARE = 0.1    # groups over this share of the sheet's ink stay put
 GATHER_LONE = 0.25    # unless under this share and tied to one group by
 GATHER_TIES = 3       # this many names: pd-trigger's CH224K, alone at the
                       # page's edge, tied to its CFG switch by three labels
+GATHER_FAN = 4        # a name on this many groups is a rail: a group goes to
+                      # a partner by its other names first (pd-trigger's
+                      # VIND sent D5 to R2's corner, FB_K takes it to Q1)
+GATHER_LEAD = 0.5     # the biggest group under this share that is tied to
+GATHER_LEAD_TIES = 2  # a connector's group by this many names goes to it
+                      # first: CH224K's CC1/CC2 ran a page from the USB-C jack
 
 
-def _gather_plan(groups, pad: int = 2):
+def _gather_plan(groups, pad: int = 2, anchors=()):
     """Where each small label-tied group goes so it sits by the group it is
     tied to: GROUPS is [(key, ink cells, [(name, cell) of its labels])];
     returns [(key, (dx, dy) in cells)]. A group under GATHER_SHARE of the ink,
@@ -4262,8 +4289,18 @@ def _gather_plan(groups, pad: int = 2):
     with (the smaller on a tie, so a chain gathers before it joins the main
     group), to the clear spot nearest its partner labels; the two are one
     group from then on. pd-trigger's HV divider sat as islands at three
-    corners: D2 (ZBIAS) gathers to R6/R7, and they to Q1 (HV_B)."""
+    corners: D2 (ZBIAS) gathers to R6/R7, and they to Q1 (HV_B). ANCHORS
+    are the keys of groups holding a connector: before the rest, the biggest
+    group that holds none, under GATHER_LEAD of the ink and tied to one by
+    GATHER_LEAD_TIES names, goes to it, anywhere on the sheet the ties are
+    halved. A name on GATHER_FAN groups or more is a rail: the partner
+    is the one sharing most other names, then most names."""
     total = sum(len(g[1]) for g in groups) or 1
+    fan = defaultdict(int)
+    for g in groups:
+        for n in {n for n, _ in g[2]}:
+            fan[n] += 1
+    rail = {n for n, k in fan.items() if k >= GATHER_FAN}
     cl = {i: {"keys": [g[0]], "cells": set(g[1]), "labels": list(g[2])}
           for i, g in enumerate(groups)}
     shift = {g[0]: (0, 0) for g in groups}
@@ -4284,20 +4321,60 @@ def _gather_plan(groups, pad: int = 2):
                 cost += min(far)
         return cost
 
-    for _round in range(len(groups)):
+    anchors = set(anchors)
+
+    def anchored(c):
+        return bool(anchors & set(c["keys"]))
+
+    # first, before chains gather onto it: the biggest group that holds no
+    # connector and is tied to one by GATHER_LEAD_TIES names goes to it
+    lead = None
+    leads = sorted(((len(c["cells"]), i) for i, c in cl.items()
+                    if not anchored(c) and len(c["cells"]) <= total * GATHER_LEAD),
+                   reverse=True)
+    for _n, i in leads:
+        tied = [(len(names(cl[i]) & names(c)), -len(c["cells"]), j)
+                for j, c in cl.items() if j != i and anchored(c)]
+        if tied and max(tied)[0] >= GATHER_LEAD_TIES:
+            lead = (i, max(tied)[2])
+            break
+
+    for _round in range(len(groups) + 1):
         biggest = max(cl, key=lambda k: len(cl[k]["cells"]))
+        if _round:
+            # a lead move may take the drawing past where it was
+            allc = set().union(*(c["cells"] for c in cl.values()))
+            bx0, by0 = min(c[0] for c in allc), min(c[1] for c in allc)
+            bx1, by1 = max(c[0] for c in allc), max(c[1] for c in allc)
         moved = False
-        for i in sorted(cl, key=lambda k: (len(cl[k]["cells"]), k)):
+        order = sorted(cl, key=lambda k: (len(cl[k]["cells"]), k))
+        if lead is not None:
+            # the lead's own small partners join it first, so it goes to
+            # the connector whole: SW1 and its CFG resistors with CH224K
+            def partner(k):
+                shared = [(len(names(cl[k]) & names(cl[j])), -len(cl[j]["cells"]), j)
+                          for j in cl if j != k and names(cl[k]) & names(cl[j])]
+                return max(shared)[2] if shared else None
+            order = [k for k in order if k != lead[0] and not anchored(cl[k])
+                     and len(cl[k]["cells"]) <= total * GATHER_LONE
+                     and partner(k) == lead[0]] + [lead[0]]
+        for i in order:
             a = cl[i]
-            if i == biggest or len(a["cells"]) > total * GATHER_LONE:
-                continue
-            shared = [(len(names(a) & names(cl[j])), -len(cl[j]["cells"]), j)
-                      for j in cl if j != i and names(a) & names(cl[j])]
-            if not shared:
-                continue
-            if len(a["cells"]) > total * GATHER_SHARE and max(shared)[0] < GATHER_TIES:
-                continue
-            j = max(shared)[2]
+            if lead is not None and i == lead[0]:
+                j = lead[1]
+            elif lead is not None:
+                j = lead[0]
+            else:
+                if i == biggest or len(a["cells"]) > total * GATHER_LONE:
+                    continue
+                shared = [(len(names(a) & names(cl[j]) - rail), len(names(a) & names(cl[j])),
+                           -len(cl[j]["cells"]), j)
+                          for j in cl if j != i and names(a) & names(cl[j])]
+                if not shared:
+                    continue
+                if len(a["cells"]) > total * GATHER_SHARE and max(shared)[1] < GATHER_TIES:
+                    continue
+                j = max(shared)[3]
             b = cl[j]
             now = ties(a, b)
             if now == 0:
@@ -4316,9 +4393,17 @@ def _gather_plan(groups, pad: int = 2):
             ty0 = min(c[1] for c in b["cells"]) - GATHER_ROOM - (ay1 - ay0)
             tx1 = max(c[0] for c in b["cells"]) + GATHER_ROOM
             ty1 = max(c[1] for c in b["cells"]) + GATHER_ROOM
+            lo, hi = (bx0, by0), (bx1 - (ax1 - ax0), by1 - (ay1 - ay0))
+            if lead is not None and i == lead[0]:
+                # a big group finds no room by a connector's box: anywhere
+                # on the sheet or past its edge by its own size (the fit
+                # after takes the paper in), the ties' cost picks the spot
+                lo = (bx0 - (ax1 - ax0), by0 - (ay1 - ay0))
+                hi = (bx1, by1)
+                tx0, ty0, tx1, ty1 = lo[0], lo[1], hi[0], hi[1]
             best = None
-            for sx in range(max(tx0, bx0), min(tx1, bx1 - (ax1 - ax0)) + 1):
-                for sy in range(max(ty0, by0), min(ty1, by1 - (ay1 - ay0)) + 1):
+            for sx in range(max(tx0, lo[0]), min(tx1, hi[0]) + 1):
+                for sy in range(max(ty0, lo[1]), min(ty1, hi[1]) + 1):
                     d = (sx - ax0, sy - ay0)
                     cost = ties(a, b, d)
                     if cost > now * GATHER_GAIN or (best and cost > best[0]):
@@ -4331,6 +4416,8 @@ def _gather_plan(groups, pad: int = 2):
                     best = (cost, abs(d[0]) + abs(d[1]), d)
             if best is None:
                 continue
+            if lead is not None and i == lead[0]:
+                lead = None
             d = best[2]
             for k in a["keys"]:
                 shift[k] = (shift[k][0] + d[0], shift[k][1] + d[1])
@@ -4341,6 +4428,9 @@ def _gather_plan(groups, pad: int = 2):
             del cl[i]
             moved = True
             break
+        if lead is not None and not moved:
+            lead = None
+            continue
         if not moved:
             break
     return [(k, d) for k, d in shift.items() if d != (0, 0)]
@@ -4358,15 +4448,19 @@ def _gather_islands(path: Path, top: Path, before) -> int:
         return 0
     lab = re.compile(r'\(label "((?:[^"\\]|\\.)*)" \(at (-?[\d.]+) (-?[\d.]+)')
     spec = []
+    anchors = set()
     for k, (spans, cells) in enumerate(groups):
         labels = []
         for a, b in spans:
+            ref = re.search(r'\(property "Reference" "([^"]*)"', text[a:b])
+            if ref and text[a:b].startswith("(symbol") and _CONNECTOR.match(ref.group(1)):
+                anchors.add(k)
             m = lab.match(text[a:b])
             if m and not ((_GND.search(m.group(1)) or _RAIL.search(m.group(1)))
                           and not _NOT_RAIL.search(m.group(1))):
                 labels.append((m.group(1), cell((float(m.group(2)), float(m.group(3))))))
         spec.append((k, cells, labels))
-    plan = _gather_plan(spec)
+    plan = _gather_plan(spec, anchors=anchors)
     if not plan:
         return 0
     # each move is kept only if the sheet still checks: one whose name
@@ -4403,6 +4497,390 @@ def _gather_islands(path: Path, top: Path, before) -> int:
             path.write_text(text, encoding="utf-8")
             return 0
     return kept
+
+
+
+PULL_FAR = 8        # cells a two-pin part's lone wire runs before it is pulled in
+PULL_PARTS = 4      # parts a pulled tail holds at most
+PULL_ROOM = 10      # cells round the partner pin a tail may land in
+PULL_SPOTS = 40     # clear spots routed per tail, nearest first
+PULL_TRIES = 3      # of those, the cheapest runs checked (a lint run each)
+PULL_STEPS = 12     # tails pulled on one sheet at most
+PULL_CAP = 40       # LOOP_MAX for the run back to the partner
+
+
+def _pull_cands(path: Path, tried: set) -> list:
+    """The tails _pull_tails may move, nearest win first. A tail is a
+    two-pin part (and the parts and supply ties that hang on its far pin
+    alone, PULL_PARTS at most) tied to the rest by one pin: by a long wire
+    to one other pin only (an LED's resistor drawn across the sheet from
+    it), by a signal name that sits on one other piece only (FB_K, D5's
+    feedback to Q1), or, for a capacitor, by a supply name that a single
+    chip draws (C5 on U1's VDD). Each is a dict: ref, the tie pin's cell,
+    its way out, the partner pin's cell and way out, the spans to move and
+    the spans to drop."""
+    got = _sheet_items(path)
+    if got is None:
+        return []
+    sheet, items = got
+    d = _Drawn(sheet)
+    pin_cells = [q[0] for q in d.pins]
+    piece, names = _parts(d.wires, d.joints, pin_cells, d.labels)
+    syms = sheet.syms
+    idx = {id(s): i for i, s in enumerate(syms)}
+    pins_of = defaultdict(list)
+    for i, s in enumerate(syms):
+        for q in s.visible_pins():
+            pins_of[piece[cell(s.pin_page(q))]].append((i, q))
+    hard = set()
+    for kind in ("global_label", "hierarchical_label"):
+        for lb in sr._kids(sheet.root, kind):
+            c = cell(sr._nums(sr._kid(lb, "at")))
+            if c in piece:
+                hard.add(piece[c])
+    nc = {cell(sr._nums(sr._kid(x, "at"))) for x in sr._kids(sheet.root, "no_connect")}
+    net_of = {}
+    for n in sheet.nets:
+        for s, q in n.pins:
+            net_of[piece[cell(s.pin_page(q))]] = n
+        for s in n.power:
+            for q in s.visible_pins():
+                net_of[piece[cell(s.pin_page(q))]] = n
+    on_name = defaultdict(set)
+    for p, ns in names.items():
+        for n in ns:
+            on_name[n].add(p)
+    for p, ps in pins_of.items():
+        for i, _q in ps:
+            if syms[i].is_power and not syms[i].is_flag:
+                on_name[syms[i].value].add(p)
+
+    def tie_names(p):
+        return set(names.get(p, ())) | {syms[i].value for i, _q in pins_of[p]
+                                        if syms[i].is_power}
+
+    def tail(si, o, tp, partner):
+        """The parts and pieces hanging on SI's pin O, or None."""
+        cl, power, seen = {si}, set(), set()
+        stack = [piece[cell(syms[si].pin_page(o))]]
+        while stack:
+            p = stack.pop()
+            if p in seen:
+                continue
+            if p == tp or p in hard:
+                return None
+            seen.add(p)
+            for j, q in pins_of[p]:
+                if j in cl or j in power:
+                    continue
+                sj = syms[j]
+                if sj.is_power:
+                    power.add(j)
+                    continue
+                vis = sj.visible_pins()
+                if len(vis) != 2 or j == partner:
+                    return None
+                cl.add(j)
+                if len(cl) > PULL_PARTS:
+                    return None
+                other = vis[1] if vis[0] is q else vis[0]
+                stack.append(piece[cell(sj.pin_page(other))])
+        return cl, power, seen
+
+    out = []
+    for si, s in enumerate(syms):
+        vis = s.visible_pins()
+        if s.is_power or len(vis) != 2 or _CONNECTOR.match(s.ref):
+            continue
+        for t, o in ((vis[0], vis[1]), (vis[1], vis[0])):
+            if (s.ref, t.num) in tried:
+                continue
+            tc = cell(s.pin_page(t))
+            tp = piece[tc]
+            if tp in hard or tc in nc:
+                continue
+            others = [(j, q) for j, q in pins_of[tp] if j != si]
+            real = [(j, q) for j, q in others if not syms[j].is_power]
+            partner = None
+            drop_label = False
+            if len(real) == 1 and len(others) == 1 and all(
+                    on_name[n] == {tp} for n in names.get(tp, ())):
+                j, q = real[0]
+                qc = cell(syms[j].pin_page(q))
+                if abs(qc[0] - tc[0]) + abs(qc[1] - tc[1]) >= PULL_FAR:
+                    partner = (j, q, {qc})
+            elif not real:
+                ns = tie_names(tp)
+                if len(ns) != 1:
+                    continue
+                name = next(iter(ns))
+                n = net_of.get(tp)
+                if n is None:
+                    continue
+                far = on_name[name] - {tp}
+                if not n.rail and len(far) == 1:
+                    op = next(iter(far))
+                    cands = [(j, q) for j, q in pins_of[op] if not syms[j].is_power]
+                    if not cands or op in hard:
+                        continue
+                    j, q = max(cands, key=lambda jq: len(syms[jq[0]].visible_pins()))
+                    partner = (j, q, {c for c, p in piece.items() if p == op})
+                elif n.rail and not n.ground and s.ref.upper().startswith("C"):
+                    chips = {}
+                    for sj, q in n.pins:
+                        if len(sj.visible_pins()) >= 3 and not _CONNECTOR.match(sj.ref):
+                            chips.setdefault(idx[id(sj)], q)
+                    if len(chips) != 1:
+                        continue
+                    j, q = next(iter(chips.items()))
+                    op = piece[cell(syms[j].pin_page(q))]
+                    if op in hard:
+                        continue
+                    partner = (j, q, {c for c, p in piece.items() if p == op})
+                drop_label = True
+            if partner is None:
+                continue
+            j, q, dst = partner
+            got_t = tail(si, o, tp, j)
+            if got_t is None:
+                continue
+            cl, power, seen = got_t
+            pcs = cl | power
+            cl_cells = {c for c, p in piece.items() if p in seen}
+            cl_pins = {cell(syms[k].pin_page(qq)) for k in cl for qq in syms[k].visible_pins()}
+            move, drop, relabel = [], [], []
+            tie_cells = {c for c, p in piece.items() if p == tp}
+            tie_power = {i for i, _q in pins_of[tp] if syms[i].is_power}
+            if any(syms[i].is_flag for i in tie_power | pcs):
+                continue
+            for k, (head, span, pts, _ink, sym) in enumerate(items):
+                if head == "symbol":
+                    i = idx[id(sym)]
+                    if i in pcs:
+                        move.append(k)
+                    elif i in tie_power:
+                        drop.append(k)
+                    continue
+                if not pts:
+                    continue
+                c0 = cell(pts[0])
+                if head == "wire":
+                    if c0 in cl_cells:
+                        move.append(k)
+                    elif c0 in tie_cells:
+                        drop.append(k)
+                elif head in ("junction", "label"):
+                    if c0 in cl_cells:
+                        move.append(k)
+                    elif c0 in tie_cells and (head == "junction" or drop_label):
+                        drop.append(k)
+                    elif c0 in tie_cells:
+                        relabel.append(k)
+                elif head == "no_connect" and c0 in cl_pins:
+                    move.append(k)
+            if any(items[k][0] in ("global_label", "hierarchical_label") for k in move):
+                continue
+            qc = cell(syms[j].pin_page(q))
+            out.append(dict(ref=s.ref, pin=t.num, tc=tc, tout=s.pin_out(t), qc=qc,
+                            qout=syms[j].pin_out(q), dst=dst, move=move, drop=drop,
+                            relabel=relabel,
+                            gain=abs(qc[0] - tc[0]) + abs(qc[1] - tc[1]),
+                            parts=sorted(syms[k].ref for k in cl)))
+    out.sort(key=lambda c: (-c["gain"], c["ref"]))
+    return out
+
+
+def _pull_texts(path: Path, cand: dict) -> list[str]:
+    """The sheet's text with CAND's tail moved to a clear spot by its
+    partner pin and wired to it, its old tie gone: the cheapest few runs
+    (PULL_TRIES), cheapest first."""
+    from types import SimpleNamespace
+    got = _sheet_items(path)
+    if got is None:
+        return []
+    sheet, items = got
+    text = sheet.text
+    move, drop = set(cand["move"]), set(cand["drop"]) | set(cand["relabel"])
+    rs = sr.Sheet(path)
+    obst = {}
+    for dd in rs.symbols:
+        ob = rs.body_obstacle(dd)
+        if ob is not None and not ob.is_empty:
+            obst[(dd["ref"], dd["unit"], round(dd["at"][0], 2), round(dd["at"][1], 2))] = \
+                _cells_of(ob.bounds)
+    ink_of, block_of = {}, {}
+    allc, other = set(), set()
+    for k, (head, _span, _pts, ink, s) in enumerate(items):
+        cs = set()
+        for bx in ink:
+            cs |= _cells_of(bx, 0.0)
+        ink_of[k] = cs
+        allc |= cs
+        bl = set()
+        if head == "symbol":
+            bl |= obst.get((s.ref, s.unit, round(s.at[0], 2), round(s.at[1], 2)), set())
+            for bx in ink[1:]:
+                bl |= _cells_of(bx)
+        elif head in ("label", "global_label", "hierarchical_label", "text"):
+            for bx in ink[1:]:
+                bl |= _cells_of(bx)
+        block_of[k] = bl
+        if k in move or k in drop:
+            continue
+        for x, y in cs:
+            for ex in (-1, 0, 1):
+                for ey in (-1, 0, 1):
+                    other.add((x + ex, y + ey))
+    if not allc:
+        return []
+    bx0, by0 = min(c[0] for c in allc), min(c[1] for c in allc)
+    bx1, by1 = max(c[0] for c in allc), max(c[1] for c in allc)
+    mine = set().union(*(ink_of[k] for k in move))
+    tc, qc = cand["tc"], cand["qc"]
+    to, qo = cand["tout"], cand["qout"]
+    spots = []
+    for x in range(qc[0] - PULL_ROOM, qc[0] + PULL_ROOM + 1):
+        for y in range(qc[1] - PULL_ROOM, qc[1] + PULL_ROOM + 1):
+            d = (x - tc[0], y - tc[1])
+            if d == (0, 0):
+                continue
+            far = abs(x - qc[0]) + abs(y - qc[1])
+            if far >= cand["gain"]:
+                continue
+            cost = far
+            # the tail sits out from the partner pin, its own pin facing it
+            if (x - qc[0]) * qo[0] + (y - qc[1]) * qo[1] <= 0:
+                cost += 6
+            if (qc[0] - x) * to[0] + (qc[1] - y) * to[1] <= 0:
+                cost += 6
+            spots.append((cost, d))
+    spots.sort()
+    clear = []
+    for cost, d in spots:
+        sh = [(c[0] + d[0], c[1] + d[1]) for c in mine]
+        if any(c in other or not (bx0 <= c[0] <= bx1 and by0 <= c[1] <= by1) for c in sh):
+            continue
+        clear.append((cost, d))
+        if len(clear) >= PULL_SPOTS:
+            break
+    runs = []
+    for _cost, d in clear:
+        def mv(p, k):
+            return (p[0] + d[0] * G, p[1] + d[1] * G) if k in move else p
+        wires, joints, pins, blocked = [], [], [], set()
+        for k, (head, _span, pts, _ink, s) in enumerate(items):
+            if k in drop:
+                continue
+            if head == "wire":
+                wires.append([mv(p, k) for p in pts])
+            elif head == "junction":
+                joints.append(mv(pts[0], k))
+            elif head == "symbol":
+                pins += [cell(mv(p, k)) for p in pts]
+            bl = block_of[k]
+            if k in move:
+                bl = {(c[0] + d[0], c[1] + d[1]) for c in bl}
+            blocked |= bl
+        for x, y in joints:
+            blocked |= _cells_of((x - 0.5, y - 0.5, x + 0.5, y + 0.5))
+        piece, _n = _parts(wires, joints, pins, [])
+        T = (tc[0] + d[0], tc[1] + d[1])
+        if T not in piece or qc not in piece:
+            continue
+        dst = {c for c, p in piece.items() if p == piece[qc]}
+        wm, stops, near = _wire_maps(SimpleNamespace(wires=wires, joints=joints),
+                                     piece, pins)
+        xs = [c[0] for c in dst | {T}]
+        ys = [c[1] for c in dst | {T}]
+        box = (min(xs) - PULL_ROOM, min(ys) - PULL_ROOM,
+               max(xs) + PULL_ROOM, max(ys) + PULL_ROOM)
+        run = _loop_route({T}, dst, wm, stops - dst, near, blocked - {T} - dst,
+                          {piece[T], piece[qc]}, box, PULL_CAP)
+        if run is None:
+            continue
+        cost = len(run) + LOOP_BEND * (len(_loop_legs(run)) - 1)
+        ends = defaultdict(int)
+        for pts in wires:
+            ends[cell(pts[0])] += 1
+            ends[cell(pts[-1])] += 1
+        for c in pins:
+            ends[c] += 1
+        runs.append((cost, d, run, wm, ends))
+    runs.sort(key=lambda r: (r[0], r[1]))
+    out = []
+    for _cost, d, run, wm, ends in runs[:PULL_TRIES]:
+        new = text
+        for k in sorted(move | drop, key=lambda k: -items[k][1][0]):
+            a, b = items[k][1]
+            if k in drop:
+                new = _cut_span(new, a, b)
+            else:
+                new = new[:a] + _shift_form(new[a:b], d[0] * G, d[1] * G) + new[b:]
+        forms_ = _loop_forms(run, wm, ends, f"{path.name}/pull/{cand['ref']}")
+        # a name the old tie carried goes on the new wire's longest leg
+        legs = sorted(_loop_legs(run), key=lambda ab: -(abs(ab[0][0] - ab[1][0])
+                                                        + abs(ab[0][1] - ab[1][1])))
+        for k in cand["relabel"]:
+            a, b = items[k][1]
+            la, lb = legs[0]
+            if la[1] == lb[1]:
+                at, ang = min(la, lb), 0
+            else:
+                at, ang = max(la, lb, key=lambda c: c[1]), 90
+            p_ = pos(at)
+            f = re.sub(r"\(at -?[\d.]+ -?[\d.]+(?: -?[\d.]+)?\)",
+                       f"(at {fmt(p_[0])} {fmt(p_[1])} {ang})", text[a:b], count=1)
+            f = re.sub(r"\(justify [^)]*\)", "(justify left bottom)", f, count=1)
+            forms_.append(f)
+        m = new.rfind("(sheet_instances")
+        at = m if m >= 0 else new.rstrip().rfind(")")
+        out.append(new[:at] + "\n\t".join(forms_) + "\n\t" + new[at:])
+    return out
+
+
+def _pull_tails(path: Path, top: Path, before) -> list[str]:
+    """On the site's copy of a redrawn sheet, a two-pin part tied by one
+    pin to a far partner (see _pull_cands) moves beside that partner, with
+    what hangs on its other pin, and a short wire ties it on: pd-trigger's
+    LED resistors sat far below their LEDs, C5 away from U1's VDD pin with
+    only the VDD name between them. Each move is undone if the netlist
+    moves or any schem_lint count rises. Returns the refs moved."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+    text = path.read_text(encoding="utf-8")
+    was = None
+    tried: set = set()
+    out = []
+    for _step in range(PULL_STEPS):
+        moved = False
+        for cand in _pull_cands(path, tried):
+            tried.add((cand["ref"], cand["pin"]))
+            texts = _pull_texts(path, cand)
+            if not texts:
+                continue
+            cur = path.read_text(encoding="utf-8")
+            if was is None:
+                was = lint.measure(path, _cli())
+            for new in texts:
+                path.write_text(new, encoding="utf-8")
+                if not diff_netlists(before, netlist(top)) and not any(
+                        v > was[n] for n, v in lint.measure(path, _cli()).items()
+                        if isinstance(v, int)):
+                    out.append(cand["ref"])
+                    moved = True
+                    break
+                path.write_text(cur, encoding="utf-8")
+            if moved:
+                break
+        if not moved:
+            break
+    if out:
+        _fit(path)
+        if diff_netlists(before, netlist(top)) or any(
+                v > was[n] for n, v in lint.measure(path, _cli()).items()
+                if isinstance(v, int)):
+            path.write_text(text, encoding="utf-8")
+            return []
+    return out
 
 
 def _repack_plan(groups, w, h, cut, pad):
@@ -4806,9 +5284,12 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         gathered = _gather_islands(path, top, before)
         if gathered:
             rep["groups_gathered"] = gathered
+        pulled = _pull_tails(path, top, before)
+        if pulled:
+            rep["tails_pulled"] = pulled
         # a redraw's labels already read well: wire only the short ties,
         # a long run across the page reads worse than the label it replaces
-        loops = _wire_label_loops(path, top, before, LOOP_SHORT)
+        loops = _wire_label_loops(path, top, before, LOOP_SHORT, LOOP_NEAR)
         if loops:
             rep["loops_wired"] = loops
         rails = _wire_rail_ties(path, top, before)
@@ -4825,7 +5306,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw
         path.write_text(redrawn, encoding="utf-8")
         for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
-                  "pin_text_hidden", "rails_wired"):
+                  "pin_text_hidden", "rails_wired", "tails_pulled"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 
