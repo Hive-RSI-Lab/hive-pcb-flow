@@ -47,15 +47,15 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   riskiest decision, coverage per slot, cap state, every spec the mode relaxed (stated -> earned).
 - **P3 Parts + Library** (once P2's tasks are OPEN; snapshot first: `knowledge.py --select
   --workspace <ws> --out log/select-P3.json`): spawn `part-sourcer`; `datasheet-extractor` per
-  nontrivial IC (parallel; reuse a prior board's `parts/<lcsc>.json` on LCSC match, re-run
-  `--validate`); then `librarian`; then `datasheet_extract.py --screen <ws>` (U9; exit 1 = fix
-  first). Pad-geometry failures block P4. P4 starts HERE: `set-phase P4`, spawn the sheets now,
-  never waiting on P2 research, the join, RE-CHECK or H1. At the join, any new, changed or
-  dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs (architecture/,
-  constraints, operating points); knowledge = the join's new/changed records (dropped listed).
-  It changes a pick only where it would have chosen differently, on a `CHANGED:` line; per
-  CHANGED part: extractor + librarian + `--screen`, `state.py edit --class swap_part_*`, and the
-  sheet's agent swaps that one symbol (no redraw), before P4's gates. Detail: `make-footprint`.
+  nontrivial IC (parallel; reuse a prior board's `parts/<lcsc>.json` by LCSC id, re-run
+  `--validate`) AND `librarian` at once; once its OPEN clears, `datasheet_extract.py --screen <ws>`
+  (U9; exit 1 = fix first: pad-geometry failures block P4). P4 starts HERE: `set-phase P4`, spawn
+  the sheets now, never waiting on P2 research, the join, RE-CHECK or H1. At the join, any new,
+  changed or dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs
+  (architecture/, constraints, operating points); knowledge = the join's new/changed records
+  (dropped listed). It changes a pick only where it would have chosen differently, on a `CHANGED:`
+  line; per CHANGED part: extractor + librarian + `--screen`, `state.py edit --class swap_part_*`,
+  and the sheet's agent swaps that symbol (no redraw), before P4's gates. Detail: `make-footprint`.
   **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
   `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
 - **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where
