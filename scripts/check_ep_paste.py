@@ -75,8 +75,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import fpfix  # noqa: E402
-from geom import (_kid, _kids, _nums, _pad_polygon, _pts, _rot, _strs,  # noqa: E402
-                  _tok, fp_field)
+from geom import (_custom_pad, _kid, _kids, _nums, _pad_polygon,  # noqa: E402
+                  _rot, _strs, _tok, fp_field, legacy_fill)
 
 SCRIPT = "check_ep_paste"
 SOURCE = SCRIPT  # verify_all, gate and the scorecard match a finding to its check by source
@@ -114,31 +114,29 @@ class Ap:
     """A pad as the paste check sees it, in the board frame."""
 
     def __init__(self, ref, number, kind, shape, size, center, angle,
-                 rratio, copper, paste, margin, prims, side=None):
+                 rratio, copper, paste, margin, custom=None, side=None):
         self.ref, self.number, self.kind = ref, number, kind
         self.shape, self.size, self.center = shape, size, center
         self.angle, self.rratio = angle, rratio
         self.copper, self.paste = copper, paste    # sides: {"F", "B"}
-        self.margin, self.prims = margin, prims
+        # a custom pad's merged anchor and primitives, in the pad's frame
+        self.margin, self.custom = margin, custom
         self.side = side    # the footprint's side, "F"/"B", None unknown
 
     def poly(self, grow=(0.0, 0.0)) -> Polygon:
+        if self.custom is not None:
+            # KiCad offsets the merged outline by the x margin on every side:
+            # an anchor smaller than the margin leaves the rest (#1580)
+            g = self.custom
+            if grow[0]:
+                g = g.buffer(grow[0], join_style="mitre")
+            g = affinity.rotate(g, -self.angle, origin=(0, 0))
+            return affinity.translate(g, *self.center)
         w, h = self.size[0] + 2 * grow[0], self.size[1] + 2 * grow[1]
         if w <= 0 or h <= 0:
             return Polygon()
-        base = _pad_polygon(self.shape if self.shape != "custom" else "rect",
+        return _pad_polygon(self.shape if self.shape != "custom" else "rect",
                             w, h, self.rratio, self.center, self.angle)
-        if self.shape != "custom" or not self.prims:
-            return base
-        g = max(grow)
-        parts = [base]
-        for pts in self.prims:
-            p = Polygon(pts)
-            if g:
-                p = p.buffer(g, join_style="mitre")
-            p = affinity.rotate(p, -self.angle, origin=(0, 0))
-            parts.append(affinity.translate(p, *self.center))
-        return unary_union(parts)
 
     def copper_poly(self) -> Polygon:
         return self.poly()
@@ -192,6 +190,7 @@ def load(pcb: Path) -> tuple[list, list[dict]]:
         root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001
         raise checklib.CheckError(f"cannot parse {pcb}: {exc}") from exc
+    legacy = legacy_fill(root)
     setup = _kid(root, "setup")
     board = _margin(setup, ("pad_to_paste_clearance",
                             "pad_to_paste_clearance_ratio")) \
@@ -228,11 +227,8 @@ def load(pcb: Path) -> tuple[list, list[dict]]:
             # footprint's, then the board's - margin and ratio apart
             m = next((v for v in (pm[0], fpm[0], board[0]) if v), 0.0)
             r = next((v for v in (pm[1], fpm[1], board[1]) if v), 0.0)
-            prims = []
-            pr = _kid(pad, "primitives")
-            if pr is not None:
-                prims = [pts for g in _kids(pr, "gr_poly")
-                         if len(pts := _pts(_kid(g, "pts"))) >= 3]
+            custom = _custom_pad(pad, sz[0], sz[-1], legacy) \
+                if str(_tok(pad[3])) == "custom" else None
             rr = _kid(pad, "roundrect_rratio")
             dr = _kid(pad, "drill")
             if str(_tok(pad[2])) == "thru_hole" and dr is not None \
@@ -248,7 +244,7 @@ def load(pcb: Path) -> tuple[list, list[dict]]:
                            str(_tok(pad[3])), (sz[0], sz[-1]),
                            (fx + dx, fy + dy), rest[0] if rest else 0.0,
                            _nums(rr)[0] if rr is not None else 0.0,
-                           sides("Cu"), sides("Paste"), (m, r), prims,
+                           sides("Cu"), sides("Paste"), (m, r), custom,
                            fside))
         for g in fp[1:]:
             if not (isinstance(g, list) and g) or \
