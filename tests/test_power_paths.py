@@ -823,6 +823,9 @@ def test_mlcc_ceiling_counts_across_a_ferrite_and_a_0r(tmp_path):
     assert "rail_c_above_max" not in [k for k, _ in _kinds(alone)]
     for link in (("FB1", "600R@100MHz", "L_0603_1608Metric"),
                  ("L2", "BLM18PG221", "L_0603_1608Metric"),
+                 ("L3", "600R", "L_0603_1608Metric"),
+                 ("E1", "120R", "L_0603_1608Metric"),
+                 ("L4", "1uH", "L_0805_2012Metric"),
                  ("R5", "0R", "R_0402_1005Metric")):
         p = _mlcc("--net", _ldo_window_board(tmp_path, near, far, link),
                   "--rail", "3V3_RF=3.3")
@@ -831,12 +834,64 @@ def test_mlcc_ceiling_counts_across_a_ferrite_and_a_0r(tmp_path):
         assert errs, (link, _kinds(p))
         assert errs[0]["via"] == {"C20": [link[0]], "C21": [link[0]]}
         assert f"C20 via {link[0]}" in errs[0]["msg"]
-    # a 10 ohm resistor or a power inductor is not a link
-    for link in (("R5", "10R", "R_0402_1005Metric"),
-                 ("L2", "2.2uH", "L_1210_3225Metric")):
+    # a 10 ohm resistor is not a link
+    for link in (("R5", "10R", "R_0402_1005Metric"),):
         p = _mlcc("--net", _ldo_window_board(tmp_path, near, far, link),
                   "--rail", "3V3_RF=3.3")
         assert "rail_c_above_max" not in [k for k, _ in _kinds(p)], link
+
+
+def test_mlcc_ceiling_walk_stops_at_other_rails(tmp_path):
+    import mlcc_dcbias
+    near = [("4.7uF 10V X7R", "C_0805_2012Metric")]
+    big = [("22uF 10V X5R", "C_0805_2012Metric")]
+    # a 0R bypassing the LDO from +5V: +5V's 22u is not the LDO's load,
+    # whether +5V's DC is known (5 V) or not (it is the LDO's IN net)
+    for rails in (["--rail", "3V3_RF=3.3", "--rail", "+5V=5"],
+                  ["--rail", "3V3_RF=3.3"]):
+        board = sim_board_like(tmp_path, near, big)
+        p = _mlcc("--net", board, *rails)
+        assert "rail_c_above_max" not in [k for k, _ in _kinds(p)], \
+            (rails, _kinds(p))
+    # a buck's power inductor touches SW: never a link, whatever its
+    # description says
+    b = {"comps": {
+        "U2": {"ref": "U2", "kind": "U", "value": "TPS62", "pins": {
+            "1": {"net": "SW", "fn": ["SW"]}}},
+        "L5": {"ref": "L5", "kind": "L", "value": "4.7uH", "pins": {
+            "1": {"net": "SW", "fn": []}, "2": {"net": "3V3", "fn": []}}}}}
+    assert not mlcc_dcbias._is_link(b["comps"]["L5"],
+                                    mlcc_dcbias._sw_nets(b))
+
+
+def sim_board_like(tmp_path, near, plus5):
+    """the LDO board with `plus5` caps on +5V and R9 0R from +5V to 3V3_RF"""
+    board = [("J1", "CONN", "Conn", {"1": ("+5V", "VCC"),
+                                     "2": ("GND", "GND")}),
+             ("U1", "LP5907MFX-3.3", "SOT-23-5", {
+                 "1": ("+5V", "IN"), "3": ("+5V", "EN"),
+                 "2": ("GND", "GND"), "5": ("3V3_RF", "OUT")}),
+             ("R9", "0R", "R_0402_1005Metric", {"1": ("+5V", ""),
+                                                "2": ("3V3_RF", "")})]
+    board += [(f"C{i}", v, fp, {"1": ("3V3_RF", ""), "2": ("GND", "")})
+              for i, (v, fp) in enumerate(near, 1)]
+    board += [(f"C{i}", v, fp, {"1": ("+5V", ""), "2": ("GND", "")})
+              for i, (v, fp) in enumerate(plus5, 30)]
+    return write_net(tmp_path / "bypass.net", board)
+
+
+def test_mlcc_ceiling_warns_when_the_rail_dc_is_unknown(tmp_path):
+    # 3x22u on an LP5907 output with no rail voltage: 66 uF nominal
+    # (a plain "LP5907" value and a net named VLDO give no voltage)
+    caps = [("22uF 10V X5R", "C_0805_2012Metric")] * 3
+    net = _ldo_window_board(tmp_path, caps)
+    net.write_text(net.read_text().replace("LP5907MFX-3.3", "LP5907")
+                   .replace("3V3_RF", "VLDO"))
+    p = _mlcc("--net", net)
+    w = [v for v in p["violations"] if v["kind"] == "rail_c_above_max"]
+    assert w and w[0]["severity"] == "warning", _kinds(p)
+    assert w[0]["dc_unknown"] == ["C1", "C2", "C3"]
+    assert "not judged" in w[0]["msg"]
 
 
 def test_mlcc_ceiling_from_constraints_and_rows_without_effective(tmp_path):

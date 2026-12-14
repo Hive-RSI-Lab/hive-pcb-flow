@@ -43,9 +43,13 @@ LDO past its maximum output C can ring or start slowly), comes the same way:
      part's range, not the rail's, and is not judged here. Several
      regulators on one net: the smallest.
 The ceiling counts the rail's capacitors and those reached from it through
-a ferrite bead (FB, or an L whose value or footprint says bead/ferrite) or
-a resistor of 1 ohm or less, followed on; a far capacitor whose own DC is
-unknown is derated at the rail's.
+a ferrite bead (FB/E/FL ref), an inductor not on a switcher's SW node (a
+bead, RF choke or LC post-filter) or a resistor of 1 ohm or less, followed
+on. The walk stops at another regulator's output, at the input of the
+regulator driving the rail (a 0R bypass of it), at a SW node and at a net
+whose known DC differs. A far capacitor whose own DC is unknown is derated
+at the rail's; with the rail's own DC unknown, a nominal total over the
+ceiling is a warning (the effective total is not judged).
 A rail a regulator feeds (an LDO's OUT/VOUT/VO pin, or a switcher's
 inductor off its SW/LX/PH pin) with capacitors on it and no floor from any
 of these goes under `not_judged`: it is not a pass.
@@ -276,32 +280,62 @@ def ceilings_for(board: dict, parts: dict, cons: dict | None,
     return out
 
 
-BEAD = re.compile(r"bead|ferrite|^FB|BLM|MPZ|_FB", re.I)
+IN_FNS = {"IN", "VIN", "VI", "PVIN", "AVIN"}
+LINK_KINDS = {"FB", "E", "FL"}
 
 
-def _is_link(c: dict, part: dict | None) -> bool:
-    """A ferrite bead or a resistor of 1 ohm or less: a DC short a rail's
-    capacitance reaches across."""
-    if c["kind"] == "FB":
+def _sw_nets(board: dict) -> set[str]:
+    return {p["net"] for c in board["comps"].values() if c["kind"] == "U"
+            for p in c["pins"].values() if set(p["fn"]) & SW_FNS}
+
+
+def _is_link(c: dict, sw: set[str]) -> bool:
+    """A DC short a rail's capacitance reaches across: a ferrite bead
+    (FB/E/FL ref), any inductor not on a switcher's SW node (a bead, an RF
+    choke or an LC post-filter; a buck's power inductor touches SW), or a
+    resistor of 1 ohm or less."""
+    if c["kind"] in LINK_KINDS:
         return True
     if c["kind"] == "L":
-        return bool(BEAD.search(c["value"] or "") or
-                    BEAD.search(c["footprint"] or "") or
-                    BEAD.search(part_text(part)))
+        return not any(p["net"] in sw for p in c["pins"].values())
     if c["kind"] == "R":
         v = engcalc.parse_value(c["value"] or "")
         return v is not None and v <= 1.0
     return False
 
 
-def joined_nets(board: dict, parts: dict, net: str) -> dict[str, list[str]]:
+def _walk_stops(board: dict, net: str, rails: dict) -> set[str]:
+    """Nets the walk from `net` does not enter: another regulator's output,
+    the input of the regulator that drives `net` (a 0R bypass of it), a SW
+    node, and a net whose known DC differs from `net`'s by over 0.1 V."""
+    own = set(regulator_fed(board).get(net, []))
+    stops = set(_sw_nets(board))
+    for c in board["comps"].values():
+        if c["kind"] != "U":
+            continue
+        for p in c["pins"].values():
+            fns = set(p["fn"])
+            if fns & OUT_FNS and c["ref"] not in own:
+                stops.add(p["net"])
+            if fns & IN_FNS and c["ref"] in own:
+                stops.add(p["net"])
+    if net in rails:
+        stops |= {n for n, (v, _s) in rails.items()
+                  if abs(v - rails[net][0]) > 0.1}
+    stops.discard(net)
+    return stops
+
+
+def joined_nets(board: dict, parts: dict, net: str,
+                rails: dict | None = None) -> dict[str, list[str]]:
     """{far net: [link refs on the way]} for nets reached from `net` through
-    ferrite beads and <= 1 ohm resistors, followed on; grounds excluded."""
+    links (_is_link), followed on; grounds and _walk_stops nets excluded."""
+    sw = _sw_nets(board)
+    stops = _walk_stops(board, net, rails or {})
     links: dict[str, list[tuple[str, str]]] = {}
     for c in board["comps"].values():
         nets = sorted({p["net"] for p in c["pins"].values()})
-        if len(c["pins"]) != 2 or len(nets) != 2 or \
-                not _is_link(c, parts.get(c["ref"])):
+        if len(c["pins"]) != 2 or len(nets) != 2 or not _is_link(c, sw):
             continue
         a, b = nets
         links.setdefault(a, []).append((b, c["ref"]))
@@ -311,7 +345,8 @@ def joined_nets(board: dict, parts: dict, net: str) -> dict[str, list[str]]:
     while todo:
         n = todo.pop()
         for m, ref in sorted(links.get(n, [])):
-            if m in seen or sim_board.check_ratings.is_ground(m):
+            if m in seen or m in stops or \
+                    sim_board.check_ratings.is_ground(m):
                 continue
             seen[m] = seen[n] + [ref]
             todo.append(m)
@@ -329,9 +364,9 @@ def ceiling_totals(board: dict, parts: dict, caps: list[dict],
                if sim_board.check_ratings.is_ground(n)}
     out: dict[str, dict] = {}
     for net in ceilings:
-        far = joined_nets(board, parts, net)
+        far = joined_nets(board, parts, net, rails)
         t = {"c_nom": 0.0, "c_eff": 0.0, "c_eff_low": 0.0, "refs": [],
-             "via": {}}
+             "via": {}, "dc_unknown": []}
         for r in caps:
             nets = r.get("nets") or []
             hot = [n for n in nets if n not in grounds]
@@ -340,6 +375,11 @@ def ceiling_totals(board: dict, parts: dict, caps: list[dict],
                 continue
             if r.get("vdc") is None:
                 if net not in rails:
+                    t["c_nom"] += r["c_nom"]
+                    t["refs"].append(r["ref"])
+                    t["dc_unknown"].append(r["ref"])
+                    if hot[0] != net:
+                        t["via"][r["ref"]] = far[hot[0]]
                     continue
                 c = board["comps"][r["ref"]]
                 part = parts.get(r["ref"])
@@ -361,25 +401,41 @@ def ceiling_totals(board: dict, parts: dict, caps: list[dict],
 
 def ceiling_findings(totals: dict[str, dict], ceilings: dict[str, dict]
                      ) -> list[dict]:
+    """rail_c_above_max: error when the effective total is over the ceiling,
+    warning when only the nominal is (near 0 V bias, or no known DC)."""
     vios = []
     for net, cl in sorted(ceilings.items()):
         t = totals.get(net)
         if t is None or t["c_nom"] <= cl["max_c"]:
             continue
-        sev = "error" if t["c_eff"] > cl["max_c"] else "warning"
+        unknown = t.get("dc_unknown") or []
+        # at the ceiling to 0.1% (curve rounding) is not over it
+        sev = "error" if not unknown and t["c_eff"] > cl["max_c"] * 1.001 \
+            else "warning"
         via = "; ".join(f"{r} via {'+'.join(v)}"
                         for r, v in sorted(t["via"].items()))
+        if unknown:
+            body = (f"{net}: {_f(t['c_nom'])} nominal, over a "
+                    f"{_f(cl['max_c'])} effective ceiling ({cl['source']}); "
+                    f"no known DC for {', '.join(unknown)}, so the effective "
+                    "total is not judged (give the rail with --rail or "
+                    "constraints)")
+        else:
+            over = t["c_eff"] / cl["max_c"] - 1
+            body = (f"{net}: {_f(t['c_nom'])} nominal is {_f(t['c_eff'])} "
+                    f"typical / {_f(t['c_eff_low'])} low at its DC, over a "
+                    f"{_f(cl['max_c'])} effective ceiling ({cl['source']})"
+                    + (f", {over:.2%} over at the typical curve"
+                       if sev == "error" else ""))
         vios.append(_vio(
             "rail_c_above_max", sev, t["refs"] + cl["refs"], net,
-            f"{net}: {_f(t['c_nom'])} nominal is {_f(t['c_eff'])} typical / "
-            f"{_f(t['c_eff_low'])} low at its DC, over a {_f(cl['max_c'])} "
-            f"effective ceiling ({cl['source']})"
-            + (f"; counted across links: {via}" if via else "")
-            + ("" if sev == "error" else
+            body + (f"; counted across links: {via}" if via else "")
+            + ("" if sev == "error" or unknown else
                "; under it at the typical curve, over it near 0 V bias"),
             max_c=cl["max_c"], ceiling_source=cl["source"],
-            via=t["via"], **{k: checklib.rnd(t[k], 9)
-                             for k in ("c_nom", "c_eff", "c_eff_low")}))
+            via=t["via"], dc_unknown=unknown,
+            **{k: checklib.rnd(t[k], 9)
+               for k in ("c_nom", "c_eff", "c_eff_low")}))
     return vios
 
 

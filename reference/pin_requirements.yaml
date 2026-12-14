@@ -187,9 +187,11 @@ parts:
     verified: true   # TI SNVS798Q (Jul 2025) read 2026-12-14
     aliases: {VIN: IN, VOUT: OUT}
     requires:
+      # the 10 uF max has no "effective" note in the datasheet: reading it as
+      # effective is our lenient interpretation; a nominal over 10 uF warns.
       - {id: COUT, pin: OUT, to: GND, kinds: [C], min: 0.7e-6, max: 10.0e-6,
          effective: true,
-         source: "LP5907 SNVS798Q 5.6 note 1 and Table 7-1: output capacitor range 0.7 uF to 10 uF, the minimum over the full range of operating conditions (effective)",
+         source: "LP5907 SNVS798Q 5.6 note 1 and Table 7-1: output capacitor range 0.7 uF to 10 uF, 0.7 uF minimum effective by note 1",
          cite: [{doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 6, table: '', quote: 'The minimum capacitance must be greater than 0.7µF over the full range of operating conditions.', fields: [min]},
                 {doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 13, table: 'Design Parameters', quote: 'Output capacitor range 0.7µF to 10µF', fields: [min, max]}]}
 
