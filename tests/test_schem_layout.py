@@ -1990,3 +1990,94 @@ def test_a_label_with_no_justify_gets_the_one_its_angle_wants():
     assert '(at 10 60 180) (effects (font (size 1.27 1.27)) (justify right))' in out
     assert '(at 10 70 0) (effects (font (size 1.27 1.27)) (justify left bottom))' in out
     assert sl.match_label_justify(out) == (out, 0)
+
+
+def test_a_lone_part_tied_by_three_names_gathers_and_by_two_stays():
+    """Fix I: pd-trigger's CH224K (U1) is over GATHER_SHARE of the ink but
+    under GATHER_LONE, tied to its DIP switch's group by CFG1-3: it moves by
+    it. With two ties both are too big to move."""
+    big = {(i, j) for i in range(60) for j in range(40)}         # 2400
+    sw = {(300 + i, 10 + j) for i in range(35) for j in range(20)}   # 700
+    u1 = {(500 + i, 200 + j) for i in range(30) for j in range(20)}  # 600
+    assert 0.1 < len(u1) / (len(big) + len(sw) + len(u1)) < 0.25
+
+    def groups(names):
+        return [("big", big, [("VBUS", (59, 20))]),
+                ("sw", sw, [(n, (300, 10 + k)) for k, n in enumerate(names)]),
+                ("u1", u1, [(n, (500, 200 + k)) for k, n in enumerate(names)])]
+    plan = dict(sl._gather_plan(groups(["CFG1", "CFG2", "CFG3"])))
+    assert "u1" in plan and "big" not in plan
+    plan = dict(sl._gather_plan(groups(["CFG1", "CFG2"])))
+    assert not plan
+
+
+def test_a_label_counts_as_level_when_its_text_runs_wider_than_tall():
+    assert sl._level({(0, 0), (1, 0), (2, 0)})
+    assert not sl._level({(0, 0), (0, 1), (0, 2)})
+    assert not sl._level(set())
+
+
+def test_a_kept_label_counts_as_crossed_only_when_a_leg_runs_through_its_words():
+    ws = [(10.0, 9.4, 14.0, 10.6, "HV_OK"), (30.0, 9.4, 34.0, 10.6, "HV_OK")]
+    at = (10.0, 10.0)
+    assert sl._seg_box((12.0, 20.0), (12.0, 5.0)) == (12.0, 5.0, 12.0, 20.0)
+    # an upright leg through the near label's words
+    assert sl._crosses("HV_OK", at, ws, [sl._seg_box((12.0, 20.0), (12.0, 5.0))])
+    # a leg clear of them, and one through the far label only
+    assert not sl._crosses("HV_OK", at, ws, [sl._seg_box((16.0, 20.0), (16.0, 5.0))])
+    assert not sl._crosses("HV_OK", at, ws, [sl._seg_box((32.0, 20.0), (32.0, 5.0))])
+    # another net's words at the same spot are not this label's
+    assert not sl._crosses("FB_B", at, ws, [sl._seg_box((12.0, 20.0), (12.0, 5.0))])
+
+
+def _pin_sym(name, pins, lines=3, extra=""):
+    poly = "(polyline (pts (xy 0 0) (xy 1 1)))" * lines
+    ps = "".join(
+        f'(pin passive line (at 0 {k} 0) (length {ln}) '
+        f'(name "{nm}" (effects (font (size 1.27 1.27)))) '
+        f'(number "{num}" (effects (font (size 1.27 1.27)))))'
+        for k, (nm, num, ln) in enumerate(pins))
+    return (f'(symbol "x:{name}" {extra}(symbol "{name}_0_1" {poly}) '
+            f'(symbol "{name}_1_1" {ps}))')
+
+
+def _pin_sheet(*syms):
+    return ('(kicad_sch (version 20231120) (generator "t")\n'
+            f'  (lib_symbols {" ".join(syms)})\n)\n')
+
+
+def test_pin_names_on_a_drawn_part_and_long_numbers_are_hidden():
+    """Fix I: the BC847BS printed E, B, C across its transistors and the
+    USB-C's "A1-B12" ran into its own pin name; a plain box keeps its text."""
+    drawn = _pin_sym("Q", [("E", "1", 2.54), ("B", "2", 2.54), ("C", "3", 2.54)])
+    box = _pin_sym("U", [("VDD", "1", 2.54), ("GND", "2", 2.54), ("OUT", "3", 2.54)],
+                   lines=0)
+    longnum = _pin_sym("J", [("GND", "A1-B12", 2.54), ("VBUS", "A4", 2.54),
+                             ("CC1", "A5", 2.54)], lines=0)
+    hidden = _pin_sym("H", [("E", "1", 2.54), ("B", "2", 2.54), ("C", "3", 2.54)],
+                      extra="(pin_names (hide yes)) ")
+    text = _pin_sheet(drawn, box, longnum, hidden)
+    ins = sl._crowded_pin_text(text)
+    assert len(ins) == 2, ins
+    out = text
+    for at, s in sorted(ins, reverse=True):
+        out = out[:at] + s + out[at:]
+    q = out[out.index('(symbol "x:Q"'):out.index('(symbol "x:U"')]
+    j = out[out.index('(symbol "x:J"'):out.index('(symbol "x:H"')]
+    u = out[out.index('(symbol "x:U"'):out.index('(symbol "x:J"')]
+    assert "(pin_names (hide yes))" in q and "pin_numbers" not in q
+    assert "(pin_numbers (hide yes))" in j and "pin_names" not in j
+    assert "hide" not in u
+    assert out.count("(", 0) == out.count(")")
+
+
+def test_a_connector_ref_is_told_from_other_parts():
+    assert all(sl._CONNECTOR.match(r) for r in ("J1", "P2", "CN3", "X1", "USB1", "j4"))
+    assert not any(sl._CONNECTOR.match(r) for r in ("U1", "JP1", "R1", "SW1", "XTAL1"))
+
+
+def test_cutting_a_form_takes_its_indent_and_line():
+    text = "(a\n  (b 1)\n  (c 2)\n)\n"
+    a = text.index("(b")
+    b = text.index(")", a) + 1
+    assert sl._cut_span(text, a, b) == "(a\n  (c 2)\n)\n"
