@@ -30,6 +30,10 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
      Baseline rules are emitted FIRST and per-net rules LAST: when two rules of the
      same constraint type match one item, the LATER rule wins (LEARNINGS [drc]), so
      the specific per-net rule overrides the generic floor.
+     Rules already in the --out-dru file whose names don't start with aiee_
+     (hand-added, or an import's) are kept and reported as kept_rules: last
+     again if they were last, else after the fab floors. An edit to an aiee_
+     rule is lost.
      `--check-dru PATH` instead ASSERTS an existing DRU still carries the aiee_*
      fab-floor baseline (T6 P5-5, ladder row 160 - DRUs do get hand-edited).
   2. (optional, --pro) net classes written into `<board>.kicad_pro` net_settings:
@@ -1423,6 +1427,66 @@ def render_dru(rules: list[Rule]) -> str:
     return DRU_HEADER + "\n".join(r.render() for r in rules) + "\n"
 
 
+def custom_rules(text: str) -> list[tuple[str, str, bool]]:
+    """(name, text, trailing) of each rule in an existing DRU that rules_gen
+    did not write (no aiee_ prefix): added by hand or by an import. text keeps
+    the comment lines just above the rule. trailing: it sat after the last
+    generated rule, so it won over all of them."""
+    found: list[tuple[str, str, int]] = []  # name, text, position
+    depth, pos, start, above, generated = 0, 0, 0, [], []
+    for line in text.splitlines(keepends=True):
+        bare = line.strip()
+        if depth == 0 and (not bare or bare.startswith("#")):
+            if bare and line not in DRU_HEADER.splitlines(keepends=True):
+                above.append(line)
+            elif not bare:
+                above = []
+            pos += len(line)
+            continue
+        if not bare.startswith("#"):
+            quote = ""
+            for i, ch in enumerate(line):
+                if quote:
+                    if ch == quote and line[i - 1] != "\\":
+                        quote = ""
+                elif ch in "\"'":
+                    quote = ch
+                elif ch == "(":
+                    if depth == 0:
+                        start = pos + i
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        form = text[start:pos + i + 1]
+                        m = re.match(r"""\(rule\s+(?:"([^"]*)"|'([^']*)'|([^\s()]+))""", form)
+                        if m:
+                            name = next(g for g in m.groups() if g is not None)
+                            if name.startswith("aiee_"):
+                                generated.append(start)
+                            else:
+                                found.append((name, "".join(above) + form, start))
+                        above = []
+        pos += len(line)
+    if depth:
+        raise SystemExit(
+            "the existing .kicad_dru has unbalanced parentheses or quotes, so "
+            "its hand-added rules can't be read: fix it, or delete it")
+    first, last = min(generated, default=None), max(generated, default=None)
+    return [(n, t, first is not None and at > last) for n, t, at in found]
+
+
+def keep_custom(dru_text: str, custom: list[tuple[str, str, bool]]) -> str:
+    """dru_text with custom_rules() put back. A trailing rule goes last again;
+    any other goes after the fab floors, so every design rule still wins."""
+    early = "".join(t + "\n" for _, t, trailing in custom if not trailing)
+    if early:
+        at = max(end for _, end, name in fpwaivers._blocks(dru_text)
+                 if name.startswith("aiee_") and name.endswith("_floor"))
+        dru_text = dru_text[:at] + early + dru_text[at:]
+    return dru_text + "".join(t + "\n" for _, t, trailing in custom if trailing)
+
+
 def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
           bg=None) -> tuple[list[Rule], dict]:
     """bg: the board (geom.BoardGeom), when there is one: its pads give the
@@ -1658,6 +1722,11 @@ def main(argv: list[str] | None = None) -> int:
                           if z.clearance is not None
                           and z.clearance > floor_clr + 1e-9]
         dru_text = render_dru(rules)
+        custom = []
+        if args.out_dru and Path(args.out_dru).is_file():
+            custom = custom_rules(
+                Path(args.out_dru).read_text(encoding="utf-8"))
+            dru_text = keep_custom(dru_text, custom)
 
         if args.out_dru:
             Path(args.out_dru).write_text(dru_text, encoding="utf-8")
@@ -1671,6 +1740,7 @@ def main(argv: list[str] | None = None) -> int:
             "rule_count": len(rules),
             "rule_names": [r.name for r in rules],
             "renamed_rules": report.get("renamed_rules", []),
+            "kept_rules": [n for n, _, _ in custom],
             "power": report["power"], "diff_pairs": report["diff_pairs"],
             "impedance": report.get("impedance", []),
             "stripline_layers": report.get("stripline_layers", {}),
