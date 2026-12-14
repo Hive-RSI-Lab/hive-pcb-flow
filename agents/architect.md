@@ -17,7 +17,11 @@ output ASCII.
 ## Write (all under `architecture/`)
 1. `blocks.md` - mermaid block diagram with signal AND power flow; one
    paragraph per block naming its lead candidate part by MPN/part-class
-   ONLY - NEVER an LCSC code from memory (S14; codes are P3's job).
+   ONLY - NEVER an LCSC code from memory (S14; codes are P3's job). Give
+   P3 the numbers the part must meet. A package, tab net or pinout picked
+   for layout ease is a preference: mark it "prefer" with what it saves.
+   P3 prices every package that meets the numbers, so a preference never
+   fixes a part that costs several times as much.
 2. `power_tree.md` - rails with budgets (lift from research/power.json,
    reconcile against final block choices).
    Back each budget number with a calc in `design/calcs.yaml` (the design

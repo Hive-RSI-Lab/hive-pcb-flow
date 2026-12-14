@@ -43,13 +43,22 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    prefer a candidate with no `fails`; name the fail you accept otherwise.
 7. Cost: per IC/connector slot, pick the candidate with the lowest landed
    cost that meets the slot's numbers (rail, current, dropout, package rules
-   above). Landed cost = unit price, plus for a JLC Extended part (not
-   Basic, and not already on the BOM) its one-off loading fee (about $3 per
+   above). The numbers come from requirements, calcs and datasheets. A
+   package, tab net, pinout or part class named at P2 is a layout
+   preference, not a slot number, unless a calc in `design/calcs.yaml`
+   needs it (theta_JA for the dissipation, say). Search every package
+   that meets the numbers. Put the cheapest fitting part from each other
+   package in `alternates`. Landed cost = unit price, plus for a JLC
+   Extended part (not Basic, and not already on the BOM) its one-off loading fee (about $3 per
    order, reference/self-observation.md) divided by the brief's build
    quantity. A pick over 1.5x the cheapest fitting landed cost carries a
-   `why_not_cheapest` key naming the number the cheaper part misses. Before
-   you finish, sum landed cost x qty over parts.json. With a unit-cost
-   target in the brief, a sum over it is a line in SUMMARY with the parts
+   `why_not_cheapest` key naming the number the cheaper part misses, for
+   each cheaper alternate by MPN or package. "Same footprint" or "tab on
+   GND" is not a number: weigh the layout cost and say so, or take the
+   cheaper part. Before you finish, run `scripts/check_parts_cost.py --parts
+   parts/parts.json --build-qty N [--target USD]`. It sums landed cost x
+   qty and fails a pick whose cheaper alternates go unanswered. With a
+   unit-cost target in the brief, a sum over it is a line in SUMMARY with the parts
    that make up the gap. With none, SUMMARY lists every pick that lacks a
    cheaper-fit check (no `why_not_cheapest` where one is due); a pick is
    not judged against a total built from the picks themselves.
