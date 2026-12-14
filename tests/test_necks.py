@@ -327,6 +327,9 @@ def test_live_freerouting_neckdown_passes_the_neck_rule(tmp_path, snap,
         pytest.skip("needs kicad-cli, java and Freerouting")
     if not snap:   # the planted fault: the neckdown stays as Freerouting laid it
         monkeypatch.setattr(route_auto, "_snap_neckdowns", lambda s, b: [])
+        # and 4e (#1646) would strip the thin neckdown instead, leaving +3V3
+        # unrouted with the finishes off: keep it so the DRC sees it
+        monkeypatch.setattr(route_auto, "_strip_sub_floor", lambda s, b: [])
     pcb = _neck_board(tmp_path, NECK_DRU)
     try:
         payload, _ = route_auto.run([
