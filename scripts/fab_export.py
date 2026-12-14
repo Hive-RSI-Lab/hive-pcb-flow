@@ -148,9 +148,10 @@ def via_fill_facts(pcb: Path) -> dict:
     """What the board asks of the via process: vias with filling/capping set
     (board default or per via) and vias landing inside an SMD pad
     (via-in-pad, whose barrel drains paste unless filled: the drill reaching
-    check_wicking.INTRUDE_MM into the pad copper, #1653), plus the vias whose
-    annulus only touches a pad (annulus_on_pad, info). Reuses check_wicking's
-    reader."""
+    check_wicking.INTRUDE_MM into the pad's copper or mask opening, #1653,
+    #1580), plus the vias whose annulus only touches a pad (annulus_on_pad,
+    info). One row per via and pad entered; count_vias counts the vias.
+    Reuses check_wicking's reader."""
     import sexpdata
     import check_wicking as cw
     root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
@@ -165,26 +166,36 @@ def via_fill_facts(pcb: Path) -> dict:
     pads = [p for ps in cw.read_pads(root, dflt).values() for p in ps
             if p["kind"] == "smd"]
     # #1653: the drill circle, not the centre, decides: a hole reaching
-    # INTRUDE_MM into the pad copper drains paste (check_wicking's rule);
-    # a via whose annulus only touches the pad is an info line
+    # INTRUDE_MM into the pad drains paste; a via whose annulus only touches
+    # the pad is an info line. #1580 item 7: "the pad" is its copper or its
+    # mask opening (check_wicking judges the opening, which a mask margin
+    # widens), on every side the via reaches, so no pad it flags goes unlisted
     in_pad, annulus = [], []
     for v in vias:
-        drill_in = ring_on = None
+        drill_in, ring_on = {}, None
         for p in pads:
-            if cw._intrusion(v, p["copper"]) >= cw.INTRUDE_MM - 1e-9:
-                drill_in = p
-                break
-            if ring_on is None and p["copper"].intersects(
+            s = p["cu_side"]
+            if s is None or s not in v["sides"]:    # None: a paste-only pad
+                continue
+            shapes = [p["copper"], p["mask"].get(s, p["copper"])]
+            if any(cw._intrusion(v, g) >= cw.INTRUDE_MM - 1e-9
+                   for g in shapes):
+                drill_in.setdefault((p["ref"], p["number"]), p)
+            elif ring_on is None and p["copper"].intersects(
                     cw.Point(v["at"]).buffer(v["diameter"] / 2.0)):
                 ring_on = p
-        hit = drill_in or ring_on
-        if hit is not None:
+        for hit in drill_in.values() or ([ring_on] if ring_on else []):
             (in_pad if drill_in else annulus).append({
                 "ref": hit["ref"], "pad": hit["number"],
                 "at": [round(v["at"][0], 3), round(v["at"][1], 3)],
                 "filled": bool(v["filled"] or v["capped"])})
     return {"filled_vias": sum(1 for v in vias if v["filled"] or v["capped"]),
             "in_pad": in_pad, "annulus_on_pad": annulus}
+
+
+def count_vias(rows: list[dict]) -> int:
+    """Vias among via_fill_facts rows: one via has a row per pad it enters."""
+    return len({tuple(e["at"]) for e in rows})
 
 
 def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
@@ -196,7 +207,7 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
         return None
     lines = [f"# Via process for {pcb.stem}", "",
              f"- Vias with filling/capping requested: {f['filled_vias']}",
-             f"- Vias inside SMD pads (via-in-pad): {len(f['in_pad'])}", "",
+             f"- Vias inside SMD pads (via-in-pad): {count_vias(f['in_pad'])}", "",
              "Order option: select **via fill / plugged vias (epoxy filled, "
              "capped)** on the quote page. Standard tented vias drain paste "
              "from these joints.", ""]
@@ -212,7 +223,7 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
                   for e in f["annulus_on_pad"]]
     path = out_dir / "VIA-FILL.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path, {"filled_vias": f["filled_vias"], "in_pad": len(f["in_pad"])}
+    return path, {"filled_vias": f["filled_vias"], "in_pad": count_vias(f["in_pad"])}
 
 
 def aux_origin(pcb: Path) -> tuple[float, float] | None:

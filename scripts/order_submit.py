@@ -1562,7 +1562,7 @@ def board_via_fill(pcb: Path, fab_dir: Path) -> dict | None:
             return None
         filled = facts["filled_vias"]
         bare = [v for v in facts["in_pad"] if not v["filled"]]
-        unfilled = len(bare)
+        unfilled = fab_export.count_vias(bare)
         refs = sorted({v["ref"] for v in bare})
     else:
         try:
