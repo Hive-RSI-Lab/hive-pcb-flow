@@ -120,3 +120,58 @@ def _pdf(path, cli, tmp_path):
     subprocess.run([cli, "sch", "export", "pdf", "-o", str(out), str(path)],
                    capture_output=True, check=True, timeout=300)
     return out
+
+
+def _with(sheet: str, extra: str) -> str:
+    """SHEET with EXTRA items added before its closing paren."""
+    return sheet.rstrip()[:-1] + "\n " + extra + ")\n"
+
+
+_FREE = ('(text "{t}" (at {x} {y} 0) (effects (font (size 1.27 1.27)) (justify left bottom))'
+         ' (uuid "0f0f0f0f-0000-4000-8000-0000000000{u}"))')
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_a_word_on_another_parts_leg_is_text_on_a_part(tmp_path):
+    # pd-trigger C1B: its value "10uF 50V X5R" ran across F1's pin line, the
+    # leg between body and wire; the body test missed it (clear by 0.5 mm)
+    path = tmp_path / "leg.kicad_sch"
+    cli = sl._cli()
+    base = _FLANGE_SHEET.format(vx=130.81, vy=68.58, vj="left")
+    # R1's top leg runs x 128.27, y 63.5..64.77
+    path.write_text(_with(base, _FREE.format(t="47uF", x=126.0, y=64.0, u=21)))
+    m = schem_lint.measure(path, cli)
+    assert "47uF" in m["examples"]["text_part"], m["examples"]
+    # twin: the same word clear of the leg
+    path.write_text(_with(base, _FREE.format(t="47uF", x=118.0, y=64.0, u=21)))
+    m = schem_lint.measure(path, cli)
+    assert m["text_part"] == 0, m["examples"]
+    # twin: the part's own value beside its own leg is its own
+    path.write_text(_FLANGE_SHEET.format(vx=126.0, vy=64.0, vj="left"))
+    m = schem_lint.measure(path, cli)
+    assert "50R" not in m["examples"]["text_part"], m["examples"]
+
+
+_WIRE = ('(wire (pts (xy {x} 80) (xy {x} 100)) (stroke (width 0) (type default))'
+         ' (uuid "0f0f0f0f-0000-4000-8000-000000000031"))')
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_text_wire_counts_a_wire_through_the_space_of_a_phrase(tmp_path):
+    # a wire down the space between two words of one value touched neither
+    # word's ink and read as two labels, "10uF 50V | X5R"
+    path = tmp_path / "space.kicad_sch"
+    cli = sl._cli()
+    sheet = _TWO_TEXTS.format(ya=40.0, yb=45.0)
+    path.write_text(sheet)
+    ws = {w[4]: w for w in schem_lint.words(_pdf(path, cli, tmp_path))}
+    gap = (ws["50R"][2] + ws["500W"][0]) / 2
+    path.write_text(_with(sheet, _WIRE.format(x=round(gap, 3))))
+    m = schem_lint.measure(path, cli)
+    assert m["text_wire"] == 1, m["examples"]
+    # twin: the same wire clear of the phrase
+    path.write_text(_with(sheet, _WIRE.format(x=round(ws["500W"][2] + 3, 3))))
+    m = schem_lint.measure(path, cli)
+    assert m["text_wire"] == 0, m["examples"]

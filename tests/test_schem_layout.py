@@ -200,6 +200,26 @@ def test_stubs_and_wires_keep_a_pin_pitch_apart():
     assert not sl_.close_wires([a, (10.0, 1.27, 20.0, 1.27)])
 
 
+def test_a_level_and_an_upright_wire_that_cross_are_flagged():
+    import schem_lint as sl_
+    # pd-trigger: ZBIAS ran level through D5_A's riser, neither ending on the other
+    level, up = (0.0, 5.0, 10.0, 5.0), (4.0, 0.0, 4.0, 10.0)
+    assert len(sl_.wire_cross([level, up])) == 1
+    # a riser that ends on the level wire is a tee, not a crossing
+    assert not sl_.wire_cross([level, (4.0, 0.0, 4.0, 5.0)])
+    # one that stops short, or meets its end, isn't either
+    assert not sl_.wire_cross([level, (4.0, 0.0, 4.0, 4.0)])
+    assert not sl_.wire_cross([level, (10.0, 0.0, 10.0, 10.0)])
+
+
+def test_a_pulled_run_is_charged_for_each_wire_it_crosses():
+    # a run's leg across another net's wire counts once; one beside it, none
+    legs = [((0, 5), (10, 5))]
+    assert sl._cell_crossings(legs, [((4, 0), (4, 10))]) == 1
+    assert sl._cell_crossings(legs, [((4, 0), (4, 5))]) == 0
+    assert sl._cell_crossings(legs, [((12, 0), (12, 10))]) == 0
+
+
 def test_redrawn_board_has_no_close_wires_or_text_on_text(tmp_path):
     import schem_lint as sl_
     top = _board(tmp_path)
@@ -1920,8 +1940,8 @@ def test_a_redrawn_sheet_site_copy_wires_short_ties_and_keeps_the_netlist(tmp_pa
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-@pytest.mark.parametrize("step", ["_gather_islands", "_pull_tails", "_wire_label_loops",
-                                  "_site_wire_redrawn"])
+@pytest.mark.parametrize("step", ["_gather_islands", "_lift_feet", "_pull_tails",
+                                  "_wire_label_loops", "_site_wire_redrawn"])
 def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
     path = _tia(tmp_path / "b", 2)
     real = sl.diff_netlists
@@ -1937,6 +1957,8 @@ def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkey
     assert code == 0, report
     if step == "_gather_islands":
         assert "groups_gathered" not in rep, rep
+    elif step == "_lift_feet":
+        assert "groups_lifted" not in rep, rep
     elif step == "_pull_tails":
         assert "tails_pulled" not in rep, rep
     elif step == "_wire_label_loops":
@@ -1958,6 +1980,8 @@ def test_a_rail_between_connectors_is_wired_in_the_site_copy_only(tmp_path, monk
     path = _tia(tmp_path / "b", 2, rail=True)
     src = path.read_text(encoding="utf-8")
     assert [n.name() for n in sl._rail_tie_nets(sl.Sheet(path))] == ["+5V"]
+    # fix K's lift sets J4 and J5 by C2, the rail's other foot: no tie left
+    monkeypatch.setattr(sl, "_lift_feet", lambda *a, **k: 0)
     real = sl.diff_netlists
     if undo:
         def fake(a, b):
@@ -1996,6 +2020,38 @@ def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     # more than a third of the sheet never moves: two halves stay apart
     twin = {(c[0] + 200, c[1]) for c in big}
     assert sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1) is None
+
+def test_groups_tied_by_a_signal_label_are_repacked_as_one_unit():
+    """Fix K: groups that share a signal label move with one offset, so a
+    block drawn as three groups (pd-trigger's HV_B/ZBIAS) is not scattered;
+    a shared rail or ground is no tie."""
+    a = ("a", {(0, 0)})
+    b = ("b", {(5, 0), (6, 0)})
+    c = ("c", {(9, 9)})
+    names = {id("a"): {"HV_B", "GND"}, id("b"): {"HV_B"}, id("c"): {"GND", "+5V"}}
+    units = sl._repack_units([a, b, c], names)
+    assert units == [[a, b], [c]]
+    assert sl._repack_units([a, b, c], None) == [[a], [b], [c]]
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
+    area = schlib._usable(w, h)
+    x0 = math.ceil((area[0] + schlib.FIT_MARGIN) / sl.G) + 4
+    y0 = math.ceil((area[1] + schlib.FIT_MARGIN) / sl.G) + 4
+    big = {(x0 + i, y0 + j) for i in range(30) for j in range(20)}
+    p = {(x0 + 400 + i, y0 + j) for i in range(3) for j in range(3)}
+    q = {(x0 + 406 + i, y0 + j) for i in range(3) for j in range(3)}
+    groups = [("big", big), ("p", p), ("q", q)]
+    names = {id("p"): {"FB_B"}, id("q"): {"FB_B"}}
+    plan = dict(sl._repack_plan(groups, w, h, 2, 1, names))
+    assert plan["p"] == plan["q"]
+    # one tied to a group that stays lands beside it, not just anywhere
+    lone = [("big", big), ("p", p)]
+    near = dict(sl._repack_plan(lone, w, h, 2, 1, {id("big"): {"HV_B"}, id("p"): {"HV_B"}}))
+    free = dict(sl._repack_plan(lone, w, h, 2, 1))
+    dx, dy = near["p"]
+    assert all(x0 - 6 <= c[0] + dx <= x0 + 35 and y0 - 6 <= c[1] + dy <= y0 + 25
+               for c in p)
+    assert near["p"] != free["p"]
+
 
 def test_a_label_justify_never_comes_from_its_property():
     text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
@@ -2189,3 +2245,29 @@ def _write(d: Path, name: str, text: str) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     (d / name).write_text(text, encoding="utf-8")
     return d / name
+
+
+def test_a_jogged_run_drags_its_right_angle_arms_and_stubs_the_rest():
+    """Fix K: pd-trigger's CFG1 and CFG3 ran down one line either side of
+    CFG2; _jog_tries moves one run off the line, stretching the wire that
+    meets it at a right angle and stubbing an end with nothing to drag."""
+    text = ('(kicad_sch\n\t(wire (pts (xy 10 10) (xy 10 30)) (stroke (width 0) (type default)) (uuid "a"))\n'
+            '\t(wire (pts (xy 10 10) (xy 13 10)) (stroke (width 0) (type default)) (uuid "b"))\n'
+            '\t(sheet_instances)\n)\n')
+    tries = sl._jog_tries(text, (10.0, 10.0, 10.0, 30.0), "t")
+    by = {}
+    for t in tries:
+        ws = {tuple(float(v) for v in m.groups()) for m in sl._WIRE_FORM.finditer(t)}
+        run = [w for w in ws if w[0] == w[2] and abs(w[3] - w[1]) == 20]
+        assert len(run) == 1, ws
+        by[run[0][0]] = ws
+        assert t.count("(") == t.count(")")
+    assert 12.54 in by and 7.46 in by, sorted(by)
+    # moved right: the arm shrinks to 12.54..20 and the far end gets a stub
+    assert (12.54, 10.0, 13.0, 10.0) in by[12.54] and (10.0, 30.0, 12.54, 30.0) in by[12.54]
+    # moved left: the arm stretches
+    assert (7.46, 10.0, 13.0, 10.0) in by[7.46]
+    # twin: a step that would flip the arm (past x 13) is not tried
+    assert 13.81 not in by and 15.08 not in by and 11.27 in by, sorted(by)
+    # a run that isn't one wire is left alone
+    assert sl._jog_tries(text, (10.0, 10.0, 10.0, 40.0), "t") == []
