@@ -847,9 +847,12 @@ def test_mlcc_ceiling_walk_stops_at_other_rails(tmp_path):
     big = [("22uF 10V X5R", "C_0805_2012Metric")]
     # a 0R bypassing the LDO from +5V: +5V's 22u is not the LDO's load,
     # whether +5V's DC is known (5 V) or not (it is the LDO's IN net)
-    for rails in (["--rail", "3V3_RF=3.3", "--rail", "+5V=5"],
-                  ["--rail", "3V3_RF=3.3"]):
+    for rails, in_fn in ((["--rail", "3V3_RF=3.3", "--rail", "+5V=5"], "IN"),
+                         (["--rail", "3V3_RF=3.3"], "IN"),
+                         (["--rail", "3V3_RF=3.3"], "VCC")):
         board = sim_board_like(tmp_path, near, big)
+        board.write_text(board.read_text().replace(
+            '(pinfunction "IN")', f'(pinfunction "{in_fn}")'))
         p = _mlcc("--net", board, *rails)
         assert "rail_c_above_max" not in [k for k, _ in _kinds(p)], \
             (rails, _kinds(p))

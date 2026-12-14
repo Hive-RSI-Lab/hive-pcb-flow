@@ -306,7 +306,8 @@ def _is_link(c: dict, sw: set[str]) -> bool:
 
 def _walk_stops(board: dict, net: str, rails: dict) -> set[str]:
     """Nets the walk from `net` does not enter: another regulator's output,
-    the input of the regulator that drives `net` (a 0R bypass of it), a SW
+    any other pin net of the regulator that drives `net` (its input: a 0R
+    bypass of it), a SW
     node, and a net whose known DC differs from `net`'s by over 0.1 V."""
     own = set(regulator_fed(board).get(net, []))
     stops = set(_sw_nets(board))
@@ -317,7 +318,10 @@ def _walk_stops(board: dict, net: str, rails: dict) -> set[str]:
             fns = set(p["fn"])
             if fns & OUT_FNS and c["ref"] not in own:
                 stops.add(p["net"])
-            if fns & IN_FNS and c["ref"] in own:
+            # every other pin of the driving regulator (IN, VCC, VBAT, EN
+            # tied to IN ...): a 0R from there bypasses it
+            if c["ref"] in own and not fns & OUT_FNS and \
+                    not sim_board.check_ratings.is_ground(p["net"]):
                 stops.add(p["net"])
     if net in rails:
         stops |= {n for n, (v, _s) in rails.items()
@@ -401,8 +405,9 @@ def ceiling_totals(board: dict, parts: dict, caps: list[dict],
 
 def ceiling_findings(totals: dict[str, dict], ceilings: dict[str, dict]
                      ) -> list[dict]:
-    """rail_c_above_max: error when the effective total is over the ceiling,
-    warning when only the nominal is (near 0 V bias, or no known DC)."""
+    """rail_c_above_max: error when the effective total is over the ceiling
+    by more than 0.1% (curve rounding), warning when only the nominal is
+    (near 0 V bias, or no known DC)."""
     vios = []
     for net, cl in sorted(ceilings.items()):
         t = totals.get(net)
@@ -431,6 +436,8 @@ def ceiling_findings(totals: dict[str, dict], ceilings: dict[str, dict]
             "rail_c_above_max", sev, t["refs"] + cl["refs"], net,
             body + (f"; counted across links: {via}" if via else "")
             + ("" if sev == "error" or unknown else
+               "; at it to 0.1% at the typical curve, over it near 0 V bias"
+               if t["c_eff"] > cl["max_c"] else
                "; under it at the typical curve, over it near 0 V bias"),
             max_c=cl["max_c"], ceiling_source=cl["source"],
             via=t["via"], dc_unknown=unknown,
