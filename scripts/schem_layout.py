@@ -3387,6 +3387,7 @@ LOOP_PAD = 0.4           # mm a run keeps from a body, a pin's text, a name
 LOOP_CROSS = 12          # cells a square crossing of another wire costs
 LOOP_STEPS = 60          # runs drawn on one sheet at most
 LOOP_ROOM = 16           # cells a run may stray past its two ends' box
+LOOP_SHORT = 60          # LOOP_MAX on a redrawn sheet: only short ties become wires
 
 
 def _wired_parts(sheet: Sheet) -> tuple[dict, dict]:
@@ -3558,12 +3559,12 @@ def _loop_blocked(path: Path, name: str, ws: list | None = None,
 
 
 def _loop_route(src: set, dst: set, wires: dict, stops: set, near: dict,
-                blocked: set, ok_near: set, box) -> list | None:
+                blocked: set, ok_near: set, box, cap: int = LOOP_MAX) -> list | None:
     """Cheapest run of cells from a src cell to a dst cell. It never lies on
     or beside a wire of another piece; it may cross one square on, straight
     through, where that wire has neither end nor bend and no pin sits
     (LOOP_CROSS a crossing); never through what is blocked; turns cost
-    LOOP_BEND. None when there's none under LOOP_MAX. Searched A*-wise, by
+    LOOP_BEND. None when there's none under CAP (LOOP_MAX). Searched A*-wise, by
     the cells left to DST's box: a run that can't be had is given up once
     every way costs past LOOP_MAX, not after the whole sheet."""
     steps = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -3583,7 +3584,7 @@ def _loop_route(src: set, dst: set, wires: dict, stops: set, near: dict,
             back[(c, d)] = None
     while heap:
         _f, cost, c, d = heapq.heappop(heap)
-        if cost > best.get((c, d), 1e9) or _f > LOOP_MAX:
+        if cost > best.get((c, d), 1e9) or _f > cap:
             continue
         if c in dst and back[(c, d)] is not None:
             out, k = [], (c, d)
@@ -3610,7 +3611,7 @@ def _loop_route(src: set, dst: set, wires: dict, stops: set, near: dict,
                 if any(o == along for p_, o in near.get(n, ()) if p_ not in ok_near):
                     continue
             nc = cost + 1 + extra + (LOOP_BEND if nd != d and back[(c, d)] is not None else 0)
-            if nc < best.get((n, nd), 1e9) and nc + left(n) <= LOOP_MAX:
+            if nc < best.get((n, nd), 1e9) and nc + left(n) <= cap:
                 best[(n, nd)] = nc
                 back[(n, nd)] = (c, d)
                 heapq.heappush(heap, (nc + left(n), nc, n, nd))
@@ -3668,7 +3669,8 @@ def _drop_label(text: str, name: str, at) -> str:
     return text
 
 
-def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
+def _wire_label_loops(path: Path, top: Path, before,
+                      cap: int = LOOP_MAX) -> list[str]:
     """On the site's copy of a drawn sheet, a signal whose pieces are joined
     only by a local label gets a wire between them where a clear run exists:
     electrometer's TIA drew U201's feedback R201/R202/C201 far left of it,
@@ -3684,7 +3686,8 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
     and rf-plasma's ctrl sheet has dozens of runs). If the netlist moves or
     a count rises, the longest run of steps that passes is found by halving,
     the step after it is barred, and the drawing goes on from there. At
-    most LOOP_STEPS runs a sheet. Returns the names wired."""
+    most LOOP_STEPS runs a sheet, none costing past CAP. Returns the
+    names wired."""
     import schem_lint as lint     # it imports this module: here, not at the top
 
     cli = _cli()
@@ -3711,7 +3714,7 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
     steps: list = []          # (text before, name index, name, (src, hit), words before)
     first = 0
     for _round in range(LOOP_STEPS):
-        _draw_loops(path, todo, first, ws, barred, steps)
+        _draw_loops(path, todo, first, ws, barred, steps, cap)
         if not steps:
             return []
         if was is None:       # the sheet as it came: only once there are runs
@@ -3740,7 +3743,7 @@ def _wire_label_loops(path: Path, top: Path, before) -> list[str]:
 
 
 def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
-                steps: list) -> None:
+                steps: list, cap: int = LOOP_MAX) -> None:
     """_wire_label_loops' drawing, from name TODO[FIRST] on: each run is
     logged in STEPS and the sheet written to PATH at the end; WS, the
     printed words, loses each label a run takes over. A (name, (src, hit))
@@ -3808,7 +3811,7 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
             box = (min(xs) - LOOP_ROOM, min(ys) - LOOP_ROOM,
                    max(xs) + LOOP_ROOM, max(ys) + LOOP_ROOM)
             run = _loop_route(mine[src_p], dst, wires, stops - dst, near, blocked,
-                              {src_p, *others}, box)
+                              {src_p, *others}, box, cap)
             if run is None:
                 break
             hit = piece[run[-1]]
@@ -4013,6 +4016,160 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
             return paper
         path.write_text(text, encoding="utf-8")
     return None
+
+
+GATHER_ROOM = 12      # cells past its partner's box a gathered group may land
+GATHER_GAIN = 0.5     # a move must at least halve its ties' length
+GATHER_SHARE = 0.1    # groups over this share of the sheet's ink stay put
+
+
+def _gather_plan(groups, pad: int = 2):
+    """Where each small label-tied group goes so it sits by the group it is
+    tied to: GROUPS is [(key, ink cells, [(name, cell) of its labels])];
+    returns [(key, (dx, dy) in cells)]. A group under GATHER_SHARE of the ink,
+    tied by a name to others, moves next to the one it shares most names
+    with (the smaller on a tie, so a chain gathers before it joins the main
+    group), to the clear spot nearest its partner labels; the two are one
+    group from then on. pd-trigger's HV divider sat as islands at three
+    corners: D2 (ZBIAS) gathers to R6/R7, and they to Q1 (HV_B)."""
+    total = sum(len(g[1]) for g in groups) or 1
+    cl = {i: {"keys": [g[0]], "cells": set(g[1]), "labels": list(g[2])}
+          for i, g in enumerate(groups)}
+    shift = {g[0]: (0, 0) for g in groups}
+    allc = set().union(*(c["cells"] for c in cl.values())) if cl else set()
+    if not allc:
+        return []
+    bx0, by0 = min(c[0] for c in allc), min(c[1] for c in allc)
+    bx1, by1 = max(c[0] for c in allc), max(c[1] for c in allc)
+
+    def names(c):
+        return {n for n, _ in c["labels"]}
+
+    def ties(a, b, d=(0, 0)):
+        cost = 0
+        for n, (x, y) in a["labels"]:
+            far = [abs(x + d[0] - u) + abs(y + d[1] - v) for m, (u, v) in b["labels"] if m == n]
+            if far:
+                cost += min(far)
+        return cost
+
+    for _round in range(len(groups)):
+        biggest = max(cl, key=lambda k: len(cl[k]["cells"]))
+        moved = False
+        for i in sorted(cl, key=lambda k: (len(cl[k]["cells"]), k)):
+            a = cl[i]
+            if i == biggest or len(a["cells"]) > total * GATHER_SHARE:
+                continue
+            shared = [(len(names(a) & names(cl[j])), -len(cl[j]["cells"]), j)
+                      for j in cl if j != i and names(a) & names(cl[j])]
+            if not shared:
+                continue
+            j = max(shared)[2]
+            b = cl[j]
+            now = ties(a, b)
+            if now == 0:
+                continue
+            taken = set()
+            for k, c in cl.items():
+                if k == i:
+                    continue
+                for x, y in c["cells"]:
+                    for ex in range(-pad, pad + 1):
+                        for ey in range(-pad, pad + 1):
+                            taken.add((x + ex, y + ey))
+            ax0, ay0 = min(c[0] for c in a["cells"]), min(c[1] for c in a["cells"])
+            ax1, ay1 = max(c[0] for c in a["cells"]), max(c[1] for c in a["cells"])
+            tx0 = min(c[0] for c in b["cells"]) - GATHER_ROOM - (ax1 - ax0)
+            ty0 = min(c[1] for c in b["cells"]) - GATHER_ROOM - (ay1 - ay0)
+            tx1 = max(c[0] for c in b["cells"]) + GATHER_ROOM
+            ty1 = max(c[1] for c in b["cells"]) + GATHER_ROOM
+            best = None
+            for sx in range(max(tx0, bx0), min(tx1, bx1 - (ax1 - ax0)) + 1):
+                for sy in range(max(ty0, by0), min(ty1, by1 - (ay1 - ay0)) + 1):
+                    d = (sx - ax0, sy - ay0)
+                    cost = ties(a, b, d)
+                    if cost > now * GATHER_GAIN or (best and cost > best[0]):
+                        continue
+                    key = (cost, abs(d[0]) + abs(d[1]))
+                    if best and key >= best[:2]:
+                        continue
+                    if any((x + d[0], y + d[1]) in taken for x, y in a["cells"]):
+                        continue
+                    best = (cost, abs(d[0]) + abs(d[1]), d)
+            if best is None:
+                continue
+            d = best[2]
+            for k in a["keys"]:
+                shift[k] = (shift[k][0] + d[0], shift[k][1] + d[1])
+            b["keys"] += a["keys"]
+            b["cells"] |= {(x + d[0], y + d[1]) for x, y in a["cells"]}
+            b["labels"] = [(n, c) for n, c in b["labels"] if n not in names(a)] + \
+                [(n, (x + d[0], y + d[1])) for n, (x, y) in a["labels"] if n not in names(b)]
+            del cl[i]
+            moved = True
+            break
+        if not moved:
+            break
+    return [(k, d) for k, d in shift.items() if d != (0, 0)]
+
+
+def _gather_islands(path: Path, top: Path, before) -> int:
+    """On the site's copy of a redrawn sheet, the small groups tied to
+    another only by a local label move beside it (see _gather_plan), so
+    the label loop pass after has short runs to draw. Undone if the
+    netlist moves or any schem_lint count rises. Returns groups moved."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+    text = path.read_text(encoding="utf-8")
+    groups = _wired_groups(path)
+    if not groups:
+        return 0
+    lab = re.compile(r'\(label "((?:[^"\\]|\\.)*)" \(at (-?[\d.]+) (-?[\d.]+)')
+    spec = []
+    for k, (spans, cells) in enumerate(groups):
+        labels = []
+        for a, b in spans:
+            m = lab.match(text[a:b])
+            if m and not ((_GND.search(m.group(1)) or _RAIL.search(m.group(1)))
+                          and not _NOT_RAIL.search(m.group(1))):
+                labels.append((m.group(1), cell((float(m.group(2)), float(m.group(3))))))
+        spec.append((k, cells, labels))
+    plan = _gather_plan(spec)
+    if not plan:
+        return 0
+    # each move is kept only if the sheet still checks: one whose name
+    # lands on another's text is dropped and the rest go on without it
+    was = lint.measure(path, _cli())
+    kept = 0
+    for k, d in plan:
+        cur = path.read_text(encoding="utf-8")
+        spans = sorted(groups[k][0], reverse=True)
+        # the spans index the text as it came, and a shift changes the
+        # numbers' length: each form (it holds its uuid) is found again
+        new = cur
+        for a, b in spans:
+            form = text[a:b]
+            at = new.find(form)
+            if at < 0:
+                new = None
+                break
+            new = new[:at] + _shift_form(form, d[0] * G, d[1] * G) + new[at + len(form):]
+        if new is None:
+            continue
+        path.write_text(new, encoding="utf-8")
+        if diff_netlists(before, netlist(top)) or any(
+                v > was[n] for n, v in lint.measure(path, _cli()).items()
+                if isinstance(v, int)):
+            path.write_text(cur, encoding="utf-8")
+            continue
+        kept += 1
+    if kept:
+        _fit(path)
+        if diff_netlists(before, netlist(top)) or any(
+                v > was[n] for n, v in lint.measure(path, _cli()).items()
+                if isinstance(v, int)):
+            path.write_text(text, encoding="utf-8")
+            return 0
+    return kept
 
 
 def _repack_plan(groups, w, h, cut, pad):
@@ -4306,6 +4463,12 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
             if diff:
                 raise LayoutError(f"netlist changed: {len(diff)} nets, first: {diff[:3]}")
             report["sheets"][name] = {"status": "redrawn", **rep}
+            if out_dir is not None and rep.get("labelled_nets"):
+                # the site's copy only: the block layout ties a chain that
+                # crosses blocks by labels alone (pd-trigger's HV divider
+                # D2-R6-R7-Q1 was four islands named ZBIAS, HV_B, FB_B);
+                # the drawn-sheet passes wire what has a clear run
+                _site_wire_redrawn(path, top, before, report["sheets"][name])
         except Exception as exc:  # noqa: BLE001 - the original goes back, whatever broke
             path.write_text(original, encoding="utf-8")
             report["sheets"][name] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
@@ -4321,6 +4484,36 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                 v["status"] = "failed"
         code = 1
     return report, code
+
+
+def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
+    """After a redraw, on the site's copy: wire the label-only ties that
+    have a clear run, repack and settle the text, as on a drawn sheet. Each
+    pass undoes itself if the netlist moves or a schem_lint count rises;
+    if anything still differs at the end the redraw alone stays."""
+    redrawn = path.read_text(encoding="utf-8")
+    try:
+        gathered = _gather_islands(path, top, before)
+        if gathered:
+            rep["groups_gathered"] = gathered
+        # a redraw's labels already read well: wire only the short ties,
+        # a long run across the page reads worse than the label it replaces
+        loops = _wire_label_loops(path, top, before, LOOP_SHORT)
+        if loops:
+            rep["loops_wired"] = loops
+        paper = _repack_wired(path, top, before)
+        if paper:
+            rep["paper"] = paper
+        moved = _settle_wired_text(path, top, before)
+        if moved:
+            rep["text_moved"] = moved
+        if diff_netlists(before, netlist(top)):
+            raise LayoutError("netlist changed after the site passes")
+    except Exception as exc:  # noqa: BLE001 - fail closed to the redraw
+        path.write_text(redrawn, encoding="utf-8")
+        for k in ("groups_gathered", "loops_wired", "paper", "text_moved"):
+            rep.pop(k, None)
+        rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 
 
 def main(argv=None) -> int:

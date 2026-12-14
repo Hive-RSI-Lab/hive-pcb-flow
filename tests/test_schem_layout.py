@@ -1861,6 +1861,82 @@ def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypat
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
 
+def test_a_gather_brings_a_tied_chain_together_and_leaves_the_main_group():
+    """pd-trigger: D2 (ZBIAS) and R6/R7 (ZBIAS, HV_B) sat as islands far
+    from Q1 (HV_B); the chain gathers by Q1, and the big group never moves."""
+    big = {(i, j) for i in range(100) for j in range(60)}
+    q1 = {(200 + i, 100 + j) for i in range(6) for j in range(6)}
+    r67 = {(400 + i, 10 + j) for i in range(4) for j in range(8)}
+    d2 = {(20 + i, 200 + j) for i in range(4) for j in range(4)}
+    groups = [("big", big, [("VBUS", (99, 30))]),
+              ("q1", q1, [("HV_B", (205, 103))]),
+              ("r67", r67, [("HV_B", (400, 12)), ("ZBIAS", (403, 16))]),
+              ("d2", d2, [("ZBIAS", (20, 201))])]
+    plan = dict(sl._gather_plan(groups))
+    assert "big" not in plan and set(plan) <= {"q1", "r67", "d2"} and plan
+    at = {k: {(c[0] + plan.get(k, (0, 0))[0], c[1] + plan.get(k, (0, 0))[1]) for c in cs}
+          for k, cs, _l in groups}
+    # nothing lands on another group
+    keys = list(at)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1:]:
+            assert not at[a] & at[b], (a, b)
+
+    def gap(a, b):
+        return min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at[a] for q in at[b])
+    # the chain sits together: each tie is far shorter than it was
+    assert gap("d2", "r67") < 40 and gap("r67", "q1") < 40
+    # an untied group stays put
+    lone = groups + [("lone", {(300, 300)}, [("NC1", (300, 300))])]
+    assert "lone" not in dict(sl._gather_plan(lone))
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_redrawn_sheet_site_copy_wires_short_ties_and_keeps_the_netlist(tmp_path):
+    """Fix H: a sheet schem_layout redraws (not one the generator wired) gets
+    the gather, short-loop, repack and settle passes in the --out-dir copy;
+    the source is never touched and the copy's netlist is the source's."""
+    import schem_lint as lint
+    path = _tia(tmp_path / "b", 2)
+    src = path.read_text(encoding="utf-8")
+    before = sl.netlist(path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0 and rep["status"] == "redrawn", report
+    assert "site_passes" not in rep, rep
+    copy = tmp_path / "view" / path.name
+    assert sl.netlist(copy) == before
+    assert path.read_text(encoding="utf-8") == src
+    now = lint.measure(copy, sl._cli())
+    assert now["text_text"] == 0 and now["text_touch"] == 0, now
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("step", ["_gather_islands", "_wire_label_loops", "_site_wire_redrawn"])
+def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
+    path = _tia(tmp_path / "b", 2)
+    real = sl.diff_netlists
+
+    def fake(a, b):
+        if sys._getframe(1).f_code.co_qualname.split(".")[0] == step:
+            return ["a net moved"]
+        return real(a, b)
+
+    monkeypatch.setattr(sl, "diff_netlists", fake)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0, report
+    if step == "_gather_islands":
+        assert "groups_gathered" not in rep, rep
+    elif step == "_wire_label_loops":
+        assert "loops_wired" not in rep, rep
+    else:
+        assert rep["site_passes"].startswith("undone"), rep
+        assert not {"groups_gathered", "loops_wired", "paper", "text_moved"} & set(rep)
+    monkeypatch.setattr(sl, "diff_netlists", real)
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
 def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
     area = schlib._usable(w, h)
