@@ -114,6 +114,7 @@ fixes or generalises the tools the run used.
 | `check_mounting` | mechanical | mechanical fixing (load and stiffness of a board) | test_check_mounting.py, test_gate_strict.py +2 | a board big enough to need screws has a place for one (P8 verify; board only; hive-pcb-flow #1088). |
 | `check_net_tie` | layout, parts (inferred) | copper connectivity graph | test_check_net_tie.py, test_false_pass.py +2 | every net-tie footprint's pads are joined by its own copper (P8 verify suite). |
 | `check_observability` | digital, requirements | test and debug access (controllability/observability) | test_first_spin.py | what the board can see of itself, from its netlist. |
+| `check_parts_cost` | parts (inferred) | total cost of ownership (unit price plus fixed per-order costs | test_check_parts_cost.py | check_parts_cost: landed cost of every pick in parts/parts.json, and the cheaper-fit checks part-sourcer rule 7 asks for (D6f). |
 | `check_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_paste.py, test_check_wicking.py +1 | stencil apertures that won't print and exposed pads with the wrong paste (board file; dfm-assembly ingestion, task 261031-011721). |
 | `check_pdn` | power (inferred) | target impedance of a power distribution network | test_bench_scorecard.py, test_checks_s5.py +5 | power-distribution decoupling inventory (SPEC 6.3, P8). |
 | `check_pdn_z` | layout, power, signal-integrity (inferred) | target impedance of a power distribution network | test_layout_sim.py, test_pdn_target.py +2 | plane-pair cavity PDN impedance /Z/(f) (layout sim). |
@@ -302,6 +303,7 @@ shared engine; a family of one is a parent with a single case.
 - **step response of a series RLC circuit** (1): `eng.calcs:hotplug`
 - **thermal rerating of a current limit** (1): `eng.calcs:fuse`
 - **torque-tension relation with a nut factor** (1): `eng.calcs:bolt_preload`
+- **total cost of ownership (unit price plus fixed per-order costs** (1): `check_parts_cost`
 - **transmission line field solution (2D cross-section)** (1): `lib/impedance`
 - **type II compensator placed symmetrically about crossover (k factor)** (1): `eng.calcs:comp_type2`
 - **voltage budget along a supply path (drops and tolerances)** (1): `check_rail_budget`
