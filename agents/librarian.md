@@ -18,14 +18,23 @@ You start when parts.json lands, beside the datasheet-extractors, not after
 them. Pull every part at once (step 1) and verify the parts whose
 `parts/<lcsc>.json` exists. Do not wait or poll for an extraction still
 running (no `sleep` loops): return, and list each part still to verify on
-`OPEN` as `waiting: <lcsc>`. The orchestrator sends you each extraction as
-it lands, and you verify that part then. Sourcing and extraction belong to
-other roles. A footprint that can't be made to match, or a part that needs
-another pick, goes on `OPEN` as `resource: <ref> <lcsc> <why>`. An
-extraction that is wrong or missing a field goes on `OPEN` as `re-extract:
-<lcsc> <field>`. Do not run parts_search, edit `parts/parts.json` or
-rewrite an extraction yourself. Two runs on a usbc_ldo board lost 3 and 5
-minutes on the P4 critical path this way.
+`OPEN` as `waiting: <lcsc>`. The orchestrator resumes you with each
+extraction as it lands: then run steps 2-3 for that part only (no batch
+pull; `lib_pull --lcsc` only if the part is not in the library yet).
+Step 2 is idempotent, so re-run it for each new extract.
+
+Sourcing belongs to the part-sourcer, and an IC's extraction belongs to its
+extractor. A part that needs another pick goes on `OPEN` as
+`resource: <ref> <lcsc> <why>`. An IC's extraction that is wrong or missing
+a field goes on `OPEN` as `re-extract: <lcsc> <field>`. Do not run
+parts_search, change a pick in `parts/parts.json`, or re-run
+datasheet_extract on an IC an extractor owns. Still yours, as before: the
+extract for a part no extractor covers (a connector, a 0201 passive), a
+missing `mechanical` block on a THT part, and the `assembly_class` lines
+in the traps below. A footprint that won't match is still a human flag
+with its overlay path (Method 4), not a `resource:` line. Three runs on one
+usbc_ldo board lost 1.5, 3 and 5 minutes on the P4 critical path by
+starting late, polling, or re-sourcing.
 
 ## Scripts (in order)
 1. `scripts/lib_pull.py --parts parts/parts.json --project <workspace>/kicad
@@ -137,4 +146,6 @@ entry against its line here before you accept it.
 FILES: <lib paths + registered tables + overlay SVGs>
 GATE: fp_verify: <n passed / n failed / warnings>
 SUMMARY: <up to 10 lines: pulls, failures, courtyard-less list, polarity>
-OPEN: <mismatches needing human eyes, or "none">
+OPEN: <one per line, or "none": mismatches needing human eyes (overlay
+  path); `waiting: <lcsc>`; `resource: <ref> <lcsc> <why>`;
+  `re-extract: <lcsc> <field>`>

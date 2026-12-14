@@ -513,11 +513,12 @@ returns: a researcher's return spawns its second reader at once, a second
 reader's REVISE goes straight back to its researcher, a part-sourcer's
 return spawns the datasheet-extractors AND the librarian in the same
 message, and each extractor's return goes straight to the librarian
-(resume it, or spawn one for that part); the librarian never waits for
-the whole set (agents/librarian.md). A librarian `resource:` line goes
-to the part-sourcer, a `re-extract:` line to that part's extractor; a
-P2-join `CHANGED:` part re-runs both for that part only (`lib_pull
---lcsc`). A foreground part-sourcer or
+(resume it for that part; never two librarians at once, they write the
+same `aiee.kicad_sym`). The librarian never waits for the whole set
+(agents/librarian.md). A librarian `resource:` line goes to the
+part-sourcer, a `re-extract:` line to that part's extractor; `--screen`
+and `set-phase P4` wait until no librarian `waiting:`, `re-extract:` or
+`resource:` line is open. A foreground part-sourcer or
 librarian holds every research hand-off behind it (measured on a usbc_ldo
 run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
 `set-phase`) rides in the SAME message as the next spawns, never alone
