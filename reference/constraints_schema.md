@@ -130,7 +130,16 @@ Consumers per key (script -> phase):
     // Without it, a regulator's verified pin_requirements row with
     // `effective: true` gives the floor; a regulator-fed rail with
     // neither is listed under not_judged. --min-c NET=F overrides both.
-    "net": "+1V8", "current_a": 0.2, "min_cout": 15e-6
+    // "max_cout" is the matching ceiling (#1912): the most EFFECTIVE
+    // capacitance, in farads, the rail may carry (LP5907 SNVS798Q:
+    // output capacitor range 0.7 to 10 uF; the datasheet does not say
+    // the max is effective, reading it so is lenient). mlcc_dcbias sums every ceramic on the
+    // rail and on nets joined to it through ferrite beads, inductors and
+    // <=1 ohm resistors; over it (beyond 0.1%) is rail_c_above_max, an
+    // error, and a rail whose DC is unknown gets a warning instead. The
+    // pin_requirements row's `max` gives it when absent; --max-c NET=F
+    // overrides both.
+    "net": "+1V8", "current_a": 0.2, "min_cout": 15e-6, "max_cout": 47e-6
   }, {
     // width-only entry: "pdn": false opts a net OUT of check_pdn's
     // decoupling inventory. Use for nets declared solely so rules_gen sizes
