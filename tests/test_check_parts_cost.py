@@ -163,6 +163,8 @@ def test_token_match():
     assert not pc.named_in({"mpn": "NCP718ASN330T1G"}, "NCP718 too hot")
     assert not pc.named_in({"mpn": "TLV7"}, "TLV755P is out")
     assert not pc.named_in({"mpn": "", "lcsc": ""}, "anything")
+    assert not pc.named_in({"mpn": "AP2112K"}, "AP2112K-3.3TRG1: 6 V max")
+    assert pc.named_in({"mpn": "AP2112K"}, "AP2112K-: see above; AP2112K.")
 
 
 def test_counts():
@@ -171,6 +173,8 @@ def test_counts():
     assert pc.per_board({"qty": 3}) == (3, True)
     assert pc.per_board({"qty": 0}) == (0, True)
     assert pc.per_board({}) == (1, False)
+    assert pc.per_board({"qty_per_board_populated": 1,
+                         "qty_per_board": 2}) == (1, True)
     out = pc.check([{"price": 1.0, "type": "Basic"}], 5, 3.0, None)
     assert out["total_is_lower_bound"] is True
     out = pc.check([{"price": 1.0, "type": "Basic", "qty": 0}], 5, 3.0, 0.5)
@@ -202,6 +206,8 @@ def test_price_breaks():
     assert pc.unit_price(row, 100) == 0.5    # string qty and price
     assert pc.unit_price({"price": "$2.06"}, 5) == 2.06
     assert pc.unit_price({"price": "n/a"}, 5) is None
+    assert pc.unit_price({"price": "nan"}, 5) is None
+    assert pc.unit_price({"price": float("inf")}, 5) is None
 
 
 def test_prompts_name_the_rule():

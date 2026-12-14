@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -66,13 +67,15 @@ def _num(v) -> float | None:
     if isinstance(v, bool):
         return None
     if isinstance(v, (int, float)):
-        return float(v)
-    if isinstance(v, str):
+        f = float(v)
+    elif isinstance(v, str):
         try:
-            return float(v.strip().lstrip("$").replace(",", ""))
+            f = float(v.strip().lstrip("$").replace(",", ""))
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    return f if math.isfinite(f) else None
 
 
 def unit_price(row: dict, qty: int) -> float | None:
@@ -124,7 +127,8 @@ def landed(row: dict, qty: int, fee: float,
 def per_board(row: dict) -> tuple[float, bool]:
     """(count per board, known). P3 lines carry no refdes yet; such a line
     counts once and the total is a lower bound."""
-    for key in ("qty_per_board", "quantity", "qty"):
+    for key in ("qty_per_board_populated", "qty_per_board", "quantity",
+                "qty"):
         q = _num(row.get(key))
         if q is not None and q >= 0:
             return q, True
@@ -142,7 +146,8 @@ def named_in(cand: dict, text: str) -> bool:
     for key in ("mpn", "lcsc"):
         v = str(cand.get(key) or "").strip().lower()
         if len(v) >= 3 and re.search(
-                r"(?<![a-z0-9])" + re.escape(v) + r"(?![a-z0-9])", t):
+                r"(?<![a-z0-9])(?<![a-z0-9]-)" + re.escape(v)
+                + r"(?![a-z0-9]|-[a-z0-9])", t):
             return True
     return False
 
