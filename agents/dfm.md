@@ -99,6 +99,9 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    is the warning `cpl_footprint_basis`, because JLC's zero is the part's tape
    orientation and it publishes no BGA rule: report it, and give the part an
    LCSC number or have A1 checked in JLC's preview against the part's tape spec.
+   An LED whose K pad is only assumed from its footprint's name is the warning
+   `cpl_polarity_assumed`: check those refs' pads against the netlist by hand,
+   or give the symbol A and K pin names.
    JLC places by the silkscreen when it disagrees with the CPL. On ball grids
    and U/IC parts, a pin-1 dot or chamfer off pin 1's corner is the error
    `cpl_silk_mark`: fix the footprint's mark, not the CPL. No mark at all is the
