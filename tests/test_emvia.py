@@ -459,6 +459,24 @@ def test_palace_config_magnetic_end_walls_and_port_directions():
     assert [m["Permittivity"] for m in c["Domains"]["Materials"]] == [4.3, 4.3, 4.3, 1.0]
 
 
+def test_port_reference_is_a_plane_not_the_other_signal_layer():
+    """#1648 item 7: F.Cu to In1.Cu, In1 0.2 mm under F.Cu and In2's plane
+    2 mm under In1. Each port's reference is In2 (a plane), never the other
+    signal layer however near it lies."""
+    spec = ev.ViaSpec(stack=stack4(), in_layer="F.Cu", out_layer="In1.Cu", w_in=0.38, w_out=0.38,
+                      returns=ev.ring(8, 1.0, 22.5), run=2.0, half_y=2.0)
+    st = eb.Stack.from_dict(spec.stack)
+    sig = (spec.in_layer, spec.out_layer)
+    assert ev._nearest(st, "F.Cu", sig) == "In2.Cu" and ev._nearest(st, "In1.Cu", sig) == "In2.Cu"
+    assert ev._nearest(st, "F.Cu") == "In1.Cu"
+    assert ev._nearest(st, "F.Cu", ["In1.Cu", "In2.Cu", "B.Cu"]) == "In1.Cu"  # nothing else left
+    c = ev.palace_config("via.msh", spec, 2.0, 20.0, 2.0)
+    assert [p["Direction"] for p in c["Boundaries"]["LumpedPort"]] == ["+Z", "+Z"]  # both above In2; In1.Cu read "-Z" off F.Cu before
+    g = ev.palace_geo(spec, fine=0.2)
+    faces = [[float(v) for v in m.split(",")] for m in re.findall(r"Rectangle\(\d+\) = \{([^}]*)\};", g)][-2:]
+    assert [(f[2], round(f[2] + f[3], 6)) for f in faces] == [(0.2, 2.4), (0.2, 2.2)]  # both ports down to In2
+
+
 def test_palace_s_reads_a_port_csv(tmp_path):
     (tmp_path / "port-S.csv").write_text(
         "        f (GHz),             |S[1][1]| (dB),        arg(S[1][1]) (deg.),"
