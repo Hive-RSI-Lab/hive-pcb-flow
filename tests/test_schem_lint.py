@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import schem_layout as sl  # noqa: E402
 import schem_lint  # noqa: E402
-from test_schem_layout import _fets  # noqa: E402
+from test_schem_layout import _fets, _pair_fets  # noqa: E402
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
@@ -25,6 +25,15 @@ def test_not_upright_counts_upside_down_transistors(tmp_path):
     assert m["not_upright"] == 2 and m["examples"]["not_upright"] == ["Q1", "Q2"]
     sl.run(path)
     assert schem_lint.measure(path, sl._cli())["not_upright"] == 0
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_measure_counts_split_pairs_so_layout_gates_see_them(tmp_path):
+    # the site passes gate on measure alone: pcb-0028-a's lift put C4 and C5
+    # between Q1 and Q2 because the split was counted only across files
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3)
+    assert schem_lint.measure(path, sl._cli())["pair_split"] == len(schem_lint.pair_split([path])) == 2
 
 
 _FLANGE_SHEET = """(kicad_sch (version 20231120) (generator "eeschema")

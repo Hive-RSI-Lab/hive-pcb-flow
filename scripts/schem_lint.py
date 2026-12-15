@@ -482,10 +482,13 @@ def measure(sch: Path, cli: str) -> dict:
     nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
     mw = mark_wire(sheet, ws, segs)
     gw = gap_wires(sheet, segs)
+    # this sheet's pairs alone, so every layout pass's gate (they read only
+    # this dict) refuses a move that puts a part between paired transistors
+    ps = pair_split([sch])
     return {"words": len(ws), "text_text": len(tt), "text_touch": len(tc),
             "text_wire": len(tw), "text_part": len(tp),
             "close_wires": len(cw), "wire_cross": len(xw), "not_upright": len(nu),
-            "mark_wire": len(mw), "gap_wires": len(gw),
+            "mark_wire": len(mw), "gap_wires": len(gw), "pair_split": len(ps),
             "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
                          "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "not_upright": nu[:8],
                          "mark_wire": mw[:8], "gap_wires": gw[:6]}}
