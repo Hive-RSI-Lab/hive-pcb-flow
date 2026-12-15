@@ -2,8 +2,8 @@
 
 Source ladder for JLCPCB/LCSC part data (SPEC.md P3, section 6.1):
 
-  1. live  - the ANONYMOUS JLCPCB parts search wrapped by the pinned
-             easyeda2kicad 1.0.1 (EasyedaApi.search_jlcpcb_components). No
+  1. live  - the ANONYMOUS JLCPCB parts search (our own request: the pinned
+             easyeda2kicad wrapper drops canPresaleNumber). No
              credential needed - the spec's "credentialed Parts API" (verify-
              later V5) turned out to be unnecessary for search (LEARNINGS
              2026-07-22 [parts]).
@@ -15,15 +15,18 @@ Source ladder for JLCPCB/LCSC part data (SPEC.md P3, section 6.1):
              script cannot browse); parts_search signals it via exit 2 +
              remediation when live is unreachable and no --db is given.
 
+`stock` on a live row is what JLC can still sell for assembly
+(canPresaleNumber: stockCount less what open orders claim), 0 for a part JLC
+marks not for sale; stock_listed keeps JLC's raw stockCount. Neither is the
+stock on LCSC's product page, a separate warehouse (stock_check reads both).
+The db fallback has only the cache's own count.
+
 Output is kept ASCII-safe with json.dumps(ensure_ascii=True) - JLC descriptions
 carry non-ASCII (mu, +/-, ohm) that crash a cp1252 console (LEARNINGS [windows]).
 """
 from __future__ import annotations
 
-import contextlib
-import io
 import json
-import logging
 import os
 import re
 import sqlite3
@@ -75,31 +78,23 @@ def require_httpx():
     return httpx
 
 
-def _import_easyeda_api():
-    """Import EasyedaApi with its import-time stdout/stderr muffled."""
-    logging.disable(logging.CRITICAL)
-    sink = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            from easyeda2kicad.easyeda.easyeda_api import EasyedaApi
-    except ImportError as exc:
-        raise _missing_dep("easyeda2kicad", exc) from exc
-    return EasyedaApi
-
-
 def live_search(keyword: str, page: int = 1, page_size: int = 25,
                 part_type: str | None = None) -> tuple[list[dict], int]:
-    """Raw JLCPCB search -> (results, total).
+    """JLCPCB keyword search -> (rows, total).
 
-    EasyedaApi swallows network errors and returns an empty result set, so an
-    empty return here is ambiguous (no matches vs. offline); callers resolve it
-    with endpoint_reachable().
+    A network or HTTP failure returns an empty result, so an empty return here
+    is ambiguous (no matches vs. offline); callers resolve it with
+    endpoint_reachable().
     """
-    EasyedaApi = _import_easyeda_api()
-    api = EasyedaApi()
-    raw = api.search_jlcpcb_components(
-        keyword, page=page, page_size=page_size, part_type=part_type)
-    return list(raw.get("results", [])), int(raw.get("total", 0) or 0)
+    httpx = require_httpx()
+    payload: dict = {"keyword": keyword, "currentPage": page,
+                     "pageSize": page_size}
+    if part_type:
+        payload["componentLibraryType"] = part_type
+    try:
+        return _jlc_post(payload)
+    except (httpx.HTTPError, OSError, ValueError, PartsError):
+        return [], 0
 
 
 # The endpoint easyeda2kicad wraps. Its keyword match is on part numbers and
@@ -112,15 +107,24 @@ JLC_SEARCH_URL = ("https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/"
 
 
 def _jlc_item(item: dict) -> dict:
-    """A raw JLC list row -> the result shape search_jlcpcb_components gives."""
+    """A raw JLC list row -> the result shape normalize() reads."""
     prices = item.get("componentPrices") or []
+    listed = item.get("stockCount", 0)
+    can_sell = item.get("canPresaleNumber")
+    stock = listed if can_sell is None else max(can_sell, 0)
+    extra: dict = {}
+    if str(item.get("isBuyComponent", "1")) == "0":
+        stock = 0
+        extra["not_for_sale"] = item.get("noBuyReason") or "not for sale at JLC"
     return {
+        **extra,
+        "stock_listed": listed,
         "lcsc": item.get("componentCode", ""),
         "model": item.get("componentModelEn", ""),
         "brand": item.get("componentBrandEn", ""),
         "package": item.get("componentSpecificationEn", ""),
         "category": item.get("componentTypeEn", ""),
-        "stock": item.get("stockCount", 0),
+        "stock": stock,
         "type": "Basic" if item.get("componentLibraryType") == "base" else "Extended",
         "price": prices[0].get("productPrice") if prices else None,
         "price_breaks": [{"qty": p.get("startNumber"), "price": p.get("productPrice")}
@@ -135,6 +139,22 @@ def _jlc_item(item: dict) -> dict:
                        if a.get("attribute_value_name")
                        and a["attribute_value_name"] != "-"],
     }
+
+
+def _jlc_post(payload: dict, timeout: float = 30.0) -> tuple[list[dict], int]:
+    """One POST to JLC_SEARCH_URL -> (rows, total); failures raise."""
+    httpx = require_httpx()
+    r = httpx.post(JLC_SEARCH_URL, json=payload, timeout=timeout, headers={
+        "User-Agent": "Mozilla/5.0", "Origin": "https://jlcpcb.com",
+        "Referer": "https://jlcpcb.com/parts"})
+    r.raise_for_status()
+    body = r.json()
+    if body.get("code") != 200:
+        raise PartsError(f"JLC search failed: code {body.get('code')} "
+                         f"{body.get('message') or ''}".strip())
+    info = (body.get("data") or {}).get("componentPageInfo") or {}
+    return ([_jlc_item(i) for i in info.get("list") or []],
+            int(info.get("total") or 0))
 
 
 def category_search(category: str, *, attrs: dict[str, list[str]] | None = None,
@@ -158,17 +178,7 @@ def category_search(category: str, *, attrs: dict[str, list[str]] | None = None,
         payload["componentLibraryType"] = part_type
     if attrs:
         payload["componentAttributeList"] = [{k: list(v)} for k, v in attrs.items()]
-    r = httpx.post(JLC_SEARCH_URL, json=payload, timeout=timeout, headers={
-        "User-Agent": "Mozilla/5.0", "Origin": "https://jlcpcb.com",
-        "Referer": "https://jlcpcb.com/parts"})
-    r.raise_for_status()
-    body = r.json()
-    if body.get("code") != 200:
-        raise PartsError(f"JLC category search failed: code {body.get('code')} "
-                         f"{body.get('message') or ''}".strip())
-    info = (body.get("data") or {}).get("componentPageInfo") or {}
-    return ([_jlc_item(i) for i in info.get("list") or []],
-            int(info.get("total") or 0))
+    return _jlc_post(payload, timeout=timeout)
 
 
 def endpoint_reachable(timeout: float = 8.0) -> bool:
@@ -226,7 +236,9 @@ def normalize(item: dict) -> dict:
     consume. `basic` (bool) is the JLC no-feeder-fee flag.
     """
     stock = item.get("stock")
+    extra = {k: item[k] for k in ("stock_listed", "not_for_sale") if k in item}
     return {
+        **extra,
         "lcsc": item.get("lcsc", "") or "",
         "mpn": item.get("model", "") or "",
         "brand": item.get("brand", "") or "",
