@@ -83,7 +83,10 @@ MONITOR_RE = re.compile(r"^(INA\d|ADS1\d|MCP3\d|PAC19|ACS7|LTC29|MAX1704|"
 MONITOR_SENSE_FN = re.compile(r"^(IN[+-]|IN[PN]|VIN[+-]|VBUS|SENSE[+-]?|AIN\d*"
                               r"|CH\d|ISENSE\w*|VS[+-])$")
 BRIDGE_RE = re.compile(r"^(CH34\d|CH9102|CP210\d|FT23\d|FT2232|PL2303)", re.I)
-USB_FN = re.compile(r"^(USB_?)?D[+-]$|^(USB_?)?D[PM]$|^USB_?D[PN]$")
+# a JLC/EasyEDA USB-C receptacle names its two D+/D- rows DP1/DP2 and
+# DN1/DN2: the digit is the row, the pin is still D+/D-
+USB_FN = re.compile(r"^(USB_?)?D[+-]$|^(USB_?)?D[PM]$|^USB_?D[PN]$"
+                    r"|^D[-+PMN][12]$")
 TP_FP = re.compile(r"TestPoint|Test_Point|\bTP\b", re.I)
 MCU_MIN_GPIO = 8
 
