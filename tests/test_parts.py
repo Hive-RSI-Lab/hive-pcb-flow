@@ -1034,11 +1034,16 @@ def test_parts_search_missing_httpx_names_cause(tmp_path, capsys, monkeypatch):
     assert not called
 
 
-def test_parts_search_missing_easyeda_names_cause(tmp_path, capsys, monkeypatch):
+def test_parts_search_needs_no_easyeda2kicad(tmp_path, capsys, monkeypatch):
+    """Live search is our own request; the wrapper dropped canPresaleNumber."""
     _block_import(monkeypatch, "easyeda2kicad")
+    import httpx
+    body = {"code": 200, "data": {"componentPageInfo": {"total": 0, "list": []}}}
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        200, json=body, request=httpx.Request("POST", url)))
+    monkeypatch.setattr(partslib, "endpoint_reachable", lambda: True)
     code, payload = run_main(parts_search, ["--query", "x"], tmp_path, capsys)
-    assert code == 2 and "easyeda2kicad" in payload["error"]
-    assert "unreachable" not in payload["error"]
+    assert code == 0 and payload["status"] == "empty"
 
 
 def test_parts_search_unexpected_error_not_unreachable(tmp_path, capsys, monkeypatch):
@@ -1119,7 +1124,7 @@ def test_parts_search_db_fallback(tmp_path, capsys, monkeypatch):
     assert payload["results"][0]["lcsc"] == "C25804"
 
 
-@pytest.mark.parametrize("module", ["httpx", "easyeda2kicad"])
+@pytest.mark.parametrize("module", ["httpx"])
 def test_parts_search_db_works_without_live_deps(tmp_path, capsys, monkeypatch, module):
     db = tmp_path / "cache.sqlite3"
     _make_jlcparts_db(db)
@@ -2522,3 +2527,32 @@ def test_fp_verify_bad_record_pad_warns_and_the_rest_runs(tmp_path, capsys, bad)
     w, = _found(payload, "land_pattern_invalid")
     assert code == 0 and w["severity"] == "warning"
     assert payload["pad_numbering"]["fit"] is True
+
+
+def test_search_stock_is_what_jlc_can_sell(tmp_path, capsys, monkeypatch):
+    """#1580 item 10: stockCount counts units open orders already claim."""
+    import httpx
+
+    def row(code, listed, can_sell, buy="1"):
+        return {"componentCode": code, "componentModelEn": code,
+                "componentSpecificationEn": "0603", "componentLibraryType": "base",
+                "componentBrandEn": "Acme", "dataManualUrl": "https://x/d.pdf",
+                "stockCount": listed, "canPresaleNumber": can_sell,
+                "isBuyComponent": buy,
+                "noBuyReason": None if buy == "1" else "no longer made",
+                "componentPrices": [{"startNumber": 1, "productPrice": 0.01}]}
+
+    rows = [row("C1", 2230, -372), row("C2", 500, 300),
+            row("C3", 47132, 45306, buy="0")]
+    body = {"code": 200, "data": {"componentPageInfo": {"total": 3, "list": rows}}}
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        200, json=body, request=httpx.Request("POST", url)))
+    code, payload = run_main(parts_search, ["--query", "x"], tmp_path, capsys)
+    assert code == 0
+    got = {r["lcsc"]: r for r in payload["results"]}
+    assert {c: r["stock"] for c, r in got.items()} == {"C1": 0, "C2": 300, "C3": 0}
+    assert got["C1"]["stock_listed"] == 2230
+    assert got["C3"]["not_for_sale"] == "no longer made"
+    code, payload = run_main(
+        parts_search, ["--category", "X"], tmp_path, capsys)
+    assert [r["lcsc"] for r in payload["results"]] == ["C2"]

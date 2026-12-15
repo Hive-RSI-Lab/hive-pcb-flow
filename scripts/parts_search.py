@@ -7,6 +7,10 @@ parts search (no credential); a cached jlcparts SQLite DB is an offline fallback
 (--db); web search is the agent's last resort (signalled by exit 2 when the live
 endpoint is unreachable and no --db is given).
 
+A live row's `stock` is what JLC can still sell for assembly (0 when it marks
+the part `not_for_sale`); `stock_listed` is JLC's raw count, which includes
+units open orders claim. LCSC's page shows a different warehouse.
+
 Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
   0 = query ran (results present OR a genuine no-match against a reachable API)
   2 = error (endpoint unreachable with no usable cache, bad db, internal error)
@@ -425,7 +429,9 @@ def _search_kind(args, filters: dict, basic_only: bool, part_type: str | None,
         parts, dropped = _split_placeholders(parts)
     parts = partslib.apply_filters(
         parts, basic_only=basic_only, package=filters.get("package"),
-        min_stock=min_stock, max_price=max_price, brand=filters.get("brand"),
+        # JLC's stockFlag passes a fully claimed or not-for-sale part
+        min_stock=min_stock if args.any_stock else max(min_stock, 1),
+        max_price=max_price, brand=filters.get("brand"),
         contains=filters.get("contains"))
     parts.sort(key=partslib.rank_key)
     top = parts[: args.limit]
