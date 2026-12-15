@@ -95,6 +95,9 @@ Consumers per key (script -> phase):
     // and a warning to declare it; an unrated switch pin is only warned.
     // check_pdn skips a "switch_node" entry by itself (#1576): a switch
     // node carries no decoupling, so its "pdn": false is no longer needed.
+    // Optional "max_length_mm" (long side of the bounding box of the net's
+    // copper) and "max_area_mm2" (its copper area, summed over layers):
+    // check_current warns switch_node_size over either (#1581).
     "net": "/LX", "current_a": 0.6, "min_width_mm": 0.5, "pdn": false,
     "switch_node": {"ref": "U3", "layer": "F.Cu",
                     "keep_away": ["MK1", "U5"], "keep_away_mm": 2.0}
@@ -888,7 +891,9 @@ regulator's input pin (buck/boost VIN): check_decoupling then errors
 (kind=reg_input_no_hf) unless one of them is an HF ceramic (<= 1 uF, or
 explicit class "hf") within 7.5 mm of the pin. Value classes alone cannot
 see a MISSING cap - a lone 22 uF at a buck VIN reads as a well-placed bulk
-cap (lumina-carrier R1, rework on shipped boards). Intake of an external
+cap (lumina-carrier R1, rework on shipped boards). A group that passes is
+then warned (kind=reg_input_hot_loop) when its best HF cap's estimated loop,
+VIN pad - cap - the regulator's GND pad, is over 3 nH (#1581). Intake of an external
 board should declare the role while authoring decoupling.json wherever the
 BOM shows a switching regulator.
 

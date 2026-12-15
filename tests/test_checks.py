@@ -892,3 +892,51 @@ def test_emit_creates_a_missing_report_dir(tmp_path):
     rc = checklib.emit({"script": "t", "status": "pass"}, str(out))
     assert rc == 0
     assert json.loads(out.read_text("utf-8"))["status"] == "pass"
+
+
+# ---- #1581 item 3: the input hot loop and switch-node size -----------------
+
+def _hot_board(tmp_path_factory, cap_x, u_gnd_y):
+    body = f"""  (footprint "t:U" (at 5 5)
+    (layer "F.Cu")
+    (property "Reference" "U9" (at 0 0 0))
+    (pad "7" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu") (net "VDD"))
+    (pad "8" smd rect (at 0 {u_gnd_y}) (size 0.5 0.5) (layers "F.Cu") (net "GND")))
+  (footprint "t:C" (at {cap_x} 5)
+    (layer "F.Cu")
+    (property "Reference" "C9" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu") (net "VDD"))
+    (pad "2" smd rect (at 0 1) (size 0.5 0.5) (layers "F.Cu") (net "GND")))
+"""
+    return _board(tmp_path_factory, "hot", body)
+
+
+@pytest.mark.parametrize("cap_x, u_gnd_y, loop_nh", [
+    (6.5, 1, None),      # 1.5 mm each way: 2.1 nH
+    (6.5, 4, 4.2),       # the regulator's GND pad far from the cap's
+    (9.0, 1, 5.6),       # 4 mm each way, the rail distance still legal
+])
+def test_reg_input_hot_loop(tmp_path_factory, cap_x, u_gnd_y, loop_nh):
+    bg = _hot_board(tmp_path_factory, cap_x, u_gnd_y)
+    _, _, gvs = _reg_group(bg, {**META, "role": "reg_input"})
+    if loop_nh is None:
+        assert gvs == []
+        return
+    assert [(v["kind"], v["severity"]) for v in gvs] == [
+        ("reg_input_hot_loop", "warning")]
+    assert gvs[0]["loop_nh"] == pytest.approx(loop_nh)
+
+
+@pytest.mark.parametrize("limits, fires", [
+    ({}, False),
+    ({"max_length_mm": 20, "max_area_mm2": 20}, False),
+    ({"max_length_mm": 3}, True),
+    ({"max_area_mm2": 0.5}, True),
+])
+def test_switch_node_size(tmp_path_factory, limits, fires):
+    bg = _decap_board(tmp_path_factory, "swsize", 8.0)   # VDD spans ~3 mm+
+    vs, facts = check_current.check_net(
+        bg, {"net": "VDD", "current_a": 0.1, **limits})
+    got = [v for v in vs if v["kind"] == "switch_node_size"]
+    assert len(got) == (1 if fires else 0)
+    assert ("node_copper" in facts) == bool(limits)
