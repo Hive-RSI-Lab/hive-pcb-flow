@@ -151,6 +151,25 @@ def test_native_usb_on_gpio_named_pins_is_a_console(tmp_path):
     assert "no_console" in {v["check"] for v in rep["violations"]}
 
 
+def test_native_usb_through_jlc_c_receptacle_pin_names(tmp_path):
+    """A JLC/EasyEDA USB-C symbol (TYPE-C-31-M-12) names its rows DP1/DP2
+    and DN1/DN2; the MCU reaches them through 22R series resistors and has
+    a console."""
+    mcu = ("U1", "ESP32-S3-WROOM-1", "Module",
+           {**MCU_PINS, "11": ("/MCU_DM", "IO19"),
+            "12": ("/MCU_DP", "IO20")})
+    usb = ("J1", "TYPE-C-31-M-12", "USB_C",
+           {"A6": ("/USB_DP", "DP1"), "B6": ("/USB_DP", "DP2"),
+            "A7": ("/USB_DM", "DN1"), "B7": ("/USB_DM", "DN2"),
+            "A1": ("GND", "GND")})
+    rp = ("R8", "22", "R_0603", {"1": ("/USB_DP", ""), "2": ("/MCU_DP", "")})
+    rm = ("R9", "22", "R_0603", {"1": ("/USB_DM", ""), "2": ("/MCU_DM", "")})
+    base = [b for b in BOARD if b[0] not in ("U1", "U4")]
+    _, rep = run_obs(tmp_path, base + [mcu, usb, rp, rm])
+    assert rep["console"]["native_usb"] == ["U1"]
+    assert "no_console" not in {v["check"] for v in rep["violations"]}
+
+
 def test_monitor_ic_counts(tmp_path):
     board = BOARD + [("U5", "INA186A1", "SOT-23-6", {
         "1": ("+12V", "IN+"), "2": ("/AMP12", "IN-"), "3": ("+3V3", "VS"),
