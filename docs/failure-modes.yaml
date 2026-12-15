@@ -1022,11 +1022,12 @@ modes:
   shows: EMI, ringing
   catch: loop area from input cap + switch + GND; SW copper min
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_decoupling
+    rule: reg_input_hot_loop; check_current:switch_node_size
+    level: L1
   target_level: L2
-  gap: annealer ignores loops (T#219)
+  gap: warning only; switch-node size only where the power entry states a limit; annealer
+    ignores loops (T#219)
   hit_on:
   - lumina-par
   - sbuck-5v3a

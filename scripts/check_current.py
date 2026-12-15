@@ -316,7 +316,12 @@ constraints.json["power"] entries:
      "source": "J1",             # optional ref or list of refs feeding the
                                  # rail; else inferred (unjudged branches)
      "overrides": [              # optional per-region current attribution
-        {"near": [x, y], "radius_mm": 2.0, "current_a": 0.1}]}
+        {"near": [x, y], "radius_mm": 2.0, "current_a": 0.1}],
+     "max_length_mm": 8,         # optional, for a switch node (#1581 item 3):
+     "max_area_mm2": 40}         # the long side of the node copper's bounding
+                                 # box, and its copper area summed over layers
+                                 # (pads included); over either is one warning
+                                 # (switch_node_size)
 Segments whose midpoint (via clusters: centroid; pour necks: reported neck
 position) falls in an override region are checked against the override
 current instead of the full budget (branch traces / taps).
@@ -3158,7 +3163,43 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                     for it in v.get("items") or []:
                         it["msg"] = v["msg"]
                     v["plane_fed_candidate"] = True
+    size_vs, size = switch_node_size(bg, entry)
+    violations.extend(size_vs)
+    if size:
+        facts["node_copper"] = size
     return violations, facts
+
+
+def switch_node_size(bg: geom.BoardGeom, entry: dict):
+    """(violations, facts) for a power entry that limits its net's copper
+    (max_length_mm, max_area_mm2): a switch node's copper radiates, so it is
+    short and small whatever its current needs. ([], None) with no limit."""
+    net = entry["net"]
+    limits = {k: float(entry[k]) for k in ("max_length_mm", "max_area_mm2")
+              if entry.get(k) is not None}
+    if not limits:
+        return [], None
+    copper = {l: c for l in bg.copper_layers
+              if not (c := bg.net_copper(net, l)).is_empty}
+    if not copper:
+        return [], None
+    x0, y0, x1, y1 = unary_union(list(copper.values())).bounds
+    size = {"max_length_mm": max(x1 - x0, y1 - y0),
+            "max_area_mm2": sum(c.area for c in copper.values())}
+    facts = {"length_mm": checklib.rnd(size["max_length_mm"]),
+             "area_mm2": checklib.rnd(size["max_area_mm2"])}
+    over = [f"{size[k]:.1f} {k.rsplit('_', 1)[1]} {what} (limit {lim:g})"
+            for k, what, lim in (("max_length_mm", "long", limits.get("max_length_mm")),
+                                 ("max_area_mm2", "of copper", limits.get("max_area_mm2")))
+            if lim is not None and size[k] > lim]
+    if not over:
+        return [], facts
+    layer = max(copper, key=lambda l: copper[l].area)
+    return [violation(
+        SCRIPT, "warning", ((x0 + x1) / 2, (y0 + y1) / 2), layer, net, [],
+        f"{net} node copper is {' and '.join(over)}", SCRIPT,
+        kind="switch_node_size", **facts,
+        **{f"limit_{k[4:]}": v for k, v in limits.items()})], facts
 
 
 def derived_return_entry(entries: list[dict], bg: geom.BoardGeom) -> dict | None:

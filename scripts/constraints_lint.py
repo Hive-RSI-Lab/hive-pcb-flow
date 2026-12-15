@@ -72,7 +72,7 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      "plane_fed": "bool", "tap_current_a": "num",
                      "overrides": "overrides",
                      # switch-node rules (#924, #923 point 6)
-                     "min_width_mm": "num", "switch_node": "switch_node",
+                     "min_width_mm": "num", "max_length_mm": "num", "max_area_mm2": "num", "switch_node": "switch_node",
                      # check_kelvin sense taps (#936)
                      "sense_pads": "pad_map",
                      # check_current: the parts feeding the rail and each

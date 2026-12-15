@@ -97,10 +97,11 @@ converter_limits.yaml or converter_fsw.yaml not `verified: true` sends its
 findings to not_judged, and so does an inductor_ratings.yaml row not
 `verified: true` for the findings that use its Isat.
 
-Layout is not judged (#1581 item 3): the switch node's copper area and the
-hot loop's length from the input cap to the switch pins are not measured,
-so a converter that passes here passed on its parts alone. Each record says
-layout "not judged", and the report's layout fact says what was left out.
+Layout is not judged here (#1581 item 3), so a converter that passes passed on
+its parts alone. The switch node's size is judged by check_current, only when
+its power entry sets max_length_mm / max_area_mm2; the input hot loop by
+check_decoupling, only for caps declared role reg_input. Each record says
+layout "not judged", and the report's layout fact says the same.
 
 CLI: --pcb board.kicad_pcb [--constraints c.json] [--table limits.yaml]
      [--out report.json]; exit 0 pass / 1 violations / 2 error (SPEC 6).
@@ -553,8 +554,9 @@ def _fmt(a: float) -> str:
     return f"{a:.3g} A"
 
 
-LAYOUT_NOT_JUDGED = ("layout not judged (switch-node copper area, hot loop "
-                     "from the input cap to the switch pins)")
+LAYOUT_NOT_JUDGED = ("layout not judged (switch-node copper area: check_current "
+                     "with max_area_mm2 / max_length_mm; input hot loop: "
+                     "check_decoupling with role reg_input)")
 
 
 def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
