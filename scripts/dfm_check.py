@@ -70,6 +70,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            (cpl_rotation), and a match raises one warning for the run,
            cpl_footprint_basis, because it rests on a convention JLC doesn't
            publish, so confirm it in the preview (reference/jlc_bga_cpl.md).
+           An LED whose cathode pad is only assumed from its footprint's name
+           (no pin function or A/K pad names) raises one warning for the run,
+           cpl_polarity_assumed: check it by hand.
            JLC places by the silkscreen when it disagrees with the CPL, so on
            ball grids and U/IC/Q parts a pin-1 dot or chamfer off pin 1's
            corner, and on two-pad diodes, LEDs and polarised caps a cathode
@@ -1971,6 +1974,13 @@ def check_placement(pcb: Path, cpl: Path, parts: Path | None,
             f"{len(refs)} part(s) ({', '.join(refs)}): "
             f"{rep['pin_numbers_differ']['note']}",
             SOURCE, kind="cpl_pin_map"))
+    if rep.get("polarity_assumed"):
+        refs = rep["polarity_assumed"]["refs"]
+        vios.append(checklib.violation(
+            CHECK, "warning", None, None, None, refs,
+            f"{len(refs)} LED(s) ({', '.join(refs)}): "
+            f"{rep['polarity_assumed']['note']}",
+            SOURCE, kind="cpl_polarity_assumed"))
     if rep.get("silk_mark_missing"):
         refs = rep["silk_mark_missing"]["refs"]
         vios.append(checklib.violation(
