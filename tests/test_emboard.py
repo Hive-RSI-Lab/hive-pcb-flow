@@ -550,6 +550,42 @@ def test_fit_feed_is_not_moved_by_a_null():
     assert max(abs(v - 3.6) for v in line["eps_eff"][40:]) < 0.05
 
 
+def _part_band():
+    """A dispersive feed whose probes carry it over only the middle of the band."""
+    freqs = [0.5e9 + 0.1e9 * k for k in range(196)]
+    dist = [6.0, 9.0, 12.0]
+    us, ii = [[], [], []], [[], []]
+    for f in freqs:
+        x = f / freqs[-1]
+        g = 1.0 if 0.3 <= x <= 0.55 else 1e-7
+        bump = math.sin(math.pi * (x - 0.3) / 0.25) if 0.3 <= x <= 0.55 else 0.0
+        u, i = _probes_on_a_line(50.0 + 2 * bump, 3.4 + 0.2 * bump, dist, [f],
+                                 [g + 0j], [0.3 * g + 0j])
+        for j in range(3):
+            us[j] += u[j]
+        for j in range(2):
+            ii[j] += i[j]
+    return freqs, dist, (us, ii)
+
+
+def test_fit_feed_holds_the_band_that_carried_the_line():
+    """#1648: read outside it, the polynomial fitted a negative eps_eff."""
+    freqs, dist, read = _part_band()
+    line = eb.fit_feed([read], dist, freqs, freqs[-1])
+    assert min(line["eps_eff"]) > 3.1 and max(line["eps_eff"]) < 3.7
+    assert min(line["z"]) > 47.0 and max(line["z"]) < 53.0
+    assert line["eps_eff"][-1] == pytest.approx(line["eps_eff"][-30])
+
+
+def test_fit_feed_stays_inside_the_physical_bounds():
+    freqs = [0.1e9 + 0.05e9 * k for k in range(100)]
+    dist = [6.0, 9.0, 12.0]
+    read = _probes_on_a_line(52.0, 3.5, dist, freqs, [1.0 + 0j] * 100, [0.3 + 0j] * 100)
+    line = eb.fit_feed([read], dist, freqs, freqs[-1], er=3.0, z0=20.0)
+    assert line["eps_eff"] == pytest.approx([3.15] * 100)
+    assert line["z"] == pytest.approx([40.0] * 100)
+
+
 def _driven_and_far(far_gain):
     """A feed on a 52 ohm line. Driven it stands near a stopband, its ratios
     reading a different line; `far_gain(f)` is the wave reaching the far feed."""

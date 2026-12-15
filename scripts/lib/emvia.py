@@ -487,10 +487,11 @@ def _solve_feeds(reads: dict, where: dict, freqs, f_max: float, shift=None, ever
     n = len(where["ports"])
     keys = list(reads)
     dists = [p["dist"] for p in where["ports"]]
+    bounds = eb.feed_bounds(where["ports"])
     if every_run:
-        lines = [eb.fit_feed([reads[e][k] for e in keys], dists[k], freqs, f_max) for k in range(n)]
+        lines = [eb.fit_feed([reads[e][k] for e in keys], dists[k], freqs, f_max, **bounds[k]) for k in range(n)]
     else:
-        lines = eb.feed_lines(reads, dists, freqs, f_max, len(keys) == 1)
+        lines = eb.feed_lines(reads, dists, freqs, f_max, len(keys) == 1, bounds)
     runs, runs_c = {}, {}
     vi0 = None
     for e in keys:
