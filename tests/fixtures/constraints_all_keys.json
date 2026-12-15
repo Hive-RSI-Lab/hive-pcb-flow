@@ -27,7 +27,7 @@
     {"net": "+3V3", "current_a": 1.2, "dt_c": 10, "via_amps": 0.5,
      "pdn": true, "plane_fed": true, "tap_current_a": 0.3,
      "overrides": [{"near": [10, 12], "radius_mm": 3, "current_a": 2.0}],
-     "min_width_mm": 0.4, "source": ["U2"], "loads": {"U1": 0.8, "U3": 0.4},
+     "min_width_mm": 0.4, "max_length_mm": 10, "max_area_mm2": 40, "source": ["U2"], "loads": {"U1": 0.8, "U3": 0.4},
      "return_net": "GND", "source_ref": "U2",
      "sinks": [{"ref": "U1", "current_a": 0.8}], "cell_mm": 0.5,
      "irdrop_mv_max": 30, "jmax_a_per_mm": 10, "voltage": 3.3, "min_cout": 1e-05, "max_cout": 4.7e-05,
