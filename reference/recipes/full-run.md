@@ -90,10 +90,10 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 
 ## Simulation legs
 
-- P3/P4: a board with a regulator, amplifier or analog input spawns `sim-analyst` when the `part-sourcer`
-  returns (with the extractors): ONE per such part (`SCOPE: <refs>`, <= 2 benches, BACKGROUND), drafting
-  from the datasheet and calc ledger until the netlist exists; a `CHANGED:` swap resumes its analyst with the new id. After export: `sim_due` (empty `--sims`) + `sim_board`/`sim_blocks` inline,
-  one more analyst per due part not yet covered; join before gate `sim_due`. Benches: `kicad/sims/*.cir` +
+- P3: the first-pass extractor's return for a regulator, amplifier or analog-input part spawns an early
+  `sim-analyst` (`SCOPE: <lcsc> (<block>)`, BACKGROUND): it drafts in `log/sim-drafts/` and returns. A part
+  with none gets one at P4 START. After export: `sim_due` (empty `--sims`) + `sim_board`/`sim_blocks` inline, RESUME each early
+  analyst with `SCOPE: <refs>` (a CHANGED part: discard its drafts, new analyst), one more analyst per due part not yet covered; join before gate `sim_due`. Benches: `kicad/sims/*.cir` +
   `.bounds.json` (generic cards, Tier-B pins; NO vendor models; no bounds = error at P8 gate `sim`).
 - P8 layout legs, advisory by default: `check_irdrop.py` (2.5D FDM IR drop + current density on
   the real copper; gates only when `irdrop_mv_max` / `jmax_a_per_mm` are declared; honor

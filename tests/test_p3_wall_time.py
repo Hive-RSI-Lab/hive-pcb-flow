@@ -77,16 +77,23 @@ def test_playbook_waits_in_short_steps():
         assert way in text
 
 
-def test_sim_analyst_spawns_at_part_sourcer_return():
-    """D6k: the analyst starts in P3, not at P4 START (d6fj: it was the critical path)."""
+def test_sim_analyst_starts_early_and_is_resumed():
+    """D6k: the analyst drafts in P3 and is resumed after export (d6fj: the
+    P4-start analyst ended 5-11 min after the schematic in 2 of 3 runs)."""
     play = _flat("docs/playbook.md")
-    assert "the librarian in the same message, plus one `sim-analyst` per regulator" in play
+    assert "a first-pass extractor's return for a regulator, amplifier or analog-input part also spawns that part's early `sim-analyst`" in play
     recipe = _flat("reference/recipes/full-run.md")
-    assert "spawns `sim-analyst` when the `part-sourcer` returns" in recipe
-    assert "spawned when the part-sourcer returns" in _flat("reference/tasks.yaml")
-    assert "At P4 START, with `schematic-block`" not in recipe
-    assert "resumes its analyst with the new id" in recipe
+    assert "the first-pass extractor's return for a regulator, amplifier or analog-input part spawns an early `sim-analyst`" in recipe
+    assert "`SCOPE: <lcsc> (<block>)`" in recipe and "`log/sim-drafts/`" in recipe
+    assert "RESUME each early analyst with `SCOPE: <refs>`" in recipe
+    assert "a CHANGED part: discard its drafts, new analyst" in recipe
+    assert "A part with none gets one at P4 START" in recipe
+    assert "spawned early when that part's first-pass extractor returns" in _flat("reference/tasks.yaml")
     agent = _flat("agents/sim-analyst.md")
     assert "## Scope and budget (P3/P4)" in agent
-    assert "When the part-sourcer returns (P3)" in agent
-    assert "up to 30 min" in agent and "up to 15 min" not in agent
+    assert "never run `datasheet_extract.py --fetch`" in agent
+    assert "(never `kicad/sims/` yet)" in agent
+    assert "Do not wait or poll." in agent
+    assert "RESUMES you with `SCOPE: U1`" in agent
+    # the P4-start fallback keeps its bounded wait
+    assert "up to 15 min" in agent
