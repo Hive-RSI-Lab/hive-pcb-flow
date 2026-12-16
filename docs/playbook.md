@@ -529,7 +529,11 @@ tool call ends, so a foreground `sleep 280` holds every return behind it
 returns they waited for, about 8 min of P3 idle). With background agents
 open and nothing else to do, wait in steps of `sleep 30` at most (an `ls`
 of the expected outputs may ride in the same call) and act on each return
-at the next step; never a fixed multi-minute sleep.
+at the next step; never a fixed multi-minute sleep. The 30 s is the whole
+tool call, not each pass of a loop: `for i in 1 2 3 4; do sleep 25; done` is
+a 100 s sleep and holds returns just the same (a later usbc_ldo run made 12
+such calls, 21 min of waiting). A loop may run longer only if it breaks the
+moment the one output it waits for appears and nothing else is open.
 
 Spawn tiers (the default per role; escalate one tier when a role must
 overrule its inputs, never silently downgrade):
