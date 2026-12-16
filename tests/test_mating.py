@@ -92,6 +92,12 @@ def test_family_table_matches_and_skips():
         "aiee:CONN-SMD_SH-SM08B-GHS-TB")["family"] == "wire_to_board_side"
     assert matinglib.family_of("x:FPC-SMD_24P-P0.50")["family"] == "fpc_ffc"
     assert matinglib.family_of("aiee:HDR-TH_4P-P2.54-V-M")["entry"] == "vertical"
+    # top-entry wire headers whose names carry no "vertical" word
+    for name in ("lib:CONN-TH_47053-1000",
+                 "lib:CONN-TH_3P-P2.50_A2501WV2-3P"):
+        fam = matinglib.family_of(name)
+        assert (fam["family"], fam["entry"]) == ("wire_to_board_top", "vertical")
+    assert matinglib.family_of("lib:CONN-TH_147053-1000") is None
     # the DO-214AC diode package is called SMA too - not a connector
     assert matinglib.family_of("aiee:SMA_L4.3-W2.6-LS5.2-RD") is None
     assert matinglib.family_of("aiee:CONN-TH_P5.08_KF128-5.08-2P") is None
