@@ -23,16 +23,17 @@ with the repo venv python. Keep output ASCII.
 - `parts/<LCSC>.json` - datasheet-derived pin notes and abs-max values;
   every bound cites its source here or in the datasheet.
 
-## Scope and budget (P4)
-At P4 START the orchestrator spawns one of you per regulator, amplifier or
-analog-input part, with a `SCOPE: U1` (or `SCOPE: U3 R7 R8`) line, in
+## Scope and budget (P3/P4)
+When the part-sourcer returns (P3) the orchestrator spawns one of you per
+regulator, amplifier or analog-input part in `parts/parts.json`, with a `SCOPE: U1` (or `SCOPE: U3 R7 R8`) line, in
 parallel with the schematic drafting, the others and later the
 schematic-reviewer. With a SCOPE:
 - Early start: read the datasheet figures and draft your benches from
   `design/calcs.yaml` (+ `calcs.d/`) and `parts/*.json` while the
   schematic is drawn. Then wait for `kicad/<top>.net` and
-  `reports/sim_blocks.json` (check every 20 s, up to 15 min; past that,
-  say so in OPEN and stop), take every value from the netlist, run, and
+  `reports/sim_blocks.json` (check every 20 s, up to 30 min; past that,
+  say so in OPEN and stop; `parts/<lcsc>.json` may land while you
+  draft, the datasheet PDF is already in `parts/datasheets/`), take every value from the netlist, run, and
   calibrate. Never edit the schematic or its generator.
 - Bench only the scoped part(s): name them in `* covers:`, prefix your
   files `kicad/sims/<scope ref, lowercase>_*.cir`, and touch no other

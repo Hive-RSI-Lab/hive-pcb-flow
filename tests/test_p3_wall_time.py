@@ -75,3 +75,18 @@ def test_playbook_waits_in_short_steps():
     assert "No tool call that blocks past 30 s in total" in text
     for way in ("`until`", "`tail -f`", "`inotifywait`", "bare `wait`"):
         assert way in text
+
+
+def test_sim_analyst_spawns_at_part_sourcer_return():
+    """D6k: the analyst starts in P3, not at P4 START (d6fj: it was the critical path)."""
+    play = _flat("docs/playbook.md")
+    assert "the librarian in the same message, plus one `sim-analyst` per regulator" in play
+    recipe = _flat("reference/recipes/full-run.md")
+    assert "spawns `sim-analyst` when the `part-sourcer` returns" in recipe
+    assert "spawned when the part-sourcer returns" in _flat("reference/tasks.yaml")
+    assert "At P4 START, with `schematic-block`" not in recipe
+    assert "resumes its analyst with the new id" in recipe
+    agent = _flat("agents/sim-analyst.md")
+    assert "## Scope and budget (P3/P4)" in agent
+    assert "When the part-sourcer returns (P3)" in agent
+    assert "up to 30 min" in agent and "up to 15 min" not in agent
