@@ -1552,6 +1552,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     currents = {e.get("net"): float(e["current_a"])
                 for e in (constraints or {}).get("power") or []
                 if e.get("current_a") is not None}
+    part_loads = declared_loads(constraints)
 
     out: list[dict] = []
     unknown_net_pins = 0
@@ -1985,7 +1986,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     before_fuses = dict(checked_by_ref)
     fuse_facts = fuse_findings(board, bom_by_lcsc, volts, vsrc, currents,
                                amb, emit, checked_by_ref, unrated_passives,
-                               exts)
+                               exts, part_loads)
     fuse_tier = {f["ref"]: ("datasheet" if f.get("rated_v_from") and
                             f["rated_a"] is None else "distributor")
                  for f in fuse_facts}
@@ -3210,13 +3211,31 @@ def _ext_fuse_vmax(ext: dict | None) -> tuple[float, str] | None:
     return best
 
 
+def declared_loads(constraints: dict | None) -> dict[tuple[str, str], float]:
+    """(net, ref) -> the per-part current constraints power[].loads declares
+    (check_current.py's field). 0 marks a sense tap there, so it says nothing
+    about what a fuse carries and is left out."""
+    out: dict[tuple[str, str], float] = {}
+    for e in (constraints or {}).get("power") or []:
+        loads = e.get("loads")
+        for ref, a in (loads.items() if isinstance(loads, dict) else ()):
+            if isinstance(a, (int, float)) and not isinstance(a, bool) \
+                    and a > 0:
+                key = (e.get("net"), ref)
+                out[key] = max(out.get(key, 0.0), float(a))
+    return out
+
+
 def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                   vsrc: dict, currents: dict, amb: dict, emit,
                   checked: dict, unrated_passives: list[str],
-                  exts: dict | None = None) -> list[dict]:
+                  exts: dict | None = None,
+                  part_loads: dict | None = None) -> list[dict]:
     """Fuses and PPTCs (F*, or a parts.json hold-current attribute) at the
-    board's ambient (R-RAT-3, R-RAT-4). The current is the larger
-    constraints power[].current_a of its two nets; its voltage is the
+    board's ambient (R-RAT-3, R-RAT-4). The current is the larger of its two
+    nets' figures: the fuse's own power[].loads entry on that net when there
+    is one (a branch fuse off a shared rail carries its branch, not the
+    rail), else the net's current_a. Its voltage is the
     larger rail it sits on, against ground: a fuse that opens must hold off
     the circuit's voltage, not the millivolts across it while it conducts.
       fuse: I_op over 0.75 x k_T x I_rated warns (it ages open), over
@@ -3242,13 +3261,22 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
         if vrated is None and (row := _ext_fuse_vmax((exts or {}).get(
                 b["lcsc"]))):
             vrated, vfrom = row[0], "datasheet"
-        iop = max((currents[n] for n in nets if n in currents), default=None)
+        own = {n: (part_loads or {})[(n, ref)] for n in nets
+               if (n, ref) in (part_loads or {})}
+        carried = {n: own.get(n, currents.get(n)) for n in nets
+                   if n in own or n in currents}
+        iop = max(carried.values(), default=None)
+        ifrom = " and ".join(f"{n} (constraints power[]"
+                             f"{'.loads' if n in own else ''})"
+                             for n in carried)
         vs = [abs(volts[n]) for n in nets if n in volts]
         vop = max(vs) if vs else None
         fact = {"ref": ref, "kind": kind, "rated_a": irated,
                 "rated_v": vrated, "op_a": iop, "op_v": vop, "ambient_c": t}
         if vfrom == "datasheet":
             fact["rated_v_from"] = "datasheet"
+        if own:
+            fact["op_a_from_loads"] = own
         out.append(fact)
         if irated is None and vrated is None:
             unrated_passives.append(ref)
@@ -3273,8 +3301,7 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                        f"{_fmt(hold)} A at {_fmt(t)} C ({amb['src']}; x"
                        f"{k:.2f}, typical Bourns/Littelfuse derating - the "
                        f"part's own table wins), against {_fmt(iop)} A on "
-                       f"{'/'.join(n for n in nets if n in currents)} "
-                       "(constraints power[])")
+                       f"{ifrom}")
                 if iop > hold + EPS:
                     emit("rating_over_current", "error", ref, net,
                          why + ": it trips in normal running", limit_a=hold,
@@ -3291,8 +3318,7 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                 why = (f"{ref} (fuse) is rated {_fmt(irated)} A, "
                        f"{_fmt(cap)} A at {_fmt(t)} C ({amb['src']}; k_T "
                        f"{k:.2f}), against {_fmt(iop)} A on "
-                       f"{'/'.join(n for n in nets if n in currents)} "
-                       "(constraints power[])")
+                       f"{ifrom}")
                 if iop > cap + EPS:
                     emit("rating_over_current", "error", ref, net,
                          why + ": over its rerated current", limit_a=cap,

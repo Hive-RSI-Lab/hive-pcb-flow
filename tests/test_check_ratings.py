@@ -680,6 +680,40 @@ def test_pptc_hold_current_at_ambient_and_vmax(tmp_path):
     assert [v["severity"] for v in w] == ["warning"]
 
 
+def test_a_branch_fuse_is_judged_at_its_own_declared_load(tmp_path):
+    # a 0.75 A PPTC feeds a 0.5 A heater off a 2.5 A
+    # VBUS. Judged at the whole rail it "trips in normal running".
+    bom = [{**PPTC_BOM[0], "attributes": [
+        {"name": "Current - Hold (Ih)", "value": "750mA"},
+        {"name": "Voltage - Max", "value": "16V"}]}]
+    ws = _ws(tmp_path, [("F1", "C70069", {"1": "VBUS", "2": "HEAT_P"})], {},
+             bom)
+
+    def oc(sub, vbus, heat=None):
+        (tmp_path / sub).mkdir()
+        power = [{"net": "VBUS", "current_a": 2.5, **vbus}]
+        if heat:
+            power.append({"net": "HEAT_P", **heat})
+        p = _run(ws, _cons(tmp_path / sub, ambient_c=40, power=power))
+        return p["fuses"][0], [(v["severity"], v["current_a"])
+                               for v in p["violations"]
+                               if v["kind"] == "rating_over_current"]
+    assert oc("a", {})[1] == [("error", 2.5)]
+    fact, found = oc("b", {"loads": {"F1": 0.5, "U1": 1.2}})
+    assert found == [] and fact["op_a"] == 0.5
+    assert fact["op_a_from_loads"] == {"VBUS": 0.5}
+    # a load over the hold still fails, at its own figure
+    assert oc("c", {"loads": {"F1": 0.7}})[1] == [("error", 0.7)]
+    # the other net's budget still counts until it names the fuse too
+    assert oc("d", {"loads": {"F1": 0.5}}, {"current_a": 1.5})[1] == \
+        [("error", 1.5)]
+    assert oc("e", {"loads": {"F1": 0.5}},
+              {"current_a": 1.5, "loads": {"F1": 0.5}})[1] == []
+    # another part's load, or 0 (a sense tap), says nothing about the fuse
+    assert oc("f", {"loads": {"U1": 0.5}})[1] == [("error", 2.5)]
+    assert oc("g", {"loads": {"F1": 0}})[1] == [("error", 2.5)]
+
+
 def test_fuse_runs_at_75_percent_of_its_rerated_current(tmp_path):
     # Littelfuse 881 at 70 C: k 0.90. 1.5 A on a 2 A fuse is over
     # 0.75 x 0.9 x 2 = 1.35 A (warning); 2.5 A holds; 1.9 A on 2 A at 70 C
