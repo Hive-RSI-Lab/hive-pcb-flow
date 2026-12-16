@@ -1966,12 +1966,23 @@ def _route_single_item(ctx: dict, kind: str, nets: list[str],
     ncl = net_clearances or ctx.get("net_clearances")
     out = _next_out(ctx, kind)
     sink: list[str] = []
-    summary = run_krt(ctx["krt"], "route.py", staged, out,
-                      ["--nets", *nets] + extra,
-                      ctx["floors"], ctx["fab_file"], ctx["grid_step"],
-                      ctx["timeout_s"],
-                      net_clearances=ncl,
-                      stdout_sink=sink, layer_widths=layer_widths)
+    try:
+        summary = run_krt(ctx["krt"], "route.py", staged, out,
+                          ["--nets", *nets] + extra,
+                          ctx["floors"], ctx["fab_file"], ctx["grid_step"],
+                          ctx["timeout_s"],
+                          net_clearances=ncl,
+                          stdout_sink=sink, layer_widths=layer_widths)
+    except KrtTimeout as exc:
+        # One slow power/rf batch must not throw away the pairs already
+        # routed on the staged board (optics-lite: a 98-min run lost all 26
+        # pairs to a 600 s power timeout). The staged board is untouched.
+        return [], [violation(
+            SCRIPT, "error", None, None, net, [],
+            f"critical {kind} net {net} not routed: {exc}; raise "
+            "--timeout-s or route it with --only " + kind,
+            SCRIPT, kind="critical_route_failed", reason="krt-timeout")
+            for net in nets]
     os.replace(out, staged)  # keep partial successes; failures become violations
     stdout = sink[0] if sink else ""
     share = coverage_static_share(stdout)

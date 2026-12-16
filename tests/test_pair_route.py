@@ -475,3 +475,22 @@ def test_pair_without_matched_terminals_is_reported_not_raised(tmp_path,
     assert fact is None and v["kind"] == "critical_no_terminals"
     assert set(v["starved"]) == {"/A_P", "/A_N"}
     assert staged.read_text() == before
+
+
+def test_single_item_timeout_is_reported_not_raised(tmp_path, monkeypatch):
+    # a power batch that outlives --timeout-s used to raise out of run() and
+    # throw away every pair already routed on the staged board
+    staged = _pcb(tmp_path, _fp("R1", 10, 10, _pad("1", 0, 0, "+3V3", 0.4,
+                                                    "rect")), "staged")
+    before = staged.read_text()
+
+    def timed_out(*a, **k):
+        raise rc.KrtTimeout("KRT route.py timed out after 10s")
+    monkeypatch.setattr(rc, "run_krt", timed_out)
+    ctx = {"staged": staged, "work": tmp_path, "krt": tmp_path,
+           "floors": dict(rc.KICAD_DEFAULTS), "fab_file": tmp_path / "f",
+           "grid_step": 0.05, "timeout_s": 10}
+    facts, vs = rc._route_single_item(ctx, "power", ["+3V3"], [], {})
+    assert facts == []
+    assert [v["reason"] for v in vs] == ["krt-timeout"]
+    assert staged.read_text() == before
