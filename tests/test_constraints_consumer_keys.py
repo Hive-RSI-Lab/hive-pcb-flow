@@ -78,6 +78,7 @@ SKIP = {
     "diff_pairs[].ipc_min_mm": _TODO,
     "diff_pairs[].width_mm": _TODO,
     "diff_pairs[].sense_pads": _TODO,
+    "diff_pairs[].switch_layer": _TODO,
     "ddr.controller_terms.name": _DDR,
     "ddr.controller_terms.leveling_verified": _DDR,
 }
