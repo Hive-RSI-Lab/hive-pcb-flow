@@ -117,30 +117,27 @@ def test_category_browse_fetches_pages_after_the_first_together(fake_jlc, monkey
     """P3 wall time: page 1 gives the total, pages 2..N go out on a pool, and
     the rows still come back in page order with the same truncation."""
     import threading
-    import time
 
-    seen_threads: set[int] = set()
+    together = threading.Barrier(2, timeout=5)  # passes only if pages 2 and 3 overlap
     inner = httpx.post
 
-    def slow_post(url, json=None, **kw):
-        seen_threads.add(threading.get_ident())
+    def post(url, json=None, **kw):
         if json["currentPage"] > 1:
-            time.sleep(0.2)
+            together.wait()
         return inner(url, json=json, **kw)
 
-    monkeypatch.setattr(httpx, "post", slow_post)
+    monkeypatch.setattr(httpx, "post", post)
     src = [{"category": "USB Connectors"}]
-    t0 = time.monotonic()
     parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
                                          in_stock=True, part_type=None, max_rows=100)
-    assert time.monotonic() - t0 < 0.35  # pages 2 and 3 overlapped, not 0.4 s in a row
     assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4", "C5"]
     assert summary == [{"category": "USB Connectors", "total": 5, "fetched": 5,
                         "truncated": False}]
-    assert len(seen_threads) > 1
     assert sorted(c["currentPage"] for c in fake_jlc) == [1, 2, 3]
 
     fake_jlc.clear()
+    together.reset()
+    monkeypatch.setattr(httpx, "post", inner)
     parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
                                          in_stock=True, part_type=None, max_rows=3)
     assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4"]  # whole pages, as before
