@@ -139,15 +139,15 @@ def test_a_drawing_with_names_on_wires_is_drawn_again_without_name_room(tmp_path
     seen = []
     once = sl._redraw_once
 
-    def fake(sheet, base, fronts):
-        text, rep, b = once(sheet, base, fronts)
+    def fake(sheet, base, fronts, *more):
+        text, rep, b = once(sheet, base, fronts, *more)
         seen.append(fronts)
         return text + ("" if fronts else "\n"), {**rep, "name_hits": 3 if fronts else 1}, b
 
     monkeypatch.setattr(sl, "_redraw_once", fake)
     text, rep, _b = sl.redraw(sl.Sheet(path))
     assert seen == [True, False] and rep["name_hits"] == 1 and text.endswith("\n")
-    monkeypatch.setattr(sl, "_redraw_once", lambda s, b, f: ("x", {"name_hits": 0}, b))
+    monkeypatch.setattr(sl, "_redraw_once", lambda s, b, f, *more: ("x", {"name_hits": 0}, b))
     assert sl.redraw(sl.Sheet(path))[0] == "x"
     _t, rep, _b = once(sl.Sheet(path), 9000, True)
     assert rep["name_hits"] >= 0
@@ -2275,3 +2275,27 @@ def test_a_jogged_run_drags_its_right_angle_arms_and_stubs_the_rest():
     assert 13.81 not in by and 15.08 not in by and 11.27 in by, sorted(by)
     # a run that isn't one wire is left alone
     assert sl._jog_tries(text, (10.0, 10.0, 10.0, 40.0), "t") == []
+
+
+def test_a_value_nearer_another_part_than_its_own_strays():
+    """pd-trigger's R13 "4.7k" printed between R13 and D6 and read as D6's."""
+    from types import SimpleNamespace as NS
+    r13, d6 = NS(is_power=False), NS(is_power=False)
+    bodies = [((0.0, 0.0, 6.0, 2.0), r13), ((0.0, 5.0, 6.0, 8.0), d6)]
+    assert sl._strays([(1.0, 3.0, 4.0, 4.5)], r13, bodies)        # by D6's top
+    assert not sl._strays([(1.0, 2.4, 4.0, 3.4)], r13, bodies)    # under R13
+    gnd = NS(is_power=True)
+    assert not sl._strays([(1.0, 3.0, 4.0, 4.5)], gnd, bodies)    # mark_wire's to judge
+
+
+def test_a_named_net_that_would_cross_is_left_to_its_labels_in_the_site_copy(monkeypatch):
+    # another net's wire runs the whole height between the two pins, so the
+    # only way across it crosses: with keep_cross 0 that way is not drawn
+    pins = [((0, 5), "A", "1"), ((10, 5), "B", "1")]
+    monkeypatch.setattr(sl, "_pin_groups", lambda dr, net: list(pins))
+    for keep, wired in ((None, True), (0, False)):
+        dr = sl.Drawing(None, 0)
+        dr.add_path(sl.Net(2), [(5, y) for y in range(-2, 13)])
+        missed = sl._route_net(dr, sl.Net(1), (-2, -2, 12, 12), 1000, 4, keep_cross=keep)
+        assert bool(dr.wires.get(1)) is wired
+        assert len(missed) == (0 if wired else 1)

@@ -184,3 +184,50 @@ def test_text_wire_counts_a_wire_through_the_space_of_a_phrase(tmp_path):
     path.write_text(_with(sheet, _WIRE.format(x=round(ws["500W"][2] + 3, 3))))
     m = schem_lint.measure(path, cli)
     assert m["text_wire"] == 0, m["examples"]
+
+
+def test_cuts_sees_a_run_across_the_way_only_inside_both():
+    way = ((10.0, 5.0), (4.0, 5.0))                 # arrow right, name left
+    assert schem_lint._cuts(way, (7.0, 0.0, 7.0, 10.0))       # a wire between them
+    assert not schem_lint._cuts(way, (12.0, 0.0, 12.0, 10.0))  # beyond the arrow
+    assert not schem_lint._cuts(way, (7.0, 6.0, 7.0, 10.0))    # ends short of the way
+    assert not schem_lint._cuts(way, (0.0, 5.0, 20.0, 5.0))    # along it, not across
+
+
+def test_mark_wire_counts_another_nets_wire_between_a_mark_and_its_name():
+    """pd-trigger's J1 GND printed left of the CC1 wire with its arrow right
+    of it: no word touched a line, but the name read as CC1's."""
+    from types import SimpleNamespace as NS
+    gnd, cc1 = object(), object()
+    mark = NS(is_power=True, is_flag=False, value="GND", ref="#PWR1",
+              body_box=lambda: (9.0, 4.0, 11.0, 6.0))
+    sheet = NS(syms=[mark], sym_net={id(mark): gnd}, seg_net=[cc1])
+    name_far = [(4.0, 4.5, 6.0, 5.5, "GND")]      # left of the wire at x=7
+    name_near = [(12.0, 4.5, 15.0, 5.5, "GND")]   # right, on the arrow's side
+    wire = [(7.0, 0.0, 7.0, 10.0)]
+    assert len(schem_lint.mark_wire(sheet, name_far, wire)) == 1
+    assert schem_lint.mark_wire(sheet, name_near, wire) == []
+
+
+def _tee(tmp_path, *more):
+    """An upright wire with a level one ending on its middle, plus MORE."""
+    path = tmp_path / "tee.kicad_sch"
+    stroke = '(stroke (width 0) (type default))'
+    forms = [f'(wire (pts (xy 50.8 40.64) (xy 50.8 60.96)) {stroke} (uuid "t1"))',
+             f'(wire (pts (xy 50.8 50.8) (xy 63.5 50.8)) {stroke} (uuid "t2"))', *more]
+    path.write_text('(kicad_sch (version 20250114) (generator "eeschema") (uuid "t0") (paper "A4")\n'
+                    '(lib_symbols)\n' + "\n".join(forms)
+                    + '\n(sheet_instances (path "/" (page "1"))))\n')
+    sheet = sl.Sheet(path)
+    return schem_lint.wire_touch(sheet, schem_lint._segs(sheet))
+
+
+def test_wire_touch_counts_an_end_on_a_wire_with_no_dot(tmp_path):
+    # pd-trigger's J1 GND wire ended on the middle of VBUS: no netlist check
+    # saw it and wire_cross counts only wires that pass right through
+    assert [t[0] for t in _tee(tmp_path)] == [(50.8, 50.8)]
+
+
+def test_wire_touch_passes_a_real_tee(tmp_path):
+    dot = '(junction (at 50.8 50.8) (diameter 0) (color 0 0 0 0) (uuid "t3"))'
+    assert _tee(tmp_path, dot) == []

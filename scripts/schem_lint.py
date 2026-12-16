@@ -19,6 +19,8 @@ what the layout code thinks it placed. Counts per sheet:
               (dual parts and box symbols are not judged)
   mark_wire   a power symbol, or its name, on another net's wire
   gap_wires   two nets' wires in one line, end to end with a short empty gap
+  wire_touch  a wire's end or a pin on the middle of a wire, with no junction:
+              it reads as joined, and KiCad's netlist says it is not
 
 and for the whole project:
 
@@ -263,6 +265,28 @@ def wire_cross(segs: list[tuple]) -> list[tuple]:
             if h[0] + e < v[0] < h[2] - e and v[1] + e < h[1] < v[3] - e]
 
 
+def wire_touch(sheet: sl.Sheet, segs: list[tuple]) -> list[tuple]:
+    """Wire ends and pins that lie strictly inside a wire with no junction
+    there: (point, wire). KiCad joins nothing at such a point, so no netlist
+    check sees it, but it reads as a join, and adding the dot makes it one:
+    pd-trigger's GND mark at J1 stood on the middle of a VBUS wire."""
+    e = 1e-3
+
+    def key(p):
+        return (round(p[0], 2), round(p[1], 2))
+    dots = {key(sl.sr._nums(sl.sr._kid(j, "at"))) for j in sl.sr._kids(sheet.root, "junction")}
+    pts = {key(p) for w in sheet.wires for p in (w[0], w[-1])}
+    pts |= {key(s.pin_page(p)) for s in sheet.syms for p in s.visible_pins()}
+    bad = []
+    for x, y in sorted(pts - dots):
+        for s in segs:
+            if (abs(s[1] - s[3]) < e and abs(y - s[1]) < 0.01 and s[0] + 0.01 < x < s[2] - 0.01) or \
+               (abs(s[0] - s[2]) < e and abs(x - s[0]) < 0.01 and s[1] + 0.01 < y < s[3] - 0.01):
+                bad.append(((x, y), tuple(round(v, 2) for v in s)))
+                break
+    return bad
+
+
 SPACE_MM = 1.5           # mm: two words of one line nearer than this are one phrase
 
 
@@ -323,13 +347,38 @@ def mark_wire(sheet: sl.Sheet, ws: list[tuple], segs: list[tuple]) -> list[tuple
         if name is not None and math.hypot((name[0] + name[2]) / 2 - cx,
                                            (name[1] + name[3]) / 2 - cy) > NAME_REACH:
             name = None
+        # ... and the way from its body to its name, which another net's wire
+        # must not cut: pd-trigger's J1 GND printed left of the CC1 wire with
+        # its arrow right of it, and read as naming CC1
+        way = None if name is None else (
+            (cx, cy), ((name[0] + name[2]) / 2, (name[1] + name[3]) / 2))
         for k, g in enumerate(segs):
             if nets[k] is own:
                 continue
-            if _near(body, g, MARK_PAD) or (name is not None and _near(name[:4], g, TOUCH_WIRE)):
+            if _near(body, g, MARK_PAD) or (name is not None and _near(name[:4], g, TOUCH_WIRE)) \
+                    or (way is not None and _cuts(way, g)):
                 bad.append((s.value, s.ref, tuple(round(v, 2) for v in g)))
                 break
     return bad
+
+
+def _cuts(way: tuple, g: tuple) -> bool:
+    """Does the straight way ((x0, y0), (x1, y1)) cross the level or upright
+    run G (x0, y0, x1, y1) strictly inside both?"""
+    (ax, ay), (bx, by) = way
+    if g[1] == g[3]:
+        y = g[1]
+        if (ay - y) * (by - y) >= 0 or ay == by:
+            return False
+        x = ax + (bx - ax) * (y - ay) / (by - ay)
+        return g[0] < x < g[2]
+    if g[0] == g[2]:
+        x = g[0]
+        if (ax - x) * (bx - x) >= 0 or ax == bx:
+            return False
+        y = ay + (by - ay) * (x - ax) / (bx - ax)
+        return g[1] < y < g[3]
+    return False
 
 
 def gap_wires(sheet: sl.Sheet, segs: list[tuple]) -> list[tuple]:
@@ -479,6 +528,7 @@ def measure(sch: Path, cli: str) -> dict:
     tw = text_wire(ws, segs, joins)
     cw = close_wires(segs)
     xw = wire_cross(segs)
+    xt = wire_touch(sheet, segs)
     nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
     mw = mark_wire(sheet, ws, segs)
     gw = gap_wires(sheet, segs)
@@ -487,10 +537,12 @@ def measure(sch: Path, cli: str) -> dict:
     ps = pair_split([sch])
     return {"words": len(ws), "text_text": len(tt), "text_touch": len(tc),
             "text_wire": len(tw), "text_part": len(tp),
-            "close_wires": len(cw), "wire_cross": len(xw), "not_upright": len(nu),
+            "close_wires": len(cw), "wire_cross": len(xw), "wire_touch": len(xt),
+            "not_upright": len(nu),
             "mark_wire": len(mw), "gap_wires": len(gw), "pair_split": len(ps),
             "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
-                         "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "not_upright": nu[:8],
+                         "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "wire_touch": xt[:6],
+                         "not_upright": nu[:8],
                          "mark_wire": mw[:8], "gap_wires": gw[:6]}}
 
 
@@ -499,7 +551,7 @@ def main(argv=None) -> int:
     ap.add_argument("--sch", required=True, type=Path)
     ap.add_argument("--out", type=Path)
     for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright",
-              "mark-wire", "gap-wires", "pair-split"):
+              "mark-wire", "gap-wires", "wire-touch", "pair-split"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -512,7 +564,7 @@ def main(argv=None) -> int:
             res["sheets"][f.name] = measure(f, cli)
         tot = {k: sum(s[k] for s in res["sheets"].values())
                for k in ("words", "text_text", "text_touch", "text_wire", "text_part", "close_wires",
-                         "not_upright", "mark_wire", "gap_wires")}
+                         "not_upright", "mark_wire", "gap_wires", "wire_touch")}
         ps = pair_split(sl.sheet_files(a.sch))
         tot["pair_split"] = len(ps)
         res["pair_split"] = ps
@@ -529,7 +581,8 @@ def main(argv=None) -> int:
                              ("text_wire", a.max_text_wire),
                              ("text_part", a.max_text_part), ("close_wires", a.max_close_wires),
                              ("not_upright", a.max_not_upright), ("mark_wire", a.max_mark_wire),
-                             ("gap_wires", a.max_gap_wires), ("pair_split", a.max_pair_split))
+                             ("gap_wires", a.max_gap_wires), ("wire_touch", a.max_wire_touch),
+                             ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]
     return 1 if over else 0
 

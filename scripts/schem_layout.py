@@ -1654,9 +1654,12 @@ def _pin_groups(dr: Drawing, net: Net) -> list[tuple]:
 
 
 def _route_net(dr: Drawing, net: Net, bound, max_cost: float, max_cross: int,
-               only: list | None = None) -> list:
+               only: list | None = None, keep_cross: int | None = None) -> list:
     """Wire what can be wired (of `only`, when given, the net's pins in one
-    island). Returns the pins left over as [(sym, pin)]."""
+    island). Returns the pins left over as [(sym, pin)].
+
+    `keep_cross`: a path found with more crossings than this is not drawn and
+    its pin is left over (to be labelled)."""
     pins = _pin_groups(dr, net)
     if only is not None:
         pins = [t for t in pins if (t[1], t[2]) in only]
@@ -1680,7 +1683,10 @@ def _route_net(dr: Drawing, net: Net, bound, max_cost: float, max_cross: int,
         if res is None:
             missed.append((s, p))
             continue
-        path, _cr = res
+        path, cr = res
+        if keep_cross is not None and cr > keep_cross:
+            missed.append((s, p))
+            continue
         dr.add_path(net, path)
         tree.update(path)
     return missed
@@ -2199,19 +2205,24 @@ def _between(c, a, b) -> bool:
 
 # ---------------------------------------------------------------------- redraw
 
-def redraw(sheet: Sheet, power_base: int = 9000) -> tuple[str, dict]:
+def redraw(sheet: Sheet, power_base: int = 9000, crossless: bool = False) -> tuple[str, dict]:
     """The sheet's new text and a report. Raises LayoutError to leave it alone.
+
+    `crossless` (the site's copy): a named net is never wired across another
+    net's wire, it is labelled instead; only a net with no name to label it
+    by may still cross. Over 57 boards the redraw's own wiring put 1 to 7
+    crossings on 42 sheets whose source drew none.
 
     Wires are first kept out of the room in front of each pin a name may need
     (`FRONT`). That can push a wire round to where a pin that ends up labelled
     after all puts its name on it, so when any name lands on another net's
     wire, the sheet is drawn again without that room and the drawing with fewer
     names on wires or on each other is kept."""
-    text, rep, base = _redraw_once(sheet, power_base, True)
+    text, rep, base = _redraw_once(sheet, power_base, True, crossless)
     if not rep["name_hits"] or not sheet.path.exists():
         return text, rep, base
     try:
-        alt = _redraw_once(Sheet(sheet.path), power_base, False)
+        alt = _redraw_once(Sheet(sheet.path), power_base, False, crossless)
     except LayoutError:
         return text, rep, base
     return alt if alt[1]["name_hits"] < rep["name_hits"] else (text, rep, base)
@@ -2256,7 +2267,8 @@ def _name_hits(dr: Drawing, sheet: Sheet) -> int:
     return hits
 
 
-def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict]:
+def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
+                 crossless: bool = False) -> tuple[str, dict]:
     used: set = set()
     dr = Drawing(sheet, power_base)
     parts = [s for s in sheet.syms if not s.is_power and not passive_like(s)
@@ -2476,7 +2488,8 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
         for g in islands:
             islands_to_route.append((n, g))
     for n, g in islands_to_route:
-        missed = _route_net(dr, n, bound, 160.0 / G + 60, 4, only=g)
+        missed = _route_net(dr, n, bound, 160.0 / G + 60, 4, only=g,
+                            keep_cross=0 if crossless else None)
         got = [sp for sp in g if sp not in missed]
         if len(got) >= 2:
             # the wired island is named once, off the pin with the most room
@@ -2497,7 +2510,9 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool) -> tuple[str, dict
         _drop_crossed_names(dr, n)
     for n, between in to_route:
         max_cost = (MAX_WIRE_MM if between else 160.0) / G + 60
-        missed = _route_net(dr, n, bound, max_cost, MAX_CROSSINGS if between else 4)
+        cap = MAX_CROSSINGS if between else 4
+        missed = _route_net(dr, n, bound, max_cost, cap,
+                            keep_cross=0 if crossless and n.names() else None)
         wired["wired"] += 1
         got = [(s, p) for s, p in n.pins if (s, p) not in missed]
         if missed and not n.names():
@@ -3199,6 +3214,7 @@ def _justify_sheet(path: Path, top: Path, before) -> int:
 WIRED_STEP = 0.635       # mm: a moved field steps a quarter pin pitch at a time
 WIRED_REACH = 5.08       # mm: and goes no further than two pitches from where it was
 WIRED_CLEAR = 0.25       # mm: clear room it keeps from other ink once moved
+WIRED_OWN = 0.5          # mm: a part's text this much nearer its own body than any other's
 WIRE_HALF = 0.13         # mm: half a wire's drawn width, as schem_lint pads it
 
 
@@ -3284,13 +3300,35 @@ def _wired_fixed(sheet: Sheet) -> tuple[list, list]:
     return lines, bodies
 
 
+def _box_gap(a, b) -> float:
+    """The clear distance between two boxes, 0 where they meet."""
+    return math.hypot(max(0.0, a[0] - b[2], b[0] - a[2]), max(0.0, a[1] - b[3], b[1] - a[3]))
+
+
+def _strays(boxes, sym, bodies) -> bool:
+    """A part's text that is not clearly nearer its own body than another
+    part's reads as the other's: pd-trigger's R13 value "4.7k" printed
+    between R13 and D6 and read as D6's. Power symbols' names are left to
+    mark_wire."""
+    if sym.is_power or not boxes:
+        return False
+    own = [bd for bd, s in bodies if s is sym]
+    if not own:
+        return False
+    near = min(_box_gap(b, bd) for b in boxes for bd in own)
+    other = min((_box_gap(b, bd) for b in boxes for bd, s in bodies
+                 if s is not sym and not s.is_power), default=math.inf)
+    return other < near + WIRED_OWN
+
+
 def _ink_meets(a, b, gap: float) -> bool:
     return min(a[2], b[2]) - max(a[0], b[0]) > -gap and min(a[3], b[3]) - max(a[1], b[1]) > -gap
 
 
 def _settle_wired_text(path: Path, top: Path, before) -> int:
     """On the site's copy of a sheet drawn by hand, step each part name, value
-    and power name that sits on other text, a wire, a pin or a part off it, to
+    and power name that sits on other text, a wire, a pin or a part (or
+    nearer another part than its own, `_strays`) off it, to
     the nearest spot within WIRED_REACH where its printed ink is clear. Only a
     field's `(at x y)` changes: no wire, label, pin or symbol moves, so no
     connection can. The ink is what kicad-cli prints, read back the way
@@ -3355,11 +3393,14 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
     steps = [d for d in steps if math.hypot(*d) <= WIRED_REACH + 1e-6]
     moves = []
     for fd in fields:
-        if not fd["words"] or not clash(fd["words"], fd):
+        if not fd["words"]:
+            continue
+        stray = _strays(fd["words"], fd["sym"], bodies)
+        if not stray and not clash(fd["words"], fd):
             continue
         for dx, dy in steps:
             moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
-            if clear(moved, fd):
+            if clear(moved, fd) and not _strays(moved, fd["sym"], bodies):
                 fd["words"] = moved
                 moves.append((fd, dx, dy))
                 break
@@ -5728,7 +5769,7 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                     if moved:
                         report["sheets"][name]["text_moved"] = moved
                 continue
-            text, rep, base = redraw(sheet, base)
+            text, rep, base = redraw(sheet, base, crossless=out_dir is not None)
             path.write_text(text, encoding="utf-8")
             _fit(path)
             diff = diff_netlists(before, netlist(top))
