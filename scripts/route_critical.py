@@ -906,7 +906,10 @@ def dru_net_floors(dru_path: Path | None, constraint: str) -> dict[str, float]:
     """Per-net minimums of one constraint type from a .kicad_dru
     (e.g. 'track_width' -> {net: floor_mm}). Missing file -> {}. A rule
     held to a footprint's courtyard (rules_gen's aiee_pwr_neck) is not the
-    net's floor: dru_neck_rules reads those (#924)."""
+    net's floor: dru_neck_rules reads those (#924). Nor is one held to a
+    part by memberOfFootprint (rules_gen's aiee_sw_away_*, a switch node's
+    keep-away from one sensitive part): read net-wide, its 15 mm left the
+    switch node no room to route at all."""
     text = _dru_text(dru_path)
     if text is None:
         return {}
@@ -915,6 +918,8 @@ def dru_net_floors(dru_path: Path | None, constraint: str) -> dict[str, float]:
         if rule["constraint"] != constraint:
             continue
         if _DRU_COURTYARD_RE.search(rule["condition"] or ""):
+            continue
+        if dru_condition_scoped(parse_dru_condition(rule["condition"])):
             continue
         if rule["layer"] and constraint == "track_width":
             continue
