@@ -1345,6 +1345,16 @@ def unmatched_stub_pads(bg: geom.BoardGeom, p: str, n: str
     return sorted(k for k, flags in groups.items() if not any(flags))
 
 
+def kept_terminal_pads(bg: geom.BoardGeom, net: str, stubs) -> list:
+    """Pads of `net` left after detaching `stubs` ((ref, net) groups and
+    (ref, net, pad) singles, as route_diff_item builds them)."""
+    groups = {(s[0], s[1]) for s in stubs if len(s) == 2}
+    singles = {(s[0], s[1], s[2]) for s in stubs if len(s) == 3}
+    return [q for q in bg.pads_of(net=net)
+            if (q.ref, net) not in groups
+            and (q.ref, net, q.number) not in singles]
+
+
 TERMINATION_REF = re.compile(r"^R\d")   # a resistor: a 2-pin connector is a terminal
 
 
@@ -1809,6 +1819,20 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
               if t not in stubs and t not in terms]
     stubs = sorted(stubs + terms)
     stubs += duplicate_row_pads(bg, p, n, skip={r for r, *_ in stubs})
+    starved = [net for net in (p, n)
+               if len(kept_terminal_pads(bg, net, stubs)) < 2]
+    if starved:
+        # No matched P/N terminal pair (each leg on its own 2-pin part, e.g.
+        # one edge SMA per leg): every pad would be detached, KRT finds no
+        # net and prints no JSON_SUMMARY, and the CheckError used to abort
+        # the whole run. Report the pair instead; route it as two
+        # single-ended constraints['rf'] nets.
+        return None, violation(
+            SCRIPT, "warning", None, None, p, [],
+            f"diff pair {p}/{n}: no matched P/N terminals, so detaching its "
+            f"stub pads leaves {starved} with under 2 pads to route; list "
+            f"each leg in constraints['rf'] instead", SCRIPT,
+            kind="critical_no_terminals", pair=[p, n], starved=starved)
     original_text = staged.read_text(encoding="utf-8")
     launch = None
     # a pair pinned to an outer layer keeps its outer-layer escape stubs

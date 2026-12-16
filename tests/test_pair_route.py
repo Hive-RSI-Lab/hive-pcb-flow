@@ -448,3 +448,30 @@ def test_escape_open_helpers():
     d = dists(p1, 1.0, 2.0, 3.0, 4.0)
     assert d[1] == 2.0 and d[3] == 4.0 and d[0] > 1e5 and d[2] > 1e5
     assert dists(p2, 1.0, 2.0, 3.0, 4.0) == (1.0, 2.0, 3.0, 4.0)
+
+
+def test_pair_without_matched_terminals_is_reported_not_raised(tmp_path,
+                                                                monkeypatch):
+    # one edge SMA per leg, each through its own 0 ohm: no part carries both
+    # halves, so every pad is a stub. Before the guard KRT got a pair with no
+    # pads left, printed no JSON_SUMMARY and the CheckError ended the run.
+    body = _fp("J5", 10, 10, _pad("1", 0, 0, "/A_P", 0.4, "rect"))
+    body += _fp("J6", 10, 20, _pad("1", 0, 0, "/A_N", 0.4, "rect"))
+    body += _fp("R3", 30, 10, _pad("1", 0, 0, "/X", 0.4, "rect")
+                + _pad("2", 1, 0, "/A_P", 0.4, "rect"))
+    body += _fp("R4", 30, 20, _pad("1", 0, 0, "/Y", 0.4, "rect")
+                + _pad("2", 1, 0, "/A_N", 0.4, "rect"))
+    staged = _pcb(tmp_path, body, "staged")
+    before = staged.read_text()
+
+    def no_krt(*a, **k):
+        raise AssertionError("KRT must not run for a starved pair")
+    monkeypatch.setattr(rc, "run_krt", no_krt)
+    ctx = {"staged": staged, "work": tmp_path, "krt": tmp_path,
+           "floors": dict(rc.KICAD_DEFAULTS), "fab_file": tmp_path / "f",
+           "grid_step": 0.05, "timeout_s": 10}
+    fact, v = rc.route_diff_item(ctx, {"p": "/A_P", "n": "/A_N",
+                                       "impedance_ohm": 100})
+    assert fact is None and v["kind"] == "critical_no_terminals"
+    assert set(v["starved"]) == {"/A_P", "/A_N"}
+    assert staged.read_text() == before
