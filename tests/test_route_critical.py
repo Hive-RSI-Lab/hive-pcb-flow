@@ -1676,3 +1676,38 @@ def test_sense_mark_names_agree_with_rules_gen():
     """rules_gen's sense-width rule finds route_critical's marks by name."""
     import rules_gen
     assert rc.SENSE_MARK == rules_gen.SENSE_MARK
+
+
+def test_normalize_power_widths_necks_at_a_courtyard_neck_pad(
+        tmp_path, monkeypatch):
+    """A power pad between fine-pitch neighbours (the coil-driver's USB-C
+    VBUS pin, 0.55 mm at 0.8 mm pitch, 1.45 mm floor): no floor-width widen
+    fits, so the segment was left at KRT's width and the whole net rolled
+    back (power_width_blocked), although the .kicad_dru's aiee_pwr_neck
+    holds the net to the pad's width in that courtyard. The segment is now
+    split: the neck from the pad, the floor past it. Planted fault: the same
+    board without the neck rule stays blocked."""
+    from test_route_finish import NECK_DRU, _board, _fine_pitch
+    seen = []
+    monkeypatch.setattr(rc.route_edit, "apply_ops",
+                        lambda path, ops: seen.extend(ops))
+    body = _fine_pitch("U1", 10, 15) + _seg(10, 15, 10, 20, "+3V3", "ab1")
+    specs = [{"net": "+3V3", "ipc_min_mm": 1.0}]
+    pcb = _board(tmp_path, body, dru=NECK_DRU)
+    r = rc.normalize_power_widths(pcb, specs, clearance=0.1)
+    assert r["blocked"] == [] and r["widened"] == 1
+    adds = [o for o in seen if o["op"] == "add_track"]
+    assert [o["width"] for o in adds] == [0.25, 1.0]
+    neck, full = adds
+    assert neck["start"] == [10.0, 15.0] and full["end"] == [10.0, 20.0]
+    assert neck["end"] == full["start"]
+    # the neck stops within check_current's pad exit, past the pad's edge
+    assert 15.4 < neck["end"][1] <= 15.4 + rc.check_current.PAD_EXIT_MAX_MM
+    assert r["necked"][0]["neck_mm"] == 0.25
+    # planted fault: no neck rule -> left narrow and reported, as before
+    seen.clear()
+    d = tmp_path / "noneck"
+    d.mkdir()
+    pcb0 = _board(d, body, dru=NECK_DRU.split('(rule "aiee_pwr_neck')[0])
+    r0 = rc.normalize_power_widths(pcb0, specs, clearance=0.1)
+    assert r0["necked"] == [] and len(r0["blocked"]) == 1 and seen == []
