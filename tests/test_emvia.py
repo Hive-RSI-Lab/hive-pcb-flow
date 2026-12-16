@@ -148,13 +148,13 @@ def test_the_floor_is_open_so_a_stub_is_not_shorted():
     assert min(csx.lines["z"]) < 0
 
 
-def test_a_stripline_feed_gets_posts_between_its_planes():
+def test_a_stripline_feed_gets_walls_between_its_planes():
     geo, ports = ev.synth(stub_spec())
     csx, _, _ = ev.build(geo, ports, 25e9, 0, fine=0.1)
     names = [a["Name"] for _, a, _, _ in csx.props]
-    assert "feed_posts1" in names       # In2 between In1 and In3
-    assert "feed_posts0" not in names   # F.Cu has nothing above
-    boxes = next(b for _, a, _, b in csx.props if a["Name"] == "feed_posts1")
+    assert "feed_walls1" in names       # In2 between In1 and In3
+    assert "feed_walls0" not in names   # F.Cu has nothing above
+    boxes = next(b for _, a, _, b in csx.props if a["Name"] == "feed_walls1")
     z = {round(b[1][2], 4) for b in boxes} | {round(b[2][2], 4) for b in boxes}
     assert z == {2.1, 2.7}
 
@@ -595,15 +595,32 @@ def test_run_to_tail_stops_when_the_next_pass_wont_fit(monkeypatch, tmp_path):
     assert 1 <= len(calls) <= 4 and all(t <= 300.0 for t in calls)
 
 
-def test_feed_posts_sit_exactly_on_mesh_lines():
-    """A zero-width wire even 1e-7 mm off a line is an "unused primitive" in
-    openEMS: the post silently isn't there."""
-    csx, _, _ = ev.build(*ev.synth(stub_spec()), 25e9, 0, fine=0.12)
-    posts = [b for _, attrs, _, boxes in csx.props if "feed_posts" in str(attrs) for b in boxes]
-    assert len(posts) > 2
-    for _, p1, p2 in posts:
-        assert p1[0] in csx.lines["x"] and p1[1] in csx.lines["y"]
+def test_feed_walls_sit_exactly_on_mesh_lines():
+    csx, where, _ = ev.build(*ev.synth(stub_spec()), 25e9, 0, fine=0.12)
+    walls = [b for _, attrs, _, boxes in csx.props if "feed_walls" in str(attrs) for b in boxes]
+    assert len(walls) == 2
+    for _, p1, p2 in walls:
+        assert p1[1] == p2[1] and p1[1] in csx.lines["y"]
+        assert p2[0] - p1[0] == pytest.approx(where["feed_len"])
         assert p1[2] in csx.lines["z"] and p2[2] in csx.lines["z"]
+
+
+@pytest.mark.parametrize("freq", [30e9, 100e9])
+def test_wall_cutoff_and_minimum_clearance(freq):
+    spec = stub_spec()
+    spec.stack["slabs"][1][2] = 6
+    spec.stack["slabs"][3][2] = 8  # outside the channel
+    csx, _, _ = ev.build(*ev.synth(spec), freq, fine=0.03)
+    walls = next(b for _, a, _, b in csx.props if a["Name"] == "feed_walls1")
+    left, right = sorted(b[1][1] for b in walls)
+    clearance = min(-left, right) - spec.w_out / 2
+    assert clearance >= 0.25 - 1e-6
+    if freq == 30e9:
+        cutoff = ev.C0 * 1e3 / (2 * (right - left) * math.sqrt(6))
+        assert cutoff >= 1.3 * freq * (1 - 1e-6)
+        assert cutoff < 1.35 * freq
+    else:
+        assert clearance == pytest.approx(0.25)
 
 
 def test_launch_coax_bore_is_round_with_no_air_in_its_corners():
