@@ -231,3 +231,51 @@ def test_wire_touch_counts_an_end_on_a_wire_with_no_dot(tmp_path):
 def test_wire_touch_passes_a_real_tee(tmp_path):
     dot = '(junction (at 50.8 50.8) (diameter 0) (color 0 0 0 0) (uuid "t3"))'
     assert _tee(tmp_path, dot) == []
+
+
+def _labelled(tmp_path, forms):
+    path = tmp_path / "twin.kicad_sch"
+    path.write_text('(kicad_sch (version 20250114) (generator "eeschema") (uuid "t0") (paper "A4")\n'
+                    '(lib_symbols)\n' + "\n".join(forms)
+                    + '\n(sheet_instances (path "/" (page "1"))))\n')
+    return sl.Sheet(path)
+
+
+def _wire(a, b, u):
+    return (f'(wire (pts (xy {a[0]} {a[1]}) (xy {b[0]} {b[1]})) '
+            f'(stroke (width 0) (type default)) (uuid "{u}"))')
+
+
+def _label(name, at, u):
+    return f'(label "{name}" (at {at[0]} {at[1]} 0) (effects (font (size 1.27 1.27))) (uuid "{u}"))'
+
+
+def test_a_name_said_twice_on_one_node_is_a_twin_and_the_stubs_label_stays(tmp_path):
+    # pd-trigger's site copy named the R14/R1 node VIND at its junction and
+    # again on a stub 2.54 mm below: a reader takes them for two nets
+    sheet = _labelled(tmp_path, [
+        _wire((62.23, 78.74), (62.23, 81.28), "w1"), _wire((62.23, 78.74), (67.31, 78.74), "w2"),
+        _label("VIND", (62.23, 81.28), "l1"), _label("VIND", (62.23, 78.74), "l2")])
+    assert sl.label_twins(sheet) == [("VIND", (62.23, 78.74), None)]
+
+
+def test_one_name_at_both_ends_of_a_long_wire_is_not_a_twin(tmp_path):
+    sheet = _labelled(tmp_path, [
+        _wire((25.4, 50.8), (101.6, 50.8), "w1"),
+        _label("AREF", (25.4, 50.8), "l1"), _label("AREF", (101.6, 50.8), "l2")])
+    assert sl.label_twins(sheet) == []
+
+
+def test_two_stubs_named_alike_give_up_one_stub_with_its_label(tmp_path):
+    sheet = _labelled(tmp_path, [
+        _wire((50.8, 50.8), (50.8, 45.72), "w1"), _wire((50.8, 50.8), (55.88, 50.8), "w2"),
+        _wire((55.88, 50.8), (60.96, 50.8), "w3"), _wire((55.88, 50.8), (55.88, 45.72), "w4"),
+        _label("LED_A", (50.8, 45.72), "l1"), _label("LED_A", (55.88, 45.72), "l2")])
+    (tw,) = sl.label_twins(sheet)
+    assert tw[0] == "LED_A" and tw[2] is not None and tw[1] in [tuple(p) for p in tw[2]]
+
+
+def test_drop_forms_takes_out_only_what_the_test_names():
+    text = '(kicad_sch\n\t(wire (pts (xy 1 2) (xy 3 4)))\n\t(junction (at 1 2))\n)\n'
+    out = sl._drop_forms(text, 1, len(text) - 2, lambda h, f: h == "junction")
+    assert "junction" not in out and "(wire" in out

@@ -21,6 +21,8 @@ what the layout code thinks it placed. Counts per sheet:
   gap_wires   two nets' wires in one line, end to end with a short empty gap
   wire_touch  a wire's end or a pin on the middle of a wire, with no junction:
               it reads as joined, and KiCad's netlist says it is not
+  label_twin  one local label name said twice on one wired node, within
+              TWIN_NEAR of each other: a reader takes the two for two nets
 
 and for the whole project:
 
@@ -529,6 +531,7 @@ def measure(sch: Path, cli: str) -> dict:
     cw = close_wires(segs)
     xw = wire_cross(segs)
     xt = wire_touch(sheet, segs)
+    lt = [(n, at) for n, at, _s in sl.label_twins(sheet)]
     nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
     mw = mark_wire(sheet, ws, segs)
     gw = gap_wires(sheet, segs)
@@ -538,10 +541,11 @@ def measure(sch: Path, cli: str) -> dict:
     return {"words": len(ws), "text_text": len(tt), "text_touch": len(tc),
             "text_wire": len(tw), "text_part": len(tp),
             "close_wires": len(cw), "wire_cross": len(xw), "wire_touch": len(xt),
-            "not_upright": len(nu),
+            "label_twin": len(lt), "not_upright": len(nu),
             "mark_wire": len(mw), "gap_wires": len(gw), "pair_split": len(ps),
             "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
                          "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "wire_touch": xt[:6],
+                         "label_twin": lt[:6],
                          "not_upright": nu[:8],
                          "mark_wire": mw[:8], "gap_wires": gw[:6]}}
 
@@ -551,7 +555,7 @@ def main(argv=None) -> int:
     ap.add_argument("--sch", required=True, type=Path)
     ap.add_argument("--out", type=Path)
     for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright",
-              "mark-wire", "gap-wires", "wire-touch", "pair-split"):
+              "mark-wire", "gap-wires", "wire-touch", "label-twin", "pair-split"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -564,7 +568,7 @@ def main(argv=None) -> int:
             res["sheets"][f.name] = measure(f, cli)
         tot = {k: sum(s[k] for s in res["sheets"].values())
                for k in ("words", "text_text", "text_touch", "text_wire", "text_part", "close_wires",
-                         "not_upright", "mark_wire", "gap_wires", "wire_touch")}
+                         "not_upright", "mark_wire", "gap_wires", "wire_touch", "label_twin")}
         ps = pair_split(sl.sheet_files(a.sch))
         tot["pair_split"] = len(ps)
         res["pair_split"] = ps
@@ -582,6 +586,7 @@ def main(argv=None) -> int:
                              ("text_part", a.max_text_part), ("close_wires", a.max_close_wires),
                              ("not_upright", a.max_not_upright), ("mark_wire", a.max_mark_wire),
                              ("gap_wires", a.max_gap_wires), ("wire_touch", a.max_wire_touch),
+                             ("label_twin", a.max_label_twin),
                              ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]
     return 1 if over else 0
