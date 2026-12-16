@@ -131,6 +131,97 @@ def run(*argv):
     return payload
 
 
+def with_parts(ws, rows):
+    """parts.json rows {ref: (mpn, {attribute: value})} in a workspace."""
+    (ws / "parts").mkdir()
+    (ws / "parts" / "parts.json").write_text(json.dumps({"parts": [
+        {"refdes": [r], "mpn": mpn, "attributes": [
+            {"name": k, "value": v} for k, v in att.items()]}
+        for r, (mpn, att) in rows.items()]}))
+    return ws
+
+
+# probe-drv's probe input: a GDT and a back-to-back TVS pair on one net.
+SURGE = {"E1": ("GDT 230V", "g"), "D8": ("SMBJ26A", "d"),
+         "D9": ("SMBJ58A", "d"), "R1": ("2k", "r"), "J1": ("SMA", "j")}
+SURGE_NETS = {
+    "/PROBE": [("E1", "1", "1"), ("D8", "1", "C"), ("J1", "1", "In")],
+    "/MID": [("D8", "2", "A"), ("D9", "1", "A")],
+    "GND": [("E1", "2", "2"), ("D9", "2", "K"), ("J1", "2", "Ext")]}
+SURGE_PARTS = {
+    "E1": ("2031-23T-SM-RPLF", {"Voltage - DC Spark Over (Nom)": "230V",
+                                "Impulse Breakdown Voltage(Vimp)": "650V"}),
+    "D8": ("SMBJ26A", {"Clamping Voltage": "42.1V",
+                       "Polarity": "Unidirectional"}),
+    "D9": ("SMBJ58A", {"Clamping Voltage": "93.6V",
+                       "Polarity": "Unidirectional"})}
+
+
+def test_gdt_beside_a_lower_tvs_never_fires(tmp_path):
+    ws = with_parts(workspace(tmp_path, SURGE, SURGE_NETS), SURGE_PARTS)
+    ans, _ = lib_answer("gdt_tvs_order", ws)
+    assert ans["verdict"] == "fail", ans
+    msgs = " ".join(f["msg"] for f in ans["findings"])
+    assert "D8 + D9 holds /PROBE under 46 V over GND" in msgs
+    assert "D8 + D9 holds GND under 97 V over /PROBE" in msgs
+    assert "E1 needs 185 V to spark" in msgs
+
+
+def test_gdt_with_impedance_before_the_tvs_passes(tmp_path):
+    nets = dict(SURGE_NETS)
+    nets["/PROBE"] = [("E1", "1", "1"), ("J1", "1", "In"), ("R1", "1", "1")]
+    nets["/IN"] = [("R1", "2", "2"), ("D8", "1", "C")]
+    ws = with_parts(workspace(tmp_path, SURGE, nets), SURGE_PARTS)
+    ans, _ = lib_answer("gdt_tvs_order", ws)
+    assert ans["verdict"] == "pass", ans
+    assert "no TVS straight across it" in ans["evidence"][0]
+    # the same resistor at 0 R coordinates nothing
+    comps = dict(SURGE, R1=("0R", "r"))
+    ws = with_parts(workspace(tmp_path, comps, nets, "c"), SURGE_PARTS)
+    assert lib_answer("gdt_tvs_order", ws)[0]["verdict"] == "fail"
+
+
+def test_gdt_with_no_cited_minimum_or_a_higher_tvs(tmp_path):
+    parts = dict(SURGE_PARTS, E1=("GDT-X", SURGE_PARTS["E1"][1]))
+    ws = with_parts(workspace(tmp_path, SURGE, SURGE_NETS), parts)
+    ans, _ = lib_answer("gdt_tvs_order", ws)
+    assert ans["verdict"] == "unknown"
+    assert "E1 (GDT-X): its minimum sparkover" in ans["unknowns"][0]
+    high = {"Clamping Voltage": "700V", "Polarity": "Bidirectional"}
+    parts = dict(SURGE_PARTS, D8=("P6KE440CA", high), D9=("P6KE440CA", high))
+    ws = with_parts(workspace(tmp_path, SURGE, SURGE_NETS, "c"), parts)
+    assert lib_answer("gdt_tvs_order", ws)[0]["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("isat, verdict", [
+    ("1A", "fail"), ("800mA", "fail"), ("1.5A", "unknown"), ("2A", "pass"),
+    (None, "unknown")])
+def test_inductor_saturation_against_the_current_limit(tmp_path, isat,
+                                                       verdict):
+    comps = {"U3": ("LM5164DDAR", "u"), "L2": ("100uH", "l"),
+             "L3": ("1uH", "l")}
+    nets = {"/SW": [("U3", "8", "SW"), ("L2", "1", "1")],
+            "+5V": [("L2", "2", "2"), ("L3", "1", "1")],
+            "/FILT": [("L3", "2", "2")], "GND": [("U3", "1", "GND")]}
+    att = {"Current - Saturation(Isat)": isat} if isat else {}
+    ws = with_parts(workspace(tmp_path, comps, nets), {"L2": ("IND", att)})
+    ans, board = lib_answer("inductor_saturation", ws)
+    assert ans["verdict"] == verdict, ans
+    mod = doubtlib.load_check(doubtlib.library()["inductor_saturation"])
+    assert mod.pairs(board) == [("U3", "L2", "/SW")]
+
+
+def test_converter_with_no_limit_row_is_an_open_question(tmp_path):
+    comps = {"U1": ("BUCKX", "u"), "L1": ("10uH", "l")}
+    nets = {"/LX": [("U1", "2", "LX"), ("L1", "1", "1")],
+            "+5V": [("L1", "2", "2")]}
+    ws = with_parts(workspace(tmp_path, comps, nets),
+                    {"L1": ("IND", {"Current - Saturation(Isat)": "3A"})})
+    ans, _ = lib_answer("inductor_saturation", ws)
+    assert ans["verdict"] == "unknown"
+    assert "U1 (BUCKX): its peak current limit" in ans["unknowns"][0]
+
+
 def test_ledger_ask_run_dispose_stale(tmp_path):
     ws = workspace(tmp_path, SWITCH, SWITCH_NETS)
     w = ["--workspace", str(ws)]

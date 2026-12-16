@@ -1,0 +1,19 @@
+# Peak switch current limits the inductor_saturation doubt check reads
+# (scripts/doubts/). One row per converter: `match` is a regex on the MPN
+# (parts.json) or the netlist value; `ilim_min` and `ilim_max` are the
+# high-side peak current limit's datasheet range in amps. Every row cites its
+# datasheet: document, revision, page. A converter with no row stays an open
+# question. Add the row from the datasheet; never from memory.
+parts:
+- match: '^LM5164'
+  ilim_min: 1.25
+  ilim_max: 1.75
+  source: >-
+    TI LM5164 SNVSAU4D (rev. Feb 2026) p.6: IPEAK1/IPEAK2 peak current limit
+    1.25/1.5/1.75 A
+- match: '^LMR16030'
+  ilim_min: 3.80
+  ilim_max: 5.70
+  source: >-
+    TI LMR16030 SNVSAH9A p.6: ILIMT high-side current limit
+    3.80/4.75/5.70 A
