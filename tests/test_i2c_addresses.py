@@ -106,12 +106,97 @@ def test_every_row_cites_its_datasheet():
     for row in doc["devices"]:
         assert row["verified"] is True and row["match"], row["mpn"]
         assert row["source"].strip()
+        if "pins" in row:   # several straps: base | codes by bit offset
+            assert set(row["codes"]) <= {"ground", "supply", "high",
+                                         "sda", "scl"}
+            top = row["base"] | sum(
+                max(row["codes"].values()) << row.get("bits", 1) * i
+                for i in range(len(row["pins"])))
+            assert 0x08 <= row["base"] and top <= 0x77, row["mpn"]
+            continue
         if "pin" not in row:   # a fixed address, read only under `when`
             assert 0x08 <= row["address"] <= 0x77 and row["when"]["pins"]
             continue
         assert set(row["addresses"]) <= {"ground", "supply", "high",
                                          "sda", "scl"}
         assert all(0x08 <= a <= 0x77 for a in row["addresses"].values())
+
+
+# ---------------------------------------- several strap pins per part
+
+def _multi(parts, straps):
+    """`parts` {ref: value} on one /SCL, /SDA; `straps` {ref: {pin: net}}.
+    Every part has its supply (VS, VCC or VDD) on +3V3 and GND on GND."""
+    comps = dict(parts)
+    nets = {"/SCL": [], "/SDA": [], "+3V3": [], "GND": []}
+    for ref, val in parts.items():
+        pwr = "VS" if val.startswith("INA") else \
+            "VCC" if val.startswith("TCA") else "VDD"
+        nets["/SCL"].append(_m(ref, "1", "SCL", "input"))
+        nets["/SDA"].append(_m(ref, "2", "SDA", "bidirectional"))
+        nets["+3V3"].append(_m(ref, "3", pwr, "power_in"))
+        nets["GND"].append(_m(ref, "4", "GND", "power_in"))
+        for i, (pin, net) in enumerate(straps[ref].items()):
+            nets.setdefault(net, []).append(_m(ref, str(10 + i), pin, "input"))
+    return comps, nets
+
+
+def test_ina226_straps_give_0x40_to_0x45_and_a_pca9555_sits_at_0x20(
+        monkeypatch):
+    parts = {"U1": "INA226", "U2": "INA226AIDGSR", "U3": "INA226",
+             "U4": "INA226", "U5": "INA226", "U6": "PCA9555PW,118"}
+    straps = {"U1": {"A1": "GND", "A0": "GND"},
+              "U2": {"A1": "GND", "A0": "+3V3"},
+              "U3": {"A1": "GND", "A0": "/SDA"},
+              "U4": {"A1": "+3V3", "A0": "GND"},
+              "U5": {"A1": "+3V3", "A0": "+3V3"},
+              "U6": {"A0": "GND", "A1": "GND", "A2": "GND"}}
+    seen = {}
+    real = netlist_audit._i2c_buses
+
+    def spy(*a):
+        seen.update(real(*a))
+        return seen
+    monkeypatch.setattr(netlist_audit, "_i2c_buses", spy)
+    hits, facts = _audit(*_multi(parts, straps))
+    assert hits == []
+    assert {d[1]: d[0] for d in seen["/SCL"]} == {
+        "U1": 0x40, "U2": 0x41, "U3": 0x42, "U4": 0x44, "U5": 0x45,
+        "U6": 0x20}
+    assert facts["i2c_devices_placed"] == 6 and facts["i2c_buses_checked"] == 1
+
+
+def test_two_ina226s_strapped_alike_collide():
+    parts = {"U1": "INA226", "U2": "INA226AIDGSR"}
+    straps = {"U1": {"A1": "GND", "A0": "/SCL"},
+              "U2": {"A1": "GND", "A0": "/SCL"}}
+    hits, _ = _audit(*_multi(parts, straps))
+    assert [(h["refs"], h["address"]) for h in hits] == [
+        (["U1", "U2"], "0x43")]
+    assert "A1 to ground, A0 to scl" in hits[0]["msg"]
+
+
+def test_tca9548a_all_low_is_0x70_and_collides_with_a_twin():
+    parts = {"U1": "TCA9548APWR", "U2": "TCA9548APWR"}
+    low = {"A2": "GND", "A1": "GND", "A0": "GND"}
+    hits, facts = _audit(*_multi(parts, {"U1": low, "U2": dict(low)}))
+    assert [h["address"] for h in hits] == ["0x70"]
+    assert facts["i2c_devices_placed"] == 2
+
+
+def test_a_floating_strap_leaves_a_multi_strap_part_out():
+    parts = {"U1": "INA226", "U2": "INA226"}
+    straps = {"U1": {"A1": "GND", "A0": "GND"},
+              "U2": {"A1": "GND", "A0": "/FLOAT"}}   # U9's GPIO: unreadable
+    comps, nets = _multi(parts, straps)
+    comps["U9"] = "STM32G0"
+    nets["/FLOAT"].append(_m("U9", "3", "PA1", "bidirectional"))
+    hits, facts = _audit(comps, nets)
+    assert hits == [] and facts["i2c_devices_placed"] == 1
+    # the same part with the strap removed altogether is left out too
+    comps, nets = _multi(parts, {"U1": {"A1": "GND", "A0": "GND"},
+                                 "U2": {"A1": "GND"}})
+    assert _audit(comps, nets)[1]["i2c_devices_placed"] == 1
 
 
 # ---------------------------------------- fixed address under a strap (#1105)

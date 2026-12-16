@@ -1603,7 +1603,8 @@ def _i2c_buses(nets: dict, comps: dict,
                comp_pins: dict[str, dict[str, str]], rails: dict,
                devices: list[dict]) -> dict[str, list[tuple]]:
     """{SCL net: [(address, ref, row, strap)]} for every device in
-    i2c_addresses.yaml whose strap reads plainly, and every fixed-address
+    i2c_addresses.yaml whose strap (every strap, for a row with `pins`)
+    reads plainly, and every fixed-address
     device (a row with `address` and no `pin`) whose SCL is plainly a bus
     (another part's pin on it, no tie or pull to ground: a hub's
     SCL/CFG_SEL0 pulled down is a config strap) and whose `when` strap,
@@ -1620,7 +1621,7 @@ def _i2c_buses(nets: dict, comps: dict,
                         if n.upper() in funcs), None)
             sda = next((funcs[n.upper()] for n in row.get("sda") or ["SDA"]
                         if n.upper() in funcs), None)
-            if "pin" not in row:
+            if "pin" not in row and "pins" not in row:
                 when = row.get("when") or {}
                 at = next((funcs[n.upper()] for n in when.get("pins") or ()
                            if n.upper() in funcs), None)
@@ -1633,32 +1634,68 @@ def _i2c_buses(nets: dict, comps: dict,
                     buses.setdefault(scl[1], []).append(
                         (int(row["address"]), ref, row, "fixed"))
                 continue
-            strap = funcs.get(row["pin"].upper())
-            if not scl or not strap:
+            if not scl:
                 continue
             sup = funcs.get((row.get("supply") or "").upper())
-            snet = strap[1]
+            if "pins" in row:
+                # several straps: base | each pin's code at its bit offset,
+                # MSB pin first; one unreadable strap leaves the part out
+                codes = row["codes"]
+                bits = int(row.get("bits") or 1)
+                names = [str(n) for n in row["pins"]]
+                adr = int(row["base"])
+                how = []
+                for i, name in enumerate(names):
+                    strap = funcs.get(name.upper())
+                    where = strap and _strap_where(
+                        strap, scl, sda, sup, codes, ref, nets, comps,
+                        comp_pins, rails)
+                    if where not in codes:
+                        break
+                    adr |= int(codes[where]) << bits * (len(names) - 1 - i)
+                    how.append(f"{name} to {where}")
+                else:
+                    buses.setdefault(scl[1], []).append(
+                        (adr, ref, row, ", ".join(how)))
+                continue
+            strap = funcs.get(row["pin"].upper())
+            if not strap:
+                continue
             adr = row["addresses"]
-            where = None
-            if snet == scl[1]:
-                where = "scl"
-            elif sda and snet == sda[1]:
-                where = "sda"
-            else:
-                st, _, _ = _net_states(snet, ref, strap[0], nets, comps,
-                                       comp_pins, rails, {})
-                if st & {"ground", "pulled_down"} and not st & {
-                        "rail", "pulled_up", "driven"}:
-                    where = "ground"
-                elif sup and snet == sup[1] and "supply" in adr:
-                    where = "supply"
-                elif st & {"rail", "pulled_up"} and not st & {
-                        "ground", "pulled_down", "driven"}:
-                    where = "high" if "high" in adr else "supply"
+            where = _strap_where(strap, scl, sda, sup, adr, ref, nets, comps,
+                                 comp_pins, rails)
             if where in adr:
                 buses.setdefault(scl[1], []).append(
                     (int(adr[where]), ref, row, where))
     return buses
+
+
+def _strap_where(strap: tuple[str, str], scl: tuple[str, str],
+                 sda: tuple[str, str] | None, sup: tuple[str, str] | None,
+                 codes: dict, ref: str, nets: dict, comps: dict,
+                 comp_pins: dict[str, dict[str, str]], rails: dict
+                 ) -> str | None:
+    """Where an address strap pin (pin, net) goes, as a key of CODES (a
+    row's `addresses` or `codes`): scl, sda, ground, supply (the net of the
+    part's own supply pin SUP) or high (any other rail or pull-up; a part
+    whose CODES have no `high` reads that as `supply`). None when the
+    strap can't be read: open, driven, or on a net it can't place."""
+    snet = strap[1]
+    if snet == scl[1]:
+        return "scl"
+    if sda and snet == sda[1]:
+        return "sda"
+    st, _, _ = _net_states(snet, ref, strap[0], nets, comps, comp_pins,
+                           rails, {})
+    if st & {"ground", "pulled_down"} and not st & {
+            "rail", "pulled_up", "driven"}:
+        return "ground"
+    if sup and snet == sup[1] and "supply" in codes:
+        return "supply"
+    if st & {"rail", "pulled_up"} and not st & {
+            "ground", "pulled_down", "driven"}:
+        return "high" if "high" in codes else "supply"
+    return None
 
 
 def _i2c_bus_line(scl: tuple[str, str], ref: str, nets: dict, comps: dict,
@@ -5993,6 +6030,7 @@ def audit(parsed: dict, constraints: dict,
                 continue
             who = ", ".join(f"{r} ({comps[r].get('value')}, "
                             + (f"{row['pin']} to {where})" if "pin" in row
+                               else f"{where})" if "pins" in row
                                else "fixed address)")
                             for _, r, row, where in same)
             vt((scl, adr) in i2c_ok, "error", "i2c_address_collision", scl,
