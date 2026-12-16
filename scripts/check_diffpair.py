@@ -57,7 +57,9 @@ an endpoint-snap-only graph turns sub-0.3 mm endpoint mismatches into a
 total-copper-length "skew"). The shortest path between two matched terminal
 PAD nodes ignores dead-end stubs; if the terminals cannot be connected at all
 the length falls back to total copper and a diffpair_open_trunk warning is
-emitted so the bogus skew is never silent.
+emitted so the bogus skew is never silent. With only one matched terminal (a
+connector whose far end fans out to unpaired pads) the warning says so
+instead of calling the trunk open: the copper may be whole.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      exit 0/1/2 per SPEC section 6.
@@ -628,13 +630,26 @@ def check_pair(bg: geom.BoardGeom, spec: dict):
         if ok:
             continue
         who = ", ".join(unreach) if unreach else "fewer than 2 matched pads"
+        if len(term) < 2:
+            # One matched end (a connector) whose far end fans out to pads
+            # with no partner in reach (a sense pair into two filter
+            # resistors): the copper may be whole; no trunk can be bounded.
+            msg = (f"diff pair {p}/{n}: {bad_net} has one matched terminal "
+                   f"({who}); its far-end pads have no {n if bad_net == p else p}"
+                   f" pad within term_pair_mm, so no trunk is bounded and its "
+                   f"length {length:.2f} mm is total copper length (not a "
+                   f"trunk skew). Check the copper is whole with drc's "
+                   f"unconnected count")
+        else:
+            msg = (f"diff pair {p}/{n}: {bad_net} trunk is open - cannot "
+                   f"connect terminal(s) {who}; its length {length:.2f} mm "
+                   f"is total copper length, so the reported skew is not a "
+                   f"trunk skew")
         violations.append(violation(
             SCRIPT, "warning", _rep_point(bg, bad_net), None, bad_net, [],
-            f"diff pair {p}/{n}: {bad_net} trunk is open - cannot connect "
-            f"terminal(s) {who}; its length {length:.2f} mm is total copper "
-            f"length, so the reported skew is not a trunk skew",
-            SCRIPT, **{**common, "kind": "diffpair_open_trunk",
-                       "fallback_length_mm": checklib.rnd(length)}))
+            msg, SCRIPT, **{**common, "kind": "diffpair_open_trunk",
+                            "fallback_length_mm": checklib.rnd(length),
+                            "matched_terminals": len(term)}))
 
     sense = is_sense(spec)
     measured = not zone_why and not (ties and not ways)
