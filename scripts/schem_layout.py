@@ -3790,14 +3790,29 @@ def _drop_label_twins(path: Path, top: Path, before) -> list[str]:
     (label_twins); a stub that only carried the dropped label goes with it,
     and a dot left joining fewer than three goes too. All at once, then the
     netlist and every schem_lint count are checked; if one moves the sheet
-    goes back. Returns the names dropped."""
+    goes back and each name is tried on its own (rf-plasma's match sheet
+    kept three names drawn twice under the all-at-once try alone). Returns
+    the names dropped."""
     import schem_lint as lint     # it imports this module: here, not at the top
 
-    sheet = Sheet(path)
-    twins = label_twins(sheet)
+    twins = label_twins(Sheet(path))
     if not twins:
         return []
     cli = _cli()
+    names = sorted({n for n, _at, _s in twins})
+    if _drop_twins_of(path, top, before, lint, cli, set(names)):
+        return names
+    if len(names) == 1:
+        return []
+    return [n for n in names if _drop_twins_of(path, top, before, lint, cli, {n})]
+
+
+def _drop_twins_of(path: Path, top: Path, before, lint, cli, keep: set) -> bool:
+    """_drop_label_twins' one try: drop the twins named in KEEP; the sheet
+    stays changed only if the netlist holds and no schem_lint count rises."""
+    twins = [t for t in label_twins(Sheet(path)) if t[0] in keep]
+    if not twins:
+        return False
     was_text = path.read_text(encoding="utf-8")
     was = lint.measure(path, cli)
     text = was_text
@@ -3833,8 +3848,7 @@ def _drop_label_twins(path: Path, top: Path, before) -> list[str]:
         ok = not any(now[k] > was[k] for k in now if isinstance(now[k], int))
     if not ok:
         path.write_text(was_text, encoding="utf-8")
-        return []
-    return sorted({n for n, _at, _s in twins})
+    return ok
 
 
 def _wire_label_loops(path: Path, top: Path, before,
@@ -3880,7 +3894,11 @@ def _wire_label_loops(path: Path, top: Path, before,
         if diff_netlists(before, netlist(top)):
             return False
         now = lint.measure(path, cli)
-        return not any(now[k] > was[k] for k in now if isinstance(now[k], int))
+        # a run that joins two labelled pieces leaves the name said twice on
+        # the one node (bms-4s's AFE_VC3: 12 runs refused for it); that is
+        # _drop_label_twins' to tidy, run on the result below
+        return not any(now[k] > was[k] for k in now
+                       if isinstance(now[k], int) and k != "label_twin")
 
     steps: list = []          # (text before, name index, name, (src, hit), words before)
     first = 0
@@ -3894,7 +3912,7 @@ def _wire_label_loops(path: Path, top: Path, before,
             was = lint.measure(path, cli)
             path.write_text(drawn, encoding="utf-8")
         if good():
-            return [s[2] for s in steps]
+            break
         # steps[:lo] pass, steps[:hi] don't
         lo, hi = 0, len(steps)
         while hi - lo > 1:
@@ -3909,7 +3927,9 @@ def _wire_label_loops(path: Path, top: Path, before,
         barred.add((bad[2], bad[3]))
         first, ws = bad[1], bad[4]
         del steps[hi - 1:]
-    # out of rounds: the sheet holds steps[:lo], which passed
+    # (out of rounds, the sheet holds steps[:lo], which passed)
+    if steps:
+        _drop_label_twins(path, top, before)
     return [s[2] for s in steps]
 
 
