@@ -596,6 +596,35 @@ def test_parse_dru_rules_names_a_floor_it_cannot_read(
     assert value in err
 
 
+def test_dru_net_floors_skip_part_scoped_keep_away(tmp_path):
+    """rules_gen's switch-node keep-away holds the node 15 mm from one part
+    (B.memberOfFootprint); read as the net's clearance floor it held the
+    node 15 mm from everything and KRT could not route it."""
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text("""(version 1)
+(rule "aiee_sw_away_power_BST_SW_U303"
+\t(constraint clearance (min 15mm))
+\t(condition "A.NetName == '/power/BST_SW' && B.memberOfFootprint('U303')")
+)
+(rule "aiee_sw_clear"
+\t(constraint clearance (min 0.3mm))
+\t(condition "A.NetName == '/power/BST_SW'")
+)
+(rule "part_or_net"
+\t(constraint clearance (min 2mm))
+\t(condition "A.NetName == 'HV' || B.memberOfFootprint('J1')")
+)
+""", encoding="utf-8")
+    assert rc.dru_net_floors(dru, "clearance") == {
+        "/power/BST_SW": pytest.approx(0.3), "HV": pytest.approx(2.0)}
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text(json.dumps({"net_settings": {
+        "classes": [{"name": "Default", "clearance": 0.15}]}}),
+        encoding="utf-8")
+    m = rc.build_net_clearances(pro, dru, {"/power/BST_SW", "GND"})
+    assert m.get("/power/BST_SW", 0.0) < 1.0
+
+
 def test_dru_net_floors_empty_when_kicad_drops_the_file(
         tmp_path, monkeypatch, capsys):
     """#1273: a net floor from a file KiCad drops is no floor at all."""
