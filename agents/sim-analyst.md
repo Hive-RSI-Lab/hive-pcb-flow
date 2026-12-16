@@ -24,7 +24,8 @@ with the repo venv python. Keep output ASCII.
   every bound cites its source here or in the datasheet.
 
 ## Scope and budget (P3/P4)
-Early start (P3): when your part's datasheet-extractor returns, the
+Early start (P3): when your part's datasheet-extractor returns (or its
+reused extraction passes `--validate`), the
 orchestrator spawns you with `SCOPE: <lcsc> (<block>)`, e.g.
 `SCOPE: C435835 (3V3 LDO)`. Refdes don't exist yet.
 - Read `parts/<lcsc>.json`, its datasheet in `parts/datasheets/` (never
@@ -32,9 +33,11 @@ orchestrator spawns you with `SCOPE: <lcsc> (<block>)`, e.g.
   `design/calcs.yaml` (+ `calcs.d/`). Draft at most 2 benches and their
   bounds in `log/sim-drafts/<lcsc>_*` (never `kicad/sims/` yet), then
   return with a `drafted: <lcsc> <files>` line. Do not wait or poll.
-- After export the orchestrator RESUMES you with `SCOPE: U1` (or
-  `SCOPE: U3 R7 R8`): copy the drafts to `kicad/sims/`, take every value
-  from the netlist, run, and calibrate.
+- After export the orchestrator RESUMES you (or, if you ended, briefs a
+  fresh analyst with your `drafted:` line) with `SCOPE: U1` (or
+  `SCOPE: U3 R7 R8`: every ref of that id): copy the drafts to
+  `kicad/sims/<ref>_*` with a `* covers:` line, take every value from the
+  netlist, run, and calibrate.
 Spawned at P4 START instead (no early start), with a SCOPE of refs: read
 the datasheet and draft from the calc ledger while the schematic is
 drawn, then wait for `kicad/<top>.net` and `reports/sim_blocks.json`

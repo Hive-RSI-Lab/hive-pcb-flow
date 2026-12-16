@@ -83,17 +83,18 @@ def test_sim_analyst_starts_early_and_is_resumed():
     play = _flat("docs/playbook.md")
     assert "a first-pass extractor's return for a regulator, amplifier or analog-input part also spawns that part's early `sim-analyst`" in play
     recipe = _flat("reference/recipes/full-run.md")
-    assert "the first-pass extractor's return for a regulator, amplifier or analog-input part spawns an early `sim-analyst`" in recipe
+    assert "first-pass extractor return (or reused extraction passing `--validate`) spawns an early `sim-analyst`" in recipe
     assert "`SCOPE: <lcsc> (<block>)`" in recipe and "`log/sim-drafts/`" in recipe
-    assert "RESUME each early analyst with `SCOPE: <refs>`" in recipe
-    assert "a CHANGED part: discard its drafts, new analyst" in recipe
-    assert "A part with none gets one at P4 START" in recipe
+    assert "RESUME each early analyst with `SCOPE: <every ref of that id>`" in recipe
+    assert "a CHANGED part: drafts discarded, fresh one now with refs" in recipe
+    assert "a part with none gets one at P4 START" in recipe
     assert "spawned early when that part's first-pass extractor returns" in _flat("reference/tasks.yaml")
     agent = _flat("agents/sim-analyst.md")
     assert "## Scope and budget (P3/P4)" in agent
     assert "never run `datasheet_extract.py --fetch`" in agent
     assert "(never `kicad/sims/` yet)" in agent
     assert "Do not wait or poll." in agent
-    assert "RESUMES you with `SCOPE: U1`" in agent
+    assert "RESUMES you (or, if you ended, briefs a fresh analyst with your `drafted:` line)" in agent
+    assert "`kicad/sims/<ref>_*` with a `* covers:` line" in agent
     # the P4-start fallback keeps its bounded wait
     assert "up to 15 min" in agent
