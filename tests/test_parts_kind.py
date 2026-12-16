@@ -111,3 +111,35 @@ def test_attr_max_reads_the_largest_quantity():
     p = partslib.normalize(partslib._jlc_item(ROWS[0]))
     assert partslib.attr_max(p, "Current Rating-Power") == 5.0
     assert partslib.attr_max(p, "Mounting Type") is None
+
+
+def test_category_browse_fetches_pages_after_the_first_together(fake_jlc, monkeypatch):
+    """P3 wall time: page 1 gives the total, pages 2..N go out on a pool, and
+    the rows still come back in page order with the same truncation."""
+    import threading
+
+    together = threading.Barrier(2, timeout=5)  # passes only if pages 2 and 3 overlap
+    inner = httpx.post
+
+    def post(url, json=None, **kw):
+        if json["currentPage"] > 1:
+            together.wait()
+        return inner(url, json=json, **kw)
+
+    monkeypatch.setattr(httpx, "post", post)
+    src = [{"category": "USB Connectors"}]
+    parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
+                                         in_stock=True, part_type=None, max_rows=100)
+    assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4", "C5"]
+    assert summary == [{"category": "USB Connectors", "total": 5, "fetched": 5,
+                        "truncated": False}]
+    assert sorted(c["currentPage"] for c in fake_jlc) == [1, 2, 3]
+
+    fake_jlc.clear()
+    together.reset()
+    monkeypatch.setattr(httpx, "post", inner)
+    parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
+                                         in_stock=True, part_type=None, max_rows=3)
+    assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4"]  # whole pages, as before
+    assert summary[0]["truncated"] and summary[0]["fetched"] == 4
+    assert sorted(c["currentPage"] for c in fake_jlc) == [1, 2]
