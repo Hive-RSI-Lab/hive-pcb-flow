@@ -730,3 +730,26 @@ def test_post_snaps_only_within_the_feed_margin(side, delta, expected):
     line = ev._post_line(ctx, "y", side, side)
     assert line == pytest.approx(side * (1 + expected))
     assert line in eb.mesh_axis(ctx.fixed["y"], [], -2, 2, 0.1, 0.3, ctx.pinned["y"])
+
+
+def test_stripline_voltage_rejects_plane_pair_and_keeps_signal(tmp_path):
+    spec = stub_spec()
+    spec.stack["slabs"][1][2] = 6
+    spec.stack["slabs"][2][2] = 3
+    csx, where, _ = ev.build(*ev.synth(spec), 25e9, fine=0.1)
+    outer, port = where["ports"]
+    assert "other_weight" not in outer
+    assert {port["ref"], port["other_ref"]} == {"In1.Cu", "In3.Cu"}
+    w = 2 / 3 if port["other_ref"] == "In1.Cu" else 1 / 3
+    assert port["other_weight"] == pytest.approx(w)
+    probes = {a["Name"]: a for _, a, _, _ in csx.props}
+    for j in range(3):
+        assert float(probes[f"p1u{j}"]["Weight"]) == -float(probes[f"p1v{j}"]["Weight"])
+    # DC contains only plane pickup. Both probes see the same 1 Hz signal.
+    for kind, dc, count in (("u", w, 3), ("v", w - 1, 3), ("i", 0, 2)):
+        for j in range(count):
+            (tmp_path / f"p1{kind}{j}").write_text("".join(
+                f"{i / 4} {dc + val}\n" for i, val in enumerate((2, 0, -2, 0))))
+    us, _ = eb.read_feed(tmp_path, 1, [0, 1], port)
+    for u in us:
+        assert u == pytest.approx([0, 1])
