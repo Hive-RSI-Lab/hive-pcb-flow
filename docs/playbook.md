@@ -523,6 +523,13 @@ librarian holds every research hand-off behind it (measured on a usbc_ldo
 run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
 `set-phase`) rides in the SAME message as the next spawns, never alone
 before them, one Bash call per phase's batch.
+Waiting on background agents: a return reaches you only when your current
+tool call ends, so a foreground `sleep 280` holds every return behind it
+(measured on a usbc_ldo run: five sleeps of 150-280 s ran 1-3 min past the
+returns they waited for, about 8 min of P3 idle). With background agents
+open and nothing else to do, wait in steps of `sleep 30` at most (an `ls`
+of the expected outputs may ride in the same call) and act on each return
+at the next step; never a fixed multi-minute sleep.
 
 Spawn tiers (the default per role; escalate one tier when a role must
 overrule its inputs, never silently downgrade):
