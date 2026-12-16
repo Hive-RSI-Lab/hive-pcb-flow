@@ -36,8 +36,10 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -47,6 +49,7 @@ import partslib  # noqa: E402
 
 KINDS_FILE = Path(__file__).resolve().parent.parent / "reference" / "part_kinds.yaml"
 _BROWSE_PAGE = 1000  # the endpoint serves up to 1000 rows a page
+_BROWSE_WORKERS = 4  # pages fetched at once after page 1
 
 _FILTER_KEYS = {"package", "type", "min_stock", "max_price", "brand", "contains"}
 
@@ -259,20 +262,33 @@ def browse(sources: list[dict], *, words: list[str], attrs: dict, mins: dict,
     for src in sources:
         server = {**(src.get("attrs") or {}), **attrs}
         smins = {**(src.get("min") or {}), **mins}
-        fetched, total, page = 0, 0, 1
-        while fetched < max_rows:
-            rows, total = partslib.category_search(
-                src["category"], attrs=server, in_stock=in_stock,
+        def page_rows(page: int, cat: str = src["category"], server=server
+                      ) -> tuple[list[dict], int]:
+            return partslib.category_search(
+                cat, attrs=server, in_stock=in_stock,
                 part_type=part_type, page=page, page_size=_BROWSE_PAGE)
+
+        fetched, total = 0, 0
+        pages: list[list[dict]] = []
+        if max_rows > 0:
+            first, total = page_rows(1)
+            pages.append(first)
+            # Page 1 gives the total; the rest go out together (a serial
+            # 8-page browse was ~40 s of a P3 part-sourcer's wall time).
+            last = min(math.ceil(total / _BROWSE_PAGE),
+                       math.ceil(max_rows / _BROWSE_PAGE))
+            if first and last > 1:
+                with ThreadPoolExecutor(max_workers=_BROWSE_WORKERS) as pool:
+                    pages += [r for r, _ in pool.map(page_rows, range(2, last + 1))]
+        for rows in pages:
+            if not rows:
+                break
             for row in rows:
                 p = partslib.normalize(row)
                 if p["lcsc"] not in seen and _source_match(p, src, smins, words):
                     seen.add(p["lcsc"])
                     parts.append(p)
             fetched += len(rows)
-            if not rows or fetched >= total:
-                break
-            page += 1
         summary.append({"category": src["category"], "total": total,
                         "fetched": fetched, "truncated": fetched < total})
     return parts, summary
