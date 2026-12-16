@@ -427,6 +427,17 @@ def _bga_refs(bg) -> list[str]:
     return [b.ref.replace("'", "") for b in bgalib.find_bgas(bg)]
 
 
+def _pair_pad_refs(bg, pairs: list[dict]) -> dict[str, list[str]]:
+    """Per diff pair base, the refs of the parts its two nets' pads sit on
+    (none without a board): the pair fans out to its pads there."""
+    if bg is None:
+        return {}
+    return {dp["base"]: sorted({pd.ref.replace("'", "")
+                                for net in (dp["p"], dp["n"])
+                                for pd in bg.pads_of(net=net) if pd.ref})
+            for dp in pairs}
+
+
 def class_via_diameter(cap: dict) -> float:
     """Netclass via pad: the fab's minimum pad, raised so the minimum drill
     keeps the minimum annular ring. The shipped vendor rows already agree
@@ -670,9 +681,20 @@ def _width_window(w: float, floor: float) -> str:
 
 def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None = None,
                     floor: float = 0.0, bga_refs: list[str] | None = None,
-                    gap_floor: tuple[float, float] = (0.0, 0.0)
+                    gap_floor: tuple[float, float] = (0.0, 0.0),
+                    pad_refs: dict[str, list[str]] | None = None
                     ) -> tuple[list[Rule], list[dict]]:
     """diff_pair_gap rule + computed width/gap per pair (impedance.py).
+
+    Outer layers: the solved gap is the rule's opt, its min 10 % under
+    (never under the outer clearance), as on the stripline layers: a min
+    of exactly the solved gap failed a router's grid rounding by 0.001 mm.
+    The courtyards of the parts the pair's own pads sit on (pad_refs, by
+    pair base) and of every ball grid are left out: the two tracks split
+    to reach their pads there, as every fan-out does, and the pair's
+    uncoupled-length budget is what bounds that split. Without the
+    exclusion route_critical's DRC rollback ripped a routed USB pair at
+    its two fan-outs (0.18 and 0.21 mm against 0.24).
 
     Inner layers: a stripline layer (stripline_layers: a pour above and
     below) gets its own solved width/gap as layer-scoped track_width and
@@ -697,9 +719,13 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
                                    width=floor)
         safe = re.sub(r"[^A-Za-z0-9]", "_", dp["base"]).strip("_")
         cond = f"A.NetName == '{dp['p']}' || A.NetName == '{dp['n']}'"
-        # gap floor: a differential gap smaller than this is a skew/coupling defect
-        rules.append(Rule(f"aiee_diff_gap_{safe}", "diff_pair_gap", round(gap, 4),
-                          condition=cond))
+        # gap floor: a differential gap smaller than this is a skew/coupling
+        # defect, outside the fan-outs at the pair's own pads
+        fan = sorted(set((pad_refs or {}).get(dp["base"], [])) | set(bga_refs or []))
+        rules.append(Rule(f"aiee_diff_gap_{safe}", "diff_pair_gap",
+                          condition=_neckdown(cond, fan),
+                          extra=f"(min {max(gap_floor[0], gap * 0.9):.4f}mm) "
+                                f"(opt {gap:.4f}mm)"))
         layers: dict[str, dict] = {}
         for lname, geo in strip.items():
             try:
@@ -1515,7 +1541,7 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
         gap_floor = ((fabfloors.outer_clearance(cap), float(cap["min_clearance_mm"]))
                      if "min_clearance_mm" in cap else (0.0, 0.0))
         dr, df = diff_pair_rules(pairs, stackup, constraints, floor, bga_refs,
-                                 gap_floor)
+                                 gap_floor, _pair_pad_refs(bg, pairs))
         zr, zf = impedance_rules(constraints, stackup, pairs, floor, bga_refs)
         hr, hf = voltage_rules(constraints, cap)
         kr, kf = package_rules(constraints)
