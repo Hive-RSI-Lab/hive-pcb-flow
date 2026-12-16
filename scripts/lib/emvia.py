@@ -542,7 +542,7 @@ def study(geo, ports, f_max: float, f_min=None, points: int = 201, *, fine=None,
         ctx = tempfile.TemporaryDirectory(prefix="hwde-emvia-") if not keep else None
         work = Path(keep) / f"port{e}" if keep else Path(ctx.name)
         rec = _run_to_tail(csx, where, work, timeout, threads)
-        reads[e] = [eb.read_feed(work, k, freqs) for k in range(2)]
+        reads[e] = [eb.read_feed(work, k, freqs, where["ports"][k]) for k in range(2)]
         info.append({"excite": e, **rec})
         if ctx:
             ctx.cleanup()
@@ -988,7 +988,7 @@ def launch_study(spec: LaunchSpec, f_max: float, f_min=None, points: int = 201, 
         ctx = tempfile.TemporaryDirectory(prefix="hwde-emlaunch-") if not keep else None
         work = Path(keep) / ("short" if shorted else "match") if keep else Path(ctx.name)
         rec = _run_to_tail(csx, where, work, timeout, threads)
-        reads[e] = [eb.read_feed(work, k, freqs) for k in range(2)]
+        reads[e] = [eb.read_feed(work, k, freqs, where["ports"][k]) for k in range(2)]
         info.append({"coax_end": "short" if shorted else "absorbing", **rec})
         if ctx:
             ctx.cleanup()
