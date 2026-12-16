@@ -514,7 +514,9 @@ reader's REVISE goes straight back to its researcher, a part-sourcer's
 return spawns the datasheet-extractors AND the librarian in the same
 message, and each extractor's return goes straight to the librarian
 (resume it for that part, or queue the part until it returns; never two
-librarians at once, they write the same `aiee.kicad_sym`). The librarian never waits for the whole set
+librarians at once, they write the same `aiee.kicad_sym`); a first-pass
+extractor's return for a regulator, amplifier or analog-input part also
+spawns that part's early `sim-analyst` (full-run "Simulation legs"). The librarian never waits for the whole set
 (agents/librarian.md). A librarian `resource:` line goes to the
 part-sourcer, a `re-extract:` line to that part's extractor; `--screen`
 and `set-phase P4` wait until no librarian `waiting:`, `re-extract:` or
