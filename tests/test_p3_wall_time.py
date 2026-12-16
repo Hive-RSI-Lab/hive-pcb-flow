@@ -61,3 +61,11 @@ def test_librarian_open_contract_names_the_new_lines():
     contract = text[text.index("## Output contract"):]
     for line in ("waiting: <lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
         assert line in contract
+
+
+def test_playbook_waits_in_short_steps():
+    """d6fh-1: fixed 150-280 s sleeps held agent returns 1-2 min each (~7 min of P3)."""
+    text = _flat("docs/playbook.md")
+    assert "a return reaches you only when your current tool call ends" in text
+    assert "wait in steps of `sleep 30` at most" in text
+    assert "never a fixed multi-minute sleep" in text
