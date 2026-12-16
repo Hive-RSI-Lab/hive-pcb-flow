@@ -720,3 +720,13 @@ def test_power_lost_and_balance_see_through_a_scale_error_between_two_ports():
     # and the branch of the root follows S21 when its phase is past 90 degrees
     s21 = complex(-0.8, -0.5)
     assert ev.balance([[[0j, s21 / k], [s21 * k, 0j]]])[0][0][1][0] == pytest.approx(s21)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("delta, expected", [(-0.09, -0.09), (0.03, 0.03), (-0.11, 0), (0.04, 0)])
+def test_post_snaps_only_within_the_feed_margin(side, delta, expected):
+    ctx = SimpleNamespace(fine=0.1, pinned={"y": [side * (1 + delta)]}, edges={"y": []},
+                          fixed={"y": []}, zones={"y": []})
+    line = ev._post_line(ctx, "y", side, side)
+    assert line == pytest.approx(side * (1 + expected))
+    assert line in eb.mesh_axis(ctx.fixed["y"], [], -2, 2, 0.1, 0.3, ctx.pinned["y"])

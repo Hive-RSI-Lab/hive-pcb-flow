@@ -342,6 +342,25 @@ def plane_bleed(csx, geo: dict, reach: float = 100.0, nets_skip=("SIG",)) -> int
     return n
 
 
+def _post_line(ctx, axis, target, side):
+    """Reuse a planned line up to one cell inward or a third outward."""
+    fine = ctx.fine
+    pins = ctx.pinned[axis] + [v for pair in ctx.edges[axis] for v in pair]
+    planned = list(ctx.fixed[axis])
+    for a, b in ctx.zones[axis]:
+        n = max(1, math.ceil((b - a) / fine))
+        planned.extend(a + (b - a) * i / n for i in range(n + 1))
+    lines = eb.merge_lines(planned, fine / 3, pins)
+    nearby = [v for v in lines if -fine - 1e-9 <= side * (v - target) <= fine / 3 + 1e-9]
+    line = round(target, 6)
+    if nearby:
+        line = min(nearby, key=lambda v: abs(v - target))
+    else:
+        ctx.fixed[axis].extend([line - fine, line + fine])
+    ctx.pinned[axis].append(line)
+    return line
+
+
 def plane_stitch(csx, ctx, feed_len: float, refine: float = 1.0) -> int:
     """Posts between the planes along each feed where a line has planes on both
     sides. Pinned on the feed's own lines, at the edge of its plane copper."""
@@ -360,12 +379,11 @@ def plane_stitch(csx, ctx, feed_len: float, refine: float = 1.0) -> int:
         name = f"feed_posts{k}"
         csx.metal(name)
         step = max(1, int(max(ctx.lam_min / 12, 0.5) / dfeed))
+        rows = [_post_line(ctx, "xy"[1 - p.axis], p.across + side * off, side) for side in (-1, 1)]
         j = 0
         while j * dfeed * step <= feed_len + 1e-9:
             along = round(p.plane + p.sign * j * dfeed * step, 6)      # merge_lines rounds; openEMS drops a wire 1e-7 off a line
-            for side in (-1, 1):
-                acr = p.across + side * off
-                ctx.pinned["xy"[1 - p.axis]].append(acr)
+            for acr in rows:
                 xy = (along, acr) if p.axis == 0 else (acr, along)
                 csx.box(name, (xy[0], xy[1], ctx.stack.z[b]), (xy[0], xy[1], ctx.stack.z[a]), prio=20)
                 n += 1
@@ -430,6 +448,12 @@ def build(geo, ports, f_max: float, excite: int = 0, *, fine=None, zstep=None, t
     hook = mesh_hook(geo, d["zone"], d["zstep"], d["feed_len"], then, refine)
     csx, where = eb.deck(geo, ports, f_max, excite, fine=d["fine"], feed_len=d["feed_len"], pad=d["pad"],
                          floor="open", zcells=d["zcells"], extra=hook, refine=refine)
+    for _, attrs, _, boxes in csx.props:
+        if attrs.get("Name", "").startswith("feed_posts"):
+            for box in boxes:
+                for axis, v in zip("xy", box[1]):
+                    if v not in csx.lines[axis]:
+                        raise ValueError(f"feed post off mesh at {axis}={v}")
     stats = mesh_stats(csx, d["fine"] / refine)
     stats.update(fine=round(d["fine"] / refine, 5), refine=refine, zstep=round(d["zstep"] / refine, 5),
                  zone=round(d["zone"], 4))
