@@ -138,8 +138,12 @@ families:
   - {family: jack_4mm, entry: horizontal, plug_mm: 40.0, mouth_tol_mm: 8.0,
      match: '24\.243'}
   # vertical
+  # 47053-: Molex KK 254 vertical header with friction lock (470531000, the
+  # 4-pin PC fan header; Molex data sheet: orientation vertical). A2501WV:
+  # the top-entry 2.5 mm wafer whose name EasyEDA gives JST's B3B-XH-A
+  # (C144394; JST XH catalog: top entry).
   - {family: wire_to_board_top, entry: vertical,
-     match: '(^|[^A-Z])BM?\d+B-|JST_.*VERTICAL|MOLEX_.*VERTICAL'}
+     match: '(^|[^A-Z])BM?\d+B-|JST_.*VERTICAL|MOLEX_.*VERTICAL|(^|[^0-9])47053-|A2501WV\d'}
   - {family: box_header, entry: vertical,
      match: 'IDC|BOX|PZ127VS'}
   - {family: pin_header, entry: vertical,
