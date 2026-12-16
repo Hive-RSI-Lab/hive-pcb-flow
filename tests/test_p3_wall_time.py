@@ -72,4 +72,6 @@ def test_playbook_waits_in_short_steps():
     # d6fi-3: the steps were chained into 100 s calls
     assert "The 30 s is the whole tool call, not each pass of a loop" in text
     assert "is a 100 s sleep and holds returns just the same" in text
-    assert "No `for` or `while` of sleeps past 30 s" in text
+    assert "No tool call that blocks past 30 s in total" in text
+    for way in ("`until`", "`tail -f`", "`inotifywait`", "bare `wait`"):
+        assert way in text

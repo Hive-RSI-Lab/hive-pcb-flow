@@ -532,8 +532,10 @@ of the expected outputs may ride in the same call) and act on each return
 at the next step; never a fixed multi-minute sleep. The 30 s is the whole
 tool call, not each pass of a loop: `for i in 1 2 3 4; do sleep 25; done` is
 a 100 s sleep and holds returns just the same (a later usbc_ldo run made 12
-such calls, 21 min of waiting). No `for` or `while` of sleeps past 30 s,
-even one that breaks on an output file: the agent may return without it.
+such calls, 21 min of waiting). No tool call that blocks past 30 s in
+total: no `for`, `while` or `until` loop of sleeps, `tail -f`,
+`inotifywait` or bare `wait`, even one that breaks on an output file: the
+agent may return without writing it.
 
 Spawn tiers (the default per role; escalate one tier when a role must
 overrule its inputs, never silently downgrade):
