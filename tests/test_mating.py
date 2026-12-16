@@ -113,6 +113,14 @@ def test_family_table_matches_and_skips():
         assert matinglib.family_of(name)["family"] == "sma_vertical", name
     assert matinglib.family_of("x:BWSMA-KE-P001")["family"] == "sma_edge"
     assert matinglib.family_of("x:BWSMA-KE")["family"] == "sma_edge"
+    # pluggable-optics cages enter parallel to the board at the front edge;
+    # SFP cages stay out (their front press-fit ring sits ~10 mm behind it)
+    for name in ("aiee:OSFP_CAGE_RHS_1x1_PF", "aiee:QSFP-DD_CAGE_1x1_PF",
+                 "aiee:QSFP28_CAGE_1x1_PF"):
+        fam = matinglib.family_of(name)
+        assert (fam["family"], fam["entry"]) == ("optics_cage", "horizontal"), name
+    assert (matinglib.family_of("aiee:SFP_CAGE_1x1_TH") or {}).get("family") \
+        != "optics_cage"
 
 
 def test_mouth_read_from_pad_layout_and_rotation(tmp_path):

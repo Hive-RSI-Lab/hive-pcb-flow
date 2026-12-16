@@ -137,6 +137,17 @@ families:
   # run (emc-lab LISN J2/J4 pointed 40 mm across the board at J1/J3).
   - {family: jack_4mm, entry: horizontal, plug_mm: 40.0, mouth_tol_mm: 8.0,
      match: '24\.243'}
+  # Pluggable-optics cages (QSFP28 SFF-8661/8662, QSFP-DD MSA hardware
+  # spec host-board figure, OSFP MSA host PCB figure):
+  # the module goes in parallel to the board through the cage's front
+  # opening, which sits at the host-board front edge (the cage's bezel tabs
+  # reach past it). The courtyard is drawn as one ring per press-fit hole
+  # (a rectangle would overlap the connector inside it), so the frontmost
+  # ring sits 1-2 mm inside the edge while the cage itself reaches it:
+  # mouth_tol_mm 2.5. plug_mm: a QSFP-DD/OSFP module stands about 30 mm
+  # out of the cage, plus its pull tab and fibre boot.
+  - {family: optics_cage, entry: horizontal, plug_mm: 40.0, mouth_tol_mm: 2.5,
+     match: '(^|[^A-Z])(OSFP|QSFP(-?DD|28|\+)?)_CAGE'}
   # vertical
   # 47053-: Molex KK 254 vertical header with friction lock (470531000, the
   # 4-pin PC fan header; Molex data sheet: orientation vertical). A2501WV:
@@ -200,3 +211,10 @@ mouth:
   # the courtyard reaches 5.5 mm (4.5 on the screw side) - checked on a
   # render of digits-v1 J7.
   'TERMINALBLOCK_PHOENIX_PT-.*-H_': '+y'
+  # Optics cages drawn with the MSA datum convention (origin on the
+  # connector pegs' midpoint, local +y toward the front edge, the module
+  # insertion side): every press-fit pin is the same size, so the pad rule
+  # cannot read the opening. Checked on optics-lite (J402/J502/J602). SFP
+  # cages are left out: their front press-fit pins sit ~10 mm behind the
+  # opening, so the ring courtyard cannot show the mouth at the edge.
+  '(^|[^A-Z])(OSFP|QSFP(-?DD|28|\+)?)_CAGE': '+y'
