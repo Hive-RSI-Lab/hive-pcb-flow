@@ -226,8 +226,10 @@ def _same(a: float, b: float) -> bool:
 def matches(bom_mpn: str, bom_value: str, rec: dict) -> tuple[bool | None, str]:
     """(match, why). None = nothing to compare against (unknown)."""
     model = rec.get("model") or ""
+    # Six or more bare digits (Molex '470531000') are an MPN, not a quantity.
+    bare_digits = re.fullmatch(r"\d{6,}", str(bom_mpn or "").strip())
     if bom_mpn and norm(bom_mpn) != norm(bom_value) and \
-            value_quantity(bom_mpn) is None:
+            (bare_digits or value_quantity(bom_mpn) is None):
         ok = norm(bom_mpn) == norm(model) or (
             len(norm(bom_mpn)) >= 5 and (norm(bom_mpn) in norm(model)
                                          or norm(model) in norm(bom_mpn)))
