@@ -69,3 +69,9 @@ def test_playbook_waits_in_short_steps():
     assert "a return reaches you only when your current tool call ends" in text
     assert "wait in steps of `sleep 30` at most" in text
     assert "never a fixed multi-minute sleep" in text
+    # d6fi-3: the steps were chained into 100 s calls
+    assert "The 30 s is the whole tool call, not each pass of a loop" in text
+    assert "is a 100 s sleep and holds returns just the same" in text
+    assert "No tool call that blocks past 30 s in total" in text
+    for way in ("`until`", "`tail -f`", "`inotifywait`", "bare `wait`"):
+        assert way in text
