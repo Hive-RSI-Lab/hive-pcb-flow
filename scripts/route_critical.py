@@ -351,9 +351,14 @@ def power_specs(constraints: dict, cu_mm: float = 0.035) -> list[dict]:
         w = power_width_mm(cur, dt, cu_mm)
         if entry.get("min_width_mm") is not None:   # rules_gen's floor (#923)
             w = round(max(w, float(entry["min_width_mm"])), 4)
+        sw = entry.get("switch_node")
         specs.append({"net": net, "current_a": cur, "dt_c": dt,
                       "ipc_min_mm": ipc, "width_mm": w,
-                      "switch_node": bool(entry.get("switch_node")),
+                      "switch_node": bool(sw),
+                      # rules_gen's aiee_sw_layer/aiee_sw_novia pin a switch
+                      # node to this one layer with no vias: route it there
+                      "switch_layer": (sw.get("layer")
+                                       if isinstance(sw, dict) else None),
                       "sense_pads": dict(entry.get("sense_pads") or {})})
     # a switch node goes first, while the pins to its inductor are open
     # (#924): its one short run on one layer has no detour to fall back on
@@ -2168,8 +2173,14 @@ def route_power_item(ctx: dict, specs: list[dict]) -> tuple[list, list]:
     # nets with a fatter floor (+5V @0.5A -> 0.25) must route with
     # --no-power-tap-neckdown or the neck violates aiee_pwr_width_*. A pad
     # that cannot take the un-necked width then fails loudly.
-    relaxed = [s for s in live if s["ipc_min_mm"] <= BASE_TRACK_WIDTH + 1e-3]
-    strict = [s for s in live if s["ipc_min_mm"] > BASE_TRACK_WIDTH + 1e-3]
+    vs_layer = [violation(
+        SCRIPT, "warning", None, None, s["net"], [],
+        f"switch node {s['net']}: switch_node.layer {s['switch_layer']!r} "
+        f"is not an outer layer ({', '.join(outer)}); routed on the outer "
+        f"layers instead", SCRIPT, kind="switch_layer_not_outer")
+        for s in live if s.get("switch_layer")
+        and s["switch_layer"] not in outer]
+    violations += vs_layer
     power = {s["net"] for s in specs}
     ncl = power_net_clearances(ctx, sorted(
         {tk.net for tk in bg.tracks_of() if tk.net} - power))
@@ -2181,16 +2192,14 @@ def route_power_item(ctx: dict, specs: list[dict]) -> tuple[list, list]:
     text, restores = detach_stub_pads(staged.read_text(encoding="utf-8"),
                                       fence)
     staged.write_text(text, encoding="utf-8")
-    for group, extra in ((strict, ["--no-power-tap-neckdown"]), (relaxed, [])):
-        if not group:
-            continue
+    for group, extra, layers, lcosts in power_groups(live, outer, costs):
         nets = [s["net"] for s in group]
         widths = [f"{s['width_mm']:g}" for s in group]
         f, v = _route_single_item(
             ctx, "power", nets,
             ["--power-nets", *nets, "--power-nets-widths", *widths,
              "--track-width", f"{BASE_TRACK_WIDTH:g}", *extra,
-             "--layers", *outer, "--layer-costs", *costs],
+             "--layers", *layers, "--layer-costs", *lcosts],
             {s["net"]: {"current_a": s["current_a"],
                         "width_mm": s["width_mm"],
                         "ipc_min_mm": s["ipc_min_mm"],
@@ -2211,6 +2220,33 @@ def route_power_item(ctx: dict, specs: list[dict]) -> tuple[list, list]:
     vs.extend(power_width_blocked(norm["blocked"]))
     f, v = route_sense_lines(ctx, plane_carried + live)
     return facts + f, violations + vs + v
+
+
+def power_groups(live: list[dict], outer: list[str], costs: list[str]
+                 ) -> list[tuple[list, list, list, list]]:
+    """(specs, extra args, layers, layer costs) per KRT power run.
+
+    A switch node whose constraints name an outer switch_node.layer is routed
+    alone on that layer: one layer means KRT places no via, as rules_gen's
+    aiee_sw_layer_*/aiee_sw_novia_* rules demand. Routed on both outer layers
+    it took B.Cu and vias, and DRC ripped the net (items_not_allowed).
+    Within each layer set, nets split by neckdown policy: a net whose IPC
+    floor is over the 0.2 mm base width must not neck at fine-pitch pads."""
+    def by_neck(group):
+        strict = [s for s in group
+                  if s["ipc_min_mm"] > BASE_TRACK_WIDTH + 1e-3]
+        relaxed = [s for s in group if s not in strict]
+        return [(g, x) for g, x in ((strict, ["--no-power-tap-neckdown"]),
+                                    (relaxed, [])) if g]
+
+    pinned = [s for s in live if s.get("switch_layer") in outer]
+    rest = [s for s in live if s not in pinned]
+    out = []
+    for layer in dict.fromkeys(s["switch_layer"] for s in pinned):
+        group = [s for s in pinned if s["switch_layer"] == layer]
+        out += [(g, x, [layer], ["1"]) for g, x in by_neck(group)]
+    out += [(g, x, list(outer), list(costs)) for g, x in by_neck(rest)]
+    return out
 
 
 def power_width_blocked(blocked: list[dict]) -> list[dict]:
