@@ -3719,6 +3719,138 @@ def _drop_label(text: str, name: str, at) -> str:
     return text
 
 
+TWIN_NEAR = 20.32        # mm: one name twice on one wired piece, this near, is drawn twice
+
+
+def _ends_at(d: "_Drawn") -> dict:
+    """cell -> how many wire ends and pins meet there, plus two for each wire
+    that runs on through it."""
+    n: dict = defaultdict(int)
+    for w in d.wires:
+        for a, b in zip(w, w[1:]):
+            for c in _run_cells(cell(a), cell(b))[1:-1]:
+                n[c] += 2
+        n[cell(w[0])] += 1
+        n[cell(w[-1])] += 1
+    for p in d.pins:
+        n[p[0]] += 1
+    return n
+
+
+def label_twins(sheet: "Sheet") -> list[tuple]:
+    """The local labels that say a name already said on the same wired piece
+    within TWIN_NEAR: (name, at, stub), STUB the two-point wire the label
+    alone ends, or None. Of each such pair one stays: a label at the tip of
+    a stub of its own over one on the node itself, then the first. pd-trigger's
+    site copy named the R14/R1 node VIND at the junction and again on a stub
+    2.54 mm below it; a reader takes the two for two nets. One name at both
+    ends of a long wire is left: it says where the wire goes."""
+    d = _Drawn(sheet)
+    piece, _ = _parts(d.wires, d.joints, [p[0] for p in d.pins], d.labels)
+    meet = _ends_at(d)
+    stub_of = {}
+    for w in d.wires:
+        if len(w) == 2:
+            for tip in (w[0], w[1]):
+                if meet[cell(tip)] == 1:
+                    stub_of[cell(tip)] = tuple(map(tuple, w))
+    groups: dict = defaultdict(list)
+    for n, at in d.labels:
+        c = cell(at)
+        if c in piece:
+            groups[(piece[c], n)].append(at)
+    out = []
+    for (_p, n), ats in groups.items():
+        # keep stub tips first: a stub left with no name on it reads as a loose end
+        ats = sorted(ats, key=lambda a: cell(a) not in stub_of)
+        kept: list = []
+        for at in ats:
+            if any(math.dist(at, k) <= TWIN_NEAR for k in kept):
+                out.append((n, at, stub_of.get(cell(at))))
+            else:
+                kept.append(at)
+    return out
+
+
+def _drop_forms(text: str, start: int, end: int, test) -> str:
+    """TEXT without the top-level forms in [start, end) for which
+    test(head, form text) holds, each with its own line."""
+    cut = [(s, e) for h, s, e in forms(text, start, end) if test(h, text[s:e])]
+    for s, e in reversed(cut):
+        while s > 0 and text[s - 1] in " \t":
+            s -= 1
+        if e < len(text) and text[e] == "\n":
+            e += 1
+        text = text[:s] + text[e:]
+    return text
+
+
+def _drop_label_twins(path: Path, top: Path, before) -> list[str]:
+    """On the site's copy, a name drawn twice on one wired node goes once
+    (label_twins); a stub that only carried the dropped label goes with it,
+    and a dot left joining fewer than three goes too. All at once, then the
+    netlist and every schem_lint count are checked; if one moves the sheet
+    goes back and each name is tried on its own (rf-plasma's match sheet
+    kept three names drawn twice under the all-at-once try alone). Returns
+    the names dropped."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    twins = label_twins(Sheet(path))
+    if not twins:
+        return []
+    cli = _cli()
+    names = sorted({n for n, _at, _s in twins})
+    if _drop_twins_of(path, top, before, lint, cli, set(names)):
+        return names
+    if len(names) == 1:
+        return []
+    return [n for n in names if _drop_twins_of(path, top, before, lint, cli, {n})]
+
+
+def _drop_twins_of(path: Path, top: Path, before, lint, cli, keep: set) -> bool:
+    """_drop_label_twins' one try: drop the twins named in KEEP; the sheet
+    stays changed only if the netlist holds and no schem_lint count rises."""
+    twins = [t for t in label_twins(Sheet(path)) if t[0] in keep]
+    if not twins:
+        return False
+    was_text = path.read_text(encoding="utf-8")
+    was = lint.measure(path, cli)
+    text = was_text
+    stubs = set()
+    for n, at, stub in twins:
+        text = _drop_label(text, n, at)
+        if stub:
+            stubs.add(frozenset(cell(p) for p in stub))
+
+    def nums(form, key):
+        m = re.search(r"\(%s\s+([-\d.]+)\s+([-\d.]+)" % key, form)
+        return (float(m.group(1)), float(m.group(2))) if m else None
+
+    def is_stub(h, form):
+        if h != "wire":
+            return False
+        pts = re.findall(r"\(xy\s+([-\d.]+)\s+([-\d.]+)\)", form)
+        return len(pts) == 2 and frozenset(cell((float(x), float(y))) for x, y in pts) in stubs
+
+    if stubs:
+        path.write_text(text, encoding="utf-8")
+        text = _drop_forms(text, *Sheet(path).body, is_stub)
+        path.write_text(text, encoding="utf-8")
+        meet = _ends_at(_Drawn(Sheet(path)))
+
+        def is_lone_dot(h, form):
+            return h == "junction" and meet[cell(nums(form, "at"))] < 3
+        text = _drop_forms(text, *Sheet(path).body, is_lone_dot)
+    path.write_text(text, encoding="utf-8")
+    ok = not diff_netlists(before, netlist(top))
+    if ok:
+        now = lint.measure(path, cli)
+        ok = not any(now[k] > was[k] for k in now if isinstance(now[k], int))
+    if not ok:
+        path.write_text(was_text, encoding="utf-8")
+    return ok
+
+
 def _wire_label_loops(path: Path, top: Path, before,
                       cap: int = LOOP_MAX, fan_cap: int | None = None) -> list[str]:
     """On the site's copy of a drawn sheet, a signal whose pieces are joined
@@ -3762,7 +3894,11 @@ def _wire_label_loops(path: Path, top: Path, before,
         if diff_netlists(before, netlist(top)):
             return False
         now = lint.measure(path, cli)
-        return not any(now[k] > was[k] for k in now if isinstance(now[k], int))
+        # a run that joins two labelled pieces leaves the name said twice on
+        # the one node (bms-4s's AFE_VC3: 12 runs refused for it); that is
+        # _drop_label_twins' to tidy, run on the result below
+        return not any(now[k] > was[k] for k in now
+                       if isinstance(now[k], int) and k != "label_twin")
 
     steps: list = []          # (text before, name index, name, (src, hit), words before)
     first = 0
@@ -3776,7 +3912,7 @@ def _wire_label_loops(path: Path, top: Path, before,
             was = lint.measure(path, cli)
             path.write_text(drawn, encoding="utf-8")
         if good():
-            return [s[2] for s in steps]
+            break
         # steps[:lo] pass, steps[:hi] don't
         lo, hi = 0, len(steps)
         while hi - lo > 1:
@@ -3791,7 +3927,9 @@ def _wire_label_loops(path: Path, top: Path, before,
         barred.add((bad[2], bad[3]))
         first, ws = bad[1], bad[4]
         del steps[hi - 1:]
-    # out of rounds: the sheet holds steps[:lo], which passed
+    # (out of rounds, the sheet holds steps[:lo], which passed)
+    if steps:
+        _drop_label_twins(path, top, before)
     return [s[2] for s in steps]
 
 
@@ -6033,6 +6171,10 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         loops = _wire_label_loops(path, top, before, LOOP_SHORT, LOOP_NEAR)
         if loops:
             rep["loops_wired"] = loops
+        # a name said twice on one node reads as two nets: say it once
+        twins = _drop_label_twins(path, top, before)
+        if twins:
+            rep["twins_dropped"] = twins
         # repack before the rail ties too: a tie run to a part left far off
         # (pd-trigger's J2 at the page's foot) joins it to the main group,
         # which then can't move, and its long way round blocks the smaller page
@@ -6059,7 +6201,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         path.write_text(redrawn, encoding="utf-8")
         for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
                   "pin_text_hidden", "rails_wired", "tails_pulled", "marks_reseated",
-                  "gaps_jogged"):
+                  "gaps_jogged", "twins_dropped"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 
