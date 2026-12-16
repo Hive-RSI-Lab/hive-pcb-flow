@@ -2862,6 +2862,8 @@ def run(argv: list[str] | None = None):
                     routed.append(fact)
                 if v:
                     violations.append(v)
+            if routed and kind != todo[-1][0]:
+                checkpoint_pairs(staged, work)
         elif kind == "power":
             facts, vs = route_power_item(ctx, specs)
             routed.extend(facts)
@@ -2950,6 +2952,18 @@ def run(argv: list[str] | None = None):
         "work_dir": str(work),
     })
     return payload, args.out_report
+
+
+def checkpoint_pairs(staged: Path, work: Path) -> Path:
+    """Copy the staged board once the pair pass is done, before power/rf
+    start, to <work>-pairs.kicad_pcb beside the work dir (which the next run
+    wipes). It is NOT DRC-verified and never swapped in: if a later pass
+    crashes or a scope cap kills the run, copy it over the board and rerun
+    with --only power / --only rf instead of re-routing every pair."""
+    out = work.parent / f"{work.name}-pairs.kicad_pcb"
+    shutil.copy2(staged, out)
+    print(f"route_critical: pair pass checkpoint {out}", file=sys.stderr)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

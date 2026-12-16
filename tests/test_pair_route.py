@@ -494,3 +494,13 @@ def test_single_item_timeout_is_reported_not_raised(tmp_path, monkeypatch):
     assert facts == []
     assert [v["reason"] for v in vs] == ["krt-timeout"]
     assert staged.read_text() == before
+
+
+def test_checkpoint_pairs_survives_the_next_fresh_work_dir(tmp_path):
+    work = tmp_path / "route_critical"
+    rc.routelib.fresh_work_dir(work)
+    staged = work / "b.kicad_pcb"
+    staged.write_text("(kicad_pcb pairs)")
+    out = rc.checkpoint_pairs(staged, work)
+    rc.routelib.fresh_work_dir(work)
+    assert out.parent == tmp_path and out.read_text() == "(kicad_pcb pairs)"
