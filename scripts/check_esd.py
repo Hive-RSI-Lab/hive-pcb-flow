@@ -43,7 +43,9 @@ BARRIER_RE, or {"esd": {"barriers": [...]}}) has its lines recorded behind
 the barrier and not judged.
 
 Per connector line, the clamp is the clamp pad on the connector's net, or one
-two-pin series part (resistor, bead, inductor, fuse) away. A rail's TVS
+two-pin series part (resistor, bead, inductor, fuse) away; a resistor from
+a signal line to a rail is a pull-up, not the line going on, so a clamp pin
+on that rail does not count. A rail's TVS
 behind its input fuse / PPTC (an F ref) is the usual order and passes. A
 clamp behind a series blocking diode (a D whose anode faces the connector:
 pin named A, else KiCad's pad 2), alone or after a fuse, is found too and
@@ -1590,6 +1592,12 @@ def check(pcb: Path, constraints: dict | None = None,
                     else:
                         other = blocking_diode(bg, sp, net)
                     if other is None:
+                        continue
+                    if (RES_REF_RE.match(sp.ref) and not is_power(net)
+                            and is_power(other.net)):
+                        # a pull-up to a rail is not the line going on: a
+                        # clamp pin on the rail (a BAV99's rail leg, the
+                        # rail's own TVS) leaves the line itself open
                         continue
                     far = [p for p in bg.pads_of(other.net)
                            if p.ref in clamps]
