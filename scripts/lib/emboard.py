@@ -540,6 +540,7 @@ class _Ctx:
     fine: float
     coarse: float
     lam_min: float
+    feed_spans: dict = field(default_factory=dict)  # (port, layer) -> copper interval covering the strip
     fixed: dict = field(default_factory=lambda: {"x": [], "y": [], "z": []})
     zones: dict = field(default_factory=lambda: {"x": [], "y": []})
     pinned: dict = field(default_factory=lambda: {"x": [], "y": [], "z": []})
@@ -650,6 +651,8 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
                     r = sbox(a, lo, b, hi) if p.axis == 0 else sbox(lo, a, hi, b)
                     feeds.append((layer, r))
                     # Only count copper actually extended across the strip.
+                    if lo <= p.lo and hi >= p.hi:
+                        ctx.feed_spans[k, layer] = (lo, hi)
                     dz = stack.z[layer] - stack.z[p.layer]
                     if (dz * (stack.z[p.ref] - stack.z[p.layer]) < 0
                             and lo <= p.lo and hi >= p.hi

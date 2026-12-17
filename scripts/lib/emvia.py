@@ -17,7 +17,7 @@ What this adds to emboard.deck, all in `mesh_hook`:
     smallest cell and the Courant dt, and refuses a deck under fine/4;
   - z lines through every slab at `zstep`: deck() gives a slab no signal layer
     touches at most 5 cells, too few for a stub's quarter wave;
-  - posts tying the planes together along a feed, or a stripline's lumped port
+  - walls tying the planes together along a feed, or a stripline's lumped port
     (signal to one plane) drives the plane pair as well as the line.
 The floor is always open here: deck()'s default PEC floor on the bottom layer
 would short a stub that reaches it.
@@ -342,7 +342,7 @@ def plane_bleed(csx, geo: dict, reach: float = 100.0, nets_skip=("SIG",)) -> int
     return n
 
 
-def _post_line(ctx, axis, target, side):
+def _post_line(ctx, axis, target, side, bounds=(-math.inf, math.inf)):
     """Reuse a planned line up to one cell inward or a third outward."""
     fine = ctx.fine
     pins = ctx.pinned[axis] + [v for pair in ctx.edges[axis] for v in pair]
@@ -351,7 +351,7 @@ def _post_line(ctx, axis, target, side):
         n = max(1, math.ceil((b - a) / fine))
         planned.extend(a + (b - a) * i / n for i in range(n + 1))
     lines = eb.merge_lines(planned, fine / 3, pins)
-    nearby = [v for v in lines if -fine - 1e-9 <= side * (v - target) <= fine / 3 + 1e-9]
+    nearby = [v for v in lines if bounds[0] <= v <= bounds[1] and -fine - 1e-9 <= side * (v - target) <= fine / 3 + 1e-9]
     line = round(target, 6)
     if nearby:
         line = min(nearby, key=lambda v: abs(v - target))
@@ -362,32 +362,37 @@ def _post_line(ctx, axis, target, side):
 
 
 def plane_stitch(csx, ctx, feed_len: float, refine: float = 1.0) -> int:
-    """Posts between the planes along each feed where a line has planes on both
-    sides. Pinned on the feed's own lines, at the edge of its plane copper."""
+    """Two continuous PEC walls keep the plane-pair TE10 above the band.
+    Clearance takes precedence when a strip is too wide for the target."""
     n = 0
+    st = ctx.stack
     for k, p in enumerate(ctx.ports):
-        zs = ctx.stack.z[p.layer]
-        others = [l for l in ctx.stack.layers if l != p.layer]
-        above = [l for l in others if ctx.stack.z[l] > zs]
-        below = [l for l in others if ctx.stack.z[l] < zs]
+        zs = st.z[p.layer]
+        planes = [l for l in st.layers if (k, l) in ctx.feed_spans]
+        above = [l for l in planes if st.z[l] > zs]
+        below = [l for l in planes if st.z[l] < zs]
         if not above or not below:
             continue
-        a, b = above[-1], below[0]
-        dfeed = min(ctx.coarse, ctx.lam_min / 30 / refine, feed_len / 24 / refine)     # deck()'s
-        off = p.hi - p.lo + 4 * max(ctx.stack.gap(p.layer, a), ctx.stack.gap(p.layer, b))
-        off = round(off, 6)
-        name = f"feed_posts{k}"
+        top, bot = above[-1], below[0]
+        z0, z1 = st.z[bot], st.z[top]
+        er = max(e for a, b, e in st.slabs if a < z1 and b > z0)
+        # fc = c / (2 * channel width * sqrt(er)), width = twice offset.
+        limit = ctx.lam_min * math.sqrt(st.er_max() / er) / (4 * 1.3)
+        minimum = p.w / 2 + 0.25
+        name = f"feed_walls{k}"
         csx.metal(name)
-        step = max(1, int(max(ctx.lam_min / 12, 0.5) / dfeed))
-        rows = [_post_line(ctx, "xy"[1 - p.axis], p.across + side * off, side) for side in (-1, 1)]
-        j = 0
-        while j * dfeed * step <= feed_len + 1e-9:
-            along = round(p.plane + p.sign * j * dfeed * step, 6)      # merge_lines rounds; openEMS drops a wire 1e-7 off a line
-            for acr in rows:
-                xy = (along, acr) if p.axis == 0 else (acr, along)
-                csx.box(name, (xy[0], xy[1], ctx.stack.z[b]), (xy[0], xy[1], ctx.stack.z[a]), prio=20)
-                n += 1
-            j += 1
+        start, end = sorted((p.plane, p.plane + p.sign * feed_len))
+        for side in (-1, 1):
+            edge = min(side * (ctx.feed_spans[k, l][int(side > 0)] - p.across) for l in (top, bot))
+            if edge < minimum - 1e-9:
+                raise ValueError(f"port {k}: insufficient plane copper for 0.25 mm wall clearance")
+            outer = min(edge, max(minimum, limit))
+            bounds = sorted(p.across + side * d for d in (minimum, outer))
+            target = p.across + side * outer
+            acr = _post_line(ctx, "xy"[1 - p.axis], target, side, bounds)
+            a, b = ((start, acr), (end, acr)) if p.axis == 0 else ((acr, start), (acr, end))
+            csx.box(name, (*a, z0), (*b, z1), prio=20)
+            n += 1
     return n
 
 
@@ -449,11 +454,11 @@ def build(geo, ports, f_max: float, excite: int = 0, *, fine=None, zstep=None, t
     csx, where = eb.deck(geo, ports, f_max, excite, fine=d["fine"], feed_len=d["feed_len"], pad=d["pad"],
                          floor="open", zcells=d["zcells"], extra=hook, refine=refine)
     for _, attrs, _, boxes in csx.props:
-        if attrs.get("Name", "").startswith("feed_posts"):
+        if attrs.get("Name", "").startswith("feed_walls"):
             for box in boxes:
-                for axis, v in zip("xy", box[1]):
-                    if v not in csx.lines[axis]:
-                        raise ValueError(f"feed post off mesh at {axis}={v}")
+                for axis, v, end in zip("xy", box[1], box[2]):
+                    if v == end and v not in csx.lines[axis]:
+                        raise ValueError(f"feed wall off mesh at {axis}={v}")
     stats = mesh_stats(csx, d["fine"] / refine)
     stats.update(fine=round(d["fine"] / refine, 5), refine=refine, zstep=round(d["zstep"] / refine, 5),
                  zone=round(d["zone"], 4))
