@@ -87,6 +87,7 @@ _NET = "a map keyed by net name"
 _INDEX = "a list taken by index"
 # sites that read a key the scan cannot name ((file, path) -> why)
 DYNAMIC = {
+    ("scripts/lib/simparams.py", "stackup"): "outer copper layer name (F.Cu or B.Cu)",
     ("scripts/check_antenna.py", "antennas"): _REF,
     ("scripts/check_cap_load.py", "cable_pf"): _REF,
     ("scripts/check_ldo_esr.py", "ldo_caps"): _REF,

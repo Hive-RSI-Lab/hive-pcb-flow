@@ -1,5 +1,7 @@
 {
   "_comment": "Every key a checker reads on a constraints section, each with a value its consumer takes. Not one consistent board: entries that take one of two alternatives (rating or theta_ja_c_w, a str or an object reference) appear twice. tests/test_constraints_consumer_keys.py holds this file to the scan of scripts/ and to constraints_lint at 0 errors, 0 warnings.",
+  "stackup": {"h_mm": 0.2, "h": 0.2, "er": 4.3, "epsilon_r": 4.3,
+              "F.Cu": {"h_mm": 0.2, "er": 4.3}, "B.Cu": {"h": 0.18, "epsilon_r": 4.2}},
   "ambient_c": 25,
   "ambient_min_c": -10,
   "stencil_mm": 0.12,

@@ -10,6 +10,15 @@ bundles (lib/simlib.py holds the machine-verified engine recipe) and gates
 the measured values against the bounds. It catches the wrong-value defect
 class (a 47k where 4.7k belongs) that ERC/DRC/verify/DFM are all blind to.
 
+An object sidecar may add board_params {"cwire": "SCL"} and part_params
+{"cmax": ["C1", "limits.cmax"]} alongside "bounds". Use literal .param
+values in SI with SPICE suffixes. Track capacitance (outer layers only,
+excluding pads and vias) uses constraints.json stackup h_mm and er globally
+or per layer, else the explicit PCB stackup. A >25% mismatch warns.
+fab/BOM.csv maps Designator to LCSC or MPN for parts/<code>.json. Select
+a numeric field by dotted path (including list indices), in SI or SPICE
+notation. Missing evidence or a >1% part mismatch is an error for parts.
+
 Mixed-signal benches: XSPICE `A` devices (d_and, d_dff, adc_bridge,
 dac_bridge, ...) work, since simlib loads the code models KiCad ships beside
 its libngspice. A Verilog-A model comes in with `.control` / `pre_osdi
@@ -61,6 +70,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import checklib  # noqa: E402
+import simparams  # noqa: E402
 import simlib  # noqa: E402
 import simtol  # noqa: E402
 import tolerance  # noqa: E402
@@ -137,11 +147,14 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
             entry["status"] = "error"
             continue
         try:
-            bounds, tcfg = simlib.load_sidecar(bp)
-        except checklib.CheckError as exc:
+            sidecar = checklib.load_json(bp, "bounds sidecar")
+            bounds, tcfg = simlib.parse_sidecar(sidecar, bp)
+            pvios = simparams.compare(cir, sidecar)
+        except (checklib.CheckError, OSError, UnicodeError) as exc:
             vios.append(simlib.engine_error(cir.name, str(exc)))
             entry["status"] = "error"
             continue
+        vios.extend(pvios)
         entry["bounds"] = len(bounds)
         t0 = time.monotonic()
         res = _run_worker(cir, dll, timeout)
@@ -162,7 +175,7 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
                                   entry["elapsed_s"], entry)
             bvios = bvios + tvios
             vios.extend(tvios)
-        entry["status"] = "violations" if bvios else "pass"
+        entry["status"] = "violations" if bvios or pvios else "pass"
     return checklib.report(
         SCRIPT, input_path, vios, input=str(input_path),
         engine={"dll": str(dll), "ngspice_version": version},

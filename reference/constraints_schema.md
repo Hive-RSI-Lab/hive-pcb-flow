@@ -21,6 +21,11 @@ Consumers per key (script -> phase):
 
 ```jsonc
 {
+  // sim_run board_params: distance to the reference plane in mm
+  // (h_mm or h) and relative permittivity (er or epsilon_r).
+  // F.Cu and B.Cu can each replace the global pair. Without a complete
+  // pair the explicit board stackup is used. No assumed FR4 defaults.
+  "stackup": {"h_mm": 0.2, "er": 4.3, "B.Cu": {"h": 0.18, "epsilon_r": 4.2}},
   // check_return_path (P8), rules_gen impedance (P5), planes_gen (P7 -
   // every referenced plane net/layer is guaranteed a pour)
   "high_speed": [{
