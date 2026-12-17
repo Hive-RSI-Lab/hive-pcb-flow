@@ -286,7 +286,10 @@ CONTACTS = {"top", "bottom", "dual"}          # cablelib socket contact side
 ENTRIES = {"tabs", "leads"}                   # cablelib: where a cable enters
 # entries nested inside an entry: spec -> (kind, shape). A "list" holds
 # entries, an "object" is one, a "map" names each ({ref: entry}).
+MICROSTRIP = {"h_mm": "num", "h": "num", "er": "num", "epsilon_r": "num"}
+
 NESTED: dict[str, tuple[str, dict]] = {
+    "microstrip": ("object", {"required": {}, "optional": MICROSTRIP}),
     "overrides": ("list", OVERRIDE),
     # check_irdrop: the parts drawing the rail's current
     "sinks": ("list", {"required": {"ref": "str", "current_a": "num"},
@@ -314,6 +317,8 @@ NESTED: dict[str, tuple[str, dict]] = {
 }
 # object sections at the top level, linted like an entry
 TOP_OBJECTS: dict[str, dict] = {
+    "stackup": {"required": {}, "optional": {
+        **MICROSTRIP, "F.Cu": "microstrip", "B.Cu": "microstrip"}},
     "enclosure": {"required": {}, "optional": {
         "box_mm": "num_list", "stl": "str_or_list", "wall_mm": "num",
         "k_w_mk": "num", "material": "str", "tg_c": "num", "room_c": "num",
