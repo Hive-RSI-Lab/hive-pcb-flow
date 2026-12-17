@@ -1345,6 +1345,16 @@ def unmatched_stub_pads(bg: geom.BoardGeom, p: str, n: str
     return sorted(k for k, flags in groups.items() if not any(flags))
 
 
+def kept_terminal_pads(bg: geom.BoardGeom, net: str, stubs) -> list:
+    """Pads of `net` left after detaching `stubs` ((ref, net) groups and
+    (ref, net, pad) singles, as route_diff_item builds them)."""
+    groups = {(s[0], s[1]) for s in stubs if len(s) == 2}
+    singles = {(s[0], s[1], s[2]) for s in stubs if len(s) == 3}
+    return [q for q in bg.pads_of(net=net)
+            if (q.ref, net) not in groups
+            and (q.ref, net, q.number) not in singles]
+
+
 TERMINATION_REF = re.compile(r"^R\d")   # a resistor: a 2-pin connector is a terminal
 
 
@@ -1809,6 +1819,20 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
               if t not in stubs and t not in terms]
     stubs = sorted(stubs + terms)
     stubs += duplicate_row_pads(bg, p, n, skip={r for r, *_ in stubs})
+    starved = [net for net in (p, n)
+               if len(kept_terminal_pads(bg, net, stubs)) < 2]
+    if starved:
+        # No matched P/N terminal pair (each leg on its own 2-pin part, e.g.
+        # one edge SMA per leg): every pad would be detached, KRT finds no
+        # net and prints no JSON_SUMMARY, and the CheckError used to abort
+        # the whole run. Report the pair instead; route it as two
+        # single-ended constraints['rf'] nets.
+        return None, violation(
+            SCRIPT, "warning", None, None, p, [],
+            f"diff pair {p}/{n}: no matched P/N terminals, so detaching its "
+            f"stub pads leaves {starved} with under 2 pads to route; list "
+            f"each leg in constraints['rf'] instead", SCRIPT,
+            kind="critical_no_terminals", pair=[p, n], starved=starved)
     original_text = staged.read_text(encoding="utf-8")
     launch = None
     # a pair pinned to an outer layer keeps its outer-layer escape stubs
@@ -1942,12 +1966,23 @@ def _route_single_item(ctx: dict, kind: str, nets: list[str],
     ncl = net_clearances or ctx.get("net_clearances")
     out = _next_out(ctx, kind)
     sink: list[str] = []
-    summary = run_krt(ctx["krt"], "route.py", staged, out,
-                      ["--nets", *nets] + extra,
-                      ctx["floors"], ctx["fab_file"], ctx["grid_step"],
-                      ctx["timeout_s"],
-                      net_clearances=ncl,
-                      stdout_sink=sink, layer_widths=layer_widths)
+    try:
+        summary = run_krt(ctx["krt"], "route.py", staged, out,
+                          ["--nets", *nets] + extra,
+                          ctx["floors"], ctx["fab_file"], ctx["grid_step"],
+                          ctx["timeout_s"],
+                          net_clearances=ncl,
+                          stdout_sink=sink, layer_widths=layer_widths)
+    except KrtTimeout as exc:
+        # One slow power/rf batch must not throw away the pairs already
+        # routed on the staged board (optics-lite: a 98-min run lost all 26
+        # pairs to a 600 s power timeout). The staged board is untouched.
+        return [], [violation(
+            SCRIPT, "error", None, None, net, [],
+            f"critical {kind} net {net} not routed: {exc}; raise "
+            "--timeout-s or route it with --only " + kind,
+            SCRIPT, kind="critical_route_failed", reason="krt-timeout")
+            for net in nets]
     os.replace(out, staged)  # keep partial successes; failures become violations
     stdout = sink[0] if sink else ""
     share = coverage_static_share(stdout)
@@ -2827,6 +2862,8 @@ def run(argv: list[str] | None = None):
                     routed.append(fact)
                 if v:
                     violations.append(v)
+            if routed and kind != todo[-1][0]:
+                checkpoint_pairs(staged, work)
         elif kind == "power":
             facts, vs = route_power_item(ctx, specs)
             routed.extend(facts)
@@ -2915,6 +2952,18 @@ def run(argv: list[str] | None = None):
         "work_dir": str(work),
     })
     return payload, args.out_report
+
+
+def checkpoint_pairs(staged: Path, work: Path) -> Path:
+    """Copy the staged board once the pair pass is done, before power/rf
+    start, to <work>-pairs.kicad_pcb beside the work dir (which the next run
+    wipes). It is NOT DRC-verified and never swapped in: if a later pass
+    crashes or a scope cap kills the run, copy it over the board and rerun
+    with --only power / --only rf instead of re-routing every pair."""
+    out = work.parent / f"{work.name}-pairs.kicad_pcb"
+    shutil.copy2(staged, out)
+    print(f"route_critical: pair pass checkpoint {out}", file=sys.stderr)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
