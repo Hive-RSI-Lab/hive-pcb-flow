@@ -800,8 +800,8 @@ def validate(records_dir: Path | str | None = None,
         for c in data.get("classes") or []:
             if norm_token(c) not in CLASSES:
                 problems.append(
-                    f"{where}: unknown class {c!r} (grow knowledgelib.CLASSES "
-                    "if the class is real)")
+                    f"{where}: unknown class {c!r} (use a class from the brief's "
+                    "`classes` list; a real class missing there goes in OPEN)")
         applies = data.get("applies") or {}
         if isinstance(applies, dict) and not any(
                 applies.get(k) for k in ("topologies", "packages",
