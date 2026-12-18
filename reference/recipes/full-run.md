@@ -99,8 +99,8 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   the real copper; gates only when `irdrop_mv_max` / `jmax_a_per_mm` are declared; honor
   `grid_unconverged` warnings) and `check_pdn_z.py --metadata decoupling.json` (+ constraints:
   a rail with `transient_a` gets Z_t = V*ripple/dI judged to the package corner, VRM in the
-  chain; see its docstring. Rails without one: `targets_missing`). Fold both into the P8
-  review; never block on them without constraints-declared bounds.
+  chain; see its docstring. Rails without one: `targets_missing`; no plane pair and no modelled
+  rail: `nothing_to_judge`, which is not a pass). Fold both into the P8 review; never block on them without constraints-declared bounds.
 
 ## Run close, resuming, and what not to do
 
