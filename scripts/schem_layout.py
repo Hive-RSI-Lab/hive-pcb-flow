@@ -3930,6 +3930,11 @@ def _wire_label_loops(path: Path, top: Path, before,
     # (out of rounds, the sheet holds steps[:lo], which passed)
     if steps:
         _drop_label_twins(path, top, before)
+        # good() let a name said twice through for that tidy; if any is
+        # left past what the sheet came with, no run stays
+        if lint.measure(path, cli)["label_twin"] > was["label_twin"]:
+            path.write_text(steps[0][0], encoding="utf-8")
+            return []
     return [s[2] for s in steps]
 
 
@@ -4428,6 +4433,13 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
     names = {id(spans): {m.group(1) for a, b in spans for m in [re.match(
         r'\((?:label|global_label|hierarchical_label) "([^"]*)"', text[a:b])] if m}
         for spans, _c in groups}
+    # a name on many groups is a rail here too: pd-trigger's VIND, on the
+    # CH224K's group, drew Q1's tied block to the controller, a page away
+    fan = {}
+    for v in names.values():
+        for n in v:
+            fan[n] = fan.get(n, 0) + 1
+    names = {k: {n for n in v if fan[n] < GATHER_FAN} for k, v in names.items()}
     was = None
     # a group's ink here is an estimate of what the fit measures: plan in a
     # window cut in by a few cells, and wider cuts when the fit says no
@@ -5599,6 +5611,11 @@ def _repack_units(go, names):
     return sorted(units.values(), key=lambda u: -sum(len(g[1]) for g in u))
 
 
+def _mid(cells) -> tuple:
+    """The mean cell of CELLS."""
+    return (sum(c[0] for c in cells) / len(cells), sum(c[1] for c in cells) / len(cells))
+
+
 def _repack_plan(groups, w, h, cut, pad, names=None):
     """Where each group that hangs past a w x h paper's drawing area goes:
     [(form spans, (dx, dy) in cells)], the plan that moves least, or None.
@@ -5635,6 +5652,7 @@ def _repack_plan(groups, w, h, cut, pad, names=None):
             for g in stay:
                 take(g[1], (0, 0))
             moves = []
+            far = 0     # a tied unit's distance from its partner, in cells
 
             def spot(cells, near=None):
                 cx0 = min(c[0] for c in cells)
@@ -5664,6 +5682,16 @@ def _repack_plan(groups, w, h, cut, pad, names=None):
                 if hit is not None:
                     moves += [(g[0], hit) for g in unit]
                     take(cells, hit)
+                    # a unit moved whole keeps the gaps inside it
+                    head_c = _mid(unit[0][1])
+                    for g in unit[1:]:
+                        m = _mid(g[1])
+                        far += abs(m[0] - head_c[0]) + abs(m[1] - head_c[1])
+                    if near:
+                        far += (abs(sum(c[0] for c in cells) / len(cells) + hit[0]
+                                    - sum(c[0] for c in near) / len(near))
+                                + abs(sum(c[1] for c in cells) / len(cells) + hit[1]
+                                      - sum(c[1] for c in near) / len(near)))
                     continue
                 for spans, cells in unit:   # no room for it whole: one by one
                     hit = spot(cells)
@@ -5674,7 +5702,10 @@ def _repack_plan(groups, w, h, cut, pad, names=None):
                 if hit is None:
                     break
             else:
-                cost = sum(abs(d[0]) + abs(d[1]) for _s, d in moves)
+                # the window that sets tied units nearest their partners
+                # first (pd-trigger's D5/D2 block 60 mm under Q1 moved least),
+                # then the least move
+                cost = (round(far), sum(abs(d[0]) + abs(d[1]) for _s, d in moves))
                 if best is None or cost < best[0]:
                     best = (cost, moves)
     return None if best is None else best[1]
@@ -6179,6 +6210,12 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         # (pd-trigger's J2 at the page's foot) joins it to the main group,
         # which then can't move, and its long way round blocks the smaller page
         paper = _repack_wired(path, top, before)
+        if paper:
+            # a tied block repacked beside its partner (pd-trigger's D5 and
+            # D2 by Q1) leaves short ties the first round found too long
+            more = _wire_label_loops(path, top, before, LOOP_SHORT, LOOP_NEAR)
+            if more:
+                rep["loops_wired"] = rep.get("loops_wired", []) + more
         rails = _wire_rail_ties(path, top, before)
         if rails:
             rep["rails_wired"] = rails
