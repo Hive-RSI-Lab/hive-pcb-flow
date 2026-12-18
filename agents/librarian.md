@@ -16,12 +16,12 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
 
 You start when parts.json lands, beside the datasheet-extractors, not after
 them. Pull every part at once (step 1). The footprint checks are split
-between a lead and per-part librarians (next section). Do not wait or
-poll for an extraction still running (no `sleep` loops): return, and list
-each part still to verify on `OPEN` as `waiting: <lcsc>`. When its
-extraction lands, the orchestrator spawns that part's per-part librarian.
-A part the batch pull missed gets `lib_pull --lcsc` from the lead only.
-Step 2 is idempotent, so the lead re-runs it for each new extract.
+between a lead and per-part librarians (below). Do not wait or poll for an
+extraction still running (no `sleep` loops): return, and list each part
+still to verify on `OPEN` as `waiting: <ref> <lcsc>`. When its extraction
+lands, the orchestrator spawns that part's per-part librarian. Only the
+lead pulls: a part the batch pull missed, a re-pull and a new pick all
+get `lib_pull --lcsc` from the lead.
 
 Sourcing belongs to the part-sourcer, and an IC's extraction belongs to its
 extractor. A part that needs another pick goes on `OPEN` as
@@ -38,33 +38,40 @@ starting late, polling, or re-sourcing.
 
 ## Lead and per-part librarians (D6n)
 
-Footprint checks run one librarian per part, in parallel. On a usbc_ldo
+Footprint checks run one librarian per footprint, in parallel. On a usbc_ldo
 run one librarian checked footprints part after part (a USB-C drawing
 2.5 min, overlays 1.5 min, a connector extract 0.8 min). It ran 8.6 min,
 and its end set P4's start.
 
 - **Lead** (the first librarian, brief without `PART:`): step 1 (the ONE
   batch pull and lib-table registration), step 2 for the extracts that
-  exist, and the pull + load check for standard passives. Do NOT run
-  step 3 on ICs or connectors yourself: return at once with one OPEN line
-  per part that needs a drawing check, `verify: <ref> <lcsc>` (the
-  extract exists, or the part has no extractor: a connector, a 0201
-  passive), or `waiting: <lcsc>` (its extractor is still running). The
-  orchestrator spawns a per-part librarian for each `verify:` line
-  together, and for each `waiting:` part when its extract lands. It
-  resumes you only for `lead:` lines, and after the last extract lands
-  for a final step 2.
-- **Per-part** (brief `PART: <ref> <lcsc>`, spawned after the lead's
-  pull returned): step 3, the overlay and the traps for that ONE part.
-  You write only that part's own files: its `.kicad_mod` and 3D model,
-  `parts/<lcsc>.json` when no extractor owns it, and its
-  `reports/fp_verify_<ref>_<lcsc>*`. Other per-part librarians run
-  beside you. Never write a shared file: `aiee.kicad_sym`, the lib tables,
-  `parts/parts.json`, or another part's footprint. Never run `lib_pull`
-  or `lib_pin_types`. A change one of them needs (a re-pull, a symbol fix,
-  a renamed symbol, an `assembly_class` line) goes on `OPEN` as
-  `lead: <lcsc> <change>` for the lead to make. `resource:` and
-  `re-extract:` work as above.
+  exist, the pull + load check for standard passives, and the traps that
+  happen in the pull or change a shared file: the DF12NB symbol clash, an
+  absent EasyEDA CAD record, an interrupted pull, a library named `power`,
+  and every `assembly_class` line. Do NOT run step 3 on ICs or connectors
+  yourself. Return at once with one OPEN line per FOOTPRINT FILE that needs
+  a drawing check, naming every part that uses it:
+  `verify: <footprint> <ref>/<lcsc>[,<ref>/<lcsc>...]`. Use it when the
+  extract exists, or when no extractor covers the part (a connector, a
+  0201 passive). Use `waiting: <ref> <lcsc>` when its extractor is still
+  running. When resumed with `lead:` lines or a new pick, make the changes.
+  Then list every footprint you pulled again or touched as a fresh
+  `verify:` line.
+- **Per-part** (brief `PART: <footprint> <ref>/<lcsc>,...`, spawned after
+  the lead's pull returned): step 3, the overlay and the traps for that
+  ONE footprint. You write only its own files: that `.kicad_mod` and its
+  3D model, `parts/<lcsc>.json` when no extractor owns it, and
+  `reports/fp_verify_<ref>_<lcsc>*`. Other per-part librarians run beside
+  you. Never write a shared file: `aiee.kicad_sym`, the lib tables,
+  `parts/parts.json`, or another footprint. Never run `lib_pull` or
+  `lib_pin_types`. A change one of them needs goes on `OPEN` as
+  `lead: <lcsc> <change>` for the lead: a re-pull, a symbol fix, a renamed
+  symbol, a split footprint, an `assembly_class` line. A missing
+  `mechanical` block on a THT part an extractor owns is
+  `re-extract: <lcsc> mechanical`. `resource:` and `re-extract:` work as
+  above.
+- A `verify:` or `waiting:` line closes when that footprint's per-part
+  librarian returns with no OPEN line of its own.
 
 ## Scripts (in order)
 1. `scripts/lib_pull.py --parts parts/parts.json --project <workspace>/kicad
@@ -177,6 +184,7 @@ FILES: <lib paths + registered tables + overlay SVGs>
 GATE: fp_verify: <n passed / n failed / warnings>
 SUMMARY: <up to 10 lines: pulls, failures, courtyard-less list, polarity>
 OPEN: <one per line, or "none": mismatches needing human eyes (overlay
-  path); `verify: <ref> <lcsc>` (lead); `waiting: <lcsc>`;
+  path); `verify: <footprint> <ref>/<lcsc>,...` (lead);
+  `waiting: <ref> <lcsc>`;
   `lead: <lcsc> <change>` (per-part); `resource: <ref> <lcsc> <why>`;
   `re-extract: <lcsc> <field>`>

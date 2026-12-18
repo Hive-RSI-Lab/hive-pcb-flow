@@ -55,7 +55,7 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   changed or dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs
   (architecture/, constraints, operating points); knowledge = the join's new/changed records
   (dropped listed). It changes a pick only where it would have chosen differently, on a `CHANGED:`
-  line; per CHANGED part: extractor + librarian + `--screen`, `state.py edit --class swap_part_*`,
+  line; per CHANGED part: extractor + lead librarian pull + per-part librarian + `--screen`, `state.py edit --class swap_part_*`,
   and the sheet's agent swaps that symbol (no redraw), before P4's gates. Detail: `make-footprint`.
   **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
   `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.

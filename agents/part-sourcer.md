@@ -120,7 +120,7 @@ since your first pass (`knowledge.py --select --since`); records withdrawn since
 too, so a pick that leaned on one can be looked at again. Read each record against the parts and
 change a pick where, had this record been in your first pass, you would have chosen differently.
 Cite the record id in that part's `notes`. Otherwise change nothing. Name every changed part on
-the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + librarian for changed parts;
+the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + the lead librarian's pull + a per-part librarian for changed parts;
 pad-geometry still blocks P4.
 
 ## Output contract (end your final message with exactly this block)

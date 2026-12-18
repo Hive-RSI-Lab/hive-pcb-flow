@@ -974,7 +974,7 @@ verbs:
               change a pick where, had this record been in your first pass,
               you would have chosen differently. It ends with CHANGED: <ref/lcsc>, ...
               or CHANGED: none; the orchestrator re-runs datasheet-extractor +
-              librarian + --screen for changed parts, state.py edit --class
+              lead librarian pull + per-part librarian + --screen for changed parts, state.py edit --class
               swap_part_*, and the sheet's agent swaps that one symbol (no
               redraw), before P4's gates; P4 never waits for this step;
               pad-geometry still blocks P4"

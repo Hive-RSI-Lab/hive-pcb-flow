@@ -21,7 +21,7 @@ def _flat(path: str) -> str:
 def test_playbook_spawns_librarian_with_extractors():
     text = _flat("docs/playbook.md")
     assert "spawns the datasheet-extractors AND the librarian in the same message" in text
-    assert "each later extractor's return spawns that part's per-part librarian" in text
+    assert "Each later extractor's return spawns that part's per-part librarian" in text
 
 
 def test_playbook_routes_librarian_open_lines():
@@ -46,7 +46,7 @@ def test_recipe_no_longer_runs_librarian_after_extractors():
 def test_librarian_does_not_wait_or_resource():
     text = _flat("agents/librarian.md")
     assert "## Timing and scope" in text
-    for line in ("waiting: <lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
+    for line in ("waiting: <ref> <lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
         assert line in text
     assert "no `sleep` loops" in text
     assert "Do not run parts_search, change a pick in `parts/parts.json`" in text
@@ -59,7 +59,7 @@ def test_librarian_does_not_wait_or_resource():
 def test_librarian_open_contract_names_the_new_lines():
     text = (ROOT / "agents/librarian.md").read_text(encoding="utf-8")
     contract = text[text.index("## Output contract"):]
-    for line in ("waiting: <lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
+    for line in ("waiting: <ref> <lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
         assert line in contract
 
 
@@ -106,14 +106,22 @@ def test_librarian_fans_out_per_part():
     only the lead writes the shared library files."""
     agent = _flat("agents/librarian.md")
     assert "## Lead and per-part librarians (D6n)" in agent
-    assert "`verify: <ref> <lcsc>`" in agent and "`lead: <lcsc> <change>`" in agent
-    assert "brief `PART: <ref> <lcsc>`" in agent
+    assert "`verify: <footprint> <ref>/<lcsc>[,<ref>/<lcsc>...]`" in agent
+    assert "`lead: <lcsc> <change>`" in agent
+    assert "brief `PART: <footprint> <ref>/<lcsc>,...`" in agent
     assert "Never write a shared file: `aiee.kicad_sym`, the lib tables, `parts/parts.json`" in agent
     assert "Never run `lib_pull` or `lib_pin_types`" in agent
+    assert "`re-extract: <lcsc> mechanical`" in agent
+    assert "the DF12NB symbol clash, an absent EasyEDA CAD record" in agent
+    assert "closes when that footprint's per-part librarian returns with no OPEN line of its own" in agent
     contract = agent[agent.index("## Output contract"):]
-    assert "`verify: <ref> <lcsc>` (lead)" in contract and "`lead: <lcsc> <change>` (per-part)" in contract
+    assert "`verify: <footprint> <ref>/<lcsc>,...` (lead)" in contract
+    assert "`lead: <lcsc> <change>` (per-part)" in contract
     play = _flat("docs/playbook.md")
-    assert "Spawn one per-part librarian (`PART: <ref> <lcsc>`) for each of them in one message" in play
-    assert "one that lands before the lead returns waits for it" in play
-    assert "Resume the lead for the `lead:` lines in one batch" in play
+    assert "at most one per footprint" in play
+    assert "never resume the lead while a per-part librarian runs" in play
+    assert "a re-pulled or new part is checked again" in play
+    assert "After the last extractor and the last per-part librarian return, the lead runs a final `lib_pin_types`" in play
     assert "spawns a per-part librarian, all in parallel" in _flat("reference/recipes/full-run.md")
+    for path in ("agents/part-sourcer.md", "reference/recipes/full-run.md", "reference/tasks.yaml"):
+        assert "per-part librarian" in _flat(path), path
