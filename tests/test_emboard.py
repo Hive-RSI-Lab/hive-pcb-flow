@@ -904,6 +904,8 @@ def test_live_board_coupled_pair_reads_its_modes(tmp_path):
     res = eb.study(geo, ports, f_max, f_max / 20, 39, keep=keep, pairs=[(0, 1), (2, 3)])
     one = eb.study(geo, ports, f_max, f_max / 20, 39, keep=keep, run=lambda *a: None)
     fs = imp.field_microstrip(w, h, 1e-4, er, s=s, mask=None, even=True)
+    assert res["runs"][0]["z_feed_unused"] == [0, 1, 2, 3]
+    assert "z_feed_unused" not in one["runs"][0]
     for pr in res["runs"][0]["pairs"]:
         assert pr["z_odd"] == pytest.approx(fs["zodd"], rel=0.05), (pr, fs)
         assert pr["eps_eff_odd"] == pytest.approx(fs["eps_eff_odd"], rel=0.05), (pr, fs)

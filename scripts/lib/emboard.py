@@ -1267,6 +1267,9 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
             r["pairs"] = [{"ports": list(p), "z_even": round(ev["z"][mid], 2), "z_odd": round(od["z"][mid], 2),
                            "eps_eff_even": round(ev["eps_eff"][mid], 3),
                            "eps_eff_odd": round(od["eps_eff"][mid], 3)} for p, (ev, od) in modal.items()]
+            # z_feed stays each feed's single-line fit (the Palace cross-check compares
+            # those); a paired port's S comes from its pair's modes, not from it.
+            r["z_feed_unused"] = sorted(k for p in modal for k in p)
     S = sparams(runs, n, symmetric)
     return {"freqs": freqs, "S": S, "ports": where["ports"], "runs": info,
             "region": where["region"], "fine": where["fine"], "floor": where["floor"],

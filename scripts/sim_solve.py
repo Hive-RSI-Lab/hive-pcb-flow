@@ -1360,8 +1360,13 @@ def main(argv=None) -> int:
             for w_ in res.get("loss", {}).get("warnings", []):
                 print(f"loss warning: {w_}")
             for r_ in res.get("runs", []):
+                skip = set(r_.get("z_feed_unused", ()))
+                zf = ["pair" if k in skip else z for k, z in enumerate(r_["z_feed"])]
                 print(f"run port{r_['excite']}: {r_['cells']} cells, {r_['seconds']} s, "
-                      f"feed Z {r_['z_feed']} ohm")
+                      f"feed Z {zf} ohm")
+                for pr in r_.get("pairs", []):
+                    print(f"  pair {pr['ports']}: Zeven {pr['z_even']} / Zodd {pr['z_odd']} ohm, "
+                          f"eps_eff {pr['eps_eff_even']} / {pr['eps_eff_odd']}")
             for name, ft in res.get("features", {}).items():
                 print(f"  {name}: {ft}")
         q = res.get("quality")
