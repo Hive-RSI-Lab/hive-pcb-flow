@@ -74,9 +74,14 @@ Findings:
                       or is pulled so weakly that the pin's bias current
                       lifts it past the threshold. Rails come from
                       check_backfeed's supply tree (net names, regulator
-                      inputs and enables). Thresholds are defaults until a
-                      part table carries them: VIL 0.4 V, VIH 1.2 V, 1 uA
-                      bias. An enable held at its on level is listed in
+                      inputs and enables); every such power state is
+                      judged and the worst one reported. Polarity is read
+                      as check_straps reads it (a bar or a low-named pin
+                      like ~{EN} is off high; SHDN is on high), so the off
+                      level and the pull it needs follow the pin. 0R, JP,
+                      FB and other links read as one node. Thresholds are
+                      defaults until a part table carries them: VIL 0.4 V,
+                      VIH 1.2 V, 1 uA bias. An enable held at its on level is listed in
                       `enables`, not flagged (a part meant to start on);
                       it replaces the same pin's enable_floating warning.
                       A transistor, connector or other part on the node,
@@ -350,7 +355,7 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
                     " (the off level) unless the part's datasheet gives the "
                     f"pin an internal one{rowless}", SOURCE,
                     kind="enable_floating", pin=name, part_pin=meta["name"],
-                    **extra))
+                    load=ref, **extra))
             elif st["state"] == "undefined":
                 viols.append(checklib.violation(
                     SCRIPT, "error", pos, None, board.label(gg), refs,
@@ -444,10 +449,10 @@ def _read_node(cb, d, nets, skip, series=0.0):
             tp = b.two_pin(r)
             func = cb._norm(m.get("pinfunction"))
             typ = cb._base_type(m.get("pintype"))
+            if tp and next(i["net"] for p, i in tp if p != pin) in nets:
+                continue  # a link or part inside the node (0R, JP, FB)
             if re.match(r"^(R|RN)\d", r) and tp:
                 far = next(i["net"] for p, i in tp if p != pin)
-                if far in nets:
-                    continue
                 ohm = cb._ohm(b.comps.get(r, {}))
                 if ohm is None:
                     return None, None, None, f"{r} has no value read"
@@ -491,6 +496,43 @@ def _level(cb, d, on, pulls):
     return isum / gsum, 1 / gsum
 
 
+def _high_on(cb, name: str, bar: bool) -> bool:
+    """Whether an enable pin NAME (bar stripped) is on when high: check_straps'
+    reading where it names the pin, else an inhibit or shutdown name is on
+    low, and a bar over the name flips it."""
+    on = cs.part_on(name, bar, "high")
+    if on is not None:
+        return on
+    return (not cb._EN_LOW.match(name)) != bar
+
+
+def _judge(cb, d, part, on, pulls, off_low, ref):
+    """An enable's level with rails in ON live: (rank, why, what, volts,
+    supply volts), rank 0 when it sits at a level that is fine and 1 for a
+    finding; or why it can't be read."""
+    vdd = max((d.volts(g) or 0.0) for g in part & on) or None
+    v, rth = _level(cb, d, on, pulls)
+    if isinstance(v, str):
+        return v
+    if v is None:
+        return 1, "floating", (f"no pull holds it, so it floats and {ref} "
+                               "may switch on"), v, vdd
+    if EN_VIL < v < EN_VIH:
+        return 1, "undefined", (f"its pulls hold it at {v:.2f} V, between "
+                                f"VIL {EN_VIL:g} V and VIH {EN_VIH:g} V"), \
+            v, vdd
+    if (v >= EN_VIH) == off_low:
+        return 0, None, None, v, vdd  # at the on level: meant to start on
+    drop = EN_BIAS_UA * 1e-6 * rth
+    worst = v + drop if off_low else v - drop
+    if (worst <= EN_VIL) if off_low else (worst >= EN_VIH):
+        return 0, None, None, v, vdd
+    lim = f"VIL {EN_VIL:g}" if off_low else f"VIH {EN_VIH:g}"
+    return 1, "bias", (f"its pull ({rth / 1e3:.3g} kohm) sits at {v:.2f} V, "
+                       f"and {EN_BIAS_UA:g} uA of pin bias moves it "
+                       f"{drop:.2f} V, past {lim} V"), v, vdd
+
+
 def check_enable_supply(netlist: Path, bg=None) -> tuple[list, list, list]:
     """enable_driver_unpowered (#1597): every IC enable pin whose drivers
     can all be unpowered while its own part is powered, read in that
@@ -501,6 +543,8 @@ def check_enable_supply(netlist: Path, bg=None) -> tuple[list, list, list]:
     volts = na._rail_volts({}, nl.get("nets") or {})
     b = cb.Board(nl, volts)
     d = cb.Domains(b)
+    raws = {(m["ref"], m["pin"]): m.get("pinfunction") or ""
+            for ms in (nl.get("nets") or {}).values() for m in ms}
     viols, facts, left = [], [], []
     for ref in sorted(b.pins):
         if not cb._IC_RE.match(ref):
@@ -510,7 +554,7 @@ def check_enable_supply(netlist: Path, bg=None) -> tuple[list, list, list]:
             if not cb._EN.match(func) or net in d.power \
                     or cb._is_ground(net) or not cb._live(net):
                 continue
-            head = f"{ref} {func} ({b.comps[ref].get('value')}) on {net}"
+            head = f"{ref} {func} ({b.comps.get(ref, {}).get('value')}) on {net}"
             nets = _node(cb, d, net)
             pulls, drivers, branches, why = _read_node(
                 cb, d, nets, {(ref, pin)})
@@ -550,56 +594,46 @@ def check_enable_supply(netlist: Path, bg=None) -> tuple[list, list, list]:
                 continue
             if part & drails:
                 continue  # a driver shares the part's supply
-            state = next(((a, on) for a, on in d.states
-                          if part & on and not drails & on), None)
-            if state is None:
+            states = [(a, on) for a, on in d.states
+                      if part & on and not drails & on]
+            if not states:
                 continue  # its drivers are live whenever the part is
-            assign, on = state
-            vdd = max((d.volts(g) or 0.0) for g in part & on) or None
-            off_low = not cb._EN_LOW.match(func)
-            v, rth = _level(cb, d, on, pulls)
-            if isinstance(v, str):
-                left.append(f"{head}: {v}")
-                continue
-            witness = d.witness(assign)
+            raw = raws.get((ref, pin), func)
+            name = cs.pin_name(raw, pin)
+            high_on = _high_on(cb, name, "~{" in raw)
+            off_low = bool(high_on)
             drv = ", ".join(f"{r} {f}" for r, f in drivers)
-            fact = {"part": ref, "pin": func, "net": net, "drivers": drv,
-                    "state": witness, "volts": checklib.rnd(v, 3)
-                    if v is not None else None}
+            worst = None  # (rank, finding fields, fact), the worst state
+            for assign, on in states:
+                got = _judge(cb, d, part, on, pulls, off_low, ref)
+                if isinstance(got, str):
+                    left.append(f"{head}: {got}")
+                    worst = None
+                    break
+                rank, why, what, v, vdd = got
+                fact = {"part": ref, "pin": name, "net": net,
+                        "drivers": drv, "state": d.witness(assign),
+                        "volts": checklib.rnd(v, 3) if v is not None
+                        else None}
+                if worst is None or rank > worst[0]:
+                    worst = (rank, (why, what, vdd), fact)
+            if worst is None:
+                continue
+            rank, (why, what, vdd), fact = worst
             facts.append(fact)
-            off = "low" if off_low else "high"
+            if not rank:
+                continue
             to = "ground" if off_low else f"{ref}'s own supply"
-            drop = None
-            if v is None:
-                why, what = "floating", (
-                    f"no pull holds it, so it floats and {ref} may switch "
-                    "on")
-            elif EN_VIL < v < EN_VIH:
-                why, what = "undefined", (
-                    f"its pulls hold it at {v:.2f} V, between VIL "
-                    f"{EN_VIL:g} V and VIH {EN_VIH:g} V")
-            elif (v >= EN_VIH) == off_low:
-                continue  # held at the on level: a part meant to start on
-            else:
-                drop = EN_BIAS_UA * 1e-6 * rth
-                worst = v + drop if off_low else v - drop
-                if (worst <= EN_VIL) if off_low else (worst >= EN_VIH):
-                    continue
-                why, what = "bias", (
-                    f"its pull ({rth / 1e3:.3g} kohm) sits at {v:.2f} V, "
-                    f"and {EN_BIAS_UA:g} uA of pin bias moves it "
-                    f"{drop:.2f} V, past {'VIL' if off_low else 'VIH'} "
-                    f"{EN_VIL if off_low else EN_VIH:g} V")
             viols.append(checklib.violation(
                 SCRIPT, "error", cs.pad_pos(bg, ref, pin), None, net,
                 sorted({ref} | {r for r, _f in drivers}),
                 f"{head} is driven only by {drv}, unpowered while {ref}'s "
-                f"supply is on ({witness}): {what}. Pull it to {to} (the "
-                f"off level) with a resistor small enough that the pin's "
-                "bias current can't lift it", SOURCE,
-                kind="enable_driver_unpowered", part=ref, part_pin=func,
-                why=why, volts=fact["volts"], off_level=off,
-                supply_v=vdd))
+                f"supply is on ({fact['state']}): {what}. Pull it to {to} "
+                "(the off level) with a resistor small enough that the "
+                "pin's bias current can't lift it", SOURCE,
+                kind="enable_driver_unpowered", part=ref, part_pin=name,
+                why=why, volts=fact["volts"],
+                off_level="low" if off_low else "high", supply_v=vdd))
     return viols, facts, left
 
 
@@ -639,8 +673,7 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     # firmware-window warning says less
     hit = {(v["part"], v["part_pin"]) for v in ev}
     viols = [v for v in viols if v.get("kind") != "enable_floating"
-             or not any((r, v.get("part_pin")) in hit for r in v["refs"])
-             ] + ev
+             or (v.get("load"), v.get("part_pin")) not in hit] + ev
     seen = {"netlist": str(netlist), "mcus": [m["ref"] for m in mcus],
             "mcus_unknown": sorted(unknown),
             "mcus_judged_no_row": [r for r in judged if r in unknown],

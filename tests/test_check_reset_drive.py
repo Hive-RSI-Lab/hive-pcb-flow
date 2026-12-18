@@ -466,5 +466,102 @@ def test_driver_live_whenever_the_part_is_passes(tmp_path):
     _add(nets, "/+3V3_SENS", ("U2", "5", "VOUT", "power_out"))
     _add(nets, "/SENS_EN", ("U3", "10", "PA5", "bidirectional"),
          ("U2", "3", "EN", "input"))
-    k, _ = _run_en(tmp_path, comps, nets)
+    k, payload = _run_en(tmp_path, comps, nets)
     assert "enable_driver_unpowered" not in k
+    seen = payload["checked"][0]
+    assert not seen["enables"]
+    assert not [x for x in seen.get("not_judged", []) if "U2 EN" in x]
+
+
+def _active_low(func, pull=None):
+    """U1's enable pin named FUNC, driven by U4 on U1's own output."""
+    comps, nets = _self_hold("U4")
+    nets["/LDO_EN"] = [("U4", "4", "Y", "output"), ("U1", "3", func, "input")]
+    if pull:
+        _pull(comps, nets, ohm=pull[0], to=pull[1])
+    return comps, nets
+
+
+def test_barred_enable_is_off_high(tmp_path):
+    """~{EN} is on low: floating fails with the off level high, and a weak
+    pull-up to VBUS fails on bias where a firm one passes."""
+    k, _ = _run_en(tmp_path, *_active_low("~{EN}"))
+    (v,) = k["enable_driver_unpowered"]
+    assert v["why"] == "floating" and v["off_level"] == "high"
+    assert "own supply" in v["msg"]
+    k, _ = _run_en(tmp_path, *_active_low("~{EN}", ("5M", "/VBUS")))
+    assert k["enable_driver_unpowered"][0]["why"] == "bias"
+    k, _ = _run_en(tmp_path, *_active_low("~{EN}", ("100k", "/VBUS")))
+    assert "enable_driver_unpowered" not in k
+
+
+def test_shdn_is_read_as_check_straps_reads_it(tmp_path):
+    """SHDN is on high (check_straps' part_on): a 1M pull-down is weak,
+    10k passes, and a pull-up holds it on, a fact."""
+    k, _ = _run_en(tmp_path, *_active_low("SHDN", ("1M", "GND")))
+    (v,) = k["enable_driver_unpowered"]
+    assert v["why"] == "bias" and v["off_level"] == "low"
+    k, _ = _run_en(tmp_path, *_active_low("SHDN", ("10k", "GND")))
+    assert "enable_driver_unpowered" not in k
+    k, payload = _run_en(tmp_path, *_active_low("SHDN", ("100k", "/VBUS")))
+    assert "enable_driver_unpowered" not in k
+    assert payload["checked"][0]["enables"][0]["volts"] == 5.0
+
+
+def test_every_power_state_is_judged(tmp_path):
+    """U2's EN, driven by U4 on J2's rail, has 1M to J3's +5V_B and 270k to
+    ground: 0 V with J3 off, 1.06 V (undefined) with it on."""
+    comps = {"J1": "USB_C", "J2": "CONN_01x02", "J3": "CONN_01x02",
+             "U2": "AP2112K-3.3", "U4": "74LVC1G08", "R1": "1M",
+             "R2": "270k"}
+    nets = {}
+    _add(nets, "/VBUS", ("J1", "1", "VBUS", "passive"),
+         ("U2", "1", "VIN", "power_in"))
+    _add(nets, "/+5V_A", ("J2", "1", "", "passive"),
+         ("U4", "5", "VCC", "power_in"))
+    _add(nets, "/+5V_B", ("J3", "1", "", "passive"),
+         ("R1", "2", "", "passive"))
+    _add(nets, "GND", ("J1", "2", "GND", "passive"),
+         ("J2", "2", "", "passive"), ("J3", "2", "", "passive"),
+         ("U2", "2", "GND", "power_in"), ("U4", "3", "GND", "power_in"),
+         ("R2", "2", "", "passive"))
+    _add(nets, "/+3V3", ("U2", "5", "VOUT", "power_out"))
+    _add(nets, "/EN2", ("U4", "4", "Y", "output"), ("U2", "3", "EN", "input"),
+         ("R1", "1", "", "passive"), ("R2", "1", "", "passive"))
+    k, _ = _run_en(tmp_path, comps, nets)
+    (v,) = k["enable_driver_unpowered"]
+    assert v["why"] == "undefined" and 1.0 < v["volts"] < 1.1
+
+
+def test_solder_jumper_link_is_read_through(tmp_path):
+    """U2, a second LDO off VBUS, has its EN reached from U4 (on +3V3)
+    through JP1, a bridged solder jumper: the link joins the node."""
+    comps, nets = _self_hold("U4")
+    comps.update({"U2": "AP2112K-3.3", "JP1": "SolderJumper_2_Bridged"})
+    _add(nets, "/VBUS", ("U2", "1", "VIN", "power_in"))
+    _add(nets, "GND", ("U2", "2", "GND", "power_in"))
+    _add(nets, "/+3V3_SENS", ("U2", "5", "VOUT", "power_out"))
+    _add(nets, "/G_Y", ("U4", "6", "Y2", "output"),
+         ("JP1", "1", "A", "passive"))
+    _add(nets, "/SENS_EN", ("JP1", "2", "B", "passive"),
+         ("U2", "3", "EN", "input"))
+    k, _ = _run_en(tmp_path, comps, nets)
+    (v,) = [v for v in k["enable_driver_unpowered"] if v["part"] == "U2"]
+    assert v["refs"] == ["U2", "U4"] and v["why"] == "floating"
+
+
+def test_dedupe_keeps_another_parts_floating_warning(tmp_path):
+    """U3's PA5 holds U1's EN (the new error) and PA6 drives U5's EN, a
+    load switch on U3's own rail, with no pull: U5's enable_floating
+    warning is another load's and stays."""
+    comps, nets = _self_hold("U3")
+    comps["U5"] = "TPS22918"
+    _add(nets, "/+3V3", ("U5", "1", "VIN", "power_in"))
+    _add(nets, "GND", ("U5", "2", "GND", "power_in"))
+    _add(nets, "/SW_EN", ("U3", "11", "PA6", "bidirectional"),
+         ("U5", "3", "EN", "input"))
+    _add(nets, "/SW_OUT", ("U5", "4", "VOUT", "power_out"))
+    k, _ = _run_en(tmp_path, comps, nets)
+    assert [v["part"] for v in k["enable_driver_unpowered"]] == ["U1"]
+    (w,) = k["enable_floating"]
+    assert w["load"] == "U5" and w["refs"] == ["U3", "U5"]
