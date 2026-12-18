@@ -1893,6 +1893,88 @@ def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypat
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
 
+def test_gap_shifts_close_only_bands_no_group_reaches_into():
+    """Fix O: pd-trigger's site copy kept empty columns 40, 21 and 19 mm
+    wide; everything past such a band slides back to GAP_KEEP cells."""
+    a = ("a", {(0, 0), (10, 5)})
+    b = ("b", {(40, 0), (45, 0)})        # 29 empty columns after a
+    c = ("c", {(44, 30), (60, 30)})      # overlaps b in x: no gap
+    d = ("d", {(70, 0)})                 # 9 empty columns: kept
+    k = sl.GAP_KEEP
+    assert sl._gap_shifts([a, b, c, d], 0) == [0, 29 - k, 29 - k, 29 - k + 9 - k]
+    # rows: a 0..5, b/d 0, c 30: one band of 24 empty rows
+    assert sl._gap_shifts([a, b, c, d], 1) == [0, 0, 24 - k, 0]
+    assert sl._gap_shifts([a, ("e", set())], 0) == [0, 0]
+
+
+def test_a_tied_unit_split_up_costs_its_spread_and_its_distance():
+    """adfbe's note on fix N: a unit placed piece by piece counts where its
+    pieces landed, so a window splitting a tied block ranks after one that
+    keeps it whole (a whole move adds the same measure)."""
+    assert sl._split_far([]) == 0
+    assert sl._split_far([(5, 5, 4)]) == 0
+    assert sl._split_far([(0, 0, 4), (10, 3, 4)]) == 13
+    # with a staying partner: plus the size-weighted middle's distance to it
+    near = {(0, 0), (2, 0)}
+    assert sl._split_far([(0, 0, 3), (4, 0, 1)], near) == 4 + abs(1 - 1)
+    assert sl._split_far([(10, 0, 1)], near) == 9
+
+
+def test_a_notes_lines_move_as_one_group(tmp_path):
+    """pcb-0005-a's power note was one text per line; packed line by line,
+    its last line landed beside the one above it. Lines overlapping in x and
+    NOTE_LEAD or less apart are one group; a note further off is its own."""
+    path = _wired_tia(tmp_path / "b")
+    text = path.read_text(encoding="utf-8")
+    note = ('(text "{w}" (exclude_from_sim no) (at {x} {y} 0)'
+            ' (effects (font (size 1.27 1.27)) (justify left)))')
+    lines = [note.format(w="FIRST LINE OF A NOTE", x=10.16, y=200.66),
+             note.format(w="its second line", x=7.62, y=205.74),
+             note.format(w="a note of its own", x=10.16, y=228.6)]
+    end = text.rstrip().rfind(")")
+    path.write_text(text[:end] + "\n".join(lines) + "\n)\n", encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    groups = sl._wired_groups(path)
+    assert groups
+    words = [sorted(re.match(r'\(text "([^"]*)"', text[a:b]).group(1)
+                    for a, b in spans if text[a:b].startswith("(text "))
+             for spans, _c in groups]
+    words = [w for w in words if w]
+    assert sorted(words) == [["FIRST LINE OF A NOTE", "its second line"],
+                             ["a note of its own"]]
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("rise", [False, True])
+def test_closing_gaps_keeps_the_netlist_and_is_undone_on_a_lint_rise(tmp_path, monkeypatch, rise):
+    import schem_lint as lint
+    path = _wired_tia(tmp_path / "b")
+    src, before = path.read_text(encoding="utf-8"), sl.netlist(path)
+    if len(sl._wired_groups(path)) < 2:
+        pytest.skip("one wired group")
+    # every group past the first slides back one cell in x
+    monkeypatch.setattr(sl, "_gap_shifts",
+                        lambda groups, axis, keep=sl.GAP_KEEP:
+                        [0] + [1 if axis == 0 else 0] * (len(groups) - 1))
+    if rise:
+        real, calls = lint.measure, []
+
+        def measure(p, cli):
+            m = dict(real(p, cli))
+            calls.append(1)
+            if len(calls) > 1:
+                k = next(k for k, v in m.items() if isinstance(v, int))
+                m[k] += 1
+            return m
+        monkeypatch.setattr(lint, "measure", measure)
+    closed = sl._close_gaps(path, path, before)
+    assert sl.netlist(path) == before
+    if rise:
+        assert closed == [] and path.read_text(encoding="utf-8") == src
+    else:
+        assert closed == ["x"] and path.read_text(encoding="utf-8") != src
+
+
 def test_a_gather_brings_a_tied_chain_together_and_leaves_the_main_group():
     """pd-trigger: D2 (ZBIAS) and R6/R7 (ZBIAS, HV_B) sat as islands far
     from Q1 (HV_B); the chain gathers by Q1, and the big group never moves."""
@@ -2024,6 +2106,23 @@ def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     # more than a third of the sheet never moves: two halves stay apart
     twin = {(c[0] + 200, c[1]) for c in big}
     assert sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1) is None
+
+
+def test_a_repack_window_holds_on_the_circuit_given_not_a_bigger_note():
+    # rf-de-20m's hk note, 28 lines as one group, outweighed the buck: held
+    # on the note, the window left the circuit to move, too much of the sheet
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
+    area = schlib._usable(w, h)
+    x0 = math.ceil((area[0] + schlib.FIT_MARGIN) / sl.G) + 4
+    y0 = math.ceil((area[1] + schlib.FIT_MARGIN) / sl.G) + 4
+    circuit = {(x0 + i, y0 + j) for i in range(20) for j in range(15)}
+    parts = [(f"p{k}", {(x0 + 14 * k + i, y0 + 20 + j) for i in range(10)
+                        for j in range(10)}) for k in range(6)]
+    note = {(x0 + 150 + i, y0 + j) for i in range(12) for j in range(30)}
+    groups = [("circuit", circuit), *parts, ("note", note)]
+    plan = sl._repack_plan(groups, w, h, 2, 1, anchor=circuit)
+    assert plan is not None and [s for s, _d in plan] == ["note"]
+    assert sl._repack_plan(groups, w, h, 2, 1) is None
 
 def test_groups_tied_by_a_signal_label_are_repacked_as_one_unit():
     """Fix K: groups that share a signal label move with one offset, so a
