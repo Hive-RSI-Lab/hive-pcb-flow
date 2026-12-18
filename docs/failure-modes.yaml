@@ -2557,7 +2557,7 @@ modes:
   catch: DNP attribute vs BOM, CPL and fields
   coverage:
     script: check_bom_sync
-    rule: bom_dnp_mismatch, bom_dnp_populated
+    rule: bom_dnp_mismatch, bom_dnp_populated, bom_dnp_unflagged
     level: L1
   target_level: L2
   gap: U3 assembly classes fixed boards; no check; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
