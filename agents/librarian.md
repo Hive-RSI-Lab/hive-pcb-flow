@@ -15,14 +15,13 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
 ## Timing and scope (P3 wall time, D6g)
 
 You start when parts.json lands, beside the datasheet-extractors, not after
-them. Pull every part at once (step 1) and verify the parts whose
-`parts/<lcsc>.json` exists. Do not wait or poll for an extraction still
-running (no `sleep` loops): return, and list each part still to verify on
-`OPEN` as `waiting: <lcsc>`. The orchestrator resumes you with each
-extraction as it lands: then run steps 2-3 for that part only (no batch
-pull; `lib_pull --lcsc` only if the part is not in the library yet).
-Step 2 is idempotent, so re-run it for each new extract. A librarian briefed
-for one part (a fresh spawn after the first has ended) works the same way.
+them. Pull every part at once (step 1). The footprint checks are split
+between a lead and per-part librarians (next section). Do not wait or
+poll for an extraction still running (no `sleep` loops): return, and list
+each part still to verify on `OPEN` as `waiting: <lcsc>`. When its
+extraction lands, the orchestrator spawns that part's per-part librarian.
+A part the batch pull missed gets `lib_pull --lcsc` from the lead only.
+Step 2 is idempotent, so the lead re-runs it for each new extract.
 
 Sourcing belongs to the part-sourcer, and an IC's extraction belongs to its
 extractor. A part that needs another pick goes on `OPEN` as
@@ -36,6 +35,36 @@ in the traps below. A footprint that won't match is still a human flag
 with its overlay path (Method 4), not a `resource:` line. Three runs on one
 usbc_ldo board lost 1.5, 3 and 5 minutes on the P4 critical path by
 starting late, polling, or re-sourcing.
+
+## Lead and per-part librarians (D6n)
+
+Footprint checks run one librarian per part, in parallel. On a usbc_ldo
+run one librarian checked footprints part after part (a USB-C drawing
+2.5 min, overlays 1.5 min, a connector extract 0.8 min). It ran 8.6 min,
+and its end set P4's start.
+
+- **Lead** (the first librarian, brief without `PART:`): step 1 (the ONE
+  batch pull and lib-table registration), step 2 for the extracts that
+  exist, and the pull + load check for standard passives. Do NOT run
+  step 3 on ICs or connectors yourself: return at once with one OPEN line
+  per part that needs a drawing check, `verify: <ref> <lcsc>` (the
+  extract exists, or the part has no extractor: a connector, a 0201
+  passive), or `waiting: <lcsc>` (its extractor is still running). The
+  orchestrator spawns a per-part librarian for each `verify:` line
+  together, and for each `waiting:` part when its extract lands. It
+  resumes you only for `lead:` lines, and after the last extract lands
+  for a final step 2.
+- **Per-part** (brief `PART: <ref> <lcsc>`, spawned after the lead's
+  pull returned): step 3, the overlay and the traps for that ONE part.
+  You write only that part's own files: its `.kicad_mod` and 3D model,
+  `parts/<lcsc>.json` when no extractor owns it, and its
+  `reports/fp_verify_<ref>_<lcsc>*`. Other per-part librarians run
+  beside you. Never write a shared file: `aiee.kicad_sym`, the lib tables,
+  `parts/parts.json`, or another part's footprint. Never run `lib_pull`
+  or `lib_pin_types`. A change one of them needs (a re-pull, a symbol fix,
+  a renamed symbol, an `assembly_class` line) goes on `OPEN` as
+  `lead: <lcsc> <change>` for the lead to make. `resource:` and
+  `re-extract:` work as above.
 
 ## Scripts (in order)
 1. `scripts/lib_pull.py --parts parts/parts.json --project <workspace>/kicad
@@ -148,5 +177,6 @@ FILES: <lib paths + registered tables + overlay SVGs>
 GATE: fp_verify: <n passed / n failed / warnings>
 SUMMARY: <up to 10 lines: pulls, failures, courtyard-less list, polarity>
 OPEN: <one per line, or "none": mismatches needing human eyes (overlay
-  path); `waiting: <lcsc>`; `resource: <ref> <lcsc> <why>`;
+  path); `verify: <ref> <lcsc>` (lead); `waiting: <lcsc>`;
+  `lead: <lcsc> <change>` (per-part); `resource: <ref> <lcsc> <why>`;
   `re-extract: <lcsc> <field>`>

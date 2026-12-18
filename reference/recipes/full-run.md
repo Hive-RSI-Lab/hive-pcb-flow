@@ -48,7 +48,8 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 - **P3 Parts + Library** (once P2's tasks are OPEN; snapshot first: `knowledge.py --select
   --workspace <ws> --out log/select-P3.json`): spawn `part-sourcer`; `datasheet-extractor` per
   nontrivial IC (parallel; reuse a prior board's `parts/<lcsc>.json` by LCSC id, re-run
-  `--validate`) AND `librarian` at once; once its OPEN clears, `datasheet_extract.py --screen <ws>`
+  `--validate`) AND `librarian` at once (the lead: one pull; each `verify:` line or extract then
+  spawns a per-part librarian, all in parallel); once every librarian's OPEN clears, `datasheet_extract.py --screen <ws>`
   (U9; exit 1 = fix first: pad-geometry failures block P4). P4 starts HERE: `set-phase P4`, spawn
   the sheets now, never waiting on P2 research, the join, RE-CHECK or H1. At the join, any new,
   changed or dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs
