@@ -638,6 +638,7 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     opposite = {}
     feeds = []          # (layer, rect polygon) added copper
     stitch = []         # (x, y, top, bot) PEC posts along the feed's coplanar ground
+    port_nets = {p.net for p in ports}
     dfeed = min(coarse, lam_min / 30 / refine, feed_len / 24 / refine)
     for k, p in enumerate(ports):
         window = max(6 * p.w, 10 * stack.gap(p.layer, p.ref), 3.0)
@@ -658,7 +659,11 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
                             and lo <= p.lo and hi >= p.hi
                             and (k not in opposite or abs(dz) < stack.gap(p.layer, opposite[k]))):
                         opposite[k] = layer
-                    if layer == p.layer and net != p.net and hi - lo > 0.2:
+                    # Coplanar ground only: another port's net (a pair's
+                    # partner, the next lane) is a signal, and a post on it
+                    # shorts that line to the plane.
+                    if (layer == p.layer and net not in port_nets
+                            and hi - lo > 0.2):
                         near = hi if hi <= p.lo else lo
                         cpos = (near - min(0.4, (hi - lo) / 2) if near == hi
                                 else near + min(0.4, (hi - lo) / 2))
