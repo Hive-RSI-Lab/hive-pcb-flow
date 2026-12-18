@@ -2423,3 +2423,21 @@ def test_a_named_net_that_would_cross_is_left_to_its_labels_in_the_site_copy(mon
         missed = sl._route_net(dr, sl.Net(1), (-2, -2, 12, 12), 1000, 4, keep_cross=keep)
         assert bool(dr.wires.get(1)) is wired
         assert len(missed) == (0 if wired else 1)
+
+
+def test_a_dual_transistor_with_its_pins_on_top_and_bottom_is_turned_to_face_sideways():
+    # pd-trigger's Q1: every pin up or down, so no strip could leave it
+    from types import SimpleNamespace as NS
+    sig, gnd = NS(rail=False), NS(rail=True)
+    ups = {"1": (0, 1), "2": (0, 1), "3": (0, 1), "4": (0, -1), "5": (0, -1), "6": (0, -1)}
+    nets = {"1": gnd, "4": gnd}
+
+    def part(ref):
+        def pin_out(p, at):
+            d = ups[p.num]
+            return (d[1], d[0]) if at[2] % 180 else d
+        return NS(ref=ref, at=(0.0, 0.0, 0.0), key=lambda: ref, pin_out=pin_out,
+                  visible_pins=lambda: [NS(num=n) for n in ups])
+    sheet = NS(pin_net={(r, n): nets.get(n, sig) for r in ("Q1", "U1") for n in ups})
+    assert sl._side_turn(sheet, part("Q1")) == 90.0
+    assert sl._side_turn(sheet, part("U1")) == 0.0   # only a transistor is turned
