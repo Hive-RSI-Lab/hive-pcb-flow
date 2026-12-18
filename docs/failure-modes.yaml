@@ -942,11 +942,11 @@ modes:
   shows: an enable or shutdown pin never reads high (amp stays in shutdown) on a worst-case part
   catch: V_drive - IIH(max) x R_series vs VIH, from the datasheet's IIH, per driven input
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: io_series_drop
+    level: L2
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: a warning, not an error; judged only for inputs whose reference/pin_leakage.yaml row is verified, and a receiver net with another resistor to a rail or ground is not judged (#1561)
   hit_on:
   - hifi-receiver-2 lite-main
   sources:
