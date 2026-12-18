@@ -835,9 +835,12 @@ def _rewrite_property(t: str, field: str, value, at, just, hide: bool,
 def _property_form(field, value, at, just, hide, sym_angle: float = 0.0) -> str:
     """KiCad turns a field with its symbol, and its justification with it, so
     a field on a turned symbol takes 90 degrees to read level, and every field
-    is written centred on the box the plan wants: then the turn can't move it."""
+    is written centred on the box the plan wants: then the turn can't move it.
+    Centred by its drawn width, as text_box planned it: by text_w's 1.1 mm a
+    letter pcb-0005-a's "10k B3950 +-1% NTC 0603", 2.3 mm wider drawn than
+    guessed, started 1.2 mm left of its spot, on RT401's body."""
     x, y = at
-    w = text_w(value)
+    w = ink_w(value) - INK_PEN    # text_box's anchor is half a pen inside the ink
     if just == "left":
         x += w / 2
     elif just == "right":

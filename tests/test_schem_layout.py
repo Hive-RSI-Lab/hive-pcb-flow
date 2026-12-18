@@ -1705,6 +1705,21 @@ def test_a_note_in_a_symbol_does_not_draw_its_name_onto_it(monkeypatch):
     assert settle(_Flange(geo)) != far
 
 
+def test_a_field_is_centred_by_its_drawn_width():
+    """A left-set field is written centred, so its centre is the drawn width
+    on from the spot: a long value guessed 1.1 mm a letter started left of its
+    spot, on its own part's body (pcb-0005-a's RT401)."""
+    v = "10k B3950 +-1% NTC 0603"
+    form = sl._property_form("Value", v, (100.0, 50.0), "left", False, 90.0)
+    x = float(re.search(r"\(at (\S+) ", form).group(1))
+    drawn = sl.text_box(v, (100.0, 50.0), "left")
+    assert abs((x - sl.ink_w(v) / 2) - drawn[0]) < 1e-3
+    assert 100.0 + sl.text_w(v) / 2 - sl.ink_w(v) / 2 < drawn[0] - 1.0    # the old way
+    form = sl._property_form("Value", v, (100.0, 50.0), "right", False, 0.0)
+    x = float(re.search(r"\(at (\S+) ", form).group(1))
+    assert abs((x + sl.ink_w(v) / 2) - sl.text_box(v, (100.0, 50.0), "right")[2]) < 1e-3
+
+
 def test_a_multi_unit_symbol_keeps_each_units_notes():
     import sexpdata
     lib = sl.sr.parse_lib_symbols(sexpdata.loads("""(kicad_sch (lib_symbols
