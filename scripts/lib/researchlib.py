@@ -436,6 +436,43 @@ VISUAL_RULE = (
     "re-reads exactly those pages to refute you.")
 
 
+# A task's work budget (D6m, d6fk traces 2026-12-17: the same usb-c-sink gap
+# took a researcher 3.7 min in one run and 16 min in another; the slow one
+# read pcb-flow's own source, curl-probed the allowlist, page-walked a 300-page
+# standard and wrote 7-8 records where 4 had covered it). P2 research runs
+# beside P3/P4 and the P2 join gates P4 close, so its length is wall time.
+RECORDS_PER_CHECKLIST_TASK = 4   # a new checklist + the records it demands
+RECORDS_PER_MISSING_CLASS = 2
+PAGE_READS_MAX = 12              # visual page reads, all sources together
+TASK_MINUTES = 10
+
+
+def work_budget(task: dict) -> dict:
+    """The size a task's answer should have: records to write, pages to
+    read, minutes to take. Advisory (validate does not count them); the
+    brief carries it so a researcher stops at proportionate instead of at
+    exhaustive."""
+    missing = task.get("gap", {}).get("missing") or []
+    records = (RECORDS_PER_CHECKLIST_TASK if task.get("checklist_needed")
+               else max(RECORDS_PER_MISSING_CLASS,
+                        RECORDS_PER_MISSING_CLASS * len(missing)))
+    return {"records_max": records, "page_reads_max": PAGE_READS_MAX,
+            "minutes": TASK_MINUTES}
+
+
+SCOPE_RULE = (
+    "Proportionate, not exhaustive. This brief, its templates and the "
+    "messages of `research.py validate` are your whole interface: do not "
+    "read pcb-flow's source (scripts/, scripts/lib/) to learn the rules, "
+    "and do not probe allowlist hosts beyond one curl to a host you plan "
+    "to fetch from. Write at most budget.records_max records (the classes "
+    "THIS design's operating point needs, not every class the topology "
+    "has), read at most budget.page_reads_max pages visually across all "
+    "sources (find them first with datasheet_extract or the document's "
+    "own contents page, never by walking a long standard), and finish "
+    "within budget.minutes. Past any of these, stop: validate what you "
+    "have and list the rest in OPEN.")
+
 def record_template(task: dict) -> dict:
     """The schema-v2 skeleton a researcher fills for THIS task: origin bound
     to the task, applies keyed to the slot, sources pointing at the
@@ -581,6 +618,7 @@ def brief(task: dict, ws: Path, library_records: list[dict] | None = None,
                        "maturity": knowledgelib.record_maturity(cl)}
                       if cl else None),
         "policy": {"tiers": TIER_POLICY, "visual_reads": VISUAL_RULE,
+                   "scope": SCOPE_RULE,
                    "quarantine": ("Every source enters the workspace through "
                                   "research.py fetch ONLY (allowlisted https "
                                   "download or a local file registered "
@@ -600,6 +638,7 @@ def brief(task: dict, ws: Path, library_records: list[dict] | None = None,
                  "sources_remaining": max(depth - len(task.get("sources") or []), 0),
                  "attempts_used": len(task.get("attempts") or []),
                  "attempts_cap": ATTEMPT_FACTOR * depth},
+        "budget": work_budget(task),
         "record_schema": knowledgelib.RECORD_SCHEMA,
         "record_template": record_template(task),
         "checklist_schema": knowledgelib.CHECKLIST_SCHEMA,
