@@ -1156,10 +1156,35 @@ def _feedback(sheet: Sheet, part: Sym) -> set:
     return found
 
 
+def _side_turn(sheet: Sheet, part: Sym) -> float:
+    """The angle to draw a transistor q_pins can't stand upright (a dual
+    part) at: as it is, unless more of its signal pins face up and down than
+    sideways, then a quarter turn. Other parts stay as they are: a zener
+    drawn on its side once took a supply's whole fan of parts off it. Strips leave only from a part's sides, so a dual
+    transistor drawn with every pin on its top and bottom (pd-trigger's Q1)
+    got none: each of its partners was drawn alone and every tie between
+    them was a pair of labels."""
+    ang0 = part.at[2]
+    if not part.ref.upper().startswith("Q"):
+        return ang0
+
+    def sideways(ang):
+        n = 0
+        for p in part.visible_pins():
+            net = sheet.pin_net.get((part.key(), p.num))
+            if net is not None and not net.rail and part.pin_out(p, (0.0, 0.0, ang))[0]:
+                n += 1
+        return n
+
+    turned = (ang0 + 90.0) % 360.0
+    return turned if sideways(turned) > 2 * sideways(ang0) else ang0
+
+
 def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
     """A multi-pin part with its strips and banks."""
     block = Block(part.ref)
-    ang, part.mirror = _upright(part) if q_pins(part) else (part.at[2], part.mirror)
+    ang, part.mirror = _upright(part) if q_pins(part) else (_side_turn(sheet, part),
+                                                            part.mirror)
     at = (0.0, 0.0, ang)
     block.place(part, at)
     box0 = part.body_box(at)
