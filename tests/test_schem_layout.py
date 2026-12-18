@@ -2441,3 +2441,31 @@ def test_a_dual_transistor_with_its_pins_on_top_and_bottom_is_turned_to_face_sid
     sheet = NS(pin_net={(r, n): nets.get(n, sig) for r in ("Q1", "U1") for n in ups})
     assert sl._side_turn(sheet, part("Q1")) == 90.0
     assert sl._side_turn(sheet, part("U1")) == 0.0   # only a transistor is turned
+
+
+def test_a_strip_stops_at_a_net_many_parts_share(monkeypatch):
+    # pd-trigger's VIND, on eight pins: a strip that reached it once ran on
+    # through every part on it and pulled that whole fan into Q1's block
+    from types import SimpleNamespace as NS
+
+    def net(i, n):
+        return NS(id=i, rail=False, ground=False, pins=[None] * n)
+    a, wide, far, small, beyond = net("A", 2), net("W", sl.STRIP_FAN), net("F", 2), \
+        net("S", 2), net("B", 2)
+    links = {"R1": (a, wide), "R2": (wide, far), "R3": (a, small), "R4": (small, beyond)}
+    parts = {r: NS(ref=r, key=lambda r=r: r) for r in links}
+    on = {k: [] for k in "AWFSB"}
+    for ref, (x, y) in links.items():
+        on[x.id].append(parts[ref])
+        on[y.id].append(parts[ref])
+
+    def other(sheet, s, p):
+        x, y = links[s.ref]
+        return None, (y if p is x else x)
+    monkeypatch.setattr(sl, "_passives_on",
+                        lambda n, used: [(s, n) for s in on[n.id] if s.ref not in used])
+    monkeypatch.setattr(sl, "_other", other)
+    monkeypatch.setattr(sl, "Strip", lambda: NS(items=[], up=0.0, down=0.0))
+    strips = sl._build_strips(None, a, set())
+    reached = {s.ref for st in strips for _, s, _, _ in st.items}
+    assert reached == {"R1", "R3", "R4"}   # R2 hangs off the wide net: not taken

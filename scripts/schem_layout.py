@@ -69,6 +69,7 @@ G = 1.27                 # the schematic grid, mm
 STUB = 2.54              # pin stub
 PART_GAP = 5.08          # between neighbours on a strip
 ROW_GAP = 2.54           # between strips
+STRIP_FAN = 6            # a strip ends at a net on this many pins
 BLOCK_GAP = 15.24        # between blocks
 PAIR_GAP = 12.7          # between the halves of a transistor pair, plus the names that face
 LABEL_ARROW = 3.81       # a global label's arrow and the stub before it, past its text
@@ -1032,14 +1033,18 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
             if other is not None and other.id not in seen and nxt is None:
                 seen.add(other.id)
                 strip.items.append(("series", s, p, other))
-                nxt = other
+                # a net many parts share is a supply in all but name: the strip
+                # stops at it and it is labelled there (pd-trigger's VIND, on
+                # eight pins, once pulled its whole fan into Q1's block)
+                nxt = other if len(other.pins) < STRIP_FAN else None
             else:
                 # a second branch off this net gets its own line below
                 b = Strip()
                 b.items.append(("series", s, p, other))
                 if other is not None and other.id not in seen:
                     seen.add(other.id)
-                    extra.extend(_build_strips(sheet, other, used))
+                    if len(other.pins) < STRIP_FAN:
+                        extra.extend(_build_strips(sheet, other, used))
                 extra.append(b)
         cur = nxt
     return [strip] + extra
