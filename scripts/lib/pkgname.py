@@ -77,7 +77,11 @@ _FAMILIES: list[tuple[str, str, str, int | None]] = [
     # package outline)
     ("SOT-583", r"SOT-?583(?:-(\d+))?(?![0-9])", "smd", 8),
     ("SOT-563", r"SOT-?(?:5[56]3|666|5X3)(?![0-9])", "smd", 6),
-    ("SC-70", r"SC-?70(?:-?(\d))?|SOT-?3([2-6])3|SC-?88A?", "smd", 3),
+    # Nexperia and NXP call their SOT353 and SOT363 TSSOP5 and TSSOP6
+    # (74LVC2G14GW, C6085 on LCSC as `TSSOP-6`): JEDEC MO-153 has no TSSOP
+    # under 8 leads, so a 5- or 6-lead TSSOP is the SC-70 body
+    ("SC-70", r"SC-?70(?:-?(\d))?|SOT-?3([2-6])3|SC-?88A?"
+     r"|(?<![A-Z])TSSOP-?[56](?![0-9])", "smd", 3),
     ("TO-252", r"TO-?252|DPAK(?!2)", "smd", None),
     ("TO-263", r"TO-?263|D2PAK", "smd", None),
     ("TO-220", r"TO-?220", "tht", None),
@@ -146,8 +150,9 @@ _ALIASES = {"SOT-25": 5, "SOT-753": 5, "SC-74A": 5, "SOT-26": 6,
 
 
 def _count(tok: str) -> int | None:
-    """Pins of a SOT-23 / SC-70 name: `SOT-23-5` 5, `SOT-353` 5, `SC-70` 3."""
-    m = re.match(r"TSOP-?([56])$", tok)
+    """Pins of a SOT-23 / SC-70 name: `SOT-23-5` 5, `SOT-353` 5, `SC-70` 3,
+    `TSOP-6` and `TSSOP-6` 6."""
+    m = re.match(r"TS?SOP-?([56])$", tok)
     if m:
         return int(m.group(1))
     tok = re.sub(r"^TSOT", "SOT", tok)
