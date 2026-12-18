@@ -151,6 +151,9 @@ weighed like any other report:
   `sim_solve validate`; `sim_solve line` checks a microstrip's Z0 full-wave
   against impedance.py; `sim_solve board` gives the S-parameters of a
   board region (all layers, vias, lumped parts) as a Touchstone file.
+  `--pair I,J` reads two coupled feeds as one pair (even/odd modes):
+  give it for every differential pair's ports, or each feed is fitted
+  as its own line and the mixed-mode S is wrong.
   docs/solvers.md.
 - `scripts/sparam.py check F.sNp` / `fit F.sNp --out F.cir [--verify]`:
   IEEE P370 passivity/reciprocity/causality of an EM or VNA S-parameter

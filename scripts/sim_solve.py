@@ -57,7 +57,7 @@ right, and the board-facing studies built on them.
                          [--refine-max R] [--no-converge]
                          --port X,Y,DIR[,LAYER[,W]] [--port ...]
                          [--part REF=OHMS ...] [--f-max HZ] [--f-min HZ]
-                         [--points N] [--symmetric] [--fine MM]
+                         [--points N] [--symmetric] [--pair I,J ...] [--fine MM]
                          [--touchstone FILE] [--out RES.json] [--keep DIR]
                          [--deck-only DIR] [--json]
                          [--cross-check palace [--cross-refine K] [--cross-order P]
@@ -69,7 +69,11 @@ right, and the board-facing studies built on them.
         the region's edge (the region is cut at its plane) and the line
         leaving there is carried out as a feed with V/I probes, so S is
         referenced to 50 ohm at the plane whatever the line's own Z.
-        --symmetric: a mirror-symmetric 2-port is excited once. --deck-only
+        --symmetric: a mirror-symmetric 2-port is excited once. --pair I,J:
+        ports I and J (0-based) are the two feeds of a coupled pair, read
+        as even and odd modes; without it each feed is read as a lone line,
+        which on a coupled pair blends the modes (SDD11 3 to 7 dB off on a
+        0.27/0.20 mm pair). --deck-only
         writes the deck(s) and the probe map without running. Its S is
         checked by lib/sparam like planar's (`quality`; exit 1 on a fail).
         --cross-check palace solves the same geometry and planes by FEM
@@ -642,7 +646,7 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
                 symmetric=False, fine=None, keep=None, deck_only=None,
                 refine=1.0, refine_max=None, converge=True, loss="line",
                 foil=emloss.FOIL_DEFAULT, roughness="hammerstad", lengths=None, cross_check=None,
-                cross_refine=1.5, cross_order=3, cross_np=4, cross_timeout=3600) -> dict:
+                cross_refine=1.5, cross_order=3, cross_np=4, cross_timeout=3600, pairs=()) -> dict:
     """`hwde sim_solve board`: extract -> deck -> openEMS -> S (lib/emboard),
     refining the mesh until two runs agree unless converge is False, then the
     loss (lib/emloss). loss: line = dielectric and conductor added per port's
@@ -677,10 +681,10 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
     if converge:
         res = eb.study_converged(geo, ports, f_max, f_min, points, refine=refine,
                                  refine_max=refine_max or eb.REFINE_MAX, keep=keep,
-                                 symmetric=symmetric, fine=fine, **kw)
+                                 symmetric=symmetric, fine=fine, pairs=pairs, **kw)
     else:
         res = eb.study(geo, ports, f_max, f_min, points, symmetric=symmetric, keep=keep,
-                       fine=fine, refine=refine, **kw)
+                       fine=fine, refine=refine, pairs=pairs, **kw)
     S, freqs = res.pop("S"), res["freqs"]
     n = len(res["ports"])
     lossless = S
@@ -1194,6 +1198,9 @@ def main(argv=None) -> int:
     bd.add_argument("--f-min", type=float)
     bd.add_argument("--points", type=int, default=201)
     bd.add_argument("--symmetric", action="store_true")
+    bd.add_argument("--pair", action="append", default=[], metavar="I,J",
+                    help="ports I and J (0-based, in --port order) are a coupled pair's two feeds: "
+                         "read them as even and odd modes")
     bd.add_argument("--fine", type=float)
     bd.add_argument("--refine", type=float, default=1.0)
     bd.add_argument("--refine-max", type=float)
@@ -1335,7 +1342,8 @@ def main(argv=None) -> int:
                           args.keep, args.deck_only, args.refine, args.refine_max,
                           not args.no_converge, args.loss, args.foil, args.roughness,
                           _lengths(args.loss_length), args.cross_check, args.cross_refine,
-                          args.cross_order, args.cross_np, args.cross_timeout)
+                          args.cross_order, args.cross_np, args.cross_timeout,
+                          [tuple(int(v) for v in s_.split(",")) for s_ in args.pair])
         ts = res.pop("_touchstone", None)
         if args.touchstone and ts:
             Path(args.touchstone).write_text(ts)
@@ -1352,8 +1360,13 @@ def main(argv=None) -> int:
             for w_ in res.get("loss", {}).get("warnings", []):
                 print(f"loss warning: {w_}")
             for r_ in res.get("runs", []):
+                skip = set(r_.get("z_feed_unused", ()))
+                zf = ["pair" if k in skip else z for k, z in enumerate(r_["z_feed"])]
                 print(f"run port{r_['excite']}: {r_['cells']} cells, {r_['seconds']} s, "
-                      f"feed Z {r_['z_feed']} ohm")
+                      f"feed Z {zf} ohm")
+                for pr in r_.get("pairs", []):
+                    print(f"  pair {pr['ports']}: Zeven {pr['z_even']} / Zodd {pr['z_odd']} ohm, "
+                          f"eps_eff {pr['eps_eff_even']} / {pr['eps_eff_odd']}")
             for name, ft in res.get("features", {}).items():
                 print(f"  {name}: {ft}")
         q = res.get("quality")
