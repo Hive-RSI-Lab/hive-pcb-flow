@@ -517,7 +517,10 @@ footprint file. When it returns, spawn one per-part librarian (`PART:
 <footprint> <ref>/<lcsc>,...`) per `verify:` line in one message: at most
 one per footprint. Also spawn one for each `waiting:` part whose extract
 has landed by then. Each later extractor's return spawns that part's
-per-part librarian. Per-part librarians run in parallel and never write
+per-part librarian, at most one per footprint: a footprint whose librarian
+is running is checked again after it returns. While the lead runs, queue
+per-part spawns until it returns; the lead's held batch goes before any
+per-part spawn queued behind it. Per-part librarians run in parallel and never write
 the shared `aiee.kicad_sym`, lib tables or `parts/parts.json`. Only the
 lead writes those, and it pulls with `lib_pull`, which rewrites footprint
 files across the library. So never two leads at once, and never resume the
@@ -534,7 +537,8 @@ librarian waits for the whole set (agents/librarian.md). A librarian
 `resource:` line goes to the part-sourcer, a `re-extract:` line to that
 part's extractor; `--screen` and `set-phase P4` wait until no librarian
 `verify:`, `waiting:`, `lead:`, `re-extract:` or `resource:` line is open,
-and every per-part librarian has returned. A foreground part-sourcer or
+every per-part librarian has returned, and so has the lead's final
+`lib_pin_types`. A foreground part-sourcer or
 librarian holds every research hand-off behind it (measured on a usbc_ldo
 run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
 `set-phase`) rides in the SAME message as the next spawns, never alone

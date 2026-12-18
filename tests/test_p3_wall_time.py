@@ -33,7 +33,7 @@ def test_playbook_routes_librarian_open_lines():
 def test_p4_waits_on_open_librarian_lines():
     text = _flat("docs/playbook.md")
     assert "never two leads at once" in text
-    assert "wait until no librarian `verify:`, `waiting:`, `lead:`, `re-extract:` or `resource:` line is open, and every per-part librarian has returned" in text
+    assert "wait until no librarian `verify:`, `waiting:`, `lead:`, `re-extract:` or `resource:` line is open, every per-part librarian has returned, and so has the lead's final `lib_pin_types`" in text
     assert "once every librarian's OPEN clears, `datasheet_extract.py --screen" in _flat("reference/recipes/full-run.md")
 
 
@@ -46,7 +46,7 @@ def test_recipe_no_longer_runs_librarian_after_extractors():
 def test_librarian_does_not_wait_or_resource():
     text = _flat("agents/librarian.md")
     assert "## Timing and scope" in text
-    for line in ("waiting: <ref> <lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
+    for line in ("waiting: <footprint> <ref>/<lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
         assert line in text
     assert "no `sleep` loops" in text
     assert "Do not run parts_search, change a pick in `parts/parts.json`" in text
@@ -59,7 +59,7 @@ def test_librarian_does_not_wait_or_resource():
 def test_librarian_open_contract_names_the_new_lines():
     text = (ROOT / "agents/librarian.md").read_text(encoding="utf-8")
     contract = text[text.index("## Output contract"):]
-    for line in ("waiting: <ref> <lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
+    for line in ("waiting: <footprint> <ref>/<lcsc>", "resource: <ref> <lcsc> <why>", "re-extract: <lcsc> <field>"):
         assert line in contract
 
 
@@ -119,6 +119,8 @@ def test_librarian_fans_out_per_part():
     assert "`lead: <lcsc> <change>` (per-part)" in contract
     play = _flat("docs/playbook.md")
     assert "at most one per footprint" in play
+    assert "While the lead runs, queue per-part spawns until it returns" in play
+    assert "and so has the lead's final `lib_pin_types`" in play
     assert "never resume the lead while a per-part librarian runs" in play
     assert "a re-pulled or new part is checked again" in play
     assert "After the last extractor and the last per-part librarian return, the lead runs a final `lib_pin_types`" in play

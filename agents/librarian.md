@@ -18,7 +18,7 @@ You start when parts.json lands, beside the datasheet-extractors, not after
 them. Pull every part at once (step 1). The footprint checks are split
 between a lead and per-part librarians (below). Do not wait or poll for an
 extraction still running (no `sleep` loops): return, and list each part
-still to verify on `OPEN` as `waiting: <ref> <lcsc>`. When its extraction
+still to verify on `OPEN` as `waiting: <footprint> <ref>/<lcsc>`. When its extraction
 lands, the orchestrator spawns that part's per-part librarian. Only the
 lead pulls: a part the batch pull missed, a re-pull and a new pick all
 get `lib_pull --lcsc` from the lead.
@@ -28,10 +28,11 @@ extractor. A part that needs another pick goes on `OPEN` as
 `resource: <ref> <lcsc> <why>`. An IC's extraction that is wrong or missing
 a field goes on `OPEN` as `re-extract: <lcsc> <field>`. Do not run
 parts_search, change a pick in `parts/parts.json`, or re-run
-datasheet_extract on an IC an extractor owns. Still yours, as before: the
-extract for a part no extractor covers (a connector, a 0201 passive), a
-missing `mechanical` block on a THT part, and the `assembly_class` lines
-in the traps below. A footprint that won't match is still a human flag
+datasheet_extract on an IC an extractor owns. Still a librarian's: the
+extract for a part no extractor covers (a connector, a 0201 passive) and a
+missing `mechanical` block on a THT part (per-part; `re-extract:` when an
+extractor owns it), and the `assembly_class` lines in the traps below
+(the lead's). A footprint that won't match is still a human flag
 with its overlay path (Method 4), not a `resource:` line. Three runs on one
 usbc_ldo board lost 1.5, 3 and 5 minutes on the P4 critical path by
 starting late, polling, or re-sourcing.
@@ -53,7 +54,7 @@ and its end set P4's start.
   a drawing check, naming every part that uses it:
   `verify: <footprint> <ref>/<lcsc>[,<ref>/<lcsc>...]`. Use it when the
   extract exists, or when no extractor covers the part (a connector, a
-  0201 passive). Use `waiting: <ref> <lcsc>` when its extractor is still
+  0201 passive). Use `waiting: <footprint> <ref>/<lcsc>` when its extractor is still
   running. When resumed with `lead:` lines or a new pick, make the changes.
   Then list every footprint you pulled again or touched as a fresh
   `verify:` line.
@@ -185,6 +186,6 @@ GATE: fp_verify: <n passed / n failed / warnings>
 SUMMARY: <up to 10 lines: pulls, failures, courtyard-less list, polarity>
 OPEN: <one per line, or "none": mismatches needing human eyes (overlay
   path); `verify: <footprint> <ref>/<lcsc>,...` (lead);
-  `waiting: <ref> <lcsc>`;
+  `waiting: <footprint> <ref>/<lcsc>`;
   `lead: <lcsc> <change>` (per-part); `resource: <ref> <lcsc> <why>`;
   `re-extract: <lcsc> <field>`>
