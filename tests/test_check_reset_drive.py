@@ -317,3 +317,154 @@ def test_known_and_rowless_mcu_on_one_board(tmp_path):
 
 def test_joins_verify_all():
     assert "check_reset_drive" in {c["name"] for c in verify_all.CHECKS}
+
+
+# enable_driver_unpowered (#1597): netlists in check_backfeed's form, nodes
+# as (ref, pin, pinfunction, pintype)
+
+def _write(tmp_path, comps, nets) -> Path:
+    c = " ".join(f'(comp (ref "{r}") (value "{v}"))' for r, v in comps.items())
+    n = []
+    for i, (name, nodes) in enumerate(nets.items()):
+        nd = " ".join(f'(node (ref "{r}") (pin "{p}") (pinfunction "{f}") '
+                      f'(pintype "{t}"))' for r, p, f, t in nodes)
+        n.append(f'(net (code "{i + 1}") (name "{name}") {nd})')
+    (tmp_path / "b.net").write_text(
+        f'(export (version "E") (components {c}) (nets {" ".join(n)}))',
+        encoding="utf-8")
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("""(kicad_pcb (version 20260206) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (setup))
+""", encoding="utf-8")
+    return pcb
+
+
+def _add(nets, name, *nodes):
+    nets.setdefault(name, []).extend(nodes)
+
+
+def _self_hold(driver="U3"):
+    """J1 USB -> U1 LDO -> +3V3, which powers DRIVER; DRIVER holds U1's EN.
+    With U1 off its driver is off too, so only a pull keeps EN defined."""
+    comps = {"J1": "USB_C", "U1": "AP2112K-3.3", "U3": "STM32G031K8",
+             "U4": "74LVC1G08"}
+    nets = {}
+    _add(nets, "/VBUS", ("J1", "1", "VBUS", "passive"),
+         ("U1", "1", "VIN", "power_in"))
+    _add(nets, "GND", ("J1", "2", "GND", "passive"),
+         ("U1", "2", "GND", "power_in"), ("U3", "2", "VSS", "power_in"),
+         ("U4", "3", "GND", "power_in"))
+    _add(nets, "/+3V3", ("U1", "5", "VOUT", "power_out"),
+         ("U3", "1", "VDD", "power_in"), ("U4", "5", "VCC", "power_in"))
+    drv = {"U3": ("U3", "10", "PA5", "bidirectional"),
+           "U4": ("U4", "4", "Y", "output")}[driver]
+    _add(nets, "/LDO_EN", drv, ("U1", "3", "EN", "input"))
+    return comps, nets
+
+
+def _run_en(tmp_path, comps, nets):
+    pcb = _write(tmp_path, comps, nets)
+    payload, _ = check_reset_drive.run(["--pcb", str(pcb), "--netlist",
+                                        str(tmp_path / "b.net")])
+    return _by_kind(payload), payload
+
+
+def _pull(comps, nets, r="R1", ohm="100k", to="GND", net="/LDO_EN",
+          dnp=False):
+    comps[r] = f"{ohm} DNP" if dnp else ohm
+    _add(nets, net, (r, "1", "", "passive"))
+    _add(nets, to, (r, "2", "", "passive"))
+
+
+def test_enable_with_unpowered_driver_and_no_pull_fails(tmp_path):
+    """A logic gate on U1's own output drives U1's EN, no pull: with U1
+    off the gate is off and EN floats."""
+    k, payload = _run_en(tmp_path, *_self_hold("U4"))
+    (v,) = k["enable_driver_unpowered"]
+    assert v["severity"] == "error" and v["why"] == "floating"
+    assert v["part"] == "U1" and v["refs"] == ["U1", "U4"]
+    assert v["off_level"] == "low"
+    (f,) = payload["checked"][0]["enables"]
+    assert f["part"] == "U1" and f["volts"] is None
+
+
+def test_mcu_driven_self_hold_replaces_the_floating_warning(tmp_path):
+    k, _ = _run_en(tmp_path, *_self_hold("U3"))
+    (v,) = k["enable_driver_unpowered"]
+    assert v["refs"] == ["U1", "U3"]
+    assert not [w for w in k.get("enable_floating", [])
+                if w.get("part_pin") == "EN" and "U1" in w["refs"]]
+
+
+def test_enable_with_firm_pulldown_passes(tmp_path):
+    comps, nets = _self_hold("U4")
+    _pull(comps, nets)
+    k, payload = _run_en(tmp_path, comps, nets)
+    assert "enable_driver_unpowered" not in k
+    (f,) = payload["checked"][0]["enables"]
+    assert f["volts"] == 0
+
+
+def test_weak_pulldown_fails_on_bias_current(tmp_path):
+    """1 uA through 1 Mohm lifts EN 1 V, past VIL 0.4 V."""
+    comps, nets = _self_hold("U4")
+    _pull(comps, nets, ohm="1M")
+    k, _ = _run_en(tmp_path, comps, nets)
+    (v,) = k["enable_driver_unpowered"]
+    assert v["why"] == "bias" and "R1" not in v["refs"]
+
+
+def test_pull_to_the_on_level_is_a_fact_not_a_finding(tmp_path):
+    comps, nets = _self_hold("U4")
+    _pull(comps, nets, to="/VBUS")
+    k, payload = _run_en(tmp_path, comps, nets)
+    assert "enable_driver_unpowered" not in k
+    (f,) = payload["checked"][0]["enables"]
+    assert f["volts"] == 5.0
+
+
+def test_dnp_pulldown_counts_as_absent(tmp_path):
+    comps, nets = _self_hold("U4")
+    _pull(comps, nets, dnp=True)
+    k, _ = _run_en(tmp_path, comps, nets)
+    assert k["enable_driver_unpowered"][0]["why"] == "floating"
+
+
+def test_zero_ohm_link_and_series_resistor_are_followed(tmp_path):
+    """U2, a second LDO off VBUS, has its EN reached from U4 (on +3V3)
+    through R2 0R and R3 1k, the pulldown on the driver's side of R3: the
+    link and one series resistor are read through."""
+    comps, nets = _self_hold("U4")
+    comps.update({"U2": "AP2112K-3.3", "R2": "0R", "R3": "1k"})
+    _add(nets, "/VBUS", ("U2", "1", "VIN", "power_in"))
+    _add(nets, "GND", ("U2", "2", "GND", "power_in"))
+    _add(nets, "/+3V3_SENS", ("U2", "5", "VOUT", "power_out"))
+    _add(nets, "/G_Y", ("U4", "6", "Y2", "output"), ("R2", "1", "", "passive"))
+    _add(nets, "/G_Y2", ("R2", "2", "", "passive"), ("R3", "1", "", "passive"))
+    _add(nets, "/SENS_EN", ("R3", "2", "", "passive"),
+         ("U2", "3", "EN", "input"))
+    k, _ = _run_en(tmp_path, comps, nets)
+    (v,) = [v for v in k["enable_driver_unpowered"] if v["part"] == "U2"]
+    assert v["refs"] == ["U2", "U4"] and v["why"] == "floating"
+    _pull(comps, nets, net="/G_Y2")
+    k, _ = _run_en(tmp_path, comps, nets)
+    assert not [v for v in k.get("enable_driver_unpowered", [])
+                if v["part"] == "U2"]
+
+
+def test_driver_live_whenever_the_part_is_passes(tmp_path):
+    """U2, a second LDO off VBUS, enabled by the MCU on +3V3 from U1, whose
+    EN is tied to VBUS: the MCU is powered whenever U2 is."""
+    comps, nets = _self_hold("U3")
+    del nets["/LDO_EN"]
+    nets["/VBUS"].append(("U1", "3", "EN", "input"))
+    comps["U2"] = "AP2112K-3.3"
+    _add(nets, "/VBUS", ("U2", "1", "VIN", "power_in"))
+    _add(nets, "GND", ("U2", "2", "GND", "power_in"))
+    _add(nets, "/+3V3_SENS", ("U2", "5", "VOUT", "power_out"))
+    _add(nets, "/SENS_EN", ("U3", "10", "PA5", "bidirectional"),
+         ("U2", "3", "EN", "input"))
+    k, _ = _run_en(tmp_path, comps, nets)
+    assert "enable_driver_unpowered" not in k

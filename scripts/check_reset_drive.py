@@ -65,6 +65,23 @@ Findings:
   drive_glitch        error (warning for a glitch under 1 us): the MCU pin
                       is one the chip glitches or drives during power-up
                       toward the load's on level, which no pull holds off
+  enable_driver_unpowered  error (#1597): an IC's enable or shutdown pin
+                      whose every driver (an MCU or any other IC, read
+                      through 0R links and one series resistor, DNP parts
+                      left out) is powered from a rail that can be off
+                      while the enabled part's own supply is on, and in
+                      that state the pin floats, sits between VIL and VIH,
+                      or is pulled so weakly that the pin's bias current
+                      lifts it past the threshold. Rails come from
+                      check_backfeed's supply tree (net names, regulator
+                      inputs and enables). Thresholds are defaults until a
+                      part table carries them: VIL 0.4 V, VIH 1.2 V, 1 uA
+                      bias. An enable held at its on level is listed in
+                      `enables`, not flagged (a part meant to start on);
+                      it replaces the same pin's enable_floating warning.
+                      A transistor, connector or other part on the node,
+                      or a rail whose source isn't read, goes in
+                      not_judged
 
 The netlist is the board's own `<board>.net` beside the .kicad_pcb, or
 --netlist, read as check_straps reads it (a net tie joins the nets its
@@ -355,6 +372,237 @@ def check_mcu(board, kb, mcu, bg) -> tuple[list, list]:
     return viols, facts
 
 
+# ------------------------------------------- enables with unpowered drivers
+
+# an enable pin's thresholds and input bias when no part data gives them
+# (#1597): the low end of regulator and load-switch EN pins (VIL 0.4 V,
+# VIH 1.2 V) and a 1 uA bias, which a pull drops across. Starting points:
+# no reference table carries a part's enable bias or VIL yet.
+EN_VIL = 0.4
+EN_VIH = 1.2
+EN_BIAS_UA = 1.0
+_DRIVE_TYPES = ("output", "tri_state", "bidirectional", "open_collector",
+                "open_emitter", "passive")
+
+
+def _fitted(nl: dict) -> dict:
+    """The netlist with its DNP parts and their pins left out."""
+    comps = nl.get("components") or {}
+    dnp = {r for r, c in comps.items() if c.get("dnp")}
+    if not dnp:
+        return nl
+    return {**nl, "components": {r: c for r, c in comps.items()
+                                 if r not in dnp},
+            "nets": {n: [m for m in ms if m["ref"] not in dnp]
+                     for n, ms in (nl.get("nets") or {}).items()}}
+
+
+def _supplies(cb, d, ref) -> set:
+    """The rails that power REF: a regulator's inputs, else its supply."""
+    if ref in d.regs:
+        return {g for r, _o, ins in d._pending if r == ref for g in ins}
+    g, _why = cb.part_rail(d, ref, "")
+    return {g} if g else set()
+
+
+def _node(cb, d, net):
+    """The nets 0R links and other zero-ohm parts join to NET."""
+    b = d.b
+    seen, todo = {net}, [net]
+    while todo:
+        n = todo.pop()
+        for m in b.nets.get(n, []):
+            r = m["ref"]
+            tp = b.two_pin(r)
+            if not tp:
+                continue
+            link = cb._ALIAS_RE.match(r) or (
+                re.match(r"^R\d", r) and (cb._ohm(b.comps.get(r, {}))
+                                          is not None)
+                and cb._ohm(b.comps[r]) <= cb.ALIAS_OHM)
+            if not link:
+                continue
+            far = next(i["net"] for p, i in tp if p != m["pin"])
+            if far not in seen and far not in d.power \
+                    and not cb._is_ground(far) and cb._live(far):
+                seen.add(far)
+                todo.append(far)
+    return seen
+
+
+def _read_node(cb, d, nets, skip, series=0.0):
+    """(pulls, drivers, branches, why not judged) on a node: pulls
+    [(group or 'gnd', ohm, ref)], drivers [(ref, func)], branches [(ref,
+    ohm, far net)] through a series resistor to another signal net."""
+    b = d.b
+    pulls, drivers, branches = [], [], []
+    for n in sorted(nets):
+        for m in b.nets.get(n, []):
+            r, pin = m["ref"], m["pin"]
+            if (r, pin) in skip:
+                continue
+            tp = b.two_pin(r)
+            func = cb._norm(m.get("pinfunction"))
+            typ = cb._base_type(m.get("pintype"))
+            if re.match(r"^(R|RN)\d", r) and tp:
+                far = next(i["net"] for p, i in tp if p != pin)
+                if far in nets:
+                    continue
+                ohm = cb._ohm(b.comps.get(r, {}))
+                if ohm is None:
+                    return None, None, None, f"{r} has no value read"
+                if cb._is_ground(far):
+                    pulls.append(("gnd", ohm + series, r))
+                elif far in d.power:
+                    pulls.append((d.g(far), ohm + series, r))
+                elif cb._live(far):
+                    branches.append((r, ohm, far))
+            elif re.match(r"^C\d", r) or not cb._live(n):
+                continue
+            elif cb._IC_RE.match(r):
+                if cb._EN.match(func) or typ in ("input", "power_in",
+                                                 "no_connect", "free"):
+                    continue  # another part's input on the same net
+                if typ in _DRIVE_TYPES or not typ:
+                    drivers.append((r, func or pin))
+            else:
+                return None, None, None, (
+                    f"{r} on {n} is a driver this check doesn't read")
+    return pulls, drivers, branches, None
+
+
+def _level(cb, d, on, pulls):
+    """(volts, thevenin ohm) the pulls hold the pin at, with rails in ON
+    live and the rest at 0 V; (None, None) with no pull; why not judged
+    as a str."""
+    if not pulls:
+        return None, None
+    gsum = isum = 0.0
+    for g, ohm, r in pulls:
+        if g == "gnd" or g not in on:
+            v = 0.0
+        else:
+            v = d.volts(g)
+            if v is None:
+                return f"{r}'s rail {d.label(g)} has no voltage read", None
+        ohm = max(ohm, 1e-3)
+        gsum += 1 / ohm
+        isum += v / ohm
+    return isum / gsum, 1 / gsum
+
+
+def check_enable_supply(netlist: Path, bg=None) -> tuple[list, list, list]:
+    """enable_driver_unpowered (#1597): every IC enable pin whose drivers
+    can all be unpowered while its own part is powered, read in that
+    state. (violations, facts, not judged)."""
+    import check_backfeed as cb  # noqa: PLC0415
+    import netlist_audit as na  # noqa: PLC0415
+    nl = _fitted(na.parse_netlist(netlist))
+    volts = na._rail_volts({}, nl.get("nets") or {})
+    b = cb.Board(nl, volts)
+    d = cb.Domains(b)
+    viols, facts, left = [], [], []
+    for ref in sorted(b.pins):
+        if not cb._IC_RE.match(ref):
+            continue
+        for pin, i in sorted(b.pins[ref].items()):
+            func, net = i["func"], i["net"]
+            if not cb._EN.match(func) or net in d.power \
+                    or cb._is_ground(net) or not cb._live(net):
+                continue
+            head = f"{ref} {func} ({b.comps[ref].get('value')}) on {net}"
+            nets = _node(cb, d, net)
+            pulls, drivers, branches, why = _read_node(
+                cb, d, nets, {(ref, pin)})
+            for r, ohm, far in branches or ():
+                if why:
+                    break
+                fn = _node(cb, d, far)
+                p2, d2, br2, why = _read_node(cb, d, fn, {(r, p) for p in
+                                                          b.pins[r]}, ohm)
+                if why is None and br2:
+                    why = (f"{far}, behind {r}, leads on through "
+                           f"{br2[0][0]}: deeper than one series resistor")
+                if why is None:
+                    pulls += p2
+                    drivers += d2
+            if not drivers and why is None:
+                continue  # tied or pulled only: no driver to lose power
+            if d.too_many:
+                why = "too many independent power inputs to work out"
+            part = _supplies(cb, d, ref)
+            if why is None and not part:
+                why = f"{ref}'s supply rail isn't read"
+            drails = set()
+            for dref, dfunc in drivers or ():
+                if why:
+                    break
+                ds = _supplies(cb, d, dref)
+                if not ds:
+                    why = f"driver {dref} {dfunc}'s supply rail isn't read"
+                drails |= ds
+            gs = part | drails | {g for g, _o, _r in pulls or ()
+                                  if g != "gnd"}
+            if why is None and any(g in d.unknown for g in gs):
+                why = "a rail on it has a source this check can't read"
+            if why:
+                left.append(f"{head}: {why}")
+                continue
+            if part & drails:
+                continue  # a driver shares the part's supply
+            state = next(((a, on) for a, on in d.states
+                          if part & on and not drails & on), None)
+            if state is None:
+                continue  # its drivers are live whenever the part is
+            assign, on = state
+            vdd = max((d.volts(g) or 0.0) for g in part & on) or None
+            off_low = not cb._EN_LOW.match(func)
+            v, rth = _level(cb, d, on, pulls)
+            if isinstance(v, str):
+                left.append(f"{head}: {v}")
+                continue
+            witness = d.witness(assign)
+            drv = ", ".join(f"{r} {f}" for r, f in drivers)
+            fact = {"part": ref, "pin": func, "net": net, "drivers": drv,
+                    "state": witness, "volts": checklib.rnd(v, 3)
+                    if v is not None else None}
+            facts.append(fact)
+            off = "low" if off_low else "high"
+            to = "ground" if off_low else f"{ref}'s own supply"
+            drop = None
+            if v is None:
+                why, what = "floating", (
+                    f"no pull holds it, so it floats and {ref} may switch "
+                    "on")
+            elif EN_VIL < v < EN_VIH:
+                why, what = "undefined", (
+                    f"its pulls hold it at {v:.2f} V, between VIL "
+                    f"{EN_VIL:g} V and VIH {EN_VIH:g} V")
+            elif (v >= EN_VIH) == off_low:
+                continue  # held at the on level: a part meant to start on
+            else:
+                drop = EN_BIAS_UA * 1e-6 * rth
+                worst = v + drop if off_low else v - drop
+                if (worst <= EN_VIL) if off_low else (worst >= EN_VIH):
+                    continue
+                why, what = "bias", (
+                    f"its pull ({rth / 1e3:.3g} kohm) sits at {v:.2f} V, "
+                    f"and {EN_BIAS_UA:g} uA of pin bias moves it "
+                    f"{drop:.2f} V, past {'VIL' if off_low else 'VIH'} "
+                    f"{EN_VIL if off_low else EN_VIH:g} V")
+            viols.append(checklib.violation(
+                SCRIPT, "error", cs.pad_pos(bg, ref, pin), None, net,
+                sorted({ref} | {r for r, _f in drivers}),
+                f"{head} is driven only by {drv}, unpowered while {ref}'s "
+                f"supply is on ({witness}): {what}. Pull it to {to} (the "
+                f"off level) with a resistor small enough that the pin's "
+                "bias current can't lift it", SOURCE,
+                kind="enable_driver_unpowered", part=ref, part_pin=func,
+                why=why, volts=fact["volts"], off_level=off,
+                supply_v=vdd))
+    return viols, facts, left
+
+
 def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     kb = cs.load_kb() if kb is None else kb
     netlist = netlist or cs.find_netlist(pcb)
@@ -386,13 +634,21 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
         viols += v
         loads += f
         judged.append(mcu["ref"])
+    ev, efacts, eleft = check_enable_supply(netlist, bg)
+    # an enable whose driver can be unpowered is the error; the same pin's
+    # firmware-window warning says less
+    hit = {(v["part"], v["part_pin"]) for v in ev}
+    viols = [v for v in viols if v.get("kind") != "enable_floating"
+             or not any((r, v.get("part_pin")) in hit for r in v["refs"])
+             ] + ev
     seen = {"netlist": str(netlist), "mcus": [m["ref"] for m in mcus],
             "mcus_unknown": sorted(unknown),
             "mcus_judged_no_row": [r for r in judged if r in unknown],
-            "loads": loads}
+            "loads": loads, "enables": efacts}
+    left += eleft
     if left:
         seen["not_judged"] = left
-    why = None if judged else cs.mcu_verdict(mcus, unknown)
+    why = None if judged or efacts else cs.mcu_verdict(mcus, unknown)
     if why:
         seen["nothing_to_judge"] = why
     return viols, seen
