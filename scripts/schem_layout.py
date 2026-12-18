@@ -4339,11 +4339,15 @@ def _sheet_items(path: Path):
     return sheet, items
 
 
+NOTE_LEAD = 4.0       # mm between two text lines that read as one note
+
+
 def _wired_groups(path: Path):
     """The wire-joined groups of a drawn sheet, for moving whole: a list of
     (form spans, cells the group's ink covers). A group is the symbols, wires,
     junctions, no-connects and labels joined through their points; a note is a
-    group of its own. None when the sheet holds a form this does not know how
+    group of its own, its lines (texts overlapping in x, NOTE_LEAD or less
+    apart) one group. None when the sheet holds a form this does not know how
     to bound (a drawn line, an image, a bus entry): nothing is moved then."""
     got = _sheet_items(path)
     if got is None:
@@ -4381,6 +4385,16 @@ def _wired_groups(path: Path):
             parent[find(c)] = find(key)
             for k in on_run.get(c, ()):
                 parent[find(seg_key[k])] = find(key)
+    # a note's lines are one paragraph: pcb-0005-a's power note, one text per
+    # line, was packed with its last line set beside the line above it
+    lines = [(i, (min(b[0] for b in ink), min(b[1] for b in ink),
+                  max(b[2] for b in ink), max(b[3] for b in ink)))
+             for i, (head, _sp, _p, ink, _s) in enumerate(got[1]) if head == "text"]
+    for i, a in lines:
+        for j, b in lines:
+            if i < j and a[0] < b[2] and b[0] < a[2] \
+                    and max(a[1], b[1]) - min(a[3], b[3]) <= NOTE_LEAD:
+                parent[find(("i", j))] = find(("i", i))
     for i, it in enumerate(items):
         groups[find(("i", i))].append(it)
     out = []

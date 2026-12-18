@@ -1920,6 +1920,30 @@ def test_a_tied_unit_split_up_costs_its_spread_and_its_distance():
     assert sl._split_far([(10, 0, 1)], near) == 9
 
 
+def test_a_notes_lines_move_as_one_group(tmp_path):
+    """pcb-0005-a's power note was one text per line; packed line by line,
+    its last line landed beside the one above it. Lines overlapping in x and
+    NOTE_LEAD or less apart are one group; a note further off is its own."""
+    path = _wired_tia(tmp_path / "b")
+    text = path.read_text(encoding="utf-8")
+    note = ('(text "{w}" (exclude_from_sim no) (at {x} {y} 0)'
+            ' (effects (font (size 1.27 1.27)) (justify left)))')
+    lines = [note.format(w="FIRST LINE OF A NOTE", x=10.16, y=200.66),
+             note.format(w="its second line", x=7.62, y=205.74),
+             note.format(w="a note of its own", x=10.16, y=228.6)]
+    end = text.rstrip().rfind(")")
+    path.write_text(text[:end] + "\n".join(lines) + "\n)\n", encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    groups = sl._wired_groups(path)
+    assert groups
+    words = [sorted(re.match(r'\(text "([^"]*)"', text[a:b]).group(1)
+                    for a, b in spans if text[a:b].startswith("(text "))
+             for spans, _c in groups]
+    words = [w for w in words if w]
+    assert sorted(words) == [["FIRST LINE OF A NOTE", "its second line"],
+                             ["a note of its own"]]
+
+
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
 @pytest.mark.parametrize("rise", [False, True])
 def test_closing_gaps_keeps_the_netlist_and_is_undone_on_a_lint_rise(tmp_path, monkeypatch, rise):
