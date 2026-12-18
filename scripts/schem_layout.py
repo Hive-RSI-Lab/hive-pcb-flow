@@ -6318,7 +6318,15 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         closed = _close_gaps(path, top, before)
         if closed:
             rep["gaps_closed"] = closed
-        paper = _repack_wired(path, top, before) or paper
+        repacked = _repack_wired(path, top, before)
+        if closed or repacked:
+            # blocks closed up or repacked this late leave short ties the
+            # rounds above found too long: rf-de-20m's hk sheet, its note one
+            # block too tall for the first repack, lost the buck's FB wire
+            more = _wire_label_loops(path, top, before, LOOP_SHORT, LOOP_NEAR)
+            if more:
+                rep["loops_wired"] = rep.get("loops_wired", []) + more
+        paper = repacked or paper
         if paper:
             rep["paper"] = paper
         # the repack can stretch a wired tie into a long spur: pull again
