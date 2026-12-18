@@ -68,13 +68,12 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 - **P5 Board Setup**: inline (`board_init` then `rules_gen`, per `agents/board-setup.md`); spawn
   `board-setup` only for impedance or library-repair boards. Parity 0, setup 0; sidecars beside
   the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
-- **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit
-  iterations). Gate `place` (approved residuals: `reports/place-waivers.json`).
-  At a geometry-OUTPUT binding placement targets the canonical layout, not the
-  outline: after the gate, `board_edit --outline fit --margin M` (+ `planes_gen`
-  if it grew) earns the size. **H3** (report, optional): top/bottom render.
-  Silk/refdes collisions are scripted fixes (`silk_place`, `move_text`); agents
-  verify with a full kicad-cli DRC - never trust one checker.
+- **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit iterations). Gate
+  `place` (approved residuals: `reports/place-waivers.json`). At a geometry-OUTPUT binding placement
+  targets the canonical layout, not the outline: after the gate, `board_edit --outline fit --margin M`
+  (+ `planes_gen` if it grew) earns the size. **H3** (report, optional): top/bottom render.
+  Silk/refdes collisions are scripted fixes (`silk_place`, `move_text`); agents verify with a full
+  kicad-cli DRC - never trust one checker.
 - **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the
   verified 2L/4L orders). Gate `drc_routed`. A `placement_adjust_request` takes the SANCTIONED
   backward edge: snapshot, re-spawn `placement` scoped to the request's refs/region, re-run P7
