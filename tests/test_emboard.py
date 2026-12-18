@@ -16,7 +16,12 @@ line:
   - an open stub 13 mm from the line's centre notches within 2% of
     c / (4 (L + dL_open) sqrt(eps_eff));
   - a planted mutant (the line drawn twice as wide) reads Z0 more than 20%
-    off 50 ohm: the thru's own check fails on it.
+    off 50 ohm: the thru's own check fails on it;
+  - a bare 8 mm coupled pair (w 0.2718, s 0.20 over 0.2444 of er 3.91), its
+    feeds read as pairs: odd and even Z and eps_eff within 5% of the 2D
+    field solve at zero copper thickness (as the deck draws copper), SDD11
+    within 1.5 dB and SDD21 within 0.05 dB of the modal line, passive and
+    reciprocal; the old read, one line per feed, misses SDD11 by over 5 dB.
 """
 from __future__ import annotations
 
@@ -89,6 +94,30 @@ def stub_coupon(path: Path, w=2.853, h=1.53, er=4.5, length=10.0, stub=16.07) ->
     finally:
         H, ER = keep
     return [reg[0], reg[1], reg[2], y1 + 6]
+
+
+def pair_coupon(path: Path, w=0.2718, s=0.20, h=0.2444, er=3.91, length=8.0, ymid=2.0):
+    """A bare edge-coupled pair (nets P and N) on F.Cu over a filled B.Cu
+    ground. Returns the region and the two lines' y."""
+    yp, yn = ymid + (w + s) / 2, ymid - (w + s) / 2
+    y1 = 2 * ymid
+    fill = f'(pts (xy -10 0) (xy {length + 10} 0) (xy {length + 10} {y1}) (xy -10 {y1}))'
+    path.write_text(f'''(kicad_pcb (version 20240108) (generator test)
+  (general (thickness {h + 0.07}))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035))
+    (layer "dielectric 1" (type "core") (thickness {h}) (material "FR4") (epsilon_r {er}))
+    (layer "B.Cu" (type "copper") (thickness 0.035))))
+  (net 0 "") (net 1 "P") (net 2 "GND") (net 3 "N")
+  (segment (start 0 {yp}) (end {length} {yp}) (width {w}) (layer "F.Cu") (net 1))
+  (segment (start 0 {yn}) (end {length} {yn}) (width {w}) (layer "F.Cu") (net 3))
+  (zone (net 2) (net_name "GND") (layer "B.Cu") (hatch edge 0.5)
+    (connect_pads (clearance 0.2)) (min_thickness 0.2)
+    (fill yes) (polygon {fill})
+    (filled_polygon (layer "B.Cu") {fill}))
+)
+''')
+    return [0, 0, length, y1], yp, yn
 
 
 CPWG4 = '''(kicad_pcb (version 20240108) (generator test)
@@ -851,6 +880,48 @@ def test_live_board_stub_settles_under_refinement(tmp_path):
 def test_live_board_mutant_wrong_width_misses_z0(tmp_path):
     c = _thru_check(_run(tmp_path, "mutant", w=2 * W50))
     assert not c["ok"] and c["z0_pct"] > 20, c
+
+
+def _mixed(S, i, j, di, dj):
+    """S between the pairs i and j (ports 2i, 2i+1), differential (d=-1) or
+    common (d=+1) at each end, as Agilent's 5989-5521 takes it."""
+    p, q = (2 * i, 2 * i + 1), (2 * j, 2 * j + 1)
+    return (S[p[0]][q[0]] + dj * S[p[0]][q[1]] + di * S[p[1]][q[0]] + di * dj * S[p[1]][q[1]]) / 2
+
+
+@live
+def test_live_board_coupled_pair_reads_its_modes(tmp_path):
+    """A bare coupled pair whose feeds are read as pairs gives back the 2D
+    field solve's odd and even lines; read one line per feed it does not
+    (on the QSFP-DD loops that read missed SDD11 by 10 dB)."""
+    from lib import sparam
+    w, s, h, er, length, f_max = 0.2718, 0.20, 0.2444, 3.91, 8.0, 20e9
+    pcb = tmp_path / "pair.kicad_pcb"
+    region, yp, yn = pair_coupon(pcb, w, s, h, er, length)
+    geo = eb.extract(pcb, region)
+    ports = [f"0,{yp},-x", f"0,{yn},-x", f"{length},{yp},+x", f"{length},{yn},+x"]
+    keep = tmp_path / "runs"
+    res = eb.study(geo, ports, f_max, f_max / 20, 39, keep=keep, pairs=[(0, 1), (2, 3)])
+    one = eb.study(geo, ports, f_max, f_max / 20, 39, keep=keep, run=lambda *a: None)
+    fs = imp.field_microstrip(w, h, 1e-4, er, s=s, mask=None, even=True)
+    for pr in res["runs"][0]["pairs"]:
+        assert pr["z_odd"] == pytest.approx(fs["zodd"], rel=0.05), (pr, fs)
+        assert pr["eps_eff_odd"] == pytest.approx(fs["eps_eff_odd"], rel=0.05), (pr, fs)
+        assert pr["z_even"] == pytest.approx(fs["zeven"], rel=0.05), (pr, fs)
+        assert pr["eps_eff_even"] == pytest.approx(fs["eps_eff_even"], rel=0.05), (pr, fs)
+    odd = eb.line_s(res["freqs"], fs["zodd"], fs["eps_eff_odd"], length)
+    db = lambda v: 20 * math.log10(max(abs(v), 1e-12))
+    def miss(S):
+        d11 = max(abs(db(_mixed(x, 0, 0, -1, -1)) - db(o[0][0]))
+                  for x, o in zip(S, odd) if db(o[0][0]) > -30)      # off the nulls
+        d21 = max(abs(db(_mixed(x, 1, 0, -1, -1)) - db(o[1][0])) for x, o in zip(S, odd))
+        return d11, d21
+    d11, d21 = miss(res["S"])
+    assert d11 < 1.5 and d21 < 0.05, (d11, d21)
+    assert max(db(_mixed(x, 1, 0, +1, -1)) for x in res["S"]) < -40     # a symmetric pair converts nothing
+    q = sparam.check(res["freqs"], res["S"])
+    assert q["ok"], sparam.summary(q)
+    assert miss(one["S"])[0] > 5
 
 
 def test_a_split_keeps_the_merge_step():
