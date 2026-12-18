@@ -2057,6 +2057,31 @@ def test_groups_tied_by_a_signal_label_are_repacked_as_one_unit():
     assert near["p"] != free["p"]
 
 
+
+def test_a_tied_block_is_repacked_beside_its_partner_not_by_the_least_move():
+    """Fix N: pd-trigger's D5/D2 block, tied to Q1's by FB_K and HV_B, hung
+    under an A3. Moving both blocks as one kept it stacked under Q1's,
+    and that plan won on the least move; the block now lands by Q1."""
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A3")
+
+    def box(x0, y0, x1, y1):
+        return {(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+
+    def rim(x0, y0, x1, y1):    # a block's ink is thin: its edge will do
+        return box(x0, y0, x1, y1) - box(x0 + 1, y0 + 1, x1 - 1, y1 - 1)
+    groups = [("u1", box(118, 39, 184, 118)), ("j1", box(136, 119, 167, 149)),
+              ("q1", rim(326, 141, 352, 214)), ("d2", rim(320, 222, 351, 264))]
+    names = {id("q1"): {"FB_K", "HV_B"}, id("d2"): {"FB_K", "HV_B"}}
+    plan = dict(sl._repack_plan(groups, w, h, 2, 2, names))
+    q = plan.get("q1", (0, 0))
+    dx, dy = plan["d2"]
+    qx0, qy0, qx1, qy1 = 326 + q[0], 141 + q[1], 352 + q[0], 214 + q[1]
+    # its box starts within a few cells of Q1's box, not under it at a gap
+    gx = max(0, 320 + dx - qx1, qx0 - (351 + dx))
+    gy = max(0, 222 + dy - qy1, qy0 - (264 + dy))
+    assert gx + gy <= 6, (plan, gx, gy)
+
+
 def test_a_label_justify_never_comes_from_its_property():
     text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
             '  (property "Intersheetrefs" "${INTERSHEET_REFS}" (at 0 0 0)\n'
