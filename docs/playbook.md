@@ -512,15 +512,33 @@ spawn every other agent in the BACKGROUND too, and act on each as it
 returns: a researcher's return spawns its second reader at once, a second
 reader's REVISE goes straight back to its researcher, a part-sourcer's
 return spawns the datasheet-extractors AND the librarian in the same
-message, and each extractor's return goes straight to the librarian
-(resume it for that part, or queue the part until it returns; never two
-librarians at once, they write the same `aiee.kicad_sym`); a first-pass
+message. The lead librarian pulls once and returns one `verify:` line per
+footprint file. When it returns, spawn one per-part librarian (`PART:
+<footprint> <ref>/<lcsc>,...`) per `verify:` line in one message: at most
+one per footprint. Also spawn one for each `waiting:` part whose extract
+has landed by then. Each later extractor's return spawns that part's
+per-part librarian, at most one per footprint: a footprint whose librarian
+is running is checked again after it returns. While the lead runs, queue
+per-part spawns until it returns; the lead's held batch goes before any
+per-part spawn queued behind it. Per-part librarians run in parallel and never write
+the shared `aiee.kicad_sym`, lib tables or `parts/parts.json`. Only the
+lead writes those, and it pulls with `lib_pull`, which rewrites footprint
+files across the library. So never two leads at once, and never resume the
+lead while a per-part librarian runs. Hold the `lead:` lines, `resource:`
+re-picks and RE-CHECK `CHANGED:` parts, then resume the lead with all of
+them in one batch once the per-part librarians in flight have returned.
+Spawn per-part librarians for the `verify:` lines it returns: a re-pulled
+or new part is checked again. After the last extractor and the last
+per-part librarian return, the lead runs a final `lib_pin_types`
+(agents/librarian.md "Lead and per-part librarians"); a first-pass
 extractor's return for a regulator, amplifier or analog-input part also
-spawns that part's early `sim-analyst` (full-run "Simulation legs"). The librarian never waits for the whole set
-(agents/librarian.md). A librarian `resource:` line goes to the
-part-sourcer, a `re-extract:` line to that part's extractor; `--screen`
-and `set-phase P4` wait until no librarian `waiting:`, `re-extract:` or
-`resource:` line is open. A foreground part-sourcer or
+spawns that part's early `sim-analyst` (full-run "Simulation legs"). No
+librarian waits for the whole set (agents/librarian.md). A librarian
+`resource:` line goes to the part-sourcer, a `re-extract:` line to that
+part's extractor; `--screen` and `set-phase P4` wait until no librarian
+`verify:`, `waiting:`, `lead:`, `re-extract:` or `resource:` line is open,
+every per-part librarian has returned, and so has the lead's final
+`lib_pin_types`. A foreground part-sourcer or
 librarian holds every research hand-off behind it (measured on a usbc_ldo
 run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
 `set-phase`) rides in the SAME message as the next spawns, never alone
