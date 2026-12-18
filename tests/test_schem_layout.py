@@ -1893,6 +1893,64 @@ def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypat
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
 
+def test_gap_shifts_close_only_bands_no_group_reaches_into():
+    """Fix O: pd-trigger's site copy kept empty columns 40, 21 and 19 mm
+    wide; everything past such a band slides back to GAP_KEEP cells."""
+    a = ("a", {(0, 0), (10, 5)})
+    b = ("b", {(40, 0), (45, 0)})        # 29 empty columns after a
+    c = ("c", {(44, 30), (60, 30)})      # overlaps b in x: no gap
+    d = ("d", {(70, 0)})                 # 9 empty columns: kept
+    k = sl.GAP_KEEP
+    assert sl._gap_shifts([a, b, c, d], 0) == [0, 29 - k, 29 - k, 29 - k + 9 - k]
+    # rows: a 0..5, b/d 0, c 30: one band of 24 empty rows
+    assert sl._gap_shifts([a, b, c, d], 1) == [0, 0, 24 - k, 0]
+    assert sl._gap_shifts([a, ("e", set())], 0) == [0, 0]
+
+
+def test_a_tied_unit_split_up_costs_its_spread_and_its_distance():
+    """adfbe's note on fix N: a unit placed piece by piece counts where its
+    pieces landed, so a window splitting a tied block ranks after one that
+    keeps it whole (a whole move adds the same measure)."""
+    assert sl._split_far([]) == 0
+    assert sl._split_far([(5, 5, 4)]) == 0
+    assert sl._split_far([(0, 0, 4), (10, 3, 4)]) == 13
+    # with a staying partner: plus the size-weighted middle's distance to it
+    near = {(0, 0), (2, 0)}
+    assert sl._split_far([(0, 0, 3), (4, 0, 1)], near) == 4 + abs(1 - 1)
+    assert sl._split_far([(10, 0, 1)], near) == 9
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("rise", [False, True])
+def test_closing_gaps_keeps_the_netlist_and_is_undone_on_a_lint_rise(tmp_path, monkeypatch, rise):
+    import schem_lint as lint
+    path = _wired_tia(tmp_path / "b")
+    src, before = path.read_text(encoding="utf-8"), sl.netlist(path)
+    if len(sl._wired_groups(path)) < 2:
+        pytest.skip("one wired group")
+    # every group past the first slides back one cell in x
+    monkeypatch.setattr(sl, "_gap_shifts",
+                        lambda groups, axis, keep=sl.GAP_KEEP:
+                        [0] + [1 if axis == 0 else 0] * (len(groups) - 1))
+    if rise:
+        real, calls = lint.measure, []
+
+        def measure(p, cli):
+            m = dict(real(p, cli))
+            calls.append(1)
+            if len(calls) > 1:
+                k = next(k for k, v in m.items() if isinstance(v, int))
+                m[k] += 1
+            return m
+        monkeypatch.setattr(lint, "measure", measure)
+    closed = sl._close_gaps(path, path, before)
+    assert sl.netlist(path) == before
+    if rise:
+        assert closed == [] and path.read_text(encoding="utf-8") == src
+    else:
+        assert closed == ["x"] and path.read_text(encoding="utf-8") != src
+
+
 def test_a_gather_brings_a_tied_chain_together_and_leaves_the_main_group():
     """pd-trigger: D2 (ZBIAS) and R6/R7 (ZBIAS, HV_B) sat as islands far
     from Q1 (HV_B); the chain gathers by Q1, and the big group never moves."""

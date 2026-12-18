@@ -4477,6 +4477,61 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
     return None
 
 
+GAP_KEEP = 8          # cells of an empty column or row kept between groups
+
+
+def _gap_shifts(groups, axis: int, keep: int = GAP_KEEP) -> list:
+    """Per group, the cells it slides back along AXIS (0 x, 1 y) so that no
+    empty band across the whole sheet is wider than KEEP: a band no group
+    reaches into is crossed by no wire, so everything past it moves as one.
+    pd-trigger's site copy kept three such columns, 40, 21 and 19 mm wide,
+    and the ninth review read its blocks as islands on an empty page."""
+    spans = sorted((min(c[axis] for c in cells), max(c[axis] for c in cells), i)
+                   for i, (_s, cells) in enumerate(groups) if cells)
+    out = [0] * len(groups)
+    shift, reach = 0, None
+    for lo, hi, i in spans:
+        if reach is not None and lo - reach - 1 > keep:
+            shift += lo - reach - 1 - keep
+        out[i] = shift
+        reach = hi if reach is None else max(reach, hi)
+    return out
+
+
+def _close_gaps(path: Path, top: Path, before) -> list:
+    """On the site's copy of a drawn sheet, close the empty columns and rows
+    wider than GAP_KEEP that run across the whole drawing (_gap_shifts) and
+    fit it again, which may take a smaller paper. Groups move whole, by
+    whole grid steps; undone if the netlist moves or any schem_lint count
+    rises. Returns the axes closed, "x" and/or "y"."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+    text = path.read_text(encoding="utf-8")
+    groups = _wired_groups(path)
+    if not groups or len(groups) < 2:
+        return []
+    was = None
+    for axes in (("x", "y"), ("x",), ("y",)):
+        dx = _gap_shifts(groups, 0) if "x" in axes else [0] * len(groups)
+        dy = _gap_shifts(groups, 1) if "y" in axes else [0] * len(groups)
+        if not any(dx) and not any(dy):
+            continue
+        new = text
+        for a, b, d in sorted(((a, b, (dx[i], dy[i])) for i, (spans, _c) in enumerate(groups)
+                               for a, b in spans if dx[i] or dy[i]), reverse=True):
+            new = new[:a] + _shift_form(new[a:b], -d[0] * G, -d[1] * G) + new[b:]
+        if was is None:
+            was = lint.measure(path, _cli())
+        path.write_text(new, encoding="utf-8")
+        _fit(path)
+        if not diff_netlists(before, netlist(top)):
+            up = [k for k, v in lint.measure(path, _cli()).items()
+                  if isinstance(v, int) and v > was[k]]
+            if not up:
+                return [a for a in axes if any(dx if a == "x" else dy)]
+        path.write_text(text, encoding="utf-8")
+    return []
+
+
 GATHER_ROOM = 12      # cells past its partner's box a gathered group may land
 GATHER_GAIN = 0.5     # a move must at least halve its ties' length
 GATHER_SHARE = 0.1    # groups over this share of the sheet's ink stay put
@@ -5616,11 +5671,30 @@ def _mid(cells) -> tuple:
     return (sum(c[0] for c in cells) / len(cells), sum(c[1] for c in cells) / len(cells))
 
 
+def _split_far(placed, near=None) -> float:
+    """A unit placed piece by piece, as (mid x, mid y, size) where each piece
+    landed: its pieces' distance from the first, and with NEAR (its staying
+    partner's cells) the unit's distance from it, in cells; the measure a
+    unit moved whole adds to _repack_plan's cost."""
+    if not placed:
+        return 0.0
+    hx, hy = placed[0][0], placed[0][1]
+    far = sum(abs(x - hx) + abs(y - hy) for x, y, _n in placed[1:])
+    if near:
+        n = sum(k for _x, _y, k in placed)
+        cx = sum(x * k for x, _y, k in placed) / n
+        cy = sum(y * k for _x, y, k in placed) / n
+        far += (abs(cx - sum(c[0] for c in near) / len(near))
+                + abs(cy - sum(c[1] for c in near) / len(near)))
+    return far
+
+
 def _repack_plan(groups, w, h, cut, pad, names=None):
     """Where each group that hangs past a w x h paper's drawing area goes:
-    [(form spans, (dx, dy) in cells)], the plan that moves least, or None.
-    NAMES (id of a group's spans -> its label names) keeps tied groups
-    together (_repack_units)."""
+    [(form spans, (dx, dy) in cells)], or None. Plans are ranked by how far
+    tied units sit from their partners and the gaps inside them (whole or
+    split, _split_far), then by the least total move. NAMES (id of a group's
+    spans -> its label names) keeps tied groups together (_repack_units)."""
     import schlib
     best = None
     for area in (schlib._usable(w, h), schlib._beside(w, h)):
@@ -5693,14 +5767,20 @@ def _repack_plan(groups, w, h, cut, pad, names=None):
                                 + abs(sum(c[1] for c in cells) / len(cells) + hit[1]
                                       - sum(c[1] for c in near) / len(near)))
                     continue
+                placed = []
                 for spans, cells in unit:   # no room for it whole: one by one
                     hit = spot(cells)
                     if hit is None:
                         break
                     moves.append((spans, hit))
                     take(cells, hit)
+                    m = _mid(cells)
+                    placed.append((m[0] + hit[0], m[1] + hit[1], len(cells)))
                 if hit is None:
                     break
+                # a unit split up counts where its pieces landed, so a window
+                # that splits a tied block can't outrank one keeping it whole
+                far += _split_far(placed, near)
             else:
                 # the window that sets tied units nearest their partners
                 # first (pd-trigger's D5/D2 block 60 mm under Q1 moved least),
@@ -6219,6 +6299,11 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         rails = _wire_rail_ties(path, top, before)
         if rails:
             rep["rails_wired"] = rails
+        # the blocks spread over empty columns read as islands: close them,
+        # then the repack may find the smaller paper
+        closed = _close_gaps(path, top, before)
+        if closed:
+            rep["gaps_closed"] = closed
         paper = _repack_wired(path, top, before) or paper
         if paper:
             rep["paper"] = paper
@@ -6238,7 +6323,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         path.write_text(redrawn, encoding="utf-8")
         for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
                   "pin_text_hidden", "rails_wired", "tails_pulled", "marks_reseated",
-                  "gaps_jogged", "twins_dropped"):
+                  "gaps_jogged", "twins_dropped", "gaps_closed"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 
