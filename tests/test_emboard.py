@@ -834,3 +834,49 @@ def test_a_split_keeps_the_merge_step():
     ls = eb.mesh_axis([5.7, 6.0], [(-0.2, 6.2)], -5.0, 12.0, 0.25, 2.0, pinned=[5.4, 5.7],
                       edges=[(5.316667, 5.566667), (5.616667, 5.866667)], min_step=0.15, cu_edges=[5.4, 5.7])
     assert min(b - a for a, b in zip(ls[:-1], ls[1:])) >= 0.15 - 1e-6
+
+
+def _pair_probes(dist, freqs, even, odd):
+    """Each feed's probes on a coupled pair carrying even (z, eps, a, b) and
+    odd (z, eps, a, b) waves: feed a reads e + o, feed b reads e - o."""
+    re_ = _probes_on_a_line(*even[:2], dist, freqs, *even[2:])
+    ro = _probes_on_a_line(*odd[:2], dist, freqs, *odd[2:])
+    feed = lambda sg: ([[x + sg * y for x, y in zip(u, v)] for u, v in zip(re_[0], ro[0])],
+                       [[x + sg * y for x, y in zip(u, v)] for u, v in zip(re_[1], ro[1])])
+    return feed(1), feed(-1)
+
+
+def test_a_coupled_pair_is_read_in_modes_not_as_two_lines():
+    """A single-ended drive puts both modes on a pair; one feed then reads a
+    blend that is neither (#coupled feeds). Read in modes, each is its line,
+    and V and I at each feed's plane come back exactly."""
+    freqs = [1e9 + 0.2e9 * k for k in range(196)]
+    dist = [1.07, 1.43, 1.79]
+    ze, ee, zo, eo = 81.0, 3.30, 58.0, 2.75
+    m = len(freqs)
+    ae = [0.5 + 0j] * m
+    be = [0.2 * cmath.exp(0.3j * k) for k in range(m)]
+    ao = [0.5 + 0j] * m
+    bo = [0.25 * cmath.exp(-0.5j * k) for k in range(m)]
+    # driven: port 0 alone (ae = ao); the other run drives port 1 (ae = -ao)
+    r0 = _pair_probes(dist, freqs, (ze, ee, ae, be), (zo, eo, ao, bo))
+    r1 = _pair_probes(dist, freqs, (ze, ee, ae, be), (zo, eo, [-v for v in ao], [-v for v in bo]))
+    reads = {0: list(r0), 1: list(r1)}
+    (even, odd), = eb.pair_lines(reads, [(0, 1)], [dist, dist], freqs, freqs[-1]).values()
+    assert even["z"] == pytest.approx([ze] * m, rel=1e-3)
+    assert odd["z"] == pytest.approx([zo] * m, rel=1e-3)
+    assert odd["eps_eff"] == pytest.approx([eo] * m, rel=1e-3)
+    va, vb = eb.pair_vi(*r0, dist, freqs, even, odd)
+    for n in (20, 100, 180):
+        assert va[n]["v"] == pytest.approx(ae[n] + be[n] + ao[n] + bo[n], rel=1e-3)
+        assert vb[n]["i"] == pytest.approx((ae[n] - be[n]) / ze - (ao[n] - bo[n]) / zo, rel=1e-3)
+    one = eb.fit_feed([r1[0]], dist, freqs, freqs[-1])   # the old read: one line per feed
+    old = eb.feed_vi(r0[0], dist, freqs, one)
+    err = max(abs(old[n]["i"] - ((ae[n] - be[n]) / ze + (ao[n] - bo[n]) / zo)) * 50 for n in range(m))
+    assert err > 0.05
+
+
+def test_pairs_refuse_a_port_twice_and_a_mirror():
+    for pairs, sym in (([(0, 1), (1, 2)], False), ([(0, 1)], True), ([(0, 3)], False)):
+        with pytest.raises(ValueError):
+            eb._check_pairs(pairs, 3 if not sym else 2, sym)
