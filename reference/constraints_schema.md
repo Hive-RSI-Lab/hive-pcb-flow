@@ -572,7 +572,12 @@ Consumers per key (script -> phase):
   // don't say the dielectric or the ESR. A string is the dielectric
   // ("tantalum", "ceramic", "electrolytic", "polymer"); an object gives
   // dielectric and/or esr_ohm (a series resistor's or the datasheet's ESR).
-  "ldo_caps": {"C5": "tantalum", "C7": {"dielectric": "ceramic", "esr_ohm": 0.5}},
+  // Where the window has a floor (LM1117 0.3 ohm), only esr_min_ohm with
+  // esr_source (the capacitor datasheet's minimum ESR and where it is) or a
+  // series resistor shows it; else ldo_esr_floor_unproven (#1589).
+  "ldo_caps": {"C5": {"dielectric": "tantalum", "esr_min_ohm": 0.5,
+                      "esr_source": "T520 datasheet p. 2"},
+               "C7": {"dielectric": "ceramic", "esr_ohm": 0.5}},
 
   // netlist_audit switched_load_droop (#1093): a capacitive load a bridge
   // or switch steps (a PDLC film, a piezo, an LCD segment), in farads. nets
