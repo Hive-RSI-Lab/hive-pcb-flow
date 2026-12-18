@@ -2107,6 +2107,23 @@ def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     twin = {(c[0] + 200, c[1]) for c in big}
     assert sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1) is None
 
+
+def test_a_repack_window_holds_on_the_circuit_given_not_a_bigger_note():
+    # rf-de-20m's hk note, 28 lines as one group, outweighed the buck: held
+    # on the note, the window left the circuit to move, too much of the sheet
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
+    area = schlib._usable(w, h)
+    x0 = math.ceil((area[0] + schlib.FIT_MARGIN) / sl.G) + 4
+    y0 = math.ceil((area[1] + schlib.FIT_MARGIN) / sl.G) + 4
+    circuit = {(x0 + i, y0 + j) for i in range(20) for j in range(15)}
+    parts = [(f"p{k}", {(x0 + 14 * k + i, y0 + 20 + j) for i in range(10)
+                        for j in range(10)}) for k in range(6)]
+    note = {(x0 + 150 + i, y0 + j) for i in range(12) for j in range(30)}
+    groups = [("circuit", circuit), *parts, ("note", note)]
+    plan = sl._repack_plan(groups, w, h, 2, 1, anchor=circuit)
+    assert plan is not None and [s for s, _d in plan] == ["note"]
+    assert sl._repack_plan(groups, w, h, 2, 1) is None
+
 def test_groups_tied_by_a_signal_label_are_repacked_as_one_unit():
     """Fix K: groups that share a signal label move with one offset, so a
     block drawn as three groups (pd-trigger's HV_B/ZBIAS) is not scattered;
