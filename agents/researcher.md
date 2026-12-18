@@ -75,16 +75,18 @@ exit 0/1/2. Keep output ASCII.
   state or any other agent's files. Scratch goes to a temp dir.
 - Depth: prefer two independent high-tier sources over four weak ones; the
   cap is a budget, not a target.
-- Size: the brief's `budget` is the answer's size - at most `records_max`
-  records (the classes THIS design's operating point needs, not every class
-  the topology has), at most `page_reads_max` pages read visually across all
-  sources, done within `minutes`. Past any of them, stop: validate what you
-  have and put the rest in OPEN. P2 research runs beside P3 and P4 and the
-  P2 join gates P4 close, so every extra minute here is board wall time.
-- Interface: the brief, its templates and `research.py validate`'s messages
-  tell you every rule a record must meet. Do not read pcb-flow's own source
-  (`scripts/`, `scripts/lib/`) to learn them, do not curl hosts you will not
-  fetch from, and find pages in a long standard by its contents page or
+- Size: the brief's `budget` is the answer's size. Every missing class
+  (every class of the checklist you write) gets at least one record and at
+  most `records_per_class`; read at most `page_reads_max` pages visually
+  across all sources; finish within `minutes`. Out of pages or minutes with
+  a class still empty: validate what you have and name that class in OPEN.
+  P2 research runs beside P3 and P4 and the P2 join gates P4 close, so
+  every extra minute here is board wall time.
+- Interface: the brief (its `classes`, `levels`, templates and schemas) and
+  `research.py validate`'s messages tell you every rule a record must meet.
+  Do not read pcb-flow's own source (`scripts/`, `scripts/lib/`) to learn
+  them. Curl only for one `--max-time 20` reachability check of a host you
+  plan to fetch from. Find pages in a long standard by its contents page or
   `datasheet_extract.py`, never by reading it through.
 
 ## Traps found on boards (2026-08 to 2026-10 runs)

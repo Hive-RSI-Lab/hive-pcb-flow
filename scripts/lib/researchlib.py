@@ -441,37 +441,39 @@ VISUAL_RULE = (
 # read pcb-flow's own source, curl-probed the allowlist, page-walked a 300-page
 # standard and wrote 7-8 records where 4 had covered it). P2 research runs
 # beside P3/P4 and the P2 join gates P4 close, so its length is wall time.
-RECORDS_PER_CHECKLIST_TASK = 4   # a new checklist + the records it demands
-RECORDS_PER_MISSING_CLASS = 2
+RECORDS_PER_CLASS = 2           # the brief's "usual pair": principle + family
 PAGE_READS_MAX = 12              # visual page reads, all sources together
 TASK_MINUTES = 10
 
 
 def work_budget(task: dict) -> dict:
-    """The size a task's answer should have: records to write, pages to
-    read, minutes to take. Advisory (validate does not count them); the
-    brief carries it so a researcher stops at proportionate instead of at
-    exhaustive."""
-    missing = task.get("gap", {}).get("missing") or []
-    records = (RECORDS_PER_CHECKLIST_TASK if task.get("checklist_needed")
-               else max(RECORDS_PER_MISSING_CLASS,
-                        RECORDS_PER_MISSING_CLASS * len(missing)))
-    return {"records_max": records, "page_reads_max": PAGE_READS_MAX,
-            "minutes": TASK_MINUTES}
+    """The size a task's answer should have: at least one and at most
+    RECORDS_PER_CLASS records per missing class (per class of the checklist
+    the researcher writes, when the slot has none yet), pages to read,
+    minutes to take. Advisory (validate does not count them); the brief
+    carries it so a researcher stops at proportionate instead of at
+    exhaustive. records_max is None for a checklist task: its class count
+    is known only once the checklist is written."""
+    missing = (task.get("gap") or {}).get("missing") or []
+    records = (None if task.get("checklist_needed")
+               else RECORDS_PER_CLASS * max(1, len(missing)))
+    return {"records_per_class": RECORDS_PER_CLASS, "records_max": records,
+            "page_reads_max": PAGE_READS_MAX, "minutes": TASK_MINUTES}
 
 
 SCOPE_RULE = (
-    "Proportionate, not exhaustive. This brief, its templates and the "
+    "Proportionate, not exhaustive. Every missing class (every class of the "
+    "checklist you write, when the slot has none) gets at least one record "
+    "and at most budget.records_per_class; nothing else gets one. Read at "
+    "most budget.page_reads_max pages visually across all sources (find "
+    "them with datasheet_extract or the document's own contents page, never "
+    "by walking a long standard) and finish within budget.minutes. This "
+    "brief (its `classes`, `levels`, templates and schemas) and the "
     "messages of `research.py validate` are your whole interface: do not "
-    "read pcb-flow's source (scripts/, scripts/lib/) to learn the rules, "
-    "and do not probe allowlist hosts beyond one curl to a host you plan "
-    "to fetch from. Write at most budget.records_max records (the classes "
-    "THIS design's operating point needs, not every class the topology "
-    "has), read at most budget.page_reads_max pages visually across all "
-    "sources (find them first with datasheet_extract or the document's "
-    "own contents page, never by walking a long standard), and finish "
-    "within budget.minutes. Past any of these, stop: validate what you "
-    "have and list the rest in OPEN.")
+    "read pcb-flow's source (scripts/, scripts/lib/) to learn the rules. "
+    "Curl only for one --max-time 20 reachability check of a host you plan "
+    "to fetch from. Out of pages or minutes with a class still empty: "
+    "validate what you have and name that class in OPEN.")
 
 def record_template(task: dict) -> dict:
     """The schema-v2 skeleton a researcher fills for THIS task: origin bound
