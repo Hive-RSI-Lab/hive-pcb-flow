@@ -638,13 +638,13 @@ def parse_dru_rules(text: str) -> list[dict]:
     here takes a NetName as net-wide, which would hold a net 8 mm from its
     own domain. routelib.dru_barriers reads those.
 
-    One value KiCad rejects (0.5MM, 20mils, a bare 0.2 on a length) drops
-    the whole file in KiCad, and DRC then holds none of its rules: this
+    One value or condition KiCad rejects (0.5MM, 20mils, a bare 0.2 on a
+    length, matches in a condition) drops the whole file in KiCad, and DRC then holds none of its rules: this
     returns [] for such a file, as DRC reads it, and says why on stderr;
     kc.run_drc fails the board on it (#1273). A floor's min that KiCad reads
     but this does not evaluate (0.1mm + 0.05mm, an angle) gives no row and
     a stderr line, so a reader can tell the floor is unknown, not absent."""
-    errs = routelib.dru_unit_errors(text)
+    errs = routelib.dru_parse_errors(text)
     if errs:
         more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
         _dru_warn("KiCad ignores every rule in this .kicad_dru, so none is "

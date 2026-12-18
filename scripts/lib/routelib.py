@@ -879,6 +879,103 @@ def dru_dead_conditions(dru_text: str) -> list[str]:
                        f"{ctype} on one item with no B")
     return out
 
+# A rule's condition goes through KiCad 10's expression evaluator as well,
+# and a word or symbol it does not know there drops the WHOLE file, as a bad
+# value does (#1308). Measured on 10.0.6 (tests/fixtures/dru_values/
+# kicad10_cond_probe.json): outside a '...' string a condition may hold
+# A.<name>, B.<name>, L, a number with or without a unit after it, and
+# == != < > <= >= && || ! + - * / ( ) , . and blanks. matches, and, or, not,
+# true, ~=, a bare property name, a lower-case a., C., a single = & or |, a
+# tab, an unbalanced (, and $ [ ] % ; : ^ each void the file. A misspelled
+# property or function name after the dot voids it too; that needs KiCad's
+# name list and is not judged here.
+_DRU_COND_WORDS = frozenset(("A", "B", "L"))
+_DRU_COND_PAIRS = ("==", "!=", "<=", ">=", "&&", "||")
+_DRU_COND_SINGLES = frozenset("()+-*/!<>,.")
+_DRU_COND_LEX = re.compile(
+    r"'[^']*'?|[A-Za-z_][A-Za-z0-9_]*|[0-9]+(?:[.,][0-9]*)?|[ \r\n]+|.")
+
+
+def _dru_cond_error(cond: str) -> str | None:
+    """Why KiCad 10's evaluator cannot read one rule condition (the text of
+    (condition "..."), unquoted), or None for one this does not judge."""
+    prev = ""       # the last token that is not a blank
+    toks = [m.group() for m in _DRU_COND_LEX.finditer(cond)]
+    depth = 0
+    for tok in toks:
+        depth += {"(": 1, ")": -1}.get(tok, 0)
+        if depth < 0:
+            return "closes a ( it never opened"
+    if depth:
+        return f"leaves {depth} ( open"
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        i += 1
+        if tok.startswith("'") or tok.strip(" \r\n") == "":
+            prev = tok if tok.startswith("'") else prev
+            continue
+        if tok[0].isalpha() or tok[0] == "_":
+            if prev != "." and tok not in _DRU_COND_WORDS \
+                    and not prev[:1].isdigit():
+                return (f"has the word {tok!r} outside quotes, which KiCad's "
+                        "condition language does not know (it takes A.<name>,"
+                        " B.<name>, L, numbers, '...' strings and == != < > "
+                        "<= >= && || !)")
+        elif tok[0].isdigit():
+            pass
+        elif tok + (toks[i] if i < len(toks) else "") in _DRU_COND_PAIRS:
+            tok += toks[i]
+            i += 1
+        elif tok in "=&|":
+            return (f"has a single {tok!r} outside quotes; KiCad reads only "
+                    f"{tok * 2!r}" + (" or !=, <=, >=" if tok == "=" else ""))
+        elif tok not in _DRU_COND_SINGLES:
+            shown = {"\t": "a tab"}.get(tok, repr(tok))
+            return f"has {shown} outside quotes, which KiCad cannot read there"
+        prev = tok
+    return None
+
+
+def dru_condition_errors(dru_text: str) -> list[str]:
+    """Each rule condition in a .kicad_dru that KiCad 10 cannot read, as
+    'rule "NAME": (condition "...") why': a word it does not know outside
+    quotes (matches, and, not, a bare property), a single = & or |, or a
+    symbol it has no use for. One is enough for KiCad to drop the whole
+    file, as dru_unit_errors' values are, and kicad-cli says nothing
+    (#1308). A condition written as more than one bare word, (condition
+    A.NetName == 'X') with no quotes, does it too. [] for a file whose
+    conditions it reads, as far as this looks."""
+    out = []
+    for form in dru_forms(dru_text):
+        tree = dru_tree(form)
+        if len(tree) < 2 or tree[0] != "rule":
+            continue
+        name = tree[1] if isinstance(tree[1], str) else ""
+        for node in tree[2:]:
+            if not (isinstance(node, list) and node
+                    and node[0] == "condition"):
+                continue
+            if len(node) > 2 and all(isinstance(x, str) for x in node[1:]):
+                bare = node.raw.strip()[len("condition"):].strip()
+                out.append(f'rule "{name}": (condition {bare}) has blanks '
+                           "but no quotes, and KiCad reads it as more than "
+                           "one argument")
+                continue
+            cond = node[1] if len(node) > 1 and isinstance(node[1], str) else ""
+            why = _dru_cond_error(cond)
+            if why:
+                out.append(f'rule "{name}": (condition "{cond}") {why}')
+    return out
+
+
+def dru_parse_errors(dru_text: str) -> list[str]:
+    """Everything in a .kicad_dru that this reader knows makes KiCad 10 drop
+    the whole file: dru_unit_errors' values, then dru_condition_errors'
+    conditions (#1273, #1308). [] when it finds none."""
+    return dru_unit_errors(dru_text) + dru_condition_errors(dru_text)
+
+
 def dru_barriers(dru_text: str) -> list[dict]:
     """rules_gen's aiee_iso_<barrier>_* rules as [{a: [globs], b: [globs],
     clearance_mm}], one per pair of domains, at the larger of its outer and
