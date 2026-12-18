@@ -4454,13 +4454,19 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
         for n in v:
             fan[n] = fan.get(n, 0) + 1
     names = {k: {n for n in v if fan[n] < GATHER_FAN} for k, v in names.items()}
+    # the window holds on the biggest circuit, not a note: rf-de-20m's hk
+    # note, 28 lines in one group, outweighed the buck and took the window,
+    # the sheet stayed on A1 and the buck's FB tie grew too long to wire
+    parts = [c for spans, c in groups
+             if any(text.startswith("(symbol", a) for a, _b in spans)]
+    anchor = max(parts, key=len) if parts else None
     was = None
     # a group's ink here is an estimate of what the fit measures: plan in a
     # window cut in by a few cells, and wider cuts when the fit says no
     # tied groups whole first; if that leaves no room, each on its own
     for cut, ties in ((2, names), (2, None), (4, names), (4, None),
                       (8, names), (8, None)):
-        best = _repack_plan(groups, w, h, cut, pad, ties)
+        best = _repack_plan(groups, w, h, cut, pad, ties, anchor)
         if best is None:
             continue
         new = text
@@ -5703,12 +5709,14 @@ def _split_far(placed, near=None) -> float:
     return far
 
 
-def _repack_plan(groups, w, h, cut, pad, names=None):
+def _repack_plan(groups, w, h, cut, pad, names=None, anchor=None):
     """Where each group that hangs past a w x h paper's drawing area goes:
     [(form spans, (dx, dy) in cells)], or None. Plans are ranked by how far
     tied units sit from their partners and the gaps inside them (whole or
     split, _split_far), then by the least total move. NAMES (id of a group's
-    spans -> its label names) keeps tied groups together (_repack_units)."""
+    spans -> its label names) keeps tied groups together (_repack_units).
+    ANCHOR: the cells the window holds where they are (default the biggest
+    group's)."""
     import schlib
     best = None
     for area in (schlib._usable(w, h), schlib._beside(w, h)):
@@ -5717,7 +5725,7 @@ def _repack_plan(groups, w, h, cut, pad, names=None):
         if tw <= 0 or th <= 0:
             continue
         # the window holds the biggest group where it is, at one corner or other
-        big = max(groups, key=lambda g: len(g[1]))[1]
+        big = anchor or max(groups, key=lambda g: len(g[1]))[1]
         x0, y0 = min(c[0] for c in big), min(c[1] for c in big)
         x1, y1 = max(c[0] for c in big), max(c[1] for c in big)
         for ox, oy in ((x0, y0), (x1 - tw, y0), (x0, y1 - th), (x1 - tw, y1 - th)):
