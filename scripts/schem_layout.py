@@ -1006,6 +1006,7 @@ class Strip:
         self.items: list = []   # ("series"|"up"|"down", sym, inner pin, next net)
         self.up = 3.81
         self.down = 3.81
+        self.cut = None         # the many-way net the strip stops at, named past its end
 
 
 def _fan_out(sheet: Sheet, net: Net) -> int:
@@ -1054,6 +1055,8 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
                 # (the line still ends here when it stops: the next part on
                 # this net is a branch of its own, not a link past the stop)
                 nxt = other if _fan_out(sheet, other) < STRIP_FAN else None
+                if nxt is None:
+                    strip.cut = other
             else:
                 # a second branch off this net gets its own line below
                 b = Strip()
@@ -1081,6 +1084,7 @@ def _lay_strip(block: Block, strip: Strip, x0: float, y: float, side: int,
             block.place(s, at)
             x = round(x + side * sp, 4)
             block.grow((min(x0, x), y - 3.81, max(x0, x), y + 3.81))
+            end = x
             x = round(x + side * (PART_GAP + pad), 4)
         else:
             want = (0, 1) if kind == "up" else (0, -1)  # the signal pin's way out
@@ -1095,6 +1099,13 @@ def _lay_strip(block: Block, strip: Strip, x0: float, y: float, side: int,
                 block.grow((ep[0] - 2.54, min(ep[1], ep[1] + reach), ep[0] + 2.54,
                             max(ep[1], ep[1] + reach)))
             x = round(x + side * _shunt_pitch(s), 4)
+    if strip.cut is not None and strip.items and strip.items[-1][0] == "series":
+        # the net the strip stops at is named past its last part: keep that
+        # room in the block, or the next block packs against the pin
+        # (pcb-0005-a's HYS_LED name once ran into R409's line)
+        far = round(end + side * (len(strip.cut.name()) * TEXT_W + 2 * STUB), 4)
+        block.grow((min(end, far), y - 3.81, max(end, far), y + 3.81))
+        x = far if side * (far - x) > 0 else x
     return x
 
 

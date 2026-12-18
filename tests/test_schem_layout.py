@@ -2470,7 +2470,7 @@ def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, 
     monkeypatch.setattr(sl, "_passives_on",
                         lambda n, used: [(s, p) for s, p in n.pins if s.ref not in used])
     monkeypatch.setattr(sl, "_other", other)
-    monkeypatch.setattr(sl, "Strip", lambda: NS(items=[], up=0.0, down=0.0))
+    monkeypatch.setattr(sl, "Strip", lambda: NS(items=[], up=0.0, down=0.0, cut=None))
     assert sl._fan_out(None, wide) == (sl.STRIP_FAN if spread else 2)
     strips = sl._build_strips(None, a, set())
     reached = {s.ref for st in strips for _, s, _, _ in st.items}
@@ -2480,3 +2480,5 @@ def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, 
     # (network-switch once ran C415's line on into the next part on its net)
     lines = [{s.ref for _, s, _, _ in st.items} for st in strips]
     assert not any({"R1", "R3"} <= line for line in lines)
+    # a strip that stops at the wide net keeps it to name past its end
+    assert any(st.cut is wide for st in strips) is not follows
