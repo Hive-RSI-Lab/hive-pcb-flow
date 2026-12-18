@@ -1028,7 +1028,7 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
     cur = net
     seen = {net.id}
     while cur is not None:
-        nxt = None
+        nxt, onward = None, False
         for s, p in _passives_on(cur, used):
             o, other = _other(sheet, s, p)
             if other is None or other.rail:
@@ -1043,13 +1043,16 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
         for s, p in _passives_on(cur, used):
             o, other = _other(sheet, s, p)
             used.add(s.key())
-            if other is not None and other.id not in seen and nxt is None:
+            if other is not None and other.id not in seen and not onward:
+                onward = True
                 seen.add(other.id)
                 strip.items.append(("series", s, p, other))
                 # a net whose parts lead many ways is a supply in all but name:
                 # the strip stops at it and it is labelled there (pd-trigger's
                 # VIND once pulled its whole fan into Q1's block). A bank of
                 # parts in parallel leads only two ways and is still followed.
+                # (the line still ends here when it stops: the next part on
+                # this net is a branch of its own, not a link past the stop)
                 nxt = other if _fan_out(sheet, other) < STRIP_FAN else None
             else:
                 # a second branch off this net gets its own line below

@@ -2476,3 +2476,7 @@ def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, 
     reached = {s.ref for st in strips for _, s, _, _ in st.items}
     assert ("R2" in reached) is follows
     assert {"R1", "R3", "R4"} <= reached
+    # R3 shares A with R1: a branch of its own even when R1's line stops
+    # (network-switch once ran C415's line on into the next part on its net)
+    lines = [{s.ref for _, s, _, _ in st.items} for st in strips]
+    assert not any({"R1", "R3"} <= line for line in lines)
