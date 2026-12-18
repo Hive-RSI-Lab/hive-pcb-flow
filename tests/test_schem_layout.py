@@ -2443,29 +2443,36 @@ def test_a_dual_transistor_with_its_pins_on_top_and_bottom_is_turned_to_face_sid
     assert sl._side_turn(sheet, part("U1")) == 0.0   # only a transistor is turned
 
 
-def test_a_strip_stops_at_a_net_many_parts_share(monkeypatch):
-    # pd-trigger's VIND, on eight pins: a strip that reached it once ran on
-    # through every part on it and pulled that whole fan into Q1's block
+@pytest.mark.parametrize("spread, follows", [(True, False), (False, True)])
+def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, follows):
+    # pd-trigger's VIND: its eight parts each lead somewhere else, and a strip
+    # that reached it once ran on through all of them into Q1's block. A tank's
+    # bank of parallel caps is as wide but leads only two ways: it is followed.
     from types import SimpleNamespace as NS
 
-    def net(i, n):
-        return NS(id=i, rail=False, ground=False, pins=[None] * n)
-    a, wide, far, small, beyond = net("A", 2), net("W", sl.STRIP_FAN), net("F", 2), \
-        net("S", 2), net("B", 2)
-    links = {"R1": (a, wide), "R2": (wide, far), "R3": (a, small), "R4": (small, beyond)}
+    def net(i):
+        return NS(id=i, rail=False, ground=False, pins=[])
+    nets = {k: net(k) for k in ["A", "W", "F", "S", "B", "G1", "G2", "G3", "G4"]}
+    a, wide, far = nets["A"], nets["W"], nets["F"]
+    links = {"R1": (a, wide), "R2": (wide, far), "R3": (a, nets["S"]),
+             "R4": (nets["S"], nets["B"])}
+    for k in range(1, sl.STRIP_FAN - 1):
+        links[f"R{4 + k}"] = (wide, nets[f"G{k}"] if spread else far)
     parts = {r: NS(ref=r, key=lambda r=r: r) for r in links}
-    on = {k: [] for k in "AWFSB"}
     for ref, (x, y) in links.items():
-        on[x.id].append(parts[ref])
-        on[y.id].append(parts[ref])
+        x.pins.append((parts[ref], x))
+        y.pins.append((parts[ref], y))
 
     def other(sheet, s, p):
         x, y = links[s.ref]
         return None, (y if p is x else x)
+    monkeypatch.setattr(sl, "passive_like", lambda s: True)
     monkeypatch.setattr(sl, "_passives_on",
-                        lambda n, used: [(s, n) for s in on[n.id] if s.ref not in used])
+                        lambda n, used: [(s, p) for s, p in n.pins if s.ref not in used])
     monkeypatch.setattr(sl, "_other", other)
     monkeypatch.setattr(sl, "Strip", lambda: NS(items=[], up=0.0, down=0.0))
+    assert sl._fan_out(None, wide) == (sl.STRIP_FAN if spread else 2)
     strips = sl._build_strips(None, a, set())
     reached = {s.ref for st in strips for _, s, _, _ in st.items}
-    assert reached == {"R1", "R3", "R4"}   # R2 hangs off the wide net: not taken
+    assert ("R2" in reached) is follows
+    assert {"R1", "R3", "R4"} <= reached

@@ -69,7 +69,7 @@ G = 1.27                 # the schematic grid, mm
 STUB = 2.54              # pin stub
 PART_GAP = 5.08          # between neighbours on a strip
 ROW_GAP = 2.54           # between strips
-STRIP_FAN = 6            # a strip ends at a net on this many pins
+STRIP_FAN = 6            # a strip ends at a net whose parts lead this many ways
 BLOCK_GAP = 15.24        # between blocks
 PAIR_GAP = 12.7          # between the halves of a transistor pair, plus the names that face
 LABEL_ARROW = 3.81       # a global label's arrow and the stub before it, past its text
@@ -1008,6 +1008,19 @@ class Strip:
         self.down = 3.81
 
 
+def _fan_out(sheet: Sheet, net: Net) -> int:
+    """How many different ways a net's parts lead: each two-pin part to the
+    net (or rail) at its other end, each bigger part to itself."""
+    ways = set()
+    for s, p in net.pins:
+        if passive_like(s):
+            _, other = _other(sheet, s, p)
+            ways.add("rail" if other is None or other.rail else other.id)
+        else:
+            ways.add(("part", s.key()))
+    return len(ways)
+
+
 def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
     """Everything reachable from a signal net through two-pin parts."""
     strip = Strip()
@@ -1033,17 +1046,18 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
             if other is not None and other.id not in seen and nxt is None:
                 seen.add(other.id)
                 strip.items.append(("series", s, p, other))
-                # a net many parts share is a supply in all but name: the strip
-                # stops at it and it is labelled there (pd-trigger's VIND, on
-                # eight pins, once pulled its whole fan into Q1's block)
-                nxt = other if len(other.pins) < STRIP_FAN else None
+                # a net whose parts lead many ways is a supply in all but name:
+                # the strip stops at it and it is labelled there (pd-trigger's
+                # VIND once pulled its whole fan into Q1's block). A bank of
+                # parts in parallel leads only two ways and is still followed.
+                nxt = other if _fan_out(sheet, other) < STRIP_FAN else None
             else:
                 # a second branch off this net gets its own line below
                 b = Strip()
                 b.items.append(("series", s, p, other))
                 if other is not None and other.id not in seen:
                     seen.add(other.id)
-                    if len(other.pins) < STRIP_FAN:
+                    if _fan_out(sheet, other) < STRIP_FAN:
                         extra.extend(_build_strips(sheet, other, used))
                 extra.append(b)
         cur = nxt
