@@ -61,7 +61,8 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
 - **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where
   independent; the root-sheet agent stitches, runs ERC and `netlist_audit`). Gates `erc`, `sim_due` (after
-  the P2 join and any CHANGED sheet). Then `schematic-reviewer` (fresh): errors -> fix loop, warnings ->
+  the P2 join and any CHANGED sheet). Then `review_pack.py` (about 1 s) and, in the same message,
+  `schematic-reviewer` (fresh; it reads `reports/review-pack/INDEX.md`): errors -> fix loop, warnings ->
   waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or a re-review). Each warning on
   `sim-analyst`'s GATE line is fixed, or waived with a reason AND its bench bound + requirement aligned: no
   open sim warning reaches P5. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
