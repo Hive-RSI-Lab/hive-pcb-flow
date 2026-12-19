@@ -255,6 +255,10 @@ PIPELINE_KINDS = [
     "dfm_silk_width", "dfm_silk_over_pad", "dfm_mask_dam",
     "dfm_missing_layer", "dfm_no_drill", "dfm_bom_incomplete", "cpl_polarity",
     "pad_net_mismatch",
+    # check_current layout checks (#1586)
+    "relief_on_power_pad", "etch_derated_track", "pour_neck_pad",
+    "stale_override", "entry_wire_undersized", "switch_node_spur",
+    "switch_node_proximity", "regulator_gnd_single_via",
 ]
 
 

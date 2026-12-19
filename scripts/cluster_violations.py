@@ -64,6 +64,13 @@ FIXER_HINTS = {
     # the etch tolerance of its requirement (copper, like creepage)
     "hv_net_unruled": "review", "creepage_return_negative": "review",
     "hv_margin_thin": "placement",
+    # #1586 (check_current layout checks): copper the router or the pour
+    # owns, a test point placement moves, a stale constraints override, and
+    # an entry pad or connector to choose
+    "relief_on_power_pad": "plane", "etch_derated_track": "router",
+    "pour_neck_pad": "router", "stale_override": "review",
+    "entry_wire_undersized": "parts", "switch_node_spur": "placement",
+    "switch_node_proximity": "router", "regulator_gnd_single_via": "router",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
