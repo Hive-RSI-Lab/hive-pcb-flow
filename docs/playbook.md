@@ -505,6 +505,16 @@ already yours. Either way, every spawn's brief contains exactly:
 5. Log it: `state.py spawn --role .. --model .. --phase ..`.
 Reviewers (`schematic-reviewer`, `verify-reviewer`) get FRESH context -
 never reuse a generator/router conversation for its own review.
+Before the fresh `schematic-reviewer`, run `scripts/review_pack.py <board
+dir>` (about 1 s, in the foreground) and spawn the reviewer as soon as it
+exits, never in the same message (two calls in one message run at once,
+and the reviewer would start before INDEX.md exists): the pack renders the
+schematic PDF and its pages, writes the netlist, netlist_audit and
+check_calcs reports, a netlist table, the datasheet text and the
+failure-mode ids, and lists them in `reports/review-pack/INDEX.md`. The
+reviewer reads the pack and does not re-run it (D6o: on usbc_ldo the
+reviewer was the longest serial step of P4, 3 to 10 min, most of it spent
+finding and re-running these inputs).
 
 Wall time (D6): never block on one agent while another chain could move.
 While any background work is open (P2 research tasks, P3-exit researchers),
