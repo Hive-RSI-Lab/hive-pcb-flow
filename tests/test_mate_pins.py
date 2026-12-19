@@ -36,8 +36,9 @@ HDR2 = "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
 JST2 = "Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical"
 
 
-def _fp(ref, fpid, x, y, nets, layer="F.Cu", pitch=2.54):
-    """A 1xN row along +x from (x, y); nets[i] is pin i+1's net."""
+def _fp(ref, fpid, x, y, nets, layer="F.Cu", pitch=2.54, extra=""):
+    """A 1xN row along +x from (x, y); nets[i] is pin i+1's net; extra is
+    raw footprint items (silk)."""
     pads = "".join(
         f'    (pad "{i + 1}" thru_hole circle (at {pitch * i} 0) (size 1.7 1.7)'
         f' (drill 1) (layers "*.Cu" "*.Mask")'
@@ -49,7 +50,7 @@ def _fp(ref, fpid, x, y, nets, layer="F.Cu", pitch=2.54):
             f'    (attr through_hole)\n'
             f'    (fp_rect (start -1.5 -1.5) (end {pitch * len(nets) + 1} 1.5)'
             f' (stroke (width 0.05)) (fill no) (layer "{crt}"))\n'
-            f'{pads}  )\n')
+            f'{extra}{pads}  )\n')
 
 
 def _board(path: Path, body: str) -> Path:
@@ -66,14 +67,28 @@ def _board(path: Path, body: str) -> Path:
     return path
 
 
-def _run(pcb: Path, pairs=None, tmp=None) -> list[dict]:
+# the single-row plug warnings (#1590) fire on nearly every bare header; the
+# cases for the other rules leave them out unless they ask (plug=True)
+PLUG = {"mate_shift_hazard", "mate_reverse_hazard"}
+
+
+def _not_plug(vs: list[dict]) -> list[dict]:
+    return [v for v in vs if v.get("kind") not in PLUG]
+
+
+def _run(pcb: Path, pairs=None, tmp=None, plug=False, notes=None
+         ) -> list[dict]:
     argv = ["--pcb", str(pcb)]
-    if pairs is not None:
+    if pairs is not None or notes is not None:
         cons = (tmp or pcb.parent) / "constraints.json"
-        cons.write_text(json.dumps({"mating_pairs": pairs}), encoding="utf-8")
+        body = {"mating_pairs": pairs or []}
+        if notes is not None:
+            body["plug_notes"] = notes
+        cons.write_text(json.dumps(body), encoding="utf-8")
         argv += ["--constraints", str(cons)]
     payload, _ = check_mate_pins.run(argv)
-    return payload["violations"]
+    vs = payload["violations"]
+    return vs if plug else _not_plug(vs)
 
 
 def _pair(tmp_path, main_nets, mate_nets, mate_fp=SKT4, mate_layer="B.Cu",
@@ -217,7 +232,10 @@ def test_golden_boards_are_clean(board):
     payload, _ = check_mate_pins.run(
         ["--pcb", str(d / f"{board}.kicad_pcb"),
          "--constraints", str(d / "constraints.json")])
-    assert payload["violations"] == []
+    # their bare SWD and power headers are the plug hazards #1590 names
+    assert _not_plug(payload["violations"]) == []
+    assert all(v["severity"] == "warning"
+               for v in payload["violations"])
 
 
 FRAGMENT = yaml.safe_load(
@@ -239,7 +257,8 @@ def test_planted_fault_is_caught_where_it_is(name):
             and exp["ref"] in v["refs"] and v["severity"] == "error"
             and v["pos"] == exp["pos"]]
     assert len(hits) == 1, payload["violations"]
-    assert {v["kind"] for v in payload["violations"]} == {exp["kind"]}
+    assert {v["kind"] for v in _not_plug(payload["violations"])} == \
+        {exp["kind"]}
 
 
 def test_mech05_daughter_wired_straight_is_clean(tmp_path):
@@ -483,3 +502,166 @@ def test_row_geometry():
         {"rows": 2, "row_pitch": 5.08, "pitch": 2.54}
     F.pads = [P(0, 0), P(1, 1), P(2, 3)]
     assert check_mate_pins.row_geometry(F) is None
+
+
+# ------------------------------------------- #1590 pin-1 marks, plug hazards
+
+def _corner(x, y, layer="F.SilkS"):
+    """KiCad's PinHeader pin-1 mark: a free L whose corner is (x, y)."""
+    return "".join(
+        f'    (fp_line (start {x} {y}) (end {ex} {ey}) (stroke (width 0.12))'
+        f' (layer "{layer}"))\n' for ex, ey in ((x + 1.27, y), (x, y + 1.27)))
+
+
+def _dot(x, y, layer="F.SilkS"):
+    return (f'    (fp_circle (center {x} {y}) (end {x + 0.2} {y})'
+            f' (stroke (width 0.12)) (fill yes) (layer "{layer}"))\n')
+
+
+def _marked_pair(tmp_path, main_mark, mate_mark, mount="stack"):
+    main = _board(tmp_path / "main.kicad_pcb",
+                  _fp("J2", HDR4, 10, 10, NETS, extra=main_mark))
+    _board(tmp_path / "mate" / "d.kicad_pcb",
+           _fp("J1", SKT4, 10, 10, NETS, layer="B.Cu",
+               extra=mate_mark.replace("F.SilkS", "B.SilkS")))
+    cons = tmp_path / "constraints.json"
+    cons.write_text(json.dumps({"mating_pairs": [
+        {"ref": "J2", "mate_ref": "J1", "mate_pcb": "mate/d.kicad_pcb",
+         "mount": mount}]}), encoding="utf-8")
+    payload, _ = check_mate_pins.run(["--pcb", str(main), "--constraints",
+                                      str(cons)])
+    return payload
+
+
+def test_pin1_mark_at_the_wrong_end_is_an_error(tmp_path):
+    # J2's corner sits by pad 4 (x = 7.62); J1's by its pad 1
+    payload = _marked_pair(tmp_path, _corner(7.62 + 1.33, -1.33),
+                           _corner(-1.33, -1.33))
+    vs = payload["violations"]
+    assert [(v["kind"], v["severity"], v["pin"], v["mate_pin"],
+             v["mate_pos1"]) for v in vs] == [
+        ("mate_pin1_mark_mismatch", "error", "4", "4", "1")]
+    assert vs[0]["pos"] == [17.62, 10.0]
+    assert payload["pairs"][0]["pin1"]["mate_pos1_from"] == "mark"
+
+
+def test_pin1_marks_that_agree_or_are_absent_pass(tmp_path):
+    ok = _marked_pair(tmp_path / "a", _corner(-1.33, -1.33), _dot(-2, 0))
+    assert ok["violations"] == []
+    assert ok["pairs"][0]["pin1"] == {"mark_pad": "1", "meets": "1",
+                                      "mate_pos1": "1",
+                                      "mate_pos1_from": "mark"}
+    # no mark on the mate: its pad 1 is position 1
+    assert _marked_pair(tmp_path / "b", _dot(-2, 0), "")["pairs"][0][
+        "pin1"]["mate_pos1_from"] == "pad 1"
+    # no mark on this board: not judged
+    none = _marked_pair(tmp_path / "c", "", _dot(-2, 0))
+    assert none["violations"] == [] and "pin1" not in none["pairs"][0]
+    # a mark half way between two pads says nothing
+    assert "pin1" not in _marked_pair(tmp_path / "d", _dot(1.27, 0),
+                                      "")["pairs"][0]
+
+
+def test_silk_marks_and_mark_pad():
+    import sexpdata
+    fp = sexpdata.loads(_fp("J9", HDR4, 0, 0, NETS, extra=(
+        _corner(-1.33, -1.33) + _dot(9, 0)
+        # a closed outline is not a mark: its corners touch 2 lines each
+        # but their far ends are shared
+        + "".join(f'    (fp_line (start {a}) (end {b}) (stroke (width 0.1))'
+                  f' (layer "F.SilkS"))\n' for a, b in (
+                      ("20 0", "21 0"), ("21 0", "21 1"), ("21 1", "20 1"),
+                      ("20 1", "20 0"))))))
+    assert check_mate_pins._silk_marks(fp) == [(9.0, 0.0), (-1.33, -1.33)]
+
+    class P:
+        def __init__(s, n, x):
+            s.number, s.local = n, (x, 0.0)
+
+    class F:
+        pads = [P(str(i + 1), 2.54 * i) for i in range(4)]
+    assert check_mate_pins.mark_pad(F, [(-1.33, -1.33)]) == "1"
+    assert check_mate_pins.mark_pad(F, [(9, 0)]) == "4"
+    assert check_mate_pins.mark_pad(F, [(-1.33, -1.33), (9, 0)]) is None
+    assert check_mate_pins.mark_pad(F, []) is None
+
+
+def test_plug_one_pin_over_or_turned_round(tmp_path):
+    pcb = _board(tmp_path / "b.kicad_pcb",
+                 _fp("J1", HDR4, 5, 5, NETS)
+                 + _fp("J4", SKT4, 5, 15, ["/A", "+5V", "/B", "/C"]))
+    vs = _run(pcb, plug=True)
+    assert [(v["kind"], v["connector"], v["pairs"], v["severity"])
+            for v in vs] == [
+        ("mate_shift_hazard", "J1", [["1", "2"], ["3", "4"]], "warning"),
+        ("mate_reverse_hazard", "J1", [["1", "4"]], "warning")]
+    assert "rail shorted to ground" in vs[1]["msg"]
+    assert "driven output shorted to ground" in vs[0]["msg"]
+    payload, _ = check_mate_pins.run(["--pcb", str(pcb)])
+    assert {f["ref"] for f in payload["plug_hazards"]} == {"J1", "J4"}
+
+
+def test_plug_hazards_that_are_not(tmp_path):
+    cases = {
+        # a keyed family plugs one way only
+        "keyed": _fp("J1", JST2, 5, 5, ["+5V", "GND"]),
+        # not a connector ref
+        "not a connector": _fp("TP1", HDR2, 5, 5, ["+5V", "GND"]),
+        # rails apart, signals between
+        "spaced": _fp("J1", HDR4, 5, 5, ["+5V", "/A", "/B", "/C"]),
+        # a declared stack pair is judged pin by pin
+    }
+    for name, body in cases.items():
+        pcb = _board(tmp_path / name / "b.kicad_pcb", body)
+        assert _run(pcb, plug=True) == [], name
+    main = _board(tmp_path / "p" / "main.kicad_pcb",
+                  _fp("J2", HDR4, 10, 10, NETS))
+    _board(tmp_path / "p" / "mate" / "d.kicad_pcb",
+           _fp("J1", SKT4, 10, 10, NETS, layer="B.Cu"))
+    assert _run(main, [{"ref": "J2", "mate_ref": "J1",
+                        "mate_pcb": "mate/d.kicad_pcb"}], plug=True) == []
+
+
+def test_plug_notes_quiet_the_way_they_state(tmp_path):
+    pcb = _board(tmp_path / "b.kicad_pcb", _fp("J1", HDR4, 5, 5, NETS))
+    vs = _run(pcb, plug=True, notes=[
+        {"ref": "J1", "reverse": "the probe's 3V3 has a polyfuse; no harm"}])
+    assert [v["kind"] for v in vs] == ["mate_shift_hazard"]
+    with pytest.raises(checklib.CheckError, match="plug_notes"):
+        _run(pcb, notes=[{"ref": "J1", "shift": 3}])
+
+
+TB2 = "TerminalBlock_Phoenix:TerminalBlock_Phoenix_PT-1,5-2-5.0-H_1x02_P5.00mm"
+
+
+def _text(s, x, y):
+    return (f'  (gr_text "{s}" (at {x} {y}) (layer "F.SilkS")'
+            ' (effects (font (size 1 1))))\n')
+
+
+def test_screw_terminals_with_different_rails_want_a_label(tmp_path):
+    body = (_fp("J1", TB2, 5, 5, ["+12V", "GND"], pitch=5)
+            + _fp("J2", TB2, 5, 20, ["+5V", "GND"], pitch=5))
+    vs = _run(_board(tmp_path / "a" / "b.kicad_pcb", body), plug=True)
+    assert [(v["kind"], v["severity"], v["connector"], v["twins"],
+             v["rails"]) for v in vs] == [
+        ("terminal_rail_unlabelled", "warning", "J1", ["J2"], ["+12V"]),
+        ("terminal_rail_unlabelled", "warning", "J2", ["J1"], ["+5V"])]
+    # "12V IN" by J1 labels it; "5V" by J2 labels that one
+    labelled = body + _text("12V IN", 7.5, 2.5) + _text("5V", 7.5, 22.5)
+    assert _run(_board(tmp_path / "b" / "b.kicad_pcb", labelled),
+                plug=True) == []
+    # a label too far away does not count
+    far = body + _text("12V IN", 7.5, -5) + _text("5V", 7.5, 22.5)
+    assert [v["connector"] for v in _run(
+        _board(tmp_path / "c" / "b.kicad_pcb", far), plug=True)] == ["J1"]
+
+
+def test_screw_terminal_family_names():
+    table = check_mate_pins.load_table()
+    for fpid in (TB2, "x:CONN-TH_2P-P5.00_KF301-5.0-2P",
+                 "x:CONN-TH_3P-P5.08_WJ500V-5.08-3P",
+                 "x:CONN-TH_2P-P5.00_DG301-5.0-02P-12-00A(H)"):
+        fam = check_mate_pins.family(fpid, table)
+        assert fam and fam["name"] == "screw-terminal" and fam["wired"], fpid
+    assert check_mate_pins.family(HDR2, table)["name"] != "screw-terminal"

@@ -261,6 +261,9 @@ PIPELINE_KINDS = [
     "switch_node_proximity", "regulator_gnd_single_via",
     # check_esd (#1587)
     "magjack_led_unprotected",
+    # check_mate_pins (#1590)
+    "mate_pin1_mark_mismatch", "mate_shift_hazard", "mate_reverse_hazard",
+    "terminal_rail_unlabelled",
 ]
 
 

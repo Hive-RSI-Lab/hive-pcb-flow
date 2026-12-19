@@ -866,6 +866,14 @@ Consumers per key (script -> phase):
                               "pitch_mm": 0.5}},
                    {"ref": "Z1", "mate_standard": "zx-spectrum-edge"}],
 
+  // check_mate_pins (MECH-06, #1590): a single-row unkeyed connector whose
+  // plug can go on one pin over (shift) or turned round (reverse) and so land
+  // a rail on ground or on a driven output warns, mate_shift_hazard /
+  // mate_reverse_hazard. A note here says why that way is safe (a polarized
+  // housing, a series diode) and quiets that way only. ref is required.
+  "plug_notes": [{"ref": "J1", "shift": "polarized KK housing",
+                  "reverse": "series Schottky on +5V"}],
+
   // route_teardrops adds them, dfm_check judges them. required: true |
   // false | null (null: true on a board with a FLEX_* area); a missing
   // teardrop is then an error (dfm_teardrop_missing). enabled: off unless

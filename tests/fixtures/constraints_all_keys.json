@@ -155,6 +155,9 @@
                "pitch_mm": 0.5}},
     {"ref": "Z1", "mate_standard": "zx-spectrum-edge"}
   ],
+  "plug_notes": [
+    {"ref": "J1", "shift": "polarized housing", "reverse": "series diode"}
+  ],
   "placement": {
     "fixed": ["J1"],
     "backside_decoupling": true,
