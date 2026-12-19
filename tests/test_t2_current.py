@@ -3665,3 +3665,213 @@ def test_pour_neck_position_at_a_cut_off_via(tmp_path_factory):
     width, pos = check_current.pour_neck(bg, "PWR", "F.Cu", plane, 1.0)
     assert width < 0.35
     assert pos[0] > 9.0, pos
+
+
+# ---- layout checks (#1586) --------------------------------------------------
+
+def _fp(ref: str, x: float, y: float, pads: str, lib: str = "t:P") -> str:
+    return (f'  (footprint "{lib}" (at {x} {y}) (layer "F.Cu")\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n{pads})\n')
+
+
+def _spad(num, x, y, net, size="2 2", extra="", func=""):
+    pf = f' (pinfunction "{func}")' if func else ""
+    return (f'    (pad "{num}" smd rect (at {x} {y}) (size {size}) '
+            f'(layers "F.Cu") (net "{net}"){pf}{extra})\n')
+
+
+def _seg(x0, y0, x1, y1, net, w=0.3, layer="F.Cu"):
+    return (f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) '
+            f'(layer "{layer}") (net "{net}"))\n')
+
+
+def _fill(net, pts, layer="F.Cu"):
+    xy = " ".join(f"(xy {x} {y})" for x, y in pts)
+    return (f'  (zone (net "{net}") (layer "{layer}")\n'
+            f'    (polygon (pts {xy}))\n'
+            f'    (filled_polygon (layer "{layer}") (pts {xy})))\n')
+
+
+def _new_kinds(payload, kind):
+    return [v for v in payload["violations"] if v["kind"] == kind]
+
+
+# L1 pad 1 (9..11 x 4..6) reaches the VIN pour only through one 0.2 mm spoke
+# across a 0.5 mm relief gap.
+_RELIEF = (_fill("VIN", [(0, 0), (8.5, 0), (8.5, 4.9), (9.2, 4.9), (9.2, 5.1),
+                         (8.5, 5.1), (8.5, 10), (0, 10)])
+           + _via(2, 3, "VIN") + _via(2, 7, "VIN")
+           + "{l1}")
+
+
+@pytest.mark.parametrize("solid", [False, True])
+def test_relief_spokes_on_a_power_pad(tmp_path_factory, solid):
+    extra = " (zone_connect 2)" if solid else ""
+    l1 = _fp("L1", 0, 0, _spad(1, 10, 5, "VIN", extra=extra)
+             + _spad(2, 14, 5, "/SW"))
+    bg = _board(tmp_path_factory, f"relief{solid}", _RELIEF.format(l1=l1))
+    payload = _run_cli(bg, [{"net": "VIN", "current_a": 5.0, "source": "L1"}])
+    found = _new_kinds(payload, "relief_on_power_pad")
+    if solid:
+        assert found == []
+    else:
+        assert len(found) == 1 and found[0]["pads"] == ["L1.1"]
+        assert found[0]["spoke_mm"] == pytest.approx(0.2, abs=0.02)
+        assert found[0]["required_mm"] > found[0]["spoke_mm"]
+
+
+def _etch_board(tmp_path_factory, name, width):
+    body = (_fp("J1", 0, 0, _spad(1, 2, 5, "+5V"))
+            + _fp("U1", 0, 0, _spad(1, 18, 5, "+5V"))
+            + _seg(2, 5, 18, 5, "+5V", w=width))
+    return _board(tmp_path_factory, name, body)
+
+
+def test_etch_tolerance_flags_a_track_at_the_ipc_floor(tmp_path_factory):
+    bg = _etch_board(tmp_path_factory, "etchfloor", 0.5)   # 1 A needs 0.5
+    power = [{"net": "+5V", "current_a": 1.0, "source": "J1"}]
+    found = _new_kinds(_run_cli(bg, power), "etch_derated_track")
+    assert len(found) == 1
+    assert found[0]["etched_mm"] == pytest.approx(0.45)
+    assert found[0]["etch_tolerance_mm"] == 0.05
+    cons = bg.path.parent / "cons.json"
+    off = check_current.run(["--pcb", str(bg.path), "--constraints", str(cons),
+                             "--etch-tolerance", "0"])[0]
+    assert _new_kinds(off, "etch_derated_track") == []
+
+
+def test_etch_tolerance_passes_a_track_with_margin(tmp_path_factory):
+    bg = _etch_board(tmp_path_factory, "etchwide", 0.6)
+    power = [{"net": "+5V", "current_a": 1.0, "source": "J1"}]
+    assert _new_kinds(_run_cli(bg, power), "etch_derated_track") == []
+
+
+def _neck_pour(half):
+    """Vias in a wide pour at x<8; a strip 2*half wide runs to L1's pad."""
+    return _fill("VIN", [(0, 0), (8, 0), (8, 5 - half), (10, 5 - half),
+                         (10, 4), (12, 4), (12, 6), (10, 6), (10, 5 + half),
+                         (8, 5 + half), (8, 10), (0, 10)])
+
+
+@pytest.mark.parametrize("half,fires", [(0.15, True), (0.75, False)])
+def test_pour_necks_on_the_way_to_a_carrying_pad(tmp_path_factory, half, fires):
+    body = (_neck_pour(half) + _via(2, 3, "VIN") + _via(2, 7, "VIN")
+            + _fp("L1", 0, 0, _spad(1, 11, 5, "VIN", extra=" (zone_connect 2)")
+                  + _spad(2, 15, 5, "/SW")))
+    bg = _board(tmp_path_factory, f"neckpad{fires}", body)
+    payload = _run_cli(bg, [{"net": "VIN", "current_a": 2.0, "source": "L1",
+                             "via_amps": 5}])
+    assert not _new_kinds(payload, "pour_neckdown")    # via to via is wide
+    found = _new_kinds(payload, "pour_neck_pad")
+    assert bool(found) is fires
+    if fires:
+        assert "L1.1" in found[0]["pads"]
+
+
+@pytest.mark.parametrize("near,fires", [([16, 9], True), ([10, 5], False)])
+def test_override_disc_with_no_copper_is_stale(tmp_path_factory, near, fires):
+    bg = _etch_board(tmp_path_factory, f"stale{fires}", 0.8)
+    power = [{"net": "+5V", "current_a": 1.0, "source": "J1",
+              "overrides": [{"near": near, "radius_mm": 0.5,
+                             "current_a": 0.5}]}]
+    found = _new_kinds(_run_cli(bg, power), "stale_override")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["near"] == near
+
+
+def _tht(num, x, y, net, drill):
+    return (f'    (pad "{num}" thru_hole circle (at {x} {y}) '
+            f'(size {drill + 0.8} {drill + 0.8}) (drill {drill}) '
+            f'(layers "*.Cu") (net "{net}"))\n')
+
+
+@pytest.mark.parametrize("connector", [False, True])
+def test_wire_entry_pad_too_small_for_the_rail(tmp_path_factory, connector):
+    body = (_fp("TP1", 0, 0, _tht(1, 3, 5, "VBAT", 0.8))
+            + _fp("U1", 0, 0, _spad(1, 15, 5, "VBAT"))
+            + _seg(3, 5, 15, 5, "VBAT", w=6.0))
+    if connector:
+        body += _fp("J1", 0, 0, _tht(1, 3, 8, "VBAT", 1.2))
+    bg = _board(tmp_path_factory, f"wire{connector}", body)
+    found = _new_kinds(_run_cli(bg, [{"net": "VBAT", "current_a": 10.0}]),
+                       "entry_wire_undersized")
+    if connector:
+        assert found == []
+    else:
+        # a 0.8 mm hole takes 22 AWG (0.645 mm + 0.15): 7 A in chassis wiring
+        assert len(found) == 1 and found[0]["severity"] == "error"
+        assert found[0]["wire_a"] == 7.0
+        assert found[0]["entry_pads"][0]["awg"] == 22
+
+
+def _sw_buck(extra: str) -> str:
+    """U1's SW pin to L1 along y=5; extra copper on /SW or a feedback net."""
+    return (_fp("U1", 0, 0, _spad(1, 10, 5, "/SW", size="1 1", func="SW")
+                + _spad(2, 10, 2, "/FB", size="1 1", func="FB"))
+            + _fp("L1", 0, 0, _spad(1, 16, 5, "/SW") + _spad(2, 19, 5, "+5V"))
+            + _seg(10, 5, 16, 5, "/SW", w=1.0) + extra)
+
+
+@pytest.mark.parametrize("on_node,fires", [(False, True), (True, False)])
+def test_test_point_spur_on_a_switch_node(tmp_path_factory, on_node, fires):
+    if on_node:      # the test point sits on the node track itself
+        tp = _fp("TP1", 0, 0, _spad(1, 13, 5, "/SW", size="1 1"))
+    else:            # 3 mm of track off the middle of the node track
+        tp = (_fp("TP1", 0, 0, _spad(1, 13, 8, "/SW", size="1 1"))
+              + _seg(13, 5, 13, 8, "/SW"))
+    bg = _board(tmp_path_factory, f"spur{on_node}", _sw_buck(tp))
+    found = _new_kinds(_run_cli(bg, [{"net": "+5V", "current_a": 1.0,
+                                      "source": "L1"}]), "switch_node_spur")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["refs"] == ["TP1"]
+        assert found[0]["spur_mm"] == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("y,fires", [(6.0, True), (8.5, False)])
+def test_feedback_track_beside_a_switch_node(tmp_path_factory, y, fires):
+    # the /FB track runs from U1's FB pin out to R1 past the node track
+    fb = (_seg(10, 2, 8, 2, "/FB", w=0.2) + _seg(8, 2, 8, y, "/FB", w=0.2)
+          + _seg(8, y, 15, y, "/FB", w=0.2)
+          + _fp("R1", 0, 0, _spad(1, 15.5, y, "/FB", size="0.6 0.6")))
+    bg = _board(tmp_path_factory, f"prox{fires}", _sw_buck(fb))
+    found = _new_kinds(_run_cli(bg, [{"net": "+5V", "current_a": 1.0,
+                                      "source": "L1"}]),
+                       "switch_node_proximity")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["victim"] == "/FB" and found[0]["net"] == "/SW"
+        assert found[0]["gap_mm"] < 2.0
+
+
+def test_load_switch_output_named_sw_is_not_a_switch_node(tmp_path_factory):
+    """+48V_SW behind an eFuse: no inductor on it, so no proximity check."""
+    body = (_fp("U1", 0, 0, _spad(1, 10, 5, "+48V_SW", size="1 1", func="OUT")
+                + _spad(2, 10, 2, "/FB", size="1 1", func="FB"))
+            + _seg(10, 5, 16, 5, "+48V_SW", w=1.0)
+            + _seg(10, 2, 8, 2, "/FB", w=0.2) + _seg(8, 2, 8, 6, "/FB", w=0.2)
+            + _seg(8, 6, 15, 6, "/FB", w=0.2))
+    bg = _board(tmp_path_factory, "loadsw", body)
+    payload = _run_cli(bg, [{"net": "+48V_SW", "current_a": 1.0,
+                             "source": "U1"}])
+    assert _new_kinds(payload, "switch_node_proximity") == []
+
+
+@pytest.mark.parametrize("vias,fires", [(1, True), (2, False)])
+def test_regulator_ground_through_one_via(tmp_path_factory, vias, fires):
+    gnd = (_seg(10, 8, 12, 8, "GND", w=0.5) + _via(12, 8, "GND")
+           + (_seg(10, 8, 10, 9.5, "GND", w=0.5) + _via(10, 9.5, "GND")
+              if vias == 2 else "")
+           + _fill("GND", [(0, 0), (20, 0), (20, 10), (0, 10)], "B.Cu"))
+    body = (_fp("U1", 0, 0, _spad(1, 10, 5, "/SW", size="1 1", func="SW")
+                + _spad(2, 10, 8, "GND", size="1 1", func="GND"))
+            + _fp("L1", 0, 0, _spad(1, 16, 5, "/SW") + _spad(2, 19, 5, "+5V"))
+            + _seg(10, 5, 16, 5, "/SW", w=1.0) + gnd)
+    bg = _board(tmp_path_factory, f"gndvia{vias}", body)
+    found = _new_kinds(_run_cli(bg, [{"net": "+5V", "current_a": 1.0,
+                                      "source": "L1"}]),
+                       "regulator_gnd_single_via")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["regulator"] == "U1" and found[0]["pads"] == ["U1.2"]
