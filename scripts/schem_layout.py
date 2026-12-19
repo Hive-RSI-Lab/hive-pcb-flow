@@ -98,7 +98,7 @@ REAL_HIT = 1.0           # what text costs for lying on a thing, not just near i
 INK_CLEAR = 0.21         # mm two names' boxes keep apart for their ink to: 0.075 over
                          # a name's box each side, 0.135 for one with an underscore
 NOTES_IN_FIELD_BOX = False  # a note written in a symbol is text to clear, not part body
-SHUNT_TEXT = 5.17        # a shunt's text offset, the next body's half width, a margin
+SHUNT_TEXT = 4.87        # a shunt's text offset 2.54, the next body's half width 2.03, TEXT_PAD
 
 _GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
 _RAIL = re.compile(r"^(\+|-)?\d+V\d*|^\+|^V(CC|DD|BUS|IN|BAT|SYS|REF|OUT|S)\b"
@@ -1113,8 +1113,11 @@ def _lay_strip(block: Block, strip: Strip, x0: float, y: float, side: int,
 
 
 def _shunt_pitch(s: Sym) -> float:
-    """From a hanging part to the next one, with this one's text between."""
-    return max(snap_up(max(text_w(s.ref), text_w(s.value)) + SHUNT_TEXT), 7.62)
+    """From a hanging part to the next one, with this one's text between, by
+    the text's drawn width: by text_w's guess pcb-0007-a's R201, its value
+    "100R 2010 1% 750mW" 22.2 mm drawn against 20.1 guessed, hung 25.4 mm
+    from R202 and its value ran 0.6 mm onto R202's body."""
+    return max(snap_up(max(ink_w(s.ref), ink_w(s.value)) + SHUNT_TEXT), 7.62)
 
 
 def _local_pin(s: Sym, pin: Pin, at) -> tuple:

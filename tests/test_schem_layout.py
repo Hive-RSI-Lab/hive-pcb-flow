@@ -1720,6 +1720,17 @@ def test_a_field_is_centred_by_its_drawn_width():
     assert abs((x + sl.ink_w(v) / 2) - sl.text_box(v, (100.0, 50.0), "right")[2]) < 1e-3
 
 
+def test_a_hanging_parts_pitch_leaves_its_drawn_text():
+    """The next hanging part sits past this one's text as drawn: by the 1.1 mm
+    a letter guess pcb-0007-a's R201 hung 25.4 mm from R202 and its value,
+    2.1 mm wider drawn than guessed, ran onto R202's body."""
+    from types import SimpleNamespace
+    v = "100R 2010 1% 750mW"
+    pitch = sl._shunt_pitch(SimpleNamespace(ref="R201", value=v))
+    assert pitch - sl.SHUNT_TEXT >= sl.ink_w(v)
+    assert sl.snap_up(sl.text_w(v) + sl.SHUNT_TEXT) < pitch    # the old pitch was short
+
+
 def test_a_multi_unit_symbol_keeps_each_units_notes():
     import sexpdata
     lib = sl.sr.parse_lib_symbols(sexpdata.loads("""(kicad_sch (lib_symbols
