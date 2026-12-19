@@ -59,6 +59,11 @@ FIXER_HINTS = {
     # a voltage_pairs entry below its own nets' declared voltage: the fix is
     # the constraints entry (raise it or give a why), not the copper
     "creepage_pair_understated": "review",
+    # #1585: no DRU rule holds an HV net (rules_gen's job, an input), a net
+    # declared negative that is a return (constraints), and a gap inside
+    # the etch tolerance of its requirement (copper, like creepage)
+    "hv_net_unruled": "review", "creepage_return_negative": "review",
+    "hv_margin_thin": "placement",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
