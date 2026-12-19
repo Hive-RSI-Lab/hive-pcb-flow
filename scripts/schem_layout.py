@@ -1257,6 +1257,22 @@ def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
         edge = box0[0] if sgn < 0 else box0[2]
         x0 = snap(edge + sgn * (label_room + 5.08 + 1.27 * 2 * len(rows)), 2.54)
         lines = [(p, s) for p, _n, ss in rows for s in ss]
+        kind = _stair_kind(rows)
+        if kind:
+            # one pull-up (or pull-down) per pin: each on its own pin's row,
+            # stepped out from the part, the one nearest its rail closest in,
+            # so no row runs under another's part. Stacked as rows of their
+            # own, pd-trigger's three DIP-switch pull-ups stood 80 mm tall
+            # beside a 10 mm switch, each joined to its pin by a long jog
+            x = x0
+            for p, s in (lines if kind == "up" else lines[::-1]):
+                # on the pin's own row, not snapped: a switch's pins sit
+                # off the grid's half and a snapped row is a jog per pin
+                row = round(part.pin_page(p, at)[1], 4)
+                far = _lay_strip(block, s, x, row, sgn, sheet)
+                block.grow((min(x, far), row - s.up, max(x, far), row + s.down))
+                x = far
+            continue
         total = sum(s.up + s.down + ROW_GAP for _p, s in lines)
         first_pin_y = part.pin_page(lines[0][0], at)[1]
         last_pin_y = part.pin_page(lines[-1][0], at)[1]
@@ -1293,6 +1309,20 @@ def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
             x = snap(_lay_bank(block, [(s, t, b) for s, t, b, *_ in items], rail, gnd,
                                x, ytop), 2.54)
     return block
+
+
+def _stair_kind(rows: list) -> str | None:
+    """"up" or "down" when every pin on a side has one strip of one shunt,
+    all to a supply or all to ground, and there are at least two: the side
+    is a column of pull-ups (or pull-downs) to step out, not to stack."""
+    kinds = set()
+    for _p, _n, ss in rows:
+        if len(ss) != 1 or len(ss[0].items) != 1 or ss[0].cut is not None:
+            return None
+        kinds.add(ss[0].items[0][0])
+    if len(rows) < 2 or len(kinds) != 1 or kinds == {"series"}:
+        return None
+    return kinds.pop()
 
 
 def _layout_links(sheet: Sheet, used: set) -> Block | None:
@@ -4723,8 +4753,12 @@ def _gather_plan(groups, pad: int = 2, anchors=()):
             else:
                 if i == biggest or len(a["cells"]) > total * GATHER_LONE:
                     continue
+                # a group tied by rail names alone (pd-trigger's C5 on VDD)
+                # goes to the biggest group on the rail, where the part it
+                # serves is, not to a lone flag that shares the name
+                only_rail = not names(a) - rail
                 shared = [(len(names(a) & names(cl[j]) - rail), len(names(a) & names(cl[j])),
-                           -len(cl[j]["cells"]), j)
+                           len(cl[j]["cells"]) if only_rail else -len(cl[j]["cells"]), j)
                           for j in cl if j != i and names(a) & names(cl[j])]
                 if not shared:
                     continue
@@ -4779,8 +4813,11 @@ def _gather_plan(groups, pad: int = 2, anchors=()):
                 shift[k] = (shift[k][0] + d[0], shift[k][1] + d[1])
             b["keys"] += a["keys"]
             b["cells"] |= {(x + d[0], y + d[1]) for x, y in a["cells"]}
-            b["labels"] = [(n, c) for n, c in b["labels"] if n not in names(a)] + \
-                [(n, (x + d[0], y + d[1])) for n, (x, y) in a["labels"] if n not in names(b)]
+            # a name both share is tied now and drops, but a rail's stays:
+            # it ties the joined group to the rest (C5 to CH224K's VDD)
+            b["labels"] = [(n, c) for n, c in b["labels"] if n not in names(a) or n in rail] + \
+                [(n, (x + d[0], y + d[1])) for n, (x, y) in a["labels"]
+                 if n not in names(b) or n in rail]
             del cl[i]
             moved = True
             break
@@ -4971,6 +5008,7 @@ def _lift_feet(path: Path, top: Path, before) -> int:
 PULL_FAR = 8        # cells a two-pin part's lone wire runs before it is pulled in
 PULL_PARTS = 4      # parts a pulled tail holds at most
 PULL_ROOM = 10      # cells round the partner pin a tail may land in
+PULL_WIDEN = 2      # times wider the ring looked in when that holds no clear spot
 PULL_SPOTS = 40     # clear spots routed per tail, nearest first
 PULL_TRIES = 3      # of those, the cheapest runs checked (a lint run each)
 PULL_STEPS = 12     # tails pulled on one sheet at most
@@ -5233,6 +5271,46 @@ def _pull_cands(path: Path, tried: set) -> list:
     return out
 
 
+def _pull_clear(mine, other, box, cand) -> list:
+    """The clear spots (cost, shift) for a tail whose ink cells are MINE,
+    by its partner pin, nearest first, PULL_SPOTS at most: the shifted ink
+    misses OTHER and stays in BOX. With no clear spot round a crowded pin
+    (pd-trigger's U1 VDD, between SW1, J1 and the VDD flag) the ring looked
+    in grows PULL_WIDEN times."""
+    bx0, by0, bx1, by1 = box
+    tc, qc = cand["tc"], cand["qc"]
+    to, qo = cand["tout"], cand["qout"]
+    clear = []
+    for room in (PULL_ROOM, PULL_ROOM * PULL_WIDEN):
+        if clear:
+            break
+        spots = []
+        for x in range(qc[0] - room, qc[0] + room + 1):
+            for y in range(qc[1] - room, qc[1] + room + 1):
+                d = (x - tc[0], y - tc[1])
+                if d == (0, 0):
+                    continue
+                far = abs(x - qc[0]) + abs(y - qc[1])
+                if far >= cand["gain"]:
+                    continue
+                cost = far
+                # the tail sits out from the partner pin, its own pin facing it
+                if (x - qc[0]) * qo[0] + (y - qc[1]) * qo[1] <= 0:
+                    cost += 6
+                if (qc[0] - x) * to[0] + (qc[1] - y) * to[1] <= 0:
+                    cost += 6
+                spots.append((cost, d))
+        spots.sort()
+        for cost, d in spots:
+            sh = [(c[0] + d[0], c[1] + d[1]) for c in mine]
+            if any(c in other or not (bx0 <= c[0] <= bx1 and by0 <= c[1] <= by1) for c in sh):
+                continue
+            clear.append((cost, d))
+            if len(clear) >= PULL_SPOTS:
+                break
+    return clear
+
+
 def _pull_texts(path: Path, cand: dict) -> list[str]:
     """The sheet's text with CAND's tail moved to a clear spot by its
     partner pin and wired to it, its old tie gone: the cheapest few runs
@@ -5280,32 +5358,7 @@ def _pull_texts(path: Path, cand: dict) -> list[str]:
     bx1, by1 = max(c[0] for c in allc), max(c[1] for c in allc)
     mine = set().union(*(ink_of[k] for k in move))
     tc, qc = cand["tc"], cand["qc"]
-    to, qo = cand["tout"], cand["qout"]
-    spots = []
-    for x in range(qc[0] - PULL_ROOM, qc[0] + PULL_ROOM + 1):
-        for y in range(qc[1] - PULL_ROOM, qc[1] + PULL_ROOM + 1):
-            d = (x - tc[0], y - tc[1])
-            if d == (0, 0):
-                continue
-            far = abs(x - qc[0]) + abs(y - qc[1])
-            if far >= cand["gain"]:
-                continue
-            cost = far
-            # the tail sits out from the partner pin, its own pin facing it
-            if (x - qc[0]) * qo[0] + (y - qc[1]) * qo[1] <= 0:
-                cost += 6
-            if (qc[0] - x) * to[0] + (qc[1] - y) * to[1] <= 0:
-                cost += 6
-            spots.append((cost, d))
-    spots.sort()
-    clear = []
-    for cost, d in spots:
-        sh = [(c[0] + d[0], c[1] + d[1]) for c in mine]
-        if any(c in other or not (bx0 <= c[0] <= bx1 and by0 <= c[1] <= by1) for c in sh):
-            continue
-        clear.append((cost, d))
-        if len(clear) >= PULL_SPOTS:
-            break
+    clear = _pull_clear(mine, other, (bx0, by0, bx1, by1), cand)
     runs = []
     for _cost, d in clear:
         def mv(p, k):

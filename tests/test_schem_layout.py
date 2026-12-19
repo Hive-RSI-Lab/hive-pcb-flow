@@ -2523,3 +2523,71 @@ def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, 
     assert not any({"R1", "R3"} <= line for line in lines)
     # a strip that stops at the wide net keeps it to name past its end
     assert any(st.cut is wide for st in strips) is not follows
+
+
+def test_a_rail_only_group_gathers_to_the_biggest_group_on_its_rail():
+    """pd-trigger: C5 is tied by VDD alone, and VDD sits on five groups (a
+    rail). It went to the smallest holder, a lone PWR_FLAG, and stayed at
+    the page's corner once CH224K joined its switch; it goes to the main
+    group, where CH224K's VDD is, and the joined group keeps the rail's
+    name so later ties still find it."""
+    big = {(i, j) for i in range(80) for j in range(40)}
+    ic = {(100 + i, 10 + j) for i in range(10) for j in range(10)}
+    flag = {(300, 300), (301, 300)}
+    r2 = {(250 + i, 200 + j) for i in range(3) for j in range(6)}
+    c5 = {(400 + i, 20 + j) for i in range(3) for j in range(6)}
+    groups = [("big", big, [("VDD", (79, 5)), ("CFG1", (79, 20))]),
+              ("ic", ic, [("VDD", (109, 12)), ("CFG1", (100, 20))]),
+              ("flag", flag, [("VDD", (300, 300))]),
+              ("r2", r2, [("VDD", (250, 200))]),
+              ("c5", c5, [("VDD", (401, 20))])]
+    plan = dict(sl._gather_plan(groups))
+    d = plan["c5"]
+    at = {(x + d[0], y + d[1]) for x, y in c5}
+    # by the main group (the IC joined it first), not by the flag or R2
+    near = min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at for q in big | {
+        (x + plan.get("ic", (0, 0))[0], y + plan.get("ic", (0, 0))[1]) for x, y in ic})
+    assert near < 20
+    assert min(abs(p[0] - 300) + abs(p[1] - 300) for p in at) > 100
+
+
+def test_a_side_of_one_pull_up_per_pin_is_a_staircase():
+    """pd-trigger: SW1's three CFG pins each have one 100k to VDD; they
+    stood 80 mm tall stacked one strip per row. _stair_kind names such a
+    side so each pull-up sits on its own pin's row, stepped out."""
+    def strip(kind, cut=None):
+        s = sl.Strip()
+        s.items = [(kind, None, "1", "VDD")]
+        s.cut = cut
+        return s
+    ups = [("1", None, [strip("up")]), ("2", None, [strip("up")]), ("3", None, [strip("up")])]
+    assert sl._stair_kind(ups) == "up"
+    assert sl._stair_kind([(p, n, [strip("down")]) for p, n, _s in ups]) == "down"
+    assert sl._stair_kind(ups[:1]) is None                       # one pin: no stairs
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("down")])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("series")])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("up", cut="X")])]) is None
+
+
+def test_a_tail_by_a_crowded_pin_looks_in_a_wider_ring():
+    """Fix Q: pd-trigger's C5 found no clear spot within PULL_ROOM of U1's
+    VDD pin (SW1, J1 and the VDD flag round it) and stayed at the far
+    corner; with none, the ring grows PULL_WIDEN times."""
+    cand = {"tc": (100, 0), "qc": (0, 0), "tout": (-1, 0), "qout": (1, 0), "gain": 200}
+    mine = {(100, 0), (101, 0)}
+    r = sl.PULL_ROOM
+    box = (-100, -100, 200, 100)
+    # everything within the first ring is taken
+    crowd = {(x, y) for x in range(-r - 2, r + 3) for y in range(-r - 2, r + 3)}
+    got = sl._pull_clear(mine, crowd, box, cand)
+    assert got, got
+    assert all(max(abs(d[0] + 100), abs(d[1])) > r for _c, d in got)
+    assert all(max(abs(d[0] + 100), abs(d[1])) <= r * sl.PULL_WIDEN for _c, d in got)
+    # a clear first ring is used as before: nothing past it
+    near = sl._pull_clear(mine, set(), box, cand)
+    assert near and all(max(abs(d[0] + 100), abs(d[1])) <= r for _c, d in near)
+    assert len(near) <= sl.PULL_SPOTS
+    # and with no room in either, none
+    full = {(x, y) for x in range(-100, 201) for y in range(-100, 101)}
+    assert sl._pull_clear(mine, full, box, cand) == []
