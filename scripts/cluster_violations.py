@@ -71,6 +71,9 @@ FIXER_HINTS = {
     "pour_neck_pad": "router", "stale_override": "review",
     "entry_wire_undersized": "parts", "switch_node_spur": "placement",
     "switch_node_proximity": "router", "regulator_gnd_single_via": "router",
+    # #1587 (check_esd): a magjack pin outside the transformer needs a clamp
+    # or a shunt C at the pin, a schematic addition
+    "magjack_led_unprotected": "schematic",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
