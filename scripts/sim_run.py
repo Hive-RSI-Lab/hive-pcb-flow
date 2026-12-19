@@ -135,6 +135,7 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
         raise checklib.CheckError(
             "no ngspice shared library found - install KiCad 10 with its "
             "simulator component or set HWDE_NGSPICE_DLL")
+    workers = sim_workers()  # a bad HWDE_SIM_WORKERS stops before any bench
     benches = discover(Path(input_path))
     vios: list[dict] = []
     facts: list[dict] = []
@@ -175,7 +176,7 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
         vios.extend(bvios)
         if tcfg is not None:
             tvios = run_tolerance(cir, bounds, tcfg, dll, timeout,
-                                  entry["elapsed_s"], entry)
+                                  entry["elapsed_s"], entry, workers)
             bvios = bvios + tvios
             vios.extend(tvios)
         entry["status"] = "violations" if bvios or pvios else "pass"
@@ -210,17 +211,72 @@ def sim_workers() -> int:
 
 
 def _chunks(circuits: list[str], workers: int) -> list[list[str]]:
-    """Even slices, one per worker, none over BATCH decks."""
-    if not circuits:
+    """Contiguous slices in deck order: one per worker (fewer when there are
+    fewer decks), more when a slice would pass BATCH decks; sizes differ by
+    at most one."""
+    n = len(circuits)
+    if not n:
         return []
-    size = min(BATCH, max(1, -(-len(circuits) // max(1, workers))))
-    return [circuits[i:i + size] for i in range(0, len(circuits), size)]
+    count = max(min(max(1, workers), n), -(-n // BATCH))
+    base, extra = divmod(n, count)
+    out, i = [], 0
+    for k in range(count):
+        size = base + (1 if k < extra else 0)
+        out.append(circuits[i:i + size])
+        i += size
+    return out
 
 
-def _run_chunk(chunk: list[str], dll: Path, timeout: float) -> dict:
+class _Slices:
+    """The live worker processes of one tolerance batch, so the first
+    failure (or the parent leaving) kills the rest at once."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.procs: set = set()
+        self.error: str | None = None
+
+    def add(self, proc) -> bool:
+        with self.lock:
+            if self.error is not None:
+                return False
+            self.procs.add(proc)
+            return True
+
+    def drop(self, proc) -> None:
+        with self.lock:
+            self.procs.discard(proc)
+
+    def fail(self, error: str) -> None:
+        with self.lock:
+            if self.error is None:
+                self.error = error
+            procs = list(self.procs)
+        for proc in procs:
+            _kill(proc)
+
+    def kill_all(self) -> None:
+        with self.lock:
+            procs = list(self.procs)
+        for proc in procs:
+            _kill(proc)
+
+
+def _kill(proc) -> None:
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run_chunk(chunk: list[str], dll: Path, timeout: float,
+               slices: _Slices | None = None) -> dict:
     """One killable worker over a slice of decks -> its result or
     {"error"}; never raises."""
     import tempfile
+    if slices is None:
+        slices = _Slices()
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                      encoding="utf-8") as fh:
         json.dump(chunk, fh)
@@ -228,19 +284,36 @@ def _run_chunk(chunk: list[str], dll: Path, timeout: float) -> dict:
     cmd = [sys.executable, str(Path(__file__).resolve()),
            "--exec-many", str(tmp), "--dll", str(dll)]
     try:
-        cp = subprocess.run(cmd, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace",
-                            timeout=timeout + WORKER_GRACE_S)
-    except subprocess.TimeoutExpired:
-        return {"error": f"tolerance batch timeout after {timeout:g} s "
-                         "(killed)"}
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True,
+                                    encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return {"error": f"tolerance worker did not start: {exc}"}
+        if not slices.add(proc):
+            _kill(proc)
+            proc.communicate()
+            return {"error": "cancelled"}
+        try:
+            out, err = proc.communicate(timeout=timeout + WORKER_GRACE_S)
+        except subprocess.TimeoutExpired:
+            _kill(proc)
+            proc.communicate()
+            return {"error": f"tolerance batch timeout after {timeout:g} s "
+                             "(killed)"}
+        finally:
+            slices.drop(proc)
     finally:
         tmp.unlink(missing_ok=True)
+    if slices.error is not None and proc.returncode != 0:
+        return {"error": "cancelled"}
     try:
-        res = json.loads(cp.stdout)
+        res = json.loads(out)
     except json.JSONDecodeError:
-        tail = (cp.stderr or cp.stdout or "").strip()[-400:]
-        return {"error": f"tolerance worker died (exit {cp.returncode}): "
+        res = None
+    if not isinstance(res, dict):
+        tail = (err or out or "").strip()[-400:]
+        return {"error": f"tolerance worker died (exit {proc.returncode}): "
                          f"{tail or 'no output'}"}
     if res.get("status") != "ok":
         return {"error": res.get("error", "tolerance worker failed")}
@@ -252,27 +325,47 @@ def _run_chunk(chunk: list[str], dll: Path, timeout: float) -> dict:
 
 def _run_batch(circuits: list[str], dll: Path, timeout: float,
                workers: int | None = None) -> dict:
-    """Variants split over parallel killable workers (sim_workers()), each
-    a slice of at most BATCH decks -> {"runs": [...]} in deck order, or
-    {"error"} naming the first slice that failed; never raises."""
+    """Variants split over at most `workers` parallel killable processes
+    (default sim_workers()), each a slice of at most BATCH decks ->
+    {"runs": [...]} in deck order, or {"error"} naming the first slice that
+    failed, which kills the others at once. An interrupt kills them too."""
     from concurrent.futures import ThreadPoolExecutor
-    chunks = _chunks(circuits, workers or sim_workers())
+    workers = workers or sim_workers()
+    chunks = _chunks(circuits, workers)
     if not chunks:
         return {"runs": [], "ngspice_version": None}
-    with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
-        results = list(pool.map(lambda c: _run_chunk(c, dll, timeout), chunks))
+    slices = _Slices()
+
+    def one(chunk):
+        if slices.error is not None:
+            return {"error": "cancelled"}
+        res = _run_chunk(chunk, dll, timeout, slices)
+        if "error" in res and res["error"] != "cancelled":
+            slices.fail(res["error"])
+        return res
+
+    pool = ThreadPoolExecutor(max_workers=min(workers, len(chunks)))
+    try:
+        results = list(pool.map(one, chunks))
+    except BaseException:
+        slices.fail("interrupted")
+        raise
+    finally:
+        slices.kill_all()  # none left after a clean run
+        pool.shutdown(wait=True, cancel_futures=True)
+    if slices.error is not None:
+        return {"error": slices.error}
     runs: list[dict] = []
     version = None
     for res in results:
-        if "error" in res:
-            return {"error": res["error"]}
         version = res.get("ngspice_version", version)
         runs.extend(res["runs"])
     return {"runs": runs, "ngspice_version": version}
 
 
 def run_tolerance(cir: Path, bounds: list[dict], cfg: dict, dll: Path,
-                  timeout: float, nominal_s: float, entry: dict) -> list[dict]:
+                  timeout: float, nominal_s: float, entry: dict,
+                  workers: int | None = None) -> list[dict]:
     """The sidecar's tolerance analysis of one bench (lib/simtol.py): every
     variant deck through ngspice in batch workers, the band (wca/corners)
     or the yield (mc) gated against the same bounds. Facts land in
@@ -292,7 +385,7 @@ def run_tolerance(cir: Path, bounds: list[dict], cfg: dict, dll: Path,
         # the bench's own timeout, plus its nominal run time for each deck
         budget = timeout + 3 * max(nominal_s, 0.05) * min(len(circuits),
                                                           BATCH)
-        res = _run_batch(circuits, dll, budget)
+        res = _run_batch(circuits, dll, budget, workers)
         if "error" in res:
             failure.setdefault("error", res["error"])
             return [{} for _ in points]
@@ -379,8 +472,26 @@ def run_fragment(net: Path, refs: list[str], nets: list[str]) -> dict:
 def exec_many(batch_json: Path, dll: Path) -> dict:
     """Internal worker: run a JSON list of prepared circuits in one engine."""
     circuits = json.loads(batch_json.read_text(encoding="utf-8"))
+    _exit_with_parent()
     simlib.setup_engine_env(dll)
     return simlib.run_circuits(circuits)
+
+
+def _exit_with_parent() -> None:
+    """A worker whose parent was killed (SIGTERM to a background run) stops
+    within a second instead of running out its budget unowned."""
+    import threading
+    parent = os.getppid()
+    if parent <= 1:
+        return
+
+    def watch():
+        while True:
+            time.sleep(1.0)
+            if os.getppid() != parent:
+                os._exit(3)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def exec_one(cir: Path, dll: Path) -> dict:

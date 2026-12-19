@@ -22,9 +22,10 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
   sim could settle is a finding or an OPEN line naming the sim, not a sim
   of your own.
 - `DELTA: <refs>` in your brief (a part a sim finding changed after the
-  full review): review only those refs, their nets and the parts on those
-  nets, against the fresh pack; the full review's findings stand. Same
-  output block, scoped to the delta.
+  full review returned): review only those refs, their nets and the parts
+  on those nets, against the fresh pack; the full review's findings stand
+  and the lead merges yours with them. Same output block, scoped to the
+  delta; a doubt about a part outside it is an OPEN line, not a finding.
 - Schematic PDF: `reports/schematic.pdf` (READ every page), its pages as
   PNG in `reports/review-pack/sch-<n>.png` (an overview; zoom in the PDF
   for pin text).

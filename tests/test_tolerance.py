@@ -225,7 +225,7 @@ def test_sidecar_object_form(tmp_path):
     assert simlib.load_sidecar(bp)[1] is None
 
 
-def _fake_batch(circuits, dll, timeout):
+def _fake_batch(circuits, dll, timeout, workers=None):
     """Evaluate rendered divider decks in closed form (no engine)."""
     runs = []
     for c in circuits:
@@ -409,9 +409,12 @@ def test_chunks_split_evenly_and_cap_at_batch():
     decks = [f"d{i}" for i in range(273)]
     parts = sim_run._chunks(decks, 8)
     assert len(parts) == 8 and sum(parts, []) == decks
-    assert max(map(len, parts)) - min(map(len, parts)) <= 34
+    assert max(map(len, parts)) - min(map(len, parts)) <= 1
     one = sim_run._chunks(decks, 1)
-    assert [len(p) for p in one] == [sim_run.BATCH, 273 - sim_run.BATCH]
+    assert sum(one, []) == decks and max(map(len, one)) <= sim_run.BATCH
+    assert [len(p) for p in sim_run._chunks(decks[:9], 8)] == [2] + [1] * 7
+    many = sim_run._chunks([str(i) for i in range(5000)], 8)
+    assert len(many) == 20 and max(map(len, many)) <= sim_run.BATCH
     assert sim_run._chunks([], 8) == []
     assert sim_run._chunks(["a", "b"], 8) == [["a"], ["b"]]
 
@@ -427,33 +430,78 @@ def test_sim_workers_env(monkeypatch):
     assert 1 <= sim_run.sim_workers() <= sim_run.WORKERS_MAX
 
 
-def test_run_batch_runs_slices_at_once_in_deck_order(monkeypatch):
+def _counting_chunk(barrier=None):
     import threading
     import time as _t
-    live, peak, lock = [0], [0], threading.Lock()
+    state = {"live": 0, "peak": 0}
+    lock = threading.Lock()
 
-    def fake_chunk(chunk, dll, timeout):
+    def fake_chunk(chunk, dll, timeout, slices=None):
         with lock:
-            live[0] += 1
-            peak[0] = max(peak[0], live[0])
-        _t.sleep(0.05)
+            state["live"] += 1
+            state["peak"] = max(state["peak"], state["live"])
+        if barrier is not None:
+            barrier.wait()
+        else:
+            _t.sleep(0.02)
         with lock:
-            live[0] -= 1
+            state["live"] -= 1
         return {"status": "ok", "ngspice_version": "45",
                 "runs": [{"measures": {"i": int(c)}} for c in chunk]}
+    return fake_chunk, state
 
-    monkeypatch.setattr(sim_run, "_run_chunk", fake_chunk)
+
+def test_run_batch_runs_slices_at_once_in_deck_order(monkeypatch):
+    import threading
+    fake, state = _counting_chunk(threading.Barrier(4, timeout=10))
+    monkeypatch.setattr(sim_run, "_run_chunk", fake)
     decks = [str(i) for i in range(40)]
     res = sim_run._run_batch(decks, Path("x"), 60, workers=4)
     assert [r["measures"]["i"] for r in res["runs"]] == list(range(40))
-    assert peak[0] == 4 and res["ngspice_version"] == "45"
+    assert state["peak"] == 4 and res["ngspice_version"] == "45"
 
-    def failing(chunk, dll, timeout):
+    def failing(chunk, dll, timeout, slices=None):
         return ({"error": "boom"} if chunk[0] == "20"
-                else fake_chunk(chunk, dll, timeout))
+                else _counting_chunk()[0](chunk, dll, timeout))
     monkeypatch.setattr(sim_run, "_run_chunk", failing)
     assert sim_run._run_batch(decks, Path("x"), 60, workers=4) == {
         "error": "boom"}
+
+
+def test_run_batch_never_passes_the_worker_cap(monkeypatch):
+    for workers, n in ((1, 600), (2, 1000), (3, 30)):
+        fake, state = _counting_chunk()
+        monkeypatch.setattr(sim_run, "_run_chunk", fake)
+        res = sim_run._run_batch([str(i) for i in range(n)], Path("x"), 60,
+                                 workers=workers)
+        assert len(res["runs"]) == n
+        assert state["peak"] <= workers
+
+
+def test_failed_slice_kills_the_others_at_once(monkeypatch):
+    """One worker dies; the others (each a 60 s sleeper) are killed at once
+    rather than run out their budgets."""
+    import subprocess as sp
+    import time as _t
+    real = sp.Popen
+    started = []
+
+    def popen(cmd, **kw):
+        chunk = json.loads(Path(cmd[cmd.index("--exec-many") + 1])
+                           .read_text(encoding="utf-8"))
+        code = ("print('not json')" if chunk[0] == "bad"
+                else "import time; time.sleep(60)")
+        proc = real([sys.executable, "-c", code], **kw)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(sim_run.subprocess, "Popen", popen)
+    decks = ["a", "b", "bad", "c"]
+    t0 = _t.monotonic()
+    res = sim_run._run_batch(decks, Path("x"), 60, workers=4)
+    assert _t.monotonic() - t0 < 20
+    assert "tolerance worker died" in res["error"]
+    assert len(started) == 4 and all(p.poll() is not None for p in started)
 
 
 def test_live_ngspice_parallel_equals_serial(ngspice_dll, tmp_path,
@@ -466,6 +514,9 @@ def test_live_ngspice_parallel_equals_serial(ngspice_dll, tmp_path,
     (tmp_path / "rc.bounds.json").write_text(json.dumps(
         {"bounds": [{"measure": "fc", "min": 100, "max": 1e5}],
          "tolerance": {"analysis": "corners"}}))
+    monkeypatch.setenv("HWDE_SIM_WORKERS", "x")
+    with pytest.raises(checklib.CheckError):  # before any bench runs
+        sim_run.run(cir)
     monkeypatch.setenv("HWDE_SIM_WORKERS", "1")
     one = sim_run.run(cir)["testbenches"][0]["tolerance"]
     monkeypatch.setenv("HWDE_SIM_WORKERS", "4")
