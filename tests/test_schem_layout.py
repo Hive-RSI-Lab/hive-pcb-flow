@@ -1731,6 +1731,21 @@ def test_a_hanging_parts_pitch_leaves_its_drawn_text():
     assert sl.snap_up(sl.text_w(v) + sl.SHUNT_TEXT) < pitch    # the old pitch was short
 
 
+def test_an_upright_parts_text_may_end_off_the_grid_clear_of_a_wire():
+    """pcb-0007-a's R201: its value, right-set at 2.54 left of the part, ended
+    on the grid line of the wire running down beside it; the spot half a step
+    further out clears that wire."""
+    r1 = _Flange(_flange_geo())
+    b = r1.body_box(notes=sl.NOTES_IN_FIELD_BOX)
+    cx = (b[0] + b[2]) / 2
+    wx = sl.snap(cx - 2.54)
+    wire = sl.Boxes()
+    wire.add((wx - 0.05, b[1] - 10, wx + 0.05, b[3] + 10))
+    spots = [p["Value"] for p in sl._part_field_places(r1) if p["Value"][2] == "right"]
+    assert any(wire.hits(sl.text_box(r1.value, s[:2], s[2])) for s in spots)
+    assert any(not wire.hits(sl.text_box(r1.value, s[:2], s[2])) for s in spots)
+
+
 def test_a_multi_unit_symbol_keeps_each_units_notes():
     import sexpdata
     lib = sl.sr.parse_lib_symbols(sexpdata.loads("""(kicad_sch (lib_symbols

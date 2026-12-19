@@ -98,6 +98,7 @@ REAL_HIT = 1.0           # what text costs for lying on a thing, not just near i
 INK_CLEAR = 0.21         # mm two names' boxes keep apart for their ink to: 0.075 over
                          # a name's box each side, 0.135 for one with an underscore
 NOTES_IN_FIELD_BOX = False  # a note written in a symbol is text to clear, not part body
+OFF_GRID = 0.635         # half a grid step: wires run on the grid, text ending on it touches them
 SHUNT_TEXT = 4.87        # a shunt's text offset 2.54, the next body's half width 2.03, TEXT_PAD
 
 _GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
@@ -2736,8 +2737,14 @@ def _part_field_places(s: Sym) -> list[dict]:
     if passive_like(s):
         if s.pin_out(s.visible_pins()[0])[0] == 0:
             rx, lx = snap(cx + 2.54), snap(cx - 2.54)
+            # half a step further out the text ends off the grid, clear of a
+            # wire on it: pcb-0007-a's R201, its value ending on the line of
+            # the wire beside it, had only spots that touched the wire or ran
+            # onto the connector
+            sides = ((rx, "left"), (lx, "right"),
+                     (round(rx + OFF_GRID, 4), "left"), (round(lx - OFF_GRID, 4), "right"))
             for dy in (0.0, -2.54, 2.54, -5.08, 5.08):
-                for x, j in ((rx, "left"), (lx, "right")):
+                for x, j in sides:
                     out.append({"Reference": (x, round(cy - 1.27 + dy, 4), j),
                                 "Value": (x, round(cy + 1.27 + dy, 4), j)})
         else:
