@@ -13,12 +13,14 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
   inputs are already built: read them, do not re-run them. Re-run a step
   only when INDEX.md lists it FAILED, or a file it read changed after the
   pack was built (the commands are at the end of INDEX.md). If INDEX.md is
-  missing, run `scripts/review_pack.py .` once yourself. No `--help`
+  missing, run `scripts/review_pack.py <board dir>` once yourself. No `--help`
   discovery and no `ls -R` tours: the paths you need are below and in
-  INDEX.md. No sims: `sim-analyst` owns them, and its reports are already in
-  `reports/`.
-- Schematic PDF: `reports/schematic.pdf`, its pages as PNG in
-  `reports/review-pack/sch-<n>.png`. READ every page.
+  INDEX.md. Do not re-run `sim-analyst`'s sims: their reports are already in
+  `reports/`. A doubt only a new sim could settle is a finding or an OPEN
+  line naming the sim, not a sim of your own.
+- Schematic PDF: `reports/schematic.pdf` (READ every page), its pages as
+  PNG in `reports/review-pack/sch-<n>.png` (an overview; zoom in the PDF
+  for pin text).
 - Netlist: `kicad/<top>.net`; `reports/review-pack/netlist.txt` lists each
   part with its pins and nets, then each net with its pins, one line each
   (no netlist parsing of your own).

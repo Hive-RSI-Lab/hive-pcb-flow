@@ -18,7 +18,7 @@ This script does that half before the spawn, with the steps in parallel,
 so the reviewer starts at the judgement:
 
   reports/schematic.pdf            kc.py sch-pdf (the reviewer READS it)
-  <out>/sch-<n>.png                its pages at 110 dpi (pdftoppm)
+  <out>/sch-<n>.png                its pages at 150 dpi (pdftoppm)
   kicad/<top>.net                  kc.py netlist (where every tool reads it)
   reports/netlist_audit.json       netlist_audit --constraints --decoupling
   reports/check_calcs.json         check_calcs --require-ledger
@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -71,6 +72,8 @@ FINDING_SHAPE = (
 
 # reports a P4 run may already hold; INDEX.md lists the ones present so the
 # reviewer opens them instead of searching for them
+DPI = 150
+
 KNOWN_REPORTS = ("gate-erc.json", "erc.json", "gate-sim_due.json",
                  "sim_blocks.json", "sim_board.json", "sim.json",
                  "observability.json", "erc-waivers.md")
@@ -78,7 +81,9 @@ KNOWN_REPORTS = ("gate-erc.json", "erc.json", "gate-sim_due.json",
 
 def find_schematic(target: Path) -> tuple[Path, Path]:
     """-> (board dir, top schematic). A board dir's top sheet is
-    kicad/<board name>.kicad_sch, else its only root-level sheet."""
+    kicad/<board name>.kicad_sch, else the sheet named after the one
+    .kicad_pro in kicad/ (a numbered or renamed board, a hierarchical one),
+    else its only sheet."""
     if target.suffix == ".kicad_sch":
         sch = target.resolve()
         ws = sch.parent.parent if sch.parent.name == "kicad" else sch.parent
@@ -88,6 +93,9 @@ def find_schematic(target: Path) -> tuple[Path, Path]:
     named = kdir / f"{ws.name}.kicad_sch"
     if named.is_file():
         return ws, named
+    pros = sorted(kdir.glob("*.kicad_pro"))
+    if len(pros) == 1 and pros[0].with_suffix(".kicad_sch").is_file():
+        return ws, pros[0].with_suffix(".kicad_sch")
     sheets = sorted(kdir.glob("*.kicad_sch"))
     if len(sheets) == 1:
         return ws, sheets[0]
@@ -167,14 +175,38 @@ def failure_modes_text() -> str:
     return "\n".join(lines) + "\n"
 
 
+def safe_out(out: Path) -> None:
+    """Refuse an --out the pack would wipe that is not a pack: only a missing
+    or empty dir, one named review-pack, or one holding an earlier pack's
+    INDEX.md is replaced (`--out reports` must not delete the gate reports)."""
+    if not out.exists():
+        return
+    if not out.is_dir():
+        raise checklib.CheckError(f"--out {out} is a file")
+    if out.name == "review-pack" or (out / "INDEX.md").is_file() \
+            or not any(out.iterdir()):
+        return
+    raise checklib.CheckError(
+        f"--out {out} holds files that are not a review pack; pick an empty or new dir")
+
+
 def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
     ws, sch = find_schematic(target)
     top = sch.stem
     reports = ws / "reports"
-    out = out_dir.resolve() if out_dir else reports / "review-pack"
+    final = out_dir.resolve() if out_dir else reports / "review-pack"
+    safe_out(final)
+    # build beside it and swap in at the end, so a reader never sees a half
+    # pack: INDEX.md is either the old pack's or the finished new one's
+    out = final.with_name(f".{final.name}.tmp{os.getpid()}")
     if out.exists():
         shutil.rmtree(out)
     (out / "ds").mkdir(parents=True)
+    reports.mkdir(exist_ok=True)
+    # a check that dies before writing must not leave last run's report to be
+    # read as this run's
+    for k in ("netlist_audit", "check_calcs"):
+        (reports / f"{k}.json").unlink(missing_ok=True)
     py = sys.executable
     kc = str(HERE / "kc.py")
     net = ws / "kicad" / f"{top}.net"
@@ -182,15 +214,14 @@ def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
     steps: dict[str, dict] = {}
     t0 = time.monotonic()
 
-    def pdf_and_pages() -> dict:
+    def pdf_and_pages() -> tuple[dict, dict | None]:
         r = run([py, kc, "sch-pdf", str(sch), "--out", str(pdf)], ws)
-        if r["rc"] == 0:
-            r2 = run(["pdftoppm", "-r", "110", "-png", str(pdf), str(out / "sch")], ws)
-            r["pages"] = len(list(out.glob("sch-*.png")))
-            if r2["rc"]:
-                r.update(rc=r2["rc"], cmd=r["cmd"] + " && " + r2["cmd"],
-                         stderr_tail=r2["stderr_tail"])
-        return r
+        if r["rc"]:
+            return r, None
+        r2 = run(["pdftoppm", "-r", str(DPI), "-png", str(pdf), str(out / "sch")], ws)
+        r2["cmd"] = r2["cmd"].replace(str(out), str(final))
+        r2["pages"] = len(list(out.glob("sch-*.png")))
+        return r, r2
 
     def write_step(fn, dest: Path) -> dict:
         t = time.monotonic()
@@ -204,7 +235,8 @@ def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
                     "stderr_tail": [f"{type(exc).__name__}: {exc}"]}
 
     def datasheets() -> dict:
-        res = {"cmd": "pdftotext -layout parts/datasheets/*.pdf", "rc": 0,
+        res = {"cmd": f"pdftotext -layout parts/datasheets/<f>.pdf {final}/ds/<f>.txt"
+                      " (one call per file)", "rc": 0,
                "s": 0.0, "stderr_tail": [], "files": 0}
         t = time.monotonic()
         for p in sorted((ws / "parts" / "datasheets").glob("*.pdf")):
@@ -241,13 +273,16 @@ def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
                        "check_calcs": ex.submit(run, calcs, ws),
                        "netlist_table": ex.submit(write_step, lambda: netlist_text(net),
                                                   out / "netlist.txt")}
-        steps["schematic_pdf"] = f_pdf.result()
+        steps["schematic_pdf"], pages = f_pdf.result()
+        if pages is not None:
+            steps["schematic_pages"] = pages
         steps["datasheet_text"] = f_ds.result()
         steps["failure_modes"] = f_fm.result()
         for k, f in waiting.items():
             steps[k] = f.result()
     for k in ("netlist_audit", "check_calcs"):
         # a check that ran and found violations exits 1: that is a result
+        # (the report was deleted before the run, so one here is this run's)
         if k in steps and steps[k]["rc"] == 1 and (reports / f"{k}.json").is_file():
             steps[k]["rc"] = 0
             steps[k]["stderr_tail"] = []
@@ -259,9 +294,12 @@ def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
     present = [n for n in KNOWN_REPORTS if (reports / n).is_file()]
     present += sorted(p.name for p in reports.glob("fp_verify_*.json"))
     (out / "INDEX.md").write_text(
-        index_md(ws, out, top, steps, failed, present), encoding="utf-8")
+        index_md(ws, final, top, steps, failed, present), encoding="utf-8")
+    if final.exists():
+        shutil.rmtree(final)
+    os.replace(out, final)
     payload = {"script": "review_pack", "status": "error" if failed else "pass",
-               "workspace": str(ws), "out": str(out), "failed": failed,
+               "workspace": str(ws), "out": str(final), "failed": failed,
                "seconds": round(time.monotonic() - t0, 1), "steps": steps}
     return payload
 
@@ -277,7 +315,8 @@ def index_md(ws: Path, out: Path, top: str, steps: dict, failed: list,
     rows = [
         ("schematic PDF (read every page)", "reports/schematic.pdf",
          "schematic_pdf"),
-        ("its pages as PNG, 110 dpi", f"{rel(out)}/sch-<n>.png", "schematic_pdf"),
+        (f"its pages as PNG, {DPI} dpi (an overview; zoom in the PDF)",
+         f"{rel(out)}/sch-<n>.png", "schematic_pages"),
         ("netlist", f"kicad/{top}.net", "netlist"),
         ("parts and nets, one line each", f"{rel(out)}/netlist.txt", "netlist_table"),
         ("netlist_audit (judge each pin finding)", "reports/netlist_audit.json",
@@ -290,7 +329,8 @@ def index_md(ws: Path, out: Path, top: str, steps: dict, failed: list,
     for what, path, key in rows:
         s = steps.get(key)
         if s is None:
-            state = "not run (no netlist)"
+            state = "not run (no schematic PDF)" if key == "schematic_pages" \
+                else "not run (no netlist)"
         elif s["rc"]:
             state = f"FAILED rc {s['rc']}: {' / '.join(s['stderr_tail'])[:200]}"
         else:

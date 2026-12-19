@@ -505,8 +505,10 @@ already yours. Either way, every spawn's brief contains exactly:
 5. Log it: `state.py spawn --role .. --model .. --phase ..`.
 Reviewers (`schematic-reviewer`, `verify-reviewer`) get FRESH context -
 never reuse a generator/router conversation for its own review.
-Before the fresh `schematic-reviewer`, run `scripts/review_pack.py .` (about
-1 s) and spawn the reviewer in the same message: the pack renders the
+Before the fresh `schematic-reviewer`, run `scripts/review_pack.py <board
+dir>` (about 1 s, in the foreground) and spawn the reviewer as soon as it
+exits, never in the same message (two calls in one message run at once,
+and the reviewer would start before INDEX.md exists): the pack renders the
 schematic PDF and its pages, writes the netlist, netlist_audit and
 check_calcs reports, a netlist table, the datasheet text and the
 failure-mode ids, and lists them in `reports/review-pack/INDEX.md`. The

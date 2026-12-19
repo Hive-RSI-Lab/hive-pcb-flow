@@ -10,6 +10,7 @@ to it and the pack's own helpers.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -30,14 +31,14 @@ def _flat(path: str) -> str:
 
 def test_playbook_runs_pack_before_reviewer():
     text = _flat("docs/playbook.md")
-    assert "Before the fresh `schematic-reviewer`, run `scripts/review_pack.py .`" in text
-    assert "spawn the reviewer in the same message" in text
+    assert "Before the fresh `schematic-reviewer`, run `scripts/review_pack.py <board dir>`" in text
+    assert "spawn the reviewer as soon as it exits, never in the same message" in text
     assert "The reviewer reads the pack and does not re-run it" in text
 
 
-def test_recipe_p4_runs_pack_in_spawn_message():
+def test_recipe_p4_runs_pack_then_spawns():
     text = _flat("reference/recipes/full-run.md")
-    assert ("Then `review_pack.py` (about 1 s) and, in the same message, "
+    assert ("Then `review_pack.py` (about 1 s; wait for it) and, as it exits, "
             "`schematic-reviewer` (fresh; it reads `reports/review-pack/INDEX.md`)") in text
 
 
@@ -46,7 +47,8 @@ def test_reviewer_brief_reads_pack_not_reruns():
     assert "FIRST read `reports/review-pack/INDEX.md`" in text
     assert "read them, do not re-run them" in text
     assert "No `--help` discovery" in text
-    assert "No sims: `sim-analyst` owns them" in text
+    assert "Do not re-run `sim-analyst`'s sims" in text
+    assert "A doubt only a new sim could settle is a finding or an OPEN line" in text
     assert "reports/review-pack/netlist.txt" in text
     assert "reports/review-pack/failure-modes.txt" in text
     # the old self-render line is gone
@@ -118,3 +120,100 @@ def test_report_counts(tmp_path):
                  '{"severity": "warning"}, {"severity": "warning"}]}')
     assert rp.report_counts(p) == "fail, 1 error / 2 warning"
     assert rp.report_counts(tmp_path / "missing.json") == ""
+
+
+def test_find_schematic_from_project(tmp_path):
+    # a hierarchical or numbered board: several sheets, top named by the .kicad_pro
+    ws = tmp_path / "copy-of-board"
+    (ws / "kicad").mkdir(parents=True)
+    for n in ("minuet", "power", "audio"):
+        (ws / "kicad" / f"{n}.kicad_sch").write_text("")
+    (ws / "kicad" / "minuet.kicad_pro").write_text("{}")
+    assert rp.find_schematic(ws)[1] == (ws / "kicad" / "minuet.kicad_sch").resolve()
+
+
+def test_safe_out_refuses_a_non_pack_dir(tmp_path):
+    rp.safe_out(tmp_path / "new")
+    (tmp_path / "empty").mkdir()
+    rp.safe_out(tmp_path / "empty")
+    old = tmp_path / "old-pack"
+    old.mkdir()
+    (old / "INDEX.md").write_text("")
+    rp.safe_out(old)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "gate-erc.json").write_text("{}")
+    with pytest.raises(rp.checklib.CheckError):
+        rp.safe_out(reports)
+
+
+def _board(tmp_path):
+    ws = tmp_path / "brd"
+    for d in ("kicad", "reports", "parts/datasheets"):
+        (ws / d).mkdir(parents=True)
+    (ws / "kicad" / "brd.kicad_sch").write_text("")
+    # last run's report: must not be read as this run's
+    (ws / "reports" / "check_calcs.json").write_text('{"status": "pass", "violations": []}')
+    return ws
+
+
+def _fake_run(calls):
+    def run(cmd, cwd, timeout=600):
+        calls.append(cmd)
+        out = Path(cmd[cmd.index("--out") + 1]) if "--out" in cmd else None
+        rc = 0
+        if "netlist" in cmd:
+            out.write_text(NET.read_text(encoding="utf-8"), encoding="utf-8")
+        elif "sch-pdf" in cmd:
+            rc = 2  # no kicad-cli
+        elif cmd[1].endswith("netlist_audit.py"):
+            out.write_text('{"status": "fail", "violations": [{"severity": "error"}]}')
+            rc = 1  # found something: a result, not a failure
+        elif cmd[1].endswith("check_calcs.py"):
+            rc = 1  # died before writing its report: a failure
+        return {"cmd": " ".join(cmd), "rc": rc, "s": 0.0,
+                "stderr_tail": ["boom"] if rc else []}
+    return run
+
+
+def test_build_lists_failures_and_keeps_findings(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("simlib")
+    pytest.importorskip("yaml")
+    ws = _board(tmp_path)
+    calls = []
+    monkeypatch.setattr(rp, "run", _fake_run(calls))
+    rc = rp.main([str(ws)])
+    out = ws / "reports" / "review-pack"
+    assert rc == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["failed"] == ["check_calcs", "schematic_pdf"]
+    assert payload["steps"]["netlist_audit"]["rc"] == 0
+    assert "schematic_pages" not in payload["steps"]
+    assert not (ws / "reports" / "check_calcs.json").exists()
+    md = (out / "INDEX.md").read_text()
+    assert "fail, 1 error / 0 warning" in md
+    assert "not run (no schematic PDF)" in md
+    assert (out / "netlist.txt").read_text().startswith("# Parts:")
+    assert (out / "failure-modes.txt").is_file()
+    # built beside the pack and swapped in: no temp dir left behind
+    assert [p.name for p in (ws / "reports").iterdir() if p.name.startswith(".")] == []
+
+
+def test_build_rebuilds_an_old_pack(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("simlib")
+    pytest.importorskip("yaml")
+    ws = _board(tmp_path)
+    old = ws / "reports" / "review-pack"
+    old.mkdir()
+    (old / "stale.txt").write_text("x")
+    monkeypatch.setattr(rp, "run", _fake_run([]))
+    rp.main([str(ws)])
+    assert not (old / "stale.txt").exists()
+    assert (old / "INDEX.md").is_file()
+
+
+def test_main_refuses_reports_as_out(tmp_path, monkeypatch, capsys):
+    ws = _board(tmp_path)
+    monkeypatch.setattr(rp, "run", _fake_run([]))
+    assert rp.main([str(ws), "--out", str(ws / "reports")]) == 2
+    assert (ws / "reports" / "check_calcs.json").is_file()
