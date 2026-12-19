@@ -282,7 +282,8 @@ def _run_chunk(chunk: list[str], dll: Path, timeout: float,
         json.dump(chunk, fh)
         tmp = Path(fh.name)
     cmd = [sys.executable, str(Path(__file__).resolve()),
-           "--exec-many", str(tmp), "--dll", str(dll)]
+           "--exec-many", str(tmp), "--dll", str(dll),
+           "--parent", str(os.getpid())]
     try:
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
@@ -469,21 +470,23 @@ def run_fragment(net: Path, refs: list[str], nets: list[str]) -> dict:
             "netlist": str(net), **frag}
 
 
-def exec_many(batch_json: Path, dll: Path) -> dict:
+def exec_many(batch_json: Path, dll: Path, parent: int = 0) -> dict:
     """Internal worker: run a JSON list of prepared circuits in one engine."""
+    _exit_with_parent(parent)
     circuits = json.loads(batch_json.read_text(encoding="utf-8"))
-    _exit_with_parent()
     simlib.setup_engine_env(dll)
     return simlib.run_circuits(circuits)
 
 
-def _exit_with_parent() -> None:
+def _exit_with_parent(parent: int = 0) -> None:
     """A worker whose parent was killed (SIGTERM to a background run) stops
-    within a second instead of running out its budget unowned."""
+    within a second instead of running out its budget unowned. The parent
+    passes its pid, so a parent that died before this check (the orphan is
+    already re-parented to a subreaper) is caught too."""
     import threading
-    parent = os.getppid()
-    if parent <= 1:
-        return
+    parent = parent or os.getppid()
+    if os.getppid() != parent:
+        os._exit(3)
 
     def watch():
         while True:
@@ -530,11 +533,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exec-one", help=argparse.SUPPRESS)  # internal worker
     ap.add_argument("--dll", help=argparse.SUPPRESS)       # internal worker
     ap.add_argument("--exec-many", help=argparse.SUPPRESS)  # internal worker
+    ap.add_argument("--parent", type=int, default=0,
+                    help=argparse.SUPPRESS)                  # internal worker
     args = ap.parse_args(argv)
 
     if args.exec_many:
         try:
-            res = exec_many(Path(args.exec_many), Path(args.dll))
+            res = exec_many(Path(args.exec_many), Path(args.dll),
+                            args.parent)
         except Exception as exc:  # noqa: BLE001
             print(json.dumps({"status": "error",
                               "error": f"{type(exc).__name__}: {exc}"}))

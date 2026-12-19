@@ -501,7 +501,9 @@ def test_failed_slice_kills_the_others_at_once(monkeypatch):
     res = sim_run._run_batch(decks, Path("x"), 60, workers=4)
     assert _t.monotonic() - t0 < 20
     assert "tolerance worker died" in res["error"]
-    assert len(started) == 4 and all(p.poll() is not None for p in started)
+    # a slice that had not started yet when "bad" died is cancelled unstarted
+    assert 1 <= len(started) <= 4
+    assert all(p.poll() is not None for p in started)
 
 
 def test_live_ngspice_parallel_equals_serial(ngspice_dll, tmp_path,
@@ -524,3 +526,15 @@ def test_live_ngspice_parallel_equals_serial(ngspice_dll, tmp_path,
     for t in (one, four):
         t.pop("elapsed_s")
     assert one == four and one["corners"] == "full"
+
+
+def test_worker_exits_when_its_parent_is_already_gone(tmp_path):
+    """A worker told a parent pid that is not its parent exits at once
+    (the parent died before the watcher started)."""
+    import subprocess as sp
+    batch = tmp_path / "b.json"
+    batch.write_text("[]", encoding="utf-8")
+    r = sp.run([sys.executable, str(Path(sim_run.__file__)), "--exec-many",
+                str(batch), "--dll", "x", "--parent", "1"],
+               capture_output=True, timeout=30)
+    assert r.returncode == 3

@@ -262,8 +262,12 @@ def emit(payload: dict, out: str | None) -> int:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         # whole or absent: an agent polling for the file never reads half
         tmp = Path(out).with_name(f".{Path(out).name}.{os.getpid()}.tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, out)
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     else:
         print(text)
     return {"pass": 0, "violations": 1}.get(payload.get("status"), 2)
