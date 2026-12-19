@@ -217,3 +217,33 @@ def test_main_refuses_reports_as_out(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(rp, "run", _fake_run([]))
     assert rp.main([str(ws), "--out", str(ws / "reports")]) == 2
     assert (ws / "reports" / "check_calcs.json").is_file()
+
+
+def test_failed_netlist_keeps_last_reports(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("simlib")
+    pytest.importorskip("yaml")
+    ws = _board(tmp_path)
+    inner = _fake_run([])
+
+    def run(cmd, cwd, timeout=600):
+        if "netlist" in cmd:
+            return {"cmd": " ".join(cmd), "rc": 2, "s": 0.0, "stderr_tail": ["bad sheet"]}
+        return inner(cmd, cwd, timeout)
+    monkeypatch.setattr(rp, "run", run)
+    assert rp.main([str(ws)]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert {"netlist", "netlist_audit", "check_calcs"} <= set(payload["failed"])
+    # the checks never ran, so last run's report is not deleted
+    assert (ws / "reports" / "check_calcs.json").is_file()
+    assert [p.name for p in (ws / "reports").iterdir() if p.name.startswith(".")] == []
+
+
+def test_exception_leaves_no_temp_dir(tmp_path, monkeypatch):
+    ws = _board(tmp_path)
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(rp, "_build", boom)
+    with pytest.raises(RuntimeError):
+        rp.build(ws, None, 2)
+    assert [p.name for p in (ws / "reports").iterdir() if p.name.startswith(".")] == []

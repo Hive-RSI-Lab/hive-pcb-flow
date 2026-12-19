@@ -203,10 +203,15 @@ def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
         shutil.rmtree(out)
     (out / "ds").mkdir(parents=True)
     reports.mkdir(exist_ok=True)
-    # a check that dies before writing must not leave last run's report to be
-    # read as this run's
-    for k in ("netlist_audit", "check_calcs"):
-        (reports / f"{k}.json").unlink(missing_ok=True)
+    try:
+        return _build(ws, sch, top, reports, final, out, jobs)
+    finally:
+        if out.exists():
+            shutil.rmtree(out, ignore_errors=True)
+
+
+def _build(ws: Path, sch: Path, top: str, reports: Path, final: Path, out: Path,
+           jobs: int) -> dict:
     py = sys.executable
     kc = str(HERE / "kc.py")
     net = ws / "kicad" / f"{top}.net"
@@ -260,6 +265,11 @@ def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
         steps["netlist"] = run([py, kc, "netlist", str(sch), "--out", str(net)], ws)
         waiting = {}
         if steps["netlist"]["rc"] == 0:
+            # a check that dies before writing must not leave last run's report
+            # to be read as this run's; when the netlist fails they stay, and
+            # INDEX.md lists both checks FAILED
+            for k in ("netlist_audit", "check_calcs"):
+                (reports / f"{k}.json").unlink(missing_ok=True)
             audit = [py, str(HERE / "netlist_audit.py"), "--netlist", str(net),
                      "--out", str(reports / "netlist_audit.json")]
             calcs = [py, str(HERE / "check_calcs.py"), "--netlist", str(net),
@@ -295,9 +305,13 @@ def build(target: Path, out_dir: Path | None, jobs: int) -> dict:
     present += sorted(p.name for p in reports.glob("fp_verify_*.json"))
     (out / "INDEX.md").write_text(
         index_md(ws, final, top, steps, failed, present), encoding="utf-8")
+    # move the old pack aside first so the new one lands even if another
+    # build swapped in meanwhile; the old one is deleted after
+    old = final.with_name(f".{final.name}.old{os.getpid()}")
     if final.exists():
-        shutil.rmtree(final)
+        os.replace(final, old)
     os.replace(out, final)
+    shutil.rmtree(old, ignore_errors=True)
     payload = {"script": "review_pack", "status": "error" if failed else "pass",
                "workspace": str(ws), "out": str(final), "failed": failed,
                "seconds": round(time.monotonic() - t0, 1), "steps": steps}
