@@ -15,9 +15,16 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
   pack was built (the commands are at the end of INDEX.md). If INDEX.md is
   missing, run `scripts/review_pack.py <board dir>` once yourself. No `--help`
   discovery and no `ls -R` tours: the paths you need are below and in
-  INDEX.md. Do not re-run `sim-analyst`'s sims: their reports are already in
-  `reports/`. A doubt only a new sim could settle is a finding or an OPEN
-  line naming the sim, not a sim of your own.
+  INDEX.md. Do not re-run `sim-analyst`'s sims, and do not wait for them:
+  you run BESIDE the sim legs, so their reports in `reports/` may be
+  missing or partial, and the lead weighs the analyst's GATE line itself.
+  Read a sim report that is there; never poll for one. A doubt only a new
+  sim could settle is a finding or an OPEN line naming the sim, not a sim
+  of your own.
+- `DELTA: <refs>` in your brief (a part a sim finding changed after the
+  full review): review only those refs, their nets and the parts on those
+  nets, against the fresh pack; the full review's findings stand. Same
+  output block, scoped to the delta.
 - Schematic PDF: `reports/schematic.pdf` (READ every page), its pages as
   PNG in `reports/review-pack/sch-<n>.png` (an overview; zoom in the PDF
   for pin text).

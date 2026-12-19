@@ -46,6 +46,8 @@ Tolerance analysis (#495): a sidecar object {"bounds": [...], "tolerance":
 deck's R/C/L values and tolerance-named .params (lib/simtol.py: sources
 and defaults; lib/tolerance.py: EVA, RSS, corners, Monte Carlo and the
 top-3 sensitivities), and reports them under testbenches[].tolerance.
+The variant decks run in parallel worker processes (HWDE_SIM_WORKERS,
+default min(8, cpus); 1 runs them one at a time), each a killable slice.
 
 Exit 0 pass / 1 violations / 2 error (SPEC.md section 6). Whole-run failures
 (no ngspice library, no testbenches, bad CLI input) are exit-2 error JSON.
@@ -60,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -182,40 +185,87 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
         timeout_s=timeout, testbenches=facts)
 
 
-BATCH = 250  # variants per worker process
+BATCH = 250  # variants per worker process, at most
+WORKERS_MAX = 8  # parallel tolerance workers by default
 
 
-def _run_batch(circuits: list[str], dll: Path, timeout: float) -> dict:
-    """Variants in killable workers of BATCH decks each -> {"runs": [...]}
-    or {"error"}; never raises."""
+def sim_workers() -> int:
+    """Parallel worker processes for one bench's tolerance variants:
+    HWDE_SIM_WORKERS when set (1 = the old one-at-a-time run), else
+    min(WORKERS_MAX, cpu count). A corners deck of 8 parts is 273 runs;
+    one ngspice at a time took 127 s on a regulator load step, past an
+    agent's 120 s tool call."""
+    raw = os.environ.get("HWDE_SIM_WORKERS", "").strip()
+    if raw:
+        try:
+            n = int(raw)
+        except ValueError:
+            raise checklib.CheckError(
+                f"HWDE_SIM_WORKERS={raw!r} is not a whole number")
+        if n < 1:
+            raise checklib.CheckError(
+                f"HWDE_SIM_WORKERS={raw!r} must be 1 or more")
+        return n
+    return max(1, min(WORKERS_MAX, os.cpu_count() or 1))
+
+
+def _chunks(circuits: list[str], workers: int) -> list[list[str]]:
+    """Even slices, one per worker, none over BATCH decks."""
+    if not circuits:
+        return []
+    size = min(BATCH, max(1, -(-len(circuits) // max(1, workers))))
+    return [circuits[i:i + size] for i in range(0, len(circuits), size)]
+
+
+def _run_chunk(chunk: list[str], dll: Path, timeout: float) -> dict:
+    """One killable worker over a slice of decks -> its result or
+    {"error"}; never raises."""
     import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(chunk, fh)
+        tmp = Path(fh.name)
+    cmd = [sys.executable, str(Path(__file__).resolve()),
+           "--exec-many", str(tmp), "--dll", str(dll)]
+    try:
+        cp = subprocess.run(cmd, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
+                            timeout=timeout + WORKER_GRACE_S)
+    except subprocess.TimeoutExpired:
+        return {"error": f"tolerance batch timeout after {timeout:g} s "
+                         "(killed)"}
+    finally:
+        tmp.unlink(missing_ok=True)
+    try:
+        res = json.loads(cp.stdout)
+    except json.JSONDecodeError:
+        tail = (cp.stderr or cp.stdout or "").strip()[-400:]
+        return {"error": f"tolerance worker died (exit {cp.returncode}): "
+                         f"{tail or 'no output'}"}
+    if res.get("status") != "ok":
+        return {"error": res.get("error", "tolerance worker failed")}
+    if len(res.get("runs", [])) != len(chunk):
+        return {"error": f"tolerance worker returned {len(res.get('runs', []))}"
+                         f" runs for {len(chunk)} decks"}
+    return res
+
+
+def _run_batch(circuits: list[str], dll: Path, timeout: float,
+               workers: int | None = None) -> dict:
+    """Variants split over parallel killable workers (sim_workers()), each
+    a slice of at most BATCH decks -> {"runs": [...]} in deck order, or
+    {"error"} naming the first slice that failed; never raises."""
+    from concurrent.futures import ThreadPoolExecutor
+    chunks = _chunks(circuits, workers or sim_workers())
+    if not chunks:
+        return {"runs": [], "ngspice_version": None}
+    with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+        results = list(pool.map(lambda c: _run_chunk(c, dll, timeout), chunks))
     runs: list[dict] = []
     version = None
-    for i in range(0, len(circuits), BATCH):
-        chunk = circuits[i:i + BATCH]
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                         encoding="utf-8") as fh:
-            json.dump(chunk, fh)
-            tmp = Path(fh.name)
-        cmd = [sys.executable, str(Path(__file__).resolve()),
-               "--exec-many", str(tmp), "--dll", str(dll)]
-        try:
-            cp = subprocess.run(cmd, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace",
-                                timeout=timeout + WORKER_GRACE_S)
-        except subprocess.TimeoutExpired:
-            return {"error": f"tolerance batch timeout after {timeout:g} s "
-                             "(killed)"}
-        finally:
-            tmp.unlink(missing_ok=True)
-        try:
-            res = json.loads(cp.stdout)
-        except json.JSONDecodeError:
-            tail = (cp.stderr or cp.stdout or "").strip()[-400:]
-            return {"error": f"tolerance worker died (exit {cp.returncode}): "
-                             f"{tail or 'no output'}"}
-        if res.get("status") != "ok":
-            return {"error": res.get("error", "tolerance worker failed")}
+    for res in results:
+        if "error" in res:
+            return {"error": res["error"]}
         version = res.get("ngspice_version", version)
         runs.extend(res["runs"])
     return {"runs": runs, "ngspice_version": version}

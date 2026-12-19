@@ -51,8 +51,17 @@ Either way never edit the schematic or its generator, and with refs:
   pair for a regulator). A third needs a reason in SUMMARY.
 - `reports/sim_board.json` and `reports/sim_blocks.json` are written by
   the orchestrator once the netlist exists: read them, do not re-run them. Run your own benches with
-  `sim_run.py --testbench kicad/sims/<file>.cir`, never `--dir` on the
-  whole folder while siblings write to it.
+  `sim_run.py --testbench kicad/sims/<file>.cir --out reports/sim_<file>.json`,
+  never `--dir` on the whole folder while siblings write to it.
+- Your benches run AT ONCE, never one after another: start each in the
+  background in ONE call (`nohup <venv python> scripts/sim_run.py
+  --testbench A.cir --out reports/sim_a.json > log/sim_a.log 2>&1 &`, the
+  same for B), then read the `--out` files in steps of at most 30 s. A
+  tolerance run already spreads its variant decks over parallel workers
+  (`HWDE_SIM_WORKERS`); a corners bench of 8 parts is ~270 decks, about
+  20-30 s on a loaded machine. Never a `for` loop of benches, a `sleep 100`
+  or a call that waits past the tool's 120 s limit: a serial corners loop
+  once held a run's P5 for 4-5 min.
 - One mutation per bench calibrates it (the defect it exists to catch);
   no tolerance sweep beyond the sidecar's own `tolerance` block.
 Without a SCOPE (P2, or a run that spawns a single analyst) the whole

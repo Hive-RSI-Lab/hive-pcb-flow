@@ -401,3 +401,75 @@ def test_live_xyce_sampling_agrees_with_python_mc(tmp_path):
     assert x.std(ddof=1) == pytest.approx(m["sigma"], rel=0.10)
     band = tl.analyse(params, divider, analysis="wca")["measures"]["vout"]
     assert band["eva_min"] - 1e-6 <= x.min() <= x.max() <= band["eva_max"] + 1e-6
+
+
+# ------------------------------------------- parallel tolerance workers
+
+def test_chunks_split_evenly_and_cap_at_batch():
+    decks = [f"d{i}" for i in range(273)]
+    parts = sim_run._chunks(decks, 8)
+    assert len(parts) == 8 and sum(parts, []) == decks
+    assert max(map(len, parts)) - min(map(len, parts)) <= 34
+    one = sim_run._chunks(decks, 1)
+    assert [len(p) for p in one] == [sim_run.BATCH, 273 - sim_run.BATCH]
+    assert sim_run._chunks([], 8) == []
+    assert sim_run._chunks(["a", "b"], 8) == [["a"], ["b"]]
+
+
+def test_sim_workers_env(monkeypatch):
+    monkeypatch.setenv("HWDE_SIM_WORKERS", "3")
+    assert sim_run.sim_workers() == 3
+    for bad in ("0", "x"):
+        monkeypatch.setenv("HWDE_SIM_WORKERS", bad)
+        with pytest.raises(checklib.CheckError):
+            sim_run.sim_workers()
+    monkeypatch.delenv("HWDE_SIM_WORKERS")
+    assert 1 <= sim_run.sim_workers() <= sim_run.WORKERS_MAX
+
+
+def test_run_batch_runs_slices_at_once_in_deck_order(monkeypatch):
+    import threading
+    import time as _t
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def fake_chunk(chunk, dll, timeout):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        _t.sleep(0.05)
+        with lock:
+            live[0] -= 1
+        return {"status": "ok", "ngspice_version": "45",
+                "runs": [{"measures": {"i": int(c)}} for c in chunk]}
+
+    monkeypatch.setattr(sim_run, "_run_chunk", fake_chunk)
+    decks = [str(i) for i in range(40)]
+    res = sim_run._run_batch(decks, Path("x"), 60, workers=4)
+    assert [r["measures"]["i"] for r in res["runs"]] == list(range(40))
+    assert peak[0] == 4 and res["ngspice_version"] == "45"
+
+    def failing(chunk, dll, timeout):
+        return ({"error": "boom"} if chunk[0] == "20"
+                else fake_chunk(chunk, dll, timeout))
+    monkeypatch.setattr(sim_run, "_run_chunk", failing)
+    assert sim_run._run_batch(decks, Path("x"), 60, workers=4) == {
+        "error": "boom"}
+
+
+def test_live_ngspice_parallel_equals_serial(ngspice_dll, tmp_path,
+                                             monkeypatch):
+    cir = tmp_path / "rc.cir"
+    cir.write_text("* rc\nV1 in 0 DC 0 AC 1\nR1 in out 10k ; 1%\n"
+                   "R2 out 0 47k ; 5%\nC1 out 0 10n ; 10%\n"
+                   ".ac dec 200 100 100k\n"
+                   ".measure ac fc WHEN vdb(out)=-6 FALL=1\n.end\n")
+    (tmp_path / "rc.bounds.json").write_text(json.dumps(
+        {"bounds": [{"measure": "fc", "min": 100, "max": 1e5}],
+         "tolerance": {"analysis": "corners"}}))
+    monkeypatch.setenv("HWDE_SIM_WORKERS", "1")
+    one = sim_run.run(cir)["testbenches"][0]["tolerance"]
+    monkeypatch.setenv("HWDE_SIM_WORKERS", "4")
+    four = sim_run.run(cir)["testbenches"][0]["tolerance"]
+    for t in (one, four):
+        t.pop("elapsed_s")
+    assert one == four and one["corners"] == "full"
