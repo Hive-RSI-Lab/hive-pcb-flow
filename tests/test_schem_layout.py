@@ -2591,3 +2591,28 @@ def test_a_tail_by_a_crowded_pin_looks_in_a_wider_ring():
     # and with no room in either, none
     full = {(x, y) for x in range(-100, 201) for y in range(-100, 101)}
     assert sl._pull_clear(mine, full, box, cand) == []
+
+
+def test_a_power_name_past_its_glyph_reads_as_the_next_parts():
+    # pd-trigger: a sideways GND's name past its tip sat by R14, not its glyph;
+    # the pin tip the glyph stands on is its own and isn't held against it
+    glyph = (10.0, 4.0, 12.0, 6.0)
+    r14_body, own_tip = (20.0, 3.0, 24.0, 7.0), (12.0, 5.0, 12.0, 5.0)
+    assert sl._stray_mark((15.0, 4.5, 19.5, 5.5), glyph, [r14_body])
+    assert not sl._stray_mark((9.5, 2.0, 12.5, 3.5), glyph, [r14_body, own_tip])
+
+
+def test_strays_holds_a_power_name_to_other_parts_pins_not_its_own_rail():
+    import types
+    gnd = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
+    gnd2 = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
+    r1 = types.SimpleNamespace(is_power=False, is_flag=False, value="10k")
+    bodies = [((10.0, 4.0, 12.0, 6.0), gnd), ((14.0, 4.0, 16.0, 6.0), gnd2),
+              ((30.0, 3.0, 34.0, 7.0), r1)]
+    name = [(13.0, 4.5, 15.0, 5.5)]              # between two GND glyphs
+    assert not sl._strays(name, gnd, bodies)
+    # R1's pin reaching under the name makes it read as R1's
+    tips = [((14.0, 5.0, 14.0, 5.0), r1)]
+    assert sl._strays(name, gnd, bodies, tips)
+    # a tip on its own glyph is the pin it stands on
+    assert not sl._strays(name, gnd, bodies, [((12.0, 5.0, 12.0, 5.0), r1)])

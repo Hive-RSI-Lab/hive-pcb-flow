@@ -209,6 +209,25 @@ def test_mark_wire_counts_another_nets_wire_between_a_mark_and_its_name():
     assert schem_lint.mark_wire(sheet, name_near, wire) == []
 
 
+def test_mark_stray_counts_a_power_name_nearer_another_part_than_its_glyph():
+    """pd-trigger's sideways GND marks printed their name past the glyph's
+    tip, by J1's pins and R14: the name read as the next part's. The pin the
+    mark stands on is its own and doesn't count."""
+    from types import SimpleNamespace as NS
+    glyph = (10.0, 4.0, 12.0, 6.0)
+    mark = NS(is_power=True, is_flag=False, value="GND", ref="#PWR1",
+              body_box=lambda notes=True: glyph)
+    part = NS(is_power=False, is_flag=False, value="R", ref="R1",
+              body_box=lambda notes=True: (20.0, 3.0, 24.0, 7.0),
+              visible_pins=lambda: ["1", "2"],
+              pin_page=lambda p: {"1": (12.0, 5.0), "2": (24.0, 5.0)}[p])
+    sheet = NS(syms=[mark, part])
+    past_tip = [(14.0, 4.5, 19.2, 5.5, "GND")]     # 2 from its glyph, 0.8 from R1
+    above = [(9.5, 2.0, 12.5, 3.5, "GND")]          # over its glyph, on its own pin's side
+    assert schem_lint.mark_stray(sheet, past_tip) == [("GND", "#PWR1", "R1")]
+    assert schem_lint.mark_stray(sheet, above) == []
+
+
 def _tee(tmp_path, *more):
     """An upright wire with a level one ending on its middle, plus MORE."""
     path = tmp_path / "tee.kicad_sch"

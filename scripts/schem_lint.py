@@ -64,6 +64,8 @@ FRAME = 13.0             # the page frame and its tick labels
 MARK_PAD = 0.5           # mm: a power symbol nearer than this to another net's wire sits on it
                          # (a neighbour pin's wire at pin pitch clears a GND body by 1.27)
 TOUCH_WIRE = 0.5         # mm: a power symbol's name nearer than this to another net's wire
+STRAY_OWN = 0.5          # mm: a power name not this much nearer its own glyph than another part reads as that part's
+TIP_OWN = 0.05           # mm: a pin tip this near a mark's glyph is the pin it stands on
 NAME_REACH = 6.0         # mm: how far from its symbol a power symbol's name is looked for
 GAP_MM = 7.62            # mm: two nets' runs in one line nearer than this read as one wire
 PAIR_MM = 38.1           # clear gap between a pair's bodies past which it doesn't read as one
@@ -342,13 +344,7 @@ def mark_wire(sheet: sl.Sheet, ws: list[tuple], segs: list[tuple]) -> list[tuple
         own = sheet.sym_net.get(id(s))
         body = s.body_box()
         cx, cy = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
-        # its name: the nearest word that spells it
-        name = min((w for w in ws if w[4] == s.value),
-                   key=lambda w: math.hypot((w[0] + w[2]) / 2 - cx, (w[1] + w[3]) / 2 - cy),
-                   default=None)
-        if name is not None and math.hypot((name[0] + name[2]) / 2 - cx,
-                                           (name[1] + name[3]) / 2 - cy) > NAME_REACH:
-            name = None
+        name = _name_of(s, ws)
         # ... and the way from its body to its name, which another net's wire
         # must not cut: pd-trigger's J1 GND printed left of the CC1 wire with
         # its arrow right of it, and read as naming CC1
@@ -414,6 +410,55 @@ def gap_wires(sheet: sl.Sheet, segs: list[tuple]) -> list[tuple]:
                 if any(_near(box, t, 0.0) for t in things):
                     continue
                 bad.append(tuple(round(v, 2) for v in (*lo[:2], *hi[2:])))
+    return bad
+
+
+def _name_of(s, ws: list[tuple]):
+    """A power symbol's name: the nearest word that spells it, within NAME_REACH."""
+    body = s.body_box()
+    cx, cy = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
+    name = min((w for w in ws if w[4] == s.value),
+               key=lambda w: math.hypot((w[0] + w[2]) / 2 - cx, (w[1] + w[3]) / 2 - cy),
+               default=None)
+    if name is not None and math.hypot((name[0] + name[2]) / 2 - cx,
+                                       (name[1] + name[3]) / 2 - cy) > NAME_REACH:
+        return None
+    return name
+
+
+def mark_stray(sheet: sl.Sheet, ws: list[tuple]) -> list[tuple]:
+    """Power symbols whose name is not clearly nearer its own glyph (by
+    STRAY_OWN) than another part's body or pin tip, where a no-connect or a
+    wire meets it, or another rail's glyph. pd-trigger's
+    sideways GND marks printed their name past the glyph's tip: U1's GND read
+    as J1's no-connects', D1's as R14's VIND. One entry per symbol: its name,
+    its ref and the part it reads as naming."""
+    bad = []
+    marks = [s for s in sheet.syms if s.is_power and not s.is_flag]
+    parts = [s for s in sheet.syms if not s.is_power]
+    for s in marks:
+        name = _name_of(s, ws)
+        if name is None:
+            continue
+        box = name[:4]
+        glyph = s.body_box(notes=False)
+        mine = _box_gap(box, glyph)
+        near = None
+        for o in parts:
+            # the tip the mark stands on is its own, not another part's
+            tips = [(*o.pin_page(p), *o.pin_page(p)) for p in o.visible_pins()]
+            d = min([_box_gap(box, o.body_box(notes=False))]
+                    + [_box_gap(box, tp) for tp in tips if _box_gap(tp, glyph) > TIP_OWN])
+            if d < mine + STRAY_OWN and (near is None or d < near[0]):
+                near = (d, o.ref)
+        for o in marks:
+            if o is s or o.value == s.value:
+                continue
+            d = _box_gap(box, o.body_box(notes=False))
+            if d < mine + STRAY_OWN and (near is None or d < near[0]):
+                near = (d, o.value)
+        if near is not None:
+            bad.append((s.value, s.ref, near[1]))
     return bad
 
 
@@ -535,6 +580,7 @@ def measure(sch: Path, cli: str) -> dict:
     nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
     mw = mark_wire(sheet, ws, segs)
     gw = gap_wires(sheet, segs)
+    ms = mark_stray(sheet, ws)
     # this sheet's pairs alone, so every layout pass's gate (they read only
     # this dict) refuses a move that puts a part between paired transistors
     ps = pair_split([sch])
@@ -542,12 +588,13 @@ def measure(sch: Path, cli: str) -> dict:
             "text_wire": len(tw), "text_part": len(tp),
             "close_wires": len(cw), "wire_cross": len(xw), "wire_touch": len(xt),
             "label_twin": len(lt), "not_upright": len(nu),
-            "mark_wire": len(mw), "gap_wires": len(gw), "pair_split": len(ps),
+            "mark_wire": len(mw), "mark_stray": len(ms), "gap_wires": len(gw),
+            "pair_split": len(ps),
             "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
                          "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "wire_touch": xt[:6],
                          "label_twin": lt[:6],
                          "not_upright": nu[:8],
-                         "mark_wire": mw[:8], "gap_wires": gw[:6]}}
+                         "mark_wire": mw[:8], "mark_stray": ms[:8], "gap_wires": gw[:6]}}
 
 
 def main(argv=None) -> int:

@@ -248,6 +248,7 @@ class Sym:
     def __init__(self, raw, form_text, libs_pins, libs_geo):
         self.text = form_text
         self.ref = "?"
+        self.turn_pin = None  # a staircase pull-up's pin: its wire turns a cell out
         self.value = ""
         for p in sr._kids(raw, "property"):
             k = str(sr._tok(p[1]))
@@ -1269,7 +1270,17 @@ def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
                 # on the pin's own row, not snapped: a switch's pins sit
                 # off the grid's half and a snapped row is a jog per pin
                 row = round(part.pin_page(p, at)[1], 4)
-                far = _lay_strip(block, s, x, row, sgn, sheet)
+                # the shunt's pin tip a cell off the row, so its wire turns
+                # onto the row at the tip's way out: a body's box takes the
+                # cells either side of its tip, and a tip on the row was left
+                # by a cell down and a 1.27 mm jog, which then crowded the
+                # next pin's row (fmcw-radar io's I2C_SCL went to a label)
+                lift = -G if kind == "up" else G
+                # and its stub keeps one cell, the turn: the usual three ran
+                # down across the next pin's row (`_reserve_pins`)
+                _k, shunt, sp, _o = s.items[0]
+                shunt.turn_pin = sp.num
+                far = _lay_strip(block, s, x, round(row + lift, 4), sgn, sheet)
                 block.grow((min(x, far), row - s.up, max(x, far), row + s.down))
                 x = far
             continue
@@ -1652,8 +1663,13 @@ def _route(dr: Drawing, net: Net, starts: set, goal: tuple, bound, max_cost: flo
                     continue
             ncr = cr
             cost = 1.0
-            if same.get((n[0] + 2 * side[0], n[1] + 2 * side[1]), nid) != nid \
-                    or same.get((n[0] - 2 * side[0], n[1] - 2 * side[1]), nid) != nid:
+            # but not on the row (or column) of the pin it runs to: pins a
+            # pitch apart have wires two cells apart, and core mcu's DAC_EN
+            # went a row up and back down to keep off PHY_RST's
+            on_goal = n[1] == goal[1] if horiz else n[0] == goal[0]
+            if not on_goal and (
+                    same.get((n[0] + 2 * side[0], n[1] + 2 * side[1]), nid) != nid
+                    or same.get((n[0] - 2 * side[0], n[1] - 2 * side[1]), nid) != nid):
                 cost += SNUG
             if dr.fronts.get(n, nid) != nid:
                 cost += FRONT
@@ -1694,6 +1710,13 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
                 continue
             d = s.pin_out(p)
             dr.blocked.pop(c, None)
+            if getattr(s, "turn_pin", None) == p.num:
+                # a staircase pull-up's tip: its wire turns onto the row
+                # one cell out (`_layout_part`), and no name goes there
+                nxt = (c[0] + d[0], c[1] + d[1])
+                dr.pin_cells.setdefault(nxt, n.id)
+                dr.blocked.pop(nxt, None)
+                continue
             # room for the pin's own stub and name: other nets keep out
             for i in (1, 2, 3):
                 nxt = (c[0] + d[0] * i, c[1] + d[1] * i)
@@ -2245,6 +2268,11 @@ def _name_tree(dr: Drawing, net: Net, tree_pins: list) -> None:
                               "just": "left", "shape": ""})
             dr.block_text(name, (at[0], at[1] - 1.27), "left")
     pins = sorted(tree_pins, key=lambda sp: _ref_key(sp[0].ref))
+    # not off a staircase pull-up's tip while another pin can take it: that
+    # tip's one free cell is its turn, and core mcu's PHY_RST stub ran up
+    # from R45 into DAC_EN's row and sent DAC_EN round over the top
+    if any(getattr(s, "turn_pin", None) != p.num for s, p in pins):
+        pins = [(s, p) for s, p in pins if getattr(s, "turn_pin", None) != p.num]
     for kind, name, shape in names:
         # off whichever pin has the most room for it
         picks = []
@@ -2822,7 +2850,36 @@ def _power_text_places(c: dict) -> list[tuple]:
                 (tx, round(ty - 2.54, 4), just), (tx, round(ty + 2.54, 4), just),
                 (tx, round(y - 2.54, 4), just), (tx, round(y + 2.54, 4), just),
                 (round(tx + d[0] * 2.54, 4), ty, just)]
+        # and centred over or under the glyph, where the lifted name, past
+        # its tip, reads as the next part's (`_stray_mark`)
+        gx = round(x + d[0] * 2.54, 4)
+        out += [(gx, round(y - 2.54, 4), None), (gx, round(y + 2.54, 4), None)]
     return out
+
+
+def _clone_glyph(c: dict) -> tuple:
+    """A placed power symbol's glyph, as schem_lint boxes it; its pin's
+    point where the symbol has no drawing to box."""
+    if not hasattr(c["proto"], "body_box") or "at" not in c:
+        x, y = c.get("at", c["text"])[:2]
+        return (x, y, x, y)
+    return tuple(c["proto"].body_box(at=c["at"], notes=False))
+
+
+def _stray_mark(box, own, others) -> bool:
+    """A power name not clearly nearer its own glyph (by WIRED_OWN) than
+    another part's body or pin tip, or another rail's glyph, reads as naming
+    that: pd-trigger's sideways GND marks printed past their tips, U1's by
+    J1's no-connects and D1's by R14 (schem_lint's mark_stray)."""
+    mine = _box_gap(box, own)
+    return any(_box_gap(box, o) < mine + WIRED_OWN for o in others
+               if not _own_tip(o, own))
+
+
+def _own_tip(o, glyph) -> bool:
+    """A pin tip (a point box) on a mark's glyph is the pin the mark stands
+    on, not another part's: pd-trigger's J1 GND, flagged by its own pin."""
+    return o[0] == o[2] and o[1] == o[3] and _box_gap(o, glyph) <= 0.05
 
 
 def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
@@ -2845,7 +2902,21 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
     inks = Boxes()
     for box in dr.fixed_text:
         inks.add(box)
-    for c in dr.clones:
+    # what a power name must sit clearly nearer its own glyph than
+    near = []
+    for s in placed:
+        if s.is_power:
+            continue
+        near.append((None, tuple(s.body_box(notes=False))))
+        for p in s.visible_pins():
+            px, py = s.pin_page(p)
+            near.append((None, (px, py, px, py)))
+    glyphs = [_clone_glyph(c) for c in dr.clones]
+    for k, c in enumerate(dr.clones):
+        near.append((c["proto"].value, glyphs[k]))
+    for k, c in enumerate(dr.clones):
+        own = glyphs[k]
+        others = [b for v, b in near if v != c["proto"].value]
         best = None
         for i, place in enumerate(_power_text_places(c)):
             box = text_box(c["proto"].value, place[:2], place[2])
@@ -2855,7 +2926,8 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
                 # boxes printed rf-plasma's GND across PA_C_R1 above it;
                 # left on its row, it touched the label below instead
                 continue
-            score = ob.hits(box)
+            # a name read as another part's costs what lying on a thing does
+            score = ob.hits(box) + (REAL_HIT if _stray_mark(box, own, others) else 0.0)
             if best is None or score < best[0] - 1e-9:
                 best = (score, place, box)
             if score == 0:
@@ -3406,24 +3478,41 @@ def _box_gap(a, b) -> float:
     return math.hypot(max(0.0, a[0] - b[2], b[0] - a[2]), max(0.0, a[1] - b[3], b[1] - a[3]))
 
 
-def _strays(boxes, sym, bodies) -> bool:
+def _strays(boxes, sym, bodies, tips=()) -> bool:
     """A part's text that is not clearly nearer its own body than another
     part's reads as the other's: pd-trigger's R13 value "4.7k" printed
-    between R13 and D6 and read as D6's. Power symbols' names are left to
-    mark_wire."""
-    if sym.is_power or not boxes:
+    between R13 and D6 and read as D6's. A power symbol's name is held to
+    the other parts' pin TIPS (box, symbol) too, and to other rails'
+    glyphs, as schem_lint's mark_stray holds it: pd-trigger's sideways GND
+    marks, their names past the tip, read as J1's no-connects' and R14's."""
+    if not boxes:
         return False
     own = [bd for bd, s in bodies if s is sym]
     if not own:
         return False
     near = min(_box_gap(b, bd) for b in boxes for bd in own)
-    other = min((_box_gap(b, bd) for b in boxes for bd, s in bodies
-                 if s is not sym and not s.is_power), default=math.inf)
+    if sym.is_power:
+        rest = [bd for bd, s in list(bodies) + list(tips) if s is not sym
+                and not (s.is_power and (s.is_flag or s.value == sym.value))
+                and not any(_own_tip(bd, g) for g in own)]
+    else:
+        rest = [bd for bd, s in bodies if s is not sym and not s.is_power]
+    other = min((_box_gap(b, bd) for b in boxes for bd in rest), default=math.inf)
     return other < near + WIRED_OWN
 
 
 def _ink_meets(a, b, gap: float) -> bool:
     return min(a[2], b[2]) - max(a[0], b[0]) > -gap and min(a[3], b[3]) - max(a[1], b[1]) > -gap
+
+
+def _measure(lint, path: Path, cli: str) -> dict:
+    """schem_lint's counts as the passes that move parts and wires gate on:
+    without mark_stray, which `_settle_wired_text` mends last. A part moved
+    a cell nearer a power name read as the name's, and the pass undid
+    itself: pd-trigger's gather and repack, its page back on A3."""
+    m = lint.measure(path, cli)
+    m.pop("mark_stray", None)
+    return m
 
 
 def _settle_wired_text(path: Path, top: Path, before) -> int:
@@ -3492,16 +3581,25 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
                     for j in range(-n, n + 1) if (i or j)),
                    key=lambda d: (math.hypot(*d), abs(d[1]), d[0], d[1]))
     steps = [d for d in steps if math.hypot(*d) <= WIRED_REACH + 1e-6]
+    tips = []
+    for s in sheet.syms:
+        if not s.is_power:
+            # its pins too, as schem_lint's body box holds them: J1's GND name
+            # printed over its pin 1, clear of the rectangle `bodies` keeps
+            tips.append((tuple(s.body_box(notes=False)), s))
+            for p in s.visible_pins():
+                px, py = s.pin_page(p)
+                tips.append(((px, py, px, py), s))
     moves = []
     for fd in fields:
         if not fd["words"]:
             continue
-        stray = _strays(fd["words"], fd["sym"], bodies)
+        stray = _strays(fd["words"], fd["sym"], bodies, tips)
         if not stray and not clash(fd["words"], fd):
             continue
         for dx, dy in steps:
             moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
-            if clear(moved, fd) and not _strays(moved, fd["sym"], bodies):
+            if clear(moved, fd) and not _strays(moved, fd["sym"], bodies, tips):
                 fd["words"] = moved
                 moves.append((fd, dx, dy))
                 break
@@ -3525,7 +3623,8 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         path.write_text(old, encoding="utf-8")
         return 0
     now = lint.measure(path, cli)
-    if any(now[k] > was[k] for k in ("text_text", "text_touch", "text_wire", "text_part")):
+    if any(now[k] > was[k] for k in ("text_text", "text_touch", "text_wire", "text_part",
+                                     "mark_stray", "mark_wire")):
         path.write_text(old, encoding="utf-8")
         return 0
     return len(moves)
@@ -3915,7 +4014,7 @@ def _drop_twins_of(path: Path, top: Path, before, lint, cli, keep: set) -> bool:
     if not twins:
         return False
     was_text = path.read_text(encoding="utf-8")
-    was = lint.measure(path, cli)
+    was = _measure(lint, path, cli)
     text = was_text
     stubs = set()
     for n, at, stub in twins:
@@ -3945,7 +4044,7 @@ def _drop_twins_of(path: Path, top: Path, before, lint, cli, keep: set) -> bool:
     path.write_text(text, encoding="utf-8")
     ok = not diff_netlists(before, netlist(top))
     if ok:
-        now = lint.measure(path, cli)
+        now = _measure(lint, path, cli)
         ok = not any(now[k] > was[k] for k in now if isinstance(now[k], int))
     if not ok:
         path.write_text(was_text, encoding="utf-8")
@@ -3994,7 +4093,7 @@ def _wire_label_loops(path: Path, top: Path, before,
     def good() -> bool:
         if diff_netlists(before, netlist(top)):
             return False
-        now = lint.measure(path, cli)
+        now = _measure(lint, path, cli)
         # a run that joins two labelled pieces leaves the name said twice on
         # the one node (bms-4s's AFE_VC3: 12 runs refused for it); that is
         # _drop_label_twins' to tidy, run on the result below
@@ -4010,7 +4109,7 @@ def _wire_label_loops(path: Path, top: Path, before,
         if was is None:       # the sheet as it came: only once there are runs
             drawn = path.read_text(encoding="utf-8")
             path.write_text(steps[0][0], encoding="utf-8")
-            was = lint.measure(path, cli)
+            was = _measure(lint, path, cli)
             path.write_text(drawn, encoding="utf-8")
         if good():
             break
@@ -4033,7 +4132,7 @@ def _wire_label_loops(path: Path, top: Path, before,
         _drop_label_twins(path, top, before)
         # good() let a name said twice through for that tidy; if any is
         # left past what the sheet came with, no run stays
-        if lint.measure(path, cli)["label_twin"] > was["label_twin"]:
+        if _measure(lint, path, cli)["label_twin"] > was["label_twin"]:
             path.write_text(steps[0][0], encoding="utf-8")
             return []
     return [s[2] for s in steps]
@@ -4360,15 +4459,15 @@ def _wire_rail_ties(path: Path, top: Path, before, cap: int = RAIL_TIE_MAX) -> l
             if not new:
                 continue
             if was is None:
-                was = lint.measure(path, cli)
+                was = _measure(lint, path, cli)
             path.write_text(new, encoding="utf-8")
-            now = lint.measure(path, cli)
+            now = _measure(lint, path, cli)
             if diff_netlists(before, netlist(top)) or any(
                     now[k] > was[k] for k in now if isinstance(now[k], int)):
                 if diff_netlists(before, netlist(top)) or not _mended(path, top, before, was, now, cli):
                     path.write_text(old, encoding="utf-8")
                     continue
-                now = lint.measure(path, cli)
+                now = _measure(lint, path, cli)
             was = now
             if net_name not in done:
                 done.append(net_name)
@@ -4575,7 +4674,7 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
                               reverse=True):
             new = new[:a] + _shift_form(new[a:b], d[0] * G, d[1] * G) + new[b:]
         if was is None:
-            was = lint.measure(path, _cli())
+            was = _measure(lint, path, _cli())
         path.write_text(new, encoding="utf-8")
         _fit(path)
         m = re.search(r'\(paper "([^"]*)"\)', path.read_text(encoding="utf-8"))
@@ -4584,13 +4683,13 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
         if not smaller or diff_netlists(before, netlist(top)):
             path.write_text(text, encoding="utf-8")
             continue
-        up = [k for k, v in lint.measure(path, _cli()).items()
+        up = [k for k, v in _measure(lint, path, _cli()).items()
               if isinstance(v, int) and v > was[k]]
         if up and ties is not None and all(k.startswith("text_") for k in up):
             # a tied block moved whole may land a name on a neighbour's:
             # pd-trigger's Q1 block, one text_touch from staying together
             _settle_wired_text(path, top, before)
-            up = [k for k, v in lint.measure(path, _cli()).items()
+            up = [k for k, v in _measure(lint, path, _cli()).items()
                   if isinstance(v, int) and v > was[k]]
         if not up and not diff_netlists(before, netlist(top)):
             return paper
@@ -4641,11 +4740,11 @@ def _close_gaps(path: Path, top: Path, before) -> list:
                                for a, b in spans if dx[i] or dy[i]), reverse=True):
             new = new[:a] + _shift_form(new[a:b], -d[0] * G, -d[1] * G) + new[b:]
         if was is None:
-            was = lint.measure(path, _cli())
+            was = _measure(lint, path, _cli())
         path.write_text(new, encoding="utf-8")
         _fit(path)
         if not diff_netlists(before, netlist(top)):
-            up = [k for k, v in lint.measure(path, _cli()).items()
+            up = [k for k, v in _measure(lint, path, _cli()).items()
                   if isinstance(v, int) and v > was[k]]
             if not up:
                 return [a for a in axes if any(dx if a == "x" else dy)]
@@ -4858,7 +4957,7 @@ def _gather_islands(path: Path, top: Path, before) -> int:
         return 0
     # each move is kept only if the sheet still checks: one whose name
     # lands on another's text is dropped and the rest go on without it
-    was = lint.measure(path, _cli())
+    was = _measure(lint, path, _cli())
     kept = 0
     for k, d in plan:
         cur = path.read_text(encoding="utf-8")
@@ -4877,7 +4976,7 @@ def _gather_islands(path: Path, top: Path, before) -> int:
             continue
         path.write_text(new, encoding="utf-8")
         if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in lint.measure(path, _cli()).items()
+                v > was[n] for n, v in _measure(lint, path, _cli()).items()
                 if isinstance(v, int)):
             path.write_text(cur, encoding="utf-8")
             continue
@@ -4885,7 +4984,7 @@ def _gather_islands(path: Path, top: Path, before) -> int:
     if kept:
         _fit(path)
         if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in lint.measure(path, _cli()).items()
+                v > was[n] for n, v in _measure(lint, path, _cli()).items()
                 if isinstance(v, int)):
             path.write_text(text, encoding="utf-8")
             return 0
@@ -4985,10 +5084,10 @@ def _lift_feet(path: Path, top: Path, before) -> int:
             if new is None:
                 break
             if was is None:
-                was = lint.measure(path, _cli())
+                was = _measure(lint, path, _cli())
             path.write_text(new, encoding="utf-8")
             if diff_netlists(before, netlist(top)) or any(
-                    v > was[n] for n, v in lint.measure(path, _cli()).items()
+                    v > was[n] for n, v in _measure(lint, path, _cli()).items()
                     if isinstance(v, int)):
                 path.write_text(cur, encoding="utf-8")
                 continue
@@ -4998,7 +5097,7 @@ def _lift_feet(path: Path, top: Path, before) -> int:
     if kept:
         _fit(path)
         if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in lint.measure(path, _cli()).items()
+                v > was[n] for n, v in _measure(lint, path, _cli()).items()
                 if isinstance(v, int)):
             path.write_text(text, encoding="utf-8")
             return 0
@@ -5456,18 +5555,18 @@ def _pull_tails(path: Path, top: Path, before) -> list[str]:
                 continue
             cur = path.read_text(encoding="utf-8")
             if was is None:
-                was = lint.measure(path, _cli())
+                was = _measure(lint, path, _cli())
             for new in texts:
                 path.write_text(new, encoding="utf-8")
                 if diff_netlists(before, netlist(top)):
                     path.write_text(cur, encoding="utf-8")
                     continue
-                got = lint.measure(path, _cli())
+                got = _measure(lint, path, _cli())
                 up = {n for n, v in got.items() if isinstance(v, int) and v > was[n]}
                 if up and up <= PULL_TEXT and _settle_wired_text(path, top, before):
                     # only words landed on something: step them clear, as
                     # the last pass would, and judge the move after that
-                    got = lint.measure(path, _cli())
+                    got = _measure(lint, path, _cli())
                     up = {n for n, v in got.items() if isinstance(v, int) and v > was[n]}
                 if up and up <= PULL_TEXT and seats < PULL_SEATS and (
                         cand.get("marks") or cand.get("labels")):
@@ -5490,7 +5589,7 @@ def _pull_tails(path: Path, top: Path, before) -> list[str]:
     if out:
         _fit(path)
         if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in lint.measure(path, _cli()).items()
+                v > was[n] for n, v in _measure(lint, path, _cli()).items()
                 if isinstance(v, int)):
             path.write_text(text, encoding="utf-8")
             return []
@@ -5660,7 +5759,7 @@ def _reseat_clear(path: Path, top: Path, before, ceil: dict, cli, refs,
     def over(m):
         return sum(max(0, v - ceil[n]) for n, v in m.items() if isinstance(v, int))
 
-    cur = lint.measure(path, cli)
+    cur = _measure(lint, path, cli)
     for ref in refs:
         if not over(cur):
             break
@@ -5675,7 +5774,7 @@ def _reseat_clear(path: Path, top: Path, before, ceil: dict, cli, refs,
         for tr in _mark_tries(sheet, s)[:tries]:
             path.write_text(_mark_try_text(path, base, spans[i], s, home, tr), encoding="utf-8")
             if not diff_netlists(before, netlist(top)):
-                got = lint.measure(path, cli)
+                got = _measure(lint, path, cli)
                 if over(got) < over(cur):
                     cur = got
                     break
@@ -5696,7 +5795,7 @@ def _reseat_clear(path: Path, top: Path, before, ceil: dict, cli, refs,
                     + LABEL_JUSTIFY[ang] + base[m.end(2):m.end()])
             path.write_text(base[:m.start()] + form + base[m.end():], encoding="utf-8")
             if not diff_netlists(before, netlist(top)):
-                got = lint.measure(path, cli)
+                got = _measure(lint, path, cli)
                 if over(got) < over(cur):
                     cur = got
                     break
@@ -5709,7 +5808,7 @@ def _reseat_step(path: Path, top: Path, before, ceil: dict, cli) -> list[str]:
     move at a time: each is kept only if the netlist holds, mark_wire falls
     and no other count passes CEIL. Returns the refs moved."""
     import schem_lint as lint     # it imports this module: here, not at the top
-    cur = lint.measure(path, cli)
+    cur = _measure(lint, path, cli)
     tried: set = set()
     out = []
     for _step in range(MARK_STEPS):
@@ -5731,7 +5830,7 @@ def _reseat_step(path: Path, top: Path, before, ceil: dict, cli) -> list[str]:
             new = _mark_try_text(path, base, (a, b), s, home, tr)
             path.write_text(new, encoding="utf-8")
             if not diff_netlists(before, netlist(top)):
-                got = lint.measure(path, cli)
+                got = _measure(lint, path, cli)
                 if got["mark_wire"] < cur["mark_wire"] and not any(
                         v > ceil[n] for n, v in got.items()
                         if isinstance(v, int) and n != "mark_wire"):
@@ -5752,14 +5851,14 @@ def _reseat_marks(path: Path, top: Path, before) -> list[str]:
     import schem_lint as lint     # it imports this module: here, not at the top
     text = path.read_text(encoding="utf-8")
     cli = _cli()
-    was = lint.measure(path, cli)
+    was = _measure(lint, path, cli)
     if not was["mark_wire"]:
         return []
     out = _reseat_step(path, top, before, was, cli)
     if out:
         _fit(path)
         if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in lint.measure(path, cli).items() if isinstance(v, int)):
+                v > was[n] for n, v in _measure(lint, path, cli).items() if isinstance(v, int)):
             path.write_text(text, encoding="utf-8")
             return []
     return out
@@ -5774,7 +5873,7 @@ def _mended(path: Path, top: Path, before, was: dict, now: dict, cli) -> bool:
             now[k] > was[k] for k in now if isinstance(now[k], int) and k != "mark_wire"):
         return False
     _reseat_step(path, top, before, was, cli)
-    got = lint.measure(path, cli)
+    got = _measure(lint, path, cli)
     return not diff_netlists(before, netlist(top)) and not any(
         got[k] > was[k] for k in got if isinstance(got[k], int))
 
@@ -6257,9 +6356,9 @@ def _hide_crowded_pin_text(path: Path, top: Path, before) -> int:
     for at, s in sorted(edits, reverse=True):
         new = new[:at] + s + new[at:]
     cli = _cli()
-    was = lint.measure(path, cli)
+    was = _measure(lint, path, cli)
     path.write_text(new, encoding="utf-8")
-    now = lint.measure(path, cli)
+    now = _measure(lint, path, cli)
     if diff_netlists(before, netlist(top)) or any(
             v > was[k] for k, v in now.items() if isinstance(v, int)):
         path.write_text(text, encoding="utf-8")
@@ -6355,7 +6454,7 @@ def _jog_gaps(path: Path, top: Path, before) -> int:
     import schem_lint as lint     # it imports this module: here, not at the top
     text = path.read_text(encoding="utf-8")
     cli = _cli()
-    was = lint.measure(path, cli)
+    was = _measure(lint, path, cli)
     cur = was
     done = 0
     seen: set = set()
@@ -6380,7 +6479,7 @@ def _jog_gaps(path: Path, top: Path, before) -> int:
                 path.write_text(new, encoding="utf-8")
                 if diff_netlists(before, netlist(top)):
                     continue
-                got = lint.measure(path, cli)
+                got = _measure(lint, path, cli)
                 if got["gap_wires"] < cur["gap_wires"] and not any(
                         v > was[n] for n, v in got.items()
                         if isinstance(v, int) and n != "gap_wires"):
@@ -6394,7 +6493,7 @@ def _jog_gaps(path: Path, top: Path, before) -> int:
     if done:
         _fit(path)
         if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in lint.measure(path, cli).items() if isinstance(v, int)):
+                v > was[n] for n, v in _measure(lint, path, cli).items() if isinstance(v, int)):
             path.write_text(text, encoding="utf-8")
             return 0
     return done
