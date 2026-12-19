@@ -74,6 +74,11 @@ FIXER_HINTS = {
     # #1587 (check_esd): a magjack pin outside the transformer needs a clamp
     # or a shunt C at the pin, a schematic addition
     "magjack_led_unprotected": "schematic",
+    # #1590 (check_mate_pins): a pin-1 mark at the wrong end is a footprint
+    # fix; a plug that lands a rail on ground one pin over or turned round
+    # wants a keyed part or a reordered pinout; twin terminals want a label
+    "mate_pin1_mark_mismatch": "library", "mate_shift_hazard": "schematic",
+    "mate_reverse_hazard": "schematic", "terminal_rail_unlabelled": "silk",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
