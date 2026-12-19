@@ -38,8 +38,8 @@ def test_playbook_runs_pack_before_reviewer():
 
 def test_recipe_p4_runs_pack_then_spawns():
     text = _flat("reference/recipes/full-run.md")
-    assert ("Then `review_pack.py` (about 1 s; wait for it) and, as it exits, "
-            "`schematic-reviewer` (fresh; it reads `reports/review-pack/INDEX.md`)") in text
+    assert ("Then `review_pack.py` (~1 s; wait), and as it exits a fresh "
+            "`schematic-reviewer` reading `reports/review-pack/INDEX.md`") in text
 
 
 def test_reviewer_brief_reads_pack_not_reruns():
