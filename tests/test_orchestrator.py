@@ -259,6 +259,8 @@ PIPELINE_KINDS = [
     "relief_on_power_pad", "etch_derated_track", "pour_neck_pad",
     "stale_override", "entry_wire_undersized", "switch_node_spur",
     "switch_node_proximity", "regulator_gnd_single_via",
+    # check_esd (#1587)
+    "magjack_led_unprotected",
 ]
 
 
