@@ -91,6 +91,8 @@
                         "pins": ["2", "3"]}],
   "line_inputs": [{"ref": "J3", "vrms": 2.0, "dbv": 6.0, "dbu": 8.2,
                    "pins": ["2"], "why": "line in"}],
+  "input_drive": [{"ref": "J3", "pins": ["2"], "v_high": 24.0,
+                   "v_low": 0.0, "duty": 0.5, "why": "field input"}],
   "voltage_pairs": [{"a": "+12V", "b": "GND", "voltage": 12,
                      "why": "input to return"}],
   "nets": [{"net": "+12V", "voltage": 12}],
