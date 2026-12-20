@@ -19,7 +19,9 @@
 #          face a board edge and sit at or over it (mouth_tol_mm inside at
 #          most: the courtyard front, which is what is measured, sits a
 #          little ahead of the body, and the copper-to-edge rule keeps pads
-#          off the edge), and no part on the connector's side may sit in the
+#          off the edge; a family's mouth_warn_mm, when set, warns
+#          mating_mouth_recessed for a mouth further in than that but
+#          within mouth_tol_mm), and no part on the connector's side may sit in the
 #          insertion zone: the mouth's own width from the mouth face to the
 #          board edge, then that width plus grip_mm each side out to
 #          plug_mm + grip_mm past the edge.
@@ -74,9 +76,13 @@ families:
      match: 'USB-?A\b|USB_A|(^|[^0-9])87520-'}
   # USB_C_Receptacle_* / USB_C_Plug_*: KiCad's stock library names (laptop hub
   # J1, minuet J6 went unjudged, #911)
-  - {family: usb_c, entry: horizontal, plug_mm: 20.0,
+  # mouth_warn_mm: a mouth more than this inside its edge (but within
+  # mouth_tol_mm) warns mating_mouth_recessed: a USB plug's overmould sits
+  # close behind its shell, so the receptacle must be near flush (#1615).
+  - {family: usb_c, entry: horizontal, plug_mm: 20.0, mouth_warn_mm: 0.2,
      match: 'US[BC]-?C|TYPE-?C|USB_C_(RECEPTACLE|PLUG)'}
   - {family: usb_micro_mini, entry: horizontal, plug_mm: 20.0,
+     mouth_warn_mm: 0.2,
      match: 'MICRO-?USB|MINI-?USB|USB_MICRO|USB_MINI|USB-SMD_USB-111|USB-?B\b|USB_B'}
   - {family: barrel_jack, entry: horizontal, plug_mm: 25.0,
      match: 'DC-?JACK|BARREL|DC-0\d\d|PJ-0\d\d'}

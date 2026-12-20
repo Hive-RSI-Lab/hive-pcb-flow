@@ -108,6 +108,8 @@ FIXER_HINTS = {
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",
     "mating_zone_blocked": "placement",
+    # a USB mouth within the inset limit but not near flush (#1615)
+    "mating_mouth_recessed": "placement",
     "mating_direction_unknown": "placement",
     "mating_mouth_disagrees": "library",
     # silk entry arrows off the mouth face: fix the library footprint
