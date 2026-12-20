@@ -68,6 +68,11 @@ Findings:
   rail_c_above_max  error when the rail's typical effective capacitance
                     (joined nets included) is over its ceiling, warning
                     when only its nominal is
+  pin_cap_dc_bias_low  warning when a verified part's pin_requirements
+                    row asks a plain capacitor value from a pin to ground
+                    (LM5017 VCC 1 uF, no `effective`) and the capacitors
+                    there keep, summed on the low curve at their DC, under
+                    70 % of it (#1610). A nominal short is pin_part_missing's.
   cap_overvoltage   error: DC over the rating.
 Exit 0 pass / 1 violations / 2 error.
 """
@@ -92,6 +97,10 @@ SCRIPT = "mlcc_dcbias"
 # a fault (no datasheet sets it; the warning line is the rail's margin)
 LOW_FRACTION = 0.5
 PIN_REQUIREMENTS = SCRIPTS.parent / "reference" / "pin_requirements.yaml"
+# a pin's capacitor given as a plain datasheet value (LM5017 VCC "1 uF"): a
+# part keeping less than this of it at its DC, on the low curve, is no
+# longer the part the datasheet asked for (#1610)
+PIN_KEEP = 0.7
 OUT_FNS = {"OUT", "VOUT", "VO"}
 SW_FNS = {"SW", "LX", "PH", "SW1", "SW2", "LX1", "LX2"}
 GND_PINS = re.compile(r"^(P|A|D)?GND\d*$|^VSS$|^EP$|^PAD$")
@@ -202,6 +211,102 @@ def regulator_floors(board: dict, parts: dict, reqs: list[dict]
                                       f"{req.get('id')}: "
                                       f"{req.get('source', '')}".strip()}
     return out
+
+
+def pin_cap_rows(board: dict, parts: dict, reqs: list[dict]
+                 ) -> dict[str, dict]:
+    """{net: {nominal, ground, refs, source}} from pin_requirements rows a
+    verified part matches whose capacitor requirement is a plain value (no
+    `effective`, no `bulk`): `value`, or `min` without either, from `pin`
+    to a pin of the same part on a ground net (RTN, PGND, ...). The pin's
+    net, not a rail floor: those rows are regulator_floors' (#1610)."""
+    out: dict[str, dict] = {}
+    is_ground = sim_board.check_ratings.is_ground
+    for c in sorted(board["comps"].values(), key=lambda c: c["ref"]):
+        if c["kind"] != "U":
+            continue
+        names = [c["value"], (parts.get(c["ref"]) or {}).get("mpn") or ""]
+        for row in reqs:
+            if not row.get("verified") or not any(
+                    n and re.search(row.get("match") or "^$", n, re.I)
+                    for n in names):
+                continue
+            aliases = {k.upper(): v.upper()
+                       for k, v in (row.get("aliases") or {}).items()}
+            for req in row.get("requires") or []:
+                if req.get("effective") or req.get("bulk") or \
+                        "C" not in (req.get("kinds") or []):
+                    continue
+                raw = req.get("value") if req.get("value") is not None \
+                    else req.get("min")
+                nominal = engcalc.parse_value(str(raw)) \
+                    if raw is not None else None
+                if not nominal:
+                    continue
+                pin = str(req.get("pin", "")).upper()
+                to = str(req.get("to", "")).upper()
+                grounds = {p["net"] for p in c["pins"].values()
+                           if to in _pin_fns(p, aliases)
+                           and is_ground(p["net"])}
+                if not grounds:
+                    continue
+                for p in c["pins"].values():
+                    if pin not in _pin_fns(p, aliases) or \
+                            is_ground(p["net"]):
+                        continue
+                    cur = out.get(p["net"])
+                    if cur is None or nominal > cur["nominal"]:
+                        out[p["net"]] = {
+                            "nominal": nominal, "grounds": sorted(grounds),
+                            "refs": [c["ref"]],
+                            "source": f"{c['ref']} {row.get('mpn')} "
+                                      f"{req.get('id')}: "
+                                      f"{req.get('source', '')}".strip()}
+    return out
+
+
+def pin_cap_findings(caps: list[dict], rows: dict[str, dict],
+                     floors: dict, skipped: list) -> list[dict]:
+    """pin_cap_dc_bias_low: the capacitors straight from the pin's net to
+    its ground keep, summed on the low curve at their DC, under PIN_KEEP of
+    the row's value while their nominal sum reaches it (a nominal short is
+    pin_part_missing's). A net with a floor is judged as a rail instead;
+    a pin whose DC is unknown goes under not_judged."""
+    vios = []
+    for net, row in sorted(rows.items()):
+        if net in floors:
+            continue
+        on = [r for r in caps if net in r["nets"]
+              and set(r["nets"]) - {net} <= set(row["grounds"])]
+        if not on:
+            continue
+        need = PIN_KEEP * row["nominal"]
+        if sum(r["c_nom"] for r in on) < need:
+            continue
+        if any(r.get("vdc") is None for r in on):
+            skipped.append(
+                f"{net}: {row['source']} asks for {_f(row['nominal'])}, but "
+                f"its DC is unknown so {', '.join(r['ref'] for r in on)} "
+                "cannot be derated (name it: --rail NET=V or constraints "
+                "voltages[])")
+            continue
+        low = sum(r["c_eff_low"] for r in on)
+        if low >= need:
+            continue
+        losing = [r for r in on if r.get("kind") == "class2"] or on
+        vios.append(_vio(
+            "pin_cap_dc_bias_low", "warning",
+            [r["ref"] for r in losing] + row["refs"], net,
+            "; ".join(_part_line(r) for r in losing)
+            + f"; {net} keeps {_f(low)} low against the "
+            f"{_f(row['nominal'])} the datasheet asks ({row['source']}), "
+            f"under {PIN_KEEP:.0%} of it: pick a larger package, a higher "
+            "rating or X7R",
+            nominal_c=row["nominal"], need_c=checklib.rnd(need, 12),
+            c_nom=sum(r["c_nom"] for r in on),
+            c_eff=sum(r["c_eff"] for r in on), c_eff_low=low,
+            vdc=max(r["vdc"] for r in on), req_source=row["source"]))
+    return vios
 
 
 def floors_for(board: dict, parts: dict, cons: dict | None,
@@ -612,6 +717,10 @@ def judge(a) -> dict:
                             load_pin_requirements(Path(a.pin_requirements)))
     skipped: list[str] = []
     vios, totals = findings(caps, floors, skipped)
+    vios += pin_cap_findings(
+        caps, pin_cap_rows(board, parts,
+                           load_pin_requirements(Path(a.pin_requirements))),
+        floors, skipped)
     ctot = ceiling_totals(board, parts, caps, ceilings, rails, a.temp, table)
     vios += ceiling_findings(ctot, ceilings)
     fed = regulator_fed(board)

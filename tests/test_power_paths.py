@@ -754,6 +754,57 @@ def test_mlcc_min_c_overrides_and_run_contract(tmp_path):
     assert ("rail_c_below_min", "error") in _kinds(payload)
 
 
+def _vcc_board(tmp_path, cap, vcc_net="VCC"):
+    """#1610: an LM5017 off +12V with one capacitor (value, footprint)
+    from its VCC pin to RTN; its row asks 1 uF there, no `effective`."""
+    board = [("J1", "CONN", "Conn", {"1": ("+12V", "VIN"),
+                                     "2": ("GND", "GND")}),
+             ("U1", "LM5017MRE/NOPB", "SOIC-8", {
+                 "1": ("GND", "RTN"), "2": ("+12V", "VIN"),
+                 "8": (vcc_net, "VCC")}),
+             ("C1", cap[0], cap[1], {"1": (vcc_net, ""), "2": ("GND", "")})]
+    return write_net(tmp_path / "vcc.net", board)
+
+
+def _pin_warn(p):
+    return [v for v in p["violations"] if v["kind"] == "pin_cap_dc_bias_low"]
+
+
+def test_mlcc_pin_cap_value_derated_under_70pct(tmp_path):
+    # #1610: 1 uF 0402 16 V X5R on the 7.6 V VCC keeps ~0.35 uF on the low
+    # curve, under 70 % of the 1 uF the LM5017 row asks: a warning, though
+    # the row is a plain value (pin_part_missing passes it nominally)
+    p = _mlcc("--net", _vcc_board(tmp_path, ("1uF 16V X5R",
+                                             "C_0402_1005Metric")),
+              "--rail", "VCC=7.6")
+    w = _pin_warn(p)
+    assert len(w) == 1 and w[0]["severity"] == "warning", _kinds(p)
+    assert w[0]["net"] == "VCC" and w[0]["refs"] == ["C1", "U1"]
+    assert w[0]["nominal_c"] == 1e-6 and w[0]["c_eff_low"] < 0.7e-6
+    assert "LM5017 CVCC" in w[0]["req_source"]
+    assert "VCC" not in p["floors"]
+    # the twin: 1 uF 0805 25 V X7R keeps ~0.9 uF low; no finding
+    p = _mlcc("--net", _vcc_board(tmp_path, ("1uF 25V X7R",
+                                             "C_0805_2012Metric")),
+              "--rail", "VCC=7.6")
+    assert not _pin_warn(p) and not _kinds(p, "warning"), _kinds(p)
+
+
+def test_mlcc_pin_cap_value_nominal_short_or_dc_unknown(tmp_path):
+    # a 0.1 uF part is short before any derating: pin_part_missing's, not
+    # this rule's; a VCC net with no known DC is not judged, and says so
+    p = _mlcc("--net", _vcc_board(tmp_path, ("100nF 16V X7R",
+                                             "C_0402_1005Metric")),
+              "--rail", "VCC=7.6")
+    assert not _pin_warn(p)
+    p = _mlcc("--net", _vcc_board(tmp_path, ("1uF 16V X5R",
+                                             "C_0402_1005Metric"),
+                                  vcc_net="Net-(U1-VCC)"))
+    assert not _pin_warn(p)
+    assert any(s.startswith("Net-(U1-VCC): U1 LM5017 CVCC") and
+               "DC is unknown" in s for s in p["not_judged"]), p["not_judged"]
+
+
 # ------------------------------------------------------ mlcc_dcbias ceiling
 
 def _ldo_window_board(tmp_path, out_caps, far_caps=(), link=None):
