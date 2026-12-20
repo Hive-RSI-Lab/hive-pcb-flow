@@ -33,6 +33,10 @@
 #           across a ferrite or <= 1 ohm resistor, derated, and errors
 #           when they pass it (gap 10). A max on a row without `effective`
 #           may be one part's range and is not judged there.
+#           A capacitor row with neither (a plain `value`, or a `min`) to a
+#           pin on a ground net: mlcc_dcbias.py warns when the parts
+#           there keep, summed on the low curve at their DC, under 70 %
+#           of it (pin_cap_dc_bias_low, #1610).
 #   bulk    true: min is the reservoir capacitance a supply pin's net needs
 #           (a class-D amp's PVCC bulk). The datasheet means it as charge
 #           to ride out load peaks, so mlcc_dcbias.py holds the net to it
