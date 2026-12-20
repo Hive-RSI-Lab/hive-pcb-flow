@@ -3635,22 +3635,29 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
     was = lint.measure(path, cli)
     keys = ("text_text", "text_touch", "text_wire", "text_part", "mark_stray", "mark_wire")
 
-    def tries(kept) -> bool:
+    def tries(kept, base):
+        """The sheet's counts with these moves made, or None when the
+        netlist moves or any count rises over BASE."""
         path.write_text(_wired_moved(old, kept), encoding="utf-8")
         if diff_netlists(before, netlist(top)):
-            return False
+            return None
         now = lint.measure(path, cli)
-        return not any(now[k] > was[k] for k in keys)
+        return None if any(now[k] > base[k] for k in keys) else now
 
-    if tries(moves):
+    if tries(moves, was):
         return len(moves)
     # one move that lands on what the pass cannot see (a power name stepped
     # onto a wire's end) undid them all: pcb-0020's three stray rail names,
-    # each mended, stayed put for one mark_wire. Keep each that raises nothing.
+    # each mended, stayed put for one mark_wire. Keep each that raises nothing
+    # over the moves kept before it: held to the counts before the pass, a
+    # move onto a wire rode on one before it that cleared a touch (iso-io's
+    # +3V3 stepped onto INA_P2's wire).
     kept = []
     for m in moves[:WIRED_ONE_BY_ONE]:
-        if tries(kept + [m]):
+        now = tries(kept + [m], was)
+        if now:
             kept.append(m)
+            was = now
     path.write_text(_wired_moved(old, kept) if kept else old, encoding="utf-8")
     return len(kept)
 
@@ -6409,7 +6416,7 @@ def _hide_crowded_pin_text(path: Path, top: Path, before) -> int:
 
 
 JOG_STEPS = (2.54, -2.54, 5.08, -5.08, 1.27, -1.27, 3.81, -3.81)  # mm a run tries
-JOG_MAX = 6              # gaps one sheet closes at most
+JOG_MAX = 12             # gaps one sheet tries at most: linux-computer's soc needs 9
 
 _WIRE_FORM = re.compile(r'\(wire \(pts \(xy ([-\d.]+) ([-\d.]+)\) \(xy ([-\d.]+) ([-\d.]+)\)\)')
 _JUNCTION_AT = re.compile(r'\(junction \(at ([-\d.]+) ([-\d.]+)\)')
