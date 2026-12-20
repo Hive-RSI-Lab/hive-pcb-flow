@@ -51,6 +51,18 @@ There is also one warning, mating_direction_unknown, for a horizontal connector 
 pad layout is symmetric about its body: it asks for a `mouth` entry in the
 table rather than guessing.
 
+  mating_silk_arrow_face  (warning) a connector of a family marked
+                       entry_arrows (screw terminals) prints its wire-entry
+                       arrows on a face other than its mouth (#1591: the
+                       WJ500V-5.08 library footprint prints them on the solid
+                       -y wall, and bb-adc J1 shipped turned round because a
+                       render of those arrows was trusted). An arrow is a
+                       filled silk polygon on the part's own side with one
+                       vertex at one end of an axis and two or more at the
+                       other; the face it sits on is read from the body's
+                       centre to the arrows' centre, and an arrow that does
+                       not point along that face's normal is not counted.
+
 Mouth direction is read from the pad layout: the contact pads (the most
 common pad size) sit at the back of the housing and the body extends toward
 the mouth, so the mouth points from the contact-pad centroid toward the
@@ -95,7 +107,7 @@ AXES = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)
 KINDS = ("mating_faces_inward", "mating_mouth_inset", "mating_zone_blocked",
          "mating_model_reversed", "mating_mate_misaligned",
          "mating_mate_invalid", "mating_direction_unknown",
-         "mating_mouth_disagrees")
+         "mating_mouth_disagrees", "mating_silk_arrow_face")
 # reference designators that name a connector: only these are matched on
 # their value, MPN and LCSC category as well as the footprint name (#953)
 CONNECTOR_REF = re.compile(r"^(J|P|CN|CON)\d+$")
@@ -388,6 +400,68 @@ def _xyz(node, key: str, default: list[float]) -> list[float]:
     return v if len(v) == 3 else default
 
 
+def _filled_polys(fp, layer: str) -> list[list[tuple[float, float]]]:
+    """The filled fp_poly outlines on `layer` of a footprint node, in its
+    local frame. KiCad 5 wrote no fill token and filled every fp_poly."""
+    out = []
+    for poly in _kids(fp, "fp_poly"):
+        lay = _kid(poly, "layer")
+        if lay is None or layer not in _strs(lay):
+            continue
+        fill = _kid(poly, "fill")
+        if fill is not None and not {str(_tok(x)) for x in fill[1:]} \
+                & {"solid", "yes"}:
+            continue
+        pts = _kid(poly, "pts")
+        xy = [(n[0], n[1]) for n in (_nums(x) for x in _kids(pts, "xy"))
+              if len(n) >= 2] if pts is not None else []
+        if len(xy) > 1 and xy[0] == xy[-1]:
+            xy = xy[:-1]
+        if len(xy) >= 3:
+            out.append(xy)
+    return out
+
+
+ARROW_TOL_MM = 0.05
+
+
+def arrow_tip(pts: list[tuple[float, float]]) -> str | None:
+    """The local direction an arrow polygon points (+x, -x, +y, -y), or None
+    when it is not read as an arrow: along exactly one axis one end holds a
+    single vertex (the tip) and the other end two or more (the tail or the
+    head's base)."""
+    found = []
+    for i, (neg, pos) in enumerate((("-x", "+x"), ("-y", "+y"))):
+        vs = [p[i] for p in pts]
+        lo, hi = min(vs), max(vs)
+        if hi - lo < 4 * ARROW_TOL_MM:
+            continue
+        n_lo = sum(1 for v in vs if v - lo <= ARROW_TOL_MM)
+        n_hi = sum(1 for v in vs if hi - v <= ARROW_TOL_MM)
+        if n_hi == 1 and n_lo >= 2:
+            found.append(pos)
+        elif n_lo == 1 and n_hi >= 2:
+            found.append(neg)
+    return found[0] if len(found) == 1 else None
+
+
+def arrow_face(f, polys: list) -> tuple[str | None, int]:
+    """(the local face the wire-entry arrows sit on, how many arrows were
+    read). The face is snapped from the body's centre to the arrows' mean
+    centre; only arrows pointing along that face's normal (in or out) count,
+    so a pin-1 triangle pointing along the face is not taken for one. None
+    when there are no arrows."""
+    arrows = [(p, d) for p in polys if (d := arrow_tip(p)) is not None]
+    if not arrows:
+        return None, 0
+    cx = sum(sum(x for x, _ in p) / len(p) for p, _ in arrows) / len(arrows)
+    cy = sum(sum(y for _, y in p) / len(p) for p, _ in arrows) / len(arrows)
+    body = f.extents_local().centroid
+    face = _snap(cx - body.x, cy - body.y)
+    n = sum(1 for _, d in arrows if d[1] == face[1])
+    return (face, n) if n else (None, 0)
+
+
 def board_meta(pcb: Path) -> dict[str, dict]:
     """ref -> {"model": (first 3D model path, its rotate xyz) or None,
     "offset"/"scale": that model's xyz, "smd_sides": the outer copper layers
@@ -413,9 +487,12 @@ def board_meta(pcb: Path) -> dict[str, dict]:
             for name in (_strs(lay) if lay is not None else []):
                 if name in ("F.Cu", "B.Cu"):
                     sides.add(name[0])
+        lay = _kid(fp, "layer")
+        silk = "B.SilkS" if (lay is not None and _strs(lay)
+                             and _strs(lay)[0].startswith("B.")) else "F.SilkS"
         meta = {"model": None, "offset": [0.0, 0.0, 0.0],
                 "scale": [1.0, 1.0, 1.0], "smd_sides": frozenset(sides),
-                "props": props}
+                "props": props, "silk_polys": _filled_polys(fp, silk)}
         m = _kid(fp, "model")
         if m is not None and _strs(m):
             meta["model"] = (_strs(m)[0], _xyz(m, "rotate", [0.0, 0.0, 0.0]))
@@ -846,6 +923,22 @@ def violations(model, pcb: Path | None = None,
                     else "mating_mouth_inset",
                     connector=ref, mouth=facing, nearest_edge=nearest,
                     gap_mm=checklib.rnd(gap, 2)))
+            if fam.get("entry_arrows"):
+                face, n = arrow_face(f, (meta or {}).get("silk_polys") or [])
+                fact["silk_arrows"] = None if face is None else {
+                    "count": n, "face_local": face}
+                if face is not None and face != d:
+                    out.append(checklib.violation(
+                        "place", "warning", c, None, None, [ref],
+                        f"{ref} ({fam['family']}): its {n} silk wire-entry "
+                        f"arrow(s) sit on local {face} but its mouth is local "
+                        f"{d} (board {facing}) - the printed arrows tell "
+                        "whoever wires it the wrong face. Check the mouth on "
+                        "the vendor drawing; if it is right, move the arrows "
+                        "to the mouth face (fix the library footprint)",
+                        SOURCE, kind="mating_silk_arrow_face", connector=ref,
+                        arrow_face_local=face, mouth_local=d, mouth=facing,
+                        mouth_from=fact["mouth_from"]))
             span = model_span_mm(f, d, meta, pcb, contacts)
             fact["model_span_mm"] = None if span is None \
                 else [checklib.rnd(v, 2) for v in span]

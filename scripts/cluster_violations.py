@@ -110,6 +110,8 @@ FIXER_HINTS = {
     "mating_zone_blocked": "placement",
     "mating_direction_unknown": "placement",
     "mating_mouth_disagrees": "library",
+    # silk entry arrows off the mouth face: fix the library footprint
+    "mating_silk_arrow_face": "library",
     "mating_mate_misaligned": "placement",
     # a placement.mates entry in constraints.json that cannot be used
     "mating_mate_invalid": "review",
