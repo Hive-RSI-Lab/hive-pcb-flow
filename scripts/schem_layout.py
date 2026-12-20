@@ -3624,12 +3624,23 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         stray = _strays(fd["words"], fd["sym"], bodies, tips)
         if not stray and not clash(fd["words"], fd):
             continue
+        spare = None
         for dx, dy in steps:
             moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
-            if clear(moved, fd) and not _strays(moved, fd["sym"], bodies, tips):
+            if not clear(moved, fd):
+                continue
+            if not _strays(moved, fd["sym"], bodies, tips):
                 fd["words"] = moved
                 moves.append((fd, dx, dy))
                 break
+            spare = spare or (moved, dx, dy)
+        else:
+            if spare and clash(fd["words"], fd):
+                # a name on ink with no spot clear of others' tips still steps
+                # off it; lint's mark_stray vets the spot below: iso-io's +3V3,
+                # every step off INA_P2's wire a cell nearer a pin than its glyph
+                fd["words"] = spare[0]
+                moves.append((fd, spare[1], spare[2]))
     if not moves:
         return 0
     was = lint.measure(path, cli)
