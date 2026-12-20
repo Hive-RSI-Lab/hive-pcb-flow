@@ -1290,6 +1290,47 @@ def test_pull_all_paces_between_parts(monkeypatch):
     assert sleeps == [15.0, 15.0] and retried == 0 and len(res) == 3
 
 
+def test_pull_all_bursts_then_paces(monkeypatch):
+    """Auto pacing: the first 10 calls unpaced, 15 s after - a 12-part pull
+    sleeps 30 s, not 165 s (cohort d6fq)."""
+    sleeps = []
+    monkeypatch.setattr(lib_pull.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(lib_pull, "_pull_one",
+                        lambda l, b, n, o, **k: {"lcsc": l, "status": "pulled"})
+    ids = [f"C{i}" for i in range(12)]
+    pacer = lib_pull._Pacer(lib_pull._auto_pace(12), None, lib_pull.AUTO_BURST)
+    res, _ = lib_pull._pull_all(ids, Path("x"), True, False, pacer)
+    assert sleeps == [15.0, 15.0] and len(res) == 12
+
+
+def test_rate_limit_ends_the_burst(monkeypatch):
+    """A 403 inside the burst backs off 90 s, then paces every later call."""
+    sleeps = []
+    monkeypatch.setattr(lib_pull.time, "sleep", lambda s: sleeps.append(s))
+    seen = set()
+
+    def fake(l, b, n, o, **k):
+        if l == "C2" and l not in seen:
+            seen.add(l)
+            return {"lcsc": l, "status": "error", "detail": "HTTP 403 Forbidden"}
+        return {"lcsc": l, "status": "pulled"}
+    monkeypatch.setattr(lib_pull, "_pull_one", fake)
+    pacer = lib_pull._Pacer(15.0, None, 10)
+    res, retried = lib_pull._pull_all(["C1", "C2", "C3", "C4"], Path("x"),
+                                       True, False, pacer)
+    assert retried == 1 and [r["status"] for r in res] == ["pulled"] * 4
+    assert sleeps == [lib_pull.BACKOFF_S, 15.0, 15.0]
+
+
+def test_burst_counts_in_the_budget():
+    """fits() charges no pace for a call inside the burst."""
+    p = lib_pull._Pacer(15.0, 20.0, 10)
+    p.calls = 1
+    assert p.fits()             # 0 pace + 10 s min call <= 20 s
+    p.burst = 0
+    assert not p.fits()         # 15 s pace + 10 s min call > 20 s
+
+
 def _batch_fake_run(tmp_path, fail_first_for=(), always_fail=()):
     """_run_easyeda stand-in that maintains a growing on-disk lib."""
     pulled: set[str] = set()
@@ -1384,19 +1425,20 @@ def test_lib_pull_keeps_to_its_budget_and_resumes(tmp_path, monkeypatch):
             "--out", str(tmp_path / "r.json")]
     code = lib_pull.main(argv)
     p1 = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
-    # 15 s pace + 10 s pull: 8 parts fit in 200 s (the 8th ends at 185 s)
-    assert code == 1 and p1["status"] == "partial"
-    assert [r["lcsc"] for r in p1["results"] if r["status"] == "pulled"] == ids[:8]
-    assert p1["deferred"] == ids[8:] and "re-run" in p1["resume"]
+    # 10 unpaced pulls (100 s), then 15 s pace + 10 s pull: 14 parts fit in
+    # 200 s (the 14th ends at 200 s)
+    assert code == 1 and p1["status"] == "partial" and p1["burst"] == 10
+    assert [r["lcsc"] for r in p1["results"] if r["status"] == "pulled"] == ids[:14]
+    assert p1["deferred"] == ids[14:] and "re-run" in p1["resume"]
     assert clock.t <= 200
 
     clock.t = 0.0
     lib_pull.main(argv)
     p2 = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     st = {r["lcsc"]: r["status"] for r in p2["results"]}
-    assert all(st[l] == "exists" for l in ids[:8])          # no network for these
-    assert all(calls[l] == 1 for l in ids[:8])
-    assert [l for l in ids if st[l] == "pulled"] == ids[8:16]
+    assert all(st[l] == "exists" for l in ids[:14])         # no network for these
+    assert all(calls[l] == 1 for l in ids[:14])
+    assert [l for l in ids if st[l] == "pulled"] == ids[14:]
 
     clock.t = 0.0
     assert lib_pull.main(argv[:-4] + ["--budget-s", "0", "--out", str(tmp_path / "r.json")]) == 0
