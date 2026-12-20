@@ -2950,6 +2950,10 @@ def _settle_text(dr: Drawing, fields: dict, placed: list[Sym]) -> None:
                 continue
             # a name read as another part's costs what lying on a thing does
             score = ob.hits(box) + (REAL_HIT if _stray_mark(box, own, others) else 0.0)
+            if inks.hits(box, pad=INK_CLEAR):
+                # ink meeting a label's reads as one word: pcb-0021-a's +SYS
+                # beside LBO, where every other spot cost a little more
+                score += REAL_HIT
             if best is None or score < best[0] - 1e-9:
                 best = (score, place, box)
             if score == 0:
