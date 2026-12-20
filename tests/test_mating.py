@@ -142,8 +142,39 @@ def test_mouth_inset_beyond_tolerance(tmp_path):
     pcb = _board(tmp_path, usbc("J1", 8, 14) + usbc("J2", 22, 16.5))
     vs, _ = _run(pcb)
     assert [v["refs"] for v in vs if v["kind"] == "mating_mouth_inset"] \
-        == [["J1"]]  # J2 sits 0.5 mm inside: within tolerance
+        == [["J1"]]  # J2's front sits 0.5 mm over the edge: fine
     assert not [v for v in vs if "J2" in v["refs"]]
+    # J1 gets the error, not the #1615 warning as well
+    assert not [v for v in vs if v["kind"] == "mating_mouth_recessed"]
+
+
+def test_usb_mouth_recessed_warns_past_0p2(tmp_path):
+    # #1615: courtyard fronts 0.1 mm (J1) and 0.46 mm (J2) inside the bottom
+    # edge at y = 20. J1 is near flush; J2 passed on main and now warns.
+    pcb = _board(tmp_path, usbc("J1", 8, 15.9) + usbc("J2", 22, 15.54))
+    vs, facts = _run(pcb)
+    by = {f["ref"]: f for f in facts}
+    assert by["J1"]["gap_mm"] == pytest.approx(0.1, abs=0.01)
+    assert by["J2"]["gap_mm"] == pytest.approx(0.46, abs=0.01)
+    rec = [v for v in vs if v["kind"] == "mating_mouth_recessed"]
+    assert [v["refs"] for v in rec] == [["J2"]]
+    assert rec[0]["severity"] == "warning" and rec[0]["mouth"] == "+y"
+    assert rec[0]["gap_mm"] == pytest.approx(0.46, abs=0.01)
+    assert not [v for v in vs if v["severity"] == "error"]
+    # a placement fault: the place score counts it
+    assert [v["kind"] for v in place_metrics.illegal(vs)] \
+        == ["mating_mouth_recessed"]
+
+
+def test_mouth_warn_only_on_usb_families():
+    t = matinglib.load_table()
+    warn = {f["family"]: f.get("mouth_warn_mm") for f in t["families"]}
+    assert warn["usb_c"] == 0.2 and warn["usb_micro_mini"] == 0.2
+    assert warn["usb_a"] is None and warn["barrel_jack"] is None
+    assert "mouth_warn_mm" not in t["defaults"]
+    for f in t["families"]:
+        if f.get("mouth_warn_mm") is not None:
+            assert f["mouth_warn_mm"] < f["mouth_tol_mm"], f["family"]
 
 
 def test_insertion_zone_blocked_by_part_in_front_only(tmp_path):

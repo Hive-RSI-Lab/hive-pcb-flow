@@ -51,6 +51,14 @@ There is also one warning, mating_direction_unknown, for a horizontal connector 
 pad layout is symmetric about its body: it asks for a `mouth` entry in the
 table rather than guessing.
 
+  mating_mouth_recessed  (warning) a connector of a family with a
+                       mouth_warn_mm below its mouth_tol_mm (USB-C, micro
+                       and mini USB: 0.2 mm) faces its nearest edge and sits
+                       within mouth_tol_mm of it, but more than mouth_warn_mm
+                       inside (#1615: a USB-C receptacle 0.46 mm in from the
+                       edge passed, and a plug's overmould meets the board
+                       edge or case wall before it seats).
+
   mating_silk_arrow_face  (warning) a connector of a family marked
                        entry_arrows (screw terminals) prints its wire-entry
                        arrows on a face other than its mouth (#1591: the
@@ -107,7 +115,8 @@ AXES = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)
 KINDS = ("mating_faces_inward", "mating_mouth_inset", "mating_zone_blocked",
          "mating_model_reversed", "mating_mate_misaligned",
          "mating_mate_invalid", "mating_direction_unknown",
-         "mating_mouth_disagrees", "mating_silk_arrow_face")
+         "mating_mouth_disagrees", "mating_silk_arrow_face",
+         "mating_mouth_recessed")
 # reference designators that name a connector: only these are matched on
 # their value, MPN and LCSC category as well as the footprint name (#953)
 CONNECTOR_REF = re.compile(r"^(J|P|CN|CON)\d+$")
@@ -922,6 +931,19 @@ def violations(model, pcb: Path | None = None,
                     kind="mating_faces_inward" if inward
                     else "mating_mouth_inset",
                     connector=ref, mouth=facing, nearest_edge=nearest,
+                    gap_mm=checklib.rnd(gap, 2)))
+            elif gap > fam.get("mouth_warn_mm", fam["mouth_tol_mm"]):
+                # #1615: within the error limit, but a plug with a tight
+                # overmould (USB) needs the mouth near flush with the edge
+                out.append(checklib.violation(
+                    "place", "warning", c, None, None, [ref],
+                    f"{ref} ({fam['family']}): its mouth is {gap:.2f} mm "
+                    f"inside the {facing} edge (warn above "
+                    f"{fam['mouth_warn_mm']} mm), so the plug's overmould "
+                    "may meet the board edge or case wall before it seats - "
+                    "move it out to the edge", SOURCE,
+                    kind="mating_mouth_recessed", connector=ref,
+                    mouth=facing, nearest_edge=nearest,
                     gap_mm=checklib.rnd(gap, 2)))
             if fam.get("entry_arrows"):
                 face, n = arrow_face(f, (meta or {}).get("silk_polys") or [])

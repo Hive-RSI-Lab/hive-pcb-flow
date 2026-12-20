@@ -42,13 +42,13 @@ modes:
   category: MECH
   mode: Connector mouth recessed behind board edge
   shows: plug does not seat (0.4-0.5 mm inset)
-  catch: inset limit per family
+  catch: inset limit per family; USB warns above 0.2 mm
   coverage:
     script: check_mating
     rule: mating_mouth_inset
     level: L2
   target_level: L2
-  gap: none after cd6ca77; keep a mutant
+  gap: a USB mouth 0.2-1.0 mm in only warns (mating_mouth_recessed, #1615); keep a mutant
   hit_on:
   - pd-trigger
   - usb-buck
