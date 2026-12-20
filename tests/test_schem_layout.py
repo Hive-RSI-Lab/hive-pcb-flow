@@ -1858,7 +1858,7 @@ def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
 
     def fake(a, b):
         # only the text pass's own check is told a net moved
-        if sys._getframe(1).f_code.co_name == "_settle_wired_text":
+        if sys._getframe(1).f_code.co_name in ("_settle_wired_text", "tries"):
             return ["a net moved"]
         return real(a, b)
 

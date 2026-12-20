@@ -249,6 +249,7 @@ class Sym:
         self.text = form_text
         self.ref = "?"
         self.turn_pin = None  # a staircase pull-up's pin: its wire turns a cell out
+        self.stair_rows: set = set()  # its pins a staircase row runs along: no name off them
         self.value = ""
         for p in sr._kids(raw, "property"):
             k = str(sr._tok(p[1]))
@@ -1266,6 +1267,7 @@ def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
             # own, pd-trigger's three DIP-switch pull-ups stood 80 mm tall
             # beside a 10 mm switch, each joined to its pin by a long jog
             x = x0
+            centred = {p.num for p, n, _ss in rows if n.globals or n.hiers}
             for p, s in (lines if kind == "up" else lines[::-1]):
                 # on the pin's own row, not snapped: a switch's pins sit
                 # off the grid's half and a snapped row is a jog per pin
@@ -1280,6 +1282,14 @@ def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
                 # down across the next pin's row (`_reserve_pins`)
                 _k, shunt, sp, _o = s.items[0]
                 shunt.turn_pin = sp.num
+                if p.num in centred:
+                    # but a port or global name is drawn across its wire's
+                    # end: off the pin, the row ran on through it (core mcu's
+                    # AMP_B_RST, struck through). It goes off the pull-up's
+                    # tip instead, and stepped back onto the tip's row the
+                    # run crowded the next pin's wire (`_name_tree`)
+                    shunt.turn_pin = None
+                    part.stair_rows = getattr(part, "stair_rows", set()) | {p.num}
                 far = _lay_strip(block, s, x, round(row + lift, 4), sgn, sheet)
                 block.grow((min(x, far), row - s.up, max(x, far), row + s.down))
                 x = far
@@ -1952,7 +1962,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
         mine = _on_own_wire(dr, net, kind, box) if own else 0
         # a straight stub one pitch under a wire of its own net reads as two
         mine += 2 * sum(1 for i in range(1, n + 1)
-                        if own and _beside_own(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d)
+                        if _beside_own(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d)
                         and not _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
         hits = crossed * 2 + dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
         if best is None or hits < best[0]:
@@ -1969,7 +1979,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                     continue
                 box = _name_box(kind, name, pos(way[-1]), (sgn, 0))
                 mine = _on_own_wire(dr, net, kind, box) if own else 0
-                mine += 2 * sum(1 for w in way[n:] if own and _beside_own(dr, net, w, (sgn, 0))
+                mine += 2 * sum(1 for w in way[n:] if _beside_own(dr, net, w, (sgn, 0))
                                 and not _beside_wire(dr, net, w, (sgn, 0)))
                 hits = dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
                 hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
@@ -2000,7 +2010,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
                         continue
                     box = _name_box(kind, name, pos(way[-1]), d)
                     mine = _on_own_wire(dr, net, kind, box) if own else 0
-                    mine += 2 * sum(1 for w in way[n + m:] if own and _beside_own(dr, net, w, d)
+                    mine += 2 * sum(1 for w in way[n + m:] if _beside_own(dr, net, w, d)
                                     and not _beside_wire(dr, net, w, d))
                     hits = dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
                     hits += _in_rooms(dr, (s.key(), p.num), way[n:] + _box_cells(box))
@@ -2273,6 +2283,10 @@ def _name_tree(dr: Drawing, net: Net, tree_pins: list) -> None:
     # from R45 into DAC_EN's row and sent DAC_EN round over the top
     if any(getattr(s, "turn_pin", None) != p.num for s, p in pins):
         pins = [(s, p) for s, p in pins if getattr(s, "turn_pin", None) != p.num]
+    # nor off a pin a staircase row runs along: the name sat on its stub
+    # with the row going on through it (fmcw-radar io's I2C_SDA by J2)
+    if any(p.num not in getattr(s, "stair_rows", ()) for s, p in pins):
+        pins = [(s, p) for s, p in pins if p.num not in getattr(s, "stair_rows", ())]
     for kind, name, shape in names:
         # off whichever pin has the most room for it
         picks = []
@@ -2872,8 +2886,16 @@ def _stray_mark(box, own, others) -> bool:
     that: pd-trigger's sideways GND marks printed past their tips, U1's by
     J1's no-connects and D1's by R14 (schem_lint's mark_stray)."""
     mine = _box_gap(box, own)
+    lined = _in_line(box, own)
     return any(_box_gap(box, o) < mine + WIRED_OWN for o in others
-               if not _own_tip(o, own))
+               if not _own_tip(o, own) and not (lined and not _in_line(box, o)))
+
+
+def _in_line(box, other) -> bool:
+    """schem_lint's `_lined_up`: a box across the other's middle, across
+    or down; a power name so in line with its glyph reads as its own."""
+    cx, cy = (other[0] + other[2]) / 2, (other[1] + other[3]) / 2
+    return box[0] <= cx <= box[2] or box[1] <= cy <= box[3]
 
 
 def _own_tip(o, glyph) -> bool:
@@ -3388,6 +3410,7 @@ WIRED_STEP = 0.635       # mm: a moved field steps a quarter pin pitch at a time
 WIRED_REACH = 5.08       # mm: and goes no further than two pitches from where it was
 WIRED_CLEAR = 0.25       # mm: clear room it keeps from other ink once moved
 WIRED_OWN = 0.5          # mm: a part's text this much nearer its own body than any other's
+WIRED_ONE_BY_ONE = 24    # moves tried one at a time when all at once raised a count
 WIRE_HALF = 0.13         # mm: half a wire's drawn width, as schem_lint pads it
 
 
@@ -3495,6 +3518,10 @@ def _strays(boxes, sym, bodies, tips=()) -> bool:
         rest = [bd for bd, s in list(bodies) + list(tips) if s is not sym
                 and not (s.is_power and (s.is_flag or s.value == sym.value))
                 and not any(_own_tip(bd, g) for g in own)]
+        # one in line with its glyph is held only to what is in line too
+        rest = [bd for bd in rest
+                if not any(_in_line(b, g) and not _in_line(b, bd)
+                           for b in boxes for g in own)]
     else:
         rest = [bd for bd, s in bodies if s is not sym and not s.is_power]
     other = min((_box_gap(b, bd) for b in boxes for bd in rest), default=math.inf)
@@ -3605,6 +3632,31 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
                 break
     if not moves:
         return 0
+    was = lint.measure(path, cli)
+    keys = ("text_text", "text_touch", "text_wire", "text_part", "mark_stray", "mark_wire")
+
+    def tries(kept) -> bool:
+        path.write_text(_wired_moved(old, kept), encoding="utf-8")
+        if diff_netlists(before, netlist(top)):
+            return False
+        now = lint.measure(path, cli)
+        return not any(now[k] > was[k] for k in keys)
+
+    if tries(moves):
+        return len(moves)
+    # one move that lands on what the pass cannot see (a power name stepped
+    # onto a wire's end) undid them all: pcb-0020's three stray rail names,
+    # each mended, stayed put for one mark_wire. Keep each that raises nothing.
+    kept = []
+    for m in moves[:WIRED_ONE_BY_ONE]:
+        if tries(kept + [m]):
+            kept.append(m)
+    path.write_text(_wired_moved(old, kept) if kept else old, encoding="utf-8")
+    return len(kept)
+
+
+def _wired_moved(old: str, moves: list) -> str:
+    """The sheet's text with these field moves ((field, dx, dy)) made."""
     text = old
     heads = set()
     for fd, dx, dy in sorted(moves, key=lambda m: -m[0]["span"][0]):
@@ -3617,17 +3669,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         end = text.find("(property", h)
         text = text[:h] + re.sub(r'\(fields_autoplaced \S+\)', "(fields_autoplaced no)",
                                  text[h:end]) + text[end:]
-    was = lint.measure(path, cli)
-    path.write_text(text, encoding="utf-8")
-    if diff_netlists(before, netlist(top)):
-        path.write_text(old, encoding="utf-8")
-        return 0
-    now = lint.measure(path, cli)
-    if any(now[k] > was[k] for k in ("text_text", "text_touch", "text_wire", "text_part",
-                                     "mark_stray", "mark_wire")):
-        path.write_text(old, encoding="utf-8")
-        return 0
-    return len(moves)
+    return text
 
 # ------------------------------------------- label-only loops on wired sheets
 

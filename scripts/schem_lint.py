@@ -64,6 +64,7 @@ FRAME = 13.0             # the page frame and its tick labels
 MARK_PAD = 0.5           # mm: a power symbol nearer than this to another net's wire sits on it
                          # (a neighbour pin's wire at pin pitch clears a GND body by 1.27)
 TOUCH_WIRE = 0.5         # mm: a power symbol's name nearer than this to another net's wire
+PHRASE_GAP = 0.9         # text heights: words closer than this read as one phrase
 STRAY_OWN = 0.5          # mm: a power name not this much nearer its own glyph than another part reads as that part's
 TIP_OWN = 0.05           # mm: a pin tip this near a mark's glyph is the pin it stands on
 NAME_REACH = 6.0         # mm: how far from its symbol a power symbol's name is looked for
@@ -417,13 +418,29 @@ def _name_of(s, ws: list[tuple]):
     """A power symbol's name: the nearest word that spells it, within NAME_REACH."""
     body = s.body_box()
     cx, cy = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
-    name = min((w for w in ws if w[4] == s.value),
+    # a word inside a phrase is someone's note, not this mark's name:
+    # pcb-0009's R1 prints "GND via 2x flange straps" just above its GND
+    said = [w for w in ws if w[4] == s.value]
+    name = min([w for w in said if _lone(w, ws)] or said,
                key=lambda w: math.hypot((w[0] + w[2]) / 2 - cx, (w[1] + w[3]) / 2 - cy),
                default=None)
     if name is not None and math.hypot((name[0] + name[2]) / 2 - cx,
                                        (name[1] + name[3]) / 2 - cy) > NAME_REACH:
         return None
     return name
+
+
+def _lone(w: tuple, ws: list[tuple]) -> bool:
+    """Whether a word stands alone on its line: no word a space away
+    before or after it."""
+    h = w[3] - w[1]
+    cy = (w[1] + w[3]) / 2
+    for o in ws:
+        if o is w or abs((o[1] + o[3]) / 2 - cy) > h / 2:
+            continue
+        if max(o[0] - w[2], w[0] - o[2]) < PHRASE_GAP * max(h, o[3] - o[1]):
+            return False
+    return True
 
 
 def mark_stray(sheet: sl.Sheet, ws: list[tuple]) -> list[tuple]:
@@ -443,23 +460,39 @@ def mark_stray(sheet: sl.Sheet, ws: list[tuple]) -> list[tuple]:
         box = name[:4]
         glyph = s.body_box(notes=False)
         mine = _box_gap(box, glyph)
+        # a name in line with its glyph (across its middle) reads as its
+        # own against one out of line: pcb-0020's GND on its pin's row by
+        # U5, as near the long +3V3 arrow a row up as its small triangle
+        lined = _lined_up(box, glyph)
+
+        def gap(ob) -> float:
+            if lined and not _lined_up(box, ob):
+                return math.inf
+            return _box_gap(box, ob)
+
         near = None
         for o in parts:
             # the tip the mark stands on is its own, not another part's
             tips = [(*o.pin_page(p), *o.pin_page(p)) for p in o.visible_pins()]
-            d = min([_box_gap(box, o.body_box(notes=False))]
-                    + [_box_gap(box, tp) for tp in tips if _box_gap(tp, glyph) > TIP_OWN])
+            d = min([gap(o.body_box(notes=False))]
+                    + [gap(tp) for tp in tips if _box_gap(tp, glyph) > TIP_OWN])
             if d < mine + STRAY_OWN and (near is None or d < near[0]):
                 near = (d, o.ref)
         for o in marks:
             if o is s or o.value == s.value:
                 continue
-            d = _box_gap(box, o.body_box(notes=False))
+            d = gap(o.body_box(notes=False))
             if d < mine + STRAY_OWN and (near is None or d < near[0]):
                 near = (d, o.value)
         if near is not None:
             bad.append((s.value, s.ref, near[1]))
     return bad
+
+
+def _lined_up(box: tuple, other: tuple) -> bool:
+    """Whether a box runs across the other's middle, across or down."""
+    cx, cy = (other[0] + other[2]) / 2, (other[1] + other[3]) / 2
+    return box[0] <= cx <= box[2] or box[1] <= cy <= box[3]
 
 
 def _box_gap(a: tuple, b: tuple) -> float:

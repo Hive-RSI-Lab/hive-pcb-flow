@@ -228,6 +228,33 @@ def test_mark_stray_counts_a_power_name_nearer_another_part_than_its_glyph():
     assert schem_lint.mark_stray(sheet, above) == []
 
 
+
+def test_mark_stray_holds_a_name_in_line_with_its_glyph_to_what_is_in_line():
+    """pcb-0020's GND on its pin's row beside U5 sat as near the long +3V3
+    arrow a row up as its own small triangle: in line with its own glyph,
+    it reads as its own. Out of line, the same gaps still count."""
+    from types import SimpleNamespace as NS
+    gnd = NS(is_power=True, is_flag=False, value="GND", ref="#PWR1",
+             body_box=lambda notes=True: (14.0, 9.4, 15.3, 10.6))
+    vcc = NS(is_power=True, is_flag=False, value="+3V3", ref="#PWR2",
+             body_box=lambda notes=True: (11.5, 6.9, 15.3, 8.1))
+    sheet = NS(syms=[gnd, vcc])
+    on_row = [(10.0, 9.4, 12.5, 10.6, "GND")]       # 1.5 from its glyph, 1.3 from +3V3's
+    lifted = [(10.0, 8.6, 12.5, 9.3, "GND")]        # off its row: 0.3 from +3V3's
+    assert schem_lint.mark_stray(sheet, on_row) == []
+    assert schem_lint.mark_stray(sheet, lifted) == [("GND", "#PWR1", "+3V3")]
+
+
+def test_a_power_name_is_a_lone_word_not_one_in_a_note():
+    """pcb-0009's R1 prints "GND via 2x flange straps" just above its GND
+    mark: the name is the lone GND under the glyph, not the note's word."""
+    from types import SimpleNamespace as NS
+    gnd = NS(body_box=lambda notes=True: (63.5, 36.83, 66.04, 39.37), value="GND")
+    note = [(66.4, 35.7, 69.0, 36.7, "GND"), (69.3, 35.7, 70.6, 36.7, "via")]
+    alone = (62.8, 41.1, 66.8, 42.6, "GND")
+    assert schem_lint._name_of(gnd, note + [alone]) == alone
+    assert schem_lint._name_of(gnd, note) == note[0]
+
 def _tee(tmp_path, *more):
     """An upright wire with a level one ending on its middle, plus MORE."""
     path = tmp_path / "tee.kicad_sch"
