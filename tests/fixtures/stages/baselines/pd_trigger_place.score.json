@@ -12,8 +12,10 @@
   "congestion_max": 9,
   "congestion_signal_max": 5,
   "congestion_mean_nonzero": 1.753,
-  "violations_total": 0,
-  "by_kind": {},
+  "violations_total": 1,
+  "by_kind": {
+   "mating_mouth_recessed": 1
+  },
   "decap_worst_mm": 3.0,
   "utilization": 0.329
  },
@@ -22,10 +24,10 @@
   "hpwl_total_mm": 369.64,
   "crossings": 22.0,
   "congestion_max": 5.0,
-  "legality_violations": 0.0,
+  "legality_violations": 1.0,
   "decap_worst_mm": 3.0
  },
- "composite": 48.02,
+ "composite": 43.02,
  "composite_inputs": "full",
  "known_answer": null,
  "_baseline": {
