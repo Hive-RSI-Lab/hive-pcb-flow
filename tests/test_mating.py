@@ -630,3 +630,106 @@ def test_extraction_schema_takes_the_entry_block():
     for bad in ({"entry": {"contacts_at": "front"}}, {"entry": {}}):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(bad, datasheet_extract.MECHANICAL_SCHEMA)
+
+
+# #1591: WJ500V-5.08's wire entry is local +y (the vendor drawing: the face
+# 4.50 mm from the pad row; -y is a solid wall), and its library footprint
+# prints the silk entry arrows on -y. Arrows as the library draws them, tips
+# pointing in toward the pads:
+WJ_ARROWS_LIB = (
+    ((-3.0, -5.5), (-2.0, -5.5), (-2.0, -3.5), (-1.5, -3.5), (-2.5, -2.5),
+     (-3.5, -3.5), (-3.0, -3.5), (-3.0, -5.5)),
+    ((2.08, -5.5), (3.08, -5.5), (3.08, -3.5), (3.58, -3.5), (2.58, -2.5),
+     (1.58, -3.5), (2.08, -3.5), (2.08, -5.5)),
+)
+
+
+def _poly(pts, fill="solid", layer="F.SilkS"):
+    xy = " ".join(f"(xy {x} {y})" for x, y in pts)
+    return (f'    (fp_poly (pts {xy}) (stroke (width 0) (type solid))'
+            f' (fill {fill}) (layer "{layer}"))\n')
+
+
+def _flip_y(pts):
+    return tuple((x, -y) for x, y in pts)
+
+
+WJ_PADS = (_pad("1", -2.54, 0, 2.0, 2.0, "thru_hole circle", '"*.Cu" "*.Mask"')
+           + _pad("2", 2.54, 0, 2.0, 2.0, "thru_hole circle",
+                  '"*.Cu" "*.Mask"'))
+
+
+def wj500v(ref, x, y, angle, arrows, fill="solid"):
+    return _fp(ref, "CONN-TH_2P-P5.00_WJ500V-5.08-2P", x, y, angle, WJ_PADS,
+               (-5.21, -5.5, 5.21, 4.5),
+               extra="".join(_poly(a, fill) for a in arrows))
+
+
+def test_arrow_tip_reads_head_and_tail():
+    assert matinglib.arrow_tip(list(WJ_ARROWS_LIB[0][:-1])) == "+y"
+    assert matinglib.arrow_tip(list(_flip_y(WJ_ARROWS_LIB[0])[:-1])) == "-y"
+    # a square or a rectangle has no tip
+    assert matinglib.arrow_tip([(0, 0), (1, 0), (1, 1), (0, 1)]) is None
+    # a plain triangle is an arrow too: one vertex ahead, two behind
+    assert matinglib.arrow_tip([(0, 0), (2, 0), (1, -1.5)]) == "-y"
+
+
+def test_wj500v_mouth_is_plus_y_so_bb_adc_j1_faces_its_edge():
+    """The shipped bb-adc board, J1 turned to face the -x edge with its arrows
+    moved to +y by hand: the old -y entry failed it as facing inward."""
+    pcb = REPO / "tests" / "fixtures" / "bb_adc" / "bb-adc.kicad_pcb"
+    out, facts = _run(pcb)
+    assert [v for v in out if v["connector"] == "J1"] == []
+    j1 = next(f for f in facts if f["ref"] == "J1")
+    assert (j1["mouth_from"], j1["mouth"], j1["nearest_edge"]) == \
+        ("override", "-x", "-x")
+    assert j1["silk_arrows"] == {"count": 2, "face_local": "+y"}
+
+
+def test_silk_arrows_off_the_mouth_face_warn(tmp_path):
+    # rot -90: local +y (the mouth) -> board -x, 1 mm from the left edge
+    lib = _run(_board(tmp_path, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB)))[0]
+    assert [(v["kind"], v["severity"]) for v in lib] == \
+        [("mating_silk_arrow_face", "warning")]
+    v = lib[0]
+    assert (v["connector"], v["arrow_face_local"], v["mouth_local"],
+            v["mouth"]) == ("J1", "-y", "+y", "-x")
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    fixed = [_flip_y(a) for a in WJ_ARROWS_LIB]
+    out, facts = _run(_board(moved, wj500v("J1", 5.5, 10, -90, fixed)))
+    assert out == []
+    assert facts[0]["silk_arrows"] == {"count": 2, "face_local": "+y"}
+
+
+def test_silk_arrows_not_counted_unless_arrows_on_a_marked_family(tmp_path):
+    # outline-only polygons are not printed arrows
+    a = tmp_path / "a"
+    a.mkdir()
+    out, facts = _run(_board(a, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB,
+                                       fill="none")))
+    assert out == [] and facts[0]["silk_arrows"] is None
+    # an arrow on the -y face pointing along it (a pin-1 mark) is not one
+    b = tmp_path / "b"
+    b.mkdir()
+    side = ((-4.0, -5.0), (-4.0, -4.0), (-3.0, -4.5))
+    out, facts = _run(_board(b, wj500v("J1", 5.5, 10, -90, [side])))
+    assert out == [] and facts[0]["silk_arrows"] is None
+    # a USB-C (no entry_arrows) with a triangle off its mouth is not judged
+    c = tmp_path / "c"
+    c.mkdir()
+    pcb = _board(c, _fp("J1", "USB-C_TEST", 15, 15.5, 0, USBC_PADS, USBC_CY,
+                        extra=_poly(((-1, -3.5), (1, -3.5), (0, -2.5)))))
+    out, facts = _run(pcb)
+    assert "mating_silk_arrow_face" not in {v["kind"] for v in out}
+    assert "silk_arrows" not in facts[0]
+
+
+def test_silk_arrow_warning_is_left_out_of_the_placement_score():
+    """No move or turn clears a footprint's misprinted arrows, so the bench's
+    legality count (place_metrics.illegal) leaves the kind out (#1591)."""
+    import place_metrics
+    vs = [{"kind": "mating_silk_arrow_face"}, {"kind": "mating_faces_inward"},
+          {"kind": "mating_edge_unjudged"}]
+    assert [v["kind"] for v in place_metrics.illegal(vs)] == [
+        "mating_faces_inward"]

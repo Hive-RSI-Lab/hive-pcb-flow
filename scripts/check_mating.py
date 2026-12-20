@@ -20,6 +20,9 @@ in front of it.
  - mating_mate_invalid: a placement.mates entry that cannot be used.
  - mating_direction_unknown (warning): the mouth cannot be read from the
    pad layout.
+ - mating_silk_arrow_face (warning): a screw terminal (a family marked
+   entry_arrows) whose silk wire-entry arrows sit on a face other than its
+   mouth, so the print tells whoever wires it the wrong face (#1591).
 
 CLI: --pcb board.kicad_pcb [--constraints c.json] [--parts DIR]
 [--out report.json]
