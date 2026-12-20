@@ -15,6 +15,7 @@ Exit contract (SPEC.md section 6): 0 pass, 1 violations, 2 error.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -259,7 +260,14 @@ def emit(payload: dict, out: str | None) -> int:
         # a report path into a directory that does not exist yet must not
         # crash AFTER the script has already changed the board
         Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(text, encoding="utf-8")
+        # whole or absent: an agent polling for the file never reads half
+        tmp = Path(out).with_name(f".{Path(out).name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     else:
         print(text)
     return {"pass": 0, "violations": 1}.get(payload.get("status"), 2)

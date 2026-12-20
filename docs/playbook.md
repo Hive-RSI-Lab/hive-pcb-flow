@@ -514,7 +514,10 @@ check_calcs reports, a netlist table, the datasheet text and the
 failure-mode ids, and lists them in `reports/review-pack/INDEX.md`. The
 reviewer reads the pack and does not re-run it (D6o: on usbc_ldo the
 reviewer was the longest serial step of P4, 3 to 10 min, most of it spent
-finding and re-running these inputs).
+finding and re-running these inputs). The reviewer runs in the background
+BESIDE the sim legs, never behind a sim fix loop; a part a sim finding
+changes later gets a `DELTA: <refs>` review once the full reviewer has
+returned (reference/recipes/full-run.md P4).
 
 Wall time (D6): never block on one agent while another chain could move.
 While any background work is open (P2 research tasks, P3-exit researchers),

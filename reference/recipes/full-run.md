@@ -60,11 +60,11 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
   `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
 - **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where independent; the root-sheet
-  agent stitches, runs ERC and `netlist_audit`). Gates `erc`, `sim_due` (after the P2 join and any CHANGED sheet). Then
-  `review_pack.py` (~1 s; wait), and as it exits a fresh `schematic-reviewer` reading `reports/review-pack/INDEX.md`: errors
-  -> fix loop, warnings -> waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or a re-review). Each
-  warning on `sim-analyst`'s GATE line is fixed, or waived with a reason AND its bench bound + requirement aligned: no open
-  sim warning reaches P5. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
+  agent stitches, runs ERC and `netlist_audit`). Gate `erc`, then at once `review_pack.py` (~1 s; wait), and as it exits a fresh `schematic-reviewer` (BACKGROUND) reading
+  `reports/review-pack/INDEX.md`, BESIDE the sim legs and gate `sim_due` (after the P2 join and any CHANGED sheet), never behind a sim fix loop. Errors -> fix loop; warnings
+  -> waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or re-review). Each warning on `sim-analyst`'s GATE line is fixed, or waived with a reason AND its
+  bench bound + requirement aligned: no open sim warning reaches P5. A part a sim finding changes: once the full reviewer has RETURNED, rerun `review_pack.py`, then a fresh
+  reviewer briefed `DELTA: <changed refs>`; the lead merges both. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
 - **P5 Board Setup**: inline (`board_init` then `rules_gen`, per `agents/board-setup.md`); spawn
   `board-setup` only for impedance or library-repair boards. Parity 0, setup 0; sidecars beside
   the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).

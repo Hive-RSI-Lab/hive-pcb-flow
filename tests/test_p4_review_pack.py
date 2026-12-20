@@ -38,8 +38,11 @@ def test_playbook_runs_pack_before_reviewer():
 
 def test_recipe_p4_runs_pack_then_spawns():
     text = _flat("reference/recipes/full-run.md")
-    assert ("Then `review_pack.py` (~1 s; wait), and as it exits a fresh "
-            "`schematic-reviewer` reading `reports/review-pack/INDEX.md`") in text
+    assert ("then at once `review_pack.py` (~1 s; wait), and as it exits a fresh "
+            "`schematic-reviewer` (BACKGROUND) reading `reports/review-pack/INDEX.md`, "
+            "BESIDE the sim legs") in text
+    assert "never behind a sim fix loop" in text
+    assert "briefed `DELTA: <changed refs>`" in text
 
 
 def test_reviewer_brief_reads_pack_not_reruns():
@@ -49,6 +52,8 @@ def test_reviewer_brief_reads_pack_not_reruns():
     assert "No `--help` discovery" in text
     assert "Do not re-run `sim-analyst`'s sims" in text
     assert "A doubt only a new sim could settle is a finding or an OPEN line" in text
+    assert "never poll for one" in text
+    assert "`DELTA: <refs>` in your brief" in text
     assert "reports/review-pack/netlist.txt" in text
     assert "reports/review-pack/failure-modes.txt" in text
     # the old self-render line is gone
