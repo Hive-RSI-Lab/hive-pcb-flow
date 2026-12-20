@@ -76,8 +76,8 @@ and its end set P4's start.
 
 ## Scripts (in order)
 1. `scripts/lib_pull.py --parts parts/parts.json --project <workspace>/kicad
-   [--verify-load]` - ONE paced batch pull (auto 15 s spacing, 90 s backoff
-   retry on 403) + lib-table registration + per-part on-disk verification.
+   [--verify-load]` - ONE paced batch pull (auto: 10 calls unpaced, then 15 s
+   spacing; 90 s backoff retry on 403) + lib-table registration + per-part on-disk verification.
    Review the per-part report; re-pull only reported failures individually
    (`--lcsc Cxxxx`). LEGACY `(module ...)` footprints are NORMAL (KiCad 10).
    It fits each pulled footprint's 3D model to its pads (`model_fit`:

@@ -1446,6 +1446,28 @@ def test_lib_pull_keeps_to_its_budget_and_resumes(tmp_path, monkeypatch):
     assert p3["status"] == "pass" and p3["deferred"] == [] and p3["resume"] is None
 
 
+def test_explicit_pace_paces_every_call(tmp_path, monkeypatch):
+    """--pace-s keeps the old rule: no burst, every call after the first
+    waits; auto mode reports its burst of 10."""
+    fake, _ = _batch_fake_run(tmp_path)
+    sleeps = []
+    monkeypatch.setattr(lib_pull, "_run_easyeda", fake)
+    monkeypatch.setattr(lib_pull.time, "sleep", lambda s: sleeps.append(s))
+    ids = [f"C{i}" for i in range(1, 13)]
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [{"lcsc": l} for l in ids]}), encoding="utf-8")
+    out = tmp_path / "r.json"
+    base = ["--parts", str(parts), "--no-3d", "--no-autofix",
+            "--no-refdes-norm", "--out", str(out)]
+    lib_pull.main(base + ["--out-dir", str(tmp_path / "a"), "--pace-s", "15"])
+    assert json.loads(out.read_text(encoding="utf-8"))["burst"] == 0
+    assert sleeps == [15.0] * 11
+    sleeps.clear()
+    lib_pull.main(base + ["--out-dir", str(tmp_path / "b")])
+    assert json.loads(out.read_text(encoding="utf-8"))["burst"] == 10
+    assert sleeps == [15.0] * 2
+
+
 def test_lib_pull_requires_exactly_one_of_lcsc_or_parts(tmp_path):
     with pytest.raises(SystemExit) as e:
         lib_pull.main(["--out-dir", str(tmp_path / "lib")])

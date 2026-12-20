@@ -85,7 +85,7 @@ prints one progress line on stderr, and with --out the report is rewritten
 spaced --pace-s apart (auto: the first 10 calls unpaced, 15 s after that -
 EasyEDA's CloudFront WAF tripped at 4/35s after ~13 parts while 1/15s ran 31
 clean; an explicit --pace-s paces every call), a 403/Forbidden failure backs
-off 90 s, paces every later call, and retries once, and duplicate symbol
+off 90 s and retries once, then paces every later call, and duplicate symbol
 blocks (easyeda2kicad re-appends any name with a space or '/') are de-duped
 after the batch.
 
@@ -421,7 +421,9 @@ class _Pacer:
 
     The first `burst` calls go unpaced (10 unpaced calls never tripped the
     WAF), then each waits pace_s. A 403 ends the burst: every later call is
-    paced. A 12-part pull went from 165 s of sleeps to 30 s."""
+    paced. A 12-part pull went from 165 s of sleeps to 30 s. The burst is
+    per run, so a re-run after a `partial` starts a fresh one; a block there
+    costs one 90 s back-off, then the rest is paced."""
 
     def __init__(self, pace_s: float, budget_s: float | None = None,
                  burst: int = 0):
@@ -466,15 +468,16 @@ class _Pacer:
         return max(MIN_CALL_S, min(cap, left))
 
 
-def _auto_pace(n_parts: int) -> float:
-    """0 s for small pulls, 15 s otherwise (the measured WAF budget: 4/35s
-    tripped CloudFront after ~13 parts; 1/15s ran 31 parts clean)."""
-    return 0.0 if n_parts <= AUTO_BURST else 15.0
-
-
 # Calls an auto-paced run makes before the pace starts: a pull of up to this
 # many parts never tripped the WAF unpaced.
 AUTO_BURST = 10
+
+
+def _auto_pace(n_parts: int) -> float:
+    """0 s for small pulls, else 15 s between calls once the first AUTO_BURST
+    calls are spent (the measured WAF budget: 4/35s tripped CloudFront after
+    ~13 parts; 1/15s ran 31 parts clean)."""
+    return 0.0 if n_parts <= AUTO_BURST else 15.0
 
 
 def _is_rate_limited(detail: str) -> bool:
@@ -587,6 +590,8 @@ def _restore_models(results: list[dict], base: Path, pacer: _Pacer) -> dict:
                 log = (cp.stdout or "") + (cp.stderr or "")
             except subprocess.TimeoutExpired:
                 log = "easyeda2kicad stalled (EasyEDA or the network)"
+            if _is_rate_limited(log):
+                pacer.end_burst()
             _progress(f"3D {r['lcsc']} {fp['name']}")
             left = _missing_models(Path(fp["file"]), models)
             got = sorted(set(missing) - set(left))
@@ -882,9 +887,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--parts", help="parts/parts.json - pull every parts[].lcsc "
                     "in one paced batch (alternative to --lcsc)")
     ap.add_argument("--pace-s", type=float, default=None,
-                    help="seconds between every part (default auto: the "
-                         "first 10 calls unpaced, then 15 s each - the "
-                         "EasyEDA WAF budget)")
+                    help="seconds between every EasyEDA call, 3D restores "
+                         "included (default auto: the first 10 calls "
+                         "unpaced, then 15 s each - the EasyEDA WAF budget)")
     ap.add_argument("--out-dir", default=None,
                     help="library directory. Default: <project>/../lib when "
                          "--project is given, else ./lib")
