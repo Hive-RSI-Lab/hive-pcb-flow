@@ -163,6 +163,13 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
         "optional": {"vrms": "num", "dbv": "num", "dbu": "num",
                      "pins": "str_list", "why": "str"},
     },
+    # sim_board (#1618): what an off-board connector's signal pins are
+    # driven with, for the power in a resistor on them
+    "input_drive": {
+        "required": {"ref": "str", "v_high": "num"},
+        "optional": {"v_low": "num", "duty": "num", "pins": "str_list",
+                     "why": "str"},
+    },
     "voltage_pairs": {
         "required": {"a": "str", "b": "str", "voltage": "num"},
         "optional": {"why": "str"},

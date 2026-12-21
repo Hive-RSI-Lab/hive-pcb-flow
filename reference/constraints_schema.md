@@ -464,6 +464,16 @@ Consumers per key (script -> phase):
   // CD player or DJ controller 2 Vrms.
   "line_inputs": [{"ref": "J4", "vrms": 2.0,
                    "why": "line in from a DJ controller"}],
+  // input_drive (sim_board resistor_overpower, #1618): what an off-board
+  // connector's signal pins are driven with, where the sims leave the
+  // connector open: v_high and v_low (default 0) in volts and duty, the
+  // share of time at v_high (default 1, a DC level). Each listed pin
+  // (every pin not on ground without `pins`) puts that drive on each
+  // resistor on its net, P = Vrms^2/R with the resistor's far end at its
+  // rail's volts or 0 V (a clamp, an opto LED, a base), against its P70
+  // derated to ambient_c: error over it, warning above half.
+  "input_drive": [{"ref": "J5", "pins": ["1"], "v_high": 24, "duty": 1.0,
+                   "why": "PLC digital input, 24 V field side"}],
   // voltage_pairs (T2): explicit net-PAIR differential that node voltages
   // cannot express (bridge/AC inputs - two 57 V taps carry 114 V between
   // them). Overrides the derived difference for that pair; a pair declared
