@@ -548,7 +548,13 @@ def test_chip_case_names_one_case_or_none(text, case):
     assert cmf.chip_case(text) == case
 
 
-def test_a_missing_parts_file_given_is_an_error(tmp_path):
+def test_a_parts_path_given_that_holds_none_judges_no_height(tmp_path):
+    """verify_all passes ws/parts/parts.json before P2 writes it: the check
+    runs as without --parts (the dryrun's verify gate errored, #1592)."""
     pcb = _board(tmp_path, _wrl(tmp_path / "hdr.wrl", HDR))
-    with pytest.raises(cmf.checklib.CheckError):
-        cmf.run(["--pcb", str(pcb), "--parts", str(tmp_path / "nope.json")])
+    for given in (tmp_path / "nope.json", tmp_path / "parts" / "parts.json"):
+        rep, _ = cmf.run(["--pcb", str(pcb), "--parts", str(given)])
+        assert "parts_json" not in rep
+        assert not any(v.get("kind") in ("model_height_mismatch",
+                                       "model_case_mismatch")
+                       for v in rep["violations"])

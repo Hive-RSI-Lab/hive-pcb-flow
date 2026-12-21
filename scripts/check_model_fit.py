@@ -912,13 +912,13 @@ def judge_mount(entry: dict, mesh, offset, scale, rotate, back,
 
 def find_parts_json(pcb: Path, given: str | None = None) -> Path | None:
     """parts.json: --parts (the parts dir or the file itself), else beside
-    the board, in parts/ there, or in ../parts/."""
+    the board, in parts/ there, or in ../parts/. A given path need not hold
+    one yet (verify_all passes the workspace's parts/parts.json before P2
+    writes it): then no part is judged, as check_fp_geometry does."""
     if given:
         p = Path(given)
         p = p / "parts.json" if p.is_dir() else p
-        if not p.is_file():
-            raise checklib.CheckError(f"parts.json not found: {p}")
-        return p
+        return p if p.is_file() else None
     for p in (pcb.parent / "parts.json", pcb.parent / "parts" / "parts.json",
               pcb.parent.parent / "parts" / "parts.json"):
         if p.is_file():
