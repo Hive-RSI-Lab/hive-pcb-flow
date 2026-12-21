@@ -2171,9 +2171,11 @@ def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     assert not any((c[0] + ex, c[1] + ey) in big for c in moved
                    for ex in (-1, 0, 1) for ey in (-1, 0, 1))
     assert max(c[0] for c in moved) < x0 + 200
-    # more than a third of the sheet never moves: two halves stay apart
+    # The first pass leaves two halves apart. A late retry keeps the anchor fixed.
     twin = {(c[0] + 200, c[1]) for c in big}
     assert sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1) is None
+    late = sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1, anchor=big, after_shortcut=True)
+    assert late and [name for name, _ in late] == ["twin"]
 
 
 def test_a_repack_window_holds_on_the_circuit_given_not_a_bigger_note():

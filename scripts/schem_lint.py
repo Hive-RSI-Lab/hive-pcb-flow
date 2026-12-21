@@ -460,6 +460,13 @@ def _name_of(s, ws: list[tuple]):
     # a word inside a phrase is someone's note, not this mark's name:
     # pcb-0009's R1 prints "GND via 2x flange straps" just above its GND
     said = [w for w in ws if w[4] == s.value]
+    # A centred value field identifies its own ink even beyond NAME_REACH.
+    # J3's GND was 6.4 mm away across VAUX, with other GNDs on the sheet.
+    at = getattr(s, "value_at", None)
+    if at:
+        for w in said:
+            if math.dist(at, ((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) < 0.25:
+                return w
     name = min([w for w in said if _lone(w, ws)] or said,
                key=lambda w: math.hypot((w[0] + w[2]) / 2 - cx, (w[1] + w[3]) / 2 - cy),
                default=None)

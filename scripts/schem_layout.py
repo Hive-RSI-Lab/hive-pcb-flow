@@ -257,6 +257,9 @@ class Sym:
                 self.ref = str(sr._tok(p[2]))
             elif k == "Value":
                 self.value = str(sr._tok(p[2]))
+                anchor = sr._kid(p, "at")
+                if anchor is not None and sr._kid(p, "hide") is None:
+                    self.value_at = tuple(sr._nums(anchor)[:2])
         self.lib_id = str(sr._tok(sr._kid(raw, "lib_id")[1]))
         at = sr._nums(sr._kid(raw, "at"))
         self.at = (at[0], at[1], at[2] if len(at) > 2 else 0.0)
@@ -3552,13 +3555,8 @@ def _ink_meets(a, b, gap: float) -> bool:
 
 
 def _measure(lint, path: Path, cli: str) -> dict:
-    """schem_lint's counts as the passes that move parts and wires gate on:
-    without mark_stray, which `_settle_wired_text` mends last. A part moved
-    a cell nearer a power name read as the name's, and the pass undid
-    itself: pd-trigger's gather and repack, its page back on A3."""
-    m = lint.measure(path, cli)
-    m.pop("mark_stray", None)
-    return m
+    """Part and wire moves must preserve every count, including mark_stray."""
+    return lint.measure(path, cli)
 
 
 def _settle_wired_text(path: Path, top: Path, before) -> int:
@@ -3587,12 +3585,24 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
     others = _wired_ink(sheet, fields, ws)
     lines, bodies = _wired_fixed(sheet)
 
+    segs = lint._segs(sheet)
+
+    def separated(sym, box):
+        if not sym.is_power:
+            return False
+        x, y, u, v = sym.body_box()
+        way = (((x + u) / 2, (y + v) / 2), ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2))
+        return any(net is not sheet.sym_net.get(id(sym)) and lint._cuts(way, seg)
+                   for net, seg in zip(sheet.seg_net, segs))
+
     def clash(boxes, own, ink=None) -> bool:
         """Whether these word boxes touch another's ink, a line or a body.
         INK: the same words ungrown, which is what its own part's body is
         held to: a value printed just under its LED keeps that, while the
         room it keeps from the rest stays WIRED_CLEAR (pd-trigger's D5)."""
         for b in boxes:
+            if separated(own["sym"], b):
+                return True
             for o in others:
                 if _ink_meets(b, o, lint.TOUCH):
                     return True
@@ -3643,7 +3653,14 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         if not stray and not clash(fd["words"], fd):
             continue
         spare = None
-        for dx, dy in steps:
+        choices = steps
+        if separated(fd["sym"], fd["words"][0]):
+            # Search around the glyph when the name needs to cross a wire.
+            x, y, u, v = fd["sym"].body_box()
+            a, b, c, d = fd["words"][0][:4]
+            choices = [((x + u - a - c) / 2 + dx, (y + v - b - d) / 2 + dy)
+                       for dx, dy in steps]
+        for dx, dy in choices:
             moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
             if not clear(moved, fd):
                 continue
@@ -4702,7 +4719,7 @@ def _shift_form(form: str, dx: float, dy: float) -> str:
                                 f"{num(float(m.group(3)) + dy)}", form)
 
 
-def _repack_wired(path: Path, top: Path, before) -> str | None:
+def _repack_wired(path: Path, top: Path, before, *, after_shortcut=False) -> str | None:
     """On the site's copy of a drawn sheet, the groups that hang past the
     next smaller paper move inside it, to the nearest clear spot, and the sheet
     is fitted: electrometer's analog sheet sat on A2 for a row of decoupling
@@ -4749,7 +4766,7 @@ def _repack_wired(path: Path, top: Path, before) -> str | None:
     # tied groups whole first; if that leaves no room, each on its own
     for cut, ties in ((2, names), (2, None), (4, names), (4, None),
                       (8, names), (8, None)):
-        best = _repack_plan(groups, w, h, cut, pad, ties, anchor)
+        best = _repack_plan(groups, w, h, cut, pad, ties, anchor, after_shortcut=after_shortcut)
         if best is None:
             continue
         new = text
@@ -6015,7 +6032,7 @@ def _split_far(placed, near=None) -> float:
     return far
 
 
-def _repack_plan(groups, w, h, cut, pad, names=None, anchor=None):
+def _repack_plan(groups, w, h, cut, pad, names=None, anchor=None, *, after_shortcut=False):
     """Where each group that hangs past a w x h paper's drawing area goes:
     [(form spans, (dx, dy) in cells)], or None. Plans are ranked by how far
     tied units sit from their partners and the gaps inside them (whole or
@@ -6041,8 +6058,12 @@ def _repack_plan(groups, w, h, cut, pad, names=None, anchor=None):
                 return win[0] <= c[0] <= win[2] and win[1] <= c[1] <= win[3]
             stay = [g for g in groups if all(inside(c) for c in g[1])]
             go = sorted((g for g in groups if g not in stay), key=lambda g: -len(g[1]))
-            # a group holding most of the sheet does not move
-            if not go or sum(len(g[1]) for g in go) > sum(len(g[1]) for g in groups) / 3:
+            # After shortening, hold the main circuit still but allow the
+            # smaller islands together to exceed the usual third of the ink.
+            share = 0.65 if after_shortcut else 1 / 3
+            if not go or sum(len(g[1]) for g in go) > sum(len(g[1]) for g in groups) * share:
+                continue
+            if after_shortcut and not all(inside(c) for c in big):
                 continue
             taken = set()
 
@@ -6782,6 +6803,10 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         shorter = _shorten_detours(path, top, before)
         if shorter:
             rep["shortened"] = shorter
+            if not repacked:
+                smaller = _repack_wired(path, top, before, after_shortcut=True)
+                if smaller:
+                    rep["paper"] = smaller
         if diff_netlists(before, netlist(top)):
             raise LayoutError("netlist changed after the site passes")
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw

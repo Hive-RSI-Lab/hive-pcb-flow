@@ -368,3 +368,25 @@ def test_detours_stop_at_branches_and_pins_and_ignore_crossings():
     assert schem_lint.detours(loop + [[b, (21, 0)], [b, (20, -2)]], [a]) == [(a, b, 32, 20)]
     assert schem_lint.detours([[a, (0, 4), (20, 4), b]], [a, b]) == []
     assert schem_lint.detours([[a, (0, 6), (50, 6), (50, 0)]], [a, (50, 0)]) == []
+
+
+def test_power_name_beyond_search_radius_still_belongs_to_its_field():
+    """J3's GND across VAUX was 6.4 mm away, outside the proximity search."""
+    from types import SimpleNamespace as NS
+
+    mark = NS(is_power=True, is_flag=False, value="GND", ref="#PWR9020",
+              body_box=lambda: (158.75, 35.56, 161.29, 38.1), value_at=(153.6398, 36.375))
+    sheet = NS(syms=[mark], sym_net={id(mark): object()}, seg_net=[object()])
+    wire = [(156.21, 34.29, 156.21, 41.91)]
+    other = (74.19, 34.79, 78.21, 36.22, "GND")
+    far = (151.63, 35.61, 155.65, 37.03, "GND")
+    assert schem_lint.mark_wire(sheet, [other, far], wire) == [("GND", "#PWR9020", wire[0])]
+    mark.value_at = (160.02, 39.4254)
+    assert not schem_lint.mark_wire(sheet, [other, (158, 38.7, 162, 40.1, "GND")], wire)
+
+
+def test_part_move_gate_keeps_stray_power_names():
+    from types import SimpleNamespace as NS
+
+    lint = NS(measure=lambda path, cli: {"mark_stray": 1})
+    assert sl._measure(lint, Path("drawing"), "cli") == {"mark_stray": 1}
