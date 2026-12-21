@@ -183,6 +183,7 @@ SLOW = {
     "tests/test_part_repair.py::test_live_the_late_prune_folds_each_pass_into_the_ops": _TOOLS,
     "tests/test_part_repair.py::test_live_a_net_that_fails_joins_again_first": _TOOLS,
     "tests/test_schem_layout.py::test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part": _TOOLS,
+    "tests/test_schem_layout.py::test_a_zero_ohm_supply_link_is_seated_by_its_loads": _TOOLS,
 }
 
 

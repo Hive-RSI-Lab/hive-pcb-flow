@@ -5557,6 +5557,10 @@ def _pull_texts(path: Path, cand: dict) -> list[str]:
     bx1, by1 = max(c[0] for c in allc), max(c[1] for c in allc)
     mine = set().union(*(ink_of[k] for k in move))
     tc, qc = cand["tc"], cand["qc"]
+    if "supply" in cand:
+        glyph = _cells_of(cand["supply"][1])
+        mine |= glyph
+        block_of[next(iter(move))] |= glyph
     clear = _pull_clear(mine, other, (bx0, by0, bx1, by1), cand)
     runs = []
     for _cost, d in clear:
@@ -5612,6 +5616,9 @@ def _pull_texts(path: Path, cand: dict) -> list[str]:
             else:
                 new = new[:a] + _shift_form(new[a:b], d[0] * G, d[1] * G) + new[b:]
         forms_ = _loop_forms(run, wm, ends, f"{path.name}/pull/{cand['ref']}")
+        if "supply" in cand:
+            forms_.extend(cand["flag_forms"])
+            forms_.append(_shift_form(cand["supply"][0], d[0] * G, d[1] * G))
         # a name the old tie carried goes on the new wire's longest leg
         legs = sorted(_loop_legs(run), key=lambda ab: -(abs(ab[0][0] - ab[1][0])
                                                         + abs(ab[0][1] - ab[1][1])))
@@ -5631,6 +5638,112 @@ def _pull_texts(path: Path, cand: dict) -> list[str]:
         at = m if m >= 0 else new.rstrip().rfind(")")
         out.append(new[:at] + "\n\t".join(forms_) + "\n\t" + new[at:])
     return out
+
+
+def _rail_cluster(users):
+    """Rank load pins by neighbours within 30 grid steps, then local spread."""
+    def rank(c):
+        nearby = [math.dist(c, q) for q in users if math.dist(c, q) <= 30]
+        return -len(nearby), sum(nearby), c
+    return sorted(users, key=rank)
+
+
+def _flag_spur(sheet, items, src, cand, tee_dots):
+    """Give a crowded supply flag its own short branch at the vacated tee
+    instead of leaving it in the bend beside the connector."""
+    tee = cand["qc"]
+    dx, dy = cand["qout"]
+    end = (tee[0] + 5 * dx, tee[1] + 5 * dy)
+    for k, (head, (a, b), pts, ink, sym) in enumerate(items):
+        if head != "symbol" or sym not in src.flags or len(pts) != 1:
+            continue
+        old = cell(pts[0])
+        if math.dist(old, tee) > 12 or old == tee:
+            continue
+        dots = [i for i, (h, _, ps, _, _) in enumerate(items)
+                if h == "junction" and cell(ps[0]) == old]
+        if len(dots) != 1 or sum(h == "wire" and old in map(cell, ps)
+                                 for h, _, ps, _, _ in items) != 2:
+            continue
+        x, y = (end[0] - old[0]) * G, (end[1] - old[1]) * G
+        area = set()
+        for u, v, w, z in ink:
+            area |= _cells_of((u+x, v+y, w+x, z+y))
+        run = [(tee[0] + i*dx, tee[1] + i*dy) for i in range(6)]
+        if area.intersection(run[:-2]):
+            continue
+        area.update(run[1:])
+        if any(area & _cells_of(box) for i, (_, _, _, boxes, _) in enumerate(items)
+               if i not in cand["drop"] and i != k and i not in tee_dots for box in boxes):
+            continue
+        return [k] + dots, [_shift_form(sheet.text[a:b], x, y)] + _loop_forms(run, set(), {}, sym.ref)
+    return None
+
+
+def _seat_supply(path: Path, top: Path, before) -> list:
+    """A zero-ohm link on a long power spur feeding scattered local labels:
+    put the link by the loads. Replace only its bare input spur with the
+    same power symbol, and the lone output label with a real connection."""
+    import schem_lint as lint
+
+    got = _sheet_items(path)
+    if not got:
+        return []
+    sheet, items = got
+    links = {s.ref: s for s in sheet.syms if s.ref.startswith("R")
+             and s.value.upper() in ("0", "0R", "0Ω") and len(s.visible_pins()) == 2}
+    if not links:
+        return []
+    for cand in _pull_cands(path, set()):
+        link = links.get(cand["ref"])
+        if not link or cand["parts"] != [link.ref] or cand["marks"] or cand["relabel"]:
+            continue
+        if sorted(items[k][0] for k in cand["move"]) != ["label", "symbol", "wire"]:
+            continue
+        if not cand["drop"] or any(items[k][0] != "wire" for k in cand["drop"]):
+            continue
+        ip, op = sorted(link.visible_pins(), key=lambda p: p.num != cand["pin"])
+        src = next((n for n in sheet.nets if (link, ip) in n.pins), None)
+        dst = next((n for n in sheet.nets if (link, op) in n.pins), None)
+        if not src or not src.power or src.ground or not dst or dst.power or len(dst.locals) != 1:
+            continue
+        users = {cell(s.pin_page(p)): s.pin_out(p) for s, p in dst.pins if s is not link}
+        tc = cell(link.pin_page(op))
+        if len(users) < 3 or min(math.dist(tc, q) for q in users) < 24:
+            continue
+        # Only a simple three-wire tee loses its dot. A fourth leg, pin
+        # or crossing there needs the original junction.
+        tee = cand["qc"]
+        legs = [pts for h, _, pts, _, _ in items if h == "wire" and tee in map(cell, pts)]
+        dots = [k for k, (h, _, pts, _, _) in enumerate(items)
+                if h == "junction" and cell(pts[0]) == tee]
+        if len(legs) != 3 or len(dots) != 1 or any(c == tee for c, *_ in _Drawn(sheet).pins):
+            continue
+        move = [k for k in cand["move"] if items[k][0] == "symbol"]
+        extra, forms_ = _flag_spur(sheet, items, src, cand, dots) or (dots, [])
+        drop = cand["drop"] + extra + [k for k in cand["move"] if k not in move]
+        base = max([9000] + [int(v) for f in sheet_files(top) for v in
+                             re.findall(r'\(property "Reference" "#PWR(\d+)"', f.read_text())])
+        dr = Drawing(sheet, base)
+        dr.power_clone(src.power[0], link.pin_page(ip), link.pin_out(ip))
+        c = dr.clones[0]
+        mark = _clone_text(c["proto"], c["ref"], c["at"], c["text"][:2], c["text"][2],
+                           path.name, c["n"])
+        was = lint.measure(path, _cli())
+        for qc in _rail_cluster(users)[:3]:
+            trial = dict(cand, tc=tc, tout=link.pin_out(op), qc=qc, qout=users[qc],
+                         gain=16, move=move, drop=drop, flag_forms=forms_, supply=(mark, dr.power_boxes[0]))
+            for new in _pull_texts(path, trial):
+                path.write_text(new, encoding="utf-8")
+                if not diff_netlists(before, netlist(top)):
+                    _settle_wired_text(path, top, before)
+                    _shorten_detours(path, top, before)
+                    now = lint.measure(path, _cli())
+                    if (all(v <= was[k] for k, v in now.items() if isinstance(v, int))
+                            and not diff_netlists(before, netlist(top))):
+                        return [link.ref]
+                path.write_text(sheet.text, encoding="utf-8")
+    return []
 
 
 def _pull_tails(path: Path, top: Path, before) -> list[str]:
@@ -6794,6 +6907,11 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         late = _pull_tails(path, top, before)
         if late:
             rep["tails_pulled"] = rep.get("tails_pulled", []) + late
+        # a zero-ohm link left at the end of a long supply spur (pd-trigger's
+        # R14 under VBUS) goes beside the loads its output labels feed
+        seated = _seat_supply(path, top, before)
+        if seated:
+            rep["supply_seated"] = seated
         jogged = _jog_gaps(path, top, before)
         if jogged:
             rep["gaps_jogged"] = jogged
@@ -6803,10 +6921,18 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         shorter = _shorten_detours(path, top, before)
         if shorter:
             rep["shortened"] = shorter
+        # a seated supply link shortens its own wires before it is kept
+        if shorter or seated:
             if not repacked:
                 smaller = _repack_wired(path, top, before, after_shortcut=True)
                 if smaller:
                     rep["paper"] = smaller
+        if seated:
+            # the seated link's moves and that repack can leave two runs
+            # in one line that the jog above never saw
+            late_jog = _jog_gaps(path, top, before)
+            if late_jog:
+                rep["gaps_jogged"] = rep.get("gaps_jogged", 0) + late_jog
         if diff_netlists(before, netlist(top)):
             raise LayoutError("netlist changed after the site passes")
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw

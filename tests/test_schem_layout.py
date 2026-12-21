@@ -2693,3 +2693,25 @@ def test_shortcut_relocates_tee_to_nearer_bend():
     new = sl._shortcut(text, chain, {(10, 10), (20, 8), (30, 8)}, set(), "tee")
     assert sl._JUNCTION_AT.findall(new) == [("25.4", "12.7")]
     assert ("12.7", "12.7", "25.4", "12.7") in sl._WIRE_FORM.findall(new)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path):
+    """Fix R: pd-trigger's R14 (0R, VBUS to VIND) hung at the end of a long
+    VBUS spur, its VIND label far from the three resistors it feeds. The
+    site copy moves it beside them with its own VBUS symbol, keeps the
+    netlist, raises no schem_lint count and stays on A4."""
+    import schem_lint as lint
+    shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "b")
+    path = tmp_path / "b" / "pd-trigger.kicad_sch"
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0 and rep["supply_seated"] == ["R14"], rep
+    assert rep["paper"] == "A4", rep
+    view = tmp_path / "view" / path.name
+    assert not sl.diff_netlists(sl.netlist(path), sl.netlist(view))
+    now = lint.measure(view, sl._cli())
+    assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
+    syms = {s.ref: s.at for s in sl.Sheet(view).syms}
+    near = min(math.dist(syms["R14"][:2], syms[r][:2]) for r in ("R13", "R10", "R8"))
+    assert near < 30, syms["R14"]
