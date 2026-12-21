@@ -21,6 +21,9 @@ attestation confers order-ready, and ordering consumes ONLY that attestation.
 ## The sequence
 
 1. `report_gen.py` - the design doc is what the human approves against.
+   Then `check_requirements.py --workspace <ws>` again: with a placed board it
+   warns where the doc or the brief puts a part on the wrong side
+   (`doc_part_side_drift`). Fix the sentence, or the board, before H4.
 2. `order_quote.py` - the quote matrix. `estimated: true` on every figure:
    transcribed headline prices, no panelization, no promotions. The JLC cart is
    the only real quote.
