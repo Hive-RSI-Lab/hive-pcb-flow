@@ -107,7 +107,9 @@ CHECKLISTS_DIR = SKILL / "reference" / "knowledge" / "checklists"
 
 # Controlled class vocabulary (grow it here when a NEW class is real - same
 # pattern as cluster_violations.FIXER_HINTS; tests pin committed records to it).
+PART_CLASS = "datasheet-layout"   # the one class coverage() asks of a part slot
 CLASSES = frozenset({
+    PART_CLASS,
     "power-loop", "emi", "thermal", "thermal-via", "decoupling", "feedback",
     "selection", "sourcing", "inrush", "sequencing", "return-path",
     "constraints-emission", "esd", "creepage",
@@ -115,6 +117,9 @@ CLASSES = frozenset({
                     # stubs/vias) - what the interface checklists require and
                     # no record holds yet
 })
+# What a block or interface checklist may require: only a part slot is ever
+# asked for PART_CLASS, so a checklist naming it is a mistake.
+CHECKLIST_CLASSES = CLASSES - {PART_CLASS}
 STATUSES = ("active", "draft", "superseded")
 PROSE_MAX = 1500  # prompt-injected; a record is a focused fact, not an essay
 
@@ -898,9 +903,10 @@ def validate(records_dir: Path | str | None = None,
             claimed[key] = p.name
         for i, req in enumerate(data.get("requires") or []):
             if isinstance(req, dict) and norm_token(req.get("class", "")) \
-                    not in CLASSES:
+                    not in CHECKLIST_CLASSES:
                 problems.append(f"{where}: requires[{i}].class "
-                                f"{req.get('class')!r} not in CLASSES")
+                                f"{req.get('class')!r} not in "
+                                "CHECKLIST_CLASSES")
         # Alias drift: coverage() selects records by the slot's own token, so
         # when a record covers a required class under one of the checklist's
         # tokens but not another, a slot spelled the other way reads `gap`.
@@ -1626,7 +1632,7 @@ def coverage(ws: Path | str, records: list[dict] | None = None,
                 "thin" if ext["file"] and not ext["error"] and ext["layout_notes"]
                 else "missing")
             entry["classes"].append({
-                "class": "datasheet-layout", "min_level": "part",
+                "class": PART_CLASS, "min_level": "part",
                 "verdict": "covered" if layout_ok else "gap",
                 "records": evals})
             if layout_ok or any(e["satisfies"] for e in evals):
@@ -1641,7 +1647,7 @@ def coverage(ws: Path | str, records: list[dict] | None = None,
             stalled = [e for e in evals if e["blocker"] == "draft-unverified"]
             if stalled:                       # U21: same bucket for part slots
                 draft_unverified.append(
-                    {"slot": s["id"], "class": "datasheet-layout",
+                    {"slot": s["id"], "class": PART_CLASS,
                      "verdict": verdict,
                      "records": [e["id"] for e in stalled]})
             if verdict == "gap":
@@ -1655,7 +1661,7 @@ def coverage(ws: Path | str, records: list[dict] | None = None,
                     "slot": s["id"], "kind": "part", "mpn": s.get("mpn"),
                     "lcsc": s.get("lcsc"), "package": s.get("package"),
                     "block": s.get("block"), "operating_point": op,
-                    "missing": [{"class": "datasheet-layout",
+                    "missing": [{"class": PART_CLASS,
                                  "min_level": "part"}],
                     "reasons": [why],
                     "related_records": sorted({e["id"] for e in evals}),

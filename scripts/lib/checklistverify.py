@@ -94,7 +94,7 @@ def _classes(item: dict) -> list[str]:
 
 def _foreign(item: dict, rng: random.Random, taken: set[str]) -> str | None:
     have = set(_classes(item)) | taken
-    pool = sorted(c for c in knowledgelib.CLASSES if c not in have)
+    pool = sorted(c for c in knowledgelib.CHECKLIST_CLASSES if c not in have)
     return rng.choice(pool) if pool else None
 
 
