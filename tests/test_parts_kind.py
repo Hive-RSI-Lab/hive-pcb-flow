@@ -175,9 +175,11 @@ def test_category_browse_asks_a_refused_page_once_more(fake_jlc, monkeypatch):
 
 
 def test_category_browse_pages_are_small_and_many_at_once():
-    """A JLC page's time grows with its rows (1000 rows 13-15 s, 250 rows
-    about 4 s): an 8000-row browse goes out as small pages in at most two
-    rounds, not 1000-row ones (d6fw-1: 7 such browses, 37-53 s each)."""
+    """Guards the two settings, not the timing: a JLC page's time grows with
+    its rows (1000 rows 13-15 s, 250 rows about 4 s), so an 8000-row browse
+    should be small pages in at most two rounds of the pool, not 1000-row
+    ones (d6fw-1: 7 such browses, 37-53 s each). The overlap itself is
+    test_category_browse_fetches_pages_after_the_first_together."""
     pages = math.ceil(8000 / parts_search._BROWSE_PAGE) - 1  # after page 1
     assert parts_search._BROWSE_PAGE <= 250
     assert pages <= 2 * parts_search._BROWSE_WORKERS

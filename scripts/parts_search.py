@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import copy
 import math
+import random
 import re
 import shlex
 import sys
@@ -292,7 +293,8 @@ def browse(sources: list[dict], *, words: list[str], attrs: dict, mins: dict,
                       ) -> tuple[list[dict], int]:
             # Many pages at once (and other runs beside this one) can be
             # refused while the site still answers: ask a page once more
-            # before the browse fails.
+            # before the browse fails, each page after its own short wait so
+            # the refused ones don't all come back at the same moment.
             for last in (False, True):
                 try:
                     return partslib.category_search(
@@ -301,7 +303,7 @@ def browse(sources: list[dict], *, words: list[str], attrs: dict, mins: dict,
                 except retry_on:
                     if last:
                         raise
-                    time.sleep(_RETRY_S)
+                    time.sleep(_RETRY_S * (1 + random.random()))
             raise AssertionError("unreachable")
 
         fetched, total = 0, 0
@@ -314,8 +316,13 @@ def browse(sources: list[dict], *, words: list[str], attrs: dict, mins: dict,
             last = min(math.ceil(total / _BROWSE_PAGE),
                        math.ceil(max_rows / _BROWSE_PAGE))
             if first and last > 1:
-                with ThreadPoolExecutor(max_workers=_BROWSE_WORKERS) as pool:
+                pool = ThreadPoolExecutor(max_workers=_BROWSE_WORKERS)
+                try:
                     pages += [r for r, _ in pool.map(page_rows, range(2, last + 1))]
+                finally:
+                    # A page that failed twice fails the browse: drop the
+                    # pages still queued rather than ask for them too.
+                    pool.shutdown(cancel_futures=True)
         for rows in pages:
             if not rows:
                 break
