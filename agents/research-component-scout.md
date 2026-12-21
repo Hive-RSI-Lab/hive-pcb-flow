@@ -20,6 +20,9 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    stock desc, price asc). Exit 2 = offline + no cache: fall back to web
    search and SAY SO in the summary. For a connector or other part known by
    kind, `--kind <kind>` (`--list-kinds`) browses its JLC category instead.
+   Several searches go in one call, not a loop: `--batch - --brief --out
+   research/raw/<block>-sweep.json`, one search's options per stdin line;
+   a line with status `error` was not answered, so run it again.
 2. Web search - for shortlist discovery and app-note reality checks only;
    every candidate MUST be re-verified through parts_search for stock/price.
 

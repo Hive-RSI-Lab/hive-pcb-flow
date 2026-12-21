@@ -26,6 +26,14 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
   numbers and finds nothing for "RCA jack". `--list-kinds` lists the kinds;
   `--category NAME` browses any JLC category. A kind that misses or lets
   through the wrong parts gets fixed in `reference/part_kinds.yaml`.
+- More than one search? One call, never a shell loop or a call per part:
+  `scripts/parts_search.py --batch - --limit 8 --brief --out <temp>/rows.json`
+  with one search's options per stdin line (`--query "10uF 25V X5R 0805"
+  --package 0805`). It runs them side by side, prints one short line per
+  candidate to choose from, and puts the whole rows in the file: copy your
+  picks into parts.json from there by script. Send every block's first
+  searches in the first call. A line with status `error` was not answered:
+  run it again, it is not a stock-out.
 
 ## Selection rules (SPEC P3)
 1. Passives: `parts_search --pick basic-passive --qty N` picks them (Basic,

@@ -79,12 +79,13 @@ def require_httpx():
 
 
 def live_search(keyword: str, page: int = 1, page_size: int = 25,
-                part_type: str | None = None) -> tuple[list[dict], int]:
+                part_type: str | None = None, strict: bool = False
+                ) -> tuple[list[dict], int]:
     """JLCPCB keyword search -> (rows, total).
 
     A network or HTTP failure returns an empty result, so an empty return here
     is ambiguous (no matches vs. offline); callers resolve it with
-    endpoint_reachable().
+    endpoint_reachable(). With strict the failure raises instead.
     """
     httpx = require_httpx()
     payload: dict = {"keyword": keyword, "currentPage": page,
@@ -94,6 +95,8 @@ def live_search(keyword: str, page: int = 1, page_size: int = 25,
     try:
         return _jlc_post(payload)
     except (httpx.HTTPError, OSError, ValueError, PartsError):
+        if strict:
+            raise
         return [], 0
 
 

@@ -1006,6 +1006,95 @@ def test_parts_search_offline_no_db_exit2(tmp_path, capsys, monkeypatch):
     assert "unreachable" in payload["error"]
 
 
+def _batch_file(tmp_path, text):
+    f = tmp_path / "searches.txt"
+    f.write_text(text, encoding="utf-8")
+    return ["--batch", str(f)]
+
+
+def test_parts_search_batch_keeps_order_and_shares_options(tmp_path, capsys, monkeypatch):
+    import time
+    asked = []
+
+    def live(q, **k):
+        asked.append((q, k["strict"]))
+        time.sleep(0.1 if q == "first" else 0)  # the first answers last
+        return list(_CANNED), 3
+    monkeypatch.setattr(partslib, "live_search", live)
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, '# passives\n--query first\n\n'
+                               '--query "second one" --min-stock 0 --limit 1\n'
+                               '--query third --filters package=0603\n'),
+        "--min-stock", "1000"], tmp_path, capsys)
+    assert code == 0 and payload["status"] == "pass" and payload["count"] == 3
+    assert [s["query"] for s in payload["searches"]] == ["first", "second one", "third"]
+    assert sorted(asked) == [("first", True), ("second one", True), ("third", True)]
+    rows = [[r["lcsc"] for r in s["results"]] for s in payload["searches"]]
+    # shared --min-stock 1000 keeps C3; line 2 overrides it; line 3 adds to it
+    assert rows == [["C3"], ["C3"], []]
+    assert payload["searches"][1]["filters"]["min_stock"] == "0"
+
+
+@pytest.mark.parametrize("line, says", [
+    ("--query x --out y.json", "--out"),
+    ("--query x --batch y", "--batch"),
+    ("--package 0603", "one of --query"),
+    ('--query "open', "quotation"),
+])
+def test_parts_search_batch_bad_line_searches_nothing(
+        line, says, tmp_path, capsys, monkeypatch):
+    called = []
+    monkeypatch.setattr(partslib, "live_search",
+                        lambda *a, **k: called.append(1) or (list(_CANNED), 3))
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, f"--query ok\n{line}\n"), tmp_path, capsys)
+    assert code == 2 and payload["status"] == "error"
+    assert "line 2" in payload["error"] and says in payload["error"]
+    assert not called
+
+
+def test_parts_search_batch_empty_file_exit2(tmp_path, capsys):
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, "# none\n"), tmp_path, capsys)
+    assert code == 2 and "no searches" in payload["error"]
+
+
+def test_parts_search_batch_refused_request_is_not_empty(tmp_path, capsys, monkeypatch):
+    """A 429 while the site still answers must not read as "no match"."""
+    import httpx
+    tries = []
+
+    def post(url, **k):
+        word = k["json"]["keyword"]
+        tries.append(word)
+        body = {"code": 200, "data": {"componentPageInfo": {"total": 0, "list": []}}}
+        refused = word == "refused" or (word == "once" and tries.count("once") == 1)
+        return httpx.Response(429 if refused else 200, json=body,
+                              request=httpx.Request("POST", url))
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(partslib, "endpoint_reachable", lambda: True)
+    monkeypatch.setattr(parts_search, "_RETRY_S", 0)
+    code, payload = run_main(parts_search, _batch_file(
+        tmp_path, "--query refused\n--query once\n--query nothing\n"), tmp_path, capsys)
+    assert code == 2 and payload["status"] == "error"
+    assert [s["status"] for s in payload["searches"]] == ["error", "empty", "empty"]
+    assert "not proof of no match" in payload["searches"][0]["error"]
+    assert "--query refused" in payload["error"]
+    assert tries.count("refused") == 2 and tries.count("once") == 2
+
+
+def test_parts_search_brief_prints_short_rows_and_files_whole_ones(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(partslib, "live_search", lambda *a, **k: (list(_CANNED), 3))
+    out = tmp_path / "rows.json"
+    assert parts_search.main([*_batch_file(tmp_path, "--query x\n"),
+                              "--brief", "--out", str(out)]) == 0
+    brief = json.loads(capsys.readouterr().out)["searches"][0]["results"]
+    whole = json.loads(out.read_text(encoding="utf-8"))["searches"][0]["results"]
+    assert [r.split(" | ")[0] for r in brief] == [r["lcsc"] for r in whole] == ["C3", "C2", "C1"]
+    assert "attributes" in whole[0]
+
+
 def _block_import(monkeypatch, name):
     import builtins
     real = builtins.__import__

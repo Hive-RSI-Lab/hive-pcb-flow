@@ -28,6 +28,11 @@ What moved where:
   `scripts/lib/partslib.py`): finding a part by what it is, by browsing its
   JLC category, since the keyword search only matches part numbers. Tested
   offline by `tests/test_parts_kind.py`.
+- `scripts/parts_search.py --batch/--brief`: many searches in one call, a few
+  at a time, and short rows to choose from. The part-sourcer waited 2-3 min on
+  one-at-a-time searches. `partslib.live_search(strict=True)` raises on a
+  failed request, so a refused search in a batch is an error, not "no match".
+  Tested offline in `tests/test_parts.py`.
 - Fixes from building boards here (issue #5, hwde-led-test), each tested in
   `tests/test_sourcer_records.py`:
   - `scripts/bom_cpl.py` reads a footprint's LCSC number from `LCSC Part`
