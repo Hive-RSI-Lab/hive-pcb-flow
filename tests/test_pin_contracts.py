@@ -406,3 +406,36 @@ def test_an_active_high_reset_with_only_a_cap_is_a_note():
 def test_a_normally_closed_jumper_ties_the_pin():
     assert _en_via("Jumper_NC_Small") == []
     assert _en_via("Jumper_NO_Small") == [("pin_undriven", "warning")]
+
+
+def _switched_en(sw_ref, throw_net, pull_net):
+    # EN on a slide switch's common, pulled to `pull_net` by R1; the
+    # switch's throw goes to `throw_net`
+    nets = {"+3V3": [_m("U2", "1", "VIN", "power_in"), _m("C1", "1")],
+            "GND": [_m("U2", "2", "GND", "power_in"), _m("C1", "2")],
+            "/EN": [_m("U2", "3", "EN", "input"), _m("R1", "1"),
+                    _m(sw_ref, "2")]}
+    nets[pull_net].append(_m("R1", "2"))
+    nets[throw_net].append(_m(sw_ref, "1"))
+    fs = _find(nets)
+    return [(f["kind"], f["severity"]) for f in fs
+            if f["kind"].startswith("pin_")], fs
+
+
+def test_a_switch_to_the_rail_over_a_pulldown_is_a_switched_enable():
+    # the usual power switch: off pulled low, on tied to the rail
+    sev, fs = _switched_en("SW1", "+3V3", "GND")
+    assert sev == [("pin_level", "warning")]
+    assert "SW1" in fs[0]["msg"] and "runs only while" in fs[0]["msg"]
+
+
+def test_a_switch_to_ground_over_a_pulldown_is_still_an_error():
+    # closed or open, EN sits low: the part never runs
+    sev, _ = _switched_en("SW1", "GND", "GND")
+    assert sev == [("pin_level", "error")]
+
+
+def test_a_button_to_the_rail_over_a_pulldown_is_a_warning():
+    sev, fs = _switched_en("BTN1", "+3V3", "GND")
+    assert sev == [("pin_level", "warning")]
+    assert "push button" in fs[0]["msg"]

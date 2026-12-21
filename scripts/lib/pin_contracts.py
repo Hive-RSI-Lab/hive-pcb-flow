@@ -577,6 +577,29 @@ def _rail_choice(g: ec.Graph, node: str | None, on_node: list) -> bool:
     return any({"supply", "ground"} <= roles for roles in by.values())
 
 
+def _switch_sets(g: ec.Graph, node: str, on_node: list,
+                 want: str | None) -> str | None:
+    """The switch, button or open jumper on `node` whose other side sits at
+    `want` (a supply for `high`, ground for `low`, or a net pulled there):
+    closed, it gives the pin the level its contract wants, so a pull the
+    other way is the off state of a switched enable, not a part that never
+    runs. A slide switch's common with a pull-down and its throw to the
+    rail is the usual power switch."""
+    if want not in ("high", "low"):
+        return None
+    for e in on_node:
+        if not e.momentary:
+            continue
+        other = e.b if e.a == node else e.a
+        if other != node and ec.static_level(g, other) == want:
+            return e.name
+    return None
+
+
+def _other(level: str | None) -> str:
+    return {"high": "low", "low": "high"}.get(level or "", "at the other level")
+
+
 def _bridged(comp: dict) -> set[str]:
     """The pads a multi-pad jumper's symbol draws joined:
     SolderJumper_3_Bridged12 -> {'1', '2'}, Bridged123 -> all three."""
@@ -700,6 +723,7 @@ def findings(parsed: dict, rails: dict[str, float],
     comps = parsed["components"]
     cs = contracts()
     raw = ec.check(g, [c for c in cs])
+    want = {c.name: r.want for c in cs for r in c.rules if r.rule == "level"}
     checked = sum(1 for t in g.terminals if _parts(t.name)[1])
     out = []
     for f in raw:
@@ -719,6 +743,22 @@ def findings(parsed: dict, rails: dict[str, float],
                                 # with an internal pull-up
             sev = "info"        # an active-high one may have no internal
                                 # pull: worth a look, not a fault
+        if f["rule"] == "level" and f["node"]:
+            lv = want.get(f["contract"])
+            sw = _switch_sets(g, f["node"], on_node, lv)
+            if sw:
+                out.append({
+                    "kind": KIND["level"], "severity": "warning", "net": net,
+                    "refs": [ref], "pin": base, "pin_number": pin,
+                    "contract": contract, "at": [f"{ref}.{pin}"],
+                    "msg": f"{ref} ({val}) pin {pin} {base} sits "
+                           f"{_other(lv)} on '{net}' until "
+                           f"{sw} is closed, which sets it "
+                           f"{lv}: the part runs only while {sw} is "
+                           f"closed. Check that {sw} is the control meant "
+                           "(a push button alone stops it again on "
+                           f"release) [{f['source']}]"})
+                continue
         if f["rule"] == "defined" and _rail_choice(g, f["node"], on_node):
             continue            # an open jumper that ties it to a supply or
                                 # to ground: a level chosen at assembly
