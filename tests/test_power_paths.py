@@ -424,6 +424,27 @@ def test_power_path_via_on_a_tracks_body_joins_it(tmp_path):
     assert r["amps"] == 0.0
 
 
+def test_power_path_stacked_vias_join_with_no_track_between(tmp_path):
+    """hdi-bga: each BGA ball drops through a microvia, a buried via and a
+    second microvia at one spot; every ball read as open."""
+    body = """  (via micro (at 2 5) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu") (net "VBUS"))
+  (via blind (at {x} 5) (size 0.4) (drill 0.2) (layers "In1.Cu" "B.Cu") (net "VBUS"))
+  (segment (start {x} 5) (end 27 5) (width 2) (layer "B.Cu") (net "VBUS"))
+  (via (at 27 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "VBUS"))
+"""
+
+    def amps(x):
+        pcb = _board(tmp_path, body.format(x=x))
+        pcb.write_text(pcb.read_text().replace(
+            '(2 "B.Cu" signal)', '(4 "In1.Cu" signal) (2 "B.Cu" signal)'))
+        bg = geom.BoardGeom.from_file(pcb)
+        return check_power_path.path_flow(bg, "VBUS", "J1", "Q1", 10, 0.5,
+                                          0.02)["amps"]
+    assert amps(2) == pytest.approx(0.5)     # stacked: each via carries it once
+    assert amps(2.15) == pytest.approx(0.5)  # off centre, still in the pad
+    assert amps(2.34) == 0.0                 # the pads only graze
+
+
 def test_power_path_track_through_a_pad_joins_it(tmp_path):
     """#785, hc-power: +5V_AUX L1 -> D2 read as open, the F.Cu track running
     through D2's pad 2 with both ends outside it."""

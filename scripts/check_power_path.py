@@ -380,7 +380,6 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
     for node, pd in pad_feet:
         g.edge(node, ("pad", pd.ref, pd.number), INF)
     for vi, v in enumerate(vias):
-        cap = via_a if via_a else via_amps(v.drill, plating, dt_c)
         disc = v.poly
         for node, xy, layer, _hw in ends:
             if v.spans(layer) and math.dist(xy, v.at) <= \
@@ -393,9 +392,23 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                 g.edge(("via", vi, layer), ("pad", p.ref, p.number), INF)
             for j in fills_at(Point(v.at), layer, v.diameter / 2):
                 g.edge(("via", vi, layer), ("fill", j), INF)
+    # a microvia stacked on a buried or through via: one's centre is in the
+    # other's pad on a layer both reach, and no track need join them (HDI
+    # via-in-pad stacks). Pads that only graze are not joined, as for a track.
+    via_tree = STRtree([v.poly for v in vias]) if vias else None
+    for vi, v in enumerate(vias):
+        for vj in via_tree.query(v.poly):
+            u = vias[vj]
+            if vj > vi and math.dist(u.at, v.at) <= \
+                    max(u.diameter, v.diameter) / 2 + TOL:
+                for layer in set(u.layers) & set(v.layers):
+                    g.edge(("via", vi, layer), ("via", int(vj), layer), INF)
+    # last: a barrel reaches only the layers some copper meets the via on
+    for vi, v in enumerate(vias):
+        cap = via_a if via_a else via_amps(v.drill, plating, dt_c)
+        for layer in v.layers:
             if ("via", vi, layer) in g.idx:
-                g.edge(("via", vi, layer), ("barrel", vi), cap,
-                       ("via", vi))
+                g.edge(("via", vi, layer), ("barrel", vi), cap, ("via", vi))
     for p in pads:
         for layer in p.layers:
             for j in fills_at(p.poly, layer):
