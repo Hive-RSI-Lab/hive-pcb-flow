@@ -1006,6 +1006,17 @@ def test_parts_search_offline_no_db_exit2(tmp_path, capsys, monkeypatch):
     assert "unreachable" in payload["error"]
 
 
+def test_parts_search_single_search_stays_lenient(tmp_path, capsys, monkeypatch):
+    """Only a batch asks for strict: one refused search still reads the site's
+    reachability, as before."""
+    import httpx
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        429, json={}, request=httpx.Request("POST", url)))
+    monkeypatch.setattr(partslib, "endpoint_reachable", lambda: True)
+    code, payload = run_main(parts_search, ["--query", "x"], tmp_path, capsys)
+    assert code == 0 and payload["status"] == "empty"
+
+
 def _batch_file(tmp_path, text):
     f = tmp_path / "searches.txt"
     f.write_text(text, encoding="utf-8")
@@ -1032,7 +1043,78 @@ def test_parts_search_batch_keeps_order_and_shares_options(tmp_path, capsys, mon
     rows = [[r["lcsc"] for r in s["results"]] for s in payload["searches"]]
     # shared --min-stock 1000 keeps C3; line 2 overrides it; line 3 adds to it
     assert rows == [["C3"], ["C3"], []]
-    assert payload["searches"][1]["filters"]["min_stock"] == "0"
+    assert [s["filters"] for s in payload["searches"]] == [
+        {"min_stock": "1000"}, {"min_stock": "0"},
+        {"min_stock": "1000", "package": "0603"}]
+
+
+def test_parts_search_batch_line_replaces_a_shared_filter(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(partslib, "live_search", lambda *a, **k: (list(_CANNED), 3))
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, "--query x --filters package=0805\n"),
+        "--package", "0603", "--filters", "min_stock=5"], tmp_path, capsys)
+    assert code == 0
+    assert payload["searches"][0]["filters"] == {"package": "0805", "min_stock": "5"}
+
+
+def test_parts_search_batch_searches_run_side_by_side(tmp_path, capsys, monkeypatch):
+    import threading
+    both = threading.Barrier(2, timeout=5)  # breaks unless two are in flight
+
+    def live(*a, **k):
+        both.wait()
+        return list(_CANNED), 3
+    monkeypatch.setattr(partslib, "live_search", live)
+    code, _ = run_main(
+        parts_search, _batch_file(tmp_path, "--query a\n--query b\n"), tmp_path, capsys)
+    assert code == 0
+
+
+def test_parts_search_batch_mixes_kind_and_query(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(partslib, "live_search", lambda *a, **k: (list(_CANNED), 3))
+    monkeypatch.setattr(parts_search, "browse", lambda sources, **k: (
+        [partslib.normalize(_CANNED[0])],
+        [{"category": s["category"], "truncated": False} for s in sources]))
+    code, payload = run_main(parts_search, _batch_file(
+        tmp_path, "--kind rca-jack\n--query x\n--kind nosuch\n"), tmp_path, capsys)
+    assert code == 2
+    assert [s["status"] for s in payload["searches"]] == ["pass", "pass", "error"]
+    assert payload["searches"][0]["kind"] == "rca-jack"
+    brief = parts_search._brief(payload)["searches"]
+    assert "unknown kind" in brief[2]["error"] and brief[1]["source"] == "live"
+
+
+def test_parts_search_batch_unreadable_input_exit2(tmp_path, capsys, monkeypatch):
+    called = []
+    monkeypatch.setattr(partslib, "live_search",
+                        lambda *a, **k: called.append(1) or (list(_CANNED), 3))
+    f = tmp_path / "latin1.txt"
+    f.write_bytes(b"--query 10\xb5F\n")
+    code, payload = run_main(parts_search, ["--batch", str(f)], tmp_path, capsys)
+    assert code == 2 and "decode" in payload["error"]
+    # a missing --out folder is found before the searches, not after them
+    assert parts_search.main([*_batch_file(tmp_path, "--query x\n"),
+                              "--out", str(tmp_path / "no" / "rows.json")]) == 2
+    assert "folder does not exist" in json.loads(capsys.readouterr().out)["error"]
+    assert not called
+
+
+def test_parts_search_batch_refused_request_with_db(tmp_path, capsys, monkeypatch):
+    def refuse(*a, **k):
+        raise partslib.PartsError("JLC search failed: code 429")
+    monkeypatch.setattr(partslib, "live_search", refuse)
+    monkeypatch.setattr(parts_search, "_RETRY_S", 0)
+    hit = [partslib.normalize(_CANNED[0])]
+    monkeypatch.setattr(partslib, "db_search",
+                        lambda db, q, **k: list(hit) if q == "cached" else [])
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, "--query cached\n--query absent\n"), "--db", "c.sqlite3"],
+        tmp_path, capsys)
+    cached, absent = payload["searches"]
+    assert code == 2 and absent["status"] == "error"
+    assert "not proof of no match" in absent["error"]
+    assert cached["status"] == "pass" and cached["source"] == "db"
+    assert "429" in cached["note"]
 
 
 @pytest.mark.parametrize("line, says", [
@@ -1068,6 +1150,8 @@ def test_parts_search_batch_refused_request_is_not_empty(tmp_path, capsys, monke
         word = k["json"]["keyword"]
         tries.append(word)
         body = {"code": 200, "data": {"componentPageInfo": {"total": 0, "list": []}}}
+        if word == "hollow":  # 200 without a result page
+            body = {"code": 200, "data": None}
         refused = word == "refused" or (word == "once" and tries.count("once") == 1)
         return httpx.Response(429 if refused else 200, json=body,
                               request=httpx.Request("POST", url))
@@ -1075,9 +1159,9 @@ def test_parts_search_batch_refused_request_is_not_empty(tmp_path, capsys, monke
     monkeypatch.setattr(partslib, "endpoint_reachable", lambda: True)
     monkeypatch.setattr(parts_search, "_RETRY_S", 0)
     code, payload = run_main(parts_search, _batch_file(
-        tmp_path, "--query refused\n--query once\n--query nothing\n"), tmp_path, capsys)
+        tmp_path, "--query refused\n--query once\n--query nothing\n--query hollow\n"), tmp_path, capsys)
     assert code == 2 and payload["status"] == "error"
-    assert [s["status"] for s in payload["searches"]] == ["error", "empty", "empty"]
+    assert [s["status"] for s in payload["searches"]] == ["error", "empty", "empty", "error"]
     assert "not proof of no match" in payload["searches"][0]["error"]
     assert "--query refused" in payload["error"]
     assert tries.count("refused") == 2 and tries.count("once") == 2

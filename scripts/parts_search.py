@@ -25,7 +25,8 @@ JLC category the same way; --attr / --attr-min filter it by attribute.
 
 Several searches go in one call with --batch: one search per line, each line
 the options of a single search, run a few at a time (about four times as fast
-as a shell loop). Options beside --batch apply to every line. The payload's
+as a shell loop). Options beside --batch apply to every line that
+does not set them itself. The payload's
 `searches` holds one payload per line, in order; a line whose search failed
 has status "error" and the call exits 2, the other lines still answered.
 --brief cuts each result row to one line of text; with --out the whole rows go
@@ -393,6 +394,10 @@ def search(args, strict: bool = False) -> dict:
             source = "db"
             raw_norm = partslib.db_search(args.db, args.query, limit=window)
             parts = raw_norm  # already normalized
+            if strict and notes and not parts:
+                raise partslib.PartsError(
+                    f"{notes[0]}; the cache has no match either, which is not "
+                    "proof of no match - run this line again")
         elif not partslib.endpoint_reachable():
             raise partslib.PartsError(
                 "JLCPCB search endpoint unreachable and no --db cache given. "
@@ -535,7 +540,7 @@ def _brief(payload: dict) -> dict:
         return {**payload, "searches": [_brief(s) for s in payload["searches"]]}
     if "results" not in payload:
         return payload
-    keep = ("script", "status", "line", "kind", "query", "query_retried", "pick",
+    keep = ("script", "status", "source", "line", "kind", "query", "query_retried", "pick",
             "total", "count", "hint", "note")
     return {**{k: payload[k] for k in keep if payload.get(k) is not None},
             "row": "lcsc | mpn | brand | package | type | stock | price | description",
@@ -573,6 +578,14 @@ def _batch_args(text: str, shared: argparse.Namespace) -> list[tuple[str, argpar
     A line that does not parse fails the whole batch before any search."""
     ap = _LineParser(prog="--batch line", add_help=False, allow_abbrev=False)
     _add_search_args(ap)
+    # The shared filter flags become --filters items, so whichever way a line
+    # spells a filter it adds to them or replaces the one of the same name.
+    shared = copy.deepcopy(shared)
+    common = [f"{k}={v}" for k, v in
+              _merge_filter_args(shared, _parse_filters(shared.filters)).items()]
+    shared.filters, shared.basic_only = [], False
+    shared.package = shared.min_stock = shared.max_price = None
+    shared.brand = shared.contains = None
     out = []
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -584,6 +597,7 @@ def _batch_args(text: str, shared: argparse.Namespace) -> list[tuple[str, argpar
                 raise _LineError("one of --query, --kind or --category is required")
         except (_LineError, ValueError) as exc:  # ValueError: an open quote
             raise partslib.PartsError(f"--batch line {n} '{line}': {exc}") from exc
+        one.filters = common + one.filters
         out.append((line, one))
     if not out:
         raise partslib.PartsError("--batch got no searches (want one per line)")
@@ -592,10 +606,13 @@ def _batch_args(text: str, shared: argparse.Namespace) -> list[tuple[str, argpar
 
 def _batch(args) -> dict:
     try:
+        if args.out and not Path(args.out).resolve().parent.is_dir():
+            args.out, folder = None, Path(args.out).parent
+            raise partslib.PartsError(f"--out folder does not exist: {folder}")
         text = (sys.stdin.read() if args.batch == "-"
                 else Path(args.batch).read_text(encoding="utf-8"))
         jobs = _batch_args(text, args)
-    except (OSError, partslib.PartsError) as exc:
+    except (OSError, UnicodeDecodeError, partslib.PartsError) as exc:
         return {"script": "parts_search", "status": "error", "error": str(exc)}
     with ThreadPoolExecutor(max_workers=_BATCH_WORKERS) as pool:
         done = list(pool.map(lambda job: _run(job[1], strict=True), jobs))
@@ -657,7 +674,8 @@ def main(argv: list[str] | None = None) -> int:
     _add_search_args(ap)
     ap.add_argument("--batch", metavar="FILE", help="run many searches in one call: one per "
                     "line of FILE (- for stdin), each line the options of one "
-                    "search; the options given here apply to every line")
+                    "search; the options given here apply to every line "
+                    "that does not set them itself")
     ap.add_argument("--brief", action="store_true",
                     help="each result row as one line of text; with --out, "
                          "whole rows to the file and brief ones to stdout")

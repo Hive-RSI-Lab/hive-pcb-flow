@@ -93,7 +93,7 @@ def live_search(keyword: str, page: int = 1, page_size: int = 25,
     if part_type:
         payload["componentLibraryType"] = part_type
     try:
-        return _jlc_post(payload)
+        return _jlc_post(payload, strict=strict)
     except (httpx.HTTPError, OSError, ValueError, PartsError):
         if strict:
             raise
@@ -144,8 +144,10 @@ def _jlc_item(item: dict) -> dict:
     }
 
 
-def _jlc_post(payload: dict, timeout: float = 30.0) -> tuple[list[dict], int]:
-    """One POST to JLC_SEARCH_URL -> (rows, total); failures raise."""
+def _jlc_post(payload: dict, timeout: float = 30.0, strict: bool = False
+              ) -> tuple[list[dict], int]:
+    """One POST to JLC_SEARCH_URL -> (rows, total); failures raise. With strict
+    so does an answer without a result page (a search with no match has one)."""
     httpx = require_httpx()
     r = httpx.post(JLC_SEARCH_URL, json=payload, timeout=timeout, headers={
         "User-Agent": "Mozilla/5.0", "Origin": "https://jlcpcb.com",
@@ -156,6 +158,8 @@ def _jlc_post(payload: dict, timeout: float = 30.0) -> tuple[list[dict], int]:
         raise PartsError(f"JLC search failed: code {body.get('code')} "
                          f"{body.get('message') or ''}".strip())
     info = (body.get("data") or {}).get("componentPageInfo") or {}
+    if strict and not info:
+        raise PartsError("JLC search failed: the answer has no result page")
     return ([_jlc_item(i) for i in info.get("list") or []],
             int(info.get("total") or 0))
 
