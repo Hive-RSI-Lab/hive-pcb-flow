@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import copy
 import math
+import random
 import re
 import shlex
 import sys
@@ -65,10 +66,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import partslib  # noqa: E402
 
 KINDS_FILE = Path(__file__).resolve().parent.parent / "reference" / "part_kinds.yaml"
-_BROWSE_PAGE = 1000  # the endpoint serves up to 1000 rows a page
-_BROWSE_WORKERS = 4  # pages fetched at once after page 1
+# The endpoint serves up to 1000 rows a page, but a page's time grows with its
+# rows (a 1000-row page of a big category took 13-15 s, a 100-row one 1.7 s),
+# so a browse asks for small pages, many at once: an 8000-row browse of
+# "ESD and Surge Protection (TVS/ESD)" went from about 45 s to about 10 s, the
+# same rows in the same order.
+_BROWSE_PAGE = 250
+_BROWSE_WORKERS = 16  # pages fetched at once after page 1
 _BATCH_WORKERS = 4  # --batch searches run at once
-_RETRY_S = 1.0  # --batch: wait before asking again after a failed request
+_RETRY_S = 1.0  # wait before asking again after a failed request (--batch, browse)
 
 _FILTER_KEYS = {"package", "type", "min_stock", "max_price", "brand", "contains"}
 
@@ -278,14 +284,27 @@ def browse(sources: list[dict], *, words: list[str], attrs: dict, mins: dict,
     parts: list[dict] = []
     seen: set[str] = set()
     summary = []
+    retry_on = (OSError, ValueError, partslib.PartsError,
+                partslib.require_httpx().HTTPError)
     for src in sources:
         server = {**(src.get("attrs") or {}), **attrs}
         smins = {**(src.get("min") or {}), **mins}
         def page_rows(page: int, cat: str = src["category"], server=server
                       ) -> tuple[list[dict], int]:
-            return partslib.category_search(
-                cat, attrs=server, in_stock=in_stock,
-                part_type=part_type, page=page, page_size=_BROWSE_PAGE)
+            # Many pages at once (and other runs beside this one) can be
+            # refused while the site still answers: ask a page once more
+            # before the browse fails, each page after its own short wait so
+            # the refused ones don't all come back at the same moment.
+            for last in (False, True):
+                try:
+                    return partslib.category_search(
+                        cat, attrs=server, in_stock=in_stock,
+                        part_type=part_type, page=page, page_size=_BROWSE_PAGE)
+                except retry_on:
+                    if last:
+                        raise
+                    time.sleep(_RETRY_S * (1 + random.random()))
+            raise AssertionError("unreachable")
 
         fetched, total = 0, 0
         pages: list[list[dict]] = []
@@ -297,8 +316,13 @@ def browse(sources: list[dict], *, words: list[str], attrs: dict, mins: dict,
             last = min(math.ceil(total / _BROWSE_PAGE),
                        math.ceil(max_rows / _BROWSE_PAGE))
             if first and last > 1:
-                with ThreadPoolExecutor(max_workers=_BROWSE_WORKERS) as pool:
+                pool = ThreadPoolExecutor(max_workers=_BROWSE_WORKERS)
+                try:
                     pages += [r for r, _ in pool.map(page_rows, range(2, last + 1))]
+                finally:
+                    # A page that failed twice fails the browse: drop the
+                    # pages still queued rather than ask for them too.
+                    pool.shutdown(cancel_futures=True)
         for rows in pages:
             if not rows:
                 break
