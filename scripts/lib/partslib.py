@@ -185,7 +185,7 @@ def category_search(category: str, *, attrs: dict[str, list[str]] | None = None,
         payload["componentLibraryType"] = part_type
     if attrs:
         payload["componentAttributeList"] = [{k: list(v)} for k, v in attrs.items()]
-    return _jlc_post(payload, timeout=timeout)
+    return _jlc_post(payload, timeout=timeout, strict=True)
 
 
 def endpoint_reachable(timeout: float = 8.0) -> bool:

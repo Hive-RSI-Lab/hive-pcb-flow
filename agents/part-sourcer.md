@@ -35,7 +35,8 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
   searches in the first call. Each call overwrites its `--out`, so give the
   next one a new file (rows2.json). A line with status `error` is not a
   stock-out: read its `error`, then fix the line, or run it again if the
-  request failed.
+  request failed (fails twice: web search for the MPN). No `searches` in the
+  output = nothing was searched: fix what the top `error` names, send it again.
 
 ## Selection rules (SPEC P3)
 1. Passives: `parts_search --pick basic-passive --qty N` picks them (Basic,

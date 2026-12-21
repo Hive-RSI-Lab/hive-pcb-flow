@@ -1096,6 +1096,9 @@ def test_parts_search_batch_unreadable_input_exit2(tmp_path, capsys, monkeypatch
     assert parts_search.main([*_batch_file(tmp_path, "--query x\n"),
                               "--out", str(tmp_path / "no" / "rows.json")]) == 2
     assert "folder does not exist" in json.loads(capsys.readouterr().out)["error"]
+    assert parts_search.main([*_batch_file(tmp_path, "--query x\n"),
+                              "--out", str(tmp_path)]) == 2
+    assert "is a folder" in json.loads(capsys.readouterr().out)["error"]
     assert not called
 
 
@@ -1115,6 +1118,44 @@ def test_parts_search_batch_refused_request_with_db(tmp_path, capsys, monkeypatc
     assert "not proof of no match" in absent["error"]
     assert cached["status"] == "pass" and cached["source"] == "db"
     assert "429" in cached["note"]
+    # cached rows that the filters or --pick all drop are no answer either
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, "--query cached --min-stock 999999999\n"
+                               "--query cached --pick basic-passive --qty 99999999\n"),
+        "--db", "c.sqlite3"], tmp_path, capsys)
+    assert code == 2
+    assert [s["status"] for s in payload["searches"]] == ["error", "error"]
+
+
+def test_parts_search_browse_without_a_result_page_is_an_error(
+        tmp_path, capsys, monkeypatch):
+    import httpx
+    body = {"code": 200, "data": None}
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        200, json=body, request=httpx.Request("POST", url)))
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, "--kind rca-jack\n"), tmp_path, capsys)
+    assert code == 2 and "no result page" in payload["searches"][0]["error"]
+    # an unknown category does answer with an (empty) page
+    body["data"] = {"componentPageInfo": {"total": 0, "list": None}}
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, "--category Nosuch\n"), tmp_path, capsys)
+    assert code == 0 and payload["searches"][0]["status"] == "empty"
+
+
+def test_parts_search_batch_line_category_replaces_a_shared_kind(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(parts_search, "browse", lambda sources, **k: (
+        [partslib.normalize(_CANNED[0])],
+        [{"category": s["category"], "truncated": False} for s in sources]))
+    f = tmp_path / "bom.txt"  # a byte-order mark is not part of line 1
+    f.write_bytes(b"\xef\xbb\xbf--category Foo\n--query red\n")
+    code, payload = run_main(
+        parts_search, ["--batch", str(f), "--kind", "rca-jack"], tmp_path, capsys)
+    own, shared = payload["searches"]
+    assert code == 0 and own["kind"] is None
+    assert [s["category"] for s in own["sources"]] == ["Foo"]
+    assert shared["kind"] == "rca-jack"
 
 
 @pytest.mark.parametrize("line, says", [

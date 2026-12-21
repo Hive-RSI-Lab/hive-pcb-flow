@@ -394,10 +394,6 @@ def search(args, strict: bool = False) -> dict:
             source = "db"
             raw_norm = partslib.db_search(args.db, args.query, limit=window)
             parts = raw_norm  # already normalized
-            if strict and notes and not parts:
-                raise partslib.PartsError(
-                    f"{notes[0]}; the cache has no match either, which is not "
-                    "proof of no match - run this line again")
         elif not partslib.endpoint_reachable():
             raise partslib.PartsError(
                 "JLCPCB search endpoint unreachable and no --db cache given. "
@@ -428,6 +424,10 @@ def search(args, strict: bool = False) -> dict:
     if args.pick == "basic-passive":
         sel = _pick_basic_passive(parts, args.qty, _query_value(args.query or ""))
         parts = [sel] if sel is not None else []
+    if strict and notes and not parts:
+        raise partslib.PartsError(
+            f"{notes[0]}; the cache has no match for this line either, which is "
+            "not proof of no match - run this line again")
     top = parts[: args.limit]
     for i, p in enumerate(top):
         p["rank"] = i
@@ -586,6 +586,9 @@ def _batch_args(text: str, shared: argparse.Namespace) -> list[tuple[str, argpar
     shared.filters, shared.basic_only = [], False
     shared.package = shared.min_stock = shared.max_price = None
     shared.brand = shared.contains = None
+    # a line's own --kind or --category replaces a shared one of either sort
+    browse_shared = shared.kind, shared.category
+    shared.kind = shared.category = None
     out = []
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -593,6 +596,8 @@ def _batch_args(text: str, shared: argparse.Namespace) -> list[tuple[str, argpar
             continue
         try:
             one = ap.parse_args(shlex.split(line), copy.deepcopy(shared))
+            if not (one.kind or one.category):
+                one.kind, one.category = browse_shared
             if not (one.query or one.kind or one.category):
                 raise _LineError("one of --query, --kind or --category is required")
         except (_LineError, ValueError) as exc:  # ValueError: an open quote
@@ -609,8 +614,11 @@ def _batch(args) -> dict:
         if args.out and not Path(args.out).resolve().parent.is_dir():
             args.out, folder = None, Path(args.out).parent
             raise partslib.PartsError(f"--out folder does not exist: {folder}")
+        if args.out and Path(args.out).is_dir():
+            args.out, folder = None, args.out
+            raise partslib.PartsError(f"--out is a folder, want a file: {folder}")
         text = (sys.stdin.read() if args.batch == "-"
-                else Path(args.batch).read_text(encoding="utf-8"))
+                else Path(args.batch).read_text(encoding="utf-8-sig"))
         jobs = _batch_args(text, args)
     except (OSError, UnicodeDecodeError, partslib.PartsError) as exc:
         return {"script": "parts_search", "status": "error", "error": str(exc)}

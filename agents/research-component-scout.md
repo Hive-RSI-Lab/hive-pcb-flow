@@ -25,7 +25,9 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    research/raw/<block>-sweep.json`, one search's options per stdin line.
    A later call needs its own file (`<block>-sweep2.json`): `--out`
    overwrites. A batch exits 2 when any line failed: read that line's
-   `error`, then fix it, or run it again if the request failed.
+   `error`, then fix it, or run it again if the request failed (fails twice:
+   web search, as above). No `searches` in the output = nothing was searched:
+   fix what the top `error` names and send the batch again.
 2. Web search - for shortlist discovery and app-note reality checks only;
    every candidate MUST be re-verified through parts_search for stock/price.
 
