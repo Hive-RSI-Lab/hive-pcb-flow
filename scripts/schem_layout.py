@@ -3680,8 +3680,8 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
                 if not _strays(moved, fd["sym"], bodies, tips):
                     if found:
                         # the next clear spots, for when lint refuses the
-                        # nearest: hdi-bga's VDUT_SWD stepped off a label
-                        # onto a wire lint reads as its mark's
+                        # nearest (a spot clear of ink can still sit on a
+                        # wire lint reads as the mark's own)
                         alts[id(fd)].append((dx, dy))
                         if len(alts[id(fd)]) >= WIRED_ALTS:
                             break
