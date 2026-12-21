@@ -770,3 +770,73 @@ def test_murata_dfe322520_rows_split_f_from_fd(tmp_path_factory):
     assert not _kinds(viols, "converter_isat_below_limit")
     assert recs[0]["isat_a"] == 5.0
     assert not any("states no saturation current" in n for n in nj)
+
+
+def _chip(ref, x, nets, value, lib, dnp=False):
+    attr = "    (attr smd dnp)\n" if dnp else ""
+    body = "".join(
+        f'    (pad "{i}" smd rect (at {i - 1} 0) (size 0.5 1) (layers "F.Cu") '
+        f'(net "{net}"))\n' for i, net in enumerate(nets, 1))
+    return (f'  (footprint "{lib}" (at {x} 8)\n    (layer "F.Cu")\n{attr}'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+            f'    (property "Value" "{value}" (at 0 0 0))\n{body}  )\n')
+
+
+R0603 = "Resistor_SMD:R_0603_1608Metric"
+C0603 = "Capacitor_SMD:C_0603_1608Metric"
+
+
+def _snub_buck(tmp_path_factory, name, cval="1nF", c_first=False, dnp=False):
+    """_buck's U1/L1 plus an RC snubber /SW-R5-SN-C5-GND (or C first) and a
+    bootstrap cap C9 from /SW to U1's BST pin, which is no snubber."""
+    a, b = (("C5", C0603, cval), ("R5", R0603, "4.7")) if c_first else \
+        (("R5", R0603, "4.7"), ("C5", C0603, cval))
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                    ("GND", "GND"), ("OUT", "FB"),
+                                    ("BST", "BST")], "AP63203WU")
+                  + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "4.7uH")
+                  + _chip(a[0], 30, ["/SW", "SN"], a[2], a[1], dnp=dnp)
+                  + _chip(b[0], 35, ["SN", "GND"], b[2], b[1])
+                  + _chip("C9", 40, ["/SW", "BST"], "100nF", C0603))
+
+
+def test_snubber_r_over_its_rating_is_an_error(tmp_path_factory):
+    # 1 nF swung 0 to 24 V at 1.1 MHz: P = 1e-9 * 24^2 * 1.1e6 = 0.634 W in
+    # an 0603 (0.1 W at 70 C); the bootstrap cap C9 is not a snubber
+    bg = _snub_buck(tmp_path_factory, "snub")
+    viols, recs, _ = cv.judge(bg, _cons(vin=12, iout=None, vin_max_v=24),
+                              TABLE)
+    hit, = _kinds(viols, "converter_snubber_overpower")
+    assert hit["severity"] == "error" and hit["refs"] == ["C5", "L1", "R5"]
+    assert hit["p_w"] == pytest.approx(0.6336, abs=1e-4)
+    assert hit["allowed_w"] == 0.1 and hit["swing_v"] == 24
+    assert "constraints state no ambient_c" in hit["msg"]
+    snub, = recs[0]["snubbers"]
+    assert snub["r"] == "R5" and snub["c"] == "C5" and snub["to"] == "GND"
+    assert recs[0]["status"] == "fail"
+    # C first, and the C marked DNP: still judged, and the DNP is named
+    bg = _snub_buck(tmp_path_factory, "snubdnp", c_first=True, dnp=True)
+    viols, _, _ = cv.judge(bg, _cons(vin=12, iout=None, vin_max_v=24), TABLE)
+    hit, = _kinds(viols, "converter_snubber_overpower")
+    assert "C5 marked DNP" in hit["msg"]
+
+
+def test_snubber_within_rating_passes_until_the_ambient_derates_it(
+        tmp_path_factory):
+    # 1 nF at 5.5 V, 1.1 MHz: 33.3 mW, under 0.1 W at 25 C; at 130 C the
+    # 0603 keeps (155 - 130) / 85 = 29 % of it, 29.4 mW
+    bg = _snub_buck(tmp_path_factory, "snubok")
+    viols, recs, _ = cv.judge(bg, _cons(iout=None, vin_max_v=5.5), TABLE)
+    assert not _kinds(viols, "converter_snubber_overpower")
+    assert recs[0]["snubbers"][0]["p_w"] == pytest.approx(0.0333, abs=1e-4)
+    hot = dict(_cons(iout=None, vin_max_v=5.5), ambient_c=130)
+    viols, _, _ = cv.judge(bg, hot, TABLE)
+    hit, = _kinds(viols, "converter_snubber_overpower")
+    assert hit["allowed_w"] == pytest.approx(0.0294, abs=1e-4)
+    assert "130 C ambient" in hit["msg"]
+    # a C value that can't be read is not judged, and says so
+    bg = _snub_buck(tmp_path_factory, "snubnoval", cval="DNP")
+    viols, _, nj = cv.judge(bg, _cons(iout=None, vin_max_v=5.5), TABLE)
+    assert not _kinds(viols, "converter_snubber_overpower")
+    assert any("C5's value can't be read" in n for n in nj)
