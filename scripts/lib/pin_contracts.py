@@ -375,8 +375,9 @@ def build(parsed: dict, rails: dict[str, float],
           is_ground: Callable[[str], bool]) -> tuple[ec.Graph, dict, dict]:
     """(graph, where, contacts) for a parsed netlist; `where[(ref, pin)]`
     is the net the pin really sits on (node names are merged nets);
-    `contacts[ref]` is the set of nodes a switch's numbered pads reach
-    (not its lettered mounting or shield pads, not its unconnected ones)."""
+    `contacts[ref]` maps each numbered pad of a switch to the node it
+    sits on (None when unconnected); lettered mounting or shield pads are
+    left out."""
     comps = parsed["components"]
     nets = parsed["nets"]
     pins: dict[str, dict[str, dict]] = {}
@@ -511,8 +512,9 @@ def build(parsed: dict, rails: dict[str, float],
         if c.startswith("strap") and t.node and \
                 any(e.kind == "C" for e in g.elements_on(t.node)):
             t.name = f"{pn}::{base}"
-    contacts = {r: {uf.find(p["net"]) for pn, p in pins[r].items()
-                    if pn.isdigit() and not p["net"].startswith("unconnected-")}
+    contacts = {r: {pn: None if p["net"].startswith("unconnected-")
+                    else uf.find(p["net"])
+                    for pn, p in pins[r].items() if pn.isdigit()}
                 for r in live if _kind(r) in SWITCH}
     return g, where, contacts
 
@@ -582,10 +584,11 @@ def _rail_choice(g: ec.Graph, node: str | None, on_node: list) -> bool:
     return any({"supply", "ground"} <= roles for roles in by.values())
 
 
-_LATCHING = re.compile(r"slide|toggle|rocker|latch|SPDT|SPST|DPDT|DIP|"
+# plain SPST is left out: generic SW_SPST symbols often sit on tact parts
+_LATCHING = re.compile(r"slide|toggle|rocker|latch|SPDT|DPDT|DIP|"
                        r"SS-?\d{2}[A-Z]|SK-?\d{2}[A-Z]|MSS-?\d", re.I)
-_PUSHED = re.compile(r"push|tact|button|momentary|SW_Push|\bTS-?\d|PTS\d|"
-                     r"KMR|EVQ", re.I)
+_PUSHED = re.compile(r"push|tact|button|momentary|micro|lever|limit|"
+                     r"\bTS-?\d|PTS\d|KMR|EVQ|B3[A-Z]|SKQ|TL\d{4}", re.I)
 
 
 def _latching(ref: str, comp: dict) -> bool:
@@ -595,36 +598,43 @@ def _latching(ref: str, comp: dict) -> bool:
     leave unclear."""
     if _kind(ref) not in ("SW", "S"):
         return False
-    text = " ".join([*(comp.get("libsource") or ()),
-                     str(comp.get("footprint") or ""),
+    # library names are dropped: stock footprints live in Button_Switch_*
+    src = comp.get("libsource") or ()
+    text = " ".join([str(src[-1]) if src else "",
+                     str(comp.get("footprint") or "").split(":")[-1],
                      str(comp.get("value") or "")])
     return bool(_LATCHING.search(text)) and not _PUSHED.search(text)
 
 
 def _switch_sets(g: ec.Graph, node: str, on_node: list, want: str | None,
                  owner: str, latching: set[str],
-                 contacts: dict[str, set[str]]) -> str | None:
+                 contacts: dict[str, dict]) -> str | None:
     """The latching switch on `node` whose other side is a rail at `want`
     (a supply for `high`, ground for `low`): closed, it gives the pin the
     level its contract wants, so a pull the other way is the off state of a
     switched enable, not a part that never runs. A slide switch's common
     with a pull-down and its throw to the rail is the usual power switch.
     Not taken: push buttons, switches the names leave unclear, a path
-    through a mounting pad, switches whose numbered pads reach more than
-    three nodes (their poles can't be told apart here), a far side that is
-    only pulled there, and a far side the part itself drives (its own
-    output)."""
+    through a mounting pad, a switch with a numbered pad past 3 (more poles
+    or numbered shell pads: which pads meet can't be told here), on a
+    three-pad switch a path that misses the common (pad 2), a far side that
+    is only pulled there, and a far side the part itself drives (its own
+    output). A far side fed from the part's output through a ferrite is not
+    seen."""
     if want not in ("high", "low"):
         return None
     for e in on_node:
         if not e.momentary or e.name not in latching:
             continue
-        pads = contacts.get(e.name, set())
-        if len(pads) > 3:
-            continue            # more than 3 nets: a multi-pole part
+        pads = contacts.get(e.name, {})
+        if any(int(pn) > 3 for pn in pads):
+            continue            # more poles, or numbered shell pads
         other = e.b if e.a == node else e.a
-        if node not in pads or other not in pads:
+        live = set(pads.values())
+        if node not in live or other not in live:
             continue            # through a mounting or shield pad
+        if "3" in pads and pads.get("2") not in (node, other):
+            continue            # throw to throw: never closed
         far = g.node(other)
         if other == node or far.role not in ("supply", "ground"):
             continue
