@@ -37,6 +37,7 @@ import releaselib  # noqa: E402
 import state as state_mod  # noqa: E402
 import statelib  # noqa: E402
 from _boards import copy_board, real_board  # noqa: E402
+from _stops import show_board  # noqa: E402
 
 BOARD = "attboard"
 PCB_TEXT = """(kicad_pcb (version 20260101) (generator "test")
@@ -142,6 +143,7 @@ def green_ws(tmp_path: Path, waived_violation=True) -> Path:
     for g in ("erc", "sim_due", "place", "drc_routed", "verify", "dfm"):
         st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
+    show_board(ws, BOARD, "4")
     st.record_human("4", "approved", "test approval")
     st.save()
     _pass_upkeep(ws)
@@ -1260,6 +1262,53 @@ def test_order_refused_without_the_upkeep_record(tmp_path, monkeypatch,
     man = json.loads(order.read_text(encoding="utf-8"))
     assert "upkeep_problems" not in man
     assert not any(h.startswith("UPKEEP") for h in man["human_steps"])
+
+
+def test_order_waits_for_the_persons_look_at_the_routing(tmp_path, monkeypatch,
+                                                         api_env, capsys):
+    """An attested package whose stop 4 is unanswered is not order-ready, and
+    --api-create refuses before any network call; a skip with a reason goes
+    through once the board is attested again."""
+    ws = green_ws(tmp_path)
+    sp = ws / "state.json"
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    st["human"].pop("4")
+    sp.write_text(json.dumps(st), encoding="utf-8")
+    att, problems = releaselib.build(ws)
+    assert not problems, problems             # the release does not wait
+    releaselib.write_attestation(ws, att)
+    order = ws / "fab" / "order.json"
+    assert order_submit.main(_submit_argv(ws)) == 1
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert man["release"]["valid"] and man["status"] == "not_order_ready"
+    assert man["human_steps"][0].startswith("LAYOUT NOT SEEN:")
+    aq = ws / "fab" / "api_quote.json"
+    aq.write_text("{}", encoding="utf-8")
+    fake = FakeSession()
+    monkeypatch.setattr(order_submit, "_make_session", lambda: fake)
+    assert order_submit.main(_submit_argv(
+        ws, "--api-create", "--api-quote-file", str(aq),
+        "--confirm", f"{BOARD} 5pcs 4.0")) == 2
+    assert fake.calls == []
+    assert state_mod.main(["human", "--workspace", str(ws), "--checkpoint",
+                           "4", "--status", "skipped", "--note",
+                           "a reorder of a board they have in hand"]) == 0
+    att, problems = releaselib.build(ws)
+    assert not problems, problems
+    releaselib.write_attestation(ws, att)
+    assert order_submit.main(_submit_argv(ws)) == 0
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert "picture_problems" not in man
+    assert not any(h.startswith("LAYOUT") for h in man["human_steps"])
+
+
+def test_a_mark_still_open_holds_the_release(tmp_path):
+    ws = green_ws(tmp_path)
+    assert state_mod.main(["human", "--workspace", str(ws), "--checkpoint",
+                           "4", "--status", "rejected", "--note", "no",
+                           "--mark", "B2: zig zags"]) == 0
+    _att, problems = releaselib.build(ws)
+    assert any("issue" in str(p) for p in problems), problems
 
 
 def test_board_older_than_the_upkeep_step_reorders_unchanged(tmp_path,

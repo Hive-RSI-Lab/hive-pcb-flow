@@ -25,8 +25,14 @@ say so in the run's LEARNINGS and fix the script or this playbook.
 files, the question with your recommendation - and carry on with everything
 else while they answer): waiving an error-severity finding on a board that
 will be built, a cost or feature trade the brief did not settle, and the order
-itself (H5: quote, pay). H1-H4 are reports you write at those points, not
+itself (H5: quote, pay). H1 and H2 are reports you write at those points, not
 stops: present them, go on, and rework if an answer comes back no.
+
+**Two looks do wait.** H3 (the parts are placed, nothing is routed) and H4 (the
+routing is done, nothing is ordered) are picture stops: the person sees the
+board and answers before routing starts, and again before an order. See
+"Picture stops" below. Waiting holds only those two steps; do everything that
+doesn't depend on the answer meanwhile.
 
 ## Front door - route the task first
 
@@ -109,8 +115,8 @@ spec is a recorded decision shown at H1.
 ```
 P0 Intake - P1 Research - P2 Architecture -[H1]- P3 Parts+Library -
 P4 Schematic -[G:erc + review][H2]- P5 Board Setup - P6 Placement
--[G:place][H3 optional]- P7 Routing -[G:drc_routed]- P8 Verification
--[G:verify + review][H4]- P9 DFM -[G:dfm]- board guide - P10 Ordering
+-[G:place][H3: look]- P7 Routing -[G:drc_routed]- P8 Verification
+-[G:verify + review][H4: look]- P9 DFM -[G:dfm]- board guide - P10 Ordering
 -[H5: pay]
 ```
 
@@ -124,8 +130,8 @@ a schematic step that says the pin tables don't exist means lib_pull hasn't run.
 Don't scrape LCSC, JLC or EasyEDA web pages for parts: from a sandbox they
 return empty shells or 403, and the run ends up asking the person for codes.
 
-The phases are where a run usually is, in the order that usually works; H1-H4
-are reports, H5 (pay) is the person's. `[G:...]` are the checks worth running
+The phases are where a run usually is, in the order that usually works; H1 and
+H2 are reports, H3 and H4 wait for the person's look, H5 (pay) is the person's. `[G:...]` are the checks worth running
 before moving on - run them when they can run, and before release they must
 pass (the attestation checks that, the phase does not).
 
@@ -473,9 +479,41 @@ Digest + artifact, never raw logs. Message shape:
   quote table) as paths.
 - The specific question(s), each with a recommended answer - or "none: going
   on" when nothing in it is the person's.
-Then carry on. Record an answer when one comes: `state.py human --checkpoint
-<n> --status approved|rejected [--note ...]`; a rejection loops the phase with
-the person's notes as new constraints (and a rejected H4 vetoes release).
+Then carry on (H3 and H4 hold routing and the order, below). Record an answer
+when one comes: `state.py human --checkpoint <n> --status approved|rejected
+[--note ...]`; a rejection loops the phase with the person's notes as new
+constraints (and a rejected H4 vetoes release).
+
+## Picture stops (H3 and H4)
+
+The checks say whether a board is legal; a person sees at once that it looks
+wrong. So twice they get pictures and the run waits for the answer:
+
+| Stop | When | What waits |
+|---|---|---|
+| H3 | gate `place` passed, no routing yet | `state.py set-phase` into P7 or later |
+| H4 | gate `drc_routed` passed; as early as that, not after P9 | the order (`task_router.py`, `order_submit.py`) |
+
+1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
+   back and 3D views with a lettered grid and numbered spots worth a look, and
+   writes `log/stops/<n>/message.md`. Send the pictures and that message as they
+   are: plain words, no gate names. (`--pcb B --out DIR` draws any board without
+   recording a stop.)
+2. Record what they said, one `--mark` per thing they pointed at, in their
+   words: `state.py human --checkpoint 3 --status approved|rejected
+   --mark "C4: why is this so far from the chip"`. Only the person's own answer
+   is an answer; never record one for them.
+3. Each mark opens an issue. Fix it, then close it with what it became:
+   `state.py issue --id <id> --status fixed --became "<the check, rule or
+   constraint that catches it next time>"`, or why it can't be one. Open marks
+   hold the release.
+
+The answer belongs to the board in the pictures. Moving, turning, adding or
+removing a part, a new outline, a new route, layer change or via, or a
+reshaped pour asks for a new look; a nudge under a millimetre or a wider track
+doesn't (the thresholds are in `scripts/lib/stoplib.py`). An approval with no
+pictures behind it is refused. With nobody to ask (a bench or a dry run), use
+`--status skipped --note "<why>"`: it lets the run on and stays in the history.
 
 A recipe's `human_hold` is the ceremony dial for edits outside a full run:
 0 proceed silently, 1 record a decision line, 2 summarize at the next

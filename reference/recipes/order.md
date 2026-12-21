@@ -7,7 +7,8 @@ passed the gates.
 ## Preconditions are the point
 
 The router blocks this recipe unless `dfm` is passed AND hash-fresh AND
-unmarked, and no issues are open. "Passed" alone is not enough: a gate result
+unmarked, no issues are open, and the person has seen this routing
+(H4, `picture_stop.py --checkpoint 4`; playbook, "Picture stops"). "Passed" alone is not enough: a gate result
 recorded before the last edit is provenance, not verification. If `state.py
 resume` reports `gates_stale` or `gates_freshness_unknown`, re-run those gates
 first - that is the whole reason freshness exists.
@@ -51,7 +52,9 @@ attestation confers order-ready, and ordering consumes ONLY that attestation.
    own commit, rebuild with `--force`; note that a squash merge leaves the
    attested commit off main.
 4. `order_submit.py` - assembles the manifest, the fab package paths, and the
-   `human_steps` list. A governed workspace (state.json present) whose
+   `human_steps` list. If the person hasn't answered H4 for this board as it is
+   now, the status is `not_order_ready` and the first step says `LAYOUT NOT
+   SEEN`; an answer recorded after attesting means attesting again. A governed workspace (state.json present) whose
    attestation is missing/invalid gets `not_order_ready` and the API legs
    refuse before any network call; `--api-create` refuses anything but
    `ready_for_human`, whatever the reason. With `HWDE_JLCPCB_*` credentials, `--api`

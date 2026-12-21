@@ -41,6 +41,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import state as state_mod  # noqa: E402
 import statelib  # noqa: E402
 import task_router as tr  # noqa: E402
+from _stops import show_board  # noqa: E402
 
 TASKS = tr.load_tasks()
 VERBS = sorted(TASKS["verbs"])
@@ -315,6 +316,8 @@ def workspace(tmp_path_factory) -> Path:
         st.data["phase"] = phase
         st.record_gate(gate, {"status": "pass", "counts": {"total": 0}}, phase)
     st.data["phase"] = "P9"
+    show_board(ws, "pd-trigger", "4")
+    st.record_human("4", "approved", "looks right")
     st.save()
     return ws
 
