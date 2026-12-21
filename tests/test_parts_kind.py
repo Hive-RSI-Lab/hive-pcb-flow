@@ -4,6 +4,7 @@ known by kind - 'RCA jack', 'Toslink', 'Type-C 48V' - found nothing)."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -143,3 +144,40 @@ def test_category_browse_fetches_pages_after_the_first_together(fake_jlc, monkey
     assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4"]  # whole pages, as before
     assert summary[0]["truncated"] and summary[0]["fetched"] == 4
     assert sorted(c["currentPage"] for c in fake_jlc) == [1, 2]
+
+
+def test_category_browse_asks_a_refused_page_once_more(fake_jlc, monkeypatch):
+    """A browse sends many small pages at once; one refused page is asked
+    again rather than failing the browse, and a page refused twice fails it
+    (an empty page must not read as an empty category)."""
+    monkeypatch.setattr(parts_search, "_RETRY_S", 0)
+    inner = httpx.post
+    refusals = {2: 1}
+
+    def post(url, json=None, **kw):
+        page = json["currentPage"]
+        if refusals.get(page, 0) > 0:
+            refusals[page] -= 1
+            raise httpx.ConnectError("refused")
+        return inner(url, json=json, **kw)
+
+    monkeypatch.setattr(httpx, "post", post)
+    src = [{"category": "USB Connectors"}]
+    parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
+                                         in_stock=True, part_type=None, max_rows=100)
+    assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4", "C5"]
+    assert not summary[0]["truncated"]
+
+    refusals[3] = 2
+    with pytest.raises(httpx.ConnectError):
+        parts_search.browse(src, words=[], attrs={}, mins={},
+                            in_stock=True, part_type=None, max_rows=100)
+
+
+def test_category_browse_pages_are_small_and_many_at_once():
+    """A JLC page's time grows with its rows (1000 rows 13-15 s, 250 rows
+    about 4 s): an 8000-row browse goes out as small pages in at most two
+    rounds, not 1000-row ones (d6fw-1: 7 such browses, 37-53 s each)."""
+    pages = math.ceil(8000 / parts_search._BROWSE_PAGE) - 1  # after page 1
+    assert parts_search._BROWSE_PAGE <= 250
+    assert pages <= 2 * parts_search._BROWSE_WORKERS
