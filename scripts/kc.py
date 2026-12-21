@@ -33,6 +33,10 @@ unresolved model paths in models_missing, rendering a relinked temp copy when
 the workspace lib holds a moved model - see render_env/model_audit/model_relink). All:
 JSON to stdout or --out FILE, exit 0/1/2, no interactivity (SPEC.md section 6). Tools resolve through lib/env.py (KiCad 10.0.3 pin).
 
+erc also errors on each symbol whose Footprint resolves to no footprint
+through the project's fp-lib-table or KiCad's stock libraries
+(footprint_link_unresolved, #1607), whatever the .kicad_pro severities say.
+
 Importable: gate.py and render.py call run_erc()/run_drc()/render_png() and the
 export_* helpers directly; the pure parsers (parse_drc_data, normalize_violation)
 take raw dicts so they can be unit-tested without the toolchain.
@@ -334,9 +338,159 @@ def _run_json_report(cli: Path, section_args: list[str],
 
 # ---------------------------------------------------------------- reports
 
-def run_erc(cli: Path, sch: Path) -> dict:
+def _top_blocks(text: str, head: str) -> list[str]:
+    """Every `(head ...)` block that is a direct child of the file's root
+    node, as text. Quotes (with backslash escapes) are skipped, so a paren
+    inside a property value does not count."""
+    out, depth, start, i, n = [], 0, -1, 0, len(text)
+    tag = "(" + head
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "(":
+            depth += 1
+            if depth == 2 and text.startswith(tag, i) \
+                    and text[i + len(tag):i + len(tag) + 1] in (" ", "\n", "\t", "\r"):
+                start = i
+        elif c == ")":
+            if depth == 2 and start >= 0:
+                out.append(text[start:i + 1])
+                start = -1
+            depth -= 1
+        i += 1
+    return out
+
+
+_SCH_PROP = re.compile(r'\(property\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"')
+_SCH_ONBOARD_NO = re.compile(r"^\s*\(on_board\s+no\)", re.M)
+_FP_TABLE_ROW = re.compile(
+    r'\(lib\s+\(name\s+"?([^")\s]+)"?\)(?:.*?)\(uri\s+"?([^")\s]+)"?\)', re.S)
+_ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
+
+
+def _sch_sheets(sch: Path) -> list[Path]:
+    """The root sheet and every sub-sheet file under it, each once."""
+    seen: list[Path] = []
+    todo = [Path(sch)]
+    while todo:
+        p = todo.pop(0).resolve()
+        if p in seen or not p.is_file():
+            continue
+        seen.append(p)
+        for blk in _top_blocks(p.read_text(encoding="utf-8", errors="replace"),
+                               "sheet"):
+            for key, val in _SCH_PROP.findall(blk):
+                if key in ("Sheetfile", "Sheet file"):
+                    todo.append(p.parent / val)
+    return seen
+
+
+def _stock_fp_root() -> Path | None:
+    """KiCad's stock footprint libraries: KICAD<N>_FOOTPRINT_DIR (highest
+    major first), else beside the stock symbol libraries."""
+    hits = sorted(((int(m.group(1) or -1), v) for k, v in os.environ.items()
+                   if v and (m := re.match(r"^KICAD(\d*)_FOOTPRINT_DIR$", k))),
+                  reverse=True)
+    for _, v in hits:
+        if Path(v).is_dir():
+            return Path(v)
+    sym = env.kicad_symbol_dir()
+    cand = sym.parent / "footprints" if sym is not None else None
+    return cand if cand is not None and cand.is_dir() else None
+
+
+def _fp_libs(project: Path, stock: Path | None) -> dict[str, str]:
+    """nickname -> library path from <project>/fp-lib-table, ${KIPRJMOD} read
+    as the project dir and ${KICAD<N>_FOOTPRINT_DIR} as the stock root when
+    the environment does not set it."""
+    table = project / "fp-lib-table"
+    try:
+        text = table.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+
+    def expand(m: re.Match) -> str:
+        var = m.group(1)
+        if var == "KIPRJMOD":
+            return str(project.resolve())
+        if os.environ.get(var):
+            return os.environ[var]
+        if re.fullmatch(r"KICAD\d*_FOOTPRINT_DIR", var) and stock is not None:
+            return str(stock)
+        return m.group(0)
+
+    return {nick: _ENV_REF.sub(expand, uri)
+            for nick, uri in _FP_TABLE_ROW.findall(text)}
+
+
+def footprint_link_rows(sch: Path, *, stock: Path | None = None) -> list[dict]:
+    """An ERC error row per placed symbol whose Footprint field resolves to no
+    footprint: the field names no library, its library is neither in the
+    project's fp-lib-table nor a stock KiCad library, or the library has no
+    such footprint (#1607). Projects pcb-flow writes set KiCad's own
+    footprint_link_issues to ignore, so kicad-cli says nothing and the board
+    can carry a symbol that no footprint will follow. Symbols with no
+    footprint, power symbols (#refs) and on_board-no symbols are left out.
+    The project's fp-lib-table wins, then the stock libraries; a user's
+    global table is not read, since a board that needs it does not build on
+    another machine either."""
+    sch = Path(sch)
+    stock = stock if stock is not None else _stock_fp_root()
+    libs = _fp_libs(sch.parent, stock)
+    rows = []
+    for sheet in _sch_sheets(sch):
+        text = sheet.read_text(encoding="utf-8", errors="replace")
+        for blk in _top_blocks(text, "symbol"):
+            if _SCH_ONBOARD_NO.search(blk):
+                continue
+            props = dict(_SCH_PROP.findall(blk))
+            ref, fp = props.get("Reference", "?"), props.get("Footprint", "").strip()
+            if not fp or ref.startswith("#"):
+                continue
+            nick, _, name = fp.partition(":")
+            if not name:
+                why = "names no library (no Nick: before the footprint)"
+            else:
+                lib = libs.get(nick)
+                if lib is None and stock is not None \
+                        and (stock / f"{nick}.pretty").is_dir():
+                    lib = str(stock / f"{nick}.pretty")
+                if lib is None:
+                    why = (f"library {nick} is in neither the project's "
+                           "fp-lib-table nor KiCad's stock libraries")
+                elif not Path(lib).is_dir():
+                    why = f"library {nick} points at {lib}, which does not exist"
+                elif not (Path(lib) / f"{name}.kicad_mod").is_file():
+                    why = f"library {nick} has no footprint {name}"
+                else:
+                    continue
+            where = "" if sheet == sch.resolve() else f" (sheet {sheet.name})"
+            msg = f"{ref}{where}: Footprint {fp} resolves to no footprint: {why}"
+            rows.append({"check": "footprint_link_unresolved",
+                         "severity": "error", "pos": None, "layer": None,
+                         "net": None, "refs": [ref], "msg": msg,
+                         "source": "erc",
+                         "items": [{"msg": msg, "pos": None, "uuid": None}]})
+    return rows
+
+
+def run_erc(cli: Path, sch: Path, *, footprint_links: bool = True) -> dict:
+    """kicad-cli ERC on `sch`, plus a footprint_link_unresolved error per
+    symbol whose footprint does not resolve (#1607). footprint_links=False
+    leaves that out, for a frozen schematic copied without its libraries
+    (the bench's stage fixtures)."""
     data = _run_json_report(cli, ["sch", "erc"], sch)
     violations = parse_erc_data(data)
+    if footprint_links:
+        # KiCad's own footprint_link_issues, where a project leaves it on,
+        # already names these symbols
+        flagged = {r for v in violations
+                   if v["check"] == "footprint_link_issues" for r in v["refs"]}
+        violations[:0] = [r for r in footprint_link_rows(sch)
+                          if not set(r["refs"]) & flagged]
     return checklib.stamp({
         "script": "kc", "tool": "erc", "input": str(sch),
         "units": data.get("coordinate_units", "mm"),

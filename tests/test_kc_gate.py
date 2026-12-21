@@ -307,6 +307,94 @@ def test_drc_warns_on_a_rule_that_needs_b_on_one_item(monkeypatch, tmp_path):
                    encoding="utf-8")
     assert kc.run_drc(Path("kicad-cli"), board)["status"] == "pass"
 
+
+def _fp_sym(ref, fp, extra=""):
+    return (f'  (symbol (lib_id "Device:R") (at 0 0 0) (unit 1){extra}\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+            f'    (property "Value" "x (1%)" (at 0 0 0))\n'
+            f'    (property "Footprint" "{fp}" (at 0 0 0))\n  )\n')
+
+
+def _fp_project(tmp_path):
+    """A project with its own fp-lib-table (mine -> ${KIPRJMOD}/lib, gone ->
+    a missing dir), a stock root with Resistor_SMD, and a sub-sheet."""
+    stock = tmp_path / "stock"
+    (stock / "Resistor_SMD.pretty").mkdir(parents=True)
+    (stock / "Resistor_SMD.pretty" / "R_0603.kicad_mod").write_text("(footprint)")
+    proj = tmp_path / "p"
+    (proj / "lib" / "mine.pretty").mkdir(parents=True)
+    (proj / "lib" / "mine.pretty" / "SOT23.kicad_mod").write_text("(footprint)")
+    (proj / "fp-lib-table").write_text(
+        '(fp_lib_table\n  (version 7)\n'
+        '  (lib (name "mine")(type "KiCad")(uri "${KIPRJMOD}/lib/mine.pretty")'
+        '(options "")(descr ""))\n'
+        '  (lib (name "gone")(type "KiCad")(uri "${KIPRJMOD}/nowhere.pretty")'
+        '(options "")(descr ""))\n)\n')
+    (proj / "sub.kicad_sch").write_text(
+        "(kicad_sch (version 20250114)\n"
+        + _fp_sym("R9", "Resistor_SMD:R_0805") + ")\n")
+    (proj / "p.kicad_sch").write_text(
+        "(kicad_sch (version 20250114)\n"
+        '  (lib_symbols (symbol "Device:R" (property "Footprint" "bad:x" (at 0 0 0))))\n'
+        + _fp_sym("R1", "Resistor_SMD:R_0603")
+        + _fp_sym("U1", "mine:SOT23")
+        + _fp_sym("R2", "")
+        + _fp_sym("#PWR01", "nolib:x")
+        + _fp_sym("TP1", "nolib:x", "\n    (on_board no)")
+        + _fp_sym("R3", "R_0603")
+        + _fp_sym("R4", "nolib:R_0603")
+        + _fp_sym("R5", "gone:R_0603")
+        + _fp_sym("R6", "mine:SOT23-5")
+        + '  (sheet (at 0 0) (size 10 10)\n'
+          '    (property "Sheetname" "S" (at 0 0 0))\n'
+          '    (property "Sheetfile" "sub.kicad_sch" (at 0 0 0))\n  )\n'
+          ')\n')
+    return proj / "p.kicad_sch", stock
+
+
+def test_footprint_link_rows_name_each_unresolved_symbol(tmp_path):
+    """#1607: a Footprint field that no library resolves is an ERC error
+    row, project table first, then KiCad's stock libraries; empty fields,
+    power symbols and on_board-no symbols are left out, and sub-sheets are
+    read. The lib_symbols cache is not a placed symbol."""
+    sch, stock = _fp_project(tmp_path)
+    rows = kc.footprint_link_rows(sch, stock=stock)
+    why = {r["refs"][0]: r["msg"] for r in rows}
+    assert sorted(why) == ["R3", "R4", "R5", "R6", "R9"]
+    assert "names no library" in why["R3"]
+    assert "library nolib is in neither" in why["R4"]
+    assert "library gone points at" in why["R5"] and "does not exist" in why["R5"]
+    assert "library mine has no footprint SOT23-5" in why["R6"]
+    assert "(sheet sub.kicad_sch)" in why["R9"] and "R_0805" in why["R9"]
+    for r in rows:
+        assert all(key in r for key in kc.SCHEMA_KEYS)
+        assert r["check"] == "footprint_link_unresolved"
+        assert r["severity"] == "error" and r["source"] == "erc"
+
+
+def test_run_erc_fails_on_an_unresolved_footprint(monkeypatch, tmp_path):
+    """run_erc puts the rows ahead of what kicad-cli found, skips a ref
+    KiCad's own footprint_link_issues already names, and leaves them out
+    with footprint_links=False (the bench's library-less fixtures)."""
+    sch, stock = _fp_project(tmp_path)
+    monkeypatch.setattr(kc, "_stock_fp_root", lambda: stock)
+    found = [{"type": "footprint_link_issues", "severity": "error",
+              "description": "Footprint link issue",
+              "items": [{"description": "Symbol R4 [R]", "pos": {"x": 0, "y": 0}}]}]
+    monkeypatch.setattr(kc, "_run_json_report", lambda cli, args, f: {
+        "coordinate_units": "mm", "sheets": [{"path": "/", "violations": found}]})
+    rep = kc.run_erc(Path("kicad-cli"), sch)
+    checks = [(v["check"], v["refs"]) for v in rep["violations"]]
+    assert ("footprint_link_issues", ["R4"]) in checks
+    ours = [r for c, r in checks if c == "footprint_link_unresolved"]
+    assert sorted(r[0] for r in ours) == ["R3", "R5", "R6", "R9"]
+    g = {"tool": "erc", "fail_severities": ["error"], "max_count": 0}
+    assert gate.evaluate("erc", g, rep)["status"] == "fail"
+    found.clear()
+    off = kc.run_erc(Path("kicad-cli"), sch, footprint_links=False)
+    assert off["status"] == "pass" and off["violations"] == []
+
+
 def test_drc_routed_gate_refuses_stale_fills(tmp_path):
     """A board with an unfilled zone exits 2 with a stale-fill message
     instead of being graded (offline: the preflight runs before kicad-cli
