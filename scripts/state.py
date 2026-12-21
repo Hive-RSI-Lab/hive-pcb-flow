@@ -61,7 +61,8 @@ CLI (spec 6 contract: argparse, JSON to stdout, exit 0 ok / 2 error):
              --brief TEXT [--kinds K ...] [--effort E] ...
     state.py mode --token "learning stage-placement:" [--stated 35x25] ...
     state.py decision --what W --why Y ...
-    state.py human --checkpoint 2 --status approved [--note N] [--mark M] ...
+    state.py human --checkpoint 2 --status approved [--note N]
+             [--shown SET] [--mark M] ...
     state.py issue --id 3 --status fixed [--agent fixer-1] [--bump-attempts]
              [--became "check: ..."] ...
     state.py budget --path fix_loops.drc_routed [--consume] ...
@@ -78,7 +79,8 @@ agent judges whether a third look upstream is worth it.
 
 `human --checkpoint 3` (placement) and `4` (routing) are the person's stops
 (lib/stoplib.py): `--note` carries their words, `approved` needs the pictures
-scripts/picture_stop.py made of the board as it is, and each `--mark "C4: ..."`
+scripts/picture_stop.py made of the board as it is and `--shown` with their set
+number, and each `--mark "C4: ..."`
 opens a `person_mark` issue, closed only with `issue --became` saying which
 rule, check or lesson the mark turned into, or why it is a one-off.
 
@@ -740,7 +742,8 @@ class State:
 
     def record_human(self, checkpoint: str, status: str,
                      note: str | None = None,
-                     marks: list[str] | None = None) -> list[dict]:
+                     marks: list[str] | None = None,
+                     shown: str | None = None) -> list[dict]:
         """Record the person's answer; returns the issues its marks opened.
         Checkpoints 3 and 4 are stops: stoplib says what their answer needs."""
         if checkpoint not in CHECKPOINTS:
@@ -753,7 +756,7 @@ class State:
         if checkpoint in stoplib.STOPS:
             try:
                 bound = stoplib.bind_answer(self.path.parent, self.data,
-                                            checkpoint, status, note)
+                                            checkpoint, status, note, shown)
             except (ValueError, OSError) as exc:
                 raise CheckError(str(exc)) from exc
         self.data["human"][checkpoint] = {"status": status, "ts": now(),
@@ -1131,6 +1134,9 @@ def run(argv=None):
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--status", required=True)
     p.add_argument("--note", help="the person's words (needed at 3 and 4)")
+    p.add_argument("--shown", help="the picture set they answered, from the "
+                                   "end of its message (an approval at 3 and "
+                                   "4 needs it)")
     p.add_argument("--mark", action="append", default=[],
                    help="one thing they marked on a picture; repeatable")
 
@@ -1286,7 +1292,7 @@ def _mutate(st: "State", args, result: dict):
         result.update(what=args.what)
     elif args.cmd == "human":
         issues = st.record_human(args.checkpoint, args.status, args.note,
-                                 args.mark)
+                                 args.mark, args.shown)
         result.update(checkpoint=args.checkpoint, status=args.status)
         if issues:
             result["issues"] = [{"id": i["id"], "text": i["text"]}

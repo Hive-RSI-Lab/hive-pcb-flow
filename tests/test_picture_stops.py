@@ -110,7 +110,7 @@ def snap(tmp_path, body, cp="4"):
     (dict(side="B.Cu"), "R1 moved to the back"),
     (dict(drop=("R3",)), "R3 was removed"),
     (dict(parts={"R9": (30, 15)}), "R9 was added"),
-    (dict(wide=60), "the board outline changed"),
+    (dict(wide=60), "the board outline or a cutout changed"),
 ])
 def test_changes_that_need_a_new_look_at_the_parts(tmp_path, new, says):
     a, b = snap(tmp_path, text(), "3"), snap(tmp_path, text(**new), "3")
@@ -131,13 +131,80 @@ def test_changes_to_the_wiring_count_at_stop_4_only(tmp_path):
     assert [c.split(" (")[0] for c in stoplib.changes(a, b, "4")] \
         == ["GO was rerouted"]
     assert stoplib.changes(a, b, "3") == []
-    # moved to the other layer, taken away, or wider and nudged
+    # moved to the other layer, taken away, or a little wider and nudged
     other = snap(tmp_path, text(tracks=_track([(5, 5), (45, 5)], "GO", "B.Cu")))
     assert "rerouted" in stoplib.changes(a, other, "4")[0]
     assert "rerouted" in stoplib.changes(a, snap(tmp_path, text()), "4")[0]
     near = snap(tmp_path, text(tracks=_track(
-        [(5, 5), (5.4, 5.4), (44.6, 5.4), (45, 5)], "GO", width=0.5)))
+        [(5, 5), (5.4, 5.4), (44.6, 5.4), (45, 5)], "GO", width=0.3)))
     assert stoplib.changes(a, near, "4") == []
+
+
+def _wavy(step, high, x0=5.0, x1=45.0, y=5.0):
+    n = round((x1 - x0) / step)
+    return [(x0, y)] + [(round(x0 + i * step, 3), y + high * (i % 2))
+                        for i in range(1, n)] + [(x1, y)]
+
+
+def test_changes_zigzags_stubs_and_widths_need_a_new_look(tmp_path):
+    a = snap(tmp_path, text(tracks=STRAIGHT))
+
+    def says(tracks):
+        got = stoplib.changes(a, snap(tmp_path, text(tracks=tracks)), "4")
+        return got[0] if got else ""
+
+    # none of these leaves the approved path by more than a nudge
+    assert "GO got less tidy" in says(_track(_wavy(1, 0.4), "GO"))
+    assert "GO got less tidy" in says(
+        STRAIGHT + _track([(20, 5), (20, 5.9)], "GO")
+        + _track([(30, 5), (30, 5.9)], "GO"))
+    assert "GO has another width" in says(
+        _track([(5, 5), (45, 5)], "GO", width=1.25))
+    assert says(_track([(5, 5), (25, 5.2), (45, 5)], "GO")) == ""
+
+
+def test_changes_tidying_the_same_path_keeps_the_answer(tmp_path):
+    rough = snap(tmp_path, text(tracks=_track(_wavy(1, 0.4), "GO")))
+    assert stoplib.changes(
+        rough, snap(tmp_path, text(tracks=STRAIGHT)), "4") == []
+
+
+def test_changes_many_small_ones_add_up(tmp_path):
+    parts = {f"T{i}": (5, 8 + 2 * i) for i in range(8)}
+
+    def board(bend):
+        body = "".join(_track(
+            [(5, y), (20, y)] + ([(21, y + 0.4), (22, y)] if bend else [])
+            + [(45, y)],
+            f"N{y}") for _x, y in parts.values())
+        return snap(tmp_path, text(tracks=body))
+
+    got = stoplib.changes(board(False), board(True), "4")
+    assert got and "less tidy in many small places" in got[0]
+
+
+def test_changes_a_cutout_needs_a_new_look(tmp_path):
+    hole = ('(gr_circle (center 25 15) (end 28 15) (stroke (width 0.1) '
+            '(type solid)) (fill none) (layer "Edge.Cuts") (uuid "h"))\n')
+    a = snap(tmp_path, text(), "3")
+    b = snap(tmp_path, text(tracks=hole), "3")
+    assert stoplib.changes(a, b, "3") == [
+        "the board outline or a cutout changed"]
+    # and the drawing shows it
+    bg = geom.BoardGeom.from_file(tmp_path / "s.kicad_pcb")
+    sh = ps.Sheet(bg, "front")
+    at = tuple(int(v) for v in sh.px(25, 15))
+    assert sh.im.getpixel(at) == ps.BG
+
+
+def test_changes_parts_that_share_a_name(tmp_path):
+    a = snap(tmp_path, text(), "3")
+    a["parts"]["REF**"] = [[1, 1, 0, "front", "M"], [40, 20, 0, "front", "M"]]
+    b = copy.deepcopy(a)
+    b["parts"]["REF**"].reverse()
+    assert stoplib.changes(a, b, "3") == []
+    b["parts"]["REF**"][0][0] = 30
+    assert "REF** moved 10.0 mm" in stoplib.changes(a, b, "3")
 
 
 def test_changes_a_new_layer_change_counts_but_not_a_pour_stitch(tmp_path):
@@ -157,6 +224,8 @@ def test_changes_to_a_pour(tmp_path):
     assert stoplib.changes(a, b, "4") == []
     b["pours"]["GND"]["B.Cu"] = 300.0
     assert stoplib.changes(a, b, "4") == ["the GND pour on B.Cu changed"]
+    b["pours"]["GND"]["B.Cu"] = 0
+    assert "refill the zones" in stoplib.changes(a, b, "4")[0]
 
 
 # ----------------------------------------------------------------- answers
@@ -171,33 +240,61 @@ def test_answer_needs_words_and_pictures(ws, capsys):
     rc, out = human("approved", "--note", "looks right")
     assert rc == 2 and "picture_stop.py" in out
     assert "3" not in data(ws)["human"]
-    show_board(ws, BOARD, "3")
-    assert human("approved", "--note", "looks right")[0] == 0
+    shown = show_board(ws, BOARD, "3")
+    rc, out = human("approved", "--note", "looks right")
+    assert rc == 2 and "--shown" in out
+    assert human("approved", "--note", "looks right", "--shown", shown)[0] == 0
     assert data(ws)["human"]["3"]["answer_sha256"]
     # 1 and 2 stay reports: no words, no pictures
     assert human("approved", cp="1")[0] == 0
 
 
 def test_answer_refused_for_a_board_other_than_the_one_shown(ws, capsys):
-    show_board(ws, BOARD, "3")
+    shown = show_board(ws, BOARD, "3")
     put(ws, text(parts={"R1": (9, 5)}))
     assert cli(ws, "human", "--checkpoint", "3", "--status", "approved",
-               "--note", "ok") == 2
+               "--note", "ok", "--shown", shown) == 2
     assert "R1 moved" in capsys.readouterr().out
 
 
-def test_answer_refused_when_a_picture_was_swapped(ws):
+def test_answer_about_an_older_picture_set(ws, capsys):
+    old = show_board(ws, BOARD, "3")
+    put(ws, text(parts={"R1": (9, 5)}))
+    new = show_board(ws, BOARD, "3")
+    assert old != new
+    args = ("human", "--checkpoint", "3", "--note", "ok", "--shown", old)
+    assert cli(ws, *args, "--status", "approved") == 2
+    assert "3" not in data(ws)["human"]
+    # a no is kept: it stops the board either way
+    assert cli(ws, *args, "--status", "rejected") == 0
+    assert data(ws)["human"]["3"]["status"] == "rejected"
+    # pictures of the same board made twice are one set
+    assert show_board(ws, BOARD, "3") == new
+
+
+@pytest.mark.parametrize("body", [
+    "", "[]", "3", '{"pictures": []}',
+    '{"id": "3-000000", "snapshot": {}, "pictures": ["front.png"]}',
+    '{"id": "3-000000", "snapshot": {}, "pictures": 4}'])
+def test_answer_a_broken_packet_is_no_packet(ws, body):
     show_board(ws, BOARD, "3")
+    (stoplib.stop_dir(ws, "3") / "packet.json").write_text(body,
+                                                           encoding="utf-8")
+    assert stoplib.load_packet(ws, "3") is None
+
+
+def test_answer_refused_when_a_picture_was_swapped(ws):
+    shown = show_board(ws, BOARD, "3")
     (stoplib.stop_dir(ws, "3") / "front.png").write_bytes(b"another")
     assert stoplib.load_packet(ws, "3") is None
     assert cli(ws, "human", "--checkpoint", "3", "--status", "approved",
-               "--note", "ok") == 2
+               "--note", "ok", "--shown", shown) == 2
 
 
 def test_answer_goes_stale_and_an_edited_copy_does_not_count(ws):
-    show_board(ws, BOARD, "3")
+    shown = show_board(ws, BOARD, "3")
     assert cli(ws, "human", "--checkpoint", "3", "--status", "approved",
-               "--note", "ok") == 0
+               "--note", "ok", "--shown", shown) == 0
     assert stoplib.standing(ws, data(ws), "3")["ok"]
     put(ws, text(parts={"R1": (5.5, 5)}))
     assert stoplib.standing(ws, data(ws), "3")["ok"]
@@ -228,14 +325,14 @@ def test_phase_routing_waits_for_the_person(ws, capsys):
     st = state_mod.State.load(ws / "state.json")
     assert [s["checkpoint"] for s in st.resume_summary()["stops_waiting"]] \
         == ["3"]
-    show_board(ws, BOARD, "3")
+    shown = show_board(ws, BOARD, "3")
     assert cli(ws, "human", "--checkpoint", "3", "--status", "rejected",
                "--note", "R1 is miles away") == 0
     capsys.readouterr()
     assert cli(ws, "set-phase", "--phase", "P7") == 2
     assert "R1 is miles away" in capsys.readouterr().out
     assert cli(ws, "human", "--checkpoint", "3", "--status", "approved",
-               "--note", "fine now") == 0
+               "--note", "fine now", "--shown", shown) == 0
     assert cli(ws, "set-phase", "--phase", "P7") == 0
     assert state_mod.State.load(ws / "state.json").resume_summary()["stops_waiting"] == []
 
@@ -283,10 +380,15 @@ def test_order_problem_reads_the_answer_to_stop_4(ws):
     put(ws, text(tracks=STRAIGHT))
     fab = ws / "fab"
     assert "has not seen the routing" in order_submit.picture_problems(fab)[0]
-    show_board(ws, BOARD, "4")
+    shown = show_board(ws, BOARD, "4")
     assert cli(ws, "human", "--checkpoint", "4", "--status", "approved",
-               "--note", "ok") == 0
+               "--note", "ok", "--shown", shown) == 0
     assert order_submit.picture_problems(fab) == []
+    mine = ws / "kicad" / f"{BOARD}.kicad_pcb"
+    assert order_submit.picture_problems(fab, mine) == []
+    other = ws / "other.kicad_pcb"
+    other.write_text(text(), encoding="utf-8")
+    assert "is not the board" in order_submit.picture_problems(fab, other)[0]
     put(ws, text(tracks=_track([(5, 5), (5, 12), (45, 12), (45, 5)], "GO")))
     got = order_submit.picture_problems(fab)
     assert got[0].startswith("LAYOUT NOT SEEN:") and "GO was rerouted" in got[0]
@@ -315,9 +417,11 @@ def test_picture_packet_from_the_cli(ws, capsys):
     msg = (d / "message.md").read_text(encoding="utf-8")
     assert "1. R1 and R2 sit 40 mm apart" in msg and "A1 to " in msg
     assert "P6" not in msg and "gate" not in msg       # for a person
+    assert f"Picture set {pk['id']}." in msg
     capsys.readouterr()
     assert cli(ws, "human", "--checkpoint", "3", "--status", "rejected",
-               "--note", "no", "--mark", "A1: too far") == 0
+               "--note", "no", "--mark", "A1: too far",
+               "--shown", pk["id"]) == 0
     # the next set says what changed and what became of the mark
     put(ws, text(parts={"R1": (30, 5)}))
     assert ps.main(["--workspace", str(ws), "--checkpoint", "3",
@@ -350,6 +454,16 @@ def test_picture_numbers_traces_that_wander_or_are_chopped_up(tmp_path):
     by = {m["net"]: m for m in got["marks"]}
     assert by["GO"]["wanders"] and by["ALONE"]["short"] == 19
     assert "19 pieces shorter than 0.5 mm" in got["message"]
+    line = next(ln for ln in got["message"].splitlines() if "ALONE" in ln)
+    assert "on the front, the trace joining R3 and R4" in line
+
+
+def test_picture_number_of_a_net_on_an_inner_layer_only(tmp_path):
+    p = tmp_path / "i.kicad_pcb"
+    p.write_text(text(tracks=_track([(5, 5), (45, 5)], "GO", "In1.Cu")).replace(
+        '(31 "B.Cu" signal)', '(1 "In1.Cu" signal) (31 "B.Cu" signal)'),
+        encoding="utf-8")
+    assert list(ps.spots(geom.BoardGeom.from_file(p), "GO")) == ["front"]
 
 
 def test_picture_squares_match_on_both_sides(tmp_path):

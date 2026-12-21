@@ -1440,14 +1440,20 @@ def upkeep_problems(fab_dir: Path) -> list[str]:
             f"`scripts/upkeep.py check --workspace {ws}` passes"]
 
 
-def picture_problems(fab_dir: Path) -> list[str]:
+def picture_problems(fab_dir: Path, pcb: Path | None = None) -> list[str]:
     """Why the person's look at the routed board (stop 4) keeps this package
-    from ordering. Unreadable is a reason."""
+    from ordering. Unreadable is a reason, and so is ordering from a `pcb`
+    whose content isn't the workspace board they were shown."""
     ws = Path(fab_dir).resolve().parent
     try:
         import stoplib
         st = json.loads((ws / "state.json").read_text(encoding="utf-8"))
         stop = stoplib.standing(ws, st, "4")
+        seen = stoplib.board_path(ws, st)
+        if pcb and Path(pcb).is_file() \
+                and Path(pcb).read_bytes() != seen.read_bytes():
+            return [f"LAYOUT NOT SEEN: --pcb {pcb} is not the board the person "
+                    f"was shown ({seen})"]
     except Exception as exc:  # noqa: BLE001 - fail closed on a money path
         return [f"LAYOUT NOT SEEN: could not check ({type(exc).__name__}: "
                 f"{exc})"]
@@ -1697,7 +1703,7 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             "quote's laminate or castellation against the board - pass the "
             "real --pcb")
     upkeep_probs = upkeep_problems(fab_dir) if release["governed"] else []
-    picture_probs = picture_problems(fab_dir) if release["governed"] else []
+    picture_probs = picture_problems(fab_dir, pcb) if release["governed"] else []
     if material_problems or via_problems or castellation_problems \
             or board_problems or upkeep_probs or picture_probs:
         status = "not_order_ready"

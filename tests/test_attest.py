@@ -143,8 +143,8 @@ def green_ws(tmp_path: Path, waived_violation=True) -> Path:
     for g in ("erc", "sim_due", "place", "drc_routed", "verify", "dfm"):
         st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
-    show_board(ws, BOARD, "4")
-    st.record_human("4", "approved", "test approval")
+    shown = show_board(ws, BOARD, "4")
+    st.record_human("4", "approved", "test approval", shown=shown)
     st.save()
     _pass_upkeep(ws)
     return ws

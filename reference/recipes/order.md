@@ -31,7 +31,8 @@ attestation confers order-ready, and ordering consumes ONLY that attestation.
 3. `attest.py build --workspace <ws>` - the release attestation (U5). It
    refuses with the FULL problem list unless: every applicable pipeline gate
    (erc, place, drc_routed, verify, dfm, plus sim when kicad/sims exists) is
-   recorded pass AND hash-fresh; no open issues; H4 explicitly approved;
+   recorded pass AND hash-fresh; no open issues; H4 not rejected (the order itself, not the attestation,
+   waits for H4's answer);
    strict `verify_release`/`dfm_release` reports (verify_all --strict /
    dfm_check --strict, saved to reports/verify_release.json and
    reports/dfm_release.json) are stamped, current against the pcb, and pass

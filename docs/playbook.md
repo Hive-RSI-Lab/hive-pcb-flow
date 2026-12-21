@@ -496,12 +496,15 @@ wrong. So twice they get pictures and the run waits for the answer:
 
 1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
    back and 3D views with a lettered grid and numbered spots worth a look, and
-   writes `log/stops/<n>/message.md`. Send the pictures and that message as they
-   are: plain words, no gate names. (`--pcb B --out DIR` draws any board without
+   writes `log/stops/<n>/message.md`, which ends with the picture set's number.
+   Send the pictures and that message as they are: plain words, no gate names.
+   Fix any `warnings` it prints (an unfilled pour) first. (`--pcb B --out DIR` draws any board without
    recording a stop.)
 2. Record what they said, one `--mark` per thing they pointed at, in their
    words: `state.py human --checkpoint 3 --status approved|rejected
-   --mark "C4: why is this so far from the chip"`. Only the person's own answer
+   --shown <picture set number> --note "<their answer>"
+   --mark "C4: why is this so far from the chip"`. The number is the one on the
+   pictures they answered; an approval of an older set is refused. Only the person's own answer
    is an answer; never record one for them.
 3. Each mark opens an issue. Fix it, then close it with what it became:
    `state.py issue --id <id> --status fixed --became "<the check, rule or
@@ -509,9 +512,11 @@ wrong. So twice they get pictures and the run waits for the answer:
    hold the release.
 
 The answer belongs to the board in the pictures. Moving, turning, adding or
-removing a part, a new outline, a new route, layer change or via, or a
-reshaped pour asks for a new look; a nudge under a millimetre or a wider track
-doesn't (the thresholds are in `scripts/lib/stoplib.py`). An approval with no
+removing a part, a changed outline or cutout, a new route, layer change or via,
+a much wider or narrower track, new zigzags or stubs on the same path, or a
+reshaped pour asks for a new look. A nudge under a millimetre, a slightly wider
+track or a tidier version of the same path doesn't (the thresholds are in
+`scripts/lib/stoplib.py`). An approval with no
 pictures behind it is refused. With nobody to ask (a bench or a dry run), use
 `--status skipped --note "<why>"`: it lets the run on and stays in the history.
 

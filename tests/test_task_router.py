@@ -316,8 +316,8 @@ def workspace(tmp_path_factory) -> Path:
         st.data["phase"] = phase
         st.record_gate(gate, {"status": "pass", "counts": {"total": 0}}, phase)
     st.data["phase"] = "P9"
-    show_board(ws, "pd-trigger", "4")
-    st.record_human("4", "approved", "looks right")
+    shown = show_board(ws, "pd-trigger", "4")
+    st.record_human("4", "approved", "looks right", shown=shown)
     st.save()
     return ws
 

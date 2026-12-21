@@ -17,11 +17,18 @@ approving copies that snapshot to log/stops/<n>-answer.json, and state.json
 binds the copy by hash. A layout that has since changed needs a new look:
 
   a part moved over PART_MM, turned over TURN_DEG, changed side, came or went;
-  the board outline changed; for 4 also a net with over TRACK_MM of track, or
-  a via, more than NEAR_MM from any it had, or a pour that changed by a
-  twentieth. Smaller edits (a widened track, silkscreen, a nudge) keep the
-  answer. Ground and other pour nets get stitching vias late, so a new via on
-  a net with a pour does not count.
+  the board outline or a cutout changed; for 4 also a net with over TRACK_MM
+  of track, or a via, more than NEAR_MM from any it had; over TRACK_MM of it
+  WIDTH_TIMES wider or narrower; the same path made longer by LENGTH_MM or
+  with BENDS more straight pieces (zigzags, stubs); or a pour that changed by
+  a twentieth. Smaller edits (silkscreen, a nudge, a slightly wider track) and
+  a tidier version of the same path keep the answer. Ground and other pour
+  nets get stitching vias late, so a new via on a net with a pour does not
+  count.
+
+The answer is also about one set of pictures: message.md ends with the set's
+number, `state.py human --shown` hands it back, and an approval that names an
+older set is refused.
 
 `skipped` needs a note saying who let the stop go and why (a scripted or
 benchmark run with nobody to ask). It holds for the board as it is and as it
@@ -49,6 +56,10 @@ PART_MM = 1.0
 TURN_DEG = 1.0
 NEAR_MM = 1.0
 TRACK_MM = 2.0
+WIDTH_TIMES = 1.5
+LENGTH_MM = 1.0             # longer along the same path, per net
+BENDS = 4                   # more straight pieces, per net
+BOARD_TIMES = 5             # either of those summed over all nets
 POUR_FRACTION = 0.05
 POUR_MM2 = 5.0
 
@@ -74,23 +85,23 @@ def _sha(path: Path) -> str:
 # ---------------------------------------------------------------- snapshot
 def snapshot(bg, cp: str) -> dict:
     """What the person is judging at stop `cp`, off a geom.BoardGeom."""
-    parts: dict[str, list] = {}
-    rows = sorted(bg.placements, key=lambda p: (p["ref"], p["at"], p["side"]))
-    for p in rows:
-        key, n = p["ref"], 2
-        while key in parts:            # REF** copies share a ref
-            key, n = f"{p['ref']} #{n}", n + 1
-        parts[key] = [round(p["at"][0], 3), round(p["at"][1], 3),
-                      round(p["angle"] % 360, 2), p["side"], p["lib"]]
+    parts: dict[str, list] = {}        # REF** copies share a ref
+    for p in sorted(bg.placements,
+                    key=lambda p: (p["ref"], p["at"], p["side"])):
+        parts.setdefault(p["ref"], []).append(
+            [round(p["at"][0], 3), round(p["at"][1], 3),
+             round(p["angle"] % 360, 2), p["side"], p["lib"]])
     out = {"parts": parts,
-           "outline": {"bounds": [round(v, 2) for v in bg.outline.bounds],
-                       "area": round(bg.outline.area, 1)}}
+           "outline": [{"bounds": [round(v, 2) for v in f.bounds],
+                        "area": round(f.area, 1)}
+                       for f in bg.outline_faces]}
     if cp != "4":
         return out
     tracks: dict[str, dict] = {}
     for t in bg.tracks_of():
         tracks.setdefault(t.net or "", {}).setdefault(t.layer, []).append(
-            [[round(x, 2), round(y, 2)] for x, y in t.shape.coords])
+            [round(t.width, 3),
+             [[round(x, 2), round(y, 2)] for x, y in t.shape.coords]])
     vias: dict[str, list] = {}
     for v in bg.vias_of():
         vias.setdefault(v.net or "", []).append(
@@ -106,56 +117,111 @@ def snapshot(bg, cp: str) -> dict:
     return out
 
 
+def set_id(snap: dict, cp: str) -> str:
+    """The number of a picture set: the same board gives the same one."""
+    raw = json.dumps([cp, snap], sort_keys=True, separators=(",", ":"))
+    return f"{cp}-{hashlib.sha256(raw.encode()).hexdigest()[:6]}"
+
+
+def _pairs(a: list, b: list) -> tuple[list, list, list]:
+    """Match parts sharing a ref, nearest first: (pairs, gone, new)."""
+    near = sorted((p[3] != q[3], math.dist(p[:2], q[:2]), i, j)
+                  for i, p in enumerate(a) for j, q in enumerate(b))
+    left, right = set(range(len(a))), set(range(len(b)))
+    pairs = []
+    for _side, _mm, i, j in near:
+        if i in left and j in right:
+            left.discard(i)
+            right.discard(j)
+            pairs.append((a[i], b[j]))
+    return pairs, sorted(left), sorted(right)
+
+
+def _outline_changed(old: list, new: list) -> bool:
+    left = list(new)
+    for f in old:
+        hit = next((g for g in left
+                    if max(abs(p - q) for p, q in zip(f["bounds"], g["bounds"]))
+                    <= PART_MM and abs(f["area"] - g["area"]) <= POUR_MM2), None)
+        if hit is None:
+            return True
+        left.remove(hit)
+    return bool(left)
+
+
 def _part_changes(old: dict, new: dict) -> list[str]:
-    a, b = old.get("parts") or {}, new.get("parts") or {}
-    out = [f"{r} was added" for r in sorted(b.keys() - a.keys())]
-    out += [f"{r} was removed" for r in sorted(a.keys() - b.keys())]
-    for r in sorted(a.keys() & b.keys()):
-        (ax, ay, aa, aside, alib), (bx, by, ba, bside, blib) = a[r], b[r]
-        moved = math.hypot(bx - ax, by - ay)
-        turn = abs((ba - aa + 180) % 360 - 180)
-        if aside != bside:
-            out.append(f"{r} moved to the {bside}")
-        elif moved > PART_MM:
-            out.append(f"{r} moved {moved:.1f} mm")
-        elif turn > TURN_DEG:
-            out.append(f"{r} turned {turn:.0f} degrees")
-        elif alib != blib:
-            out.append(f"{r} changed footprint")
-    oa, ob = old.get("outline") or {}, new.get("outline") or {}
-    corners = [abs(p - q) for p, q in zip(oa.get("bounds") or [],
-                                          ob.get("bounds") or [])]
-    area = abs((oa.get("area") or 0) - (ob.get("area") or 0))
-    if len(corners) != 4 or max(corners) > PART_MM or area > POUR_MM2:
-        out.append("the board outline changed")
+    a, b = old["parts"], new["parts"]
+    out = []
+    for r in sorted(a.keys() | b.keys()):
+        pairs, gone, more = _pairs(a.get(r) or [], b.get(r) or [])
+        out += [f"{r} was added"] * len(more)
+        out += [f"{r} was removed"] * len(gone)
+        for (ax, ay, aa, aside, alib), (bx, by, ba, bside, blib) in pairs:
+            moved = math.hypot(bx - ax, by - ay)
+            turn = abs((ba - aa + 180) % 360 - 180)
+            if aside != bside:
+                out.append(f"{r} moved to the {bside}")
+            elif moved > PART_MM:
+                out.append(f"{r} moved {moved:.1f} mm")
+            elif turn > TURN_DEG:
+                out.append(f"{r} turned {turn:.0f} degrees")
+            elif alib != blib:
+                out.append(f"{r} changed footprint")
+    if _outline_changed(old["outline"], new["outline"]):
+        out.append("the board outline or a cutout changed")
     return out
 
 
-def _away(lines: list, other: list) -> float:
-    """mm of `lines` more than NEAR_MM from every line of `other`."""
+def _away(rows: list, other: list, times: float = math.inf) -> float:
+    """mm of the tracks `rows` more than NEAR_MM from every track of `other`
+    whose width is within `times` of theirs."""
     from shapely.geometry import LineString
     from shapely.ops import unary_union
-    mine = unary_union([LineString(c) for c in lines]) if lines else None
-    if mine is None:
-        return 0.0
-    if not other:
-        return mine.length
-    theirs = unary_union([LineString(c) for c in other]).buffer(NEAR_MM)
-    return mine.difference(theirs).length
+    out = 0.0
+    groups = {w for w, _c in rows} if times < math.inf else {None}
+    for width in groups:
+        mine = unary_union([LineString(c) for w, c in rows
+                            if width is None or w == width])
+        theirs = [LineString(c) for w, c in other
+                  if width is None
+                  or max(w, width) <= times * min(w, width) + 1e-6]
+        out += (mine.difference(unary_union(theirs).buffer(NEAR_MM)).length
+                if theirs else mine.length)
+    return out
+
+
+def _path(layers: dict) -> tuple[float, int]:
+    """(mm, straight pieces) of a net's tracks. Pieces in one line are one,
+    however the file cuts them up; a zigzag or a stub adds pieces."""
+    from shapely.geometry import LineString
+    from shapely.ops import linemerge, unary_union
+    mm, n = 0.0, 0
+    for rows in layers.values():
+        u = unary_union([LineString(c) for _w, c in rows])
+        merged = linemerge(u) if u.geom_type == "MultiLineString" else u
+        for g in getattr(merged, "geoms", [merged]):
+            mm += g.length
+            n += max(0, len(g.simplify(0.03).coords) - 1)
+    return mm, n
 
 
 def _route_changes(old: dict, new: dict) -> list[str]:
     out = []
-    ot, nt = old.get("tracks") or {}, new.get("tracks") or {}
-    ov, nv = old.get("vias") or {}, new.get("vias") or {}
-    op, np_ = old.get("pours") or {}, new.get("pours") or {}
+    ot, nt = old["tracks"], new["tracks"]
+    ov, nv = old["vias"], new["vias"]
+    op, np_ = old["pours"], new["pours"]
+    longer, bends = 0.0, 0
     for net in sorted(ot.keys() | nt.keys() | ov.keys() | nv.keys()):
         a, b = ot.get(net) or {}, nt.get(net) or {}
-        moved = 0.0
+        moved = wide = more_mm = 0.0
+        more_n = 0
         if a != b:
             moved = max(sum(_away(p.get(ly) or [], q.get(ly) or [])
                             for ly in p.keys() | q.keys())
                         for p, q in ((a, b), (b, a)))
+            wide = sum(_away(b[ly], a.get(ly) or [], WIDTH_TIMES) for ly in b)
+            (m0, n0), (m1, n1) = _path(a), _path(b)
+            more_mm, more_n = max(0.0, m1 - m0), max(0, n1 - n0)
         va, vb = ov.get(net) or [], nv.get(net) or []
         hop = 0
         if va != vb and net not in op and net not in np_:
@@ -166,8 +232,23 @@ def _route_changes(old: dict, new: dict) -> list[str]:
             out.append(f"{name} was rerouted ({moved:.0f} mm of it)")
         elif hop:
             out.append(f"{name} changes layer somewhere else")
+        elif wide > TRACK_MM:
+            out.append(f"{name} has another width ({wide:.0f} mm of it)")
+        elif more_mm > LENGTH_MM or more_n >= BENDS:
+            out.append(f"{name} got less tidy ({more_mm:.1f} mm longer, "
+                       f"{more_n} more pieces)")
+        else:
+            longer, bends = longer + more_mm, bends + more_n
+    if longer > BOARD_TIMES * LENGTH_MM or bends >= BOARD_TIMES * BENDS:
+        out.append(f"the wiring got less tidy in many small places "
+                   f"({longer:.1f} mm longer, {bends} more pieces)")
     for net in sorted(op.keys() | np_.keys()):
         a, b = op.get(net) or {}, np_.get(net) or {}
+        if any(a.values()) and b and not any(b.values()):
+            out.append(f"the {net or 'unnamed'} pour is not filled in this "
+                       "file: refill the zones and check again before asking "
+                       "for a new look")
+            continue
         for ly in sorted(a.keys() | b.keys()):
             x, y = a.get(ly, 0.0), b.get(ly, 0.0)
             if abs(x - y) > max(POUR_MM2, POUR_FRACTION * max(x, y)):
@@ -197,10 +278,12 @@ def load_packet(ws: Path, cp: str) -> dict | None:
         pics = d["pictures"]
         if not isinstance(d["snapshot"], dict) or not pics:
             return None
+        if d["id"] != set_id(d["snapshot"], cp):
+            return None
         for p in pics:
             if _sha(Path(ws) / p["path"]) != p["sha256"]:
                 return None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     return d
 
@@ -211,7 +294,7 @@ def _current(ws: Path, data: dict, cp: str) -> dict:
 
 
 def bind_answer(ws: Path, data: dict, cp: str, status: str,
-                note: str | None) -> dict:
+                note: str | None, shown: str | None = None) -> dict:
     """Check an answer to stop `cp` and return what its record adds.
     Raises ValueError saying what is missing."""
     name = STOPS[cp]["name"]
@@ -230,6 +313,14 @@ def bind_answer(ws: Path, data: dict, cp: str, status: str,
             f"no pictures on record for the {name} stop, so nothing shows "
             "what was approved: run scripts/picture_stop.py --workspace "
             f"{ws} --checkpoint {cp}, show them, then record the answer")
+    if shown != packet["id"]:
+        if status == "rejected":
+            return {}               # their no stands, whichever set it was on
+        raise ValueError(
+            f"--shown {shown or '(missing)'}: say which pictures they "
+            "answered, by the picture set number at the end of the message "
+            f"they got. The newest set is {packet['id']}; an answer to an "
+            "older one doesn't cover it, so show them the new one")
     if status == "approved":
         diff = changes(packet["snapshot"], _current(ws, data, cp), cp)
         if diff:
@@ -239,10 +330,10 @@ def bind_answer(ws: Path, data: dict, cp: str, status: str,
                 "and ask again")
     out = answer_path(ws, cp)
     out.write_text(json.dumps({"checkpoint": cp, "status": status,
-                               "shown": packet.get("made"),
+                               "shown": packet["id"],
                                "snapshot": packet["snapshot"]},
                               separators=(",", ":")) + "\n", encoding="utf-8")
-    return {"shown": packet.get("made"), "answer_sha256": _sha(out)}
+    return {"shown": packet["id"], "answer_sha256": _sha(out)}
 
 
 def last_answer(ws: Path, data: dict, cp: str) -> dict | None:
@@ -263,7 +354,7 @@ def standing(ws: Path, data: dict, cp: str) -> dict:
     s = STOPS[cp]
     how = (f"run scripts/picture_stop.py --workspace {ws} --checkpoint {cp}, "
            "show the person the pictures, and record what they say with "
-           f"scripts/state.py human --checkpoint {cp}")
+           f"scripts/state.py human --checkpoint {cp} --shown <picture set>")
     rec = (data.get("human") or {}).get(cp)
     if not isinstance(rec, dict):
         return {"ok": False, "why": f"the person has not seen the {s['name']} "

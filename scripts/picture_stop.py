@@ -15,7 +15,9 @@ now, front and back, plainly enough to point at:
     pieces.
 
 What it numbers is where to start looking, not a verdict; it has no pass or
-fail. The answer is recorded with `state.py human --checkpoint 3|4`.
+fail. The message ends with the picture set's number, which the answer is
+recorded with: `state.py human --checkpoint 3|4 --shown NUMBER`. The same board
+gives the same number; a board that has changed gives another.
 
 Writes, under <workspace>/log/stops/<checkpoint>/: front.png, back.png,
 3d-*.png when kicad-cli is there to render them, message.md (what to send with
@@ -104,7 +106,8 @@ class Sheet:
         self.im = Image.new("RGB", self.size, BG)
         self.d = ImageDraw.Draw(self.im)
         self.taken: list[tuple] = []
-        for p in _polys(bg.outline):
+        self.labels: list[tuple] = []
+        for p in _polys(geom.board_region(bg.outline_faces)):
             self.poly(p, BOARD, EDGE, hole=BG)
 
     def px(self, x: float, y: float) -> tuple[float, float]:
@@ -131,6 +134,10 @@ class Sheet:
         x, y = self.px(*at)
         self.d.ellipse((x - r, y - r, x + r, y + r), fill=color)
 
+    def ring(self, at, r, color):
+        x, y = self.px(*at)
+        self.d.ellipse((x - r, y - r, x + r, y + r), outline=color, width=4)
+
     def grid(self, cells):
         f = _font(30)
         cols, rows, step = cells
@@ -152,15 +159,21 @@ class Sheet:
                 self.d.text((u, v), str(j + 1), fill=INK, font=f, anchor="mm")
 
     def tag(self, n: int, at, color):
-        """A numbered disc beside `at`, off any other disc."""
+        """A numbered disc beside `at`, off any other disc, and off the part
+        names when there is room."""
         x, y = self.px(*at)
         r = 22
-        for k in range(24):
+        spots = []
+        for k in range(48):
             a, far = k * math.pi / 4, 34 + 22 * (k // 8)
             u, v = x + far * math.cos(a), y - far * math.sin(a)
             if all(math.dist((u, v), t) > 2 * r for t in self.taken) and (
                     r < u < self.size[0] - r and r < v < self.size[1] - r):
-                break
+                spots.append((u, v))
+        clear = [(u, v) for u, v in spots
+                 if not any(b[0] - r < u < b[2] + r and b[1] - r < v < b[3] + r
+                            for b in self.labels)]
+        u, v = (clear or spots or [(x, y)])[0]
         self.taken.append((u, v))
         self.d.line([(x, y), (u, v)], fill=color, width=3)
         self.d.ellipse((u - r, v - r, u + r, v + r), fill=color, outline=BG,
@@ -255,6 +268,23 @@ def odd_nets(bg, quality: dict) -> list[dict]:
              "wanders": n in wander, "short": short.get(n, 0)} for n in pick]
 
 
+def spot(bg, net: str, layer: str | None = None):
+    """The middle of the net's longest track (on `layer`), or None."""
+    ts = [t for t in bg.tracks_of(net=net) if layer in (None, t.layer)]
+    if not ts:
+        return None
+    at = max(ts, key=lambda t: t.length).shape.interpolate(0.5, normalized=True)
+    return at.x, at.y
+
+
+def spots(bg, net: str) -> dict:
+    """Where the net's number goes, by side. A net that only runs on inner
+    layers gets its number on the front."""
+    out = {side: at for side, layer in (("front", "F.Cu"), ("back", "B.Cu"))
+           if (at := spot(bg, net, layer))}
+    return out or {"front": spot(bg, net)}
+
+
 # ---------------------------------------------------------------- drawing
 def _part_boxes(bg, side: str) -> list[tuple]:
     """(ref, x0, y0, x1, y1) of each part's pads on `side`. Refs shared by
@@ -311,7 +341,6 @@ def draw(bg, side: str, cells, cp: str, marks: list[dict]):
                 sh.dot(v.at, max(4, v.diameter * sh.s / 2),
                        MARKS[odd[v.net] % len(MARKS)])
     # part names last, biggest part first, so a small one never hides a big one
-    put: list[tuple] = []
     for ref, x0, y0, x1, y1 in sorted(
             boxes, key=lambda b: -(b[3] - b[1]) * (b[4] - b[2])):
         a, b = sh.px(x0, y0), sh.px(x1, y1)
@@ -320,23 +349,28 @@ def draw(bg, side: str, cells, cp: str, marks: list[dict]):
         f = _font(int(min(34, max(13, min(h * 0.6, w / len(ref) * 1.5)))))
         t = sh.d.textbbox((cx, cy), ref, font=f, anchor="mm")
         if any(t[0] < q[2] and q[0] < t[2] and t[1] < q[3] and q[1] < t[3]
-               for q in put):
+               for q in sh.labels):
             continue
-        put.append(t)
+        sh.labels.append(t)
         sh.d.text((cx, cy), ref, fill=INK, font=f, anchor="mm",
                   stroke_width=2, stroke_fill=BG)
+    where = {p["ref"]: p["side"] for p in bg.placements}
     for i, m in enumerate(marks):
         color = MARKS[i % len(MARKS)]
         if cp == "3":
+            ends = list(zip(m["parts"], (m["a"], m["b"])))
+            far = [at for ref, at in ends if where.get(ref, side) != side]
+            if len(far) == 2:
+                continue            # both parts are on the other picture
             sh.line([m["a"], m["b"]], color, 5)
+            for at in far:
+                sh.ring(at, 16, color)
             sh.tag(i + 1, ((m["a"][0] + m["b"][0]) / 2,
                            (m["a"][1] + m["b"][1]) / 2), color)
             continue
-        mine = [t for t in bg.tracks_of(net=m["net"]) if t.layer == layer]
-        if mine:
-            t = max(mine, key=lambda t: t.length)
-            at = t.shape.interpolate(0.5, normalized=True)
-            sh.tag(i + 1, (at.x, at.y), color)
+        at = spots(bg, m["net"]).get(side)
+        if at:
+            sh.tag(i + 1, at, color)
     return sh.im
 
 
@@ -349,7 +383,11 @@ def _hop_line(i: int, m: dict, bg, cells) -> str:
             f"{cell(bg, cells, m['a'])} to {cell(bg, cells, m['b'])}.")
 
 
-def _net_line(i: int, m: dict) -> str:
+def _net_line(i: int, m: dict, bg, cells) -> str:
+    refs = sorted({p.ref for p in bg.pads_of(net=m["net"]) if p.ref})
+    joins = (" and ".join(refs) if len(refs) < 3 else
+             f"{refs[0]}, {refs[1]} and {len(refs) - 2} more")
+    side, at = next(iter(spots(bg, m["net"]).items()))
     bits = []
     if m["wanders"]:
         bits.append(f"{m['length_mm']:.0f} mm of track where about "
@@ -358,10 +396,21 @@ def _net_line(i: int, m: dict) -> str:
         bits.append(f"changes layer {m['vias']} times")
     if m["short"] >= SHORT_N:
         bits.append(f"{m['short']} pieces shorter than {SHORT_MM:g} mm")
-    return f"{i}. {m['net']}: {', '.join(bits)}."
+    return (f"{i}. {cell(bg, cells, at)} on the {side}, the trace joining "
+            f"{joins}: {', '.join(bits)}. (net {m['net']})")
 
 
-def message(cp: str, bg, cells, marks, changed, earlier) -> str:
+KEY = {
+    "3": "Boxes are parts, grey is their pads. A coloured line that ends in a "
+         "ring goes to a part on the other side.",
+    "4": "Brown is the wiring on that side, pale blue lines are wiring inside "
+         "the board, grey is pads and the holes between layers, and pale green "
+         "is filled copper. A numbered trace is coloured: thick where it runs "
+         "on that side, thin where it runs on another layer."}
+
+
+def message(cp: str, bg, cells, marks, changed, earlier, number: str,
+            solid: bool = False) -> str:
     out = []
     if cp == "3":
         out += ["The parts are placed. " + (
@@ -379,13 +428,15 @@ def message(cp: str, bg, cells, marks, changed, earlier) -> str:
                 "name the square (like \"C4 is a mess\"). If it looks right, "
                 "say so and this layout can go on to an order."]
     out += ["", "The squares have the same names on both pictures. The back is "
-            "drawn as you'd see it with the board turned over."]
+            "drawn as you'd see it with the board turned over. " + KEY[cp]
+            + (" The 3D pictures leave out any part that has no 3D model."
+               if solid else "")]
     if marks:
         out += ["", "The coloured numbers are where I'd look first: "
                 + ("parts wired together that sit far apart."
                    if cp == "3" else "traces that wander or are chopped up."
                    ), ""]
-        out += [_hop_line(i, m, bg, cells) if cp == "3" else _net_line(i, m)
+        out += [_hop_line(i, m, bg, cells) if cp == "3" else _net_line(i, m, bg, cells)
                 for i, m in enumerate(marks, 1)]
     if changed:
         out += ["", "Changed since you last answered: "
@@ -397,14 +448,24 @@ def message(cp: str, bg, cells, marks, changed, earlier) -> str:
                 r.get("status"), "still open")
             became = f" ({r['became']})" if r.get("became") else ""
             out.append(f"- \"{r.get('text')}\": {did}{became}")
+    out += ["", f"Picture set {number}."]
     return "\n".join(out) + "\n"
 
 
 # ------------------------------------------------------------------- run
+def unfilled(bg) -> list[str]:
+    """Nets of the zones that hold no fill but would after a refill."""
+    try:
+        bg.assert_fresh()
+    except geom.StaleFillError:
+        return sorted({z.net or "no net" for z in bg.unfilled_zones()})
+    return []
+
+
 def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
          changed=(), earlier=()) -> dict:
-    """Draw `pcb` into `out`; returns {"snapshot", "pictures", "message",
-    "marks", "warnings"}."""
+    """Draw `pcb` into `out`; returns {"id", "snapshot", "pictures",
+    "message", "marks", "warnings"}."""
     if cp not in stoplib.STOPS:
         raise checklib.CheckError(
             f"checkpoint must be one of {', '.join(stoplib.STOPS)}")
@@ -422,6 +483,11 @@ def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
     cells = grid_of(bg)
     out.mkdir(parents=True, exist_ok=True)
     pics, warnings = [], []
+    if cp == "4" and (bare := unfilled(bg)):
+        warnings.append(
+            f"copper areas with no fill in this file ({', '.join(bare)}): the "
+            "pictures show them empty. Refill the zones, save, and make the "
+            "pictures again before sending them")
     for side in ("front", "back"):
         p = out / f"{side}.png"
         draw(bg, side, cells, cp, marks).save(p)
@@ -445,9 +511,12 @@ def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
         except Exception as exc:  # noqa: BLE001 - the drawings stand alone
             warnings.append(f"no 3D pictures ({type(exc).__name__}: {exc})")
         shutil.rmtree(tmp, ignore_errors=True)
-    text = message(cp, bg, cells, marks, list(changed), list(earlier))
+    snap = stoplib.snapshot(bg, cp)
+    number = stoplib.set_id(snap, cp)
+    text = message(cp, bg, cells, marks, list(changed), list(earlier), number,
+                   any(p.name.startswith("3d-") for p in pics))
     (out / "message.md").write_text(text, encoding="utf-8")
-    return {"snapshot": stoplib.snapshot(bg, cp), "pictures": pics,
+    return {"id": number, "snapshot": snap, "pictures": pics,
             "message": text, "marks": marks, "warnings": warnings}
 
 
@@ -489,7 +558,7 @@ def run(argv=None):
         got = make(pcb, cp, out, render=not a.no_3d, changed=changed,
                    earlier=earlier)
         rel = [p.relative_to(ws).as_posix() for p in got["pictures"]]
-        packet = {"checkpoint": cp,
+        packet = {"checkpoint": cp, "id": got["id"],
                   "made": datetime.now(timezone.utc).isoformat(
                       timespec="seconds"),
                   "snapshot": got["snapshot"],
@@ -498,7 +567,8 @@ def run(argv=None):
                           (ws / r).read_bytes()).hexdigest()} for r in rel]}
         (out / "packet.json").write_text(
             json.dumps(packet, separators=(",", ":")) + "\n", encoding="utf-8")
-    return checklib.report(SCRIPT, pcb, [], checkpoint=cp, pictures=rel,
+    return checklib.report(SCRIPT, pcb, [], checkpoint=cp, shown=got["id"],
+                           pictures=rel,
                            message=str(out / "message.md"),
                            numbered=len(got["marks"]),
                            warnings=got["warnings"]), None
