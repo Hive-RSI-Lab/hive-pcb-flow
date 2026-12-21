@@ -96,7 +96,7 @@ fixes or generalises the tools the run used.
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +11 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
-| `check_dru_probe` | layout, manufacturing | mutation testing of a rule set (seed a breach, see it caught) | test_check_dru_probe.py, test_gate_strict.py | every named rule in the board's .kicad_dru can fire (P8 verify suite; board only; #2003). |
+| `check_dru_probe` | layout, manufacturing | mutation testing of a rule set (seed a breach, see it caught) | test_check_dru_probe.py, test_gate_strict.py +1 | every named rule in the board's .kicad_dru can fire (P8 verify suite; board only; #2003). |
 | `check_ep_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_ep_paste.py, test_check_wicking.py +3 | solder paste on exposed pads, and paste over holes (P8 verify suite). |
 | `check_esd` | mechanical, safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_esd.py, test_errata_corpus.py +6 | ESD clamps at external connectors: present, first on the line, short to ground (reference/ingest/emc-thermal.md, rules ESD-1..5). |
 | `check_fp_attr` | layout, parts, rf (inferred) | cross-artifact consistency (one fact, many files) | test_errata_corpus.py, test_fp_attr.py +2 | every placed footprint's placement type (attr) matches its pads (P8 verify suite). |
@@ -105,6 +105,7 @@ fixes or generalises the tools the run used.
 | `check_fw` | digital | pin function map consistency (board vs firmware) | test_check_fw.py, test_false_pass.py +3 | the board against the firmware that runs on it. |
 | `check_irdrop` | layout, power (inferred) | resistive network solve (DC current flow in copper) | test_layout_sim.py, test_t2_current.py +1 | DC IR-drop + sheet current density per power net (layout sim). |
 | `check_isolation` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_constraints_consumer_keys.py +4 | isolation barriers, judged as barriers (hive-hwde #353). |
+| `check_keepout` | layout, rf | keep-out geometry rule on copper layers | test_check_keepout.py, test_gate_strict.py +1 | a declared copper keep-out is drawn on the board and holds no copper. |
 | `check_kelvin` | analog, layout (inferred) | four-terminal sensing (current path vs sense path) | test_constraints_consumer_keys.py, test_gate_strict.py +3 | does each current-sense amplifier read its shunt, or the shunt plus copper? |
 | `check_ldo_esr` | analog, power | linear regulator loop stability (output capacitor ESR window) | test_check_ldo_esr.py, test_checks_s5.py +3 | check_ldo_esr (#356): an ESR-compensated linear regulator's output capacitor against the ESR window and minimum its datasheet states. |
 | `check_length_groups` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_lint.py, test_ddr_timing.py +7 | length-matched net groups (DDR byte lanes, address/ command, clocks) against their reference (hive-hwde #324). |
@@ -218,6 +219,7 @@ shared engine; a family of one is a parent with a single case.
 - **fabrication capability limits (minimum feature rules)** (2): `dfm_check`, `lib/castellation`
 - **first-order linear system (one time constant)** (2): `eng.calcs:antialias`, `eng.calcs:rc`
 - **interface contract checking on a connection graph** (2): `eng/contracts`, `lib/pin_contracts`
+- **keep-out geometry rule on copper layers** (2): `check_antenna`, `check_keepout`
 - **logic level and default state of a driven input** (2): `check_reset_drive`, `check_straps`
 - **network parameter passivity and causality** (2): `lib/sparam`, `sparam`
 - **resistive network solve (DC current flow in copper)** (2): `check_irdrop`, `check_power_path`
@@ -266,7 +268,6 @@ shared engine; a family of one is a parent with a single case.
 - **heat conduction and spreading (thermal resistance network)** (1): `check_thermal`
 - **interface standard electrical requirements** (1): `check_usb_phy`
 - **interface standard pin assignment** (1): `check_pinouts`
-- **keep-out geometry rule on copper layers** (1): `check_antenna`
 - **land pattern from package drawing (IPC-7351)** (1): `check_fp_geometry`
 - **legibility and clearance rules on a printed layer** (1): `check_silk`
 - **linear regulator loop stability (output capacitor ESR window)** (1): `check_ldo_esr`

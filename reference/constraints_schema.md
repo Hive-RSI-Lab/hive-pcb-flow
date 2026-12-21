@@ -733,7 +733,15 @@ Consumers per key (script -> phase):
     "backside_decoupling": false,
     //        false keeps every decoupling cap on its IC's side (place_seed)
     "keepouts": [{"rect": [x1, y1, x2, y2], "side": "front",
+                  "copper": true, "name": "ant",
                   "reason": "antenna"}],   // or "poly": [[x,y], ...]
+    //        "copper": true keeps tracks, vias and pours out too:
+    //        keepout_gen draws the rule area, check_keepout proves it is
+    //        there and empty. {"tracks": true, "pours": false} picks some.
+    //        "side" front|back is that outer layer, both (the
+    //        default) every copper layer; "layers": ["In1.Cu"] names them.
+    //        With "copper" left out, an entry whose words say antenna or
+    //        no copper is judged as true; false = parts only.
     "edge_band_mm": 0.5, "edge_band_layers": ["F.Cu", "B.Cu"],
     //        keepout_gen: a copper keep-out band this wide along the board
     //        edge, following the outline (no tracks, no vias; pours, pads
