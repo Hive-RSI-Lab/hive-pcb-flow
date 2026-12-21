@@ -102,6 +102,17 @@ input); the load checks keep the stated input's dI.
                           is not judged for it, recorded only; one with a
                           table but no row near the board's fsw and Vout is
                           not judged and says which rows there are.
+  converter_fb_ripple_low error: a constant on-time buck (its
+                          converter_limits.yaml row has control: cot) whose
+                          FB has no injection network (a cap from FB to a
+                          net other than ground) and whose ripple at FB,
+                          dI x the output bank's ESR / the divider's lowest
+                          Vout/Vfb, is below the row's fb_ripple_min_mv
+                          (#1584 item 3). ESR comes from constraints
+                          ldo_caps esr_ohm, else a ceramic's class default
+                          by capacitance (pdnlib), plus any series R; a
+                          non-ceramic with no stated ESR is not judged. An
+                          injection network found is recorded, not judged.
 The ripple ratio, dI against the datasheet's band of the IC's rated current
 (or SLVA477C's 20 to 40 % of the load, eq. 6, with no row), goes in each
 converter's record (ripple_ratio, ripple_in_band) and is not a finding: it is
@@ -144,6 +155,7 @@ import checklib  # noqa: E402
 import geom  # noqa: E402
 import check_current as cc  # noqa: E402
 import check_ratings as cr  # noqa: E402
+import check_ldo_esr as le  # noqa: E402
 import engcalc  # noqa: E402
 
 SCRIPT = "check_converter"
@@ -916,6 +928,9 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
                     fsw_row if fsw_row and fsw_row["match"]
                     in fsw_unverified else None, couts, rec, viols,
                     not_judged)
+        _judge_fb_ripple(bg, cons, rd, ind, row, ripple, where, said, weak,
+                         fsw_row if fsw_row and fsw_row["match"]
+                         in fsw_unverified else None, rec, viols, not_judged)
     return viols, records, not_judged
 
 
@@ -985,6 +1000,158 @@ def _judge_cout(bg, rd, ind, where, said, weak, fsw_unverified, couts, rec,
         SCRIPT, sev, None, None, out, [ind, rd["ic"]] + got["caps"], msg,
         SOURCE, kind="converter_cout_low", cout_f=checklib.rnd(total, 12),
         need_f=checklib.rnd(need, 12), fsw_hz=fsw, vout_v=vout))
+    if rec.get("status") == "checked" and sev == "error":
+        rec["status"] = "fail"
+
+
+def _fb_ctx(bg: geom.BoardGeom, cons: dict):
+    """(board parts by ref, the context check_ratings.fb_divider reads), as
+    rail_volts builds it: net-name and declared voltages."""
+    board = [b for b in cr.load_parts_on_board(bg.path) if b["in_bom"]]
+    nets = {p.net for p in bg.pads_of() if p.net}
+    named = {n: v for n in nets if (v := cr.volts_from_name(n)) is not None}
+    declared = cc._declared_volts(cons)
+    vsrc = {n: "net name" for n in named}
+    vsrc.update({n: "constraints" for n in declared})
+    ctx = {"board": board, "bom_by_lcsc": {}, "volts": {**named, **declared},
+           "vsrc": vsrc, "blocks": {}, "vrefs": cr.load_vrefs(),
+           "not_judged": []}
+    return {b["ref"]: b for b in board}, ctx
+
+
+def _injection(bg: geom.BoardGeom, fb: str) -> list[str]:
+    """Fitted capacitors from the FB net to a net other than ground: a cap
+    across Rtop, or the Cac of an RC from the switch node. Either feeds
+    ripple to FB the output bank's ESR doesn't account for."""
+    found = []
+    for ref in sorted((r for r in bg.footprints if re.fullmatch(r"C\d+", r)),
+                      key=lambda r: int(r[1:])):
+        nets = _two_pin(bg, ref)
+        if not nets or fb not in nets:
+            continue
+        if cr.is_ground(next(n for n in nets if n != fb)):
+            continue
+        fp = bg.footprints[ref]
+        if not cr._is_dnp({"dnp": "dnp" in fp.get("attrs", ()),
+                           "value": fp.get("value")}):
+            found.append(ref)
+    return found
+
+
+def _bank_esr(bg: geom.BoardGeom, out: str, declared: dict):
+    """(ohms, [what each cap's ESR rests on]) of the output bank, or
+    (None, why): each fitted cap from `out` to ground, direct or through one
+    series R (check_ldo_esr.bank), at its ESR from constraints ldo_caps, else
+    a ceramic's class default by capacitance (pdnlib.ESR_CERAMIC, makers'
+    curves near the SRF). A series R adds to its branch; branches are in
+    parallel. A non-ceramic with no declared ESR leaves the bank unread."""
+    import pdnlib  # noqa: PLC0415  (numpy, only for a COT row)
+    caps = le.bank(bg, out, declared)
+    if not caps:
+        return None, f"no fitted capacitor from {out} to ground"
+    branches: dict[str | None, list[float]] = {}
+    said = []
+    for c in caps:
+        ref, via = c["ref"], c["via"]
+        if c.get("esr_from") == "constraints ldo_caps":
+            own, how = c["esr_ohm"], "constraints ldo_caps"
+        elif c["dielectric"] == "ceramic" and c.get("uf"):
+            own = pdnlib.esr_default(c["uf"] * 1e-6)
+            how = "ceramic class default"
+        else:
+            return None, (f"{ref}'s ESR isn't stated ({c['dielectric']}, "
+                          f"{c['read_from']}; give esr_ohm in constraints "
+                          f"ldo_caps)")
+        branches.setdefault(via, []).append(own)
+        said.append(f"{ref} {bg.footprints[ref].get('value')} "
+                    f"{own * 1e3:.3g} mOhm ({how})")
+    total_g = 0.0
+    for via, owns in branches.items():
+        series = 0.0
+        if via:
+            series = cr._ohms(bg.footprints[via].get("value"))
+            if series is None:
+                return None, f"series {via}'s value can't be read"
+            said.append(f"series {via} {series:g} ohm")
+        g = sum(1 / o for o in owns if o > 0)
+        if g == 0 and not series:
+            return None, f"a zero ESR on {out}"
+        total_g += 1 / (series + (1 / g if g else 0))
+    return 1 / total_g, said
+
+
+def _judge_fb_ripple(bg, cons, rd, ind, row, ripple, where, said, weak,
+                     fsw_unverified, rec, viols, not_judged):
+    """converter_fb_ripple_low: a constant on-time regulator (limits row
+    control: cot) regulates on the ripple at its FB pin, and its datasheet
+    asks for at least fb_ripple_min_mv there. With no injection network on
+    FB (a cap from FB to a net other than ground: across Rtop, or an RC from
+    the switch node), that ripple is dI x the output bank's ESR x
+    Rbot/(Rtop+Rbot); below the minimum is an error (#1584 item 3). An
+    injection network found is recorded, not judged."""
+    if not row or row.get("control") != "cot" \
+            or not row.get("fb_ripple_min_mv") or rd["topology"] != "buck":
+        return
+    need = float(row["fb_ripple_min_mv"])
+    ic, out = rd["ic"], rd["out_net"]
+    got: dict = {"need_mv": need}
+    rec["fb_ripple"] = got
+
+    def skip(why):
+        got["not_judged"] = why
+        not_judged.append(f"{where}: {why}, so the {need:g} mV of ripple "
+                          f"{row['mpn']} needs at FB isn't judged")
+
+    by_ref, ctx = _fb_ctx(bg, cons)
+    b = by_ref.get(ic)
+    if b is None:
+        return skip(f"{ic} isn't on the BOM")
+    mpn = b.get("mpn") or b.get("value") or ""
+    pads = cr.fb_pins_unextracted(b, _fb_names(b), mpn)
+    div = cr.fb_divider(b, pads, ctx) if pads else None
+    if not div or not div.get("out"):
+        return skip((div or {}).get("reason")
+                    or f"{ic}'s FB has no resistor divider")
+    fb = div["fb"]
+    got.update(fb=fb, divider=div["how"])
+    inj = _injection(bg, fb)
+    if inj:
+        got["injection"] = inj
+        return
+    esr, basis = _bank_esr(bg, out, cons.get("ldo_caps") or {})
+    if esr is None:
+        return skip(basis)
+    # the divider's lowest ratio leaves the most ripple at FB: an error holds
+    # over the resistors' whole band
+    ratio = div["ratio_lo"]
+    mv = ripple * esr / ratio * 1e3
+    got.update(esr_ohm=checklib.rnd(esr, 6), esr_basis=basis,
+               ratio=checklib.rnd(ratio, 4), ripple_mv=checklib.rnd(mv, 4))
+    if mv >= need:
+        return
+    msg = (f"{where}: about {mv:.3g} mV of ripple reaches FB ({fb}), below "
+           f"the {need:g} mV {row['mpn']} needs: dI {_fmt(ripple)} x "
+           f"{esr * 1e3:.3g} mOhm on {out} ({'; '.join(basis)}) / "
+           f"{ratio:.3g} ({div['how']}), and FB has no injection network. "
+           f"The part regulates on that ripple; add series R with the "
+           f"output cap, a cap across the top resistor, or an RC from the "
+           f"switch node")
+    sev = "error"
+    if weak:
+        sev = "warning"
+        msg += (f" (a warning, not an error: it rests on "
+                f"{' and '.join(weak)} read from the net name only)")
+    msg += said
+    held = [r for r in (row, fsw_unverified)
+            if r and r.get("verified") is not True]
+    if held:
+        not_judged.append(f"{msg} [unverified: "
+                          f"{', '.join(r.get('mpn') or r['match'] for r in held)}]")
+        return
+    viols.append(checklib.violation(
+        SCRIPT, sev, None, None, fb, [ind, ic], msg, SOURCE,
+        kind="converter_fb_ripple_low", ripple_mv=checklib.rnd(mv, 4),
+        need_mv=need, esr_ohm=checklib.rnd(esr, 6)))
     if rec.get("status") == "checked" and sev == "error":
         rec["status"] = "fail"
 
