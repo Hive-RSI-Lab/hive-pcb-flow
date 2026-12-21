@@ -1858,7 +1858,7 @@ def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
 
     def fake(a, b):
         # only the text pass's own check is told a net moved
-        if sys._getframe(1).f_code.co_name == "_settle_wired_text":
+        if sys._getframe(1).f_code.co_name in ("_settle_wired_text", "tries"):
             return ["a net moved"]
         return real(a, b)
 
@@ -1868,6 +1868,31 @@ def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
     assert code == 0 and "text_moved" not in report["sheets"][path.name], report
     assert copy.read_text(encoding="utf-8") == src
 
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_name_with_a_clean_spot_moves_before_one_with_only_a_spare(tmp_path, monkeypatch):
+    # harvest's VSTOR and GND overlap: VSTOR, first in the file, has no spot
+    # clear of others' tips. Given its spare first, it left GND nothing to step
+    # off, lint refused the spare, and the two stayed overlapping
+    path = _board(tmp_path / "b")
+    report, code = sl.run(path)
+    assert code == 0, report
+    sheet = sl.Sheet(path)
+    first, second = [f for f in sl._wired_fields(sheet)
+                     if f["name"] == "Value" and not f["sym"].is_power][:2]
+    a, b = second["span"]
+    x, y = first["at"]
+    path.write_text(sheet.text[:a] + f'(at {sl.fmt(x)} {sl.fmt(y)}{first["rest"]})'
+                    + sheet.text[b:], encoding="utf-8")
+    ref, other = first["sym"].ref, second["sym"].ref
+    monkeypatch.setattr(sl, "_strays", lambda boxes, sym, bodies, tips=(): sym.ref == ref)
+    copy = tmp_path / "view" / path.name
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    at = {f["sym"].ref: f["at"] for f in sl._wired_fields(sl.Sheet(copy)) if f["name"] == "Value"}
+    assert at[ref] == (x, y)
+    assert at[other] != (x, y)
 
 
 def _wired_tia(tmp_path: Path) -> Path:
@@ -2523,3 +2548,119 @@ def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, 
     assert not any({"R1", "R3"} <= line for line in lines)
     # a strip that stops at the wide net keeps it to name past its end
     assert any(st.cut is wide for st in strips) is not follows
+
+
+def test_a_rail_only_group_gathers_to_the_biggest_group_on_its_rail():
+    """pd-trigger: C5 is tied by VDD alone, and VDD sits on five groups (a
+    rail). It went to the smallest holder, a lone PWR_FLAG, and stayed at
+    the page's corner once CH224K joined its switch; it goes to the main
+    group, where CH224K's VDD is, and the joined group keeps the rail's
+    name so later ties still find it."""
+    big = {(i, j) for i in range(80) for j in range(40)}
+    ic = {(100 + i, 10 + j) for i in range(10) for j in range(10)}
+    flag = {(300, 300), (301, 300)}
+    r2 = {(250 + i, 200 + j) for i in range(3) for j in range(6)}
+    c5 = {(400 + i, 20 + j) for i in range(3) for j in range(6)}
+    groups = [("big", big, [("VDD", (79, 5)), ("CFG1", (79, 20))]),
+              ("ic", ic, [("VDD", (109, 12)), ("CFG1", (100, 20))]),
+              ("flag", flag, [("VDD", (300, 300))]),
+              ("r2", r2, [("VDD", (250, 200))]),
+              ("c5", c5, [("VDD", (401, 20))])]
+    plan = dict(sl._gather_plan(groups))
+    d = plan["c5"]
+    at = {(x + d[0], y + d[1]) for x, y in c5}
+    # by the main group (the IC joined it first), not by the flag or R2
+    near = min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at for q in big | {
+        (x + plan.get("ic", (0, 0))[0], y + plan.get("ic", (0, 0))[1]) for x, y in ic})
+    assert near < 20
+    assert min(abs(p[0] - 300) + abs(p[1] - 300) for p in at) > 100
+
+
+def test_a_side_of_one_pull_up_per_pin_is_a_staircase():
+    """pd-trigger: SW1's three CFG pins each have one 100k to VDD; they
+    stood 80 mm tall stacked one strip per row. _stair_kind names such a
+    side so each pull-up sits on its own pin's row, stepped out."""
+    def strip(kind, cut=None):
+        s = sl.Strip()
+        s.items = [(kind, None, "1", "VDD")]
+        s.cut = cut
+        return s
+    ups = [("1", None, [strip("up")]), ("2", None, [strip("up")]), ("3", None, [strip("up")])]
+    assert sl._stair_kind(ups) == "up"
+    assert sl._stair_kind([(p, n, [strip("down")]) for p, n, _s in ups]) == "down"
+    assert sl._stair_kind(ups[:1]) is None                       # one pin: no stairs
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("down")])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("series")])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("up", cut="X")])]) is None
+
+
+def test_a_tail_by_a_crowded_pin_looks_in_a_wider_ring():
+    """Fix Q: pd-trigger's C5 found no clear spot within PULL_ROOM of U1's
+    VDD pin (SW1, J1 and the VDD flag round it) and stayed at the far
+    corner; with none, the ring grows PULL_WIDEN times."""
+    cand = {"tc": (100, 0), "qc": (0, 0), "tout": (-1, 0), "qout": (1, 0), "gain": 200}
+    mine = {(100, 0), (101, 0)}
+    r = sl.PULL_ROOM
+    box = (-100, -100, 200, 100)
+    # everything within the first ring is taken
+    crowd = {(x, y) for x in range(-r - 2, r + 3) for y in range(-r - 2, r + 3)}
+    got = sl._pull_clear(mine, crowd, box, cand)
+    assert got, got
+    assert all(max(abs(d[0] + 100), abs(d[1])) > r for _c, d in got)
+    assert all(max(abs(d[0] + 100), abs(d[1])) <= r * sl.PULL_WIDEN for _c, d in got)
+    # a clear first ring is used as before: nothing past it
+    near = sl._pull_clear(mine, set(), box, cand)
+    assert near and all(max(abs(d[0] + 100), abs(d[1])) <= r for _c, d in near)
+    assert len(near) <= sl.PULL_SPOTS
+    # and with no room in either, none
+    full = {(x, y) for x in range(-100, 201) for y in range(-100, 101)}
+    assert sl._pull_clear(mine, full, box, cand) == []
+
+
+def test_a_power_name_past_its_glyph_reads_as_the_next_parts():
+    # pd-trigger: a sideways GND's name past its tip sat by R14, not its glyph;
+    # the pin tip the glyph stands on is its own and isn't held against it
+    glyph = (10.0, 4.0, 12.0, 6.0)
+    r14_body, own_tip = (20.0, 3.0, 24.0, 7.0), (12.0, 5.0, 12.0, 5.0)
+    assert sl._stray_mark((15.0, 4.5, 19.5, 5.5), glyph, [r14_body])
+    assert not sl._stray_mark((9.5, 2.0, 12.5, 3.5), glyph, [r14_body, own_tip])
+
+
+def test_strays_holds_a_power_name_to_other_parts_pins_not_its_own_rail():
+    import types
+    gnd = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
+    gnd2 = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
+    r1 = types.SimpleNamespace(is_power=False, is_flag=False, value="10k")
+    bodies = [((10.0, 4.0, 12.0, 6.0), gnd), ((14.0, 4.0, 16.0, 6.0), gnd2),
+              ((30.0, 3.0, 34.0, 7.0), r1)]
+    name = [(13.0, 4.5, 15.0, 5.5)]              # between two GND glyphs
+    assert not sl._strays(name, gnd, bodies)
+    # R1's pin reaching under the name makes it read as R1's
+    tips = [((14.0, 5.0, 14.0, 5.0), r1)]
+    assert sl._strays(name, gnd, bodies, tips)
+    # a tip on its own glyph is the pin it stands on
+    assert not sl._strays(name, gnd, bodies, [((12.0, 5.0, 12.0, 5.0), r1)])
+
+
+def test_kicad_timeout_is_retried_with_a_longer_limit(monkeypatch):
+    seen = []
+
+    def slow_once(args, timeout, **kw):
+        seen.append(timeout)
+        if len(seen) == 1:
+            raise sl.subprocess.TimeoutExpired(args, timeout)
+        return sl.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(sl.subprocess, "run", slow_once)
+    assert sl.kicad(["kicad-cli", "x"]).returncode == 0
+    assert seen == list(sl.KICAD_SECS) and seen[1] > seen[0]
+
+
+def test_kicad_timeout_twice_is_raised(monkeypatch):
+    def slow(args, timeout, **kw):
+        raise sl.subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(sl.subprocess, "run", slow)
+    with pytest.raises(sl.subprocess.TimeoutExpired):
+        sl.kicad(["kicad-cli", "x"])
