@@ -511,6 +511,9 @@ Consumers per key (script -> phase):
                  "max_stub_mm": 0.4, "vendor": "pcbway"}],
   "si": {"nets": {"/ETH_CLK": {"class": "osc_clock", "t_rise_ns": 1.0,
                                "z0_ohm": 50, "z0_tol_pct": 20,
+                               // swing_v: default 3.3; a usb_hs net without
+                               // it is judged at 0.4 V with its fast edge and
+                               // at 3.3 V with full speed's 4 ns, the worse kept
                                "driver_ohm": 20, "swing_v": 3.3,
                                // sim_si, for the simulated crosstalk: which end
                                // drives ("U1" or "U1.3"), the receiver's load,
