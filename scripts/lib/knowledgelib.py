@@ -107,7 +107,9 @@ CHECKLISTS_DIR = SKILL / "reference" / "knowledge" / "checklists"
 
 # Controlled class vocabulary (grow it here when a NEW class is real - same
 # pattern as cluster_violations.FIXER_HINTS; tests pin committed records to it).
+PART_CLASS = "datasheet-layout"   # the one class coverage() asks of a part slot
 CLASSES = frozenset({
+    PART_CLASS,
     "power-loop", "emi", "thermal", "thermal-via", "decoupling", "feedback",
     "selection", "sourcing", "inrush", "sequencing", "return-path",
     "constraints-emission", "esd", "creepage",
@@ -1626,7 +1628,7 @@ def coverage(ws: Path | str, records: list[dict] | None = None,
                 "thin" if ext["file"] and not ext["error"] and ext["layout_notes"]
                 else "missing")
             entry["classes"].append({
-                "class": "datasheet-layout", "min_level": "part",
+                "class": PART_CLASS, "min_level": "part",
                 "verdict": "covered" if layout_ok else "gap",
                 "records": evals})
             if layout_ok or any(e["satisfies"] for e in evals):
@@ -1641,7 +1643,7 @@ def coverage(ws: Path | str, records: list[dict] | None = None,
             stalled = [e for e in evals if e["blocker"] == "draft-unverified"]
             if stalled:                       # U21: same bucket for part slots
                 draft_unverified.append(
-                    {"slot": s["id"], "class": "datasheet-layout",
+                    {"slot": s["id"], "class": PART_CLASS,
                      "verdict": verdict,
                      "records": [e["id"] for e in stalled]})
             if verdict == "gap":
@@ -1655,7 +1657,7 @@ def coverage(ws: Path | str, records: list[dict] | None = None,
                     "slot": s["id"], "kind": "part", "mpn": s.get("mpn"),
                     "lcsc": s.get("lcsc"), "package": s.get("package"),
                     "block": s.get("block"), "operating_point": op,
-                    "missing": [{"class": "datasheet-layout",
+                    "missing": [{"class": PART_CLASS,
                                  "min_level": "part"}],
                     "reasons": [why],
                     "related_records": sorted({e["id"] for e in evals}),
