@@ -504,7 +504,10 @@ Consumers per key (script -> phase):
   // check_si (P8): signal integrity of the nets that need it. Nets are
   // found by name and driver (clocks, RMII, I2S, SPI, USB, Ethernet MDI,
   // crystals); this block only declares a net the names miss, corrects a
-  // class or edge, or sets a target. Every key is optional.
+  // class or edge, or sets a target. Every key is optional. A USB pair is
+  // full speed by name (USB_DP, USB_UP_DP, USB_DP_C): give a high-speed one
+  // class usb_hs. Two nets named like a fast pair (J1_DP / J1_DN) that get
+  // no class are listed in not_judged until they have one, or are ignored.
   // via_backdrill + check_via_stubs (#478): opt-in controlled-depth drilling.
   // Off JLC only. depth_tol_mm: from the fab's quote (default 0.15).
   "backdrill": [{"net": "/SIG", "drill_mm": 0.5, "depth_tol_mm": 0.1,

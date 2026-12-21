@@ -436,7 +436,8 @@ MCLK on GPIO0 with no known reset state.
 interface rather than by declaration: oscillator and MCU clocks, RMII, I2S,
 SPI, USB, Ethernet MDI and crystal nets, by name and by what drives them (an
 oscillator part on the net or behind its series resistor makes a 1 ns edge,
-an MCU pin 2 ns). For each it solves the board's own stackup (the field
+an MCU pin 2 ns). Two nets named like a fast pair that no class fits
+(`J1_DP` / `J1_DN`) are named in `not_judged`. For each it solves the board's own stackup (the field
 solver in `lib/impedance.py`) for Z0 and delay, and holds the net's longest
 pad-to-pad path against its critical length, t_rise / 6 (Johnson). Past it
 the net is a transmission line, and:
