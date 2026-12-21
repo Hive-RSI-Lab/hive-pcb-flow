@@ -285,12 +285,121 @@ def test_fan_out_stops_the_walk_and_a_twin_shares_the_current(tmp_path):
             if p["origin"].startswith("series")] == [("IL", 6.25)]
 
 
-def test_a_rail_budget_does_not_carry_on(tmp_path):
-    """A budget is the whole rail's, not what one branch passes."""
-    bg = geom.BoardGeom.from_file(_series_board(tmp_path))
+def _past_r1(pcb, **power):
+    bg = geom.BoardGeom.from_file(pcb)
     plan = check_power_path.planned_paths(
-        bg, {"power": [{"net": "OUT", "current_a": 12.5}]}, [], 30.0)
-    assert plan and not [p for p in plan if p["origin"].startswith("series")]
+        bg, {"power": [{"net": "OUT", "current_a": 12.5, **power}]}, [], 30.0)
+    assert [p for p in plan if p["net"] == "OUT"]
+    return [p for p in plan if p["net"] == "IL"]
+
+
+def test_a_rail_budget_carries_on_only_where_all_of_it_must(tmp_path):
+    """A budget is the whole rail's, not what one branch passes."""
+    # J2 is OUT's only other part: whatever comes in leaves through R1
+    (p,) = _past_r1(_series_board(tmp_path))
+    assert (p["from"], p["to"], p["current_a"]) == ("R1", "L1", 12.5)
+    # a transistor on OUT takes an unknown share: nothing is known past R1
+    assert not _past_r1(_series_board(
+        tmp_path, _fp("Q5", "FET", 10, 14, ("1", 0, "OUT"))))
+    # two parts past R1: the share of each is not known
+    assert not _past_r1(_series_board(
+        tmp_path, _fp("Q5", "FET", 28, 14, ("1", 0, "IL"))))
+
+
+def _ic(ref, x, y, *pads):
+    """An IC with named pins: (number, name, dx, net)."""
+    out = _fp(ref, "IC", x, y, *[(n, dx, net) for n, _, dx, net in pads])
+    for n, name, _, net in pads:
+        old = f'(net "{net}")'
+        i = out.index(old, out.index(f'(pad "{n}"'))
+        out = out[:i] + old + f' (pinfunction "{name}")' + out[i + len(old):]
+    return out
+
+
+def _rail(tmp_path, *parts):
+    p = tmp_path / "r.kicad_pcb"
+    p.write_text("""(kicad_pcb
+  (version 20260206) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (setup)
+  (gr_rect (start 0 0) (end 90 40) (stroke (width 0.1)) (fill no)
+    (layer "Edge.Cuts"))
+""" + "\n".join(parts) + "\n)\n", encoding="utf-8")
+    return geom.BoardGeom.from_file(p)
+
+
+def test_an_efuse_output_before_its_shunt_is_judged(tmp_path):
+    """The optics tester's EF_OUT nets: IN and OUT of the eFuse on one pin
+    each, OUT on no list, 7.5 A through a 0.2 mm track and no finding."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "SW"), ("2", 3, "3V3")),
+               _ic("U1", 20, 5, ("5", "IN", -2, "3V3"), ("6", "OUT", 2, "EF"),
+                   ("1", "GND", 5, "GND")),
+               _fp("R1", "2m", 40, 5, ("1", -2, "EF"), ("2", 2, "VSW")),
+               # a current monitor across R1, and its bus-voltage pin
+               _ic("U2", 40, 15, ("10", "VIN+", -4, "EF"),
+                   ("9", "VIN-", 0, "VSW"), ("8", "VBUS", 4, "VSW")),
+               _fp("J1", "CAGE", 60, 5, ("1", -2, "VSW"), ("2", 2, "VSW")))
+    cons = {"power": [{"net": "3V3", "current_a": 9.0},
+                      {"net": "VSW", "current_a": 7.5}]}
+    left = []
+    plan = check_power_path.planned_paths(bg, cons, [], 20.0, left=left)
+    got = {(p["net"], p["from"], p["to"]): p["current_a"] for p in plan}
+    assert got == {("3V3", "L1", "U1"): 7.5,      # not the rail's 9
+                   ("VSW", "J1", "R1"): 7.5, ("EF", "R1", "U1"): 7.5}
+    assert {(x["net"], x["ref"], x["why"]) for x in left} == {
+        ("VSW", "U2", "sense tap")}
+    # with no budget anywhere near it the net is named, not passed over
+    assert check_power_path.unlisted_nets(bg, set())[0]["net"] == "3V3"
+
+
+@pytest.mark.parametrize("extra,entry,want", [
+    ({}, {}, 8 * 3.3 / (0.8 * 0.75 * 16)),        # the voltage as a maximum
+    ({"min": 10}, {}, 8 * 3.3 / (0.8 * 10)),
+    ({"min": 10}, {"loads": {"U1": 1.5}}, 1.5)])
+def test_a_bucks_input_is_judged_at_its_own_draw(tmp_path, extra, entry, want):
+    bg = _rail(tmp_path,
+               _fp("Q1", "FET", 4, 5, ("1", 0, "12V"), ("2", 3, "RAW")),
+               _ic("U1", 20, 5, ("2", "VIN", -2, "12V"), ("3", "VIN", 0, "12V"),
+                   ("6", "SW", 3, "SW")),
+               _fp("L1", "1uH", 40, 5, ("1", -2, "SW"), ("2", 2, "3V3")),
+               _fp("J3", "FAN", 60, 5, ("1", 0, "12V")))
+    cons = {"power": [{"net": "12V", "current_a": 6.5, **entry},
+                      {"net": "SW", "current_a": 8}],
+            "voltages": [{"net": "12V", "voltage": 16, **extra},
+                         {"net": "3V3", "voltage": 3.3}]}
+    plan = check_power_path.planned_paths(bg, cons, [], 20.0)
+    got = {p["to"]: p for p in plan if p["net"] == "12V"}
+    assert got["U1"]["current_a"] == pytest.approx(want)
+    assert got["J3"]["current_a"] == 6.5 and got["J3"]["unbounded"]
+
+
+def test_ground_is_left_to_check_current(tmp_path):
+    bg = _rail(tmp_path, _fp("J1", "IN", 4, 5, ("1", 0, "GND")),
+               _fp("Q1", "FET", 20, 5, ("1", 0, "GND")))
+    left = []
+    assert not check_power_path.planned_paths(
+        bg, {"power": [{"net": "GND", "current_a": 8}]}, [], 20.0, left=left)
+    assert left[0]["net"] == "GND"
+
+
+def test_a_wide_track_end_over_a_pad_joins_it_through_the_overlap(tmp_path):
+    """A 4 mm track ending 1.7 mm short of a pad's edge covers it: read as
+    open on the optics tester (L201, F101), three false errors."""
+    def amps(end, w):
+        bg = geom.BoardGeom.from_file(_board(tmp_path, f"""  (segment (start 2 5)
+    (end {end} 5) (width {w}) (layer "F.Cu") (net "VBUS"))\n"""))
+        # Q1's pad is 27..29 x 4..6
+        return check_power_path.path_flow(bg, "VBUS", "J1", "Q1", 10, None,
+                                          0.02)
+    inside = check_power_path.amps_for_width(4, 0.035, 10)
+    assert amps(28, 4)["amps"] == pytest.approx(inside, rel=1e-3)
+    r = amps(25.3, 4)
+    assert 0 < r["amps"] < inside
+    (neck,) = r["neck_tracks"]
+    assert neck["overlaps_pad"] == "Q1.1" and 1.5 < neck["width_mm"] <= 2.6
+    assert amps(24.9, 4)["amps"] == 0.0          # 0.1 mm of air
 
 
 def test_power_path_via_on_a_tracks_body_joins_it(tmp_path):

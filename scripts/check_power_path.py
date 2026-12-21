@@ -27,7 +27,9 @@ add up and the narrowest cross-section anywhere on the way is found:
                   track's copper, or the track's centreline through its
                   pad), a track passing through a pad (its centreline
                   through the pad, or the pad's centre in its copper),
-                  a pad in a fill, two track ends overlapping
+                  a pad in a fill, two track ends overlapping. A track end
+                  that covers part of a pad with its centre outside it joins
+                  through the overlap's width only
 
 The min cut is reported as the bottleneck: the tracks (width, layer) and
 via barrels that together carry the whole path's capacity. A path is
@@ -35,8 +37,12 @@ judged against the current it must carry: constraints.json's
 "power_paths" [{net, from, to, current_a, dt_c?}], or each power net's
 budget (constraints "power" current_a) from the net's likely source (an
 inductor, then a transistor, fuse, connector, low-ohm resistor) to every
-other power part on it (those kinds, and ICs with two or more pads on the
-net: power pins). `--path NET:FROM:TO:A` adds one from the command line.
+other power part on it (those kinds, ICs with two or more pads on the net,
+and a regulator, eFuse or load switch fed through one pin). A part is judged
+at less than the whole budget where its own draw is known: the entry's
+"loads", its other net's budget (a bead, a shunt), or its output's current (an
+eFuse; a buck's scaled by the two "voltages"). Current sense taps are skipped,
+and ground is check_current's. `--path NET:FROM:TO:A` adds one from the command line.
 A USB PD input is judged at its contract too: every VBUS-named net a
 connector feeds, from the connector to each power part, at
 constraints.json's "pd_source": {"contract_a": 5} - or, when the board
@@ -52,9 +58,16 @@ IL_A from L10 to R104 was 0.2 mm at 12.5 A). So the path carries on to the next
 part while the other net has exactly one more power part, and each hop is
 judged as a declared path (origin "series from ..."). Parts in parallel between
 the same two nets split the current. Where the net fans out to several power
-parts the walk stops: the share of each is not known. A budget in "power" does
-not carry on: it is the whole rail's, not what one branch passes. Pass
---no-series to judge the list alone.
+parts the walk stops: the share of each is not known. Pass --no-series to judge the
+list alone.
+
+A budget in "power" is the whole rail's, not what one branch passes, so it
+crosses a series part to a net the list leaves out only where all of it must:
+the far side is a regulator's, eFuse's or load switch's output, or the rail's
+other parts are all connectors (origin "... budget through R1"). An eFuse's
+output net before its shunt was on no list and carried 7.5 A in 0.2 mm.
+"unlisted_nets" names the power-looking nets nothing judges, "not_judged" the
+parts left out and why.
 
 Findings (kind; severity):
   path_capacity   the path carries less than its current (error; a warning
@@ -84,6 +97,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import check_current  # noqa: E402
+import check_ratings  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
@@ -155,6 +169,12 @@ class Flow:
             self.to.append(y)
             self.cap.append(cap)
             self.tag.append(tag)
+
+    def drop_edges(self, mark: int) -> None:
+        """Remove every edge added since len(self.to) was `mark`."""
+        for e in range(len(self.to) - 1, mark - 1, -1):
+            self.adj[self.to[e ^ 1]].pop()
+        del self.to[mark:], self.cap[mark:], self.tag[mark:]
 
     def maxflow(self, s, t) -> tuple[float, list]:
         sys.setrecursionlimit(max(sys.getrecursionlimit(), 4 * len(self.adj) + 1000))
@@ -309,6 +329,26 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                 g.edge(na, nb, INF)
     fill_tree = STRtree([f for _l, f in fills]) if fills else None
 
+    def lap(pt, hw, layer):
+        """(pad, neck mm) for each pad the end's round cap overlaps although
+        its centre is outside the pad: a 4 mm track that stops short of a
+        1 mm pad still covers it. The neck is the shorter of the two outlines
+        inside the overlap, what the current has to cross."""
+        if pad_tree is None or hw <= TOL:
+            return []
+        cap_ = pt.buffer(hw)
+        out = []
+        for i in pad_tree.query(cap_):
+            p = pads[i]
+            if layer not in p.layers or p.poly.distance(pt) <= TOL:
+                continue
+            both = [x for x in (p.poly.exterior.intersection(cap_).length,
+                                cap_.exterior.intersection(p.poly).length)
+                    if x > TOL]
+            if both:
+                out.append((p, min(both)))
+        return out
+
     def pads_at(geom_, layer):
         if pad_tree is None:
             return []
@@ -323,10 +363,18 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                 if fills[i][0] == layer
                 and fills[i][1].distance(geom_) <= reach]
 
-    for node, xy, layer, _hw in ends:
+    laps = []
+    for node, xy, layer, hw in ends:
         pt = Point(xy)
         for p in pads_at(pt, layer):
             g.edge(node, ("pad", p.ref, p.number), INF)
+        for p, neck in lap(pt, hw, layer):
+            g.edge(node, ("pad", p.ref, p.number), amps_for_width(
+                neck, cu.get(layer, check_current.OZ1_MM), dt_c),
+                ("lap", len(laps)))
+            laps.append({"layer": layer, "width_mm": checklib.rnd(neck, 3),
+                         "at": [checklib.rnd(c, 3) for c in xy],
+                         "overlaps_pad": f"{p.ref}.{p.number}"})
         for j in fills_at(pt, layer):
             g.edge(node, ("fill", j), INF)
     for node, pd in pad_feet:
@@ -357,22 +405,30 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
         for k in fills_at(poly, layer):
             if k > j:
                 g.edge(("fill", j), ("fill", int(k)), INF)
-    g.meta = {"tracks": tracks, "vias": vias}
+    g.meta = {"tracks": tracks, "vias": vias, "laps": laps}
     return g
 
 
-def path_flow(bg, net, src_ref, dst_ref, dt_c, via_a, plating) -> dict:
-    g = build_graph(bg, net, dt_c, via_a, plating)
+def path_flow(bg, net, src_ref, dst_ref, dt_c, via_a, plating,
+              graphs: dict | None = None) -> dict:
+    """The path's capacity and its min cut. `graphs` keeps a net's copper
+    graph between calls: a rail with 36 paths is built once."""
+    key = (net, dt_c, via_a, plating)
+    g = (graphs or {}).get(key) or build_graph(bg, net, dt_c, via_a, plating)
+    if graphs is not None:
+        graphs[key] = g
     src = [p for p in bg.pads_of(net=net) if p.ref == src_ref]
     dst = [p for p in bg.pads_of(net=net) if p.ref == dst_ref]
     if not src or not dst:
         return {"amps": None, "why": f"{src_ref if not src else dst_ref} "
                                      f"has no pad on {net}"}
+    mark = len(g.to)
     for p in src:
         g.edge(("S",), ("pad", p.ref, p.number), INF)
     for p in dst:
         g.edge(("pad", p.ref, p.number), ("T",), INF)
     flow, cut = g.maxflow(("S",), ("T",))
+    g.drop_edges(mark)
     if flow >= INF / 2:
         return {"amps": None, "pour_only": True, "neck_tracks": [],
                 "neck_vias": [], "why": "pour and pads all the way: no "
@@ -385,6 +441,8 @@ def path_flow(bg, net, src_ref, dst_ref, dt_c, via_a, plating) -> dict:
             neck_t.append({"layer": t.layer, "width_mm": checklib.rnd(
                 t.width, 3), "at": [checklib.rnd(c, 3) for c in
                                     t.shape.interpolate(0.5, normalized=True).coords[0]]})
+        elif kind == "lap":
+            neck_t.append(g.meta["laps"][i])
         else:
             v = vias[i]
             neck_v.append({"at": [checklib.rnd(c, 3) for c in v.at],
@@ -429,6 +487,172 @@ def power_parts(bg: geom.BoardGeom, net: str) -> list[str]:
             len(SOURCE_KINDS)
         return (rank, int(m.group(2) or 0), r)
     return sorted(out, key=key)
+
+
+SUPPLY_IN = re.compile(r"P?V?IN\d*|PVCC\d*|VS")
+SUPPLY_OUT = re.compile(r"P?V?OUT\d*|VO|SW\d*|LX\d*|PH\d*")
+SWITCH_OUT = re.compile(r"SW\d*|LX\d*|PH\d*")
+MONITOR_IN = re.compile(r"V?IN[+-]|VBUS|(?:RS|VS|S|SENSE)[+-]")
+BUCK_EFF = 0.8           # a buck's input current is bounded at this
+VIN_LOW = 0.75           # a rail with no "min" in voltages may run this low
+
+
+def _pins(bg, ref: str, net: str | None = None) -> list[tuple[str, str]]:
+    """(pin name, net) of a part's connected pads, only `net`'s if given."""
+    return [(check_current.pin_name(p) or "", p.net) for p in bg.pads_of(ref=ref)
+            if p.net and (net is None or p.net == net)]
+
+
+def is_sense_tap(bg, ref: str, net: str) -> bool:
+    """An IC that only measures `net`: every pin it has there is a sense pin,
+    or it is a current monitor (it has both a + and a - input, INA226) and
+    the pins are its inputs or its bus-voltage tap. It draws microamps."""
+    if _kind(ref) not in IC_KINDS:
+        return False
+    names = [n for n, _ in _pins(bg, ref, net)]
+    if not names or not all(names):
+        return False
+    every = {n for n, _ in _pins(bg, ref)}
+    monitor = any(re.fullmatch(r"(?:V?IN|RS|VS|S|SENSE)\+", n) for n in every) \
+        and any(re.fullmatch(r"(?:V?IN|RS|VS|S|SENSE)-", n) for n in every)
+    return all(check_current.SENSE_PIN.search(n)
+               or (monitor and MONITOR_IN.fullmatch(n)) for n in names)
+
+
+def rail_parts(bg, net: str) -> list[str]:
+    """power_parts without the sense taps, plus the regulators, eFuses and
+    load switches with a single supply or output pin on the net (a TPS25947
+    takes its 5 A in through one pad): ICs that have both an input and an
+    output pin, one of them here."""
+    parts = [r for r in power_parts(bg, net) if not is_sense_tap(bg, r, net)]
+    for ref in sorted({p.ref for p in bg.pads_of(net=net)} - set(parts)):
+        if _kind(ref) in IC_KINDS and _io(bg, ref, net):
+            parts.append(ref)
+    return parts
+
+
+def _io(bg, ref: str, net: str) -> str | None:
+    """"in" or "out": which side of a regulator, eFuse or load switch `net`
+    is on, by its pin names; None for any other part."""
+    here = {n for n, _ in _pins(bg, ref, net)}
+    away = {n for n, m in _pins(bg, ref) if m != net}
+    if any(SUPPLY_OUT.fullmatch(n) for n in here):
+        return "out" if any(SUPPLY_IN.fullmatch(n) for n in away) else None
+    if any(SUPPLY_IN.fullmatch(n) for n in here):
+        return "in" if any(SUPPLY_OUT.fullmatch(n) for n in away) else None
+    return None
+
+
+def _budgets(cons: dict) -> dict:
+    """net -> the largest current its power entries give it (A)."""
+    out: dict = {}
+    for e in cons.get("power") or []:
+        a = check_current._amps(e.get("current_a"))
+        if e.get("net") and a:
+            out[e["net"]] = max(a, out.get(e["net"], 0.0))
+    return out
+
+
+def derived_budgets(bg, cons: dict) -> list[dict]:
+    """Power nets the list leaves out, whose current the list still fixes.
+    Two cases, both by Kirchhoff's law through a two-net series part (shunt,
+    inductor, bead, fuse) of a listed net:
+
+      fed        the far net's only other power part is a regulator's, eFuse's
+                 or load switch's output: what the listed rail draws comes out
+                 of that pin (an eFuse's OUT net before its current shunt)
+      sole way   every other power part on the listed net is a connector, so
+                 all that comes in leaves through the part (the net past an
+                 input fuse)
+
+    Returns [{net, current_a, dt_c, from, to, via, listed}]. Two or more such
+    feeders of one net share its current equally (a two-phase converter)."""
+    listed = _budgets(cons)
+    dts = {e.get("net"): e.get("dt_c") for e in cons.get("power") or []}
+    out, todo, seen = [], sorted(listed), set(listed)
+    known = dict(listed)
+    while todo:
+        net = todo.pop(0)
+        if net not in bg.nets or check_ratings.is_ground(net):
+            continue
+        parts = rail_parts(bg, net)
+        feeders = []
+        for ref in sorted({p.ref for p in bg.pads_of(net=net)}):
+            if not _is_series(bg, ref):
+                continue
+            (far,) = {p.net for p in bg.pads_of(ref=ref)} - {None, net}
+            if check_ratings.is_ground(far):
+                continue
+            twins = [r for r in rail_parts(bg, far) if _is_series(bg, r)
+                     and {p.net for p in bg.pads_of(ref=r)} - {None}
+                     == {net, far}]
+            past = [r for r in rail_parts(bg, far) if r != ref
+                    and r not in twins]
+            if len(past) != 1:
+                continue
+            others = [r for r in parts if r != ref and r not in twins]
+            if _io(bg, past[0], far) == "out":
+                why = "fed"
+            elif others and all(_kind(r) in ("J", "USB", "CN", "P")
+                                for r in others):
+                why = "sole way"
+            else:
+                continue
+            feeders.append((far, ref, past[0], max(len(twins), 1), why))
+        fed = {f[0] for f in feeders if f[4] == "fed"}
+        for far, ref, past, n, why in feeders:
+            if far in seen and far in listed:
+                continue
+            amps = known[net] / (n * (len(fed) if why == "fed" else 1))
+            if any(o["net"] == far and o["from"] == ref for o in out):
+                continue
+            out.append({"net": far, "from": ref, "to": past,
+                        "current_a": amps, "dt_c": dts.get(net),
+                        "via": ref, "listed": net, "why": why})
+            if far not in seen:
+                seen.add(far)
+                known[far] = known[net] / (len(fed) if why == "fed" else 1)
+                dts[far] = dts.get(net)
+                todo.append(far)
+    return out
+
+
+def drawn(bg, net: str, ref: str, known: dict, volts: dict,
+          loads: dict) -> float | None:
+    """The most `ref` draws from (or puts into) `net` where something other
+    than the rail's own budget says so, else None: the entry's "loads"; a
+    two-net series part's other net; a regulator's or eFuse's output current,
+    scaled by the two voltages through a switching converter."""
+    if ref in loads:
+        return loads[ref]
+    if _is_series(bg, ref):
+        (far,) = {p.net for p in bg.pads_of(ref=ref)} - {None, net}
+        return None if check_ratings.is_ground(far) else known.get(far)
+    if _io(bg, ref, net) != "in":
+        return None
+    amps = 0.0
+    for name, far in sorted(set(_pins(bg, ref))):
+        if far == net or not SUPPLY_OUT.fullmatch(name):
+            continue
+        a = known.get(far)
+        if a is None:
+            return None
+        if SWITCH_OUT.fullmatch(name):
+            # the rail past the switch node's inductor, for its voltage
+            rails = {q.net for r in {p.ref for p in bg.pads_of(net=far)}
+                     if _kind(r) == "L" and _is_series(bg, r)
+                     for q in bg.pads_of(ref=r)} - {None, far}
+            amp = check_current._amps       # a finite figure over 0, or None
+            v_out = max((amp((volts.get(n) or {}).get("voltage")) or 0
+                         for n in rails), default=0)
+            row = volts.get(net) or {}
+            v_in = amp(row.get("min")) or VIN_LOW * (
+                amp(row.get("voltage")) or 0)
+            if len(rails) != 1 or not v_out or not v_in:
+                return None
+            a = a * v_out / (BUCK_EFF * v_in)
+        amps += a
+    return amps or None
 
 
 def pd_contract(bg: geom.BoardGeom, cons: dict) -> tuple[float, str] | None:
@@ -531,8 +755,92 @@ def series_paths(bg, declared: list[dict]) -> list[dict]:
     return out
 
 
+def budget_paths(bg, cons: dict, named: set, dt: float,
+                 left: list | None = None) -> list[dict]:
+    """The paths the "power" budgets imply: on each listed net from its
+    likely source to every other power part, and on each net derived_budgets
+    finds. A part whose own draw is known (drawn) is judged at that, not at
+    the rail's whole budget. Nets in `named` have declared paths; ground is
+    left to check_current, which knows where its return current crosses.
+    What is not judged is appended to `left` as {net, ref?, why}."""
+    left = [] if left is None else left
+    out = []
+    derived = derived_budgets(bg, cons)
+    known = _budgets(cons)
+    for d in derived:
+        known.setdefault(d["net"], 0.0)
+        known[d["net"]] += d["current_a"]
+    volts = {v.get("net"): v for v in cons.get("voltages") or []
+             if isinstance(v, dict)}
+    for e in cons.get("power") or []:
+        net = e.get("net")
+        if not net or net not in bg.nets or not e.get("current_a") \
+                or net in named:
+            continue
+        if check_ratings.is_ground(net):
+            left.append({"net": net, "why": "ground: check_current judges it"})
+            continue
+        for ref in power_parts(bg, net):
+            if is_sense_tap(bg, ref, net):
+                left.append({"net": net, "ref": ref, "why": "sense tap"})
+        refs = rail_parts(bg, net)
+        loads = {k: a for k, v in (e.get("loads") or {}).items()
+                 if (a := _load(v)) is not None}
+        full = float(e["current_a"])
+        wide = set(power_parts(bg, net))
+        for dst in refs[1:]:
+            own = drawn(bg, net, dst, known, volts, loads)
+            if own is None and dst not in wide:
+                left.append({"net": net, "ref": dst, "why":
+                             "one supply pin and its current is not known"})
+                continue
+            need = full if own is None else min(own, full)
+            if need <= 0:
+                continue
+            out.append({"net": net, "from": refs[0], "to": dst,
+                        "current_a": need, "dt_c": float(e.get("dt_c", dt)),
+                        "origin": "constraints power budget",
+                        "derived": False})
+            if need < full:
+                out[-1]["rail_a"] = full
+            if own is None and len(refs) > 2:
+                out[-1]["unbounded"] = True
+    for d in derived:
+        if d["net"] in named:
+            continue
+        out.append({"net": d["net"], "from": d["from"], "to": d["to"],
+                    "current_a": d["current_a"],
+                    "dt_c": float(d["dt_c"] or dt),
+                    "origin": f"{d['listed']} budget through {d['via']}",
+                    "derived": False})
+    return out
+
+
+def _load(v) -> float | None:
+    """A declared load current; 0 is a real one (a part that draws none)."""
+    try:
+        a = float(v)
+    except (TypeError, ValueError):
+        return None
+    return a if math.isfinite(a) and a >= 0 else None
+
+
+def unlisted_nets(bg, judged: set) -> list[dict]:
+    """Nets that look like power (a regulator's, eFuse's or load switch's
+    output or input pin and one more power part) and that no path judges:
+    the current they carry is written nowhere."""
+    out = []
+    for net in sorted(n for n in bg.nets if n):
+        if net in judged or check_ratings.is_ground(net):
+            continue
+        parts = rail_parts(bg, net)
+        if len(parts) >= 2 and any(_io(bg, r, net) for r in parts):
+            out.append({"net": net, "parts": parts})
+    return out
+
+
 def planned_paths(bg, cons: dict, extra: list[str], dt: float,
-                  series: bool = True) -> list[dict]:
+                  series: bool = True, left: list | None = None) -> list[dict]:
     out = []
     for p in cons.get("power_paths") or []:
         out.append({"net": p["net"], "from": p["from"], "to": p["to"],
@@ -548,19 +856,7 @@ def planned_paths(bg, cons: dict, extra: list[str], dt: float,
                     "origin": "--path", "derived": False})
     if series:
         out += series_paths(bg, out)
-    named = {p["net"] for p in out}
-    for e in cons.get("power") or []:
-        net = e.get("net")
-        if not net or net not in bg.nets or not e.get("current_a") \
-                or net in named:
-            continue
-        refs = power_parts(bg, net)
-        for dst in refs[1:]:
-            out.append({"net": net, "from": refs[0], "to": dst,
-                        "current_a": float(e["current_a"]),
-                        "dt_c": float(e.get("dt_c", dt)),
-                        "origin": "constraints power budget",
-                        "derived": False})
+    out += budget_paths(bg, cons, {p["net"] for p in out}, dt, left)
     pd = pd_contract(bg, cons)
     if pd:
         amps, why = pd
@@ -596,13 +892,16 @@ def run(argv=None):
     bg = geom.load_board(Path(a.pcb))
     cons = checklib.load_json(a.constraints, "constraints") \
         if a.constraints else {}
-    paths = planned_paths(bg, cons, a.path, a.dt, series=a.series)
-    vios, facts = [], []
+    left: list = []
+    paths = planned_paths(bg, cons, a.path, a.dt, series=a.series, left=left)
+    unlisted = unlisted_nets(bg, {p["net"] for p in paths}
+                             | set(_budgets(cons)))
+    vios, facts, graphs = [], [], {}
     for p in paths:
         if p["net"] not in bg.nets:
             raise checklib.CheckError(f"path net {p['net']} not on board")
         r = path_flow(bg, p["net"], p["from"], p["to"], p["dt_c"],
-                      a.via_amps, a.plating_mm)
+                      a.via_amps, a.plating_mm, graphs)
         row = {**p, **{k: (checklib.rnd(v, 3) if isinstance(v, float) else v)
                        for k, v in r.items()}}
         facts.append(row)
@@ -616,11 +915,12 @@ def run(argv=None):
                 f"{where}: no copper path ({r.get('why', 'open')})", SCRIPT,
                 kind="path_open"))
             continue
-        margin = 1.0 if p["origin"] == "constraints power budget" \
-            else a.margin
+        margin = 1.0 if "budget" in p["origin"] else a.margin
         if r["amps"] < margin * need:
             neck = "; ".join(
                 [f"{t['width_mm']} mm on {t['layer']} at {t['at']}"
+                 + (f" where the track end only overlaps {t['overlaps_pad']}"
+                    if t.get("overlaps_pad") else "")
                  for t in r["neck_tracks"][:6]] +
                 ([f"{len(r['neck_vias'])} via(s) "
                   f"{sorted({v['drill_mm'] for v in r['neck_vias']})} mm"]
@@ -632,11 +932,15 @@ def run(argv=None):
             vios.append(checklib.violation(
                 SCRIPT, sev, pos, None, p["net"], [p["from"], p["to"]],
                 f"{where} carries {r['amps']:.3g} A at dT {p['dt_c']:g} C "
-                f"against {need:g} A ({p['origin']}); bottleneck: {neck}",
+                f"against {need:.3g} A ({p['origin']}); bottleneck: {neck}"
+                + (f". {p['to']} is judged at the whole rail's current: if "
+                   "it draws less, give the entry \"loads\": "
+                   f"{{\"{p['to']}\": A}}" if p.get("unbounded") else ""),
                 SCRIPT, kind="path_capacity", amps=r["amps"],
                 current_a=need, neck_tracks=r["neck_tracks"],
                 neck_vias=r["neck_vias"]))
     return checklib.report(SCRIPT, a.pcb, vios, paths=facts,
+                           not_judged=left, unlisted_nets=unlisted,
                            via_amps=a.via_amps or
                            f"barrel, {a.plating_mm} mm plating",
                            stackup_assumed=bg.stackup.assumed,

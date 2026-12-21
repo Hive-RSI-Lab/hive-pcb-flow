@@ -1158,61 +1158,122 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
             jogs = crs.find_jogs(vals, anch)
             done = False
             for _pos, _side, mid in jogs:
-                a, b, w, _ = cur[mid]
-                ka, kb = crs._key(a), crs._key(b)
-                i1 = next(k for k, t in cur.items() if k != mid
-                          and ka in (crs._key(t[0]), crs._key(t[1])))
-                i3 = next(k for k, t in cur.items() if k != mid
-                          and kb in (crs._key(t[0]), crs._key(t[1])))
-                trio = (i1, mid, i3)
-                if not (every or any(k in legs for k in trio)) or any(
-                        k not in legs and k not in board for k in trio):
-                    continue
-                if len({round(cur[k][2], 4) for k in trio}) != 1:
-                    continue
-                t1, t3 = cur[i1], cur[i3]
-                p0 = t1[0] if crs._key(t1[1]) == ka else t1[1]
-                p3 = t3[1] if crs._key(t3[0]) == kb else t3[0]
-                segs_now = [Seg(str(k), net, layer, t[2], t[0], t[1])
-                            for k, t in cur.items()]
-                names = {str(k) for k in trio}
-                if any(_tee_joints(sg, segs_now, vias, pads, arcs) != []
-                       for sg in segs_now if sg.uuid in names):
-                    continue
-                pseudo = Seg("", net, layer, w, p0, p3)
-                before = _path_margin(pseudo, [a, b], env, trees, added,
-                                      gone)[3]
-                cands = ([("straight", [])] if not crs.off_angle(p0, p3)
-                         else snap_paths(p0, p3)[:2])
                 best = None
-                for _name, pts in cands:
-                    m, _why, hard, per = _path_margin(pseudo, pts, env,
-                                                      trees, added, gone)
+                for ids, old, new in _jog_routes(cur, mid, legs, board,
+                                                 anch, every):
+                    if not _tees_kept(cur, ids, new, net, layer, vias,
+                                      pads, arcs):
+                        continue
+                    w = cur[mid][2]
+                    pseudo = Seg("", net, layer, w, old[0], old[-1])
+                    before = _path_margin(pseudo, old[1:-1], env, trees,
+                                          added, gone)[3]
+                    m, _why, hard, per = _path_margin(
+                        pseudo, new[1:-1], env, trees, added, gone)
                     if not _legal(m, hard, per, before):
                         continue
-                    path = _chain(p0, pts, p3)
-                    trial = [t for k, t in cur.items() if k not in trio]
+                    trial = [t for k, t in cur.items() if k not in ids]
                     trial += [(p, q, w, f"t{i}")
-                              for i, (p, q) in enumerate(zip(path, path[1:]))]
+                              for i, (p, q) in enumerate(zip(new, new[1:]))]
                     n = len(crs.find_jogs(trial, anch))
                     if n < len(jogs) and (best is None
                                           or (n, -m) < best[0]):
-                        best = ((n, -m), path)
+                        best = ((n, -m), new, ids, w)
                 if best is None:
                     continue
-                for k in trio:
+                _rank, path, ids, w = best
+                for k in ids:
                     del cur[k]
                     if k in board:
                         gone.add(k)
-                base = next((str(k).split(":")[0] for k in trio
+                base = next((str(k).split(":")[0] for k in ids
                              if k in legs), str(mid))
-                put(key, base, best[1], w)
+                put(key, base, path, w)
                 merged += 1
                 done = True
                 break
             if not done:
                 break
     return merged
+
+
+def _far_end(cur, sid, joint) -> tuple:
+    a, b = cur[sid][:2]
+    return b if crs._key(a) == joint else a
+
+
+def _jog_routes(cur, mid, legs, board, anch, every) -> list[tuple]:
+    """Routes without the jog s1-s2-s3 (s2 = `mid`): [(ids it replaces, the
+    old points, the new points)]. Two kinds:
+      * end to end: s1's far end to s3's, straight or as a dogleg;
+      * a slide (--dejog): s1 moves sideways onto s3's line, and the track
+        s0 before it is cut or grown to where it meets that line (or the
+        same from the other end). Both runs keep their heading, so nothing
+        but the small sidestep goes.
+    Every track replaced is one this run may touch and as wide as s2."""
+    ends: dict = {}
+    for k, t in cur.items():
+        for e in {crs._key(t[0]), crs._key(t[1])}:
+            ends.setdefault(e, []).append(k)
+    a, b, w, _ = cur[mid]
+    ka, kb = crs._key(a), crs._key(b)
+    i1 = next(k for k in ends[ka] if k != mid)
+    i3 = next(k for k in ends[kb] if k != mid)
+    trio = (i1, mid, i3)
+
+    def ours(ids) -> bool:
+        return (all(k in legs or k in board for k in ids)
+                and len({round(cur[k][2], 4) for k in ids}) == 1)
+
+    if not (every or any(k in legs for k in trio)) or not ours(trio):
+        return []
+    p0, p3 = _far_end(cur, i1, ka), _far_end(cur, i3, kb)
+    routes = [(trio, [p0, a, b, p3], _chain(p0, pts, p3))
+              for _name, pts in ([("straight", [])]
+                                 if not crs.off_angle(p0, p3)
+                                 else snap_paths(p0, p3)[:2])]
+    if not every:
+        return routes
+    for near, far, j1, j2, p, q in ((i1, i3, a, b, p0, p3),
+                                    (i3, i1, b, a, p3, p0)):
+        # slide `near` onto the line of `far` (it runs j2 -> q)
+        kp = crs._key(p)
+        if len(ends[kp]) != 2 or any(g.covers(Point(kp)) for g in anch):
+            continue
+        i0 = next(k for k in ends[kp] if k != near)
+        ids = (i0, near, mid, far)
+        if len(set(ids)) != 4 or not ours(ids):
+            continue
+        o = _far_end(cur, i0, kp)
+        x = _meet(o, p, j2, q)
+        if x is not None:
+            routes.append((ids, [o, p, j1, j2, q], _chain(o, [x], q)))
+    return routes
+
+
+def _meet(o, p, j, q):
+    """Where the line o->p meets the line j->q, or None when they run
+    parallel or either run would have to turn back to get there."""
+    d, e = (p[0] - o[0], p[1] - o[1]), (q[0] - j[0], q[1] - j[1])
+    cross = d[0] * e[1] - d[1] * e[0]
+    if abs(cross) < 0.5 * math.hypot(*d) * math.hypot(*e):
+        return None               # parallel (45 degrees gives 0.707)
+    t = ((j[0] - o[0]) * e[1] - (j[1] - o[1]) * e[0]) / cross
+    x = (round(o[0] + t * d[0], 6), round(o[1] + t * d[1], 6))
+    if t < 0 or (q[0] - x[0]) * e[0] + (q[1] - x[1]) * e[1] < 0:
+        return None
+    return x
+
+
+def _tees_kept(cur, ids, path, net, layer, vias, pads, arcs) -> bool:
+    """Whether every joint on the tracks `ids` away from their ends is still
+    on the centreline of `path`."""
+    now = [Seg(str(k), net, layer, t[2], t[0], t[1]) for k, t in cur.items()]
+    names = {str(k) for k in ids}
+    line = LineString(path)
+    return all(line.distance(Point(p)) <= 1e-3
+               for sg in now if sg.uuid in names
+               for p in _tee_joints(sg, now, vias, pads, arcs))
 
 
 def _snap_legs(ops):
