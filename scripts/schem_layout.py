@@ -3433,6 +3433,7 @@ WIRED_REACH = 5.08       # mm: and goes no further than two pitches from where i
 WIRED_CLEAR = 0.25       # mm: clear room it keeps from other ink once moved
 WIRED_OWN = 0.5          # mm: a part's text this much nearer its own body than any other's
 WIRED_ONE_BY_ONE = 24    # moves tried one at a time when all at once raised a count
+WIRED_ALTS = 3           # further clear spots tried for a move lint refused
 WIRE_HALF = 0.13         # mm: half a wire's drawn width, as schem_lint pads it
 
 
@@ -3595,13 +3596,15 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         return any(net is not sheet.sym_net.get(id(sym)) and lint._cuts(way, seg)
                    for net, seg in zip(sheet.seg_net, segs))
 
+    sep = [True]   # off for the fallback search below
+
     def clash(boxes, own, ink=None) -> bool:
         """Whether these word boxes touch another's ink, a line or a body.
         INK: the same words ungrown, which is what its own part's body is
         held to: a value printed just under its LED keeps that, while the
         room it keeps from the rest stays WIRED_CLEAR (pd-trigger's D5)."""
         for b in boxes:
-            if separated(own["sym"], b):
+            if sep[0] and separated(own["sym"], b):
                 return True
             for o in others:
                 if _ink_meets(b, o, lint.TOUCH):
@@ -3645,7 +3648,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
             for p in s.visible_pins():
                 px, py = s.pin_page(p)
                 tips.append(((px, py, px, py), s))
-    moves, spares = [], []
+    moves, spares, alts = [], [], {}
     for fd in fields:
         if not fd["words"]:
             continue
@@ -3660,19 +3663,47 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
             a, b, c, d = fd["words"][0][:4]
             choices = [((x + u - a - c) / 2 + dx, (y + v - b - d) / 2 + dy)
                        for dx, dy in steps]
-        for dx, dy in choices:
-            moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
-            if not clear(moved, fd):
-                continue
-            if not _strays(moved, fd["sym"], bodies, tips):
-                fd["words"] = moved
-                moves.append((fd, dx, dy))
+        # a name with no spot clear of other nets' wires on its way to the
+        # glyph still steps off the ink it sits on, as before that rule:
+        # vna's 3V3_CLK, left on a wire when every spot crossed one
+        for rule in (True, False):
+            sep[0] = rule
+            if not rule:
+                if not stray and not clash(fd["words"], fd):
+                    break
+                choices = steps
+            found = None
+            for dx, dy in choices:
+                moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
+                if not clear(moved, fd):
+                    continue
+                if not _strays(moved, fd["sym"], bodies, tips):
+                    if found:
+                        # the next clear spots, for when lint refuses the
+                        # nearest: hdi-bga's VDUT_SWD stepped off a label
+                        # onto a wire lint reads as its mark's
+                        alts[id(fd)].append((dx, dy))
+                        if len(alts[id(fd)]) >= WIRED_ALTS:
+                            break
+                        continue
+                    found = moved
+                    moves.append((fd, dx, dy))
+                    alts[id(fd)] = []
+                    continue
+                if found:
+                    continue
+                if not spare:
+                    spare, srule = (dx, dy), rule
+            if found:
+                fd["words"] = found
                 break
-            spare = spare or (dx, dy)
-        else:
             if spare:
-                spares.append((fd, *spare))
-    for fd, dx, dy in spares:
+                break
+        if spare and not (moves and moves[-1][0] is fd):
+            spares.append((fd, *spare, srule))
+        sep[0] = True
+    for fd, dx, dy, rule in spares:
+        sep[0] = rule
         # a name on ink with no spot clear of others' tips still steps off it;
         # lint's mark_stray vets the spot below: iso-io's +3V3, every step off
         # INA_P2's wire a cell nearer a pin than its glyph. Only once the rest
@@ -3682,6 +3713,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         if clash(fd["words"], fd) and clear(moved, fd):
             fd["words"] = moved
             moves.append((fd, dx, dy))
+    sep[0] = True
     if not moves:
         return 0
     was = lint.measure(path, cli)
@@ -3705,11 +3737,13 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
     # move onto a wire rode on one before it that cleared a touch (iso-io's
     # +3V3 stepped onto INA_P2's wire).
     kept = []
-    for m in moves[:WIRED_ONE_BY_ONE]:
-        now = tries(kept + [m], was)
-        if now:
-            kept.append(m)
-            was = now
+    for fd, dx, dy in moves[:WIRED_ONE_BY_ONE]:
+        for d in [(dx, dy)] + alts.get(id(fd), []):
+            now = tries(kept + [(fd, *d)], was)
+            if now:
+                kept.append((fd, *d))
+                was = now
+                break
     path.write_text(_wired_moved(old, kept) if kept else old, encoding="utf-8")
     return len(kept)
 
@@ -5056,39 +5090,48 @@ def _gather_islands(path: Path, top: Path, before) -> int:
     if not plan:
         return 0
     # each move is kept only if the sheet still checks: one whose name
-    # lands on another's text is dropped and the rest go on without it
+    # lands on another's text is dropped and the rest go on without it.
+    # A power mark left off its wire by a move is _settle_wired_text's to
+    # seat, late on: core's mcu lost its fifth group (and the UART_DTR
+    # run it made short, one detour) to a stray the settle then cleared.
+    # If the moves that lets through fail together (pd-trigger: the fit
+    # after them puts a name on another), they go again, strays counted
     was = _measure(lint, path, _cli())
-    kept = 0
-    for k, d in plan:
-        cur = path.read_text(encoding="utf-8")
-        spans = sorted(groups[k][0], reverse=True)
-        # the spans index the text as it came, and a shift changes the
-        # numbers' length: each form (it holds its uuid) is found again
-        new = cur
-        for a, b in spans:
-            form = text[a:b]
-            at = new.find(form)
-            if at < 0:
-                new = None
-                break
-            new = new[:at] + _shift_form(form, d[0] * G, d[1] * G) + new[at + len(form):]
-        if new is None:
-            continue
-        path.write_text(new, encoding="utf-8")
-        if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in _measure(lint, path, _cli()).items()
-                if isinstance(v, int)):
-            path.write_text(cur, encoding="utf-8")
-            continue
-        kept += 1
-    if kept:
-        _fit(path)
-        if diff_netlists(before, netlist(top)) or any(
-                v > was[n] for n, v in _measure(lint, path, _cli()).items()
-                if isinstance(v, int)):
-            path.write_text(text, encoding="utf-8")
+
+    def worse(skip) -> bool:
+        return bool(diff_netlists(before, netlist(top))) or any(
+            v > was[n] for n, v in _measure(lint, path, _cli()).items()
+            if isinstance(v, int) and n not in skip)
+
+    for skip in ({"mark_stray"}, set()):
+        kept = 0
+        for k, d in plan:
+            cur = path.read_text(encoding="utf-8")
+            spans = sorted(groups[k][0], reverse=True)
+            # the spans index the text as it came, and a shift changes the
+            # numbers' length: each form (it holds its uuid) is found again
+            new = cur
+            for a, b in spans:
+                form = text[a:b]
+                at = new.find(form)
+                if at < 0:
+                    new = None
+                    break
+                new = new[:at] + _shift_form(form, d[0] * G, d[1] * G) + new[at + len(form):]
+            if new is None:
+                continue
+            path.write_text(new, encoding="utf-8")
+            if worse(skip):
+                path.write_text(cur, encoding="utf-8")
+                continue
+            kept += 1
+        if not kept:
             return 0
-    return kept
+        _fit(path)
+        if not worse(skip):
+            return kept
+        path.write_text(text, encoding="utf-8")
+    return 0
 
 
 
