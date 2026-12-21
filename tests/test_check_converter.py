@@ -914,3 +914,107 @@ def test_cout_rows_are_verified_and_cite_a_hashed_datasheet():
     for r in cv.load_cout():
         assert r["verified"] is True and re.search(r"[0-9a-f]{64}", r["source"])
         assert r["rows"] and all(p["cout"]["count"] > 0 for p in r["rows"])
+
+
+# A constant on-time buck regulates on the ripple at FB (#1584 item 3):
+# TI SNVS783K p. 10 asks for at least 25 mV there on the LM5017, set by
+# VOUT = 1.225 V x (RFB2 + RFB1) / RFB1. 48 V to 12 V, 47 uH at 500 kHz:
+# dI = 36 x 12 / (48 x 500e3 x 47e-6) = 0.383 A. R1 88.7k / R2 10k is
+# Vout/Vfb 9.87, 9.69 at the 1 % band's low end.
+def _cot_buck(tmp_path_factory, name, parts, ic="LM5017MRX"):
+    """U1 bucks IN to OUT through L1, R1/R2 from OUT to /FB to GND; `parts`
+    are (ref, [nets], value, lib) chips added to it."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                    ("GND", "GND"), ("/FB", "FB")], ic)
+                  + _rpart("L1", 15, [("/SW", ""), ("OUT", "")], "47uH")
+                  + _chip("R1", 20, ["OUT", "/FB"], "88.7k", R0603)
+                  + _chip("R2", 24, ["/FB", "GND"], "10k", R0603)
+                  + "".join(_chip(ref, 30 + 5 * i, nets, val, lib)
+                            for i, (ref, nets, val, lib) in enumerate(parts)))
+
+
+def _cot_cons(**extra):
+    c = _cons(vin=48, vout=12, iout=0.3, fsw_khz=500, inductor_isat_a=2.0,
+              vin_max_v=48)
+    c.update(extra)
+    return c
+
+
+CER = [("C1", ["OUT", "GND"], "10uF", C1210),
+       ("C2", ["OUT", "GND"], "10uF", C1210)]
+
+
+def test_cot_fb_ripple_below_the_datasheet_minimum_is_an_error(
+        tmp_path_factory):
+    # two 10 uF ceramics at their 6 mOhm class default: 3 mOhm, so
+    # 0.383 x 0.003 / 9.694 = 0.119 mV at FB, far below 25 mV
+    bg = _cot_buck(tmp_path_factory, "cotlow", CER)
+    viols, recs, nj = cv.judge(bg, _cot_cons(), TABLE)
+    hit, = _kinds(viols, "converter_fb_ripple_low")
+    assert hit["severity"] == "error" and hit["net"] == "/FB"
+    assert hit["need_mv"] == 25 and hit["esr_ohm"] == pytest.approx(0.003)
+    assert hit["ripple_mv"] == pytest.approx(0.383 * 0.003 / 9.694 * 1e3,
+                                             rel=0.01)
+    assert "ceramic class default" in hit["msg"]
+    assert "no injection network" in hit["msg"]
+    assert recs[0]["status"] == "fail"
+    assert not any("ripple" in n and "FB" in n for n in nj)
+    # Type 1 (SNVS783K Table 7-1): R3 1 ohm in series with the one 10 uF,
+    # over 25 mV / 0.383 A x 9.8 = 0.64 ohm; 0.383 x 1.006 / 9.694 = 39.7 mV
+    bg = _cot_buck(tmp_path_factory, "cotesr",
+                   [("R3", ["OUT", "ESR"], "1", R0603),
+                    ("C1", ["ESR", "GND"], "10uF", C1210)])
+    viols, recs, _ = cv.judge(bg, _cot_cons(), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert recs[0]["fb_ripple"]["ripple_mv"] == pytest.approx(39.7, abs=0.3)
+    # a ceramic straight across it as well shunts that ripple away
+    bg = _cot_buck(tmp_path_factory, "cotshunt",
+                   [("R3", ["OUT", "ESR"], "1", R0603),
+                    ("C1", ["ESR", "GND"], "10uF", C1210),
+                    ("C2", ["OUT", "GND"], "10uF", C1210)])
+    viols, _, _ = cv.judge(bg, _cot_cons(), TABLE)
+    assert _kinds(viols, "converter_fb_ripple_low")
+
+
+def test_cot_fb_ripple_with_injection_or_no_row_is_not_an_error(
+        tmp_path_factory):
+    # Type 2: C3 across R1 feeds the output ripple straight to FB: recorded
+    bg = _cot_buck(tmp_path_factory, "cotcac",
+                   CER + [("C3", ["OUT", "/FB"], "1nF", C0603)])
+    viols, recs, _ = cv.judge(bg, _cot_cons(), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert recs[0]["fb_ripple"]["injection"] == ["C3"]
+    # a declared ESR is used over the class default: 2 x 1 ohm = 0.5 ohm,
+    # 0.383 x 0.5 / 9.694 = 19.8 mV, still below 25 mV
+    caps = {"C1": {"esr_ohm": 1.0}, "C2": {"esr_ohm": 1.0}}
+    bg = _cot_buck(tmp_path_factory, "cotdecl", CER)
+    viols, _, _ = cv.judge(bg, _cot_cons(ldo_caps=caps), TABLE)
+    hit, = _kinds(viols, "converter_fb_ripple_low")
+    assert hit["esr_ohm"] == pytest.approx(0.5)
+    assert "constraints ldo_caps" in hit["msg"]
+    # an electrolytic with no stated ESR is not judged, and says so
+    bg = _cot_buck(tmp_path_factory, "cotelec",
+                   [("C1", ["OUT", "GND"], "100uF electrolytic", C1210)])
+    viols, _, nj = cv.judge(bg, _cot_cons(), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert any("C1's ESR isn't stated" in n and "25 mV" in n for n in nj)
+    # an unverified row holds the finding
+    rows = [dict(r, verified=False) if r["mpn"] == "LM5017" else r
+            for r in TABLE]
+    bg = _cot_buck(tmp_path_factory, "cotunv", CER)
+    viols, _, nj = cv.judge(bg, _cot_cons(), rows)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert any("reaches FB" in n and "[unverified: LM5017]" in n for n in nj)
+    # a peak-current-mode part (no control: cot) is not judged for it
+    bg = _cot_buck(tmp_path_factory, "cotpcm", CER, ic="LMR54406FDBVR")
+    viols, recs, _ = cv.judge(bg, _cot_cons(fsw_khz=1100), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert "fb_ripple" not in recs[0]
+
+
+def test_cot_rows_state_their_fb_ripple_minimum():
+    cot = [r for r in TABLE if r.get("control") == "cot"]
+    assert cot and all(r.get("fb_ripple_min_mv") and r["verified"] is True
+                       for r in cot)
+    assert all(r.get("control") in (None, "cot") for r in TABLE)
