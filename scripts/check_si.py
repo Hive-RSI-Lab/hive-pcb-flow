@@ -55,7 +55,8 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     never drives its fastest edge at its largest swing, so each state's own
     swing and edge is worked out and the worse kept (#1989); the budget stays
     that share of the largest swing, or of the state's own when the victim
-    has states too (both ports taken in the same one).
+    has states too (both ports taken in the same one). A pair's own other
+    half (pair_of) isn't its victim.
  7. TIMING (si_skew). Nets of one source-synchronous group (RMII TX, RMII
     RX with REF_CLK, I2S) are held to SKEW_UI of their unit interval in
     flight-time spread.
@@ -702,9 +703,11 @@ def run(argv=None):
         # 6. crosstalk from this net
         if spec.get("aggressor", True):
             by_victim: dict = {}
+            other_half = pair_of(net, specs)   # coupled on purpose, and it carries the inverse
             for swing, edge in drive_states(spec):
                 xt = crosstalk(bg, lm, net, float(edge) * 1000.0,
-                               lambda v: victim_class(v, si, power_nets, specs) != "ignore", index)
+                               lambda v: v != other_half and victim_class(
+                                   v, si, power_nets, specs) != "ignore", index)
                 for vnet, x in xt.items():
                     vcls = victim_class(vnet, si, power_nets, specs)
                     # shares of this state's swing, the budget too
@@ -798,8 +801,7 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
     if top <= 0:
         return {"not_run": "off"}
     worst = sorted((e for e in estimates
-                    if e["noise"] >= XTALK_SIM_FLOOR * e["budget"]
-                    and pair_of(e["aggressor"], specs) != e["victim"]),
+                    if e["noise"] >= XTALK_SIM_FLOOR * e["budget"]),
                    key=lambda e: (-e["noise"] / e["budget"], e["aggressor"], e["victim"]))[:top]
     if not worst:
         return {"pairs": []}

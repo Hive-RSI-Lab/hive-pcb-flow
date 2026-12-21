@@ -807,6 +807,15 @@ def test_drive_states_and_the_budget_they_are_held_to():
 
 
 @need_fields
+def test_a_pair_is_not_warned_of_its_own_other_half(tmp_path):
+    """0.2 mm apart D+ couples 9.8% of its swing into D-, as a pair should."""
+    got = check(tmp_path, usb_beside(), hs(), ("--xtalk-sim", "0"))
+    assert not [v for v in xtalk(got) if {v["net"], v["aggressor"]} == {"/H_DP", "/H_DN"}]
+    dp = next(f for f in got["nets"] if f["net"] == "/H_DP")
+    assert [x["victim"] for x in dp["crosstalk"]] == ["/V"]
+
+
+@need_fields
 def test_a_usb_hs_neighbour_on_another_port_is_still_judged(tmp_path):
     """High speed into high speed: the victim's swing is 0.4 V too."""
     cons = hs()
