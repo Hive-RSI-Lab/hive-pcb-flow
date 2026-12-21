@@ -339,7 +339,7 @@ def test_every_count_is_in_the_total_and_has_its_limit(tmp_path, monkeypatch, ca
     monkeypatch.setattr(schem_lint, "measure", lambda f, cli: dict(counts))
     names = ["text_text", "text_touch", "text_wire", "text_part", "close_wires", "not_upright",
              "mark_wire", "mark_stray", "gap_wires", "wire_cross", "wire_touch", "label_twin",
-             "pair_split"]
+             "pair_split", "detours"]
     counts.update({k: 1 for k in names}, words=9)
     for k in names:
         flag = "--max-" + k.replace("_", "-")
@@ -356,3 +356,15 @@ def test_the_total_holds_every_count_measure_gives(tmp_path):
     assert schem_lint.main(["--sch", str(path), "--out", str(out)]) == 0
     given = {k for k, v in schem_lint.measure(path, sl._cli()).items() if isinstance(v, int)}
     assert given == set(json.loads(out.read_text())["total"])
+
+
+def test_detours_stop_at_branches_and_pins_and_ignore_crossings():
+    a, b = (0, 0), (20, 0)
+    loop = [[a, (0, 6)], [(20, 6), (0, 6)], [b, (20, 6)]]
+    crossing = [[(10, 5), (10, 8)]]
+    assert schem_lint.detours(loop + crossing, [a, b]) == [(a, b, 32, 20)]
+    assert schem_lint.detours(loop, [a, b, (0, 6)]) == []
+    assert schem_lint.detours(loop, [a]) == []
+    assert schem_lint.detours(loop + [[b, (21, 0)], [b, (20, -2)]], [a]) == [(a, b, 32, 20)]
+    assert schem_lint.detours([[a, (0, 4), (20, 4), b]], [a, b]) == []
+    assert schem_lint.detours([[a, (0, 6), (50, 6), (50, 0)]], [a, (50, 0)]) == []
