@@ -39,7 +39,12 @@ Conventions (S1-proven against kicad-cli 10.0.3 ERC, see LEARNINGS [python]):
   (SPEC section 5 grounding rule); `expect` pin-name checks are insurance.
 - save() takes the local labels off rails a power symbol already names
   on the same net (rail_labels_to_power, #1549): KiCad 10.0.8 warns
-  `same_local_global_label` on them; the netlist is unchanged.
+  `same_local_global_label` on them; the netlist is unchanged. A local
+  label it must keep (no power symbol of its name on its net) but whose
+  name a power symbol carries anywhere in the project reads as that rail
+  whether it is or not: save warns on stderr and records it in
+  `label_clash` (#1858). Rename a label that is its own net; use the power
+  symbol for one that is the rail.
 - save() finishes with an automatic schem_refdes field-placement pass
   (electrically inert; place_fields=False opts out; see Sheet.place_report).
 - A project library (lib_pull's `aiee:` parts) is found through the
@@ -252,6 +257,10 @@ class Sheet:
         self.uuid_map: dict[str, str] = {}    # save-time ksa uuid -> kept
         self.layout_report: dict | None = None  # save-time redraw (schem_layout)
         self.rail_report: dict | None = None    # save-time rail labels (#1549)
+        # kept local labels named like a power symbol (#1858): Sheet.save
+        # fills it for this sheet, Project.save for the whole project
+        self.label_clash: list[str] = []
+        self._in_project = False
 
     # ---------------------------------------------------------- components
     def add_component(self, lib_id: str, ref: str, value: str, at,
@@ -603,6 +612,12 @@ class Sheet:
                 done["dropped"] += 1
         return done
 
+    def _label_names(self) -> tuple[set, set]:
+        """(local label names, #PWR symbol values) of this sheet as built."""
+        return ({lb.text for lb in self.sch.labels},
+                {c.value for c in self.sch.components
+                 if str(c.reference).startswith("#PWR")})
+
     # ---------------------------------------------------------- hierarchy
     def hier_pin(self, net: str, shape: str = "passive",
                  ref: str | None = None, pad: str | None = None,
@@ -738,6 +753,9 @@ class Sheet:
         # before the file exists: a power copy is a symbol like any other
         # (refs, UUIDs, fields, the redraw all see it)
         self.rail_report = self.rail_labels_to_power()
+        self.label_clash = label_power_clash(*self._label_names())
+        if self.label_clash and not self._in_project:
+            _warn_label_clash({self.name: self.label_clash})
         with _quiet():
             self.sch.save(str(path))
         missing = missing_units(path)
@@ -805,6 +823,10 @@ class Project:
         # child name -> [(sheet block name, ref_base)] for a repeated sheet
         self.instances: dict[str, list[tuple[str, int]]] = {}
         self._block_names: set[str] = set()
+        root._in_project = True
+        # sheet name -> kept local labels named like a power symbol on any
+        # sheet (#1858), filled by save
+        self.label_clash: dict[str, list[str]] = {}
 
     def add_sheet(self, child: Sheet, at=None, size=None, nets=(),
                   label_stub: float = 3 * STUB, *,
@@ -900,6 +922,7 @@ class Project:
             self.instances.setdefault(child.name, []).append((block, ref_base))
         if child not in self.children:
             self.children.append(child)
+            child._in_project = True    # Project.save warns for it (#1858)
 
     def instance_ref(self, ref: str, ref_base: int) -> str:
         """`ref` of a repeated sheet's part as annotated in the instance
@@ -940,6 +963,14 @@ class Project:
             c.save(out_dir, project=False, place_fields=place_fields)
         path = self.root.save(out_dir, project=True,
                               place_fields=place_fields, readable=False)
+        # after each sheet's rail pass: a power symbol is global, so a kept
+        # local label of its name on any sheet reads as that net (#1858)
+        names = {sh.name: sh._label_names() for sh in (self.root, *self.children)}
+        powers = set().union(*(p for _l, p in names.values()))
+        self.label_clash = {n: c for n, (lbl, _p) in names.items()
+                            if (c := label_power_clash(lbl, powers))}
+        if self.label_clash:
+            _warn_label_clash(self.label_clash)
         # A child's instance paths name the root's and its sheet's UUIDs,
         # which the root's save just settled: carry them into every file.
         moved = {}
@@ -964,6 +995,31 @@ class Project:
 
 
 _REF_NUM = re.compile(r"^(#?[A-Za-z_]+)(\d+)$")
+
+
+def label_power_clash(labels, powers) -> list[str]:
+    """The local label names that a power symbol also carries (#1858).
+
+    Run after `rail_labels_to_power`, so the labels left are the ones it
+    must keep: across sheets a local label is a net of its own sheet while
+    the power symbol's net is global (a child's own ground beside the
+    root's power:GND), and in one sheet it is a label mid-wire on a run with
+    no power pin. Either way the drawing reads as the rail without saying
+    which net it is, and KiCad 10.0.8's ERC warns `same_local_global_label`.
+    labels: local label names; powers: #PWR symbol values (the whole
+    project's, for a hierarchy). Returns the clashing names, sorted."""
+    return sorted(set(labels) & set(powers))
+
+
+def _warn_label_clash(clash: dict[str, list[str]]) -> None:
+    """Say on stderr which sheets keep a local label named like a power
+    net (#1858); generation goes on, the netlist is what was drawn."""
+    for sheet, names in sorted(clash.items()):
+        print(f"schlib: warning: {sheet}: local label {', '.join(names)} "
+              "keeps a name a power symbol carries (KiCad 10.0.8 ERC: "
+              "same_local_global_label); if it is a net of its own, rename "
+              "it; if it is that rail, use the power symbol (#1858)",
+              file=sys.stderr)
 
 
 def rail_label_plan(wires: list[tuple], labels: list[tuple],

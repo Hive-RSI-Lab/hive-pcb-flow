@@ -5245,7 +5245,7 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                f"{r} ({comps[r].get('value')}) {hit['rfunc']} high at "
                f"{hit['vd']:g} V ({hit['dwhy']}) through {hit['series']} "
                f"({hit['ohm']:g} ohm) on '{hit['net']}': the input draws up "
-               f"to {hit['current'] * 1e6:g} uA, so the pin sits at "
+               f"to {hit['current'] * 1e6:g} uA, so the pin can sit at "
                f"{hit['vpin']:.2f} V, below the {hit['limit']:.2f} V VIH it "
                f"needs. Keep the series resistor at or under "
                f"{hit['r_max'] / 1e3:.3g} kohm, or drive the pin directly"

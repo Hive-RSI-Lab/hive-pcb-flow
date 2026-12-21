@@ -8,7 +8,8 @@
   "coating": "soldermask",
   "antennas": {"AE1": "pcb", "AE2": "external"},
   "cable_pf": {"J1": 50, "J2": 0},
-  "ldo_caps": {"C1": "tantalum", "C2": {"dielectric": "ceramic", "esr_ohm": 0.5}},
+  "ldo_caps": {"C1": "tantalum", "C2": {"dielectric": "ceramic", "esr_ohm": 0.5},
+               "C3": {"dielectric": "tantalum", "esr_min_ohm": 0.5, "esr_source": "T520 datasheet p. 2"}},
   "switched_loads": [{"nets": ["/PANEL_A", "/PANEL_B"], "capacitance_f": 1.4e-7},
                      {"net": "/PANEL_A", "capacitance_f": 1e-7}],
   "rail_budget": {"sources": {"U2": {"pins": "VOUT", "vout_v": 1.8, "vout_min_v": 1.782}},
@@ -90,6 +91,8 @@
                         "pins": ["2", "3"]}],
   "line_inputs": [{"ref": "J3", "vrms": 2.0, "dbv": 6.0, "dbu": 8.2,
                    "pins": ["2"], "why": "line in"}],
+  "input_drive": [{"ref": "J3", "pins": ["2"], "v_high": 24.0,
+                   "v_low": 0.0, "duty": 0.5, "why": "field input"}],
   "voltage_pairs": [{"a": "+12V", "b": "GND", "voltage": 12,
                      "why": "input to return"}],
   "nets": [{"net": "+12V", "voltage": 12}],
@@ -153,6 +156,9 @@
                "name": "flex", "part": "FFC-GENERIC-10", "length_mm": 100,
                "pitch_mm": 0.5}},
     {"ref": "Z1", "mate_standard": "zx-spectrum-edge"}
+  ],
+  "plug_notes": [
+    {"ref": "J1", "shift": "polarized housing", "reverse": "series diode"}
   ],
   "placement": {
     "fixed": ["J1"],

@@ -243,7 +243,9 @@ weighed like any other report:
   curve from `reference/mlcc_dcbias.yaml` by MPN, else a generic class-II
   curve, typical and low) and each rail's total, against a regulator's
   Cout floor and its ceiling (an LDO's maximum output C, counted with the
-  caps behind a bead, choke or 0R, stopping at other rails: `rail_c_above_max`).
+  caps behind a bead, choke or 0R, stopping at other rails: `rail_c_above_max`),
+  and a pin's plain datasheet capacitor (LM5017 VCC 1 uF) kept under 70 % of
+  its value at its DC: `pin_cap_dc_bias_low`.
   sim_board's DC-bias warning carries the same numbers. A parts.json row
   with no `refdes` reaches every part whose netlist MPN field is the same
   part (case, spaces, dashes and dots aside); a refdes row wins, and a row
@@ -505,6 +507,19 @@ already yours. Either way, every spawn's brief contains exactly:
 5. Log it: `state.py spawn --role .. --model .. --phase ..`.
 Reviewers (`schematic-reviewer`, `verify-reviewer`) get FRESH context -
 never reuse a generator/router conversation for its own review.
+Before the fresh `schematic-reviewer`, run `scripts/review_pack.py <board
+dir>` (about 1 s, in the foreground) and spawn the reviewer as soon as it
+exits, never in the same message (two calls in one message run at once,
+and the reviewer would start before INDEX.md exists): the pack renders the
+schematic PDF and its pages, writes the netlist, netlist_audit and
+check_calcs reports, a netlist table, the datasheet text and the
+failure-mode ids, and lists them in `reports/review-pack/INDEX.md`. The
+reviewer reads the pack and does not re-run it (D6o: on usbc_ldo the
+reviewer was the longest serial step of P4, 3 to 10 min, most of it spent
+finding and re-running these inputs). The reviewer runs in the background
+BESIDE the sim legs, never behind a sim fix loop; a part a sim finding
+changes later gets a `DELTA: <refs>` review once the full reviewer has
+returned (reference/recipes/full-run.md P4).
 
 Wall time (D6): never block on one agent while another chain could move.
 While any background work is open (P2 research tasks, P3-exit researchers),
@@ -512,15 +527,33 @@ spawn every other agent in the BACKGROUND too, and act on each as it
 returns: a researcher's return spawns its second reader at once, a second
 reader's REVISE goes straight back to its researcher, a part-sourcer's
 return spawns the datasheet-extractors AND the librarian in the same
-message, and each extractor's return goes straight to the librarian
-(resume it for that part, or queue the part until it returns; never two
-librarians at once, they write the same `aiee.kicad_sym`); a first-pass
+message. The lead librarian pulls once and returns one `verify:` line per
+footprint file. When it returns, spawn one per-part librarian (`PART:
+<footprint> <ref>/<lcsc>,...`) per `verify:` line in one message: at most
+one per footprint. Also spawn one for each `waiting:` part whose extract
+has landed by then. Each later extractor's return spawns that part's
+per-part librarian, at most one per footprint: a footprint whose librarian
+is running is checked again after it returns. While the lead runs, queue
+per-part spawns until it returns; the lead's held batch goes before any
+per-part spawn queued behind it. Per-part librarians run in parallel and never write
+the shared `aiee.kicad_sym`, lib tables or `parts/parts.json`. Only the
+lead writes those, and it pulls with `lib_pull`, which rewrites footprint
+files across the library. So never two leads at once, and never resume the
+lead while a per-part librarian runs. Hold the `lead:` lines, `resource:`
+re-picks and RE-CHECK `CHANGED:` parts, then resume the lead with all of
+them in one batch once the per-part librarians in flight have returned.
+Spawn per-part librarians for the `verify:` lines it returns: a re-pulled
+or new part is checked again. After the last extractor and the last
+per-part librarian return, the lead runs a final `lib_pin_types`
+(agents/librarian.md "Lead and per-part librarians"); a first-pass
 extractor's return for a regulator, amplifier or analog-input part also
-spawns that part's early `sim-analyst` (full-run "Simulation legs"). The librarian never waits for the whole set
-(agents/librarian.md). A librarian `resource:` line goes to the
-part-sourcer, a `re-extract:` line to that part's extractor; `--screen`
-and `set-phase P4` wait until no librarian `waiting:`, `re-extract:` or
-`resource:` line is open. A foreground part-sourcer or
+spawns that part's early `sim-analyst` (full-run "Simulation legs"). No
+librarian waits for the whole set (agents/librarian.md). A librarian
+`resource:` line goes to the part-sourcer, a `re-extract:` line to that
+part's extractor; `--screen` and `set-phase P4` wait until no librarian
+`verify:`, `waiting:`, `lead:`, `re-extract:` or `resource:` line is open,
+every per-part librarian has returned, and so has the lead's final
+`lib_pin_types`. A foreground part-sourcer or
 librarian holds every research hand-off behind it (measured on a usbc_ldo
 run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
 `set-phase`) rides in the SAME message as the next spawns, never alone

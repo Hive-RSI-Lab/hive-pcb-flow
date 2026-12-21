@@ -48,32 +48,32 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 - **P3 Parts + Library** (once P2's tasks are OPEN; snapshot first: `knowledge.py --select
   --workspace <ws> --out log/select-P3.json`): spawn `part-sourcer`; `datasheet-extractor` per
   nontrivial IC (parallel; reuse a prior board's `parts/<lcsc>.json` by LCSC id, re-run
-  `--validate`) AND `librarian` at once; once its OPEN clears, `datasheet_extract.py --screen <ws>`
+  `--validate`) AND `librarian` at once (the lead: one pull; each `verify:` line or extract then
+  spawns a per-part librarian, all in parallel); once every librarian's OPEN clears, `datasheet_extract.py --screen <ws>`
   (U9; exit 1 = fix first: pad-geometry failures block P4). P4 starts HERE: `set-phase P4`, spawn
   the sheets now, never waiting on P2 research, the join, RE-CHECK or H1. At the join, any new,
   changed or dropped ids -> a `part-sourcer` brief that says `RE-CHECK`: first-pass inputs
   (architecture/, constraints, operating points); knowledge = the join's new/changed records
   (dropped listed). It changes a pick only where it would have chosen differently, on a `CHANGED:`
-  line; per CHANGED part: extractor + librarian + `--screen`, `state.py edit --class swap_part_*`,
+  line; per CHANGED part: extractor + lead librarian pull + per-part librarian + `--screen`, `state.py edit --class swap_part_*`,
   and the sheet's agent swaps that symbol (no redraw), before P4's gates. Detail: `make-footprint`.
   **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
   `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
-- **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where
-  independent; the root-sheet agent stitches, runs ERC and `netlist_audit`). Gates `erc`, `sim_due` (after
-  the P2 join and any CHANGED sheet). Then `schematic-reviewer` (fresh): errors -> fix loop, warnings ->
-  waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or a re-review). Each warning on
-  `sim-analyst`'s GATE line is fixed, or waived with a reason AND its bench bound + requirement aligned: no
-  open sim warning reaches P5. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
+- **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where independent; the root-sheet
+  agent stitches, runs ERC and `netlist_audit`). Gate `erc`, then at once `review_pack.py` (~1 s; wait), and as it exits a fresh `schematic-reviewer` (BACKGROUND) reading
+  `reports/review-pack/INDEX.md`, BESIDE the sim legs and gate `sim_due` (after the P2 join and any CHANGED sheet), never behind a sim fix loop. Errors -> fix loop; warnings
+  -> waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or re-review). Each warning on `sim-analyst`'s GATE line is fixed, or waived with a reason AND its
+  bench bound + requirement aligned: no open sim warning reaches P5. A part a sim finding changes: once the full reviewer has RETURNED, rerun `review_pack.py`, then a fresh
+  reviewer briefed `DELTA: <changed refs>`; the lead merges both. `check_observability.py` (self-reads; weigh). **H2**: PDF, findings, waivers.
 - **P5 Board Setup**: inline (`board_init` then `rules_gen`, per `agents/board-setup.md`); spawn
   `board-setup` only for impedance or library-repair boards. Parity 0, setup 0; sidecars beside
   the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
-- **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit
-  iterations). Gate `place` (approved residuals: `reports/place-waivers.json`).
-  At a geometry-OUTPUT binding placement targets the canonical layout, not the
-  outline: after the gate, `board_edit --outline fit --margin M` (+ `planes_gen`
-  if it grew) earns the size. **H3** (report, optional): top/bottom render.
-  Silk/refdes collisions are scripted fixes (`silk_place`, `move_text`); agents
-  verify with a full kicad-cli DRC - never trust one checker.
+- **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit iterations). Gate
+  `place` (approved residuals: `reports/place-waivers.json`). At a geometry-OUTPUT binding placement
+  targets the canonical layout, not the outline: after the gate, `board_edit --outline fit --margin M`
+  (+ `planes_gen` if it grew) earns the size. **H3** (report, optional): top/bottom render.
+  Silk/refdes collisions are scripted fixes (`silk_place`, `move_text`); agents verify with a full
+  kicad-cli DRC - never trust one checker.
 - **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the
   verified 2L/4L orders). Gate `drc_routed`. A `placement_adjust_request` takes the SANCTIONED
   backward edge: snapshot, re-spawn `placement` scoped to the request's refs/region, re-run P7
@@ -99,8 +99,8 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   the real copper; gates only when `irdrop_mv_max` / `jmax_a_per_mm` are declared; honor
   `grid_unconverged` warnings) and `check_pdn_z.py --metadata decoupling.json` (+ constraints:
   a rail with `transient_a` gets Z_t = V*ripple/dI judged to the package corner, VRM in the
-  chain; see its docstring. Rails without one: `targets_missing`). Fold both into the P8
-  review; never block on them without constraints-declared bounds.
+  chain; see its docstring. Rails without one: `targets_missing`; no plane pair and no modelled
+  rail: `nothing_to_judge`, which is not a pass). Fold both into the P8 review; never block on them without constraints-declared bounds.
 
 ## Run close, resuming, and what not to do
 

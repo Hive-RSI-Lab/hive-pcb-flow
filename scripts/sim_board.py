@@ -31,6 +31,10 @@ Findings (violation kind; severity):
                           half its rating is a derating warning. The
                           rating is P70 derated linearly to 0 at 155 C
                           when constraints give an ambient_c above 70 C
+                          (scenario input_drive: a resistor on a
+                          connector pin constraints `input_drive` drives,
+                          Vrms^2/R over the duty with its far end at its
+                          rail or 0 V; connectors are open in the sims)
   resistor_overvoltage    the volts across an R above its limiting element
                           voltage (parts.json Voltage-Supply(Max), else the
                           chip size's D/CRCW e3 Umax): an 0805 2 MOhm on a
@@ -1896,6 +1900,115 @@ def timing_findings(board, rails, model, ops, tran, ens, opts, vios, facts):
     facts["enables"] = out
 
 
+def input_drives(constraints: dict | None) -> list[dict]:
+    """constraints `input_drive` (#1618): what an off-board connector's
+    signal pins are driven with - [{"ref": "J3", "pins": ["2"],
+    "v_high": 24, "v_low": 0, "duty": 1.0}]. pins: numbers or names, all
+    pins not on ground without it; v_low defaults to 0, duty (the share of
+    time at v_high) to 1."""
+    raw = (constraints or {}).get("input_drive") or []
+    if not isinstance(raw, list):
+        raise checklib.CheckError("constraints input_drive: want a list of "
+                                  "{ref, v_high, ...}")
+    out = []
+    for e in raw:
+        ok = isinstance(e, dict) and isinstance(e.get("ref"), str)
+        vals = [e.get(k, d) for k, d in (("v_high", None), ("v_low", 0.0),
+                                         ("duty", 1.0))] if ok else []
+        if not ok or not all(isinstance(v, (int, float))
+                             and not isinstance(v, bool) for v in vals) \
+                or not 0.0 <= vals[2] <= 1.0:
+            raise checklib.CheckError(
+                f"constraints input_drive {e!r}: want {{ref, v_high, "
+                "v_low?, duty 0..1?, pins?}")
+        out.append({"ref": e["ref"].strip(),
+                    "pins": [str(p) for p in e.get("pins") or []],
+                    "v_high": float(vals[0]), "v_low": float(vals[1]),
+                    "duty": float(vals[2])})
+    return out
+
+
+def input_drive_findings(board, parts, rails, model, opts, vios, unknowns,
+                         not_judged, facts):
+    """A resistor on a connector's signal input, held to the drive the
+    constraints declare for it (#1618). sim_board leaves connectors open,
+    so the operating point never puts the field's 24 V across a series
+    resistor; here P = Vrms^2 / R with Vrms over the duty, its far end at
+    its rail's volts or, on any other net, at 0 V (a clamp, an LED, a
+    base: the worst case). Rating and severity as resistor_overpower: P70
+    derated to the ambient, error over it, warning above half."""
+    drives = opts.get("input_drive") or []
+    if not drives:
+        return
+    t_amb = opts.get("ambient_c")
+    derate = engcalc.resistor_derate(t_amb)
+    grounds = model["grounds"]
+    rows = []
+    for d in drives:
+        c = board["comps"].get(d["ref"])
+        if c is None:
+            not_judged.append(f"input_drive {d['ref']}: no such part on "
+                              "this board")
+            continue
+        want = {p.upper() for p in d["pins"]}
+        nets: dict[str, str] = {}
+        for pin, p in sorted(c["pins"].items(), key=lambda x: _natural(x[0])):
+            if p["net"] in grounds:
+                continue
+            if want and pin.upper() not in want and \
+                    not want & {f.upper() for f in p["fn"]}:
+                continue
+            nets.setdefault(p["net"], pin)
+        if not nets:
+            not_judged.append(f"input_drive {d['ref']}: no pin "
+                              f"{', '.join(d['pins']) or 'off ground'} "
+                              "on a net")
+            continue
+        for e in (x for x in model["elems"]
+                  if x["kind"] == "R" and x["value"] > 0):
+            on = [n for n in e["nets"] if n in nets]
+            if len(on) != 1:
+                continue
+            far = next(n for n in e["nets"] if n != on[0])
+            vf = 0.0 if far in grounds else (rails.get(far) or (0.0,))[0]
+            p_w = (d["duty"] * (d["v_high"] - vf) ** 2
+                   + (1 - d["duty"]) * (d["v_low"] - vf) ** 2) / e["value"]
+            src = f"{d['ref']}.{nets[on[0]]}"
+            rating, rsrc = resistor_rating(e, parts.get(e["ref"]))
+            if rating is not None and derate < 1.0:
+                rating, rsrc = rating * derate, (
+                    f"{rsrc}, derated x{derate:.2f} at {_f(t_amb)} C ambient")
+            rows.append({"ref": e["ref"], "input": src, "far_net": far,
+                         "far_v": vf, "p_w": checklib.rnd(p_w, 6),
+                         "rating_w": rating, "rating_source": rsrc})
+            if rating is None:
+                if p_w > 0.05:
+                    unknowns.append({"ref": e["ref"], "what": "power rating",
+                                     "why": f"dissipates {_f(p_w, 'W')} from "
+                                            f"{src}'s declared drive, no "
+                                            "package or parts.json rating"})
+                continue
+            if p_w <= 0.5 * rating:
+                continue
+            over = p_w > rating
+            drive = (f"{_f(d['v_high'], 'V')} high"
+                     + (f", {_f(d['v_low'], 'V')} low, duty "
+                        f"{d['duty']:g}" if d["duty"] < 1 else ""))
+            vios.append(_vio(
+                "resistor_overpower", "error" if over else "warning",
+                [e["ref"], d["ref"]], on[0],
+                f"{e['ref']} dissipates {_f(p_w, 'W')} from {src}'s "
+                f"declared drive ({drive}) with its far end at "
+                f"{_f(vf, 'V')} ({far}), "
+                + (f"over its {_f(rating, 'W')} rating" if over else
+                   f"over half its {_f(rating, 'W')} rating")
+                + f" ({rsrc}): a larger package or a higher value",
+                power_w=p_w, rating_w=rating, scenario="input_drive",
+                input=src))
+    if rows:
+        facts["input_drive"] = sorted(rows, key=lambda r: -r["p_w"])[:25]
+
+
 def i2c_findings(board, rails, model, opts, vios, unknowns, facts):
     grp = _groups_by_zero_ohm(model)
     members: dict[str, set] = {}
@@ -2181,6 +2294,7 @@ def run(a) -> dict:
             "io_supply": io_supply_pinned(cons, a.io_supply),
             "vref": _pairs(a.vref, "--vref"), "i2c_khz": a.i2c_khz,
             "i2c_cb_pf": a.i2c_cb_pf,
+            "input_drive": input_drives(cons),
             "ambient_c": (cons or {}).get("ambient_c")
             if isinstance((cons or {}).get("ambient_c"), (int, float))
             else None}
@@ -2203,6 +2317,8 @@ def run(a) -> dict:
         timing_findings(board, rails, model, ops, tran, ens, opts, vios,
                         facts)
     i2c_findings(board, rails, model, opts, vios, unknowns, facts)
+    input_drive_findings(board, parts, rails, model, opts, vios, unknowns,
+                         not_judged, facts)
     passive_facts(board, rails, model, facts, parts, not_judged)
     unknowns += [{"ref": "", "what": f"{n} not a rail",
                   "why": "named like a rail but only passives on this "

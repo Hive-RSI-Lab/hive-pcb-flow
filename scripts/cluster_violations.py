@@ -59,6 +59,26 @@ FIXER_HINTS = {
     # a voltage_pairs entry below its own nets' declared voltage: the fix is
     # the constraints entry (raise it or give a why), not the copper
     "creepage_pair_understated": "review",
+    # #1585: no DRU rule holds an HV net (rules_gen's job, an input), a net
+    # declared negative that is a return (constraints), and a gap inside
+    # the etch tolerance of its requirement (copper, like creepage)
+    "hv_net_unruled": "review", "creepage_return_negative": "review",
+    "hv_margin_thin": "placement",
+    # #1586 (check_current layout checks): copper the router or the pour
+    # owns, a test point placement moves, a stale constraints override, and
+    # an entry pad or connector to choose
+    "relief_on_power_pad": "plane", "etch_derated_track": "router",
+    "pour_neck_pad": "router", "stale_override": "review",
+    "entry_wire_undersized": "parts", "switch_node_spur": "placement",
+    "switch_node_proximity": "router", "regulator_gnd_single_via": "router",
+    # #1587 (check_esd): a magjack pin outside the transformer needs a clamp
+    # or a shunt C at the pin, a schematic addition
+    "magjack_led_unprotected": "schematic",
+    # #1590 (check_mate_pins): a pin-1 mark at the wrong end is a footprint
+    # fix; a plug that lands a rail on ground one pin over or turned round
+    # wants a keyed part or a reordered pinout; twin terminals want a label
+    "mate_pin1_mark_mismatch": "library", "mate_shift_hazard": "schematic",
+    "mate_reverse_hazard": "schematic", "terminal_rail_unlabelled": "silk",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
@@ -88,8 +108,12 @@ FIXER_HINTS = {
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",
     "mating_zone_blocked": "placement",
+    # a USB mouth within the inset limit but not near flush (#1615)
+    "mating_mouth_recessed": "placement",
     "mating_direction_unknown": "placement",
     "mating_mouth_disagrees": "library",
+    # silk entry arrows off the mouth face: fix the library footprint
+    "mating_silk_arrow_face": "library",
     "mating_mate_misaligned": "placement",
     # a placement.mates entry in constraints.json that cannot be used
     "mating_mate_invalid": "review",

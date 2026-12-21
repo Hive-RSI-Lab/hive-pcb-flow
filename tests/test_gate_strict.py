@@ -975,13 +975,17 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # (#877). Without KiCad there is no netlist to export, so check_straps
     # says it couldn't judge blinky2's STM32F103 (no_netlist, #885).
     # check_ldo_esr warns that the AMS1117's +3V3 output has only ceramic
-    # caps where its datasheet asks for 22 uF tantalum (#356). Nothing else.
+    # caps where its datasheet asks for 22 uF tantalum (#356).
+    # check_mate_pins warns that its bare 1x02 power header J1 and 1x04 SWD
+    # header J2 take a plug one pin over or turned round onto a rail and
+    # ground, or GND onto SWCLK (#1590): 4 warnings. Nothing else.
     assert summary["status"] in ("pass", "violations")
     audit = 0 if no_models else 2
     straps = 1 if no_models else 0
-    assert summary["counts"]["by_severity"] == {"warning": 3 + audit + straps}
+    assert summary["counts"]["by_severity"] == {
+        "warning": 3 + 4 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
-        == {"check_connector_fit", "check_ldo_esr"} | ({"netlist_audit"} if audit else set()) \
+        == {"check_connector_fit", "check_ldo_esr", "check_mate_pins"} | ({"netlist_audit"} if audit else set()) \
         | ({"check_straps"} if straps else set())
     cov = summary["coverage"]
     board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style",

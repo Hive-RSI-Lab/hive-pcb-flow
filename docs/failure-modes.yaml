@@ -42,13 +42,13 @@ modes:
   category: MECH
   mode: Connector mouth recessed behind board edge
   shows: plug does not seat (0.4-0.5 mm inset)
-  catch: inset limit per family
+  catch: inset limit per family; USB warns above 0.2 mm
   coverage:
     script: check_mating
     rule: mating_mouth_inset
     level: L2
   target_level: L2
-  gap: none after cd6ca77; keep a mutant
+  gap: a USB mouth 0.2-1.0 mm in only warns (mating_mouth_recessed, #1615); keep a mutant
   hit_on:
   - pd-trigger
   - usb-buck
@@ -942,11 +942,11 @@ modes:
   shows: an enable or shutdown pin never reads high (amp stays in shutdown) on a worst-case part
   catch: V_drive - IIH(max) x R_series vs VIH, from the datasheet's IIH, per driven input
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: io_series_drop
+    level: L2
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: a warning, not an error; judged only for inputs whose reference/pin_leakage.yaml row is verified, and a receiver net with another resistor to a rail or ground is not judged (#1561)
   hit_on:
   - hifi-receiver-2 lite-main
   sources:
@@ -2557,7 +2557,7 @@ modes:
   catch: DNP attribute vs BOM, CPL and fields
   coverage:
     script: check_bom_sync
-    rule: bom_dnp_mismatch, bom_dnp_populated
+    rule: bom_dnp_mismatch, bom_dnp_populated, bom_dnp_unflagged
     level: L1
   target_level: L2
   gap: U3 assembly classes fixed boards; no check; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet

@@ -323,6 +323,73 @@ def test_engine_resistor_power_derated_at_ambient(tmp_path):
     assert "derated" in got[100]["msg"]
 
 
+def test_input_drive_parse():
+    got = sim_board.input_drives({"input_drive": [
+        {"ref": "J5", "v_high": 24}, {"ref": "J6", "pins": [1], "v_high": 5,
+                                      "v_low": -5, "duty": 0.5}]})
+    assert got[0] == {"ref": "J5", "pins": [], "v_high": 24.0, "v_low": 0.0,
+                      "duty": 1.0}
+    assert got[1]["pins"] == ["1"] and got[1]["duty"] == 0.5
+    assert sim_board.input_drives(None) == []
+    for bad in ({"ref": "J5"}, {"ref": "J5", "v_high": 24, "duty": 2},
+                {"ref": "J5", "v_high": True}, "J5"):
+        with pytest.raises(sim_board.checklib.CheckError):
+            sim_board.input_drives({"input_drive": [bad]})
+
+
+def test_engine_input_drive_resistor_power(tmp_path, need_engine):
+    # #1618: a 24 V field input on J1.1. The sims leave J1 open, so nothing
+    # sees the 24 V until constraints declare it: 1k 0603 into an opto LED
+    # takes 24^2/1k = 0.58 W (error, 0.1 W part); 10k to ground 58 mW (over
+    # half); 100k to +3V3 (24-3.3)^2/100k = 4 mW passes
+    net = write_net(tmp_path / "i.net", [
+        ("J1", "Conn_01x02", "Connector:Conn_01x02", {
+            "1": ("/IN24", ""), "2": ("GND", "")}),
+        ("R1", "1k", "R_0603_1608Metric", {"1": ("/IN24", ""),
+                                           "2": ("/OPTO_A", "")}),
+        ("R2", "10k", "R_0603_1608Metric", {"1": ("/IN24", ""),
+                                            "2": ("GND", "")}),
+        ("R3", "100k", "R_0603_1608Metric", {"1": ("/IN24", ""),
+                                             "2": ("+3V3", "")}),
+        ("U1", "PC817", "Package_DIP:DIP-4_W7.62mm", {
+            "1": ("/OPTO_A", "A"), "2": ("GND", "K")}),
+        ("R4", "10k", "R_0603_1608Metric", {"1": ("+3V3", ""),
+                                            "2": ("GND", "")})])
+
+    def run(cons):
+        c = tmp_path / "c.json"
+        c.write_text(json.dumps(cons))
+        out = tmp_path / "r.json"
+        subprocess.run([sys.executable, str(SCRIPTS / "sim_board.py"),
+                        "--net", str(net), "--constraints", str(c),
+                        "--out", str(out)], capture_output=True, text=True,
+                       timeout=300)
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        return rep, {next(r for r in v["refs"] if r != "J1"): v for v in
+                     _kinds(rep, "resistor_overpower")
+                     if v.get("scenario") == "input_drive"}
+
+    rep, got = run({})
+    assert not got and "input_drive" not in rep
+    rep, got = run({"input_drive": [{"ref": "J1", "v_high": 24},
+                                    {"ref": "J9", "v_high": 5}]})
+    assert set(got) == {"R1", "R2"}
+    assert got["R1"]["severity"] == "error"
+    assert sorted(got["R1"]["refs"]) == ["J1", "R1"]
+    assert got["R1"]["power_w"] == pytest.approx(0.576)
+    assert "J1.1" in got["R1"]["msg"] and "/OPTO_A" in got["R1"]["msg"]
+    assert got["R2"]["severity"] == "warning"
+    (r3,) = [r for r in rep["input_drive"] if r["ref"] == "R3"]
+    assert r3["far_v"] == pytest.approx(3.3)
+    assert r3["p_w"] == pytest.approx(20.7 ** 2 / 100e3, rel=1e-3)
+    assert any(s.startswith("input_drive J9") for s in rep["not_judged"])
+    # a quarter duty from 0 V: R1 still over (0.144 W), R2 under half
+    _, got = run({"input_drive": [{"ref": "J1", "pins": ["1"], "v_high": 24,
+                                   "duty": 0.25}]})
+    assert set(got) == {"R1"}
+    assert got["R1"]["power_w"] == pytest.approx(0.144)
+
+
 def test_engine_fb_divider(report):
     (v,) = _kinds(report, "fb_divider_mismatch")
     # 0.596 * (1 + 100k/15k) = 4.57 V against +5V: -8.6 %

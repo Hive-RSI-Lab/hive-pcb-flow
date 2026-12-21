@@ -66,7 +66,8 @@ page covers how an agent runs it inside the Hive.
   use it.
 - Parts: `pcb-flow parts_search --query ...` (or `--kind`, `--category`;
   `--list-kinds` lists the kinds) finds each part in JLC's parts list, with
-  its LCSC code, stock and price; then `pcb-flow lib_pull --lcsc Cxxxx`
+  its LCSC code, stock and price (`--batch FILE|-` runs one search per line in
+  a single, faster call); then `pcb-flow lib_pull --lcsc Cxxxx`
   brings its symbol (with its pins), footprint and 3D model. Run both for every
   part before the schematic; don't scrape LCSC, JLC or EasyEDA pages, which
   return empty shells or 403 from a sandbox (docs/playbook.md, P3).
@@ -401,6 +402,11 @@ every board:
   whose pull fights an external one. What each part does at reset is in
   `reference/reset_states.yaml`; a pin it doesn't know is a warning naming
   the pin. Add the part (with its datasheet) rather than ignoring it.
+  It also works out the resistance on a pin that a resistor to ground sets
+  (a USB-PD sink's CFG pin; the legal values are in the same file, under
+  `set_pins`) for each solder jumper on it, and warns when bridging one with
+  the default resistor still fitted, or taking the default off with none
+  bridged, gives a value the datasheet has no setting for.
 - `check_reset_drive` builds beside it with the same resolver: every FET
   gate, BJT base and part enable (EN, ON, SHDN, SDZ...) an MCU pin reaches,
   directly or through one resistor, must sit at its off level at power-on

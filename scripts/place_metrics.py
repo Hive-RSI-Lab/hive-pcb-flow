@@ -150,11 +150,17 @@ def coverage_matrix(violations: list[dict], have_constraints: bool,
 # placement tuning chases) leave them out: counting them would pay a placer
 # to pull a connector off the edge just to drop the note.
 NOTE_KINDS = ("mating_edge_unjudged",)
+# Kinds that fault the library footprint, not where it sits: no move or turn
+# clears them, so a placement score leaves them out too (#1591, silk entry
+# arrows printed off a screw terminal's mouth face).
+FOOTPRINT_KINDS = ("mating_silk_arrow_face",)
 
 
 def illegal(violations: list[dict]) -> list[dict]:
-    """The violations a placement score should count: all but NOTE_KINDS."""
-    return [v for v in violations if v.get("kind") not in NOTE_KINDS]
+    """The violations a placement score should count: all but NOTE_KINDS and
+    FOOTPRINT_KINDS."""
+    skip = NOTE_KINDS + FOOTPRINT_KINDS
+    return [v for v in violations if v.get("kind") not in skip]
 
 
 def edge_unjudged(model, mating_facts: list[dict]) -> list[dict]:

@@ -464,6 +464,16 @@ Consumers per key (script -> phase):
   // CD player or DJ controller 2 Vrms.
   "line_inputs": [{"ref": "J4", "vrms": 2.0,
                    "why": "line in from a DJ controller"}],
+  // input_drive (sim_board resistor_overpower, #1618): what an off-board
+  // connector's signal pins are driven with, where the sims leave the
+  // connector open: v_high and v_low (default 0) in volts and duty, the
+  // share of time at v_high (default 1, a DC level). Each listed pin
+  // (every pin not on ground without `pins`) puts that drive on each
+  // resistor on its net, P = Vrms^2/R with the resistor's far end at its
+  // rail's volts or 0 V (a clamp, an opto LED, a base), against its P70
+  // derated to ambient_c: error over it, warning above half.
+  "input_drive": [{"ref": "J5", "pins": ["1"], "v_high": 24, "duty": 1.0,
+                   "why": "PLC digital input, 24 V field side"}],
   // voltage_pairs (T2): explicit net-PAIR differential that node voltages
   // cannot express (bridge/AC inputs - two 57 V taps carry 114 V between
   // them). Overrides the derived difference for that pair; a pair declared
@@ -501,6 +511,9 @@ Consumers per key (script -> phase):
                  "max_stub_mm": 0.4, "vendor": "pcbway"}],
   "si": {"nets": {"/ETH_CLK": {"class": "osc_clock", "t_rise_ns": 1.0,
                                "z0_ohm": 50, "z0_tol_pct": 20,
+                               // swing_v: default 3.3; a usb_hs net without
+                               // it is judged at 0.4 V with its fast edge and
+                               // at 3.3 V with full speed's 4 ns, the worse kept
                                "driver_ohm": 20, "swing_v": 3.3,
                                // sim_si, for the simulated crosstalk: which end
                                // drives ("U1" or "U1.3"), the receiver's load,
@@ -572,7 +585,12 @@ Consumers per key (script -> phase):
   // don't say the dielectric or the ESR. A string is the dielectric
   // ("tantalum", "ceramic", "electrolytic", "polymer"); an object gives
   // dielectric and/or esr_ohm (a series resistor's or the datasheet's ESR).
-  "ldo_caps": {"C5": "tantalum", "C7": {"dielectric": "ceramic", "esr_ohm": 0.5}},
+  // Where the window has a floor (LM1117 0.3 ohm), only esr_min_ohm with
+  // esr_source (the capacitor datasheet's minimum ESR and where it is) or a
+  // series resistor shows it; else ldo_esr_floor_unproven (#1589).
+  "ldo_caps": {"C5": {"dielectric": "tantalum", "esr_min_ohm": 0.5,
+                      "esr_source": "T520 datasheet p. 2"},
+               "C7": {"dielectric": "ceramic", "esr_ohm": 0.5}},
 
   // netlist_audit switched_load_droop (#1093): a capacitive load a bridge
   // or switch steps (a PDLC film, a piezo, an LCD segment), in farads. nets
@@ -860,6 +878,14 @@ Consumers per key (script -> phase):
                     "cable": {"kind": "ffc", "type": "A", "length_mm": 100,
                               "pitch_mm": 0.5}},
                    {"ref": "Z1", "mate_standard": "zx-spectrum-edge"}],
+
+  // check_mate_pins (MECH-06, #1590): a single-row unkeyed connector whose
+  // plug can go on one pin over (shift) or turned round (reverse) and so land
+  // a rail on ground or on a driven output warns, mate_shift_hazard /
+  // mate_reverse_hazard. A note here says why that way is safe (a polarized
+  // housing, a series diode) and quiets that way only. ref is required.
+  "plug_notes": [{"ref": "J1", "shift": "polarized KK housing",
+                  "reverse": "series Schottky on +5V"}],
 
   // route_teardrops adds them, dfm_check judges them. required: true |
   // false | null (null: true on a board with a FLEX_* area); a missing
