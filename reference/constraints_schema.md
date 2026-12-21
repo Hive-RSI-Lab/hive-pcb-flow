@@ -188,7 +188,11 @@ Consumers per key (script -> phase):
   "diff_pairs": [{
     "p": "/USB_DP", "n": "/USB_DM", "base": "USB",
     "impedance_ohm": 90,             // differential target
-    "gap_mm": 0.2, "max_skew_mm": 5, "max_uncoupled_mm": 5,
+    // gap_mm is centre to centre, NOT the edge gap: track width + edge gap
+    // (0.3132 + 0.2104 here). Leave it out to use the pair rules_gen solves;
+    // a smaller one draws the pair under its diff_pair_gap rule, and
+    // rules_gen and route_critical name it in `warnings`
+    "gap_mm": 0.5236, "max_skew_mm": 5, "max_uncoupled_mm": 5,
     "term_pair_mm": 2.5,             // cross-ref terminal-match window (T2);
                                      // same-footprint P/N pads always match
     // running skew (#476): flagged where it stays over max_phase_skew_mm

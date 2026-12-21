@@ -1635,6 +1635,33 @@ def test_hv_clearance_reaches_the_dsn(cli, tmp_path):
     assert classes["GND"][1] == pytest.approx(125)
 
 
+def test_edge_gap_in_gap_mm_is_warned(tmp_path):
+    """#1986: a pair's gap_mm is centre to centre. Written as the edge gap,
+    rules_gen's own diff_pair_gap rule fails every track drawn at it, so the
+    warning names the pair, the solved width, the rule's gap and the pitch."""
+    pair = {"p": "/CK_P", "n": "/CK_N", "impedance_ohm": 100}
+
+    def run(**kw):
+        cons, dru = tmp_path / "c.json", tmp_path / "b.kicad_dru"
+        cons.write_text(json.dumps({"diff_pairs": [{**pair, **kw}]}), "utf-8")
+        assert rules_gen.main(["--constraints", str(cons), "--layers", "4",
+                               "--out-dru", str(dru),
+                               "--out", str(tmp_path / "r.json")]) == 0
+        rep = json.loads((tmp_path / "r.json").read_text("utf-8"))
+        return rep, dru.read_text("utf-8")
+
+    rep, dru = run(gap_mm=0.2)
+    w, gap = (rep["diff_pairs"][0][k] for k in ("width_mm", "gap_mm"))
+    assert w > 0.2
+    (msg,) = rep["warnings"]
+    assert "/CK_P//CK_N" in msg and f"{w:.4f} mm tracks" in msg
+    assert f"{gap:.4f} mm edge gap" in msg and f"{w + gap:.4f}" in msg
+    assert re.search(rf"diff_pair_gap \(min {gap:g}", dru)
+    assert run(gap_mm=round(w + gap, 4))[0]["warnings"] == []
+    assert run()[0]["warnings"] == []
+    assert run(gap_mm=0.2, kind="sense")[0]["warnings"] == []
+
+
 # ============================ T6 P5-4: V12 guard - inner disallow for pairs
 
 def test_diff_outer_only_rule_emitted():
