@@ -27,6 +27,8 @@ item description strings ("Pad 1 [GND] of D1 on F.Cu"). We parse them
 best-effort; `pos`, `check`, `severity`, `msg` are always exact.
 
 Subcommands: erc, drc (-> normalized report, exit 1 if any violations);
+drc-probe (raise every custom rule on a scratch copy, run DRC, and warn
+rule_cannot_fire for each rule with no hit - proof a clean DRC means it);
 gerbers, drill, pos, step, render, sch-pdf, netlist (-> export result, exit 2
 on failure; render also fails when kicad-cli has no 3D model loaders, and lists
 unresolved model paths in models_missing, rendering a relinked temp copy when
@@ -47,6 +49,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -582,6 +585,153 @@ def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
     }, pcb)
 
 
+PROBE_MAX_RUNS = 8     # DRC runs drc-probe makes at most on one board
+PROBE_CAP_HINT = 199   # hits of one check that may mean KiCad stopped there
+
+
+def summarize_checks(violations: list[dict]) -> dict:
+    """{check: rows} over the drc section of a normalized report."""
+    out: dict[str, int] = {}
+    for v in violations:
+        if v.get("source") == "drc":
+            out[v["check"]] = out.get(v["check"], 0) + 1
+    return out
+
+
+def probe_hits(probes: list[dict], violations: list[dict],
+               examples: int = 3) -> list[dict]:
+    """Each probed rule with the DRC rows that name it: KiCad writes the
+    deciding rule into the message ("rule 'X' min width ...", "X minimum
+    gap ..."). -> [{rule, constraints, from_mm, to_mm, hits, kinds,
+    examples}] in probe order, one per rule; kinds counts the item kinds
+    of each hit ("Track", "Pad+Track"), so a rule meant for tracks that
+    fires only on pads shows it."""
+    rules: dict[str, dict] = {}
+    for p in probes:
+        r = rules.setdefault(p["rule"], {
+            "rule": p["rule"], "constraints": [], "from_mm": {}, "to_mm": {},
+            "hits": 0, "kinds": {}, "examples": []})
+        r["constraints"].append(p["constraint"])
+        r["from_mm"][p["constraint"]] = p["from_mm"]
+        r["to_mm"][p["constraint"]] = p["to_mm"]
+    pats = {n: re.compile(r"(?<![\w.-])" + re.escape(n) + r"(?![\w.-])")
+            for n in rules}
+    for v in violations:
+        if v.get("source") != "drc":
+            continue
+        for name, pat in pats.items():
+            if not pat.search(v.get("msg") or ""):
+                continue
+            r = rules[name]
+            r["hits"] += 1
+            kind = "+".join(sorted({(i.get("msg") or "?").split(" ", 1)[0]
+                                    for i in v.get("items") or []})) or "?"
+            r["kinds"][kind] = r["kinds"].get(kind, 0) + 1
+            if len(r["examples"]) < examples:
+                r["examples"].append({"msg": v["msg"], "pos": v.get("pos"),
+                                      "check": v.get("check")})
+    return list(rules.values())
+
+
+def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
+                  keep: Path | None = None) -> dict:
+    """Prove each named custom rule can fire (#2003): a rule KiCad never
+    applies passes DRC with zero violations, which proves nothing (a
+    clearance rule on A.Reference never sees a track). Copies the board,
+    its project and its .kicad_dru with every rule's min raised past the
+    real geometry (routelib.dru_raise) to a scratch folder, runs DRC there
+    and counts the hits that name each rule; while a check is near KiCad's
+    report cap, rules that fired go back to their real values and DRC runs
+    again on the rest. A rule with no hit gets a rule_cannot_fire warning: its condition matched nothing it tests on
+    this board, or a later rule overrides it. The board is never touched;
+    keep names a folder to leave the scratch copy and raw report in."""
+    pcb = Path(pcb)
+    dru = pcb.with_suffix(".kicad_dru")
+    base = {"script": "kc", "tool": "drc-probe", "input": str(pcb),
+            "gap_mm": gap_mm, "rules": [], "skipped": []}
+    try:
+        text = dru.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        text = None
+    ignored = dru_ignored_row(pcb) if text is not None else None
+    if ignored:
+        return checklib.stamp({**base, "counts": summarize([ignored]),
+                               "status": "violations",
+                               "violations": [ignored]}, pcb)
+    lib = str(Path(__file__).resolve().parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import routelib  # noqa: PLC0415 - lazy: only a board with a DRU pays
+    raised = routelib.dru_raise(text or "", gap_mm)
+    base["skipped"] = raised["skipped"]
+    if not raised["probes"]:
+        why = (f"no {dru.name} beside the board" if text is None
+               else f"{dru.name} has no rule with a min to raise")
+        return checklib.stamp({**base, "nothing_to_judge": why,
+                               "counts": summarize([]), "status": "pass",
+                               "violations": []}, pcb)
+    rules = {r["rule"]: r for r in probe_hits(raised["probes"], [])}
+    left, runs, data, full = set(rules), [], {}, []
+    with tempfile.TemporaryDirectory(prefix="aiee_probe_") as td:
+        work = Path(keep) if keep else Path(td)
+        work.mkdir(parents=True, exist_ok=True)
+        for ext in (".kicad_pcb", ".kicad_pro", ".kicad_prl"):
+            src = pcb.with_suffix(ext)
+            if src.exists():
+                shutil.copy2(src, work / src.name)
+        # KiCad stops reporting a check after about 200 hits (track_width,
+        # via_diameter ... at 199 each on 10.0.6), so rules sharing a check
+        # can fill it and hide one that fires. Each rule that fired goes
+        # back to its real value and DRC runs again on the rest, until a
+        # run fires nothing new or no check is near the cap.
+        while left and len(runs) < PROBE_MAX_RUNS:
+            step = routelib.dru_raise(text, gap_mm, only=left)
+            (work / dru.name).write_text(step["text"], encoding="utf-8")
+            data = _run_json_report(cli, ["pcb", "drc"], work / pcb.name)
+            if keep:
+                n = len(runs) + 1
+                (work / f"drc-run{n}.json").write_text(
+                    json.dumps(data, indent=2), encoding="utf-8")
+                shutil.copy2(work / dru.name, work / f"run{n}.kicad_dru")
+            found = parse_drc_data(data)
+            got = [r for r in probe_hits(step["probes"], found) if r["hits"]]
+            for r in got:
+                rules[r["rule"]].update(hits=r["hits"], kinds=r["kinds"],
+                                        examples=r["examples"],
+                                        run=len(runs) + 1)
+            per = summarize_checks(found)
+            full = sorted(c for c, k in per.items() if k >= PROBE_CAP_HINT)
+            runs.append({"raised": len(left), "fired": len(got),
+                         "checks_at_cap": full})
+            left -= {r["rule"] for r in got}
+            if not got or not full:
+                break
+    rows = []
+    for r in rules.values():
+        if r["hits"]:
+            continue
+        raised_to = ", ".join(f"{c} min {r['to_mm'][c]} mm"
+                              for c in r["constraints"])
+        why = ("its condition matches nothing it tests here, or a later "
+               "rule overrides it, so a clean DRC says nothing about it")
+        if full and r["rule"] in left and len(runs) >= PROBE_MAX_RUNS:
+            why = (f"not proven: KiCad's report limit was still full ("
+                   f"{', '.join(full)}) after {len(runs)} runs")
+        rows.append({
+            "check": "rule_cannot_fire", "severity": "warning", "pos": None,
+            "layer": None, "net": None, "refs": [],
+            "msg": (f'{dru.name}: rule "{r["rule"]}" gave no DRC hit with '
+                    f"{raised_to} on a scratch copy: {why}"),
+            "source": "drc", "items": []})
+    return checklib.stamp({
+        **base, "kicad_version": data.get("kicad_version"),
+        "rules": list(rules.values()), "runs": runs,
+        "fired": sum(1 for r in rules.values() if r["hits"]),
+        "counts": summarize(rows),
+        "status": "pass" if not rows else "violations",
+        "violations": rows}, pcb)
+
+
 # ---------------------------------------------------------------- exports
 
 def _export_result(tool: str, input_file: Path, cp: subprocess.CompletedProcess,
@@ -973,6 +1123,16 @@ def main(argv: list[str] | None = None) -> int:
                        help="persist refilled zones (mutates the board; "
                             "requires --refill)")
 
+    p_prb = sub.add_parser(
+        "drc-probe", help="prove each custom DRC rule can fire: raise it "
+        "on a scratch copy, run DRC, flag rules with no hit")
+    add_common(p_prb)
+    p_prb.add_argument("--gap-mm", type=float, default=1.0,
+                       help="raise each gap rule's min by this much "
+                            "(default 1.0); size rules go up 10 mm")
+    p_prb.add_argument("--keep", help="leave the scratch copy and raw "
+                                      "DRC report in this folder")
+
     p_ger = sub.add_parser("gerbers", help="export gerbers to a directory")
     p_ger.add_argument("input")
     p_ger.add_argument("--out", required=True, help="output directory")
@@ -1034,6 +1194,11 @@ def main(argv: list[str] | None = None) -> int:
             r = run_drc(cli, inp, parity=args.parity,
                         all_track_errors=args.all_track_errors,
                         refill=args.refill, save_board=args.save_board)
+            _emit(r, args.out)
+            return _report_exit(r)
+        if args.cmd == "drc-probe":
+            r = run_drc_probe(cli, inp, gap_mm=args.gap_mm,
+                              keep=Path(args.keep) if args.keep else None)
             _emit(r, args.out)
             return _report_exit(r)
         if args.cmd == "gerbers":

@@ -83,6 +83,15 @@ input); the load checks keep the stated input's dI.
                           (operating_point vin_max_v, else the stated input)
                           is under the IC's minimum: it folds back fsw or
                           skips pulses.
+  converter_snubber_overpower
+                          error: an R in series with a C from the switch
+                          node to ground or the input (DNP parts included)
+                          burns P = C * V^2 * fsw, V the node's swing (a
+                          buck's highest input, a boost's output), over the
+                          R's rating (a Power property, a wattage in its
+                          Value, else its chip size's thick-film default)
+                          derated to constraints ambient_c (else 25 C, said
+                          so; full to 70 C, nothing at 155 C) (#1584).
 The ripple ratio, dI against the datasheet's band of the IC's rated current
 (or SLVA477C's 20 to 40 % of the load, eq. 6, with no row), goes in each
 converter's record (ripple_ratio, ripple_in_band) and is not a finding: it is
@@ -203,6 +212,55 @@ def _inductor_nodes(bg: geom.BoardGeom):
         if len(nodes) != 1 or len(nets) != 2:
             continue
         yield ind, nodes[0], next(n for n in nets if n != nodes[0])
+
+
+def _two_pin(bg: geom.BoardGeom, ref: str) -> list[str] | None:
+    """A part's two distinct nets, or None."""
+    nets = sorted({p.net for p in bg.pads_of(ref=ref) if p.net})
+    return nets if len(nets) == 2 else None
+
+
+def _r_rating(bg: geom.BoardGeom, ref: str) -> tuple[float | None, str]:
+    """A resistor's power rating at 70 C: a Power property or a wattage in
+    its Value, else its package's thick-film default (engcalc)."""
+    fp = bg.footprints[ref]
+    for k, v in sorted((fp.get("props") or {}).items()):
+        if re.match(r"power", k, re.I) and engcalc.parse_watts(v):
+            return engcalc.parse_watts(v), f"its {k} property"
+    w = engcalc.parse_watts(fp.get("value"))
+    if w:
+        return w, "its Value"
+    w = engcalc.resistor_rating_w(fp.get("lib"))
+    return (w, f"{engcalc.package_code(fp.get('lib'))} package default") \
+        if w else (None, "unknown")
+
+
+def snubbers(bg: geom.BoardGeom, node: str, ends: set[str]):
+    """(R, C, middle net, end net) for each R in series with a C from the
+    switch node to one of `ends` (ground, the input), in either order, DNP
+    parts included: the middle net carries nothing else (#1584 item 1)."""
+    out = []
+    for first in sorted(r for r in bg.footprints if re.fullmatch(r"[RC]\d+", r)):
+        nets = _two_pin(bg, first)
+        if not nets or node not in nets:
+            continue
+        mid = next(n for n in nets if n != node)
+        if mid in ends or cr.is_ground(mid):
+            continue
+        on_mid = {p.ref for p in bg.pads_of(net=mid)} - {first}
+        if len(on_mid) != 1:
+            continue
+        second, = on_mid
+        if second[0] == first[0] or not re.fullmatch(r"[RC]\d+", second):
+            continue
+        nets2 = _two_pin(bg, second)
+        if not nets2 or mid not in nets2:
+            continue
+        end = next(n for n in nets2 if n != mid)
+        if end in ends or cr.is_ground(end):
+            r, c = (first, second) if first[0] == "R" else (second, first)
+            out.append((r, c, mid, end))
+    return out
 
 
 def _fb_names(part: dict) -> dict:
@@ -803,7 +861,85 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
                 v["severity"] == "error" for v in kept) else "checked"
         if missing:
             not_judged.extend(f"{where}: {m}" for m in missing)
+        _judge_snubbers(bg, cons, rd, node, ind, op, where, said, weak,
+                        fsw_row if fsw_row and fsw_row["match"]
+                        in fsw_unverified else None, rec, viols, not_judged)
     return viols, records, not_judged
+
+
+def _judge_snubbers(bg, cons, rd, node, ind, op, where, said, weak,
+                    fsw_unverified, rec, viols, not_judged):
+    """converter_snubber_overpower: an RC snubber's R charges and discharges
+    C across the node's whole swing every cycle, so it dissipates
+    P = C * V^2 * fsw whatever the load (#1584 item 1). V is the swing: a
+    buck's highest input (operating_point vin_max_v, else the stated input),
+    a boost's output. Error when P is over the R's rating derated to the
+    ambient (constraints ambient_c, else 25 C, said so)."""
+    found = snubbers(bg, node, {rd["vin_net"]})
+    if not found:
+        return
+    fsw = rd["fsw_hz"]
+    if rd["topology"] == "buck":
+        vmax = _num(op, "vin_max_v")
+        v = vmax if vmax is not None and vmax > rd["vin_v"] else rd["vin_v"]
+        vsay = f"{v:g} V in" + ("" if vmax is not None else
+                                " (the stated input: no vin_max_v)")
+    else:
+        v = rd["vout_v"]
+        vsay = f"{v:g} V out (a boost's node swings to its output)"
+    amb = (cons or {}).get("ambient_c")
+    t_amb = float(amb) if isinstance(amb, (int, float)) else None
+    derate = engcalc.resistor_derate(t_amb)
+    asay = (f"derated to {t_amb:g} C ambient (x{derate:.2f})"
+            if t_amb is not None else "at 25 C: constraints state no ambient_c")
+    rows = []
+    for r, c, mid, end in found:
+        farads = engcalc.part_value(bg.footprints[c].get("value"), "C")
+        rating, rsrc = _r_rating(bg, r)
+        dnp = [x for x in (r, c) if "dnp" in bg.footprints[x].get("attrs", ())]
+        row = {"r": r, "c": c, "to": end, "dnp": dnp}
+        rows.append(row)
+        if farads is None:
+            not_judged.append(f"{where}: snubber {r}+{c} to {end}: {c}'s "
+                              f"value can't be read, so its R's power isn't "
+                              f"judged")
+            continue
+        watts = farads * v * v * fsw
+        row.update(c_f=farads, swing_v=v, p_w=checklib.rnd(watts, 4))
+        if rating is None:
+            not_judged.append(f"{where}: snubber {r}+{c} to {end} burns "
+                              f"{watts:.3g} W in {r}, whose power rating "
+                              f"can't be read (no Power property, wattage in "
+                              f"its Value or chip size in its footprint)")
+            continue
+        allowed = rating * derate
+        row.update(rating_w=rating, rating_source=rsrc,
+                   allowed_w=checklib.rnd(allowed, 4))
+        if watts <= allowed:
+            continue
+        sev = "error"
+        msg = (f"{where}: snubber {r} in series with {c} "
+               f"({farads * 1e12:.4g} pF) from {node} to {end} burns "
+               f"C*V^2*fsw = {watts:.3g} W in {r} at {vsay}, over its "
+               f"{allowed:.3g} W ({rating:g} W from {rsrc}, {asay})"
+               + (f"; {' and '.join(dnp)} marked DNP: fitting it would "
+                  f"overheat {r}" if dnp else ""))
+        if weak:
+            sev = "warning"
+            msg += (f" (a warning, not an error: it rests on "
+                    f"{' and '.join(weak)} read from the net name only)")
+        msg += said
+        if fsw_unverified:
+            not_judged.append(f"{msg} [unverified: "
+                              f"{fsw_unverified.get('mpn') or fsw_unverified['match']}]")
+            continue
+        viols.append(checklib.violation(
+            SCRIPT, sev, None, None, node, [r, c, ind], msg, SOURCE,
+            kind="converter_snubber_overpower", p_w=checklib.rnd(watts, 4),
+            allowed_w=checklib.rnd(allowed, 4), swing_v=v, fsw_hz=fsw))
+        if rec.get("status") == "checked" and sev == "error":
+            rec["status"] = "fail"
+    rec["snubbers"] = rows
 
 
 def run(argv=None):
