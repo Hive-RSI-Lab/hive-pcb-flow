@@ -430,7 +430,7 @@ def footprint_link_rows(sch: Path, *, stock: Path | None = None) -> list[dict]:
     """An ERC error row per placed symbol whose Footprint field resolves to no
     footprint: the field names no library, its library is neither in the
     project's fp-lib-table nor a stock KiCad library, or the library has no
-    such footprint (#1607). Projects pcb-flow writes set KiCad's own
+    such footprint (#1607). Projects this flow writes set KiCad's own
     footprint_link_issues to ignore, so kicad-cli says nothing and the board
     can carry a symbol that no footprint will follow. Symbols with no
     footprint, power symbols (#refs) and on_board-no symbols are left out.
