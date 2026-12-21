@@ -554,6 +554,17 @@ def _emit(payload: dict, args) -> int:
     return partslib.emit(_brief(payload) if args.brief else payload, args.out)
 
 
+def _out_error(out: str | None) -> str | None:
+    """Why --out cannot be written; asked before any search is made."""
+    if not out:
+        return None
+    if Path(out).is_dir():
+        return f"--out is a folder, want a file: {out}"
+    if not Path(out).resolve().parent.is_dir():
+        return f"--out folder does not exist: {Path(out).parent}"
+    return None
+
+
 def _run(args, strict: bool = False) -> dict:
     try:
         return search(args, strict)
@@ -611,12 +622,6 @@ def _batch_args(text: str, shared: argparse.Namespace) -> list[tuple[str, argpar
 
 def _batch(args) -> dict:
     try:
-        if args.out and not Path(args.out).resolve().parent.is_dir():
-            args.out, folder = None, Path(args.out).parent
-            raise partslib.PartsError(f"--out folder does not exist: {folder}")
-        if args.out and Path(args.out).is_dir():
-            args.out, folder = None, args.out
-            raise partslib.PartsError(f"--out is a folder, want a file: {folder}")
         text = (sys.stdin.read() if args.batch == "-"
                 else Path(args.batch).read_text(encoding="utf-8-sig"))
         jobs = _batch_args(text, args)
@@ -691,6 +696,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="print the known kinds and exit")
     ap.add_argument("--out", help="write JSON here instead of stdout")
     args = ap.parse_args(argv)
+    if error := _out_error(args.out):
+        return partslib.emit({"script": "parts_search", "status": "error",
+                              "error": error}, None)
     if args.list_kinds:
         try:
             kinds = load_kinds()
