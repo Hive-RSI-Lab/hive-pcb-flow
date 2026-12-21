@@ -1705,6 +1705,47 @@ def test_a_note_in_a_symbol_does_not_draw_its_name_onto_it(monkeypatch):
     assert settle(_Flange(geo)) != far
 
 
+def test_a_field_is_centred_by_its_drawn_width():
+    """A left-set field is written centred, so its centre is the drawn width
+    on from the spot: a long value guessed 1.1 mm a letter started left of its
+    spot, on its own part's body (pcb-0005-a's RT401)."""
+    v = "10k B3950 +-1% NTC 0603"
+    form = sl._property_form("Value", v, (100.0, 50.0), "left", False, 90.0)
+    x = float(re.search(r"\(at (\S+) ", form).group(1))
+    drawn = sl.text_box(v, (100.0, 50.0), "left")
+    assert abs((x - sl.ink_w(v) / 2) - drawn[0]) < 1e-3
+    assert 100.0 + sl.text_w(v) / 2 - sl.ink_w(v) / 2 < drawn[0] - 1.0    # the old way
+    form = sl._property_form("Value", v, (100.0, 50.0), "right", False, 0.0)
+    x = float(re.search(r"\(at (\S+) ", form).group(1))
+    assert abs((x + sl.ink_w(v) / 2) - sl.text_box(v, (100.0, 50.0), "right")[2]) < 1e-3
+
+
+def test_a_hanging_parts_pitch_leaves_its_drawn_text():
+    """The next hanging part sits past this one's text as drawn: by the 1.1 mm
+    a letter guess pcb-0007-a's R201 hung 25.4 mm from R202 and its value,
+    2.1 mm wider drawn than guessed, ran onto R202's body."""
+    from types import SimpleNamespace
+    v = "100R 2010 1% 750mW"
+    pitch = sl._shunt_pitch(SimpleNamespace(ref="R201", value=v))
+    assert pitch - sl.SHUNT_TEXT >= sl.ink_w(v)
+    assert sl.snap_up(sl.text_w(v) + sl.SHUNT_TEXT) < pitch    # the old pitch was short
+
+
+def test_an_upright_parts_text_may_end_off_the_grid_clear_of_a_wire():
+    """pcb-0007-a's R201: its value, right-set at 2.54 left of the part, ended
+    on the grid line of the wire running down beside it; the spot half a step
+    further out clears that wire."""
+    r1 = _Flange(_flange_geo())
+    b = r1.body_box(notes=sl.NOTES_IN_FIELD_BOX)
+    cx = (b[0] + b[2]) / 2
+    wx = sl.snap(cx - 2.54)
+    wire = sl.Boxes()
+    wire.add((wx - 0.05, b[1] - 10, wx + 0.05, b[3] + 10))
+    spots = [p["Value"] for p in sl._part_field_places(r1) if p["Value"][2] == "right"]
+    assert any(wire.hits(sl.text_box(r1.value, s[:2], s[2])) for s in spots)
+    assert any(not wire.hits(sl.text_box(r1.value, s[:2], s[2])) for s in spots)
+
+
 def test_a_multi_unit_symbol_keeps_each_units_notes():
     import sexpdata
     lib = sl.sr.parse_lib_symbols(sexpdata.loads("""(kicad_sch (lib_symbols
@@ -2423,3 +2464,62 @@ def test_a_named_net_that_would_cross_is_left_to_its_labels_in_the_site_copy(mon
         missed = sl._route_net(dr, sl.Net(1), (-2, -2, 12, 12), 1000, 4, keep_cross=keep)
         assert bool(dr.wires.get(1)) is wired
         assert len(missed) == (0 if wired else 1)
+
+
+def test_a_dual_transistor_with_its_pins_on_top_and_bottom_is_turned_to_face_sideways():
+    # pd-trigger's Q1: every pin up or down, so no strip could leave it
+    from types import SimpleNamespace as NS
+    sig, gnd = NS(rail=False), NS(rail=True)
+    ups = {"1": (0, 1), "2": (0, 1), "3": (0, 1), "4": (0, -1), "5": (0, -1), "6": (0, -1)}
+    nets = {"1": gnd, "4": gnd}
+
+    def part(ref):
+        def pin_out(p, at):
+            d = ups[p.num]
+            return (d[1], d[0]) if at[2] % 180 else d
+        return NS(ref=ref, at=(0.0, 0.0, 0.0), key=lambda: ref, pin_out=pin_out,
+                  visible_pins=lambda: [NS(num=n) for n in ups])
+    sheet = NS(pin_net={(r, n): nets.get(n, sig) for r in ("Q1", "U1") for n in ups})
+    assert sl._side_turn(sheet, part("Q1")) == 90.0
+    assert sl._side_turn(sheet, part("U1")) == 0.0   # only a transistor is turned
+
+
+@pytest.mark.parametrize("spread, follows", [(True, False), (False, True)])
+def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, follows):
+    # pd-trigger's VIND: its eight parts each lead somewhere else, and a strip
+    # that reached it once ran on through all of them into Q1's block. A tank's
+    # bank of parallel caps is as wide but leads only two ways: it is followed.
+    from types import SimpleNamespace as NS
+
+    def net(i):
+        return NS(id=i, rail=False, ground=False, pins=[])
+    nets = {k: net(k) for k in ["A", "W", "F", "S", "B", "G1", "G2", "G3", "G4"]}
+    a, wide, far = nets["A"], nets["W"], nets["F"]
+    links = {"R1": (a, wide), "R2": (wide, far), "R3": (a, nets["S"]),
+             "R4": (nets["S"], nets["B"])}
+    for k in range(1, sl.STRIP_FAN - 1):
+        links[f"R{4 + k}"] = (wide, nets[f"G{k}"] if spread else far)
+    parts = {r: NS(ref=r, key=lambda r=r: r) for r in links}
+    for ref, (x, y) in links.items():
+        x.pins.append((parts[ref], x))
+        y.pins.append((parts[ref], y))
+
+    def other(sheet, s, p):
+        x, y = links[s.ref]
+        return None, (y if p is x else x)
+    monkeypatch.setattr(sl, "passive_like", lambda s: True)
+    monkeypatch.setattr(sl, "_passives_on",
+                        lambda n, used: [(s, p) for s, p in n.pins if s.ref not in used])
+    monkeypatch.setattr(sl, "_other", other)
+    monkeypatch.setattr(sl, "Strip", lambda: NS(items=[], up=0.0, down=0.0, cut=None))
+    assert sl._fan_out(None, wide) == (sl.STRIP_FAN if spread else 2)
+    strips = sl._build_strips(None, a, set())
+    reached = {s.ref for st in strips for _, s, _, _ in st.items}
+    assert ("R2" in reached) is follows
+    assert {"R1", "R3", "R4"} <= reached
+    # R3 shares A with R1: a branch of its own even when R1's line stops
+    # (network-switch once ran C415's line on into the next part on its net)
+    lines = [{s.ref for _, s, _, _ in st.items} for st in strips]
+    assert not any({"R1", "R3"} <= line for line in lines)
+    # a strip that stops at the wide net keeps it to name past its end
+    assert any(st.cut is wide for st in strips) is not follows

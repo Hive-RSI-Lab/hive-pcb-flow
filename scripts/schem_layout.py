@@ -69,6 +69,7 @@ G = 1.27                 # the schematic grid, mm
 STUB = 2.54              # pin stub
 PART_GAP = 5.08          # between neighbours on a strip
 ROW_GAP = 2.54           # between strips
+STRIP_FAN = 6            # a strip ends at a net whose parts lead this many ways
 BLOCK_GAP = 15.24        # between blocks
 PAIR_GAP = 12.7          # between the halves of a transistor pair, plus the names that face
 LABEL_ARROW = 3.81       # a global label's arrow and the stub before it, past its text
@@ -97,7 +98,8 @@ REAL_HIT = 1.0           # what text costs for lying on a thing, not just near i
 INK_CLEAR = 0.21         # mm two names' boxes keep apart for their ink to: 0.075 over
                          # a name's box each side, 0.135 for one with an underscore
 NOTES_IN_FIELD_BOX = False  # a note written in a symbol is text to clear, not part body
-SHUNT_TEXT = 5.17        # a shunt's text offset, the next body's half width, a margin
+OFF_GRID = 0.635         # half a grid step: wires run on the grid, text ending on it touches them
+SHUNT_TEXT = 4.87        # a shunt's text offset 2.54, the next body's half width 2.03, TEXT_PAD
 
 _GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
 _RAIL = re.compile(r"^(\+|-)?\d+V\d*|^\+|^V(CC|DD|BUS|IN|BAT|SYS|REF|OUT|S)\b"
@@ -834,9 +836,12 @@ def _rewrite_property(t: str, field: str, value, at, just, hide: bool,
 def _property_form(field, value, at, just, hide, sym_angle: float = 0.0) -> str:
     """KiCad turns a field with its symbol, and its justification with it, so
     a field on a turned symbol takes 90 degrees to read level, and every field
-    is written centred on the box the plan wants: then the turn can't move it."""
+    is written centred on the box the plan wants: then the turn can't move it.
+    Centred by its drawn width, as text_box planned it: by text_w's 1.1 mm a
+    letter pcb-0005-a's "10k B3950 +-1% NTC 0603", 2.3 mm wider drawn than
+    guessed, started 1.2 mm left of its spot, on RT401's body."""
     x, y = at
-    w = text_w(value)
+    w = ink_w(value) - INK_PEN    # text_box's anchor is half a pen inside the ink
     if just == "left":
         x += w / 2
     elif just == "right":
@@ -1005,6 +1010,20 @@ class Strip:
         self.items: list = []   # ("series"|"up"|"down", sym, inner pin, next net)
         self.up = 3.81
         self.down = 3.81
+        self.cut = None         # the many-way net the strip stops at, named past its end
+
+
+def _fan_out(sheet: Sheet, net: Net) -> int:
+    """How many different ways a net's parts lead: each two-pin part to the
+    net (or rail) at its other end, each bigger part to itself."""
+    ways = set()
+    for s, p in net.pins:
+        if passive_like(s):
+            _, other = _other(sheet, s, p)
+            ways.add("rail" if other is None or other.rail else other.id)
+        else:
+            ways.add(("part", s.key()))
+    return len(ways)
 
 
 def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
@@ -1014,7 +1033,7 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
     cur = net
     seen = {net.id}
     while cur is not None:
-        nxt = None
+        nxt, onward = None, False
         for s, p in _passives_on(cur, used):
             o, other = _other(sheet, s, p)
             if other is None or other.rail:
@@ -1029,17 +1048,27 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
         for s, p in _passives_on(cur, used):
             o, other = _other(sheet, s, p)
             used.add(s.key())
-            if other is not None and other.id not in seen and nxt is None:
+            if other is not None and other.id not in seen and not onward:
+                onward = True
                 seen.add(other.id)
                 strip.items.append(("series", s, p, other))
-                nxt = other
+                # a net whose parts lead many ways is a supply in all but name:
+                # the strip stops at it and it is labelled there (pd-trigger's
+                # VIND once pulled its whole fan into Q1's block). A bank of
+                # parts in parallel leads only two ways and is still followed.
+                # (the line still ends here when it stops: the next part on
+                # this net is a branch of its own, not a link past the stop)
+                nxt = other if _fan_out(sheet, other) < STRIP_FAN else None
+                if nxt is None:
+                    strip.cut = other
             else:
                 # a second branch off this net gets its own line below
                 b = Strip()
                 b.items.append(("series", s, p, other))
                 if other is not None and other.id not in seen:
                     seen.add(other.id)
-                    extra.extend(_build_strips(sheet, other, used))
+                    if _fan_out(sheet, other) < STRIP_FAN:
+                        extra.extend(_build_strips(sheet, other, used))
                 extra.append(b)
         cur = nxt
     return [strip] + extra
@@ -1059,6 +1088,7 @@ def _lay_strip(block: Block, strip: Strip, x0: float, y: float, side: int,
             block.place(s, at)
             x = round(x + side * sp, 4)
             block.grow((min(x0, x), y - 3.81, max(x0, x), y + 3.81))
+            end = x
             x = round(x + side * (PART_GAP + pad), 4)
         else:
             want = (0, 1) if kind == "up" else (0, -1)  # the signal pin's way out
@@ -1073,12 +1103,22 @@ def _lay_strip(block: Block, strip: Strip, x0: float, y: float, side: int,
                 block.grow((ep[0] - 2.54, min(ep[1], ep[1] + reach), ep[0] + 2.54,
                             max(ep[1], ep[1] + reach)))
             x = round(x + side * _shunt_pitch(s), 4)
+    if strip.cut is not None and strip.items and strip.items[-1][0] == "series":
+        # the net the strip stops at is named past its last part: keep that
+        # room in the block, or the next block packs against the pin
+        # (pcb-0005-a's HYS_LED name once ran into R409's line)
+        far = round(end + side * (len(strip.cut.name()) * TEXT_W + 2 * STUB), 4)
+        block.grow((min(end, far), y - 3.81, max(end, far), y + 3.81))
+        x = far if side * (far - x) > 0 else x
     return x
 
 
 def _shunt_pitch(s: Sym) -> float:
-    """From a hanging part to the next one, with this one's text between."""
-    return max(snap_up(max(text_w(s.ref), text_w(s.value)) + SHUNT_TEXT), 7.62)
+    """From a hanging part to the next one, with this one's text between, by
+    the text's drawn width: by text_w's guess pcb-0007-a's R201, its value
+    "100R 2010 1% 750mW" 22.2 mm drawn against 20.1 guessed, hung 25.4 mm
+    from R202 and its value ran 0.6 mm onto R202's body."""
+    return max(snap_up(max(ink_w(s.ref), ink_w(s.value)) + SHUNT_TEXT), 7.62)
 
 
 def _local_pin(s: Sym, pin: Pin, at) -> tuple:
@@ -1156,10 +1196,35 @@ def _feedback(sheet: Sheet, part: Sym) -> set:
     return found
 
 
+def _side_turn(sheet: Sheet, part: Sym) -> float:
+    """The angle to draw a transistor q_pins can't stand upright (a dual
+    part) at: as it is, unless more of its signal pins face up and down than
+    sideways, then a quarter turn. Other parts stay as they are: a zener
+    drawn on its side once took a supply's whole fan of parts off it. Strips leave only from a part's sides, so a dual
+    transistor drawn with every pin on its top and bottom (pd-trigger's Q1)
+    got none: each of its partners was drawn alone and every tie between
+    them was a pair of labels."""
+    ang0 = part.at[2]
+    if not part.ref.upper().startswith("Q"):
+        return ang0
+
+    def sideways(ang):
+        n = 0
+        for p in part.visible_pins():
+            net = sheet.pin_net.get((part.key(), p.num))
+            if net is not None and not net.rail and part.pin_out(p, (0.0, 0.0, ang))[0]:
+                n += 1
+        return n
+
+    turned = (ang0 + 90.0) % 360.0
+    return turned if sideways(turned) > 2 * sideways(ang0) else ang0
+
+
 def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
     """A multi-pin part with its strips and banks."""
     block = Block(part.ref)
-    ang, part.mirror = _upright(part) if q_pins(part) else (part.at[2], part.mirror)
+    ang, part.mirror = _upright(part) if q_pins(part) else (_side_turn(sheet, part),
+                                                            part.mirror)
     at = (0.0, 0.0, ang)
     block.place(part, at)
     box0 = part.body_box(at)
@@ -2672,8 +2737,14 @@ def _part_field_places(s: Sym) -> list[dict]:
     if passive_like(s):
         if s.pin_out(s.visible_pins()[0])[0] == 0:
             rx, lx = snap(cx + 2.54), snap(cx - 2.54)
+            # half a step further out the text ends off the grid, clear of a
+            # wire on it: pcb-0007-a's R201, its value ending on the line of
+            # the wire beside it, had only spots that touched the wire or ran
+            # onto the connector
+            sides = ((rx, "left"), (lx, "right"),
+                     (round(rx + OFF_GRID, 4), "left"), (round(lx - OFF_GRID, 4), "right"))
             for dy in (0.0, -2.54, 2.54, -5.08, 5.08):
-                for x, j in ((rx, "left"), (lx, "right")):
+                for x, j in sides:
                     out.append({"Reference": (x, round(cy - 1.27 + dy, 4), j),
                                 "Value": (x, round(cy + 1.27 + dy, 4), j)})
         else:
