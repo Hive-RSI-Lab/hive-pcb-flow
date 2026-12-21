@@ -51,7 +51,11 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     "Crosstalk in Microstrip", sigcon.com). The larger, times the aggressor's
     swing, is held against the victim's budget: VICTIM_BUDGET of the swing
     for a digital victim (Bogatin's 5% of a noise budget), tighter for one
-    the constraints or its name mark analog.
+    the constraints or its name mark analog. A class with `states` (usb_hs)
+    never drives its fastest edge at its largest swing, so each state's own
+    swing and edge is worked out and the worse kept (#1989); the budget stays
+    that share of the largest swing, or of the state's own when the victim
+    has states too (both ports taken in the same one).
  7. TIMING (si_skew). Nets of one source-synchronous group (RMII TX, RMII
     RX with REF_CLK, I2S) are held to SKEW_UI of their unit interval in
     flight-time spread.
@@ -130,7 +134,11 @@ XTALK_SIM_FLOOR = 0.25         # ... that reach this fraction of their budget
 # drive ~2 ns, USB FS's 4 ns minimum - USB 2.0 7.1.1.1, 100BASE-TX's 3 ns -
 # ANSI X3.263 TP-PMD 9.1.6); clock: the net is edge-sensitive; zdiff: the
 # pair's standard differential impedance; ui_ns: the unit interval a group's
-# skew is held against.
+# skew is held against. states: (swing V, edge ns) pairs of a class whose
+# fastest edge isn't made at SWING_V, edge None for the net's own t_rise_ns. A
+# class with a fast edge and a low swing needs them, or its crosstalk is worked
+# out at 3.3 V (#1989). USB 2.0 high speed: 400 mV a line, 500 ps at the
+# fastest; the same pair falls back to full speed: 3.3 V, 4 ns.
 CLASSES = {
     "crystal": {"t_rise_ns": 2.0, "aggressor": False, "victim": "analog"},
     "osc_clock": {"t_rise_ns": 1.0, "clock": True, "aggressor": True},
@@ -139,7 +147,8 @@ CLASSES = {
     "i2s": {"t_rise_ns": 2.0, "aggressor": True},
     "spi": {"t_rise_ns": 2.0, "aggressor": True},
     "usb_fs": {"t_rise_ns": 4.0, "aggressor": True, "zdiff": 90.0},
-    "usb_hs": {"t_rise_ns": 0.5, "aggressor": True, "zdiff": 90.0},
+    "usb_hs": {"t_rise_ns": 0.5, "aggressor": True, "zdiff": 90.0,
+               "states": ((0.4, None), (3.3, 4.0))},
     "eth_mdi": {"t_rise_ns": 3.0, "aggressor": True, "zdiff": 100.0},
 }
 
@@ -442,6 +451,23 @@ def oscillator_parts(bg, net, power_nets) -> tuple[list, list]:
     return osc, xtal
 
 
+def drive_states(spec) -> list[tuple[float, float]]:
+    """(swing V, edge ns) of each state the net drives. A swing_v in the
+    constraints is the one swing there is; a class with no states has one."""
+    edge = spec.get("t_rise_ns", 2.0)
+    if spec.get("swing_v") is not None or not spec.get("states"):
+        return [(float(spec.get("swing_v", SWING_V)), edge)]
+    return [(float(v), edge if t is None else t) for v, t in spec["states"]]
+
+
+def budget_swing(spec_a, spec_v, swing) -> float:
+    """The swing a victim's budget is a share of, for an aggressor driving
+    `swing`: its own, or its largest state's when only it has states."""
+    if len(drive_states(spec_a)) == 1 or len(drive_states(spec_v)) > 1:
+        return swing
+    return max(swing, *(v for v, _ in drive_states(spec_a)))
+
+
 def resolve(bg, cons, power_nets=frozenset()) -> dict:
     """net -> spec (class defaults, then the constraints' own entry). A
     clock's class follows its driver: an oscillator's edge is ~1 ns, an
@@ -674,14 +700,27 @@ def run(argv=None):
 
         # 6. crosstalk from this net
         if spec.get("aggressor", True):
-            swing = float(spec.get("swing_v", SWING_V))
-            xt = crosstalk(bg, lm, net, t_r_ps,
-                           lambda v: victim_class(v, si, power_nets, specs) != "ignore", index)
+            by_victim: dict = {}
+            for swing, edge in drive_states(spec):
+                xt = crosstalk(bg, lm, net, float(edge) * 1000.0,
+                               lambda v: victim_class(v, si, power_nets, specs) != "ignore", index)
+                for vnet, x in xt.items():
+                    vcls = victim_class(vnet, si, power_nets, specs)
+                    # shares of this state's swing, the budget too
+                    share = VICTIM_BUDGET.get(vcls, VICTIM_BUDGET["digital"])
+                    ref = budget_swing(spec, specs.get(vnet) or {}, swing)
+                    by_victim.setdefault(vnet, []).append(
+                        {**x, "swing": swing, "t_rise_ns": edge, "victim_class": vcls,
+                         "noise": max(x["next"], x["fext"]),
+                         "budget": share if ref == swing else share * ref / swing})
+            for states in by_victim.values():
+                states.sort(key=lambda x: -x["noise"] / x["budget"])
             worst = []
-            for vnet, x in sorted(xt.items(), key=lambda kv: -max(kv[1]["next"], kv[1]["fext"])):
-                noise = max(x["next"], x["fext"])
-                vcls = victim_class(vnet, si, power_nets, specs)
-                budget = VICTIM_BUDGET.get(vcls, VICTIM_BUDGET["digital"])
+            for vnet, states in sorted(by_victim.items(), key=lambda kv: -kv[1][0]["noise"]
+                                       * kv[1][0]["swing"]):
+                x = states[0]
+                swing, noise, budget = x["swing"], x["noise"], x["budget"]
+                vcls = x["victim_class"]
                 rec = {"victim": vnet, "victim_class": vcls,
                        "next_pct": checklib.rnd(100 * x["next"], 2),
                        "fext_pct": checklib.rnd(100 * x["fext"], 2),
@@ -690,19 +729,18 @@ def run(argv=None):
                        "min_gap_mm": checklib.rnd(x["min_gap_mm"], 3)}
                 if len(worst) < 5:
                     worst.append(rec)
-                estimates.append({"aggressor": net, "victim": vnet, "budget": budget,
-                                  "noise": noise, "swing": swing, "next": x["next"],
-                                  "fext": x["fext"], "pos": x["pos"], "layer": x["layer"]})
+                estimates.append({"aggressor": net, "victim": vnet, "states": states, **x})
                 if noise > budget:
+                    in_mv = f" ({1000 * swing * budget:.0f} mV)" if len(states) > 1 else ""
                     violations.append(violation(
                         SCRIPT, "warning", x["pos"], x["layer"], vnet, [],
-                        f"{net} ({spec['class']}, t_r {spec['t_rise_ns']} ns) couples "
+                        f"{net} ({spec['class']}, t_r {x['t_rise_ns']} ns) couples "
                         f"{100 * noise:.1f}% of its {swing:g} V swing "
                         f"(~{1000 * swing * noise:.0f} mV; NEXT {100 * x['next']:.1f}%, "
                         f"FEXT {100 * x['fext']:.1f}%) into {vcls} {vnet} over "
                         f"{x['coupled_mm']:.1f} mm on {x['layer']}, "
                         f"{x['min_gap_mm']:.2f} mm apart at the closest; the "
-                        f"budget is {100 * budget:.0f}%. Space them out (3x the "
+                        f"budget is {100 * budget:.0f}%{in_mv}. Space them out (3x the "
                         f"height to the plane) or shorten the run",
                         SCRIPT, kind="si_crosstalk", aggressor=net, **rec,
                         budget_pct=100 * budget))
@@ -772,10 +810,7 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
     pairs = []
     for e in worst:
         a, v = e["aggressor"], e["victim"]
-        rec = {"aggressor": a, "victim": v,
-               "estimate_mv": checklib.rnd(1000 * e["swing"] * e["noise"], 1),
-               "estimate_next_mv": checklib.rnd(1000 * e["swing"] * e["next"], 1),
-               "estimate_fext_mv": checklib.rnd(1000 * e["swing"] * e["fext"], 1)}
+        rec = {"aggressor": a, "victim": v, **estimate_mv(e)}
         failed = None
         try:
             try:
@@ -791,6 +826,9 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
             not_judged.append(f"{a} -> {v}: crosstalk not simulated ({failed}); "
                               f"only the estimate judged it")
         rec.update(r)
+        # held against the estimate of the state the simulation found worst
+        rec.update(next((estimate_mv(x) for x in e["states"]
+                         if x["swing"] == r.get("swing_v")), {}))
         if rec.get("sim_failed"):
             rec["si_sim_failed"] = rec.pop("sim_failed")
             if not_judged is not None:
@@ -820,6 +858,11 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
                     over_margin=r["over_margin"], coupled_mm=r["coupled_mm"]))
         pairs.append(rec)
     return {"pairs": pairs}
+
+
+def estimate_mv(x) -> dict:
+    return {f"estimate{k}_mv": checklib.rnd(1000 * x["swing"] * x[n], 1)
+            for k, n in (("", "noise"), ("_next", "next"), ("_fext", "fext"))}
 
 
 def auto_groups(specs) -> list[dict]:
