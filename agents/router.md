@@ -165,7 +165,10 @@ rules as routing constraints; cite the record id when you apply one.
    --no-maze-finish` skips the finish passes.
 4. `scripts/plane_repair.py --pcb <board>` - detects electrically-split
    pours and repairs (bridge/jumper ladder). Mutates in place; on exit 1
-   restore the pre-step snapshot (orchestrator has one) and report.
+   with a `plane_split*` error restore the pre-step snapshot (orchestrator
+   has one) and report. Exit 1 with only `dead_copper_island` warnings:
+   keep the board, set those zones' island removal to always and refill,
+   or stitch the island, then rerun.
 4a. Legal is not good: `scripts/route_quality.py --pcb <board>` scores
    every routed net against its shortest 45-degree route (length, excess
    vias, excess bends; a length_match group or pair against its longest
