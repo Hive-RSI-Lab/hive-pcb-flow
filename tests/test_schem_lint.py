@@ -1,6 +1,7 @@
 """schem_lint: counts of what makes a drawn sheet hard to read."""
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -325,3 +326,33 @@ def test_drop_forms_takes_out_only_what_the_test_names():
     text = '(kicad_sch\n\t(wire (pts (xy 1 2) (xy 3 4)))\n\t(junction (at 1 2))\n)\n'
     out = sl._drop_forms(text, 1, len(text) - 2, lambda h, f: h == "junction")
     assert "junction" not in out and "(wire" in out
+
+
+def test_every_count_is_in_the_total_and_has_its_limit(tmp_path, monkeypatch, capsys):
+    """mark_stray and wire_cross were counted per sheet only: a sheet full
+    of either passed every limit and the total didn't show it."""
+    sch = tmp_path / "a.kicad_sch"
+    counts = {}
+    monkeypatch.setattr(sl, "_cli", lambda: "kicad-cli")
+    monkeypatch.setattr(sl, "sheet_files", lambda top: [sch])
+    monkeypatch.setattr(schem_lint, "pair_split", lambda files: [("Q1", "Q2")])
+    monkeypatch.setattr(schem_lint, "measure", lambda f, cli: dict(counts))
+    names = ["text_text", "text_touch", "text_wire", "text_part", "close_wires", "not_upright",
+             "mark_wire", "mark_stray", "gap_wires", "wire_cross", "wire_touch", "label_twin",
+             "pair_split"]
+    counts.update({k: 1 for k in names}, words=9)
+    for k in names:
+        flag = "--max-" + k.replace("_", "-")
+        assert schem_lint.main(["--sch", str(sch), flag, "0"]) == 1, k
+        assert json.loads(capsys.readouterr().out)["total"][k] == 1
+        assert schem_lint.main(["--sch", str(sch), flag, "1"]) == 0, k
+        capsys.readouterr()
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_the_total_holds_every_count_measure_gives(tmp_path):
+    path, out = _fets(tmp_path), tmp_path / "lint.json"
+    assert schem_lint.main(["--sch", str(path), "--out", str(out)]) == 0
+    given = {k for k, v in schem_lint.measure(path, sl._cli()).items() if isinstance(v, int)}
+    assert given == set(json.loads(out.read_text())["total"])

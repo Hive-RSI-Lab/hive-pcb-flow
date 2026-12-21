@@ -2011,8 +2011,8 @@ def test_a_notes_lines_move_as_one_group(tmp_path):
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-@pytest.mark.parametrize("rise", [False, True])
-def test_closing_gaps_keeps_the_netlist_and_is_undone_on_a_lint_rise(tmp_path, monkeypatch, rise):
+@pytest.mark.parametrize("spoil", [None, "lint", "netlist"])
+def test_closing_gaps_is_undone_on_a_lint_rise_or_a_netlist_change(tmp_path, monkeypatch, spoil):
     import schem_lint as lint
     path = _wired_tia(tmp_path / "b")
     src, before = path.read_text(encoding="utf-8"), sl.netlist(path)
@@ -2022,7 +2022,9 @@ def test_closing_gaps_keeps_the_netlist_and_is_undone_on_a_lint_rise(tmp_path, m
     monkeypatch.setattr(sl, "_gap_shifts",
                         lambda groups, axis, keep=sl.GAP_KEEP:
                         [0] + [1 if axis == 0 else 0] * (len(groups) - 1))
-    if rise:
+    if spoil == "netlist":
+        monkeypatch.setattr(sl, "diff_netlists", lambda a, b: ["changed"])
+    if spoil == "lint":
         real, calls = lint.measure, []
 
         def measure(p, cli):
@@ -2035,7 +2037,7 @@ def test_closing_gaps_keeps_the_netlist_and_is_undone_on_a_lint_rise(tmp_path, m
         monkeypatch.setattr(lint, "measure", measure)
     closed = sl._close_gaps(path, path, before)
     assert sl.netlist(path) == before
-    if rise:
+    if spoil:
         assert closed == [] and path.read_text(encoding="utf-8") == src
     else:
         assert closed == ["x"] and path.read_text(encoding="utf-8") != src
@@ -2118,7 +2120,7 @@ def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkey
     else:
         assert rep["site_passes"].startswith("undone"), rep
         assert not {"groups_gathered", "loops_wired", "paper", "text_moved",
-                    "tails_pulled"} & set(rep)
+                    "tails_pulled", "groups_lifted"} & set(rep)
     monkeypatch.setattr(sl, "diff_netlists", real)
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 

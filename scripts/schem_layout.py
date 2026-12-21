@@ -6659,7 +6659,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         path.write_text(redrawn, encoding="utf-8")
         for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
                   "pin_text_hidden", "rails_wired", "tails_pulled", "marks_reseated",
-                  "gaps_jogged", "twins_dropped", "gaps_closed"):
+                  "gaps_jogged", "twins_dropped", "gaps_closed", "groups_lifted"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 

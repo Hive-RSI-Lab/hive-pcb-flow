@@ -18,7 +18,10 @@ what the layout code thinks it placed. Counts per sheet:
               collector below its source or emitter, a P part's above
               (dual parts and box symbols are not judged)
   mark_wire   a power symbol, or its name, on another net's wire
+  mark_stray  a power symbol's name nearer another part than its own glyph, so
+              it reads as that part's
   gap_wires   two nets' wires in one line, end to end with a short empty gap
+  wire_cross  two nets' wires crossing
   wire_touch  a wire's end or a pin on the middle of a wire, with no junction:
               it reads as joined, and KiCad's netlist says it is not
   label_twin  one local label name said twice on one wired node, within
@@ -633,7 +636,8 @@ def main(argv=None) -> int:
     ap.add_argument("--sch", required=True, type=Path)
     ap.add_argument("--out", type=Path)
     for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright",
-              "mark-wire", "gap-wires", "wire-touch", "label-twin", "pair-split"):
+              "mark-wire", "mark-stray", "gap-wires", "wire-cross", "wire-touch", "label-twin",
+              "pair-split"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -646,7 +650,8 @@ def main(argv=None) -> int:
             res["sheets"][f.name] = measure(f, cli)
         tot = {k: sum(s[k] for s in res["sheets"].values())
                for k in ("words", "text_text", "text_touch", "text_wire", "text_part", "close_wires",
-                         "not_upright", "mark_wire", "gap_wires", "wire_touch", "label_twin")}
+                         "not_upright", "mark_wire", "mark_stray", "gap_wires", "wire_cross",
+                         "wire_touch", "label_twin")}
         ps = pair_split(sl.sheet_files(a.sch))
         tot["pair_split"] = len(ps)
         res["pair_split"] = ps
@@ -663,7 +668,9 @@ def main(argv=None) -> int:
                              ("text_wire", a.max_text_wire),
                              ("text_part", a.max_text_part), ("close_wires", a.max_close_wires),
                              ("not_upright", a.max_not_upright), ("mark_wire", a.max_mark_wire),
-                             ("gap_wires", a.max_gap_wires), ("wire_touch", a.max_wire_touch),
+                             ("mark_stray", a.max_mark_stray),
+                             ("gap_wires", a.max_gap_wires), ("wire_cross", a.max_wire_cross),
+                             ("wire_touch", a.max_wire_touch),
                              ("label_twin", a.max_label_twin),
                              ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]
