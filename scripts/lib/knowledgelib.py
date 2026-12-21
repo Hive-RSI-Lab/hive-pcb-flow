@@ -117,6 +117,9 @@ CLASSES = frozenset({
                     # stubs/vias) - what the interface checklists require and
                     # no record holds yet
 })
+# What a block or interface checklist may require: only a part slot is ever
+# asked for PART_CLASS, so a checklist naming it is a mistake.
+CHECKLIST_CLASSES = CLASSES - {PART_CLASS}
 STATUSES = ("active", "draft", "superseded")
 PROSE_MAX = 1500  # prompt-injected; a record is a focused fact, not an essay
 
@@ -900,9 +903,10 @@ def validate(records_dir: Path | str | None = None,
             claimed[key] = p.name
         for i, req in enumerate(data.get("requires") or []):
             if isinstance(req, dict) and norm_token(req.get("class", "")) \
-                    not in CLASSES:
+                    not in CHECKLIST_CLASSES:
                 problems.append(f"{where}: requires[{i}].class "
-                                f"{req.get('class')!r} not in CLASSES")
+                                f"{req.get('class')!r} not in "
+                                "CHECKLIST_CLASSES")
         # Alias drift: coverage() selects records by the slot's own token, so
         # when a record covers a required class under one of the checklist's
         # tokens but not another, a slot spelled the other way reads `gap`.

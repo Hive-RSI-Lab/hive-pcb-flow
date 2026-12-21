@@ -304,6 +304,8 @@ def test_instance_level_envelope_optional_and_proven_needs_evidence(tmp_path):
     ({"kind": "checklist"}, "kind"),
     ({"requires": []}, "requires"),
     ({"requires": [{"class": "vibes", "min_level": "topology"}]}, "CLASSES"),
+    ({"requires": [{"class": knowledgelib.PART_CLASS,
+                    "min_level": "topology"}]}, "CHECKLIST_CLASSES"),
     ({"requires": [{"class": "emi", "min_level": "deep"}]}, "min_level"),
     ({"applies": {}}, "no slot can ever use"),
     ({"maturity": "approved", "approval": ...}, "approval block"),
