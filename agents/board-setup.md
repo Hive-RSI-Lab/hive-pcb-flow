@@ -61,6 +61,9 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
 3. `scripts/rules_gen.py --constraints kicad/constraints.json --layers N
    [--stackup NAME] --out-dru kicad/<board>.kicad_dru --pro
    kicad/<board>.kicad_pro`
+   - Read `warnings` in its JSON and fix the constraints it names before
+   layout (a pair's `gap_mm` written as an edge gap, a plane-fed rail with no
+   plane).
    - fab-floor baseline (from `reference/jlc_capabilities.yaml`) + per-net
    power widths (IPC-2152) + diff-pair gaps (impedance geometry) + HV
    clearance rules from constraints `voltages`/`voltage_pairs` (IPC-2221;

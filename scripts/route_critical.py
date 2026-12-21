@@ -1077,7 +1077,10 @@ def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
     """(track_width, edge_gap) mm for a differential pair on the preferred
     outer layer, from the board stackup (impedance.diff_pair - the same math
     rules_gen uses). constraints gap_mm is CENTER-to-center (check_diffpair's
-    convention); KRT's --diff-pair-gap is edge-to-edge."""
+    convention); KRT's --diff-pair-gap is edge-to-edge. A pitch no wider
+    than the solved track is an edge gap in the wrong key (#1986): it is
+    ignored, since solving for it only swings between a full-width track and
+    a sliver."""
     outer = bg.copper_layers[0]
     _, below = bg.stackup.adjacent(outer)
     if below is None or not bg.stackup.dielectrics:
@@ -1088,12 +1091,31 @@ def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
     if gap_c2c_mm is not None:
         # solve width for the pinned center-to-center pitch: w + s = pitch
         w, s = imp.diff_pair(float(impedance_ohm), h, t, er)
+        if imp.is_edge_gap(float(gap_c2c_mm), w):
+            return w, s
         # re-solve with gap pinned so pitch holds approximately
         for _ in range(8):
             s = max(float(gap_c2c_mm) - w, 0.05)
             w, s = imp.diff_pair(float(impedance_ohm), h, t, er, gap=s)
         return w, s
     return imp.diff_pair(float(impedance_ohm), h, t, er)
+
+
+def pitch_warnings(bg: geom.BoardGeom, specs: list[dict]) -> list[str]:
+    """impedance.pitch_problem for every pair with a gap_mm (#1986): a pair
+    drawn under its .kicad_dru gap loses its copper to the DRC rollback."""
+    out = []
+    if not bg.stackup.dielectrics:      # nothing solved to compare with
+        return out
+    for spec in specs:
+        p, n = spec["p"], spec["n"]
+        if spec.get("gap_mm") is None or p not in bg.nets or n not in bg.nets:
+            continue
+        z = spec.get("impedance_ohm", default_impedance(p, n))
+        msg = imp.pitch_problem(spec, *pair_geometry(bg, z))
+        if msg:
+            out.append(msg)
+    return out
 
 
 def rf_width(bg: geom.BoardGeom, impedance_ohm: float) -> float:
@@ -2815,6 +2837,11 @@ def run(argv: list[str] | None = None):
     baseline = work / "baseline.kicad_pcb"
     shutil.copy2(staged, baseline)
 
+    pitch_warn = pitch_warnings(
+        bg0, [s for kind, specs in todo if kind == "diff" for s in specs])
+    for msg in pitch_warn:      # stderr too: a rolled-back run has no report
+        print(f"route_critical: {msg}", file=sys.stderr)
+
     routed, violations = [], []
     for kind, specs in todo:
         if kind == "diff":
@@ -2911,6 +2938,7 @@ def run(argv: list[str] | None = None):
         "diffpair_facts": dp_facts,
         "floors": floors,
         "net_clearances": ncl,
+        "warnings": pitch_warn,
         "board_updated": board_updated,
         "work_dir": str(work),
     })

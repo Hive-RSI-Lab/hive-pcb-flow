@@ -739,6 +739,19 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
     return rules, facts
 
 
+def pair_pitch_warnings(constraints: dict, facts: list[dict]) -> list[str]:
+    """A diff_pairs `gap_mm` too small for the width and gap solved for that
+    pair (impedance.pitch_problem, #1986). `facts` are diff_pair_rules'."""
+    solved = {tuple(f["pair"]): f for f in facts}
+    out = []
+    for dp in constraints.get("diff_pairs") or []:
+        f = solved.get((dp.get("p"), dp.get("n")))
+        msg = f and imp.pitch_problem(dp, f["width_mm"], f["gap_mm"])
+        if msg:
+            out.append(msg)
+    return out
+
+
 def impedance_rules(constraints: dict, stackup: dict, pairs: list[dict],
                     floor: float = 0.0, bga_refs: list[str] | None = None
                     ) -> tuple[list[Rule], list[dict]]:
@@ -1537,6 +1550,7 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
         report["sense_widths"] = snf
         report["switch_nodes"] = sf
         report["switch_warnings"] = sw_warn
+        report["pitch_warnings"] = pair_pitch_warnings(constraints, df)
         report["bga_escape"] = bf
         report["renamed_rules"] = unique_rule_names(rules)
         classes, patterns = net_classes(constraints, pf, df, cap, hf)
@@ -1758,7 +1772,8 @@ def main(argv: list[str] | None = None) -> int:
                 "for it: its taps are sized for the plane that isn't there"
                 for f in report["power"]
                 if f.get("plane_fed") and not f.get("plane_declared")]
-            + report.get("switch_warnings", []),
+            + report.get("switch_warnings", [])
+            + report.get("pitch_warnings", []),
             "pcb": str(pcb) if bg is not None else None,
             "classes": [c["name"] for c in report["classes"]],
             "class_clearances": {c["name"]: c["clearance"]
