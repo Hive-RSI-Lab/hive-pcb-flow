@@ -433,6 +433,7 @@ def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
 
 PROBE_MAX_RUNS = 8     # DRC runs drc-probe makes at most on one board
 PROBE_CAP_HINT = 199   # hits of one check that may mean KiCad stopped there
+PROBE_WIDE_GAP_MM = 25.0  # gap the last probe run adds to an unproven rule
 
 
 def summarize_checks(violations: list[dict]) -> dict:
@@ -488,8 +489,12 @@ def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
     real geometry (routelib.dru_raise) to a scratch folder, runs DRC there
     and counts the hits that name each rule; while a check is near KiCad's
     report cap, rules that fired go back to their real values and DRC runs
-    again on the rest. A rule with no hit gets a rule_cannot_fire warning: its condition matched nothing it tests on
-    this board, or a later rule overrides it. The board is never touched;
+    again on the rest. A gap rule still without a hit gets one more run
+    raised by PROBE_WIDE_GAP_MM: a rule between two nets that sit apart
+    (48 V to its return, 2 mm away) needs more than gap_mm to be reached.
+    A rule with no hit then gets a rule_cannot_fire warning: its condition
+    matched nothing it tests on this board, or a later rule overrides it.
+    The board is never touched;
     keep names a folder to leave the scratch copy and raw report in."""
     pcb = Path(pcb)
     dru = pcb.with_suffix(".kicad_dru")
@@ -529,9 +534,15 @@ def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
         # via_diameter ... at 199 each on 10.0.6), so rules sharing a check
         # can fill it and hide one that fires. Each rule that fired goes
         # back to its real value and DRC runs again on the rest, until a
-        # run fires nothing new or no check is near the cap.
+        # run fires nothing new or no check is near the cap. Then the gap
+        # rules still unproven get one run at PROBE_WIDE_GAP_MM: a rule
+        # whose nets never come within gap_mm of each other is live, and
+        # only a rule a wide gap can't reach either is reported.
+        gap = gap_mm
         while left and len(runs) < PROBE_MAX_RUNS:
-            step = routelib.dru_raise(text, gap_mm, only=left)
+            step = routelib.dru_raise(text, gap, only=left)
+            for p in step["probes"]:
+                rules[p["rule"]]["to_mm"][p["constraint"]] = p["to_mm"]
             (work / dru.name).write_text(step["text"], encoding="utf-8")
             data = _run_json_report(cli, ["pcb", "drc"], work / pcb.name)
             if keep:
@@ -548,10 +559,16 @@ def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
             per = summarize_checks(found)
             full = sorted(c for c, k in per.items() if k >= PROBE_CAP_HINT)
             runs.append({"raised": len(left), "fired": len(got),
-                         "checks_at_cap": full})
+                         "gap_mm": gap, "checks_at_cap": full})
             left -= {r["rule"] for r in got}
-            if not got or not full:
-                break
+            if got and full:
+                continue
+            if gap < PROBE_WIDE_GAP_MM and any(
+                    c in routelib.DRU_PROBE_GAP_TYPES
+                    for n in left for c in rules[n]["constraints"]):
+                gap = PROBE_WIDE_GAP_MM
+                continue
+            break
     rows = []
     for r in rules.values():
         if r["hits"]:

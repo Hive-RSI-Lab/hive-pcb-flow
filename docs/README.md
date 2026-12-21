@@ -825,6 +825,21 @@ rectified by a FET goes in not_judged. Add a part's row from its drawing,
 with the revision. Planted fault `xfmr-forward`: a 750314727 added to
 usbbuck4 wired as mains-psu had it.
 
+## Custom DRC rules that can't fire
+
+A clean DRC proves only the rules that can fire. A `.kicad_dru` rule whose
+condition matches nothing on the board (`A.Reference == 'U1'` on a track,
+which has no reference), or that a later rule overrides, passes exactly like
+a rule the board meets. `check_dru_probe` (verify suite, #2003) runs
+`kc.run_drc_probe` on a scratch copy: every rule's min is raised past the
+board and each DRC hit is credited to the rule it names. A gap rule still
+without a hit gets one more run at +25 mm, since two nets that sit 2 mm apart
+never reach a +1 mm probe. A rule with no hit then is a `rule_cannot_fire`
+warning. Fix its condition, reorder it, or delete it. A rules
+file DRC would ignore (unit errors) is a `rules_file_ignored` error. With no
+rules file, or no kicad-cli, there is nothing to judge. Planted fault
+`dru-rule-dead`.
+
 ## Finishing a dense board's routing
 
 `route_auto` ends with `route_finish`, so a dense board needs no copper

@@ -5,7 +5,7 @@
  "board": "lumina-carrier",
  "metrics": {
   "errors": 192,
-  "warnings": 211,
+  "warnings": 213,
   "by_check": {
    "check_return_path": 4,
    "check_current": 21,
@@ -34,6 +34,7 @@
    "check_fp_geometry": 0,
    "check_fp_package": 2,
    "check_fw": 0,
+   "check_dru_probe": 2,
    "check_isolation": 0,
    "check_kelvin": 0,
    "check_ldo_esr": 0,
@@ -85,6 +86,7 @@
    "path_capacity": 1,
    "pour_neckdown": 2,
    "route_style": 108,
+   "rule_cannot_fire": 2,
    "silk_misattributed": 3,
    "strap_unknown": 1,
    "undersized_track": 13,
@@ -101,7 +103,7 @@
  "metrics_live": null,
  "penalties": {
   "errors": 192.0,
-  "warnings": 211.0,
+  "warnings": 213.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
