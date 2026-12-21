@@ -3205,6 +3205,9 @@ def _hide_two_pin_numbers(text: str, sheet: Sheet) -> str:
 
 # ---------------------------------------------------------------------- netlist
 
+KICAD_SECS = (300, 1200)  # a kicad-cli run's limit, then its retry's
+
+
 def _cli() -> str:
     cli = env.find_kicad_cli()
     if cli is None:
@@ -3212,13 +3215,26 @@ def _cli() -> str:
     return str(cli)
 
 
+def kicad(args: list, check: bool = False) -> subprocess.CompletedProcess:
+    """Run kicad-cli, once more with a longer limit when it runs out of time.
+    A loaded machine is not a finding about the sheet: six sheets came out of
+    a sweep with their site passes undone for one slow export each."""
+    for limit in KICAD_SECS:
+        try:
+            return subprocess.run(args, capture_output=True, text=True,
+                                  check=check, timeout=limit)
+        except subprocess.TimeoutExpired:
+            if limit == KICAD_SECS[-1]:
+                raise
+    raise AssertionError("KICAD_SECS is empty")
+
+
 def netlist(sch: Path) -> dict:
     """{net name: sorted (ref, pin)} from kicad-cli."""
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "n.net"
-        cp = subprocess.run([_cli(), "sch", "export", "netlist", "--format", "kicadsexpr",
-                             "-o", str(out), str(sch)], capture_output=True, text=True,
-                            timeout=300)
+        cp = kicad([_cli(), "sch", "export", "netlist", "--format", "kicadsexpr",
+                    "-o", str(out), str(sch)])
         if cp.returncode != 0 or not out.exists():
             raise LayoutError(f"netlist export failed: {cp.stderr[-300:]}")
         root = sexpdata.loads(out.read_text(encoding="utf-8"))
@@ -3253,9 +3269,8 @@ def erc_errors(sch: Path) -> int:
     """How many errors kicad-cli's ERC finds."""
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "erc.json"
-        cp = subprocess.run([_cli(), "sch", "erc", "--format", "json", "--severity-error",
-                             "-o", str(out), str(sch)], capture_output=True, text=True,
-                            timeout=300)
+        cp = kicad([_cli(), "sch", "erc", "--format", "json", "--severity-error",
+                    "-o", str(out), str(sch)])
         if not out.exists():
             raise LayoutError(f"erc failed: {cp.stderr[-300:]}")
         data = json.loads(out.read_text(encoding="utf-8"))
@@ -3563,8 +3578,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
     cli = _cli()
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "s.pdf"
-        subprocess.run([cli, "sch", "export", "pdf", "-o", str(pdf), str(path)],
-                       capture_output=True, text=True, check=True, timeout=300)
+        kicad([cli, "sch", "export", "pdf", "-o", str(pdf), str(path)], check=True)
         ws = lint.words(pdf)
         from pypdf import PdfReader
         box = PdfReader(str(pdf)).pages[0].mediabox
@@ -3621,7 +3635,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
             for p in s.visible_pins():
                 px, py = s.pin_page(p)
                 tips.append(((px, py, px, py), s))
-    moves = []
+    moves, spares = [], []
     for fd in fields:
         if not fd["words"]:
             continue
@@ -3637,14 +3651,20 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
                 fd["words"] = moved
                 moves.append((fd, dx, dy))
                 break
-            spare = spare or (moved, dx, dy)
+            spare = spare or (dx, dy)
         else:
-            if spare and clash(fd["words"], fd):
-                # a name on ink with no spot clear of others' tips still steps
-                # off it; lint's mark_stray vets the spot below: iso-io's +3V3,
-                # every step off INA_P2's wire a cell nearer a pin than its glyph
-                fd["words"] = spare[0]
-                moves.append((fd, spare[1], spare[2]))
+            if spare:
+                spares.append((fd, *spare))
+    for fd, dx, dy in spares:
+        # a name on ink with no spot clear of others' tips still steps off it;
+        # lint's mark_stray vets the spot below: iso-io's +3V3, every step off
+        # INA_P2's wire a cell nearer a pin than its glyph. Only once the rest
+        # have moved: harvest's VSTOR took such a spot first, GND beside it
+        # then had nothing to step off, and lint refused the spot.
+        moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
+        if clash(fd["words"], fd) and clear(moved, fd):
+            fd["words"] = moved
+            moves.append((fd, dx, dy))
     if not moves:
         return 0
     was = lint.measure(path, cli)
@@ -3805,8 +3825,7 @@ def _loop_words(path: Path) -> list:
 
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "s.pdf"
-        subprocess.run([_cli(), "sch", "export", "pdf", "-o", str(pdf), str(path)],
-                       capture_output=True, text=True, check=True, timeout=300)
+        kicad([_cli(), "sch", "export", "pdf", "-o", str(pdf), str(path)], check=True)
         return lint.words(pdf)
 
 

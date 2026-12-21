@@ -44,7 +44,6 @@ import argparse
 import json
 import math
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -560,8 +559,7 @@ def measure(sch: Path, cli: str) -> dict:
     sheet = sl.Sheet(sch)
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "s.pdf"
-        subprocess.run([cli, "sch", "export", "pdf", "-o", str(pdf), str(sch)],
-                       capture_output=True, text=True, check=True, timeout=300)
+        sl.kicad([cli, "sch", "export", "pdf", "-o", str(pdf), str(sch)], check=True)
         ws = words(pdf)
     joins = _joins(ws, {t for t in re.findall(r'"([^"\n]* [^"\n]*)"', Path(sch).read_text())})
     # what a library symbol prints inside its own body is the library's, not the layout's

@@ -1870,6 +1870,31 @@ def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
 
 
 
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_name_with_a_clean_spot_moves_before_one_with_only_a_spare(tmp_path, monkeypatch):
+    # harvest's VSTOR and GND overlap: VSTOR, first in the file, has no spot
+    # clear of others' tips. Given its spare first, it left GND nothing to step
+    # off, lint refused the spare, and the two stayed overlapping
+    path = _board(tmp_path / "b")
+    report, code = sl.run(path)
+    assert code == 0, report
+    sheet = sl.Sheet(path)
+    first, second = [f for f in sl._wired_fields(sheet)
+                     if f["name"] == "Value" and not f["sym"].is_power][:2]
+    a, b = second["span"]
+    x, y = first["at"]
+    path.write_text(sheet.text[:a] + f'(at {sl.fmt(x)} {sl.fmt(y)}{first["rest"]})'
+                    + sheet.text[b:], encoding="utf-8")
+    ref, other = first["sym"].ref, second["sym"].ref
+    monkeypatch.setattr(sl, "_strays", lambda boxes, sym, bodies, tips=(): sym.ref == ref)
+    copy = tmp_path / "view" / path.name
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    at = {f["sym"].ref: f["at"] for f in sl._wired_fields(sl.Sheet(copy)) if f["name"] == "Value"}
+    assert at[ref] == (x, y)
+    assert at[other] != (x, y)
+
+
 def _wired_tia(tmp_path: Path) -> Path:
     """_tia with two coupons, drawn and saved: SUM is labelled on each
     coupon and once at U2, so the sheet is a drawn one with a label loop."""
@@ -2616,3 +2641,26 @@ def test_strays_holds_a_power_name_to_other_parts_pins_not_its_own_rail():
     assert sl._strays(name, gnd, bodies, tips)
     # a tip on its own glyph is the pin it stands on
     assert not sl._strays(name, gnd, bodies, [((12.0, 5.0, 12.0, 5.0), r1)])
+
+
+def test_kicad_timeout_is_retried_with_a_longer_limit(monkeypatch):
+    seen = []
+
+    def slow_once(args, timeout, **kw):
+        seen.append(timeout)
+        if len(seen) == 1:
+            raise sl.subprocess.TimeoutExpired(args, timeout)
+        return sl.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(sl.subprocess, "run", slow_once)
+    assert sl.kicad(["kicad-cli", "x"]).returncode == 0
+    assert seen == list(sl.KICAD_SECS) and seen[1] > seen[0]
+
+
+def test_kicad_timeout_twice_is_raised(monkeypatch):
+    def slow(args, timeout, **kw):
+        raise sl.subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(sl.subprocess, "run", slow)
+    with pytest.raises(sl.subprocess.TimeoutExpired):
+        sl.kicad(["kicad-cli", "x"])
