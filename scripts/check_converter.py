@@ -92,6 +92,16 @@ input); the load checks keep the stated input's dI.
                           Value, else its chip size's thick-film default)
                           derated to constraints ambient_c (else 25 C, said
                           so; full to 70 C, nothing at 155 C) (#1584).
+  converter_cout_low      error: the rated capacitance on the output net,
+                          the summed Values of the fitted capacitors from it
+                          to ground (DNP ones named, not counted), is below
+                          the C_OUT the IC's datasheet table lists for the
+                          board's fsw and Vout (reference/converter_cout.yaml,
+                          a row within 10 % of fsw and 5 % of Vout; with two,
+                          the larger) (#1584 item 2). An IC with no row there
+                          is not judged for it, recorded only; one with a
+                          table but no row near the board's fsw and Vout is
+                          not judged and says which rows there are.
 The ripple ratio, dI against the datasheet's band of the IC's rated current
 (or SLVA477C's 20 to 40 % of the load, eq. 6, with no row), goes in each
 converter's record (ripple_ratio, ripple_in_band) and is not a finding: it is
@@ -104,7 +114,8 @@ A check that needs an input the board doesn't state goes to not_judged and
 names it; a pass that needs vin_max_v is not judged without it. A row of
 converter_limits.yaml or converter_fsw.yaml not `verified: true` sends its
 findings to not_judged, and so does an inductor_ratings.yaml row not
-`verified: true` for the findings that use its Isat.
+`verified: true` for the findings that use its Isat, and a
+converter_cout.yaml row not `verified: true` for converter_cout_low.
 
 Layout is not judged here (#1581 item 3), so a converter that passes passed on
 its parts alone. The switch node's size is judged by check_current, only when
@@ -139,6 +150,9 @@ SCRIPT = "check_converter"
 SOURCE = SCRIPT
 TABLE = HERE.parent / "reference" / "converter_limits.yaml"
 INDUCTORS = HERE.parent / "reference" / "inductor_ratings.yaml"
+COUT = HERE.parent / "reference" / "converter_cout.yaml"
+COUT_FSW_TOL = 0.10   # a converter_cout.yaml row's fsw against the board's
+COUT_VOUT_TOL = 0.05  # and its Vout
 BUCK = "TI SLVA477C"
 BOOST = "TI SLVA372D"
 GENERIC_BAND = (0.2, 0.4)          # SLVA477C eq. 6, of the load
@@ -163,6 +177,16 @@ def load_inductors(path: Path = INDUCTORS) -> list[dict]:
         raise checklib.CheckError(f"inductor ratings table {path}: {exc}") from exc
     return [dict(r, rx=re.compile(r["match"], re.I))
             for r in doc.get("inductors") or []]
+
+
+def load_cout(path: Path = COUT) -> list[dict]:
+    """The rows of reference/converter_cout.yaml, each with its regex."""
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise checklib.CheckError(f"output capacitance table {path}: {exc}") from exc
+    return [dict(r, rx=re.compile(r["match"], re.I))
+            for r in doc.get("regulators") or []]
 
 
 # fields that are prose or links, never a part number
@@ -261,6 +285,26 @@ def snubbers(bg: geom.BoardGeom, node: str, ends: set[str]):
             r, c = (first, second) if first[0] == "R" else (second, first)
             out.append((r, c, mid, end))
     return out
+
+
+def output_caps(bg: geom.BoardGeom, net: str):
+    """([(ref, farads or None)], [dnp refs]): the capacitors with one pad on
+    `net` and the other on ground, fitted and DNP apart (#1584 item 2)."""
+    fitted, dnp = [], []
+    caps = [r for r in bg.footprints if re.fullmatch(r"C\d+", r)]
+    for ref in sorted(caps, key=lambda r: int(r[1:])):
+        nets = _two_pin(bg, ref)
+        if not nets or net not in nets:
+            continue
+        if not cr.is_ground(next(n for n in nets if n != net)):
+            continue
+        fp = bg.footprints[ref]
+        if cr._is_dnp({"dnp": "dnp" in fp.get("attrs", ()),
+                       "value": fp.get("value")}):
+            dnp.append(ref)
+            continue
+        fitted.append((ref, engcalc.part_value(fp.get("value"), "C")))
+    return fitted, dnp
 
 
 def _fb_names(part: dict) -> dict:
@@ -618,13 +662,17 @@ LAYOUT_NOT_JUDGED = ("layout not judged (switch-node copper area: check_current 
 
 
 def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
-          inductors: list[dict] | None = None):
+          inductors: list[dict] | None = None,
+          couts: list[dict] | None = None):
     """(violations, records, not_judged) over every converter on the board.
-    `inductors` is reference/inductor_ratings.yaml (load_inductors), read
-    when not given."""
+    `inductors` is reference/inductor_ratings.yaml (load_inductors) and
+    `couts` reference/converter_cout.yaml (load_cout), each read when not
+    given."""
     cons = cons or {}
     if inductors is None:
         inductors = load_inductors()
+    if couts is None:
+        couts = load_cout()
     blocks = cons.get("blocks") or []
     power = {e.get("net"): e.get("current_a") for e in cons.get("power") or []}
     fsw_unverified = {r["match"] for r in cc.fsw_rows()
@@ -864,7 +912,81 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
         _judge_snubbers(bg, cons, rd, node, ind, op, where, said, weak,
                         fsw_row if fsw_row and fsw_row["match"]
                         in fsw_unverified else None, rec, viols, not_judged)
+        _judge_cout(bg, rd, ind, where, said, weak,
+                    fsw_row if fsw_row and fsw_row["match"]
+                    in fsw_unverified else None, couts, rec, viols,
+                    not_judged)
     return viols, records, not_judged
+
+
+def _judge_cout(bg, rd, ind, where, said, weak, fsw_unverified, couts, rec,
+                viols, not_judged):
+    """converter_cout_low: the rated capacitance from the output net to
+    ground against the C_OUT the IC's datasheet lists for the board's fsw
+    and Vout (reference/converter_cout.yaml; #1584 item 2). The table and the
+    board are both read as rated (nameplate) capacitance."""
+    row = _row(bg, rd["ic"], couts)
+    if row is None:
+        rec["cout"] = "not judged: no row in reference/converter_cout.yaml"
+        return
+    out, fsw, vout = rd["out_net"], rd["fsw_hz"], rd["vout_v"]
+    fitted, dnp = output_caps(bg, out)
+    known = [f for _, f in fitted if f is not None]
+    total = sum(known)
+    got = {"net": out, "caps": [r for r, _ in fitted], "dnp": dnp,
+           "rated_f": checklib.rnd(total, 12), "row": row["mpn"]}
+    rec["cout"] = got
+    near = [p for p in row.get("rows") or []
+            if abs(p["fsw_khz"] * 1e3 - fsw) <= COUT_FSW_TOL * p["fsw_khz"] * 1e3
+            and abs(p["vout_v"] - vout) <= COUT_VOUT_TOL * p["vout_v"]]
+    if not near:
+        listed = ", ".join(f"{p['fsw_khz']:g} kHz {p['vout_v']:g} V"
+                           for p in row.get("rows") or [])
+        not_judged.append(
+            f"{where}: {row['mpn']}'s output capacitor table ({row['table']}) "
+            f"has no row within {COUT_FSW_TOL:.0%} of {fsw / 1e3:.4g} kHz and "
+            f"{COUT_VOUT_TOL:.0%} of {vout:.3g} V (it lists {listed}), so "
+            f"the capacitance on {out} isn't judged")
+        return
+    # two rows near the board: the one asking for more
+    p = max(near, key=lambda q: q["cout"]["count"] * q["cout"]["uf"])
+    n, uf = p["cout"]["count"], p["cout"]["uf"]
+    need = n * uf * 1e-6
+    got["need_f"] = checklib.rnd(need, 12)
+    unread = [r for r, f in fitted if f is None]
+    if unread:
+        not_judged.append(
+            f"{where}: {' and '.join(unread)} on {out}: value can't be read, "
+            f"so the {n} x {uf:g} uF C_OUT {row['table']} lists isn't judged")
+        return
+    if total >= need:
+        return
+    caps = (" + ".join(f"{bg.footprints[r].get('value')} ({r})"
+                       for r, _ in fitted) or "no capacitor to ground")
+    msg = (f"{where}: {total * 1e6:.3g} uF rated on {out} ({caps}) is below "
+           f"the {n} x {uf:g} uF = {need * 1e6:.3g} uF {row['table']} lists "
+           f"for {p['fsw_khz']:g} kHz and {p['vout_v']:g} V out: the "
+           f"compensation is designed around that bank, so the loop and the "
+           f"load-step response are off"
+           + (f"; {' and '.join(dnp)} marked DNP, not counted" if dnp else ""))
+    sev = "error"
+    if weak:
+        sev = "warning"
+        msg += (f" (a warning, not an error: it rests on "
+                f"{' and '.join(weak)} read from the net name only)")
+    msg += said
+    held = [r for r in (row, fsw_unverified)
+            if r and r.get("verified") is not True]
+    if held:
+        not_judged.append(f"{msg} [unverified: "
+                          f"{', '.join(r.get('mpn') or r['match'] for r in held)}]")
+        return
+    viols.append(checklib.violation(
+        SCRIPT, sev, None, None, out, [ind, rd["ic"]] + got["caps"], msg,
+        SOURCE, kind="converter_cout_low", cout_f=checklib.rnd(total, 12),
+        need_f=checklib.rnd(need, 12), fsw_hz=fsw, vout_v=vout))
+    if rec.get("status") == "checked" and sev == "error":
+        rec["status"] = "fail"
 
 
 def _judge_snubbers(bg, cons, rd, node, ind, op, where, said, weak,

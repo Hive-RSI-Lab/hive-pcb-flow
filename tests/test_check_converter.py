@@ -840,3 +840,77 @@ def test_snubber_within_rating_passes_until_the_ambient_derates_it(
     viols, _, nj = cv.judge(bg, _cons(iout=None, vin_max_v=5.5), TABLE)
     assert not _kinds(viols, "converter_snubber_overpower")
     assert any("C5's value can't be read" in n for n in nj)
+
+
+C1210 = "Capacitor_SMD:C_1210_3225Metric"
+
+
+def _cout_buck(tmp_path_factory, name, caps, out="OUT", ic="LMR33630BDDA"):
+    """An LMR33630B (1.4 MHz) bucks IN to `out` through L1; `caps` are
+    (ref, value, dnp) capacitors from `out` to GND."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                    ("GND", "GND"), (out, "FB")], ic)
+                  + _rpart("L1", 20, [("/SW", ""), (out, "")], "4.7uH")
+                  + "".join(_chip(ref, 30 + 5 * i, [out, "GND"], val, C1210,
+                                  dnp=dnp)
+                            for i, (ref, val, dnp) in enumerate(caps)))
+
+
+def _cout_cons(vout=5):
+    return _cons(vin=12, vout=vout, iout=1.0, inductor_isat_a=4.0,
+                 vin_max_v=13)
+
+
+def test_cout_below_the_datasheet_table_row_is_an_error(tmp_path_factory):
+    # SNVSAN3F p. 20 Table 9-2: 1400 kHz, 5 V wants 2 x 22 uF rated; one
+    # 22 uF fitted and the second DNP leaves 22 uF
+    bg = _cout_buck(tmp_path_factory, "coutlow",
+                    [("C1", "22uF", False), ("C2", "22uF", True),
+                     ("C3", "100nF", False)])
+    viols, recs, nj = cv.judge(bg, _cout_cons(), TABLE)
+    hit, = _kinds(viols, "converter_cout_low")
+    assert hit["severity"] == "error" and hit["net"] == "OUT"
+    assert hit["cout_f"] == pytest.approx(22.1e-6)
+    assert hit["need_f"] == pytest.approx(44e-6)
+    assert "2 x 22 uF = 44 uF" in hit["msg"] and "Table 9-2" in hit["msg"]
+    assert "C2 marked DNP, not counted" in hit["msg"]
+    assert recs[0]["cout"]["caps"] == ["C1", "C3"]
+    assert recs[0]["status"] == "fail" and nj == []
+    # the quiet twin: both 22 uF fitted
+    bg = _cout_buck(tmp_path_factory, "coutok",
+                    [("C1", "22uF", False), ("C2", "22uF", False)])
+    viols, recs, nj = cv.judge(bg, _cout_cons(), TABLE)
+    assert viols == [] and nj == [] and recs[0]["status"] == "checked"
+    assert recs[0]["cout"]["rated_f"] == pytest.approx(44e-6)
+
+
+def test_cout_with_no_table_row_near_the_board_is_not_judged(
+        tmp_path_factory):
+    # 1.8 V out is no row of Table 9-2: said, with the rows it has
+    bg = _cout_buck(tmp_path_factory, "coutoff", [("C1", "22uF", False)])
+    viols, _, nj = cv.judge(bg, _cout_cons(vout=1.8), TABLE)
+    assert not _kinds(viols, "converter_cout_low")
+    assert any("has no row within 10% of 1400 kHz and 5% of 1.8 V" in n
+               and "1400 kHz 5 V" in n for n in nj)
+    # a value that can't be read is not judged either
+    bg = _cout_buck(tmp_path_factory, "coutunread",
+                    [("C1", "22uF", False), ("C2", "X7R", False)])
+    viols, _, nj = cv.judge(bg, _cout_cons(), TABLE)
+    assert not _kinds(viols, "converter_cout_low")
+    assert any("C2 on OUT: value can't be read" in n for n in nj)
+    # an IC with no row is recorded only, and an unverified row holds it
+    bg = _cout_buck(tmp_path_factory, "coutnorow", [], ic="AP63203WU")
+    viols, recs, _ = cv.judge(bg, _cout_cons(), TABLE)
+    assert recs[0]["cout"].startswith("not judged: no row")
+    bg = _cout_buck(tmp_path_factory, "coutunv", [("C1", "22uF", False)])
+    rows = [dict(r, verified=False) for r in cv.load_cout()]
+    viols, _, nj = cv.judge(bg, _cout_cons(), TABLE, couts=rows)
+    assert not _kinds(viols, "converter_cout_low")
+    assert any("Table 9-2" in n and "[unverified: LMR33630]" in n for n in nj)
+
+
+def test_cout_rows_are_verified_and_cite_a_hashed_datasheet():
+    for r in cv.load_cout():
+        assert r["verified"] is True and re.search(r"[0-9a-f]{64}", r["source"])
+        assert r["rows"] and all(p["cout"]["count"] > 0 for p in r["rows"])
