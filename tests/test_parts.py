@@ -1092,13 +1092,22 @@ def test_parts_search_batch_unreadable_input_exit2(tmp_path, capsys, monkeypatch
     f.write_bytes(b"--query 10\xb5F\n")
     code, payload = run_main(parts_search, ["--batch", str(f)], tmp_path, capsys)
     assert code == 2 and "decode" in payload["error"]
-    # a missing --out folder is found before the searches, not after them
-    assert parts_search.main([*_batch_file(tmp_path, "--query x\n"),
-                              "--out", str(tmp_path / "no" / "rows.json")]) == 2
-    assert "folder does not exist" in json.loads(capsys.readouterr().out)["error"]
-    assert parts_search.main([*_batch_file(tmp_path, "--query x\n"),
-                              "--out", str(tmp_path)]) == 2
-    assert "is a folder" in json.loads(capsys.readouterr().out)["error"]
+    assert not called
+
+
+@pytest.mark.parametrize("mode", ["query", "brief", "batch", "list-kinds"])
+def test_parts_search_bad_out_exit2_before_any_search(mode, tmp_path, capsys, monkeypatch):
+    called = []
+    monkeypatch.setattr(partslib, "live_search",
+                        lambda *a, **k: called.append(1) or (list(_CANNED), 3))
+    argv = {"query": ["--query", "x"], "brief": ["--query", "x", "--brief"],
+            "batch": _batch_file(tmp_path, "--query x\n"),
+            "list-kinds": ["--list-kinds"]}[mode]
+    for out, words in ((tmp_path / "no" / "rows.json", "folder does not exist"),
+                       (tmp_path, "is a folder")):
+        assert parts_search.main([*argv, "--out", str(out)]) == 2
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "error" and words in payload["error"]
     assert not called
 
 
