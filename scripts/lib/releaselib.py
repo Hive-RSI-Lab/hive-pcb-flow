@@ -427,6 +427,49 @@ def derive_inner_copper_oz(ws: Path) -> float | None:
     return float(coppers[1].get("copper_oz", 0.5))
 
 
+_OZ_WORD_RE = re.compile(r"(\d+(?:\.\d+)?)\s*oz\b", re.IGNORECASE)
+
+
+def design_copper(ws: Path) -> dict:
+    """The design's copper weight, the one an order must be placed at
+    (#1606): the release attestation's bound weights when it binds one, else
+    the stackup.md Chosen section (derive_copper_oz / derive_inner_copper_oz).
+    -> {outer_oz, inner_oz, source, problem}. outer_oz is None when neither
+    states it; `problem` is set when stackup.md names a weight that does not
+    derive (a web order would be placed at the site's default) or when the
+    attestation and the stackup disagree."""
+    ws = Path(ws)
+    order_submit = _import_script("order_submit")
+    oz, oz_src = order_submit.derive_copper_oz(ws)
+    inner = derive_inner_copper_oz(ws) if oz is not None else None
+    out = {"outer_oz": oz, "inner_oz": inner,
+           "source": f"architecture/stackup.md ({oz_src})" if oz is not None
+           else None, "problem": None}
+    sm = ws / "architecture" / "stackup.md"
+    if oz is None and sm.is_file():
+        named = sorted({float(m) for m in _OZ_WORD_RE.findall(
+            sm.read_text(encoding="utf-8", errors="replace"))})
+        if named:
+            out["problem"] = (
+                "architecture/stackup.md names "
+                + ", ".join(f"{n:g} oz" for n in named)
+                + f" but no copper weight derives from it ({oz_src})")
+    man = (load_attestation(ws) or {}).get("manufacturing") or {}
+    att_oz = man.get("copper_weight_oz")
+    if att_oz is not None:
+        att_inner = man.get("inner_copper_weight_oz")
+        if oz is not None and float(att_oz) != float(oz):
+            out["problem"] = (f"the attestation binds {float(att_oz):g} oz "
+                              f"but architecture/stackup.md now derives "
+                              f"{float(oz):g} oz")
+        elif oz is None:
+            out["problem"] = None    # the attested weight is the order's
+        out.update(outer_oz=float(att_oz),
+                   inner_oz=float(att_inner) if att_inner is not None
+                   else inner, source=ATTEST_REL_PATH)
+    return out
+
+
 def load_restrictions(ws: Path) -> tuple[list[dict], list[str]]:
     """fab/restrictions.json: optional, owner-authored. A list (or
     {restrictions: [...]}) of {kind: hold|derate|note, note, approved}."""
