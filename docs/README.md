@@ -66,7 +66,8 @@ page covers how an agent runs it inside the Hive.
   use it.
 - Parts: `pcb-flow parts_search --query ...` (or `--kind`, `--category`;
   `--list-kinds` lists the kinds) finds each part in JLC's parts list, with
-  its LCSC code, stock and price; then `pcb-flow lib_pull --lcsc Cxxxx`
+  its LCSC code, stock and price (`--batch FILE|-` runs one search per line in
+  a single, faster call); then `pcb-flow lib_pull --lcsc Cxxxx`
   brings its symbol (with its pins), footprint and 3D model. Run both for every
   part before the schematic; don't scrape LCSC, JLC or EasyEDA pages, which
   return empty shells or 403 from a sandbox (docs/playbook.md, P3).
