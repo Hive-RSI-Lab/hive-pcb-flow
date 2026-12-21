@@ -59,7 +59,8 @@ Summary schema (stable - downstream consumers may rely on it):
                   "nothing_to_judge"{name: reason},
                   "not_judged"{name: [what]}},
      "violations": [ ...merged normalized violations, each keeps its "source"...],
-     "report_schema", "generated_at", "input", "input_digest"}
+     "report_schema", "generated_at", "input", "input_digest",
+     "constraints_digest"? (the governing constraints.json, when there is one)}
 
 coverage.failed = ran with error-severity findings; passed = ran without
 (warnings allowed - the verify gate fails on [error]). Skips land in
