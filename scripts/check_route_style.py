@@ -5,9 +5,15 @@ One concern: copper that works but is not routed the way the owner wants it -
 Deterministic geometry from the .kicad_pcb; the verify-reviewer looks at the
 review renders (render.py --views review) for what this cannot see.
 
-Three styles are counted per copper track (geom.load_board, every copper layer):
- - arc:   a track arc (geom samples it into a >2-point centreline). Every arc
-          counts - an arc an RF or diff-pair net needs is a waiver, not a pass.
+Styles counted per copper track (geom.load_board, every copper layer):
+ - arc:   a track arc (geom samples it into a >2-point centreline) that is not
+          a rounded corner. A rounded corner or a rounded length-tuning bump
+          is welcome (owner, 2026-12-21): an arc of at most 180 degrees and a
+          radius of at most max(CORNER_WIDTHS track widths, CORNER_MM), which
+          meets a straight track (or one more such arc) tangentially at one
+          end and a tangent track, a pad or a via at the other. A run of three
+          or more arcs, a wide sweep and an arc with a loose or kinked end are
+          curves the trace itself runs on, and are findings.
  - angle: a straight segment whose heading is more than ANGLE_TOL_DEG off a
           multiple of 45 degrees AND whose far end lands more than LATERAL_MM
           off that nearest 45 heading (so coordinate rounding on a short
@@ -15,23 +21,36 @@ Three styles are counted per copper track (geom.load_board, every copper layer):
  - jog:   segments s1, s2, s3 chained through two bare joints (exactly two
           tracks of the net meet there, no pad or via) where s3 resumes s1's
           heading and the sidestep between their lines is under
-          max(track width, JOG_MM) - a kink too small to clear anything.
+          max(track width, JOG_MM) - a kink too small to clear anything. A
+          bump that comes straight back to its own line and is at least a
+          track width high is length tuning, not two jogs.
+ - split: two segments of one width that run on in one heading through a bare
+          joint - one trace chopped into pieces.
+ - width: a bare joint where the width changes by less than WIDTH_STEP_MM - a
+          rounding remnant (0.2 into 0.201 mm), not a neck-down.
 
-Severity (owner, 2026-10-08: straight and 45-degree copper, no needless
-arcs, is a rule, not a preference): `arc` and `angle` findings are ERRORS, so
-they fail the verify gate until they are fixed or waived; `jog` stays a
-warning. route_cleanup.py's snap pass (pass 3, run in the routing stage)
-rewrites every off-angle segment it can, so what reaches verify is what it
-had to leave. One violation per (net, layer, style) with every instance in
+Severity: `arc` and `angle` findings are ERRORS (owner, 2026-10-08: straight
+and 45-degree copper is a rule, not a preference), so they fail the verify
+gate until they are fixed or waived. `jog`, `split` and `width` are warnings
+up to FEW of them on one net and layer and an ERROR past it (owner,
+2026-12-21: "lots of tiny zig zags and individual segments ... and weird
+sizes" had only ever been warnings, so a board full of them passed). Many nets with
+one or two each add up to the same board, so past BOARD_SHARE of all pieces
+(and BOARD_MIN of them) one board-wide error is raised too, style `board`.
+route_cleanup.py (run in the routing stage) snaps off-angle segments, slides
+jogs out and joins split pieces, so what reaches verify is what it had to
+leave. One violation per (net, layer, style) with every instance in
 `items` (pos, detail, and the track `uuid` route_edit.py removes by), kind
 `route_style` (remediation: reference/remediations/route_style.md). The
 violation carries the net, so a net that needs its geometry - an RF feed's
-arc, a length-matched or diff-pair net's meander - is waived per net in
+long curve, a diff-pair net's meander - is waived per net in
 reports/verify-waivers.json ({"check": "check_route_style", "kind":
 "route_style", "net": ..., "reason": ..., "approved": ...}).
 
-Report facts: `style` = {segments, arcs, off_angle, jogs, flagged, score}
-where score = 1 - flagged / (segments + arcs), 1.0 on a board with no tracks.
+Report facts: `style` = {segments, arcs, corners, off_angle, jogs, splits,
+width_steps, flagged, score}; `arcs` counts every arc and `corners` the ones
+let through; score = 1 - flagged / (segments + arcs), 1.0 on a board with no
+tracks.
 
 CLI: --pcb board.kicad_pcb [--out report.json]   exit 0/1/2 per SPEC section 6.
 """
@@ -57,13 +76,31 @@ MIN_LEN_MM = 0.05     # shorter segments carry no heading worth judging
 JOG_MM = 0.25         # sidestep floor under which a jog clears nothing
 KEY_ND = 4            # joint matching resolution (mm decimals)
 
-SEVERITY = {"arc": "error", "angle": "error", "jog": "warning"}
+WIDTH_STEP_MM = 0.02  # a width change under this is a rounding remnant
+CORNER_WIDTHS = 10.0  # a corner's radius: at most this many track widths ...
+CORNER_MM = 2.0       # ... or this, whichever is larger
+CORNER_SWEEP = 181.0  # degrees; a U-turn of a tuning bump is 180
+TANGENT_DEG = 5.0     # an arc end within this of its neighbour is tangent
+CORNER_CHAIN = 2      # arcs in a row before it is a curve, not a corner
+FEW = 2               # jogs, splits or width steps a net may keep per layer
+BOARD_SHARE = 0.05    # of all pieces, across the board ...
+BOARD_MIN = 10        # ... and at least this many
+
+ALWAYS = ("arc", "angle")               # an error at one
+COUNTED = ("jog", "split", "width")     # an error past FEW
 
 MSG = {
-    "arc": "track arc(s) - owner style is straight and 45-degree copper",
+    "arc": "curved track(s) that are not a rounded corner - traces run "
+           "straight and at 45 degrees",
     "angle": "segment(s) off the 45-degree grid",
     "jog": "needless jog(s): a sidestep smaller than the track clears nothing",
+    "split": "place(s) where one straight trace is chopped into pieces",
+    "width": "width change(s) too small to be meant",
 }
+
+
+def severity(style: str, n: int) -> str:
+    return "error" if style in ALWAYS or n > FEW else "warning"
 
 
 def _heading(a, b) -> float:
@@ -100,61 +137,212 @@ def _blocked_points(bg, net: str, layer: str):
     return polys
 
 
-def find_jogs(segs: list, blocked: list) -> list[tuple]:
-    """segs: [(a, b, width, uuid)] straight segments of one net on one layer.
-    Returns [(pos, sidestep, uuid of s2)] one per needless jog."""
-    ends: dict[tuple, list[int]] = {}
-    for i, (a, b, _w, _u) in enumerate(segs):
-        ends.setdefault(_key(a), []).append(i)
-        ends.setdefault(_key(b), []).append(i)
+class _Joints:
+    """Where the straight segments of one net on one layer meet. `also` holds
+    the end points of its arcs: a joint one of them shares is not bare."""
 
-    def bare(k) -> bool:
-        if len(ends.get(k, ())) != 2:
+    def __init__(self, segs: list, blocked: list, also=()):
+        self.segs, self.blocked = segs, blocked
+        self.ends: dict[tuple, list[int]] = {}
+        self.also = {_key(p) for p in also}
+        for i, (a, b, _w, _u) in enumerate(segs):
+            self.ends.setdefault(_key(a), []).append(i)
+            self.ends.setdefault(_key(b), []).append(i)
+
+    def bare(self, k) -> bool:
+        if len(self.ends.get(k, ())) != 2 or k in self.also:
             return False
         pt = Point(k)
-        return not any(p.covers(pt) for p in blocked)
+        return not any(p.covers(pt) for p in self.blocked)
 
-    def oriented(i, start_key):
-        a, b = segs[i][:2]
-        return (a, b) if _key(a) == start_key else (b, a)
+    def other(self, k, i):
+        """The segment that meets segment i at the bare joint k."""
+        return next((j for j in self.ends[k] if j != i), None)
 
-    jogs, seen = [], set()
+    def away(self, i, k):
+        """Segment i as (start, end), starting at its joint k."""
+        a, b = self.segs[i][:2]
+        return (a, b) if _key(a) == k else (b, a)
+
+
+def find_jogs(segs: list, blocked: list, also=()) -> list[tuple]:
+    """segs: [(a, b, width, uuid)] straight segments of one net on one layer.
+    Returns [(pos, sidestep, uuid of s2)] one per needless jog."""
+    jt = _Joints(segs, blocked, also)
+    jogs = {}     # mid -> (pos, signed sidestep, uuid, width, neighbours)
     for mid in range(len(segs)):
         a, b, w, uuid = segs[mid]
         ka, kb = _key(a), _key(b)
-        if not (bare(ka) and bare(kb)):
+        if not (jt.bare(ka) and jt.bare(kb)):
             continue
-        i1 = next(j for j in ends[ka] if j != mid)
-        i3 = next(j for j in ends[kb] if j != mid)
-        if i1 == i3:
+        i1, i3 = jt.other(ka, mid), jt.other(kb, mid)
+        if i1 is None or i3 is None or i1 == i3:
             continue
-        p0, p1 = oriented(i1, ka)[::-1]        # s1 runs into joint ka
-        q0, q1 = oriented(i3, kb)              # s3 runs out of joint kb
+        p0, p1 = jt.away(i1, ka)[::-1]         # s1 runs into joint ka
+        q0, q1 = jt.away(i3, kb)               # s3 runs out of joint kb
         if min(math.dist(p0, p1), math.dist(q0, q1)) < MIN_LEN_MM:
             continue
-        h1, h2, h3 = _heading(p0, p1), _heading(*oriented(mid, ka)), _heading(q0, q1)
+        h1, h2, h3 = _heading(p0, p1), _heading(*jt.away(mid, ka)), _heading(q0, q1)
         if not _same_heading(h1, h3) or _same_heading(h1, h2):
             continue
         # sidestep = distance of s3's start from s1's (infinite) line
         ux, uy = math.cos(math.radians(h1)), math.sin(math.radians(h1))
-        side = abs((q0[0] - p1[0]) * uy - (q0[1] - p1[1]) * ux)
+        side = (q0[0] - p1[0]) * uy - (q0[1] - p1[1]) * ux
         width = max(w, segs[i1][2], segs[i3][2])
-        if side < max(width, JOG_MM) and mid not in seen:
-            seen.add(mid)
-            jogs.append((((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), side, uuid))
-    return jogs
+        if abs(side) < max(width, JOG_MM):
+            jogs[mid] = (((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), abs(side),
+                         uuid, width, (i1, i3))
+    # a bump: up, along, and back down to the line it left (length tuning)
+    tuned = set()
+    for m, (_p, side, _u, width, nbrs) in jogs.items():
+        for n, (_p2, side2, _u2, _w2, nbrs2) in jogs.items():
+            if n <= m or side < width - 1e-6 or abs(side - side2) > LATERAL_MM:
+                continue
+            top = set(nbrs) & set(nbrs2)
+            if len(top) != 1:
+                continue
+            legs = [(set(x) - top) for x in (nbrs, nbrs2)]
+            if not all(legs):
+                continue
+            (l1,), (l2,) = legs
+            if _on_line(segs[l1], segs[l2]):
+                tuned |= {m, n}
+    return [j[:3] for m, j in jogs.items() if m not in tuned]
+
+
+def _on_line(s1, s2) -> bool:
+    """s2 lies on the line s1 runs along."""
+    (ax, ay), b = s1[0], s1[1]
+    h = math.radians(_heading(s1[0], b))
+    return all(abs((x - ax) * math.sin(h) - (y - ay) * math.cos(h)) <= LATERAL_MM
+               for x, y in s2[:2])
+
+
+def find_splits(segs: list, blocked: list, also=()) -> tuple[list, list]:
+    """The bare joints a straight trace is chopped at, and those where its
+    width changes by a rounding remnant: ([(pos, detail, uuid)], [same]).
+    The uuid is the shorter piece's."""
+    jt = _Joints(segs, blocked, also)
+    splits, steps = [], []
+    for k, idx in jt.ends.items():
+        if len(set(idx)) != 2 or not jt.bare(k):
+            continue
+        i, j = sorted(idx, key=lambda n: math.dist(*segs[n][:2]))
+        wi, wj = segs[i][2], segs[j][2]
+        step = abs(wi - wj)
+        if 1e-6 < step < WIDTH_STEP_MM:
+            steps.append((k, f"{wj:g} into {wi:g} mm", segs[i][3]))
+        elif step <= 1e-6:
+            (a, b), (c, d) = jt.away(i, k), jt.away(j, k)
+            if min(math.dist(a, b), math.dist(c, d)) < 1e-6:
+                continue
+            if _same_heading(_heading(b, a), _heading(c, d)):
+                splits.append((k, f"a {math.dist(a, b):.2f} mm piece",
+                               segs[i][3]))
+    return splits, steps
+
+
+def _circle(p0, mid, p1):
+    """(centre, radius, sweep in degrees, heading at p0 leaving it, heading at
+    p1 arriving) of the arc p0 - mid - p1, or None when the three are in line."""
+    (x1, y1), (x2, y2), (x3, y3) = p0, mid, p1
+    d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1e-12:
+        return None
+    s1, s2, s3 = x1**2 + y1**2, x2**2 + y2**2, x3**2 + y3**2
+    cx = (s1 * (y2 - y3) + s2 * (y3 - y1) + s3 * (y1 - y2)) / d
+    cy = (s1 * (x3 - x2) + s2 * (x1 - x3) + s3 * (x2 - x1)) / d
+    a0, am, a1 = (math.degrees(math.atan2(y - cy, x - cx))
+                  for x, y in (p0, mid, p1))
+    ccw = (am - a0) % 360.0 < (a1 - a0) % 360.0
+    sweep = (a1 - a0) % 360.0 if ccw else (a0 - a1) % 360.0
+    turn = 90.0 if ccw else -90.0
+    return ((cx, cy), math.hypot(x1 - cx, y1 - cy), sweep,
+            (a0 + turn) % 360.0, (a1 + turn) % 360.0)
+
+
+def find_curves(arcs: list, segs: list, blocked: list) -> list[tuple]:
+    """arcs: [(points, width, uuid)] of one net on one layer. Returns
+    [(pos, detail, uuid)] for every arc that is not a rounded corner."""
+    geo = [_circle(p[0], p[len(p) // 2], p[-1]) for p, _w, _u in arcs]
+    ends: dict[tuple, list] = {}     # joint -> [(arc index or None, heading out)]
+    for a, b, _w, _u in segs:
+        if math.dist(a, b) > 1e-6:
+            ends.setdefault(_key(a), []).append((None, _heading(a, b)))
+            ends.setdefault(_key(b), []).append((None, _heading(b, a)))
+    for i, (p, _w, _u) in enumerate(arcs):
+        if geo[i]:
+            ends.setdefault(_key(p[0]), []).append((i, geo[i][3]))
+            ends.setdefault(_key(p[-1]), []).append((i, (geo[i][4] + 180) % 360))
+
+    def tangent(i, k, out):
+        """Tracks at joint k that carry on where arc i arrives, its own
+        outward heading there being `out` (pointing back into the arc)."""
+        want = (out + 180.0) % 360.0
+        return [j for j, h in ends.get(k, ()) if j != i
+                and abs((h - want + 180.0) % 360.0 - 180.0) <= TANGENT_DEG]
+
+    joined = {i: set() for i in range(len(arcs))}
+    why = {}
+    for i, (p, w, _u) in enumerate(arcs):
+        g = geo[i]
+        if g is None:
+            why[i] = "a flat arc"
+            continue
+        _c, r, sweep, h0, h1 = g
+        if sweep > CORNER_SWEEP:
+            why[i] = f"turns {sweep:.0f} deg"
+            continue
+        if r > max(CORNER_WIDTHS * w, CORNER_MM) + 1e-6:
+            why[i] = "too wide for a corner"
+            continue
+        straight = False
+        for pt, out in ((p[0], h0), (p[-1], (h1 + 180.0) % 360.0)):
+            k = _key(pt)
+            on = tangent(i, k, out)
+            joined[i] |= {j for j in on if j is not None}
+            straight |= None in on
+            if on:
+                continue
+            if any(j != i for j, _h in ends.get(k, ())):
+                why[i] = "kinks where it meets the trace"
+            elif not any(b.covers(Point(pt)) for b in blocked):
+                why[i] = "has a loose end"
+        if i not in why and not straight and not joined[i]:
+            why[i] = "no straight trace on either end"
+    seen = set()
+    for i in range(len(arcs)):       # runs of arcs joined end to end
+        if i in seen:
+            continue
+        run, todo = set(), [i]
+        while todo:
+            n = todo.pop()
+            if n not in run:
+                run.add(n)
+                todo += [m for m in range(len(arcs))
+                         if m in joined[n] or n in joined[m]]
+        seen |= run
+        if len(run) > CORNER_CHAIN:
+            for n in run:
+                why.setdefault(n, f"one of {len(run)} arcs in a row")
+    out = []
+    for i, reason in sorted(why.items()):
+        p, _w, u = arcs[i]
+        r = geo[i][1] if geo[i] else 0.0
+        out.append((p[len(p) // 2], f"arc r~{r:.2f} mm: {reason}", u))
+    return out
 
 
 def score_board(bg) -> tuple[dict, list[dict]]:
     groups: dict[tuple, list] = {}   # (net, layer) -> [(a, b, width, uuid)]
+    curved: dict[tuple, list] = {}   # (net, layer) -> [(points, width, uuid)]
     found: dict[tuple, list] = {}    # (net, layer, style) -> [(pos, detail, uuid)]
     segments = arcs = 0
     for t in bg.tracks_of():
         pts = list(t.shape.coords)
         if len(pts) > 2:
             arcs += 1
-            found.setdefault((t.net, t.layer, "arc"), []).append(
-                (pts[len(pts) // 2], f"arc r~{_chord_radius(pts):.2f} mm", t.uuid))
+            curved.setdefault((t.net, t.layer), []).append((pts, t.width, t.uuid))
             continue
         segments += 1
         a, b = pts
@@ -163,35 +351,51 @@ def score_board(bg) -> tuple[dict, list[dict]]:
             found.setdefault((t.net, t.layer, "angle"), []).append(
                 (((a[0] + b[0]) / 2, (a[1] + b[1]) / 2),
                  f"heading {_heading(a, b):.1f} deg", t.uuid))
-    for (net, layer), segs in groups.items():
-        for pos, side, uuid in find_jogs(segs, _blocked_points(bg, net, layer)):
-            found.setdefault((net, layer, "jog"), []).append(
-                (pos, f"sidestep {side:.3f} mm", uuid))
+    for net, layer in sorted(set(groups) | set(curved)):
+        segs, bends = groups.get((net, layer), []), curved.get((net, layer), [])
+        blocked = _blocked_points(bg, net, layer)
+        also = [p for pts, _w, _u in bends for p in (pts[0], pts[-1])]
+        splits, steps = find_splits(segs, blocked, also)
+        for style, hits in (
+                ("arc", find_curves(bends, segs, blocked)),
+                ("jog", [(p, f"sidestep {side:.3f} mm", u)
+                         for p, side, u in find_jogs(segs, blocked, also)]),
+                ("split", splits), ("width", steps)):
+            if hits:
+                found[(net, layer, style)] = hits
 
     violations = []
     for (net, layer, style), hits in sorted(found.items()):
         hits.sort(key=lambda h: (h[0], h[1]))
         msg = f"{len(hits)} {MSG[style]} on {net or '<no net>'} {layer}"
-        v = violation(SCRIPT, SEVERITY[style], hits[0][0], layer,
+        v = violation(SCRIPT, severity(style, len(hits)), hits[0][0], layer,
                       net or None, [], msg, SCRIPT, kind=KIND, style=style)
         v["items"] = [{"msg": d, "pos": [checklib.rnd(p[0]), checklib.rnd(p[1])],
                        "uuid": u} for p, d, u in hits]
         violations.append(v)
     counts = {s: sum(len(h) for (_n, _l, st), h in found.items() if st == s)
-              for s in ("arc", "angle", "jog")}
+              for s in ALWAYS + COUNTED}
     total = segments + arcs
+    small = sum(counts[s] for s in COUNTED)
+    if total and small >= BOARD_MIN and small / total > BOARD_SHARE:
+        worst = max((h for h in found.items() if h[0][2] in COUNTED),
+                    key=lambda h: (len(h[1]), h[0]))
+        violations.append(violation(
+            SCRIPT, "error", worst[1][0][0], worst[0][1], None, [],
+            f"{small} needless steps, chopped pieces and odd widths over "
+            f"{total} pieces of track ({100 * small / total:.0f} %, at most "
+            f"{100 * BOARD_SHARE:.0f} %): {counts['jog']} jogs, "
+            f"{counts['split']} splits, {counts['width']} width changes",
+            SCRIPT, kind=KIND, style="board"))
     # a segment can be both off-angle and a jog's middle; count it once
     # (by uuid; a synthetic board without uuids falls back to position)
     flagged = len({u or p for hits in found.values() for p, _d, u in hits})
-    style = {"segments": segments, "arcs": arcs, "off_angle": counts["angle"],
-             "jogs": counts["jog"], "flagged": flagged,
+    style = {"segments": segments, "arcs": arcs,
+             "corners": arcs - counts["arc"], "off_angle": counts["angle"],
+             "jogs": counts["jog"], "splits": counts["split"],
+             "width_steps": counts["width"], "flagged": flagged,
              "score": checklib.rnd(1.0 - flagged / total, 3) if total else 1.0}
     return style, violations
-
-
-def _chord_radius(pts) -> float:
-    r = geom._arc_radius(pts[0], pts[len(pts) // 2], pts[-1])
-    return r if r else 0.0
 
 
 def run(argv=None):
