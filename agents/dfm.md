@@ -19,6 +19,12 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    paste + Edge.Cuts) + Excellon drill + mm pos CSV + zip, sha256 per file
    and for the zip. It deliberately does NOT subtract soldermask from silk
    (silk-over-pad must stay visible for the check).
+   - It refuses (exit 2, nothing written) a board that changed after a
+   release gate passed (`--allow-stale`), and the zip while a release gate
+   (drc_routed, verify, dfm, verify_release, dfm_release) is recorded
+   failing in state.json (`--allow-unreleased`; the manifest records
+   either). After a failed dfm gate, fix the board and re-run the gate
+   (step 4) before this export: the gate audits its own scratch package.
 2. `scripts/bom_cpl.py --pcb ... --out-dir fab/ --parts parts/parts.json
    --out reports/bom_cpl.json`
    (`--parts` takes the parts.json file, not the parts directory: given a
