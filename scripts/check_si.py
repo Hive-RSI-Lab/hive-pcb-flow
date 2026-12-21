@@ -455,9 +455,10 @@ def drive_states(spec) -> list[tuple[float, float]]:
     """(swing V, edge ns) of each state the net drives. A swing_v in the
     constraints is the one swing there is; a class with no states has one."""
     edge = spec.get("t_rise_ns", 2.0)
-    if spec.get("swing_v") is not None or not spec.get("states"):
+    states = CLASSES.get(spec.get("class"), {}).get("states")
+    if spec.get("swing_v") is not None or not states:
         return [(float(spec.get("swing_v", SWING_V)), edge)]
-    return [(float(v), edge if t is None else t) for v, t in spec["states"]]
+    return [(float(v), edge if t is None else t) for v, t in states]
 
 
 def budget_swing(spec_a, spec_v, swing) -> float:

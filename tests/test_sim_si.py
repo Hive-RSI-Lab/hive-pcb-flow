@@ -723,6 +723,9 @@ def test_check_si_still_reports_a_real_peak(tmp_path, monkeypatch):
 
 # ------------------------------------------------------------ usb_hs's two states (#1989)
 
+USB_HS = {**check_si.CLASSES["usb_hs"], "class": "usb_hs"}   # as resolve() gives it
+
+
 def usb_beside(gap=0.2, x1=12.0, victim="/V"):
     """A USB pair with `victim` running `gap` mm from D+ from x = 6 to x1."""
     y = 10 + 0.2 + gap
@@ -754,7 +757,7 @@ def test_a_usb_hs_pair_beside_a_digital_net_is_not_over_budget(tmp_path):
     for x1 in (12.0, 20.0):
         got = check(tmp_path, usb_beside(x1=x1), hs())
         assert not [v for v in xtalk(got) if v["net"] == "/V"]
-    specs = {"/H_DP": {**check_si.CLASSES["usb_hs"], "driver": "U1"}, "/V": {"driver": "U3"}}
+    specs = {"/H_DP": {**USB_HS, "driver": "U1"}, "/V": {"driver": "U3"}}
     bg, lm = load(tmp_path, usb_beside(x1=20.0))
     r = sim_si.simulate_pair(bg, lm, "/H_DP", "/V", specs, {}, frozenset())
     each = [sim_si.simulate_pair(bg, lm, "/H_DP", "/V", specs, {}, frozenset(),
@@ -768,7 +771,7 @@ def test_a_usb_hs_pair_beside_a_digital_net_is_not_over_budget(tmp_path):
 def test_the_worse_state_is_kept_and_a_runaway_names_its_state(tmp_path, monkeypatch):
     monkeypatch.setattr(sim_si, "available", lambda *a, **k: None)
     monkeypatch.setattr(sim_si, "_peaks", fake_peaks(0.35))
-    specs = {"/H_DP": {**check_si.CLASSES["usb_hs"], "driver": "U1"}, "/V": {"driver": "U3"}}
+    specs = {"/H_DP": {**USB_HS, "driver": "U1"}, "/V": {"driver": "U3"}}
     bg, lm = load(tmp_path, usb_beside())
     real = sim_si._run_engines
 
@@ -793,7 +796,7 @@ def test_the_worse_state_is_kept_and_a_runaway_names_its_state(tmp_path, monkeyp
 
 
 def test_drive_states_and_the_budget_they_are_held_to():
-    usb, plain = check_si.CLASSES["usb_hs"], check_si.CLASSES["spi"]
+    usb, plain = USB_HS, {**check_si.CLASSES["spi"], "class": "spi"}
     assert check_si.drive_states(usb) == [(0.4, 0.5), (3.3, 4.0)]
     assert check_si.drive_states({**usb, "t_rise_ns": 0.7}) == [(0.4, 0.7), (3.3, 4.0)]
     assert check_si.drive_states({**usb, "swing_v": 0.8}) == [(0.8, 0.5)]
