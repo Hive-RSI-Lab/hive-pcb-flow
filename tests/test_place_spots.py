@@ -135,6 +135,73 @@ def test_back_copper_does_not_block_a_front_part(tmp_path):
     assert back["from_near_mm"] > 0 and back["side"] == "back"
 
 
+def _pad_shapes(spot, pads):
+    """{number: box} in the board frame; pads {number: (x, y, w, h)}."""
+    out = {}
+    for n, (x, y, w, h) in pads.items():
+        b = affinity.rotate(box(x - w / 2, y - h / 2, x + w / 2, y + h / 2),
+                            -spot["deg"], origin=(0, 0))
+        out[n] = affinity.translate(b, spot["x"], spot["y"])
+    return out
+
+
+@pytest.mark.parametrize("side", ["front", "back"])
+@pytest.mark.parametrize("item", ["track", "via"])
+def test_a_pad_is_kept_off_its_sibling_pads_net(tmp_path, item, side):
+    # a pull-up: pad 1 on the rail, pad 2 a signal. It may sit on the rail's
+    # copper with pad 1, not with pad 2 (#1992)
+    two = {"1": (-0.8, 0, 0.6, 0.8), "2": (0.8, 0, 0.6, 0.8)}
+    part = _fp("R1", 5, 5, cy=(-1.4, -0.7, 1.4, 0.7), pads="".join(
+        f'    (pad "{n}" smd rect (at {x} {y}) (size {w} {h}) '
+        f'(layers "F.Cu") (net "{net}"))\n'
+        for (n, (x, y, w, h)), net in zip(two.items(), ("RAIL", "SIG"))))
+    layer = "F.Cu" if side == "front" else "B.Cu"
+    body = (_track(15, 2, 15, 18, "RAIL", w=2.4, layer=layer)
+            if item == "track" else _via(15, 10, "RAIL", size=2.4))
+    cu = (LineString([(15, 2), (15, 18)]) if item == "track"
+          else Point(15, 10)).buffer(1.2)
+    spec = {"R1": {"near": [15.8, 10], "deg": 0, "side": side}}
+    pcb = _pcb(tmp_path, part + body)
+    got = _place(pcb, spec)["R1"]
+    pads = _pad_shapes(got, two)
+    assert pads["2"].distance(cu) >= place_spots.CLEARANCE - 1e-6
+    assert pads["1"].intersects(cu)         # it still sits on its own net
+    assert got["pads_judged"]
+    # twin: the project's wider clearance moves pad 2 farther off
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps({"net_settings": {
+        "classes": [{"name": "Default", "clearance": 0.5}]}}))
+    pads = _pad_shapes(_place(pcb, spec)["R1"], two)
+    assert pads["2"].distance(cu) >= 0.5 - 1e-6
+
+
+def test_a_fine_pitch_part_may_stay_on_its_own_tracks(tmp_path):
+    # 0.5 mm pitch: each track passes 0.25 mm from the next pad, over the
+    # nets' clearance and under the 0.35 mm kept to other parts' copper
+    pads, body = "", ""
+    for i in range(4):
+        pads += _pad(str(i + 1), 0, i * 0.5, f"S{i}", 0.3)
+        body += _track(15, 10 + i * 0.5, 20, 10 + i * 0.5, f"S{i}", w=0.2)
+    part = _fp("U1", 15, 10, cy=(-0.4, -0.4, 0.4, 1.9), pads=pads)
+    got = _place(_pcb(tmp_path, part + body),
+                 {"U1": {"near": [15, 10.75], "deg": 0}})["U1"]
+    assert got["from_near_mm"] == 0
+
+
+def test_a_through_pad_is_kept_off_the_other_sides_tracks(tmp_path):
+    hole = ('    (pad "1" thru_hole circle (at 0 0) (size 1.2 1.2) '
+            '(drill 0.8) (layers "*.Cu") (net "N"))\n')
+    part = _fp("J1", 5, 5, pads=hole, attr="through_hole")
+    spec = {"J1": {"near": [15, 10]}}
+    for net, moved in (("A", True), ("N", False)):
+        pcb = _pcb(tmp_path, part + _track(5, 10, 25, 10, net, layer="B.Cu"),
+                   name=net)
+        got = _place(pcb, spec)["J1"]
+        assert (got["from_near_mm"] > 0) == moved
+        assert not moved or Point(got["x"], got["y"]).buffer(0.6).distance(
+            LineString([(5, 10), (25, 10)]).buffer(0.1)) >= \
+            place_spots.CLEARANCE - 1e-3
+
+
 # ------------------------------------------------------------ parts, holes
 
 def test_hole_through_both_sides_courtyard_only_its_own(tmp_path):
