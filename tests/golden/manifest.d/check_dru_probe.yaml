@@ -1,0 +1,13 @@
+# Seeded fault for check_dru_probe (#2003).
+mutants:
+  dru-rule-dead:
+    board: blinky2
+    script: mutations/dru_rule_dead.py
+    check: check_dru_probe
+    defect: >-
+      RULES fault: the board's .kicad_dru scopes a clearance rule with
+      A.Reference == 'U1' on a track; a track has no reference, so the rule
+      never matches and DRC passes without checking it
+    expect:
+      kind: rule_cannot_fire
+      severity: warning

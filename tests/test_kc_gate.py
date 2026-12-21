@@ -309,15 +309,16 @@ def test_drc_warns_on_a_rule_that_needs_b_on_one_item(monkeypatch, tmp_path):
 
 
 def test_drc_probe_flags_a_rule_with_no_hit(monkeypatch, tmp_path):
-    """#2003: drc-probe runs DRC once on a scratch copy whose rules are
-    raised past the board, credits each hit to the rule its message names,
-    and warns rule_cannot_fire for a rule with none. The board's own files
-    are never written."""
+    """#2003: drc-probe runs DRC on a scratch copy whose rules are raised
+    past the board, credits each hit to the rule its message names, gives
+    the gap rule left without a hit one wide run, and warns rule_cannot_fire
+    for a rule with none. The board's own files are never written."""
     seen = {}
 
     def fake(cli, args, pcb):
         seen["pcb"] = pcb
-        seen["dru"] = pcb.with_suffix(".kicad_dru").read_text("utf-8")
+        seen.setdefault("dru", pcb.with_suffix(".kicad_dru").read_text("utf-8"))
+        seen["last"] = pcb.with_suffix(".kicad_dru").read_text("utf-8")
         return {"coordinate_units": "mm", "violations": [{
             "type": "track_width", "severity": "error",
             "description": "Track width (rule 'live' min width 10.1000 mm; "
@@ -346,6 +347,8 @@ def test_drc_probe_flags_a_rule_with_no_hit(monkeypatch, tmp_path):
     row = rep["violations"][0]
     assert all(key in row for key in kc.SCHEMA_KEYS)
     assert row["severity"] == "warning" and '"dead"' in row["msg"]
+    assert [r["gap_mm"] for r in rep["runs"]] == [1.0, kc.PROBE_WIDE_GAP_MM]
+    assert "(min 25.2mm)" in seen["last"] and "min 25.2 mm" in row["msg"]
     dru.write_text(src.replace("0.1mm", "0.1MM"), encoding="utf-8")
     rep = kc.run_drc_probe(Path("kicad-cli"), board)
     assert [v["check"] for v in rep["violations"]] == ["rules_file_ignored"]
@@ -385,6 +388,43 @@ def test_drc_probe_reruns_past_kicads_report_cap(monkeypatch, tmp_path):
         "a": (199, 1), "b": (1, 2)}
     assert rep["status"] == "pass" and rep["violations"] == []
     assert rep["runs"][0]["checks_at_cap"] == ["track_width"]
+
+
+def test_drc_probe_widens_the_gap_for_nets_that_sit_apart(monkeypatch,
+                                                         tmp_path):
+    """A clearance rule between two nets 2 mm apart gets no hit at +1 mm,
+    yet it is live: the probe runs it once more at +PROBE_WIDE_GAP_MM and it
+    fires there, so no warning. A width rule left unproven gets no wide run."""
+    runs = []
+
+    def fake(cli, args, pcb):
+        dru = pcb.with_suffix(".kicad_dru").read_text("utf-8")
+        runs.append(dru)
+        if '"hv" (constraint clearance (min 25.635mm))' in dru:
+            return {"violations": [{
+                "type": "clearance", "severity": "error",
+                "description": "Clearance violation (rule 'hv' clearance "
+                               "25.6350 mm; actual 2.0000 mm)",
+                "items": []}]}
+        return {"violations": []}
+    monkeypatch.setattr(kc, "_run_json_report", fake)
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)\n", encoding="utf-8")
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text('(version 1)\n(rule "hv" (constraint clearance '
+                   '(min 0.635mm))\n  (condition "A.NetName == \'HV\' && '
+                   'B.NetName == \'RTN\'"))\n', encoding="utf-8")
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert len(runs) == 2 and rep["status"] == "pass", rep["runs"]
+    assert {r["rule"]: (r["hits"], r["run"]) for r in rep["rules"]} == {
+        "hv": (1, 2)}
+    dru.write_text('(version 1)\n(rule "w" (constraint track_width '
+                   '(min 0.2mm))\n  (condition "A.NetName == \'NONE\'"))\n',
+                   encoding="utf-8")
+    runs.clear()
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert len(runs) == 1
+    assert [v["check"] for v in rep["violations"]] == ["rule_cannot_fire"]
 
 
 def _fp_sym(ref, fp, extra=""):
