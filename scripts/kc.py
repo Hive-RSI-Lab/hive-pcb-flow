@@ -449,16 +449,16 @@ def probe_hits(probes: list[dict], violations: list[dict],
                examples: int = 3) -> list[dict]:
     """Each probed rule with the DRC rows that name it: KiCad writes the
     deciding rule into the message ("rule 'X' min width ...", "X minimum
-    gap ..."). -> [{rule, constraints, from_mm, to_mm, hits, kinds,
+    gap ..."). -> [{rule, constraint_kinds, from_mm, to_mm, hits, kinds,
     examples}] in probe order, one per rule; kinds counts the item kinds
     of each hit ("Track", "Pad+Track"), so a rule meant for tracks that
     fires only on pads shows it."""
     rules: dict[str, dict] = {}
     for p in probes:
         r = rules.setdefault(p["rule"], {
-            "rule": p["rule"], "constraints": [], "from_mm": {}, "to_mm": {},
+            "rule": p["rule"], "constraint_kinds": [], "from_mm": {}, "to_mm": {},
             "hits": 0, "kinds": {}, "examples": []})
-        r["constraints"].append(p["constraint"])
+        r["constraint_kinds"].append(p["constraint"])
         r["from_mm"][p["constraint"]] = p["from_mm"]
         r["to_mm"][p["constraint"]] = p["to_mm"]
     pats = {n: re.compile(r"(?<![\w.-])" + re.escape(n) + r"(?![\w.-])")
@@ -565,7 +565,7 @@ def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
                 continue
             if gap < PROBE_WIDE_GAP_MM and any(
                     c in routelib.DRU_PROBE_GAP_TYPES
-                    for n in left for c in rules[n]["constraints"]):
+                    for n in left for c in rules[n]["constraint_kinds"]):
                 gap = PROBE_WIDE_GAP_MM
                 continue
             break
@@ -574,7 +574,7 @@ def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
         if r["hits"]:
             continue
         raised_to = ", ".join(f"{c} min {r['to_mm'][c]} mm"
-                              for c in r["constraints"])
+                              for c in r["constraint_kinds"])
         why = ("its condition matches nothing it tests here, or a later "
                "rule overrides it, so a clean DRC says nothing about it")
         if full and r["rule"] in left and len(runs) >= PROBE_MAX_RUNS:
