@@ -262,7 +262,7 @@ def close_wires(segs: list[tuple]) -> list[tuple]:
     return bad
 
 
-def detours(wires, pins) -> list[tuple]:
+def detours(wires, pins, paths=None) -> list[tuple]:
     """Count each run between pins or branches once. A branch is a fixed
     endpoint too: moving through it would disconnect the third leg. Ignore
     short pin escapes and straight runs with a small jog. Coordinates in mm.
@@ -283,14 +283,18 @@ def detours(wires, pins) -> list[tuple]:
     for start in sorted(stops):
         for end in sorted(graph.get(start, ())):
             prev = start
+            chain = [start, end]
             length = math.dist(start, end)
             while end not in stops and len(graph[end]) == 2:
                 prev, end = end, next(iter(graph[end] - {prev}))
+                chain.append(end)
                 length += math.dist(prev, end)
             if end in stops and start < end:
                 direct = sum(abs(a - b) for a, b in zip(start, end))
                 if length >= max(1.5 * direct, direct + 10.16) - 1e-6:
                     bad.append((start, end, round(length, 3), round(direct, 3)))
+                    if paths is not None:
+                        paths.append(chain)
     return bad
 
 

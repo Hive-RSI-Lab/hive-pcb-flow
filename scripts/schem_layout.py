@@ -6582,6 +6582,132 @@ def _jog_gaps(path: Path, top: Path, before) -> int:
     return done
 
 
+def _shortcut(text, chain, pins, fixed, stem):
+    """Replace one unbranched excursion. Let a tee slide along the remaining
+    wire, leaving the old tee as an ordinary bend. Carry a local name along."""
+    edges = {frozenset((a, b)) for a, b in zip(chain, chain[1:])}
+    edits, kept, removed = [], [], set()
+    for m in _WIRE_FORM.finditer(text):
+        w = tuple(map(float, m.groups()))
+        pair = w[:2], w[2:]
+        if frozenset(pair) in edges:
+            edits.append((m.start(), _close(text, m.start()), ""))
+            removed.update(_run_cells(*map(cell, pair)))
+        else:
+            kept.append(pair)
+    if len(edits) != len(edges):
+        return
+    a, b = cell(chain[0]), cell(chain[-1])
+    if a not in pins:
+        a, b = b, a
+    if a not in pins:
+        return
+    occupied = {c for w in kept for c in _run_cells(*map(cell, w))}
+    ends = [cell(p) for w in kept for p in w]
+    targets = {b}
+    if b not in pins and ends.count(b) == 2:
+        for w in kept:
+            if b in map(cell, w):
+                targets.update(c for c in map(cell, w) if ends.count(c) == 2 and c not in pins)
+    box = (min(a[0], b[0])-4, min(a[1], b[1])-4, max(a[0], b[0])+4, max(a[1], b[1])+4)
+    run = _loop_route({a}, targets, {}, pins, {}, fixed | occupied, set(), box)
+    if not run or len(run) >= len(removed):
+        return
+    if run[-1] != b:
+        for m in _JUNCTION_AT.finditer(text):
+            if cell(tuple(map(float, m.groups()))) == b:
+                edits.append((m.start(), _close(text, m.start()), ""))
+    forms_ = _loop_forms(run, {run[-1]} if run[-1] != b else set(), {}, stem)
+    for i, j, _name, at in _label_spans(text):
+        if at:
+            x, y = float(at.group(1)), float(at.group(2))
+            if cell((x, y)) in removed - occupied - set(run):
+                legs = [(u, v) for u, v in _loop_legs(run) if u[1] == v[1]]
+                if not legs:
+                    return
+                u, v = max(legs, key=lambda leg: abs(leg[0][0] - leg[1][0]))
+                nx, ny = pos(min(u, v))
+                nx += G
+                edits.append((i, j, _shift_form(text[i:j], nx - x, ny - y)))
+    for i, j, sub in sorted(edits, reverse=True):
+        text = text[:i] + sub + text[j:]
+    k = text.rstrip().rfind(")")
+    return text[:k] + "\n".join(forms_) + "\n" + text[k:]
+
+
+def _shortcut_variants(sheet, chain, pins, fixed):
+    """If a bend crowds the approach to a tee, try shifting the adjacent
+    elbow by one pin pitch. Only move a leg with a free bend at each end."""
+    yield sheet.text
+    tips = [cell(p) for w in sheet.wires for p in w]
+    anchors = {cell(p) for _, p in _Drawn(sheet).labels}
+    for end in (chain[0], chain[-1]):
+        if cell(end) in pins:
+            continue
+        for wire in sheet.wires:
+            if len(wire) != 2 or any(p in chain for p in wire):
+                continue
+            a, b = map(cell, wire)
+            if any(c in pins or tips.count(c) != 2 for c in (a, b)):
+                continue
+            if min(math.dist(cell(end), c) for c in (a, b)) > 10:
+                continue
+            for trial in _jog_tries(sheet.text, (*wire[0], *wire[1]), sheet.path.name)[:2]:
+                added = set(_WIRE_FORM.findall(trial)) - set(_WIRE_FORM.findall(sheet.text))
+                carried = anchors & set(_run_cells(a, b))
+                clear = True
+                for leg in added:
+                    xy = tuple(map(float, leg))
+                    cells = _run_cells(cell(xy[:2]), cell(xy[2:]))
+                    carried.difference_update(cells)
+                    if (set(cells) - pins) & fixed:
+                        clear = False
+                if clear and not carried:
+                    yield trial
+
+
+def _shorten_detours(path: Path, top: Path, before) -> int:
+    """Bound the search on busy pages. Keep only a shorter drawing with
+    every net unchanged and no other lint count higher, including mark_stray."""
+    import schem_lint as lint
+
+    sheet = Sheet(path)
+    pins = [s.pin_page(p) for s in sheet.syms for p in s.visible_pins()]
+    paths = []
+    lint.detours(sheet.wires, pins, paths)
+    if not paths:
+        return 0
+    fixed = _loop_fixed(path)
+    for sym in sheet.syms:
+        if sym.is_power:
+            x, y, u, v = sym.body_box()
+            fixed.update(_cells_of((x - G, y, u + G, v)))
+    pc = set(map(cell, pins))
+    was = lint.measure(path, _cli())
+    done = 0
+    for chain in paths[:4]:
+        if any(pos(cell(p)) != p for p in chain):
+            continue
+        for i, base in enumerate(_shortcut_variants(sheet, chain, pc, fixed)):
+            if i >= 5:
+                break
+            trial = _shortcut(base, chain, pc, fixed, f"{path.name}-short-{chain[0]}")
+            if trial is None:
+                continue
+            path.write_text(trial, encoding="utf-8")
+            _settle_wired_text(path, top, before)
+            got = lint.measure(path, _cli())
+            if (got["detours"] < was["detours"]
+                    and all(v <= was[k] for k, v in got.items() if isinstance(v, int))
+                    and not diff_netlists(before, netlist(top))):
+                sheet = Sheet(path)
+                was = got
+                done += 1
+                break
+            path.write_text(sheet.text, encoding="utf-8")
+    return done
+
+
 def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
     """After a redraw, on the site's copy: wire the label-only ties that
     have a clear run, repack and settle the text, as on a drawn sheet. Each
@@ -6653,13 +6779,16 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         moved = _settle_wired_text(path, top, before)
         if moved:
             rep["text_moved"] = moved
+        shorter = _shorten_detours(path, top, before)
+        if shorter:
+            rep["shortened"] = shorter
         if diff_netlists(before, netlist(top)):
             raise LayoutError("netlist changed after the site passes")
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw
         path.write_text(redrawn, encoding="utf-8")
         for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
                   "pin_text_hidden", "rails_wired", "tails_pulled", "marks_reseated",
-                  "gaps_jogged", "twins_dropped", "gaps_closed", "groups_lifted"):
+                  "gaps_jogged", "twins_dropped", "gaps_closed", "groups_lifted", "shortened"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 

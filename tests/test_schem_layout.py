@@ -2666,3 +2666,28 @@ def test_kicad_timeout_twice_is_raised(monkeypatch):
     monkeypatch.setattr(sl.subprocess, "run", slow)
     with pytest.raises(sl.subprocess.TimeoutExpired):
         sl.kicad(["kicad-cli", "x"])
+
+
+def test_shortcut_carries_label_and_preserves_pin_endpoints():
+    chain = [(12.7, 12.7), (12.7, 25.4), (25.4, 25.4), (25.4, 12.7)]
+    wires = [f'(wire (pts (xy {x} {y}) (xy {u} {v})))'
+             for (x, y), (u, v) in zip(chain, chain[1:])]
+    text = '(kicad_sch ' + ' '.join(wires) + ' (label "OUT" (at 12.7 25.4 0)))'
+    pins = {(10, 10), (20, 10)}
+    new = sl._shortcut(text, chain, pins, set(), "short")
+    assert sl._WIRE_FORM.findall(new) == [("12.7", "12.7", "25.4", "12.7")]
+    assert '(label "OUT" (at 13.97 12.7 0))' in new
+    assert sl._shortcut(text, chain, pins, {(15, y) for y in range(5, 16)}, "blocked") is None
+
+
+def test_shortcut_relocates_tee_to_nearer_bend():
+    chain = [(12.7, 12.7), (12.7, 25.4), (38.1, 25.4), (38.1, 12.7)]
+    wires = [f'(wire (pts (xy {x} {y}) (xy {u} {v})))'
+             for (x, y), (u, v) in zip(chain, chain[1:])]
+    text = ('(kicad_sch ' + ' '.join(wires) + ' (junction (at 38.1 12.7))'
+            ' (wire (pts (xy 25.4 12.7) (xy 38.1 12.7)))'
+            ' (wire (pts (xy 25.4 12.7) (xy 25.4 10.16)))'
+            ' (wire (pts (xy 38.1 12.7) (xy 38.1 10.16))))')
+    new = sl._shortcut(text, chain, {(10, 10), (20, 8), (30, 8)}, set(), "tee")
+    assert sl._JUNCTION_AT.findall(new) == [("25.4", "12.7")]
+    assert ("12.7", "12.7", "25.4", "12.7") in sl._WIRE_FORM.findall(new)
