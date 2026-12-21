@@ -458,3 +458,97 @@ def test_a_sense_tab_with_paste_is_still_a_pad(tmp_path):
     found = cmf.fit_model(_mesh(tmp_path, CHIP), (0.6, 0.0, 0.0), ONE, Z,
                           False, bare)
     assert _kinds(found) == ["model_offset"]
+
+
+# ------------------------------- the ordered part's height and case (#1592)
+
+def _parts(tmp_path, height=None, package="Plugin,P=2.54mm", attr="Height",
+           refdes=("J1",), lcsc="C1234"):
+    import json
+    attrs = [{"name": "Pitch", "value": "2.54mm"}]
+    if height is not None:
+        attrs.append({"name": attr, "value": height})
+    row = {"lcsc": lcsc, "mpn": "HDR-3", "package": package,
+           "attributes": attrs}
+    if refdes:
+        row["refdes"] = list(refdes)
+    f = tmp_path / "parts.json"
+    f.write_text(json.dumps({"parts": [row]}), encoding="utf-8")
+    return f
+
+
+def test_a_model_taller_than_the_ordered_part_is_warned(tmp_path):
+    # HDR's top stands 8.5 mm above the board
+    pcb = _board(tmp_path, _wrl(tmp_path / "hdr.wrl", HDR))
+    _parts(tmp_path, "11.5mm", attr="Height Above Board")
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    (v,) = payload["violations"]
+    assert (v["kind"], v["severity"], v["refs"]) == \
+        ("model_height_mismatch", "warning", ["J1"])
+    assert v["measured_mm"] == pytest.approx(8.5, abs=0.01)
+    assert v["height_mm"] == 11.5 and v["height_attr"] == "Height Above Board"
+    assert "11.5 mm" in v["msg"] and "as ordered" in v["fix"]
+    assert payload["part_heights_judged"] == 1
+
+
+@pytest.mark.parametrize("height", ["8.5mm", "8.3mm", "8.0mm~8.7mm",
+                                    "8.7mm(Max)"])
+def test_a_model_at_the_ordered_height_is_quiet(tmp_path, height):
+    pcb = _board(tmp_path, _wrl(tmp_path / "hdr.wrl", HDR))
+    _parts(tmp_path, height)
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    assert payload["status"] == "pass", payload["violations"]
+    assert payload["part_heights_judged"] == 1
+
+
+def test_no_stated_height_or_no_parts_json_is_not_judged(tmp_path):
+    pcb = _board(tmp_path, _wrl(tmp_path / "hdr.wrl", HDR))
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    assert payload["status"] == "pass" and "parts_json" not in payload
+    # a header's insulation height is its plastic, not the part's top
+    _parts(tmp_path, "2.5mm", attr="Insulation Height")
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    assert payload["status"] == "pass"
+    assert payload["part_heights_unstated"] == 1
+
+
+def test_the_row_is_found_by_the_footprints_lcsc_field(tmp_path):
+    pcb = _board(tmp_path, _wrl(tmp_path / "hdr.wrl", HDR))
+    text = pcb.read_text().replace(
+        '(property "Reference" "J1" (at 0 -2 0))',
+        '(property "Reference" "J1" (at 0 -2 0))\n'
+        '  (property "LCSC" "C1234" (at 0 0 0))')
+    pcb.write_text(text)
+    (tmp_path / "parts").mkdir()
+    parts = _parts(tmp_path / "parts", "12mm", refdes=())
+    for given in ([], ["--parts", str(parts.parent)], ["--parts", str(parts)]):
+        payload, _ = cmf.run(["--pcb", str(pcb)] + given)
+        assert [v["kind"] for v in payload["violations"]] == \
+            ["model_height_mismatch"]
+
+
+def test_a_model_named_for_another_chip_case_is_warned(tmp_path):
+    wrl = _wrl(tmp_path / "C_0402_1005Metric.wrl", HDR)
+    pcb = _board(tmp_path, wrl)
+    _parts(tmp_path, package="0603")
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    (v,) = payload["violations"]
+    assert (v["kind"], v["model_case"], v["part_case"]) == \
+        ("model_case_mismatch", "0402", "0603")
+    _parts(tmp_path, package="0402")
+    assert cmf.run(["--pcb", str(pcb)])[0]["status"] == "pass"
+
+
+@pytest.mark.parametrize("text, case", [
+    ("C_0201_0603Metric.wrl", "0201"), ("R_0603_1608Metric.step", "0603"),
+    ("C0805.wrl", "0805"), ("0402", "0402"), ("SOT-23", None),
+    ("CASE-A-3216-18(mm)", None), ("SMD,P=0.5mm", None),
+    ("R_0402_0603.wrl", None), ("LQFP-48(7x7)", None)])
+def test_chip_case_names_one_case_or_none(text, case):
+    assert cmf.chip_case(text) == case
+
+
+def test_a_missing_parts_file_given_is_an_error(tmp_path):
+    pcb = _board(tmp_path, _wrl(tmp_path / "hdr.wrl", HDR))
+    with pytest.raises(cmf.checklib.CheckError):
+        cmf.run(["--pcb", str(pcb), "--parts", str(tmp_path / "nope.json")])
