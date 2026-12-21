@@ -182,7 +182,8 @@ def check(bg, constraints: dict) -> tuple[list[dict], list[dict]]:
                 next(la for la in area["layers"]
                      if la in uncovered or la in inside), None, [],
                 _message(area, uncovered, inside, region.area), SCRIPT,
-                keepout=area["index"], declared=area["declared"],
+                kind="keepout_uncovered", keepout=area["index"],
+                declared=area["declared"],
                 uncovered_mm2=uncovered, copper_inside=inside))
     return viols, rows
 

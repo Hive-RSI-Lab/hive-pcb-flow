@@ -96,7 +96,8 @@ def _run(tmp_path, *items, keep=None):
 
 def _one(rep):
     (v,) = rep["violations"]
-    assert (v["check"], v["severity"]) == ("keepout_uncovered", "warning")
+    assert (v["check"], v["kind"], v["severity"]) == (
+        "keepout_uncovered", "keepout_uncovered", "warning")
     return v
 
 
