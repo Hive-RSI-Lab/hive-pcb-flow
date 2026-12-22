@@ -19,7 +19,9 @@ The next two also changed how clusters that feed one part share its current,
 which #2035 never asked for. Review found holes in both, so that part came out
 again. What is left can add an error and never takes one away: a cluster short
 only by its barrels lends its vias to no other, and has no thin track near it
-judged again.
+judged again. A third review still found a way to lose an error: the ceiling
+sent a capacitor's via to the branch-load bound, which let it off at the small
+load beyond it instead of its ripple. That case is held to the ripple now.
 
 Lesson: a limit the board may set for itself needs a physical ceiling, or it
 is an off switch. And when a fix keeps failing review outside what the issue

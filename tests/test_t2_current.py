@@ -2319,6 +2319,91 @@ def test_a_cluster_short_by_its_barrels_leaves_the_tracks_alone(
     assert declared and declared <= thin(check_current.PLATING_MM)
 
 
+def _barrel(dt_c: float = 10.0) -> float:
+    return check_current.barrel_amps(0.3, check_current.PLATING_MM, dt_c)
+
+
+def test_the_barrel_is_rated_at_the_entrys_own_rise(tmp_path_factory):
+    bg = _board(tmp_path_factory, "barreldt", _star())
+    assert _barrel(10.0) < 1.3 < _barrel(20.0)
+
+    def short(dt_c):
+        return _kinds(_run_cli(bg, [dict(
+            STAR, current_a=1.3, via_amps=6.0, dt_c=dt_c)])["violations"],
+            "insufficient_transition_vias")
+    assert [v["required"] for v in short(10)] == [2, 2, 2]
+    assert short(20) == []
+
+
+def test_a_bounded_branch_is_held_to_the_barrel(tmp_path_factory):
+    """Each load is under the declared 6 A but over what its via carries."""
+    bg = _board(tmp_path_factory, "barrelleaf", _star())
+    load = round(_barrel() + 0.2, 2)
+    found = _kinds(_run_cli(bg, [dict(
+        STAR, current_a=4.0, via_amps=6.0,
+        loads={"U2": load, "U3": load, "U4": 0.5})])["violations"],
+        "insufficient_transition_vias")
+    assert [(v["pos"], v["required"], v["leaf_loads"]) for v in found] == [
+        ([10.0, 2.0], 2, ["U2"]), ([10.0, 5.0], 2, ["U3"])]
+
+
+def test_plane_fed_stubs_are_held_to_the_barrel(stub_bg):
+    """The load's stub (1.5 A) and the source's (3 A) both pass at the
+    declared 6 A; one 0.3 mm via carries neither."""
+    entry = dict(STUB_ENTRY, current_a=3.0, via_amps=6.0, loads={"U2": 1.5})
+    vs, _ = check_current.check_net(stub_bg, entry, None,
+                                    check_current.PLATING_MM)
+    found = _kinds(vs, "insufficient_transition_vias")
+    assert {(v["pos"][0], v["severity"], v["required"],
+             bool(v.get("source_stub"))) for v in found} == {
+        (12.0, "error", 2, False),
+        (2.0, "error", math.ceil(3.0 / _barrel()), True)}
+
+
+def _cap_star() -> str:
+    """J1 feeds a trunk; one 0.3 mm via each drops to C2, U3 and U4."""
+    val = '"Reference" "C2" (at 0 0 0))'
+    body = (_part("J1", 2, 5) + _seg(2, 5, 10, 5, "PWR", 3.0, "F.Cu")
+            + _seg(10, 2, 10, 8, "PWR", 2.5, "F.Cu"))
+    for ref, y in (("C2", 2), ("U3", 5), ("U4", 8)):
+        body += (_drilled(10, y, 0.3) + _seg(10, y, 14, y, "PWR", 2.9, "B.Cu")
+                 + _part(ref, 14.5, y, "B.Cu"))
+    return body.replace(
+        val, val + '\n    (property "Value" "22uF 25V X5R" (at 0 0 0))')
+
+
+def _ripple_cons(iout_a: float) -> dict:
+    # at half duty the input capacitors carry half the output current
+    return {"blocks": [{"topology": "class-d-amp", "block": "B1", "name": "t",
+                        "operating_point": {"bus_net": "PWR",
+                                            "iout_a": iout_a, "duty": 0.5}}]}
+
+
+@pytest.mark.parametrize("budget,via_amps,loads", [
+    # 4 A of ripple is over the declared 3 A too. J1, U3 and U4 draw 1.0 A,
+    # which the barrel carries: that smaller sum must not let C2's via off
+    (3.0, 3.0, {"J1": 0.4, "U3": 0.3, "U4": 0.3}),
+    # the budget fits the barrel and the ripple fits the declared 6 A
+    (1.0, 6.0, None),
+])
+def test_a_capacitor_branch_is_held_to_the_barrel_at_its_ripple(
+        tmp_path_factory, budget, via_amps, loads):
+    bg = _board(tmp_path_factory, f"barrelcap{via_amps:g}", _cap_star())
+    entry = {"net": "PWR", "current_a": budget, "via_amps": via_amps,
+             "source": "J1"}
+    if loads:
+        entry["loads"] = loads
+        assert sum(loads.values()) < _barrel()
+
+    def short(*plating):
+        vs, _ = check_current.check_net(bg, entry, _ripple_cons(8.0), *plating)
+        return [(v["pos"], v["severity"], v["required"], v["refs"])
+                for v in _kinds(vs, "insufficient_transition_vias")]
+    declared, held = short(), short(check_current.PLATING_MM)
+    assert held == [([10.0, 2.0], "error", math.ceil(4.0 / _barrel()), ["C2"])]
+    assert bool(declared) is (4.0 > via_amps)
+
+
 @pytest.mark.parametrize("key,value,cited", [
     ("loads", {"U2": "x"}, "loads.U2 must be"), ("loads", {"U2": None}, "loads.U2 must be"),
     ("loads", {"U2": -1}, "loads.U2 must be"),

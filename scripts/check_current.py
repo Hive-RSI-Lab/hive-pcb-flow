@@ -2638,7 +2638,7 @@ def _per_via(per: float, declared: float) -> str:
     if per >= declared:
         return f"(>= 1 via per {declared} A)"
     return (f"(>= 1 via per {per:.2f} A, the average here: the declared "
-            f"via_amps {declared:g} is more than these plated barrels carry)")
+            f"via_amps {declared:g} is more than these vias' drills support)")
 
 
 def _entry_number(net: str, name: str, raw) -> float:
@@ -3056,6 +3056,15 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
         over = rescue and len(group) * per < rail
         leaf = cluster_leaf_bound(bg, net, group) \
             if len(group) < need else None
+        if leaf is not None and over and sources \
+                and len(group) >= math.ceil(amps / via_amps):
+            # short only by its barrels: a capacitor branch with a ripple
+            # figure is judged at that ripple, as at the declared via_amps,
+            # not let off at the smaller load beyond it
+            branch = cluster_branch(bg, net, group, sources)
+            known = cap_ripple(bg, net, branch[0], cons) if branch else None
+            if known and "amps" in known:
+                leaf = None
         if leaf is not None and leaf[0] < amps:
             # every side but one feeds only bounded loads: their sum
             amps = leaf[0]
@@ -3077,7 +3086,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                 # a thin track on that branch carries no more than it does; a
                 # cluster short only by its barrels leaves the tracks alone
                 declared = len(group) < max(1, math.ceil(amps / via_amps)) \
-                    or len(group) * via_amps < rail
+                    or (rip and "amps" in rip
+                        and len(group) * via_amps < rail)
                 for v, t in list(undersized) if declared else ():
                     mid = t.shape.interpolate(0.5, normalized=True).coords[0]
                     if region_current(entry, mid) is None and any(
