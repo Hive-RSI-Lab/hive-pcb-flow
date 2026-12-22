@@ -79,7 +79,9 @@ WIDTH_STEP_MM = 0.02  # a width change under this is a rounding remnant
 CORNER_WIDTHS = 10.0  # a corner's radius: at most this many track widths ...
 CORNER_MM = 2.0       # ... or this, whichever is larger
 CORNER_SWEEP = 181.0  # degrees; a U-turn of a tuning bump is 180
+RADIUS_SLACK = 1.01   # a radius read back from rounded points is this near
 TANGENT_DEG = 5.0     # an arc end within this of its neighbour is tangent
+UTURN_DEG = 170.0     # past this an arc's end tangents no longer meet nearby
 CORNER_CHAIN = 2      # arcs in a row before it is a curve, not a corner
 FEW = 2               # jogs, splits or width steps a net may keep per layer
 BOARD_SHARE = 0.05    # of all pieces, across the board ...
@@ -260,6 +262,49 @@ def _circle(p0, mid, p1):
             (a0 + turn) % 360.0, (a1 + turn) % 360.0)
 
 
+def square_corners(segs: list, arcs: list, blocked: list
+                   ) -> tuple[list, list]:
+    """The trace as drawn before its corners were rounded: each arc becomes
+    the two straight legs that meet where its end tangents cross, and a leg
+    runs into the straight piece it is tangent to. A sidestep keeps its size
+    whether its corners are sharp or round, so find_jogs reads this. Returns
+    (segments, end points of the arcs that have no such corner: U-turns)."""
+    pieces = dict(enumerate(segs))
+    also, joints = [], []
+    for pts, w, u in arcs:
+        p0, p1 = pts[0], pts[-1]
+        g = _circle(p0, pts[len(pts) // 2], p1)
+        if g is None or g[2] > UTURN_DEG:
+            also += [p0, p1]
+            continue
+        _c, r, sweep, h0, _h1 = g
+        leg, h = r * math.tan(math.radians(sweep / 2)), math.radians(h0)
+        x = (p0[0] + leg * math.cos(h), p0[1] + leg * math.sin(h))
+        for e in (p0, p1):
+            pieces[len(pieces)] = (e, x, w, u)
+            joints.append(_key(e))
+    ends: dict[tuple, list] = {}
+    for i, (a, b, _w, _u) in pieces.items():
+        ends.setdefault(_key(a), []).append(i)
+        ends.setdefault(_key(b), []).append(i)
+    taken = {_key(p) for p in also}
+    for k in dict.fromkeys(joints):
+        ids = ends[k]
+        if (len(ids) != 2 or ids[0] == ids[1] or k in taken
+                or any(b.covers(Point(k)) for b in blocked)):
+            continue
+        i, j = sorted(ids)          # the board's own segment first: its uuid
+        (a, b, wi, u), (c, d, wj, _u) = pieces[i], pieces[j]
+        far_i, far_j = (b if _key(a) == k else a), (d if _key(c) == k else c)
+        turn = abs((_heading(far_i, k) - _heading(k, far_j) + 180) % 360 - 180)
+        if abs(wi - wj) > 1e-6 or turn > TANGENT_DEG:
+            continue
+        pieces[i] = (far_i, far_j, wi, u)
+        del pieces[j]
+        ends[_key(far_j)] = [i if n == j else n for n in ends[_key(far_j)]]
+    return list(pieces.values()), also
+
+
 def find_curves(arcs: list, segs: list, blocked: list) -> list[tuple]:
     """arcs: [(points, width, uuid)] of one net on one layer. Returns
     [(pos, detail, uuid)] for every arc that is not a rounded corner."""
@@ -292,7 +337,7 @@ def find_curves(arcs: list, segs: list, blocked: list) -> list[tuple]:
         if sweep > CORNER_SWEEP:
             why[i] = f"turns {sweep:.0f} deg"
             continue
-        if r > max(CORNER_WIDTHS * w, CORNER_MM) + 1e-6:
+        if r > max(CORNER_WIDTHS * w, CORNER_MM) * RADIUS_SLACK:
             why[i] = "too wide for a corner"
             continue
         straight = False
@@ -301,12 +346,12 @@ def find_curves(arcs: list, segs: list, blocked: list) -> list[tuple]:
             on = tangent(i, k, out)
             joined[i] |= {j for j in on if j is not None}
             straight |= None in on
-            if on:
+            # a pad or via under the end hides whatever meets it there
+            if on or any(b.covers(Point(pt)) for b in blocked):
                 continue
-            if any(j != i for j, _h in ends.get(k, ())):
-                why[i] = "kinks where it meets the trace"
-            elif not any(b.covers(Point(pt)) for b in blocked):
-                why[i] = "has a loose end"
+            why[i] = ("kinks where it meets the trace"
+                      if any(j != i for j, _h in ends.get(k, ()))
+                      else "has a loose end")
         if i not in why and not straight and not joined[i]:
             why[i] = "no straight trace on either end"
     seen = set()
@@ -355,10 +400,11 @@ def score_board(bg) -> tuple[dict, list[dict]]:
         blocked = _blocked_points(bg, net, layer)
         also = [p for pts, _w, _u in bends for p in (pts[0], pts[-1])]
         splits, steps = find_splits(segs, blocked, also)
+        square, turns = square_corners(segs, bends, blocked)
         for style, hits in (
                 ("arc", find_curves(bends, segs, blocked)),
                 ("jog", [(p, f"sidestep {side:.3f} mm", u)
-                         for p, side, u in find_jogs(segs, blocked, also)]),
+                         for p, side, u in find_jogs(square, blocked, turns)]),
                 ("split", splits), ("width", steps)):
             if hits:
                 found[(net, layer, style)] = hits

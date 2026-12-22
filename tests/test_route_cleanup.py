@@ -571,6 +571,46 @@ def _dirty_synthetic(tmp_path_factory, name):
     return _pcb(tmp_path_factory, name, body)
 
 
+def test_no_pass_changes_locked_copper(tmp_path_factory):
+    """Each pass has one thing to do on this board; with that copper locked
+    it does nothing, and a locked off-angle track is listed as left."""
+    segs = [("stub1", (10, 10), (12, 10)),                      # dangling
+            ("corn1", (20, 10), (24, 10)), ("corn2", (24, 10), (24, 14)),
+            ("jogs1", (10, 20), (15, 20)), ("jogs2", (15, 20), (15.1, 20.1)),
+            ("jogs3", (15.1, 20.1), (20, 20.1)),                # dejog
+            ("part1", (10, 25), (15, 25)), ("part2", (15, 25), (20, 25)),
+            ("skew1", (10, 30), (20, 31)),                      # off-angle
+            ("loop1", (40, 20), (46, 20)), ("loop2", (46, 20), (46, 21)),
+            ("loop3", (46, 21), (40, 21)), ("loop4", (40, 21), (40, 20))]
+    pads = [(10, 10), (20, 10), (24, 14), (10, 20), (20, 20.1), (10, 25),
+            (20, 25), (10, 30), (20, 31), (40, 20), (46, 21)]
+    body = "".join(_fp(f"R{i}", x, y, pads=_pad("1", 0, 0, "VCC"))
+                   for i, (x, y) in enumerate(pads))
+    body += "".join(_seg(u, a, b) for u, a, b in segs)
+    body += ('  (via (at 30 30) (size 0.6) (drill 0.3)'
+             ' (layers "F.Cu" "B.Cu") (net 1) (uuid "viaa1"))\n')
+
+    def plan(text, name):
+        p = _pcb(tmp_path_factory, name, text)
+        return rcl.run(["--pcb", str(p), "--dry-run", "--dejog"])[0]
+
+    free = plan(body, "free")
+    for k in ("dangling_segments", "dangling_vias", "loops_broken",
+              "off_angle_snapped", "jogs_merged", "splits_joined",
+              "corners_smoothed"):
+        assert free[k] >= 1, k
+    held = plan(body.replace(" (uuid", " (locked yes) (uuid"), "held")
+    assert held["ops"] == []
+    assert [(x["uuid"], x["reason"]) for x in held["off_angle_left"]] == [
+        ("skew1", "locked")]
+    # one locked piece holds its own jog, corner and split; the rest goes on
+    for u in ("jogs2", "corn1", "part1"):
+        one = plan(body.replace(f'(uuid "{u}")',
+                                f'(locked yes) (uuid "{u}")'), f"one-{u}")
+        gone = {o.get("uuid") for o in one["ops"]}
+        assert u not in gone and "stub1" in gone
+
+
 def test_parse_items(tmp_path_factory):
     p = _dirty_synthetic(tmp_path_factory, "parse")
     segs, vias = rcl.parse_items(p, ["F.Cu", "B.Cu"])

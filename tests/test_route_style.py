@@ -20,6 +20,7 @@ one at a time and errors in number (2026-12-21); rounded corners pass:
 """
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -196,6 +197,75 @@ def test_corner_tuning_bumps_pass(tmp_path):
          + _seg((202, 305), (202, 310), uid="u3"))
     p = _score(_board(tmp_path, u))
     assert (p["status"], p["style"]["corners"]) == ("pass", 1)
+
+
+def _round(pts, r, uid, w=0.25):
+    """A trace along `pts` with every corner rounded to radius r."""
+    out, at = "", pts[0]
+    for n, (p, c, q) in enumerate(zip(pts, pts[1:], pts[2:])):
+        d1, d2 = math.dist(p, c), math.dist(c, q)
+        u1 = ((c[0] - p[0]) / d1, (c[1] - p[1]) / d1)
+        u2 = ((q[0] - c[0]) / d2, (q[1] - c[1]) / d2)
+        turn = math.acos(u1[0] * u2[0] + u1[1] * u2[1])
+        cut = r * math.tan(turn / 2)
+        a = (c[0] - cut * u1[0], c[1] - cut * u1[1])
+        b = (c[0] + cut * u2[0], c[1] + cut * u2[1])
+        inward = (u2[0] - u1[0], u2[1] - u1[1])
+        off = (r / math.cos(turn / 2) - r) / math.hypot(*inward)
+        mid = (c[0] + off * inward[0], c[1] + off * inward[1])
+        a, b, mid = (tuple(round(v, 6) for v in p) for p in (a, b, mid))
+        if math.dist(at, a) > 1e-4:
+            out += _seg(at, a, w, f"{uid}s{n}")
+        out += _arc(a, mid, b, w, f"{uid}a{n}")
+        at = b
+    return out + _seg(at, pts[-1], w, f"{uid}end")
+
+
+def test_jog_with_rounded_corners_is_still_a_jog(tmp_path):
+    def step(y, side):
+        return [(200, y), (205, y), (205 + side, y + side), (212, y + side)]
+
+    small = _round(step(200, 0.2), 0.1, "small")
+    # the two arcs meet with no straight between them
+    r = 0.2 / (2 * (1 - math.cos(math.pi / 4)))
+    touching = _round(step(210, 0.2), r, "touch")
+    p = _score(_board(tmp_path, small + touching))
+    assert sorted(it["msg"] for it in _hits(p, "jog")) == [
+        "sidestep 0.200 mm"] * 2
+    assert _hits(p, "arc") == [] and _hits(p, "split") == []
+    # a sidestep that clears something, and a rounded tuning bump, are not
+    real = _round(step(220, 1.0), 0.3, "real")
+    bump = _round([(200, 230), (205, 230), (205.6, 230.6), (207, 230.6),
+                   (207.6, 230), (212, 230)], 0.2, "bump")
+    low = _round([(200, 240), (205, 240), (205.24, 240.24), (207, 240.24),
+                  (207.24, 240), (212, 240)], 0.1, "low", w=0.2)
+    p = _score(_board(tmp_path, real + bump + low))
+    assert p["status"] == "pass" and not p["violations"], p["violations"]
+
+
+def test_corner_ending_on_a_via_passes_whatever_else_leaves_it(tmp_path):
+    copper = (_seg((205, 200), (210, 200), uid="in")
+              + _arc((210, 200), (210 + R2, 201 - R2), (211, 201), uid="on_via")
+              + _seg((211, 201), (215, 201), uid="away"))
+    via = ('\t(via (at 211 201) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
+           ' (net "+5V") (uuid "v"))\n')
+    assert [it["uuid"] for it in _hits(_score(_board(tmp_path, copper)),
+                                       "arc")] == ["on_via"]
+    assert _hits(_score(_board(tmp_path, copper + via)), "arc") == []
+
+
+def test_corner_radius_at_the_limit_passes(tmp_path):
+    # ten widths, read back from points a board file rounds to a nanometre
+    turn = math.radians(10)
+    at = (round(210 + 3 * math.sin(turn), 6),
+          round(200 + 3 * (1 - math.cos(turn)), 6))
+    mid = (round(210 + 3 * math.sin(turn / 2), 6),
+           round(200 + 3 * (1 - math.cos(turn / 2)), 6))
+    end = (at[0] + 5 * math.cos(turn), at[1] + 5 * math.sin(turn))
+    p = _score(_board(tmp_path, _seg((205, 200), (210, 200), 0.3, "in")
+                      + _arc((210, 200), mid, at, 0.3, "limit")
+                      + _seg(at, end, 0.3, "out")))
+    assert _hits(p, "arc") == []
 
 
 def _stairs(n, y, x=200.0, w=0.25, net="+5V"):

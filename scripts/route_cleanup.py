@@ -71,7 +71,8 @@ emits route_edit ops:
      length_match groups, rf entries, high_speed entries with an
      impedance_ohm), since bending one side alone breaks a pair's coupling
      and a matched net's length. Each one left is listed in `off_angle_left` with
-     its reason (blocked + the limiting net, or kept_net); check_route_style
+     its reason (blocked + the limiting net, kept_net or locked: no pass
+     changes a locked track or via); check_route_style
      fails verify on it until it is fixed by hand or waived for that net.
   4. CORNERS (skip with --no-smooth): same-net/layer/width segment pairs
      meeting at 88-92 deg with both legs >= 3*width get a 45-deg chamfer:
@@ -106,7 +107,7 @@ import argparse
 import math
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -1614,7 +1615,14 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     hygiene=False (--snap-only) skips dangling, loops and corners.
     discover=False leaves name-paired nets (X_P/X_N, A+/A-) to the snap
     too: constraints that declare diff_pairs, even as [], name them all.
-    dejog=True has pass 3 merge every needless jog, not only snapped ones."""
+    dejog=True has pass 3 merge every needless jog, not only snapped ones.
+    Locked copper stays as it is: with no uuid it is an anchor only."""
+    locked = {x.uuid for x in [*bg.tracks_of(), *bg.vias_of()]
+              if x.locked and x.uuid}
+    fixed = [s for s in segs if s.uuid in locked
+             and crs.off_angle(s.a, s.b)]
+    segs = [replace(s, uuid="") if s.uuid in locked else s for s in segs]
+    vias = [replace(v, uuid="") if v.uuid in locked else v for v in vias]
     pads = [PadItem(p.net, tuple(p.layers), p.center, p.poly)
             for p in bg.pads_of()]
     arcs = tuple((t.net, t.layer, t.shape, t.width) for t in bg.tracks_of()
@@ -1664,6 +1672,9 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
         snap_ops, snaps, left, merged, joined = find_snaps(
             alive_s, alive_v, pads, arcs, env, frozenset(skip),
             dejog=dejog)
+        left += [{"uuid": s.uuid, "net": s.net, "layer": s.layer,
+                  "pos": _r4(((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2)),
+                  "reason": "locked"} for s in fixed]
     corner_ops: list[dict] = []
     corners: list[dict] = []
     if smooth and hygiene:
