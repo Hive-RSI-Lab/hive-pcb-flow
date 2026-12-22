@@ -2604,28 +2604,54 @@ def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, per,
     v["source_stub"] = True
 
 
+def _drill_mm(b) -> float:
+    """The round drill whose wall is as long as this hole's: a slot
+    (w x l) has two straight sides besides its round ends. 0 = no drill."""
+    if not b.drill:
+        return 0.0
+    if not isinstance(b.drill, tuple):
+        return b.drill
+    w, l = sorted(b.drill)
+    return w + 2.0 * (l - w) / math.pi if w > 0 else 0.0
+
+
 def group_via_amps(group: list, declared: float, dt_c: float,
                    plating_mm: float | None) -> float:
-    """Amps one via of `group` may be counted for: the declared figure, but
-    no more than the smallest barrel in the group carries. The default
-    (VIA_AMPS_DEFAULT) is never lowered, so only a raised `via_amps` is
-    held to the barrel. plating_mm None takes the declared figure as is."""
-    if plating_mm is None or declared <= VIA_AMPS_DEFAULT:
+    """Amps the vias of `group` may be counted for, on average: each one the
+    declared figure, but no more than its own plated barrel carries. So
+    `amps / this` exceeds their number just when they carry less than `amps`
+    together, whatever mix of drills they are. The default
+    (VIA_AMPS_DEFAULT) is never lowered, so only a raised `via_amps` is held
+    to the barrel; a via with no drill on file gets the default.
+    plating_mm None takes the declared figure as is."""
+    if plating_mm is None or declared <= VIA_AMPS_DEFAULT or not group:
         return declared
-    drills = [min(b.drill) if isinstance(b.drill, tuple) else b.drill
-              for b in group if b.drill]
-    if not drills:
-        return declared
-    return min(declared, max(VIA_AMPS_DEFAULT,
-                             barrel_amps(min(drills), plating_mm, dt_c)))
+    each = [min(declared, max(VIA_AMPS_DEFAULT, barrel_amps(
+        _drill_mm(b), plating_mm, dt_c))) for b in group]
+    if max(each) - min(each) < 1e-9:
+        return each[0]                   # no rounding from the mean
+    return math.fsum(each) / len(each)
 
 
 def _per_via(per: float, declared: float) -> str:
     """The rule a via message cites, saying so when the barrel set it."""
     if per >= declared:
         return f"(>= 1 via per {declared} A)"
-    return (f"(>= 1 via per {per:.2f} A: the declared via_amps {declared:g} "
-            f"is more than this drill's plated barrel carries)")
+    return (f"(>= 1 via per {per:.2f} A, the average here: the declared "
+            f"via_amps {declared:g} is more than these plated barrels carry)")
+
+
+def _entry_number(entry: dict, key: str, default: float) -> float:
+    """`entry[key]` as a finite number; anything else is refused by name."""
+    raw = entry.get(key, default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not math.isfinite(value):
+        raise CheckError(f"power entry {entry.get('net')!r}: {key} must be a "
+                         f"number, not {raw!r}")
+    return value
 
 
 def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
@@ -2639,9 +2665,12 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                          f"(nets: {sorted(n for n in bg.nets if n)})")
     if "current_a" not in entry:
         raise CheckError(f'power entry {net!r} without "current_a"')
-    budget = float(entry["current_a"])
-    dt_c = float(entry.get("dt_c", 10.0))
-    via_amps = float(entry.get("via_amps", VIA_AMPS_DEFAULT))
+    budget = _entry_number(entry, "current_a", 0.0)
+    dt_c = _entry_number(entry, "dt_c", 10.0)
+    via_amps = _entry_number(entry, "via_amps", VIA_AMPS_DEFAULT)
+    if via_amps <= 0:
+        raise CheckError(f"power entry {net!r}: via_amps must be above 0, "
+                         f"not {via_amps:g}")
     derived = bool(entry.get("derived", False))
     cu = bg.stackup.copper_thickness
     violations: list[dict] = []
@@ -3001,6 +3030,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
         judged += [(g, True) for g in stitch_bundles(
             barrels, pooled, anchored_pieces(bg, net, pieces))]
     via_groups: dict[int, list] = {}     # advisory finding -> its vias
+    met: list[list] = []                 # via clusters that carry it all
     for group, bundle in judged:
         at = [getattr(b, "at", None) or b.center for b in group]
         cx = sum(x for x, _ in at) / len(at)
@@ -3096,6 +3126,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                 vias=len(group), required=need, **extras))
             if advisory or plane_fed and not judged_ripple:
                 via_groups[id(violations[-1])] = group
+        elif not bundle and leaf is None and not judged_ripple:
+            met.append(group)
 
     # ---- plane-fed stubs: an advisory finding is judged at its stub's loads;
     # so is an error at an override current, which stays when it is a trunk
@@ -3124,6 +3156,12 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                     if not re.fullmatch(r"C\d+", r)):
                 k = frozenset(refs)
                 pooled[k] = pooled.get(k, []) + items
+        # a cluster big enough for the whole current has no finding, but its
+        # vias share the pad's copper all the same
+        for group in met if pooled else ():
+            refs = stub_refs(bg, net, group)
+            if isinstance(refs, list) and frozenset(refs) in pooled:
+                pooled[frozenset(refs)] += group
         for v, items, refs in cands:
             shared = pooled.get(frozenset(refs), items) \
                 if isinstance(refs, list) else items
@@ -3134,9 +3172,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                 if refs is not None and entry.get("source") \
                         and v.get("advisory") \
                         and set(refs) & set(sources[1]):
+                    own = group_via_amps([] if id(v) in tracks else items,
+                                         via_amps, dt_c, plating_mm)
                     _source_stub_error(v, tracks.get(id(v)), items,
                                        sorted(set(refs) & set(sources[1])),
-                                       net, budget, dt_c, cu, per, via_amps)
+                                       net, budget, dt_c, cu, own, via_amps)
                 continue                 # a trunk: the full-budget screen
             t = tracks.get(id(v))
             if refs == "covered":

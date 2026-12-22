@@ -2212,8 +2212,90 @@ def test_the_barrel_never_lowers_the_default():
     assert amps([via], 6.0, 10.0, 0.02) == 0.5
     assert amps([via], 0.5, 10.0, 0.02) == 0.5
     assert amps([via], 6.0, 10.0, None) == 6.0
-    assert amps([slot], 6.0, 10.0, 0.02) == \
-        check_current.barrel_amps(0.3, 0.02, 10.0)
+    # a slot's wall is its two round ends plus its two straight sides
+    wall = (math.pi * 0.3 + 2 * 1.7) / math.pi
+    assert amps([slot], 6.0, 10.0, 0.02) == pytest.approx(
+        check_current.barrel_amps(wall, 0.02, 10.0))
+
+
+def _hop(vias):
+    """U1 on F.Cu to U2 on B.Cu, 3 mm of track each way, through `vias`:
+    (x, y, drill) each."""
+    seg = ('  (segment (start {} 5) (end {} 5) (width 3) (layer "{}") '
+           '(net "PWR"))\n')
+    return (_fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
+            + _fp("U2", 0, 0, _spad(1, 18, 5, "PWR").replace("F.Cu", "B.Cu"))
+            + seg.format(2, 10, "F.Cu") + seg.format(10, 18, "B.Cu")
+            + "".join(_drilled(*v) for v in vias))
+
+
+def _drilled(x, y, drill):
+    return (f'  (via (at {x} {y}) (size {drill + 0.4:.1f}) (drill {drill}) '
+            f'(layers "F.Cu" "B.Cu") (net "PWR"))\n')
+
+
+@pytest.mark.parametrize("vias,amps,short", [
+    ([(10, 5, 1.2)], 3.0, False),
+    ([(10, 5, 1.2), (11.4, 5, 0.3)], 3.0, False),   # one more cannot hurt
+    ([(10, 5, 0.3), (11, 5, 0.3)], 3.0, True),
+])
+def test_a_small_via_beside_a_big_one_never_lowers_the_group(
+        tmp_path_factory, vias, amps, short):
+    bg = _board(tmp_path_factory, f"mixed{len(vias)}{short}", _hop(vias))
+    found = _kinds(_run_cli(bg, [{"net": "PWR", "current_a": amps,
+                                  "via_amps": 3.0}])["violations"],
+                   "insufficient_transition_vias")
+    assert bool(found) is short
+
+
+def test_a_group_is_rated_at_what_its_vias_carry_together():
+    def vias(*drills):
+        return [type("V", (), {"drill": d})() for d in drills]
+    amps, one = check_current.group_via_amps, check_current.barrel_amps
+    small, big = one(0.3, 0.02, 10.0), one(0.8, 0.02, 10.0)
+    assert 2 * amps(vias(0.3, 0.8), 9.0, 10.0, 0.02) == \
+        pytest.approx(small + big)
+    # the declared figure still caps each of them
+    assert 2 * amps(vias(0.3, 0.8), 1.5, 10.0, 0.02) == \
+        pytest.approx(small + 1.5)
+    # no drill on file: the default, not the declared figure
+    assert amps(vias(0.0), 9.0, 10.0, 0.02) == 0.5
+
+
+def test_a_passing_cluster_shares_its_pad_with_a_failing_one(tmp_path_factory):
+    """Two via clusters feed one pad off the plane: the big one alone carries
+    the rail, so the small one beside it is not short."""
+    def judge(name, *vias):
+        body = (_fill("PWR", [(0, 0), (20, 0), (20, 10), (0, 10)], "B.Cu")
+                + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
+                + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR"))
+                # two more loads: U2's pad is a branch, not the trunk
+                + _fp("U3", 0, 0, _spad(1, 7, 2, "PWR").replace("F.Cu", "B.Cu"))
+                + _fp("U4", 0, 0, _spad(1, 7, 8, "PWR").replace("F.Cu", "B.Cu"))
+                + _drilled(2, 5, 1.2)
+                + '  (segment (start 12 5) (end 16 5) (width 1.5) '
+                  '(layer "F.Cu") (net "PWR"))\n'
+                + "".join(_drilled(*v) for v in vias))
+        return _kinds(_run_cli(_board(tmp_path_factory, name, body), [
+            {"net": "PWR", "current_a": 3.0, "via_amps": 3.0,
+             "plane_fed": True, "source": "U1", "loads": {"U2": 2.5}}])[
+                 "violations"], "insufficient_transition_vias")
+    assert judge("padboth", (12, 5, 1.2), (14.7, 5, 0.3)) == []
+    small, = judge("padsmall", (14.7, 5, 0.3))
+    assert small["severity"] == "error"
+
+
+@pytest.mark.parametrize("key,value", [
+    ("current_a", None), ("current_a", "x"), ("dt_c", None),
+    ("dt_c", math.inf), ("dt_c", math.nan), ("via_amps", "abc"),
+    ("via_amps", [6]), ("via_amps", math.inf), ("via_amps", 0),
+    ("via_amps", -1)])
+def test_a_bad_number_in_a_power_entry_is_refused_by_name(
+        tmp_path_factory, key, value):
+    bg = _board(tmp_path_factory, "badnumber", _hop([(10, 5, 0.3)]))
+    with pytest.raises(check_current.CheckError, match=key):
+        check_current.check_net(bg, {"net": "PWR", "current_a": 3.0,
+                                     key: value})
 
 
 def test_kelvin_sense_tap_via_carries_nothing(tmp_path_factory):
