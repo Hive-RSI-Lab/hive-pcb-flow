@@ -53,7 +53,7 @@ def test_table_rows_cite_a_source():
             "bedlift-lift-actuator"} <= set(t)
     for name, row in t.items():
         assert row["kind"] in ("jtag", "audio_jack", "stated", "header",
-                               "power"), name
+                               "power", "jack_part"), name
         assert row["source"] and row["url"].startswith("https://"), name
 
 
@@ -623,11 +623,86 @@ def test_barrel_right_or_unstated_or_custom_is_quiet():
     # stated by Value on a custom footprint: no source for its pad numbers
     v, judged = cp.check(power("lib:DC-005", "DC jack centre positive",
                                "GND", "+12V"), {})
-    assert v == [] and "not a stock" in judged[0]["not_judged"]
+    assert [(x["kind"], x["severity"]) for x in v] == [
+        ("pinout_unknown", "warning")]
+    assert "not a stock" in judged[0]["not_judged"]
     # the sleeve behind a reverse-polarity diode: unnamed, not judged
     v, _ = cp.check(power(BARREL_FP, "centre positive", "Net-(D1-A)",
                           "GND"), {})
     assert v == []
+
+
+HRO = ("aiee:DC-IN-TH_DC005", "DC-005-20A")
+
+
+def kindlist(v):
+    return sorted(x["kind"] for x in v)
+
+
+def test_barrel_supply_on_the_switch_contact_fires():
+    """Ground on the centre, the supply on the switch contact and the sleeve
+    unwired: works with no plug in, never through one. No polarity needed."""
+    for fp, value in (HRO, (BARREL_FP, "Barrel_Jack")):
+        v, _ = cp.check(power(fp, value, "GND", "unconnected-(J1-Pad2)",
+                              "/VIN"), {})
+        assert kindlist(v) == ["jack_contact_open"], fp
+        assert v[0]["pin"] == "2" and v[0]["net"] == "/VIN"
+        assert "switch contact" in v[0]["msg"]
+    # the centre left open instead
+    v, _ = cp.check(power(*HRO, "unconnected-(J1-Pad1)", "GND", "/VIN"), {})
+    assert [(x["kind"], x["pin"]) for x in v] == [("jack_contact_open", "1")]
+
+
+def test_barrel_switch_contact_unused_or_with_the_sleeve_is_quiet():
+    for third in ("GND", "unconnected-(J1-Pad3)", None, "/PLUGGED"):
+        assert cp.check(power(*HRO, "/VIN", "GND", third), {})[0] == [], third
+    # a jack on the sheet with nothing on it at all
+    v, _ = cp.check(power(*HRO, "unconnected-(J1-Pad1)",
+                          "unconnected-(J1-Pad2)"), {})
+    assert v == []
+
+
+def test_a_known_jack_part_is_held_to_its_stated_polarity():
+    c = {"pinouts": [{"ref": "J1", "standard": "barrel-centre-positive"}]}
+    assert kindlist(cp.check(power(*HRO, "GND", "+12V"), c)[0]) == [
+        "pinout_mismatch"] * 2
+    assert cp.check(power(*HRO, "+12V", "GND"), c)[0] == []
+
+
+def test_connector_asked_for_more_than_its_rating():
+    def c(a, **kw):
+        return {"power": [{"net": "/VIN", "current_a": a, **kw}]}
+    b = power(*HRO, "/VIN", "GND")
+    v, _ = cp.check(b, c(6.5))
+    assert [(x["kind"], x["current_a"], x["rated_a"]) for x in v] == [
+        ("connector_over_current", 6.5, 0.5)]
+    assert cp.check(b, c(0.5))[0] == []
+    # the jack's own share of the net, not the whole net
+    assert cp.check(b, c(6.5, loads={"J1": 0.4}))[0] == []
+
+
+def test_connector_rating_unknown_warns_from_two_amps_until_stated():
+    b = power("lib:KF301-2P", "KF301-2P", "/VIN", "GND")
+    c = {"power": [{"net": "/VIN", "current_a": 6.5}]}
+    v, _ = cp.check(b, c)
+    assert [(x["kind"], x["severity"]) for x in v] == [
+        ("connector_unrated", "warning")]
+    small = {"power": [{"net": "/VIN", "current_a": 1.9}]}
+    assert cp.check(b, small)[0] == []
+    c["pinouts"] = [{"ref": "J1", "rated_a": 10, "source": "maker"}]
+    assert cp.check(b, c)[0] == []
+    c["pinouts"][0]["rated_a"] = 5
+    assert kindlist(cp.check(b, c)[0]) == ["connector_over_current"]
+    # a many-pin connector that also carries the rail isn't a supply entry
+    many = board({"/VIN": [("J1", "1", "")], "GND": [("J1", "2", "")],
+                  "/SDA": [("J1", "3", "")]}, {"J1": ("Conn", "")})
+    c.pop("pinouts")
+    assert cp.check(many, c)[0] == []
+
+
+def test_adc_part_numbers_are_not_dc_jacks():
+    b = power("lib:X", "ADC-001", "/VIN", "GND", ref="U1")
+    assert cp.check(b, {}) == ([], [])
 
 
 def test_xt30_plus_and_minus_swapped_fires_right_is_clean():

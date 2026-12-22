@@ -25,6 +25,17 @@ mutants:
     expect:
       kind: pinout_mismatch
       ref: J97
+  pinout-barrel-switch-contact:
+    board: usbbuck4
+    script: mutations/pinout_barrel_switch_contact.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: a barrel jack J92 with the supply on its switch contact
+      and the sleeve unwired; the switch opens as the plug goes in, so the
+      board never gets power, and ERC sees nothing
+    expect:
+      kind: jack_contact_open
+      ref: J92
   pinout-cable-supply-volts:
     board: usbbuck4
     script: mutations/pinout_cable_supply_volts.py

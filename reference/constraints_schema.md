@@ -287,7 +287,13 @@ Consumers per key (script -> phase):
   // own; a barrel jack only when its polarity is stated here
   // (barrel-centre-positive | barrel-centre-negative) or in its value; a
   // JST-PH battery lead is listed not_judged (no settled standard).
-  "pinouts": [{"ref": "J8", "standard": "bedlift-lift-actuator"}],
+  // "rated_a" (with "source", the maker's drawing) is what a power connector
+  // may carry per contact: an error when power[] asks it for more, and a
+  // warning at 2 A or more while it is not stated. "standard" may be left
+  // out of an entry that only states a rating. Parts read once, like the
+  // HRO DC-005 jack, are jack_part rows in connector_pinouts.yaml instead.
+  "pinouts": [{"ref": "J8", "standard": "bedlift-lift-actuator"},
+              {"ref": "J2", "rated_a": 15, "source": "maker's drawing"}],
 
   // check_body_clash (P8, #608): parts whose 3D bodies overlap on purpose (a
   // battery in its holder, a part under a shield). Each needs a why. Anything

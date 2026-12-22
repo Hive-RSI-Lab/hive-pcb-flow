@@ -217,7 +217,7 @@
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
                          "why": "on female headers"}]
   },
-  "pinouts": [{"ref": "J4", "standard": "audio-trs"}],
+  "pinouts": [{"ref": "J4", "standard": "audio-trs"}, {"ref": "J2", "rated_a": 5.0, "source": "maker's drawing"}],
   "testpoints": {
     "probe_mm": 1.0, "fixture_mm": 0.8, "pitch_mm": 2.54, "body_mm": 1,
     "body_h_ratio": 0.5, "edge_mm": 3, "max_via_drill_mm": 0.6,

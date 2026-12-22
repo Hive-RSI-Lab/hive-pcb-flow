@@ -42,6 +42,16 @@ document that fixes the pinout):
    sensors' VHALL is U4's output, U4 on +3.3V, where they want 5 V). A
    net's volts come from its name (+5V, 3V3), else from the one IC driving
    it: the highest rail on that IC's other pins.
+ - jack_contact_open: a barrel jack whose centre or sleeve contact is
+   unwired, by the jack_part row that says which pad is which. A supply on
+   the switch contact works on the bench with no plug in and never through
+   one, whatever the polarity.
+ - pinout_unknown (warning): a barrel jack no jack_part row covers.
+ - connector_over_current: a power-entry connector asked for more amps
+   (constraints.json power[].loads for it, else the net's current_a) than
+   its rating: the jack_part row's rated_a, or "pinouts": [{"ref",
+   "rated_a", "source"}]. connector_unrated (warning): 2 A or more through
+   one with no rating recorded.
  - pinout_unresolved (warning): a ref or standard named in "pinouts" that
    the board or the table doesn't have.
  - wired_or_push_pull (#1087, scripts/mate_needs.py): a push-pull output on
@@ -106,7 +116,11 @@ ROLE_WORDS = {
 POWER_WORDS = {"VIN", "VBAT", "BAT", "BATT", "VBATT", "LIPO", "VBUS", "VCC",
                "VDD", "VSYS", "VPWR", "PWR", "VDC", "DCIN", "VMOT", "VM"}
 BATTERY_WORDS = {"BAT", "VBAT", "BATT", "VBATT", "LIPO"}
-BARREL_RE = re.compile(r"barrel|dc[_ -]?jack|PJ-0\d\d|DCJ\d", re.I)
+BARREL_RE = re.compile(
+    r"barrel|dc[_ -]?jack|PJ-0\d\d|DCJ\d|(?<![a-z])DC-?00\d|DC-IN[-_]TH",
+    re.I)
+# a connector carrying less than this needs no recorded rating to be quiet
+UNRATED_A = 2.0
 XT30_RE = re.compile(r"XT30", re.I)
 JST_PH2_RE = re.compile(r"[SB]2B-PH", re.I)
 SIGNAL_WORDS = {
@@ -376,7 +390,104 @@ def judge_power(board: Board, ref: str, pins: dict, name: str, row: dict):
     return out
 
 
-def find_power(board: Board, ref: str, pins: dict, rows: dict):
+def _on_contacts(row: dict, part: dict) -> dict:
+    """A barrel polarity row (centre on pin 1, sleeve on pin 2) moved to the
+    pads a jack_part row names."""
+    want = {"CENTRE": row["pinout"]["1"], "SLEEVE": row["pinout"]["2"]}
+    return dict(row, pinout={p: want.get(r, "NC")
+                             for p, r in part["contacts"].items()})
+
+
+def jack_part(comp: dict, parts: dict) -> tuple[str, dict] | None:
+    """The jack_part row for a barrel jack: by its part number, else by a
+    footprint whose pad numbering a source fixes."""
+    texts = {"lcsc": [comp.get("lcsc")],
+             "mpn": [comp.get("mpn"), comp.get("value")]}
+    for key, vals in texts.items():
+        for name, row in parts.items():
+            if row.get(key) and any(
+                    re.search(row[key], v.strip(), re.I) for v in vals if v):
+                return name, row
+    fp = comp.get("footprint") or ""
+    for name, row in parts.items():
+        if row.get("footprint") and re.search(row["footprint"], fp, re.I):
+            return name, row
+    return None
+
+
+def judge_contacts(board: Board, ref: str, pins: dict, row: dict):
+    """A barrel jack with a current-carrying contact left unwired. The
+    switch contact stands in for neither: a plug lifts it off the sleeve."""
+    def wired(role):
+        return {p: pins[p] for p, r in row["contacts"].items() if r == role
+                and not pins.get(p, "unconnected-").startswith("unconnected-")}
+    centre, sleeve, switch = (wired(r) for r in ("CENTRE", "SLEEVE", "SWITCH"))
+    out = []
+    for role, got in (("CENTRE", centre), ("SLEEVE", sleeve)):
+        if got or not (centre or sleeve or switch):
+            continue
+        pad = next(p for p, r in row["contacts"].items() if r == role)
+        msg = (f"{ref}'s {role.lower()} contact (pin {pad}) isn't wired, so "
+               "no current can come in through the plug")
+        net = None
+        if switch and role == "SLEEVE":
+            p, net = next(iter(switch.items()))
+            msg += (f"; {net} is on pin {p}, the switch contact, which opens "
+                    "as the plug goes in")
+        out.append(_viol("jack_contact_open", ref, net,
+                         f"{msg} ({_cite(row)})", pin=pad, expected=role))
+    return out
+
+
+def pin_current(constraints: dict, ref: str, net: str) -> float | None:
+    """The amps constraints.json gives `ref` on `net`: power[].loads for
+    the part, else the whole net's current_a (a 0 load is a sense tap)."""
+    best = None
+    for e in constraints.get("power") or []:
+        if not isinstance(e, dict) or e.get("net") != net:
+            continue
+        loads = e.get("loads")
+        a = loads.get(ref) if isinstance(loads, dict) else None
+        a = e.get("current_a") if a is None else a
+        if isinstance(a, (int, float)) and not isinstance(a, bool) and a > 0:
+            best = max(best or 0.0, float(a))
+    return best
+
+
+def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
+                 rated: float | None, source: str):
+    """The current a power-entry connector is asked to carry against its
+    rating; a warning when it carries UNRATED_A or more with none known."""
+    amps = [(a, n) for n in set(pins.values()) if not board.is_ground(n)
+            and (a := pin_current(constraints, ref, n)) is not None]
+    if not amps:
+        return []
+    a, net = max(amps)
+    if rated is None:
+        return [] if a < UNRATED_A else [_viol(
+            "connector_unrated", ref, net,
+            f"{ref} is asked for {a:g} A on {net} and its rating isn't "
+            "recorded: read it from the maker's drawing and state it in "
+            "constraints.json pinouts {ref, rated_a, source}", "warning",
+            current_a=a)]
+    if a <= rated:
+        return []
+    return [_viol("connector_over_current", ref, net,
+                  f"{ref} is rated {rated:g} A and {net} asks it for {a:g} A "
+                  f"({source})", current_a=a, rated_a=rated)]
+
+
+def _enters(board: Board, ref: str, pins: dict, rows: dict) -> bool:
+    """A connector supply comes in on: one of the power kinds, or a part
+    with only ground and one other net (a screw terminal, a 2-pin plug)."""
+    nets = {n for n in pins.values() if not n.startswith("unconnected-")}
+    live = {n for n in nets if not board.is_ground(n)}
+    return bool(find_power(board, ref, pins, rows)[1]) or (
+        len(live) == 1 and len(nets) == 2)
+
+
+def find_power(board: Board, ref: str, pins: dict, rows: dict,
+               part: dict | None = None):
     """(violations, judged entry or None) for a power-entry connector not
     named in constraints (module doc)."""
     comp = board.comps.get(ref, {})
@@ -391,15 +502,28 @@ def find_power(board: Board, ref: str, pins: dict, rows: dict):
             return (judge_power(board, ref, pins, name, row),
                     {"ref": ref, "standard": name, "by": "value"})
     text = f"{fp} {value}"
-    if BARREL_RE.search(text):
-        stock = any(re.search(r["footprint"], fp, re.I) for r in rows.values()
-                    if not r.get("auto"))
+    if part or BARREL_RE.search(text):
+        # a known part on another footprint: its contacts say which pad the
+        # stated polarity's centre and sleeve are
+        for name, row in rows.items() if part else ():
+            if row.get("value") and re.search(row["value"], value, re.I):
+                return (judge_power(board, ref, pins, name,
+                                    _on_contacts(row, part)),
+                        {"ref": ref, "standard": name, "by": "value"})
+        stock = part is not None
         why = ("no polarity stated (constraints.json pinouts "
                "barrel-centre-positive/-negative, or a Value such as "
                "\"centre positive\")" if stock else
                "footprint is not a stock Connector_BarrelJack one: no "
                "source fixes which pad is the centre pin")
-        return [], {"ref": ref, "standard": "barrel_jack", "not_judged": why}
+        return ([] if stock else [_viol(
+            "pinout_unknown", ref, None,
+            f"{ref} ({value or fp}) is a barrel jack nobody has read the "
+            "drawing of: which pin is the centre, the sleeve and the switch "
+            "isn't recorded, so its wiring wasn't checked. Add a jack_part "
+            "row to connector_pinouts.yaml from the maker's drawing",
+            "warning")],
+                {"ref": ref, "standard": "barrel_jack", "not_judged": why})
     if XT30_RE.search(text):
         return [], {"ref": ref, "standard": "xt30", "not_judged":
                     "footprint is not a stock AMASS_XT30 one: no source "
@@ -575,9 +699,15 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
     v, j = mate_needs.judge_pulsed(board, mates, pcb)
     viols += v
     judged += [dict(x, standard="pulsed_load") for x in j]
-    stated = {}
+    stated: dict[str, str] = {}
+    rated: dict[str, tuple[float, str]] = {}
     for ent in constraints.get("pinouts", []) or []:
         ref, std = ent.get("ref"), ent.get("standard")
+        if ent.get("rated_a") is not None and ref in board.pins:
+            rated[ref] = (float(ent["rated_a"]),
+                          ent.get("source") or "no source given")
+            if std is None:
+                continue
         if ref not in board.pins or std not in table:
             what = (f"standard {std!r} is not in connector_pinouts.yaml"
                     if std not in table else f"{ref} is not in the netlist")
@@ -588,8 +718,19 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
     jacks = {k: r for k, r in table.items() if r.get("kind") == "audio_jack"}
     headers = {k: r for k, r in table.items() if r.get("kind") == "header"}
     powers = {k: r for k, r in table.items() if r.get("kind") == "power"}
+    parts = {k: r for k, r in table.items() if r.get("kind") == "jack_part"}
     for ref in sorted(board.pins):
         pins = board.pins[ref]
+        got = jack_part(board.comps.get(ref, {}), parts)
+        part = got[1] if got else None
+        if part:
+            viols += judge_contacts(board, ref, pins, part)
+        if part or ref in rated or (CONN_RE.match(ref) and _enters(
+                board, ref, pins, powers)):
+            amps, src = rated.get(ref) or (
+                part.get("rated_a") if part else None,
+                _cite(part) if part else "")
+            viols += judge_rating(board, ref, pins, constraints, amps, src)
         if ref in stated:
             name = stated[ref]
             row = table[name]
@@ -602,10 +743,12 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
             elif row["kind"] == "header":
                 viols += judge_header(board, ref, pins, name, row)
             elif row["kind"] == "power":
+                if part and name.startswith("barrel-"):
+                    row = _on_contacts(row, part)
                 viols += judge_power(board, ref, pins, name, row)
             judged.append({"ref": ref, "standard": name, "stated": True})
             continue
-        v, got = find_power(board, ref, pins, powers)
+        v, got = find_power(board, ref, pins, powers, part)
         if got:
             viols += v
             judged.append(got)
