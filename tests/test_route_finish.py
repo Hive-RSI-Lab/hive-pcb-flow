@@ -106,7 +106,7 @@ def test_rules_come_from_the_board(tmp_path):
     assert rules.hole_to_hole == 0.5
     assert rules.edge_clearance == 0.3
     assert (rules.via_size, rules.via_drill) == (0.7, 0.35)  # the board's via
-    assert rules.width("SIG") == 0.301        # its rules_gen width, rounded up
+    assert rules.width("SIG") == 0.3          # its rules_gen width, not a hair over
     assert rules.width("OTHER") == 0.2
     assert rules.clr("SIG", "GND") == 0.15 + rules.margin
 
@@ -194,7 +194,7 @@ def test_routes_around_a_wall_on_one_layer(tmp_path):
     assert job["status"] == "routed" and job["vias"] == 0
     wall = LineString([(15, 0.8), (15, 20)])
     for op in _tracks(job):
-        assert op["width"] == 0.301
+        assert op["width"] == 0.3
         seg = LineString([op["start"], op["end"]])
         assert seg.distance(wall) >= 0.125 + op["width"] / 2 + 0.15 - 1e-6
         dx = op["end"][0] - op["start"][0]
@@ -443,7 +443,7 @@ def test_later_routes_keep_clear_of_earlier_ones(tmp_path):
     sig = [LineString([o["start"], o["end"]]) for o in _tracks(jobs[0], "F.Cu")]
     for o in _tracks(jobs[1], "F.Cu"):
         g = LineString([o["start"], o["end"]])
-        assert min(g.distance(s) for s in sig) >= 0.301 / 2 + 0.1 + 0.15 - 1e-6
+        assert min(g.distance(s) for s in sig) >= 0.3 / 2 + 0.1 + 0.15 - 1e-6
 
 
 def test_a_pour_piece_is_joined_by_a_via(tmp_path):
@@ -798,7 +798,7 @@ def test_a_power_pad_leaves_its_courtyard_at_the_neck_width(tmp_path):
     assert job["status"] == "routed", job
     tracks = _tracks(job)
     widths = {op["width"] for op in tracks}
-    assert widths == {0.25, 1.001}
+    assert widths == {0.25, 1.0}
     zone = rules.necks["+3V3"]["F.Cu"][0][0]
     crtyd = box(8.4, 13.8, 11.6, 16.2)
     for op in tracks:

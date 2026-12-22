@@ -192,13 +192,13 @@ class Rules:
         return self.bans.via_kinds(net) if self.bans else set()
 
     def width(self, net: str) -> float:
-        w = max(self.net_width.get(net, 0.0) + 0.001, self.min_width)
+        w = max(self.net_width.get(net, 0.0), self.min_width)
         return math.ceil(w * 1000 - 1e-6) / 1000
 
     def width_floor(self, net: str) -> float:
         """The narrowest width DRC passes for the net (the pro floor or the
         net's .kicad_dru rule)."""
-        w = max(self.net_width.get(net, 0.0), self.track_floor) + 0.001
+        w = max(self.net_width.get(net, 0.0), self.track_floor)
         return min(self.width(net), math.ceil(w * 1000 - 1e-6) / 1000)
 
     def clr(self, a: str | None, b: str | None) -> float:

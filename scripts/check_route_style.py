@@ -38,9 +38,9 @@ sizes" had only ever been warnings, so a board full of them passed). Many nets w
 one or two each add up to the same board, so past BOARD_SHARE of all pieces
 (and BOARD_MIN of them) one board-wide error is raised too, style `board`.
 route_cleanup.py (run in the routing stage) snaps off-angle segments and, with
---dejog, slides jogs out; it does not join split pieces yet. One violation per (net, layer, style) with every instance in
-`items` (pos, detail, and the track `uuid` route_edit.py removes by), kind
-`route_style` (remediation: reference/remediations/route_style.md). The
+--dejog, slides jogs out and joins split pieces. One violation per
+(net, layer, style) with every instance in `items` (pos, detail, and the
+track `uuid` route_edit.py removes by), kind `route_style` (remediation: reference/remediations/route_style.md). The
 violation carries the net, so a net that needs its geometry - an RF feed's
 long curve, a diff-pair net's meander - is waived per net in
 reports/verify-waivers.json ({"check": "check_route_style", "kind":

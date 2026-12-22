@@ -57,8 +57,9 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
    grid, or move `by` aside first, since every simple route hits it.
 3. Arc with no stated intent: replace it with straight and 45-degree legs, rounding only
    the corners between them.
-4. Split or width: remove both pieces, then add_track one piece from far end to far end at
-   the net's own width. No tool does this for a whole board yet.
+4. Split: step 1's command joins these too (`splits_joined`), on every net including the
+   kept ones, since the copper doesn't move. Width: remove both pieces, then add_track one
+   piece from far end to far end at the net's own width.
 5. Board: run step 1 first, then fix the nets with the most findings. If it still fails,
    the router's grid or the placement made the steps: re-route those nets, don't waive it.
 6. A net with many findings (a whole bus or a net route_auto left wandering): stop editing
