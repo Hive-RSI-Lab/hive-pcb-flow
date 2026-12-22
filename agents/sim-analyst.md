@@ -81,11 +81,14 @@ first: its findings are your leads, and your benches go where it is blind -
 a block whose behaviour depends on an IC pin's real model, a window that
 needs a sweep, a node it reports as IC-driven and leaves unjudged. Close
 every known unknown it raises in your OPEN line or with a bench.
-A board with a load switch or a USB PD input also gets
+A board with a load switch, a USB PD input or a 2-wire power input also gets
 `scripts/sim_inrush.py --workspace <ws> --out reports/sim_inrush.json`
 (the switch against a PD source: attach, steps, turn-on SOA as a junction
-temperature, hard reset); its fitted FET models and thermal data live in
-`reference/fet_power.yaml` - a part missing there runs on a generic model,
+temperature, hard reset). It also plugs a supply into every jack, header
+or battery input, both ways round: ring peak against IC pins and capacitor
+ratings, a FET's surge against IDM, |Vds| reversed against BVdss (declare
+the lead in constraints `hotplug`). Its fitted FET models and thermal data
+live in `reference/fet_power.yaml` - a part missing there runs on a generic model,
 and adding its row (with the datasheet it came from) is part of the job.
 
 ## Then the per-block run (P4)

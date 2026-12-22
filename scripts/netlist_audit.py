@@ -393,6 +393,21 @@ schematic-level structural problems BEFORE board work starts:
    output on the path, a value that doesn't parse, an entry with no
    level or an analog input not in the table is not_judged. Fact
    line_inputs_checked (#1572).
+ - clamp_before_fuse (warning): on a supply input, a power TVS (SMAJ, SMF,
+   P6KE and the like) sits on the connector side of the input fuse. A
+   supply that stays above its breakdown drives current the fuse never
+   carries, so the TVS burns instead of the fuse opening. The port must
+   show it is an input (a CC pull-down, a barrel jack or an input rail's
+   name with no on-board source behind the fuse) and the far side must feed
+   a supply pin. ESD arrays are left out, and so is a port with a part fed
+   ahead of the fuse (a USB PD controller). Fact input_fuses_checked
+   (lib/rail_order.py).
+ - cap_on_analog_pin (warning): an off-board analog output, fed through a
+   resistor, has its filter capacitor straight on the connector pin, and
+   the capacitor would push more than 5 mA into the host pin's clamp diode
+   when the host's rail falls in 1 ms (over 1.5 uF at 3.3 V). A sensor's
+   signal coming in is left out. Fact
+   offboard_analog_outputs_checked (lib/rail_order.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -6885,6 +6900,55 @@ def audit(parsed: dict, constraints: dict,
                at=[f"{ref}.{hit['pin']}", f"{hit['conn']}.{hit['conn_pin']}"],
                margin_db=round(hit["margin_db"], 2), part=row.get("mpn"))
 
+    # 42. a power TVS on the connector side of a supply input's fuse, and
+    # 43. a filter capacitor straight on an off-board analog output pin
+    # (lib/rail_order.py).
+    import rail_order  # noqa: PLC0415
+    ro_h = dict(ac_h, rail_volts=pl_rails)
+    ro_fuses = ro_outs = 0
+    for hit in rail_order.clamp_before_fuse(nets, comps, comp_pins, ro_h):
+        if "checked" in hit:
+            ro_fuses = hit["checked"]
+            continue
+        tvs, fuse, conn = hit["tvs"], hit["fuse"], hit["conn"]
+        v("warning", "clamp_before_fuse", hit["net"], [tvs, fuse, conn],
+          f"{tvs} ({comps[tvs].get('value')}) clamps '{hit['net']}' between "
+          f"{conn} and fuse {fuse}. If the supply stays above the TVS's "
+          f"breakdown (the wrong adapter), the TVS's current never passes "
+          f"{fuse}, so the fuse can't open and the TVS burns. Move {tvs} to "
+          f"'{hit['load']}', the far side of {fuse}, and check that "
+          f"{fuse} opens before the TVS overheats",
+          at=[f"{tvs}.{p}" for p, n in sorted(comp_pins[tvs].items())
+              if n == hit["net"]])
+    for hit in rail_order.cap_on_analog_pin(nets, comps, comp_pins, ro_h):
+        if "checked" in hit:
+            ro_outs = hit["checked"]
+            continue
+        caps, conn, ma = hit["caps"], hit["conn"], hit["amps"] * 1e3
+        what = ", ".join(f"{c} ({comps[c].get('value')})" for c in caps)
+        is_out = ("an analog output to another board" if hit["sure"] else
+                  "which looks like an analog output to another board (if "
+                  "the signal comes in here instead, say so and leave it)")
+        small = " and ".join(hit["small"])
+        where = (f"behind only {small} (under 100 ohm) from" if small
+                 else "straight on")
+        fix = (f"Raise {small} to about 1k" if small else
+               f"Put a series resistor such as 1k between {conn} pin "
+               f"{hit['pin']} and {', '.join(caps)}")
+        v("warning", "cap_on_analog_pin", hit["net"], [*caps, conn],
+          f"{what} {'sit' if len(caps) > 1 else 'sits'} {where} {conn} pin "
+          f"{hit['pin']} ('{hit['net']}'), {is_out}. When that "
+          f"board powers down, its {hit['volts']:g} V rail falls and the "
+          f"capacitance discharges through its input pin's clamp diode: "
+          f"about {ma:.{0 if ma >= 10 else 1}f} mA if the rail falls in "
+          f"1 ms, over the {hit['limit_a'] * 1e3:g} mA a microcontroller "
+          f"pin commonly allows (check the host's "
+          f"datasheet). {fix}",
+          at=[f"{conn}.{hit['pin']}"] +
+             [f"{c}.{p}" for c in caps
+              for p, n in sorted(comp_pins[c].items())
+              if not _is_ground_name(n)], injected_ma=round(ma, 2))
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -6943,6 +7007,8 @@ def audit(parsed: dict, constraints: dict,
         "supply_pins_judged": sr_checked,
         "i2s_converters_checked": ac_checked,
         "line_inputs_checked": ih_checked,
+        "input_fuses_checked": ro_fuses,
+        "offboard_analog_outputs_checked": ro_outs,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated
