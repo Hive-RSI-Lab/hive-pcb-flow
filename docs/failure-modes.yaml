@@ -2723,11 +2723,14 @@ modes:
   shows: assembly refused or low yield
   catch: 'economic assembly: top SMD only'
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/tht_solder.py (dfm family tht_solder)
+    rule: dfm_tht_unowned, dfm_hand_part_unsourced
+    level: L2
   target_level: L2
-  gap: none
+  gap: only a through-hole part nobody is named to solder and a hand-fitted
+    part with no source are found, as warnings, and the first only where a
+    line names the assembly tier (#1602); 0201 parts on an economic order
+    are not looked at
   hit_on: []
   sources:
   - '[1]'
