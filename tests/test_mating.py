@@ -663,10 +663,10 @@ def test_extraction_schema_takes_the_entry_block():
             jsonschema.validate(bad, datasheet_extract.MECHANICAL_SCHEMA)
 
 
-# #1591: WJ500V-5.08's wire entry is local +y (the vendor drawing: the face
-# 4.50 mm from the pad row; -y is a solid wall), and its library footprint
-# prints the silk entry arrows on -y. Arrows as the library draws them, tips
-# pointing in toward the pads:
+# WJ500V-5.08's wire entry is local -y, the face 5.5 mm from the pad row: a
+# wire runs 8.4 mm in there and 0.8 mm in from +y (#2044). Its library
+# footprint prints the silk entry arrows on -y too. Arrows as the library
+# draws them, tips pointing in toward the pads:
 WJ_ARROWS_LIB = (
     ((-3.0, -5.5), (-2.0, -5.5), (-2.0, -3.5), (-1.5, -3.5), (-2.5, -2.5),
      (-3.5, -3.5), (-3.0, -3.5), (-3.0, -5.5)),
@@ -705,46 +705,57 @@ def test_arrow_tip_reads_head_and_tail():
     assert matinglib.arrow_tip([(0, 0), (2, 0), (1, -1.5)]) == "-y"
 
 
-def test_wj500v_mouth_is_plus_y_so_bb_adc_j1_faces_its_edge():
-    """The shipped bb-adc board, J1 turned to face the -x edge with its arrows
-    moved to +y by hand: the old -y entry failed it as facing inward."""
+def test_wj500v_mouth_is_minus_y_where_its_silk_arrows_are(tmp_path):
+    """#2044: the row said +y, so a block placed right was warned about its
+    arrows and one with its back to the edge passed."""
+    # rot 90: local -y (the mouth) -> board -x, 1 mm from the left edge
+    out, facts = _run(_board(tmp_path, wj500v("J1", 6.5, 10, 90,
+                                              WJ_ARROWS_LIB)))
+    assert out == []
+    assert (facts[0]["mouth_from"], facts[0]["mouth"]) == ("override", "-x")
+    assert facts[0]["silk_arrows"] == {"count": 2, "face_local": "-y"}
+    back = tmp_path / "back"
+    back.mkdir()
+    out = _run(_board(back, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB)))[0]
+    assert "mating_faces_inward" in {v["kind"] for v in out}
+
+
+def test_bb_adc_j1_has_its_back_to_the_edge():
+    """The bb-adc fixture's J1 was turned to put +y at the -x edge and its
+    arrows were moved to +y by hand: both are on the back (#2044)."""
     pcb = REPO / "tests" / "fixtures" / "bb_adc" / "bb-adc.kicad_pcb"
     out, facts = _run(pcb)
-    assert [v for v in out if v["connector"] == "J1"] == []
+    assert {"mating_faces_inward", "mating_silk_arrow_face"} <= {
+        v["kind"] for v in out if v["connector"] == "J1"}
     j1 = next(f for f in facts if f["ref"] == "J1")
     assert (j1["mouth_from"], j1["mouth"], j1["nearest_edge"]) == \
-        ("override", "-x", "-x")
+        ("override", "+x", "-x")
     assert j1["silk_arrows"] == {"count": 2, "face_local": "+y"}
 
 
 def test_silk_arrows_off_the_mouth_face_warn(tmp_path):
-    # rot -90: local +y (the mouth) -> board -x, 1 mm from the left edge
-    lib = _run(_board(tmp_path, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB)))[0]
-    assert [(v["kind"], v["severity"]) for v in lib] == \
+    moved = [_flip_y(a) for a in WJ_ARROWS_LIB]
+    out = _run(_board(tmp_path, wj500v("J1", 6.5, 10, 90, moved)))[0]
+    assert [(v["kind"], v["severity"]) for v in out] == \
         [("mating_silk_arrow_face", "warning")]
-    v = lib[0]
+    v = out[0]
     assert (v["connector"], v["arrow_face_local"], v["mouth_local"],
-            v["mouth"]) == ("J1", "-y", "+y", "-x")
-    moved = tmp_path / "moved"
-    moved.mkdir()
-    fixed = [_flip_y(a) for a in WJ_ARROWS_LIB]
-    out, facts = _run(_board(moved, wj500v("J1", 5.5, 10, -90, fixed)))
-    assert out == []
-    assert facts[0]["silk_arrows"] == {"count": 2, "face_local": "+y"}
+            v["mouth"]) == ("J1", "+y", "-y", "-x")
 
 
 def test_silk_arrows_not_counted_unless_arrows_on_a_marked_family(tmp_path):
     # outline-only polygons are not printed arrows
     a = tmp_path / "a"
     a.mkdir()
-    out, facts = _run(_board(a, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB,
+    out, facts = _run(_board(a, wj500v("J1", 6.5, 10, 90,
+                                       [_flip_y(p) for p in WJ_ARROWS_LIB],
                                        fill="none")))
     assert out == [] and facts[0]["silk_arrows"] is None
-    # an arrow on the -y face pointing along it (a pin-1 mark) is not one
+    # a triangle on the +y face pointing along it (a pin-1 mark) is not one
     b = tmp_path / "b"
     b.mkdir()
-    side = ((-4.0, -5.0), (-4.0, -4.0), (-3.0, -4.5))
-    out, facts = _run(_board(b, wj500v("J1", 5.5, 10, -90, [side])))
+    side = ((-4.0, 4.0), (-4.0, 3.0), (-3.0, 3.5))
+    out, facts = _run(_board(b, wj500v("J1", 6.5, 10, 90, [side])))
     assert out == [] and facts[0]["silk_arrows"] is None
     # a USB-C (no entry_arrows) with a triangle off its mouth is not judged
     c = tmp_path / "c"
