@@ -7,3 +7,5 @@ refill). And the backup file beside the board was swept up by `git add` and same
 every edit, refill and DRC runs on a copy in a temp folder and one `os.replace` puts the judged
 board in: nothing to put back. `kc.run_watched` also kills KiCad's process group when an
 exception ends the wait, for every tool that lets KiCad save.
+
+Triage: now L2 | target L2 | owner scripts/route_cleanup.py | status done | note tests/test_route_cleanup.py test_a_run_that_stops_halfway_leaves_the_board_as_it_was; tests/test_kc_watchdog.py test_an_interrupted_wait_ends_the_run_too
