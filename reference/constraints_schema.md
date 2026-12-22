@@ -319,7 +319,19 @@ Consumers per key (script -> phase):
     // A Module:/dev-board footprint on no socket and no entry here is listed
     // in standoff_unstated and judged as drawn. height_mm 0: soldered flat.
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
-                         "why": "Pico on 8.5 mm female headers"}]},
+                         "why": "Pico on 8.5 mm female headers"}],
+    // check_body_clash (#1622): the room an enclosure, a shim or a heatsink
+    // leaves. side top | bottom; max_mm outward from that side's board face;
+    // why required. Every 3D body is held to both sides' limits, so a
+    // top-side part's pin tails count against the bottom one. rect
+    // [x1, y1, x2, y2] in board mm, optional: its own limit, in place of the
+    // whole side's inside it (a lower shim, or a pocket in the lid with a
+    // larger max_mm). Lowest wins where rects overlap. Past it:
+    // body_over_height, error. Absent: no height is judged.
+    "height_limits": [
+      {"side": "top", "max_mm": 12.0, "why": "lid inside face, case.step"},
+      {"side": "bottom", "max_mm": 2.5, "rect": [10, 10, 40, 30],
+       "why": "2.5 mm shim under the board"}]},
 
   // netlist_audit rules 34-35 (#1137): design intent no design file holds.
   // modules: a part drawn with another part's symbol, by what it really is
