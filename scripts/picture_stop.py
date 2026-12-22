@@ -14,6 +14,10 @@ now, front and back, plainly enough to point at:
     have gone (route_quality.py's cost), and the ones cut into the most short
     pieces.
 
+At checkpoint 4 the message also says how far the board is: plainly at the top,
+and in routed.py's own words at the end. A board whose checks have not all
+passed on this version is never called finished.
+
 What it numbers is where to start looking, not a verdict; it has no pass or
 fail. The message ends with the picture set's number, which the answer is
 recorded with: `state.py human --checkpoint 3|4 --shown NUMBER`. The same board
@@ -49,6 +53,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import route_quality as rq  # noqa: E402
+import routed  # noqa: E402
 import stoplib  # noqa: E402
 
 SCRIPT = "picture_stop"
@@ -410,8 +415,22 @@ KEY = {
          "on that side, thin where it runs on another layer."}
 
 
+def routing(pcb: Path) -> dict:
+    """{routed, line}: routed.py's answer. One it can't give is not a yes, and
+    does not cost the pictures."""
+    try:
+        got = routed.status(pcb)
+        return {"routed": got["routed"], "line": got["line"]}
+    except Exception as exc:  # noqa: BLE001 - said in the message
+        return {"routed": False, "line": "NOT ROUTED: the record of the checks "
+                f"could not be read ({type(exc).__name__}: {exc})"}
+
+
 def message(cp: str, bg, cells, marks, changed, earlier, number: str,
-            solid: bool = False) -> str:
+            solid: bool = False, route: dict | None = None) -> str:
+    """`route` is routing()'s answer, for checkpoint 4; without one the board is
+    not called finished."""
+    done = bool(route and route["routed"])
     out = []
     if cp == "3":
         out += ["The parts are placed. " + (
@@ -424,10 +443,15 @@ def message(cp: str, bg, cells, marks, changed, earlier, number: str,
                 "square (like \"C4 is cramped\"). If it looks right, say so "
                 "and routing starts."]
     else:
-        out += ["The board is wired. Nothing has been ordered.", "",
+        out += [("The board is wired and has passed its checks."
+                 if done else
+                 "The wiring is drawn but not finished: not every check has "
+                 "passed on this version, so some of it may still change.")
+                + " Nothing has been ordered.", "",
                 "**Does any of the wiring look wrong to you?** Circle it, or "
                 "name the square (like \"C4 is a mess\"). If it looks right, "
-                "say so and this layout can go on to an order."]
+                "say so and this layout can go on to an order"
+                + ("." if done else " once the checks pass.")]
     out += ["", "The squares have the same names on both pictures. The back is "
             "drawn as you'd see it with the board turned over. " + KEY[cp]
             + (" The 3D pictures leave out any part that has no 3D model."
@@ -449,6 +473,8 @@ def message(cp: str, bg, cells, marks, changed, earlier, number: str,
                 r.get("status"), "still open")
             became = f" ({r['became']})" if r.get("became") else ""
             out.append(f"- \"{r.get('text')}\": {did}{became}")
+    if route:
+        out += ["", f"The checks' own record: {route['line']}"]
     out += ["", f"Picture set {number}."]
     return "\n".join(out) + "\n"
 
@@ -469,7 +495,7 @@ VIEWS = ("top", "bottom")    # the 3D pictures
 def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
          changed=(), earlier=()) -> dict:
     """Draw `pcb` into `out`; returns {"id", "snapshot", "pictures",
-    "message", "marks", "warnings"}."""
+    "message", "marks", "warnings", "routing"} (routing: None at checkpoint 3)."""
     if cp not in stoplib.STOPS:
         raise checklib.CheckError(
             f"checkpoint must be one of {', '.join(stoplib.STOPS)}")
@@ -517,11 +543,13 @@ def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
         shutil.rmtree(tmp, ignore_errors=True)
     snap = stoplib.snapshot(bg, cp)
     number = stoplib.set_id(snap, cp)
+    route = routing(pcb) if cp == "4" else None
     text = message(cp, bg, cells, marks, list(changed), list(earlier), number,
-                   any(p.name.startswith("3d-") for p in pics))
+                   any(p.name.startswith("3d-") for p in pics), route)
     (out / "message.md").write_text(text, encoding="utf-8")
     return {"id": number, "snapshot": snap, "pictures": pics,
-            "message": text, "marks": marks, "warnings": warnings}
+            "message": text, "marks": marks, "warnings": warnings,
+            "routing": route}
 
 
 def run(argv=None):
@@ -575,6 +603,7 @@ def run(argv=None):
                            pictures=rel,
                            message=str(out / "message.md"),
                            numbered=len(got["marks"]),
+                           routing=got["routing"],
                            warnings=got["warnings"]), None
 
 
