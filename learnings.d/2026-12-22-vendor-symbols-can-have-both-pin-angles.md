@@ -11,7 +11,10 @@ angle is not. One odd pin alone is left as it is. In the 57 boards' 224 sheets
 four parts are drawn this way: C3, and an electrolytic each on pcb-0023-a's
 stage and pcb-0026-a's power_in and power_stage.
 
-The symbol itself still draws its pin lines away from the body; only the
-library can mend that.
+Such a symbol also draws its pin lines away from the body, so C3 stood in a gap
+and read as not connected; no lint count sees that, only a look at the render.
+In the site copy `_face_pins_out` turns both lines round in the sheet's embedded
+symbol and makes each long enough to reach the plate. The board's own file keeps
+its symbol: there the library is what to mend.
 
 Triage: now L2 | target L2 | owner scripts/schem_layout.py | status done | note tests/test_schem_layout.py (a bank with backward pin angles draws as one with right angles)

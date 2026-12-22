@@ -7956,6 +7956,49 @@ def _redraw_sheet(path: Path, top: Path, before, base: int, site: bool) -> tuple
     return rep, base
 
 
+def _face_pins_out(path: Path) -> list[str]:
+    """Turn the pin lines of a sheet's `inward` parts round, in the symbols
+    embedded in the sheet, so each runs from its wire to the part. As the vendor
+    drew them they ran away from it, and mains-psu's C3 stood in a gap as if
+    nothing were connected to it. The wire ends of the pins stay where they are,
+    so no net can change. Returns the parts drawn from a mended symbol."""
+    from shapely.geometry import LineString, Point
+    sheet = Sheet(path)
+    todo = {s.lib_id: s for s in sheet.syms
+            if s.inward and not s.is_power and len(s.pins) == 2}
+    if not todo:
+        return []
+    text = sheet.text
+    lib = next(f for f in sheet.top_forms if f[0] == "lib_symbols")
+    edits, mended = [], set()
+    for h, a, b in forms(text, lib[1] + 1, lib[2] - 1):
+        m = re.match(r'\(symbol\s+"([^"]+)"', text[a:b])
+        s = todo.get(m.group(1)) if h == "symbol" and m else None
+        pins = [(e, f) for hs, c, d in forms(text, a + 1, b - 1) if hs == "symbol"
+                for hp, e, f in forms(text, c + 1, d - 1) if hp == "pin"] if s else []
+        if len(pins) != 2:      # other units or body styles: not a plain two-pin part
+            continue
+        tips = [(p.lx, p.ly) for p in s.pins]
+        axis = LineString(tips)
+        # the arcs of a curved plate meet on the axis, so allow for rounding
+        met = [axis.intersection(g.buffer(0.02)) for g in sr.lib_shape(s.geo)]
+        met = [g for g in met if not g.is_empty]
+        for (e, f), p in zip(pins, s.pins):
+            form = re.sub(r'\(at [^)]*\)', f"(at {fmt(p.lx)} {fmt(p.ly)} "
+                          f"{fmt((p.ang + 180) % 360)})", text[e:f], count=1)
+            if met:             # as long as it takes to reach the drawing
+                reach = min(Point(p.lx, p.ly).distance(g) for g in met)
+                form = re.sub(r'\(length [^)]*\)', f"(length {fmt(round(reach, 2))})",
+                              form, count=1)
+            edits.append((e, f, form))
+        mended.add(s.lib_id)
+    for e, f, form in sorted(edits, reverse=True):
+        text = text[:e] + form + text[f:]
+    if edits:
+        path.write_text(text, encoding="utf-8")
+    return sorted({s.ref for s in sheet.syms if s.lib_id in mended}, key=_ref_key)
+
+
 def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     top = Path(top).resolve()
     if out_dir is not None:
@@ -7968,13 +8011,24 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
         top = out_dir / top.name
     before = netlist(top)
     errors = erc_errors(top)
-    originals = {p: p.read_text(encoding="utf-8") for p in sheet_files(top)}
     report = {"top": str(top), "sheets": {}}
     if out_dir is not None:
         missing = unreached_libs(out_dir)
         if missing:
             report["copy_libs_missing"] = missing
             report["copy_note"] = COPY_NOTE
+        # the site's copy only: the board's own symbols are its library's to mend
+        for path in sheet_files(top):
+            if not path.resolve().is_relative_to(out_dir):
+                continue
+            try:
+                turned = _face_pins_out(path)
+            except Exception as exc:  # noqa: BLE001 - a sheet that won't parse is reported below
+                report.setdefault("pins_unturned", {})[path.name] = f"{type(exc).__name__}: {exc}"
+                continue
+            if turned:
+                report.setdefault("pins_turned", {})[path.name] = turned
+    originals = {p: p.read_text(encoding="utf-8") for p in sheet_files(top)}
     code = 0
     base = 9000
     for path in sheet_files(top):
