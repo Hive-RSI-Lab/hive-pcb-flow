@@ -184,10 +184,10 @@ modes:
   catch: no SMD or track within ~2-3 mm of hole; pad vs head dia
   coverage:
     script: check_mounting
-    rule: copper_under_washer; place_metrics keepout_violation (declared only) for parts
+    rule: copper_under_washer
     level: L2
   target_level: L2
-  gap: parts under the head only if a keepout is declared; a hole cut by a notch is not judged; schematic holes trip own keepouts (T#220)
+  gap: parts under the head only by place_metrics, if a keepout is declared; schematic holes trip own keepouts (T#220)
   hit_on:
   - lumina-par
   - usbbuck4
