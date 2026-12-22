@@ -679,6 +679,8 @@ def test_a_height_limit_it_cant_read_is_an_error(tmp_path, bad):
     pcb = _board(tmp_path, _fp("U1", 30, 30, None))
     with pytest.raises(checklib.CheckError, match="height_limits"):
         _over(pcb, bad)
+    with pytest.raises(checklib.CheckError, match="height_limits"):
+        cbc.height_limits({"mechanical": {"height_limits": bad}})
     f = tmp_path / "constraints.json"
     f.write_text(json.dumps({"mechanical": {"height_limits": [bad]}}))
     rep = tmp_path / "lint.json"

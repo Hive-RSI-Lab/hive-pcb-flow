@@ -538,8 +538,11 @@ def height_limits(constraints: dict | None) -> list[dict]:
     each rect with its lower corner first."""
     mech = (constraints or {}).get("mechanical") or {}
     entries = mech.get("height_limits") or []
+    if not isinstance(entries, list):
+        raise checklib.CheckError(
+            f"mechanical.height_limits is a list of limits, not {entries}")
     out = []
-    for e in entries if isinstance(entries, list) else [entries]:
+    for e in entries:
         ok = (isinstance(e, dict)
               and set(e) <= {"side", "max_mm", "rect", "why"}
               and e.get("side") in ("top", "bottom")
