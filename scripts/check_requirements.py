@@ -53,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
+import doctext  # noqa: E402
 import modeslib  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
@@ -110,17 +111,10 @@ _SIDE_PARTS = re.compile(
 _CELL_SIDE = re.compile(
     r"(?:(?:reverse-)?(?:mounted|placed)\s+)?(?:on\s+)?(?:the\s+)?"
     r"(?P<side>[BF]\.Cu|(?:bottom|back|top|front)[\s-]side|underside)", re.I)
-# what the claim hangs on when it is about a neighbour of the part, a
-# supposition, an older state, or somebody else's words
+# what the claim hangs on when it is about a neighbour of the part
 _ABOUT_OTHER = re.compile(
     r"\b(?:near|beside|by|under|over|above|below|beneath|to|from|of|at|with"
     r"|between|around|for|opposite|behind|per|via)\s+(?:the\s+)?$", re.I)
-_NOT_A_CLAIM = re.compile(
-    r"\b(?:if|unless|whether|could|would|might|may|was|were|had|previously"
-    r"|originally|formerly|says?|said|claims?|claimed|instead\s+of"
-    r"|rather\s+than|until|when|not|no\s+longer)\b", re.I)
-_BLOCK_END = re.compile(r"\n\s*\n|\n(?=\s*(?:[-*|#]\s|\d+[.)]\s|\\item))"
-                        r"|\\\\|\\item\b")
 
 
 def _vio(severity: str, kind: str, msg: str, **extras) -> dict:
@@ -221,32 +215,6 @@ def mode_leg(ws: Path, lines: list[str], found: dict[int, int],
     return violations
 
 
-def _plain(text: str, tex: bool) -> str:
-    """The words without their markup. Line breaks stay, so an offset still
-    gives the line number."""
-    if tex:
-        text = text.replace(r"\textbar{}", "|").replace(r"\&", "+")
-        text = re.sub(r"\\text(?:asciitilde|greater|less)\{\}", " ", text)
-        text = re.sub(r"\\(?:text\w\w|emph)\{", "", text)
-        text = re.sub(r"``|\'\'", '"', text)
-        text = re.sub(r"\\([_%#$])", r"\1", text)
-        text = re.sub(r"\\(?:hline|(?:top|mid|bottom)rule)\b", "", text)
-        text = re.sub(r"(?<!\\)[{}]", "", text)
-    else:
-        text = re.sub(r"(?m)^(\s*)>", r"\1 ", text)
-    return re.sub(r"\*+|`", "", text)
-
-
-def _expand(refs: str) -> list[str]:
-    out: list[str] = []
-    for m in re.finditer(r"([A-Z]+)(\d+)(?:\s*-\s*([A-Z]*)(\d+))?", refs):
-        a, b = int(m[2]), int(m[4] or m[2])
-        if m[3] and m[3] != m[1] or not a <= b <= a + 200:
-            b = a
-        out += [f"{m[1]}{n}" for n in range(a, b + 1)]
-    return out
-
-
 def _side_of(phrase: str) -> str:
     return "back" if re.match(r"b|under", phrase, re.I) else "front"
 
@@ -254,8 +222,8 @@ def _side_of(phrase: str) -> str:
 def side_claims(text: str, tex: bool = False):
     """(line, refs, "front"|"back", sentence) for every statement in a
     document that puts a part on a board side."""
-    text = _plain(text, tex)
-    cuts = [0, *(m.end() for m in _BLOCK_END.finditer(text)), len(text)]
+    text = doctext.plain(text, tex)
+    cuts = [0, *(m.end() for m in doctext.BLOCK_END.finditer(text)), len(text)]
     for start, end in zip(cuts, cuts[1:]):
         block = text[start:end]
         cells = re.split(r"[|&]", block)
@@ -268,7 +236,7 @@ def side_claims(text: str, tex: bool = False):
                     if m:
                         lead = len(block) - len(block.lstrip())
                         yield (text.count("\n", 0, start + lead) + 1,
-                               _expand(row[0]), _side_of(m["side"]),
+                               doctext.expand(row[0]), _side_of(m["side"]),
                                " | ".join(row))
         # an order binds in the requirements; in a design doc "put C15 on B.Cu"
         # is as often the option that was turned down
@@ -278,10 +246,10 @@ def side_claims(text: str, tex: bool = False):
                 if re.sub(r'\d"', "", before).count('"') % 2:
                     continue        # a quotation
                 clause = re.split(r"[.;:!?|](?=\s)", before)[-1]
-                if _ABOUT_OTHER.search(clause) or _NOT_A_CLAIM.search(clause):
+                if _ABOUT_OTHER.search(clause) or doctext.NOT_A_CLAIM.search(clause):
                     continue
                 yield (text.count("\n", 0, start + m.start("refs")) + 1,
-                       _expand(m["refs"]), _side_of(m["side"]),
+                       doctext.expand(m["refs"]), _side_of(m["side"]),
                        " ".join(m[0].split()))
 
 

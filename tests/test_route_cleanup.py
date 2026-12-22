@@ -611,6 +611,68 @@ def test_no_pass_changes_locked_copper(tmp_path_factory):
         assert u not in gone and "stub1" in gone
 
 
+def _ring_board(tmp_path_factory, name, net):
+    """Two pads joined by two parallel tracks (a 6 x 1 mm ring) of one net."""
+    pads = "".join(_fp(f"R{i}", x, y, pads=_pad("1", 0, 0, net))
+                   for i, (x, y) in enumerate([(40, 20), (46, 21)]))
+    segs = [("ring1", (40, 20), (46, 20)), ("ring2", (46, 20), (46, 21)),
+            ("ring3", (46, 21), (40, 21)), ("ring4", (40, 21), (40, 20))]
+    return _pcb(tmp_path_factory, name, pads + "".join(
+        _seg(u, a, b, net=f'(net "{net}")') for u, a, b in segs))
+
+
+def _cleanup(pcb, cons=None, *flags):
+    args = ["--pcb", str(pcb), "--dry-run", *flags]
+    if cons is not None:
+        c = pcb.parent / "constraints.json"
+        c.write_text(json.dumps(cons), "utf-8")
+        args += ["--constraints", str(c)]
+    return rcl.run(args)[0]
+
+
+@pytest.mark.parametrize("cons", [
+    {"power": [{"net": "VCC", "current_a": 1.0}]},
+    {"power_paths": [{"net": "VCC", "from": "R0", "to": "R1",
+                      "current_a": 1.0}]}])
+def test_parallel_power_tracks_keep_their_loop(tmp_path_factory, cons):
+    """Two tracks side by side share a rail's current; breaking the ring
+    halves the copper and leaves every connection intact, so no later check
+    of connections would notice."""
+    pcb = _ring_board(tmp_path_factory, "ring", "VCC")
+    held = _cleanup(pcb, cons)
+    assert held["loops_broken"] == 0
+    free = _cleanup(pcb, {})
+    assert (free["loops_broken"], free["loops_kept"]) == (1, {})
+    assert held["loops_kept"] == {"VCC": 1}
+
+
+def test_derived_power_net_keeps_its_loop(monkeypatch, tmp_path_factory):
+    """A net only check_power_path knows carries current (past a fuse, a USB
+    PD input) is as protected as a listed one."""
+    import check_power_path
+    pcb = _ring_board(tmp_path_factory, "ringd", "VCC")
+    monkeypatch.setattr(check_power_path, "planned_paths",
+                        lambda *a, **k: [{"net": "VCC"}])
+    assert _cleanup(pcb, {})["loops_kept"] == {"VCC": 1}
+
+
+def test_kept_net_keeps_its_loop_and_corner(tmp_path_factory):
+    """--keep-net and a matched net promise the shape stays: no loop broken,
+    no chamfer (it shortens the net)."""
+    ring = _ring_board(tmp_path_factory, "ringk", "VCC")
+    assert _cleanup(ring, None, "--keep-net", "VCC")["ops"] == []
+    pads = "".join(_fp(f"R{i}", x, y, pads=_pad("1", 0, 0, "VCC"))
+                   for i, (x, y) in enumerate([(20, 10), (24, 14)]))
+    bend = _pcb(tmp_path_factory, "bendk", pads
+                + _seg("corn1", (20, 10), (24, 10))
+                + _seg("corn2", (24, 10), (24, 14)))
+    assert _cleanup(bend)["corners_smoothed"] == 1
+    assert _cleanup(bend, None, "--keep-net", "VCC")["ops"] == []
+    cons = {"length_match": [{"name": "g", "nets": ["VCC"],
+                              "tolerance_mm": 0.1}]}
+    assert _cleanup(bend, cons)["ops"] == []
+
+
 def test_parse_items(tmp_path_factory):
     p = _dirty_synthetic(tmp_path_factory, "parse")
     segs, vias = rcl.parse_items(p, ["F.Cu", "B.Cu"])

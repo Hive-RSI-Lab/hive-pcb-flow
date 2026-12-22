@@ -18,9 +18,9 @@ check_ratings needs the workspace parts dir (--parts, default <ws>/parts
 beside the board's kicad/ dir).
 
 The netlist checks (check_straps, check_usb_phy, check_reset_drive,
-check_cap_load, check_transformer) read the board's own <stem>.net. A board
-that carries only its schematic (#885: a pinned foreign board holds kicad/
-and state.json) gets one exported once per run from <stem>.kicad_sch into
+check_cap_load, check_transformer, check_amp_input) read the board's own
+<stem>.net. A board that carries only its schematic (#885: a pinned foreign
+board holds kicad/ and state.json) gets one exported once per run from <stem>.kicad_sch into
 <reports dir>/netlist/ (never beside the board) and passed as --netlist;
 --netlist names one outright. With no kicad-cli, or an export that fails,
 the checks see no netlist and say so (no_netlist), and the summary's

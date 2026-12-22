@@ -78,6 +78,67 @@ def test_an_edit_after_the_run_takes_it_back(ws, name, kind):
     assert f"another version: {kind} changed since" in st["line"]
 
 
+def _child(name: str) -> str:
+    return ('(kicad_sch (version 20260101) (generator "eeschema")\n'
+            f'  (sheet (property "Sheetname" "a")\n'
+            f'    (property "Sheetfile" "{name}")))\n')
+
+
+@pytest.mark.parametrize("rel,kind,before,after", [
+    (f"kicad/{BOARD}.net", "netlist", None, "(export (version E))"),
+    (f"kicad/{BOARD}.kicad_dru", "dru", "(version 1)", "(version 1)(rule a)"),
+    (f"kicad/{BOARD}.kicad_pro", "pro", '{"a": 1}', '{"a": 2}'),
+    ("parts/C1.json", "parts_dir", '{"pins": 1}', '{"pins": 2}'),
+    ("parts/C2.json", "parts_dir", None, "{}"),
+    ("kicad/parts.json", "parts", '{"R1": 1}', '{"R1": 2}'),
+    ("architecture/power_tree.md", "power_tree", "3V3 1 A", "3V3 3 A"),
+    ("fab/BOM.csv", "bom", "Designator\nR1\nR2\n", "Designator\nR1\n"),
+    ("fab/BOM-full.csv", "bom_full", "Designator\nR1\n", "Designator\n"),
+    ("fab/CPL.csv", "cpl", None, "Designator\nR1\n"),
+])
+def test_verify_covers_the_other_files_its_checks_read(
+        ws, rel, kind, before, after):
+    f = ws / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if before is not None:
+        f.write_text(before, encoding="utf-8")
+    record(ws, "drc_routed")
+    record(ws, "verify", coverage=COV)
+    assert routed.status(board_of(ws))["routed"] is True
+    f.write_text(after, encoding="utf-8")
+    record(ws, "drc_routed")            # only DRC is run again
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False and st["gates"]["drc_routed"]["ok"]
+    assert f"another version: {kind} changed since" in st["line"]
+
+
+def test_a_schematic_edit_needs_verify_again_not_only_drc(ws):
+    sch = ws / "kicad" / f"{BOARD}.kicad_sch"
+    sch.write_text(_child("psu.kicad_sch"), encoding="utf-8")
+    child = ws / "kicad" / "psu.kicad_sch"
+    child.write_text("(kicad_sch (version 20260101) (wire 1))",
+                     encoding="utf-8")
+    record(ws, "drc_routed")
+    record(ws, "verify", coverage=COV)
+    assert routed.status(board_of(ws))["routed"] is True
+    child.write_text("(kicad_sch (version 20260101) (wire 2))",
+                     encoding="utf-8")
+    assert "sch changed since" in routed.status(board_of(ws))["line"]
+    record(ws, "drc_routed")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False and st["gates"]["drc_routed"]["ok"]
+
+
+def test_a_record_from_before_a_file_was_tracked_is_run_again(ws):
+    p = ws / "state.json"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    del data["gates"]["verify"]["last"]["inputs"]["sch"]
+    p.write_text(json.dumps(data), encoding="utf-8")
+    line = routed.status(board_of(ws))["line"]
+    assert "did not record these files it depends on: sch; run it again" \
+        in line
+
+
 def test_a_failed_gate_says_how_many(ws):
     record(ws, "verify", "fail", 7, coverage=COV)
     assert "verify failed with 7 finding(s)" in \
@@ -96,6 +157,42 @@ def test_an_old_record_without_coverage_is_not_routed(ws):
     record(ws, "verify")
     assert "did not record whether any check was skipped" in \
         routed.status(board_of(ws))["line"]
+
+
+@pytest.mark.parametrize("value", [None, 0, "", {}])
+def test_a_damaged_list_of_skipped_checks_is_not_an_empty_one(ws, value):
+    record(ws, "verify", coverage=COV)
+    data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    assert data["gates"]["verify"]["last"]["not_run"] == []
+    data["gates"]["verify"]["last"]["not_run"] = value
+    (ws / "state.json").write_text(json.dumps(data), encoding="utf-8")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False
+    assert "did not record whether any check was skipped" in st["line"]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("not_run", [None]), ("not_run", [{"a": 1}]), ("partly_judged", ["x"]),
+    ("partly_judged", 3), ("nothing_to_judge", 3)])
+def test_a_damaged_record_is_run_again(ws, key, value):
+    record(ws, "verify", coverage=COV)
+    data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    data["gates"]["verify"]["last"][key] = value
+    (ws / "state.json").write_text(json.dumps(data), encoding="utf-8")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False
+    assert "damaged" in st["line"] and "run it again" in st["line"]
+
+
+@pytest.mark.parametrize("entry", [[], [1], "x", 3, {"last": [1]},
+                                   {"last": "pass"}])
+def test_a_gate_record_of_the_wrong_shape_is_run_again(ws, entry):
+    record(ws, "verify", coverage=COV)
+    data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    data["gates"]["verify"] = entry
+    (ws / "state.json").write_text(json.dumps(data), encoding="utf-8")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False and "run" in st["line"]
 
 
 def test_an_edit_mark_is_not_routed(ws):

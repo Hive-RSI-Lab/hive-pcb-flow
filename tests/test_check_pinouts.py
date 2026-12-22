@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
 import check_pinouts as cp  # noqa: E402
+import checklib  # noqa: E402
 import errata_corpus as ec  # noqa: E402
 
 
@@ -605,7 +606,9 @@ def test_barrel_centre_positive_stated_reversed_fires():
     v, judged = cp.check(b, c)
     assert judged == [{"ref": "J1", "standard": "barrel-centre-positive",
                        "stated": True}]
+    # pad 3 shares the centre's net, so it shorts the supply when unplugged
     assert sorted((x["kind"], x["pin"]) for x in v) == [
+        ("jack_contacts_joined", "3"),
         ("pinout_mismatch", "1"), ("pinout_mismatch", "2")]
     b = power(BARREL_FP, "12V centre positive", "GND", "+12V")
     v, judged = cp.check(b, {})
@@ -725,9 +728,119 @@ def test_connector_rating_is_per_contact():
     assert [(x["kind"], x["net"], x["current_a"], x["contacts"]) for x in v
             ] == [("connector_over_current", "GND", 5, 1)]
     # a barrel jack's rating is the jack's: its switch pad adds nothing
-    v, _ = cp.check(power(*HRO, "/VIN", "GND", "/VIN"),
+    v, _ = cp.check(power(*HRO, "/VIN", "GND", "GND"),
                     {"power": [{"net": "/VIN", "current_a": 0.8}]})
     assert kindlist(v) == ["connector_over_current"]
+
+
+def _entry(rails, **cons):
+    """J1 with one contact per rail and one of ground, 5 A a contact."""
+    nets = {n: [("J1", str(i), ""), ("U9", str(i), "")]
+            for i, n in enumerate([*rails, "GND"], 1)}
+    return board(nets, {"J1": ("KF301", "lib:X")}), {
+        "power": [{"net": n, "current_a": a, **({"loads": ld} if ld else {})}
+                  for n, (a, ld) in rails.items()],
+        "pinouts": [{"ref": "J1", "rated_a": 5, "source": "maker"}]}
+
+
+OUT, IN = {"J1": 4}, {"U9": 4}
+
+
+@pytest.mark.parametrize("rails, amps, severity", [
+    # nothing says which way these go: both in is likely, not sure
+    ({"+12V": (3, None), "+5V": (3, None)}, 6, "warning"),
+    ({"-12V": (3, None), "-5V": (3, None)}, 6, "warning"),
+    # 12 V comes in, and a 5 V nobody declared may well go out here
+    ({"+12V": (4, IN), "+5V": (4, None)}, 8, "warning"),
+    ({"+12V": (4, IN), "+5V": (4, OUT)}, None, None),
+    # one way or the other, 4 x 3 A leaves at least 6 A on the ground
+    ({"+12V": (3, None), "+9V": (3, None), "+5V": (3, None),
+      "+3V3": (3, None)}, 6, "error"),
+    # a split supply's return is the difference, 3 A at most
+    ({"+12V": (3, None), "-12V": (3, None)}, None, None),
+    # in on one rail, out on the other: opposite ways through the ground
+    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"J1": 3})}, None, None),
+    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"U9": 3})}, 6, "error"),
+    ({"+12V": (2.4, None), "+5V": (2.4, None)}, None, None)])
+def test_supplies_sharing_a_ground_contact_add_up_on_it(rails, amps, severity):
+    v, _ = cp.check(*_entry(rails))
+    assert [(x["kind"], x["net"], x["current_a"], x["contacts"], x["severity"])
+            for x in v] == ([("connector_over_current", "GND", amps, 1,
+                              severity)] if amps else [])
+
+
+def test_an_unrated_entry_is_asked_for_what_its_ground_takes():
+    """Two supplies each under the asking line, over it on the one ground."""
+    b, cons = _entry({"+12V": (cp.UNRATED_A * 0.7, {"U9": 1}),
+                      "+5V": (cp.UNRATED_A * 0.7, {"U9": 1})})
+    v, _ = cp.check(b, {"power": cons["power"]})
+    assert [(x["kind"], x["net"]) for x in v] == [("connector_unrated", "GND")]
+
+
+def test_an_amount_written_as_text_counts():
+    """check_power_path reads "6" as 6 A; here it was no current at all."""
+    for text, number in ((("6", None), (6, None)),
+                         ((6, {"J1": "5.5"}), (6, {"J1": 5.5}))):
+        want = cp.check(*_entry({"+12V": number}))
+        assert want[0] and cp.check(*_entry({"+12V": text})) == want
+
+
+@pytest.mark.parametrize("bad", [5, "+12V", {"net": "+12V"}, [None, "x"]])
+def test_a_power_list_that_is_none_does_not_crash(bad):
+    b, cons = _entry({"+12V": (3, None)})
+    assert cp.check(b, {**cons, "power": bad})[0] == []
+
+
+def test_loads_that_are_no_object_do_not_crash():
+    b, cons = _entry({"+12V": (3, None)})
+    cons["power"][0]["loads"] = 5
+    assert cp.check(b, cons)[0] == []
+
+
+@pytest.mark.parametrize("ref", ["TB1", "USB1", "CON1", "DC1", "BT1", "XP1"])
+def test_every_kind_of_supply_entry_is_asked_for_its_rating(ref):
+    v, _ = cp.check(power("lib:X", "X", "/VIN", "GND", ref=ref),
+                    {"power": [{"net": "/VIN", "current_a": 6.5}]})
+    assert kindlist(v) == ["connector_unrated"]
+
+
+@pytest.mark.parametrize("a, fires", [(0.5, False), (0.55, True)])
+def test_connector_rating_has_no_slack(a, fires):
+    v, _ = cp.check(power(*HRO, "/VIN", "GND"),
+                    {"power": [{"net": "/VIN", "current_a": a}]})
+    assert [(x["kind"], x["severity"]) for x in v] == (
+        [("connector_over_current", "error")] if fires else [])
+
+
+def test_a_pinouts_entry_that_is_no_object_is_a_clear_error():
+    with pytest.raises(checklib.CheckError, match="pinouts entry"):
+        cp.check(power(*HRO, "/VIN", "GND"), {"pinouts": ["J1"]})
+
+
+def test_a_switch_contact_on_the_centre_shorts_the_supply_unplugged():
+    """With no plug in, the switch contact rests on the sleeve."""
+    v, _ = cp.check(power(*HRO, "/VIN", "GND", "/VIN"), {})
+    assert [(x["kind"], x["net"], x["pin"]) for x in v] == [
+        ("jack_contacts_joined", "/VIN", "3")]
+    # with the sleeve open nothing is shorted: the open contact is the fault
+    v, _ = cp.check(power(*HRO, "/VIN", "unconnected-(J1-Pad2)", "/VIN"), {})
+    assert "jack_contacts_joined" not in kindlist(v)
+
+
+@pytest.mark.parametrize("bad", ["two", -1, 0, True, float("inf")])
+def test_a_rating_that_is_no_number_of_amps_is_not_used(bad):
+    v, _ = cp.check(power("lib:KF301-2P", "KF301-2P", "/VIN", "GND"),
+                    {"power": [{"net": "/VIN", "current_a": 6.5}],
+                     "pinouts": [{"ref": "J1", "rated_a": bad}]})
+    assert kindlist(v) == ["connector_unrated", "pinout_unresolved"]
+
+
+def test_a_connector_the_loads_leave_out_is_said_to_be_taken_as_the_source():
+    b = power("lib:KF301-2P", "KF301-2P", "/VIN", "GND")
+    c = {"power": [{"net": "/VIN", "current_a": 6.5, "loads": {"U9": 6.5}}]}
+    assert "taken as where the supply comes in" in cp.check(b, c)[0][0]["msg"]
+    c["power"][0]["loads"]["J1"] = 0.2
+    assert cp.check(b, c)[0] == []
 
 
 def test_connector_rating_unknown_warns_from_two_amps_until_stated():

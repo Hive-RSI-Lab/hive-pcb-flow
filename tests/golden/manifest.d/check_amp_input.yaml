@@ -1,0 +1,14 @@
+# Seeded fault for check_amp_input (#1612).
+mutants:
+  amp-input-slow-cap:
+    board: usbbuck4
+    script: mutations/amp_input_slow_cap.py
+    check: check_amp_input
+    defect: >-
+      NETLIST fault: a TPA3118 at 20 dB on 12 V with 2.2 uF +/-20 % input
+      capacitors; an unplugged source leaves DC on one input for up to
+      465 ms and the part shuts down after 420 ms; ERC sees a capacitor on
+      an input
+    expect:
+      kind: dc_detect_slow_input
+      ref: U98

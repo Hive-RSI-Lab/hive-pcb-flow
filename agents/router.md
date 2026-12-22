@@ -203,7 +203,10 @@ rules as routing constraints; cite the record id when you apply one.
    what it could not snap and why: reroute those spans, or name the net for
    a waiver in your OPEN line. Exit 1 `cleanup_regression`: restore the
    snapshot, report it.
-5a. Optional `scripts/route_cleanup.py --pcb <board>` - hygiene. S14's
+5a. Optional `scripts/route_cleanup.py --pcb <board> --constraints <board
+   dir>/constraints.json` - hygiene. Always give it the constraints: without
+   them it cannot know a rail's current and takes out the second of two
+   parallel tracks (`loops_kept` counts the ones it left). S14's
    2L-pour regression (union-find/fill edge, V13) was root-cause-fixed at
    T6, so this is no longer a blanket skip on 2L pour boards: run it with
    `--dry-run` first, inspect the planned ops, then live (bb-amp: 0 ops, DRC

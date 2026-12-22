@@ -58,16 +58,22 @@ def judge(name: str, entry: dict | None, current: dict) -> dict:
     def no(why: str) -> dict:
         return {"ok": False, "why": why}
 
+    if not isinstance(entry or {}, dict) or not isinstance(
+            (entry or {}).get("last") or {}, dict):
+        return no("has a damaged record; run it again")
     last = (entry or {}).get("last") or {}
     if not last:
         return no("has never been run")
     fresh = statelib.gate_freshness(entry, current)
     when = last.get("ts") or "an unknown time"
-    if fresh["hash_valid"] is None:
-        return no(f"last run ({when}) did not record which files it read")
     if fresh["changed_inputs"]:
         return no(f"last run ({when}) was on another version: "
                   f"{', '.join(fresh['changed_inputs'])} changed since")
+    if fresh["unrecorded_inputs"]:
+        return no(f"last run ({when}) did not record these files it depends "
+                  f"on: {', '.join(fresh['unrecorded_inputs'])}; run it again")
+    if fresh["hash_valid"] is None:
+        return no(f"last run ({when}) did not record which files it read")
     if fresh["stale_marks"]:
         return no(f"was marked out of date by an edit after its last run "
                   f"({when})")
@@ -75,9 +81,12 @@ def judge(name: str, entry: dict | None, current: dict) -> dict:
         return no(f"failed with {last.get('failing_count', '?')} finding(s) "
                   f"({when})")
     if name == "verify":
-        if "not_run" not in last:
+        if not isinstance(last.get("not_run"), list):
             return no(f"last run ({when}) did not record whether any check "
                       "was skipped; run it again")
+        if not all(isinstance(n, str) for n in last["not_run"]):
+            return no(f"last run ({when}) has a damaged list of skipped "
+                      "checks; run it again")
         if last["not_run"]:
             return no(f"passed but {len(last['not_run'])} check(s) could not "
                       f"run: {_names(last['not_run'])}")
@@ -86,6 +95,8 @@ def judge(name: str, entry: dict | None, current: dict) -> dict:
                   "with")
     why = f"passed on this version ({when})"
     part, idle = last.get("partly_judged") or {}, last.get("nothing_to_judge")
+    if not isinstance(part, dict) or not isinstance(idle or [], (list, dict)):
+        return no(f"last run ({when}) has a damaged record; run it again")
     if part:
         why += (f", but {len(part)} check(s) could not judge everything: "
                 f"{_names(f'{n} ({k})' for n, k in part.items())}")
