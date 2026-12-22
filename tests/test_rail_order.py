@@ -186,6 +186,40 @@ def test_what_lies_one_part_behind_the_fuse_gives_the_direction(
     assert len(viol) == facts["input_fuses_checked"] == judged
 
 
+@pytest.mark.parametrize("ptype", ["output", "power_out", "passive"])
+@pytest.mark.parametrize("ref", ["FB1", "Q1"])
+def test_a_host_port_fed_by_this_boards_buck_is_not_judged(ref, ptype):
+    c, n = _two_part("/USB_VBUS", "USB_A", ref, [
+        _m("L1", "2"), _m("U3", "1", "VIN", "power_in")],
+        {"L1": "10uH", "U2": "TPS54331", "U3": "AMS1117-3.3"})
+    n["/SW"] = [_m("L1", "1"), _m("U2", "8", "PH", ptype)]
+    n["/VBAT"] = [_m("U2", "2", "VIN", "power_in")]
+    viol, facts = _audit(c, n)
+    assert viol == [] and facts["input_fuses_checked"] == 0
+
+
+def test_a_host_port_fed_by_this_boards_boost_is_not_judged():
+    c, n = _fused(name="/USB_VBUS", far=[_m("D3", "1", "K")],
+                  comps={"J1": "USB_A", "D3": "SS34", "L1": "10uH",
+                         "U2": "MT3608"})
+    n["/SW"] = [_m("D3", "2", "A"), _m("L1", "2"), _m("U2", "1", "SW")]
+    n["/BAT"] = [_m("L1", "1"), _m("U2", "5", "IN", "power_in")]
+    viol, facts = _audit(c, n)
+    assert viol == [] and facts["input_fuses_checked"] == 0
+
+
+@pytest.mark.parametrize("coil", ["buck", "boost"])
+def test_a_jack_a_fet_and_then_a_converter_is_an_input(coil):
+    c, n = _two_part("/PORT_A", "Barrel_Jack", "Q1",
+                     [_m("U2", "2", "VIN", "power_in")],
+                     {"L1": "10uH", "U2": "converter"})
+    n["/SW"] = [_m("L1", "1"), _m("U2", "8", "SW", "output")]
+    n.setdefault("+3V3" if coil == "buck" else "/SRC", []).append(
+        _m("L1", "2"))
+    viol, facts = _audit(c, n)
+    assert len(viol) == facts["input_fuses_checked"] == 1
+
+
 def test_a_barrel_jack_and_a_regulator_past_a_bead_are_judged():
     c, n = _fused(name="/PORT_A", comps={"J1": "Barrel_Jack", "FB1": "600R"})
     vin = n["/FUSED"].pop(1)

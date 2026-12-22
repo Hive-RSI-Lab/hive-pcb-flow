@@ -154,23 +154,28 @@ def _fed_ahead(b, net, conns):
 
 
 def _made_here(b, load, fuse):
-    """An on-board source feeds the fuse's far side: a driver one bead,
-    diode or FET away, or a converter through its output inductor. A boost's
-    or a filter's inductor takes supply from this net instead: the part
-    behind it has a supply pin here or on the inductor's far net."""
-    if any(b.types(n) & {"power_out", "output"}
-           for n in b.beyond(load, {fuse})[1]):
-        return True
-    fed = {m["ref"] for m in b.fitted(load)
+    """An on-board source feeds the fuse's far side, directly or through one
+    bead, diode or FET: a driver, a boost's switch node, or a converter's
+    output inductor. A boost's or a filter's inductor takes supply from this
+    side instead: the part behind it has a supply pin here or on the
+    inductor's far net."""
+    into = b.beyond(load, {fuse})[1]
+    fed = {m["ref"] for n in {load} | into for m in b.fitted(n)
            if b.h["base_type"](m.get("pintype")) == "power_in"}
-    for m in b.fitted(load):
-        ref = m["ref"]
-        if b.h["part_kind"](ref) != "L" or ref.upper().startswith("FB"):
-            continue
-        far = _far(ref, load, b.pins)
-        if far and "power_in" not in b.types(far) \
-                and not fed & {x["ref"] for x in b.fitted(far)}:
+    for n in sorted({load} | into):
+        types, refs = b.types(n), {m["ref"] for m in b.fitted(n)}
+        if n in into and types & {"power_out", "output"}:
             return True
+        coils = [r for r in refs if b.h["part_kind"](r) == "L"
+                 and not r.upper().startswith("FB")]
+        if coils and n in into and "power_in" not in types \
+                and any(re.match(r"(U|IC)\d", r, re.I) for r in refs):
+            return True
+        for ref in coils:
+            far = _far(ref, n, b.pins)
+            if far and "power_in" not in b.types(far) \
+                    and not fed & {x["ref"] for x in b.fitted(far)}:
+                return True
     return False
 
 
