@@ -160,8 +160,8 @@ Each fault let through charges 100, as a gate that can't run does: a check
 that misses the fault it was built for isn't measuring the boards, and one
 loosened check costs more than the findings it could hide. If the faults
 can't run, the score stops instead of printing a number. A new check comes
-with its own mutant, which also lets the scorecard see it. The faults and the
-corpus are in the score's paths (`.hive/project.json`), so a change to them
+with its own mutant for each kind it writes, which also lets the scorecard
+see it. The faults and the corpus are in the score's paths (`.hive/project.json`), so a change to them
 starts a new baseline rather than reading as a gain. The gate code
 (`scripts/gate.py`, `reference/gates.yaml`) and the checks are not, on
 purpose: the Hive scores a merge that changes the score's paths against its
