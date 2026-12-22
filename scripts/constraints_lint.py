@@ -178,10 +178,11 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
     "thermal": {
         "required": {"ref": "str", "power_w": "num"},
         "optional": {"net": "str", "dt_c": "num", "min_vias": "num",
+                     "min_vias_in_pad": "num",
                      "airflow_lfm": "num", "airflow_m_s": "num",
                      "rating": "map", "theta_ja_c_w": "num",
                      "theta_source": "str", "slug": "str",
-                     "heatsink": "map", "tj_max_c": "num",
+                     "heatsink": "heatsink", "tj_max_c": "num",
                      "power_max_w": "num", "governor": "str"},
     },
     "ripple": {
@@ -471,6 +472,10 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, dict) and all(     # number/str/bool values
             isinstance(k, str) and (_is_num(x) or isinstance(x, (str, bool)))
             for k, x in v.items())
+    if spec == "heatsink":  # a flat map, and rect: the land it sits on
+        return isinstance(v, dict) and _type_ok(
+            "map", {k: x for k, x in v.items() if k != "rect"}) and (
+            "rect" not in v or _type_ok("rect", v["rect"]))
     if spec == "num_map":   # {ref: amps}
         return isinstance(v, dict) and all(_is_num(x) for x in v.values())
     if spec == "str_map":   # {net: mate net}

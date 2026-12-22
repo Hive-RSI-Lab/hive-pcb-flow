@@ -1,0 +1,72 @@
+# Seeded faults for check_thermal's layout rules (issue #1601).
+mutants:
+  heatsink-land-masked:
+    board: blinky2
+    script: mutations/heatsink_land_masked.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: U2's glued-on heatsink has its land on the bottom, and the
+      board leaves that land under solder mask
+    expect:
+      kind: thermal_heatsink_land
+      ref: U2
+  heatsink-one-screw:
+    board: blinky2
+    script: mutations/heatsink_one_screw.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: U2's heatsink is held by a single screw, so it can turn
+      and tilt off the part
+    expect:
+      kind: thermal_heatsink_mount
+      ref: U2
+  thermal-shared-copper:
+    board: blinky2
+    script: mutations/thermal_shared_copper.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: U2 and C5 each pass alone on the +3V3 copper they share,
+      and together put it over the 40 C allowed
+    expect:
+      kind: thermal_shared_copper
+      ref: U2
+  thermal-vias-beside-pad:
+    board: blinky2
+    script: mutations/thermal_vias_beside_pad.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: the 4 vias the datasheet wants inside U2's tab are not in
+      the pad
+    expect:
+      kind: thermal_vias_in_pad
+      ref: U2
+  thermal-vias-switched-off:
+    board: blinky2
+    script: mutations/thermal_vias_switched_off.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: U2 needs a thermal-via array, and min_vias 0 switches that
+      check off with no waiver
+    expect:
+      kind: thermal_vias_suppressed
+      ref: U2
+  thermal-hot-unmarked:
+    board: blinky2
+    script: mutations/thermal_hot_unmarked.py
+    check: check_thermal
+    defect: >-
+      SAFETY fault: U2's case runs far past 60 C on the bench and no silk near
+      it says HOT
+    expect:
+      kind: thermal_hot_unmarked
+      ref: U2
+  thermal-vias-to-nothing:
+    board: blinky2
+    script: mutations/thermal_vias_to_nothing.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: U2 asks for thermal vias to +3V3, and no other layer has
+      +3V3 copper for them to reach
+    expect:
+      kind: thermal_vias_no_copper
+      ref: U2
