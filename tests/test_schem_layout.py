@@ -2237,6 +2237,26 @@ def test_a_rail_between_connectors_is_wired_in_the_site_copy_only(tmp_path, monk
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
 
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_rail_the_first_round_left_is_wired_after_the_late_moves(tmp_path, monkeypatch):
+    """pd-trigger: VBUS, its 5 A path from J1 to J2, had no clear run until
+    the blocks had settled, and stayed arrows."""
+    path = _tia(tmp_path / "b", 2, rail=True)
+    monkeypatch.setattr(sl, "_lift_feet", lambda *a, **k: 0)
+    real, calls = sl._wire_rail_ties, []
+
+    def blocked_at_first(*a, **k):
+        calls.append(1)
+        return [] if len(calls) == 1 else real(*a, **k)
+
+    monkeypatch.setattr(sl, "_wire_rail_ties", blocked_at_first)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0 and len(calls) == 2, report
+    assert rep.get("rails_wired") == ["+5V"], rep
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
 def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
     area = schlib._usable(w, h)

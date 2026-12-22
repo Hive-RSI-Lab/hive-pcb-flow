@@ -7490,6 +7490,13 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
             late_jog = _jog_gaps(path, top, before)
             if late_jog:
                 rep["gaps_jogged"] = rep.get("gaps_jogged", 0) + late_jog
+        # the moves above open ways the first round of rail ties did not
+        # have: pd-trigger's J1 to J2, its 5 A path, stayed arrows until its
+        # blocks had settled. Last, as a part tied to the rail can't move
+        late_rails = _wire_rail_ties(path, top, before)
+        if late_rails:
+            rep["rails_wired"] = rep.get("rails_wired", []) + [
+                r for r in late_rails if r not in rep.get("rails_wired", [])]
         if diff_netlists(before, netlist(top)):
             raise LayoutError("netlist changed after the site passes")
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw
