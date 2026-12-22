@@ -382,8 +382,8 @@ def _shared_rail(tmp_path, trunk, branch=2.0, loads=None, amps=4.88, extra=""):
           _fp("U1", "IC", 50, 5, ("1", 0, "3V3"), ("2", 3, "3V3")),
           _fp("U2", "IC", 30, 20, ("1", 0, "3V3"), ("2", 3, "3V3")),
           _track("3V3", 4, 30, trunk), _track("3V3", 30, 53, branch),
-          _track("3V3", 30, 33, branch).replace("(start 30 5)", "(start 30 5)")
-          .replace("(end 33 5)", "(end 30 20)"), extra)
+          _track("3V3", 30, 33, branch).replace("(end 33 5)", "(end 30 20)"),
+          extra)
     cons = tmp_path / "c.json"
     cons.write_text(json.dumps({"power": [{
         "net": "3V3", "current_a": amps, "dt_c": 20,
@@ -483,7 +483,7 @@ def test_the_rails_total_is_judged_where_a_draw_is_unknown(tmp_path):
 
 
 def test_a_second_source_shares_the_load(tmp_path):
-    """Two phases feed one rail: each one's copper carries its half."""
+    """Two phases feed one rail: both inductors are found as its sources."""
     ph2 = _fp("L2", "1uH", 50, 30, ("1", 0, "3V3"), ("2", -3, "SW2"))
     bg = _rail(tmp_path, _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"),
                              ("2", -3, "SW1")), ph2,
