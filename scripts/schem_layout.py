@@ -8100,6 +8100,105 @@ def _face_pins_out(path: Path) -> list[str]:
     return sorted({s.ref for s in sheet.syms if s.lib_id in mended}, key=_ref_key)
 
 
+TITLE_ROOM = 95.0        # mm the default title block leaves after "Title: "
+NOTE_ROOM = 104.0        # mm it leaves a comment line
+TITLE_SIZE, NOTE_SIZE = 2.0, 1.5       # mm, the text of each
+TITLE_SHORT = 0.4        # of the room: a title cut shorter says too little
+
+
+def _title_cut(text: str, room: float, size: float) -> tuple[str, str]:
+    """TEXT in two where the first part fits ROOM mm of SIZE mm text: after
+    the last ": " outside brackets if enough is left to say what the sheet
+    is, else after the last ", " or "; " outside brackets, else at the last
+    space. ("", TEXT) if no part of it fits."""
+    def wide(s):
+        return ink_w(s) * size / TEXT_SIZE
+    if wide(text) <= room:
+        return text, ""
+    depth, at = 0, {"colon": [], "comma": [], "space": []}
+    for i, c in enumerate(text):
+        depth += (c == "(") - (c == ")")
+        if c != " " or not 0 < i < len(text) - 1:
+            continue
+        if wide(text[:i].rstrip(" :")) > room:
+            break
+        at["space"].append(i)
+        if depth <= 0 and text[i - 1] in ",;":
+            at["comma"].append(i)
+        if depth <= 0 and text[i - 1] == ":" and wide(text[:i]) >= TITLE_SHORT * room:
+            at["colon"].append(i)
+    if at["comma"] and wide(text[:at["comma"][-1]]) < TITLE_SHORT * room:
+        at["comma"] = []
+    cut = at["colon"] or at["comma"] or at["space"]
+    if not cut:
+        return "", text
+    return text[:cut[-1]].rstrip(" :"), text[cut[-1]:].strip()
+
+
+def _fit_title(text: str) -> str | None:
+    """A sheet's text with a title too wide for the default title block cut
+    to fit it, the rest on the comment lines above: mains-psu's supply sheet
+    ran off the page at "NTC, bri", as 125 of the bench's 203 sheets would.
+    None if it fits, has comments of its own, or can't be cut to fit."""
+    root = next(iter(forms(text)), None)
+    if root is None:
+        return None
+    block = next((f for f in forms(text, root[1] + 1, root[2] - 1)
+                  if f[0] == "title_block"), None)
+    if block is None:
+        return None
+    parts = list(forms(text, block[1] + 1, block[2] - 1))
+    title = next((f for f in parts if f[0] == "title"), None)
+    if title is None or any(f[0] == "comment" for f in parts):
+        return None
+    said = sexpdata.loads(text[title[1]:title[2]])[1]
+    if not isinstance(said, str):
+        return None
+    head, rest = _title_cut(said, TITLE_ROOM, TITLE_SIZE)
+    if not rest or not head:
+        return None
+    lines = []
+    while rest and len(lines) < 4:
+        line, rest = _title_cut(rest, NOTE_ROOM, NOTE_SIZE)
+        if not line:
+            return None
+        lines.append(line)
+    if rest:
+        return None
+    # comment 1 is the lowest line, so the first of the rest takes the highest
+    notes = "".join(f"\n\t\t(comment {len(lines) - k} {q(s)})" for k, s in enumerate(lines))
+    end = parts[-1][2]
+    return (text[:title[1]] + f"(title {q(head)})" + text[title[2]:end] + notes + text[end:])
+
+
+def _fit_titles(top: Path, out_dir: Path) -> list[str]:
+    """On the site's copy, _fit_title on every sheet, drawn by hand or not;
+    all go back if the netlist moves. A project with a drawing sheet of its
+    own is left alone: its title may have more room, or less. Returns the
+    sheets changed."""
+    for pro in top.parent.glob("*.kicad_pro"):
+        if re.search(r'"page_layout_descr_file"\s*:\s*"[^"]', pro.read_text(encoding="utf-8")):
+            return []
+    was = {}
+    before = None
+    for path in sheet_files(top):
+        if not path.resolve().is_relative_to(out_dir):
+            continue
+        text = path.read_text(encoding="utf-8")
+        new = _fit_title(text)
+        if new is None:
+            continue
+        if before is None:
+            before = netlist(top)
+        was[path] = text
+        path.write_text(new, encoding="utf-8")
+    if was and diff_netlists(before, netlist(top)):
+        for path, text in was.items():
+            path.write_text(text, encoding="utf-8")
+        return []
+    return [p.name for p in was]
+
+
 def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     top = Path(top).resolve()
     if out_dir is not None:
@@ -8207,6 +8306,10 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
             if v["status"] == "redrawn":
                 v["status"] = "failed"
         code = 1
+    if out_dir is not None:
+        fitted = _fit_titles(top, out_dir)
+        if fitted:
+            report["titles_fitted"] = fitted
     return report, code
 
 
