@@ -1819,7 +1819,7 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
     lib = None if gr.span_moves else _load_astar()
     if lib:
         found, prev = _astar_c(lib, gr, target, via_cost, max_nodes, deadline, search_weight)
-        return _walk_back(gr, found, prev)
+        return unbend(gr, _walk_back(gr, found, prev))
     # flat per-node arrays: a whole-board grid has ~10M nodes, and dicts of
     # that size cost several GB. A via drop into B's plane (n < 0) is rare,
     # and stays in a dict.
@@ -1917,7 +1917,7 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
                 if ng < drop_dist.get(n2, INF):
                     drop_dist[n2] = ng
                     heapq.heappush(pq, (ng, ng, n2))
-    return _walk_back(gr, found, prev)
+    return unbend(gr, _walk_back(gr, found, prev))
 
 
 def _walk_back(gr: Grid, found, prev):
@@ -1946,6 +1946,119 @@ def _walk_back(gr: Grid, found, prev):
         n = p
     path.reverse()
     return path
+
+
+def _dogleg(a, b, diag_first: bool) -> list:
+    """The cells after a up to b along one diagonal and one straight piece."""
+    di, dj = b[0] - a[0], b[1] - a[1]
+    si, sj = (di > 0) - (di < 0), (dj > 0) - (dj < 0)
+    m = min(abs(di), abs(dj))
+    rest = max(abs(di), abs(dj)) - m
+    flat = (si, 0) if abs(di) > abs(dj) else (0, sj)
+    steps = [(si, sj)] * m + [flat] * rest if diag_first \
+        else [flat] * rest + [(si, sj)] * m
+    out, (i, j) = [], a[:2]
+    for x, y in steps:
+        i, j = i + x, j + y
+        out.append((i, j, a[2]))
+    return out
+
+
+def _walk_cost(gr: Grid, start, cells: list, limit: float = INF) -> float:
+    """What astar would charge to walk cells from start on one layer, INF
+    where it may not go or once it passes limit. Same moves, corner rule and
+    costs as the search."""
+    k, nx = start[2], gr.nx
+    blk, cost = gr.blk[k], gr.cost[k]
+    total, (i, j) = 0.0, start[:2]
+    for ii, jj, _ in cells:
+        if not (0 <= ii < nx and 0 <= jj < gr.ny):
+            return INF
+        c2 = jj * nx + ii
+        if blk[c2]:
+            return INF
+        both = ii != i and jj != j
+        if both and blk[j * nx + ii] and blk[jj * nx + i]:
+            return INF
+        total += (math.sqrt(2) if both else 1.0) * cost[c2]
+        if total > limit:
+            return INF
+        i, j = ii, jj
+    return total
+
+
+def _corners(run: list) -> list[int]:
+    """Indexes in run where it changes direction, both ends included."""
+    out = [0]
+    for n in range(1, len(run) - 1):
+        (a, b), (c, d), (e, f) = (q[:2] for q in run[n - 1:n + 2])
+        if (c - a, d - b) != (e - c, f - d):
+            out.append(n)
+    return out + [len(run) - 1]
+
+
+def unbend(gr: Grid, path):
+    """path with each layer run's staircases redrawn as one diagonal and one
+    straight piece, where that is no dearer (k4710).
+
+    A search step costs the same whether or not it turns, so among the many
+    cheapest paths the search returns whichever its heap reaches first, and
+    that is often a staircase of one-cell steps. Each step becomes a track of
+    its own on the board. This keeps the cost and drops the corners: a
+    stretch is replaced only along cells the search could have used, for no
+    more than the search paid. Ends and layer changes stay where they were.
+    A stretch that touches a neck cell is left alone, and none is moved onto
+    one: the track there would be laid thinner (#924)."""
+    if not path:
+        return path
+    out: list = []
+    n = 0
+    while n < len(path):
+        m = n
+        while m + 1 < len(path) and path[m + 1][2] == path[n][2] \
+                and path[m + 1][:2] != path[m][:2]:
+            m += 1
+        run = path[n:m + 1]
+        out += run if path[n][2] == -1 else _unbend_run(gr, run)
+        n = m + 1
+    return out
+
+
+def _unbend_run(gr: Grid, run: list) -> list:
+    k = run[0][2]
+
+    def necked(cells):
+        return gr.neck and any((k, q[1] * gr.nx + q[0]) in gr.neck
+                               for q in cells)
+
+    better = True
+    while better:
+        better = False
+        at = _corners(run)
+        s = 0
+        while s < len(at) - 3:
+            hit = None
+            for e in range(len(at) - 1, s + 2, -1):   # the longest first
+                a, b = at[s], at[e]
+                if necked(run[a:b + 1]):
+                    continue
+                paid = _walk_cost(gr, run[a], run[a + 1:b + 1])
+                for diag_first in (True, False):
+                    new = _dogleg(run[a], run[b], diag_first)
+                    if necked(new) or _walk_cost(gr, run[a], new,
+                                                 paid + 1e-6) == INF:
+                        continue
+                    cand = run[:a + 1] + new + run[b + 1:]
+                    if len(_corners(cand)) < len(at) \
+                            and (hit is None or len(_corners(cand))
+                                 < len(_corners(hit))):
+                        hit = cand
+                if hit is not None:
+                    break
+            if hit is not None:
+                run, at, better = hit, _corners(hit), True
+            s += 1
+    return run
 
 
 def merge_close_vias(path: list, min_cells: float, can_move=None) -> list:
