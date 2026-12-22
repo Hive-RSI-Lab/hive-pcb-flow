@@ -848,6 +848,10 @@ Consumers per key (script -> phase):
   // sim_inrush judges the inrush against contract_v and contract_a (its
   // --contract-v/--contract-a win; else the highest switch-input rail, 3 A).
   "pd_source": {"contract_a": 3, "contract_v": 5},
+  // sim_inrush: the supply lead a source is plugged in through, each a number
+  // or a list (default 0.08 ohm; 0.5, 1 and 2 uH). It runs every inductance
+  // at the lowest resistance given, which rings and surges the most.
+  "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2]},
   // check_creepage: working voltages per net, read after "voltages", so an
   // entry here wins; an entry with no voltage is skipped.
   "nets": [{"net": "+12V", "voltage": 12}],

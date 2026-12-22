@@ -50,11 +50,35 @@ Findings (kind; severity):
                      without a load switch; --no-hotplug skips it. A TVS
                      is given the series resistance its family's clamping
                      voltage implies.
+  hotplug_cap_overvoltage  the same plug-in puts a capacitor on the entry
+                     path over its voltage rating (error); rating from
+                     parts.json, else the value field
+  hotplug_fet_idm    a FET in the entry path (a reverse-polarity FET, a
+                     load switch already on) carries a plug-in peak drain
+                     current over its IDM (error)
+  hotplug_reverse_overvoltage  a 2-net power input (a jack, header or
+                     battery) plugged in the wrong way round, board
+                     unpowered: |Vds| of a FET in the entry path over its
+                     BVdss - an error, a warning when its repetitive
+                     avalanche energy (EAR) exceeds the ring's - or an IC
+                     pin over its abs max that the right way round is not
+
+Hot-plug entries: the entry above, and every connector whose pads sit on
+one ground and one positive rail (check_ratings.input_connectors), at the
+rail's constraints voltages[].max (else its voltage). A rail one of the
+board's own regulators makes is an output, not an entry. The entry path is
+every net a plug-in charges - through L, a fuse, R <= 100 ohm, a series
+diode or a FET whose gate no IC drives - and starts at 0 V, not at its
+rail. FET ratings: the part's extraction, else hwde's own; BVdss else
+fet_power.yaml's vds_max. Not covered: a reverse-protection FET in the
+ground lead (the connector then has no ground pad and is not found).
 
 Facts: per scenario the peak source current, time above contract, and per
 switch peak power, energy, Tj peak, output peak/final, Vgs peak, the
 10-90 % rise time with firmware on; `hotplug`: per cable L the peak on
-each source-side net and the source current, and the pins judged.
+each source-side net and the source current, and the pins judged; its
+`inputs` the connectors plugged (and those skipped, with why), `reversed`
+the reversed runs, `fets` each entry-path FET's peak drain current.
 `known_unknowns` names the FETs on
 generic models or data, assumed dielectrics and the open IC loads.
 
@@ -64,6 +88,8 @@ CLI:
                 [--slews 0.5,3,30] [--window-ms 400] [--out ...]
 constraints.json may carry {"pd_source": {"contract_v": 28,
 "contract_a": 5}}; the default contract is the entry rail's voltage at 3 A.
+{"hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1]}} replaces
+the plug-in's cable; the lowest resistance is the one simulated.
 Exit 0 pass / 1 violations / 2 error.
 """
 from __future__ import annotations
@@ -99,9 +125,16 @@ VTO_RE = re.compile(r"Vto=\s*-?[\d.eE+-]+", re.I)
 # through a cable (contact closure), no load switch in the way
 HOTPLUG_L = (0.5e-6, 1e-6, 2e-6)
 HOTPLUG_R = 0.08
+FUSE_OHMS = 0.02                       # a cold fuse in the plug-in's path
 HOTPLUG_T0 = 1e-6
 HOTPLUG_RISE = 10e-9
 HOTPLUG_TSTOP = 100e-6
+# a FET extraction's abs-max rows
+IDM_RE = re.compile(r"\bI_?DM\b|\bpulsed? drain|drain current.*puls", re.I)
+BVDSS_RE = re.compile(r"\b(?:BV_?|V_?\(BR\)_?|V_?)DSS?\b|drain.source "
+                      r"(?:breakdown )?voltage", re.I)
+EAR_RE = re.compile(r"\bE_?AR\b|repetitive avalanche energy", re.I)
+ENERGY_UNIT = {"J": 1.0, "MJ": 1e-3, "UJ": 1e-6}
 # TVS families: peak pulse power (10/1000 us) and Vc / Vrwm at Ipp
 TVS_FAMILY = (("SMAJ", 400.0), ("P4SMA", 400.0), ("SMBJ", 600.0),
               ("P6KE", 600.0), ("SMCJ", 1500.0), ("SMF", 200.0))
@@ -225,21 +258,24 @@ def tvs_card(e: dict, board: dict, parts: dict) -> str | None:
     return f"D(IS=1e-12 N=1 BV={e['bv']:g} IBV=1m RS={rs:.3g})"
 
 
-def build(board, parts, rails, model, switches, entry, vc, table, loads):
+def build(board, parts, rails, model, switches, entry, vc, table, loads,
+          free: set[str] = frozenset(), meter: set[str] = frozenset()):
     """Everything but the scenario: element lines, models, which rails get
     ideal sources, the io/open-drain nets, and the per-net DC the caps are
-    derated at."""
+    derated at. `free` nets get no ideal source either; `meter` names FETs
+    to give a drain ammeter besides the switches."""
     node = model["node"]
     src_side = _clusters(model, SOURCE_SIDE_OHMS)
     down = _clusters(model, DOWNSTREAM_OHMS)
     side = {n for n in node if src_side[n] == src_side[entry]}
     outs = {n for n in node for s in switches if down[n] == down[s["out"]]}
     held = {n: v for n, (v, _s) in rails.items()
-            if n not in side and n not in outs and node.get(n) != "0"}
+            if n not in side and n not in outs and n not in free
+            and node.get(n) != "0"}
     volts = {n: 0.0 for n in model["grounds"]}
     volts.update({n: v for n, v in held.items()})
-    volts.update({n: vc for n in side | outs})
-    sw = {s["ref"]: s for s in switches}
+    volts.update({n: vc for n in side | outs | free})
+    sw = {s["ref"] for s in switches} | set(meter)
     lines, models, unknowns, cards = [], [], [], {}
     for e in model["elems"]:
         if e["kind"] == "C":
@@ -299,7 +335,8 @@ def build(board, parts, rails, model, switches, entry, vc, table, loads):
             if any(sim_board.OPEN_DRAIN_FN.match(f) for f in pin["fn"]):
                 io[n] = 0.0
                 od.add(n)
-    io = {n: v for n, v in io.items() if n not in side and n not in outs}
+    io = {n: v for n, v in io.items()
+          if n not in side and n not in outs and n not in free}
     return {"lines": lines, "models": models, "held": held, "side": side,
             "outs": outs, "io": io, "od": od, "unknowns": unknowns,
             "cards": cards, "volts": volts}
@@ -346,6 +383,15 @@ def deck(model, b, entry, sc, corner: tuple[str, float] | None = None,
 
 # ------------------------------------------------------------- hot-plug
 
+def _lcsc_parts(parts_dir: Path | None) -> dict[str, dict]:
+    """ref -> its parts.json row (the lcsc an extraction is filed under)."""
+    pj = parts_dir / "parts.json" if parts_dir else None
+    if not pj or not pj.is_file():
+        return {}
+    return {r: p for p in checklib.load_json(pj, "parts.json").get("parts")
+            or [] for r in p.get("refdes") or []}
+
+
 def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
                 nets: set[str], library: bool = False
                 ) -> tuple[list[dict], list[dict]]:
@@ -357,12 +403,7 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
     max_v, source}], unrated [{ref, pin, fn, net}])."""
     import check_ratings
     table = [r for r in sim_board.load_pin_ratings() if r.get("abs_max_v")]
-    raw: dict[str, dict] = {}
-    pj = parts_dir / "parts.json" if parts_dir else None
-    if pj and pj.is_file():
-        for p in checklib.load_json(pj, "parts.json").get("parts") or []:
-            for r in p.get("refdes") or []:
-                raw[r] = p
+    raw = _lcsc_parts(parts_dir)
     rated, unrated = [], []
     for ref in sorted(board["comps"], key=sim_board._natural):
         c = board["comps"][ref]
@@ -408,35 +449,382 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
     return rated, unrated
 
 
-def hotplug_src(node: str, vc: float, ind: float) -> list[str]:
+def _peak_abs(v) -> float | None:
+    """The largest magnitude in an abs-max value: -30, "-20~20", "+/-20"."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return abs(float(v))
+    nums = re.findall(r"\d+(?:\.\d+)?", str(v or ""))
+    return max(map(float, nums)) if nums else None
+
+
+def fet_ratings(ref: str, lcsc: str | None, parts_dir: Path | None,
+                row: dict | None) -> dict:
+    """{idm, bvdss, ear_j, source} of a FET, each the lowest its extraction
+    gives (the board's own, else hwde's) or None; BVdss falls back to the
+    fet_power.yaml row's vds_max."""
+    import check_ratings
+    ext = check_ratings.load_extraction(parts_dir or Path("."), lcsc) \
+        if lcsc else None
+    out: dict = {"idm": None, "bvdss": None, "ear_j": None,
+                 "source": f"{lcsc}.json abs_max" if ext else None}
+    for r in (ext or {}).get("abs_max") or []:
+        name, unit = str(r.get("param") or ""), str(r.get("unit") or "")
+        v = _peak_abs(r.get("value"))
+        if not v:
+            continue
+        for key, rx, scale in (
+                ("idm", IDM_RE, {"A": 1.0, "MA": 1e-3}),
+                ("bvdss", BVDSS_RE, {"V": 1.0}),
+                ("ear_j", EAR_RE, ENERGY_UNIT)):
+            k = scale.get(unit.strip().upper())
+            if k and rx.search(name):
+                out[key] = min(v * k, out[key] or v * k)
+    if out["bvdss"] is None and row and not row.get("generic") \
+            and row.get("vds_max"):
+        out["bvdss"] = abs(float(row["vds_max"]))
+        out["source"] = "reference/fet_power.yaml vds_max"
+    return out
+
+
+def with_fuses(board: dict, model: dict) -> dict:
+    """The model with each 2-pin fuse closed (sim_board leaves it open): a
+    plug-in's surge is over long before a fuse or PTC opens."""
+    fuses = []
+    for ref, c in board["comps"].items():
+        nets = sorted({p["net"] for p in c["pins"].values()})
+        if c["kind"] == "F" and len(c["pins"]) == 2 and len(nets) == 2:
+            a, b = (model["node"][n] for n in nets)
+            line = f"R{ref} {a} {b} {FUSE_OHMS:g}"
+            fuses.append({"ref": ref, "kind": "R", "nets": nets,
+                          "value": FUSE_OHMS, "footprint": c["footprint"],
+                          "dc": line, "tran": line})
+    return dict(model, elems=model["elems"] + fuses)
+
+
+def plug_path(board: dict, model: dict, entry: str
+              ) -> tuple[set[str], list[dict], list[dict]]:
+    """(nets, fets, undriven): the nets a plug-in at `entry` charges -
+    through L, R <= SOURCE_SIDE_OHMS, a series diode (anode to cathode) and
+    a FET's channel or body diode - and the FETs it crosses. A FET whose
+    gate an IC drives is not crossed (the driver is not modelled): undriven
+    lists those touching the path."""
+    group = _clusters(model, SOURCE_SIDE_OHMS)
+    members: dict[str, set[str]] = {}
+    for n, g in group.items():
+        members.setdefault(g, set()).add(n)
+    ic = {group[p["net"]] for c in board["comps"].values()
+          if c["kind"] in ("U", "IC") for p in c["pins"].values()
+          if p["net"] in group and p["net"] not in model["grounds"]}
+    fets = [e for e in model["elems"]
+            if e["kind"] == "Q" and e["type"] in ("pmos", "nmos")
+            and not {e["roles"]["D"], e["roles"]["S"]} & model["grounds"]]
+    nets = set(members[group[entry]])
+    grew = True
+    while grew:
+        grew = False
+        for e in model["elems"]:
+            if e["kind"] == "D" and e.get("type") != "tvs":
+                hop = [(e["a"], e["k"])]
+            elif e in fets and group[e["roles"]["G"]] not in ic:
+                d, q = e["roles"]["D"], e["roles"]["S"]
+                hop = [(d, q), (q, d)]
+            else:
+                continue
+            for x, y in hop:
+                if x in nets and y not in nets and \
+                        y not in model["grounds"]:
+                    nets |= members[group[y]]
+                    grew = True
+    touch = [e for e in fets if {e["roles"]["D"], e["roles"]["S"]} & nets]
+    crossed = [e for e in touch if group[e["roles"]["G"]] not in ic]
+    return nets, crossed, [e for e in touch if e not in crossed]
+
+
+def made_here(board: dict, model: dict, rails: dict, net: str) -> str | None:
+    """Why `net` is a rail this board makes (a connector on it is an
+    output), else None: a regulator's output pin on it, or an inductor from
+    a converter's switch pin."""
+    src = str(rails[net][1])
+    if src.startswith("regulator "):
+        return src
+    pins: dict[str, list] = {}
+    for c in board["comps"].values():
+        if c["kind"] in ("U", "IC"):
+            for p in c["pins"].values():
+                pins.setdefault(p["net"], []).extend(
+                    (c["ref"], f) for f in p["fn"])
+    for ref, f in pins.get(net) or []:
+        if re.fullmatch(r"V?OUT\d*|VO\d*", f):
+            return f"{ref} {f} drives it"
+    for e in model["elems"]:
+        if e["kind"] == "L" and net in e["nets"]:
+            other = next((n for n in e["nets"] if n != net), net)
+            for ref, f in pins.get(other) or []:
+                if re.fullmatch(r"(?:SW|LX|PH|PHASE)\d*", f):
+                    return f"{ref} {f} drives it through {e['ref']}"
+    return None
+
+
+def plug_inputs(board: dict, model: dict, rails: dict, cons: dict | None
+                ) -> tuple[list[dict], list[dict]]:
+    """The 2-net power inputs: (plugs [{entry, connectors, v, reversible}],
+    skipped [{connector, rail, why}]). A connector with a VBUS pin is keyed
+    and never reversed."""
+    import check_ratings
+    vmax = {e.get("net"): e.get("max") for e in
+            (cons or {}).get("voltages") or [] if e.get("max") is not None}
+    items = [{"ref": ref, "pads": {k: p["net"] for k, p in
+                                   board["comps"][ref]["pins"].items()}}
+             for ref in sorted(board["comps"], key=sim_board._natural)]
+    plugs: dict[str, dict] = {}
+    skipped = []
+    for conn, net in check_ratings.input_connectors(
+            items, {n: v for n, (v, _s) in rails.items()}):
+        ref = conn["ref"]
+        why = made_here(board, model, rails, net)
+        if why:
+            skipped.append({"connector": ref, "rail": net,
+                            "why": f"an output: {why}"})
+            continue
+        p = plugs.setdefault(net, {
+            "entry": net, "connectors": [], "reversible": False,
+            "v": max(rails[net][0], float(vmax.get(net) or 0.0))})
+        p["connectors"].append(ref)
+        p["reversible"] |= not any(
+            f.startswith("VBUS") for q in board["comps"][ref]["pins"].values()
+            for f in q["fn"])
+    return list(plugs.values()), skipped
+
+
+def cable(cons: dict | None) -> tuple[float, tuple[float, ...]]:
+    """(ohms, henries): constraints "hotplug", else the defaults. Several
+    resistances declared: the lowest, which rings and surges the most."""
+    c = (cons or {}).get("hotplug") or {}
+    out = []
+    for key, default in (("cable_r_ohm", [HOTPLUG_R]),
+                         ("cable_l_uh", [x * 1e6 for x in HOTPLUG_L])):
+        v = c.get(key)
+        v = default if v is None else v if isinstance(v, list) else [v]
+        if not v or not all(isinstance(x, (int, float)) and x > 0
+                            for x in v):
+            raise checklib.CheckError(
+                f"constraints hotplug.{key}: positive numbers wanted")
+        out.append(v)
+    return min(out[0]), tuple(x * 1e-6 for x in sorted(out[1]))
+
+
+def hotplug_src(node: str, vc: float, ind: float,
+                ohms: float = HOTPLUG_R) -> list[str]:
     t1 = HOTPLUG_T0 + HOTPLUG_RISE
     return [f"VHP hp_src 0 PWL(0 0 {HOTPLUG_T0:g} 0 {t1:g} {vc:.6g})",
-            f"RHP hp_src hp_r {HOTPLUG_R:g}",
+            f"RHP hp_src hp_r {ohms:g}",
             f"LHP hp_r {node} {ind:g}"]
 
 
-def hotplug(model, b, entry, vc, dll, timeout) -> list[dict]:
-    """The source at vc closed onto the entry through each cable L: the
-    peak on every source-side net and the peak current."""
+def hotplug(model, b, entry, vc, dll, timeout, ohms=HOTPLUG_R,
+            inds=HOTPLUG_L, nets=(), fets=(), prefix="hotplug") -> list[dict]:
+    """The source at vc (negative: plugged in reversed) closed onto the
+    entry through each cable L: per run the peak and the peak magnitude on
+    every source-side net, the peak source current, each capacitor's peak
+    |V| on `nets` and each of `fets`' peak drain current and |Vds|."""
     node = model["node"]
-    sc = {"name": "hotplug", "fw": [(0.0, 0)], "pg": [(0.0, 0)]}
+    sc = {"fw": [(0.0, 0)], "pg": [(0.0, 0)]}
     tran = f".tran 5n {HOTPLUG_TSTOP:g} 0 10n"
-    decks = [deck(model, b, entry, dict(sc, name=f"hotplug_{ind * 1e6:g}uH"),
-                  src=hotplug_src(node[entry], vc, ind), tran=tran)
-             for ind in HOTPLUG_L]
+    names = [f"{prefix}_{ind * 1e6:g}uH" for ind in inds]
+    decks = [deck(model, b, entry, dict(sc, name=name),
+                  src=hotplug_src(node[entry], vc, ind, ohms), tran=tran)
+             for name, ind in zip(names, inds)]
     plots, _v = sim_board.run_engine(decks, dll, timeout)
     out = []
-    for ind, plot in zip(HOTPLUG_L, plots):
-        peaks = {}
-        for net in sorted(b["side"]):
+    for name, ind, plot in zip(names, inds, plots):
+        def across(x, y):
+            """Peak |V(x) - V(y)|; a ground is 0 V, a missing net None."""
+            vs = [None if n in model["grounds"] else _series(plot, node[n])
+                  for n in (x, y)]
+            if any(v is None and n not in model["grounds"]
+                   for v, n in zip(vs, (x, y))) or vs == [None, None]:
+                return None
+            if None in vs:
+                return max(abs(p) for v in vs if v for p in v)
+            return max(abs(p - q) for p, q in zip(*vs))
+
+        peaks, mags = {}, {}
+        for net in sorted(b["side"] | set(nets)):
             v = _series(plot, node[net])
             if v:
                 peaks[net] = max(v)
-        out.append({"scenario": f"hotplug_{ind * 1e6:g}uH", "cable_l_h": ind,
-                    "peak_v": peaks, "src_peak_a": max(
-                        (-x for x in plot.get("vhp#branch") or []),
-                        default=0.0)})
+                mags[net] = max(abs(x) for x in v)
+        isrc = plot.get("vhp#branch") or [0.0]
+        out.append({
+            "scenario": name, "cable_l_h": ind, "entry": entry,
+            "source_v": vc, "peak_v": peaks, "peak_abs_v": mags,
+            "src_peak_a": max(abs(x) for x in isrc),
+            "caps": {e["ref"]: v for e in model["elems"]
+                     if e["kind"] == "C" and set(e["nets"]) & set(nets)
+                     and (v := across(*e["nets"])) is not None},
+            "fets": {e["ref"]: {
+                "id_peak_a": max((abs(x) for x in plot.get(
+                    f"vsw_{e['ref']}#branch".lower()) or []), default=None),
+                "vds_peak_v": across(e["roles"]["D"], e["roles"]["S"])}
+                for e in fets}})
     return out
+
+
+def _worst(runs: list[dict], get) -> tuple[dict, float] | None:
+    """(run, value) of the largest get(run), skipping None."""
+    vals = [(r, v) for r in runs if (v := get(r)) is not None]
+    return max(vals, key=lambda x: x[1]) if vals else None
+
+
+def _how(run: dict) -> str:
+    v = run["source_v"]
+    return (f"{run['scenario']}: a {abs(v):g} V source plugged in"
+            f"{' reversed' if v < 0 else ''} through "
+            f"{run['cable_l_h'] * 1e6:g} uH of cable at {run['entry']}")
+
+
+def judge_caps(runs, board, parts, vios, unknowns):
+    """Each entry-path capacitor's peak |V|, either way round, against its
+    rating."""
+    for ref in sorted({r for run in runs for r in run["caps"]},
+                      key=sim_board._natural):
+        run, v = _worst(runs, lambda r: r["caps"].get(ref))
+        rated, src = sim_board.cap_rating(board["comps"][ref],
+                                          parts.get(ref))
+        if rated is None:
+            unknowns.append({"ref": ref, "what": "capacitor rating", "why":
+                             "no voltage rating in parts.json or the value: "
+                             f"its {v:.3g} V hot-plug peak is not judged"})
+        elif v > rated:
+            net = next((p["net"] for p in board["comps"][ref]["pins"]
+                        .values() if p["net"] in run["peak_v"]), run["entry"])
+            vios.append(_vio(
+                "hotplug_cap_overvoltage", "error", [ref], net,
+                f"{_how(run)} puts {v:.3g} V across {ref}, over its "
+                f"{rated:g} V rating ({src}) - a higher-rated part, or damp "
+                "the entry (an RC snubber or electrolytic across it, a TVS)",
+                scenario=run["scenario"], peak_v=v, rated_v=rated))
+
+
+def judge_fets(fwd, rev, fets, rating, vc, vios, unknowns):
+    """Entry-path FETs: the plug-in's peak drain current against IDM, and
+    the reversed plug-in's |Vds| against BVdss."""
+    for e in fets:
+        ref, r = e["ref"], rating[e["ref"]]
+        hit = _worst(fwd, lambda x: x["fets"][ref]["id_peak_a"])
+        if hit and r["idm"] is None:
+            unknowns.append({"ref": ref, "what": "FET pulsed current", "why":
+                             "no IDM row in an extraction: its "
+                             f"{hit[1]:.3g} A hot-plug peak is not judged"})
+        elif hit and hit[1] > r["idm"]:
+            run, i = hit
+            vios.append(_vio(
+                "hotplug_fet_idm", "error", [ref], run["entry"],
+                f"{_how(run)} drives {i:.3g} A peak through {ref}, over its "
+                f"{r['idm']:g} A IDM ({r['source']}) - a FET with a higher "
+                "pulsed rating, less bulk behind it, or an inrush limiter",
+                scenario=run["scenario"], peak_a=i, idm_a=r["idm"]))
+        hit = _worst(rev, lambda x: x["fets"][ref]["vds_peak_v"])
+        if hit and r["bvdss"] is None:
+            unknowns.append({"ref": ref, "what": "FET BVdss", "why":
+                             "no VDS row in an extraction or fet_power.yaml: "
+                             f"its {hit[1]:.3g} V reversed-plug peak is not "
+                             "judged"})
+        elif hit and hit[1] > r["bvdss"]:
+            run, v = hit
+            bv = r["bvdss"]
+            # what the cable's inductance gives an avalanching FET, the
+            # source adding to it: LI^2/2 x BV / (BV - V); a source at or
+            # over BV never lets it end
+            energy = 0.5 * run["cable_l_h"] * run["src_peak_a"] ** 2 * \
+                bv / (bv - vc) if bv > vc else None
+            rides = energy is not None and (r["ear_j"] or 0.0) > energy
+            tail = "a source at or over BVdss: the avalanche does not end" \
+                if energy is None else \
+                f"the ring holds {energy * 1e3:.3g} mJ, " + (
+                    "no EAR in its extraction" if r["ear_j"] is None else
+                    f"{'under' if rides else 'over'} its "
+                    f"{r['ear_j'] * 1e3:g} mJ EAR")
+            vios.append(_vio(
+                "hotplug_reverse_overvoltage",
+                "warning" if rides else "error", [ref], run["entry"],
+                f"{_how(run)} puts {v:.3g} V across {ref}'s drain-source, "
+                f"over its {bv:g} V BVdss ({r['source']}); {tail} - a "
+                "higher-voltage FET, or a bidirectional TVS or damping on "
+                "the connector side", scenario=run["scenario"], peak_v=v,
+                abs_max_v=bv, ring_energy_j=energy, ear_j=r["ear_j"]))
+
+
+def judge_reversed_pins(fwd, rev, rated, vios):
+    """IC pins the reversed plug-in takes over their abs max in magnitude
+    where the right way round does not (hotplug_overvoltage names those)."""
+    low: dict[tuple, dict] = {}
+    for p in rated:
+        k = (p["ref"], p["net"])
+        if k not in low or p["max_v"] < low[k]["max_v"]:
+            low[k] = p
+    for (ref, net), p in low.items():
+        hit = _worst(rev, lambda r: r["peak_abs_v"].get(net))
+        ok = _worst(fwd, lambda r: r["peak_v"].get(net))
+        if not hit or hit[1] <= p["max_v"] or (ok and ok[1] > p["max_v"]):
+            continue
+        run, v = hit
+        vios.append(_vio(
+            "hotplug_reverse_overvoltage", "error", [ref], net,
+            f"{_how(run)} takes {net} to {v:.3g} V in magnitude, over {ref} "
+            f"{p['fn']}'s {p['max_v']:g} V abs max ({p['source']}) - put "
+            "reverse protection ahead of it", scenario=run["scenario"],
+            peak_v=v, abs_max_v=p["max_v"], pin=p["pin"]))
+
+
+def plug_in(plug, a, ctx, vios, unknowns) -> dict:
+    """One entry plugged in - and, a reversible input, the wrong way round -
+    run and judged. -> {runs, reversed, rated, fets}."""
+    board, parts, model, table = (ctx[k] for k in (
+        "board", "parts", "model", "table"))
+    entry, vc = plug["entry"], plug["v"]
+    nets, fets, undriven = plug_path(board, model, entry)
+    one = len(ctx["plugs"]) == 1
+    tag = "" if one else "_" + re.sub(r"\W+", "", entry)
+    common = {"ohms": ctx["cable"][0], "inds": ctx["cable"][1],
+              "nets": nets, "fets": fets}
+    meter = {e["ref"] for e in fets}
+
+    def sim(rails, v, prefix):
+        b = build(board, parts, rails, model, ctx["switches"], entry, vc,
+                  table, ctx["loads"], free=nets, meter=meter)
+        return b, hotplug(model, b, entry, v, ctx["dll"], a.timeout,
+                          prefix=prefix + tag, **common)
+
+    b, fwd = sim(ctx["rails"], vc, "hotplug")
+    # reversed, nothing powers the board yet: no rail is held
+    rev = sim({}, -vc, "hotplug_reversed")[1] if plug["reversible"] else []
+    rated, unrated = pin_abs_max(board, parts, ctx["parts_dir"],
+                                 b["side"] | nets)
+    judge_hotplug(fwd, rated, vc, vios)
+    judge_reversed_pins(fwd, rev, rated, vios)
+    judge_caps(fwd + rev, board, parts, vios, unknowns)
+    lcsc = _lcsc_parts(ctx["parts_dir"])
+    rating = {}
+    for e in fets:
+        comp = e.get("comp", e["ref"])
+        rating[e["ref"]] = fet_ratings(
+            e["ref"], (lcsc.get(comp) or {}).get("lcsc"), ctx["parts_dir"],
+            fet_row(board, parts, comp, table))
+    judge_fets(fwd, rev, fets, rating, vc, vios, unknowns)
+    unknowns += [u for u in b["unknowns"] if u not in unknowns]
+    unknowns += [{"ref": u["ref"], "what": "pin abs max", "why":
+                  f"{u['fn']} on {u['net']}: no extraction or "
+                  "reference/pin_ratings.yaml row, hot-plug peak not judged"}
+                 for u in unrated]
+    unknowns += [{"ref": e["ref"], "what": "hot-plug through a driven FET",
+                  "why": "an IC drives its gate: its peak current and "
+                         "voltage at plug-in are not judged"}
+                 for e in undriven]
+    return {"runs": fwd, "reversed": rev, "rated": rated, "fets": [
+        {"ref": e["ref"], "entry": entry, **rating[e["ref"]],
+         "id_peak_a": max((r["fets"][e["ref"]]["id_peak_a"] or 0.0
+                           for r in fwd), default=None)} for e in fets]}
 
 
 def judge_hotplug(runs, rated, vc, vios):
@@ -586,16 +974,21 @@ def run(a) -> dict:
     table = soa.load()
     switches = find_switches(board, parts, rails, model, table)
     entry = entry_net(board, model, switches, a.entry)
-    if entry is None:
+    plug_model = with_fuses(board, model)
+    inputs, skipped = ([], []) if a.no_hotplug else \
+        plug_inputs(board, plug_model, rails, cons)
+    if entry is None and not inputs:
         return checklib.report(SCRIPT, inp["net"], [], switches=[],
-                               note="no load switch with bulk and no "
-                                    "connector VBUS entry found")
+                               inputs_skipped=skipped,
+                               note="no load switch with bulk, no "
+                                    "connector VBUS entry and no 2-net "
+                                    "power input found")
     pd = (cons or {}).get("pd_source") or {}
     vc = a.contract_v or pd.get("contract_v") or \
         max((v for n, (v, _s) in rails.items()
              if n in {s["in"] for s in switches} or n == entry),
             default=None)
-    if vc is None:
+    if vc is None and not inputs:
         return checklib.report(SCRIPT, inp["net"], [], switches=[],
                                entry=entry, note=f"{entry} has no voltage: "
                                "give --contract-v or a --rail")
@@ -604,30 +997,52 @@ def run(a) -> dict:
     for n in loads:
         if n not in model["node"]:
             raise checklib.CheckError(f"--load {n}: no such net")
-    b = build(board, parts, rails, model, switches, entry, vc, table, loads)
     vios: list[dict] = []
-    hp, rated, unrated = [], [], []
-    if not a.no_hotplug:
-        rated, unrated = pin_abs_max(board, parts, inp["parts"],
-                                     b["side"])
-        hp = hotplug(model, b, entry, vc, dll, a.timeout)
-        judge_hotplug(hp, rated, vc, vios)
-    hp_facts = {"source_v": vc, "cable_r_ohm": HOTPLUG_R, "runs": [
-        {"scenario": r["scenario"], "cable_l_h": r["cable_l_h"],
-         "src_peak_a": checklib.rnd(r["src_peak_a"], 4),
-         "peak_v": {n: checklib.rnd(v, 4) for n, v in r["peak_v"].items()}}
-        for r in hp], "pins_judged": rated} if hp else None
-    if not switches:
-        unknowns = list(b["unknowns"]) + [
-            {"ref": u["ref"], "what": "pin abs max", "why":
-             f"{u['fn']} on {u['net']}: no extraction or "
-             "reference/pin_ratings.yaml row, hot-plug peak not judged"}
-            for u in unrated]
+    plugs = [dict(p) for p in inputs]
+    same = next((p for p in plugs if p["entry"] == entry), None)
+    if same:
+        same["v"] = max(same["v"], vc or 0.0)
+    elif entry and vc and not a.no_hotplug and not (
+            a.entry is None and any(entry in plug_path(
+                board, plug_model, p["entry"])[0] for p in plugs)):
+        # (an entry a 2-net input feeds is plugged at that connector)
+        plugs.insert(0, {"entry": entry, "connectors": [], "v": vc,
+                         "reversible": False})
+    ctx = {"board": board, "parts": parts, "model": plug_model,
+           "table": table, "rails": rails, "switches": switches, "loads": loads, "dll": dll,
+           "parts_dir": inp["parts"], "plugs": plugs, "cable": cable(cons)}
+    hp_unknowns: list[dict] = []
+    hps = [plug_in(p, a, ctx, vios, hp_unknowns) for p in plugs]
+
+    def shown(runs):
+        rnd = checklib.rnd
+        return [{"scenario": r["scenario"], "entry": r["entry"],
+                 "source_v": r["source_v"], "cable_l_h": r["cable_l_h"],
+                 "src_peak_a": rnd(r["src_peak_a"], 4),
+                 "peak_v": {n: rnd(v, 4) for n, v in r[
+                     "peak_v" if r["source_v"] > 0 else "peak_abs_v"].items()}}
+                for r in runs]
+
+    hp_facts = {
+        "source_v": plugs[0]["v"], "cable_r_ohm": ctx["cable"][0],
+        "runs": shown(r for h in hps for r in h["runs"]),
+        "reversed": shown(r for h in hps for r in h["reversed"]),
+        "pins_judged": [p for h in hps for p in h["rated"]],
+        "fets": [f for h in hps for f in h["fets"]],
+        "inputs": [{"connector": c, "rail": p["entry"], "source_v": p["v"],
+                    "reversible": p["reversible"]}
+                   for p in inputs for c in p["connectors"]],
+        "inputs_skipped": skipped} if hps else None
+    if not switches or vc is None:
         return checklib.report(
             SCRIPT, inp["net"], vios, switches=[], entry=entry,
-            source_side=sorted(b["side"]), hotplug=hp_facts,
-            note="no load switch with bulk found: hot-plug only",
-            known_unknowns=unknowns)
+            source_side=sorted({n for h in hps for r in h["runs"]
+                                for n in r["peak_v"]}), hotplug=hp_facts,
+            note="no load switch with bulk found: hot-plug only"
+            if not switches else f"{entry} has no voltage (--contract-v or "
+            "--rail): the switches are not simulated, hot-plug only",
+            known_unknowns=hp_unknowns)
+    b = build(board, parts, rails, model, switches, entry, vc, table, loads)
     slews = tuple(float(x) for x in a.slews.split(","))
     scs = pdsource.scenarios(vc, slews, a.window_ms * 1e-3)
     runs = [(sc, None) for sc in scs]
@@ -657,11 +1072,8 @@ def run(a) -> dict:
                          f"source side of the switches, over USB PD's "
                          f"cSnkBulkPd {sim_board._f(CSNKBULKPD_F, 'F')}",
                          c_f=side_c))
-    unknowns = list(b["unknowns"]) + [
-        {"ref": u["ref"], "what": "pin abs max", "why":
-         f"{u['fn']} on {u['net']}: no extraction or "
-         "reference/pin_ratings.yaml row, hot-plug peak not judged"}
-        for u in unrated]
+    unknowns = list(b["unknowns"]) + [u for u in hp_unknowns
+                                      if u not in b["unknowns"]]
     for s in switches:
         if s["row"] is None:
             unknowns.append({"ref": s["ref"], "what": "thermal data",
