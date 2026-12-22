@@ -10,6 +10,7 @@
 #   tool         kc.py report to run: "erc" (needs a .kicad_sch) or
 #                "drc" (needs a .kicad_pcb); "sim_due" (a .kicad_sch:
 #                sim_due.py, analog content against kicad/sims/ testbenches)
+#                "power_width" (a .kicad_pcb: power_width.py)
 #   drc_options  for tool: drc - {parity, all_track_errors, require_fresh_fills}
 #                (all default false; gates never refill/save, so evaluation
 #                cannot mutate the board). require_fresh_fills: refuse (exit 2)
@@ -115,7 +116,21 @@ gates:
       connectors on their edges, keepouts respected, decoupler distances in
       class limits, every mating connector matable (lib/matinglib.py: mouth
       facing and reaching a board edge, insertion zone clear, finger room
-      round vertical ones). Warnings (missing courtyards) surface without failing.
+      round vertical ones), room for each power path's copper at its IPC-2152
+      width (lib/power_corridor.py, #1874). Warnings (missing courtyards)
+      surface without failing.
+
+  power_route:
+    phase: P7
+    tool: power_width
+    fail_severities: [error]
+    max_count: 0
+    description: >-
+      The power copper is wide enough (power_width.py: check_current and
+      check_power_path's width findings), judged as soon as it is drawn: after
+      route_critical and the stitch_vias that joins the planes, before
+      route_auto (#1874). Each finding's next_step says placement-adjust (no
+      room between the parts) or re-route. verify judges it all again at P8.
 
   verify:
     phase: P8

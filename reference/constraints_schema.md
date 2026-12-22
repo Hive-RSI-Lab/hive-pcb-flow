@@ -777,7 +777,8 @@ Consumers per key (script -> phase):
     "separation": [{"a": ["U3"], "b": ["U5"], "min_mm": 10}],
     "corridors": [{"a": "J1", "b": "U1", "width_mm": 5.5, "net": "VBUS"}],
     //        keep-clear swath between two parts; place_anneal charges any
-    //        other body per mm2 of intrusion (T6 P6A-5)
+    //        other body per mm2 of intrusion (T6 P6A-5). The place gate
+    //        prints the entry to add when a power path has no room (#1874)
     "sides": [{"ref": "J1", "side": "front", "reason": "mates from the top"}]
     //        U19: the side a part MUST be assembled on. place_anneal can
     //        otherwise move a cluster to the back when that measurably wins
