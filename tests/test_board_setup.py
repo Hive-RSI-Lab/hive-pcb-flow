@@ -320,7 +320,67 @@ def test_outer_pair_under_vendor_floor_pins_width():
     assert imp.zdiff(f["width_mm"], f["gap_mm"], h, imp.CU_OZ_MM[oz], er) \
         == pytest.approx(100, abs=1.0)
     gap_rule = next(r for r in rules if r.name == "aiee_diff_gap_D")
-    assert gap_rule.minv == pytest.approx(f["gap_mm"], abs=1e-4)
+    assert f"(opt {f['gap_mm']:.4f}mm)" in gap_rule.render()
+
+
+def _outer_gap_rule(rules):
+    return next(r for r in rules if r.name.startswith("aiee_diff_gap_")
+                and r.layer is None)
+
+
+@pytest.mark.skipif(not imp.SOLVER_OK, reason="field solver needs numpy/scipy")
+def test_outer_pair_gap_has_tolerance_and_floor():
+    """The outer gap rule takes the solved gap as its opt and 10 % under it
+    as its min, never under the outer clearance: a min of exactly the
+    solved gap failed a router's grid rounding (0.2435 against 0.2444)."""
+    s = VENDOR_STACKS["PCBWAY-8L-1.6-2116"]
+    pairs = [{"base": "USB", "p": "/USB_DP", "n": "/USB_DN", "impedance_ohm": 90}]
+    rules, facts = rules_gen.diff_pair_rules(pairs, s, {}, floor=0.127)
+    gap = facts[0]["gap_mm"]
+    text = _outer_gap_rule(rules).render()
+    assert f"(min {gap * 0.9:.4f}mm) (opt {gap:.4f}mm)" in text
+    rules, _ = rules_gen.diff_pair_rules(pairs, s, {}, floor=0.127,
+                                         gap_floor=(gap * 0.95, 0.1))
+    assert f"(min {gap * 0.95:.4f}mm)" in _outer_gap_rule(rules).render()
+
+
+@pytest.mark.skipif(not imp.SOLVER_OK, reason="field solver needs numpy/scipy")
+def test_outer_pair_gap_skips_own_pad_courtyards():
+    """The pair splits to reach its pads: the courtyards of the parts its
+    pads sit on (and of every ball grid) are out of the outer gap rule,
+    and only of this pair's own parts."""
+    s = VENDOR_STACKS["PCBWAY-8L-1.6-2116"]
+    pairs = [{"base": "USB", "p": "/USB_DP", "n": "/USB_DN", "impedance_ohm": 90},
+             {"base": "ETH", "p": "TXP", "n": "TXN", "impedance_ohm": 100}]
+    rules, _ = rules_gen.diff_pair_rules(
+        pairs, s, {}, floor=0.127, bga_refs=["U9"],
+        pad_refs={"USB": ["U201", "U102"], "ETH": ["J3"]})
+    usb = next(r for r in rules if r.name == "aiee_diff_gap_USB").render()
+    for ref in ("U102", "U201", "U9"):
+        assert f"A.intersectsCourtyard('{ref}')" in usb
+    assert "'J3'" not in usb
+    assert "A.NetName == '/USB_DP' || A.NetName == '/USB_DN'" in usb
+    eth = next(r for r in rules if r.name == "aiee_diff_gap_ETH").render()
+    assert "'J3'" in eth and "'U201'" not in eth
+    # no board: the plain pair condition
+    rules, _ = rules_gen.diff_pair_rules(pairs[:1], s, {}, floor=0.127)
+    assert "intersectsCourtyard" not in _outer_gap_rule(rules).render()
+
+
+def test_pair_pad_refs_reads_both_nets():
+    class P:
+        def __init__(self, ref):
+            self.ref = ref
+
+    class BG:
+        pads = {"/USB_DP": [P("U201"), P("U102")], "/USB_DN": [P("U201"), P("R5")]}
+
+        def pads_of(self, net=None):
+            return self.pads.get(net, [])
+
+    pairs = [{"base": "USB", "p": "/USB_DP", "n": "/USB_DN"}]
+    assert rules_gen._pair_pad_refs(BG(), pairs) == {"USB": ["R5", "U102", "U201"]}
+    assert rules_gen._pair_pad_refs(None, pairs) == {}
 
 
 def test_rotations_csv_valid():
