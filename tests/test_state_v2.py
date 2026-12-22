@@ -156,6 +156,59 @@ def test_text_eol_and_dir_text(tmp_path):
     assert statelib.hash_artifact(d2, "dir_text") != h1
 
 
+def _sheets(d, **files):
+    """name=(children, body) written as schematic files; the root's hash."""
+    for name, (children, body) in files.items():
+        rows = "".join(f'  (sheet (property "Sheetfile" "{c}.kicad_sch"))\n'
+                       for c in children)
+        (d / f"{name}.kicad_sch").write_text(
+            f"(kicad_sch (version 20260101)\n{rows}  {body})\n",
+            encoding="utf-8")
+    return statelib.hash_artifact(d / "root.kicad_sch", "sexpr_no_uuid")
+
+
+def test_a_schematic_hash_covers_every_sheet_below_it(tmp_path):
+    base = _sheets(tmp_path, root=(["a"], "(wire 1)"), a=(["b"], "(wire 1)"),
+                   b=([], "(wire 1)"))
+    assert base == _sheets(tmp_path)                    # stable
+    assert _sheets(tmp_path, a=(["b"], "(wire 2)")) != base
+    _sheets(tmp_path, a=(["b"], "(wire 1)"))
+    assert _sheets(tmp_path, b=([], "(wire 2)")) != base        # two down
+    assert _sheets(tmp_path, b=([], "(wire 1)")) == base
+    (tmp_path / "b.kicad_sch").unlink()
+    assert _sheets(tmp_path) != base                    # a sheet gone
+
+
+def test_a_child_sheet_uuid_change_is_not_an_edit(tmp_path):
+    base = _sheets(tmp_path, root=(["a"], ""),
+                   a=([], '(uuid "11111111-1111-1111-1111-111111111111")'))
+    assert base == _sheets(
+        tmp_path, a=([], '(uuid "22222222-2222-2222-2222-222222222222")'))
+
+
+def test_sheets_that_name_each_other_end(tmp_path):
+    assert _sheets(tmp_path, root=(["a", "a"], ""), a=(["root", "a"], ""))
+
+
+def test_a_schematic_without_sheets_hashes_as_its_own_file(tmp_path):
+    f = tmp_path / "root.kicad_sch"
+    f.write_text("(kicad_sch (version 20260101))", encoding="utf-8")
+    assert statelib._norm_sexpr_no_uuid(f) == \
+        statelib._bytes_sexpr_no_uuid(f.read_bytes())
+
+
+def test_a_record_that_lacks_an_input_is_not_fresh():
+    entry = {"last": {"inputs": {"pcb": "x"}}}
+    now = {"pcb": "x", "sch": None}
+    v = statelib.gate_freshness(entry, now)
+    assert v["unrecorded_inputs"] == ["sch"]
+    assert v["hash_valid"] is None and v["fresh"] is False
+    v = statelib.gate_freshness(entry, {**now, "pcb": "y"})
+    assert v["changed_inputs"] == ["pcb"] and v["hash_valid"] is False
+    v = statelib.gate_freshness({"last": {"inputs": now}}, now)
+    assert v["fresh"] is True                # absent then and now: a match
+
+
 def test_gerber_design_routes_to_fabhash(tmp_path):
     import fabhash
     z = tmp_path / "x_gerbers.zip"

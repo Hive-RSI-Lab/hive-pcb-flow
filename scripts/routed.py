@@ -63,11 +63,14 @@ def judge(name: str, entry: dict | None, current: dict) -> dict:
         return no("has never been run")
     fresh = statelib.gate_freshness(entry, current)
     when = last.get("ts") or "an unknown time"
-    if fresh["hash_valid"] is None:
-        return no(f"last run ({when}) did not record which files it read")
     if fresh["changed_inputs"]:
         return no(f"last run ({when}) was on another version: "
                   f"{', '.join(fresh['changed_inputs'])} changed since")
+    if fresh["unrecorded_inputs"]:
+        return no(f"last run ({when}) did not record these files it depends "
+                  f"on: {', '.join(fresh['unrecorded_inputs'])}; run it again")
+    if fresh["hash_valid"] is None:
+        return no(f"last run ({when}) did not record which files it read")
     if fresh["stale_marks"]:
         return no(f"was marked out of date by an edit after its last run "
                   f"({when})")

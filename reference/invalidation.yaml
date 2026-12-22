@@ -42,6 +42,8 @@
 #                    net, rule or layer change does. version/generator headers
 #                    are KEPT: a file resaved by a different KiCad SHOULD
 #                    invalidate gates (results are toolchain-dependent).
+#                    A schematic with child sheets hashes every sheet below it
+#                    too, so an edit on a child sheet counts as an edit.
 #   netlist_canonical  parsed netlist (netlist_audit.parse_netlist) reduced to
 #                    components {ref: value+footprint} + nets {name: sorted
 #                    (ref,pin,pintype)} and hashed as canonical JSON - the
@@ -70,6 +72,11 @@ artifact_kinds:
   constraints: {path: "kicad/constraints.json", norm: json_canonical}
   decoupling:  {path: "kicad/decoupling.json", norm: json_canonical}
   parts:       {path: "kicad/parts.json", norm: json_canonical}
+  # the per-part records; verify's checks read pin tables, ratings and heights
+  # from this folder
+  parts_dir:   {path: "parts", norm: dir_text}
+  # check_ratings reads rail voltages from it
+  power_tree:  {path: "architecture/power_tree.md", norm: text_eol}
   sims:        {path: "kicad/sims", norm: dir_text}
   # waivers moved to the WORKSPACE reports/ dir (U5): every real board
   # keeps the file there and gate.py/attest resolve it workspace-first,
@@ -86,9 +93,12 @@ artifact_kinds:
 
 # What each gate actually reads (verified against gate.py run_report_for_gate,
 # T7): erc reads the schematic + project severities; drc gates read the board,
-# the schematic (parity), the project rules and the DRU; place/verify read the
+# the schematic (parity), the project rules and the DRU; place reads the
 # board + its sidecars (gate.py takes constraints/decoupling from the board's
-# own directory; verify and place each honor their waiver sidecar); sim reads the
+# own directory; verify and place each honor their waiver sidecar); verify also
+# reads the netlist (or exports one from the schematic when there is none), the
+# project and custom rules, the part records in parts/ and the power tree. Not
+# tracked yet: calcs/, fab/quote.json, architecture/constraints.json; sim reads the
 # testbench directory; sim_due reads the schematic and which testbenches the
 # directory holds; dfm re-exports gerbers from the BOARD to scratch and
 # reads the sibling schematic (CPL polarity oracle) + parts.json (BOM leg).
@@ -97,13 +107,13 @@ gate_inputs:
   drc:        [pcb, sch, pro, dru]
   drc_routed: [pcb, sch, pro, dru]
   place:      [pcb, constraints, decoupling, place_waivers]
-  verify:     [pcb, constraints, decoupling, waivers]
+  verify:     [pcb, sch, pro, dru, netlist, constraints, decoupling, parts_dir, power_tree, waivers]
   sim:        [sims]
   sim_due:    [sch, sims]
   dfm:        [pcb, sch, parts]
   # U2 release-context strict gates: same tools, same inputs - a stale input
   # invalidates the strict result exactly like the exploratory one.
-  verify_release: [pcb, constraints, decoupling, waivers]
+  verify_release: [pcb, sch, pro, dru, netlist, constraints, decoupling, parts_dir, power_tree, waivers]
   dfm_release:    [pcb, sch, parts]
 
 # Edit-class taxonomy -> what an edit of that class makes stale.

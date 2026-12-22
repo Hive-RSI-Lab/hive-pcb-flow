@@ -78,6 +78,63 @@ def test_an_edit_after_the_run_takes_it_back(ws, name, kind):
     assert f"another version: {kind} changed since" in st["line"]
 
 
+def _child(name: str) -> str:
+    return ('(kicad_sch (version 20260101) (generator "eeschema")\n'
+            f'  (sheet (property "Sheetname" "a")\n'
+            f'    (property "Sheetfile" "{name}")))\n')
+
+
+@pytest.mark.parametrize("rel,kind,before,after", [
+    (f"kicad/{BOARD}.net", "netlist", None, "(export (version E))"),
+    (f"kicad/{BOARD}.kicad_dru", "dru", "(version 1)", "(version 1)(rule a)"),
+    (f"kicad/{BOARD}.kicad_pro", "pro", '{"a": 1}', '{"a": 2}'),
+    ("parts/C1.json", "parts_dir", '{"pins": 1}', '{"pins": 2}'),
+    ("parts/C2.json", "parts_dir", None, "{}"),
+    ("architecture/power_tree.md", "power_tree", "3V3 1 A", "3V3 3 A"),
+])
+def test_verify_covers_the_other_files_its_checks_read(
+        ws, rel, kind, before, after):
+    f = ws / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if before is not None:
+        f.write_text(before, encoding="utf-8")
+    record(ws, "drc_routed")
+    record(ws, "verify", coverage=COV)
+    assert routed.status(board_of(ws))["routed"] is True
+    f.write_text(after, encoding="utf-8")
+    record(ws, "drc_routed")            # only DRC is run again
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False and st["gates"]["drc_routed"]["ok"]
+    assert f"another version: {kind} changed since" in st["line"]
+
+
+def test_a_schematic_edit_needs_verify_again_not_only_drc(ws):
+    sch = ws / "kicad" / f"{BOARD}.kicad_sch"
+    sch.write_text(_child("psu.kicad_sch"), encoding="utf-8")
+    child = ws / "kicad" / "psu.kicad_sch"
+    child.write_text("(kicad_sch (version 20260101) (wire 1))",
+                     encoding="utf-8")
+    record(ws, "drc_routed")
+    record(ws, "verify", coverage=COV)
+    assert routed.status(board_of(ws))["routed"] is True
+    child.write_text("(kicad_sch (version 20260101) (wire 2))",
+                     encoding="utf-8")
+    assert "sch changed since" in routed.status(board_of(ws))["line"]
+    record(ws, "drc_routed")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False and st["gates"]["drc_routed"]["ok"]
+
+
+def test_a_record_from_before_a_file_was_tracked_is_run_again(ws):
+    p = ws / "state.json"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    del data["gates"]["verify"]["last"]["inputs"]["sch"]
+    p.write_text(json.dumps(data), encoding="utf-8")
+    line = routed.status(board_of(ws))["line"]
+    assert "did not record these files it depends on: sch; run it again" \
+        in line
+
+
 def test_a_failed_gate_says_how_many(ws):
     record(ws, "verify", "fail", 7, coverage=COV)
     assert "verify failed with 7 finding(s)" in \

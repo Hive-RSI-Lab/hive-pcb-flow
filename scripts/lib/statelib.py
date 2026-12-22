@@ -107,8 +107,32 @@ def _norm_text_eol(path: Path) -> bytes:
     return _bytes_text_eol(path.read_bytes())
 
 
+_SHEET_FILE = re.compile(r'\(property\s+"Sheet ?file"\s+"([^"]+)"')
+
+
 def _norm_sexpr_no_uuid(path: Path) -> bytes:
-    return _bytes_sexpr_no_uuid(path.read_bytes())
+    """One file's content; for a schematic with child sheets, the content of
+    every sheet below it as well (the root file alone does not change when a
+    child is edited). A schematic with no children hashes as its own file."""
+    root = _bytes_sexpr_no_uuid(path.read_bytes())
+    if path.suffix.lower() != ".kicad_sch":
+        return root
+    out, seen = [root], {path.resolve()}
+    queue = [(path.parent, root)]
+    while queue:
+        folder, body = queue.pop(0)
+        for rel in _SHEET_FILE.findall(body.decode("utf-8")):
+            child = (folder / rel).resolve()
+            if child in seen:       # one file may be used on several sheets
+                continue
+            seen.add(child)
+            if not child.is_file():
+                out.append(b"\0missing\0" + rel.encode("utf-8"))
+                continue
+            text = _bytes_sexpr_no_uuid(child.read_bytes())
+            out.append(b"\0sheet\0" + rel.encode("utf-8") + b"\0" + text)
+            queue.append((child.parent, text))
+    return b"".join(out)
 
 
 def _norm_json_canonical(path: Path) -> bytes:
@@ -396,18 +420,24 @@ def gate_freshness(gate_entry: dict, current: dict[str, str | None]) -> dict:
     """Two-layer verdict for one recorded gate entry against current hashes.
 
     hash_valid: True (all recorded inputs match), False (>=1 differs),
-                None (no recorded inputs - pre-v2 result or unknown gate).
+                None (no recorded inputs - pre-v2 result or unknown gate -
+                or the gate reads a file the record says nothing about).
+    unrecorded_inputs: kinds the gate reads now that the record lacks: it was
+                made before the map listed them, so nobody can say whether
+                they changed since.
     fresh:      hash_valid is True AND no stale marks.
     """
     recorded = (gate_entry.get("last") or {}).get("inputs")
     marks = gate_entry.get("stale") or []
     if not isinstance(recorded, dict) or not recorded:
         return {"hash_valid": None, "changed_inputs": [],
-                "stale_marks": marks, "fresh": False}
+                "unrecorded_inputs": [], "stale_marks": marks, "fresh": False}
     changed = sorted(k for k, v in recorded.items() if current.get(k) != v)
-    hash_valid = not changed
+    unrecorded = sorted(k for k in current if k not in recorded)
+    hash_valid = False if changed else None if unrecorded else True
     return {"hash_valid": hash_valid, "changed_inputs": changed,
-            "stale_marks": marks, "fresh": hash_valid and not marks}
+            "unrecorded_inputs": unrecorded, "stale_marks": marks,
+            "fresh": hash_valid is True and not marks}
 
 
 def freshness_report(data: dict, ws: Path,
