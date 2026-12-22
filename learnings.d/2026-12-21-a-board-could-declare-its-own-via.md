@@ -15,14 +15,14 @@ changes nothing for a board that sets nothing.
 
 The first version rated the whole group at its smallest barrel. Review found
 that adding a 0.3 mm via beside a 1.2 mm one then turned a pass into an error.
-The second added up every cluster that reaches the same part. Review found it
-then passed a single 0.3 mm via at 2.5 A because six more sat behind a 0.15 mm
-track, or on a copper island nothing feeds. A cluster now counts only where it
-touches a fill the source reaches without the stub, and where the copper to the
-pad is wide enough for the current the short cluster cannot carry.
+The next two also changed how clusters that feed one part share its current,
+which #2035 never asked for. Review found holes in both, so that part came out
+again. What is left can add an error and never takes one away: a cluster short
+only by its barrels lends its vias to no other, and has no thin track near it
+judged again.
 
 Lesson: a limit the board may set for itself needs a physical ceiling, or it
-is an off switch. And parts "reached" by copper do not share current until the
-copper between them can carry it.
+is an off switch. And when a fix keeps failing review outside what the issue
+asked, take that part out and file it; do not patch it a third time.
 
-Triage: now L2 | target L2 | owner scripts/check_current.py | status done | note tests/test_t2_current.py (a 6 A declaration on one 0.3 mm via errors; a small via beside a big one never lowers the group; vias behind a thin track or on a dead island do not share; the default is unchanged)
+Triage: now L2 | target L2 | owner scripts/check_current.py | status done | note tests/test_t2_current.py (a 6 A declaration on one 0.3 mm via errors; a small via beside a big one never lowers the group; a cluster short by its barrels takes no other finding away; the default is unchanged)

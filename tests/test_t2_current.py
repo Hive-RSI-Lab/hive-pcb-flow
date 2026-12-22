@@ -2262,150 +2262,82 @@ def test_a_group_is_rated_at_what_its_vias_carry_together():
     assert amps(vias(0.0), 9.0, 10.0, 0.02) == 0.5
 
 
-def test_a_passing_cluster_shares_its_pad_with_a_failing_one(tmp_path_factory):
-    """Two via clusters feed one pad off the plane: the big one alone carries
-    the rail, so the small one beside it is not short."""
-    def judge(name, *vias):
-        body = (_fill("PWR", [(0, 0), (20, 0), (20, 10), (0, 10)], "B.Cu")
-                + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
-                + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR"))
-                # two more loads: U2's pad is a branch, not the trunk
-                + _fp("U3", 0, 0, _spad(1, 7, 2, "PWR").replace("F.Cu", "B.Cu"))
-                + _fp("U4", 0, 0, _spad(1, 7, 8, "PWR").replace("F.Cu", "B.Cu"))
-                + _drilled(2, 5, 1.2)
-                + '  (segment (start 12 5) (end 16 5) (width 1.5) '
-                  '(layer "F.Cu") (net "PWR"))\n'
-                + "".join(_drilled(*v) for v in vias))
-        return _kinds(_run_cli(_board(tmp_path_factory, name, body), [
-            {"net": "PWR", "current_a": 3.0, "via_amps": 3.0,
-             "plane_fed": True, "source": "U1", "loads": {"U2": 2.5}}])[
-                 "violations"], "insufficient_transition_vias")
-    assert judge("padboth", (12, 5, 1.2), (14.7, 5, 0.3)) == []
-    small, = judge("padsmall", (14.7, 5, 0.3))
-    assert small["severity"] == "error"
-
-
-_WHOLE = [(0, 0), (20, 0), (20, 10), (0, 10)]
-# a B.Cu plane with a window at 12..15.2 x 3.8..6.4 (one keyholed outline)
-_WINDOW = [(0, 0), (20, 0), (20, 10), (0, 10), (0, 0.01), (12, 0.01),
-           (12, 6.4), (15.2, 6.4), (15.2, 3.8), (12.01, 3.8), (12.01, 0.005),
-           (0, 0.005)]
-_ISLAND = [(12.3, 4), (14.9, 4), (14.9, 6), (12.3, 6)]
-
-
-def _grid(x, y, cols=3, rows=2):
-    return "".join(_drilled(round(x + i * .8, 2), round(y + j * .8, 2), 0.3)
-                   for i in range(cols) for j in range(rows))
-
-
-def _shared_stub(link, near=6, plane=None):
-    """U1 feeds a B.Cu plane; U2's pad has one 0.3 mm via in it and `near`
-    more vias a `link` mm wide F.Cu track away."""
+@pytest.mark.parametrize("load", [2.5, 0.9])
+def test_a_cluster_short_by_its_barrels_lends_no_vias(
+        tmp_path_factory, load):
+    """One via in U2's pad, three behind 0.15 mm of track. At the declared
+    1.2 A the three carry the 3.3 A rail and only the one is short. Rated at
+    their barrels the three are short as well, and must not then be added to
+    the one: the ceiling may not take an error away."""
     back = lambda ref, y: _fp(ref, 0, 0, _spad(1, 7, y, "PWR").replace(
         "F.Cu", "B.Cu"))
-    return ((plane or _fill("PWR", _WHOLE, "B.Cu"))
+    body = (_fill("PWR", [(0, 0), (20, 0), (20, 10), (0, 10)], "B.Cu")
             + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
             + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR", size="1 1"))
-            + back("U3", 2) + back("U4", 8) + _grid(1.6, 4.6, 2, 3)
-            + _drilled(16.5, 5, 0.3)
-            + _grid(12.7, 4.6 if near > 3 else 5, 3, near // 3)
-            + _seg(12.7, 5, 16.5, 5, "PWR", link))
+            + back("U3", 2) + back("U4", 8)
+            + "".join(_drilled(*v, 0.3) for v in [
+                (1.6, 4.6), (2.4, 4.6), (1.6, 5.4), (2.4, 5.4), (16.5, 5),
+                (12.7, 5), (13.5, 5), (14.3, 5)])
+            + _seg(12.7, 5, 16.5, 5, "PWR", 0.15))
+    bg = _board4(tmp_path_factory, "lend", body)
+    entry = {"net": "PWR", "current_a": 3.3, "via_amps": 1.2, "source": "U1",
+             "plane_fed": True, "loads": {"U2": load}}
+    one = check_current.barrel_amps(0.3, check_current.PLATING_MM, 10.0)
+    assert 3 * one < 3.3 < 3 * 1.2 and one < 2.5 < 4 * one
+
+    def short(*plating):
+        vs, _ = check_current.check_net(bg, entry, None, *plating)
+        return [v["pos"][0] for v in
+                _kinds(vs, "insufficient_transition_vias")
+                if v["severity"] == "error" and v["pos"][0] > 10]
+    declared, held = short(), short(check_current.PLATING_MM)
+    assert (16.5 in declared) is (load > one)
+    assert set(declared) <= set(held)
+    assert (16.5 in held) is (load > one)
 
 
-def _judge_stub(tmp_path_factory, name, body, load, **entry):
-    """(via findings, via leaf rows for U2)"""
-    out = _run_cli(_board4(tmp_path_factory, name, body), [dict(
-        {"net": "PWR", "current_a": 3.0, "plane_fed": True, "source": "U1",
-         "loads": {"U2": load}}, **entry)])
-    kind = "insufficient_transition_vias"
-    return (sorted((v["severity"], v["pos"][0]) for v in
-                   _kinds(out["violations"], kind)),
-            [b for f in out["checked"] for b in f.get("leaf_branches") or []
-             if b["kind"] == kind])
+def test_a_cluster_short_by_its_barrels_leaves_the_tracks_alone(
+        tmp_path_factory):
+    """Three vias carry the 3.3 A rail at the declared 1.2 A, not at their
+    barrels, and lead to C2 over two thin parallel tracks. Neither track is a
+    bridge, so both are reported at the budget. The cluster now short must not
+    have them judged again as C2's branch, which drops them."""
+    seg = lambda y, x0, w, layer, x1: _seg(x0, y, x1, y, "PWR", w, layer)
+    body = (seg(5, 2, 3.0, "F.Cu", 10) + seg(5, 8.4, 3.0, "B.Cu", 10)
+            + seg(5, 10, 0.15, "B.Cu", 20) + seg(5.6, 10, 0.15, "B.Cu", 20)
+            + "".join(_drilled(x, 5, 0.3) for x in (8.4, 9.2, 10))
+            + _part("U1", 2, 5, "F.Cu") + _part("U2", 3.5, 5, "F.Cu")
+            + _part("C2", 20, 5, "B.Cu"))
+    bg = _board(tmp_path_factory, "alone", body)
+    entry = {"net": "PWR", "current_a": 3.3, "via_amps": 1.2, "source": "U1",
+             "plane_fed": True}
 
-
-def test_vias_joined_by_wide_copper_share_the_load(tmp_path_factory):
-    """Seven vias carry U2's 2.5 A together: one in its pad, six behind a
-    1.8 mm track."""
-    found, rows = _judge_stub(tmp_path_factory, "stubwide",
-                              _shared_stub(1.8), 2.5)
-    assert found == []
-    assert [(b["pos"][0], b["pooled_vias"]) for b in rows] == [(16.5, 7)]
-
-
-@pytest.mark.parametrize("entry", [{}, {"via_amps": 1.0}])
-def test_vias_behind_a_thin_track_do_not_share(tmp_path_factory, entry):
-    """The same seven vias, but the six sit behind 0.15 mm of track: the
-    current goes through the one in the pad, and that is an error."""
-    found, _ = _judge_stub(tmp_path_factory, "stubthin", _shared_stub(0.15),
-                           2.5, **entry)
-    assert ("error", 16.5) in found
-
-
-@pytest.mark.parametrize("layer", ["B.Cu", "In1.Cu"])
-def test_vias_on_a_dead_island_do_not_share(tmp_path_factory, layer):
-    """The six vias land on a fill nothing else feeds: they bring no
-    current, however wide the track to them is."""
-    plane = (_fill("PWR", _WINDOW, "B.Cu") + _fill("PWR", _ISLAND, layer))
-    found, _ = _judge_stub(tmp_path_factory, "stubdead",
-                           _shared_stub(1.8, plane=plane), 2.5)
-    assert ("error", 16.5) in found
-
-
-@pytest.mark.parametrize("name,body", [
-    ("thin", lambda: _shared_stub(0.15, 3)),
-    ("dead", lambda: _shared_stub(1.8, 3, plane=_fill(
-        "PWR", _WINDOW, "B.Cu") + _fill("PWR", _ISLAND, "B.Cu")))],
-    ids=["thin", "dead"])
-def test_two_short_clusters_do_not_add_up_when_one_cannot_feed(
-        tmp_path_factory, name, body):
-    """One via and three vias are each short for 2 A and enough as four; the
-    three cannot reach the pad (thin) or the rail (dead)."""
-    found, _ = _judge_stub(tmp_path_factory, "two" + name, body(), 2.0)
-    assert ("error", 16.5) in found
-
-
-@pytest.mark.parametrize("vias,entry,n", [
-    (_grid(4.2, 4.6), {}, 7),
-    (_drilled(4.6, 5, 1.2), {"via_amps": 3.0}, 2)],
-    ids=["default", "declared"])
-def test_a_source_shares_its_vias_too(tmp_path_factory, vias, entry, n):
-    """U1's one via is short for the rail's 3 A; the cluster a wide track
-    away makes it enough, at the default rating and at a declared one."""
-    def body(width):
-        back = lambda ref, y: _fp(ref, 0, 0, _spad(
-            1, 9, y, "PWR").replace("F.Cu", "B.Cu"))
-        return (_fill("PWR", _WHOLE, "B.Cu")
-                + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR", size="1 1"))
-                + _drilled(2, 5, 0.3) + vias
-                + _seg(2, 5, 5.8, 5, "PWR", width)
-                + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR"))
-                + _grid(15.7, 4.6) + back("U3", 2) + back("U4", 8))
-    found, rows = _judge_stub(tmp_path_factory, "srcwide", body(1.8), 2.5,
-                              **entry)
-    assert found == []
-    assert n in [b["pooled_vias"] for b in rows if b.get("source_stub")]
-    found, _ = _judge_stub(tmp_path_factory, "srcthin", body(0.15), 2.5,
-                           **entry)
-    assert ("error", 2.0) in found
+    def thin(*plating):
+        vs, _ = check_current.check_net(bg, entry, None, *plating)
+        return {tuple(v["pos"]) for v in _kinds(vs, "undersized_track")}
+    declared = thin()
+    assert declared and declared <= thin(check_current.PLATING_MM)
 
 
 @pytest.mark.parametrize("key,value,cited", [
-    ("loads", {"U2": "x"}, "loads.U2"), ("loads", {"U2": None}, "loads.U2"),
-    ("loads", {"U2": -1}, "loads.U2"),
+    ("loads", {"U2": "x"}, "loads.U2 must be"), ("loads", {"U2": None}, "loads.U2 must be"),
+    ("loads", {"U2": -1}, "loads.U2 must be"),
     ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": "x"}],
-     "overrides[0].current_a"),
+     "overrides[0].current_a must be"),
     ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": 1.0},
                    {"near": [1, 1], "radius_mm": 1, "current_a": -1}],
-     "overrides[1].current_a"),
-    ("current_a", -1, "current_a")])
+     "overrides[1].current_a must be"),
+    ("loads", ["U2"], "loads must map"),
+    ("overrides", {"near": [1, 1]}, "overrides must be a list"),
+    ("overrides", ["x"], "overrides must be a list"),
+    ("current_a", -1, "current_a must be")])
 def test_a_bad_load_or_override_is_refused_by_name(
         tmp_path_factory, key, value, cited):
     bg = _board(tmp_path_factory, "badload", _hop([(10, 5, 0.3)]))
     with pytest.raises(check_current.CheckError) as e:
         check_current.check_net(bg, {"net": "PWR", "current_a": 3.0,
                                      key: value})
-    assert f"'PWR': {cited} must be" in str(e.value)
+    assert "'PWR': " in str(e.value) and cited in str(e.value)
 
 
 @pytest.mark.parametrize("key,value", [
