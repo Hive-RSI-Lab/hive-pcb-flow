@@ -143,11 +143,12 @@ def _norm_json_canonical(path: Path) -> bytes:
 
 def _norm_netlist_canonical(path: Path) -> bytes:
     """Semantic netlist content: components (ref -> value+footprint) + nets
-    (name -> sorted (ref,pin,pintype) nodes). Reuses netlist_audit's tested
+    (name -> sorted (ref,pin,pintype,pinfunction) nodes; the pin's name is
+    what check_pinouts judges by). Reuses netlist_audit's tested
     parser (a sibling SCRIPT - lazy import with a path insert; lib must not
     grow its own netlist parser). Export date, tool banner, block order and
     formatting are invisible; libparts/libsource are deliberately excluded
-    (library bookkeeping - pin semantics already travel per-node as pintype)."""
+    (library bookkeeping - pin semantics already travel per node)."""
     scripts_dir = Path(__file__).resolve().parents[1]
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
@@ -159,7 +160,7 @@ def _norm_netlist_canonical(path: Path) -> bytes:
             for ref, c in parsed["components"].items()},
         "nets": {
             name: sorted((m.get("ref") or "", m.get("pin") or "",
-                          m.get("pintype") or "")
+                          m.get("pintype") or "", m.get("pinfunction") or "")
                          for m in members)
             for name, members in parsed["nets"].items()},
     }

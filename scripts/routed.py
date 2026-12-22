@@ -78,7 +78,7 @@ def judge(name: str, entry: dict | None, current: dict) -> dict:
         return no(f"failed with {last.get('failing_count', '?')} finding(s) "
                   f"({when})")
     if name == "verify":
-        if "not_run" not in last:
+        if not isinstance(last.get("not_run"), list):
             return no(f"last run ({when}) did not record whether any check "
                       "was skipped; run it again")
         if last["not_run"]:

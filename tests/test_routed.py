@@ -90,7 +90,11 @@ def _child(name: str) -> str:
     (f"kicad/{BOARD}.kicad_pro", "pro", '{"a": 1}', '{"a": 2}'),
     ("parts/C1.json", "parts_dir", '{"pins": 1}', '{"pins": 2}'),
     ("parts/C2.json", "parts_dir", None, "{}"),
+    ("kicad/parts.json", "parts", '{"R1": 1}', '{"R1": 2}'),
     ("architecture/power_tree.md", "power_tree", "3V3 1 A", "3V3 3 A"),
+    ("fab/BOM.csv", "bom", "Designator\nR1\nR2\n", "Designator\nR1\n"),
+    ("fab/BOM-full.csv", "bom_full", "Designator\nR1\n", "Designator\n"),
+    ("fab/CPL.csv", "cpl", None, "Designator\nR1\n"),
 ])
 def test_verify_covers_the_other_files_its_checks_read(
         ws, rel, kind, before, after):
@@ -153,6 +157,18 @@ def test_an_old_record_without_coverage_is_not_routed(ws):
     record(ws, "verify")
     assert "did not record whether any check was skipped" in \
         routed.status(board_of(ws))["line"]
+
+
+@pytest.mark.parametrize("value", [None, 0, "", {}])
+def test_a_damaged_list_of_skipped_checks_is_not_an_empty_one(ws, value):
+    record(ws, "verify", coverage=COV)
+    data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    assert data["gates"]["verify"]["last"]["not_run"] == []
+    data["gates"]["verify"]["last"]["not_run"] = value
+    (ws / "state.json").write_text(json.dumps(data), encoding="utf-8")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False
+    assert "did not record whether any check was skipped" in st["line"]
 
 
 def test_an_edit_mark_is_not_routed(ws):

@@ -131,6 +131,18 @@ def test_netlist_canonical_ignores_date_and_order(tmp_path):
     assert c != a
 
 
+def test_netlist_canonical_sees_a_pin_renamed(tmp_path):
+    """check_pinouts judges by the pin's name: TDO and TCK swapped is another
+    netlist."""
+    def text(one, two):
+        t = netlist_text()
+        return t.replace('(pin "1")', f'(pin "1") (pinfunction "{one}")') \
+                .replace('(pin "2")', f'(pin "2") (pinfunction "{two}")')
+    a = _h(tmp_path, "a.net", text("TDO", "TCK"), "netlist_canonical")
+    b = _h(tmp_path, "b.net", text("TCK", "TDO"), "netlist_canonical")
+    assert a.startswith("netlist_canonical:") and a != b
+
+
 def test_netlist_canonical_real_fixture_stable_under_date(tmp_path):
     src = (FIXTURES / "pd-trigger.net").read_text(encoding="utf-8")
     a = _h(tmp_path, "a.net", src, "netlist_canonical")
