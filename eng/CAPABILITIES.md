@@ -146,7 +146,7 @@ fixes or generalises the tools the run used.
 | `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_body_clash.py +17 | machine-validate research fragments + merged constraints. |
 | `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +31 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
-| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +42 | netlist vs constraints.json cross-check (SPEC P4). |
+| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
 | `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_layout.py | what makes a drawn schematic hard to read, as numbers. |
 
