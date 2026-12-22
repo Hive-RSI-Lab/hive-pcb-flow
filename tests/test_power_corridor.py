@@ -563,3 +563,90 @@ def test_a_part_given_as_drawing_nothing_is_not_asked_about(tmp_path, size):
         *_strap(9.1, y=20), _small("X8", size=size)],
         constraints=_rail(source="J1", loads={"X8": 0}))))
     assert p["violations"] == [] and p["left_for_later"] == []
+
+
+@pytest.mark.parametrize("small_first", [True, False])
+@pytest.mark.parametrize("back", [True, False])
+def test_a_small_current_does_not_hide_a_large_one(tmp_path, small_first,
+                                                   back):
+    """Two paths between the same two parts: each is judged at its own."""
+    big = {"net": "VBUS", "from": "J1", "to": "Q1", "current_a": AMPS}
+    small = {**big, "current_a": 0.5}
+    if back:
+        small.update({"from": "Q1", "to": "J1"})
+    rows = [small, big] if small_first else [big, small]
+    p = _width(_board(tmp_path, 9.4, constraints={"power_paths": rows}))
+    (v,) = p["violations"]
+    assert (v["kind"], v["current_a"]) == ("path_open", AMPS)
+    assert p["next"] == "re-route"
+    (row,) = p["left_for_later"]
+    assert (row["from"], row["to"]) == (small["from"], small["to"])
+
+
+def test_a_whole_rail_is_judged_at_its_own_current(tmp_path):
+    """The second entry's 0.5 A to X9 says nothing about the first's rail."""
+    big = {"net": "VBUS", "current_a": AMPS, "source": "J1"}
+    p = _width(_to_x9(_board(tmp_path, 9.4, constraints={"power": [
+        big, {**big, "current_a": 0.5, "loads": {"X9": 0.5}}]})))
+    (v,) = p["violations"]
+    assert (v["kind"], v["loads"], v["current_a"]) == (
+        "path_open", ["X9"], AMPS)
+
+
+@pytest.mark.parametrize("ref, named", [("F1", False), ("Q5", True)])
+def test_a_zero_draw_is_not_believed_of_a_part_that_feeds_a_rail(
+        tmp_path, ref, named):
+    """8 A leaves F1 on PHASE, so it takes current from VBUS, whatever its
+    entry there says; the same part with nothing past it is believed."""
+    part = _part(ref, 44, 33, [_pad(1, -2, 0, 3, 3, "VBUS", False),
+                               _pad(2, 2, 0, 3, 3, "PHASE", False)])
+    phase = {"net": "PHASE", "current_a": 8.0,
+             **({"source": ref} if named else {})}
+
+    def width(name, *more):
+        cons = _rail(source="J1", loads={ref: 0})
+        cons["power"] += more
+        return _width(_to_x9(_board(
+            tmp_path, 9.4, copper=[*_strap(9.1, y=20), part],
+            constraints=cons, name=name)))
+    p = width("feeds", phase)
+    assert ["J1", ref] in [sorted(v["refs"], key=lambda r: r != "J1")
+                           for v in p["violations"]
+                           if v["kind"] == "path_open"]
+    assert any(ref in r and "it feeds PHASE" in r for r in p["not_judged"])
+    p = width("ends")
+    assert p["violations"] == [] and not p.get("not_judged")
+
+
+def test_a_rail_of_zero_loads_says_so(tmp_path):
+    p = _width(_to_x9(_board(tmp_path, 9.4, constraints=_rail(
+        source="J1", loads={"X9": 0}))))
+    assert p["violations"] == []
+    (why,) = p["not_judged"]
+    assert "given as 0 A" in why and "only the source" not in why
+
+
+@pytest.mark.parametrize("ref, sources, fed", [
+    *[(r, s, False) for r in ("R5", "F1", "U5", "D5")
+      for s in (["J2"], ["J2", None])],
+    *[(r, ["J2", "ref"], True) for r in ("F1", "U5", "D5")]])
+def test_a_link_to_a_net_that_names_its_source_may_draw_nothing(
+        tmp_path, ref, sources, fed):
+    """PHASE comes from J2, so an idle link, a backup switch or a protection
+    diode between it and VBUS draws nothing, as its entry says. Named as a
+    second source, in the same net's other entry, it does feed PHASE."""
+    link = _part(ref, 44, 33, [_pad(1, -2, 0, 3, 3, "VBUS", False),
+                               _pad(2, 2, 0, 3, 3, "PHASE", False)])
+    ends = [_part("J2", 54, 33, [_pad(1, 0, 0, 3, 3, "PHASE", False)]),
+            _part("X7", 54, 38, [_pad(1, 0, 0, 3, 3, "PHASE", False)])]
+    cons = _rail(source="J1", loads={ref: 0, "X9": 2.0})
+    cons["power"] += [
+        {"net": "PHASE", "current_a": 8.0, "loads": {ref: 0, "X7": 8.0},
+         **({"source": ref if s == "ref" else s} if s else {})}
+        for s in sources]
+    p = _width(_to_x9(_board(tmp_path, 9.4, copper=[
+        *_strap(9.1, y=20), link, *ends], constraints=cons)))
+    on_vbus = [v for v in p["violations"] if v["net"] == "VBUS"
+               and ref in [*v["refs"], *v.get("loads", ())]]
+    said = any("it feeds" in r for r in p.get("not_judged") or [])
+    assert (bool(on_vbus), said) == (fed, fed)

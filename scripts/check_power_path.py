@@ -1219,6 +1219,34 @@ def _active_parts(bg, net: str) -> list[str]:
                   and (_kind(r) != "R" or _is_series(bg, r)))
 
 
+def feeds_listed(bg, cons: dict, ref: str, net: str, known: dict,
+                 derived: list[dict]) -> str | None:
+    """The net `ref` brings current to from `net`, where a budget or a declared
+    path says that net carries some, else None. Such a part cannot draw nothing
+    from `net`, whatever its entry's "loads" says. Where the far net's entries
+    name its source, only the parts they name feed it: a link nobody uses, a
+    backup switch and a protection diode do draw nothing."""
+    far = {p.net for p in bg.pads_of(ref=ref)} - {None, net}
+    says = {p["net"] for p in cons.get("power_paths") or []
+            if p.get("from") == ref and p.get("current_a")}
+    named: dict[str, set] = {}
+    for e in cons.get("power") or []:
+        src = e.get("source") or []
+        named.setdefault(e.get("net"), set()).update(
+            [src] if isinstance(src, str) else src)
+    for n in sorted(far):
+        if check_ratings.is_ground(n):
+            continue
+        if n in says:
+            return n
+        if known.get(n) and (ref in named[n] if named.get(n) else
+                             _is_series(bg, ref)
+                             or ref in feeders(bg, n, derived)
+                             or ref in series_sources(bg, n)):
+            return n
+    return None
+
+
 def budget_paths(bg, cons: dict, named: set, dt: float,
                  left: list | None = None,
                  groups: list | None = None) -> list[dict]:
@@ -1310,6 +1338,13 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
                             "in the entry's loads"),
                          "no_source": [full, dt_c]})
         sources = feed or {refs[0]}
+        for ref in sorted(r for r in here - sources if loads.get(r) == 0):
+            n = feeds_listed(bg, cons, ref, net, known, derived)
+            if n:
+                del loads[ref]
+                left.append({"net": net, "ref": ref, "why": "given as drawing "
+                             f"0 A, but it feeds {n}: judged as if its draw "
+                             "was not given"})
         together, n_out = {}, len(out)
         for dst in refs[1:] + listed:
             own = drawn(bg, net, dst, known, volts, loads)
@@ -1346,6 +1381,10 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
                            "loads": together, "rest": rest, "rail_a": full,
                            "dt_c": dt_c,
                            **({"assumed_source": assumed} if assumed else {})})
+        elif len(out) == n_out and any(
+                loads.get(r) == 0 for r in here - sources):
+            left.append({"net": net, "why": "every load in its entry that is "
+                         "on the net is given as 0 A, so no path was judged"})
         elif len(out) == n_out and len(here) > 1:
             left.append({"net": net, "why": "only the source was found here "
                          f"({', '.join(sorted(sources))}), so no path was "
@@ -1618,7 +1657,8 @@ def run(argv=None):
             vios.append(checklib.violation(
                 SCRIPT, "error", None, None, p["net"], [p["from"], p["to"]],
                 f"{where}: no copper path ({r.get('why', 'open')})", SCRIPT,
-                kind="path_open"))
+                kind="path_open", current_a=need, dt_c=p["dt_c"],
+                ends=[p["from"], p["to"]]))
             continue
         margin = 1.0 if "budget" in p["origin"] else a.margin
         if r["amps"] < margin * need:
