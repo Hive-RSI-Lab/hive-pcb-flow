@@ -1532,7 +1532,8 @@ def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
                 SCRIPT, "error", None, None, net, group["sources"],
                 f"{net} {src}: no copper path from it to "
                 f"{' or '.join(group['rest'][:6])}" + _assumed_text(group),
-                SCRIPT, kind="path_open"))
+                SCRIPT, kind="path_open", current_a=full, dt_c=group["dt_c"],
+                loads=group["rest"]))
         elif amps is not None and 1e-9 < amps < full - 1e-6:
             neck, pos = _neck_text(r)
             out.append(checklib.violation(

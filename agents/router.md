@@ -88,6 +88,16 @@ rules as routing constraints; cite the record id when you apply one.
    `route_quality` reports `channel_symmetry` (1.0 = exact stamp).
 2. `scripts/stitch_vias.py --pcb <board>` (chain position per class above;
    `--fence-net` for RF fences at the constraint's pitch).
+2a. Power width, BEFORE route_auto on both chains:
+   `scripts/gate.py --gate power_route kicad/<board>.kicad_pcb` (refill
+   first: it refuses an unfilled zone). It judges the power copper just laid
+   the way P8 will. Each finding's `next_step` says what to do: `re-route` =
+   the room is there, widen, pour or stitch that net and gate again;
+   `placement-adjust` = the parts leave no room for the width, so stop and
+   return a `placement_adjust_request` with the net, its parts and the
+   `corridors` entries from `nets` (#1874). `left_for_later` names the
+   paths route_auto or stitch_vias still has to close; after the chain, run
+   the gate again and that list should be empty.
 3. `scripts/route_auto.py --pcb <board>` - refill -> DSN export (with the
    board's hole rules: vias kept min_hole_to_hole apart, NPTH holes kept
    out by their hole/edge clearance, a keepout band along every board edge
