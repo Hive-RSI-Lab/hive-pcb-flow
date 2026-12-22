@@ -3561,7 +3561,7 @@ def _measure(lint, path: Path, cli: str) -> dict:
     return lint.measure(path, cli)
 
 
-def _settle_wired_text(path: Path, top: Path, before) -> int:
+def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
     """On the site's copy of a sheet drawn by hand, step each part name, value
     and power name that sits on other text, a wire, a pin or a part (or
     nearer another part than its own, `_strays`) off it, to
@@ -3570,7 +3570,8 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
     connection can. The ink is what kicad-cli prints, read back the way
     schem_lint reads it, so the pass sees the words lint counts. Undone if the
     netlist moves or any of schem_lint's text counts on the sheet rises.
-    Returns how many fields moved."""
+    With AIR, only power names nearer than that to another net's wire move,
+    and only to a spot that keeps it. Returns how many fields moved."""
     import schem_lint as lint     # it imports this module: here, not at the top
 
     old = path.read_text(encoding="utf-8")
@@ -3610,7 +3611,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         # Its ink ungrown: with WIRED_CLEAR on top, vna's 3V3_D had no spot
         # beside J201 and NRST kept its way round
         if own_net is not None and any(
-                net is not own_net and lint._near(b[:4], seg, lint.TOUCH_WIRE)
+                net is not own_net and lint._near(b[:4], seg, air or lint.TOUCH_WIRE)
                 for b in (ink or boxes) for net, seg in zip(sheet.seg_net, segs)):
             return True
         for b in boxes:
@@ -3660,7 +3661,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
                 tips.append(((px, py, px, py), s))
     moves, spares, alts = [], [], {}
     for fd in fields:
-        if not fd["words"]:
+        if not fd["words"] or (air and not fd["sym"].is_power):
             continue
         stray = _strays(fd["words"], fd["sym"], bodies, tips)
         if not stray and not clash(fd["words"], fd):
@@ -3676,7 +3677,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
         # a name with no spot clear of other nets' wires on its way to the
         # glyph still steps off the ink it sits on, as before that rule:
         # vna's 3V3_CLK, left on a wire when every spot crossed one
-        for rule in (True, False):
+        for rule in (True,) if air else (True, False):
             sep[0] = rule
             if not rule:
                 if not stray and not clash(fd["words"], fd):
@@ -3709,7 +3710,7 @@ def _settle_wired_text(path: Path, top: Path, before) -> int:
                 break
             if spare:
                 break
-        if spare and not (moves and moves[-1][0] is fd):
+        if spare and not air and not (moves and moves[-1][0] is fd):
             spares.append((fd, *spare, srule))
         sep[0] = True
     for fd, dx, dy, rule in spares:
@@ -7739,6 +7740,12 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         if late_rails:
             rep["rails_wired"] = rep.get("rails_wired", []) + [
                 r for r in late_rails if r not in rep.get("rails_wired", [])]
+        # with every wire in place, a power name steps a line of text off the
+        # other nets' wires where it can: Q1's GND by the FB_B jog, 1.2 mm off,
+        # was still named by all three readers of pd-trigger
+        aired = _settle_wired_text(path, top, before, TEXT_H)
+        if aired:
+            rep["names_aired"] = aired
         if diff_netlists(before, netlist(top)):
             raise LayoutError("netlist changed after the site passes")
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw
@@ -7746,7 +7753,8 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         for k in ("groups_gathered", "flow_rows", "loops_wired", "paper", "text_moved",
                   "pin_text_hidden", "rails_wired", "tails_pulled", "marks_reseated",
                   "branches_turned",
-                  "gaps_jogged", "twins_dropped", "gaps_closed", "groups_lifted", "shortened"):
+                  "gaps_jogged", "twins_dropped", "gaps_closed", "groups_lifted", "shortened",
+                  "names_aired"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"
 

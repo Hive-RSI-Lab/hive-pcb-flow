@@ -2872,6 +2872,12 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     assert not sl.diff_netlists(sl.netlist(path), sl.netlist(view))
     now = lint.measure(view, sl._cli())
     assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
+    # no power name within a line of text of another net's wire: Q1's GND sat
+    # 1.2 mm off the FB_B jog, over the lint limit but still misread
+    assert rep.get("names_aired"), rep
+    with monkeypatch.context() as m:
+        m.setattr(lint, "TOUCH_WIRE", sl.TEXT_H)
+        assert lint.measure(view, sl._cli())["mark_wire"] == 0
     sheet = sl.Sheet(view)
     r14 = next(s for s in sheet.syms if s.ref == "R14")
     vbus = next(n for n in sheet.nets if n.power and any(s is r14 for s, _ in n.pins))
