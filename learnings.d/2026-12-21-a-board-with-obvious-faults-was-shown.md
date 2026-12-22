@@ -22,4 +22,4 @@ Lesson: "not checked" has to look different from "passed", and a fault
 anyone can see must fail a gate, not warn. A clean pass of these checks
 still does not say the layout is a good one: look at the picture.
 
-Triage: now L2 | target L2 | owner scripts/routed.py | status done | note tests/test_routed.py, tests/test_route_style.py, tests/test_route_snap45.py; mutants in tests/golden/manifest.yaml
+Triage: now L2 | target L2 | owner scripts/routed.py | status done | note tests/test_routed.py, tests/test_route_style.py, tests/test_route_snap45.py; mutants in tests/golden/manifest.yaml and manifest.d/
