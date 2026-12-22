@@ -1000,6 +1000,7 @@ def _judged(monkeypatch, pcb, judge):
                 for o in ops]
 
     def run_drc(_cli, path, **_kw):
+        assert path != pcb          # KiCad gets a copy, never the board
         calls.append(path.read_text("utf-8"))
         return judge(calls[-1], len(calls) - 1)
     monkeypatch.setattr(rcl.kc, "resolve_cli", lambda: "cli")
@@ -1108,8 +1109,6 @@ def test_a_run_that_stops_halfway_leaves_the_board_as_it_was(
     def judge(text, n):
         if n:
             assert text.encode() != raw
-            # KiCad's lock file, left behind when it is killed
-            pcb.with_name(f"~{pcb.name}.lck").write_text("")
             if stop is _term:
                 stop()
             if isinstance(stop, dict):
@@ -1134,34 +1133,87 @@ def test_a_run_that_stops_halfway_leaves_the_board_as_it_was(
     assert set(pcb.parent.iterdir()) == beside
 
 
-def test_a_board_a_killed_run_left_is_not_cleaned_again(
+def test_the_board_is_whole_and_untouched_until_the_cleaned_one_is_in(
         tmp_path_factory, monkeypatch):
-    """After a kill -9 the board may hold an edit no DRC judged. A second run
-    would take that for the board as it was."""
-    pcb = _two_skews(tmp_path_factory, "killed")
-    raw = pcb.read_bytes()
-    aside = pcb.with_name(pcb.name + rcl.BACKUP)
-    aside.write_bytes(b"the board before")
-    with pytest.raises(rcl.CheckError, match="move it over the board"):
-        _judged(monkeypatch, pcb, lambda *_: _drc())
-    assert (pcb.read_bytes(), aside.read_bytes()) == (raw, b"the board before")
-    aside.unlink()
-    r, _ = _judged(monkeypatch, pcb, lambda *_: _drc())
-    assert r["off_angle_snapped"] == 2 and not aside.exists()
+    """A kill -9 runs no clean-up code, so at no moment may the board on disk
+    be anything but the old one or the judged one."""
+    pcb = _two_skews(tmp_path_factory, "untouched")
+    raw, seen = pcb.read_bytes(), []
+    replace = os.replace
+
+    def swap(src, dst):
+        if Path(dst) == pcb:
+            seen.append((pcb.read_bytes(), Path(src).read_text("utf-8")))
+        return replace(src, dst)
+    monkeypatch.setattr(rcl.os, "replace", swap)
+
+    def judge(_text, _n):
+        assert pcb.read_bytes() == raw
+        return _drc()
+    r, calls = _judged(monkeypatch, pcb, judge)
+    assert r["off_angle_snapped"] == 2
+    assert seen == [(raw, calls[-1])] and pcb.read_text("utf-8") == calls[-1]
 
 
-def test_no_room_for_the_copy_leaves_the_board_alone(
+def test_a_board_somebody_saved_meanwhile_is_kept(
+        tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "meanwhile")
+    beside = set(pcb.parent.iterdir())
+
+    def judge(_text, n):
+        if n:
+            pcb.write_bytes(b"their work")
+        return _drc()
+    with pytest.raises(rcl.CheckError, match="changed by somebody else"):
+        _judged(monkeypatch, pcb, judge)
+    assert pcb.read_bytes() == b"their work"
+    assert set(pcb.parent.iterdir()) == beside
+
+
+def test_no_room_for_the_cleaned_board_leaves_the_old_one(
         tmp_path_factory, monkeypatch):
     pcb = _two_skews(tmp_path_factory, "full")
     raw, beside = pcb.read_bytes(), set(pcb.parent.iterdir())
 
-    def copy2(_src, dst):
+    def copyfile(_src, dst):
         Path(dst).write_bytes(raw[:100])
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(rcl.shutil, "copy2", copy2)
-    with pytest.raises(rcl.CheckError, match="No space left"):
+    monkeypatch.setattr(rcl.shutil, "copyfile", copyfile)
+    with pytest.raises(OSError, match="No space left"):
         _judged(monkeypatch, pcb, lambda *_: _drc())
     assert pcb.read_bytes() == raw and set(pcb.parent.iterdir()) == beside
+
+
+def test_the_copy_finds_what_the_board_finds(tmp_path):
+    """Libraries are named from the project's folder (`${KIPRJMOD}/../lib`):
+    without them KiCad judges the copy by other rules than the board."""
+    ws = tmp_path / "ws" / "kicad"
+    ws.mkdir(parents=True)
+    (ws.parent / "lib").mkdir()
+    (ws.parent / "lib" / "a.txt").write_text("lib")
+    for name in ("b.kicad_pro", "b.kicad_dru", "fp-lib-table", "fp-info-cache",
+                 "~b.kicad_pcb.lck"):
+        (ws / name).write_text(name)
+    pcb = ws / "b.kicad_pcb"
+    pcb.write_text("old")
+    with rcl.staged(pcb, b"raw") as copy:
+        assert copy.name == pcb.name and copy.read_bytes() == b"raw"
+        assert (copy.parent / "../lib/a.txt").read_text() == "lib"
+        assert (copy.parent / "fp-lib-table").read_text() == "fp-lib-table"
+        assert {p.name for p in copy.parent.iterdir()} == {
+            pcb.name, "b.kicad_pro", "b.kicad_dru", "fp-lib-table"}
+        # what KiCad may write is a copy, not a way back to the real file
+        for ext in (".kicad_pro", ".kicad_dru", ".kicad_pcb"):
+            assert not copy.with_suffix(ext).is_symlink()
+    assert not copy.parent.parent.exists() and pcb.read_text() == "old"
+    assert (ws.parent / "lib" / "a.txt").exists()
+
+
+def test_a_skipped_snap_pass_does_not_say_nothing_is_left(
+        tmp_path_factory):
+    pcb = _two_skews(tmp_path_factory, "nosnap")
+    r, _ = rcl.run(["--pcb", str(pcb), "--no-snap", "--dry-run"])
+    assert r["off_angle_left"] is None
 
 
 def test_new_findings_are_counted_per_check_and_net():

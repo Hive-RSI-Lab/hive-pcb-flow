@@ -419,7 +419,7 @@ On gate fail (exit 1, result JSON has `failing` with coordinates):
 
 Special cases:
 - `cleanup_regression` (route_cleanup exit 1): no cleanup it tried left DRC
-  as good as before, so it put the board back as it was. Continue WITHOUT
+  as good as before, so the board is as it was. Continue WITHOUT
   cleanup - optional by design (see Known limits).
 - A fixer reporting `requires_pipeline_rewind` (schematic/library change
   needed after P5): stop the loop, present the tradeoff. Since T8 this is

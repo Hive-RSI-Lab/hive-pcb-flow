@@ -1,6 +1,9 @@
-## 2026-12-22 [route_cleanup][checklib][signal] `finally` does not run on SIGTERM
-`route_cleanup` edits the board and then lets DRC judge it; its `except` put the board back on
-an error. An outer `timeout` sends SIGTERM, and Python then ends with no `except` and no
-`finally`, so the edited board stayed on disk with nothing having checked it. A step that writes
-first and checks after belongs inside `checklib.term_raises()` (SIGTERM becomes SystemExit), and
-keeps the old file on disk, not in memory: a kill -9 leaves no chance to write it back.
+## 2026-12-22 [route_cleanup][kc][signal] Edit a copy; swap it in once it is judged
+`route_cleanup` edited the board in place and put it back when DRC or an error said so. That was
+wrong three times over. SIGTERM (an outer `timeout`) ends Python with no `except` and no
+`finally`. With a handler that raises, the board was put back, but kicad-cli runs in its own
+session, lived on, and saved the edited board over it 0.3-3 s later (6 of 6 stops during a
+refill). And the backup file beside the board was swept up by `git add` and same-name globs. Now
+every edit, refill and DRC runs on a copy in a temp folder and one `os.replace` puts the judged
+board in: nothing to put back. `kc.run_watched` also kills KiCad's process group when an
+exception ends the wait, for every tool that lets KiCad save.
