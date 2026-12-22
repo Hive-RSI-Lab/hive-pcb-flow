@@ -577,7 +577,10 @@ Consumers per key (script -> phase):
          "victims": {"/VREF": "analog"},
          "groups": [{"name": "rmii_tx", "ui_ns": 20,
                      "nets": ["/RMII_TXD0", "/RMII_TXD1", "/RMII_TX_EN"]}],
-         "xtalk_sim_top": 3},    // worst crosstalk estimates simulated; 0 = none
+         "xtalk_sim_top": 3,     // worst crosstalk estimates simulated; 0 = none
+         // peak audio volts at a class-D amplifier's inputs (#1632). Left
+         // out, it is the supply over the part's strapped gain, else 1.41
+         "classd_input_v": 1.4},
 
   // check_antenna (P8): which modules have a PCB antenna, for a part
   // reference/rf_modules.yaml does not know or names wrongly. "pcb" checks
