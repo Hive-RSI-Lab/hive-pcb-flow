@@ -521,6 +521,127 @@ def test_a_source_that_is_only_a_guess_is_said(tmp_path):
         ("U1", True)]
 
 
+THIN = _track("3V3", 4, 53, 0.3)       # 0.81 A at dT 20
+LOAD = _fp("U1", "IC", 50, 5, ("1", 0, "3V3"), ("2", 3, "3V3"))
+
+
+def _entry(tmp_path, *parts, amps=3.0, copper=THIN, **entry):
+    """The CLI on parts at the thin end of a rail that U1 loads: its
+    (kind, refs) findings at `amps`, and the report."""
+    _rail(tmp_path, *parts, LOAD, copper)
+    cons = tmp_path / "c.json"
+    cons.write_text(json.dumps({"power": [{
+        "net": "3V3", "current_a": amps, "dt_c": 20, **entry}]}),
+        encoding="utf-8")
+    rc, rep = _cli("check_power_path.py", "--pcb",
+                   str(tmp_path / "r.kicad_pcb"), "--constraints", str(cons))
+    return rc, [(v["kind"], sorted(v["refs"])) for v in rep["violations"]], rep
+
+
+@pytest.mark.parametrize("ref", ["J1", "CN1", "P1", "USB1", "TB1", "CON1",
+                                 "DC1", "BT1", "BAT1", "PS1"])
+def test_every_kind_of_entry_part_is_a_source(tmp_path, ref):
+    """A thin track out of a CN1 or a battery holder was judged from the load
+    to nowhere: no path, no finding, exit 0."""
+    rc, got, rep = _entry(tmp_path, _fp(ref, "PWR", 4, 5, ("1", 0, "3V3")))
+    assert rc == 1 and got == [("path_capacity", sorted([ref, "U1"]))]
+    assert rep["violations"][0]["amps"] == pytest.approx(_amps(0.3), rel=1e-3)
+    assert "not_judged" not in rep
+
+
+@pytest.mark.parametrize("ref,pads", [
+    ("D1", (("1", 0, "3V3"), ("2", -3, "RAW"))),        # an OR-ing diode
+    ("FB1", (("1", 0, "3V3"), ("2", -3, "RAW")))])      # an input bead
+def test_a_diode_or_bead_from_a_supplied_net_is_a_source(tmp_path, ref, pads):
+    part = _fp(ref, "X", 4, 5, *pads)
+    plug = _fp("J1", "PWR", 4, 20, ("1", 0, "RAW"))
+    rc, got, _ = _entry(tmp_path, part, plug)
+    assert rc == 1 and got == [("path_capacity", sorted([ref, "U1"]))]
+    # nothing is known to feed the far net: the rail has no known source
+    rc, got, _ = _entry(tmp_path, part)
+    assert rc == 1 and [k for k, _ in got] == ["source_unknown"]
+
+
+def test_a_diode_whose_anode_is_on_the_rail_does_not_feed_it(tmp_path):
+    rc, got, _ = _entry(
+        tmp_path, _fp("D1", "SS54", 4, 5, ("2", 0, "3V3"), ("1", -3, "RAW")),
+        _fp("J1", "PWR", 4, 20, ("1", 0, "RAW")))
+    assert rc == 1 and [k for k, _ in got] == ["source_unknown"]
+
+
+@pytest.mark.parametrize("source", ["X9", ["X9"]])
+def test_a_named_source_is_the_source(tmp_path, source):
+    """A part whose reference says nothing: refused until it is named, then
+    judged from it."""
+    odd = _fp("X9", "LUG", 4, 5, ("1", 0, "3V3"))
+    rc, got, rep = _entry(tmp_path, odd)
+    assert rc == 1 and got == [("source_unknown", ["U1"])]
+    assert "\"source\"" in rep["violations"][0]["msg"]
+    assert rep["violations"][0]["current_a"] == 3.0
+    rc, got, rep = _entry(tmp_path, odd, source=source)
+    assert rc == 1 and got == [("path_capacity", ["U1", "X9"])]
+
+
+def test_a_named_source_that_is_not_on_the_net_is_an_error(tmp_path):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    with pytest.raises(check_power_path.checklib.CheckError, match="J7"):
+        check_power_path.planned_paths(bg, {"power": [
+            {"net": "3V3", "current_a": 3, "source": "J7"}]}, [], 20.0)
+
+
+def test_an_unknown_source_is_no_fault_where_any_route_would_do(tmp_path):
+    """0.8 A through copper that carries 0.81 A wherever it comes in."""
+    odd = _fp("X9", "LUG", 4, 5, ("1", 0, "3V3"))
+    assert _entry(tmp_path, odd, amps=0.8)[:2] == (0, [])
+    assert _entry(tmp_path, odd, amps=0.83)[0] == 1
+    # one via too small for it is enough to need the source
+    via = ('  (via (at 30 5) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") '
+           '(net "3V3"))\n')
+    wide = _track("3V3", 4, 53, 4)
+    small = check_power_path.via_amps(0.2, 0.02, 20)
+    assert _entry(tmp_path, odd, copper=wide + via, amps=small * 0.99)[0] == 0
+    assert _entry(tmp_path, odd, copper=wide + via, amps=small * 1.01)[0] == 1
+
+
+def test_a_current_below_zero_is_refused(tmp_path):
+    """-3 A on a negative rail read as a placeholder: nothing was judged."""
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    with pytest.raises(check_power_path.checklib.CheckError, match="below 0"):
+        check_power_path.planned_paths(
+            bg, {"power": [{"net": "3V3", "current_a": -3}]}, [], 20.0)
+
+
+@pytest.mark.parametrize("tracks,width", [
+    ([(4, 50, 5, .3), (4, 50, 5, .3)], .3),           # the same track twice
+    ([(4, 30, 5, .3), (20, 50, 5, .3)], .3),          # halves that overlap
+    ([(4, 30, 5, .3), (20, 50, 5.2, .3)], .3),        # and beside each other
+    ([(4, 50, 5, .3), (4, 50, 5.2, .3)], .5),         # 0.1 mm in common
+    ([(4, 50, 5, .3), (4, 50, 5.2, .3), (4, 50, 4.8, .3)], .7),
+    ([(4, 50, 5, 1), (4, 50, 5.1, .3)], 1),           # one inside the other
+    # a 0.3 mm neck with a 0.8 mm track laid over it
+    ([(4, 20, 5, 1), (20, 30, 5, .3), (30, 50, 5, 1), (15, 35, 5, .8)], .8)])
+def test_tracks_over_one_another_are_one_piece_of_copper(tmp_path, tracks,
+                                                         width):
+    """Two 0.3 mm tracks in the same place read as 0.6 mm of copper."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 50, 5, ("1", 0, "3V3")),
+               *[_track("3V3", a, b, w).replace(" 5)", f" {y})")
+                 for a, b, y, w in tracks])
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(width), rel=1e-3)
+
+
+def test_tracks_side_by_side_still_add_up(tmp_path):
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 50, 5, ("1", 0, "3V3")),
+               _track("3V3", 4, 50, .3),
+               _track("3V3", 4, 50, .3).replace(" 5)", " 5.4)"))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(2 * _amps(.3), rel=1e-3)
+
+
 def test_a_second_source_shares_the_load(tmp_path):
     """Two phases feed one rail: both inductors are found as its sources."""
     ph2 = _fp("L2", "1uH", 50, 30, ("1", 0, "3V3"), ("2", -3, "SW2"))

@@ -27,23 +27,24 @@ add up and the narrowest cross-section anywhere on the way is found:
                   track's copper, or the track's centreline through its
                   pad), a track passing through a pad (its centreline
                   through the pad, or the pad's centre in its copper),
-                  a pad in a fill, two track ends overlapping. A track end
-                  that covers part of a pad with its centre outside it, or
-                  that only grazes another track's end, joins through the
-                  overlap's width only
+                  a pad in a fill, two track ends overlapping, a track drawn
+                  over another. Copper drawn twice is one piece of copper:
+                  where two tracks run over one another they carry what their
+                  joint outline does. A track end that covers part of a pad
+                  with its centre outside it, or that only grazes another
+                  track's end, joins through the overlap's width only
 
 The min cut is reported as the bottleneck: the tracks (width, layer) and
 via barrels that together carry the whole path's capacity. A path is
 judged against the current it must carry: constraints.json's
 "power_paths" [{net, from, to, current_a, dt_c?}], or each power net's
-budget (constraints "power" current_a) from the net's likely source (an
-inductor, then a transistor, fuse, connector, low-ohm resistor) to every
-other power part on it (those kinds, ICs with two or more pads on the net, a
-regulator, eFuse or load switch fed through one pin, and any part in the
-entry's "loads"). A part is judged at less than the whole budget where its own
-draw is known: the entry's "loads", its other net's budget (a bead, a shunt),
-or its output's current (an eFuse; a buck's scaled by the two "voltages").
-Current sense taps are skipped, and ground is check_current's.
+budget (constraints "power" current_a; below 0 is refused) from the net's
+source (below) to every other power part on it (those kinds, ICs with two or
+more pads on the net, a regulator, eFuse or load switch fed through one pin,
+and any part in the entry's "loads"). A part is judged at less than the whole
+budget where its own draw is known: the entry's "loads", its other net's budget
+(a bead, a shunt), or its output's current (an eFuse; a buck's scaled by the
+two "voltages"). Current sense taps are skipped, and ground is check_current's.
 
 Loads with a known draw are then judged together, all drawing at once: two
 2.44 A parts that each pass alone may share a join that carries 3.7 A. Copper
@@ -85,9 +86,17 @@ Findings (kind; severity):
   path_shared     the copper several loads share, or all that leaves the
                   source, carries less than they draw together (error)
   path_open       no copper path from the source to the part (error)
-A rail's source is the regulator, eFuse or load switch whose output pin is on
-it (or the inductor or shunt after one). Where none is found the likeliest part
-is taken by its kind, and if that is an IC "not_judged" says it was a guess.
+  source_unknown  nothing on the rail is known to feed it, so the current was
+                  judged from a guess or not at all (error). Not raised where
+                  every track and via of the net carries the budget by itself:
+                  then it does not matter where the current comes in
+A rail's source is the part its power entry names ("source": "J1", or a list),
+else the regulator, eFuse or load switch whose output pin is on it (or the
+inductor or shunt after one), else the likeliest part by its kind: an inductor,
+a transistor, a fuse, then a connector, battery or supply module, a low-ohm
+resistor. With none of those it is the diode or bead that brings another
+supplied net's current here. An IC with no known output is a guess: "not_judged"
+says so, and source_unknown asks for the name.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json]
      [--path VBUS:J1:Q1:5] [--via-amps 1.0] [--plating-mm 0.020]
@@ -97,6 +106,7 @@ Exit 0 pass / 1 violations / 2 error.
 from __future__ import annotations
 
 import argparse
+import functools
 import math
 import re
 import sys
@@ -123,9 +133,14 @@ SNAP = 3
 PLATING_MM = 0.020       # JLC's typical finished barrel plating (18-25 um)
 DT_DEFAULT = 10.0
 MARGIN = 1.25
+PARALLEL = 0.05          # sine of the angle two overlapping tracks may make
 JOINED = 0.95            # of the narrower track: two ends joined in full
 MAX_CUTS = 50            # necks one behind the other, looked for on a rail
-SOURCE_KINDS = ("L", "Q", "F", "J", "R")
+SUPPLIES = ("BT", "BAT", "PS")
+CONNECTORS = ("J", "CN", "P", "USB", "TB", "CON", "DC")
+# the likeliest source of a rail first; connectors and batteries rank alike
+SOURCE_RANK = {"L": 0, "Q": 1, "F": 2, **dict.fromkeys(SUPPLIES, 3),
+               **dict.fromkeys(CONNECTORS, 3), "R": 4}
 IC_KINDS = ("U", "IC")
 PASSIVE = ("C", "TP", "H", "MH")
 SHUNT_OHMS = 0.1
@@ -273,6 +288,94 @@ def _snap(xy):
     return (round(xy[0], SNAP), round(xy[1], SNAP))
 
 
+def _over(t, u):
+    """Where track `u` lies along `t` with their copper overlapping: (start,
+    end) as distances along t, or None. Straight tracks within about 3 degrees
+    of each other, or the same curve drawn twice. A stretch shorter than the
+    narrower track is a joint between two ends, not a double track."""
+    a, b = list(t.shape.coords), list(u.shape.coords)
+    if len(a) != 2 or len(b) != 2:
+        return (0.0, t.length) if a in (b, b[::-1]) else None
+    if min(t.length, u.length) <= TOL:
+        return None
+    (ax, ay), (bx, by) = a
+    ux, uy = (bx - ax) / t.length, (by - ay) / t.length
+    (cx, cy), (dx, dy) = b
+    if abs(ux * (dy - cy) - uy * (dx - cx)) > PARALLEL * u.length:
+        return None
+    s0, s1 = ((x - ax) * ux + (y - ay) * uy for x, y in b)
+    lo, hi = max(0.0, min(s0, s1)), min(t.length, max(s0, s1))
+    if hi - lo < max(min(t.width, u.width), TOL):
+        return None
+    o0, o1 = ((y - ay) * ux - (x - ax) * uy for x, y in b)
+    mid = o0 + ((lo + hi) / 2 - s0) / (s1 - s0) * (o1 - o0)
+    return (lo, hi) if abs(mid) < (t.width + u.width) / 2 - TOL else None
+
+
+def doubled(tracks) -> dict:
+    """{track index: {other's index: (start, end) along the first}} for the
+    tracks of a net drawn over one another."""
+    out = {}
+    if len(tracks) < 2:
+        return out
+    tree = STRtree([t.shape for t in tracks])
+    widest = max(t.width for t in tracks)
+    for i, t in enumerate(tracks):
+        for j in map(int, tree.query(t.shape.buffer((t.width + widest) / 2))):
+            if j != i and tracks[j].layer == t.layer:
+                span = _over(t, tracks[j])
+                if span and _over(tracks[j], t):
+                    out.setdefault(i, {})[j] = span
+    return out
+
+
+def _heap(over, i) -> set:
+    """Every track that lies over track i, or over one that does."""
+    seen, todo = {i}, [i]
+    while todo:
+        for j in over.get(todo.pop(), ()):
+            if j not in seen:
+                seen.add(j)
+                todo.append(j)
+    return seen
+
+
+def _added_amps(tracks, heap, i, at, amps) -> float:
+    """What track i adds at the point `at` of it to the copper of the tracks
+    drawn over it: two 0.3 mm tracks on one line are 0.3 mm of copper, and
+    0.1 mm apart they are 0.4 mm. The widest counts first, whole; each other
+    adds the current of the wider strip less that of the strips it joins.
+    `amps` is the current a width carries."""
+    t = tracks[i]
+    if len(t.shape.coords) != 2:  # the same curve: the widest, once
+        return 0.0 if any((-tracks[j].width, j) < (-t.width, i)
+                          for j in heap) else amps(t.width)
+    (ax, ay), (bx, by) = t.shape.coords
+    ux, uy = (bx - ax) / t.length, (by - ay) / t.length
+    strips = []
+    for j in heap:
+        o = tracks[j]
+        if j == i or (-o.width, j) > (-t.width, i):
+            continue
+        ends = [((x - at[0]) * ux + (y - at[1]) * uy,
+                 (y - at[1]) * ux - (x - at[0]) * uy)
+                for x, y in o.shape.coords]
+        (s0, o0), (s1, o1) = ends
+        if min(s0, s1) <= 0 <= max(s0, s1) and s0 != s1:
+            mid = o0 - s0 / (s1 - s0) * (o1 - o0)
+            strips.append((mid - o.width / 2, mid + o.width / 2))
+    before = []  # the earlier strips, overlapping ones as one
+    for lo, hi in sorted(strips):
+        if before and lo <= before[-1][1]:
+            before[-1][1] = max(before[-1][1], hi)
+        else:
+            before.append([lo, hi])
+    lo, hi = -t.width / 2, t.width / 2
+    met = [b for b in before if b[0] <= hi and b[1] >= lo]
+    whole = max([hi] + [b[1] for b in met]) - min([lo] + [b[0] for b in met])
+    return max(0.0, amps(whole) - sum(amps(b[1] - b[0]) for b in met))
+
+
 def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                 via_a: float | None, plating: float) -> Flow:
     g = Flow()
@@ -295,6 +398,7 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
     pad_tree = STRtree([p.poly for p in pads]) if pads else None
     pad_mid = [p.poly.centroid for p in pads]
     pad_feet = []  # (track node, pad): a track passing through a pad
+    over, stops = doubled(tracks), []
     for i, t in enumerate(tracks):
         cuts = {0.0, t.length}
         for node, xy, layer, _hw in ends:
@@ -305,6 +409,8 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                 d = t.shape.project(pt)
                 if TOL < d < t.length - TOL:
                     cuts.add(d)
+        for span in over.get(i, {}).values():
+            cuts.update(d for d in span if TOL < d < t.length - TOL)
         feet = []
         x0, y0, x1, y1 = t.shape.bounds
         for vi, v in enumerate(vias):
@@ -335,13 +441,20 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                     if TOL < d < t.length - TOL:
                         cuts.add(d)
                     through.append((pd, d))
-        cap = amps_for_width(t.width, cu.get(t.layer, check_current.OZ1_MM),
-                             dt_c)
+        amps = functools.partial(
+            amps_for_width, dt_c=dt_c,
+            cu_mm=cu.get(t.layer, check_current.OZ1_MM))
+        cap, heap = amps(t.width), _heap(over, i)
         pts = sorted(cuts)
         nodes = [("pt", t.layer, _snap(t.shape.interpolate(d).coords[0]))
                  for d in pts]
+        stops.append((pts, nodes))
         for k in range(len(pts) - 1):
-            g.edge(nodes[k], nodes[k + 1], cap, ("track", i))
+            if len(heap) > 1:
+                at = t.shape.interpolate((pts[k] + pts[k + 1]) / 2).coords[0]
+                cap = _added_amps(tracks, heap, i, at, amps)
+            if cap > 1e-6:
+                g.edge(nodes[k], nodes[k + 1], cap, ("track", i))
         for vi, d in feet:
             k = min(range(len(pts)), key=lambda k: abs(pts[k] - d))
             on_track.setdefault(vi, []).append(nodes[k])
@@ -351,6 +464,17 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
         for d, n in zip(pts[1:-1], nodes[1:-1]):
             ends.append((n, t.shape.interpolate(d).coords[0], t.layer,
                          t.width / 2))
+    # two tracks drawn over one another are one copper all along: joined where
+    # the shared stretch starts and where it ends
+    for i, others in over.items():
+        for j, span in others.items():
+            for d in span if j > i else ():
+                x = Point(tracks[i].shape.interpolate(d).coords[0])
+                e = tracks[j].shape.project(x)
+                g.edge(*(nodes[min(range(len(pts)),
+                                   key=lambda k: abs(pts[k] - at))]
+                         for (pts, nodes), at in ((stops[i], d),
+                                                  (stops[j], e))), INF)
     # end-to-end overlap on a layer: two round ends that only graze pass what
     # the width of the overlap carries. A foot is on its track's body, so an
     # end whose centre is in that copper is joined there in full.
@@ -594,7 +718,7 @@ def _kind(ref: str) -> str:
 def power_parts(bg: geom.BoardGeom, net: str) -> list[str]:
     """Power parts on a net, the likely source first: an inductor (a
     regulator's output), a transistor (a switch's output), a fuse, a
-    connector, a shunt (<= 0.1 ohm); then ICs with two or more pads on it
+    connector, battery or supply module, a shunt (<= 0.1 ohm); then ICs with two or more pads on it
     (a regulator's VIN, an amplifier's PVDD - its power pins, not a logic
     VDD's single pad)."""
     pads = bg.pads_of(net=net)
@@ -610,16 +734,14 @@ def power_parts(bg: geom.BoardGeom, net: str) -> list[str]:
         elif k in IC_KINDS:
             if sum(1 for p in pads if p.ref == ref) < 2:
                 continue
-        elif k not in SOURCE_KINDS:
+        elif k not in SOURCE_RANK:
             continue
         out.append(ref)
 
     def key(r):
         m = re.match(r"([A-Za-z]+)(\d*)", r)
-        k = _kind(r)
-        rank = SOURCE_KINDS.index(k) if k in SOURCE_KINDS else \
-            len(SOURCE_KINDS)
-        return (rank, int(m.group(2) or 0), r)
+        return (SOURCE_RANK.get(_kind(r), len(SOURCE_RANK)),
+                int(m.group(2) or 0), r)
     return sorted(out, key=key)
 
 
@@ -727,7 +849,7 @@ def derived_budgets(bg, cons: dict) -> list[dict]:
             others = [r for r in parts if r != ref and r not in twins]
             if _io(bg, past[0], far) == "out":
                 why = "fed"
-            elif others and all(_kind(r) in ("J", "USB", "CN", "P")
+            elif others and all(_kind(r) in CONNECTORS + SUPPLIES
                                 for r in others):
                 why = "sole way"
             else:
@@ -814,7 +936,7 @@ def vbus_entries(bg: geom.BoardGeom) -> list[tuple[str, str]]:
         if "VBUS" not in net.upper():
             continue
         js = sorted({p.ref for p in bg.pads_of(net=net) if _kind(p.ref) in
-                     ("J", "USB", "CN", "P")})
+                     CONNECTORS})
         if js:
             todo.append((net, js[0]))
             seen.add(net)
@@ -907,6 +1029,68 @@ def feeders(bg, net: str, derived: list[dict]) -> set[str]:
     return out
 
 
+def _named_sources(bg, net: str, entry: dict) -> set[str]:
+    """The parts a power entry's "source" names, all of them on the net."""
+    named = entry.get("source")
+    refs = {str(r) for r in ([named] if isinstance(named, str)
+                             else named or [])}
+    missing = sorted(refs - {p.ref for p in bg.pads_of(net=net)})
+    if missing:
+        raise checklib.CheckError(f"power entry {net!r}: source {missing} has "
+                                  "no pad on the net")
+    return refs
+
+
+def _supplied(bg, net: str) -> bool:
+    """Does something put current into `net`: a connector, battery, fuse or
+    inductor on it, or a regulator's, eFuse's or load switch's output? A
+    transistor or a shunt alone does not say so (a relay's coil end)."""
+    return any(_kind(r) in ("L", "F") + SUPPLIES + CONNECTORS
+               or _io(bg, r, net) == "out" for r in rail_parts(bg, net))
+
+
+def _cathode_on(bg, ref: str, net: str) -> bool:
+    """Is a diode's or bridge's cathode on `net`: a pin named K or +, or,
+    where a two-pad part's pins have no names, pad 1 (KiCad's cathode)."""
+    pads = [p for p in bg.pads_of(ref=ref) if p.net]
+    names = [check_current.pin_name(p) or "" for p in pads]
+    if any(names):
+        return any(p.net == net and re.fullmatch(r"K\d*|CATHODE|\+", n)
+                   for p, n in zip(pads, names))
+    return len({p.number for p in pads}) == 2 and any(
+        p.net == net and p.number in ("1", "K") for p in pads)
+
+
+def series_sources(bg, net: str) -> set[str]:
+    """Diodes whose cathode is on `net`, and beads, that bring it another
+    supplied net's current: an OR-ing or reverse-polarity diode, a boost's
+    rectifier, a bridge, an input bead. A flyback diode's anode is on a
+    switched coil end nothing here is known to supply."""
+    out = set()
+    for ref in {p.ref for p in bg.pads_of(net=net)}:
+        k = _kind(ref)
+        if not (k == "D" and _cathode_on(bg, ref, net)
+                or k == "FB" and _is_series(bg, ref)):
+            continue
+        far = {p.net for p in bg.pads_of(ref=ref)} - {None, net}
+        if any(not check_ratings.is_ground(n) and _supplied(bg, n)
+               for n in far):
+            out.add(ref)
+    return out
+
+
+def _any_route_does(bg, net: str, amps: float, dt: float, via_a, plating
+                    ) -> bool:
+    """Does every track and via of the net carry `amps` by itself? Then it
+    does not matter which part feeds the net."""
+    cu = bg.stackup.copper_thickness
+    return all(amps_for_width(t.width, cu.get(t.layer, check_current.OZ1_MM),
+                              dt) >= amps - 1e-6
+               for t in bg.tracks_of(net)) and \
+        all((via_a or via_amps(v.drill, plating, dt)) >= amps - 1e-6
+            for v in bg.vias_of(net))
+
+
 def budget_paths(bg, cons: dict, named: set, dt: float,
                  left: list | None = None,
                  groups: list | None = None) -> list[dict]:
@@ -915,8 +1099,9 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
     finds. A part whose own draw is known (drawn) is judged at that, not at
     the rail's whole budget. Nets in `named` have declared paths; ground is
     left to check_current, which knows where its return current crosses.
-    What is not judged is appended to `left` as {net, ref?, why}, and each
-    rail's loads together to `groups`, for shared_flow."""
+    What is not judged is appended to `left` as {net, ref?, why}, with
+    "no_source" (the budget and dT) where the rail's source is missing or a
+    guess, and each rail's loads together to `groups`, for shared_flow."""
     left = [] if left is None else left
     groups = [] if groups is None else groups
     out = []
@@ -942,6 +1127,10 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
         loads = {k: a for k, v in (e.get("loads") or {}).items()
                  if (a := _load(v)) is not None}
         full = float(e["current_a"])
+        if full < 0:
+            raise checklib.CheckError(
+                f"power entry {net!r}: current_a {full:g} is below 0, which "
+                "judges nothing; give a negative rail's current as its size")
         wide = set(power_parts(bg, net))
         here = {p.ref for p in bg.pads_of(net=net)}
         for ref in sorted(set(loads) - here):
@@ -949,19 +1138,32 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
                          "in the entry's loads but not on the net"})
         # a listed load is judged whatever kind of part it is
         listed = sorted(ref for ref in set(loads) & here if ref not in refs)
-        if not refs:
+        dt_c = float(e.get("dt_c", dt))
+        feed = _named_sources(bg, net, e) or feeders(bg, net, derived)
+        if not feed:
+            brought = series_sources(bg, net)
+            if not refs or _kind(refs[0]) in IC_KINDS:
+                feed = brought
+            elif brought:
+                left.append({"net": net, "ref": refs[0], "why": "taken as the "
+                             "rail's source, though " + ", ".join(sorted(
+                                 brought)) + " can feed it too: judged from "
+                             "the first only"})
+        if not refs and not feed:
             left.append({"net": net, "why": "no part here looks like the "
-                         "rail's source"})
+                         "rail's source", "no_source": [full, dt_c]})
             continue
-        feed = feeders(bg, net, derived)
+        # a guess is source_unknown's: "all the copper leaving U1" would name it
+        known_feed = bool(feed) or _kind(refs[0]) not in IC_KINDS
         if feed:
             # power_parts ranks by kind of part, so a load can stand first
             refs = [r for r in refs if r in feed] + sorted(
                 feed - set(refs)) + [r for r in refs if r not in feed]
             listed = [r for r in listed if r not in feed]
-        elif _kind(refs[0]) in IC_KINDS:
+        elif not known_feed:
             left.append({"net": net, "ref": refs[0], "why": "taken as the "
-                         "rail's source: no part here is known to feed it"})
+                         "rail's source: no part here is known to feed it",
+                         "no_source": [full, dt_c]})
         sources = feed or {refs[0]}
         together = {}
         for dst in refs[1:] + listed:
@@ -988,7 +1190,7 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
         # a part whose draw nothing says: only the rail's total is known
         rest = sorted(r for r in here - sources if _kind(r) not in PASSIVE
                       and (_kind(r) != "R" or _is_series(bg, r)))
-        if set(rest) <= set(together) or any(
+        if not known_feed or set(rest) <= set(together) or any(
                 p["net"] == net and p["current_a"] >= full for p in out):
             rest = []
         if len(together) > 1 or rest:
@@ -1178,6 +1380,20 @@ def run(argv=None):
                 SCRIPT, kind="path_capacity", amps=r["amps"],
                 current_a=need, neck_tracks=r["neck_tracks"],
                 neck_vias=r["neck_vias"]))
+    for row in left:
+        full, dt_c = row.pop("no_source", (0.0, a.dt))
+        if full and not _any_route_does(bg, row["net"], full, dt_c,
+                                        a.via_amps, a.plating_mm):
+            vios.append(checklib.violation(
+                SCRIPT, "error", None, None, row["net"],
+                [row["ref"]] if row.get("ref") else [],
+                f"{row['net']}: no part on it is known to feed it, so its "
+                f"copper was not judged at {full:.3g} A from where the "
+                "current comes in"
+                + (f" ({row['ref']} was taken, a guess)"
+                   if row.get("ref") else "")
+                + "; name the part in the power entry: \"source\": \"J1\"",
+                SCRIPT, kind="source_unknown", current_a=full))
     for group in groups:
         vios += judge_shared(bg, group, a.via_amps, a.plating_mm, graphs)
     return checklib.report(SCRIPT, a.pcb, vios, paths=facts, shared=groups,
