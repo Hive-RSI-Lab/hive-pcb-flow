@@ -4263,6 +4263,12 @@ def _wire_label_loops(path: Path, top: Path, before,
     caps = {n: min(cap, fan_cap) for n, ps in by_name.items()
             if fan_cap is not None and len(ps) >= LOOP_FAN}
     ws = _loop_words(path)
+    # a name printed on a wire goes first: its run takes that label away, and
+    # an earlier name's run can fill the only room it has (bldc-drive's
+    # MCU_HSE_XO walled in MCU_NRST, whose label then stayed on a wire)
+    struck = {w for w, _s in lint.text_wire([w for w in ws if w[4] in todo], [
+        _seg_box(a, b) for pts in sheet.wires for a, b in zip(pts, pts[1:])])}
+    todo.sort(key=lambda n: (n not in struck, n))
     barred: set = set()
     was = None
 
@@ -4885,6 +4891,42 @@ def _repack_wired(path: Path, top: Path, before, *, after_shortcut=False) -> str
             return paper
         path.write_text(text, encoding="utf-8")
     return None
+
+
+def _repack_and_settle(path: Path, top: Path, before) -> tuple[str | None, int]:
+    """A drawn sheet's repack, then its text settled. The repack is checked
+    against the sheet before any text is settled, so a tighter page that
+    leaves the names no room could pass and end worse than the sheet settled
+    where it stood (rf-plasma's ctrl, 9 name overlaps for 7). Then the names
+    are settled first and the repack tried on that, and if that is worse too
+    the sheet keeps its page. Returns the paper it moved to, if any, and how
+    many fields moved."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    def worse(than: dict) -> bool:
+        return any(v > than[k] for k, v in _measure(lint, path, _cli()).items()
+                   if isinstance(v, int))
+
+    old = path.read_text(encoding="utf-8")
+    paper = _repack_wired(path, top, before)
+    moved = _settle_wired_text(path, top, before)
+    if not paper:
+        return None, moved
+    packed = path.read_text(encoding="utf-8")
+    path.write_text(old, encoding="utf-8")
+    stay = _settle_wired_text(path, top, before)
+    settled, was = path.read_text(encoding="utf-8"), _measure(lint, path, _cli())
+    path.write_text(packed, encoding="utf-8")
+    if not worse(was):
+        return paper, moved
+    path.write_text(settled, encoding="utf-8")
+    paper = _repack_wired(path, top, before)
+    if paper:
+        more = _settle_wired_text(path, top, before)
+        if not worse(was):
+            return paper, stay + more
+        path.write_text(settled, encoding="utf-8")
+    return None, stay
 
 
 GAP_KEEP = 8          # cells of an empty column or row kept between groups
@@ -5933,6 +5975,247 @@ def _link_output_names(path: Path, refs: list) -> dict:
     return out
 
 
+TURN_ROOM = 40       # cells each way from the link's pin a turned branch may land
+TURN_TRIES = 6       # places tried for it, each a loop pass and two lint runs
+TURN_APART = 3       # cells between two places worth trying apart
+
+
+def _closed_branch(sheet: Sheet, items: list, name: str):
+    """The small branches that hang off the net labelled NAME and end in
+    ground: [(part, its pin on NAME, item numbers)], a two-pin part, one more
+    two-pin part, a ground symbol and what joins them. pd-trigger's R10 and
+    LED D3 on VIND."""
+    out = []
+    pts_at = defaultdict(set)      # cell -> items with a point there
+    for i, (head, _sp, pts, _ink, _s) in enumerate(items):
+        if head == "wire":
+            for a, b in zip(pts, pts[1:]):
+                for c in _run_cells(cell(a), cell(b)):
+                    pts_at[c].add(i)
+        elif head != "text":
+            for p in pts:
+                pts_at[cell(p)].add(i)
+    ends = [set(map(cell, it[2])) for it in items]
+    for k, (head, _sp, _pts, _ink, s) in enumerate(items):
+        if head != "symbol" or s.is_power or len(s.visible_pins()) != 2:
+            continue
+        fp = [p for n in sheet.nets if name in n.locals for o, p in n.pins if o is s]
+        if len(fp) != 1:
+            continue
+        far = next(p for p in s.visible_pins() if p is not fp[0])
+        got, todo = {k}, [cell(s.pin_page(far))]
+        seen = {cell(s.pin_page(fp[0]))}
+        while todo:
+            c = todo.pop()
+            if c in seen:
+                continue
+            seen.add(c)
+            for i in pts_at[c]:
+                # a wire passing over C without an end or a point there is a crossing
+                if c not in ends[i] and not any(c in ends[j] for j in pts_at[c] if j != i):
+                    continue
+                if i not in got:
+                    got.add(i)
+                    todo += ends[i]
+                    if items[i][0] == "wire":
+                        todo += [x for x, js in pts_at.items() if i in js
+                                 and any(x in ends[j] for j in js)]
+        syms = [items[i][4] for i in got if items[i][0] == "symbol"]
+        marks = [x for x in syms if x.is_power]
+        parts = [x for x in syms if not x.is_power]
+        if (len(parts) == 2 and all(len(x.visible_pins()) == 2 for x in parts)
+                and len(marks) == 1 and sheet.sym_net.get(id(marks[0])) is not None
+                and sheet.sym_net[id(marks[0])].ground
+                and all(items[i][0] in ("symbol", "wire", "junction", "label") for i in got)):
+            out.append((s, fp[0], got))
+    return out
+
+
+def _flip_form(sheet: Sheet, rs, item, s2: float, dy: float):
+    """One item's text with the page flipped left-right about S2 / 2 and moved
+    down DY, and the ink it then covers. An upright part and a ground mark
+    slide across as they are; a level part turns half round, so nothing is
+    ever drawn mirrored. None for a part drawn neither way."""
+    head, (a, b), pts, ink, s = item
+    form = sheet.text[a:b]
+    if head != "symbol":
+        form = _POINT.sub(lambda m: f"({m.group(1)} {fmt(s2 - float(m.group(2)))} "
+                                    f"{fmt(float(m.group(3)) + dy)}", form)
+        boxes = [(s2 - x1, y0 + dy, s2 - x0, y1 + dy) for x0, y0, x1, y1 in ink]
+        if head == "label":
+            ang = _AT.search(form)
+            turn = int(float(ang.group(3) or 0)) % 360 if ang else 0
+            form = _turn_label(form, (180 - turn) % 360) if turn in (0, 180) else form
+        return form, boxes
+    out = [s.pin_out(p) for p in s.visible_pins()]
+    # by its pins, not its origin: D3's lie a cell off the LED symbol's centre
+    if all(o[0] == 0 for o in out) and all(abs(p[0] - pts[0][0]) < 0.01 for p in pts):
+        dx = s2 - 2 * pts[0][0]
+        return (_shift_form(form, dx, dy),
+                [(x0 + dx, y0 + dy, x1 + dx, y1 + dy) for x0, y0, x1, y1 in ink])
+    if s.is_power or any(o[1] for o in out) or any(abs(p[1] - pts[0][1]) > 0.01 for p in pts):
+        return None
+    at = (s2 - s.at[0], 2 * pts[0][1] - s.at[1] + dy, (s.at[2] + 180) % 360)
+    form = _shift_form(form, at[0] - s.at[0], at[1] - s.at[1])
+    cut = form.find("(property")
+    form = _AT.sub(f"(at {fmt(at[0])} {fmt(at[1])} {fmt(at[2])})", form[:cut], count=1) + form[cut:]
+    boxes = [s.body_box(at)]
+    d = next((d for d in rs.symbols if d["ref"] == s.ref and d["unit"] == s.unit), None)
+    for field, p in (d["props"].items() if d else ()):
+        if p["hidden"] or p["at"] is None or not p["value"]:
+            continue
+        x0, y0, x1, y1 = sr.text_box(p["value"], p["at"], p["size"], p["thick"],
+                                     p["justify"], p["angle"]).bounds
+        if x1 - x0 < y1 - y0 and len(p["value"]) > 2 or abs(p["size"][0] - 1.27) > 0.01:
+            return None
+        mid = (s2 - (x0 + x1) / 2, (y0 + y1) / 2 + dy)
+        form = _rewrite_property(form, field, p["value"], mid, None, False, at[2])
+        boxes.append((s2 - x1, y0 + dy, s2 - x0, y1 + dy))
+    return form, boxes
+
+
+def _turn_fed_branch(path: Path, top: Path, before, fed: dict) -> list[str]:
+    """After the fed names' loops: a branch that hangs off a link's output and
+    ends in ground can wall its own label in, its fed pin facing away from the
+    link (pd-trigger's R10 and D3 lay between R14 and R8, so VIND had no way
+    past D3_A and D6_A). Turn it to face the link at a clear place near and
+    draw the loops again. Kept only when the name is left in fewer pieces, the
+    netlist holds and no schem_lint count rises. Returns the parts turned."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    done = []
+    for name in sorted(fed):
+        got = _sheet_items(path)
+        if got is None:
+            return done
+        sheet, items = got
+
+        def pieces(sh):
+            return sum(name in ns for ns in _wired_parts(sh)[1].values())
+
+        n0 = pieces(sheet)
+        if n0 < 2:
+            continue
+        was = None
+        rs = sr.Sheet(path)
+        page = _paper_size(sheet.root)
+        if page is None:
+            return done
+        pw, ph = page
+        for s, pin, branch in _closed_branch(sheet, items, name):
+            fp, way = cell(s.pin_page(pin)), s.pin_out(pin)[0]
+            if not way or fp in fed[name]:
+                continue
+            forms_, gone = _unhook(sheet, items, branch, name, fp)
+            if forms_ is None:
+                continue
+            taken = set()
+            for i, it in enumerate(items):
+                if i not in branch and i not in gone:
+                    for bx in it[3]:
+                        taken |= _cells_of(bx)
+            spots = []
+            for lx, ly in fed[name]:
+                for fx in range(lx - TURN_ROOM, lx + TURN_ROOM + 1):
+                    if (lx - fx) * -way < 0:      # it must face the link
+                        continue
+                    for fy in range(ly - TURN_ROOM, ly + TURN_ROOM + 1):
+                        spots.append((abs(fx - lx) + abs(fy - ly), fx, fy))
+            base = [_flip_form(sheet, rs, items[i], 0.0, 0.0) for i in sorted(branch)]
+            if any(f is None for f in base):
+                continue
+            ink = set().union(*(_cells_of(bx) for _f, bxs in base for bx in bxs))
+            tried: list = []
+            fit: list = []
+            for _c, fx, fy in sorted(spots):
+                if len(tried) >= TURN_TRIES:
+                    break
+                if any(max(abs(fx - x), abs(fy - y)) < TURN_APART for x, y in tried):
+                    continue
+                sx, sy = fx + fp[0], fy - fp[1]
+                if any((c[0] + sx, c[1] + sy) in taken for c in ink) \
+                        or any((fx - way * k, fy) in taken for k in range(3)):
+                    continue
+                x0, y0, x1, y1 = (min(c[0] for c in ink) + sx, min(c[1] for c in ink) + sy,
+                                  max(c[0] for c in ink) + sx, max(c[1] for c in ink) + sy)
+                if min(x0, y0) * G < lint.FRAME or x1 * G > pw - lint.FRAME \
+                        or y1 * G > ph - lint.FRAME \
+                        or (x1 * G > pw - lint.TITLE_W and y1 * G > ph - lint.TITLE_H):
+                    continue            # off the page, or on the title block
+                tried.append((fx, fy))
+                if was is None:
+                    was = lint.measure(path, _cli())
+                put = [_flip_form(sheet, rs, items[i], sx * G, sy * G)[0]
+                       for i in sorted(branch)]
+                put.append(forms_(pos((fx, fy)), 180 if way > 0 else 0))
+                text = sheet.text
+                for a, b in sorted((items[i][1] for i in branch | gone), reverse=True):
+                    text = _cut_span(text, a, b)
+                m = text.rfind("(sheet_instances")
+                at = m if m >= 0 else text.rstrip().rfind(")")
+                path.write_text(text[:at] + "\n\t".join(put) + "\n\t" + text[at:],
+                                encoding="utf-8")
+                if not diff_netlists(before, netlist(top)):
+                    _wire_label_loops(path, top, before, LOOP_RAIL, LOOP_RAIL, {name: fed[name]})
+                    n1 = pieces(Sheet(path))
+                    if n1 < n0:
+                        _settle_wired_text(path, top, before)
+                        _shorten_detours(path, top, before)
+                        now = lint.measure(path, _cli())
+                        if (all(v <= was[k] for k, v in now.items() if isinstance(v, int))
+                                and not diff_netlists(before, netlist(top))):
+                            wires = Sheet(path).wires
+                            fit.append((n1, sum(len(w) - 1 for w in wires),
+                                        sum(math.dist(a, b) for w in wires
+                                            for a, b in zip(w, w[1:])),
+                                        path.read_text(encoding="utf-8")))
+                path.write_text(sheet.text, encoding="utf-8")
+            if fit:
+                # the nearest place gave pd-trigger's R8 a run in four steps;
+                # of those that pass, the fewest pieces, then legs, then mm
+                path.write_text(min(fit)[-1], encoding="utf-8")
+                done.append(s.ref)
+                break
+    return done
+
+
+def _unhook(sheet: Sheet, items: list, branch: set, name: str, fp: tuple):
+    """What a branch leaves behind when its pin at cell FP goes: (a maker of
+    the label it takes along, given a point and an angle; the items to drop:
+    a wire that only led to that pin, and a joint nothing needs then).
+    (None, set()) when NAME has no local label to copy."""
+    proto = next((sheet.text[a:b] for h, (a, b), _p, _i, _s in items
+                  if h == "label" and re.match(r'\(label "%s"' % re.escape(name),
+                                               sheet.text[a:b])), None)
+    if proto is None:
+        return None, set()
+
+    def label(at, ang):
+        t = _AT.sub(f"(at {fmt(at[0])} {fmt(at[1])} 0)", proto, count=1)
+        return re.sub(r'\(uuid "?[^")\s]*"?\)',
+                      f'(uuid "{_uuid("fed", name, cell(at))}")', _turn_label(t, ang))
+
+    gone: set = set()
+    at_fp = [i for i, it in enumerate(items) if i not in branch
+             and any(cell(p) == fp for p in it[2])]
+    wires = [i for i in at_fp if items[i][0] == "wire"]
+    if not wires:
+        gone = {i for i in at_fp if items[i][0] == "label"}
+    elif len(at_fp) == 1 and len(items[wires[0]][2]) == 2:
+        gone = {wires[0]}
+        q = next(cell(p) for p in items[wires[0]][2] if cell(p) != fp)
+        left = [it for i, it in enumerate(items) if i not in gone and i not in branch
+                and it[0] in ("wire", "symbol")]
+        n = sum(cell(p) == q for it in left for p in (
+            (it[2][0], it[2][-1]) if it[0] == "wire" else it[2]))
+        thru = any(q in _run_cells(cell(a), cell(b))[1:-1] for it in left if it[0] == "wire"
+                   for a, b in zip(it[2], it[2][1:]))
+        if n + 2 * thru < 3:
+            gone |= {i for i, it in enumerate(items)
+                     if it[0] == "junction" and cell(it[2][0]) == q}
+    return label, gone
+
+
 def _pull_tails(path: Path, top: Path, before) -> list[str]:
     """On the site's copy of a redrawn sheet, a two-pin part tied by one
     pin to a far partner (see _pull_cands) moves beside that partner, with
@@ -6496,21 +6779,26 @@ _PAPER = {"A5": (210, 148), "A4": (297, 210), "A3": (420, 297), "A2": (594, 420)
           "USLegal": (355.6, 215.9), "USLedger": (431.8, 279.4)}
 
 
-def _paper_width(root) -> float | None:
-    """The page width in mm: a User size gives it, portrait swaps the sides."""
+def _paper_size(root) -> tuple[float, float] | None:
+    """The page in mm: a User size gives it, portrait swaps the sides."""
     pp = sr._kid(root, "paper")
     if pp is None or len(pp) < 2:
         return None
     rest = [str(v) for v in pp[2:]]
     if str(pp[1]) == "User":
         try:
-            return float(rest[0])
+            return float(rest[0]), float(rest[1])
         except (IndexError, ValueError):
             return None
     wh = _PAPER.get(str(pp[1]))
     if wh is None:
         return None
-    return wh[1] if "portrait" in rest else wh[0]
+    return (wh[1], wh[0]) if "portrait" in rest else wh
+
+
+def _paper_width(root) -> float | None:
+    size = _paper_size(root)
+    return size and size[0]
 
 
 def _seg_hits(box, a, b, pad: float = 0.1) -> bool:
@@ -6708,10 +6996,9 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                     loops = _wire_label_loops(path, top, before)
                     if loops:
                         report["sheets"][name]["loops_wired"] = loops
-                    paper = _repack_wired(path, top, before)
+                    paper, moved = _repack_and_settle(path, top, before)
                     if paper:
                         report["sheets"][name]["paper"] = paper
-                    moved = _settle_wired_text(path, top, before)
                     if moved:
                         report["sheets"][name]["text_moved"] = moved
                 continue
@@ -7156,6 +7443,10 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
             railed = _wire_label_loops(path, top, before, LOOP_RAIL, LOOP_RAIL, fed)
             if railed:
                 rep["loops_wired"] = rep.get("loops_wired", []) + railed
+            # a branch lying across the way walls a label in: turn it round
+            turned = _turn_fed_branch(path, top, before, fed)
+            if turned:
+                rep["branches_turned"] = turned
         jogged = _jog_gaps(path, top, before)
         if jogged:
             rep["gaps_jogged"] = jogged
@@ -7183,6 +7474,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         path.write_text(redrawn, encoding="utf-8")
         for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
                   "pin_text_hidden", "rails_wired", "tails_pulled", "marks_reseated",
+                  "branches_turned",
                   "gaps_jogged", "twins_dropped", "gaps_closed", "groups_lifted", "shortened"):
             rep.pop(k, None)
         rep["site_passes"] = f"undone: {type(exc).__name__}: {exc}"

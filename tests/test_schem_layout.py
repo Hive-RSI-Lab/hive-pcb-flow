@@ -1277,6 +1277,9 @@ def test_a_root_label_it_cannot_read_is_counted():
 
 def test_the_frame_check_reads_portrait_and_user_paper():
     import sexpdata
+    size = lambda s: sl._paper_size(sexpdata.loads(f"(kicad_sch {s})"))
+    assert size('(paper "A4")') == (297, 210) and size('(paper "A4" portrait)') == (210, 297)
+    assert size('(paper "User" 100 80)') == (100, 80) and size('(paper "User" 100)') is None
     w = lambda s: sl._paper_width(sexpdata.loads(f"(kicad_sch {s})"))
     assert w('(paper "A4")') == 297 and w('(paper "A4" portrait)') == 210
     assert w('(paper "User" 500 300)') == 500
@@ -1959,6 +1962,56 @@ def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypat
     key = "loops_wired" if step == "_wire_label_loops" else "paper"
     assert key not in rep, rep
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_name_printed_on_a_wire_is_drawn_before_the_others(tmp_path, monkeypatch):
+    """bldc-drive's MCU_HSE_XO, first by name, took the room MCU_NRST's run
+    needed, and MCU_NRST's label stayed on a wire: that name goes first."""
+    path = _wired_tia(tmp_path / "b")
+    before, seen, names = sl.netlist(path), [], ["MCU_HSE_XO", "MCU_NRST"]
+    monkeypatch.setattr(sl, "_wired_parts", lambda _s: (
+        {}, {i: {n} for i, n in enumerate(names * 2)}))
+    monkeypatch.setattr(sl, "_draw_loops", lambda _p, todo, *a: seen.append(list(todo)))
+    sl._wire_label_loops(path, path, before)
+    assert seen == [names]
+    wire = next(w for w in sl.Sheet(path).wires if len(w) == 2)
+    (x0, y0), (x1, y1) = wire
+    x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    monkeypatch.setattr(sl, "_loop_words", lambda _p: [(x - 1, y - 1, x + 1, y + 1, names[-1])])
+    sl._wire_label_loops(path, path, before)
+    assert seen[1] == names[::-1]
+
+
+@pytest.mark.parametrize("packed, repacked, want", [
+    (0, None, ("A3", 1, "old+packed+settled")),
+    (2, 0, ("A3", 2, "old+settled+packed+settled")),
+    (2, 2, (None, 1, "old+settled")),
+    (2, None, (None, 1, "old+settled"))])
+def test_a_repack_that_ends_worse_than_the_settled_sheet_is_dropped(
+        tmp_path, monkeypatch, packed, repacked, want):
+    """rf-plasma's ctrl went to a smaller page with 7 name overlaps, and had
+    9 once settled there: the repack is tried on the settled sheet, or the
+    sheet keeps its page."""
+    path = tmp_path / "s.kicad_sch"
+    path.write_text("old", encoding="utf-8")
+
+    def add(word, got):
+        path.write_text(path.read_text(encoding="utf-8") + "+" + word, encoding="utf-8")
+        return got
+
+    def repack(*_a):
+        after = "settled" in path.read_text(encoding="utf-8")
+        return None if after and repacked is None else add("packed", "A3")
+
+    over = {"old+settled": 1, "old+packed+settled": 1 + packed,
+            "old+settled+packed+settled": 1 + (repacked or 0)}
+    monkeypatch.setattr(sl, "_cli", lambda: "")
+    monkeypatch.setattr(sl, "_repack_wired", repack)
+    monkeypatch.setattr(sl, "_settle_wired_text", lambda *_a: add("settled", 1))
+    monkeypatch.setattr(sl, "_measure", lambda *_a: {
+        "text_text": over[path.read_text(encoding="utf-8")], "examples": {}})
+    assert (*sl._repack_and_settle(path, path, {}), path.read_text(encoding="utf-8")) == want
 
 
 def test_gap_shifts_close_only_bands_no_group_reaches_into():
@@ -2746,14 +2799,22 @@ def test_shortcut_relocates_tee_to_nearer_bend():
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path):
+def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     """Fix R: pd-trigger's R14 (0R, VBUS to VIND) hung at the end of a long
     VBUS spur, its VIND label far from the three resistors it feeds. The
     site copy leaves it no spur (seated beside them, or given its own VBUS
     symbol now a power name keeps clear of other wires), wires the VIND
-    labels within reach (fix S), keeps the netlist, raises no schem_lint
+    labels within reach (fix S), turns R10 and its LED round so that one
+    drawn wire feeds R13, R10 and R8, keeps the netlist, raises no schem_lint
     count and stays on A4."""
     import schem_lint as lint
+    turn, seen = sl._turn_fed_branch, []
+
+    def watch(path, top, before, fed):
+        seen.append((path.read_text(encoding="utf-8"), before, fed))
+        return turn(path, top, before, fed)
+
+    monkeypatch.setattr(sl, "_turn_fed_branch", watch)
     shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "b")
     path = tmp_path / "b" / "pd-trigger.kicad_sch"
     report, code = sl.run(path, out_dir=tmp_path / "view")
@@ -2770,3 +2831,26 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path):
     pin = next(r14.pin_page(p) for s, p in vbus.pins if s is r14)
     near = min(math.dist(pin[:2], m.at[:2]) for m in vbus.power)
     assert rep.get("supply_seated") == ["R14"] or near <= 5.08, (rep, near)
+    # one drawn piece carries VIND to every resistor it feeds
+    vind = next(n for n in sheet.nets if "VIND" in n.locals)
+    cells, _names = sl._wired_parts(sheet)
+    at = {s.ref: cells[sl.cell(s.pin_page(p))] for s, p in vind.pins}
+    assert {"R14", "R13", "R10", "R8"} <= set(at), at
+    assert len({at[r] for r in ("R14", "R13", "R10", "R8")}) == 1, (at, rep)
+    assert rep["branches_turned"] == ["R10"], rep
+
+    # a turn that would raise a lint count is put back
+    shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "c")
+    again = tmp_path / "c" / path.name
+    was, before, fed = seen[-1]
+    again.write_text(was, encoding="utf-8")
+    real, n = lint.measure, []
+
+    def worse(*a):
+        n.append(1)
+        got = real(*a)
+        return {**got, "wire_cross": got["wire_cross"] + len(n)}
+
+    monkeypatch.setattr(lint, "measure", worse)
+    assert turn(again, again, before, fed) == [] and len(n) > 1
+    assert again.read_text(encoding="utf-8") == was
