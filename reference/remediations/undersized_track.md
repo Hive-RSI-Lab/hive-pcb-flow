@@ -52,8 +52,9 @@ unless an `overrides` region covers its midpoint (check_current.py:5-7, :101-106
   (LEARNINGS 2026-07-28 line 798). Size from the segment's own required width.
 - Do not add an `overrides` region to silence an untraced segment; overrides feed ONLY the
   track-width test, never vias or pour necks (LEARNINGS 2026-07-29 line 1588).
-- Do not run route_cleanup after adding a parallel widening path: its LOOPS pass deletes
-  the longest segment of any track-only cycle (route_cleanup.py:15-19).
+- After adding a parallel widening path, run route_cleanup only with `--constraints`, and with
+  the net in its `power` list: otherwise its LOOPS pass deletes the longest segment of any
+  track-only cycle, which is the path you added.
 - Never raw-edit the .kicad_pcb; route_edit is the only routing writer (route_edit.py:3-5).
 
 ## Verify

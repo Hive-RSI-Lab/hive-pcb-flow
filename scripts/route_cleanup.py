@@ -28,6 +28,12 @@ emits route_edit ops:
      BRIDGE of the net's full copper graph (tracks+vias+pads+zones) is load-
      bearing by definition and is vetoed, never removed. After loop removal
      the dangling sweep re-runs once (a broken loop can orphan a stub).
+     Left whole: a loop on a net --constraints says carries real current (its
+     `power` and `power_paths` nets and every net check_power_path derives
+     from them), where the second track is there to share the current and the
+     test above sees connections, not amps; and a loop on a kept net (pass
+     3). Both are counted in `loops_kept`. Without --constraints no current
+     is known, so a widened rail loses its second track: pass it.
   3. SNAP (skip with --no-snap): every straight segment check_route_style
      calls off-angle (its own `off_angle` helper) is rerouted between the
      same endpoints on 0/90 and 45-degree legs. A segment is first cut at
@@ -80,7 +86,9 @@ emits route_edit ops:
      connecting diagonal - only when the diagonal's corridor (width/2 +
      0.2 mm) is clear of foreign copper and of pad copper of ANY net, and the
      corner is not at a pad center/via (0.05 mm) or near other attachments.
-     Segments the snap pass replaced are not chamfered.
+     Segments the snap pass replaced are not chamfered, nor is any net pass 3
+     leaves alone: a chamfer shortens a matched net and bends one side of a
+     pair.
 
 --snap-only runs pass 3 alone (no dangling/loop/corner edits). It is the
 routing stage's mandatory step after plane_repair; the full cleanup stays
@@ -1648,12 +1656,14 @@ def find_corners(segs, vias, pads, foreign_fn, tol=TOL,
 def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
                snap: bool = True, hygiene: bool = True,
                keep_nets=(), discover: bool = True,
-               dejog: bool = False) -> dict:
+               dejog: bool = False, power_nets=()) -> dict:
     """All four passes over one parse -> {ops, op_layers, facts...}.
     hygiene=False (--snap-only) skips dangling, loops and corners.
     discover=False leaves name-paired nets (X_P/X_N, A+/A-) to the snap
     too: constraints that declare diff_pairs, even as [], name them all.
     dejog=True has pass 3 merge every needless jog, not only snapped ones.
+    keep_nets keep their shape (no loop broken, no snap, no chamfer);
+    power_nets only keep their loops.
     Locked copper stays as it is: with no uuid it is an anchor only."""
     locked = {x.uuid for x in [*bg.tracks_of(), *bg.vias_of()]
               if x.locked and x.uuid}
@@ -1678,8 +1688,21 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     dead = set(gone_s) | set(gone_v)
     alive_s = [s for s in segs if s.uuid not in dead]
     alive_v = [v for v in vias if v.uuid not in dead]
-    loop_uuids, _loops = (find_loops(alive_s, alive_v) if hygiene
-                          else ([], 0))
+    skip = set(keep_nets)
+    if discover:
+        import check_diffpair  # noqa: PLC0415 - lazy
+        skip |= {n for pair in check_diffpair.discover_pairs(bg.nets)
+                 for n in pair}
+    whole = skip | set(power_nets)
+    loop_uuids, loops_kept = [], {}
+    if hygiene:
+        victims, _loops = find_loops(alive_s, alive_v)
+        net_of = {s.uuid: s.net for s in alive_s}
+        for u in victims:
+            if net_of[u] in whole:
+                loops_kept[net_of[u]] = loops_kept.get(net_of[u], 0) + 1
+            else:
+                loop_uuids.append(u)
     # T6/V13 guard: a victim that is a bridge of the net's FULL connectivity
     # graph is load-bearing - veto its removal (the loop stays, warning-level
     # outcome; the veto can only PREVENT copper loss).
@@ -1703,9 +1726,6 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     merged = joined = 0
     env = None
     if snap:
-        import check_diffpair  # noqa: PLC0415 - lazy
-        found = check_diffpair.discover_pairs(bg.nets) if discover else []
-        skip = {n for pair in found for n in pair} | set(keep_nets)
         env = snap_env(bg)
         snap_ops, snaps, left, merged, joined = find_snaps(
             alive_s, alive_v, pads, arcs, env, frozenset(skip),
@@ -1730,8 +1750,9 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
                        tuple(o["start"]), tuple(o["end"]))
                    for o in snap_ops if o["op"] == "add_track"]
         corner_ops, corners = find_corners(
-            [s for s in alive_s if s.uuid not in snapped], alive_v, pads,
-            foreign, attach=planned)
+            [s for s in alive_s
+             if s.uuid not in snapped and s.net not in skip],
+            alive_v, pads, foreign, attach=planned)
     ops = ([{"op": "remove", "uuid": u} for u in gone_s]
            + [{"op": "remove", "uuid": u} for u in gone_v]
            + [{"op": "remove", "uuid": u} for u in loop_uuids]
@@ -1751,6 +1772,7 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
         "dangling_segments": len(gone_s), "dangling_vias": len(gone_v),
         "dangling_removed": len(gone_s) + len(gone_v),
         "loops_broken": len(loop_uuids), "loop_bridge_vetoed": len(loop_vetoed),
+        "loops_kept": dict(sorted(loops_kept.items())),
         "off_angle_snapped": len(snaps), "snaps": snaps,
         "off_angle_left": left, "jogs_merged": merged,
         "splits_joined": joined,
@@ -1802,6 +1824,20 @@ def constraint_keep_nets(cons: dict, board_nets=None) -> set[str]:
     return out
 
 
+def constraint_power_nets(bg: geom.BoardGeom, cons: dict) -> set[str]:
+    """Nets whose copper is sized for a current: every `power` and
+    `power_paths` entry, and every net check_power_path derives from them
+    (past a fuse or a shunt, a USB PD input). Parallel tracks there share the
+    load, so the loop pass must not break them."""
+    import check_power_path  # noqa: PLC0415 - lazy
+    out = {e["net"] for key in ("power", "power_paths")
+           for e in cons.get(key) or []
+           if isinstance(e, dict) and e.get("net")}
+    # the temperature rise sizes copper; it does not change which nets count
+    return out | {p["net"] for p in
+                  check_power_path.planned_paths(bg, cons, [], 10.0)}
+
+
 def _drc_facts(report: dict) -> dict:
     counts = report["counts"]
     return {
@@ -1832,12 +1868,13 @@ def run(argv: list[str] | None = None):
                          "snap made")
     ap.add_argument("--keep-net", action="append", default=[],
                     metavar="NET",
-                    help="leave this net's off-angle segments (an RF or "
-                         "length-matched net); repeatable")
+                    help="leave this net's shape: no snap, loop break or "
+                         "chamfer (an RF or length-matched net); repeatable")
     ap.add_argument("--constraints", default=None,
                     help="constraints.json: also leave its diff_pairs, "
                          "length_match, rf and impedance-controlled "
-                         "high_speed nets")
+                         "high_speed nets, and the parallel tracks of its "
+                         "power nets")
     ap.add_argument("--out-report", default=None)
     args = ap.parse_args(argv)
     if args.snap_only and args.no_snap:
@@ -1854,6 +1891,7 @@ def run(argv: list[str] | None = None):
     # (S11 review finding; plane_repair has the same guard).
     bg.assert_fresh()
     keep = set(args.keep_net)
+    power: set[str] = set()
     discover = True
     if args.constraints:
         cons = checklib.load_json(args.constraints, "constraints")
@@ -1861,6 +1899,7 @@ def run(argv: list[str] | None = None):
             raise CheckError(f"constraints {args.constraints} is not an "
                              "object")
         keep |= constraint_keep_nets(cons, bg.nets)
+        power = constraint_power_nets(bg, cons)
         # a declared diff_pairs list is the whole set: speaker A_SPK_L+/-
         # are not a pair just because their names end in +/-
         discover = not isinstance(cons.get("diff_pairs"), list)
@@ -1868,10 +1907,12 @@ def run(argv: list[str] | None = None):
     plan = build_plan(bg, segs, vias, smooth=not args.no_smooth,
                       snap=not args.no_snap, hygiene=not args.snap_only,
                       dejog=args.dejog,
-                      keep_nets=sorted(keep), discover=discover)
+                      keep_nets=sorted(keep), discover=discover,
+                      power_nets=sorted(power))
     facts = {k: plan[k] for k in (
         "dangling_removed", "dangling_segments", "dangling_vias",
-        "loops_broken", "loop_bridge_vetoed", "orphaned_after_loops",
+        "loops_broken", "loop_bridge_vetoed", "loops_kept",
+        "orphaned_after_loops",
         "off_angle_snapped", "snaps", "off_angle_left", "jogs_merged",
         "splits_joined",
         "corners_smoothed", "corners")}
