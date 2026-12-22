@@ -192,6 +192,11 @@ report_gen reads each stage's report from the name the recipes give it
 verify_all's own `reports/checks/summary.json`, `verify-summary.json`,
 `fab-export.json`, `bom-cpl.json` and `dfm-gate.json`.
 
+It also holds the documents to the layout: a pin table in `requirements.md`
+or a connector's pole list that disagrees with the pads is a violation
+(exit 1), and a part number that `parts.json` does not have at that refdes is
+a warning. `doc_check` in its payload lists each one with its file and line.
+
 ## Checkpoints are reports, except two looks at the board
 
 pcb-flow's checks are tools you run, not a stage machine: `set-phase` warns
