@@ -1498,6 +1498,38 @@ def test_a_bank_that_would_run_past_the_wrap_starts_a_new_row(tmp_path, n, rows)
     assert max(xs) - min(xs) < 120.0
 
 
+def test_a_bank_of_parts_with_backward_pin_angles_keeps_its_rails_apart(tmp_path):
+    """mains-psu C3: the vendor symbol has both pin angles half a turn out, so
+    the bank stood it upside down and drew the rail and the ground along one
+    row. It is drawn as the same bank with right angles is, and one backward
+    pin alone changes nothing."""
+    good = _two_banks(tmp_path, 2)
+    src = good.read_text(encoding="utf-8")
+    at = src.index('(symbol "Device:C"')
+    end = src.index('(symbol "', src.index('(symbol "C_1_1"', at) + 5)
+    cut = src[at:end]
+    up, down = "(at 0 3.81 270)", "(at 0 -3.81 90)"
+    assert cut.count(up) == cut.count(down) == 1
+    one = cut.replace(up, "(at 0 3.81 90)")
+    both = one.replace(down, "(at 0 -3.81 270)")
+
+    def drawn(name, lib):
+        path = tmp_path / name
+        path.write_text(src[:at] + lib + src[end:], encoding="utf-8")
+        sheet = sl.Sheet(path)
+        assert {s.inward for s in sheet.syms if s.ref.startswith("C")} == {lib is both}
+        assert not any(s.inward for s in sheet.syms if not s.ref.startswith("C"))
+        if lib is one:
+            return None
+        text, _report, _ = sl.redraw(sheet)     # its self-check refuses a short
+        out = tmp_path / ("out-" + name)
+        out.write_text(text, encoding="utf-8")
+        return {s.ref: s.at for s in sl.Sheet(out).syms if not s.is_power}
+
+    drawn("one.kicad_sch", one)
+    assert drawn("both.kicad_sch", both) == drawn("right.kicad_sch", cut)
+
+
 @pytest.mark.parametrize("width", [25.4, 50.8, 76.2])
 def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     """esp32c3-node's root: fitted first, the drawing went on an A5 with

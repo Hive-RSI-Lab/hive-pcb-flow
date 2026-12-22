@@ -280,6 +280,24 @@ class Sym:
         self.is_power = self.lib_id.startswith("power:") or self.ref.startswith(("#PWR", "#FLG"))
         self.is_flag = self.is_power and "PWR_FLAG" in self.lib_id
         self.numbers_shown, self.names_outside = True, False
+        self.inward = self._pins_face_in()
+
+    def _pins_face_in(self) -> bool:
+        """Whether both pins of a two-pin part say their wire leaves toward
+        the other pin. Some vendor symbols have both angles half a turn out, so
+        a bank stood the part upside down and drew its rail and its ground
+        along one row (mains-psu's C3). Where the pins sit is right."""
+        pins = self.visible_pins()
+        if len(pins) != 2:
+            return False
+        a, b = pins
+        dx, dy = b.lx - a.lx, b.ly - a.ly
+
+        def toward(p, sx, sy):   # a wire leaves against the pin's angle
+            r = math.radians(p.ang)
+            return -(math.cos(r) * sx + math.sin(r) * sy) > 0.01
+
+        return toward(a, dx, dy) and toward(b, -dx, -dy)
 
     def key(self):
         return (self.ref, self.unit)
@@ -298,7 +316,8 @@ class Sym:
         at = at or self.new_at or self.at
         tip = sr.to_page(pin.lx, pin.ly, at, self.mirror)
         inner = sr.to_page(pin.lx + math.cos(a), pin.ly + math.sin(a), at, self.mirror)
-        return (round(tip[0] - inner[0]), round(tip[1] - inner[1]))
+        k = -1 if self.inward else 1
+        return (k * round(tip[0] - inner[0]), k * round(tip[1] - inner[1]))
 
     def body_box(self, at=None, notes: bool = True):
         """(x0, y0, x1, y1) of the graphics and pins at this placement. With
