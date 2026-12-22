@@ -1843,10 +1843,10 @@ modes:
   catch: stub length cap
   coverage:
     script: check_si
-    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew
+    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew, si_stub_long
     level: L2
   target_level: L2
-  gap: stub length on multi-drop nets not judged yet; driver impedance assumed 20 ohm
+  gap: driver impedance assumed 20 ohm; a branch's own load capacitance is not added to its delay
   hit_on:
   - core
   sources:
@@ -1899,11 +1899,12 @@ modes:
   shows: hum, whine
   catch: route inputs away, differential
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_si
+    rule: classd_aggressor
+    level: L2
+  target_level: L2
+  gap: same-layer copper only, and the matched-line figure is a floor for an unterminated
+    input; coupling between layers, through the package and off the output inductor is not judged
   hit_on:
   - stereo-class-d-amp
   sources:

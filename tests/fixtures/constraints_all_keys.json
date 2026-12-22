@@ -316,7 +316,8 @@
     "ignore": ["/TEST*"],
     "victims": ["/ADC_IN"],
     "groups": [{"name": "bus", "nets": ["/D*"], "ui_ns": 10}],
-    "xtalk_sim_top": 3
+    "xtalk_sim_top": 3,
+    "classd_input_v": 1.4
   },
   "ddr": {
     "controller": "U1", "dram": "U3",
