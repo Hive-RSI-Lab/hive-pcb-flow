@@ -1045,6 +1045,10 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
     for pd in pads:
         for layer in pd.layers:
             anchors.setdefault((pd.net, layer), []).append(pd.poly)
+    for net, layer, aline, _aw in arcs:      # a joint an arc shares is taken
+        for e in (aline.coords[0], aline.coords[-1]):
+            anchors.setdefault((net, layer), []).append(
+                Point(e[0], e[1]).buffer(1e-3))
 
     def jogs_made(s: Seg, path) -> int:
         """Needless jogs the legs of `path` form with the tracks at its ends."""
@@ -1163,8 +1167,8 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
                 best = None
                 for ids, old, new in _jog_routes(cur, mid, legs, board,
                                                  anch, every):
-                    if not _tees_kept(cur, ids, new, net, layer, vias,
-                                      pads, arcs):
+                    if not _joins_kept(cur, ids, old, new, net, layer, vias,
+                                       pads, arcs):
                         continue
                     w = cur[mid][2]
                     pseudo = Seg("", net, layer, w, old[0], old[-1])
@@ -1275,15 +1279,31 @@ def _meet(o, p, j, q):
     return x
 
 
-def _tees_kept(cur, ids, path, net, layer, vias, pads, arcs) -> bool:
-    """Whether every joint on the tracks `ids` away from their ends is still
-    on the centreline of `path`."""
-    now = [Seg(str(k), net, layer, t[2], t[0], t[1]) for k, t in cur.items()]
-    names = {str(k) for k in ids}
-    line = LineString(path)
-    return all(line.distance(Point(p)) <= 1e-3
-               for sg in now if sg.uuid in names
-               for p in _tee_joints(sg, now, vias, pads, arcs))
+def _joins_kept(cur, ids, old, new, net, layer, vias, pads, arcs) -> bool:
+    """Whether all own-net copper joined to the tracks `ids` (along the
+    points `old`) is still joined once they run along `new`. KiCad joins two
+    items when an anchor of one (track and arc ends, via and pad centres)
+    lies in the other's copper, so both ways count: an anchor on the old
+    copper may end up no further off the new centreline, and a joint of the
+    old tracks that lies on another track may not go away."""
+    half = cur[ids[0]][2] / 2.0
+    others = [(LineString([t[0], t[1]]), t[2] / 2.0)
+              for k, t in cur.items() if k not in ids]
+    others += [(aline, aw / 2.0) for n, ly, aline, aw in arcs
+               if n == net and ly == layer]
+    marks = [e for line, _h in others
+             for e in (line.coords[0], line.coords[-1])]
+    marks += [v.at for v in vias if v.net == net and layer in v.layers]
+    marks += [pd.center for pd in pads if pd.net == net and layer in pd.layers]
+    was, now = LineString(old), LineString(new)
+    for e in marks:
+        d = was.distance(Point(e))
+        if d <= half + TOL and now.distance(Point(e)) > max(1e-3, d):
+            return False
+    ends = [Point(old[0]), Point(old[-1])]
+    return not any(line.distance(Point(j)) <= h
+                   and all(line.distance(e) > h for e in ends)
+                   for j in old[1:-1] for line, h in others)
 
 
 def _snap_legs(ops):

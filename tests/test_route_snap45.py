@@ -649,6 +649,30 @@ def test_dejog_keeps_a_branch_joined():
         assert min(ln.distance(Point(at)) for ln in lines) < 1e-6
 
 
+def _step():
+    """A 0.2 mm sidestep, more than half the 0.25 mm track."""
+    segs = [S("s1", (0, 0), (5, 0)), S("s2", (5, 0), (5.2, 0.2)),
+            S("s3", (5.2, 0.2), (12, 0.2))]
+    return segs, [PD((0, 0), half=0.3), PD((12, 0.2), half=0.3)]
+
+
+def test_merge_never_strands_a_rounded_branch():
+    """An arc that starts at the jog's joint keeps the joint."""
+    segs, pads = _step()
+    assert _dejog(segs, pads)[3] == 1
+    arc = ("N", "F.Cu", LineString([(5, 0), (5.7, -0.3), (6, -1)]), 0.25)
+    assert rcl.find_snaps(segs, [], pads, [arc], _env(), dejog=True)[3] == 0
+
+
+def test_merge_keeps_a_joint_that_lands_on_another_track():
+    """The jog's joint lies on the middle of a track with no end there: a
+    straight run across it would only cross, not join."""
+    segs, pads = _step()
+    across = S("t", (5, -3), (5, 3))
+    pads = [*pads, PD((5, -3), half=0.3), PD((5, 3), half=0.3)]
+    assert _dejog([*segs, across], pads)[3] == 0
+
+
 def test_dejog_slide_stops_at_foreign_copper_and_pads():
     """No slide into a neighbour's clearance, and none off a pad the run
     starts on."""
