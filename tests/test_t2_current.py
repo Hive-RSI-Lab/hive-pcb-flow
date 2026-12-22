@@ -2404,6 +2404,34 @@ def test_a_capacitor_branch_is_held_to_the_barrel_at_its_ripple(
     assert bool(declared) is (4.0 > via_amps)
 
 
+def test_tracks_behind_a_capacitors_vias_are_judged_at_its_ripple(
+        tmp_path_factory):
+    """Three vias at 1.2 A meet the 3 A budget but not C2's 4 A of ripple, so
+    a thin track behind them is judged at the ripple, with the ceiling as
+    without it. The one tested ends beside C2's pad: a second track that
+    reaches the pad is let off by the DC grid, on another path."""
+    val = '"Reference" "C2" (at 0 0 0))'
+    body = _part("J1", 2, 5) + _seg(2, 5, 10, 5, "PWR", 3.0, "F.Cu")
+    for x in (8.4, 9.2, 10):
+        body += _drilled(x, 5, 0.3)
+    body += (_seg(8.4, 5, 10, 5, "PWR", 3.0, "B.Cu")
+             + _seg(10, 5, 18, 5, "PWR", 0.15, "B.Cu")
+             + _seg(10, 5.6, 18, 5.6, "PWR", 0.15, "B.Cu")
+             + _part("C2", 18, 5, "B.Cu"))
+    bg = _board(tmp_path_factory, "barrelripple", body.replace(
+        val, val + '\n    (property "Value" "22uF 25V X5R" (at 0 0 0))'))
+    entry = {"net": "PWR", "current_a": 3.0, "via_amps": 1.2, "source": "J1"}
+
+    def asked(cons, *plating):
+        vs, _ = check_current.check_net(bg, entry, cons, *plating)
+        return {tuple(v["pos"]): v["required_mm"]
+                for v in _kinds(vs, "undersized_track") if v["layer"] == "B.Cu"}
+    at = (14.0, 5.6)
+    held = asked(_ripple_cons(8.0), check_current.PLATING_MM)
+    assert held[at] == asked(_ripple_cons(8.0))[at]
+    assert held[at] > asked(_ripple_cons(2.0), check_current.PLATING_MM)[at]
+
+
 @pytest.mark.parametrize("key,value,cited", [
     ("loads", {"U2": "x"}, "loads.U2 must be"), ("loads", {"U2": None}, "loads.U2 must be"),
     ("loads", {"U2": -1}, "loads.U2 must be"),
