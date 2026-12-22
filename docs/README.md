@@ -192,23 +192,26 @@ report_gen reads each stage's report from the name the recipes give it
 verify_all's own `reports/checks/summary.json`, `verify-summary.json`,
 `fab-export.json`, `bom-cpl.json` and `dfm-gate.json`.
 
-## Checkpoints are reports, not stops
+## Checkpoints are reports, except two looks at the board
 
 pcb-flow's checks are tools you run, not a stage machine: `set-phase` warns
-instead of refusing, the fix-loop and cross-stage budgets count past zero
+instead of refusing (except into routing before H3 is answered, below), the fix-loop and cross-stage budgets count past zero
 (`over: true`), `board_init` notes a fixed outline instead of refusing it, and
 release (`attest.py`) needs the gates passed, not the person's sign-off. Going
 past a default is your judgment; record why with `pcb-flow state decision`.
 
-H1 (architecture), H2 (schematic), H3 and H4 (verified board) are reports you
-write and keep going. Bring the person only what is theirs: waiving an
-error-severity finding on a board that will be built, a cost or feature trade
-the brief didn't settle, and the order itself (H5, money). That goes as a short
+H1 (architecture) and H2 (schematic) are reports you write and keep going. H3
+(parts placed, before routing) and H4 (routed, before an order) wait: the person
+gets pictures from `pcb-flow picture_stop`, and routing or the order starts when
+they have answered (docs/playbook.md, "Picture stops"). Beyond those, bring the
+person only what is theirs: waiving an error-severity finding on a board that
+will be built, a cost or feature trade the brief didn't settle, and the order
+itself (H5, money). That goes as a short
 packet to the project's lead: the files to read on your branch, a digest of 10
 lines or fewer, and the exact question with your recommended answer; the lead
-puts it to the person. Don't use a warden request for it, and don't wait on
-it: carry on with your recommendation, say so in the packet, and rework if the
-answer is no. Record answers with `pcb-flow state human` (a rejected H4 blocks
+puts it to the person. Don't use a warden request for it, and, H3 and H4
+apart, don't wait on it: carry on with your recommendation, say so in the
+packet, and rework if the answer is no. Record answers with `pcb-flow state human` (a rejected H4 blocks
 release until reworked).
 
 ## Know what the board doesn't know

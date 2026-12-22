@@ -52,6 +52,8 @@
 #   netlist_exists     the exported netlist must exist
 #   gates_fresh:<g>    gate <g> must be pass AND hash-fresh AND unmarked (T7)
 #   no_open_issues     no open/fixing issues in state.json
+#   picture_ok:<n>     the person's answer to stop <n> (3 placement, 4
+#                      routing) stands for the board as it is
 #
 # Adding a verb: add it here + reference/recipes/<verb>.md. The tests enforce
 # that every script/flag/agent/gate/edit_class named here exists.
@@ -510,7 +512,7 @@ verbs:
     human_hold: 3
     args:
       qty: {kind: int, required: false, question: "How many boards?"}
-    preconditions: [workspace, board_exists, gates_fresh:dfm, no_open_issues]
+    preconditions: [workspace, board_exists, gates_fresh:dfm, no_open_issues, "picture_ok:4"]
     match:
       any: ['\border\b', '\bbuy\b', '\bpurchase\b', '\bquote\b', '\bcheckout\b',
             '\bsend .* to (jlc|the fab)\b', '\bget .* made\b', '\bplace the order\b']

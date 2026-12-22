@@ -78,6 +78,7 @@ def test_set_phase_digest_discipline(tmp_path):
     assert [w["kind"] for w in warns] == ["gate_coverage"]
     (ws / "log" / "P6-digest.md").write_text(
         "\n".join(f"line {i}" for i in range(20)), encoding="utf-8")
+    st.record_human("3", "skipped", "test: nobody to ask")
     warns = st.set_phase("P7", require_gates=False)
     assert [w["kind"] for w in warns] == ["gate_coverage", "digest_discipline"]
     assert "20 lines" in warns[1]["msg"]
@@ -86,6 +87,7 @@ def test_set_phase_digest_discipline(tmp_path):
 
 def test_state_phase_validation(tmp_path):
     st = make_state(tmp_path)
+    st.record_human("3", "skipped", "test: nobody to ask")
     st.set_phase("P7", require_gates=False)
     assert st.data["phase"] == "P7"
     with pytest.raises(CheckError):
@@ -181,15 +183,15 @@ def test_state_resume_summary_progression(tmp_path):
     for g in ("erc", "sim_due"):          # no kicad/sims: sim_due is owed
         st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
+    st.record_human("3", "skipped", "test: nobody to ask")
     st.set_phase("P7", require_gates=False)        # place not run yet (U16)
     s = st.resume_summary()
     assert s["gates_passed"] == ["erc", "sim_due"]
     assert s["next_gate"] == {"phase": "P6", "gate": "place"}
-    # phase P7 is past the P2/P4/P6 checkpoints and none is recorded
-    assert s["pending_human"] == ["1", "2", "3"]
+    # phase P7 is past the P2/P4/P6 checkpoints; only stop 3 is answered
+    assert s["pending_human"] == ["1", "2"]
     st.record_human("1", "approved")
     st.record_human("2", "approved")
-    st.record_human("3", "skipped")  # optional checkpoint, explicitly skipped
     assert state_mod.State.load(st.path).path  # file still parses
     st.save()
     assert st.resume_summary()["pending_human"] == []

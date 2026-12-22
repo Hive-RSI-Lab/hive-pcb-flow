@@ -861,6 +861,9 @@ class BoardGeom:
         # "graphics" (its drawings on every layer: {"layer", "shape"})}
         self.net_ties: list[dict] = []
         self.footprints: dict[str, dict] = {}  # ref -> {"lib", "value", "props"}
+        # every footprint as placed, shared refs included: {"ref", "lib",
+        # "at", "angle", "side" ("front" | "back")}
+        self.placements: list[dict] = []
         # refs two or more footprints share (unannotated REF** copies):
         # their pads are pooled under one ref, so a per-part check skips them
         self.dup_refs: set[str] = set()
@@ -1030,6 +1033,11 @@ class BoardGeom:
                                     "at": (fx, fy), "angle": fangle,
                                     "attrs": tuple(str(_tok(x)) for x in _strs(attr))
                                     if attr is not None else ()}
+            fp_layer = _kid(fp, "layer")
+            on_back = bool(fp_layer and "B.Cu" in _strs(fp_layer))
+            self.placements.append({"ref": ref, "lib": lib, "at": (fx, fy),
+                                    "angle": fangle,
+                                    "side": "back" if on_back else "front"})
             first_pad = len(self._pads)
             fp_th = dict(_thermal_of(fp), clearance=_num_of(fp, "clearance"))
             for pad in _kids(fp, "pad"):

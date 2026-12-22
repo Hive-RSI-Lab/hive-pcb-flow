@@ -1,11 +1,10 @@
 # full-run - brief to order-ready package
 
-The whole pipeline is one recipe. Its steps are the phases; its gates are the
-gate table in docs/playbook.md; the fix loop, the checkpoint format and the spawn
-template are shared with every other verb and stay there. Every gate step is
-ONE form - `gate.py --gate <g> <input> --workspace <ws> --out reports/gate-<g>.json` - run on
-every attempt, pass and fail: `--workspace` RECORDS the result. `set-phase` past
-a gate with no recorded result warns; H1-H4 are reports - write, carry on.
+The whole pipeline is one recipe. Its steps are the phases; its gates are the gate table in docs/playbook.md; the fix loop, the
+checkpoint format and the spawn template are shared with every other verb and stay there. Every gate step is ONE form - `gate.py
+--gate <g> <input> --workspace <ws> --out reports/gate-<g>.json` - run on every attempt, pass and fail: `--workspace` RECORDS the
+result. `set-phase` past a gate with no recorded result warns; H1 and H2 are reports - write, carry on. H3 and H4 wait for the
+person's look (playbook, "Picture stops").
 
 Phase digest: after each phase write 5-10 lines to `log/P<n>-digest.md` and `state.py set-phase`.
 Spawn only what the design's domains need (an RF board gets an RF researcher and RF review emphasis;
@@ -68,23 +67,21 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
 - **P5 Board Setup**: inline (`board_init` then `rules_gen`, per `agents/board-setup.md`); spawn
   `board-setup` only for impedance or library-repair boards. Parity 0, setup 0; sidecars beside
   the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
-- **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit iterations). Gate
-  `place` (approved residuals: `reports/place-waivers.json`). At a geometry-OUTPUT binding placement
-  targets the canonical layout, not the outline: after the gate, `board_edit --outline fit --margin M`
-  (+ `planes_gen` if it grew) earns the size. **H3** (report, optional): top/bottom render.
-  Silk/refdes collisions are scripted fixes (`silk_place`, `move_text`); agents verify with a full
-  kicad-cli DRC - never trust one checker.
-- **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the
-  verified 2L/4L orders). Gate `drc_routed`. A `placement_adjust_request` takes the SANCTIONED
-  backward edge: snapshot, re-spawn `placement` scoped to the request's refs/region, re-run P7
-  (`freerouting_retries` guards the loop). Dead end: `state.py cross-spawn`.
-- **P8 Verification**: run the `verify` gate (all 8 checks), then `verify-reviewer` (fresh
-  context) with the summary (`reports/checks/summary.json`) + renders. Triage: script-check
-  errors -> fix loop; reviewer errors -> fix loop or a waiver; warnings ->
-  `reports/verify-waivers.json` (re-gate with it). After ANY copper/placement fix re-run
-  `drc_routed` BEFORE `verify`. Then the first-spin review, scaled to the board
-  (reference/first-spin.md; `first_spin.py`). **H4** (report; a rejection vetoes release):
-  summary + renders + waivers + what first_spin.py still lists open.
+- **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit iterations). Gate `place` (approved residuals:
+  `reports/place-waivers.json`). At a geometry-OUTPUT binding placement targets the canonical layout, not the outline: after the
+  gate, `board_edit --outline fit --margin M` (+ `planes_gen` if it grew) earns the size. **H3** (waits):
+  `picture_stop.py --checkpoint 3`, send it, record the answer (`state.py human --shown <set>`); `set-phase P7` refuses without one. Silk/refdes collisions are scripted fixes
+  (`silk_place`, `move_text`); agents verify with a full kicad-cli DRC - never trust one checker.
+- **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the verified 2L/4L orders). Gate
+  `drc_routed`. A `placement_adjust_request` takes the SANCTIONED backward edge: snapshot, re-spawn `placement` scoped to the
+  request's refs/region, re-run P7 (`freerouting_retries` guards the loop). Dead end: `state.py cross-spawn`. When the gate
+  passes, send **H4**'s pictures (`picture_stop.py --checkpoint 4`) and start P8 while they look.
+- **P8 Verification**: run the `verify` gate (all 8 checks), then `verify-reviewer` (fresh context) with the summary
+  (`reports/checks/summary.json`) + renders. Triage: script-check errors -> fix loop; reviewer errors -> fix loop or a waiver;
+  warnings -> `reports/verify-waivers.json` (re-gate with it). After ANY copper/placement fix re-run `drc_routed` BEFORE `verify`.
+  Then the first-spin review, scaled to the board (reference/first-spin.md; `first_spin.py`). **H4** (the order waits for it; a
+  rejection vetoes release; new pictures if P8 fixes moved copper or parts): summary + renders + waivers + what first_spin.py
+  still lists open.
 - **P9 DFM**: the `dfm-check` recipe, inline (`dfm` agent only for narrative).
 - **P10 Ordering**: the `order` recipe, including H5 and the creation latch. Ask for a connector only when `set-phase` lists it (`connectors_needed`).
 

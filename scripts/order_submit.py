@@ -116,6 +116,11 @@ uncheckable, the manifest carries `upkeep_problems`, status
 `not_order_ready` (exit 1), and the API legs refuse before any network call.
 Boards created before the cutoff never had the step and reorder unchanged.
 
+Picture stop: a governed workspace of any age also needs the person's answer
+to stop 4, the routed board (lib/stoplib.py, scripts/picture_stop.py). Without
+one, or with the layout changed since, the manifest carries `picture_problems`
+and the package is `not_order_ready` the same way.
+
 CLI:
   order_submit.py --pcb board.kicad_pcb --fab-dir fab/ [--quote quote.json]
                   [--qty 5] [--api] [--api-create --api-quote-file q.json
@@ -211,12 +216,14 @@ _GENERATED_STEP_PREFIXES = (
     "CASTELLATED MISMATCH:",
     "BOARD NOT READ:",
     "UPKEEP ",
+    "LAYOUT NOT SEEN:",
 )
 
 # What run() found wrong with the package, by manifest key. Each one makes it
 # not_order_ready; order_readiness and the API legs read this one list.
 _PROBLEM_KEYS = ("material_problems", "castellation_problems",
-                 "via_fill_problems", "board_problems", "upkeep_problems")
+                 "via_fill_problems", "board_problems", "upkeep_problems",
+                 "picture_problems")
 
 # The run-closing upkeep step (reference/upkeep.md, #1675): a governed board
 # whose state.json was created on or after this date orders only with a
@@ -1433,6 +1440,26 @@ def upkeep_problems(fab_dir: Path) -> list[str]:
             f"`scripts/upkeep.py check --workspace {ws}` passes"]
 
 
+def picture_problems(fab_dir: Path, pcb: Path | None = None) -> list[str]:
+    """Why the person's look at the routed board (stop 4) keeps this package
+    from ordering. Unreadable is a reason, and so is ordering from a `pcb`
+    whose content isn't the workspace board they were shown."""
+    ws = Path(fab_dir).resolve().parent
+    try:
+        import stoplib
+        st = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+        stop = stoplib.standing(ws, st, "4")
+        seen = stoplib.board_path(ws, st)
+        if pcb and Path(pcb).is_file() \
+                and Path(pcb).read_bytes() != seen.read_bytes():
+            return [f"LAYOUT NOT SEEN: --pcb {pcb} is not the board the person "
+                    f"was shown ({seen})"]
+    except Exception as exc:  # noqa: BLE001 - fail closed on a money path
+        return [f"LAYOUT NOT SEEN: could not check ({type(exc).__name__}: "
+                f"{exc})"]
+    return [] if stop["ok"] else [f"LAYOUT NOT SEEN: {stop['why']}"]
+
+
 def release_governance(fab_dir: Path) -> dict:
     """Codex C1: order-shaped code consumes ONLY the release attestation.
 
@@ -1676,8 +1703,9 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             "quote's laminate or castellation against the board - pass the "
             "real --pcb")
     upkeep_probs = upkeep_problems(fab_dir) if release["governed"] else []
+    picture_probs = picture_problems(fab_dir, pcb) if release["governed"] else []
     if material_problems or via_problems or castellation_problems \
-            or board_problems or upkeep_probs:
+            or board_problems or upkeep_probs or picture_probs:
         status = "not_order_ready"
 
     manifest = {
@@ -1780,6 +1808,10 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
     if upkeep_probs:
         manifest["upkeep_problems"] = upkeep_probs
         for msg in reversed(upkeep_probs):
+            manifest["human_steps"].insert(0, msg)
+    if picture_probs:
+        manifest["picture_problems"] = picture_probs
+        for msg in reversed(picture_probs):
             manifest["human_steps"].insert(0, msg)
     if material_problems:
         manifest["material_problems"] = material_problems
