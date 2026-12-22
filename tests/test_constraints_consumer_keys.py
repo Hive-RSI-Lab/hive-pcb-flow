@@ -98,6 +98,8 @@ DYNAMIC = {
     ("scripts/check_isolation.py", "isolation.parts.*"):
         "over(key, ...) with each rating key; check_isolation checks the "
         "values itself",
+    ("scripts/check_kelvin.py", "power[].sense_pads"):
+        "a pad map keyed by REF.PAD, the pad at the sense end",
     ("scripts/check_return_path.py", "high_speed[].reference"):
         "a reference map keyed by copper layer",
     ("scripts/check_return_path.py", "si.nets.*.reference"):
