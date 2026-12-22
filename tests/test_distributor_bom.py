@@ -214,6 +214,62 @@ def test_one_provider_keyed_and_transport_failure_never_raise(
     assert not any("digikey" in c[1] for c in calls)
 
 
+def test_a_line_no_distributor_stocks_at_the_build_qty_is_warned(
+        tmp_path, parts_dir, no_keys, monkeypatch):
+    """#1603: Mouser alone is keyed and holds 2 of each; at 4 boards the
+    resistor (12) and the LED (4) cannot be bought there, so both are named
+    with refs, value and quantity; the blank-MPN U9 and the customer's
+    screws (16 > 2, but not placed) are never judged."""
+    monkeypatch.setenv("HWDE_MOUSER_API_KEY", "k")
+    rep = db.write(BOM_FULL, tmp_path, "WS", parts_dir=parts_dir, boards=4,
+                   transport=_fake_transport([]))
+    got = {s["mpn"]: s for s in rep["no_stock"]}
+    assert set(got) == {"0603WAF1000T5E", "KT-0603R"}
+    r = got["0603WAF1000T5E"]
+    assert (r["refs"], r["value"], r["qty"]) == (["R1", "R2", "R5"], "100R", 12)
+    assert r["stock"] == {"mouser": 2}
+    (w,) = [w for w in rep["warnings"] if w.startswith("no in-stock")]
+    assert "no in-stock Mouser offer" in w
+    assert "0603WAF1000T5E (R1,R2,R5, 100R, 12 needed)" in w
+    cost = json.loads((tmp_path / "WS_BOM_cost.json").read_text())
+    assert cost["no_stock"] == rep["no_stock"]
+
+    # one board: 3 resistors > 2 still short, 1 LED <= 2 is in stock
+    rep = db.write(BOM_FULL, tmp_path, "WS", parts_dir=parts_dir,
+                   transport=_fake_transport([]))
+    assert [s["mpn"] for s in rep["no_stock"]] == ["0603WAF1000T5E"]
+
+
+def test_one_distributor_in_stock_is_enough_and_no_lookup_judges_nothing(
+        tmp_path, parts_dir, no_keys, monkeypatch):
+    """Digi-Key holds 5000 where Mouser holds 2 and errors on the LED: every
+    line is buyable somewhere. Without a lookup nothing is called short."""
+    for k, v in (("HWDE_DIGIKEY_CLIENT_ID", "cid"),
+                 ("HWDE_DIGIKEY_CLIENT_SECRET", "sec"),
+                 ("HWDE_MOUSER_API_KEY", "k")):
+        monkeypatch.setenv(k, v)
+    rep = db.write(BOM_FULL, tmp_path, "WS", parts_dir=parts_dir, boards=4,
+                   transport=_fake_transport([], mouser_errors=True))
+    assert rep["no_stock"] == []
+    assert not any(w.startswith("no in-stock") for w in rep["warnings"])
+    rep = db.write(BOM_FULL, tmp_path, "WS", parts_dir=parts_dir, boards=4,
+                   lookup_prices=False)
+    assert rep["no_stock"] == []
+
+
+def test_no_stock_counts_a_miss_as_no_offer_and_unstated_stock_as_one():
+    lines = [{"mpn": m, "refs": [r], "comment": "", "qty": 10}
+             for m, r in (("A", "U1"), ("B", "U2"), ("C", "U3"))]
+    priced = {"digikey": {1: {"stock": None, "buy_qty": 10}},   # A: no match
+              "mouser": {2: {"stock": 9, "buy_qty": 10}},       # C: short
+              "other": None}                                    # not looked up
+    got = db.no_stock(lines, priced)
+    assert [(s["mpn"], s["stock"]) for s in got] == [
+        ("A", {"digikey": None, "mouser": None}),
+        ("C", {"digikey": None, "mouser": 9})]
+    assert db.no_stock(lines, {"digikey": None, "mouser": None}) == []
+
+
 # ------------------------------------------------------------- via bom_cpl
 POS = """Ref,Val,Package,PosX,PosY,Rot,Side
 R1,100R,R_0603,1,1,0,top

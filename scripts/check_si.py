@@ -13,6 +13,10 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     resonator's sine with no line rules but an analog victim to every
     aggressor. A class carries the fastest edge the interface's drivers
     make (t_rise_ns) - the edge, not the clock rate, sets every limit below.
+    A USB half is known with a port or role in its name (USB_UP_DP, #1652),
+    and with a side after the polarity (USB_DP_C) when its other half is on
+    the board. Two nets named like a fast pair's halves that no class fits
+    are listed in not_judged, so a pair is never skipped in silence.
  2. ELECTRICAL LENGTH. The net's line length is its longest pad-to-pad path
     on netconn's graph (branches don't add to it). Each part of the net is
     solved by lib/impedance.py's field solver for Z0 and eps_eff on the
@@ -166,6 +170,9 @@ NAME_RULES = [
     (r"(^|_)(LRCK|LRCLK|WS|SDATA|SDIN|SDOUT)$", "i2s"),
     (r"(^|_)(MOSI|MISO|SDO|SDI|COPI|CIPO)$", "spi"),
     (r"^USB\d?_?(D[PM]|DP|DN|D_?P|D_?N|D\+|D-)$", "usb_fs"),
+    # a port or role in the name: USB_UP_DP, USB_DN_DM, USBC_DP, CTRL_USB_DN
+    # (a SuperSpeed USB3_TX_D_P isn't full speed)
+    (r"^(?!.*(TX|RX|SS))(.*_)?USB[A-Z0-9]*(_[A-Z0-9]+)*_D(_?[PMN]|[+-]|PLUS|MINUS)$", "usb_fs"),
     (r"^(ETH|PHY|MDI)\d?_?(TX|RX|TD|RD)[PN+-]$", "eth_mdi"),
     # 1000BASE-T's four bidirectional pairs A-D (#510): MDI1_A_P, BI_DA+,
     # TRD0_P, TXRX1P_A (Microchip switches), MDI0+ (Realtek), and the line
@@ -176,6 +183,15 @@ NAME_RULES = [
     (r"^TXRX\d?_?[PM]_[A-D]$", "eth_mdi"),
     (r"^L\d_[A-D]_[PN]$", "eth_mdi"),
 ]
+
+# USB names that mean a pair only when the other half is on the board too:
+# USB_DP_C / USB_DM_C (a side after the polarity), USB_UDP / USB_UDN,
+# USB_UP_P / USB_UP_N. Alone, USB_DN_EN or USB_UP_N is a slow signal.
+PAIR_NAME_RE = re.compile(r"^(?!.*(TX|RX|SS))(.*_)?USB[A-Z0-9]*(_[A-Z0-9]+)*?_("
+                          r"[UD]?D(_?[PMN]|[+-])(_[A-Z0-9]+)*|"
+                          r"(UP|DN|DS|HOST|DEV|OTG|HUB)\d?_[PMN])$")
+# a differential half by name that no class covers: noted, not judged
+HALF_RE = re.compile(r"(^|_)(D|TX|RX|SS_?TX|SS_?RX|CLK|CK|LANE)\d?_?([PMN]|[+-])$")
 
 POWER_RE = re.compile(r"^(GND|AGND|DGND|PGND|EARTH|VSS|VCC|VDD|VBUS|VIN|VBAT|"
                       r"PVDD|AVDD|DVDD)|^([+-]?\d+V\d*[A-Z]?|\+.*)$", re.I)
@@ -194,6 +210,21 @@ def classify(net: str) -> str | None:
         if re.search(rx, name):
             return cls
     return None
+
+
+def halves(net: str) -> list[str]:
+    """The names the other half of a pair could have: the polarity after a D
+    (USB_DP_C -> USB_DM_C, USB_DN_C), or last in the name, swapped."""
+    other = {"P": ("M", "N"), "M": ("P",), "N": ("P",), "+": ("-",), "-": ("+",),
+             "PLUS": ("MINUS",), "MINUS": ("PLUS",)}
+    out = []
+    for rx in (r"^(.*(?:^|[/_])[UD]?D_?)(PLUS|MINUS|[PMN+-])((?:_[A-Z0-9]+)*)$",
+               r"^(.+)([PMN+-])()$"):
+        m = re.match(rx, net, re.I)
+        if m:
+            out += [m[1] + (y.lower() if m[2].islower() else y) + m[3]
+                    for y in other[m[2].upper()]]
+    return out
 
 
 def is_power(net: str, power_nets: set) -> bool:
@@ -485,6 +516,9 @@ def resolve(bg, cons, power_nets=frozenset()) -> dict:
         if net not in given and is_power(net, power_nets):
             continue
         cls = spec.get("class") or classify(net)
+        if cls is None and PAIR_NAME_RE.search(leaf(net)) \
+                and any(h in bg.nets for h in halves(net)):
+            cls = "usb_fs"
         if not spec.get("class") and (cls in ("osc_clock", "clock") or cls is None):
             osc, xtal = oscillator_parts(bg, net, power_nets)
             if xtal and not osc:
@@ -527,7 +561,26 @@ def pair_of(net, specs) -> str | None:
         cand = name[: m.start()] + y + m.group(2)
         if cand in specs:
             return cand
-    return None
+    return next((h for h in halves(net) if h in specs), None)
+
+
+def unclassed_pairs(bg, cons, specs) -> list[str]:
+    """Nets named like two halves of a fast pair that neither a class nor the
+    constraints cover: nothing here judges them, and the report says so."""
+    said = set((cons.get("si") or {}).get("ignore") or [])
+    said |= {e.get("net") for e in cons.get("high_speed") or [] if isinstance(e, dict)}
+    for e in cons.get("diff_pairs") or []:
+        if isinstance(e, dict):
+            said |= {e.get("p"), e.get("n")}
+    out = []
+    for net in sorted(n for n in bg.nets if n and n not in specs and n not in said):
+        mate = next((h for h in halves(net) if h in bg.nets), None)
+        if mate and net < mate and mate not in said and mate not in specs \
+                and HALF_RE.search(leaf(net)):
+            out.append(f"{net} and {mate}: named like a differential pair but no class "
+                       "fits, so not judged; give both a class in si.nets, or list "
+                       "them in si.ignore")
+    return out
 
 
 def run(argv=None):
@@ -560,7 +613,7 @@ def run(argv=None):
     nets_out: list[dict] = []
     done_pairs: set = set()
     estimates: list[dict] = []
-    not_judged: list[str] = []
+    not_judged: list[str] = unclassed_pairs(bg, cons, specs)
     for net, spec in specs.items():
         if not bg.tracks_of(net):
             not_judged.append(f"{net} ({spec['class']}): not routed")

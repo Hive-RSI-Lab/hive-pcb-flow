@@ -192,23 +192,31 @@ report_gen reads each stage's report from the name the recipes give it
 verify_all's own `reports/checks/summary.json`, `verify-summary.json`,
 `fab-export.json`, `bom-cpl.json` and `dfm-gate.json`.
 
-## Checkpoints are reports, not stops
+It also holds the documents to the layout: a pin table in `requirements.md`
+or a connector's pole list that disagrees with the pads is a violation
+(exit 1), and a part number that `parts.json` does not have at that refdes is
+a warning. `doc_check` in its payload lists each one with its file and line.
+
+## Checkpoints are reports, except two looks at the board
 
 pcb-flow's checks are tools you run, not a stage machine: `set-phase` warns
-instead of refusing, the fix-loop and cross-stage budgets count past zero
+instead of refusing (except into routing before H3 is answered, below), the fix-loop and cross-stage budgets count past zero
 (`over: true`), `board_init` notes a fixed outline instead of refusing it, and
 release (`attest.py`) needs the gates passed, not the person's sign-off. Going
 past a default is your judgment; record why with `pcb-flow state decision`.
 
-H1 (architecture), H2 (schematic), H3 and H4 (verified board) are reports you
-write and keep going. Bring the person only what is theirs: waiving an
-error-severity finding on a board that will be built, a cost or feature trade
-the brief didn't settle, and the order itself (H5, money). That goes as a short
+H1 (architecture) and H2 (schematic) are reports you write and keep going. H3
+(parts placed, before routing) and H4 (routed, before an order) wait: the person
+gets pictures from `pcb-flow picture_stop`, and routing or the order starts when
+they have answered (docs/playbook.md, "Picture stops"). Beyond those, bring the
+person only what is theirs: waiving an error-severity finding on a board that
+will be built, a cost or feature trade the brief didn't settle, and the order
+itself (H5, money). That goes as a short
 packet to the project's lead: the files to read on your branch, a digest of 10
 lines or fewer, and the exact question with your recommended answer; the lead
-puts it to the person. Don't use a warden request for it, and don't wait on
-it: carry on with your recommendation, say so in the packet, and rework if the
-answer is no. Record answers with `pcb-flow state human` (a rejected H4 blocks
+puts it to the person. Don't use a warden request for it, and, H3 and H4
+apart, don't wait on it: carry on with your recommendation, say so in the
+packet, and rework if the answer is no. Record answers with `pcb-flow state human` (a rejected H4 blocks
 release until reworked).
 
 ## Know what the board doesn't know
@@ -436,7 +444,8 @@ MCLK on GPIO0 with no known reset state.
 interface rather than by declaration: oscillator and MCU clocks, RMII, I2S,
 SPI, USB, Ethernet MDI and crystal nets, by name and by what drives them (an
 oscillator part on the net or behind its series resistor makes a 1 ns edge,
-an MCU pin 2 ns). For each it solves the board's own stackup (the field
+an MCU pin 2 ns). Two nets named like a fast pair that no class fits
+(`J1_DP` / `J1_DN`) are named in `not_judged`. For each it solves the board's own stackup (the field
 solver in `lib/impedance.py`) for Z0 and delay, and holds the net's longest
 pad-to-pad path against its critical length, t_rise / 6 (Johnson). Past it
 the net is a transmission line, and:
@@ -554,6 +563,21 @@ target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
 
+## Amplifier input capacitors and the DC-detect fault
+
+`check_amp_input` (#1612) finds a class-D amplifier with a row in
+`reference/amp_inputs.yaml` on the board's netlist, reads its gain from the
+divider on the gain pin, and works out how long each input's coupling
+capacitor takes to settle: C x Zi x ln(bias / input threshold), with the
+capacitor and the input impedance at the top of their tolerance. Pull the
+audio plug and one input of a pair ramps for that long while the other sits
+still, which the part reads as DC on the speaker. Longer than the part's
+DC-detect window is a warning with the largest capacitor that fits. The
+supply is the lower of constraints.json `voltages` and the rail's name; a
+supply or gain it can't read is taken at the slowest case, and the finding
+says so. Planted fault: 2.2 uF +/-20 % on a TPA3118 at 20 dB and 12 V, up to
+465 ms against 420 ms.
+
 ## Op-amp outputs into a cable or a big capacitor
 
 `check_cap_load` follows every op-amp output on the board's netlist through
@@ -623,7 +647,10 @@ coordinates, on a 0.1 mm lattice, and fails when two parts share material
 (`body_clash`), pin tails against the far side's parts included, or a body stands
 in a mounting hole's screw column (`body_over_hole`). It warns on a body past its
 own courtyard, tall bodies under 0.3 mm apart, a non-connector overhanging the
-edge, and a connector with no readable model. Parts with no model are listed in
+edge, and a connector with no readable model. State the room an enclosure, a
+shim or a heatsink leaves in constraints `mechanical.height_limits` (per side,
+or per rect) and a body or pin tail past it fails (`body_over_height`); with no
+limits declared, no height is judged. Parts with no model are listed in
 `not_judged`: a board with few models is hardly judged, so read that list. The
 visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 
@@ -823,6 +850,35 @@ A T-part with no row, a primary with no switch found, or a winding
 rectified by a FET goes in not_judged. Add a part's row from its drawing,
 with the revision. Planted fault `xfmr-forward`: a 750314727 added to
 usbbuck4 wired as mains-psu had it.
+
+## A copper keep-out nobody drew
+
+`placement.keepouts` only steers placement; the router and DRC know of an
+area once `keepout_gen` draws it, and it draws only entries with
+`"copper": true`. lumina-carrier wrote "no copper on any layer" at its
+ESP32 antenna in words, so no rule area was drawn and tracks, vias and pours
+went in unnoticed. `check_keepout` (verify suite, #1608) takes every entry
+with `"copper": true`, and every entry that says antenna or no copper and has
+no `copper` key, cuts it to the board, and warns `keepout_uncovered` when
+rule areas leave part of it open on a layer or a track, via or pour lies
+inside. `"copper": false` says an area is about parts only. Pads are not
+counted. `check_antenna` judges the module's own datasheet area; this one
+judges what the board declared. Planted fault `keepout-words-only`.
+
+## Custom DRC rules that can't fire
+
+A clean DRC proves only the rules that can fire. A `.kicad_dru` rule whose
+condition matches nothing on the board (`A.Reference == 'U1'` on a track,
+which has no reference), or that a later rule overrides, passes exactly like
+a rule the board meets. `check_dru_probe` (verify suite, #2003) runs
+`kc.run_drc_probe` on a scratch copy: every rule's min is raised past the
+board and each DRC hit is credited to the rule it names. A gap rule still
+without a hit gets one more run at +25 mm, since two nets that sit 2 mm apart
+never reach a +1 mm probe. A rule with no hit then is a `rule_cannot_fire`
+warning. Fix its condition, reorder it, or delete it. A rules
+file DRC would ignore (unit errors) is a `rules_file_ignored` error. With no
+rules file, or no kicad-cli, there is nothing to judge. Planted fault
+`dru-rule-dead`.
 
 ## Finishing a dense board's routing
 

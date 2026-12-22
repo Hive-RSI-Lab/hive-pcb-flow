@@ -165,7 +165,11 @@ def test_audit_regen_passes():
         "--constraints", str(GOLDEN / "blinky2" / "constraints.json"),
         "--decoupling", str(REGEN_META)])
     assert payload["status"] == "pass"
-    assert payload["violations"] == []
+    # its one 10 uF on +3V3 is the regulator's output capacitor; the STM32F103
+    # wants 4.7 uF of its own at VDD_3 (reference/pin_requirements.yaml)
+    assert [(v["kind"], v["severity"], v["net"])
+            for v in payload["violations"]] == [
+        ("pin_part_missing", "warning", "+3V3")]
     assert payload["decoupling_associations"] == 6
     power = {p["net"]: p for p in payload["power"]}
     assert power["+3V3"]["power_in"] == 5 and power["+3V3"]["power_out"] == 1
@@ -197,9 +201,10 @@ def test_audit_reference_nets_checked(tmp_path):
                if v["kind"] == "missing_net"]
     assert [v["net"] for v in missing] == ["/NOPE"]
     assert missing[0]["severity"] == "error"
-    # undeclared +3V3/+5V power rails correctly warn with these constraints
+    # undeclared +3V3/+5V power rails correctly warn with these constraints,
+    # and the STM32F103 has no 4.7 uF of its own at VDD_3
     assert {v["kind"] for v in payload["violations"]} == {
-        "missing_net", "power_undeclared"}
+        "missing_net", "power_undeclared", "pin_part_missing"}
 
 
 def test_audit_warnings_do_not_fail(tmp_path):

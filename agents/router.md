@@ -21,7 +21,9 @@ rules as routing constraints; cite the record id when you apply one.
 ## Steps
 0. Keep-outs, then zones: `scripts/keepout_gen.py --pcb <board>` draws a
    copper rule area (no tracks, vias or pours) for every
-   `placement.keepouts` entry with `"copper": true` (an antenna), and
+   `placement.keepouts` entry with `"copper": true` (an antenna; an entry
+   that says so only in words is not drawn, and `check_keepout` flags it in
+   the verify suite), and
    with `--edge-band W` (or `placement.edge_band_mm`) a band W mm wide
    along the board edge where no track or via goes; then
    `scripts/planes_gen.py --pcb <board>` (defaults: 2L B.Cu
@@ -86,6 +88,16 @@ rules as routing constraints; cite the record id when you apply one.
    `route_quality` reports `channel_symmetry` (1.0 = exact stamp).
 2. `scripts/stitch_vias.py --pcb <board>` (chain position per class above;
    `--fence-net` for RF fences at the constraint's pitch).
+2a. Power width, BEFORE route_auto on both chains:
+   `scripts/gate.py --gate power_route kicad/<board>.kicad_pcb` (refill
+   first: it refuses an unfilled zone). It judges the power copper just laid
+   the way P8 will. Each finding's `next_step` says what to do: `re-route` =
+   the room is there, widen, pour or stitch that net and gate again;
+   `placement-adjust` = the parts leave no room for the width, so stop and
+   return a `placement_adjust_request` with the net, its parts and the
+   `corridors` entries from `nets` (#1874). `left_for_later` names the
+   paths route_auto or stitch_vias still has to close; after the chain, run
+   the gate again and that list should be empty.
 3. `scripts/route_auto.py --pcb <board>` - refill -> DSN export (with the
    board's hole rules: vias kept min_hole_to_hole apart, NPTH holes kept
    out by their hole/edge clearance, a keepout band along every board edge
@@ -163,7 +175,10 @@ rules as routing constraints; cite the record id when you apply one.
    --no-maze-finish` skips the finish passes.
 4. `scripts/plane_repair.py --pcb <board>` - detects electrically-split
    pours and repairs (bridge/jumper ladder). Mutates in place; on exit 1
-   restore the pre-step snapshot (orchestrator has one) and report.
+   with a `plane_split*` error restore the pre-step snapshot (orchestrator
+   has one) and report. Exit 1 with only `dead_copper_island` warnings:
+   keep the board, set those zones' island removal to always and refill,
+   or stitch the island, then rerun.
 4a. Legal is not good: `scripts/route_quality.py --pcb <board>` scores
    every routed net against its shortest 45-degree route (length, excess
    vias, excess bends; a length_match group or pair against its longest

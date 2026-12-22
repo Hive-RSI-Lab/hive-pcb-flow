@@ -406,3 +406,143 @@ def test_an_active_high_reset_with_only_a_cap_is_a_note():
 def test_a_normally_closed_jumper_ties_the_pin():
     assert _en_via("Jumper_NC_Small") == []
     assert _en_via("Jumper_NO_Small") == [("pin_undriven", "warning")]
+
+
+SLIDE = {"value": "POWER", "footprint": "lib:SW-TH_SS-12D07-X-X",
+         "libsource": ("lib", "SS-12D07-6")}
+
+
+def _switched_en(sw_ref, throw_net, pull_net, sw=SLIDE, en="EN",
+                 extra=None, en_pad="2", throw_pad="1"):
+    # EN on a switch's common, pulled to `pull_net` by R1; the switch's
+    # throw goes to `throw_net`
+    nets = {"+3V3": [_m("U2", "1", "VIN", "power_in"), _m("C1", "1")],
+            "GND": [_m("U2", "2", "GND", "power_in"), _m("C1", "2")],
+            "/EN": [_m("U2", "3", en, "input"), _m("R1", "1"),
+                    _m(sw_ref, en_pad)],
+            "/VOUT": [_m("U2", "4", "VOUT", "power_out"), _m("C2", "1")]}
+    nets["GND"].append(_m("C2", "2"))
+    nets.setdefault(pull_net, []).append(_m("R1", "2"))
+    nets.setdefault(throw_net, []).append(_m(sw_ref, throw_pad))
+    for net, ms in (extra or {}).items():
+        nets.setdefault(net, []).extend(ms)
+    refs = {m["ref"] for ms in nets.values() for m in ms}
+    comps = {r: {"value": "x"} for r in refs}
+    comps[sw_ref] = dict(sw)
+    fs, _ = pc.findings({"components": comps, "nets": nets}, RAILS,
+                        lambda n: n.upper() == "GND")
+    fs = [f for f in fs if f["kind"].startswith("pin_")]
+    return [(f["kind"], f["severity"]) for f in fs], fs
+
+
+def test_a_slide_switch_to_the_rail_over_a_pulldown_is_a_switched_enable():
+    # the usual power switch: off pulled low, on tied to the rail
+    sev, fs = _switched_en("SW1", "+3V3", "GND")
+    assert sev == [("pin_level", "warning")]
+    assert "SW1" in fs[0]["msg"] and "runs only while" in fs[0]["msg"]
+    assert fs[0]["refs"] == ["U2", "SW1"]
+
+
+def test_a_slide_switch_to_ground_over_a_pullup_on_an_active_low_pin():
+    sev, _ = _switched_en("SW1", "GND", "+3V3", en="~{EN}")
+    assert sev == [("pin_level", "warning")]
+
+
+def test_a_switch_to_ground_over_a_pulldown_is_still_an_error():
+    # closed or open, EN sits low: the part never runs
+    sev, _ = _switched_en("SW1", "GND", "GND")
+    assert sev == [("pin_level", "error")]
+
+
+def test_a_push_button_to_the_rail_is_still_an_error():
+    # the part would run only while the button is held
+    tact = {"value": "KEY 1", "libsource": ("lib", "TS-1187A-B-A-B"),
+            "footprint": "lib:SW-SMD_4P-L5.1-W5.1"}
+    assert _switched_en("BTN1", "+3V3", "GND", sw=SLIDE)[0] == [
+        ("pin_level", "error")]
+    assert _switched_en("SW1", "+3V3", "GND", sw=tact)[0] == [
+        ("pin_level", "error")]
+
+
+def test_a_switch_the_names_leave_unclear_is_still_an_error():
+    assert _switched_en("SW1", "+3V3", "GND", sw={"value": "x"})[0] == [
+        ("pin_level", "error")]
+
+
+def test_a_switch_to_the_parts_own_output_is_still_an_error():
+    sev, _ = _switched_en("SW1", "/VOUT", "GND")
+    assert sev == [("pin_level", "error")]
+
+
+def test_a_switch_to_a_net_that_is_only_pulled_up_is_still_an_error():
+    sev, _ = _switched_en("SW1", "/PU", "GND",
+                          extra={"/PU": [_m("R2", "1")],
+                                 "+3V3": [_m("R2", "2")]})
+    assert sev == [("pin_level", "error")]
+
+
+def test_a_slide_switch_with_a_grounded_mounting_pad_is_a_switched_enable():
+    sev, _ = _switched_en("SW1", "+3V3", "GND",
+                          extra={"GND": [_m("SW1", "EH")],
+                                 "unconnected-(SW1-Pad3)": [_m("SW1", "3")]})
+    assert sev == [("pin_level", "warning")]
+
+
+def test_a_mounting_pad_to_ground_does_not_set_an_active_low_pin():
+    # the shell pad on GND is not a contact: ~EN only ever sits high
+    sev, _ = _switched_en("SW1", "/NC", "+3V3", en="~{EN}",
+                          extra={"GND": [_m("SW1", "EH")]})
+    assert sev == [("pin_level", "error")]
+
+
+KICAD_SPDT = {"value": "PWR", "libsource": ("Switch", "SW_SPDT"),
+              "footprint": "Button_Switch_SMD:SW_SPDT_PCM12"}
+
+
+def test_a_stock_kicad_slide_switch_is_a_switched_enable():
+    sev, _ = _switched_en("SW1", "+3V3", "GND", sw=KICAD_SPDT,
+                          extra={"/NC3": [_m("SW1", "3")]})
+    assert sev == [("pin_level", "warning")]
+
+
+def test_a_generic_spst_symbol_on_a_tact_part_is_still_an_error():
+    tact = {"value": "EN", "libsource": ("Switch", "SW_SPST"),
+            "footprint": "Button_Switch_SMD:SW_SPST_B3U-1000P"}
+    sev, _ = _switched_en("SW1", "+3V3", "GND", sw=tact)
+    assert sev == [("pin_level", "error")]
+    bare = {"value": "EN", "libsource": ("Switch", "SW_SPST")}
+    sev, _ = _switched_en("SW1", "+3V3", "GND", sw=bare)
+    assert sev == [("pin_level", "error")]
+
+
+def test_a_numbered_shell_pad_to_ground_does_not_set_an_active_low_pin():
+    sev, _ = _switched_en("SW1", "/NC", "+3V3", en="~{EN}",
+                          extra={"GND": [_m("SW1", "4")]})
+    assert sev == [("pin_level", "error")]
+
+
+def test_throw_to_throw_on_a_slide_switch_is_still_an_error():
+    # EN on throw 1, +3V3 on throw 3, common on an LED: EN never goes high
+    sev, _ = _switched_en("SW1", "+3V3", "GND", en_pad="1", throw_pad="3",
+                          extra={"/LED": [_m("SW1", "2"), _m("R3", "1")],
+                                 "GND": [_m("R3", "2")]})
+    assert sev == [("pin_level", "error")]
+
+
+def test_a_multi_pole_switch_with_unused_pads_is_still_an_error():
+    dpdt = {"value": "DPDT", "libsource": ("Switch", "SW_DPDT_x2")}
+    sev, _ = _switched_en("SW1", "GND", "GND", sw=dpdt,
+                          extra={"+3V3": [_m("SW1", "4")],
+                                 "unconnected-(SW1-Pad5)": [_m("SW1", "5")],
+                                 "unconnected-(SW1-Pad6)": [_m("SW1", "6")]})
+    assert sev == [("pin_level", "error")]
+
+
+def test_a_multi_pole_switch_is_still_an_error():
+    # pole 1 joins EN and GND, pole 2 +3V3 and a load: EN never goes high
+    dpdt = {"value": "DPDT", "libsource": ("Switch", "SW_DPDT_x2")}
+    sev, _ = _switched_en("SW1", "GND", "GND", sw=dpdt,
+                          extra={"+3V3": [_m("SW1", "4")],
+                                 "/LOAD": [_m("SW1", "5"), _m("R3", "1")],
+                                 "GND": [_m("R3", "2")]})
+    assert sev == [("pin_level", "error")]

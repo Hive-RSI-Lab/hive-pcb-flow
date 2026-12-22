@@ -281,8 +281,8 @@ def test_detect_stitched_elsewhere_not_split(tmp_path):
     assert st["split"] is False and st["stitched_elsewhere"] is True
 
 
-def test_detect_dead_island_is_fact_not_violation(tmp_path):
-    # second island has NO anchor -> dead copper, healthy report
+def test_detect_dead_island_is_a_warning(tmp_path):
+    # second island has NO anchor -> not a split, but a warning (issue 1614)
     body = (_fill_zone("GND", "B.Cu", 1, 1, 8, 9)
             + _fill_zone("GND", "B.Cu", 12, 1, 19, 9)
             + _via("GND", 4, 5))
@@ -292,6 +292,67 @@ def test_detect_dead_island_is_fact_not_violation(tmp_path):
     assert st["anchored_components"] == 1
     assert len(st["dead_islands"]) == 1
     assert st["dead_islands"][0]["area_mm2"] == pytest.approx(56.0, abs=0.1)
+    for mode in (["--flag-only"], ["--repair"]):    # nothing to bridge
+        before = sha(pcb)
+        cp = run_cli("--pcb", str(pcb), *mode)
+        assert cp.returncode == 1, cp.stdout + cp.stderr
+        assert sha(pcb) == before
+        (v,) = json.loads(cp.stdout)["violations"]
+        assert (v["severity"], v["kind"]) == ("warning", "dead_copper_island")
+        assert (v["net"], v["layer"]) == ("GND", "B.Cu")
+        assert v["area_mm2"] == pytest.approx(56.0, abs=0.1)
+        assert 12 <= v["pos"][0] <= 19 and 1 <= v["pos"][1] <= 9
+
+
+def test_small_dead_island_stays_a_fact(tmp_path):
+    body = (_fill_zone("GND", "B.Cu", 1, 1, 8, 9)
+            + _fill_zone("GND", "B.Cu", 12, 1, 12.3, 1.3)    # 0.09 mm2
+            + _via("GND", 4, 5))
+    pcb = _synth_pcb(tmp_path, "tiny", body)
+    st = pr.analyze_board(geom.BoardGeom.from_file(pcb))[0]
+    assert len(st["dead_islands"]) == 1
+    assert pr.island_violations(st) == []
+
+
+@pytest.mark.parametrize("anchor", [
+    _bpad("P1", "GND", 11.7, 5),     # 0.8 mm pad: only its right edge is in
+    _via("GND", 11.8, 5),            # 0.6 mm via: only its ring is in
+])
+def test_fill_touching_a_land_off_centre_is_anchored(tmp_path, anchor):
+    # a thermal relief or a pad on the pour's edge leaves the centre bare
+    body = (_fill_zone("GND", "B.Cu", 1, 1, 8, 9)
+            + _fill_zone("GND", "B.Cu", 12, 1, 19, 9)
+            + _via("GND", 4, 5) + anchor)
+    pcb = _synth_pcb(tmp_path, "edge", body)
+    st = pr.analyze_board(geom.BoardGeom.from_file(pcb))[0]
+    assert st["dead_islands"] == []
+    assert st["anchored_components"] == 2
+    assert st["split"] is True       # and so an open the centre test missed
+
+
+def test_other_nets_land_does_not_anchor(tmp_path):
+    body = (_fill_zone("GND", "B.Cu", 1, 1, 8, 9)
+            + _fill_zone("GND", "B.Cu", 12, 1, 19, 9)
+            + _via("GND", 4, 5) + _bpad("P1", "+3V3", 11.7, 5))
+    pcb = _synth_pcb(tmp_path, "foreign", body)
+    st = pr.analyze_board(geom.BoardGeom.from_file(pcb))[0]
+    assert len(pr.island_violations(st)) == 1
+
+
+def test_fill_fed_by_a_track_is_not_dead(tmp_path):
+    # no pad or via in the second fill, but a GND track runs into it
+    body = (_fill_zone("GND", "B.Cu", 1, 1, 8, 9)
+            + _fill_zone("GND", "B.Cu", 12, 1, 19, 9)
+            + _via("GND", 4, 5) + _segment("GND", "B.Cu", 4, 5, 14, 5))
+    pcb = _synth_pcb(tmp_path, "fed", body)
+    st = pr.analyze_board(geom.BoardGeom.from_file(pcb))[0]
+    assert st["split"] is False and st["dead_islands"] == []
+    assert [f.get("track_fed") for f in st["component_facts"]].count(True) == 1
+    # a stub that reaches no pad or via feeds nothing
+    body = body.replace("(start 4 5)", "(start 10 5)")
+    pcb = _synth_pcb(tmp_path, "stub", body)
+    st = pr.analyze_board(geom.BoardGeom.from_file(pcb))[0]
+    assert len(pr.island_violations(st)) == 1
 
 
 def test_flag_only_cli_on_synthetic(tmp_path):

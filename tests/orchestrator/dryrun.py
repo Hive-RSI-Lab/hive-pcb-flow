@@ -310,6 +310,8 @@ class Dryrun:
 
     def step_place(self):
         self.gate_with_fixes("place")
+        self.st("human", "--checkpoint", "3", "--status", "skipped",
+                "--note", "scripted dry run: nobody to ask")
         self.st("set-phase", "--phase", "P7")
 
     def step_drc_routed(self):

@@ -82,32 +82,35 @@ fixes or generalises the tools the run used.
 
 | tool | domains | general parent | tests | what it does |
 |---|---|---|---|---|
+| `check_amp_input` | analog | input coupling RC settling against a DC-detect window (first-order step response) | test_check_amp_input.py, test_false_pass.py +3 | an amplifier's input coupling capacitor settles before the part's DC-detect fault trips (P8 verify suite, #1612). |
 | `check_antenna` | layout, rf | keep-out geometry rule on copper layers | test_antenna_straps.py, test_constraints_consumer_keys.py +5 | a radio module's PCB antenna has no copper under it and sits at the board edge (P8 verify suite). |
-| `check_backfeed` | power (inferred) | diode-clamp conduction between power domains (rail state analysis) | test_check_backfeed.py, test_gate_strict.py +1 | a powered domain driving current into a domain that can be off (#394, power-domain back-feed). |
+| `check_backfeed` | power (inferred) | diode-clamp conduction between power domains (rail state analysis) | test_check_backfeed.py, test_check_reset_drive.py +2 | a powered domain driving current into a domain that can be off (#394, power-domain back-feed). |
 | `check_body_clash` | mechanical | 3D solid intersection | test_body_clash.py, test_checks_s5.py +2 | the parts' 3D bodies fit together on the board (P8 verify suite, #608). |
 | `check_bom_sync` | manufacturing, parts | cross-artifact consistency (one fact, many files) | test_check_bom_sync.py, test_errata_corpus.py +1 | DNP, BOM, CPL and board attributes agree (P8/P9). |
-| `check_calcs` | - (inferred) | eng/ledger.py (the design ledger rerun) over a KiCad netlist. | test_check_calcs.py, test_design_bench.py +2 | the board's design ledger (design/calcs.yaml) still backs every chosen value (the calc gate, D3). |
+| `check_calcs` | - (inferred) | eng/ledger.py (the design ledger rerun) over a KiCad netlist. | test_check_calcs.py, test_design_bench.py +3 | the board's design ledger (design/calcs.yaml) still backs every chosen value (the calc gate, D3). |
 | `check_cap_load` | analog | op-amp stability with a capacitive load (loop phase margin) | test_check_cap_load.py, test_constraints_consumer_keys.py +5 | an op-amp output driving a cable or a big capacitor keeps its phase margin, or has the build-out resistor that gives it back (P8 verify... |
 | `check_connector_fit` | mechanical, parts (inferred) | part geometry against its datasheet drawing | test_body_clash.py, test_checks_s5.py +4 | does each part's metal go where its drawing says? |
 | `check_converter` | power (inferred) | energy balance of a switched inductor (eng calc buck/boost) | test_check_converter.py, test_errata_corpus.py +2 | a buck's or boost's inductor and switch against its IC's current limits and minimum on-time (P8 verify suite; #355). |
 | `check_courtyard` | manufacturing, parts (inferred) | polygon containment | test_checks_s5.py, test_errata_corpus.py +5 | every footprint's courtyard covers its own pads (P8 verify suite). |
 | `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +10 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
-| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +23 | trace width vs current per power net (SPEC 6.3). |
+| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +24 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +11 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
-| `check_ep_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_wicking.py, test_connector_fit.py +2 | solder paste on exposed pads, and paste over holes (P8 verify suite). |
-| `check_esd` | mechanical, safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_esd.py, test_errata_corpus.py +5 | ESD clamps at external connectors: present, first on the line, short to ground (reference/ingest/emc-thermal.md, rules ESD-1..5). |
+| `check_dru_probe` | layout, manufacturing | mutation testing of a rule set (seed a breach, see it caught) | test_check_dru_probe.py, test_gate_strict.py +1 | every named rule in the board's .kicad_dru can fire (P8 verify suite; board only; #2003). |
+| `check_ep_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_ep_paste.py, test_check_wicking.py +3 | solder paste on exposed pads, and paste over holes (P8 verify suite). |
+| `check_esd` | mechanical, safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_esd.py, test_errata_corpus.py +7 | ESD clamps at external connectors: present, first on the line, short to ground (reference/ingest/emc-thermal.md, rules ESD-1..5). |
 | `check_fp_attr` | layout, parts, rf (inferred) | cross-artifact consistency (one fact, many files) | test_errata_corpus.py, test_fp_attr.py +2 | every placed footprint's placement type (attr) matches its pads (P8 verify suite). |
 | `check_fp_geometry` | parts (inferred) | land pattern from package drawing (IPC-7351) | test_errata_corpus.py, test_fp_geometry.py +3 | each placed footprint's pads against a drawing of the part's land pattern: where each numbered pad sits (pitch, row spacing, pin order,... |
 | `check_fp_package` | parts (inferred) | package identity from part number and drawing | test_check_fp_package.py, test_errata_corpus.py +3 | every part's footprint against the package of the part it names (P8 verify suite). |
 | `check_fw` | digital | pin function map consistency (board vs firmware) | test_check_fw.py, test_false_pass.py +3 | the board against the firmware that runs on it. |
 | `check_irdrop` | layout, power (inferred) | resistive network solve (DC current flow in copper) | test_layout_sim.py, test_t2_current.py +1 | DC IR-drop + sheet current density per power net (layout sim). |
 | `check_isolation` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_constraints_consumer_keys.py +4 | isolation barriers, judged as barriers (hive-hwde #353). |
+| `check_keepout` | layout, rf | keep-out geometry rule on copper layers | test_check_keepout.py, test_gate_strict.py +1 | a declared copper keep-out is drawn on the board and holds no copper. |
 | `check_kelvin` | analog, layout (inferred) | four-terminal sensing (current path vs sense path) | test_constraints_consumer_keys.py, test_gate_strict.py +3 | does each current-sense amplifier read its shunt, or the shunt plus copper? |
 | `check_ldo_esr` | analog, power | linear regulator loop stability (output capacitor ESR window) | test_check_ldo_esr.py, test_checks_s5.py +3 | check_ldo_esr (#356): an ESR-compensated linear regulator's output capacitor against the ESR window and minimum its datasheet states. |
 | `check_length_groups` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_lint.py, test_ddr_timing.py +7 | length-matched net groups (DDR byte lanes, address/ command, clocks) against their reference (hive-hwde #324). |
-| `check_mate_pins` | mechanical (inferred) | connectivity across a connector pair (netlist join) | test_cable_nets.py, test_connector_gate.py +4 | do mated connectors meet net to net? |
+| `check_mate_pins` | mechanical (inferred) | connectivity across a connector pair (netlist join) | test_cable_nets.py, test_checks_s5.py +6 | do mated connectors meet net to net? |
 | `check_mating` | mechanical (inferred) | 3D solid intersection | test_bench_scorecard.py, test_checks_s5.py +6 | can every mating connector be mated? |
 | `check_model_fit` | parts (inferred) | 3D solid intersection | test_errata_corpus.py, test_false_pass.py +3 | every footprint's 3D model sits on its own pads (P8 verify suite). |
 | `check_model_paths` | - (inferred) | artifact portability (path resolution) | test_false_pass.py, test_gate_strict.py +1 | every 3D model path in a board survives a checkout move (P8 verify suite). |
@@ -119,7 +122,7 @@ fixes or generalises the tools the run used.
 | `check_pdn` | power (inferred) | target impedance of a power distribution network | test_bench_scorecard.py, test_checks_s5.py +5 | power-distribution decoupling inventory (SPEC 6.3, P8). |
 | `check_pdn_z` | layout, power, signal-integrity (inferred) | target impedance of a power distribution network | test_layout_sim.py, test_pdn_target.py +2 | plane-pair cavity PDN impedance /Z/(f) (layout sim). |
 | `check_pinouts` | mechanical (inferred) | interface standard pin assignment | test_check_pinouts.py, test_gate_strict.py +1 | is an off-board connector wired to its standard? |
-| `check_power_path` | layout, manufacturing, power (inferred) | resistive network solve (DC current flow in copper) | test_errata_corpus.py, test_gate_strict.py +1 | how much current each power path can carry, from the copper itself: pad -> track -> via -> pour -> pad. |
+| `check_power_path` | layout, manufacturing, power (inferred) | resistive network solve (DC current flow in copper) | test_errata_corpus.py, test_gate_strict.py +2 | how much current each power path can carry, from the copper itself: pad -> track -> via -> pour -> pad. |
 | `check_rail_budget` | layout, parts, power (inferred) | voltage budget along a supply path (drops and tolerances) | test_check_rail_budget.py, test_constraints_consumer_keys.py +4 | a load's supply pin still gets its minimum voltage after the source's tolerance, the copper and the series parts on the way (P8 verify... |
 | `check_ratings` | parts, power | stress vs rating derating (each pin, each part) | test_check_ratings.py, test_abs_max_batch.py +13 | every pin's datasheet rating against the net it sits on (P4/P8). |
 | `check_requirements` | requirements | requirement completeness lint | test_check_requirements.py, test_build_modes.py | deterministic exit lint for the P0 artifact. |
@@ -128,22 +131,22 @@ fixes or generalises the tools the run used.
 | `check_rf_match` | rf (inferred) | impedance matching network (Smith chart / ABCD) | test_check_rf_match.py, test_false_pass.py +2 | a matching network's populated values match the load it feeds across the band (P8 verify suite, hive-hwde #488). |
 | `check_route_style` | layout | routing geometry quality metrics | test_checks_s5.py, test_false_pass.py +4 | routing style score: straight and 45-degree copper. |
 | `check_si` | signal-integrity (inferred) | transmission line reflection and crosstalk | test_check_si.py, test_constraints_consumer_keys.py +8 | signal integrity on the nets that need it (SPEC 6.3). |
-| `check_silk` | manufacturing (inferred) | legibility and clearance rules on a printed layer | test_bench.py, test_bench_scorecard.py +15 | silkscreen / assembly legibility (SPEC 6.3, P8). |
+| `check_silk` | manufacturing (inferred) | legibility and clearance rules on a printed layer | test_bench.py, test_bench_scorecard.py +16 | silkscreen / assembly legibility (SPEC 6.3, P8). |
 | `check_stackup` | layout, manufacturing (inferred) | stackup as a manufacturable layer build | test_check_stackup.py, test_gate_strict.py +2 | copper thicknesses in a board's (stackup) block that no fab builds, and outer layers no order can state (P8 verify; board only;... |
-| `check_straps` | digital (inferred) | logic level and default state of a driven input | test_antenna_straps.py, test_check_reset_drive.py +8 | an MCU's strapping pins read the level they need at power-on and on an MCU-only reset, the pins it pulls at reset leave no load on, and... |
+| `check_straps` | digital (inferred) | logic level and default state of a driven input | test_antenna_straps.py, test_check_reset_drive.py +9 | an MCU's strapping pins read the level they need at power-on and on an MCU-only reset, the pins it pulls at reset leave no load on, an... |
 | `check_surge` | safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_surge.py, test_constraints_consumer_keys.py +4 | IEC 61000-4-5 surge and IEC 61000-4-4 EFT on declared cable ports (hive-hwde #492). |
 | `check_testpoints` | manufacturing (inferred) | test and debug access (controllability/observability) | test_check_testpoints.py, test_constraints_consumer_keys.py +4 | test-point access and coverage for flying-probe and bed-of-nails (ICT) test, and the Tag-Connect keep-out (P8 verify; board only;... |
-| `check_thermal` | layout, thermal (inferred) | heat conduction and spreading (thermal resistance network) | test_bench_scorecard.py, test_checks_s5.py +15 | dissipation vs copper heatsink area (SPEC 6.3, P8). |
+| `check_thermal` | layout, thermal (inferred) | heat conduction and spreading (thermal resistance network) | test_bench_scorecard.py, test_checks_s5.py +16 | dissipation vs copper heatsink area (SPEC 6.3, P8). |
 | `check_tombstone` | manufacturing (inferred) | solder surface tension balance on two-terminal parts | test_tombstone.py | tombstone-prone small 2-pad chips (DFA-11; dfm family `tombstone`, hive-pcb-flow #328). |
 | `check_transformer` | power, safety | winding polarity and connectivity | test_check_transformer.py, test_constraints_consumer_keys.py +3 | a transformer's windings are wired as its drawing and the design's topology say: phasing, bridges, and the turns the wiring selects (P8... |
 | `check_usb_phy` | digital, signal-integrity | interface standard electrical requirements | test_check_usb_phy.py, test_errata_corpus.py +4 | a USB device's D+/D- carry what its own PHY wants, and a USB-C sink's CC pins see one 5.1 k Rd each (P8 verify suite). |
 | `check_via_stubs` | manufacturing, signal-integrity (inferred) | transmission line stub resonance (quarter wave) | test_emvia.py, test_gate_strict.py +2 | via stubs that resonate inside a fast net's band, and the back-drills declared to remove them (P8 verify; board only; hive-hwde #478). |
 | `check_vias` | manufacturing (inferred) | stackup as a manufacturable layer build | test_errata_corpus.py, test_false_pass.py +6 | every via can be built in the board's stackup: blind, buried and micro spans against the lamination, laser and mechanical drill sizes,... |
 | `check_wicking` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_wicking.py, test_check_testpoints.py +10 | open vias that steal solder from SMD pads (P8 verify; board only; hive-hwde #475), and open vias under low-standoff bodies (#1088). |
-| `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_check_cap_load.py +16 | machine-validate research fragments + merged constraints. |
-| `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +31 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
+| `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_body_clash.py +17 | machine-validate research fragments + merged constraints. |
+| `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +32 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
-| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +40 | netlist vs constraints.json cross-check (SPEC P4). |
+| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
 | `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_layout.py | what makes a drawn schematic hard to read, as numbers. |
 
@@ -217,6 +220,7 @@ shared engine; a family of one is a parent with a single case.
 - **fabrication capability limits (minimum feature rules)** (2): `dfm_check`, `lib/castellation`
 - **first-order linear system (one time constant)** (2): `eng.calcs:antialias`, `eng.calcs:rc`
 - **interface contract checking on a connection graph** (2): `eng/contracts`, `lib/pin_contracts`
+- **keep-out geometry rule on copper layers** (2): `check_antenna`, `check_keepout`
 - **logic level and default state of a driven input** (2): `check_reset_drive`, `check_straps`
 - **network parameter passivity and causality** (2): `lib/sparam`, `sparam`
 - **resistive network solve (DC current flow in copper)** (2): `check_irdrop`, `check_power_path`
@@ -263,15 +267,16 @@ shared engine; a family of one is a parent with a single case.
 - **four-terminal sensing (current path vs sense path)** (1): `check_kelvin`
 - **heat conduction and spreading (finite volume)** (1): `lib/thermalfv`
 - **heat conduction and spreading (thermal resistance network)** (1): `check_thermal`
+- **input coupling RC settling against a DC-detect window (first-order step response)** (1): `check_amp_input`
 - **interface standard electrical requirements** (1): `check_usb_phy`
 - **interface standard pin assignment** (1): `check_pinouts`
-- **keep-out geometry rule on copper layers** (1): `check_antenna`
 - **land pattern from package drawing (IPC-7351)** (1): `check_fp_geometry`
 - **legibility and clearance rules on a printed layer** (1): `check_silk`
 - **linear regulator loop stability (output capacitor ESR window)** (1): `check_ldo_esr`
 - **loop inductance of a current path** (1): `check_decoupling`
 - **measurements on sampled responses (loop margins, settling, rms)** (1): `eng/sim/post`
 - **mechanical fixing (load and stiffness of a board)** (1): `check_mounting`
+- **mutation testing of a rule set (seed a breach, see it caught)** (1): `check_dru_probe`
 - **mutation testing of checks** (1): `eng/mutation`
 - **negative feedback around a finite-GBW amplifier** (1): `eng.calcs:opamp`
 - **Ohm's law across a fixed drop** (1): `eng.calcs:led_r`

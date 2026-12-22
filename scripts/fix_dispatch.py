@@ -82,7 +82,10 @@ DOMAINS: dict[str, dict] = {
             "(kicad-cli pcb drc --refill-zones --save-board).",
             "plane_repair/route_cleanup mutate the board in place and "
             "self-detect regressions (exit 1): on exit 1 restore the "
-            "pre-fix snapshot (state.py restore) and report.",
+            "pre-fix snapshot (state.py restore) and report. Exception: "
+            "plane_repair with only dead_copper_island warnings - keep the "
+            "board and clear the islands (zone island removal always, then "
+            "refill, or a stitch via).",
         ],
     },
     "silk": {

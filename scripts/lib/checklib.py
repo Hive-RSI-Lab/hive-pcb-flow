@@ -82,6 +82,9 @@ def stamp(payload: dict, input_path) -> dict:
     """Attach the provenance fields gate.py --report validates (U2, codex C4):
     schema version, generation time (UTC), input path and its NORMALIZED
     design digest (statelib norms - byte hashes churn on UUID/EOL noise).
+    For a board file it also records constraints_digest, the digest of the
+    constraints.json that governs it (find_constraints), when there is one,
+    so release can tell a report made before a constraints edit (#1609).
     Digest failures degrade to None (the report stays usable standalone;
     gate.py refuses a report without a digest)."""
     from datetime import datetime, timezone
@@ -97,6 +100,14 @@ def stamp(payload: dict, input_path) -> dict:
             payload["input_digest"] = sl.hash_artifact(p, sl.norm_for_path(p))
         except Exception:
             payload["input_digest"] = None
+        if p.suffix.lower() == ".kicad_pcb":
+            try:
+                cons = find_constraints(p)
+                if cons is not None:
+                    payload["constraints_digest"] = _statelib().hash_artifact(
+                        cons, "json_canonical")
+            except Exception:
+                pass
     return payload
 
 

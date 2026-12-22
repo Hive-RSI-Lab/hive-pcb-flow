@@ -11,3 +11,14 @@ mutants:
     expect:
       kind: body_clash
       refs: [J1, U2]
+  body-over-height:
+    board: blinky2
+    script: mutations/body_over_height.py
+    check: check_body_clash
+    defect: >-
+      constraints declare a lid 8 mm above the board (mechanical.height_limits)
+      and the 2.54 mm pin headers J1 and J2 stand 8.54 mm, so the lid can't
+      close; the copper is unchanged (#1622)
+    expect:
+      kind: body_over_height
+      ref: J1

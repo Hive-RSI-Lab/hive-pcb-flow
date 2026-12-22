@@ -44,6 +44,7 @@ import argparse
 import difflib
 import glob as globmod
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -348,6 +349,9 @@ TOP_OBJECTS: dict[str, dict] = {
     # check_power_path + sim_inrush: the USB PD contract the input carries
     "pd_source": {"required": {}, "optional": {"contract_a": "num",
                                                "contract_v": "num"}},
+    # sim_inrush: the cable a source is hot-plugged through
+    "hotplug": {"required": {}, "optional": {"cable_r_ohm": "num_or_list",
+                                             "cable_l_uh": "num_or_list"}},
     # teardroplib DEFAULTS: every key it takes, and no other
     "teardrops": {"required": {}, "optional": {
         "enabled": "bool", "required": "opt_bool", "vias": "bool",
@@ -436,6 +440,8 @@ def _type_ok(spec: str, v) -> bool:
             for p in v)
     if spec == "num_list":
         return isinstance(v, list) and bool(v) and all(_is_num(x) for x in v)
+    if spec == "num_or_list":
+        return _is_num(v) or _type_ok("num_list", v)
     if spec == "str_or_list":
         return isinstance(v, str) or (
             isinstance(v, list) and bool(v)
@@ -740,6 +746,32 @@ class _FileLint:
                              f"{path}: mechanical.module_standoff must be a "
                              "list of {refs: [A, ...], height_mm: number >= 0,"
                              " why: text}", path)
+                hl = val.get("height_limits", []) \
+                    if isinstance(val, dict) else None
+
+                def num(v):
+                    return (isinstance(v, (int, float))
+                            and not isinstance(v, bool) and math.isfinite(v))
+
+                if not isinstance(hl, list) or not all(
+                        isinstance(e, dict)
+                        and set(e) <= {"side", "max_mm", "rect", "why"}
+                        and e.get("side") in ("top", "bottom")
+                        and num(e.get("max_mm")) and e["max_mm"] >= 0
+                        and isinstance(e.get("why"), str) and e["why"].strip()
+                        and (e.get("rect") is None
+                             or (isinstance(e["rect"], list)
+                                 and len(e["rect"]) == 4
+                                 and all(num(v) for v in e["rect"])
+                                 and e["rect"][0] != e["rect"][2]
+                                 and e["rect"][1] != e["rect"][3]))
+                        for e in hl):
+                    # check_body_clash (#1622): the room an enclosure, a shim
+                    # or a heatsink leaves over each side
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.height_limits must be a "
+                             "list of {side: top|bottom, max_mm: number >= 0,"
+                             " rect?: [x1, y1, x2, y2], why: text}", path)
                 mnt = val.get("mounting") if isinstance(val, dict) else None
                 if mnt is not None and not (
                         isinstance(mnt, dict)

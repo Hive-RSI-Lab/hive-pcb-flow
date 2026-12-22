@@ -188,7 +188,11 @@ Consumers per key (script -> phase):
   "diff_pairs": [{
     "p": "/USB_DP", "n": "/USB_DM", "base": "USB",
     "impedance_ohm": 90,             // differential target
-    "gap_mm": 0.2, "max_skew_mm": 5, "max_uncoupled_mm": 5,
+    // gap_mm is centre to centre, NOT the edge gap: track width + edge gap
+    // (0.3132 + 0.2104 here). Leave it out to use the pair rules_gen solves;
+    // a smaller one draws the pair under its diff_pair_gap rule, and
+    // rules_gen and route_critical name it in `warnings`
+    "gap_mm": 0.5236, "max_skew_mm": 5, "max_uncoupled_mm": 5,
     "term_pair_mm": 2.5,             // cross-ref terminal-match window (T2);
                                      // same-footprint P/N pads always match
     // running skew (#476): flagged where it stays over max_phase_skew_mm
@@ -315,7 +319,19 @@ Consumers per key (script -> phase):
     // A Module:/dev-board footprint on no socket and no entry here is listed
     // in standoff_unstated and judged as drawn. height_mm 0: soldered flat.
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
-                         "why": "Pico on 8.5 mm female headers"}]},
+                         "why": "Pico on 8.5 mm female headers"}],
+    // check_body_clash (#1622): the room an enclosure, a shim or a heatsink
+    // leaves. side top | bottom; max_mm outward from that side's board face;
+    // why required. Every 3D body is held to both sides' limits, so a
+    // top-side part's pin tails count against the bottom one. rect
+    // [x1, y1, x2, y2] in board mm, optional: its own limit, in place of the
+    // whole side's inside it (a lower shim, or a pocket in the lid with a
+    // larger max_mm). Lowest wins where rects overlap. Past it:
+    // body_over_height, error. Absent: no height is judged.
+    "height_limits": [
+      {"side": "top", "max_mm": 12.0, "why": "lid inside face, case.step"},
+      {"side": "bottom", "max_mm": 2.5, "rect": [10, 10, 40, 30],
+       "why": "2.5 mm shim under the board"}]},
 
   // netlist_audit rules 34-35 (#1137): design intent no design file holds.
   // modules: a part drawn with another part's symbol, by what it really is
@@ -504,7 +520,10 @@ Consumers per key (script -> phase):
   // check_si (P8): signal integrity of the nets that need it. Nets are
   // found by name and driver (clocks, RMII, I2S, SPI, USB, Ethernet MDI,
   // crystals); this block only declares a net the names miss, corrects a
-  // class or edge, or sets a target. Every key is optional.
+  // class or edge, or sets a target. Every key is optional. A USB pair is
+  // full speed by name (USB_DP, USB_UP_DP, USB_DP_C): give a high-speed one
+  // class usb_hs. Two nets named like a fast pair (J1_DP / J1_DN) that get
+  // no class are listed in not_judged until they have one, or are ignored.
   // via_backdrill + check_via_stubs (#478): opt-in controlled-depth drilling.
   // Off JLC only. depth_tol_mm: from the fab's quote (default 0.15).
   "backdrill": [{"net": "/SIG", "drill_mm": 0.5, "depth_tol_mm": 0.1,
@@ -726,7 +745,15 @@ Consumers per key (script -> phase):
     "backside_decoupling": false,
     //        false keeps every decoupling cap on its IC's side (place_seed)
     "keepouts": [{"rect": [x1, y1, x2, y2], "side": "front",
+                  "copper": true, "name": "ant",
                   "reason": "antenna"}],   // or "poly": [[x,y], ...]
+    //        "copper": true keeps tracks, vias and pours out too:
+    //        keepout_gen draws the rule area, check_keepout proves it is
+    //        there and empty. {"tracks": true, "pours": false} picks some.
+    //        "side" front|back is that outer layer, both (the
+    //        default) every copper layer; "layers": ["In1.Cu"] names them.
+    //        With "copper" left out, an entry whose words say antenna or
+    //        no copper is judged as true; false = parts only.
     "edge_band_mm": 0.5, "edge_band_layers": ["F.Cu", "B.Cu"],
     //        keepout_gen: a copper keep-out band this wide along the board
     //        edge, following the outline (no tracks, no vias; pours, pads
@@ -735,7 +762,8 @@ Consumers per key (script -> phase):
     "separation": [{"a": ["U3"], "b": ["U5"], "min_mm": 10}],
     "corridors": [{"a": "J1", "b": "U1", "width_mm": 5.5, "net": "VBUS"}],
     //        keep-clear swath between two parts; place_anneal charges any
-    //        other body per mm2 of intrusion (T6 P6A-5)
+    //        other body per mm2 of intrusion (T6 P6A-5). The place gate
+    //        prints the entry to add when a power path has no room (#1874)
     "sides": [{"ref": "J1", "side": "front", "reason": "mates from the top"}]
     //        U19: the side a part MUST be assembled on. place_anneal can
     //        otherwise move a cluster to the back when that measurably wins
@@ -821,6 +849,10 @@ Consumers per key (script -> phase):
   // sim_inrush judges the inrush against contract_v and contract_a (its
   // --contract-v/--contract-a win; else the highest switch-input rail, 3 A).
   "pd_source": {"contract_a": 3, "contract_v": 5},
+  // sim_inrush: the supply lead a source is plugged in through, each a number
+  // or a list (default 0.08 ohm; 0.5, 1 and 2 uH). It runs every inductance
+  // at the lowest resistance given, which rings and surges the most.
+  "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2]},
   // check_creepage: working voltages per net, read after "voltages", so an
   // entry here wins; an entry with no voltage is skipped.
   "nets": [{"net": "+12V", "voltage": 12}],

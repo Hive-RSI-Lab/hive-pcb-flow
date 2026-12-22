@@ -1,0 +1,7 @@
+(version 1)
+(rule "all_tracks"
+  (constraint track_width (min 0.1mm))
+  (condition "A.Type == 'track'"))
+(rule "u1_track_clearance"
+  (constraint clearance (min 0.25mm))
+  (condition "A.Type == 'track' && A.Reference == 'U1'"))

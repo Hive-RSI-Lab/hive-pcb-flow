@@ -67,7 +67,7 @@ What moved where:
   runs out, and a re-run skips parts already whole in the library;
   `schlib.Sheet` registers the project's own symbol libraries from its
   `sym-lib-table`; the ERC gate reports `pin_types` and warns when every pin
-  is passive; `board_init --origin` keeps a re-run's outline where the board
+  is passive, or most of an IC's are; `board_init --origin` keeps a re-run's outline where the board
   had it; the schematic role prompts give `kc.py`'s positional input. From routing lite-main (hifi-receiver-2), a
   dense 2-layer power board: `stitch_vias` and `planes_gen` read KiCad's
   hole_to_hole as drill edge to drill edge; `route_auto` carries the hole
@@ -117,6 +117,12 @@ What moved where:
   comparison against the extraction) and `cpl_verify` (footprint) write it,
   and `lib/releaselib.py` refuses an attestation, and drops order-ready,
   while any fact is not verified now.
+- Two looks wait for the person (the person, 12-21: they want to be more
+  involved, some layouts look weird): `set-phase` refuses to enter P7 until H3
+  is answered, and `order_submit.py` and the router hold the order until H4 is,
+  each against pictures from `picture_stop.py` and bound to the board they
+  showed (`lib/stoplib.py`). This narrows the 10-28 rule below; everything else
+  in it stands.
 - The Hive's rules are judgment, not refusals (the person, 10-28): `state.py`
   `set-phase` warns instead of refusing an unrecorded gate, `budget
   --consume` and `cross-spawn` count past zero (`over: true`), `research.py
@@ -124,7 +130,7 @@ What moved where:
   under a geometry-as-output mode instead of refusing it, and the release
   attestation no longer needs an approved H4 (a rejected one still vetoes).
   `playbook.md`, `full-run.md`, `fix-finding.md`, `build-modes.md` and
-  `tasks.yaml` say so: H1-H4 are reports, and only error waivers, cost/feature
+  `tasks.yaml` say so: H1-H4 are reports (H3 and H4 wait since 12-21), and only error waivers, cost/feature
   trades and the order go to the person.
 - A coverage checklist counts on an independent ruling, not only on the
   person's approval (the person, 10-30: "the hive must be fully

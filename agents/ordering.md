@@ -97,6 +97,16 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
   Unfilled via-in-pad goes out tented, named in the order remark.
 - Castellation comes from the BOARD's pads too. A quote that disagrees makes
   the package `not_order_ready` (CASTELLATED MISMATCH) - re-quote.
+- **Impedance and stackup come from the board.** Nets with an impedance in
+  constraints.json on a 4+ layer FR-4 board are ordered with impedance control
+  on, on the stackup `architecture/stackup.md` chose. A quote that disagrees is
+  STACKUP MISMATCH: fix the quote or the Chosen line, never the manifest. The
+  IMPEDANCE CONTROL step names the stackup to pick on the web page: pass it on.
+- **Extended parts come out of the account's parts inventory.** When JLC
+  assembles the board from it, ask for the inventory as a file (columns LCSC,
+  Stock) and pass `--inventory FILE --qty N`. EXTENDED NOT IN INVENTORY names
+  each short part and the quantity to buy first. No API reads that stock, so
+  without the file the parts are only listed.
 - `--api-create` refuses (exit 2) any package that isn't `ready_for_human`, for
   any reason, and any api_quote.json whose laminate, castellation or vias no
   longer match the board. Re-run `order_quote`, then `--api`; never edit the
