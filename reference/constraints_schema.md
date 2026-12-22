@@ -397,13 +397,25 @@ Consumers per key (script -> phase):
   // over its chip size's thick-film rating in reference/resistor_pulse.yaml),
   // i2t_a2s (a fuse or PPTC: over it the part opens, a warning), ipk_a (any
   // part's peak current).
+  // regen (#1634): a motor that brakes pushes its energy into the bus
+  // capacitors, V = sqrt(v_bus^2 + 2 E / C). One entry per bus: net, v_bus
+  // (the highest supply voltage), and energy_j (what comes back in one stop)
+  // or inertia_kgm2 (rotor plus load, at the shaft) with max_rpm and returned
+  // (the share that comes back, 0..1, default 1). extra_cap_uf adds capacitors
+  // wired to the bus off this board. held_v is the voltage a brake chopper
+  // holds the bus to, or a battery that takes the current back; leave it out
+  // when a diode, an ideal-diode switch or a mains supply is in the way.
+  // abs_max (ref) also sets a FET's or a module's limit here.
   "surge": {"environment": "residential",
             "ports": {"J1": {"kind": "dc_power", "cable_m": 2, "nets": ["VBUS"],
                              "level_kv": 0.5}},
             "clamps": {"D1": {"bidirectional": false, "vf_v": 3.5, "vf_a": 50}},
             "abs_max": {"U2.3": 30}, "abs_min": {"U2.3": -0.3},
             "series": {"R4": {"pulse_w": 150}, "F1": {"i2t_a2s": 0.02},
-                       "L2": {"ipk_a": 30}}},
+                       "L2": {"ipk_a": 30}},
+            "regen": [{"net": "+24V", "v_bus": 26.4, "inertia_kgm2": 2e-5,
+                       "max_rpm": 3000, "returned": 0.8,
+                       "extra_cap_uf": 1000, "held_v": 30}]},
 
   // check_isolation (P8, #353): isolation domains and barriers against IEC
   // 60664-1 / 62368-1 (reference/iso_tables.yaml, every row marked read or

@@ -978,6 +978,18 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{path}: surge.ports must be {{ref: {{kind: "
                              "dc_power|signal|ethernet|mains, ...}}", path)
+                # #1634: a braking motor's bus; the values exit 2 there
+                regen = val.get("regen") if isinstance(val, dict) else None
+                if regen is not None and not (
+                        isinstance(regen, list) and all(
+                            isinstance(x, dict) and x.get("net")
+                            and "v_bus" in x and ("energy_j" in x or (
+                                "inertia_kgm2" in x and "max_rpm" in x))
+                            for x in regen)):
+                    self.add("error", "bad_type",
+                             f"{path}: surge.regen must be a list of {{net, "
+                             "v_bus, energy_j | inertia_kgm2 + max_rpm, ...}}",
+                             path)
             elif key == "isolation":
                 # check_isolation (#353) validates the values itself (exit 2)
                 if not (isinstance(val, dict) and isinstance(
