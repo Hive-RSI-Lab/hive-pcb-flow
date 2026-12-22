@@ -3453,11 +3453,11 @@ modes:
   shows: board powers but misses spec
   catch: requirement-to-design trace table
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_requirements
+    rule: req_untraced
+    level: L2
   target_level: L2
-  gap: no brief trace check
+  gap: matches the number and its unit, not what it is a number of
   hit_on:
   - PCB-0022-A
   sources:
@@ -3468,11 +3468,11 @@ modes:
   shows: castellated; ICD table authoritative but wrong
   catch: requirements.md is the one source
   coverage:
-    script: check_requirements.py (schema only)
-    rule: '-'
-    level: L1
+    script: check_requirements
+    rule: req_fact_drift
+    level: L2
   target_level: L2
-  gap: checks structure, not content
+  gap: outline, holes, layers, thickness and castellation pitch only
   hit_on:
   - PCB-0019-A
   - lumina-par
@@ -3578,11 +3578,11 @@ modes:
   shows: no charge path, debug or connector
   catch: block checklist vs brief
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_requirements
+    rule: req_block_missing
+    level: L2
+  target_level: L2
+  gap: only the functions in reference/requirement_functions.yaml
   hit_on: []
   sources:
   - '[10][26]'
@@ -3664,11 +3664,11 @@ modes:
   shows: field failure
   catch: temp grade, coating, CAF spacing
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L0
-  gap: rare
+    script: check_requirements
+    rule: req_environment_unstated
+    level: L2
+  target_level: L2
+  gap: temperature only; humidity and vibration are not read
   hit_on: []
   sources:
   - '[9]'

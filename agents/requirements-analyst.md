@@ -50,6 +50,12 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
   Write them so a non-engineer can answer (plain language, defaults offered).
 - Do not pad: if the brief states it, record it; if not, question it or mark
   a low-risk assumption as `ASSUMED:` inline.
+- Section 4 gives the operating air as a RANGE ("operating ambient 0 to 40 C"),
+  and the air inside the box too when there is one; if nobody said, `ASSUMED:`
+  plus a section 9 question (req_environment_unstated).
+- Later stages are held to your numbers: once a netlist exists, each number
+  with a unit in sections 3-6 needs a constraint, report or simulation bound
+  behind it (req_untraced). Mark one you worked out `DERIVED`.
 - Under a declared mode: TAKE its defaults instead of asking (quantity,
   assembly, environment, size, layer count) and keep section 8 intact - a mode
   never silences a safety question. Section 1 must NAME the mode: target,
