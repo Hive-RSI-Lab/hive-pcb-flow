@@ -22,7 +22,12 @@ import csv
 import io
 import json
 import re
+import sys
 from pathlib import Path
+
+_SCRIPTS = str(Path(__file__).resolve().parent.parent)
+if _SCRIPTS not in sys.path:  # for route_critical, bom_cpl, stock_check
+    sys.path.insert(0, _SCRIPTS)
 
 REMARK_PREFIX = "Stackup: "
 MIN_LAYERS = 4          # JLC's impedance option starts at 4 layers
