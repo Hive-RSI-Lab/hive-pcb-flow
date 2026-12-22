@@ -504,6 +504,62 @@ def test_picture_numbers_traces_that_wander_or_are_chopped_up(tmp_path):
     assert "on the front, the trace joining R3 and R4" in line
 
 
+def _pass(w, *gates):
+    st = state_mod.State.load(w / "state.json")
+    for g in gates:
+        st.record_gate(g, {"status": "pass", "failing_count": 0,
+                           "counts": {"total": 0},
+                           "coverage": {"strict": False, "skipped_error": {}}},
+                       "P7")
+    st.save()
+
+
+def test_picture_at_stop_4_says_whether_the_board_is_routed(ws, capsys):
+    def msg():
+        assert ps.main(["--workspace", str(ws), "--checkpoint", "4",
+                        "--no-3d"]) == 0
+        rep = json.loads(capsys.readouterr().out)
+        got = (stoplib.stop_dir(ws, "4") / "message.md").read_text(
+            encoding="utf-8")
+        assert rep["routing"]["line"] in got        # word for word
+        assert got.splitlines()[-1].startswith("Picture set ")
+        return got
+
+    (ws / "kicad" / f"{BOARD}.kicad_sch").write_text("(kicad_sch)",
+                                                     encoding="utf-8")
+    put(ws, text(tracks=STRAIGHT))
+    # the wiring is all there and its own check passed; the rest never ran
+    _pass(ws, "drc_routed")
+    got = msg()
+    assert "NOT ROUTED: verify has never been run" in got
+    assert got.startswith("The wiring is drawn but not finished")
+    assert "order once the checks pass." in got
+    _pass(ws, "verify")
+    got = msg()
+    assert got.startswith("The board is wired and has passed its checks.")
+    assert " record: ROUTED: " in got and "NOT ROUTED" not in got
+    # an edit after the checks takes it back
+    put(ws, text(tracks=_track([(5, 5), (25, 6), (45, 5)], "GO")))
+    got = msg()
+    assert "changed since" in got and "not finished" in got
+
+
+def test_picture_of_a_board_with_no_readable_record_is_not_called_routed(
+        tmp_path):
+    p = tmp_path / "b.kicad_pcb"
+    p.write_text(text(tracks=STRAIGHT), encoding="utf-8")
+    got = ps.make(p, "4", tmp_path / "o", render=False)
+    assert "NOT ROUTED: no state.json above this file" in got["message"]
+    (tmp_path / "state.json").write_text("{", encoding="utf-8")
+    got = ps.make(p, "4", tmp_path / "o", render=False)
+    assert "NOT ROUTED: the record of the checks could not be read" \
+        in got["message"]
+    assert "not finished" in got["message"]
+    # at stop 3 nothing is routed yet, and the message doesn't bring it up
+    got = ps.make(p, "3", tmp_path / "o3", render=False)
+    assert got["routing"] is None and "ROUTED" not in got["message"]
+
+
 def test_picture_number_of_a_net_on_an_inner_layer_only(tmp_path):
     p = tmp_path / "i.kicad_pcb"
     p.write_text(text(tracks=_track([(5, 5), (45, 5)], "GO", "In1.Cu")).replace(

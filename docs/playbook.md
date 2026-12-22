@@ -419,8 +419,9 @@ On gate fail (exit 1, result JSON has `failing` with coordinates):
 8. Gate passes -> `--commit`, close the loop, proceed.
 
 Special cases:
-- `cleanup_regression` (route_cleanup exit 1): restore the snapshot and
-  continue WITHOUT cleanup - optional by design (see Known limits).
+- `cleanup_regression` (route_cleanup exit 1): no cleanup it tried left DRC
+  as good as before, so the board is as it was. Continue WITHOUT
+  cleanup - optional by design (see Known limits).
 - A fixer reporting `requires_pipeline_rewind` (schematic/library change
   needed after P5): stop the loop, present the tradeoff. Since T8 this is
   usually `add-part`/`swap-part`/`remove-part`, which preserve placement and
@@ -503,7 +504,9 @@ wrong. So twice they get pictures and the run waits for the answer:
 1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
    back and 3D views with a lettered grid and numbered spots worth a look, and
    writes `log/stops/<n>/message.md`, which ends with the picture set's number.
-   Send the pictures and that message as they are: plain words, no gate names.
+   Send the pictures and that message as they are: plain words, no gate names,
+   except at H4, where it quotes `routed.py`'s line near the end. If that says
+   NOT ROUTED, never call the board routed when you send it.
    Fix any `warnings` it prints (an unfilled pour) first. (`--pcb B --out DIR` draws any board without
    recording a stop.)
 2. Record what they said, one `--mark` per thing they pointed at, in their

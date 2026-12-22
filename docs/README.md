@@ -899,6 +899,9 @@ then routes what is still unconnected. It is a grid maze router that works
 at the board's own rules: it joins pads, stubs and cut-off pour pieces (with
 a via into the plane), and frees a walled-in pad by ripping the fewest
 signal nets in the way. It never rips pour nets or nets with a width rule.
+Each route it finds is straightened before it is drawn: a staircase of
+one-cell steps becomes one diagonal and one straight piece where the search
+could have gone that way for no more cost.
 Run it alone on any routed board (`pcb-flow route_finish --pcb ... --dry-run`
 first). Its `failed` connections have no path at the rules, which makes
 them a placement or topology finding, unless the reason names `--max-nodes`:

@@ -508,6 +508,103 @@ def test_path_to_ops_vias_at_layer_changes():
     assert vias == [[0.2, 0.0], [0.3, 0.2]]
 
 
+# ------------------------------------------------------- corners (k4710)
+
+def _open_grid(nx, ny, walls=(), cost=None, neck=None, a=(0, 0), b=None):
+    from array import array
+    blk = bytearray(nx * ny)
+    for i, j in walls:
+        blk[j * nx + i] = 1
+    b = b or (nx - 1, ny - 1)
+    ina, inb = bytearray(nx * ny), bytearray(nx * ny)
+    ina[a[1] * nx + a[0]] = inb[b[1] * nx + b[0]] = 1
+    return rf.Grid(x0=0, y0=0, nx=nx, ny=ny, g=0.05, layers=["F.Cu"],
+                   blk=[bytes(blk)], vblk=bytes([1]) * (nx * ny),
+                   via=(0.6, 0.3),
+                   cost=[array("d", cost or [1.0] * (nx * ny))],
+                   in_a=[bytes(ina)], in_b=[bytes(inb)],
+                   a_plane=bytes(nx * ny), b_plane=bytes(nx * ny),
+                   neck=neck or {})
+
+
+def _stairs(n):
+    """n steps of one across, one diagonal."""
+    path = [(0, 0, 0)]
+    for _ in range(n):
+        i, j, _k = path[-1]
+        path += [(i + 1, j, 0), (i + 2, j + 1, 0)]
+    return path
+
+
+def test_unbend_turns_a_staircase_into_one_bend():
+    stairs = _stairs(10)
+    gr = _open_grid(21, 11)
+    assert len(rf._corners(stairs)) - 2 == 19
+    got = rf.unbend(gr, stairs)
+    assert len(rf._corners(got)) - 2 == 1
+    assert (got[0], got[-1]) == (stairs[0], stairs[-1])
+    assert len(got) == len(stairs)
+
+
+def test_unbend_keeps_a_staircase_at_a_neck_and_across_a_via():
+    stairs = _stairs(4)
+    gr = _open_grid(9, 5, neck={(0, 2 * 9 + 4): 0.1})     # on the staircase
+    got = rf.unbend(gr, stairs)
+    assert (4, 2, 0) in got and len(rf._corners(got)) > 3
+    # beside it, where both doglegs run: they would be laid at the neck width
+    gr = _open_grid(9, 5, neck={(0, 4 * 9 + 4): 0.1, (0, 4): 0.1})
+    got = rf.unbend(gr, stairs)
+    assert not {(4, 4, 0), (4, 0, 0)} & set(got)
+    gr = _open_grid(9, 5)
+    gr.layers, gr.blk, gr.cost = ["F.Cu", "B.Cu"], gr.blk * 2, gr.cost * 2
+    path = [(0, 0, -1)] + stairs[:5] + [(i, j, 1) for i, j, _ in stairs[4:]]
+    got = rf.unbend(gr, path)
+    assert got[0] == path[0]
+    assert [q for q in got if q[:2] == stairs[4][:2]] == [
+        (4, 2, 0), (4, 2, 1)]
+
+
+@pytest.mark.parametrize("engine", ["C", "Python"])
+def test_the_search_returns_no_bend_it_does_not_need(engine, monkeypatch):
+    """Search results on random fields: no dearer than what the search paid,
+    only cells it may use, the same ends, and fewer bends over all."""
+    import random
+    if engine == "Python":
+        monkeypatch.setattr(rf, "_load_astar", lambda: None)
+    elif rf._load_astar() is None:
+        pytest.skip("no C compiler here")
+    rnd = random.Random(4710)
+    before = after = 0
+    for n in range(90):
+        nx, ny = rnd.randint(12, 40), rnd.randint(12, 40)
+        # every third field is dense: many gaps a diagonal may not squeeze by
+        walls = {(rnd.randrange(nx), rnd.randrange(ny))
+                 for _ in range(nx * ny // (12 if n % 3 else 4))
+                 } - {(0, 0), (nx - 1, ny - 1)}
+        cost = [rnd.choice((1.0, 1.0, 1.0, 3.0)) for _ in range(nx * ny)]
+        gr = _open_grid(nx, ny, walls, cost)
+        raw, real = [], rf.unbend
+        rf.unbend = lambda g, p: raw.append(p) or real(g, p)
+        try:
+            got = rf.astar(gr, (nx - 1, ny - 1))
+        finally:
+            rf.unbend = real
+        if got is None:
+            continue
+        paid = rf._walk_cost(gr, raw[0][0], raw[0][1:])
+        assert rf._walk_cost(gr, got[0], got[1:]) <= paid + 1e-6
+        assert (got[0], got[-1]) == (raw[0][0], raw[0][-1])
+        assert not walls & {q[:2] for q in got}
+        for (i, j, _), (u, v, _) in zip(got, got[1:]):
+            assert max(abs(u - i), abs(v - j)) <= 1
+            assert not (u != i and v != j and {(u, j), (i, v)} <= walls), (
+                "a diagonal between two blocked cells")
+        assert len(rf._corners(got)) <= len(rf._corners(raw[0]))
+        before += len(rf._corners(raw[0])) - 2
+        after += len(rf._corners(got)) - 2
+    assert after < before
+
+
 # ------------------------------------------------------- route_auto hooks
 
 def test_krt_narrow_tracks_on_power_nets_are_found(tmp_path):
@@ -726,7 +823,7 @@ def test_c_search_finds_the_same_path_as_python(monkeypatch):
             blk=[by(b) for b in blk], vblk=by(rng.random((ny, nx)) < 0.3),
             cost=[array("d", (1.0 + rng.random((ny, nx))).ravel().tobytes()) for _ in range(K)],
             in_a=[by(x) for x in in_a], in_b=[by(x) for x in in_b],
-            a_plane=zero, b_plane=zero)
+            a_plane=zero, b_plane=zero, neck={})
         fast = rf.astar(gr, (57, 20), search_weight=1.5)
         monkeypatch.setattr(rf, "_load_astar", lambda: None)
         slow = rf.astar(gr, (57, 20), search_weight=1.5)
