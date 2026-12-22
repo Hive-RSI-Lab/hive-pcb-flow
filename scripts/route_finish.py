@@ -2024,41 +2024,49 @@ def unbend(gr: Grid, path):
     return out
 
 
+UNBEND_SPAN = 48    # corners one replacement may reach over: bounds the time
+
+
 def _unbend_run(gr: Grid, run: list) -> list:
-    k = run[0][2]
+    k, nx = run[0][2], gr.nx
 
-    def necked(cells):
-        return gr.neck and any((k, q[1] * gr.nx + q[0]) in gr.neck
-                               for q in cells)
+    def necked(q):
+        return bool(gr.neck) and (k, q[1] * nx + q[0]) in gr.neck
 
-    better = True
-    while better:
-        better = False
+    while True:
         at = _corners(run)
-        s = 0
-        while s < len(at) - 3:
-            hit = None
-            for e in range(len(at) - 1, s + 2, -1):   # the longest first
-                a, b = at[s], at[e]
-                if necked(run[a:b + 1]):
-                    continue
-                paid = _walk_cost(gr, run[a], run[a + 1:b + 1])
-                for diag_first in (True, False):
-                    new = _dogleg(run[a], run[b], diag_first)
-                    if necked(new) or _walk_cost(gr, run[a], new,
-                                                 paid + 1e-6) == INF:
-                        continue
-                    cand = run[:a + 1] + new + run[b + 1:]
-                    if len(_corners(cand)) < len(at) \
-                            and (hit is None or len(_corners(cand))
-                                 < len(_corners(hit))):
-                        hit = cand
-                if hit is not None:
-                    break
-            if hit is not None:
-                run, at, better = hit, _corners(hit), True
-            s += 1
-    return run
+        paid, necks = [0.0], [int(necked(run[0]))]    # running totals
+        for n in range(1, len(run)):
+            paid.append(paid[-1] + _walk_cost(gr, run[n - 1], run[n:n + 1]))
+            necks.append(necks[-1] + necked(run[n]))
+        out, s = [run[0]], 0
+        while s < len(at) - 1:
+            a, hit, e = at[s], None, min(len(at) - 1, s + UNBEND_SPAN)
+            while hit is None and e > s + 2:          # the longest first
+                b = at[e]
+                if necks[b] - necks[a] + necked(run[a]) == 0:
+                    for diag_first in (True, False):
+                        new = _dogleg(run[a], run[b], diag_first)
+                        if any(map(necked, new)) or _walk_cost(
+                                gr, run[a], new,
+                                paid[b] - paid[a] + 1e-6) == INF:
+                            continue
+                        if hit is None or _bends(out, new, run[b + 1:b + 2]) \
+                                < _bends(out, hit, run[b + 1:b + 2]):
+                            hit = new
+                e -= 0 if hit else 1
+            if hit is None:
+                e = s + 1
+                hit = run[a + 1:at[e] + 1]
+            out += hit
+            s = e
+        if len(_corners(out)) >= len(at):
+            return run
+        run = out
+
+
+def _bends(before: list, new: list, after: list) -> int:
+    return len(_corners(before[-2:] + new + after))
 
 
 def merge_close_vias(path: list, min_cells: float, can_move=None) -> list:

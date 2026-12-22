@@ -564,11 +564,15 @@ def test_unbend_keeps_a_staircase_at_a_neck_and_across_a_via():
         (4, 2, 0), (4, 2, 1)]
 
 
-def test_the_search_returns_no_bend_it_does_not_need():
-    """Every search result on random fields, C and Python alike: what the
-    search paid, only cells it may use, and never two bends where one costs
-    no more."""
+@pytest.mark.parametrize("engine", ["C", "Python"])
+def test_the_search_returns_no_bend_it_does_not_need(engine, monkeypatch):
+    """Search results on random fields: no dearer than what the search paid,
+    only cells it may use, the same ends, and fewer bends over all."""
     import random
+    if engine == "Python":
+        monkeypatch.setattr(rf, "_load_astar", lambda: None)
+    elif rf._load_astar() is None:
+        pytest.skip("no C compiler here")
     rnd = random.Random(4710)
     before = after = 0
     for _ in range(60):
