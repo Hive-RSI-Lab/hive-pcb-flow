@@ -48,12 +48,17 @@ measured ones.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import yaml
 
 import checklib
 from checklib import CheckError, violation
+
+_SCRIPTS = Path(__file__).resolve().parents[1]   # check_esd, check_ratings, check_fw
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
 
 NEIGHBOUR_MIN_W = 0.5
 NEIGHBOUR_MM = 10.0
@@ -179,8 +184,8 @@ def check_neighbours(script: str, pcb: Path, bg, entries: list,
 
 # --------------------------------------------------------------- fet_loss
 
-FIGURES = {"rds_on_mohm": "Rds_on", "qg_nc": "Qg", "tr_ns": "tr",
-           "tf_ns": "tf", "vf_v": "Vf"}
+FIGURES = ("rds_on_mohm", "qg_nc", "tr_ns", "tf_ns", "vf_v")
+SYMBOLS = ("Rds_on", "Qg", "tr", "tf", "Vf")     # the same, as a reader knows them
 
 
 def fet_row(fp: dict, rows: list | None = None) -> dict | None:
@@ -276,7 +281,7 @@ def check_fet_loss(script: str, bg, cons: dict, judged: list, air: float
                 dead_s=s(point["dead_ns"], 1e-9),
                 duty=1.0 if point["duty"] is None else point["duty"])
             power = sum(v for v in terms.values() if v is not None)
-            lacks = [n for k, n in FIGURES.items() if fig[k] is None]
+            lacks = [n for k, n in zip(FIGURES, SYMBOLS) if fig[k] is None]
             lacks += [n for k, n in (("vg_v", "vg_v"), ("dead_ns", "dead_ns"))
                       if point[k] is None]
             fact = {"ref": ref, "fet_loss_w": checklib.rnd(power),

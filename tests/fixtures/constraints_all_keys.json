@@ -97,6 +97,12 @@
   "voltage_pairs": [{"a": "+12V", "b": "GND", "voltage": 12,
                      "why": "input to return"}],
   "nets": [{"net": "+12V", "voltage": 12}],
+  "fet_switching": [
+    {"refs": ["Q1", "Q2"], "vds_v": 24, "current_a": 6, "fsw_khz": 400,
+     "vg_v": 10, "dead_ns": 30, "duty": 0.5, "rds_on_mohm": 8, "qg_nc": 20,
+     "tr_ns": 6, "tf_ns": 5, "vf_v": 0.9, "theta_ja_c_w": 50, "tj_max_c": 150,
+     "source": "datasheet"}
+  ],
   "thermal": [
     {"ref": "U2", "power_w": 1.5, "net": "GND", "dt_c": 40, "min_vias": 6,
      "min_vias_in_pad": 4,
@@ -104,8 +110,11 @@
      "rating": {"current_a": 3, "dcr_ohm": 0.02, "rise_c": 40,
                 "source": "datasheet"},
      "slug": "EP", "tj_max_c": 125, "power_max_w": 2.5,
-     "governor": "firmware current limit"},
+     "governor": "firmware current limit",
+     "near_ok": {"TH1": "reads this part's case"},
+     "rated": {"output_w": 15, "efficiency": 0.9, "source": "datasheet"}},
     {"ref": "U3", "power_w": 0.8, "airflow_m_s": 0.5, "theta_ja_c_w": 45,
+     "rated": {"output_w": 10, "loss_w": 0.8, "source": "datasheet"},
      "theta_source": "datasheet",
      "heatsink": {"source": "datasheet", "theta_sa_c_w": 20, "hold": "clip",
                   "mount_refs": "H1,H2", "spreading_c_w": 1,
