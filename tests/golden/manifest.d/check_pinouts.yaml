@@ -36,6 +36,49 @@ mutants:
     expect:
       kind: jack_contact_open
       ref: J92
+  pinout-barrel-over-current:
+    board: usbbuck4
+    script: mutations/pinout_barrel_over_current.py
+    check: check_pinouts
+    defect: >-
+      NETLIST and SIDECAR fault: 3 A asked of J92, a correctly wired
+      DC-005-20A barrel jack its maker rates 0.5 A ("20A" is a 2.0 mm pin)
+    expect:
+      kind: connector_over_current
+      ref: J92
+      net: /JACK_IN
+  pinout-barrel-switch-shorts:
+    board: usbbuck4
+    script: mutations/pinout_barrel_switch_shorts.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: barrel jack J92's switch contact wired to the supply with
+      the centre pin; with no plug in, the jack shorts the supply to ground
+    expect:
+      kind: jack_contacts_joined
+      ref: J92
+      net: /JACK_IN
+  pinout-barrel-unread:
+    board: usbbuck4
+    script: mutations/pinout_barrel_unread.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: barrel jack J94 has no recorded drawing, so nothing says
+      which pin its supply is on and its wiring isn't checked
+    expect:
+      kind: pinout_unknown
+      ref: J94
+  pinout-connector-unrated:
+    board: usbbuck4
+    script: mutations/pinout_connector_unrated.py
+    check: check_pinouts
+    defect: >-
+      NETLIST and SIDECAR fault: 3 A asked of the two-pin supply plug J93,
+      with no contact rating on file to judge it by
+    expect:
+      kind: connector_unrated
+      ref: J93
+      net: /JACK_IN
   pinout-cable-supply-volts:
     board: usbbuck4
     script: mutations/pinout_cable_supply_volts.py

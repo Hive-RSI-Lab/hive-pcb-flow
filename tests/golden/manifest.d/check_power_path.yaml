@@ -13,3 +13,14 @@ mutants:
       net: VBUS
       ref: J1
       pos: [105.5, 130.2]   # the neck track's midpoint, by J1
+  power-path-shared-trunk:
+    board: usbbuck4
+    script: mutations/power_path_shared_trunk.py
+    check: check_power_path
+    defect: >-
+      SIDECAR fault: +3V3 feeds U1 1 A and J2 0.8 A, each fine alone, through
+      one 0.8 mm F.Cu track out of L1 that carries about 1.5 A
+    expect:
+      kind: path_shared
+      net: "+3V3"
+      pos: [119.9, 106.9]   # the shared track, by L1
