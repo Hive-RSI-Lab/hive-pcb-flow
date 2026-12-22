@@ -248,6 +248,8 @@ def _pin_text_style(sym) -> tuple[bool, bool]:
 class Sym:
     """One placed symbol: where it was, where it goes, what its pins do."""
 
+    inward = False  # both pins of a two-pin part say their wire leaves inward
+
     def __init__(self, raw, form_text, libs_pins, libs_geo):
         self.text = form_text
         self.ref = "?"
