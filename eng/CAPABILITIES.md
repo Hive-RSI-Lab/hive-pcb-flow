@@ -82,6 +82,7 @@ fixes or generalises the tools the run used.
 
 | tool | domains | general parent | tests | what it does |
 |---|---|---|---|---|
+| `check_amp_input` | analog | input coupling RC settling against a DC-detect window (first-order step response) | test_check_amp_input.py, test_false_pass.py +3 | an amplifier's input coupling capacitor settles before the part's DC-detect fault trips (P8 verify suite, #1612). |
 | `check_antenna` | layout, rf | keep-out geometry rule on copper layers | test_antenna_straps.py, test_constraints_consumer_keys.py +6 | a radio module's PCB antenna has no copper under it and sits at the board edge (P8 verify suite). |
 | `check_backfeed` | power (inferred) | diode-clamp conduction between power domains (rail state analysis) | test_check_backfeed.py, test_check_reset_drive.py +2 | a powered domain driving current into a domain that can be off (#394, power-domain back-feed). |
 | `check_body_clash` | mechanical | 3D solid intersection | test_body_clash.py, test_checks_s5.py +2 | the parts' 3D bodies fit together on the board (P8 verify suite, #608). |
@@ -266,6 +267,7 @@ shared engine; a family of one is a parent with a single case.
 - **four-terminal sensing (current path vs sense path)** (1): `check_kelvin`
 - **heat conduction and spreading (finite volume)** (1): `lib/thermalfv`
 - **heat conduction and spreading (thermal resistance network)** (1): `check_thermal`
+- **input coupling RC settling against a DC-detect window (first-order step response)** (1): `check_amp_input`
 - **interface standard electrical requirements** (1): `check_usb_phy`
 - **interface standard pin assignment** (1): `check_pinouts`
 - **land pattern from package drawing (IPC-7351)** (1): `check_fp_geometry`

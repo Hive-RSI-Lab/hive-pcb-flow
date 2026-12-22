@@ -1011,7 +1011,7 @@ def _from_registry(script: str):
 
 # checks.d checks the sweep runs from their registry entry (#1723)
 REGISTRY_RUNNERS = (
-    "check_backfeed", "check_calcs", "check_cap_load", "check_ddr_timing",
+    "check_amp_input", "check_backfeed", "check_calcs", "check_cap_load", "check_ddr_timing",
     "check_ep_paste", "check_fp_attr", "check_fw", "check_isolation",
     "check_kelvin", "check_ldo_esr", "check_length_groups",
     "check_model_paths",

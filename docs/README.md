@@ -192,6 +192,11 @@ report_gen reads each stage's report from the name the recipes give it
 verify_all's own `reports/checks/summary.json`, `verify-summary.json`,
 `fab-export.json`, `bom-cpl.json` and `dfm-gate.json`.
 
+It also holds the documents to the layout: a pin table in `requirements.md`
+or a connector's pole list that disagrees with the pads is a violation
+(exit 1), and a part number that `parts.json` does not have at that refdes is
+a warning. `doc_check` in its payload lists each one with its file and line.
+
 ## Checkpoints are reports, except two looks at the board
 
 pcb-flow's checks are tools you run, not a stage machine: `set-phase` warns
@@ -557,6 +562,21 @@ place_metrics and route_quality report `channel_symmetry`: the share of each
 target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
+
+## Amplifier input capacitors and the DC-detect fault
+
+`check_amp_input` (#1612) finds a class-D amplifier with a row in
+`reference/amp_inputs.yaml` on the board's netlist, reads its gain from the
+divider on the gain pin, and works out how long each input's coupling
+capacitor takes to settle: C x Zi x ln(bias / input threshold), with the
+capacitor and the input impedance at the top of their tolerance. Pull the
+audio plug and one input of a pair ramps for that long while the other sits
+still, which the part reads as DC on the speaker. Longer than the part's
+DC-detect window is a warning with the largest capacitor that fits. The
+supply is the lower of constraints.json `voltages` and the rail's name; a
+supply or gain it can't read is taken at the slowest case, and the finding
+says so. Planted fault: 2.2 uF +/-20 % on a TPA3118 at 20 dB and 12 V, up to
+465 ms against 420 ms.
 
 ## Op-amp outputs into a cable or a big capacitor
 

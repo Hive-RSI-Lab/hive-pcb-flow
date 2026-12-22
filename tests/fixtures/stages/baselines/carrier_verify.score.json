@@ -18,6 +18,7 @@
    "check_mating": 0,
    "check_pdn": 0,
    "check_ratings": 0,
+   "check_amp_input": 0,
    "check_antenna": 1,
    "check_backfeed": 0,
    "check_body_clash": 1,
