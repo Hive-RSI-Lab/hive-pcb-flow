@@ -600,6 +600,27 @@ def test_dejog_leaves_a_jog_round_an_obstacle():
     assert rcl.find_snaps(segs, [], pads, [], env, dejog=True)[3] == 0
 
 
+def test_dejog_goes_back_to_a_jog_its_neighbour_was_blocking():
+    """Net A is tried first and held in its jog by net Z's; once Z runs
+    straight there is room, so A must be tried again in the same run."""
+    a = [S("a1", (0, 0), (5, 0), net="A"),
+         S("a2", (5, 0), (5.1, 0.1), net="A"),
+         S("a3", (5.1, 0.1), (12, 0.1), net="A")]
+    z = [S("z1", (-3, 0.45), (5, 0.45), net="Z"),
+         S("z2", (5, 0.45), (5.15, 0.6), net="Z"),
+         S("z3", (5.15, 0.6), (15, 0.6), net="Z")]
+    pads = [PD((0, 0), net="A", half=0.1), PD((12, 0.1), net="A", half=0.1),
+            PD((-3, 0.45), net="Z", half=0.1),
+            PD((15, 0.6), net="Z", half=0.1)]
+    fixed = _blob(8, -0.35)          # keeps A off its lower line
+    held = [("Z", LineString([s.a, s.b]).buffer(0.125)) for s in z]
+    assert _dejog(a, pads[:2], _env(fixed, *held))[3] == 0   # Z not moving
+    obs = [(*fixed, "o0")] + [(s.net, LineString([s.a, s.b]).buffer(0.125),
+                               s.uuid) for s in [*a, *z]]
+    env = rcl.SnapEnv({"F.Cu": obs}, {}, 0.2)
+    assert _dejog([*a, *z], pads, env)[3] == 2
+
+
 def test_dejog_never_trades_a_jog_for_a_slant():
     """0.1 mm over 12 mm is under half a degree, which off_angle lets pass:
     a merge still draws true 0/45/90 pieces only."""

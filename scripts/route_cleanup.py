@@ -1169,10 +1169,18 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
                    for key in sorted(live, key=str)) if dejog else 0
 
     joined = join()       # first, so a slide sees whole runs
-    merged = _merge_jogs(live, legs, board, gone, anchors, env, trees,
-                         added, vias, pads, arcs, put, keys=every,
-                         pours=pours)
-    joined += join()
+    merged = 0
+    while True:
+        n = _merge_jogs(live, legs, board, gone, anchors, env, trees,
+                        added, vias, pads, arcs, put, keys=every,
+                        pours=pours)
+        joined += join()
+        merged += n
+        # A net straightened late in the round may have been what blocked one
+        # tried before it. Every merge leaves its net with fewer jogs and a
+        # join adds none, so this ends.
+        if not n or not dejog:
+            break
     ops = [{"op": "remove", "uuid": u} for u in sorted(gone & board)]
     for (net, layer), cur in sorted(live.items(), key=lambda kv: kv[0]):
         for lid in sorted(k for k in cur if k in legs):
