@@ -470,6 +470,11 @@ class State:
                  "failing_count": result.get("failing_count", 0),
                  "total": (result.get("counts") or {}).get("total", 0),
                  "inputs": self._hash_gate_inputs(gate)}
+        # a verify that skipped a check still passes; the record must say so
+        # (routed.py reads it). Absent = the run reported no coverage at all.
+        if isinstance(result.get("coverage"), dict):
+            entry["not_run"] = sorted(
+                result["coverage"].get("skipped_error") or {})
         g = self.data["gates"].setdefault(
             gate, {"phase": phase or result.get("phase"), "status": None,
                    "attempts": 0, "last": None, "history": []})
