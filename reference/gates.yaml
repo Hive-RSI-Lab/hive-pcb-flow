@@ -165,7 +165,8 @@ gates:
     fail_severities: [error]
     max_count: 0
     description: >-
-      Strict release verification (verify_all --strict): every applicable
+      Strict release verification (verify_all --strict), which also fails while
+      the workspace has no bringup/plan.md (bringup_plan_missing, #1605): every applicable
       check must run; a missing constraints/decoupling/parts input or an errored
       check is a coverage failure (exit 2). Checks may only be excused via
       constraints.json verification.not_applicable entries carrying reason +
