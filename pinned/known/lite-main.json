@@ -1814,6 +1814,96 @@
    "kind": "thermal_neighbour",
    "verdict": "real",
    "reason": "The bulk cap sits 5.85 mm from the class-D amplifier's 2.0 W (kind added by #1635): its life halves every 10 C, so move it, or rate it for the temperature there and say so in near_ok."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": null,
+   "refs": [
+    "L1"
+   ],
+   "pos": [
+    90.0487,
+    87.323
+   ],
+   "kind": "power_loop_no_plane",
+   "verdict": "real",
+   "reason": "Ground copper covers 5% of the area under inductor L1 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": null,
+   "refs": [
+    "L2"
+   ],
+   "pos": [
+    98.365,
+    87.323
+   ],
+   "kind": "power_loop_no_plane",
+   "verdict": "real",
+   "reason": "Ground copper covers 0% of the area under inductor L2 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": null,
+   "refs": [
+    "L3"
+   ],
+   "pos": [
+    106.865,
+    87.323
+   ],
+   "kind": "power_loop_no_plane",
+   "verdict": "real",
+   "reason": "Ground copper covers 0% of the area under inductor L3 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": null,
+   "refs": [
+    "L4"
+   ],
+   "pos": [
+    115.365,
+    87.323
+   ],
+   "kind": "power_loop_no_plane",
+   "verdict": "real",
+   "reason": "Ground copper covers 0% of the area under inductor L4 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": null,
+   "refs": [
+    "L5"
+   ],
+   "pos": [
+    81.1144,
+    91.0346
+   ],
+   "kind": "power_loop_no_plane",
+   "verdict": "real",
+   "reason": "Ground copper covers 64% of the area under inductor L5 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": null,
+   "refs": [
+    "L6"
+   ],
+   "pos": [
+    80.1986,
+    102.3112
+   ],
+   "kind": "power_loop_no_plane",
+   "verdict": "real",
+   "reason": "Ground copper covers 50% of the area under inductor L6 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
   }
  ]
 }

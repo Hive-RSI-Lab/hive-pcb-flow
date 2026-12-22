@@ -340,6 +340,7 @@ check_reset_drive:
     - gate_on_at_reset
 
 check_return_path:
+  modules: [scripts/lib/groundlegs.py]
   no_fault:
     - hatch_impedance
     - missing_stitch_cap
