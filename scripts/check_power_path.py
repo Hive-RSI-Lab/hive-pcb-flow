@@ -1223,19 +1223,26 @@ def feeds_listed(bg, cons: dict, ref: str, net: str, known: dict,
                  derived: list[dict]) -> str | None:
     """The net `ref` brings current to from `net`, where a budget or a declared
     path says that net carries some, else None. Such a part cannot draw nothing
-    from `net`, whatever its entry's "loads" says."""
+    from `net`, whatever its entry's "loads" says. Where the far net's entries
+    name its source, only the parts they name feed it: a link nobody uses, a
+    backup switch and a protection diode do draw nothing."""
     far = {p.net for p in bg.pads_of(ref=ref)} - {None, net}
     says = {p["net"] for p in cons.get("power_paths") or []
             if p.get("from") == ref and p.get("current_a")}
+    named: dict[str, set] = {}
     for e in cons.get("power") or []:
         src = e.get("source") or []
-        if ref in ([src] if isinstance(src, str) else src) \
-                and known.get(e.get("net")):
-            says.add(e["net"])
+        named.setdefault(e.get("net"), set()).update(
+            [src] if isinstance(src, str) else src)
     for n in sorted(far):
-        if not check_ratings.is_ground(n) and (n in says or known.get(n) and (
-                _is_series(bg, ref) or ref in feeders(bg, n, derived)
-                or ref in series_sources(bg, n))):
+        if check_ratings.is_ground(n):
+            continue
+        if n in says:
+            return n
+        if known.get(n) and (ref in named[n] if named.get(n) else
+                             _is_series(bg, ref)
+                             or ref in feeders(bg, n, derived)
+                             or ref in series_sources(bg, n)):
             return n
     return None
 
