@@ -12,6 +12,7 @@ KiCad-bundled ngspice is (bin/hwde test exports it); it skips elsewhere.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -728,6 +729,54 @@ def test_a_power_entry_nobody_can_read_is_refused(tmp_path, power, says):
         check_power_path.planned_paths(bg, {"power": power}, [], 20.0)
 
 
+PATH = {"net": "3V3", "from": "J1", "to": "U1", "current_a": 3}
+
+
+@pytest.mark.parametrize("paths, says", [
+    *[([{**PATH, "current_a": x}], "current_a")
+      for x in ("nan", -1, 0, "abc", None, True, [3], float("inf"))],
+    *[([{**PATH, "dt_c": x}], "dt_c") for x in ("x", 0, -5, NAN, True)],
+    *[([{**PATH, key: x}], key)
+      for key in ("net", "from", "to") for x in (None, "", 5, ["U1"])],
+    ([{"net": "3V3", "to": "U1", "current_a": 3}], "from"),
+    ([PATH, "3V3"], "not a path"), (PATH, "must be a list"),
+    ("3V3:J1:U1:3", "must be a list")])
+def test_a_declared_path_nobody_can_read_is_refused(tmp_path, paths, says):
+    """"nan" and -1 A passed over any copper; the rest were a raw KeyError."""
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    with pytest.raises(check_power_path.checklib.CheckError, match=says):
+        check_power_path.planned_paths(bg, {"power_paths": paths}, [], 20.0)
+
+
+@pytest.mark.parametrize("amps", ["nan", "-1", "0", "abc", ""])
+def test_a_path_argument_without_a_current_is_refused(tmp_path, amps):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    with pytest.raises(check_power_path.checklib.CheckError, match="--path"):
+        check_power_path.planned_paths(bg, {}, [f"3V3:J1:U1:{amps}"], 20.0)
+
+
+@pytest.mark.parametrize("path", [
+    {}, {"current_a": "3"}, {"dt_c": None}, {"dt_c": "20"}])
+def test_a_readable_way_to_write_a_path_is_judged(tmp_path, path):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    got, = check_power_path.planned_paths(
+        bg, {"power_paths": [{**PATH, **path}]}, [], 20.0)
+    assert (got["current_a"], got["dt_c"]) == (3, 20)
+
+
+@pytest.mark.parametrize("entry, says", [
+    ({"net": "3V8", "current_a": 3}, "no such net"),
+    ({"net": "3V3", "loads": {"U1": 3}}, "no current_a"),
+    ({"net": "3V3", "current_a": 0, "loads": {"U1": 3}}, "no current_a")])
+def test_an_entry_that_judges_nothing_says_so(tmp_path, entry, says):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    left = []
+    assert check_power_path.planned_paths(
+        bg, {"power": [entry]}, [], 20.0, left=left) == []
+    assert [e["net"] for e in left] == [entry["net"]]
+    assert says in left[0]["why"]
+
+
 @pytest.mark.parametrize("entry", [
     {"net": "3V3"}, {"net": "3V3", "current_a": None},
     {"net": "3V3", "current_a": 0}, {"net": "3V3", "current_a": "0"}])
@@ -750,6 +799,7 @@ def test_a_readable_way_to_write_an_entry_is_judged(tmp_path, entry):
     ([(4, 30, 5, .3), (20, 50, 5, .3)], .3),          # halves that overlap
     ([(4, 30, 5, .3), (20, 50, 5.2, .3)], .3),        # and beside each other
     ([(4, 50, 5, .3), (4, 50, 5.2, .3)], .5),         # 0.1 mm in common
+    ([(4, 50, 5, .3), (4, 50, 5.1, .3)], .4),         # 0.2 mm in common
     ([(4, 50, 5, .3), (4, 50, 5.2, .3), (4, 50, 4.8, .3)], .7),
     ([(4, 50, 5, 1), (4, 50, 5.1, .3)], 1),           # one inside the other
     # a 0.3 mm neck with a 0.8 mm track laid over it
@@ -807,14 +857,92 @@ def test_pieces_that_cover_half_the_next_are_one_track(tmp_path, width, long,
                                                              rel=1e-3)
 
 
-def test_a_gap_between_pieces_of_a_line_stays_a_gap(tmp_path):
+@pytest.mark.parametrize("gap", [.4, 2])
+def test_a_gap_between_pieces_of_a_line_stays_a_gap(tmp_path, gap):
     assert _between_pads(tmp_path, _track("3V3", 4, 24, .3),
-                         _track("3V3", 26, 50, .3)) == 0
+                         _track("3V3", 24 + gap, 50, .3)) == 0
+
+
+def test_two_pieces_that_meet_in_a_pour_still_feed_it(tmp_path):
+    """Read as one track from 4 to 50 mm, neither end is in the pour."""
+    pour = """  (zone (net "3V3") (layer "F.Cu")
+    (polygon (pts (xy 20 4) (xy 30 4) (xy 30 14) (xy 20 14)))
+    (filled_polygon (layer "F.Cu")
+      (pts (xy 20 4) (xy 30 4) (xy 30 14) (xy 20 14))))
+"""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 25, 12, ("1", 0, "3V3")), pour,
+               _track("3V3", 4, 25, .3), _track("3V3", 25, 50, .3))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(.3), rel=1e-3)
+
+
+def _arc(a, b, w, back=False):
+    """The part from `a` to `b` degrees of a quarter turn of 10 mm radius,
+    from (14, 5) heading right to (24, 15) heading down."""
+    at = [(round(14 + 10 * math.sin(math.radians(d)), 6),
+           round(15 - 10 * math.cos(math.radians(d)), 6))
+          for d in (a, (a + b) / 2, b)]
+    (x0, y0), (x1, y1), (x2, y2) = at[::-1] if back else at
+    return (f'  (arc (start {x0} {y0}) (mid {x1} {y1}) (end {x2} {y2}) '
+            f'(width {w}) (layer "F.Cu") (net "3V3"))\n')
+
+
+@pytest.mark.parametrize("arcs, width", [
+    ([(0, 90, .3)], .3),
+    ([(0, 45, .3), (45, 90, .3)], .3),
+    ([(0, 90, .3), (0, 90, .3)], .3),
+    ([(0, 90, .3), (0, 90, .3, True)], .3),               # from either end
+    ([(0, 90, .3), (0, 45, .3), (45, 90, .3)], .3),       # and as two halves
+    ([(0, 30, .3), (30, 90, .3, True), (0, 90, .3)], .3),
+    ([(0, 30, .3), (0, 90, .3)], .3),                     # and as its start
+    ([(0, 45, .8), (0, 90, .3), (45, 90, .8)], .8),       # two wide halves
+    ([(0, 90, .3), (0, 90, .8)], .8),                     # the widest counts
+    ([(0, 90, .8, True), (0, 90, .3)], .8),
+    ([(0, 90, .3), (0, 45, .8)], .3)])                    # a wide half only
+def test_a_rounded_corner_carries_what_its_width_does(tmp_path, arcs, width):
+    """An arc stopped the check with a TypeError; one arc drawn from both ends
+    read as two."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 24, 25, ("1", 0, "3V3")),
+               _seg(4, 5, 14, 5, 2), _seg(24, 15, 24, 25, 2),
+               *[_arc(*a) for a in arcs])
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(width), rel=1e-3)
+
+
+def test_two_arcs_side_by_side_are_two_tracks(tmp_path):
+    other = _arc(0, 90, .3).replace("(start 14.0 5.0)", "(start 14 6)") \
+        .replace("(end 24.0 15.0)", "(end 23 15)") \
+        .replace("(mid 21.071068 7.928932)", "(mid 20.363961 8.636039)")
+    assert other.count("14 6)") == other.count("23 15)") == 1
+    assert "20.363961" in other
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 24, 25, ("1", 0, "3V3")),
+               _seg(4, 5, 14, 5, 3), _seg(24, 15, 24, 25, 3),
+               _arc(0, 90, .3), other)
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(2 * _amps(.3), rel=1e-3)
 
 
 def _seg(x0, y0, x1, y1, w):
     return (f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) '
             '(layer "F.Cu") (net "3V3"))\n')
+
+
+@pytest.mark.parametrize("off, lap", [(.4, .1), (.65, .2), (.65, .8), (.8, .4)])
+def test_two_ends_lapped_side_by_side_carry_the_track(tmp_path, off, lap):
+    """Two 1 mm tracks, the next starting beside the last one's end: the
+    copper is never narrower than 1 mm. Lapped .8 mm it read as open."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 40, 5 + off, ("1", 0, "3V3")),
+               _seg(4, 5, 20, 5, 1), _seg(20 - lap, 5 + off, 40, 5 + off, 1))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(1), rel=1e-3)
 
 
 # two 2 mm tracks whose round ends overlap 1.323 mm wide, 1.5 mm apart
@@ -861,6 +989,18 @@ def test_two_crossing_ways_read_the_same_in_short_pieces(tmp_path, piece):
                _fp("U1", "IC", 12, 5, ("1", 0, "3V3")), *parts)
     got = check_power_path.path_flow(bg, "3V3", "J1", "U1", 20, None, .02)
     assert got["amps"] == pytest.approx(2.849, rel=1e-3)
+
+
+def test_two_tracks_that_never_touch_are_open(tmp_path):
+    """0.1 mm apart along 26 mm, one from the source and one to the load. The
+    wide track widens the search for neighbours past the gap."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 50, 5.4, ("1", 0, "3V3")),
+               _seg(4, 5, 4, 30, 3),
+               _seg(4, 5, 40, 5, .3), _seg(14, 5.4, 50, 5.4, .3))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == 0
 
 
 def test_tracks_side_by_side_still_add_up(tmp_path):

@@ -118,6 +118,7 @@ from pathlib import Path
 
 from shapely import STRtree
 from shapely.geometry import LineString, Point
+from shapely.ops import unary_union
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
@@ -308,24 +309,33 @@ def _snap(xy):
     return (round(xy[0], SNAP), round(xy[1], SNAP))
 
 
+def _curves(arcs) -> list:
+    """The curved tracks without those that others already cover: an arc drawn
+    twice, from either end, or as its two halves as well, is one arc's copper.
+    The widest is kept, then the longest. An arc is held here as a run of
+    points, so one on another strays from it by a hair."""
+    kept: list = []
+    for t in sorted(arcs, key=lambda t: (-t.width, -t.length)):
+        under = [k.shape for k in kept if k.layer == t.layer]
+        if not under or t.shape.difference(unary_union(under).buffer(
+                t.width / 10)).length > TOL:
+            kept.append(t)
+    return kept
+
+
 def _merged(tracks) -> tuple[list, list]:
     """The tracks with the pieces of one straight line as one track, and for
     each the distances along it where a piece ended. A router may draw a line
     as short pieces that each cover half of the next, or draw it twice: that
     is one track's copper, and the pieces are not ways past one another.
-    Same layer, same width, on one line and touching; a gap stays a gap."""
-    out, joints, groups = [], [], {}
+    Same layer, same width, on one line and touching; a gap stays a gap.
+    Curves: see _curves."""
+    out = _curves([t for t in tracks if len(t.shape.coords) != 2])
+    joints, groups = [[] for _t in out], {}
     for t in tracks:
-        c = [tuple(xy) for xy in t.shape.coords]
-        if len(c) == 2:
+        if len(t.shape.coords) == 2:
             groups.setdefault((t.layer, t.width), []).append(t)
-        else:  # the same curve twice, whatever the widths: the widest
-            groups.setdefault((t.layer, min(c, c[::-1])), []).append(t)
-    for (_layer, key), group in groups.items():
-        if not isinstance(key, float | int):
-            out.append(max(group, key=lambda t: t.width))
-            joints.append([])
-            continue
+    for group in groups.values():
         group.sort(key=lambda t: -t.length)
         tree, used = STRtree([t.shape for t in group]), set()
         for i, t in enumerate(group):
@@ -341,14 +351,14 @@ def _merged(tracks) -> tuple[list, list]:
                 grown = False
                 lo, hi = min(on), max(on)
                 line = LineString([on[lo], on[hi]])
+                # only pieces that touch the line, so a gap stays a gap
                 for j in map(int, tree.query(line.buffer(IN_LINE))):
                     if j in used:
                         continue
                     at = [((x - ax) * ux + (y - ay) * uy,
                            (y - ay) * ux - (x - ax) * uy, (x, y))
                           for x, y in group[j].shape.coords]
-                    if any(abs(off) > IN_LINE for _d, off, _xy in at) or \
-                            max(at)[0] < lo - 1e-3 or min(at)[0] > hi + 1e-3:
+                    if any(abs(off) > IN_LINE for _d, off, _xy in at):
                         continue
                     used.add(j)
                     on.update((d, xy) for d, _off, xy in at)
@@ -363,12 +373,10 @@ def _merged(tracks) -> tuple[list, list]:
 def _over(t, u):
     """Where track `u` lies along `t` with their copper overlapping: (start,
     end) as distances along t, or None. Straight tracks within about 11
-    degrees of each other, or the same curve drawn twice. Side by side, a
-    stretch shorter than the narrower track is a joint between two ends, not
-    a double track, unless it is the whole of the shorter piece."""
+    degrees of each other; for curves see _curves."""
     a, b = list(t.shape.coords), list(u.shape.coords)
     if len(a) != 2 or len(b) != 2:
-        return (0.0, t.length) if a in (b, b[::-1]) else None
+        return None
     if min(t.length, u.length) <= TOL:
         return None
     (ax, ay), (bx, by) = a
@@ -386,12 +394,7 @@ def _over(t, u):
     if hi - lo <= TOL:
         return None
     mid = abs(o0 + ((lo + hi) / 2 - s0) * slope)
-    beside = mid > max(t.width, u.width) / 2
-    if mid >= reach or beside and hi - lo < min(
-            max(min(t.width, u.width), TOL),
-            JOINED * min(t.length, u.length)):
-        return None
-    return lo, hi
+    return (lo, hi) if mid < reach else None
 
 
 def doubled(tracks) -> dict:
@@ -429,9 +432,6 @@ def _added_amps(tracks, heap, i, at, amps) -> float:
     adds the current of the wider strip less that of the strips it joins.
     `amps` is the current a width carries."""
     t = tracks[i]
-    if len(t.shape.coords) != 2:  # the same curve: the widest, once
-        return 0.0 if any((-tracks[j].width, j) < (-t.width, i)
-                          for j in heap) else amps(t.width)
     (ax, ay), (bx, by) = t.shape.coords
     ux, uy = (bx - ax) / t.length, (by - ay) / t.length
     strips = []
@@ -1225,8 +1225,16 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
              if isinstance(v, dict)}
     for e in cons.get("power") or []:
         net = e.get("net")
-        if not net or net not in bg.nets or not e.get("current_a") \
-                or net in named:
+        if not net or net in named:
+            continue
+        if not _number(e.get("current_a")):
+            if e.get("loads"):
+                left.append({"net": net, "why": "its entry has loads but no "
+                             "current_a, so nothing was judged"})
+            continue
+        if net not in bg.nets:
+            left.append({"net": net, "why": "no such net on the board: its "
+                         "power entry judged nothing"})
             continue
         if check_ratings.is_ground(net):
             left.append({"net": net, "why": "ground: check_current judges it"})
@@ -1237,8 +1245,6 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
         refs = rail_parts(bg, net)
         loads = {k: float(v) for k, v in (e.get("loads") or {}).items()}
         full = float(e["current_a"])
-        if not full:
-            continue
         wide = set(power_parts(bg, net))
         here = {p.ref for p in bg.pads_of(net=net)}
         for ref in sorted(set(loads) - here):
@@ -1349,9 +1355,9 @@ def _number(v) -> float | None:
 
 
 def refuse_unreadable(cons: dict) -> None:
-    """Stop at a power entry with a value nobody can read. Passed over, it
-    would leave its rail unjudged, or make a load the rail's source, and the
-    board would still pass. A current_a that is missing, null or 0 is an
+    """Stop at a power entry or a declared path with a value nobody can read.
+    Passed over, it would leave its rail unjudged, or make a load the rail's
+    source, and the board would still pass. A current_a that is missing, null or 0 is an
     entry not filled in yet and is left alone."""
     power = cons.get("power") or []
     if not isinstance(power, list):
@@ -1383,6 +1389,27 @@ def refuse_unreadable(cons: dict) -> None:
                     bad = f"loads: {ref} {a!r} is not a current in amps"
         if bad:
             raise checklib.CheckError(f"power entry {net!r}: {bad}")
+    paths = cons.get("power_paths") or []
+    if not isinstance(paths, list):
+        raise checklib.CheckError("constraints \"power_paths\" must be a list "
+                                  f"of paths, not {paths!r}")
+    for i, p in enumerate(paths):
+        if not isinstance(p, dict):
+            raise checklib.CheckError(
+                f"power_paths[{i}]: {p!r} is not a path {{\"net\": ..., "
+                "\"from\": ..., \"to\": ..., \"current_a\": ...}")
+        for key in ("net", "from", "to"):
+            if not isinstance(p.get(key), str) or not p[key]:
+                raise checklib.CheckError(f"power_paths[{i}]: {key} "
+                                          f"{p.get(key)!r} is not a name")
+        if not _number(p.get("current_a")):
+            raise checklib.CheckError(
+                f"power_paths[{i}] ({p['net']}): current_a "
+                f"{p.get('current_a')!r} is not a current above 0 A")
+        if p.get("dt_c") is not None and not _number(p["dt_c"]):
+            raise checklib.CheckError(
+                f"power_paths[{i}] ({p['net']}): dt_c {p['dt_c']!r} is not a "
+                "temperature rise above 0")
 
 
 def unlisted_nets(bg, judged: set) -> list[dict]:
@@ -1407,12 +1434,15 @@ def planned_paths(bg, cons: dict, extra: list[str], dt: float,
     for p in cons.get("power_paths") or []:
         out.append({"net": p["net"], "from": p["from"], "to": p["to"],
                     "current_a": float(p["current_a"]),
-                    "dt_c": float(p.get("dt_c", dt)), "origin":
+                    "dt_c": float(p.get("dt_c") or dt), "origin":
                     "constraints power_paths", "derived": False})
     for item in extra:
         parts = item.split(":")
         if len(parts) != 4:
             raise checklib.CheckError(f"--path {item!r}: want NET:FROM:TO:A")
+        if not _number(parts[3]):
+            raise checklib.CheckError(f"--path {item!r}: {parts[3]!r} is not "
+                                      "a current above 0 A")
         out.append({"net": parts[0], "from": parts[1], "to": parts[2],
                     "current_a": float(parts[3]), "dt_c": dt,
                     "origin": "--path", "derived": False})
