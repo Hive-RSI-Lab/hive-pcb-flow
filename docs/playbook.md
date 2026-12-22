@@ -292,7 +292,10 @@ weighed like any other report:
   the band before and after snapping, and an ngspice tolerance Monte Carlo
   with yield (`lib/rfmatch.py`, `lib/tolerance.py`). On the board,
   `check_rf_match` (P8) judges the populated network against constraints
-  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB.
+  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB. A power
+  stage declares `z_target` with `z_tol_ohm` (an error when the populated
+  network misses it) and `c_shunt` (a warning when the switch node's Coss,
+  capacitors and copper leave the band).
 
 Sidecars (`constraints.json`, `decoupling.json`, `parts.json`, schematic)
 resolve from the board's own directory - keep them beside the board from P5
