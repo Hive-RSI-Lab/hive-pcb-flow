@@ -19,7 +19,8 @@ Two things differ from the P8 run:
     (power_corridor.MIN_NEED_MM) that is still open is listed in
     `left_for_later` (`laid_by` route_auto), and so is a poured net with an
     end no via has joined to the pour yet (`laid_by` stitch_vias). A pour in
-    pieces between two joined ends is a finding.
+    pieces between a source and a load that both stand on it is a finding,
+    whatever other part still waits for its via.
   * Each finding says what to do next. lib/power_corridor.py asks the
     placement whether the net's width fits between the parts at all:
       placement-adjust   it does not, or not beside the other power paths. No
@@ -34,7 +35,8 @@ Refuses (exit 2) a board with an unfilled zone: a pour that is not filled
 carries nothing, so every path through it would read as open. Refill with
 `kc.py drc --refill --save-board` first. Refuses too when nothing failed but
 check_current ran out of its time budget, the constraints name no net of this
-board, or a rail has no part known to feed it: that is not a pass. Exit 0 clean / 1 findings / 2 error.
+board, or a rail has no part known to feed it: that is not a pass.
+Exit 0 clean / 1 findings / 2 error.
 Never writes the board.
 """
 from __future__ import annotations
@@ -85,24 +87,30 @@ def net_verdicts(rows: list[dict], nets) -> dict:
                 f"{', '.join(r['with']) or 'the other power paths'}")
         out[net] = {"next": PLACE, "why": "; ".join(why), "corridors": [
             {"a": r["from"], "b": r["to"], "width_mm": r["need_mm"],
-             "net": net} for r in tight]}
+             "net": net} for r in tight
+            # a corridor runs between two parts; `why` names a rail's several
+            if len(r.get("sources", "1")) == len(r.get("rest", "1")) == 1]}
     return out
 
 
-def awaits_stitching(bg, net: str, refs) -> bool:
-    """A poured net with an end whose pads touch none of its copper yet: the
-    vias stitch_vias adds are what joins it (on a 2-layer board, after
-    route_auto). Both ends on the pour and still open is a pour in pieces."""
+def awaits_stitching(bg, net: str, sources, loads) -> bool:
+    """A poured net on which every source, or every load they do not reach,
+    touches none of its copper yet: the vias stitch_vias adds are what joins
+    it (on a 2-layer board, after route_auto). A source and a load that both
+    stand on copper and are still open is a pour in pieces, whatever other
+    part waits for its via."""
     if not any(z.filled for z in bg.zones_of(net=net)):
         return False
     laid = {ly: unary_union([bg.zone_fill(net, ly)]
                             + [t.poly for t in bg.tracks_of(net, ly)]
                             + [v.poly for v in bg.vias_of(net, ly)])
             for ly in bg.copper_layers}
-    return any(not any(p.poly.intersects(laid[ly])
-                       for p in bg.pads_of(net=net, ref=ref)
-                       for ly in laid if p.on(ly))
-               for ref in refs)
+
+    def joined(ref) -> bool:
+        return any(p.poly.intersects(laid[ly])
+                   for p in bg.pads_of(net=net, ref=ref)
+                   for ly in laid if p.on(ly))
+    return not any(map(joined, sources)) or not any(map(joined, loads))
 
 
 def judge(pcb: Path, constraints: Path | None) -> dict:
@@ -123,7 +131,8 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
     cur_rep, _ = check_current.run(argv)
     cons = checklib.load_json(constraints, "constraints") \
         if constraints else {}
-    room = power_corridor.judge(bg, cons, stitch_vias.board_clearance(pcb))
+    room = power_corridor.judge(bg, cons, stitch_vias.board_clearance(pcb),
+                                 whole_rails=True)
 
     # an open path of ordinary width is route_auto's, not the power route's
     outer = bg.copper_layers[0]
@@ -141,6 +150,7 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
             # judged for a whole rail, it names the source(s) in `refs` and
             # the parts they do not reach in `loads`
             ends = [*v["refs"], *v.get("loads", ())]
+            n_src = len(v["refs"]) if v.get("loads") else 1
             who = {"net": v["net"], "from": ends[0],
                    "to": ", ".join(ends[1:])}
             w = need.get((v["net"], *ends))
@@ -151,7 +161,7 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
                 later.append({**who, "need_mm": round(w, 3),
                               "laid_by": "route_auto"})
                 continue
-            if awaits_stitching(bg, v["net"], ends):
+            if awaits_stitching(bg, v["net"], ends[:n_src], ends[n_src:]):
                 later.append({**who, "need_mm": w and round(w, 3),
                               "laid_by": "stitch_vias"})
                 continue
@@ -178,7 +188,11 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
         other_findings=other,
         nothing_to_judge=(path_rep.get("nothing_to_judge")
                           if not cons.get("power") else None),
-        not_judged=cur_rep.get("not_judged"), timed_out_nets=timed_out)
+        not_judged=[*(cur_rep.get("not_judged") or []), *unfed,
+                    *(" ".join(filter(None, (r["net"], r.get("ref"))))
+                      + f": {r['why']}"
+                      for r in path_rep.get("not_judged") or [])] or None,
+        timed_out_nets=timed_out)
 
 
 def run(argv: list[str] | None = None):

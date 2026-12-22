@@ -334,6 +334,90 @@ def test_a_source_nothing_leaves_is_judged_like_any_open_path(tmp_path):
         == [("J1", "X9", "stitch_vias")]
 
 
+def test_a_part_waiting_for_its_via_does_not_excuse_a_pour_in_pieces(tmp_path):
+    """J1 and X9 each stand on a piece of the pour. X8, beside them, stands on
+    none: its via would not join the pieces."""
+    pieces = [_pour("F.Cu", 3, 25), _pour("F.Cu", 35, 57)]
+    x8 = _part("X8", 30, 35, [_pad(1, 0, 0, 1, 1, "VBUS", False)])
+    pcb = _to_x9(_board(tmp_path, 9.4, copper=[*pieces, x8],
+                        constraints=_rail(source="J1")))
+    p = _width(pcb)
+    assert [(v["kind"], v["loads"]) for v in p["violations"]] == [
+        ("path_open", ["X8", "X9"])]
+    assert p["left_for_later"] == []
+    assert _gate(pcb)[0] == 1
+
+
+def test_a_load_left_out_while_another_is_fed_is_open(tmp_path):
+    """Enough copper leaves J1, all of it for X8. X9 has none."""
+    pieces = [_pour("F.Cu", 3, 25), _pour("F.Cu", 35, 57)]
+    x8 = _part("X8", 15, 30, [_pad(1, 0, 0, 1, 1, "VBUS", False)])
+    pcb = _to_x9(_board(tmp_path, 9.4, copper=[*pieces, x8],
+                        constraints=_rail(source="J1")))
+    p = _width(pcb)
+    assert [(v["kind"], v["loads"]) for v in p["violations"]] == [
+        ("path_open", ["X9"])]
+    # its via still to come, X9 is stitch_vias's
+    pcb = _to_x9(_board(tmp_path, 9.4, name="later",
+                        copper=[_pour("F.Cu", 3, 25), x8],
+                        constraints=_rail(source="J1")))
+    p = _width(pcb)
+    assert p["violations"] == []
+    assert [(x["to"], x["laid_by"]) for x in p["left_for_later"]] == [
+        ("X9", "stitch_vias")]
+
+
+def test_a_whole_rail_with_no_room_moves_the_parts(tmp_path):
+    """Judged for the rail or for one load, the same gap gives the same next
+    step."""
+    kw = {"copper": _strap(2.8, y=20), "constraints": _rail(source="J1")}
+    p = _width(_to_x9(_board(tmp_path, 3.0, **kw)))
+    assert p["next"] == "placement-adjust"
+    assert p["nets"]["VBUS"]["corridors"] == [
+        {"a": "J1", "b": "X9", "width_mm": 9.0, "net": "VBUS"}]
+    x8 = _part("X8", 45, 30, [_pad(1, 0, 0, 1, 1, "VBUS", True)])
+    kw["copper"] = [*kw["copper"], x8]
+    p = _width(_to_x9(_board(tmp_path, 3.0, name="two", **kw)))
+    assert p["next"] == "placement-adjust"
+    # which of the two needs the width is not known, so no pair is named
+    assert p["nets"]["VBUS"]["corridors"] == []
+    assert "J1 -> X8 + X9 needs 9 mm" in p["nets"]["VBUS"]["why"]
+
+
+def _two_ics(pcb):
+    pcb.write_text(pcb.read_text().replace('"Q1"', '"U2"')
+                   .replace('"J1"', '"U1"'))
+    return pcb
+
+
+@pytest.mark.parametrize("copper", [
+    [], [_pour("F.Cu", 3, 25), _pour("F.Cu", 35, 57)]],
+    ids=["nothing drawn", "a pour in pieces"])
+def test_a_rail_nothing_joins_and_nothing_feeds_is_not_a_pass(tmp_path,
+                                                              copper):
+    """With no track there is no track too thin, which is not a rail that
+    carries its current."""
+    with pytest.raises(power_width.checklib.CheckError, match='"source"'):
+        _width(_two_ics(_board(tmp_path, 9.4, copper=copper,
+                               constraints=_rail())))
+    # one whole pour is judged by check_current whoever feeds it
+    p = _width(_two_ics(_board(tmp_path, 9.4, name="whole",
+                               copper=[_pour("F.Cu", 3, 57)],
+                               constraints=_rail())))
+    assert p["violations"] == []
+    # a rail of ordinary width is route_auto's to draw
+    p = _width(_two_ics(_board(tmp_path, 9.4, name="thin", copper=copper,
+                               constraints=_rail(0.9))))
+    assert p["violations"] == []
+
+
+def test_the_report_says_what_was_not_judged(tmp_path):
+    p = _width(_two_ics(_board(tmp_path, 9.4, copper=_strap(8.0, y=20),
+                               constraints=_rail())))
+    assert p["violations"]          # check_current's: 8 mm for 9
+    assert any('"source": "J1"' in line for line in p["not_judged"])
+
+
 def test_a_rail_with_no_known_source_is_not_a_pass(tmp_path, monkeypatch):
     """Two ICs, nothing known to feed them, and copper that could not carry
     the rail from every place the current may come in. check_current is held
@@ -346,9 +430,7 @@ def test_a_rail_with_no_known_source_is_not_a_pass(tmp_path, monkeypatch):
     def board(name, width, **entry):
         pcb = _board(tmp_path, 9.4, copper=_strap(width, y=20), name=name,
                      constraints=_rail(**entry))
-        pcb.write_text(pcb.read_text().replace('"Q1"', '"U2"')
-                       .replace('"J1"', '"U1"'))
-        return pcb
+        return _two_ics(pcb)
     with pytest.raises(power_width.checklib.CheckError, match='"source"'):
         _width(board("thin", 8.0))
     assert _width(board("wide", 9.1))["next"] is None

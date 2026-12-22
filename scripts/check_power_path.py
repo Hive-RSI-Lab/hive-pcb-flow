@@ -129,6 +129,7 @@ import check_ratings  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
+import power_corridor  # noqa: E402
 
 SCRIPT = "check_power_path"
 INF = 1e9
@@ -1202,6 +1203,22 @@ def _any_route_does(bg, net: str, amps: float, dt: float, via_a, plating
             for v in bg.vias_of(net))
 
 
+def _all_joined(bg, net: str, dt: float, via_a, plating, graphs: dict) -> bool:
+    """Does copper join every part of the net that is not a passive? A net
+    with nothing drawn has no track too thin for it either."""
+    refs = _active_parts(bg, net)
+    return all(f["amps"] is None or f["amps"] > 1e-9 for f in (
+        path_flow(bg, net, refs[0], r, dt, via_a, plating, graphs)
+        for r in refs[1:]))
+
+
+def _active_parts(bg, net: str) -> list[str]:
+    """The net's parts that can feed it or draw from it."""
+    return sorted(r for r in {p.ref for p in bg.pads_of(net=net)}
+                  if _kind(r) not in PASSIVE
+                  and (_kind(r) != "R" or _is_series(bg, r)))
+
+
 def budget_paths(bg, cons: dict, named: set, dt: float,
                  left: list | None = None,
                  groups: list | None = None) -> list[dict]:
@@ -1318,8 +1335,7 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             if own is None and len(refs) > 2:
                 out[-1]["unbounded"] = True
         # a part whose draw nothing says: only the rail's total is known
-        rest = sorted(r for r in here - sources if _kind(r) not in PASSIVE
-                      and (_kind(r) != "R" or _is_series(bg, r)))
+        rest = [r for r in _active_parts(bg, net) if r not in sources]
         if not known_feed or set(rest) <= set(together) or any(
                 p["net"] == net and p["current_a"] >= full for p in out):
             rest = []
@@ -1546,7 +1562,26 @@ def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
                 SCRIPT, kind="path_shared", amps=amps, current_a=full,
                 loads=group["rest"], neck_tracks=r["neck_tracks"],
                 neck_vias=r["neck_vias"]))
+        else:
+            # enough leaves the source, for the parts it reaches
+            cut = [x for x in group["rest"] if _open_between(
+                bg, group, x, via_a, plating, graphs)]
+            if cut:
+                out.append(checklib.violation(
+                    SCRIPT, "error", None, None, net, group["sources"],
+                    f"{net} {src}: no copper path from it to "
+                    f"{' or '.join(cut[:6])}"
+                    + (f" and {len(cut) - 6} more" if len(cut) > 6 else "")
+                    + ", though it feeds the rail's other parts"
+                    + _assumed_text(group), SCRIPT, kind="path_open",
+                    current_a=full, dt_c=group["dt_c"], loads=cut))
     return out
+
+
+def _open_between(bg, group: dict, ref: str, via_a, plating, graphs) -> bool:
+    amps = path_flow(bg, group["net"], group["sources"], ref, group["dt_c"],
+                     via_a, plating, graphs)["amps"]
+    return amps is not None and amps <= 1e-9
 
 
 def run(argv=None):
@@ -1597,8 +1632,15 @@ def run(argv=None):
                 neck_vias=r["neck_vias"]))
     for row in left:
         full, dt_c = row.pop("no_source", (0.0, a.dt))
-        if full and not _any_route_does(bg, row["net"], full, dt_c,
-                                        a.via_amps, a.plating_mm):
+        # a narrow rail nobody has drawn yet is route_auto's
+        wide = check_current.required_width_mm(
+            full, dt_c, bg.stackup.copper_thickness[bg.copper_layers[0]]
+            ) >= power_corridor.MIN_NEED_MM if full else False
+        if full and not (
+                _any_route_does(bg, row["net"], full, dt_c, a.via_amps,
+                                a.plating_mm)
+                and (not wide or _all_joined(bg, row["net"], dt_c, a.via_amps,
+                                             a.plating_mm, graphs))):
             vios.append(checklib.violation(
                 SCRIPT, "error", None, None, row["net"],
                 [row["ref"]] if row.get("ref") else [],

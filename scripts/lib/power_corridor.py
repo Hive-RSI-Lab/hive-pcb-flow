@@ -387,16 +387,21 @@ def widest_cut(field: Field, net: str, free, src, dst):
     return area, widths, (x, y, ly)
 
 
-def paths(bg, constraints: dict, dt: float = 10.0) -> list[dict]:
+def paths(bg, constraints: dict, dt: float = 10.0,
+          whole_rails: bool = False) -> list[dict]:
     """The planned power paths worth a corridor, widest first, one per (net,
-    pair): each with need_mm (outer layer) and area_mm2."""
+    pair): each with need_mm (outer layer) and area_mm2. With `whole_rails`,
+    also the rails whose loads' draws are not known: from the sources to those
+    loads taken together (`sources` and `rest`), at the rail's current."""
     import check_current
     import check_power_path
     outer = bg.copper_layers[0]
     cu = float(bg.stackup.copper_thickness[outer])
     best: dict = {}
     budget = {e.get("net"): e for e in constraints.get("power") or []}
-    for row in check_power_path.planned_paths(bg, constraints, [], dt):
+    groups: list = []
+    for row in check_power_path.planned_paths(bg, constraints, [], dt,
+                                              groups=groups):
         entry = budget.get(row["net"]) or {}
         # an IC on a rail with a tap budget draws the tap, not the rail
         row["to_ic"] = check_power_path._kind(row["to"]) in \
@@ -412,18 +417,28 @@ def paths(bg, constraints: dict, dt: float = 10.0) -> list[dict]:
         if key not in best or need > best[key]["need_mm"]:
             best[key] = {**row, "need_mm": round(float(need), 3),
                          "area_mm2": need * cu}
+    for g in groups if whole_rails else ():
+        need = check_current.required_width_mm(g["rail_a"], g["dt_c"], cu)
+        if g["rest"] and need >= MIN_NEED_MM:
+            ends = {"from": " + ".join(g["sources"]),
+                    "to": " + ".join(g["rest"])}
+            best[(g["net"], "rail")] = {
+                "net": g["net"], **ends, "sources": g["sources"],
+                "rest": g["rest"], "current_a": g["rail_a"],
+                "dt_c": g["dt_c"], "origin": "constraints power budget",
+                "need_mm": round(float(need), 3), "area_mm2": need * cu}
     return sorted(best.values(), key=lambda r: (-r["need_mm"], r["net"],
                                                 r["from"], r["to"]))
 
 
 def judge(bg, constraints: dict, clearance: float,
-          cell_mm: float | None = None) -> dict:
+          cell_mm: float | None = None, whole_rails: bool = False) -> dict:
     """Every power path's room: {cell_mm, clearance_mm, paths: [row]}. A row's
     `room` is "ok", "shared" (fits alone, not with the others), "none" (the
     placement cannot carry it) or "unproven" (the narrowest cut is wide enough
     but no drawn corridor was found, e.g. a pin field crossed by many thin
     strands) or "unplaced" (an end is not on the board yet), with room_mm, at, layer, and lanes."""
-    rows = paths(bg, constraints)
+    rows = paths(bg, constraints, whole_rails=whole_rails)
     if not rows:
         return {"cell_mm": None, "clearance_mm": clearance, "paths": []}
     field = Field(bg, constraints, clearance, cell_mm,
@@ -431,8 +446,10 @@ def judge(bg, constraints: dict, clearance: float,
     cu0 = field.cu[field.layers[0]]
     for r in rows:
         free = field.free(r["net"])
-        r["_src"] = field.terminal(r["net"], r["from"])
-        r["_dst"] = field.terminal(r["net"], r["to"])
+        r["_src"], r["_dst"] = (
+            _either(field.terminal(r["net"], ref) for ref in refs)
+            for refs in (r.get("sources") or [r["from"]],
+                         r.get("rest") or [r["to"]]))
         if not (_any(r["_src"]) and _any(r["_dst"])):
             # a part still off the board: legality reports that
             r["room"], r["room_mm"] = "unplaced", None
@@ -458,6 +475,16 @@ def judge(bg, constraints: dict, clearance: float,
         r["area_mm2"] = round(float(r["area_mm2"]), 4)
     return {"cell_mm": round(field.cell, 3), "clearance_mm": clearance,
             "paths": rows}
+
+
+def _either(terminals) -> dict:
+    """Several parts' terminals taken as one."""
+    first, *more = terminals
+    out = dict(first)
+    for masks in more:
+        for ly, m in masks.items():
+            out[ly] = out[ly] | m
+    return out
 
 
 def _any(masks: dict) -> bool:
