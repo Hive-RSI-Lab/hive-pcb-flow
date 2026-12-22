@@ -12,6 +12,11 @@ The answer comes from the workspace's state.json, where gate.py records each
 run with the hashes of the files it read. So an edit after the last run turns
 the answer back to NOT ROUTED by itself, and so does a verify run that had to
 skip a check (a missing input), because nobody has seen what it would say.
+A check that ran but could not judge some part or net doesn't block the
+answer; the sentence says how many such checks there were, since "routed" is
+silent about what they left out. A verify recorded from a saved report
+(gate.py --report) is tied to the board file only: nothing shows which
+constraints.json that report read.
 
 It is a status, not a wall: it stops nothing. Quote its line wherever a
 report, a picture or a message says how far the routing is.
@@ -76,7 +81,17 @@ def judge(name: str, entry: dict | None, current: dict) -> dict:
         if last["not_run"]:
             return no(f"passed but {len(last['not_run'])} check(s) could not "
                       f"run: {_names(last['not_run'])}")
-    return {"ok": True, "why": f"passed on this version ({when})"}
+    if name == "drc_routed" and not (last.get("inputs") or {}).get("sch"):
+        return no("passed, but there was no schematic to compare the board "
+                  "with")
+    why = f"passed on this version ({when})"
+    part, idle = last.get("partly_judged") or {}, last.get("nothing_to_judge")
+    if part:
+        why += (f", but {len(part)} check(s) could not judge everything: "
+                f"{_names(f'{n} ({k})' for n, k in part.items())}")
+    if idle:
+        why += f"; {len(idle)} check(s) found nothing to judge"
+    return {"ok": True, "why": why}
 
 
 def status(pcb: Path) -> dict:

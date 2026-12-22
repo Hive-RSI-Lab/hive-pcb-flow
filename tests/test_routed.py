@@ -12,6 +12,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
+import gate as gate_mod  # noqa: E402
 import routed  # noqa: E402
 import state as state_mod  # noqa: E402
 from test_gate_record import BOARD, _err, make_ws, run_gate, verify_report  # noqa: E402
@@ -30,10 +31,16 @@ def record(ws: Path, gate: str, state: str = "pass", failing: int = 0, **extra):
     st.save()
 
 
+def with_sch(w: Path) -> Path:
+    (w / "kicad" / f"{BOARD}.kicad_sch").write_text("(kicad_sch)",
+                                                    encoding="utf-8")
+    return w
+
+
 @pytest.fixture
 def ws(tmp_path):
     """Both gates recorded as passed, in full, on the current files."""
-    w = make_ws(tmp_path)
+    w = with_sch(make_ws(tmp_path))
     record(w, "drc_routed")
     record(w, "verify", coverage=COV)
     return w
@@ -52,7 +59,7 @@ def test_nothing_recorded_is_not_routed(tmp_path):
 
 
 def test_drc_alone_is_not_routed(tmp_path):
-    w = make_ws(tmp_path)
+    w = with_sch(make_ws(tmp_path))
     record(w, "drc_routed")
     st = routed.status(board_of(w))
     assert st["routed"] is False and st["gates"]["drc_routed"]["ok"]
@@ -114,7 +121,7 @@ def test_a_board_with_no_workspace(tmp_path):
 
 def test_gate_records_the_skipped_checks(tmp_path):
     """Through gate.py itself, so the two ends cannot drift apart."""
-    w = make_ws(tmp_path)
+    w = with_sch(make_ws(tmp_path))
     record(w, "drc_routed")
     rep = verify_report(board_of(w))
     rep["coverage"] = {"strict": False, "required": [], "ran": [],
@@ -127,6 +134,44 @@ def test_gate_records_the_skipped_checks(tmp_path):
     assert routed.status(board_of(w))["routed"] is True
     assert run_gate(w, verify_report(board_of(w), [_err()])) == 1
     assert "failed with 1 finding(s)" in routed.status(board_of(w))["line"]
+
+
+@pytest.mark.parametrize("name", [f"{BOARD}.kicad_pcb", "constraints.json"])
+def test_a_file_edited_during_the_run_is_not_recorded(ws, monkeypatch, name,
+                                                      capsys):
+    """The run read the old file; recording it would pass the new one."""
+    def slow_verify(_gate, board):
+        (ws / "kicad" / name).write_text(
+            "(kicad_pcb (net 1))" if name.endswith("pcb") else '{"new": 1}',
+            encoding="utf-8")
+        return {**verify_report(Path(board)), "coverage": COV}
+    monkeypatch.setattr(gate_mod, "run_report_for_gate", slow_verify)
+    assert gate_mod.main(["--gate", "verify", str(board_of(ws))]) == 2
+    assert "changed while the gate was running" in capsys.readouterr().out
+    assert routed.status(board_of(ws))["routed"] is False
+
+
+def test_a_run_with_no_edit_is_recorded(ws, monkeypatch, capsys):
+    monkeypatch.setattr(gate_mod, "run_report_for_gate", lambda _g, b: {
+        **verify_report(Path(b)), "coverage": COV})
+    assert gate_mod.main(["--gate", "verify", str(board_of(ws))]) == 0
+    assert routed.status(board_of(ws))["routed"] is True
+
+
+def test_the_line_says_what_was_left_out(ws):
+    record(ws, "verify", coverage={
+        "skipped_error": {}, "not_judged": {"check_power_path": ["V1", "V2"]},
+        "nothing_to_judge": {"check_antenna": "no antenna"}})
+    st = routed.status(board_of(ws))
+    assert st["routed"] is True
+    assert "could not judge everything: check_power_path (2)" in st["line"]
+    assert "1 check(s) found nothing to judge" in st["line"]
+
+
+def test_drc_without_a_schematic_is_not_routed(ws):
+    (ws / "kicad" / f"{BOARD}.kicad_sch").unlink()
+    record(ws, "drc_routed")
+    assert "no schematic to compare" in routed.status(board_of(ws))["line"]
 
 
 def test_exit_codes(ws, tmp_path, capsys):

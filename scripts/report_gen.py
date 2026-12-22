@@ -687,7 +687,12 @@ class DocBuilder:
             self.ws)
         if not pcb.is_file():
             return r"Routing: \emph{no board file yet}."
-        return "Routing: " + latex_escape(routed.status(pcb)["line"]) + "."
+        try:
+            line = routed.status(pcb)["line"]
+        except Exception as exc:  # noqa: BLE001 - said in the report
+            self.warn(f"routing status could not be read: {exc}")
+            line = "status could not be read, so treat it as NOT ROUTED"
+        return "Routing: " + latex_escape(line) + "."
 
     def due_gate(self, gate: str) -> bool:
         for ph, g in statemod.GATE_ORDER:
