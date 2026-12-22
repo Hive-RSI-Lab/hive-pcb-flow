@@ -654,6 +654,16 @@ limits declared, no height is judged. Parts with no model are listed in
 `not_judged`: a board with few models is hardly judged, so read that list. The
 visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 
+`check_mounting` (verify suite, #1088, #1593) asks how the board is held and
+whether it fits its case. It warns when a board big enough to need screws has no
+place for one (`no_mounting_holes`), and when copper on a net other than ground
+or the hole's own lies under a screw's head or washer (`copper_under_washer`): a
+washer is one drill diameter in radius unless a `placement.keepouts` rect that
+names the hole says otherwise. State the case in constraints and it is compared
+too: `mechanical.outline_max_mm` (`outline_over_cap`, a warning) and
+`mechanical.mounting_holes` (`mounting_pattern_mismatch`, an error). Neither is
+judged when it isn't declared.
+
 `lib_pull` runs the same fit on every footprint it pulls
 (`check_model_fit.fit_footprint`) and writes the fitted `(offset)`,
 `(rotate)` and `(scale)` into the library's `(model ...)`, so a model

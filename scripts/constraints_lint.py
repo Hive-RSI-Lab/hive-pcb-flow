@@ -398,6 +398,8 @@ ANNOTATION_SUFFIXES = {"note", "notes", "reason", "comment", "source"}
 # check_mounting.MOUNTS_BY (tests/test_check_mounting.py keeps them equal)
 MOUNTS_BY = ("clip", "adhesive", "stack", "rail", "edge_card", "castellated",
              "cable", "none")
+# check_mounting.ORIGINS, kept equal the same way
+HOLE_ORIGINS = ("top_left", "bottom_left", "file")
 
 
 def _is_num(v) -> bool:
@@ -784,6 +786,31 @@ class _FileLint:
                              f"{path}: mechanical.mounting must be {{by: one "
                              f"of {', '.join(MOUNTS_BY)}, why: "
                              "text}", path)
+                cap = val.get("outline_max_mm") \
+                    if isinstance(val, dict) else None
+                if cap is not None and not (
+                        isinstance(cap, list) and len(cap) == 2
+                        and all(num(v) and v > 0 for v in cap)):
+                    # check_mounting (#1593): the size the brief caps
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.outline_max_mm must be "
+                             "[W, H], two numbers > 0", path)
+                pat = val.get("mounting_holes") \
+                    if isinstance(val, dict) else None
+                if pat is not None and not (
+                        isinstance(pat, dict)
+                        and pat.get("origin", "top_left") in HOLE_ORIGINS
+                        and isinstance(pat.get("holes"), list)
+                        and pat["holes"]
+                        and all(isinstance(h, dict) and num(h.get("x"))
+                                and num(h.get("y")) and num(h.get("drill_mm"))
+                                and h["drill_mm"] > 0
+                                for h in pat["holes"])):
+                    # check_mounting (#1593): where the case has its bosses
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.mounting_holes must be "
+                             "{holes: [{x, y, drill_mm > 0}, ...], origin?: "
+                             f"{'|'.join(HOLE_ORIGINS)}}}", path)
                 mh = val.get("mount_heights") \
                     if isinstance(val, dict) else None
                 if mh is not None and not (isinstance(mh, dict) and all(

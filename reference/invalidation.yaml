@@ -95,7 +95,8 @@ artifact_kinds:
 # T7): erc reads the schematic + project severities; drc gates read the board,
 # the schematic (parity), the project rules and the DRU; place reads the
 # board + its sidecars (gate.py takes constraints/decoupling from the board's
-# own directory; verify and place each honor their waiver sidecar); verify also
+# own directory; verify and place each honor their waiver sidecar, and
+# power_route honors verify's); verify also
 # reads the netlist (or exports one from the schematic when there is none), the
 # project and custom rules, the part records (kicad/parts.json, parts/), the
 # power tree and the fab folder's BOM and CPL (check_bom_sync). Not tracked
@@ -109,6 +110,7 @@ gate_inputs:
   drc:        [pcb, sch, pro, dru]
   drc_routed: [pcb, sch, pro, dru]
   place:      [pcb, constraints, decoupling, place_waivers]
+  power_route: [pcb, constraints, waivers]
   verify:     [pcb, sch, pro, dru, netlist, constraints, decoupling, parts, parts_dir, power_tree, waivers, bom, bom_full, cpl]
   sim:        [sims]
   sim_due:    [sch, sims]

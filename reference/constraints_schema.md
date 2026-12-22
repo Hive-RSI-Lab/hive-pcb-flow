@@ -310,6 +310,18 @@ Consumers per key (script -> phase):
     // mounting hole says how it is held instead. by: clip | adhesive |
     // stack | rail | edge_card | castellated | cable | none; why is required.
     "mounting": {"by": "rail", "why": "slides into the case by its side tabs"},
+    // check_mounting (#1593): the board against the case it goes in. Write
+    // both whenever the brief or a drawing gives the numbers; absent, neither
+    // is judged. outline_max_mm [W, H]: the largest the outline may be, tried
+    // both ways round; over by more than 0.1 mm: outline_over_cap, warning.
+    "outline_max_mm": [50, 40],
+    // mounting_holes: each hole the case has a boss for, x and y in mm from
+    // the outline's bounding box. origin top_left (the default, y down) |
+    // bottom_left (y up, as most mechanical drawings) | file (KiCad's own
+    // coordinates). No round hole within 0.2 mm of the centre and 0.1 mm of
+    // the drill: mounting_pattern_mismatch, error. Extra holes are fine.
+    "mounting_holes": {"origin": "top_left", "holes": [
+      {"x": 4, "y": 4, "drill_mm": 3.2}, {"x": 46, "y": 36, "drill_mm": 3.2}]},
     // check_model_fit (#1191, #980): a raised part's mounting height as
     // built, against its placed 3D model. datum body_underside (the body's
     // underside above the board top) | lead_protrusion (lead tips past the
@@ -761,6 +773,9 @@ Consumers per key (script -> phase):
     //        default) every copper layer; "layers": ["In1.Cu"] names them.
     //        With "copper" left out, an entry whose words say antenna or
     //        no copper is judged as true; false = parts only.
+    //        A rect that names a mounting hole (H1) or is centred on it also
+    //        says how wide its screw head or washer is: check_mounting's
+    //        copper_under_washer takes half its short side (#1593).
     "edge_band_mm": 0.5, "edge_band_layers": ["F.Cu", "B.Cu"],
     //        keepout_gen: a copper keep-out band this wide along the board
     //        edge, following the outline (no tracks, no vias; pours, pads
@@ -769,7 +784,8 @@ Consumers per key (script -> phase):
     "separation": [{"a": ["U3"], "b": ["U5"], "min_mm": 10}],
     "corridors": [{"a": "J1", "b": "U1", "width_mm": 5.5, "net": "VBUS"}],
     //        keep-clear swath between two parts; place_anneal charges any
-    //        other body per mm2 of intrusion (T6 P6A-5)
+    //        other body per mm2 of intrusion (T6 P6A-5). The place gate
+    //        prints the entry to add when a power path has no room (#1874)
     "sides": [{"ref": "J1", "side": "front", "reason": "mates from the top"}]
     //        U19: the side a part MUST be assembled on. place_anneal can
     //        otherwise move a cluster to the back when that measurably wins

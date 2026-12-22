@@ -26,7 +26,11 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
 5. **Size & mounting** - outline limits (mark HARD vs soft: hard caps bind
    permanently at P5 board_init), mounting holes (count, screw size, and
    whether plated or bare - unstated means board_init's default: four plated
-   M3 holes on GND once the board is 30 mm across), height limits. Under a
+   M3 holes on GND once the board is 30 mm across), height limits. When the
+   user or a drawing gives numbers, copy them exactly: the size cap as W x H,
+   and each hole's x, y, drill and which corner they are measured from. They
+   go into constraints `mechanical.outline_max_mm` and
+   `mechanical.mounting_holes`, which check_mounting holds the board to. Under a
    binding whose geometry is an OUTPUT (`canonical`, `bounded`), any dimension
    here is a PREFERENCE: write it `RELAXABLE (<binding>)` or say `no HARD cap`
    - unmarked, it binds at P5 and placement optimizes to fit it, which is

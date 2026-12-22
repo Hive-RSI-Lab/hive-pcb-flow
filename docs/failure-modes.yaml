@@ -165,11 +165,11 @@ modes:
   shows: board does not fit; holes 94x74 vs 90x70
   catch: compare holes and outline to requirements/ICD
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: mounting_pattern_mismatch, outline_over_cap (declared only)
+    level: L2
   target_level: L2
-  gap: no brief-vs-board check
+  gap: judged only when constraints mechanical.mounting_holes and outline_max_mm say the numbers
   hit_on:
   - lumina-carrier
   - rp2040-mini
@@ -183,11 +183,11 @@ modes:
   shows: screw head hits part; hole open to notch
   catch: no SMD or track within ~2-3 mm of hole; pad vs head dia
   coverage:
-    script: place_metrics
-    rule: keepout_violation (declared only)
-    level: L1
+    script: check_mounting
+    rule: copper_under_washer
+    level: L2
   target_level: L2
-  gap: keepouts only if declared; schematic holes trip own keepouts (T#220)
+  gap: parts under the head only by place_metrics, if a keepout is declared; schematic holes trip own keepouts (T#220)
   hit_on:
   - lumina-par
   - usbbuck4
@@ -3488,11 +3488,11 @@ modes:
   shows: 48x30 over ceiling; holes 13.05 vs 11.4 mm; owner CLI size lost
   catch: brief facts vs board facts
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: outline_over_cap, mounting_pattern_mismatch (declared only)
+    level: L2
   target_level: L2
-  gap: T#312 open
+  gap: connector positions are not compared (T#312 open)
   hit_on:
   - bb-buck
   - rp2040-mini

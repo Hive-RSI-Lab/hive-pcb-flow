@@ -162,6 +162,7 @@ DEFAULT_GATES = (Path(__file__).resolve().parent.parent
 # "producing script identity" - a place report must not grade a dfm gate).
 EXPECTED_SCRIPT = {"erc": "kc", "drc": "kc", "verify": "verify_all",
                    "place": "place_metrics", "dfm": "dfm_check",
+                   "power_width": "power_width",
                    "sim": "sim_run", "sim_due": "sim_due"}
 
 MAX_REPORT_AGE_H = 24.0
@@ -172,7 +173,9 @@ MAX_REPORT_AGE_H = 24.0
 # so freshness binds the file the gate actually applied. Tools absent here
 # take waivers only through --waivers.
 WAIVER_SIDECARS = {"verify": "verify-waivers.json",
-                   "place": "place-waivers.json"}
+                   "place": "place-waivers.json",
+                   # the same findings verify reports, waived in one file
+                   "power_width": "verify-waivers.json"}
 
 
 def validate_report(gate_name: str, gate: dict, report,
@@ -277,6 +280,13 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
             raise RuntimeError("placement legality could not run: "
                                f"{payload.get('error')}")
         return payload  # sidecars default to the board's own directory
+    if tool == "power_width":
+        import power_width  # noqa: E402  (sibling script)
+        try:
+            payload, _ = power_width.run(["--pcb", str(input_file)])
+        except power_width.checklib.CheckError as exc:
+            raise RuntimeError(f"power copper not judged: {exc}") from exc
+        return payload  # constraints.json from the board's own directory
     if tool == "dfm":
         return run_dfm(input_file, strict=strict)
     if tool == "sim":
@@ -313,8 +323,8 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
     if tool == "erc":
         return kc.run_erc(cli, input_file)
     raise RuntimeError(
-        "gate tool must be 'erc', 'drc', 'verify', 'place', 'dfm', 'sim' or "
-        "'sim_due', "
+        "gate tool must be 'erc', 'drc', 'verify', 'place', 'power_width', "
+        "'dfm', 'sim' or 'sim_due', "
         f"got {tool!r}")
 
 

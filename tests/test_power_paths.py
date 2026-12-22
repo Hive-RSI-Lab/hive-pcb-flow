@@ -928,6 +928,20 @@ def test_two_arcs_side_by_side_are_two_tracks(tmp_path):
     assert got["amps"] == pytest.approx(2 * _amps(.3), rel=1e-3)
 
 
+def test_one_arc_on_two_layers_is_two_tracks(tmp_path):
+    back = _arc(0, 90, .3).replace("F.Cu", "B.Cu")
+    vias = "".join(f'  (via (at {x} {y}) (size 2) (drill 1) '
+                   '(layers "F.Cu" "B.Cu") (net "3V3"))\n'
+                   for x, y in ((14, 5), (24, 15)))
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 24, 25, ("1", 0, "3V3")),
+               _seg(4, 5, 14, 5, 3), _seg(24, 15, 24, 25, 3),
+               _arc(0, 90, .3), back, vias)
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(2 * _amps(.3), rel=1e-3)
+
+
 def _seg(x0, y0, x1, y1, w):
     return (f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) '
             '(layer "F.Cu") (net "3V3"))\n')

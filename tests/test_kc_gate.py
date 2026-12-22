@@ -214,9 +214,10 @@ def test_gates_yaml_valid():
         # "place" (place_metrics.py legality); S12 added "dfm" (dfm_check.py
         # on the exported gerbers); post-v1 added "sim" (sim_run.py testbench
         # bounds), then "sim_due" (sim_due.py: analog content owes a
-        # testbench at P4) - gate.py wires them all.
+        # testbench at P4) and "power_width" (power_width.py: the power
+        # route's copper width in P7) - gate.py wires them all.
         assert g["tool"] in ("erc", "drc", "verify", "place", "dfm", "sim",
-                             "sim_due"), \
+                             "sim_due", "power_width"), \
             f"{name}: bad tool {g['tool']}"
         for sev in g.get("fail_severities", ["error"]):
             assert sev in ("error", "warning", "exclusion")
