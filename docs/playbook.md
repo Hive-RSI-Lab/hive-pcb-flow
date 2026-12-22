@@ -115,7 +115,7 @@ spec is a recorded decision shown at H1.
 ```
 P0 Intake - P1 Research - P2 Architecture -[H1]- P3 Parts+Library -
 P4 Schematic -[G:erc + review][H2]- P5 Board Setup - P6 Placement
--[G:place][H3: look]- P7 Routing -[G:drc_routed]- P8 Verification
+-[G:place][H3: look]- P7 Routing -[G:power_route + drc_routed]- P8 Verification
 -[G:verify + review][H4: look]- P9 DFM -[G:dfm]- board guide - P10 Ordering
 -[H5: pay]
 ```
@@ -141,8 +141,9 @@ Machine gates (defined in `reference/gates.yaml`, run via
 | Gate | Phase | Input | Criteria |
 |---|---|---|---|
 | erc | P4 | .kicad_sch | errors AND warnings = 0 |
-| place | P6 | .kicad_pcb | legality + edges + keepouts + decoupler dist |
+| place | P6 | .kicad_pcb | legality + edges + keepouts + decoupler dist + room for each power path's copper |
 | drc | P6 | .kicad_pcb | parity + errors = 0 (interim) |
+| power_route | P7 | .kicad_pcb | power copper wide enough, errors = 0; run after the power route, before route_auto |
 | drc_routed | P7 | .kicad_pcb | parity + all track errors, err+warn = 0 |
 | verify | P8 | .kicad_pcb | 8-check suite, error-severity = 0 |
 | sim | P8 | kicad/sims | every bench inside its bounds sidecar |

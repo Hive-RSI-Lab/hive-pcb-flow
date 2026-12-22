@@ -8,7 +8,9 @@ vertical one needs finger room; an edge connector no family knows is a
 warning, mating_edge_unjudged, which the release gate makes an error, #954;
 ball via sites - a far-side pad of another net over a BGA ball or its
 dog-bone spots, pad_under_ball, an error when a ball that needs a via has no site
-left, #994) plus decoupler DISTANCE violations (reusing S4
+left, #994; room for each power path's copper at its IPC-2152 width,
+lib/power_corridor.py: power_corridor_narrow when no route could carry it,
+power_corridor_shared when two paths want the same room, #1874) plus decoupler DISTANCE violations (reusing S4
 check_decoupling's association logic, filtered to kind=decoupler_distance -
 loop/via inductance stays P8's job because it needs routing), and a `metrics`
 facts block for the annealer/agent:
@@ -23,6 +25,8 @@ facts block for the annealer/agent:
     decoupling: [check_association facts...],        # distances pre-route
     mating: [matinglib facts...],                    # per mating connector
     utilization: {component_mm2, board_mm2, ratio},
+    power_corridors: {cell_mm, clearance_mm, paths}, # per power path: need_mm,
+                                                     # room, lanes, corridor
     channel_symmetry: {score, channels: [...]}       # only with constraints
                                                      # `channels` (#482)
   }
@@ -40,7 +44,7 @@ S10/S11 route feedback.
 
 U2 (codex C7): the payload carries a `coverage` matrix over the legality
 families {courtyard, outline, edges, keepouts, decoupler_distance, mating,
-ball_via_sites} (mating and ball_via_sites need only the board, so they
+ball_via_sites, power_corridor} (mating and ball_via_sites need only the board, so they
 always run). A missing
 sidecar lands its families in coverage.skipped_error in BOTH modes (visible
 coverage hole); --strict additionally makes that a status "error" (exit 2) -
@@ -62,6 +66,7 @@ import checklib  # noqa: E402
 import geom  # noqa: E402
 import matinglib  # noqa: E402
 import placelib  # noqa: E402
+import power_corridor  # noqa: E402
 import bgalib  # noqa: E402
 
 
@@ -119,6 +124,7 @@ PLACE_FAMILIES = {
     "decoupler_distance": ("decoupler_distance",),
     "mating": matinglib.KINDS + ("mating_edge_unjudged",),
     "ball_via_sites": ("pad_under_ball",),
+    "power_corridor": ("power_corridor_narrow", "power_corridor_shared"),
 }
 
 
@@ -127,6 +133,7 @@ def coverage_matrix(violations: list[dict], have_constraints: bool,
     skipped: dict[str, str] = {}
     if not have_constraints:
         skipped["edges"] = skipped["keepouts"] = "no constraints.json"
+        skipped["power_corridor"] = "no constraints.json"
     if not have_decoupling:
         skipped["decoupler_distance"] = "no decoupling.json"
     ran = [f for f in PLACE_FAMILIES if f not in skipped]
@@ -180,6 +187,52 @@ def edge_unjudged(model, mating_facts: list[dict]) -> list[dict]:
         for e in matinglib.edge_unjudged(model, mating_facts)]
 
 
+def power_corridors(pcb: Path, constraints: dict) -> tuple[list[dict], dict]:
+    """Room for each power path's copper, before any is drawn (#1874).
+
+    Too narrow is an error where the constraints state the path or budget and
+    a part has to move; a derived current, or a path into an IC (which seldom
+    draws the whole rail), is a warning. Paths that only get in each other's
+    way are a warning: that answer comes from a search, not a proof."""
+    import stitch_vias
+    facts = power_corridor.judge(geom.load_board(pcb), constraints,
+                                 stitch_vias.board_clearance(pcb))
+    out = []
+    for r in facts["paths"]:
+        r["corridor"] = {"a": r["from"], "b": r["to"],
+                         "width_mm": r["need_mm"], "net": r["net"]}
+        if r["room"] not in ("none", "shared"):
+            continue
+        who = f"{r['net']} {r['from']} -> {r['to']}"
+        want = (f"{r['current_a']:g} A needs {r['need_mm']:g} mm of outer "
+                f"copper ({r['dt_c']:g} C rise)")
+        fix = (f"add placement.corridors {{a: {r['from']}, b: {r['to']}, "
+               f"width_mm: {r['need_mm']:g}, net: {r['net']}}} and place again")
+        extra = {k: r[k] for k in ("need_mm", "room_mm", "current_a",
+                                   "corridor")}
+        if r["room"] == "none":
+            soft = r["derived"] or r["to_ic"]
+            out.append(checklib.violation(
+                "place", "warning" if soft else "error", r.get("at"),
+                r.get("layer"), r["net"], [r["from"], r["to"]],
+                f"{who}: {want}, but all the free copper of every layer at "
+                f"the narrowest place comes to {r['room_mm']:g} mm: no route "
+                f"can carry it. Move the parts there apart, or {fix}",
+                "place_metrics", kind="power_corridor_narrow",
+                cut_mm=r["cut_mm"], **extra))
+        else:
+            out.append(checklib.violation(
+                "place", "warning", None, None, r["net"],
+                [r["from"], r["to"]],
+                f"{who}: {want}; there is room for it alone but none was "
+                "found with "
+                f"{', '.join(r['with']) or 'the other power paths'} laid "
+                f"too. Give the paths separate ways, or {fix}",
+                "place_metrics", kind="power_corridor_shared",
+                shared_with=r["with"], **extra))
+    return out, facts
+
+
 def collect(pcb: Path, constraints_path: Path | None,
             decoupling_path: Path | None, cell_mm: float):
     model = placelib.PlaceModel(pcb)
@@ -199,6 +252,8 @@ def collect(pcb: Path, constraints_path: Path | None,
     violations.extend(edge_unjudged(model, mating_facts))
     ball_v, _ = under_ball(pcb)
     violations.extend(ball_v)
+    corridor_v, corridor_facts = power_corridors(pcb, constraints)
+    violations.extend(corridor_v)
     decoupling_facts: list[dict] = []
     if decoupling_path:
         import check_decoupling
@@ -225,6 +280,7 @@ def collect(pcb: Path, constraints_path: Path | None,
                                                      exclude=gnd)["max"],
         "decoupling": decoupling_facts,
         "mating": mating_facts,
+        "power_corridors": corridor_facts,
         "utilization": {"component_mm2": checklib.rnd(comp),
                         "board_mm2": checklib.rnd(model.outline.area),
                         "ratio": checklib.rnd(
