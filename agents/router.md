@@ -201,8 +201,10 @@ rules as routing constraints; cite the record id when you apply one.
    nets, and pairs
    found by name, are kept automatically). Its `off_angle_left` lists
    what it could not snap and why: reroute those spans, or name the net for
-   a waiver in your OPEN line. Exit 1 `cleanup_regression`: restore the
-   snapshot, report it.
+   a waiver in your OPEN line. Where an edit makes a new DRC error, open
+   connection or loose end, it puts that piece back and tries again
+   (`put_back_for`, `held`). Exit 1 `cleanup_regression`: no try was clean
+   and the board is as it was; report it.
 5a. Optional `scripts/route_cleanup.py --pcb <board> --constraints <board
    dir>/constraints.json` - hygiene. Always give it the constraints: without
    them it cannot know a rail's current and takes out the second of two
@@ -210,9 +212,8 @@ rules as routing constraints; cite the record id when you apply one.
    2L-pour regression (union-find/fill edge, V13) was root-cause-fixed at
    T6, so this is no longer a blanket skip on 2L pour boards: run it with
    `--dry-run` first, inspect the planned ops, then live (bb-amp: 0 ops, DRC
-   unchanged). It can self-detect a connectivity regression (exit 1 cleanup_regression, board
-   left modified): restore the snapshot and CONTINUE WITHOUT cleanup - it
-   is optional by design.
+   unchanged). On exit 1 (cleanup_regression) the board is back as it
+   was: CONTINUE WITHOUT cleanup - it is optional by design.
 5c. Length groups and diff pairs (constraints `length_groups`: DDR byte
    lanes, address/command to the clock; `diff_pairs`: skew): `scripts/route_tune.py --pcb <board>
    --constraints <board dir>/constraints.json --out-report

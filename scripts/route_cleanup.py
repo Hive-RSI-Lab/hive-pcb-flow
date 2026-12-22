@@ -97,10 +97,14 @@ optional.
 The full op list is generated from the parse BEFORE anything is applied
 (--dry-run stops there and needs no toolchain). Otherwise: DRC before,
 route_edit.apply_ops (atomic), zone refill iff an op touched a layer carrying
-fill, DRC after. There is no rollback after apply: if connectivity degraded
-(unconnected_items grew) or new DRC errors appeared, the report says so
-LOUDLY (violation kind "cleanup_regression", exit 1) - the orchestrator can
-git-restore the board.
+fill, DRC after. The cleanup never leaves a board worse than it found it:
+when DRC after finds an error, an open connection or a loose end that was
+not there before (counted per check and net), the board file is put back,
+the pieces the plan took out beside that finding are held as they were (a
+second time: every piece of its nets), and the rest is planned and applied
+again (fact `held`, at most PUT_BACK_ROUNDS tries). When no try is clean the
+board stays exactly as it was found and the report says so (violation kind
+"cleanup_regression", exit 1, `put_back` true): go on without the cleanup.
 
 Contract (SPEC section 6):
   route_cleanup.py --pcb B.kicad_pcb [--dry-run] [--no-smooth] [--no-snap]
@@ -113,8 +117,10 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -1656,7 +1662,7 @@ def find_corners(segs, vias, pads, foreign_fn, tol=TOL,
 def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
                snap: bool = True, hygiene: bool = True,
                keep_nets=(), discover: bool = True,
-               dejog: bool = False, power_nets=()) -> dict:
+               dejog: bool = False, power_nets=(), hold=()) -> dict:
     """All four passes over one parse -> {ops, op_layers, facts...}.
     hygiene=False (--snap-only) skips dangling, loops and corners.
     discover=False leaves name-paired nets (X_P/X_N, A+/A-) to the snap
@@ -1664,9 +1670,11 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     dejog=True has pass 3 merge every needless jog, not only snapped ones.
     keep_nets keep their shape (no loop broken, no snap, no chamfer);
     power_nets only keep their loops.
-    Locked copper stays as it is: with no uuid it is an anchor only."""
-    locked = {x.uuid for x in [*bg.tracks_of(), *bg.vias_of()]
-              if x.locked and x.uuid}
+    Locked copper stays as it is: with no uuid it is an anchor only. So do
+    the uuids in `hold`, the pieces an earlier try of run() had to put back."""
+    held = set(hold)
+    locked = held | {x.uuid for x in [*bg.tracks_of(), *bg.vias_of()]
+                     if x.locked and x.uuid}
     fixed = [s for s in segs if s.uuid in locked
              and crs.off_angle(s.a, s.b)]
     segs = [replace(s, uuid="") if s.uuid in locked else s for s in segs]
@@ -1732,7 +1740,8 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
             dejog=dejog, fillfn=fillfn)
         left += [{"uuid": s.uuid, "net": s.net, "layer": s.layer,
                   "pos": _r4(((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2)),
-                  "reason": "locked"} for s in fixed]
+                  "reason": "put_back" if s.uuid in held else "locked"}
+                 for s in fixed]
     corner_ops: list[dict] = []
     corners: list[dict] = []
     if smooth and hygiene:
@@ -1851,6 +1860,99 @@ def _drc_facts(report: dict) -> dict:
     }
 
 
+PUT_BACK_ROUNDS = 4   # tries at a plan DRC finds nothing new in
+PUT_BACK_MM = 2.0     # a removed piece this near a new finding is held first
+
+
+def _finding_nets(v: dict) -> tuple[str, ...]:
+    return tuple(sorted({n for n in (kc._extract_net(it.get("msg") or "")
+                                     for it in v.get("items") or []) if n}
+                        or ({v["net"]} if v.get("net") else set())))
+
+
+def new_findings(before: dict, after: dict) -> list[dict]:
+    """The findings the cleanup made: errors, open connections and loose
+    ends that DRC counts more of after than before, per check and nets. A
+    total would hide one new error behind one the cleanup took away. Where
+    KiCad may have stopped listing a check (kc.PROBE_CAP_HINT hits), which
+    nets it names is chance, so that check is counted as a whole. Of a count
+    that grew, the findings at places DRC did not name before come first."""
+    def kept(rep):
+        return [v for v in rep["violations"]
+                if v.get("severity") == "error"
+                or v.get("source") == "unconnected"
+                or v.get("check") in ("track_dangling", "via_dangling")]
+    was, now = kept(before), kept(after)
+    hits = [Counter(v.get("check") for v in side) for side in (was, now)]
+    capped = {c for side in hits for c, n in side.items()
+              if n >= kc.PROBE_CAP_HINT}
+
+    def key(v):
+        c = v.get("check")
+        return (c, () if c in capped else _finding_nets(v))
+
+    def places(v):
+        return {tuple(round(x, 2) for x in it["pos"])
+                for it in v.get("items") or [] if it.get("pos")}
+    had = Counter(key(v) for v in was)
+    seen: dict = {}
+    for v in was:
+        seen.setdefault(key(v), set()).update(places(v))
+    out = []
+    for k, n in Counter(key(v) for v in now).items():
+        if n <= had[k]:
+            continue
+        rows = sorted((v for v in now if key(v) == k),
+                      key=lambda v: places(v) <= seen.get(k, set()))
+        out += rows[:n - had[k]]
+    return out
+
+
+def pieces_to_hold(found: list[dict], ops: list[dict], items: dict,
+                   whole: bool) -> set[str]:
+    """uuids of the pieces `ops` took out that the findings point at: those
+    of a finding's nets within PUT_BACK_MM of it, else all of its nets, else
+    any net's beside it. whole=True (the near ones did not settle it) takes
+    all of its nets and everything beside it. items: uuid -> Seg | ViaItem."""
+    gone = [items[o["uuid"]] for o in ops
+            if o["op"] == "remove" and o["uuid"] in items]
+    out: set[str] = set()
+    for v in found:
+        spots = [Point(it["pos"]) for it in v.get("items") or []
+                 if it.get("pos")]
+
+        def beside(x):
+            shape = (LineString([x.a, x.b]) if isinstance(x, Seg)
+                     else Point(x.at))
+            return any(shape.distance(p) <= PUT_BACK_MM for p in spots)
+        nets = set(_finding_nets(v))
+        on_net = {x.uuid for x in gone if x.net in nets}
+        near = {x.uuid for x in gone if beside(x)}
+        out |= (on_net | near) if whole else (near & on_net or on_net or near)
+    return out
+
+
+def _all_removed(ops: list[dict], results: list[dict]) -> None:
+    """Raise when a piece the plan replaces is still there. route_edit takes a
+    remove whose id KiCad does not know as already done; here that would leave
+    the old track lying beside the new one. KiCad gives a track a new id on
+    load when the one in the file is malformed."""
+    left = sorted({op["uuid"] for op in ops if op["op"] == "remove"}
+                  - {op["uuid"] for op, r in zip(ops, results, strict=True)
+                     if op["op"] == "remove" and r["status"] == "removed"})
+    if left:
+        raise CheckError(
+            f"KiCad knows no track or via by {len(left)} of the ids to be "
+            f"removed, first {left[0]}: the id in the board file is malformed. "
+            "Open and save the board in KiCad, then clean up")
+
+
+def _put_back(pcb: Path, original: bytes) -> None:
+    tmp = pcb.with_name(pcb.name + ".putback")
+    tmp.write_bytes(original)
+    os.replace(tmp, pcb)
+
+
 def run(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
@@ -1905,63 +2007,96 @@ def run(argv: list[str] | None = None):
         # are not a pair just because their names end in +/-
         discover = not isinstance(cons.get("diff_pairs"), list)
     segs, vias = parse_items(pcb, bg.copper_layers)
-    plan = build_plan(bg, segs, vias, smooth=not args.no_smooth,
-                      snap=not args.no_snap, hygiene=not args.snap_only,
-                      dejog=args.dejog,
-                      keep_nets=sorted(keep), discover=discover,
-                      power_nets=sorted(power))
-    facts = {k: plan[k] for k in (
-        "dangling_removed", "dangling_segments", "dangling_vias",
-        "loops_broken", "loop_bridge_vetoed", "loops_kept",
-        "orphaned_after_loops",
-        "off_angle_snapped", "snaps", "off_angle_left", "jogs_merged",
-        "splits_joined",
-        "corners_smoothed", "corners")}
+    def planned(hold=()):
+        return build_plan(bg, segs, vias, smooth=not args.no_smooth,
+                          snap=not args.no_snap, hygiene=not args.snap_only,
+                          dejog=args.dejog,
+                          keep_nets=sorted(keep), discover=discover,
+                          power_nets=sorted(power), hold=hold)
 
+    def facts(plan):
+        return {k: plan[k] for k in (
+            "dangling_removed", "dangling_segments", "dangling_vias",
+            "loops_broken", "loop_bridge_vetoed", "loops_kept",
+            "orphaned_after_loops",
+            "off_angle_snapped", "snaps", "off_angle_left", "jogs_merged",
+            "splits_joined",
+            "corners_smoothed", "corners")}
+
+    plan = planned()
     if args.dry_run:
         payload = checklib.report(
             "route_cleanup", pcb, [], dry_run=True, ops_applied=0,
             refilled=False, drc_before=None, drc_after=None,
-            ops=plan["ops"], **facts)
+            ops=plan["ops"], **facts(plan))
         return payload, args.out_report
 
     cli = kc.resolve_cli()
+    original = pcb.read_bytes()
     before = kc.run_drc(cli, pcb, all_track_errors=True)
-    b = _drc_facts(before)
-    applied = 0
+    b = a = _drc_facts(before)
+    fill_layers = {l for z in bg.zones_of()
+                   for l, polys in z.fills.items() if polys}
+    items = {x.uuid: x for x in [*segs, *vias]}
+    hold: set[str] = set()
+    causes: list[dict] = []
     refilled = False
-    if plan["ops"]:
-        route_edit.apply_ops(pcb, plan["ops"])
-        applied = len(plan["ops"])
-        fill_layers = {l for z in bg.zones_of()
-                       for l, polys in z.fills.items() if polys}
+    found: list[dict] = []
+    tries = 0
+    while plan["ops"]:
+        tries += 1
         refilled = bool(fill_layers & plan["op_layers"])
         try:
+            _all_removed(plan["ops"], route_edit.apply_ops(pcb, plan["ops"]))
             after = kc.run_drc(cli, pcb, all_track_errors=True,
                                refill=refilled, save_board=refilled)
-        except Exception as exc:  # noqa: BLE001
+        except BaseException as exc:
+            # a run stopped halfway must not leave an unchecked board
+            _put_back(pcb, original)
+            if not isinstance(exc, Exception):
+                raise
             raise CheckError(
-                "cleanup ops were APPLIED but the refill/DRC step failed - "
-                "the board HAS been modified; re-run 'kicad-cli pcb drc "
-                "--refill-zones --save-board' and re-check. "
-                f"Cause: {exc}") from exc
+                "the cleanup's edit, refill or DRC failed; the board was put "
+                f"back as it was. Cause: {exc}") from exc
         a = _drc_facts(after)
-    else:
-        a = b
+        found = new_findings(before, after)
+        if not found:
+            break
+        _put_back(pcb, original)
+        more = pieces_to_hold(found, plan["ops"], items, tries > 1) - hold
+        if tries == PUT_BACK_ROUNDS or not more:
+            break
+        hold |= more
+        causes += [{"try": tries, "check": v["check"], "pos": v["pos"],
+                    "nets": list(_finding_nets(v)), "msg": v["msg"]}
+                   for v in found]
+        found = []
+        a, refilled = b, False
+        plan = planned(hold)
 
     violations = []
-    if a["unconnected"] > b["unconnected"] or a["errors"] > b["errors"]:
+    applied = len(plan["ops"])
+    if found:
+        v = found[0]
         violations.append(checklib.violation(
-            "cleanup_regression", "error", None, None, None, [],
-            f"cleanup DEGRADED the board: unconnected {b['unconnected']}"
-            f"->{a['unconnected']}, DRC errors {b['errors']}->{a['errors']}."
-            " The board file HAS been modified - restore it from git before"
-            " continuing.", "route_cleanup",
+            "cleanup_regression", "error", v["pos"], v["layer"], v["net"], [],
+            f"every cleanup tried ({tries}) made the board worse; the last "
+            f"left {len(found)} new DRC finding(s), first {v['check']}: "
+            f"{v['msg']}. The board was put back as it was: nothing was "
+            "cleaned. Go on without the cleanup.", "route_cleanup",
             kind="cleanup_regression", drc_before=b, drc_after=a))
+        # what the report says must describe the board that is there
+        plan = {**plan, "ops": [], **{
+            k: type(plan[k])() for k in facts(plan) if k != "off_angle_left"}}
+        applied, refilled, a = 0, False, b
     payload = checklib.report(
         "route_cleanup", pcb, violations, dry_run=False, ops_applied=applied,
         refilled=refilled, drc_before=b, drc_after=a, ops=plan["ops"],
-        **facts)
+        tries=tries, put_back=bool(found), put_back_for=causes,
+        held=[{"uuid": u, "net": items[u].net,
+               "layers": list(items[u].layers) if isinstance(items[u], ViaItem)
+               else [items[u].layer]} for u in sorted(hold)],
+        **facts(plan))
     return payload, args.out_report
 
 
