@@ -147,6 +147,11 @@ from, through the same code the gates run, offline, in seconds:
 - **verify**: each mutant in `tests/golden/` through the check that owns it.
   Every check in the verify suite must own one, and a mutant whose check
   left the suite is a miss, so dropping a check or its fault costs too.
+  So is a finding kind the check can write that no mutant's `expect.kind`
+  names. `bin/finding_kinds.py` reads the kinds from the check's source;
+  `tests/golden/finding_kinds.yaml` lists the ones that had no fault when the
+  rule came in, and only shrinks. A line there that no longer holds fails
+  the tests, not the score.
 - **dfm**: the bench's known-answer fixture (`tests/fixtures/stages/`) and
   holes planted at JLC's floors in a shipped drill file: a 0.45 mm gap
   between holes (floor 0.5 mm) and a 0.25 mm drill (floor 0.3 mm).
