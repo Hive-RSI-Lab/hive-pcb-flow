@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
@@ -477,6 +479,92 @@ def test_pin_part_value_window(tmp_path):
     assert not pin_parts(board("2.2u"), spec)
 
 
+def f103(caps, reg="ldo", pins=("VDD_3", "VSS_3"), sheets=("/", "/")):
+    """An STM32F103 on a rail made by U2 (ldo: VO on it; buck: SW behind L1;
+    None: a connector feeds it), sheets = (its sheet, U2's). caps
+    {ref: (value, net, sheet)}, each to GND."""
+    vdd, vss = pins
+    nets = {"+3V3": [("U1", "48", "power_in", vdd)],
+            "VDDA": [("U1", "9", "power_in", "VDDA")],
+            "GND": [("U1", "47", "power_in", vss), ("U1", "8", "power_in", "VSSA"),
+                    ("U2", "1", "power_in", "GND")],
+            "+5V": [("U2", "3", "power_in", "VI")]}
+    comps = {"U1": ("STM32F103C8T6", sheets[0]), "U2": ("REG", sheets[1])}
+    if reg == "ldo":
+        nets["+3V3"].append(("U2", "2", "passive", "VO"))
+    elif reg == "buck":
+        nets["SW"] = [("U2", "2", "output", "SW"), ("L1", "1", "passive", "")]
+        nets["+3V3"].append(("L1", "2", "passive", ""))
+        comps["L1"] = ("4.7uH", sheets[1])
+    else:
+        nets["+3V3"].append(("J1", "1", "power_out", "VOUT"))
+        nets["GND"].append(("J1", "2", "passive", ""))
+        nets["+5V"].append(("J1", "3", "passive", ""))
+        comps["J1"] = ("HDR", "/")
+    for ref, (val, net, sheet) in caps.items():
+        nets[net].append((ref, "1", "passive", ""))
+        nets["GND"].append((ref, "2", "passive", ""))
+        comps[ref] = (val, sheet)
+    return nets, comps
+
+
+VDDA_OK = {"C8": ("1u", "VDDA", "/"), "C9": ("10n", "VDDA", "/")}
+
+
+@pytest.mark.parametrize("pins", [("VDD_3", "VSS_3"), ("VDD", "VSS")])
+@pytest.mark.parametrize("reg", ["ldo", "buck"])
+def test_stm32f1_vdd3_cap_is_not_the_regulators(tmp_path, reg, pins):
+    # #1616: one 10u on the rail is the regulator's; 100n is not a 4.7u
+    caps = {**VDDA_OK, "C5": ("10u", "+3V3", "/"), "C1": ("100n", "+3V3", "/")}
+    vs = pin_parts(sheeted(tmp_path, *f103(caps, reg, pins)))
+    assert [(v["severity"], v["part"], v["pin"], v["net"]) for v in vs] == [
+        ("warning", "CVDD3", pins[0], "+3V3")]
+    assert "only C5 of at least 4.7 uF" in vs[0]["msg"]
+    assert "U2 makes '+3V3'" in vs[0]["msg"]
+    caps["C6"] = ("4.7u", "+3V3", "/")
+    assert not pin_parts(sheeted(tmp_path, *f103(caps, reg, pins)))
+    # two 2.2u are not one 4.7u: the caps are not added up
+    caps["C6"], caps["C7"] = ("2.2u", "+3V3", "/"), ("2.2u", "+3V3", "/")
+    assert len(pin_parts(sheeted(tmp_path, *f103(caps, reg, pins)))) == 1
+
+
+def test_stm32f1_vdd3_cap_without_a_regulator_or_on_its_own_sheet(tmp_path):
+    # no regulator on the net (a connector feeds it): the one 4.7u is VDD_3's
+    one = {**VDDA_OK, "C6": ("4.7u", "+3V3", "/")}
+    assert not pin_parts(sheeted(tmp_path, *f103(one, None)))
+    vs = pin_parts(sheeted(tmp_path, *f103(VDDA_OK, None)))
+    assert [(v["part"], v["off_value"]) for v in vs] == [("CVDD3", [])]
+    # the regulator on a sheet of its own: a cap on the IC's sheet is enough,
+    # and the regulator's alone reads as drawn elsewhere
+    assert not pin_parts(sheeted(tmp_path, *f103(one, sheets=("/", "/pwr/"))))
+    far = {**VDDA_OK, "C6": ("10u", "+3V3", "/pwr/")}
+    vs = pin_parts(sheeted(tmp_path, *f103(far, sheets=("/", "/pwr/"))))
+    assert [(v["severity"], v["part"], v["drawn_elsewhere"]) for v in vs] == [
+        ("warning", "CVDD3", ["C6"])]
+
+
+@pytest.mark.parametrize("vdda, missing", [
+    ({"C8": "1u", "C9": "10n"}, []),
+    ({"C8": "1u", "C9": "100n"}, []),       # 10 nF or more
+    ({"C8": "1u"}, ["CVDDA-HF"]),           # one part is not both
+    ({"C8": "100n", "C9": "10n"}, ["CVDDA"]),
+    ({"C8": "470n", "C9": "470n", "C7": "470n"}, ["CVDDA"]),  # no summing
+    ({}, ["CVDDA", "CVDDA-HF"]),
+])
+def test_stm32f1_vdda_takes_1u_and_10n(tmp_path, vdda, missing):
+    caps = {"C6": ("4.7u", "+3V3", "/"),
+            **{r: (v, "VDDA", "/") for r, v in vdda.items()}}
+    vs = pin_parts(sheeted(tmp_path, *f103(caps, None)))
+    assert [(v["severity"], v["part"]) for v in vs] == [
+        ("warning", m) for m in missing]
+
+
+def test_stm32f1_cap_with_no_readable_value_is_not_judged(tmp_path):
+    caps = {**VDDA_OK, "C5": ("10u", "+3V3", "/"), "C6": ("0805,C", "+3V3", "/")}
+    parsed = sheeted(tmp_path, *f103(caps))
+    assert not pin_parts(parsed)
+
+
 def test_pin_requirements_table_rows_are_well_formed():
     for part in na.load_pin_requirements():
         assert part["mpn"] and part["match"] and part["requires"]
@@ -484,6 +572,11 @@ def test_pin_requirements_table_rows_are_well_formed():
             assert r["pin"] and r["to"] and r["source"]
             assert set(r["kinds"]) <= {"C", "L", "R"}
             assert r.get("when") in (None, "connected", "undriven")
+            assert r.get("own") in (None, True)
+            assert r.get("parts") is None or (
+                type(r["parts"]) is int and r["parts"] >= 1)
+            if r.get("own"):  # the netlist can't see distance: a warning
+                assert r.get("severity") == "warning" and r["kinds"] == ["C"]
 
 
 def test_check_current_catch_runs_on_the_board():

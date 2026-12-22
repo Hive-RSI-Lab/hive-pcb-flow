@@ -326,7 +326,19 @@ Consumers per key (script -> phase):
     // A Module:/dev-board footprint on no socket and no entry here is listed
     // in standoff_unstated and judged as drawn. height_mm 0: soldered flat.
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
-                         "why": "Pico on 8.5 mm female headers"}]},
+                         "why": "Pico on 8.5 mm female headers"}],
+    // check_body_clash (#1622): the room an enclosure, a shim or a heatsink
+    // leaves. side top | bottom; max_mm outward from that side's board face;
+    // why required. Every 3D body is held to both sides' limits, so a
+    // top-side part's pin tails count against the bottom one. rect
+    // [x1, y1, x2, y2] in board mm, optional: its own limit, in place of the
+    // whole side's inside it (a lower shim, or a pocket in the lid with a
+    // larger max_mm). Lowest wins where rects overlap. Past it:
+    // body_over_height, error. Absent: no height is judged.
+    "height_limits": [
+      {"side": "top", "max_mm": 12.0, "why": "lid inside face, case.step"},
+      {"side": "bottom", "max_mm": 2.5, "rect": [10, 10, 40, 30],
+       "why": "2.5 mm shim under the board"}]},
 
   // netlist_audit rules 34-35 (#1137): design intent no design file holds.
   // modules: a part drawn with another part's symbol, by what it really is
@@ -740,7 +752,15 @@ Consumers per key (script -> phase):
     "backside_decoupling": false,
     //        false keeps every decoupling cap on its IC's side (place_seed)
     "keepouts": [{"rect": [x1, y1, x2, y2], "side": "front",
+                  "copper": true, "name": "ant",
                   "reason": "antenna"}],   // or "poly": [[x,y], ...]
+    //        "copper": true keeps tracks, vias and pours out too:
+    //        keepout_gen draws the rule area, check_keepout proves it is
+    //        there and empty. {"tracks": true, "pours": false} picks some.
+    //        "side" front|back is that outer layer, both (the
+    //        default) every copper layer; "layers": ["In1.Cu"] names them.
+    //        With "copper" left out, an entry whose words say antenna or
+    //        no copper is judged as true; false = parts only.
     "edge_band_mm": 0.5, "edge_band_layers": ["F.Cu", "B.Cu"],
     //        keepout_gen: a copper keep-out band this wide along the board
     //        edge, following the outline (no tracks, no vias; pours, pads

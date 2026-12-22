@@ -44,6 +44,7 @@ import argparse
 import difflib
 import glob as globmod
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -740,6 +741,32 @@ class _FileLint:
                              f"{path}: mechanical.module_standoff must be a "
                              "list of {refs: [A, ...], height_mm: number >= 0,"
                              " why: text}", path)
+                hl = val.get("height_limits", []) \
+                    if isinstance(val, dict) else None
+
+                def num(v):
+                    return (isinstance(v, (int, float))
+                            and not isinstance(v, bool) and math.isfinite(v))
+
+                if not isinstance(hl, list) or not all(
+                        isinstance(e, dict)
+                        and set(e) <= {"side", "max_mm", "rect", "why"}
+                        and e.get("side") in ("top", "bottom")
+                        and num(e.get("max_mm")) and e["max_mm"] >= 0
+                        and isinstance(e.get("why"), str) and e["why"].strip()
+                        and (e.get("rect") is None
+                             or (isinstance(e["rect"], list)
+                                 and len(e["rect"]) == 4
+                                 and all(num(v) for v in e["rect"])
+                                 and e["rect"][0] != e["rect"][2]
+                                 and e["rect"][1] != e["rect"][3]))
+                        for e in hl):
+                    # check_body_clash (#1622): the room an enclosure, a shim
+                    # or a heatsink leaves over each side
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.height_limits must be a "
+                             "list of {side: top|bottom, max_mm: number >= 0,"
+                             " rect?: [x1, y1, x2, y2], why: text}", path)
                 mnt = val.get("mounting") if isinstance(val, dict) else None
                 if mnt is not None and not (
                         isinstance(mnt, dict)

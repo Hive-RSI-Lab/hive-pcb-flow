@@ -49,6 +49,22 @@ Findings, one per pair or part, kind:
                     given a standoff) and a part that reaches its underside
                     share material: a neighbour or a part under it is taller
                     than the gap (#1187).
+  body_over_height  error: a body passes a height limit the enclosure, a shim
+                    or a heatsink sets, stated in constraints
+                    `mechanical.height_limits` (#1622), one per part and side.
+
+Height limits (#1622). `mechanical.height_limits`: [{side: top|bottom,
+max_mm: 8.0, rect: [x1, y1, x2, y2], why: "..."}]. max_mm is measured outward
+from that side's board face. Every body is held to both sides' limits, so a
+top-side part's pin tails count against the bottom one (a library model's
+tails can be longer than trimmed leads). With no rect the limit covers the
+whole side; a rect (board mm) sets its own limit inside it, in place of the
+side's: a lower shim, or a pocket in the lid with a larger max_mm. Where
+rects overlap, or a side has two whole-side limits, the lowest holds. A part
+partly inside a rect is held to the rect's limit only by the part of its body
+over the rect. The height_limits report lists each limit's tallest part and
+margin; height_not_judged lists parts with no model, and a module drawn as a
+slab, whose own top isn't known. With no limits declared nothing is judged.
 
 Raised parts (#1187). KiCad draws a socketed DIP and a module on female
 headers as if they sat on the board; reference/socket_heights.yaml holds the
@@ -124,6 +140,8 @@ SEAT_MM = 0.3              # z above the part's own side that is leads, not body
 OFF_BOARD_MM = 0.5         # a body this far past the outline
 HEAD_RADIUS_X = 1.8        # screw head width, as a share of the drill
 HEAD_HEIGHT_MM = 3.0       # how high a screw head and driver bit need it clear
+LIMIT_TOL_MM = 0.02         # a model's rounding against a stated height limit
+ZONE_EDGE_MM = 0.01        # a body flush with a limit's rect isn't in it
 BOARD_BAND_MM = 0.05       # inside the board's material nothing is a clash
 # parts whose job is to overhang the edge: an IR receiver's lens, a Wi-Fi
 # module's antenna end (matched on footprint name or value, never on ref)
@@ -510,6 +528,174 @@ def _standoffs(constraints: dict | None) -> dict[str, tuple[float, str]]:
     return out
 
 
+def _num(v) -> bool:
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
+
+def height_limits(constraints: dict | None) -> list[dict]:
+    """mechanical.height_limits, checked: [{side, max_mm, why, rect|None}],
+    each rect with its lower corner first."""
+    mech = (constraints or {}).get("mechanical") or {}
+    entries = mech.get("height_limits") or []
+    if not isinstance(entries, list):
+        raise checklib.CheckError(
+            f"mechanical.height_limits is a list of limits, not {entries}")
+    out = []
+    for e in entries:
+        ok = (isinstance(e, dict)
+              and set(e) <= {"side", "max_mm", "rect", "why"}
+              and e.get("side") in ("top", "bottom")
+              and _num(e.get("max_mm")) and e["max_mm"] >= 0
+              and isinstance(e.get("why"), str) and e["why"].strip())
+        r = e.get("rect") if ok else None
+        if ok and r is not None:
+            ok = (isinstance(r, list) and len(r) == 4 and all(map(_num, r))
+                  and r[0] != r[2] and r[1] != r[3])
+        if not ok:
+            raise checklib.CheckError(
+                "mechanical.height_limits entries need side top|bottom, "
+                "max_mm >= 0 and a why, and may have a rect "
+                f"[x1, y1, x2, y2]: {e}")
+        if r is not None:
+            r = [float(min(r[0], r[2])), float(min(r[1], r[3])),
+                 float(max(r[0], r[2])), float(max(r[1], r[3]))]
+        out.append({"side": e["side"], "max_mm": float(e["max_mm"]),
+                    "why": e["why"], "rect": r})
+    return out
+
+
+def _outside(rects: list) -> list[list[float]]:
+    """The plane minus the rects, as rectangles (infinite at the rim)."""
+    if not rects:
+        return [[-math.inf, -math.inf, math.inf, math.inf]]
+    xs = [-math.inf, *sorted({v for r in rects for v in (r[0], r[2])}),
+          math.inf]
+    ys = [-math.inf, *sorted({v for r in rects for v in (r[1], r[3])}),
+          math.inf]
+    out = []
+    for y0, y1 in zip(ys, ys[1:]):
+        run = None
+        for x0, x1 in zip(xs, xs[1:]):
+            if any(r[0] <= x0 and x1 <= r[2] and r[1] <= y0 and y1 <= r[3]
+                   for r in rects):
+                run = None
+            elif run is None:
+                run = [x0, y0, x1, y1]
+                out.append(run)
+            else:
+                run[2] = x1
+    return out
+
+
+def _clip(poly: list, axis: int, at: float, keep: int) -> list:
+    """The part of a 3D polygon where keep * (v[axis] - at) >= 0."""
+    out = []
+    for a, b in zip(poly, poly[1:] + poly[:1]):
+        da, db = keep * (a[axis] - at), keep * (b[axis] - at)
+        if da >= 0:
+            out.append(a)
+        if (da > 0 > db) or (da < 0 < db):
+            t = da / (da - db)
+            out.append(tuple(p + t * (q - p) for p, q in zip(a, b)))
+    return out
+
+
+def _highest(tris: np.ndarray, rect, over: float):
+    """(height, x, y) of the highest point of `tris` (z = height) over the
+    rect if it is more than `over`, else None. Triangles are cut at the
+    rect's sides, so a big face only partly over it counts where it is."""
+    x0, y0 = rect[0] + ZONE_EDGE_MM, rect[1] + ZONE_EDGE_MM
+    x1, y1 = rect[2] - ZONE_EDGE_MM, rect[3] - ZONE_EDGE_MM
+    lo, hi = tris.min(axis=1), tris.max(axis=1)
+    near = ((hi[:, 2] > over) & (hi[:, 0] >= x0) & (lo[:, 0] <= x1)
+            & (hi[:, 1] >= y0) & (lo[:, 1] <= y1))
+    t, lo, hi = tris[near], lo[near], hi[near]
+    whole = ((lo[:, 0] >= x0) & (hi[:, 0] <= x1)
+             & (lo[:, 1] >= y0) & (hi[:, 1] <= y1))
+    best = None
+    if whole.any():
+        pts = t[whole].reshape(-1, 3)
+        p = pts[int(pts[:, 2].argmax())]
+        best = (float(p[2]), float(p[0]), float(p[1]))
+    cut, tops = t[~whole], hi[~whole][:, 2]
+    for i in np.argsort(-tops):
+        if best is not None and tops[i] <= best[0]:
+            break
+        poly = [tuple(map(float, v)) for v in cut[i]]
+        for axis, at, keep in ((0, x0, 1), (0, x1, -1), (1, y0, 1),
+                               (1, y1, -1)):
+            if math.isfinite(at) and poly:
+                poly = _clip(poly, axis, at, keep)
+        if poly:
+            p = max(poly, key=lambda v: v[2])
+            if p[2] > over and (best is None or p[2] > best[0]):
+                best = (p[2], p[0], p[1])
+    return best
+
+
+def over_height(parts: list[Body], limits: list[dict], thickness: float,
+                raised: dict) -> tuple[list[dict], list[dict]]:
+    """(body_over_height violations, one row per limit) (#1622)."""
+    worst: dict[tuple[str, str], tuple] = {}
+    bodies_by = {b.ref: b for b in parts}
+    rows = []
+    for lim in limits:
+        side, cap = lim["side"], lim["max_mm"]
+        regions = [lim["rect"]] if lim["rect"] else _outside(
+            [o["rect"] for o in limits if o["side"] == side and o["rect"]])
+        tallest = None
+        for b in parts:
+            reach = b.box[5] if side == "top" else -thickness - b.box[2]
+            if reach <= max(0.0, min(cap, tallest[0] if tallest else 0.0)):
+                continue
+            h = b.tris.astype(float)
+            if side == "bottom":
+                h[..., 2] = -thickness - h[..., 2]
+            got = [g for g in (_highest(h, r, 0.0) for r in regions) if g]
+            if not got:
+                continue
+            top = max(got)
+            if tallest is None or top[0] > tallest[0]:
+                tallest = (top[0], b.ref)
+            past = top[0] - cap
+            key = (b.ref, side)
+            if past > LIMIT_TOL_MM and (key not in worst
+                                        or past > worst[key][0]):
+                worst[key] = (past, top, lim)
+        rows.append({"side": side, "max_mm": cap,
+                     **({"rect": lim["rect"]} if lim["rect"] else {}),
+                     "why": lim["why"],
+                     **({"tallest": tallest[1],
+                         "tallest_mm": round(tallest[0], 2),
+                         "margin_mm": round(cap - tallest[0], 2)}
+                        if tallest else {})})
+    viols = []
+    for (ref, side), (past, (z, x, y), lim) in sorted(worst.items()):
+        b = bodies_by[ref]
+        r = lim["rect"]
+        where = (f" in x {r[0]:g} to {r[2]:g}, y {r[1]:g} to {r[3]:g}"
+                 if r else "")
+        tail = b.back != (side == "bottom")
+        up = f" ({ref} {raised[ref]})" if ref in raised else ""
+        what = "leads or body reach" if tail else "3D body stands"
+        fix = ("trim the leads and state the trimmed length in the model, or "
+               "use a part with shorter pins" if tail else
+               "use a lower part, or move it to where there is room")
+        viols.append(checklib.violation(
+            SCRIPT, "error", (x, y), "F.Cu" if side == "top" else "B.Cu",
+            None, [ref],
+            f"{ref}: the {what} {z:.2f} mm out from the {side} face{up}, "
+            f"{past:.2f} mm past the {lim['max_mm']:g} mm limit{where} "
+            f"({lim['why']}). Fix: {fix}; or correct "
+            "constraints mechanical.height_limits if the enclosure has the "
+            "room",
+            SCRIPT, kind="body_over_height", side=side, height_mm=round(z, 2),
+            limit_mm=lim["max_mm"], over_mm=round(past, 2),
+            **({"rect": r} if r else {})))
+    return viols, rows
+
+
 def _pad_xy(fp) -> list[tuple[float, float]]:
     """Board positions of a placelib footprint's through-hole pads."""
     return [fp.to_abs(p.local) for p in fp.pads if p.through]
@@ -750,6 +936,7 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     thickness = float(bg.thickness or 1.6)
     allow = allowed_pairs(constraints)
     off_ok = allowed_off_board(constraints)
+    limits = height_limits(constraints)
     values = _values(pcb)
     drawn = drawn_edges(pcb, parts_dir)
     place = placelib.PlaceModel(pcb)
@@ -864,6 +1051,9 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
                     f"up to {HEAD_HEIGHT_MM:g} mm). Fix: move the part or the "
                     "hole", SCRIPT, kind="body_over_hole"))
 
+    over, limit_rows = over_height(parts, limits, thickness, raised)
+    viols += over
+
     judged = {b.ref for b in parts}
     no_model = [r for r, f in sorted(place.footprints.items())
                 if r not in judged and not SKIP_UNJUDGED.match(r)
@@ -885,6 +1075,9 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
         "tallest_mm": round(max((b.height(thickness) for b in parts),
                                 default=0.0), 2),
         "not_judged": no_model,
+        **({"height_limits": limit_rows,
+            "height_not_judged": sorted({*no_model, *synthetic})}
+           if limits else {}),
         **({"not_judged_why": why_not} if why_not else {}),
         **{k: v for k, v in raise_facts.items() if v},
         **({"drawn_edges": {r: d["overhang_mm"] for r, d in drawn.items()}}

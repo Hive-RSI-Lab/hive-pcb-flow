@@ -906,7 +906,45 @@ def _summed(req: dict) -> bool:
     minimum of 10 uF of ceramic capacitance"), so it is judged per net, not
     per part. A max stays per part: a cap over it is still off-value."""
     return (req.get("min") is not None and req.get("value") is None
-            and list(req["kinds"]) == ["C"])
+            and list(req["kinds"]) == ["C"] and not req.get("parts")
+            and not req.get("own"))
+
+
+_REG_OUT_RE = re.compile(r"^(VO|VOUT|OUT|OUTPUT)\d*$")
+_REG_SW_RE = re.compile(r"^(SW|LX|PH|PHASE)\d*$")
+
+
+def _rail_regulator(names: set[str], ref: str, nets: dict, comps: dict,
+                    comp_pins: dict[str, dict[str, str]]) -> str | None:
+    """The fitted part, not ref, whose output makes one of these nets: a
+    power output or VO/VOUT/OUT pin on it, or a switch pin one inductor
+    away. Connectors and passives are no regulator."""
+    def out_of(net: str, rx: re.Pattern, typed: bool) -> str | None:
+        for m in nets.get(net, []):
+            r = m["ref"]
+            if r == ref or _part_kind(r) or _CONNECTOR_RE.match(r or "") \
+                    or (comps.get(r) or {}).get("dnp") \
+                    or len(comp_pins.get(r, {})) < 3:
+                continue
+            if rx.match(_norm_pin(m.get("pinfunction"))) or (
+                    typed and _base_type(m.get("pintype")) == "power_out"):
+                return r
+        return None
+    for n in sorted(names):
+        reg = out_of(n, _REG_OUT_RE, True)
+        if reg:
+            return reg
+        for m in nets.get(n, []):
+            coil = m["ref"]
+            pins = comp_pins.get(coil, {})
+            if not re.match(r"^L\d", coil or "") or len(pins) != 2 \
+                    or (comps.get(coil) or {}).get("dnp"):
+                continue
+            for far in pins.values():
+                reg = None if far == n else out_of(far, _REG_SW_RE, False)
+                if reg:
+                    return reg
+    return None
 
 
 def _pin_requirements(nets: dict, comps: dict,
@@ -983,6 +1021,25 @@ def _pin_requirements(nets: dict, comps: dict,
                     else:
                         req = {**req, "_sum": sum(vals.values()),
                                "_sum_of": sorted(vals)}
+                need = int(req.get("parts") or 1)
+                if req.get("own") and found:
+                    # the rail regulator's own output capacitor is not this
+                    # pin's; drawn on another sheet than the IC, it is told
+                    # apart by its sheet
+                    reg = _rail_regulator(la, ref, nets, comps, comp_pins)
+                    sheet = comp.get("sheet")
+                    if reg and hierarchical and sheet and \
+                            comps[reg].get("sheet") != sheet:
+                        found = [f for f in found
+                                 if comps[f].get("sheet") == sheet] or found
+                    elif reg:
+                        need += 1
+                        req = {**req, "_reg": reg}
+                if found and len(found) < need and not unread:
+                    req = {**req, "_short": found, "_need": need}
+                    found = []
+                elif len(found) < need:
+                    found = []  # an unread part may be the one it needs
                 net = sorted(a)[0] if a else None
                 if not found:
                     yield (req.get("severity", "error"), net, ref, req, [],
@@ -5741,6 +5798,14 @@ def audit(parsed: dict, constraints: dict,
                        + (" (nominal; mlcc_dcbias judges it derated)"
                           if req.get("effective") or req.get("bulk")
                           else ""))
+            if req.get("_short"):
+                size = (f" of at least {float(req['min']) * 1e6:.3g} uF"
+                        if req.get("min") is not None else "")
+                why = (f"only {', '.join(req['_short'])}{size} spans those "
+                       "pins" + (f", and {req['_reg']} makes '{net}' and needs an "
+                          f"output capacitor of its own: fit one more at "
+                          f"{ic}'s {req['pin']}" if req.get("_reg") else
+                          f", and it takes {req['_need']} separate parts"))
             vt(judged, sev, "pin_part_missing", net, [ic],
               f"{what}: {why}",
               part=req["id"], pin=req["pin"], to=req["to"],

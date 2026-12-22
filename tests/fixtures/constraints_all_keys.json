@@ -215,7 +215,9 @@
                              "tol_mm": 0.3, "source": "README: 16 mm standoff",
                              "model": "standoff"}},
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
-                         "why": "on female headers"}]
+                         "why": "on female headers"}],
+    "height_limits": [{"side": "top", "max_mm": 40.0,
+                       "rect": [0, 0, 200, 200], "why": "lid inside face"}]
   },
   "pinouts": [{"ref": "J4", "standard": "audio-trs"}, {"ref": "J2", "rated_a": 5.0, "source": "maker's drawing"}],
   "testpoints": {

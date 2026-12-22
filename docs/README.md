@@ -627,7 +627,10 @@ coordinates, on a 0.1 mm lattice, and fails when two parts share material
 (`body_clash`), pin tails against the far side's parts included, or a body stands
 in a mounting hole's screw column (`body_over_hole`). It warns on a body past its
 own courtyard, tall bodies under 0.3 mm apart, a non-connector overhanging the
-edge, and a connector with no readable model. Parts with no model are listed in
+edge, and a connector with no readable model. State the room an enclosure, a
+shim or a heatsink leaves in constraints `mechanical.height_limits` (per side,
+or per rect) and a body or pin tail past it fails (`body_over_height`); with no
+limits declared, no height is judged. Parts with no model are listed in
 `not_judged`: a board with few models is hardly judged, so read that list. The
 visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 
@@ -827,6 +830,20 @@ A T-part with no row, a primary with no switch found, or a winding
 rectified by a FET goes in not_judged. Add a part's row from its drawing,
 with the revision. Planted fault `xfmr-forward`: a 750314727 added to
 usbbuck4 wired as mains-psu had it.
+
+## A copper keep-out nobody drew
+
+`placement.keepouts` only steers placement; the router and DRC know of an
+area once `keepout_gen` draws it, and it draws only entries with
+`"copper": true`. lumina-carrier wrote "no copper on any layer" at its
+ESP32 antenna in words, so no rule area was drawn and tracks, vias and pours
+went in unnoticed. `check_keepout` (verify suite, #1608) takes every entry
+with `"copper": true`, and every entry that says antenna or no copper and has
+no `copper` key, cuts it to the board, and warns `keepout_uncovered` when
+rule areas leave part of it open on a layer or a track, via or pour lies
+inside. `"copper": false` says an area is about parts only. Pads are not
+counted. `check_antenna` judges the module's own datasheet area; this one
+judges what the board declared. Planted fault `keepout-words-only`.
 
 ## Custom DRC rules that can't fire
 

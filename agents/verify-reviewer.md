@@ -29,7 +29,8 @@ with the repo venv python. Keep output ASCII.
 
 ## Hunt list
 - Antenna/RF: keepout actually clear? feed short and fenced? module antenna
-  area over ground? (compare render vs constraint keepouts)
+  area over ground? (`check_keepout` compares the declared areas with the
+  copper; you ask whether the declared area is the datasheet's)
 - Connectors: can a plug actually go in? For every connector, find its
   mouth on its edge render (or the iso one) and ask where the cable comes from: a mouth that
   faces into the board with the back at the edge (PCB-0021-A J4 USB-A,

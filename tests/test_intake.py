@@ -634,11 +634,12 @@ GOLDEN_WARNINGS = {
 # and check_converter since #355 (an LDO only, no switching converter),
 # and check_esd since #312 (its constraints list both headers as internal),
 # and check_fw since #1569 (no ESP32 on it, so no firmware to need one),
-# and check_dru_probe since #2003 (no .kicad_dru beside it, no rule to prove).
+# and check_dru_probe since #2003 (no .kicad_dru beside it, no rule to prove),
+# and check_keepout since #1608 (its constraints declare no keep-out).
 GOLDEN_NOTHING_TO_JUDGE = {
     "check_antenna", "check_backfeed", "check_calcs", "check_cap_load", "check_converter", "check_creepage", "check_ddr_timing",
-    "check_diffpair", "check_dru_probe", "check_esd", "check_fw", "check_isolation", "check_kelvin", "check_length_groups",
-    "check_mounting", "check_net_tie", "check_pinouts", "check_rail_budget", "check_rf_match", "check_stackup", "check_surge", "check_thermal",
+    "check_diffpair", "check_dru_probe", "check_esd", "check_fw", "check_isolation", "check_keepout", "check_kelvin",
+    "check_length_groups", "check_mounting", "check_net_tie", "check_pinouts", "check_rail_budget", "check_rf_match", "check_stackup", "check_surge", "check_thermal",
     "check_transformer", "check_usb_phy", "check_via_stubs",
 }
 
