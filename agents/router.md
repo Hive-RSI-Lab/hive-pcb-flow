@@ -99,7 +99,8 @@ rules as routing constraints; cite the record id when you apply one.
    paths route_auto or stitch_vias still has to close; after the chain, run
    the gate again and that list should be empty. A row with a `why` is a part
    whose draw nobody gave: if it takes real current, give that in the
-   entry's `loads`, or it gets an ordinary track.
+   entry's `loads`, or it gets an ordinary track. Ground is judged on its
+   track widths only: `drc_routed` names a ground part nothing joins.
    Exit 2 with "no part on it is known to feed it": give that net's entry in
    `constraints.json` `power` a `"source"`, the part its current comes in at,
    and gate again. The part in the message is a guess: check it against the

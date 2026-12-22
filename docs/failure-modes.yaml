@@ -297,10 +297,12 @@ modes:
   catch: closed Edge.Cuts, radii >= 0.5 mm, zone outline follows edge
   coverage:
     script: dfm_check
-    rule: dfm_open_outline
+    rule: dfm_open_outline, dfm_zone_short_of_edge
     level: L2
   target_level: L2
-  gap: grown-board zone check is L0 (T#308, T#96)
+  gap: a pour left short of a board side is found where the drawn zone covers
+    most of the board, as a warning (#1637); a cutout an edit dropped is not
+    looked for (T#308, T#96)
   hit_on:
   - pd-trigger
   sources:
@@ -1212,11 +1214,14 @@ modes:
   shows: 20 mA nets at 1.75 mm; USB-C pads unroutable
   catch: per-net width with pad-limited neck
   coverage:
-    script: rules_gen (generator)
-    rule: '-'
+    script: lib/class_fit.py (dfm family class_fit)
+    rule: dfm_class_unmeetable
     level: L2
   target_level: L3
-  gap: T#224 open
+  gap: a clearance or width no track can meet at a pad's own part is an error
+    after routing (#1637); rules_gen writes the classes and doesn't yet ask
+    before placement, and one class over nets of very different current is
+    named only where a pad can't take it (T#224)
   hit_on:
   - pd-trigger
   sources:
@@ -2243,11 +2248,12 @@ modes:
   shows: phantom edge errors; checks no-op
   catch: round-trip against board
   coverage:
-    script: gerblib / dfm_check
-    rule: '-'
-    level: L1
+    script: lib/export_parity.py (dfm family parity)
+    rule: export_parity
+    level: L2
   target_level: L3
-  gap: T#286 open
+  gap: the outline and the unplated holes are held to the board (#1637);
+    copper, mask and paste layers are not compared with it (T#286)
   hit_on:
   - lumina-carrier
   - rf-de-20m
@@ -2275,11 +2281,13 @@ modes:
   shows: etch defects
   catch: angle and spoke checks
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/acid_trap.py (dfm family acid_trap)
+    rule: acid_trap
+    level: L2
   target_level: L2
-  gap: none
+  gap: a wedge under 35 degrees in one net's copper and a spoke under the
+    fab's minimum trace are found, as warnings (#1637); a sliver of copper or
+    of mask standing alone is not looked for
   hit_on: []
   sources:
   - '[2][3]'
@@ -2681,11 +2689,13 @@ modes:
   shows: breakage
   catch: 5 mm rails, V-score vs tab
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: lib/panel_lint.py (dfm family panel)
+    rule: dfm_panel
+    level: L2
+  target_level: L2
+  gap: rail width, joints, tab width and a V-score along an edge that isn't
+    straight are read from panel.json, as warnings (#1637); tooling holes and
+    fiducials on the rails are not looked at
   hit_on: []
   sources:
   - '[5][7]'

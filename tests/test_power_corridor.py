@@ -530,3 +530,36 @@ def test_a_rail_with_no_known_source_is_not_a_pass(tmp_path, monkeypatch):
         _width(board("thin", 8.0))
     assert _width(board("wide", 9.1))["next"] is None
     assert _width(board("named", 9.1, source="U1"))["next"] is None
+
+
+def test_a_thin_rails_open_part_is_the_routers_whatever_its_pad(tmp_path):
+    """1 A needs a 0.5 mm track: ordinary routing, on a 3 mm pad too."""
+    p = _width(_to_x9(_board(tmp_path, 9.4, copper=[
+        *_strap(9.1, y=20), _small("X8", size=3)],
+        constraints=_rail(1.0, source="J1"))))
+    assert p["violations"] == []
+    (row,) = p["left_for_later"]
+    assert (row["from"], row["to"], row["laid_by"]) == (
+        "J1", "X8", "route_auto")
+    assert 0 < row["need_mm"] < 1
+
+
+@pytest.mark.parametrize("src, ref", [("U1", "D7"), ("J1", "U7")])
+def test_a_given_draw_counts_whichever_name_sorts_first(tmp_path, src, ref):
+    pcb = _to_x9(_board(tmp_path, 9.4, copper=[
+        *_strap(9.1, y=20), _small(ref, size=3)],
+        constraints=_rail(source=src, loads={ref: 0.5})))
+    pcb.write_text(pcb.read_text().replace('"J1"', f'"{src}"'))
+    p = _width(pcb)
+    assert p["violations"] == []
+    (row,) = p["left_for_later"]
+    assert (row["from"], row["to"]) == (src, ref)
+    assert row["need_mm"] < 1
+
+
+@pytest.mark.parametrize("size", [0.6, 3])
+def test_a_part_given_as_drawing_nothing_is_not_asked_about(tmp_path, size):
+    p = _width(_to_x9(_board(tmp_path, 9.4, copper=[
+        *_strap(9.1, y=20), _small("X8", size=size)],
+        constraints=_rail(source="J1", loads={"X8": 0}))))
+    assert p["violations"] == [] and p["left_for_later"] == []
