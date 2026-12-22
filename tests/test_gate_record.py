@@ -301,6 +301,7 @@ def test_set_phase_allows_the_recorded_walk(tmp_path):
     assert [w["kind"] for w in st.set_phase("P5")] == ["digest_discipline"]
     assert st.set_phase("P6", require_gates=True) is not None
     st.record_gate("place", ok, "P6")
+    st.record_human("3", "skipped", "test: nobody to ask")
     assert not [w for w in st.set_phase("P7")
                 if w["kind"] == "gate_coverage"]
     assert st.data["phase"] == "P7"
