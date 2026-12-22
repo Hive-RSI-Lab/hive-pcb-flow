@@ -735,3 +735,48 @@ def test_a_slight_bend_is_not_straightened():
     move the copper 0.02 mm sideways."""
     segs = [S("a", (0, 0), (4, 0)), S("b", (4, 0), (8, 0.04))]
     assert _joined(segs)[0] == 0
+
+
+# ============================================================ keep-outs
+
+_AREA = """  (zone (layer "F.Cu") (hatch edge 0.5) (connect_pads (clearance 0))
+    (min_thickness 0.25)
+    (keepout (tracks not_allowed) (vias allowed) (pads allowed)
+      (copperpour allowed) (footprints allowed))
+    (polygon (pts (xy 21 %s) (xy 23 %s) (xy 23 9) (xy 21 9))))
+"""
+
+
+def _gap_to_area(tmp_path, reach, in_footprint=False):
+    """Clean up a 0.25 mm trace on y = 10 that sidesteps to y = 10.2 past a
+    no-track area ending at y = `reach` above it; both its ends are pads, so
+    the only straight run is y = 10. Returns (jogs merged, the distance from
+    the new copper to the area)."""
+    area = _AREA % (reach, reach)
+    body = _fp("H1", 0, 0, pads=area) if in_footprint else area
+    body += _fp("J1", 18, 10, pads=_pad("1", 0, 0, "VCC"))
+    body += _fp("J2", 27, 10, pads=_pad("1", 0, 0, "VCC"))
+    body += _seg("s1", (18, 10), (20, 10)) + _seg("s2", (20, 10), (20.2, 10.2))
+    body += _seg("s3", (20.2, 10.2), (24, 10.2))
+    body += _seg("s4", (24, 10.2), (24.2, 10)) + _seg("s5", (24.2, 10), (27, 10))
+    p = _board(tmp_path, body, ["VCC"])
+    pay, _ = rcl.run(["--pcb", str(p), "--dry-run", "--snap-only", "--dejog"])
+    box = LineString([(21, 9), (23, 9), (23, reach), (21, reach), (21, 9)])
+    return pay["jogs_merged"], min(
+        (LineString([o["start"], o["end"]]).distance(box) - o["width"] / 2
+         for o in _tracks(pay["ops"])), default=None)
+
+
+def test_a_move_keeps_the_whole_track_out_of_a_no_track_area(tmp_path):
+    """The centre line of a straight run at y = 10 clears an area that ends
+    at 9.9, but the track's own half width does not (19 KiCad errors on the
+    optics tester). With the area ending at 9.8 the run fits."""
+    _n, gap = _gap_to_area(tmp_path, 9.9)
+    assert gap is None or gap > 0
+    n, gap = _gap_to_area(tmp_path, 9.8)
+    assert n >= 1 and gap > 0
+
+
+def test_a_move_stays_out_of_a_footprints_own_no_track_area(tmp_path):
+    _n, gap = _gap_to_area(tmp_path, 9.9, in_footprint=True)
+    assert gap is None or gap > 0

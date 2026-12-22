@@ -944,8 +944,9 @@ def _path_margin(s: Seg, pts, env: SnapEnv, trees: dict, added: list,
             half + env.edge + SNAP_MARGIN)
         why = "board edge"
         per[EDGE] = worst
+    copper = legs.buffer(half + SNAP_MARGIN) if env.keepouts else legs
     for layers, poly in env.keepouts:
-        if s.layer in layers and poly.intersects(legs):
+        if s.layer in layers and poly.intersects(copper):
             return -math.inf, "keepout", -math.inf, {EDGE: -math.inf}
     tree, items = trees.get(s.layer, (None, []))
     reach = half + max([env.floor, env.hole]
@@ -1494,7 +1495,8 @@ def snap_env(bg: geom.BoardGeom) -> SnapEnv:
     per_net, floor, edge, hard, hard_floor, hole_clr = _rules_clearance(
         bg.path, sorted(bg.nets))
     keepouts = tuple(
-        (tuple(ra["layers"]), ra["outline"]) for ra in bg.rule_areas
+        (tuple(ra["layers"]), ra["outline"])
+        for ra in [*bg.rule_areas, *bg.footprint_rule_areas]
         if ra.get("flags", {}).get("tracks") == "not_allowed"
         and not ra["outline"].is_empty)
     outline = bg.outline if bg.outline is not None \
