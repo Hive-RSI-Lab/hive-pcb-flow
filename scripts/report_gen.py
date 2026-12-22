@@ -138,6 +138,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
+import routed  # noqa: E402
 import state as statemod  # noqa: E402  (read-only: PHASES/CHECKPOINTS consts)
 from lib import boardreg, dochistory, env, statelib  # noqa: E402
 
@@ -678,6 +679,16 @@ class DocBuilder:
                 + latex_escape(last.get("failing_count", "?")) + " of "
                 + latex_escape(last.get("total", "?")) + ".")
 
+    def routed_line(self) -> str:
+        """What routed.py says about the board file as it is now."""
+        reg = self.st.get("artifacts") or {}
+        pcb = self.ws / statelib.kind_path(
+            "pcb", self.st.get("board") or "", statelib.load_map(), reg,
+            self.ws)
+        if not pcb.is_file():
+            return r"Routing: \emph{no board file yet}."
+        return "Routing: " + latex_escape(routed.status(pcb)["line"]) + "."
+
     def due_gate(self, gate: str) -> bool:
         for ph, g in statemod.GATE_ORDER:
             if g == gate:
@@ -858,6 +869,8 @@ class DocBuilder:
         self.body.append(self.gate_line("place"))
         self.body.append("")
         self.body.append(self.gate_line("drc_routed"))
+        self.body.append("")
+        self.body.append(self.routed_line())
         main, extras = find_renders(self.ws, self.stem)
         if not (main or extras) and self.stem != self.board:
             main, extras = find_renders(self.ws, self.board)

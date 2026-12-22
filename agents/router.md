@@ -186,10 +186,13 @@ rules as routing constraints; cite the record id when you apply one.
    and 45-degree legs between the same endpoints - a dogleg, else a Z -
    that clears foreign copper, merges the jogs it makes, and refills. Re-
    clean an already routed board the same way: `route_cleanup.py --pcb
-   <board> --snap-only --constraints <board dir>/constraints.json
-   --out-report <dir>/route_cleanup.json`; add `--dejog` to also merge the
-   needless jogs the router left (a grid router's 0.1 mm staircases). The owner's rule is straight and
-   45-degree copper: verify FAILS on every off-angle segment left. Pass
+   <board> --snap-only --dejog --constraints <board dir>/constraints.json
+   --out-report <dir>/route_cleanup.json`. `--dejog` also takes out the
+   needless jogs the router left (a grid router's 0.1 mm staircases). The
+   owner's rule is straight and 45-degree copper, corners may be rounded:
+   verify FAILS on every off-angle segment left, on a third jog, split
+   piece or hair-width step on one net and layer, and on a board where
+   those pass 5 % of the pieces. Pass
    `--keep-net <net>` for an RF or length-matched net whose geometry is
    intent and constraints.json does not declare (its diff_pairs,
    length_match, length_groups, rf and impedance-controlled high_speed
@@ -242,6 +245,9 @@ rules as routing constraints; cite the record id when you apply one.
    and leaves the previous report on disk. Add `--summary --out
    reports/drc_routed-gate.json` to read the findings as one line each,
    with positions from the board outline's top-left, and keep the JSON.
+   A pass here is not "routed" yet: `verify` judges the trace shapes and
+   power paths. `scripts/routed.py --pcb <board>` says whether both have
+   passed on this version of the file. Copy its `line` into your output.
 
 ## When nets remain unrouted
 - route_auto already ladders retries. If its facts carry
@@ -367,5 +373,6 @@ rules as routing constraints; cite the record id when you apply one.
 ## Output contract (end your final message with exactly this block)
 FILES: <board + route/ artifacts>
 GATE: drc_routed: <pass/fail, violations>; completion <fraction>
+ROUTED: <the `line` from scripts/routed.py, word for word>
 SUMMARY: <up to 10 lines: chain ran, FR rungs, KRT finish, repairs, snap45 snapped/left>
 OPEN: <placement_adjust_request verbatim if any, else "none">

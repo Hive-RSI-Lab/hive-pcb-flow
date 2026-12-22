@@ -1,13 +1,16 @@
 # route_style
 
 check_route_style.py found copper that works but is not routed the owner's way:
-straight and 45-degree traces, no needless arcs (owner, from the g0-sense render).
+straight and 45-degree traces with rounded corners allowed, no zigzags, no
+chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
 
 - Emitted by: scripts/check_route_style.py via verify_all.py (`kind: "route_style"`).
   `arc` and `angle` findings are severity `error` and fail the verify gate until fixed or
-  waived (owner, 2026-10-08); `jog` findings are warnings. `style` in
-  check_route_style.json holds segments, arcs, off_angle, jogs, flagged and
-  `score` = 1 - flagged / tracks.
+  waived (owner, 2026-10-08). `jog`, `split` and `width` are warnings up to 2 of them on
+  one net and layer, and an `error` past that (owner, 2026-12-21). When they add up to
+  more than 5 % of all the pieces (and at least 10), one `board` error is raised too.
+  `style` in check_route_style.json holds segments, arcs, corners, off_angle, jogs,
+  splits, width_steps, flagged and `score` = 1 - flagged / tracks.
 - Upstream: route_cleanup.py pass 3 (`--snap-only` in the routing stage) already rewrote
   every off-angle segment it could. Its report's `off_angle_left` says why each survivor
   stayed: `blocked` (every dogleg and Z route hits foreign copper, an edge or a keepout;
@@ -16,14 +19,16 @@ straight and 45-degree traces, no needless arcs (owner, from the g0-sense render
   no longer left. It also merges the needless jogs its own legs make (`jogs_merged`).
 - Fixer domain: router   Scripts you may use: route_edit.py, kc.py, render.py,
   route_cleanup.py
-- Fields: one violation per (net, layer, style). `style` is `arc`, `angle` or `jog`;
-  every instance is an entry of `items` with `pos`, a detail in `msg` (arc radius,
-  heading in degrees, or jog sidestep in mm) and the track `uuid`.
+- Fields: one violation per (net, layer, style). `style` is `arc`, `angle`, `jog`,
+  `split`, `width` or `board` (no net); every instance is an entry of `items` with
+  `pos`, a detail in `msg` (arc radius, heading in degrees, jog sidestep in mm, the two
+  widths) and the track `uuid`.
 
 ## Is it real?
-- arc: every copper arc counts. An arc a net needs (an RF feed or a diff pair bend the
-  constraints ask for) is real intent: leave it and recommend a waiver in the review, do
-  not straighten it.
+- arc: a rounded corner and a rounded length-tuning bump pass (`corners` counts them), so
+  a finding is a curve the trace itself runs on, or an arc with a loose or kinked end. A
+  curve a net needs (an RF feed the constraints ask for) is real intent: leave it and
+  recommend a waiver in the review, do not straighten it.
 - angle: flagged only when the heading is more than 1 degree off a multiple of 45 AND
   the far end lands more than 0.01 mm off that heading, so coordinate rounding on a short
   stub is not a finding. A short escape into a rotated part's pad can be at the pad's
@@ -31,6 +36,11 @@ straight and 45-degree traces, no needless arcs (owner, from the g0-sense render
 - jog: s1 and s3 on the same heading, joined through a short s2 at two joints with no
   pad or via, and a sidestep under max(track width, 0.25 mm). A sidestep that small does
   not clear anything, but look for a foreign pad or via next to it before you flatten it.
+- split: two pieces of one width run on in one heading with nothing at the joint. Always
+  safe to join; it changes no copper.
+- width: the width changes by a hair (0.2 into 0.201 mm) at a bare joint. A rounding
+  remnant, not a neck-down. A real neck-down is a bigger step and isn't flagged.
+- board: no single place to fix. The routing as a whole is full of small steps.
 
 ## Fix ladder (cheapest first)
 1. Jog: run `route_cleanup.py --pcb <board> --snap-only --dejog --constraints
@@ -45,9 +55,13 @@ straight and 45-degree traces, no needless arcs (owner, from the g0-sense render
    <board dir>/constraints.json` first; it picks the
    clear route for you. For what it leaves: a `blocked` one - reroute that span on a 45
    grid, or move `by` aside first, since every simple route hits it.
-3. Arc with no stated intent: replace it with two straight legs and a 45-degree chamfer
-   between the arc's end points.
-4. A net with many findings (a whole bus or a net route_auto left wandering): stop editing
+3. Arc with no stated intent: replace it with straight and 45-degree legs, rounding only
+   the corners between them.
+4. Split or width: remove both pieces, then add_track one piece from far end to far end at
+   the net's own width. No tool does this for a whole board yet.
+5. Board: run step 1 first, then fix the nets with the most findings. If it still fails,
+   the router's grid or the placement made the steps: re-route those nets, don't waive it.
+6. A net with many findings (a whole bus or a net route_auto left wandering): stop editing
    and tell the orchestrator the net wants a re-route; give net and layer.
 
 ## Do not

@@ -590,9 +590,80 @@ def test_dejog_merges_a_router_jog_with_no_snap():
 
 
 def test_dejog_leaves_a_jog_round_an_obstacle():
-    """Foreign copper where the straight route would run: no merge."""
+    """Foreign copper beside both lines the run could keep to: no merge."""
     segs = [S("s1", (0, 0), (5, 0)), S("s2", (5, 0), (5.1, 0.1)),
             S("s3", (5.1, 0.1), (12, 0.1))]
     pads = [PD((0, 0), half=0.3), PD((12, 0.1), half=0.3)]
-    env = _env(_blob(8, -0.35, r=0.1))
+    env = _env(_blob(8, -0.35, r=0.1), _blob(2, 0.45, r=0.1))
     assert rcl.find_snaps(segs, [], pads, [], env, dejog=True)[3] == 0
+
+
+def test_dejog_never_trades_a_jog_for_a_slant():
+    """0.1 mm over 12 mm is under half a degree, which off_angle lets pass:
+    a merge still draws true 0/45/90 pieces only."""
+    segs = [S("s1", (0, 0), (5, 0)), S("s2", (5, 0), (5.1, 0.1)),
+            S("s3", (5.1, 0.1), (12, 0.1))]
+    pads = [PD((0, 0), half=0.3), PD((12, 0.1), half=0.3)]
+    ops, _s, _l, merged = _dejog(segs, pads)
+    assert merged == 1
+    for o in _tracks(ops):
+        dx, dy = (abs(p - q) for p, q in zip(o["start"], o["end"]))
+        assert min(dx, dy, abs(dx - dy)) < 1e-6
+
+
+def _staircase():
+    """s0 comes up to a run that steps 0.1 mm sideways half way: the jog can
+    only go by moving s1 sideways and growing s0 to meet it."""
+    segs = [S("s0", (0, -5), (0, 0)), S("s1", (0, 0), (5, 0)),
+            S("s2", (5, 0), (5.1, 0.1)), S("s3", (5.1, 0.1), (12, 0.1))]
+    return segs, [PD((0, -5), half=0.3), PD((12, 0.1), half=0.3)]
+
+
+def _dejog(segs, pads, env=None):
+    return rcl.find_snaps(segs, [], pads, [], env or _env(), dejog=True)
+
+
+def test_dejog_slides_a_run_onto_the_line_it_resumes():
+    """Two pieces where there were four, both on their old heading, from
+    either end of the chain."""
+    segs, pads = _staircase()
+    ops, _snaps, _left, merged = _dejog(segs, pads)
+    assert merged == 1 and len(_tracks(ops)) == 2
+    assert {tuple(e) for o in _tracks(ops) for e in (o["start"], o["end"])} \
+        == {(0.0, -5.0), (0.0, 0.1), (12.0, 0.1)}
+    back = [S(s.uuid, s.b, s.a) for s in reversed(segs)]
+    assert len(_tracks(_dejog(back, pads)[0])) == 2
+
+
+def test_dejog_keeps_a_branch_joined():
+    """Wherever a branch lands, its joint is still on the track after."""
+    segs, pads = _staircase()
+    for at, end in (((2, 0), (2, -3)), ((0, -2), (-3, -2)),
+                    ((8, 0.1), (8, 3))):
+        tee = S("tee", at, end)
+        ops = _dejog([*segs, tee], [*pads, PD(end, half=0.3)])[0]
+        gone = {o["uuid"] for o in ops if o["op"] == "remove"}
+        assert "tee" not in gone
+        lines = [LineString([s.a, s.b]) for s in segs if s.uuid not in gone]
+        lines += [LineString([o["start"], o["end"]]) for o in _tracks(ops)]
+        assert min(ln.distance(Point(at)) for ln in lines) < 1e-6
+
+
+def test_dejog_slide_stops_at_foreign_copper_and_pads():
+    """No slide into a neighbour's clearance, and none off a pad the run
+    starts on."""
+    segs, pads = _staircase()
+    near = _env(_blob(2.5, 0.1 + 0.125 + 0.15 + 0.1, r=0.1),
+                _blob(8, -0.35, r=0.1))
+    assert _dejog(segs, pads, near)[3] == 0
+    ops, _s, _l, _m = _dejog(segs, [*pads, PD((0, 0), half=0.05)])
+    kept = {tuple(e) for o in _tracks(ops) for e in (o["start"], o["end"])}
+    gone = {o["uuid"] for o in ops if o["op"] == "remove"}
+    assert "s0" not in gone and (not gone or (0.0, 0.0) in kept)
+
+
+def test_meet_refuses_to_turn_back():
+    assert rcl._meet((0, -5), (0, 0), (5, 1), (12, 1)) == (0.0, 1.0)
+    assert rcl._meet((0, 0), (5, 0), (6, 1), (12, 1)) is None   # parallel
+    # the lines meet behind the start of the first run
+    assert rcl._meet((0, 2), (0, 5), (5, 1), (12, 1)) is None

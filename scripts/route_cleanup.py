@@ -1140,9 +1140,11 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
     snapped leg in them, or every one on the (net, layer) `keys` when
     given (--dejog): s1-s2-s3 through two bare joints becomes one route
     from s1's far end to s3's far end - straight when that is on the grid,
-    else the dogleg with the most spare clearance - when all three are the
-    same width, none has another track joining mid-length, the route is
-    legal, and the net ends with fewer jogs. Returns how many merged."""
+    else a dogleg or a slide - when every piece it replaces is the same
+    width, no other track is left behind, the route is legal, and the net
+    ends with fewer jogs. The route that leaves the fewest jogs wins, then
+    the fewest pieces, then the most spare clearance. Returns how many
+    merged."""
     merged = 0
     every = keys is not None
     if keys is None:
@@ -1176,9 +1178,9 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
                     trial += [(p, q, w, f"t{i}")
                               for i, (p, q) in enumerate(zip(new, new[1:]))]
                     n = len(crs.find_jogs(trial, anch))
-                    if n < len(jogs) and (best is None
-                                          or (n, -m) < best[0]):
-                        best = ((n, -m), new, ids, w)
+                    rank = (n, len(trial), -m)
+                    if n < len(jogs) and (best is None or rank < best[0]):
+                        best = (rank, new, ids, w)
                 if best is None:
                     continue
                 _rank, path, ids, w = best
@@ -1230,7 +1232,7 @@ def _jog_routes(cur, mid, legs, board, anch, every) -> list[tuple]:
     p0, p3 = _far_end(cur, i1, ka), _far_end(cur, i3, kb)
     routes = [(trio, [p0, a, b, p3], _chain(p0, pts, p3))
               for _name, pts in ([("straight", [])]
-                                 if not crs.off_angle(p0, p3)
+                                 if _on_heading(p0, p3)
                                  else snap_paths(p0, p3)[:2])]
     if not every:
         return routes
@@ -1249,6 +1251,14 @@ def _jog_routes(cur, mid, legs, board, anch, every) -> list[tuple]:
         if x is not None:
             routes.append((ids, [o, p, j1, j2, q], _chain(o, [x], q)))
     return routes
+
+
+def _on_heading(a, b) -> bool:
+    """Whether a-b is a true 0/45/90 line, to TOL at its far end. Stricter
+    than off_angle, whose 1 degree lets a 12 mm run drift 0.2 mm: a merge
+    may not trade a jog for a slanted track."""
+    dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+    return min(dx, dy, abs(dx - dy) / math.sqrt(2)) <= TOL
 
 
 def _meet(o, p, j, q):

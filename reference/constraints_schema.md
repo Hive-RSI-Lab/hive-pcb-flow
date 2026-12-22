@@ -84,6 +84,7 @@ Consumers per key (script -> phase):
     // undeclared part (other than a sense-pin tap or a chip resistor, which
     // are bounded) may draw the whole budget, so its branch is judged at
     // current_a: declare loads before widening branch copper.
+    // check_power_path judges the branch to a listed part at its load too.
     "loads": {"U402": 0.12}
   }, {
     // A buck's switch node (#924, #923 point 6). "min_width_mm" is a width
@@ -825,7 +826,9 @@ Consumers per key (script -> phase):
 
   // check_power_path (P8): a high-current path judged whole, the max-flow
   // route on net from the part "from" to the part "to" at current_a, for a
-  // rise of dt_c (default: the check's --dt). check_kelvin splits a shunt's
+  // rise of dt_c (default: the check's --dt). The current is carried on
+  // through a series part (shunt, inductor, fuse) to the net past it, listed
+  // here or not. check_kelvin splits a shunt's
   // current by the paths that end at it.
   "power_paths": [{"net": "+5V", "from": "J1", "to": "U2", "current_a": 1.5,
                    "dt_c": 10}],

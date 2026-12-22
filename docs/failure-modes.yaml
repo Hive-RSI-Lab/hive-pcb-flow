@@ -1633,7 +1633,7 @@ modes:
   - '[15]'
 - id: EMC-12
   category: EMC
-  mode: 'Routing style: arcs, off-45 segments, needless jogs'
+  mode: 'Routing style: curved runs, off-45 segments, jogs, split pieces, width steps'
   shows: owner preference; stress
   catch: 45-degree grid
   coverage:
@@ -1641,7 +1641,7 @@ modes:
     rule: route_style
     level: L1
   target_level: L1
-  gap: warning only by design
+  gap: judges the shape of single traces, not whether the layout is sensible as a whole
   hit_on:
   - PCB-0018-A
   - rp2040-mini
@@ -3579,10 +3579,10 @@ modes:
   catch: pinout vs mating device
   coverage:
     script: check_pinouts
-    rule: pinout_mismatch, pinout_supply_volts; check_mate_pins:mate_pin_mismatch
+    rule: pinout_mismatch, pinout_supply_volts, jack_contact_open, connector_over_current; check_mate_pins:mate_pin_mismatch
     level: L1
   target_level: L1
-  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
+  gap: only the barrel jack contact rule has a seeded mutant (pinout-barrel-switch-contact); a connector with no row in connector_pinouts.yaml only warns
   hit_on: []
   sources:
   - '[17]'
