@@ -458,6 +458,12 @@ the net is a transmission line, and:
 - the net goes through `check_return_path`'s corridor and return-via tests
   with its own rise time (findings keep that check's kinds).
 
+Whatever the net's length, a branch that leaves its longest pad-to-pad path
+and dead-ends more than t_rise / 6 away is `si_stub_long`, unless it ends in
+a terminating resistor. A class-D amplifier's outputs are also held against
+its own audio inputs: more than 1% of the input's peak signal coupled in is
+`classd_aggressor` (`lib/classd.py`; `si.classd_input_v` sets the signal).
+
 Every fast net is also an aggressor: each near-parallel neighbour on its layer
 is solved as a coupled pair (`impedance.coupling`: Bogatin's kb and kf from
 the even and odd modes), and NEXT and FEXT over the coupled run are held to

@@ -20,3 +20,24 @@ mutants:
     expect:
       kind: si_unterminated_clock
       net: /MCO
+  si-stub-clock:
+    board: usbbuck4
+    script: mutations/si_stub_clock.py
+    check: check_si
+    defect: >-
+      a 68 mm open-ended B.Cu spur off MCO's pad-to-pad run, past the ~55 mm
+      a 2 ns edge hides on usbbuck4's stackup; DRC sees a dangling track
+    expect:
+      kind: si_stub_long
+      net: /MCO
+  classd-input-beside-output:
+    board: usbbuck4
+    script: mutations/classd_input_beside_output.py
+    check: check_si
+    defect: >-
+      a TPA3118 on 12 V at 20 dB whose LINP track runs 18 mm beside its own
+      OUTPL track, 0.2 mm apart, with no ground between; ERC and DRC see two
+      legal tracks
+    expect:
+      kind: classd_aggressor
+      net: /AMP_LP
