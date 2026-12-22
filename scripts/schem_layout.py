@@ -3701,6 +3701,231 @@ def _split_if_forward(path: Path, top: Path, before, original: str, rep: dict, b
     return None, base
 
 
+TITLE_SIZE = 2.0         # mm, a block title: bigger than any name on the sheet
+TITLE_AIR = 1.0          # mm kept clear round it
+TITLE_REACH = 15.0       # mm from its block, past which it would name nothing
+_FEEDS_IN = re.compile(r"\bV?IN\b|VIN|DC-?00\d|JACK.*DC|DC.*JACK|BARREL", re.I)
+_USB_C = re.compile(r"USB.?C\b|TYPE.?C|USB4\d{3}", re.I)
+_PD_SINK = re.compile(r"CH224|HUSB238|STUSB4500|AP3377\d|IP2721|CYPD3177", re.I)
+_SETS = re.compile(r"^(CFG|CONF|ADDR|MODE|BOOT|V?SEL)[A-Z]*_?\d*$", re.I)
+_ZENER = re.compile(r"BZ[XTVG]\d|MMSZ|MM3Z|1N47\d\d|ZENER", re.I)
+_LED = re.compile(r"\bLED\b", re.I)
+
+
+def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
+    """(title, its parts) for each block whose job the nets or the main part
+    settle. A block with any doubt gets no title: a wrong one sends the reader
+    the wrong way, and none only leaves them where they were."""
+    parts = [s for s in sheet.syms if not s.is_power]
+    of, on = {}, defaultdict(list)
+    for n in sheet.nets:
+        for s, p in n.pins:
+            of[(id(s), p.num)] = n
+            if not s.is_power:
+                on[n.id].append((s, p))
+    units = defaultdict(list)
+    for s in parts:
+        units[s.ref].append(s)
+
+    def nets(s):
+        got = {of[(id(s), p.num)].id: of[(id(s), p.num)] for p in s.pins if (id(s), p.num) in of}
+        return list(got.values())
+
+    def far(s, n):
+        """The other net of a two-net part."""
+        rest = [m for m in nets(s) if m.id != n.id]
+        return rest[0] if len(rest) == 1 and len(nets(s)) == 2 else None
+
+    def is_r(s):
+        return bool(re.match(r"^R\d", s.ref))
+
+    def is_ic(s):
+        return bool(re.match(r"^(U|IC)\d", s.ref))
+
+    def says(s):
+        return f"{s.value} {s.lib_id}"
+
+    def is_led(s):
+        return bool(re.match(r"^(D|LED)\d", s.ref)) and len(nets(s)) == 2 and bool(_LED.search(says(s)))
+
+    out = []
+    sinks = [s for s in parts if is_ic(s) and _PD_SINK.search(says(s))
+             and {"CC1", "CC2"} <= {p.name for p in s.pins}]
+    ways_in = []
+    for s in parts:
+        if not _CONNECTOR.match(s.ref) or len(units[s.ref]) > 1:
+            continue
+        feeds = [n for n in nets(s) if n.rail and not n.ground]
+        if len(feeds) != 1:
+            continue
+        if _USB_C.search(says(s)):
+            # a USB-C port takes power when each CC pin says so: pulled down
+            # through a resistor, or read by a PD sink part
+            cc = [of.get((id(s), p.num)) for p in s.pins if re.fullmatch(r"CC[12]", p.name)]
+            sure = len(cc) == 2 and all(n is not None and any(
+                x in sinks or (is_r(x) and (m := far(x, n)) is not None and m.ground)
+                for x, _p in on[n.id]) for n in cc)
+        else:
+            sure = bool(_FEEDS_IN.search(s.value)) and all(n.ground or n is feeds[0] for n in nets(s))
+        if sure:
+            ways_in.append((s, feeds[0]))
+    if len(ways_in) == 1:
+        port, trunk = ways_in[0]
+        out.append(("USB-C power in" if _USB_C.search(says(port)) else "Power in", [port]))
+        # what only carries that supply and ground, the supply straight on or
+        # through a series fuse, takes it off the board
+        for s in parts:
+            if s is port or not _CONNECTOR.match(s.ref) or len(units[s.ref]) > 1 \
+                    or _FLOW_IN.search(says(s)):
+                continue
+            hot = [n for n in nets(s) if not n.ground]
+            if len(hot) != 1 or len(nets(s)) != 2:
+                continue
+            if hot[0] is trunk:
+                out.append(("Power out", [s]))
+                continue
+            fuse = [x for x, _p in on[hot[0].id] if re.match(r"^F\d", x.ref) and far(x, hot[0]) is trunk]
+            if len(fuse) == 1 and all(x in (s, fuse[0]) or re.match(r"^C\d", x.ref) for x, _p in on[hot[0].id]):
+                out.append(("Fused power out", [fuse[0], s]))
+    if len(sinks) == 1:
+        out.append(("USB PD controller", sinks))
+    for s in parts:
+        if not re.match(r"^(SW|S|DIP)\d", s.ref) or len(units[s.ref]) > 1:
+            continue
+        sig = [n for n in nets(s) if not n.rail]
+        if sig and all(any(is_ic(x) and _SETS.match(p.name) for x, p in on[n.id])
+                       and all(x is s or is_r(x) or (is_ic(x) and _SETS.match(p.name))
+                               for x, p in on[n.id]) for n in sig):
+            out.append(("Configuration switch", [s]))
+    out += _led_titles(parts, on, of, nets, far, is_r, is_led, says)
+    return out
+
+
+def _led_titles(parts, on, of, nets, far, is_r, is_led, says) -> list[tuple[str, list[Sym]]]:
+    """The titles of LEDs: one lit from a supply through a resistor alone, and
+    those a transistor switches (with a zener into its base, by the voltage)."""
+    out, driven, stages, sensed = [], [], [], []
+    # a supply also runs on past a 0 ohm link
+    supply = {n.id for s in parts for n in nets(s) if n.rail and not n.ground}
+    for s in parts:
+        if is_r(s) and re.match(r"^0(R|\s*(ohm|\u03a9))?\b", s.value, re.I) and len(nets(s)) == 2:
+            a, b = nets(s)
+            if a.id in supply or b.id in supply:
+                supply |= {n.id for n in (a, b) if not n.ground}
+    qs = [s for s in parts if q_pins(s)]
+    collectors = {of[(id(q), p.num)].id: q for q in qs
+                  for p in q_pins(q)["drn"] if (id(q), p.num) in of}
+    lone = []
+    for d in (s for s in parts if is_led(s)):
+        q = next((collectors[n.id] for n in nets(d) if n.id in collectors), None)
+        if q is not None:
+            driven.append(d)
+            if q not in stages:
+                stages.append(q)
+            continue
+        for n in nets(d):
+            series = [x for x, _p in on[n.id] if x is not d]
+            other = far(d, n)
+            if other is not None and other.ground and len(series) == 1 and is_r(series[0]) \
+                    and (up := far(series[0], n)) is not None and up.id in supply:
+                lone.append([series[0], d])
+    if len(lone) == 1:       # two would need telling apart
+        out.append(("Power LED", lone[0]))
+    if not driven:
+        return out
+    for q in stages:
+        for p in q_pins(q)["ctl"]:
+            b = of.get((id(q), p.num))
+            for r in [x for x, _p in on[b.id] if is_r(x)] if b is not None else []:
+                mid = far(r, b)
+                if mid is None or mid.ground:
+                    continue
+                for z, _p in on[mid.id]:
+                    top = far(z, mid)
+                    if _ZENER.search(says(z)) and top is not None and top.id in supply:
+                        sensed += [z, r]
+    out.append(("Voltage indicator" if sensed else "LED driver", sensed + stages + driven))
+    return out
+
+
+def _title_box(name: str, x: float, y: float) -> tuple:
+    """A title left-justified with its middle on y, bold."""
+    return (x, y - TITLE_SIZE / 2, x + ink_w(name) * TITLE_SIZE / TEXT_SIZE * 1.08, y + TITLE_SIZE / 2)
+
+
+def _title_spot(name: str, own: list, others: list, ink: list, area: tuple, corner: tuple):
+    """(x, y) for a block's title: clear of all ink, over the block if there
+    is room and under it if not, and nearer to it than to any other part.
+    None when nothing is."""
+    best = None
+    left = min(b[0] for b in own)
+    for b in own:
+        for k in range(2 * int(TITLE_REACH / G)):
+            up = k < int(TITLE_REACH / G)
+            step = (k % int(TITLE_REACH / G)) * G + TITLE_SIZE / 2 + TITLE_AIR
+            y = round((b[1] - step if up else b[3] + step) / G) * G
+            for i in range(-8, 13):
+                x = round(b[0] / G) * G + i * G
+                t = _title_box(name, x, y)
+                w = (t[0] - TITLE_AIR, t[1] - TITLE_AIR, t[2] + TITLE_AIR, t[3] + TITLE_AIR)
+                if w[0] < area[0] or w[1] < area[1] or w[2] > area[2] or w[3] > area[3] \
+                        or _boxes_hit(w, corner) or any(_boxes_hit(w, i_) for i_ in ink):
+                    continue
+                near = min(_box_gap(t, o) for o in own)
+                if near > TITLE_REACH or any(_box_gap(t, o) <= near for o in others):
+                    continue
+                cost = near + 0.3 * abs(x - left) + (0 if up else 4)
+                if best is None or cost < best[0] - 1e-9:
+                    best = (cost, x, y)
+    return best and (best[1], best[2])
+
+
+def _title_blocks(path: Path, top: Path, before) -> list[str]:
+    """On the site's copy, write a short title by each block _block_titles is
+    sure of: three cold readers of pd-trigger each missed them. A title that
+    finds no clear spot is left out, and so is one that raises a schem_lint
+    count; all go if the netlist moves. Returns the titles written."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+    got = _sheet_items(path)
+    size = _paper_size(sexpdata.loads(path.read_text(encoding="utf-8")))
+    if got is None or size is None:
+        return []
+    sheet, items = got
+    if any(head == "text" for head, *_ in items):
+        return []             # its author's notes already say what is what
+    titles = _block_titles(sheet)
+    if not titles:
+        return []
+    # the paper inside the frame lint reads words in, less the title block
+    area = (lint.FRAME, lint.FRAME, size[0] - lint.FRAME, size[1] - lint.FRAME)
+    corner = (size[0] - lint.TITLE_W, size[1] - lint.TITLE_H, size[0], size[1])
+    ink = [b for _h, _sp, _pts, boxes, _s in items for b in boxes]
+    bodies = [(s, s.body_box()) for s in sheet.syms if not s.is_power]
+    was = _measure(lint, path, _cli())
+    kept = []
+    for name, own in titles:
+        ids = {id(s) for s in own}
+        spot = _title_spot(name, [b for s, b in bodies if id(s) in ids],
+                           [b for s, b in bodies if id(s) not in ids], ink, area, corner)
+        if spot is None:
+            continue
+        text = path.read_text(encoding="utf-8")
+        uid = _uuid(path.name, "title", name, own[0].ref)
+        form = (f'\t(text "{name}" (exclude_from_sim no) (at {spot[0]:.2f} {spot[1]:.2f} 0)'
+                f' (effects (font (size {TITLE_SIZE} {TITLE_SIZE}) (bold yes)) (justify left))'
+                f' (uuid "{uid}"))\n')
+        end = text.rstrip().rfind(")")
+        path.write_text(text[:end] + form + text[end:], encoding="utf-8")
+        now = _measure(lint, path, _cli())
+        if any(v > was[k] for k, v in now.items() if isinstance(v, int) and k != "words") \
+                or diff_netlists(before, netlist(top)):
+            path.write_text(text, encoding="utf-8")
+            continue
+        kept.append(name)
+        ink.append(_title_box(name, *spot))
+    return kept
+
+
 # ---------------------------------------------------------------------- netlist
 
 KICAD_SECS = (300, 1200)  # a kicad-cli run's limit, then its retry's
@@ -7789,6 +8014,9 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                     # its second unit adds a stamp of its own to the part's
                     # entry, so the sheets after this one are held to that
                     report["sheets"][name], before = split
+                titled = _title_blocks(path, top, before)
+                if titled:
+                    report["sheets"][name]["titles"] = titled
         except Exception as exc:  # noqa: BLE001 - the original goes back, whatever broke
             path.write_text(original, encoding="utf-8")
             report["sheets"][name] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}

@@ -2862,6 +2862,8 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
         return turn(path, top, before, fed)
 
     monkeypatch.setattr(sl, "_turn_fed_branch", watch)
+    # the drawing before Q1 is split; the split one has a test of its own
+    monkeypatch.setattr(sl, "_split_if_forward", lambda *a: (None, a[5]))
     shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "b")
     path = tmp_path / "b" / "pd-trigger.kicad_sch"
     report, code = sl.run(path, out_dir=tmp_path / "view")
@@ -2869,13 +2871,7 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     assert code == 0 and "VIND" in rep["loops_wired"], rep
     assert rep["paper"] == "A4", rep
     view = tmp_path / "view" / path.name
-    # Q1's two halves are drawn as two units, base left and collector up, so
-    # the HV_OK stage and the one it drives read left to right (fix U)
-    assert rep["duals_split"] == ["Q1"] and rep["backward_signals"] == [3, 0], rep
-    assert not sl._backward_signals(view)
-    was, new = sl.netlist(path), sl.netlist(view)
-    assert sl._same_but_split(was, new, ["Q1"]) and len(new["#comp Q1"]) == 3
-    assert sl.diff_netlists(was, new) == [f"#comp Q1: {was['#comp Q1']} -> {new['#comp Q1']}"]
+    assert not sl.diff_netlists(sl.netlist(path), sl.netlist(view))
     now = lint.measure(view, sl._cli())
     assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
     # no power name within a line of text of another net's wire: Q1's GND sat
@@ -3085,3 +3081,82 @@ def test_a_name_on_the_wire_to_a_moved_pin_goes_with_it():
     assert left() == {1, 2}
     # at a joint with another wire the name still names that wire
     assert left(("wire", (0, 0), [(2 * G, 0.0), (6 * G, 0.0)], [], None)) == {1}
+
+
+PD_TITLES = {"USB-C power in": ["J1"], "Power out": ["J2"], "Fused power out": ["F1", "J3"],
+             "USB PD controller": ["U1"], "Configuration switch": ["SW1"],
+             "Power LED": ["D3", "R10"], "Voltage indicator": ["D2", "D5", "D6", "Q1", "R6"]}
+
+
+def _titles(path: Path) -> dict:
+    sl._split_duals(path)        # which half switches what is read from its units
+    return {name: sorted({s.ref for s in own}) for name, own in sl._block_titles(sl.Sheet(path))}
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_site_copy_splits_the_dual_and_titles_its_blocks(tmp_path):
+    """The whole run on pd-trigger: no signal reads backwards, only Q1's unit
+    stamp differs in the netlist, each block sure of its job has its title, and
+    every schem_lint count is 0."""
+    import schem_lint as lint
+    path = _pd_sheet(tmp_path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep, view = report["sheets"][path.name], tmp_path / "view" / path.name
+    assert code == 0 and rep["paper"] == "A4", rep
+    assert rep["duals_split"] == ["Q1"] and rep["backward_signals"] == [3, 0], rep
+    assert not sl._backward_signals(view)
+    was, new = sl.netlist(path), sl.netlist(view)
+    assert sl._same_but_split(was, new, ["Q1"]) and len(new["#comp Q1"]) == 3
+    assert sl.diff_netlists(was, new) == [f"#comp Q1: {was['#comp Q1']} -> {new['#comp Q1']}"]
+    assert sorted(rep["titles"]) == sorted(PD_TITLES), rep
+    text = view.read_text(encoding="utf-8")
+    assert all(text.count(f'(text "{name}"') == 1 for name in PD_TITLES)
+    now = lint.measure(view, sl._cli())
+    assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
+    assert "(text " not in path.read_text(encoding="utf-8")      # the source keeps its look
+
+
+def test_blocks_are_titled_by_what_the_nets_and_main_parts_settle(tmp_path):
+    assert _titles(_pd_sheet(tmp_path)) == PD_TITLES
+
+
+@pytest.mark.parametrize("old, new, gone", [
+    # an unknown controller: nothing says the port takes power, so no way in or out
+    ("CH224K", "XY1234", {"USB-C power in", "Power out", "Fused power out", "USB PD controller"}),
+    # no zener: the LEDs are switched, by what is not known
+    ("BZX84C6V2", "XY1234", {"Voltage indicator"}),
+])
+def test_a_block_whose_job_is_in_doubt_gets_no_title(tmp_path, old, new, gone):
+    path = _pd_sheet(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    got = _titles(path)
+    assert not gone & set(got), got
+    assert set(PD_TITLES) - gone <= set(got), got
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("fault", ["lint", "nets", "notes"])
+def test_a_title_that_makes_anything_worse_is_left_out(tmp_path, monkeypatch, fault):
+    import schem_lint as lint
+    path = _pd_sheet(tmp_path)
+    before = sl.netlist(path)
+    if fault == "notes":     # the author's own words are there already
+        text = path.read_text(encoding="utf-8").rstrip()
+        path.write_text(text[:-1] + '\t(text "input side" (at 20 20 0) (effects (font (size 1.27 1.27)))'
+                        ' (uuid "7b0f4a55-0000-4000-8000-000000000001"))\n)\n', encoding="utf-8")
+    was = path.read_text(encoding="utf-8")
+    if fault == "lint":
+        real, n = lint.measure, []
+
+        def worse(*a):
+            n.append(1)
+            got = real(*a)
+            return {**got, "text_text": got["text_text"] + len(n)}
+
+        monkeypatch.setattr(lint, "measure", worse)
+    if fault == "nets":
+        monkeypatch.setattr(sl, "diff_netlists", lambda *a: ["moved"])
+    assert sl._title_blocks(path, path, before) == []
+    assert path.read_text(encoding="utf-8") == was
