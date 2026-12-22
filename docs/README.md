@@ -828,6 +828,20 @@ rectified by a FET goes in not_judged. Add a part's row from its drawing,
 with the revision. Planted fault `xfmr-forward`: a 750314727 added to
 usbbuck4 wired as mains-psu had it.
 
+## A copper keep-out nobody drew
+
+`placement.keepouts` only steers placement; the router and DRC know of an
+area once `keepout_gen` draws it, and it draws only entries with
+`"copper": true`. lumina-carrier wrote "no copper on any layer" at its
+ESP32 antenna in words, so no rule area was drawn and tracks, vias and pours
+went in unnoticed. `check_keepout` (verify suite, #1608) takes every entry
+with `"copper": true`, and every entry that says antenna or no copper and has
+no `copper` key, cuts it to the board, and warns `keepout_uncovered` when
+rule areas leave part of it open on a layer or a track, via or pour lies
+inside. `"copper": false` says an area is about parts only. Pads are not
+counted. `check_antenna` judges the module's own datasheet area; this one
+judges what the board declared. Planted fault `keepout-words-only`.
+
 ## Custom DRC rules that can't fire
 
 A clean DRC proves only the rules that can fire. A `.kicad_dru` rule whose
