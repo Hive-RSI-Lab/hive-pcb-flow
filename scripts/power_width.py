@@ -141,9 +141,9 @@ def split_loads(bg, v: dict) -> tuple[list[str], list[dict]]:
         elif not joined(ref) and \
                 _pad_mm(bg, net, ref) < power_corridor.MIN_NEED_MM:
             later.append({**who, "need_mm": None, "laid_by": "route_auto",
-                          "why": "its draw is not given in the power entry's "
-                                 "\"loads\"; its pads take only a narrow "
-                                 "track"})
+                          "why": "its draw is not known (give it in the power "
+                                 "entry's \"loads\"); its pads take only a "
+                                 "narrow track"})
         else:
             stay.append(ref)
     return stay, later
@@ -174,10 +174,6 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
     def width(amps, dt_c) -> float:
         return float(check_current.required_width_mm(amps, dt_c, cu))
 
-    # a finding's `refs` are sorted, so its two ends come in either order
-    need = {(p["net"], frozenset((p["from"], p["to"]))):
-            (width(p["current_a"], p["dt_c"]), [p["from"], p["to"]])
-            for p in path_rep.get("paths") or []}
     kept, other, later, open_loads = [], {}, [], {}
     for v in path_rep["violations"] + cur_rep["violations"]:
         kind = v.get("kind")
@@ -202,21 +198,23 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
                 v = {**v, "loads": stay, "msg": msg,
                      "items": [{**i, "msg": msg} for i in v["items"]]}
         elif kind == "path_open":
-            # judged for a whole rail, it names the source(s) in `refs` and
-            # the parts they do not reach in `loads`
-            ends = [*v["refs"], *v.get("loads", ())]
-            n_src = len(v["refs"]) if v.get("loads") else 1
-            w, ends = need.get((v["net"], frozenset(ends)), (None, ends))
-            who = {"net": v["net"], "from": ends[0],
-                   "to": ", ".join(ends[1:])}
-            if w is None and v.get("current_a"):
-                w = width(v["current_a"], v["dt_c"])
-            if w is not None and w < power_corridor.MIN_NEED_MM:
+            # one path names its two ends in order (`refs` is sorted); a whole
+            # rail its source(s) in `refs` and what they do not reach in
+            # `loads`. Its need is its own: the net can have other paths
+            # between the same two parts
+            if "ends" in v:
+                src, dst = v["ends"][:1], v["ends"][1:]
+            else:
+                src, dst = v["refs"], v["loads"]
+            who = {"net": v["net"], "from": ", ".join(src),
+                   "to": ", ".join(dst)}
+            w = width(v["current_a"], v["dt_c"])
+            if w < power_corridor.MIN_NEED_MM:
                 later.append({**who, "need_mm": round(w, 3),
                               "laid_by": "route_auto"})
                 continue
-            if awaits_stitching(bg, v["net"], ends[:n_src], ends[n_src:]):
-                later.append({**who, "need_mm": w and round(w, 3),
+            if awaits_stitching(bg, v["net"], src, dst):
+                later.append({**who, "need_mm": round(w, 3),
                               "laid_by": "stitch_vias"})
                 continue
         if kind == "path_open" and v.get("loads"):
