@@ -12,15 +12,15 @@ reads this summary; cluster_violations.py groups its violations for fixers.
 Default (exploratory) mode: a check is SKIPPED (not failed) when an input it
 requires is absent - e.g. no constraints.json means the constraint-driven
 checks do not run. check_silk, check_diffpair, check_route_style and
-check_mating need only the board (check_route_style fails on arcs and
-off-45 segments, warns on jogs);
+check_mating need only the board (check_route_style fails on curved runs,
+off-45 segments and more than a couple of jogs or split pieces per net);
 check_ratings needs the workspace parts dir (--parts, default <ws>/parts
 beside the board's kicad/ dir).
 
 The netlist checks (check_straps, check_usb_phy, check_reset_drive,
-check_cap_load, check_transformer) read the board's own <stem>.net. A board
-that carries only its schematic (#885: a pinned foreign board holds kicad/
-and state.json) gets one exported once per run from <stem>.kicad_sch into
+check_cap_load, check_transformer, check_amp_input) read the board's own
+<stem>.net. A board that carries only its schematic (#885: a pinned foreign
+board holds kicad/ and state.json) gets one exported once per run from <stem>.kicad_sch into
 <reports dir>/netlist/ (never beside the board) and passed as --netlist;
 --netlist names one outright. With no kicad-cli, or an export that fails,
 the checks see no netlist and say so (no_netlist), and the summary's
@@ -59,7 +59,8 @@ Summary schema (stable - downstream consumers may rely on it):
                   "nothing_to_judge"{name: reason},
                   "not_judged"{name: [what]}},
      "violations": [ ...merged normalized violations, each keeps its "source"...],
-     "report_schema", "generated_at", "input", "input_digest"}
+     "report_schema", "generated_at", "input", "input_digest",
+     "constraints_digest"? (the governing constraints.json, when there is one)}
 
 coverage.failed = ran with error-severity findings; passed = ran without
 (warnings allowed - the verify gate fails on [error]). Skips land in

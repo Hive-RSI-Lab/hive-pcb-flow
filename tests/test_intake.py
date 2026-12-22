@@ -618,9 +618,13 @@ def _demo_dir() -> Path | None:
 # same known warning as test_checks_s5.GOLDEN_KNOWN_WARNINGS). check_ldo_esr:
 # the AMS1117 (U2) has only ceramics on +3V3 (#356, recorded real in triage.yaml).
 GOLDEN_WARNINGS = {
-    "check_ratings": ("rating_unrated", {"C1", "D1", "J1", "J2"}),
-    "check_connector_fit": ("tht_hole_ipc2222", {"J1", "J2"}),
-    "check_ldo_esr": ("ldo_esr_low", {"U2", "C5"}),
+    "check_ratings": ({"rating_unrated"}, {"C1", "D1", "J1", "J2"}),
+    "check_connector_fit": ({"tht_hole_ipc2222"}, {"J1", "J2"}),
+    "check_ldo_esr": ({"ldo_esr_low"}, {"U2", "C5"}),
+    # #1590: blinky2's bare 1x02 (+5V, GND) and 1x04 SWD headers take a
+    # plug one pin over or turned round onto ground or a driven pin
+    "check_mate_pins": ({"mate_shift_hazard", "mate_reverse_hazard"},
+                        {"J1", "J2"}),
 }
 # check_straps and check_reset_drive know blinky2's STM32F103 since #885 (the
 # STM32F1 row in reference/reset_states.yaml) and must pass it, as below.
@@ -629,11 +633,14 @@ GOLDEN_WARNINGS = {
 # and check_backfeed since #394 (one power tree, no two rails apart),
 # and check_converter since #355 (an LDO only, no switching converter),
 # and check_esd since #312 (its constraints list both headers as internal),
-# and check_fw since #1569 (no ESP32 on it, so no firmware to need one).
+# and check_fw since #1569 (no ESP32 on it, so no firmware to need one),
+# and check_dru_probe since #2003 (no .kicad_dru beside it, no rule to prove),
+# and check_keepout since #1608 (its constraints declare no keep-out),
+# and check_amp_input since #1612 (no audio amplifier on it).
 GOLDEN_NOTHING_TO_JUDGE = {
-    "check_antenna", "check_backfeed", "check_calcs", "check_cap_load", "check_converter", "check_creepage", "check_ddr_timing",
-    "check_diffpair", "check_esd", "check_fw", "check_isolation", "check_kelvin", "check_length_groups", "check_mate_pins",
-    "check_mounting", "check_net_tie", "check_pinouts", "check_rail_budget", "check_rf_match", "check_stackup", "check_surge", "check_thermal",
+    "check_amp_input", "check_antenna", "check_backfeed", "check_calcs", "check_cap_load", "check_converter", "check_creepage", "check_ddr_timing",
+    "check_diffpair", "check_dru_probe", "check_esd", "check_fw", "check_isolation", "check_keepout", "check_kelvin",
+    "check_length_groups", "check_mounting", "check_net_tie", "check_pinouts", "check_rail_budget", "check_rf_match", "check_stackup", "check_surge", "check_thermal",
     "check_transformer", "check_usb_phy", "check_via_stubs",
 }
 
@@ -664,8 +671,8 @@ def test_intake_golden_board_runs_every_gate(tmp_path):
     for name, want in GOLDEN_WARNINGS.items():
         found = json.loads((ws / "reports" / "checks" / f"{name}.json")
                            .read_text(encoding="utf-8"))["violations"]
-        assert {(v["kind"], v["severity"]) for v in found} == {(want[0],
-                                                                "warning")}
+        assert {(v["kind"], v["severity"]) for v in found} == {
+            (kind, "warning") for kind in want[0]}
         assert {r for v in found for r in v["refs"]} >= want[1], name
     assert payload["baseline"]["netlist_audit"]["status"] in ("pass",
                                                               "violations")

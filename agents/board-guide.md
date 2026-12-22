@@ -21,7 +21,7 @@ with the repo venv python (`.venv/bin/python` on Linux,
   start of EVERY guide build, even when the file exists: it re-renders the top
   and bottom views through render.py, which shows the parts. A render left
   over from an earlier run can show a bare board. Your ONLY source for numbers: the BOM (designators, value, LCSC, MPN,
-  Basic/Extended), the per-board parts cost, the quote matrix and its
+  Basic/Extended), the per-board parts cost, the copper weight, the quote matrix and its
   disclaimer, the CPL rotation corrections, gate verdicts, the generation
   cost, and every path below. If it is missing or exited 1, run it; exit 1 means the fab package
   is incomplete - stop and report that, do not write a guide around a hole.
@@ -67,7 +67,10 @@ with the repo venv python (`.venv/bin/python` on Linux,
      prices have run higher; the cart is the only real quote. Give the
      authoritative quote URL.
    - **Ordering at JLCPCB** - numbered steps: upload `<board>_gerbers.zip`;
-     check the layer count, size and thickness match the quote spec; enable
+     check the layer count, size and thickness match the quote spec; set
+     the copper weight to `copper.outer_oz` (and inner copper to
+     `copper.inner_oz` on 4+ layers) - the site's default is 1 oz, and a
+     board ordered at the wrong weight is the wrong board; enable
      PCB Assembly (side, quantity); upload `BOM.csv` and `CPL.csv`; confirm
      every part matched its LCSC number. Before that step, give the
      pre-buy list from `prebuy` as a table (LCSC, MPN, part, designators,

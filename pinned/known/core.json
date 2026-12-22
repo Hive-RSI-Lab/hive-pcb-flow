@@ -5359,6 +5359,66 @@
    "kind": "cpl_silk_mark",
    "verdict": "?",
    "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "C5"
+   ],
+   "pos": [
+    62.687,
+    140.497
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "real",
+   "reason": "the footprint carries EasyEDA's CAP-TH_D10.0-H16.0 model (a 10x16 mm can) while the part ordered, C88733, is Rubycon 50PX470MEFC10X20, D10xL20 mm, 20 mm seated max: render/STEP show the cap 4 mm short, which an enclosure fit would trust"
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "C6"
+   ],
+   "pos": [
+    62.687,
+    151.497
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "real",
+   "reason": "the footprint carries EasyEDA's CAP-TH_D10.0-H16.0 model (a 10x16 mm can) while the part ordered, C88733, is Rubycon 50PX470MEFC10X20, D10xL20 mm, 20 mm seated max: render/STEP show the cap 4 mm short, which an enclosure fit would trust"
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "C311"
+   ],
+   "pos": [
+    95.587,
+    151.497
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "real",
+   "reason": "the footprint carries EasyEDA's CAP-TH_D10.0-H16.0 model (a 10x16 mm can) while the part ordered, C88733, is Rubycon 50PX470MEFC10X20, D10xL20 mm, 20 mm seated max: render/STEP show the cap 4 mm short, which an enclosure fit would trust"
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    47.087,
+    202.697
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "?",
+   "reason": "the HR911105A model's top is 13.84 mm, LCSC states 13.5 mm: 0.04 mm past the band; needs the HanRun drawing's height and tolerance to judge"
   }
  ]
 }

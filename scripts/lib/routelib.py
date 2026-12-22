@@ -976,6 +976,107 @@ def dru_parse_errors(dru_text: str) -> list[str]:
     return dru_unit_errors(dru_text) + dru_condition_errors(dru_text)
 
 
+# constraints a probe can raise past the board's real spacing so its rule
+# must give DRC hits: a gap between two items, and a size of one item
+DRU_PROBE_GAP_TYPES = frozenset((
+    "clearance", "courtyard_clearance", "creepage", "diff_pair_gap",
+    "edge_clearance", "hole_clearance", "hole_to_hole", "physical_clearance",
+    "physical_hole_clearance", "silk_clearance"))
+DRU_PROBE_SIZE_TYPES = frozenset((
+    "annular_width", "connection_width", "hole_size", "text_height",
+    "text_thickness", "track_width", "via_diameter"))
+# a size min raised by this much is above any real track, via, hole or text
+DRU_PROBE_SIZE_MM = 10.0
+
+
+def _dru_child_spans(text: str, start: int, end: int) -> list[tuple]:
+    """(start, end) of each (...) directly inside text[start:end], read
+    with the DRU lexer so a paren in a quoted condition doesn't count."""
+    spans, depth, at = [], 0, None
+    for m in _DRU_TOKEN_RE.finditer(text, start, end):
+        kind = m.lastgroup
+        if kind == "open":
+            if depth == 0:
+                at = m.start()
+            depth += 1
+        elif kind == "close" and depth:
+            depth -= 1
+            if depth == 0:
+                spans.append((at, m.end()))
+    return spans
+
+
+def _dru_fmt_mm(mm: float) -> str:
+    return f"{mm:.4f}".rstrip("0").rstrip(".") + "mm"
+
+
+def dru_raise(dru_text: str, gap_mm: float = 1.0,
+              only: set | frozenset | None = None) -> dict:
+    """A copy of a .kicad_dru with every named rule's min raised past the
+    board's real geometry, so DRC on a scratch copy must report each rule
+    that can match anything (#2003): a gap's min (clearance, hole_clearance,
+    diff_pair_gap ...) by gap_mm, a size's min (track_width, hole_size ...)
+    by DRU_PROBE_SIZE_MM; a max under the new min is raised to it. A rule
+    that then gets no hit can't fire on this board: its condition matches
+    nothing it tests, or a later rule overrides it everywhere.
+    -> {"text": raised file (comments dropped), "probes": [{rule,
+    constraint, from_mm, to_mm}], "skipped": [{rule, constraint, why}]}.
+    A rule set to (severity ignore) reports nothing and isn't raised, nor
+    is a constraint with no min, a min that isn't a plain length, or a type
+    with no min to raise (disallow, length, via_count ...). only, when
+    given, names the rules to raise; the rest are copied as written."""
+    out, probes, skipped = [], [], []
+    for form in dru_forms(dru_text):
+        rule = dru_rule_constraints(form)
+        if not rule:
+            out.append(form)
+            continue
+        name, clauses = rule
+        if only is not None and name not in only:
+            out.append(form)
+            continue
+        tree = dru_tree(form)
+        ignored = any(isinstance(n, list) and len(n) > 1 and n[0] == "severity"
+                      and n[1] == "ignore" for n in tree[2:])
+        inner = _dru_child_spans(form, 0, len(form))
+        body = _dru_child_spans(form, inner[0][0] + 1, inner[0][1] - 1) \
+            if inner else []
+        cons = [s for s in body
+                if re.match(r"\(\s*constraint\b", form[s[0]:s[1]])]
+        edits = []
+        for (ctype, vals), (cs, ce) in zip(clauses, cons):
+            gap = ctype in DRU_PROBE_GAP_TYPES
+            if not gap and ctype not in DRU_PROBE_SIZE_TYPES:
+                continue
+            why = None
+            mins = [v for k, v in vals if k == "min"]
+            old = dru_value(mins[-1], ctype)[0] if mins else None
+            if ignored:
+                why = "the rule is (severity ignore), so DRC reports nothing"
+            elif not mins:
+                why = "no min to raise"
+            elif old is None:
+                why = f"min {mins[-1]} is not a plain length"
+            if why:
+                skipped.append({"rule": name, "constraint": ctype, "why": why})
+                continue
+            new = round(old + (gap_mm if gap else DRU_PROBE_SIZE_MM), 4)
+            for s, e in _dru_child_spans(form, cs + 1, ce - 1):
+                m = re.match(r"\(\s*(min|max)\b", form[s:e])
+                if not m:
+                    continue
+                mx = dru_value(form[s + m.end():e - 1].strip(), ctype)[0]
+                if m.group(1) == "min" or (mx is not None and mx < new):
+                    edits.append((s, e, f"({m.group(1)} {_dru_fmt_mm(new)})"))
+            probes.append({"rule": name, "constraint": ctype,
+                           "from_mm": old, "to_mm": new})
+        for s, e, rep in sorted(edits, reverse=True):
+            form = form[:s] + rep + form[e:]
+        out.append(form)
+    return {"text": "\n".join(out) + "\n", "probes": probes,
+            "skipped": skipped}
+
+
 def dru_barriers(dru_text: str) -> list[dict]:
     """rules_gen's aiee_iso_<barrier>_* rules as [{a: [globs], b: [globs],
     clearance_mm}], one per pair of domains, at the larger of its outer and

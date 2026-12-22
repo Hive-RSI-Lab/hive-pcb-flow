@@ -42,13 +42,13 @@ modes:
   category: MECH
   mode: Connector mouth recessed behind board edge
   shows: plug does not seat (0.4-0.5 mm inset)
-  catch: inset limit per family
+  catch: inset limit per family; USB warns above 0.2 mm
   coverage:
     script: check_mating
     rule: mating_mouth_inset
     level: L2
   target_level: L2
-  gap: none after cd6ca77; keep a mutant
+  gap: a USB mouth 0.2-1.0 mm in only warns (mating_mouth_recessed, #1615); keep a mutant
   hit_on:
   - pd-trigger
   - usb-buck
@@ -165,11 +165,11 @@ modes:
   shows: board does not fit; holes 94x74 vs 90x70
   catch: compare holes and outline to requirements/ICD
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: mounting_pattern_mismatch, outline_over_cap (declared only)
+    level: L2
   target_level: L2
-  gap: no brief-vs-board check
+  gap: judged only when constraints mechanical.mounting_holes and outline_max_mm say the numbers
   hit_on:
   - lumina-carrier
   - rp2040-mini
@@ -183,11 +183,11 @@ modes:
   shows: screw head hits part; hole open to notch
   catch: no SMD or track within ~2-3 mm of hole; pad vs head dia
   coverage:
-    script: place_metrics
-    rule: keepout_violation (declared only)
-    level: L1
+    script: check_mounting
+    rule: copper_under_washer
+    level: L2
   target_level: L2
-  gap: keepouts only if declared; schematic holes trip own keepouts (T#220)
+  gap: parts under the head only by place_metrics, if a keepout is declared; schematic holes trip own keepouts (T#220)
   hit_on:
   - lumina-par
   - usbbuck4
@@ -297,10 +297,12 @@ modes:
   catch: closed Edge.Cuts, radii >= 0.5 mm, zone outline follows edge
   coverage:
     script: dfm_check
-    rule: dfm_open_outline
+    rule: dfm_open_outline, dfm_zone_short_of_edge
     level: L2
   target_level: L2
-  gap: grown-board zone check is L0 (T#308, T#96)
+  gap: a pour left short of a board side is found where the drawn zone covers
+    most of the board, as a warning (#1637); a cutout an edit dropped is not
+    looked for (T#308, T#96)
   hit_on:
   - pd-trigger
   sources:
@@ -1055,10 +1057,10 @@ modes:
   catch: IPC-2152 width
   coverage:
     script: check_current
-    rule: undersized_track
+    rule: undersized_track; check_power_path:path_capacity, check_power_path:path_shared, check_power_path:path_open, check_power_path:source_unknown
     level: L2
   target_level: L2
-  gap: noisy on plane-fed rails; per-segment current unattributed
+  gap: the supply side of a series diode or bead is judged only if that net has its own power entry; a connector or module left out of loads is taken as the source even where a diode can feed the rail (a note says so); a neck feeding only some loads is not named when a wider group already fails; a neck right at a pad can read up to about 1.4 times too wide; a part no current is known for whose pad is not joined is left to DRC's unconnected items
   hit_on:
   - PCB-0017-A
   - PCB-0018-A
@@ -1212,11 +1214,14 @@ modes:
   shows: 20 mA nets at 1.75 mm; USB-C pads unroutable
   catch: per-net width with pad-limited neck
   coverage:
-    script: rules_gen (generator)
-    rule: '-'
+    script: lib/class_fit.py (dfm family class_fit)
+    rule: dfm_class_unmeetable
     level: L2
   target_level: L3
-  gap: T#224 open
+  gap: a clearance or width no track can meet at a pad's own part is an error
+    after routing (#1637); rules_gen writes the classes and doesn't yet ask
+    before placement, and one class over nets of very different current is
+    named only where a pad can't take it (T#224)
   hit_on:
   - pd-trigger
   sources:
@@ -1633,7 +1638,7 @@ modes:
   - '[15]'
 - id: EMC-12
   category: EMC
-  mode: 'Routing style: arcs, off-45 segments, needless jogs'
+  mode: 'Routing style: curved runs, off-45 segments, jogs, split pieces, width steps'
   shows: owner preference; stress
   catch: 45-degree grid
   coverage:
@@ -1641,7 +1646,7 @@ modes:
     rule: route_style
     level: L1
   target_level: L1
-  gap: warning only by design
+  gap: judges the shape of single traces, not whether the layout is sensible as a whole
   hit_on:
   - PCB-0018-A
   - rp2040-mini
@@ -2243,11 +2248,12 @@ modes:
   shows: phantom edge errors; checks no-op
   catch: round-trip against board
   coverage:
-    script: gerblib / dfm_check
-    rule: '-'
-    level: L1
+    script: lib/export_parity.py (dfm family parity)
+    rule: export_parity
+    level: L2
   target_level: L3
-  gap: T#286 open
+  gap: the outline and the unplated holes are held to the board (#1637);
+    copper, mask and paste layers are not compared with it (T#286)
   hit_on:
   - lumina-carrier
   - rf-de-20m
@@ -2275,11 +2281,13 @@ modes:
   shows: etch defects
   catch: angle and spoke checks
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/acid_trap.py (dfm family acid_trap)
+    rule: acid_trap
+    level: L2
   target_level: L2
-  gap: none
+  gap: a wedge under 35 degrees in one net's copper and a spoke under the
+    fab's minimum trace are found, as warnings (#1637); a sliver of copper or
+    of mask standing alone is not looked for
   hit_on: []
   sources:
   - '[2][3]'
@@ -2557,7 +2565,7 @@ modes:
   catch: DNP attribute vs BOM, CPL and fields
   coverage:
     script: check_bom_sync
-    rule: bom_dnp_mismatch, bom_dnp_populated
+    rule: bom_dnp_mismatch, bom_dnp_populated, bom_dnp_unflagged
     level: L1
   target_level: L2
   gap: U3 assembly classes fixed boards; no check; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
@@ -2681,11 +2689,13 @@ modes:
   shows: breakage
   catch: 5 mm rails, V-score vs tab
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: lib/panel_lint.py (dfm family panel)
+    rule: dfm_panel
+    level: L2
+  target_level: L2
+  gap: rail width, joints, tab width and a V-score along an edge that isn't
+    straight are read from panel.json, as warnings (#1637); tooling holes and
+    fiducials on the rails are not looked at
   hit_on: []
   sources:
   - '[5][7]'
@@ -2723,11 +2733,14 @@ modes:
   shows: assembly refused or low yield
   catch: 'economic assembly: top SMD only'
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/tht_solder.py (dfm family tht_solder)
+    rule: dfm_tht_unowned, dfm_hand_part_unsourced
+    level: L2
   target_level: L2
-  gap: none
+  gap: only a through-hole part nobody is named to solder and a hand-fitted
+    part with no source are found, as warnings, and the first only where a
+    line names the assembly tier (#1602); 0201 parts on an economic order
+    are not looked at
   hit_on: []
   sources:
   - '[1]'
@@ -3485,11 +3498,11 @@ modes:
   shows: 48x30 over ceiling; holes 13.05 vs 11.4 mm; owner CLI size lost
   catch: brief facts vs board facts
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: outline_over_cap, mounting_pattern_mismatch (declared only)
+    level: L2
   target_level: L2
-  gap: T#312 open
+  gap: connector positions are not compared (T#312 open)
   hit_on:
   - bb-buck
   - rp2040-mini
@@ -3579,10 +3592,10 @@ modes:
   catch: pinout vs mating device
   coverage:
     script: check_pinouts
-    rule: pinout_mismatch, pinout_supply_volts; check_mate_pins:mate_pin_mismatch
+    rule: pinout_mismatch, pinout_supply_volts, jack_contact_open, jack_contacts_joined, connector_over_current, connector_unrated, pinout_unknown; check_mate_pins:mate_pin_mismatch
     level: L1
   target_level: L1
-  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
+  gap: a connector with no row in connector_pinouts.yaml only warns; ground return is an error only for supplies known to enter there; when every supply there is undeclared and comes in, it warns, and an undeclared supply going out, or a mix of the two, is not judged; a signal pin on an unrated connector silences the request for its rating; an unrated connector carrying two supplies is asked for its rating only when every supply has a stated current; an unrated entry on a relay or a hole (K, H) is not asked for its rating
   hit_on: []
   sources:
   - '[17]'

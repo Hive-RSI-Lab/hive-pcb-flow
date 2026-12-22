@@ -872,10 +872,12 @@ def test_golden_clean_pdn(board):
 
 
 GOLDEN_KNOWN_WARNINGS = {
-    "blinky2": {"check_connector_fit": 2, "check_ldo_esr": 1},
-    "rf4": {"check_silk": 1, "check_wicking": 3, "check_connector_fit": 1},
+    "blinky2": {"check_connector_fit": 2, "check_ldo_esr": 1,
+                "check_mate_pins": 4, "netlist_audit": 1},
+    "rf4": {"check_silk": 1, "check_wicking": 3, "check_connector_fit": 1,
+            "check_mate_pins": 1},
     "usbbuck4": {"check_wicking": 1, "check_connector_fit": 2,
-                 "check_body_clash": 1},
+                 "check_body_clash": 1, "check_mate_pins": 2},
 }
 
 
@@ -894,7 +896,12 @@ def test_verify_all_goldens_clean(tmp_path):
         # usbbuck4 J2 J3); blinky2's AMS1117 with only ceramics on its
         # output (#356: ldo_esr_low, a warning, recorded real in triage.yaml).
         # usbbuck4's VBUS at the micro-USB (14.7 uF, no clamp) is quiet since
-        # #1496 credits a >=1 uF shunt at the pin (fp in triage.yaml, #312)
+        # #1496 credits a >=1 uF shunt at the pin (fp in triage.yaml, #312).
+        # check_mate_pins (#1590): bare headers whose plug one pin over or
+        # turned round meets a rail and ground or SWD: blinky2 J1 J2 (both
+        # ways), rf4 J2, usbbuck4 J2; netlist_audit (#1616): blinky2's one
+        # 10 uF on +3V3 is the regulator's, so its STM32F103 has no 4.7 uF of
+        # its own at VDD_3
         known = GOLDEN_KNOWN_WARNINGS.get(board, {})
         by_check = {k: v for k, v in summary["counts"]["by_check"].items()
                     if v}

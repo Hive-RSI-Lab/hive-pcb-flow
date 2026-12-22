@@ -7,7 +7,8 @@ passed the gates.
 ## Preconditions are the point
 
 The router blocks this recipe unless `dfm` is passed AND hash-fresh AND
-unmarked, and no issues are open. "Passed" alone is not enough: a gate result
+unmarked, no issues are open, and the person has seen this routing
+(H4, `picture_stop.py --checkpoint 4`; playbook, "Picture stops"). "Passed" alone is not enough: a gate result
 recorded before the last edit is provenance, not verification. If `state.py
 resume` reports `gates_stale` or `gates_freshness_unknown`, re-run those gates
 first - that is the whole reason freshness exists.
@@ -21,18 +22,23 @@ attestation confers order-ready, and ordering consumes ONLY that attestation.
 ## The sequence
 
 1. `report_gen.py` - the design doc is what the human approves against.
+   Then `check_requirements.py --workspace <ws>` again: with a placed board it
+   warns where the doc or the brief puts a part on the wrong side
+   (`doc_part_side_drift`). Fix the sentence, or the board, before H4.
 2. `order_quote.py` - the quote matrix. `estimated: true` on every figure:
    transcribed headline prices, no panelization, no promotions. The JLC cart is
    the only real quote.
 3. `attest.py build --workspace <ws>` - the release attestation (U5). It
    refuses with the FULL problem list unless: every applicable pipeline gate
    (erc, place, drc_routed, verify, dfm, plus sim when kicad/sims exists) is
-   recorded pass AND hash-fresh; no open issues; H4 explicitly approved;
+   recorded pass AND hash-fresh; no open issues; H4 not rejected (the order itself, not the attestation,
+   waits for H4's answer);
    strict `verify_release`/`dfm_release` reports (verify_all --strict /
    dfm_check --strict, saved to reports/verify_release.json and
    reports/dfm_release.json) are stamped, current against the pcb, and pass
    under DURABLE waivers (each waiver binds artifact hash + checker version +
-   expiry, and matches a finding in the report); the fab package (zip, BOM, CPL, BOM-full) is present; and the
+   expiry, and matches a finding in the report), and the `verify_release` gate
+   also needs a written `bringup/plan.md` (reference/recipes/bring-up.md); the fab package (zip, BOM, CPL, BOM-full) is present; and the
    copper weight derives from architecture/stackup.md; and every fact in the
    board's ledger (`ledger.json`: stock, part match and lifecycle per BOM
    code, rating, pinout and footprint per part) reads verified now - run
@@ -48,7 +54,9 @@ attestation confers order-ready, and ordering consumes ONLY that attestation.
    own commit, rebuild with `--force`; note that a squash merge leaves the
    attested commit off main.
 4. `order_submit.py` - assembles the manifest, the fab package paths, and the
-   `human_steps` list. A governed workspace (state.json present) whose
+   `human_steps` list. If the person hasn't answered H4 for this board as it is
+   now, the status is `not_order_ready` and the first step says `LAYOUT NOT
+   SEEN`; an answer recorded after attesting means attesting again. A governed workspace (state.json present) whose
    attestation is missing/invalid gets `not_order_ready` and the API legs
    refuse before any network call; `--api-create` refuses anything but
    `ready_for_human`, whatever the reason. With `HWDE_JLCPCB_*` credentials, `--api`

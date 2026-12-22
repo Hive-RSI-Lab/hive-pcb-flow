@@ -37,7 +37,8 @@ agree within 0.5%. `cpl` and `modal` run one. `xyce` is the modal deck in Xyce 7
 which has no multiconductor line device. `both` adds Xyce to auto.
 
 Reported: each victim end's peak, signed, as volts and against
-  budget   check_si's VICTIM_BUDGET x the aggressor's swing, for comparison;
+  budget   check_si's VICTIM_BUDGET x the aggressor's swing (budget_swing for
+           a class with several states), for comparison;
   margin   the receiver's noise margin: si.nets[victim].noise_margin_v, else
            NOISE_MARGIN_FRAC x its swing for a digital victim (LVCMOS33's
            V_IL 0.8 - V_OL 0.4 = 0.4 V of 3.3), the budget for an analog one.
@@ -528,10 +529,16 @@ def simulate_pair(bg, lm, aggressor, victim, specs=None, si=None, power_nets=fro
                   t_rise_ns=None, swing=None, engine="auto",
                   timeout=DECK_TIMEOUT_S) -> dict:
     """One aggressor -> victim. {sections, ends, noise_v, budget_v, margin_v,
-    engines, ...}, or {"not_simulated": why}."""
+    engines, ...}, or {"not_simulated": why}. An aggressor whose class has
+    several states (usb_hs) is run in each, and the worst against its budget
+    kept, unless an edge or a swing is given."""
     specs = specs or {}
     si = si or {}
     sa, sv = specs.get(aggressor) or {}, specs.get(victim) or {}
+    states = check_si.drive_states(sa)
+    if t_rise_ns is None and swing is None and len(states) > 1:
+        return _worst_state([simulate_pair(bg, lm, aggressor, victim, specs, si, power_nets,
+                                           t, v, engine, timeout) for v, t in states])
     ta, tv = terminal_pads(bg, aggressor), terminal_pads(bg, victim)
     if not ta or not tv:
         return {"not_simulated": "a net has no copper path between two pads"}
@@ -560,7 +567,8 @@ def simulate_pair(bg, lm, aggressor, victim, specs=None, si=None, power_nets=fro
             if best is None or rx > best["rx"]:
                 best = {"rx": rx, "got": got, "ends": ends, "da": da, "dv": dv}
     vcls = check_si.victim_class(victim, si, power_nets, specs)
-    budget = check_si.VICTIM_BUDGET.get(vcls, check_si.VICTIM_BUDGET["digital"]) * v
+    budget = check_si.VICTIM_BUDGET.get(vcls, check_si.VICTIM_BUDGET["digital"]) \
+        * check_si.budget_swing(sa, sv, v)
     margin = sv.get("noise_margin_v")
     if margin is None:
         margin = budget if vcls == "analog" else \
@@ -593,6 +601,17 @@ def simulate_pair(bg, lm, aggressor, victim, specs=None, si=None, power_nets=fro
         "over_budget": best["rx"] > budget, "over_margin": best["rx"] > margin,
         "engines": best["got"]["engines"]})
     return out
+
+
+def _worst_state(runs) -> dict:
+    """The run nearest its budget; a deck that ran away in any state is still
+    named, with its state."""
+    done = [r for r in runs if "noise_v" in r]
+    out = max(done, key=lambda r: r["noise_v"] / r["budget_mv"]) if done else \
+        next((r for r in runs if "not_simulated" not in r), runs[0])
+    failed = [f"at {r['swing_v']:g} V, {r['t_rise_ns']:g} ns: {r['sim_failed']}"
+              for r in runs if r.get("sim_failed")]
+    return {**out, "sim_failed": "; ".join(failed)} if failed else out
 
 
 def implausible(peaks: dict, swing: float) -> str | None:

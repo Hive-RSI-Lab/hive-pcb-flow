@@ -67,6 +67,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   eng/units: engineering notation (SI prefixes and schematic value codes as numbers)
   check_calcs: re-derivation of chosen values from their calcs (design ledger gate)
   # checks
+  check_amp_input: input coupling RC settling against a DC-detect window (first-order step response)
   check_antenna: keep-out geometry rule on copper layers
   check_backfeed: diode-clamp conduction between power domains (rail state analysis)
   check_body_clash: 3D solid intersection
@@ -186,6 +187,7 @@ domains_of:   # stem -> domains, where the inference would be wrong or thin
   check_route_style: [layout]
   check_ldo_esr: [power, analog]
   check_cap_load: [analog]
+  check_amp_input: [analog]
   check_transformer: [power, safety]
   check_usb_phy: [signal-integrity, digital]
   check_ratings: [parts, power]

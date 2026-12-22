@@ -32,3 +32,13 @@ under Verification, and the highlight lists them under Checks and Cost,
 each with what fires, where, the reason and its `approved` line. So a
 waiver accepted on condition it is "flagged in the documentation" needs
 only its waiver entry, not a hand-written review note or a decision.
+
+Each build also compares the documents with the board (`doc_check` in the
+payload). Two disagreements make it exit 1: a `requirements.md` pin table
+that puts another net on a connector pin than its pad carries, and a pole
+list beside a connector ("J2 R / GND / L") that is not its pads in order. A
+part number beside a refdes that `parts.json` does not have there is a
+warning. Correct the document (or the board) and build again before the
+document is filed: someone will make a cable from that list. A name is the
+connector's when it is the net or a whole part of it (`R` for `IN_R`); a
+list the check cannot tie to one connector is left alone.

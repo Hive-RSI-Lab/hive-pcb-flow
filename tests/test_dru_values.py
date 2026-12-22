@@ -187,3 +187,60 @@ def test_dru_dead_conditions_names_rules_that_need_b_on_one_item():
         'rule "ne": (constraint via_diameter) never fires: its condition '
         "needs B., and KiCad checks via_diameter on one item with no B"]
     assert routelib.dru_dead_conditions("") == []
+
+
+def test_dru_raise_lifts_every_min_past_the_board():
+    """#2003: a custom rule that matches nothing passes DRC with zero
+    violations. dru_raise writes the copy a probe runs DRC on: each gap min
+    up by gap_mm, each size min up 10 mm, a max under the new min lifted to
+    it, comments and quoted parens left alone, and the original untouched
+    rule order kept so KiCad's last-match-wins still holds."""
+    text = ('(version 1)\n'
+            '# a comment (with parens)\n'
+            '(rule "ref_gap" (constraint clearance (min 0.9mm))\n'
+            "  (condition \"A.Reference == 'J1' && B.Type == 'track'\"))\n"
+            '(rule "neck" (constraint track_width (min 0.3mm) (opt 0.5mm) '
+            '(max 1mm))\n'
+            "  (condition \"A.insideArea('K(2)')\"))\n"
+            '(rule "pair" (constraint diff_pair_gap (min 8mil) (max 0.25mm))\n'
+            '  (constraint length (min 10mm) (max 20mm)))\n')
+    r = routelib.dru_raise(text, gap_mm=1.0)
+    assert r["probes"] == [
+        {"rule": "ref_gap", "constraint": "clearance", "from_mm": 0.9,
+         "to_mm": 1.9},
+        {"rule": "neck", "constraint": "track_width", "from_mm": 0.3,
+         "to_mm": 10.3},
+        {"rule": "pair", "constraint": "diff_pair_gap", "from_mm": 0.2032,
+         "to_mm": 1.2032}]
+    assert r["skipped"] == []
+    out = r["text"]
+    assert out.startswith("(version 1)\n") and "# a comment" not in out
+    assert "(constraint clearance (min 1.9mm))" in out
+    assert ("(constraint track_width (min 10.3mm) (opt 0.5mm) "
+            "(max 10.3mm))") in out
+    assert "(constraint diff_pair_gap (min 1.2032mm) (max 1.2032mm))" in out
+    assert "(constraint length (min 10mm) (max 20mm))" in out
+    assert "insideArea('K(2)')" in out
+    assert out.index('"ref_gap"') < out.index('"neck"') < out.index('"pair"')
+    assert routelib.dru_unit_errors(out) == []
+    assert routelib.dru_raise(text, gap_mm=0.5)["probes"][0]["to_mm"] == 1.4
+
+
+def test_dru_raise_skips_what_cannot_be_raised():
+    """A rule DRC is told to ignore, a constraint with no min, and a min
+    that isn't a plain length are named in skipped and left as written;
+    disallow and the like have no min and aren't probes at all."""
+    text = ('(version 1)\n'
+            '(rule "quiet" (severity ignore)\n'
+            '  (constraint clearance (min 0.2mm)))\n'
+            '(rule "cap" (constraint track_width (max 2mm)))\n'
+            '(rule "expr" (constraint hole_size (min 0.2mm + 0.1mm)))\n'
+            '(rule "keepout" (constraint disallow track via)\n'
+            "  (condition \"A.insideArea('KO')\"))\n")
+    r = routelib.dru_raise(text)
+    assert r["probes"] == []
+    assert [(s["rule"], s["constraint"]) for s in r["skipped"]] == [
+        ("quiet", "clearance"), ("cap", "track_width"),
+        ("expr", "hole_size")]
+    assert "(min 0.2mm)" in r["text"] and "(max 2mm)" in r["text"]
+    assert routelib.dru_raise("")["probes"] == []
