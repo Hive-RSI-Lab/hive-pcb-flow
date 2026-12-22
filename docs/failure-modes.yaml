@@ -2380,11 +2380,11 @@ modes:
   shows: unconnected and shorting DRC
   catch: net on fp_poly
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_net_tie
+    rule: etched_copper_no_net
+    level: L2
   target_level: L2
-  gap: T#256 open
+  gap: none
   hit_on:
   - rf-de-20m
   sources:
@@ -3353,11 +3353,11 @@ modes:
   shows: 0.35 mm pitch on 200 V die; 0.014 mm turn gap
   catch: waivable intra-die only
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_net_tie
+    rule: net_tie_gap
+    level: L2
   target_level: L2
-  gap: T#259 open; DRC blind in net-tie
+  gap: measures the slot against the fab clearance, not the voltage across it; the pitch of pads on a die is not checked
   hit_on:
   - rf-de-20m
   sources:

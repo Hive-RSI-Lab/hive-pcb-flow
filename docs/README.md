@@ -766,6 +766,21 @@ with that copper or without it.
   layer of a drawing of the footprint's that spans the pieces: the bridge,
   moved off copper. A group with fewer than two of its pads on the board
   isn't judged.
+- `check_net_tie` also judges any copper a footprint draws beside its pads,
+  net tie or not (`etched_copper_no_net`, #1645). KiCad gives a drawing no
+  net, and one written into the file changes nothing. A piece that joins
+  pads of two or more nets is an error, unless one net-tie group holds all
+  of those pads. A piece on one net's pads is a warning (DRC reports it
+  against its own pad), and so is a floating one, which DRC passes. Copper
+  inside a pad's own shape is the pad's: draw a tab, a heatsink or an
+  antenna as a custom pad. Logos, with no pads, aren't judged.
+- `net_tie_gap` (the same check, an error) is a slot inside one piece of a
+  net tie's copper, such as between two turns of a printed coil, narrower
+  than the fab's clearance for the board's layer count and copper weight.
+  The fab can leave it closed, which shorts the turn. DRC and the gerber
+  clearance check compare separate pieces, so neither measures it. Edges
+  count as a slot when the way between them along the outline is over 3
+  times that clearance. The fault is in the footprint: widen the slot there.
 - A fab's E-test knows a net by its IPC-D-356 name, and kicad-cli names the
   nets of a tie apart, so the tester reads the tie's copper as a short and
   fails a good board. `fab_export` gives the nets of each tie one name where
@@ -787,7 +802,9 @@ deleted them. Both boot pins were left floating with every gate green.
 Update the footprint from its library to put the bridge back. A jumper
 meant to be open takes an Open variant, which has no `net_tie_pad_groups`.
 Planted fault `net-tie-open`: blinky2 gains a jumper strapping /BOOT0 to GND
-with its bridge on F.SilkS.
+with its bridge on F.SilkS. `etched-copper-no-net` is the same jumper with
+its bridge on copper and no `net_tie_pad_groups`, and `net-tie-gap` a printed
+hairpin with a 0.10 mm slot on a 2-layer board, where the fab needs 0.127 mm.
 
 ## A USB device's PHY
 
