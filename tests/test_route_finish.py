@@ -816,7 +816,7 @@ def test_c_search_finds_the_same_path_as_python(monkeypatch):
             blk=[by(b) for b in blk], vblk=by(rng.random((ny, nx)) < 0.3),
             cost=[array("d", (1.0 + rng.random((ny, nx))).ravel().tobytes()) for _ in range(K)],
             in_a=[by(x) for x in in_a], in_b=[by(x) for x in in_b],
-            a_plane=zero, b_plane=zero)
+            a_plane=zero, b_plane=zero, neck={})
         fast = rf.astar(gr, (57, 20), search_weight=1.5)
         monkeypatch.setattr(rf, "_load_astar", lambda: None)
         slow = rf.astar(gr, (57, 20), search_weight=1.5)
