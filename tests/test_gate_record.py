@@ -99,7 +99,8 @@ def test_gate_records_itself_with_input_hashes(tmp_path):
     inputs = g["last"]["inputs"]
     assert set(inputs) == {"pcb", "sch", "pro", "dru", "netlist",
                            "constraints", "decoupling", "parts_dir",
-                           "power_tree", "waivers"}
+                           "power_tree", "waivers", "parts", "bom",
+                           "bom_full", "cpl"}
     assert inputs["pcb"] == statelib.hash_artifact(board, "sexpr_no_uuid")
     # the gate result is now hash-fresh evidence, not just a status
     assert state_mod.State.load(ws / "state.json") \
