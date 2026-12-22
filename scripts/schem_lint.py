@@ -66,7 +66,10 @@ TITLE_W, TITLE_H = 115.0, 45.0   # the title block, up from the page's corner
 FRAME = 13.0             # the page frame and its tick labels
 MARK_PAD = 0.5           # mm: a power symbol nearer than this to another net's wire sits on it
                          # (a neighbour pin's wire at pin pitch clears a GND body by 1.27)
-TOUCH_WIRE = 0.5         # mm: a power symbol's name nearer than this to another net's wire
+TOUCH_WIRE = 0.8         # mm: a power symbol's name nearer than this to another net's wire
+                         # (pd-trigger's J1 GND 0.5 mm off a VBUS run read as VBUS tied to
+                         # GND to all three reviewers; a text height, 1.27, flags some 400
+                         # names on 57 boards, too many for the passes to clear)
 PHRASE_GAP = 0.9         # text heights: words closer than this read as one phrase
 STRAY_OWN = 0.5          # mm: a power name not this much nearer its own glyph than another part reads as that part's
 TIP_OWN = 0.05           # mm: a pin tip this near a mark's glyph is the pin it stands on

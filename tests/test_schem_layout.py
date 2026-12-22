@@ -1834,13 +1834,15 @@ def test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part(tmp_path):
     report, code = sl.run(path, out_dir=tmp_path / "view")
     assert code == 0, report
     rep = report["sheets"][path.name]
-    assert rep["status"] == "skipped" and rep["text_moved"] == 1
+    # R1's value off its body, and a GND name nearer another net's wire
+    # than lint's TOUCH_WIRE (0.8 mm), stepped clear of it
+    assert rep["status"] == "skipped" and rep["text_moved"] == 2
     copy = tmp_path / "view" / path.name
     now = lint.measure(copy, cli)
     assert now["text_part"] == 0
-    assert all(now[k] == 0 for k in ("text_text", "text_touch", "text_wire"))
+    assert all(now[k] == 0 for k in ("text_text", "text_touch", "text_wire", "mark_wire"))
     assert sl.netlist(copy) == before
-    # only R1's value moved, and not far
+    # R1's value moved, and not far
     (x0, y0), (x1, y1) = _r1_value(path), _r1_value(copy)
     assert 0 < math.hypot(x1 - x0, y1 - y0) <= sl.WIRED_REACH
     assert '(fields_autoplaced no)' in copy.read_text(encoding="utf-8")
@@ -2631,6 +2633,54 @@ def test_a_power_name_past_its_glyph_reads_as_the_next_parts():
     assert not sl._stray_mark((9.5, 2.0, 12.5, 3.5), glyph, [r14_body, own_tip])
 
 
+def test_a_mark_among_labels_may_stand_on_a_longer_stub(tmp_path):
+    """core's encoder GND hung between the ENC_A and ENC_B labels, its name
+    over both: after the short stubs, longer ones carry it straight on."""
+    sheet = sl.Sheet(_board(tmp_path))
+    marks = [s for s in sheet.syms if s.is_power and s.value == "GND" and s.visible_pins()]
+    got = [(s, sl._mark_long_tries(sheet, s)) for s in marks]
+    got = [(s, tr) for s, tr in got if tr]
+    assert got
+    for s, tries in got:
+        pc = sl.cell(s.pin_page(s.visible_pins()[0]))
+        steps = [max(abs(nc[0] - pc[0]), abs(nc[1] - pc[1])) for nc, *_ in tries]
+        assert steps == list(range(sl.MARK_REACH + 1, sl.MARK_LONG + 1))
+        bb = s.body_box()
+        for nc, jc, at, sp, _busy in tries:
+            assert jc == pc and at[2] == s.at[2]           # its own point, not turned
+            assert nc[0] == pc[0] or nc[1] == pc[1]        # a straight stub
+            # the glyph moves with its pin, and the name stays past the glyph
+            b = s.body_box(at=at)
+            dx, dy = sl.pos(nc)[0] - sl.pos(pc)[0], sl.pos(nc)[1] - sl.pos(pc)[1]
+            assert b == pytest.approx((bb[0] + dx, bb[1] + dy, bb[2] + dx, bb[3] + dy))
+            assert not (b[0] < sp[0] < b[2] and b[1] < sp[1] < b[3])
+
+
+def test_a_loop_run_keeps_the_lints_distance_from_a_power_symbol(tmp_path):
+    """rf-plasma's ctrl: a run routed 0.5 mm past a GND's name was counted by
+    mark_wire and barred. Every grid line mark_wire counts is a blocked cell."""
+    import types
+    import schem_lint as lint
+    full = sl.Sheet(_board(tmp_path))
+    marks = [s for s in full.syms if s.is_power and not s.is_flag and s.visible_pins()]
+    assert marks
+    hits = 0
+    for s in marks:
+        b = s.body_box()
+        name = (b[0], b[3] + 0.3, b[0] + 3.3, b[3] + 1.6, s.value)
+        blocked = sl._loop_marks(types.SimpleNamespace(syms=[s]), [name])
+        one = types.SimpleNamespace(syms=[s], sym_net={id(s): "own"}, seg_net=["other"])
+        c0 = sl.cell(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
+        for dx in range(-8, 9):
+            for dy in range(-8, 9):
+                c = (c0[0] + dx, c0[1] + dy)
+                x, y = sl.pos(c)
+                if lint.mark_wire(one, [name], [(x, y, x, y)]):
+                    hits += 1
+                    assert c in blocked, (s.value, c)
+    assert hits
+
+
 def test_strays_holds_a_power_name_to_other_parts_pins_not_its_own_rail():
     import types
     gnd = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
@@ -2699,19 +2749,24 @@ def test_shortcut_relocates_tee_to_nearer_bend():
 def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path):
     """Fix R: pd-trigger's R14 (0R, VBUS to VIND) hung at the end of a long
     VBUS spur, its VIND label far from the three resistors it feeds. The
-    site copy moves it beside them with its own VBUS symbol, keeps the
-    netlist, raises no schem_lint count and stays on A4."""
+    site copy leaves it no spur (seated beside them, or given its own VBUS
+    symbol now a power name keeps clear of other wires), wires the VIND
+    labels within reach (fix S), keeps the netlist, raises no schem_lint
+    count and stays on A4."""
     import schem_lint as lint
     shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "b")
     path = tmp_path / "b" / "pd-trigger.kicad_sch"
     report, code = sl.run(path, out_dir=tmp_path / "view")
     rep = report["sheets"][path.name]
-    assert code == 0 and rep["supply_seated"] == ["R14"], rep
+    assert code == 0 and "VIND" in rep["loops_wired"], rep
     assert rep["paper"] == "A4", rep
     view = tmp_path / "view" / path.name
     assert not sl.diff_netlists(sl.netlist(path), sl.netlist(view))
     now = lint.measure(view, sl._cli())
     assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
-    syms = {s.ref: s.at for s in sl.Sheet(view).syms}
-    near = min(math.dist(syms["R14"][:2], syms[r][:2]) for r in ("R13", "R10", "R8"))
-    assert near < 30, syms["R14"]
+    sheet = sl.Sheet(view)
+    r14 = next(s for s in sheet.syms if s.ref == "R14")
+    vbus = next(n for n in sheet.nets if n.power and any(s is r14 for s, _ in n.pins))
+    pin = next(r14.pin_page(p) for s, p in vbus.pins if s is r14)
+    near = min(math.dist(pin[:2], m.at[:2]) for m in vbus.power)
+    assert rep.get("supply_seated") == ["R14"] or near <= 5.08, (rep, near)
