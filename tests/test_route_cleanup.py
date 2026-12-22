@@ -1209,6 +1209,74 @@ def test_the_copy_finds_what_the_board_finds(tmp_path):
     assert (ws.parent / "lib" / "a.txt").exists()
 
 
+@pytest.mark.parametrize("up", [1, 2, 3])
+def test_the_copy_finds_libraries_further_up(up, tmp_path):
+    """A repo of many boards keeps its library beside `boards/`, two or three
+    folders above each board."""
+    ws = tmp_path / "top" / "repo" / "boards" / "b" / "kicad"
+    ws.mkdir(parents=True)
+    rel = "../" * up + "lib"
+    (ws / rel).mkdir()
+    (ws / rel / "a.txt").write_text("lib")
+    (ws / "sym-lib-table").write_text(f'(uri "${{KIPRJMOD}}/{rel}/x.sym")')
+    pcb = ws / "b.kicad_pcb"
+    pcb.write_text("old")
+    with rcl.staged(pcb, b"raw") as copy:
+        assert (copy.parent / rel / "a.txt").read_text() == "lib"
+        assert not copy.parent.is_symlink() and copy.read_bytes() == b"raw"
+        assert copy.resolve() == copy
+    assert (ws / rel / "a.txt").exists() and pcb.read_text() == "old"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anything")
+@pytest.mark.parametrize("what", ["board", "folder"])
+def test_a_board_that_may_not_be_written_is_refused_first(
+        what, tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "readonly")
+    p = pcb if what == "board" else pcb.parent
+    mode = p.stat().st_mode
+    p.chmod(mode & ~0o222)
+    try:
+        with pytest.raises(rcl.CheckError, match="may not be written"):
+            _judged(monkeypatch, pcb, lambda *_: pytest.fail("DRC ran"))
+    finally:
+        p.chmod(mode)
+
+
+@pytest.mark.parametrize("at", [0, 1], ids=["before", "after"])
+def test_a_failed_drc_names_the_board_not_the_copy(
+        at, tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "named")
+
+    def drc(_cli, board, **_kw):
+        if n.append(1) or len(n) > at:
+            raise RuntimeError(f"no DRC of {board}")
+        return _drc()
+    n: list[int] = []
+    monkeypatch.setattr(rcl.kc, "resolve_cli", lambda: "cli")
+    monkeypatch.setattr(rcl.kc, "run_drc", drc)
+    monkeypatch.setattr(rcl.route_edit, "apply_ops",
+                        lambda _p, ops: [{"status": "removed"}] * len(ops))
+    with pytest.raises(rcl.CheckError) as e:
+        rcl.run(["--pcb", str(pcb), "--snap-only"])
+    assert f"no DRC of {pcb}" in str(e.value)
+    assert "aiee_cleanup_" not in str(e.value)
+
+
+def test_the_cleaned_board_keeps_the_files_mode_and_is_flushed(
+        tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "mode")
+    pcb.chmod(0o640)
+    events, fsync, replace = [], os.fsync, os.replace
+    monkeypatch.setattr(rcl.os, "fsync",
+                        lambda fd: (events.append("fsync"), fsync(fd)))
+    monkeypatch.setattr(rcl.os, "replace",
+                        lambda *a: (events.append("replace"), replace(*a)))
+    _judged(monkeypatch, pcb, lambda *_: _drc())
+    assert pcb.stat().st_mode & 0o777 == 0o640
+    assert events[-2:] == ["fsync", "replace"]
+
+
 def test_a_skipped_snap_pass_does_not_say_nothing_is_left(
         tmp_path_factory):
     pcb = _two_skews(tmp_path_factory, "nosnap")

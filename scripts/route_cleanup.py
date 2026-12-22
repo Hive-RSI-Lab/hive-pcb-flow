@@ -1968,23 +1968,42 @@ def _all_removed(ops: list[dict], results: list[dict]) -> None:
             "Open and save the board in KiCad, then clean up")
 
 
+def _folders_up(pcb: Path) -> int:
+    """How many folders above the board's its library tables reach into."""
+    up = 1
+    for name in ("fp-lib-table", "sym-lib-table"):
+        try:
+            text = (pcb.parent / name).read_text("utf-8", "replace")
+        except OSError:
+            continue
+        for dots in re.findall(r"\$\{KIPRJMOD\}/((?:\.\./)+)", text):
+            up = max(up, dots.count("../"))
+    return up
+
+
 @contextlib.contextmanager
 def staged(pcb: Path, raw: bytes):
     """A copy of the board (`raw`) in a temp folder, for KiCad to edit and
     judge there. Its same-name files (project, rules, schematic) are copied;
-    everything else in its folder and one level up is linked, so that
-    `${KIPRJMOD}/../lib` finds the same libraries as beside the real board."""
+    everything else in its folder, and in the folders above that its library
+    tables name (`${KIPRJMOD}/../../lib`), is linked, so that the copy finds
+    the same libraries as the board."""
     with tempfile.TemporaryDirectory(prefix="aiee_cleanup_",
                                      ignore_cleanup_errors=True) as td:
-        work = Path(td).resolve() / (pcb.parent.name or "board")
-        work.mkdir()
-        try:
-            up = [p for p in pcb.parent.parent.iterdir() if p != pcb.parent]
-        except OSError:      # a folder above that may not be listed
-            up = []
-        for src in up:
-            if src.name != work.name:
-                (work.parent / src.name).symlink_to(src)
+        work = Path(td).resolve()
+        # the board's folder last; "/" has no name and nothing above it
+        for real in reversed([pcb.parent, *pcb.parent.parents][
+                :_folders_up(pcb)]):
+            if not real.name:
+                continue
+            try:
+                beside = [p for p in real.parent.iterdir() if p != real]
+            except OSError:      # a folder above that may not be listed
+                beside = []
+            for src in beside:
+                (work / src.name).symlink_to(src)
+            work /= real.name
+            work.mkdir()
         for src in pcb.parent.iterdir():
             if src.name == pcb.name or src.name.endswith(".lck") \
                     or src.name == "fp-info-cache":   # KiCad writes this one
@@ -2000,7 +2019,10 @@ def staged(pcb: Path, raw: bytes):
 
 def _swap_in(copy: Path, pcb: Path, raw: bytes) -> None:
     """Put the judged copy in the board's place, whole or not at all."""
-    part = pcb.with_name(pcb.name + ".part")
+    fd, name = tempfile.mkstemp(prefix=pcb.name + ".", suffix=".part",
+                                dir=pcb.parent)
+    os.close(fd)
+    part = Path(name)
     try:
         shutil.copyfile(copy, part)
         shutil.copymode(pcb, part)
@@ -2095,6 +2117,10 @@ def run(argv: list[str] | None = None):
             ops=plan["ops"], **facts(plan))
         return payload, args.out_report
 
+    for p in (pcb, pcb.parent):
+        if not os.access(p, os.W_OK):
+            raise CheckError(f"{p} may not be written, so the cleaned board "
+                             "could not be saved: nothing was done")
     cli = kc.resolve_cli()
     fill_layers = {l for z in bg.zones_of()
                    for l, polys in z.fills.items() if polys}
@@ -2106,7 +2132,13 @@ def run(argv: list[str] | None = None):
     tries = 0
     # SIGTERM raises here, so that the temp folder goes and KiCad ends with us
     with checklib.term_raises(), staged(pcb, raw) as copy:
-        before = kc.run_drc(cli, copy, all_track_errors=True)
+        def cause(exc):      # name the board, not a copy that is gone by then
+            return str(exc).replace(str(copy), str(pcb))
+        try:
+            before = kc.run_drc(cli, copy, all_track_errors=True)
+        except Exception as exc:
+            raise CheckError("the DRC before the cleanup failed; the board is "
+                             f"as it was. Cause: {cause(exc)}") from exc
         b = a = _drc_facts(before)
         while plan["ops"]:
             tries += 1
@@ -2122,7 +2154,7 @@ def run(argv: list[str] | None = None):
             except Exception as exc:
                 raise CheckError(
                     "the cleanup's edit, refill or DRC failed; the board is "
-                    f"as it was. Cause: {exc}") from exc
+                    f"as it was. Cause: {cause(exc)}") from exc
             if not found:
                 _swap_in(copy, pcb, raw)
                 break

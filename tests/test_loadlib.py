@@ -107,6 +107,18 @@ def test_live_planted_a_hung_child_is_killed_at_its_base_under_load(monkeypatch)
     assert time.monotonic() - t0 < 2.5
 
 
+def test_an_interrupted_wait_ends_the_child_too(monkeypatch):
+    """Popen's exit waits for the child: without a kill, a stopped run goes on
+    for as long as its child does."""
+    def stop(self, *_a, **_k):
+        raise SystemExit(143)
+    monkeypatch.setattr(subprocess.Popen, "communicate", stop)
+    t0 = time.monotonic()
+    with pytest.raises(SystemExit):
+        loadlib.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=60)
+    assert time.monotonic() - t0 < 10
+
+
 def test_live_run_passes_input_and_output():
     cp = loadlib.run([sys.executable, "-c", "import sys; print(sys.stdin.read()[::-1])"],
                      timeout=30, input="abc", text=True, capture_output=True)
