@@ -956,7 +956,8 @@ class _FileLint:
                 if not (isinstance(val, (list, dict))):
                     self.add("error", "bad_type",
                              f"{path}: rf_match must be a list of {{load, "
-                             "zin | s1p, band_hz}}", path)
+                             "zin | s1p, band_hz, z_target, c_shunt}}",
+                             path)
             elif key == "surge":
                 # check_surge (#492): declared cable ports
                 ok = isinstance(val, dict) and isinstance(

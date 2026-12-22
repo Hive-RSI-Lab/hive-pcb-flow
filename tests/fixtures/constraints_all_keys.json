@@ -234,7 +234,11 @@
   "rf_match": [
     {"load": "AE1", "zin": "22-j31@2.45G", "band_hz": [2.4e9, 2.5e9],
      "z0": 50, "rl_db": 10, "model": "ideal"},
-    {"net": "/RF_ANT", "s1p": "antenna.s1p", "band_hz": [2.4e9, 2.5e9]}
+    {"net": "/RF_ANT", "s1p": "antenna.s1p", "band_hz": [2.4e9, 2.5e9]},
+    {"load": "J301", "zin": "50", "z_target": "4.13+j0@20M",
+     "z_tol_ohm": 0.4, "z_net": "/TANK_B",
+     "c_shunt": {"net": "/SW", "fets": ["Q201"], "coss_pf": {"Q201": 158},
+                 "band_pf": [403, 449], "basis": "model sweep"}}
   ],
   "surge": {
     "environment": "residential",

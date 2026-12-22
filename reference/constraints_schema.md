@@ -611,8 +611,19 @@ Consumers per key (script -> phase):
   // (datasheet / measured) or s1p (Touchstone one-port, relative to this
   // file); band_hz [lo, hi] (default: the zin frequency); z0 50, rl_db 10,
   // model "generic0402" | "ideal". Design a network: pcb-flow rf_synth match.
+  // A power stage (#1598): z_target, the impedance the network must present
+  // at z_net (default: where the walk ends), within z_tol_ohm; RL is then
+  // judged only when z0 or rl_db is given. c_shunt: the switch node's Coss +
+  // capacitors + copper over ground, inside band_pf; coss_pf is the
+  // charge-equivalent Coss(tr) per FET (or {ref: pF}), read from the
+  // extraction when absent. Mark empty sites DNP on the board itself.
   "rf_match": [{"load": "AE1", "zin": "22-j31@2.45G",
-                "band_hz": [2.4e9, 2.4835e9], "rl_db": 10}],
+                "band_hz": [2.4e9, 2.4835e9], "rl_db": 10},
+               {"load": "J301", "zin": "50", "z_target": "4.13+j0@20M",
+                "z_tol_ohm": 0.4, "z_net": "/TANK_B",
+                "c_shunt": {"net": "/SW", "fets": ["Q201", "Q202"],
+                            "coss_pf": 158, "band_pf": [403, 449],
+                            "basis": "Coss(tr) from the model sweep"}}],
 
   // check_cap_load (P8): the cable capacitance in pF an op-amp sees through
   // each connector, for its phase margin. A connector not named gets 1000 pF
