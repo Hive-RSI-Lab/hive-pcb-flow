@@ -2641,17 +2641,15 @@ def _per_via(per: float, declared: float) -> str:
             f"via_amps {declared:g} is more than these plated barrels carry)")
 
 
-def _entry_number(entry: dict, key: str, default=None, of=None,
-                  name: str | None = None) -> float:
-    """`entry[key]` (or `of[key]`, cited as `name`) as a finite number of at
-    least 0; anything else is refused by name."""
-    raw = (entry if of is None else of).get(key, default)
+def _entry_number(net: str, name: str, raw) -> float:
+    """`raw`, the power entry's `name`, as a finite number of at least 0;
+    anything else is refused by name."""
     try:
         value = float(raw)
     except (TypeError, ValueError):
         value = math.nan
     if not math.isfinite(value) or value < 0:
-        raise CheckError(f"power entry {entry.get('net')!r}: {name or key} "
+        raise CheckError(f"power entry {net!r}: {name} "
                          f"must be a number of at least 0, not {raw!r}")
     return value
 
@@ -2667,9 +2665,10 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                          f"(nets: {sorted(n for n in bg.nets if n)})")
     if "current_a" not in entry:
         raise CheckError(f'power entry {net!r} without "current_a"')
-    budget = _entry_number(entry, "current_a", 0.0)
-    dt_c = _entry_number(entry, "dt_c", 10.0)
-    via_amps = _entry_number(entry, "via_amps", VIA_AMPS_DEFAULT)
+    budget = _entry_number(net, "current_a", entry["current_a"])
+    dt_c = _entry_number(net, "dt_c", entry.get("dt_c", 10.0))
+    via_amps = _entry_number(net, "via_amps",
+                             entry.get("via_amps", VIA_AMPS_DEFAULT))
     if via_amps <= 0:
         raise CheckError(f"power entry {net!r}: via_amps must be above 0, "
                          f"not {via_amps:g}")
@@ -2683,12 +2682,10 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
             or not all(isinstance(ov, dict) for ov in overrides):
         raise CheckError(f"power entry {net!r}: loads must map a part to its "
                          f"current, and overrides must be a list of mappings")
-    _DECLARED.update({str(r): _entry_number(entry, r, of=loads,
-                                            name=f"loads.{r}")
-                      for r in loads})
+    _DECLARED.update({str(r): _entry_number(net, f"loads.{r}", a)
+                      for r, a in loads.items()})
     for i, ov in enumerate(overrides):
-        _entry_number(entry, "current_a", of=ov,
-                      name=f"overrides[{i}].current_a")
+        _entry_number(net, f"overrides[{i}].current_a", ov.get("current_a"))
     _NET_UNDER_TEST[0] = net
     _SENSE_PADS.clear()
     _SENSE_PADS.update(tuple(str(k).rsplit(".", 1))
