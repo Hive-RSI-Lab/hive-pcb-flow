@@ -14,7 +14,9 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
          floored at the entry's min_width_mm; a "switch_node" entry also gets
          no-via, one-layer and keep-away rules, and (with --pcb) an undeclared
          regulator switch pin's net gets a width at its rating (#924, #923)
-       - diff pairs  -> diff_pair_gap rule + differential width (impedance.py +
+       - diff pairs  -> diff_pair_gap rule (and a clearance rule between the
+         two nets when KiCad can't pair their names, as USB's _DP/_DM: #2047)
+         + differential width (impedance.py +
          stackup); on an inner STRIPLINE layer (a pour on the layers above and
          below, from constraints planes) a layer-scoped width/gap solved with
          impedance.field_stripline (#323); any other inner layer keeps the
@@ -427,14 +429,15 @@ def _bga_refs(bg) -> list[str]:
     return [b.ref.replace("'", "") for b in bgalib.find_bgas(bg)]
 
 
-def _pair_pad_refs(bg, pairs: list[dict]) -> dict[str, list[str]]:
-    """Per diff pair base, the refs of the parts its two nets' pads sit on
-    (none without a board): the pair fans out to its pads there."""
+def _pair_pad_refs(bg, pairs: list[dict]) -> dict[tuple[str, str], list[str]]:
+    """Per diff pair (p, n), the refs of the parts its two nets' pads sit on
+    (none without a board): the pair fans out to its pads there. Keyed by the
+    nets: a board's pairs may share a base (three pairs called USB)."""
     if bg is None:
         return {}
-    return {dp["base"]: sorted({pd.ref.replace("'", "")
-                                for net in (dp["p"], dp["n"])
-                                for pd in bg.pads_of(net=net) if pd.ref})
+    return {(dp["p"], dp["n"]): sorted({pd.ref.replace("'", "")
+                                        for net in (dp["p"], dp["n"])
+                                        for pd in bg.pads_of(net=net) if pd.ref})
             for dp in pairs}
 
 
@@ -679,10 +682,51 @@ def _width_window(w: float, floor: float) -> str:
     return f"(min {lo:.4f}mm) (opt {w:.4f}mm) (max {max(lo, w * 1.1):.4f}mm)"
 
 
+def kicad_pairs(p: str, n: str) -> bool:
+    """Whether KiCad takes two nets as a differential pair. It goes by name
+    only: past any trailing digits and underscores the last character is P
+    in one and N in the other, or + and -, and the rest is the same. So
+    USB's D_DP/D_DM (and CAN's _H/_L) are two plain nets to it, and no
+    diff_pair_gap rule on them ever fires (#2047)."""
+    def split(name: str) -> tuple[str, str, str]:
+        body = name.rstrip("0123456789_")
+        return body[:-1], body[-1:], name[len(body):]
+    a, b = split(p), split(n)
+    return (a[0], a[2]) == (b[0], b[2]) and {a[1], b[1]} in ({"P", "N"}, {"+", "-"})
+
+
+# Centre-to-centre pitch above which a pair is wider than the pins it fans out
+# to (0.4 to 0.8 mm), so it has to neck down to reach them.
+NECK_PITCH_MM = 0.8
+
+
+def pair_clearance_rule(name: str, dp: dict, gap: float,
+                        fan_refs: list[str] | None, layer: str | None = None,
+                        neck_w: float | None = None) -> Rule:
+    """A pair's least gap as a clearance between its two nets' tracks, for a
+    pair KiCad does not pair. Pads and vias are left out, as diff_pair_gap
+    leaves them. A clearance rule is tried with its two items either way
+    round, so a fan-out courtyard is left out for both. intersectsCourtyard
+    takes in the whole track that touches the courtyard, so a long main run
+    ending at a part would go unchecked end to end: with neck_w only a track
+    narrower than it is left out there. The name matters:
+    route_critical.parse_dru_rules skips aiee_diff_clr_*, since its readers
+    would keep all copper this far from each of the two nets."""
+    cond = (f"A.NetName == '{dp['p']}' && B.NetName == '{dp['n']}' && "
+            "A.Type != 'Pad' && B.Type != 'Pad' && "
+            "A.Type != 'Via' && B.Type != 'Via'")
+    if fan_refs:
+        for i in "AB":
+            fan = " || ".join(f"{i}.intersectsCourtyard('{r}')" for r in fan_refs)
+            cond += (f" && !(({fan}) && {i}.Width < {neck_w:.4f}mm)"
+                     if neck_w else f" && !({fan})")
+    return Rule(name, "clearance", round(gap, 4), condition=cond, layer=layer)
+
+
 def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None = None,
                     floor: float = 0.0, bga_refs: list[str] | None = None,
                     gap_floor: tuple[float, float] = (0.0, 0.0),
-                    pad_refs: dict[str, list[str]] | None = None
+                    pad_refs: dict[tuple[str, str], list[str]] | None = None
                     ) -> tuple[list[Rule], list[dict]]:
     """diff_pair_gap rule + computed width/gap per pair (impedance.py).
 
@@ -690,8 +734,8 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
     (never under the outer clearance), as on the stripline layers: a min
     of exactly the solved gap failed a router's grid rounding by 0.001 mm.
     The courtyards of the parts the pair's own pads sit on (pad_refs, by
-    pair base) and of every ball grid are left out: the two tracks split
-    to reach their pads there, as every fan-out does, and the pair's
+    the pair's two nets) and of every ball grid are left out: the two tracks
+    split to reach their pads there, as every fan-out does, and the pair's
     uncoupled-length budget is what bounds that split. Without the
     exclusion route_critical's DRC rollback ripped a routed USB pair at
     its two fan-outs (0.18 and 0.21 mm against 0.24).
@@ -700,6 +744,9 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
     below) gets its own solved width/gap as layer-scoped track_width and
     diff_pair_gap rules; any other inner layer keeps the guard (a named
     disallow-track), since nothing there is a reference to size against.
+    A pair KiCad cannot pair by name (kicad_pairs: USB's _DP/_DM) also gets
+    each gap's min as a clearance rule between its two nets, aiee_diff_clr_*
+    (pair_clearance_rule): its diff_pair_gap rules never fire (#2047).
     gap_floor: (outer, inner) clearance no pair gap is drawn under."""
     rules: list[Rule] = []
     facts: list[dict] = []
@@ -721,11 +768,18 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
         cond = f"A.NetName == '{dp['p']}' || A.NetName == '{dp['n']}'"
         # gap floor: a differential gap smaller than this is a skew/coupling
         # defect, outside the fan-outs at the pair's own pads
-        fan = sorted(set((pad_refs or {}).get(dp["base"], [])) | set(bga_refs or []))
+        fan = sorted(set((pad_refs or {}).get((dp["p"], dp["n"]), []))
+                     | set(bga_refs or []))
+        unpaired = not kicad_pairs(dp["p"], dp["n"])
+        lo = max(gap_floor[0], gap * 0.9)
         rules.append(Rule(f"aiee_diff_gap_{safe}", "diff_pair_gap",
                           condition=_neckdown(cond, fan),
-                          extra=f"(min {max(gap_floor[0], gap * 0.9):.4f}mm) "
-                                f"(opt {gap:.4f}mm)"))
+                          extra=f"(min {lo:.4f}mm) (opt {gap:.4f}mm)"))
+        if unpaired:
+            rules.append(pair_clearance_rule(
+                f"aiee_diff_clr_{safe}", dp, lo, fan,
+                layer="outer" if inner else None,
+                neck_w=w * 0.9 if w + gap > NECK_PITCH_MM else None))
         layers: dict[str, dict] = {}
         for lname, geo in strip.items():
             try:
@@ -743,6 +797,10 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
                               layer=f'"{lname}"', condition=_neckdown(cond, bga_refs),
                               extra=f"(min {g['gap_mm'] * 0.9:.4f}mm) "
                                     f"(opt {g['gap_mm']:.4f}mm)"))
+            if unpaired:
+                rules.append(pair_clearance_rule(
+                    f"aiee_diff_clr_{safe}_{tag}", dp, g["gap_mm"] * 0.9,
+                    bga_refs, layer=f'"{lname}"'))
         # Inner-layer guard (T6 P5-4): an inner layer with no pour on both
         # sides has no geometry to solve, so a pair segment there is a NAMED
         # DRC violation instead of a silent impedance error. Layer

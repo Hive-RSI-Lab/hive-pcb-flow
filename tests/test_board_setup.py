@@ -354,7 +354,7 @@ def test_outer_pair_gap_skips_own_pad_courtyards():
              {"base": "ETH", "p": "TXP", "n": "TXN", "impedance_ohm": 100}]
     rules, _ = rules_gen.diff_pair_rules(
         pairs, s, {}, floor=0.127, bga_refs=["U9"],
-        pad_refs={"USB": ["U201", "U102"], "ETH": ["J3"]})
+        pad_refs={("/USB_DP", "/USB_DN"): ["U201", "U102"], ("TXP", "TXN"): ["J3"]})
     usb = next(r for r in rules if r.name == "aiee_diff_gap_USB").render()
     for ref in ("U102", "U201", "U9"):
         assert f"A.intersectsCourtyard('{ref}')" in usb
@@ -379,7 +379,8 @@ def test_pair_pad_refs_reads_both_nets():
             return self.pads.get(net, [])
 
     pairs = [{"base": "USB", "p": "/USB_DP", "n": "/USB_DN"}]
-    assert rules_gen._pair_pad_refs(BG(), pairs) == {"USB": ["R5", "U102", "U201"]}
+    assert rules_gen._pair_pad_refs(BG(), pairs) \
+        == {("/USB_DP", "/USB_DN"): ["R5", "U102", "U201"]}
     assert rules_gen._pair_pad_refs(None, pairs) == {}
 
 
@@ -1716,7 +1717,7 @@ def test_edge_gap_in_gap_mm_is_warned(tmp_path):
     (msg,) = rep["warnings"]
     assert "/CK_P//CK_N" in msg and f"{w:.4f} mm tracks" in msg
     assert f"{gap:.4f} mm edge gap" in msg and f"{w + gap:.4f}" in msg
-    assert re.search(rf"diff_pair_gap \(min {gap:g}", dru)
+    assert re.search(rf"diff_pair_gap \(min {gap * 0.9:.4f}mm\) \(opt {gap:.4f}mm", dru)
     assert run(gap_mm=round(w + gap, 4))[0]["warnings"] == []
     assert run()[0]["warnings"] == []
     assert run(gap_mm=0.2, kind="sense")[0]["warnings"] == []

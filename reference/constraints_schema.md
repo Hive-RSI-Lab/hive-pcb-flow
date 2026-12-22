@@ -190,7 +190,8 @@ Consumers per key (script -> phase):
     "impedance_ohm": 90,             // differential target
     // gap_mm is centre to centre, NOT the edge gap: track width + edge gap
     // (0.3132 + 0.2104 here). Leave it out to use the pair rules_gen solves;
-    // a smaller one draws the pair under its diff_pair_gap rule, and
+    // a smaller one draws the pair under its diff_pair_gap rule (for names
+    // KiCad can't pair, like these, its aiee_diff_clr_* clearance rule), and
     // rules_gen and route_critical name it in `warnings`
     "gap_mm": 0.5236, "max_skew_mm": 5, "max_uncoupled_mm": 5,
     "term_pair_mm": 2.5,             // cross-ref terminal-match window (T2);
