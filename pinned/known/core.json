@@ -5464,6 +5464,22 @@
    "kind": "mlcc_flex_zone",
    "verdict": "real",
    "reason": "an 0805 ceramic 3.8 mm from the edge and 4.7 mm from the wall of mounting hole H1, in the corner the screw bends"
+  },
+  {
+   "gate": "verify",
+   "check": "check_thermal",
+   "net": null,
+   "refs": [
+    "C6",
+    "U15"
+   ],
+   "pos": [
+    62.687,
+    151.497
+   ],
+   "kind": "thermal_neighbour",
+   "verdict": "real",
+   "reason": "The bulk cap sits 5.5624 mm from the class-D amplifier's 3.5 W (kind added by #1635): its life halves every 10 C, so move it, or rate it for the temperature there and say so in near_ok."
   }
  ]
 }

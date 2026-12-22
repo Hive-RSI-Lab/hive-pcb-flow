@@ -183,7 +183,16 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      "rating": "map", "theta_ja_c_w": "num",
                      "theta_source": "str", "slug": "str",
                      "heatsink": "heatsink", "tj_max_c": "num",
-                     "power_max_w": "num", "governor": "str"},
+                     "power_max_w": "num", "governor": "str",
+                     "near_ok": "map", "rated": "map"},
+    },
+    "fet_switching": {
+        "required": {"refs": "str_or_list", "vds_v": "num",
+                     "current_a": "num", "fsw_khz": "num"},
+        "optional": {"vg_v": "num", "dead_ns": "num", "duty": "num",
+                     "rds_on_mohm": "num", "qg_nc": "num", "tr_ns": "num",
+                     "tf_ns": "num", "vf_v": "num", "theta_ja_c_w": "num",
+                     "tj_max_c": "num", "source": "str"},
     },
     "ripple": {
         "required": {"ref": "str", "irms_a": "num"},

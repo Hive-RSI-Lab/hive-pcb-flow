@@ -734,6 +734,28 @@ Consumers per key (script -> phase):
   //        tj_max_c: absolute junction limit, against the box air
   //        (enclosure) or ambient_c. power_max_w: continuous worst case;
   //        over budget without "governor" (the firmware limit) warns.
+  //        near_ok: {"TH1": "reads U8's case"} - a heat-sensitive part
+  //        (crystal, NTC, reference, battery, electrolytic) meant to sit
+  //        within 10 mm of this one, with the reason; others warn.
+  //        rated: {"output_w": 100, "efficiency": 0.9 | "loss_w": 11,
+  //        "source": "..."} - what the part loses at the product's
+  //        continuous rated output. More than power_w and power_max_w
+  //        with no governor is an error; an efficiency is scaled up to the
+  //        rated output requirements.md section 3 states.
+
+  // check_thermal (P8): a hard-switched FET's operating point; refs are the
+  // FETs that share it. Its loss (hot Rds_on, V-I overlap, gate charge, dead
+  // time diode) x theta + air past tj_max is an error. duty: the share of
+  // the period it conducts (default 1, the worst case). The part's figures
+  // (rds_on_mohm: 25 C maximum; qg_nc, tr_ns, tf_ns, vf_v, theta_ja_c_w,
+  // tj_max_c) come from its reference/fet_power.yaml row unless given here
+  // with a source. A figure nobody gives is named in not_judged. theta is
+  // the FET's own thermal entry when it has one.
+  "fet_switching": [{"refs": ["Q1", "Q2"], "vds_v": 24, "current_a": 6,
+                     "fsw_khz": 400, "vg_v": 10, "dead_ns": 30, "duty": 0.5,
+                     "rds_on_mohm": 8, "qg_nc": 20, "tr_ns": 6, "tf_ns": 5,
+                     "vf_v": 0.9, "theta_ja_c_w": 50, "tj_max_c": 150,
+                     "source": "the FET datasheet's tables 4 to 7"}],
 
   // check_thermal (P8): the box the board sits in. Air = room_c (30) +
   // heat / (walls + stack-effect vents); heat = the thermal entries'

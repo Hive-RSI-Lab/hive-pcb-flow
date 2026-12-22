@@ -70,3 +70,33 @@ mutants:
     expect:
       kind: thermal_vias_no_copper
       ref: U2
+  thermal-crystal-by-hot-part:
+    board: blinky2
+    script: mutations/thermal_crystal_by_hot_part.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: the crystal Y1 sits 8.5 mm from U1, which loses 0.6 W, so
+      its frequency drifts with U1's load
+    expect:
+      kind: thermal_neighbour
+      ref: Y1
+  fet-loss-past-tj:
+    board: blinky2
+    script: mutations/fet_loss_past_tj.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: the FET at U2 switches 24 V and 6 A at 400 kHz, and its
+      loss takes the junction past its 150 C limit
+    expect:
+      kind: fet_loss
+      ref: U2
+  thermal-below-rated-output:
+    board: blinky2
+    script: mutations/thermal_below_rated_output.py
+    check: check_thermal
+    defect: >-
+      THERMAL fault: U2's heat path was judged at 0.6 W, and it loses 2.1 W at
+      the product's continuous rated output
+    expect:
+      kind: thermal_power_below_rated
+      ref: U2
