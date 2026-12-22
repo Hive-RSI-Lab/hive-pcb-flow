@@ -862,6 +862,25 @@ def commit_repo(input_file: Path | None) -> Path:
 find_workspace = statelib.find_workspace
 
 
+def inputs_before(gate_name: str, input_file: Path | None,
+                  explicit_ws: str | None = None) -> dict | None:
+    """Hashes of every file the gate reads, taken before its tool starts.
+    record_gate refuses the result when any of them changed by the time it is
+    recorded: a verify takes minutes, and a constraints.json edited meanwhile
+    would otherwise be recorded as the version that passed."""
+    ws = find_workspace(input_file, explicit_ws)
+    if ws is None:
+        return None
+    try:
+        import state as state_mod  # sibling script (scripts/ is on sys.path)
+        data = state_mod.State.load(ws / "state.json").data
+    except Exception:  # noqa: BLE001 - record_gate_result reports it
+        return None
+    return statelib.gate_input_hashes(ws, data.get("board") or "", gate_name,
+                                      statelib.load_map(),
+                                      data.get("artifacts") or {}) or None
+
+
 def record_gate_result(gate_name: str, gate: dict, result: dict,
                        input_file: Path | None,
                        explicit_ws: str | None = None) -> dict:
@@ -1099,6 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
                          "with its position from the board outline's "
                          "top-left (#857)")
     args = ap.parse_args(argv)
+    before = None
 
     try:
         gates = load_gates(Path(args.gates))
@@ -1128,6 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.input:
                 ap.error("an input file is required unless --report is given")
             eff_input = Path(args.input)
+            before = inputs_before(args.gate, eff_input, args.workspace)
             report = run_report_for_gate(gate, eff_input)
             if report.get("status") == "error":
                 raise RuntimeError(
@@ -1147,6 +1168,8 @@ def main(argv: list[str] | None = None) -> int:
                 waivers = load_waivers(sidecar)
 
         result = evaluate(args.gate, gate, report, waivers=waivers)
+        if before:
+            result["input_hashes"] = before
         if gate.get("tool") == "erc" and eff_input is not None \
                 and Path(eff_input).suffix == ".kicad_sch":
             cov = pin_type_coverage(Path(eff_input))

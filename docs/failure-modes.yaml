@@ -1058,10 +1058,10 @@ modes:
   catch: IPC-2152 width
   coverage:
     script: check_current
-    rule: undersized_track
+    rule: undersized_track; check_power_path:path_capacity, check_power_path:path_shared, check_power_path:path_open, check_power_path:source_unknown
     level: L2
   target_level: L2
-  gap: noisy on plane-fed rails; per-segment current unattributed
+  gap: the supply side of a series diode or bead is judged only if that net has its own power entry; a connector or module left out of loads is taken as the source even where a diode can feed the rail (a note says so); a neck feeding only some loads is not named when a wider group already fails; a neck right at a pad can read up to about 1.4 times too wide; a part no current is known for whose pad is not joined is left to DRC's unconnected items
   hit_on:
   - PCB-0017-A
   - PCB-0018-A
@@ -1639,7 +1639,7 @@ modes:
   - '[15]'
 - id: EMC-12
   category: EMC
-  mode: 'Routing style: arcs, off-45 segments, needless jogs'
+  mode: 'Routing style: curved runs, off-45 segments, jogs, split pieces, width steps'
   shows: owner preference; stress
   catch: 45-degree grid
   coverage:
@@ -1647,7 +1647,7 @@ modes:
     rule: route_style
     level: L1
   target_level: L1
-  gap: warning only by design
+  gap: judges the shape of single traces, not whether the layout is sensible as a whole
   hit_on:
   - PCB-0018-A
   - rp2040-mini
@@ -3593,10 +3593,10 @@ modes:
   catch: pinout vs mating device
   coverage:
     script: check_pinouts
-    rule: pinout_mismatch, pinout_supply_volts; check_mate_pins:mate_pin_mismatch
+    rule: pinout_mismatch, pinout_supply_volts, jack_contact_open, jack_contacts_joined, connector_over_current, connector_unrated, pinout_unknown; check_mate_pins:mate_pin_mismatch
     level: L1
   target_level: L1
-  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
+  gap: a connector with no row in connector_pinouts.yaml only warns; ground return is an error only for supplies known to enter there; when every supply there is undeclared and comes in, it warns, and an undeclared supply going out, or a mix of the two, is not judged; a signal pin on an unrated connector silences the request for its rating; an unrated connector carrying two supplies is asked for its rating only when every supply has a stated current; an unrated entry on a relay or a hole (K, H) is not asked for its rating
   hit_on: []
   sources:
   - '[17]'

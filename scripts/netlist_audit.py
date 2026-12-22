@@ -571,6 +571,9 @@ def parse_netlist(path: Path | str) -> dict:
                     if fname.upper() in _MPN_FIELDS and \
                             not isinstance(val, list) and str(val).strip():
                         comps[ref].setdefault("mpn", str(val).strip())
+                    if fname.upper() in ("LCSC", "LCSCPART") and \
+                            not isinstance(val, list) and str(val).strip():
+                        comps[ref].setdefault("lcsc", str(val).strip())
                     if not isinstance(val, list) and _field_dnp(
                             fname, str(val) if val is not None else ""):
                         comps[ref]["dnp"] = True

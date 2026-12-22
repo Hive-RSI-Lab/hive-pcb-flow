@@ -6,10 +6,12 @@ CLI tests run route_cleanup --dry-run on a written .kicad_pcb. No toolchain.
 from __future__ import annotations
 
 import json
+import math
 import sys
+from dataclasses import replace
 from pathlib import Path
 
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, box
 from shapely.strtree import STRtree
 
 REPO = Path(__file__).resolve().parents[1]
@@ -38,7 +40,7 @@ def _blob(x, y, net="F", r=0.1):
 
 def _snap(segs, env, vias=(), pads=(), arcs=(), skip=frozenset()):
     return rcl.find_snaps(list(segs), list(vias), list(pads), list(arcs), env,
-                          skip)
+                          skip)[:4]
 
 
 def _tracks(ops):
@@ -575,7 +577,7 @@ def test_dejog_merges_a_router_jog_with_no_snap():
             S("s3", (5.1, 0.1), (12, 0.1))]
     pads = [PD((0, 0), half=0.3), PD((12, 0.1), half=0.3)]
     assert _snap(segs, _env(), pads=pads)[3] == 0
-    ops, snaps, left, merged = rcl.find_snaps(segs, [], pads, [], _env(),
+    ops, snaps, left, merged, _j = rcl.find_snaps(segs, [], pads, [], _env(),
                                               dejog=True)
     assert merged == 1 and not snaps and not left
     assert {o["uuid"] for o in ops if o["op"] == "remove"} == {"s1", "s2",
@@ -590,9 +592,248 @@ def test_dejog_merges_a_router_jog_with_no_snap():
 
 
 def test_dejog_leaves_a_jog_round_an_obstacle():
-    """Foreign copper where the straight route would run: no merge."""
+    """Foreign copper beside both lines the run could keep to: no merge."""
     segs = [S("s1", (0, 0), (5, 0)), S("s2", (5, 0), (5.1, 0.1)),
             S("s3", (5.1, 0.1), (12, 0.1))]
     pads = [PD((0, 0), half=0.3), PD((12, 0.1), half=0.3)]
-    env = _env(_blob(8, -0.35, r=0.1))
+    env = _env(_blob(8, -0.35, r=0.1), _blob(2, 0.45, r=0.1))
     assert rcl.find_snaps(segs, [], pads, [], env, dejog=True)[3] == 0
+
+
+def test_dejog_never_trades_a_jog_for_a_slant():
+    """0.1 mm over 12 mm is under half a degree, which off_angle lets pass:
+    a merge still draws true 0/45/90 pieces only."""
+    segs = [S("s1", (0, 0), (5, 0)), S("s2", (5, 0), (5.1, 0.1)),
+            S("s3", (5.1, 0.1), (12, 0.1))]
+    pads = [PD((0, 0), half=0.3), PD((12, 0.1), half=0.3)]
+    ops, _s, _l, merged, _j = _dejog(segs, pads)
+    assert merged == 1
+    for o in _tracks(ops):
+        dx, dy = (abs(p - q) for p, q in zip(o["start"], o["end"]))
+        assert min(dx, dy, abs(dx - dy)) < 1e-6
+
+
+def _staircase():
+    """s0 comes up to a run that steps 0.1 mm sideways half way: the jog can
+    only go by moving s1 sideways and growing s0 to meet it."""
+    segs = [S("s0", (0, -5), (0, 0)), S("s1", (0, 0), (5, 0)),
+            S("s2", (5, 0), (5.1, 0.1)), S("s3", (5.1, 0.1), (12, 0.1))]
+    return segs, [PD((0, -5), half=0.3), PD((12, 0.1), half=0.3)]
+
+
+def _dejog(segs, pads, env=None):
+    return rcl.find_snaps(segs, [], pads, [], env or _env(), dejog=True)
+
+
+def test_dejog_slides_a_run_onto_the_line_it_resumes():
+    """Two pieces where there were four, both on their old heading, from
+    either end of the chain."""
+    segs, pads = _staircase()
+    ops, _snaps, _left, merged, _j = _dejog(segs, pads)
+    assert merged == 1 and len(_tracks(ops)) == 2
+    assert {tuple(e) for o in _tracks(ops) for e in (o["start"], o["end"])} \
+        == {(0.0, -5.0), (0.0, 0.1), (12.0, 0.1)}
+    back = [S(s.uuid, s.b, s.a) for s in reversed(segs)]
+    assert len(_tracks(_dejog(back, pads)[0])) == 2
+
+
+def test_dejog_keeps_a_branch_joined():
+    """Wherever a branch lands, its joint is still on the track after."""
+    segs, pads = _staircase()
+    for at, end in (((2, 0), (2, -3)), ((0, -2), (-3, -2)),
+                    ((8, 0.1), (8, 3))):
+        tee = S("tee", at, end)
+        ops = _dejog([*segs, tee], [*pads, PD(end, half=0.3)])[0]
+        gone = {o["uuid"] for o in ops if o["op"] == "remove"}
+        assert "tee" not in gone
+        lines = [LineString([s.a, s.b]) for s in segs if s.uuid not in gone]
+        lines += [LineString([o["start"], o["end"]]) for o in _tracks(ops)]
+        assert min(ln.distance(Point(at)) for ln in lines) < 1e-6
+
+
+def _step():
+    """A 0.2 mm sidestep, more than half the 0.25 mm track."""
+    segs = [S("s1", (0, 0), (5, 0)), S("s2", (5, 0), (5.2, 0.2)),
+            S("s3", (5.2, 0.2), (12, 0.2))]
+    return segs, [PD((0, 0), half=0.3), PD((12, 0.2), half=0.3)]
+
+
+def test_merge_never_strands_a_rounded_branch():
+    """An arc that starts at the jog's joint keeps the joint."""
+    segs, pads = _step()
+    assert _dejog(segs, pads)[3] == 1
+    arc = ("N", "F.Cu", LineString([(5, 0), (5.7, -0.3), (6, -1)]), 0.25)
+    assert rcl.find_snaps(segs, [], pads, [arc], _env(), dejog=True)[3] == 0
+
+
+def test_merge_keeps_a_joint_that_lands_on_another_track():
+    """The jog's joint lies on the middle of a track with no end there: a
+    straight run across it would only cross, not join."""
+    segs, pads = _step()
+    across = S("t", (5, -3), (5, 3))
+    pads = [*pads, PD((5, -3), half=0.3), PD((5, 3), half=0.3)]
+    assert _dejog([*segs, across], pads)[3] == 0
+
+
+def test_dejog_slide_stops_at_foreign_copper_and_pads():
+    """No slide into a neighbour's clearance, and none off a pad the run
+    starts on."""
+    segs, pads = _staircase()
+    near = _env(_blob(2.5, 0.1 + 0.125 + 0.15 + 0.1, r=0.1),
+                _blob(8, -0.35, r=0.1))
+    assert _dejog(segs, pads, near)[3] == 0
+    ops, _s, _l, _m, _j = _dejog(segs, [*pads, PD((0, 0), half=0.05)])
+    kept = {tuple(e) for o in _tracks(ops) for e in (o["start"], o["end"])}
+    gone = {o["uuid"] for o in ops if o["op"] == "remove"}
+    assert "s0" not in gone and (not gone or (0.0, 0.0) in kept)
+
+
+def test_meet_refuses_to_turn_back():
+    assert rcl._meet((0, -5), (0, 0), (5, 1), (12, 1)) == (0.0, 1.0)
+    assert rcl._meet((0, 0), (5, 0), (6, 1), (12, 1)) is None   # parallel
+    # the lines meet behind the start of the first run
+    assert rcl._meet((0, 2), (0, 5), (5, 1), (12, 1)) is None
+
+
+# ============================================================ split traces
+
+def _pieces(net="N"):
+    segs = [S("a", (0, 0), (2, 0), net=net), S("b", (2, 0), (2.4, 0), net=net),
+            S("c", (9, 0), (2.4, 0), net=net)]
+    return segs, [PD((0, 0), net=net, half=0.3), PD((9, 0), net=net, half=0.3)]
+
+
+def _joined(segs, pads=(), vias=(), arcs=(), skip=frozenset()):
+    ops, _s, _l, _m, n = rcl.find_snaps(list(segs), list(vias), list(pads),
+                                        list(arcs), _env(), skip, dejog=True)
+    return n, _tracks(ops)
+
+
+def test_pieces_of_a_straight_trace_become_one_track():
+    segs, pads = _pieces()
+    n, new = _joined(segs, pads)
+    assert n == 2 and len(new) == 1
+    assert sorted([new[0]["start"], new[0]["end"]]) == [[0, 0], [9, 0]]
+    # no copper moves, so a kept net (a pair, a matched net) is joined too
+    assert _joined(segs, pads, skip=frozenset({"N"}))[0] == 2
+    # and nothing is without --dejog
+    assert rcl.find_snaps(segs, [], pads, [], _env())[4] == 0
+
+
+def _curve(n=700, step=0.05, radius=1000.0, net="N"):
+    pts = [(round(radius * math.sin(i * step / radius), 6),
+            round(radius * (1 - math.cos(i * step / radius)), 6))
+           for i in range(n + 1)]
+    return [S(f"c{i}", a, b, net=net)
+            for i, (a, b) in enumerate(zip(pts, pts[1:]))], pts
+
+
+def test_a_slow_curve_is_not_joined_into_a_straight_track():
+    """Each joint of a finely cut curve is on the line between its
+    neighbours, so joining pair by pair flattened the whole curve, 0.15 mm
+    at its middle, with no clearance check."""
+    segs, pts = _curve()
+    for skip in (frozenset(), frozenset({"N"})):
+        n, new = _joined(segs, skip=skip)
+        assert n > 0
+        lines = [LineString([t["start"], t["end"]]) for t in new]
+        assert max(min(ln.distance(Point(p)) for ln in lines)
+                   for p in pts) <= 1.1e-3
+
+
+def test_a_joined_track_keeps_its_width_to_the_nanometre():
+    """0.12344 mm was written back as 0.1234, a new width beside the old."""
+    segs, pads = _pieces()
+    segs = [replace(s, width=0.12344) for s in segs]
+    _n, new = _joined(segs, pads)
+    assert [t["width"] for t in new] == [0.12344]
+
+
+def test_a_pour_only_the_track_touches_stays_touched():
+    """A pour clipped by the side of a run, with no track end in it, was
+    left unconnected when the jog merge slid that run away from it."""
+    segs = [S("j0", (0, 0), (10, 0)), S("j1", (10, 0), (10.2, 0.2)),
+            S("j2", (10.2, 0.2), (20, 0.2))]
+    pads = [PD((0, 0), half=0.3), PD((20, 0.2), half=0.3)]
+    half = segs[0].width / 2.0
+
+    def reach(pour):
+        ops, _s, _l, merged, _j = rcl.find_snaps(
+            segs, [], pads, [], _env(), dejog=True,
+            fillfn=lambda net, layer: pour)
+        cut = {o["uuid"] for o in ops if o["op"] == "remove"}
+        lines = [LineString([t["start"], t["end"]]) for t in _tracks(ops)]
+        lines += [LineString([s.a, s.b]) for s in segs if s.uuid not in cut]
+        return merged, min(ln.distance(pour) for ln in lines) <= half
+
+    assert reach(box(3, -2, 7, -half + 0.05)) == (1, True)
+    assert reach(box(13, 0.2 + half - 0.05, 17, 2)) == (1, True)
+    # both at once: no route without the jog reaches the two of them
+    both = box(3, -2, 7, -half + 0.05).union(
+        box(13, 0.2 + half - 0.05, 17, 2))
+    assert rcl.find_snaps(segs, [], pads, [], _env(), dejog=True,
+                          fillfn=lambda net, layer: both)[3] == 0
+
+
+def test_a_joint_in_use_or_a_width_change_is_not_joined():
+    segs, pads = _pieces()
+    tee = S("t", (2, 0), (2, 3))
+    assert _joined([*segs, tee], pads)[0] == 1
+    assert _joined(segs, [*pads, PD((2, 0), half=0.3)])[0] == 1
+    assert _joined(segs, pads, vias=[V("v", (2, 0))])[0] == 1
+    arc = ("N", "F.Cu", LineString([(2, 0), (2.7, 0.3), (3, 1)]), 0.25)
+    assert _joined(segs, pads, arcs=[arc])[0] == 1
+    wide = [segs[0], S("b", (2, 0), (2.4, 0), width=0.3), segs[2]]
+    assert _joined(wide, pads)[0] == 0
+
+
+def test_a_slight_bend_is_not_straightened():
+    """0.6 degrees apart: one heading to the check, but joining them would
+    move the copper 0.02 mm sideways."""
+    segs = [S("a", (0, 0), (4, 0)), S("b", (4, 0), (8, 0.04))]
+    assert _joined(segs)[0] == 0
+
+
+# ============================================================ keep-outs
+
+_AREA = """  (zone (layer "F.Cu") (hatch edge 0.5) (connect_pads (clearance 0))
+    (min_thickness 0.25)
+    (keepout (tracks not_allowed) (vias allowed) (pads allowed)
+      (copperpour allowed) (footprints allowed))
+    (polygon (pts (xy 21 %s) (xy 23 %s) (xy 23 9) (xy 21 9))))
+"""
+
+
+def _gap_to_area(tmp_path, reach, in_footprint=False):
+    """Clean up a 0.25 mm trace on y = 10 that sidesteps to y = 10.2 past a
+    no-track area ending at y = `reach` above it; both its ends are pads, so
+    the only straight run is y = 10. Returns (jogs merged, the distance from
+    the new copper to the area)."""
+    area = _AREA % (reach, reach)
+    body = _fp("H1", 0, 0, pads=area) if in_footprint else area
+    body += _fp("J1", 18, 10, pads=_pad("1", 0, 0, "VCC"))
+    body += _fp("J2", 27, 10, pads=_pad("1", 0, 0, "VCC"))
+    body += _seg("s1", (18, 10), (20, 10)) + _seg("s2", (20, 10), (20.2, 10.2))
+    body += _seg("s3", (20.2, 10.2), (24, 10.2))
+    body += _seg("s4", (24, 10.2), (24.2, 10)) + _seg("s5", (24.2, 10), (27, 10))
+    p = _board(tmp_path, body, ["VCC"])
+    pay, _ = rcl.run(["--pcb", str(p), "--dry-run", "--snap-only", "--dejog"])
+    box = LineString([(21, 9), (23, 9), (23, reach), (21, reach), (21, 9)])
+    return pay["jogs_merged"], min(
+        (LineString([o["start"], o["end"]]).distance(box) - o["width"] / 2
+         for o in _tracks(pay["ops"])), default=None)
+
+
+def test_a_move_keeps_the_whole_track_out_of_a_no_track_area(tmp_path):
+    """The centre line of a straight run at y = 10 clears an area that ends
+    at 9.9, but the track's own half width does not (19 KiCad errors on the
+    optics tester). With the area ending at 9.8 the run fits."""
+    _n, gap = _gap_to_area(tmp_path, 9.9)
+    assert gap is None or gap > 0
+    n, gap = _gap_to_area(tmp_path, 9.8)
+    assert n >= 1 and gap > 0
+
+
+def test_a_move_stays_out_of_a_footprints_own_no_track_area(tmp_path):
+    _n, gap = _gap_to_area(tmp_path, 9.9, in_footprint=True)
+    assert gap is None or gap > 0

@@ -218,6 +218,15 @@ def test_writes_nothing_outside_a_workspace_or_when_off(ws, monkeypatch):
     assert not (ws / "ledger.json").exists()
 
 
+def _verify_again(w):
+    """The parts and the BOM are verify inputs: a run after the edit."""
+    import state as state_mod
+    st = state_mod.State.load(w / "state.json")
+    st.record_gate("verify", {"status": "pass", "failing_count": 0,
+                              "counts": {"total": 0}})
+    st.save()
+
+
 def test_release_refuses_on_ledger_gaps(tmp_path, monkeypatch):
     """attest build refuses while a fact is not verified; once all are, it
     issues, and verify() turns invalid again when stock goes stale."""
@@ -233,6 +242,10 @@ def test_release_refuses_on_ledger_gaps(tmp_path, monkeypatch):
         {"refdes": ["U8"], "lcsc": "C84681", "mpn": "CH340C"}]}))
     (w / "fab" / "BOM.csv").write_text(
         "Comment,Designator,Footprint,LCSC Part #\nCH340C,U8,SOP-16,C84681\n")
+    att, problems = releaselib.build(w)
+    assert att is None
+    assert any("gate verify: passed but not fresh" in p for p in problems)
+    _verify_again(w)
     att, problems = releaselib.build(w)
     assert att is None
     assert any(p.startswith("ledger: 1 stock fact(s) unknown - C84681")
@@ -306,6 +319,7 @@ def test_attest_issues_over_listed_and_says_which(tmp_path, monkeypatch):
         {"refdes": ["U8"], "lcsc": "C84681", "mpn": "CH340C"}]}))
     (w / "fab" / "BOM.csv").write_text(
         "Comment,Designator,Footprint,LCSC Part #\nCH340C,U8,SOP-16,C84681\n")
+    _verify_again(w)
     ledgerlib.put(w, [_listed(e) if e["kind"] == "rating"
                       else {**e, "status": "verified", "source": "test"}
                       for e in ledgerlib.expected(w).values()], "check_ratings")

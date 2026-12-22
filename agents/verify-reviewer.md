@@ -57,12 +57,13 @@ with the repo venv python. Keep output ASCII.
   protection, filtering, connectors, thermal or enclosure fit. A dimension the
   BINDING relaxed is not drift: compare the board to the size the design
   EARNED and recorded as a decision, never to the stated number it beat.)
-- Routing style (owner: straight and 45-degree traces, no needless arcs).
+- Routing style (owner: straight and 45-degree traces, rounded corners
+  allowed, no zigzags or chopped-up pieces).
   `reports/checks/check_route_style.json` already scores the geometry: its
-  `style` block counts arcs, off-45 segments and needless jogs, and each
-  `route_style` finding lists the tracks (arcs and off-45 segments are
-  errors that fail verify unless waived; jogs are warnings). Do not recount
-  those. Look at the
+  `style` block counts arcs, off-45 segments, needless jogs, split pieces and
+  hair-width steps, and each `route_style` finding lists the tracks (curved
+  runs and off-45 segments are errors that fail verify unless waived; the
+  others are errors past 2 on a net and layer). Do not recount those. Look at the
   renders for what geometry cannot see: a trace wandering round a part it
   could pass straight, a bus whose members do not run parallel, a detour
   far longer than the gap it clears, staircases of 45s where one diagonal
