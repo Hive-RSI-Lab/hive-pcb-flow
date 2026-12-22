@@ -99,8 +99,14 @@ output ASCII.
   `c_bulk_f` with ESR near `r_bulk_opt_ohm` beside the ceramic (then rerun the
   calc with its `c_bulk` and `esr_bulk` and keep it only if `headroom_v` is
   not negative; a bulk ESR is never the `esr` input, which is the ceramic's
-  own), or a TVS (`tvs` calc). A peak left for P3 or P4 to find costs a part swap and a
+  own), or a TVS (`tvs` calc). A fused input runs connector, fuse, TVS, so a
+  wrong supply opens the fuse instead of burning the TVS; only a port with a
+  controller fed ahead of the fuse (USB PD) puts the TVS first. A peak left for P3 or P4 to find costs a part swap and a
   second review.
+- An analog output that leaves the board for another board's ADC ends in a
+  series resistor (about 1k) at the connector, with any filter capacitor
+  over about 1 uF on the board side of it, so the capacitor can't discharge
+  into the host's pin when the host powers down.
 - A build mode named in `requirements.md` section 1
   (`reference/build-modes.md`) binds SCOPE: no block, rail or protection the
   scope tier excludes, and the fewest layers the blocks honestly need. It does

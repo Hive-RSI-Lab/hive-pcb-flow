@@ -58,7 +58,11 @@ against YOUR controller's datasheet, (4) mark every delta in your md.
 - **Protection order**: TVS at connector -> bulk (connector side) ->
   controller taps -> resettable element -> output; keeps the contract alive
   and indicable through an output fault, and dumps shorts through the
-  protective element.
+  protective element. This order is for a port whose controller is fed
+  ahead of the fuse. A plain 5 V sink with no PD controller has nothing to
+  keep alive there: put the fuse first and the TVS on its far side, so a
+  wrong supply opens the fuse instead of burning the TVS
+  (`netlist_audit` clamp_before_fuse).
 
 ## What stays per-run (do not generalize from here)
 

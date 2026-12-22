@@ -1,0 +1,25 @@
+# Seeded part-order faults at a connector for netlist_audit
+# (lib/rail_order.py). Each mutant ships a changed usbbuck4.net beside the
+# board and no schematic. Quiet twins: tests/test_rail_order.py.
+mutants:
+  tvs-before-input-fuse:
+    board: usbbuck4
+    script: mutations/tvs_before_input_fuse.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an input TVS sits between the connector and the fuse,
+      so a wrong supply burns the TVS with current the fuse never carries
+    expect:
+      kind: clamp_before_fuse
+      ref: D91
+  cap-on-offboard-adc:
+    board: usbbuck4
+    script: mutations/cap_on_offboard_adc.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a 4.7 uF filter capacitor sits straight on the
+      connector pin to a host's ADC and discharges into it when the host
+      powers down
+    expect:
+      kind: cap_on_analog_pin
+      ref: C92
