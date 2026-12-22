@@ -598,7 +598,8 @@ verbs:
       - do: "scripts/check_observability.py --workspace {ws} --out {reports}/observability.json"
         why: "what the board can read about itself: the plan's self items come
               from here, the rest are bench items"
-      - note: "Write the bring-up plan before power: one item per first-spin
+      - note: "Write bringup/plan.md before the order (verify_release fails
+               without it), or finish it before power: one item per first-spin
                finding, contingency and could_stop_board fact, each with what is
                read and its limit (reference/first-spin.md, self-observation.md)."
       - note: "Run it unattended where the board allows (reference/remote-bringup.md):

@@ -1386,6 +1386,147 @@ def test_hotplug_damped_entry_passes(tmp_path):
     assert 20 < peak < 27
 
 
+# A 24 V supply lead on a 2-pin header: 1 uF ahead of a P-FET reverse
+# protection (drain to the input, source to the board, gate to ground
+# through 10k), bulk behind it.
+LEAD_ENTRY = [
+    ("J1", "Conn_01x02", "PinHeader_1x02", {"1": ("+24V", "Pin_1"),
+                                            "2": ("GND", "Pin_2")}),
+    ("C1", "1uF 100V X7R", "C_1206_3216Metric", {"1": ("+24V", ""),
+                                                 "2": ("GND", "")}),
+    ("Q1", "AO4485", "SOIC-8", {"1": ("VSYS", "S"), "2": ("/G", "G"),
+                                "3": ("+24V", "D")}),
+    ("R1", "10k", "R_0402", {"1": ("/G", ""), "2": ("GND", "")}),
+    # holds the gate at the source against the drain's Miller current
+    ("C3", "100nF 50V X7R", "C_0603", {"1": ("VSYS", ""), "2": ("/G", "")}),
+    ("C2", "470uF 100V", "CP_Elec_10x10", {"1": ("VSYS", ""),
+                                           "2": ("GND", "")}),
+]
+
+
+def _lead(tmp_path, board, abs_max=(), cons=None):
+    """sim_inrush on a board whose Q1 has the given extraction rows."""
+    if env.find_ngspice_dll() is None:
+        pytest.skip("no ngspice shared library")
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "parts.json").write_text(json.dumps({"parts": [
+        {"refdes": ["Q1"], "mpn": "TESTFET", "lcsc": "C1",
+         "description": "P-Channel MOSFET"}]}), encoding="utf-8")
+    (parts / "C1.json").write_text(json.dumps({"abs_max": [
+        {"param": n, "value": v, "unit": u} for n, v, u in abs_max]}),
+        encoding="utf-8")
+    con = tmp_path / "constraints.json"
+    con.write_text(json.dumps(dict(
+        {"voltages": [{"net": "+24V", "voltage": 24}]}, **(cons or {}))),
+        encoding="utf-8")
+    out = tmp_path / "r.json"
+    cp = subprocess.run([
+        sys.executable, str(SCRIPTS / "sim_inrush.py"), "--net",
+        str(write_net(tmp_path / "b.net", board)), "--parts", str(parts),
+        "--constraints", str(con), "--out", str(out)],
+        capture_output=True, text=True, timeout=900)
+    assert out.is_file(), cp.stdout + cp.stderr
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def _of(rep, kind):
+    return [v for v in rep["violations"] if v["kind"] == kind]
+
+
+def test_hotplug_fet_peak_current_against_idm(tmp_path):
+    for i, (idm, cable_r, fails) in enumerate((
+            (-40, None, True), (-400, None, False),
+            # the lowest declared resistance is the one judged
+            (-40, [2.0, 0.05], True), (-40, 2.0, False))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        rep = _lead(d, LEAD_ENTRY,
+                    [("IDM pulsed drain current", idm, "A"),
+                     ("VDS drain-source voltage", -200, "V")],
+                    {"hotplug": {"cable_r_ohm": cable_r}} if cable_r else {})
+        hits = _of(rep, "hotplug_fet_idm")
+        assert bool(hits) is fails, (idm, cable_r, rep)
+        assert [f["idm"] for f in rep["hotplug"]["fets"]] == [abs(idm)]
+        if fails:
+            assert hits[0]["refs"] == ["Q1"]
+            assert hits[0]["severity"] == "error"
+            assert hits[0]["peak_a"] > 40
+    d = tmp_path / "none"
+    d.mkdir()
+    rep = _lead(d, LEAD_ENTRY)
+    assert not _of(rep, "hotplug_fet_idm")
+    assert any(k["ref"] == "Q1" and k["what"] == "FET pulsed current"
+               for k in rep["known_unknowns"])
+
+
+def test_hotplug_reversed_source_against_bvdss(tmp_path):
+    for i, (rows, sev) in enumerate((
+            ([("VDS drain-source voltage", -30, "V")], "error"),
+            ([("VDS drain-source voltage", -30, "V"),
+              ("EAR repetitive avalanche energy", 50, "mJ")], "warning"),
+            ([("VDS drain-source voltage", -30, "V"),
+              ("EAS single pulse avalanche energy", 50, "mJ")], "error"),
+            # the source itself is over BVdss: no EAR rides that out
+            ([("VDS drain-source voltage", -20, "V"),
+              ("EAR repetitive avalanche energy", 50, "mJ")], "error"),
+            ([("VDS drain-source voltage", -100, "V")], None))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        rep = _lead(d, LEAD_ENTRY, rows)
+        hits = _of(rep, "hotplug_reverse_overvoltage")
+        assert [v["severity"] for v in hits] == ([sev] if sev else []), rows
+        assert all(r["source_v"] == -24 for r in rep["hotplug"]["reversed"])
+        assert len(rep["hotplug"]["reversed"]) == 3
+        if sev:
+            assert hits[0]["refs"] == ["Q1"]
+            assert 30 < hits[0]["peak_v"] < 50
+
+
+def test_hotplug_input_caps_against_their_rating(tmp_path):
+    def rated(v):
+        return [(r, f"1uF {v}V X7R" if r == "C1" else val, fp, pins)
+                for r, val, fp, pins in LEAD_ENTRY]
+
+    for v, fails in ((35, True), (100, False)):
+        d = tmp_path / str(v)
+        d.mkdir()
+        hits = _of(_lead(d, rated(v)), "hotplug_cap_overvoltage")
+        assert bool(hits) is fails, hits
+        if fails:
+            assert [(h["refs"], h["severity"], h["rated_v"])
+                    for h in hits] == [(["C1"], "error", 35)]
+            assert 35 < hits[0]["peak_v"] < 50
+
+
+def test_hotplug_reaches_caps_behind_a_fuse_and_diode(tmp_path):
+    board = [
+        ("J1", "DC jack", "DC-005", {"1": ("+24V", "1"), "2": ("GND", "2"),
+                                     "3": ("GND", "3")}),
+        ("F1", "1.5A PTC", "Fuse_1812", {"1": ("+24V", ""),
+                                         "2": ("/FUSED", "")}),
+        ("D1", "SS54", "D_SMA", {"1": ("/VIN", "K"), "2": ("/FUSED", "A")}),
+        ("C1", "1uF 35V X7R", "C_1206", {"1": ("/VIN", ""),
+                                         "2": ("GND", "")})]
+    rep = _lead(tmp_path, board)
+    assert [(v["refs"], v["net"]) for v in rep["violations"]
+            if v["kind"] == "hotplug_cap_overvoltage"] == [(["C1"], "/VIN")]
+    # the diode keeps the reversed source off everything behind it
+    assert max(r["peak_v"]["/VIN"] for r in rep["hotplug"]["reversed"]) < 1
+
+
+def test_hotplug_skips_a_rail_the_board_makes(tmp_path):
+    # the same header on a regulator's output: nothing is plugged in there
+    board = [r for r in LEAD_ENTRY if r[0] in ("J1", "C1")] + [
+        ("U1", "XYZ5024", "SOT-223", {"1": ("+36V", "VIN"),
+                                      "2": ("+24V", "VOUT"),
+                                      "3": ("GND", "GND")})]
+    rep = _lead(tmp_path, board)
+    assert rep["violations"] == []
+    assert [(s["connector"], s["rail"]) for s in rep["inputs_skipped"]] == [
+        ("J1", "+24V")]
+
+
 def test_bsc010n04ls_row():
     t = soa.load()
     row = soa.find("BSC010N04LSATMA1", "", "", t)

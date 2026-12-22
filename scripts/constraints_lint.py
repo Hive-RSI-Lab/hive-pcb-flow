@@ -349,6 +349,9 @@ TOP_OBJECTS: dict[str, dict] = {
     # check_power_path + sim_inrush: the USB PD contract the input carries
     "pd_source": {"required": {}, "optional": {"contract_a": "num",
                                                "contract_v": "num"}},
+    # sim_inrush: the cable a source is hot-plugged through
+    "hotplug": {"required": {}, "optional": {"cable_r_ohm": "num_or_list",
+                                             "cable_l_uh": "num_or_list"}},
     # teardroplib DEFAULTS: every key it takes, and no other
     "teardrops": {"required": {}, "optional": {
         "enabled": "bool", "required": "opt_bool", "vias": "bool",
@@ -437,6 +440,8 @@ def _type_ok(spec: str, v) -> bool:
             for p in v)
     if spec == "num_list":
         return isinstance(v, list) and bool(v) and all(_is_num(x) for x in v)
+    if spec == "num_or_list":
+        return _is_num(v) or _type_ok("num_list", v)
     if spec == "str_or_list":
         return isinstance(v, str) or (
             isinstance(v, list) and bool(v)
