@@ -435,11 +435,11 @@ modes:
   shows: reference, NTC, crystal, battery drift
   catch: placement distance rule from thermal map
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_neighbour
+    level: L1
   target_level: L1
-  gap: none
+  gap: 10 mm and 0.5 W are starting figures; no heat map
   hit_on: []
   sources:
   - '[27]'
@@ -463,11 +463,11 @@ modes:
   shows: BLDC or class-D FET hot
   catch: Qg*f*V, Rds(on) at hot Tj, dead-time diode loss
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: fet_loss
+    level: L2
   target_level: L1
-  gap: no loss calc
+  gap: discrete FETs with a fet_switching entry only; a half bridge without one is listed as not judged
   hit_on:
   - rf-de-20m
   sources:
@@ -525,11 +525,11 @@ modes:
   shows: full power trips the part's thermal shutdown; only a duty limit or a governor holds it
   catch: Tj at the product's continuous rated output, not a fraction of it, from the datasheet's own theta and the box's air
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_power_below_rated
+    level: L2
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: needs a rated block on the thermal entry; a rated output in requirements.md with none is listed as not judged
   hit_on:
   - hifi-receiver-2 core
   - hifi-receiver-2 lite-main

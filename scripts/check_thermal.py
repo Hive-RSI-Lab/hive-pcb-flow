@@ -354,6 +354,12 @@ missing:
 A screened finding carries package, tj_max_c and p_max_screen_w and is
 advisory, like every inferred screen.
 
+Three faults the copper screen can't see are in lib/thermal_load.py, where
+each is described: a hot part beside one that heat upsets
+(thermal_neighbour), a switching FET's own loss (fet_loss, from
+constraints.json["fet_switching"]) and an entry judged at a fraction of the
+rated output (thermal_power_below_rated).
+
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      exit 0/1/2 per SPEC section 6.
 
@@ -383,7 +389,14 @@ constraints.json["thermal"] entries:
                   "side": "bottom", "rect": [40, 30, 59, 42]},
      "tj_max_c": 110,       # optional: absolute limit, against the box air
      "power_max_w": 22,     # optional: continuous worst case
-     "governor": "..."}     #   and the firmware limit that bounds it
+     "governor": "...",     #   and the firmware limit that bounds it
+     "near_ok": {"TH1": "reads U2's case"},  # optional: heat-sensitive
+                            #   parts meant to sit beside it, and why
+     "rated": {"output_w": 100, "efficiency": 0.9, "source": "..."}}
+                            # optional: the loss at the product's rated
+                            #   output (or "loss_w")
+constraints.json["fet_switching"] = [{"refs": ["Q1", "Q2"], "vds_v": 24,
+     "current_a": 6, "fsw_khz": 400, "vg_v": 10, "dead_ns": 30, ...}]
 constraints.json["enclosure"] = {"box_mm": [106, 96, 46.8] | "stl": [...],
      "wall_mm": 2.4, "material": "PETG", "room_c": 30, "other_w": 1.4,
      "inlet_mm2": 3300, "riser_mm2": 228, "outlet_mm2": 3300,
@@ -415,6 +428,7 @@ import check_wicking  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import releaselib  # noqa: E402
+import thermal_load  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "check_thermal"
@@ -2358,6 +2372,21 @@ def run(argv=None):
     checked.extend(inferred)
     if judged:
         violations.extend(check_hot_surface(bg, judged, root))
+
+    # heat-sensitive neighbours, FET loss, the loss at rated output (#1635)
+    vs, near = thermal_load.check_neighbours(SCRIPT, Path(args.pcb), bg,
+                                             entries, inferred)
+    violations.extend(vs)
+    vs, fets, unjudged = thermal_load.check_fet_loss(
+        SCRIPT, bg, cons, judged, INFERRED_AIR_C if air_c is None else air_c)
+    violations.extend(vs)
+    not_judged.extend(unjudged)
+    vs, rated, unjudged = thermal_load.check_rated(SCRIPT, bg,
+                                                   Path(args.pcb), entries)
+    violations.extend(vs)
+    not_judged.extend(unjudged)
+    extra.update({k: v for k, v in (("neighbours", near), ("fet_loss", fets),
+                                    ("rated", rated)) if v})
     not_judged.extend(c.pop("not_judged") for c in candidates
                       if "not_judged" in c)
     if candidates:
@@ -2391,7 +2420,7 @@ def run(argv=None):
     extra_fill = checklib.zone_fill_facts(violations, fill)
     payload = checklib.report(
         SCRIPT, args.pcb, violations, checked=checked,
-        nothing_to_judge=None if checked or ripple else
+        nothing_to_judge=None if checked or ripple or fets else
         "no thermal or ripple entries in constraints, and no power IC "
         "reference/thermal_parts.yaml knows" if not candidates else
         f"no thermal or ripple entries in constraints, and none of the "

@@ -409,6 +409,7 @@ check_testpoints:
     - tp_rail_no_access
 
 check_thermal:
+  modules: [scripts/lib/thermal_load.py]
   no_fault:
     - thermal_constraint
     - thermal_enclosure
