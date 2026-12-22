@@ -103,6 +103,12 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   class the free text does not say, a pin pair), add `pin_ratings`
   entries: {pins, kind voltage|current, level abs_max|recommended,
   min/max (a number or "VDD+0.3"), ref (pair pin), source page}.
+- uvlo (gate drivers): one entry per undervoltage lockout, {pins,
+  rising_max_v, ref, source}. rising_max_v is the rising (turn-on)
+  threshold's max column, never the typical or the falling one; ref is the
+  pin it is measured from when that is not ground (HB's lockout: ref HS).
+  check_ratings holds the driver's lowest supply against it. No max in the
+  table: leave it out and say so in OPEN.
 
 ## Output contract (end your final message with exactly this block)
 FILES: parts/<lcsc>.json

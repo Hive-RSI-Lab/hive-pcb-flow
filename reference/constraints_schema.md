@@ -447,6 +447,9 @@ Consumers per key (script -> phase):
   // min (optional): the lowest the rail runs at (a USB-PD VBUS at its
   // lowest allowed contract, a battery at cut-off); sim_board re-runs its
   // DC scenarios there and judges MOSFET on-state drive (mosfet_underdrive).
+  // check_ratings holds a gate driver's undervoltage lockout against it
+  // (driver_uvlo_margin, #1629), else against a rail_budget source's
+  // vout_min_v, else against `voltage`.
   // clamp_v (optional): what a surge can drive the rail to, the clamping
   // voltage of what holds it (a TVS's VC at its pulse current); breakdown_v
   // (optional): the highest it sits at with no clamp current (the TVS's
