@@ -384,6 +384,92 @@ def test_a_whole_rail_with_no_room_moves_the_parts(tmp_path):
     assert "J1 -> X8 + X9 needs 9 mm" in p["nets"]["VBUS"]["why"]
 
 
+def _small(ref, x=45, y=30, size=0.6, thru=False):
+    return _part(ref, x, y, [_pad(1, 0, 0, size, size, "VBUS", thru)])
+
+
+def _later(p):
+    return [(r["to"], r["laid_by"]) for r in p["left_for_later"]]
+
+
+@pytest.mark.parametrize("ref", ["X8", "U7", "D7"])
+def test_a_small_part_not_wired_yet_is_left_to_the_router(tmp_path, ref):
+    """X9 has its full strap. The other part's pad takes only a narrow track,
+    which is route_auto's, and that runs after this gate."""
+    kw = {"constraints": _rail(source="J1")}
+    pcb = _to_x9(_board(tmp_path, 9.4, copper=[
+        *_strap(9.1, y=20), _small(ref)], **kw))
+    p = _width(pcb)
+    assert p["violations"] == []
+    assert _later(p) == [(ref, "route_auto")]
+    assert "loads" in p["left_for_later"][0]["why"]
+    assert _gate(pcb)[0] == 0
+    # pads that take a wide track may want one: say how to settle it
+    p = _width(_to_x9(_board(tmp_path, 9.4, name="big", copper=[
+        *_strap(9.1, y=20), _small(ref, size=3)], **kw)))
+    (v,) = p["violations"]
+    assert (v["kind"], v["loads"]) == ("path_open", [ref])
+    assert '"loads"' in v["msg"]
+
+
+def test_a_small_part_on_a_loose_piece_is_not_the_routers(tmp_path):
+    """Copper was drawn to X8 and does not reach the source."""
+    piece = ('(segment (start 45 30) (end 50 30) (width 0.5) (layer "F.Cu") '
+             '(net 1))')
+    p = _width(_to_x9(_board(tmp_path, 9.4, constraints=_rail(source="J1"),
+                             copper=[*_strap(9.1, y=20), _small("X8"),
+                                     piece])))
+    assert [v["loads"] for v in p["violations"]
+            if v["kind"] == "path_open"] == [["X8"]]
+    assert p["left_for_later"] == []
+
+
+def test_a_small_part_does_not_hide_a_wide_one_left_out(tmp_path):
+    near = _part("X8", 15, 30, [_pad(1, 0, 0, 1, 1, "VBUS", False)])
+    p = _width(_to_x9(_board(tmp_path, 9.4, constraints=_rail(source="J1"),
+                             copper=[_seg(8, 15, 8, 30), _seg(8, 30, 15, 30),
+                                     near, _small("X7", 45, 35)])))
+    (v,) = p["violations"]
+    assert (v["kind"], v["loads"]) == ("path_open", ["X9"])
+    assert "Left for later: X7" in v["msg"]
+    assert _later(p) == [("X7", "route_auto")]
+
+
+def _seg(x0, y0, x1, y1, width=9.1):
+    return (f'(segment (start {x0} {y0}) (end {x1} {y1}) (width {width}) '
+            f'(layer "F.Cu") (net 1))')
+
+
+@pytest.mark.parametrize("fed", [True, False], ids=["X8 fed", "none fed"])
+@pytest.mark.parametrize("gap, step", [(3.0, "placement-adjust"),
+                                       (9.4, "re-route")])
+def test_room_is_judged_to_the_load_left_out(tmp_path, fed, gap, step):
+    """There is room to X8, beside the source. X9 is behind the wall."""
+    near = _part("X8", 15, 30, [_pad(1, 0, 0, 1, 1, "VBUS", False)])
+    copper = [_seg(8, 15, 8, 30), _seg(8, 30, 15, 30)] if fed else []
+    p = _width(_to_x9(_board(tmp_path, gap, constraints=_rail(source="J1"),
+                             copper=[*copper, near])))
+    assert [v["next_step"] for v in p["violations"]] == [step]
+    assert p["next"] == step
+    if step == "placement-adjust":
+        assert p["nets"]["VBUS"]["corridors"] == [
+            {"a": "J1", "b": "X9", "width_mm": 9.0, "net": "VBUS"}]
+        assert "if X9 draws less" in p["nets"]["VBUS"]["why"]
+
+
+def test_a_load_with_a_known_draw_is_said_once(tmp_path):
+    def width(name, amps):
+        return _width(_to_x9(_board(
+            tmp_path, 9.4, name=name, copper=[*_strap(9.1, y=20),
+                                              _small("U3")],
+            constraints=_rail(source="J1", loads={"U3": amps}))))
+    p = width("small", 0.5)
+    assert p["violations"] == [] and _later(p) == [("U3", "route_auto")]
+    p = width("wide", 5.0)
+    assert [v["kind"] for v in p["violations"]] == ["path_open"]
+    assert p["left_for_later"] == []
+
+
 def _two_ics(pcb):
     pcb.write_text(pcb.read_text().replace('"Q1"', '"U2"')
                    .replace('"J1"', '"U1"'))
@@ -415,7 +501,16 @@ def test_the_report_says_what_was_not_judged(tmp_path):
     p = _width(_two_ics(_board(tmp_path, 9.4, copper=_strap(8.0, y=20),
                                constraints=_rail())))
     assert p["violations"]          # check_current's: 8 mm for 9
-    assert any('"source": "J1"' in line for line in p["not_judged"])
+    (line,) = p["not_judged"]           # once, not once more as a note
+    assert '"source": "<its ref>"' in line
+
+
+def test_a_ground_entry_is_judged_and_so_not_listed_as_not_judged(tmp_path):
+    cons = _rail(source="J1")
+    cons["power"].append({"net": "GND", "current_a": AMPS})
+    p = _width(_to_x9(_board(tmp_path, 9.4, copper=_strap(9.1, y=20),
+                             constraints=cons)))
+    assert not any("ground" in x for x in p.get("not_judged") or [])
 
 
 def test_a_rail_with_no_known_source_is_not_a_pass(tmp_path, monkeypatch):

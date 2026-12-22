@@ -1515,7 +1515,7 @@ def _assumed_text(row: dict) -> str:
     src = row.get("assumed_source")
     return (f". {src} was taken as the rail's source because it links to "
             "another supplied net; if something else feeds this rail, name it "
-            "in the power entry: \"source\": \"U1\"") if src else ""
+            "in the power entry: \"source\": \"<its ref>\"") if src else ""
 
 
 def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
@@ -1543,13 +1543,15 @@ def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
         r = path_flow(bg, net, group["sources"], group["rest"],
                       group["dt_c"], via_a, plating, graphs)
         amps, full = r["amps"], group["rail_a"]
+        # a load whose draw is given has a path of its own, reported there
+        unknown = [x for x in group["rest"] if x not in group["loads"]]
         if amps is not None and amps <= 1e-9:
             out.append(checklib.violation(
                 SCRIPT, "error", None, None, net, group["sources"],
                 f"{net} {src}: no copper path from it to "
-                f"{' or '.join(group['rest'][:6])}" + _assumed_text(group),
+                f"{' or '.join(unknown[:6])}" + _assumed_text(group),
                 SCRIPT, kind="path_open", current_a=full, dt_c=group["dt_c"],
-                loads=group["rest"]))
+                loads=unknown))
         elif amps is not None and 1e-9 < amps < full - 1e-6:
             neck, pos = _neck_text(r)
             out.append(checklib.violation(
@@ -1564,7 +1566,7 @@ def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
                 neck_vias=r["neck_vias"]))
         else:
             # enough leaves the source, for the parts it reaches
-            cut = [x for x in group["rest"] if _open_between(
+            cut = [x for x in unknown if _open_between(
                 bg, group, x, via_a, plating, graphs)]
             if cut:
                 out.append(checklib.violation(
@@ -1572,9 +1574,11 @@ def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
                     f"{net} {src}: no copper path from it to "
                     f"{' or '.join(cut[:6])}"
                     + (f" and {len(cut) - 6} more" if len(cut) > 6 else "")
-                    + ", though it feeds the rail's other parts"
-                    + _assumed_text(group), SCRIPT, kind="path_open",
-                    current_a=full, dt_c=group["dt_c"], loads=cut))
+                    + ", though it feeds the rail's other parts. A part "
+                    "that draws little: give its draw in the power entry's "
+                    "\"loads\"" + _assumed_text(group), SCRIPT,
+                    kind="path_open", current_a=full, dt_c=group["dt_c"],
+                    loads=cut, others_fed=True))
     return out
 
 
@@ -1649,7 +1653,7 @@ def run(argv=None):
                 "current comes in"
                 + (f" ({row['ref']} was taken, a guess)"
                    if row.get("ref") else "")
-                + "; name the part in the power entry: \"source\": \"J1\"",
+                + "; name that part in the power entry: \"source\": \"<its ref>\"",
                 SCRIPT, kind="source_unknown", current_a=full))
     for group in groups:
         vios += judge_shared(bg, group, a.via_amps, a.plating_mm, graphs)

@@ -85,12 +85,34 @@ def net_verdicts(rows: list[dict], nets) -> dict:
                 if r["room"] == "none" else
                 f"{who}, and no way was found to fit it beside "
                 f"{', '.join(r['with']) or 'the other power paths'}")
+            if r.get("one_of_rail"):
+                why[-1] += (f" (the whole rail's width: if {r['to']} draws "
+                            "less, give its draw in the entry's \"loads\")")
         out[net] = {"next": PLACE, "why": "; ".join(why), "corridors": [
             {"a": r["from"], "b": r["to"], "width_mm": r["need_mm"],
              "net": net} for r in tight
             # a corridor runs between two parts; `why` names a rail's several
             if len(r.get("sources", "1")) == len(r.get("rest", "1")) == 1]}
     return out
+
+
+def _touches(bg, net: str):
+    """ref -> does any of its pads touch copper laid on the net?"""
+    laid = {ly: unary_union([bg.zone_fill(net, ly)]
+                            + [t.poly for t in bg.tracks_of(net, ly)]
+                            + [v.poly for v in bg.vias_of(net, ly)])
+            for ly in bg.copper_layers}
+
+    def joined(ref) -> bool:
+        return any(p.poly.intersects(laid[ly])
+                   for p in bg.pads_of(net=net, ref=ref)
+                   for ly in laid if p.on(ly))
+    return joined
+
+
+def _pad_mm(bg, net: str, ref: str) -> float:
+    """The widest track the part's pads on the net take, all together."""
+    return sum(min(p.size) for p in bg.pads_of(net=net, ref=ref))
 
 
 def awaits_stitching(bg, net: str, sources, loads) -> bool:
@@ -101,16 +123,30 @@ def awaits_stitching(bg, net: str, sources, loads) -> bool:
     part waits for its via."""
     if not any(z.filled for z in bg.zones_of(net=net)):
         return False
-    laid = {ly: unary_union([bg.zone_fill(net, ly)]
-                            + [t.poly for t in bg.tracks_of(net, ly)]
-                            + [v.poly for v in bg.vias_of(net, ly)])
-            for ly in bg.copper_layers}
-
-    def joined(ref) -> bool:
-        return any(p.poly.intersects(laid[ly])
-                   for p in bg.pads_of(net=net, ref=ref)
-                   for ly in laid if p.on(ly))
+    joined = _touches(bg, net)
     return not any(map(joined, sources)) or not any(map(joined, loads))
+
+
+def split_loads(bg, v: dict) -> tuple[list[str], list[dict]]:
+    """A rail that feeds some of its parts and not these: (the loads that are
+    a finding now, a `left_for_later` row for each of the others). How much
+    each takes is not known, but pads that hold no wide track, on a part
+    nothing has been drawn to yet, are route_auto's."""
+    net, src = v["net"], v["refs"]
+    joined, stay, later = _touches(bg, net), [], []
+    for ref in v["loads"]:
+        who = {"net": net, "from": ", ".join(src), "to": ref}
+        if awaits_stitching(bg, net, src, [ref]):
+            later.append({**who, "need_mm": None, "laid_by": "stitch_vias"})
+        elif not joined(ref) and \
+                _pad_mm(bg, net, ref) < power_corridor.MIN_NEED_MM:
+            later.append({**who, "need_mm": None, "laid_by": "route_auto",
+                          "why": "its draw is not given in the power entry's "
+                                 "\"loads\"; its pads take only a narrow "
+                                 "track"})
+        else:
+            stay.append(ref)
+    return stay, later
 
 
 def judge(pcb: Path, constraints: Path | None) -> dict:
@@ -131,22 +167,29 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
     cur_rep, _ = check_current.run(argv)
     cons = checklib.load_json(constraints, "constraints") \
         if constraints else {}
-    room = power_corridor.judge(bg, cons, stitch_vias.board_clearance(pcb),
-                                 whole_rails=True)
-
     # an open path of ordinary width is route_auto's, not the power route's
     outer = bg.copper_layers[0]
     cu = float(bg.stackup.copper_thickness[outer])
     need = {(p["net"], p["from"], p["to"]): float(
         check_current.required_width_mm(p["current_a"], p["dt_c"], cu))
         for p in path_rep.get("paths") or []}
-    kept, other, later = [], {}, []
+    kept, other, later, open_loads = [], {}, [], {}
     for v in path_rep["violations"] + cur_rep["violations"]:
         kind = v.get("kind")
         if kind not in WIDTH_KINDS:
             other[kind] = other.get(kind, 0) + 1
             continue
-        if kind == "path_open":
+        if v.get("others_fed"):
+            stay, rows = split_loads(bg, v)
+            later += rows
+            if not stay:
+                continue
+            if rows:
+                msg = (v["msg"] + ". Left for later: "
+                       + ", ".join(r["to"] for r in rows))
+                v = {**v, "loads": stay, "msg": msg,
+                     "items": [{**i, "msg": msg} for i in v["items"]]}
+        elif kind == "path_open":
             # judged for a whole rail, it names the source(s) in `refs` and
             # the parts they do not reach in `loads`
             ends = [*v["refs"], *v.get("loads", ())]
@@ -165,7 +208,13 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
                 later.append({**who, "need_mm": w and round(w, 3),
                               "laid_by": "stitch_vias"})
                 continue
+        if kind == "path_open" and v.get("loads"):
+            open_loads.setdefault(v["net"], []).extend(
+                x for x in v["loads"] if _pad_mm(bg, v["net"], x)
+                >= power_corridor.MIN_NEED_MM)
         kept.append(v)
+    room = power_corridor.judge(bg, cons, stitch_vias.board_clearance(pcb),
+                                whole_rails=True, open_loads=open_loads)
     nets = net_verdicts(room["paths"], {v.get("net") for v in kept})
     for v in kept:
         verdict = nets.get(v.get("net"), {"next": ROUTE})
@@ -174,8 +223,10 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
     bad = [v for v in kept if v["severity"] == "error"]
     steps = {v["next_step"] for v in bad}
     timed_out = cur_rep.get("timed_out_nets") or []
-    unfed = [v["msg"] for v in path_rep["violations"]
-             if v.get("kind") == "source_unknown"]
+    no_source = [v for v in path_rep["violations"]
+                 if v.get("kind") == "source_unknown"]
+    unfed = [v["msg"] for v in no_source]
+    said = {(v["net"], *(v["refs"] or [None])) for v in no_source}
     if not bad and (timed_out or cur_rep.get("constraints_mismatch") or unfed):
         # nothing failed, but only because nothing was looked at: no pass
         raise checklib.CheckError("; ".join(
@@ -191,7 +242,10 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
         not_judged=[*(cur_rep.get("not_judged") or []), *unfed,
                     *(" ".join(filter(None, (r["net"], r.get("ref"))))
                       + f": {r['why']}"
-                      for r in path_rep.get("not_judged") or [])] or None,
+                      for r in path_rep.get("not_judged") or []
+                      # said in `unfed`, or judged above by check_current
+                      if (r["net"], r.get("ref")) not in said
+                      and not r["why"].startswith("ground:"))] or None,
         timed_out_nets=timed_out)
 
 

@@ -388,11 +388,14 @@ def widest_cut(field: Field, net: str, free, src, dst):
 
 
 def paths(bg, constraints: dict, dt: float = 10.0,
-          whole_rails: bool = False) -> list[dict]:
+          whole_rails: bool = False,
+          open_loads: dict | None = None) -> list[dict]:
     """The planned power paths worth a corridor, widest first, one per (net,
     pair): each with need_mm (outer layer) and area_mm2. With `whole_rails`,
     also the rails whose loads' draws are not known: from the sources to those
-    loads taken together (`sources` and `rest`), at the rail's current."""
+    loads taken together (`sources` and `rest`), at the rail's current, and
+    to each of `open_loads` ({net: refs}) by itself: room to the nearest load
+    says nothing about one behind a narrow gap."""
     import check_current
     import check_power_path
     outer = bg.copper_layers[0]
@@ -427,18 +430,25 @@ def paths(bg, constraints: dict, dt: float = 10.0,
                 "rest": g["rest"], "current_a": g["rail_a"],
                 "dt_c": g["dt_c"], "origin": "constraints power budget",
                 "need_mm": round(float(need), 3), "area_mm2": need * cu}
+            for ref in (open_loads or {}).get(g["net"], ()):
+                if ref in g["rest"] and len(g["rest"]) > 1:
+                    best[(g["net"], "rail", ref)] = {
+                        **best[(g["net"], "rail")], "to": ref, "rest": [ref],
+                        "one_of_rail": True}
     return sorted(best.values(), key=lambda r: (-r["need_mm"], r["net"],
                                                 r["from"], r["to"]))
 
 
 def judge(bg, constraints: dict, clearance: float,
-          cell_mm: float | None = None, whole_rails: bool = False) -> dict:
+          cell_mm: float | None = None, whole_rails: bool = False,
+          open_loads: dict | None = None) -> dict:
     """Every power path's room: {cell_mm, clearance_mm, paths: [row]}. A row's
     `room` is "ok", "shared" (fits alone, not with the others), "none" (the
     placement cannot carry it) or "unproven" (the narrowest cut is wide enough
     but no drawn corridor was found, e.g. a pin field crossed by many thin
     strands) or "unplaced" (an end is not on the board yet), with room_mm, at, layer, and lanes."""
-    rows = paths(bg, constraints, whole_rails=whole_rails)
+    rows = paths(bg, constraints, whole_rails=whole_rails,
+                 open_loads=open_loads)
     if not rows:
         return {"cell_mm": None, "clearance_mm": clearance, "paths": []}
     field = Field(bg, constraints, clearance, cell_mm,
@@ -468,7 +478,9 @@ def judge(bg, constraints: dict, clearance: float,
                 if widths else 0.0
             r["room"] = "none" if area + slack < r["area_mm2"] \
                 else "unproven"
-    _share(field, [r for r in rows if r["room"] == "ok"])
+    # the rail's own row stands for it: its parts share one current
+    _share(field, [r for r in rows if r["room"] == "ok"
+                   and not r.get("one_of_rail")])
     for r in rows:
         r.pop("_src")
         r.pop("_dst")
