@@ -60,7 +60,9 @@ emits route_edit ops:
      jogs (fact `jogs_merged`). --dejog merges every needless jog on the
      board the same way, snapped leg or not (a grid router's 0.1 mm
      staircases: 1392 on hifi-receiver-2 core, a third of them legal to
-     merge), on every net the snap would touch. Left alone: a piece with no legal route,
+     merge), on every net the snap would touch - and joins the pieces of every
+     straight trace (fact `splits_joined`), on kept nets too, since no copper
+     moves. Left alone: a piece with no legal route,
      every diff-pair member (check_diffpair.discover_pairs by name, unless
      --constraints declares diff_pairs - then that list, even [], is the
      whole set, so speaker A+/A- nets get snapped), every net
@@ -995,8 +997,9 @@ def _chain(a, pts, b) -> list:
 
 def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
                skip_nets=frozenset(), cap: int = 5, dejog: bool = False
-               ) -> tuple[list[dict], list[dict], list[dict], int]:
-    """Plans for off-angle segments -> (ops, snaps, left, jogs_merged).
+               ) -> tuple[list[dict], list[dict], list[dict], int, int]:
+    """Plans for off-angle segments -> (ops, snaps, left, jogs_merged,
+    splits_joined).
 
     Each off-angle segment (cut at its tee joints, if any) gets the legal
     route that makes the fewest needless jogs, then has the most spare
@@ -1006,7 +1009,8 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
     snapped leg in it is merged: its three segments become one dogleg (or
     one straight) between the outer ends when that is legal and leaves the
     net with fewer jogs; with `dejog`, every needless jog on a net not in
-    `skip_nets` is, snapped leg or not. The ops are the difference between the board and
+    `skip_nets` is, snapped leg or not, and the pieces of a straight trace
+    are joined on every net (_join_splits). The ops are the difference between the board and
     the final copper: removes for replaced segments, add_track for legs."""
     from shapely.strtree import STRtree  # noqa: PLC0415
     trees = {}
@@ -1127,15 +1131,24 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
             break
     every = (sorted((k for k in live if k[0] not in skip_nets), key=str)
              if dejog else None)
+
+    def join() -> int:
+        return sum(_join_splits(live, key, legs, board, gone,
+                                anchors.get(key, []), vias, pads, arcs, put)
+                   for key in sorted(live, key=str)) if dejog else 0
+
+    joined = join()       # first, so a slide sees whole runs
     merged = _merge_jogs(live, legs, board, gone, anchors, env, trees,
                          added, vias, pads, arcs, put, keys=every)
+    joined += join()
     ops = [{"op": "remove", "uuid": u} for u in sorted(gone & board)]
     for (net, layer), cur in sorted(live.items(), key=lambda kv: kv[0]):
         for lid in sorted(k for k in cur if k in legs):
             a, b, w, _k = cur[lid]
             ops.append({"op": "add_track", "start": _r6(a), "end": _r6(b),
                         "width": round(w, 4), "layer": layer, "net": net})
-    return ops, snaps, sorted(left.values(), key=lambda x: x["uuid"]), merged
+    return (ops, snaps, sorted(left.values(), key=lambda x: x["uuid"]),
+            merged, joined)
 
 
 def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
@@ -1201,6 +1214,54 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
             if not done:
                 break
     return merged
+
+
+def _join_splits(live, key, legs, board, gone, anch, vias, pads, arcs, put
+                 ) -> int:
+    """Turn two pieces of one straight trace into one track, wherever the
+    joint between them is bare, they are as wide as each other and the joint
+    lies on the line between their far ends. The copper stays where it is, so
+    this needs no clearance check and holds for a diff pair or a matched net
+    too. Returns how many joints went."""
+    net, layer = key
+    joined = 0
+    kept: set = set()         # joints that have to stay
+    while True:
+        cur = live[key]
+        ends: dict = {}
+        for k, t in cur.items():
+            for e in {crs._key(t[0]), crs._key(t[1])}:
+                ends.setdefault(e, []).append(k)
+        for pos, _why, _uuid in crs.find_splits(list(cur.values()), anch)[0]:
+            if pos in kept:
+                continue
+            ids = tuple(ends[pos])
+            old = [_far_end(cur, ids[0], pos), _joint(cur, ids[0], pos),
+                   _far_end(cur, ids[1], pos)]
+            new = [old[0], old[2]]
+            if (not all(k in legs or k in board for k in ids)
+                    or LineString(new).distance(Point(old[1])) > 1e-3
+                    or not _joins_kept(cur, ids, old, new, net, layer, vias,
+                                       pads, arcs)):
+                kept.add(pos)
+                continue
+            w = cur[ids[0]][2]
+            for k in ids:
+                del cur[k]
+                if k in board:
+                    gone.add(k)
+            base = next((str(k).split(":")[0] for k in ids if k in legs),
+                        str(ids[0]))
+            put(key, base, new, w)
+            joined += 1
+            break
+        else:
+            return joined
+
+
+def _joint(cur, sid, joint) -> tuple:
+    a, b = cur[sid][:2]
+    return a if crs._key(a) == joint else b
 
 
 def _far_end(cur, sid, joint) -> tuple:
@@ -1591,14 +1652,14 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     snap_ops: list[dict] = []
     snaps: list[dict] = []
     left: list[dict] = []
-    merged = 0
+    merged = joined = 0
     env = None
     if snap:
         import check_diffpair  # noqa: PLC0415 - lazy
         found = check_diffpair.discover_pairs(bg.nets) if discover else []
         skip = {n for pair in found for n in pair} | set(keep_nets)
         env = snap_env(bg)
-        snap_ops, snaps, left, merged = find_snaps(
+        snap_ops, snaps, left, merged, joined = find_snaps(
             alive_s, alive_v, pads, arcs, env, frozenset(skip),
             dejog=dejog)
     corner_ops: list[dict] = []
@@ -1641,6 +1702,7 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
         "loops_broken": len(loop_uuids), "loop_bridge_vetoed": len(loop_vetoed),
         "off_angle_snapped": len(snaps), "snaps": snaps,
         "off_angle_left": left, "jogs_merged": merged,
+        "splits_joined": joined,
         "orphaned_after_loops": len(orphan_s) + len(orphan_v),
         "corners_smoothed": len(corners),
         "corners": corners,
@@ -1760,6 +1822,7 @@ def run(argv: list[str] | None = None):
         "dangling_removed", "dangling_segments", "dangling_vias",
         "loops_broken", "loop_bridge_vetoed", "orphaned_after_loops",
         "off_angle_snapped", "snaps", "off_angle_left", "jogs_merged",
+        "splits_joined",
         "corners_smoothed", "corners")}
 
     if args.dry_run:

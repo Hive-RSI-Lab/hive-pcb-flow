@@ -38,7 +38,7 @@ def _blob(x, y, net="F", r=0.1):
 
 def _snap(segs, env, vias=(), pads=(), arcs=(), skip=frozenset()):
     return rcl.find_snaps(list(segs), list(vias), list(pads), list(arcs), env,
-                          skip)
+                          skip)[:4]
 
 
 def _tracks(ops):
@@ -575,7 +575,7 @@ def test_dejog_merges_a_router_jog_with_no_snap():
             S("s3", (5.1, 0.1), (12, 0.1))]
     pads = [PD((0, 0), half=0.3), PD((12, 0.1), half=0.3)]
     assert _snap(segs, _env(), pads=pads)[3] == 0
-    ops, snaps, left, merged = rcl.find_snaps(segs, [], pads, [], _env(),
+    ops, snaps, left, merged, _j = rcl.find_snaps(segs, [], pads, [], _env(),
                                               dejog=True)
     assert merged == 1 and not snaps and not left
     assert {o["uuid"] for o in ops if o["op"] == "remove"} == {"s1", "s2",
@@ -604,7 +604,7 @@ def test_dejog_never_trades_a_jog_for_a_slant():
     segs = [S("s1", (0, 0), (5, 0)), S("s2", (5, 0), (5.1, 0.1)),
             S("s3", (5.1, 0.1), (12, 0.1))]
     pads = [PD((0, 0), half=0.3), PD((12, 0.1), half=0.3)]
-    ops, _s, _l, merged = _dejog(segs, pads)
+    ops, _s, _l, merged, _j = _dejog(segs, pads)
     assert merged == 1
     for o in _tracks(ops):
         dx, dy = (abs(p - q) for p, q in zip(o["start"], o["end"]))
@@ -627,7 +627,7 @@ def test_dejog_slides_a_run_onto_the_line_it_resumes():
     """Two pieces where there were four, both on their old heading, from
     either end of the chain."""
     segs, pads = _staircase()
-    ops, _snaps, _left, merged = _dejog(segs, pads)
+    ops, _snaps, _left, merged, _j = _dejog(segs, pads)
     assert merged == 1 and len(_tracks(ops)) == 2
     assert {tuple(e) for o in _tracks(ops) for e in (o["start"], o["end"])} \
         == {(0.0, -5.0), (0.0, 0.1), (12.0, 0.1)}
@@ -680,7 +680,7 @@ def test_dejog_slide_stops_at_foreign_copper_and_pads():
     near = _env(_blob(2.5, 0.1 + 0.125 + 0.15 + 0.1, r=0.1),
                 _blob(8, -0.35, r=0.1))
     assert _dejog(segs, pads, near)[3] == 0
-    ops, _s, _l, _m = _dejog(segs, [*pads, PD((0, 0), half=0.05)])
+    ops, _s, _l, _m, _j = _dejog(segs, [*pads, PD((0, 0), half=0.05)])
     kept = {tuple(e) for o in _tracks(ops) for e in (o["start"], o["end"])}
     gone = {o["uuid"] for o in ops if o["op"] == "remove"}
     assert "s0" not in gone and (not gone or (0.0, 0.0) in kept)
@@ -691,3 +691,47 @@ def test_meet_refuses_to_turn_back():
     assert rcl._meet((0, 0), (5, 0), (6, 1), (12, 1)) is None   # parallel
     # the lines meet behind the start of the first run
     assert rcl._meet((0, 2), (0, 5), (5, 1), (12, 1)) is None
+
+
+# ============================================================ split traces
+
+def _pieces(net="N"):
+    segs = [S("a", (0, 0), (2, 0), net=net), S("b", (2, 0), (2.4, 0), net=net),
+            S("c", (9, 0), (2.4, 0), net=net)]
+    return segs, [PD((0, 0), net=net, half=0.3), PD((9, 0), net=net, half=0.3)]
+
+
+def _joined(segs, pads=(), vias=(), arcs=(), skip=frozenset()):
+    ops, _s, _l, _m, n = rcl.find_snaps(list(segs), list(vias), list(pads),
+                                        list(arcs), _env(), skip, dejog=True)
+    return n, _tracks(ops)
+
+
+def test_pieces_of_a_straight_trace_become_one_track():
+    segs, pads = _pieces()
+    n, new = _joined(segs, pads)
+    assert n == 2 and len(new) == 1
+    assert sorted([new[0]["start"], new[0]["end"]]) == [[0, 0], [9, 0]]
+    # no copper moves, so a kept net (a pair, a matched net) is joined too
+    assert _joined(segs, pads, skip=frozenset({"N"}))[0] == 2
+    # and nothing is without --dejog
+    assert rcl.find_snaps(segs, [], pads, [], _env())[4] == 0
+
+
+def test_a_joint_in_use_or_a_width_change_is_not_joined():
+    segs, pads = _pieces()
+    tee = S("t", (2, 0), (2, 3))
+    assert _joined([*segs, tee], pads)[0] == 1
+    assert _joined(segs, [*pads, PD((2, 0), half=0.3)])[0] == 1
+    assert _joined(segs, pads, vias=[V("v", (2, 0))])[0] == 1
+    arc = ("N", "F.Cu", LineString([(2, 0), (2.7, 0.3), (3, 1)]), 0.25)
+    assert _joined(segs, pads, arcs=[arc])[0] == 1
+    wide = [segs[0], S("b", (2, 0), (2.4, 0), width=0.3), segs[2]]
+    assert _joined(wide, pads)[0] == 0
+
+
+def test_a_slight_bend_is_not_straightened():
+    """0.6 degrees apart: one heading to the check, but joining them would
+    move the copper 0.02 mm sideways."""
+    segs = [S("a", (0, 0), (4, 0)), S("b", (4, 0), (8, 0.04))]
+    assert _joined(segs)[0] == 0
