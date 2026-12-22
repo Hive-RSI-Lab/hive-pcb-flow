@@ -2869,7 +2869,13 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     assert code == 0 and "VIND" in rep["loops_wired"], rep
     assert rep["paper"] == "A4", rep
     view = tmp_path / "view" / path.name
-    assert not sl.diff_netlists(sl.netlist(path), sl.netlist(view))
+    # Q1's two halves are drawn as two units, base left and collector up, so
+    # the HV_OK stage and the one it drives read left to right (fix U)
+    assert rep["duals_split"] == ["Q1"] and rep["backward_signals"] == [3, 0], rep
+    assert not sl._backward_signals(view)
+    was, new = sl.netlist(path), sl.netlist(view)
+    assert sl._same_but_split(was, new, ["Q1"]) and len(new["#comp Q1"]) == 3
+    assert sl.diff_netlists(was, new) == [f"#comp Q1: {was['#comp Q1']} -> {new['#comp Q1']}"]
     now = lint.measure(view, sl._cli())
     assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
     # no power name within a line of text of another net's wire: Q1's GND sat
@@ -2914,6 +2920,105 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     monkeypatch.setattr(lint, "measure", worse)
     assert turn(again, again, before, fed) == [] and len(n) > 1
     assert again.read_text(encoding="utf-8") == was
+
+
+def _pd_sheet(tmp_path: Path) -> Path:
+    shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "pd")
+    return tmp_path / "pd" / "pd-trigger.kicad_sch"
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_dual_transistor_is_split_into_units_that_read_left_to_right(tmp_path):
+    """Q1 (BC847BS) has its two halves in one body, one facing each way, so one
+    of them always reads right to left. As two units the nets are the same, and
+    the stage and the one it drives stand in signal order on one row."""
+    path = _pd_sheet(tmp_path)
+    before, errors = sl.netlist(path), sl.erc_errors(path)
+    assert sl._backward_signals(path) == ["Q1.2 faces right"]
+    assert sl._split_duals(path) == ["Q1"]
+    after = sl.netlist(path)
+    assert before != after and sl._same_but_split(before, after, ["Q1"])
+    assert sl.erc_errors(path) <= errors
+    assert sl._split_duals(path) == []           # nothing left to split
+    units = [s for s in sl.Sheet(path).syms if s.ref == "Q1"]
+    assert sorted(sorted(p.num for p in s.pins) for s in units) == [["1", "2", "6"], ["3", "4", "5"]]
+    assert all(sl.q_pins(s) for s in units)
+    text, _rep, _ = sl.redraw(sl.Sheet(path), crossless=True)
+    path.write_text(text, encoding="utf-8")
+    assert sl.netlist(path) == after
+    assert sl._backward_signals(path) == []
+    sheet = sl.Sheet(path)
+    by = {s.ref: s for s in sheet.syms if s.ref != "Q1"}
+    first, second = sorted((s for s in sheet.syms if s.ref == "Q1"), key=lambda s: s.at[0])
+    assert {p.num for p in first.pins} == {"1", "2", "6"}
+    assert by["R6"].at[0] < first.at[0] < by["R9"].at[0] < second.at[0]
+    # each collector's load stands over it, the way current falls
+    for load, q in ((by["R8"], first), (by["D5"], second)):
+        c = q.pin_page(sl.q_pins(q)["drn"][0])
+        assert load.at[1] < c[1] and abs(load.at[0] - c[0]) < 1.27, load.ref
+
+
+def test_only_the_one_stamp_of_a_split_part_may_differ():
+    was = {"A": [("Q1", "1"), ("R1", "2")], "#comp Q1": ["u1", "/s"], "#comp R1": ["u2", "/s"]}
+    now = {**was, "#comp Q1": ["u0", "u1", "/s"]}
+    assert sl._same_but_split(was, was, []) and sl._same_but_split(was, now, ["Q1"])
+    assert not sl._same_but_split(was, now, ["Q2"])
+    assert not sl._same_but_split(was, {**now, "#comp Q1": ["u0", "u3", "/s"]}, ["Q1"])
+    assert not sl._same_but_split(was, {**now, "#comp Q1": ["u0", "u1", "/t"]}, ["Q1"])
+    assert not sl._same_but_split(was, {**now, "A": [("Q1", "1")]}, ["Q1"])
+    assert not sl._same_but_split(was, {k: v for k, v in now.items() if k != "#comp R1"}, ["Q1"])
+
+
+def test_a_dual_symbol_of_another_shape_is_left_in_one_body(tmp_path):
+    path = _pd_sheet(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    # an unknown pin role: nothing says which transistor it belongs to
+    odd = re.sub(r'\(name "B"', '(name "X"', text)
+    assert odd != text
+    path.write_text(odd, encoding="utf-8")
+    assert sl._split_duals(path) == [] and path.read_text(encoding="utf-8") == odd
+
+
+@pytest.mark.parametrize("fault", ["lint", "erc", "nets", "error"])
+def test_a_split_that_makes_anything_worse_is_put_back(tmp_path, monkeypatch, fault):
+    """The drawing in hand stays when the split one counts worse on any
+    schem_lint count or on ERC, changes a net, or cannot be drawn."""
+    import schem_lint as lint
+    path = _pd_sheet(tmp_path)
+    original = path.read_text(encoding="utf-8")
+    drawn = original + "\n"
+    path.write_text(drawn, encoding="utf-8")
+    nets = {"A": [("Q1", "2")], "#comp Q1": ["u1", "/s"]}
+    new_nets = {**nets, "#comp Q1": ["u0", "u1", "/s"]}
+    if fault == "nets":
+        new_nets["A"] = []
+    split_text = []
+
+    def redrawn(p, *_a):
+        if fault == "error":
+            raise sl.LayoutError("no room")
+        split_text.append(p.read_text(encoding="utf-8"))
+        return {"status": "redrawn"}, 9100
+
+    def measure(p, _c):
+        return {"wire_cross": int(fault == "lint" and p.read_text(encoding="utf-8") != drawn)}
+
+    monkeypatch.setattr(sl, "_redraw_sheet", redrawn)
+    monkeypatch.setattr(sl, "netlist", lambda _t: new_nets)
+    monkeypatch.setattr(sl, "erc_errors", lambda _t: int(fault == "erc"))
+    monkeypatch.setattr(sl, "_cli", lambda: "kicad-cli")
+    monkeypatch.setattr(sl, "_backward_signals", lambda p: [] if split_text else ["Q1.2 faces right"])
+    monkeypatch.setattr(lint, "measure", measure)
+    rep = {}
+    got, _base = sl._split_if_forward(path, path, nets, original, rep, 9000, 0)
+    assert got is None and path.read_text(encoding="utf-8") == drawn
+    assert ("duals_unsplit" in rep) == (fault == "error")
+    # with no fault the split drawing is the one kept
+    fault, split_text[:] = "", []
+    new_nets["A"] = nets["A"]
+    got, _base = sl._split_if_forward(path, path, nets, original, rep, 9000, 0)
+    assert got[0]["duals_split"] == ["Q1"] and got[0]["backward_signals"] == [1, 0]
+    assert path.read_text(encoding="utf-8") == split_text[0] != drawn
 
 
 def _flow_groups():
