@@ -612,6 +612,51 @@ def test_an_unknown_source_is_no_fault_where_any_route_would_do(tmp_path):
     assert _entry(tmp_path, odd, copper=wide + via, amps=small * 1.01)[0] == 1
 
 
+@pytest.mark.parametrize("load", ["J2", "PS1"])
+@pytest.mark.parametrize("ref", ["D1", "FB1"])
+def test_a_listed_load_is_not_the_source(tmp_path, ref, load):
+    """3 A in through a diode and a thin track, a header and U1 as its loads:
+    the header was taken as the source, so the thin track was not judged."""
+    feed = [_fp(ref, "X", 4, 5, ("1", 0, "3V3"), ("2", -3, "RAW")),
+            _fp("J1", "PWR", 4, 20, ("1", 0, "RAW"))]
+    out = _fp(load, "OUT", 40, 5, ("1", 0, "3V3"))
+    rc, got, rep = _entry(tmp_path, *feed, out,
+                          loads={"U1": 2.0, load: 1.0})
+    assert rc == 1 and ("path_capacity", sorted([ref, "U1"])) in got
+    assert ("path_capacity", sorted([ref, load])) in got
+    assert "not_judged" not in rep
+
+
+def test_a_rail_of_loads_only_has_no_source(tmp_path):
+    odd = _fp("X9", "LUG", 4, 5, ("1", 0, "3V3"))
+    rc, got, rep = _entry(tmp_path, odd, loads={"U1": 3.0})
+    assert rc == 1 and [k for k, _ in got] == ["source_unknown"]
+    assert "in the entry's loads" in rep["not_judged"][0]["why"]
+
+
+def test_a_rail_with_only_its_source_found_is_said(tmp_path):
+    """The named source and nothing it feeds: a pass that judged no path."""
+    cap = _fp("C9", "10u", 4, 5, ("1", 0, "3V3"))
+    rc, got, rep = _entry(tmp_path, cap, source="U1")
+    assert rc == 0 and got == [] and rep["paths"] == []
+    assert "only the source was found" in rep["not_judged"][0]["why"]
+
+
+def test_a_part_of_no_known_kind_still_loads_the_named_source(tmp_path):
+    odd = _fp("X9", "LUG", 4, 5, ("1", 0, "3V3"))
+    rc, got, rep = _entry(tmp_path, odd, source="U1")
+    assert rc == 1 and got == [("path_shared", ["U1"])]
+    assert "not_judged" not in rep
+
+
+@pytest.mark.parametrize("loads", [5, "U1", ["U1"]])
+def test_loads_that_are_no_object_are_refused(tmp_path, loads):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    with pytest.raises(check_power_path.checklib.CheckError, match="loads"):
+        check_power_path.planned_paths(bg, {"power": [
+            {"net": "3V3", "current_a": 3, "loads": loads}]}, [], 20.0)
+
+
 def test_a_current_below_zero_is_refused(tmp_path):
     """-3 A on a negative rail read as a placeholder: nothing was judged."""
     bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
@@ -637,6 +682,24 @@ def test_tracks_over_one_another_are_one_piece_of_copper(tmp_path, tracks,
                _fp("U1", "IC", 50, 5, ("1", 0, "3V3")),
                *[_track("3V3", a, b, w).replace(" 5)", f" {y})")
                  for a, b, y, w in tracks])
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(width), rel=1e-3)
+
+
+@pytest.mark.parametrize("step", [2, 0.4, 0.25, 0.1])
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("width", [0.3, 0.5])
+def test_a_track_in_short_steps_is_no_wider(tmp_path, step, times, width):
+    """0.3 mm in 0.1 mm steps read as 7.5 A of copper: each piece overlaps the
+    next few, and every overlap counted as another way through."""
+    n = round(20 / step)
+    steps = [_track("3V3", round(15 + i * step, 4),
+                    round(15 + (i + 1) * step, 4), width) for i in range(n)]
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 50, 5, ("1", 0, "3V3")),
+               _track("3V3", 4, 15, 4), _track("3V3", 35, 50, 4),
+               *steps * times)
     got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
     assert got["amps"] == pytest.approx(_amps(width), rel=1e-3)
 

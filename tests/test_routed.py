@@ -171,6 +171,19 @@ def test_a_damaged_list_of_skipped_checks_is_not_an_empty_one(ws, value):
     assert "did not record whether any check was skipped" in st["line"]
 
 
+@pytest.mark.parametrize("key,value", [
+    ("not_run", [None]), ("not_run", [{"a": 1}]), ("partly_judged", ["x"]),
+    ("partly_judged", 3), ("nothing_to_judge", 3)])
+def test_a_damaged_record_is_run_again(ws, key, value):
+    record(ws, "verify", coverage=COV)
+    data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    data["gates"]["verify"]["last"][key] = value
+    (ws / "state.json").write_text(json.dumps(data), encoding="utf-8")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False
+    assert "damaged" in st["line"] and "run it again" in st["line"]
+
+
 def test_an_edit_mark_is_not_routed(ws):
     data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
     data["gates"]["verify"]["stale"] = [{"edit": "x"}]

@@ -95,8 +95,9 @@ else the regulator, eFuse or load switch whose output pin is on it (or the
 inductor or shunt after one), else the likeliest part by its kind: an inductor,
 a transistor, a fuse, then a connector, battery or supply module, a low-ohm
 resistor. With none of those it is the diode or bead that brings another
-supplied net's current here. An IC with no known output is a guess: "not_judged"
-says so, and source_unknown asks for the name.
+supplied net's current here. A part in the entry's "loads" is not taken as the
+source unless nothing else can be. An IC with no known output is a guess:
+"not_judged" says so, and source_unknown asks for the name.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json]
      [--path VBUS:J1:Q1:5] [--via-amps 1.0] [--plating-mm 0.020]
@@ -107,6 +108,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import heapq
 import math
 import re
 import sys
@@ -284,6 +286,22 @@ def overlap_width(ra: float, rb: float, d: float) -> float:
     return 2 * math.sqrt(max(ra * ra - x * x, 0.0))
 
 
+def _chained(near: dict, a, b, wide: float, limit: float) -> bool:
+    """Is `b` within `limit` mm of `a` along copper at least `wide` wide?
+    `near` holds {node: [(node, length, width)]}."""
+    best, todo = {a: 0.0}, [(0.0, 0, a)]
+    while todo:
+        far, _k, n = heapq.heappop(todo)
+        if n == b:
+            return True
+        for m, length, width in near.get(n, ()) if far <= best[n] else ():
+            to = far + length
+            if width >= wide and to <= limit and to < best.get(m, INF):
+                best[m] = to
+                heapq.heappush(todo, (to, len(best), m))
+    return False
+
+
 def _snap(xy):
     return (round(xy[0], SNAP), round(xy[1], SNAP))
 
@@ -292,7 +310,8 @@ def _over(t, u):
     """Where track `u` lies along `t` with their copper overlapping: (start,
     end) as distances along t, or None. Straight tracks within about 3 degrees
     of each other, or the same curve drawn twice. A stretch shorter than the
-    narrower track is a joint between two ends, not a double track."""
+    narrower track is a joint between two ends, not a double track, unless it
+    is the whole of the shorter piece."""
     a, b = list(t.shape.coords), list(u.shape.coords)
     if len(a) != 2 or len(b) != 2:
         return (0.0, t.length) if a in (b, b[::-1]) else None
@@ -305,7 +324,8 @@ def _over(t, u):
         return None
     s0, s1 = ((x - ax) * ux + (y - ay) * uy for x, y in b)
     lo, hi = max(0.0, min(s0, s1)), min(t.length, max(s0, s1))
-    if hi - lo < max(min(t.width, u.width), TOL):
+    if hi - lo < min(max(min(t.width, u.width), TOL),
+                     JOINED * min(t.length, u.length)):
         return None
     o0, o1 = ((y - ay) * ux - (x - ax) * uy for x, y in b)
     mid = o0 + ((lo + hi) / 2 - s0) / (s1 - s0) * (o1 - o0)
@@ -399,6 +419,12 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
     pad_mid = [p.poly.centroid for p in pads]
     pad_feet = []  # (track node, pad): a track passing through a pad
     over, stops = doubled(tracks), []
+    near = {}  # the tracks as {node: [(node, length, width)]}, for _chained
+
+    def link(a, b, length, width):
+        near.setdefault(a, []).append((b, length, width))
+        near.setdefault(b, []).append((a, length, width))
+
     for i, t in enumerate(tracks):
         cuts = {0.0, t.length}
         for node, xy, layer, _hw in ends:
@@ -450,6 +476,8 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                  for d in pts]
         stops.append((pts, nodes))
         for k in range(len(pts) - 1):
+            link(nodes[k], nodes[k + 1], pts[k + 1] - pts[k], t.width)
+        for k in range(len(pts) - 1):
             if len(heap) > 1:
                 at = t.shape.interpolate((pts[k] + pts[k + 1]) / 2).coords[0]
                 cap = _added_amps(tracks, heap, i, at, amps)
@@ -471,14 +499,19 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
             for d in span if j > i else ():
                 x = Point(tracks[i].shape.interpolate(d).coords[0])
                 e = tracks[j].shape.project(x)
-                g.edge(*(nodes[min(range(len(pts)),
-                                   key=lambda k: abs(pts[k] - at))]
-                         for (pts, nodes), at in ((stops[i], d),
-                                                  (stops[j], e))), INF)
+                two = [nodes[min(range(len(pts)),
+                                 key=lambda k: abs(pts[k] - at))]
+                       for (pts, nodes), at in ((stops[i], d),
+                                                (stops[j], e))]
+                g.edge(*two, INF)
+                link(*two, 0.0, min(tracks[i].width, tracks[j].width))
     # end-to-end overlap on a layer: two round ends that only graze pass what
     # the width of the overlap carries. A foot is on its track's body, so an
-    # end whose centre is in that copper is joined there in full.
-    laps, n_ends = [], 2 * len(tracks)
+    # end whose centre is in that copper is joined there in full. Pieces
+    # shorter than they are wide overlap the next but one as well: that is the
+    # chain's own copper again, not a second way past the piece between, so a
+    # pair counts only where no chain as wide already joins it close by.
+    laps, n_ends, pairs = [], 2 * len(tracks), []
     for k, (na, pa, la, ha) in enumerate(ends):
         for m, (nb, pb, lb, hb) in enumerate(ends[k + 1:], k + 1):
             if la != lb or na == nb:
@@ -486,18 +519,27 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
             d = math.dist(pa, pb)
             if d > ha + hb + TOL:
                 continue
-            wide = overlap_width(ha, hb, d)
-            if wide >= JOINED * 2 * min(ha, hb) or (
+            wide, full = overlap_width(ha, hb, d), 2 * min(ha, hb)
+            if wide >= JOINED * full or (
                     m >= n_ends and d <= max(ha, hb) + TOL):
-                g.edge(na, nb, INF)
-                continue
-            g.edge(na, nb, amps_for_width(
-                wide, cu.get(la, check_current.OZ1_MM), dt_c),
-                ("lap", len(laps)))
-            laps.append({"layer": la, "width_mm": checklib.rnd(wide, 3),
-                         "at": [checklib.rnd((a + b) / 2, 3)
-                                for a, b in zip(pa, pb)],
-                         "overlaps_track": True})
+                wide = full
+            pairs.append((d, -wide, k, m))
+    for d, wide, k, m in sorted(pairs):
+        (na, pa, la, ha), (nb, pb, _l, hb) = ends[k], ends[m]
+        wide, full = -wide, 2 * min(ha, hb)
+        if _chained(near, na, nb, JOINED * wide, 2 * (ha + hb + TOL)):
+            continue
+        link(na, nb, d, wide)
+        if wide >= full:
+            g.edge(na, nb, INF)
+            continue
+        g.edge(na, nb, amps_for_width(
+            wide, cu.get(la, check_current.OZ1_MM), dt_c),
+            ("lap", len(laps)))
+        laps.append({"layer": la, "width_mm": checklib.rnd(wide, 3),
+                     "at": [checklib.rnd((a + b) / 2, 3)
+                            for a, b in zip(pa, pb)],
+                     "overlaps_track": True})
     fill_tree = STRtree([f for _l, f in fills]) if fills else None
 
     def lap(pt, hw, layer):
@@ -1124,6 +1166,10 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             if is_sense_tap(bg, ref, net):
                 left.append({"net": net, "ref": ref, "why": "sense tap"})
         refs = rail_parts(bg, net)
+        if not isinstance(e.get("loads") or {}, dict):
+            raise checklib.CheckError(
+                f"power entry {net!r}: loads must be {{\"U1\": amps}}, not "
+                f"{e['loads']!r}")
         loads = {k: a for k, v in (e.get("loads") or {}).items()
                  if (a := _load(v)) is not None}
         full = float(e["current_a"])
@@ -1139,13 +1185,17 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
         # a listed load is judged whatever kind of part it is
         listed = sorted(ref for ref in set(loads) & here if ref not in refs)
         dt_c = float(e.get("dt_c", dt))
-        feed = _named_sources(bg, net, e) or feeders(bg, net, derived)
+        # a part in the entry's loads draws from the rail: it is taken as the
+        # source only where nothing else can be
+        fed = feeders(bg, net, derived)
+        feed = _named_sources(bg, net, e) or fed - set(loads)
+        guess = next((r for r in refs if r not in loads), None)
         if not feed:
-            brought = series_sources(bg, net)
-            if not refs or _kind(refs[0]) in IC_KINDS:
-                feed = brought
+            brought = series_sources(bg, net) - set(loads)
+            if guess is None or _kind(guess) in IC_KINDS:
+                feed = brought or fed
             elif brought:
-                left.append({"net": net, "ref": refs[0], "why": "taken as the "
+                left.append({"net": net, "ref": guess, "why": "taken as the "
                              "rail's source, though " + ", ".join(sorted(
                                  brought)) + " can feed it too: judged from "
                              "the first only"})
@@ -1154,7 +1204,10 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
                          "rail's source", "no_source": [full, dt_c]})
             continue
         # a guess is source_unknown's: "all the copper leaving U1" would name it
-        known_feed = bool(feed) or _kind(refs[0]) not in IC_KINDS
+        known_feed = bool(feed) or (
+            guess is not None and _kind(guess) not in IC_KINDS)
+        if not feed and guess:
+            refs = [guess] + [r for r in refs if r != guess]
         if feed:
             # power_parts ranks by kind of part, so a load can stand first
             refs = [r for r in refs if r in feed] + sorted(
@@ -1162,10 +1215,12 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             listed = [r for r in listed if r not in feed]
         elif not known_feed:
             left.append({"net": net, "ref": refs[0], "why": "taken as the "
-                         "rail's source: no part here is known to feed it",
+                         "rail's source: no part here is known to feed it"
+                         + ("" if guess else ", and every power part here is "
+                            "in the entry's loads"),
                          "no_source": [full, dt_c]})
         sources = feed or {refs[0]}
-        together = {}
+        together, n_out = {}, len(out)
         for dst in refs[1:] + listed:
             own = drawn(bg, net, dst, known, volts, loads)
             if own is None and dst not in wide:
@@ -1197,6 +1252,11 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             groups.append({"net": net, "sources": sorted(sources),
                            "loads": together, "rest": rest, "rail_a": full,
                            "dt_c": float(e.get("dt_c", dt))})
+        elif len(out) == n_out and len(here) > 1:
+            left.append({"net": net, "why": "only the source was found here "
+                         f"({', '.join(sorted(sources))}), so no path was "
+                         "judged: list what the rail feeds in the entry's "
+                         "\"loads\""})
     for d in derived:
         if d["net"] in named:
             continue

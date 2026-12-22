@@ -1058,7 +1058,7 @@ modes:
     rule: undersized_track; check_power_path:path_capacity, check_power_path:path_shared, check_power_path:path_open, check_power_path:source_unknown
     level: L2
   target_level: L2
-  gap: a track after a series diode or on the source side of a bead is not judged; a neck feeding only some loads is not named when a wider group already fails
+  gap: the supply side of a series diode or bead is judged only if that net has its own power entry; a connector or module left out of loads is taken as the source even where a diode can feed the rail (a note says so); a neck feeding only some loads is not named when a wider group already fails; a neck right at a pad can read slightly too wide
   hit_on:
   - PCB-0017-A
   - PCB-0018-A
@@ -3582,7 +3582,7 @@ modes:
     rule: pinout_mismatch, pinout_supply_volts, jack_contact_open, jack_contacts_joined, connector_over_current, connector_unrated, pinout_unknown; check_mate_pins:mate_pin_mismatch
     level: L1
   target_level: L1
-  gap: a connector with no row in connector_pinouts.yaml only warns; an unrated entry on a relay or a hole (K, H) is not asked for its rating
+  gap: a connector with no row in connector_pinouts.yaml only warns; ground return is an error only for supplies known to enter there, others warn; an unrated connector carrying two supplies is asked for its rating only when every supply has a stated current; an unrated entry on a relay or a hole (K, H) is not asked for its rating
   hit_on: []
   sources:
   - '[17]'

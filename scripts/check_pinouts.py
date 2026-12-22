@@ -57,8 +57,11 @@ document that fixes the pinout):
    net). The ground contacts must carry it all back: the supplies coming
    in add up there and so do those going out, a negative rail counting
    the other way; the larger of the two sums is what they are held to.
+   A net whose power entry has no "loads" doesn't say which way it goes
+   here: an error only if the ground is over whichever way it goes, else a
+   warning if it is over with every such supply coming in.
    connector_unrated (warning): 2 A or more through one with no rating
-   recorded.
+   recorded, on one supply or on the ground of several.
  - pinout_unresolved (warning): a ref or standard named in "pinouts" that
    the board or the table doesn't have.
  - wired_or_push_pull (#1087, scripts/mate_needs.py): a push-pull output on
@@ -492,19 +495,33 @@ def _left_out(constraints: dict, ref: str, net: str) -> bool:
 
 def _is_load(constraints: dict, ref: str, net: str) -> bool:
     return any(isinstance(e, dict) and e.get("net") == net
-               and ref in (e.get("loads") or {})
+               and isinstance(e.get("loads"), dict) and ref in e["loads"]
                for e in constraints.get("power") or [])
 
 
-def _ground_return(board: Board, constraints: dict, ref: str, amps) -> float:
-    """What the ground contacts carry back for the (amps, net) in `amps`.
+def _ground_return(board: Board, constraints: dict, ref: str, amps
+                   ) -> tuple[float, float, list[str]]:
+    """What the ground contacts carry back for the (amps, net) in `amps`:
+    (at least, if every supply that doesn't say comes in here, those nets).
     Supplies in and supplies out return in opposite directions, and so do a
-    positive and a negative rail; either side may be idle, so the larger
-    sum is what the ground must take."""
-    way = {True: 0.0, False: 0.0}
+    positive and a negative rail; either side may be idle, so the larger sum
+    is what the ground must take. A net's loads say which way it goes; one
+    without loads may go either way, so the least is over both."""
+    way, open_ = [0.0, 0.0], []
     for a, n in amps:
-        way[_is_load(constraints, ref, n) != ((board.volts(n) or 0) < 0)] += a
-    return max(way.values())
+        below = (board.volts(n) or 0) < 0
+        out = _is_load(constraints, ref, n)
+        if out or _left_out(constraints, ref, n):
+            way[out != below] += a
+        else:
+            open_.append((a, below, n))
+    splits = {(way[0], way[1])}
+    for a, _below, _n in open_:
+        splits = {(round(x, 4), round(y, 4)) for s, t in splits
+                  for x, y in ((s + a, t), (s, t + a))}
+    for a, below, _n in open_:
+        way[below] += a
+    return min(max(s) for s in splits), max(way), sorted(n for *_, n in open_)
 
 
 def _taken_as_source(constraints: dict, ref: str, net: str) -> str:
@@ -527,7 +544,12 @@ def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
     if not amps:
         return []
     a, net = max(amps)
+    ground = sorted(p for p, n in pins.items() if board.is_ground(n))
+    least, likely, open_ = _ground_return(board, constraints, ref, amps)
+    gnd = pins[ground[0]] if ground else None
     if rated is None:
+        if ground and likely > a:
+            a, net = likely, gnd
         return [] if a < UNRATED_A else [_viol(
             "connector_unrated", ref, net,
             f"{ref} is asked for {a:g} A on {net} and its rating isn't "
@@ -535,16 +557,23 @@ def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
             "constraints.json pinouts {ref, rated_a, source}"
             + _taken_as_source(constraints, ref, net), "warning",
             current_a=a)]
-    ground = sorted(p for p, n in pins.items() if board.is_ground(n))
     asked = [(a, n, sum(m == n for m in pins.values())) for a, n in amps]
     if ground:                          # it all comes back here
-        asked.append((_ground_return(board, constraints, ref, amps),
-                      pins[ground[0]], len(ground)))
+        asked.append((least, gnd, len(ground)))
     if whole:
         asked = [(a, net, 1)]
     a, net, ways = max(asked, key=lambda x: x[0] / x[2])
     if a <= rated * ways + 1e-9:
-        return []
+        if whole or not ground or likely <= rated * len(ground) + 1e-9:
+            return []
+        return [_viol(
+            "connector_over_current", ref, gnd,
+            f"{ref} is rated {rated:g} A a contact and {gnd} brings back "
+            f"{likely:g} A on {len(ground)} if {' and '.join(open_)} all come "
+            f"in here ({source}). Where {ref} passes one on to another board, "
+            f"list it in that net's power entry: \"loads\": {{\"{ref}\": A}}",
+            "warning", current_a=likely, rated_a=rated,
+            contacts=len(ground))]
     per = f" on {ways} contacts" if ways > 1 else ""
     return [_viol("connector_over_current", ref, net,
                   f"{ref} is rated {rated:g} A{'' if whole else ' a contact'} "
@@ -553,13 +582,17 @@ def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
                   current_a=a, rated_a=rated, contacts=ways)]
 
 
-def _enters(board: Board, ref: str, pins: dict, rows: dict) -> bool:
-    """A connector supply comes in on: one of the power kinds, or a part
-    with only ground and one other net (a screw terminal, a 2-pin plug)."""
+def _enters(board: Board, ref: str, pins: dict, rows: dict,
+            constraints: dict) -> bool:
+    """A connector supply comes in on: one of the power kinds, a part with
+    only ground and one other net (a screw terminal, a 2-pin plug), or one
+    with ground and nothing but supplies constraints.json states."""
     nets = {n for n in pins.values() if not n.startswith("unconnected-")}
     live = {n for n in nets if not board.is_ground(n)}
     return bool(find_power(board, ref, pins, rows)[1]) or (
-        len(live) == 1 and len(nets) == 2)
+        len(live) == 1 and len(nets) == 2) or (
+        0 < len(live) < len(nets) and all(
+            pin_current(constraints, ref, n) is not None for n in live))
 
 
 def find_power(board: Board, ref: str, pins: dict, rows: dict,
@@ -812,7 +845,7 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
         if part:
             viols += judge_contacts(board, ref, pins, part)
         if part or ref in rated or (ENTRY_RE.match(ref) and _enters(
-                board, ref, pins, powers)):
+                board, ref, pins, powers, constraints)):
             amps, src = rated.get(ref) or (
                 part.get("rated_a") if part else None,
                 _cite(part) if part else "")

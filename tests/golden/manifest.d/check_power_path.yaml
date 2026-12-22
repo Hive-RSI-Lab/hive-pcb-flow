@@ -25,6 +25,7 @@ mutants:
       kind: path_shared
       severity: error
       net: "+3V3"
+      ref: J2               # a load: the whole-rail finding names the source
       pos: [119.9, 106.9]   # the shared track, by L1
   power-path-source-unknown:
     board: usbbuck4

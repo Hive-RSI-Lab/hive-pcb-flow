@@ -743,19 +743,44 @@ def _entry(rails, **cons):
         "pinouts": [{"ref": "J1", "rated_a": 5, "source": "maker"}]}
 
 
-@pytest.mark.parametrize("rails, amps", [
-    ({"+12V": (3, None), "+5V": (3, None)}, 6),
-    ({"-12V": (3, None), "-5V": (3, None)}, 6),
+OUT, IN = {"J1": 4}, {"U9": 4}
+
+
+@pytest.mark.parametrize("rails, amps, severity", [
+    # nothing says which way these go: both in is likely, not sure
+    ({"+12V": (3, None), "+5V": (3, None)}, 6, "warning"),
+    ({"-12V": (3, None), "-5V": (3, None)}, 6, "warning"),
+    # 12 V comes in, and a 5 V nobody declared may well go out here
+    ({"+12V": (4, IN), "+5V": (4, None)}, 8, "warning"),
+    ({"+12V": (4, IN), "+5V": (4, OUT)}, None, None),
+    # one way or the other, 4 x 3 A leaves at least 6 A on the ground
+    ({"+12V": (3, None), "+9V": (3, None), "+5V": (3, None),
+      "+3V3": (3, None)}, 6, "error"),
     # a split supply's return is the difference, 3 A at most
-    ({"+12V": (3, None), "-12V": (3, None)}, None),
+    ({"+12V": (3, None), "-12V": (3, None)}, None, None),
     # in on one rail, out on the other: opposite ways through the ground
-    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"J1": 3})}, None),
-    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"U9": 3})}, 6),
-    ({"+12V": (2.4, None), "+5V": (2.4, None)}, None)])
-def test_supplies_sharing_a_ground_contact_add_up_on_it(rails, amps):
+    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"J1": 3})}, None, None),
+    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"U9": 3})}, 6, "error"),
+    ({"+12V": (2.4, None), "+5V": (2.4, None)}, None, None)])
+def test_supplies_sharing_a_ground_contact_add_up_on_it(rails, amps, severity):
     v, _ = cp.check(*_entry(rails))
-    assert [(x["kind"], x["net"], x["current_a"], x["contacts"]) for x in v
-            ] == ([("connector_over_current", "GND", amps, 1)] if amps else [])
+    assert [(x["kind"], x["net"], x["current_a"], x["contacts"], x["severity"])
+            for x in v] == ([("connector_over_current", "GND", amps, 1,
+                              severity)] if amps else [])
+
+
+def test_an_unrated_entry_is_asked_for_what_its_ground_takes():
+    """Two supplies each under the asking line, over it on the one ground."""
+    b, cons = _entry({"+12V": (cp.UNRATED_A * 0.7, {"U9": 1}),
+                      "+5V": (cp.UNRATED_A * 0.7, {"U9": 1})})
+    v, _ = cp.check(b, {"power": cons["power"]})
+    assert [(x["kind"], x["net"]) for x in v] == [("connector_unrated", "GND")]
+
+
+def test_loads_that_are_no_object_do_not_crash():
+    b, cons = _entry({"+12V": (3, None)})
+    cons["power"][0]["loads"] = 5
+    assert cp.check(b, cons)[0] == []
 
 
 @pytest.mark.parametrize("ref", ["TB1", "USB1", "CON1", "DC1", "BT1", "XP1"])

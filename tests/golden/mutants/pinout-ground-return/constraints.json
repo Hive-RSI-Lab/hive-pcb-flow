@@ -25,11 +25,17 @@
     },
     {
       "net": "/PLUG_12V",
-      "current_a": 3.0
+      "current_a": 3.0,
+      "loads": {
+        "U91": 3.0
+      }
     },
     {
       "net": "/PLUG_5V",
-      "current_a": 3.0
+      "current_a": 3.0,
+      "loads": {
+        "U90": 3.0
+      }
     }
   ],
   "placement": {

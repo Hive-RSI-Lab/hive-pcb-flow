@@ -31,8 +31,10 @@ def netlist():
 
 def constraints():
     cons = mutlib.golden_json("usbbuck4", "constraints.json")
-    cons["power"] += [{"net": "/PLUG_12V", "current_a": AMPS},
-                      {"net": "/PLUG_5V", "current_a": AMPS}]
+    cons["power"] += [{"net": "/PLUG_12V", "current_a": AMPS,
+                       "loads": {"U91": AMPS}},
+                      {"net": "/PLUG_5V", "current_a": AMPS,
+                       "loads": {"U90": AMPS}}]
     cons.setdefault("pinouts", []).append(
         {"ref": "J91", "rated_a": RATED, "source": "maker's drawing"})
     return mutlib.dump_json(cons)
