@@ -972,7 +972,8 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # blinky2's two stock 1.0 mm header drills under IPC-2222 (#474) are
     # warnings, below the fail bar; with KiCad on the host, netlist_audit
     # also warns that +3V3/+5V aren't declared in this constraints file
-    # (#877). Without KiCad there is no netlist to export, so check_straps
+    # (#877), and that its STM32F103 has no 4.7 uF of its own at VDD_3
+    # (#1616). Without KiCad there is no netlist to export, so check_straps
     # says it couldn't judge blinky2's STM32F103 (no_netlist, #885).
     # check_ldo_esr warns that the AMS1117's +3V3 output has only ceramic
     # caps where its datasheet asks for 22 uF tantalum (#356).
@@ -980,7 +981,7 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # header J2 take a plug one pin over or turned round onto a rail and
     # ground, or GND onto SWCLK (#1590): 4 warnings. Nothing else.
     assert summary["status"] in ("pass", "violations")
-    audit = 0 if no_models else 2
+    audit = 0 if no_models else 3
     straps = 1 if no_models else 0
     assert summary["counts"]["by_severity"] == {
         "warning": 3 + 4 + audit + straps}

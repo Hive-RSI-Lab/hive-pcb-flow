@@ -42,6 +42,17 @@
 #           to ride out load peaks, so mlcc_dcbias.py holds the net to it
 #           derated, as for `effective`: a ceramic stores only its derated
 #           value's worth, an electrolytic its nominal (#1567).
+#   parts   N: at least N separate parts, each inside the window by itself;
+#           parallel parts are not added up (#1616: "10 nF + 1 uF" is one
+#           part of min 1u and two of min 10n, whatever the bigger one is)
+#   own     true: the part belongs to this pin, not to its rail. Each part
+#           is judged by itself, and where a regulator's output makes the
+#           pin's net, one of them is the regulator's, so it takes two. A
+#           regulator on another sheet than the IC is told apart by the
+#           sheet: a part on the IC's own sheet does. The netlist can't say
+#           which part sits at the pin (check_decoupling measures that), and
+#           a regulator content with less than `min` still counts as taking
+#           one, so give such a row severity: warning (#1616).
 #   source  where the datasheet says it (document, revision, table/section)
 #   cite    [{doc, sha256, page, table, quote, fields}]: the quote is text
 #           on that page; fields the row's numbers it gives (value, min,
@@ -304,3 +315,35 @@ parts:
          source: "TPA3116D2 SLOS708G 10.1 Layout Guidelines: large (100 uF or greater) bulk capacitors on the PVCC supplies; 8.2.2.3: two 100 uF, 50 V low-ESR capacitors, one near the PVCC inputs at each side",
          cite: [{doc: tpa3116d2.pdf, sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0, page: 28, table: '', quote: 'Large (100 μF or greater) bulk power supply decoupling capacitors should be placed near the TPA3116D2 on the PVCC supplies.', fields: [min]},
                 {doc: tpa3116d2.pdf, sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0, page: 27, table: '', quote: 'In practice, with a well-designed power supply, two 100-μF, 50-V capacitors should be sufficient.', fields: []}]}
+
+  # #1616: a board fitted one 10 uF for the regulator and only 100 nF at
+  # VDD_3. The power supply scheme figure and its caution are the same in
+  # the datasheets of all the F100, F101, F102, F103 and F105/F107 lines
+  # (DS5319, DS5792, DS5933, DS5934, DS5944, DocID13586, 14610, 15058,
+  # 15060, 15274, 16455, 16553, 16554). The new KiCad symbols name every
+  # supply pin VDD, the older ones VDD_1 to VDD_3: one row for each.
+  - mpn: STM32F10x
+    match: '^STM32F10[0-7]'
+    verified: true   # ST DS5319 Rev 20 and the 12 others above read 2026-12-21
+    aliases: {VSS_3: VSS}
+    requires:
+      - {id: CVDDA, pin: VDDA, to: VSSA, kinds: [C], min: 1.0e-6, parts: 1,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14, Power supply scheme: 10 nF + 1 uF from VDDA to VSSA",
+         cite: [{doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: '10 nF + 1 µF', fields: [min]},
+                {doc: stm32f102c8.pdf, sha256: 276652841a00ce34151f1898fcca4637cd5431b3a13af5c215555c6b3fa9c96a, page: 26, table: '', quote: '10 nF + 1 µF', fields: [min]}]}
+      - {id: CVDDA-HF, pin: VDDA, to: VSSA, kinds: [C], min: 10.0e-9, parts: 2,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14, Power supply scheme: 10 nF + 1 uF from VDDA to VSSA, so a second part beside the 1 uF",
+         cite: [{doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: '10 nF + 1 µF', fields: [min]},
+                {doc: stm32f102c8.pdf, sha256: 276652841a00ce34151f1898fcca4637cd5431b3a13af5c215555c6b3fa9c96a, page: 26, table: '', quote: '10 nF + 1 µF', fields: [min]}]}
+      - {id: CVDD3, pin: VDD_3, to: VSS, kinds: [C], min: 4.7e-6, own: true,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14 caution: the 4.7 uF capacitor must be connected to VDD3",
+         cite: [{doc: stm32f103c8.pdf, sha256: 1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc, page: 36, table: '', quote: 'In Figure 14, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]},
+                {doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: 'In Figure 11, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]}]}
+      - {id: CVDD3, pin: VDD, to: VSS, kinds: [C], min: 4.7e-6, own: true,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14 caution: the 4.7 uF capacitor must be connected to VDD3",
+         cite: [{doc: stm32f103c8.pdf, sha256: 1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc, page: 36, table: '', quote: 'In Figure 14, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]},
+                {doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: 'In Figure 11, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]}]}
