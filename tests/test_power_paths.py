@@ -417,6 +417,15 @@ def test_loads_that_share_copper_are_judged_together(tmp_path):
     assert rc == 0, rep["violations"]
 
 
+@pytest.mark.parametrize("over, fails", [(1.03, True), (0.99, False)])
+def test_shared_copper_has_no_slack(tmp_path, over, fails):
+    """A few percent short of what the loads draw together is short."""
+    each = round(_amps(1.0) * over / 2, 3)
+    rc, rep = _shared_rail(tmp_path, 1.0, loads={"U1": each, "U2": each})
+    assert [v["kind"] for v in rep["violations"]] == \
+        (["path_shared"] if fails else []), rep
+
+
 def test_a_shared_neck_behind_a_tighter_single_load_is_found(tmp_path):
     """The rail's first min cut is not the only one: here all three loads'
     trunk is wide enough and two of them share a thin piece after it."""

@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
 import check_pinouts as cp  # noqa: E402
+import checklib  # noqa: E402
 import errata_corpus as ec  # noqa: E402
 
 
@@ -730,6 +731,51 @@ def test_connector_rating_is_per_contact():
     v, _ = cp.check(power(*HRO, "/VIN", "GND", "GND"),
                     {"power": [{"net": "/VIN", "current_a": 0.8}]})
     assert kindlist(v) == ["connector_over_current"]
+
+
+def _entry(rails, **cons):
+    """J1 with one contact per rail and one of ground, 5 A a contact."""
+    nets = {n: [("J1", str(i), ""), ("U9", str(i), "")]
+            for i, n in enumerate([*rails, "GND"], 1)}
+    return board(nets, {"J1": ("KF301", "lib:X")}), {
+        "power": [{"net": n, "current_a": a, **({"loads": ld} if ld else {})}
+                  for n, (a, ld) in rails.items()],
+        "pinouts": [{"ref": "J1", "rated_a": 5, "source": "maker"}]}
+
+
+@pytest.mark.parametrize("rails, amps", [
+    ({"+12V": (3, None), "+5V": (3, None)}, 6),
+    ({"-12V": (3, None), "-5V": (3, None)}, 6),
+    # a split supply's return is the difference, 3 A at most
+    ({"+12V": (3, None), "-12V": (3, None)}, None),
+    # in on one rail, out on the other: opposite ways through the ground
+    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"J1": 3})}, None),
+    ({"+12V": (3, {"U9": 3}), "+5V": (3, {"U9": 3})}, 6),
+    ({"+12V": (2.4, None), "+5V": (2.4, None)}, None)])
+def test_supplies_sharing_a_ground_contact_add_up_on_it(rails, amps):
+    v, _ = cp.check(*_entry(rails))
+    assert [(x["kind"], x["net"], x["current_a"], x["contacts"]) for x in v
+            ] == ([("connector_over_current", "GND", amps, 1)] if amps else [])
+
+
+@pytest.mark.parametrize("ref", ["TB1", "USB1", "CON1", "DC1", "BT1", "XP1"])
+def test_every_kind_of_supply_entry_is_asked_for_its_rating(ref):
+    v, _ = cp.check(power("lib:X", "X", "/VIN", "GND", ref=ref),
+                    {"power": [{"net": "/VIN", "current_a": 6.5}]})
+    assert kindlist(v) == ["connector_unrated"]
+
+
+@pytest.mark.parametrize("a, fires", [(0.5, False), (0.55, True)])
+def test_connector_rating_has_no_slack(a, fires):
+    v, _ = cp.check(power(*HRO, "/VIN", "GND"),
+                    {"power": [{"net": "/VIN", "current_a": a}]})
+    assert [(x["kind"], x["severity"]) for x in v] == (
+        [("connector_over_current", "error")] if fires else [])
+
+
+def test_a_pinouts_entry_that_is_no_object_is_a_clear_error():
+    with pytest.raises(checklib.CheckError, match="pinouts entry"):
+        cp.check(power(*HRO, "/VIN", "GND"), {"pinouts": ["J1"]})
 
 
 def test_a_switch_contact_on_the_centre_shorts_the_supply_unplugged():

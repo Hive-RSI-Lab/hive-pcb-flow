@@ -54,7 +54,9 @@ document that fixes the pinout):
    (constraints.json power[].loads for it, else the net's current_a) than
    its rating: the jack_part row's rated_a (the whole jack), or "pinouts":
    [{"ref", "rated_a", "source"}] (per contact, times the contacts on that
-   net; with one supply the ground contacts must carry it back too).
+   net). The ground contacts must carry it all back: the supplies coming
+   in add up there and so do those going out, a negative rail counting
+   the other way; the larger of the two sums is what they are held to.
    connector_unrated (warning): 2 A or more through one with no rating
    recorded.
  - pinout_unresolved (warning): a ref or standard named in "pinouts" that
@@ -107,6 +109,9 @@ SOURCE = "pinouts"
 TABLE = Path(__file__).resolve().parent.parent / "reference" / "connector_pinouts.yaml"
 JTAG = ("TCK", "TMS", "TDI", "TDO")
 CONN_RE = re.compile(r"^(J|P|CN|X|XS|XP)\d", re.I)
+# the refs a supply comes in on: those, and a terminal block, USB socket,
+# DC jack or battery holder named as one
+ENTRY_RE = re.compile(r"^(J|P|CN|X|XS|XP|CON|TB|USB|DC|BT)\d", re.I)
 IC_RE = re.compile(r"^(U|IC)\d", re.I)
 ROLE_WORDS = {
     "LEFT": {"L", "LEFT", "HPL", "LOUT", "OUTL", "LO"},
@@ -478,14 +483,36 @@ def pin_current(constraints: dict, ref: str, net: str) -> float | None:
     return best
 
 
+def _left_out(constraints: dict, ref: str, net: str) -> bool:
+    """The net has loads and they don't list `ref`: it feeds the net."""
+    return any(isinstance(e, dict) and e.get("net") == net and isinstance(
+        e.get("loads"), dict) and ref not in e["loads"]
+        for e in constraints.get("power") or [])
+
+
+def _is_load(constraints: dict, ref: str, net: str) -> bool:
+    return any(isinstance(e, dict) and e.get("net") == net
+               and ref in (e.get("loads") or {})
+               for e in constraints.get("power") or [])
+
+
+def _ground_return(board: Board, constraints: dict, ref: str, amps) -> float:
+    """What the ground contacts carry back for the (amps, net) in `amps`.
+    Supplies in and supplies out return in opposite directions, and so do a
+    positive and a negative rail; either side may be idle, so the larger
+    sum is what the ground must take."""
+    way = {True: 0.0, False: 0.0}
+    for a, n in amps:
+        way[_is_load(constraints, ref, n) != ((board.volts(n) or 0) < 0)] += a
+    return max(way.values())
+
+
 def _taken_as_source(constraints: dict, ref: str, net: str) -> str:
     """Says that `ref` got the net's whole current because the net's loads
     don't list it."""
-    for e in constraints.get("power") or []:
-        if isinstance(e, dict) and e.get("net") == net and isinstance(
-                e.get("loads"), dict) and ref not in e["loads"]:
-            return (f"; {net}'s loads don't list {ref}, so it is taken as "
-                    "where the supply comes in: list it if it is a load")
+    if _left_out(constraints, ref, net):
+        return (f"; {net}'s loads don't list {ref}, so it is taken as "
+                "where the supply comes in: list it if it is a load")
     return ""
 
 
@@ -510,8 +537,9 @@ def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
             current_a=a)]
     ground = sorted(p for p, n in pins.items() if board.is_ground(n))
     asked = [(a, n, sum(m == n for m in pins.values())) for a, n in amps]
-    if len(amps) == 1 and ground:       # one supply: it all comes back here
-        asked.append((a, pins[ground[0]], len(ground)))
+    if ground:                          # it all comes back here
+        asked.append((_ground_return(board, constraints, ref, amps),
+                      pins[ground[0]], len(ground)))
     if whole:
         asked = [(a, net, 1)]
     a, net, ways = max(asked, key=lambda x: x[0] / x[2])
@@ -750,6 +778,9 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
     stated: dict[str, str] = {}
     rated: dict[str, tuple[float, str]] = {}
     for ent in constraints.get("pinouts", []) or []:
+        if not isinstance(ent, dict):
+            raise checklib.CheckError(
+                f"constraints.json pinouts entry {ent!r}: want {{ref, ...}}")
         ref, std = ent.get("ref"), ent.get("standard")
         if ent.get("rated_a") is not None and ref in board.pins:
             a = ent["rated_a"]
@@ -780,7 +811,7 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
         part = got[1] if got else None
         if part:
             viols += judge_contacts(board, ref, pins, part)
-        if part or ref in rated or (CONN_RE.match(ref) and _enters(
+        if part or ref in rated or (ENTRY_RE.match(ref) and _enters(
                 board, ref, pins, powers)):
             amps, src = rated.get(ref) or (
                 part.get("rated_a") if part else None,

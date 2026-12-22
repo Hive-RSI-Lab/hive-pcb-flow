@@ -1,7 +1,7 @@
 """Mutant: pinout-connector-unrated (usbbuck4).
 
 NETLIST and SIDECAR fault: usbbuck4 gains a two-pin supply plug, J93, on a
-net constraints.json asks 3 A of, and nothing on file says what one of its
+net constraints.json asks 2 A of, and nothing on file says what one of its
 contacts may carry. A plug too small for the board heats at the contact, and
 no check could say so. Must be caught by check_pinouts (kind
 "connector_unrated", ref J93), which asks for the maker's figure.
@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mutlib
 import pinout_nets as pn
 
-AMPS = 3.0
+AMPS = 2.0      # the least it asks a rating for
 
 
 def netlist():

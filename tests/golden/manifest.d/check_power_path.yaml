@@ -10,6 +10,7 @@ mutants:
       budget (0.5 mm F.Cu, about 1 A), which check_current passes
     expect:
       kind: path_capacity
+      severity: error
       net: VBUS
       ref: J1
       pos: [105.5, 130.2]   # the neck track's midpoint, by J1
@@ -22,6 +23,7 @@ mutants:
       one 0.8 mm F.Cu track out of L1 that carries about 1.5 A
     expect:
       kind: path_shared
+      severity: error
       net: "+3V3"
       pos: [119.9, 106.9]   # the shared track, by L1
   power-path-source-unknown:
@@ -33,5 +35,6 @@ mutants:
       net is known to feed it, so its thin copper has nothing to be judged from
     expect:
       kind: source_unknown
+      severity: error
       net: VBUS
       ref: U2

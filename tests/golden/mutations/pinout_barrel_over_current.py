@@ -3,7 +3,7 @@
 NETLIST and SIDECAR fault (the hit: a test rig whose 6.5 A input came in
 through a 0.5 A barrel jack). usbbuck4 gains an HRO DC-005-20A jack, J92,
 wired as its drawing says (centre pin to the supply, sleeve and switch to
-ground), and constraints.json asks 3 A of its net. The "20A" in the part
+ground), and constraints.json asks 0.6 A of its net. The "20A" in the part
 number is a 2.0 mm pin; the maker rates the jack 0.5 A. The wiring is right
 and no copper changes, so ERC and DRC have nothing to say. Must be caught by
 check_pinouts (kind "connector_over_current", ref J92).
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mutlib
 import pinout_nets as pn
 
-AMPS = 3.0
+AMPS = 0.6      # a little over the rating, so a slack check misses it
 
 
 def netlist():
