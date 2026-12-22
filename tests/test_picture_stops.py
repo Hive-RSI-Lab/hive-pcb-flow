@@ -48,8 +48,8 @@ def _track(pts, net, layer="F.Cu", width=0.25):
         for i, (a, b) in enumerate(zip(pts, pts[1:])))
 
 
-def _via(at, net):
-    return (f'(via (at {at[0]} {at[1]}) (size 0.6) (drill 0.3) '
+def _via(at, net, size=0.6):
+    return (f'(via (at {at[0]} {at[1]}) (size {size}) (drill 0.3) '
             f'(layers "F.Cu" "B.Cu") (net "{net}") (uuid "v{at[0]}"))\n')
 
 
@@ -226,6 +226,52 @@ def test_changes_to_a_pour(tmp_path):
     assert stoplib.changes(a, b, "4") == ["the GND pour on B.Cu changed"]
     b["pours"]["GND"]["B.Cu"] = 0
     assert "refill the zones" in stoplib.changes(a, b, "4")[0]
+
+
+def _pour(x, net="GND", wide=10):
+    pts = " ".join(f"(xy {a} {b})" for a, b in
+                   ((x, 10), (x + wide, 10), (x + wide, 20), (x, 20)))
+    return (f'(zone (net "{net}") (layer "B.Cu") (uuid "z{x}") '
+            f'(polygon (pts {pts})) (filled_polygon (layer "B.Cu") '
+            f'(pts {pts})))\n')
+
+
+def test_changes_a_pour_that_moved_but_kept_its_size(tmp_path):
+    a = snap(tmp_path, text(tracks=STRAIGHT + _pour(10)))
+    assert a["pours"]["GND"]["B.Cu"] == 100
+    b = snap(tmp_path, text(tracks=STRAIGHT + _pour(30)))
+    assert stoplib.changes(a, b, "4") == ["the GND pour on B.Cu moved"]
+    near = snap(tmp_path, text(tracks=STRAIGHT + _pour(10.5)))
+    assert stoplib.changes(a, near, "4") == []
+    # an answer from before middles were kept still reads
+    del a["pour_middles"]
+    assert stoplib.changes(a, b, "4") == []
+
+
+def test_changes_a_via_of_another_size(tmp_path):
+    def board(size, more=""):
+        return snap(tmp_path, text(
+            tracks=STRAIGHT + _via((20, 5), "GO", size) + more))
+    a = board(0.6)
+    assert stoplib.changes(a, board(1.2), "4") == [
+        "GO has a via of another size"]
+    assert stoplib.changes(board(1.2), a, "4") == [
+        "GO has a via of another size"]
+    assert stoplib.changes(a, board(0.7), "4") == []
+    # also on a net with a pour, where only a new via is let through
+    assert stoplib.changes(board(0.6, _pour(10, "GO")),
+                           board(1.2, _pour(10, "GO")), "4") == [
+        "GO has a via of another size"]
+    a["vias"]["GO"] = [v[:2] for v in a["vias"]["GO"]]
+    assert stoplib.changes(a, board(1.2), "4") == []
+
+
+def test_changes_a_save_that_reorders_the_file_is_the_same_set(tmp_path):
+    rows = (STRAIGHT + _track([(5, 5), (5, 12), (45, 12)], "GO")
+            + _via((20, 5), "GO") + _via((30, 5), "GO")).splitlines(True)
+    a, b = (snap(tmp_path, text(tracks="".join(r)))
+            for r in (rows, rows[::-1]))
+    assert stoplib.set_id(a, "4") == stoplib.set_id(b, "4")
 
 
 # ----------------------------------------------------------------- answers
@@ -487,3 +533,30 @@ def test_picture_needs_an_outline_folder_pair(tmp_path, capsys):
                     "--no-3d"]) == 0
     assert (out / "message.md").is_file()
     assert not (out / "packet.json").exists()
+
+
+def test_picture_leaves_other_files_in_the_folder_alone(tmp_path, monkeypatch):
+    import render
+    p = tmp_path / "b.kicad_pcb"
+    p.write_text(text(), encoding="utf-8")
+    out = tmp_path / "o"
+    (out / "render").mkdir(parents=True)
+    mine = [out / "render" / "keep.txt", out / "3d-mine.png"]
+    for f in mine:
+        f.write_text("mine", encoding="utf-8")
+    (out / "3d-top.png").write_text("last time's", encoding="utf-8")
+
+    def views(_pcb, names, folder, **_kw):
+        got = [{"view": n, "path": str(Path(folder) / f"{n}.png")}
+               for n in names]
+        for r in got[1:]:                       # the top one fails
+            Path(r["path"]).write_bytes(b"new")
+        return {"outputs": got}
+
+    monkeypatch.setattr(render, "render_views", views)
+    got = ps.make(p, "3", out)
+    assert [f.read_text(encoding="utf-8") for f in mine] == ["mine", "mine"]
+    assert not (out / "3d-top.png").exists()    # no stale picture either
+    assert (out / "3d-bottom.png").read_bytes() == b"new"
+    assert got["warnings"] == ["no 3D top picture"]
+    assert sorted(f.name for f in out.iterdir() if f.is_dir()) == ["render"]
