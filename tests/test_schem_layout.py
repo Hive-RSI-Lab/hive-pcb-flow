@@ -1944,7 +1944,7 @@ def test_the_site_copy_of_a_wired_sheet_wires_its_label_loops_and_fits_a_smaller
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-@pytest.mark.parametrize("step", ["_wire_label_loops", "_repack_wired"])
+@pytest.mark.parametrize("step", ["_loops_in_order", "_repack_wired"])
 def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
     path = _wired_tia(tmp_path / "b")
     real = sl.diff_netlists
@@ -1959,7 +1959,7 @@ def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypat
     report, code = sl.run(path, out_dir=tmp_path / "view")
     rep = report["sheets"][path.name]
     assert code == 0, report
-    key = "loops_wired" if step == "_wire_label_loops" else "paper"
+    key = "loops_wired" if step == "_loops_in_order" else "paper"
     assert key not in rep, rep
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
@@ -1980,7 +1980,34 @@ def test_a_name_printed_on_a_wire_is_drawn_before_the_others(tmp_path, monkeypat
     x, y = (x0 + x1) / 2, (y0 + y1) / 2
     monkeypatch.setattr(sl, "_loop_words", lambda _p: [(x - 1, y - 1, x + 1, y + 1, names[-1])])
     sl._wire_label_loops(path, path, before)
-    assert seen[1] == names[::-1]
+    assert seen[1:] == [names[::-1], names]
+
+
+@pytest.mark.parametrize("struck_first, by_name, want", [
+    (1, 2, ["B", "A"]), (2, 1, ["A", "B"]), (1, 1, ["B", "A"])])
+def test_the_name_order_with_the_lower_counts_stays(
+        tmp_path, monkeypatch, struck_first, by_name, want):
+    """bldc-drive's IO_CANL, printed on a wire and so drawn first, took the
+    room IO_CANH's run needed, and IO_CANH's two labels stayed overlapped:
+    both orders are drawn, and the sheet with fewer faults is kept."""
+    path = _wired_tia(tmp_path / "b")
+    came = path.read_text(encoding="utf-8")
+    (x0, y0), (x1, y1) = next(w for w in sl.Sheet(path).wires if len(w) == 2)
+    x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    monkeypatch.setattr(sl, "_wired_parts", lambda _s: ({}, {i: {n} for i, n in enumerate("ABAB")}))
+    monkeypatch.setattr(sl, "_loop_words", lambda _p: [(x - 1, y - 1, x + 1, y + 1, "B")])
+
+    def draw(p, _top, _before, order, *_a):
+        assert p.read_text(encoding="utf-8") == came
+        p.write_text("".join(order), encoding="utf-8")
+        return list(order)
+
+    monkeypatch.setattr(sl, "_loops_in_order", draw)
+    monkeypatch.setattr(sl, "_measure", lambda _l, p, _c: {
+        "text_text": {"BA": struck_first, "AB": by_name}[p.read_text(encoding="utf-8")],
+        "examples": {}})
+    assert sl._wire_label_loops(path, path, None) == want
+    assert path.read_text(encoding="utf-8") == "".join(want)
 
 
 @pytest.mark.parametrize("packed, repacked, want", [
@@ -2150,7 +2177,7 @@ def test_a_redrawn_sheet_site_copy_wires_short_ties_and_keeps_the_netlist(tmp_pa
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
 @pytest.mark.parametrize("step", ["_gather_islands", "_lift_feet", "_pull_tails",
-                                  "_wire_label_loops", "_site_wire_redrawn"])
+                                  "_loops_in_order", "_site_wire_redrawn"])
 def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
     path = _tia(tmp_path / "b", 2)
     real = sl.diff_netlists
@@ -2170,7 +2197,7 @@ def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkey
         assert "groups_lifted" not in rep, rep
     elif step == "_pull_tails":
         assert "tails_pulled" not in rep, rep
-    elif step == "_wire_label_loops":
+    elif step == "_loops_in_order":
         assert "loops_wired" not in rep, rep
     else:
         assert rep["site_passes"].startswith("undone"), rep

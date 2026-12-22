@@ -4265,10 +4265,32 @@ def _wire_label_loops(path: Path, top: Path, before,
     ws = _loop_words(path)
     # a name printed on a wire goes first: its run takes that label away, and
     # an earlier name's run can fill the only room it has (bldc-drive's
-    # MCU_HSE_XO walled in MCU_NRST, whose label then stayed on a wire)
+    # MCU_HSE_XO walled in MCU_NRST, whose label then stayed on a wire). It
+    # can cost another name its room too (bldc-drive's IO_CANL took
+    # IO_CANH's, whose labels overlap), so where the two orders differ both
+    # are drawn and the sheet with the lower counts stays.
     struck = {w for w, _s in lint.text_wire([w for w in ws if w[4] in todo], [
         _seg_box(a, b) for pts in sheet.wires for a, b in zip(pts, pts[1:])])}
-    todo.sort(key=lambda n: (n not in struck, n))
+    came = path.read_text(encoding="utf-8")
+    best = None
+    for order in (sorted(todo, key=lambda n: (n not in struck, n)), todo):
+        path.write_text(came, encoding="utf-8")
+        got = _loops_in_order(path, top, before, order, list(ws), cap, caps, free)
+        if order == todo and best is None:
+            return got        # one order only: nothing to weigh
+        cost = sum(v for v in _measure(lint, path, cli).values() if isinstance(v, int))
+        if best is None or (cost, -len(got)) < best[0]:
+            best = ((cost, -len(got)), got, path.read_text(encoding="utf-8"))
+    path.write_text(best[2], encoding="utf-8")
+    return best[1]
+
+
+def _loops_in_order(path: Path, top: Path, before, todo: list, ws: list,
+                    cap: int, caps: dict, free) -> list[str]:
+    """_wire_label_loops' runs, drawn in TODO's order and checked."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    cli = _cli()
     barred: set = set()
     was = None
 
