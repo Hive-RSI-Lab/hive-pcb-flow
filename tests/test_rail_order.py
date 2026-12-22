@@ -155,6 +155,37 @@ def test_an_output_port_by_any_route_is_not_judged(case):
     assert viol == [] and facts["input_fuses_checked"] == 0
 
 
+def _two_part(name, conn, ref, src, comps=None):
+    """The fused net reaches `src` through `ref`; an LDO loads both."""
+    c, n = _fused(name=name, far=[_m(ref, "1", "D")],
+                  comps={"J1": conn, ref: "x", **(comps or {})})
+    return c, {**n, "/SRC": [_m(ref, "2", "S"), *src]}
+
+
+@pytest.mark.parametrize("name, conn, ref, src, comps, judged", [
+    # a buck's output inductor, and a FET from the board's own input jack
+    ("/PORT_A", "Barrel_Jack", "L1", [_m("U2", "2", "SW", "output")],
+     {"U2": "TPS54331"}, 0),
+    ("/VIN", "Conn", "L1", [_m("U2", "2", "SW", "passive")],
+     {"U2": "TPS54331"}, 0),
+    ("/PORT_A", "Barrel_Jack", "Q1", [_m("J2", "1")],
+     {"J2": "Barrel_Jack"}, 0),
+    ("/12V_OUT", "Barrel_Jack", "R9", [], {"R9": "10k"}, 0),
+    # a USB host port one part away from the board's input
+    ("/USB_VBUS", "USB_A", "FB1", [_m("J2", "1")], {"J2": "Conn"}, 0),
+    ("/USB_VBUS", "USB_A", "Q1", [_m("J2", "1")], {"J2": "Conn"}, 0),
+    # inputs: a boost and an LC filter, and a FET ahead of a load header
+    ("/VIN", "Conn", "L1", [_m("U1", "5", "SW", "output")], {}, 1),
+    ("/VIN", "Conn", "L1", [_m("U2", "1", "VIN", "power_in")],
+     {"U2": "TPS54331"}, 1),
+    ("/PORT_A", "Barrel_Jack", "Q1", [_m("J2", "1")], {"J2": "Conn"}, 1),
+])
+def test_what_lies_one_part_behind_the_fuse_gives_the_direction(
+        name, conn, ref, src, comps, judged):
+    viol, facts = _audit(*_two_part(name, conn, ref, src, comps))
+    assert len(viol) == facts["input_fuses_checked"] == judged
+
+
 def test_a_barrel_jack_and_a_regulator_past_a_bead_are_judged():
     c, n = _fused(name="/PORT_A", comps={"J1": "Barrel_Jack", "FB1": "600R"})
     vin = n["/FUSED"].pop(1)
@@ -242,6 +273,26 @@ def test_a_signal_read_here_is_not_an_output(ptype, rail_here, judged):
         assert "looks like" in viol[0]["msg"]
 
 
+@pytest.mark.parametrize("ptype, judged", [("input", 0), ("output", 1)])
+def test_a_two_stage_filter_is_followed_to_its_pin(ptype, judged):
+    c, n = _reader(ptype)
+    c.update(R4="1k", C4="100nF")
+    n["/ADC"] = n["/SENSE"][:1] + [_m("R4", "2")]
+    n["/SENSE"] = [_m("R2", "1"), _m("R4", "1"), _m("C4", "1")]
+    n["GND"].append(_m("C4", "2"))
+    viol, facts = _audit(c, n)
+    assert len(viol) == facts["offboard_analog_outputs_checked"] == judged
+
+
+def test_a_module_reader_is_unsure_and_a_sheet_named_bias_is_not_a_bias():
+    c, n = _reader("bidirectional")
+    c["A1"] = c.pop("U5")
+    n["/BIASING/SENSE"] = [_m("A1", "1", "A0", "bidirectional"),
+                           _m("R2", "1")]
+    del n["/SENSE"]
+    assert "looks like" in _audit(c, n)[0][0]["msg"]
+
+
 def test_a_mic_bias_feed_is_not_judged():
     c, n = _reader("output")
     n["/MICBIAS"] = n.pop("/SENSE")
@@ -259,7 +310,9 @@ def test_a_test_point_and_an_esd_diode_do_not_hide_the_pin():
 def test_a_series_resistor_too_small_to_limit_is_seen_through(ohm):
     c, n = _aout(series=True)
     c["R3"] = ohm
-    assert [v["kind"] for v in _audit(c, n)[0]] == ["cap_on_analog_pin"]
+    viol = _audit(c, n)[0]
+    assert [v["kind"] for v in viol] == ["cap_on_analog_pin"]
+    assert "Raise R3 to about 1k" in viol[0]["msg"]
 
 
 def test_parallel_caps_add_up():

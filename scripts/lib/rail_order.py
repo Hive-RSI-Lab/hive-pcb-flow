@@ -13,15 +13,17 @@
 
 clamp_before_fuse needs the direction of the port: on an output the TVS
 belongs at the connector, after the fuse. So the port must show it is an
-input: a CC pull-down or a barrel jack settles it, and an input rail's name
-does unless the far side holds an inductor or is fed by an on-board source
-(or, for a name such as VBUS that a host port has too, reaches another
-connector). The fuse's far side must feed a part's supply pin, directly or
-through a bead, diode or FET, and must not fan out to several fuses. A port
-with a part fed ahead of the fuse, directly or through a dropper, or with
-an IC on its CC pins is left alone (a USB PD controller must outlive an
-output fault). Low-capacitance ESD arrays are left out: they take a strike,
-not a sustained overvoltage, and belong at the connector.
+input. A CC pull-down settles it. A barrel jack or an input rail's name does
+too, unless the name says OUT, a converter's output inductor or another
+on-board source feeds the far side, or (for VBUS, which a host port has too)
+the far side reaches another connector. An input named only for its voltage
+(+12V) with neither jack nor pull-down isn't judged. The fuse's far side
+must feed a part's supply pin, directly or through a bead, diode or FET, and
+must not fan out to several fuses. A port with a part fed ahead of the fuse,
+directly or through a dropper, or with an IC on its CC pins is left alone (a
+USB PD controller must outlive an output fault). Low-capacitance ESD arrays
+are left out: they take a strike, not a sustained overvoltage, and belong at
+the connector.
 
 cap_on_analog_pin judges a connector net that holds only passives, is fed
 through a series resistor from another signal net, and whose connector also
@@ -39,7 +41,7 @@ import re
 _CONN = re.compile(r"^(J|P|CN|X|CON|USB)\d", re.I)
 _FUSE = re.compile(r"^F\d", re.I)
 _TVS = re.compile(r"SMAJ|SMBJ|SMCJ|SMLJ|SMDJ|SMF\d|SM8S|1SMB|P[46]KE|"
-                  r"P[46]SM|1\.5KE|1\.5SMC|TPSMA|TPSMB|TDS22|"
+                  r"P[46]SM|SM6T|SM15T|1\.5KE|1\.5SMC|TPSMA|TPSMB|TDS22|"
                   r"(?<![A-Z0-9])P?TVS", re.I)
 _ESD = re.compile(r"ESD|USBLC|TPD\d|PRTR|RCLAMP|SRV05|IP4\d|SP0\d|NUP\d",
                   re.I)
@@ -50,6 +52,7 @@ _CC = re.compile(r"^(USB_?)?CC[12]?$", re.I)
 _CATHODE = re.compile(r"^(K|C|CATHODE)\d?$", re.I)
 _GATE = re.compile(r"^(G|GATE)\d?$", re.I)
 _BIAS = re.compile(r"BIAS", re.I)
+_PASSIVE = re.compile(r"^(R|RN|RT|C|L|D|FB|TP|TH|NTC|F|JP|SW)\d", re.I)
 _RAIL_FALL_S = 1e-3
 _INJECT_A = 5e-3
 _SERIES_MIN_OHM = 100.0
@@ -150,10 +153,29 @@ def _fed_ahead(b, net, conns):
                for n in _cc_nets(b, conns) for m in b.fitted(n))
 
 
+def _made_here(b, load, fuse):
+    """An on-board source feeds the fuse's far side: a driver one bead,
+    diode or FET away, or a converter through its output inductor. A boost's
+    or a filter's inductor takes supply from this net instead: the part
+    behind it has a supply pin here or on the inductor's far net."""
+    if any(b.types(n) & {"power_out", "output"}
+           for n in b.beyond(load, {fuse})[1]):
+        return True
+    fed = {m["ref"] for m in b.fitted(load)
+           if b.h["base_type"](m.get("pintype")) == "power_in"}
+    for m in b.fitted(load):
+        ref = m["ref"]
+        if b.h["part_kind"](ref) != "L" or ref.upper().startswith("FB"):
+            continue
+        far = _far(ref, load, b.pins)
+        if far and "power_in" not in b.types(far) \
+                and not fed & {x["ref"] for x in b.fitted(far)}:
+            return True
+    return False
+
+
 def _is_input(b, net, load, fuse, conns):
     """Does the port take supply in?"""
-    if any(_BARREL.search(b.text(j)) for j in conns):
-        return True
     for n in _cc_nets(b, conns):
         for m in b.fitted(n):
             far = _far(m["ref"], n, b.pins)
@@ -161,16 +183,15 @@ def _is_input(b, net, load, fuse, conns):
                     and b.h["is_ground"](far):
                 return True
     name = net.rsplit("/", 1)[-1]
-    if not _INPUT_NAME.search(name):
+    if "OUT" in name.upper() or _made_here(b, load, fuse):
         return False
-    refs = {m["ref"] for m in b.fitted(load)}
-    if any(b.h["part_kind"](r) == "L" and not r.upper().startswith("FB")
-           for r in refs):
-        return False
-    if "VBUS" in name.upper() and any(_CONN.match(r) for r in refs):
-        return False
-    return not any(b.types(n) & {"power_out", "output"}
-                   for n in b.beyond(load, {fuse})[1])
+    far = {m["ref"] for n in {load} | b.beyond(load, {fuse})[1]
+           for m in b.fitted(n) if _CONN.match(m["ref"])} - set(conns)
+    if any(_BARREL.search(b.text(j)) for j in conns):
+        # a second jack behind the fuse may be the one that feeds this one
+        return not any(_BARREL.search(b.text(j)) for j in far)
+    return bool(_INPUT_NAME.search(name)) and not (
+        "VBUS" in name.upper() and far)
 
 
 def clamp_before_fuse(nets, comps, comp_pins, h):
@@ -206,18 +227,27 @@ def clamp_before_fuse(nets, comps, comp_pins, h):
     yield {"checked": checked}
 
 
-def _feed(b, far, rails):
+def _feed(b, far, rails, near):
     """Where a feed resistor's far net gets its signal: 'driven', 'unsure'
     (no driver shows, so the signal could come either way), or '' for a
-    signal coming in."""
-    if _BIAS.search(far):
+    signal coming in. A second series resistor is followed: a two-stage
+    filter hides the pin that drives or reads the signal."""
+    if _BIAS.search(far.rsplit("/", 1)[-1]):
         return ""
-    types = b.types(far)
+    nets = {far}
+    if "output" not in b.types(far):
+        for m in b.fitted(far):
+            nxt = _far(m["ref"], far, b.pins)
+            if b.h["part_kind"](m["ref"]) == "R" and nxt \
+                    and nxt not in near and not b.h["is_ground"](nxt) \
+                    and not b.h["supply"](nxt):
+                nets.add(nxt)
+    types = set().union(*(b.types(n) for n in nets))
     if "output" in types:
         return "driven"
     if "input" in types or any("power_out" in b.types(r) for r in rails):
         return ""
-    ics = any(re.match(r"(U|IC)\d", m["ref"], re.I) for m in b.fitted(far))
+    ics = any(not _PASSIVE.match(m["ref"]) for n in nets for m in b.fitted(n))
     return "unsure" if ics else "driven"
 
 
@@ -233,7 +263,7 @@ def cap_on_analog_pin(nets, comps, comp_pins, h):
         conn = conns[0]
         # a resistor too small to limit the current doesn't part the
         # capacitor from the pin
-        group = {net}
+        group, small = {net}, {}
         for m in b.fitted(net):
             far, ohm = _far(m["ref"], net, comp_pins), None
             if h["part_kind"](m["ref"]) == "R":
@@ -241,6 +271,7 @@ def cap_on_analog_pin(nets, comps, comp_pins, h):
             if far and ohm is not None and ohm < _SERIES_MIN_OHM \
                     and not h["is_ground"](far) and not h["supply"](far):
                 group.add(far)
+                small[far] = m["ref"]
         rest = {(m["ref"], n) for n in group for m in b.fitted(n)
                 if m["ref"] != conn and not re.match(r"TP\d", m["ref"], re.I)
                 and not (re.match(r"D\d", m["ref"], re.I) and (
@@ -261,26 +292,29 @@ def cap_on_analog_pin(nets, comps, comp_pins, h):
                 continue
             if h["part_kind"](r) == "C":
                 if h["is_ground"](far) and val and val < 1:
-                    caps.append((val, r))
+                    caps.append((val, r, n))
             elif h["is_ground"](far):
                 continue
             elif h["supply"](far):
                 rail_pull = True
             elif val and val >= _SERIES_MIN_OHM:
-                how = _feed(b, far, [x for _, x in rails])
+                how = _feed(b, far, [x for _, x in rails], group)
                 if how:
                     feeds.append((how, r))
         if not feeds or rail_pull:
             continue
         volts, rail = rails[0]
         checked += 1
-        amps = sum(f for f, _ in caps) * volts / _RAIL_FALL_S
+        amps = sum(f for f, _, _ in caps) * volts / _RAIL_FALL_S
         if amps <= _INJECT_A:
             continue
         pin = next(str(m["pin"]) for m in nets[net] if m["ref"] == conn)
         yield {"kind": "cap_on_analog_pin", "net": net,
-               "caps": [r for _, r in sorted(caps, key=lambda c: (-c[0],
-                                                                  c[1]))],
+               "caps": [r for _, r, _ in sorted(caps,
+                                                key=lambda c: (-c[0], c[1]))],
+               # only when every capacitor is behind one of them
+               "small": sorted({small.get(n, "") for _, _, n in caps})
+               if net not in {n for _, _, n in caps} else [],
                "conn": conn, "pin": pin, "rail": rail, "volts": volts,
                "sure": any(how == "driven" for how, _ in feeds),
                "amps": amps, "limit_a": _INJECT_A}

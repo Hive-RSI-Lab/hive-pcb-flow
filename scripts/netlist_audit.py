@@ -6929,15 +6929,21 @@ def audit(parsed: dict, constraints: dict,
         is_out = ("an analog output to another board" if hit["sure"] else
                   "which looks like an analog output to another board (if "
                   "the signal comes in here instead, say so and leave it)")
+        small = " and ".join(hit["small"])
+        where = (f"behind only {small} (under 100 ohm) from" if small
+                 else "straight on")
+        fix = (f"Raise {small} to about 1k" if small else
+               f"Put a series resistor such as 1k between {conn} pin "
+               f"{hit['pin']} and {', '.join(caps)}")
         v("warning", "cap_on_analog_pin", hit["net"], [*caps, conn],
-          f"{what} straight on {conn} pin {hit['pin']} ('{hit['net']}'), "
-          f"{is_out}. When that board powers down, its {hit['volts']:g} V "
-          f"rail falls and the capacitance discharges through its input "
-          f"pin's clamp diode: about {ma:.{0 if ma >= 10 else 1}f} mA if the "
-          f"rail falls in 1 ms, over the {hit['limit_a'] * 1e3:g} mA a "
-          f"microcontroller pin commonly allows (check the host's "
-          f"datasheet). Put a series resistor such as 1k between "
-          f"{' and '.join(caps)} and {conn} pin {hit['pin']}",
+          f"{what} {'sit' if len(caps) > 1 else 'sits'} {where} {conn} pin "
+          f"{hit['pin']} ('{hit['net']}'), {is_out}. When that "
+          f"board powers down, its {hit['volts']:g} V rail falls and the "
+          f"capacitance discharges through its input pin's clamp diode: "
+          f"about {ma:.{0 if ma >= 10 else 1}f} mA if the rail falls in "
+          f"1 ms, over the {hit['limit_a'] * 1e3:g} mA a microcontroller "
+          f"pin commonly allows (check the host's "
+          f"datasheet). {fix}",
           at=[f"{conn}.{hit['pin']}"] +
              [f"{c}.{p}" for c in caps
               for p, n in sorted(comp_pins[c].items())
