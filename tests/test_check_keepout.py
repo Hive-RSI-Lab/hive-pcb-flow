@@ -37,6 +37,9 @@ def _entries(*keeps):
     ({"reason": "antenna, parts only", "copper": False}, False, None),
     ({"reason": "FPC tail lies here"}, False, None),
     ({"reason": "10 mm from the copper bar"}, False, None),
+    ({"reason": "heatsink land, and no copper cutout prevents it"}, False, None),
+    ({"reason": "no copper cut-out here"}, False, None),
+    ({"reason": "no copper, cutout above"}, True, False),
 ])
 def test_which_entries_keep_copper_out(entry, counts, declared):
     got = _entries(dict(entry, rect=R))

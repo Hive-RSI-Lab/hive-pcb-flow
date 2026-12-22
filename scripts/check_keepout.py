@@ -51,8 +51,10 @@ import keepout_gen  # noqa: E402
 SCRIPT = "check_keepout"
 AREA_TOL = 0.01          # mm2 left open, or of copper inside, that counts
 FLAG = {"tracks": "tracks", "vias": "vias", "pours": "copperpour"}
-# "bare copper island" and "10 mm from copper" are not a ban on copper
-WORDS = re.compile(r"\bantennas?\b|\bno (?:\w+ (?:or|and) )?copper\b", re.I)
+# "bare copper island" and "10 mm from copper" are not a ban on copper, and "no
+# copper cutout prevents it" (a heatsink land that is copper) is not one either
+WORDS = re.compile(r"\bantennas?\b|\bno (?:\w+ (?:or|and) )?copper\b"
+                   r"(?!\s+(?:cut-?\s?outs?|voids?|reliefs?|slots?)\b)", re.I)
 EVERY_LAYER = re.compile(r"\b(?:any|all|every|both|either) (?:copper )?"
                          r"layers?\b", re.I)
 
