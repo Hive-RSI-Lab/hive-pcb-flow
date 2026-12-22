@@ -33,6 +33,7 @@ mutants:
     check: check_return_path
     defect: In1 reference plane slotted under the RF feed
     expect:
+      kind: corridor_void
       # S4 fix: the board net is "/RF_FEED" (local label -> leading slash per
       # the convention above); the S1 entry missed the prefix
       net: /RF_FEED
@@ -46,6 +47,7 @@ mutants:
     check: check_return_path
     defect: GND return via deleted at the MCO F.Cu->B.Cu transition
     expect:
+      kind: missing_return_via
       net: /MCO
       pos: [141.0, 123.0]     # the layer transition needing a return via
       radius_mm: 2.0          # no same-reference via within this radius
@@ -56,6 +58,7 @@ mutants:
     check: check_current
     defect: 3V3 feed necked to 0.16 mm (budget 0.4 A, dT 10 C, 1 oz)
     expect:
+      kind: undersized_track
       net: "+3V3"
       segment: {start: [118.5, 106.95], end: [118.5, 110.5]}
       width_mm: 0.16
@@ -66,6 +69,7 @@ mutants:
     check: check_decoupling
     defect: C1 (VDD_3 100 nF) moved 15.7 mm from U1 pin 48
     expect:
+      kind: decoupler_distance
       ref: C1
       pin: U1.48
       min_distance_mm: 15.0   # flag when pad-to-pin exceeds class threshold
@@ -76,6 +80,7 @@ mutants:
     check: check_diffpair
     defect: 6.2 mm meander added to USB_DM only
     expect:
+      kind: diffpair_uncoupled
       pair: [/USB_DP, /USB_DM]
       min_skew_mm: 5.0        # golden pair skew is ~2.5 mm; mutant ~8.7
 
@@ -85,6 +90,7 @@ mutants:
     check: check_silk
     defect: silkscreen text printed across D1 pad 1
     expect:
+      kind: silk_over_pad
       ref: D1
       pos: [132.44, 129.5]
 
