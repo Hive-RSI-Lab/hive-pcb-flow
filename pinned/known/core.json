@@ -5419,6 +5419,51 @@
    "kind": "model_height_mismatch",
    "verdict": "?",
    "reason": "the HR911105A model's top is 13.84 mm, LCSC states 13.5 mm: 0.04 mm past the band; needs the HanRun drawing's height and tolerance to judge"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C209"
+   ],
+   "pos": [
+    36.112,
+    161.492
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "real",
+   "reason": "an 0805 ceramic with its pad 1.5 mm from the board edge, where 5 mm is the usual rule"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C219"
+   ],
+   "pos": [
+    39.116,
+    171.532
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "?",
+   "reason": "an 0805 at 4.5 mm, just inside the 5 mm rule; the files don't say how the board leaves its panel, or whether the part has a soft termination"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C226"
+   ],
+   "pos": [
+    38.412,
+    132.542
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "real",
+   "reason": "an 0805 ceramic 3.8 mm from the edge and 4.7 mm from the wall of mounting hole H1, in the corner the screw bends"
   }
  ]
 }

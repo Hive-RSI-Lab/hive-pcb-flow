@@ -103,6 +103,8 @@ DYNAMIC = {
         "a reference map keyed by copper layer",
     ("scripts/check_return_path.py", "si.nets.*.reference"):
         "a reference map keyed by copper layer",
+    ("scripts/check_rf_match.py", "rf_match.*.c_shunt.coss_pf"): _REF,
+    ("scripts/check_rf_match.py", "rf_match[].c_shunt.coss_pf"): _REF,
     ("scripts/check_si.py", "si.nets"): _NET,
     ("scripts/check_si.py", "si.victims"): _NET,
     ("scripts/check_surge.py", "surge.abs_max"): "keyed by REF.PAD or REF",
