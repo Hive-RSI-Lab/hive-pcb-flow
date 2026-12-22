@@ -558,6 +558,21 @@ target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
 
+## Amplifier input capacitors and the DC-detect fault
+
+`check_amp_input` (#1612) finds a class-D amplifier with a row in
+`reference/amp_inputs.yaml` on the board's netlist, reads its gain from the
+divider on the gain pin, and works out how long each input's coupling
+capacitor takes to settle: C x Zi x ln(bias / input threshold), with the
+capacitor and the input impedance at the top of their tolerance. Pull the
+audio plug and one input of a pair ramps for that long while the other sits
+still, which the part reads as DC on the speaker. Longer than the part's
+DC-detect window is a warning with the largest capacitor that fits. The
+supply is the lower of constraints.json `voltages` and the rail's name; a
+supply or gain it can't read is taken at the slowest case, and the finding
+says so. Planted fault: 2.2 uF +/-20 % on a TPA3118 at 20 dB and 12 V, up to
+465 ms against 420 ms.
+
 ## Op-amp outputs into a cable or a big capacitor
 
 `check_cap_load` follows every op-amp output on the board's netlist through
