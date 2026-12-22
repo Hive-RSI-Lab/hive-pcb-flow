@@ -375,6 +375,155 @@ def test_a_bucks_input_is_judged_at_its_own_draw(tmp_path, extra, entry, want):
     assert got["J3"]["current_a"] == 6.5 and got["J3"]["unbounded"]
 
 
+def _shared_rail(tmp_path, trunk, branch=2.0, loads=None, amps=4.88, extra=""):
+    """L1 = trunk = a fork, U1 and U2 one branch each: (rc, report)."""
+    _rail(tmp_path,
+          _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+          _fp("U1", "IC", 50, 5, ("1", 0, "3V3"), ("2", 3, "3V3")),
+          _fp("U2", "IC", 30, 20, ("1", 0, "3V3"), ("2", 3, "3V3")),
+          _track("3V3", 4, 30, trunk), _track("3V3", 30, 53, branch),
+          _track("3V3", 30, 33, branch).replace("(start 30 5)", "(start 30 5)")
+          .replace("(end 33 5)", "(end 30 20)"), extra)
+    cons = tmp_path / "c.json"
+    cons.write_text(json.dumps({"power": [{
+        "net": "3V3", "current_a": amps, "dt_c": 20,
+        **({"loads": loads} if loads else {})}]}), encoding="utf-8")
+    return _cli("check_power_path.py", "--pcb", str(tmp_path / "r.kicad_pcb"),
+                "--constraints", str(cons))
+
+
+def _amps(w, dt=20):
+    return check_power_path.amps_for_width(w, 0.035, dt)
+
+
+def test_loads_that_share_copper_are_judged_together(tmp_path):
+    """Two 2.44 A loads, each fine alone, through one join that carries one of
+    them: nothing was reported while each load was judged by itself."""
+    both = {"U1": 2.44, "U2": 2.44}
+    trunk = 1.0
+    assert 2.44 < _amps(trunk) < 4.88 < _amps(4)
+    rc, rep = _shared_rail(tmp_path, trunk, loads=both)
+    assert rc == 1, rep
+    (v,) = rep["violations"]
+    assert v["kind"] == "path_shared" and v["severity"] == "error"
+    assert v["loads"] == ["U1", "U2"] and v["current_a"] == 4.88
+    assert v["amps"] == pytest.approx(_amps(trunk), rel=1e-3)
+    assert {t["width_mm"] for t in v["neck_tracks"]} == {trunk}
+    # wide enough for both, or a second trunk beside the first
+    rc, rep = _shared_rail(tmp_path, 4, loads=both)
+    assert rc == 0, rep["violations"]
+    # the rail's budget is the most the two draw at once
+    rc, rep = _shared_rail(tmp_path, trunk, loads=both, amps=2.45)
+    assert rc == 0, rep["violations"]
+
+
+def test_a_shared_neck_behind_a_tighter_single_load_is_found(tmp_path):
+    """The rail's first min cut is not the only one: here all three loads'
+    trunk is wide enough and two of them share a thin piece after it."""
+    third = _fp("U3", "IC", 14, 20, ("1", 0, "3V3"), ("2", 3, "3V3")) + \
+        _track("3V3", 14, 15, 2).replace("(end 15 5)", "(end 14 20)")
+    neck = _track("3V3", 14, 30, 1.0)
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 50, 5, ("1", 0, "3V3"), ("2", 3, "3V3")),
+               _fp("U2", "IC", 30, 20, ("1", 0, "3V3"), ("2", 3, "3V3")),
+               _track("3V3", 4, 14, 3), neck, _track("3V3", 30, 53, 2),
+               _track("3V3", 30, 33, 2).replace("(end 33 5)", "(end 30 20)"),
+               third)
+    group = {"net": "3V3", "sources": ["L1"], "rail_a": 9.0, "dt_c": 20.0,
+             "loads": {"U1": 2.44, "U2": 2.44, "U3": 1.0}}
+    (r,) = check_power_path.shared_flow(bg, group, None, 0.02)
+    assert r["loads"] == ["U1", "U2"]
+    # a trunk short of all three by less than the neck is short of its two
+    group["loads"]["U3"] = _amps(3) - 2 * 2.44 + 0.5
+    got = check_power_path.shared_flow(bg, group, None, 0.02)
+    assert [r["loads"] for r in got] in (
+        [["U1", "U2"], ["U1", "U2", "U3"]], [["U1", "U2", "U3"], ["U1", "U2"]],
+        [["U1", "U2"]])
+    # the graph it was lent is given back as it was
+    graphs = {}
+    first = check_power_path.shared_flow(bg, group, None, 0.02, graphs)
+    assert check_power_path.shared_flow(bg, group, None, 0.02, graphs) == first
+
+
+def test_a_loads_own_pads_do_not_join_copper(tmp_path):
+    """U1 bridges two pieces of the net by its two pads; what U2 draws does
+    not flow through U1."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 20, 5, ("1", 0, "3V3"), ("2", 8, "3V3")),
+               _fp("U2", "IC", 50, 5, ("1", 0, "3V3")),
+               _track("3V3", 4, 20, 3), _track("3V3", 28, 50, 3))
+    group = {"net": "3V3", "sources": ["L1"], "rail_a": 9.0, "dt_c": 20.0,
+             "loads": {"U1": 1.0, "U2": 1.0}}
+    # U2 is open: path_flow says so, and there is nothing shared to report
+    assert check_power_path.path_flow(bg, "3V3", "L1", "U2", 20, None,
+                                      0.02)["amps"] == 0
+    assert check_power_path.shared_flow(bg, group, None, 0.02) == []
+
+
+def test_the_rails_total_is_judged_where_a_draw_is_unknown(tmp_path):
+    """U1's draw is listed, U3's one supply pin's is not: the copper leaving
+    the source still has to carry the rail."""
+    u3 = _fp("U3", "IC", 40, 20, ("1", 0, "3V3")) + \
+        _track("3V3", 40, 41, 0.3).replace("(end 41 5)", "(end 40 20)")
+    loads = {"U1": 1.0, "U2": 1.0}
+    rc, rep = _shared_rail(tmp_path, 1.0, loads=loads, extra=u3)
+    assert rc == 1, rep
+    (v,) = rep["violations"]
+    assert v["kind"] == "path_shared" and v["current_a"] == 4.88
+    assert "U3" in v["loads"] and "loads" in v["msg"]
+    rc, rep = _shared_rail(tmp_path, 4, branch=3, loads=loads, extra=u3)
+    assert rc == 0, rep["violations"]
+    # every part's draw known: their sum is what the copper carries
+    rc, rep = _shared_rail(tmp_path, 1.0, extra=u3,
+                           loads={**loads, "U3": 0.1})
+    assert rc == 0, rep["violations"]
+    assert "U3" in {p["to"] for p in rep["paths"]}
+
+
+def test_a_second_source_shares_the_load(tmp_path):
+    """Two phases feed one rail: each one's copper carries its half."""
+    ph2 = _fp("L2", "1uH", 50, 30, ("1", 0, "3V3"), ("2", -3, "SW2"))
+    bg = _rail(tmp_path, _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"),
+                             ("2", -3, "SW1")), ph2,
+               *[_ic(f"U{n}", 4, y, ("1", "SW", 0, f"SW{n - 8}"),
+                     ("2", "VIN", 3, "12V"))
+                 for n, y in ((9, 30), (10, 36))])
+    assert check_power_path.feeders(bg, "3V3", []) == {"L1", "L2"}
+
+
+def test_two_track_ends_that_graze_carry_the_overlap(tmp_path):
+    """Two 3 mm tracks whose round ends overlap by 0.2 mm read as one 3 mm
+    track: 0.2 mm apart from touching nothing, and 7 A on paper."""
+    def amps(gap, w=3.0):
+        bg = _rail(tmp_path,
+                   _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+                   _fp("U1", "IC", 50, 5, ("1", 0, "3V3")),
+                   _track("3V3", 4, 20, w), _track("3V3", 20 + gap, 50, w))
+        return check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+
+    whole = amps(0)
+    assert whole["amps"] == pytest.approx(_amps(3), rel=1e-3)
+    graze = amps(2.8)
+    wide = 2 * (1.5 ** 2 - 1.4 ** 2) ** 0.5
+    assert graze["amps"] == pytest.approx(_amps(wide), rel=1e-3)
+    (neck,) = graze["neck_tracks"]
+    assert neck["overlaps_track"] and neck["width_mm"] == round(wide, 3)
+    # a gap a rounding error wide is not a neck
+    assert amps(0.02)["amps"] == whole["amps"]
+    # not touching at all
+    assert amps(3.2)["amps"] == 0
+
+
+def test_overlap_width_of_two_round_ends():
+    f = check_power_path.overlap_width
+    assert f(1, 1, 0) == 2 and f(1, 1, 2) == 0 and f(1, 1, 3) == 0
+    assert f(1, 1, 1) == pytest.approx(3 ** 0.5)
+    assert f(2, 0.5, 1.9) == 1.0             # the small end is in the big one
+    assert 0 < f(2, 0.5, 2.3) < 1.0
+
+
 def test_ground_is_left_to_check_current(tmp_path):
     bg = _rail(tmp_path, _fp("J1", "IN", 4, 5, ("1", 0, "GND")),
                _fp("Q1", "FET", 20, 5, ("1", 0, "GND")))

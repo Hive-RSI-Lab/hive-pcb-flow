@@ -591,6 +591,9 @@ def power(fp, value, p1, p2, p3=None, ref="J1"):
     if p3:
         nets.setdefault(p3, []).append((ref, "3", ""))
     nets.setdefault("GND", []).append(("C1", "2", ""))
+    for i, n in enumerate(dict.fromkeys((p1, p2, p3))):
+        if n and n != "GND" and not n.startswith("unconnected-"):
+            nets[n].append(("U9", str(i + 1), ""))    # the net goes somewhere
     return board(nets, {ref: (value, fp), "C1": ("10u", "")})
 
 
@@ -662,6 +665,27 @@ def test_barrel_switch_contact_unused_or_with_the_sleeve_is_quiet():
     assert v == []
 
 
+def test_a_jack_contact_on_a_net_that_goes_nowhere_is_open():
+    """A label on the pin gives it a net name, not a connection."""
+    b = power(*HRO, "/VIN", "GND")
+    b["nets"]["GND"] = [m for m in b["nets"]["GND"] if m["ref"] != "J1"]
+    b["nets"]["/SLV"] = [{"ref": "J1", "pin": "2", "pinfunction": "",
+                          "pintype": ""}]
+    v, _ = cp.check(b, {})
+    assert [(x["kind"], x["pin"]) for x in v] == [("jack_contact_open", "2")]
+    b = power(*HRO, "/VIN", "GND")
+    b["nets"]["/VIN"] = [m for m in b["nets"]["/VIN"] if m["ref"] == "J1"]
+    v, _ = cp.check(b, {})
+    assert [(x["kind"], x["pin"]) for x in v] == [("jack_contact_open", "1")]
+
+
+def test_a_jack_with_both_contacts_on_one_net_fires():
+    v, _ = cp.check(power(*HRO, "GND", "GND"), {})
+    assert [(x["kind"], x["net"]) for x in v] == [
+        ("jack_contacts_joined", "GND")]
+    assert "shorts" in v[0]["msg"]
+
+
 def test_a_known_jack_part_is_held_to_its_stated_polarity():
     c = {"pinouts": [{"ref": "J1", "standard": "barrel-centre-positive"}]}
     assert kindlist(cp.check(power(*HRO, "GND", "+12V"), c)[0]) == [
@@ -679,6 +703,31 @@ def test_connector_asked_for_more_than_its_rating():
     assert cp.check(b, c(0.5))[0] == []
     # the jack's own share of the net, not the whole net
     assert cp.check(b, c(6.5, loads={"J1": 0.4}))[0] == []
+
+
+def test_connector_rating_is_per_contact():
+    """rated_a is what one contact carries (constraints_schema.md)."""
+    def block(vin, gnd):
+        return board({"/VIN": [("J1", str(i), "") for i in range(vin)]
+                      + [("U9", "1", "")],
+                      "GND": [("J1", str(vin + i), "") for i in range(gnd)]
+                      + [("U9", "2", "")]}, {"J1": ("KF301", "lib:X")})
+
+    def c(a):
+        return {"power": [{"net": "/VIN", "current_a": a}],
+                "pinouts": [{"ref": "J1", "rated_a": 3, "source": "maker"}]}
+    assert cp.check(block(2, 2), c(5))[0] == []
+    v, _ = cp.check(block(2, 2), c(7))
+    assert [(x["kind"], x["net"], x["current_a"], x["contacts"]) for x in v
+            ] == [("connector_over_current", "/VIN", 7, 2)]
+    # what comes in on two contacts goes back through one
+    v, _ = cp.check(block(2, 1), c(5))
+    assert [(x["kind"], x["net"], x["current_a"], x["contacts"]) for x in v
+            ] == [("connector_over_current", "GND", 5, 1)]
+    # a barrel jack's rating is the jack's: its switch pad adds nothing
+    v, _ = cp.check(power(*HRO, "/VIN", "GND", "/VIN"),
+                    {"power": [{"net": "/VIN", "current_a": 0.8}]})
+    assert kindlist(v) == ["connector_over_current"]
 
 
 def test_connector_rating_unknown_warns_from_two_amps_until_stated():
