@@ -887,11 +887,18 @@ class _FileLint:
                 if not (isinstance(val, list) and all(
                         isinstance(e, dict)
                         and isinstance(e.get("ref"), str)
-                        and isinstance(e.get("standard"), str)
+                        and (isinstance(e.get("standard"), str)
+                             or ("standard" not in e and "rated_a" in e))
+                        and (e.get("rated_a") is None or (
+                            isinstance(e["rated_a"], (int, float))
+                            and not isinstance(e["rated_a"], bool)
+                            and e["rated_a"] > 0
+                            and isinstance(e.get("source"), str)))
                         for e in val)):
                     self.add("error", "bad_type",
                              f"{path}: pinouts must be a list of "
-                             "{ref: J8, standard: <connector_pinouts row>}",
+                             "{ref: J8, standard: <connector_pinouts row>} "
+                             "or {ref: J1, rated_a: amps, source: text}",
                              path)
             elif key == "testpoints":
                 # check_testpoints (#470): probe rules and the nets in scope

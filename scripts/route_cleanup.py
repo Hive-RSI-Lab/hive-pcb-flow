@@ -28,6 +28,12 @@ emits route_edit ops:
      BRIDGE of the net's full copper graph (tracks+vias+pads+zones) is load-
      bearing by definition and is vetoed, never removed. After loop removal
      the dangling sweep re-runs once (a broken loop can orphan a stub).
+     Left whole: a loop on a net --constraints says carries real current (its
+     `power` and `power_paths` nets and every net check_power_path derives
+     from them), where the second track is there to share the current and the
+     test above sees connections, not amps; and a loop on a kept net (pass
+     3). Both are counted in `loops_kept`. Without --constraints no current
+     is known, so a widened rail loses its second track: pass it.
   3. SNAP (skip with --no-snap): every straight segment check_route_style
      calls off-angle (its own `off_angle` helper) is rerouted between the
      same endpoints on 0/90 and 45-degree legs. A segment is first cut at
@@ -60,7 +66,9 @@ emits route_edit ops:
      jogs (fact `jogs_merged`). --dejog merges every needless jog on the
      board the same way, snapped leg or not (a grid router's 0.1 mm
      staircases: 1392 on hifi-receiver-2 core, a third of them legal to
-     merge), on every net the snap would touch. Left alone: a piece with no legal route,
+     merge), on every net the snap would touch - and joins the pieces of every
+     straight trace (fact `splits_joined`), on kept nets too, since no copper
+     moves. Left alone: a piece with no legal route,
      every diff-pair member (check_diffpair.discover_pairs by name, unless
      --constraints declares diff_pairs - then that list, even [], is the
      whole set, so speaker A+/A- nets get snapped), every net
@@ -69,7 +77,8 @@ emits route_edit ops:
      length_match groups, rf entries, high_speed entries with an
      impedance_ohm), since bending one side alone breaks a pair's coupling
      and a matched net's length. Each one left is listed in `off_angle_left` with
-     its reason (blocked + the limiting net, or kept_net); check_route_style
+     its reason (blocked + the limiting net, kept_net or locked: no pass
+     changes a locked track or via); check_route_style
      fails verify on it until it is fixed by hand or waived for that net.
   4. CORNERS (skip with --no-smooth): same-net/layer/width segment pairs
      meeting at 88-92 deg with both legs >= 3*width get a 45-deg chamfer:
@@ -77,7 +86,9 @@ emits route_edit ops:
      connecting diagonal - only when the diagonal's corridor (width/2 +
      0.2 mm) is clear of foreign copper and of pad copper of ANY net, and the
      corner is not at a pad center/via (0.05 mm) or near other attachments.
-     Segments the snap pass replaced are not chamfered.
+     Segments the snap pass replaced are not chamfered, nor is any net pass 3
+     leaves alone: a chamfer shortens a matched net and bends one side of a
+     pair.
 
 --snap-only runs pass 3 alone (no dangling/loop/corner edits). It is the
 routing stage's mandatory step after plane_repair; the full cleanup stays
@@ -104,7 +115,7 @@ import argparse
 import math
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -942,8 +953,9 @@ def _path_margin(s: Seg, pts, env: SnapEnv, trees: dict, added: list,
             half + env.edge + SNAP_MARGIN)
         why = "board edge"
         per[EDGE] = worst
+    copper = legs.buffer(half + SNAP_MARGIN) if env.keepouts else legs
     for layers, poly in env.keepouts:
-        if s.layer in layers and poly.intersects(legs):
+        if s.layer in layers and poly.intersects(copper):
             return -math.inf, "keepout", -math.inf, {EDGE: -math.inf}
     tree, items = trees.get(s.layer, (None, []))
     reach = half + max([env.floor, env.hole]
@@ -994,9 +1006,11 @@ def _chain(a, pts, b) -> list:
 
 
 def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
-               skip_nets=frozenset(), cap: int = 5, dejog: bool = False
-               ) -> tuple[list[dict], list[dict], list[dict], int]:
-    """Plans for off-angle segments -> (ops, snaps, left, jogs_merged).
+               skip_nets=frozenset(), cap: int = 5, dejog: bool = False,
+               fillfn=None
+               ) -> tuple[list[dict], list[dict], list[dict], int, int]:
+    """Plans for off-angle segments -> (ops, snaps, left, jogs_merged,
+    splits_joined).
 
     Each off-angle segment (cut at its tee joints, if any) gets the legal
     route that makes the fewest needless jogs, then has the most spare
@@ -1006,8 +1020,11 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
     snapped leg in it is merged: its three segments become one dogleg (or
     one straight) between the outer ends when that is legal and leaves the
     net with fewer jogs; with `dejog`, every needless jog on a net not in
-    `skip_nets` is, snapped leg or not. The ops are the difference between the board and
-    the final copper: removes for replaced segments, add_track for legs."""
+    `skip_nets` is, snapped leg or not, and the pieces of a straight trace
+    are joined on every net (_join_splits). `fillfn(net, layer)` is the
+    net's own poured copper there, which a snap, a merge or a join has to
+    go on touching. The ops are the difference between the board and the final
+    copper: removes for replaced segments, add_track for legs."""
     from shapely.strtree import STRtree  # noqa: PLC0415
     trees = {}
     for layer, items in env.obstacles.items():
@@ -1037,6 +1054,13 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
         live.setdefault((s.net, s.layer), {})[k] = (s.a, s.b, s.width, k)
     board = {s.uuid for s in segs if s.uuid}
     legs: dict[str, tuple] = {}    # leg id -> (net, layer)
+    was: dict = {}    # joined track id -> the joints it has swallowed
+
+    def pours(net, layer) -> list:
+        g = fillfn(net, layer) if fillfn else None
+        return [] if g is None else [p for p in getattr(g, "geoms", [g])
+                                     if not p.is_empty]
+
     anchors: dict[tuple, list] = {}
     for v in vias:
         for layer in v.layers:
@@ -1045,6 +1069,10 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
     for pd in pads:
         for layer in pd.layers:
             anchors.setdefault((pd.net, layer), []).append(pd.poly)
+    for net, layer, aline, _aw in arcs:      # a joint an arc shares is taken
+        for e in (aline.coords[0], aline.coords[-1]):
+            anchors.setdefault((net, layer), []).append(
+                Point(e[0], e[1]).buffer(1e-3))
 
     def jogs_made(s: Seg, path) -> int:
         """Needless jogs the legs of `path` form with the tracks at its ends."""
@@ -1074,6 +1102,10 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
                     limit = limit or why
                     continue
                 path = _chain(a, pts, b)
+                if not _pours_kept(LineString([a, b]), LineString(path),
+                                   s.width / 2.0, pours(s.net, s.layer)):
+                    limit = limit or "its own pour"
+                    continue
                 rank = (-jogs_made(s, path), m)
                 if best is None or rank > best[0]:
                     best = (rank, name, path)
@@ -1123,26 +1155,40 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
             break
     every = (sorted((k for k in live if k[0] not in skip_nets), key=str)
              if dejog else None)
+
+    def join() -> int:
+        return sum(_join_splits(live, key, legs, board, gone,
+                                anchors.get(key, []), vias, pads, arcs, put,
+                                pours(*key), was)
+                   for key in sorted(live, key=str)) if dejog else 0
+
+    joined = join()       # first, so a slide sees whole runs
     merged = _merge_jogs(live, legs, board, gone, anchors, env, trees,
-                         added, vias, pads, arcs, put, keys=every)
+                         added, vias, pads, arcs, put, keys=every,
+                         pours=pours)
+    joined += join()
     ops = [{"op": "remove", "uuid": u} for u in sorted(gone & board)]
     for (net, layer), cur in sorted(live.items(), key=lambda kv: kv[0]):
         for lid in sorted(k for k in cur if k in legs):
             a, b, w, _k = cur[lid]
             ops.append({"op": "add_track", "start": _r6(a), "end": _r6(b),
-                        "width": round(w, 4), "layer": layer, "net": net})
-    return ops, snaps, sorted(left.values(), key=lambda x: x["uuid"]), merged
+                        "width": round(w, 6), "layer": layer, "net": net})
+    return (ops, snaps, sorted(left.values(), key=lambda x: x["uuid"]),
+            merged, joined)
 
 
 def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
-                vias, pads, arcs, put, cap: int = 50, keys=None) -> int:
+                vias, pads, arcs, put, cap: int = 50, keys=None,
+                pours=lambda _net, _layer: []) -> int:
     """Merge the needless jogs (check_route_style.find_jogs) that have a
     snapped leg in them, or every one on the (net, layer) `keys` when
     given (--dejog): s1-s2-s3 through two bare joints becomes one route
     from s1's far end to s3's far end - straight when that is on the grid,
-    else the dogleg with the most spare clearance - when all three are the
-    same width, none has another track joining mid-length, the route is
-    legal, and the net ends with fewer jogs. Returns how many merged."""
+    else a dogleg or a slide - when every piece it replaces is the same
+    width, no other track is left behind, the route is legal, and the net
+    ends with fewer jogs. The route that leaves the fewest jogs wins, then
+    the fewest pieces, then the most spare clearance. Returns how many
+    merged."""
     merged = 0
     every = keys is not None
     if keys is None:
@@ -1150,6 +1196,7 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
     for key in keys:
         net, layer = key
         anch = anchors.get(key, [])
+        fills = pours(net, layer)
         # a merge takes out at least one segment, so a net's own length
         # bounds the merges --dejog can make on it
         for _ in range(max(cap, len(live[key])) if every else cap):
@@ -1158,61 +1205,214 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
             jogs = crs.find_jogs(vals, anch)
             done = False
             for _pos, _side, mid in jogs:
-                a, b, w, _ = cur[mid]
-                ka, kb = crs._key(a), crs._key(b)
-                i1 = next(k for k, t in cur.items() if k != mid
-                          and ka in (crs._key(t[0]), crs._key(t[1])))
-                i3 = next(k for k, t in cur.items() if k != mid
-                          and kb in (crs._key(t[0]), crs._key(t[1])))
-                trio = (i1, mid, i3)
-                if not (every or any(k in legs for k in trio)) or any(
-                        k not in legs and k not in board for k in trio):
-                    continue
-                if len({round(cur[k][2], 4) for k in trio}) != 1:
-                    continue
-                t1, t3 = cur[i1], cur[i3]
-                p0 = t1[0] if crs._key(t1[1]) == ka else t1[1]
-                p3 = t3[1] if crs._key(t3[0]) == kb else t3[0]
-                segs_now = [Seg(str(k), net, layer, t[2], t[0], t[1])
-                            for k, t in cur.items()]
-                names = {str(k) for k in trio}
-                if any(_tee_joints(sg, segs_now, vias, pads, arcs) != []
-                       for sg in segs_now if sg.uuid in names):
-                    continue
-                pseudo = Seg("", net, layer, w, p0, p3)
-                before = _path_margin(pseudo, [a, b], env, trees, added,
-                                      gone)[3]
-                cands = ([("straight", [])] if not crs.off_angle(p0, p3)
-                         else snap_paths(p0, p3)[:2])
                 best = None
-                for _name, pts in cands:
-                    m, _why, hard, per = _path_margin(pseudo, pts, env,
-                                                      trees, added, gone)
+                for ids, old, new in _jog_routes(cur, mid, legs, board,
+                                                 anch, every):
+                    if not _joins_kept(cur, ids, old, new, net, layer, vias,
+                                       pads, arcs, fills):
+                        continue
+                    w = cur[mid][2]
+                    pseudo = Seg("", net, layer, w, old[0], old[-1])
+                    before = _path_margin(pseudo, old[1:-1], env, trees,
+                                          added, gone)[3]
+                    m, _why, hard, per = _path_margin(
+                        pseudo, new[1:-1], env, trees, added, gone)
                     if not _legal(m, hard, per, before):
                         continue
-                    path = _chain(p0, pts, p3)
-                    trial = [t for k, t in cur.items() if k not in trio]
+                    trial = [t for k, t in cur.items() if k not in ids]
                     trial += [(p, q, w, f"t{i}")
-                              for i, (p, q) in enumerate(zip(path, path[1:]))]
+                              for i, (p, q) in enumerate(zip(new, new[1:]))]
                     n = len(crs.find_jogs(trial, anch))
-                    if n < len(jogs) and (best is None
-                                          or (n, -m) < best[0]):
-                        best = ((n, -m), path)
+                    rank = (n, len(trial), -m)
+                    if n < len(jogs) and (best is None or rank < best[0]):
+                        best = (rank, new, ids, w)
                 if best is None:
                     continue
-                for k in trio:
+                _rank, path, ids, w = best
+                for k in ids:
                     del cur[k]
                     if k in board:
                         gone.add(k)
-                base = next((str(k).split(":")[0] for k in trio
+                base = next((str(k).split(":")[0] for k in ids
                              if k in legs), str(mid))
-                put(key, base, best[1], w)
+                put(key, base, path, w)
                 merged += 1
                 done = True
                 break
             if not done:
                 break
     return merged
+
+
+def _join_splits(live, key, legs, board, gone, anch, vias, pads, arcs, put,
+                 fills=(), was=None) -> int:
+    """Turn two pieces of one straight trace into one track, wherever the
+    joint between them is bare, they are as wide as each other and the joint
+    lies on the line between their far ends. The copper stays where it is, so
+    this needs no clearance check and holds for a diff pair or a matched net
+    too. For that every joint swallowed on the way has to lie on the final
+    line, not just the last one: a curve cut fine enough looks straight at
+    each joint. `was` carries those joints from one call to the next.
+    Returns how many joints went."""
+    net, layer = key
+    was = {} if was is None else was
+    joined = 0
+    kept: set = set()         # joints that have to stay
+    while True:
+        cur = live[key]
+        ends: dict = {}
+        for k, t in cur.items():
+            for e in {crs._key(t[0]), crs._key(t[1])}:
+                ends.setdefault(e, []).append(k)
+        for pos, _why, _uuid in crs.find_splits(list(cur.values()), anch)[0]:
+            if pos in kept:
+                continue
+            ids = tuple(ends[pos])
+            old = [_far_end(cur, ids[0], pos), _joint(cur, ids[0], pos),
+                   _far_end(cur, ids[1], pos)]
+            new = [old[0], old[2]]
+            past = [*was.get(ids[0], ()), old[1], *was.get(ids[1], ())]
+            line = LineString(new)
+            if (not all(k in legs or k in board for k in ids)
+                    or any(line.distance(Point(j)) > 1e-3 for j in past)
+                    or not _joins_kept(cur, ids, old, new, net, layer, vias,
+                                       pads, arcs, fills)):
+                kept.add(pos)
+                continue
+            w = cur[ids[0]][2]
+            for k in ids:
+                del cur[k]
+                if k in board:
+                    gone.add(k)
+            base = next((str(k).split(":")[0] for k in ids if k in legs),
+                        str(ids[0]))
+            put(key, base, new, w)
+            was[f"{base}:{len(legs)}"] = past
+            joined += 1
+            break
+        else:
+            return joined
+
+
+def _joint(cur, sid, joint) -> tuple:
+    a, b = cur[sid][:2]
+    return a if crs._key(a) == joint else b
+
+
+def _far_end(cur, sid, joint) -> tuple:
+    a, b = cur[sid][:2]
+    return b if crs._key(a) == joint else a
+
+
+def _jog_routes(cur, mid, legs, board, anch, every) -> list[tuple]:
+    """Routes without the jog s1-s2-s3 (s2 = `mid`): [(ids it replaces, the
+    old points, the new points)]. Two kinds:
+      * end to end: s1's far end to s3's, straight or as a dogleg;
+      * a slide (--dejog): s1 moves sideways onto s3's line, and the track
+        s0 before it is cut or grown to where it meets that line (or the
+        same from the other end). Both runs keep their heading, so nothing
+        but the small sidestep goes.
+    Every track replaced is one this run may touch and as wide as s2."""
+    ends: dict = {}
+    for k, t in cur.items():
+        for e in {crs._key(t[0]), crs._key(t[1])}:
+            ends.setdefault(e, []).append(k)
+    a, b, w, _ = cur[mid]
+    ka, kb = crs._key(a), crs._key(b)
+    i1 = next(k for k in ends[ka] if k != mid)
+    i3 = next(k for k in ends[kb] if k != mid)
+    trio = (i1, mid, i3)
+
+    def ours(ids) -> bool:
+        return (all(k in legs or k in board for k in ids)
+                and len({round(cur[k][2], 4) for k in ids}) == 1)
+
+    if not (every or any(k in legs for k in trio)) or not ours(trio):
+        return []
+    p0, p3 = _far_end(cur, i1, ka), _far_end(cur, i3, kb)
+    routes = [(trio, [p0, a, b, p3], _chain(p0, pts, p3))
+              for _name, pts in ([("straight", [])]
+                                 if _on_heading(p0, p3)
+                                 else snap_paths(p0, p3)[:2])]
+    if not every:
+        return routes
+    for near, far, j1, j2, p, q in ((i1, i3, a, b, p0, p3),
+                                    (i3, i1, b, a, p3, p0)):
+        # slide `near` onto the line of `far` (it runs j2 -> q)
+        kp = crs._key(p)
+        if len(ends[kp]) != 2 or any(g.covers(Point(kp)) for g in anch):
+            continue
+        i0 = next(k for k in ends[kp] if k != near)
+        ids = (i0, near, mid, far)
+        if len(set(ids)) != 4 or not ours(ids):
+            continue
+        o = _far_end(cur, i0, kp)
+        x = _meet(o, p, j2, q)
+        if x is not None:
+            routes.append((ids, [o, p, j1, j2, q], _chain(o, [x], q)))
+    return routes
+
+
+def _on_heading(a, b) -> bool:
+    """Whether a-b is a true 0/45/90 line, to TOL at its far end. Stricter
+    than off_angle, whose 1 degree lets a 12 mm run drift 0.2 mm: a merge
+    may not trade a jog for a slanted track."""
+    dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+    return min(dx, dy, abs(dx - dy) / math.sqrt(2)) <= TOL
+
+
+def _meet(o, p, j, q):
+    """Where the line o->p meets the line j->q, or None when they run
+    parallel or either run would have to turn back to get there."""
+    d, e = (p[0] - o[0], p[1] - o[1]), (q[0] - j[0], q[1] - j[1])
+    cross = d[0] * e[1] - d[1] * e[0]
+    if abs(cross) < 0.5 * math.hypot(*d) * math.hypot(*e):
+        return None               # parallel (45 degrees gives 0.707)
+    t = ((j[0] - o[0]) * e[1] - (j[1] - o[1]) * e[0]) / cross
+    x = (round(o[0] + t * d[0], 6), round(o[1] + t * d[1], 6))
+    if t < 0 or (q[0] - x[0]) * e[0] + (q[1] - x[1]) * e[1] < 0:
+        return None
+    return x
+
+
+def _pours_kept(was, now, half, fills) -> bool:
+    """Whether every pour in `fills` that a track along `was` touches is
+    still touched by one as wide along `now`."""
+    return not any(was.distance(g) <= half
+                   and now.distance(g) > max(half - 1e-3, was.distance(g))
+                   for g in fills)
+
+
+def _joins_kept(cur, ids, old, new, net, layer, vias, pads, arcs,
+                fills=()) -> bool:
+    """Whether all own-net copper joined to the tracks `ids` (along the
+    points `old`) is still joined once they run along `new`. KiCad joins two
+    items when an anchor of one (track and arc ends, via and pad centres)
+    lies in the other's copper, so both ways count: an anchor on the old
+    copper may end up no further off the new centreline, and a joint of the
+    old tracks that lies on another track may not go away. A pour (`fills`)
+    joins a track wherever their copper meets, anchor or not, and may be fed
+    by nothing else, so each one the old tracks touch stays touched."""
+    half = cur[ids[0]][2] / 2.0
+    others = [(LineString([t[0], t[1]]), t[2] / 2.0)
+              for k, t in cur.items() if k not in ids]
+    others += [(aline, aw / 2.0) for n, ly, aline, aw in arcs
+               if n == net and ly == layer]
+    marks = [e for line, _h in others
+             for e in (line.coords[0], line.coords[-1])]
+    marks += [v.at for v in vias if v.net == net and layer in v.layers]
+    marks += [pd.center for pd in pads if pd.net == net and layer in pd.layers]
+    was, now = LineString(old), LineString(new)
+    if not _pours_kept(was, now, half, fills):
+        return False
+    for e in marks:
+        d = was.distance(Point(e))
+        if d <= half + TOL and now.distance(Point(e)) > max(1e-3, d):
+            return False
+    ends = [Point(old[0]), Point(old[-1])]
+    return not any(line.distance(Point(j)) <= h
+                   and all(line.distance(e) > h for e in ends)
+                   for j in old[1:-1] for line, h in others)
 
 
 def _snap_legs(ops):
@@ -1342,7 +1542,8 @@ def snap_env(bg: geom.BoardGeom) -> SnapEnv:
     per_net, floor, edge, hard, hard_floor, hole_clr = _rules_clearance(
         bg.path, sorted(bg.nets))
     keepouts = tuple(
-        (tuple(ra["layers"]), ra["outline"]) for ra in bg.rule_areas
+        (tuple(ra["layers"]), ra["outline"])
+        for ra in [*bg.rule_areas, *bg.footprint_rule_areas]
         if ra.get("flags", {}).get("tracks") == "not_allowed"
         and not ra["outline"].is_empty)
     outline = bg.outline if bg.outline is not None \
@@ -1455,12 +1656,21 @@ def find_corners(segs, vias, pads, foreign_fn, tol=TOL,
 def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
                snap: bool = True, hygiene: bool = True,
                keep_nets=(), discover: bool = True,
-               dejog: bool = False) -> dict:
+               dejog: bool = False, power_nets=()) -> dict:
     """All four passes over one parse -> {ops, op_layers, facts...}.
     hygiene=False (--snap-only) skips dangling, loops and corners.
     discover=False leaves name-paired nets (X_P/X_N, A+/A-) to the snap
     too: constraints that declare diff_pairs, even as [], name them all.
-    dejog=True has pass 3 merge every needless jog, not only snapped ones."""
+    dejog=True has pass 3 merge every needless jog, not only snapped ones.
+    keep_nets keep their shape (no loop broken, no snap, no chamfer);
+    power_nets only keep their loops.
+    Locked copper stays as it is: with no uuid it is an anchor only."""
+    locked = {x.uuid for x in [*bg.tracks_of(), *bg.vias_of()]
+              if x.locked and x.uuid}
+    fixed = [s for s in segs if s.uuid in locked
+             and crs.off_angle(s.a, s.b)]
+    segs = [replace(s, uuid="") if s.uuid in locked else s for s in segs]
+    vias = [replace(v, uuid="") if v.uuid in locked else v for v in vias]
     pads = [PadItem(p.net, tuple(p.layers), p.center, p.poly)
             for p in bg.pads_of()]
     arcs = tuple((t.net, t.layer, t.shape, t.width) for t in bg.tracks_of()
@@ -1478,8 +1688,21 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     dead = set(gone_s) | set(gone_v)
     alive_s = [s for s in segs if s.uuid not in dead]
     alive_v = [v for v in vias if v.uuid not in dead]
-    loop_uuids, _loops = (find_loops(alive_s, alive_v) if hygiene
-                          else ([], 0))
+    skip = set(keep_nets)
+    if discover:
+        import check_diffpair  # noqa: PLC0415 - lazy
+        skip |= {n for pair in check_diffpair.discover_pairs(bg.nets)
+                 for n in pair}
+    whole = skip | set(power_nets)
+    loop_uuids, loops_kept = [], {}
+    if hygiene:
+        victims, _loops = find_loops(alive_s, alive_v)
+        net_of = {s.uuid: s.net for s in alive_s}
+        for u in victims:
+            if net_of[u] in whole:
+                loops_kept[net_of[u]] = loops_kept.get(net_of[u], 0) + 1
+            else:
+                loop_uuids.append(u)
     # T6/V13 guard: a victim that is a bridge of the net's FULL connectivity
     # graph is load-bearing - veto its removal (the loop stays, warning-level
     # outcome; the veto can only PREVENT copper loss).
@@ -1500,16 +1723,16 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     snap_ops: list[dict] = []
     snaps: list[dict] = []
     left: list[dict] = []
-    merged = 0
+    merged = joined = 0
     env = None
     if snap:
-        import check_diffpair  # noqa: PLC0415 - lazy
-        found = check_diffpair.discover_pairs(bg.nets) if discover else []
-        skip = {n for pair in found for n in pair} | set(keep_nets)
         env = snap_env(bg)
-        snap_ops, snaps, left, merged = find_snaps(
+        snap_ops, snaps, left, merged, joined = find_snaps(
             alive_s, alive_v, pads, arcs, env, frozenset(skip),
-            dejog=dejog)
+            dejog=dejog, fillfn=fillfn)
+        left += [{"uuid": s.uuid, "net": s.net, "layer": s.layer,
+                  "pos": _r4(((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2)),
+                  "reason": "locked"} for s in fixed]
     corner_ops: list[dict] = []
     corners: list[dict] = []
     if smooth and hygiene:
@@ -1527,8 +1750,9 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
                        tuple(o["start"]), tuple(o["end"]))
                    for o in snap_ops if o["op"] == "add_track"]
         corner_ops, corners = find_corners(
-            [s for s in alive_s if s.uuid not in snapped], alive_v, pads,
-            foreign, attach=planned)
+            [s for s in alive_s
+             if s.uuid not in snapped and s.net not in skip],
+            alive_v, pads, foreign, attach=planned)
     ops = ([{"op": "remove", "uuid": u} for u in gone_s]
            + [{"op": "remove", "uuid": u} for u in gone_v]
            + [{"op": "remove", "uuid": u} for u in loop_uuids]
@@ -1548,8 +1772,10 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
         "dangling_segments": len(gone_s), "dangling_vias": len(gone_v),
         "dangling_removed": len(gone_s) + len(gone_v),
         "loops_broken": len(loop_uuids), "loop_bridge_vetoed": len(loop_vetoed),
+        "loops_kept": dict(sorted(loops_kept.items())),
         "off_angle_snapped": len(snaps), "snaps": snaps,
         "off_angle_left": left, "jogs_merged": merged,
+        "splits_joined": joined,
         "orphaned_after_loops": len(orphan_s) + len(orphan_v),
         "corners_smoothed": len(corners),
         "corners": corners,
@@ -1598,6 +1824,21 @@ def constraint_keep_nets(cons: dict, board_nets=None) -> set[str]:
     return out
 
 
+def constraint_power_nets(bg: geom.BoardGeom, cons: dict) -> set[str]:
+    """Nets whose copper is sized for a current: every `power` and
+    `power_paths` entry, and every net check_power_path derives from them
+    (past a fuse or a shunt, a USB PD input). Parallel tracks there share the
+    load, so the loop pass must not break them."""
+    import check_power_path  # noqa: PLC0415 - lazy
+    # the temperature rise sizes copper; it does not change which nets count.
+    # First, because it refuses a power entry nobody can read.
+    out = {p["net"] for p in
+           check_power_path.planned_paths(bg, cons, [], 10.0)}
+    return out | {e["net"] for key in ("power", "power_paths")
+                  for e in cons.get(key) or []
+                  if isinstance(e, dict) and e.get("net")}
+
+
 def _drc_facts(report: dict) -> dict:
     counts = report["counts"]
     return {
@@ -1628,12 +1869,13 @@ def run(argv: list[str] | None = None):
                          "snap made")
     ap.add_argument("--keep-net", action="append", default=[],
                     metavar="NET",
-                    help="leave this net's off-angle segments (an RF or "
-                         "length-matched net); repeatable")
+                    help="leave this net's shape: no snap, loop break or "
+                         "chamfer (an RF or length-matched net); repeatable")
     ap.add_argument("--constraints", default=None,
                     help="constraints.json: also leave its diff_pairs, "
                          "length_match, rf and impedance-controlled "
-                         "high_speed nets")
+                         "high_speed nets, and the parallel tracks of its "
+                         "power nets")
     ap.add_argument("--out-report", default=None)
     args = ap.parse_args(argv)
     if args.snap_only and args.no_snap:
@@ -1650,6 +1892,7 @@ def run(argv: list[str] | None = None):
     # (S11 review finding; plane_repair has the same guard).
     bg.assert_fresh()
     keep = set(args.keep_net)
+    power: set[str] = set()
     discover = True
     if args.constraints:
         cons = checklib.load_json(args.constraints, "constraints")
@@ -1657,6 +1900,7 @@ def run(argv: list[str] | None = None):
             raise CheckError(f"constraints {args.constraints} is not an "
                              "object")
         keep |= constraint_keep_nets(cons, bg.nets)
+        power = constraint_power_nets(bg, cons)
         # a declared diff_pairs list is the whole set: speaker A_SPK_L+/-
         # are not a pair just because their names end in +/-
         discover = not isinstance(cons.get("diff_pairs"), list)
@@ -1664,11 +1908,14 @@ def run(argv: list[str] | None = None):
     plan = build_plan(bg, segs, vias, smooth=not args.no_smooth,
                       snap=not args.no_snap, hygiene=not args.snap_only,
                       dejog=args.dejog,
-                      keep_nets=sorted(keep), discover=discover)
+                      keep_nets=sorted(keep), discover=discover,
+                      power_nets=sorted(power))
     facts = {k: plan[k] for k in (
         "dangling_removed", "dangling_segments", "dangling_vias",
-        "loops_broken", "loop_bridge_vetoed", "orphaned_after_loops",
+        "loops_broken", "loop_bridge_vetoed", "loops_kept",
+        "orphaned_after_loops",
         "off_angle_snapped", "snaps", "off_angle_left", "jogs_merged",
+        "splits_joined",
         "corners_smoothed", "corners")}
 
     if args.dry_run:

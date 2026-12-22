@@ -135,6 +135,11 @@ H2 are reports, H3 and H4 wait for the person's look, H5 (pay) is the person's. 
 before moving on - run them when they can run, and before release they must
 pass (the attestation checks that, the phase does not).
 
+Call a board routed only when `scripts/routed.py --pcb <board>` says so:
+`drc_routed` and `verify` have both passed, in full, on this version of the
+file. No open connections is not enough. Quote its `line` with any picture or
+report of the routing.
+
 Machine gates (defined in `reference/gates.yaml`, run via
 `scripts/gate.py --gate <name> <input> --workspace <ws>`):
 
