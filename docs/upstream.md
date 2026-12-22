@@ -67,7 +67,7 @@ What moved where:
   runs out, and a re-run skips parts already whole in the library;
   `schlib.Sheet` registers the project's own symbol libraries from its
   `sym-lib-table`; the ERC gate reports `pin_types` and warns when every pin
-  is passive; `board_init --origin` keeps a re-run's outline where the board
+  is passive, or most of an IC's are; `board_init --origin` keeps a re-run's outline where the board
   had it; the schematic role prompts give `kc.py`'s positional input. From routing lite-main (hifi-receiver-2), a
   dense 2-layer power board: `stitch_vias` and `planes_gen` read KiCad's
   hole_to_hole as drill edge to drill edge; `route_auto` carries the hole

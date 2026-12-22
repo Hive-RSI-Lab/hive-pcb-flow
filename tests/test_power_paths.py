@@ -12,6 +12,7 @@ KiCad-bundled ngspice is (bin/hwde test exports it); it skips elsewhere.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -728,6 +729,54 @@ def test_a_power_entry_nobody_can_read_is_refused(tmp_path, power, says):
         check_power_path.planned_paths(bg, {"power": power}, [], 20.0)
 
 
+PATH = {"net": "3V3", "from": "J1", "to": "U1", "current_a": 3}
+
+
+@pytest.mark.parametrize("paths, says", [
+    *[([{**PATH, "current_a": x}], "current_a")
+      for x in ("nan", -1, 0, "abc", None, True, [3], float("inf"))],
+    *[([{**PATH, "dt_c": x}], "dt_c") for x in ("x", 0, -5, NAN, True)],
+    *[([{**PATH, key: x}], key)
+      for key in ("net", "from", "to") for x in (None, "", 5, ["U1"])],
+    ([{"net": "3V3", "to": "U1", "current_a": 3}], "from"),
+    ([PATH, "3V3"], "not a path"), (PATH, "must be a list"),
+    ("3V3:J1:U1:3", "must be a list")])
+def test_a_declared_path_nobody_can_read_is_refused(tmp_path, paths, says):
+    """"nan" and -1 A passed over any copper; the rest were a raw KeyError."""
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    with pytest.raises(check_power_path.checklib.CheckError, match=says):
+        check_power_path.planned_paths(bg, {"power_paths": paths}, [], 20.0)
+
+
+@pytest.mark.parametrize("amps", ["nan", "-1", "0", "abc", ""])
+def test_a_path_argument_without_a_current_is_refused(tmp_path, amps):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    with pytest.raises(check_power_path.checklib.CheckError, match="--path"):
+        check_power_path.planned_paths(bg, {}, [f"3V3:J1:U1:{amps}"], 20.0)
+
+
+@pytest.mark.parametrize("path", [
+    {}, {"current_a": "3"}, {"dt_c": None}, {"dt_c": "20"}])
+def test_a_readable_way_to_write_a_path_is_judged(tmp_path, path):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    got, = check_power_path.planned_paths(
+        bg, {"power_paths": [{**PATH, **path}]}, [], 20.0)
+    assert (got["current_a"], got["dt_c"]) == (3, 20)
+
+
+@pytest.mark.parametrize("entry, says", [
+    ({"net": "3V8", "current_a": 3}, "no such net"),
+    ({"net": "3V3", "loads": {"U1": 3}}, "no current_a"),
+    ({"net": "3V3", "current_a": 0, "loads": {"U1": 3}}, "no current_a")])
+def test_an_entry_that_judges_nothing_says_so(tmp_path, entry, says):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    left = []
+    assert check_power_path.planned_paths(
+        bg, {"power": [entry]}, [], 20.0, left=left) == []
+    assert [e["net"] for e in left] == [entry["net"]]
+    assert says in left[0]["why"]
+
+
 @pytest.mark.parametrize("entry", [
     {"net": "3V3"}, {"net": "3V3", "current_a": None},
     {"net": "3V3", "current_a": 0}, {"net": "3V3", "current_a": "0"}])
@@ -750,6 +799,7 @@ def test_a_readable_way_to_write_an_entry_is_judged(tmp_path, entry):
     ([(4, 30, 5, .3), (20, 50, 5, .3)], .3),          # halves that overlap
     ([(4, 30, 5, .3), (20, 50, 5.2, .3)], .3),        # and beside each other
     ([(4, 50, 5, .3), (4, 50, 5.2, .3)], .5),         # 0.1 mm in common
+    ([(4, 50, 5, .3), (4, 50, 5.1, .3)], .4),         # 0.2 mm in common
     ([(4, 50, 5, .3), (4, 50, 5.2, .3), (4, 50, 4.8, .3)], .7),
     ([(4, 50, 5, 1), (4, 50, 5.1, .3)], 1),           # one inside the other
     # a 0.3 mm neck with a 0.8 mm track laid over it
@@ -807,14 +857,92 @@ def test_pieces_that_cover_half_the_next_are_one_track(tmp_path, width, long,
                                                              rel=1e-3)
 
 
-def test_a_gap_between_pieces_of_a_line_stays_a_gap(tmp_path):
+@pytest.mark.parametrize("gap", [.4, 2])
+def test_a_gap_between_pieces_of_a_line_stays_a_gap(tmp_path, gap):
     assert _between_pads(tmp_path, _track("3V3", 4, 24, .3),
-                         _track("3V3", 26, 50, .3)) == 0
+                         _track("3V3", 24 + gap, 50, .3)) == 0
+
+
+def test_two_pieces_that_meet_in_a_pour_still_feed_it(tmp_path):
+    """Read as one track from 4 to 50 mm, neither end is in the pour."""
+    pour = """  (zone (net "3V3") (layer "F.Cu")
+    (polygon (pts (xy 20 4) (xy 30 4) (xy 30 14) (xy 20 14)))
+    (filled_polygon (layer "F.Cu")
+      (pts (xy 20 4) (xy 30 4) (xy 30 14) (xy 20 14))))
+"""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 25, 12, ("1", 0, "3V3")), pour,
+               _track("3V3", 4, 25, .3), _track("3V3", 25, 50, .3))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(.3), rel=1e-3)
+
+
+def _arc(a, b, w, back=False):
+    """The part from `a` to `b` degrees of a quarter turn of 10 mm radius,
+    from (14, 5) heading right to (24, 15) heading down."""
+    at = [(round(14 + 10 * math.sin(math.radians(d)), 6),
+           round(15 - 10 * math.cos(math.radians(d)), 6))
+          for d in (a, (a + b) / 2, b)]
+    (x0, y0), (x1, y1), (x2, y2) = at[::-1] if back else at
+    return (f'  (arc (start {x0} {y0}) (mid {x1} {y1}) (end {x2} {y2}) '
+            f'(width {w}) (layer "F.Cu") (net "3V3"))\n')
+
+
+@pytest.mark.parametrize("arcs, width", [
+    ([(0, 90, .3)], .3),
+    ([(0, 45, .3), (45, 90, .3)], .3),
+    ([(0, 90, .3), (0, 90, .3)], .3),
+    ([(0, 90, .3), (0, 90, .3, True)], .3),               # from either end
+    ([(0, 90, .3), (0, 45, .3), (45, 90, .3)], .3),       # and as two halves
+    ([(0, 30, .3), (30, 90, .3, True), (0, 90, .3)], .3),
+    ([(0, 30, .3), (0, 90, .3)], .3),                     # and as its start
+    ([(0, 45, .8), (0, 90, .3), (45, 90, .8)], .8),       # two wide halves
+    ([(0, 90, .3), (0, 90, .8)], .8),                     # the widest counts
+    ([(0, 90, .8, True), (0, 90, .3)], .8),
+    ([(0, 90, .3), (0, 45, .8)], .3)])                    # a wide half only
+def test_a_rounded_corner_carries_what_its_width_does(tmp_path, arcs, width):
+    """An arc stopped the check with a TypeError; one arc drawn from both ends
+    read as two."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 24, 25, ("1", 0, "3V3")),
+               _seg(4, 5, 14, 5, 2), _seg(24, 15, 24, 25, 2),
+               *[_arc(*a) for a in arcs])
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(width), rel=1e-3)
+
+
+def test_two_arcs_side_by_side_are_two_tracks(tmp_path):
+    other = _arc(0, 90, .3).replace("(start 14.0 5.0)", "(start 14 6)") \
+        .replace("(end 24.0 15.0)", "(end 23 15)") \
+        .replace("(mid 21.071068 7.928932)", "(mid 20.363961 8.636039)")
+    assert other.count("14 6)") == other.count("23 15)") == 1
+    assert "20.363961" in other
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 24, 25, ("1", 0, "3V3")),
+               _seg(4, 5, 14, 5, 3), _seg(24, 15, 24, 25, 3),
+               _arc(0, 90, .3), other)
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(2 * _amps(.3), rel=1e-3)
 
 
 def _seg(x0, y0, x1, y1, w):
     return (f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) '
             '(layer "F.Cu") (net "3V3"))\n')
+
+
+@pytest.mark.parametrize("off, lap", [(.4, .1), (.65, .2), (.65, .8), (.8, .4)])
+def test_two_ends_lapped_side_by_side_carry_the_track(tmp_path, off, lap):
+    """Two 1 mm tracks, the next starting beside the last one's end: the
+    copper is never narrower than 1 mm. Lapped .8 mm it read as open."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 40, 5 + off, ("1", 0, "3V3")),
+               _seg(4, 5, 20, 5, 1), _seg(20 - lap, 5 + off, 40, 5 + off, 1))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(_amps(1), rel=1e-3)
 
 
 # two 2 mm tracks whose round ends overlap 1.323 mm wide, 1.5 mm apart
@@ -861,6 +989,18 @@ def test_two_crossing_ways_read_the_same_in_short_pieces(tmp_path, piece):
                _fp("U1", "IC", 12, 5, ("1", 0, "3V3")), *parts)
     got = check_power_path.path_flow(bg, "3V3", "J1", "U1", 20, None, .02)
     assert got["amps"] == pytest.approx(2.849, rel=1e-3)
+
+
+def test_two_tracks_that_never_touch_are_open(tmp_path):
+    """0.1 mm apart along 26 mm, one from the source and one to the load. The
+    wide track widens the search for neighbours past the gap."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 50, 5.4, ("1", 0, "3V3")),
+               _seg(4, 5, 4, 30, 3),
+               _seg(4, 5, 40, 5, .3), _seg(14, 5.4, 50, 5.4, .3))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert got["amps"] == 0
 
 
 def test_tracks_side_by_side_still_add_up(tmp_path):
@@ -1244,6 +1384,147 @@ def test_hotplug_damped_entry_passes(tmp_path):
                 if v["kind"] == "hotplug_overvoltage"]
     peak = max(r["peak_v"]["VBUS"] for r in rep["hotplug"]["runs"])
     assert 20 < peak < 27
+
+
+# A 24 V supply lead on a 2-pin header: 1 uF ahead of a P-FET reverse
+# protection (drain to the input, source to the board, gate to ground
+# through 10k), bulk behind it.
+LEAD_ENTRY = [
+    ("J1", "Conn_01x02", "PinHeader_1x02", {"1": ("+24V", "Pin_1"),
+                                            "2": ("GND", "Pin_2")}),
+    ("C1", "1uF 100V X7R", "C_1206_3216Metric", {"1": ("+24V", ""),
+                                                 "2": ("GND", "")}),
+    ("Q1", "AO4485", "SOIC-8", {"1": ("VSYS", "S"), "2": ("/G", "G"),
+                                "3": ("+24V", "D")}),
+    ("R1", "10k", "R_0402", {"1": ("/G", ""), "2": ("GND", "")}),
+    # holds the gate at the source against the drain's Miller current
+    ("C3", "100nF 50V X7R", "C_0603", {"1": ("VSYS", ""), "2": ("/G", "")}),
+    ("C2", "470uF 100V", "CP_Elec_10x10", {"1": ("VSYS", ""),
+                                           "2": ("GND", "")}),
+]
+
+
+def _lead(tmp_path, board, abs_max=(), cons=None):
+    """sim_inrush on a board whose Q1 has the given extraction rows."""
+    if env.find_ngspice_dll() is None:
+        pytest.skip("no ngspice shared library")
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "parts.json").write_text(json.dumps({"parts": [
+        {"refdes": ["Q1"], "mpn": "TESTFET", "lcsc": "C1",
+         "description": "P-Channel MOSFET"}]}), encoding="utf-8")
+    (parts / "C1.json").write_text(json.dumps({"abs_max": [
+        {"param": n, "value": v, "unit": u} for n, v, u in abs_max]}),
+        encoding="utf-8")
+    con = tmp_path / "constraints.json"
+    con.write_text(json.dumps(dict(
+        {"voltages": [{"net": "+24V", "voltage": 24}]}, **(cons or {}))),
+        encoding="utf-8")
+    out = tmp_path / "r.json"
+    cp = subprocess.run([
+        sys.executable, str(SCRIPTS / "sim_inrush.py"), "--net",
+        str(write_net(tmp_path / "b.net", board)), "--parts", str(parts),
+        "--constraints", str(con), "--out", str(out)],
+        capture_output=True, text=True, timeout=900)
+    assert out.is_file(), cp.stdout + cp.stderr
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def _of(rep, kind):
+    return [v for v in rep["violations"] if v["kind"] == kind]
+
+
+def test_hotplug_fet_peak_current_against_idm(tmp_path):
+    for i, (idm, cable_r, fails) in enumerate((
+            (-40, None, True), (-400, None, False),
+            # the lowest declared resistance is the one judged
+            (-40, [2.0, 0.05], True), (-40, 2.0, False))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        rep = _lead(d, LEAD_ENTRY,
+                    [("IDM pulsed drain current", idm, "A"),
+                     ("VDS drain-source voltage", -200, "V")],
+                    {"hotplug": {"cable_r_ohm": cable_r}} if cable_r else {})
+        hits = _of(rep, "hotplug_fet_idm")
+        assert bool(hits) is fails, (idm, cable_r, rep)
+        assert [f["idm"] for f in rep["hotplug"]["fets"]] == [abs(idm)]
+        if fails:
+            assert hits[0]["refs"] == ["Q1"]
+            assert hits[0]["severity"] == "error"
+            assert hits[0]["peak_a"] > 40
+    d = tmp_path / "none"
+    d.mkdir()
+    rep = _lead(d, LEAD_ENTRY)
+    assert not _of(rep, "hotplug_fet_idm")
+    assert any(k["ref"] == "Q1" and k["what"] == "FET pulsed current"
+               for k in rep["known_unknowns"])
+
+
+def test_hotplug_reversed_source_against_bvdss(tmp_path):
+    for i, (rows, sev) in enumerate((
+            ([("VDS drain-source voltage", -30, "V")], "error"),
+            ([("VDS drain-source voltage", -30, "V"),
+              ("EAR repetitive avalanche energy", 50, "mJ")], "warning"),
+            ([("VDS drain-source voltage", -30, "V"),
+              ("EAS single pulse avalanche energy", 50, "mJ")], "error"),
+            # the source itself is over BVdss: no EAR rides that out
+            ([("VDS drain-source voltage", -20, "V"),
+              ("EAR repetitive avalanche energy", 50, "mJ")], "error"),
+            ([("VDS drain-source voltage", -100, "V")], None))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        rep = _lead(d, LEAD_ENTRY, rows)
+        hits = _of(rep, "hotplug_reverse_overvoltage")
+        assert [v["severity"] for v in hits] == ([sev] if sev else []), rows
+        assert all(r["source_v"] == -24 for r in rep["hotplug"]["reversed"])
+        assert len(rep["hotplug"]["reversed"]) == 3
+        if sev:
+            assert hits[0]["refs"] == ["Q1"]
+            assert 30 < hits[0]["peak_v"] < 50
+
+
+def test_hotplug_input_caps_against_their_rating(tmp_path):
+    def rated(v):
+        return [(r, f"1uF {v}V X7R" if r == "C1" else val, fp, pins)
+                for r, val, fp, pins in LEAD_ENTRY]
+
+    for v, fails in ((35, True), (100, False)):
+        d = tmp_path / str(v)
+        d.mkdir()
+        hits = _of(_lead(d, rated(v)), "hotplug_cap_overvoltage")
+        assert bool(hits) is fails, hits
+        if fails:
+            assert [(h["refs"], h["severity"], h["rated_v"])
+                    for h in hits] == [(["C1"], "error", 35)]
+            assert 35 < hits[0]["peak_v"] < 50
+
+
+def test_hotplug_reaches_caps_behind_a_fuse_and_diode(tmp_path):
+    board = [
+        ("J1", "DC jack", "DC-005", {"1": ("+24V", "1"), "2": ("GND", "2"),
+                                     "3": ("GND", "3")}),
+        ("F1", "1.5A PTC", "Fuse_1812", {"1": ("+24V", ""),
+                                         "2": ("/FUSED", "")}),
+        ("D1", "SS54", "D_SMA", {"1": ("/VIN", "K"), "2": ("/FUSED", "A")}),
+        ("C1", "1uF 35V X7R", "C_1206", {"1": ("/VIN", ""),
+                                         "2": ("GND", "")})]
+    rep = _lead(tmp_path, board)
+    assert [(v["refs"], v["net"]) for v in rep["violations"]
+            if v["kind"] == "hotplug_cap_overvoltage"] == [(["C1"], "/VIN")]
+    # the diode keeps the reversed source off everything behind it
+    assert max(r["peak_v"]["/VIN"] for r in rep["hotplug"]["reversed"]) < 1
+
+
+def test_hotplug_skips_a_rail_the_board_makes(tmp_path):
+    # the same header on a regulator's output: nothing is plugged in there
+    board = [r for r in LEAD_ENTRY if r[0] in ("J1", "C1")] + [
+        ("U1", "XYZ5024", "SOT-223", {"1": ("+36V", "VIN"),
+                                      "2": ("+24V", "VOUT"),
+                                      "3": ("GND", "GND")})]
+    rep = _lead(tmp_path, board)
+    assert rep["violations"] == []
+    assert [(s["connector"], s["rail"]) for s in rep["inputs_skipped"]] == [
+        ("J1", "+24V")]
 
 
 def test_bsc010n04ls_row():

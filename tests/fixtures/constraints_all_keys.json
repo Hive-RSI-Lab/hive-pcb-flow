@@ -50,6 +50,7 @@
     {"net": "+5V", "from": "J1", "to": "U2", "current_a": 1.5, "dt_c": 10}
   ],
   "pd_source": {"contract_a": 3, "contract_v": 5},
+  "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2]},
   "diff_pairs": [
     {"p": "/USB_D+", "n": "/USB_D-", "base": "/USB_D", "impedance_ohm": 90,
      "gap_mm": 0.15, "max_skew_mm": 0.15, "max_uncoupled_mm": 5,

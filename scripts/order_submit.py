@@ -79,7 +79,9 @@ api-reference PcbOrderCraftData table, the contract's [SDK/PDF] source):
                     real copper change still does,
                   * board binding: create sends the quote's pcbParam verbatim,
                     so its plateType, material remark, castellatedHoles and via
-                    fields must still order what the board asks for,
+                    fields must still order what the board asks for; on a
+                    board with controlled-impedance nets so must impedanceFlag,
+                    the stackup named in the remark, layer and inner copper,
                   * freight attestation: shipping_method must be one of the
                     QUOTED shipList options and its recorded cost must match;
                     the grand total must equal real_price + freight,
@@ -121,9 +123,17 @@ to stop 4, the routed board (lib/stoplib.py, scripts/picture_stop.py). Without
 one, or with the layout changed since, the manifest carries `picture_problems`
 and the package is `not_order_ready` the same way.
 
+Stackup and parts (#1613, lib/orderchecks.py): a board whose constraints.json
+gives nets an impedance is ordered with impedance control on, on the stackup
+architecture/stackup.md chose; `stackup_problems` lists what disagrees. With
+--inventory, every Extended part of BOM.csv whose stock is below its quantity
+per board x the build quantity is in `inventory_problems` with the quantity to
+buy; without it those parts are only listed for the person.
+
 CLI:
   order_submit.py --pcb board.kicad_pcb --fab-dir fab/ [--quote quote.json]
-                  [--qty 5] [--api] [--api-create --api-quote-file q.json
+                  [--qty 5] [--inventory stock.csv] [--api]
+                  [--api-create --api-quote-file q.json
                    --confirm "<board> <qty>pcs <total>" [--ship-json s.json]]
                   [--order-number N] [--out fab/order.json]
 Exit 0 ready-for-human (incl. API verdicts ok / scope_pending / created)
@@ -152,6 +162,7 @@ import castellation  # noqa: E402
 import fabhash  # noqa: E402
 import fabmaterial  # noqa: E402
 import jlcapi  # noqa: E402
+import orderchecks  # noqa: E402
 import releaselib  # noqa: E402
 import safelib  # noqa: E402
 
@@ -215,6 +226,7 @@ _GENERATED_STEP_PREFIXES = (
     "CASTELLATED:",
     "CASTELLATED MISMATCH:",
     "BOARD NOT READ:",
+    *orderchecks.STEP_PREFIXES,
     "UPKEEP ",
     "LAYOUT NOT SEEN:",
 )
@@ -222,8 +234,8 @@ _GENERATED_STEP_PREFIXES = (
 # What run() found wrong with the package, by manifest key. Each one makes it
 # not_order_ready; order_readiness and the API legs read this one list.
 _PROBLEM_KEYS = ("material_problems", "castellation_problems",
-                 "via_fill_problems", "board_problems", "upkeep_problems",
-                 "picture_problems")
+                 "via_fill_problems", "board_problems", "stackup_problems",
+                 "inventory_problems", "upkeep_problems", "picture_problems")
 
 # The run-closing upkeep step (reference/upkeep.md, #1675): a governed board
 # whose state.json was created on or after this date orders only with a
@@ -500,6 +512,7 @@ def build_pcb_param(spec: dict) -> dict:
         raise ApiRefused("the order can't be built on the board's laminate: "
                          + "; ".join(problems))
     mrow = fabmaterial.row(material)
+    imp = spec.get("impedance") or {}
     defaults = fabmaterial.order_defaults(material)
     finish = str(spec.get("surface_finish") or defaults.get("surface_finish")
                  or "HASL").upper()
@@ -534,7 +547,11 @@ def build_pcb_param(spec: dict) -> dict:
         "orderDetailsRemark": "",             # required String; no remarks
         # calculate-example value; the 0/1/2 enum is undescribed in the doc
         "cascadeStructure": 1,
-        "impedanceFlag": "no",                # calculate example
+        # calculate example: "no". "yes" on a board with controlled-impedance
+        # nets (orderchecks.impedance_need); like castellatedHoles 1 it has not
+        # yet been through a live calculate. No stackup field is documented,
+        # so the remark below names the stackup.
+        "impedanceFlag": "yes" if imp.get("order") else "no",
         # isAddCustomerCode/markOnPcb/autoConfirmProductionFile deliberately
         # OMITTED: the doc's calculate example omits them and the live
         # endpoint rejects the "Yes"+2 pairing with code 2708 "The Remove
@@ -569,9 +586,12 @@ def build_pcb_param(spec: dict) -> dict:
         param["orderDetailsRemark"] = (
             f"Material: {mrow.get('label', material)}; "
             f"thickness {param['thickness']} mm; {finish}")
-    if via_remark:
-        param["orderDetailsRemark"] = "; ".join(
-            x for x in (param["orderDetailsRemark"], via_remark) if x)
+    # the via line stays last: _check_quote_vias reads from it to the end
+    stackup_remark = (f"{orderchecks.REMARK_PREFIX}{imp['stackup']}"
+                      if imp.get("order") else "")
+    param["orderDetailsRemark"] = "; ".join(
+        x for x in (param["orderDetailsRemark"], stackup_remark, via_remark)
+        if x)
     if surface == 2:
         # required when surfaceFinish is 2; create-example ENIG thickness
         param["goldThickness"] = 2
@@ -590,6 +610,8 @@ def build_pcb_param(spec: dict) -> dict:
         # are 17.5 um / 0.5 oz; ordering 35 um inner copper moves the reference
         # spacing and the controlled impedance with it.
         inner = spec.get("inner_copper_weight_oz")
+        if inner is None:
+            inner = imp.get("inner_oz")   # the stackup the nets were sized on
         if inner is None:
             inner = 0.5          # JLC standard 4-layer inner copper
         param["insideCuprumThickness"] = "%g" % float(inner)
@@ -635,6 +657,15 @@ def _refuse_via_problems(man: dict) -> None:
     via_order_fields(man["spec_snapshot"])
 
 
+def _refuse_stackup_mismatch(need: dict | None, pparam: dict, fix: str) -> None:
+    """A board with controlled-impedance nets is ordered with impedance control
+    on, on the stackup its widths were solved on (#1613)."""
+    wrong = orderchecks.quote_mismatches(need, pparam)
+    if wrong:
+        raise ApiRefused("STACKUP MISMATCH: the quote does not order the "
+                         "board's impedance: " + "; ".join(wrong) + f" - {fix}")
+
+
 def _check_quote_board(man: dict, q: dict) -> None:
     """Create sends the quote's pcbParam verbatim, and that file was priced
     earlier: it must still order the laminate, castellation and fab parameters
@@ -666,6 +697,8 @@ def _check_quote_board(man: dict, q: dict) -> None:
             f"{pparam.get('castellatedHoles')!r}; the board has "
             f"{spec.get('castellated_pads') or 0} castellated pad(s), so "
             f"{want_holes!r}) - re-run --api to re-quote")
+    _refuse_stackup_mismatch(spec.get("impedance"), pparam,
+                             "re-run --api to re-quote")
     mismatches = _quote_fab_mismatches(man, q)
     if mismatches:
         raise ApiRefused(
@@ -911,6 +944,10 @@ def _api_quote(session, man: dict, fab_dir: Path, prior_steps=None,
             spec["copper_weight_oz"] = oz
         _check_oz_mentions(man, prior_steps, oz, waived=copper_oz is not None)
     pcb_param = build_pcb_param(spec)
+    # an attested option (inner copper) can still contradict the stackup
+    _refuse_stackup_mismatch(spec.get("impedance"), pcb_param,
+                             "make the attested options and the Chosen "
+                             "stackup agree")
 
     if (man["api"].get("file_key")
             and man["api"].get("file_key_sha256") == zip_info["sha256"]):
@@ -1610,7 +1647,8 @@ def board_via_fill(pcb: Path, fab_dir: Path) -> dict | None:
 
 def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
         qty: int | None = None, use_api: bool = False,
-        order_number: str | None = None) -> dict:
+        order_number: str | None = None,
+        inventory: Path | None = None) -> dict:
     if not fab_dir.is_dir():
         raise FileNotFoundError(f"fab directory not found: {fab_dir}")
     artifacts, missing = collect_package(fab_dir)
@@ -1702,10 +1740,22 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             f"BOARD NOT READ: {pcb} is not a file, so nothing checked the "
             "quote's laminate or castellation against the board - pass the "
             "real --pcb")
+    impedance = orderchecks.impedance_need(
+        pcb, fab_dir.parent, fabmaterial.row(board_mat),
+        quote_spec.get("layers"))
+    stackup_problems = impedance.pop("problems")
+    if use_api and impedance["unread"]:
+        stackup_problems.append(impedance["unread"])
+    build_qty = qty or (quote_row or {}).get("qty")
+    inventory_problems, inventory_step = orderchecks.check_inventory(
+        artifacts.get("bom", {}).get("path"),
+        orderchecks.parts_file(fab_dir.parent), inventory, build_qty,
+        assembled=quote_spec.get("assembly") is not False)
     upkeep_probs = upkeep_problems(fab_dir) if release["governed"] else []
     picture_probs = picture_problems(fab_dir, pcb) if release["governed"] else []
     if material_problems or via_problems or castellation_problems \
-            or board_problems or upkeep_probs or picture_probs:
+            or board_problems or stackup_problems or inventory_problems \
+            or upkeep_probs or picture_probs:
         status = "not_order_ready"
 
     manifest = {
@@ -1732,12 +1782,13 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             "height_mm": quote_spec.get("height_mm"),
             "thickness_mm": quote_spec.get("thickness_mm"),
             "copper_weight_oz": quote_spec.get("copper_weight_oz"),
-            "qty": qty or (quote_row or {}).get("qty"),
+            "qty": build_qty,
             "surface_finish": (quote_row or {}).get("surface_finish"),
             "solder_mask_color": (quote_row or {}).get("solder_mask_color"),
             "assembly": quote_spec.get("assembly"),
             "castellated_pads": n_cast,
             "material": board_mat,
+            "impedance": impedance if impedance["nets"] else None,
             "via_fill": (vias or {}).get("via_fill"),
             "filled_vias": (vias or {}).get("filled_vias"),
             "via_in_pad_unfilled": (vias or {}).get("via_in_pad_unfilled"),
@@ -1793,6 +1844,19 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             f"VIA-IN-PAD: {_via_remark(vias)} The API remark carries this line; "
             "paste drains down those barrels, so check_wicking has the detail "
             "and fab/VIA-FILL.md the note."))
+    for step in (orderchecks.impedance_step(impedance), inventory_step):
+        # an unread stackup on the API leg is already a problem line
+        if step and not (use_api and impedance["unread"]
+                         and step.startswith(impedance["unread"])):
+            manifest["human_steps"].insert(-1, step)
+    if inventory_problems:
+        manifest["inventory_problems"] = inventory_problems
+        for msg in reversed(inventory_problems):
+            manifest["human_steps"].insert(0, msg)
+    if stackup_problems:
+        manifest["stackup_problems"] = stackup_problems
+        for msg in reversed(stackup_problems):
+            manifest["human_steps"].insert(0, msg)
     if via_problems:
         manifest["via_fill_problems"] = via_problems
         for msg in reversed(via_problems):
@@ -1868,6 +1932,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="JSON object with ONLY shippingAddress / "
                          "billingAddress / taxOrVATNumber / "
                          "billingAddressFlag for the create payload")
+    ap.add_argument("--inventory",
+                    help="the JLC account's parts inventory as a file (CSV "
+                         "with LCSC and Stock columns, or JSON): an Extended "
+                         "part it can't cover makes the package not "
+                         "order-ready and names the quantity to buy")
     ap.add_argument("--order-number", help="record a placed order number")
     ap.add_argument("--lock-timeout", type=float, default=None,
                     help="seconds to wait for the order latch lock "
@@ -1916,7 +1985,8 @@ def _main_locked(args, fab_dir: Path, canonical: Path, journal: Path,
         man = run(Path(args.pcb), fab_dir,
                   quote=Path(args.quote) if args.quote else None,
                   qty=args.qty, use_api=args.api or args.api_create,
-                  order_number=args.order_number)
+                  order_number=args.order_number,
+                  inventory=Path(args.inventory) if args.inventory else None)
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"script": "order_submit", "status": "error",
                           "error": f"{type(exc).__name__}: {exc}"}, indent=1))

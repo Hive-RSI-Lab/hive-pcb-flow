@@ -39,6 +39,17 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            in the pad down to one) ties to far more copper than its other
            (dfm_tombstone, warning, one per pour listing its parts); unequal
            by track width alone is info (dfm_tombstone_traces) (#328)
+  dead_island  lib/dead_island.py over the BOARD file: a piece of filled zone
+           that touches no pad, via or track of its net (dfm_dead_island,
+           warning, with its area and nearest pad) (#1602)
+  tht_solder  lib/tht_solder.py over the BOARD file, parts.json,
+           requirements.md and the fab notes, all warnings (#1602): a
+           through-hole part on an economic / SMT-only order that no class or
+           note gives to anyone to solder (dfm_tht_unowned), a hand-fitted
+           part with no LCSC or distributor number (dfm_hand_part_unsourced),
+           and a through-hole pad its zone joins solid on a board that is
+           soldered by hand or wave (dfm_tht_solid_pour), or that joins over
+           100 mm2 of copper (dfm_tht_heavy_pour)
   mask     silk_over_pad (silk ink inside a mask opening = unprintable/
            unsolderable), solder-mask dam between openings
   silk     min silk stroke width
@@ -191,6 +202,8 @@ from shapely.strtree import STRtree  # noqa: E402
 
 import castellation  # noqa: E402
 import check_tombstone  # noqa: E402
+import dead_island  # noqa: E402
+import tht_solder  # noqa: E402
 import fabmaterial  # noqa: E402
 import checklib  # noqa: E402
 import gerblib  # noqa: E402
@@ -2393,6 +2406,8 @@ DFM_FAMILIES = {
                 "dfm_netlist_name_clash"),
     "teardrop": ("dfm_ring_breakout", "dfm_teardrop_missing"),
     "tombstone": (check_tombstone.KIND, check_tombstone.KIND_TRACES),
+    "dead_island": (dead_island.KIND,),
+    "tht_solder": tht_solder.KINDS,
 }
 
 
@@ -2540,6 +2555,10 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             tvios, tfacts = check_tombstone.check(bg, CHECK, SOURCE)
             vios.extend(tvios)
             facts.update(tfacts)
+        if "dead_island" not in skip:
+            dvios, dfacts = dead_island.check(bg)
+            vios.extend(dvios)
+            facts.update(dfacts)
         if "castellation" not in skip and "castellated" not in caps:
             # a vendor that publishes no castellation rules: nothing to
             # measure against, so a castellated board can't pass there
@@ -2626,6 +2645,18 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                                     and "castellated" in caps),
                        both_sides=("placement" not in skip
                                    and fab_name == "JLC"))
+        if "tht_solder" not in skip:
+            # castellated or two-sided goes as Standard PCBA whatever is said
+            economic = fab_name == "JLC" and not cast and not (
+                pcba_cpl and Path(pcba_cpl).exists()
+                and len(_cpl_sides(Path(pcba_cpl))) == 2)
+            classes, records = tht_solder.parts_of(pcb, bg, parts)
+            svios, sfacts = tht_solder.check(
+                bg, classes, records, tht_solder.papers(pcb, fd), economic)
+            vios.extend(svios)
+            facts["not_judged"] = (list(facts.get("not_judged") or [])
+                                   + sfacts.pop("not_judged", []))
+            facts["tht_solder"] = sfacts
 
         if polarity:
             nl, reason = _resolve_netlist(pcb, schematic, netlist, tmp)
@@ -2656,7 +2687,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         # U2 coverage (codex C7): record which families never ran and why.
         skipped_cov: dict[str, str] = {}
         for fam in ("copper", "drill", "silk", "castellation", "zone_fill",
-                    "teardrop", "tombstone"):
+                    "teardrop", "tombstone", "dead_island", "tht_solder"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -2787,7 +2818,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip", default="",
                     help="comma list of groups to skip: "
                          "copper,drill,silk,castellation,zone_fill,"
-                         "netlist,placement,teardrop,tombstone")
+                         "netlist,placement,teardrop,tombstone,"
+                         "dead_island,tht_solder")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "
                          "could not run (open outline, no netlist, no "
