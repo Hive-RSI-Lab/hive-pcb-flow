@@ -99,6 +99,7 @@
   "nets": [{"net": "+12V", "voltage": 12}],
   "thermal": [
     {"ref": "U2", "power_w": 1.5, "net": "GND", "dt_c": 40, "min_vias": 6,
+     "min_vias_in_pad": 4,
      "airflow_lfm": 100,
      "rating": {"current_a": 3, "dcr_ohm": 0.02, "rise_c": 40,
                 "source": "datasheet"},
@@ -109,7 +110,8 @@
      "heatsink": {"source": "datasheet", "theta_sa_c_w": 20, "hold": "clip",
                   "mount_refs": "H1,H2", "spreading_c_w": 1,
                   "theta_jc_c_w": 2, "interface_c_w": 0.5,
-                  "part": "HS-GENERIC-20"}},
+                  "part": "HS-GENERIC-20", "side": "bottom",
+                  "rect": [10, 10, 30, 30]}},
     {"ref": "U4", "power_w": 0.5,
      "heatsink": {"source": "datasheet", "theta_sa_c_w": 15, "hold": "clip",
                   "mount_refs": "H3", "spreading_c_w": 1, "theta_jc_c_w": 2,

@@ -275,6 +275,13 @@ weighed like any other report:
   and the vias a layer change needs, so the architect's figure is the one
   the layout is judged by (copper-model parts in still air; a rating,
   datasheet theta, slug or heatsink entry replaces it).
+- What check_thermal reads off the layout at P8, beyond the rise: a
+  heatsink's `side` and `rect` (bare copper with the mask open under one on
+  the far side, and holes that surround the part), `min_vias_in_pad`, a
+  `min_vias` whose net has copper on no other layer, a `min_vias: 0` that
+  hides a needed via array, parts that pass alone and fail on the copper
+  they share, and a part over 60 C on the bench with no HOT legend within
+  10 mm (`reference/constraints_schema.md`, `thermal`).
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the
