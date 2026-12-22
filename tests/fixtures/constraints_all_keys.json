@@ -42,7 +42,7 @@
      "note": "notes on an entry are prose"},
     {"net": "/LX", "current_a": 2.0,
      "switch_node": {"ref": "L1", "layer": "F.Cu", "keep_away": ["/FB"],
-                     "keep_away_mm": 1.0}},
+                     "keep_away_mm": 1.0, "hot_loop": ["C1", "U1"]}},
     {"net": "+5V", "current_a": 1.0, "source": "J1",
      "sense_pads": {"U2.4": "R5.1"}}
   ],
