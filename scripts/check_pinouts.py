@@ -105,6 +105,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
 import yaml  # noqa: E402
 
+import check_current  # noqa: E402
 import checklib  # noqa: E402
 
 SCRIPT = "check_pinouts"
@@ -471,32 +472,38 @@ def judge_contacts(board: Board, ref: str, pins: dict, row: dict):
     return out
 
 
+def _power(constraints: dict) -> list[dict]:
+    """The power entries; check_power_path refuses a list it can't read."""
+    power = constraints.get("power")
+    return [e for e in power if isinstance(e, dict)] \
+        if isinstance(power, list) else []
+
+
 def pin_current(constraints: dict, ref: str, net: str) -> float | None:
     """The amps constraints.json gives `ref` on `net`: power[].loads for
     the part, else the whole net's current_a (a 0 load is a sense tap)."""
     best = None
-    for e in constraints.get("power") or []:
-        if not isinstance(e, dict) or e.get("net") != net:
+    for e in _power(constraints):
+        if e.get("net") != net:
             continue
         loads = e.get("loads")
         a = loads.get(ref) if isinstance(loads, dict) else None
         a = e.get("current_a") if a is None else a
-        if isinstance(a, (int, float)) and not isinstance(a, bool) and a > 0:
-            best = max(best or 0.0, float(a))
+        a = check_current._amps(a)      # as the copper checks read it
+        if a:
+            best = max(best or 0.0, a)
     return best
 
 
 def _left_out(constraints: dict, ref: str, net: str) -> bool:
     """The net has loads and they don't list `ref`: it feeds the net."""
-    return any(isinstance(e, dict) and e.get("net") == net and isinstance(
-        e.get("loads"), dict) and ref not in e["loads"]
-        for e in constraints.get("power") or [])
+    return any(e.get("net") == net and isinstance(e.get("loads"), dict)
+               and ref not in e["loads"] for e in _power(constraints))
 
 
 def _is_load(constraints: dict, ref: str, net: str) -> bool:
-    return any(isinstance(e, dict) and e.get("net") == net
-               and isinstance(e.get("loads"), dict) and ref in e["loads"]
-               for e in constraints.get("power") or [])
+    return any(e.get("net") == net and isinstance(e.get("loads"), dict)
+               and ref in e["loads"] for e in _power(constraints))
 
 
 def _ground_return(board: Board, constraints: dict, ref: str, amps

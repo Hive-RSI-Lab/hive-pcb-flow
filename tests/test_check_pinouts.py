@@ -777,6 +777,20 @@ def test_an_unrated_entry_is_asked_for_what_its_ground_takes():
     assert [(x["kind"], x["net"]) for x in v] == [("connector_unrated", "GND")]
 
 
+def test_an_amount_written_as_text_counts():
+    """check_power_path reads "6" as 6 A; here it was no current at all."""
+    for text, number in ((("6", None), (6, None)),
+                         ((6, {"J1": "5.5"}), (6, {"J1": 5.5}))):
+        want = cp.check(*_entry({"+12V": number}))
+        assert want[0] and cp.check(*_entry({"+12V": text})) == want
+
+
+@pytest.mark.parametrize("bad", [5, "+12V", {"net": "+12V"}, [None, "x"]])
+def test_a_power_list_that_is_none_does_not_crash(bad):
+    b, cons = _entry({"+12V": (3, None)})
+    assert cp.check(b, {**cons, "power": bad})[0] == []
+
+
 def test_loads_that_are_no_object_do_not_crash():
     b, cons = _entry({"+12V": (3, None)})
     cons["power"][0]["loads"] = 5

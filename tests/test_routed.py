@@ -184,6 +184,17 @@ def test_a_damaged_record_is_run_again(ws, key, value):
     assert "damaged" in st["line"] and "run it again" in st["line"]
 
 
+@pytest.mark.parametrize("entry", [[], [1], "x", 3, {"last": [1]},
+                                   {"last": "pass"}])
+def test_a_gate_record_of_the_wrong_shape_is_run_again(ws, entry):
+    record(ws, "verify", coverage=COV)
+    data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    data["gates"]["verify"] = entry
+    (ws / "state.json").write_text(json.dumps(data), encoding="utf-8")
+    st = routed.status(board_of(ws))
+    assert st["routed"] is False and "run" in st["line"]
+
+
 def test_an_edit_mark_is_not_routed(ws):
     data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
     data["gates"]["verify"]["stale"] = [{"edit": "x"}]

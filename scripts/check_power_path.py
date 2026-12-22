@@ -107,6 +107,7 @@ Exit 0 pass / 1 violations / 2 error.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import heapq
 import math
@@ -116,7 +117,7 @@ from collections import deque
 from pathlib import Path
 
 from shapely import STRtree
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
@@ -135,7 +136,8 @@ SNAP = 3
 PLATING_MM = 0.020       # JLC's typical finished barrel plating (18-25 um)
 DT_DEFAULT = 10.0
 MARGIN = 1.25
-PARALLEL = 0.05          # sine of the angle two overlapping tracks may make
+PARALLEL = 0.2           # sine of the angle two overlapping tracks may make
+IN_LINE = 0.005          # mm off a straight line and still on it
 JOINED = 0.95            # of the narrower track: two ends joined in full
 MAX_CUTS = 50            # necks one behind the other, looked for on a rail
 SUPPLIES = ("BT", "BAT", "PS")
@@ -306,12 +308,64 @@ def _snap(xy):
     return (round(xy[0], SNAP), round(xy[1], SNAP))
 
 
+def _merged(tracks) -> tuple[list, list]:
+    """The tracks with the pieces of one straight line as one track, and for
+    each the distances along it where a piece ended. A router may draw a line
+    as short pieces that each cover half of the next, or draw it twice: that
+    is one track's copper, and the pieces are not ways past one another.
+    Same layer, same width, on one line and touching; a gap stays a gap."""
+    out, joints, groups = [], [], {}
+    for t in tracks:
+        c = [tuple(xy) for xy in t.shape.coords]
+        if len(c) == 2:
+            groups.setdefault((t.layer, t.width), []).append(t)
+        else:  # the same curve twice, whatever the widths: the widest
+            groups.setdefault((t.layer, min(c, c[::-1])), []).append(t)
+    for (_layer, key), group in groups.items():
+        if not isinstance(key, float | int):
+            out.append(max(group, key=lambda t: t.width))
+            joints.append([])
+            continue
+        group.sort(key=lambda t: -t.length)
+        tree, used = STRtree([t.shape for t in group]), set()
+        for i, t in enumerate(group):
+            if i in used:
+                continue
+            used.add(i)
+            (ax, ay), (bx, by) = t.shape.coords
+            ux, uy = (bx - ax) / t.length, (by - ay) / t.length
+            # the ends on the line so far, as {distance along it: point}
+            on = {0.0: (ax, ay), t.length: (bx, by)}
+            grown = True
+            while grown:
+                grown = False
+                lo, hi = min(on), max(on)
+                line = LineString([on[lo], on[hi]])
+                for j in map(int, tree.query(line.buffer(IN_LINE))):
+                    if j in used:
+                        continue
+                    at = [((x - ax) * ux + (y - ay) * uy,
+                           (y - ay) * ux - (x - ax) * uy, (x, y))
+                          for x, y in group[j].shape.coords]
+                    if any(abs(off) > IN_LINE for _d, off, _xy in at) or \
+                            max(at)[0] < lo - 1e-3 or min(at)[0] > hi + 1e-3:
+                        continue
+                    used.add(j)
+                    on.update((d, xy) for d, _off, xy in at)
+                    lo, hi, grown = min(on), max(on), True
+            lo, hi = min(on), max(on)
+            out.append(t if len(on) == 2 else dataclasses.replace(
+                t, shape=LineString([on[lo], on[hi]])))
+            joints.append([d - lo for d in sorted(on)[1:-1]])
+    return out, joints
+
+
 def _over(t, u):
     """Where track `u` lies along `t` with their copper overlapping: (start,
-    end) as distances along t, or None. Straight tracks within about 3 degrees
-    of each other, or the same curve drawn twice. A stretch shorter than the
-    narrower track is a joint between two ends, not a double track, unless it
-    is the whole of the shorter piece."""
+    end) as distances along t, or None. Straight tracks within about 11
+    degrees of each other, or the same curve drawn twice. Side by side, a
+    stretch shorter than the narrower track is a joint between two ends, not
+    a double track, unless it is the whole of the shorter piece."""
     a, b = list(t.shape.coords), list(u.shape.coords)
     if len(a) != 2 or len(b) != 2:
         return (0.0, t.length) if a in (b, b[::-1]) else None
@@ -322,14 +376,22 @@ def _over(t, u):
     (cx, cy), (dx, dy) = b
     if abs(ux * (dy - cy) - uy * (dx - cx)) > PARALLEL * u.length:
         return None
-    s0, s1 = ((x - ax) * ux + (y - ay) * uy for x, y in b)
+    (s0, o0), (s1, o1) = (((x - ax) * ux + (y - ay) * uy,
+                           (y - ay) * ux - (x - ax) * uy) for x, y in b)
     lo, hi = max(0.0, min(s0, s1)), min(t.length, max(s0, s1))
-    if hi - lo < min(max(min(t.width, u.width), TOL),
-                     JOINED * min(t.length, u.length)):
+    slope, reach = (o1 - o0) / (s1 - s0), (t.width + u.width) / 2 - TOL
+    if abs(slope) > 1e-9:  # only as far as the two still overlap
+        ends = [s0 + (off - o0) / slope for off in (-reach, reach)]
+        lo, hi = max(lo, min(ends)), min(hi, max(ends))
+    if hi - lo <= TOL:
         return None
-    o0, o1 = ((y - ay) * ux - (x - ax) * uy for x, y in b)
-    mid = o0 + ((lo + hi) / 2 - s0) / (s1 - s0) * (o1 - o0)
-    return (lo, hi) if abs(mid) < (t.width + u.width) / 2 - TOL else None
+    mid = abs(o0 + ((lo + hi) / 2 - s0) * slope)
+    beside = mid > max(t.width, u.width) / 2
+    if mid >= reach or beside and hi - lo < min(
+            max(min(t.width, u.width), TOL),
+            JOINED * min(t.length, u.length)):
+        return None
+    return lo, hi
 
 
 def doubled(tracks) -> dict:
@@ -400,7 +462,7 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                 via_a: float | None, plating: float) -> Flow:
     g = Flow()
     cu = bg.stackup.copper_thickness
-    tracks = [t for t in bg.tracks_of(net) if t.length > 0]
+    tracks, joints = _merged([t for t in bg.tracks_of(net) if t.length > 0])
     vias = bg.vias_of(net)
     pads = bg.pads_of(net=net)
     fills = [(layer, poly) for z in bg.zones_of(net)
@@ -409,6 +471,7 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
     for t in tracks:
         for xy in (t.shape.coords[0], t.shape.coords[-1]):
             ends.append((("pt", t.layer, _snap(xy)), xy, t.layer, t.width / 2))
+    line_of = [i for i in range(len(tracks)) for _end in (0, 1)]
     # a track end on another track's body (a T-junction) is copper joined
     # there, and so is a via on its body (its centre in the track's copper,
     # or the track's centreline through its pad): the track is split at the
@@ -427,6 +490,7 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
 
     for i, t in enumerate(tracks):
         cuts = {0.0, t.length}
+        cuts.update(d for d in joints[i] if TOL < d < t.length - TOL)
         for node, xy, layer, _hw in ends:
             if layer != t.layer:
                 continue
@@ -492,11 +556,12 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
         for d, n in zip(pts[1:-1], nodes[1:-1]):
             ends.append((n, t.shape.interpolate(d).coords[0], t.layer,
                          t.width / 2))
+            line_of.append(i)
     # two tracks drawn over one another are one copper all along: joined where
-    # the shared stretch starts and where it ends
+    # the shared stretch starts and where it ends, on the one and on the other
     for i, others in over.items():
         for j, span in others.items():
-            for d in span if j > i else ():
+            for d in span:
                 x = Point(tracks[i].shape.interpolate(d).coords[0])
                 e = tracks[j].shape.project(x)
                 two = [nodes[min(range(len(pts)),
@@ -576,19 +641,23 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                 if fills[i][0] == layer
                 and fills[i][1].distance(geom_) <= reach]
 
-    for node, xy, layer, hw in ends:
+    necks = {}  # (track, pad): its widest neck there; the next cut's is the
+    for (node, xy, layer, hw), i in zip(ends, line_of):  # same copper again
         pt = Point(xy)
         for p in pads_at(pt, layer):
             g.edge(node, ("pad", p.ref, p.number), INF)
         for p, neck in lap(pt, hw, layer):
-            g.edge(node, ("pad", p.ref, p.number), amps_for_width(
-                neck, cu.get(layer, check_current.OZ1_MM), dt_c),
-                ("lap", len(laps)))
-            laps.append({"layer": layer, "width_mm": checklib.rnd(neck, 3),
-                         "at": [checklib.rnd(c, 3) for c in xy],
-                         "overlaps_pad": f"{p.ref}.{p.number}"})
+            if neck > necks.get((i, id(p)), (0.0,))[0]:
+                necks[i, id(p)] = neck, node, xy, layer, p
         for j in fills_at(pt, layer):
             g.edge(node, ("fill", j), INF)
+    for neck, node, xy, layer, p in necks.values():
+        g.edge(node, ("pad", p.ref, p.number), amps_for_width(
+            neck, cu.get(layer, check_current.OZ1_MM), dt_c),
+            ("lap", len(laps)))
+        laps.append({"layer": layer, "width_mm": checklib.rnd(neck, 3),
+                     "at": [checklib.rnd(c, 3) for c in xy],
+                     "overlaps_pad": f"{p.ref}.{p.number}"})
     for node, pd in pad_feet:
         g.edge(node, ("pad", pd.ref, pd.number), INF)
     for vi, v in enumerate(vias):
@@ -1166,17 +1235,10 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             if is_sense_tap(bg, ref, net):
                 left.append({"net": net, "ref": ref, "why": "sense tap"})
         refs = rail_parts(bg, net)
-        if not isinstance(e.get("loads") or {}, dict):
-            raise checklib.CheckError(
-                f"power entry {net!r}: loads must be {{\"U1\": amps}}, not "
-                f"{e['loads']!r}")
-        loads = {k: a for k, v in (e.get("loads") or {}).items()
-                 if (a := _load(v)) is not None}
+        loads = {k: float(v) for k, v in (e.get("loads") or {}).items()}
         full = float(e["current_a"])
-        if full < 0:
-            raise checklib.CheckError(
-                f"power entry {net!r}: current_a {full:g} is below 0, which "
-                "judges nothing; give a negative rail's current as its size")
+        if not full:
+            continue
         wide = set(power_parts(bg, net))
         here = {p.ref for p in bg.pads_of(net=net)}
         for ref in sorted(set(loads) - here):
@@ -1184,16 +1246,21 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
                          "in the entry's loads but not on the net"})
         # a listed load is judged whatever kind of part it is
         listed = sorted(ref for ref in set(loads) & here if ref not in refs)
-        dt_c = float(e.get("dt_c", dt))
+        dt_c = float(e.get("dt_c") or dt)
         # a part in the entry's loads draws from the rail: it is taken as the
         # source only where nothing else can be
         fed = feeders(bg, net, derived)
-        feed = _named_sources(bg, net, e) or fed - set(loads)
+        named_src = _named_sources(bg, net, e)
+        for ref in sorted(named_src & set(loads)):
+            left.append({"net": net, "ref": ref, "why": "named as the rail's "
+                         "source and as a load of it: taken as the source"})
+        feed, assumed = named_src or fed - set(loads), None
         guess = next((r for r in refs if r not in loads), None)
         if not feed:
             brought = series_sources(bg, net) - set(loads)
             if guess is None or _kind(guess) in IC_KINDS:
                 feed = brought or fed
+                assumed = ", ".join(sorted(brought)) or None
             elif brought:
                 left.append({"net": net, "ref": guess, "why": "taken as the "
                              "rail's source, though " + ", ".join(sorted(
@@ -1235,11 +1302,13 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             if need <= 0:
                 continue
             out.append({"net": net, "from": refs[0], "to": dst,
-                        "current_a": need, "dt_c": float(e.get("dt_c", dt)),
+                        "current_a": need, "dt_c": dt_c,
                         "origin": "constraints power budget",
                         "derived": False})
             if need < full:
                 out[-1]["rail_a"] = full
+            if assumed:
+                out[-1]["assumed_source"] = assumed
             if own is None and len(refs) > 2:
                 out[-1]["unbounded"] = True
         # a part whose draw nothing says: only the rail's total is known
@@ -1251,7 +1320,8 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
         if len(together) > 1 or rest:
             groups.append({"net": net, "sources": sorted(sources),
                            "loads": together, "rest": rest, "rail_a": full,
-                           "dt_c": float(e.get("dt_c", dt))})
+                           "dt_c": dt_c,
+                           **({"assumed_source": assumed} if assumed else {})})
         elif len(out) == n_out and len(here) > 1:
             left.append({"net": net, "why": "only the source was found here "
                          f"({', '.join(sorted(sources))}), so no path was "
@@ -1268,13 +1338,51 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
     return out
 
 
-def _load(v) -> float | None:
-    """A declared load current; 0 is a real one (a part that draws none)."""
+def _number(v) -> float | None:
+    """A stated current or temperature rise: a finite number of 0 or more (0
+    is a real load, a part that draws none), or None."""
     try:
-        a = float(v)
+        a = None if isinstance(v, bool) else float(v)
     except (TypeError, ValueError):
         return None
-    return a if math.isfinite(a) and a >= 0 else None
+    return a if a is not None and math.isfinite(a) and a >= 0 else None
+
+
+def refuse_unreadable(cons: dict) -> None:
+    """Stop at a power entry with a value nobody can read. Passed over, it
+    would leave its rail unjudged, or make a load the rail's source, and the
+    board would still pass. A current_a that is missing, null or 0 is an
+    entry not filled in yet and is left alone."""
+    power = cons.get("power") or []
+    if not isinstance(power, list):
+        raise checklib.CheckError(
+            f"constraints \"power\" must be a list of entries, not {power!r}")
+    for i, e in enumerate(power):
+        if not isinstance(e, dict):
+            raise checklib.CheckError(f"power[{i}]: {e!r} is not an entry "
+                                      "{\"net\": ..., \"current_a\": ...}")
+        net, bad = e.get("net"), None
+        if not isinstance(net, str) or not net:
+            raise checklib.CheckError(f"power[{i}]: net {net!r} is not a "
+                                      "net's name")
+        loads, source = e.get("loads"), e.get("source")
+        if e.get("current_a") is not None and \
+                _number(e["current_a"]) is None:
+            bad = (f"current_a {e['current_a']!r} is not a current in amps "
+                   "(a negative rail's is given as its size)")
+        elif e.get("dt_c") is not None and not _number(e["dt_c"]):
+            bad = f"dt_c {e['dt_c']!r} is not a temperature rise above 0"
+        elif loads is not None and not isinstance(loads, dict):
+            bad = f"loads must be {{\"U1\": amps}}, not {loads!r}"
+        elif source is not None and not (isinstance(source, str) or isinstance(
+                source, list) and all(isinstance(r, str) for r in source)):
+            bad = f"source {source!r} is not a part or a list of parts"
+        else:
+            for ref, a in (loads or {}).items():
+                if _number(a) is None:
+                    bad = f"loads: {ref} {a!r} is not a current in amps"
+        if bad:
+            raise checklib.CheckError(f"power entry {net!r}: {bad}")
 
 
 def unlisted_nets(bg, judged: set) -> list[dict]:
@@ -1294,6 +1402,7 @@ def unlisted_nets(bg, judged: set) -> list[dict]:
 def planned_paths(bg, cons: dict, extra: list[str], dt: float,
                   series: bool = True, left: list | None = None,
                   groups: list | None = None) -> list[dict]:
+    refuse_unreadable(cons)
     out = []
     for p in cons.get("power_paths") or []:
         out.append({"net": p["net"], "from": p["from"], "to": p["to"],
@@ -1356,6 +1465,13 @@ def _neck_text(r: dict) -> tuple[str, list | None]:
     return "; ".join(words), first["at"]
 
 
+def _assumed_text(row: dict) -> str:
+    src = row.get("assumed_source")
+    return (f". {src} was taken as the rail's source because it links to "
+            "another supplied net; if something else feeds this rail, name it "
+            "in the power entry: \"source\": \"U1\"") if src else ""
+
+
 def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
     """The violations of one rail's loads taken together (see shared_flow),
     and of what leaves its source where some part's draw is not known."""
@@ -1373,7 +1489,7 @@ def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
             f"{r['need']:.3g} A together ({each}"
             + (f"; the rail's budget is {r['need']:.3g} A"
                if r["need"] < total - 1e-6 else "")
-            + f"); bottleneck: {neck}",
+            + f"); bottleneck: {neck}" + _assumed_text(group),
             SCRIPT, kind="path_shared", amps=r["amps"], current_a=r["need"],
             loads=r["loads"], neck_tracks=r["neck_tracks"],
             neck_vias=r["neck_vias"]))
@@ -1381,14 +1497,21 @@ def judge_shared(bg, group: dict, via_a, plating, graphs) -> list[dict]:
         r = path_flow(bg, net, group["sources"], group["rest"],
                       group["dt_c"], via_a, plating, graphs)
         amps, full = r["amps"], group["rail_a"]
-        if amps is not None and 1e-9 < amps < full - 1e-6:
+        if amps is not None and amps <= 1e-9:
+            out.append(checklib.violation(
+                SCRIPT, "error", None, None, net, group["sources"],
+                f"{net} {src}: no copper path from it to "
+                f"{' or '.join(group['rest'][:6])}" + _assumed_text(group),
+                SCRIPT, kind="path_open"))
+        elif amps is not None and 1e-9 < amps < full - 1e-6:
             neck, pos = _neck_text(r)
             out.append(checklib.violation(
                 SCRIPT, "error", pos, None, net, group["sources"],
                 f"{net} {src}: all the copper leaving it carries {amps:.3g} A "
                 f"at dT {group['dt_c']:g} C against the rail's {full:.3g} A; "
                 f"bottleneck: {neck}. If the rail draws less, lower its "
-                "current_a or give every part's draw in \"loads\"",
+                "current_a or give every part's draw in \"loads\""
+                + _assumed_text(group),
                 SCRIPT, kind="path_shared", amps=amps, current_a=full,
                 loads=group["rest"], neck_tracks=r["neck_tracks"],
                 neck_vias=r["neck_vias"]))
@@ -1436,7 +1559,8 @@ def run(argv=None):
                 f"against {need:.3g} A ({p['origin']}); bottleneck: {neck}"
                 + (f". {p['to']} is judged at the whole rail's current: if "
                    "it draws less, give the entry \"loads\": "
-                   f"{{\"{p['to']}\": A}}" if p.get("unbounded") else ""),
+                   f"{{\"{p['to']}\": A}}" if p.get("unbounded") else "")
+                + _assumed_text(p),
                 SCRIPT, kind="path_capacity", amps=r["amps"],
                 current_a=need, neck_tracks=r["neck_tracks"],
                 neck_vias=r["neck_vias"]))

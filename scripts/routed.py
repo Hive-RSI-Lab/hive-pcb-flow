@@ -58,6 +58,9 @@ def judge(name: str, entry: dict | None, current: dict) -> dict:
     def no(why: str) -> dict:
         return {"ok": False, "why": why}
 
+    if not isinstance(entry or {}, dict) or not isinstance(
+            (entry or {}).get("last") or {}, dict):
+        return no("has a damaged record; run it again")
     last = (entry or {}).get("last") or {}
     if not last:
         return no("has never been run")

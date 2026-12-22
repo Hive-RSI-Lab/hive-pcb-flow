@@ -162,7 +162,7 @@ def _board(tmp_path, body: str) -> Path:
 
 # J1 -> 0.25 mm F.Cu -> two vias -> 2 mm B.Cu -> two vias -> 3 mm F.Cu -> Q1
 CHAIN = """  (segment (start 2 5) (end 10 5) (width 0.25) (layer "F.Cu") (net "VBUS"))
-  (segment (start 2 5) (end 10 5.6) (width 0.25) (layer "F.Cu") (net "VBUS"))
+  (segment (start 2 5.6) (end 10 5.6) (width 0.25) (layer "F.Cu") (net "VBUS"))
   (via (at 10 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "VBUS"))
   (via (at 10 5.6) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "VBUS"))
   (segment (start 10 5) (end 20 5) (width 2) (layer "B.Cu") (net "VBUS"))
@@ -417,6 +417,58 @@ def test_loads_that_share_copper_are_judged_together(tmp_path):
     assert rc == 0, rep["violations"]
 
 
+def test_a_source_nothing_leaves_is_open(tmp_path):
+    """U1's copper stops 5 mm short of a part the entry does not list, the
+    only other one: that part was in no path, so nothing was said."""
+    odd = _fp("X9", "LUG", 4, 5, ("1", 0, "3V3"))
+    rc, got, rep = _entry(tmp_path, odd, source="U1",
+                          copper=_track("3V3", 10, 53, 4))
+    assert rc == 1 and got == [("path_open", ["U1"])]
+    assert "no copper path from it to X9" in rep["violations"][0]["msg"]
+    rc, got, _ = _entry(tmp_path, odd, source="U1",
+                        copper=_track("3V3", 4, 53, 4))
+    assert rc == 0 and got == []
+
+
+def test_a_source_that_was_only_assumed_is_said_so(tmp_path):
+    """A bead from another supply outranks the IC guess; where the IC does
+    feed the rail, the message is how the reader finds out."""
+    bead = _fp("FB1", "600R", 4, 5, ("1", 0, "3V3"), ("2", -3, "RAW"))
+    plug = _fp("J9", "PWR", 4, 20, ("1", 0, "RAW"))
+    rc, got, rep = _entry(tmp_path, bead, plug, loads={"U1": 3})
+    assert rc == 1 and got == [("path_capacity", ["FB1", "U1"])]
+    assert "FB1 was taken as the rail's source" in rep["violations"][0]["msg"]
+    rc, got, rep = _entry(tmp_path, bead, plug, loads={"U1": 3}, source="FB1")
+    assert rc == 1 and "was taken as" not in rep["violations"][0]["msg"]
+
+
+def test_a_part_named_as_source_and_as_load_is_said_so(tmp_path):
+    rc, _, rep = _entry(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")),
+                        source="J1", loads={"U1": 3, "J1": 1})
+    assert rc == 1
+    assert [(x["ref"], "taken as the source" in x["why"])
+            for x in rep["not_judged"]] == [("J1", True)]
+
+
+def test_a_bead_listed_as_a_load_is_not_the_source(tmp_path):
+    bead = _fp("FB1", "600R", 4, 5, ("1", 0, "3V3"), ("2", -3, "RAW"))
+    plug = _fp("J9", "PWR", 4, 20, ("1", 0, "RAW"))
+    jack = _fp("J1", "PWR", 20, 5, ("1", 0, "3V3"))
+    _, got, _ = _entry(tmp_path, bead, plug, jack, loads={"FB1": 1, "U1": 3})
+    assert got == [("path_capacity", ["J1", "U1"]),
+                   ("path_capacity", ["FB1", "J1"])]
+
+
+def test_a_bead_listed_as_a_load_is_not_assumed_the_source(tmp_path):
+    """The bead takes 3V3 on to RAW, and nothing else here can feed 3V3."""
+    bead = _fp("FB1", "600R", 4, 5, ("1", 0, "3V3"), ("2", -3, "RAW"))
+    plug = _fp("J9", "PWR", 4, 20, ("1", 0, "RAW"))
+    _, got, _ = _entry(tmp_path, bead, plug, loads={"FB1": 1, "U1": 3})
+    assert "source_unknown" in [k for k, _r in got]
+    _, got, _ = _entry(tmp_path, bead, plug, loads={"U1": 3})
+    assert "source_unknown" not in [k for k, _r in got]
+
+
 @pytest.mark.parametrize("over, fails", [(1.03, True), (0.99, False)])
 def test_shared_copper_has_no_slack(tmp_path, over, fails):
     """A few percent short of what the loads draw together is short."""
@@ -649,20 +701,48 @@ def test_a_part_of_no_known_kind_still_loads_the_named_source(tmp_path):
     assert "not_judged" not in rep
 
 
-@pytest.mark.parametrize("loads", [5, "U1", ["U1"]])
-def test_loads_that_are_no_object_are_refused(tmp_path, loads):
-    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
-    with pytest.raises(check_power_path.checklib.CheckError, match="loads"):
-        check_power_path.planned_paths(bg, {"power": [
-            {"net": "3V3", "current_a": 3, "loads": loads}]}, [], 20.0)
+NAN, WHOLE = float("nan"), {"net": "3V3", "current_a": 3}
 
 
-def test_a_current_below_zero_is_refused(tmp_path):
-    """-3 A on a negative rail read as a placeholder: nothing was judged."""
+@pytest.mark.parametrize("power, says", [
+    *[([{**WHOLE, "loads": x}], "loads must be")
+      for x in (5, "U1", ["U1"], [], 0)],
+    *[([{**WHOLE, "loads": {"U1": 3, "J2": x}}], "loads: J2")
+      for x in ("1A", None, -1, [1], "nan", NAN, True)],
+    # -3 A on a negative rail read as a placeholder: nothing was judged
+    *[([{**WHOLE, "current_a": x}], "current_a")
+      for x in (-3, "3A", "nan", "", [3], True, float("inf"))],
+    *[([{**WHOLE, "dt_c": x}], "dt_c")
+      for x in ("x", 0, -5, NAN, [20], True)],
+    *[([{**WHOLE, "source": x}], "source")
+      for x in (5, {"U1": 1}, ["U1", 5])],
+    *[([{**WHOLE, "net": x}], "net") for x in (5, None, "")],
+    ([{"current_a": 3}], "net"),
+    ([WHOLE, "3V3"], "not an entry"), ([None], "not an entry"),
+    (5, "must be a list"), (WHOLE, "must be a list")])
+def test_a_power_entry_nobody_can_read_is_refused(tmp_path, power, says):
+    """Each was passed over without a word, or ended in a raw TypeError: with
+    J2's draw left out of the sum, the shared copper read as wide enough."""
     bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
-    with pytest.raises(check_power_path.checklib.CheckError, match="below 0"):
-        check_power_path.planned_paths(
-            bg, {"power": [{"net": "3V3", "current_a": -3}]}, [], 20.0)
+    with pytest.raises(check_power_path.checklib.CheckError, match=says):
+        check_power_path.planned_paths(bg, {"power": power}, [], 20.0)
+
+
+@pytest.mark.parametrize("entry", [
+    {"net": "3V3"}, {"net": "3V3", "current_a": None},
+    {"net": "3V3", "current_a": 0}, {"net": "3V3", "current_a": "0"}])
+def test_an_entry_not_filled_in_yet_is_left_alone(tmp_path, entry):
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")), LOAD, THIN)
+    assert check_power_path.planned_paths(bg, {"power": [entry]}, [], 20) == []
+
+
+@pytest.mark.parametrize("entry", [
+    {"current_a": "3"}, {"dt_c": None}, {"dt_c": "20"}, {"loads": None},
+    {"loads": {"U1": "3"}}, {"source": None}])
+def test_a_readable_way_to_write_an_entry_is_judged(tmp_path, entry):
+    rc, got, _ = _entry(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")),
+                        **entry)
+    assert rc == 1 and got == [("path_capacity", ["J1", "U1"])]
 
 
 @pytest.mark.parametrize("tracks,width", [
@@ -702,6 +782,85 @@ def test_a_track_in_short_steps_is_no_wider(tmp_path, step, times, width):
                *steps * times)
     got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
     assert got["amps"] == pytest.approx(_amps(width), rel=1e-3)
+
+
+def _between_pads(tmp_path, *tracks):
+    """Amps from L1 at 4 mm to U1 at 50 mm along `tracks`."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 50, 5, ("1", 0, "3V3")), *tracks)
+    return check_power_path.path_flow(
+        bg, "3V3", "L1", "U1", 20, None, .02)["amps"]
+
+
+@pytest.mark.parametrize("width, long, pitch", [
+    (.3, .4, .2), (1, 1, .5), (2, 1, .25), (.3, .08, .04)])
+def test_pieces_that_cover_half_the_next_are_one_track(tmp_path, width, long,
+                                                       pitch):
+    """Each piece reaches past the next one's start, so two lie side by side
+    everywhere: 1 mm of copper read as 2 mm."""
+    n = round((46 - long) / pitch) + 1
+    pieces = [_track("3V3", round(4 + i * pitch, 4),
+                     round(4 + i * pitch + long, 4), width)
+              for i in range(n)]
+    assert _between_pads(tmp_path, *pieces) == pytest.approx(_amps(width),
+                                                             rel=1e-3)
+
+
+def test_a_gap_between_pieces_of_a_line_stays_a_gap(tmp_path):
+    assert _between_pads(tmp_path, _track("3V3", 4, 24, .3),
+                         _track("3V3", 26, 50, .3)) == 0
+
+
+def _seg(x0, y0, x1, y1, w):
+    return (f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) '
+            '(layer "F.Cu") (net "3V3"))\n')
+
+
+# two 2 mm tracks whose round ends overlap 1.323 mm wide, 1.5 mm apart
+GRAZING = (_track("3V3", 4, 20, 2), _track("3V3", 21.5, 50, 2))
+
+
+def test_a_thin_track_across_an_overlap_does_not_replace_it(tmp_path):
+    got = _between_pads(tmp_path, *GRAZING, _track("3V3", 20, 21.5, .2))
+    assert got > _amps(1.3)
+
+
+def test_a_way_round_an_overlap_does_not_replace_it(tmp_path):
+    round_it = (_seg(20, 5, 20, 25, 1.4), _seg(20, 25, 21.5, 25, 1.4),
+                _seg(21.5, 25, 21.5, 5, 1.4))
+    assert _between_pads(tmp_path, *GRAZING) < _amps(1.4)
+    assert _between_pads(tmp_path, *GRAZING, *round_it) == pytest.approx(
+        _amps(2), rel=1e-3)
+
+
+def test_two_tracks_in_a_narrow_v_are_not_two_widths_at_its_tip(tmp_path):
+    """At L1's pad edge the two 0.25 mm tracks cover about 0.33 mm."""
+    bg = _rail(tmp_path,
+               _fp("L1", "1uH", 4, 5, ("1", 0, "3V3"), ("2", -3, "SW")),
+               _fp("U1", "IC", 12, 5.3, ("1", 0, "3V3")),
+               _seg(4, 5, 12, 5, .25), _seg(4, 5, 12, 5.6, .25))
+    got = check_power_path.path_flow(bg, "3V3", "L1", "U1", 20, None, .02)
+    assert _amps(.25) < got["amps"] < 1.5 * _amps(.25)
+
+
+@pytest.mark.parametrize("piece", [99, .5, .3, .15])
+def test_two_crossing_ways_read_the_same_in_short_pieces(tmp_path, piece):
+    """Cut into 0.15 mm pieces, these two crossing ways lost 70 % of their
+    copper: the stretch they share was joined on one of them only."""
+    ways = [(3.8, 4.67, 6.54, 6.74, 3), (6.54, 6.74, 7.3, 2.5, .3),
+            (7.3, 2.5, 8.18, 4.95, .3), (8.18, 4.95, 11.88, 4.27, .3),
+            (4.38, 4.79, 6.22, 5.68, .8), (6.22, 5.68, 11.84, 5.47, .8)]
+    parts = []
+    for x0, y0, x1, y1, w in ways:
+        n = max(1, round(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** .5 / piece))
+        at = [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)
+              for i in range(n + 1)]
+        parts += [_seg(*a, *b, w) for a, b in zip(at, at[1:])]
+    bg = _rail(tmp_path, _fp("J1", "PWR", 4, 5, ("1", 0, "3V3")),
+               _fp("U1", "IC", 12, 5, ("1", 0, "3V3")), *parts)
+    got = check_power_path.path_flow(bg, "3V3", "J1", "U1", 20, None, .02)
+    assert got["amps"] == pytest.approx(2.849, rel=1e-3)
 
 
 def test_tracks_side_by_side_still_add_up(tmp_path):

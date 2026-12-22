@@ -1830,12 +1830,13 @@ def constraint_power_nets(bg: geom.BoardGeom, cons: dict) -> set[str]:
     (past a fuse or a shunt, a USB PD input). Parallel tracks there share the
     load, so the loop pass must not break them."""
     import check_power_path  # noqa: PLC0415 - lazy
-    out = {e["net"] for key in ("power", "power_paths")
-           for e in cons.get(key) or []
-           if isinstance(e, dict) and e.get("net")}
-    # the temperature rise sizes copper; it does not change which nets count
-    return out | {p["net"] for p in
-                  check_power_path.planned_paths(bg, cons, [], 10.0)}
+    # the temperature rise sizes copper; it does not change which nets count.
+    # First, because it refuses a power entry nobody can read.
+    out = {p["net"] for p in
+           check_power_path.planned_paths(bg, cons, [], 10.0)}
+    return out | {e["net"] for key in ("power", "power_paths")
+                  for e in cons.get(key) or []
+                  if isinstance(e, dict) and e.get("net")}
 
 
 def _drc_facts(report: dict) -> dict:
