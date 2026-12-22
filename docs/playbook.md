@@ -503,7 +503,9 @@ wrong. So twice they get pictures and the run waits for the answer:
 1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
    back and 3D views with a lettered grid and numbered spots worth a look, and
    writes `log/stops/<n>/message.md`, which ends with the picture set's number.
-   Send the pictures and that message as they are: plain words, no gate names.
+   Send the pictures and that message as they are: plain words, no gate names,
+   except at H4, where it quotes `routed.py`'s line near the end. If that says
+   NOT ROUTED, never call the board routed when you send it.
    Fix any `warnings` it prints (an unfilled pour) first. (`--pcb B --out DIR` draws any board without
    recording a stop.)
 2. Record what they said, one `--mark` per thing they pointed at, in their
