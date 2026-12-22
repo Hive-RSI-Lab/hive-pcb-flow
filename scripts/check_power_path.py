@@ -1335,7 +1335,9 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             if own is None and len(refs) > 2:
                 out[-1]["unbounded"] = True
         # a part whose draw nothing says: only the rail's total is known
-        rest = [r for r in _active_parts(bg, net) if r not in sources]
+        # (a draw given as 0 says it: that part takes nothing from this rail)
+        rest = [r for r in _active_parts(bg, net)
+                if r not in sources and loads.get(r) != 0]
         if not known_feed or set(rest) <= set(together) or any(
                 p["net"] == net and p["current_a"] >= full for p in out):
             rest = []

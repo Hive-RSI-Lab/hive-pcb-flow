@@ -170,9 +170,14 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
     # an open path of ordinary width is route_auto's, not the power route's
     outer = bg.copper_layers[0]
     cu = float(bg.stackup.copper_thickness[outer])
-    need = {(p["net"], p["from"], p["to"]): float(
-        check_current.required_width_mm(p["current_a"], p["dt_c"], cu))
-        for p in path_rep.get("paths") or []}
+
+    def width(amps, dt_c) -> float:
+        return float(check_current.required_width_mm(amps, dt_c, cu))
+
+    # a finding's `refs` are sorted, so its two ends come in either order
+    need = {(p["net"], frozenset((p["from"], p["to"]))):
+            (width(p["current_a"], p["dt_c"]), [p["from"], p["to"]])
+            for p in path_rep.get("paths") or []}
     kept, other, later, open_loads = [], {}, [], {}
     for v in path_rep["violations"] + cur_rep["violations"]:
         kind = v.get("kind")
@@ -180,6 +185,13 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
             other[kind] = other.get(kind, 0) + 1
             continue
         if v.get("others_fed"):
+            w = width(v["current_a"], v["dt_c"])
+            if w < power_corridor.MIN_NEED_MM:
+                later.append({"net": v["net"], "from": ", ".join(v["refs"]),
+                              "to": ", ".join(v["loads"]),
+                              "need_mm": round(w, 3),
+                              "laid_by": "route_auto"})
+                continue
             stay, rows = split_loads(bg, v)
             later += rows
             if not stay:
@@ -194,12 +206,11 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
             # the parts they do not reach in `loads`
             ends = [*v["refs"], *v.get("loads", ())]
             n_src = len(v["refs"]) if v.get("loads") else 1
+            w, ends = need.get((v["net"], frozenset(ends)), (None, ends))
             who = {"net": v["net"], "from": ends[0],
                    "to": ", ".join(ends[1:])}
-            w = need.get((v["net"], *ends))
             if w is None and v.get("current_a"):
-                w = float(check_current.required_width_mm(
-                    v["current_a"], v["dt_c"], cu))
+                w = width(v["current_a"], v["dt_c"])
             if w is not None and w < power_corridor.MIN_NEED_MM:
                 later.append({**who, "need_mm": round(w, 3),
                               "laid_by": "route_auto"})
