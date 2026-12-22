@@ -46,7 +46,9 @@ document that fixes the pinout):
    unwired, by the jack_part row that says which pad is which; a net with no
    other part on it counts as unwired. A supply on the switch contact works
    on the bench with no plug in and never through one, whatever the
-   polarity. jack_contacts_joined: both contacts on one net.
+   polarity. jack_contacts_joined: both contacts on one net, or the switch
+   contact on the centre's net with the sleeve wired: with no plug in, the
+   switch rests on the sleeve and shorts the supply.
  - pinout_unknown (warning): a barrel jack no jack_part row covers.
  - connector_over_current: a power-entry connector asked for more amps
    (constraints.json power[].loads for it, else the net's current_a) than
@@ -434,6 +436,15 @@ def judge_contacts(board: Board, ref: str, pins: dict, row: dict):
         out.append(_viol("jack_contacts_joined", ref, net,
                          f"{ref}'s centre and sleeve contacts are both on "
                          f"{net}: a plug shorts its supply ({_cite(row)})"))
+    elif sleeve and (rest := {n: p for p, n in switch.items()
+                              if n in centre.values()}):
+        net = min(rest)
+        out.append(_viol("jack_contacts_joined", ref, net,
+                         f"{ref}'s switch contact (pin {rest[net]}) is on "
+                         f"{net} with the centre: with no plug in it rests on "
+                         f"the sleeve and shorts {net} to "
+                         f"{min(sleeve.values())} ({_cite(row)})",
+                         pin=rest[net]))
     if all(n.startswith("unconnected-") for n in pins.values()):
         return out      # on the sheet and not used
     for role, got in (("CENTRE", centre), ("SLEEVE", sleeve)):
@@ -467,6 +478,17 @@ def pin_current(constraints: dict, ref: str, net: str) -> float | None:
     return best
 
 
+def _taken_as_source(constraints: dict, ref: str, net: str) -> str:
+    """Says that `ref` got the net's whole current because the net's loads
+    don't list it."""
+    for e in constraints.get("power") or []:
+        if isinstance(e, dict) and e.get("net") == net and isinstance(
+                e.get("loads"), dict) and ref not in e["loads"]:
+            return (f"; {net}'s loads don't list {ref}, so it is taken as "
+                    "where the supply comes in: list it if it is a load")
+    return ""
+
+
 def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
                  rated: float | None, source: str, whole: bool = False):
     """The current a power-entry connector is asked to carry against its
@@ -483,7 +505,8 @@ def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
             "connector_unrated", ref, net,
             f"{ref} is asked for {a:g} A on {net} and its rating isn't "
             "recorded: read it from the maker's drawing and state it in "
-            "constraints.json pinouts {ref, rated_a, source}", "warning",
+            "constraints.json pinouts {ref, rated_a, source}"
+            + _taken_as_source(constraints, ref, net), "warning",
             current_a=a)]
     ground = sorted(p for p, n in pins.items() if board.is_ground(n))
     asked = [(a, n, sum(m == n for m in pins.values())) for a, n in amps]
@@ -497,7 +520,8 @@ def judge_rating(board: Board, ref: str, pins: dict, constraints: dict,
     per = f" on {ways} contacts" if ways > 1 else ""
     return [_viol("connector_over_current", ref, net,
                   f"{ref} is rated {rated:g} A{'' if whole else ' a contact'} "
-                  f"and {net} asks it for {a:g} A{per} ({source})",
+                  f"and {net} asks it for {a:g} A{per} ({source})"
+                  + _taken_as_source(constraints, ref, net),
                   current_a=a, rated_a=rated, contacts=ways)]
 
 
@@ -728,8 +752,15 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
     for ent in constraints.get("pinouts", []) or []:
         ref, std = ent.get("ref"), ent.get("standard")
         if ent.get("rated_a") is not None and ref in board.pins:
-            rated[ref] = (float(ent["rated_a"]),
-                          ent.get("source") or "no source given")
+            a = ent["rated_a"]
+            if (isinstance(a, (int, float)) and not isinstance(a, bool)
+                    and 0 < a < float("inf")):
+                rated[ref] = (float(a), ent.get("source") or "no source given")
+            else:
+                viols.append(_viol(
+                    "pinout_unresolved", ref, None,
+                    f"pinouts entry {ent}: rated_a is amps above 0, not {a!r}",
+                    "warning"))
             if std is None:
                 continue
         if ref not in board.pins or std not in table:
