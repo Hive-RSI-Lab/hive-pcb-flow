@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """check_mounting.py - a board big enough to need screws has a place for one,
-and fits the case it was drawn for (P8 verify; hive-pcb-flow #1088, #1593).
+and fits the case it was drawn for (P8 verify; hive-pcb-flow #1088, #1593,
+#1644).
 
 The hit: CMM2-JLC Rev.A, a 150 x 95 mm main board, shipped with no mounting
 hole at all ("Missing mounting holes", fixed in Rev.B). Nothing in KiCad's
@@ -40,12 +41,21 @@ Findings:
                      the case. The washer's radius is half the short side of
                      a placement.keepouts rect that names the hole or is
                      centred on it, else one drill diameter.
+  mlcc_flex_zone     (warning, one per part) a ceramic capacitor of 0805 or
+                     longer, or a BGA, with a pad under 5 mm from the board's
+                     outer edge or from a mounting hole's wall: the board
+                     bends there when it is broken from its panel or screwed
+                     down, and the ceramic or a corner ball cracks. A part
+                     behind a relief slot, or a capacitor whose value or
+                     parts.json text names a soft termination, passes
+                     (lib/flex_zone.py). Judged on a board of any size.
 
 outline_over_cap and mounting_pattern_mismatch need the constraints; without
 them they aren't judged. Their thresholds are starting points, tried on seeded
 faults only. copper_under_washer was also run over 37 saved boards: 12 findings
-on 3 of them, their layouts not opened. An unfilled zone can't be measured: its
-net is in the facts (`unfilled`).
+on 3 of them, their layouts not opened. mlcc_flex_zone was run over 41 saved
+boards: 36 capacitors on 12 of them, each inside the 5 mm by its own pad.
+An unfilled zone can't be measured: its net is in the facts (`unfilled`).
 
 no_mounting_holes is exempt, said in the report's facts (`mounts_by`):
   castellated  the board carries castellated edge pads: a module soldered
@@ -87,8 +97,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
+import bom_cpl  # noqa: E402
 import castellation  # noqa: E402
 import checklib  # noqa: E402
+import flex_zone  # noqa: E402
 import geom  # noqa: E402
 
 SCRIPT = "check_mounting"
@@ -511,8 +523,61 @@ def rail_tabs(outline) -> dict | None:
     return None
 
 
-def check(pcb: Path, constraints: dict | None = None
-          ) -> tuple[list[dict], dict]:
+def part_texts(bg, parts: Path | None) -> dict[str, str]:
+    """ref -> its parts.json line's MPN and description, by the line's refs or
+    by the footprint's LCSC number."""
+    if parts is None:
+        return {}
+    path = parts / "parts.json" if parts.is_dir() else parts
+    if not path.is_file():
+        return {}
+    by_ref, by_lcsc = {}, {}
+    for line in bom_cpl._iter_part_lines(checklib.load_json(path, "parts")):
+        text = " ".join(str(line.get(k) or "") for k in ("mpn", "description"))
+        by_ref.update((ref, text) for ref in bom_cpl._line_refs(line))
+        if line.get("lcsc"):
+            by_lcsc[str(line["lcsc"])] = text
+    out = {}
+    for ref, fp in bg.footprints.items():
+        lcsc = (fp.get("props") or {}).get("LCSC")
+        text = by_ref.get(ref) or by_lcsc.get(str(lcsc))
+        if text:
+            out[ref] = text
+    return out
+
+
+def in_flex_zone(row: dict) -> dict:
+    """The mlcc_flex_zone finding for one flex_zone.find row."""
+    zone = flex_zone.FLEX_ZONE_MM
+    where = []
+    if row["edge_mm"] is not None and row["edge_mm"] < zone:
+        where.append(f"{row['edge_mm']:.1f} mm from the board edge")
+    if row["hole_mm"] is not None and row["hole_mm"] < zone:
+        hole = row["hole"]
+        where.append(f"{row['hole_mm']:.1f} mm from the wall of mounting hole "
+                     + (hole["ref"] or "cut in Edge.Cuts at "
+                        f"({hole['at'][0]:g}, {hole['at'][1]:g})"))
+    if row["what"] == "mlcc":
+        what, fix = f"ceramic capacitor ({row['chip']})", (
+            "Move it out, cut a slot between them, or fit a smaller or "
+            "soft-termination part")
+        if row["lie"] == "across" and row["edge_mm"] < zone:
+            fix += ("; it lies end-on to the edge, and turned a quarter it "
+                    "takes less of the bend")
+    else:
+        what, fix = "BGA", "Move it out, or cut a slot between them"
+    return checklib.violation(
+        SCRIPT, "warning", [checklib.rnd(c) for c in row["at"]], row["layer"],
+        None, [row["ref"]],
+        f"{row['ref']}, a {what}, has a pad {' and '.join(where)}, inside the "
+        f"{zone:g} mm where a board bends when it is broken from its panel or "
+        f"screwed down: it can crack there. {fix}",
+        SOURCE, kind="mlcc_flex_zone", edge_mm=row["edge_mm"],
+        hole_mm=row["hole_mm"], zone_mm=zone)
+
+
+def check(pcb: Path, constraints: dict | None = None,
+          parts: Path | None = None) -> tuple[list[dict], dict]:
     bg = geom.BoardGeom.from_file(pcb)
     estimated = bg.outline.is_empty
     if estimated:
@@ -543,6 +608,11 @@ def check(pcb: Path, constraints: dict | None = None
     if pattern:
         out += pattern_mismatch(bg, pattern)
     out += under_washers(bg, holes, constraints)
+    flex = flex_zone.find(bg, holes, part_texts(bg, parts))
+    seen["flex_parts"] = [
+        {k: row[k] for k in ("ref", "what", "chip", "soft", "edge_mm",
+                             "hole_mm")} for row in flex["parts"]]
+    out += [in_flex_zone(row) for row in flex["near"]]
     if big and not holes:
         out += no_holes(bg, pcb, constraints, seen)
     return out, seen
@@ -589,6 +659,8 @@ def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--constraints")
+    ap.add_argument("--parts", help="parts dir or parts.json: a capacitor its "
+                    "text calls soft-termination passes mlcc_flex_zone")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -596,11 +668,12 @@ def run(argv=None):
         raise checklib.CheckError(f"board not found: {pcb}")
     cons = checklib.load_json(args.constraints, "constraints") \
         if args.constraints else None
-    vios, seen = check(pcb, cons)
+    vios, seen = check(pcb, cons, Path(args.parts) if args.parts else None)
     return checklib.report(
         SCRIPT, pcb, vios, checked=[seen],
         nothing_to_judge=None if vios or seen["judged"] or seen["washers"]
-        or seen["outline_max_mm"] or seen["pattern_holes"] else
+        or seen["outline_max_mm"] or seen["pattern_holes"]
+        or seen["flex_parts"] else
         f"the board is under {MIN_AREA_MM2:g} mm2 and {MIN_SIDE_MM:g} mm a "
         "side, too small to need mounting holes"), args.out
 

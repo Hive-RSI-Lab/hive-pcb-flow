@@ -201,11 +201,12 @@ modes:
   shows: cap cracks after depanel or screw-down
   catch: MLCC >=5 mm from edge, V-score, mount hole; axis parallel to flex
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: mlcc_flex_zone
+    level: L2
   target_level: L2
-  gap: none
+  gap: a part lying end-on to the edge gets a hint in the message, no finding
+    of its own; a score drawn inside the outline of a many-board file isn't read
   hit_on: []
   sources:
   - '[8][28]'
