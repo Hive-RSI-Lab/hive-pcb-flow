@@ -2850,9 +2850,9 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     """Fix R: pd-trigger's R14 (0R, VBUS to VIND) hung at the end of a long
     VBUS spur, its VIND label far from the three resistors it feeds. The
     site copy leaves it no spur (seated beside them, or given its own VBUS
-    symbol now a power name keeps clear of other wires), wires the VIND
-    labels within reach (fix S), turns R10 and its LED round so that one
-    drawn wire feeds R13, R10 and R8, keeps the netlist, raises no schem_lint
+    symbol, or set on the drawn rail), wires the VIND
+    labels within reach (fix S), turns R10 and its LED round to
+    face R14, lays the sheet out from J1 to J2 (fix T), keeps the netlist, raises no schem_lint
     count and stays on A4."""
     import schem_lint as lint
     turn, seen = sl._turn_fed_branch, []
@@ -2877,13 +2877,20 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     vbus = next(n for n in sheet.nets if n.power and any(s is r14 for s, _ in n.pins))
     pin = next(r14.pin_page(p) for s, p in vbus.pins if s is r14)
     near = min(math.dist(pin[:2], m.at[:2]) for m in vbus.power)
-    assert rep.get("supply_seated") == ["R14"] or near <= 5.08, (rep, near)
-    # one drawn piece carries VIND to every resistor it feeds
+    drawn = sl._wired_parts(sheet)[0]
+    railed = {drawn[sl.cell(s.pin_page(p))] for s, p in vbus.pins if s.ref in ("J1", "J2", "R14")}
+    assert rep.get("supply_seated") == ["R14"] or near <= 5.08 or len(railed) == 1, (rep, near)
+    # power reads left to right: in at J1, out at J2, on one drawn VBUS
+    assert rep["flow_rows"] == "VBUS", rep
+    by = {s.ref: s.at for s in sheet.syms}
+    assert by["J1"][0] < by["D1"][0] < by["R14"][0] < by["J2"][0], by
+    # and every resistor VIND feeds is drawn to another part on it
     vind = next(n for n in sheet.nets if "VIND" in n.locals)
     cells, _names = sl._wired_parts(sheet)
     at = {s.ref: cells[sl.cell(s.pin_page(p))] for s, p in vind.pins}
     assert {"R14", "R13", "R10", "R8"} <= set(at), at
-    assert len({at[r] for r in ("R14", "R13", "R10", "R8")}) == 1, (at, rep)
+    assert at["R14"] == at["R10"] and at["R13"] == at["R8"], (at, rep)
+    assert all(list(at.values()).count(p) > 1 for p in at.values()), (at, rep)
     assert rep["branches_turned"] == ["R10"], rep
 
     # a turn that would raise a lint count is put back
@@ -2901,3 +2908,69 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     monkeypatch.setattr(lint, "measure", worse)
     assert turn(again, again, before, fed) == [] and len(n) > 1
     assert again.read_text(encoding="utf-8") == was
+
+
+def _flow_groups():
+    """A supply in by J1 at the right, out by J2 at the left, a capacitor and
+    a dropper on it between, and two stages tied by a signal far apart."""
+    def g(x, y, w, h, names, parts=True, conn=False):
+        return {"cells": {(x + i, y + j) for i in range(w) for j in range(h)},
+                "names": [(n, (x + dx, y + dy)) for n, dx, dy in names],
+                "parts": parts, "conn": conn}
+    return {"out": g(0, 0, 10, 10, [("VBUS", 0, 2)], conn=True),
+            "cap": g(60, 80, 10, 10, [("VBUS", 5, 0)]),
+            "drop": g(20, 80, 5, 14, [("VBUS", 2, 0), ("VIND", 2, 13)]),
+            "in": g(120, 40, 24, 28, [("VBUS", 0, 4)], conn=True),
+            "a": g(0, 40, 40, 20, [("VIND", 0, 3), ("SIG", 39, 9)]),
+            "b": g(130, 0, 40, 20, [("SIG", 0, 9)]),
+            "far": g(60, 0, 40, 20, [("OTHER", 0, 9)]),
+            "flag": g(60, 40, 4, 3, [("VIND", 0, 0)], parts=False),
+            "note": g(90, 100, 20, 3, [], parts=False)}
+
+
+def test_a_supply_is_laid_out_from_its_way_in_to_its_way_out():
+    """pd-trigger's USB connector sat mid-page and its output left of it:
+    three cold readers rated the sheet 3 for power that runs backwards."""
+    groups = _flow_groups()
+    plan = sl._flow_plan(groups, "VBUS", "in", [(60, 40), (200, 110)])
+    assert plan and set(plan) == set(groups)
+    at = {k: {(x + plan[k][0], y + plan[k][1]) for x, y in g["cells"]}
+          for k, g in groups.items()}
+    left = {k: min(c[0] for c in cs) for k, cs in at.items()}
+    top = {k: min(c[1] for c in cs) for k, cs in at.items()}
+    assert left["in"] < left["cap"] < left["drop"] < left["out"]
+    assert {top[k] for k in ("in", "cap", "drop", "out")} == {0}
+    assert min(top[k] for k in ("a", "b", "far")) > 28       # the rest in rows below
+    keys = list(at)
+    for i, a in enumerate(keys):
+        assert all(0 <= x < 200 and 0 <= y < 110 for x, y in at[a]), a
+        for b in keys[i + 1:]:
+            assert not at[a] & at[b], (a, b)
+    # the two stages that share a signal sit side by side
+    assert top["a"] == top["b"] and left["b"] - left["a"] == 40 + sl.FLOW_GAP
+
+
+def test_no_supply_row_where_the_page_or_the_groups_give_none():
+    groups = _flow_groups()
+    assert sl._flow_plan(groups, "VBUS", "in", [(60, 40)]) is None        # too small a page
+    for k in ("cap", "drop"):
+        del groups[k]
+    assert sl._flow_plan(groups, "VBUS", "in", [(200, 110)]) is None      # nothing between
+
+
+def test_a_name_on_the_wire_to_a_moved_pin_goes_with_it():
+    """pd-trigger's R10 was turned to face R14 and its VIND stayed behind
+    on bare paper: the wire under it was dropped, the name was not."""
+    from types import SimpleNamespace
+    text = '(label "VIND" (at 2.54 0 0) (uuid "x"))'
+    span = (0, len(text))
+    G = sl.G
+
+    def left(*more):
+        items = [("symbol", (0, 0), [(0.0, 0.0)], [], None),
+                 ("wire", (0, 0), [(0.0, 0.0), (2 * G, 0.0)], [], None),
+                 ("label", span, [(2 * G, 0.0)], [], None), *more]
+        return sl._unhook(SimpleNamespace(text=text), items, {0}, "VIND", (0, 0))[1]
+    assert left() == {1, 2}
+    # at a joint with another wire the name still names that wire
+    assert left(("wire", (0, 0), [(2 * G, 0.0), (6 * G, 0.0)], [], None)) == {1}

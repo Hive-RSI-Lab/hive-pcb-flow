@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import heapq
+import itertools
 import json
 import math
 import os
@@ -5255,6 +5256,238 @@ def _gather_islands(path: Path, top: Path, before) -> int:
 
 
 
+FLOW_GAP = 7        # clear cells between two groups on a row
+FLOW_DROP = 6       # and between two rows
+FLOW_PAD = 3        # and round a flag or note set in the space left
+FLOW_SIDE = 2       # names besides the supply and ground a top-row group may hold
+FLOW_BIG = 0.25     # a group over this share of the ink is no top-row group
+FLOW_MOST = 24      # groups with parts on a sheet this lays out at most
+FLOW_ALL = 6        # rows below are tried in every order up to this many groups
+_FLOW_IN = re.compile(r"USB(?!.?A\b)|TYPE.?C|DC-?00\d|JACK.*DC|BARREL|\bV?IN\b|VIN|CELLS|BATT?\b|LIPO|POE", re.I)
+
+
+def _flow_plan(groups, trunk: str, first, areas):
+    """Where each group goes so the supply reads left to right. GROUPS is
+    {key: {"cells", "names": [(name, cell)], "parts": bool, "conn": bool}},
+    names being labels and supply symbols, ground left out; FIRST is the
+    group of the connector the supply TRUNK comes in by; AREAS the (w, h) in
+    cells the drawing may take, smallest first. The top row is FIRST, then
+    the small groups on TRUNK (those that only hang on it, then those that
+    make another net of it), then the connectors it leaves by. The rest go in
+    rows below, in the order that keeps the runs between equal names short.
+    Flags and notes go in the space left, by a mark of their name. Returns
+    {key: (dx, dy) in cells}, or None when there is no such row or no area
+    holds it."""
+    box = {}
+    for k, g in groups.items():
+        xs, ys = [c[0] for c in g["cells"]], [c[1] for c in g["cells"]]
+        box[k] = (min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+    ink = sum(len(g["cells"]) for g in groups.values())
+    parts = [k for k, g in groups.items() if g["parts"]]
+    if len(parts) > FLOW_MOST:
+        return None
+
+    def side(k):
+        return {n for n, _ in groups[k]["names"]} - {trunk}
+
+    on = [k for k in parts if k != first and trunk in {n for n, _ in groups[k]["names"]}
+          and len(side(k)) <= FLOW_SIDE and len(groups[k]["cells"]) <= FLOW_BIG * ink]
+    outs = [k for k in on if groups[k]["conn"] and not side(k)]
+    if len(on) < 2:
+        return None
+    top = [first] + sorted((k for k in on if k not in outs), key=lambda k: (len(side(k)), box[k][0], k)) \
+        + sorted(outs, key=lambda k: (box[k][0], k))
+    below = [k for k in parts if k not in top]
+    fan = defaultdict(int)
+    for k in parts:
+        for n in side(k):
+            fan[n] += 1
+
+    def rows(order, wide):
+        """Top-left corners of the top row and ORDER's rows, or None."""
+        at, x, y, tall = {}, 0, 0, 0
+        for k in top:
+            at[k] = (x, 0)
+            x += box[k][2] + FLOW_GAP
+            tall = max(tall, box[k][3])
+        if x - FLOW_GAP > wide:
+            return None
+        x, y, tall = 0, tall + FLOW_DROP, 0
+        for k in order:
+            w, h = box[k][2:]
+            if w > wide:
+                return None
+            if x and x + w > wide:
+                x, y, tall = 0, y + tall + FLOW_DROP, 0
+            at[k] = (x, y)
+            x += w + FLOW_GAP
+            tall = max(tall, h)
+        return at, y + tall
+
+    def cost(at, high):
+        spots = defaultdict(list)
+        for k, (x, y) in at.items():
+            by = defaultdict(list)
+            for n, c in groups[k]["names"]:
+                if n != trunk:
+                    by[n].append((c[0] - box[k][0] + x, c[1] - box[k][1] + y))
+            for n, cs in by.items():
+                spots[n].append(cs)
+        total = float(high)
+        for n, gs in spots.items():
+            joined, left, run = list(gs[0]), gs[1:], 0
+            while left:
+                far, i = min((min(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a in joined for b in g), i)
+                             for i, g in enumerate(left))
+                run += far
+                joined += left.pop(i)
+            total += run * (0.5 if fan[n] >= GATHER_FAN else 1.0)
+        return total
+
+    def best_order(wide):
+        def score(order):
+            got = rows(order, wide)
+            return (cost(*got), got) if got else (float("inf"), None)
+        if len(below) <= FLOW_ALL:
+            return min((score(o) for o in itertools.permutations(below)), key=lambda t: t[0])[1]
+        # more than that: start by size, then move one group at a time while it helps
+        order = sorted(below, key=lambda k: (-len(groups[k]["cells"]), k))
+        now = score(order)
+        for _ in range(len(below)):
+            tries = []
+            for i in range(len(order)):
+                rest = order[:i] + order[i + 1:]
+                for j in range(len(order)):
+                    if j != i:
+                        o = rest[:j] + [order[i]] + rest[j:]
+                        tries.append((score(o), o))
+            s, o = min(tries, key=lambda t: t[0][0])
+            if s[0] >= now[0]:
+                break
+            now, order = s, o
+        return now[1]
+
+    for wide, tall in areas:
+        got = best_order(wide)
+        if got is None or got[1] > tall:
+            continue
+        at = dict(got[0])
+        taken = set()
+
+        def lay(k):
+            dx, dy = at[k][0] - box[k][0], at[k][1] - box[k][1]
+            for x, y in groups[k]["cells"]:
+                for ex in range(-FLOW_PAD, FLOW_PAD + 1):
+                    for ey in range(-FLOW_PAD, FLOW_PAD + 1):
+                        taken.add((x + dx + ex, y + dy + ey))
+
+        for k in at:
+            lay(k)
+        for k in sorted((k for k in groups if k not in at), key=lambda k: (-len(groups[k]["cells"]), k)):
+            mine = groups[k]["names"]
+            marks = [(c[0] - box[j][0] + at[j][0], c[1] - box[j][1] + at[j][1], m)
+                     for j in at for n, c in groups[j]["names"] for m, _ in mine if m == n]
+            goals = [(x, y) for x, y, _ in marks] or [(0, tall)]    # a note goes to the foot
+            w, h = box[k][2:]
+            spot = None
+            for x in range(0, wide - w + 1):
+                for y in range(0, tall - h + 1):
+                    far = min(abs(x + w // 2 - gx) + abs(y + h // 2 - gy) for gx, gy in goals)
+                    if spot and (far, y, x) >= spot[:3]:
+                        continue
+                    if any((cx - box[k][0] + x, cy - box[k][1] + y) in taken for cx, cy in groups[k]["cells"]):
+                        continue
+                    spot = (far, y, x)
+            if spot is None:
+                break
+            at[k] = (spot[2], spot[1])
+            lay(k)
+        else:
+            return {k: (at[k][0] - box[k][0], at[k][1] - box[k][1]) for k in groups}
+    return None
+
+
+def _flow_rows(path: Path, top: Path, before) -> tuple[str, str] | None:
+    """On the site's copy of a redrawn sheet that a supply comes in on by a
+    connector, the groups are laid out again so it reads left to right (see
+    _flow_plan). pd-trigger's USB connector sat mid-page, its output
+    terminal left of it and the fuse on the far side: three cold readers
+    rated it 3 for a power path that runs backwards. Undone if the netlist
+    moves, any schem_lint count rises or the paper grows. Returns (the supply
+    laid out, the paper it fits), or None."""
+    import schlib
+    import schem_lint as lint     # it imports this module: here, not at the top
+    text = path.read_text(encoding="utf-8")
+    drawn = _wired_groups(path)
+    bb = schlib.drawn_bounds(path)
+    if not drawn or bb is None:
+        return None
+    lab = re.compile(r'\((?:label|global_label|hierarchical_label) "((?:[^"\\]|\\.)*)"[^(]*(?:\(shape \w+\)\s*)?\(at (-?[\d.]+) (-?[\d.]+)')
+    pw = re.compile(r'\(symbol\s*\(lib_id "power:[^"]*"\)\s*\(at (-?[\d.]+) (-?[\d.]+)')
+    groups, ways_in = {}, []
+    for k, (spans, cells) in enumerate(drawn):
+        g = groups[k] = {"cells": cells, "names": [], "parts": False, "conn": False}
+        for a, b in spans:
+            form = text[a:b]
+            val = re.search(r'\(property "Value" "([^"]*)"', form)
+            m = lab.match(form)
+            if m:
+                name, at = m.group(1), m.groups()[1:]
+            elif (m := pw.match(form)):
+                if val is None or val.group(1) == "PWR_FLAG":
+                    continue
+                name, at = val.group(1), m.groups()
+            else:
+                ref = re.search(r'\(property "Reference" "([^"]*)"', form)
+                if form.startswith("(symbol") and ref:
+                    g["parts"] = True
+                    if _CONNECTOR.match(ref.group(1)):
+                        g["conn"] = True
+                        lib = re.search(r'\(lib_id "([^"]*)"', form)
+                        if _FLOW_IN.search((val.group(1) if val else "") + " " + (lib.group(1) if lib else "")):
+                            ways_in.append(k)
+                continue
+            if not _GND.search(name):
+                g["names"].append((name, cell((float(at[0]), float(at[1])))))
+    if len(set(ways_in)) != 1:
+        return None      # none, or no telling which
+    first = ways_in[0]
+    fan = defaultdict(int)
+    for g in groups.values():
+        for n in {n for n, _ in g["names"]}:
+            fan[n] += 1
+    rails = [(fan[n], n) for n in {n for n, _ in groups[first]["names"]}
+             if _RAIL.search(n) and not _NOT_RAIL.search(n) and fan[n] > 1]
+    if not rails:
+        return None
+    trunk = max(rails)[1]
+    # the papers up to the one the drawing needs now, each above its title block
+    dw, dh = (bb[2] - bb[0] + 2 * schlib.FIT_MARGIN, bb[3] - bb[1] + 2 * schlib.FIT_MARGIN)
+    areas = []
+    for _n, w, h in schlib.PAPERS:
+        u = schlib._usable(w, h)
+        areas.append((int((u[2] - u[0] - 2 * schlib.FIT_MARGIN) / G) - 1,
+                      int((u[3] - u[1] - 2 * schlib.FIT_MARGIN) / G) - 1))
+        if schlib._area_for(w, h, dw, dh):
+            break
+    plan = _flow_plan(groups, trunk, first, areas)
+    if plan is None:
+        return None
+    was = _measure(lint, path, _cli())
+    new = text
+    for a, b in sorted((sp for spans, _c in drawn for sp in spans), reverse=True):
+        k = next(k for k, (spans, _c) in enumerate(drawn) if (a, b) in spans)
+        new = new[:a] + _shift_form(text[a:b], plan[k][0] * G, plan[k][1] * G) + new[b:]
+    path.write_text(new, encoding="utf-8")
+    _fit(path)
+    if diff_netlists(before, netlist(top)) or any(
+            v > was[n] for n, v in _measure(lint, path, _cli()).items() if isinstance(v, int)):
+        path.write_text(text, encoding="utf-8")
+        return None
+    size = re.search(r'\(paper "([^"]*)"', path.read_text(encoding="utf-8"))
+    return trunk, size.group(1) if size else ""
+
+
 LIFT_ROOM = 16     # cells round a same-net mark a lifted group may land in
 LIFT_PAD = 2       # cells kept clear round other groups' ink
 LIFT_TRIES = 3     # spots checked per group (a lint run each)
@@ -6226,12 +6459,17 @@ def _unhook(sheet: Sheet, items: list, branch: set, name: str, fp: tuple):
     elif len(at_fp) == 1 and len(items[wires[0]][2]) == 2:
         gone = {wires[0]}
         q = next(cell(p) for p in items[wires[0]][2] if cell(p) != fp)
+        led = set(_run_cells(fp, q))
         left = [it for i, it in enumerate(items) if i not in gone and i not in branch
                 and it[0] in ("wire", "symbol")]
         n = sum(cell(p) == q for it in left for p in (
             (it[2][0], it[2][-1]) if it[0] == "wire" else it[2]))
         thru = any(q in _run_cells(cell(a), cell(b))[1:-1] for it in left if it[0] == "wire"
                    for a, b in zip(it[2], it[2][1:]))
+        # the name written along that wire goes with it, or it stays behind
+        # with nothing under it (pd-trigger's VIND, where R10 had been)
+        gone |= {i for i, it in enumerate(items) if it[0] == "label" and i not in branch
+                 and cell(it[2][0]) in led and (cell(it[2][0]) != q or not (n or thru))}
         if n + 2 * thru < 3:
             gone |= {i for i, it in enumerate(items)
                      if it[0] == "junction" and cell(it[2][0]) == q}
@@ -7409,6 +7647,10 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         reseated = _reseat_marks(path, top, before)
         if reseated:
             rep["marks_reseated"] = reseated
+        # while the groups are still small: wired up, they no longer move
+        flow = _flow_rows(path, top, before)
+        if flow:
+            rep["flow_rows"], rep["paper"] = flow
         # a redraw's labels already read well: wire only the short ties,
         # a long run across the page reads worse than the label it replaces
         loops = _wire_label_loops(path, top, before, LOOP_SHORT, LOOP_NEAR)
@@ -7501,7 +7743,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
             raise LayoutError("netlist changed after the site passes")
     except Exception as exc:  # noqa: BLE001 - fail closed to the redraw
         path.write_text(redrawn, encoding="utf-8")
-        for k in ("groups_gathered", "loops_wired", "paper", "text_moved",
+        for k in ("groups_gathered", "flow_rows", "loops_wired", "paper", "text_moved",
                   "pin_text_hidden", "rails_wired", "tails_pulled", "marks_reseated",
                   "branches_turned",
                   "gaps_jogged", "twins_dropped", "gaps_closed", "groups_lifted", "shortened"):
