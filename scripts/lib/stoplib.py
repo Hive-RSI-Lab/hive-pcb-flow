@@ -20,8 +20,9 @@ binds the copy by hash. A layout that has since changed needs a new look:
   the board outline or a cutout changed; for 4 also a net with over TRACK_MM
   of track, or a via, more than NEAR_MM from any it had; over TRACK_MM of it
   WIDTH_TIMES wider or narrower; the same path made longer by LENGTH_MM or
-  with BENDS more straight pieces (zigzags, stubs); or a pour that changed by
-  a twentieth. Smaller edits (silkscreen, a nudge, a slightly wider track) and
+  with BENDS more straight pieces (zigzags, stubs); a via WIDTH_TIMES bigger
+  or smaller; or a pour that changed by a twentieth or whose middle moved over
+  PART_MM. Smaller edits (silkscreen, a nudge, a slightly wider track) and
   a tidier version of the same path keep the answer. Ground and other pour
   nets get stitching vias late, so a new via on a net with a pour does not
   count.
@@ -99,21 +100,35 @@ def snapshot(bg, cp: str) -> dict:
         return out
     tracks: dict[str, dict] = {}
     for t in bg.tracks_of():
+        c = [[round(x, 2), round(y, 2)] for x, y in t.shape.coords]
         tracks.setdefault(t.net or "", {}).setdefault(t.layer, []).append(
-            [round(t.width, 3),
-             [[round(x, 2), round(y, 2)] for x, y in t.shape.coords]])
+            [round(t.width, 3), min(c, c[::-1])])
     vias: dict[str, list] = {}
     for v in bg.vias_of():
         vias.setdefault(v.net or "", []).append(
-            [round(v.at[0], 2), round(v.at[1], 2)])
+            [round(v.at[0], 2), round(v.at[1], 2), round(v.diameter, 3)])
+    # a save that only reorders the file is the same board
+    for rows in [*vias.values(), *(r for per in tracks.values()
+                                   for r in per.values())]:
+        rows.sort()
     pours: dict[str, dict] = {}
+    fills: dict[tuple, list] = {}
     for z in bg.zones_of():
         if z.teardrop:
             continue
         for layer in z.layers:
             per = pours.setdefault(z.net or "", {})
             per[layer] = round(per.get(layer, 0.0) + z.fill_area(layer), 1)
-    out.update(tracks=tracks, vias=vias, pours=pours)
+            if z.fill_area(layer):
+                fills.setdefault((z.net or "", layer), []).append(
+                    z.fill_on(layer))
+    middles: dict[str, dict] = {}
+    for (net, layer), shapes in fills.items():
+        mm2 = math.fsum(s.area for s in shapes)
+        middles.setdefault(net, {})[layer] = [
+            round(math.fsum(s.area * at(s.centroid) for s in shapes) / mm2, 1)
+            for at in (lambda c: c.x, lambda c: c.y)]
+    out.update(tracks=tracks, vias=vias, pours=pours, pour_middles=middles)
     return out
 
 
@@ -205,6 +220,17 @@ def _path(layers: dict) -> tuple[float, int]:
     return mm, n
 
 
+def _near(v: list, w: list) -> bool:
+    return math.dist(v[:2], w[:2]) <= NEAR_MM
+
+
+def _like(v: list, w: list) -> bool:
+    """Vias of about one size; a snapshot from before sizes were kept has
+    none to compare."""
+    return len(v) < 3 or len(w) < 3 \
+        or max(v[2], w[2]) <= WIDTH_TIMES * min(v[2], w[2]) + 1e-6
+
+
 def _route_changes(old: dict, new: dict) -> list[str]:
     out = []
     ot, nt = old["tracks"], new["tracks"]
@@ -226,7 +252,10 @@ def _route_changes(old: dict, new: dict) -> list[str]:
         hop = 0
         if va != vb and net not in op and net not in np_:
             hop = sum(1 for p, q in ((va, vb), (vb, va)) for v in p
-                      if not any(math.dist(v, w) <= NEAR_MM for w in q))
+                      if not any(_near(v, w) for w in q))
+        # against the vias it had there: a new one is `hop`'s business
+        size = sum(1 for v in vb if (was := [w for w in va if _near(v, w)])
+                   and not any(_like(v, w) for w in was))
         name = net or "copper with no net"
         if moved > TRACK_MM:
             out.append(f"{name} was rerouted ({moved:.0f} mm of it)")
@@ -234,6 +263,8 @@ def _route_changes(old: dict, new: dict) -> list[str]:
             out.append(f"{name} changes layer somewhere else")
         elif wide > TRACK_MM:
             out.append(f"{name} has another width ({wide:.0f} mm of it)")
+        elif size:
+            out.append(f"{name} has a via of another size")
         elif more_mm > LENGTH_MM or more_n >= BENDS:
             out.append(f"{name} got less tidy ({more_mm:.1f} mm longer, "
                        f"{more_n} more pieces)")
@@ -242,6 +273,7 @@ def _route_changes(old: dict, new: dict) -> list[str]:
     if longer > BOARD_TIMES * LENGTH_MM or bends >= BOARD_TIMES * BENDS:
         out.append(f"the wiring got less tidy in many small places "
                    f"({longer:.1f} mm longer, {bends} more pieces)")
+    om, nm = old.get("pour_middles") or {}, new.get("pour_middles") or {}
     for net in sorted(op.keys() | np_.keys()):
         a, b = op.get(net) or {}, np_.get(net) or {}
         if any(a.values()) and b and not any(b.values()):
@@ -253,6 +285,10 @@ def _route_changes(old: dict, new: dict) -> list[str]:
             x, y = a.get(ly, 0.0), b.get(ly, 0.0)
             if abs(x - y) > max(POUR_MM2, POUR_FRACTION * max(x, y)):
                 out.append(f"the {net or 'unnamed'} pour on {ly} changed")
+                continue
+            p, q = (m.get(net, {}).get(ly) for m in (om, nm))
+            if p and q and math.dist(p, q) > PART_MM:
+                out.append(f"the {net or 'unnamed'} pour on {ly} moved")
     return out
 
 

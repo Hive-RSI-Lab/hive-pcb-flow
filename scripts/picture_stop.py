@@ -39,6 +39,7 @@ import json
 import math
 import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -462,6 +463,9 @@ def unfilled(bg) -> list[str]:
     return []
 
 
+VIEWS = ("top", "bottom")    # the 3D pictures
+
+
 def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
          changed=(), earlier=()) -> dict:
     """Draw `pcb` into `out`; returns {"id", "snapshot", "pictures",
@@ -492,13 +496,13 @@ def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
         p = out / f"{side}.png"
         draw(bg, side, cells, cp, marks).save(p)
         pics.append(p)
-    for old in out.glob("3d-*.png"):
-        old.unlink()
+    for view in VIEWS:          # only what this script writes
+        (out / f"3d-{view}.png").unlink(missing_ok=True)
     if render:
         import render as rn
-        tmp = out / "render"
+        tmp = Path(tempfile.mkdtemp(prefix="render-", dir=out))
         try:
-            for r in rn.render_views(pcb, ["top", "bottom"], tmp, width=1600,
+            for r in rn.render_views(pcb, list(VIEWS), tmp, width=1600,
                                      height=1200,
                                      quality="basic")["outputs"]:
                 src = Path(r.get("path") or "")
