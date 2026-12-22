@@ -676,7 +676,7 @@ Consumers per key (script -> phase):
 
   // check_thermal (P8), place_anneal spreading term (P6)
   "thermal": [{"ref": "U2", "power_w": 0.8, "net": "GND", "dt_c": 40,
-               "min_vias": 4},
+               "min_vias": 4, "min_vias_in_pad": 4},
               {"ref": "L1", "power_w": 1.1, "net": "VL", "dt_c": 40,
                "airflow_m_s": 1.0,
                "rating": {"rise_c": 40, "current_a": 24.5, "dcr_ohm": 0.0028,
@@ -686,7 +686,11 @@ Consumers per key (script -> phase):
                "theta_source": "LMG2100R044 SNOSDF9B 5.4 Thermal Information"}],
   //        min_vias: the datasheet's thermal-via floor (a count >= 0) for
   //        the vias of net near the part; fewer is an error on any part,
-  //        whatever its copper says, and 0 asks none. Without it, an
+  //        whatever its copper says, and 0 asks none (a warning where an
+  //        array is needed, until verify-waivers.json waives it for the
+  //        part). An error when net has no pour, planes entry or pad on
+  //        another layer. min_vias_in_pad: how many must have their centre
+  //        inside the exposed pad itself. Without min_vias, an
   //        array (one via per 1.1 mm square of the pad hull, 4 to 36) is
   //        asked as a warning only when the copper alone can't meet dt_c.
   //        On 4+ layers a copper-model part is credited with the net's
@@ -719,10 +723,14 @@ Consumers per key (script -> phase):
   //        "hold": "clip|screw|pushpin|adhesive|lid", "mount_refs": "H5,H6",
   //        "theta_jc_c_w": 1.1, "interface_c_w": 1.1 | "interface_mm": 0.1
   //        + "interface_k_w_mk": 3 [+ "contact_mm2": 29],
-  //        "spreading_c_w": 1, "ref": "HS1"} - in parallel with the board
+  //        "spreading_c_w": 1, "ref": "HS1", "side": "top|bottom",
+  //        "rect": [x1, y1, x2, y2]} - in parallel with the board
   //        path; theta_jc and contact_mm2 default to a known pad-up part's
   //        RthetaJC(top) and slug area; clip/screw/pushpin need mount_refs
-  //        on the board.
+  //        on the board. side + rect (both or neither; board mm): where it
+  //        sits. Away from the part, copper and mask opening must each
+  //        cover 90 % of rect; held by clip/screw/pushpin, two or more
+  //        mount_refs holes on it, with the part between them.
   //        tj_max_c: absolute junction limit, against the box air
   //        (enclosure) or ambient_c. power_max_w: continuous worst case;
   //        over budget without "governor" (the firmware limit) warns.
