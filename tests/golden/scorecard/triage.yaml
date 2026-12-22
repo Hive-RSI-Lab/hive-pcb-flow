@@ -16,6 +16,51 @@ entries:
       reads as C1's label (the EasyEDA blanket-offset class). The golden
       predates the check; tests/test_checks_s5.py pins it as a true finding.
 
+  - board: golden:blinky2
+    check: check_mounting
+    kind: mlcc_flex_zone
+    refs: [C5]
+    verdict: real
+    reason: >-
+      An 0805 ceramic with a pad 4.5 mm from the board edge, inside the usual
+      5 mm. The golden predates the rule (#1644).
+
+  - board: golden:blinky2
+    check: check_mounting
+    kind: mlcc_flex_zone
+    refs: [C6]
+    verdict: real
+    reason: >-
+      An 0805 ceramic with a pad 4.5 mm from the board edge, inside the usual
+      5 mm. The golden predates the rule (#1644).
+
+  - board: golden:usbbuck4
+    check: check_mounting
+    kind: mlcc_flex_zone
+    refs: [C10]
+    verdict: real
+    reason: >-
+      An 0805 ceramic with a pad 4.0 mm from the board edge, inside the usual
+      5 mm. The golden predates the rule (#1644).
+
+  - board: golden:usbbuck4
+    check: check_mounting
+    kind: mlcc_flex_zone
+    refs: [C11]
+    verdict: real
+    reason: >-
+      An 0805 ceramic with a pad 4.0 mm from the board edge, inside the usual
+      5 mm. The golden predates the rule (#1644).
+
+  - board: golden:usbbuck4
+    check: check_mounting
+    kind: mlcc_flex_zone
+    refs: [C13]
+    verdict: real
+    reason: >-
+      An 0805 ceramic with a pad 3.3 mm from the board edge, inside the usual
+      5 mm. The golden predates the rule (#1644).
+
   - board: PCB-0005-A_lumina-par
     check: check_silk
     kind: silk_over_pad
