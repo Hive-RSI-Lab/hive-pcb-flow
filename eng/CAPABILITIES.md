@@ -115,7 +115,7 @@ fixes or generalises the tools the run used.
 | `check_model_fit` | parts (inferred) | 3D solid intersection | test_errata_corpus.py, test_false_pass.py +3 | every footprint's 3D model sits on its own pads (P8 verify suite). |
 | `check_model_paths` | - (inferred) | artifact portability (path resolution) | test_false_pass.py, test_gate_strict.py +1 | every 3D model path in a board survives a checkout move (P8 verify suite). |
 | `check_mounting` | mechanical | mechanical fixing (load and stiffness of a board) | test_check_mounting.py, test_checks_s5.py +3 | a board big enough to need screws has a place for one, and fits the case it was drawn for (P8 verify; hive-pcb-flow #1088, #1593, #1644). |
-| `check_net_tie` | layout, parts (inferred) | copper connectivity graph | test_check_net_tie.py, test_false_pass.py +2 | every net-tie footprint's pads are joined by its own copper (P8 verify suite). |
+| `check_net_tie` | layout, parts (inferred) | copper connectivity graph and slot width | test_check_net_tie.py, test_false_pass.py +2 | copper a footprint draws itself: a net tie's joins its pads, the rest carries a net, and no slot in it is too fine to etch (P8 verify... |
 | `check_observability` | digital, requirements | test and debug access (controllability/observability) | test_first_spin.py | what the board can see of itself, from its netlist. |
 | `check_parts_cost` | parts (inferred) | total cost of ownership (unit price plus fixed per-order costs | test_check_parts_cost.py | check_parts_cost: landed cost of every pick in parts/parts.json, and the cheaper-fit checks part-sourcer rule 7 asks for (D6f). |
 | `check_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_paste.py, test_check_wicking.py +1 | stencil apertures that won't print and exposed pads with the wrong paste (board file; dfm-assembly ingestion, task 261031-011721). |
@@ -206,7 +206,6 @@ shared engine; a family of one is a parent with a single case.
 - **full-wave field solution (FDTD / FEM)** (5): `lib/emantenna`, `lib/emboard`, `lib/empalace`, `lib/emsolve`, `lib/emvia`
 - **requirement completeness lint** (4): `check_requirements`, `constraints_lint`, `netlist_audit`, `sim_due`
 - **3D solid intersection** (3): `check_body_clash`, `check_mating`, `check_model_fit`
-- **copper connectivity graph** (3): `check_net_tie`, `lib/copperpath`, `lib/netconn`
 - **impedance matching network (Smith chart / ABCD)** (3): `check_rf_match`, `lib/rfmatch`, `rf_synth`
 - **solder volume and wetting area (stencil aperture rules)** (3): `check_ep_paste`, `check_paste`, `check_wicking`
 - **spacing tables by working voltage (IPC-2221 / IEC 60664-1)** (3): `check_creepage`, `check_isolation`, `lib/isotables`
@@ -215,6 +214,7 @@ shared engine; a family of one is a parent with a single case.
 - **target impedance of a power distribution network** (3): `check_pdn`, `check_pdn_z`, `lib/pdnlib`
 - **capacitance vs DC bias of class-II dielectrics** (2): `lib/mlcc`, `mlcc_dcbias`
 - **circuit simulation (SPICE) of a power-entry transient** (2): `lib/pdsource`, `sim_inrush`
+- **copper connectivity graph** (2): `lib/copperpath`, `lib/netconn`
 - **coupled transmission lines (odd/even mode)** (2): `check_diffpair`, `lib/coupledline`
 - **cross-artifact consistency (one fact, many files)** (2): `check_bom_sync`, `check_fp_attr`
 - **fabrication capability limits (minimum feature rules)** (2): `dfm_check`, `lib/castellation`
@@ -255,6 +255,7 @@ shared engine; a family of one is a parent with a single case.
 - **connectivity across a connector pair (netlist join)** (1): `check_mate_pins`
 - **constant-current charge of a capacitor** (1): `eng.calcs:softstart`
 - **constant-current discharge of a capacitor** (1): `eng.calcs:holdup`
+- **copper connectivity graph and slot width** (1): `check_net_tie`
 - **current balance at a comparator node with switched hysteresis current** (1): `eng.calcs:uvlo`
 - **current gain of a saturated transistor** (1): `eng.calcs:bjt_switch`
 - **design verification by recomputation (a calc sheet rerun against** (1): `eng/ledger`
