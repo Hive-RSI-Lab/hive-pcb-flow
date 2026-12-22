@@ -8,7 +8,9 @@ the board allows without them (reference/remote-bringup.md).
 
 ## Before power: the plan
 
-Write `bringup/plan.md` (or the project's bench config) with one item per:
+Write `bringup/plan.md` before the order: the `verify_release` gate fails
+without it. Where the project keeps a bench config, a plan.md that names it is
+enough. One item per:
 
 - first-spin finding whose disposition is `contingency` (the reading that
   decides whether to fit the fallback) or `justified` on a thin margin;
