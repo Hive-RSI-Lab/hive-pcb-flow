@@ -347,7 +347,7 @@ def test_an_efuse_output_before_its_shunt_is_judged(tmp_path):
     plan = check_power_path.planned_paths(bg, cons, [], 20.0, left=left)
     got = {(p["net"], p["from"], p["to"]): p["current_a"] for p in plan}
     assert got == {("3V3", "L1", "U1"): 7.5,      # not the rail's 9
-                   ("VSW", "J1", "R1"): 7.5, ("EF", "R1", "U1"): 7.5}
+                   ("VSW", "R1", "J1"): 7.5, ("EF", "R1", "U1"): 7.5}
     assert {(x["net"], x["ref"], x["why"]) for x in left} == {
         ("VSW", "U2", "sense tap")}
     # with no budget anywhere near it the net is named, not passed over
@@ -480,6 +480,45 @@ def test_the_rails_total_is_judged_where_a_draw_is_unknown(tmp_path):
                            loads={**loads, "U3": 0.1})
     assert rc == 0, rep["violations"]
     assert "U3" in {p["to"] for p in rep["paths"]}
+
+
+@pytest.mark.parametrize("first", ["IC", "CONN"])
+def test_a_one_pin_regulator_is_the_source_not_the_first_load(tmp_path, first):
+    """An LDO feeds its rail through one VOUT pin; U1 takes it in on two pads
+    (or J1 on one) and ranks ahead of it. The load stood as a second source,
+    so 4.88 A through 0.15 mm came back clean."""
+    a = _fp("U1", "IC", 50, 5, ("1", 0, "3V3"), ("2", 3, "3V3")) \
+        if first == "IC" else _fp("J1", "HDR", 50, 5, ("1", 0, "3V3"))
+    ref = "U1" if first == "IC" else "J1"
+    bg = _rail(tmp_path,
+               _ic("U9", 4, 5, ("1", "VOUT", 0, "3V3"),
+                   ("2", "VIN", -3, "12V")), a,
+               _fp("U2", "IC", 30, 20, ("1", 0, "3V3"), ("2", 3, "3V3")),
+               _track("3V3", 4, 30, 0.15), _track("3V3", 30, 53, 2),
+               _track("3V3", 30, 33, 2).replace("(end 33 5)", "(end 30 20)"))
+    cons = {"power": [{"net": "3V3", "current_a": 4.88, "dt_c": 20,
+                       "loads": {ref: 2.44, "U2": 2.44}}]}
+    left, groups = [], []
+    plan = check_power_path.planned_paths(bg, cons, [], 20.0, left=left,
+                                          groups=groups)
+    assert {(p["from"], p["to"]) for p in plan} == {("U9", ref), ("U9", "U2")}
+    assert groups[0]["sources"] == ["U9"] and not left
+    (r,) = check_power_path.shared_flow(bg, groups[0], None, 0.02)
+    assert r["loads"] == sorted([ref, "U2"])
+    assert r["amps"] == pytest.approx(_amps(0.15), rel=1e-3)
+
+
+def test_a_source_that_is_only_a_guess_is_said(tmp_path):
+    """No part on the rail is known to feed it: the first is taken, and the
+    report says so."""
+    bg = _rail(tmp_path,
+               *[_fp(f"U{n}", "IC", x, 5, ("1", 0, "3V3"), ("2", 3, "3V3"))
+                 for n, x in ((1, 4), (2, 30))])
+    left = []
+    check_power_path.planned_paths(
+        bg, {"power": [{"net": "3V3", "current_a": 2}]}, [], 20.0, left=left)
+    assert [(x["ref"], "known to feed" in x["why"]) for x in left] == [
+        ("U1", True)]
 
 
 def test_a_second_source_shares_the_load(tmp_path):

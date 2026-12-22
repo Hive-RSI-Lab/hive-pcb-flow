@@ -85,6 +85,9 @@ Findings (kind; severity):
   path_shared     the copper several loads share, or all that leaves the
                   source, carries less than they draw together (error)
   path_open       no copper path from the source to the part (error)
+A rail's source is the regulator, eFuse or load switch whose output pin is on
+it (or the inductor or shunt after one). Where none is found the likeliest part
+is taken by its kind, and if that is an IC "not_judged" says it was a guess.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json]
      [--path VBUS:J1:Q1:5] [--via-amps 1.0] [--plating-mm 0.020]
@@ -950,7 +953,16 @@ def budget_paths(bg, cons: dict, named: set, dt: float,
             left.append({"net": net, "why": "no part here looks like the "
                          "rail's source"})
             continue
-        sources = {refs[0]} | feeders(bg, net, derived)
+        feed = feeders(bg, net, derived)
+        if feed:
+            # power_parts ranks by kind of part, so a load can stand first
+            refs = [r for r in refs if r in feed] + sorted(
+                feed - set(refs)) + [r for r in refs if r not in feed]
+            listed = [r for r in listed if r not in feed]
+        elif _kind(refs[0]) in IC_KINDS:
+            left.append({"net": net, "ref": refs[0], "why": "taken as the "
+                         "rail's source: no part here is known to feed it"})
+        sources = feed or {refs[0]}
         together = {}
         for dst in refs[1:] + listed:
             own = drawn(bg, net, dst, known, volts, loads)

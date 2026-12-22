@@ -6,10 +6,12 @@ CLI tests run route_cleanup --dry-run on a written .kicad_pcb. No toolchain.
 from __future__ import annotations
 
 import json
+import math
 import sys
+from dataclasses import replace
 from pathlib import Path
 
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, box
 from shapely.strtree import STRtree
 
 REPO = Path(__file__).resolve().parents[1]
@@ -716,6 +718,61 @@ def test_pieces_of_a_straight_trace_become_one_track():
     assert _joined(segs, pads, skip=frozenset({"N"}))[0] == 2
     # and nothing is without --dejog
     assert rcl.find_snaps(segs, [], pads, [], _env())[4] == 0
+
+
+def _curve(n=700, step=0.05, radius=1000.0, net="N"):
+    pts = [(round(radius * math.sin(i * step / radius), 6),
+            round(radius * (1 - math.cos(i * step / radius)), 6))
+           for i in range(n + 1)]
+    return [S(f"c{i}", a, b, net=net)
+            for i, (a, b) in enumerate(zip(pts, pts[1:]))], pts
+
+
+def test_a_slow_curve_is_not_joined_into_a_straight_track():
+    """Each joint of a finely cut curve is on the line between its
+    neighbours, so joining pair by pair flattened the whole curve, 0.15 mm
+    at its middle, with no clearance check."""
+    segs, pts = _curve()
+    for skip in (frozenset(), frozenset({"N"})):
+        n, new = _joined(segs, skip=skip)
+        assert n > 0
+        lines = [LineString([t["start"], t["end"]]) for t in new]
+        assert max(min(ln.distance(Point(p)) for ln in lines)
+                   for p in pts) <= 1.1e-3
+
+
+def test_a_joined_track_keeps_its_width_to_the_nanometre():
+    """0.12344 mm was written back as 0.1234, a new width beside the old."""
+    segs, pads = _pieces()
+    segs = [replace(s, width=0.12344) for s in segs]
+    _n, new = _joined(segs, pads)
+    assert [t["width"] for t in new] == [0.12344]
+
+
+def test_a_pour_only_the_track_touches_stays_touched():
+    """A pour clipped by the side of a run, with no track end in it, was
+    left unconnected when the jog merge slid that run away from it."""
+    segs = [S("j0", (0, 0), (10, 0)), S("j1", (10, 0), (10.2, 0.2)),
+            S("j2", (10.2, 0.2), (20, 0.2))]
+    pads = [PD((0, 0), half=0.3), PD((20, 0.2), half=0.3)]
+    half = segs[0].width / 2.0
+
+    def reach(pour):
+        ops, _s, _l, merged, _j = rcl.find_snaps(
+            segs, [], pads, [], _env(), dejog=True,
+            fillfn=lambda net, layer: pour)
+        cut = {o["uuid"] for o in ops if o["op"] == "remove"}
+        lines = [LineString([t["start"], t["end"]]) for t in _tracks(ops)]
+        lines += [LineString([s.a, s.b]) for s in segs if s.uuid not in cut]
+        return merged, min(ln.distance(pour) for ln in lines) <= half
+
+    assert reach(box(3, -2, 7, -half + 0.05)) == (1, True)
+    assert reach(box(13, 0.2 + half - 0.05, 17, 2)) == (1, True)
+    # both at once: no route without the jog reaches the two of them
+    both = box(3, -2, 7, -half + 0.05).union(
+        box(13, 0.2 + half - 0.05, 17, 2))
+    assert rcl.find_snaps(segs, [], pads, [], _env(), dejog=True,
+                          fillfn=lambda net, layer: both)[3] == 0
 
 
 def test_a_joint_in_use_or_a_width_change_is_not_joined():
