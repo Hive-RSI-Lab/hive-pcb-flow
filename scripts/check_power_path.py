@@ -135,7 +135,9 @@ SCRIPT = "check_power_path"
 INF = 1e9
 TOL = 0.05
 SNAP = 3
-PLATING_MM = 0.020       # JLC's typical finished barrel plating (18-25 um)
+PLATING_MM = check_current.PLATING_MM
+amps_for_width = check_current.amps_for_width
+via_amps = check_current.barrel_amps
 DT_DEFAULT = 10.0
 MARGIN = 1.25
 PARALLEL = 0.2           # sine of the angle two overlapping tracks may make
@@ -153,31 +155,6 @@ SHUNT_OHMS = 0.1
 DEFAULT_PD_A = 3.0       # USB-C's ceiling without a 5 A e-marked cable
 PD_SINK_RE = re.compile(r"CH22[1-4]|IP27\d\d|HUSB23\d|STUSB4500|TPS2575|"
                         r"FUSB302|AP3377\d|CYPD3177|WT2003|PD.?SINK", re.I)
-
-
-def amps_for_width(width_mm: float, cu_mm: float, dt_c: float) -> float:
-    """Inverse of check_current.required_width_mm: the current a track of
-    width_mm on cu_mm copper carries at dT."""
-    w1 = width_mm * cu_mm / check_current.OZ1_MM
-    pts = check_current.IPC2152_1OZ_10C
-    if w1 <= 0:
-        return 0.0
-    i_eq = None
-    for (i0, w0), (i1, wb) in zip(pts, pts[1:]):
-        if w1 <= wb:
-            i_eq = i0 + (w1 - w0) / (wb - w0) * (i1 - i0)
-            break
-    if i_eq is None:
-        (i0, w0), (i1, wb) = pts[-2], pts[-1]
-        i_eq = i1 + (w1 - wb) / (wb - w0) * (i1 - i0)
-    return i_eq / ((10.0 / dt_c) ** 0.44 if dt_c > 0 else 1.0)
-
-
-def via_amps(drill_mm: float, plating_mm: float, dt_c: float) -> float:
-    """A barrel's current: its copper section as a track of that section."""
-    area = math.pi * drill_mm * plating_mm
-    return amps_for_width(area / check_current.OZ1_MM,
-                          check_current.OZ1_MM, dt_c)
 
 
 # ------------------------------------------------------------------ graph

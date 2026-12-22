@@ -11,6 +11,7 @@ Derived from LEARNINGS.md:
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import sys
@@ -2176,6 +2177,45 @@ def test_star_branch_vias_carry_their_own_load(tmp_path_factory):
         == [2, 2, 2]
 
 
+def test_declared_via_amps_is_held_to_the_barrel(tmp_path_factory):
+    """A power entry may not say one small via carries the whole rail: a
+    mains board declared 6 A per via and passed with a single 0.3 mm one."""
+    bg = _board(tmp_path_factory, "viaceiling", _star())
+    one = check_current.barrel_amps(0.3, check_current.PLATING_MM, 10.0)
+    assert 0.5 < one < 3.0
+
+    def run(**kw):
+        return _kinds(_run_cli(bg, [dict(STAR, **kw)])["violations"],
+                      "insufficient_transition_vias")
+    high = run(via_amps=6.0)
+    assert [v["required"] for v in high] == [math.ceil(3.0 / one)] * 3
+    assert all(v["severity"] == "error" for v in high)
+    assert all("declared via_amps 6 is more than" in v["msg"] for v in high)
+    # the default and anything below the barrel are judged as declared
+    for amps in (0.5, 0.6):
+        found = run(via_amps=amps)
+        assert [v["required"] for v in found] == [math.ceil(3.0 / amps)] * 3
+        assert all(f"(>= 1 via per {amps} A)" in v["msg"] for v in found)
+    # a bigger drill carries more: 3 A passes through a 1.2 mm barrel
+    big = _board(tmp_path_factory, "viaceilingbig",
+                 _star().replace("(size 0.6) (drill 0.3)",
+                                 "(size 1.8) (drill 1.2)"))
+    assert _kinds(_run_cli(big, [dict(STAR, via_amps=6.0)])["violations"],
+                  "insufficient_transition_vias") == []
+
+
+def test_the_barrel_never_lowers_the_default():
+    via = type("V", (), {"drill": 0.1})()
+    slot = type("P", (), {"drill": (0.3, 2.0)})()
+    amps = check_current.group_via_amps
+    assert check_current.barrel_amps(0.1, 0.02, 10.0) < 0.5
+    assert amps([via], 6.0, 10.0, 0.02) == 0.5
+    assert amps([via], 0.5, 10.0, 0.02) == 0.5
+    assert amps([via], 6.0, 10.0, None) == 6.0
+    assert amps([slot], 6.0, 10.0, 0.02) == \
+        check_current.barrel_amps(0.3, 0.02, 10.0)
+
+
 def test_kelvin_sense_tap_via_carries_nothing(tmp_path_factory):
     bg = _board(tmp_path_factory, "kelvin", _star("SENSE+"))
     vs, _ = check_current.check_net(bg, dict(STAR, loads={"U2": 1.0, "U4": 1.0}))
@@ -3515,10 +3555,10 @@ def _expire_on(monkeypatch, net):
     """check_net that finds the budget already spent when it reaches `net`."""
     real = check_current.check_net
 
-    def check_net(bg, entry, cons=None):
+    def check_net(bg, entry, cons=None, *rest):
         if entry["net"] == net:
             check_current._DEADLINE[0] = 0.0
-        return real(bg, entry, cons)
+        return real(bg, entry, cons, *rest)
     monkeypatch.setattr(check_current, "check_net", check_net)
 
 
