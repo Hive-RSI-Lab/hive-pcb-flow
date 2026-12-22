@@ -88,7 +88,8 @@ artifact_kinds:
 # T7): erc reads the schematic + project severities; drc gates read the board,
 # the schematic (parity), the project rules and the DRU; place/verify read the
 # board + its sidecars (gate.py takes constraints/decoupling from the board's
-# own directory; verify and place each honor their waiver sidecar); sim reads the
+# own directory; verify and place each honor their waiver sidecar, and
+# power_route honors verify's); sim reads the
 # testbench directory; sim_due reads the schematic and which testbenches the
 # directory holds; dfm re-exports gerbers from the BOARD to scratch and
 # reads the sibling schematic (CPL polarity oracle) + parts.json (BOM leg).
@@ -97,6 +98,7 @@ gate_inputs:
   drc:        [pcb, sch, pro, dru]
   drc_routed: [pcb, sch, pro, dru]
   place:      [pcb, constraints, decoupling, place_waivers]
+  power_route: [pcb, constraints, waivers]
   verify:     [pcb, constraints, decoupling, waivers]
   sim:        [sims]
   sim_due:    [sch, sims]
