@@ -7006,6 +7006,32 @@
    "kind": "esd_unclamped",
    "verdict": "false",
    "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "BOOT",
+   "refs": [],
+   "pos": [
+    45.0,
+    100.0
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "?",
+   "reason": "the only marks round this 4 mm hole are the designer's 10 mm circles on the back courtyard, and the copper is on the front; the files don't say whether a metal screw head sits there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "+12V",
+   "refs": [],
+   "pos": [
+    100.0,
+    45.0
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "?",
+   "reason": "the only marks round this 4 mm hole are the designer's 10 mm circles on the back courtyard, and the copper is on the front; the files don't say whether a metal screw head sits there"
   }
  ]
 }

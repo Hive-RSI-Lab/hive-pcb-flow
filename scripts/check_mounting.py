@@ -1,15 +1,15 @@
 #!/usr/bin/env python
-"""check_mounting.py - a board big enough to need screws has a place for one
-(P8 verify; board only; hive-pcb-flow #1088).
+"""check_mounting.py - a board big enough to need screws has a place for one,
+and fits the case it was drawn for (P8 verify; hive-pcb-flow #1088, #1593).
 
 The hit: CMM2-JLC Rev.A, a 150 x 95 mm main board, shipped with no mounting
 hole at all ("Missing mounting holes", fixed in Rev.B). Nothing in KiCad's
 DRC or a fab's DFM asks for one, because a board can mount many ways; the
 gap is only seen when the board meets its case.
 
-Finding (warning, one per board):
+Findings:
 
-  no_mounting_holes  the board outline is at least MIN_AREA_MM2 (or its long
+  no_mounting_holes  (warning, one per board) the board outline is at least MIN_AREA_MM2 (or its long
                      side at least MIN_SIDE_MM) and it has no mounting hole:
                      no footprint that is only a hole (MountingHole, standoff,
                      a reference H/MH n), no lone plated or bare hole of
@@ -18,8 +18,36 @@ Finding (warning, one per board):
                      size cut in Edge.Cuts. Fix: add M2.5/M3 holes (KiCad's
                      MountingHole library) at the corners, or say how it
                      mounts.
+  outline_over_cap   (warning) the outline's bounding box, turned either way,
+                     is more than OUTLINE_TOL_MM over constraints
+                     `mechanical.outline_max_mm` [W, H] on a side.
+  mounting_pattern_mismatch
+                     (error, one per declared hole) constraints
+                     `mechanical.mounting_holes` {holes: [{x, y, drill_mm}],
+                     origin} names a hole the board doesn't have: no round
+                     hole (a part's own screw hole counts, a via doesn't)
+                     within HOLE_POS_TOL_MM of its centre and HOLE_DRILL_TOL_MM
+                     of its drill. x and y are measured from the outline's
+                     bounding box: origin top_left (the default, y down as
+                     KiCad draws it) or bottom_left (y up, as most mechanical
+                     drawings), or file (KiCad's own coordinates). The message
+                     says so when the whole pattern fits with y turned over.
+  copper_under_washer
+                     (warning, one per hole and net) F.Cu or B.Cu copper
+                     (track, via, pad or filled zone) under a mounting hole's
+                     screw head or washer, on a net that is neither ground nor
+                     the hole's own: a screw through the mask shorts it to
+                     the case. The washer's radius is half the short side of
+                     a placement.keepouts rect that names the hole or is
+                     centred on it, else one drill diameter.
 
-Exempt, and said in the report's facts (`mounts_by`):
+outline_over_cap and mounting_pattern_mismatch need the constraints; without
+them they aren't judged. Their thresholds are starting points, tried on seeded
+faults only. copper_under_washer was also run over 37 saved boards: 12 findings
+on 3 of them, their layouts not opened. An unfilled zone can't be measured: its
+net is in the facts (`unfilled`).
+
+no_mounting_holes is exempt, said in the report's facts (`mounts_by`):
   castellated  the board carries castellated edge pads: a module soldered
                onto a carrier (lib/castellation.py).
   edge_card    a row of EDGE_FINGERS or more plated fingers on one copper
@@ -84,6 +112,16 @@ TAB_MIN_DEPTH_MM = 0.3   # how far the edge between tabs sits back
 TAB_MAX_DEPTH_MM = 3.0
 TAB_MIRROR_MM = 0.5      # one edge's tab runs against the other edge's
 EDGE_CONNECT_MM = 1.0   # a KiCad "connect" (edge connector) pad this near
+OUTLINE_TOL_MM = 0.1     # over the declared cap by more than this
+HOLE_POS_TOL_MM = 0.2    # a declared hole's centre
+HOLE_DRILL_TOL_MM = 0.1  # and its drill
+ORIGINS = ("top_left", "bottom_left", "file")
+WASHER_TOL_MM = 0.01     # copper that only touches the washer's edge
+KEEPOUT_CENTRE_MM = 0.5  # a keepout rect centred this near is the hole's
+KEEPOUT_MAX_DRILLS = 2.0  # a wider keepout (a heatsink's) is not a washer's
+# ground and case nets: a screw on these is meant, or harmless
+_GROUND = re.compile(r"(^|[^A-Z])[ADPS]?GND|GROUND|SHIELD|SHLD|CHASSIS|EARTH|"
+                     r"^VSS|^0V$|^(PE|FG)$", re.I)
 
 
 def declared(constraints: dict | None) -> dict | None:
@@ -125,22 +163,199 @@ def mounting_holes(bg) -> list[dict]:
             for p in pads)
         lone = hole_only and len(big) == 1
         if (named and hole_only) or lone:
-            p = max(drilled, key=lambda q: min(q.drill))
-            out.append({"ref": ref, "at": [checklib.rnd(c) for c in p.center],
+            # several under one reference: a footprint of holes, or holes
+            # that were never annotated (REF**)
+            out.extend({"ref": ref, "at": [checklib.rnd(c) for c in p.center],
                         "drill_mm": checklib.rnd(min(p.drill)),
-                        "how": "footprint" if named else "lone hole"})
+                        "how": "footprint" if named else "lone hole"}
+                       for p in big)
+    out.extend({"ref": None, "at": [checklib.rnd(x), checklib.rnd(y)],
+                "drill_mm": checklib.rnd(d), "how": "Edge.Cuts window"}
+               for x, y, d in round_windows(bg)
+               if HOLE_MIN_MM - 1e-6 <= d <= HOLE_MAX_MM + 0.3)
+    return out
+
+
+def round_windows(bg) -> list[tuple[float, float, float]]:
+    """(x, y, diameter) of every round cut-out inside the outline."""
     outline = bg.outline
+    out = []
     for face in getattr(bg, "outline_faces", [])[1:]:
         if outline.is_empty or not outline.contains(face.representative_point()):
             continue
         minx, miny, maxx, maxy = face.bounds
         w, h = maxx - minx, maxy - miny
-        d = 2.0 * math.sqrt(face.area / math.pi)
-        if abs(w - h) < 0.1 * max(w, h) and HOLE_MIN_MM - 1e-6 <= d \
-                <= HOLE_MAX_MM + 0.3:
+        if abs(w - h) < 0.1 * max(w, h):
             c = face.centroid
-            out.append({"ref": None, "at": [checklib.rnd(c.x), checklib.rnd(c.y)],
-                        "drill_mm": checklib.rnd(d), "how": "Edge.Cuts window"})
+            out.append((c.x, c.y, 2.0 * math.sqrt(face.area / math.pi)))
+    return out
+
+
+def _num(v) -> bool:
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
+
+def _mechanical(constraints: dict | None) -> dict:
+    m = (constraints or {}).get("mechanical")
+    return m if isinstance(m, dict) else {}
+
+
+def outline_cap(constraints: dict | None) -> list[float] | None:
+    cap = _mechanical(constraints).get("outline_max_mm")
+    if cap is None:
+        return None
+    if not (isinstance(cap, list) and len(cap) == 2
+            and all(_num(v) and v > 0 for v in cap)):
+        raise checklib.CheckError("constraints mechanical.outline_max_mm must "
+                                  "be [W, H], two numbers > 0")
+    return cap
+
+
+def hole_pattern(constraints: dict | None) -> dict | None:
+    m = _mechanical(constraints).get("mounting_holes")
+    if m is None:
+        return None
+    if not (isinstance(m, dict) and m.get("origin", "top_left") in ORIGINS
+            and isinstance(m.get("holes"), list) and m["holes"]
+            and all(isinstance(h, dict) and _num(h.get("x"))
+                    and _num(h.get("y")) and _num(h.get("drill_mm"))
+                    and h["drill_mm"] > 0 for h in m["holes"])):
+        raise checklib.CheckError(
+            "constraints mechanical.mounting_holes must be {holes: [{x, y, "
+            f"drill_mm}}, ...], origin?: one of {', '.join(ORIGINS)}}}")
+    return m
+
+
+def over_cap(bg, cap: list[float]) -> list[dict]:
+    """outline_over_cap: long side against long side, short against short."""
+    minx, miny, maxx, maxy = bg.outline.bounds
+    w, h = maxx - minx, maxy - miny
+    over = [max(0.0, side - lim) for side, lim in
+            zip(sorted((w, h)), sorted(cap))]
+    if max(over) <= OUTLINE_TOL_MM + 1e-6:
+        return []
+    return [checklib.violation(
+        SCRIPT, "warning", ((minx + maxx) / 2, (miny + maxy) / 2),
+        "Edge.Cuts", None, [],
+        f"{w:.2f} x {h:.2f} mm board is over its {cap[0]:g} x {cap[1]:g} mm "
+        f"cap by {over[1]:.2f} mm on the long side and {over[0]:.2f} mm on "
+        "the short one, turned either way. Shrink the outline, or change "
+        "constraints mechanical.outline_max_mm if the case has the room",
+        SOURCE, kind="outline_over_cap",
+        outline_mm=[checklib.rnd(w), checklib.rnd(h)], cap_mm=cap,
+        over_mm=checklib.rnd(max(over)))]
+
+
+def _fits(want, holes) -> bool:
+    x, y, d = want
+    return any(math.dist((x, y), h[:2]) <= HOLE_POS_TOL_MM + 1e-6
+               and abs(d - h[2]) <= HOLE_DRILL_TOL_MM + 1e-6 for h in holes)
+
+
+def pattern_mismatch(bg, pattern: dict) -> list[dict]:
+    """mounting_pattern_mismatch: one per declared hole the board lacks."""
+    minx, miny, maxx, maxy = bg.outline.bounds
+    have = [(*p.center, p.drill[0], p.ref) for p in bg.pads_of()
+            if p.drill is not None and abs(p.drill[0] - p.drill[1]) < 1e-6]
+    have += [(x, y, d, None) for x, y, d in round_windows(bg)]
+    origin = pattern.get("origin", "top_left")
+
+    def place(h, frm):
+        if frm == "file":
+            return (h["x"], h["y"], h["drill_mm"])
+        y = miny + h["y"] if frm == "top_left" else maxy - h["y"]
+        return (minx + h["x"], y, h["drill_mm"])
+
+    lost = [h for h in pattern["holes"] if not _fits(place(h, origin), have)]
+    if not lost:
+        return []
+    hint = ""
+    for other in ORIGINS:
+        if other != origin and all(_fits(place(h, other), have)
+                                   for h in pattern["holes"]):
+            hint = (f". The whole pattern fits with origin {other}: check "
+                    "which way the drawing measures y")
+            break
+    out = []
+    for h in lost:
+        x, y, d = place(h, origin)
+        near = min(have, key=lambda q: math.dist((x, y), q[:2]), default=None)
+        if near is None:
+            got = "the board has no round hole"
+        else:
+            what = near[3] or "an Edge.Cuts window"
+            got = (f"the nearest is {what}, {near[2]:.2f} mm, "
+                   f"{math.dist((x, y), near[:2]):.2f} mm away")
+        out.append(checklib.violation(
+            SCRIPT, "error", (x, y), None, None,
+            [near[3]] if near and near[3] else [],
+            f"declared {d:g} mm mounting hole at ({h['x']:g}, {h['y']:g}) "
+            f"from {origin} is not on the board: {got}{hint}",
+            SOURCE, kind="mounting_pattern_mismatch",
+            declared={"x": h["x"], "y": h["y"], "drill_mm": h["drill_mm"],
+                      "origin": origin}))
+    return out
+
+
+def washer_radius(hole: dict, constraints: dict | None) -> tuple[float, str]:
+    """(radius mm, where it came from) of the metal round a hole's screw."""
+    d = hole["drill_mm"]
+    placement = (constraints or {}).get("placement")
+    kos = placement.get("keepouts") if isinstance(placement, dict) else None
+    for ko in kos if isinstance(kos, list) else []:
+        rect = ko.get("rect") if isinstance(ko, dict) else None
+        if not (isinstance(rect, list) and len(rect) == 4
+                and all(_num(v) for v in rect)):
+            continue
+        text = " ".join(v for v in ko.values() if isinstance(v, str))
+        # by name first: some boards write keepouts in a frame of their own
+        named = bool(hole["ref"]) and re.search(
+            rf"(?<!\w){re.escape(hole['ref'])}(?!\w)", text) is not None
+        mid = ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+        r = min(abs(rect[2] - rect[0]), abs(rect[3] - rect[1])) / 2
+        if (named or math.dist(mid, hole["at"]) <= KEEPOUT_CENTRE_MM) \
+                and d / 2 < r <= KEEPOUT_MAX_DRILLS * d:
+            return r, "keepout"
+    return d, "one drill diameter"
+
+
+def under_washers(bg, holes: list[dict], constraints: dict | None
+                  ) -> list[dict]:
+    """copper_under_washer: one per hole and net, the deeper side's."""
+    from shapely.geometry import Point  # noqa: PLC0415
+    out = []
+    for hole in holes:
+        r, how = washer_radius(hole, constraints)
+        at = Point(hole["at"])
+        # a hole's own nets: its pad's, wherever under the washer it is
+        own = {p.net for p in bg.pads_of(ref=hole["ref"]) if p.net} \
+            if hole["ref"] else set()
+        worst: dict[str, tuple] = {}
+        for net in sorted(n for n in bg.nets if n):
+            if net in own or _GROUND.search(net.rsplit("/", 1)[-1]):
+                continue
+            for layer in ("F.Cu", "B.Cu"):
+                cu = bg.net_copper(net, layer)
+                if cu.is_empty:
+                    continue
+                gap = cu.distance(at)
+                if gap < r - WASHER_TOL_MM and (
+                        net not in worst or gap < worst[net][0]):
+                    worst[net] = (gap, layer)
+        for net, (gap, layer) in worst.items():
+            name = hole["ref"] or "an Edge.Cuts hole"
+            out.append(checklib.violation(
+                SCRIPT, "warning", hole["at"], layer, net,
+                [hole["ref"]] if hole["ref"] else [],
+                f"{net} copper on {layer} comes {gap:.2f} mm from the centre "
+                f"of {name} ({hole['drill_mm']:g} mm), under its screw head "
+                f"or washer ({r:.2f} mm radius, {how}): a screw through the "
+                "mask shorts it to the case. Move it out, or keep only "
+                "ground there",
+                SOURCE, kind="copper_under_washer",
+                washer_radius_mm=checklib.rnd(r), radius_from=how,
+                centre_gap_mm=checklib.rnd(gap)))
     return out
 
 
@@ -318,27 +533,46 @@ def check(pcb: Path, constraints: dict | None = None
             "mounting_holes": holes, "mounts_by": None}
     big = area >= MIN_AREA_MM2 or max(w, h) >= MIN_SIDE_MM
     seen["judged"] = big
-    if holes or not big:
-        return [], seen
+    cap, pattern = outline_cap(constraints), hole_pattern(constraints)
+    seen["outline_max_mm"] = cap
+    seen["pattern_holes"] = len(pattern["holes"]) if pattern else None
+    seen["washers"] = len(holes)
+    seen["unfilled"] = sorted({z.net for z in bg.unfilled_zones() if z.net}) \
+        if holes else []
+    out = over_cap(bg, cap) if cap else []
+    if pattern:
+        out += pattern_mismatch(bg, pattern)
+    out += under_washers(bg, holes, constraints)
+    if big and not holes:
+        out += no_holes(bg, pcb, constraints, seen)
+    return out, seen
+
+
+def no_holes(bg, pcb: Path, constraints: dict | None, seen: dict
+             ) -> list[dict]:
+    """no_mounting_holes, or [] and `mounts_by` in SEEN when the board is
+    held another way."""
+    minx, miny, maxx, maxy = bg.outline.bounds
+    w, h, area = maxx - minx, maxy - miny, bg.outline.area
     dec = declared(constraints)
     if dec is not None:
         seen["mounts_by"] = {"by": dec["by"], "why": dec["why"],
                              "from": "constraints"}
-        return [], seen
+        return []
     n_cast = castellation.count(pcb)
     if n_cast:
         seen["mounts_by"] = {"by": "castellated", "pads": n_cast,
                              "refs": castellation.refs(pcb)}
-        return [], seen
-    if not estimated:
+        return []
+    if not seen["outline_estimated"]:
         tabs = rail_tabs(bg.outline)
         if tabs is not None:
             seen["mounts_by"] = {"by": "rail", "from": "edge tabs", **tabs}
-            return [], seen
+            return []
     edge = edge_fingers(bg, pcb)
     if edge is not None:
         seen["mounts_by"] = {"by": "edge_card", **edge}
-        return [], seen
+        return []
     return [checklib.violation(
         SCRIPT, "warning", (checklib.rnd((minx + maxx) / 2),
                             checklib.rnd((miny + maxy) / 2)),
@@ -348,7 +582,7 @@ def check(pcb: Path, constraints: dict | None = None
         "Edge.Cuts window. Add M2.5/M3 holes at the corners, or say how it "
         "mounts in constraints mechanical.mounting {by, why}",
         SOURCE, kind="no_mounting_holes", outline_mm=[checklib.rnd(w),
-                                                      checklib.rnd(h)])], seen
+                                                      checklib.rnd(h)])]
 
 
 def run(argv=None):
@@ -365,7 +599,8 @@ def run(argv=None):
     vios, seen = check(pcb, cons)
     return checklib.report(
         SCRIPT, pcb, vios, checked=[seen],
-        nothing_to_judge=None if vios or seen["judged"] else
+        nothing_to_judge=None if vios or seen["judged"] or seen["washers"]
+        or seen["outline_max_mm"] or seen["pattern_holes"] else
         f"the board is under {MIN_AREA_MM2:g} mm2 and {MIN_SIDE_MM:g} mm a "
         "side, too small to need mounting holes"), args.out
 

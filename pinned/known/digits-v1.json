@@ -2872,6 +2872,21 @@
    "kind": "dangling_net",
    "verdict": "?",
    "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "/MIC_HOT",
+   "refs": [
+    "H3"
+   ],
+   "pos": [
+    87.4,
+    30.46
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "real",
+   "reason": "the microphone track runs 2.59 mm from the centre of the M3 hole on the back, under even a 5.5 mm screw head or standoff: only the solder mask keeps the mic input off it"
   }
  ]
 }
