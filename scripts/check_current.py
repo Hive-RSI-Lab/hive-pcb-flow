@@ -374,7 +374,7 @@ import numpy as np
 import yaml
 
 from shapely import STRtree
-from shapely.geometry import LineString, MultiPolygon, Point
+from shapely.geometry import LineString, MultiPolygon, Point, box
 from shapely.ops import nearest_points, unary_union
 from shapely.prepared import prep
 
@@ -1775,12 +1775,12 @@ def _neck_sides(bg: geom.BoardGeom, net: str, layer: str, fill,
 def _once(fn):
     """fn() computed on the first call only: a memoised side's clean() is
     asked by both neck_leaf_bound and neck_branch."""
-    box = []
+    memo = []
 
     def call():
-        if not box:
-            box.append(fn())
-        return box[0]
+        if not memo:
+            memo.append(fn())
+        return memo[0]
     return call
 
 
@@ -2586,16 +2586,16 @@ def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per,
 
 
 def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, per,
-                       via_amps):
+                       via_amps, have):
     """A stub that holds the source the power entry names carries that
     source's output, the entry's current_a: the advisory screen becomes an
     error naming it (#845). Without a named source the output is not known
-    and the screen stays advisory."""
+    and the screen stays advisory. `have` vias share it."""
     need = max(1, math.ceil(amps / per))
     if t is not None:
         if t.width + WIDTH_TOL_MM >= required_width_mm(amps, dt_c, cu[t.layer]):
             return
-    elif len(items) >= need:
+    elif have >= need:
         return
     _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per, via_amps)
     v["msg"] = v["items"][0]["msg"] = v["msg"].replace(
@@ -2641,17 +2641,78 @@ def _per_via(per: float, declared: float) -> str:
             f"via_amps {declared:g} is more than these plated barrels carry)")
 
 
-def _entry_number(entry: dict, key: str, default: float) -> float:
-    """`entry[key]` as a finite number; anything else is refused by name."""
-    raw = entry.get(key, default)
+def _entry_number(entry: dict, key: str, default=None, of=None,
+                  name: str | None = None) -> float:
+    """`entry[key]` (or `of[key]`, cited as `name`) as a finite number of at
+    least 0; anything else is refused by name."""
+    raw = (entry if of is None else of).get(key, default)
     try:
         value = float(raw)
     except (TypeError, ValueError):
         value = math.nan
-    if not math.isfinite(value):
-        raise CheckError(f"power entry {entry.get('net')!r}: {key} must be a "
-                         f"number, not {raw!r}")
+    if not math.isfinite(value) or value < 0:
+        raise CheckError(f"power entry {entry.get('net')!r}: {name or key} "
+                         f"must be a number of at least 0, not {raw!r}")
     return value
+
+
+def sharing_vias(bg: geom.BoardGeom, net: str, items: list, others: list,
+                 refs: list, amps: float, own_amps: float, dt_c: float,
+                 power: dict, sources, everything: list) -> list:
+    """The vias of `others` (clusters of `everything` feeding the same parts
+    as the short cluster `items`) that can bring those parts what `items`
+    cannot. Each must
+      - reach copper the rail feeds: with every cluster of the stub cut
+        away, it still touches a fill joined to the rail's source (a fill
+        island only the stub itself feeds is no supply), and
+      - be joined to the parts' pads on their layer by copper wide enough
+        for all of the missing current, so that it does not matter how many
+        such vias sit behind one link. A part joined by less counts as fed
+        by `items`, as long as those can carry it."""
+    missing = amps - own_amps
+    if missing <= 0 or not others:
+        return []
+    _tick()
+    fills = {l: bg.zone_fill(net, l) for l in bg.layers_with_zone(net)}
+    pads = [p for p in bg.pads_of(net=net) if p.ref in refs]
+    nodes, find, hits = _copper_graph(
+        bg, net, skip=frozenset(id(x) for x in everything))
+    feeds = sources[0] - set(refs)
+    if not feeds or sources[1] & set(refs):
+        feeds = {p.ref for p in bg.pads_of(net=net)} - set(refs)
+    stub = {i for p in pads for i in hits(p)}
+    live = {find(i) for p in bg.pads_of(net=net) if p.ref in feeds
+            for i in hits(p)}
+    fed = [v for v in others if any(
+        i not in stub and find(i) in live and nodes[i][0] in fills
+        and v.poly.intersects(fills[nodes[i][0]]) for i in hits(v))]
+    if not fed:
+        return []
+
+    out: dict[int, object] = {}
+    for layer in sorted({l for p in pads for l in p.layers}):
+        half = (required_width_mm(missing, dt_c,
+                                  bg.stackup.copper_thickness[layer])
+                - WIDTH_TOL_MM) / 2.0
+        near = [x.poly for x in fed + pads if layer in x.layers]
+        reach = box(*unary_union(near).bounds).buffer(4.0 * half + 1.0)
+        wide = bg.net_copper(net, layer).intersection(reach)
+        if half > 0:
+            wide = wide.buffer(-half)
+        for g in getattr(wide, "geoms", [wide]):
+            if g.is_empty or g.geom_type != "Polygon":
+                continue
+            g = g.buffer(max(half, 0.0) + TOUCH_MM)
+            missed = {p.ref for p in pads
+                      if layer not in p.layers or not p.poly.intersects(g)}
+            if missed:
+                left = _stub_loads(bg, net, missed, power) \
+                    if missed < set(refs) else None
+                if left is None or left > own_amps:
+                    continue
+            out.update((id(v), v) for v in fed
+                       if layer in v.layers and v.poly.intersects(g))
+    return list(out.values())
 
 
 def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
@@ -2675,8 +2736,13 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
     cu = bg.stackup.copper_thickness
     violations: list[dict] = []
     _DECLARED.clear()
-    _DECLARED.update({str(r): float(a)
-                      for r, a in (entry.get("loads") or {}).items()})
+    loads = entry.get("loads") or {}
+    _DECLARED.update({str(r): _entry_number(entry, r, of=loads,
+                                            name=f"loads.{r}")
+                      for r in loads})
+    for i, ov in enumerate(entry.get("overrides") or []):
+        _entry_number(entry, "current_a", of=ov,
+                      name=f"overrides[{i}].current_a")
     _NET_UNDER_TEST[0] = net
     _SENSE_PADS.clear()
     _SENSE_PADS.update(tuple(str(k).rsplit(".", 1))
@@ -3144,39 +3210,54 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
             cands.append((v, items,
                           stub_refs(bg, net, items) if items else None))
         # via clusters whose stubs reach the same parts, one of them by a
-        # single pad, share that pad's copper: its current splits over all.
-        # Keying by refs alone is sound only because stub_refs returns a
-        # list just for a cluster that hangs off the plane at one place
-        # (its _places == 1 guard), so clusters with equal refs tap one
-        # local stub; if that guard is loosened, key by position as well.
+        # single pad, may share that pad's current. Equal refs only say they
+        # are joined somehow: sharing_vias counts another cluster's vias
+        # where they reach the rail's plane and the link is wide enough.
         pooled = {}
         for v, items, refs in cands:
             if id(v) not in tracks and isinstance(refs, list) and any(
                     len(bg.pads_of(net=net, ref=r)) == 1 for r in refs
                     if not re.fullmatch(r"C\d+", r)):
                 k = frozenset(refs)
-                pooled[k] = pooled.get(k, []) + items
+                pooled.setdefault(k, []).append(items)
         # a cluster big enough for the whole current has no finding, but its
         # vias share the pad's copper all the same
         for group in met if pooled else ():
             refs = stub_refs(bg, net, group)
             if isinstance(refs, list) and frozenset(refs) in pooled:
-                pooled[frozenset(refs)] += group
+                pooled[frozenset(refs)].append(group)
+
+        def rated(items, refs, fed, amps):
+            """(vias that carry `amps` to `fed`, amps per via) for a cluster
+            of a stub that reaches `refs`."""
+            per = group_via_amps(items, via_amps, dt_c, plating_mm)
+            groups = pooled.get(frozenset(refs), [])
+            more = sharing_vias(
+                bg, net, items, [x for g in groups if g is not items
+                                 for x in g],
+                fed, amps, per * len(items), dt_c, power, sources,
+                [x for g in groups for x in g])
+            return items + more, group_via_amps(items + more, via_amps, dt_c,
+                                                plating_mm)
         for v, items, refs in cands:
-            shared = pooled.get(frozenset(refs), items) \
-                if isinstance(refs, list) else items
-            per = group_via_amps([] if id(v) in tracks else shared or [],
-                                 via_amps, dt_c, plating_mm)
             if refs is None or refs != "covered" and stub_feeds(
                     bg, net, refs, sources):
                 if refs is not None and entry.get("source") \
                         and v.get("advisory") \
                         and set(refs) & set(sources[1]):
-                    own = group_via_amps([] if id(v) in tracks else items,
-                                         via_amps, dt_c, plating_mm)
-                    _source_stub_error(v, tracks.get(id(v)), items,
-                                       sorted(set(refs) & set(sources[1])),
-                                       net, budget, dt_c, cu, own, via_amps)
+                    out = sorted(set(refs) & set(sources[1]))
+                    shared, per = (items, via_amps) if id(v) in tracks \
+                        else rated(items, refs, out, budget)
+                    _source_stub_error(v, tracks.get(id(v)), items, out, net,
+                                       budget, dt_c, cu, per, via_amps,
+                                       len(shared))
+                    if len(shared) > len(items) and not v.get("source_stub"):
+                        # enough with its neighbours: judged, and it passes
+                        leaf_branches.append({
+                            "kind": v["kind"], "pos": v["pos"],
+                            "current_a": checklib.rnd(budget), "loads": out,
+                            "source_stub": True, "pooled_vias": len(shared)})
+                        violations = [x for x in violations if x is not v]
                 continue                 # a trunk: the full-budget screen
             t = tracks.get(id(v))
             if refs == "covered":
@@ -3218,6 +3299,9 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                 amps = _stub_loads(bg, net, dc, power, kcl) or 0.0
                 if crip and "amps" in crip:
                     amps += crip["amps"]
+                shared, per = (items, via_amps) if t is not None else rated(
+                    items, refs, refs if crip and "amps" in crip else dc,
+                    amps)
                 need = max(1, math.ceil(amps / per))
                 short = t.width + WIDTH_TOL_MM < required_width_mm(
                     amps, dt_c, cu[t.layer]) if t is not None \

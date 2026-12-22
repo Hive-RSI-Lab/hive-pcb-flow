@@ -2285,6 +2285,129 @@ def test_a_passing_cluster_shares_its_pad_with_a_failing_one(tmp_path_factory):
     assert small["severity"] == "error"
 
 
+_WHOLE = [(0, 0), (20, 0), (20, 10), (0, 10)]
+# a B.Cu plane with a window at 12..15.2 x 3.8..6.4 (one keyholed outline)
+_WINDOW = [(0, 0), (20, 0), (20, 10), (0, 10), (0, 0.01), (12, 0.01),
+           (12, 6.4), (15.2, 6.4), (15.2, 3.8), (12.01, 3.8), (12.01, 0.005),
+           (0, 0.005)]
+_ISLAND = [(12.3, 4), (14.9, 4), (14.9, 6), (12.3, 6)]
+
+
+def _grid(x, y, cols=3, rows=2):
+    return "".join(_drilled(round(x + i * .8, 2), round(y + j * .8, 2), 0.3)
+                   for i in range(cols) for j in range(rows))
+
+
+def _shared_stub(link, near=6, plane=None):
+    """U1 feeds a B.Cu plane; U2's pad has one 0.3 mm via in it and `near`
+    more vias a `link` mm wide F.Cu track away."""
+    back = lambda ref, y: _fp(ref, 0, 0, _spad(1, 7, y, "PWR").replace(
+        "F.Cu", "B.Cu"))
+    return ((plane or _fill("PWR", _WHOLE, "B.Cu"))
+            + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
+            + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR", size="1 1"))
+            + back("U3", 2) + back("U4", 8) + _grid(1.6, 4.6, 2, 3)
+            + _drilled(16.5, 5, 0.3)
+            + _grid(12.7, 4.6 if near > 3 else 5, 3, near // 3)
+            + _seg(12.7, 5, 16.5, 5, "PWR", link))
+
+
+def _judge_stub(tmp_path_factory, name, body, load, **entry):
+    """(via findings, via leaf rows for U2)"""
+    out = _run_cli(_board4(tmp_path_factory, name, body), [dict(
+        {"net": "PWR", "current_a": 3.0, "plane_fed": True, "source": "U1",
+         "loads": {"U2": load}}, **entry)])
+    kind = "insufficient_transition_vias"
+    return (sorted((v["severity"], v["pos"][0]) for v in
+                   _kinds(out["violations"], kind)),
+            [b for f in out["checked"] for b in f.get("leaf_branches") or []
+             if b["kind"] == kind])
+
+
+def test_vias_joined_by_wide_copper_share_the_load(tmp_path_factory):
+    """Seven vias carry U2's 2.5 A together: one in its pad, six behind a
+    1.8 mm track."""
+    found, rows = _judge_stub(tmp_path_factory, "stubwide",
+                              _shared_stub(1.8), 2.5)
+    assert found == []
+    assert [(b["pos"][0], b["pooled_vias"]) for b in rows] == [(16.5, 7)]
+
+
+@pytest.mark.parametrize("entry", [{}, {"via_amps": 1.0}])
+def test_vias_behind_a_thin_track_do_not_share(tmp_path_factory, entry):
+    """The same seven vias, but the six sit behind 0.15 mm of track: the
+    current goes through the one in the pad, and that is an error."""
+    found, _ = _judge_stub(tmp_path_factory, "stubthin", _shared_stub(0.15),
+                           2.5, **entry)
+    assert ("error", 16.5) in found
+
+
+@pytest.mark.parametrize("layer", ["B.Cu", "In1.Cu"])
+def test_vias_on_a_dead_island_do_not_share(tmp_path_factory, layer):
+    """The six vias land on a fill nothing else feeds: they bring no
+    current, however wide the track to them is."""
+    plane = (_fill("PWR", _WINDOW, "B.Cu") + _fill("PWR", _ISLAND, layer))
+    found, _ = _judge_stub(tmp_path_factory, "stubdead",
+                           _shared_stub(1.8, plane=plane), 2.5)
+    assert ("error", 16.5) in found
+
+
+@pytest.mark.parametrize("name,body", [
+    ("thin", lambda: _shared_stub(0.15, 3)),
+    ("dead", lambda: _shared_stub(1.8, 3, plane=_fill(
+        "PWR", _WINDOW, "B.Cu") + _fill("PWR", _ISLAND, "B.Cu")))],
+    ids=["thin", "dead"])
+def test_two_short_clusters_do_not_add_up_when_one_cannot_feed(
+        tmp_path_factory, name, body):
+    """One via and three vias are each short for 2 A and enough as four; the
+    three cannot reach the pad (thin) or the rail (dead)."""
+    found, _ = _judge_stub(tmp_path_factory, "two" + name, body(), 2.0)
+    assert ("error", 16.5) in found
+
+
+@pytest.mark.parametrize("vias,entry,n", [
+    (_grid(4.2, 4.6), {}, 7),
+    (_drilled(4.6, 5, 1.2), {"via_amps": 3.0}, 2)],
+    ids=["default", "declared"])
+def test_a_source_shares_its_vias_too(tmp_path_factory, vias, entry, n):
+    """U1's one via is short for the rail's 3 A; the cluster a wide track
+    away makes it enough, at the default rating and at a declared one."""
+    def body(width):
+        back = lambda ref, y: _fp(ref, 0, 0, _spad(
+            1, 9, y, "PWR").replace("F.Cu", "B.Cu"))
+        return (_fill("PWR", _WHOLE, "B.Cu")
+                + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR", size="1 1"))
+                + _drilled(2, 5, 0.3) + vias
+                + _seg(2, 5, 5.8, 5, "PWR", width)
+                + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR"))
+                + _grid(15.7, 4.6) + back("U3", 2) + back("U4", 8))
+    found, rows = _judge_stub(tmp_path_factory, "srcwide", body(1.8), 2.5,
+                              **entry)
+    assert found == []
+    assert n in [b["pooled_vias"] for b in rows if b.get("source_stub")]
+    found, _ = _judge_stub(tmp_path_factory, "srcthin", body(0.15), 2.5,
+                           **entry)
+    assert ("error", 2.0) in found
+
+
+@pytest.mark.parametrize("key,value,cited", [
+    ("loads", {"U2": "x"}, "loads.U2"), ("loads", {"U2": None}, "loads.U2"),
+    ("loads", {"U2": -1}, "loads.U2"),
+    ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": "x"}],
+     "overrides[0].current_a"),
+    ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": 1.0},
+                   {"near": [1, 1], "radius_mm": 1, "current_a": -1}],
+     "overrides[1].current_a"),
+    ("current_a", -1, "current_a")])
+def test_a_bad_load_or_override_is_refused_by_name(
+        tmp_path_factory, key, value, cited):
+    bg = _board(tmp_path_factory, "badload", _hop([(10, 5, 0.3)]))
+    with pytest.raises(check_current.CheckError) as e:
+        check_current.check_net(bg, {"net": "PWR", "current_a": 3.0,
+                                     key: value})
+    assert f"'PWR': {cited} must be" in str(e.value)
+
+
 @pytest.mark.parametrize("key,value", [
     ("current_a", None), ("current_a", "x"), ("dt_c", None),
     ("dt_c", math.inf), ("dt_c", math.nan), ("via_amps", "abc"),
