@@ -466,11 +466,11 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, list) and all(
             isinstance(o, dict) and set(o) <= {"dx", "dy", "rot"}
             and all(_is_num(x) for x in o.values()) for o in v)
-    if spec == "switch_node":   # true, or {ref, layer, keep_away, keep_away_mm}
+    if spec == "switch_node":   # true, or the keys of shape
         if isinstance(v, bool):
             return True
         shape = {"ref": "str", "layer": "str", "keep_away": "str_list",
-                 "keep_away_mm": "num"}
+                 "keep_away_mm": "num", "hot_loop": "str_list"}
         return isinstance(v, dict) and all(
             k in shape and _type_ok(shape[k], x) for k, x in v.items())
     if spec == "pad_map":   # {"R113.1": "C114.1"}: REF.PAD to REF.PAD

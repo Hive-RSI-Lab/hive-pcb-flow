@@ -1201,10 +1201,11 @@ modes:
   catch: loop L estimate with plane present
   coverage:
     script: check_return_path
-    rule: no_reference_plane (partial)
-    level: L1
+    rule: power_loop_no_plane
+    level: L2
   target_level: L2
-  gap: checked signals, not power loops (T#280)
+  gap: the share of ground copper next to the part, no estimate of the loop's inductance;
+    a warning only on a 2-layer board
   hit_on:
   - rf-de-20m
   sources:
@@ -1524,11 +1525,11 @@ modes:
   shows: edge radiation
   catch: keep >= 20H from plane edge
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_return_path
+    rule: plane_edge_near
+    level: L1
   target_level: L2
-  gap: none
+  gap: warning only; 20H capped at 5 mm
   hit_on: []
   sources:
   - '[19][20]'
@@ -1583,11 +1584,11 @@ modes:
   shows: resonant gaps; vias 0.12 mm from drill
   catch: pitch ~lambda/20; keep clear of drills
   coverage:
-    script: stitch_vias.py (generator)
-    rule: '-'
-    level: L3
+    script: check_return_path
+    rule: stitch_pitch_sparse
+    level: L1
   target_level: L3
-  gap: generator ignores THT drills (T#227)
+  gap: warning only; stitch_vias.py lays them and ignores THT drills (T#227)
   hit_on:
   - rf-term-150w
   - pd-trigger
@@ -4148,9 +4149,8 @@ backlog:
   group: B. new checks and fixes to checks
 - rank: 20
   id: emc-layout
-  title: Check hot-loop area, fast nets at plane edges, entry filters
+  title: Check hot-loop area, entry filters
   modes:
-  - EMC-04
   - EMC-05
   - EMC-07
   - EMC-09

@@ -104,9 +104,14 @@ Consumers per key (script -> phase):
     // Optional "max_length_mm" (long side of the bounding box of the net's
     // copper) and "max_area_mm2" (its copper area, summed over layers):
     // check_current warns switch_node_size over either (#1581).
+    // Optional "hot_loop": the parts the fast switching current circles
+    // through (a buck's input capacitor and its switches). check_return_path
+    // wants ground copper on the next layer under all of their pads
+    // (power_loop_no_plane, #1631); an inductor is judged without it.
     "net": "/LX", "current_a": 0.6, "min_width_mm": 0.5, "pdn": false,
     "switch_node": {"ref": "U3", "layer": "F.Cu",
-                    "keep_away": ["MK1", "U5"], "keep_away_mm": 2.0}
+                    "keep_away": ["MK1", "U5"], "keep_away_mm": 2.0,
+                    "hot_loop": ["C12", "U3"]}
   }, {
     // Kelvin sense taps (#936, check_kelvin). "sense_pads" maps the pad a
     // sense line starts on (a feedback divider's top, a regulator's SENSE

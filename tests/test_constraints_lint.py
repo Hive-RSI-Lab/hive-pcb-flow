@@ -437,10 +437,11 @@ def test_package_ratings_accept_the_layer_rules_gen_reads(tmp_path):
 
 
 def test_switch_node_entry_shape(tmp_path):
-    """#924: a switch_node object takes only ref/layer/keep_away/keep_away_mm;
+    """#924: a switch_node object takes only ref/layer/keep_away/keep_away_mm/hot_loop;
     a misspelled key inside it is a bad_type error."""
     ok = {"net": "/LX", "current_a": 0.6, "min_width_mm": 0.5,
-          "switch_node": {"keep_away": ["MK1"], "keep_away_mm": 2.0}}
+          "switch_node": {"keep_away": ["MK1"], "keep_away_mm": 2.0,
+                          "hot_loop": ["C1", "U1"]}}
     vs, _ = lint_doc(tmp_path, {"power": [ok, dict(ok, net="/SW",
                                                    switch_node=True)]})
     assert errors(vs) == []

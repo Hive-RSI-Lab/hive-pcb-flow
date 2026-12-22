@@ -61,6 +61,15 @@ entries:
       An 0805 ceramic with a pad 3.3 mm from the board edge, inside the usual
       5 mm. The golden predates the rule (#1644).
 
+  - board: golden:usbbuck4
+    check: check_return_path
+    kind: plane_edge_near
+    net: /MCO
+    verdict: real
+    reason: >-
+      The clock on B.Cu runs 16.9 mm beside the edge of the In2 ground patch,
+      1.9 mm at the nearest. The golden predates the rule (#1631).
+
   - board: PCB-0005-A_lumina-par
     check: check_silk
     kind: silk_over_pad

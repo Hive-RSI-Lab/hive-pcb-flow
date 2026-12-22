@@ -127,7 +127,7 @@ fixes or generalises the tools the run used.
 | `check_ratings` | parts, power | stress vs rating derating (each pin, each part) | test_check_ratings.py, test_abs_max_batch.py +13 | every pin's datasheet rating against the net it sits on (P4/P8). |
 | `check_requirements` | requirements | requirement completeness lint | test_check_requirements.py, test_build_modes.py | deterministic exit lint for the P0 artifact. |
 | `check_reset_drive` | digital, parts, power (inferred) | logic level and default state of a driven input | test_check_reset_drive.py, test_antenna_straps.py +5 | every FET gate and part enable an MCU pin drives sits at its off level from power-on until firmware drives the pin, and no pin the chip... |
-| `check_return_path` | signal-integrity (inferred) | return current path continuity (reference plane) | test_bench.py, test_bench_scorecard.py +10 | return-path continuity for high-speed nets (SPEC 6.3). |
+| `check_return_path` | signal-integrity (inferred) | return current path continuity (reference plane) | test_bench.py, test_bench_scorecard.py +11 | return-path continuity for high-speed nets (SPEC 6.3). |
 | `check_rf_match` | rf (inferred) | impedance matching network (Smith chart / ABCD) | test_check_rf_match.py, test_constraints_consumer_keys.py +3 | a matching network's populated values match the load it feeds across the band (P8 verify suite, hive-hwde #488). |
 | `check_route_style` | layout | routing geometry quality metrics | test_checks_s5.py, test_false_pass.py +4 | routing style score: straight and 45-degree copper. |
 | `check_si` | signal-integrity (inferred) | transmission line reflection and crosstalk | test_check_si.py, test_constraints_consumer_keys.py +8 | signal integrity on the nets that need it (SPEC 6.3). |
