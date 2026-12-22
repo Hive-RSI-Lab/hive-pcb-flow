@@ -629,14 +629,18 @@ def test_a_rail_of_zero_loads_says_so(tmp_path):
 @pytest.mark.parametrize("ref, sources, fed", [
     *[(r, s, False) for r in ("R5", "F1", "U5", "D5")
       for s in (["J2"], ["J2", None])],
-    *[(r, ["J2", "ref"], True) for r in ("F1", "U5", "D5")]])
+    *[(r, ["J2", "ref"], True) for r in ("R5", "F1", "U5", "D5")]])
 def test_a_link_to_a_net_that_names_its_source_may_draw_nothing(
         tmp_path, ref, sources, fed):
     """PHASE comes from J2, so an idle link, a backup switch or a protection
     diode between it and VBUS draws nothing, as its entry says. Named as a
     second source, in the same net's other entry, it does feed PHASE."""
-    link = _part(ref, 44, 33, [_pad(1, -2, 0, 3, 3, "VBUS", False),
-                               _pad(2, 2, 0, 3, 3, "PHASE", False)])
+    pads = [_pad(1, -2, 0, 3, 3, "VBUS", False),
+            _pad(2, 2, 0, 3, 3, "PHASE", False)]
+    if ref == "U5":
+        pads = [f'{pad[:-1]} (pinfunction "{pin}"))'
+                for pad, pin in zip(pads, ("VIN", "VOUT"))]
+    link = _part(ref, 44, 33, pads).replace('"Value" "R5"', '"Value" "0R"')
     ends = [_part("J2", 54, 33, [_pad(1, 0, 0, 3, 3, "PHASE", False)]),
             _part("X7", 54, 38, [_pad(1, 0, 0, 3, 3, "PHASE", False)])]
     cons = _rail(source="J1", loads={ref: 0, "X9": 2.0})
