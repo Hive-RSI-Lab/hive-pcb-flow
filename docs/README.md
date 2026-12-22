@@ -563,6 +563,17 @@ target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
 
+## A braking motor and its supply
+
+A motor that slows down is a generator, and a supply that can't take current
+back leaves the bus capacitors to hold what it returns. Declare the motor in
+`surge.regen` and `check_surge` (#1634) works out where the bus goes, V =
+sqrt(V0^2 + 2E/C), and holds it against the lowest limit on that net: a surge
+clamp's standoff, an IC pin's absolute maximum, a capacitor's rated voltage or
+a FET's Vdss. Over one is `regen_bus_overvoltage` (error), with the
+capacitance that would hold it. A board with a motor and no `surge.regen` is
+not judged, and nothing warns that it is missing.
+
 ## Amplifier input capacitors and the DC-detect fault
 
 `check_amp_input` (#1612) finds a class-D amplifier with a row in

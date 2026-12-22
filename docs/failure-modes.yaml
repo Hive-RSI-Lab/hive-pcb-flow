@@ -1235,11 +1235,13 @@ modes:
   shows: bus overvoltage on decel
   catch: bus cap and TVS sized for regen
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_surge
+    rule: regen_bus_overvoltage
+    level: L2
+  target_level: L2
+  gap: judged only when constraints surge.regen declares the motor's energy;
+    nominal capacitance, no ceramic DC bias or tolerance, and FETs only with
+    a listed or declared Vdss (T#1634)
   hit_on:
   - bldc-motor-driver
   sources:
