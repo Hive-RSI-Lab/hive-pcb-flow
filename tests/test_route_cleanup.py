@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
+import signal
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -1072,6 +1075,8 @@ def test_a_board_no_try_leaves_clean_is_put_back_whole(
     assert v["kind"] == "cleanup_regression" and v["pos"] == [50, 35]
     assert v["drc_after"]["errors"] == 1
     assert (r["ops"], r["ops_applied"], r["off_angle_snapped"]) == ([], 0, 0)
+    # both slanted tracks are on the board again, so both are left
+    assert {x["uuid"] for x in r["off_angle_left"]} == {"skew-VCC", "skew-GND"}
     assert r["drc_after"] == r["drc_before"]
 
 
@@ -1086,7 +1091,15 @@ def test_the_tries_end(tmp_path_factory, monkeypatch):
     assert pcb.read_bytes() == raw
 
 
-@pytest.mark.parametrize("stop", [RuntimeError("no DRC"), KeyboardInterrupt()])
+def _term():
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(5)               # the signal arrives before this ends
+
+
+@pytest.mark.parametrize("stop", [
+    RuntimeError("no DRC"), KeyboardInterrupt(), _term,
+    {"violations": [{"no": "check"}]}], ids=[
+        "error", "ctrl-c", "sigterm", "unreadable report"])
 def test_a_run_that_stops_halfway_leaves_the_board_as_it_was(
         stop, tmp_path_factory, monkeypatch):
     pcb = _two_skews(tmp_path_factory, "stopped")
@@ -1095,12 +1108,60 @@ def test_a_run_that_stops_halfway_leaves_the_board_as_it_was(
     def judge(text, n):
         if n:
             assert text.encode() != raw
+            # KiCad's lock file, left behind when it is killed
+            pcb.with_name(f"~{pcb.name}.lck").write_text("")
+            if stop is _term:
+                stop()
+            if isinstance(stop, dict):
+                return stop
             raise stop
         return _drc()
-    with pytest.raises((rcl.CheckError, KeyboardInterrupt)):
-        _judged(monkeypatch, pcb, judge)
+    beside = set(pcb.parent.iterdir())
+    was = signal.getsignal(signal.SIGTERM)
+    # in case the run does not catch it: this test fails, not the test run
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    mine = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(
+                (rcl.CheckError, KeyboardInterrupt, SystemExit)) as e:
+            _judged(monkeypatch, pcb, judge)
+        assert signal.getsignal(signal.SIGTERM) is mine
+    finally:
+        signal.signal(signal.SIGTERM, was)
+    if stop is _term:
+        assert e.value.code == 143
     assert pcb.read_bytes() == raw
-    assert not list(pcb.parent.glob("*.putback"))
+    assert set(pcb.parent.iterdir()) == beside
+
+
+def test_a_board_a_killed_run_left_is_not_cleaned_again(
+        tmp_path_factory, monkeypatch):
+    """After a kill -9 the board may hold an edit no DRC judged. A second run
+    would take that for the board as it was."""
+    pcb = _two_skews(tmp_path_factory, "killed")
+    raw = pcb.read_bytes()
+    aside = pcb.with_name(pcb.name + rcl.BACKUP)
+    aside.write_bytes(b"the board before")
+    with pytest.raises(rcl.CheckError, match="move it over the board"):
+        _judged(monkeypatch, pcb, lambda *_: _drc())
+    assert (pcb.read_bytes(), aside.read_bytes()) == (raw, b"the board before")
+    aside.unlink()
+    r, _ = _judged(monkeypatch, pcb, lambda *_: _drc())
+    assert r["off_angle_snapped"] == 2 and not aside.exists()
+
+
+def test_no_room_for_the_copy_leaves_the_board_alone(
+        tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "full")
+    raw, beside = pcb.read_bytes(), set(pcb.parent.iterdir())
+
+    def copy2(_src, dst):
+        Path(dst).write_bytes(raw[:100])
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(rcl.shutil, "copy2", copy2)
+    with pytest.raises(rcl.CheckError, match="No space left"):
+        _judged(monkeypatch, pcb, lambda *_: _drc())
+    assert pcb.read_bytes() == raw and set(pcb.parent.iterdir()) == beside
 
 
 def test_new_findings_are_counted_per_check_and_net():

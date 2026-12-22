@@ -858,3 +858,16 @@ def test_a_move_keeps_the_whole_track_out_of_a_no_track_area(tmp_path):
 def test_a_move_stays_out_of_a_footprints_own_no_track_area(tmp_path):
     _n, gap = _gap_to_area(tmp_path, 9.9, in_footprint=True)
     assert gap is None or gap > 0
+
+
+def test_dejog_does_not_join_two_tracks_over_a_crossing_joint():
+    """a and b meet on c, which crosses there: one track in their place would
+    cross c with no end on it, and KiCad joins tracks only at an end."""
+    def joined(off):
+        c = [(5 + off, -5), (5 + off, 5)]
+        segs = [S("a", (0, 0), (5, 0)), S("b", (5, 0), (10, 0)), S("c", *c)]
+        pads = [PD(p) for p in [(0, 0), (10, 0), *c]]
+        return rcl.find_snaps(segs, [], pads, [], _env(), frozenset(),
+                              dejog=True, fillfn=lambda _n, _l: None)[4]
+    assert (joined(0), joined(0.05)) == (0, 0)
+    assert joined(3) == 1       # c crosses elsewhere: a and b are one track

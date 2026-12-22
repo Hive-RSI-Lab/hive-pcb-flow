@@ -575,10 +575,12 @@ def test_the_search_returns_no_bend_it_does_not_need(engine, monkeypatch):
         pytest.skip("no C compiler here")
     rnd = random.Random(4710)
     before = after = 0
-    for _ in range(60):
+    for n in range(90):
         nx, ny = rnd.randint(12, 40), rnd.randint(12, 40)
+        # every third field is dense: many gaps a diagonal may not squeeze by
         walls = {(rnd.randrange(nx), rnd.randrange(ny))
-                 for _ in range(nx * ny // 12)} - {(0, 0), (nx - 1, ny - 1)}
+                 for _ in range(nx * ny // (12 if n % 3 else 4))
+                 } - {(0, 0), (nx - 1, ny - 1)}
         cost = [rnd.choice((1.0, 1.0, 1.0, 3.0)) for _ in range(nx * ny)]
         gr = _open_grid(nx, ny, walls, cost)
         raw, real = [], rf.unbend
@@ -592,6 +594,11 @@ def test_the_search_returns_no_bend_it_does_not_need(engine, monkeypatch):
         paid = rf._walk_cost(gr, raw[0][0], raw[0][1:])
         assert rf._walk_cost(gr, got[0], got[1:]) <= paid + 1e-6
         assert (got[0], got[-1]) == (raw[0][0], raw[0][-1])
+        assert not walls & {q[:2] for q in got}
+        for (i, j, _), (u, v, _) in zip(got, got[1:]):
+            assert max(abs(u - i), abs(v - j)) <= 1
+            assert not (u != i and v != j and {(u, j), (i, v)} <= walls), (
+                "a diagonal between two blocked cells")
         assert len(rf._corners(got)) <= len(rf._corners(raw[0]))
         before += len(rf._corners(raw[0])) - 2
         after += len(rf._corners(got)) - 2
