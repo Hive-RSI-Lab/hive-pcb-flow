@@ -13,17 +13,22 @@
 
 clamp_before_fuse needs the direction of the port: on an output the TVS
 belongs at the connector, after the fuse. So the port must show it is an
-input. A CC pull-down settles it. A barrel jack or an input rail's name does
-too, unless the name says OUT, a converter's output inductor or another
-on-board source feeds the far side, or (for VBUS, which a host port has too)
-the far side reaches another connector. An input named only for its voltage
-(+12V) with neither jack nor pull-down isn't judged. The fuse's far side
-must feed a part's supply pin, directly or through a bead, diode or FET, and
-must not fan out to several fuses. A port with a part fed ahead of the fuse,
-directly or through a dropper, or with an IC on its CC pins is left alone (a
-USB PD controller must outlive an output fault). Low-capacitance ESD arrays
-are left out: they take a strike, not a sustained overvoltage, and belong at
-the connector.
+input. A CC pull-down settles it, and so does a USB type-A receptacle, which
+only gives supply out (a type-A plug takes it in). A barrel jack or an input
+rail's name does too, unless the name says OUT, a converter's output
+inductor or another on-board source feeds the far side, or (for VBUS, which
+a host port has too) the far side reaches another connector. An input named
+only for its voltage (+12V) with neither jack nor pull-down isn't judged.
+The fuse's far side must feed a part's supply pin, directly or through a
+bead, diode or FET, and must not fan out to several fuses. A port with a
+part fed ahead of the fuse, directly or through a dropper, or with an IC on
+its CC pins is left alone (a USB PD controller must outlive an output
+fault). Low-capacitance ESD arrays are left out: they take a strike, not a
+sustained overvoltage, and belong at the connector.
+
+Known misses, kept so that an output isn't flagged: a jack whose fuse feeds a
+buck controller's external FET, or a FET or bead and then an LC filter with
+no supply pin right behind it. Both look like an on-board converter's output.
 
 cap_on_analog_pin judges a connector net that holds only passives, is fed
 through a series resistor from another signal net, and whose connector also
@@ -48,6 +53,9 @@ _ESD = re.compile(r"ESD|USBLC|TPD\d|PRTR|RCLAMP|SRV05|IP4\d|SP0\d|NUP\d",
 _INPUT_NAME = re.compile(r"VBUS|VIN|V_IN|DC_?IN|VDC|ADAPTER|\bIN\b|_IN$|"
                          r"VSUP|VBAT|BATT", re.I)
 _BARREL = re.compile(r"BARREL|DC[ _-]?JACK|DC-?00\d|PJ-?\d{3}", re.I)
+_TYPE_A = re.compile(r"(USB[ _\-\d.]*(TYPE[ _-]?)?|TYPE[ _-]?)(?<!\d)A"
+                     r"(F|(?![A-Z]))", re.I)
+_PLUG = re.compile(r"PLUG|(?<!FE)MALE|A[ _/-]?M(?![A-Z])", re.I)
 _CC = re.compile(r"^(USB_?)?CC[12]?$", re.I)
 _CATHODE = re.compile(r"^(K|C|CATHODE)\d?$", re.I)
 _GATE = re.compile(r"^(G|GATE)\d?$", re.I)
@@ -187,6 +195,9 @@ def _is_input(b, net, load, fuse, conns):
             if far and b.h["part_kind"](m["ref"]) == "R" \
                     and b.h["is_ground"](far):
                 return True
+    if any(_TYPE_A.search(b.text(j)) and not _PLUG.search(b.text(j))
+           for j in conns):
+        return False
     name = net.rsplit("/", 1)[-1]
     if "OUT" in name.upper() or _made_here(b, load, fuse):
         return False

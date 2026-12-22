@@ -220,6 +220,22 @@ def test_a_jack_a_fet_and_then_a_converter_is_an_input(coil):
     assert len(viol) == facts["input_fuses_checked"] == 1
 
 
+@pytest.mark.parametrize("port,judged", [
+    ("USB_A", 0), ("USB-AF-90", 0), ("USB A/F 90", 0), ("USB2.0_Type-A", 0),
+    ("USB_A_Female", 0), ("USB_A_Plug", 1), ("USB-AM", 1), ("USB A/M", 1),
+    ("USB_A_Male", 1), ("USB_B_Micro", 1), ("USB_C_Receptacle", 1)])
+@pytest.mark.parametrize("ref", ["FB1", "Q1"])
+def test_a_type_a_receptacle_is_an_output_and_a_plug_an_input(
+        ref, port, judged):
+    # the host port's 5 V comes from a jack two parts behind the fuse
+    c, n = _two_part("/USB_VBUS", port, ref, [
+        _m("U3", "3", "VIN", "power_in"), _m("Q2", "3", "S")],
+        {"U3": "AMS1117-3.3", "Q2": "AO3401", "J2": "Barrel_Jack"})
+    n["/JACK"] = [_m("Q2", "2", "D"), _m("J2", "1")]
+    viol, facts = _audit(c, n)
+    assert len(viol) == facts["input_fuses_checked"] == judged
+
+
 def test_a_barrel_jack_and_a_regulator_past_a_bead_are_judged():
     c, n = _fused(name="/PORT_A", comps={"J1": "Barrel_Jack", "FB1": "600R"})
     vin = n["/FUSED"].pop(1)
