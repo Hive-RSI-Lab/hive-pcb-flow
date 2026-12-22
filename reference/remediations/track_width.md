@@ -51,7 +51,7 @@ check id - the board-setup floor (`.kicad_pro` `design_settings.rules.min_track_
 - Do not delete a `.kicad_dru` rule to clear the finding; that is exactly how the fab floor was lost.
 - Do not neck a power net at a fine-pitch pad to satisfy a per-net width rule.
 - Do not trust a min from a DRC run on a staged copy, nor append a broad rule after a specific one.
-- Do not ignore `route_cleanup` exit 1 (`cleanup_regression`) - board left MODIFIED, restore the snapshot.
+- Do not count a board as cleaned after `route_cleanup` exit 1 (`cleanup_regression`) - it was put back as it was.
 
 ## Verify
 ```

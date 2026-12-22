@@ -14,10 +14,13 @@ Exit contract (SPEC.md section 6): 0 pass, 1 violations, 2 error.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import signal
 import sys
+import threading
 from pathlib import Path
 
 
@@ -282,6 +285,28 @@ def emit(payload: dict, out: str | None) -> int:
     else:
         print(text)
     return {"pass": 0, "violations": 1}.get(payload.get("status"), 2)
+
+
+def _exit_on_term(signum, _frame):
+    # a second SIGTERM must not cut the caller's clean-up short
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def term_raises():
+    """Inside, a SIGTERM (an outer `timeout`, a bench's own limit) raises
+    SystemExit(143) instead of ending Python without its finally and except
+    blocks. SIGINT already raises KeyboardInterrupt. Only the main thread may
+    set a handler; elsewhere this does nothing."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    old = signal.signal(signal.SIGTERM, _exit_on_term)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if old is None else old)
 
 
 def cli_wrap(script: str, fn) -> int:
