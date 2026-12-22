@@ -2887,6 +2887,19 @@
    "kind": "copper_under_washer",
    "verdict": "real",
    "reason": "the microphone track runs 2.59 mm from the centre of the M3 hole on the back, under even a 5.5 mm screw head or standoff: only the solder mask keeps the mic input off it"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [],
+   "pos": [
+    36.99,
+    36.25
+   ],
+   "kind": "acid_trap",
+   "verdict": "real",
+   "reason": "one 20-degree wedge of bare board in the Gerber's F.Cu copper, where a pour meets the round end of a track; looked at in the drawn copper (#1637)"
   }
  ]
 }

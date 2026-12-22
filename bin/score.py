@@ -61,12 +61,12 @@ OFFLINE = {"HWDE_EASYEDA_OFFLINE": "1", "HWDE_STOCK_OFFLINE": "1"}
 # pins:begin
 PINS = {
     "core": "8e6ff7902b0d5d345355a312d5712f902d7fafd21db8139344913312a16c515e",
-    "digits-v1": "0b2766642e784dc89621191abc267556fd31d0acb4ed49458e21b7156d7ea514",
+    "digits-v1": "6bb4029e614dee60cef24ea5a547fadc6bc29b5b9e0558bc5ee3dabf8fabf62d",
     "hwde-led-test": "f86624731147cb74f1a8158553009777dd8d11b227002f3a10e5cc712ab656ca",
-    "lite-main": "e9dce58401a6893d606363fcab8e141fc03022b7e9b14235f9a4c1ac98e9da58",
+    "lite-main": "4185efa61e855bc79e8e95231f336b3ad5f3da00a5dc66c4414f21c1ee4d241c",
     "minuet-v3": "c28610b4e653ec4bd317f7235d0c0328116998b7f0d1ab9e32ba4f2f80ba7826",
     "oasis-v0-2": "48498f74efd4f4d800509caf4f386da53fca2f02420744ec1f002e42ad144dc5",
-    "ultra-front": "8f5bb5866c46663aa62900277541bbdc045b3295cbe4b45fd94cdc5001d45e88",
+    "ultra-front": "284c6a61630e27e855fdee72129042c784e1148476b9eaef7d273f42e0b74e43",
 }
 # pins:end
 
