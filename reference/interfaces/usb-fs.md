@@ -78,9 +78,11 @@ which is why the honest reads below say "short and coupled beats impedance".
 
 - ESD array at the receptacle, in-line, matched 2-channel (10% match rule,
   USB2.0 7.1.6.1), GND straight to plane; USBLC6-2SC6 class + VBUS TVS
-  (AN4879 Table 11). With a fuse or PTC on VBUS, the TVS goes on its far
-  side (`netlist_audit` clamp_before_fuse); the ESD array stays at the
-  receptacle. No ferrite beads on D+/D- (USB2.0 7.1.6.1).
+  (AN4879 Table 11). On a sink with a fuse or PTC on VBUS, the TVS goes on
+  its far side (`netlist_audit` clamp_before_fuse), except on a PD port
+  (`usbc-pd-sink.md`, protection order); on a host port it stays at the
+  receptacle. The ESD array always stays at the receptacle. No ferrite
+  beads on D+/D- (USB2.0 7.1.6.1).
 - Micro-B pinout (KiCad `Connector:USB_B_Micro`): 1 VBUS, 2 D-, 3 D+, 4 ID
   (NC for device-only, AN4879 3.3), 5 GND, SH shield (pipeline renumbers
   SH -> 6). Receptacle at a board edge = architect's `placement.edges` entry.

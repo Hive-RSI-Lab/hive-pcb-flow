@@ -35,7 +35,7 @@ against YOUR controller's datasheet, (4) mark every delta in your md.
 | 4 | CC wiring | A5->CC1, B5->CC2 straight through, no crossover, no series R | SI21-03 pin table, CH224 5.4 |
 | 5 | Receptacle VBUS rating | COLLECTIVE nameplate over A4/A9/B4/B9 (5 A = 1.25 A/contact), 30 C shell-rise test | GCT 4.1 / 6.1.5 |
 | 6 | Receptacle voltage rating | check it - twins differ (USB4085 48 V vs USB4105 20 V); prefer >= 24 V for a 20 V port | GCT 4.1 |
-| 7 | VBUS TVS | working >= 22 V, clamp <= ~34 V, at the connector, before protection | SI21-03 |
+| 7 | VBUS TVS | working >= 22 V, clamp <= ~34 V, at the connector, before the fuse on a PD port (see Protection order) | SI21-03 |
 | 8 | Sink bulk on VBUS | <= cSnkBulkPd 100 uF under contract; 10-22 uF recommended (0.66 A charge at 30 mV/us slew) | TI TPS25730/51, AN3265 |
 | 9 | e-marked cable | required by the SOURCE for >3 A; board-side = documentation only | USB-IF (restated Renesas) |
 | 10 | PD-only DP/DM | off the connector, shorted at the chip (controller-specific) | CH224 5.5 |

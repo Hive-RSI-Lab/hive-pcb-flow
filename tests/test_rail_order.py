@@ -114,6 +114,71 @@ def test_a_connector_on_both_sides_needs_an_input_name(name, judged):
     assert len(viol) == facts["input_fuses_checked"] == judged
 
 
+def test_a_pd_controller_behind_a_dropper_is_not_judged():
+    """The CH224K runs from VBUS through 1k."""
+    c, n = _fused(name="VBUS", part="SMBJ24A", near=[_m("R1", "1")],
+                  comps={"R1": "1k", "U3": "CH224K"})
+    n["/PD_VDD"] = [_m("R1", "2"), _m("U3", "1", "VDD", "power_in")]
+    viol, facts = _audit(c, n)
+    assert viol == [] and facts["input_fuses_checked"] == 0
+
+
+@pytest.mark.parametrize("on_cc, judged", [("R1", 1), ("U3", 0)])
+def test_a_cc_pull_down_is_an_input_and_a_cc_controller_is_left_alone(
+        on_cc, judged):
+    """A CC pull-down settles it even with a connector on the far side."""
+    c, n = _fused(name="VBUS", far=[_m("J2", "1")],
+                  comps={"J2": "Conn", on_cc: "5.1k"})
+    n["/CC1"] = [_m("J1", "A5", "CC1"), _m(on_cc, "1", "CC1")]
+    n["GND"].append(_m(on_cc, "2"))
+    viol, facts = _audit(c, n)
+    assert len(viol) == facts["input_fuses_checked"] == judged
+
+
+@pytest.mark.parametrize("case", ["no name", "host port", "output pin",
+                                  "through a bead", "through a FET"])
+def test_an_output_port_by_any_route_is_not_judged(case):
+    name, far, comps, extra = "/VBUS", [], {}, {}
+    if case == "no name":
+        name = "/PORT_A"
+    elif case == "host port":
+        far, comps = [_m("J2", "1")], {"J2": "Conn_01x02"}
+    elif case == "output pin":
+        far, comps = [_m("U2", "1", "OUT", "output")], {"U2": "TPS2051"}
+    else:
+        ref = "FB1" if case == "through a bead" else "Q1"
+        far, comps = [_m(ref, "1", "S")], {ref: "x", "U2": "LM7805"}
+        extra = {"+5V": [_m(ref, "2", "D"),
+                         _m("U2", "3", "VOUT", "power_out")]}
+    c, n = _fused(name=name, far=far, comps=comps)
+    viol, facts = _audit(c, {**n, **extra})
+    assert viol == [] and facts["input_fuses_checked"] == 0
+
+
+def test_a_barrel_jack_and_a_regulator_past_a_bead_are_judged():
+    c, n = _fused(name="/PORT_A", comps={"J1": "Barrel_Jack", "FB1": "600R"})
+    vin = n["/FUSED"].pop(1)
+    n["/FUSED"].append(_m("FB1", "1"))
+    n["/VREG"] = [_m("FB1", "2"), vin]
+    viol, facts = _audit(c, n)
+    assert len(viol) == facts["input_fuses_checked"] == 1
+
+
+def test_an_unfitted_controller_does_not_exempt_the_port():
+    viol, _ = _audit(*_fused(near=[_m("U3", "1", "VHV", "power_in")],
+                             comps={"U3": {"value": "CH224K", "dnp": True}}))
+    assert len(viol) == 1
+
+
+@pytest.mark.parametrize("part, hit", [
+    *((p, 1) for p in ("D_TVS", "TVS_5V", "PTVS5V0S1UR", "1SMB5.0A",
+                       "P4SMA6.8A", "SM8S24A", "SMLJ5.0A", "TDS2221PW")),
+    ({"value": "SMAJ5.0A", "libsource": ("ESD_Protection", "SMAJ5.0A")}, 1),
+    ("D_Schottky", 0)])
+def test_tvs_names(part, hit):
+    assert len(_audit(*_fused(part=part))[0]) == hit
+
+
 def _aout(cap="4.7uF", feed="10k", series=False, extra=(), comps=None):
     c = {"J2": "Conn_01x03", "R1": "10k", "R2": feed, "C2": cap}
     c.update(comps or {})
@@ -153,6 +218,68 @@ def test_an_input_from_a_sensor_is_not_judged():
     c, n = _aout(comps={"U5": "MCP3208"}, extra=[_m("U5", "1", "CH0",
                                                     "input")])
     assert _audit(c, n)[1]["offboard_analog_outputs_checked"] == 0
+
+
+def _reader(ptype, rail_here=False):
+    """The feed resistor ends at an IC pin instead of a divider."""
+    c, n = _aout(comps={"U5": "MCP3208"})
+    del c["R1"]
+    n["+3V3"].pop()
+    n["/SENSE"] = [_m("U5", "1", "CH0", ptype), _m("R2", "1")]
+    if rail_here:
+        c["U6"] = "AMS1117-3.3"
+        n["+3V3"].append(_m("U6", "2", "VO", "power_out"))
+    return c, n
+
+
+@pytest.mark.parametrize("ptype, rail_here, judged", [
+    ("input", False, 0), ("output", False, 1), ("output", True, 1),
+    ("bidirectional", True, 0), ("bidirectional", False, 1)])
+def test_a_signal_read_here_is_not_an_output(ptype, rail_here, judged):
+    viol, facts = _audit(*_reader(ptype, rail_here))
+    assert len(viol) == facts["offboard_analog_outputs_checked"] == judged
+    if ptype == "bidirectional" and judged:
+        assert "looks like" in viol[0]["msg"]
+
+
+def test_a_mic_bias_feed_is_not_judged():
+    c, n = _reader("output")
+    n["/MICBIAS"] = n.pop("/SENSE")
+    assert _audit(c, n)[1]["offboard_analog_outputs_checked"] == 0
+
+
+def test_a_test_point_and_an_esd_diode_do_not_hide_the_pin():
+    c, n = _aout(comps={"TP1": "TestPoint", "D5": "PESD3V3S1BL"},
+                 extra=[_m("TP1", "1"), _m("D5", "1", "K")])
+    n["GND"].append(_m("D5", "2", "A"))
+    assert len(_audit(c, n)[0]) == 1
+
+
+@pytest.mark.parametrize("ohm", ["0", "10"])
+def test_a_series_resistor_too_small_to_limit_is_seen_through(ohm):
+    c, n = _aout(series=True)
+    c["R3"] = ohm
+    assert [v["kind"] for v in _audit(c, n)[0]] == ["cap_on_analog_pin"]
+
+
+def test_parallel_caps_add_up():
+    c, n = _aout(cap="1uF", comps={"C3": "1uF"}, extra=[_m("C3", "1")])
+    n["GND"].append(_m("C3", "2"))
+    viol, _ = _audit(c, n)
+    assert set(viol[0]["refs"]) == {"C2", "C3", "J2"}
+    assert viol[0]["injected_ma"] == pytest.approx(6.6)
+
+
+def test_a_negative_rail_on_the_connector_is_not_the_host_rail():
+    c, n = _aout()
+    n["-12V"] = [_m("J2", "4")]
+    assert _audit(c, n)[0][0]["injected_ma"] == pytest.approx(15.51)
+
+
+def test_a_part_with_no_component_row_does_not_crash():
+    c, n = _aout()
+    del c["C2"]
+    assert _audit(c, n)[0] == []
 
 
 @pytest.mark.parametrize("name, kind, ref", [

@@ -396,16 +396,17 @@ schematic-level structural problems BEFORE board work starts:
  - clamp_before_fuse (warning): on a supply input, a power TVS (SMAJ, SMF,
    P6KE and the like) sits on the connector side of the input fuse. A
    supply that stays above its breakdown drives current the fuse never
-   carries, so the TVS burns instead of the fuse opening. The far side of
-   the fuse must feed a supply pin and hold no regulator output; with a
-   connector there too, the near side must look like an input (a CC
-   pull-down or an input rail's name). ESD arrays are left out, and so is
-   a port with a part fed ahead of the fuse (a USB PD controller). Fact
-   input_fuses_checked (lib/rail_order.py).
+   carries, so the TVS burns instead of the fuse opening. The port must
+   show it is an input (a CC pull-down, a barrel jack or an input rail's
+   name with no on-board source behind the fuse) and the far side must feed
+   a supply pin. ESD arrays are left out, and so is a port with a part fed
+   ahead of the fuse (a USB PD controller). Fact input_fuses_checked
+   (lib/rail_order.py).
  - cap_on_analog_pin (warning): an off-board analog output, fed through a
    resistor, has its filter capacitor straight on the connector pin, and
    the capacitor would push more than 5 mA into the host pin's clamp diode
-   when the host's rail falls in 1 ms (over 1.5 uF at 3.3 V). Fact
+   when the host's rail falls in 1 ms (over 1.5 uF at 3.3 V). A sensor's
+   signal coming in is left out. Fact
    offboard_analog_outputs_checked (lib/rail_order.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
@@ -6923,19 +6924,24 @@ def audit(parsed: dict, constraints: dict,
         if "checked" in hit:
             ro_outs = hit["checked"]
             continue
-        cap, conn = hit["cap"], hit["conn"]
-        v("warning", "cap_on_analog_pin", hit["net"], [cap, conn],
-          f"{cap} ({comps[cap].get('value')}) sits straight on {conn} pin "
-          f"{hit['pin']} ('{hit['net']}'), an analog output to another "
-          f"board. When that board powers down, its {hit['volts']:g} V rail "
-          f"falls and {cap} discharges through its input pin's clamp diode: "
-          f"about {hit['amps'] * 1e3:.2g} mA if the rail falls in 1 ms, over "
-          f"the {hit['limit_a'] * 1e3:g} mA a microcontroller pin commonly "
-          f"allows (check the host's datasheet). Put a series resistor such "
-          f"as 1k between {cap} and {conn} pin {hit['pin']}",
+        caps, conn, ma = hit["caps"], hit["conn"], hit["amps"] * 1e3
+        what = ", ".join(f"{c} ({comps[c].get('value')})" for c in caps)
+        is_out = ("an analog output to another board" if hit["sure"] else
+                  "which looks like an analog output to another board (if "
+                  "the signal comes in here instead, say so and leave it)")
+        v("warning", "cap_on_analog_pin", hit["net"], [*caps, conn],
+          f"{what} straight on {conn} pin {hit['pin']} ('{hit['net']}'), "
+          f"{is_out}. When that board powers down, its {hit['volts']:g} V "
+          f"rail falls and the capacitance discharges through its input "
+          f"pin's clamp diode: about {ma:.{0 if ma >= 10 else 1}f} mA if the "
+          f"rail falls in 1 ms, over the {hit['limit_a'] * 1e3:g} mA a "
+          f"microcontroller pin commonly allows (check the host's "
+          f"datasheet). Put a series resistor such as 1k between "
+          f"{' and '.join(caps)} and {conn} pin {hit['pin']}",
           at=[f"{conn}.{hit['pin']}"] +
-             [f"{cap}.{p}" for p, n in sorted(comp_pins[cap].items())
-              if n == hit["net"]], injected_ma=round(hit["amps"] * 1e3, 2))
+             [f"{c}.{p}" for c in caps
+              for p, n in sorted(comp_pins[c].items())
+              if not _is_ground_name(n)], injected_ma=round(ma, 2))
 
     facts = {
         "nets": len(nets),

@@ -101,8 +101,8 @@ output ASCII.
   not negative; a bulk ESR is never the `esr` input, which is the ceramic's
   own), or a TVS (`tvs` calc). A fused input runs connector, fuse, TVS, so a
   wrong supply opens the fuse instead of burning the TVS; only a port with a
-  controller fed ahead of the fuse (USB PD) puts the TVS first. A peak left for P3 or P4 to find costs a part swap and a
-  second review.
+  controller fed ahead of the fuse (USB PD) puts the TVS first. A peak left
+  for P3 or P4 to find costs a part swap and a second review.
 - An analog output that leaves the board for another board's ADC ends in a
   series resistor (about 1k) at the connector, with any filter capacitor
   over about 1 uF on the board side of it, so the capacitor can't discharge
