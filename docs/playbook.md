@@ -115,7 +115,7 @@ spec is a recorded decision shown at H1.
 ```
 P0 Intake - P1 Research - P2 Architecture -[H1]- P3 Parts+Library -
 P4 Schematic -[G:erc + review][H2]- P5 Board Setup - P6 Placement
--[G:place][H3: look]- P7 Routing -[G:drc_routed]- P8 Verification
+-[G:place][H3: look]- P7 Routing -[G:power_route + drc_routed]- P8 Verification
 -[G:verify + review][H4: look]- P9 DFM -[G:dfm]- board guide - P10 Ordering
 -[H5: pay]
 ```
@@ -135,14 +135,20 @@ H2 are reports, H3 and H4 wait for the person's look, H5 (pay) is the person's. 
 before moving on - run them when they can run, and before release they must
 pass (the attestation checks that, the phase does not).
 
+Call a board routed only when `scripts/routed.py --pcb <board>` says so:
+`drc_routed` and `verify` have both passed, in full, on this version of the
+file. No open connections is not enough. Quote its `line` with any picture or
+report of the routing.
+
 Machine gates (defined in `reference/gates.yaml`, run via
 `scripts/gate.py --gate <name> <input> --workspace <ws>`):
 
 | Gate | Phase | Input | Criteria |
 |---|---|---|---|
 | erc | P4 | .kicad_sch | errors AND warnings = 0 |
-| place | P6 | .kicad_pcb | legality + edges + keepouts + decoupler dist |
+| place | P6 | .kicad_pcb | legality + edges + keepouts + decoupler dist + room for each power path's copper |
 | drc | P6 | .kicad_pcb | parity + errors = 0 (interim) |
+| power_route | P7 | .kicad_pcb | power copper wide enough, errors = 0; run after the power route, before route_auto |
 | drc_routed | P7 | .kicad_pcb | parity + all track errors, err+warn = 0 |
 | verify | P8 | .kicad_pcb | 8-check suite, error-severity = 0 |
 | sim | P8 | kicad/sims | every bench inside its bounds sidecar |
@@ -269,6 +275,13 @@ weighed like any other report:
   and the vias a layer change needs, so the architect's figure is the one
   the layout is judged by (copper-model parts in still air; a rating,
   datasheet theta, slug or heatsink entry replaces it).
+- What check_thermal reads off the layout at P8, beyond the rise: a
+  heatsink's `side` and `rect` (bare copper with the mask open under one on
+  the far side, and holes that surround the part), `min_vias_in_pad`, a
+  `min_vias` whose net has copper on no other layer, a `min_vias: 0` that
+  hides a needed via array, parts that pass alone and fail on the copper
+  they share, and a part over 60 C on the bench with no HOT legend within
+  10 mm (`reference/constraints_schema.md`, `thermal`).
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the
@@ -286,7 +299,10 @@ weighed like any other report:
   the band before and after snapping, and an ngspice tolerance Monte Carlo
   with yield (`lib/rfmatch.py`, `lib/tolerance.py`). On the board,
   `check_rf_match` (P8) judges the populated network against constraints
-  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB.
+  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB. A power
+  stage declares `z_target` with `z_tol_ohm` (an error when the populated
+  network misses it) and `c_shunt` (a warning when the switch node's Coss,
+  capacitors and copper leave the band).
 
 Sidecars (`constraints.json`, `decoupling.json`, `parts.json`, schematic)
 resolve from the board's own directory - keep them beside the board from P5
@@ -413,8 +429,9 @@ On gate fail (exit 1, result JSON has `failing` with coordinates):
 8. Gate passes -> `--commit`, close the loop, proceed.
 
 Special cases:
-- `cleanup_regression` (route_cleanup exit 1): restore the snapshot and
-  continue WITHOUT cleanup - optional by design (see Known limits).
+- `cleanup_regression` (route_cleanup exit 1): no cleanup it tried left DRC
+  as good as before, so the board is as it was. Continue WITHOUT
+  cleanup - optional by design (see Known limits).
 - A fixer reporting `requires_pipeline_rewind` (schematic/library change
   needed after P5): stop the loop, present the tradeoff. Since T8 this is
   usually `add-part`/`swap-part`/`remove-part`, which preserve placement and
@@ -497,7 +514,9 @@ wrong. So twice they get pictures and the run waits for the answer:
 1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
    back and 3D views with a lettered grid and numbered spots worth a look, and
    writes `log/stops/<n>/message.md`, which ends with the picture set's number.
-   Send the pictures and that message as they are: plain words, no gate names.
+   Send the pictures and that message as they are: plain words, no gate names,
+   except at H4, where it quotes `routed.py`'s line near the end. If that says
+   NOT ROUTED, never call the board routed when you send it.
    Fix any `warnings` it prints (an unfilled pour) first. (`--pcb B --out DIR` draws any board without
    recording a stop.)
 2. Record what they said, one `--mark` per thing they pointed at, in their

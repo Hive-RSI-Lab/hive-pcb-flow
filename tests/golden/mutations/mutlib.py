@@ -166,6 +166,27 @@ def footprint_fields(uuid_stem: str, layer: str = "F.Fab") -> str:
         for i, name in enumerate(("Datasheet", "Description")))
 
 
+def m3_hole_sexpr(ref: str, at, uuid_stem: str) -> str:
+    """A bare M3 mounting hole footprint, with fixed UUIDs (stem as in
+    footprint_fields; 0 to 5 follow)."""
+    return (
+        '\t(footprint "MountingHole:MountingHole_3.2mm_M3"\n'
+        '\t\t(layer "F.Cu")\n'
+        f'\t\t(uuid "{uuid_stem}2")\n'
+        f'\t\t(at {at[0]} {at[1]})\n'
+        f'\t\t(property "Reference" "{ref}" (at 0 -4.2 0) (layer "F.Fab") '
+        f'(uuid "{uuid_stem}3") '
+        '(effects (font (size 1 1) (thickness 0.15))))\n'
+        '\t\t(property "Value" "MountingHole_3.2mm_M3" (at 0 4.2 0) '
+        f'(layer "F.Fab") (uuid "{uuid_stem}4") '
+        '(effects (font (size 1 1) (thickness 0.15))))\n'
+        + footprint_fields(uuid_stem) +
+        '\t\t(attr exclude_from_pos_files exclude_from_bom)\n'
+        '\t\t(pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) '
+        f'(drill 3.2) (layers "*.Cu" "*.Mask") (uuid "{uuid_stem}5"))\n'
+        '\t)\n')
+
+
 def require_footprint_fields(text: str) -> None:
     """A board about to go through KiCad: every footprint names both fields."""
     n = len(re.findall(r'\(footprint "', text))

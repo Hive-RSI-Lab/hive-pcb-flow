@@ -50,7 +50,12 @@ returns `status: checkpoint` (exit 1): the dead end goes to the owner.
   fast-route completion into ranking (slower; for dense/doubtful boards).
   `--margin-mm 0.5` adds soft spacing on boards with silk-debt history.
   constraints `placement.corridors` declares 5A-class keep-clear channels;
-  candidates report `corridor_mm2` intrusion - keep it at 0.
+  candidates report `corridor_mm2` intrusion - keep it at 0. The place gate
+  asks for the ones you missed: `power_corridor_narrow` (a power path's
+  copper at its IPC-2152 width fits on no layer between the parts) and
+  `power_corridor_shared` (two paths want the same room) each carry the
+  `corridor` entry to add. Add it and place again; the router cannot widen a
+  gap between parts (#1874).
 - BOTH SIDES (U19): the annealer may move a free cluster to the BACK when
   that measurably wins, pricing the second reflow side (40 mm of weighted
   HPWL to open it + 4 mm per part), so it will not do it gratuitously. Read

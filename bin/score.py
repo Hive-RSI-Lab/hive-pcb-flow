@@ -60,13 +60,13 @@ OFFLINE = {"HWDE_EASYEDA_OFFLINE": "1", "HWDE_STOCK_OFFLINE": "1"}
 # bin/pin.py writes this block; don't edit it by hand.
 # pins:begin
 PINS = {
-    "core": "8e6ff7902b0d5d345355a312d5712f902d7fafd21db8139344913312a16c515e",
-    "digits-v1": "5dc437cdbbbe91a3fd64daeafc72273b63babde20fff771f8c8adec5f70b0c0c",
+    "core": "0916d34afe292572ba4df8082f760d302a86b83bab83b21885285547da514ec5",
+    "digits-v1": "dd32196281fb3dce6f50c183267563b9786ab8e2686bb55fa2110ef6ca6969b8",
     "hwde-led-test": "f86624731147cb74f1a8158553009777dd8d11b227002f3a10e5cc712ab656ca",
-    "lite-main": "e9dce58401a6893d606363fcab8e141fc03022b7e9b14235f9a4c1ac98e9da58",
-    "minuet-v3": "3e5036a837fc75340be93f96311372c31f843c863d4b75688bb436640718675b",
-    "oasis-v0-2": "48498f74efd4f4d800509caf4f386da53fca2f02420744ec1f002e42ad144dc5",
-    "ultra-front": "8f5bb5866c46663aa62900277541bbdc045b3295cbe4b45fd94cdc5001d45e88",
+    "lite-main": "3b3025502a1edfdf3e1309f07f92436630ea5749654e5c2762eab650b821d62b",
+    "minuet-v3": "835bf27095be42c9e641d677e9ac9ae1f260595c0191c03e11d5b15f3be5a09f",
+    "oasis-v0-2": "971cb3243360d53e18f701da5adde8557d8e42cde0aed9494970433a016bd36b",
+    "ultra-front": "284c6a61630e27e855fdee72129042c784e1148476b9eaef7d273f42e0b74e43",
 }
 # pins:end
 

@@ -27,6 +27,15 @@ order.json's spec snapshot): the count and refs when there are some, "none"
 when there are none - and then a brief/brief.md or architecture/*.md line
 that claims castellation (and does not deny it) is a warning.
 
+Every build holds the documents to the board's own pads (lib/docboard.py,
+payload `doc_check`): requirements.md, architecture/*.md and the .tex just
+written. A requirements.md pin table that gives a connector pin another net
+than its pad carries (req_pin_table_mismatch), and a pole list beside a
+connector that is not its pads in order (connector_pole_order_mismatch), are
+violations; a part number beside a refdes that is not the one parts.json has
+there (doc_part_number_mismatch) is a warning. Before there is a .kicad_pcb
+nothing is judged.
+
 A finished PDF is filed with `cc-docs file` only when asked: `--file` (the
 command a person or session runs to finish a report) or DOC_PROJECT set in the
 environment. A board document already in the library (report_gen.
@@ -110,8 +119,8 @@ is a warning and a line saying why.
 
 Exit 0 "pass"   = requested outputs produced (--tex-only: the .tex alone).
 Exit 1 "violations" = degraded: compile failed, lualatex or the house style
-                  absent (auto tex-only), or core artifacts missing for the
-                  run's phase.
+                  absent (auto tex-only), core artifacts missing for the run's
+                  phase, or a document that disagrees with the board's pads.
 Exit 2 "error"  = unusable workspace / internal error (a bad HWDE_LUALATEX
                   pin propagates here - loud, never degraded).
 
@@ -138,8 +147,9 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
+import routed  # noqa: E402
 import state as statemod  # noqa: E402  (read-only: PHASES/CHECKPOINTS consts)
-from lib import boardreg, dochistory, env, statelib  # noqa: E402
+from lib import boardreg, dochistory, docboard, env, statelib  # noqa: E402
 
 PHASE_INDEX = {p: i for i, p in enumerate(statemod.PHASES)}
 
@@ -678,6 +688,21 @@ class DocBuilder:
                 + latex_escape(last.get("failing_count", "?")) + " of "
                 + latex_escape(last.get("total", "?")) + ".")
 
+    def routed_line(self) -> str:
+        """What routed.py says about the board file as it is now."""
+        reg = self.st.get("artifacts") or {}
+        pcb = self.ws / statelib.kind_path(
+            "pcb", self.st.get("board") or "", statelib.load_map(), reg,
+            self.ws)
+        if not pcb.is_file():
+            return r"Routing: \emph{no board file yet}."
+        try:
+            line = routed.status(pcb)["line"]
+        except Exception as exc:  # noqa: BLE001 - said in the report
+            self.warn(f"routing status could not be read: {exc}")
+            line = "status could not be read, so treat it as NOT ROUTED"
+        return "Routing: " + latex_escape(line) + "."
+
     def due_gate(self, gate: str) -> bool:
         for ph, g in statemod.GATE_ORDER:
             if g == gate:
@@ -858,6 +883,8 @@ class DocBuilder:
         self.body.append(self.gate_line("place"))
         self.body.append("")
         self.body.append(self.gate_line("drc_routed"))
+        self.body.append("")
+        self.body.append(self.routed_line())
         main, extras = find_renders(self.ws, self.stem)
         if not (main or extras) and self.stem != self.board:
             main, extras = find_renders(self.ws, self.board)
@@ -2115,6 +2142,12 @@ def run(workspace: str, name: str | None = None, tex_only: bool = False,
     tex_path = out_dir / f"{doc_name}.tex"
     tex_path.write_text(tex_text, encoding="utf-8")
 
+    doc_check = docboard.check(ws, builder.stem, tex_path)
+    for f in doc_check["findings"]:
+        if f["severity"] == "warning":
+            builder.warn(f["msg"])
+    disagrees = any(f["severity"] == "error" for f in doc_check["findings"])
+
     engine: Path | None = None
     style = house_style_dir()
     if not tex_only:
@@ -2152,7 +2185,7 @@ def run(workspace: str, name: str | None = None, tex_only: bool = False,
                              content_hash(tex_text, ws), ws, kind, note)
 
     degraded = (not tex_only) and pdf_path is None
-    violations = bool(builder.missing) or degraded
+    violations = bool(builder.missing) or disagrees or degraded
     payload = {
         "script": "report_gen",
         "status": "violations" if violations else "pass",
@@ -2168,6 +2201,7 @@ def run(workspace: str, name: str | None = None, tex_only: bool = False,
         "filed": builder.filed,
         "unchanged": builder.unchanged,
         "attached": builder.attached,
+        "doc_check": doc_check,
         "kind": kind,
     }
     return payload, (1 if violations else 0)

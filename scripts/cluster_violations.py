@@ -98,12 +98,18 @@ FIXER_HINTS = {
     "rating_no_datasheet_read": "parts",
     "rating_listing_disagrees": "parts",
     "rating_over_clamp": "schematic",
+    "driver_uvlo_margin": "schematic",
     # sim gate (sim_run.py) - a failed bound is a schematic-value defect;
     # engine/measure trouble needs triage, not a copper fixer
     "sim_bound_fail": "schematic", "sim_measure_missing": "review",
     "sim_engine_error": "review",
     # S9 placement legality
     "courtyard_overlap": "placement", "outside_outline": "placement",
+    # no room for a power path's copper: a part moves (#1874). Copper that is
+    # drawn and too thin is the router's, unless power_width.py says placement
+    "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
+    "path_open": "router", "path_capacity": "router",
+    "path_shared": "router", "source_unknown": "review",
     "edge_violation": "placement", "keepout_violation": "placement",
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",

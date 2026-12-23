@@ -484,10 +484,30 @@ class State:
                         f"current {kinds[0]} ({rel}) - the result describes "
                         "a different or stale artifact; re-run the gate "
                         "against the current file")
+        inputs = self._hash_gate_inputs(gate)
+        # the hashes gate.py took before the tool started, all kinds: the
+        # digest above covers the first one only, and is stamped at the end
+        before = result.get("input_hashes") or {}
+        moved = sorted(k for k, v in before.items() if inputs.get(k) != v)
+        if moved:
+            raise CheckError(
+                f"{', '.join(moved)} changed while the gate was running - "
+                "the result describes the files as they were; run it again")
         entry = {"ts": now(), "status": status,
                  "failing_count": result.get("failing_count", 0),
                  "total": (result.get("counts") or {}).get("total", 0),
-                 "inputs": self._hash_gate_inputs(gate)}
+                 "inputs": inputs}
+        # a verify that skipped a check still passes; the record must say so
+        # (routed.py reads it). Absent = the run reported no coverage at all.
+        cov = result.get("coverage")
+        if isinstance(cov, dict):
+            entry["not_run"] = sorted(cov.get("skipped_error") or {})
+            # checks that ran but left something out, or found nothing to do
+            entry["partly_judged"] = {
+                n: len(w) for n, w in sorted(
+                    (cov.get("not_judged") or {}).items())}
+            entry["nothing_to_judge"] = sorted(cov.get("nothing_to_judge")
+                                               or {})
         g = self.data["gates"].setdefault(
             gate, {"phase": phase or result.get("phase"), "status": None,
                    "attempts": 0, "last": None, "history": []})

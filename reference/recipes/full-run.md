@@ -59,7 +59,7 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
   `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
 - **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where independent; the root-sheet
-  agent stitches, runs ERC and `netlist_audit`). Gate `erc`, then at once `review_pack.py` (~1 s; wait), and as it exits a fresh `schematic-reviewer` (BACKGROUND) reading
+  agent stitches, runs ERC and `netlist_audit`; the lead reruns `check_requirements`, whose brief-against-design rules need the netlist). Gate `erc`, then at once `review_pack.py` (~1 s; wait), and as it exits a fresh `schematic-reviewer` (BACKGROUND) reading
   `reports/review-pack/INDEX.md`, BESIDE the sim legs and gate `sim_due` (after the P2 join and any CHANGED sheet), never behind a sim fix loop. Errors -> fix loop; warnings
   -> waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or re-review). Each warning on `sim-analyst`'s GATE line is fixed, or waived with a reason AND its
   bench bound + requirement aligned: no open sim warning reaches P5. A part a sim finding changes: once the full reviewer has RETURNED, rerun `review_pack.py`, then a fresh
@@ -73,7 +73,7 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   `picture_stop.py --checkpoint 3`, send it, record the answer (`state.py human --shown <set>`); `set-phase P7` refuses without one. Silk/refdes collisions are scripted fixes
   (`silk_place`, `move_text`); agents verify with a full kicad-cli DRC - never trust one checker.
 - **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the verified 2L/4L orders). Gate
-  `drc_routed`. A `placement_adjust_request` takes the SANCTIONED backward edge: snapshot, re-spawn `placement` scoped to the
+  `power_route` once the power nets are laid, before `route_auto`, then `drc_routed` at the end. A `placement_adjust_request` takes the SANCTIONED backward edge: snapshot, re-spawn `placement` scoped to the
   request's refs/region, re-run P7 (`freerouting_retries` guards the loop). Dead end: `state.py cross-spawn`. When the gate
   passes, send **H4**'s pictures (`picture_stop.py --checkpoint 4`) and start P8 while they look.
 - **P8 Verification**: run the `verify` gate (all 8 checks), then `verify-reviewer` (fresh context) with the summary

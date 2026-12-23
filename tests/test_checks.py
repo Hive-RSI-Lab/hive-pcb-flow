@@ -739,14 +739,27 @@ def test_unfilled_zone_refused(tmp_path_factory):
 
 # ============================================================ corpus: goldens
 
+# (script, board) -> the (severity, kind, net) it finds on the clean board.
+# usbbuck4's /MCO runs beside the edge of its ground patch (#1631, recorded
+# real in golden/scorecard/triage.yaml)
+KNOWN_S4 = {("check_return_path", "usbbuck4"):
+            [("warning", "plane_edge_near", "/MCO")]}
+
+
+def assert_only_known(payload, script, board):
+    known = KNOWN_S4.get((script, board), [])
+    found = [(v["severity"], v["kind"], v["net"])
+             for v in payload["violations"]]
+    assert found == known, json.dumps(payload["violations"], indent=1)
+    assert payload["counts"]["total"] == len(known)
+    assert payload["status"] == ("violations" if known else "pass")
+
+
 @pytest.mark.parametrize("board", BOARDS)
 @pytest.mark.parametrize("script", sorted(S4_CHECKS))
 def test_golden_clean(script, board):
     payload = run_check(script, board_path(board), board)
-    assert payload["status"] == "pass", json.dumps(payload["violations"],
-                                                   indent=1)
-    assert payload["violations"] == []
-    assert payload["counts"]["total"] == 0
+    assert_only_known(payload, script, board)
     assert payload["checked"]           # it actually checked something
 
 
@@ -756,8 +769,7 @@ def test_non_s4_mutants_stay_clean(script, mutant):
     """Negative controls: S5/S12-designated mutants must not trip S4 checks."""
     board = MANIFEST["mutants"][mutant]["board"]
     payload = run_check(script, mutant_path(mutant), board)
-    assert payload["status"] == "pass", json.dumps(payload["violations"],
-                                                   indent=1)
+    assert_only_known(payload, script, board)
 
 
 # ============================================================ corpus: mutants

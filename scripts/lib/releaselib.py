@@ -93,7 +93,9 @@ POS_TOL_MM = 0.01
 # is accepted only while the file is absent (the state it was attested in);
 # once the file exists the board must be re-attested. place_waivers:
 # 2026-10-05, when the place gate began applying reports/place-waivers.json.
-LATE_KINDS = frozenset({"place_waivers"})
+# parts_dir, power_tree: 2026-12-21, when verify's freshness began to cover
+# parts/ and architecture/power_tree.md.
+LATE_KINDS = frozenset({"place_waivers", "parts_dir", "power_tree"})
 # Gates added to the owed set after attestations were already being sealed.
 # An attestation that predates one does not bind it, and that is accepted
 # only while state.json records no result for it (the state it was attested
@@ -721,10 +723,14 @@ def build(ws: Path,
         verdict = fresh["gates"].get(g) or {}
         if not verdict.get("fresh"):
             why = []
-            if verdict.get("hash_valid") is None:
+            if verdict.get("unrecorded_inputs"):
+                why.append("not recorded by that run: "
+                           + ", ".join(verdict["unrecorded_inputs"])
+                           + " - re-run the gate")
+            elif verdict.get("hash_valid") is None:
                 why.append("no recorded input hashes (pre-v2 record - "
                            "re-run the gate)")
-            elif verdict.get("changed_inputs"):
+            if verdict.get("changed_inputs"):
                 why.append("inputs changed: "
                            + ", ".join(verdict["changed_inputs"]))
             if verdict.get("stale_marks"):

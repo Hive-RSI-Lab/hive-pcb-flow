@@ -165,11 +165,11 @@ modes:
   shows: board does not fit; holes 94x74 vs 90x70
   catch: compare holes and outline to requirements/ICD
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: mounting_pattern_mismatch, outline_over_cap (declared only)
+    level: L2
   target_level: L2
-  gap: no brief-vs-board check
+  gap: judged only when constraints mechanical.mounting_holes and outline_max_mm say the numbers
   hit_on:
   - lumina-carrier
   - rp2040-mini
@@ -183,11 +183,11 @@ modes:
   shows: screw head hits part; hole open to notch
   catch: no SMD or track within ~2-3 mm of hole; pad vs head dia
   coverage:
-    script: place_metrics
-    rule: keepout_violation (declared only)
-    level: L1
+    script: check_mounting
+    rule: copper_under_washer
+    level: L2
   target_level: L2
-  gap: keepouts only if declared; schematic holes trip own keepouts (T#220)
+  gap: parts under the head only by place_metrics, if a keepout is declared; schematic holes trip own keepouts (T#220)
   hit_on:
   - lumina-par
   - usbbuck4
@@ -201,11 +201,12 @@ modes:
   shows: cap cracks after depanel or screw-down
   catch: MLCC >=5 mm from edge, V-score, mount hole; axis parallel to flex
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: mlcc_flex_zone
+    level: L2
   target_level: L2
-  gap: none
+  gap: a part lying end-on to the edge gets a hint in the message, no finding
+    of its own; a score drawn inside the outline of a many-board file isn't read
   hit_on: []
   sources:
   - '[8][28]'
@@ -297,10 +298,12 @@ modes:
   catch: closed Edge.Cuts, radii >= 0.5 mm, zone outline follows edge
   coverage:
     script: dfm_check
-    rule: dfm_open_outline
+    rule: dfm_open_outline, dfm_zone_short_of_edge
     level: L2
   target_level: L2
-  gap: grown-board zone check is L0 (T#308, T#96)
+  gap: a pour left short of a board side is found where the drawn zone covers
+    most of the board, as a warning (#1637); a cutout an edit dropped is not
+    looked for (T#308, T#96)
   hit_on:
   - pd-trigger
   sources:
@@ -432,11 +435,11 @@ modes:
   shows: reference, NTC, crystal, battery drift
   catch: placement distance rule from thermal map
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_neighbour
+    level: L1
   target_level: L1
-  gap: none
+  gap: 10 mm and 0.5 W are starting figures; no heat map
   hit_on: []
   sources:
   - '[27]'
@@ -460,11 +463,11 @@ modes:
   shows: BLDC or class-D FET hot
   catch: Qg*f*V, Rds(on) at hot Tj, dead-time diode loss
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: fet_loss
+    level: L2
   target_level: L1
-  gap: no loss calc
+  gap: discrete FETs with a fet_switching entry only; a half bridge without one is listed as not judged
   hit_on:
   - rf-de-20m
   sources:
@@ -522,11 +525,11 @@ modes:
   shows: full power trips the part's thermal shutdown; only a duty limit or a governor holds it
   catch: Tj at the product's continuous rated output, not a fraction of it, from the datasheet's own theta and the box's air
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_power_below_rated
+    level: L2
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: needs a rated block on the thermal entry; a rated output in requirements.md with none is listed as not judged
   hit_on:
   - hifi-receiver-2 core
   - hifi-receiver-2 lite-main
@@ -749,11 +752,11 @@ modes:
   shows: eGaN +6 V max with 5 V drive; destroyed on first pulse
   catch: Vgs max vs worst-case drive rail
   coverage:
-    script: check_ratings (only if pin extracted)
-    rule: '-'
+    script: sim_board
+    rule: gate_driver_vgs_over; check_ratings:rating_over_voltage
     level: L1
   target_level: L2
-  gap: gate-network rule missing (T#254)
+  gap: a FET with no Vgs rating in parts.json (an EPC GaN part) is listed as unknown, not judged; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - rf-de-20m
   sources:
@@ -811,11 +814,13 @@ modes:
   shows: partial enhancement, heat
   catch: VCC >= UVLO + margin
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ratings
+    rule: driver_uvlo_margin
+    level: L2
   target_level: L2
-  gap: none
+  gap: a driver whose extraction has no `uvlo` field or maximum rising row, and
+    a floating high-side supply with no known volts, are listed in not_judged,
+    not judged; the 10 percent is a starting figure (T#1629)
   hit_on: []
   sources:
   - '[21]'
@@ -839,12 +844,14 @@ modes:
   shows: no start or ppm error
   catch: CL = C1*C2/(C1+C2)+Cstray; drive; ESR
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: crystal_load_mismatch
+    level: L2
   target_level: L2
-  gap: none
-  hit_on: []
+  gap: a crystal with no CL in parts.json is listed as unknown; drive level and ESR are not checked
+  hit_on:
+  - PCB-0001-A
+  - PCB-0002-A
   sources:
   - '[15]'
 - id: RATE-21
@@ -1055,10 +1062,10 @@ modes:
   catch: IPC-2152 width
   coverage:
     script: check_current
-    rule: undersized_track
+    rule: undersized_track; check_power_path:path_capacity, check_power_path:path_shared, check_power_path:path_open, check_power_path:source_unknown
     level: L2
   target_level: L2
-  gap: noisy on plane-fed rails; per-segment current unattributed
+  gap: the supply side of a series diode or bead is judged only if that net has its own power entry; a connector or module left out of loads is taken as the source even where a diode can feed the rail (a note says so); a neck feeding only some loads is not named when a wider group already fails; a neck right at a pad can read up to about 1.4 times too wide; a part no current is known for whose pad is not joined is left to DRC's unconnected items
   hit_on:
   - PCB-0017-A
   - PCB-0018-A
@@ -1198,10 +1205,11 @@ modes:
   catch: loop L estimate with plane present
   coverage:
     script: check_return_path
-    rule: no_reference_plane (partial)
-    level: L1
+    rule: power_loop_no_plane
+    level: L2
   target_level: L2
-  gap: checked signals, not power loops (T#280)
+  gap: the share of ground copper next to the part, no estimate of the loop's inductance;
+    a warning only on a 2-layer board
   hit_on:
   - rf-de-20m
   sources:
@@ -1212,11 +1220,14 @@ modes:
   shows: 20 mA nets at 1.75 mm; USB-C pads unroutable
   catch: per-net width with pad-limited neck
   coverage:
-    script: rules_gen (generator)
-    rule: '-'
+    script: lib/class_fit.py (dfm family class_fit)
+    rule: dfm_class_unmeetable
     level: L2
   target_level: L3
-  gap: T#224 open
+  gap: a clearance or width no track can meet at a pad's own part is an error
+    after routing (#1637); rules_gen writes the classes and doesn't yet ask
+    before placement, and one class over nets of very different current is
+    named only where a pad can't take it (T#224)
   hit_on:
   - pd-trigger
   sources:
@@ -1228,11 +1239,13 @@ modes:
   shows: bus overvoltage on decel
   catch: bus cap and TVS sized for regen
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_surge
+    rule: regen_bus_overvoltage
+    level: L2
+  target_level: L2
+  gap: judged only when constraints surge.regen declares the motor's energy;
+    nominal capacitance, no ceramic DC bias or tolerance, and FETs only with
+    a listed or declared Vdss (T#1634)
   hit_on:
   - bldc-motor-driver
   sources:
@@ -1518,11 +1531,11 @@ modes:
   shows: edge radiation
   catch: keep >= 20H from plane edge
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_return_path
+    rule: plane_edge_near
+    level: L1
   target_level: L2
-  gap: none
+  gap: warning only; 20H capped at 5 mm
   hit_on: []
   sources:
   - '[19][20]'
@@ -1577,11 +1590,11 @@ modes:
   shows: resonant gaps; vias 0.12 mm from drill
   catch: pitch ~lambda/20; keep clear of drills
   coverage:
-    script: stitch_vias.py (generator)
-    rule: '-'
-    level: L3
+    script: check_return_path
+    rule: stitch_pitch_sparse
+    level: L1
   target_level: L3
-  gap: generator ignores THT drills (T#227)
+  gap: warning only; stitch_vias.py lays them and ignores THT drills (T#227)
   hit_on:
   - rf-term-150w
   - pd-trigger
@@ -1633,7 +1646,7 @@ modes:
   - '[15]'
 - id: EMC-12
   category: EMC
-  mode: 'Routing style: arcs, off-45 segments, needless jogs'
+  mode: 'Routing style: curved runs, off-45 segments, jogs, split pieces, width steps'
   shows: owner preference; stress
   catch: 45-degree grid
   coverage:
@@ -1641,7 +1654,7 @@ modes:
     rule: route_style
     level: L1
   target_level: L1
-  gap: warning only by design
+  gap: judges the shape of single traces, not whether the layout is sensible as a whole
   hit_on:
   - PCB-0018-A
   - rp2040-mini
@@ -1836,10 +1849,10 @@ modes:
   catch: stub length cap
   coverage:
     script: check_si
-    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew
+    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew, si_stub_long
     level: L2
   target_level: L2
-  gap: stub length on multi-drop nets not judged yet; driver impedance assumed 20 ohm
+  gap: driver impedance assumed 20 ohm; a branch's own load capacitance is not added to its delay
   hit_on:
   - core
   sources:
@@ -1892,11 +1905,12 @@ modes:
   shows: hum, whine
   catch: route inputs away, differential
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_si
+    rule: classd_aggressor
+    level: L2
+  target_level: L2
+  gap: same-layer copper only, and the matched-line figure is a floor for an unterminated
+    input; coupling between layers, through the package and off the output inductor is not judged
   hit_on:
   - stereo-class-d-amp
   sources:
@@ -2009,11 +2023,11 @@ modes:
   shows: clipping or distortion near full scale on a single supply
   catch: per stage, signal peak + bias vs the datasheet's VCM range and output swing at the load, on the supply it has
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: opamp_headroom
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges amps with a row in reference/opamp_cm.yaml whose signal level constraints give (line_inputs, input_drive, interface_levels); held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
@@ -2024,11 +2038,11 @@ modes:
   shows: a ground-referenced audio signal through a single-supply switch clips or leaks
   catch: signal min/max (with DC bias) vs the switch's V- .. V+ on each switched net
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: analog_switch_outside_rails
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges switches with a row in reference/analog_switches.yaml whose signal level constraints give; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
@@ -2243,11 +2257,12 @@ modes:
   shows: phantom edge errors; checks no-op
   catch: round-trip against board
   coverage:
-    script: gerblib / dfm_check
-    rule: '-'
-    level: L1
+    script: lib/export_parity.py (dfm family parity)
+    rule: export_parity
+    level: L2
   target_level: L3
-  gap: T#286 open
+  gap: the outline and the unplated holes are held to the board (#1637);
+    copper, mask and paste layers are not compared with it (T#286)
   hit_on:
   - lumina-carrier
   - rf-de-20m
@@ -2275,11 +2290,13 @@ modes:
   shows: etch defects
   catch: angle and spoke checks
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/acid_trap.py (dfm family acid_trap)
+    rule: acid_trap
+    level: L2
   target_level: L2
-  gap: none
+  gap: a wedge under 35 degrees in one net's copper and a spoke under the
+    fab's minimum trace are found, as warnings (#1637); a sliver of copper or
+    of mask standing alone is not looked for
   hit_on: []
   sources:
   - '[2][3]'
@@ -2371,11 +2388,11 @@ modes:
   shows: unconnected and shorting DRC
   catch: net on fp_poly
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_net_tie
+    rule: etched_copper_no_net
+    level: L2
   target_level: L2
-  gap: T#256 open
+  gap: none
   hit_on:
   - rf-de-20m
   sources:
@@ -2681,11 +2698,13 @@ modes:
   shows: breakage
   catch: 5 mm rails, V-score vs tab
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: lib/panel_lint.py (dfm family panel)
+    rule: dfm_panel
+    level: L2
+  target_level: L2
+  gap: rail width, joints, tab width and a V-score along an edge that isn't
+    straight are read from panel.json, as warnings (#1637); tooling holes and
+    fiducials on the rails are not looked at
   hit_on: []
   sources:
   - '[5][7]'
@@ -2721,13 +2740,16 @@ modes:
   category: DFA
   mode: Assembly sides, THT on SMT line, 0201
   shows: assembly refused or low yield
-  catch: 'economic assembly: top SMD only'
+  catch: 'economic assembly: one side only'
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/tht_solder.py (dfm family tht_solder)
+    rule: dfm_tht_unowned, dfm_hand_part_unsourced
+    level: L2
   target_level: L2
-  gap: none
+  gap: only a through-hole part nobody is named to solder and a hand-fitted
+    part with no source are found, as warnings, and the first only where a
+    line calls the assembly SMT-only (#1602); 0201 parts on an economic order
+    are not looked at
   hit_on: []
   sources:
   - '[1]'
@@ -3202,11 +3224,13 @@ modes:
   shows: RTC off
   catch: config vs hardware
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_fw
+    rule: clock_source_absent
+    level: L2
   target_level: L1
-  gap: none
+  gap: a selection made only under a C preprocessor condition, or by a vendor
+    library or a default nobody wrote down, is not read; the crystal's frequency
+    and load are not judged (T#1643)
   hit_on: []
   sources:
   - '[15]'
@@ -3339,11 +3363,11 @@ modes:
   shows: 0.35 mm pitch on 200 V die; 0.014 mm turn gap
   catch: waivable intra-die only
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_net_tie
+    rule: net_tie_gap
+    level: L2
   target_level: L2
-  gap: T#259 open; DRC blind in net-tie
+  gap: measures the slot against the fab clearance, not the voltage across it; the pitch of pads on a die is not checked
   hit_on:
   - rf-de-20m
   sources:
@@ -3439,11 +3463,11 @@ modes:
   shows: board powers but misses spec
   catch: requirement-to-design trace table
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_requirements
+    rule: req_untraced
+    level: L2
   target_level: L2
-  gap: no brief trace check
+  gap: matches the number and its unit, not what it is a number of
   hit_on:
   - PCB-0022-A
   sources:
@@ -3454,11 +3478,11 @@ modes:
   shows: castellated; ICD table authoritative but wrong
   catch: requirements.md is the one source
   coverage:
-    script: check_requirements.py (schema only)
-    rule: '-'
-    level: L1
+    script: check_requirements
+    rule: req_fact_drift
+    level: L2
   target_level: L2
-  gap: checks structure, not content
+  gap: outline, holes, layers, thickness and castellation pitch only
   hit_on:
   - PCB-0019-A
   - lumina-par
@@ -3485,11 +3509,11 @@ modes:
   shows: 48x30 over ceiling; holes 13.05 vs 11.4 mm; owner CLI size lost
   catch: brief facts vs board facts
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: outline_over_cap, mounting_pattern_mismatch (declared only)
+    level: L2
   target_level: L2
-  gap: T#312 open
+  gap: connector positions are not compared (T#312 open)
   hit_on:
   - bb-buck
   - rp2040-mini
@@ -3564,11 +3588,11 @@ modes:
   shows: no charge path, debug or connector
   catch: block checklist vs brief
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_requirements
+    rule: req_block_missing
+    level: L2
+  target_level: L2
+  gap: only the functions in reference/requirement_functions.yaml
   hit_on: []
   sources:
   - '[10][26]'
@@ -3579,10 +3603,10 @@ modes:
   catch: pinout vs mating device
   coverage:
     script: check_pinouts
-    rule: pinout_mismatch, pinout_supply_volts; check_mate_pins:mate_pin_mismatch
+    rule: pinout_mismatch, pinout_supply_volts, jack_contact_open, jack_contacts_joined, connector_over_current, connector_unrated, pinout_unknown; check_mate_pins:mate_pin_mismatch
     level: L1
   target_level: L1
-  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
+  gap: a connector with no row in connector_pinouts.yaml only warns; ground return is an error only for supplies known to enter there; when every supply there is undeclared and comes in, it warns, and an undeclared supply going out, or a mix of the two, is not judged; a signal pin on an unrated connector silences the request for its rating; an unrated connector carrying two supplies is asked for its rating only when every supply has a stated current; an unrated entry on a relay or a hole (K, H) is not asked for its rating
   hit_on: []
   sources:
   - '[17]'
@@ -3650,11 +3674,11 @@ modes:
   shows: field failure
   catch: temp grade, coating, CAF spacing
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L0
-  gap: rare
+    script: check_requirements
+    rule: req_environment_unstated
+    level: L2
+  target_level: L2
+  gap: temperature only; humidity and vibration are not read
   hit_on: []
   sources:
   - '[9]'
@@ -4134,9 +4158,8 @@ backlog:
   group: B. new checks and fixes to checks
 - rank: 20
   id: emc-layout
-  title: Check hot-loop area, fast nets at plane edges, entry filters
+  title: Check hot-loop area, entry filters
   modes:
-  - EMC-04
   - EMC-05
   - EMC-07
   - EMC-09

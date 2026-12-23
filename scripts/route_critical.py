@@ -636,7 +636,8 @@ def parse_dru_rules(text: str) -> list[dict]:
     and comment lines are skipped (#1163). A barrier rule (aiee_iso_*)
     yields none on purpose: it holds between two domains, and every reader
     here takes a NetName as net-wide, which would hold a net 8 mm from its
-    own domain. routelib.dru_barriers reads those.
+    own domain. routelib.dru_barriers reads those. Nor does a pair's own
+    gap (aiee_diff_clr_*, #2047), which holds between its two nets only.
 
     One value KiCad rejects (0.5MM, 20mils, a bare 0.2 on a length) drops
     the whole file in KiCad, and DRC then holds none of its rules: this
@@ -659,7 +660,7 @@ def parse_dru_rules(text: str) -> list[dict]:
         name = re.sub(r"\\(.)", r"\1", m.group(1)) \
             if m.group(1) is not None else m.group(2) or ""
         body = form[m.end():]
-        if name.startswith("aiee_iso_"):
+        if name.startswith(("aiee_iso_", "aiee_diff_clr_")):
             continue
         cond = _DRU_CONDITION_RE.search(body)
         lay = _DRU_LAYER_RE.search(body)

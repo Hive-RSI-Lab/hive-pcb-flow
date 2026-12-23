@@ -97,7 +97,10 @@ def test_gate_records_itself_with_input_hashes(tmp_path):
     g = load(ws)["gates"]["verify"]
     assert g["status"] == "pass" and g["attempts"] == 1 and g["phase"] == "P8"
     inputs = g["last"]["inputs"]
-    assert set(inputs) == {"pcb", "constraints", "decoupling", "waivers"}
+    assert set(inputs) == {"pcb", "sch", "pro", "dru", "netlist",
+                           "constraints", "decoupling", "parts_dir",
+                           "power_tree", "waivers", "parts", "bom",
+                           "bom_full", "cpl"}
     assert inputs["pcb"] == statelib.hash_artifact(board, "sexpr_no_uuid")
     # the gate result is now hash-fresh evidence, not just a status
     assert state_mod.State.load(ws / "state.json") \
@@ -445,3 +448,77 @@ def test_bb_buck_gerbers_artifact_is_hashed_and_unmarked():
     assert entry["sha256"] and entry["sha256"].startswith("gerber_design:")
     assert not entry.get("stale")
     assert st.freshness()["summary"]["human_hold_pending"] == 0
+
+
+# ---- #1605: the workspace around a verify gate
+
+def _plan(ws: Path, text: str = "3V3 at TP1: 3.2 to 3.4 V\n") -> None:
+    (ws / "bringup").mkdir(exist_ok=True)
+    (ws / "bringup" / "plan.md").write_text(text, encoding="utf-8")
+
+
+def _release(ws: Path, capsys) -> tuple[int, dict]:
+    board = ws / "kicad" / f"{BOARD}.kicad_pcb"
+    rc = run_gate(ws, verify_report(board), gate_name="verify_release",
+                  extra=["--workspace", str(ws), str(board)])
+    return rc, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("text", [None, " \n"])
+def test_release_fails_without_a_bringup_plan(tmp_path, capsys, text):
+    ws = make_ws(tmp_path)
+    if text is not None:
+        _plan(ws, text)
+    rc, out = _release(ws, capsys)
+    assert rc == 1 and out["status"] == "fail" and out["failing_count"] == 1
+    assert out["failing"][0]["kind"] == "bringup_plan_missing"
+    assert load(ws)["gates"]["verify_release"]["status"] == "fail"
+
+
+def test_release_passes_with_a_bringup_plan(tmp_path, capsys):
+    ws = make_ws(tmp_path)
+    _plan(ws)
+    rc, out = _release(ws, capsys)
+    assert rc == 0 and out["failing"] == []
+
+
+def test_the_plain_verify_gate_does_not_ask_for_a_plan(tmp_path):
+    ws = make_ws(tmp_path)
+    board = ws / "kicad" / f"{BOARD}.kicad_pcb"
+    assert run_gate(ws, verify_report(board),
+                    extra=["--workspace", str(ws), str(board)]) == 0
+
+
+def _with_checks(board: Path, **status) -> dict:
+    rep = verify_report(board)
+    rep["checks"] = {n: {"status": s} for n, s in status.items()}
+    return rep
+
+
+def test_a_stored_report_with_checks_that_did_not_run_warns(tmp_path, capsys):
+    """The gate judged creepage and esd; the file people read says neither ran."""
+    ws = make_ws(tmp_path)
+    board = ws / "kicad" / f"{BOARD}.kicad_pcb"
+    (ws / "reports").mkdir(exist_ok=True)
+    (ws / "reports" / "verify_all.json").write_text(json.dumps(
+        _with_checks(board, check_creepage="skipped", check_silk="pass")),
+        encoding="utf-8")
+    now = _with_checks(board, check_creepage="pass", check_esd="violations",
+                       check_silk="pass", check_thermal="skipped")
+    assert run_gate(ws, now, extra=["--workspace", str(ws), str(board)]) == 0
+    warned = [w for w in json.loads(capsys.readouterr().out)["warnings"]
+              if w.startswith("verify_report_disagrees")]
+    assert len(warned) == 1
+    assert "check_creepage (skipped), check_esd (not in it)" in warned[0]
+    assert "check_silk" not in warned[0] and "check_thermal" not in warned[0]
+
+
+def test_agreeing_or_foreign_stored_reports_are_quiet(tmp_path):
+    board = tmp_path / f"{BOARD}.kicad_pcb"
+    board.write_text("(kicad_pcb)", encoding="utf-8")
+    now = _with_checks(board, check_creepage="violations")
+    assert gate.verify_report_gap(now, now) is None
+    other = _with_checks(board, check_creepage="skipped")
+    assert gate.verify_report_gap(now, other)
+    assert gate.verify_report_gap(now, {**other, "board": "x.kicad_pcb"}) is None
+    assert gate.verify_report_gap(now, {**other, "checks": None}) is None
