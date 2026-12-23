@@ -5,6 +5,11 @@
 # board, derived: warning). Power lines nobody declared are found from the
 # circuit too (a budgeted rail behind an eFuse, a fuse, a sense resistor). check_current judges each piece against the
 # budget; this judges the chain (hifi-receiver-2 review-2 POWER-1).
+# From the netlist (the board's own .net, or the one verify_all exports) it
+# also names a power input or battery that reaches a load with no fuse, PTC,
+# eFuse or current-limited switch on the way (#1627).
 name: check_power_path
 needs: [constraints]
 args: [--constraints, "{constraints}"]
+optional:
+  netlist: [--netlist, "{netlist}"]

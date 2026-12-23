@@ -874,13 +874,14 @@ def test_golden_clean_pdn(board):
 GOLDEN_KNOWN_WARNINGS = {
     "blinky2": {"check_connector_fit": 2, "check_ldo_esr": 1,
                 "check_mate_pins": 4, "check_mounting": 2,
-                "check_straps": 1, "netlist_audit": 1},
+                "check_power_path": 1, "check_straps": 1,
+                "netlist_audit": 1},
     "rf4": {"check_silk": 1, "check_wicking": 3, "check_connector_fit": 1,
             "check_mate_pins": 1},
     "usbbuck4": {"check_wicking": 1, "check_connector_fit": 2,
                  "check_body_clash": 1, "check_mate_pins": 2,
-                 "check_mounting": 3, "check_return_path": 1,
-                 "check_straps": 1},
+                 "check_mounting": 3, "check_power_path": 1,
+                 "check_return_path": 1, "check_straps": 1},
 }
 
 
@@ -908,6 +909,8 @@ def test_verify_all_goldens_clean(tmp_path):
         # from the edge, blinky2 C5 C6 and usbbuck4 C10 C11 C13;
         # check_return_path (#1631): usbbuck4's /MCO on B.Cu runs 16.9 mm
         # beside the edge of the In2 ground patch, 1.9 mm at the nearest;
+        # check_power_path (#1627): no fuse or limit between blinky2's +5V
+        # header J1 and its AMS1117, or usbbuck4's VBUS port J1 and its buck;
         # check_straps (#1633): both boards' NRST reaches only its 100 nF
         known = GOLDEN_KNOWN_WARNINGS.get(board, {})
         by_check = {k: v for k, v in summary["counts"]["by_check"].items()

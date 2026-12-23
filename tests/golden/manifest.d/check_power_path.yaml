@@ -39,3 +39,15 @@ mutants:
       severity: error
       net: VBUS
       ref: U2
+  input-unfused:
+    board: usbbuck4
+    script: mutations/input_unfused.py
+    check: check_power_path
+    defect: >-
+      NETLIST fault: a bare lithium cell BT1 feeds a boost converter's supply
+      pin with no fuse, PTC, eFuse or cell protection IC in series
+    expect:
+      kind: input_unfused
+      severity: warning
+      net: /VCELL
+      ref: BT1
