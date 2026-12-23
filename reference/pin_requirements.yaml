@@ -28,12 +28,31 @@
 #           cited quote says so). mlcc_dcbias.py then holds the net `pin` is
 #           on to it, derated; pin_part_missing still checks the nominal
 #           (#1067). A min the datasheet gives as a nominal part stays
-#           without it.
+#           without it. A `max` on such a row is the rail's ceiling:
+#           mlcc_dcbias.py adds the capacitors on that net and those
+#           across a ferrite or <= 1 ohm resistor, derated, and errors
+#           when they pass it (gap 10). A max on a row without `effective`
+#           may be one part's range and is not judged there.
+#           A capacitor row with neither (a plain `value`, or a `min`) to a
+#           pin on a ground net: mlcc_dcbias.py warns when the parts
+#           there keep, summed on the low curve at their DC, under 70 %
+#           of it (pin_cap_dc_bias_low, #1610).
 #   bulk    true: min is the reservoir capacitance a supply pin's net needs
 #           (a class-D amp's PVCC bulk). The datasheet means it as charge
 #           to ride out load peaks, so mlcc_dcbias.py holds the net to it
 #           derated, as for `effective`: a ceramic stores only its derated
 #           value's worth, an electrolytic its nominal (#1567).
+#   parts   N: at least N separate parts, each inside the window by itself;
+#           parallel parts are not added up (#1616: "10 nF + 1 uF" is one
+#           part of min 1u and two of min 10n, whatever the bigger one is)
+#   own     true: the part belongs to this pin, not to its rail. Each part
+#           is judged by itself, and where a regulator's output makes the
+#           pin's net, one of them is the regulator's, so it takes two. A
+#           regulator on another sheet than the IC is told apart by the
+#           sheet: a part on the IC's own sheet does. The netlist can't say
+#           which part sits at the pin (check_decoupling measures that), and
+#           a regulator content with less than `min` still counts as taking
+#           one, so give such a row severity: warning (#1616).
 #   source  where the datasheet says it (document, revision, table/section)
 #   cite    [{doc, sha256, page, table, quote, fields}]: the quote is text
 #           on that page; fields the row's numbers it gives (value, min,
@@ -178,6 +197,19 @@ parts:
          cite: [{doc: tps7a20.pdf, sha256: 3b7c1495906b88f48223f21a9bba1aad2f1d90a673fc3394aa6b5b5ece52ff53, page: 3, table: '', quote: 'A low equivalent series resistance (ESR) capacitor is required from OUT to ground for stability.', fields: []},
                 {doc: tps7a20.pdf, sha256: 3b7c1495906b88f48223f21a9bba1aad2f1d90a673fc3394aa6b5b5ece52ff53, page: 5, table: 'Recommended Operating Conditions', quote: 'Effective output capacitance of 0.47 μF minimum and 200 μF maximum is required for stability.', fields: [min, max]}]}
 
+  - mpn: LP5907
+    match: '^LP5907'
+    verified: true   # TI SNVS798Q (Jul 2025) read 2026-12-14
+    aliases: {VIN: IN, VOUT: OUT}
+    requires:
+      # the 10 uF max has no "effective" note in the datasheet: reading it as
+      # effective is our lenient interpretation; a nominal over 10 uF warns.
+      - {id: COUT, pin: OUT, to: GND, kinds: [C], min: 0.7e-6, max: 10.0e-6,
+         effective: true,
+         source: "LP5907 SNVS798Q 5.6 note 1 and Table 7-1: output capacitor range 0.7 uF to 10 uF, 0.7 uF minimum effective by note 1",
+         cite: [{doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 6, table: '', quote: 'The minimum capacitance must be greater than 0.7µF over the full range of operating conditions.', fields: [min]},
+                {doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 13, table: 'Design Parameters', quote: 'Output capacitor range 0.7µF to 10µF', fields: [min, max]}]}
+
   # PCB-0021 lipo-boost (#1226). XC61C (U3, voltage detector) has no row:
   # the Torex datasheet could not be fetched from the tower and no LCSC copy
   # exists; its open-drain output is held by the LED and connector on 0021.
@@ -283,3 +315,35 @@ parts:
          source: "TPA3116D2 SLOS708G 10.1 Layout Guidelines: large (100 uF or greater) bulk capacitors on the PVCC supplies; 8.2.2.3: two 100 uF, 50 V low-ESR capacitors, one near the PVCC inputs at each side",
          cite: [{doc: tpa3116d2.pdf, sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0, page: 28, table: '', quote: 'Large (100 μF or greater) bulk power supply decoupling capacitors should be placed near the TPA3116D2 on the PVCC supplies.', fields: [min]},
                 {doc: tpa3116d2.pdf, sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0, page: 27, table: '', quote: 'In practice, with a well-designed power supply, two 100-μF, 50-V capacitors should be sufficient.', fields: []}]}
+
+  # #1616: a board fitted one 10 uF for the regulator and only 100 nF at
+  # VDD_3. The power supply scheme figure and its caution are the same in
+  # the datasheets of all the F100, F101, F102, F103 and F105/F107 lines
+  # (DS5319, DS5792, DS5933, DS5934, DS5944, DocID13586, 14610, 15058,
+  # 15060, 15274, 16455, 16553, 16554). The new KiCad symbols name every
+  # supply pin VDD, the older ones VDD_1 to VDD_3: one row for each.
+  - mpn: STM32F10x
+    match: '^STM32F10[0-7]'
+    verified: true   # ST DS5319 Rev 20 and the 12 others above read 2026-12-21
+    aliases: {VSS_3: VSS}
+    requires:
+      - {id: CVDDA, pin: VDDA, to: VSSA, kinds: [C], min: 1.0e-6, parts: 1,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14, Power supply scheme: 10 nF + 1 uF from VDDA to VSSA",
+         cite: [{doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: '10 nF + 1 µF', fields: [min]},
+                {doc: stm32f102c8.pdf, sha256: 276652841a00ce34151f1898fcca4637cd5431b3a13af5c215555c6b3fa9c96a, page: 26, table: '', quote: '10 nF + 1 µF', fields: [min]}]}
+      - {id: CVDDA-HF, pin: VDDA, to: VSSA, kinds: [C], min: 10.0e-9, parts: 2,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14, Power supply scheme: 10 nF + 1 uF from VDDA to VSSA, so a second part beside the 1 uF",
+         cite: [{doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: '10 nF + 1 µF', fields: [min]},
+                {doc: stm32f102c8.pdf, sha256: 276652841a00ce34151f1898fcca4637cd5431b3a13af5c215555c6b3fa9c96a, page: 26, table: '', quote: '10 nF + 1 µF', fields: [min]}]}
+      - {id: CVDD3, pin: VDD_3, to: VSS, kinds: [C], min: 4.7e-6, own: true,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14 caution: the 4.7 uF capacitor must be connected to VDD3",
+         cite: [{doc: stm32f103c8.pdf, sha256: 1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc, page: 36, table: '', quote: 'In Figure 14, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]},
+                {doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: 'In Figure 11, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]}]}
+      - {id: CVDD3, pin: VDD, to: VSS, kinds: [C], min: 4.7e-6, own: true,
+         severity: warning,
+         source: "DS5319 Rev 20 Figure 14 caution: the 4.7 uF capacitor must be connected to VDD3",
+         cite: [{doc: stm32f103c8.pdf, sha256: 1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc, page: 36, table: '', quote: 'In Figure 14, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]},
+                {doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: 'In Figure 11, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]}]}

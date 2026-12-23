@@ -87,12 +87,15 @@ _NET = "a map keyed by net name"
 _INDEX = "a list taken by index"
 # sites that read a key the scan cannot name ((file, path) -> why)
 DYNAMIC = {
+    ("scripts/lib/simparams.py", "stackup"): "outer copper layer name (F.Cu or B.Cu)",
     ("scripts/check_antenna.py", "antennas"): _REF,
     ("scripts/check_cap_load.py", "cable_pf"): _REF,
     ("scripts/check_ldo_esr.py", "ldo_caps"): _REF,
+    ("scripts/check_pinouts.py", "power[].loads"): _REF,
     ("scripts/check_rail_budget.py", "rail_budget.sources"): _REF,
     ("scripts/check_rail_budget.py", "rail_budget.series"): _REF,
     ("scripts/check_rail_budget.py", "rail_budget.loads"): _REF,
+    ("scripts/check_ratings.py", "rail_budget.sources"): _REF,
     ("scripts/check_isolation.py", "isolation.parts"): _REF,
     ("scripts/check_isolation.py", "isolation.parts.*"):
         "over(key, ...) with each rating key; check_isolation checks the "
@@ -101,8 +104,11 @@ DYNAMIC = {
         "a reference map keyed by copper layer",
     ("scripts/check_return_path.py", "si.nets.*.reference"):
         "a reference map keyed by copper layer",
+    ("scripts/check_rf_match.py", "rf_match.*.c_shunt.coss_pf"): _REF,
+    ("scripts/check_rf_match.py", "rf_match[].c_shunt.coss_pf"): _REF,
     ("scripts/check_si.py", "si.nets"): _NET,
     ("scripts/check_si.py", "si.victims"): _NET,
+    ("scripts/lib/thermal_load.py", "thermal[].near_ok"): _REF,
     ("scripts/check_surge.py", "surge.abs_max"): "keyed by REF.PAD or REF",
     ("scripts/check_surge.py", "surge.abs_min"): "keyed by REF.PAD or REF",
     ("scripts/check_surge.py", "surge.series"): _REF,

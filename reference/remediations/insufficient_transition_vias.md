@@ -1,6 +1,8 @@
 # insufficient_transition_vias
 
-A via cluster on a budgeted power net holds fewer vias than `ceil(current_a / via_amps)`. check_current unions
+A via cluster on a budgeted power net holds fewer vias than `ceil(current_a / via_amps)`. A `via_amps`
+above the 0.5 A default counts for each via only up to what its plated barrel carries at `dt_c`; the message says so
+when that ceiling set the number. check_current unions
 every via of the net within 2.0 mm into one cluster and charges each cluster the FULL rail budget - net-wide,
 never per-branch.
 
@@ -38,7 +40,8 @@ never per-branch.
    the re-route stays inside your cluster's scope.
 5. Escalate: name the geometrically infeasible clusters with their measured candidate counts, state that the
    durable fix is fanning the rail out with 2-via taps at P5/P7 and cannot be retrofitted at P8 (LEARNINGS 1588),
-   and hand back the levers the orchestrator owns: correct `current_a`, or justify a higher `via_amps`.
+   and hand back the levers the orchestrator owns: correct `current_a`, or justify a higher `via_amps`
+   (a bigger drill first: past what the barrels carry, a higher figure changes nothing).
 
 ## Do not
 - Delete a via to tidy a cluster: removing the wrong member of a 3-via cluster splits it into two 1-via clusters

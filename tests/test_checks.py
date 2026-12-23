@@ -739,14 +739,27 @@ def test_unfilled_zone_refused(tmp_path_factory):
 
 # ============================================================ corpus: goldens
 
+# (script, board) -> the (severity, kind, net) it finds on the clean board.
+# usbbuck4's /MCO runs beside the edge of its ground patch (#1631, recorded
+# real in golden/scorecard/triage.yaml)
+KNOWN_S4 = {("check_return_path", "usbbuck4"):
+            [("warning", "plane_edge_near", "/MCO")]}
+
+
+def assert_only_known(payload, script, board):
+    known = KNOWN_S4.get((script, board), [])
+    found = [(v["severity"], v["kind"], v["net"])
+             for v in payload["violations"]]
+    assert found == known, json.dumps(payload["violations"], indent=1)
+    assert payload["counts"]["total"] == len(known)
+    assert payload["status"] == ("violations" if known else "pass")
+
+
 @pytest.mark.parametrize("board", BOARDS)
 @pytest.mark.parametrize("script", sorted(S4_CHECKS))
 def test_golden_clean(script, board):
     payload = run_check(script, board_path(board), board)
-    assert payload["status"] == "pass", json.dumps(payload["violations"],
-                                                   indent=1)
-    assert payload["violations"] == []
-    assert payload["counts"]["total"] == 0
+    assert_only_known(payload, script, board)
     assert payload["checked"]           # it actually checked something
 
 
@@ -756,8 +769,7 @@ def test_non_s4_mutants_stay_clean(script, mutant):
     """Negative controls: S5/S12-designated mutants must not trip S4 checks."""
     board = MANIFEST["mutants"][mutant]["board"]
     payload = run_check(script, mutant_path(mutant), board)
-    assert payload["status"] == "pass", json.dumps(payload["violations"],
-                                                   indent=1)
+    assert_only_known(payload, script, board)
 
 
 # ============================================================ corpus: mutants
@@ -892,3 +904,51 @@ def test_emit_creates_a_missing_report_dir(tmp_path):
     rc = checklib.emit({"script": "t", "status": "pass"}, str(out))
     assert rc == 0
     assert json.loads(out.read_text("utf-8"))["status"] == "pass"
+
+
+# ---- #1581 item 3: the input hot loop and switch-node size -----------------
+
+def _hot_board(tmp_path_factory, cap_x, u_gnd_y):
+    body = f"""  (footprint "t:U" (at 5 5)
+    (layer "F.Cu")
+    (property "Reference" "U9" (at 0 0 0))
+    (pad "7" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu") (net "VDD"))
+    (pad "8" smd rect (at 0 {u_gnd_y}) (size 0.5 0.5) (layers "F.Cu") (net "GND")))
+  (footprint "t:C" (at {cap_x} 5)
+    (layer "F.Cu")
+    (property "Reference" "C9" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu") (net "VDD"))
+    (pad "2" smd rect (at 0 1) (size 0.5 0.5) (layers "F.Cu") (net "GND")))
+"""
+    return _board(tmp_path_factory, "hot", body)
+
+
+@pytest.mark.parametrize("cap_x, u_gnd_y, loop_nh", [
+    (6.5, 1, None),      # 1.5 mm each way: 2.1 nH
+    (6.5, 4, 4.2),       # the regulator's GND pad far from the cap's
+    (9.0, 1, 5.6),       # 4 mm each way, the rail distance still legal
+])
+def test_reg_input_hot_loop(tmp_path_factory, cap_x, u_gnd_y, loop_nh):
+    bg = _hot_board(tmp_path_factory, cap_x, u_gnd_y)
+    _, _, gvs = _reg_group(bg, {**META, "role": "reg_input"})
+    if loop_nh is None:
+        assert gvs == []
+        return
+    assert [(v["kind"], v["severity"]) for v in gvs] == [
+        ("reg_input_hot_loop", "warning")]
+    assert gvs[0]["loop_nh"] == pytest.approx(loop_nh)
+
+
+@pytest.mark.parametrize("limits, fires", [
+    ({}, False),
+    ({"max_length_mm": 20, "max_area_mm2": 20}, False),
+    ({"max_length_mm": 3}, True),
+    ({"max_area_mm2": 0.5}, True),
+])
+def test_switch_node_size(tmp_path_factory, limits, fires):
+    bg = _decap_board(tmp_path_factory, "swsize", 8.0)   # VDD spans ~3 mm+
+    vs, facts = check_current.check_net(
+        bg, {"net": "VDD", "current_a": 0.1, **limits})
+    got = [v for v in vs if v["kind"] == "switch_node_size"]
+    assert len(got) == (1 if fires else 0)
+    assert ("node_copper" in facts) == bool(limits)

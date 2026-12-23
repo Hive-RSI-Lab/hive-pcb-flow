@@ -561,3 +561,128 @@ def test_planted_two_ref_star_star_bodies_overlapping_still_clash(tmp_path):
     kinds, viols, _ = _kinds(pcb)
     v = next(x for x in viols if x["kind"] == "body_clash")
     assert v["refs"] == ["REF**#1", "REF**#2"]
+
+
+# --- height limits (#1622) -------------------------------------------------
+
+def _limit(side="top", max_mm=10.0, rect=None, why="lid inside face"):
+    e = {"side": side, "max_mm": max_mm, "why": why}
+    return {**e, "rect": rect} if rect else e
+
+
+def _over(pcb, *limits):
+    viols, facts = cbc.check(pcb, {"mechanical": {"height_limits": list(limits)}})
+    return [v for v in viols if v["kind"] == "body_over_height"], facts
+
+
+def test_planted_a_part_taller_than_the_lid_fails(tmp_path):
+    can = _wrl(tmp_path / "can.wrl", [(-4, -4, 0, 4, 4, 20)])
+    low = _wrl(tmp_path / "low.wrl", [(-2, -2, 0, 2, 2, 5)])
+    pcb = _board(tmp_path, _fp("C1", 30, 30, can), _fp("U1", 60, 60, low))
+    over, facts = _over(pcb, _limit(max_mm=15.0))
+    assert [v["refs"] for v in over] == [["C1"]]
+    v = over[0]
+    assert v["severity"] == "error" and v["side"] == "top"
+    assert v["height_mm"] == pytest.approx(20.0, abs=0.01)
+    assert v["over_mm"] == pytest.approx(5.0, abs=0.01)
+    assert "lid inside face" in v["msg"]
+    row = facts["height_limits"][0]
+    assert row["tallest"] == "C1"
+    assert row["margin_mm"] == pytest.approx(-5.0, abs=0.01)
+
+
+def test_a_part_at_the_limit_passes_and_its_margin_is_reported(tmp_path):
+    can = _wrl(tmp_path / "can.wrl", [(-4, -4, 0, 4, 4, 20)])
+    pcb = _board(tmp_path, _fp("C1", 30, 30, can))
+    over, facts = _over(pcb, _limit(max_mm=20.0))
+    assert over == []
+    assert facts["height_limits"][0]["margin_mm"] == pytest.approx(0, abs=0.01)
+
+
+def test_no_limit_declared_judges_no_height(tmp_path):
+    can = _wrl(tmp_path / "can.wrl", [(-4, -4, 0, 4, 4, 60)])
+    kinds, _, facts = _kinds(_board(tmp_path, _fp("C1", 30, 30, can)))
+    assert "body_over_height" not in kinds and "height_limits" not in facts
+
+
+def test_planted_a_top_parts_pin_tail_past_the_shim_fails(tmp_path):
+    # tail to z -5 on a 1.6 mm board: 3.4 mm out from the bottom face
+    hdr = _wrl(tmp_path / "hdr.wrl", [(-0.4, -0.4, -5, 0.4, 0.4, 8)])
+    pcb = _board(tmp_path, _fp("J1", 50, 50, hdr))
+    over, _ = _over(pcb, _limit("bottom", 2.5, why="2.5 mm shim"))
+    assert [v["refs"] for v in over] == [["J1"]]
+    assert over[0]["height_mm"] == pytest.approx(3.4, abs=0.01)
+    assert "trim" in over[0]["msg"]
+    assert _over(pcb, _limit("bottom", 3.5))[0] == []
+
+
+def test_a_back_side_part_counts_against_the_bottom_limit_only(tmp_path):
+    chip = _wrl(tmp_path / "chip.wrl", [(-2, -2, 0, 2, 2, 4)])
+    pcb = _board(tmp_path, _fp("U1", 50, 50, chip, back=True))
+    over, _ = _over(pcb, _limit("bottom", 3.0), _limit("top", 0.0))
+    assert [(v["refs"], v["side"]) for v in over] == [(["U1"], "bottom")]
+    assert over[0]["height_mm"] == pytest.approx(4.0, abs=0.01)
+    assert "lower part" in over[0]["msg"]
+
+
+def test_a_zone_judges_only_the_body_over_it(tmp_path):
+    # tall half at x 50-54 up to 12, low half at x 46-50 up to 3
+    step = _wrl(tmp_path / "s.wrl", [(-4, -2, 0, 0, 2, 3), (0, -2, 0, 4, 2, 12)])
+    pcb = _board(tmp_path, _fp("U1", 50, 50, step))
+    # the rect ends flush with the tall half's wall: it holds the low half
+    assert _over(pcb, _limit(max_mm=5.0, rect=[40, 40, 50, 60]))[0] == []
+    over, _ = _over(pcb, _limit(max_mm=5.0, rect=[40, 40, 51, 60]))
+    assert over[0]["height_mm"] == pytest.approx(12.0, abs=0.01)
+    assert over[0]["rect"] == [40, 40, 51, 60]
+    # a rect well inside one big face, no vertex of it over the rect
+    over, _ = _over(pcb, _limit(max_mm=5.0, rect=[51.5, 49.5, 52.5, 50.5]))
+    assert over[0]["height_mm"] == pytest.approx(12.0, abs=0.01)
+
+
+def test_a_zones_limit_replaces_the_whole_sides_inside_it(tmp_path):
+    can = _wrl(tmp_path / "can.wrl", [(-4, -4, 0, 4, 4, 20)])
+    pcb = _board(tmp_path, _fp("C1", 30, 30, can))
+    side = _limit(max_mm=10.0)
+    # a pocket in the lid over the whole can: fine
+    assert _over(pcb, side, _limit(max_mm=22.0, rect=[25, 25, 35, 35]))[0] == []
+    # a pocket over half of it: the other half meets the lid
+    over, _ = _over(pcb, side, _limit(max_mm=22.0, rect=[30, 20, 40, 40]))
+    assert len(over) == 1 and over[0]["limit_mm"] == 10.0
+    assert "rect" not in over[0]
+    # overlapping rects: the lowest holds, and one part is one finding
+    over, _ = _over(pcb, side, _limit(max_mm=22.0, rect=[20, 20, 40, 40]),
+                    _limit(max_mm=6.0, rect=[28, 28, 32, 32]))
+    assert [v["limit_mm"] for v in over] == [6.0]
+
+
+def test_a_part_with_no_model_is_listed_not_judged_for_height(tmp_path):
+    pcb = _board(tmp_path, _fp("U1", 30, 30, None))
+    over, facts = _over(pcb, _limit())
+    assert over == [] and facts["height_not_judged"] == ["U1"]
+
+
+@pytest.mark.parametrize("bad", [
+    {"side": "front", "max_mm": 5, "why": "lid"},
+    {"side": "top", "max_mm": -1, "why": "lid"},
+    {"side": "top", "max_mm": True, "why": "lid"},
+    {"side": "top", "max_mm": float("nan"), "why": "lid"},
+    {"side": "top", "why": "lid"},
+    {"side": "top", "max_mm": 5, "why": " "},
+    {"side": "top", "max_mm": 5, "why": "lid", "rect": [0, 0, 5]},
+    {"side": "top", "max_mm": 5, "why": "lid", "rect": [5, 0, 5, 9]},
+    {"side": "top", "max_mm": 5, "why": "lid", "zone": [0, 0, 5, 5]},
+    "top 5 mm",
+])
+def test_a_height_limit_it_cant_read_is_an_error(tmp_path, bad):
+    import checklib
+    import constraints_lint
+    pcb = _board(tmp_path, _fp("U1", 30, 30, None))
+    with pytest.raises(checklib.CheckError, match="height_limits"):
+        _over(pcb, bad)
+    with pytest.raises(checklib.CheckError, match="height_limits"):
+        cbc.height_limits({"mechanical": {"height_limits": bad}})
+    f = tmp_path / "constraints.json"
+    f.write_text(json.dumps({"mechanical": {"height_limits": [bad]}}))
+    rep = tmp_path / "lint.json"
+    constraints_lint.main(["--file", str(f), "--out", str(rep)])
+    assert "mechanical.height_limits" in rep.read_text()

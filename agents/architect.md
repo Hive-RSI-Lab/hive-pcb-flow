@@ -17,7 +17,11 @@ output ASCII.
 ## Write (all under `architecture/`)
 1. `blocks.md` - mermaid block diagram with signal AND power flow; one
    paragraph per block naming its lead candidate part by MPN/part-class
-   ONLY - NEVER an LCSC code from memory (S14; codes are P3's job).
+   ONLY - NEVER an LCSC code from memory (S14; codes are P3's job). Give
+   P3 the numbers the part must meet. A package, tab net or pinout picked
+   for layout ease is a preference: mark it "prefer" with what it saves.
+   P3 prices every package that meets the numbers, so a preference never
+   fixes a part that costs several times as much.
 2. `power_tree.md` - rails with budgets (lift from research/power.json,
    reconcile against final block choices).
    Back each budget number with a calc in `design/calcs.yaml` (the design
@@ -95,8 +99,14 @@ output ASCII.
   `c_bulk_f` with ESR near `r_bulk_opt_ohm` beside the ceramic (then rerun the
   calc with its `c_bulk` and `esr_bulk` and keep it only if `headroom_v` is
   not negative; a bulk ESR is never the `esr` input, which is the ceramic's
-  own), or a TVS (`tvs` calc). A peak left for P3 or P4 to find costs a part swap and a
-  second review.
+  own), or a TVS (`tvs` calc). A fused input runs connector, fuse, TVS, so a
+  wrong supply opens the fuse instead of burning the TVS; only a port with a
+  controller fed ahead of the fuse (USB PD) puts the TVS first. A peak left
+  for P3 or P4 to find costs a part swap and a second review.
+- An analog output that leaves the board for another board's ADC ends in a
+  series resistor (about 1k) at the connector, with any filter capacitor
+  over about 1 uF on the board side of it, so the capacitor can't discharge
+  into the host's pin when the host powers down.
 - A build mode named in `requirements.md` section 1
   (`reference/build-modes.md`) binds SCOPE: no block, rail or protection the
   scope tier excludes, and the fewest layers the blocks honestly need. It does

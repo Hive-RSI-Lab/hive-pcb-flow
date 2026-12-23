@@ -626,7 +626,8 @@ def test_route_probe_out_of_heap_is_a_clean_error(tmp_path, monkeypatch):
                         classmethod(lambda cls, f: type(
                             "BG", (), {"zones_of": lambda self: []})()))
     for name in ("_auto_power_layers", "_dsn_net_rules", "_dsn_layer_widths",
-                 "_dsn_hole_rules", "_dsn_hdi_sites", "_dsn_merge_wires",
+                 "_dsn_hole_rules", "_dsn_hdi_sites", "_dsn_fp_copper",
+                 "_dsn_merge_wires",
                  "_dsn_barriers", "_export_dsn"):
         monkeypatch.setattr(route_auto, name, lambda *a, **k: [])
     monkeypatch.setattr(route_auto, "_closed_layers",
@@ -1362,3 +1363,93 @@ def test_hdi_sites_quiet_on_standard_coarse_or_offered_builds(tmp_path,
     monkeypatch.setattr(route_auto, "OFFER_SPANS", True)
     assert route_auto._dsn_hdi_sites(dsn, fine) == {}
     assert dsn.read_text() == _DSN6
+
+
+# ============================================================ pure: footprint copper keepouts
+
+class _FakePad:
+    def __init__(self, ref, layer, box):
+        from shapely.geometry import box as _box
+        self.ref, self._layer, self.poly = ref, layer, _box(*box)
+
+    def on(self, layer):
+        return layer == self._layer
+
+
+def _fp_copper_bg(copper, pads):
+    from types import SimpleNamespace
+    return SimpleNamespace(fp_copper=copper,
+                           pads_of=lambda **_: list(pads))
+
+
+def test_dsn_fp_copper_walls_jumper_bridge_less_its_pads(tmp_path):
+    """ulx3s RP1 (`*_Jumper_NC`): the bridge between the two pads becomes a
+    keepout on its layer; the jumper's own pads are cut out of it so their
+    nets still land, and copper on the other side's pads is left alone."""
+    from shapely.geometry import box
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    pads = [_FakePad("RP1", "F.Cu", (0, 0, 1, 1)),
+            _FakePad("RP1", "F.Cu", (2, 0, 3, 1)),
+            _FakePad("U9", "F.Cu", (5, 5, 6, 6))]
+    bg = _fp_copper_bg([{"ref": "RP1", "layer": "F.Cu", "nets": frozenset(),
+                         "shape": box(0.5, 0.25, 2.5, 0.75)}], pads)
+    facts = route_auto._dsn_fp_copper(dsn, bg)
+    assert facts == {"refs": ["RP1"], "keepouts": 1}
+    text = dsn.read_text(encoding="utf-8")
+    m = __import__("re").search(
+        r'\(keepout "aiee_fp_copper" \(polygon F\.Cu 0 ([^)]*)\)\)', text)
+    nums = [float(v) for v in m.group(1).split()]
+    xs = nums[0::2]
+    assert min(xs) == pytest.approx(1000.0) and max(xs) == pytest.approx(2000.0)
+
+
+def test_dsn_fp_copper_splits_ring_around_a_pad(tmp_path):
+    """A copper ring round a pad (a guard ring graphic) has a hole the DSN
+    polygon can't carry; it is split into hole-free halves so the keepout
+    never covers the pad inside."""
+    from shapely.geometry import Point, Polygon, box
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    ring = box(0, 0, 4, 4).difference(box(1, 1, 3, 3))
+    bg = _fp_copper_bg([{"ref": "X1", "layer": "B.Cu", "nets": frozenset(),
+                         "shape": ring}], [])
+    facts = route_auto._dsn_fp_copper(dsn, bg)
+    assert facts["keepouts"] == 2
+    text = dsn.read_text(encoding="utf-8")
+    for m in __import__("re").finditer(r"\(polygon B\.Cu 0 ([^)]*)\)", text):
+        v = [float(t) / 1000 for t in m.group(1).split()]
+        poly = Polygon(list(zip(v[0::2], [-y for y in v[1::2]])))
+        assert not poly.contains(Point(2, 2))
+        assert poly.area == pytest.approx(6.0, rel=0.01)
+
+
+def test_dsn_fp_copper_quiet_without_graphics(tmp_path):
+    """Quiet twin: a board with no footprint copper leaves the DSN alone."""
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    assert route_auto._dsn_fp_copper(dsn, _fp_copper_bg([], [])) == {}
+    assert dsn.read_text(encoding="utf-8") == _DSN_FPC
+
+
+_DSN_FPC = """(pcb "/x/b.dsn"
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+    )
+    (layer B.Cu
+      (type signal)
+    )
+    (rule
+      (width 200)
+      (clearance 127)
+    )
+  )
+)
+"""

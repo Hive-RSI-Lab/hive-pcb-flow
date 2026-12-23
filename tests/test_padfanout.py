@@ -430,7 +430,9 @@ def test_live_plane_balls_filled_and_drc_clean(kicad, tmp_path):
     assert payload["facts"]["board_updated"] is True
     f = fab_export.via_fill_facts(pcb)
     filled = {f"{v['ref']}.{v['pad']}" for v in f["in_pad"] if v["filled"]}
-    assert filled == IN_PAD
+    # C1 sits on the back under D1: that through via is in both pads (#1580)
+    assert filled == IN_PAD | {"C1.1"}
+    assert fab_export.count_vias(f["in_pad"]) == len(IN_PAD) + 1  # A3 had one
     assert _drc(kicad, pcb) == []
 
 

@@ -1,0 +1,9 @@
+# check_keepout: a copper keep-out declared in placement.keepouts (by
+# "copper", or in words: antenna, no copper) is covered by rule areas and
+# holds no track, via or pour (#1608). A board without constraints.json has
+# nothing to judge.
+name: check_keepout
+needs: []
+args: []
+optional:
+  constraints: [--constraints, "{constraints}"]

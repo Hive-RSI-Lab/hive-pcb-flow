@@ -36,8 +36,8 @@ One violation per missing pad-to-pad link, so one net emits several (lumina-carr
 4. Two endpoints, clear short gap: `route_edit.py --pcb <abs> --ops ops.json` with
    `add_track {start,end,width,layer,net}` joining each endpoint to the abutting same-net copper.
    Width = that abutting copper's width, never below the check's minimum (fix_dispatch.py:56-57).
-5. Dangling stub remnants in the region: `route_cleanup.py --pcb <abs> --dry-run` first; it self-guards and reports DEGRADED if
-   unconnected grows (route_cleanup.py:609-613).
+5. Dangling stub remnants in the region: `route_cleanup.py --pcb <abs> --dry-run` first; live, it puts back what
+   opens a connection (exit 1 `cleanup_regression`: the whole board is as it was).
 6. Escalate: a long haul (tens of mm) with no clear channel is an A* budget problem. Tell the
    orchestrator to re-run KRT with a raised budget - KRT route.py `--max-iterations` defaults to
    200000, and 4000000 routed a 68 mm net first try (lines 1433, 1504). No repo script exposes

@@ -3,6 +3,8 @@
 # into a speaker post with every 2D check green, #608). With the parts dir,
 # a part whose drawing puts its front past the PCB edge (the extraction's
 # mechanical.edge.overhang_mm) is held to that overhang, not to the outline.
+# Constraints mechanical.height_limits (a lid, shim or heatsink, per side or
+# zone) hold every body's height (#1622).
 name: check_body_clash
 needs: []
 args: []

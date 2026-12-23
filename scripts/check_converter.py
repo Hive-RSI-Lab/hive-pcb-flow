@@ -83,6 +83,36 @@ input); the load checks keep the stated input's dI.
                           (operating_point vin_max_v, else the stated input)
                           is under the IC's minimum: it folds back fsw or
                           skips pulses.
+  converter_snubber_overpower
+                          error: an R in series with a C from the switch
+                          node to ground or the input (DNP parts included)
+                          burns P = C * V^2 * fsw, V the node's swing (a
+                          buck's highest input, a boost's output), over the
+                          R's rating (a Power property, a wattage in its
+                          Value, else its chip size's thick-film default)
+                          derated to constraints ambient_c (else 25 C, said
+                          so; full to 70 C, nothing at 155 C) (#1584).
+  converter_cout_low      error: the rated capacitance on the output net,
+                          the summed Values of the fitted capacitors from it
+                          to ground (DNP ones named, not counted), is below
+                          the C_OUT the IC's datasheet table lists for the
+                          board's fsw and Vout (reference/converter_cout.yaml,
+                          a row within 10 % of fsw and 5 % of Vout; with two,
+                          the larger) (#1584 item 2). An IC with no row there
+                          is not judged for it, recorded only; one with a
+                          table but no row near the board's fsw and Vout is
+                          not judged and says which rows there are.
+  converter_fb_ripple_low error: a constant on-time buck (its
+                          converter_limits.yaml row has control: cot) whose
+                          FB has no injection network (a cap from FB to a
+                          net other than ground) and whose ripple at FB,
+                          dI x the output bank's ESR / the divider's lowest
+                          Vout/Vfb, is below the row's fb_ripple_min_mv
+                          (#1584 item 3). ESR comes from constraints
+                          ldo_caps esr_ohm, else a ceramic's class default
+                          by capacitance (pdnlib), plus any series R; a
+                          non-ceramic with no stated ESR is not judged. An
+                          injection network found is recorded, not judged.
 The ripple ratio, dI against the datasheet's band of the IC's rated current
 (or SLVA477C's 20 to 40 % of the load, eq. 6, with no row), goes in each
 converter's record (ripple_ratio, ripple_in_band) and is not a finding: it is
@@ -95,12 +125,14 @@ A check that needs an input the board doesn't state goes to not_judged and
 names it; a pass that needs vin_max_v is not judged without it. A row of
 converter_limits.yaml or converter_fsw.yaml not `verified: true` sends its
 findings to not_judged, and so does an inductor_ratings.yaml row not
-`verified: true` for the findings that use its Isat.
+`verified: true` for the findings that use its Isat, and a
+converter_cout.yaml row not `verified: true` for converter_cout_low.
 
-Layout is not judged (#1581 item 3): the switch node's copper area and the
-hot loop's length from the input cap to the switch pins are not measured,
-so a converter that passes here passed on its parts alone. Each record says
-layout "not judged", and the report's layout fact says what was left out.
+Layout is not judged here (#1581 item 3), so a converter that passes passed on
+its parts alone. The switch node's size is judged by check_current, only when
+its power entry sets max_length_mm / max_area_mm2; the input hot loop by
+check_decoupling, only for caps declared role reg_input. Each record says
+layout "not judged", and the report's layout fact says the same.
 
 CLI: --pcb board.kicad_pcb [--constraints c.json] [--table limits.yaml]
      [--out report.json]; exit 0 pass / 1 violations / 2 error (SPEC 6).
@@ -123,12 +155,16 @@ import checklib  # noqa: E402
 import geom  # noqa: E402
 import check_current as cc  # noqa: E402
 import check_ratings as cr  # noqa: E402
+import check_ldo_esr as le  # noqa: E402
 import engcalc  # noqa: E402
 
 SCRIPT = "check_converter"
 SOURCE = SCRIPT
 TABLE = HERE.parent / "reference" / "converter_limits.yaml"
 INDUCTORS = HERE.parent / "reference" / "inductor_ratings.yaml"
+COUT = HERE.parent / "reference" / "converter_cout.yaml"
+COUT_FSW_TOL = 0.10   # a converter_cout.yaml row's fsw against the board's
+COUT_VOUT_TOL = 0.05  # and its Vout
 BUCK = "TI SLVA477C"
 BOOST = "TI SLVA372D"
 GENERIC_BAND = (0.2, 0.4)          # SLVA477C eq. 6, of the load
@@ -153,6 +189,16 @@ def load_inductors(path: Path = INDUCTORS) -> list[dict]:
         raise checklib.CheckError(f"inductor ratings table {path}: {exc}") from exc
     return [dict(r, rx=re.compile(r["match"], re.I))
             for r in doc.get("inductors") or []]
+
+
+def load_cout(path: Path = COUT) -> list[dict]:
+    """The rows of reference/converter_cout.yaml, each with its regex."""
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise checklib.CheckError(f"output capacitance table {path}: {exc}") from exc
+    return [dict(r, rx=re.compile(r["match"], re.I))
+            for r in doc.get("regulators") or []]
 
 
 # fields that are prose or links, never a part number
@@ -202,6 +248,75 @@ def _inductor_nodes(bg: geom.BoardGeom):
         if len(nodes) != 1 or len(nets) != 2:
             continue
         yield ind, nodes[0], next(n for n in nets if n != nodes[0])
+
+
+def _two_pin(bg: geom.BoardGeom, ref: str) -> list[str] | None:
+    """A part's two distinct nets, or None."""
+    nets = sorted({p.net for p in bg.pads_of(ref=ref) if p.net})
+    return nets if len(nets) == 2 else None
+
+
+def _r_rating(bg: geom.BoardGeom, ref: str) -> tuple[float | None, str]:
+    """A resistor's power rating at 70 C: a Power property or a wattage in
+    its Value, else its package's thick-film default (engcalc)."""
+    fp = bg.footprints[ref]
+    for k, v in sorted((fp.get("props") or {}).items()):
+        if re.match(r"power", k, re.I) and engcalc.parse_watts(v):
+            return engcalc.parse_watts(v), f"its {k} property"
+    w = engcalc.parse_watts(fp.get("value"))
+    if w:
+        return w, "its Value"
+    w = engcalc.resistor_rating_w(fp.get("lib"))
+    return (w, f"{engcalc.package_code(fp.get('lib'))} package default") \
+        if w else (None, "unknown")
+
+
+def snubbers(bg: geom.BoardGeom, node: str, ends: set[str]):
+    """(R, C, middle net, end net) for each R in series with a C from the
+    switch node to one of `ends` (ground, the input), in either order, DNP
+    parts included: the middle net carries nothing else (#1584 item 1)."""
+    out = []
+    for first in sorted(r for r in bg.footprints if re.fullmatch(r"[RC]\d+", r)):
+        nets = _two_pin(bg, first)
+        if not nets or node not in nets:
+            continue
+        mid = next(n for n in nets if n != node)
+        if mid in ends or cr.is_ground(mid):
+            continue
+        on_mid = {p.ref for p in bg.pads_of(net=mid)} - {first}
+        if len(on_mid) != 1:
+            continue
+        second, = on_mid
+        if second[0] == first[0] or not re.fullmatch(r"[RC]\d+", second):
+            continue
+        nets2 = _two_pin(bg, second)
+        if not nets2 or mid not in nets2:
+            continue
+        end = next(n for n in nets2 if n != mid)
+        if end in ends or cr.is_ground(end):
+            r, c = (first, second) if first[0] == "R" else (second, first)
+            out.append((r, c, mid, end))
+    return out
+
+
+def output_caps(bg: geom.BoardGeom, net: str):
+    """([(ref, farads or None)], [dnp refs]): the capacitors with one pad on
+    `net` and the other on ground, fitted and DNP apart (#1584 item 2)."""
+    fitted, dnp = [], []
+    caps = [r for r in bg.footprints if re.fullmatch(r"C\d+", r)]
+    for ref in sorted(caps, key=lambda r: int(r[1:])):
+        nets = _two_pin(bg, ref)
+        if not nets or net not in nets:
+            continue
+        if not cr.is_ground(next(n for n in nets if n != net)):
+            continue
+        fp = bg.footprints[ref]
+        if cr._is_dnp({"dnp": "dnp" in fp.get("attrs", ()),
+                       "value": fp.get("value")}):
+            dnp.append(ref)
+            continue
+        fitted.append((ref, engcalc.part_value(fp.get("value"), "C")))
+    return fitted, dnp
 
 
 def _fb_names(part: dict) -> dict:
@@ -553,18 +668,23 @@ def _fmt(a: float) -> str:
     return f"{a:.3g} A"
 
 
-LAYOUT_NOT_JUDGED = ("layout not judged (switch-node copper area, hot loop "
-                     "from the input cap to the switch pins)")
+LAYOUT_NOT_JUDGED = ("layout not judged (switch-node copper area: check_current "
+                     "with max_area_mm2 / max_length_mm; input hot loop: "
+                     "check_decoupling with role reg_input)")
 
 
 def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
-          inductors: list[dict] | None = None):
+          inductors: list[dict] | None = None,
+          couts: list[dict] | None = None):
     """(violations, records, not_judged) over every converter on the board.
-    `inductors` is reference/inductor_ratings.yaml (load_inductors), read
-    when not given."""
+    `inductors` is reference/inductor_ratings.yaml (load_inductors) and
+    `couts` reference/converter_cout.yaml (load_cout), each read when not
+    given."""
     cons = cons or {}
     if inductors is None:
         inductors = load_inductors()
+    if couts is None:
+        couts = load_cout()
     blocks = cons.get("blocks") or []
     power = {e.get("net"): e.get("current_a") for e in cons.get("power") or []}
     fsw_unverified = {r["match"] for r in cc.fsw_rows()
@@ -801,7 +921,314 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
                 v["severity"] == "error" for v in kept) else "checked"
         if missing:
             not_judged.extend(f"{where}: {m}" for m in missing)
+        _judge_snubbers(bg, cons, rd, node, ind, op, where, said, weak,
+                        fsw_row if fsw_row and fsw_row["match"]
+                        in fsw_unverified else None, rec, viols, not_judged)
+        _judge_cout(bg, rd, ind, where, said, weak,
+                    fsw_row if fsw_row and fsw_row["match"]
+                    in fsw_unverified else None, couts, rec, viols,
+                    not_judged)
+        _judge_fb_ripple(bg, cons, rd, ind, row, ripple, where, said, weak,
+                         fsw_row if fsw_row and fsw_row["match"]
+                         in fsw_unverified else None, rec, viols, not_judged)
     return viols, records, not_judged
+
+
+def _judge_cout(bg, rd, ind, where, said, weak, fsw_unverified, couts, rec,
+                viols, not_judged):
+    """converter_cout_low: the rated capacitance from the output net to
+    ground against the C_OUT the IC's datasheet lists for the board's fsw
+    and Vout (reference/converter_cout.yaml; #1584 item 2). The table and the
+    board are both read as rated (nameplate) capacitance."""
+    row = _row(bg, rd["ic"], couts)
+    if row is None:
+        rec["cout"] = "not judged: no row in reference/converter_cout.yaml"
+        return
+    out, fsw, vout = rd["out_net"], rd["fsw_hz"], rd["vout_v"]
+    fitted, dnp = output_caps(bg, out)
+    known = [f for _, f in fitted if f is not None]
+    total = sum(known)
+    got = {"net": out, "caps": [r for r, _ in fitted], "dnp": dnp,
+           "rated_f": checklib.rnd(total, 12), "row": row["mpn"]}
+    rec["cout"] = got
+    near = [p for p in row.get("rows") or []
+            if abs(p["fsw_khz"] * 1e3 - fsw) <= COUT_FSW_TOL * p["fsw_khz"] * 1e3
+            and abs(p["vout_v"] - vout) <= COUT_VOUT_TOL * p["vout_v"]]
+    if not near:
+        listed = ", ".join(f"{p['fsw_khz']:g} kHz {p['vout_v']:g} V"
+                           for p in row.get("rows") or [])
+        not_judged.append(
+            f"{where}: {row['mpn']}'s output capacitor table ({row['table']}) "
+            f"has no row within {COUT_FSW_TOL:.0%} of {fsw / 1e3:.4g} kHz and "
+            f"{COUT_VOUT_TOL:.0%} of {vout:.3g} V (it lists {listed}), so "
+            f"the capacitance on {out} isn't judged")
+        return
+    # two rows near the board: the one asking for more
+    p = max(near, key=lambda q: q["cout"]["count"] * q["cout"]["uf"])
+    n, uf = p["cout"]["count"], p["cout"]["uf"]
+    need = n * uf * 1e-6
+    got["need_f"] = checklib.rnd(need, 12)
+    unread = [r for r, f in fitted if f is None]
+    if unread:
+        not_judged.append(
+            f"{where}: {' and '.join(unread)} on {out}: value can't be read, "
+            f"so the {n} x {uf:g} uF C_OUT {row['table']} lists isn't judged")
+        return
+    if total >= need:
+        return
+    caps = (" + ".join(f"{bg.footprints[r].get('value')} ({r})"
+                       for r, _ in fitted) or "no capacitor to ground")
+    msg = (f"{where}: {total * 1e6:.3g} uF rated on {out} ({caps}) is below "
+           f"the {n} x {uf:g} uF = {need * 1e6:.3g} uF {row['table']} lists "
+           f"for {p['fsw_khz']:g} kHz and {p['vout_v']:g} V out: the "
+           f"compensation is designed around that bank, so the loop and the "
+           f"load-step response are off"
+           + (f"; {' and '.join(dnp)} marked DNP, not counted" if dnp else ""))
+    sev = "error"
+    if weak:
+        sev = "warning"
+        msg += (f" (a warning, not an error: it rests on "
+                f"{' and '.join(weak)} read from the net name only)")
+    msg += said
+    held = [r for r in (row, fsw_unverified)
+            if r and r.get("verified") is not True]
+    if held:
+        not_judged.append(f"{msg} [unverified: "
+                          f"{', '.join(r.get('mpn') or r['match'] for r in held)}]")
+        return
+    viols.append(checklib.violation(
+        SCRIPT, sev, None, None, out, [ind, rd["ic"]] + got["caps"], msg,
+        SOURCE, kind="converter_cout_low", cout_f=checklib.rnd(total, 12),
+        need_f=checklib.rnd(need, 12), fsw_hz=fsw, vout_v=vout))
+    if rec.get("status") == "checked" and sev == "error":
+        rec["status"] = "fail"
+
+
+def _fb_ctx(bg: geom.BoardGeom, cons: dict):
+    """(board parts by ref, the context check_ratings.fb_divider reads), as
+    rail_volts builds it: net-name and declared voltages."""
+    board = [b for b in cr.load_parts_on_board(bg.path) if b["in_bom"]]
+    nets = {p.net for p in bg.pads_of() if p.net}
+    named = {n: v for n in nets if (v := cr.volts_from_name(n)) is not None}
+    declared = cc._declared_volts(cons)
+    vsrc = {n: "net name" for n in named}
+    vsrc.update({n: "constraints" for n in declared})
+    ctx = {"board": board, "bom_by_lcsc": {}, "volts": {**named, **declared},
+           "vsrc": vsrc, "blocks": {}, "vrefs": cr.load_vrefs(),
+           "not_judged": []}
+    return {b["ref"]: b for b in board}, ctx
+
+
+def _injection(bg: geom.BoardGeom, fb: str) -> list[str]:
+    """Fitted capacitors from the FB net to a net other than ground: a cap
+    across Rtop, or the Cac of an RC from the switch node. Either feeds
+    ripple to FB the output bank's ESR doesn't account for."""
+    found = []
+    for ref in sorted((r for r in bg.footprints if re.fullmatch(r"C\d+", r)),
+                      key=lambda r: int(r[1:])):
+        nets = _two_pin(bg, ref)
+        if not nets or fb not in nets:
+            continue
+        if cr.is_ground(next(n for n in nets if n != fb)):
+            continue
+        fp = bg.footprints[ref]
+        if not cr._is_dnp({"dnp": "dnp" in fp.get("attrs", ()),
+                           "value": fp.get("value")}):
+            found.append(ref)
+    return found
+
+
+def _bank_esr(bg: geom.BoardGeom, out: str, declared: dict):
+    """(ohms, [what each cap's ESR rests on]) of the output bank, or
+    (None, why): each fitted cap from `out` to ground, direct or through one
+    series R (check_ldo_esr.bank), at its ESR from constraints ldo_caps, else
+    a ceramic's class default by capacitance (pdnlib.ESR_CERAMIC, makers'
+    curves near the SRF). A series R adds to its branch; branches are in
+    parallel. A non-ceramic with no declared ESR leaves the bank unread."""
+    import pdnlib  # noqa: PLC0415  (numpy, only for a COT row)
+    caps = le.bank(bg, out, declared)
+    if not caps:
+        return None, f"no fitted capacitor from {out} to ground"
+    branches: dict[str | None, list[float]] = {}
+    said = []
+    for c in caps:
+        ref, via = c["ref"], c["via"]
+        if c.get("esr_from") == "constraints ldo_caps":
+            own, how = c["esr_ohm"], "constraints ldo_caps"
+        elif c["dielectric"] == "ceramic" and c.get("uf"):
+            own = pdnlib.esr_default(c["uf"] * 1e-6)
+            how = "ceramic class default"
+        else:
+            return None, (f"{ref}'s ESR isn't stated ({c['dielectric']}, "
+                          f"{c['read_from']}; give esr_ohm in constraints "
+                          f"ldo_caps)")
+        branches.setdefault(via, []).append(own)
+        said.append(f"{ref} {bg.footprints[ref].get('value')} "
+                    f"{own * 1e3:.3g} mOhm ({how})")
+    total_g = 0.0
+    for via, owns in branches.items():
+        series = 0.0
+        if via:
+            series = cr._ohms(bg.footprints[via].get("value"))
+            if series is None:
+                return None, f"series {via}'s value can't be read"
+            said.append(f"series {via} {series:g} ohm")
+        g = sum(1 / o for o in owns if o > 0)
+        if g == 0 and not series:
+            return None, f"a zero ESR on {out}"
+        total_g += 1 / (series + (1 / g if g else 0))
+    return 1 / total_g, said
+
+
+def _judge_fb_ripple(bg, cons, rd, ind, row, ripple, where, said, weak,
+                     fsw_unverified, rec, viols, not_judged):
+    """converter_fb_ripple_low: a constant on-time regulator (limits row
+    control: cot) regulates on the ripple at its FB pin, and its datasheet
+    asks for at least fb_ripple_min_mv there. With no injection network on
+    FB (a cap from FB to a net other than ground: across Rtop, or an RC from
+    the switch node), that ripple is dI x the output bank's ESR x
+    Rbot/(Rtop+Rbot); below the minimum is an error (#1584 item 3). An
+    injection network found is recorded, not judged."""
+    if not row or row.get("control") != "cot" \
+            or not row.get("fb_ripple_min_mv") or rd["topology"] != "buck":
+        return
+    need = float(row["fb_ripple_min_mv"])
+    ic, out = rd["ic"], rd["out_net"]
+    got: dict = {"need_mv": need}
+    rec["fb_ripple"] = got
+
+    def skip(why):
+        got["not_judged"] = why
+        not_judged.append(f"{where}: {why}, so the {need:g} mV of ripple "
+                          f"{row['mpn']} needs at FB isn't judged")
+
+    by_ref, ctx = _fb_ctx(bg, cons)
+    b = by_ref.get(ic)
+    if b is None:
+        return skip(f"{ic} isn't on the BOM")
+    mpn = b.get("mpn") or b.get("value") or ""
+    pads = cr.fb_pins_unextracted(b, _fb_names(b), mpn)
+    div = cr.fb_divider(b, pads, ctx) if pads else None
+    if not div or not div.get("out"):
+        return skip((div or {}).get("reason")
+                    or f"{ic}'s FB has no resistor divider")
+    fb = div["fb"]
+    got.update(fb=fb, divider=div["how"])
+    inj = _injection(bg, fb)
+    if inj:
+        got["injection"] = inj
+        return
+    esr, basis = _bank_esr(bg, out, cons.get("ldo_caps") or {})
+    if esr is None:
+        return skip(basis)
+    # the divider's lowest ratio leaves the most ripple at FB: an error holds
+    # over the resistors' whole band
+    ratio = div["ratio_lo"]
+    mv = ripple * esr / ratio * 1e3
+    got.update(esr_ohm=checklib.rnd(esr, 6), esr_basis=basis,
+               ratio=checklib.rnd(ratio, 4), ripple_mv=checklib.rnd(mv, 4))
+    if mv >= need:
+        return
+    msg = (f"{where}: about {mv:.3g} mV of ripple reaches FB ({fb}), below "
+           f"the {need:g} mV {row['mpn']} needs: dI {_fmt(ripple)} x "
+           f"{esr * 1e3:.3g} mOhm on {out} ({'; '.join(basis)}) / "
+           f"{ratio:.3g} ({div['how']}), and FB has no injection network. "
+           f"The part regulates on that ripple; add series R with the "
+           f"output cap, a cap across the top resistor, or an RC from the "
+           f"switch node")
+    sev = "error"
+    if weak:
+        sev = "warning"
+        msg += (f" (a warning, not an error: it rests on "
+                f"{' and '.join(weak)} read from the net name only)")
+    msg += said
+    held = [r for r in (row, fsw_unverified)
+            if r and r.get("verified") is not True]
+    if held:
+        not_judged.append(f"{msg} [unverified: "
+                          f"{', '.join(r.get('mpn') or r['match'] for r in held)}]")
+        return
+    viols.append(checklib.violation(
+        SCRIPT, sev, None, None, fb, [ind, ic], msg, SOURCE,
+        kind="converter_fb_ripple_low", ripple_mv=checklib.rnd(mv, 4),
+        need_mv=need, esr_ohm=checklib.rnd(esr, 6)))
+    if rec.get("status") == "checked" and sev == "error":
+        rec["status"] = "fail"
+
+
+def _judge_snubbers(bg, cons, rd, node, ind, op, where, said, weak,
+                    fsw_unverified, rec, viols, not_judged):
+    """converter_snubber_overpower: an RC snubber's R charges and discharges
+    C across the node's whole swing every cycle, so it dissipates
+    P = C * V^2 * fsw whatever the load (#1584 item 1). V is the swing: a
+    buck's highest input (operating_point vin_max_v, else the stated input),
+    a boost's output. Error when P is over the R's rating derated to the
+    ambient (constraints ambient_c, else 25 C, said so)."""
+    found = snubbers(bg, node, {rd["vin_net"]})
+    if not found:
+        return
+    fsw = rd["fsw_hz"]
+    if rd["topology"] == "buck":
+        vmax = _num(op, "vin_max_v")
+        v = vmax if vmax is not None and vmax > rd["vin_v"] else rd["vin_v"]
+        vsay = f"{v:g} V in" + ("" if vmax is not None else
+                                " (the stated input: no vin_max_v)")
+    else:
+        v = rd["vout_v"]
+        vsay = f"{v:g} V out (a boost's node swings to its output)"
+    amb = (cons or {}).get("ambient_c")
+    t_amb = float(amb) if isinstance(amb, (int, float)) else None
+    derate = engcalc.resistor_derate(t_amb)
+    asay = (f"derated to {t_amb:g} C ambient (x{derate:.2f})"
+            if t_amb is not None else "at 25 C: constraints state no ambient_c")
+    rows = []
+    for r, c, mid, end in found:
+        farads = engcalc.part_value(bg.footprints[c].get("value"), "C")
+        rating, rsrc = _r_rating(bg, r)
+        dnp = [x for x in (r, c) if "dnp" in bg.footprints[x].get("attrs", ())]
+        row = {"r": r, "c": c, "to": end, "dnp": dnp}
+        rows.append(row)
+        if farads is None:
+            not_judged.append(f"{where}: snubber {r}+{c} to {end}: {c}'s "
+                              f"value can't be read, so its R's power isn't "
+                              f"judged")
+            continue
+        watts = farads * v * v * fsw
+        row.update(c_f=farads, swing_v=v, p_w=checklib.rnd(watts, 4))
+        if rating is None:
+            not_judged.append(f"{where}: snubber {r}+{c} to {end} burns "
+                              f"{watts:.3g} W in {r}, whose power rating "
+                              f"can't be read (no Power property, wattage in "
+                              f"its Value or chip size in its footprint)")
+            continue
+        allowed = rating * derate
+        row.update(rating_w=rating, rating_source=rsrc,
+                   allowed_w=checklib.rnd(allowed, 4))
+        if watts <= allowed:
+            continue
+        sev = "error"
+        msg = (f"{where}: snubber {r} in series with {c} "
+               f"({farads * 1e12:.4g} pF) from {node} to {end} burns "
+               f"C*V^2*fsw = {watts:.3g} W in {r} at {vsay}, over its "
+               f"{allowed:.3g} W ({rating:g} W from {rsrc}, {asay})"
+               + (f"; {' and '.join(dnp)} marked DNP: fitting it would "
+                  f"overheat {r}" if dnp else ""))
+        if weak:
+            sev = "warning"
+            msg += (f" (a warning, not an error: it rests on "
+                    f"{' and '.join(weak)} read from the net name only)")
+        msg += said
+        if fsw_unverified:
+            not_judged.append(f"{msg} [unverified: "
+                              f"{fsw_unverified.get('mpn') or fsw_unverified['match']}]")
+            continue
+        viols.append(checklib.violation(
+            SCRIPT, sev, None, None, node, [r, c, ind], msg, SOURCE,
+            kind="converter_snubber_overpower", p_w=checklib.rnd(watts, 4),
+            allowed_w=checklib.rnd(allowed, 4), swing_v=v, fsw_hz=fsw))
+        if rec.get("status") == "checked" and sev == "error":
+            rec["status"] = "fail"
+    rec["snubbers"] = rows
 
 
 def run(argv=None):

@@ -56,6 +56,15 @@ ordering code.
   (`board.Tracks()`, `GetNetInfo()`, `fp.GraphicalItems()`) can return bare
   `SwigPyObject`s with no attributes. Take your lists and net handles first,
   add, and remove last; or do one edit per process.
+- The same happens with `fp.Remove(graphic)` inside a loop over
+  `board.GetFootprints()`: later `GetFootprints()` and
+  `FindFootprintByReference()` return bare `SwigPyObject`s (#1580). To drop a
+  footprint's own graphic, move it off the board's layers with `SetLayer`
+  instead, or use place_edit's `silk_clear`.
+- A via laid over a track of another net in a pcbnew script renames that
+  track's net when KiCad saves, with no warning (#1580). Check the nets of the
+  tracks under every via you place, or place vias through route_edit and run
+  drc_routed after.
 - `ZONE.SetOutline(poly)` keeps a pointer to the SHAPE_POLY_SET, not a copy.
   A polygon built in a helper's local and dropped on return is collected by
   Python, and the next zone fill segfaults. Keep a reference to it until the

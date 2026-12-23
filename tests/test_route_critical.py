@@ -327,6 +327,31 @@ def test_pair_geometry_pinned_pitch():
     assert w + g == pytest.approx(0.5, abs=0.02)
 
 
+def test_pair_geometry_ignores_an_edge_gap_in_gap_mm():
+    # #1986: gap_mm 0.2 is narrower than the solved track, so no pitch
+    free = rc.pair_geometry(_FakeBG(), 90)
+    assert rc.pair_geometry(_FakeBG(), 90, gap_c2c_mm=0.2) == free
+    assert rc.pair_geometry(_FakeBG(), 100, gap_c2c_mm=0.13) == \
+        rc.pair_geometry(_FakeBG(), 100)
+
+
+def test_pitch_warnings_name_the_pair_and_the_pitch_to_write():
+    class BG(_FakeBG):
+        nets = {"/USB_DP", "/USB_DM"}
+
+    def warn(**kw):
+        return rc.pitch_warnings(BG(), [
+            {"p": "/USB_DP", "n": "/USB_DM", "impedance_ohm": 90, **kw}])
+
+    [msg] = warn(gap_mm=0.2)
+    assert "/USB_DP//USB_DM" in msg and "ignores it" in msg
+    assert "0.3132" in msg and "0.2104" in msg and "0.5236" in msg
+    [msg] = warn(gap_mm=0.4)            # a pitch, but its gap is under the rule
+    assert "closer than that minimum" in msg and "ignores" not in msg
+    assert warn(gap_mm=0.5236) == warn(gap_mm=0.51) == warn(gap_mm=0.65) == []
+    assert warn() == warn(gap_mm=0.2, layers=["In1.Cu"]) == []
+
+
 # ============================================================ pure: stub pads
 
 def test_unmatched_stub_pads_finds_pullup(tmp_path):

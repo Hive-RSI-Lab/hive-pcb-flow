@@ -2,14 +2,17 @@
 
 Detection, per (net, layer) carrying zone fill: explode the union of that
 net's fill polygons on that layer into connected components and mark each
-component ANCHORED when it contains a same-net pad centre or via. A multi-
+component ANCHORED when it touches a same-net pad's copper or a via's ring
+(the shape, not its centre: a thermal relief leaves the centre bare). A multi-
 component fill is only a DEFECT when the anchored components are electrically
 separate: components stitched together through OTHER layers (vias/thru-pads
 into an intact inner plane - the clean rf4 golden has exactly this on F.Cu)
 are healthy facts, not violations. Electrical grouping = union-find over the
 net's per-layer copper components, connected by the net's vias and multi-layer
-pads. Unanchored components are dead-copper islands (facts only; KiCad island
-removal owns them).
+pads. An unanchored component whose copper reaches a pad or via along a same-
+net track is fed (component_facts track_fed). One that reaches neither is a
+dead-copper island: a fact below DEAD_ISLAND_MM2, a warning from there up
+(set the zone's island removal to always, or stitch it).
 
 Repair (--repair, the default) reconnects the two largest electrically
 separate anchored components. Strategies, tried over an escalating ladder
@@ -32,6 +35,7 @@ count for that (net, layer) dropped.
 Violations (checklib schema, source "check.plane_repair"):
   plane_split               anchored fill components electrically separate
   plane_split_unrepairable  no legal bridge/jumper found (or bridge no-op)
+  dead_copper_island        warning: fill joined to no pad or via of its net
 
 CLI: plane_repair.py --pcb B.kicad_pcb [--net GND] [--layer In1.Cu]
      [--repair | --flag-only] [--bridge-width 0.5] [--out-report r.json]
@@ -74,6 +78,7 @@ ANCHOR_INSET = 0.3     # mm, bridge endpoints sit this far inside the fill
 VIA_SIZE = 0.6         # mm, jumper via diameter
 VIA_DRILL = 0.3        # mm, jumper via drill
 MIN_HOLE_DIST = 0.5    # mm, drill-to-drill centre floor (jlc_capabilities)
+DEAD_ISLAND_MM2 = 0.1  # mm2, an unconnected fill this big is a warning
 MAX_VIA_SPOTS = 6      # candidate via spots per component
 MAX_VIA_PAIRS = 12     # spot pairs tried per candidate layer
 
@@ -450,21 +455,29 @@ def analyze_pair(bg: geom.BoardGeom, net: str, layer: str,
                  layer_comps, groups) -> dict:
     """Detection state for one (net, layer): facts + runtime polygons."""
     comps = fill_components(bg.zone_fill(net, layer))
-    anchor_pts = [p.center for p in bg.pads_of(net=net, layer=layer)]
-    anchor_pts += [v.at for v in bg.vias_of(net=net, layer=layer)]
+    lands = [p.poly for p in bg.pads_of(net=net, layer=layer)]
+    lands += [v.poly for v in bg.vias_of(net=net, layer=layer)]
+    lands = [g for g in lands if not g.is_empty]
+    # the net's copper pieces here that hold a pad or via: a fill in one of
+    # them with no anchor of its own is fed along a track
+    live = [n for n in layer_comps.get(layer, [])
+            if any(n.intersects(g) for g in lands)]
     facts, runtime = [], []
     for c in comps:
-        n_anchor = sum(1 for pt in anchor_pts if c.covers(Point(pt)))
+        n_anchor = sum(1 for g in lands if c.intersects(g))
         grp = group_of(c, layer, layer_comps, groups)
         rp = c.representative_point()
         facts.append({"area_mm2": checklib.rnd(c.area),
                       "pos": [checklib.rnd(rp.x), checklib.rnd(rp.y)],
                       "anchors": n_anchor, "anchored": n_anchor > 0})
+        if not n_anchor and any(n.intersects(c) for n in live):
+            facts[-1]["track_fed"] = True
         runtime.append({"poly": c, "anchored": n_anchor > 0, "group": grp})
     anchored = [r for r in runtime if r["anchored"]]
     groups_present = sorted({str(r["group"]) for r in anchored})
     split = len(groups_present) > 1
-    islands = [f for f, r in zip(facts, runtime) if not r["anchored"]]
+    islands = [f for f in facts
+               if not f["anchored"] and not f.get("track_fed")]
     return {
         "net": net, "layer": layer,
         "components": len(comps),
@@ -527,6 +540,22 @@ def split_violation(state: dict, kind: str = "plane_split",
         gap_points=[[checklib.rnd(pa.x), checklib.rnd(pa.y)],
                     [checklib.rnd(pb.x), checklib.rnd(pb.y)]],
         areas_mm2=[f["area_mm2"] for f in state["component_facts"]])
+
+
+def island_violations(state: dict) -> list[dict]:
+    """A warning for each dead island of DEAD_ISLAND_MM2 or more."""
+    out = []
+    for f in state["dead_islands"]:
+        if f["area_mm2"] < DEAD_ISLAND_MM2:
+            continue
+        out.append(violation(
+            SCRIPT, "warning", f["pos"], state["layer"], state["net"], [],
+            f"{state['net']} fill of {f['area_mm2']:.2f} mm2 on "
+            f"{state['layer']} touches no pad, via or track that joins it to "
+            "its net: floating copper. Set the zone's island removal to "
+            "always and refill, or stitch it with a via", SOURCE,
+            kind="dead_copper_island", area_mm2=f["area_mm2"]))
+    return out
 
 
 # ============================================================ repair planning
@@ -758,6 +787,7 @@ def run(argv=None):
         bg, bridges, violations = repair_board(pcb, bg, planes,
                                                args.bridge_width)
         after = analyze_board(bg, args.net, args.layer)
+        islands = after
         report_planes = []
         for p in after:
             entry = dict(before.get((p["net"], p["layer"]), {}))
@@ -769,6 +799,9 @@ def run(argv=None):
     else:
         violations = [split_violation(p) for p in splits]
         report_planes = [_public(p) for p in planes]
+        islands = planes
+    for p in islands:
+        violations += island_violations(p)
 
     payload = checklib.report(
         SCRIPT, str(pcb), violations,

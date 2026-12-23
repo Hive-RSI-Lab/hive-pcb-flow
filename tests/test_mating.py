@@ -92,6 +92,12 @@ def test_family_table_matches_and_skips():
         "aiee:CONN-SMD_SH-SM08B-GHS-TB")["family"] == "wire_to_board_side"
     assert matinglib.family_of("x:FPC-SMD_24P-P0.50")["family"] == "fpc_ffc"
     assert matinglib.family_of("aiee:HDR-TH_4P-P2.54-V-M")["entry"] == "vertical"
+    # top-entry wire headers whose names carry no "vertical" word
+    for name in ("lib:CONN-TH_47053-1000",
+                 "lib:CONN-TH_3P-P2.50_A2501WV2-3P"):
+        fam = matinglib.family_of(name)
+        assert (fam["family"], fam["entry"]) == ("wire_to_board_top", "vertical")
+    assert matinglib.family_of("lib:CONN-TH_147053-1000") is None
     # the DO-214AC diode package is called SMA too - not a connector
     assert matinglib.family_of("aiee:SMA_L4.3-W2.6-LS5.2-RD") is None
     assert matinglib.family_of("aiee:CONN-TH_P5.08_KF128-5.08-2P") is None
@@ -136,8 +142,39 @@ def test_mouth_inset_beyond_tolerance(tmp_path):
     pcb = _board(tmp_path, usbc("J1", 8, 14) + usbc("J2", 22, 16.5))
     vs, _ = _run(pcb)
     assert [v["refs"] for v in vs if v["kind"] == "mating_mouth_inset"] \
-        == [["J1"]]  # J2 sits 0.5 mm inside: within tolerance
+        == [["J1"]]  # J2's front sits 0.5 mm over the edge: fine
     assert not [v for v in vs if "J2" in v["refs"]]
+    # J1 gets the error, not the #1615 warning as well
+    assert not [v for v in vs if v["kind"] == "mating_mouth_recessed"]
+
+
+def test_usb_mouth_recessed_warns_past_0p2(tmp_path):
+    # #1615: courtyard fronts 0.1 mm (J1) and 0.46 mm (J2) inside the bottom
+    # edge at y = 20. J1 is near flush; J2 passed on main and now warns.
+    pcb = _board(tmp_path, usbc("J1", 8, 15.9) + usbc("J2", 22, 15.54))
+    vs, facts = _run(pcb)
+    by = {f["ref"]: f for f in facts}
+    assert by["J1"]["gap_mm"] == pytest.approx(0.1, abs=0.01)
+    assert by["J2"]["gap_mm"] == pytest.approx(0.46, abs=0.01)
+    rec = [v for v in vs if v["kind"] == "mating_mouth_recessed"]
+    assert [v["refs"] for v in rec] == [["J2"]]
+    assert rec[0]["severity"] == "warning" and rec[0]["mouth"] == "+y"
+    assert rec[0]["gap_mm"] == pytest.approx(0.46, abs=0.01)
+    assert not [v for v in vs if v["severity"] == "error"]
+    # a placement fault: the place score counts it
+    assert [v["kind"] for v in place_metrics.illegal(vs)] \
+        == ["mating_mouth_recessed"]
+
+
+def test_mouth_warn_only_on_usb_families():
+    t = matinglib.load_table()
+    warn = {f["family"]: f.get("mouth_warn_mm") for f in t["families"]}
+    assert warn["usb_c"] == 0.2 and warn["usb_micro_mini"] == 0.2
+    assert warn["usb_a"] is None and warn["barrel_jack"] is None
+    assert "mouth_warn_mm" not in t["defaults"]
+    for f in t["families"]:
+        if f.get("mouth_warn_mm") is not None:
+            assert f["mouth_warn_mm"] < f["mouth_tol_mm"], f["family"]
 
 
 def test_insertion_zone_blocked_by_part_in_front_only(tmp_path):
@@ -624,3 +661,106 @@ def test_extraction_schema_takes_the_entry_block():
     for bad in ({"entry": {"contacts_at": "front"}}, {"entry": {}}):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(bad, datasheet_extract.MECHANICAL_SCHEMA)
+
+
+# #1591: WJ500V-5.08's wire entry is local +y (the vendor drawing: the face
+# 4.50 mm from the pad row; -y is a solid wall), and its library footprint
+# prints the silk entry arrows on -y. Arrows as the library draws them, tips
+# pointing in toward the pads:
+WJ_ARROWS_LIB = (
+    ((-3.0, -5.5), (-2.0, -5.5), (-2.0, -3.5), (-1.5, -3.5), (-2.5, -2.5),
+     (-3.5, -3.5), (-3.0, -3.5), (-3.0, -5.5)),
+    ((2.08, -5.5), (3.08, -5.5), (3.08, -3.5), (3.58, -3.5), (2.58, -2.5),
+     (1.58, -3.5), (2.08, -3.5), (2.08, -5.5)),
+)
+
+
+def _poly(pts, fill="solid", layer="F.SilkS"):
+    xy = " ".join(f"(xy {x} {y})" for x, y in pts)
+    return (f'    (fp_poly (pts {xy}) (stroke (width 0) (type solid))'
+            f' (fill {fill}) (layer "{layer}"))\n')
+
+
+def _flip_y(pts):
+    return tuple((x, -y) for x, y in pts)
+
+
+WJ_PADS = (_pad("1", -2.54, 0, 2.0, 2.0, "thru_hole circle", '"*.Cu" "*.Mask"')
+           + _pad("2", 2.54, 0, 2.0, 2.0, "thru_hole circle",
+                  '"*.Cu" "*.Mask"'))
+
+
+def wj500v(ref, x, y, angle, arrows, fill="solid"):
+    return _fp(ref, "CONN-TH_2P-P5.00_WJ500V-5.08-2P", x, y, angle, WJ_PADS,
+               (-5.21, -5.5, 5.21, 4.5),
+               extra="".join(_poly(a, fill) for a in arrows))
+
+
+def test_arrow_tip_reads_head_and_tail():
+    assert matinglib.arrow_tip(list(WJ_ARROWS_LIB[0][:-1])) == "+y"
+    assert matinglib.arrow_tip(list(_flip_y(WJ_ARROWS_LIB[0])[:-1])) == "-y"
+    # a square or a rectangle has no tip
+    assert matinglib.arrow_tip([(0, 0), (1, 0), (1, 1), (0, 1)]) is None
+    # a plain triangle is an arrow too: one vertex ahead, two behind
+    assert matinglib.arrow_tip([(0, 0), (2, 0), (1, -1.5)]) == "-y"
+
+
+def test_wj500v_mouth_is_plus_y_so_bb_adc_j1_faces_its_edge():
+    """The shipped bb-adc board, J1 turned to face the -x edge with its arrows
+    moved to +y by hand: the old -y entry failed it as facing inward."""
+    pcb = REPO / "tests" / "fixtures" / "bb_adc" / "bb-adc.kicad_pcb"
+    out, facts = _run(pcb)
+    assert [v for v in out if v["connector"] == "J1"] == []
+    j1 = next(f for f in facts if f["ref"] == "J1")
+    assert (j1["mouth_from"], j1["mouth"], j1["nearest_edge"]) == \
+        ("override", "-x", "-x")
+    assert j1["silk_arrows"] == {"count": 2, "face_local": "+y"}
+
+
+def test_silk_arrows_off_the_mouth_face_warn(tmp_path):
+    # rot -90: local +y (the mouth) -> board -x, 1 mm from the left edge
+    lib = _run(_board(tmp_path, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB)))[0]
+    assert [(v["kind"], v["severity"]) for v in lib] == \
+        [("mating_silk_arrow_face", "warning")]
+    v = lib[0]
+    assert (v["connector"], v["arrow_face_local"], v["mouth_local"],
+            v["mouth"]) == ("J1", "-y", "+y", "-x")
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    fixed = [_flip_y(a) for a in WJ_ARROWS_LIB]
+    out, facts = _run(_board(moved, wj500v("J1", 5.5, 10, -90, fixed)))
+    assert out == []
+    assert facts[0]["silk_arrows"] == {"count": 2, "face_local": "+y"}
+
+
+def test_silk_arrows_not_counted_unless_arrows_on_a_marked_family(tmp_path):
+    # outline-only polygons are not printed arrows
+    a = tmp_path / "a"
+    a.mkdir()
+    out, facts = _run(_board(a, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB,
+                                       fill="none")))
+    assert out == [] and facts[0]["silk_arrows"] is None
+    # an arrow on the -y face pointing along it (a pin-1 mark) is not one
+    b = tmp_path / "b"
+    b.mkdir()
+    side = ((-4.0, -5.0), (-4.0, -4.0), (-3.0, -4.5))
+    out, facts = _run(_board(b, wj500v("J1", 5.5, 10, -90, [side])))
+    assert out == [] and facts[0]["silk_arrows"] is None
+    # a USB-C (no entry_arrows) with a triangle off its mouth is not judged
+    c = tmp_path / "c"
+    c.mkdir()
+    pcb = _board(c, _fp("J1", "USB-C_TEST", 15, 15.5, 0, USBC_PADS, USBC_CY,
+                        extra=_poly(((-1, -3.5), (1, -3.5), (0, -2.5)))))
+    out, facts = _run(pcb)
+    assert "mating_silk_arrow_face" not in {v["kind"] for v in out}
+    assert "silk_arrows" not in facts[0]
+
+
+def test_silk_arrow_warning_is_left_out_of_the_placement_score():
+    """No move or turn clears a footprint's misprinted arrows, so the bench's
+    legality count (place_metrics.illegal) leaves the kind out (#1591)."""
+    import place_metrics
+    vs = [{"kind": "mating_silk_arrow_face"}, {"kind": "mating_faces_inward"},
+          {"kind": "mating_edge_unjudged"}]
+    assert [v["kind"] for v in place_metrics.illegal(vs)] == [
+        "mating_faces_inward"]

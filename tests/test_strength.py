@@ -158,6 +158,47 @@ def test_a_check_with_no_planted_fault_is_a_miss(monkeypatch):
     assert _missed(strength.verify_faults()) == ["verify check_courtyard: no planted fault"]
 
 
+def test_a_finding_kind_with_no_planted_fault_is_a_miss(monkeypatch):
+    """#1621: a check with a mutant still owes one for each kind it writes."""
+    import finding_kinds
+    import score_checks
+    real, table = score_checks.load_manifest, finding_kinds.load_table()
+    kind = "courtyard_pads"
+
+    def rename(*a, **k):
+        m = real(*a, **k)
+        for r in m["mutants"].values():
+            if r["check"] == "check_courtyard":
+                r["expect"] = {k: v for k, v in r["expect"].items() if k != "kind"}
+        return m
+    monkeypatch.setattr(score_checks, "load_manifest", rename)
+    missed = _missed(strength.verify_faults())
+    assert f"verify check_courtyard: no planted fault raises {kind}" in missed
+    assert all(n.startswith("verify check_courtyard: ") for n in missed)
+    table["check_courtyard"] = {"no_fault": [n.rsplit(" ", 1)[1] for n in missed]
+                                + (table.get("check_courtyard") or {}).get("no_fault", [])}
+    monkeypatch.setattr(finding_kinds, "load_table", lambda: table)
+    assert _missed(strength.verify_faults()) == []
+
+
+def test_every_kind_a_planted_fault_raises_is_read_from_its_check(found):
+    """finding_kinds.py reads the source; what the checks really raise on the
+    mutants must all be in what it read."""
+    import finding_kinds
+    import verify_all
+    table = finding_kinds.load_table()
+    raised: dict = {}
+    for v in found["verify"]:
+        raised.setdefault(v["source"], set()).add(v.get("kind"))
+    assert len(raised) > 40
+    for c in verify_all.load_checks():
+        row = table.get(c["name"]) or {}
+        got, _ = finding_kinds.kinds([verify_all.check_script(c)] + [
+            strength.ROOT / m for m in row.get("modules") or []])
+        got = got.union(*(row.get("reads") or {}).values())
+        assert raised.get(c["name"], set()) <= got | {None}, c["name"]
+
+
 def test_planted_drill_hole_sits_clear_of_the_others():
     drl = "M48\nMETRIC\nT1C0.300\n%\nG90\nT1\nX0.0Y0.0\nX10.0Y0.0\nM30\n"
     out = strength._plant(drl, {"pair": 0.45}).splitlines()

@@ -238,7 +238,10 @@ machine.
      wave (the far port at a notch read 58 ohm, eps_eff 3.3 for 3.65, and a
      real gamma of 1.3 Np/m on a lossless line, which read as sigma_max 1.006).
      `fit_feed` fits Z(f) and eps_eff(f) over the band with gamma imaginary, and
-     `feed_vi` solves (a, b) over all five probes. With gamma imaginary, passivity
+     `feed_vi` solves (a, b) over all five probes. The fit is read only over the
+     band that carried the line, is held at its end values outside, and is
+     refitted at a lower degree (then clipped) if it leaves 1 <= eps_eff <= 1.05 er
+     or half to twice the drawn line's impedance (#1648). With gamma imaginary, passivity
      says nothing about the fitted phase, so eps_eff was checked on its own: a
      30 mm thru's probe-to-probe phase over the long baseline averages within
      about 1 % of the fit (it ripples, on a 51-53 ohm line in a 50 ohm system).
