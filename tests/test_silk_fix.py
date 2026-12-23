@@ -67,6 +67,40 @@ def test_plan_maps_each_silk_finding_to_one_op():
     assert len(place_edit.validate_ops({"version": 1, "ops": ops})) == 5
 
 
+def test_run_repeats_while_the_drc_cap_hides_silk(tmp_path, monkeypatch):
+    """KiCad names at most 199 findings per check: a pass that clears them
+    uncovers the rest, so silk_fix plans and applies again until none is
+    left, and stops when a pass brings nothing new."""
+    import kc
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+
+    def ref(r):
+        return _v("silk_overlap", (f"Reference field of {r}", [0, 0], "u"),
+                  ("Segment of X1 on F.Silkscreen", [0, 0], ""))
+    reports = [[ref("R1"), ref("R2"), _v("clearance", ("Track", [0, 0], ""))],
+               [ref("R3"), _v("clearance", ("Track", [0, 0], ""))],
+               [_v("clearance", ("Track", [0, 0], ""))]]
+    applied = []
+    monkeypatch.setattr(kc, "resolve_cli", lambda: "cli")
+    monkeypatch.setattr(kc, "run_drc",
+                        lambda cli, b: {"violations": reports.pop(0)})
+    monkeypatch.setattr(place_edit, "apply_ops", lambda b, ops: (
+        applied.extend(ops) or [{"op": o["op"]} for o in ops]))
+    payload, _ = silk_fix.run(["--pcb", str(pcb)])
+    hidden = [o["ref"] for o in applied if o["op"] == "set_text"]
+    assert hidden == ["R1", "R2", "R3"]
+    assert payload["passes"] == 2 and payload["silk_after"] == 0
+    assert payload["status"] == "pass"
+
+    # a finding no op clears (the same op again) ends the loop
+    reports[:] = [[ref("R9")]] * 4
+    applied.clear()
+    payload, _ = silk_fix.run(["--pcb", str(pcb)])
+    assert payload["passes"] == 1 and payload["status"] == "violations"
+    assert [o["ref"] for o in applied if o["op"] == "set_text"] == ["R9"]
+
+
 def test_report_shapes():
     v = [_v("silk_overlap", ("Reference field of C1", [0, 0], "u"))]
     assert silk_fix._violations({"violations": v}) == v

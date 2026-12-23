@@ -61,10 +61,8 @@ table rather than guessing.
 
   mating_silk_arrow_face  (warning) a connector of a family marked
                        entry_arrows (screw terminals) prints its wire-entry
-                       arrows on a face other than its mouth (#1591: the
-                       WJ500V-5.08 library footprint prints them on the solid
-                       -y wall, and bb-adc J1 shipped turned round because a
-                       render of those arrows was trusted). An arrow is a
+                       arrows on a face other than its mouth, so whoever
+                       holds the wire is sent to the wrong side. An arrow is a
                        filled silk polygon on the part's own side with one
                        vertex at one end of an axis and two or more at the
                        other; the face it sits on is read from the body's

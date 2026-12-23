@@ -1,0 +1,185 @@
+{
+ "_source": "KiCad 10.0.6 kicad-cli pcb drc --format json --severity-all on the pd_trigger route fixture (tests/fixtures/stages/pd_trigger/route), its .kicad_dru being kicad10_probe.json's base + a case's text + a newline, as in that fixture. Each case is one rule whose condition tries one word or symbol; every name in it is '/NOPE', a net the board lacks, so a file KiCad reads gives the base's 0 violations and one it drops gives 56, the board-setup values alone (#1308). kicad is ok or void by that count.",
+ "cases": {
+  "k01_matches": {
+   "text": "(rule \"m1\" (constraint clearance (min 0.01mm)) (condition \"A.NetName matches '/NOPE*'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k02_eqwild": {
+   "text": "(rule \"m2\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE*'\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k03_and_word": {
+   "text": "(rule \"m3\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' and B.NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k04_or_word": {
+   "text": "(rule \"m4\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' or B.NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k05_not_word": {
+   "text": "(rule \"m5\" (constraint clearance (min 0.01mm)) (condition \"not A.NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k06_true_word": {
+   "text": "(rule \"m6\" (constraint clearance (min 0.01mm)) (condition \"true\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k07_bare_prop": {
+   "text": "(rule \"m7\" (constraint clearance (min 0.01mm)) (condition \"NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k08_lower_a": {
+   "text": "(rule \"m8\" (constraint clearance (min 0.01mm)) (condition \"a.NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k09_L_layer": {
+   "text": "(rule \"m9\" (constraint clearance (min 0.01mm)) (condition \"L == 'F.Cu'\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k10_bang": {
+   "text": "(rule \"m10\" (constraint clearance (min 0.01mm)) (condition \"!(A.NetName == '/NOPE')\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k11_neq": {
+   "text": "(rule \"m11\" (constraint clearance (min 0.01mm)) (condition \"A.NetName != '/NOPE'\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k12_in_word": {
+   "text": "(rule \"m12\" (constraint clearance (min 0.01mm)) (condition \"A.NetName in '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k13_like_op": {
+   "text": "(rule \"m13\" (constraint clearance (min 0.01mm)) (condition \"A.NetName ~= '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k14_dq_str": {
+   "text": "(rule \"m14\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == NOPE\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k15_num_unit": {
+   "text": "(rule \"m15\" (constraint clearance (min 0.01mm)) (condition \"A.Width > 0.2mm\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k16_B_fn": {
+   "text": "(rule \"m16\" (constraint clearance (min 0.01mm)) (condition \"B.isPlated()\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k17_C_obj": {
+   "text": "(rule \"m17\" (constraint clearance (min 0.01mm)) (condition \"C.NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k18_dollar": {
+   "text": "(rule \"n1\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' && $\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k19_bracket": {
+   "text": "(rule \"n2\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' && [1]\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k20_percent": {
+   "text": "(rule \"n3\" (constraint clearance (min 0.01mm)) (condition \"1 % 2 == 1\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k21_semi": {
+   "text": "(rule \"n4\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE';\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k22_single_amp": {
+   "text": "(rule \"n5\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' & B.NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k23_single_bar": {
+   "text": "(rule \"n6\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' | B.NetName == '/NOPE'\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k24_A_alone": {
+   "text": "(rule \"n7\" (constraint clearance (min 0.01mm)) (condition \"A == '/NOPE'\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k25_space_dot": {
+   "text": "(rule \"n8\" (constraint clearance (min 0.01mm)) (condition \"A .NetName == '/NOPE'\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k26_open_quote": {
+   "text": "(rule \"n9\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k27_L_dot": {
+   "text": "(rule \"n10\" (constraint clearance (min 0.01mm)) (condition \"L.Name == 'F.Cu'\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k28_num_word": {
+   "text": "(rule \"n11\" (constraint clearance (min 0.01mm)) (condition \"A.Width > 1 mm\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k29_comma_args": {
+   "text": "(rule \"n12\" (constraint clearance (min 0.01mm)) (condition \"A.intersectsArea('x', 'y')\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k30_B_alone": {
+   "text": "(rule \"n13\" (constraint clearance (min 0.01mm)) (condition \"B\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k31_underscore_word": {
+   "text": "(rule \"n14\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' && my_var\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k32_nested_fn": {
+   "text": "(rule \"n15\" (constraint clearance (min 0.01mm)) (condition \"A.existsOnLayer('F.Cu') && !B.isPlated()\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k33_gt_eq": {
+   "text": "(rule \"n16\" (constraint clearance (min 0.01mm)) (condition \"A.Width >= 0.1mm && A.Width <= 1mm\"))",
+   "kicad": "ok",
+   "violations": 0
+  },
+  "k34_colon": {
+   "text": "(rule \"n17\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '/NOPE' ? 1 : 0\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k35_caret": {
+   "text": "(rule \"n18\" (constraint clearance (min 0.01mm)) (condition \"1 ^ 1\"))",
+   "kicad": "void",
+   "violations": 56
+  },
+  "k36_backslash": {
+   "text": "(rule \"n19\" (constraint clearance (min 0.01mm)) (condition \"A.NetName == '\\\\NOPE'\"))",
+   "kicad": "ok",
+   "violations": 0
+  }
+ }
+}

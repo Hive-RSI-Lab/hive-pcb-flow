@@ -448,3 +448,59 @@ def test_escape_open_helpers():
     d = dists(p1, 1.0, 2.0, 3.0, 4.0)
     assert d[1] == 2.0 and d[3] == 4.0 and d[0] > 1e5 and d[2] > 1e5
     assert dists(p2, 1.0, 2.0, 3.0, 4.0) == (1.0, 2.0, 3.0, 4.0)
+
+
+def test_pair_without_matched_terminals_is_reported_not_raised(tmp_path,
+                                                                monkeypatch):
+    # one edge SMA per leg, each through its own 0 ohm: no part carries both
+    # halves, so every pad is a stub. Before the guard KRT got a pair with no
+    # pads left, printed no JSON_SUMMARY and the CheckError ended the run.
+    body = _fp("J5", 10, 10, _pad("1", 0, 0, "/A_P", 0.4, "rect"))
+    body += _fp("J6", 10, 20, _pad("1", 0, 0, "/A_N", 0.4, "rect"))
+    body += _fp("R3", 30, 10, _pad("1", 0, 0, "/X", 0.4, "rect")
+                + _pad("2", 1, 0, "/A_P", 0.4, "rect"))
+    body += _fp("R4", 30, 20, _pad("1", 0, 0, "/Y", 0.4, "rect")
+                + _pad("2", 1, 0, "/A_N", 0.4, "rect"))
+    staged = _pcb(tmp_path, body, "staged")
+    before = staged.read_text()
+
+    def no_krt(*a, **k):
+        raise AssertionError("KRT must not run for a starved pair")
+    monkeypatch.setattr(rc, "run_krt", no_krt)
+    ctx = {"staged": staged, "work": tmp_path, "krt": tmp_path,
+           "floors": dict(rc.KICAD_DEFAULTS), "fab_file": tmp_path / "f",
+           "grid_step": 0.05, "timeout_s": 10}
+    fact, v = rc.route_diff_item(ctx, {"p": "/A_P", "n": "/A_N",
+                                       "impedance_ohm": 100})
+    assert fact is None and v["kind"] == "critical_no_terminals"
+    assert set(v["starved"]) == {"/A_P", "/A_N"}
+    assert staged.read_text() == before
+
+
+def test_single_item_timeout_is_reported_not_raised(tmp_path, monkeypatch):
+    # a power batch that outlives --timeout-s used to raise out of run() and
+    # throw away every pair already routed on the staged board
+    staged = _pcb(tmp_path, _fp("R1", 10, 10, _pad("1", 0, 0, "+3V3", 0.4,
+                                                    "rect")), "staged")
+    before = staged.read_text()
+
+    def timed_out(*a, **k):
+        raise rc.KrtTimeout("KRT route.py timed out after 10s")
+    monkeypatch.setattr(rc, "run_krt", timed_out)
+    ctx = {"staged": staged, "work": tmp_path, "krt": tmp_path,
+           "floors": dict(rc.KICAD_DEFAULTS), "fab_file": tmp_path / "f",
+           "grid_step": 0.05, "timeout_s": 10}
+    facts, vs = rc._route_single_item(ctx, "power", ["+3V3"], [], {})
+    assert facts == []
+    assert [v["reason"] for v in vs] == ["krt-timeout"]
+    assert staged.read_text() == before
+
+
+def test_checkpoint_pairs_survives_the_next_fresh_work_dir(tmp_path):
+    work = tmp_path / "route_critical"
+    rc.routelib.fresh_work_dir(work)
+    staged = work / "b.kicad_pcb"
+    staged.write_text("(kicad_pcb pairs)")
+    out = rc.checkpoint_pairs(staged, work)
+    rc.routelib.fresh_work_dir(work)
+    assert out.parent == tmp_path and out.read_text() == "(kicad_pcb pairs)"

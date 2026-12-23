@@ -249,6 +249,32 @@ def test_ports_find_net_width_reference_and_carry_the_feed(cpwg4):
         assert d[1] - d[0] == pytest.approx(d[2] - d[1], abs=1e-5)
 
 
+def test_no_stitch_post_lands_on_another_ports_line(tmp_path):
+    """A pair's partner crosses the port's edge on the port's layer like a
+    coplanar ground does; a post on it shorts that line to the plane (every
+    feed read as a near short). Only nets that are no port's get posts."""
+    pair = CPWG4.replace('(net 0 "") (net 1 "RF") (net 2 "GND")',
+                         '(net 0 "") (net 1 "RF") (net 2 "GND") (net 3 "RF_N")')
+    pair = pair.replace('(segment (start 0 5) (end 20 5) (width 0.4) (layer "F.Cu") (net 1))',
+                        '(segment (start 0 5) (end 20 5) (width 0.4) (layer "F.Cu") (net 1))\n'
+                        '  (segment (start 0 5.6) (end 20 5.6) (width 0.4) (layer "F.Cu") (net 3))')
+    # no F.Cu ground pour: the partner is the only other copper at the edge
+    pair = re.sub(r'\(zone \(net 2\) \(net_name "GND"\) \(layer "F\.Cu"\).*?\n  \(zone',
+                  '(zone', pair, flags=re.S)
+    f = tmp_path / "pair.kicad_pcb"
+    f.write_text(pair)
+    g = eb.extract(f, [0, 0, 20, 10], parts={"R1": 49.9})
+    csx, where = eb.deck(g, ["0,5,-x,F.Cu,0.4", "0,5.6,-x,F.Cu,0.4"], 6e9)
+    assert [pr["net"] for pr in where["ports"]] == ["RF", "RF_N"]
+    root = ET.fromstring(csx.xml())
+    for b in (b for p in root.iter("Metal") if p.get("Name") == "barrels" for b in p.iter("Box")):
+        p1, p2 = b.find("P1"), b.find("P2")
+        y0, y1 = sorted((float(p1.get("Y")), float(p2.get("Y"))))
+        if max(float(p1.get("X")), float(p2.get("X"))) < 0:      # on a feed
+            for yc in (5.0, 5.6):
+                assert not (y0 < yc + 0.2 and y1 > yc - 0.2), (yc, y0, y1)
+
+
 def test_port_errors_name_the_problem(cpwg4):
     g = eb.extract(cpwg4, [0, 0, 20, 10])
     with pytest.raises(ValueError, match="crosses the region edge"):

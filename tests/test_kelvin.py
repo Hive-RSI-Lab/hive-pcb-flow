@@ -399,6 +399,37 @@ def test_back_pour_by_a_through_hole_tap_is_the_tap(tmp_path):
     assert not vios and f["reached"]
 
 
+def _shared_line(cap_at_x=30.0):
+    """R1.1 and C2.1 (a divider's top and its feed-forward capacitor) on one
+    line to C1.1: the line runs through C2.1's pad on its way."""
+    ff = _fp("C2", "10p", cap_at_x, 15, ("1", 0, "P", ""))
+    return _rail() + ff
+
+
+def test_two_sense_pads_sharing_a_line_are_not_a_join(tmp_path):
+    """Two sense_pads keys naming one tap are one line: each may run through
+    the other's pad, which draws no load current."""
+    pcb = _board(tmp_path, _shared_line())
+    both = {"R1.1": "C1.1", "C2.1": "C1.1"}
+    vios, facts = _sense(pcb, [{"net": "P", "sense_pads": both}])
+    assert not vios and len(facts) == 2
+    assert all(f["reached"] and not f["joins"] for f in facts)
+
+
+def test_an_undeclared_pad_on_the_line_is_still_a_join(tmp_path):
+    """The planted twin: C2.1 not declared may be a load, so it is one."""
+    (v,), _ = _sense(_board(tmp_path, _shared_line()))
+    assert v["kind"] == "sense_tap_off_pad" and "joins" in v["msg"]
+
+
+def test_a_mate_sitting_in_a_pour_does_not_hide_it(tmp_path):
+    """Walking on through a declared pad still meets the pour it sits in."""
+    pcb = _board(tmp_path, _shared_line() + _zone("P", 27, 13.5, 33, 16.5))
+    both = {"R1.1": "C1.1", "C2.1": "C1.1"}
+    vios, _ = _sense(pcb, [{"net": "P", "sense_pads": both}])
+    assert "sense_tap_off_pad" in {v["kind"] for v in vios}
+
+
 def test_sense_line_not_routed_is_missing(tmp_path):
     (v,), (f,) = _sense(_board(tmp_path, _rail("")))
     assert v["kind"] == "sense_tap_missing" and not f["reached"]
@@ -478,6 +509,31 @@ def test_sense_pair_routed_together_is_quiet(tmp_path):
     vios, (f,), left = _lines(_board(tmp_path, _pair_circuit(TOGETHER)))
     assert not vios and not left
     assert f["loop_mm2"] < f["allowed_mm2"]
+
+
+def _monitor_circuit(bus_name="VBUS"):
+    """TOGETHER, with a third pin on IN-'s line: a power monitor's VBUS
+    strapped to IN- (INA226), or a pin that is no bus input."""
+    c = _pair_circuit(TOGETHER)
+    u1 = _fp("U1", "INA240", 30, 26, ("1", -1, "A", "IN+"),
+             ("2", 1, "B", "IN-"), size=1)
+    assert u1 in c
+    return (c.replace(u1, _fp("U1", "INA226", 30, 26, ("1", -1, "A", "IN+"),
+                              ("2", 1, "B", "IN-"), ("3", 3, "B", bus_name),
+                              size=1))
+            + _seg("B", 31, 26, 33, 26, 0.2))
+
+
+def test_monitor_bus_pin_strapped_to_the_line_is_not_a_join(tmp_path):
+    vios, (f,), left = _lines(_board(tmp_path, _monitor_circuit()))
+    assert not left and all(x["reached"] and not x["joins"]
+                            for x in f["lines"])
+    assert not vios
+
+
+def test_another_pin_strapped_to_the_line_is_a_join(tmp_path):
+    vios, facts, left = _lines(_board(tmp_path, _monitor_circuit("VS")))
+    assert vios or left or any(x["joins"] for f in facts for x in f["lines"])
 
 
 POWER = {"power": [{"net": "A", "current_a": 3}]}
