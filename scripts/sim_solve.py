@@ -1456,6 +1456,8 @@ def main(argv=None) -> int:
             print(f"toolchain: {res['toolchain'] or '(none: set HWDE_EDA_TOOLCHAIN)'}")
             for k, t in res["tools"].items():
                 print(f"  {k:10} {t['version'] or 'missing':28} {t['kind']}")
+            for k, prog in res["fronts"].items():
+                print(f"front: {k} runs through {prog}")
         return 0 if res["toolchain"] else 1
 
     if args.cmd == "validate":
