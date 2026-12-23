@@ -2980,3 +2980,27 @@ def test_a_name_on_the_wire_to_a_moved_pin_goes_with_it():
     assert left() == {1, 2}
     # at a joint with another wire the name still names that wire
     assert left(("wire", (0, 0), [(2 * G, 0.0), (6 * G, 0.0)], [], None)) == {1}
+
+
+@pytest.mark.parametrize("name,ground", [
+    ("0V", True), ("/0V", True), ("0V_ISO", True), ("PGND", True), ("VSSA", True),
+    ("0V85", False), ("/PWR_0V85_PG", False), ("0V9_MGT", False), ("0V75", False)])
+def test_a_rail_below_one_volt_is_not_ground(name, ground):
+    assert bool(sl._GND.search(name)) is ground
+
+
+def test_a_core_rail_sheet_is_redrawn_with_its_nets(tmp_path):
+    """0V85 and its power-good read as ground once, and were joined to GND: the
+    self-check refused the redraw and the generator's raw page shipped."""
+    s = schlib.Sheet("core")
+    s.add_component("Device:C", "C1", "100u", (50.8, 50.8))
+    s.wire_pins("C1", {"1": "0V85", "2": "GND"})
+    s.add_component("Device:R", "R1", "10k", (76.2, 50.8))
+    s.wire_pins("R1", {"1": "VDD5", "2": "PWR_0V85_PG"})
+    s.add_component("Device:R", "R2", "10k", (101.6, 50.8))
+    s.wire_pins("R2", {"1": "PWR_0V85_PG", "2": "GND"})
+    old = sl.Sheet(s.save(tmp_path, readable=False))
+    text, _r, _b = sl.redraw(old)
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    assert sl._partition(old).keys() == sl._partition(sl.Sheet(out)).keys()
