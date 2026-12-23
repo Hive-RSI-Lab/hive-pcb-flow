@@ -278,6 +278,17 @@ rules as routing constraints; cite the record id when you apply one.
   `placement_adjust_request` {nets, refs, region, reason, suggestions}, DO
   NOT wing it: return it to the orchestrator verbatim - the P7->P6 backward
   edge is the orchestrator's to take (placement micro-adjust, then re-route).
+- Opens left all over the board, or with no part or region you can name as the
+  cause, after route_auto and route_finish (or route_close): ask for the next
+  placement seed in OPEN, `next_seed: <opens> open, <completion>, seed <N>`,
+  before you suggest another strategy (stackup, sides, zones, packing). Give
+  the route_auto options you used: the next seed is routed with the same ones
+  and the better board is kept. route_auto attaches a request to every short
+  route, so return that too; `next_seed` is taken first. `--tries` shuffles the net order on ONE
+  placement; it does not replace this. Why (#1666): over ten seeds of the same
+  flow one board's route closed 66 % to 76 % of its signal nets (one seed's
+  route died), and picking among strategies did no better than the default
+  flow given two seeds, for the same number of full routes.
 - A dead end no placement move fixes (a netclass width floor wider than a
   pad - `parts/layout_implications.json` `routing.max_stub_width_mm` - on a
   part that cannot take a pour) is a `cross_stage_request` {refs, need,
