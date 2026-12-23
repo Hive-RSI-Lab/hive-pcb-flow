@@ -373,8 +373,8 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from shapely import STRtree
-from shapely.geometry import LineString, MultiPolygon, Point
+from shapely import STRtree, dwithin, prepare
+from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points, unary_union
 from shapely.prepared import prep
 
@@ -693,6 +693,25 @@ def _memo(bg: geom.BoardGeom, key: tuple, build, keep=None):
     return cache[key][0]
 
 
+def _pad_joins(bg: geom.BoardGeom, net: str, layer: str, fill) -> dict:
+    """{id(pad): the copper of `fill` a plated pad joins on `layer`}, for
+    _stitches. Once per fill: a board's pours are judged against each other."""
+    def build():
+        parts = _polygons(fill)
+        for g in parts:
+            prepare(g)
+        out = {}
+        for p in bg.pads_of(net):
+            if p.drill is None or len(p.layers) < 2 or layer not in p.layers:
+                continue
+            touching = [g for g in parts if dwithin(g, p.poly, TOUCH_MM)]
+            if touching:
+                out[id(p)] = unary_union(touching).intersection(
+                    p.poly.buffer(THT_JOIN_MM))
+        return out
+    return _memo(bg, ("pad_joins", net, layer, id(fill)), build, keep=fill)
+
+
 def _stitches(bg: geom.BoardGeom, net: str, fills: dict) -> list[dict]:
     """Per same-net via and plated through-hole, {layer: geometry} of the
     copper it joins on that layer: the places where fills on different
@@ -704,20 +723,11 @@ def _stitches(bg: geom.BoardGeom, net: str, fills: dict) -> list[dict]:
     around its relief. The spokes' own ampacity is relief_on_power_pad's
     to judge, as the via barrel's is the transition-via rule's."""
     out = [{l: v.poly for l in v.layers} for v in bg.vias_of(net)]
-    for p in bg.pads_of(net):
-        if p.drill is None or len(p.layers) < 2:
-            continue
-        ring = p.poly.buffer(THT_JOIN_MM)
-        joins = {}
-        for l in p.layers:
-            f = fills.get(l)
-            if f is None or f.is_empty:
-                continue
-            touching = [g for g in getattr(f, "geoms", [f])
-                        if g.distance(p.poly) <= TOUCH_MM]
-            if touching:
-                joins[l] = unary_union(touching).intersection(ring)
-        out.append(joins)
+    joins = {l: _pad_joins(bg, net, l, f) for l, f in fills.items()
+             if f is not None and not f.is_empty}
+    out += [{l: joins[l][id(p)] for l in p.layers
+             if id(p) in joins.get(l, ())}
+            for p in bg.pads_of(net) if p.drill is not None and len(p.layers) > 1]
     return out
 
 
@@ -846,7 +856,10 @@ def _neck_graph_build(bg: geom.BoardGeom, net: str, layer: str, fill,
     other_nodes = []                     # (layer, reach polygon)
     for l, (ofill, oreq) in others.items():
         r = oreq / 2.0
-        other_nodes += [(l, part.buffer(r + 0.01)) for part in _pieces(ofill, r)]
+        other_nodes += _memo(
+            bg, ("reach", net, l, id(ofill), r),
+            lambda: [(l, part.buffer(r + 0.01)) for part in _pieces(ofill, r)],
+            keep=ofill)
 
     built = {}
 
@@ -1107,7 +1120,7 @@ def _stub_loads(bg: geom.BoardGeom, net: str, refs, power,
 def _layer_pieces(bg: geom.BoardGeom, net: str, layer: str):
     """(parts of the net's copper on `layer`; per part, the (track id() or
     id(None), polygon) items it is the union of; per track id(), its parts):
-    the index _copper_without rebuilds one part from. An item lies wholly
+    the index _parts_without rebuilds one part from. An item lies wholly
     in the part that holds its representative point."""
     def build():
         cop = bg.net_copper(net, layer)
@@ -1138,12 +1151,45 @@ def _layer_pieces(bg: geom.BoardGeom, net: str, layer: str):
     return _memo(bg, ("layer_pieces", net, layer), build)
 
 
-def _copper_without(bg: geom.BoardGeom, net: str, layer: str, drop):
-    """The net's copper on `layer` without the track `drop`. Only the part
-    `drop` lies in changes, so only that part is rebuilt from its own items
-    (#timeouts: rebuilding the whole layer per bridge track tried was a big
-    share of the time on large pours). Falls back to the whole union when
-    an item can't be placed in exactly one part."""
+def _net_items(bg: geom.BoardGeom, net: str):
+    """(the net's vias, then its pads; an STRtree of their copper; id() ->
+    index)."""
+    def build():
+        items = bg.vias_of(net) + bg.pads_of(net)
+        return (items, STRtree([it.poly for it in items]),
+                {id(it): n for n, it in enumerate(items)})
+    return _memo(bg, ("net_items", net), build)
+
+
+def _touching(bg: geom.BoardGeom, net: str, layer: str, part) -> list[int]:
+    """Indices of the _net_items whose copper on `layer` touches `part`. One
+    query per part, not per item: the query prepares the geometry it is
+    given, and a ground pour's part has tens of thousands of vertices."""
+    items, tree, _ = _net_items(bg, net)
+    return [int(n) for n in tree.query(part, predicate="intersects")
+            if layer in items[int(n)].layers]
+
+
+def _polygons(geometry) -> list:
+    return [g for g in getattr(geometry, "geoms", [geometry])
+            if g.geom_type == "Polygon" and not g.is_empty]
+
+
+def _layer_parts(bg: geom.BoardGeom, net: str, layer: str) -> list:
+    """[(part, its _touching)] of the net's copper on `layer`: the parts a
+    cut elsewhere leaves as they are."""
+    return _memo(bg, ("layer_parts", net, layer), lambda: [
+        (g, _touching(bg, net, layer, g))
+        for g in _polygons(bg.net_copper(net, layer))])
+
+
+def _parts_without(bg: geom.BoardGeom, net: str, layer: str, drop) -> list:
+    """_layer_parts of `layer` without the track `drop`; _touching is None
+    on a part built here. Only the part `drop` lies in changes, so only that
+    part is rebuilt from its own items (#timeouts: rebuilding the whole layer
+    per bridge track tried was a big share of the time on large pours). Falls
+    back to the whole union when an item can't be placed in exactly one
+    part."""
     idx = _layer_pieces(bg, net, layer)
     if idx is not None:
         parts, members, of_track = idx
@@ -1151,19 +1197,25 @@ def _copper_without(bg: geom.BoardGeom, net: str, layer: str, drop):
         if mine is not None and len(mine) == 1:
             c = next(iter(mine))
             rest = geom._union([g for who, g in members[c] if who != id(drop)])
-            out = [g for i, g in enumerate(parts) if i != c]
-            out += [g for g in getattr(rest, "geoms", [rest])
-                    if g.geom_type == "Polygon" and not g.is_empty]
-            return _multi(out)
-    return geom._union(
+            out = [p for i, p in enumerate(_layer_parts(bg, net, layer))
+                   if i != c]
+            return out + [(g, None) for g in _polygons(rest)]
+    return [(g, None) for g in _polygons(geom._union(
         [t.poly for t in bg.tracks_of(net, layer) if t is not drop]
         + [p.poly for p in bg.pads_of(net, layer)]
         + [v.poly for v in bg.vias_of(net, layer)]
-        + [z.fill_on(layer) for z in bg.zones_of(net, layer)])
+        + [z.fill_on(layer) for z in bg.zones_of(net, layer)]))]
 
 
-def _multi(polys):
-    return MultiPolygon(polys) if polys else MultiPolygon()
+def _parts_outside(parts: list, wall) -> list:
+    """`parts` minus the copper of `wall`; a part clear of it is kept."""
+    fence, out = prep(wall), []
+    for g, touching in parts:
+        if fence.intersects(g):
+            out += [(q, None) for q in _polygons(g.difference(wall))]
+        else:
+            out.append((g, touching))
+    return out
 
 
 def _copper_graph(bg: geom.BoardGeom, net: str, walls: dict | None = None,
@@ -1174,17 +1226,18 @@ def _copper_graph(bg: geom.BoardGeom, net: str, walls: dict | None = None,
     hits(item) -> indices of the nodes its copper touches on its own
     layers)."""
     _tick()
-    nodes = []
+    items, _, index = _net_items(bg, net)
+    nodes, at_item = [], [[] for _ in items]
     for l in bg.copper_layers:
-        cop = bg.net_copper(net, l)
-        if drop is not None and l == drop.layer:
-            cop = _copper_without(bg, net, l, drop)
-        if walls and l in walls and not cop.is_empty:
-            cop = cop.difference(walls[l])
-        if cop.is_empty:
-            continue
-        nodes += [(l, g) for g in getattr(cop, "geoms", [cop])
-                  if g.geom_type == "Polygon" and not g.is_empty]
+        parts = _layer_parts(bg, net, l) if drop is None or l != drop.layer \
+            else _parts_without(bg, net, l, drop)
+        if walls and l in walls:
+            parts = _parts_outside(parts, walls[l])
+        for g, touching in parts:
+            for n in (_touching(bg, net, l, g) if touching is None
+                      else touching):
+                at_item[n].append(len(nodes))
+            nodes.append((l, g))
     parent = list(range(len(nodes)))
 
     def find(i):
@@ -1192,22 +1245,28 @@ def _copper_graph(bg: geom.BoardGeom, net: str, walls: dict | None = None,
             parent[i] = parent[parent[i]]
             i = parent[i]
         return i
-    tree = STRtree([g for _, g in nodes]) if nodes else None
+    trees = []
 
     def hits(item) -> list[int]:
-        if tree is None:
+        if id(item) in index:
+            return at_item[index[id(item)]]
+        if not nodes:
             return []
+        if not trees:
+            trees.append(STRtree([g for _, g in nodes]))
         layers = getattr(item, "layers", None) or (item.layer,)
-        return [int(i) for i in tree.query(item.poly, predicate="intersects")
+        return [int(i) for i in trees[0].query(item.poly, predicate="intersects")
                 if nodes[int(i)][0] in layers]
     links = [v for v in bg.vias_of(net) if id(v) not in skip]
     links += [p for p in bg.pads_of(net) if id(p) not in skip
               and p.drill is not None and len(p.layers) > 1]
+    fences = {l: prep(w) for l, w in (walls or {}).items()}
     for it in links:
-        hole = Point(getattr(it, "at", None) or it.center)
-        if walls and any(l in walls and walls[l].contains(hole)
-                         for l in it.layers):
-            continue                     # its barrel belongs to a wall
+        if fences:
+            hole = Point(getattr(it, "at", None) or it.center)
+            if any(l in fences and fences[l].contains(hole)
+                   for l in it.layers):
+                continue                 # its barrel belongs to a wall
         h = hits(it)
         for i in h[1:]:
             parent[find(i)] = find(h[0])
@@ -1818,42 +1877,65 @@ def _neck_sides_build(bg: geom.BoardGeom, net: str, layer: str, fill,
             for l in v.layers:
                 by_layer.setdefault(l, []).append(v.poly)
         walls[k] = {l: unary_union(ps) for l, ps in by_layer.items()}
-    links = bg.vias_of(net) + [p for p in bg.pads_of(net)
-                               if p.drill is not None and len(p.layers) > 1]
-    def clean(k, reached, cn, chits):
+    return _Sides(bg, net, required, groups, walls)
+
+
+class _Sides:
+    """The (refs, clean) sides of a split pour, each worked out when a caller
+    first gets to it. A side costs one graph of the whole net, and a ground
+    pour of a big board splits into hundreds: both callers stop as soon as
+    the answer is settled, and no side keeps more than the copper it reaches
+    (#2089: every side kept its graph, 5.6 GB on one ground net)."""
+
+    def __init__(self, bg, net, required, groups, walls):
+        self.bg, self.net, self.required = bg, net, required
+        self.groups, self.walls = groups, walls
+        self.keys, self.done = list(groups), []
+        self.links = bg.vias_of(net) + [
+            p for p in bg.pads_of(net)
+            if p.drill is not None and len(p.layers) > 1]
+
+    def __iter__(self):
+        for n, k in enumerate(self.keys):
+            if n == len(self.done):
+                self.done.append(self._side(k))
+            yield self.done[n]
+
+    def _side(self, k):
+        rest = [self.walls[h] for h in self.groups if h != k]
+        wall = {l: unary_union([w[l] for w in rest if l in w])
+                for l in {l for w in rest for l in w}}
+        cn, cfind, chits = _copper_graph(self.bg, self.net, wall)
+        start = {cfind(i) for v in self.groups[k]["vias"] for i in chits(v)}
+        reached = {i for i in range(len(cn)) if cfind(i) in start}
+        refs = {p.ref for p in self.bg.pads_of(self.net)
+                if set(chits(p)) & reached}
+        parts = [cn[i] for i in sorted(reached)]
+        links = [it for it in self.links if set(chits(it)) & reached]
+        return refs, _once(partial(self._clean, k, parts, links))
+
+    def _clean(self, k, parts, links):
         # where this side meets the others: same-layer edges and stitches
         touched, contacts = set(), []
-        for h in groups:
+        for h in self.groups:
             if h == k:
                 continue
-            for i in reached:
-                l, part = cn[i]
-                w = walls[h].get(l)
+            wall = self.walls[h]
+            for l, part in parts:
+                w = wall.get(l)
                 if w is not None and part.buffer(TOUCH_MM).intersects(w):
                     touched.add(h)
                     contacts.append(part.buffer(TOUCH_MM).intersection(w))
             for it in links:
-                if set(chits(it)) & reached and any(
-                        l in walls[h] and it.poly.intersects(walls[h][l])
-                        for l in it.layers):
+                if any(l in wall and it.poly.intersects(wall[l])
+                       for l in it.layers):
                     touched.add(h)
                     contacts.append(it.poly)
-        joints = unary_union(contacts).buffer(required / 2.0) \
+        if len(touched) > 1:
+            return False
+        joints = unary_union(contacts).buffer(self.required / 2.0) \
             if contacts else None
-        return not (len(touched) > 1 or (
-            joints is not None and
-            len(getattr(joints, "geoms", [joints])) > 1))
-    sides = []
-    for k, g in groups.items():
-        rest = [walls[h] for h in groups if h != k]
-        wall = {l: unary_union([w[l] for w in rest if l in w])
-                for l in {l for w in rest for l in w}}
-        cn, cfind, chits = _copper_graph(bg, net, wall)
-        start = {cfind(i) for v in g["vias"] for i in chits(v)}
-        reached = {i for i in range(len(cn)) if cfind(i) in start}
-        refs = {p.ref for p in bg.pads_of(net) if set(chits(p)) & reached}
-        sides.append((refs, _once(partial(clean, k, reached, cn, chits))))
-    return sides
+        return joints is None or len(getattr(joints, "geoms", [joints])) <= 1
 
 
 def neck_leaf_bound(bg: geom.BoardGeom, net: str, layer: str, fill,
@@ -1868,12 +1950,12 @@ def neck_leaf_bound(bg: geom.BoardGeom, net: str, layer: str, fill,
     for refs, clean in sides:
         if _loads(bg, refs) is None:
             mains += 1
+            if mains > 1:
+                return None
         elif not clean():
             return None                  # may bypass the neck: no bound
         else:
             leaf_refs |= refs
-    if mains > 1:
-        return None
     return _loads(bg, leaf_refs), sorted(leaf_refs)
 
 
@@ -1883,7 +1965,13 @@ def neck_branch(bg: geom.BoardGeom, net: str, layer: str, fill,
     sides = _neck_sides(bg, net, layer, fill, required, others)
     if sides is None:
         return None
-    far = branch_refs(bg, net, [refs for refs, _ in sides], sources)
+    all_refs, holding = [], 0
+    for refs, _ in sides:
+        holding += bool(refs & sources[0])
+        if holding > 1:                  # branch_refs would say None
+            return None
+        all_refs.append(refs)
+    far = branch_refs(bg, net, all_refs, sources)
     if far is None or any(not clean() for refs, clean in sides
                           if not refs & sources[0]):
         return None
