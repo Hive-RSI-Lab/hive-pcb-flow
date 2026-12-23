@@ -287,6 +287,9 @@ PLACEMENT: dict[str, dict[str, dict[str, str]]] = {
     # annealer never flips a pinned cluster.
     "sides": {"required": {"ref": "str", "side": "side"},
               "optional": {"reason": "str"}},
+    # a connector inside its cage: the place gate judges the pair by copper
+    "nested": {"required": {"outer": "str", "inner": "str"},
+               "optional": {"reason": "str"}},
     # a connector whose mate lies on the board (a display's flex tail):
     # check_mating holds it to this corridor instead of the edge rule
     "mates": {"required": {"ref": "str", "mate": "str",
