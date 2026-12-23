@@ -2860,7 +2860,7 @@ class _Monitor:
             run = round(xv + side * STUB * i, 4)
             row = round(foot - 2 * STUB * i, 4)
             named = bool(n.hiers or n.globals)
-            name = text_w(n.name()) + 2 * STUB if named else 0.0
+            name = text_w(n.name()) + STUB if named else 0.0
             x = side * max(side * x, side * run + (0.0 if named else text_w(n.name()) + STUB))
             x = side * snap_up(side * x)
             self.wire(n, (self.edge[side], py), (run, py), (run, row), (x, row))
@@ -2909,7 +2909,7 @@ class _Monitor:
         self.drawn.add(gate.id)
         if re.search(r"WAKE", gate.name(), re.I):
             self.groups.append(("Wake switch", [q, r]))
-        return round(e[0] - text_w(gate.name()) - 2 * STUB, 4)
+        return round(e[0] - text_w(gate.name()) - STUB, 4)
 
     # -- the chip's supplies, on its right
     def dual_diode(self, net: Net, skip: Sym | None = None):
