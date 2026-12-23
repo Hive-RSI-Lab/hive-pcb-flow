@@ -900,7 +900,10 @@ Consumers per key (script -> phase):
   // itself so a smaller zone inside a larger one on the layer wins),
   // min_island_mm2, clearance (mm), min_width (0.25 mm), connect "solid"
   // (pads join the pour without thermal relief, for a high-current lobe).
-  // planes_gen stops on any other key.
+  // planes_gen stops on any other key. check_current (P8) compares each entry
+  // with the finished board: a region off the outline or never poured is an
+  // error, a pour short of it a warning. So after a resize, a moved origin or
+  // a pour cut back by hand, change the entry too.
   "planes": [{"layer": "In2.Cu", "net": "+3V3",
               "region": [x1, y1, x2, y2]}],  // region optional (full board)
 
