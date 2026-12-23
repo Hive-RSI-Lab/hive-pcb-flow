@@ -11,3 +11,24 @@ mutants:
     expect:
       kind: strap_level
       ref: U9
+  boot-entry-unreachable:
+    board: usbbuck4
+    script: mutations/boot_entry_unreachable.py
+    check: check_straps
+    defect: >-
+      NETLIST fault: an ESP32-WROVER-E's GPIO0 has its pull-up and nothing
+      else, so no button, header or USB-UART can put it in download mode;
+      ERC sees a pulled-up input
+    expect:
+      kind: boot_entry_unreachable
+      ref: U9
+  reset-unreachable:
+    board: usbbuck4
+    script: mutations/reset_unreachable.py
+    check: check_straps
+    defect: >-
+      NETLIST fault: an ESP32-WROVER-E's EN has its RC and nothing else, so
+      only cutting the power resets it; ERC sees the RC the datasheet asks for
+    expect:
+      kind: reset_unreachable
+      ref: U9

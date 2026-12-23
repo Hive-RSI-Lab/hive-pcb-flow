@@ -1,7 +1,8 @@
 """check_straps.py - an MCU's strapping pins read the level they need at
 power-on and on an MCU-only reset, the pins it pulls at reset leave no load
-on, an IO expander's pins come up at a defined level, and a solder jumper on
-a resistor-set pin leaves it a resistance the part knows (P8 verify suite).
+on, an IO expander's pins come up at a defined level, a solder jumper on a
+resistor-set pin leaves it a resistance the part knows, and a person can
+reach the boot and reset pins (P8 verify suite).
 
 The hit: hifi-receiver-2's core passed every gate while its ESP32 GPIO0
 strap could latch a 50 MHz clock: the RMII oscillator's OE came from a
@@ -74,6 +75,12 @@ Findings:
                       6.8 k is 5.3 k), or it has no resistor at all until a
                       jumper is bridged (#1600). A switch, connector or
                       transistor on the network is not judged
+  boot_entry_unreachable  warning: the pin that enters an MCU's bootloader
+                      reaches no switch, jumper, connector, test point or
+                      auto-reset transistor, and no debug port that loads
+                      the chip without it is reachable (lib/way_in.py, #1633)
+  reset_unreachable   warning: none of an MCU's reset or enable pins
+                      reaches one
   mcu_unknown         warning: a part that looks like an MCU has no row, so
                       nothing about it was judged: mcu_like calls its Value,
                       symbol or footprint an MCU, or a chip ref names a
@@ -113,6 +120,7 @@ import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
 import simlib  # noqa: E402
+import way_in  # noqa: E402
 from check_ratings import volts_from_name  # noqa: E402
 
 SCRIPT = "check_straps"
@@ -1392,12 +1400,19 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
         v, f = check_enable_rc(board, mcu, bg)
         viols += v
         enables += f
+    unknown = unknown_mcus(board, kb, known={m["ref"] for m in mcus})
+    hosts = {m["ref"] for m in mcus} | set(unknown)
+    ways = []
+    for mcu in mcus:
+        v, f = way_in.check(board, mcu, mcu_pins(board, mcu), bg, pad_pos,
+                            hosts)
+        viols += v
+        ways += f
     v, f = check_expanders(board, kb, mcus[0] if mcus else None, bg)
     viols += v
     ios += f
     v, set_pins = check_set_pins(board, kb, bg)
     viols += v
-    unknown = unknown_mcus(board, kb, known={m["ref"] for m in mcus})
     for ref, val in sorted(unknown.items()):
         viols.append(checklib.violation(
             SCRIPT, "warning", None, None, None, [ref],
@@ -1410,6 +1425,7 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             "mcus_unknown": sorted(unknown),
             "straps": straps, "reset_pulls": pulls,
             "enables": enables, "set_pins": set_pins,
+            "ways_in": ways,
             "expander_pins": ios, "net_ties": ties}
     left = [f"{f['mcu']} {f['strap']}: {f['not_judged']}" for f in straps
             if f.get("not_judged")]

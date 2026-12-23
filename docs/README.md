@@ -422,6 +422,12 @@ every board:
   `set_pins`) for each solder jumper on it, and warns when bridging one with
   the default resistor still fitted, or taking the default off with none
   bridged, gives a value the datasheet has no setting for.
+  And it warns when nobody could get at the pin that enters an MCU's
+  bootloader (`boot_entry_unreachable`) or its reset (`reset_unreachable`):
+  no switch, jumper, connector pin, test point, or USB-UART DTR/RTS circuit
+  on the net or one resistor or diode away. A reachable debug port stands in
+  for the boot pin, not for reset. Which pins those are is each family's
+  `way_in` line in the same file; a family without one isn't judged.
 - `check_reset_drive` builds beside it with the same resolver: every FET
   gate, BJT base and part enable (EN, ON, SHDN, SDZ...) an MCU pin reaches,
   directly or through one resistor, must sit at its off level at power-on
