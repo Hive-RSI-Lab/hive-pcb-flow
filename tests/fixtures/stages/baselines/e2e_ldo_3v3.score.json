@@ -21,7 +21,8 @@
    "bom_usd": 1.0452,
    "qty": 10,
    "bom_lines": 4,
-   "unpriced": []
+   "unpriced": [],
+   "unmatched": []
   },
   "checks": [
    {
@@ -90,7 +91,8 @@
     "bound": 0.6,
     "qty": 10,
     "priced_lines": 4,
-    "unpriced": []
+    "unpriced": [],
+    "unmatched": []
    }
   ]
  },
@@ -138,7 +140,7 @@
   "eebench_equiv": 74.03
  },
  "_baseline": {
-  "created": "2026-09-27",
+  "created": "2026-12-23",
   "kicad_version": "10.0.6"
  }
 }
