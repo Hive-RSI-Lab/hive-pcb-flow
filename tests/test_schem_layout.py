@@ -1561,12 +1561,12 @@ def test_the_site_copy_turns_backward_pin_lines_to_the_part(tmp_path, site):
         assert "(at 0 3.81 90)" in top.read_text(encoding="utf-8")
 
 
-def _mains_in(tmp_path: Path, across: bool = False) -> Path:
+def _mains_in(tmp_path: Path, across: bool = False, value: str = "AC IN") -> Path:
     """mains-psu's inlet in small: J1 through the fuse F1 to a two-winding
     choke L1 and on to U1. The choke's windings run up and down, so the line
     comes in and leaves on the same side; ACROSS: they run left to right."""
     s = schlib.Sheet("inlet")
-    s.add_component("Connector_Generic:Conn_01x02", "J1", "AC IN", (25.4, 50.8))
+    s.add_component("Connector_Generic:Conn_01x02", "J1", value, (25.4, 50.8))
     s.wire_pins("J1", {"1": "AC_IN", "2": "AC_N"})
     s.add_component("Device:Fuse", "F1", "1A", (50.8, 50.8))
     s.wire_pins("F1", {"1": "AC_IN", "2": "AC_L"})
@@ -1614,6 +1614,24 @@ def test_the_site_copy_reads_from_the_inlet_through_the_fuse_and_choke(
         assert x["F1"] < x["L1"] < x["U1"]
         px = {p.num: choke.pin_page(p)[0] for p in choke.visible_pins()}
         assert max(px[n] for n in fed) < min(px[n] for n in px if n not in fed)
+
+
+@pytest.mark.parametrize("value, turned", [
+    ("LINE IN R/GND/L", True), ("VIN 12V", True), ("DC INPUT", True),
+    ("SPK L +/-", False), ("SERVO", False), ("HX PZ2.54-1x7P", False),
+    ("AC IN/OUT", False), ("0.1 in header", False), ("MAIN", False)])
+def test_only_a_connector_that_says_input_is_turned(tmp_path, value, turned):
+    """pcb-0017-a: its speaker outputs J3 and J4 also lead into series parts,
+    and turned like an inlet they stood left of the amplifier that drives
+    them. flex-link's servo output and pcb-0021-a's header the same."""
+    top = _mains_in(tmp_path, value=value)
+    before = sl.netlist(top)
+    _report, code = sl.run(top, tmp_path / "site")
+    assert code == 0
+    out = tmp_path / "site" / top.name
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    x = {s.ref: s.at[0] for s in sl.Sheet(out).syms if not s.is_power}
+    assert (x["J1"] < x["F1"]) == turned
 
 
 @pytest.mark.parametrize("width", [25.4, 50.8, 76.2])
