@@ -5,7 +5,7 @@
  "board": "rf4",
  "metrics": {
   "errors": 1,
-  "warnings": 5,
+  "warnings": 6,
   "by_check": {
    "check_return_path": 1,
    "check_current": 0,
@@ -18,6 +18,7 @@
    "check_mating": 0,
    "check_pdn": 0,
    "check_ratings": 0,
+   "check_amp_input": 0,
    "check_antenna": 0,
    "check_backfeed": 0,
    "check_body_clash": 0,
@@ -28,6 +29,7 @@
    "check_converter": 0,
    "check_courtyard": 0,
    "check_ddr_timing": 0,
+   "check_dru_probe": 0,
    "check_ep_paste": 0,
    "check_esd": 0,
    "check_fp_attr": 0,
@@ -35,10 +37,11 @@
    "check_fp_package": 0,
    "check_fw": 0,
    "check_isolation": 0,
+   "check_keepout": 0,
    "check_kelvin": 0,
    "check_ldo_esr": 0,
    "check_length_groups": 0,
-   "check_mate_pins": 0,
+   "check_mate_pins": 1,
    "check_model_fit": 0,
    "check_model_paths": 0,
    "check_mounting": 0,
@@ -64,6 +67,7 @@
   },
   "by_kind": {
    "corridor_void": 1,
+   "mate_shift_hazard": 1,
    "silk_misattributed": 1,
    "tht_hole_ipc2222": 1,
    "wick_via_in_pad": 3
@@ -79,11 +83,11 @@
  "metrics_live": null,
  "penalties": {
   "errors": 1.0,
-  "warnings": 5.0,
+  "warnings": 6.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
- "composite": 99.0,
+ "composite": 98.9,
  "composite_inputs": "full",
  "known_answer": {
   "status": "ok",
@@ -93,7 +97,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-13",
+  "created": "2026-12-22",
   "kicad_version": null
  }
 }

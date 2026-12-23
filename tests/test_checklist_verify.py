@@ -160,6 +160,12 @@ def test_plan_gives_distinct_mutants_each_with_an_expected_fault(rows):
     assert all(i["expect"] for _, i in muts)
 
 
+def test_every_class_a_mutant_can_plant_has_a_note_of_its_own():
+    """A planted row without one reads "<class> rules for this block" and
+    gives itself away; the part-only class is never planted at all."""
+    assert set(checklistverify.FOREIGN_NOTES) == knowledgelib.CHECKLIST_CLASSES
+
+
 def test_packet_is_blinded_and_the_key_stays_out(tmp_path, lib):
     pk, key, man = packet(tmp_path, lib[2])
     items = sorted((pk / "items").glob("*.yaml"))

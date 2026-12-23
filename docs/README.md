@@ -66,7 +66,8 @@ page covers how an agent runs it inside the Hive.
   use it.
 - Parts: `pcb-flow parts_search --query ...` (or `--kind`, `--category`;
   `--list-kinds` lists the kinds) finds each part in JLC's parts list, with
-  its LCSC code, stock and price; then `pcb-flow lib_pull --lcsc Cxxxx`
+  its LCSC code, stock and price (`--batch FILE|-` runs one search per line in
+  a single, faster call); then `pcb-flow lib_pull --lcsc Cxxxx`
   brings its symbol (with its pins), footprint and 3D model. Run both for every
   part before the schematic; don't scrape LCSC, JLC or EasyEDA pages, which
   return empty shells or 403 from a sandbox (docs/playbook.md, P3).
@@ -95,7 +96,11 @@ page covers how an agent runs it inside the Hive.
   --out boards/<name>/reports/sim_board.json`: ngspice over the board's own
   passives and discretes (KiCad 10's bundled libngspice, found by this
   wrapper), with the hand calcs a reviewer would do and a `known_unknowns`
-  list. A review answers each known unknown from a datasheet or states the
+  list. It also errors on a gate driven past its FET's Vgs rating, crystal
+  caps that miss the rated load by over 10 %, and an op-amp or analog switch
+  whose signal leaves the range its supply allows (#1642). Give the signal
+  levels at the connectors in constraints (`line_inputs`, `input_drive`,
+  `interface_levels`), or the last two have nothing to judge. A review answers each known unknown from a datasheet or states the
   margin it rests on; `pcb-flow eng_calc <calc> ...` gives the numbers a written
   margin cites.
 - Every board with a power input also gets its power paths checked:
@@ -144,7 +149,10 @@ page covers how an agent runs it inside the Hive.
   PSRAM) and the ones only the board side can see: the ESP32's supply
   budgeted under the radio's peak current in `constraints.json`, an
   input-only GPIO 34-39 nothing drives or pulls, and an I2C line with no
-  pull-up. Its `targets[].needs` are what
+  pull-up. For any STM32, ESP32 or nRF it also reads which external clock the
+  firmware (`firmware/<board>/`) or constraints `mcu_clocks` turns on, and
+  errors when no crystal or oscillator reaches that pin (#1643).
+  Its `targets[].needs` are what
   a netlist can't settle (antenna keep-out, address straps); weigh each.
   Exit 0 pass, 1 problems, 2 when an ESP32 board's fw (one with
   `constraints`) isn't found: it looks at `--fw`, `$HWDE_FW`, then the fw
@@ -191,23 +199,31 @@ report_gen reads each stage's report from the name the recipes give it
 verify_all's own `reports/checks/summary.json`, `verify-summary.json`,
 `fab-export.json`, `bom-cpl.json` and `dfm-gate.json`.
 
-## Checkpoints are reports, not stops
+It also holds the documents to the layout: a pin table in `requirements.md`
+or a connector's pole list that disagrees with the pads is a violation
+(exit 1), and a part number that `parts.json` does not have at that refdes is
+a warning. `doc_check` in its payload lists each one with its file and line.
+
+## Checkpoints are reports, except two looks at the board
 
 pcb-flow's checks are tools you run, not a stage machine: `set-phase` warns
-instead of refusing, the fix-loop and cross-stage budgets count past zero
+instead of refusing (except into routing before H3 is answered, below), the fix-loop and cross-stage budgets count past zero
 (`over: true`), `board_init` notes a fixed outline instead of refusing it, and
 release (`attest.py`) needs the gates passed, not the person's sign-off. Going
 past a default is your judgment; record why with `pcb-flow state decision`.
 
-H1 (architecture), H2 (schematic), H3 and H4 (verified board) are reports you
-write and keep going. Bring the person only what is theirs: waiving an
-error-severity finding on a board that will be built, a cost or feature trade
-the brief didn't settle, and the order itself (H5, money). That goes as a short
+H1 (architecture) and H2 (schematic) are reports you write and keep going. H3
+(parts placed, before routing) and H4 (routed, before an order) wait: the person
+gets pictures from `pcb-flow picture_stop`, and routing or the order starts when
+they have answered (docs/playbook.md, "Picture stops"). Beyond those, bring the
+person only what is theirs: waiving an error-severity finding on a board that
+will be built, a cost or feature trade the brief didn't settle, and the order
+itself (H5, money). That goes as a short
 packet to the project's lead: the files to read on your branch, a digest of 10
 lines or fewer, and the exact question with your recommended answer; the lead
-puts it to the person. Don't use a warden request for it, and don't wait on
-it: carry on with your recommendation, say so in the packet, and rework if the
-answer is no. Record answers with `pcb-flow state human` (a rejected H4 blocks
+puts it to the person. Don't use a warden request for it, and, H3 and H4
+apart, don't wait on it: carry on with your recommendation, say so in the
+packet, and rework if the answer is no. Record answers with `pcb-flow state human` (a rejected H4 blocks
 release until reworked).
 
 ## Know what the board doesn't know
@@ -401,6 +417,11 @@ every board:
   whose pull fights an external one. What each part does at reset is in
   `reference/reset_states.yaml`; a pin it doesn't know is a warning naming
   the pin. Add the part (with its datasheet) rather than ignoring it.
+  It also works out the resistance on a pin that a resistor to ground sets
+  (a USB-PD sink's CFG pin; the legal values are in the same file, under
+  `set_pins`) for each solder jumper on it, and warns when bridging one with
+  the default resistor still fitted, or taking the default off with none
+  bridged, gives a value the datasheet has no setting for.
 - `check_reset_drive` builds beside it with the same resolver: every FET
   gate, BJT base and part enable (EN, ON, SHDN, SDZ...) an MCU pin reaches,
   directly or through one resistor, must sit at its off level at power-on
@@ -430,7 +451,8 @@ MCLK on GPIO0 with no known reset state.
 interface rather than by declaration: oscillator and MCU clocks, RMII, I2S,
 SPI, USB, Ethernet MDI and crystal nets, by name and by what drives them (an
 oscillator part on the net or behind its series resistor makes a 1 ns edge,
-an MCU pin 2 ns). For each it solves the board's own stackup (the field
+an MCU pin 2 ns). Two nets named like a fast pair that no class fits
+(`J1_DP` / `J1_DN`) are named in `not_judged`. For each it solves the board's own stackup (the field
 solver in `lib/impedance.py`) for Z0 and delay, and holds the net's longest
 pad-to-pad path against its critical length, t_rise / 6 (Johnson). Past it
 the net is a transmission line, and:
@@ -442,6 +464,12 @@ the net is a transmission line, and:
   (USB 90, 100BASE-TX 100), missed is `si_impedance_target`;
 - the net goes through `check_return_path`'s corridor and return-via tests
   with its own rise time (findings keep that check's kinds).
+
+Whatever the net's length, a branch that leaves its longest pad-to-pad path
+and dead-ends more than t_rise / 6 away is `si_stub_long`, unless it ends in
+a terminating resistor. A class-D amplifier's outputs are also held against
+its own audio inputs: more than 1% of the input's peak signal coupled in is
+`classd_aggressor` (`lib/classd.py`; `si.classd_input_v` sets the signal).
 
 Every fast net is also an aggressor: each near-parallel neighbour on its layer
 is solved as a coupled pair (`impedance.coupling`: Bogatin's kb and kf from
@@ -548,6 +576,44 @@ target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
 
+## A gate driver's supply and its lockout
+
+A gate driver holds its outputs off until its supply passes the undervoltage
+lockout, and the threshold has a spread. `check_ratings` (#1629) takes the
+highest rising threshold and warns `driver_uvlo_margin` when the lowest supply
+is under 1.10 times it. The threshold comes from the extraction's `uvlo` field
+(`{pins, rising_max_v, source}`), the supply from constraints `voltages[].min`,
+else a `rail_budget` source's `vout_min_v`, else the rail's nominal, and then
+the message says no minimum was stated. Fact `driver_uvlo` lists every supply
+judged; a driver that could not be judged is named in `not_judged` with what
+to add.
+
+## A braking motor and its supply
+
+A motor that slows down is a generator, and a supply that can't take current
+back leaves the bus capacitors to hold what it returns. Declare the motor in
+`surge.regen` and `check_surge` (#1634) works out where the bus goes, V =
+sqrt(V0^2 + 2E/C), and holds it against the lowest limit on that net: a surge
+clamp's standoff, an IC pin's absolute maximum, a capacitor's rated voltage or
+a FET's Vdss. Over one is `regen_bus_overvoltage` (error), with the
+capacitance that would hold it. A board with a motor and no `surge.regen` is
+not judged, and nothing warns that it is missing.
+
+## Amplifier input capacitors and the DC-detect fault
+
+`check_amp_input` (#1612) finds a class-D amplifier with a row in
+`reference/amp_inputs.yaml` on the board's netlist, reads its gain from the
+divider on the gain pin, and works out how long each input's coupling
+capacitor takes to settle: C x Zi x ln(bias / input threshold), with the
+capacitor and the input impedance at the top of their tolerance. Pull the
+audio plug and one input of a pair ramps for that long while the other sits
+still, which the part reads as DC on the speaker. Longer than the part's
+DC-detect window is a warning with the largest capacitor that fits. The
+supply is the lower of constraints.json `voltages` and the rail's name; a
+supply or gain it can't read is taken at the slowest case, and the finding
+says so. Planted fault: 2.2 uF +/-20 % on a TPA3118 at 20 dB and 12 V, up to
+465 ms against 420 ms.
+
 ## Op-amp outputs into a cable or a big capacitor
 
 `check_cap_load` follows every op-amp output on the board's netlist through
@@ -617,9 +683,26 @@ coordinates, on a 0.1 mm lattice, and fails when two parts share material
 (`body_clash`), pin tails against the far side's parts included, or a body stands
 in a mounting hole's screw column (`body_over_hole`). It warns on a body past its
 own courtyard, tall bodies under 0.3 mm apart, a non-connector overhanging the
-edge, and a connector with no readable model. Parts with no model are listed in
+edge, and a connector with no readable model. State the room an enclosure, a
+shim or a heatsink leaves in constraints `mechanical.height_limits` (per side,
+or per rect) and a body or pin tail past it fails (`body_over_height`); with no
+limits declared, no height is judged. Parts with no model are listed in
 `not_judged`: a board with few models is hardly judged, so read that list. The
 visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
+
+`check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
+whether it fits its case. It warns when a board big enough to need screws has no
+place for one (`no_mounting_holes`), and when copper on a net other than ground
+or the hole's own lies under a screw's head or washer (`copper_under_washer`): a
+washer is one drill diameter in radius unless a `placement.keepouts` rect that
+names the hole says otherwise. State the case in constraints and it is compared
+too: `mechanical.outline_max_mm` (`outline_over_cap`, a warning) and
+`mechanical.mounting_holes` (`mounting_pattern_mismatch`, an error). Neither is
+judged when it isn't declared. On a board of any size it also warns about each
+ceramic capacitor of 0805 or longer, and each BGA, with a pad under 5 mm from the
+board's outer edge or a mounting hole (`mlcc_flex_zone`): the board bends there
+and the part cracks. A slot between the part and the edge clears it, and so does
+a soft-termination capacitor, named in its value or in parts.json.
 
 `lib_pull` runs the same fit on every footprint it pulls
 (`check_model_fit.fit_footprint`) and writes the fitted `(offset)`,
@@ -719,6 +802,21 @@ with that copper or without it.
   layer of a drawing of the footprint's that spans the pieces: the bridge,
   moved off copper. A group with fewer than two of its pads on the board
   isn't judged.
+- `check_net_tie` also judges any copper a footprint draws beside its pads,
+  net tie or not (`etched_copper_no_net`, #1645). KiCad gives a drawing no
+  net, and one written into the file changes nothing. A piece that joins
+  pads of two or more nets is an error, unless one net-tie group holds all
+  of those pads. A piece on one net's pads is a warning (DRC reports it
+  against its own pad), and so is a floating one, which DRC passes. Copper
+  inside a pad's own shape is the pad's: draw a tab, a heatsink or an
+  antenna as a custom pad. Logos, with no pads, aren't judged.
+- `net_tie_gap` (the same check, an error) is a slot inside one piece of a
+  net tie's copper, such as between two turns of a printed coil, narrower
+  than the fab's clearance for the board's layer count and copper weight.
+  The fab can leave it closed, which shorts the turn. DRC and the gerber
+  clearance check compare separate pieces, so neither measures it. Edges
+  count as a slot when the way between them along the outline is over 3
+  times that clearance. The fault is in the footprint: widen the slot there.
 - A fab's E-test knows a net by its IPC-D-356 name, and kicad-cli names the
   nets of a tie apart, so the tester reads the tie's copper as a short and
   fails a good board. `fab_export` gives the nets of each tie one name where
@@ -740,7 +838,9 @@ deleted them. Both boot pins were left floating with every gate green.
 Update the footprint from its library to put the bridge back. A jumper
 meant to be open takes an Open variant, which has no `net_tie_pad_groups`.
 Planted fault `net-tie-open`: blinky2 gains a jumper strapping /BOOT0 to GND
-with its bridge on F.SilkS.
+with its bridge on F.SilkS. `etched-copper-no-net` is the same jumper with
+its bridge on copper and no `net_tie_pad_groups`, and `net-tie-gap` a printed
+hairpin with a 0.10 mm slot on a 2-layer board, where the fab needs 0.127 mm.
 
 ## A USB device's PHY
 
@@ -818,6 +918,35 @@ rectified by a FET goes in not_judged. Add a part's row from its drawing,
 with the revision. Planted fault `xfmr-forward`: a 750314727 added to
 usbbuck4 wired as mains-psu had it.
 
+## A copper keep-out nobody drew
+
+`placement.keepouts` only steers placement; the router and DRC know of an
+area once `keepout_gen` draws it, and it draws only entries with
+`"copper": true`. lumina-carrier wrote "no copper on any layer" at its
+ESP32 antenna in words, so no rule area was drawn and tracks, vias and pours
+went in unnoticed. `check_keepout` (verify suite, #1608) takes every entry
+with `"copper": true`, and every entry that says antenna or no copper and has
+no `copper` key, cuts it to the board, and warns `keepout_uncovered` when
+rule areas leave part of it open on a layer or a track, via or pour lies
+inside. `"copper": false` says an area is about parts only. Pads are not
+counted. `check_antenna` judges the module's own datasheet area; this one
+judges what the board declared. Planted fault `keepout-words-only`.
+
+## Custom DRC rules that can't fire
+
+A clean DRC proves only the rules that can fire. A `.kicad_dru` rule whose
+condition matches nothing on the board (`A.Reference == 'U1'` on a track,
+which has no reference), or that a later rule overrides, passes exactly like
+a rule the board meets. `check_dru_probe` (verify suite, #2003) runs
+`kc.run_drc_probe` on a scratch copy: every rule's min is raised past the
+board and each DRC hit is credited to the rule it names. A gap rule still
+without a hit gets one more run at +25 mm, since two nets that sit 2 mm apart
+never reach a +1 mm probe. A rule with no hit then is a `rule_cannot_fire`
+warning. Fix its condition, reorder it, or delete it. A rules
+file DRC would ignore (unit errors) is a `rules_file_ignored` error. With no
+rules file, or no kicad-cli, there is nothing to judge. Planted fault
+`dru-rule-dead`.
+
 ## Finishing a dense board's routing
 
 `route_auto` ends with `route_finish`, so a dense board needs no copper
@@ -827,6 +956,9 @@ then routes what is still unconnected. It is a grid maze router that works
 at the board's own rules: it joins pads, stubs and cut-off pour pieces (with
 a via into the plane), and frees a walled-in pad by ripping the fewest
 signal nets in the way. It never rips pour nets or nets with a width rule.
+Each route it finds is straightened before it is drawn: a staircase of
+one-cell steps becomes one diagonal and one straight piece where the search
+could have gone that way for no more cost.
 Run it alone on any routed board (`pcb-flow route_finish --pcb ... --dry-run`
 first). Its `failed` connections have no path at the rules, which makes
 them a placement or topology finding, unless the reason names `--max-nodes`:

@@ -1,5 +1,6 @@
-# Seeded fault for check_net_tie (#1008): a net-tie footprint whose bridge
-# KRT's writer moved to silkscreen, which KiCad's DRC can't see.
+# Seeded faults for check_net_tie: a net-tie footprint whose bridge KRT's
+# writer moved to silkscreen, which KiCad's DRC can't see (#1008); copper a
+# footprint draws with no net, and a net tie's slot the fab can close (#1645).
 mutants:
   net-tie-open:
     board: blinky2
@@ -14,4 +15,30 @@ mutants:
     expect:
       kind: net_tie_open
       ref: JP1
+      layer: F.Cu
+  etched-copper-no-net:
+    board: blinky2
+    script: mutations/etched_copper_no_net.py
+    check: check_net_tie
+    defect: >-
+      FOOTPRINT fault: JP1's pad 1-2 copper bridge straps /BOOT0 to GND, but
+      the footprint has no net_tie_pad_groups, so the bridge is copper with no
+      net and nothing says the join is meant; DRC reports a short at each pad
+      and never the missing declaration
+    expect:
+      kind: etched_copper_no_net
+      ref: JP1
+      layer: F.Cu
+  net-tie-gap:
+    board: blinky2
+    script: mutations/net_tie_gap.py
+    check: check_net_tie
+    defect: >-
+      FOOTPRINT fault: L1, a printed hairpin (net tie, /BOOT0 to GND) whose
+      two legs run 0.10 mm apart on a 2-layer 1 oz board, under the fab's
+      0.127 mm; the slot is inside one piece of copper, so KiCad's DRC and the
+      gerber clearance check don't measure it
+    expect:
+      kind: net_tie_gap
+      ref: L1
       layer: F.Cu

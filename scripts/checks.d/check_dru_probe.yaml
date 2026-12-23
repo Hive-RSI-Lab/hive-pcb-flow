@@ -1,0 +1,8 @@
+# check_dru_probe: raise each rule in the board's .kicad_dru past the board on a
+# scratch copy and run DRC; a rule that still gets no hit can never fire, so a
+# clean DRC says nothing about it (an A.Reference condition on a track, #2003).
+# A rules file DRC would ignore (unit errors) is an error. Board only; nothing
+# to judge with no rules file or no kicad-cli.
+name: check_dru_probe
+needs: []
+args: []

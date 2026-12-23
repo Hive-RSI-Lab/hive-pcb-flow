@@ -77,6 +77,12 @@ def kinds(payload):
     ("/I2S_DOUT_MAIN", "i2s"), ("/LCD_MOSI", "spi"), ("/USB_DP", "usb_fs"),
     ("/ethernet/ETH_TXN", "eth_mdi"), ("/I2C_SCL", None), ("/MDC", None),
     ("/mcu/U0TXD", None), ("/DAC_EN", None), ("GND", None),
+    # a port or role in a USB name (#1652)
+    ("/usb/USB_UP_DP", "usb_fs"), ("/USB_DN_DM", "usb_fs"),
+    ("/USB_OTG1_DN", "usb_fs"), ("/USBC_DP", "usb_fs"), ("/CTRL_USB_DN", "usb_fs"),
+    ("/USB_FPGA_D+", "usb_fs"), ("/USB_DMINUS", "usb_fs"), ("/USB_DTR_N", None),
+    ("/USB_VDDP", None), ("/USB_DN_EN", None), ("/USB_UP_N", None),
+    ("/USB3_TX_D_P", None),
     # 1000BASE-T pairs A-D (#510), chip and line side
     ("/MDI1_A_P", "eth_mdi"), ("/MDI5_D_N", "eth_mdi"), ("/BI_DA+", "eth_mdi"),
     ("/BI_DD-", "eth_mdi"), ("/eth/TRD0_P", "eth_mdi"), ("/TRD3N", "eth_mdi"),
@@ -244,11 +250,40 @@ def test_crosstalk_needs_coupling_past_the_budget(tmp_path):
 
 @pytest.mark.parametrize("net,mate", [
     ("/MDI1_A_P", "/MDI1_A_N"), ("/BI_DA+", "/BI_DA-"), ("/TRD0P", "/TRD0N"),
-    ("/TXRX1P_A", "/TXRX1M_A"), ("/ETH_TXP", "/ETH_TXN")])
-def test_gigabit_pair_halves(net, mate):
+    ("/TXRX1P_A", "/TXRX1M_A"), ("/ETH_TXP", "/ETH_TXN"),
+    ("/USB_DN_DP", "/USB_DN_DM"), ("/USB_DP_C", "/USB_DM_C"),
+    ("/USB_DP_MCU", "/USB_DN_MCU"), ("/USB_DPLUS", "/USB_DMINUS"),
+    ("/USB_UDP_I", "/USB_UDN_I"), ("/USB_DN_P", "/USB_DN_N"), ("/usb_dp_c", "/usb_dm_c")])
+def test_pair_halves(net, mate):
     specs = {net: {}, mate: {}}
     assert check_si.pair_of(net, specs) == mate
     assert check_si.pair_of(mate, specs) == net
+
+
+def _classes(tmp_path, nets, cons=None):
+    got = board(tmp_path, "".join(seg(5, 5 + 3 * i, 25, 5 + 3 * i, n)
+                                  for i, n in enumerate(nets)), cons)
+    return {n["net"]: n["class"] for n in got["nets"]}, got.get("not_judged", [])
+
+
+def test_usb_names_that_need_their_other_half(tmp_path):
+    # a side after the polarity, and a hub's up/down port: a pair when both
+    # halves are there, a slow signal when they aren't (#1652)
+    both = ["/USB_DP_C", "/USB_DM_C", "/USB_UP_P", "/USB_UP_N"]
+    assert _classes(tmp_path, both)[0] == dict.fromkeys(both, "usb_fs")
+    assert _classes(tmp_path, ["/USB_DN_EN", "/USB_UP_N", "/USB_DP_C"])[0] == {}
+    # SuperSpeed isn't full speed
+    assert _classes(tmp_path, ["/USB_SSTX_P", "/USB_SSTX_N"])[0] == {}
+
+
+def test_a_pair_no_class_fits_is_named_not_skipped(tmp_path):
+    nets = ["/J1_DP", "/J1_DN", "/ISNS_P", "/ISNS_N", "/PHY_RST_N"]
+    classes, left = _classes(tmp_path, nets)
+    assert classes == {}
+    assert len(left) == 1 and left[0].startswith("/J1_DN and /J1_DP:")
+    for cons in ({"si": {"ignore": ["/J1_DP", "/J1_DN"]}},
+                 {"diff_pairs": [{"p": "/J1_DP", "n": "/J1_DN"}]}):
+        assert _classes(tmp_path, nets, cons)[1] == []
 
 
 def _mdi_pair(p, n, w, gap):

@@ -65,5 +65,5 @@ exit 0 = pass, 1 = ANY violation incl. warning-only (checklib.py:80), 2 = error 
 - LEARNINGS 2026-07-29 [planes_gen][drc] Two footprint facts planes_gen cannot see (1327); [geometry][keepout][planes] Keepout checks need STRICT-interior containment (1373)
 - LEARNINGS 2026-07-30 [check_return_path][stackup] F/GND/+3V3/B fails every B.Cu trace by construction (1774)
 - scripts/check_return_path.py:24-33,62-68,82-86,111-126,254,269-280 ; lib/checklib.py:46-62 ; lib/geom.py:776-791
-- scripts/plane_repair.py:1-40,714-724 ; planes_gen.py:450-462 ; fix_dispatch.py:75-87 ; cluster_violations.py:39
+- scripts/plane_repair.py:1-44,750-760 ; planes_gen.py:450-462 ; fix_dispatch.py:75-90 ; cluster_violations.py:39
 - reference/gates.yaml:80-88 ; PROGRESS.md:101

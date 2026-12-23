@@ -99,6 +99,14 @@ holds every row's verdict, and when --out-dir is a workspace's fab/ the
 verdicts go into its ledger.json (lib/ledgerlib.py); --offline (or
 HWDE_STOCK_OFFLINE=1) skips it and says so.
 
+Warnings (`warnings` in the report, on stderr; they don't change the exit,
+#1582): `reverse_tht_unnoted`, a fitted through-hole part on B.Cu whose pads
+lie within 5 mm of a top-side SMD pad while parts.json gives it no
+refdes_notes or assembly_notes (its fitting order must be written down), and
+`bom_stock_unchecked`, a bought BOM-full row (hand_install and distributor
+rows too) with no stock figure from the last 30 days: this run's check, the
+workspace ledger, or reports/stock_check_mpn.json.
+
 bom_cpl GENERATES; polarity/rotation VALIDATION (catching a backwards part) is
 dfm_check.py's job (with cpl_verify.py), which also consumes these classes: a missing LCSC on an
 `smt_placed`/`tht` part is a release ERROR, on any other class it is not a
@@ -751,6 +759,170 @@ def check_declared_quantities(records: list[dict],
     return out
 
 
+# ----------------------------------------------------- warnings (#1582)
+
+# A THT part fitted from the bottom whose pads come this close to a top-side
+# SMD pad (centre to centre) needs a written fitting order: its leads and
+# solder fillet land among parts reflowed on top (built boards' errata, #1582).
+REVERSE_THT_MM = 5.0
+# A stock figure older than this is no figure: stock moves daily (#1582).
+STOCK_MAX_AGE_DAYS = 30
+# Classes nobody buys for the build: no stock figure is owed for them.
+UNBOUGHT_CLASSES = ("dnp", "board_feature", "customer_supplied")
+
+
+def board_pads(pcb: Path) -> dict[str, dict]:
+    """ref -> {side: "top"|"bottom", pads: [(kind, x, y)]} off the board
+    file, pads in the board frame (kind smd | thru_hole | np_thru_hole |
+    connect). A text parse, no geometry load: {} when the file can't be
+    read."""
+    import math
+
+    import sexpdata
+    try:
+        data = sexpdata.loads(Path(pcb).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+    def head(n):
+        return n[0].value() if isinstance(n, list) and n \
+            and isinstance(n[0], sexpdata.Symbol) else None
+
+    def sval(v):
+        return v.value() if isinstance(v, sexpdata.Symbol) else str(v)
+
+    def nums(n):
+        return [float(x) for x in n[1:] if isinstance(x, (int, float))]
+
+    out: dict[str, dict] = {}
+    for node in data[1:] if isinstance(data, list) else []:
+        if head(node) != "footprint":
+            continue
+        ref, side, at, pads = None, "top", [0.0, 0.0, 0.0], []
+        for sub in node[1:]:
+            h = head(sub)
+            if h == "layer" and len(sub) >= 2:
+                side = "bottom" if sval(sub[1]) == "B.Cu" else "top"
+            elif h == "at":
+                at = (nums(sub) + [0.0, 0.0, 0.0])[:3]
+            elif h == "property" and len(sub) >= 3 \
+                    and sval(sub[1]) == "Reference":
+                ref = sval(sub[2])
+            elif h == "fp_text" and len(sub) >= 3 \
+                    and sval(sub[1]) == "reference":
+                ref = sval(sub[2])
+            elif h == "pad" and len(sub) >= 3:
+                pat = next((nums(c) for c in sub[1:] if head(c) == "at"),
+                           [0.0, 0.0])
+                pads.append((sval(sub[2]), (pat + [0.0, 0.0])[:2]))
+        if not ref:
+            continue
+        # a pad's (at) is in the footprint's frame, turned by its angle
+        # (geom._rot(x, y, -angle)); a bottom footprint's file coordinates
+        # are already mirrored
+        r = math.radians(-at[2])
+        c, s = math.cos(r), math.sin(r)
+        out[ref] = {"side": side, "pads": [
+            (kind, at[0] + c * x - s * y, at[1] + s * x + c * y)
+            for kind, (x, y) in pads]}
+    return out
+
+
+def reverse_tht(pcb: Path, classes: dict[str, str], records: list[dict],
+                limit_mm: float = REVERSE_THT_MM) -> list[dict]:
+    """Fitted through-hole parts on the bottom whose pads lie within
+    limit_mm of a top-side SMD pad, and that parts.json gives no note
+    (`refdes_notes` or the line's `assembly_notes`): [{ref, near, gap_mm}].
+    Reflowed top parts beside a bottom-fitted THT part need an order and a
+    method written down (#1582)."""
+    noted = set()
+    for rec in records:
+        if rec["notes"]:
+            noted |= set(rec["refs"])
+        noted |= {r for r, t in rec["refdes_notes"].items() if t}
+    fps = board_pads(pcb)
+    top_smd = [(ref, x, y) for ref, fp in fps.items() if fp["side"] == "top"
+               for kind, x, y in fp["pads"] if kind == "smd"]
+    out = []
+    for ref, fp in sorted(fps.items(), key=lambda kv: _natural_key(kv[0])):
+        if fp["side"] != "bottom" or ref in noted \
+                or classes.get(ref) in UNBOUGHT_CLASSES:
+            continue
+        holes = [(x, y) for kind, x, y in fp["pads"] if kind == "thru_hole"]
+        near: dict[str, float] = {}
+        for hx, hy in holes:
+            for oref, x, y in top_smd:
+                d = ((hx - x) ** 2 + (hy - y) ** 2) ** 0.5
+                if oref != ref and d <= limit_mm + 1e-9:
+                    near[oref] = min(d, near.get(oref, d))
+        if near:
+            out.append({"ref": ref,
+                        "near": sorted(near, key=_natural_key),
+                        "gap_mm": round(min(near.values()), 2)})
+    return out
+
+
+def stock_unchecked(bom_full_rows: list[dict], stock_rep: dict,
+                    ws: Path | None, at=None,
+                    max_age_days: float = STOCK_MAX_AGE_DAYS) -> list[dict]:
+    """Bought BOM rows (hand_install and distributor rows too) with no stock
+    figure checked within max_age_days: [{refs, lcsc, mpn, why}].
+
+    A row has a figure when this run's stock check answered for its LCSC
+    code, when the workspace ledger holds a judged `stock` fact for the code
+    (stock_check.py --workspace), or when reports/stock_check_mpn.json
+    (stock_check.py --mpn --workspace) judged its MPN; each no older than
+    max_age_days. stock_check itself reads BOM.csv only, so a hand-fitted
+    or distributor-sourced part was ordered with no figure at all (#1582)."""
+    import datetime as dt
+
+    import ledgerlib
+    at = at or dt.datetime.now(dt.timezone.utc)
+
+    def fresh(ts) -> bool:
+        t = ledgerlib._parse(ts)
+        return t is not None and (at - t).total_seconds() \
+            <= max_age_days * 86400
+
+    lcsc_ok, mpn_ok = set(), set()
+    for r in (stock_rep or {}).get("rows") or []:
+        if r.get("lcsc") and r.get("available") is not None and \
+                fresh(r.get("checked_at") or stock_rep.get("checked_at")):
+            lcsc_ok.add(r["lcsc"])
+    if ws is not None:
+        for f in ledgerlib.load(ws)["facts"].values():
+            if f.get("kind") == "stock" and f.get("status") in (
+                    "verified", "failed") and fresh(f.get("checked_at")):
+                lcsc_ok.add(f.get("lcsc") or f.get("subject"))
+        try:
+            mrep = json.loads((Path(ws) / "reports" / "stock_check_mpn.json"
+                               ).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            mrep = {}
+        if isinstance(mrep, dict) and fresh(mrep.get("checked_at")):
+            mpn_ok |= {str(r["mpn"]).strip().upper()
+                       for r in mrep.get("rows") or []
+                       if r.get("mpn") and r.get("status") != "not_judged"}
+    out = []
+    for row in bom_full_rows:
+        if row.get("Assembly Class") in UNBOUGHT_CLASSES:
+            continue
+        code = str(row.get("LCSC") or "").strip()
+        mpn = str(row.get("MPN") or "").strip()
+        if (code and code in lcsc_ok) or (mpn and mpn.upper() in mpn_ok):
+            continue
+        refs = [r.strip() for r in str(row.get("Designator") or "")
+                .split(",") if r.strip()]
+        if not code and not mpn and refs and \
+                all(ledgerlib.NO_CODE_REF.match(r) for r in refs):
+            continue                    # holes, test points, fiducials
+        out.append({"refs": refs, "lcsc": code, "mpn": mpn,
+                    "class": row.get("Assembly Class"),
+                    "why": f"no stock figure checked in the last "
+                           f"{max_age_days:g} days"})
+    return out
+
+
 def run(pcb: Path, out_dir: Path, pos: Path | None = None,
         parts_json: Path | None = None, rotations: Path | None = None,
         name: str | None = None,
@@ -904,6 +1076,33 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
                      "why": "not checked: stock and part match are unknown "
                             "until stock_check.py runs live"}
 
+    # Warnings (#1582): they don't fail the run, the report and stderr say
+    # them. A bottom THT part beside top SMD pads with no fitting note, and a
+    # bought row with no recent stock figure.
+    warnings = []
+    rev = reverse_tht(pcb, classes, records) if Path(pcb).is_file() else []
+    for r in rev:
+        warnings.append({
+            "kind": "reverse_tht_unnoted", "refs": [r["ref"]],
+            "near": r["near"],
+            "message": f"{r['ref']} is through-hole on the bottom, "
+                       f"{r['gap_mm']} mm from top SMD pads of "
+                       f"{', '.join(r['near'])}: say in parts.json "
+                       f"(refdes_notes or assembly_notes) how and when it "
+                       f"is fitted"})
+    ws_dir = out_dir.resolve().parent
+    unchecked = stock_unchecked(
+        bom_full_rows, stock_rep if stock else {},
+        ws_dir if (ws_dir / "state.json").is_file() else None)
+    for u in unchecked:
+        warnings.append({
+            "kind": "bom_stock_unchecked", "refs": u["refs"],
+            "lcsc": u["lcsc"], "mpn": u["mpn"],
+            "message": f"{u['lcsc'] or u['mpn'] or ','.join(u['refs'])} "
+                       f"({u['class']}): {u['why']} - run stock_check.py "
+                       f"--workspace (LCSC rows in BOM.csv) or --mpn --bom "
+                       f"fab/BOM-full.csv --workspace (the rest)"})
+
     attr_mismatch = [{"ref": r, "class": classes.get(r),
                       **board_fields[r]["attr_mismatch"]}
                      for r in sorted(board_fields, key=_natural_key)
@@ -955,6 +1154,7 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
         # pads above; check_fp_attr fails the board until they're fixed
         "attr_mismatch": attr_mismatch,
         "violations": violations,
+        "warnings": warnings,
         "bom_complete": not unsourced,
         # counted from the board's pads, so the report and the order say
         # "castellated" only when the board really has castellated pads
@@ -1018,6 +1218,9 @@ def main(argv: list[str] | None = None) -> int:
     for b in rep["stock"].get("blocking") or []:
         print(f"bom_cpl: JLC cannot place {','.join(b['refs'])} "
               f"{b['lcsc']} as ordered [{b['status']}]: {b['why']}",
+              file=sys.stderr)
+    for w in rep["warnings"]:
+        print(f"bom_cpl: warning [{w['kind']}] {w['message']}",
               file=sys.stderr)
     for m in rep["attr_mismatch"]:
         print(f"bom_cpl: {m['ref']} classed {m['class']} by its pads: "

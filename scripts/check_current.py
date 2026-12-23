@@ -301,14 +301,48 @@ with both in the finding, plane-fed or not. A figure with any input missing
 stays in "unjudged" and its "why" says what is missing: no default is
 assumed. An inrush is a transient, not judged by this steady-state limit.
 
+Layout checks (#1586), each a warning unless said otherwise; a power entry
+whose source was inferred is not judged by the first five:
+  relief_on_power_pad: a part whose pads carry the rail (inductor, FET,
+    diode, fuse, connector, shunt, a pin named as an output or switch, the
+    sources and loads) reaching the pour only through thermal-relief spokes,
+    at RELIEF_MIN_A or more. The spokes are measured where the fill crosses
+    the relief gap, summed over its pads and layers, against the IPC-2152
+    width at the part's current. A pad a track or via also joins is solid.
+  etch_derated_track: a track that meets its IPC-2152 width as drawn but not
+    once the fab's etch tolerance (--etch-tolerance, default 0.05 mm on 1 oz
+    outer copper, 0 turns it off) comes off its width; one per layer, the
+    worst. Not judged on a rail that derives its width from loads.
+  pour_neck_pad: the pour neck test again with the carrying pads as
+    attachment points beside the vias: a pour that is wide between its vias
+    can still neck down on its way to the inductor or FET it feeds.
+  stale_override: an overrides[] disc that holds none of the net's tracks,
+    vias, pads or fill: the copper it was written for has moved, and the
+    override no longer narrows anything.
+  entry_wire_undersized (error): a rail with no connector that enters through
+    plated test-point or wire pads, when the thickest wire their drills take
+    (reference/wire_ampacity.yaml, chassis wiring, hole = wire + 0.15 mm)
+    carries less than current_a. A rail an on-board part sources is skipped.
+  switch_node_spur: a test point on a switch node at the end of a track
+    chain that serves only it, longer than SPUR_MIN_MM: an antenna.
+  switch_node_proximity: switch-node copper within SW_KEEPOUT_MM of a
+    feedback or low-side gate-drive net, outside the parts with pads on both.
+    A switch node is a switch pin's net, a net named like one with an
+    inductor on it, or a power entry with max_length_mm / max_area_mm2.
+  regulator_gnd_single_via: a regulator's ground pad, or its output cap's,
+    whose copper holds no ground pour on its layer and reaches ground through
+    exactly one via or plated hole.
+
 CLI: --pcb board.kicad_pcb --constraints constraints.json [--out report.json]
-     exit 0/1/2 per SPEC section 6.
+     [--etch-tolerance MM]   exit 0/1/2 per SPEC section 6.
 
 constraints.json["power"] entries:
     {"net": "+3V3",              # required, exact board net name
      "current_a": 0.4,           # required, budgeted rail current
      "dt_c": 10,                 # optional temperature rise (default 10)
-     "via_amps": 0.5,            # optional per-via ampacity (default 0.5)
+     "via_amps": 0.5,            # optional per-via ampacity (default 0.5);
+                                 # a raised one counts only up to what the
+                                 # drill's plated barrel carries at dt_c
      "plane_fed": true,          # optional, see plane-fed semantics above
      "loads": {"U402": 0.12},    # optional per-part current (A): a branch
                                  # via/track/neck is judged at the loads past
@@ -373,6 +407,7 @@ IPC2152_1OZ_10C = [(0.0, 0.0), (0.5, 0.25), (1.0, 0.50), (2.0, 1.10),
                    (3.0, 1.80), (5.0, 3.50), (7.0, 5.50), (10.0, 9.0)]
 OZ1_MM = 0.035                 # 1 oz copper thickness the table assumes
 VIA_AMPS_DEFAULT = 0.5         # spec: >= 1 via per 0.5 A at transitions
+PLATING_MM = 0.020             # JLC's typical finished barrel plating (18-25 um)
 VIA_CLUSTER_MM = 2.0           # vias within this distance share current
 LEAF_ENTRY_MM = 2.0            # leaf-tap barrels this close: one entry (#983)
 WIDTH_TOL_MM = 1e-3
@@ -415,6 +450,31 @@ def required_width_mm(current_a: float, dt_c: float, cu_mm: float) -> float:
     i_equiv = current_a * (10.0 / dt_c) ** 0.44 if dt_c > 0 else current_a
     area_mm2 = width_1oz_10c(i_equiv) * OZ1_MM
     return area_mm2 / cu_mm
+
+
+def amps_for_width(width_mm: float, cu_mm: float, dt_c: float) -> float:
+    """Inverse of required_width_mm: the current a track of
+    width_mm on cu_mm copper carries at dT."""
+    w1 = width_mm * cu_mm / OZ1_MM
+    pts = IPC2152_1OZ_10C
+    if w1 <= 0:
+        return 0.0
+    i_eq = None
+    for (i0, w0), (i1, wb) in zip(pts, pts[1:]):
+        if w1 <= wb:
+            i_eq = i0 + (w1 - w0) / (wb - w0) * (i1 - i0)
+            break
+    if i_eq is None:
+        (i0, w0), (i1, wb) = pts[-2], pts[-1]
+        i_eq = i1 + (w1 - wb) / (wb - w0) * (i1 - i0)
+    return i_eq / ((10.0 / dt_c) ** 0.44 if dt_c > 0 else 1.0)
+
+
+def barrel_amps(drill_mm: float, plating_mm: float, dt_c: float) -> float:
+    """A barrel's current: its copper section as a track of that section."""
+    area = math.pi * drill_mm * plating_mm
+    return amps_for_width(area / OZ1_MM,
+                          OZ1_MM, dt_c)
 
 
 def cluster_vias(vias: list, max_gap: float = VIA_CLUSTER_MM) -> list[list]:
@@ -641,8 +701,8 @@ def _stitches(bg: geom.BoardGeom, net: str, fills: dict) -> list[dict]:
     in no fill - the fill stops at its thermal relief -
     so it joins, on each layer whose raw fill (`fills[layer]`) touches its
     copper, that touching fill within THT_JOIN_MM of the pad: the ring
-    around its relief. The spokes' own ampacity is not this check's to
-    judge, as the via barrel's is the transition-via rule's."""
+    around its relief. The spokes' own ampacity is relief_on_power_pad's
+    to judge, as the via barrel's is the transition-via rule's."""
     out = [{l: v.poly for l in v.layers} for v in bg.vias_of(net)]
     for p in bg.pads_of(net):
         if p.drill is None or len(p.layers) < 2:
@@ -821,16 +881,19 @@ def _neck_graph_build(bg: geom.BoardGeom, net: str, layer: str, fill,
 
 
 def pour_neck(bg: geom.BoardGeom, net: str, layer: str, fill,
-              required: float, others: dict | None = None):
+              required: float, others: dict | None = None,
+              extra_pts: list | None = None):
     """None if the pour carries `required` width between all via attachments,
     else (neck_width_mm, pos) of the tightest failing neck.
 
     `others` maps every other copper layer with a fill of this net to
     (fill, required_mm on that layer); pieces join across layers through
-    same-net vias and plated through-holes (module docstring)."""
+    same-net vias and plated through-holes (module docstring). `extra_pts`
+    adds attachments that aren't vias: the current-carrying pads in the
+    fill (pour_pad_necks, #1586)."""
     _tick()
     vias, components = _neck_graph(bg, net, layer, fill, others)
-    pts = [Point(v.at) for v in vias]
+    pts = [Point(v.at) for v in vias] + list(extra_pts or [])
     if len(pts) < 2:
         return None
 
@@ -2501,7 +2564,8 @@ def stub_feeds(bg: geom.BoardGeom, net: str, refs: list, sources) -> bool:
     return n > 0 and 2 * n >= sum(map(is_load, rail))
 
 
-def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps):
+def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per,
+                via_amps):
     """Turn advisory finding `v` into an error at its plane-fed stub's loads."""
     tail = (f"; plane-fed stub: {', '.join(refs)} draw at most {amps:.3f} A")
     if t is not None:
@@ -2512,7 +2576,7 @@ def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps):
     else:
         msg = (f"{net} layer transition at ({v['pos'][0]:.2f}, "
                f"{v['pos'][1]:.2f}) has {len(items)} via(s); {amps:.2f} A "
-               f"needs {need} (>= 1 via per {via_amps} A)" + tail)
+               f"needs {need} " + _per_via(per, via_amps) + tail)
         v.update(required=need)
     v["msg"] = v["items"][0]["msg"] = msg
     v["severity"] = "error"
@@ -2521,25 +2585,77 @@ def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps):
              refs=sorted(set(v.get("refs") or []) | set(refs)))
 
 
-def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, via_amps):
+def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, per,
+                       via_amps):
     """A stub that holds the source the power entry names carries that
     source's output, the entry's current_a: the advisory screen becomes an
     error naming it (#845). Without a named source the output is not known
     and the screen stays advisory."""
-    need = max(1, math.ceil(amps / via_amps))
+    need = max(1, math.ceil(amps / per))
     if t is not None:
         if t.width + WIDTH_TOL_MM >= required_width_mm(amps, dt_c, cu[t.layer]):
             return
     elif len(items) >= need:
         return
-    _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps)
+    _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per, via_amps)
     v["msg"] = v["items"][0]["msg"] = v["msg"].replace(
         "plane-fed stub:", "source stub:").replace("draw at most",
                                                    "output")
     v["source_stub"] = True
 
 
-def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
+def _drill_mm(b) -> float:
+    """The round drill whose wall is as long as this hole's: a slot
+    (w x l) has two straight sides besides its round ends. 0 = no drill."""
+    if not b.drill:
+        return 0.0
+    if not isinstance(b.drill, tuple):
+        return b.drill
+    w, l = sorted(b.drill)
+    return w + 2.0 * (l - w) / math.pi if w > 0 else 0.0
+
+
+def group_via_amps(group: list, declared: float, dt_c: float,
+                   plating_mm: float | None) -> float:
+    """Amps the vias of `group` may be counted for, on average: each one the
+    declared figure, but no more than its own plated barrel carries. So
+    `amps / this` exceeds their number just when they carry less than `amps`
+    together, whatever mix of drills they are. The default
+    (VIA_AMPS_DEFAULT) is never lowered, so only a raised `via_amps` is held
+    to the barrel; a via with no drill on file gets the default.
+    plating_mm None takes the declared figure as is."""
+    if plating_mm is None or declared <= VIA_AMPS_DEFAULT or not group:
+        return declared
+    each = [min(declared, max(VIA_AMPS_DEFAULT, barrel_amps(
+        _drill_mm(b), plating_mm, dt_c))) for b in group]
+    if max(each) - min(each) < 1e-9:
+        return each[0]                   # no rounding from the mean
+    return math.fsum(each) / len(each)
+
+
+def _per_via(per: float, declared: float) -> str:
+    """The rule a via message cites, saying so when the barrel set it."""
+    if per >= declared:
+        return f"(>= 1 via per {declared} A)"
+    return (f"(>= 1 via per {per:.2f} A, the average here: the declared "
+            f"via_amps {declared:g} is more than these vias' drills support)")
+
+
+def _entry_number(net: str, name: str, raw) -> float:
+    """`raw`, the power entry's `name`, as a finite number of at least 0;
+    anything else is refused by name."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise CheckError(f"power entry {net!r}: {name} "
+                         f"must be a number of at least 0, not {raw!r}")
+    return value
+
+
+def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
+              plating_mm: float | None = None):
     _tick()
     net = entry.get("net")
     if not net:
@@ -2549,15 +2665,27 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                          f"(nets: {sorted(n for n in bg.nets if n)})")
     if "current_a" not in entry:
         raise CheckError(f'power entry {net!r} without "current_a"')
-    budget = float(entry["current_a"])
-    dt_c = float(entry.get("dt_c", 10.0))
-    via_amps = float(entry.get("via_amps", VIA_AMPS_DEFAULT))
+    budget = _entry_number(net, "current_a", entry["current_a"])
+    dt_c = _entry_number(net, "dt_c", entry.get("dt_c", 10.0))
+    via_amps = _entry_number(net, "via_amps",
+                             entry.get("via_amps", VIA_AMPS_DEFAULT))
+    if via_amps <= 0:
+        raise CheckError(f"power entry {net!r}: via_amps must be above 0, "
+                         f"not {via_amps:g}")
     derived = bool(entry.get("derived", False))
     cu = bg.stackup.copper_thickness
     violations: list[dict] = []
     _DECLARED.clear()
-    _DECLARED.update({str(r): float(a)
-                      for r, a in (entry.get("loads") or {}).items()})
+    loads = entry.get("loads") or {}
+    overrides = entry.get("overrides") or []
+    if not isinstance(loads, dict) or not isinstance(overrides, list) \
+            or not all(isinstance(ov, dict) for ov in overrides):
+        raise CheckError(f"power entry {net!r}: loads must map a part to its "
+                         f"current, and overrides must be a list of mappings")
+    _DECLARED.update({str(r): _entry_number(net, f"loads.{r}", a)
+                      for r, a in loads.items()})
+    for i, ov in enumerate(overrides):
+        _entry_number(net, f"overrides[{i}].current_a", ov.get("current_a"))
     _NET_UNDER_TEST[0] = net
     _SENSE_PADS.clear()
     _SENSE_PADS.update(tuple(str(k).rsplit(".", 1))
@@ -2801,6 +2929,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         return {l: (bg.zone_fill(net, l), required_width_mm(amps, dt_c, cu[l]))
                 for l in zone_layers if l != layer}
 
+    clean: list = []                 # fills the via-to-via test passed
     for z in bg.zones_of(net):
         for layer in z.fills:
             fill = z.fill_on(layer)
@@ -2812,6 +2941,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
             req = required_width_mm(budget, dt_c, cu[layer])
             neck = pour_neck(bg, net, layer, fill, req,
                              others_at(budget, layer))
+            if neck is None:
+                clean.append((layer, fill))
             if neck is not None:
                 ov = region_current(entry, neck[1])
                 if ov is not None:
@@ -2908,25 +3039,36 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         judged += [(g, True) for g in stitch_bundles(
             barrels, pooled, anchored_pieces(bg, net, pieces))]
     via_groups: dict[int, list] = {}     # advisory finding -> its vias
+    low: set[int] = set()                # ... short at the declared figure too
     for group, bundle in judged:
         at = [getattr(b, "at", None) or b.center for b in group]
         cx = sum(x for x, _ in at) / len(at)
         cy = sum(y for _, y in at) / len(at)
         ov = region_current(entry, (cx, cy))
         amps = budget if ov is None else ov
-        need = max(1, math.ceil(amps / via_amps))
+        per = group_via_amps(group, via_amps, dt_c, plating_mm)
+        need = max(1, math.ceil(amps / per))
         rip = far = None
         # on a plane-fed rail an override states what the region's trunk
         # carries, not each leaf tap into the plane: a cluster there gets
         # the rescues one outside gets, at the override current (docstring)
         rescue = ov is None or plane_fed
-        over = rescue and len(group) * via_amps < rail
+        over = rescue and len(group) * per < rail
         leaf = cluster_leaf_bound(bg, net, group) \
             if len(group) < need else None
+        if leaf is not None and over and sources \
+                and len(group) >= math.ceil(amps / via_amps):
+            # short only by its barrels: a capacitor branch with a ripple
+            # figure is judged at that ripple, as at the declared via_amps,
+            # not let off at the smaller load beyond it
+            branch = cluster_branch(bg, net, group, sources)
+            known = cap_ripple(bg, net, branch[0], cons) if branch else None
+            if known and "amps" in known:
+                leaf = None
         if leaf is not None and leaf[0] < amps:
             # every side but one feeds only bounded loads: their sum
             amps = leaf[0]
-            need = max(1, math.ceil(amps / via_amps))
+            need = max(1, math.ceil(amps / per))
             if len(group) >= need:
                 leaf_branches.append({
                     "kind": "insufficient_transition_vias",
@@ -2941,8 +3083,12 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 rip = cap_ripple(bg, net, far, cons)
                 if len(group) >= need and not (rip and "amps" in rip):
                     continue                 # meets the budget, no figure
-                # a thin track on that branch carries no more than it does
-                for v, t in list(undersized):
+                # a thin track on that branch carries no more than it does; a
+                # cluster short only by its barrels leaves the tracks alone
+                declared = len(group) < max(1, math.ceil(amps / via_amps)) \
+                    or (rip and "amps" in rip
+                        and len(group) * via_amps < rail)
+                for v, t in list(undersized) if declared else ():
                     mid = t.shape.interpolate(0.5, normalized=True).coords[0]
                     if region_current(entry, mid) is None and any(
                             l == t.layer and part.intersects(Point(mid))
@@ -2950,7 +3096,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                         judge_branch_track(v, t, far)
                 if rip and "amps" in rip:
                     amps = rip["amps"]
-                    need = max(1, math.ceil(amps / via_amps))
+                    need = max(1, math.ceil(amps / per))
                     if len(group) >= need:
                         ripple_caps.append({
                             "kind": "insufficient_transition_vias",
@@ -2978,11 +3124,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                        f"{cy:.2f}) has {len(group)} via(s) or plated "
                        f"hole(s) joining the same two pours; {amps:.2f} A "
                        f"needs {need} "
-                       f"(>= 1 via per {via_amps} A)")
+                       + _per_via(per, via_amps))
             else:
                 msg = (f"{net} layer transition at ({cx:.2f}, {cy:.2f}) has "
                        f"{len(group)} via(s); {amps:.2f} A needs {need} "
-                       f"(>= 1 via per {via_amps} A)")
+                       + _per_via(per, via_amps))
             extras = {"stitch": True} if bundle else {}
             if leaf is not None:
                 msg += (f"; leaf branch: {', '.join(leaf[1])} draw at most "
@@ -3002,6 +3148,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 vias=len(group), required=need, **extras))
             if advisory or plane_fed and not judged_ripple:
                 via_groups[id(violations[-1])] = group
+                if len(group) < max(1, math.ceil(amps / via_amps)):
+                    low.add(id(violations[-1]))
 
     # ---- plane-fed stubs: an advisory finding is judged at its stub's loads;
     # so is an error at an override current, which stays when it is a trunk
@@ -3023,22 +3171,26 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         # list just for a cluster that hangs off the plane at one place
         # (its _places == 1 guard), so clusters with equal refs tap one
         # local stub; if that guard is loosened, key by position as well.
-        pooled = {}
+        # A cluster short only by its barrels (not in `low`) is judged, but
+        # lends its vias to no other: the ceiling may add an error, never
+        # take one away.
+        pooled: dict[frozenset, list] = {}
         for v, items, refs in cands:
-            if id(v) not in tracks and isinstance(refs, list) and any(
+            if id(v) in low and isinstance(refs, list) and any(
                     len(bg.pads_of(net=net, ref=r)) == 1 for r in refs
                     if not re.fullmatch(r"C\d+", r)):
-                k = frozenset(refs)
-                pooled[k] = pooled.get(k, 0) + len(items)
+                pooled.setdefault(frozenset(refs), []).append(items)
         for v, items, refs in cands:
             if refs is None or refs != "covered" and stub_feeds(
                     bg, net, refs, sources):
                 if refs is not None and entry.get("source") \
                         and v.get("advisory") \
                         and set(refs) & set(sources[1]):
+                    per = via_amps if id(v) in tracks else group_via_amps(
+                        items, via_amps, dt_c, plating_mm)
                     _source_stub_error(v, tracks.get(id(v)), items,
                                        sorted(set(refs) & set(sources[1])),
-                                       net, budget, dt_c, cu, via_amps)
+                                       net, budget, dt_c, cu, per, via_amps)
                 continue                 # a trunk: the full-budget screen
             t = tracks.get(id(v))
             if refs == "covered":
@@ -3080,26 +3232,49 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 amps = _stub_loads(bg, net, dc, power, kcl) or 0.0
                 if crip and "amps" in crip:
                     amps += crip["amps"]
-                need = max(1, math.ceil(amps / via_amps))
+                shared, per = items, via_amps
+                if t is None:
+                    shared = items + [
+                        x for g in pooled.get(frozenset(refs), [])
+                        if g is not items for x in g]
+                    per = group_via_amps(shared, via_amps, dt_c, plating_mm)
+                need = max(1, math.ceil(amps / per))
                 short = t.width + WIDTH_TOL_MM < required_width_mm(
                     amps, dt_c, cu[t.layer]) if t is not None \
-                    else pooled.get(frozenset(refs), len(items)) < need
+                    else len(shared) < need
                 if short:
                     _stub_error(v, t, items, amps, dc, net, dt_c, cu, need,
-                                via_amps)
+                                per, via_amps)
                     if kcl:
                         v["kcl_from"] = kcl
                     continue
                 leaf_branches.append({"kind": v["kind"], "pos": v["pos"],
                                       "current_a": checklib.rnd(amps),
                                       "loads": dc, "stub": True})
-                if t is None and pooled.get(frozenset(refs), 0) > len(items):
-                    leaf_branches[-1]["pooled_vias"] = pooled[frozenset(refs)]
+                if t is None and len(shared) > len(items):
+                    leaf_branches[-1]["pooled_vias"] = len(shared)
                 if kcl:
                     leaf_branches[-1]["kcl_from"] = kcl
             violations = [x for x in violations if x is not v]
             if t is not None:
                 undersized.remove((v, t))
+
+    if not entry.get("inferred"):
+        # relief spokes, etch tolerance, pad-attached necks, stale
+        # overrides, the off-board entry wire (#1586)
+        carrying = carrying_refs(bg, net, sources)
+        if budget >= RELIEF_MIN_A:
+            violations += relief_on_power_pads(bg, net, entry, budget, dt_c,
+                                               carrying)
+        if not derived:
+            violations += etch_derated_tracks(
+                bg, net, entry, budget, dt_c, {id(x[0]) for x in thin},
+                plane_fed)
+        violations += pour_pad_necks(bg, net, entry, budget, dt_c, clean,
+                                     others_at, carrying)
+        violations += stale_overrides(bg, net, entry)
+        if not derived:
+            violations += entry_wire_undersized(bg, net, entry, budget)
 
     facts = {"net": net, "current_a": budget, "dt_c": dt_c,
              "required_mm_by_layer": {
@@ -3395,6 +3570,533 @@ def judge_switch_node(bg: geom.BoardGeom, entry: dict, cons: dict):
     return kept, facts, nl
 
 
+# ---- relief, etch, pour pads, stale overrides, entry wire, switch-node
+# layout, regulator ground (#1586; module docstring) ------------------------
+
+ETCH_TOLERANCE_MM = 0.05     # fab etch-back on 1 oz outer copper (#1586)
+_ETCH = [ETCH_TOLERANCE_MM]  # set from --etch-tolerance by run()
+RELIEF_MIN_A = RETURN_SYNTH_MIN_A  # judge a pad's thermal spokes at/above
+RELIEF_GAP_DEFAULT_MM = 0.5  # KiCad's default zone thermal gap
+SPOKE_MIN_MM = 0.01          # a narrower "spoke" is a fill sliver
+SPUR_MIN_MM = 0.5            # longest switch-node test-point spur let pass
+SW_KEEPOUT_MM = 2.0          # switch-node copper to feedback / gate drive
+SW_PART_MARGIN_MM = 1.0      # around a part with pads on both: its own pins
+VICTIM_MAX_PADS = 5          # a divider tap or gate net, not a rail
+WIRE_HOLE_MM = 0.15          # IPC-2222 level C hole over the wire
+WIRE_AMPACITY_YAML = SWITCH_NODES_YAML.with_name("wire_ampacity.yaml")
+FB_PIN = re.compile(r"V?FB\d*|FBK|ADJ|VSENSE")
+FB_NET = re.compile(r"(?:^|[/_])V?FB\d*$", re.I)
+GATE_LOW_PIN = re.compile(r"(?:LG|LO|DRVL|GL|BG|LGATE|LDRV)\d*")
+OUT_PIN = re.compile(r"V?OUT\d*|VO")
+TP_REF = re.compile(r"TP\d+")
+TP_LIB = re.compile(r"TestPoint", re.I)
+WIRE_LIB = re.compile(r"SolderWire|TestPoint|Wire", re.I)
+ONBOARD_SOURCE_REF = re.compile(r"[LQDT]\d+")
+INDUCTOR_REF = re.compile(r"L\d+")
+
+
+def _lib(bg: geom.BoardGeom, ref: str) -> str:
+    return str((bg.footprints.get(ref) or {}).get("lib") or "")
+
+
+def _pt(p) -> list:
+    return [checklib.rnd(p[0]), checklib.rnd(p[1])]
+
+
+def carrying_refs(bg: geom.BoardGeom, net: str, sources) -> dict:
+    """{ref: amps or None} of the parts whose pads on `net` carry its
+    current: the non-IC power parts (inductor, transistor, fuse, connector,
+    shunt), a part with an output or switch pin on it, the sources and the
+    declared loads (with their `loads` current). A capacitor's pad carries
+    ripple (cap_ripple) and a logic IC's single supply pad little, so
+    neither is one."""
+    import check_power_path              # it imports this module
+    out = {r: None for r in check_power_path.power_parts(bg, net)
+           if check_power_path._kind(r) not in check_power_path.IC_KINDS}
+    for p in bg.pads_of(net=net):
+        if SOURCE_PIN.fullmatch(pin_name(p) or ""):
+            out.setdefault(p.ref, None)
+    for r in (sources[1] if sources else ()):
+        out.setdefault(r, None)
+    out.update(_DECLARED)
+    return {r: a for r, a in out.items() if r and not re.match(r"C\d", r)}
+
+
+def _pad_connect(pad: geom.Pad, zone) -> int:
+    """How `zone` joins `pad`: the pad's own setting, else the zone's; a
+    THT-only thermal is solid on an SMD pad."""
+    mode = pad.zone_connect if pad.zone_connect >= 0 else zone.connect
+    if mode == geom.ZONE_CONNECT_THT_THERMAL:
+        mode = (geom.ZONE_CONNECT_THERMAL if pad.drill is not None
+                else geom.ZONE_CONNECT_SOLID)
+    return mode
+
+
+def relief_on_power_pads(bg: geom.BoardGeom, net: str, entry: dict,
+                         budget: float, dt_c: float, carrying: dict) -> list:
+    """A current-carrying part whose pads on the net reach its pour only
+    through thermal-relief spokes, at RELIEF_MIN_A or more: the spokes'
+    copper (their measured width across the relief gap, summed over its
+    pads and layers) against the IPC-2152 width at that current (#1586)."""
+    cu = bg.stackup.copper_thickness
+    fills = [(z, l, z.fill_on(l)) for z in bg.zones_of(net) for l in z.fills
+             if not z.fill_on(l).is_empty]
+    if not fills:
+        return []
+    tracks = bg.tracks_of(net)
+    vias = bg.vias_of(net)
+    out = []
+    for ref, declared in sorted(carrying.items()):
+        _tick()
+        spokes, solid, pads = [], False, []
+        for pad in bg.pads_of(net, ref=ref):
+            for z, layer, fill in fills:
+                if not pad.on(layer):
+                    continue
+                if any(t.layer == layer
+                       and t.poly.distance(pad.poly) <= TOUCH_MM
+                       for t in tracks) or any(
+                        v.spans(layer) and v.poly.intersects(pad.poly)
+                        for v in vias):
+                    solid = True         # joined by a track or via too
+                    break
+                mode = _pad_connect(pad, z)
+                if mode == geom.ZONE_CONNECT_NONE:
+                    continue
+                gap = pad.thermal_gap or z.thermal_gap or RELIEF_GAP_DEFAULT_MM
+                ring = pad.poly.buffer(0.95 * gap).difference(pad.poly)
+                if fill.distance(pad.poly) > gap + TOUCH_MM:
+                    continue             # this fill doesn't reach the pad
+                if mode == geom.ZONE_CONNECT_SOLID:
+                    solid = True
+                    break
+                w = fill.intersection(ring).area / (0.95 * gap)
+                if w >= SPOKE_MIN_MM:
+                    spokes.append((layer, w, pad))
+            if solid:
+                break
+        if solid or not spokes:
+            continue
+        p0 = spokes[0][2]
+        amps = declared if declared is not None else (
+            region_current(entry, p0.copper_center) or budget)
+        if amps < RELIEF_MIN_A:
+            continue
+        l0 = spokes[0][0]
+        have = sum(w * cu[l] for l, w, _ in spokes) / cu[l0]
+        req = required_width_mm(amps, dt_c, cu[l0])
+        if have + WIDTH_TOL_MM >= req:
+            continue
+        names = sorted({f"{ref}.{p.number}" for _, _, p in spokes})
+        out.append(violation(
+            SCRIPT, "warning", p0.copper_center, l0, net, [ref],
+            f"{net}: {', '.join(names)} reach the pour only through thermal-"
+            f"relief spokes, ~{have:.2f} mm of spoke in all ({l0} "
+            f"equivalent); IPC-2152 needs {req:.3f} mm for {amps:.2f} A at "
+            f"dT={dt_c:.0f}C - connect the pad solid or widen and add "
+            f"spokes", SCRIPT, kind="relief_on_power_pad",
+            spoke_mm=checklib.rnd(have), required_mm=checklib.rnd(req),
+            current_a=amps, pads=names))
+    return out
+
+
+def etch_derated_tracks(bg: geom.BoardGeom, net: str, entry: dict,
+                        budget: float, dt_c: float, thin_ids: set,
+                        plane_fed: bool) -> list:
+    """Per layer, the worst track that meets its IPC-2152 width as drawn but
+    not once the fab's etch tolerance (_ETCH) is taken off it; tracks the
+    width rule already judged, plane-fed screens and tracks inside their own
+    pour are left out (#1586)."""
+    etch = _ETCH[0]
+    if etch <= 0:
+        return []
+    cu = bg.stackup.copper_thickness
+    worst: dict = {}
+    for t in bg.tracks_of(net):
+        if id(t) in thin_ids:
+            continue
+        mid = t.shape.interpolate(0.5, normalized=True).coords[0]
+        ov = region_current(entry, mid)
+        if plane_fed and ov is None:
+            continue
+        amps = budget if ov is None else ov
+        req = required_width_mm(amps, dt_c, cu[t.layer])
+        if t.width - etch + WIDTH_TOL_MM >= req:
+            continue
+        if covered_by_own_copper(bg, net, t):
+            continue
+        margin = t.width - etch - req
+        cur = worst.get(t.layer)
+        n = cur[-1] + 1 if cur else 1
+        if cur is None or margin < cur[0]:
+            worst[t.layer] = (margin, t, mid, amps, req, n)
+        else:
+            worst[t.layer] = cur[:-1] + (n,)
+    out = []
+    for layer, (_, t, mid, amps, req, n) in sorted(worst.items()):
+        x0, y0 = t.shape.coords[0]
+        x1, y1 = t.shape.coords[-1]
+        out.append(violation(
+            SCRIPT, "warning", mid, layer, net, [],
+            f"{net} track {t.width:.3f} mm wide on {layer} meets IPC-2152's "
+            f"{req:.3f} mm for {amps:.2f} A at dT={dt_c:.0f}C as drawn, but "
+            f"etches to ~{t.width - etch:.3f} mm (fab tolerance {etch:g} mm)"
+            + (f" (worst of {n} such tracks on {layer})" if n > 1 else "")
+            + " - widen it by the tolerance", SCRIPT,
+            kind="etch_derated_track", width_mm=checklib.rnd(t.width),
+            etched_mm=checklib.rnd(t.width - etch),
+            required_mm=checklib.rnd(req), current_a=amps,
+            etch_tolerance_mm=etch, tracks=n,
+            segment={"start": _pt((x0, y0)), "end": _pt((x1, y1))}))
+    return out
+
+
+def pour_pad_necks(bg: geom.BoardGeom, net: str, entry: dict, budget: float,
+                   dt_c: float, clean: list, others_at, carrying: dict) -> list:
+    """The fills that pass the via-to-via neck test, tested again with the
+    current-carrying pads inside them as attachments too: a connector pad
+    that feeds the pour through a neck fails here (#1586)."""
+    cu = bg.stackup.copper_thickness
+    out = []
+    for layer, fill in clean:
+        _tick()
+        grown = prep(fill.buffer(0.01))
+        pads = [p for r in sorted(carrying) for p in bg.pads_of(net, layer, r)
+                if grown.contains(Point(p.copper_center))]
+        if not pads:
+            continue
+        extra = [Point(p.copper_center) for p in pads]
+        amps = budget
+        req = required_width_mm(amps, dt_c, cu[layer])
+        neck = pour_neck(bg, net, layer, fill, req, others_at(amps, layer),
+                         extra_pts=extra)
+        if neck is not None:
+            ov = region_current(entry, neck[1])
+            if ov is not None:
+                amps = ov
+                req = required_width_mm(amps, dt_c, cu[layer])
+                neck = pour_neck(bg, net, layer, fill, req,
+                                 others_at(amps, layer), extra_pts=extra)
+        if neck is None:
+            continue
+        width, pos = neck
+        names = sorted({f"{p.ref}.{p.number}" for p in pads})
+        out.append(violation(
+            SCRIPT, "warning", pos, layer, net, sorted({p.ref for p in pads}),
+            f"{net} pour on {layer} necks to ~{width:.2f} mm between its "
+            f"pad attachments ({', '.join(names)}) and its vias; IPC-2152 "
+            f"needs {req:.3f} mm for {amps:.2f} A at dT={dt_c:.0f}C",
+            SCRIPT, kind="pour_neck_pad", neck_mm=checklib.rnd(width),
+            required_mm=checklib.rnd(req), current_a=amps, pads=names))
+    return out
+
+
+def stale_overrides(bg: geom.BoardGeom, net: str, entry: dict) -> list:
+    """An overrides[] entry whose near/radius_mm disc holds none of the
+    net's copper (track, via, pad or pour) this run: it matches nothing,
+    and the region it was written for has moved (#1586)."""
+    out = []
+    for i, ov in enumerate(entry.get("overrides") or []):
+        near = ov.get("near")
+        if not near:
+            continue
+        r = float(ov.get("radius_mm", 2.0))
+        disc = Point(near[0], near[1]).buffer(r)
+
+        def inside(p):
+            return math.hypot(p[0] - near[0], p[1] - near[1]) <= r
+        if any(inside(t.shape.interpolate(0.5, normalized=True).coords[0])
+               for t in bg.tracks_of(net)) \
+                or any(inside(v.at) for v in bg.vias_of(net)) \
+                or any(inside(p.copper_center) for p in bg.pads_of(net=net)) \
+                or any(bg.zone_fill(net, l).intersects(disc)
+                       for l in bg.layers_with_zone(net)):
+            continue
+        out.append(violation(
+            SCRIPT, "warning", near, None, net, [],
+            f"{net} overrides[{i}] (near {_pt(near)}, radius {r:g} mm, "
+            f"{ov.get('current_a')} A) holds none of {net}'s tracks, vias, "
+            f"pads or pour: it matches nothing on this board - move it to "
+            f"the copper it was written for, or delete it", SCRIPT,
+            kind="stale_override", override=i, near=_pt(near), radius_mm=r,
+            current_a=ov.get("current_a")))
+    return out
+
+
+def wire_rows(path: Path = WIRE_AMPACITY_YAML) -> list[dict]:
+    """reference/wire_ampacity.yaml rows, thickest wire first."""
+    rows = yaml.safe_load(path.read_text(encoding="utf-8"))["wires"]
+    return sorted(rows, key=lambda r: -float(r["diameter_mm"]))
+
+
+def entry_wire_undersized(bg: geom.BoardGeom, net: str, entry: dict,
+                          budget: float) -> list:
+    """A power rail with no connector whose off-board entry is plated
+    through pads (a test point or wire pad): an error when the largest wire
+    their drills take (wire_ampacity.yaml, chassis wiring) carries less than
+    current_a (#1586). A rail an on-board part sources isn't one."""
+    pads = bg.pads_of(net=net)
+    if any(CONNECTOR_REF.fullmatch(p.ref or "")
+           and not WIRE_LIB.search(_lib(bg, p.ref)) for p in pads):
+        return []
+    entries = [p for p in pads if p.drill is not None and p.kind != "np_thru_hole"
+               and (TP_REF.fullmatch(p.ref or "")
+                    or WIRE_LIB.search(_lib(bg, p.ref)))]
+    if not entries:
+        return []
+    refs = {p.ref for p in entries}
+    named = entry.get("source")
+    if named:
+        named = {str(named)} if isinstance(named, str) else {str(r) for r in named}
+        if not named & refs:
+            return []
+    elif any(ONBOARD_SOURCE_REF.fullmatch(p.ref or "")
+             or (re.match(r"(?:U|IC)\d", p.ref or "")
+                 and (SOURCE_PIN.fullmatch(pin_name(p) or "")
+                      or pin_name(p) in SWITCH_PIN_NAMES))
+             for p in pads):
+        return []
+    rows = wire_rows()
+    total, got = 0.0, []
+    for p in sorted(entries, key=lambda p: (p.ref, p.number)):
+        hole = min(p.drill)
+        row = next((r for r in rows
+                    if float(r["diameter_mm"]) + WIRE_HOLE_MM <= hole + 1e-9),
+                   None)
+        amps = float(row["chassis_a"]) if row else 0.0
+        total += amps
+        got.append({"pad": f"{p.ref}.{p.number}", "drill_mm": checklib.rnd(hole),
+                    "awg": row["awg"] if row else None, "wire_a": amps})
+    if total >= budget:
+        return []
+    what = ", ".join(f"{g['pad']} ({g['drill_mm']} mm drill: "
+                     + (f"{g['awg']} AWG, {g['wire_a']:g} A" if g["awg"]
+                        else "no wire in the table") + ")" for g in got)
+    p0 = entries[0]
+    return [violation(
+        SCRIPT, "error", p0.center, None, net, sorted(refs),
+        f"{net} has no connector and enters the board through plated pads; "
+        f"the largest wire their drills take carries {total:g} A in chassis "
+        f"wiring, under the rail's {budget:g} A: {what} - use a connector or "
+        f"a pad drilled for a thicker wire", SCRIPT,
+        kind="entry_wire_undersized", wire_a=total, current_a=budget,
+        entry_pads=got)]
+
+
+def switch_nets(bg: geom.BoardGeom, entries: list[dict],
+                rows: list[dict]) -> set[str]:
+    """A switching regulator's switch nets: its switch pins' nets, the
+    nets named like one, and the power entries that limit their copper."""
+    nets = {p.net for p in bg.pads_of() if p.net
+            and not p.net.startswith("unconnected-")
+            and is_switch_pin(p, bg, rows)}
+    # A name alone also matches a load switch's output (+48V_SW behind an
+    # eFuse): count it only when an inductor sits on the net.
+    nets |= {n for n in bg.nets if n and SWITCH_NET.search(n)
+             and any(INDUCTOR_REF.fullmatch(p.ref or "")
+                     for p in bg.pads_of(net=n))}
+    nets |= {e["net"] for e in entries if e.get("net") in bg.nets
+             and ("max_length_mm" in e or "max_area_mm2" in e)}
+    return nets
+
+
+def switch_node_spurs(bg: geom.BoardGeom, net: str) -> list:
+    """A test point on a switch node joined by a chain of tracks that serves
+    only it, longer than SPUR_MIN_MM: an antenna on the noisiest node
+    (#1586). The chain runs from the pad while each far end meets exactly
+    one more track, end to end, and no pad, via or pour. A track that
+    passes through the pad, or a far end landing mid-track (a T), is the
+    node's own copper: the walk stops there."""
+
+    def ends_in(t, area) -> bool:
+        return any(Point(c).buffer(t.width / 2.0 + TOUCH_MM).intersects(area)
+                   for c in (t.shape.coords[0], t.shape.coords[-1]))
+
+    tracks = bg.tracks_of(net)
+    vias = bg.vias_of(net)
+    pads = bg.pads_of(net=net)
+    fills = {l: bg.zone_fill(net, l) for l in bg.layers_with_zone(net)}
+    out = []
+    for tp in pads:
+        if not (TP_REF.fullmatch(tp.ref or "") or TP_LIB.search(_lib(bg, tp.ref))):
+            continue
+        if any(l in fills and fills[l].distance(tp.poly) <= TOUCH_MM
+               for l in tp.layers):
+            continue
+        touch = [t for t in tracks if tp.on(t.layer)
+                 and t.poly.distance(tp.poly) <= TOUCH_MM]
+        if len(touch) != 1 or not ends_in(touch[0], tp.poly):
+            continue
+        cur, at, seen, length = touch[0], Point(tp.copper_center), set(), 0.0
+        while True:
+            seen.add(id(cur))
+            length += cur.length
+            a, b = (Point(cur.shape.coords[0]), Point(cur.shape.coords[-1]))
+            far = a if a.distance(at) > b.distance(at) else b
+            probe = far.buffer(cur.width / 2.0 + TOUCH_MM)
+            if any(p is not tp and p.on(cur.layer) and p.poly.intersects(probe)
+                   for p in pads) or any(v.spans(cur.layer)
+                                         and v.poly.intersects(probe)
+                                         for v in vias) \
+                    or (cur.layer in fills
+                        and fills[cur.layer].intersects(probe)):
+                break
+            nxt = [t for t in tracks if id(t) not in seen
+                   and t.layer == cur.layer and t.poly.intersects(probe)]
+            if len(nxt) != 1 or not ends_in(nxt[0], far):
+                break
+            cur, at = nxt[0], far
+        if length <= SPUR_MIN_MM:
+            continue
+        out.append(violation(
+            SCRIPT, "warning", tp.copper_center, touch[0].layer, net, [tp.ref],
+            f"{tp.ref} hangs on switch node {net} by {length:.2f} mm of "
+            f"copper that serves only it: a spur on the node radiates - put "
+            f"the test point on the node copper itself or drop it", SCRIPT,
+            kind="switch_node_spur", spur_mm=checklib.rnd(length),
+            max_mm=SPUR_MIN_MM))
+    return out
+
+
+def victim_nets(bg: geom.BoardGeom, sw: set, power: set) -> set[str]:
+    """Feedback and low-side gate-drive nets: a pad named so, or a net named
+    FB; a rail (an inductor on it, a power entry, more than VICTIM_MAX_PADS
+    pads) is not one - a fixed-output part's FB pin sits on its rail."""
+    nets = {p.net for p in bg.pads_of() if p.net
+            and (FB_PIN.fullmatch(pin_name(p) or "")
+                 or GATE_LOW_PIN.fullmatch(pin_name(p) or ""))}
+    nets |= {n for n in bg.nets if n and FB_NET.search(n)}
+    out = set()
+    for n in nets:
+        if n in sw or n in power or n.startswith("unconnected-") \
+                or RETURN_NET.fullmatch(n.lstrip("/")):
+            continue
+        pads = bg.pads_of(net=n)
+        if len(pads) > VICTIM_MAX_PADS or any(re.match(r"L\d", p.ref or "")
+                                              for p in pads):
+            continue
+        out.add(n)
+    return out
+
+
+def switch_node_proximity(bg: geom.BoardGeom, net: str, victims: set) -> list:
+    """Switch-node copper closer than SW_KEEPOUT_MM to feedback or gate-
+    drive copper on the same layer, away from the parts that have pads on
+    both (#1586)."""
+    out = []
+    sw_refs = {p.ref for p in bg.pads_of(net=net)}
+    for vn in sorted(victims):
+        _tick()
+        both = sw_refs & {p.ref for p in bg.pads_of(net=vn)}
+        own = geom._union([unary_union([p.poly for p in bg.pads_of(ref=r)])
+                           .convex_hull.buffer(SW_PART_MARGIN_MM)
+                           for r in sorted(both)])
+        best = None
+        for layer in bg.copper_layers:
+            a = bg.net_copper(net, layer)
+            b = bg.net_copper(vn, layer)
+            if a.is_empty or b.is_empty:
+                continue
+            if not own.is_empty:
+                a, b = a.difference(own), b.difference(own)
+                if a.is_empty or b.is_empty:
+                    continue
+            d = a.distance(b)
+            if d < SW_KEEPOUT_MM and (best is None or d < best[0]):
+                q1, q2 = nearest_points(a, b)
+                best = (d, layer, ((q1.x + q2.x) / 2.0, (q1.y + q2.y) / 2.0))
+        if best is None:
+            continue
+        d, layer, pos = best
+        out.append(violation(
+            SCRIPT, "warning", pos, layer, net, [],
+            f"switch node {net} copper is {d:.2f} mm from {vn} on {layer} "
+            f"(keep {SW_KEEPOUT_MM:g} mm): the node's edges couple into a "
+            f"feedback or gate-drive net - route {vn} away or shield it with "
+            f"ground", SCRIPT, kind="switch_node_proximity", victim=vn,
+            gap_mm=checklib.rnd(d), min_mm=SW_KEEPOUT_MM))
+    return out
+
+
+def regulator_ground_vias(bg: geom.BoardGeom, rows: list[dict]) -> list:
+    """A regulator's ground pad, or its output capacitor's, whose copper on
+    its own layer holds no ground pour and reaches ground through exactly
+    one via or plated hole, whatever the current (#1586)."""
+    regs = sorted({p.ref for p in bg.pads_of()
+                   if re.match(r"(?:U|IC)\d", p.ref or "")
+                   and (OUT_PIN.fullmatch(pin_name(p) or "")
+                        or is_switch_pin(p, bg, rows))})
+    out = []
+    seen: set = set()
+    for ref in regs:
+        mine = bg.pads_of(ref=ref)
+        outs = {p.net for p in mine if p.net and OUT_PIN.fullmatch(pin_name(p) or "")}
+        for p in mine:                   # a buck's output: past its inductor
+            if p.net and is_switch_pin(p, bg, rows):
+                for q in bg.pads_of(net=p.net):
+                    if re.match(r"L\d", q.ref or ""):
+                        outs |= {x.net for x in bg.pads_of(ref=q.ref)
+                                 if x.net and x.net != p.net}
+        gnd = [p for p in mine if p.net and RETURN_NET.fullmatch(p.net.lstrip("/"))]
+        for c in sorted({q.ref for n in outs for q in bg.pads_of(net=n)
+                         if re.match(r"C\d", q.ref or "")}):
+            cp = bg.pads_of(ref=c)
+            if len(cp) == 2 and any(x.net in outs for x in cp):
+                gnd += [x for x in cp if x.net
+                        and RETURN_NET.fullmatch(x.net.lstrip("/"))]
+        for pad in gnd:
+            if pad.drill is not None:
+                continue
+            layer = next((l for l in bg.copper_layers if pad.on(l)), None)
+            if layer is None:
+                continue
+            cop = bg.net_copper(pad.net, layer)
+            piece = next((g for g in getattr(cop, "geoms", [cop])
+                          if g.intersects(pad.poly)), None)
+            if piece is None:
+                continue
+            key = (pad.net, layer, tuple(round(x, 4) for x in piece.bounds))
+            if key in seen:
+                continue
+            seen.add(key)
+            fill = bg.zone_fill(pad.net, layer) \
+                if layer in bg.layers_with_zone(pad.net) else None
+            if fill is not None and not fill.is_empty \
+                    and fill.intersects(piece):
+                continue
+            exits = [v for v in bg.vias_of(pad.net, layer)
+                     if v.poly.intersects(piece)]
+            exits += [q for q in bg.pads_of(pad.net, layer)
+                      if q.drill is not None and q.poly.intersects(piece)]
+            if len(exits) != 1:
+                continue
+            names = sorted({f"{q.ref}.{q.number}" for q in gnd
+                            if q.on(layer) and q.poly.intersects(piece)})
+            out.append(violation(
+                SCRIPT, "warning", pad.copper_center, layer, pad.net,
+                sorted({n.split(".")[0] for n in names}),
+                f"{ref}'s ground: {', '.join(names)} reach {pad.net} through "
+                f"one via and no {pad.net} pour on {layer}: one barrel "
+                f"carries the regulator's whole return, its inductance in the "
+                f"loop - add vias or a ground pour on {layer}", SCRIPT,
+                kind="regulator_gnd_single_via", regulator=ref, pads=names))
+    return out
+
+
+def board_layout(bg: geom.BoardGeom, entries: list[dict]) -> list:
+    """The board-wide checks no power entry owns (#1586): spurs on and
+    victims beside every switch node, and regulator grounds."""
+    rows = switch_rows()
+    sw = switch_nets(bg, entries, rows)
+    power = {e.get("net") for e in entries if isinstance(e, dict)}
+    victims = victim_nets(bg, sw, power)
+    out = []
+    for net in sorted(sw):
+        out += switch_node_spurs(bg, net)
+        out += switch_node_proximity(bg, net, victims)
+    return out + regulator_ground_vias(bg, rows)
+
+
 def run(argv=None):
     ap = argparse.ArgumentParser(
         description="Trace width / pour neck / via count vs current (IPC-2152).")
@@ -3408,7 +4110,14 @@ def run(argv=None):
                     help="wall seconds for the whole run; nets not finished "
                          "by then are listed not_judged `timeout` (0: no "
                          f"limit; default {TIME_BUDGET_S:g})")
+    ap.add_argument("--etch-tolerance", type=float, default=ETCH_TOLERANCE_MM,
+                    metavar="MM",
+                    help="width the fab may etch off a track; a track that "
+                         "passes as drawn but not this much narrower is "
+                         "etch_derated_track (0: off; default "
+                         f"{ETCH_TOLERANCE_MM:g})")
     args = ap.parse_args(argv)
+    _ETCH[0] = args.etch_tolerance
     t0 = time.monotonic()
     _DEADLINE[0] = t0 + args.time_budget if args.time_budget > 0 else None
     timed_out: list[str] = []
@@ -3442,7 +4151,7 @@ def run(argv=None):
             timed_out.append(entry.get("net"))
             continue
         try:
-            r = check_net(bg, entry, cons)
+            r = check_net(bg, entry, cons, PLATING_MM)
         except OverBudget:
             timed_out.append(entry.get("net"))
             continue
@@ -3471,7 +4180,7 @@ def run(argv=None):
         timed_out.append(ret_entry["net"])
     elif ret_entry is not None:
         try:
-            r = check_net(bg, ret_entry, cons)
+            r = check_net(bg, ret_entry, cons, PLATING_MM)
         except OverBudget:
             timed_out.append(ret_entry["net"])
     if r is not None:
@@ -3479,6 +4188,8 @@ def run(argv=None):
         violations.extend(vs)
         checked.append(facts)
     _DEADLINE[0] = None
+    board = [] if mismatch else board_layout(bg, entries)
+    violations.extend(board)
 
     extra = {"unrated_switch_nodes": unrated} if unrated else {}
     if no_load:
@@ -3495,7 +4206,7 @@ def run(argv=None):
     payload = checklib.report(
         SCRIPT, args.pcb, violations, checked=checked,
         stackup_assumed=bg.stackup.assumed,
-        nothing_to_judge=None if checked or mismatch or timed_out else
+        nothing_to_judge=None if checked or board or mismatch or timed_out else
         "no power entries in constraints and no switcher the table knows",
         not_judged=[f"{u['ref']} ({u.get('value')}) {u['pin']} on {u['net']}: "
                     "a switch node whose part isn't in switch_nodes.yaml and "

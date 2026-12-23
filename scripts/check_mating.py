@@ -20,6 +20,12 @@ in front of it.
  - mating_mate_invalid: a placement.mates entry that cannot be used.
  - mating_direction_unknown (warning): the mouth cannot be read from the
    pad layout.
+ - mating_mouth_recessed (warning): a USB connector (a family with
+   mouth_warn_mm) within the inset limit but more than mouth_warn_mm
+   inside its edge, so a plug's overmould may not seat (#1615).
+ - mating_silk_arrow_face (warning): a screw terminal (a family marked
+   entry_arrows) whose silk wire-entry arrows sit on a face other than its
+   mouth, so the print tells whoever wires it the wrong face (#1591).
 
 CLI: --pcb board.kicad_pcb [--constraints c.json] [--parts DIR]
 [--out report.json]

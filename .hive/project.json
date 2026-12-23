@@ -1,5 +1,5 @@
 {
   "test": "bin/hwde test",
   "forge_tests": ["test (ubuntu-latest)"],
-  "score": {"command": "bin/hwde score", "direction": "higher", "tolerance": 0, "paths": ["bin/score.py", "bin/strength.py", "bin/check_all.py", "tests/workarounds/", "tests/golden/", "tests/fixtures/stages/"]}
+  "score": {"command": "bin/hwde score", "direction": "higher", "tolerance": 0, "paths": ["bin/score.py", "bin/strength.py", "bin/finding_kinds.py", "bin/check_all.py", "tests/workarounds/", "tests/golden/", "tests/fixtures/stages/"]}
 }

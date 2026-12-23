@@ -2,9 +2,14 @@
 # for a screw: a MountingHole footprint, a lone M2-M5 hole or a round
 # Edge.Cuts window (hive-pcb-flow #1088). Castellated modules and edge
 # cards are exempt; constraints mechanical.mounting {by, why} says a board
-# mounts another way. Board only.
+# mounts another way. Also (#1593) the board against its case, when
+# constraints declare it: mechanical.outline_max_mm and
+# mechanical.mounting_holes; and copper under a screw's washer.
+# And (#1644) an 0805 or longer ceramic capacitor or a BGA within 5 mm of the
+# board's outer edge or a mounting hole; parts.json clears a soft-termination one.
 name: check_mounting
 needs: []
 args: []
 optional:
   constraints: [--constraints, "{constraints}"]
+  parts: [--parts, "{parts}"]

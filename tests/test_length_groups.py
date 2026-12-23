@@ -134,6 +134,45 @@ def test_via_barrel_from_stackup(tmp_path):
     assert clg.barrel_mm(bg, "F.Cu", "F.Cu") == 0.0
 
 
+def test_via_in_terminal_pad_counts_its_barrel(tmp_path):
+    # Both pads on F.Cu, each with a via in the pad down to B.Cu, the run on
+    # B.Cu: the signal climbs a full barrel at each end (BGA via-in-pad).
+    body = (fp("U1", 5, 5, [("1", 0, 0, "/A")]) + fp("U2", 45, 5, [("1", 0, 0, "/A")])
+            + via(5, 5, "/A") + via(45, 5, "/A")
+            + seg(5, 5, 45, 5, "/A", layer="B.Cu"))
+    bg = geom.load_board(_pcb(tmp_path, body, four=True))
+    m = clg.net_length(bg, "/A")
+    barrel = 0.1 + 1.2 + 0.1 + 2 * 0.0152
+    assert m["connected"]
+    assert m["vias"] == 2
+    assert m["via_mm"] == pytest.approx(2 * barrel, abs=1e-4)
+    assert m["length_mm"] == pytest.approx(40 + 2 * barrel, abs=1e-4)
+
+
+def test_same_layer_terminal_adds_no_barrel(tmp_path):
+    # a via in the pad that the path never uses (run on the pad's layer)
+    body = (fp("U1", 5, 5, [("1", 0, 0, "/A")]) + fp("U2", 45, 5, [("1", 0, 0, "/A")])
+            + via(45, 5, "/A") + seg(5, 5, 45, 5, "/A"))
+    bg = geom.load_board(_pcb(tmp_path, body, four=True))
+    m = clg.net_length(bg, "/A")
+    assert m["vias"] == 0 and m["length_mm"] == pytest.approx(40.0)
+
+
+def test_overlap_join_on_the_path_counts_its_distance(tmp_path):
+    # A corner jog of two 0.05 mm steps: the caps of the long tracks either
+    # side overlap (0.0707 mm apart, width 0.15), so the path joins them and
+    # skips the jog. The join's distance is copper the signal crosses: the
+    # length is 5 + 0.0707 + 5, not the 10.0 of the two long tracks.
+    body = (fp("U1", 5, 5, [("1", 0, 0, "/A")]) + fp("U2", 15.05, 5.05, [("1", 0, 0, "/A")])
+            + seg(5, 5, 10, 5, "/A") + seg(10, 5, 10, 5.05, "/A")
+            + seg(10, 5.05, 10.05, 5.05, "/A") + seg(10.05, 5.05, 15.05, 5.05, "/A"))
+    bg = geom.load_board(_pcb(tmp_path, body))
+    m = clg.net_length(bg, "/A")
+    assert m["connected"]
+    assert m["length_mm"] == pytest.approx(10.0 + 0.05 * 2 ** 0.5, abs=1e-3)
+    assert m["layers"]["F.Cu"] == pytest.approx(m["length_mm"], abs=1e-3)
+
+
 def test_inner_layer_is_slower(tmp_path):
     bg = geom.load_board(_pcb(tmp_path, "", four=True))
     assert clg.layer_eps_eff(bg, "In1.Cu") > clg.layer_eps_eff(bg, "F.Cu")

@@ -540,6 +540,7 @@ class _Ctx:
     fine: float
     coarse: float
     lam_min: float
+    feed_spans: dict = field(default_factory=dict)  # (port, layer) -> copper interval covering the strip
     fixed: dict = field(default_factory=lambda: {"x": [], "y": [], "z": []})
     zones: dict = field(default_factory=lambda: {"x": [], "y": []})
     pinned: dict = field(default_factory=lambda: {"x": [], "y": [], "z": []})
@@ -634,6 +635,7 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     ctx = _Ctx(stack, region, ports, fine, coarse, lam_min)
 
     # feeds: every layer's copper crossing each port's edge, carried out
+    opposite = {}
     feeds = []          # (layer, rect polygon) added copper
     stitch = []         # (x, y, top, bot) PEC posts along the feed's coplanar ground
     dfeed = min(coarse, lam_min / 30 / refine, feed_len / 24 / refine)
@@ -648,6 +650,14 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
                         lo, hi = p.lo, p.hi
                     r = sbox(a, lo, b, hi) if p.axis == 0 else sbox(lo, a, hi, b)
                     feeds.append((layer, r))
+                    # Only count copper actually extended across the strip.
+                    if lo <= p.lo and hi >= p.hi:
+                        ctx.feed_spans[k, layer] = (lo, hi)
+                    dz = stack.z[layer] - stack.z[p.layer]
+                    if (dz * (stack.z[p.ref] - stack.z[p.layer]) < 0
+                            and lo <= p.lo and hi >= p.hi
+                            and (k not in opposite or abs(dz) < stack.gap(p.layer, opposite[k]))):
+                        opposite[k] = layer
                     if layer == p.layer and net != p.net and hi - lo > 0.2:
                         near = hi if hi <= p.lo else lo
                         cpos = (near - min(0.4, (hi - lo) / 2) if near == hi
@@ -827,9 +837,22 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
             raise ValueError(f"port {k}: feed mesh is not uniform where the probes sit: {u} {steps}")
         dist = [abs(q - e) for q in u]
         uz0, uz1 = sorted((zsig, zref))
+        voltage = {}
+        if k in opposite:
+            zother = stack.z[opposite[k]]
+            # Inverse capacitance per area, omitting the common vacuum factor.
+            def thickness(zplane):
+                lo, hi = sorted((zsig, zplane))
+                return sum(max(0, min(b, hi) - max(a, lo)) / er for a, b, er in stack.slabs)
+
+            dr, do = thickness(zref), thickness(zother)
+            voltage = {"other_ref": opposite[k], "other_weight": dr / (dr + do)}
         for j, q in enumerate(u):
             csx.probe(f"p{k}u{j}", 0, 1.0 if zsig > zref else -1.0)
             csx.box(f"p{k}u{j}", pt(q, p.across, uz0), pt(q, p.across, uz1))
+            if k in opposite:
+                csx.probe(f"p{k}v{j}", 0, 1.0 if zsig > zother else -1.0)
+                csx.box(f"p{k}v{j}", pt(q, p.across, min(zsig, zother)), pt(q, p.across, max(zsig, zother)))
         # the loop around the strip: half a cell outside each edge, half a
         # cell above and below the sheet
         ia = max(q for q in tl if q <= p.lo + 1e-9)
@@ -848,16 +871,22 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
                                "net": p.net, "w": p.w, "dist": dist,
                                "h": round(stack.gap(p.layer, p.ref), 6),
                                "er": round(stack.er_between(p.layer, p.ref), 4),
-                               **_feed_section(stack, p)})
+                               **voltage, **_feed_section(stack, p)})
     return csx, where
 
 
 # ================================================================ readers
 
-def read_feed(sim: Path, k: int, freqs) -> tuple[list, list]:
-    """The DFT of port k's three voltage and two current probes."""
-    return ([em.dft(*em.read_probe(sim / f"p{k}u{j}"), freqs) for j in range(3)],
-            [em.dft(*em.read_probe(sim / f"p{k}i{j}"), freqs) for j in range(2)])
+def read_feed(sim: Path, k: int, freqs, port=None) -> tuple[list, list]:
+    """Combine strip-to-plane voltages by capacitance to reject plane-pair pickup."""
+    def read(kind, j):
+        return em.dft(*em.read_probe(sim / f"p{k}{kind}{j}"), freqs)
+
+    us = [read("u", j) for j in range(3)]
+    w = (port or {}).get("other_weight", 0)
+    if w:
+        us = [[(1 - w) * a + w * b for a, b in zip(u, read("v", j))] for j, u in enumerate(us)]
+    return us, [read("i", j) for j in range(2)]
 
 
 def _feed_weight(read):
@@ -1014,7 +1043,7 @@ def port_vi(sim: Path, where: dict, k: int, freqs) -> list[dict]:
     a -130 dB tail then read as sigma_max 1.002 on a lossless thru, #585)
     where this multiplies it by 1 / (beta d)."""
     import numpy as np
-    us, ii = read_feed(sim, k, freqs)
+    us, ii = read_feed(sim, k, freqs, where["ports"][k])
     s = [d * 1e-3 for d in where["ports"][k]["dist"]]
     d = (s[2] - s[0]) / 2
     out = []
@@ -1134,7 +1163,7 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
             if tail <= TAIL_MAX or steps >= STEPS_MAX:
                 break
             csx.fdtd["NumberOfTimesteps"] = min(STEPS_MAX, 2 * steps)
-        reads[e] = [read_feed(work, k, freqs) for k in range(n)]
+        reads[e] = [read_feed(work, k, freqs, where["ports"][k]) for k in range(n)]
         info.append({"excite": e, "cells": where["cells"], "mesh": where["mesh"],
                      "steps": csx.fdtd["NumberOfTimesteps"], "tail": tail,
                      "seconds": round(time.time() - t0, 1)})

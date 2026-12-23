@@ -26,6 +26,12 @@ could hide (docs/score.md, "The planted faults").
           it). Every check in the verify suite (verify_all.load_checks)
           must own at least one mutant, and a mutant whose check left the
           suite is a miss, so taking a check or its fault out costs too.
+          And each finding kind a check can write (finding_kinds.py reads
+          them from its source) must be the expect.kind of one of its
+          mutants, or be on the no_fault list in tests/golden/
+          finding_kinds.yaml: the kinds that had no fault when the rule
+          came in (#1621). A new kind isn't added there; it comes with a
+          mutant.
   dfm     the bench's P9 fixtures with a known answer (tests/fixtures/
           stages), and faults planted at JLC's published floors in a copy
           of pd-trigger's shipped drill file (DRILL_FAULTS): a hole closer
@@ -55,6 +61,8 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+import finding_kinds
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -199,6 +207,8 @@ def verify_faults(found: dict | None = None) -> list[tuple[str, str, bool]]:
     for n in names:
         if n not in owned:
             out.append(("verify", f"verify {n}: no planted fault", False))
+    for n, what in finding_kinds.gaps(checks, manifest)[0]:
+        out.append(("verify", f"verify {n}: {what}", False))
     return out
 
 
@@ -414,4 +424,7 @@ if __name__ == "__main__":
     for step, name, ok in fs:
         print(f"{'caught' if ok else 'MISSED'}  {step:10} {name}")
     print(f"planted faults caught: {sum(ok for *_, ok in fs)}/{len(fs)}")
+    waived = sum(len(r.get("no_fault") or [])
+                 for r in finding_kinds.load_table().values())
+    print(f"finding kinds listed as having no planted fault yet: {waived}")
     sys.exit(0 if all(ok for *_, ok in fs) else 1)

@@ -537,3 +537,44 @@ def test_smoke_xspice_and_osdi_bench_through_sim_run(ngspice_dll, tmp_path):
     assert rep["status"] == "pass", rep["violations"]
     m = rep["testbenches"][0]["measures"]
     assert m["and11"] == pytest.approx(1 / 3, rel=1e-4)
+
+
+@pytest.mark.parametrize("cap, ref, fail", [("101p", "C1", False), ("101.1p", "C1", True),
+                                             ("100p", "C10", True), ("{expr}", "C1", True)])
+def test_part_param_bom_and_tolerance(tmp_path, monkeypatch, cap, ref, fail):
+    _fake_dll(monkeypatch)
+    monkeypatch.setattr(sim_run, "_run_worker", lambda *a: {"status": "ok", "measures": {"m": 2}})
+    sims = tmp_path / "kicad" / "sims"
+    sims.mkdir(parents=True)
+    (tmp_path / "fab").mkdir()
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "fab/BOM.csv").write_text('Designator,LCSC Part #\n"C1, C2",C123\n')
+    (tmp_path / "parts/C123.json").write_text('{"limits":{"max":"100pF"}}')
+    (sims / "a.cir").write_text(f"* bench\n.param CMAX={cap}\n.end\n")
+    (sims / "a.bounds.json").write_text(json.dumps({
+        "bounds": [{"measure": "m", "min": 1}], "part_params": {"cmax": [ref, "limits.max"]}}))
+    rep = sim_run.run(sims)
+    assert rep["testbenches"][0]["status"] == ("violations" if fail else "pass")
+    assert [(v["kind"], v["severity"]) for v in rep["violations"]] == (
+        [("sim_part_param", "error")] if fail else [])
+
+
+def test_board_param_routed_capacitance(tmp_path):
+    from simparams import compare, _copper
+    sims = tmp_path / "sims"
+    sims.mkdir()
+    (tmp_path / "constraints.json").write_text('{"stackup":{"h":0.2,"er":4.3}}')
+    (tmp_path / "a.kicad_pcb").write_text("""(kicad_pcb (version 20240108)
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+      (net 1 "SCL") (net 2 "OTHER")
+      (segment (start 0 0) (end 5 0) (width 0.3) (layer "F.Cu") (net 1))
+      (segment (start 5 0) (end 10 0) (width 0.3) (layer "F.Cu") (net 1))
+      (segment (start 0 1) (end 100 1) (width 0.3) (layer "F.Cu") (net 2)))""")
+    expected = _copper(tmp_path, "SCL")
+    assert 0.9e-12 < expected < 1.5e-12
+    cir = sims / "a.cir"
+    for ratio, warn in ((0.749, True), (0.75, False), (1.25, False), (1.251, True)):
+        cir.write_text(f"* bench\n.param cwire={ratio * expected}\n.end\n")
+        findings = compare(cir, {"board_params": {"cwire": "SCL"}})
+        assert [(v["kind"], v["severity"]) for v in findings] == (
+            [("sim_board_param", "warning")] if warn else [])

@@ -38,6 +38,9 @@ Fresh context: you did not place this board. Run scripts with the repo venv pyth
 6. The box: `mech` fit reports if the board has an enclosure. Do the panel holes
    line up with what you see, and does the tallest part clear the lid? The box
    check uses courtyard boxes, so anything past its courtyard is unseen there.
+   If the lid, a shim or a heatsink sets a height, is it in constraints
+   `mechanical.height_limits`, and is each part in check_body_clash's
+   `height_not_judged` (no 3D model) lower than it by its datasheet?
 7. Handling: heavy parts held only by SMD pads; force from a plug or knob carried
    by solder alone with no through-hole leg or screw; thin parts at the edge.
 
