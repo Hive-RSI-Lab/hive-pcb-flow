@@ -1730,3 +1730,30 @@ def test_sense_mark_names_agree_with_rules_gen():
     """rules_gen's sense-width rule finds route_critical's marks by name."""
     import rules_gen
     assert rc.SENSE_MARK == rules_gen.SENSE_MARK
+
+
+def test_switch_node_routes_alone_on_its_layer():
+    """A switch node with switch_node.layer is routed alone on that one
+    layer (no vias, as aiee_sw_layer/aiee_sw_novia demand); the other power
+    nets keep both outer layers. coil-driver BST_SW took B.Cu and vias and
+    was ripped for items_not_allowed when routed with the rest."""
+    specs = rc.power_specs({"power": [
+        {"net": "VBUS", "current_a": 2.5},
+        {"net": "+3V3", "current_a": 0.3},
+        {"net": "SW", "current_a": 1.4, "min_width_mm": 0.5,
+         "switch_node": {"ref": "U1", "layer": "F.Cu"}},
+        {"net": "SW2", "current_a": 1.0, "switch_node": True}]})
+    by = {s["net"]: s for s in specs}
+    assert by["SW"]["switch_layer"] == "F.Cu"
+    assert by["SW2"]["switch_layer"] is None and by["SW2"]["switch_node"]
+    groups = rc.power_groups(specs, ["F.Cu", "B.Cu"], ["1", "2"])
+    got = [([s["net"] for s in g], x, ly, c) for g, x, ly, c in groups]
+    assert got[0] == (["SW"], ["--no-power-tap-neckdown"], ["F.Cu"], ["1"])
+    rest = {n for g, _x, ly, _c in got[1:] for n in g}
+    assert rest == {"VBUS", "+3V3", "SW2"}
+    assert all(ly == ["F.Cu", "B.Cu"] for _g, _x, ly, _c in got[1:])
+    # a layer that is not outer is not honoured here (the caller warns)
+    odd = rc.power_specs({"power": [{"net": "SW", "current_a": 1.0,
+                                     "switch_node": {"layer": "In1.Cu"}}]})
+    assert rc.power_groups(odd, ["F.Cu", "B.Cu"], ["1", "2"])[0][2] \
+        == ["F.Cu", "B.Cu"]
