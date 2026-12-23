@@ -5,7 +5,8 @@
 # a push-pull driver on a wired-OR line (#1087) and a pulsed off-board load
 # with no bulk capacitor (#1090), from reference/mate_needs.yaml; a barrel
 # jack wired to its switch contact instead of its sleeve or pin, and a power
-# connector whose rated current is under what its net carries.
+# connector whose rated current is under what its net carries; an SWD header
+# whose supply pin is open or on another rail than its MCU (#1626).
 # Reads the board's own <board>.net beside it (or the one verify_all exports
 # from its schematic).
 name: check_pinouts

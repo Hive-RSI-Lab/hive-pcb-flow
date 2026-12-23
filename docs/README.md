@@ -429,6 +429,10 @@ every board:
   on the net or one resistor or diode away. A reachable debug port stands in
   for the boot pin, not for reset. Which pins those are is each family's
   `way_in` line in the same file; a family without one isn't judged.
+  `check_pinouts` looks at the debug header itself: on a 10-pin Cortex or
+  TC2030 SWD header, a supply pin that is open (`debug_vtref_open`) or on a
+  rail at other volts than the MCU's (`debug_vtref_rail`) is an error,
+  because the probe takes its signal level from that pin.
   Two more tables in that file hold what a chip assumes before anything has
   written its registers. `pd_straps`: a TPS25750 or TPS25751's two ADCIN
   dividers are decoded to the mode they pick, and a pair the datasheet

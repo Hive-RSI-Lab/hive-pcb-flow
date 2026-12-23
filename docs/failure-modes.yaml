@@ -3213,11 +3213,11 @@ modes:
   shows: no VTref
   catch: VTref on header
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_pinouts
+    rule: debug_vtref_open, debug_vtref_rail
+    level: L2
+  target_level: L2
+  gap: only a cortex-swd-10 or tc2030-swd header, on an MCU whose symbol names its SWD pins or is an STM32-like or SAM port; a plain 1x4 or 1x5 SWD header isn't judged
   hit_on: []
   sources:
   - '[10]'
