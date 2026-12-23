@@ -69,7 +69,11 @@ def run(b: Path, *extra, mode="--pcb") -> tuple[int, dict]:
 
 
 def absent(rep: dict) -> list[dict]:
-    return [v for v in rep["violations"] if v["check"] == v.get("kind") == "clock_source_absent"]
+    vs = [v for v in rep["violations"] if v["check"] == v.get("kind") == "clock_source_absent"]
+    # check_fw's own finding, not fw's: score_checks drops a mutant's hit
+    # whose source isn't the check's name
+    assert all(v["source"] == "check_fw" for v in vs)
+    return vs
 
 
 def p(ref, pin="2", func="", kind="passive"):

@@ -476,7 +476,7 @@ def run(argv=None):
         if not Path(d).is_dir():
             raise checklib.CheckError(f"--firmware {d} is not a folder")
     fw_dirs = [Path(d).resolve() for d in a.firmware] or mcu_clocks.firmware_dirs(board)
-    clock_v, clock_nj, clocks = mcu_clocks.check(parsed, constraints, fw_dirs, SOURCE)
+    clock_v, clock_nj, clocks = mcu_clocks.check(parsed, constraints, fw_dirs, SCRIPT)
     need_v = need_v + clock_v
     not_judged = not_judged + clock_nj
     facts["clocks"] = clocks
