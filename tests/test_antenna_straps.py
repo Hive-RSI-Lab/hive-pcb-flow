@@ -333,16 +333,18 @@ def _core(tmp_path, expander="TCA9555", reset_pin=("3", "A2_3", "GND"),
     """core's ESP32 / RMII oscillator / expander loop, cut down."""
     comps = {"U7": "ESP32-WROVER-E-N8R8", "U17": expander, "Y2": "50MHz",
              "R31": "10k", "R60": "33R", "R45": r45, "R43": "100k",
-             "R6": "1k", "R7": "100k", "Q2": "2N7002", "C32": "1uF"}
+             "R6": "1k", "R7": "100k", "Q2": "2N7002", "C32": "1uF",
+             "TP1": "EN", "TP2": "IO0"}     # a way in to each (#1633)
     nets = {
         "+3V3": [("U7", "2", "3V3_2"), ("U17", "24", "VCC_24"),
                  ("Y2", "4", "VDD_4"), ("R31", "2", "")],
         "GND": [("U7", "1", "GND_1"), ("Y2", "2", "GND_2"),
                 ("R45", "2", ""), ("R43", "2", ""), ("R7", "2", ""),
                 ("C32", "2", "")],
-        "/mcu/ESP_EN": [("U7", "3", "EN_3"), ("C32", "1", "")],
+        "/mcu/ESP_EN": [("U7", "3", "EN_3"), ("C32", "1", ""),
+                        ("TP1", "1", "")],
         "/ETH_CLK": [("U7", "25", "IO0_25"), ("R31", "1", ""),
-                     ("R60", "2", "")],
+                     ("R60", "2", ""), ("TP2", "1", "")],
         "/ethernet/ETH_OSC": [("Y2", "3", "OUTPUT_3"), ("R60", "1", "")],
         "/PHY_RST": [("Y2", "1", "Tri-state_1"), ("U17", "9", "P05_9"),
                      ("R45", "1", "")],
@@ -435,11 +437,12 @@ def test_both_checks_join_verify_all():
 def _c3(tmp_path, gpio6: list, comps: dict | None = None, net="GPIO6"):
     """minuet v3 cut down: an ESP32-C3 whose GPIO6 (MTCK, pulled up by the
     chip from reset) reaches `gpio6`."""
-    c = {"U4": "ESP32-C3-WROOM-02-N4", "R9": "10k", **(comps or {})}
+    c = {"U4": "ESP32-C3-WROOM-02-N4", "R9": "10k", "SW9": "BOOT",
+         **(comps or {})}
     nets = {
         "+3.3V": [("U4", "1", "3V3_1"), ("R9", "2", "")],
-        "GND": [("U4", "19", "GND_19")],
-        "BOOT": [("U4", "8", "GPIO9_8"), ("R9", "1", "")],
+        "GND": [("U4", "19", "GND_19"), ("SW9", "2", "")],
+        "BOOT": [("U4", "8", "GPIO9_8"), ("R9", "1", ""), ("SW9", "1", "")],
         net: [("U4", "5", "GPIO6_5")] + gpio6,
     }
     pcb = _netlist(tmp_path, c, nets)
@@ -603,14 +606,14 @@ def test_planted_unknown_part_on_io9_still_flags(tmp_path):
 # ------------------------------------------- STM32F1 (blinky2, #885)
 
 def _f103(tmp_path, boot0_to):
-    """blinky2's STM32F103: BOOT0 through R1 10k to boot0_to, SWDIO and
-    SWCLK out to the debug header J1."""
+    """blinky2's STM32F103: BOOT0 through R1 10k to boot0_to, SWDIO,
+    SWCLK and NRST out to the debug header J1."""
     comps = {"U1": "STM32F103C8T6", "R1": "10k", "J1": "Conn_01x04"}
     nets = {"+3V3": [("U1", "24", "VDD_24")] + (
                 [("R1", "2", "")] if boot0_to == "+3V3" else []),
             "GND": [("U1", "23", "VSS_23")] + (
                 [("R1", "2", "")] if boot0_to == "GND" else []),
-            "/NRST": [("U1", "7", "NRST_7")],
+            "/NRST": [("U1", "7", "NRST_7"), ("J1", "4", "Pin_4")],
             "/BOOT0": [("U1", "44", "BOOT0_44"), ("R1", "1", "")],
             "/SWDIO": [("U1", "34", "PA13_34"), ("J1", "2", "Pin_2")],
             "/SWCLK": [("U1", "37", "PA14_37"), ("J1", "3", "Pin_3")]}
