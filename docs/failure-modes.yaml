@@ -814,11 +814,13 @@ modes:
   shows: partial enhancement, heat
   catch: VCC >= UVLO + margin
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ratings
+    rule: driver_uvlo_margin
+    level: L2
   target_level: L2
-  gap: none
+  gap: a driver whose extraction has no `uvlo` field or maximum rising row, and
+    a floating high-side supply with no known volts, are listed in not_judged,
+    not judged; the 10 percent is a starting figure (T#1629)
   hit_on: []
   sources:
   - '[21]'

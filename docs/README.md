@@ -569,6 +569,18 @@ target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
 
+## A gate driver's supply and its lockout
+
+A gate driver holds its outputs off until its supply passes the undervoltage
+lockout, and the threshold has a spread. `check_ratings` (#1629) takes the
+highest rising threshold and warns `driver_uvlo_margin` when the lowest supply
+is under 1.10 times it. The threshold comes from the extraction's `uvlo` field
+(`{pins, rising_max_v, source}`), the supply from constraints `voltages[].min`,
+else a `rail_budget` source's `vout_min_v`, else the rail's nominal, and then
+the message says no minimum was stated. Fact `driver_uvlo` lists every supply
+judged; a driver that could not be judged is named in `not_judged` with what
+to add.
+
 ## A braking motor and its supply
 
 A motor that slows down is a generator, and a supply that can't take current
