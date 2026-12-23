@@ -4,10 +4,10 @@
  "fixture": "carrier_verify",
  "board": "lumina-carrier",
  "metrics": {
-  "errors": 268,
+  "errors": 269,
   "warnings": 187,
   "by_check": {
-   "check_return_path": 4,
+   "check_return_path": 5,
    "check_current": 30,
    "check_decoupling": 14,
    "check_diffpair": 3,
@@ -93,6 +93,7 @@
    "paste_on_via": 11,
    "path_capacity": 1,
    "pour_neckdown": 2,
+   "power_loop_no_plane": 1,
    "route_style": 119,
    "rule_cannot_fire": 2,
    "silk_misattributed": 3,
@@ -112,7 +113,7 @@
  },
  "metrics_live": null,
  "penalties": {
-  "errors": 268.0,
+  "errors": 269.0,
   "warnings": 187.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0

@@ -752,11 +752,11 @@ modes:
   shows: eGaN +6 V max with 5 V drive; destroyed on first pulse
   catch: Vgs max vs worst-case drive rail
   coverage:
-    script: check_ratings (only if pin extracted)
-    rule: '-'
+    script: sim_board
+    rule: gate_driver_vgs_over; check_ratings:rating_over_voltage
     level: L1
   target_level: L2
-  gap: gate-network rule missing (T#254)
+  gap: a FET with no Vgs rating in parts.json (an EPC GaN part) is listed as unknown, not judged; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - rf-de-20m
   sources:
@@ -814,11 +814,13 @@ modes:
   shows: partial enhancement, heat
   catch: VCC >= UVLO + margin
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ratings
+    rule: driver_uvlo_margin
+    level: L2
   target_level: L2
-  gap: none
+  gap: a driver whose extraction has no `uvlo` field or maximum rising row, and
+    a floating high-side supply with no known volts, are listed in not_judged,
+    not judged; the 10 percent is a starting figure (T#1629)
   hit_on: []
   sources:
   - '[21]'
@@ -842,12 +844,14 @@ modes:
   shows: no start or ppm error
   catch: CL = C1*C2/(C1+C2)+Cstray; drive; ESR
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: crystal_load_mismatch
+    level: L2
   target_level: L2
-  gap: none
-  hit_on: []
+  gap: a crystal with no CL in parts.json is listed as unknown; drive level and ESR are not checked
+  hit_on:
+  - PCB-0001-A
+  - PCB-0002-A
   sources:
   - '[15]'
 - id: RATE-21
@@ -1201,10 +1205,11 @@ modes:
   catch: loop L estimate with plane present
   coverage:
     script: check_return_path
-    rule: no_reference_plane (partial)
-    level: L1
+    rule: power_loop_no_plane
+    level: L2
   target_level: L2
-  gap: checked signals, not power loops (T#280)
+  gap: the share of ground copper next to the part, no estimate of the loop's inductance;
+    a warning only on a 2-layer board
   hit_on:
   - rf-de-20m
   sources:
@@ -1234,11 +1239,13 @@ modes:
   shows: bus overvoltage on decel
   catch: bus cap and TVS sized for regen
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_surge
+    rule: regen_bus_overvoltage
+    level: L2
+  target_level: L2
+  gap: judged only when constraints surge.regen declares the motor's energy;
+    nominal capacitance, no ceramic DC bias or tolerance, and FETs only with
+    a listed or declared Vdss (T#1634)
   hit_on:
   - bldc-motor-driver
   sources:
@@ -1524,11 +1531,11 @@ modes:
   shows: edge radiation
   catch: keep >= 20H from plane edge
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_return_path
+    rule: plane_edge_near
+    level: L1
   target_level: L2
-  gap: none
+  gap: warning only; 20H capped at 5 mm
   hit_on: []
   sources:
   - '[19][20]'
@@ -1583,11 +1590,11 @@ modes:
   shows: resonant gaps; vias 0.12 mm from drill
   catch: pitch ~lambda/20; keep clear of drills
   coverage:
-    script: stitch_vias.py (generator)
-    rule: '-'
-    level: L3
+    script: check_return_path
+    rule: stitch_pitch_sparse
+    level: L1
   target_level: L3
-  gap: generator ignores THT drills (T#227)
+  gap: warning only; stitch_vias.py lays them and ignores THT drills (T#227)
   hit_on:
   - rf-term-150w
   - pd-trigger
@@ -1842,10 +1849,10 @@ modes:
   catch: stub length cap
   coverage:
     script: check_si
-    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew
+    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew, si_stub_long
     level: L2
   target_level: L2
-  gap: stub length on multi-drop nets not judged yet; driver impedance assumed 20 ohm
+  gap: driver impedance assumed 20 ohm; a branch's own load capacitance is not added to its delay
   hit_on:
   - core
   sources:
@@ -1898,11 +1905,12 @@ modes:
   shows: hum, whine
   catch: route inputs away, differential
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_si
+    rule: classd_aggressor
+    level: L2
+  target_level: L2
+  gap: same-layer copper only, and the matched-line figure is a floor for an unterminated
+    input; coupling between layers, through the package and off the output inductor is not judged
   hit_on:
   - stereo-class-d-amp
   sources:
@@ -2015,11 +2023,11 @@ modes:
   shows: clipping or distortion near full scale on a single supply
   catch: per stage, signal peak + bias vs the datasheet's VCM range and output swing at the load, on the supply it has
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: opamp_headroom
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges amps with a row in reference/opamp_cm.yaml whose signal level constraints give (line_inputs, input_drive, interface_levels); held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
@@ -2030,11 +2038,11 @@ modes:
   shows: a ground-referenced audio signal through a single-supply switch clips or leaks
   catch: signal min/max (with DC bias) vs the switch's V- .. V+ on each switched net
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: analog_switch_outside_rails
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges switches with a row in reference/analog_switches.yaml whose signal level constraints give; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
@@ -2732,7 +2740,7 @@ modes:
   category: DFA
   mode: Assembly sides, THT on SMT line, 0201
   shows: assembly refused or low yield
-  catch: 'economic assembly: top SMD only'
+  catch: 'economic assembly: one side only'
   coverage:
     script: lib/tht_solder.py (dfm family tht_solder)
     rule: dfm_tht_unowned, dfm_hand_part_unsourced
@@ -2740,7 +2748,7 @@ modes:
   target_level: L2
   gap: only a through-hole part nobody is named to solder and a hand-fitted
     part with no source are found, as warnings, and the first only where a
-    line names the assembly tier (#1602); 0201 parts on an economic order
+    line calls the assembly SMT-only (#1602); 0201 parts on an economic order
     are not looked at
   hit_on: []
   sources:
@@ -3216,11 +3224,13 @@ modes:
   shows: RTC off
   catch: config vs hardware
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_fw
+    rule: clock_source_absent
+    level: L2
   target_level: L1
-  gap: none
+  gap: a selection made only under a C preprocessor condition, or by a vendor
+    library or a default nobody wrote down, is not read; the crystal's frequency
+    and load are not judged (T#1643)
   hit_on: []
   sources:
   - '[15]'
@@ -4148,9 +4158,8 @@ backlog:
   group: B. new checks and fixes to checks
 - rank: 20
   id: emc-layout
-  title: Check hot-loop area, fast nets at plane edges, entry filters
+  title: Check hot-loop area, entry filters
   modes:
-  - EMC-04
   - EMC-05
   - EMC-07
   - EMC-09

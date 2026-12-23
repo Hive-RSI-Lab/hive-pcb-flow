@@ -96,7 +96,11 @@ page covers how an agent runs it inside the Hive.
   --out boards/<name>/reports/sim_board.json`: ngspice over the board's own
   passives and discretes (KiCad 10's bundled libngspice, found by this
   wrapper), with the hand calcs a reviewer would do and a `known_unknowns`
-  list. A review answers each known unknown from a datasheet or states the
+  list. It also errors on a gate driven past its FET's Vgs rating, crystal
+  caps that miss the rated load by over 10 %, and an op-amp or analog switch
+  whose signal leaves the range its supply allows (#1642). Give the signal
+  levels at the connectors in constraints (`line_inputs`, `input_drive`,
+  `interface_levels`), or the last two have nothing to judge. A review answers each known unknown from a datasheet or states the
   margin it rests on; `pcb-flow eng_calc <calc> ...` gives the numbers a written
   margin cites.
 - Every board with a power input also gets its power paths checked:
@@ -145,7 +149,10 @@ page covers how an agent runs it inside the Hive.
   PSRAM) and the ones only the board side can see: the ESP32's supply
   budgeted under the radio's peak current in `constraints.json`, an
   input-only GPIO 34-39 nothing drives or pulls, and an I2C line with no
-  pull-up. Its `targets[].needs` are what
+  pull-up. For any STM32, ESP32 or nRF it also reads which external clock the
+  firmware (`firmware/<board>/`) or constraints `mcu_clocks` turns on, and
+  errors when no crystal or oscillator reaches that pin (#1643).
+  Its `targets[].needs` are what
   a netlist can't settle (antenna keep-out, address straps); weigh each.
   Exit 0 pass, 1 problems, 2 when an ESP32 board's fw (one with
   `constraints`) isn't found: it looks at `--fw`, `$HWDE_FW`, then the fw
@@ -458,6 +465,12 @@ the net is a transmission line, and:
 - the net goes through `check_return_path`'s corridor and return-via tests
   with its own rise time (findings keep that check's kinds).
 
+Whatever the net's length, a branch that leaves its longest pad-to-pad path
+and dead-ends more than t_rise / 6 away is `si_stub_long`, unless it ends in
+a terminating resistor. A class-D amplifier's outputs are also held against
+its own audio inputs: more than 1% of the input's peak signal coupled in is
+`classd_aggressor` (`lib/classd.py`; `si.classd_input_v` sets the signal).
+
 Every fast net is also an aggressor: each near-parallel neighbour on its layer
 is solved as a coupled pair (`impedance.coupling`: Bogatin's kb and kf from
 the even and odd modes), and NEXT and FEXT over the coupled run are held to
@@ -562,6 +575,29 @@ place_metrics and route_quality report `channel_symmetry`: the share of each
 target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
+
+## A gate driver's supply and its lockout
+
+A gate driver holds its outputs off until its supply passes the undervoltage
+lockout, and the threshold has a spread. `check_ratings` (#1629) takes the
+highest rising threshold and warns `driver_uvlo_margin` when the lowest supply
+is under 1.10 times it. The threshold comes from the extraction's `uvlo` field
+(`{pins, rising_max_v, source}`), the supply from constraints `voltages[].min`,
+else a `rail_budget` source's `vout_min_v`, else the rail's nominal, and then
+the message says no minimum was stated. Fact `driver_uvlo` lists every supply
+judged; a driver that could not be judged is named in `not_judged` with what
+to add.
+
+## A braking motor and its supply
+
+A motor that slows down is a generator, and a supply that can't take current
+back leaves the bus capacitors to hold what it returns. Declare the motor in
+`surge.regen` and `check_surge` (#1634) works out where the bus goes, V =
+sqrt(V0^2 + 2E/C), and holds it against the lowest limit on that net: a surge
+clamp's standoff, an IC pin's absolute maximum, a capacitor's rated voltage or
+a FET's Vdss. Over one is `regen_bus_overvoltage` (error), with the
+capacitance that would hold it. A board with a motor and no `surge.regen` is
+not judged, and nothing warns that it is missing.
 
 ## Amplifier input capacitors and the DC-detect fault
 

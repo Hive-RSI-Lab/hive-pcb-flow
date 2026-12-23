@@ -385,7 +385,7 @@ SCHEMA_TOP_KEYS = set(SECTIONS) | set(TOP_OBJECTS) | TOP_NUMBERS | {
     "pin_modes", "io_supply", "ddr", "testpoints", "rf_match", "surge",
     "isolation", "mechanical", "transformers", "pinouts",
     "design_intent", "switched_loads", "rail_budget",
-    "connector_pinouts", "ldo_caps"}
+    "connector_pinouts", "ldo_caps", "mcu_clocks"}
 PROSE_KEYS = {"note", "notes"}
 ENVELOPE_ALIASES = {"power_constraints": "power",
                     "thermal_constraints": "thermal",
@@ -466,11 +466,11 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, list) and all(
             isinstance(o, dict) and set(o) <= {"dx", "dy", "rot"}
             and all(_is_num(x) for x in o.values()) for o in v)
-    if spec == "switch_node":   # true, or {ref, layer, keep_away, keep_away_mm}
+    if spec == "switch_node":   # true, or the keys of shape
         if isinstance(v, bool):
             return True
         shape = {"ref": "str", "layer": "str", "keep_away": "str_list",
-                 "keep_away_mm": "num"}
+                 "keep_away_mm": "num", "hot_loop": "str_list"}
         return isinstance(v, dict) and all(
             k in shape and _type_ok(shape[k], x) for k, x in v.items())
     if spec == "pad_map":   # {"R113.1": "C114.1"}: REF.PAD to REF.PAD
@@ -978,6 +978,29 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{path}: surge.ports must be {{ref: {{kind: "
                              "dc_power|signal|ethernet|mains, ...}}", path)
+                # #1634: a braking motor's bus; the values exit 2 there
+                regen = val.get("regen") if isinstance(val, dict) else None
+                if regen is not None and not (
+                        isinstance(regen, list) and all(
+                            isinstance(x, dict) and x.get("net")
+                            and "v_bus" in x and ("energy_j" in x or (
+                                "inertia_kgm2" in x and "max_rpm" in x))
+                            for x in regen)):
+                    self.add("error", "bad_type",
+                             f"{path}: surge.regen must be a list of {{net, "
+                             "v_bus, energy_j | inertia_kgm2 + max_rpm, ...}}",
+                             path)
+            elif key == "mcu_clocks":
+                # check_fw (#1643) validates its entries itself (exit 2)
+                if not (isinstance(val, list) and all(
+                        isinstance(x, dict) and x.get("ref")
+                        and x.get("clock") in ("hse", "lse")
+                        and x.get("mode", "crystal") in
+                        ("crystal", "bypass", "internal") for x in val)):
+                    self.add("error", "bad_type",
+                             f"{path}: mcu_clocks must be a list of {{ref, "
+                             "clock: hse|lse, mode: crystal|bypass|internal}}",
+                             path)
             elif key == "isolation":
                 # check_isolation (#353) validates the values itself (exit 2)
                 if not (isinstance(val, dict) and isinstance(
