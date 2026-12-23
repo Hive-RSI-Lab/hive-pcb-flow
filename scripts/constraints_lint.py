@@ -385,7 +385,7 @@ SCHEMA_TOP_KEYS = set(SECTIONS) | set(TOP_OBJECTS) | TOP_NUMBERS | {
     "pin_modes", "io_supply", "ddr", "testpoints", "rf_match", "surge",
     "isolation", "mechanical", "transformers", "pinouts",
     "design_intent", "switched_loads", "rail_budget",
-    "connector_pinouts", "ldo_caps"}
+    "connector_pinouts", "ldo_caps", "mcu_clocks"}
 PROSE_KEYS = {"note", "notes"}
 ENVELOPE_ALIASES = {"power_constraints": "power",
                     "thermal_constraints": "thermal",
@@ -989,6 +989,17 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{path}: surge.regen must be a list of {{net, "
                              "v_bus, energy_j | inertia_kgm2 + max_rpm, ...}}",
+                             path)
+            elif key == "mcu_clocks":
+                # check_fw (#1643) validates its entries itself (exit 2)
+                if not (isinstance(val, list) and all(
+                        isinstance(x, dict) and x.get("ref")
+                        and x.get("clock") in ("hse", "lse")
+                        and x.get("mode", "crystal") in
+                        ("crystal", "bypass", "internal") for x in val)):
+                    self.add("error", "bad_type",
+                             f"{path}: mcu_clocks must be a list of {{ref, "
+                             "clock: hse|lse, mode: crystal|bypass|internal}}",
                              path)
             elif key == "isolation":
                 # check_isolation (#353) validates the values itself (exit 2)

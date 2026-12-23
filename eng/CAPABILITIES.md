@@ -103,7 +103,7 @@ fixes or generalises the tools the run used.
 | `check_fp_attr` | layout, parts, rf (inferred) | cross-artifact consistency (one fact, many files) | test_errata_corpus.py, test_fp_attr.py +2 | every placed footprint's placement type (attr) matches its pads (P8 verify suite). |
 | `check_fp_geometry` | parts (inferred) | land pattern from package drawing (IPC-7351) | test_errata_corpus.py, test_fp_geometry.py +3 | each placed footprint's pads against a drawing of the part's land pattern: where each numbered pad sits (pitch, row spacing, pin order,... |
 | `check_fp_package` | parts (inferred) | package identity from part number and drawing | test_check_fp_package.py, test_errata_corpus.py +3 | every part's footprint against the package of the part it names (P8 verify suite). |
-| `check_fw` | digital | pin function map consistency (board vs firmware) | test_check_fw.py, test_false_pass.py +3 | the board against the firmware that runs on it. |
+| `check_fw` | digital | pin function map consistency (board vs firmware) | test_check_fw.py, test_check_fw_1643.py +4 | the board against the firmware that runs on it. |
 | `check_irdrop` | layout, power (inferred) | resistive network solve (DC current flow in copper) | test_layout_sim.py, test_t2_current.py +1 | DC IR-drop + sheet current density per power net (layout sim). |
 | `check_isolation` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_constraints_consumer_keys.py +4 | isolation barriers, judged as barriers (hive-hwde #353). |
 | `check_keepout` | layout, rf | keep-out geometry rule on copper layers | test_check_keepout.py, test_gate_strict.py +1 | a declared copper keep-out is drawn on the board and holds no copper. |

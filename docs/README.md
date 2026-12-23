@@ -145,7 +145,10 @@ page covers how an agent runs it inside the Hive.
   PSRAM) and the ones only the board side can see: the ESP32's supply
   budgeted under the radio's peak current in `constraints.json`, an
   input-only GPIO 34-39 nothing drives or pulls, and an I2C line with no
-  pull-up. Its `targets[].needs` are what
+  pull-up. For any STM32, ESP32 or nRF it also reads which external clock the
+  firmware (`firmware/<board>/`) or constraints `mcu_clocks` turns on, and
+  errors when no crystal or oscillator reaches that pin (#1643).
+  Its `targets[].needs` are what
   a netlist can't settle (antenna keep-out, address straps); weigh each.
   Exit 0 pass, 1 problems, 2 when an ESP32 board's fw (one with
   `constraints`) isn't found: it looks at `--fw`, `$HWDE_FW`, then the fw

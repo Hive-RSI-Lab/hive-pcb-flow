@@ -249,6 +249,8 @@
      "c_shunt": {"net": "/SW", "fets": ["Q201"], "coss_pf": {"Q201": 158},
                  "band_pf": [403, 449], "basis": "model sweep"}}
   ],
+  "mcu_clocks": [{"ref": "U2", "clock": "lse", "mode": "internal",
+                  "note": "the RTC is not used"}],
   "surge": {
     "environment": "residential",
     "ports": {"J1": {"kind": "dc_power", "cable_m": 3, "outdoor": false,
