@@ -11,4 +11,4 @@ the shift. The vertices can't: many STEPs hold solids the WRL leaves out.
 Lesson: when a part has a .wrl and a .step, compare where they stand whenever
 either is pulled, and move the STEP. Leave the placement listed in its
 *SHAPE_REPRESENTATION alone: the reader applies it on top of the body.
-Triage: now L1 | target L1 | owner scripts/step_refit.py | status done | note tests/test_step_refit.py (each quarter turn, metre units, the placement left alone, lib_pull and board wiring)
+Triage: now L2 | target L2 | owner scripts/step_refit.py | status done | note tests/test_step_refit.py (each quarter turn, metre units, the placement left alone, lib_pull and board wiring); mutant model-step-off
