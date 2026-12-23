@@ -35,6 +35,10 @@ Prices: with HWDE_DIGIKEY_CLIENT_ID + _SECRET and/or HWDE_MOUSER_API_KEY set
 (or their bare names, in the env or in the secrets folder: lib/distributors.py), each MPN is looked up and the distributor part number,
 stock and unit price at the order quantity are filled in. Without keys the
 by-MPN files are still written and a warning says prices were not looked up.
+A placed line that no distributor looked up holds in stock at the order
+quantity is warned with its refs, value and quantity (`no_stock` in the
+report and the cost file, #1603): the build would force a substitute, to
+review first.
 Missing keys, a failed lookup or a transport error never fail the fab step.
 
 CLI (read-only on its input; writes only into --out-dir):
@@ -66,6 +70,9 @@ MOUSER_FIELDS = ["Mouser Part Number", "Manufacturer",
                  "Stock", "Unit Price", "Extended Price"]
 # BOM-full classes nothing is bought for.
 SKIP_CLASSES = ("dnp", "board_feature")
+# fitted to the board, so a missing offer forces a substitute part on it;
+# off_board and customer_supplied lines are bought or brought otherwise
+PLACED_CLASSES = ("smt_placed", "hand_install", "select_on_test")
 
 
 # ------------------------------------------------------------- input rows
@@ -288,6 +295,34 @@ def _total(lines: list[dict], priced: dict | None) -> dict:
             "lines_unpriced": unpriced, "short_stock": short}
 
 
+def no_stock(lines: list[dict], priced: dict[str, dict | None]) -> list[dict]:
+    """Placed buy lines that no distributor looked up holds in stock at the
+    build quantity (no match, or a stated stock below what is bought), so the
+    build would force a substitute (#1603). A hit whose stock is not stated
+    counts as an offer: it cannot be told short. A line with no assembly
+    class counts as placed. Empty when nothing was looked up."""
+    looked = {k: v for k, v in priced.items() if v is not None}
+    if not looked:
+        return []
+    out = []
+    for i, line in enumerate(lines):
+        if not line["mpn"] or (line.get("classes") and not any(
+                c in PLACED_CLASSES for c in line["classes"])):
+            continue
+        stock = {}
+        for prov, got in looked.items():
+            p = got.get(i)
+            stock[prov] = p.get("stock") if p else None
+            if p and not (isinstance(p.get("stock"), int)
+                          and p["stock"] < p["buy_qty"]):
+                break
+        else:
+            out.append({"mpn": line["mpn"], "refs": line["refs"],
+                        "value": line["comment"], "qty": line["qty"],
+                        "stock": stock})
+    return out
+
+
 def write(bom_full: list[dict], out_dir: Path, ws_name: str,
           parts_dir: Path | None = None, boards: int = 1,
           lookup_prices: bool = True, transport=None) -> dict:
@@ -314,6 +349,18 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
             priced[prov] = None
             warnings.append(f"{prov}: prices not looked up (lookup off)")
 
+    short = no_stock(lines, priced)
+    if short:
+        names = {"digikey": "Digi-Key", "mouser": "Mouser"}
+        from_ = " or ".join(names.get(k, k) for k, v in priced.items()
+                            if v is not None)
+        warnings.append(
+            f"no in-stock {from_} offer at the build quantity, so a "
+            "substitute may be forced; review it before release: "
+            + "; ".join(f"{s['mpn']} ({','.join(s['refs'])}, "
+                        f"{s['value'] or 'no value'}, {s['qty']} needed)"
+                        for s in short))
+
     paths = {}
     for prov in distributors.PROVIDERS:
         p = out_dir / f"{ws_name}_BOM_{prov}.csv"
@@ -327,7 +374,7 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
                   for prov in distributors.PROVIDERS}
         done = {k: v["total_usd"] for k, v in totals.items() if v["looked_up"]}
         cost = {"board": ws_name, "boards": boards, "currency": "USD",
-                "lines": len(lines), **totals,
+                "lines": len(lines), **totals, "no_stock": short,
                 "cheaper": (min(done, key=done.get) if len(done) == 2
                             else None)}
         cost_path = out_dir / f"{ws_name}_BOM_cost.json"
@@ -338,7 +385,7 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
             "cost": str(cost_path) if cost_path else None,
             "boards": boards, "lines": len(lines),
             "priced": {k: v is not None for k, v in priced.items()},
-            "missing_mpn": no_mpn, "warnings": warnings}
+            "missing_mpn": no_mpn, "no_stock": short, "warnings": warnings}
 
 
 def default_ws_name(out_dir: Path, fallback: str) -> str:

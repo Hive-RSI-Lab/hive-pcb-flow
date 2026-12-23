@@ -1,0 +1,41 @@
+# The output capacitance a buck or boost IC's datasheet lists for a given
+# switching frequency and output voltage, read by check_converter (#1584
+# item 2). Every number is copied from the datasheet named in `source`, with
+# its page and the line quoted. Add a row only from a datasheet in hand,
+# never from memory.
+#
+# match: a regex tried against the part's Value and MPN fields
+#   (case-insensitive).
+# table: where in the datasheet the rows are, said on every finding.
+# rows: one per line of the datasheet's table, {fsw_khz, vout_v, cout}, cout
+#   as it is listed, {count, uf}: count capacitors of uf microfarads each.
+#   The capacitance is RATED (nameplate), as the table states, and the board
+#   is read the same way: the sum of the Values of the fitted capacitors from
+#   the output net to ground.
+# verified: true means the datasheet was re-read for this row.
+regulators:
+  - match: '^LMR33630'
+    mpn: LMR33630
+    table: TI SNVSAN3F p. 20, Table 9-2 "Typical External Component Values"
+    rows:
+      - {fsw_khz: 400, vout_v: 3.3, cout: {count: 4, uf: 22}}
+      - {fsw_khz: 1400, vout_v: 3.3, cout: {count: 2, uf: 22}}
+      - {fsw_khz: 2100, vout_v: 3.3, cout: {count: 2, uf: 22}}
+      - {fsw_khz: 400, vout_v: 5, cout: {count: 4, uf: 22}}
+      - {fsw_khz: 1400, vout_v: 5, cout: {count: 2, uf: 22}}
+      - {fsw_khz: 2100, vout_v: 5, cout: {count: 2, uf: 22}}
+      - {fsw_khz: 400, vout_v: 12, cout: {count: 4, uf: 22}}
+      - {fsw_khz: 1400, vout_v: 12, cout: {count: 4, uf: 10}}
+      - {fsw_khz: 2100, vout_v: 12, cout: {count: 4, uf: 10}}
+    source: >-
+      TI LMR33630 datasheet SNVSAN3F, revised November 2020 (sha256
+      3b0920a4e56a0b3f5f214a6317d3c06cff6e541e5054024adc31c30acc50c04a).
+      p. 20, Table 9-2 "Typical External Component Values", columns "ƒSW
+      (kHz)", "VOUT (V)" and "COUT (RATED CAPACITANCE)": "400 3.3 6.8 4 × 22
+      µF", "1400 3.3 2.2 2 × 22 µF", "2100 3.3 1.2 2 × 22 µF", "400 5 8 4 ×
+      22 µF", "1400 5 2.2 2 × 22 µF", "2100 5 1.5 2 × 22 µF", "400 12 15 4 ×
+      22 µF", "1400 12 4.7 4 × 10 µF", "2100 12 3.3 4 × 10 µF" (the third
+      figure is L in µH). p. 22, section 9.2.2.5, sizes the 5 V, 400 kHz
+      design's bank the same way: "you arrive at a minimum capacitance of 72
+      µF ... 4 × 22-µF, 16-V ceramic capacitors".
+    verified: true

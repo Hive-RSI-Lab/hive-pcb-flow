@@ -84,6 +84,7 @@ Consumers per key (script -> phase):
     // undeclared part (other than a sense-pin tap or a chip resistor, which
     // are bounded) may draw the whole budget, so its branch is judged at
     // current_a: declare loads before widening branch copper.
+    // check_power_path judges the branch to a listed part at its load too.
     "loads": {"U402": 0.12}
   }, {
     // A buck's switch node (#924, #923 point 6). "min_width_mm" is a width
@@ -103,9 +104,14 @@ Consumers per key (script -> phase):
     // Optional "max_length_mm" (long side of the bounding box of the net's
     // copper) and "max_area_mm2" (its copper area, summed over layers):
     // check_current warns switch_node_size over either (#1581).
+    // Optional "hot_loop": the parts the fast switching current circles
+    // through (a buck's input capacitor and its switches). check_return_path
+    // wants ground copper on the next layer under all of their pads
+    // (power_loop_no_plane, #1631); an inductor is judged without it.
     "net": "/LX", "current_a": 0.6, "min_width_mm": 0.5, "pdn": false,
     "switch_node": {"ref": "U3", "layer": "F.Cu",
-                    "keep_away": ["MK1", "U5"], "keep_away_mm": 2.0}
+                    "keep_away": ["MK1", "U5"], "keep_away_mm": 2.0,
+                    "hot_loop": ["C12", "U3"]}
   }, {
     // Kelvin sense taps (#936, check_kelvin). "sense_pads" maps the pad a
     // sense line starts on (a feedback divider's top, a regulator's SENSE
@@ -188,7 +194,12 @@ Consumers per key (script -> phase):
   "diff_pairs": [{
     "p": "/USB_DP", "n": "/USB_DM", "base": "USB",
     "impedance_ohm": 90,             // differential target
-    "gap_mm": 0.2, "max_skew_mm": 5, "max_uncoupled_mm": 5,
+    // gap_mm is centre to centre, NOT the edge gap: track width + edge gap
+    // (0.3132 + 0.2104 here). Leave it out to use the pair rules_gen solves;
+    // a smaller one draws the pair under its diff_pair_gap rule (for names
+    // KiCad can't pair, like these, its aiee_diff_clr_* clearance rule), and
+    // rules_gen and route_critical name it in `warnings`
+    "gap_mm": 0.5236, "max_skew_mm": 5, "max_uncoupled_mm": 5,
     "term_pair_mm": 2.5,             // cross-ref terminal-match window (T2);
                                      // same-footprint P/N pads always match
     // running skew (#476): flagged where it stays over max_phase_skew_mm
@@ -283,7 +294,13 @@ Consumers per key (script -> phase):
   // own; a barrel jack only when its polarity is stated here
   // (barrel-centre-positive | barrel-centre-negative) or in its value; a
   // JST-PH battery lead is listed not_judged (no settled standard).
-  "pinouts": [{"ref": "J8", "standard": "bedlift-lift-actuator"}],
+  // "rated_a" (with "source", the maker's drawing) is what a power connector
+  // may carry per contact: an error when power[] asks it for more, and a
+  // warning at 2 A or more while it is not stated. "standard" may be left
+  // out of an entry that only states a rating. Parts read once, like the
+  // HRO DC-005 jack, are jack_part rows in connector_pinouts.yaml instead.
+  "pinouts": [{"ref": "J8", "standard": "bedlift-lift-actuator"},
+              {"ref": "J2", "rated_a": 15, "source": "maker's drawing"}],
 
   // check_body_clash (P8, #608): parts whose 3D bodies overlap on purpose (a
   // battery in its holder, a part under a shield). Each needs a why. Anything
@@ -299,6 +316,18 @@ Consumers per key (script -> phase):
     // mounting hole says how it is held instead. by: clip | adhesive |
     // stack | rail | edge_card | castellated | cable | none; why is required.
     "mounting": {"by": "rail", "why": "slides into the case by its side tabs"},
+    // check_mounting (#1593): the board against the case it goes in. Write
+    // both whenever the brief or a drawing gives the numbers; absent, neither
+    // is judged. outline_max_mm [W, H]: the largest the outline may be, tried
+    // both ways round; over by more than 0.1 mm: outline_over_cap, warning.
+    "outline_max_mm": [50, 40],
+    // mounting_holes: each hole the case has a boss for, x and y in mm from
+    // the outline's bounding box. origin top_left (the default, y down) |
+    // bottom_left (y up, as most mechanical drawings) | file (KiCad's own
+    // coordinates). No round hole within 0.2 mm of the centre and 0.1 mm of
+    // the drill: mounting_pattern_mismatch, error. Extra holes are fine.
+    "mounting_holes": {"origin": "top_left", "holes": [
+      {"x": 4, "y": 4, "drill_mm": 3.2}, {"x": 46, "y": 36, "drill_mm": 3.2}]},
     // check_model_fit (#1191, #980): a raised part's mounting height as
     // built, against its placed 3D model. datum body_underside (the body's
     // underside above the board top) | lead_protrusion (lead tips past the
@@ -315,7 +344,19 @@ Consumers per key (script -> phase):
     // A Module:/dev-board footprint on no socket and no entry here is listed
     // in standoff_unstated and judged as drawn. height_mm 0: soldered flat.
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
-                         "why": "Pico on 8.5 mm female headers"}]},
+                         "why": "Pico on 8.5 mm female headers"}],
+    // check_body_clash (#1622): the room an enclosure, a shim or a heatsink
+    // leaves. side top | bottom; max_mm outward from that side's board face;
+    // why required. Every 3D body is held to both sides' limits, so a
+    // top-side part's pin tails count against the bottom one. rect
+    // [x1, y1, x2, y2] in board mm, optional: its own limit, in place of the
+    // whole side's inside it (a lower shim, or a pocket in the lid with a
+    // larger max_mm). Lowest wins where rects overlap. Past it:
+    // body_over_height, error. Absent: no height is judged.
+    "height_limits": [
+      {"side": "top", "max_mm": 12.0, "why": "lid inside face, case.step"},
+      {"side": "bottom", "max_mm": 2.5, "rect": [10, 10, 40, 30],
+       "why": "2.5 mm shim under the board"}]},
 
   // netlist_audit rules 34-35 (#1137): design intent no design file holds.
   // modules: a part drawn with another part's symbol, by what it really is
@@ -356,13 +397,35 @@ Consumers per key (script -> phase):
   // over its chip size's thick-film rating in reference/resistor_pulse.yaml),
   // i2t_a2s (a fuse or PPTC: over it the part opens, a warning), ipk_a (any
   // part's peak current).
+  // regen (#1634): a motor that brakes pushes its energy into the bus
+  // capacitors, V = sqrt(v_bus^2 + 2 E / C). One entry per bus: net, v_bus
+  // (the highest supply voltage), and energy_j (what comes back in one stop)
+  // or inertia_kgm2 (rotor plus load, at the shaft) with max_rpm and returned
+  // (the share that comes back, 0..1, default 1). extra_cap_uf adds capacitors
+  // wired to the bus off this board. held_v is the voltage a brake chopper
+  // holds the bus to, or a battery that takes the current back; leave it out
+  // when a diode, an ideal-diode switch or a mains supply is in the way.
+  // abs_max (ref) also sets a FET's or a module's limit here.
   "surge": {"environment": "residential",
             "ports": {"J1": {"kind": "dc_power", "cable_m": 2, "nets": ["VBUS"],
                              "level_kv": 0.5}},
             "clamps": {"D1": {"bidirectional": false, "vf_v": 3.5, "vf_a": 50}},
             "abs_max": {"U2.3": 30}, "abs_min": {"U2.3": -0.3},
             "series": {"R4": {"pulse_w": 150}, "F1": {"i2t_a2s": 0.02},
-                       "L2": {"ipk_a": 30}}},
+                       "L2": {"ipk_a": 30}},
+            "regen": [{"net": "+24V", "v_bus": 26.4, "inertia_kgm2": 2e-5,
+                       "max_rpm": 3000, "returned": 0.8,
+                       "extra_cap_uf": 1000, "held_v": 30}]},
+
+  // check_fw (#1643): the external clocks a microcontroller runs from. clock is
+  // hse (the high-speed one) or lse (32.768 kHz). mode is crystal (the default:
+  // the part drives a crystal or resonator), bypass (a clock is fed in) or
+  // internal (the firmware does not use the external one). It overrides what
+  // the firmware folder says for that part and clock; without either, no clock
+  // is judged. A clock whose pin reaches no source is clock_source_absent.
+  "mcu_clocks": [{"ref": "U1", "clock": "hse", "mode": "bypass",
+                  "note": "the PHY's 25 MHz output"},
+                 {"ref": "U1", "clock": "lse", "mode": "internal"}],
 
   // check_isolation (P8, #353): isolation domains and barriers against IEC
   // 60664-1 / 62368-1 (reference/iso_tables.yaml, every row marked read or
@@ -406,6 +469,9 @@ Consumers per key (script -> phase):
   // min (optional): the lowest the rail runs at (a USB-PD VBUS at its
   // lowest allowed contract, a battery at cut-off); sim_board re-runs its
   // DC scenarios there and judges MOSFET on-state drive (mosfet_underdrive).
+  // check_ratings holds a gate driver's undervoltage lockout against it
+  // (driver_uvlo_margin, #1629), else against a rail_budget source's
+  // vout_min_v, else against `voltage`.
   // clamp_v (optional): what a surge can drive the rail to, the clamping
   // voltage of what holds it (a TVS's VC at its pulse current); breakdown_v
   // (optional): the highest it sits at with no clamp current (the TVS's
@@ -452,6 +518,9 @@ Consumers per key (script -> phase):
   // net between min (default 0) and max, so a part on the net rated
   // below the level is flagged. USB D+/D- (3.6 V) and CC (5.5 V) pins on
   // a USB connector are bounded without an entry.
+  // sim_board also takes min and max as the signal at an op-amp input
+  // (opamp_headroom) or an analog switch pin (analog_switch_outside_rails)
+  // the connector reaches (#1642).
   "interface_levels": [{"ref": "J3", "max": 5.0, "pins": ["2", "3"],
                         "why": "RS-232 receiver side clamps to 5 V"}],
   // line_inputs (netlist_audit line_input_headroom, #1572): an off-board
@@ -462,8 +531,22 @@ Consumers per key (script -> phase):
   // ADC input in reference/adc_inputs.yaml; above its full scale it warns
   // and suggests a divider. Consumer line out is -10 dBV, pro +4 dBu, a
   // CD player or DJ controller 2 Vrms.
+  // sim_board swings the same level about its bias at the op-amps and
+  // analog switches it reaches (#1642).
   "line_inputs": [{"ref": "J4", "vrms": 2.0,
                    "why": "line in from a DJ controller"}],
+  // input_drive (sim_board resistor_overpower, #1618): what an off-board
+  // connector's signal pins are driven with, where the sims leave the
+  // connector open: v_high and v_low (default 0) in volts and duty, the
+  // share of time at v_high (default 1, a DC level). Each listed pin
+  // (every pin not on ground without `pins`) puts that drive on each
+  // resistor on its net, P = Vrms^2/R with the resistor's far end at its
+  // rail's volts or 0 V (a clamp, an opto LED, a base), against its P70
+  // derated to ambient_c: error over it, warning above half.
+  // v_low and v_high are also the signal sim_board holds op-amps and
+  // analog switches to (#1642).
+  "input_drive": [{"ref": "J5", "pins": ["1"], "v_high": 24, "duty": 1.0,
+                   "why": "PLC digital input, 24 V field side"}],
   // voltage_pairs (T2): explicit net-PAIR differential that node voltages
   // cannot express (bridge/AC inputs - two 57 V taps carry 114 V between
   // them). Overrides the derived difference for that pair; a pair declared
@@ -494,13 +577,19 @@ Consumers per key (script -> phase):
   // check_si (P8): signal integrity of the nets that need it. Nets are
   // found by name and driver (clocks, RMII, I2S, SPI, USB, Ethernet MDI,
   // crystals); this block only declares a net the names miss, corrects a
-  // class or edge, or sets a target. Every key is optional.
+  // class or edge, or sets a target. Every key is optional. A USB pair is
+  // full speed by name (USB_DP, USB_UP_DP, USB_DP_C): give a high-speed one
+  // class usb_hs. Two nets named like a fast pair (J1_DP / J1_DN) that get
+  // no class are listed in not_judged until they have one, or are ignored.
   // via_backdrill + check_via_stubs (#478): opt-in controlled-depth drilling.
   // Off JLC only. depth_tol_mm: from the fab's quote (default 0.15).
   "backdrill": [{"net": "/SIG", "drill_mm": 0.5, "depth_tol_mm": 0.1,
                  "max_stub_mm": 0.4, "vendor": "pcbway"}],
   "si": {"nets": {"/ETH_CLK": {"class": "osc_clock", "t_rise_ns": 1.0,
                                "z0_ohm": 50, "z0_tol_pct": 20,
+                               // swing_v: default 3.3; a usb_hs net without
+                               // it is judged at 0.4 V with its fast edge and
+                               // at 3.3 V with full speed's 4 ns, the worse kept
                                "driver_ohm": 20, "swing_v": 3.3,
                                // sim_si, for the simulated crosstalk: which end
                                // drives ("U1" or "U1.3"), the receiver's load,
@@ -517,7 +606,10 @@ Consumers per key (script -> phase):
          "victims": {"/VREF": "analog"},
          "groups": [{"name": "rmii_tx", "ui_ns": 20,
                      "nets": ["/RMII_TXD0", "/RMII_TXD1", "/RMII_TX_EN"]}],
-         "xtalk_sim_top": 3},    // worst crosstalk estimates simulated; 0 = none
+         "xtalk_sim_top": 3,     // worst crosstalk estimates simulated; 0 = none
+         // peak audio volts at a class-D amplifier's inputs (#1632). Left
+         // out, it is the supply over the part's strapped gain, else 1.41
+         "classd_input_v": 1.4},
 
   // check_antenna (P8): which modules have a PCB antenna, for a part
   // reference/rf_modules.yaml does not know or names wrongly. "pcb" checks
@@ -559,8 +651,19 @@ Consumers per key (script -> phase):
   // (datasheet / measured) or s1p (Touchstone one-port, relative to this
   // file); band_hz [lo, hi] (default: the zin frequency); z0 50, rl_db 10,
   // model "generic0402" | "ideal". Design a network: pcb-flow rf_synth match.
+  // A power stage (#1598): z_target, the impedance the network must present
+  // at z_net (default: where the walk ends), within z_tol_ohm; RL is then
+  // judged only when z0 or rl_db is given. c_shunt: the switch node's Coss +
+  // capacitors + copper over ground, inside band_pf; coss_pf is the
+  // charge-equivalent Coss(tr) per FET (or {ref: pF}), read from the
+  // extraction when absent. Mark empty sites DNP on the board itself.
   "rf_match": [{"load": "AE1", "zin": "22-j31@2.45G",
-                "band_hz": [2.4e9, 2.4835e9], "rl_db": 10}],
+                "band_hz": [2.4e9, 2.4835e9], "rl_db": 10},
+               {"load": "J301", "zin": "50", "z_target": "4.13+j0@20M",
+                "z_tol_ohm": 0.4, "z_net": "/TANK_B",
+                "c_shunt": {"net": "/SW", "fets": ["Q201", "Q202"],
+                            "coss_pf": 158, "band_pf": [403, 449],
+                            "basis": "Coss(tr) from the model sweep"}}],
 
   // check_cap_load (P8): the cable capacitance in pF an op-amp sees through
   // each connector, for its phase margin. A connector not named gets 1000 pF
@@ -613,7 +716,7 @@ Consumers per key (script -> phase):
 
   // check_thermal (P8), place_anneal spreading term (P6)
   "thermal": [{"ref": "U2", "power_w": 0.8, "net": "GND", "dt_c": 40,
-               "min_vias": 4},
+               "min_vias": 4, "min_vias_in_pad": 4},
               {"ref": "L1", "power_w": 1.1, "net": "VL", "dt_c": 40,
                "airflow_m_s": 1.0,
                "rating": {"rise_c": 40, "current_a": 24.5, "dcr_ohm": 0.0028,
@@ -623,7 +726,11 @@ Consumers per key (script -> phase):
                "theta_source": "LMG2100R044 SNOSDF9B 5.4 Thermal Information"}],
   //        min_vias: the datasheet's thermal-via floor (a count >= 0) for
   //        the vias of net near the part; fewer is an error on any part,
-  //        whatever its copper says, and 0 asks none. Without it, an
+  //        whatever its copper says, and 0 asks none (a warning where an
+  //        array is needed, until verify-waivers.json waives it for the
+  //        part). An error when net has no pour, planes entry or pad on
+  //        another layer. min_vias_in_pad: how many must have their centre
+  //        inside the exposed pad itself. Without min_vias, an
   //        array (one via per 1.1 mm square of the pad hull, 4 to 36) is
   //        asked as a warning only when the copper alone can't meet dt_c.
   //        On 4+ layers a copper-model part is credited with the net's
@@ -656,13 +763,39 @@ Consumers per key (script -> phase):
   //        "hold": "clip|screw|pushpin|adhesive|lid", "mount_refs": "H5,H6",
   //        "theta_jc_c_w": 1.1, "interface_c_w": 1.1 | "interface_mm": 0.1
   //        + "interface_k_w_mk": 3 [+ "contact_mm2": 29],
-  //        "spreading_c_w": 1, "ref": "HS1"} - in parallel with the board
+  //        "spreading_c_w": 1, "ref": "HS1", "side": "top|bottom",
+  //        "rect": [x1, y1, x2, y2]} - in parallel with the board
   //        path; theta_jc and contact_mm2 default to a known pad-up part's
   //        RthetaJC(top) and slug area; clip/screw/pushpin need mount_refs
-  //        on the board.
+  //        on the board. side + rect (both or neither; board mm): where it
+  //        sits. Away from the part, copper and mask opening must each
+  //        cover 90 % of rect; held by clip/screw/pushpin, two or more
+  //        mount_refs holes on it, with the part between them.
   //        tj_max_c: absolute junction limit, against the box air
   //        (enclosure) or ambient_c. power_max_w: continuous worst case;
   //        over budget without "governor" (the firmware limit) warns.
+  //        near_ok: {"TH1": "reads U8's case"} - a heat-sensitive part
+  //        (crystal, NTC, reference, battery, electrolytic) meant to sit
+  //        within 10 mm of this one, with the reason; others warn.
+  //        rated: {"output_w": 100, "efficiency": 0.9 | "loss_w": 11,
+  //        "source": "..."} - what the part loses at the product's
+  //        continuous rated output. More than power_w and power_max_w
+  //        with no governor is an error; an efficiency is scaled up to the
+  //        rated output requirements.md section 3 states.
+
+  // check_thermal (P8): a hard-switched FET's operating point; refs are the
+  // FETs that share it. Its loss (hot Rds_on, V-I overlap, gate charge, dead
+  // time diode) x theta + air past tj_max is an error. duty: the share of
+  // the period it conducts (default 1, the worst case). The part's figures
+  // (rds_on_mohm: 25 C maximum; qg_nc, tr_ns, tf_ns, vf_v, theta_ja_c_w,
+  // tj_max_c) come from its reference/fet_power.yaml row unless given here
+  // with a source. A figure nobody gives is named in not_judged. theta is
+  // the FET's own thermal entry when it has one.
+  "fet_switching": [{"refs": ["Q1", "Q2"], "vds_v": 24, "current_a": 6,
+                     "fsw_khz": 400, "vg_v": 10, "dead_ns": 30, "duty": 0.5,
+                     "rds_on_mohm": 8, "qg_nc": 20, "tr_ns": 6, "tf_ns": 5,
+                     "vf_v": 0.9, "theta_ja_c_w": 50, "tj_max_c": 150,
+                     "source": "the FET datasheet's tables 4 to 7"}],
 
   // check_thermal (P8): the box the board sits in. Air = room_c (30) +
   // heat / (walls + stack-effect vents); heat = the thermal entries'
@@ -713,7 +846,18 @@ Consumers per key (script -> phase):
     "backside_decoupling": false,
     //        false keeps every decoupling cap on its IC's side (place_seed)
     "keepouts": [{"rect": [x1, y1, x2, y2], "side": "front",
+                  "copper": true, "name": "ant",
                   "reason": "antenna"}],   // or "poly": [[x,y], ...]
+    //        "copper": true keeps tracks, vias and pours out too:
+    //        keepout_gen draws the rule area, check_keepout proves it is
+    //        there and empty. {"tracks": true, "pours": false} picks some.
+    //        "side" front|back is that outer layer, both (the
+    //        default) every copper layer; "layers": ["In1.Cu"] names them.
+    //        With "copper" left out, an entry whose words say antenna or
+    //        no copper is judged as true; false = parts only.
+    //        A rect that names a mounting hole (H1) or is centred on it also
+    //        says how wide its screw head or washer is: check_mounting's
+    //        copper_under_washer takes half its short side (#1593).
     "edge_band_mm": 0.5, "edge_band_layers": ["F.Cu", "B.Cu"],
     //        keepout_gen: a copper keep-out band this wide along the board
     //        edge, following the outline (no tracks, no vias; pours, pads
@@ -722,7 +866,8 @@ Consumers per key (script -> phase):
     "separation": [{"a": ["U3"], "b": ["U5"], "min_mm": 10}],
     "corridors": [{"a": "J1", "b": "U1", "width_mm": 5.5, "net": "VBUS"}],
     //        keep-clear swath between two parts; place_anneal charges any
-    //        other body per mm2 of intrusion (T6 P6A-5)
+    //        other body per mm2 of intrusion (T6 P6A-5). The place gate
+    //        prints the entry to add when a power path has no room (#1874)
     "sides": [{"ref": "J1", "side": "front", "reason": "mates from the top"}]
     //        U19: the side a part MUST be assembled on. place_anneal can
     //        otherwise move a cluster to the back when that measurably wins
@@ -799,7 +944,9 @@ Consumers per key (script -> phase):
 
   // check_power_path (P8): a high-current path judged whole, the max-flow
   // route on net from the part "from" to the part "to" at current_a, for a
-  // rise of dt_c (default: the check's --dt). check_kelvin splits a shunt's
+  // rise of dt_c (default: the check's --dt). The current is carried on
+  // through a series part (shunt, inductor, fuse) to the net past it, listed
+  // here or not. check_kelvin splits a shunt's
   // current by the paths that end at it.
   "power_paths": [{"net": "+5V", "from": "J1", "to": "U2", "current_a": 1.5,
                    "dt_c": 10}],
@@ -808,6 +955,10 @@ Consumers per key (script -> phase):
   // sim_inrush judges the inrush against contract_v and contract_a (its
   // --contract-v/--contract-a win; else the highest switch-input rail, 3 A).
   "pd_source": {"contract_a": 3, "contract_v": 5},
+  // sim_inrush: the supply lead a source is plugged in through, each a number
+  // or a list (default 0.08 ohm; 0.5, 1 and 2 uH). It runs every inductance
+  // at the lowest resistance given, which rings and surges the most.
+  "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2]},
   // check_creepage: working voltages per net, read after "voltages", so an
   // entry here wins; an entry with no voltage is skipped.
   "nets": [{"net": "+12V", "voltage": 12}],
@@ -865,6 +1016,14 @@ Consumers per key (script -> phase):
                     "cable": {"kind": "ffc", "type": "A", "length_mm": 100,
                               "pitch_mm": 0.5}},
                    {"ref": "Z1", "mate_standard": "zx-spectrum-edge"}],
+
+  // check_mate_pins (MECH-06, #1590): a single-row unkeyed connector whose
+  // plug can go on one pin over (shift) or turned round (reverse) and so land
+  // a rail on ground or on a driven output warns, mate_shift_hazard /
+  // mate_reverse_hazard. A note here says why that way is safe (a polarized
+  // housing, a series diode) and quiets that way only. ref is required.
+  "plug_notes": [{"ref": "J1", "shift": "polarized KK housing",
+                  "reverse": "series Schottky on +5V"}],
 
   // route_teardrops adds them, dfm_check judges them. required: true |
   // false | null (null: true on a board with a FLEX_* area); a missing

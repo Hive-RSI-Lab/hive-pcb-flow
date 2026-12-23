@@ -340,7 +340,9 @@ constraints.json["power"] entries:
     {"net": "+3V3",              # required, exact board net name
      "current_a": 0.4,           # required, budgeted rail current
      "dt_c": 10,                 # optional temperature rise (default 10)
-     "via_amps": 0.5,            # optional per-via ampacity (default 0.5)
+     "via_amps": 0.5,            # optional per-via ampacity (default 0.5);
+                                 # a raised one counts only up to what the
+                                 # drill's plated barrel carries at dt_c
      "plane_fed": true,          # optional, see plane-fed semantics above
      "loads": {"U402": 0.12},    # optional per-part current (A): a branch
                                  # via/track/neck is judged at the loads past
@@ -405,6 +407,7 @@ IPC2152_1OZ_10C = [(0.0, 0.0), (0.5, 0.25), (1.0, 0.50), (2.0, 1.10),
                    (3.0, 1.80), (5.0, 3.50), (7.0, 5.50), (10.0, 9.0)]
 OZ1_MM = 0.035                 # 1 oz copper thickness the table assumes
 VIA_AMPS_DEFAULT = 0.5         # spec: >= 1 via per 0.5 A at transitions
+PLATING_MM = 0.020             # JLC's typical finished barrel plating (18-25 um)
 VIA_CLUSTER_MM = 2.0           # vias within this distance share current
 LEAF_ENTRY_MM = 2.0            # leaf-tap barrels this close: one entry (#983)
 WIDTH_TOL_MM = 1e-3
@@ -447,6 +450,31 @@ def required_width_mm(current_a: float, dt_c: float, cu_mm: float) -> float:
     i_equiv = current_a * (10.0 / dt_c) ** 0.44 if dt_c > 0 else current_a
     area_mm2 = width_1oz_10c(i_equiv) * OZ1_MM
     return area_mm2 / cu_mm
+
+
+def amps_for_width(width_mm: float, cu_mm: float, dt_c: float) -> float:
+    """Inverse of required_width_mm: the current a track of
+    width_mm on cu_mm copper carries at dT."""
+    w1 = width_mm * cu_mm / OZ1_MM
+    pts = IPC2152_1OZ_10C
+    if w1 <= 0:
+        return 0.0
+    i_eq = None
+    for (i0, w0), (i1, wb) in zip(pts, pts[1:]):
+        if w1 <= wb:
+            i_eq = i0 + (w1 - w0) / (wb - w0) * (i1 - i0)
+            break
+    if i_eq is None:
+        (i0, w0), (i1, wb) = pts[-2], pts[-1]
+        i_eq = i1 + (w1 - wb) / (wb - w0) * (i1 - i0)
+    return i_eq / ((10.0 / dt_c) ** 0.44 if dt_c > 0 else 1.0)
+
+
+def barrel_amps(drill_mm: float, plating_mm: float, dt_c: float) -> float:
+    """A barrel's current: its copper section as a track of that section."""
+    area = math.pi * drill_mm * plating_mm
+    return amps_for_width(area / OZ1_MM,
+                          OZ1_MM, dt_c)
 
 
 def cluster_vias(vias: list, max_gap: float = VIA_CLUSTER_MM) -> list[list]:
@@ -2536,7 +2564,8 @@ def stub_feeds(bg: geom.BoardGeom, net: str, refs: list, sources) -> bool:
     return n > 0 and 2 * n >= sum(map(is_load, rail))
 
 
-def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps):
+def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per,
+                via_amps):
     """Turn advisory finding `v` into an error at its plane-fed stub's loads."""
     tail = (f"; plane-fed stub: {', '.join(refs)} draw at most {amps:.3f} A")
     if t is not None:
@@ -2547,7 +2576,7 @@ def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps):
     else:
         msg = (f"{net} layer transition at ({v['pos'][0]:.2f}, "
                f"{v['pos'][1]:.2f}) has {len(items)} via(s); {amps:.2f} A "
-               f"needs {need} (>= 1 via per {via_amps} A)" + tail)
+               f"needs {need} " + _per_via(per, via_amps) + tail)
         v.update(required=need)
     v["msg"] = v["items"][0]["msg"] = msg
     v["severity"] = "error"
@@ -2556,25 +2585,77 @@ def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps):
              refs=sorted(set(v.get("refs") or []) | set(refs)))
 
 
-def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, via_amps):
+def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, per,
+                       via_amps):
     """A stub that holds the source the power entry names carries that
     source's output, the entry's current_a: the advisory screen becomes an
     error naming it (#845). Without a named source the output is not known
     and the screen stays advisory."""
-    need = max(1, math.ceil(amps / via_amps))
+    need = max(1, math.ceil(amps / per))
     if t is not None:
         if t.width + WIDTH_TOL_MM >= required_width_mm(amps, dt_c, cu[t.layer]):
             return
     elif len(items) >= need:
         return
-    _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, via_amps)
+    _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per, via_amps)
     v["msg"] = v["items"][0]["msg"] = v["msg"].replace(
         "plane-fed stub:", "source stub:").replace("draw at most",
                                                    "output")
     v["source_stub"] = True
 
 
-def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
+def _drill_mm(b) -> float:
+    """The round drill whose wall is as long as this hole's: a slot
+    (w x l) has two straight sides besides its round ends. 0 = no drill."""
+    if not b.drill:
+        return 0.0
+    if not isinstance(b.drill, tuple):
+        return b.drill
+    w, l = sorted(b.drill)
+    return w + 2.0 * (l - w) / math.pi if w > 0 else 0.0
+
+
+def group_via_amps(group: list, declared: float, dt_c: float,
+                   plating_mm: float | None) -> float:
+    """Amps the vias of `group` may be counted for, on average: each one the
+    declared figure, but no more than its own plated barrel carries. So
+    `amps / this` exceeds their number just when they carry less than `amps`
+    together, whatever mix of drills they are. The default
+    (VIA_AMPS_DEFAULT) is never lowered, so only a raised `via_amps` is held
+    to the barrel; a via with no drill on file gets the default.
+    plating_mm None takes the declared figure as is."""
+    if plating_mm is None or declared <= VIA_AMPS_DEFAULT or not group:
+        return declared
+    each = [min(declared, max(VIA_AMPS_DEFAULT, barrel_amps(
+        _drill_mm(b), plating_mm, dt_c))) for b in group]
+    if max(each) - min(each) < 1e-9:
+        return each[0]                   # no rounding from the mean
+    return math.fsum(each) / len(each)
+
+
+def _per_via(per: float, declared: float) -> str:
+    """The rule a via message cites, saying so when the barrel set it."""
+    if per >= declared:
+        return f"(>= 1 via per {declared} A)"
+    return (f"(>= 1 via per {per:.2f} A, the average here: the declared "
+            f"via_amps {declared:g} is more than these vias' drills support)")
+
+
+def _entry_number(net: str, name: str, raw) -> float:
+    """`raw`, the power entry's `name`, as a finite number of at least 0;
+    anything else is refused by name."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise CheckError(f"power entry {net!r}: {name} "
+                         f"must be a number of at least 0, not {raw!r}")
+    return value
+
+
+def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
+              plating_mm: float | None = None):
     _tick()
     net = entry.get("net")
     if not net:
@@ -2584,15 +2665,27 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                          f"(nets: {sorted(n for n in bg.nets if n)})")
     if "current_a" not in entry:
         raise CheckError(f'power entry {net!r} without "current_a"')
-    budget = float(entry["current_a"])
-    dt_c = float(entry.get("dt_c", 10.0))
-    via_amps = float(entry.get("via_amps", VIA_AMPS_DEFAULT))
+    budget = _entry_number(net, "current_a", entry["current_a"])
+    dt_c = _entry_number(net, "dt_c", entry.get("dt_c", 10.0))
+    via_amps = _entry_number(net, "via_amps",
+                             entry.get("via_amps", VIA_AMPS_DEFAULT))
+    if via_amps <= 0:
+        raise CheckError(f"power entry {net!r}: via_amps must be above 0, "
+                         f"not {via_amps:g}")
     derived = bool(entry.get("derived", False))
     cu = bg.stackup.copper_thickness
     violations: list[dict] = []
     _DECLARED.clear()
-    _DECLARED.update({str(r): float(a)
-                      for r, a in (entry.get("loads") or {}).items()})
+    loads = entry.get("loads") or {}
+    overrides = entry.get("overrides") or []
+    if not isinstance(loads, dict) or not isinstance(overrides, list) \
+            or not all(isinstance(ov, dict) for ov in overrides):
+        raise CheckError(f"power entry {net!r}: loads must map a part to its "
+                         f"current, and overrides must be a list of mappings")
+    _DECLARED.update({str(r): _entry_number(net, f"loads.{r}", a)
+                      for r, a in loads.items()})
+    for i, ov in enumerate(overrides):
+        _entry_number(net, f"overrides[{i}].current_a", ov.get("current_a"))
     _NET_UNDER_TEST[0] = net
     _SENSE_PADS.clear()
     _SENSE_PADS.update(tuple(str(k).rsplit(".", 1))
@@ -2946,25 +3039,36 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         judged += [(g, True) for g in stitch_bundles(
             barrels, pooled, anchored_pieces(bg, net, pieces))]
     via_groups: dict[int, list] = {}     # advisory finding -> its vias
+    low: set[int] = set()                # ... short at the declared figure too
     for group, bundle in judged:
         at = [getattr(b, "at", None) or b.center for b in group]
         cx = sum(x for x, _ in at) / len(at)
         cy = sum(y for _, y in at) / len(at)
         ov = region_current(entry, (cx, cy))
         amps = budget if ov is None else ov
-        need = max(1, math.ceil(amps / via_amps))
+        per = group_via_amps(group, via_amps, dt_c, plating_mm)
+        need = max(1, math.ceil(amps / per))
         rip = far = None
         # on a plane-fed rail an override states what the region's trunk
         # carries, not each leaf tap into the plane: a cluster there gets
         # the rescues one outside gets, at the override current (docstring)
         rescue = ov is None or plane_fed
-        over = rescue and len(group) * via_amps < rail
+        over = rescue and len(group) * per < rail
         leaf = cluster_leaf_bound(bg, net, group) \
             if len(group) < need else None
+        if leaf is not None and over and sources \
+                and len(group) >= math.ceil(amps / via_amps):
+            # short only by its barrels: a capacitor branch with a ripple
+            # figure is judged at that ripple, as at the declared via_amps,
+            # not let off at the smaller load beyond it
+            branch = cluster_branch(bg, net, group, sources)
+            known = cap_ripple(bg, net, branch[0], cons) if branch else None
+            if known and "amps" in known:
+                leaf = None
         if leaf is not None and leaf[0] < amps:
             # every side but one feeds only bounded loads: their sum
             amps = leaf[0]
-            need = max(1, math.ceil(amps / via_amps))
+            need = max(1, math.ceil(amps / per))
             if len(group) >= need:
                 leaf_branches.append({
                     "kind": "insufficient_transition_vias",
@@ -2979,8 +3083,12 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 rip = cap_ripple(bg, net, far, cons)
                 if len(group) >= need and not (rip and "amps" in rip):
                     continue                 # meets the budget, no figure
-                # a thin track on that branch carries no more than it does
-                for v, t in list(undersized):
+                # a thin track on that branch carries no more than it does; a
+                # cluster short only by its barrels leaves the tracks alone
+                declared = len(group) < max(1, math.ceil(amps / via_amps)) \
+                    or (rip and "amps" in rip
+                        and len(group) * via_amps < rail)
+                for v, t in list(undersized) if declared else ():
                     mid = t.shape.interpolate(0.5, normalized=True).coords[0]
                     if region_current(entry, mid) is None and any(
                             l == t.layer and part.intersects(Point(mid))
@@ -2988,7 +3096,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                         judge_branch_track(v, t, far)
                 if rip and "amps" in rip:
                     amps = rip["amps"]
-                    need = max(1, math.ceil(amps / via_amps))
+                    need = max(1, math.ceil(amps / per))
                     if len(group) >= need:
                         ripple_caps.append({
                             "kind": "insufficient_transition_vias",
@@ -3016,11 +3124,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                        f"{cy:.2f}) has {len(group)} via(s) or plated "
                        f"hole(s) joining the same two pours; {amps:.2f} A "
                        f"needs {need} "
-                       f"(>= 1 via per {via_amps} A)")
+                       + _per_via(per, via_amps))
             else:
                 msg = (f"{net} layer transition at ({cx:.2f}, {cy:.2f}) has "
                        f"{len(group)} via(s); {amps:.2f} A needs {need} "
-                       f"(>= 1 via per {via_amps} A)")
+                       + _per_via(per, via_amps))
             extras = {"stitch": True} if bundle else {}
             if leaf is not None:
                 msg += (f"; leaf branch: {', '.join(leaf[1])} draw at most "
@@ -3040,6 +3148,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 vias=len(group), required=need, **extras))
             if advisory or plane_fed and not judged_ripple:
                 via_groups[id(violations[-1])] = group
+                if len(group) < max(1, math.ceil(amps / via_amps)):
+                    low.add(id(violations[-1]))
 
     # ---- plane-fed stubs: an advisory finding is judged at its stub's loads;
     # so is an error at an override current, which stays when it is a trunk
@@ -3061,22 +3171,26 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
         # list just for a cluster that hangs off the plane at one place
         # (its _places == 1 guard), so clusters with equal refs tap one
         # local stub; if that guard is loosened, key by position as well.
-        pooled = {}
+        # A cluster short only by its barrels (not in `low`) is judged, but
+        # lends its vias to no other: the ceiling may add an error, never
+        # take one away.
+        pooled: dict[frozenset, list] = {}
         for v, items, refs in cands:
-            if id(v) not in tracks and isinstance(refs, list) and any(
+            if id(v) in low and isinstance(refs, list) and any(
                     len(bg.pads_of(net=net, ref=r)) == 1 for r in refs
                     if not re.fullmatch(r"C\d+", r)):
-                k = frozenset(refs)
-                pooled[k] = pooled.get(k, 0) + len(items)
+                pooled.setdefault(frozenset(refs), []).append(items)
         for v, items, refs in cands:
             if refs is None or refs != "covered" and stub_feeds(
                     bg, net, refs, sources):
                 if refs is not None and entry.get("source") \
                         and v.get("advisory") \
                         and set(refs) & set(sources[1]):
+                    per = via_amps if id(v) in tracks else group_via_amps(
+                        items, via_amps, dt_c, plating_mm)
                     _source_stub_error(v, tracks.get(id(v)), items,
                                        sorted(set(refs) & set(sources[1])),
-                                       net, budget, dt_c, cu, via_amps)
+                                       net, budget, dt_c, cu, per, via_amps)
                 continue                 # a trunk: the full-budget screen
             t = tracks.get(id(v))
             if refs == "covered":
@@ -3118,21 +3232,27 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None):
                 amps = _stub_loads(bg, net, dc, power, kcl) or 0.0
                 if crip and "amps" in crip:
                     amps += crip["amps"]
-                need = max(1, math.ceil(amps / via_amps))
+                shared, per = items, via_amps
+                if t is None:
+                    shared = items + [
+                        x for g in pooled.get(frozenset(refs), [])
+                        if g is not items for x in g]
+                    per = group_via_amps(shared, via_amps, dt_c, plating_mm)
+                need = max(1, math.ceil(amps / per))
                 short = t.width + WIDTH_TOL_MM < required_width_mm(
                     amps, dt_c, cu[t.layer]) if t is not None \
-                    else pooled.get(frozenset(refs), len(items)) < need
+                    else len(shared) < need
                 if short:
                     _stub_error(v, t, items, amps, dc, net, dt_c, cu, need,
-                                via_amps)
+                                per, via_amps)
                     if kcl:
                         v["kcl_from"] = kcl
                     continue
                 leaf_branches.append({"kind": v["kind"], "pos": v["pos"],
                                       "current_a": checklib.rnd(amps),
                                       "loads": dc, "stub": True})
-                if t is None and pooled.get(frozenset(refs), 0) > len(items):
-                    leaf_branches[-1]["pooled_vias"] = pooled[frozenset(refs)]
+                if t is None and len(shared) > len(items):
+                    leaf_branches[-1]["pooled_vias"] = len(shared)
                 if kcl:
                     leaf_branches[-1]["kcl_from"] = kcl
             violations = [x for x in violations if x is not v]
@@ -4031,7 +4151,7 @@ def run(argv=None):
             timed_out.append(entry.get("net"))
             continue
         try:
-            r = check_net(bg, entry, cons)
+            r = check_net(bg, entry, cons, PLATING_MM)
         except OverBudget:
             timed_out.append(entry.get("net"))
             continue
@@ -4060,7 +4180,7 @@ def run(argv=None):
         timed_out.append(ret_entry["net"])
     elif ret_entry is not None:
         try:
-            r = check_net(bg, ret_entry, cons)
+            r = check_net(bg, ret_entry, cons, PLATING_MM)
         except OverBudget:
             timed_out.append(ret_entry["net"])
     if r is not None:

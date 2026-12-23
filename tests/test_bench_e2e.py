@@ -403,7 +403,9 @@ def test_smoke_case_scores_offline(monkeypatch):
     assert payload["metrics_live"] is None
     got = {c["id"]: c["score"] for c in payload["metrics"]["checks"]}
     assert got["net:vin"] == got["net:vout"] == got["net:gnd"] == 1.0
-    assert got["layout:legality"] == 1.0
+    # J1/J2 are WJ500V terminals placed for the old -y mouth: the openings
+    # are on +y, so both face into the board (#1591), 4 mating errors
+    assert got["layout:legality"] == 0.2
     assert 0 < got["layout:area"] < 1          # 1201 mm2 against 700
     assert 0 < got["cost:bom"] < 1             # $1.05 against $0.60
     cats = payload["e2e"]["categories"]

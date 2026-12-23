@@ -214,9 +214,10 @@ def test_gates_yaml_valid():
         # "place" (place_metrics.py legality); S12 added "dfm" (dfm_check.py
         # on the exported gerbers); post-v1 added "sim" (sim_run.py testbench
         # bounds), then "sim_due" (sim_due.py: analog content owes a
-        # testbench at P4) - gate.py wires them all.
+        # testbench at P4) and "power_width" (power_width.py: the power
+        # route's copper width in P7) - gate.py wires them all.
         assert g["tool"] in ("erc", "drc", "verify", "place", "dfm", "sim",
-                             "sim_due"), \
+                             "sim_due", "power_width"), \
             f"{name}: bad tool {g['tool']}"
         for sev in g.get("fail_severities", ["error"]):
             assert sev in ("error", "warning", "exclusion")
@@ -306,6 +307,213 @@ def test_drc_warns_on_a_rule_that_needs_b_on_one_item(monkeypatch, tmp_path):
                    '(min 0.3mm))\n  (condition "A.NetName == \'VIN\'"))\n',
                    encoding="utf-8")
     assert kc.run_drc(Path("kicad-cli"), board)["status"] == "pass"
+
+
+def test_drc_probe_flags_a_rule_with_no_hit(monkeypatch, tmp_path):
+    """#2003: drc-probe runs DRC on a scratch copy whose rules are raised
+    past the board, credits each hit to the rule its message names, gives
+    the gap rule left without a hit one wide run, and warns rule_cannot_fire
+    for a rule with none. The board's own files are never written."""
+    seen = {}
+
+    def fake(cli, args, pcb):
+        seen["pcb"] = pcb
+        seen.setdefault("dru", pcb.with_suffix(".kicad_dru").read_text("utf-8"))
+        seen["last"] = pcb.with_suffix(".kicad_dru").read_text("utf-8")
+        return {"coordinate_units": "mm", "violations": [{
+            "type": "track_width", "severity": "error",
+            "description": "Track width (rule 'live' min width 10.1000 mm; "
+                           "actual 0.2500 mm)",
+            "items": [{"description": "Track [GND] on F.Cu, length 3 mm",
+                       "pos": {"x": 1, "y": 2}}]}, {
+            "type": "clearance", "severity": "error",
+            "description": "Clearance violation (rule 'live_not' min 1 mm)",
+            "items": []}]}
+    monkeypatch.setattr(kc, "_run_json_report", fake)
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)\n", encoding="utf-8")
+    dru = tmp_path / "b.kicad_dru"
+    src = ('(version 1)\n(rule "live" (constraint track_width (min 0.1mm)))'
+           '\n(rule "dead" (constraint clearance (min 0.2mm))\n'
+           '  (condition "A.NetName == \'NO_SUCH_NET\'"))\n')
+    dru.write_text(src, encoding="utf-8")
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert seen["pcb"].parent != tmp_path and "(min 10.1mm)" in seen["dru"]
+    assert dru.read_text(encoding="utf-8") == src
+    assert [(r["rule"], r["hits"]) for r in rep["rules"]] == [
+        ("live", 1), ("dead", 0)]
+    assert rep["rules"][0]["kinds"] == {"Track": 1}
+    assert rep["fired"] == 1 and rep["status"] == "violations"
+    assert [v["check"] for v in rep["violations"]] == ["rule_cannot_fire"]
+    row = rep["violations"][0]
+    assert all(key in row for key in kc.SCHEMA_KEYS)
+    assert row["severity"] == "warning" and '"dead"' in row["msg"]
+    assert [r["gap_mm"] for r in rep["runs"]] == [1.0, kc.PROBE_WIDE_GAP_MM]
+    assert "(min 25.2mm)" in seen["last"] and "min 25.2 mm" in row["msg"]
+    dru.write_text(src.replace("0.1mm", "0.1MM"), encoding="utf-8")
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert [v["check"] for v in rep["violations"]] == ["rules_file_ignored"]
+    dru.unlink()
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert rep["status"] == "pass" and "no b.kicad_dru" in \
+        rep["nothing_to_judge"]
+
+
+def test_drc_probe_reruns_past_kicads_report_cap(monkeypatch, tmp_path):
+    """KiCad stops a check at about 200 hits, so one rule's 199 track_width
+    rows can hide another's: the probe puts the rule that fired back and
+    runs DRC again, and "b" is proven on the second run."""
+    runs = []
+
+    def row(rule):
+        return {"type": "track_width", "severity": "error",
+                "description": f"Track width (rule '{rule}' min width 10 mm;"
+                               " actual 0.2 mm)", "items": []}
+
+    def fake(cli, args, pcb):
+        dru = pcb.with_suffix(".kicad_dru").read_text("utf-8")
+        runs.append(dru)
+        if '"a" (constraint track_width (min 10.2mm))' in dru:
+            return {"violations": [row("a")] * 199}
+        return {"violations": [row("b")]}
+    monkeypatch.setattr(kc, "_run_json_report", fake)
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)\n", encoding="utf-8")
+    (tmp_path / "b.kicad_dru").write_text(
+        '(version 1)\n(rule "b" (constraint track_width (min 0.3mm)))\n'
+        '(rule "a" (constraint track_width (min 0.2mm)))\n', encoding="utf-8")
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert len(runs) == 2 and '"a" (constraint track_width (min 0.2mm))' \
+        in runs[1]
+    assert {r["rule"]: (r["hits"], r["run"]) for r in rep["rules"]} == {
+        "a": (199, 1), "b": (1, 2)}
+    assert rep["status"] == "pass" and rep["violations"] == []
+    assert rep["runs"][0]["checks_at_cap"] == ["track_width"]
+
+
+def test_drc_probe_widens_the_gap_for_nets_that_sit_apart(monkeypatch,
+                                                         tmp_path):
+    """A clearance rule between two nets 2 mm apart gets no hit at +1 mm,
+    yet it is live: the probe runs it once more at +PROBE_WIDE_GAP_MM and it
+    fires there, so no warning. A width rule left unproven gets no wide run."""
+    runs = []
+
+    def fake(cli, args, pcb):
+        dru = pcb.with_suffix(".kicad_dru").read_text("utf-8")
+        runs.append(dru)
+        if '"hv" (constraint clearance (min 25.635mm))' in dru:
+            return {"violations": [{
+                "type": "clearance", "severity": "error",
+                "description": "Clearance violation (rule 'hv' clearance "
+                               "25.6350 mm; actual 2.0000 mm)",
+                "items": []}]}
+        return {"violations": []}
+    monkeypatch.setattr(kc, "_run_json_report", fake)
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)\n", encoding="utf-8")
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text('(version 1)\n(rule "hv" (constraint clearance '
+                   '(min 0.635mm))\n  (condition "A.NetName == \'HV\' && '
+                   'B.NetName == \'RTN\'"))\n', encoding="utf-8")
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert len(runs) == 2 and rep["status"] == "pass", rep["runs"]
+    assert {r["rule"]: (r["hits"], r["run"]) for r in rep["rules"]} == {
+        "hv": (1, 2)}
+    dru.write_text('(version 1)\n(rule "w" (constraint track_width '
+                   '(min 0.2mm))\n  (condition "A.NetName == \'NONE\'"))\n',
+                   encoding="utf-8")
+    runs.clear()
+    rep = kc.run_drc_probe(Path("kicad-cli"), board)
+    assert len(runs) == 1
+    assert [v["check"] for v in rep["violations"]] == ["rule_cannot_fire"]
+
+
+def _fp_sym(ref, fp, extra=""):
+    return (f'  (symbol (lib_id "Device:R") (at 0 0 0) (unit 1){extra}\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+            f'    (property "Value" "x (1%)" (at 0 0 0))\n'
+            f'    (property "Footprint" "{fp}" (at 0 0 0))\n  )\n')
+
+
+def _fp_project(tmp_path):
+    """A project with its own fp-lib-table (mine -> ${KIPRJMOD}/lib, gone ->
+    a missing dir), a stock root with Resistor_SMD, and a sub-sheet."""
+    stock = tmp_path / "stock"
+    (stock / "Resistor_SMD.pretty").mkdir(parents=True)
+    (stock / "Resistor_SMD.pretty" / "R_0603.kicad_mod").write_text("(footprint)")
+    proj = tmp_path / "p"
+    (proj / "lib" / "mine.pretty").mkdir(parents=True)
+    (proj / "lib" / "mine.pretty" / "SOT23.kicad_mod").write_text("(footprint)")
+    (proj / "fp-lib-table").write_text(
+        '(fp_lib_table\n  (version 7)\n'
+        '  (lib (name "mine")(type "KiCad")(uri "${KIPRJMOD}/lib/mine.pretty")'
+        '(options "")(descr ""))\n'
+        '  (lib (name "gone")(type "KiCad")(uri "${KIPRJMOD}/nowhere.pretty")'
+        '(options "")(descr ""))\n)\n')
+    (proj / "sub.kicad_sch").write_text(
+        "(kicad_sch (version 20250114)\n"
+        + _fp_sym("R9", "Resistor_SMD:R_0805") + ")\n")
+    (proj / "p.kicad_sch").write_text(
+        "(kicad_sch (version 20250114)\n"
+        '  (lib_symbols (symbol "Device:R" (property "Footprint" "bad:x" (at 0 0 0))))\n'
+        + _fp_sym("R1", "Resistor_SMD:R_0603")
+        + _fp_sym("U1", "mine:SOT23")
+        + _fp_sym("R2", "")
+        + _fp_sym("#PWR01", "nolib:x")
+        + _fp_sym("TP1", "nolib:x", "\n    (on_board no)")
+        + _fp_sym("R3", "R_0603")
+        + _fp_sym("R4", "nolib:R_0603")
+        + _fp_sym("R5", "gone:R_0603")
+        + _fp_sym("R6", "mine:SOT23-5")
+        + '  (sheet (at 0 0) (size 10 10)\n'
+          '    (property "Sheetname" "S" (at 0 0 0))\n'
+          '    (property "Sheetfile" "sub.kicad_sch" (at 0 0 0))\n  )\n'
+          ')\n')
+    return proj / "p.kicad_sch", stock
+
+
+def test_footprint_link_rows_name_each_unresolved_symbol(tmp_path):
+    """#1607: a Footprint field that no library resolves is an ERC error
+    row, project table first, then KiCad's stock libraries; empty fields,
+    power symbols and on_board-no symbols are left out, and sub-sheets are
+    read. The lib_symbols cache is not a placed symbol."""
+    sch, stock = _fp_project(tmp_path)
+    rows = kc.footprint_link_rows(sch, stock=stock)
+    why = {r["refs"][0]: r["msg"] for r in rows}
+    assert sorted(why) == ["R3", "R4", "R5", "R6", "R9"]
+    assert "names no library" in why["R3"]
+    assert "library nolib is in neither" in why["R4"]
+    assert "library gone points at" in why["R5"] and "does not exist" in why["R5"]
+    assert "library mine has no footprint SOT23-5" in why["R6"]
+    assert "(sheet sub.kicad_sch)" in why["R9"] and "R_0805" in why["R9"]
+    for r in rows:
+        assert all(key in r for key in kc.SCHEMA_KEYS)
+        assert r["check"] == "footprint_link_unresolved"
+        assert r["severity"] == "error" and r["source"] == "erc"
+
+
+def test_run_erc_fails_on_an_unresolved_footprint(monkeypatch, tmp_path):
+    """run_erc puts the rows ahead of what kicad-cli found, skips a ref
+    KiCad's own footprint_link_issues already names, and leaves them out
+    with footprint_links=False (the bench's library-less fixtures)."""
+    sch, stock = _fp_project(tmp_path)
+    monkeypatch.setattr(kc, "_stock_fp_root", lambda: stock)
+    found = [{"type": "footprint_link_issues", "severity": "error",
+              "description": "Footprint link issue",
+              "items": [{"description": "Symbol R4 [R]", "pos": {"x": 0, "y": 0}}]}]
+    monkeypatch.setattr(kc, "_run_json_report", lambda cli, args, f: {
+        "coordinate_units": "mm", "sheets": [{"path": "/", "violations": found}]})
+    rep = kc.run_erc(Path("kicad-cli"), sch)
+    checks = [(v["check"], v["refs"]) for v in rep["violations"]]
+    assert ("footprint_link_issues", ["R4"]) in checks
+    ours = [r for c, r in checks if c == "footprint_link_unresolved"]
+    assert sorted(r[0] for r in ours) == ["R3", "R5", "R6", "R9"]
+    g = {"tool": "erc", "fail_severities": ["error"], "max_count": 0}
+    assert gate.evaluate("erc", g, rep)["status"] == "fail"
+    found.clear()
+    off = kc.run_erc(Path("kicad-cli"), sch, footprint_links=False)
+    assert off["status"] == "pass" and off["violations"] == []
+
 
 def test_drc_routed_gate_refuses_stale_fills(tmp_path):
     """A board with an unfilled zone exits 2 with a stale-fill message
@@ -649,6 +857,29 @@ def test_gate_cli_exit_codes(cli, seeded_drc_board):
 
 
 # ---------------------------------------------------- smoke: export wrappers
+
+@pytest.mark.smoke
+def test_drc_probe_on_a_routed_board(cli, tmp_path):
+    """#2003 on real kicad-cli: a width rule for every track fires once
+    raised; a clearance rule on a net the board doesn't have can't, and is
+    the one rule_cannot_fire warning."""
+    src = GOLDEN / "blinky2"
+    pcb = tmp_path / "blinky2.kicad_pcb"
+    shutil.copy(src / "blinky2.kicad_pcb", pcb)
+    shutil.copy(src / "blinky2.kicad_pro", tmp_path / "blinky2.kicad_pro")
+    (tmp_path / "blinky2.kicad_dru").write_text(
+        '(version 1)\n'
+        '(rule "all_tracks" (constraint track_width (min 0.1mm))\n'
+        "  (condition \"A.Type == 'track'\"))\n"
+        '(rule "no_such_net" (constraint clearance (min 0.2mm))\n'
+        "  (condition \"A.NetName == 'NO_SUCH_NET'\"))\n",
+        encoding="utf-8")
+    rep = kc.run_drc_probe(cli, pcb)
+    hits = {r["rule"]: r["hits"] for r in rep["rules"]}
+    assert hits["all_tracks"] > 0 and hits["no_such_net"] == 0, rep["rules"]
+    assert [v["check"] for v in rep["violations"]] == ["rule_cannot_fire"]
+    assert '"no_such_net"' in rep["violations"][0]["msg"]
+
 
 @pytest.mark.smoke
 def test_kc_export_wrappers(cli, tmp_path):

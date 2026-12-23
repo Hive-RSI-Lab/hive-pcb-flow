@@ -69,7 +69,7 @@ TARGETS = {
     "fit-check":         ("block-only", "constrained", None),
 }
 CONFORMING = "\n".join(
-    [f"## {n}. {name}\n\nbody {n}"
+    [f"## {n}. {name}\n\nbody {n}" + (n == 4) * "\n\nAir: 0 to 25 C."
      for n, name in check_requirements.SECTION_NAMES.items() if n != 9]
     + ["## 9. Open questions", "", "1. A numbered question? (default: yes)"]
 ) + "\n"

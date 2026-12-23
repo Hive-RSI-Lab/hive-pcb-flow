@@ -74,6 +74,11 @@ FIXER_HINTS = {
     # #1587 (check_esd): a magjack pin outside the transformer needs a clamp
     # or a shunt C at the pin, a schematic addition
     "magjack_led_unprotected": "schematic",
+    # #1590 (check_mate_pins): a pin-1 mark at the wrong end is a footprint
+    # fix; a plug that lands a rail on ground one pin over or turned round
+    # wants a keyed part or a reordered pinout; twin terminals want a label
+    "mate_pin1_mark_mismatch": "library", "mate_shift_hazard": "schematic",
+    "mate_reverse_hazard": "schematic", "terminal_rail_unlabelled": "silk",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
@@ -93,18 +98,28 @@ FIXER_HINTS = {
     "rating_no_datasheet_read": "parts",
     "rating_listing_disagrees": "parts",
     "rating_over_clamp": "schematic",
+    "driver_uvlo_margin": "schematic",
     # sim gate (sim_run.py) - a failed bound is a schematic-value defect;
     # engine/measure trouble needs triage, not a copper fixer
     "sim_bound_fail": "schematic", "sim_measure_missing": "review",
     "sim_engine_error": "review",
     # S9 placement legality
     "courtyard_overlap": "placement", "outside_outline": "placement",
+    # no room for a power path's copper: a part moves (#1874). Copper that is
+    # drawn and too thin is the router's, unless power_width.py says placement
+    "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
+    "path_open": "router", "path_capacity": "router",
+    "path_shared": "router", "source_unknown": "review",
     "edge_violation": "placement", "keepout_violation": "placement",
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",
     "mating_zone_blocked": "placement",
+    # a USB mouth within the inset limit but not near flush (#1615)
+    "mating_mouth_recessed": "placement",
     "mating_direction_unknown": "placement",
     "mating_mouth_disagrees": "library",
+    # silk entry arrows off the mouth face: fix the library footprint
+    "mating_silk_arrow_face": "library",
     "mating_mate_misaligned": "placement",
     # a placement.mates entry in constraints.json that cannot be used
     "mating_mate_invalid": "review",

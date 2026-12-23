@@ -39,7 +39,6 @@ import fnmatch
 import json
 import os
 import re
-import signal
 import subprocess
 import threading
 import uuid
@@ -47,7 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loadlib
-from checklib import CheckError
+from checklib import CheckError, term_raises
 
 WORKER = Path(__file__).resolve().parent / "route_swig.py"
 
@@ -253,28 +252,11 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
                               job_timeout_s=fr_job_timeout(timeout))
     # A SIGTERM to the caller (a bench's own timeout) would end Python
     # without _run_fr's finally and leave the JVM running until its own
-    # job timeout (#1557): raise instead, so the finally kills it. SIGINT
-    # already raises KeyboardInterrupt. The JVM stays in the caller's
-    # process group, so a killpg on route_auto still reaches it.
-    old_term = _NO_HANDLER
-    if threading.current_thread() is threading.main_thread():
-        old_term = signal.signal(signal.SIGTERM, _exit_on_term)
-    try:
+    # job timeout (#1557): raise instead, so the finally kills it. The JVM
+    # stays in the caller's process group, so a killpg on route_auto still
+    # reaches it.
+    with term_raises():
         return _run_fr(cmd, dsn, ses, timeout, stall_s, log_file)
-    finally:
-        if old_term is not _NO_HANDLER:
-            signal.signal(signal.SIGTERM,
-                          signal.SIG_DFL if old_term is None else old_term)
-
-
-_NO_HANDLER = object()
-
-
-def _exit_on_term(signum, _frame):
-    # Ignore a second SIGTERM while _run_fr's finally kills the JVM;
-    # run_freerouting's finally puts the old handler back.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    raise SystemExit(128 + signum)
 
 
 def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
@@ -878,6 +860,108 @@ def dru_dead_conditions(dru_text: str) -> list[str]:
                        "fires: its condition needs B., and KiCad checks "
                        f"{ctype} on one item with no B")
     return out
+
+
+# constraints a probe can raise past the board's real spacing so its rule
+# must give DRC hits: a gap between two items, and a size of one item
+DRU_PROBE_GAP_TYPES = frozenset((
+    "clearance", "courtyard_clearance", "creepage", "diff_pair_gap",
+    "edge_clearance", "hole_clearance", "hole_to_hole", "physical_clearance",
+    "physical_hole_clearance", "silk_clearance"))
+DRU_PROBE_SIZE_TYPES = frozenset((
+    "annular_width", "connection_width", "hole_size", "text_height",
+    "text_thickness", "track_width", "via_diameter"))
+# a size min raised by this much is above any real track, via, hole or text
+DRU_PROBE_SIZE_MM = 10.0
+
+
+def _dru_child_spans(text: str, start: int, end: int) -> list[tuple]:
+    """(start, end) of each (...) directly inside text[start:end], read
+    with the DRU lexer so a paren in a quoted condition doesn't count."""
+    spans, depth, at = [], 0, None
+    for m in _DRU_TOKEN_RE.finditer(text, start, end):
+        kind = m.lastgroup
+        if kind == "open":
+            if depth == 0:
+                at = m.start()
+            depth += 1
+        elif kind == "close" and depth:
+            depth -= 1
+            if depth == 0:
+                spans.append((at, m.end()))
+    return spans
+
+
+def _dru_fmt_mm(mm: float) -> str:
+    return f"{mm:.4f}".rstrip("0").rstrip(".") + "mm"
+
+
+def dru_raise(dru_text: str, gap_mm: float = 1.0,
+              only: set | frozenset | None = None) -> dict:
+    """A copy of a .kicad_dru with every named rule's min raised past the
+    board's real geometry, so DRC on a scratch copy must report each rule
+    that can match anything (#2003): a gap's min (clearance, hole_clearance,
+    diff_pair_gap ...) by gap_mm, a size's min (track_width, hole_size ...)
+    by DRU_PROBE_SIZE_MM; a max under the new min is raised to it. A rule
+    that then gets no hit can't fire on this board: its condition matches
+    nothing it tests, or a later rule overrides it everywhere.
+    -> {"text": raised file (comments dropped), "probes": [{rule,
+    constraint, from_mm, to_mm}], "skipped": [{rule, constraint, why}]}.
+    A rule set to (severity ignore) reports nothing and isn't raised, nor
+    is a constraint with no min, a min that isn't a plain length, or a type
+    with no min to raise (disallow, length, via_count ...). only, when
+    given, names the rules to raise; the rest are copied as written."""
+    out, probes, skipped = [], [], []
+    for form in dru_forms(dru_text):
+        rule = dru_rule_constraints(form)
+        if not rule:
+            out.append(form)
+            continue
+        name, clauses = rule
+        if only is not None and name not in only:
+            out.append(form)
+            continue
+        tree = dru_tree(form)
+        ignored = any(isinstance(n, list) and len(n) > 1 and n[0] == "severity"
+                      and n[1] == "ignore" for n in tree[2:])
+        inner = _dru_child_spans(form, 0, len(form))
+        body = _dru_child_spans(form, inner[0][0] + 1, inner[0][1] - 1) \
+            if inner else []
+        cons = [s for s in body
+                if re.match(r"\(\s*constraint\b", form[s[0]:s[1]])]
+        edits = []
+        for (ctype, vals), (cs, ce) in zip(clauses, cons):
+            gap = ctype in DRU_PROBE_GAP_TYPES
+            if not gap and ctype not in DRU_PROBE_SIZE_TYPES:
+                continue
+            why = None
+            mins = [v for k, v in vals if k == "min"]
+            old = dru_value(mins[-1], ctype)[0] if mins else None
+            if ignored:
+                why = "the rule is (severity ignore), so DRC reports nothing"
+            elif not mins:
+                why = "no min to raise"
+            elif old is None:
+                why = f"min {mins[-1]} is not a plain length"
+            if why:
+                skipped.append({"rule": name, "constraint": ctype, "why": why})
+                continue
+            new = round(old + (gap_mm if gap else DRU_PROBE_SIZE_MM), 4)
+            for s, e in _dru_child_spans(form, cs + 1, ce - 1):
+                m = re.match(r"\(\s*(min|max)\b", form[s:e])
+                if not m:
+                    continue
+                mx = dru_value(form[s + m.end():e - 1].strip(), ctype)[0]
+                if m.group(1) == "min" or (mx is not None and mx < new):
+                    edits.append((s, e, f"({m.group(1)} {_dru_fmt_mm(new)})"))
+            probes.append({"rule": name, "constraint": ctype,
+                           "from_mm": old, "to_mm": new})
+        for s, e, rep in sorted(edits, reverse=True):
+            form = form[:s] + rep + form[e:]
+        out.append(form)
+    return {"text": "\n".join(out) + "\n", "probes": probes,
+            "skipped": skipped}
+
 
 def dru_barriers(dru_text: str) -> list[dict]:
     """rules_gen's aiee_iso_<barrier>_* rules as [{a: [globs], b: [globs],

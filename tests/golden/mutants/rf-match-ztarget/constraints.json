@@ -1,0 +1,51 @@
+{
+  "_comment": "S4 verification inputs for the rf4 golden (test fixture). The RF feed chain (RF1 pi-match segment + RF_FEED 50-ohm feed) references the solid In1 GND plane; the plane-split mutant slots In1 under /RF_FEED.",
+  "high_speed": [
+    {
+      "net": "/RF_FEED",
+      "reference": "GND"
+    },
+    {
+      "net": "/RF1",
+      "reference": "GND"
+    }
+  ],
+  "power": [
+    {
+      "net": "+3V3",
+      "current_a": 0.15
+    }
+  ],
+  "placement": {
+    "_comment": "S9 placement inputs. J1 is an edge-mount SMA clamping the right board edge (most of its courtyard hangs off by design).",
+    "edges": [
+      {
+        "ref": "J1",
+        "edge": "right"
+      }
+    ]
+  },
+  "esd": {
+    "_comment": "check_esd (#312): J2 is the SPI header to the host board (board-to-board), so it is not judged. /RF_FEED (the SMA) has no clamp; the pi-match's 8.2 pF and 5.6 pF shunts do not stop a strike, so the finding is real. It is exempt here because the golden is a never-built fixture whose verify run must stay clean, and tests/test_check_esd.py pins it as a true finding.",
+    "internal": [
+      "J2"
+    ],
+    "exempt_nets": [
+      "/RF_FEED"
+    ]
+  },
+  "rf_match": [
+    {
+      "load": "J1",
+      "zin": "25+j12@868M",
+      "band_hz": [
+        863000000.0,
+        870000000.0
+      ],
+      "rl_db": 10,
+      "z_target": "40-j14@868M",
+      "z_tol_ohm": 3,
+      "note": "TEST target: what rf4's golden pi presents at the radio's pin"
+    }
+  ]
+}

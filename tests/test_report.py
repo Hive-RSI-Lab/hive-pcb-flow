@@ -443,7 +443,8 @@ def test_payload_keys(tmp_path, capsys):
                           tmp_path, capsys)
     assert list(payload) == ["script", "status", "board", "workspace", "tex",
                              "pdf", "pages", "sections", "missing", "warnings",
-                             "compile", "filed", "unchanged", "attached", "kind"]
+                             "compile", "filed", "unchanged", "attached",
+                             "doc_check", "kind"]
     assert payload["script"] == "report_gen"
     assert payload["board"] == "synth"
     assert all(set(s) == {"name", "status", "source"}
@@ -832,6 +833,26 @@ def test_layout_finds_renders_named_after_numbered_project(tmp_path, capsys):
     assert sections_by_name(payload)["layout"] == "included"
     src = json.dumps(payload["sections"])
     assert "renders/PCB-0007-C_synth_top.png" in src
+
+
+def test_layout_says_whether_the_board_is_routed(tmp_path, capsys):
+    """routed.py's answer for the board file as it is, not the gate table's:
+    the recorded passes here are for no file at all, then for another one."""
+    ws = make_workspace(tmp_path)
+    pcb = ws / "kicad" / "synth.kicad_pcb"
+
+    def tex(name):
+        code, payload = run_main(["--workspace", str(ws), "--tex-only"],
+                                 tmp_path, capsys, name=name)
+        assert code == 0, payload
+        return (ws / payload["tex"]).read_text(encoding="utf-8")
+
+    assert r"Routing: \emph{no board file yet}." in tex("nofile")
+    pcb.parent.mkdir(exist_ok=True)
+    pcb.write_text("(kicad_pcb)", encoding="utf-8")
+    text = tex("changed")
+    assert "Routing: NOT ROUTED: " in text
+    assert r"drc\_routed" in text
 
 
 def test_generation_cost_section(tmp_path, capsys):

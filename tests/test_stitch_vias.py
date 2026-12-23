@@ -606,6 +606,92 @@ def test_nets_power_stitches_power_pads_and_skips_refs(tmp_path):
     assert p3["status"] == "pass" and p3["ops"] == [] and p3["nets"] == {}
 
 
+# --- #1978: the pad's track meets the board's own track_width rules
+
+WIDTH_DRU = """(version 1)
+(rule "aiee_track_width_floor"
+	(constraint track_width (min 0.1500mm))
+)
+(rule "aiee_pwr_width_+3V3"
+	(constraint track_width (min 1.0000mm))
+	(condition "A.NetName == '+3V3' && A.Type == 'track'")
+)
+"""
+NECK_RULE = """(rule "aiee_pwr_neck_3V3_U1"
+	(constraint track_width (min 0.5400mm))
+	(condition "A.NetName == '+3V3' && A.Type == 'track' && A.intersectsCourtyard('U1')")
+)
+"""
+
+
+def _stub_board(tmp_path, dru, extra="", size=1.0):
+    """U1's one +3V3 pad (in a 1.4 mm courtyard) over an In2 plane."""
+    crtyd = ('    (fp_rect (start -0.7 -0.7) (end 0.7 0.7) (stroke'
+             ' (width 0.05)) (layer "F.CrtYd"))\n')
+    text = (PCB4_HDR + '  (gr_rect (start 0 0) (end 30 30) (stroke (width'
+            ' 0.1)) (fill no) (layer "Edge.Cuts"))\n'
+            + _fp("U1", 10, 10, crtyd + _pad("1", 0, 0, "+3V3", size=size))
+            + extra
+            + _zone(3, "+3V3", "In2.Cu", 1, 1, 29, 29) + ")\n")
+    pcb = tmp_path / "stub.kicad_pcb"
+    pcb.write_text(text, encoding="utf-8")
+    if dru:
+        pcb.with_suffix(".kicad_dru").write_text(dru, encoding="utf-8")
+    payload, _ = stitch_vias.run(["--pcb", str(pcb), "--dry-run", "--net",
+                                  "+3V3", "--pads-only"])
+    return payload, [op for op in payload["ops"] if op["op"] == "add_track"]
+
+
+@pytest.mark.parametrize("dru, width", [
+    (None, 0.3),
+    (WIDTH_DRU.split('(rule "aiee_pwr')[0], 0.3),   # a floor below 0.3
+    (WIDTH_DRU, 1.0),
+    (WIDTH_DRU + NECK_RULE, 0.54),                  # in U1's courtyard
+    (WIDTH_DRU + NECK_RULE.replace("U1", "U7"), 1.0),
+])
+def test_pad_track_is_as_wide_as_its_width_rule(tmp_path, dru, width):
+    payload, tracks = _stub_board(tmp_path, dru)
+    assert [t["width"] for t in tracks] == [width]
+    assert payload["nets"]["+3V3"]["pads"]["placed"] == 1
+
+
+def _ring(gap):
+    """A GND pad on each side of U1, `gap` mm off its centre: room between
+    them for a via and a thin track, not for a wide one."""
+    return "".join(_fp(f"R{i}", 10 + dx * gap, 10 + dy * gap,
+                       _pad("1", 0, 0, "GND", size=0.4))
+                   for i, (dx, dy) in enumerate(
+                       (math.cos(math.radians(a)), math.sin(math.radians(a)))
+                       for a in range(0, 360, 45)))
+
+
+def test_pad_with_no_room_at_the_rule_width_is_skipped(tmp_path):
+    """Never a narrower track than the rule: the pad is skipped, and says
+    which width had no room."""
+    wide = WIDTH_DRU.replace("1.0000mm", "2.6000mm")
+    payload, tracks = _stub_board(tmp_path, None, _ring(1.75), size=0.4)
+    assert [t["width"] for t in tracks] == [0.3]     # the spot itself is fine
+    payload, tracks = _stub_board(tmp_path, wide, _ring(1.75), size=0.4)
+    assert payload["ops"] == []
+    assert [(s["reason"], s["rule_width_mm"]) for s in payload["skipped"]] \
+        == [("no_room_at_rule_width", 2.6)]
+    # a big pad takes the via on its own edge, which needs no track
+    payload, tracks = _stub_board(tmp_path, wide, _ring(1.75))
+    assert tracks == [] and payload["nets"]["+3V3"]["pads"]["placed"] == 1
+
+
+def test_wide_track_ends_keep_off_the_edge_and_npth_holes():
+    scene = _scene()
+    a, b = (5.0, 5.0), (6.0, 5.0)
+    assert scene.track_ok(a, b, 2.0, "GND", "F.Cu", wide=True)
+    scene.npth = [Point(6.9, 5.0).buffer(0.2)]       # past the end of b
+    assert scene.track_ok(a, b, 2.0, "GND", "F.Cu")
+    assert not scene.track_ok(a, b, 2.0, "GND", "F.Cu", wide=True)
+    scene.npth = []
+    scene.outline = box(0, 0, 6.5, 10)
+    assert not scene.track_ok(a, b, 2.0, "GND", "F.Cu", wide=True)
+
+
 def test_stitch_impossible_violation_and_strict_gate(tmp_path):
     # SIG ring boxes the GND pad in: no ring candidate can clear it
     body = _fp("U1", 10, 10, _pad("1", 0, 0, "GND"))

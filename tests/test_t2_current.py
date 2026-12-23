@@ -11,6 +11,7 @@ Derived from LEARNINGS.md:
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import sys
@@ -2176,6 +2177,295 @@ def test_star_branch_vias_carry_their_own_load(tmp_path_factory):
         == [2, 2, 2]
 
 
+def test_declared_via_amps_is_held_to_the_barrel(tmp_path_factory):
+    """A power entry may not say one small via carries the whole rail: a
+    mains board declared 6 A per via and passed with a single 0.3 mm one."""
+    bg = _board(tmp_path_factory, "viaceiling", _star())
+    one = check_current.barrel_amps(0.3, check_current.PLATING_MM, 10.0)
+    assert 0.5 < one < 3.0
+
+    def run(**kw):
+        return _kinds(_run_cli(bg, [dict(STAR, **kw)])["violations"],
+                      "insufficient_transition_vias")
+    high = run(via_amps=6.0)
+    assert [v["required"] for v in high] == [math.ceil(3.0 / one)] * 3
+    assert all(v["severity"] == "error" for v in high)
+    assert all("declared via_amps 6 is more than" in v["msg"] for v in high)
+    # the default and anything below the barrel are judged as declared
+    for amps in (0.5, 0.6):
+        found = run(via_amps=amps)
+        assert [v["required"] for v in found] == [math.ceil(3.0 / amps)] * 3
+        assert all(f"(>= 1 via per {amps} A)" in v["msg"] for v in found)
+    # a bigger drill carries more: 3 A passes through a 1.2 mm barrel
+    big = _board(tmp_path_factory, "viaceilingbig",
+                 _star().replace("(size 0.6) (drill 0.3)",
+                                 "(size 1.8) (drill 1.2)"))
+    assert _kinds(_run_cli(big, [dict(STAR, via_amps=6.0)])["violations"],
+                  "insufficient_transition_vias") == []
+
+
+def test_the_barrel_never_lowers_the_default():
+    via = type("V", (), {"drill": 0.1})()
+    slot = type("P", (), {"drill": (0.3, 2.0)})()
+    amps = check_current.group_via_amps
+    assert check_current.barrel_amps(0.1, 0.02, 10.0) < 0.5
+    assert amps([via], 6.0, 10.0, 0.02) == 0.5
+    assert amps([via], 0.5, 10.0, 0.02) == 0.5
+    assert amps([via], 6.0, 10.0, None) == 6.0
+    # a slot's wall is its two round ends plus its two straight sides
+    wall = (math.pi * 0.3 + 2 * 1.7) / math.pi
+    assert amps([slot], 6.0, 10.0, 0.02) == pytest.approx(
+        check_current.barrel_amps(wall, 0.02, 10.0))
+
+
+def _hop(vias):
+    """U1 on F.Cu to U2 on B.Cu, 3 mm of track each way, through `vias`:
+    (x, y, drill) each."""
+    seg = ('  (segment (start {} 5) (end {} 5) (width 3) (layer "{}") '
+           '(net "PWR"))\n')
+    return (_fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
+            + _fp("U2", 0, 0, _spad(1, 18, 5, "PWR").replace("F.Cu", "B.Cu"))
+            + seg.format(2, 10, "F.Cu") + seg.format(10, 18, "B.Cu")
+            + "".join(_drilled(*v) for v in vias))
+
+
+def _drilled(x, y, drill):
+    return (f'  (via (at {x} {y}) (size {drill + 0.4:.1f}) (drill {drill}) '
+            f'(layers "F.Cu" "B.Cu") (net "PWR"))\n')
+
+
+@pytest.mark.parametrize("vias,amps,short", [
+    ([(10, 5, 1.2)], 3.0, False),
+    ([(10, 5, 1.2), (11.4, 5, 0.3)], 3.0, False),   # one more cannot hurt
+    ([(10, 5, 0.3), (11, 5, 0.3)], 3.0, True),
+])
+def test_a_small_via_beside_a_big_one_never_lowers_the_group(
+        tmp_path_factory, vias, amps, short):
+    bg = _board(tmp_path_factory, f"mixed{len(vias)}{short}", _hop(vias))
+    found = _kinds(_run_cli(bg, [{"net": "PWR", "current_a": amps,
+                                  "via_amps": 3.0}])["violations"],
+                   "insufficient_transition_vias")
+    assert bool(found) is short
+
+
+def test_a_group_is_rated_at_what_its_vias_carry_together():
+    def vias(*drills):
+        return [type("V", (), {"drill": d})() for d in drills]
+    amps, one = check_current.group_via_amps, check_current.barrel_amps
+    small, big = one(0.3, 0.02, 10.0), one(0.8, 0.02, 10.0)
+    assert 2 * amps(vias(0.3, 0.8), 9.0, 10.0, 0.02) == \
+        pytest.approx(small + big)
+    # the declared figure still caps each of them
+    assert 2 * amps(vias(0.3, 0.8), 1.5, 10.0, 0.02) == \
+        pytest.approx(small + 1.5)
+    # no drill on file: the default, not the declared figure
+    assert amps(vias(0.0), 9.0, 10.0, 0.02) == 0.5
+
+
+@pytest.mark.parametrize("load", [2.5, 0.9])
+def test_a_cluster_short_by_its_barrels_lends_no_vias(
+        tmp_path_factory, load):
+    """One via in U2's pad, three behind 0.15 mm of track. At the declared
+    1.2 A the three carry the 3.3 A rail and only the one is short. Rated at
+    their barrels the three are short as well, and must not then be added to
+    the one: the ceiling may not take an error away."""
+    back = lambda ref, y: _fp(ref, 0, 0, _spad(1, 7, y, "PWR").replace(
+        "F.Cu", "B.Cu"))
+    body = (_fill("PWR", [(0, 0), (20, 0), (20, 10), (0, 10)], "B.Cu")
+            + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
+            + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR", size="1 1"))
+            + back("U3", 2) + back("U4", 8)
+            + "".join(_drilled(*v, 0.3) for v in [
+                (1.6, 4.6), (2.4, 4.6), (1.6, 5.4), (2.4, 5.4), (16.5, 5),
+                (12.7, 5), (13.5, 5), (14.3, 5)])
+            + _seg(12.7, 5, 16.5, 5, "PWR", 0.15))
+    bg = _board4(tmp_path_factory, "lend", body)
+    entry = {"net": "PWR", "current_a": 3.3, "via_amps": 1.2, "source": "U1",
+             "plane_fed": True, "loads": {"U2": load}}
+    one = check_current.barrel_amps(0.3, check_current.PLATING_MM, 10.0)
+    assert 3 * one < 3.3 < 3 * 1.2 and one < 2.5 < 4 * one
+
+    def short(*plating):
+        vs, _ = check_current.check_net(bg, entry, None, *plating)
+        return [v["pos"][0] for v in
+                _kinds(vs, "insufficient_transition_vias")
+                if v["severity"] == "error" and v["pos"][0] > 10]
+    declared, held = short(), short(check_current.PLATING_MM)
+    assert (16.5 in declared) is (load > one)
+    assert set(declared) <= set(held)
+    assert (16.5 in held) is (load > one)
+
+
+def test_a_cluster_short_by_its_barrels_leaves_the_tracks_alone(
+        tmp_path_factory):
+    """Three vias carry the 3.3 A rail at the declared 1.2 A, not at their
+    barrels, and lead to C2 over two thin parallel tracks. Neither track is a
+    bridge, so both are reported at the budget. The cluster now short must not
+    have them judged again as C2's branch, which drops them."""
+    seg = lambda y, x0, w, layer, x1: _seg(x0, y, x1, y, "PWR", w, layer)
+    body = (seg(5, 2, 3.0, "F.Cu", 10) + seg(5, 8.4, 3.0, "B.Cu", 10)
+            + seg(5, 10, 0.15, "B.Cu", 20) + seg(5.6, 10, 0.15, "B.Cu", 20)
+            + "".join(_drilled(x, 5, 0.3) for x in (8.4, 9.2, 10))
+            + _part("U1", 2, 5, "F.Cu") + _part("U2", 3.5, 5, "F.Cu")
+            + _part("C2", 20, 5, "B.Cu"))
+    bg = _board(tmp_path_factory, "alone", body)
+    entry = {"net": "PWR", "current_a": 3.3, "via_amps": 1.2, "source": "U1",
+             "plane_fed": True}
+
+    def thin(*plating):
+        vs, _ = check_current.check_net(bg, entry, None, *plating)
+        return {tuple(v["pos"]) for v in _kinds(vs, "undersized_track")}
+    declared = thin()
+    assert declared and declared <= thin(check_current.PLATING_MM)
+
+
+def _barrel(dt_c: float = 10.0) -> float:
+    return check_current.barrel_amps(0.3, check_current.PLATING_MM, dt_c)
+
+
+def test_the_barrel_is_rated_at_the_entrys_own_rise(tmp_path_factory):
+    bg = _board(tmp_path_factory, "barreldt", _star())
+    assert _barrel(10.0) < 1.3 < _barrel(20.0)
+
+    def short(dt_c):
+        return _kinds(_run_cli(bg, [dict(
+            STAR, current_a=1.3, via_amps=6.0, dt_c=dt_c)])["violations"],
+            "insufficient_transition_vias")
+    assert [v["required"] for v in short(10)] == [2, 2, 2]
+    assert short(20) == []
+
+
+def test_a_bounded_branch_is_held_to_the_barrel(tmp_path_factory):
+    """Each load is under the declared 6 A but over what its via carries."""
+    bg = _board(tmp_path_factory, "barrelleaf", _star())
+    load = round(_barrel() + 0.2, 2)
+    found = _kinds(_run_cli(bg, [dict(
+        STAR, current_a=4.0, via_amps=6.0,
+        loads={"U2": load, "U3": load, "U4": 0.5})])["violations"],
+        "insufficient_transition_vias")
+    assert [(v["pos"], v["required"], v["leaf_loads"]) for v in found] == [
+        ([10.0, 2.0], 2, ["U2"]), ([10.0, 5.0], 2, ["U3"])]
+
+
+def test_plane_fed_stubs_are_held_to_the_barrel(stub_bg):
+    """The load's stub (1.5 A) and the source's (3 A) both pass at the
+    declared 6 A; one 0.3 mm via carries neither."""
+    entry = dict(STUB_ENTRY, current_a=3.0, via_amps=6.0, loads={"U2": 1.5})
+    vs, _ = check_current.check_net(stub_bg, entry, None,
+                                    check_current.PLATING_MM)
+    found = _kinds(vs, "insufficient_transition_vias")
+    assert {(v["pos"][0], v["severity"], v["required"],
+             bool(v.get("source_stub"))) for v in found} == {
+        (12.0, "error", 2, False),
+        (2.0, "error", math.ceil(3.0 / _barrel()), True)}
+
+
+def _cap_star() -> str:
+    """J1 feeds a trunk; one 0.3 mm via each drops to C2, U3 and U4."""
+    val = '"Reference" "C2" (at 0 0 0))'
+    body = (_part("J1", 2, 5) + _seg(2, 5, 10, 5, "PWR", 3.0, "F.Cu")
+            + _seg(10, 2, 10, 8, "PWR", 2.5, "F.Cu"))
+    for ref, y in (("C2", 2), ("U3", 5), ("U4", 8)):
+        body += (_drilled(10, y, 0.3) + _seg(10, y, 14, y, "PWR", 2.9, "B.Cu")
+                 + _part(ref, 14.5, y, "B.Cu"))
+    return body.replace(
+        val, val + '\n    (property "Value" "22uF 25V X5R" (at 0 0 0))')
+
+
+def _ripple_cons(iout_a: float) -> dict:
+    # at half duty the input capacitors carry half the output current
+    return {"blocks": [{"topology": "class-d-amp", "block": "B1", "name": "t",
+                        "operating_point": {"bus_net": "PWR",
+                                            "iout_a": iout_a, "duty": 0.5}}]}
+
+
+@pytest.mark.parametrize("budget,via_amps,loads", [
+    # 4 A of ripple is over the declared 3 A too. J1, U3 and U4 draw 1.0 A,
+    # which the barrel carries: that smaller sum must not let C2's via off
+    (3.0, 3.0, {"J1": 0.4, "U3": 0.3, "U4": 0.3}),
+    # the budget fits the barrel and the ripple fits the declared 6 A
+    (1.0, 6.0, None),
+])
+def test_a_capacitor_branch_is_held_to_the_barrel_at_its_ripple(
+        tmp_path_factory, budget, via_amps, loads):
+    bg = _board(tmp_path_factory, f"barrelcap{via_amps:g}", _cap_star())
+    entry = {"net": "PWR", "current_a": budget, "via_amps": via_amps,
+             "source": "J1"}
+    if loads:
+        entry["loads"] = loads
+        assert sum(loads.values()) < _barrel()
+
+    def short(*plating):
+        vs, _ = check_current.check_net(bg, entry, _ripple_cons(8.0), *plating)
+        return [(v["pos"], v["severity"], v["required"], v["refs"])
+                for v in _kinds(vs, "insufficient_transition_vias")]
+    declared, held = short(), short(check_current.PLATING_MM)
+    assert held == [([10.0, 2.0], "error", math.ceil(4.0 / _barrel()), ["C2"])]
+    assert bool(declared) is (4.0 > via_amps)
+
+
+def test_tracks_behind_a_capacitors_vias_are_judged_at_its_ripple(
+        tmp_path_factory):
+    """Three vias at 1.2 A meet the 3 A budget but not C2's 4 A of ripple, so
+    a thin track behind them is judged at the ripple, with the ceiling as
+    without it. The one tested ends beside C2's pad: a second track that
+    reaches the pad is let off by the DC grid, on another path."""
+    val = '"Reference" "C2" (at 0 0 0))'
+    body = _part("J1", 2, 5) + _seg(2, 5, 10, 5, "PWR", 3.0, "F.Cu")
+    for x in (8.4, 9.2, 10):
+        body += _drilled(x, 5, 0.3)
+    body += (_seg(8.4, 5, 10, 5, "PWR", 3.0, "B.Cu")
+             + _seg(10, 5, 18, 5, "PWR", 0.15, "B.Cu")
+             + _seg(10, 5.6, 18, 5.6, "PWR", 0.15, "B.Cu")
+             + _part("C2", 18, 5, "B.Cu"))
+    bg = _board(tmp_path_factory, "barrelripple", body.replace(
+        val, val + '\n    (property "Value" "22uF 25V X5R" (at 0 0 0))'))
+    entry = {"net": "PWR", "current_a": 3.0, "via_amps": 1.2, "source": "J1"}
+
+    def asked(cons, *plating):
+        vs, _ = check_current.check_net(bg, entry, cons, *plating)
+        return {tuple(v["pos"]): v["required_mm"]
+                for v in _kinds(vs, "undersized_track") if v["layer"] == "B.Cu"}
+    at = (14.0, 5.6)
+    held = asked(_ripple_cons(8.0), check_current.PLATING_MM)
+    assert held[at] == asked(_ripple_cons(8.0))[at]
+    assert held[at] > asked(_ripple_cons(2.0), check_current.PLATING_MM)[at]
+
+
+@pytest.mark.parametrize("key,value,cited", [
+    ("loads", {"U2": "x"}, "loads.U2 must be"), ("loads", {"U2": None}, "loads.U2 must be"),
+    ("loads", {"U2": -1}, "loads.U2 must be"),
+    ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": "x"}],
+     "overrides[0].current_a must be"),
+    ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": 1.0},
+                   {"near": [1, 1], "radius_mm": 1, "current_a": -1}],
+     "overrides[1].current_a must be"),
+    ("loads", ["U2"], "loads must map"),
+    ("overrides", {"near": [1, 1]}, "overrides must be a list"),
+    ("overrides", ["x"], "overrides must be a list"),
+    ("current_a", -1, "current_a must be")])
+def test_a_bad_load_or_override_is_refused_by_name(
+        tmp_path_factory, key, value, cited):
+    bg = _board(tmp_path_factory, "badload", _hop([(10, 5, 0.3)]))
+    with pytest.raises(check_current.CheckError) as e:
+        check_current.check_net(bg, {"net": "PWR", "current_a": 3.0,
+                                     key: value})
+    assert "'PWR': " in str(e.value) and cited in str(e.value)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("current_a", None), ("current_a", "x"), ("dt_c", None),
+    ("dt_c", math.inf), ("dt_c", math.nan), ("via_amps", "abc"),
+    ("via_amps", [6]), ("via_amps", math.inf), ("via_amps", 0),
+    ("via_amps", -1)])
+def test_a_bad_number_in_a_power_entry_is_refused_by_name(
+        tmp_path_factory, key, value):
+    bg = _board(tmp_path_factory, "badnumber", _hop([(10, 5, 0.3)]))
+    with pytest.raises(check_current.CheckError, match=key):
+        check_current.check_net(bg, {"net": "PWR", "current_a": 3.0,
+                                     key: value})
+
+
 def test_kelvin_sense_tap_via_carries_nothing(tmp_path_factory):
     bg = _board(tmp_path_factory, "kelvin", _star("SENSE+"))
     vs, _ = check_current.check_net(bg, dict(STAR, loads={"U2": 1.0, "U4": 1.0}))
@@ -3515,10 +3805,10 @@ def _expire_on(monkeypatch, net):
     """check_net that finds the budget already spent when it reaches `net`."""
     real = check_current.check_net
 
-    def check_net(bg, entry, cons=None):
+    def check_net(bg, entry, cons=None, *rest):
         if entry["net"] == net:
             check_current._DEADLINE[0] = 0.0
-        return real(bg, entry, cons)
+        return real(bg, entry, cons, *rest)
     monkeypatch.setattr(check_current, "check_net", check_net)
 
 
