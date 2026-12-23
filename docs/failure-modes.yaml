@@ -3549,11 +3549,13 @@ modes:
   shows: PY32 BOR 1.8-2.0 V on a 2 V harvester
   catch: operating point vs part thresholds
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_rail_budget
+    rule: reset_threshold_in_range
+    level: L2
+  target_level: L2
+  gap: covers reset, brown-out and undervoltage thresholds against the rail's
+    lowest voltage; a part whose extraction has no threshold in volts is not
+    named, and a selectable level waits for reset_max_v (T#1628)
   hit_on:
   - PCB-0022-A
   sources:

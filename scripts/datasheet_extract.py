@@ -419,7 +419,8 @@ DATASHEET_SCHEMA: dict = {
             },
         },
         # check_ratings driver_uvlo_margin: a gate driver's undervoltage
-        # lockouts. rising_max_v: the highest supply (min/typ/max column's
+        # lockouts; check_rail_budget reset_threshold_in_range: any other
+        # part's lockout, brown-out or reset release threshold. rising_max_v: the highest supply (min/typ/max column's
         # max) at which the lockout releases; ref: the pin it is measured
         # from when that is not ground (HB's lockout, ref HS).
         "uvlo": {

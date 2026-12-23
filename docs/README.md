@@ -608,6 +608,18 @@ the message says no minimum was stated. Fact `driver_uvlo` lists every supply
 judged; a driver that could not be judged is named in `not_judged` with what
 to add.
 
+## A part that holds itself in reset
+
+A supervisor or a brown-out reset lets go once its rail passes a threshold, and
+both have a spread. `check_rail_budget` (#1628) takes the threshold's highest
+value and raises `reset_threshold_in_range`, an error, when the rail's lowest
+voltage does not pass it. The threshold is `rail_budget.loads.<ref>.reset_max_v`,
+else the part's extraction (`uvlo`, or a threshold row in volts). The rail's
+lowest is constraints `voltages[].min` or the source's low limit less the drops
+the budget knows, whichever is lower, else the nominal. A part with several
+selectable levels is named in `not_judged` until `reset_max_v` says which one
+is set; a gate driver's lockout stays with `driver_uvlo_margin`.
+
 ## A braking motor and its supply
 
 A motor that slows down is a generator, and a supply that can't take current

@@ -700,7 +700,9 @@ Consumers per key (script -> phase):
   // max DC resistance (a bead's value string is never read as DCR); beads
   // FB* and inductors L* are followed without an entry, and are a warning
   // until they have one. loads: pins, vmin_v, current_a (else
-  // source_limits.yaml's i_supply).
+  // source_limits.yaml's i_supply), reset_max_v (the highest its brown-out,
+  // reset or undervoltage threshold can sit, for the level the firmware or
+  // part number picks; reset_threshold_in_range, #1628).
   "rail_budget": {"sources": {"U2": {"pins": "VOUT", "vout_v": 1.8,
                                      "vout_min_v": 1.782}},
                   "series": {"FB2": {"dcr_max_ohm": 0.25}},
