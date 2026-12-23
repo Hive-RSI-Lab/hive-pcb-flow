@@ -1056,16 +1056,34 @@ def _rp2040_through(ohm, pull=None):
     return comps, nets
 
 
-def test_a_100k_series_resistor_starves_a_50ua_input():
-    # GAPS.md gap 7: 3.3 V through 100k into a 50 uA (at 3.3 V) pull-down,
-    # a 66k resistor: the pin sits at 3.3 66 / 166 = 1.312 V < VIH 2.0;
-    # the largest that works is 66k (3.3 - 2.0) / 2.0 = 42.9k
-    hits, _ = _audit(*_rp2040_through("100k"), pin_leakage=[_leak_row()])
+def test_a_47k_series_resistor_starves_a_50ua_input():
+    # GAPS.md gap 7, RATE-27: ipd is the most the pin draws at any level,
+    # so at VIH it may still draw 50 uA: 3.3 - 47k x 50 uA = 0.95 V < VIH
+    # 2.0; the largest that works is (3.3 - 2.0) / 50 uA = 26k
+    hits, _ = _audit(*_rp2040_through("47k"), pin_leakage=[_leak_row()])
     assert _kinds(hits) == [("io_series_drop", "warning", ["U1", "U2"])]
     h = hits[0]
-    assert h["pin_v"] == 1.312 and h["vih_v"] == 2.0
-    assert h["r_max_ohm"] == 42900
-    assert "42.9 kohm" in h["msg"] and "R3" in h["msg"]
+    assert h["pin_v"] == 0.95 and h["vih_v"] == 2.0
+    assert h["r_max_ohm"] == 26000
+    assert "26 kohm" in h["msg"] and "R3" in h["msg"]
+
+
+def test_a_tpa3116_sdz_on_a_24v_rail_through_100k_warns():
+    # #1561: SDZ from a 3.3 V GPIO through 100k, the amplifier on 24 V.
+    # SLOS708G gives IIH 50 uA at VI = 2 V, so a pull-down scaled from
+    # the 24 V rail (480k) would pass it; the part may draw 50 uA at VIH
+    rows = [r for r in netlist_audit.load_pin_leakage()
+            if r["match"].startswith("^TPA3")]
+    comps, nets = _rp2040_through("100k")
+    comps["U2"] = "TPA3116D2"
+    nets["+3V3"] = [m for m in nets["+3V3"] if m["ref"] != "U2"]
+    nets["+24V"] = [_m("U2", "1", "PVCC", "power_in")]
+    nets["DIN"][-1] = _m("U2", "3", "SDZ", "input")
+    hits, _ = _audit(comps, nets, pin_leakage=rows)
+    assert _kinds(hits) == [("io_series_drop", "warning", ["U1", "U2"])]
+    assert hits[0]["r_max_ohm"] == 26000
+    comps["R3"] = "22k"
+    assert _audit(comps, nets, pin_leakage=rows)[0] == []
 
 
 def test_a_leakage_current_never_drives_the_pin_below_ground():

@@ -174,7 +174,8 @@ def run(argv, *, timeout: float, input=None, capture_output: bool = False,
         **kw) -> subprocess.CompletedProcess:
     """subprocess.run(argv, timeout=...) under a Limit on the child's tree:
     the same CompletedProcess, and the same TimeoutExpired (child killed) once
-    the limit runs out."""
+    the limit runs out. An exception that ends the wait (Ctrl-C, a SIGTERM handler
+    that raises) kills the child too, as subprocess.run does."""
     if capture_output:
         kw["stdout"] = kw["stderr"] = subprocess.PIPE
     if input is not None:
@@ -192,6 +193,9 @@ def run(argv, *, timeout: float, input=None, capture_output: bool = False,
                 break
             except subprocess.TimeoutExpired:
                 continue
+            except BaseException:
+                p.kill()
+                raise
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 

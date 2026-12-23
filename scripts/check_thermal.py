@@ -117,13 +117,42 @@ loss, the part's datasheet theta_JA, a heatsink or forced air) (#1181).
 Thermal vias. An entry's min_vias is the datasheet's floor for the part's
 via array (a PMIC datasheet's 9-via minimum under its exposed pad). It holds on
 every part, whatever the copper estimate says: fewer vias near the part is
-an error (thermal_vias, explicit), and min_vias 0 asks none. Without one,
+an error (thermal_vias, explicit), and min_vias 0 asks none; where the screen
+would have asked for an array, that 0 is a warning (thermal_vias_suppressed)
+until a live waiver in verify-waivers.json names the part. Without one,
 the screen computes an array (one via per VIA_PITCH_MM square of the pad
 hull, 4 to VIA_BENEFIT_CAP) and asks for it, as a warning, only when the
 budget is below the copper's floor, theta_JA(A_SAT) (no rated, pad-up or
 heatsinked part is asked). The count is the net's vias and plated pad
 drills within sqrt(pad hull area / pi) + 1.5 mm (2 mm at least) of the
 pads' centroid.
+
+min_vias_in_pad counts only the net's drills whose centre is inside the
+part's exposed pad (its largest undrilled pad on the net): the count above
+also takes the vias beside the pad, which heat reaches only through the thin
+top copper. Fewer is an error (thermal_vias_in_pad). And an entry that asks
+for vias on a net with no pour, planned plane or pad on any other layer is an
+error too (thermal_vias_no_copper): they would lead nowhere.
+
+Shared copper. Each part is judged alone, on copper its neighbours heat too.
+So a copper-model part that passes is judged again with the summed power of
+every entry on its net within REACH_MM; over budget is one warning per group
+(thermal_shared_copper). area_raw_mm2 and copper_clamped say when a part has
+more copper than the A_SAT_MM2 the reading credits, so its figure can't tell
+one layout from another.
+
+A heatsink's place on the board. A heatsink with side ("top" | "bottom") and
+rect ([x1, y1, x2, y2], board mm) is checked where it sits. On the side away
+from the part it cools through the board, so copper and the solder-mask
+opening must each cover LAND_COVER_MIN of the rect (thermal_heatsink_land,
+error). Held by a clip, screws or pushpins, at least two of its mount_refs'
+holes must be on the rect, and the part between them: inside the outline of
+three or more, or on the line through two (thermal_heatsink_mount, error).
+
+Hot surfaces. A declared part that would pass TOUCH_C on the bench (25 C air
+plus its rise) with no silk text HOT, and no hot-surface symbol footprint,
+within HOT_LEGEND_MM of its pads on either side is a warning
+(thermal_hot_unmarked).
 
 A part rated by its own datasheet for self-heating (an inductor's "Irms:
 current for a 40 C rise", typically) is judged on that rating, not on the
@@ -325,6 +354,12 @@ missing:
 A screened finding carries package, tj_max_c and p_max_screen_w and is
 advisory, like every inferred screen.
 
+Three faults the copper screen can't see are in lib/thermal_load.py, where
+each is described: a hot part beside one that heat upsets
+(thermal_neighbour), a switching FET's own loss (fet_loss, from
+constraints.json["fet_switching"]) and an entry judged at a fraction of the
+rated output (thermal_power_below_rated).
+
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      exit 0/1/2 per SPEC section 6.
 
@@ -333,6 +368,8 @@ constraints.json["thermal"] entries:
      "power_w": 0.6,        # estimated dissipation
      "net": "GND",          # heatsink net (thermal-pad / tab net)
      "dt_c": 40,            # allowed junction-to-ambient rise (default 40)
+     "min_vias_in_pad": 9,  # optional: how many of them must sit inside
+                            #   the exposed pad itself
      "min_vias": 9,         # optional: the datasheet's thermal-via
                             #   floor, held as an error (0 asks none)
      "airflow_lfm": 200,    # optional forced air over the part (or
@@ -348,10 +385,18 @@ constraints.json["thermal"] entries:
      "heatsink": {"theta_sa_c_w": 20, "source": "...", "part": "19x12x25",
                   "theta_jc_c_w": 1.1, "interface_mm": 0.2,
                   "interface_k_w_mk": 3, "contact_mm2": 29,
-                  "spreading_c_w": 1, "hold": "clip", "mount_refs": "H5,H6"},
+                  "spreading_c_w": 1, "hold": "clip", "mount_refs": "H5,H6",
+                  "side": "bottom", "rect": [40, 30, 59, 42]},
      "tj_max_c": 110,       # optional: absolute limit, against the box air
      "power_max_w": 22,     # optional: continuous worst case
-     "governor": "..."}     #   and the firmware limit that bounds it
+     "governor": "...",     #   and the firmware limit that bounds it
+     "near_ok": {"TH1": "reads U2's case"},  # optional: heat-sensitive
+                            #   parts meant to sit beside it, and why
+     "rated": {"output_w": 100, "efficiency": 0.9, "source": "..."}}
+                            # optional: the loss at the product's rated
+                            #   output (or "loss_w")
+constraints.json["fet_switching"] = [{"refs": ["Q1", "Q2"], "vds_v": 24,
+     "current_a": 6, "fsw_khz": 400, "vg_v": 10, "dead_ns": 30, ...}]
 constraints.json["enclosure"] = {"box_mm": [106, 96, 46.8] | "stl": [...],
      "wall_mm": 2.4, "material": "PETG", "room_c": 30, "other_w": 1.4,
      "inlet_mm2": 3300, "riser_mm2": 228, "outlet_mm2": 3300,
@@ -364,19 +409,26 @@ constraints.json["ripple"] = [{"ref": "C5", "irms_a": 0.55,
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import struct
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
+import sexpdata
 import yaml
-from shapely.geometry import Point
+from shapely.geometry import MultiPoint, Point, box
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import check_silk  # noqa: E402
+import check_wicking  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
+import releaselib  # noqa: E402
+import thermal_load  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "check_thermal"
@@ -441,6 +493,15 @@ THERMAL_PARTS_YAML = (Path(__file__).resolve().parent.parent / "reference"
 THETA_RATIO_MAX = 2.0        # board copper vs the datasheet's JEDEC theta_JA
 INFERRED_AIR_C = 25.0        # JEDEC still air, when constraints give none
 HOLDS_ON_BOARD = {"clip", "screw", "pushpin"}
+
+# heatsink lands, shared copper, in-pad vias, hot surfaces (module doc)
+LAND_SIDES = {"top": "F", "bottom": "B"}
+LAND_COVER_MIN = 0.90        # of the declared land: bare copper, mask opening
+MOUNT_TOL_MM = 0.5           # a hole on the land's edge, a pad on the hull's
+TOUCH_C = 60.0
+HOT_LEGEND_MM = 10.0
+HOT_TEXT = re.compile(r"\bHOT\b", re.I)
+HOT_SYMBOL = re.compile(r"hot[-_ ]?surface|W017", re.I)
 
 # enclosure model (module doc)
 H_IN, H_OUT = 5.0, 10.0      # W/m2K inside / outside the box, still air
@@ -637,12 +698,314 @@ def heatsink_path(bg: geom.BoardGeom, entry: dict, slug):
                 f"its heatsink is held by {hold} but the board has no "
                 f"provision for it ({'mount_refs ' + ', '.join(missing) + ' not on the board' if missing else 'no mount_refs'}): "
                 "add the holes or slots, or say how else it is held")
+    land = heatsink_land(hs, where)
     facts = {"heatsink_r_cw": checklib.rnd(r_hs),
              "heatsink_theta_jc_cw": checklib.rnd(jc),
              "heatsink_interface_cw": checklib.rnd(tim),
              "heatsink_theta_sa_cw": checklib.rnd(sa),
              "heatsink_hold": hold}
+    if land:
+        facts["heatsink_land"] = {"side": hs["side"],
+                                  "rect": list(land[1].bounds)}
     return r_hs, facts, violations
+
+
+def heatsink_land(hs: dict, where: str):
+    """("F" | "B", the land as a box) of a heatsink that says where it sits
+    on the board, else None."""
+    if "side" not in hs and "rect" not in hs:
+        return None
+    side, rect = hs.get("side"), hs.get("rect")
+    if side not in LAND_SIDES:
+        raise CheckError(f"{where}: side must be one of "
+                         f"{sorted(LAND_SIDES)}, given with rect")
+    if (not isinstance(rect, list) or len(rect) != 4
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                       and math.isfinite(v) for v in rect)):
+        raise CheckError(f"{where}: rect must be [x1, y1, x2, y2] in board "
+                         "mm, given with side")
+    x1, x2 = sorted((rect[0], rect[2]))
+    y1, y2 = sorted((rect[1], rect[3]))
+    if x2 - x1 <= 0 or y2 - y1 <= 0:
+        raise CheckError(f"{where}: rect {rect} has no area")
+    return LAND_SIDES[side], box(x1, y1, x2, y2)
+
+
+def mask_openings(root, side: str):
+    """The solder-mask opening of one side ("F" / "B"): every pad's, and
+    every graphic drawn on the mask layer."""
+    layer = f"{side}.Mask"
+    shapes = []
+    for pads in check_wicking.read_pads(
+            root, check_wicking.board_defaults(root)).values():
+        shapes += [p["mask"][side] for p in pads if p["mask"].get(side)]
+
+    def graphics(parent, prefix, fx, fy, fa):
+        for node in parent[1:]:
+            if not isinstance(node, list) or not node:
+                continue
+            kind = str(geom._tok(node[0]))
+            if not kind.startswith(prefix) or layer not in geom._strs(
+                    geom._kid(node, "layer") or geom._kid(node, "layers")
+                    or []):
+                continue
+            stroke = geom._kid(node, "stroke")
+            w = geom._nums(geom._kid(stroke if stroke is not None else node,
+                                     "width") or [])
+            width = w[0] if w else 0.0
+            shape = check_silk._shape_geom(node, kind, width, fx, fy, fa)
+            if shape is None:
+                continue
+            # an outline opens the mask along its stroke only
+            if kind.endswith(("rect", "poly")) \
+                    and geom._kid(node, "fill") is not None \
+                    and not check_silk._is_filled(node):
+                shape = shape.difference(shape.buffer(-max(width, 0.05)))
+            shapes.append(shape)
+
+    graphics(root, "gr_", 0.0, 0.0, 0.0)
+    for fp in geom._kids(root, "footprint"):
+        at = geom._nums(geom._kid(fp, "at") or [])
+        graphics(fp, "fp_", *(at[:2] if len(at) > 1 else (0.0, 0.0)),
+                 at[2] if len(at) > 2 else 0.0)
+    return geom._union(shapes)
+
+
+def mount_holes(bg: geom.BoardGeom, refs) -> list[tuple[float, float]]:
+    """The distinct drill centres of the footprints that hold a heatsink."""
+    out = {}
+    for pad in [*bg.pads_of(), *bg.npth]:
+        if pad.ref in refs and pad.drill:
+            out[(round(pad.center[0], 2), round(pad.center[1], 2))] = None
+    return list(out)
+
+
+def check_heatsink_mount(bg: geom.BoardGeom, entry: dict, root):
+    """Violations of one entry's heatsink against the place it declares
+    (side and rect): the bare copper it sits on, the holes that hold it."""
+    hs = entry.get("heatsink")
+    if not isinstance(hs, dict):
+        return []
+    ref, net = entry["ref"], entry["net"]
+    land = heatsink_land(hs, f"thermal {ref} heatsink")
+    if land is None:
+        return []
+    side, rect = land
+    pos = (rect.centroid.x, rect.centroid.y)
+    _, part_side, _, pads = part_region(bg, ref)
+    layer = f"{side}.Cu"
+    size = (f"{rect.bounds[2] - rect.bounds[0]:g} x "
+            f"{rect.bounds[3] - rect.bounds[1]:g} mm")
+    violations = []
+    # on the part's own side the heatsink sits on the part, not the board
+    if layer != part_side:
+        opening = mask_openings(root, side)
+        cover = {what: shape.intersection(rect).area / rect.area
+                 for what, shape in ((f"{layer} copper",
+                                      bg.layer_copper(layer)),
+                                     (f"{side}.Mask opening", opening))}
+        short = {k: v for k, v in cover.items() if v < LAND_COVER_MIN}
+        if short:
+            violations.append(violation(
+                SCRIPT, "error", pos, layer, net, [ref],
+                f"{ref}'s heatsink land ({size} on {layer}) has "
+                + " and ".join(f"{v * 100:.0f} % {k}"
+                               for k, v in short.items())
+                + f", under the {LAND_COVER_MIN * 100:.0f} % a bare land "
+                "needs: pour copper over the whole land and open the solder "
+                "mask on it, or the heatsink sits on mask and laminate",
+                SCRIPT, kind="thermal_heatsink_land",
+                copper_cover=checklib.rnd(cover[f"{layer} copper"]),
+                mask_cover=checklib.rnd(cover[f"{side}.Mask opening"]),
+                required=LAND_COVER_MIN))
+    if hs.get("hold") not in HOLDS_ON_BOARD:
+        return violations
+    refs = [m.strip() for m in str(hs.get("mount_refs", "")).split(",")
+            if m.strip()]
+    if not refs or any(m not in bg.footprints for m in refs):
+        return violations            # thermal_heatsink says so already
+    holes = mount_holes(bg, set(refs))
+    near = [h for h in holes
+            if rect.distance(Point(h)) <= MOUNT_TOL_MM]
+    part = geom._union([p.poly for p in pads]).convex_hull
+    hull = MultiPoint(near).convex_hull
+    if len(near) < 2:
+        why = (f"{len(near)} of its {len(holes)} mounting hole(s) "
+               f"({', '.join(refs)}) lie on the land, and one can't stop it "
+               "turning or tilting")
+        fix = "put at least two holes on the land, on either side of the part"
+    elif hull.area < 1e-6 and not hull.intersects(part):
+        why = (f"the line through its {len(near)} mounting holes misses "
+               f"{ref}, so it tips instead of pressing on the part")
+        fix = "move the holes to opposite sides of the part, or add a third"
+    elif hull.area >= 1e-6 and not hull.buffer(MOUNT_TOL_MM).contains(part):
+        why = (f"{ref} is not inside the outline of its {len(near)} "
+               "mounting holes, so the pressure on it is not even")
+        fix = "move the holes so they surround every part it cools"
+    else:
+        return violations
+    violations.append(violation(
+        SCRIPT, "error", pos, layer, net, [ref, *refs],
+        f"{ref}'s heatsink ({size}, held by {hs['hold']}): {why}; {fix}",
+        SCRIPT, kind="thermal_heatsink_mount", holes_on_land=len(near),
+        holes=len(holes)))
+    return violations
+
+
+def check_in_pad_vias(bg: geom.BoardGeom, entry: dict):
+    """(violations, facts): the net's drills whose centre is inside the
+    part's exposed pad, against the entry's min_vias_in_pad."""
+    if "min_vias_in_pad" not in entry:
+        return [], {}
+    ref, net = entry["ref"], entry["net"]
+    want = _num(entry, "min_vias_in_pad", f"thermal {ref}")
+    if not math.isfinite(want):
+        raise CheckError(f"thermal {ref}: min_vias_in_pad must be a count")
+    want = math.ceil(want)
+    flat = [p for p in bg.pads_of(net=net, ref=ref) if not p.drill]
+    if not flat:
+        raise CheckError(f"thermal {ref}: min_vias_in_pad needs a surface "
+                         f"pad on {net}, and it has none")
+    pad = max(flat, key=lambda p: p.poly.area)
+    drills = {(round(x, 3), round(y, 3)) for x, y in
+              [v.at for v in bg.vias_of(net)]
+              + [p.center for p in bg.pads_of(net=net)
+                 if p.drill and len(p.layers) > 1]
+              if pad.poly.covers(Point(x, y))}
+    facts = {"vias_in_pad": len(drills), "min_vias_in_pad": want}
+    if len(drills) >= want:
+        return [], facts
+    return [violation(
+        SCRIPT, "error", pad.center, pad.layers[0], net, [ref],
+        f"{ref} has {len(drills)} via(s) to {net} inside its exposed pad "
+        f"{pad.number}, under the {want} its min_vias_in_pad asks: vias "
+        "beside the pad don't stand in for them (the heat has to cross the "
+        "thin top copper first), so put the datasheet's grid in the pad",
+        SCRIPT, kind="thermal_vias_in_pad", vias=len(drills),
+        required=want)], facts
+
+
+def check_via_landing(bg: geom.BoardGeom, entry: dict, planes):
+    """An entry asks for thermal vias, but its net has no copper for them to
+    reach: no pour and no planned plane off the pad's own layer."""
+    if float(entry.get("min_vias", 0) or 0) <= 0:
+        return []
+    ref, net = entry["ref"], entry["net"]
+    pos, side, _, _ = part_region(bg, ref)
+    planned = {p.get("layer") for p in planes or []
+               if isinstance(p, dict) and p.get("net") == net}
+    for layer in bg.copper_layers:
+        if layer == side:
+            continue
+        if layer in planned or bg.zone_fill(net, layer).area > 0 \
+                or any(not p.drill for p in bg.pads_of(net=net, layer=layer)):
+            return []
+    others = (", ".join(lyr for lyr in bg.copper_layers if lyr != side)
+              or "any other layer")
+    return [violation(
+        SCRIPT, "error", pos, side, net, [ref],
+        f"{ref} asks for {float(entry['min_vias']):g} thermal via(s) to "
+        f"{net}, but {net} has no pour, planned plane or pad on {others}: "
+        "the vias would carry heat to nothing. Pour the net under the part "
+        "on another layer (planes), or cool it on its own side and set "
+        "min_vias to 0", SCRIPT, kind="thermal_vias_no_copper",
+        required=float(entry["min_vias"]))]
+
+
+def check_shared_copper(bg: geom.BoardGeom, judged):
+    """Parts that pass alone on copper they share. judged: [(entry, facts)].
+    A part's rise on its copper is worked out again with the power of every
+    entry on the same net within REACH_MM; one warning per group."""
+    at = {f["ref"]: part_region(bg, f["ref"]) for _, f in judged}
+    groups: dict[frozenset, list] = {}
+    for _, f in judged:
+        if "copper_sat_mm2" not in f or f["rise_c"] > f["dt_allowed_c"]:
+            continue                 # not on the copper model, or it fails
+        (x, y), *_ = at[f["ref"]]
+        near = {g["ref"]: g["power_w"] for _, g in judged
+                if g["net"] == f["net"] and g["power_w"] > 0
+                and math.dist((x, y), at[g["ref"]][0]) <= REACH_MM}
+        near[f["ref"]] = f["power_w"]
+        rise = sum(near.values()) * f["theta_ja"]
+        f["rise_shared_c"] = checklib.rnd(rise)
+        if len(near) > 1 and rise > f["dt_allowed_c"] + 1e-6:
+            groups.setdefault(frozenset(near), []).append(
+                (rise - f["dt_allowed_c"], rise, sum(near.values()), f))
+    violations = []
+    for refs, hits in groups.items():
+        _, rise, total, f = max(hits, key=lambda h: h[0])
+        ref = f["ref"]
+        pos, side, *_ = at[ref]
+        clamp = (f" (its {f['area_raw_mm2']:.0f} mm2 is past the "
+                 f"{A_SAT_MM2:.0f} mm2 the screen credits, so moving copper "
+                 "around won't change this)" if f["copper_clamped"] else "")
+        others = ", ".join(sorted(refs - {ref}))
+        violations.append(violation(
+            SCRIPT, "warning", pos, side, f["net"], sorted(refs),
+            f"{ref} passes alone (~{f['rise_c']:.0f} C rise), but {others} "
+            f"heat the same {f['net']} copper within {REACH_MM:.0f} mm: "
+            f"{total:.2f} W together gives ~{rise:.0f} C, over the "
+            f"{f['dt_allowed_c']:g} C allowed{clamp}. Spread the parts apart, "
+            "give each its own copper, or cut the loss", SCRIPT,
+            kind="thermal_shared_copper", power_sum_w=checklib.rnd(total),
+            rise_shared_c=checklib.rnd(rise),
+            dt_allowed_c=f["dt_allowed_c"]))
+    return violations
+
+
+def check_hot_surface(bg: geom.BoardGeom, judged, root):
+    """Parts that would burn a finger on the bench (25 C air plus the rise
+    is over TOUCH_C) with no hot-surface legend within HOT_LEGEND_MM."""
+    marks = [s.geom for s in check_silk.parse_silk(root)
+             if s.kind == "text" and HOT_TEXT.search(s.text or "")]
+    for ref, fp in bg.footprints.items():
+        if HOT_SYMBOL.search(f"{fp.get('lib') or ''} {fp.get('value') or ''}"):
+            marks.append(Point(fp["at"][:2]))
+    violations = []
+    for _, f in judged:
+        temp = INFERRED_AIR_C + f["rise_c"]
+        if temp <= TOUCH_C:
+            continue
+        pos, side, _, pads = part_region(bg, f["ref"])
+        part = geom._union([p.poly for p in pads]).convex_hull
+        if any(m.distance(part) <= HOT_LEGEND_MM for m in marks):
+            continue
+        violations.append(violation(
+            SCRIPT, "warning", pos, side, f["net"], [f["ref"]],
+            f"{f['ref']} runs at ~{temp:.0f} C on the bench "
+            f"({INFERRED_AIR_C:.0f} C air + ~{f['rise_c']:.0f} C), over the "
+            f"{TOUCH_C:.0f} C that burns, and no silk within "
+            f"{HOT_LEGEND_MM:.0f} mm says HOT: add the text or a hot-surface "
+            "symbol beside it, on either side", SCRIPT,
+            kind="thermal_hot_unmarked", surface_c=checklib.rnd(temp)))
+    return violations
+
+
+def waived_via_checks(pcb) -> set[str]:
+    """Refs whose switched-off via check a signed waiver covers: a live
+    check_thermal waiver of kind thermal_vias or thermal_vias_suppressed in
+    the board's verify-waivers.json."""
+    path = releaselib.waivers_for_input(Path(pcb))
+    if path is None:
+        return set()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()                 # gate.py reports a broken file
+    rows = data.get("waivers") if isinstance(data, dict) else data
+    refs = set()
+    now = datetime.now(timezone.utc)
+    for w in rows if isinstance(rows, list) else []:
+        if (not isinstance(w, dict) or w.get("check") != SCRIPT
+                or w.get("kind") not in ("thermal_vias",
+                                         "thermal_vias_suppressed")):
+            continue
+        if "expires" in w:
+            exp = releaselib._parse_expiry(w["expires"])
+            if exp is None or exp <= now:
+                continue
+        refs.update(r for r in w.get("refs") or [] if isinstance(r, str))
+    return refs
 
 
 def stl_bbox(paths: list[Path]) -> list[float]:
@@ -838,8 +1201,12 @@ def spread_model(fp_area_mm2: float, cu_mm: float, multilayer: bool) -> dict:
     r0 = max(1.0, math.sqrt(fp_area_mm2 / math.pi))
     f_sat = fin_theta(r0, A_SAT_MM2, cu_mm)
     th_sat = theta_ja(A_SAT_MM2, multilayer)
+    # a hull bigger than tau has no curve between tau and A_SAT to fit (an
+    # etched coil's hull is past A_SAT itself): fit on the largest that has
+    r_fit = min(r0, math.sqrt(tau / math.pi))
     c = ((theta_ja(tau, multilayer) - th_sat)
-         / (fin_theta(r0, tau, cu_mm) - f_sat))
+         / (fin_theta(r_fit, tau, cu_mm)
+            - fin_theta(r_fit, A_SAT_MM2, cu_mm)))
 
     def theta(area_mm2: float) -> float:
         if area_mm2 <= A_SAT_MM2:
@@ -909,9 +1276,11 @@ def part_region(bg: geom.BoardGeom, ref: str):
     return (cx, cy), side, hull.area, pads
 
 
-def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
+def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
+               waived=frozenset()):
     """(violations, facts) for one dissipating part; air_c is the air it
-    sits in (the enclosure's, or ambient_c), None when unknown."""
+    sits in (the enclosure's, or ambient_c), None when unknown; waived holds
+    the refs whose switched-off via check a waiver covers."""
     ref = entry.get("ref")
     net = entry.get("net")
     if not ref or not net or "power_w" not in entry:
@@ -933,8 +1302,9 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
     # a heatsink for this part). Summed over layers because thermal vias tie the
     # part's pad to inner/back planes; capped where copper stops helping.
     reach = Point(cx, cy).buffer(REACH_MM)
-    a_eff = min(A_SAT_MM2, sum(bg.net_copper(net, layer).intersection(reach).area
-                               for layer in bg.copper_layers))
+    a_raw = sum(bg.net_copper(net, layer).intersection(reach).area
+                for layer in bg.copper_layers)
+    a_eff = min(A_SAT_MM2, a_raw)
     theta = theta_ja(a_eff, multilayer)
 
     # past A_SAT copper still helps (module doc): the spreading model's area
@@ -1203,6 +1573,16 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
             "fewer)", SCRIPT, kind="thermal_vias",
             vias=n_vias, required=min_vias, power_w=power, explicit=True,
             window_mm=checklib.rnd(r_win)))
+    elif explicit and min_vias == 0 and need_vias and ref not in waived:
+        violations.append(violation(
+            SCRIPT, "warning", (cx, cy), side, net, [ref],
+            f"{ref} ({power:.2f} W) needs a thermal-via array to {net} "
+            f"(copper alone reaches ~{floor_cw:.0f} C/W, and its budget is "
+            f"{dt / power:.0f}), but constraints thermal[{ref}].min_vias is "
+            f"0, which switches that check off; it has {n_vias} via(s). "
+            "Remove the 0, state the count the datasheet asks, or waive it "
+            "in verify-waivers.json with the reason", SCRIPT,
+            kind="thermal_vias_suppressed", vias=n_vias, power_w=power))
     elif not explicit and need_vias and n_vias < min_vias:
         violations.append(violation(
             SCRIPT, "warning", (cx, cy), side, net, [ref],
@@ -1246,8 +1626,10 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None):
         extra.update(air_c=checklib.rnd(air_c), tj_c=checklib.rnd(air_c + rise))
     facts = {"ref": ref, "net": net, "power_w": power,
              "power_limit_w": checklib.rnd(power_limit),
-             "area_mm2": checklib.rnd(a_eff), "theta_ja": checklib.rnd(theta),
-             "rise_c": checklib.rnd(rise), "dt_allowed_c": dt,
+             "area_mm2": checklib.rnd(a_eff),
+             "area_raw_mm2": checklib.rnd(a_raw),
+             "copper_clamped": a_raw > A_SAT_MM2,
+             "theta_ja": checklib.rnd(theta), "rise_c": checklib.rnd(rise), "dt_allowed_c": dt,
              "vias_near_part": n_vias, "multilayer": multilayer, **network,
              **(spread_facts if copper_model else {}), **side_facts,
              **({"min_vias": min_vias} if explicit else {}), **extra}
@@ -1964,11 +2346,23 @@ def run(argv=None):
     elif air_c is not None:
         air_c = float(air_c)
     not_judged: list[str] = []
+    waived = waived_via_checks(args.pcb) if any(
+        "min_vias" in e for e in entries) else set()
+    root = sexpdata.loads(Path(args.pcb).read_text(
+        encoding="utf-8")) if entries else None
+    judged = []
     for entry in entries:
-        vs, facts = check_part(bg, entry, air_c)
+        vs, facts = check_part(bg, entry, air_c, waived)
         violations.extend(vs)
+        vs, pad_facts = check_in_pad_vias(bg, entry)
+        facts.update(pad_facts)
+        violations.extend(vs)
+        violations.extend(check_via_landing(bg, entry, cons.get("planes")))
+        violations.extend(check_heatsink_mount(bg, entry, root))
         not_judged.extend(facts.pop("not_judged", []))
         checked.append(facts)
+        judged.append((entry, facts))
+    violations.extend(check_shared_copper(bg, judged))
 
     # a known power IC nobody gave a thermal entry: its datasheet's board;
     # one it can't judge goes into candidates with what's missing
@@ -1976,6 +2370,23 @@ def run(argv=None):
     vs, inferred, candidates = screen_power_ics(bg, listed, air_c, cons)
     violations.extend(vs)
     checked.extend(inferred)
+    if judged:
+        violations.extend(check_hot_surface(bg, judged, root))
+
+    # heat-sensitive neighbours, FET loss, the loss at rated output (#1635)
+    vs, near = thermal_load.check_neighbours(SCRIPT, Path(args.pcb), bg,
+                                             entries, inferred)
+    violations.extend(vs)
+    vs, fets, unjudged = thermal_load.check_fet_loss(
+        SCRIPT, bg, cons, judged, INFERRED_AIR_C if air_c is None else air_c)
+    violations.extend(vs)
+    not_judged.extend(unjudged)
+    vs, rated, unjudged = thermal_load.check_rated(SCRIPT, bg,
+                                                   Path(args.pcb), entries)
+    violations.extend(vs)
+    not_judged.extend(unjudged)
+    extra.update({k: v for k, v in (("neighbours", near), ("fet_loss", fets),
+                                    ("rated", rated)) if v})
     not_judged.extend(c.pop("not_judged") for c in candidates
                       if "not_judged" in c)
     if candidates:
@@ -2009,7 +2420,7 @@ def run(argv=None):
     extra_fill = checklib.zone_fill_facts(violations, fill)
     payload = checklib.report(
         SCRIPT, args.pcb, violations, checked=checked,
-        nothing_to_judge=None if checked or ripple else
+        nothing_to_judge=None if checked or ripple or fets else
         "no thermal or ripple entries in constraints, and no power IC "
         "reference/thermal_parts.yaml knows" if not candidates else
         f"no thermal or ripple entries in constraints, and none of the "

@@ -39,6 +39,11 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    non-plated holes -> the name without `_Pad_Via`; square corners ->
    `--corner-radius 0`. Report `mounting_holes`, `mounting_hole_net` and
    `corner_radius` from the JSON.
+   - When it gives numbers (a size cap, hole positions), check that
+   constraints `mechanical.outline_max_mm` and `mechanical.mounting_holes`
+   carry the same ones: check_mounting compares the board with those, and
+   judges neither when they are missing. The default corner holes seldom land
+   on a drawing's pattern, so run it once the holes are placed.
    - A re-run keeps the existing board's outline origin (`--origin keep`,
    the default; the JSON's `outline_origin` and `origin_source`), so
    coordinates written against the last run (constraints `planes` regions,
@@ -61,6 +66,9 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
 3. `scripts/rules_gen.py --constraints kicad/constraints.json --layers N
    [--stackup NAME] --out-dru kicad/<board>.kicad_dru --pro
    kicad/<board>.kicad_pro`
+   - Read `warnings` in its JSON and fix the constraints it names before
+   layout (a pair's `gap_mm` written as an edge gap, a plane-fed rail with no
+   plane).
    - fab-floor baseline (from `reference/jlc_capabilities.yaml`) + per-net
    power widths (IPC-2152) + diff-pair gaps (impedance geometry) + HV
    clearance rules from constraints `voltages`/`voltage_pairs` (IPC-2221;
