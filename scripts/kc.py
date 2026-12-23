@@ -1050,15 +1050,71 @@ def model_relink(pcb: Path, env_vars: dict | None = None
             relinked[p] = str(hit)
     if not relinked:
         return None, {}
+    return _absolute_models(text, resolve, relinked), relinked
 
+
+def _absolute_models(text: str, resolve, new_of: dict[str, str]) -> str:
+    """Board text with every model path absolute: the file in `new_of` when it
+    names one, else the file the path resolves to. One that resolves to
+    nothing is left as written."""
     def sub(m: re.Match) -> str:
         p = m.group(1)
-        new = relinked.get(p) or os.path.normpath(resolve(p))
-        if p not in relinked and not resolve(p).is_file():
-            return m.group(0)  # still missing: leave it as written
+        new = new_of.get(p) or os.path.normpath(resolve(p))
+        if p not in new_of and not resolve(p).is_file():
+            return m.group(0)
         new = new.replace("\\", "\\\\").replace('"', '\\"')
         return m.group(0).replace(f'"{p}"', f'"{new}"', 1)
-    return _MODEL_RE.sub(sub, text), relinked
+    return _MODEL_RE.sub(sub, text)
+
+
+PALE = 0.6       # a material with every channel above this clips to white ...
+PALE_TO = 0.58   # ... so its brightest channel is drawn at this (about 200 of 255)
+_DIFFUSE_RE = re.compile(r"(diffuseColor\s+)([\d.eE+-]+)(\s+)([\d.eE+-]+)(\s+)([\d.eE+-]+)")
+
+
+def tone_pale(wrl: str) -> str:
+    """VRML text with near-white materials dimmed. LCSC paints metal shells
+    0.85 grey, which the renderer's lights clip to pure white: on a white page
+    a USB socket then reads as a hole in the board. Dimming the lights, the
+    ambient or the specular colour doesn't help; only the diffuse does."""
+    def sub(m: re.Match) -> str:
+        try:
+            v = [float(m.group(i)) for i in (2, 4, 6)]
+        except ValueError:
+            return m.group(0)
+        if min(v) <= PALE:
+            return m.group(0)
+        k = PALE_TO / max(v)
+        a, b, c = (f"{x * k:.4g}" for x in v)
+        return f"{m.group(1)}{a}{m.group(3)}{b}{m.group(5)}{c}"
+    return _DIFFUSE_RE.sub(sub, wrl)
+
+
+def model_tone(pcb: Path, text: str | None, env_vars: dict | None,
+               out_dir: Path) -> tuple[str | None, int]:
+    """Board text that renders its .wrl models through tone_pale, with the
+    toned copies in `out_dir`; the library files are never written. `text` is
+    model_relink's copy, or None for the board as saved. Returns (text, number
+    of models toned), the text as given when no model needs it."""
+    resolve = _model_resolver(pcb, env_vars)
+    board = text if text is not None else pcb.read_text(encoding="utf-8", errors="replace")
+    toned: dict[str, str] = {}
+    for p in dict.fromkeys(m.group(1) for m in _MODEL_RE.finditer(board)):
+        f = resolve(p)
+        if f.suffix.lower() != ".wrl" or not f.is_file():
+            continue
+        try:
+            wrl = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue                      # e.g. a gzipped .wrl: drawn as it is
+        dim = tone_pale(wrl)
+        if dim != wrl:
+            copy = out_dir / f"{len(toned)}_{f.name}"
+            copy.write_text(dim, encoding="utf-8")
+            toned[p] = str(copy.resolve())
+    if not toned:
+        return text, 0
+    return _absolute_models(board, resolve, toned), len(toned)
 
 
 def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
@@ -1089,9 +1145,13 @@ def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
     with tempfile.TemporaryDirectory(dir=out_file.parent,
                                      prefix="_tmp_render_") as td:
         src = pcb
+        text, toned = model_tone(pcb, text, renv, Path(td))
         if text is not None:
             src = Path(td) / pcb.name
             src.write_text(text, encoding="utf-8")
+            pro = pcb.with_suffix(".kicad_pro")
+            if pro.is_file():             # the silkscreen's ${VARS} live there
+                shutil.copy(pro, src.with_suffix(".kicad_pro"))
         args.append(str(src))
         cp = run_cli(cli, args, env=renv)
     res = _export_result("render", pcb, cp, [out_file])
@@ -1100,6 +1160,7 @@ def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
     res["models_missing"] = [m for m in model_audit(pcb, renv)["missing"]
                              if m not in relinked]
     res["models_relinked"] = sorted(relinked)
+    res["models_toned"] = toned
     return res
 
 
