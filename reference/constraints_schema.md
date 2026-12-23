@@ -977,7 +977,9 @@ Consumers per key (script -> phase):
   // J*, P*, CN*, X*, USB*, not TP*); internal drops board-to-board ones
   // nobody touches (pin header / socket and JST ZH, SH, PH footprints, by
   // KiCad's name or EasyEDA's JST part number such as SM02B-SRSS, are
-  // internal already); external keeps such a ref judged; barriers: refs
+  // internal already, but one of up to 10 pins with a signal straight on an
+  // IC and no clamp warns once as esd_header_unclamped until internal lists
+  // it); external keeps such a ref judged; barriers: refs
   // whose lines sit behind their own isolation transformer (an RJ45 magjack
   // is found by name), recorded and not judged; exempt_nets drops nets;
   // clamps adds clamp parts the name match misses. level_kv: the IEC
@@ -1000,6 +1002,12 @@ Consumers per key (script -> phase):
           "barriers": ["J6"], "exempt_nets": ["GND"], "clamps": ["D1"], "level_kv": 8, "victim_abs_max_v": {"/USB*": 6},
           "interfaces": {"/USB_D*": "usb_hs"}, "line_v": {"/RS485*": 12},
           "bipolar_v": {"/E1_*": 3.3}},
+
+  // check_backfeed: a regulator's bare output on a connector that also
+  // carries signals warns (regulator_output_on_connector), because a host
+  // there may drive the pin from its own supply. load_only: the connectors
+  // where what plugs in has no supply (a sensor, a display).
+  "backfeed": {"load_only": ["J2"]},
 
   // check_mate_pins (MECH-05): a connector and its mate. ref and one of
   // mate_ref or mate_standard are required; mate_standard: a mate with no

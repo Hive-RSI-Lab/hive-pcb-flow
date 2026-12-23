@@ -208,6 +208,7 @@
     "interfaces": {"/USB_D*": "usb_hs"}, "line_v": {"/USB_D*": 3.3},
     "bipolar_v": {"/E1_*": 3.3}
   },
+  "backfeed": {"load_only": ["J2"]},
   "teardrops": {
     "enabled": true, "required": null, "vias": true, "pth": true,
     "smd": true, "fine_pitch_mm": 0.5, "nets": ["*"], "exclude_nets": [],

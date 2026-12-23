@@ -7009,6 +7009,38 @@
   },
   {
    "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO6",
+   "refs": [
+    "J10",
+    "U3"
+   ],
+   "pos": [
+    68.612,
+    60.388
+   ],
+   "kind": "esd_header_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "SDA",
+   "refs": [
+    "J7",
+    "U3"
+   ],
+   "pos": [
+    38.4,
+    102.5
+   ],
+   "kind": "esd_header_unclamped",
+   "verdict": "false",
+   "reason": "Qwiic JST SH port: short harness to a module inside the housing"
+  },
+  {
+   "gate": "verify",
    "check": "check_mounting",
    "net": "BOOT",
    "refs": [],
