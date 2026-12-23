@@ -644,7 +644,10 @@ pin and a ground via at its ground pad. It also prints an L·dI/dt estimate
 of the overshoot for each line, and for each connector-to-clamp stretch what
 runs beside it in a corridor (same or adjacent layer): the volts the strike
 couples in (M·dI/dt, Grover's partial mutual, by images over a ground plane)
-against the victim pins' abs max (`--parts`, `esd.victim_abs_max_v`). The
+against the victim pins' abs max (`--parts`, `esd.victim_abs_max_v`). A
+capacitor to ground right at each of the victim's pins is counted
+(`terminated`): the pin is held to the most a lossless L-C can ring to, so
+a line it keeps under its limit is not reported. The
 corridor's width is a judgement derived from those volts (`esd.corridor_mm`,
 `esd.corridor_v`). `constraints.json` `esd.internal`, `esd.exempt_nets`,
 `esd.clamps` and `esd.level_kv` tune the rest. Each clamp is also rated

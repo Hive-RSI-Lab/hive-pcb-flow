@@ -117,7 +117,8 @@ Findings:
                        adjacent copper layer) and the strike's dI/dt couples
                        more than the victim's abs max into it (SLVA680 2.2,
                        emc-thermal ESD-9). V = M dI/dt, M summed over every
-                       parallel piece.
+                       parallel piece. A capacitor to ground at the
+                       victim's pin is counted ("terminated", below).
 
   esd_clamp_cap        error: the clamp's capacitance (datasheet max) is
                        over the line's interface budget (CAP_BUDGET_PF);
@@ -184,7 +185,20 @@ esd.corridor_mm, else (a judgement, like FAR_MM) the lateral gap at which a
 neighbour running the stretch's whole length on its layer would pick up
 CORRIDOR_V (constraints esd.corridor_v), capped at CORRIDOR_MAX_MM. The
 coupled volts are open-circuit volts in the victim's loop: a screen, not a
-sign-off (a terminated victim sees less).
+sign-off.
+A victim over its limit is then looked at with the capacitors to ground on
+its own net (#1655): when every IC pin it reaches has one within TERM_MM of
+track, the pin's volts are those of the pulse (M dI/dt for the strike's rise)
+into the lossless loop L_line + L_shunt + C. L_shunt is the capacitor's track
+to the pin, its way to the ground via and its body; L_line is the shortest
+loop from the capacitor through the coupled track, and the worst longer line
+counts too. C is taken at the limit's DC bias (lib/mlcc). No resistance is
+assumed, so the figure is an upper bound: a real line rings less. Copper
+between the capacitor and the pin keeps its open-circuit volts, and so does a
+piece the capacitor's track does not reach. Under the limit there is no
+finding (the neighbour's `terminated` fact names the capacitor and the
+volts); over it the finding says both. A capacitor behind a series resistor
+(an RC at the pin) is not counted: give esd.victim_abs_max_v for that net.
 
 Every line also reports est_extra_v: (shared path + ground path) inductance
 times the strike's dI/dt at the level asked ({"esd": {"level_kv": 8}}). It
@@ -414,6 +428,10 @@ VICTIM_ABS_MAX_V = 3.6   # judgement: VDD + 0.3 of 3.3 V CMOS
 CORRIDOR_V = 3.6         # judgement: corridor = where a full-length run gets this
 CORRIDOR_MAX_MM = 10.0
 CORRIDOR_MIN_MM = 0.5
+# A shunt capacitor protects the pin when it is this close along the track
+# (judgement: 5 mm is about 35 ps of delay, a twentieth of the strike's rise,
+# so the pin follows the capacitor)
+TERM_MM = 5.0
 PARALLEL_COS = math.cos(math.radians(30))
 
 
@@ -681,25 +699,33 @@ def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
 PASSIVE_REF_RE = re.compile(r"^(R|C|L|FB|F|TP)\d", re.I)
 
 
-def reaches_ic(bg, net: str) -> bool | None:
+def _is_victim(bg, ref: str) -> bool:
+    """Whether a part's pin could be hurt by coupled volts: not a connector,
+    test point, jumper, passive or LED."""
+    if (CONNECTOR_RE.match(ref) or JUMPER_RE.search(ref)
+            or PASSIVE_REF_RE.match(ref)):
+        return False
+    return not (ref.upper().startswith("D")
+                and LED_RE.search(fp_text(bg.footprints.get(ref) or {})))
+
+
+def reaches_ic(bg, net: str, skip: tuple = ()) -> bool | None:
     """Whether neighbour `net` reaches a part the coupled volts could hurt
     (an IC, a transistor, a diode that is no LED). The net is walked across
     two-pin series parts (R, FB, L, F) onto other nets, never into ground;
     connectors, test points, jumpers, passives and LEDs are not victims. A
     USB-C CC line that reaches only its 5.1k pull-down and the connector
-    reaches none. None when the net has no pads (a bare track: judged)."""
-    seen, todo, pads = {net}, [net], False
+    reaches none. None when the net has no pads (a bare track: judged).
+    `skip`: nets the walk stays out of."""
+    seen, todo, pads = {net, *skip}, [net], False
     while todo:
         n = todo.pop()
         for p in bg.pads_of(n):
             pads = True
-            fp = bg.footprints.get(p.ref) or {}
-            if (CONNECTOR_RE.match(p.ref) or JUMPER_RE.search(p.ref)
-                    or (p.ref.upper().startswith("D")
-                        and LED_RE.search(fp_text(fp)))):
-                continue
-            if not PASSIVE_REF_RE.match(p.ref):
+            if _is_victim(bg, p.ref):
                 return True
+            if CONNECTOR_RE.match(p.ref) or JUMPER_RE.search(p.ref):
+                continue
             two = bg.pads_of(ref=p.ref)
             if SERIES_REF_RE.match(p.ref) and len(two) == 2:
                 for q in two:
@@ -1007,6 +1033,153 @@ def victim_limit(cfg: dict, net: str, rated: dict) -> tuple[float, str]:
     return VICTIM_ABS_MAX_V, "default (judgement: VDD + 0.3 of 3.3 V CMOS)"
 
 
+def victim_pads(bg, net: str) -> list:
+    """The pads on `net` that stand for a part the coupled volts could hurt:
+    the part's own pin, or the near pad of a series part that leads to one."""
+    out = []
+    for p in bg.pads_of(net):
+        if _is_victim(bg, p.ref):
+            out.append(p)
+        elif SERIES_REF_RE.match(p.ref) and not CONNECTOR_RE.match(p.ref) \
+                and not JUMPER_RE.search(p.ref):
+            two = bg.pads_of(ref=p.ref)
+            if len(two) == 2 and any(
+                    q.number != p.number and q.net and q.net != net
+                    and not is_ground(q.net)
+                    and reaches_ic(bg, q.net, (net,)) for q in two):
+                out.append(p)
+    return out
+
+
+def shunt_caps(bg, net: str) -> list[tuple]:
+    """[(pad on net, ground pad, farads)] of the fitted two-pad capacitors
+    from `net` to ground with a value that reads."""
+    from check_decoupling import parse_farads  # noqa: PLC0415
+    out = []
+    for p in bg.pads_of(net):
+        fp = bg.footprints.get(p.ref) or {}
+        two = bg.pads_of(ref=p.ref)
+        if (not CAP_REF_RE.match(p.ref) or len(two) != 2
+                or "dnp" in (fp.get("attrs") or ())):
+            continue
+        g = two[1] if two[0].number == p.number else two[0]
+        c = parse_farads(fp.get("value"))
+        if is_ground(g.net) and c and c < 1.0:
+            out.append((p, g, c))
+    return out
+
+
+def lc_peak(v: float, l_line: float, l_sh: float, c: float,
+            t: float = RISE_S) -> float:
+    """Peak volts across l_sh + c when a pulse of v volts and t seconds
+    drives l_line + l_sh + c in series, all at rest, with no loss.
+    During the pulse v (1 - (1 - k) cos wt), k = l_sh / (l_line + l_sh);
+    after it the ringing (1 - k) 2 v sin(wt/2)."""
+    l = l_line + l_sh
+    k, wt = l_sh / l, t / math.sqrt(l * c)
+    during = 1 - (1 - k) * math.cos(min(wt, math.pi))
+    after = 2 * (1 - k) * math.sin(min(wt / 2, math.pi / 2))
+    return v * max(during, after)
+
+
+def worst_lc_peak(v: float, l_min: float, l_sh: float, c: float) -> float:
+    """lc_peak at the worst line inductance from l_min up (it is not
+    monotone: the ringing peaks where the line matches 2 l_sh)."""
+    return max(lc_peak(v, l_min * 10 ** (i / 40), l_sh, c)
+               for i in range(161))
+
+
+def _line_nh(length: float, w: float, t: float, h: float | None) -> float:
+    """Loop inductance (nH) of a track over its plane at height h (by its
+    image), or its partial inductance with no plane."""
+    l = emsolve.bar_partial_inductance(length, w, t)
+    if h:
+        l -= emsolve.filament_mutual(0.0, length, 0.0, length, 2 * h)
+    return max(l * 1e9, 1e-3)
+
+
+def _path_tracks(path: list) -> set:
+    """Indices of the tracks a graph path runs along end to end."""
+    return {a[1] for a, b in zip(path, path[1:])
+            if a[0] == b[0] == "t" and a[1] == b[1]}
+
+
+def terminated(bg, net: str, m_by_track: dict, didt: float,
+               bias_v: float) -> dict | None:
+    """The volts at the worst victim pin of `net` with the capacitors to
+    ground counted: {ref, farads, c_eff_f, pin, mm, shunt_nh, line_nh, v}.
+    None when some pin has none within TERM_MM, or no pin is known.
+    m_by_track: {id(track): M in H} of the coupled pieces."""
+    import pdnlib  # noqa: PLC0415
+    pins, caps = victim_pads(bg, net), shunt_caps(bg, net)
+    if not pins or not caps:
+        return None
+    graph, st = NetGraph(bg, net), bg.stackup
+    coupled = {i: m_by_track[id(t)] for i, t in enumerate(graph.tracks)
+               if id(t) in m_by_track}
+    total = sum(m_by_track.values())
+    seen_from = []
+    for pad, gpad, c in caps:
+        reach = ground_reach(bg, gpad)
+        if reach is None:
+            continue
+        fp = bg.footprints.get(pad.ref) or {}
+        props = fp.get("props") or {}
+        part = pdnlib.cap_from_part(
+            pad.ref, str(fp.get("value") or ""), c, bias_v,
+            footprint=fp.get("lib") or "",
+            mpn=str(props.get("MPN") or props.get("Part") or ""))
+        seen_from.append((pad, c, reach, part,
+                          graph.paths_from(_pad_node(pad))))
+    worst = None
+    for pin in pins:
+        best_cap = None
+        for pad, c, reach, part, best in seen_from:
+            node = _pad_node(pin)
+            if node not in best or best[node][0] > TERM_MM:
+                continue
+            path = NetGraph.walk(best, node)
+            between = _path_tracks(path)
+            lines, held = [], 0.0
+            for i, m in coupled.items():
+                ends = [("t", i, 0), ("t", i, 1)]
+                if i in between or any(e not in best for e in ends):
+                    continue
+                held += m
+                # on to the nearest pad beyond, else the track's far end
+                far = [best[n][0] for n in best if n[0] == "p"
+                       and i in _path_tracks(NetGraph.walk(best, n))]
+                t = graph.tracks[i]
+                mm = max(min(far) if far else max(best[e][0] for e in ends),
+                         t.length)
+                pt = t.shape.interpolate(0.5, normalized=True).coords[0]
+                plane = ground_plane(bg, t.layer, pt)
+                h = st.height_between(t.layer, plane) if plane else None
+                lines.append(_line_nh(
+                    mm, t.width, st.copper_thickness.get(t.layer, 0.035), h))
+            vias = sum(1 for n in path if n[0] == "v") + 1
+            l_sh = (best[node][0] + reach) * NH_PER_MM + vias * NH_PER_VIA \
+                + part.esl_h * 1e9
+            v = (total - held) * didt
+            if lines:
+                v += worst_lc_peak(held * didt, min(lines) * 1e-9,
+                                   l_sh * 1e-9, part.c_f)
+            if best_cap is None or v < best_cap["v"]:
+                best_cap = {
+                    "ref": pad.ref, "farads": c, "c_eff_f": part.c_f,
+                    "pin": f"{pin.ref}.{pin.number}",
+                    "mm": checklib.rnd(best[node][0], 2),
+                    "shunt_nh": checklib.rnd(l_sh, 2),
+                    "line_nh": checklib.rnd(min(lines), 2) if lines else None,
+                    "v": v}
+        if best_cap is None:
+            return None
+        if worst is None or best_cap["v"] > worst["v"]:
+            worst = best_cap
+    worst["v"] = checklib.rnd(worst["v"], 1)
+    return worst
+
+
 def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
              clamped_nets: set, parts_dir: Path | None
              ) -> tuple[dict, list[dict]]:
@@ -1059,9 +1232,11 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
                             e = by_net.setdefault(v.net, {
                                 "net": v.net, "layers": set(), "m": 0.0,
                                 "parallel_mm": 0.0, "gap_mm": math.inf,
-                                "at": q0})
+                                "at": q0, "by_track": {}})
                             e["layers"].add(l)
                             e["m"] += m
+                            e["by_track"][id(v)] = \
+                                e["by_track"].get(id(v), 0.0) + m
                             e["parallel_mm"] += par
                             gap = max(lat - (t.width + v.width) / 2, 0.0) \
                                 if l == t.layer else lat
@@ -1086,6 +1261,9 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
                      else "power rail (decoupled)" if is_power(n)
                      else "reaches no IC pin"),
                     "_at": e["at"]})
+        if judged and out[-1]["v"] > lim:
+            out[-1]["terminated"] = terminated(bg, n, e["by_track"], didt,
+                                               lim)
     return fact, out
 
 
@@ -1917,7 +2095,13 @@ def check(pcb: Path, constraints: dict | None = None,
         cf, neigh = corridor(bg, cfg, net, st_tracks, didt, clamped, parts_dir)
         for nb in neigh:
             at = nb.pop("_at")
-            if nb["judged"] and nb["v"] > nb["limit_v"]:
+            term = nb.get("terminated")
+            if nb["judged"] and nb["v"] > nb["limit_v"] \
+                    and not (term and term["v"] <= nb["limit_v"]):
+                held = "" if not term else (
+                    f" (~{term['v']:.1f} V at {term['pin']} with "
+                    f"{term['ref']}, {term['farads'] * 1e9:g} nF at "
+                    f"{term['mm']:.1f} mm, {term['shunt_nh']:.1f} nH)")
                 viols.append(checklib.violation(
                     SCRIPT, "warning", at, None, nb["net"],
                     [fact["connector"], clamp.ref],
@@ -1926,15 +2110,17 @@ def check(pcb: Path, constraints: dict | None = None,
                     f"connector-to-clamp stretch ({clamp.ref}), "
                     f"{nb['gap_mm']:.2f} mm away on {'/'.join(nb['layers'])}: "
                     f"an {level_kv:g} kV strike couples ~{nb['v']:.1f} V "
-                    f"(M {nb['m_nh']:.2f} nH, {cf['model']}) against its "
-                    f"{nb['limit_v']:g} V abs max ({nb['limit_source']}): route it outside the "
-                    f"{cf['corridor_mm']:.1f} mm corridor or move the clamp "
-                    "to the connector (SLVA680 2.2)", SOURCE,
+                    f"(M {nb['m_nh']:.2f} nH, {cf['model']}){held} against "
+                    f"its {nb['limit_v']:g} V abs max "
+                    f"({nb['limit_source']}): route it outside the "
+                    f"{cf['corridor_mm']:.1f} mm corridor, move the clamp "
+                    "to the connector (SLVA680 2.2), or put a capacitor to "
+                    "ground right at its pin", SOURCE,
                     kind="esd_corridor_coupled", victim=nb["net"],
                     coupled_v=nb["v"], m_nh=nb["m_nh"],
                     parallel_mm=nb["parallel_mm"], gap_mm=nb["gap_mm"],
                     limit_v=nb["limit_v"], limit_source=nb["limit_source"],
-                    corridor_mm=cf["corridor_mm"]))
+                    corridor_mm=cf["corridor_mm"], terminated=term))
         cf["neighbours"] = neigh
         fact["corridor"] = cf
     for fact in lines:
