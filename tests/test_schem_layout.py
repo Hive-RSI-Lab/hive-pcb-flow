@@ -1277,6 +1277,9 @@ def test_a_root_label_it_cannot_read_is_counted():
 
 def test_the_frame_check_reads_portrait_and_user_paper():
     import sexpdata
+    size = lambda s: sl._paper_size(sexpdata.loads(f"(kicad_sch {s})"))
+    assert size('(paper "A4")') == (297, 210) and size('(paper "A4" portrait)') == (210, 297)
+    assert size('(paper "User" 100 80)') == (100, 80) and size('(paper "User" 100)') is None
     w = lambda s: sl._paper_width(sexpdata.loads(f"(kicad_sch {s})"))
     assert w('(paper "A4")') == 297 and w('(paper "A4" portrait)') == 210
     assert w('(paper "User" 500 300)') == 500
@@ -1834,13 +1837,15 @@ def test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part(tmp_path):
     report, code = sl.run(path, out_dir=tmp_path / "view")
     assert code == 0, report
     rep = report["sheets"][path.name]
-    assert rep["status"] == "skipped" and rep["text_moved"] == 1
+    # R1's value off its body, and a GND name nearer another net's wire
+    # than lint's TOUCH_WIRE (0.8 mm), stepped clear of it
+    assert rep["status"] == "skipped" and rep["text_moved"] == 2
     copy = tmp_path / "view" / path.name
     now = lint.measure(copy, cli)
     assert now["text_part"] == 0
-    assert all(now[k] == 0 for k in ("text_text", "text_touch", "text_wire"))
+    assert all(now[k] == 0 for k in ("text_text", "text_touch", "text_wire", "mark_wire"))
     assert sl.netlist(copy) == before
-    # only R1's value moved, and not far
+    # R1's value moved, and not far
     (x0, y0), (x1, y1) = _r1_value(path), _r1_value(copy)
     assert 0 < math.hypot(x1 - x0, y1 - y0) <= sl.WIRED_REACH
     assert '(fields_autoplaced no)' in copy.read_text(encoding="utf-8")
@@ -1939,7 +1944,7 @@ def test_the_site_copy_of_a_wired_sheet_wires_its_label_loops_and_fits_a_smaller
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-@pytest.mark.parametrize("step", ["_wire_label_loops", "_repack_wired"])
+@pytest.mark.parametrize("step", ["_loops_in_order", "_repack_wired"])
 def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
     path = _wired_tia(tmp_path / "b")
     real = sl.diff_netlists
@@ -1954,9 +1959,86 @@ def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypat
     report, code = sl.run(path, out_dir=tmp_path / "view")
     rep = report["sheets"][path.name]
     assert code == 0, report
-    key = "loops_wired" if step == "_wire_label_loops" else "paper"
+    key = "loops_wired" if step == "_loops_in_order" else "paper"
     assert key not in rep, rep
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_name_printed_on_a_wire_is_drawn_before_the_others(tmp_path, monkeypatch):
+    """bldc-drive's MCU_HSE_XO, first by name, took the room MCU_NRST's run
+    needed, and MCU_NRST's label stayed on a wire: that name goes first."""
+    path = _wired_tia(tmp_path / "b")
+    before, seen, names = sl.netlist(path), [], ["MCU_HSE_XO", "MCU_NRST"]
+    monkeypatch.setattr(sl, "_wired_parts", lambda _s: (
+        {}, {i: {n} for i, n in enumerate(names * 2)}))
+    monkeypatch.setattr(sl, "_draw_loops", lambda _p, todo, *a: seen.append(list(todo)))
+    sl._wire_label_loops(path, path, before)
+    assert seen == [names]
+    wire = next(w for w in sl.Sheet(path).wires if len(w) == 2)
+    (x0, y0), (x1, y1) = wire
+    x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    monkeypatch.setattr(sl, "_loop_words", lambda _p: [(x - 1, y - 1, x + 1, y + 1, names[-1])])
+    sl._wire_label_loops(path, path, before)
+    assert seen[1:] == [names[::-1], names]
+
+
+@pytest.mark.parametrize("struck_first, by_name, want", [
+    (1, 2, ["B", "A"]), (2, 1, ["A", "B"]), (1, 1, ["B", "A"])])
+def test_the_name_order_with_the_lower_counts_stays(
+        tmp_path, monkeypatch, struck_first, by_name, want):
+    """bldc-drive's IO_CANL, printed on a wire and so drawn first, took the
+    room IO_CANH's run needed, and IO_CANH's two labels stayed overlapped:
+    both orders are drawn, and the sheet with fewer faults is kept."""
+    path = _wired_tia(tmp_path / "b")
+    came = path.read_text(encoding="utf-8")
+    (x0, y0), (x1, y1) = next(w for w in sl.Sheet(path).wires if len(w) == 2)
+    x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    monkeypatch.setattr(sl, "_wired_parts", lambda _s: ({}, {i: {n} for i, n in enumerate("ABAB")}))
+    monkeypatch.setattr(sl, "_loop_words", lambda _p: [(x - 1, y - 1, x + 1, y + 1, "B")])
+
+    def draw(p, _top, _before, order, *_a):
+        assert p.read_text(encoding="utf-8") == came
+        p.write_text("".join(order), encoding="utf-8")
+        return list(order)
+
+    monkeypatch.setattr(sl, "_loops_in_order", draw)
+    monkeypatch.setattr(sl, "_measure", lambda _l, p, _c: {
+        "text_text": {"BA": struck_first, "AB": by_name}[p.read_text(encoding="utf-8")],
+        "examples": {}})
+    assert sl._wire_label_loops(path, path, None) == want
+    assert path.read_text(encoding="utf-8") == "".join(want)
+
+
+@pytest.mark.parametrize("packed, repacked, want", [
+    (0, None, ("A3", 1, "old+packed+settled")),
+    (2, 0, ("A3", 2, "old+settled+packed+settled")),
+    (2, 2, (None, 1, "old+settled")),
+    (2, None, (None, 1, "old+settled"))])
+def test_a_repack_that_ends_worse_than_the_settled_sheet_is_dropped(
+        tmp_path, monkeypatch, packed, repacked, want):
+    """rf-plasma's ctrl went to a smaller page with 7 name overlaps, and had
+    9 once settled there: the repack is tried on the settled sheet, or the
+    sheet keeps its page."""
+    path = tmp_path / "s.kicad_sch"
+    path.write_text("old", encoding="utf-8")
+
+    def add(word, got):
+        path.write_text(path.read_text(encoding="utf-8") + "+" + word, encoding="utf-8")
+        return got
+
+    def repack(*_a):
+        after = "settled" in path.read_text(encoding="utf-8")
+        return None if after and repacked is None else add("packed", "A3")
+
+    over = {"old+settled": 1, "old+packed+settled": 1 + packed,
+            "old+settled+packed+settled": 1 + (repacked or 0)}
+    monkeypatch.setattr(sl, "_cli", lambda: "")
+    monkeypatch.setattr(sl, "_repack_wired", repack)
+    monkeypatch.setattr(sl, "_settle_wired_text", lambda *_a: add("settled", 1))
+    monkeypatch.setattr(sl, "_measure", lambda *_a: {
+        "text_text": over[path.read_text(encoding="utf-8")], "examples": {}})
+    assert (*sl._repack_and_settle(path, path, {}), path.read_text(encoding="utf-8")) == want
 
 
 def test_gap_shifts_close_only_bands_no_group_reaches_into():
@@ -2095,7 +2177,7 @@ def test_a_redrawn_sheet_site_copy_wires_short_ties_and_keeps_the_netlist(tmp_pa
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
 @pytest.mark.parametrize("step", ["_gather_islands", "_lift_feet", "_pull_tails",
-                                  "_wire_label_loops", "_site_wire_redrawn"])
+                                  "_loops_in_order", "_site_wire_redrawn"])
 def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
     path = _tia(tmp_path / "b", 2)
     real = sl.diff_netlists
@@ -2115,7 +2197,7 @@ def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkey
         assert "groups_lifted" not in rep, rep
     elif step == "_pull_tails":
         assert "tails_pulled" not in rep, rep
-    elif step == "_wire_label_loops":
+    elif step == "_loops_in_order":
         assert "loops_wired" not in rep, rep
     else:
         assert rep["site_passes"].startswith("undone"), rep
@@ -2155,6 +2237,26 @@ def test_a_rail_between_connectors_is_wired_in_the_site_copy_only(tmp_path, monk
     assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
 
 
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_rail_the_first_round_left_is_wired_after_the_late_moves(tmp_path, monkeypatch):
+    """pd-trigger: VBUS, its 5 A path from J1 to J2, had no clear run until
+    the blocks had settled, and stayed arrows."""
+    path = _tia(tmp_path / "b", 2, rail=True)
+    monkeypatch.setattr(sl, "_lift_feet", lambda *a, **k: 0)
+    real, calls = sl._wire_rail_ties, []
+
+    def blocked_at_first(*a, **k):
+        calls.append(1)
+        return [] if len(calls) == 1 else real(*a, **k)
+
+    monkeypatch.setattr(sl, "_wire_rail_ties", blocked_at_first)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0 and len(calls) == 2, report
+    assert rep.get("rails_wired") == ["+5V"], rep
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
 def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
     area = schlib._usable(w, h)
@@ -2171,9 +2273,11 @@ def test_a_repack_moves_only_the_group_past_the_smaller_paper():
     assert not any((c[0] + ex, c[1] + ey) in big for c in moved
                    for ex in (-1, 0, 1) for ey in (-1, 0, 1))
     assert max(c[0] for c in moved) < x0 + 200
-    # more than a third of the sheet never moves: two halves stay apart
+    # The first pass leaves two halves apart. A late retry keeps the anchor fixed.
     twin = {(c[0] + 200, c[1]) for c in big}
     assert sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1) is None
+    late = sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1, anchor=big, after_shortcut=True)
+    assert late and [name for name, _ in late] == ["twin"]
 
 
 def test_a_repack_window_holds_on_the_circuit_given_not_a_bigger_note():
@@ -2629,6 +2733,54 @@ def test_a_power_name_past_its_glyph_reads_as_the_next_parts():
     assert not sl._stray_mark((9.5, 2.0, 12.5, 3.5), glyph, [r14_body, own_tip])
 
 
+def test_a_mark_among_labels_may_stand_on_a_longer_stub(tmp_path):
+    """core's encoder GND hung between the ENC_A and ENC_B labels, its name
+    over both: after the short stubs, longer ones carry it straight on."""
+    sheet = sl.Sheet(_board(tmp_path))
+    marks = [s for s in sheet.syms if s.is_power and s.value == "GND" and s.visible_pins()]
+    got = [(s, sl._mark_long_tries(sheet, s)) for s in marks]
+    got = [(s, tr) for s, tr in got if tr]
+    assert got
+    for s, tries in got:
+        pc = sl.cell(s.pin_page(s.visible_pins()[0]))
+        steps = [max(abs(nc[0] - pc[0]), abs(nc[1] - pc[1])) for nc, *_ in tries]
+        assert steps == list(range(sl.MARK_REACH + 1, sl.MARK_LONG + 1))
+        bb = s.body_box()
+        for nc, jc, at, sp, _busy in tries:
+            assert jc == pc and at[2] == s.at[2]           # its own point, not turned
+            assert nc[0] == pc[0] or nc[1] == pc[1]        # a straight stub
+            # the glyph moves with its pin, and the name stays past the glyph
+            b = s.body_box(at=at)
+            dx, dy = sl.pos(nc)[0] - sl.pos(pc)[0], sl.pos(nc)[1] - sl.pos(pc)[1]
+            assert b == pytest.approx((bb[0] + dx, bb[1] + dy, bb[2] + dx, bb[3] + dy))
+            assert not (b[0] < sp[0] < b[2] and b[1] < sp[1] < b[3])
+
+
+def test_a_loop_run_keeps_the_lints_distance_from_a_power_symbol(tmp_path):
+    """rf-plasma's ctrl: a run routed 0.5 mm past a GND's name was counted by
+    mark_wire and barred. Every grid line mark_wire counts is a blocked cell."""
+    import types
+    import schem_lint as lint
+    full = sl.Sheet(_board(tmp_path))
+    marks = [s for s in full.syms if s.is_power and not s.is_flag and s.visible_pins()]
+    assert marks
+    hits = 0
+    for s in marks:
+        b = s.body_box()
+        name = (b[0], b[3] + 0.3, b[0] + 3.3, b[3] + 1.6, s.value)
+        blocked = sl._loop_marks(types.SimpleNamespace(syms=[s]), [name])
+        one = types.SimpleNamespace(syms=[s], sym_net={id(s): "own"}, seg_net=["other"])
+        c0 = sl.cell(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
+        for dx in range(-8, 9):
+            for dy in range(-8, 9):
+                c = (c0[0] + dx, c0[1] + dy)
+                x, y = sl.pos(c)
+                if lint.mark_wire(one, [name], [(x, y, x, y)]):
+                    hits += 1
+                    assert c in blocked, (s.value, c)
+    assert hits
+
+
 def test_strays_holds_a_power_name_to_other_parts_pins_not_its_own_rail():
     import types
     gnd = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
@@ -2666,3 +2818,165 @@ def test_kicad_timeout_twice_is_raised(monkeypatch):
     monkeypatch.setattr(sl.subprocess, "run", slow)
     with pytest.raises(sl.subprocess.TimeoutExpired):
         sl.kicad(["kicad-cli", "x"])
+
+
+def test_shortcut_carries_label_and_preserves_pin_endpoints():
+    chain = [(12.7, 12.7), (12.7, 25.4), (25.4, 25.4), (25.4, 12.7)]
+    wires = [f'(wire (pts (xy {x} {y}) (xy {u} {v})))'
+             for (x, y), (u, v) in zip(chain, chain[1:])]
+    text = '(kicad_sch ' + ' '.join(wires) + ' (label "OUT" (at 12.7 25.4 0)))'
+    pins = {(10, 10), (20, 10)}
+    new = sl._shortcut(text, chain, pins, set(), "short")
+    assert sl._WIRE_FORM.findall(new) == [("12.7", "12.7", "25.4", "12.7")]
+    assert '(label "OUT" (at 13.97 12.7 0))' in new
+    assert sl._shortcut(text, chain, pins, {(15, y) for y in range(5, 16)}, "blocked") is None
+
+
+def test_shortcut_relocates_tee_to_nearer_bend():
+    chain = [(12.7, 12.7), (12.7, 25.4), (38.1, 25.4), (38.1, 12.7)]
+    wires = [f'(wire (pts (xy {x} {y}) (xy {u} {v})))'
+             for (x, y), (u, v) in zip(chain, chain[1:])]
+    text = ('(kicad_sch ' + ' '.join(wires) + ' (junction (at 38.1 12.7))'
+            ' (wire (pts (xy 25.4 12.7) (xy 38.1 12.7)))'
+            ' (wire (pts (xy 25.4 12.7) (xy 25.4 10.16)))'
+            ' (wire (pts (xy 38.1 12.7) (xy 38.1 10.16))))')
+    new = sl._shortcut(text, chain, {(10, 10), (20, 8), (30, 8)}, set(), "tee")
+    assert sl._JUNCTION_AT.findall(new) == [("25.4", "12.7")]
+    assert ("12.7", "12.7", "25.4", "12.7") in sl._WIRE_FORM.findall(new)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
+    """Fix R: pd-trigger's R14 (0R, VBUS to VIND) hung at the end of a long
+    VBUS spur, its VIND label far from the three resistors it feeds. The
+    site copy leaves it no spur (seated beside them, or given its own VBUS
+    symbol, or set on the drawn rail), wires the VIND
+    labels within reach (fix S), turns R10 and its LED round to
+    face R14, lays the sheet out from J1 to J2 (fix T), keeps the netlist, raises no schem_lint
+    count and stays on A4."""
+    import schem_lint as lint
+    turn, seen = sl._turn_fed_branch, []
+
+    def watch(path, top, before, fed):
+        seen.append((path.read_text(encoding="utf-8"), before, fed))
+        return turn(path, top, before, fed)
+
+    monkeypatch.setattr(sl, "_turn_fed_branch", watch)
+    shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "b")
+    path = tmp_path / "b" / "pd-trigger.kicad_sch"
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0 and "VIND" in rep["loops_wired"], rep
+    assert rep["paper"] == "A4", rep
+    view = tmp_path / "view" / path.name
+    assert not sl.diff_netlists(sl.netlist(path), sl.netlist(view))
+    now = lint.measure(view, sl._cli())
+    assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
+    # no power name within a line of text of another net's wire: Q1's GND sat
+    # 1.2 mm off the FB_B jog, over the lint limit but still misread
+    assert rep.get("names_aired"), rep
+    with monkeypatch.context() as m:
+        m.setattr(lint, "TOUCH_WIRE", sl.TEXT_H)
+        assert lint.measure(view, sl._cli())["mark_wire"] == 0
+    sheet = sl.Sheet(view)
+    r14 = next(s for s in sheet.syms if s.ref == "R14")
+    vbus = next(n for n in sheet.nets if n.power and any(s is r14 for s, _ in n.pins))
+    pin = next(r14.pin_page(p) for s, p in vbus.pins if s is r14)
+    near = min(math.dist(pin[:2], m.at[:2]) for m in vbus.power)
+    drawn = sl._wired_parts(sheet)[0]
+    railed = {drawn[sl.cell(s.pin_page(p))] for s, p in vbus.pins if s.ref in ("J1", "J2", "R14")}
+    assert rep.get("supply_seated") == ["R14"] or near <= 5.08 or len(railed) == 1, (rep, near)
+    # power reads left to right: in at J1, out at J2, on one drawn VBUS
+    assert rep["flow_rows"] == "VBUS", rep
+    by = {s.ref: s.at for s in sheet.syms}
+    assert by["J1"][0] < by["D1"][0] < by["R14"][0] < by["J2"][0], by
+    # and every resistor VIND feeds is drawn to another part on it
+    vind = next(n for n in sheet.nets if "VIND" in n.locals)
+    cells, _names = sl._wired_parts(sheet)
+    at = {s.ref: cells[sl.cell(s.pin_page(p))] for s, p in vind.pins}
+    assert {"R14", "R13", "R10", "R8"} <= set(at), at
+    assert at["R14"] == at["R10"] and at["R13"] == at["R8"], (at, rep)
+    assert all(list(at.values()).count(p) > 1 for p in at.values()), (at, rep)
+    assert rep["branches_turned"] == ["R10"], rep
+
+    # a turn that would raise a lint count is put back
+    shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "c")
+    again = tmp_path / "c" / path.name
+    was, before, fed = seen[-1]
+    again.write_text(was, encoding="utf-8")
+    real, n = lint.measure, []
+
+    def worse(*a):
+        n.append(1)
+        got = real(*a)
+        return {**got, "wire_cross": got["wire_cross"] + len(n)}
+
+    monkeypatch.setattr(lint, "measure", worse)
+    assert turn(again, again, before, fed) == [] and len(n) > 1
+    assert again.read_text(encoding="utf-8") == was
+
+
+def _flow_groups():
+    """A supply in by J1 at the right, out by J2 at the left, a capacitor and
+    a dropper on it between, and two stages tied by a signal far apart."""
+    def g(x, y, w, h, names, parts=True, conn=False):
+        return {"cells": {(x + i, y + j) for i in range(w) for j in range(h)},
+                "names": [(n, (x + dx, y + dy)) for n, dx, dy in names],
+                "parts": parts, "conn": conn}
+    return {"out": g(0, 0, 10, 10, [("VBUS", 0, 2)], conn=True),
+            "cap": g(60, 80, 10, 10, [("VBUS", 5, 0)]),
+            "drop": g(20, 80, 5, 14, [("VBUS", 2, 0), ("VIND", 2, 13)]),
+            "in": g(120, 40, 24, 28, [("VBUS", 0, 4)], conn=True),
+            "a": g(0, 40, 40, 20, [("VIND", 0, 3), ("SIG", 39, 9)]),
+            "b": g(130, 0, 40, 20, [("SIG", 0, 9)]),
+            "far": g(60, 0, 40, 20, [("OTHER", 0, 9)]),
+            "flag": g(60, 40, 4, 3, [("VIND", 0, 0)], parts=False),
+            "note": g(90, 100, 20, 3, [], parts=False)}
+
+
+def test_a_supply_is_laid_out_from_its_way_in_to_its_way_out():
+    """pd-trigger's USB connector sat mid-page and its output left of it:
+    three cold readers rated the sheet 3 for power that runs backwards."""
+    groups = _flow_groups()
+    plan = sl._flow_plan(groups, "VBUS", "in", [(60, 40), (200, 110)])
+    assert plan and set(plan) == set(groups)
+    at = {k: {(x + plan[k][0], y + plan[k][1]) for x, y in g["cells"]}
+          for k, g in groups.items()}
+    left = {k: min(c[0] for c in cs) for k, cs in at.items()}
+    top = {k: min(c[1] for c in cs) for k, cs in at.items()}
+    assert left["in"] < left["cap"] < left["drop"] < left["out"]
+    assert {top[k] for k in ("in", "cap", "drop", "out")} == {0}
+    assert min(top[k] for k in ("a", "b", "far")) > 28       # the rest in rows below
+    keys = list(at)
+    for i, a in enumerate(keys):
+        assert all(0 <= x < 200 and 0 <= y < 110 for x, y in at[a]), a
+        for b in keys[i + 1:]:
+            assert not at[a] & at[b], (a, b)
+    # the two stages that share a signal sit side by side
+    assert top["a"] == top["b"] and left["b"] - left["a"] == 40 + sl.FLOW_GAP
+
+
+def test_no_supply_row_where_the_page_or_the_groups_give_none():
+    groups = _flow_groups()
+    assert sl._flow_plan(groups, "VBUS", "in", [(60, 40)]) is None        # too small a page
+    for k in ("cap", "drop"):
+        del groups[k]
+    assert sl._flow_plan(groups, "VBUS", "in", [(200, 110)]) is None      # nothing between
+
+
+def test_a_name_on_the_wire_to_a_moved_pin_goes_with_it():
+    """pd-trigger's R10 was turned to face R14 and its VIND stayed behind
+    on bare paper: the wire under it was dropped, the name was not."""
+    from types import SimpleNamespace
+    text = '(label "VIND" (at 2.54 0 0) (uuid "x"))'
+    span = (0, len(text))
+    G = sl.G
+
+    def left(*more):
+        items = [("symbol", (0, 0), [(0.0, 0.0)], [], None),
+                 ("wire", (0, 0), [(0.0, 0.0), (2 * G, 0.0)], [], None),
+                 ("label", span, [(2 * G, 0.0)], [], None), *more]
+        return sl._unhook(SimpleNamespace(text=text), items, {0}, "VIND", (0, 0))[1]
+    assert left() == {1, 2}
+    # at a joint with another wire the name still names that wire
+    assert left(("wire", (0, 0), [(2 * G, 0.0), (6 * G, 0.0)], [], None)) == {1}
