@@ -3413,3 +3413,64 @@ def test_a_title_that_makes_anything_worse_is_left_out(tmp_path, monkeypatch, fa
         monkeypatch.setattr(sl, "diff_netlists", lambda *a: ["moved"])
     assert sl._title_blocks(path, path, before) == []
     assert path.read_text(encoding="utf-8") == was
+
+
+def _fed_board(tmp_path: Path, flag: bool = False) -> Path:
+    """rf-load's 12 V entry: jack to fuse to diode, on nets named like rails."""
+    s = schlib.Sheet("feed")
+    s.add_component("Connector_Generic:Conn_01x03", "J3", "12V IN", (50.8, 50.8))
+    s.wire_pins("J3", {"1": "12V_IN", "2": "GND", "3": "GND"})
+    s.add_component("Device:Fuse", "F1", "0.5A", (101.6, 50.8))
+    s.wire_pins("F1", {"1": "12V_IN", "2": "12V_F"})
+    s.add_component("Device:D", "D1", "SS34", (152.4, 50.8))
+    s.wire_pins("D1", {"1": "+12V", "2": "12V_F"})
+    s.add_component("Device:C", "C1", "10u", (203.2, 50.8))
+    s.wire_pins("C1", {"1": "+12V", "2": "GND"})
+    s.power_flag("+12V", (50.8, 127.0), sym="power:+12V")
+    s.power_flag("GND", (76.2, 127.0), sym="power:GND")
+    if flag:
+        s.power_flag("12V_F", (101.6, 127.0), sym="power:VCC")
+    return s.save(tmp_path, readable=False)
+
+
+def test_a_feed_named_like_a_rail_is_a_link_only_between_two_parts(tmp_path):
+    names = {n.name() for n in sl._feed_links(sl.Sheet(_fed_board(tmp_path)))}
+    assert names == {"12V_IN", "12V_F"}         # not +12V, not GND
+
+
+def test_a_feed_with_a_supply_symbol_stays_a_rail(tmp_path):
+    names = {n.name() for n in sl._feed_links(sl.Sheet(_fed_board(tmp_path, True)))}
+    assert names == {"12V_IN"}
+
+
+@pytest.mark.parametrize("site", [True, False])
+def test_the_site_copy_draws_jack_fuse_and_diode_as_one_run(tmp_path, site):
+    """rf-load drew J3, F1 and D1 in three places, joined by names alone."""
+    text, _report, _ = sl.redraw(sl.Sheet(_fed_board(tmp_path)), crossless=site)
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    sheet = sl.Sheet(out)
+    d = sl._Drawn(sheet)
+    piece, _names = sl._parts(d.wires, d.joints, [q[0] for q in d.pins], d.labels)
+
+    def on(ref, num):
+        s = next(x for x in sheet.syms if x.ref == ref)
+        return piece[sl.cell(s.pin_page(next(p for p in s.pins if p.num == num)))]
+    assert (on("J3", "1") == on("F1", "1")) is site
+    assert (on("F1", "2") == on("D1", "2")) is site
+
+
+@pytest.mark.parametrize("ref, wired", [("J2", True), ("R9", False)])
+def test_a_name_in_two_pieces_is_wired_to_its_connector(tmp_path, ref, wired):
+    """rf-load's TAP stopped at a label a few rows from its SMA. Between two
+    plain parts with no chip the name is left alone, as before."""
+    s = schlib.Sheet("tap")
+    s.add_component("Device:R", "R7", "49.9", (50.8, 50.8))
+    s.wire_pins("R7", {"1": "TAP", "2": "GND"})
+    lib = "Connector_Generic:Conn_01x02" if ref == "J2" else "Device:R"
+    s.add_component(lib, ref, "x", (88.9, 50.8))
+    s.wire_pins(ref, {"1": "TAP", "2": "GND"})
+    path = s.save(tmp_path, readable=False)
+    ws, steps = [w for w in sl._loop_words(path)], []
+    sl._draw_loops(path, ["TAP"], 0, ws, set(), steps)
+    assert [x[2] for x in steps] == (["TAP"] if wired else [])

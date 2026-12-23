@@ -2581,6 +2581,18 @@ def redraw(sheet: Sheet, power_base: int = 9000, crossless: bool = False) -> tup
     return alt if alt[1]["name_hits"] < rep["name_hits"] else (text, rep, base)
 
 
+def _feed_links(sheet: Sheet) -> list[Net]:
+    """The nets a supply's name alone makes a rail that join one part to the
+    next: two pins, one of them a two-pin part's, a local name, no power
+    symbol. rf-load's 12V_IN and 12V_F run from the 12 V jack to the fuse to
+    the diode, and drawn as rails they left the three in three places."""
+    return [n for n in sheet.nets
+            if n.rail and not (n.ground or n.power or n.globals or n.hiers or n.flags)
+            and len(n.pins) == 2 and n.pins[0][0] is not n.pins[1][0]
+            and any(passive_like(s) for s, _p in n.pins)
+            and all(passive_like(s) or _CONNECTOR.match(s.ref) for s, _p in n.pins)]
+
+
 def _name_hits(dr: Drawing, sheet: Sheet) -> int:
     """Names on another net's wire, once a net, and pairs of names on each other."""
     ids: dict = {}
@@ -2719,6 +2731,9 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
             else:
                 ang, s.mirror = _through(s, faced[s.key()])
                 s.at = (*s.at[:2], ang)
+    if crossless:
+        for n in _feed_links(sheet):
+            n.rail = False
     dr = Drawing(sheet, power_base)
     parts = [s for s in sheet.syms if not s.is_power and not passive_like(s)
              and len(s.visible_pins()) > 1]
@@ -5254,10 +5269,12 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
             if len(mine) < 2:
                 break
             pins = defaultdict(int)
-            ic_piece = set()
-            for c, _i, shown, power in d.pins:
+            ic_piece, jacks, reach = set(), set(), cap
+            for c, i, shown, power in d.pins:
                 if c in piece:
                     pins[piece[c]] += 1
+                    if _CONNECTOR.match(sheet.syms[i].ref):
+                        jacks.add(piece[c])
                     if shown >= 3 and not power:
                         ic_piece.add(piece[c])
             # from a chip pin's piece (the op-amp's) outward, and only then:
@@ -5273,6 +5290,10 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
                 srcs = list(dict.fromkeys(start + order))
             elif order[0] in ic_piece:
                 srcs = order[:1]
+            elif len(mine) == 2 and jacks & mine.keys():
+                # no chip, but one run takes the name to its connector
+                # (rf-load's TAP, from the divider to the SMA)
+                srcs, reach = order[:1], min(cap, LOOP_SHORT)
             else:
                 break
             wires, stops, near = _wire_maps(d, piece, pin_cells)
@@ -5296,7 +5317,7 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
                 box = (min(xs) - LOOP_ROOM, min(ys) - LOOP_ROOM,
                        max(xs) + LOOP_ROOM, max(ys) + LOOP_ROOM)
                 run = _loop_route(mine[src_p], dst, wires, stops - dst, near, blocked,
-                                  {src_p, *others}, box, (caps or {}).get(name, cap))
+                                  {src_p, *others}, box, (caps or {}).get(name, reach))
                 if run is not None:
                     break
             if run is None:
