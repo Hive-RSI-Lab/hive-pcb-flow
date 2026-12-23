@@ -99,6 +99,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_model_paths: artifact portability (path resolution)
   check_mounting: mechanical fixing (load and stiffness of a board)
   check_net_tie: copper connectivity graph and slot width
+  check_pin_caps: loop inductance of a current path
   check_observability: test and debug access (controllability/observability)
   check_paste: solder volume and wetting area (stencil aperture rules)
   check_pdn: target impedance of a power distribution network
@@ -188,6 +189,7 @@ domains_of:   # stem -> domains, where the inference would be wrong or thin
   check_ldo_esr: [power, analog]
   check_cap_load: [analog]
   check_amp_input: [analog]
+  check_pin_caps: [power, analog, layout]
   check_transformer: [power, safety]
   check_usb_phy: [signal-integrity, digital]
   check_ratings: [parts, power]

@@ -51,6 +51,7 @@ FIXER_HINTS = {
     "insufficient_transition_vias": "router",
     "undersized_track": "router", "pour_neckdown": "router",
     "decoupler_distance": "placement", "decoupler_loop": "placement",
+    "pin_cap_far": "placement",
     "gnd_stub_long": "placement", "metadata_mismatch": "schematic",
     "diffpair_skew": "router", "diffpair_uncoupled": "router",
     "diffpair_via_asymmetry": "router", "diffpair_missing_net": "schematic",

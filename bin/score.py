@@ -60,7 +60,7 @@ OFFLINE = {"HWDE_EASYEDA_OFFLINE": "1", "HWDE_STOCK_OFFLINE": "1"}
 # bin/pin.py writes this block; don't edit it by hand.
 # pins:begin
 PINS = {
-    "core": "c0b11cd6519f695f00a34394adcb9d4273f4dd0006adab3eef767f9e1ee88815",
+    "core": "3a00c61bcecc33d9bffa04ac7865086e10ae6b05bc92a58d348c094ac6e95c50",
     "digits-v1": "dd32196281fb3dce6f50c183267563b9786ab8e2686bb55fa2110ef6ca6969b8",
     "hwde-led-test": "f86624731147cb74f1a8158553009777dd8d11b227002f3a10e5cc712ab656ca",
     "lite-main": "4af75f0d71412c840068b99aa2a9c87641a3676d9b0f2719735afeb094f54653",
