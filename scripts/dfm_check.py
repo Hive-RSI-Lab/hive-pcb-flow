@@ -44,7 +44,7 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            warning, with its area and nearest pad) (#1602)
   tht_solder  lib/tht_solder.py over the BOARD file, parts.json,
            requirements.md and the fab notes, all warnings (#1602): a
-           through-hole part on an economic / SMT-only order that no class or
+           through-hole part on an SMT-only order that no class or
            note gives to anyone to solder (dfm_tht_unowned), a hand-fitted
            part with no LCSC or distributor number (dfm_hand_part_unsourced),
            and a through-hole pad its zone joins solid on a board that is
@@ -2697,13 +2697,9 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             _add(vios, facts, panel_lint.check(bg, panel_lint.find(
                 fd, Path(pcba_cpl).parent if pcba_cpl else None)))
         if "tht_solder" not in skip:
-            # castellated or two-sided goes as Standard PCBA whatever is said
-            economic = fab_name == "JLC" and not cast and not (
-                pcba_cpl and Path(pcba_cpl).exists()
-                and len(_cpl_sides(Path(pcba_cpl))) == 2)
             classes, records = tht_solder.parts_of(pcb, bg, parts)
             svios, sfacts = tht_solder.check(
-                bg, classes, records, tht_solder.papers(pcb, fd), economic)
+                bg, classes, records, tht_solder.papers(pcb, fd))
             vios.extend(svios)
             facts["not_judged"] = (list(facts.get("not_judged") or [])
                                    + sfacts.pop("not_judged", []))
