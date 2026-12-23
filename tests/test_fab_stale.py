@@ -1,5 +1,6 @@
 """#684: fab_export refuses a board that changed after its release gates
-passed, and dfm_check wants a via-fill note for filled / via-in-pad boards."""
+passed; #1604: and an upload zip while a release gate is recorded failing;
+and dfm_check wants a via-fill note for filled / via-in-pad boards."""
 from __future__ import annotations
 
 import json
@@ -55,6 +56,55 @@ def test_dfm_check_audits_an_edited_board(tmp_path):
     pcb.write_text(pcb.read_text().replace("(width 0.25)", "(width 0.3)", 1))
     assert fab_export.stale_gates(pcb)["stale"]
     assert dfm_check.run(pcb)["status"]
+
+
+def _fail(pcb: Path, gate: str = "verify") -> None:
+    st_path = pcb.parent.parent / "state.json"
+    st = json.loads(st_path.read_text())
+    st["gates"][gate]["status"] = "fail"
+    st_path.write_text(json.dumps(st))
+
+
+def test_failing_release_gate_refuses_the_zip(tmp_path):
+    """#1604: a release gate recorded 'fail' was never read (the stale check
+    reads only passes), so the upload zip was written as if released."""
+    pcb = _workspace(tmp_path)
+    _fail(pcb)
+    assert fab_export.stale_gates(pcb)["failing"] == {"verify": "fail"}
+    out = tmp_path / "out"
+    with pytest.raises(fab_export.ReleaseGateFailing, match=r"verify \(fail\)"):
+        fab_export.run(pcb, out)
+    assert not list(out.glob("*.zip"))
+    rc = fab_export.main(["--pcb", str(pcb), "--out-dir", str(out),
+                          "--out", str(tmp_path / "m.json")])
+    err = json.loads((tmp_path / "m.json").read_text())
+    assert rc == 2 and "ReleaseGateFailing" in err["error"]
+
+
+def test_allow_unreleased_zips_and_is_recorded(tmp_path):
+    pcb = _workspace(tmp_path)
+    _fail(pcb, "dfm")
+    rc = fab_export.main(["--pcb", str(pcb), "--out-dir", str(tmp_path / "out"),
+                          "--allow-unreleased", "--out", str(tmp_path / "m.json")])
+    man = json.loads((tmp_path / "m.json").read_text())
+    assert rc == 0 and man["gerber_zip"]
+    assert man["failing_gates"] == {"dfm": "fail"}
+    assert man["allow_unreleased"] is True
+
+
+def test_scratch_export_of_a_failing_board_is_not_refused(tmp_path):
+    """dfm_check and vendor export with make_zip=False: refusing them would
+    stop the failing gate from ever re-running."""
+    pcb = _workspace(tmp_path)
+    _fail(pcb, "dfm")
+    man = fab_export.run(pcb, tmp_path / "out", make_zip=False)
+    assert man["gerber_zip"] is None and "allow_unreleased" not in man
+    assert man["failing_gates"] == {"dfm": "fail"}
+
+
+def test_passing_board_records_no_override(tmp_path):
+    pcb = _workspace(tmp_path)
+    assert fab_export.stale_gates(pcb)["failing"] == {}
 
 
 def test_no_workspace_is_not_checked(tmp_path):

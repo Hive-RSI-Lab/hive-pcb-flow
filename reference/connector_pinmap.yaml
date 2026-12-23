@@ -19,6 +19,18 @@
 #   gender - male (pins) or female (sockets); with row_pitch_mm (how far
 #            apart a 2-row part's rows are) it is what a stated mate (a pair
 #            with mate_standard, below) is judged against.
+#   wired  - true for a family a loose wire goes into (screw terminals):
+#            two of them with different rails get a warning, not the
+#            rail-swap error, and only when no IN/OUT or rail-name silk text
+#            sits within 3 mm of either (terminal_rail_unlabelled, #1590).
+#            The plug shift and reversal rules skip them.
+#
+# A single-row unkeyed connector (not wired, ref J/P/CN/CON/X, not in a stack
+# or flip pair) is also judged for a plug put on one pin over
+# (mate_shift_hazard) or turned round (mate_reverse_hazard): a rail meeting
+# ground or another rail, or a supply meeting a driven output (#1590).
+# constraints.json "plug_notes" [{"ref", "shift", "reverse"}] states the
+# consequence where it is known and safe, and quiets that warning.
 #
 # How a declared pair is lined up (mount, in constraints.json mating_pairs):
 #   stack - the mate board sits over or under this one the same way up (a
@@ -91,6 +103,12 @@ families:
     match: '^(Hirose_DF\d+|Samtec_|Panasonic_AXK|Hirose_BM\d+)'
     keyed: true
     mates: [board-to-board]
+  # screw terminals: any wire fits any terminal of the same size (#1590);
+  # KiCad TerminalBlock_* and the JLC/EasyEDA KF/DG/WJ part names
+  - name: screw-terminal
+    match: '^(TerminalBlock|ScrewTerminal|CONN-TH_.*(KF\d|DG\d|WJ\d))'
+    keyed: false
+    wired: true
 
 # Mates stated without a mate board (#1124): a mating_pairs entry
 # {"ref": "Z101", "mate_standard": "zx-spectrum-edge"} names the part its

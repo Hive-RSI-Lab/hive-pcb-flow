@@ -111,6 +111,16 @@ def test_a_model_that_never_arrives_is_a_warning(base, monkeypatch):
     assert any("still missing" in w for w in results[0]["warnings"])
 
 
+def test_a_403_on_a_3d_restore_ends_the_burst(base, monkeypatch):
+    """The restore step shares the pacer: a block there paces what follows."""
+    monkeypatch.setattr(lib_pull, "_run_easyeda", lambda *a, **k: SimpleNamespace(
+        stdout="", stderr="HTTP Error 403: Forbidden", returncode=1))
+    pacer = lib_pull._Pacer(15.0, None, 10)
+    results, _ = lib_pull._pull_all(["C1"], base, False, False, pacer)
+    lib_pull._restore_models(results, base, pacer)
+    assert pacer.burst == 0
+
+
 def test_overwrite_still_hands_the_part_to_easyeda2kicad(base, calls):
     lib_pull._pull_all(["C1"], base, False, True, lib_pull._Pacer(0))
     assert calls == [("C1", False)]

@@ -17,9 +17,17 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
 ## Scripts (in order of preference)
 1. `scripts/parts_search.py --query "..." [--basic-only] [--package 0603]
    [--min-stock N] [--max-price X]` - ranked live JLCPCB search (Basic, then
-   stock desc, price asc). Exit 2 = offline + no cache: fall back to web
-   search and SAY SO in the summary. For a connector or other part known by
-   kind, `--kind <kind>` (`--list-kinds`) browses its JLC category instead.
+   stock desc, price asc). Exit 2 on a single search = offline + no cache:
+   fall back to web search and SAY SO in the summary. For a connector or
+   other part known by kind, `--kind <kind>` (`--list-kinds`) browses its
+   JLC category instead.
+   Several searches go in one call, not a loop: `--batch - --brief --out
+   research/raw/<block>-sweep.json`, one search's options per stdin line.
+   A later call needs its own file (`<block>-sweep2.json`): `--out`
+   overwrites. A batch exits 2 when any line failed: read that line's
+   `error`, then fix it, or run it again if the request failed (fails twice:
+   web search, as above). No `searches` in the output = nothing was searched:
+   fix what the top `error` names and send the batch again.
 2. Web search - for shortlist discovery and app-note reality checks only;
    every candidate MUST be re-verified through parts_search for stock/price.
 

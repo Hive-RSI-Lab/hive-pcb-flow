@@ -32,6 +32,9 @@ T6 additions:
    multi-pin symbols carry an electrical type, and the symbols with none. With
    every pin passive (lib_pin_types with no datasheet extracts) the result
    carries a warning, as a 0/0 ERC then checked no pin conflicts at all.
+   #1605: it also warns when at least PASSIVE_SHARE_WARN of the pins of its
+   ICs are passive, and names each IC with no typed pin. Connectors, switches
+   and discretes are left out of both: their pins are passive by nature.
  - --waivers FILE (default <input dir>/reports/verify-waivers.json for the
    verify gate): human-approved residual findings; each waiver needs
    non-empty `reason` and a real `approved` (who/when - a placeholder
@@ -124,6 +127,13 @@ Then each failing non-silk finding gets one line: check, net, refs, its
 position from that origin, and the item messages. Silk findings are counted
 but not listed; a pos-less finding prints "pos ?". Waived findings are only
 counted. Exit codes are unchanged.
+
+#1605: two checks on the workspace around a verify gate.
+ - A warning when the board's reports/verify_all.json skipped, errored on or
+   never lists a check this gate's own report has a verdict for: whoever reads
+   that file (report_gen, a reviewer) sees less than the gate judged.
+ - verify_release fails (bringup_plan_missing) while the workspace has no
+   bringup/plan.md, or an empty one. No workspace, no check.
 """
 from __future__ import annotations
 
@@ -152,6 +162,7 @@ DEFAULT_GATES = (Path(__file__).resolve().parent.parent
 # "producing script identity" - a place report must not grade a dfm gate).
 EXPECTED_SCRIPT = {"erc": "kc", "drc": "kc", "verify": "verify_all",
                    "place": "place_metrics", "dfm": "dfm_check",
+                   "power_width": "power_width",
                    "sim": "sim_run", "sim_due": "sim_due"}
 
 MAX_REPORT_AGE_H = 24.0
@@ -162,7 +173,9 @@ MAX_REPORT_AGE_H = 24.0
 # so freshness binds the file the gate actually applied. Tools absent here
 # take waivers only through --waivers.
 WAIVER_SIDECARS = {"verify": "verify-waivers.json",
-                   "place": "place-waivers.json"}
+                   "place": "place-waivers.json",
+                   # the same findings verify reports, waived in one file
+                   "power_width": "verify-waivers.json"}
 
 
 def validate_report(gate_name: str, gate: dict, report,
@@ -267,6 +280,13 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
             raise RuntimeError("placement legality could not run: "
                                f"{payload.get('error')}")
         return payload  # sidecars default to the board's own directory
+    if tool == "power_width":
+        import power_width  # noqa: E402  (sibling script)
+        try:
+            payload, _ = power_width.run(["--pcb", str(input_file)])
+        except power_width.checklib.CheckError as exc:
+            raise RuntimeError(f"power copper not judged: {exc}") from exc
+        return payload  # constraints.json from the board's own directory
     if tool == "dfm":
         return run_dfm(input_file, strict=strict)
     if tool == "sim":
@@ -303,8 +323,8 @@ def run_report_for_gate(gate: dict, input_file: Path) -> dict:
     if tool == "erc":
         return kc.run_erc(cli, input_file)
     raise RuntimeError(
-        "gate tool must be 'erc', 'drc', 'verify', 'place', 'dfm', 'sim' or "
-        "'sim_due', "
+        "gate tool must be 'erc', 'drc', 'verify', 'place', 'power_width', "
+        "'dfm', 'sim' or 'sim_due', "
         f"got {tool!r}")
 
 
@@ -643,7 +663,19 @@ def evaluate(gate_name: str, gate: dict, report: dict,
 
 
 _PIN_TYPE = re.compile(r"\(pin\s+([a-z_]+)\s+[a-z_]+")
+_REF_PREFIX = re.compile(r'\(property\s+"Reference"\s+"([A-Za-z]+)')
+_LIB_ID = re.compile(r'\(lib_id\s+"([^"]+)"')
 _SHEETFILE = re.compile(r'\(property\s+"Sheet ?[Ff]ile"\s+"([^"]+)"')
+
+
+# Passive pins are the right type on these, so they say nothing about whether
+# the library was typed: connectors, switches, discretes, crystals, test points.
+PASSIVE_PREFIXES = frozenset(
+    "ANT BT C CN D F FB FID H J JP K L LED LS MH NT P Q R RN RV S SW T TP TR "
+    "USB X Y".split())
+# #1605: the finding's board had 44 of 56 pins passive (0.79). A typed IC has
+# its supplies, inputs and outputs typed, so it sits well under this.
+PASSIVE_SHARE_WARN = 0.75
 
 
 def pin_type_coverage(sch: Path) -> dict:
@@ -651,10 +683,14 @@ def pin_type_coverage(sch: Path) -> dict:
     electrical type. ERC finds pin conflicts (output to output, an undriven
     input) only between typed pins: with every IC pin `passive`
     (lib_pin_types with no datasheet extracts) a 0/0 ERC checked none.
-    Counts symbols with 3+ pins outside power:, over the whole hierarchy."""
+    Counts symbols with 3+ pins outside power:, over the whole hierarchy.
+    `warning` is about the sheet as a whole; `untyped_warnings` names each IC
+    (PASSIVE_PREFIXES left out) with no typed pin (#1605)."""
     from lib import fpfix  # noqa: E402  (paren scanner)
     seen: set = set()
     syms: dict[str, dict[str, int]] = {}
+    prefix: dict[str, str] = {}
+    placed: dict[str, str] = {}
     todo = [Path(sch)]
     while todo:
         f = todo.pop()
@@ -664,6 +700,12 @@ def pin_type_coverage(sch: Path) -> dict:
         text = f.read_text(encoding="utf-8", errors="replace")
         todo += [f.parent / m for m in _SHEETFILE.findall(text)]
         for head, a, b in fpfix.top_level_nodes(text):
+            if head == "symbol":  # a placed part: J1, whatever its library
+                lib, ref = (rx.search(text, a, b)
+                            for rx in (_LIB_ID, _REF_PREFIX))
+                if lib and ref:
+                    placed[lib.group(1)] = ref.group(1).upper()
+                continue
             if head != "lib_symbols":
                 continue
             block = text[a:b]
@@ -679,6 +721,8 @@ def pin_type_coverage(sch: Path) -> dict:
                 for t in _PIN_TYPE.findall(sub):
                     types[t] = types.get(t, 0) + 1
                 syms[name] = types
+                ref = _REF_PREFIX.search(sub)
+                prefix[name] = ref.group(1).upper() if ref else ""
     ics = {n: t for n, t in syms.items() if sum(t.values()) >= 3}
     pins = sum(sum(t.values()) for t in ics.values())
     passive = sum(t.get("passive", 0) for t in ics.values())
@@ -694,7 +738,98 @@ def pin_type_coverage(sch: Path) -> dict:
             "about drivers or outputs): run lib_pin_types with the parts' "
             "datasheet extracts (parts/<lcsc>.json), or review the netlist "
             "pin by pin")
+        return out
+    # connectors and discretes aside: what ERC could have checked
+    # (the placed part's letters first: a pulled header's own symbol says "U")
+    chips = {n: t for n, t in ics.items()
+             if placed.get(n, prefix[n]) not in PASSIVE_PREFIXES}
+    cpins = sum(sum(t.values()) for t in chips.values())
+    cpassive = sum(t.get("passive", 0) for t in chips.values())
+    if cpins and cpassive >= PASSIVE_SHARE_WARN * cpins:
+        out["warning"] = (
+            f"pin_types_sparse: {cpassive} of the {cpins} pins on the "
+            f"{len(chips)} ICs are typed passive, so ERC compared only the "
+            f"other {cpins - cpassive}: run lib_pin_types with the parts' "
+            "datasheet extracts (parts/<lcsc>.json), or review those pins in "
+            "the netlist")
+    bare = [n for n in out["untyped"] if n in chips]
+    if bare:
+        out["untyped_warnings"] = [
+            f"pin_types_sparse: every one of {n}'s {sum(ics[n].values())} pins "
+            "is typed passive, so ERC can't check that part: run "
+            "lib_pin_types with its datasheet extract" for n in bare]
     return out
+
+
+# statuses a verify_all check ends with when it judged the board (one with
+# nothing on the board to judge ran too)
+_CHECK_RAN = ("pass", "violations", "nothing_to_judge")
+
+
+def verify_report_gap(report: dict, stored: dict) -> str | None:
+    """The warning for checks `report` (this gate's verify_all run) has a
+    verdict on and the board's stored reports/verify_all.json doesn't, or None
+    (#1605). One direction only: a check the gate itself skipped is already in
+    its coverage. A check that found nothing on this board to judge loses the
+    reader nothing by its absence, so it isn't named."""
+    old = stored.get("checks")
+    if not isinstance(old, dict) or stored.get("board") != report.get("board"):
+        return None  # not a verify_all summary, or another board's
+    gaps = []
+    for name, c in sorted((report.get("checks") or {}).items()):
+        if c.get("status") not in ("pass", "violations"):
+            continue
+        was = old.get(name)
+        st = was.get("status") if isinstance(was, dict) else None
+        if st not in _CHECK_RAN:
+            gaps.append(f"{name} ({st or 'not in it'})")
+    if not gaps:
+        return None
+    gaps.sort(key=lambda g: g.endswith("(not in it)"))  # skipped ones first
+    more = f" and {len(gaps) - 12} more" if len(gaps) > 12 else ""
+    return (f"verify_report_disagrees: {len(gaps)} check"
+            f"{'s' * (len(gaps) != 1)} this gate has a verdict on did not run "
+            f"in the board's reports/verify_all.json: {', '.join(gaps[:12])}{more}. "
+            "Regenerate it with verify_all --out before anyone reads it")
+
+
+BRINGUP_PLAN = "bringup/plan.md"
+
+
+def workspace_findings(gate: dict, report: dict, result: dict,
+                       ws: Path | None) -> None:
+    """#1605: what the workspace around a verify gate says, added to `result`
+    before it is recorded: the stored verify report's gaps (a warning) and,
+    at release, a missing bring-up plan (a failing finding)."""
+    if ws is None or gate.get("tool") != "verify":
+        return
+    path = ws / "reports" / "verify_all.json"
+    if path.is_file():
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            stored = None  # report_gen says what is wrong with it
+        gap = verify_report_gap(report, stored) \
+            if isinstance(stored, dict) else None
+        if gap:
+            result.setdefault("warnings", []).append(gap)
+    if not gate.get("strict"):
+        return
+    plan = ws / BRINGUP_PLAN
+    try:
+        written = bool(plan.read_text(encoding="utf-8",
+                                      errors="replace").strip())
+    except OSError:
+        written = False
+    if not written:
+        result["failing"].append(checklib.violation(
+            "bringup_plan", "error", None, None, None, [],
+            f"{BRINGUP_PLAN} is missing or empty: write what is read before "
+            "and at first power, and the limit for each "
+            "(reference/recipes/bring-up.md), or name the project's bench "
+            "config in it", "gate", kind="bringup_plan_missing"))
+        result["failing_count"] = len(result["failing"])
+        result["status"] = "fail"
 
 
 def workspace_dir(input_file: Path | None) -> Path | None:
@@ -725,6 +860,25 @@ def commit_repo(input_file: Path | None) -> Path:
 # because every self-recording writer asks the same question - board_edit
 # (U17) records its outline edit through it too.
 find_workspace = statelib.find_workspace
+
+
+def inputs_before(gate_name: str, input_file: Path | None,
+                  explicit_ws: str | None = None) -> dict | None:
+    """Hashes of every file the gate reads, taken before its tool starts.
+    record_gate refuses the result when any of them changed by the time it is
+    recorded: a verify takes minutes, and a constraints.json edited meanwhile
+    would otherwise be recorded as the version that passed."""
+    ws = find_workspace(input_file, explicit_ws)
+    if ws is None:
+        return None
+    try:
+        import state as state_mod  # sibling script (scripts/ is on sys.path)
+        data = state_mod.State.load(ws / "state.json").data
+    except Exception:  # noqa: BLE001 - record_gate_result reports it
+        return None
+    return statelib.gate_input_hashes(ws, data.get("board") or "", gate_name,
+                                      statelib.load_map(),
+                                      data.get("artifacts") or {}) or None
 
 
 def record_gate_result(gate_name: str, gate: dict, result: dict,
@@ -964,6 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
                          "with its position from the board outline's "
                          "top-left (#857)")
     args = ap.parse_args(argv)
+    before = None
 
     try:
         gates = load_gates(Path(args.gates))
@@ -993,6 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.input:
                 ap.error("an input file is required unless --report is given")
             eff_input = Path(args.input)
+            before = inputs_before(args.gate, eff_input, args.workspace)
             report = run_report_for_gate(gate, eff_input)
             if report.get("status") == "error":
                 raise RuntimeError(
@@ -1012,12 +1168,19 @@ def main(argv: list[str] | None = None) -> int:
                 waivers = load_waivers(sidecar)
 
         result = evaluate(args.gate, gate, report, waivers=waivers)
+        if before:
+            result["input_hashes"] = before
         if gate.get("tool") == "erc" and eff_input is not None \
                 and Path(eff_input).suffix == ".kicad_sch":
             cov = pin_type_coverage(Path(eff_input))
             result["pin_types"] = cov
             if cov.get("warning"):
                 result.setdefault("warnings", []).append(cov["warning"])
+            if cov.get("untyped_warnings"):
+                result.setdefault("warnings", []).extend(
+                    cov["untyped_warnings"])
+        workspace_findings(gate, report, result,
+                           find_workspace(eff_input, args.workspace))
 
         # U16: record BEFORE the commit so state.json rides in it. Pass and
         # fail both record - the fix loop's evidence is every attempt.

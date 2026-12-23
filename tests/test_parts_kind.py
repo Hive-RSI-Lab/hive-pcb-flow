@@ -4,6 +4,7 @@ known by kind - 'RCA jack', 'Toslink', 'Type-C 48V' - found nothing)."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -111,3 +112,74 @@ def test_attr_max_reads_the_largest_quantity():
     p = partslib.normalize(partslib._jlc_item(ROWS[0]))
     assert partslib.attr_max(p, "Current Rating-Power") == 5.0
     assert partslib.attr_max(p, "Mounting Type") is None
+
+
+def test_category_browse_fetches_pages_after_the_first_together(fake_jlc, monkeypatch):
+    """P3 wall time: page 1 gives the total, pages 2..N go out on a pool, and
+    the rows still come back in page order with the same truncation."""
+    import threading
+
+    together = threading.Barrier(2, timeout=5)  # passes only if pages 2 and 3 overlap
+    inner = httpx.post
+
+    def post(url, json=None, **kw):
+        if json["currentPage"] > 1:
+            together.wait()
+        return inner(url, json=json, **kw)
+
+    monkeypatch.setattr(httpx, "post", post)
+    src = [{"category": "USB Connectors"}]
+    parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
+                                         in_stock=True, part_type=None, max_rows=100)
+    assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4", "C5"]
+    assert summary == [{"category": "USB Connectors", "total": 5, "fetched": 5,
+                        "truncated": False}]
+    assert sorted(c["currentPage"] for c in fake_jlc) == [1, 2, 3]
+
+    fake_jlc.clear()
+    together.reset()
+    monkeypatch.setattr(httpx, "post", inner)
+    parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
+                                         in_stock=True, part_type=None, max_rows=3)
+    assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4"]  # whole pages, as before
+    assert summary[0]["truncated"] and summary[0]["fetched"] == 4
+    assert sorted(c["currentPage"] for c in fake_jlc) == [1, 2]
+
+
+def test_category_browse_asks_a_refused_page_once_more(fake_jlc, monkeypatch):
+    """A browse sends many small pages at once; one refused page is asked
+    again rather than failing the browse, and a page refused twice fails it
+    (an empty page must not read as an empty category)."""
+    monkeypatch.setattr(parts_search, "_RETRY_S", 0)
+    inner = httpx.post
+    refusals = {2: 1}
+
+    def post(url, json=None, **kw):
+        page = json["currentPage"]
+        if refusals.get(page, 0) > 0:
+            refusals[page] -= 1
+            raise httpx.ConnectError("refused")
+        return inner(url, json=json, **kw)
+
+    monkeypatch.setattr(httpx, "post", post)
+    src = [{"category": "USB Connectors"}]
+    parts, summary = parts_search.browse(src, words=[], attrs={}, mins={},
+                                         in_stock=True, part_type=None, max_rows=100)
+    assert [p["lcsc"] for p in parts] == ["C1", "C2", "C3", "C4", "C5"]
+    assert not summary[0]["truncated"]
+
+    refusals[3] = 2
+    with pytest.raises(httpx.ConnectError):
+        parts_search.browse(src, words=[], attrs={}, mins={},
+                            in_stock=True, part_type=None, max_rows=100)
+
+
+def test_category_browse_pages_are_small_and_many_at_once():
+    """Guards the two settings, not the timing: a JLC page's time grows with
+    its rows (1000 rows 13-15 s, 250 rows about 4 s), so an 8000-row browse
+    should be small pages in at most two rounds of the pool, not 1000-row
+    ones (d6fw-1: 7 such browses, 37-53 s each). The overlap itself is
+    test_category_browse_fetches_pages_after_the_first_together."""
+    pages = math.ceil(8000 / parts_search._BROWSE_PAGE) - 1  # after page 1
+    assert parts_search._BROWSE_PAGE <= 250
+    assert pages <= 2 * parts_search._BROWSE_WORKERS

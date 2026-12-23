@@ -1,0 +1,24 @@
+# Copper wire that fits a plated entry hole, and what it carries (#1586).
+# check_current.py entry_wire_undersized takes, per plated pad a power rail
+# enters the board through (no connector on the net), the thickest wire
+# here whose diameter plus 0.15 mm (IPC-2222 level C hole allowance) fits
+# the drill, and sums their chassis_a against the rail's current_a.
+#
+# diameter_mm: solid conductor diameter per AWG.
+# chassis_a: "maximum amps for chassis wiring" - a single wire in free air,
+#   the generous end of the published limits; a bundled or enclosed wire
+#   carries less, so a pass here is not a pass for a harness.
+# Source: PowerStream, "Wire Gauge and Current Limits Including Skin Depth
+#   and Strength", https://www.powerstream.com/Wire_Size.htm
+wires:
+  - {awg: 10, diameter_mm: 2.588, chassis_a: 55}
+  - {awg: 12, diameter_mm: 2.052, chassis_a: 41}
+  - {awg: 14, diameter_mm: 1.628, chassis_a: 32}
+  - {awg: 16, diameter_mm: 1.290, chassis_a: 22}
+  - {awg: 18, diameter_mm: 1.024, chassis_a: 16}
+  - {awg: 20, diameter_mm: 0.813, chassis_a: 11}
+  - {awg: 22, diameter_mm: 0.645, chassis_a: 7}
+  - {awg: 24, diameter_mm: 0.511, chassis_a: 3.5}
+  - {awg: 26, diameter_mm: 0.404, chassis_a: 2.2}
+  - {awg: 28, diameter_mm: 0.320, chassis_a: 1.4}
+  - {awg: 30, diameter_mm: 0.254, chassis_a: 0.86}

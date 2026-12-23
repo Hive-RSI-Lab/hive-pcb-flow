@@ -16,7 +16,7 @@ For each regulator the table matches (by Value or MPN):
      and each capacitor reached through one series resistor (whose ohms
      then count as the capacitor's ESR, the usual fix).
   3. each capacitor's dielectric: constraints `ldo_caps` {ref: {dielectric,
-     esr_ohm}} first, then words in its Value or MPN (tantalum, X7R, ...),
+     esr_ohm, esr_min_ohm, esr_source}} first, then words in its Value or MPN (tantalum, X7R, ...),
      then its footprint library (Capacitor_Tantalum_SMD, CP_Elec, a plain
      Capacitor_SMD chip). The finding names which one it read.
 Findings (kind):
@@ -32,6 +32,14 @@ Findings (kind):
                     guidance, p. 14).
   ldo_cout_low      LM1117's tantalum bank under its 10 uF minimum
                     (warning).
+  ldo_esr_floor_unproven  the window has a floor (LM1117's 0.3 ohm) and no
+                    output capacitor is shown to stay at or above it: a
+                    tantalum or a declared esr_ohm passes the window, but
+                    a tantalum datasheet usually states only a maximum ESR,
+                    and a low-ESR part can sit under the floor (#1589).
+                    Proof is a series resistor of at least the floor, or
+                    ldo_caps {ref: {esr_min_ohm, esr_source}} with the
+                    capacitor datasheet's minimum ESR (warning).
 An electrolytic, polymer or unread capacitor with no tantalum beside it is
 not judged, naming `ldo_caps` as the input that would settle it.
 """
@@ -171,11 +179,47 @@ def bank(bg: geom.BoardGeom, out: str, declared: dict) -> list[dict]:
         esr = d.get("esr_ohm") if isinstance(d, dict) else None
         if isinstance(esr, (int, float)) and not isinstance(esr, bool):
             cap["esr_ohm"], cap["esr_from"] = float(esr), "constraints ldo_caps"
+        lo = d.get("esr_min_ohm") if isinstance(d, dict) else None
+        src = d.get("esr_source") if isinstance(d, dict) else None
+        if isinstance(lo, (int, float)) and not isinstance(lo, bool):
+            cap["esr_min_ohm"] = float(lo)
+            if isinstance(src, str) and src.strip():
+                cap["esr_min_source"] = src.strip()
         elif cap["via"]:
             ohms = _ohms(bg.footprints[cap["via"]].get("value"))
             if ohms is not None:
                 cap["esr_ohm"], cap["esr_from"] = ohms, f"series {cap['via']}"
     return found
+
+
+def _over_floor(c: dict, floor: float) -> bool:
+    """True when the capacitor's ESR is shown to be at least `floor`: a
+    series resistor of that much, or a minimum ESR declared with its
+    source. A tantalum by name or a declared esr_ohm (usually a datasheet
+    maximum) shows nothing about the floor (#1589)."""
+    if c.get("via") and (c.get("esr_ohm") or 0) >= floor:
+        return True
+    return bool(c.get("esr_min_source")) and (c.get("esr_min_ohm") or 0) >= floor
+
+
+def _floor_msg(ref: str, part: str, ok: list[dict], win: dict) -> str:
+    lo = win["min"]
+    cited = [c for c in ok if c.get("esr_min_source")]
+    bare = [c for c in ok if c.get("esr_min_ohm") is not None
+            and not c.get("esr_min_source")]
+    said = "".join(
+        f" {c['ref']}'s cited minimum ESR is {c['esr_min_ohm']:g} ohm"
+        f" ({c['esr_min_source']}), under it." for c in cited)
+    said += "".join(f" {c['ref']}'s esr_min_ohm has no esr_source." for c in bare)
+    first = ok[0]["ref"]
+    return (f"{ref} {part}: nothing shows the output capacitors that give it "
+            f"ESR ({', '.join(_desc(c) for c in ok)}) stay at or above the "
+            f"{lo:g} ohm floor of its {lo:g}-{win['max']:g} ohm window: a "
+            f"tantalum datasheet usually gives only "
+            f"a maximum ESR, and a low-ESR part can sit under the floor (guidance, "
+            f"p. 14 note).{said} Declare ldo_caps {{{first}: {{esr_min_ohm, "
+            f"esr_source}}}} from the capacitor's datasheet, or fit a series "
+            f"resistor of {lo:g} ohm or more")
 
 
 def _desc(c: dict) -> str:
@@ -245,6 +289,12 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict], note: dict):
                     f"({', '.join(_desc(c) for c in ok)}) add to {got:g} uF, under "
                     f"the {floor_uf:g} uF the datasheet asks for (guidance, p. 14 "
                     f"note)", cout_uf=got, cout_min_uf=floor_uf)
+            if has_win and win["min"] > 0:
+                floor_by = [c for c in ok if _over_floor(c, win["min"])]
+                rec["esr_floor_by"] = [c["ref"] for c in floor_by]
+                if not floor_by:
+                    hit("warning", "ldo_esr_floor_unproven", _floor_msg(
+                        ref, part, ok, win), esr_floor_ohm=win["min"])
             continue
         if others:
             rec["status"] = "not_judged"

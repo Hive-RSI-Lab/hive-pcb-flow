@@ -1011,7 +1011,7 @@ def _from_registry(script: str):
 
 # checks.d checks the sweep runs from their registry entry (#1723)
 REGISTRY_RUNNERS = (
-    "check_backfeed", "check_calcs", "check_cap_load", "check_ddr_timing",
+    "check_amp_input", "check_backfeed", "check_calcs", "check_cap_load", "check_ddr_timing",
     "check_ep_paste", "check_fp_attr", "check_fw", "check_isolation",
     "check_kelvin", "check_ldo_esr", "check_length_groups",
     "check_model_paths",
@@ -1022,8 +1022,14 @@ REGISTRY_RUNNERS = (
 
 # checks.d checks the sweep leaves out, each with the issue that says why:
 # check_testpoints reads level-shifted signals named *_3V3 as power rails,
-# 34 of its 35 rev-A-only hits in the training sweep
-SWEEP_LEFT_OUT = {"check_testpoints": "#1727"}
+# 34 of its 35 rev-A-only hits in the training sweep;
+# check_dru_probe proves the rules in a .kicad_dru beside the board, and the
+# sweep's board is a run-dir copy with none beside it, so it could only say
+# nothing to judge;
+# check_keepout reads the keep-outs a constraints.json declares, and the
+# sweep's is empty
+SWEEP_LEFT_OUT = {"check_testpoints": "#1727", "check_dru_probe": "#2003",
+                  "check_keepout": "#1608"}
 
 
 # checks that open 3D models: the board they read is a copy in the run dir,

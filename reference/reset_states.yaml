@@ -26,6 +26,14 @@
 # verified: false means typed from memory of the datasheet, not re-read:
 # check_straps says so in its finding, and the review that relies on it
 # reads the datasheet once and flips it (with the date) here.
+# set_pins: parts that read a setting from the resistance between one pin
+# and ground, for check_straps' set_resistor_jumper (#1600). `bands` lists
+# the datasheet's resistances and what each gives; `tol` is how far a
+# resistance may sit from one and still count (WCH states none; 0.10 is this
+# table's own choice, and the closest pair is a factor of 1.75 apart); `open`
+# is what no resistor gives, left out where the datasheet doesn't list it;
+# `ground_ok` marks a pin that also takes a straight tie to ground;
+# `own_pins` are the part's own pins its circuit ties to this one.
 # mcu_like: part Values that are an MCU, known here or not. A board with one
 # the `mcus` rows don't match has had nothing judged, and check_straps says so
 # (mcu_unknown) rather than passing. SAM[34]x is Microchip's SAM3/SAM4 (not
@@ -718,3 +726,50 @@ fets:
     vth_min: 0.65
     source: AOS AO3400A datasheet, VGS(th) 0.65-1.45 V
     verified: false
+
+# The CH224K is left out: the same manual gives it an I/O level table only
+# (6.2), and 7.3 says its resistor values differ from the CH224A's.
+set_pins:
+  - part: CH224Q / CH224A
+    match: '^CH224[QA]'
+    pin: CFG1
+    bands:
+      - {ohm: 6800, gives: 9 V}
+      - {ohm: 24000, gives: 12 V}
+      - {ohm: 56000, gives: 15 V}
+      - {ohm: 120000, gives: 20 V}
+      - {ohm: 210000, gives: 28 V}
+    tol: 0.10
+    ground_ok: true   # 表 5-2: CFG1 at 0 hands the choice to CFG2/CFG3
+    source: WCH CH224 datasheet V2.1, 5.2.1 表 5-1 and 5.2.2 表 5-2
+    cite:
+      - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 5, table: 表 5-1, quote: '6.8KΩ 9V 24KΩ 12V 56KΩ 15V 120KΩ 20V 210KΩ 28V', fields: [bands]}
+    verified: true
+  - part: CH224D
+    match: '^CH224D'
+    pin: CFG1
+    own_pins: [DRV]
+    bands:
+      - {ohm: 6800, gives: 9 V}
+      - {ohm: 24000, gives: 12 V}
+      - {ohm: 56000, gives: 15 V}
+    tol: 0.10
+    open: 20 V
+    source: WCH CH224 datasheet V2.1, 6.3 reference circuit, the Rset table beside it
+    cite:
+      - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 9, table: Rset阻值, quote: '6.8KΩ 9V 24KΩ 12V 56KΩ 15V NC 20V', fields: [bands, open]}
+    verified: true
+  - part: CH221K
+    match: '^CH221K'
+    pin: CFG
+    bands:
+      - {ohm: 10000, gives: 5 V}
+      - {ohm: 20000, gives: 9 V}
+      - {ohm: 47000, gives: 12 V}
+      - {ohm: 100000, gives: 15 V}
+      - {ohm: 200000, gives: 20 V}
+    tol: 0.10
+    source: WCH CH224 datasheet V2.1, 6.4 reference circuit, the Rset table beside it
+    cite:
+      - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 10, table: Rset阻值, quote: '10KΩ 5V 20KΩ 9V 47KΩ 12V 100KΩ 15V 200KΩ 20V', fields: [bands]}
+    verified: true

@@ -37,6 +37,7 @@ import releaselib  # noqa: E402
 import state as state_mod  # noqa: E402
 import statelib  # noqa: E402
 from _boards import copy_board, real_board  # noqa: E402
+from _stops import show_board  # noqa: E402
 
 BOARD = "attboard"
 PCB_TEXT = """(kicad_pcb (version 20260101) (generator "test")
@@ -142,7 +143,8 @@ def green_ws(tmp_path: Path, waived_violation=True) -> Path:
     for g in ("erc", "sim_due", "place", "drc_routed", "verify", "dfm"):
         st.record_gate(g, {"status": "pass", "failing_count": 0,
                            "counts": {"total": 0}})
-    st.record_human("4", "approved", "test approval")
+    shown = show_board(ws, BOARD, "4")
+    st.record_human("4", "approved", "test approval", shown=shown)
     st.save()
     _pass_upkeep(ws)
     return ws
@@ -429,6 +431,93 @@ def test_board_nudge_invalidates(tmp_path):
     v = releaselib.verify(ws)
     assert not v["valid"]
     assert any("input pcb" in p for p in v["problems"])
+
+
+# ------------------------------------- stale stamped reports (#1609)
+
+def _stale(ws: Path) -> dict:
+    return {s["report"]: s["why"] for s in releaselib.stale_reports(ws)}
+
+
+def test_stale_reports_none_on_a_green_board(tmp_path, capsys):
+    ws = green_ws(tmp_path)
+    _write_report(ws, "kc_extra.json", "kc", ws / "kicad" / f"{BOARD}.kicad_pcb")
+    assert _stale(ws) == {}
+    assert attest.main(["build", "--workspace", str(ws)]) == 0
+    assert "stale_reports" not in json.loads(capsys.readouterr().out)
+
+
+def test_old_checker_report_is_named_not_refused(tmp_path, capsys):
+    """A kept report from an older checker is named at build; the build
+    still issues (a warning: only the two release reports are bound)."""
+    ws = green_ws(tmp_path)
+    p = _write_report(ws, "kc_extra.json", "kc",
+                      ws / "kicad" / f"{BOARD}.kicad_pcb")
+    rep = json.loads(p.read_text(encoding="utf-8"))
+    rep["checker_version"] = checklib.CHECKER_VERSION - 1
+    p.write_text(json.dumps(rep), encoding="utf-8")
+    assert attest.main(["build", "--workspace", str(ws)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "issued"
+    [entry] = out["stale_reports"]
+    assert entry["report"] == "reports/kc_extra.json"
+    assert "checker_version" in entry["why"][0]
+    assert attest.main(["verify", "--workspace", str(ws)]) == 0
+    assert json.loads(capsys.readouterr().out)["stale_reports"] == [entry]
+
+
+def test_board_edit_names_every_report_made_before_it(tmp_path, capsys):
+    ws = green_ws(tmp_path)
+    _write_report(ws, "kc_extra.json", "kc", ws / "kicad" / f"{BOARD}.kicad_pcb")
+    _nudge_pcb(ws)
+    stale = _stale(ws)
+    assert set(stale) == {"reports/kc_extra.json",
+                          "reports/verify_release.json",
+                          "reports/dfm_release.json"}
+    assert stale["reports/kc_extra.json"] == [
+        f"input_digest does not match kicad/{BOARD}.kicad_pcb as it reads now"]
+    assert attest.main(["build", "--workspace", str(ws)]) == 1
+    assert len(json.loads(capsys.readouterr().out)["stale_reports"]) == 3
+
+
+def test_constraints_edit_names_the_board_reports(tmp_path):
+    """stamp records the governing constraints.json's digest on a board
+    report; editing the constraints afterwards names the report."""
+    ws = green_ws(tmp_path)
+    pcb = ws / "kicad" / f"{BOARD}.kicad_pcb"
+    p = _write_report(ws, "kc_extra.json", "kc", pcb)
+    cons = ws / "kicad" / "constraints.json"
+    assert json.loads(p.read_text(encoding="utf-8"))["constraints_digest"] \
+        == statelib.hash_artifact(cons, "json_canonical")
+    cons.write_text('{"nets": {}}', encoding="utf-8")
+    stale = _stale(ws)
+    assert stale["reports/kc_extra.json"] == [
+        f"the constraints.json governing kicad/{BOARD}.kicad_pcb changed "
+        "since the report"]
+    # an older report with no constraints_digest is not judged on it
+    rep = json.loads(p.read_text(encoding="utf-8"))
+    del rep["constraints_digest"]
+    p.write_text(json.dumps(rep), encoding="utf-8")
+    assert "reports/kc_extra.json" not in _stale(ws)
+
+
+def test_report_input_found_by_name_or_named_missing(tmp_path):
+    """A report made in another checkout (its input path is not here) is
+    matched to the tree's one file of that name; an input the tree no
+    longer has is named; unstamped JSON under reports/ is not judged."""
+    ws = green_ws(tmp_path)
+    pcb = ws / "kicad" / f"{BOARD}.kicad_pcb"
+    p = _write_report(ws, "kc_extra.json", "kc", pcb)
+    rep = json.loads(p.read_text(encoding="utf-8"))
+    rep["input"] = f"/elsewhere/checkout/kicad/{BOARD}.kicad_pcb"
+    p.write_text(json.dumps(rep), encoding="utf-8")
+    gone = ws / "kicad" / "gone.kicad_sch"
+    gone.write_text("(kicad_sch (version 20260101))", encoding="utf-8")
+    _write_report(ws, "erc_extra.json", "erc", gone)
+    gone.unlink()
+    (ws / "reports" / "notes.json").write_text('{"x": 1}', encoding="utf-8")
+    assert _stale(ws) == {"reports/erc_extra.json": [
+        f"input {gone} is not in the tree"]}
 
 
 @pytest.mark.parametrize("entry", [1, "expires", {"refs": 5}])
@@ -1173,6 +1262,53 @@ def test_order_refused_without_the_upkeep_record(tmp_path, monkeypatch,
     man = json.loads(order.read_text(encoding="utf-8"))
     assert "upkeep_problems" not in man
     assert not any(h.startswith("UPKEEP") for h in man["human_steps"])
+
+
+def test_order_waits_for_the_persons_look_at_the_routing(tmp_path, monkeypatch,
+                                                         api_env, capsys):
+    """An attested package whose stop 4 is unanswered is not order-ready, and
+    --api-create refuses before any network call; a skip with a reason goes
+    through once the board is attested again."""
+    ws = green_ws(tmp_path)
+    sp = ws / "state.json"
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    st["human"].pop("4")
+    sp.write_text(json.dumps(st), encoding="utf-8")
+    att, problems = releaselib.build(ws)
+    assert not problems, problems             # the release does not wait
+    releaselib.write_attestation(ws, att)
+    order = ws / "fab" / "order.json"
+    assert order_submit.main(_submit_argv(ws)) == 1
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert man["release"]["valid"] and man["status"] == "not_order_ready"
+    assert man["human_steps"][0].startswith("LAYOUT NOT SEEN:")
+    aq = ws / "fab" / "api_quote.json"
+    aq.write_text("{}", encoding="utf-8")
+    fake = FakeSession()
+    monkeypatch.setattr(order_submit, "_make_session", lambda: fake)
+    assert order_submit.main(_submit_argv(
+        ws, "--api-create", "--api-quote-file", str(aq),
+        "--confirm", f"{BOARD} 5pcs 4.0")) == 2
+    assert fake.calls == []
+    assert state_mod.main(["human", "--workspace", str(ws), "--checkpoint",
+                           "4", "--status", "skipped", "--note",
+                           "a reorder of a board they have in hand"]) == 0
+    att, problems = releaselib.build(ws)
+    assert not problems, problems
+    releaselib.write_attestation(ws, att)
+    assert order_submit.main(_submit_argv(ws)) == 0
+    man = json.loads(order.read_text(encoding="utf-8"))
+    assert "picture_problems" not in man
+    assert not any(h.startswith("LAYOUT") for h in man["human_steps"])
+
+
+def test_a_mark_still_open_holds_the_release(tmp_path):
+    ws = green_ws(tmp_path)
+    assert state_mod.main(["human", "--workspace", str(ws), "--checkpoint",
+                           "4", "--status", "rejected", "--note", "no",
+                           "--mark", "B2: zig zags"]) == 0
+    _att, problems = releaselib.build(ws)
+    assert any("issue" in str(p) for p in problems), problems
 
 
 def test_board_older_than_the_upkeep_step_reorders_unchanged(tmp_path,

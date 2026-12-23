@@ -19,7 +19,9 @@
 #          face a board edge and sit at or over it (mouth_tol_mm inside at
 #          most: the courtyard front, which is what is measured, sits a
 #          little ahead of the body, and the copper-to-edge rule keeps pads
-#          off the edge), and no part on the connector's side may sit in the
+#          off the edge; a family's mouth_warn_mm, when set, warns
+#          mating_mouth_recessed for a mouth further in than that but
+#          within mouth_tol_mm), and no part on the connector's side may sit in the
 #          insertion zone: the mouth's own width from the mouth face to the
 #          board edge, then that width plus grip_mm each side out to
 #          plug_mm + grip_mm past the edge.
@@ -52,6 +54,12 @@
 # SMA named like a vertical one went unchecked on PCB-0023-A). A horizontal
 # connector's 3D model must also reach ahead of its contact pads toward the
 # mouth (mating_model_reversed), or every render shows it the wrong way round.
+#
+# entry_arrows: true marks a family whose footprints print wire-entry arrows
+# (filled silk polygons) at the mouth. Each arrow must sit on the mouth face
+# and point through it; arrows on another face warn (mating_silk_arrow_face),
+# because a board that trusts them ships turned round (#1591: the
+# WJ500V-5.08 library footprint prints its arrows on the solid -y wall).
 
 defaults:
   plug_mm: 15.0
@@ -59,6 +67,7 @@ defaults:
   mouth_tol_mm: 1.0
   finger_mm: 2.5
   tall_mm: 3.0
+  entry_arrows: false
 
 families:
   # 87520: Amphenol FCI's through-hole USB-A receptacle, named by part number
@@ -67,9 +76,13 @@ families:
      match: 'USB-?A\b|USB_A|(^|[^0-9])87520-'}
   # USB_C_Receptacle_* / USB_C_Plug_*: KiCad's stock library names (laptop hub
   # J1, minuet J6 went unjudged, #911)
-  - {family: usb_c, entry: horizontal, plug_mm: 20.0,
+  # mouth_warn_mm: a mouth more than this inside its edge (but within
+  # mouth_tol_mm) warns mating_mouth_recessed: a USB plug's overmould sits
+  # close behind its shell, so the receptacle must be near flush (#1615).
+  - {family: usb_c, entry: horizontal, plug_mm: 20.0, mouth_warn_mm: 0.2,
      match: 'US[BC]-?C|TYPE-?C|USB_C_(RECEPTACLE|PLUG)'}
   - {family: usb_micro_mini, entry: horizontal, plug_mm: 20.0,
+     mouth_warn_mm: 0.2,
      match: 'MICRO-?USB|MINI-?USB|USB_MICRO|USB_MINI|USB-SMD_USB-111|USB-?B\b|USB_B'}
   - {family: barrel_jack, entry: horizontal, plug_mm: 25.0,
      match: 'DC-?JACK|BARREL|DC-0\d\d|PJ-0\d\d'}
@@ -130,7 +143,7 @@ families:
   # are all one size, so the pad rule reads little: each name has a `mouth`
   # entry below, read from its 3D model and drawing.
   - {family: screw_terminal_side, entry: horizontal, plug_mm: 7.0,
-     grip_mm: 0.0, mouth_tol_mm: 3.0,
+     grip_mm: 0.0, mouth_tol_mm: 3.0, entry_arrows: true,
      match: 'KF301-|DB128[VL]-|WJ500V-|TERMINALBLOCK_PHOENIX_PT-.*-H_.*HORIZONTAL'}
   # Staeubli 24.243 4 mm safety jack lying on the board: the bore is 7.5 mm up, so
   # low parts don't block a plug, but a 4 mm plug and its lead still need a clear
@@ -194,8 +207,11 @@ mouth:
   # Dorabo DB128V-5.08: model turned 180, openings at local +y; the
   # silkscreen arrows on that side point the same way.
   'DB128[VL]-': '+y'
-  # WJ500V-5.08 (EasyEDA model, rotated 0): openings at model +y = local -y.
-  'WJ500V-': '-y'
+  # WJ500V-5.08: the vendor drawing puts the two 3.0 mm openings on the face
+  # 4.50 mm from the pad row (courtyard -5.5 .. +4.5), local +y; the -y face
+  # is a solid wall. The library's silk arrows sit on -y, the wrong face
+  # (bb-adc J1 shipped turned round, #1591); mating_silk_arrow_face says so.
+  'WJ500V-': '+y'
   # Phoenix PT 1,5/..-H (KiCad library): wire entry at local +y, the side
   # the courtyard reaches 5.5 mm (4.5 on the screw side) - checked on a
   # render of digits-v1 J7.

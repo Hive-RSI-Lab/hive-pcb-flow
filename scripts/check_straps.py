@@ -1,6 +1,7 @@
 """check_straps.py - an MCU's strapping pins read the level they need at
 power-on and on an MCU-only reset, the pins it pulls at reset leave no load
-on, and an IO expander's pins come up at a defined level (P8 verify suite).
+on, an IO expander's pins come up at a defined level, and a solder jumper on
+a resistor-set pin leaves it a resistance the part knows (P8 verify suite).
 
 The hit: hifi-receiver-2's core passed every gate while its ESP32 GPIO0
 strap could latch a 50 MHz clock: the RMII oscillator's OE came from a
@@ -65,6 +66,14 @@ Findings:
                       nothing else on its net that could hold it
   io_reset_holds      warning: an expander whose outputs survive an MCU
                       reset (no RESET pin on the MCU's enable)
+  set_resistor_jumper warning: a part reads its setting from the resistance
+                      on one pin (reset_states.yaml set_pins: CH224A CFG1),
+                      solder jumpers choose the resistor, and bridging one
+                      with the default resistor still fitted puts the pin
+                      outside every band the datasheet lists (24 k beside
+                      6.8 k is 5.3 k), or it has no resistor at all until a
+                      jumper is bridged (#1600). A switch, connector or
+                      transistor on the network is not judged
   mcu_unknown         warning: a part that looks like an MCU has no row, so
                       nothing about it was judged: mcu_like calls its Value,
                       symbol or footprint an MCU, or a chip ref names a
@@ -155,6 +164,8 @@ def load_kb(path: Path = RESET_YAML) -> dict:
     for row in doc.get("parts") or []:
         row["_match"] = re.compile(row["match"], re.I)
         row["_pins"] = re.compile(row.get("pins") or "$^", re.I)
+    for row in doc.get("set_pins") or []:
+        row["_match"] = re.compile(row["match"], re.I)
     osc = doc.get("oscillators") or {}
     for k in ("refs", "output", "enable"):
         osc["_" + k] = re.compile(osc.get(k) or "$^", re.I)
@@ -832,6 +843,232 @@ def check_enable_rc(board, mcu, bg) -> tuple[list, list]:
     return [viol], [fact]
 
 
+# a 2-pad solder jumper by its symbol or footprint name, or its JP ref
+JUMPER = re.compile(r"(Solder|Pin)?Jumper[-_ ]?2", re.I)
+JUMPER_CLOSED = re.compile(r"Bridged|Closed", re.I)
+NOT_FITTED = re.compile(r"\b(DNP|DNF|DNI|DO NOT (POPULATE|FIT)|NOT FITTED)\b",
+                        re.I)
+SET_QUIET = ("C", "TP", "H", "MH")   # no DC path
+
+
+def set_network(board, bg, ref: str, pin: str, row: dict) -> dict:
+    """The resistors, 0 R links and 2-pad jumpers a resistor-set pin reaches,
+    out to the rails: {start, legs: [{ref, kind, nets, ohm, closed}], why}.
+    Walked on the netlist's own nets, since Board merges a 0 R link that a
+    builder is meant to take off. why: the parts on it whose resistance
+    isn't known (a switch, a transistor), which this doesn't look past."""
+    start = board.pins[ref][pin]["net"]
+    on_net: dict[str, list] = {}
+    for r, pins in board.pins.items():
+        for q, m in pins.items():
+            on_net.setdefault(m["net"], []).append((r, q))
+    own = {n.upper() for n in row.get("own_pins") or []}
+    legs, why, seen, todo = {}, [], {start}, [start]
+    while todo:
+        net = todo.pop()
+        if volts_from_name(net) is not None:
+            continue
+        for r, q in on_net.get(net, []):
+            if (r, q) == (ref, pin) or r in legs:
+                continue
+            pins, val = board.pins[r], board.value(r)
+            comp = board.comps.get(r) or {}
+            drawn = f"{comp.get('lib_id') or ''} {comp.get('footprint') or ''}"
+            pre = prefix(r)
+            attrs = ((bg.footprints.get(r) or {}).get("attrs") or ()
+                     if bg is not None else ())
+            if pre in SET_QUIET or (r == ref and net == start
+                                    and pins[q]["name"] in own):
+                continue
+            two = len(pins) == 2
+            jumper = two and (pre == "JP" or JUMPER.search(drawn))
+            # an open solder jumper is often marked DNP: it has no part to
+            # fit, and a builder can still bridge it
+            if not jumper and ("dnp" in attrs or NOT_FITTED.search(val)):
+                continue
+            leg = {"ref": r, "nets": [m["net"] for m in pins.values()],
+                   "ohm": 0.0, "closed": True}
+            if jumper:
+                leg["kind"] = "jumper"
+                leg["closed"] = (
+                    len({board.group[n] for n in leg["nets"]}) == 1
+                    if r in board.ties else
+                    bool(JUMPER_CLOSED.search(f"{drawn} {val}")))
+            elif two and pre == "R":
+                leg["ohm"] = engcalc.parse_value(val)
+                if leg["ohm"] is None:
+                    why.append(f"{r} has no value this can read ({val!r})")
+                    continue
+                leg["kind"] = "resistor" if leg["ohm"] else "link"
+            elif two and pre in SHORT_PREFIXES:
+                leg["kind"] = "short"
+                if r in board.ties:
+                    leg["closed"] = len({board.group[n]
+                                         for n in leg["nets"]}) == 1
+            else:
+                name = pins[q]["name"]
+                why.append(f"{r}.{q} ({name or val}) is on its network")
+                continue
+            legs[r] = leg
+            for n in leg["nets"]:
+                if n not in seen:
+                    seen.add(n)
+                    todo.append(n)
+    return {"start": start, "legs": [legs[r] for r in sorted(legs)],
+            "why": sorted(set(why))}
+
+
+def set_ohms(net: dict, flip=()) -> float | None:
+    """The resistance from the set pin to ground with the legs in `flip`
+    changed over (a jumper bridged, a link or resistor taken off); inf when
+    open, None when the pin also reaches a supply rail."""
+    parent: dict[str, str] = {}
+
+    def find(n):
+        parent.setdefault(n, "GND" if volts_from_name(n) == 0 else n)
+        parent.setdefault("GND", "GND")
+        while parent[n] != n:
+            n = parent[n]
+        return n
+    fitted = [g for g in net["legs"] if g["closed"] != (g["ref"] in flip)]
+    for g in fitted:
+        if not g["ohm"]:
+            a, b = (find(n) for n in g["nets"])
+            if a == "GND":
+                a, b = b, a
+            parent[a] = b
+    pin = find(net["start"])
+    if pin == "GND":
+        return 0.0
+    cond: dict[str, dict[str, float]] = {pin: {}, "GND": {}}
+
+    def add(a, b, s):
+        for x, y in ((a, b), (b, a)):
+            cond.setdefault(x, {})[y] = cond.get(x, {}).get(y, 0.0) + s
+    for g in fitted:
+        if g["ohm"]:
+            a, b = (find(n) for n in g["nets"])
+            if a != b:
+                add(a, b, 1 / g["ohm"])
+    reach, todo = {pin}, [pin]
+    while todo:
+        for n in cond[todo.pop()]:
+            if n not in reach:
+                reach.add(n)
+                if n != "GND":
+                    todo.append(n)
+    if any(volts_from_name(n) for g in net["legs"] for n in g["nets"]
+           if find(n) in reach):
+        return None
+    # star-mesh: drop each inner node, joining its neighbours
+    for n in [n for n in cond if n not in (pin, "GND")]:
+        arms = list(cond.pop(n).items())
+        total = sum(s for _, s in arms)
+        for i, (a, sa) in enumerate(arms):
+            cond[a].pop(n)
+            for b, sb in arms[:i]:
+                add(a, b, sa * sb / total)
+    s = cond[pin].get("GND")
+    return 1 / s if s else float("inf")
+
+
+def ohm_text(r: float) -> str:
+    if r == float("inf"):
+        return "open"
+    return f"{r / 1000:.3g} kΩ" if r >= 1000 else f"{r:.3g} Ω"
+
+
+def check_set_pins(board, kb, bg) -> tuple[list, list]:
+    """A solder jumper that picks a resistor-set pin's resistor (#1600). The
+    resistors sit in parallel, so the jumper a builder bridges is right only
+    if the default is off, and with the default off and no jumper bridged the
+    pin is open. Each state a builder can leave the board in is worked out
+    and held against the resistances the part's datasheet lists. Taking the
+    default off is judged only where some jumper needs it off."""
+    viols, facts = [], []
+    rows = kb.get("set_pins") or []
+    for ref in sorted(board.pins):
+        if prefix(ref) not in MODULE_PREFIXES:
+            continue
+        lib = ((board.comps.get(ref) or {}).get("lib_id") or "")
+        names = (board.value(ref), lib.split(":")[-1])
+        row = next((r for r in rows
+                    if any(r["_match"].search(n) for n in names)), None)
+        if row is None:
+            continue
+        pin = next((p for p, m in sorted(board.pins[ref].items())
+                    if m["name"] == row["pin"].upper()), None)
+        if pin is None:
+            continue
+        label = board.pins[ref][pin]["net"]
+        fact = {"ref": ref, "part": board.value(ref), "pin": pin,
+                "name": row["pin"], "net": label}
+        facts.append(fact)
+        net = set_network(board, bg, ref, pin, row)
+        legs = net["legs"]
+        opens = [g["ref"] for g in legs
+                 if g["kind"] == "jumper" and not g["closed"]]
+        links = [g["ref"] for g in legs if g["closed"]
+                 and g["kind"] in ("jumper", "link")]
+        if not any(g["kind"] == "jumper" for g in legs):
+            fact["skipped"] = "no solder jumper on it"
+            continue
+        if net["why"]:
+            fact["not_judged"] = "; ".join(net["why"])
+            continue
+        tol = float(row.get("tol", 0.10))
+
+        def setting(r):
+            """The setting a resistance selects, None where the datasheet
+            lists none, "" where this doesn't judge it."""
+            if r is None or (r < 1 and row.get("ground_ok")):
+                return ""
+            if r == float("inf"):
+                return row.get("open")
+            return next((b["gives"] for b in row["bands"]
+                         if abs(r / b["ohm"] - 1) <= tol), None)
+        base = set_ohms(net)
+        if base is None:
+            fact["not_judged"] = "a resistor pulls it to a supply rail"
+            continue
+        states = [("as built", base)]
+        default = [r for r in links if set_ohms(net, {r}) != base]
+        if not default:
+            default = [g["ref"] for g in legs if g["kind"] == "resistor"
+                       and set_ohms(net, {g["ref"]}) != base]
+        kept = f" and {' and '.join(default)} still fitted" if default else ""
+        for r in opens:
+            ohm = set_ohms(net, {r})
+            if ohm != base:
+                states.append((f"with {r} bridged{kept}", ohm))
+        if default and any(setting(r) is None for _, r in states[1:]):
+            states.append((f"with {' and '.join(default)} off and no jumper "
+                           "bridged", set_ohms(net, set(default))))
+        fact["states"] = {t: "to a rail" if r is None else ohm_text(r)
+                          for t, r in states}
+        bad = [(t, r) for t, r in states if setting(r) is None]
+        if not bad:
+            continue
+        listed = ", ".join(f"{ohm_text(b['ohm'])} {b['gives']}"
+                           for b in row["bands"])
+        if row.get("open"):
+            listed += f", open {row['open']}"
+        viols.append(checklib.violation(
+            SCRIPT, "warning", pad_pos(bg, ref, pin), None, label,
+            [ref] + [g["ref"] for g in legs if g["kind"] != "short"],
+            f"{ref} {row['pin']} (pin {pin}, {label}) reads its setting from "
+            f"the resistance to ground ({listed}), but that is "
+            + "; ".join(f"{ohm_text(r)} {t}" for t, r in bad)
+            + ". The datasheet gives no setting for that, so what "
+            f"{ref} does is not known. Keep one resistor always fitted and "
+            "size the jumpers' resistors so each parallel value is a listed "
+            "one, or pick the resistor with one switch", SOURCE,
+            kind="set_resistor_jumper", pin=pin,
+            states={t: None if r == float("inf") else round(r, 1)
+                    for t, r in bad}))
+    return viols, facts
+
+
 def check_expanders(board, kb, mcu, bg) -> tuple[list, list]:
     viols, facts = [], []
     res = Resolver(board, kb, mcu)
@@ -1158,6 +1395,8 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     v, f = check_expanders(board, kb, mcus[0] if mcus else None, bg)
     viols += v
     ios += f
+    v, set_pins = check_set_pins(board, kb, bg)
+    viols += v
     unknown = unknown_mcus(board, kb, known={m["ref"] for m in mcus})
     for ref, val in sorted(unknown.items()):
         viols.append(checklib.violation(
@@ -1170,17 +1409,19 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             "mcus": [m["ref"] for m in mcus],
             "mcus_unknown": sorted(unknown),
             "straps": straps, "reset_pulls": pulls,
-            "enables": enables,
+            "enables": enables, "set_pins": set_pins,
             "expander_pins": ios, "net_ties": ties}
     left = [f"{f['mcu']} {f['strap']}: {f['not_judged']}" for f in straps
             if f.get("not_judged")]
+    left += [f"{f['ref']} {f['name']}: {f['not_judged']}" for f in set_pins
+             if f.get("not_judged")]
     if left:
         seen["not_judged"] = left
     no_straps = [m["ref"] for m in mcus if m["row"].get("no_straps")]
     if no_straps:
         seen["no_straps"] = no_straps
     why = mcu_verdict(mcus, unknown)
-    if why and not ios:
+    if why and not ios and not any(f.get("states") for f in set_pins):
         seen["nothing_to_judge"] = why
     return viols, seen
 

@@ -26,6 +26,17 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
   numbers and finds nothing for "RCA jack". `--list-kinds` lists the kinds;
   `--category NAME` browses any JLC category. A kind that misses or lets
   through the wrong parts gets fixed in `reference/part_kinds.yaml`.
+- More than one search? One call, never a shell loop or a call per part:
+  `scripts/parts_search.py --batch - --limit 8 --brief --out <temp>/rows1.json`
+  with one search's options per stdin line (`--query "10uF 25V X5R 0805"
+  --package 0805`). It runs them side by side, prints one short line per
+  candidate to choose from, and puts the whole rows in the file: copy your
+  picks into parts.json from there by script. Send every block's first
+  searches in the first call. Each call overwrites its `--out`, so give the
+  next one a new file (rows2.json). A line with status `error` is not a
+  stock-out: read its `error`, then fix the line, or run it again if the
+  request failed (fails twice: web search for the MPN). No `searches` in the
+  output = nothing was searched: fix what the top `error` names, send it again.
 
 ## Selection rules (SPEC P3)
 1. Passives: `parts_search --pick basic-passive --qty N` picks them (Basic,
@@ -120,7 +131,7 @@ since your first pass (`knowledge.py --select --since`); records withdrawn since
 too, so a pick that leaned on one can be looked at again. Read each record against the parts and
 change a pick where, had this record been in your first pass, you would have chosen differently.
 Cite the record id in that part's `notes`. Otherwise change nothing. Name every changed part on
-the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + librarian for changed parts;
+the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + the lead librarian's pull + a per-part librarian for changed parts;
 pad-geometry still blocks P4.
 
 ## Output contract (end your final message with exactly this block)

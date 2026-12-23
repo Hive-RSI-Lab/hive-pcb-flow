@@ -19,6 +19,12 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    paste + Edge.Cuts) + Excellon drill + mm pos CSV + zip, sha256 per file
    and for the zip. It deliberately does NOT subtract soldermask from silk
    (silk-over-pad must stay visible for the check).
+   - It refuses (exit 2, nothing written) a board that changed after a
+   release gate passed (`--allow-stale`), and the zip while a release gate
+   (drc_routed, verify, dfm, verify_release, dfm_release) is recorded
+   failing in state.json (`--allow-unreleased`; the manifest records
+   either). After a failed dfm gate, fix the board and re-run the gate
+   (step 4) before this export: the gate audits its own scratch package.
 2. `scripts/bom_cpl.py --pcb ... --out-dir fab/ --parts parts/parts.json
    --out reports/bom_cpl.json`
    (`--parts` takes the parts.json file, not the parts directory: given a
@@ -131,7 +137,8 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    A `dfm_net_short` with `tie` set is a net tie the IPC-D-356 still names
    apart: re-export the package with fab_export, which gives a tie one
    name. `dfm_net_tie_open` is a tie whose bridge the package's copper
-   lacks: re-export, and if `check_net_tie` fails, put the bridge back.
+   lacks: re-export, and if `check_net_tie` fails with `net_tie_open`, put
+   the bridge back.
    At release, attest re-judges `reports/dfm_release.json` with the
    board's `reports/verify-waivers.json` only (`releaselib.waivers_for_input`).
    A dfm waiver kept in another file and passed with `--waivers` clears the

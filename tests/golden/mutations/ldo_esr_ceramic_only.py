@@ -11,7 +11,8 @@ regulator can oscillate. Nothing else on the board changes. Must be caught
 by check_ldo_esr (kind "ldo_esr_low", error, net +3V3, ref U2).
 
 The quiet twin (tests/test_check_ldo_esr.py): the same board with C5
-declared a 10 uF tantalum in constraints `ldo_caps`: no finding.
+declared a 10 uF tantalum with its datasheet's minimum ESR (0.3 ohm or
+more, #1589) in constraints `ldo_caps`: no finding.
 """
 import sys
 from pathlib import Path
