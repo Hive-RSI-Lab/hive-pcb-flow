@@ -69,6 +69,11 @@ def test_set_phase_lists_on_entry_only(tmp_path):
     subprocess.run([sys.executable, str(REPO / "scripts" / "state.py"), "init",
                     "--workspace", str(ws), "--board", "b"],
                    capture_output=True, text=True, check=True)
+    for cp in ("3", "4"):  # the picture stops are not what this test is about
+        subprocess.run([sys.executable, str(REPO / "scripts" / "state.py"), "human",
+                        "--workspace", str(ws), "--checkpoint", cp, "--status",
+                        "skipped", "--note", "no board in this test"],
+                       capture_output=True, text=True, check=True)
     for ph in ("P1", "P5", "P9"):
         assert "connectors_needed" not in _set(ws, ph), ph
     got = _set(ws, "P10")["connectors_needed"]

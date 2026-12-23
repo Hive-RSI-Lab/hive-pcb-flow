@@ -233,6 +233,13 @@ def test_a_value_that_is_the_model_matches_though_it_reads_as_a_number():
     assert stocklib.matches("", "750315241", rec)[0] is False
 
 
+def test_an_all_digit_mpn_is_an_mpn_not_a_quantity():
+    rec = {"model": "470531000",
+           "description": "1x4P 2.54mm Through Hole Wire To Board Connector"}
+    assert stocklib.matches("470531000", "J_FAN", rec)[0] is True
+    assert stocklib.matches("470531001", "J_FAN", rec)[0] is False
+
+
 def test_check_rows_quantity_is_refs_times_boards():
     rows = [{"Comment": "100nF", "Designator": "C1,C2,C3", "LCSC": "C1525"},
             {"Comment": "USB4105-GF-A-120", "Designator": "J1",

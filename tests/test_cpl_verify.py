@@ -1147,6 +1147,39 @@ def test_imported_led_footprint_keeps_its_models_numbering():
     assert a["corrections"] == [0.0] and "number_corrections" not in a
 
 
+@pytest.mark.parametrize("name,functions,assumed", [
+    ("passives:LED0603", ("", ""), True),          # only the name says K
+    ("aiee:LED-SMD_OTHER", ("", ""), True),        # imported, not this model's
+    ("passives:LED0603", ("K", "A"), False),       # the symbol says
+    ("LED_SMD:LED_0603_1608Metric", ("", ""), False),  # KiCad's own numbering
+    ("mcu:LED-SMD_L1.6-W0.8-R-RD", ("", ""), False),   # the model's own
+])
+def test_an_assumed_led_polarity_is_named_as_assumed(name, functions, assumed):
+    """#1580: a role read off the footprint's name looked like a checked one."""
+    model = easyeda.parse(C2286)
+    fp = _kfp("D102", PASSIVES_LED, name=name)
+    for pad, fn in zip(fp.pads, functions):
+        pad.function = fn
+    a = cv.analyse(fp, model)
+    assert a["basis"].startswith("pin role")
+    assert ("ASSUMED" in a["basis"]) is assumed
+    assert a.get("polarity_assumed", False) is assumed
+
+
+def test_assumed_led_polarity_reaches_the_report_and_dfm(tmp_path):
+    cache = tmp_path / "c"
+    cache.mkdir()
+    (cache / "C2286.json").write_text(json.dumps(C2286))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb (version 20240108) " + _fp(
+        "D1", "passives:LED0603", 10, 10, 0,
+        [(n, x, y) for n, x, y in PASSIVES_LED], size=(0.8, 0.8)) + ")")
+    rep = cv.verify(pcb, {"D1": {"x": 10, "y": 10, "rot": 0.0, "layer": "Top"}},
+                    {"D1": "C2286"}, cache, fetch=False)
+    assert rep["status"] == "pass"
+    assert rep["polarity_assumed"]["refs"] == ["D1"]
+
+
 @pytest.mark.parametrize("ref,pads,name", [
     ("U1", PASSIVES_LED, "passives:LED0603"),                  # not a D/LED ref
     ("D1", PASSIVES_LED + [("3", 0.0, 1.0)], "x:LED-RGB"),     # not two pads
@@ -1464,6 +1497,24 @@ def test_image_match_agrees_with_a_footprint_match():
     assert cv.merge_visual([row], vis)[0]["agreement"] == "agree"
     vis["parts"]["U1"]["pin1"] = "mismatch"
     assert cv.merge_visual([row], vis)[0]["agreement"] == "disagree"
+
+
+def test_dfm_warns_on_an_assumed_led_polarity(tmp_path):
+    cache = tmp_path / "c"
+    cache.mkdir()
+    (cache / "C2286.json").write_text(json.dumps(C2286))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb (version 20240108) " + _fp(
+        "D1", "passives:LED0603", 10, 10, 0, PASSIVES_LED, size=(0.8, 0.8)) + ")")
+    fab = tmp_path / "CPL.csv"
+    fab.write_text("Designator,Mid X,Mid Y,Layer,Rotation\nD1,10,-10,Top,0\n")
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"parts": [{"ref": "D1", "lcsc": "C2286"}]}))
+    vios: list = []
+    dfm_check.check_placement(pcb, fab, pj, None, cache, False, vios)
+    by = {v["kind"]: v for v in vios}
+    assert by["cpl_polarity_assumed"]["severity"] == "warning"
+    assert by["cpl_polarity_assumed"]["refs"] == ["D1"]
 
 
 def test_dfm_warns_on_a_footprint_match_and_errors_on_a_turned_row(tmp_path):

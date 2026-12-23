@@ -1,0 +1,13 @@
+# Seeded fault for check_keepout (a keep-out nobody drew, issue #1608).
+mutants:
+  keepout-words-only:
+    board: blinky2
+    script: mutations/keepout_words_only.py
+    check: check_keepout
+    defect: >-
+      declaration fault: an antenna keep-out is declared in words ("no copper
+      on any layer") without "copper": true, so no rule area is drawn and the
+      GND pour covers it (KiCad's DRC passes it)
+    expect:
+      kind: keepout_uncovered
+      pos: [129, 116]

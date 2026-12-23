@@ -39,6 +39,9 @@ Per association:
    the full trapezoidal switch current, so a lone bulk cap is not enough -
    the exact blind spot that let lumina-carrier ship U21 (TPS563201) with
    only a 22 uF at 9.89 mm (retrospective R1, rework on assembled boards).
+   A group that passes is also judged on its hot loop (#1581 item 3): VIN pad -
+   cap - the regulator's own GND pad at 0.7 nH/mm + 1 nH per via, the best of
+   its near HF caps; over 3 nH is a warning (kind=reg_input_hot_loop).
    Individual associations keep their value-class distance/loop checks:
    declaring the bulk cap reg_input does NOT tighten its own limits.
  - Rail copper (kind=decoupler_copper): the walk along tracks, vias and pours
@@ -97,6 +100,10 @@ CLASSES = {  # value_min_f, dist warn/error mm, loop warn/error nH
     "mid":  {"min_f": 1e-8, "dist": (10.0, 15.0), "loop": (10.0, 20.0)},
     "hf":   {"min_f": 0.0,  "dist": (5.0, 7.5),   "loop": (6.0, 12.0)},
 }
+
+# The input hot loop of a switching regulator (#1581 item 3): VIN pad - cap -
+# the regulator's own GND pad, over the reg_input group's best HF ceramic.
+HOT_LOOP_WARN_NH = 3.0
 
 # role=reg_input: a cap this size or smaller still works as the HF input
 # ceramic (the retro rework spec is "100 nF, a 1 uF alongside is better");
@@ -206,6 +213,37 @@ def ground_copper(bg: geom.BoardGeom, gnd: str, gnd_pads, ic: str,
     return copper, floor, plan
 
 
+def hot_loop(bg: geom.BoardGeom, ic: str, rail: str, gnd: str, cap: str,
+             cap_pad, pin_pad, copper_mm: float | None,
+             joined: bool) -> dict | None:
+    """{"nh", "rail_mm", "gnd_mm", "vias"} of the loop VIN pad - cap - the
+    regulator's GND pad, or None when either part has no GND pad to close it.
+    A leg joined on one layer has no via; a leg that changes layer, or is
+    joined only through other layers, has two. Unrouted, pads sharing a
+    layer count none, so the number is a floor at placement."""
+    ic_gnd = bg.pads_of(net=gnd, ref=ic)
+    cap_gnd = bg.pads_of(net=gnd, ref=cap)
+    if not (ic_gnd and cap_gnd):
+        return None
+    a, b = min(((c, p) for c in cap_gnd for p in ic_gnd),
+               key=lambda cp: manhattan(cp[0].center, cp[1].center))
+    rail_mm = (copper_mm if copper_mm is not None
+               else manhattan(cap_pad.center, pin_pad.center))
+    gnd_mm = manhattan(a.center, b.center)
+
+    def leg_vias(net, x, y, joined_here):
+        if joined_here:
+            return 0
+        shared = set(x.layers) & set(y.layers) & set(bg.copper_layers)
+        routed = bg.tracks_of(net) or bg.vias_of(net)
+        return 2 if routed or not shared else 0
+
+    vias = (leg_vias(rail, cap_pad, pin_pad, joined)
+            + leg_vias(gnd, a, b, same_layer_connected(bg, gnd, a, b)))
+    return {"nh": NH_PER_MM * (rail_mm + gnd_mm) + NH_PER_VIA * vias,
+            "rail_mm": rail_mm, "gnd_mm": gnd_mm, "vias": vias}
+
+
 def check_association(bg: geom.BoardGeom, a: dict, reg_groups: dict | None = None,
                       paths: dict | None = None):
     cap, ic = a.get("cap"), a.get("ic")
@@ -259,7 +297,9 @@ def check_association(bg: geom.BoardGeom, a: dict, reg_groups: dict | None = Non
             "hf_capable": (a.get("class") == "hf"
                            or (farads is not None
                                and farads <= REG_INPUT_HF_MAX_F)),
-            "pin_pad": pin_pad})
+            "pin_pad": pin_pad,
+            "hot": hot_loop(bg, ic, rail, gnd, cap, cap_pad, pin_pad,
+                            copper_mm, joined)})
     # U20: a DECLARED per-association limit is the board's own engineering
     # contract - exceeding it is an ERROR outright. The warn/error band only
     # applies to the class-default heuristics (bb-adc escape: a declared
@@ -380,7 +420,25 @@ def check_reg_inputs(reg_groups: dict) -> list[dict]:
     limit = CLASSES["hf"]["dist"][1]
     out = []
     for (ic, pin, rail), members in sorted(reg_groups.items()):
-        if any(m["hf_capable"] and m["dist"] <= limit for m in members):
+        near_hf = [m for m in members
+                   if m["hf_capable"] and m["dist"] <= limit]
+        if near_hf:
+            loops = [(m["hot"], m["cap"]) for m in near_hf if m.get("hot")]
+            if not loops:
+                continue
+            hot, cap = min(loops, key=lambda x: x[0]["nh"])
+            if hot["nh"] <= HOT_LOOP_WARN_NH:
+                continue
+            pin_pad = members[0]["pin_pad"]
+            out.append(violation(
+                SCRIPT, "warning", pin_pad.center, pin_pad.layers[0], rail,
+                [ic, cap],
+                f"{ic} pin {pin} ({rail}) input hot loop ~{hot['nh']:.1f} nH "
+                f"(limit {HOT_LOOP_WARN_NH:g} nH): {hot['rail_mm']:.1f} mm "
+                f"from {cap} to the pin + {hot['gnd_mm']:.1f} mm from {cap} "
+                f"back to {ic}'s GND pad + {hot['vias']} via", SCRIPT,
+                kind="reg_input_hot_loop", pin=f"{ic}.{pin}",
+                loop_nh=checklib.rnd(hot["nh"]), limit_nh=HOT_LOOP_WARN_NH))
             continue
         near = min(members, key=lambda m: m["dist"])
         pin_pad = near["pin_pad"]

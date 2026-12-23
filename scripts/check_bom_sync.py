@@ -49,6 +49,19 @@ Rules, each a finding's `kind` (error unless marked):
  - bom_lcsc_unsynced (warning): an assembled, populated ref carries an LCSC
    number on one side only. A number only in the schematic's lib_symbols is
    not the placed part's (hwde-led-test's schematic before #689's writer).
+ - bom_parts_mismatch: parts.json and the schematic's placed symbol name a
+   different LCSC number, or a different value, for one ref (#1583:
+   bom_lcsc_mismatch compares the schematic with the board only, while
+   bom_cpl buys from parts.json; a ref two lines name is not judged).
+   Values compare only on a resistor, capacitor or inductor and only as
+   numbers (engcalc.part_value: 100n = 0.1uF = 100nF 50V): elsewhere
+   parts.json's value is free text (an MPN, a description, one label for a
+   line of connectors). A value or number on one side only is not compared.
+ - bom_dnp_unflagged (warning): the schematic marks a ref not fitted by its
+   Value ("DNP", "NoPop") or by a field (DNP=1, Populate=0: netlist_audit's
+   reading, _DNP_RE and _field_dnp) but its symbol lacks KiCad's own
+   `(dnp yes)`, so KiCad's BOM and pos exports and this check's DNP rules
+   don't see it. #1583.
  - bom_pos_excluded (warning): an SMD footprint carries
    `exclude_from_pos_files` (and neither `exclude_from_bom` nor
    `board_only`) and parts.json gives it no class, so it became hand_install
@@ -100,6 +113,7 @@ import bom_cpl  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import lcsc_packages  # noqa: E402
+import netlist_audit  # noqa: E402
 import stocklib  # noqa: E402
 from checklib import violation  # noqa: E402
 
@@ -117,6 +131,9 @@ REF_COLS = ("designator", "designators", "reference", "references", "refdes",
 # a KiCad pos export split by side, read as one CPL
 POS_PAIRS = (("-top-pos.csv", "-bottom-pos.csv"),
              ("-front-pos.csv", "-back-pos.csv"))
+# fields that name the part or its files, never its fitting
+NOT_DNP_FIELDS = {"Reference", "Value", "Footprint", "Datasheet",
+                  "Description", "ki_description", "ki_keywords", "ki_fp_filters"}
 # a designator range in a grouped BOM: C1-C4
 _RANGE = re.compile(r"([A-Za-z_]+)(\d+)-([A-Za-z_]+)(\d+)")
 
@@ -171,9 +188,11 @@ def schematic_dnp(sch: Path) -> dict[str, bool]:
 
 
 def schematic_symbols(sch: Path) -> dict[str, dict]:
-    """ref -> {dnp, lcsc} of each placed symbol: its `(dnp yes|no)` and the
-    LCSC number its own fields carry (None when none does; a number only
-    in lib_symbols is not the placed part's, KiCad's BOM never reads it),
+    """ref -> {dnp, lcsc, value, dnp_marks} of each placed symbol: its
+    `(dnp yes|no)`, the LCSC number its own fields carry (None when none
+    does; a number only in lib_symbols is not the placed part's, KiCad's BOM
+    never reads it), its Value, and each Value or field that marks it not
+    fitted the way netlist_audit reads one,
     over the root sheet and every sheet it names (each file read once).
     Refs come from the symbol's instances block (the per-sheet-instance
     truth), else its Reference."""
@@ -197,11 +216,20 @@ def schematic_symbols(sch: Path) -> dict[str, dict]:
                 continue
             d = _child(node, "dnp")
             dnp = d is not None and len(d) > 1 and _sval(d[1]) == "yes"
-            lcsc = None
+            lcsc, value, marks = None, None, []
             for sub in node[1:]:
-                if _head(sub) == "property" and len(sub) >= 3 \
-                        and bom_cpl.is_lcsc_field(_sval(sub[1])):
-                    lcsc = _sval(sub[2]).strip() or lcsc
+                if _head(sub) != "property" or len(sub) < 3:
+                    continue
+                name, val = _sval(sub[1]), _sval(sub[2])
+                if bom_cpl.is_lcsc_field(name):
+                    lcsc = val.strip() or lcsc
+                elif name == "Value":
+                    value = val.strip() or None
+                    if netlist_audit._DNP_RE.search(val):
+                        marks.append(f"Value {val!r}")
+                elif name not in NOT_DNP_FIELDS and \
+                        netlist_audit._field_dnp(name.replace(" ", ""), val):
+                    marks.append(f"{name} {val!r}")
             refs = []
             inst = _child(node, "instances")
             for proj in (inst[1:] if inst else []):
@@ -219,7 +247,8 @@ def schematic_symbols(sch: Path) -> dict[str, dict]:
                         break
             for r in refs:
                 if not r.startswith("#"):
-                    out[r] = {"dnp": dnp, "lcsc": lcsc}
+                    out[r] = {"dnp": dnp, "lcsc": lcsc, "value": value,
+                              "dnp_marks": marks}
     return out
 
 
@@ -420,6 +449,35 @@ def find_parts(pcb: Path, given: str | None) -> Path | None:
     return None
 
 
+def _ref_kind(ref: str) -> str | None:
+    """C, R or L for a two-pin part's designator, else None."""
+    m = re.match(r"([A-Za-z]+)\d", ref)
+    return m[1].upper() if m and m[1].upper() in ("C", "R", "L") else None
+
+
+def values_differ(a: str, b: str, ref: str) -> bool:
+    """A resistor's, capacitor's or inductor's two written values name
+    different values (engcalc.part_value). False when either side reads as
+    no number (an MPN, a description) or the part is of another kind:
+    text there is no statement to hold the schematic to."""
+    kind = _ref_kind(ref)
+    if kind is None:
+        return False
+    na, nb = engcalc.part_value(a, kind), engcalc.part_value(b, kind)
+    if na is None or nb is None:
+        return False
+    return abs(na - nb) > 1e-6 * max(abs(na), abs(nb))
+
+
+def parts_lines(records: list[dict]) -> dict[str, list[dict]]:
+    """ref -> every parts.json line that names it."""
+    out: dict[str, list[dict]] = {}
+    for rec in records:
+        for ref in rec["refs"]:
+            out.setdefault(ref, []).append(rec)
+    return out
+
+
 def check(pcb: Path, fab_dir: Path | None, parts: Path | None,
           live: bool = False, fetch=None, table: dict | None = None,
           bom=None, cpl=None) -> tuple:
@@ -485,6 +543,38 @@ def check(pcb: Path, fab_dir: Path | None, parts: Path | None,
                    "the part's): a BOM from the schematic loses it"
                    if b_code else "'s footprint: bom_cpl reads the board, "
                    "and falls back to parts.json or nothing"))
+    # #1583: bom_cpl buys what parts.json says; the schematic is what the
+    # design was reviewed as. A ref two parts.json lines name is not judged.
+    by_ref = parts_lines(records)
+    for ref in sorted(fps, key=bom_cpl._natural_key):
+        sym, lines = symbols.get(ref), by_ref.get(ref, [])
+        if sym is None or len(lines) != 1:
+            continue
+        rec = lines[0]
+        p_code, s_code = rec["lcsc"].strip(), sym["lcsc"]
+        if p_code and s_code and p_code.upper() != s_code.upper():
+            add("bom_parts_mismatch", "error", ref,
+                f"{ref} is {s_code} in the schematic but {p_code} in "
+                "parts.json, which bom_cpl buys from")
+        p_val, s_val = str(rec["value"]).strip(), sym["value"]
+        if p_val and s_val and values_differ(p_val, s_val, ref):
+            add("bom_parts_mismatch", "error", ref,
+                f"{ref} is {s_val!r} in the schematic but {p_val!r} in "
+                "parts.json")
+    # #1583: a DNP mark KiCad's own flag doesn't carry
+    for ref in sorted(symbols, key=bom_cpl._natural_key):
+        sym = symbols[ref]
+        if sym["dnp"] or not sym["dnp_marks"]:
+            continue
+        cls = classes.get(ref, PLACED) if ref in fps else None
+        then = (f"bom_cpl resolves it {cls}, so it would be placed"
+                if cls in ASSEMBLED else
+                "KiCad's BOM and pos exports would still list it")
+        add("bom_dnp_unflagged", "warning", ref,
+            f"{ref} is marked not fitted by its "
+            + " and ".join(sym["dnp_marks"])
+            + f" but its symbol lacks (dnp yes): {then}; set DNP on the "
+            "symbol")
     for ref in sorted(fps, key=bom_cpl._natural_key):
         f = fps[ref]
         # board_feature (exclude_from_bom / board_only: fiducials, printed

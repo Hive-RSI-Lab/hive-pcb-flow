@@ -195,6 +195,9 @@ def test_cli_exit_codes(tmp_path_factory, tmp_path):
                     "--out", str(out)]) == 1
     rep = json.loads(out.read_text())
     assert rep["converters"][0]["inductor"] == "L1"
+    # #1581 item 3: the layout is not judged, and the report says so
+    assert rep["converters"][0]["layout"] == "not judged"
+    assert rep["layout"].startswith("layout not judged (switch-node copper")
     c.write_text(json.dumps(_cons(inductor_isat_a=3.5, vin_max_v=5.5)))
     assert cv.main(["--pcb", str(bg.path), "--constraints", str(c),
                     "--out", str(out)]) == 0
@@ -767,3 +770,251 @@ def test_murata_dfe322520_rows_split_f_from_fd(tmp_path_factory):
     assert not _kinds(viols, "converter_isat_below_limit")
     assert recs[0]["isat_a"] == 5.0
     assert not any("states no saturation current" in n for n in nj)
+
+
+def _chip(ref, x, nets, value, lib, dnp=False):
+    attr = "    (attr smd dnp)\n" if dnp else ""
+    body = "".join(
+        f'    (pad "{i}" smd rect (at {i - 1} 0) (size 0.5 1) (layers "F.Cu") '
+        f'(net "{net}"))\n' for i, net in enumerate(nets, 1))
+    return (f'  (footprint "{lib}" (at {x} 8)\n    (layer "F.Cu")\n{attr}'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+            f'    (property "Value" "{value}" (at 0 0 0))\n{body}  )\n')
+
+
+R0603 = "Resistor_SMD:R_0603_1608Metric"
+C0603 = "Capacitor_SMD:C_0603_1608Metric"
+
+
+def _snub_buck(tmp_path_factory, name, cval="1nF", c_first=False, dnp=False):
+    """_buck's U1/L1 plus an RC snubber /SW-R5-SN-C5-GND (or C first) and a
+    bootstrap cap C9 from /SW to U1's BST pin, which is no snubber."""
+    a, b = (("C5", C0603, cval), ("R5", R0603, "4.7")) if c_first else \
+        (("R5", R0603, "4.7"), ("C5", C0603, cval))
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                    ("GND", "GND"), ("OUT", "FB"),
+                                    ("BST", "BST")], "AP63203WU")
+                  + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "4.7uH")
+                  + _chip(a[0], 30, ["/SW", "SN"], a[2], a[1], dnp=dnp)
+                  + _chip(b[0], 35, ["SN", "GND"], b[2], b[1])
+                  + _chip("C9", 40, ["/SW", "BST"], "100nF", C0603))
+
+
+def test_snubber_r_over_its_rating_is_an_error(tmp_path_factory):
+    # 1 nF swung 0 to 24 V at 1.1 MHz: P = 1e-9 * 24^2 * 1.1e6 = 0.634 W in
+    # an 0603 (0.1 W at 70 C); the bootstrap cap C9 is not a snubber
+    bg = _snub_buck(tmp_path_factory, "snub")
+    viols, recs, _ = cv.judge(bg, _cons(vin=12, iout=None, vin_max_v=24),
+                              TABLE)
+    hit, = _kinds(viols, "converter_snubber_overpower")
+    assert hit["severity"] == "error" and hit["refs"] == ["C5", "L1", "R5"]
+    assert hit["p_w"] == pytest.approx(0.6336, abs=1e-4)
+    assert hit["allowed_w"] == 0.1 and hit["swing_v"] == 24
+    assert "constraints state no ambient_c" in hit["msg"]
+    snub, = recs[0]["snubbers"]
+    assert snub["r"] == "R5" and snub["c"] == "C5" and snub["to"] == "GND"
+    assert recs[0]["status"] == "fail"
+    # C first, and the C marked DNP: still judged, and the DNP is named
+    bg = _snub_buck(tmp_path_factory, "snubdnp", c_first=True, dnp=True)
+    viols, _, _ = cv.judge(bg, _cons(vin=12, iout=None, vin_max_v=24), TABLE)
+    hit, = _kinds(viols, "converter_snubber_overpower")
+    assert "C5 marked DNP" in hit["msg"]
+
+
+def test_snubber_within_rating_passes_until_the_ambient_derates_it(
+        tmp_path_factory):
+    # 1 nF at 5.5 V, 1.1 MHz: 33.3 mW, under 0.1 W at 25 C; at 130 C the
+    # 0603 keeps (155 - 130) / 85 = 29 % of it, 29.4 mW
+    bg = _snub_buck(tmp_path_factory, "snubok")
+    viols, recs, _ = cv.judge(bg, _cons(iout=None, vin_max_v=5.5), TABLE)
+    assert not _kinds(viols, "converter_snubber_overpower")
+    assert recs[0]["snubbers"][0]["p_w"] == pytest.approx(0.0333, abs=1e-4)
+    hot = dict(_cons(iout=None, vin_max_v=5.5), ambient_c=130)
+    viols, _, _ = cv.judge(bg, hot, TABLE)
+    hit, = _kinds(viols, "converter_snubber_overpower")
+    assert hit["allowed_w"] == pytest.approx(0.0294, abs=1e-4)
+    assert "130 C ambient" in hit["msg"]
+    # a C value that can't be read is not judged, and says so
+    bg = _snub_buck(tmp_path_factory, "snubnoval", cval="DNP")
+    viols, _, nj = cv.judge(bg, _cons(iout=None, vin_max_v=5.5), TABLE)
+    assert not _kinds(viols, "converter_snubber_overpower")
+    assert any("C5's value can't be read" in n for n in nj)
+
+
+C1210 = "Capacitor_SMD:C_1210_3225Metric"
+
+
+def _cout_buck(tmp_path_factory, name, caps, out="OUT", ic="LMR33630BDDA"):
+    """An LMR33630B (1.4 MHz) bucks IN to `out` through L1; `caps` are
+    (ref, value, dnp) capacitors from `out` to GND."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                    ("GND", "GND"), (out, "FB")], ic)
+                  + _rpart("L1", 20, [("/SW", ""), (out, "")], "4.7uH")
+                  + "".join(_chip(ref, 30 + 5 * i, [out, "GND"], val, C1210,
+                                  dnp=dnp)
+                            for i, (ref, val, dnp) in enumerate(caps)))
+
+
+def _cout_cons(vout=5):
+    return _cons(vin=12, vout=vout, iout=1.0, inductor_isat_a=4.0,
+                 vin_max_v=13)
+
+
+def test_cout_below_the_datasheet_table_row_is_an_error(tmp_path_factory):
+    # SNVSAN3F p. 20 Table 9-2: 1400 kHz, 5 V wants 2 x 22 uF rated; one
+    # 22 uF fitted and the second DNP leaves 22 uF
+    bg = _cout_buck(tmp_path_factory, "coutlow",
+                    [("C1", "22uF", False), ("C2", "22uF", True),
+                     ("C3", "100nF", False)])
+    viols, recs, nj = cv.judge(bg, _cout_cons(), TABLE)
+    hit, = _kinds(viols, "converter_cout_low")
+    assert hit["severity"] == "error" and hit["net"] == "OUT"
+    assert hit["cout_f"] == pytest.approx(22.1e-6)
+    assert hit["need_f"] == pytest.approx(44e-6)
+    assert "2 x 22 uF = 44 uF" in hit["msg"] and "Table 9-2" in hit["msg"]
+    assert "C2 marked DNP, not counted" in hit["msg"]
+    assert recs[0]["cout"]["caps"] == ["C1", "C3"]
+    assert recs[0]["status"] == "fail" and nj == []
+    # the quiet twin: both 22 uF fitted
+    bg = _cout_buck(tmp_path_factory, "coutok",
+                    [("C1", "22uF", False), ("C2", "22uF", False)])
+    viols, recs, nj = cv.judge(bg, _cout_cons(), TABLE)
+    assert viols == [] and nj == [] and recs[0]["status"] == "checked"
+    assert recs[0]["cout"]["rated_f"] == pytest.approx(44e-6)
+
+
+def test_cout_with_no_table_row_near_the_board_is_not_judged(
+        tmp_path_factory):
+    # 1.8 V out is no row of Table 9-2: said, with the rows it has
+    bg = _cout_buck(tmp_path_factory, "coutoff", [("C1", "22uF", False)])
+    viols, _, nj = cv.judge(bg, _cout_cons(vout=1.8), TABLE)
+    assert not _kinds(viols, "converter_cout_low")
+    assert any("has no row within 10% of 1400 kHz and 5% of 1.8 V" in n
+               and "1400 kHz 5 V" in n for n in nj)
+    # a value that can't be read is not judged either
+    bg = _cout_buck(tmp_path_factory, "coutunread",
+                    [("C1", "22uF", False), ("C2", "X7R", False)])
+    viols, _, nj = cv.judge(bg, _cout_cons(), TABLE)
+    assert not _kinds(viols, "converter_cout_low")
+    assert any("C2 on OUT: value can't be read" in n for n in nj)
+    # an IC with no row is recorded only, and an unverified row holds it
+    bg = _cout_buck(tmp_path_factory, "coutnorow", [], ic="AP63203WU")
+    viols, recs, _ = cv.judge(bg, _cout_cons(), TABLE)
+    assert recs[0]["cout"].startswith("not judged: no row")
+    bg = _cout_buck(tmp_path_factory, "coutunv", [("C1", "22uF", False)])
+    rows = [dict(r, verified=False) for r in cv.load_cout()]
+    viols, _, nj = cv.judge(bg, _cout_cons(), TABLE, couts=rows)
+    assert not _kinds(viols, "converter_cout_low")
+    assert any("Table 9-2" in n and "[unverified: LMR33630]" in n for n in nj)
+
+
+def test_cout_rows_are_verified_and_cite_a_hashed_datasheet():
+    for r in cv.load_cout():
+        assert r["verified"] is True and re.search(r"[0-9a-f]{64}", r["source"])
+        assert r["rows"] and all(p["cout"]["count"] > 0 for p in r["rows"])
+
+
+# A constant on-time buck regulates on the ripple at FB (#1584 item 3):
+# TI SNVS783K p. 10 asks for at least 25 mV there on the LM5017, set by
+# VOUT = 1.225 V x (RFB2 + RFB1) / RFB1. 48 V to 12 V, 47 uH at 500 kHz:
+# dI = 36 x 12 / (48 x 500e3 x 47e-6) = 0.383 A. R1 88.7k / R2 10k is
+# Vout/Vfb 9.87, 9.69 at the 1 % band's low end.
+def _cot_buck(tmp_path_factory, name, parts, ic="LM5017MRX"):
+    """U1 bucks IN to OUT through L1, R1/R2 from OUT to /FB to GND; `parts`
+    are (ref, [nets], value, lib) chips added to it."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
+                                    ("GND", "GND"), ("/FB", "FB")], ic)
+                  + _rpart("L1", 15, [("/SW", ""), ("OUT", "")], "47uH")
+                  + _chip("R1", 20, ["OUT", "/FB"], "88.7k", R0603)
+                  + _chip("R2", 24, ["/FB", "GND"], "10k", R0603)
+                  + "".join(_chip(ref, 30 + 5 * i, nets, val, lib)
+                            for i, (ref, nets, val, lib) in enumerate(parts)))
+
+
+def _cot_cons(**extra):
+    c = _cons(vin=48, vout=12, iout=0.3, fsw_khz=500, inductor_isat_a=2.0,
+              vin_max_v=48)
+    c.update(extra)
+    return c
+
+
+CER = [("C1", ["OUT", "GND"], "10uF", C1210),
+       ("C2", ["OUT", "GND"], "10uF", C1210)]
+
+
+def test_cot_fb_ripple_below_the_datasheet_minimum_is_an_error(
+        tmp_path_factory):
+    # two 10 uF ceramics at their 6 mOhm class default: 3 mOhm, so
+    # 0.383 x 0.003 / 9.694 = 0.119 mV at FB, far below 25 mV
+    bg = _cot_buck(tmp_path_factory, "cotlow", CER)
+    viols, recs, nj = cv.judge(bg, _cot_cons(), TABLE)
+    hit, = _kinds(viols, "converter_fb_ripple_low")
+    assert hit["severity"] == "error" and hit["net"] == "/FB"
+    assert hit["need_mv"] == 25 and hit["esr_ohm"] == pytest.approx(0.003)
+    assert hit["ripple_mv"] == pytest.approx(0.383 * 0.003 / 9.694 * 1e3,
+                                             rel=0.01)
+    assert "ceramic class default" in hit["msg"]
+    assert "no injection network" in hit["msg"]
+    assert recs[0]["status"] == "fail"
+    assert not any("ripple" in n and "FB" in n for n in nj)
+    # Type 1 (SNVS783K Table 7-1): R3 1 ohm in series with the one 10 uF,
+    # over 25 mV / 0.383 A x 9.8 = 0.64 ohm; 0.383 x 1.006 / 9.694 = 39.7 mV
+    bg = _cot_buck(tmp_path_factory, "cotesr",
+                   [("R3", ["OUT", "ESR"], "1", R0603),
+                    ("C1", ["ESR", "GND"], "10uF", C1210)])
+    viols, recs, _ = cv.judge(bg, _cot_cons(), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert recs[0]["fb_ripple"]["ripple_mv"] == pytest.approx(39.7, abs=0.3)
+    # a ceramic straight across it as well shunts that ripple away
+    bg = _cot_buck(tmp_path_factory, "cotshunt",
+                   [("R3", ["OUT", "ESR"], "1", R0603),
+                    ("C1", ["ESR", "GND"], "10uF", C1210),
+                    ("C2", ["OUT", "GND"], "10uF", C1210)])
+    viols, _, _ = cv.judge(bg, _cot_cons(), TABLE)
+    assert _kinds(viols, "converter_fb_ripple_low")
+
+
+def test_cot_fb_ripple_with_injection_or_no_row_is_not_an_error(
+        tmp_path_factory):
+    # Type 2: C3 across R1 feeds the output ripple straight to FB: recorded
+    bg = _cot_buck(tmp_path_factory, "cotcac",
+                   CER + [("C3", ["OUT", "/FB"], "1nF", C0603)])
+    viols, recs, _ = cv.judge(bg, _cot_cons(), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert recs[0]["fb_ripple"]["injection"] == ["C3"]
+    # a declared ESR is used over the class default: 2 x 1 ohm = 0.5 ohm,
+    # 0.383 x 0.5 / 9.694 = 19.8 mV, still below 25 mV
+    caps = {"C1": {"esr_ohm": 1.0}, "C2": {"esr_ohm": 1.0}}
+    bg = _cot_buck(tmp_path_factory, "cotdecl", CER)
+    viols, _, _ = cv.judge(bg, _cot_cons(ldo_caps=caps), TABLE)
+    hit, = _kinds(viols, "converter_fb_ripple_low")
+    assert hit["esr_ohm"] == pytest.approx(0.5)
+    assert "constraints ldo_caps" in hit["msg"]
+    # an electrolytic with no stated ESR is not judged, and says so
+    bg = _cot_buck(tmp_path_factory, "cotelec",
+                   [("C1", ["OUT", "GND"], "100uF electrolytic", C1210)])
+    viols, _, nj = cv.judge(bg, _cot_cons(), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert any("C1's ESR isn't stated" in n and "25 mV" in n for n in nj)
+    # an unverified row holds the finding
+    rows = [dict(r, verified=False) if r["mpn"] == "LM5017" else r
+            for r in TABLE]
+    bg = _cot_buck(tmp_path_factory, "cotunv", CER)
+    viols, _, nj = cv.judge(bg, _cot_cons(), rows)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert any("reaches FB" in n and "[unverified: LM5017]" in n for n in nj)
+    # a peak-current-mode part (no control: cot) is not judged for it
+    bg = _cot_buck(tmp_path_factory, "cotpcm", CER, ic="LMR54406FDBVR")
+    viols, recs, _ = cv.judge(bg, _cot_cons(fsw_khz=1100), TABLE)
+    assert not _kinds(viols, "converter_fb_ripple_low")
+    assert "fb_ripple" not in recs[0]
+
+
+def test_cot_rows_state_their_fb_ripple_minimum():
+    cot = [r for r in TABLE if r.get("control") == "cot"]
+    assert cot and all(r.get("fb_ripple_min_mv") and r["verified"] is True
+                       for r in cot)
+    assert all(r.get("control") in (None, "cot") for r in TABLE)

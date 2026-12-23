@@ -18,12 +18,25 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
 ## Scripts
 - `scripts/parts_search.py --query ... [--basic-only] [--package ...]
   [--min-stock N] [--max-price X]` - the ONLY source of stock/price truth.
+  `stock` is what JLC can still sell (0 = not for sale or all claimed), not
+  the figure on LCSC's page.
 - `scripts/parts_search.py --kind rca-jack|banana-socket|toslink-receiver|
   usb-c-48v|... [--attr-min "Voltage Rating=48"]` - a part you know by what
   it is, not its MPN (connectors above all): the keyword search matches part
   numbers and finds nothing for "RCA jack". `--list-kinds` lists the kinds;
   `--category NAME` browses any JLC category. A kind that misses or lets
   through the wrong parts gets fixed in `reference/part_kinds.yaml`.
+- More than one search? One call, never a shell loop or a call per part:
+  `scripts/parts_search.py --batch - --limit 8 --brief --out <temp>/rows1.json`
+  with one search's options per stdin line (`--query "10uF 25V X5R 0805"
+  --package 0805`). It runs them side by side, prints one short line per
+  candidate to choose from, and puts the whole rows in the file: copy your
+  picks into parts.json from there by script. Send every block's first
+  searches in the first call. Each call overwrites its `--out`, so give the
+  next one a new file (rows2.json). A line with status `error` is not a
+  stock-out: read its `error`, then fix the line, or run it again if the
+  request failed (fails twice: web search for the MPN). No `searches` in the
+  output = nothing was searched: fix what the top `error` names, send it again.
 
 ## Selection rules (SPEC P3)
 1. Passives: `parts_search --pick basic-passive --qty N` picks them (Basic,
@@ -41,6 +54,33 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
    stub width), rank the extracted candidates with `scripts/datasheet_extract.py
    --implications A.json B.json --needs '{"min_thermal_vias": 16}'` and
    prefer a candidate with no `fails`; name the fail you accept otherwise.
+7. Cost: per IC/connector slot, pick the candidate with the lowest landed
+   cost that meets the slot's numbers (rail, current, dropout, package rules
+   above). The numbers come from requirements, calcs and datasheets. A
+   package, tab net, pinout or part class named at P2 is a layout
+   preference, not a slot number, unless a calc in `design/calcs.yaml`,
+   `requirements.md` or rules 3 and 6 need it (theta_JA for the
+   dissipation, a hand-solder package limit, a thermal-via count). Search
+   every package that meets the numbers, and list the cheapest fitting part
+   from each other package under `cheaper_considered` (its parts_search
+   `mpn`, `lcsc`, `package`, `type`, `price`, `price_breaks`). These are not
+   drop-ins: `alternates` stays for rule 4's pin-compatible parts. Landed
+   cost = unit price, plus for a JLC Extended part (not Basic or Preferred,
+   and not already on the BOM) its one-off loading fee (about $3 per order,
+   reference/self-observation.md) divided by the brief's build quantity. A
+   pick over 1.5x (and $0.05 over) the cheapest fitting landed cost carries a
+   `why_not_cheapest` key that answers each cheaper part by MPN with the
+   number it misses. "Same footprint" or "tab on GND" is not a number:
+   weigh the layout cost and say so, or take the cheaper part. Before you
+   finish, run `scripts/check_parts_cost.py --parts parts/parts.json
+   --build-qty N [--target USD]`. It sums landed cost (each line once where
+   no count is known yet, so a lower bound), and fails a pick whose
+   cheaper parts go unanswered or are listed without a price. With a
+   unit-cost target in the brief, a sum over it is a line in SUMMARY with
+   the parts that make up the gap. With none, SUMMARY lists
+   every pick that lacks a cheaper-fit check (no `why_not_cheapest` where
+   one is due); a pick is not judged against a total built from the picks
+   themselves.
 
 ## Write `parts/parts.json`
 Each line is the parts_search row you picked, copied WHOLE, plus your keys:
@@ -49,7 +89,9 @@ Each line is the parts_search row you picked, copied WHOLE, plus your keys:
 "basic": false, "stock": 12345, "price": 1.23, "datasheet": "<url>",
 "brand": "...", "description": "...", "price_breaks": [...],
 "attributes": [{"name": "Voltage Rating", "value": "16V"}, ...],
-"alternates": [{"mpn": "...", "lcsc": "..."}], "role": "one line"}]}`
+"alternates": [{"mpn": "...", "lcsc": "..."}],
+"cheaper_considered": [{"mpn": "...", "lcsc": "...", "package": "...",
+"type": "Extended", "price": 0.48}], "role": "one line"}]}`
 Never drop `attributes`: check_ratings (P8) reads a passive's or a
 connector's voltage rating from them, and a line without them leaves the
 part unrated. One entry per DISTINCT part, not per refdes. Refdes don't
@@ -89,7 +131,7 @@ since your first pass (`knowledge.py --select --since`); records withdrawn since
 too, so a pick that leaned on one can be looked at again. Read each record against the parts and
 change a pick where, had this record been in your first pass, you would have chosen differently.
 Cite the record id in that part's `notes`. Otherwise change nothing. Name every changed part on
-the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + librarian for changed parts;
+the `CHANGED:` line: the orchestrator re-runs datasheet-extractor + the lead librarian's pull + a per-part librarian for changed parts;
 pad-geometry still blocks P4.
 
 ## Output contract (end your final message with exactly this block)

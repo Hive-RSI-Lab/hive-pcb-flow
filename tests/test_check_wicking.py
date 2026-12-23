@@ -302,6 +302,27 @@ def test_via_fill_facts_test_the_drill_not_the_centre(tmp_path, into, where):
         assert out is None
 
 
+def test_via_fill_note_lists_every_pad_wicking_flags(tmp_path):
+    """#1580 item 7: VIA-FILL.md and check_wicking gave different pad lists,
+    so the order notes carried both. A drill clear of the copper but inside a
+    widened mask opening, and a through via under pads on both sides, are in
+    both."""
+    import fab_export
+    back = _r0603(ref="R2").replace("F.", "B.")
+    pcb = _board(tmp_path, _setup(margin=0.1), _r0603(), back,
+                 _via(10.775, 10.0),           # inside R1.2 and, below, R2.2
+                 _via(11.175 + 0.15, 10.4))  # opening only, not copper
+    _, vios, _ = _kinds(pcb)
+    flagged = {(v["refs"][0], v["pad"]) for v in vios
+               if v["kind"] == "wick_via_in_pad"}
+    f = fab_export.via_fill_facts(pcb)
+    assert flagged == {("R1", "2"), ("R2", "2")}
+    assert flagged <= {(e["ref"], e["pad"]) for e in f["in_pad"]}
+    assert fab_export.count_vias(f["in_pad"]) == 2
+    out, facts = fab_export.write_via_fill_note(pcb, tmp_path)
+    assert facts["in_pad"] == 2 and "(via-in-pad): 2" in out.read_text()
+
+
 # --- via_under_body (#1088) ---------------------------------------------
 
 def _body_fp(lib, x, y, w, h, ref="Y1", layer="F", crtyd=False) -> str:

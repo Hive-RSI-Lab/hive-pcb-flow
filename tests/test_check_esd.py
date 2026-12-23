@@ -302,6 +302,33 @@ def test_corridor_victim_limits_and_partners(tmp_path):
     assert nb and nb[0]["judged"] is False and "power" in nb[0]["why_not"]
 
 
+
+def test_cc_line_with_no_ic_is_listed_not_judged(tmp_path):
+    """#1581 item 2: a CC line beside the USB stretch that reaches only the
+    connector and its 5.1k pull-down (across a series 0R onto CC_R) has no
+    IC pin to hurt: listed, not judged. Planted fault: the same line on to
+    a PD controller's pin is judged and flagged."""
+    body = _usb_stretch(None)
+    body += (_fp("J2", "USB-C", "5 30", [("1", 0, 0, "CC2")])
+             + _fp("R7", "0R", "20 30", [("1", 0, 0, "CC2"),
+                                         ("2", 2, 0, "CC_R")])
+             + _fp("R5", "5.1k", "30 30", [("1", 0, 0, "CC_R"),
+                                           ("2", 0, 2, "GND")])
+             + _seg(8, 10.4, 26, 10.4, net="CC2"))
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert "esd_corridor_coupled" not in kinds, payload["violations"]
+    nb = payload["checked"][0]["lines"][0]["corridor"]["neighbours"]
+    assert nb and nb[0]["net"] == "CC2" and nb[0]["judged"] is False
+    assert nb[0]["why_not"] == "reaches no IC pin"
+    body += _fp("U5", "FUSB302", "40 30", [("1", 0, 0, "CC_R"),
+                                           ("2", 0, 2, "SDA")])
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert "esd_corridor_coupled" in kinds, kinds
+    v = next(v for v in payload["violations"]
+             if v["kind"] == "esd_corridor_coupled")
+    assert v["victim"] == "CC2"
+
+
 CORE = REPO / "pinned" / "core" / "kicad" / "core.kicad_pcb"
 
 
@@ -928,18 +955,151 @@ def _magjack(value: str, props: dict | None = None) -> str:
                    props)
 
 
+PAIR = {"diff_pairs": [{"p": "SIG", "n": "SIG_N"}]}
+
+
 def test_magjack_lines_sit_behind_the_transformer(tmp_path):
-    payload, kinds = _run(_pcb(tmp_path, _magjack("HR911105A") + U1))
+    payload, kinds = _run(_pcb(tmp_path, _magjack("HR911105A") + U1), PAIR)
     assert payload["status"] == "pass", kinds
     c = payload["checked"][0]
     assert c["barriers"] == ["J1"] and c["lines"][0]["barrier"] == "J1"
     # a plain RJ45 has no transformer in it: back to unclamped
-    payload, kinds = _run(_pcb(tmp_path, _magjack("RJ45") + U1))
+    payload, kinds = _run(_pcb(tmp_path, _magjack("RJ45") + U1), PAIR)
     assert kinds == {"esd_unclamped"}
     # named in the constraints instead
     payload, kinds = _run(_pcb(tmp_path, _magjack("RJ45") + U1),
-                          {"esd": {"barriers": ["J1"]}})
+                          {**PAIR, "esd": {"barriers": ["J1"]}})
     assert payload["status"] == "pass"
+
+
+# #1587: a barrier connector's pin that is not a declared transformer line
+# (a magjack's LED lead) goes straight to the board
+
+def _led_jack(extra: str = "", at: float | None = None) -> str:
+    """Magjack J1 at (5, 10): pin 1 /LED_LINK on to U1 at (30, 10), the
+    track broken at x = at (where a part's pad sits on it)."""
+    j = _fp_lib("J1", "HR911105A", "5 10",
+                [("1", 0, 0, "/LED_LINK"), ("2", 0, 2, "GND")],
+                "Connector_RJ:RJ45_Hanrun_HR911105A_Horizontal")
+    u = _fp("U1", "PHY", "30 10", [("1", 0, 0, "/LED_LINK")])
+    track = (_seg(5, 10, 30, 10, "/LED_LINK") if at is None else
+             _seg(5, 10, at, 10, "/LED_LINK") + _seg(at, 10, 30, 10, "/LED_LINK"))
+    return j + u + track + extra
+
+
+def _led_shunt(value: str, x: float) -> str:
+    return _fp("C1", value, f"{x} 10",
+               [("1", 0, 0, "/LED_LINK"), ("2", 0, 2, "GND")])
+
+
+def test_magjack_led_with_no_guard_warns(tmp_path):
+    payload, kinds = _run(_pcb(tmp_path, _led_jack()))
+    assert kinds == {"magjack_led_unprotected"}
+    v = payload["violations"][0]
+    assert v["severity"] == "warning" and v["refs"] == ["J1"]
+    line = payload["checked"][0]["lines"][0]
+    assert line["barrier"] == "J1" and line["barrier_unprotected"]
+
+
+@pytest.mark.parametrize("cons", [
+    {"diff_pairs": [{"p": "/LED_LINK", "n": "/LED_ACT"}]},
+    {"diff_pairs": [["/LED_LINK", "/LED_ACT"]]},
+    {"voltages": [{"net": "/LED_LINK", "voltage": 3.3}]},
+    {"nets": [{"net": "/LED_LINK", "voltage": 3.3}]}])
+def test_magjack_declared_line_is_not_judged(tmp_path, cons):
+    payload, kinds = _run(_pcb(tmp_path, _led_jack()), cons)
+    assert "magjack_led_unprotected" not in kinds, kinds
+
+
+def test_magjack_pair_by_name_is_not_judged(tmp_path):
+    """TXP / TXN on the same jack pair by name; a lone TXP does not."""
+    j = _fp_lib("J1", "HR911105A", "5 10",
+                [("1", 0, 0, "/ETH_TXP"), ("2", 0, 2, "/ETH_TXN"),
+                 ("3", 0, 4, "GND")],
+                "Connector_RJ:RJ45_Hanrun_HR911105A_Horizontal")
+    u = _fp("U1", "PHY", "30 10", [("1", 0, 0, "/ETH_TXP"),
+                                   ("2", 0, 2, "/ETH_TXN")])
+    payload, kinds = _run(_pcb(tmp_path, j + u))
+    assert "magjack_led_unprotected" not in kinds, kinds
+    assert all(x["barrier_pair_by_name"]
+               for x in payload["checked"][0]["lines"])
+    lone = (j + u).replace("/ETH_TXN", "/ETH_RX")
+    payload, kinds = _run(_pcb(tmp_path, lone))
+    v = [x for x in payload["violations"]
+         if x["kind"] == "magjack_led_unprotected"]
+    assert len(v) == 2
+
+
+def test_magjack_supply_pin_is_not_judged(tmp_path):
+    body = _led_jack().replace("/LED_LINK", "+3V3")
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert "magjack_led_unprotected" not in kinds, kinds
+
+
+@pytest.mark.parametrize("value,x,ok", [
+    ("100pF", 8, True), ("1nF", 14, True), ("47pF", 8, False),
+    ("100pF", 20, False)])
+def test_magjack_led_shunt_cap_near_the_pin(tmp_path, value, x, ok):
+    """100 pF or more to ground within 10 mm of track covers the pin; a
+    smaller or farther C does not."""
+    payload, kinds = _run(_pcb(tmp_path, _led_jack(_led_shunt(value, x), x)))
+    assert ("magjack_led_unprotected" not in kinds) == ok, kinds
+    g = payload["checked"][0]["lines"][0].get("barrier_guard")
+    if ok:
+        assert g["ref"] == "C1" and g["by"] == "shunt_c" and g["routed"]
+        assert g["mm"] == pytest.approx(x - 5)
+
+
+@pytest.mark.parametrize("x,ok", [(8, True), (25, False)])
+def test_magjack_led_clamp_near_the_pin(tmp_path, x, ok):
+    d = _fp("D1", "PESD5V0S1BL", f"{x} 10",
+            [("1", 0, 0, "/LED_LINK"), ("2", 0, 2, "GND")])
+    payload, kinds = _run(_pcb(tmp_path, _led_jack(d, x)))
+    assert ("magjack_led_unprotected" not in kinds) == ok, kinds
+    if ok:
+        g = payload["checked"][0]["lines"][0]["barrier_guard"]
+        assert g["ref"] == "D1" and g["by"] == "clamp"
+
+
+def test_magjack_led_unrouted_uses_the_straight_line(tmp_path):
+    body = _led_jack(_led_shunt("100pF", 9)).replace(
+        _seg(5, 10, 30, 10, "/LED_LINK"), "")
+    payload, kinds = _run(_pcb(tmp_path, body))
+    assert "magjack_led_unprotected" not in kinds
+    g = payload["checked"][0]["lines"][0]["barrier_guard"]
+    assert not g["routed"] and g["mm"] == pytest.approx(4.0)
+
+
+# #1587: VBUS with no PD contract stands at the USB 2.0 maximum, 5.25 V
+
+def _vbus(value: str) -> str:
+    j = _fp("J1", "USB-C", "5 10", [("1", 0, 0, "VBUS"), ("2", 0, 2, "GND")])
+    d = _fp("D1", value, "8 10", [("1", 0, 0, "VBUS"), ("2", 0, 2, "GND")])
+    u = _fp("U1", "LDO", "30 10", [("1", 0, 0, "VBUS")])
+    return (j + d + u + _seg(5, 10, 8, 10, "VBUS") + _seg(8, 10, 30, 10, "VBUS")
+            + _via(8, 13))
+
+
+def test_vbus_without_contract_is_rated_at_5v25(tmp_path):
+    payload, kinds = _run(_pcb(tmp_path, _vbus("ESD5Z5.0T1G")))
+    v = [x for x in payload["violations"] if x["kind"] == "esd_clamp_vrwm"]
+    assert len(v) == 1 and v[0]["severity"] == "error"
+    assert v[0]["vrwm"] == 5.0 and v[0]["working_v"] == 5.25
+    r = payload["checked"][0]["lines"][0]["rating"]
+    assert "Table 7-7" in r["working_v_from"]
+    # a 5.5 V stand-off clears the maximum
+    payload, kinds = _run(_pcb(tmp_path, _vbus("ESD441")))
+    assert "esd_clamp_vrwm" not in kinds
+
+
+@pytest.mark.parametrize("contract,fails", [(5.0, False), (9.0, True)])
+def test_vbus_declared_contract_is_used(tmp_path, contract, fails):
+    payload, kinds = _run(_pcb(tmp_path, _vbus("ESD5Z5.0T1G")),
+                          {"pd_source": {"contract_v": contract}})
+    assert ("esd_clamp_vrwm" in kinds) == fails, kinds
+    r = payload["checked"][0]["lines"][0]["rating"]
+    assert r["working_v"] == contract
+    assert r["working_v_from"] == "pd_source.contract_v"
 
 
 def _rail_behind(series: str, net: str = "+12V") -> Path:
@@ -999,7 +1159,7 @@ PINNED_ESD = {
 
 
 def test_pinned_boards_keep_every_real_esd_hit():
-    """#1496 bar: all 33 hits triaged real stay found, and what is left
+    """#1496 bar: all 32 hits triaged real stay found, and what is left
     beyond them is the known false ones with a stated reason."""
     real, false, got = set(), set(), set()
     for board, rel in PINNED_ESD.items():
@@ -1016,7 +1176,7 @@ def test_pinned_boards_keep_every_real_esd_hit():
             pcb, json.loads(cons.read_text()) if cons.is_file() else None,
             cdir / "parts" if (cdir / "parts").is_dir() else None)
         got |= {(board, v["kind"], v["net"], tuple(v["refs"])) for v in viols}
-    assert len(real) == 33
+    assert len(real) == 32
     assert real <= got, sorted(real - got)
     assert got - real <= false, sorted(got - real - false)
 

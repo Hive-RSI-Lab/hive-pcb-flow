@@ -17,6 +17,15 @@ what the layout code thinks it placed. Counts per sheet:
   not_upright a transistor drawn against the current: an N part's drain or
               collector below its source or emitter, a P part's above
               (dual parts and box symbols are not judged)
+  mark_wire   a power symbol, or its name, on another net's wire
+  mark_stray  a power symbol's name nearer another part than its own glyph, so
+              it reads as that part's
+  gap_wires   two nets' wires in one line, end to end with a short empty gap
+  wire_cross  two nets' wires crossing
+  wire_touch  a wire's end or a pin on the middle of a wire, with no junction:
+              it reads as joined, and KiCad's netlist says it is not
+  label_twin  one local label name said twice on one wired node, within
+              TWIN_NEAR of each other: a reader takes the two for two nets
 
 and for the whole project:
 
@@ -38,7 +47,6 @@ import argparse
 import json
 import math
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -55,6 +63,14 @@ MIN_OVERLAP = 0.25       # mm: both ways, so a kerning touch isn't an overlap
 TOUCH = 0.05             # mm: two words nearer than this read as touching
 TITLE_W, TITLE_H = 115.0, 45.0   # the title block, up from the page's corner
 FRAME = 13.0             # the page frame and its tick labels
+MARK_PAD = 0.5           # mm: a power symbol nearer than this to another net's wire sits on it
+                         # (a neighbour pin's wire at pin pitch clears a GND body by 1.27)
+TOUCH_WIRE = 0.5         # mm: a power symbol's name nearer than this to another net's wire
+PHRASE_GAP = 0.9         # text heights: words closer than this read as one phrase
+STRAY_OWN = 0.5          # mm: a power name not this much nearer its own glyph than another part reads as that part's
+TIP_OWN = 0.05           # mm: a pin tip this near a mark's glyph is the pin it stands on
+NAME_REACH = 6.0         # mm: how far from its symbol a power symbol's name is looked for
+GAP_MM = 7.62            # mm: two nets' runs in one line nearer than this read as one wire
 PAIR_MM = 38.1           # clear gap between a pair's bodies past which it doesn't read as one
 
 
@@ -245,15 +261,240 @@ def close_wires(segs: list[tuple]) -> list[tuple]:
     return bad
 
 
-def text_wire(ws: list[tuple], segs: list[tuple]) -> list[tuple]:
+def wire_cross(segs: list[tuple]) -> list[tuple]:
+    """A level and an upright wire that cross, neither ending on the other:
+    no join, but the eye must check the missing dot (pd-trigger's D5_A
+    riser through ZBIAS)."""
+    e = 1e-3
+    hs = [s for s in segs if abs(s[1] - s[3]) < e and s[2] - s[0] > e]
+    vs = [s for s in segs if abs(s[0] - s[2]) < e and s[3] - s[1] > e]
+    return [((v[0], h[1]), h, v) for h in hs for v in vs
+            if h[0] + e < v[0] < h[2] - e and v[1] + e < h[1] < v[3] - e]
+
+
+def wire_touch(sheet: sl.Sheet, segs: list[tuple]) -> list[tuple]:
+    """Wire ends and pins that lie strictly inside a wire with no junction
+    there: (point, wire). KiCad joins nothing at such a point, so no netlist
+    check sees it, but it reads as a join, and adding the dot makes it one:
+    pd-trigger's GND mark at J1 stood on the middle of a VBUS wire."""
+    e = 1e-3
+
+    def key(p):
+        return (round(p[0], 2), round(p[1], 2))
+    dots = {key(sl.sr._nums(sl.sr._kid(j, "at"))) for j in sl.sr._kids(sheet.root, "junction")}
+    pts = {key(p) for w in sheet.wires for p in (w[0], w[-1])}
+    pts |= {key(s.pin_page(p)) for s in sheet.syms for p in s.visible_pins()}
     bad = []
-    for w in ws:
+    for x, y in sorted(pts - dots):
+        for s in segs:
+            if (abs(s[1] - s[3]) < e and abs(y - s[1]) < 0.01 and s[0] + 0.01 < x < s[2] - 0.01) or \
+               (abs(s[0] - s[2]) < e and abs(x - s[0]) < 0.01 and s[1] + 0.01 < y < s[3] - 0.01):
+                bad.append(((x, y), tuple(round(v, 2) for v in s)))
+                break
+    return bad
+
+
+SPACE_MM = 1.5           # mm: two words of one line nearer than this are one phrase
+
+
+def _joins(ws: list[tuple], phrases: set) -> list[tuple]:
+    """The spaces inside a phrase: one box per pair of words drawn one after
+    the other on one line, less than SPACE_MM apart, that one text of the
+    sheet holds as "a b" (PHRASES: the sheet's strings). pd-trigger's F1 leg
+    ran down between "50V" and "X5R" of C1B's value and touched neither
+    word; two labels side by side ("CC2", "CC1") are not a phrase."""
+    out = []
+    for a, b in zip(ws, ws[1:]):
+        if not any(f"{a[4]} {b[4]}" in t for t in phrases):
+            continue
+        if abs(a[1] - b[1]) < 0.3 and abs(a[3] - b[3]) < 0.3 and 0 < b[0] - a[2] < SPACE_MM:
+            out.append((a[2], max(a[1], b[1]), b[0], min(a[3], b[3]), a[4] + " " + b[4]))
+        elif abs(a[0] - b[0]) < 0.3 and abs(a[2] - b[2]) < 0.3 and 0 < a[1] - b[3] < SPACE_MM:
+            # upright text reads bottom to top: the next word sits above
+            out.append((max(a[0], b[0]), b[3], min(a[2], b[2]), a[1], a[4] + " " + b[4]))
+    return out
+
+
+def text_wire(ws: list[tuple], segs: list[tuple], joins: list = ()) -> list[tuple]:
+    bad = []
+    for w in ws + list(joins):
         for s in segs:
             # a wire is a line: pad it so the box test sees it
             if _hit(w, (s[0] - 0.13, s[1] - 0.13, s[2] + 0.13, s[3] + 0.13), 0.2):
                 bad.append((w[4], tuple(round(v, 2) for v in s)))
                 break
     return bad
+
+
+def _near(box: tuple, s: tuple, pad: float) -> bool:
+    """A wire run (x0, y0, x1, y1) within PAD of BOX."""
+    return (s[0] - pad < box[2] and s[2] + pad > box[0]
+            and s[1] - pad < box[3] and s[3] + pad > box[1])
+
+
+def mark_wire(sheet: sl.Sheet, ws: list[tuple], segs: list[tuple]) -> list[tuple]:
+    """Power symbols drawn on another net's wire: the symbol within MARK_PAD of
+    a run that is not its own net's, or its name within TOUCH_WIRE of one.
+    pd-trigger's D1 GND sat by the VBUS trunk's junction with "GND" on the
+    VBUS wire: it read as GND tied to VBUS, and no word crossed a line."""
+    bad = []
+    nets = getattr(sheet, "seg_net", None)
+    if nets is None or len(nets) != len(segs):
+        return bad
+    for s in sheet.syms:
+        if not s.is_power or s.is_flag:
+            continue
+        own = sheet.sym_net.get(id(s))
+        body = s.body_box()
+        cx, cy = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
+        name = _name_of(s, ws)
+        # ... and the way from its body to its name, which another net's wire
+        # must not cut: pd-trigger's J1 GND printed left of the CC1 wire with
+        # its arrow right of it, and read as naming CC1
+        way = None if name is None else (
+            (cx, cy), ((name[0] + name[2]) / 2, (name[1] + name[3]) / 2))
+        for k, g in enumerate(segs):
+            if nets[k] is own:
+                continue
+            if _near(body, g, MARK_PAD) or (name is not None and _near(name[:4], g, TOUCH_WIRE)) \
+                    or (way is not None and _cuts(way, g)):
+                bad.append((s.value, s.ref, tuple(round(v, 2) for v in g)))
+                break
+    return bad
+
+
+def _cuts(way: tuple, g: tuple) -> bool:
+    """Does the straight way ((x0, y0), (x1, y1)) cross the level or upright
+    run G (x0, y0, x1, y1) strictly inside both?"""
+    (ax, ay), (bx, by) = way
+    if g[1] == g[3]:
+        y = g[1]
+        if (ay - y) * (by - y) >= 0 or ay == by:
+            return False
+        x = ax + (bx - ax) * (y - ay) / (by - ay)
+        return g[0] < x < g[2]
+    if g[0] == g[2]:
+        x = g[0]
+        if (ax - x) * (bx - x) >= 0 or ax == bx:
+            return False
+        y = ay + (by - ay) * (x - ax) / (bx - ax)
+        return g[1] < y < g[3]
+    return False
+
+
+def gap_wires(sheet: sl.Sheet, segs: list[tuple]) -> list[tuple]:
+    """Two runs of different nets in one line, end to end with a gap under
+    GAP_MM and nothing drawn in it: the eye joins them into one wire.
+    pd-trigger's VSENSE ran into CFG2 at one height, 5 mm apart, with the
+    VSENSE label over the gap."""
+    bad = []
+    nets = getattr(sheet, "seg_net", None)
+    if nets is None or len(nets) != len(segs):
+        return bad
+    things = [s.body_box() for s in sheet.syms]
+    for i, a in enumerate(segs):
+        for j in range(i + 1, len(segs)):
+            b = segs[j]
+            if nets[i] is nets[j]:
+                continue
+            for along, across in ((0, 1), (1, 0)):
+                if not (a[across] == a[across + 2] == b[across] == b[across + 2]):
+                    continue
+                if a[along] == a[along + 2] or b[along] == b[along + 2]:
+                    continue
+                lo, hi = (a, b) if a[along] < b[along] else (b, a)
+                gap = hi[along] - lo[along + 2]
+                if not 0 < gap < GAP_MM:
+                    continue
+                y = a[across]
+                box = [0.0] * 4
+                box[along], box[along + 2] = lo[along + 2] + 0.01, hi[along] - 0.01
+                box[across], box[across + 2] = y - 0.01, y + 0.01
+                if any(_near(box, t, 0.0) for t in things):
+                    continue
+                bad.append(tuple(round(v, 2) for v in (*lo[:2], *hi[2:])))
+    return bad
+
+
+def _name_of(s, ws: list[tuple]):
+    """A power symbol's name: the nearest word that spells it, within NAME_REACH."""
+    body = s.body_box()
+    cx, cy = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
+    # a word inside a phrase is someone's note, not this mark's name:
+    # pcb-0009's R1 prints "GND via 2x flange straps" just above its GND
+    said = [w for w in ws if w[4] == s.value]
+    name = min([w for w in said if _lone(w, ws)] or said,
+               key=lambda w: math.hypot((w[0] + w[2]) / 2 - cx, (w[1] + w[3]) / 2 - cy),
+               default=None)
+    if name is not None and math.hypot((name[0] + name[2]) / 2 - cx,
+                                       (name[1] + name[3]) / 2 - cy) > NAME_REACH:
+        return None
+    return name
+
+
+def _lone(w: tuple, ws: list[tuple]) -> bool:
+    """Whether a word stands alone on its line: no word a space away
+    before or after it."""
+    h = w[3] - w[1]
+    cy = (w[1] + w[3]) / 2
+    for o in ws:
+        if o is w or abs((o[1] + o[3]) / 2 - cy) > h / 2:
+            continue
+        if max(o[0] - w[2], w[0] - o[2]) < PHRASE_GAP * max(h, o[3] - o[1]):
+            return False
+    return True
+
+
+def mark_stray(sheet: sl.Sheet, ws: list[tuple]) -> list[tuple]:
+    """Power symbols whose name is not clearly nearer its own glyph (by
+    STRAY_OWN) than another part's body or pin tip, where a no-connect or a
+    wire meets it, or another rail's glyph. pd-trigger's
+    sideways GND marks printed their name past the glyph's tip: U1's GND read
+    as J1's no-connects', D1's as R14's VIND. One entry per symbol: its name,
+    its ref and the part it reads as naming."""
+    bad = []
+    marks = [s for s in sheet.syms if s.is_power and not s.is_flag]
+    parts = [s for s in sheet.syms if not s.is_power]
+    for s in marks:
+        name = _name_of(s, ws)
+        if name is None:
+            continue
+        box = name[:4]
+        glyph = s.body_box(notes=False)
+        mine = _box_gap(box, glyph)
+        # a name in line with its glyph (across its middle) reads as its
+        # own against one out of line: pcb-0020's GND on its pin's row by
+        # U5, as near the long +3V3 arrow a row up as its small triangle
+        lined = _lined_up(box, glyph)
+
+        def gap(ob) -> float:
+            if lined and not _lined_up(box, ob):
+                return math.inf
+            return _box_gap(box, ob)
+
+        near = None
+        for o in parts:
+            # the tip the mark stands on is its own, not another part's
+            tips = [(*o.pin_page(p), *o.pin_page(p)) for p in o.visible_pins()]
+            d = min([gap(o.body_box(notes=False))]
+                    + [gap(tp) for tp in tips if _box_gap(tp, glyph) > TIP_OWN])
+            if d < mine + STRAY_OWN and (near is None or d < near[0]):
+                near = (d, o.ref)
+        for o in marks:
+            if o is s or o.value == s.value:
+                continue
+            d = gap(o.body_box(notes=False))
+            if d < mine + STRAY_OWN and (near is None or d < near[0]):
+                near = (d, o.value)
+        if near is not None:
+            bad.append((s.value, s.ref, near[1]))
+    return bad
+
+
+def _lined_up(box: tuple, other: tuple) -> bool:
+    """Whether a box runs across the other's middle, across or down."""
+    cx, cy = (other[0] + other[2]) / 2, (other[1] + other[3]) / 2
+    return box[0] <= cx <= box[2] or box[1] <= cy <= box[3]
 
 
 def _box_gap(a: tuple, b: tuple) -> float:
@@ -321,9 +562,9 @@ def measure(sch: Path, cli: str) -> dict:
     sheet = sl.Sheet(sch)
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "s.pdf"
-        subprocess.run([cli, "sch", "export", "pdf", "-o", str(pdf), str(sch)],
-                       capture_output=True, text=True, check=True, timeout=300)
+        sl.kicad([cli, "sch", "export", "pdf", "-o", str(pdf), str(sch)], check=True)
         ws = words(pdf)
+    joins = _joins(ws, {t for t in re.findall(r'"([^"\n]* [^"\n]*)"', Path(sch).read_text())})
     # what a library symbol prints inside its own body is the library's, not the layout's
     ics = [s.body_box() for s in sheet.syms if not s.is_power and not sl.passive_like(s)]
     # ... and a note's own lines are its author's
@@ -345,7 +586,7 @@ def measure(sch: Path, cli: str) -> dict:
             elif _touch(a, b):
                 tc.append((a[4], b[4], round(a[0], 1), round(a[1], 1)))
     segs = _segs(sheet)
-    bodies = []
+    bodies, legs = [], []
     for s in sheet.syms:
         if not s.is_power and sl.passive_like(s) and s.geo:
             # the drawn body only: a pin's own line may carry text beside it,
@@ -355,22 +596,48 @@ def measure(sch: Path, cli: str) -> dict:
             if pts:
                 bodies.append((min(p[0] for p in pts), min(p[1] for p in pts),
                                max(p[2] for p in pts), max(p[3] for p in pts)))
-    tp = [w[4] for w in ws if any(_hit(w, b) for b in bodies)]
-    tw = text_wire(ws, segs)
+            # its pin lines carry its own text, but not a neighbour's:
+            # pd-trigger's C1B value ran across F1's leg, "50V |X5R"
+            own = set(f"{s.ref} {s.value}".split())
+            for pin in s.visible_pins():
+                tip, (ox, oy) = s.pin_page(pin), s.pin_out(pin)
+                inner = (tip[0] - ox * pin.length, tip[1] - oy * pin.length)
+                legs.append(((min(tip[0], inner[0]) - 0.13, min(tip[1], inner[1]) - 0.13,
+                              max(tip[0], inner[0]) + 0.13, max(tip[1], inner[1]) + 0.13), own))
+    tp = [w[4] for w in ws if any(_hit(w, b) for b in bodies)
+          or any(w[4] not in own and _hit(w, g, 0.1) for g, own in legs)]
+    tw = text_wire(ws, segs, joins)
     cw = close_wires(segs)
+    xw = wire_cross(segs)
+    xt = wire_touch(sheet, segs)
+    lt = [(n, at) for n, at, _s in sl.label_twins(sheet)]
     nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
+    mw = mark_wire(sheet, ws, segs)
+    gw = gap_wires(sheet, segs)
+    ms = mark_stray(sheet, ws)
+    # this sheet's pairs alone, so every layout pass's gate (they read only
+    # this dict) refuses a move that puts a part between paired transistors
+    ps = pair_split([sch])
     return {"words": len(ws), "text_text": len(tt), "text_touch": len(tc),
             "text_wire": len(tw), "text_part": len(tp),
-            "close_wires": len(cw), "not_upright": len(nu),
+            "close_wires": len(cw), "wire_cross": len(xw), "wire_touch": len(xt),
+            "label_twin": len(lt), "not_upright": len(nu),
+            "mark_wire": len(mw), "mark_stray": len(ms), "gap_wires": len(gw),
+            "pair_split": len(ps),
             "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
-                         "text_part": tp[:8], "close_wires": cw[:6], "not_upright": nu[:8]}}
+                         "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "wire_touch": xt[:6],
+                         "label_twin": lt[:6],
+                         "not_upright": nu[:8],
+                         "mark_wire": mw[:8], "mark_stray": ms[:8], "gap_wires": gw[:6]}}
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sch", required=True, type=Path)
     ap.add_argument("--out", type=Path)
-    for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright", "pair-split"):
+    for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright",
+              "mark-wire", "mark-stray", "gap-wires", "wire-cross", "wire-touch", "label-twin",
+              "pair-split"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -383,7 +650,8 @@ def main(argv=None) -> int:
             res["sheets"][f.name] = measure(f, cli)
         tot = {k: sum(s[k] for s in res["sheets"].values())
                for k in ("words", "text_text", "text_touch", "text_wire", "text_part", "close_wires",
-                         "not_upright")}
+                         "not_upright", "mark_wire", "mark_stray", "gap_wires", "wire_cross",
+                         "wire_touch", "label_twin")}
         ps = pair_split(sl.sheet_files(a.sch))
         tot["pair_split"] = len(ps)
         res["pair_split"] = ps
@@ -399,7 +667,12 @@ def main(argv=None) -> int:
     over = [k for k, lim in (("text_text", a.max_text_text), ("text_touch", a.max_text_touch),
                              ("text_wire", a.max_text_wire),
                              ("text_part", a.max_text_part), ("close_wires", a.max_close_wires),
-                             ("not_upright", a.max_not_upright), ("pair_split", a.max_pair_split))
+                             ("not_upright", a.max_not_upright), ("mark_wire", a.max_mark_wire),
+                             ("mark_stray", a.max_mark_stray),
+                             ("gap_wires", a.max_gap_wires), ("wire_cross", a.max_wire_cross),
+                             ("wire_touch", a.max_wire_touch),
+                             ("label_twin", a.max_label_twin),
+                             ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]
     return 1 if over else 0
 

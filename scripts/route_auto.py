@@ -378,6 +378,59 @@ def hdi_landing_sites(bg: geom.BoardGeom) -> list[tuple]:
     return out
 
 
+def _hole_free(poly) -> list:
+    """`poly` (a shapely Polygon) as hole-free pieces: split by a vertical
+    line through each hole until none is left, since a DSN keepout polygon
+    has no holes and dropping a hole would cover what sits in it."""
+    from shapely.geometry import LineString
+    from shapely.ops import split
+    if not poly.interiors:
+        return [poly]
+    x = poly.interiors[0].centroid.x
+    _, y0, _, y1 = poly.bounds
+    out = []
+    for part in split(poly, LineString([(x, y0 - 1), (x, y1 + 1)])).geoms:
+        if part.geom_type == "Polygon":
+            out += _hole_free(part)
+    return out
+
+
+def _dsn_fp_copper(dsn: Path, bg: geom.BoardGeom) -> dict:
+    """Make every footprint copper graphic an obstacle to Freerouting.
+    KiCad's DSN export gives a footprint's copper fp_poly / fp_rect /
+    fp_circle / fp_line / fp_arc to its image only as an outline, which
+    Freerouting doesn't route around; DRC sees the graphic as net-less
+    copper, so a track across it is a short. On ulx3s a BTN_U track crossed
+    RP1's bridge (a normally closed solder jumper, `*_Jumper_NC`). Each
+    graphic, less its own footprint's pads on that layer so their nets
+    still reach them, becomes a polygon keepout on its layer (Freerouting
+    keeps its copper clearance from a keepout). Returns the facts."""
+    from shapely.ops import unary_union
+    if not bg.fp_copper:
+        return {}
+    text = dsn.read_text(encoding="utf-8")
+    pads: dict[str, list] = {}
+    for p in bg.pads_of():
+        pads.setdefault(p.ref, []).append(p)
+    polys, refs = [], set()
+    for c in bg.fp_copper:
+        g = c["shape"]
+        own = [p.poly for p in pads.get(c["ref"], ()) if p.on(c["layer"])]
+        if own:
+            g = g.difference(unary_union(own))
+        for part in getattr(g, "geoms", [g]):
+            if part.geom_type != "Polygon" or part.area < 1e-4:
+                continue
+            for piece in _hole_free(part.simplify(0.005)):
+                if piece.area >= 1e-4:
+                    polys.append((c["layer"], list(piece.exterior.coords)))
+                    refs.add(c["ref"])
+    text, added = routelib.dsn_poly_keepouts(text, polys)
+    if added:
+        dsn.write_text(text, encoding="utf-8")
+    return {"refs": sorted(refs), "keepouts": added} if added else {}
+
+
 def _dsn_hdi_sites(dsn: Path, bg: geom.BoardGeom) -> dict:
     """On an HDI build whose spans Freerouting isn't offered (OFFER_SPANS),
     hold every fine BGA's microvia landing sites free (#1708). Freerouting
@@ -820,6 +873,46 @@ def _snap_neckdowns(staged: Path, before: set) -> list[str]:
     return done
 
 
+def _board_min_width(staged: Path) -> float:
+    """The .kicad_pro's rules.min_track_width beside `staged`, 0 when it
+    names none (no stock default: a guessed floor would strip good copper)."""
+    try:
+        proj = json.loads(staged.with_suffix(".kicad_pro").read_text(
+            encoding="utf-8"))
+        rules = proj["board"]["design_settings"]["rules"]
+        return float(rules.get("min_track_width") or 0.0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def _strip_sub_floor(staged: Path, before: set) -> list[str]:
+    """Strip the tracks the SES import laid under their width floor (#1646).
+
+    Freerouting 2.5/2.6 lay short segments a hair under the board's
+    min_track_width (0.1874 against 0.2 mm) and report 0 violations; KiCad's
+    DRC then fails the rung on track_width. The floor is the larger of the
+    board minimum and the net's .kicad_dru width rule; a track wholly in its
+    net's neck zone at no less than the neck width keeps (as for KRT's
+    tracks, necklib.under_width_rules). Only tracks not on the board before
+    the import go. The finishes relay the gap at the rule width. Returns the
+    uuids stripped."""
+    import route_critical as rc
+    board_min = _board_min_width(staged)
+    dru = rc.dru_net_floors(staged.with_suffix(".kicad_dru"), "track_width")
+    bg = geom.BoardGeom.from_file(staged)
+    new = {t.uuid for t in bg.tracks_of() if t.uuid and t.uuid not in before}
+    if not new:
+        return []
+    floors = {t.net: max(board_min, dru.get(t.net, 0.0))
+              for t in bg.tracks_of() if t.uuid in new}
+    gone = [r["uuid"] for r in necklib.under_width_rules(
+        bg, floors, necklib.read_necks(staged), new)]
+    if gone:
+        route_edit.apply_ops(staged, [{"op": "remove", "uuid": u}
+                                      for u in gone])
+    return gone
+
+
 def _seg_len(block: str) -> float:
     import route_critical as rc
     try:
@@ -888,6 +981,7 @@ def route_probe(pcb: Path, *, passes: int = 4, timeout_s: int = 180,
     _dsn_courtyards(staged, dsn)
     _dsn_hole_rules(staged, dsn, bg)
     _dsn_hdi_sites(dsn, bg)
+    _dsn_fp_copper(dsn, bg)
     merged = _dsn_merge_wires(dsn)
     _dsn_barriers(staged, dsn)
     facts = routelib.run_freerouting(
@@ -1155,16 +1249,30 @@ def _timeout_report(pcb: Path, rungs: list[dict], limit: int, work: Path,
     with no session (an escaped board: passes of 30 s to 3.5 min on a
     6-layer BGA field). Not a crash and not a routed board: the board is
     untouched, the routing is NOT JUDGED, and the reason says why, with
-    the last pass each rung reached so the caller can raise --timeout-s."""
+    the last pass each rung reached so the caller can raise --timeout-s.
+    When every rung's log says the session completed with Freerouting's own
+    job timeout and still no SES came, the time limit was not the cause:
+    the CLI missed writing it (#1565), more time would not help, and the
+    kind is route_session_unwritten."""
     last = [{"rung": r["rung"], "passes": r.get("passes"),
              "unrouted_at_kill": r.get("unrouted"),
-             "kill_reason": r.get("kill_reason")} for r in rungs]
-    why = (f"route_timeout: every Freerouting rung ({len(rungs)}) hit the "
-           f"{limit} s limit before writing a session and {fallback}; the "
-           "board is untouched and its routing not judged (raise "
-           "--timeout-s, or fewer passes per rung)")
+             "kill_reason": r.get("kill_reason"),
+             "job_timeout_hit": r.get("job_timeout_hit")} for r in rungs]
+    if all(r.get("job_timeout_hit") for r in rungs):
+        kind = "route_session_unwritten"
+        why = (f"{kind}: every Freerouting rung ({len(rungs)}) ended its "
+               "session at Freerouting's job timeout but wrote no SES, and "
+               f"{fallback}; the board is untouched and its routing not "
+               "judged (a Freerouting CLI fault, #1565: more time will not "
+               "help; check the overlay class is on the classpath)")
+    else:
+        kind = "route_timeout"
+        why = (f"{kind}: every Freerouting rung ({len(rungs)}) hit the "
+               f"{limit} s limit before writing a session and {fallback}; "
+               "the board is untouched and its routing not judged (raise "
+               "--timeout-s, or fewer passes per rung)")
     v = checklib.violation("route_auto", "error", None, None, None, [], why,
-                           "route_auto", kind="route_timeout",
+                           "route_auto", kind=kind,
                            rungs=last, limit_s=limit)
     return {"script": "route_auto", "status": "violations",
             "board": str(pcb), "counts": checklib.summarize([v]),
@@ -1571,6 +1679,7 @@ def run(argv: list[str] | None = None):
     hole_rules = _dsn_hole_rules(staged, dsn, bg)
     grown = hole_rules.pop("grown")
     dsn_hdi_sites = _dsn_hdi_sites(dsn, bg)
+    dsn_fp_copper = _dsn_fp_copper(dsn, bg)
     dsn_wires_merged = _dsn_merge_wires(dsn)
     fixed = routelib.dsn_fixed_copper(dsn.read_text(encoding="utf-8"))
     dsn_barriers = _dsn_barriers(staged, dsn)
@@ -1595,7 +1704,9 @@ def run(argv: list[str] | None = None):
                  "passes": len(facts.get("passes", [])),
                  "timed_out": facts.get("timed_out"),
                  "kill_reason": facts.get("kill_reason"),
-                 "ses_written": facts.get("ses_written")}
+                 "ses_written": facts.get("ses_written"),
+                 "session_completed": facts.get("session_completed"),
+                 "job_timeout_hit": facts.get("job_timeout_hit")}
         rungs.append(entry)
         if facts.get("oom"):
             # Out of its heap cap (#897): a later rung asks more of the same
@@ -1713,6 +1824,9 @@ def run(argv: list[str] | None = None):
         dd["fix_restored"] = _restore_fixed(pristine, trial, fixed)
         # 4d. Freerouting's pin neckdowns a hair under a neck rule (#998)
         dd["neckdowns_snapped"] = len(_snap_neckdowns(trial, uuids_before))
+        # 4e. what is still under its width floor goes before the rung is
+        # graded; the finishes relay it at the rule width (#1646)
+        dd["sub_floor_stripped"] = len(_strip_sub_floor(trial, uuids_before))
         if args.tries <= 1:
             imported, dedup_facts = imp, dd
             best_i, best_facts, fr_ok = i, facts, True
@@ -1945,6 +2059,7 @@ def run(argv: list[str] | None = None):
             "dsn_track_bans": dsn_track_bans,
             "dsn_barriers": dsn_barriers,
             **({"dsn_hdi_sites": dsn_hdi_sites} if dsn_hdi_sites else {}),
+            **({"dsn_fp_copper": dsn_fp_copper} if dsn_fp_copper else {}),
             "dsn_hole_rules": hole_rules,
             "dsn_wires_merged": dsn_wires_merged,
             "krt_finish": finish_facts,

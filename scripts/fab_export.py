@@ -29,6 +29,13 @@ or --out. Exit 0 success / 2 error (an export has no "violations" state).
 CLI:
   fab_export.py --pcb board.kicad_pcb --out-dir fab/ [--name NAME]
                 [--layers F.Cu,B.Cu,...] [--no-zip] [--out manifest.json]
+                [--allow-stale] [--allow-unreleased]
+
+Refusals before anything is written: a board that changed after a release
+gate passed (StaleBoardError, --allow-stale), and an upload zip while a
+release gate is recorded failing in state.json (ReleaseGateFailing,
+--allow-unreleased; --no-zip scratch exports are not refused). The manifest
+records the override used.
 """
 from __future__ import annotations
 
@@ -148,9 +155,10 @@ def via_fill_facts(pcb: Path) -> dict:
     """What the board asks of the via process: vias with filling/capping set
     (board default or per via) and vias landing inside an SMD pad
     (via-in-pad, whose barrel drains paste unless filled: the drill reaching
-    check_wicking.INTRUDE_MM into the pad copper, #1653), plus the vias whose
-    annulus only touches a pad (annulus_on_pad, info). Reuses check_wicking's
-    reader."""
+    check_wicking.INTRUDE_MM into the pad's copper or mask opening, #1653,
+    #1580), plus the vias whose annulus only touches a pad (annulus_on_pad,
+    info). One row per via and pad entered; count_vias counts the vias.
+    Reuses check_wicking's reader."""
     import sexpdata
     import check_wicking as cw
     root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
@@ -165,26 +173,36 @@ def via_fill_facts(pcb: Path) -> dict:
     pads = [p for ps in cw.read_pads(root, dflt).values() for p in ps
             if p["kind"] == "smd"]
     # #1653: the drill circle, not the centre, decides: a hole reaching
-    # INTRUDE_MM into the pad copper drains paste (check_wicking's rule);
-    # a via whose annulus only touches the pad is an info line
+    # INTRUDE_MM into the pad drains paste; a via whose annulus only touches
+    # the pad is an info line. #1580 item 7: "the pad" is its copper or its
+    # mask opening (check_wicking judges the opening, which a mask margin
+    # widens), on every side the via reaches, so no pad it flags goes unlisted
     in_pad, annulus = [], []
     for v in vias:
-        drill_in = ring_on = None
+        drill_in, ring_on = {}, None
         for p in pads:
-            if cw._intrusion(v, p["copper"]) >= cw.INTRUDE_MM - 1e-9:
-                drill_in = p
-                break
-            if ring_on is None and p["copper"].intersects(
+            s = p["cu_side"]
+            if s is None or s not in v["sides"]:    # None: a paste-only pad
+                continue
+            shapes = [p["copper"], p["mask"].get(s, p["copper"])]
+            if any(cw._intrusion(v, g) >= cw.INTRUDE_MM - 1e-9
+                   for g in shapes):
+                drill_in.setdefault((p["ref"], p["number"]), p)
+            elif ring_on is None and p["copper"].intersects(
                     cw.Point(v["at"]).buffer(v["diameter"] / 2.0)):
                 ring_on = p
-        hit = drill_in or ring_on
-        if hit is not None:
+        for hit in drill_in.values() or ([ring_on] if ring_on else []):
             (in_pad if drill_in else annulus).append({
                 "ref": hit["ref"], "pad": hit["number"],
                 "at": [round(v["at"][0], 3), round(v["at"][1], 3)],
                 "filled": bool(v["filled"] or v["capped"])})
     return {"filled_vias": sum(1 for v in vias if v["filled"] or v["capped"]),
             "in_pad": in_pad, "annulus_on_pad": annulus}
+
+
+def count_vias(rows: list[dict]) -> int:
+    """Vias among via_fill_facts rows: one via has a row per pad it enters."""
+    return len({tuple(e["at"]) for e in rows})
 
 
 def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
@@ -196,7 +214,7 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
         return None
     lines = [f"# Via process for {pcb.stem}", "",
              f"- Vias with filling/capping requested: {f['filled_vias']}",
-             f"- Vias inside SMD pads (via-in-pad): {len(f['in_pad'])}", "",
+             f"- Vias inside SMD pads (via-in-pad): {count_vias(f['in_pad'])}", "",
              "Order option: select **via fill / plugged vias (epoxy filled, "
              "capped)** on the quote page. Standard tented vias drain paste "
              "from these joints.", ""]
@@ -212,7 +230,7 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
                   for e in f["annulus_on_pad"]]
     path = out_dir / "VIA-FILL.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path, {"filled_vias": f["filled_vias"], "in_pad": len(f["in_pad"])}
+    return path, {"filled_vias": f["filled_vias"], "in_pad": count_vias(f["in_pad"])}
 
 
 def aux_origin(pcb: Path) -> tuple[float, float] | None:
@@ -407,15 +425,24 @@ class StaleBoardError(RuntimeError):
     """The board changed after the gates passed (#684)."""
 
 
+class ReleaseGateFailing(RuntimeError):
+    """A release gate is recorded failing: no upload zip without an override
+    (#1604). The stale check only reads gates that passed, so a board whose
+    verify had stayed 'fail' exported a release zip unchallenged."""
+
+
 def stale_gates(pcb: Path) -> dict:
-    """{board_digest, workspace, checked, stale} for `pcb`. Compares the pcb
-    digest each passed release gate recorded in the workspace's state.json
-    with the board on disk. No workspace above the board (a corpus board, a
-    scratch export) or no state.json gate record = nothing to compare."""
+    """{board_digest, workspace, checked, stale, failing} for `pcb`. Compares
+    the pcb digest each passed release gate recorded in the workspace's
+    state.json with the board on disk, and lists in `failing` each release
+    gate whose recorded status is anything but pass ({gate: status}). No
+    workspace above the board (a corpus board, a scratch export) or no
+    state.json gate record = nothing to compare."""
     import statelib
     ws = statelib.find_workspace(pcb)
     out = {"board_digest": statelib.hash_artifact(pcb, statelib.norm_for_path(pcb)),
-           "workspace": str(ws) if ws else None, "checked": [], "stale": {}}
+           "workspace": str(ws) if ws else None, "checked": [], "stale": {},
+           "failing": {}}
     if ws is None:
         return out
     try:
@@ -426,6 +453,8 @@ def stale_gates(pcb: Path) -> dict:
         entry = (data.get("gates") or {}).get(g) or {}
         last = entry.get("last") or {}
         rec = (last.get("inputs") or {}).get("pcb")
+        if entry.get("status") not in (None, "pass"):
+            out["failing"][g] = entry["status"]
         if entry.get("status") != "pass" or not rec:
             continue
         out["checked"].append(g)
@@ -436,7 +465,7 @@ def stale_gates(pcb: Path) -> dict:
 
 def run(pcb: Path, out_dir: Path, name: str | None = None,
         layers: list[str] | None = None, make_zip: bool = True,
-        allow_stale: bool = False) -> dict:
+        allow_stale: bool = False, allow_unreleased: bool = False) -> dict:
     if not pcb.exists():
         raise FileNotFoundError(f"board not found: {pcb}")
     fresh = stale_gates(pcb)
@@ -445,6 +474,15 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
             f"{pcb.name} changed after gate(s) {', '.join(sorted(fresh['stale']))} "
             f"passed (recorded pcb digest differs from the board on disk): "
             f"re-run those gates, or pass --allow-stale to export anyway")
+    if make_zip and fresh["failing"] and not allow_unreleased:
+        raise ReleaseGateFailing(
+            f"{pcb.name}: release gate(s) "
+            + ", ".join(f"{g} ({s})" for g, s in sorted(fresh["failing"].items()))
+            + " recorded failing in state.json, so no upload zip is written: "
+            "fix the board and re-run those gates until they pass (the dfm "
+            "gate audits its own scratch export, so it needs no zip; "
+            "--no-zip still exports), or pass --allow-unreleased to zip "
+            "anyway (the manifest records it)")
     cli = kc.resolve_cli()
     name = name or pcb.stem
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -533,6 +571,11 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
         "board_digest": fresh["board_digest"],
         "gates_checked": fresh["checked"],
         **({"stale_gates": sorted(fresh["stale"])} if fresh["stale"] else {}),
+        **({"failing_gates": dict(sorted(fresh["failing"].items()))}
+           if fresh["failing"] else {}),
+        **({"allow_stale": True} if allow_stale and fresh["stale"] else {}),
+        **({"allow_unreleased": True}
+           if allow_unreleased and make_zip and fresh["failing"] else {}),
         **({"order_notes": str(notes)} if notes else {}),
         **({"via_fill": {"note": via_fill[0].name, **via_fill[1]}}
            if via_fill else {}),
@@ -554,13 +597,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-stale", action="store_true",
                     help="export even if a passed gate recorded a different "
                          "board digest (the manifest lists stale_gates)")
+    ap.add_argument("--allow-unreleased", action="store_true",
+                    help="write the upload zip even while a release gate is "
+                         "recorded failing (the manifest lists failing_gates "
+                         "and allow_unreleased)")
     ap.add_argument("--out", help="write JSON manifest here instead of stdout")
     args = ap.parse_args(argv)
 
     try:
         rep = run(Path(args.pcb), Path(args.out_dir), name=args.name,
                   layers=args.layers.split(",") if args.layers else None,
-                  make_zip=not args.no_zip, allow_stale=args.allow_stale)
+                  make_zip=not args.no_zip, allow_stale=args.allow_stale,
+                  allow_unreleased=args.allow_unreleased)
     except Exception as exc:  # noqa: BLE001 (SPEC: any error -> exit 2)
         err = {"script": "fab_export", "status": "error",
                "error": f"{type(exc).__name__}: {exc}"}

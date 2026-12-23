@@ -139,15 +139,15 @@ def test_a_drawing_with_names_on_wires_is_drawn_again_without_name_room(tmp_path
     seen = []
     once = sl._redraw_once
 
-    def fake(sheet, base, fronts):
-        text, rep, b = once(sheet, base, fronts)
+    def fake(sheet, base, fronts, *more):
+        text, rep, b = once(sheet, base, fronts, *more)
         seen.append(fronts)
         return text + ("" if fronts else "\n"), {**rep, "name_hits": 3 if fronts else 1}, b
 
     monkeypatch.setattr(sl, "_redraw_once", fake)
     text, rep, _b = sl.redraw(sl.Sheet(path))
     assert seen == [True, False] and rep["name_hits"] == 1 and text.endswith("\n")
-    monkeypatch.setattr(sl, "_redraw_once", lambda s, b, f: ("x", {"name_hits": 0}, b))
+    monkeypatch.setattr(sl, "_redraw_once", lambda s, b, f, *more: ("x", {"name_hits": 0}, b))
     assert sl.redraw(sl.Sheet(path))[0] == "x"
     _t, rep, _b = once(sl.Sheet(path), 9000, True)
     assert rep["name_hits"] >= 0
@@ -198,6 +198,30 @@ def test_stubs_and_wires_keep_a_pin_pitch_apart():
     assert sl_.close_wires([a, (0.0, 1.27, 10.0, 1.27)])
     assert not sl_.close_wires([a, (0.0, 2.54, 10.0, 2.54)])
     assert not sl_.close_wires([a, (10.0, 1.27, 20.0, 1.27)])
+
+
+def test_a_level_and_an_upright_wire_that_cross_are_flagged():
+    import schem_lint as sl_
+    # pd-trigger: ZBIAS ran level through D5_A's riser, neither ending on the other
+    level, up = (0.0, 5.0, 10.0, 5.0), (4.0, 0.0, 4.0, 10.0)
+    assert len(sl_.wire_cross([level, up])) == 1
+    # a riser that ends on the level wire is a tee, not a crossing
+    assert not sl_.wire_cross([level, (4.0, 0.0, 4.0, 5.0)])
+    # one that stops short, or meets its end, isn't either
+    assert not sl_.wire_cross([level, (4.0, 0.0, 4.0, 4.0)])
+    assert not sl_.wire_cross([level, (10.0, 0.0, 10.0, 10.0)])
+
+
+def test_a_run_goes_round_another_wire_and_never_across_it():
+    # every site pass is gated on wire_cross: a run drawn across a wire was
+    # only found and barred by a round of kicad-cli calls (rf-plasma 47 s to 873 s)
+    riser = {(5, y): {"v"} for y in range(0, 11)}
+    run = sl._loop_route({(0, 5)}, {(10, 5)}, riser, set(), {}, set(), set(), (0, 0, 12, 12))
+    assert run is not None and not set(run) & set(riser)
+    assert max(c[1] for c in run) > 10          # round the riser's top end
+    # a riser the whole box tall: no run, the name stays a label
+    wall = {(5, y): {"v"} for y in range(0, 13)}
+    assert sl._loop_route({(0, 5)}, {(10, 5)}, wall, set(), {}, set(), set(), (0, 0, 12, 12)) is None
 
 
 def test_redrawn_board_has_no_close_wires_or_text_on_text(tmp_path):
@@ -1498,11 +1522,19 @@ def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     assert not sl.diff_netlists(before, sl.netlist(top))
 
 
-def _tia(tmp_path: Path, coupons: int) -> Path:
+def _tia(tmp_path: Path, coupons: int, rail: bool = False) -> Path:
     """electrometer's TIA in small: U2's -IN on SUM, R1 and C1 across
     SUM/OUT, R2 in from IN, and `coupons` guard coupons that sort before U2
-    with a pin on SUM each."""
+    with a pin on SUM each. RAIL: +5V comes in on J4 and goes on out of J5,
+    through C2, as pd-trigger's VBUS ran J1 to J2."""
     s = schlib.Sheet("tia")
+    if rail:
+        s.add_component("Connector:Conn_01x02_Pin", "J4", "5V IN", (25.4, 152.4))
+        s.wire_pins("J4", {"1": "+5V", "2": "GND"})
+        s.add_component("Device:C", "C2", "10u", (63.5, 152.4))
+        s.wire_pins("C2", {"1": "+5V", "2": "GND"})
+        s.add_component("Connector:Conn_01x02_Pin", "J5", "5V OUT", (101.6, 152.4))
+        s.wire_pins("J5", {"1": "+5V", "2": "GND"})
     s.add_component("Amplifier_Operational:OPA1641", "U2", "OPA1641", (152.4, 76.2))
     s.wire_pins("U2", {"2": "SUM", "3": "GND", "6": "OUT", "7": "+5V", "4": "GND"})
     s.add_component("Device:R", "R1", "100M", (50.8, 101.6))
@@ -1673,6 +1705,47 @@ def test_a_note_in_a_symbol_does_not_draw_its_name_onto_it(monkeypatch):
     assert settle(_Flange(geo)) != far
 
 
+def test_a_field_is_centred_by_its_drawn_width():
+    """A left-set field is written centred, so its centre is the drawn width
+    on from the spot: a long value guessed 1.1 mm a letter started left of its
+    spot, on its own part's body (pcb-0005-a's RT401)."""
+    v = "10k B3950 +-1% NTC 0603"
+    form = sl._property_form("Value", v, (100.0, 50.0), "left", False, 90.0)
+    x = float(re.search(r"\(at (\S+) ", form).group(1))
+    drawn = sl.text_box(v, (100.0, 50.0), "left")
+    assert abs((x - sl.ink_w(v) / 2) - drawn[0]) < 1e-3
+    assert 100.0 + sl.text_w(v) / 2 - sl.ink_w(v) / 2 < drawn[0] - 1.0    # the old way
+    form = sl._property_form("Value", v, (100.0, 50.0), "right", False, 0.0)
+    x = float(re.search(r"\(at (\S+) ", form).group(1))
+    assert abs((x + sl.ink_w(v) / 2) - sl.text_box(v, (100.0, 50.0), "right")[2]) < 1e-3
+
+
+def test_a_hanging_parts_pitch_leaves_its_drawn_text():
+    """The next hanging part sits past this one's text as drawn: by the 1.1 mm
+    a letter guess pcb-0007-a's R201 hung 25.4 mm from R202 and its value,
+    2.1 mm wider drawn than guessed, ran onto R202's body."""
+    from types import SimpleNamespace
+    v = "100R 2010 1% 750mW"
+    pitch = sl._shunt_pitch(SimpleNamespace(ref="R201", value=v))
+    assert pitch - sl.SHUNT_TEXT >= sl.ink_w(v)
+    assert sl.snap_up(sl.text_w(v) + sl.SHUNT_TEXT) < pitch    # the old pitch was short
+
+
+def test_an_upright_parts_text_may_end_off_the_grid_clear_of_a_wire():
+    """pcb-0007-a's R201: its value, right-set at 2.54 left of the part, ended
+    on the grid line of the wire running down beside it; the spot half a step
+    further out clears that wire."""
+    r1 = _Flange(_flange_geo())
+    b = r1.body_box(notes=sl.NOTES_IN_FIELD_BOX)
+    cx = (b[0] + b[2]) / 2
+    wx = sl.snap(cx - 2.54)
+    wire = sl.Boxes()
+    wire.add((wx - 0.05, b[1] - 10, wx + 0.05, b[3] + 10))
+    spots = [p["Value"] for p in sl._part_field_places(r1) if p["Value"][2] == "right"]
+    assert any(wire.hits(sl.text_box(r1.value, s[:2], s[2])) for s in spots)
+    assert any(not wire.hits(sl.text_box(r1.value, s[:2], s[2])) for s in spots)
+
+
 def test_a_multi_unit_symbol_keeps_each_units_notes():
     import sexpdata
     lib = sl.sr.parse_lib_symbols(sexpdata.loads("""(kicad_sch (lib_symbols
@@ -1726,6 +1799,456 @@ def test_a_hand_drawn_sheet_gets_its_labels_justified_with_the_netlist_kept(tmp_
     assert sl.netlist(path) == before
 
 
+def _value_on_its_body(tmp_path: Path) -> tuple[Path, str]:
+    """The demo board drawn and wired, then R1's value put on R1's own body:
+    a hand-drawn sheet with a part name schem_layout would skip."""
+    path = _board(tmp_path)
+    report, code = sl.run(path)
+    assert code == 0 and report["sheets"][path.name]["status"] == "redrawn", report
+    sheet = sl.Sheet(path)
+    r1 = next(s for s in sheet.syms if s.ref == "R1")
+    fd = next(f for f in sl._wired_fields(sheet) if f["sym"] is r1 and f["name"] == "Value")
+    a, b = fd["span"]
+    text = sheet.text[:a] + f'(at {sl.fmt(r1.at[0])} {sl.fmt(r1.at[1])}{fd["rest"]})' + sheet.text[b:]
+    path.write_text(text, encoding="utf-8")
+    assert sl.Sheet(path).hand_drawn()
+    return path, text
+
+
+def _r1_value(path: Path) -> tuple[float, float]:
+    sheet = sl.Sheet(path)
+    return next(f["at"] for f in sl._wired_fields(sheet)
+                if f["sym"].ref == "R1" and f["name"] == "Value")
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part(tmp_path):
+    # electrometer analog, bms-4s afe and lite-main are skipped as already
+    # wired, so their names stayed on pins and parts in the site's drawing;
+    # the site's copy (--out-dir) now steps each one clear, the source keeps it
+    import schem_lint as lint
+    path, src = _value_on_its_body(tmp_path / "b")
+    cli = sl._cli()
+    assert lint.measure(path, cli)["text_part"] >= 1
+    before = sl.netlist(path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    rep = report["sheets"][path.name]
+    assert rep["status"] == "skipped" and rep["text_moved"] == 1
+    copy = tmp_path / "view" / path.name
+    now = lint.measure(copy, cli)
+    assert now["text_part"] == 0
+    assert all(now[k] == 0 for k in ("text_text", "text_touch", "text_wire"))
+    assert sl.netlist(copy) == before
+    # only R1's value moved, and not far
+    (x0, y0), (x1, y1) = _r1_value(path), _r1_value(copy)
+    assert 0 < math.hypot(x1 - x0, y1 - y0) <= sl.WIRED_REACH
+    assert '(fields_autoplaced no)' in copy.read_text(encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == src
+    # in place, with no copy, the board's text is never touched
+    report, code = sl.run(path)
+    assert code == 0 and "text_moved" not in report["sheets"][path.name]
+    assert path.read_text(encoding="utf-8") == src
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
+    path, src = _value_on_its_body(tmp_path / "b")
+    real = sl.diff_netlists
+
+    def fake(a, b):
+        # only the text pass's own check is told a net moved
+        if sys._getframe(1).f_code.co_name in ("_settle_wired_text", "tries"):
+            return ["a net moved"]
+        return real(a, b)
+
+    monkeypatch.setattr(sl, "diff_netlists", fake)
+    copy = tmp_path / "view" / path.name
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0 and "text_moved" not in report["sheets"][path.name], report
+    assert copy.read_text(encoding="utf-8") == src
+
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_name_with_a_clean_spot_moves_before_one_with_only_a_spare(tmp_path, monkeypatch):
+    # harvest's VSTOR and GND overlap: VSTOR, first in the file, has no spot
+    # clear of others' tips. Given its spare first, it left GND nothing to step
+    # off, lint refused the spare, and the two stayed overlapping
+    path = _board(tmp_path / "b")
+    report, code = sl.run(path)
+    assert code == 0, report
+    sheet = sl.Sheet(path)
+    first, second = [f for f in sl._wired_fields(sheet)
+                     if f["name"] == "Value" and not f["sym"].is_power][:2]
+    a, b = second["span"]
+    x, y = first["at"]
+    path.write_text(sheet.text[:a] + f'(at {sl.fmt(x)} {sl.fmt(y)}{first["rest"]})'
+                    + sheet.text[b:], encoding="utf-8")
+    ref, other = first["sym"].ref, second["sym"].ref
+    monkeypatch.setattr(sl, "_strays", lambda boxes, sym, bodies, tips=(): sym.ref == ref)
+    copy = tmp_path / "view" / path.name
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    at = {f["sym"].ref: f["at"] for f in sl._wired_fields(sl.Sheet(copy)) if f["name"] == "Value"}
+    assert at[ref] == (x, y)
+    assert at[other] != (x, y)
+
+
+def _wired_tia(tmp_path: Path) -> Path:
+    """_tia with two coupons, drawn and saved: SUM is labelled on each
+    coupon and once at U2, so the sheet is a drawn one with a label loop."""
+    path = _tia(tmp_path, 2)
+    text, _r, _b = sl.redraw(sl.Sheet(path))
+    path.write_text(text, encoding="utf-8")
+    sl._fit(path)
+    assert sl.Sheet(path).hand_drawn()
+    return path
+
+
+def _paper(path: Path) -> str:
+    return re.search(r'\(paper "([^"]*)"\)', path.read_text(encoding="utf-8")).group(1)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_the_site_copy_of_a_wired_sheet_wires_its_label_loops_and_fits_a_smaller_paper(tmp_path):
+    # electrometer analog: U201's feedback parts sat far left, tied on by
+    # the SUM1 and OUT1 labels alone, and a cap row hung 30 mm past an A3;
+    # the site's copy draws the loop as wires and moves the row inside
+    import schem_lint as lint
+    path = _wired_tia(tmp_path / "b")
+    src, paper = path.read_text(encoding="utf-8"), _paper(path)
+    cli = sl._cli()
+    was = lint.measure(path, cli)
+    before = sl.netlist(path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    rep = report["sheets"][path.name]
+    assert rep["status"] == "skipped" and "SUM" in rep["loops_wired"], rep
+    copy = tmp_path / "view" / path.name
+    assert sl.netlist(copy) == before
+    papers = [n for n, _w, _h in schlib.PAPERS]
+    assert rep["paper"] == _paper(copy)
+    assert papers.index(_paper(copy)) < papers.index(paper)
+    # the labels stay; the copy has more wire than the source
+    assert copy.read_text(encoding="utf-8").count('(label "SUM"') == src.count('(label "SUM"')
+    assert copy.read_text(encoding="utf-8").count("(wire") > src.count("(wire")
+    now = lint.measure(copy, cli)
+    assert not [k for k, v in now.items() if isinstance(v, int) and v > was[k]], (was, now)
+    assert path.read_text(encoding="utf-8") == src
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("step", ["_wire_label_loops", "_repack_wired"])
+def test_a_loop_or_repack_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
+    path = _wired_tia(tmp_path / "b")
+    real = sl.diff_netlists
+
+    def fake(a, b):
+        # only this step's own check (or one nested in it) is told a net moved
+        if sys._getframe(1).f_code.co_qualname.split(".")[0] == step:
+            return ["a net moved"]
+        return real(a, b)
+
+    monkeypatch.setattr(sl, "diff_netlists", fake)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0, report
+    key = "loops_wired" if step == "_wire_label_loops" else "paper"
+    assert key not in rep, rep
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
+def test_gap_shifts_close_only_bands_no_group_reaches_into():
+    """Fix O: pd-trigger's site copy kept empty columns 40, 21 and 19 mm
+    wide; everything past such a band slides back to GAP_KEEP cells."""
+    a = ("a", {(0, 0), (10, 5)})
+    b = ("b", {(40, 0), (45, 0)})        # 29 empty columns after a
+    c = ("c", {(44, 30), (60, 30)})      # overlaps b in x: no gap
+    d = ("d", {(70, 0)})                 # 9 empty columns: kept
+    k = sl.GAP_KEEP
+    assert sl._gap_shifts([a, b, c, d], 0) == [0, 29 - k, 29 - k, 29 - k + 9 - k]
+    # rows: a 0..5, b/d 0, c 30: one band of 24 empty rows
+    assert sl._gap_shifts([a, b, c, d], 1) == [0, 0, 24 - k, 0]
+    assert sl._gap_shifts([a, ("e", set())], 0) == [0, 0]
+
+
+def test_a_tied_unit_split_up_costs_its_spread_and_its_distance():
+    """adfbe's note on fix N: a unit placed piece by piece counts where its
+    pieces landed, so a window splitting a tied block ranks after one that
+    keeps it whole (a whole move adds the same measure)."""
+    assert sl._split_far([]) == 0
+    assert sl._split_far([(5, 5, 4)]) == 0
+    assert sl._split_far([(0, 0, 4), (10, 3, 4)]) == 13
+    # with a staying partner: plus the size-weighted middle's distance to it
+    near = {(0, 0), (2, 0)}
+    assert sl._split_far([(0, 0, 3), (4, 0, 1)], near) == 4 + abs(1 - 1)
+    assert sl._split_far([(10, 0, 1)], near) == 9
+
+
+def test_a_notes_lines_move_as_one_group(tmp_path):
+    """pcb-0005-a's power note was one text per line; packed line by line,
+    its last line landed beside the one above it. Lines overlapping in x and
+    NOTE_LEAD or less apart are one group; a note further off is its own."""
+    path = _wired_tia(tmp_path / "b")
+    text = path.read_text(encoding="utf-8")
+    note = ('(text "{w}" (exclude_from_sim no) (at {x} {y} 0)'
+            ' (effects (font (size 1.27 1.27)) (justify left)))')
+    lines = [note.format(w="FIRST LINE OF A NOTE", x=10.16, y=200.66),
+             note.format(w="its second line", x=7.62, y=205.74),
+             note.format(w="a note of its own", x=10.16, y=228.6)]
+    end = text.rstrip().rfind(")")
+    path.write_text(text[:end] + "\n".join(lines) + "\n)\n", encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    groups = sl._wired_groups(path)
+    assert groups
+    words = [sorted(re.match(r'\(text "([^"]*)"', text[a:b]).group(1)
+                    for a, b in spans if text[a:b].startswith("(text "))
+             for spans, _c in groups]
+    words = [w for w in words if w]
+    assert sorted(words) == [["FIRST LINE OF A NOTE", "its second line"],
+                             ["a note of its own"]]
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("spoil", [None, "lint", "netlist"])
+def test_closing_gaps_is_undone_on_a_lint_rise_or_a_netlist_change(tmp_path, monkeypatch, spoil):
+    import schem_lint as lint
+    path = _wired_tia(tmp_path / "b")
+    src, before = path.read_text(encoding="utf-8"), sl.netlist(path)
+    if len(sl._wired_groups(path)) < 2:
+        pytest.skip("one wired group")
+    # every group past the first slides back one cell in x
+    monkeypatch.setattr(sl, "_gap_shifts",
+                        lambda groups, axis, keep=sl.GAP_KEEP:
+                        [0] + [1 if axis == 0 else 0] * (len(groups) - 1))
+    if spoil == "netlist":
+        monkeypatch.setattr(sl, "diff_netlists", lambda a, b: ["changed"])
+    if spoil == "lint":
+        real, calls = lint.measure, []
+
+        def measure(p, cli):
+            m = dict(real(p, cli))
+            calls.append(1)
+            if len(calls) > 1:
+                k = next(k for k, v in m.items() if isinstance(v, int))
+                m[k] += 1
+            return m
+        monkeypatch.setattr(lint, "measure", measure)
+    closed = sl._close_gaps(path, path, before)
+    assert sl.netlist(path) == before
+    if spoil:
+        assert closed == [] and path.read_text(encoding="utf-8") == src
+    else:
+        assert closed == ["x"] and path.read_text(encoding="utf-8") != src
+
+
+def test_a_gather_brings_a_tied_chain_together_and_leaves_the_main_group():
+    """pd-trigger: D2 (ZBIAS) and R6/R7 (ZBIAS, HV_B) sat as islands far
+    from Q1 (HV_B); the chain gathers by Q1, and the big group never moves."""
+    big = {(i, j) for i in range(100) for j in range(60)}
+    q1 = {(200 + i, 100 + j) for i in range(6) for j in range(6)}
+    r67 = {(400 + i, 10 + j) for i in range(4) for j in range(8)}
+    d2 = {(20 + i, 200 + j) for i in range(4) for j in range(4)}
+    groups = [("big", big, [("VBUS", (99, 30))]),
+              ("q1", q1, [("HV_B", (205, 103))]),
+              ("r67", r67, [("HV_B", (400, 12)), ("ZBIAS", (403, 16))]),
+              ("d2", d2, [("ZBIAS", (20, 201))])]
+    plan = dict(sl._gather_plan(groups))
+    assert "big" not in plan and set(plan) <= {"q1", "r67", "d2"} and plan
+    at = {k: {(c[0] + plan.get(k, (0, 0))[0], c[1] + plan.get(k, (0, 0))[1]) for c in cs}
+          for k, cs, _l in groups}
+    # nothing lands on another group
+    keys = list(at)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1:]:
+            assert not at[a] & at[b], (a, b)
+
+    def gap(a, b):
+        return min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at[a] for q in at[b])
+    # the chain sits together: each tie is far shorter than it was
+    assert gap("d2", "r67") < 40 and gap("r67", "q1") < 40
+    # an untied group stays put
+    lone = groups + [("lone", {(300, 300)}, [("NC1", (300, 300))])]
+    assert "lone" not in dict(sl._gather_plan(lone))
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_redrawn_sheet_site_copy_wires_short_ties_and_keeps_the_netlist(tmp_path):
+    """Fix H: a sheet schem_layout redraws (not one the generator wired) gets
+    the gather, short-loop, repack and settle passes in the --out-dir copy;
+    the source is never touched and the copy's netlist is the source's."""
+    import schem_lint as lint
+    path = _tia(tmp_path / "b", 2)
+    src = path.read_text(encoding="utf-8")
+    before = sl.netlist(path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0 and rep["status"] == "redrawn", report
+    assert "site_passes" not in rep, rep
+    copy = tmp_path / "view" / path.name
+    assert sl.netlist(copy) == before
+    assert path.read_text(encoding="utf-8") == src
+    now = lint.measure(copy, sl._cli())
+    assert now["text_text"] == 0 and now["text_touch"] == 0, now
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("step", ["_gather_islands", "_lift_feet", "_pull_tails",
+                                  "_wire_label_loops", "_site_wire_redrawn"])
+def test_a_redrawn_site_pass_that_changes_the_netlist_is_undone(tmp_path, monkeypatch, step):
+    path = _tia(tmp_path / "b", 2)
+    real = sl.diff_netlists
+
+    def fake(a, b):
+        if sys._getframe(1).f_code.co_qualname.split(".")[0] == step:
+            return ["a net moved"]
+        return real(a, b)
+
+    monkeypatch.setattr(sl, "diff_netlists", fake)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep = report["sheets"][path.name]
+    assert code == 0, report
+    if step == "_gather_islands":
+        assert "groups_gathered" not in rep, rep
+    elif step == "_lift_feet":
+        assert "groups_lifted" not in rep, rep
+    elif step == "_pull_tails":
+        assert "tails_pulled" not in rep, rep
+    elif step == "_wire_label_loops":
+        assert "loops_wired" not in rep, rep
+    else:
+        assert rep["site_passes"].startswith("undone"), rep
+        assert not {"groups_gathered", "loops_wired", "paper", "text_moved",
+                    "tails_pulled", "groups_lifted"} & set(rep)
+    monkeypatch.setattr(sl, "diff_netlists", real)
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("undo", [False, True])
+def test_a_rail_between_connectors_is_wired_in_the_site_copy_only(tmp_path, monkeypatch, undo):
+    """Fix I: a supply rail on two connectors' pins gets a wire in the
+    --out-dir copy; the source is untouched, the netlist kept, and a run
+    that moves the netlist is undone."""
+    path = _tia(tmp_path / "b", 2, rail=True)
+    src = path.read_text(encoding="utf-8")
+    assert [n.name() for n in sl._rail_tie_nets(sl.Sheet(path))] == ["+5V"]
+    # fix K's lift sets J4 and J5 by C2, the rail's other foot: no tie left
+    monkeypatch.setattr(sl, "_lift_feet", lambda *a, **k: 0)
+    real = sl.diff_netlists
+    if undo:
+        def fake(a, b):
+            if sys._getframe(1).f_code.co_qualname.split(".")[0] == "_wire_rail_ties":
+                return ["a net moved"]
+            return real(a, b)
+        monkeypatch.setattr(sl, "diff_netlists", fake)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    monkeypatch.setattr(sl, "diff_netlists", real)
+    rep = report["sheets"][path.name]
+    assert code == 0, report
+    if undo:
+        assert "rails_wired" not in rep, rep
+    else:
+        assert rep.get("rails_wired") == ["+5V"], rep
+    assert path.read_text(encoding="utf-8") == src
+    assert sl.netlist(tmp_path / "view" / path.name) == sl.netlist(path)
+
+
+def test_a_repack_moves_only_the_group_past_the_smaller_paper():
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
+    area = schlib._usable(w, h)
+    x0 = math.ceil((area[0] + schlib.FIT_MARGIN) / sl.G) + 4
+    y0 = math.ceil((area[1] + schlib.FIT_MARGIN) / sl.G) + 4
+    big = {(x0 + i, y0 + j) for i in range(30) for j in range(20)}
+    # a small group well past the right edge of an A4
+    far = {(x0 + 200 + i, y0 + j) for i in range(4) for j in range(3)}
+    plan = sl._repack_plan([("big", big), ("far", far)], w, h, 2, 1)
+    assert plan is not None and [s for s, _d in plan] == ["far"]
+    (_s, (dx, dy)), = plan
+    moved = {(c[0] + dx, c[1] + dy) for c in far}
+    # clear of the big group by the pad, and inside the window
+    assert not any((c[0] + ex, c[1] + ey) in big for c in moved
+                   for ex in (-1, 0, 1) for ey in (-1, 0, 1))
+    assert max(c[0] for c in moved) < x0 + 200
+    # more than a third of the sheet never moves: two halves stay apart
+    twin = {(c[0] + 200, c[1]) for c in big}
+    assert sl._repack_plan([("big", big), ("twin", twin)], w, h, 2, 1) is None
+
+
+def test_a_repack_window_holds_on_the_circuit_given_not_a_bigger_note():
+    # rf-de-20m's hk note, 28 lines as one group, outweighed the buck: held
+    # on the note, the window left the circuit to move, too much of the sheet
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
+    area = schlib._usable(w, h)
+    x0 = math.ceil((area[0] + schlib.FIT_MARGIN) / sl.G) + 4
+    y0 = math.ceil((area[1] + schlib.FIT_MARGIN) / sl.G) + 4
+    circuit = {(x0 + i, y0 + j) for i in range(20) for j in range(15)}
+    parts = [(f"p{k}", {(x0 + 14 * k + i, y0 + 20 + j) for i in range(10)
+                        for j in range(10)}) for k in range(6)]
+    note = {(x0 + 150 + i, y0 + j) for i in range(12) for j in range(30)}
+    groups = [("circuit", circuit), *parts, ("note", note)]
+    plan = sl._repack_plan(groups, w, h, 2, 1, anchor=circuit)
+    assert plan is not None and [s for s, _d in plan] == ["note"]
+    assert sl._repack_plan(groups, w, h, 2, 1) is None
+
+def test_groups_tied_by_a_signal_label_are_repacked_as_one_unit():
+    """Fix K: groups that share a signal label move with one offset, so a
+    block drawn as three groups (pd-trigger's HV_B/ZBIAS) is not scattered;
+    a shared rail or ground is no tie."""
+    a = ("a", {(0, 0)})
+    b = ("b", {(5, 0), (6, 0)})
+    c = ("c", {(9, 9)})
+    names = {id("a"): {"HV_B", "GND"}, id("b"): {"HV_B"}, id("c"): {"GND", "+5V"}}
+    units = sl._repack_units([a, b, c], names)
+    assert units == [[a, b], [c]]
+    assert sl._repack_units([a, b, c], None) == [[a], [b], [c]]
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A4")
+    area = schlib._usable(w, h)
+    x0 = math.ceil((area[0] + schlib.FIT_MARGIN) / sl.G) + 4
+    y0 = math.ceil((area[1] + schlib.FIT_MARGIN) / sl.G) + 4
+    big = {(x0 + i, y0 + j) for i in range(30) for j in range(20)}
+    p = {(x0 + 400 + i, y0 + j) for i in range(3) for j in range(3)}
+    q = {(x0 + 406 + i, y0 + j) for i in range(3) for j in range(3)}
+    groups = [("big", big), ("p", p), ("q", q)]
+    names = {id("p"): {"FB_B"}, id("q"): {"FB_B"}}
+    plan = dict(sl._repack_plan(groups, w, h, 2, 1, names))
+    assert plan["p"] == plan["q"]
+    # one tied to a group that stays lands beside it, not just anywhere
+    lone = [("big", big), ("p", p)]
+    near = dict(sl._repack_plan(lone, w, h, 2, 1, {id("big"): {"HV_B"}, id("p"): {"HV_B"}}))
+    free = dict(sl._repack_plan(lone, w, h, 2, 1))
+    dx, dy = near["p"]
+    assert all(x0 - 6 <= c[0] + dx <= x0 + 35 and y0 - 6 <= c[1] + dy <= y0 + 25
+               for c in p)
+    assert near["p"] != free["p"]
+
+
+
+def test_a_tied_block_is_repacked_beside_its_partner_not_by_the_least_move():
+    """Fix N: pd-trigger's D5/D2 block, tied to Q1's by FB_K and HV_B, hung
+    under an A3. Moving both blocks as one kept it stacked under Q1's,
+    and that plan won on the least move; the block now lands by Q1."""
+    _n, w, h = next(p for p in schlib.PAPERS if p[0] == "A3")
+
+    def box(x0, y0, x1, y1):
+        return {(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+
+    def rim(x0, y0, x1, y1):    # a block's ink is thin: its edge will do
+        return box(x0, y0, x1, y1) - box(x0 + 1, y0 + 1, x1 - 1, y1 - 1)
+    groups = [("u1", box(118, 39, 184, 118)), ("j1", box(136, 119, 167, 149)),
+              ("q1", rim(326, 141, 352, 214)), ("d2", rim(320, 222, 351, 264))]
+    names = {id("q1"): {"FB_K", "HV_B"}, id("d2"): {"FB_K", "HV_B"}}
+    plan = dict(sl._repack_plan(groups, w, h, 2, 2, names))
+    q = plan.get("q1", (0, 0))
+    dx, dy = plan["d2"]
+    qx0, qy0, qx1, qy1 = 326 + q[0], 141 + q[1], 352 + q[0], 214 + q[1]
+    # its box starts within a few cells of Q1's box, not under it at a gap
+    gx = max(0, 320 + dx - qx1, qx0 - (351 + dx))
+    gy = max(0, 222 + dy - qy1, qy0 - (264 + dy))
+    assert gx + gy <= 6, (plan, gx, gy)
+
+
 def test_a_label_justify_never_comes_from_its_property():
     text = ('(global_label "VBUS" (shape input) (at 10 40 180) (fields_autoplaced yes)\n'
             '  (property "Intersheetrefs" "${INTERSHEET_REFS}" (at 0 0 0)\n'
@@ -1759,3 +2282,387 @@ def test_a_label_with_no_justify_gets_the_one_its_angle_wants():
     assert '(at 10 60 180) (effects (font (size 1.27 1.27)) (justify right))' in out
     assert '(at 10 70 0) (effects (font (size 1.27 1.27)) (justify left bottom))' in out
     assert sl.match_label_justify(out) == (out, 0)
+
+
+def test_a_lone_part_tied_by_three_names_gathers_and_by_two_stays():
+    """Fix I: pd-trigger's CH224K (U1) is over GATHER_SHARE of the ink but
+    under GATHER_LONE, tied to its DIP switch's group by CFG1-3: it moves by
+    it. With two ties both are too big to move."""
+    big = {(i, j) for i in range(60) for j in range(40)}         # 2400
+    sw = {(300 + i, 10 + j) for i in range(35) for j in range(20)}   # 700
+    u1 = {(500 + i, 200 + j) for i in range(30) for j in range(20)}  # 600
+    assert 0.1 < len(u1) / (len(big) + len(sw) + len(u1)) < 0.25
+
+    def groups(names):
+        return [("big", big, [("VBUS", (59, 20))]),
+                ("sw", sw, [(n, (300, 10 + k)) for k, n in enumerate(names)]),
+                ("u1", u1, [(n, (500, 200 + k)) for k, n in enumerate(names)])]
+    plan = dict(sl._gather_plan(groups(["CFG1", "CFG2", "CFG3"])))
+    assert "u1" in plan and "big" not in plan
+    plan = dict(sl._gather_plan(groups(["CFG1", "CFG2"])))
+    assert not plan
+
+
+def test_a_label_counts_as_level_when_its_text_runs_wider_than_tall():
+    assert sl._level({(0, 0), (1, 0), (2, 0)})
+    assert not sl._level({(0, 0), (0, 1), (0, 2)})
+    assert not sl._level(set())
+
+
+def test_a_kept_label_counts_as_crossed_only_when_a_leg_runs_through_its_words():
+    ws = [(10.0, 9.4, 14.0, 10.6, "HV_OK"), (30.0, 9.4, 34.0, 10.6, "HV_OK")]
+    at = (10.0, 10.0)
+    assert sl._seg_box((12.0, 20.0), (12.0, 5.0)) == (12.0, 5.0, 12.0, 20.0)
+    # an upright leg through the near label's words
+    assert sl._crosses("HV_OK", at, ws, [sl._seg_box((12.0, 20.0), (12.0, 5.0))])
+    # a leg clear of them, and one through the far label only
+    assert not sl._crosses("HV_OK", at, ws, [sl._seg_box((16.0, 20.0), (16.0, 5.0))])
+    assert not sl._crosses("HV_OK", at, ws, [sl._seg_box((32.0, 20.0), (32.0, 5.0))])
+    # another net's words at the same spot are not this label's
+    assert not sl._crosses("FB_B", at, ws, [sl._seg_box((12.0, 20.0), (12.0, 5.0))])
+
+
+def _pin_sym(name, pins, lines=3, extra=""):
+    poly = "(polyline (pts (xy 0 0) (xy 1 1)))" * lines
+    ps = "".join(
+        f'(pin passive line (at 0 {k} 0) (length {ln}) '
+        f'(name "{nm}" (effects (font (size 1.27 1.27)))) '
+        f'(number "{num}" (effects (font (size 1.27 1.27)))))'
+        for k, (nm, num, ln) in enumerate(pins))
+    return (f'(symbol "x:{name}" {extra}(symbol "{name}_0_1" {poly}) '
+            f'(symbol "{name}_1_1" {ps}))')
+
+
+def _pin_sheet(*syms):
+    return ('(kicad_sch (version 20231120) (generator "t")\n'
+            f'  (lib_symbols {" ".join(syms)})\n)\n')
+
+
+def test_pin_names_on_a_drawn_part_and_long_numbers_are_hidden():
+    """Fix I: the BC847BS printed E, B, C across its transistors and the
+    USB-C's "A1-B12" ran into its own pin name; a plain box keeps its text."""
+    drawn = _pin_sym("Q", [("E", "1", 2.54), ("B", "2", 2.54), ("C", "3", 2.54)])
+    box = _pin_sym("U", [("VDD", "1", 2.54), ("GND", "2", 2.54), ("OUT", "3", 2.54)],
+                   lines=0)
+    longnum = _pin_sym("J", [("GND", "A1-B12", 2.54), ("VBUS", "A4", 2.54),
+                             ("CC1", "A5", 2.54)], lines=0)
+    hidden = _pin_sym("H", [("E", "1", 2.54), ("B", "2", 2.54), ("C", "3", 2.54)],
+                      extra="(pin_names (hide yes)) ")
+    text = _pin_sheet(drawn, box, longnum, hidden)
+    ins = sl._crowded_pin_text(text)
+    assert len(ins) == 2, ins
+    out = text
+    for at, s in sorted(ins, reverse=True):
+        out = out[:at] + s + out[at:]
+    q = out[out.index('(symbol "x:Q"'):out.index('(symbol "x:U"')]
+    j = out[out.index('(symbol "x:J"'):out.index('(symbol "x:H"')]
+    u = out[out.index('(symbol "x:U"'):out.index('(symbol "x:J"')]
+    assert "(pin_names (hide yes))" in q and "pin_numbers" not in q
+    assert "(pin_numbers (hide yes))" in j and "pin_names" not in j
+    assert "hide" not in u
+    assert out.count("(", 0) == out.count(")")
+
+
+def test_a_connector_ref_is_told_from_other_parts():
+    assert all(sl._CONNECTOR.match(r) for r in ("J1", "P2", "CN3", "X1", "USB1", "j4"))
+    assert not any(sl._CONNECTOR.match(r) for r in ("U1", "JP1", "R1", "SW1", "XTAL1"))
+
+
+def test_cutting_a_form_takes_its_indent_and_line():
+    text = "(a\n  (b 1)\n  (c 2)\n)\n"
+    a = text.index("(b")
+    b = text.index(")", a) + 1
+    assert sl._cut_span(text, a, b) == "(a\n  (c 2)\n)\n"
+
+
+def test_a_lead_takes_its_own_partner_along_to_the_connector():
+    """Fix J: pd-trigger's U1 goes to J1 (CC1, CC2) as the lead, and SW1's
+    group, tied to U1 only (CFG1-3), joins U1 first so the two arrive
+    together rather than SW1 left behind at U1's old spot."""
+    j1 = {(i, j) for i in range(40) for j in range(40)}               # 1600
+    u1 = {(400 + i, 300 + j) for i in range(20) for j in range(20)}   # 400
+    sw = {(600 + i, 10 + j) for i in range(10) for j in range(10)}    # 100
+    groups = [("j1", j1, [("CC1", (39, 10)), ("CC2", (39, 12))]),
+              ("u1", u1, [("CC1", (400, 300)), ("CC2", (400, 302)),
+                          ("CFG1", (419, 310)), ("CFG2", (419, 312)), ("CFG3", (419, 314))]),
+              ("sw", sw, [("CFG1", (600, 10)), ("CFG2", (600, 12)), ("CFG3", (600, 14))])]
+    plan = dict(sl._gather_plan(groups, anchors=("j1",)))
+    assert "j1" not in plan and "u1" in plan and "sw" in plan, plan
+    at = {k: {(c[0] + plan.get(k, (0, 0))[0], c[1] + plan.get(k, (0, 0))[1]) for c in cs}
+          for k, cs, _l in groups}
+
+    def gap(a, b):
+        return min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at[a] for q in at[b])
+    assert not at["j1"] & at["u1"] and not at["u1"] & at["sw"] and not at["j1"] & at["sw"]
+    assert gap("u1", "j1") < 40 and gap("sw", "u1") < 40, plan
+
+
+def test_a_group_goes_to_the_partner_it_shares_a_signal_with_not_a_rail():
+    """Fix J: D5 (VIND, FB_K) went to R2's corner by VIND, a name on four
+    groups; it goes to Q1, which shares only FB_K with it."""
+    def box(x, y, n):
+        return {(x + i, y + j) for i in range(n) for j in range(n)}
+    d5 = box(500, 10, 4)
+    groups = [("big", box(0, 0, 60), [("VIND", (59, 10))]),
+              ("q1", box(300, 300, 30), [("FB_K", (300, 305))]),
+              ("r2", box(10, 400, 30), [("VIND", (13, 400))]),
+              ("c9", box(200, 100, 30), [("VIND", (200, 100))]),
+              ("d5", d5, [("VIND", (500, 10)), ("FB_K", (503, 13))])]
+    plan = dict(sl._gather_plan(groups))
+    assert set(plan) == {"d5"}, plan
+    moved = {(c[0] + plan["d5"][0], c[1] + plan["d5"][1]) for c in d5}
+    near = min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in moved for q in groups[1][1])
+    assert near < 30, plan
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_pulled_tail_is_kept_only_when_the_netlist_holds(tmp_path, monkeypatch):
+    """Fix J: _pull_tails tries each candidate's texts and keeps one only
+    if the netlist is the same and no schem_lint count rises; a text that
+    renames a net is put back."""
+    path = _tia(tmp_path / "b", 2)
+    src = path.read_text(encoding="utf-8")
+    before = sl.netlist(path)
+    renamed = src.replace('(label "SUM"', '(label "SUMX"', 1)
+    assert sl.diff_netlists(before, sl.netlist(_write(tmp_path / "r", path.name, renamed)))
+    cands = [{"ref": "R1", "pin": "1"}]
+    monkeypatch.setattr(sl, "_fit", lambda p: None)
+    monkeypatch.setattr(sl, "_pull_cands",
+                        lambda p, tried: [c for c in cands if (c["ref"], c["pin"]) not in tried])
+    monkeypatch.setattr(sl, "_pull_texts", lambda p, c: [renamed])
+    assert sl._pull_tails(path, path, before) == []
+    assert path.read_text(encoding="utf-8") == src
+    monkeypatch.setattr(sl, "_pull_texts", lambda p, c: [renamed, src + "\n"])
+    assert sl._pull_tails(path, path, before) == ["R1"]
+    assert sl.netlist(path) == before
+
+
+def _write(d: Path, name: str, text: str) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(text, encoding="utf-8")
+    return d / name
+
+
+def test_a_jogged_run_drags_its_right_angle_arms_and_stubs_the_rest():
+    """Fix K: pd-trigger's CFG1 and CFG3 ran down one line either side of
+    CFG2; _jog_tries moves one run off the line, stretching the wire that
+    meets it at a right angle and stubbing an end with nothing to drag."""
+    text = ('(kicad_sch\n\t(wire (pts (xy 10 10) (xy 10 30)) (stroke (width 0) (type default)) (uuid "a"))\n'
+            '\t(wire (pts (xy 10 10) (xy 13 10)) (stroke (width 0) (type default)) (uuid "b"))\n'
+            '\t(sheet_instances)\n)\n')
+    tries = sl._jog_tries(text, (10.0, 10.0, 10.0, 30.0), "t")
+    by = {}
+    for t in tries:
+        ws = {tuple(float(v) for v in m.groups()) for m in sl._WIRE_FORM.finditer(t)}
+        run = [w for w in ws if w[0] == w[2] and abs(w[3] - w[1]) == 20]
+        assert len(run) == 1, ws
+        by[run[0][0]] = ws
+        assert t.count("(") == t.count(")")
+    assert 12.54 in by and 7.46 in by, sorted(by)
+    # moved right: the arm shrinks to 12.54..20 and the far end gets a stub
+    assert (12.54, 10.0, 13.0, 10.0) in by[12.54] and (10.0, 30.0, 12.54, 30.0) in by[12.54]
+    # moved left: the arm stretches
+    assert (7.46, 10.0, 13.0, 10.0) in by[7.46]
+    # twin: a step that would flip the arm (past x 13) is not tried
+    assert 13.81 not in by and 15.08 not in by and 11.27 in by, sorted(by)
+    # a run that isn't one wire is left alone
+    assert sl._jog_tries(text, (10.0, 10.0, 10.0, 40.0), "t") == []
+
+
+def test_a_value_nearer_another_part_than_its_own_strays():
+    """pd-trigger's R13 "4.7k" printed between R13 and D6 and read as D6's."""
+    from types import SimpleNamespace as NS
+    r13, d6 = NS(is_power=False), NS(is_power=False)
+    bodies = [((0.0, 0.0, 6.0, 2.0), r13), ((0.0, 5.0, 6.0, 8.0), d6)]
+    assert sl._strays([(1.0, 3.0, 4.0, 4.5)], r13, bodies)        # by D6's top
+    assert not sl._strays([(1.0, 2.4, 4.0, 3.4)], r13, bodies)    # under R13
+    gnd = NS(is_power=True)
+    assert not sl._strays([(1.0, 3.0, 4.0, 4.5)], gnd, bodies)    # mark_wire's to judge
+
+
+def test_a_named_net_that_would_cross_is_left_to_its_labels_in_the_site_copy(monkeypatch):
+    # another net's wire runs the whole height between the two pins, so the
+    # only way across it crosses: with keep_cross 0 that way is not drawn
+    pins = [((0, 5), "A", "1"), ((10, 5), "B", "1")]
+    monkeypatch.setattr(sl, "_pin_groups", lambda dr, net: list(pins))
+    for keep, wired in ((None, True), (0, False)):
+        dr = sl.Drawing(None, 0)
+        dr.add_path(sl.Net(2), [(5, y) for y in range(-2, 13)])
+        missed = sl._route_net(dr, sl.Net(1), (-2, -2, 12, 12), 1000, 4, keep_cross=keep)
+        assert bool(dr.wires.get(1)) is wired
+        assert len(missed) == (0 if wired else 1)
+
+
+def test_a_dual_transistor_with_its_pins_on_top_and_bottom_is_turned_to_face_sideways():
+    # pd-trigger's Q1: every pin up or down, so no strip could leave it
+    from types import SimpleNamespace as NS
+    sig, gnd = NS(rail=False), NS(rail=True)
+    ups = {"1": (0, 1), "2": (0, 1), "3": (0, 1), "4": (0, -1), "5": (0, -1), "6": (0, -1)}
+    nets = {"1": gnd, "4": gnd}
+
+    def part(ref):
+        def pin_out(p, at):
+            d = ups[p.num]
+            return (d[1], d[0]) if at[2] % 180 else d
+        return NS(ref=ref, at=(0.0, 0.0, 0.0), key=lambda: ref, pin_out=pin_out,
+                  visible_pins=lambda: [NS(num=n) for n in ups])
+    sheet = NS(pin_net={(r, n): nets.get(n, sig) for r in ("Q1", "U1") for n in ups})
+    assert sl._side_turn(sheet, part("Q1")) == 90.0
+    assert sl._side_turn(sheet, part("U1")) == 0.0   # only a transistor is turned
+
+
+@pytest.mark.parametrize("spread, follows", [(True, False), (False, True)])
+def test_a_strip_stops_at_a_net_whose_parts_lead_many_ways(monkeypatch, spread, follows):
+    # pd-trigger's VIND: its eight parts each lead somewhere else, and a strip
+    # that reached it once ran on through all of them into Q1's block. A tank's
+    # bank of parallel caps is as wide but leads only two ways: it is followed.
+    from types import SimpleNamespace as NS
+
+    def net(i):
+        return NS(id=i, rail=False, ground=False, pins=[])
+    nets = {k: net(k) for k in ["A", "W", "F", "S", "B", "G1", "G2", "G3", "G4"]}
+    a, wide, far = nets["A"], nets["W"], nets["F"]
+    links = {"R1": (a, wide), "R2": (wide, far), "R3": (a, nets["S"]),
+             "R4": (nets["S"], nets["B"])}
+    for k in range(1, sl.STRIP_FAN - 1):
+        links[f"R{4 + k}"] = (wide, nets[f"G{k}"] if spread else far)
+    parts = {r: NS(ref=r, key=lambda r=r: r) for r in links}
+    for ref, (x, y) in links.items():
+        x.pins.append((parts[ref], x))
+        y.pins.append((parts[ref], y))
+
+    def other(sheet, s, p):
+        x, y = links[s.ref]
+        return None, (y if p is x else x)
+    monkeypatch.setattr(sl, "passive_like", lambda s: True)
+    monkeypatch.setattr(sl, "_passives_on",
+                        lambda n, used: [(s, p) for s, p in n.pins if s.ref not in used])
+    monkeypatch.setattr(sl, "_other", other)
+    monkeypatch.setattr(sl, "Strip", lambda: NS(items=[], up=0.0, down=0.0, cut=None))
+    assert sl._fan_out(None, wide) == (sl.STRIP_FAN if spread else 2)
+    strips = sl._build_strips(None, a, set())
+    reached = {s.ref for st in strips for _, s, _, _ in st.items}
+    assert ("R2" in reached) is follows
+    assert {"R1", "R3", "R4"} <= reached
+    # R3 shares A with R1: a branch of its own even when R1's line stops
+    # (network-switch once ran C415's line on into the next part on its net)
+    lines = [{s.ref for _, s, _, _ in st.items} for st in strips]
+    assert not any({"R1", "R3"} <= line for line in lines)
+    # a strip that stops at the wide net keeps it to name past its end
+    assert any(st.cut is wide for st in strips) is not follows
+
+
+def test_a_rail_only_group_gathers_to_the_biggest_group_on_its_rail():
+    """pd-trigger: C5 is tied by VDD alone, and VDD sits on five groups (a
+    rail). It went to the smallest holder, a lone PWR_FLAG, and stayed at
+    the page's corner once CH224K joined its switch; it goes to the main
+    group, where CH224K's VDD is, and the joined group keeps the rail's
+    name so later ties still find it."""
+    big = {(i, j) for i in range(80) for j in range(40)}
+    ic = {(100 + i, 10 + j) for i in range(10) for j in range(10)}
+    flag = {(300, 300), (301, 300)}
+    r2 = {(250 + i, 200 + j) for i in range(3) for j in range(6)}
+    c5 = {(400 + i, 20 + j) for i in range(3) for j in range(6)}
+    groups = [("big", big, [("VDD", (79, 5)), ("CFG1", (79, 20))]),
+              ("ic", ic, [("VDD", (109, 12)), ("CFG1", (100, 20))]),
+              ("flag", flag, [("VDD", (300, 300))]),
+              ("r2", r2, [("VDD", (250, 200))]),
+              ("c5", c5, [("VDD", (401, 20))])]
+    plan = dict(sl._gather_plan(groups))
+    d = plan["c5"]
+    at = {(x + d[0], y + d[1]) for x, y in c5}
+    # by the main group (the IC joined it first), not by the flag or R2
+    near = min(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at for q in big | {
+        (x + plan.get("ic", (0, 0))[0], y + plan.get("ic", (0, 0))[1]) for x, y in ic})
+    assert near < 20
+    assert min(abs(p[0] - 300) + abs(p[1] - 300) for p in at) > 100
+
+
+def test_a_side_of_one_pull_up_per_pin_is_a_staircase():
+    """pd-trigger: SW1's three CFG pins each have one 100k to VDD; they
+    stood 80 mm tall stacked one strip per row. _stair_kind names such a
+    side so each pull-up sits on its own pin's row, stepped out."""
+    def strip(kind, cut=None):
+        s = sl.Strip()
+        s.items = [(kind, None, "1", "VDD")]
+        s.cut = cut
+        return s
+    ups = [("1", None, [strip("up")]), ("2", None, [strip("up")]), ("3", None, [strip("up")])]
+    assert sl._stair_kind(ups) == "up"
+    assert sl._stair_kind([(p, n, [strip("down")]) for p, n, _s in ups]) == "down"
+    assert sl._stair_kind(ups[:1]) is None                       # one pin: no stairs
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("down")])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("series")])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [])]) is None
+    assert sl._stair_kind(ups[:2] + [("3", None, [strip("up", cut="X")])]) is None
+
+
+def test_a_tail_by_a_crowded_pin_looks_in_a_wider_ring():
+    """Fix Q: pd-trigger's C5 found no clear spot within PULL_ROOM of U1's
+    VDD pin (SW1, J1 and the VDD flag round it) and stayed at the far
+    corner; with none, the ring grows PULL_WIDEN times."""
+    cand = {"tc": (100, 0), "qc": (0, 0), "tout": (-1, 0), "qout": (1, 0), "gain": 200}
+    mine = {(100, 0), (101, 0)}
+    r = sl.PULL_ROOM
+    box = (-100, -100, 200, 100)
+    # everything within the first ring is taken
+    crowd = {(x, y) for x in range(-r - 2, r + 3) for y in range(-r - 2, r + 3)}
+    got = sl._pull_clear(mine, crowd, box, cand)
+    assert got, got
+    assert all(max(abs(d[0] + 100), abs(d[1])) > r for _c, d in got)
+    assert all(max(abs(d[0] + 100), abs(d[1])) <= r * sl.PULL_WIDEN for _c, d in got)
+    # a clear first ring is used as before: nothing past it
+    near = sl._pull_clear(mine, set(), box, cand)
+    assert near and all(max(abs(d[0] + 100), abs(d[1])) <= r for _c, d in near)
+    assert len(near) <= sl.PULL_SPOTS
+    # and with no room in either, none
+    full = {(x, y) for x in range(-100, 201) for y in range(-100, 101)}
+    assert sl._pull_clear(mine, full, box, cand) == []
+
+
+def test_a_power_name_past_its_glyph_reads_as_the_next_parts():
+    # pd-trigger: a sideways GND's name past its tip sat by R14, not its glyph;
+    # the pin tip the glyph stands on is its own and isn't held against it
+    glyph = (10.0, 4.0, 12.0, 6.0)
+    r14_body, own_tip = (20.0, 3.0, 24.0, 7.0), (12.0, 5.0, 12.0, 5.0)
+    assert sl._stray_mark((15.0, 4.5, 19.5, 5.5), glyph, [r14_body])
+    assert not sl._stray_mark((9.5, 2.0, 12.5, 3.5), glyph, [r14_body, own_tip])
+
+
+def test_strays_holds_a_power_name_to_other_parts_pins_not_its_own_rail():
+    import types
+    gnd = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
+    gnd2 = types.SimpleNamespace(is_power=True, is_flag=False, value="GND")
+    r1 = types.SimpleNamespace(is_power=False, is_flag=False, value="10k")
+    bodies = [((10.0, 4.0, 12.0, 6.0), gnd), ((14.0, 4.0, 16.0, 6.0), gnd2),
+              ((30.0, 3.0, 34.0, 7.0), r1)]
+    name = [(13.0, 4.5, 15.0, 5.5)]              # between two GND glyphs
+    assert not sl._strays(name, gnd, bodies)
+    # R1's pin reaching under the name makes it read as R1's
+    tips = [((14.0, 5.0, 14.0, 5.0), r1)]
+    assert sl._strays(name, gnd, bodies, tips)
+    # a tip on its own glyph is the pin it stands on
+    assert not sl._strays(name, gnd, bodies, [((12.0, 5.0, 12.0, 5.0), r1)])
+
+
+def test_kicad_timeout_is_retried_with_a_longer_limit(monkeypatch):
+    seen = []
+
+    def slow_once(args, timeout, **kw):
+        seen.append(timeout)
+        if len(seen) == 1:
+            raise sl.subprocess.TimeoutExpired(args, timeout)
+        return sl.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(sl.subprocess, "run", slow_once)
+    assert sl.kicad(["kicad-cli", "x"]).returncode == 0
+    assert seen == list(sl.KICAD_SECS) and seen[1] > seen[0]
+
+
+def test_kicad_timeout_twice_is_raised(monkeypatch):
+    def slow(args, timeout, **kw):
+        raise sl.subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(sl.subprocess, "run", slow)
+    with pytest.raises(sl.subprocess.TimeoutExpired):
+        sl.kicad(["kicad-cli", "x"])

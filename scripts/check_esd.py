@@ -40,7 +40,11 @@ unconnected ones; {"esd": {"exempt_nets": [...]}} drops more. Which parts
 clamp: Value / footprint / MPN matching CLAMP_RE, or {"esd": {"clamps":
 [...]}}. A connector with its own isolation transformer (an RJ45 magjack,
 BARRIER_RE, or {"esd": {"barriers": [...]}}) has its lines recorded behind
-the barrier and not judged.
+the barrier and not judged, except (#1587) a pin whose net is not a declared
+diff-pair or voltage net (constraints diff_pairs, voltages), a pair by name
+on the same connector (ETH_TXP / ETH_TXN), nor a supply rail: a magjack's LED leads bypass the transformer, so with no clamp and no
+shunt C of 100 pF or more to ground within 10 mm it warns
+(magjack_led_unprotected).
 
 Per connector line, the clamp is the clamp pad on the connector's net, or one
 two-pin series part (resistor, bead, inductor, fuse) away. A rail's TVS
@@ -128,6 +132,10 @@ Findings:
                        while the clamp's ground pin is on ground, so its
                        ground-side diode conducts every negative half-cycle;
                        or a two-way clamp stands off less than the peak
+  magjack_led_unprotected
+                       warning: a barrier connector's pin that is not a
+                       declared transformer line (an LED lead) has no clamp
+                       and no shunt C of 100 pF or more within 10 mm
 
 Clamp ratings (#310) come only from reference/esd_clamps.yaml, rows read from
 each maker's datasheet (an LCSC row for a second source's own sheet first,
@@ -137,7 +145,8 @@ usb_ss5 | usb_ss10 | usb_cc | none}, else the net's name (USB D+/D- is taken
 as full speed; the high-speed budget is reported as a fact, hs_cap). HDMI,
 Ethernet, RF and the rest have no cited per-line limit: not judged. The
 working voltage: constraints esd.line_v (a number or {net glob: V}), else
-USB 2.0 VOH max on D+/D-, VBUS (or pd_source.contract_v), or the volts in a
+USB 2.0 VOH max on D+/D-, VBUS's 5.25 V maximum (USB 2.0 Table 7-7; a PD
+contract: pd_source.contract_v), or the volts in a
 power rail's name; CC and other signals are not judged. Every clamped line
 carries fact["rating"].
 
@@ -162,8 +171,10 @@ times cos(angle). Over a ground plane (the nearest other layer whose GND fill
 covers the aggressor) the strike returns in the plane, so M is the loop
 mutual by images, M(d) - M(d_image); with no plane it is the free-space
 partial mutual (an upper bound). Ground nets are not victims; another
-clamped connector line (the pair partner) and power rails (decoupled) are
-listed, not judged. Victim abs max: constraints esd.victim_abs_max_v (a
+clamped connector line (the pair partner), power rails (decoupled) and a
+net that reaches no IC pin (only connectors, test points, passives and
+LEDs, walked across series parts: a USB-C CC line to its 5.1k pull-down)
+are listed, not judged. Victim abs max: constraints esd.victim_abs_max_v (a
 number or {net glob: V}), else the lowest numeric abs max of the ICs' pins on
 that net (sim_inrush.pin_abs_max: the datasheet extractions in --parts, by
 default the board's own parts/, then reference/pin_ratings.yaml), else
@@ -499,6 +510,79 @@ def shunt_cap(bg, cp, on_net: list, best: dict) -> dict | None:
     return out
 
 
+# A barrier connector's pin that is not one of its transformer's declared
+# lines (#1587): a magjack's LED leads, and any other pin wired straight
+# through to the board, are not behind the transformer, so the strike lands
+# on them. A clamp, or a shunt C of at least BARRIER_SHUNT_MIN_F to ground,
+# within BARRIER_GUARD_MM of the pin covers it (judgement: 100 pF is the
+# order of the IEC 150 pF source, so it takes a share of the charge; 10 mm
+# is FAR_MM).
+BARRIER_SHUNT_MIN_F = 100e-12
+BARRIER_GUARD_MM = FAR_MM
+
+
+def declared_nets(constraints: dict | None) -> tuple[set, set]:
+    """(diff-pair nets, voltage nets) from constraints.json: diff_pairs
+    [{p, n}], voltages [{net, voltage}] and nets [{net, voltage}]."""
+    pairs, volts = set(), set()
+    for e in (constraints or {}).get("diff_pairs") or []:
+        if isinstance(e, dict):
+            pairs.update(n for n in (e.get("p"), e.get("n")) if n)
+        elif isinstance(e, (list, tuple)):
+            pairs.update(n for n in e if isinstance(n, str))
+    for key in ("voltages", "nets"):
+        for e in (constraints or {}).get(key) or []:
+            if isinstance(e, dict) and e.get("net") and "voltage" in e:
+                volts.add(e["net"])
+    return pairs, volts
+
+
+_POLE = {"P": "N", "N": "P", "+": "-", "-": "+"}
+
+
+def named_pairs(nets: set) -> set:
+    """The nets among one connector's that pair by name: the same name but
+    a last P / N or + / - (ETH_TXP / ETH_TXN), both present."""
+    out = set()
+    for n in nets:
+        last = n[-1:].upper()
+        if last in _POLE and len(n) > 1 and any(
+                m[:-1] == n[:-1] and m[-1:].upper() == _POLE[last]
+                for m in nets):
+            out.add(n)
+    return out
+
+
+def barrier_guard(bg, cp, on_net: list, best: dict, clamps: set
+                  ) -> dict | None:
+    """The nearest clamp pad, or two-pin C of at least BARRIER_SHUNT_MIN_F
+    to ground, on the pin's line within BARRIER_GUARD_MM (along the tracks,
+    else the straight line): {ref, by, mm, routed}."""
+    from check_decoupling import parse_farads
+    out = None
+    for p in on_net:
+        by = None
+        if p.ref in clamps:
+            by = "clamp"
+        elif CAP_REF_RE.match(p.ref):
+            two = bg.pads_of(ref=p.ref)
+            if len(two) != 2 or not any(is_ground(q.net) for q in two
+                                        if q.number != p.number):
+                continue
+            f = parse_farads(bg.footprints.get(p.ref, {}).get("value"))
+            if f is None or not BARRIER_SHUNT_MIN_F <= f < 1.0:
+                continue
+            by = "shunt_c"
+        if by is None:
+            continue
+        n = _pad_node(p)
+        mm, routed = ((best[n][0], True) if n in best else
+                      (math.dist(cp.copper_center, p.copper_center), False))
+        if mm <= BARRIER_GUARD_MM and (out is None or mm < out["mm"]):
+            out = {"ref": p.ref, "by": by, "mm": mm, "routed": routed}
+    return out
+
+
 def open_jumper(fp: dict, ref: str) -> bool:
     """A jumper that its footprint or Value marks open by default (G11),
     never one a board's name or a net suggests."""
@@ -590,6 +674,40 @@ def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
                     seen.add(q.net)
                     todo.append(q.net)
     return onward
+
+
+# Parts on a neighbour net that cannot be hurt by the volts coupled into it:
+# connectors, test points, jumpers and two-pin passives (#1581 item 2).
+PASSIVE_REF_RE = re.compile(r"^(R|C|L|FB|F|TP)\d", re.I)
+
+
+def reaches_ic(bg, net: str) -> bool | None:
+    """Whether neighbour `net` reaches a part the coupled volts could hurt
+    (an IC, a transistor, a diode that is no LED). The net is walked across
+    two-pin series parts (R, FB, L, F) onto other nets, never into ground;
+    connectors, test points, jumpers, passives and LEDs are not victims. A
+    USB-C CC line that reaches only its 5.1k pull-down and the connector
+    reaches none. None when the net has no pads (a bare track: judged)."""
+    seen, todo, pads = {net}, [net], False
+    while todo:
+        n = todo.pop()
+        for p in bg.pads_of(n):
+            pads = True
+            fp = bg.footprints.get(p.ref) or {}
+            if (CONNECTOR_RE.match(p.ref) or JUMPER_RE.search(p.ref)
+                    or (p.ref.upper().startswith("D")
+                        and LED_RE.search(fp_text(fp)))):
+                continue
+            if not PASSIVE_REF_RE.match(p.ref):
+                return True
+            two = bg.pads_of(ref=p.ref)
+            if SERIES_REF_RE.match(p.ref) and len(two) == 2:
+                for q in two:
+                    if (q.number != p.number and q.net and q.net not in seen
+                            and not is_ground(q.net)):
+                        seen.add(q.net)
+                        todo.append(q.net)
+    return False if pads else None
 
 
 def _far_pad(bg, sp, net: str):
@@ -954,7 +1072,9 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
     for n, e in sorted(by_net.items()):
         m = abs(e["m"])
         lim, lsrc = victim_limit(cfg, n, rated)
-        judged = not (n in clamped_nets or is_power(n))
+        no_ic = (not (n in clamped_nets or is_power(n))
+                 and reaches_ic(bg, n) is False)
+        judged = not (n in clamped_nets or is_power(n) or no_ic)
         out.append({"net": n, "layers": sorted(e["layers"]),
                     "parallel_mm": checklib.rnd(e["parallel_mm"], 2),
                     "gap_mm": checklib.rnd(e["gap_mm"], 3),
@@ -963,7 +1083,8 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
                     "limit_source": lsrc, "judged": judged,
                     "why_not": None if judged else
                     ("clamped connector line" if n in clamped_nets
-                     else "power rail (decoupled)"),
+                     else "power rail (decoupled)" if is_power(n)
+                     else "reaches no IC pin"),
                     "_at": e["at"]})
     return fact, out
 
@@ -984,7 +1105,10 @@ CAP_SOURCE = {"usb_fs": "NXP AN11392 2.6", "usb_hs": "TI SLVAF82",
               "usb_cc": "USB PD 5.8.6 cReceiver"}
 INTERFACES = set(CAP_BUDGET_PF) | {"none"}
 USB_DATA_V = 3.6     # USB 2.0 Table 7-7: VOH max 3.6 V on D+/D-
-VBUS_V = 5.0         # USB default VBUS; a PD contract: pd_source.contract_v
+# USB 2.0 Table 7-7: VBUS at a port is 4.75-5.25 V; with no PD contract the
+# clamp must stand off the maximum, not the 5 V nominal (#1587). A PD
+# contract: pd_source.contract_v
+VBUS_V = 5.25
 PAIR_TOL = 0.10      # USB 2.0 7.1.6.1: D+/D- capacitance matched within 10 %
 ESD_CLAMPS_YAML = HERE.parent / "reference" / "esd_clamps.yaml"
 # the line's leaf name (after the last '/'), fullmatch; group pol = the
@@ -1063,7 +1187,8 @@ def working_v(net: str, power: bool, iface: str | None, cfg: dict,
         pd = (constraints.get("pd_source") or {}).get("contract_v")
         if pd:
             return float(pd), "pd_source.contract_v"
-        return VBUS_V, "USB default VBUS (a PD contract: pd_source.contract_v)"
+        return VBUS_V, ("USB 2.0 Table 7-7 VBUS max, no PD contract "
+                        "(a PD contract: pd_source.contract_v)")
     m = _RAIL_V_RE.search(_leaf(net))
     if m:
         v = float(m.group(1)) + (float("0." + m.group(2)) if m.group(2) else 0.0)
@@ -1486,6 +1611,7 @@ def check(pcb: Path, constraints: dict | None = None,
                        and r not in crystals)}
     barriers = sorted(r for r in conns if r in set(cfg.get("barriers") or [])
                       or BARRIER_RE.search(fp_text(fps[r])))
+    pair_nets, volt_nets = declared_nets(constraints)
     graphs: dict = {}
     viols, lines = [], []
     not_judged = []
@@ -1515,6 +1641,33 @@ def check(pcb: Path, constraints: dict | None = None,
             lines.append(fact)
             if ref in barriers:
                 fact.update(clamp=None, barrier=ref)
+                if net in pair_nets or net in volt_nets or power:
+                    continue    # a transformer line, or a supply pin
+                if net in named_pairs({p.net for p in bg.pads_of(ref=ref)
+                                       if p.net}):
+                    fact["barrier_pair_by_name"] = True
+                    continue    # TXP / TXN: a transformer pair by its names
+                g = graph(net)
+                guard = barrier_guard(bg, cp, on_net,
+                                      g.paths_from(_pad_node(cp)), clamps)
+                if guard:
+                    fact["barrier_guard"] = {
+                        "ref": guard["ref"], "by": guard["by"],
+                        "mm": checklib.rnd(guard["mm"], 2),
+                        "routed": guard["routed"]}
+                    continue
+                fact["barrier_unprotected"] = True
+                viols.append(checklib.violation(
+                    SCRIPT, "warning", cp.copper_center, None, net, [ref],
+                    f"{ref} pin {cp.number} ({net}) is on barrier connector "
+                    f"{ref} but not one of its transformer's declared lines "
+                    "(constraints diff_pairs / voltages), and has no clamp "
+                    f"and no shunt C of {BARRIER_SHUNT_MIN_F * 1e12:g} pF or "
+                    f"more to ground within {BARRIER_GUARD_MM:g} mm: a "
+                    "magjack's LED leads go straight to the board, so add an "
+                    "ESD array or a 100 pF-1 nF C at the pin, or declare the "
+                    "net if it is a transformer line", SOURCE,
+                    kind="magjack_led_unprotected"))
                 continue
             if ref in old_hdr and not any(IC_REF_RE.match(p.ref)
                                           for p in on_net):

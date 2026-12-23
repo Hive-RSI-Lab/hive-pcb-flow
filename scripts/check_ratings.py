@@ -195,6 +195,14 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    listing's clamping voltage, else its part number's family in
    reference/diode_vr.yaml. Facts `clamped_rails` names each rail, its clamp
    and the parts judged on it.
+ - driver_uvlo_margin (warning): a gate driver's supply at its lowest is
+   under 1.10 x the highest rising threshold of its undervoltage lockout
+   (#1629). The threshold is the extraction's `uvlo` field, else an abs_max
+   row naming the rising lockout and its maximum; the supply is constraints
+   voltages[].min, else a rail_budget source's vout_min_v, else the rail's
+   volts (the message then says no minimum was stated), less the driver's
+   ground. Facts `driver_uvlo` lists each supply judged; a gate driver with
+   no threshold or no known supply is named in not_judged.
 Sources and verified/disputed tags: docs/ingest/safety-components.md.
 A pin on a net of unknown voltage is not a finding (counted in facts); a
 supply pin on one is named in not_judged by rail, since nothing compared it
@@ -1552,6 +1560,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     currents = {e.get("net"): float(e["current_a"])
                 for e in (constraints or {}).get("power") or []
                 if e.get("current_a") is not None}
+    part_loads = declared_loads(constraints)
 
     out: list[dict] = []
     unknown_net_pins = 0
@@ -1985,7 +1994,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     before_fuses = dict(checked_by_ref)
     fuse_facts = fuse_findings(board, bom_by_lcsc, volts, vsrc, currents,
                                amb, emit, checked_by_ref, unrated_passives,
-                               exts)
+                               exts, part_loads)
     fuse_tier = {f["ref"]: ("datasheet" if f.get("rated_v_from") and
                             f["rated_a"] is None else "distributor")
                  for f in fuse_facts}
@@ -1994,6 +2003,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
             rated_by_ref.setdefault(ref, set()).add(   # row, or the datasheet's
                 fuse_tier.get(ref, "distributor"))
     temp_facts = temperature_findings(board, bom_by_lcsc, exts, amb, emit)
+    uvlo_facts = driver_uvlo_findings(board, bom_by_lcsc, exts, volts, vsrc,
+                                      netfns, constraints, emit)
     unrated_passives = [r for r in unrated_passives if r not in trusted]
     for r in unrated_passives:
         no_row.setdefault(r, (
@@ -2089,11 +2100,13 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  f"{' ...' if len(pins) > 6 else ''})"
                  for net, pins in sorted(unknown_rails.items())]
              + clamp_not_judged + fb_ctx["not_judged"]
+             + uvlo_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
              "nothing_to_judge": nothing,
              "parts_not_compared": unjudged,
              "ambient": amb, "fuses": fuse_facts,
              "operating_range": temp_facts,
+             "driver_uvlo": uvlo_facts["judged"],
              "suspect_datasheets": suspect,
              "unassessed_datasheets": unassessed,
              "ledger_facts": lfacts,
@@ -3210,13 +3223,31 @@ def _ext_fuse_vmax(ext: dict | None) -> tuple[float, str] | None:
     return best
 
 
+def declared_loads(constraints: dict | None) -> dict[tuple[str, str], float]:
+    """(net, ref) -> the per-part current constraints power[].loads declares
+    (check_current.py's field). 0 marks a sense tap there, so it says nothing
+    about what a fuse carries and is left out."""
+    out: dict[tuple[str, str], float] = {}
+    for e in (constraints or {}).get("power") or []:
+        loads = e.get("loads")
+        for ref, a in (loads.items() if isinstance(loads, dict) else ()):
+            if isinstance(a, (int, float)) and not isinstance(a, bool) \
+                    and a > 0:
+                key = (e.get("net"), ref)
+                out[key] = max(out.get(key, 0.0), float(a))
+    return out
+
+
 def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                   vsrc: dict, currents: dict, amb: dict, emit,
                   checked: dict, unrated_passives: list[str],
-                  exts: dict | None = None) -> list[dict]:
+                  exts: dict | None = None,
+                  part_loads: dict | None = None) -> list[dict]:
     """Fuses and PPTCs (F*, or a parts.json hold-current attribute) at the
-    board's ambient (R-RAT-3, R-RAT-4). The current is the larger
-    constraints power[].current_a of its two nets; its voltage is the
+    board's ambient (R-RAT-3, R-RAT-4). The current is the larger of its two
+    nets' figures: the fuse's own power[].loads entry on that net when there
+    is one (a branch fuse off a shared rail carries its branch, not the
+    rail), else the net's current_a. Its voltage is the
     larger rail it sits on, against ground: a fuse that opens must hold off
     the circuit's voltage, not the millivolts across it while it conducts.
       fuse: I_op over 0.75 x k_T x I_rated warns (it ages open), over
@@ -3242,13 +3273,22 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
         if vrated is None and (row := _ext_fuse_vmax((exts or {}).get(
                 b["lcsc"]))):
             vrated, vfrom = row[0], "datasheet"
-        iop = max((currents[n] for n in nets if n in currents), default=None)
+        own = {n: (part_loads or {})[(n, ref)] for n in nets
+               if (n, ref) in (part_loads or {})}
+        carried = {n: own.get(n, currents.get(n)) for n in nets
+                   if n in own or n in currents}
+        iop = max(carried.values(), default=None)
+        ifrom = " and ".join(f"{n} (constraints power[]"
+                             f"{'.loads' if n in own else ''})"
+                             for n in carried)
         vs = [abs(volts[n]) for n in nets if n in volts]
         vop = max(vs) if vs else None
         fact = {"ref": ref, "kind": kind, "rated_a": irated,
                 "rated_v": vrated, "op_a": iop, "op_v": vop, "ambient_c": t}
         if vfrom == "datasheet":
             fact["rated_v_from"] = "datasheet"
+        if own:
+            fact["op_a_from_loads"] = own
         out.append(fact)
         if irated is None and vrated is None:
             unrated_passives.append(ref)
@@ -3273,8 +3313,7 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                        f"{_fmt(hold)} A at {_fmt(t)} C ({amb['src']}; x"
                        f"{k:.2f}, typical Bourns/Littelfuse derating - the "
                        f"part's own table wins), against {_fmt(iop)} A on "
-                       f"{'/'.join(n for n in nets if n in currents)} "
-                       "(constraints power[])")
+                       f"{ifrom}")
                 if iop > hold + EPS:
                     emit("rating_over_current", "error", ref, net,
                          why + ": it trips in normal running", limit_a=hold,
@@ -3291,8 +3330,7 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                 why = (f"{ref} (fuse) is rated {_fmt(irated)} A, "
                        f"{_fmt(cap)} A at {_fmt(t)} C ({amb['src']}; k_T "
                        f"{k:.2f}), against {_fmt(iop)} A on "
-                       f"{'/'.join(n for n in nets if n in currents)} "
-                       "(constraints power[])")
+                       f"{ifrom}")
                 if iop > cap + EPS:
                     emit("rating_over_current", "error", ref, net,
                          why + ": over its rerated current", limit_a=cap,
@@ -3346,6 +3384,215 @@ def temperature_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
                  f"board starts at {_fmt(lo_amb)} C (constraints "
                  "ambient_min_c)", limit_c=lo, ambient_c=lo_amb, rating=src)
     return {"parts_checked": checked, "ranges": dict(sorted(ranges.items()))}
+
+
+UVLO_HEADROOM = 1.10        # supply minimum over the lockout's rising maximum
+DRIVER_TEXT_RE = re.compile(
+    r"gate.?driver|(?:mosfet|igbt|gan|sic|\bfet).{0,3}driver"
+    r"|half.?bridge.?driver|high.{1,6}low.?side.?driver", re.I)
+# said before the driver's words, these make it a converter or controller
+# that has a driver inside, not a gate driver
+NOT_DRIVER_RE = re.compile(
+    r"buck|boost|step.?(?:down|up)|convert|regulat|controller|\bleds?\b|charger",
+    re.I)
+UVLO_RE = re.compile(r"\buvlo\b|under.?voltage|\bv?uv(?:_?r|lo)", re.I)
+UVLO_RISE_RE = re.compile(r"ris(?:e|ing)|turn.?on|positive.going|uv\+", re.I)
+UVLO_NOT_RE = re.compile(
+    r"fall|hyst|shut|turn.?off|negative.going|uv-|\btime|delay|filter"
+    r"|pin voltage|\bto (?:gnd|agnd|pgnd|rtn|vss)\b|\ben(?:able)?\b", re.I)
+UVLO_FIELD = ("add `uvlo` ({pins, rising_max_v, source}) to its extraction "
+              "from the electrical characteristics table")
+
+
+def is_gate_driver(b: dict, ext: dict | None, bom: dict | None) -> bool:
+    """A gate driver by its distributor category, else by its datasheet's or
+    its parts.json line's description. The first text that names a driver
+    decides, and a converter's "integrated gate driver" is not one."""
+    bom = bom or {}
+    if re.search(r"gate driver", str(bom.get("category") or ""), re.I):
+        return True
+    if not re.match(r"^(?:U|IC)\d", b["ref"]):
+        return False
+    for text in ((ext or {}).get("description"), bom.get("description"),
+                 bom.get("role")):
+        # what the part is comes first; what it is used for ("drives the gate
+        # driver") comes in a later sentence
+        head = re.split(r"\. |;|\n|\bused\b", str(text or ""), maxsplit=1)[0]
+        m = DRIVER_TEXT_RE.search(head)
+        if m:
+            return not NOT_DRIVER_RE.search(head[:m.start()])
+    return False
+
+
+def _stated_max(param: str, value) -> float | None:
+    """The maximum an abs_max row states: its last number when the param
+    lists min/typ/max in order, its number when the param says max, the
+    upper end of a range. A lone typical is not a maximum."""
+    text = str(value)
+    if re.search(r"[%±]", text):
+        return None
+    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text)]
+    names = re.findall(r"\b(min|typ|nom|max)", param.lower())
+    if names:
+        return nums[-1] if names[-1] == "max" and len(nums) == len(names) \
+            else None
+    if len(nums) == 2 and re.fullmatch(
+            r"\s*[\d.]+\s*V?\s*(?:to|-|–|\.\.+)\s*[\d.]+\s*V?\s*", text):
+        return max(nums)
+    return None
+
+
+def uvlo_lockouts(ext: dict) -> tuple[list[dict], str | None]:
+    """A driver's undervoltage lockouts, [{pins, v, ref, src}], and why there
+    are none. The extraction's `uvlo` field first; else an abs_max row that
+    names the lockout's rising threshold and states its maximum."""
+    rows = [{"pins": [str(p) for p in e["pins"]], "v": float(e["rising_max_v"]),
+             "ref": e.get("ref"), "src": e.get("source") or "extraction uvlo"}
+            for e in ext.get("uvlo") or []
+            if e.get("pins") and isinstance(e.get("rising_max_v"), (int, float))]
+    if rows:
+        return rows, None
+    why = "its extraction has no lockout threshold"
+    supplies = sorted({p["name"] for p in ext.get("pinout") or []
+                       if p.get("type") == "power_in"})
+    for r in ext.get("abs_max") or []:
+        param = str(r.get("param") or "")
+        kind, scale = unit_kind(r.get("unit"))
+        if kind != "voltage" or not UVLO_RE.search(param) \
+                or not UVLO_RISE_RE.search(param) or UVLO_NOT_RE.search(param):
+            continue
+        v = _stated_max(param, r.get("value"))
+        if v is None:
+            why = (f"its lockout row \"{param}\" = {r.get('value')} states "
+                   "no maximum")
+            continue
+        words = {w.upper() for w in re.findall(r"[A-Za-z][\w+]*", param)}
+        named = [s for s in supplies if s.upper() in words]
+        pins = named or (supplies if len(supplies) == 1 else [])
+        if not pins:
+            why = f"its lockout row \"{param}\" does not say which supply pin"
+            continue
+        rows.append({"pins": pins, "v": v * scale, "ref": None,
+                     "src": f"abs_max row \"{param}\""})
+    return rows, (None if rows else why)
+
+
+def _supply_minimum(net: str, board: list[dict], volts: dict, vsrc: dict,
+                    netfns: dict, exts: dict, constraints: dict | None
+                    ) -> tuple[float, str, bool] | None:
+    """(volts, where from, whether it is a stated minimum) for a supply net:
+    constraints voltages[].min, else a rail_budget source's vout_min_v, else
+    the rail's own volts. None when nothing says, or only a pull-up does."""
+    import check_rail_budget
+    for e in (constraints or {}).get("voltages") or []:
+        if e.get("net") == net and isinstance(e.get("min"), (int, float)):
+            return float(e["min"]), "constraints voltages min", True
+    sources = ((constraints or {}).get("rail_budget") or {}).get("sources") or {}
+    lows = []
+    for b in board:
+        src = sources.get(b["ref"]) or {}
+        if not isinstance(src.get("vout_min_v"), (int, float)):
+            continue
+        fns = {**{p["pin"]: p["name"] for p in
+                  (exts.get(b["lcsc"]) or {}).get("pinout") or []},
+               **netfns.get(b["ref"], {})}
+        if check_rail_budget._pins({"pads": b["pads"], "fns": fns}, net,
+                                   src.get("pins")):
+            lows.append((float(src["vout_min_v"]),
+                         f"rail_budget {b['ref']} vout_min_v", True))
+    if lows:
+        return min(lows)
+    if net in volts and vsrc[net] != "pull-up":
+        return volts[net], vsrc[net], False
+    return None
+
+
+def _past_beads(net: str, board: list[dict]) -> list[str]:
+    """The nets one ferrite bead (FB*) away: the same rail at DC."""
+    return sorted({n for b in board if re.match(r"^FB\d", b["ref"])
+                   and len(b["pads"]) == 2 and net in b["pads"].values()
+                   for n in b["pads"].values()
+                   if n != net and not is_ground(n)})
+
+
+def driver_uvlo_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
+                         volts: dict, vsrc: dict, netfns: dict,
+                         constraints: dict | None, emit) -> dict:
+    """driver_uvlo_margin (#1629): a gate driver whose supply, at its lowest,
+    is under UVLO_HEADROOM x the lockout's highest rising threshold. Such a
+    driver may never start, or drop out at the first gate-charge dip, and its
+    FETs switch at half drive or not at all. A driver whose threshold or
+    supply is not known is listed under not_judged, never passed over."""
+    judged, skipped = [], []
+    for b in sorted(board, key=lambda x: x["ref"]):
+        ref, ext = b["ref"], exts.get(b["lcsc"])
+        if not b["pads"] or not is_gate_driver(b, ext,
+                                               bom_by_lcsc.get(b["lcsc"])):
+            continue
+        say = f"{ref} ({b['mpn'] or b['value'] or b['lcsc']}): gate driver's " \
+              "undervoltage lockout not judged: "
+        if ext is None:
+            skipped.append(say + "no datasheet extraction")
+            continue
+        locks, why = uvlo_lockouts(ext)
+        if not locks:
+            skipped.append(f"{say}{why}; {UVLO_FIELD}")
+            continue
+        pinout = ext.get("pinout") or []
+        idx = pin_index(pinout)
+        worst: dict[str, dict] = {}     # supply net -> its highest lockout
+        for lk in locks:
+            hits = [p for name in lk["pins"] for p in ref_hits(name, idx, pinout)
+                    if p["pin"] in b["pads"]]
+            if not hits:
+                skipped.append(f"{say}its lockout is on {'/'.join(lk['pins'])},"
+                               " which no pad on the board is")
+            lows = ref_hits(lk["ref"], idx, pinout) if lk["ref"] else \
+                [p for p in pinout if p.get("type") == "ground"]
+            low_nets = {b["pads"][p["pin"]] for p in lows
+                        if p["pin"] in b["pads"]}
+            for p in hits:
+                net = b["pads"][p["pin"]]
+                if net not in worst or lk["v"] > worst[net]["v"]:
+                    worst[net] = {**lk, "pin": p, "low_nets": low_nets}
+        for net, lk in sorted(worst.items()):
+            name = f"{lk['pin']['name']} on {net}"
+            low = {volts[n] for n in lk["low_nets"] if n in volts}
+            if len(low) != 1 or not lk["low_nets"] <= set(volts):
+                skipped.append(f"{say}{name}: the voltage of its "
+                               f"{lk['ref'] or 'ground'} pin is not known")
+                continue
+            got, via = None, ""
+            for n in [net, *_past_beads(net, board)]:
+                got = _supply_minimum(n, board, volts, vsrc, netfns, exts,
+                                      constraints)
+                if got:
+                    via = "" if n == net else f" through a bead from {n}"
+                    break
+            if got is None:
+                skipped.append(f"{say}{name}: no known voltage")
+                continue
+            v = got[0] - low.pop()
+            need = UVLO_HEADROOM * lk["v"]
+            judged.append({"ref": ref, "pin": lk["pin"]["name"], "net": net,
+                           "supply_v": round(v, 4), "supply_from": got[1] + via,
+                           "supply_is_minimum": got[2],
+                           "uvlo_rising_max_v": lk["v"],
+                           "need_v": round(need, 4), "ok": v >= need - EPS})
+            if v >= need - EPS:
+                continue
+            what = "at its lowest" if got[2] else \
+                "(no minimum stated, so judged at its nominal)"
+            then = "it may never start" if v <= lk["v"] + EPS else \
+                "a dip as it charges a gate can lock it out"
+            emit("driver_uvlo_margin", "warning", ref, net,
+                 f"{ref}.{lk['pin']['pin']} ({lk['pin']['name']}, {net}) gets "
+                 f"{_fmt(v)} V {what} ({got[1]}{via}), but the driver's "
+                 f"undervoltage lockout can need {_fmt(lk['v'])} V to release "
+                 f"({lk['src']}) and 10% over that is {need:.2f} V: {then}",
+                 pin=f"{ref}.{lk['pin']['pin']}", net_v=v,
+                 limit_v=round(need, 4), rating=lk["src"])
+    return {"judged": judged, "not_judged": skipped}
 
 
 VR_ATTR_RE = re.compile(r"reverse.*volt|\(vr\)|\bvrrm\b", re.I)

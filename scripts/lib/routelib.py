@@ -39,7 +39,6 @@ import fnmatch
 import json
 import os
 import re
-import signal
 import subprocess
 import threading
 import uuid
@@ -47,7 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loadlib
-from checklib import CheckError
+from checklib import CheckError, term_raises
 
 WORKER = Path(__file__).resolve().parent / "route_swig.py"
 
@@ -56,9 +55,11 @@ FR_BASE_FLAGS = ["--gui.enabled=false", "-mt", "1", "-is", "sequential",
                  "-da", "--logging.file.enabled=false"]
 
 # Freerouting 2.2.4 hangs when a routed trace lies along a fixed wire
-# (BasicBoard.normalize_traces never ends; #477, #657, #665). This folder holds
-# that one class with the loop bounded, ahead of the jar on the classpath; its
-# README says how it was built. A later jar gets no overlay: 2.5.0 has its own cap.
+# (BasicBoard.normalize_traces never ends; #477, #657, #665), and its CLI can
+# miss the end of a timed-out job and hang with no SES (#1565). This folder
+# holds those two classes patched (BasicBoard, Freerouting), ahead of the jar
+# on the classpath; its README says how they were built. A later jar gets no
+# overlay: 2.5.0 has its own cap and the CLI fix.
 FR_OVERLAY = Path(__file__).resolve().parent / "freerouting_2_2_4"
 FR_OVERLAY_JAR = "freerouting-2.2.4.jar"
 FR_MAIN_CLASS = "app.freerouting.Freerouting"
@@ -200,11 +201,15 @@ def run_worker(bundled_python: Path, job: dict, stage: Path,
 
 def fr_job_timeout(timeout_s: float) -> int:
     """Freerouting's own stop, ahead of run_freerouting's hard kill: at
-    --router.job_timeout it ends the session and writes the SES so far
-    (2.2.4: "session completed with timeout", rc 0), where the kill leaves
-    no SES at all (an escaped 6-layer BGA bench: every rung
-    killed at 600 s while still improving). A tenth of the cap, at least
-    20 s, is left for the SES write."""
+    --router.job_timeout it ends the session ("session completed with
+    timeout") and writes the SES so far, where the kill leaves no SES at
+    all (an escaped 6-layer BGA bench: every rung killed at 600 s while
+    still improving). Stock 2.2.4's CLI wrote it only if it saw the job's
+    brief COMPLETED state before the timeout monitor turned it TIMED_OUT,
+    and about 1 run in 4 hung with no SES (#1565); the overlay's
+    Freerouting.class writes it on TIMED_OUT too, and run_freerouting
+    kills a CLI that stays up after a whole session is written. A tenth
+    of the cap, at least 20 s, is left for the SES write."""
     return max(10, int(timeout_s - max(20, timeout_s / 10)))
 
 
@@ -247,28 +252,11 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
                               job_timeout_s=fr_job_timeout(timeout))
     # A SIGTERM to the caller (a bench's own timeout) would end Python
     # without _run_fr's finally and leave the JVM running until its own
-    # job timeout (#1557): raise instead, so the finally kills it. SIGINT
-    # already raises KeyboardInterrupt. The JVM stays in the caller's
-    # process group, so a killpg on route_auto still reaches it.
-    old_term = _NO_HANDLER
-    if threading.current_thread() is threading.main_thread():
-        old_term = signal.signal(signal.SIGTERM, _exit_on_term)
-    try:
+    # job timeout (#1557): raise instead, so the finally kills it. The JVM
+    # stays in the caller's process group, so a killpg on route_auto still
+    # reaches it.
+    with term_raises():
         return _run_fr(cmd, dsn, ses, timeout, stall_s, log_file)
-    finally:
-        if old_term is not _NO_HANDLER:
-            signal.signal(signal.SIGTERM,
-                          signal.SIG_DFL if old_term is None else old_term)
-
-
-_NO_HANDLER = object()
-
-
-def _exit_on_term(signum, _frame):
-    # Ignore a second SIGTERM while _run_fr's finally kills the JVM;
-    # run_freerouting's finally puts the old handler back.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    raise SystemExit(128 + signum)
 
 
 def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
@@ -288,6 +276,8 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
     t.start()
     start = time.monotonic()
     ses_size = -1
+    ses_seen = start
+    job_s = _cmd_job_timeout(cmd)
     timed_out = False
     kill_reason = None
     try:
@@ -300,7 +290,17 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
                 sz = -1
             if sz != ses_size:
                 ses_size = sz
+                ses_seen = now
                 last[0] = max(last[0], now)
+            if (job_s is not None and sz > 0 and now - start > job_s
+                    and now - ses_seen > FR_SES_GRACE_S
+                    and _ses_complete(ses)):
+                # Past Freerouting's job timeout with a whole session
+                # written and untouched since: the job is over but the CLI
+                # did not exit (#1565). Keep the session.
+                kill_reason = "after_session"
+                proc.kill()
+                break
             if now - start > timeout:
                 kill_reason = "hard"
             elif now - last[0] > stall_s:
@@ -328,6 +328,35 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
                   "ses_written": ses.is_file(), "cmd": cmd,
                   "kill_reason": kill_reason})
     return facts
+
+
+FR_SES_GRACE_S = 10
+
+
+def _cmd_job_timeout(cmd: list[str]) -> int | None:
+    """Seconds of the --router.job_timeout=HH:MM:SS in cmd, else None."""
+    for a in cmd:
+        m = re.fullmatch(r"--router\.job_timeout=(\d+):(\d+):(\d+)", a)
+        if m:
+            h, mi, se = map(int, m.groups())
+            return h * 3600 + mi * 60 + se
+    return None
+
+
+def _ses_complete(ses: Path) -> bool:
+    """The session file is a whole s-expression: it starts with "(" and
+    its parens balance (quoted text aside), so the write has finished."""
+    try:
+        text = ses.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    text = text.strip()
+    if not text.startswith("("):
+        return False
+    try:
+        return _sexp_end(text, 0) == len(text)
+    except CheckError:
+        return False
 
 
 def parse_fr_log(text: str) -> dict:
@@ -786,14 +815,165 @@ def dru_unit_errors(dru_text: str) -> list[str]:
     return out
 
 
+
+# types KiCad checks on one item at a time: it passes no second item, so a
+# B. term in such a rule's condition is never true (#1581)
+DRU_ONE_ITEM_TYPES = frozenset((
+    "annular_width", "hole_size", "text_height", "text_thickness",
+    "track_angle", "track_segment_length", "track_width", "via_count",
+    "via_diameter"))
+_DRU_B_TERM_RE = re.compile(r"(?<![\w.])B\.[A-Za-z_]")
+
+
+def _dru_cond_dead_on_b(cond: str) -> bool:
+    """Whether a condition can never hold when KiCad gives it no B item: it
+    reads B. and has no || or ! that could let it hold without B. A quoted
+    'B.Cu' is a layer name, not a term. On KiCad 10.0.8, A && B.NetName ==
+    'X' and A && B.Type != 'via' never fire, while A || B..., and A &&
+    !B.intersectsCourtyard(...) do, so those are not called dead."""
+    bare = re.sub(r"'[^']*'", "''", cond)
+    return (bool(_DRU_B_TERM_RE.search(bare)) and "||" not in bare
+            and not re.search(r"!(?!=)", bare))
+
+
+def dru_dead_conditions(dru_text: str) -> list[str]:
+    """Each rule in a .kicad_dru that holds a constraint KiCad checks on one
+    item (track_width, via_diameter, hole_size ...) under a condition that
+    needs B. to hold, as 'rule "NAME": (constraint TYPE) ... why'. KiCad
+    gives such a check no B item, so the rule never fires for that type and
+    DRC says nothing; a scripted edit that turned a width rule's condition
+    into an A && B pair did this on a board (#1581 item 4). A rule with no
+    condition, or one with || or ! in it, is not judged. [] for a file with
+    no such rule."""
+    out = []
+    for form in dru_forms(dru_text):
+        rule = dru_rule_constraints(form)
+        if not rule:
+            continue
+        tree = dru_tree(form)
+        conds = [n[1] for n in tree[2:] if isinstance(n, list) and len(n) > 1
+                 and n[0] == "condition" and isinstance(n[1], str)]
+        if not any(_dru_cond_dead_on_b(c) for c in conds):
+            continue
+        for ctype in sorted({t for t, _ in rule[1]} & DRU_ONE_ITEM_TYPES):
+            out.append(f'rule "{rule[0]}": (constraint {ctype}) never '
+                       "fires: its condition needs B., and KiCad checks "
+                       f"{ctype} on one item with no B")
+    return out
+
+
+# constraints a probe can raise past the board's real spacing so its rule
+# must give DRC hits: a gap between two items, and a size of one item
+DRU_PROBE_GAP_TYPES = frozenset((
+    "clearance", "courtyard_clearance", "creepage", "diff_pair_gap",
+    "edge_clearance", "hole_clearance", "hole_to_hole", "physical_clearance",
+    "physical_hole_clearance", "silk_clearance"))
+DRU_PROBE_SIZE_TYPES = frozenset((
+    "annular_width", "connection_width", "hole_size", "text_height",
+    "text_thickness", "track_width", "via_diameter"))
+# a size min raised by this much is above any real track, via, hole or text
+DRU_PROBE_SIZE_MM = 10.0
+
+
+def _dru_child_spans(text: str, start: int, end: int) -> list[tuple]:
+    """(start, end) of each (...) directly inside text[start:end], read
+    with the DRU lexer so a paren in a quoted condition doesn't count."""
+    spans, depth, at = [], 0, None
+    for m in _DRU_TOKEN_RE.finditer(text, start, end):
+        kind = m.lastgroup
+        if kind == "open":
+            if depth == 0:
+                at = m.start()
+            depth += 1
+        elif kind == "close" and depth:
+            depth -= 1
+            if depth == 0:
+                spans.append((at, m.end()))
+    return spans
+
+
+def _dru_fmt_mm(mm: float) -> str:
+    return f"{mm:.4f}".rstrip("0").rstrip(".") + "mm"
+
+
+def dru_raise(dru_text: str, gap_mm: float = 1.0,
+              only: set | frozenset | None = None) -> dict:
+    """A copy of a .kicad_dru with every named rule's min raised past the
+    board's real geometry, so DRC on a scratch copy must report each rule
+    that can match anything (#2003): a gap's min (clearance, hole_clearance,
+    diff_pair_gap ...) by gap_mm, a size's min (track_width, hole_size ...)
+    by DRU_PROBE_SIZE_MM; a max under the new min is raised to it. A rule
+    that then gets no hit can't fire on this board: its condition matches
+    nothing it tests, or a later rule overrides it everywhere.
+    -> {"text": raised file (comments dropped), "probes": [{rule,
+    constraint, from_mm, to_mm}], "skipped": [{rule, constraint, why}]}.
+    A rule set to (severity ignore) reports nothing and isn't raised, nor
+    is a constraint with no min, a min that isn't a plain length, or a type
+    with no min to raise (disallow, length, via_count ...). only, when
+    given, names the rules to raise; the rest are copied as written."""
+    out, probes, skipped = [], [], []
+    for form in dru_forms(dru_text):
+        rule = dru_rule_constraints(form)
+        if not rule:
+            out.append(form)
+            continue
+        name, clauses = rule
+        if only is not None and name not in only:
+            out.append(form)
+            continue
+        tree = dru_tree(form)
+        ignored = any(isinstance(n, list) and len(n) > 1 and n[0] == "severity"
+                      and n[1] == "ignore" for n in tree[2:])
+        inner = _dru_child_spans(form, 0, len(form))
+        body = _dru_child_spans(form, inner[0][0] + 1, inner[0][1] - 1) \
+            if inner else []
+        cons = [s for s in body
+                if re.match(r"\(\s*constraint\b", form[s[0]:s[1]])]
+        edits = []
+        for (ctype, vals), (cs, ce) in zip(clauses, cons):
+            gap = ctype in DRU_PROBE_GAP_TYPES
+            if not gap and ctype not in DRU_PROBE_SIZE_TYPES:
+                continue
+            why = None
+            mins = [v for k, v in vals if k == "min"]
+            old = dru_value(mins[-1], ctype)[0] if mins else None
+            if ignored:
+                why = "the rule is (severity ignore), so DRC reports nothing"
+            elif not mins:
+                why = "no min to raise"
+            elif old is None:
+                why = f"min {mins[-1]} is not a plain length"
+            if why:
+                skipped.append({"rule": name, "constraint": ctype, "why": why})
+                continue
+            new = round(old + (gap_mm if gap else DRU_PROBE_SIZE_MM), 4)
+            for s, e in _dru_child_spans(form, cs + 1, ce - 1):
+                m = re.match(r"\(\s*(min|max)\b", form[s:e])
+                if not m:
+                    continue
+                mx = dru_value(form[s + m.end():e - 1].strip(), ctype)[0]
+                if m.group(1) == "min" or (mx is not None and mx < new):
+                    edits.append((s, e, f"({m.group(1)} {_dru_fmt_mm(new)})"))
+            probes.append({"rule": name, "constraint": ctype,
+                           "from_mm": old, "to_mm": new})
+        for s, e, rep in sorted(edits, reverse=True):
+            form = form[:s] + rep + form[e:]
+        out.append(form)
+    return {"text": "\n".join(out) + "\n", "probes": probes,
+            "skipped": skipped}
+
+
 def dru_barriers(dru_text: str) -> list[dict]:
     """rules_gen's aiee_iso_<barrier>_* rules as [{a: [globs], b: [globs],
     clearance_mm}], one per pair of domains, at the larger of its outer and
     inner rules: the DSN holds a pair's clearance for every layer. A part's own
     pad exception isn't a barrier, so it isn't read."""
     pairs: dict[tuple, float] = {}
-    for m in re.finditer(r'\(rule\s+"aiee_iso_[^"]*"(.*?)\n\)', dru_text or "", re.S):
-        body = m.group(1)
+    for body in dru_forms(dru_text):
+        # each rule as its own balanced form (#1564), so one closed inline
+        # doesn't run on into the next
+        if not re.match(r'\(\s*rule\s+"aiee_iso_', body):
+            continue
         if "memberOfFootprint" in body:
             continue
         mm = re.search(r"\(constraint\s+clearance\s+\(min\s+([\d.]+)\s*mm\)\)", body)
@@ -2027,6 +2207,41 @@ def dsn_site_keepouts(dsn_text: str, sites: list[tuple],
     lines = [f'    (keepout "{name}" (circle {ly} {d * 1000:.1f} '
              f'{x * 1000:.1f} {-y * 1000:.1f}))'
              for ly, d, x, y in sites if ly in layers and d > 0]
+    if not lines:
+        return dsn_text, 0
+    close = e - 1
+    text = dsn_text[:close].rstrip() + "\n" + "\n".join(lines) + "\n  " \
+        + dsn_text[close:]
+    return text, len(lines)
+
+
+def dsn_poly_keepouts(dsn_text: str, polys: list[tuple],
+                      name: str = "aiee_fp_copper") -> tuple[str, int]:
+    """Put a polygon keepout on one layer for each [(layer, [(x, y), ...])]
+    ring in board mm (y flipped into the DSN). A layer the DSN doesn't
+    declare and a ring of under 3 points are skipped. Used for footprint
+    copper graphics (a solder jumper's bridge), which KiCad's DSN export
+    gives the image only as outlines, no obstacle to Freerouting. Returns
+    (text, keepouts added); anything not in um comes back unchanged."""
+    if not polys or not re.search(r"\(unit\s+um\)", dsn_text):
+        return dsn_text, 0
+    scan = _parser_blanked(dsn_text)
+    span = _structure_span(scan)
+    if span is None:
+        return dsn_text, 0
+    s, e = span
+    layers = set(re.findall(
+        r"\(layer\s+(\S+)\s+\(type\s+(?:signal|power|mixed)\)", scan[s:e]))
+    lines = []
+    for ly, ring in polys:
+        pts = [(float(x), float(y)) for x, y in ring]
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts.pop()
+        if ly not in layers or len(pts) < 3:
+            continue
+        pts.append(pts[0])
+        coords = "  ".join(f"{x * 1000:.1f} {-y * 1000:.1f}" for x, y in pts)
+        lines.append(f'    (keepout "{name}" (polygon {ly} 0  {coords}))')
     if not lines:
         return dsn_text, 0
     close = e - 1

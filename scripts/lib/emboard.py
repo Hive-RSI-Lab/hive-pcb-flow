@@ -70,7 +70,8 @@ RUN_ALL_STEPS = "1e-300"
 RECORD_TRANSITS = 6     # corner-to-corner trips of the domain after the pulse
 TAIL_MAX = 1e-3         # the last tenth of a record against its peak voltage
 STEPS_MAX = 200000
-FEED_FIT_DEG = 3        # Z(f) and eps_eff(f) of a feed, across the band
+FEED_FIT_DEG = 5        # Z(f) and eps_eff(f) of a feed, across the band; lowered to stay physical
+FEED_KEEP = (3e-3, 6e-3)  # fit_feed's outlier cut never drops a point this close to the fit (Z, eps_eff)
 FEED_FIT_PASSES = 6
 FEED_SIGNAL = 0.1       # feed_lines: a run carries the line where its fit weight is this much of the feed's peak
 FEED_COVER = 0.5        # and it can name the line alone if it does so over this much of the band
@@ -539,11 +540,33 @@ class _Ctx:
     fine: float
     coarse: float
     lam_min: float
+    feed_spans: dict = field(default_factory=dict)  # (port, layer) -> copper interval covering the strip
     fixed: dict = field(default_factory=lambda: {"x": [], "y": [], "z": []})
     zones: dict = field(default_factory=lambda: {"x": [], "y": []})
     pinned: dict = field(default_factory=lambda: {"x": [], "y": [], "z": []})
     edges: dict = field(default_factory=lambda: {"x": [], "y": []})  # thirds-rule cells
     cu_edges: dict = field(default_factory=lambda: {"x": [], "y": []})  # the edges they hold
+
+
+def _feed_section(stack: Stack, p) -> dict:
+    """{er_max, z0} of a port's drawn line: the largest permittivity beside or
+    under it, and the field-solved impedance of its cross-section (1 oz copper;
+    fit_feed only uses it to a factor of 2)."""
+    from . import impedance
+    z = stack.z[p.layer]
+    lo, hi = sorted((z, stack.z[p.ref]))
+    near = [s for s in stack.slabs
+            if abs(s[0] - z) < 1e-9 or abs(s[1] - z) < 1e-9 or (s[0] >= lo - 1e-9 and s[1] <= hi + 1e-9)]
+    under = [s for s in near if s[1] <= z + 1e-9]
+    over = [s for s in near if s[0] >= z - 1e-9]
+    h, er, t = stack.gap(p.layer, p.ref), stack.er_between(p.layer, p.ref), 0.035
+    if under and over:  # an inner layer
+        other = (over if stack.z[p.ref] < z else under)
+        other = min(other, key=lambda s: abs((s[0] + s[1]) / 2 - z))
+        z0 = impedance.field_stripline(p.w, h, max(other[1] - other[0], 2 * t), t, er, other[2])["z0"]
+    else:
+        z0 = impedance.microstrip_z0(p.w, h, t, er)
+    return {"er_max": max(s[2] for s in near), "z0": round(z0, 2)}
 
 
 def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None = None,
@@ -612,6 +635,7 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     ctx = _Ctx(stack, region, ports, fine, coarse, lam_min)
 
     # feeds: every layer's copper crossing each port's edge, carried out
+    opposite = {}
     feeds = []          # (layer, rect polygon) added copper
     stitch = []         # (x, y, top, bot) PEC posts along the feed's coplanar ground
     dfeed = min(coarse, lam_min / 30 / refine, feed_len / 24 / refine)
@@ -626,6 +650,14 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
                         lo, hi = p.lo, p.hi
                     r = sbox(a, lo, b, hi) if p.axis == 0 else sbox(lo, a, hi, b)
                     feeds.append((layer, r))
+                    # Only count copper actually extended across the strip.
+                    if lo <= p.lo and hi >= p.hi:
+                        ctx.feed_spans[k, layer] = (lo, hi)
+                    dz = stack.z[layer] - stack.z[p.layer]
+                    if (dz * (stack.z[p.ref] - stack.z[p.layer]) < 0
+                            and lo <= p.lo and hi >= p.hi
+                            and (k not in opposite or abs(dz) < stack.gap(p.layer, opposite[k]))):
+                        opposite[k] = layer
                     if layer == p.layer and net != p.net and hi - lo > 0.2:
                         near = hi if hi <= p.lo else lo
                         cpos = (near - min(0.4, (hi - lo) / 2) if near == hi
@@ -805,9 +837,22 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
             raise ValueError(f"port {k}: feed mesh is not uniform where the probes sit: {u} {steps}")
         dist = [abs(q - e) for q in u]
         uz0, uz1 = sorted((zsig, zref))
+        voltage = {}
+        if k in opposite:
+            zother = stack.z[opposite[k]]
+            # Inverse capacitance per area, omitting the common vacuum factor.
+            def thickness(zplane):
+                lo, hi = sorted((zsig, zplane))
+                return sum(max(0, min(b, hi) - max(a, lo)) / er for a, b, er in stack.slabs)
+
+            dr, do = thickness(zref), thickness(zother)
+            voltage = {"other_ref": opposite[k], "other_weight": dr / (dr + do)}
         for j, q in enumerate(u):
             csx.probe(f"p{k}u{j}", 0, 1.0 if zsig > zref else -1.0)
             csx.box(f"p{k}u{j}", pt(q, p.across, uz0), pt(q, p.across, uz1))
+            if k in opposite:
+                csx.probe(f"p{k}v{j}", 0, 1.0 if zsig > zother else -1.0)
+                csx.box(f"p{k}v{j}", pt(q, p.across, min(zsig, zother)), pt(q, p.across, max(zsig, zother)))
         # the loop around the strip: half a cell outside each edge, half a
         # cell above and below the sheet
         ia = max(q for q in tl if q <= p.lo + 1e-9)
@@ -825,16 +870,23 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
         where["ports"].append({"x": p.x, "y": p.y, "dir": p.dir, "layer": p.layer, "ref": p.ref,
                                "net": p.net, "w": p.w, "dist": dist,
                                "h": round(stack.gap(p.layer, p.ref), 6),
-                               "er": round(stack.er_between(p.layer, p.ref), 4)})
+                               "er": round(stack.er_between(p.layer, p.ref), 4),
+                               **voltage, **_feed_section(stack, p)})
     return csx, where
 
 
 # ================================================================ readers
 
-def read_feed(sim: Path, k: int, freqs) -> tuple[list, list]:
-    """The DFT of port k's three voltage and two current probes."""
-    return ([em.dft(*em.read_probe(sim / f"p{k}u{j}"), freqs) for j in range(3)],
-            [em.dft(*em.read_probe(sim / f"p{k}i{j}"), freqs) for j in range(2)])
+def read_feed(sim: Path, k: int, freqs, port=None) -> tuple[list, list]:
+    """Combine strip-to-plane voltages by capacitance to reject plane-pair pickup."""
+    def read(kind, j):
+        return em.dft(*em.read_probe(sim / f"p{k}{kind}{j}"), freqs)
+
+    us = [read("u", j) for j in range(3)]
+    w = (port or {}).get("other_weight", 0)
+    if w:
+        us = [[(1 - w) * a + w * b for a, b in zip(u, read("v", j))] for j, u in enumerate(us)]
+    return us, [read("i", j) for j in range(2)]
 
 
 def _feed_weight(read):
@@ -846,7 +898,8 @@ def _feed_weight(read):
     return np.minimum.reduce([np.abs(u2), np.abs(u1 - u3), ZREF * np.abs(i1 - i2), ZREF * np.abs(i1 + i2)])
 
 
-def fit_feed(reads, dist, freqs, f_max: float, deg: int = FEED_FIT_DEG) -> dict:
+def fit_feed(reads, dist, freqs, f_max: float, deg: int = FEED_FIT_DEG, *,
+             er: float | None = None, z0: float | None = None) -> dict:
     """One port's feed as a line: Z(f) and eps_eff(f) over the band, from the
     probes of every run (`reads`: read_feed's per run), for `feed_vi`.
 
@@ -858,8 +911,16 @@ def fit_feed(reads, dist, freqs, f_max: float, deg: int = FEED_FIT_DEG) -> dict:
     back to the plane through those read as sigma_max 1.006. A uniform lossless
     line's Z and eps_eff are smooth in f and its gamma has no real part, so
     they are fitted across the band, each frequency weighted by the smallest
-    term its ratios divide by. Under f_max/8 the pulse has little energy, the
-    fit holds its value there."""
+    term its ratios divide by.
+
+    The polynomial is only read between the first and last frequency that
+    carried the line (final weight at least FEED_SIGNAL of its peak; never
+    under f_max/8, where the pulse has little energy) and holds its end values
+    outside, where a polynomial runs away: a via fitted a negative eps_eff
+    (#1648). A line that leaves 1 <= eps_eff <= 1.05 er or z0/2 <= Z <= 2 z0
+    is refitted one degree lower, and at degree 0 clipped. `er` is the largest
+    permittivity the line's field sees, `z0` the drawn cross-section's
+    impedance; without one, that bound is off."""
     import numpy as np
     f = np.asarray(freqs, dtype=float)
     d = (dist[2] - dist[0]) * 1e-3 / 2
@@ -878,18 +939,34 @@ def fit_feed(reads, dist, freqs, f_max: float, deg: int = FEED_FIT_DEG) -> dict:
     ok = np.isfinite(z) & np.isfinite(e) & (x >= 1 / 8)
     w0 = np.where(ok, w0, 0.0)
     z, e = np.where(ok, z, 0.0), np.where(ok, e, 0.0)
-    w = w0 / w0.max()
-    for _ in range(FEED_FIT_PASSES):   # what is far from the line isn't the line
-        pz, pe = np.polyfit(x, z, deg, w=w), np.polyfit(x, e, deg, w=w)
-        rz, re_ = np.abs(z - np.polyval(pz, x)), np.abs(e - np.polyval(pe, x))
-        w = w0 / w0.max() * ((rz <= 3 * np.median(rz[ok]) + 1e-9) & (re_ <= 3 * np.median(re_[ok]) + 1e-9))
-    xh = np.maximum(f / f_max, 1 / 8)
-    return {"z": np.polyval(pz, xh).tolist(), "eps_eff": np.polyval(pe, xh).tolist(),
+    lo_z, hi_z = (z0 / 2, 2 * z0) if z0 else (0.0, np.inf)
+    hi_e = 1.05 * er if er else np.inf
+    for n in range(deg, -1, -1):
+        w = w0 / w0.max()
+        for _ in range(FEED_FIT_PASSES):   # what is far from the line isn't the line
+            pz, pe = np.polyfit(x, z, n, w=w), np.polyfit(x, e, n, w=w)
+            vz, ve = np.polyval(pz, x), np.polyval(pe, x)
+            rz, re_ = np.abs(z - vz), np.abs(e - ve)
+            w = w0 / w0.max() * ((rz <= np.maximum(3 * np.median(rz[ok]), FEED_KEEP[0] * np.abs(vz)) + 1e-9)
+                                 & (re_ <= np.maximum(3 * np.median(re_[ok]), FEED_KEEP[1] * np.abs(ve)) + 1e-9))
+        carried = x[ok & (w >= FEED_SIGNAL * w.max())]
+        xh = np.clip(f / f_max, carried.min(), carried.max())
+        hz, he = np.polyval(pz, xh), np.polyval(pe, xh)
+        if np.all((hz >= lo_z) & (hz <= hi_z) & (he >= 1.0) & (he <= hi_e)):
+            break
+    hz, he = np.clip(hz, lo_z, hi_z), np.clip(he, 1.0, hi_e)
+    return {"z": hz.tolist(), "eps_eff": he.tolist(),
             "z_rms": float(np.sqrt(np.average((z - np.polyval(pz, x)) ** 2, weights=w))),
             "eps_rms": float(np.sqrt(np.average((e - np.polyval(pe, x)) ** 2, weights=w)))}
 
 
-def feed_lines(reads: dict, dists, freqs, f_max: float, symmetric: bool = False) -> list[dict]:
+def feed_bounds(ports) -> list[dict]:
+    """fit_feed's er and z0 per port of a deck's `where` (absent: no bound)."""
+    return [{"er": p.get("er_max", p.get("er")), "z0": p.get("z0")} for p in ports]
+
+
+def feed_lines(reads: dict, dists, freqs, f_max: float, symmetric: bool = False,
+               bounds: list[dict] | None = None) -> list[dict]:
     """Each port's line from `reads` ({excited port: read_feed per port}).
 
     A driven feed carries a standing wave, and its large terms near a stopband
@@ -917,7 +994,7 @@ def feed_lines(reads: dict, dists, freqs, f_max: float, symmetric: bool = False)
         cover = (np.mean(np.max([_feed_weight(r)[band] for r in quiet], axis=0) >= FEED_SIGNAL * peak)
                  if quiet else 0.0)
         use = quiet if cover >= FEED_COVER else quiet + driven
-        lines.append(fit_feed(use, dists[k], freqs, f_max))
+        lines.append(fit_feed(use, dists[k], freqs, f_max, **(bounds[k] if bounds else {})))
     return lines
 
 
@@ -966,7 +1043,7 @@ def port_vi(sim: Path, where: dict, k: int, freqs) -> list[dict]:
     a -130 dB tail then read as sigma_max 1.002 on a lossless thru, #585)
     where this multiplies it by 1 / (beta d)."""
     import numpy as np
-    us, ii = read_feed(sim, k, freqs)
+    us, ii = read_feed(sim, k, freqs, where["ports"][k])
     s = [d * 1e-3 for d in where["ports"][k]["dist"]]
     d = (s[2] - s[0]) / 2
     out = []
@@ -1086,13 +1163,14 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
             if tail <= TAIL_MAX or steps >= STEPS_MAX:
                 break
             csx.fdtd["NumberOfTimesteps"] = min(STEPS_MAX, 2 * steps)
-        reads[e] = [read_feed(work, k, freqs) for k in range(n)]
+        reads[e] = [read_feed(work, k, freqs, where["ports"][k]) for k in range(n)]
         info.append({"excite": e, "cells": where["cells"], "mesh": where["mesh"],
                      "steps": csx.fdtd["NumberOfTimesteps"], "tail": tail,
                      "seconds": round(time.time() - t0, 1)})
         if ctx:
             ctx.cleanup()
-    lines = feed_lines(reads, [p["dist"] for p in where["ports"]], freqs, f_max, symmetric)
+    lines = feed_lines(reads, [p["dist"] for p in where["ports"]], freqs, f_max, symmetric,
+                       feed_bounds(where["ports"]))
     if feed_alpha:
         for ln, a in zip(lines, feed_alpha(where["ports"], freqs)):
             ln["alpha"] = [float(v) for v in a]

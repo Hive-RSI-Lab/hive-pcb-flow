@@ -21,7 +21,9 @@ rules as routing constraints; cite the record id when you apply one.
 ## Steps
 0. Keep-outs, then zones: `scripts/keepout_gen.py --pcb <board>` draws a
    copper rule area (no tracks, vias or pours) for every
-   `placement.keepouts` entry with `"copper": true` (an antenna), and
+   `placement.keepouts` entry with `"copper": true` (an antenna; an entry
+   that says so only in words is not drawn, and `check_keepout` flags it in
+   the verify suite), and
    with `--edge-band W` (or `placement.edge_band_mm`) a band W mm wide
    along the board edge where no track or via goes; then
    `scripts/planes_gen.py --pcb <board>` (defaults: 2L B.Cu
@@ -86,6 +88,23 @@ rules as routing constraints; cite the record id when you apply one.
    `route_quality` reports `channel_symmetry` (1.0 = exact stamp).
 2. `scripts/stitch_vias.py --pcb <board>` (chain position per class above;
    `--fence-net` for RF fences at the constraint's pitch).
+2a. Power width, BEFORE route_auto on both chains:
+   `scripts/gate.py --gate power_route kicad/<board>.kicad_pcb` (refill
+   first: it refuses an unfilled zone). It judges the power copper just laid
+   the way P8 will. Each finding's `next_step` says what to do: `re-route` =
+   the room is there, widen, pour or stitch that net and gate again;
+   `placement-adjust` = the parts leave no room for the width, so stop and
+   return a `placement_adjust_request` with the net, its parts and the
+   `corridors` entries from `nets` (#1874). `left_for_later` names the
+   paths route_auto or stitch_vias still has to close; after the chain, run
+   the gate again and that list should be empty. A row with a `why` is a part
+   whose draw nobody gave: if it takes real current, give that in the
+   entry's `loads`, or it gets an ordinary track. Ground is judged on its
+   track widths only: `drc_routed` names a ground part nothing joins.
+   Exit 2 with "no part on it is known to feed it": give that net's entry in
+   `constraints.json` `power` a `"source"`, the part its current comes in at,
+   and gate again. The part in the message is a guess: check it against the
+   schematic before you copy it.
 3. `scripts/route_auto.py --pcb <board>` - refill -> DSN export (with the
    board's hole rules: vias kept min_hole_to_hole apart, NPTH holes kept
    out by their hole/edge clearance, a keepout band along every board edge
@@ -163,7 +182,10 @@ rules as routing constraints; cite the record id when you apply one.
    --no-maze-finish` skips the finish passes.
 4. `scripts/plane_repair.py --pcb <board>` - detects electrically-split
    pours and repairs (bridge/jumper ladder). Mutates in place; on exit 1
-   restore the pre-step snapshot (orchestrator has one) and report.
+   with a `plane_split*` error restore the pre-step snapshot (orchestrator
+   has one) and report. Exit 1 with only `dead_copper_island` warnings:
+   keep the board, set those zones' island removal to always and refill,
+   or stitch the island, then rerun.
 4a. Legal is not good: `scripts/route_quality.py --pcb <board>` scores
    every routed net against its shortest 45-degree route (length, excess
    vias, excess bends; a length_match group or pair against its longest
@@ -183,25 +205,33 @@ rules as routing constraints; cite the record id when you apply one.
    and 45-degree legs between the same endpoints - a dogleg, else a Z -
    that clears foreign copper, merges the jogs it makes, and refills. Re-
    clean an already routed board the same way: `route_cleanup.py --pcb
-   <board> --snap-only --constraints <board dir>/constraints.json
-   --out-report <dir>/route_cleanup.json`; add `--dejog` to also merge the
-   needless jogs the router left (a grid router's 0.1 mm staircases). The owner's rule is straight and
-   45-degree copper: verify FAILS on every off-angle segment left. Pass
+   <board> --snap-only --dejog --constraints <board dir>/constraints.json
+   --out-report <dir>/route_cleanup.json`. `--dejog` also takes out the
+   needless jogs the router left (a grid router's 0.1 mm staircases). The
+   owner's rule is straight and 45-degree copper, corners may be rounded:
+   verify FAILS on every off-angle segment left, on a third jog, split
+   piece or hair-width step on one net and layer, and on a board where
+   those pass 5 % of the pieces. Pass
    `--keep-net <net>` for an RF or length-matched net whose geometry is
    intent and constraints.json does not declare (its diff_pairs,
    length_match, length_groups, rf and impedance-controlled high_speed
    nets, and pairs
    found by name, are kept automatically). Its `off_angle_left` lists
    what it could not snap and why: reroute those spans, or name the net for
-   a waiver in your OPEN line. Exit 1 `cleanup_regression`: restore the
-   snapshot, report it.
-5a. Optional `scripts/route_cleanup.py --pcb <board>` - hygiene. S14's
+   a waiver in your OPEN line. Where an edit makes a new DRC error, open
+   connection or loose end, it puts that piece back and tries again
+   (`put_back_for`, `held`). It works on a copy: until a clean try is done
+   the board file does not change, and a run you stop changes nothing. Exit 1 `cleanup_regression`: no try was clean
+   and the board is as it was; report it.
+5a. Optional `scripts/route_cleanup.py --pcb <board> --constraints <board
+   dir>/constraints.json` - hygiene. Always give it the constraints: without
+   them it cannot know a rail's current and takes out the second of two
+   parallel tracks (`loops_kept` counts the ones it left). S14's
    2L-pour regression (union-find/fill edge, V13) was root-cause-fixed at
    T6, so this is no longer a blanket skip on 2L pour boards: run it with
    `--dry-run` first, inspect the planned ops, then live (bb-amp: 0 ops, DRC
-   unchanged). It can self-detect a connectivity regression (exit 1 cleanup_regression, board
-   left modified): restore the snapshot and CONTINUE WITHOUT cleanup - it
-   is optional by design.
+   unchanged). On exit 1 (cleanup_regression) the board is as it
+   was: CONTINUE WITHOUT cleanup - it is optional by design.
 5c. Length groups and diff pairs (constraints `length_groups`: DDR byte
    lanes, address/command to the clock; `diff_pairs`: skew): `scripts/route_tune.py --pcb <board>
    --constraints <board dir>/constraints.json --out-report
@@ -239,6 +269,9 @@ rules as routing constraints; cite the record id when you apply one.
    and leaves the previous report on disk. Add `--summary --out
    reports/drc_routed-gate.json` to read the findings as one line each,
    with positions from the board outline's top-left, and keep the JSON.
+   A pass here is not "routed" yet: `verify` judges the trace shapes and
+   power paths. `scripts/routed.py --pcb <board>` says whether both have
+   passed on this version of the file. Copy its `line` into your output.
 
 ## When nets remain unrouted
 - route_auto already ladders retries. If its facts carry
@@ -318,6 +351,19 @@ rules as routing constraints; cite the record id when you apply one.
   run's server. `x()` now starts its own Xvfb with `-displayfd`
   (`bin/xvfb-private`), and benchcorpus does the same: 0 of 390 at 30-60 at
   once, against 23 of 150 before (issue #1037).
+- An edit chain you replay from a base board (ops files or specs applied in
+  order) must never remove copper by uuid or uuid prefix: rip by net, layer
+  and endpoints (or a via's `at`) instead. KiCad gives every track a script
+  creates a fresh uuid on each run, so a later step that removes an earlier
+  step's track by uuid matches nothing on a clean rebuild. route_edit treats
+  an absent removal as a no-op (it lists it as "absent" and exits 0), so the
+  run stays quiet. On a radar board this
+  left a 3V3 track in place and shorted it to a GND pad (DRC 0 -> 3 errors),
+  and it only showed when the whole chain was replayed from the base: replays
+  on the session's own intermediate board kept the old uuid and looked clean.
+  After a replay, compare the rebuilt board with the committed one (tracks,
+  vias and footprints as geometric sets) and treat any absent removal as a
+  failure.
 - Snapshot before plane_repair/route_cleanup (ask via state.py snapshot or
   confirm the orchestrator did). Board copies kept for the design doc go in
   `routing/` named `pre-<step>.kicad_pcb` / `post-<step>.kicad_pcb` (hyphen:
@@ -351,5 +397,6 @@ rules as routing constraints; cite the record id when you apply one.
 ## Output contract (end your final message with exactly this block)
 FILES: <board + route/ artifacts>
 GATE: drc_routed: <pass/fail, violations>; completion <fraction>
+ROUTED: <the `line` from scripts/routed.py, word for word>
 SUMMARY: <up to 10 lines: chain ran, FR rungs, KRT finish, repairs, snap45 snapped/left>
 OPEN: <placement_adjust_request verbatim if any, else "none">

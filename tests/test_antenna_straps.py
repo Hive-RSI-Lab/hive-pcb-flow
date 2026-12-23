@@ -774,9 +774,10 @@ def test_planted_am62_net_tie_bridge_on_silk_floats(tmp_path):
 
 
 def test_reset_drive_says_it_read_no_am62_pin(tmp_path):
-    """check_reset_drive reads pins named IOn: an AM62x's balls aren't,
-    so it says so rather than passing as if it had read them."""
+    """check_reset_drive reads GPIO-named pins (IOn, PA0, P0.13): an
+    AM62x's balls aren't, so it says so rather than passing as if it had
+    read them."""
     p = _run(check_reset_drive, _am62(tmp_path))
     assert p["status"] == "pass" and "nothing_to_judge" not in p
     (line,) = p["not_judged"]
-    assert line.startswith("U1 (AM6254ATCGHAALW): no pin named IOn")
+    assert line.startswith("U1 (AM6254ATCGHAALW): no pin with a GPIO name")

@@ -6877,8 +6877,8 @@
     104.57
    ],
    "kind": "esd_corridor_coupled",
-   "verdict": "real",
-   "reason": "CC1 runs 0.3 mm beside the USB D- stretch from J6 to D2 and is itself unclamped: a D- strike couples ~9 V into the CC pin"
+   "verdict": "false",
+   "reason": "CC1 runs 0.3 mm beside the USB D- stretch from J6 to D2, but it reaches only J6 and its 5.1k pull-down R18: no IC pin to hurt (#1581 item 2). Its own lack of a clamp stays a real esd_unclamped hit"
   },
   {
    "gate": "dfm",
@@ -7006,6 +7006,62 @@
    "kind": "esd_unclamped",
    "verdict": "false",
    "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "BOOT",
+   "refs": [],
+   "pos": [
+    45.0,
+    100.0
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "?",
+   "reason": "the only marks round this 4 mm hole are the designer's 10 mm circles on the back courtyard, and the copper is on the front; the files don't say whether a metal screw head sits there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "+12V",
+   "refs": [],
+   "pos": [
+    100.0,
+    45.0
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "?",
+   "reason": "the only marks round this 4 mm hole are the designer's 10 mm circles on the back courtyard, and the copper is on the front; the files don't say whether a metal screw head sits there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C19"
+   ],
+   "pos": [
+    107.1625,
+    67.225
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "?",
+   "reason": "an 0805 at 4.8 mm, just inside the 5 mm rule; the files don't say how the board leaves its panel, or whether the part has a soft termination"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C9"
+   ],
+   "pos": [
+    39.8888,
+    88.3106
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "real",
+   "reason": "an 0805 ceramic lying end-on to the board edge with its pad 0.8 mm from it, where 5 mm is the usual rule"
   }
  ]
 }

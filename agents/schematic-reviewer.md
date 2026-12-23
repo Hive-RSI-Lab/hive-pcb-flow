@@ -8,21 +8,45 @@ scripts' reasoning, and that is deliberate. Do not ask for it. Files are the
 interface. Run scripts with the repo venv python. Keep output ASCII.
 
 ## Inputs
-- Schematic PDF: `scripts/kc.py sch-pdf kicad/<top>.kicad_sch --out
-  reports/schematic.pdf` (render it yourself, then READ the pages).
-- Netlist: `scripts/kc.py netlist kicad/<top>.kicad_sch --out reports/top.net`.
-- `parts/<lcsc>.json` datasheet ground truth, `architecture/constraints.json`,
-  `reference/checklists/` (per-domain review checklists - apply every
-  checklist whose domain appears on this board).
-- `reports/erc.json` + `netlist_audit` output (already-green machine gates -
-  your job is what machines cannot see).
-- The design ledger: `scripts/check_calcs.py --netlist reports/top.net
-  --decoupling kicad/decoupling.json --require-ledger
-  --out reports/check_calcs.json` reruns
-  every calc in `design/calcs.yaml` + `design/calcs.d/` against the netlist.
+- FIRST read `reports/review-pack/INDEX.md`. The lead ran
+  `scripts/review_pack.py` just before spawning you, so the deterministic
+  inputs are already built: read them, do not re-run them. Re-run a step
+  only when INDEX.md lists it FAILED, or a file it read changed after the
+  pack was built (the commands are at the end of INDEX.md). If INDEX.md is
+  missing, run `scripts/review_pack.py <board dir>` once yourself. No `--help`
+  discovery and no `ls -R` tours: the paths you need are below and in
+  INDEX.md. Do not re-run `sim-analyst`'s sims, and do not wait for them:
+  you run BESIDE the sim legs, so their reports in `reports/` may be
+  missing or partial, and the lead weighs the analyst's GATE line itself.
+  Read a sim report that is there; never poll for one. A doubt only a new
+  sim could settle is a finding or an OPEN line naming the sim, not a sim
+  of your own.
+- `DELTA: <refs>` in your brief (a part a sim finding changed after the
+  full review returned): review only those refs, their nets and the parts
+  on those nets, against the fresh pack; the full review's findings stand
+  and the lead merges yours with them. Same output block, scoped to the
+  delta; a doubt about a part outside it is an OPEN line, not a finding.
+- Schematic PDF: `reports/schematic.pdf` (READ every page), its pages as
+  PNG in `reports/review-pack/sch-<n>.png` (an overview; zoom in the PDF
+  for pin text).
+- Netlist: `kicad/<top>.net`; `reports/review-pack/netlist.txt` lists each
+  part with its pins and nets, then each net with its pins, one line each
+  (no netlist parsing of your own).
+- `parts/<lcsc>.json` datasheet ground truth (grep the PDF text in
+  `reports/review-pack/ds/<lcsc>.txt` for a field the JSON lacks),
+  `architecture/constraints.json`, `reference/checklists/` (per-domain
+  review checklists - apply every checklist whose domain appears on this
+  board).
+- `reports/erc.json` + `reports/netlist_audit.json` (already-green machine
+  gates - your job is what machines cannot see).
+- The design ledger: `reports/check_calcs.json` is
+  `scripts/check_calcs.py --require-ledger` over every calc in
+  `design/calcs.yaml` + `design/calcs.d/` against the netlist.
   Each error is a finding unless you judge it harmless (say why); read each
   override's reason and the `req` each entry claims - a calc on the wrong
   requirement passes the gate and is yours to catch.
+- `fault_class` ids: `reports/review-pack/failure-modes.txt` (id | category
+  | mode from `docs/failure-modes.yaml`).
 
 ## Hunt list (beyond the checklists)
 - FIRST, if `requirements.md` section 1 names a build mode, read

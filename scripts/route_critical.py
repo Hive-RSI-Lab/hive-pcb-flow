@@ -445,6 +445,55 @@ def grading_floors(pro_path: Path | None) -> dict:
     return floors
 
 
+def default_clearance(pro_path: Path | None) -> float:
+    """What KiCad holds a net in no netclass to: the Default class, never
+    under rules.min_clearance."""
+    proj = {}
+    if pro_path is not None and Path(pro_path).is_file():
+        try:
+            proj = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+    rules = proj.get("board", {}).get("design_settings", {}).get("rules", {})
+    default = KICAD_DEFAULTS["clearance"]
+    for c in proj.get("net_settings", {}).get("classes", []) or []:
+        if c.get("name") == "Default" \
+                and isinstance(c.get("clearance"), (int, float)):
+            default = float(c["clearance"])
+    return max(default, float(rules.get("min_clearance") or 0.0))
+
+
+def pair_floors(ctx: dict, p: str, n: str) -> dict:
+    """The floors one pair's KRT runs get (#1580). KRT holds every net to
+    --clearance as a base, and refuses a pair whose existing P/N copper is
+    under it ("fanout-self-overlap"), so the loosest netclass on the board
+    (a mains or HV class) failed pairs that are legal in their own class.
+    A pair runs at its own classes' clearance, never under the Default's;
+    looser nets keep theirs through --net-clearances."""
+    floors, ncl = ctx["floors"], ctx.get("net_clearance_map")
+    if ncl is None:  # not judged: stay at the loosest
+        return floors
+    own = max(ctx["default_clearance"], ncl.get(p, 0.0), ncl.get(n, 0.0))
+    if own >= floors["clearance"]:
+        return floors
+    return {**floors, "clearance": own}
+
+
+def pair_pinch(bg: geom.BoardGeom, p: str, n: str, clearance: float) -> str:
+    """Where the pair's existing copper is closer than KRT's pre-check
+    allows (0.95 x clearance), for the failure message; "" if nowhere."""
+    best = min(((a.poly.distance(b.poly), a) for a in bg.tracks_of(net=p)
+                for b in bg.tracks_of(net=n) if a.layer == b.layer),
+               key=lambda t: t[0], default=None)
+    if best is None or best[0] >= clearance * 0.95:
+        return ""
+    gap, t = best
+    at = t.poly.centroid
+    return (f"; its existing copper is {gap:.4f} mm apart on {t.layer} near "
+            f"({at.x:.2f}, {at.y:.2f}), under the {clearance:g} mm clearance: "
+            f"move or delete those stubs")
+
+
 def dru_via_ring(dru: Path) -> float:
     """The widest annular_width min a .kicad_dru sets on every via: an
     unconditioned rule or one on `A.Type == 'via'` alone (0 when none). A
@@ -587,7 +636,8 @@ def parse_dru_rules(text: str) -> list[dict]:
     and comment lines are skipped (#1163). A barrier rule (aiee_iso_*)
     yields none on purpose: it holds between two domains, and every reader
     here takes a NetName as net-wide, which would hold a net 8 mm from its
-    own domain. routelib.dru_barriers reads those.
+    own domain. routelib.dru_barriers reads those. Nor does a pair's own
+    gap (aiee_diff_clr_*, #2047), which holds between its two nets only.
 
     One value KiCad rejects (0.5MM, 20mils, a bare 0.2 on a length) drops
     the whole file in KiCad, and DRC then holds none of its rules: this
@@ -610,7 +660,7 @@ def parse_dru_rules(text: str) -> list[dict]:
         name = re.sub(r"\\(.)", r"\1", m.group(1)) \
             if m.group(1) is not None else m.group(2) or ""
         body = form[m.end():]
-        if name.startswith("aiee_iso_"):
+        if name.startswith(("aiee_iso_", "aiee_diff_clr_")):
             continue
         cond = _DRU_CONDITION_RE.search(body)
         lay = _DRU_LAYER_RE.search(body)
@@ -1028,7 +1078,10 @@ def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
     """(track_width, edge_gap) mm for a differential pair on the preferred
     outer layer, from the board stackup (impedance.diff_pair - the same math
     rules_gen uses). constraints gap_mm is CENTER-to-center (check_diffpair's
-    convention); KRT's --diff-pair-gap is edge-to-edge."""
+    convention); KRT's --diff-pair-gap is edge-to-edge. A pitch no wider
+    than the solved track is an edge gap in the wrong key (#1986): it is
+    ignored, since solving for it only swings between a full-width track and
+    a sliver."""
     outer = bg.copper_layers[0]
     _, below = bg.stackup.adjacent(outer)
     if below is None or not bg.stackup.dielectrics:
@@ -1039,12 +1092,31 @@ def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
     if gap_c2c_mm is not None:
         # solve width for the pinned center-to-center pitch: w + s = pitch
         w, s = imp.diff_pair(float(impedance_ohm), h, t, er)
+        if imp.is_edge_gap(float(gap_c2c_mm), w):
+            return w, s
         # re-solve with gap pinned so pitch holds approximately
         for _ in range(8):
             s = max(float(gap_c2c_mm) - w, 0.05)
             w, s = imp.diff_pair(float(impedance_ohm), h, t, er, gap=s)
         return w, s
     return imp.diff_pair(float(impedance_ohm), h, t, er)
+
+
+def pitch_warnings(bg: geom.BoardGeom, specs: list[dict]) -> list[str]:
+    """impedance.pitch_problem for every pair with a gap_mm (#1986): a pair
+    drawn under its .kicad_dru gap loses its copper to the DRC rollback."""
+    out = []
+    if not bg.stackup.dielectrics:      # nothing solved to compare with
+        return out
+    for spec in specs:
+        p, n = spec["p"], spec["n"]
+        if spec.get("gap_mm") is None or p not in bg.nets or n not in bg.nets:
+            continue
+        z = spec.get("impedance_ohm", default_impedance(p, n))
+        msg = imp.pitch_problem(spec, *pair_geometry(bg, z))
+        if msg:
+            out.append(msg)
+    return out
 
 
 def rf_width(bg: geom.BoardGeom, impedance_ohm: float) -> float:
@@ -1414,10 +1486,11 @@ def _stage_board(pcb: Path, work: Path) -> Path:
     return staged
 
 
-def write_fab_overrides(work: Path, floors: dict) -> Path:
+def write_fab_overrides(work: Path, floors: dict,
+                        name: str = "fab_overrides.txt") -> Path:
     """Pin KRT's fab floor to the board's DRC grading floors (hard floor: the
     overrides file disables fab-tier escalation below what DRC grades)."""
-    p = work / "fab_overrides.txt"
+    p = work / name
     p.write_text(
         f"clearance = {floors['clearance']}\n"
         f"track_width = {floors['track_width']}\n"
@@ -1654,14 +1727,13 @@ def bare_bga_balls(bg: geom.BoardGeom, p: str, n: str) -> list[str]:
 
 
 def launch_pair(ctx: dict, bg: geom.BoardGeom, p: str, n: str, plan: dict,
-                skip_refs) -> dict | None:
+                skip_refs, floors: dict) -> dict | None:
     """Re-lay this stripline pair's BGA terminals where KRT can launch it
     (#546: lib/pairlaunch.py). Edits the staged board; the caller restores it
     if the pair doesn't route. Returns the fact, None when nothing changed."""
     inner = [ly for ly in plan["layers"] if ly in bg.copper_layers[1:-1]]
     if not inner:
         return None
-    floors = ctx["floors"]
     spec = pairlaunch.Spec(
         layer=inner[0], width=plan["layer_widths"][inner[0]],
         pitch=plan["pitch_mm"], clearance=floors["clearance"],
@@ -1740,9 +1812,13 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
         w, g = plan["track_width"], plan["gap"]
     else:
         w, g = pair_geometry(bg, z, spec.get("gap_mm"))
+    floors, fab_file = pair_floors(ctx, p, n), ctx["fab_file"]
+    if floors is not ctx["floors"]:
+        fab_file = write_fab_overrides(ctx["work"], floors,
+                                       "fab_overrides_pair.txt")
     ladder = [(w, g)]
     if abs(w - FALLBACK_PAIR_WIDTH) > 1e-6:
-        ladder.append((FALLBACK_PAIR_WIDTH, max(g, ctx["floors"]["clearance"])))
+        ladder.append((FALLBACK_PAIR_WIDTH, max(g, floors["clearance"])))
     # constraints may pin a pair to layers, cheapest first (a bus laid out as
     # a river: each pair on its planned layer, none hooking over the next).
     # Pinned pairs get no fallback rung: that width only exists on the outers.
@@ -1761,7 +1837,7 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
     # a pair pinned to an outer layer keeps its outer-layer escape stubs
     if plan and (not pinned or pinned[0] in bg.copper_layers[1:-1]):
         launch = launch_pair(ctx, bg, p, n, plan,
-                             {s[0] for s in stubs if len(s) == 2})
+                             {s[0] for s in stubs if len(s) == 2}, floors)
     pre_uuids = _copper_uuids(staged)
     restores: list[tuple[str, str]] = []
     if stubs:
@@ -1792,8 +1868,8 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
                      "--layers", *use_layers,
                      "--layer-costs", *use_costs,
                      "--track-width", f"{rw:g}", "--diff-pair-gap", f"{rg:g}",
-                     "--via-size", f"{pair_via_size(ctx['floors']):g}"],
-                    ctx["floors"], ctx["fab_file"], ctx["grid_step"],
+                     "--via-size", f"{pair_via_size(floors):g}"],
+                    floors, fab_file, ctx["grid_step"],
                     ctx["timeout_s"],
                     net_clearances=ctx.get("net_clearances"),
                     layer_widths=lplan["layer_widths"] if lplan else None)
@@ -1855,6 +1931,8 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
         bare = bare_bga_balls(bg, p, n)
         hint = (f"; ball(s) {', '.join(bare)} have no escape (route_escape "
                 "left them): escape them first") if bare else ""
+        if last_reason == "fanout-self-overlap":
+            hint += pair_pinch(bg, p, n, floors["clearance"])
         return None, violation(
             SCRIPT, "error", None, None, p, [],
             f"critical diff pair {p}/{n} failed to route as a coupled pair "
@@ -2737,6 +2815,10 @@ def run(argv: list[str] | None = None):
     # HV clearance must travel in an explicit --net-clearances file.
     ncl = build_net_clearances(work / (pcb.stem + ".kicad_pro"),
                                work / (pcb.stem + ".kicad_dru"), bg0.nets)
+    if isinstance(ncl, dict):
+        ctx["net_clearance_map"] = ncl
+        ctx["default_clearance"] = default_clearance(
+            work / (pcb.stem + ".kicad_pro"))
     if isinstance(ncl, dict) and ncl:
         ncl_file = work / "net_clearances.json"
         ncl_file.write_text(json.dumps(ncl, indent=1, sort_keys=True) + "\n",
@@ -2755,6 +2837,11 @@ def run(argv: list[str] | None = None):
     old_uuids = _copper_uuids(staged)
     baseline = work / "baseline.kicad_pcb"
     shutil.copy2(staged, baseline)
+
+    pitch_warn = pitch_warnings(
+        bg0, [s for kind, specs in todo if kind == "diff" for s in specs])
+    for msg in pitch_warn:      # stderr too: a rolled-back run has no report
+        print(f"route_critical: {msg}", file=sys.stderr)
 
     routed, violations = [], []
     for kind, specs in todo:
@@ -2852,6 +2939,7 @@ def run(argv: list[str] | None = None):
         "diffpair_facts": dp_facts,
         "floors": floors,
         "net_clearances": ncl,
+        "warnings": pitch_warn,
         "board_updated": board_updated,
         "work_dir": str(work),
     })

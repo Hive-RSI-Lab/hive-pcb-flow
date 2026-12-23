@@ -1006,6 +1006,229 @@ def test_parts_search_offline_no_db_exit2(tmp_path, capsys, monkeypatch):
     assert "unreachable" in payload["error"]
 
 
+def test_parts_search_single_search_stays_lenient(tmp_path, capsys, monkeypatch):
+    """Only a batch asks for strict: one refused search still reads the site's
+    reachability, as before."""
+    import httpx
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        429, json={}, request=httpx.Request("POST", url)))
+    monkeypatch.setattr(partslib, "endpoint_reachable", lambda: True)
+    code, payload = run_main(parts_search, ["--query", "x"], tmp_path, capsys)
+    assert code == 0 and payload["status"] == "empty"
+
+
+def _batch_file(tmp_path, text):
+    f = tmp_path / "searches.txt"
+    f.write_text(text, encoding="utf-8")
+    return ["--batch", str(f)]
+
+
+def test_parts_search_batch_keeps_order_and_shares_options(tmp_path, capsys, monkeypatch):
+    import time
+    asked = []
+
+    def live(q, **k):
+        asked.append((q, k["strict"]))
+        time.sleep(0.1 if q == "first" else 0)  # the first answers last
+        return list(_CANNED), 3
+    monkeypatch.setattr(partslib, "live_search", live)
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, '# passives\n--query first\n\n'
+                               '--query "second one" --min-stock 0 --limit 1\n'
+                               '--query third --filters package=0603\n'),
+        "--min-stock", "1000"], tmp_path, capsys)
+    assert code == 0 and payload["status"] == "pass" and payload["count"] == 3
+    assert [s["query"] for s in payload["searches"]] == ["first", "second one", "third"]
+    assert sorted(asked) == [("first", True), ("second one", True), ("third", True)]
+    rows = [[r["lcsc"] for r in s["results"]] for s in payload["searches"]]
+    # shared --min-stock 1000 keeps C3; line 2 overrides it; line 3 adds to it
+    assert rows == [["C3"], ["C3"], []]
+    assert [s["filters"] for s in payload["searches"]] == [
+        {"min_stock": "1000"}, {"min_stock": "0"},
+        {"min_stock": "1000", "package": "0603"}]
+
+
+def test_parts_search_batch_line_replaces_a_shared_filter(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(partslib, "live_search", lambda *a, **k: (list(_CANNED), 3))
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, "--query x --filters package=0805\n"),
+        "--package", "0603", "--filters", "min_stock=5"], tmp_path, capsys)
+    assert code == 0
+    assert payload["searches"][0]["filters"] == {"package": "0805", "min_stock": "5"}
+
+
+def test_parts_search_batch_searches_run_side_by_side(tmp_path, capsys, monkeypatch):
+    import threading
+    both = threading.Barrier(2, timeout=5)  # breaks unless two are in flight
+
+    def live(*a, **k):
+        both.wait()
+        return list(_CANNED), 3
+    monkeypatch.setattr(partslib, "live_search", live)
+    code, _ = run_main(
+        parts_search, _batch_file(tmp_path, "--query a\n--query b\n"), tmp_path, capsys)
+    assert code == 0
+
+
+def test_parts_search_batch_mixes_kind_and_query(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(partslib, "live_search", lambda *a, **k: (list(_CANNED), 3))
+    monkeypatch.setattr(parts_search, "browse", lambda sources, **k: (
+        [partslib.normalize(_CANNED[0])],
+        [{"category": s["category"], "truncated": False} for s in sources]))
+    code, payload = run_main(parts_search, _batch_file(
+        tmp_path, "--kind rca-jack\n--query x\n--kind nosuch\n"), tmp_path, capsys)
+    assert code == 2
+    assert [s["status"] for s in payload["searches"]] == ["pass", "pass", "error"]
+    assert payload["searches"][0]["kind"] == "rca-jack"
+    brief = parts_search._brief(payload)["searches"]
+    assert "unknown kind" in brief[2]["error"] and brief[1]["source"] == "live"
+
+
+def test_parts_search_batch_unreadable_input_exit2(tmp_path, capsys, monkeypatch):
+    called = []
+    monkeypatch.setattr(partslib, "live_search",
+                        lambda *a, **k: called.append(1) or (list(_CANNED), 3))
+    f = tmp_path / "latin1.txt"
+    f.write_bytes(b"--query 10\xb5F\n")
+    code, payload = run_main(parts_search, ["--batch", str(f)], tmp_path, capsys)
+    assert code == 2 and "decode" in payload["error"]
+    assert not called
+
+
+@pytest.mark.parametrize("mode", ["query", "brief", "batch", "list-kinds"])
+def test_parts_search_bad_out_exit2_before_any_search(mode, tmp_path, capsys, monkeypatch):
+    called = []
+    monkeypatch.setattr(partslib, "live_search",
+                        lambda *a, **k: called.append(1) or (list(_CANNED), 3))
+    argv = {"query": ["--query", "x"], "brief": ["--query", "x", "--brief"],
+            "batch": _batch_file(tmp_path, "--query x\n"),
+            "list-kinds": ["--list-kinds"]}[mode]
+    for out, words in ((tmp_path / "no" / "rows.json", "folder does not exist"),
+                       (tmp_path, "is a folder")):
+        assert parts_search.main([*argv, "--out", str(out)]) == 2
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "error" and words in payload["error"]
+    assert not called
+
+
+def test_parts_search_batch_refused_request_with_db(tmp_path, capsys, monkeypatch):
+    def refuse(*a, **k):
+        raise partslib.PartsError("JLC search failed: code 429")
+    monkeypatch.setattr(partslib, "live_search", refuse)
+    monkeypatch.setattr(parts_search, "_RETRY_S", 0)
+    hit = [partslib.normalize(_CANNED[0])]
+    monkeypatch.setattr(partslib, "db_search",
+                        lambda db, q, **k: list(hit) if q == "cached" else [])
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, "--query cached\n--query absent\n"), "--db", "c.sqlite3"],
+        tmp_path, capsys)
+    cached, absent = payload["searches"]
+    assert code == 2 and absent["status"] == "error"
+    assert "not proof of no match" in absent["error"]
+    assert cached["status"] == "pass" and cached["source"] == "db"
+    assert "429" in cached["note"]
+    # cached rows that the filters or --pick all drop are no answer either
+    code, payload = run_main(parts_search, [
+        *_batch_file(tmp_path, "--query cached --min-stock 999999999\n"
+                               "--query cached --pick basic-passive --qty 99999999\n"),
+        "--db", "c.sqlite3"], tmp_path, capsys)
+    assert code == 2
+    assert [s["status"] for s in payload["searches"]] == ["error", "error"]
+
+
+def test_parts_search_browse_without_a_result_page_is_an_error(
+        tmp_path, capsys, monkeypatch):
+    import httpx
+    body = {"code": 200, "data": None}
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        200, json=body, request=httpx.Request("POST", url)))
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, "--kind rca-jack\n"), tmp_path, capsys)
+    assert code == 2 and "no result page" in payload["searches"][0]["error"]
+    # an unknown category does answer with an (empty) page
+    body["data"] = {"componentPageInfo": {"total": 0, "list": None}}
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, "--category Nosuch\n"), tmp_path, capsys)
+    assert code == 0 and payload["searches"][0]["status"] == "empty"
+
+
+def test_parts_search_batch_line_category_replaces_a_shared_kind(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(parts_search, "browse", lambda sources, **k: (
+        [partslib.normalize(_CANNED[0])],
+        [{"category": s["category"], "truncated": False} for s in sources]))
+    f = tmp_path / "bom.txt"  # a byte-order mark is not part of line 1
+    f.write_bytes(b"\xef\xbb\xbf--category Foo\n--query red\n")
+    code, payload = run_main(
+        parts_search, ["--batch", str(f), "--kind", "rca-jack"], tmp_path, capsys)
+    own, shared = payload["searches"]
+    assert code == 0 and own["kind"] is None
+    assert [s["category"] for s in own["sources"]] == ["Foo"]
+    assert shared["kind"] == "rca-jack"
+
+
+@pytest.mark.parametrize("line, says", [
+    ("--query x --out y.json", "--out"),
+    ("--query x --batch y", "--batch"),
+    ("--package 0603", "one of --query"),
+    ('--query "open', "quotation"),
+])
+def test_parts_search_batch_bad_line_searches_nothing(
+        line, says, tmp_path, capsys, monkeypatch):
+    called = []
+    monkeypatch.setattr(partslib, "live_search",
+                        lambda *a, **k: called.append(1) or (list(_CANNED), 3))
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, f"--query ok\n{line}\n"), tmp_path, capsys)
+    assert code == 2 and payload["status"] == "error"
+    assert "line 2" in payload["error"] and says in payload["error"]
+    assert not called
+
+
+def test_parts_search_batch_empty_file_exit2(tmp_path, capsys):
+    code, payload = run_main(
+        parts_search, _batch_file(tmp_path, "# none\n"), tmp_path, capsys)
+    assert code == 2 and "no searches" in payload["error"]
+
+
+def test_parts_search_batch_refused_request_is_not_empty(tmp_path, capsys, monkeypatch):
+    """A 429 while the site still answers must not read as "no match"."""
+    import httpx
+    tries = []
+
+    def post(url, **k):
+        word = k["json"]["keyword"]
+        tries.append(word)
+        body = {"code": 200, "data": {"componentPageInfo": {"total": 0, "list": []}}}
+        if word == "hollow":  # 200 without a result page
+            body = {"code": 200, "data": None}
+        refused = word == "refused" or (word == "once" and tries.count("once") == 1)
+        return httpx.Response(429 if refused else 200, json=body,
+                              request=httpx.Request("POST", url))
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(partslib, "endpoint_reachable", lambda: True)
+    monkeypatch.setattr(parts_search, "_RETRY_S", 0)
+    code, payload = run_main(parts_search, _batch_file(
+        tmp_path, "--query refused\n--query once\n--query nothing\n--query hollow\n"), tmp_path, capsys)
+    assert code == 2 and payload["status"] == "error"
+    assert [s["status"] for s in payload["searches"]] == ["error", "empty", "empty", "error"]
+    assert "not proof of no match" in payload["searches"][0]["error"]
+    assert "--query refused" in payload["error"]
+    assert tries.count("refused") == 2 and tries.count("once") == 2
+
+
+def test_parts_search_brief_prints_short_rows_and_files_whole_ones(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(partslib, "live_search", lambda *a, **k: (list(_CANNED), 3))
+    out = tmp_path / "rows.json"
+    assert parts_search.main([*_batch_file(tmp_path, "--query x\n"),
+                              "--brief", "--out", str(out)]) == 0
+    brief = json.loads(capsys.readouterr().out)["searches"][0]["results"]
+    whole = json.loads(out.read_text(encoding="utf-8"))["searches"][0]["results"]
+    assert [r.split(" | ")[0] for r in brief] == [r["lcsc"] for r in whole] == ["C3", "C2", "C1"]
+    assert "attributes" in whole[0]
+
+
 def _block_import(monkeypatch, name):
     import builtins
     real = builtins.__import__
@@ -1034,11 +1257,16 @@ def test_parts_search_missing_httpx_names_cause(tmp_path, capsys, monkeypatch):
     assert not called
 
 
-def test_parts_search_missing_easyeda_names_cause(tmp_path, capsys, monkeypatch):
+def test_parts_search_needs_no_easyeda2kicad(tmp_path, capsys, monkeypatch):
+    """Live search is our own request; the wrapper dropped canPresaleNumber."""
     _block_import(monkeypatch, "easyeda2kicad")
+    import httpx
+    body = {"code": 200, "data": {"componentPageInfo": {"total": 0, "list": []}}}
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        200, json=body, request=httpx.Request("POST", url)))
+    monkeypatch.setattr(partslib, "endpoint_reachable", lambda: True)
     code, payload = run_main(parts_search, ["--query", "x"], tmp_path, capsys)
-    assert code == 2 and "easyeda2kicad" in payload["error"]
-    assert "unreachable" not in payload["error"]
+    assert code == 0 and payload["status"] == "empty"
 
 
 def test_parts_search_unexpected_error_not_unreachable(tmp_path, capsys, monkeypatch):
@@ -1119,7 +1347,7 @@ def test_parts_search_db_fallback(tmp_path, capsys, monkeypatch):
     assert payload["results"][0]["lcsc"] == "C25804"
 
 
-@pytest.mark.parametrize("module", ["httpx", "easyeda2kicad"])
+@pytest.mark.parametrize("module", ["httpx"])
 def test_parts_search_db_works_without_live_deps(tmp_path, capsys, monkeypatch, module):
     db = tmp_path / "cache.sqlite3"
     _make_jlcparts_db(db)
@@ -1285,6 +1513,47 @@ def test_pull_all_paces_between_parts(monkeypatch):
     assert sleeps == [15.0, 15.0] and retried == 0 and len(res) == 3
 
 
+def test_pull_all_bursts_then_paces(monkeypatch):
+    """Auto pacing: the first 10 calls unpaced, 15 s after - a 12-part pull
+    sleeps 30 s, not 165 s (cohort d6fq)."""
+    sleeps = []
+    monkeypatch.setattr(lib_pull.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(lib_pull, "_pull_one",
+                        lambda l, b, n, o, **k: {"lcsc": l, "status": "pulled"})
+    ids = [f"C{i}" for i in range(12)]
+    pacer = lib_pull._Pacer(lib_pull._auto_pace(12), None, lib_pull.AUTO_BURST)
+    res, _ = lib_pull._pull_all(ids, Path("x"), True, False, pacer)
+    assert sleeps == [15.0, 15.0] and len(res) == 12
+
+
+def test_rate_limit_ends_the_burst(monkeypatch):
+    """A 403 inside the burst backs off 90 s, then paces every later call."""
+    sleeps = []
+    monkeypatch.setattr(lib_pull.time, "sleep", lambda s: sleeps.append(s))
+    seen = set()
+
+    def fake(l, b, n, o, **k):
+        if l == "C2" and l not in seen:
+            seen.add(l)
+            return {"lcsc": l, "status": "error", "detail": "HTTP 403 Forbidden"}
+        return {"lcsc": l, "status": "pulled"}
+    monkeypatch.setattr(lib_pull, "_pull_one", fake)
+    pacer = lib_pull._Pacer(15.0, None, 10)
+    res, retried = lib_pull._pull_all(["C1", "C2", "C3", "C4"], Path("x"),
+                                       True, False, pacer)
+    assert retried == 1 and [r["status"] for r in res] == ["pulled"] * 4
+    assert sleeps == [lib_pull.BACKOFF_S, 15.0, 15.0]
+
+
+def test_burst_counts_in_the_budget():
+    """fits() charges no pace for a call inside the burst."""
+    p = lib_pull._Pacer(15.0, 20.0, 10)
+    p.calls = 1
+    assert p.fits()             # 0 pace + 10 s min call <= 20 s
+    p.burst = 0
+    assert not p.fits()         # 15 s pace + 10 s min call > 20 s
+
+
 def _batch_fake_run(tmp_path, fail_first_for=(), always_fail=()):
     """_run_easyeda stand-in that maintains a growing on-disk lib."""
     pulled: set[str] = set()
@@ -1379,24 +1648,47 @@ def test_lib_pull_keeps_to_its_budget_and_resumes(tmp_path, monkeypatch):
             "--out", str(tmp_path / "r.json")]
     code = lib_pull.main(argv)
     p1 = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
-    # 15 s pace + 10 s pull: 8 parts fit in 200 s (the 8th ends at 185 s)
-    assert code == 1 and p1["status"] == "partial"
-    assert [r["lcsc"] for r in p1["results"] if r["status"] == "pulled"] == ids[:8]
-    assert p1["deferred"] == ids[8:] and "re-run" in p1["resume"]
+    # 10 unpaced pulls (100 s), then 15 s pace + 10 s pull: 14 parts fit in
+    # 200 s (the 14th ends at 200 s)
+    assert code == 1 and p1["status"] == "partial" and p1["burst"] == 10
+    assert [r["lcsc"] for r in p1["results"] if r["status"] == "pulled"] == ids[:14]
+    assert p1["deferred"] == ids[14:] and "re-run" in p1["resume"]
     assert clock.t <= 200
 
     clock.t = 0.0
     lib_pull.main(argv)
     p2 = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     st = {r["lcsc"]: r["status"] for r in p2["results"]}
-    assert all(st[l] == "exists" for l in ids[:8])          # no network for these
-    assert all(calls[l] == 1 for l in ids[:8])
-    assert [l for l in ids if st[l] == "pulled"] == ids[8:16]
+    assert all(st[l] == "exists" for l in ids[:14])         # no network for these
+    assert all(calls[l] == 1 for l in ids[:14])
+    assert [l for l in ids if st[l] == "pulled"] == ids[14:]
 
     clock.t = 0.0
     assert lib_pull.main(argv[:-4] + ["--budget-s", "0", "--out", str(tmp_path / "r.json")]) == 0
     p3 = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     assert p3["status"] == "pass" and p3["deferred"] == [] and p3["resume"] is None
+
+
+def test_explicit_pace_paces_every_call(tmp_path, monkeypatch):
+    """--pace-s keeps the old rule: no burst, every call after the first
+    waits; auto mode reports its burst of 10."""
+    fake, _ = _batch_fake_run(tmp_path)
+    sleeps = []
+    monkeypatch.setattr(lib_pull, "_run_easyeda", fake)
+    monkeypatch.setattr(lib_pull.time, "sleep", lambda s: sleeps.append(s))
+    ids = [f"C{i}" for i in range(1, 13)]
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [{"lcsc": l} for l in ids]}), encoding="utf-8")
+    out = tmp_path / "r.json"
+    base = ["--parts", str(parts), "--no-3d", "--no-autofix",
+            "--no-refdes-norm", "--out", str(out)]
+    lib_pull.main(base + ["--out-dir", str(tmp_path / "a"), "--pace-s", "15"])
+    assert json.loads(out.read_text(encoding="utf-8"))["burst"] == 0
+    assert sleeps == [15.0] * 11
+    sleeps.clear()
+    lib_pull.main(base + ["--out-dir", str(tmp_path / "b")])
+    assert json.loads(out.read_text(encoding="utf-8"))["burst"] == 10
+    assert sleeps == [15.0] * 2
 
 
 def test_lib_pull_requires_exactly_one_of_lcsc_or_parts(tmp_path):
@@ -2522,3 +2814,32 @@ def test_fp_verify_bad_record_pad_warns_and_the_rest_runs(tmp_path, capsys, bad)
     w, = _found(payload, "land_pattern_invalid")
     assert code == 0 and w["severity"] == "warning"
     assert payload["pad_numbering"]["fit"] is True
+
+
+def test_search_stock_is_what_jlc_can_sell(tmp_path, capsys, monkeypatch):
+    """#1580 item 10: stockCount counts units open orders already claim."""
+    import httpx
+
+    def row(code, listed, can_sell, buy="1"):
+        return {"componentCode": code, "componentModelEn": code,
+                "componentSpecificationEn": "0603", "componentLibraryType": "base",
+                "componentBrandEn": "Acme", "dataManualUrl": "https://x/d.pdf",
+                "stockCount": listed, "canPresaleNumber": can_sell,
+                "isBuyComponent": buy,
+                "noBuyReason": None if buy == "1" else "no longer made",
+                "componentPrices": [{"startNumber": 1, "productPrice": 0.01}]}
+
+    rows = [row("C1", 2230, -372), row("C2", 500, 300),
+            row("C3", 47132, 45306, buy="0")]
+    body = {"code": 200, "data": {"componentPageInfo": {"total": 3, "list": rows}}}
+    monkeypatch.setattr(httpx, "post", lambda url, **k: httpx.Response(
+        200, json=body, request=httpx.Request("POST", url)))
+    code, payload = run_main(parts_search, ["--query", "x"], tmp_path, capsys)
+    assert code == 0
+    got = {r["lcsc"]: r for r in payload["results"]}
+    assert {c: r["stock"] for c, r in got.items()} == {"C1": 0, "C2": 300, "C3": 0}
+    assert got["C1"]["stock_listed"] == 2230
+    assert got["C3"]["not_for_sale"] == "no longer made"
+    code, payload = run_main(
+        parts_search, ["--category", "X"], tmp_path, capsys)
+    assert [r["lcsc"] for r in payload["results"]] == ["C2"]

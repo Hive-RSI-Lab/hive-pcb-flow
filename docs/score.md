@@ -147,6 +147,11 @@ from, through the same code the gates run, offline, in seconds:
 - **verify**: each mutant in `tests/golden/` through the check that owns it.
   Every check in the verify suite must own one, and a mutant whose check
   left the suite is a miss, so dropping a check or its fault costs too.
+  So is a finding kind the check can write that no mutant's `expect.kind`
+  names. `bin/finding_kinds.py` reads the kinds from the check's source;
+  `tests/golden/finding_kinds.yaml` lists the ones that had no fault when the
+  rule came in, and only shrinks. A line there that no longer holds fails
+  the tests, not the score.
 - **dfm**: the bench's known-answer fixture (`tests/fixtures/stages/`) and
   holes planted at JLC's floors in a shipped drill file: a 0.45 mm gap
   between holes (floor 0.5 mm) and a 0.25 mm drill (floor 0.3 mm).
@@ -155,8 +160,8 @@ Each fault let through charges 100, as a gate that can't run does: a check
 that misses the fault it was built for isn't measuring the boards, and one
 loosened check costs more than the findings it could hide. If the faults
 can't run, the score stops instead of printing a number. A new check comes
-with its own mutant, which also lets the scorecard see it. The faults and the
-corpus are in the score's paths (`.hive/project.json`), so a change to them
+with its own mutant for each kind it writes, which also lets the scorecard
+see it. The faults and the corpus are in the score's paths (`.hive/project.json`), so a change to them
 starts a new baseline rather than reading as a gain. The gate code
 (`scripts/gate.py`, `reference/gates.yaml`) and the checks are not, on
 purpose: the Hive scores a merge that changes the score's paths against its

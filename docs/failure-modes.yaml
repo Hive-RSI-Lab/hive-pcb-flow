@@ -42,13 +42,13 @@ modes:
   category: MECH
   mode: Connector mouth recessed behind board edge
   shows: plug does not seat (0.4-0.5 mm inset)
-  catch: inset limit per family
+  catch: inset limit per family; USB warns above 0.2 mm
   coverage:
     script: check_mating
     rule: mating_mouth_inset
     level: L2
   target_level: L2
-  gap: none after cd6ca77; keep a mutant
+  gap: a USB mouth 0.2-1.0 mm in only warns (mating_mouth_recessed, #1615); keep a mutant
   hit_on:
   - pd-trigger
   - usb-buck
@@ -97,11 +97,11 @@ modes:
   shows: supply shorts to GND when daughter board reverse-mounts
   catch: map pin names across the pair; flip for B.Cu mount; pin-1 per 3 sources
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mate_pins
+    rule: mate_pin_mismatch, mate_mirrored, mate_mirrored_pinout
+    level: L1
   target_level: L2
-  gap: no mated-pair net check; fp_verify has no pin-1 rule (T#323)
+  gap: no mated-pair net check; fp_verify has no pin-1 rule (T#323); rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - lumina-par
   - g0-sense
@@ -115,11 +115,11 @@ modes:
   shows: one-position slip puts a push-pull output on +3V3
   catch: pin-compatibility review of same-family pairs; key or distinct families
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mate_pins
+    rule: mate_unkeyed_rail_swap
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - bb-mcu
   sources:
@@ -148,11 +148,11 @@ modes:
   shows: render and WRL bbox mislead review
   catch: compare model origin to footprint origin
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_model_fit
+    rule: model_offset, model_rotation; check_mating:mating_model_reversed
+    level: L1
   target_level: L1
-  gap: T#124 open
+  gap: T#124 open; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - pd-trigger
   sources:
@@ -165,11 +165,11 @@ modes:
   shows: board does not fit; holes 94x74 vs 90x70
   catch: compare holes and outline to requirements/ICD
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: mounting_pattern_mismatch, outline_over_cap (declared only)
+    level: L2
   target_level: L2
-  gap: no brief-vs-board check
+  gap: judged only when constraints mechanical.mounting_holes and outline_max_mm say the numbers
   hit_on:
   - lumina-carrier
   - rp2040-mini
@@ -183,11 +183,11 @@ modes:
   shows: screw head hits part; hole open to notch
   catch: no SMD or track within ~2-3 mm of hole; pad vs head dia
   coverage:
-    script: place_metrics
-    rule: keepout_violation (declared only)
-    level: L1
+    script: check_mounting
+    rule: copper_under_washer
+    level: L2
   target_level: L2
-  gap: keepouts only if declared; schematic holes trip own keepouts (T#220)
+  gap: parts under the head only by place_metrics, if a keepout is declared; schematic holes trip own keepouts (T#220)
   hit_on:
   - lumina-par
   - usbbuck4
@@ -201,11 +201,12 @@ modes:
   shows: cap cracks after depanel or screw-down
   catch: MLCC >=5 mm from edge, V-score, mount hole; axis parallel to flex
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: mlcc_flex_zone
+    level: L2
   target_level: L2
-  gap: none
+  gap: a part lying end-on to the edge gets a hint in the message, no finding
+    of its own; a score drawn inside the outline of a many-board file isn't read
   hit_on: []
   sources:
   - '[8][28]'
@@ -265,11 +266,11 @@ modes:
   shows: power part has no thermal path to sink
   catch: requirement-driven keepout and mask opening
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_heatsink
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - rf-de-20m
   sources:
@@ -297,10 +298,12 @@ modes:
   catch: closed Edge.Cuts, radii >= 0.5 mm, zone outline follows edge
   coverage:
     script: dfm_check
-    rule: dfm_open_outline
+    rule: dfm_open_outline, dfm_zone_short_of_edge
     level: L2
   target_level: L2
-  gap: grown-board zone check is L0 (T#308, T#96)
+  gap: a pour left short of a board side is found where the drawn zone covers
+    most of the board, as a warning (#1637); a cutout an edit dropped is not
+    looked for (T#308, T#96)
   hit_on:
   - pd-trigger
   sources:
@@ -418,11 +421,11 @@ modes:
   shows: efficiency collapse, EMI
   catch: Isat >= 1.2-1.3 x Ipeak; Irms vs dT
   coverage:
-    script: check_ratings (not for inductors)
-    rule: '-'
-    level: L0
+    script: check_converter
+    rule: converter_isat_low, converter_ripple_over_isat, converter_isat_below_limit
+    level: L1
   target_level: L2
-  gap: no inductor rating rule
+  gap: no inductor rating rule; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[16]'
@@ -432,11 +435,11 @@ modes:
   shows: reference, NTC, crystal, battery drift
   catch: placement distance rule from thermal map
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_neighbour
+    level: L1
   target_level: L1
-  gap: none
+  gap: 10 mm and 0.5 W are starting figures; no heat map
   hit_on: []
   sources:
   - '[27]'
@@ -446,11 +449,11 @@ modes:
   shows: ESR rise, dry-out
   catch: life halves per +10 C; 105 C part; away from heat
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_ripple
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[14]'
@@ -460,11 +463,11 @@ modes:
   shows: BLDC or class-D FET hot
   catch: Qg*f*V, Rds(on) at hot Tj, dead-time diode loss
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: fet_loss
+    level: L2
   target_level: L1
-  gap: no loss calc
+  gap: discrete FETs with a fet_switching entry only; a half bridge without one is listed as not judged
   hit_on:
   - rf-de-20m
   sources:
@@ -522,11 +525,11 @@ modes:
   shows: full power trips the part's thermal shutdown; only a duty limit or a governor holds it
   catch: Tj at the product's continuous rated output, not a fraction of it, from the datasheet's own theta and the box's air
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_thermal
+    rule: thermal_power_below_rated
+    level: L2
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: needs a rated block on the thermal entry; a rated output in requirements.md with none is listed as not judged
   hit_on:
   - hifi-receiver-2 core
   - hifi-receiver-2 lite-main
@@ -660,11 +663,11 @@ modes:
   shows: FB tied to Vout gives 0.8 V
   catch: datasheet variant vs vendor type field
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ratings
+    rule: rating_regulator_output
+    level: L1
   target_level: L2
-  gap: T#205 open
+  gap: T#205 open; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - buck-5v3a
   sources:
@@ -675,11 +678,11 @@ modes:
   shows: misread input, back-power
   catch: Vol/Voh vs Vil/Vih across rails
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: io_domain_overdrive, io_domain_underdrive, io_overvoltage; sim_board:input_above_supply
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[10]'
@@ -689,11 +692,11 @@ modes:
   shows: I2C stuck; enable latched
   catch: pull-ups present, value for Cbus; bias current in pull-down sizing
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: i2c_pullup_missing, i2c_pullup_strong, i2c_pullup_weak; netlist_audit:pull_vs_leakage; check_reset_drive:enable_floating; check_fw:fw_i2c_pullup
+    level: L1
   target_level: L2
-  gap: 'T#194 open: gates see topology, not value'
+  gap: 'T#194 open: gates see topology, not value; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet'
   hit_on:
   - lumina-par
   sources:
@@ -749,11 +752,11 @@ modes:
   shows: eGaN +6 V max with 5 V drive; destroyed on first pulse
   catch: Vgs max vs worst-case drive rail
   coverage:
-    script: check_ratings (only if pin extracted)
-    rule: '-'
+    script: sim_board
+    rule: gate_driver_vgs_over; check_ratings:rating_over_voltage
     level: L1
   target_level: L2
-  gap: gate-network rule missing (T#254)
+  gap: a FET with no Vgs rating in parts.json (an EPC GaN part) is listed as unknown, not judged; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - rf-de-20m
   sources:
@@ -811,11 +814,13 @@ modes:
   shows: partial enhancement, heat
   catch: VCC >= UVLO + margin
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ratings
+    rule: driver_uvlo_margin
+    level: L2
   target_level: L2
-  gap: none
+  gap: a driver whose extraction has no `uvlo` field or maximum rising row, and
+    a floating high-side supply with no known volts, are listed in not_judged,
+    not judged; the 10 percent is a starting figure (T#1629)
   hit_on: []
   sources:
   - '[21]'
@@ -825,11 +830,11 @@ modes:
   shows: USB source collapses; fuse trips
   catch: soft-start, bulk C limit
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_inrush
+    rule: pd_overcurrent, sink_bulk_over_pd, hotplug_overvoltage
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[17]'
@@ -839,12 +844,14 @@ modes:
   shows: no start or ppm error
   catch: CL = C1*C2/(C1+C2)+Cstray; drive; ESR
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: crystal_load_mismatch
+    level: L2
   target_level: L2
-  gap: none
-  hit_on: []
+  gap: a crystal with no CL in parts.json is listed as unknown; drive level and ESR are not checked
+  hit_on:
+  - PCB-0001-A
+  - PCB-0002-A
   sources:
   - '[15]'
 - id: RATE-21
@@ -897,8 +904,8 @@ modes:
   shows: 1206 PPTC cannot hold 1 A at 30 V
   catch: derating tables in parts check
   coverage:
-    script: check_ratings,sim_board
-    rule: rating_over_current,rating_over_voltage,rating_over_temperature,resistor_overpower,resistor_overvoltage
+    script: check_ratings
+    rule: rating_over_current, rating_over_voltage, rating_over_temperature; sim_board:resistor_overpower; sim_board:resistor_overvoltage
     level: L2
   target_level: L2
   gap: PPTC and fuse rerating use typical tables (Bourns/Littelfuse), not the part's own; DC-bias and tolerance derating live in mlcc_dcbias and sim_board
@@ -927,11 +934,11 @@ modes:
   shows: the load sees the input's attach and every PD step with firmware off; inrush past the source's limit
   catch: transient sim of the switch with the source's slew (5->20 V PD step) and the FET's Crss; gate hold-off RC
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_inrush
+    rule: switch_on_fw_off
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: a FET with no spice row in reference/fet_power.yaml gets a generic LEVEL 1 model with no capacitances, so its Crss turn-on is not simulated (listed as unknown); rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - hifi-receiver-2 lite-main
   sources:
@@ -942,11 +949,11 @@ modes:
   shows: an enable or shutdown pin never reads high (amp stays in shutdown) on a worst-case part
   catch: V_drive - IIH(max) x R_series vs VIH, from the datasheet's IIH, per driven input
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: io_series_drop
+    level: L2
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: a warning, not an error; judged only for inputs whose reference/pin_leakage.yaml row is verified, and a receiver net with another resistor to a rail or ground is not judged (#1561)
   hit_on:
   - hifi-receiver-2 lite-main
   sources:
@@ -1022,11 +1029,12 @@ modes:
   shows: EMI, ringing
   catch: loop area from input cap + switch + GND; SW copper min
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_decoupling
+    rule: reg_input_hot_loop; check_current:switch_node_size
+    level: L1
   target_level: L2
-  gap: annealer ignores loops (T#219)
+  gap: warning only; switch-node size only where the power entry states a limit; annealer
+    ignores loops (T#219)
   hit_on:
   - lumina-par
   - sbuck-5v3a
@@ -1054,10 +1062,10 @@ modes:
   catch: IPC-2152 width
   coverage:
     script: check_current
-    rule: undersized_track
+    rule: undersized_track; check_power_path:path_capacity, check_power_path:path_shared, check_power_path:path_open, check_power_path:source_unknown
     level: L2
   target_level: L2
-  gap: noisy on plane-fed rails; per-segment current unattributed
+  gap: the supply side of a series diode or bead is judged only if that net has its own power entry; a connector or module left out of loads is taken as the source even where a diode can feed the rail (a note says so); a neck feeding only some loads is not named when a wider group already fails; a neck right at a pad can read up to about 1.4 times too wide; a part no current is known for whose pad is not joined is left to DRC's unconnected items
   hit_on:
   - PCB-0017-A
   - PCB-0018-A
@@ -1147,11 +1155,11 @@ modes:
   shows: WCSP GND ball unconnected, no DRC
   catch: pad connectivity count
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: dfm_check
+    rule: dfm_net_open
+    level: L1
   target_level: L2
-  gap: T#271 open
+  gap: T#271 open; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - rf-de-20m
   sources:
@@ -1197,10 +1205,11 @@ modes:
   catch: loop L estimate with plane present
   coverage:
     script: check_return_path
-    rule: no_reference_plane (partial)
-    level: L1
+    rule: power_loop_no_plane
+    level: L2
   target_level: L2
-  gap: checked signals, not power loops (T#280)
+  gap: the share of ground copper next to the part, no estimate of the loop's inductance;
+    a warning only on a 2-layer board
   hit_on:
   - rf-de-20m
   sources:
@@ -1211,11 +1220,14 @@ modes:
   shows: 20 mA nets at 1.75 mm; USB-C pads unroutable
   catch: per-net width with pad-limited neck
   coverage:
-    script: rules_gen (generator)
-    rule: '-'
+    script: lib/class_fit.py (dfm family class_fit)
+    rule: dfm_class_unmeetable
     level: L2
   target_level: L3
-  gap: T#224 open
+  gap: a clearance or width no track can meet at a pad's own part is an error
+    after routing (#1637); rules_gen writes the classes and doesn't yet ask
+    before placement, and one class over nets of very different current is
+    named only where a pad can't take it (T#224)
   hit_on:
   - pd-trigger
   sources:
@@ -1227,11 +1239,13 @@ modes:
   shows: bus overvoltage on decel
   catch: bus cap and TVS sized for regen
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_surge
+    rule: regen_bus_overvoltage
+    level: L2
+  target_level: L2
+  gap: judged only when constraints surge.regen declares the motor's energy;
+    nominal capacitance, no ceramic DC bias or tolerance, and FETs only with
+    a listed or declared Vdss (T#1634)
   hit_on:
   - bldc-motor-driver
   sources:
@@ -1242,11 +1256,11 @@ modes:
   shows: hum, THD
   catch: PVDD decoupling at IC, solid ground
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_decoupling
+    rule: decoupler_distance, decoupler_copper, gnd_stub_long
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - stereo-class-d-amp
   sources:
@@ -1288,11 +1302,11 @@ modes:
   shows: latent or total failure
   catch: TVS or ESD array at each external port
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_esd
+    rule: esd_unclamped
+    level: L1
   target_level: L2
-  gap: not observed on our boards yet, but nothing checks
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[11][20]'
@@ -1323,11 +1337,11 @@ modes:
   shows: clamp ineffective
   catch: TVS ground via adjacent, short path
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_esd
+    rule: esd_ground_far, esd_clamp_far, esd_via_first
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[20]'
@@ -1380,11 +1394,11 @@ modes:
   shows: VBUS spike
   catch: TVS and damping
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_inrush
+    rule: hotplug_overvoltage
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[17]'
@@ -1408,11 +1422,11 @@ modes:
   shows: comparator inputs see 6.8-24 V
   catch: series R and clamp on cable-fed inputs
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: offboard_input_unprotected, offboard_input_over, offboard_input_rail_absent
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - lumina-par
   - lumina-carrier
@@ -1455,11 +1469,11 @@ modes:
   shows: LNA damaged
   catch: low-C diode, Pi pads
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_esd
+    rule: esd_unclamped; check_rf_match:rf_match_no_network
+    level: L1
   target_level: L0
-  gap: rare
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[24]'
@@ -1517,11 +1531,11 @@ modes:
   shows: edge radiation
   catch: keep >= 20H from plane edge
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_return_path
+    rule: plane_edge_near
+    level: L1
   target_level: L2
-  gap: none
+  gap: warning only; 20H capped at 5 mm
   hit_on: []
   sources:
   - '[19][20]'
@@ -1576,11 +1590,11 @@ modes:
   shows: resonant gaps; vias 0.12 mm from drill
   catch: pitch ~lambda/20; keep clear of drills
   coverage:
-    script: stitch_vias.py (generator)
-    rule: '-'
-    level: L3
+    script: check_return_path
+    rule: stitch_pitch_sparse
+    level: L1
   target_level: L3
-  gap: generator ignores THT drills (T#227)
+  gap: warning only; stitch_vias.py lays them and ignores THT drills (T#227)
   hit_on:
   - rf-term-150w
   - pd-trigger
@@ -1632,7 +1646,7 @@ modes:
   - '[15]'
 - id: EMC-12
   category: EMC
-  mode: 'Routing style: arcs, off-45 segments, needless jogs'
+  mode: 'Routing style: curved runs, off-45 segments, jogs, split pieces, width steps'
   shows: owner preference; stress
   catch: 45-degree grid
   coverage:
@@ -1640,7 +1654,7 @@ modes:
     rule: route_style
     level: L1
   target_level: L1
-  gap: warning only by design
+  gap: judges the shape of single traces, not whether the layout is sensible as a whole
   hit_on:
   - PCB-0018-A
   - rp2040-mini
@@ -1744,7 +1758,7 @@ modes:
   catch: netlist_audit diffpair_naming
   coverage:
     script: check_diffpair
-    rule: diffpair_missing_net; netlist_audit
+    rule: diffpair_missing_net; netlist_audit:diffpair_naming
     level: L1
   target_level: L2
   gap: auto-discovery by name only
@@ -1835,10 +1849,10 @@ modes:
   catch: stub length cap
   coverage:
     script: check_si
-    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew
+    rule: si_unterminated_clock, si_series_mismatch, si_impedance_step, si_impedance_target, si_skew, si_stub_long
     level: L2
   target_level: L2
-  gap: stub length on multi-drop nets not judged yet; driver impedance assumed 20 ohm
+  gap: driver impedance assumed 20 ohm; a branch's own load capacitance is not added to its delay
   hit_on:
   - core
   sources:
@@ -1891,11 +1905,12 @@ modes:
   shows: hum, whine
   catch: route inputs away, differential
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_si
+    rule: classd_aggressor
+    level: L2
+  target_level: L2
+  gap: same-layer copper only, and the matched-line figure is a floor for an unterminated
+    input; coupling between layers, through the package and off the output inductor is not judged
   hit_on:
   - stereo-class-d-amp
   sources:
@@ -1920,11 +1935,11 @@ modes:
   shows: current sense error
   catch: Kelvin net ties
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_kelvin
+    rule: kelvin_error
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - bldc-motor-driver
   sources:
@@ -2008,11 +2023,11 @@ modes:
   shows: clipping or distortion near full scale on a single supply
   catch: per stage, signal peak + bias vs the datasheet's VCM range and output swing at the load, on the supply it has
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: opamp_headroom
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges amps with a row in reference/opamp_cm.yaml whose signal level constraints give (line_inputs, input_drive, interface_levels); held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
@@ -2023,11 +2038,11 @@ modes:
   shows: a ground-referenced audio signal through a single-supply switch clips or leaks
   catch: signal min/max (with DC bias) vs the switch's V- .. V+ on each switched net
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: analog_switch_outside_rails
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges switches with a row in reference/analog_switches.yaml whose signal level constraints give; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
@@ -2242,11 +2257,12 @@ modes:
   shows: phantom edge errors; checks no-op
   catch: round-trip against board
   coverage:
-    script: gerblib / dfm_check
-    rule: '-'
-    level: L1
+    script: lib/export_parity.py (dfm family parity)
+    rule: export_parity
+    level: L2
   target_level: L3
-  gap: T#286 open
+  gap: the outline and the unplated holes are held to the board (#1637);
+    copper, mask and paste layers are not compared with it (T#286)
   hit_on:
   - lumina-carrier
   - rf-de-20m
@@ -2274,11 +2290,13 @@ modes:
   shows: etch defects
   catch: angle and spoke checks
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/acid_trap.py (dfm family acid_trap)
+    rule: acid_trap
+    level: L2
   target_level: L2
-  gap: none
+  gap: a wedge under 35 degrees in one net's copper and a spoke under the
+    fab's minimum trace are found, as warnings (#1637); a sliver of copper or
+    of mask standing alone is not looked for
   hit_on: []
   sources:
   - '[2][3]'
@@ -2370,11 +2388,11 @@ modes:
   shows: unconnected and shorting DRC
   catch: net on fp_poly
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_net_tie
+    rule: etched_copper_no_net
+    level: L2
   target_level: L2
-  gap: T#256 open
+  gap: none
   hit_on:
   - rf-de-20m
   sources:
@@ -2555,11 +2573,11 @@ modes:
   shows: 9 DNP parts populated in BOM and CPL
   catch: DNP attribute vs BOM, CPL and fields
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_bom_sync
+    rule: bom_dnp_mismatch, bom_dnp_populated, bom_dnp_unflagged
+    level: L1
   target_level: L2
-  gap: U3 assembly classes fixed boards; no check
+  gap: U3 assembly classes fixed boards; no check; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - lumina-par
   - rf-de-20m
@@ -2680,11 +2698,13 @@ modes:
   shows: breakage
   catch: 5 mm rails, V-score vs tab
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: lib/panel_lint.py (dfm family panel)
+    rule: dfm_panel
+    level: L2
+  target_level: L2
+  gap: rail width, joints, tab width and a V-score along an edge that isn't
+    straight are read from panel.json, as warnings (#1637); tooling holes and
+    fiducials on the rails are not looked at
   hit_on: []
   sources:
   - '[5][7]'
@@ -2720,13 +2740,16 @@ modes:
   category: DFA
   mode: Assembly sides, THT on SMT line, 0201
   shows: assembly refused or low yield
-  catch: 'economic assembly: top SMD only'
+  catch: 'economic assembly: one side only'
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: lib/tht_solder.py (dfm family tht_solder)
+    rule: dfm_tht_unowned, dfm_hand_part_unsourced
+    level: L2
   target_level: L2
-  gap: none
+  gap: only a through-hole part nobody is named to solder and a hand-fitted
+    part with no source are found, as warnings, and the first only where a
+    line calls the assembly SMT-only (#1602); 0201 parts on an economic order
+    are not looked at
   hit_on: []
   sources:
   - '[1]'
@@ -2754,11 +2777,11 @@ modes:
   shows: intermittent joint
   catch: window paste pattern
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ep_paste
+    rule: ep_paste_missing, ep_paste_low, ep_paste_high, paste_on_via; check_paste:paste_ep_coverage
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[6]'
@@ -2768,11 +2791,11 @@ modes:
   shows: opens
   catch: ratio >= 0.66
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_paste
+    rule: paste_area_ratio
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[12]'
@@ -2855,11 +2878,11 @@ modes:
   shows: cannot debug
   catch: TP per rail and GND
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_testpoints
+    rule: tp_rail_no_access; check_observability:rail_blind
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[10][11]'
@@ -2968,11 +2991,11 @@ modes:
   shows: RF off
   catch: Pi pads, u.FL
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_rf_match
+    rule: rf_match_no_network
+    level: L1
   target_level: L0
-  gap: rare
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[24]'
@@ -3058,11 +3081,11 @@ modes:
   shows: cannot reprogram
   catch: keep PA13/PA14
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: debug_pins_reused, debug_pin_wrong
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[15]'
@@ -3159,11 +3182,11 @@ modes:
   shows: LED overcurrent
   catch: per-pin and port limits
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: gpio_overcurrent; netlist_audit:gpio_over; netlist_audit:gpio_total_over
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[15]'
@@ -3201,11 +3224,13 @@ modes:
   shows: RTC off
   catch: config vs hardware
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_fw
+    rule: clock_source_absent
+    level: L2
   target_level: L1
-  gap: none
+  gap: a selection made only under a C preprocessor condition, or by a vendor
+    library or a default nobody wrote down, is not read; the crystal's frequency
+    and load are not judged (T#1643)
   hit_on: []
   sources:
   - '[15]'
@@ -3244,11 +3269,11 @@ modes:
   shows: BLDC drive impossible
   catch: timer pin table
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: mcu_pwm_pair
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[21]'
@@ -3338,11 +3363,11 @@ modes:
   shows: 0.35 mm pitch on 200 V die; 0.014 mm turn gap
   catch: waivable intra-die only
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_net_tie
+    rule: net_tie_gap
+    level: L2
   target_level: L2
-  gap: T#259 open; DRC blind in net-tie
+  gap: measures the slot against the fab clearance, not the voltage across it; the pitch of pads on a die is not checked
   hit_on:
   - rf-de-20m
   sources:
@@ -3396,11 +3421,11 @@ modes:
   shows: source damaged; draws > 0.5 A early
   catch: Rd on each CC; negotiation
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_usb_phy
+    rule: usb_cc_rd_missing, usb_cc_rd_value; sim_inrush:switch_on_fw_off; sim_inrush:pd_overcurrent
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[17]'
@@ -3424,11 +3449,11 @@ modes:
   shows: surface tracking
   catch: FR4 CTI 175-250 V; PD2
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_isolation
+    rule: iso_creepage
+    level: L1
   target_level: L1
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[13]'
@@ -3438,11 +3463,11 @@ modes:
   shows: board powers but misses spec
   catch: requirement-to-design trace table
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_requirements
+    rule: req_untraced
+    level: L2
   target_level: L2
-  gap: no brief trace check
+  gap: matches the number and its unit, not what it is a number of
   hit_on:
   - PCB-0022-A
   sources:
@@ -3453,11 +3478,11 @@ modes:
   shows: castellated; ICD table authoritative but wrong
   catch: requirements.md is the one source
   coverage:
-    script: check_requirements.py (schema only)
-    rule: '-'
-    level: L1
+    script: check_requirements
+    rule: req_fact_drift
+    level: L2
   target_level: L2
-  gap: checks structure, not content
+  gap: outline, holes, layers, thickness and castellation pitch only
   hit_on:
   - PCB-0019-A
   - lumina-par
@@ -3484,11 +3509,11 @@ modes:
   shows: 48x30 over ceiling; holes 13.05 vs 11.4 mm; owner CLI size lost
   catch: brief facts vs board facts
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_mounting
+    rule: outline_over_cap, mounting_pattern_mismatch (declared only)
+    level: L2
   target_level: L2
-  gap: T#312 open
+  gap: connector positions are not compared (T#312 open)
   hit_on:
   - bb-buck
   - rp2040-mini
@@ -3549,11 +3574,11 @@ modes:
   shows: temperature grade or supply range mismatch
   catch: parametric check vs requirements
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ratings
+    rule: rating_over_temperature, rating_outside_recommended
+    level: L1
   target_level: L2
-  gap: none
+  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on: []
   sources:
   - '[10]'
@@ -3563,11 +3588,11 @@ modes:
   shows: no charge path, debug or connector
   catch: block checklist vs brief
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_requirements
+    rule: req_block_missing
+    level: L2
+  target_level: L2
+  gap: only the functions in reference/requirement_functions.yaml
   hit_on: []
   sources:
   - '[10][26]'
@@ -3577,11 +3602,11 @@ modes:
   shows: PD profile, host pinout
   catch: pinout vs mating device
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_pinouts
+    rule: pinout_mismatch, pinout_supply_volts, jack_contact_open, jack_contacts_joined, connector_over_current, connector_unrated, pinout_unknown; check_mate_pins:mate_pin_mismatch
+    level: L1
   target_level: L1
-  gap: none
+  gap: a connector with no row in connector_pinouts.yaml only warns; ground return is an error only for supplies known to enter there; when every supply there is undeclared and comes in, it warns, and an undeclared supply going out, or a mix of the two, is not judged; a signal pin on an unrated connector silences the request for its rating; an unrated connector carrying two supplies is asked for its rating only when every supply has a stated current; an unrated entry on a relay or a hole (K, H) is not asked for its rating
   hit_on: []
   sources:
   - '[17]'
@@ -3605,11 +3630,11 @@ modes:
   shows: pins or footprint off
   catch: second reader, pin-count cross-check
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: symbol_pinmap; check_fp_package:footprint_package_mismatch
+    level: L1
   target_level: L2
-  gap: T#211, T#105
+  gap: T#211, T#105; rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
   hit_on:
   - g0-sense
   sources:
@@ -3649,11 +3674,11 @@ modes:
   shows: field failure
   catch: temp grade, coating, CAF spacing
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L0
-  gap: rare
+    script: check_requirements
+    rule: req_environment_unstated
+    level: L2
+  target_level: L2
+  gap: temperature only; humidity and vibration are not read
   hit_on: []
   sources:
   - '[9]'
@@ -4133,9 +4158,8 @@ backlog:
   group: B. new checks and fixes to checks
 - rank: 20
   id: emc-layout
-  title: Check hot-loop area, fast nets at plane edges, entry filters
+  title: Check hot-loop area, entry filters
   modes:
-  - EMC-04
   - EMC-05
   - EMC-07
   - EMC-09

@@ -347,7 +347,9 @@ def score_p4(ctx):
         import kc
         import netlist_audit
         _require_pinned_siblings(ctx, sch)
-        erc = kc.run_erc(ctx["cli"], sch)
+        # the stage fixtures are frozen schematics copied without their
+        # footprint libraries: P4 scores the drawing, gate erc the links
+        erc = kc.run_erc(ctx["cli"], sch, footprint_links=False)
         live = {"erc_errors": erc["counts"]["by_severity"].get("error", 0),
                 "erc_warnings": erc["counts"]["by_severity"].get("warning", 0),
                 "kicad_version": erc.get("kicad_version")}
@@ -705,7 +707,8 @@ def score_e2e(ctx):
                 art[key] = live_dir / art[key].name
         checks = []
         if art["sch"]:
-            erc = kc.run_erc(ctx["cli"], art["sch"])
+            # the frozen e2e workspace carries no footprint libraries (P4)
+            erc = kc.run_erc(ctx["cli"], art["sch"], footprint_links=False)
             n = erc["counts"]["by_severity"].get("error", 0)
             checks.append(e2elib._check("erc:errors", "electrical",
                                         e2elib.le_score(n, 0), value=n, bound=0))

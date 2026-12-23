@@ -148,13 +148,13 @@ def test_the_floor_is_open_so_a_stub_is_not_shorted():
     assert min(csx.lines["z"]) < 0
 
 
-def test_a_stripline_feed_gets_posts_between_its_planes():
+def test_a_stripline_feed_gets_walls_between_its_planes():
     geo, ports = ev.synth(stub_spec())
     csx, _, _ = ev.build(geo, ports, 25e9, 0, fine=0.1)
     names = [a["Name"] for _, a, _, _ in csx.props]
-    assert "feed_posts1" in names       # In2 between In1 and In3
-    assert "feed_posts0" not in names   # F.Cu has nothing above
-    boxes = next(b for _, a, _, b in csx.props if a["Name"] == "feed_posts1")
+    assert "feed_walls1" in names       # In2 between In1 and In3
+    assert "feed_walls0" not in names   # F.Cu has nothing above
+    boxes = next(b for _, a, _, b in csx.props if a["Name"] == "feed_walls1")
     z = {round(b[1][2], 4) for b in boxes} | {round(b[2][2], 4) for b in boxes}
     assert z == {2.1, 2.7}
 
@@ -459,6 +459,24 @@ def test_palace_config_magnetic_end_walls_and_port_directions():
     assert [m["Permittivity"] for m in c["Domains"]["Materials"]] == [4.3, 4.3, 4.3, 1.0]
 
 
+def test_port_reference_is_a_plane_not_the_other_signal_layer():
+    """#1648 item 7: F.Cu to In1.Cu, In1 0.2 mm under F.Cu and In2's plane
+    2 mm under In1. Each port's reference is In2 (a plane), never the other
+    signal layer however near it lies."""
+    spec = ev.ViaSpec(stack=stack4(), in_layer="F.Cu", out_layer="In1.Cu", w_in=0.38, w_out=0.38,
+                      returns=ev.ring(8, 1.0, 22.5), run=2.0, half_y=2.0)
+    st = eb.Stack.from_dict(spec.stack)
+    sig = (spec.in_layer, spec.out_layer)
+    assert ev._nearest(st, "F.Cu", sig) == "In2.Cu" and ev._nearest(st, "In1.Cu", sig) == "In2.Cu"
+    assert ev._nearest(st, "F.Cu") == "In1.Cu"
+    assert ev._nearest(st, "F.Cu", ["In1.Cu", "In2.Cu", "B.Cu"]) == "In1.Cu"  # nothing else left
+    c = ev.palace_config("via.msh", spec, 2.0, 20.0, 2.0)
+    assert [p["Direction"] for p in c["Boundaries"]["LumpedPort"]] == ["+Z", "+Z"]  # both above In2; In1.Cu read "-Z" off F.Cu before
+    g = ev.palace_geo(spec, fine=0.2)
+    faces = [[float(v) for v in m.split(",")] for m in re.findall(r"Rectangle\(\d+\) = \{([^}]*)\};", g)][-2:]
+    assert [(f[2], round(f[2] + f[3], 6)) for f in faces] == [(0.2, 2.4), (0.2, 2.2)]  # both ports down to In2
+
+
 def test_palace_s_reads_a_port_csv(tmp_path):
     (tmp_path / "port-S.csv").write_text(
         "        f (GHz),             |S[1][1]| (dB),        arg(S[1][1]) (deg.),"
@@ -577,15 +595,32 @@ def test_run_to_tail_stops_when_the_next_pass_wont_fit(monkeypatch, tmp_path):
     assert 1 <= len(calls) <= 4 and all(t <= 300.0 for t in calls)
 
 
-def test_feed_posts_sit_exactly_on_mesh_lines():
-    """A zero-width wire even 1e-7 mm off a line is an "unused primitive" in
-    openEMS: the post silently isn't there."""
-    csx, _, _ = ev.build(*ev.synth(stub_spec()), 25e9, 0, fine=0.12)
-    posts = [b for _, attrs, _, boxes in csx.props if "feed_posts" in str(attrs) for b in boxes]
-    assert len(posts) > 2
-    for _, p1, p2 in posts:
-        assert p1[0] in csx.lines["x"] and p1[1] in csx.lines["y"]
+def test_feed_walls_sit_exactly_on_mesh_lines():
+    csx, where, _ = ev.build(*ev.synth(stub_spec()), 25e9, 0, fine=0.12)
+    walls = [b for _, attrs, _, boxes in csx.props if "feed_walls" in str(attrs) for b in boxes]
+    assert len(walls) == 2
+    for _, p1, p2 in walls:
+        assert p1[1] == p2[1] and p1[1] in csx.lines["y"]
+        assert p2[0] - p1[0] == pytest.approx(where["feed_len"])
         assert p1[2] in csx.lines["z"] and p2[2] in csx.lines["z"]
+
+
+@pytest.mark.parametrize("freq", [30e9, 100e9])
+def test_wall_cutoff_and_minimum_clearance(freq):
+    spec = stub_spec()
+    spec.stack["slabs"][1][2] = 6
+    spec.stack["slabs"][3][2] = 8  # outside the channel
+    csx, _, _ = ev.build(*ev.synth(spec), freq, fine=0.03)
+    walls = next(b for _, a, _, b in csx.props if a["Name"] == "feed_walls1")
+    left, right = sorted(b[1][1] for b in walls)
+    clearance = min(-left, right) - spec.w_out / 2
+    assert clearance >= 0.25 - 1e-6
+    if freq == 30e9:
+        cutoff = ev.C0 * 1e3 / (2 * (right - left) * math.sqrt(6))
+        assert cutoff >= 1.3 * freq * (1 - 1e-6)
+        assert cutoff < 1.35 * freq
+    else:
+        assert clearance == pytest.approx(0.25)
 
 
 def test_launch_coax_bore_is_round_with_no_air_in_its_corners():
@@ -702,3 +737,36 @@ def test_power_lost_and_balance_see_through_a_scale_error_between_two_ports():
     # and the branch of the root follows S21 when its phase is past 90 degrees
     s21 = complex(-0.8, -0.5)
     assert ev.balance([[[0j, s21 / k], [s21 * k, 0j]]])[0][0][1][0] == pytest.approx(s21)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("delta, expected", [(-0.09, -0.09), (0.03, 0.03), (-0.11, 0), (0.04, 0)])
+def test_post_snaps_only_within_the_feed_margin(side, delta, expected):
+    ctx = SimpleNamespace(fine=0.1, pinned={"y": [side * (1 + delta)]}, edges={"y": []},
+                          fixed={"y": []}, zones={"y": []})
+    line = ev._post_line(ctx, "y", side, side)
+    assert line == pytest.approx(side * (1 + expected))
+    assert line in eb.mesh_axis(ctx.fixed["y"], [], -2, 2, 0.1, 0.3, ctx.pinned["y"])
+
+
+def test_stripline_voltage_rejects_plane_pair_and_keeps_signal(tmp_path):
+    spec = stub_spec()
+    spec.stack["slabs"][1][2] = 6
+    spec.stack["slabs"][2][2] = 3
+    csx, where, _ = ev.build(*ev.synth(spec), 25e9, fine=0.1)
+    outer, port = where["ports"]
+    assert "other_weight" not in outer
+    assert {port["ref"], port["other_ref"]} == {"In1.Cu", "In3.Cu"}
+    w = 2 / 3 if port["other_ref"] == "In1.Cu" else 1 / 3
+    assert port["other_weight"] == pytest.approx(w)
+    probes = {a["Name"]: a for _, a, _, _ in csx.props}
+    for j in range(3):
+        assert float(probes[f"p1u{j}"]["Weight"]) == -float(probes[f"p1v{j}"]["Weight"])
+    # DC contains only plane pickup. Both probes see the same 1 Hz signal.
+    for kind, dc, count in (("u", w, 3), ("v", w - 1, 3), ("i", 0, 2)):
+        for j in range(count):
+            (tmp_path / f"p1{kind}{j}").write_text("".join(
+                f"{i / 4} {dc + val}\n" for i, val in enumerate((2, 0, -2, 0))))
+    us, _ = eb.read_feed(tmp_path, 1, [0, 1], port)
+    for u in us:
+        assert u == pytest.approx([0, 1])

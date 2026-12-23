@@ -88,7 +88,7 @@ def test_learn_plans_on_a_real_workspace_every_step_bound():
             assert "{" not in s["command"], s["command"]
         assert not s.get("free_slots"), s
     agent = next(s for s in steps if s["kind"] == "agent")
-    assert agent["role"] == "learner" and agent["tier"] == "fable/max"
+    assert agent["role"] == "learner" and agent["tier"] == "opus/max"
     assert (SKILL / "agents" / "learner.md").is_file()
     hold = next(s for s in steps if s["kind"] == "human")
     assert hold["hold"] == 3

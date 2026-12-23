@@ -25,8 +25,14 @@ say so in the run's LEARNINGS and fix the script or this playbook.
 files, the question with your recommendation - and carry on with everything
 else while they answer): waiving an error-severity finding on a board that
 will be built, a cost or feature trade the brief did not settle, and the order
-itself (H5: quote, pay). H1-H4 are reports you write at those points, not
+itself (H5: quote, pay). H1 and H2 are reports you write at those points, not
 stops: present them, go on, and rework if an answer comes back no.
+
+**Two looks do wait.** H3 (the parts are placed, nothing is routed) and H4 (the
+routing is done, nothing is ordered) are picture stops: the person sees the
+board and answers before routing starts, and again before an order. See
+"Picture stops" below. Waiting holds only those two steps; do everything that
+doesn't depend on the answer meanwhile.
 
 ## Front door - route the task first
 
@@ -109,8 +115,8 @@ spec is a recorded decision shown at H1.
 ```
 P0 Intake - P1 Research - P2 Architecture -[H1]- P3 Parts+Library -
 P4 Schematic -[G:erc + review][H2]- P5 Board Setup - P6 Placement
--[G:place][H3 optional]- P7 Routing -[G:drc_routed]- P8 Verification
--[G:verify + review][H4]- P9 DFM -[G:dfm]- board guide - P10 Ordering
+-[G:place][H3: look]- P7 Routing -[G:power_route + drc_routed]- P8 Verification
+-[G:verify + review][H4: look]- P9 DFM -[G:dfm]- board guide - P10 Ordering
 -[H5: pay]
 ```
 
@@ -124,10 +130,15 @@ a schematic step that says the pin tables don't exist means lib_pull hasn't run.
 Don't scrape LCSC, JLC or EasyEDA web pages for parts: from a sandbox they
 return empty shells or 403, and the run ends up asking the person for codes.
 
-The phases are where a run usually is, in the order that usually works; H1-H4
-are reports, H5 (pay) is the person's. `[G:...]` are the checks worth running
+The phases are where a run usually is, in the order that usually works; H1 and
+H2 are reports, H3 and H4 wait for the person's look, H5 (pay) is the person's. `[G:...]` are the checks worth running
 before moving on - run them when they can run, and before release they must
 pass (the attestation checks that, the phase does not).
+
+Call a board routed only when `scripts/routed.py --pcb <board>` says so:
+`drc_routed` and `verify` have both passed, in full, on this version of the
+file. No open connections is not enough. Quote its `line` with any picture or
+report of the routing.
 
 Machine gates (defined in `reference/gates.yaml`, run via
 `scripts/gate.py --gate <name> <input> --workspace <ws>`):
@@ -135,8 +146,9 @@ Machine gates (defined in `reference/gates.yaml`, run via
 | Gate | Phase | Input | Criteria |
 |---|---|---|---|
 | erc | P4 | .kicad_sch | errors AND warnings = 0 |
-| place | P6 | .kicad_pcb | legality + edges + keepouts + decoupler dist |
+| place | P6 | .kicad_pcb | legality + edges + keepouts + decoupler dist + room for each power path's copper |
 | drc | P6 | .kicad_pcb | parity + errors = 0 (interim) |
+| power_route | P7 | .kicad_pcb | power copper wide enough, errors = 0; run after the power route, before route_auto |
 | drc_routed | P7 | .kicad_pcb | parity + all track errors, err+warn = 0 |
 | verify | P8 | .kicad_pcb | 8-check suite, error-severity = 0 |
 | sim | P8 | kicad/sims | every bench inside its bounds sidecar |
@@ -237,11 +249,15 @@ weighed like any other report:
 - `scripts/soa_check.py --fet <mpn> --hotswap --c 940u --v 28 --t-ramp 10m`
   (or `--csv` of a simulated t,vds,id; `--at 10m` for the SOA power):
   a MOSFET's peak Tj through one pulse, for a written margin.
-- `scripts/mlcc_dcbias.py --workspace <ws> [--min-c NET=22u]` or `--c 22u
-  --package 0805 --rated 25 --vdc 5.2`: every ceramic's effective
-  capacitance at its DC (`lib/mlcc.py`: the part's curve from
-  `reference/mlcc_dcbias.yaml` by MPN, else a generic class-II curve,
-  typical and low) and each rail's total, against a regulator's Cout floor.
+- `scripts/mlcc_dcbias.py --workspace <ws> [--min-c NET=22u] [--max-c
+  NET=10u]` or `--c 22u --package 0805 --rated 25 --vdc 5.2`: every
+  ceramic's effective capacitance at its DC (`lib/mlcc.py`: the part's
+  curve from `reference/mlcc_dcbias.yaml` by MPN, else a generic class-II
+  curve, typical and low) and each rail's total, against a regulator's
+  Cout floor and its ceiling (an LDO's maximum output C, counted with the
+  caps behind a bead, choke or 0R, stopping at other rails: `rail_c_above_max`),
+  and a pin's plain datasheet capacitor (LM5017 VCC 1 uF) kept under 70 % of
+  its value at its DC: `pin_cap_dc_bias_low`.
   sim_board's DC-bias warning carries the same numbers. A parts.json row
   with no `refdes` reaches every part whose netlist MPN field is the same
   part (case, spaces, dashes and dots aside); a refdes row wins, and a row
@@ -259,6 +275,13 @@ weighed like any other report:
   and the vias a layer change needs, so the architect's figure is the one
   the layout is judged by (copper-model parts in still air; a rating,
   datasheet theta, slug or heatsink entry replaces it).
+- What check_thermal reads off the layout at P8, beyond the rise: a
+  heatsink's `side` and `rect` (bare copper with the mask open under one on
+  the far side, and holes that surround the part), `min_vias_in_pad`, a
+  `min_vias` whose net has copper on no other layer, a `min_vias: 0` that
+  hides a needed via array, parts that pass alone and fail on the copper
+  they share, and a part over 60 C on the bench with no HOT legend within
+  10 mm (`reference/constraints_schema.md`, `thermal`).
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the
@@ -276,7 +299,10 @@ weighed like any other report:
   the band before and after snapping, and an ngspice tolerance Monte Carlo
   with yield (`lib/rfmatch.py`, `lib/tolerance.py`). On the board,
   `check_rf_match` (P8) judges the populated network against constraints
-  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB.
+  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB. A power
+  stage declares `z_target` with `z_tol_ohm` (an error when the populated
+  network misses it) and `c_shunt` (a warning when the switch node's Coss,
+  capacitors and copper leave the band).
 
 Sidecars (`constraints.json`, `decoupling.json`, `parts.json`, schematic)
 resolve from the board's own directory - keep them beside the board from P5
@@ -403,8 +429,9 @@ On gate fail (exit 1, result JSON has `failing` with coordinates):
 8. Gate passes -> `--commit`, close the loop, proceed.
 
 Special cases:
-- `cleanup_regression` (route_cleanup exit 1): restore the snapshot and
-  continue WITHOUT cleanup - optional by design (see Known limits).
+- `cleanup_regression` (route_cleanup exit 1): no cleanup it tried left DRC
+  as good as before, so the board is as it was. Continue WITHOUT
+  cleanup - optional by design (see Known limits).
 - A fixer reporting `requires_pipeline_rewind` (schematic/library change
   needed after P5): stop the loop, present the tradeoff. Since T8 this is
   usually `add-part`/`swap-part`/`remove-part`, which preserve placement and
@@ -469,9 +496,48 @@ Digest + artifact, never raw logs. Message shape:
   quote table) as paths.
 - The specific question(s), each with a recommended answer - or "none: going
   on" when nothing in it is the person's.
-Then carry on. Record an answer when one comes: `state.py human --checkpoint
-<n> --status approved|rejected [--note ...]`; a rejection loops the phase with
-the person's notes as new constraints (and a rejected H4 vetoes release).
+Then carry on (H3 and H4 hold routing and the order, below). Record an answer
+when one comes: `state.py human --checkpoint <n> --status approved|rejected
+[--note ...]`; a rejection loops the phase with the person's notes as new
+constraints (and a rejected H4 vetoes release).
+
+## Picture stops (H3 and H4)
+
+The checks say whether a board is legal; a person sees at once that it looks
+wrong. So twice they get pictures and the run waits for the answer:
+
+| Stop | When | What waits |
+|---|---|---|
+| H3 | gate `place` passed, no routing yet | `state.py set-phase` into P7 or later |
+| H4 | gate `drc_routed` passed; as early as that, not after P9 | the order (`task_router.py`, `order_submit.py`) |
+
+1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
+   back and 3D views with a lettered grid and numbered spots worth a look, and
+   writes `log/stops/<n>/message.md`, which ends with the picture set's number.
+   Send the pictures and that message as they are: plain words, no gate names,
+   except at H4, where it quotes `routed.py`'s line near the end. If that says
+   NOT ROUTED, never call the board routed when you send it.
+   Fix any `warnings` it prints (an unfilled pour) first. (`--pcb B --out DIR` draws any board without
+   recording a stop.)
+2. Record what they said, one `--mark` per thing they pointed at, in their
+   words: `state.py human --checkpoint 3 --status approved|rejected
+   --shown <picture set number> --note "<their answer>"
+   --mark "C4: why is this so far from the chip"`. The number is the one on the
+   pictures they answered; an approval of an older set is refused. Only the person's own answer
+   is an answer; never record one for them.
+3. Each mark opens an issue. Fix it, then close it with what it became:
+   `state.py issue --id <id> --status fixed --became "<the check, rule or
+   constraint that catches it next time>"`, or why it can't be one. Open marks
+   hold the release.
+
+The answer belongs to the board in the pictures. Moving, turning, adding or
+removing a part, a changed outline or cutout, a new route, layer change or via,
+a much wider or narrower track, new zigzags or stubs on the same path, or a
+reshaped pour asks for a new look. A nudge under a millimetre, a slightly wider
+track or a tidier version of the same path doesn't (the thresholds are in
+`scripts/lib/stoplib.py`). An approval with no
+pictures behind it is refused. With nobody to ask (a bench or a dry run), use
+`--status skipped --note "<why>"`: it lets the run on and stays in the history.
 
 A recipe's `human_hold` is the ceremony dial for edits outside a full run:
 0 proceed silently, 1 record a decision line, 2 summarize at the next
@@ -503,27 +569,100 @@ already yours. Either way, every spawn's brief contains exactly:
 5. Log it: `state.py spawn --role .. --model .. --phase ..`.
 Reviewers (`schematic-reviewer`, `verify-reviewer`) get FRESH context -
 never reuse a generator/router conversation for its own review.
+Before the fresh `schematic-reviewer`, run `scripts/review_pack.py <board
+dir>` (about 1 s, in the foreground) and spawn the reviewer as soon as it
+exits, never in the same message (two calls in one message run at once,
+and the reviewer would start before INDEX.md exists): the pack renders the
+schematic PDF and its pages, writes the netlist, netlist_audit and
+check_calcs reports, a netlist table, the datasheet text and the
+failure-mode ids, and lists them in `reports/review-pack/INDEX.md`. The
+reviewer reads the pack and does not re-run it (D6o: on usbc_ldo the
+reviewer was the longest serial step of P4, 3 to 10 min, most of it spent
+finding and re-running these inputs). The reviewer runs in the background
+BESIDE the sim legs, never behind a sim fix loop; a part a sim finding
+changes later gets a `DELTA: <refs>` review once the full reviewer has
+returned (reference/recipes/full-run.md P4).
 
-Spawn tiers (T6-measured; escalate one tier when a role must overrule its
-inputs, never silently downgrade):
-| fable/max | router (novel board; proven-chain re-run: sonnet/medium), learner (owner-present teaching) |
-| fable/high | architect, placement, schematic-reviewer, verify-reviewer, domain-reviewer (first spin, one per domain), doubter (a board's own questions, a check for each), requirements-analyst, researcher (coverage-gap research; the ONLY role with web tools, allowlisted, acquisitions through research.py fetch) |
-| fable/medium | schematic-block (thin root-stitch: sonnet/high) |
-| opus/high | research-interface-spec, research-power-architect, sim-analyst, fixer (copper/route), research-second-reader (fresh context; refutes or verifies a task's records), checklist-verifier (fresh context; rules a blinded checklist packet with planted faults, `checklist_verify.py`) |
+Wall time (D6): never block on one agent while another chain could move.
+While any background work is open (P2 research tasks, P3-exit researchers),
+spawn every other agent in the BACKGROUND too, and act on each as it
+returns: a researcher's return spawns its second reader at once, a second
+reader's REVISE goes straight back to its researcher, a part-sourcer's
+return spawns the datasheet-extractors AND the librarian in the same
+message. The lead librarian pulls once and returns one `verify:` line per
+footprint file. When it returns, spawn one per-part librarian (`PART:
+<footprint> <ref>/<lcsc>,...`) per `verify:` line in one message: at most
+one per footprint. Also spawn one for each `waiting:` part whose extract
+has landed by then. Each later extractor's return spawns that part's
+per-part librarian, at most one per footprint: a footprint whose librarian
+is running is checked again after it returns. While the lead runs, queue
+per-part spawns until it returns; the lead's held batch goes before any
+per-part spawn queued behind it. Per-part librarians run in parallel and never write
+the shared `aiee.kicad_sym`, lib tables or `parts/parts.json`. Only the
+lead writes those, and it pulls with `lib_pull`, which rewrites footprint
+files across the library. So never two leads at once, and never resume the
+lead while a per-part librarian runs. Hold the `lead:` lines, `resource:`
+re-picks and RE-CHECK `CHANGED:` parts, then resume the lead with all of
+them in one batch once the per-part librarians in flight have returned.
+Spawn per-part librarians for the `verify:` lines it returns: a re-pulled
+or new part is checked again. After the last extractor and the last
+per-part librarian return, the lead runs a final `lib_pin_types`
+(agents/librarian.md "Lead and per-part librarians"); a first-pass
+extractor's return for a regulator, amplifier or analog-input part also
+spawns that part's early `sim-analyst` (full-run "Simulation legs"). No
+librarian waits for the whole set (agents/librarian.md). A librarian
+`resource:` line goes to the part-sourcer, a `re-extract:` line to that
+part's extractor; `--screen` and `set-phase P4` wait until no librarian
+`verify:`, `waiting:`, `lead:`, `re-extract:` or `resource:` line is open,
+every per-part librarian has returned, and so has the lead's final
+`lib_pin_types`. A foreground part-sourcer or
+librarian holds every research hand-off behind it (measured on a usbc_ldo
+run: 4-7 min). Bookkeeping (`state.py spawn`/`decision`, digests,
+`set-phase`) rides in the SAME message as the next spawns, never alone
+before them, one Bash call per phase's batch.
+Waiting on background agents: a return reaches you only when your current
+tool call ends, so a foreground `sleep 280` holds every return behind it
+(measured on a usbc_ldo run: five sleeps of 150-280 s ran 1-3 min past the
+returns they waited for, about 8 min of P3 idle). With background agents
+open and nothing else to do, wait in steps of `sleep 30` at most (an `ls`
+of the expected outputs may ride in the same call) and act on each return
+at the next step; never a fixed multi-minute sleep. The 30 s is the whole
+tool call, not each pass of a loop: `for i in 1 2 3 4; do sleep 25; done` is
+a 100 s sleep and holds returns just the same (a later usbc_ldo run made 12
+such calls, 21 min of waiting). No tool call that blocks past 30 s in
+total: no `for`, `while` or `until` loop of sleeps, `tail -f`,
+`inotifywait` or bare `wait`, even one that breaks on an output file: the
+agent may return without writing it.
+
+Spawn tiers (the default per role; escalate one tier when a role must
+overrule its inputs, never silently downgrade):
+| opus/max | router (novel board; proven-chain re-run: sonnet/medium), learner (owner-present teaching) |
+| opus/xhigh | architect, placement, schematic-reviewer, verify-reviewer, domain-reviewer (first spin, one per domain), doubter (a board's own questions, a check for each), requirements-analyst, researcher (coverage-gap research; the ONLY role with web tools, allowlisted, acquisitions through research.py fetch) |
+| opus/high | schematic-block (thin root-stitch: sonnet/high), research-interface-spec, research-power-architect, sim-analyst, fixer (copper/route), research-second-reader (fresh context; refutes or verifies a task's records), checklist-verifier (fresh context; rules a blinded checklist packet with planted faults, `checklist_verify.py`) |
 | sonnet/high | research-component-scout, research-reference-design, part-sourcer, datasheet-extractor, coverage-mapper (schema-forced record->slot edges at P2/P3 exit), board-guide (owner PDF at P9 close) |
 | sonnet/medium | librarian, fixer (silk/sch/parts/fab), placement (backward-edge re-spawn) |
 | inline-default | board-setup, ordering, dfm (spawn = exception path) |
 
-The tiers name Claude models because that's what upstream measured. A helper
+The tiers name Claude models because that's what upstream measured; the
+opus/max and opus/xhigh rows and schematic-block were measured on Fable and
+hold that tier's Opus substitution, not an Opus measurement. A helper
 runs on whatever model the Hive routes it to, or your harness lets you pick,
 so read a tier as how much reasoning the role needs: ask for that model when
 you can choose, and record what it actually ran on with `state.py spawn
 --model`.
 
+Fable is your call per spawn, not a tier. Give a spawn Fable when you judge
+it needs it (for example, an Opus attempt at the same step on this board fell
+short, or it is the board's hardest call) and say why in the ledger:
+`state.py spawn --role .. --model fable --phase .. --note "why"`. Fable one
+effort step below a row's Opus effort counts as that row (fable/high for an
+opus/xhigh role). No role requires Fable and none forbids it. Its input and
+output rates are 2.5x Opus's (reference/model_prices.yaml): Fable given to
+every reviewer by habit spends a large share of a run's usage there.
+
 Model availability: if a tier's model is unavailable to the session, substitute
-the nearest available model one effort step UP (fable/max -> opus/max,
-fable/high -> opus/xhigh, fable/medium -> opus/high) and record the
-substitution in the spawn ledger. Never silently drop to a weaker tier.
+the nearest available model one effort step UP and record the substitution in
+the spawn ledger. Never silently drop to a weaker tier.
 
 ## Known limits (be honest about these)
 

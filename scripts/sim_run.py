@@ -10,6 +10,15 @@ bundles (lib/simlib.py holds the machine-verified engine recipe) and gates
 the measured values against the bounds. It catches the wrong-value defect
 class (a 47k where 4.7k belongs) that ERC/DRC/verify/DFM are all blind to.
 
+An object sidecar may add board_params {"cwire": "SCL"} and part_params
+{"cmax": ["C1", "limits.cmax"]} alongside "bounds". Use literal .param
+values in SI with SPICE suffixes. Track capacitance (outer layers only,
+excluding pads and vias) uses constraints.json stackup h_mm and er globally
+or per layer, else the explicit PCB stackup. A >25% mismatch warns.
+fab/BOM.csv maps Designator to LCSC or MPN for parts/<code>.json. Select
+a numeric field by dotted path (including list indices), in SI or SPICE
+notation. Missing evidence or a >1% part mismatch is an error for parts.
+
 Mixed-signal benches: XSPICE `A` devices (d_and, d_dff, adc_bridge,
 dac_bridge, ...) work, since simlib loads the code models KiCad ships beside
 its libngspice. A Verilog-A model comes in with `.control` / `pre_osdi
@@ -37,6 +46,8 @@ Tolerance analysis (#495): a sidecar object {"bounds": [...], "tolerance":
 deck's R/C/L values and tolerance-named .params (lib/simtol.py: sources
 and defaults; lib/tolerance.py: EVA, RSS, corners, Monte Carlo and the
 top-3 sensitivities), and reports them under testbenches[].tolerance.
+The variant decks run in parallel worker processes (HWDE_SIM_WORKERS,
+default min(8, cpus); 1 runs them one at a time), each a killable slice.
 
 Exit 0 pass / 1 violations / 2 error (SPEC.md section 6). Whole-run failures
 (no ngspice library, no testbenches, bad CLI input) are exit-2 error JSON.
@@ -51,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -61,6 +73,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import checklib  # noqa: E402
+import simparams  # noqa: E402
 import simlib  # noqa: E402
 import simtol  # noqa: E402
 import tolerance  # noqa: E402
@@ -122,6 +135,7 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
         raise checklib.CheckError(
             "no ngspice shared library found - install KiCad 10 with its "
             "simulator component or set HWDE_NGSPICE_DLL")
+    workers = sim_workers()  # a bad HWDE_SIM_WORKERS stops before any bench
     benches = discover(Path(input_path))
     vios: list[dict] = []
     facts: list[dict] = []
@@ -137,11 +151,14 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
             entry["status"] = "error"
             continue
         try:
-            bounds, tcfg = simlib.load_sidecar(bp)
-        except checklib.CheckError as exc:
+            sidecar = checklib.load_json(bp, "bounds sidecar")
+            bounds, tcfg = simlib.parse_sidecar(sidecar, bp)
+            pvios = simparams.compare(cir, sidecar)
+        except (checklib.CheckError, OSError, UnicodeError) as exc:
             vios.append(simlib.engine_error(cir.name, str(exc)))
             entry["status"] = "error"
             continue
+        vios.extend(pvios)
         entry["bounds"] = len(bounds)
         t0 = time.monotonic()
         res = _run_worker(cir, dll, timeout)
@@ -159,57 +176,197 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
         vios.extend(bvios)
         if tcfg is not None:
             tvios = run_tolerance(cir, bounds, tcfg, dll, timeout,
-                                  entry["elapsed_s"], entry)
+                                  entry["elapsed_s"], entry, workers)
             bvios = bvios + tvios
             vios.extend(tvios)
-        entry["status"] = "violations" if bvios else "pass"
+        entry["status"] = "violations" if bvios or pvios else "pass"
     return checklib.report(
         SCRIPT, input_path, vios, input=str(input_path),
         engine={"dll": str(dll), "ngspice_version": version},
         timeout_s=timeout, testbenches=facts)
 
 
-BATCH = 250  # variants per worker process
+BATCH = 250  # variants per worker process, at most
+WORKERS_MAX = 8  # parallel tolerance workers by default
 
 
-def _run_batch(circuits: list[str], dll: Path, timeout: float) -> dict:
-    """Variants in killable workers of BATCH decks each -> {"runs": [...]}
-    or {"error"}; never raises."""
-    import tempfile
-    runs: list[dict] = []
-    version = None
-    for i in range(0, len(circuits), BATCH):
-        chunk = circuits[i:i + BATCH]
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                         encoding="utf-8") as fh:
-            json.dump(chunk, fh)
-            tmp = Path(fh.name)
-        cmd = [sys.executable, str(Path(__file__).resolve()),
-               "--exec-many", str(tmp), "--dll", str(dll)]
+def sim_workers() -> int:
+    """Parallel worker processes for one bench's tolerance variants:
+    HWDE_SIM_WORKERS when set (1 = the old one-at-a-time run), else
+    min(WORKERS_MAX, cpu count). A corners deck of 8 parts is 273 runs;
+    one ngspice at a time took 127 s on a regulator load step, past an
+    agent's 120 s tool call."""
+    raw = os.environ.get("HWDE_SIM_WORKERS", "").strip()
+    if raw:
         try:
-            cp = subprocess.run(cmd, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace",
-                                timeout=timeout + WORKER_GRACE_S)
+            n = int(raw)
+        except ValueError:
+            raise checklib.CheckError(
+                f"HWDE_SIM_WORKERS={raw!r} is not a whole number")
+        if n < 1:
+            raise checklib.CheckError(
+                f"HWDE_SIM_WORKERS={raw!r} must be 1 or more")
+        return n
+    return max(1, min(WORKERS_MAX, os.cpu_count() or 1))
+
+
+def _chunks(circuits: list[str], workers: int) -> list[list[str]]:
+    """Contiguous slices in deck order: one per worker (fewer when there are
+    fewer decks), more when a slice would pass BATCH decks; sizes differ by
+    at most one."""
+    n = len(circuits)
+    if not n:
+        return []
+    count = max(min(max(1, workers), n), -(-n // BATCH))
+    base, extra = divmod(n, count)
+    out, i = [], 0
+    for k in range(count):
+        size = base + (1 if k < extra else 0)
+        out.append(circuits[i:i + size])
+        i += size
+    return out
+
+
+class _Slices:
+    """The live worker processes of one tolerance batch, so the first
+    failure (or the parent leaving) kills the rest at once."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.procs: set = set()
+        self.error: str | None = None
+
+    def add(self, proc) -> bool:
+        with self.lock:
+            if self.error is not None:
+                return False
+            self.procs.add(proc)
+            return True
+
+    def drop(self, proc) -> None:
+        with self.lock:
+            self.procs.discard(proc)
+
+    def fail(self, error: str) -> None:
+        with self.lock:
+            if self.error is None:
+                self.error = error
+            procs = list(self.procs)
+        for proc in procs:
+            _kill(proc)
+
+    def kill_all(self) -> None:
+        with self.lock:
+            procs = list(self.procs)
+        for proc in procs:
+            _kill(proc)
+
+
+def _kill(proc) -> None:
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run_chunk(chunk: list[str], dll: Path, timeout: float,
+               slices: _Slices | None = None) -> dict:
+    """One killable worker over a slice of decks -> its result or
+    {"error"}; never raises."""
+    import tempfile
+    if slices is None:
+        slices = _Slices()
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as fh:
+        json.dump(chunk, fh)
+        tmp = Path(fh.name)
+    cmd = [sys.executable, str(Path(__file__).resolve()),
+           "--exec-many", str(tmp), "--dll", str(dll),
+           "--parent", str(os.getpid())]
+    try:
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True,
+                                    encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return {"error": f"tolerance worker did not start: {exc}"}
+        if not slices.add(proc):
+            _kill(proc)
+            proc.communicate()
+            return {"error": "cancelled"}
+        try:
+            out, err = proc.communicate(timeout=timeout + WORKER_GRACE_S)
         except subprocess.TimeoutExpired:
+            _kill(proc)
+            proc.communicate()
             return {"error": f"tolerance batch timeout after {timeout:g} s "
                              "(killed)"}
         finally:
-            tmp.unlink(missing_ok=True)
-        try:
-            res = json.loads(cp.stdout)
-        except json.JSONDecodeError:
-            tail = (cp.stderr or cp.stdout or "").strip()[-400:]
-            return {"error": f"tolerance worker died (exit {cp.returncode}): "
-                             f"{tail or 'no output'}"}
-        if res.get("status") != "ok":
-            return {"error": res.get("error", "tolerance worker failed")}
+            slices.drop(proc)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if slices.error is not None and proc.returncode != 0:
+        return {"error": "cancelled"}
+    try:
+        res = json.loads(out)
+    except json.JSONDecodeError:
+        res = None
+    if not isinstance(res, dict):
+        tail = (err or out or "").strip()[-400:]
+        return {"error": f"tolerance worker died (exit {proc.returncode}): "
+                         f"{tail or 'no output'}"}
+    if res.get("status") != "ok":
+        return {"error": res.get("error", "tolerance worker failed")}
+    if len(res.get("runs", [])) != len(chunk):
+        return {"error": f"tolerance worker returned {len(res.get('runs', []))}"
+                         f" runs for {len(chunk)} decks"}
+    return res
+
+
+def _run_batch(circuits: list[str], dll: Path, timeout: float,
+               workers: int | None = None) -> dict:
+    """Variants split over at most `workers` parallel killable processes
+    (default sim_workers()), each a slice of at most BATCH decks ->
+    {"runs": [...]} in deck order, or {"error"} naming the first slice that
+    failed, which kills the others at once. An interrupt kills them too."""
+    from concurrent.futures import ThreadPoolExecutor
+    workers = workers or sim_workers()
+    chunks = _chunks(circuits, workers)
+    if not chunks:
+        return {"runs": [], "ngspice_version": None}
+    slices = _Slices()
+
+    def one(chunk):
+        if slices.error is not None:
+            return {"error": "cancelled"}
+        res = _run_chunk(chunk, dll, timeout, slices)
+        if "error" in res and res["error"] != "cancelled":
+            slices.fail(res["error"])
+        return res
+
+    pool = ThreadPoolExecutor(max_workers=min(workers, len(chunks)))
+    try:
+        results = list(pool.map(one, chunks))
+    except BaseException:
+        slices.fail("interrupted")
+        raise
+    finally:
+        slices.kill_all()  # none left after a clean run
+        pool.shutdown(wait=True, cancel_futures=True)
+    if slices.error is not None:
+        return {"error": slices.error}
+    runs: list[dict] = []
+    version = None
+    for res in results:
         version = res.get("ngspice_version", version)
         runs.extend(res["runs"])
     return {"runs": runs, "ngspice_version": version}
 
 
 def run_tolerance(cir: Path, bounds: list[dict], cfg: dict, dll: Path,
-                  timeout: float, nominal_s: float, entry: dict) -> list[dict]:
+                  timeout: float, nominal_s: float, entry: dict,
+                  workers: int | None = None) -> list[dict]:
     """The sidecar's tolerance analysis of one bench (lib/simtol.py): every
     variant deck through ngspice in batch workers, the band (wca/corners)
     or the yield (mc) gated against the same bounds. Facts land in
@@ -229,7 +386,7 @@ def run_tolerance(cir: Path, bounds: list[dict], cfg: dict, dll: Path,
         # the bench's own timeout, plus its nominal run time for each deck
         budget = timeout + 3 * max(nominal_s, 0.05) * min(len(circuits),
                                                           BATCH)
-        res = _run_batch(circuits, dll, budget)
+        res = _run_batch(circuits, dll, budget, workers)
         if "error" in res:
             failure.setdefault("error", res["error"])
             return [{} for _ in points]
@@ -313,11 +470,31 @@ def run_fragment(net: Path, refs: list[str], nets: list[str]) -> dict:
             "netlist": str(net), **frag}
 
 
-def exec_many(batch_json: Path, dll: Path) -> dict:
+def exec_many(batch_json: Path, dll: Path, parent: int = 0) -> dict:
     """Internal worker: run a JSON list of prepared circuits in one engine."""
+    _exit_with_parent(parent)
     circuits = json.loads(batch_json.read_text(encoding="utf-8"))
     simlib.setup_engine_env(dll)
     return simlib.run_circuits(circuits)
+
+
+def _exit_with_parent(parent: int = 0) -> None:
+    """A worker whose parent was killed (SIGTERM to a background run) stops
+    within a second instead of running out its budget unowned. The parent
+    passes its pid, so a parent that died before this check (the orphan is
+    already re-parented to a subreaper) is caught too."""
+    import threading
+    parent = parent or os.getppid()
+    if os.getppid() != parent:
+        os._exit(3)
+
+    def watch():
+        while True:
+            time.sleep(1.0)
+            if os.getppid() != parent:
+                os._exit(3)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def exec_one(cir: Path, dll: Path) -> dict:
@@ -356,11 +533,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exec-one", help=argparse.SUPPRESS)  # internal worker
     ap.add_argument("--dll", help=argparse.SUPPRESS)       # internal worker
     ap.add_argument("--exec-many", help=argparse.SUPPRESS)  # internal worker
+    ap.add_argument("--parent", type=int, default=0,
+                    help=argparse.SUPPRESS)                  # internal worker
     args = ap.parse_args(argv)
 
     if args.exec_many:
         try:
-            res = exec_many(Path(args.exec_many), Path(args.dll))
+            res = exec_many(Path(args.exec_many), Path(args.dll),
+                            args.parent)
         except Exception as exc:  # noqa: BLE001
             print(json.dumps({"status": "error",
                               "error": f"{type(exc).__name__}: {exc}"}))

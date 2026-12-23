@@ -626,7 +626,8 @@ def test_route_probe_out_of_heap_is_a_clean_error(tmp_path, monkeypatch):
                         classmethod(lambda cls, f: type(
                             "BG", (), {"zones_of": lambda self: []})()))
     for name in ("_auto_power_layers", "_dsn_net_rules", "_dsn_layer_widths",
-                 "_dsn_hole_rules", "_dsn_hdi_sites", "_dsn_merge_wires",
+                 "_dsn_hole_rules", "_dsn_hdi_sites", "_dsn_fp_copper",
+                 "_dsn_merge_wires",
                  "_dsn_barriers", "_export_dsn"):
         monkeypatch.setattr(route_auto, name, lambda *a, **k: [])
     monkeypatch.setattr(route_auto, "_closed_layers",
@@ -732,6 +733,78 @@ def test_run_freerouting_silent_but_growing_ses_is_not_killed(tmp_path):
     facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
                                      timeout=60, stall_s=3)
     assert not facts["timed_out"] and facts["rc"] == 0
+
+
+_HUNG_AFTER_SES = (
+    "import time\n"
+    "print('INFO  [X] Auto-router session completed with timeout: started "
+    "with 5 unrouted nets, completed in 1 seconds, final score: 905.0 "
+    "(2 unrouted)')\n"
+    "open('b.ses', 'w').write({ses!r})\n"
+    "time.sleep(120)\n")
+
+
+def test_run_freerouting_cli_hung_after_its_session_is_killed_and_kept(
+        tmp_path, monkeypatch):
+    """#1565: Freerouting 2.2.4's CLI could miss the end of a timed-out job
+    and never exit. Planted: a fake CLI that logs the timed-out session,
+    writes a whole SES and hangs. Past its job timeout plus the grace it
+    is killed long before the hard cap, and the session counts."""
+    import time
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 1)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10))\n)\n'))
+    cmd += ["--router.job_timeout=00:00:01"]
+    t0 = time.monotonic()
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=60, stall_s=60)
+    assert time.monotonic() - t0 < 30
+    assert facts["kill_reason"] == "after_session"
+    assert facts["timed_out"] is False and facts["ses_written"]
+    assert facts["job_timeout_hit"] and facts["unrouted"] == 2
+
+
+def test_run_freerouting_half_written_session_is_not_cut_short(
+        tmp_path, monkeypatch):
+    """Quiet twin of #1565: a session still being written (its parens
+    open) is left to the hard cap, and so is a run with no job timeout."""
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 0)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10)'))
+    facts = routelib.run_freerouting(
+        None, None, dsn, ses, cmd=cmd + ["--router.job_timeout=00:00:00"],
+        timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard" and facts["timed_out"]
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b")\n'))
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard"
+    assert routelib._cmd_job_timeout(["x", "--router.job_timeout=01:02:03"]) \
+        == 3723
+
+
+def test_timeout_report_names_an_unwritten_session_apart():
+    """#1565: every rung's session ended at Freerouting's job timeout and
+    still no SES. More time would not help, so the kind is its own and the
+    reason drops the raise --timeout-s advice. Quiet twin: one rung killed
+    mid-run keeps route_timeout."""
+    rung = {"rung": 1, "passes": 3, "unrouted": 4, "timed_out": True,
+            "kill_reason": "hard", "ses_written": False,
+            "job_timeout_hit": True}
+    rep = route_auto._timeout_report(Path("b.kicad_pcb"),
+                                     [rung, dict(rung, rung=2)], 60,
+                                     Path("w"), "the KRT fallback is off")
+    (v,) = rep["violations"]
+    assert v["kind"] == "route_session_unwritten"
+    assert "#1565" in rep["facts"]["nothing_to_judge"]
+    assert "--timeout-s" not in rep["facts"]["nothing_to_judge"]
+    assert [r["job_timeout_hit"] for r in v["rungs"]] == [True, True]
+    rep = route_auto._timeout_report(
+        Path("b.kicad_pcb"), [rung, dict(rung, rung=2, job_timeout_hit=False)],
+        60, Path("w"), "the KRT fallback is off")
+    assert rep["violations"][0]["kind"] == "route_timeout"
+    assert "--timeout-s" in rep["facts"]["nothing_to_judge"]
 
 
 def test_run_freerouting_interrupt_kills_the_process(tmp_path, monkeypatch):
@@ -1290,3 +1363,93 @@ def test_hdi_sites_quiet_on_standard_coarse_or_offered_builds(tmp_path,
     monkeypatch.setattr(route_auto, "OFFER_SPANS", True)
     assert route_auto._dsn_hdi_sites(dsn, fine) == {}
     assert dsn.read_text() == _DSN6
+
+
+# ============================================================ pure: footprint copper keepouts
+
+class _FakePad:
+    def __init__(self, ref, layer, box):
+        from shapely.geometry import box as _box
+        self.ref, self._layer, self.poly = ref, layer, _box(*box)
+
+    def on(self, layer):
+        return layer == self._layer
+
+
+def _fp_copper_bg(copper, pads):
+    from types import SimpleNamespace
+    return SimpleNamespace(fp_copper=copper,
+                           pads_of=lambda **_: list(pads))
+
+
+def test_dsn_fp_copper_walls_jumper_bridge_less_its_pads(tmp_path):
+    """ulx3s RP1 (`*_Jumper_NC`): the bridge between the two pads becomes a
+    keepout on its layer; the jumper's own pads are cut out of it so their
+    nets still land, and copper on the other side's pads is left alone."""
+    from shapely.geometry import box
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    pads = [_FakePad("RP1", "F.Cu", (0, 0, 1, 1)),
+            _FakePad("RP1", "F.Cu", (2, 0, 3, 1)),
+            _FakePad("U9", "F.Cu", (5, 5, 6, 6))]
+    bg = _fp_copper_bg([{"ref": "RP1", "layer": "F.Cu", "nets": frozenset(),
+                         "shape": box(0.5, 0.25, 2.5, 0.75)}], pads)
+    facts = route_auto._dsn_fp_copper(dsn, bg)
+    assert facts == {"refs": ["RP1"], "keepouts": 1}
+    text = dsn.read_text(encoding="utf-8")
+    m = __import__("re").search(
+        r'\(keepout "aiee_fp_copper" \(polygon F\.Cu 0 ([^)]*)\)\)', text)
+    nums = [float(v) for v in m.group(1).split()]
+    xs = nums[0::2]
+    assert min(xs) == pytest.approx(1000.0) and max(xs) == pytest.approx(2000.0)
+
+
+def test_dsn_fp_copper_splits_ring_around_a_pad(tmp_path):
+    """A copper ring round a pad (a guard ring graphic) has a hole the DSN
+    polygon can't carry; it is split into hole-free halves so the keepout
+    never covers the pad inside."""
+    from shapely.geometry import Point, Polygon, box
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    ring = box(0, 0, 4, 4).difference(box(1, 1, 3, 3))
+    bg = _fp_copper_bg([{"ref": "X1", "layer": "B.Cu", "nets": frozenset(),
+                         "shape": ring}], [])
+    facts = route_auto._dsn_fp_copper(dsn, bg)
+    assert facts["keepouts"] == 2
+    text = dsn.read_text(encoding="utf-8")
+    for m in __import__("re").finditer(r"\(polygon B\.Cu 0 ([^)]*)\)", text):
+        v = [float(t) / 1000 for t in m.group(1).split()]
+        poly = Polygon(list(zip(v[0::2], [-y for y in v[1::2]])))
+        assert not poly.contains(Point(2, 2))
+        assert poly.area == pytest.approx(6.0, rel=0.01)
+
+
+def test_dsn_fp_copper_quiet_without_graphics(tmp_path):
+    """Quiet twin: a board with no footprint copper leaves the DSN alone."""
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    assert route_auto._dsn_fp_copper(dsn, _fp_copper_bg([], [])) == {}
+    assert dsn.read_text(encoding="utf-8") == _DSN_FPC
+
+
+_DSN_FPC = """(pcb "/x/b.dsn"
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+    )
+    (layer B.Cu
+      (type signal)
+    )
+    (rule
+      (width 200)
+      (clearance 127)
+    )
+  )
+)
+"""

@@ -39,7 +39,12 @@ Conventions (S1-proven against kicad-cli 10.0.3 ERC, see LEARNINGS [python]):
   (SPEC section 5 grounding rule); `expect` pin-name checks are insurance.
 - save() takes the local labels off rails a power symbol already names
   on the same net (rail_labels_to_power, #1549): KiCad 10.0.8 warns
-  `same_local_global_label` on them; the netlist is unchanged.
+  `same_local_global_label` on them; the netlist is unchanged. A local
+  label it must keep (no power symbol of its name on its net) but whose
+  name a power symbol carries anywhere in the project reads as that rail
+  whether it is or not: save warns on stderr and records it in
+  `label_clash` (#1858). Rename a label that is its own net; use the power
+  symbol for one that is the rail.
 - save() finishes with an automatic schem_refdes field-placement pass
   (electrically inert; place_fields=False opts out; see Sheet.place_report).
 - A project library (lib_pull's `aiee:` parts) is found through the
@@ -103,11 +108,13 @@ _SCRIPT = "schlib"
 _LIB_TABLE = re.compile(r'\(lib\s+\(name\s+"?([^")\s]+)"?\)(?:.*?)\(uri\s+"([^"]+)"\)', re.S)
 
 
-def lib_table(project: Path | str) -> dict[str, Path]:
-    """nickname -> .kicad_sym path from <project>/sym-lib-table, with
-    ${KIPRJMOD} read as the project dir. Missing table -> {}."""
+def lib_table(project: Path | str,
+              name: str = "sym-lib-table") -> dict[str, Path]:
+    """nickname -> library path from <project>/sym-lib-table (or `name`, the
+    fp-lib-table), with ${KIPRJMOD} read as the project dir. Missing table
+    -> {}."""
     project = Path(project)
-    table = project / "sym-lib-table"
+    table = project / name
     if not table.is_file():
         return {}
     out = {}
@@ -250,13 +257,18 @@ class Sheet:
         self.uuid_map: dict[str, str] = {}    # save-time ksa uuid -> kept
         self.layout_report: dict | None = None  # save-time redraw (schem_layout)
         self.rail_report: dict | None = None    # save-time rail labels (#1549)
+        # kept local labels named like a power symbol (#1858): Sheet.save
+        # fills it for this sheet, Project.save for the whole project
+        self.label_clash: list[str] = []
+        self._in_project = False
 
     # ---------------------------------------------------------- components
     def add_component(self, lib_id: str, ref: str, value: str, at,
                       rotation: float = 0, footprint: str | None = None,
                       fields: dict | None = None, expect: dict | None = None,
                       fixups: list[dict] | None = None,
-                      unit_at: dict | None = None):
+                      unit_at: dict | None = None,
+                      in_bom: bool | None = None):
         """Place a symbol. `expect` maps pad number -> substring the library
         pin NAME must contain (wiring insurance against wrong symbols).
         `fixups` repair kicad-sch-api's silent renumbering of alphanumeric
@@ -266,6 +278,9 @@ class Sheet:
         every unit, all as `ref` (#378): unit 1 at `at`, each further unit
         to the right of the one before, clear of its stubs and labels, or
         at `unit_at[unit]`. pin_pos/wire_pin find each pad on its own unit.
+        `in_bom` sets the symbol's "not in BOM" flag; left None it is False
+        when the library symbol or the footprint says so (a stock test-point
+        pad, solder jumper, fiducial), else True.
         Returns unit 1's component."""
         assert_on_grid(at[:2], f"{ref} anchor")
         self._project_lib(lib_id)
@@ -273,14 +288,14 @@ class Sheet:
             c = self.sch.components.add(lib_id, reference=ref, value=value,
                                         position=tuple(at[:2]),
                                         rotation=rotation)
-        fields = self._dress(c, lib_id, footprint, fields)
+        fields = self._dress(c, lib_id, footprint, fields, in_bom)
         self._lib_ids[ref] = lib_id
         self._rotations[ref] = rotation
         self._anchors[ref] = (at[0], at[1])
         units = lib_units(lib_id)
         if len([u for u in units if u > 0]) > 1:
             self._place_units(c, lib_id, ref, value, at, rotation, units,
-                              footprint, fields, unit_at or {})
+                              footprint, fields, unit_at or {}, in_bom)
         for fx in fixups or []:
             fx = dict(fx, lib_id=lib_id)
             self._fixups.append(fx)
@@ -295,7 +310,7 @@ class Sheet:
         return c
 
     def _dress(self, c, lib_id: str, footprint: str | None,
-               fields: dict | None) -> dict:
+               fields: dict | None, in_bom: bool | None = None) -> dict:
         """The library symbol's footprint, LCSC field and flags onto a placed
         instance (each unit of a part gets the same). Returns the fields."""
         if footprint is None:
@@ -320,14 +335,25 @@ class Sheet:
         # test point came out in_bom yes against its footprint's
         # exclude_from_bom, which KiCad's DRC flags as
         # footprint_symbol_mismatch
-        for flag, on in lib_flags(lib_id).items():
+        flags = lib_flags(lib_id)
+        for flag, on in flags.items():
             if not on:
                 setattr(c, flag, False)
+        # A footprint can say it too: KiCad's TestPoint pads carry
+        # exclude_from_bom under a symbol that says (in_bom yes), and
+        # board_init lets the symbol win (#439), leaving SMD pads with no
+        # placement type for check_fp_attr to fail (#1580).
+        if in_bom is None and footprint and flags.get("in_bom", True) \
+                and fp_excluded_from_bom(footprint, self.project):
+            in_bom = False
+        if in_bom is not None:
+            c.in_bom = in_bom
         return fields
 
     def _place_units(self, c, lib_id: str, ref: str, value: str, at,
                      rotation: float, units: dict, footprint: str | None,
-                     fields: dict, unit_at: dict) -> None:
+                     fields: dict, unit_at: dict,
+                     in_bom: bool | None = None) -> None:
         """Units 2..N of a multi-unit part (add_component). Pads shared by
         every unit (the symbol's unit 0) are wired on unit 1."""
         common = units.get(0, [])
@@ -351,7 +377,7 @@ class Sheet:
                 cu = self.sch.components.add(lib_id, reference=ref,
                                              value=value, position=pos,
                                              rotation=rotation, unit=u)
-            self._dress(cu, lib_id, footprint, fields)
+            self._dress(cu, lib_id, footprint, fields, in_bom)
             self._units[ref][u] = (cu, (pos[0], pos[1]))
             for num, _, _ in units[u]:
                 self._pad_unit[ref][num] = u
@@ -586,6 +612,12 @@ class Sheet:
                 done["dropped"] += 1
         return done
 
+    def _label_names(self) -> tuple[set, set]:
+        """(local label names, #PWR symbol values) of this sheet as built."""
+        return ({lb.text for lb in self.sch.labels},
+                {c.value for c in self.sch.components
+                 if str(c.reference).startswith("#PWR")})
+
     # ---------------------------------------------------------- hierarchy
     def hier_pin(self, net: str, shape: str = "passive",
                  ref: str | None = None, pad: str | None = None,
@@ -721,6 +753,9 @@ class Sheet:
         # before the file exists: a power copy is a symbol like any other
         # (refs, UUIDs, fields, the redraw all see it)
         self.rail_report = self.rail_labels_to_power()
+        self.label_clash = label_power_clash(*self._label_names())
+        if self.label_clash and not self._in_project:
+            _warn_label_clash({self.name: self.label_clash})
         with _quiet():
             self.sch.save(str(path))
         missing = missing_units(path)
@@ -788,6 +823,10 @@ class Project:
         # child name -> [(sheet block name, ref_base)] for a repeated sheet
         self.instances: dict[str, list[tuple[str, int]]] = {}
         self._block_names: set[str] = set()
+        root._in_project = True
+        # sheet name -> kept local labels named like a power symbol on any
+        # sheet (#1858), filled by save
+        self.label_clash: dict[str, list[str]] = {}
 
     def add_sheet(self, child: Sheet, at=None, size=None, nets=(),
                   label_stub: float = 3 * STUB, *,
@@ -883,6 +922,7 @@ class Project:
             self.instances.setdefault(child.name, []).append((block, ref_base))
         if child not in self.children:
             self.children.append(child)
+            child._in_project = True    # Project.save warns for it (#1858)
 
     def instance_ref(self, ref: str, ref_base: int) -> str:
         """`ref` of a repeated sheet's part as annotated in the instance
@@ -923,6 +963,14 @@ class Project:
             c.save(out_dir, project=False, place_fields=place_fields)
         path = self.root.save(out_dir, project=True,
                               place_fields=place_fields, readable=False)
+        # after each sheet's rail pass: a power symbol is global, so a kept
+        # local label of its name on any sheet reads as that net (#1858)
+        names = {sh.name: sh._label_names() for sh in (self.root, *self.children)}
+        powers = set().union(*(p for _l, p in names.values()))
+        self.label_clash = {n: c for n, (lbl, _p) in names.items()
+                            if (c := label_power_clash(lbl, powers))}
+        if self.label_clash:
+            _warn_label_clash(self.label_clash)
         # A child's instance paths name the root's and its sheet's UUIDs,
         # which the root's save just settled: carry them into every file.
         moved = {}
@@ -947,6 +995,31 @@ class Project:
 
 
 _REF_NUM = re.compile(r"^(#?[A-Za-z_]+)(\d+)$")
+
+
+def label_power_clash(labels, powers) -> list[str]:
+    """The local label names that a power symbol also carries (#1858).
+
+    Run after `rail_labels_to_power`, so the labels left are the ones it
+    must keep: across sheets a local label is a net of its own sheet while
+    the power symbol's net is global (a child's own ground beside the
+    root's power:GND), and in one sheet it is a label mid-wire on a run with
+    no power pin. Either way the drawing reads as the rail without saying
+    which net it is, and KiCad 10.0.8's ERC warns `same_local_global_label`.
+    labels: local label names; powers: #PWR symbol values (the whole
+    project's, for a hierarchy). Returns the clashing names, sorted."""
+    return sorted(set(labels) & set(powers))
+
+
+def _warn_label_clash(clash: dict[str, list[str]]) -> None:
+    """Say on stderr which sheets keep a local label named like a power
+    net (#1858); generation goes on, the netlist is what was drawn."""
+    for sheet, names in sorted(clash.items()):
+        print(f"schlib: warning: {sheet}: local label {', '.join(names)} "
+              "keeps a name a power symbol carries (KiCad 10.0.8 ERC: "
+              "same_local_global_label); if it is a net of its own, rename "
+              "it; if it is that rail, use the power symbol (#1858)",
+              file=sys.stderr)
 
 
 def rail_label_plan(wires: list[tuple], labels: list[tuple],
@@ -1674,6 +1747,33 @@ def missing_units(sch_path: Path) -> dict[str, list[int]]:
             int(_unq(unit[1])) if unit else 1)
     return {ref: sorted(want[lid] - got)
             for (ref, lid), got in sorted(have.items()) if want[lid] - got}
+
+
+_FP_NO_BOM = re.compile(r"\(attr\b[^()]*\bexclude_from_bom\b")
+
+
+def fp_excluded_from_bom(footprint: str, project=None) -> bool:
+    """True when the footprint "Nick:Name" declares exclude_from_bom, read
+    from the project's fp-lib-table, else KiCad's stock libraries; False when
+    the file isn't found."""
+    nick, _, name = footprint.partition(":")
+    if not name:
+        return False
+    for d in _project_dirs(project):
+        table = lib_table(d, "fp-lib-table")
+        if nick in table:
+            pretty = table[nick]
+            break
+    else:
+        symbols = env.kicad_symbol_dir()
+        if symbols is None:
+            return False
+        pretty = symbols.parent / "footprints" / f"{nick}.pretty"
+    mod = pretty / f"{name}.kicad_mod"
+    if not mod.is_file():
+        return False
+    return bool(_FP_NO_BOM.search(mod.read_text(encoding="utf-8",
+                                                errors="replace")))
 
 
 def lib_footprint(lib_id: str) -> str | None:

@@ -1168,3 +1168,160 @@ def test_misfit_drawing_listing_cites_what_is_off(tmp_path):
     viols, _ = run_landed(board(tmp_path, footprint("U1", fpid, "AD724",
                                                     pads=16)), land)
     assert len(viols) == 1 and "the drawing's 1.27 mm" in viols[0]["msg"]
+
+
+# ---------------------------------------------------------------- dielectric
+# #1588: a capacitor's dielectric as the design states it against the part
+# bought
+
+C0603 = "Capacitor_SMD:C_0603_1608Metric"
+
+
+def diel_hits(viols):
+    return [v for v in viols if v["kind"] == "dielectric_mismatch"]
+
+
+@pytest.mark.parametrize("mpn,want", [
+    ("GRM188R71H104KA93D", "X7R"),        # Murata R7
+    ("GRM1555C1H101JA01D", "C0G"),        # Murata 5C
+    ("GRM188R61A106KE69D", "X5R"),        # Murata R6
+    ("CL10A106KP8NNNC", "X5R"),           # Samsung A
+    ("CL21B105KBFNNNE", "X7R"),           # Samsung B
+    ("CL05C101JB5NNNC", "C0G"),           # Samsung C
+    ("C0603C104K5RACTU", "X7R"),          # KEMET R
+    ("C0402C101J5GACTU", "C0G"),          # KEMET G
+    ("0603YC104KAT2A", "X7R"),            # AVX C
+    ("0603B104K500NT", "X7R"),            # Fenghua B
+    ("0402CG101J500NT", "C0G"),           # Fenghua CG
+    ("CC0603KRX7R9BB104", "X7R"),         # Yageo: the name in it
+    ("C1608X5R1A106M080AC", "X5R"),       # TDK: the name in it
+    ("CC0402JRNPO9BN101", "C0G"),         # NPO read as C0G
+    ("10uF", None), ("RC0603FR-0710KL", None), ("", None),
+])
+def test_dielectric_from_mpn(mpn, want):
+    assert cfp.dielectric_from_mpn(mpn) == want
+
+
+def test_dielectric_of_text():
+    assert cfp.dielectric_of("100nF 50V X7R 0603") == {"X7R"}
+    assert cfp.dielectric_of("C0G/NP0 50 V") == {"C0G"}
+    assert cfp.dielectric_of("1n_NPO") == {"C0G"}
+    assert cfp.dielectric_of("X5R or X7R") == {"X5R", "X7R"}
+    assert cfp.dielectric_of("SX7R7") == set()  # inside a longer word
+
+
+def test_value_dielectric_against_the_record_description(tmp_path):
+    pcb = board(tmp_path, footprint("C1", C0603, "10u X7R", {"LCSC": "C19702"}),
+                parts=[{"lcsc": "C19702", "package": "0603",
+                        "description": "10uF 10V X5R ±10% 0603"}])
+    viols, facts = run(pcb)
+    got = diel_hits(viols)
+    assert len(got) == 1 and got[0]["severity"] == "warning"
+    assert got[0]["refs"] == ["C1"] and got[0]["bought"] == "X5R"
+    assert "X7R" in got[0]["msg"] and "Fix:" in got[0]["msg"]
+    assert facts["dielectrics_judged"] == 1
+
+
+def test_matching_dielectric_is_quiet_and_counted(tmp_path):
+    pcb = board(tmp_path, footprint("C1", C0603, "1n C0G", {"LCSC": "C1588"}),
+                parts=[{"lcsc": "C1588", "package": "0603",
+                        "description": "1nF 50V NP0 ±5% 0603"}])
+    viols, facts = run(pcb)
+    assert not diel_hits(viols) and facts["dielectrics_judged"] == 1
+
+
+def test_parts_json_attribute_and_value(tmp_path):
+    # the row's value says C0G; the record's Temperature Coefficient X7R
+    pcb = board(tmp_path, footprint("C3", C0603, "100n"),
+                parts=[{"refdes": ["C3"], "lcsc": "C14663", "mpn": "100nF",
+                        "value": "100nF C0G", "package": "0603",
+                        "attributes": [{"name": "Temperature Coefficient",
+                                        "value": "X7R"}]}])
+    got = diel_hits(run(pcb)[0])
+    assert len(got) == 1 and got[0]["bought"] == "X7R"
+    assert got[0]["stated"][0]["where"] == "parts.json value"
+    assert "Temperature Coefficient" in got[0]["bought_from"]
+
+
+def test_sheets_md_row(tmp_path):
+    arch = tmp_path / "architecture"
+    arch.mkdir()
+    (arch / "sheets.md").write_text(
+        "| Ref | Value | Part |\n|---|---|---|\n"
+        "| C7, C8 | 1 nF | C0G/NP0 50 V 0603 |\n"
+        "| C1-C3 | 1 uF | X7R 25 V |\n"
+        "| Decoupling | X5R | not refs |\n", encoding="utf-8")
+    sheets = cfp.sheet_dielectrics(cfp.find_sheets_md(tmp_path / "b.kicad_pcb"))
+    assert sheets["C8"][0] == "C0G" and sheets["C2"][0] == "X7R"
+    assert set(sheets) == {"C7", "C8", "C1", "C2", "C3"}
+    pcb = board(tmp_path,
+                footprint("C7", C0603, "1n", {"MPN": "GRM188R71H102KA01D"}),
+                footprint("C2", C0603, "1u", {"MPN": "CL10B105KA8NNNC"}))
+    recs = cfp.Records({}, {}, False, None, sheets=sheets)
+    viols, facts = cfp.check(pcb, recs)
+    got = diel_hits(viols)
+    assert [v["refs"] for v in got] == [["C7"]]
+    assert "sheets.md" in got[0]["msg"] and facts["dielectrics_judged"] == 2
+
+
+def test_mpn_field_beside_the_code(tmp_path):
+    # the LCSC code bought is X5R; the MPN written beside it codes X7R
+    pcb = board(tmp_path, footprint("C4", C0603, "4.7u",
+                                    {"LCSC": "C19666",
+                                     "MPN": "GRM188R71A475KE15D"}),
+                parts=[{"lcsc": "C19666", "package": "0603",
+                        "description": "4.7uF 10V X5R 0603"}])
+    got = diel_hits(run(pcb)[0])
+    assert len(got) == 1 and "MPN field" in got[0]["stated"][0]["where"]
+
+
+@pytest.mark.parametrize("value,props,parts", [
+    # no record of the code: nothing bought to compare
+    ("10u X7R", {"LCSC": "C99999999"}, []),
+    # a record that names no dielectric
+    ("10u X7R", {"LCSC": "C19702"},
+     [{"lcsc": "C19702", "package": "0603", "description": "10uF 0603"}]),
+    # nothing stated
+    ("10u", {"LCSC": "C19702"},
+     [{"lcsc": "C19702", "package": "0603", "description": "10uF X5R 0603"}]),
+    # a stated choice that includes the one bought
+    ("10u X5R/X7R", {"LCSC": "C19702"},
+     [{"lcsc": "C19702", "package": "0603", "description": "10uF X5R 0603"}]),
+])
+def test_dielectric_quiet(tmp_path, value, props, parts):
+    viols, _ = run(board(tmp_path, footprint("C1", C0603, value, props),
+                         parts=parts))
+    assert not diel_hits(viols)
+
+
+def test_resistor_is_not_read_for_a_dielectric(tmp_path):
+    pcb = board(tmp_path, footprint("R1", "Resistor_SMD:R_0603_1608Metric",
+                                    "10k X7R", {"MPN": "CL10A106KP8NNNC"}))
+    viols, facts = run(pcb)
+    assert not diel_hits(viols) and facts["dielectrics_judged"] == 0
+
+
+def test_cli_reads_a_sheets_file(tmp_path):
+    sh = tmp_path / "s.md"
+    sh.write_text("| C1 | 10 uF | X7R |\n", encoding="utf-8")
+    pcb = board(tmp_path, footprint("C1", C0603, "10u",
+                                    {"MPN": "CL10A106KP8NNNC"}))
+    out = tmp_path / "r.json"
+    cfp.main(["--pcb", str(pcb), "--cache", "", "--sheets", str(sh),
+              "--out", str(out)])
+    rep = json.loads(out.read_text())
+    kinds = [v["kind"] for v in rep["violations"]]
+    assert "dielectric_mismatch" in kinds
+
+
+def test_a_second_part_code_is_named(tmp_path):
+    # amp-coil-test C7/C8: a stale "LCSC Part" (an X7R) beside the "LCSC"
+    # field the design meant; the first is bought, the warning names both
+    pcb = board(tmp_path,
+                footprint("C7", C0603, "1nF 50V NP0",
+                          {"LCSC Part": "C106858", "LCSC": "C106246"}),
+                parts=[{"lcsc": "C106858", "package": "0603",
+                        "description": "1uF 25V X7R ±10% 0603"}])
+    got = diel_hits(run(pcb)[0])
+    assert len(got) == 1 and got[0]["other_codes"] == ["C106246"]
+    assert "C106246" in got[0]["msg"] and "stale" in got[0]["msg"]
