@@ -431,6 +431,10 @@ every board:
   on the net or one resistor or diode away. A reachable debug port stands in
   for the boot pin, not for reset. Which pins those are is each family's
   `way_in` line in the same file; a family without one isn't judged.
+  `check_pinouts` looks at the debug header itself: on a 10-pin Cortex or
+  TC2030 SWD header, a supply pin that is open (`debug_vtref_open`) or on a
+  rail at other volts than the MCU's (`debug_vtref_rail`) is an error,
+  because the probe takes its signal level from that pin.
   Two more tables in that file hold what a chip assumes before anything has
   written its registers. `pd_straps`: a TPS25750 or TPS25751's two ADCIN
   dividers are decoded to the mode they pick, and a pair the datasheet
@@ -922,6 +926,13 @@ built on it):
   pull-up ECN, 7.1.5.1). A Blue Pill's 10 k fails, and so does a pull-up to
   VBUS. An extra pull-up beside a PHY's own is a warning, and a pull-up on
   D- is an error.
+- the connector's D+ on the PHY's D+ pin and D- on its D- pin. Crossed is
+  an error `usb_dp_dm_swapped`: the board powers up and the host never sees
+  it. The pin's line comes from its name (UD+, USB_DP, USBDM_DN1) or, for a
+  pin named for its port, from the row's `dp_pin`/`dm_pin` (PA12 and PA11 on
+  an STM32, IO20 and IO19 on an ESP32-S3). A part that can swap the pair
+  itself (Microchip's USB251xB hubs, register FAh) has a `pair_swap` in its
+  row and gets a warning. Fault `usb-pair-swapped` (issue #1636).
 - on USB-C (a connector with CC pins), both D+ pins (and both D-) joined,
   and on a sink each CC pin's total Rd 5.1 k +/-20%, internal Rd included
   (Type-C R2.5 Table 4-28). That catches a bare receptacle with none, and a

@@ -57,6 +57,7 @@ FIXER_HINTS = {
     "diffpair_via_asymmetry": "router", "diffpair_missing_net": "schematic",
     "diffpair_open_trunk": "router", "diffpair_width_imbalance": "router",
     "creepage": "placement", "plane_missing": "plane",
+    "debug_vtref_open": "schematic", "debug_vtref_rail": "schematic",
     # a voltage_pairs entry below its own nets' declared voltage: the fix is
     # the constraints entry (raise it or give a why), not the copper
     "creepage_pair_understated": "review",
@@ -116,6 +117,7 @@ FIXER_HINTS = {
     "path_open": "router", "path_capacity": "router",
     "path_shared": "router", "source_unknown": "review",
     "input_unfused": "review",
+    "usb_dp_dm_swapped": "schematic",
     "edge_violation": "placement", "keepout_violation": "placement",
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",

@@ -1853,11 +1853,11 @@ modes:
   shows: no detect, no 5 V
   catch: separate 5.1k Rd per CC; D+ pull-up
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_usb_phy
+    rule: usb_dp_dm_swapped, usb_c_orientation, usb_cc_rd_missing, usb_cc_rd_value
+    level: L2
   target_level: L2
-  gap: none
+  gap: a PHY with no row in reference/usb_phys.yaml is only named (usb_phy_unknown)
   hit_on: []
   sources:
   - '[17][18]'
@@ -3232,11 +3232,11 @@ modes:
   shows: no VTref
   catch: VTref on header
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_pinouts
+    rule: debug_vtref_open, debug_vtref_rail
+    level: L2
+  target_level: L2
+  gap: only a cortex-swd-10 or tc2030-swd header, on an MCU whose symbol names its SWD pins or is an STM32-like or SAM port; a plain 1x4 or 1x5 SWD header isn't judged
   hit_on: []
   sources:
   - '[10]'

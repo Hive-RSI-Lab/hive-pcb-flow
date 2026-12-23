@@ -42,6 +42,11 @@ document that fixes the pinout):
    sensors' VHALL is U4's output, U4 on +3.3V, where they want 5 V). A
    net's volts come from its name (+5V, 3V3), else from the one IC driving
    it: the highest rail on that IC's other pins.
+ - debug_vtref_open, debug_vtref_rail (#1626, scripts/lib/debug_vtref.py):
+   the supply pin of an SWD header (cortex-swd-10, tc2030-swd) that is
+   unwired or reaches no supply, or sits on another rail than the MCU its
+   SWDIO and SWCLK reach: the probe takes its signal level from that pin.
+   The entry's `vtref` says what it was held to, or why it wasn't judged.
  - jack_contact_open: a barrel jack whose centre or sleeve contact is
    unwired, by the jack_part row that says which pad is which; a net with no
    other part on it counts as unwired. A supply on the switch contact works
@@ -107,6 +112,7 @@ import yaml  # noqa: E402
 
 import check_current  # noqa: E402
 import checklib  # noqa: E402
+import debug_vtref  # noqa: E402
 
 SCRIPT = "check_pinouts"
 SOURCE = "pinouts"
@@ -795,6 +801,21 @@ def judge_headers(board: Board, ref: str, pins: dict, rows: dict):
     return first[1], {"ref": ref, "standard": first[0], "by": fits[first[0]]}
 
 
+def _vtref(board: Board, constraints: dict, viols: list, entry: dict,
+           row: dict) -> None:
+    """Adds what debug_vtref finds on a judged SWD header."""
+    ref, declared = entry["ref"], check_current._declared_volts(constraints)
+
+    def volts(net):
+        v = declared.get(net)
+        return _volts_from_name(net) if v is None else v
+    found, said = debug_vtref.judge(board, ref, board.pins[ref],
+                                    entry["standard"], row, volts, _cite(row))
+    viols += found
+    if said:
+        entry["vtref"] = said
+
+
 def check(parsed: dict, constraints: dict, table: dict | None = None,
           mates: dict | None = None, pcb: str | None = None):
     import mate_needs  # noqa: PLC0415
@@ -874,6 +895,8 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
                     row = _on_contacts(row, part)
                 viols += judge_power(board, ref, pins, name, row)
             judged.append({"ref": ref, "standard": name, "stated": True})
+            if row["kind"] == "header":
+                _vtref(board, constraints, viols, judged[-1], row)
             continue
         v, got = find_power(board, ref, pins, powers, part)
         if got:
@@ -890,6 +913,7 @@ def check(parsed: dict, constraints: dict, table: dict | None = None,
         if got:
             viols += v
             judged.append(got)
+            _vtref(board, constraints, viols, got, headers[got["standard"]])
             continue
         if not CONN_RE.match(ref):
             continue
