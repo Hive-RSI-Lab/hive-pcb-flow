@@ -58,8 +58,7 @@
 # entry_arrows: true marks a family whose footprints print wire-entry arrows
 # (filled silk polygons) at the mouth. Each arrow must sit on the mouth face
 # and point through it; arrows on another face warn (mating_silk_arrow_face),
-# because a board that trusts them ships turned round (#1591: the
-# WJ500V-5.08 library footprint prints its arrows on the solid -y wall).
+# because a board that trusts them gets wired from the wrong side.
 
 defaults:
   plug_mm: 15.0
@@ -221,11 +220,15 @@ mouth:
   # Dorabo DB128V-5.08: model turned 180, openings at local +y; the
   # silkscreen arrows on that side point the same way.
   'DB128[VL]-': '+y'
-  # WJ500V-5.08: the vendor drawing puts the two 3.0 mm openings on the face
-  # 4.50 mm from the pad row (courtyard -5.5 .. +4.5), local +y; the -y face
-  # is a solid wall. The library's silk arrows sit on -y, the wrong face
-  # (bb-adc J1 shipped turned round, #1591); mating_silk_arrow_face says so.
-  'WJ500V-': '+y'
+  # WJ500V-5.08: the wire funnels are on the face 5.5 mm from the pad row
+  # (courtyard -5.5 .. +4.5), local -y, where the library's silk arrows are.
+  # In the vendor's 3D model a line at wire height, on the pin, runs 8.4 mm
+  # in from -y and stops on metal 0.8 mm in from +y: the two windows on the
+  # +y face look into the back of the clamp and take no wire. They were read
+  # as the entry once (#1591, undone by #2044), so measure how far a wire
+  # gets in, not whether a face has a hole. KF301- and DB128 above pass the
+  # same test at +y (6.8 and 9.8 mm).
+  'WJ500V-': '-y'
   # Phoenix PT 1,5/..-H (KiCad library): wire entry at local +y, the side
   # the courtyard reaches 5.5 mm (4.5 on the screw side) - checked on a
   # render of digits-v1 J7.
