@@ -2738,7 +2738,7 @@ modes:
   category: DFA
   mode: Assembly sides, THT on SMT line, 0201
   shows: assembly refused or low yield
-  catch: 'economic assembly: top SMD only'
+  catch: 'economic assembly: one side only'
   coverage:
     script: lib/tht_solder.py (dfm family tht_solder)
     rule: dfm_tht_unowned, dfm_hand_part_unsourced
@@ -2746,7 +2746,7 @@ modes:
   target_level: L2
   gap: only a through-hole part nobody is named to solder and a hand-fitted
     part with no source are found, as warnings, and the first only where a
-    line names the assembly tier (#1602); 0201 parts on an economic order
+    line calls the assembly SMT-only (#1602); 0201 parts on an economic order
     are not looked at
   hit_on: []
   sources:
