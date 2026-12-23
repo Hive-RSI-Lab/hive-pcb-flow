@@ -46,6 +46,7 @@
    "check_model_paths": 0,
    "check_mounting": 0,
    "check_net_tie": 0,
+   "check_pin_caps": 0,
    "check_pinouts": 0,
    "check_power_path": 0,
    "check_rail_budget": 0,
@@ -97,7 +98,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-22",
+  "created": "2026-12-23",
   "kicad_version": null
  }
 }

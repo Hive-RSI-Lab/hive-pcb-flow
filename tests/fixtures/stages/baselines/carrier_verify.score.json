@@ -5,7 +5,7 @@
  "board": "lumina-carrier",
  "metrics": {
   "errors": 269,
-  "warnings": 187,
+  "warnings": 188,
   "by_check": {
    "check_return_path": 5,
    "check_current": 30,
@@ -46,6 +46,7 @@
    "check_model_paths": 23,
    "check_mounting": 8,
    "check_net_tie": 0,
+   "check_pin_caps": 1,
    "check_pinouts": 0,
    "check_power_path": 2,
    "check_rail_budget": 0,
@@ -92,6 +93,7 @@
    "model_path_unanchored": 21,
    "paste_on_via": 11,
    "path_capacity": 1,
+   "pin_cap_far": 1,
    "pour_neckdown": 2,
    "power_loop_no_plane": 1,
    "route_style": 119,
@@ -114,7 +116,7 @@
  "metrics_live": null,
  "penalties": {
   "errors": 269.0,
-  "warnings": 187.0,
+  "warnings": 188.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
@@ -128,7 +130,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-22",
+  "created": "2026-12-23",
   "kicad_version": null
  }
 }
