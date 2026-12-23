@@ -90,6 +90,11 @@ Findings (kind; severity):
                   judged from a guess or not at all (error). Not raised where
                   every track and via of the net carries the budget by itself:
                   then it does not matter where the current comes in
+  input_unfused   a power input connector or a battery reaches a load with no
+                  fuse, PTC, eFuse or current-limited switch on the way
+                  (warning; lib/input_fuse.py has the rules). Read from the
+                  netlist: "inputs" lists each input, what protects it and
+                  what it reaches bare, or why nothing was judged
 A rail's source is the part its power entry names ("source": "J1", or a list),
 else the regulator, eFuse or load switch whose output pin is on it (or the
 inductor or shunt after one), else the likeliest part by its kind: an inductor,
@@ -100,6 +105,7 @@ source unless nothing else can be. An IC with no known output is a guess:
 "not_judged" says so, and source_unknown asks for the name.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json]
+     [--netlist board.net]
      [--path VBUS:J1:Q1:5] [--via-amps 1.0] [--plating-mm 0.020]
      [--dt 10] [--margin 1.25] [--out report.json]
 Exit 0 pass / 1 violations / 2 error.
@@ -129,6 +135,7 @@ import check_ratings  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
+import input_fuse  # noqa: E402
 import power_corridor  # noqa: E402
 
 SCRIPT = "check_power_path"
@@ -1606,6 +1613,25 @@ def _open_between(bg, group: dict, ref: str, via_a, plating, graphs) -> bool:
     return amps is not None and amps <= 1e-9
 
 
+def _unfused(hit: dict) -> dict:
+    """The input_unfused warning for one input_fuse hit."""
+    ref, net = hit["ref"], hit["net"]
+    load, at, via = hit["first"]
+    others = len(set(hit["unprotected"])) - 1
+    return checklib.violation(
+        SCRIPT, "warning", None, None, net, [ref, load],
+        f"{ref} ({'battery' if hit['why'] == 'battery' else 'power input'}, "
+        f"{net}) reaches {load}"
+        + (f" (and {others} more)" if others else "")
+        + (f" on {at} through {', '.join(via)}" if via else "")
+        + " with no fuse, PTC, eFuse or current-limited switch in series: a "
+        "short is fed with all the source can give. Put one next to "
+        f"{ref}, or waive it with the limit the source has",
+        SCRIPT, kind="input_unfused", why=hit["why"],
+        unprotected=sorted(set(hit["unprotected"])),
+        protectors=hit["protectors"])
+
+
 def run(argv=None):
     a = _parser().parse_args(argv)
     bg = geom.load_board(Path(a.pcb))
@@ -1676,12 +1702,15 @@ def run(argv=None):
                 SCRIPT, kind="source_unknown", current_a=full))
     for group in groups:
         vios += judge_shared(bg, group, a.via_amps, a.plating_mm, graphs)
+    unfused, fuse_facts = input_fuse.judge(Path(a.pcb), cons, a.netlist)
+    vios += [_unfused(h) for h in unfused]
     return checklib.report(SCRIPT, a.pcb, vios, paths=facts, shared=groups,
+                           inputs=fuse_facts,
                            not_judged=left, unlisted_nets=unlisted,
                            via_amps=a.via_amps or
                            f"barrel, {a.plating_mm} mm plating",
                            stackup_assumed=bg.stackup.assumed,
-                           nothing_to_judge=None if facts else
+                           nothing_to_judge=None if facts or unfused else
                            "no power path found to judge"), a.out
 
 
@@ -1689,6 +1718,8 @@ def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--constraints")
+    ap.add_argument("--netlist", help="the board's .net (default: the one "
+                                      "beside it)")
     ap.add_argument("--path", action="append", default=[],
                     help="NET:FROM:TO:AMPS")
     ap.add_argument("--via-amps", type=float, default=None,

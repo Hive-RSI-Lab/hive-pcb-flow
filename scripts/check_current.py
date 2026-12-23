@@ -333,6 +333,18 @@ whose source was inferred is not judged by the first five:
     whose copper holds no ground pour on its layer and reaches ground through
     exactly one via or plated hole.
 
+Planned planes (#1623): each constraints.json planes[] entry is compared with
+the board, whatever the net's power entry says (scripts/lib/plane_region.py):
+  plane_region_off_board: 90 % or more of the region outside Edge.Cuts is an
+    error; half of it, or a reach of over 1 mm past the outline, a warning.
+  plane_not_poured: no fill of the net in its region. An error when the net has
+    copper there to feed or no pour on the layer at all, else a warning.
+  plane_pour_short: a warning when the pour is drawn over under 90 %, or fills
+    under 60 %, of the area it could take (other nets' copper and pours,
+    no-pour areas and islands KiCad removes are left out of that area).
+Per entry the figures are in "planned_planes"; one naming a net or layer the
+board lacks is in "not_judged".
+
 CLI: --pcb board.kicad_pcb --constraints constraints.json [--out report.json]
      [--etch-tolerance MM]   exit 0/1/2 per SPEC section 6.
 
@@ -384,6 +396,7 @@ import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
 import netconn  # noqa: E402
+import plane_region  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "check_current"
@@ -4278,10 +4291,15 @@ def run(argv=None):
     _DEADLINE[0] = None
     board = [] if mismatch else board_layout(bg, entries)
     violations.extend(board)
+    planes, plane_facts, plane_skips = \
+        ([], [], []) if mismatch else plane_region.judge(SCRIPT, bg, cons)
+    violations.extend(planes)
 
     extra = {"unrated_switch_nodes": unrated} if unrated else {}
     if no_load:
         extra["no_declared_load"] = no_load
+    if plane_facts:
+        extra["planned_planes"] = plane_facts
     if missing:
         extra["constraints_missing_nets"] = missing
     if timed_out:
@@ -4294,7 +4312,8 @@ def run(argv=None):
     payload = checklib.report(
         SCRIPT, args.pcb, violations, checked=checked,
         stackup_assumed=bg.stackup.assumed,
-        nothing_to_judge=None if checked or board or mismatch or timed_out else
+        nothing_to_judge=None if checked or board or plane_facts or mismatch
+        or timed_out else
         "no power entries in constraints and no switcher the table knows",
         not_judged=[f"{u['ref']} ({u.get('value')}) {u['pin']} on {u['net']}: "
                     "a switch node whose part isn't in switch_nodes.yaml and "
@@ -4314,6 +4333,7 @@ def run(argv=None):
            f"{'while judging this net' if i == 0 else 'before reaching it'}; "
            f"the nets finished before it keep their findings"
            for i, n in enumerate(timed_out)]
+        + plane_skips
         + extra_fill.pop("not_judged", []), **extra, **extra_fill)
     return payload, args.out
 

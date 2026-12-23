@@ -1918,6 +1918,19 @@
    "kind": "power_loop_no_plane",
    "verdict": "real",
    "reason": "Ground copper covers 50% of the area under inductor L6 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
+  },
+  {
+   "gate": "verify",
+   "check": "check_power_path",
+   "net": "VBUS",
+   "refs": [
+    "J1",
+    "U2"
+   ],
+   "pos": null,
+   "kind": "input_unfused",
+   "verdict": "real",
+   "reason": "nothing stands between the USB-C port and the 5 V buck; Q1 switches PVDD only and sets no current limit"
   }
  ]
 }

@@ -21,6 +21,7 @@ what the layout code thinks it placed. Counts per sheet:
   mark_stray  a power symbol's name nearer another part than its own glyph, so
               it reads as that part's
   gap_wires   two nets' wires in one line, end to end with a short empty gap
+  detours     pin or branch runs at least 50% and 10.16 mm over Manhattan distance
   wire_cross  two nets' wires crossing
   wire_touch  a wire's end or a pin on the middle of a wire, with no junction:
               it reads as joined, and KiCad's netlist says it is not
@@ -65,7 +66,10 @@ TITLE_W, TITLE_H = 115.0, 45.0   # the title block, up from the page's corner
 FRAME = 13.0             # the page frame and its tick labels
 MARK_PAD = 0.5           # mm: a power symbol nearer than this to another net's wire sits on it
                          # (a neighbour pin's wire at pin pitch clears a GND body by 1.27)
-TOUCH_WIRE = 0.5         # mm: a power symbol's name nearer than this to another net's wire
+TOUCH_WIRE = 0.8         # mm: a power symbol's name nearer than this to another net's wire
+                         # (pd-trigger's J1 GND 0.5 mm off a VBUS run read as VBUS tied to
+                         # GND to all three reviewers; a text height, 1.27, flags some 400
+                         # names on 57 boards, too many for the passes to clear)
 PHRASE_GAP = 0.9         # text heights: words closer than this read as one phrase
 STRAY_OWN = 0.5          # mm: a power name not this much nearer its own glyph than another part reads as that part's
 TIP_OWN = 0.05           # mm: a pin tip this near a mark's glyph is the pin it stands on
@@ -261,6 +265,42 @@ def close_wires(segs: list[tuple]) -> list[tuple]:
     return bad
 
 
+def detours(wires, pins, paths=None) -> list[tuple]:
+    """Count each run between pins or branches once. A branch is a fixed
+    endpoint too: moving through it would disconnect the third leg. Ignore
+    short pin escapes and straight runs with a small jog. Coordinates in mm.
+    Only explicit wire vertices join, never an unmarked crossing."""
+    def point(p):
+        return round(p[0], 4), round(p[1], 4)
+
+    graph = {}
+    for wire in wires:
+        for a, b in zip(wire, wire[1:]):
+            a, b = point(a), point(b)
+            if a != b:
+                graph.setdefault(a, set()).add(b)
+                graph.setdefault(b, set()).add(a)
+    stops = {point(p) for p in pins}
+    stops.update(p for p, neighbours in graph.items() if len(neighbours) > 2)
+    bad = []
+    for start in sorted(stops):
+        for end in sorted(graph.get(start, ())):
+            prev = start
+            chain = [start, end]
+            length = math.dist(start, end)
+            while end not in stops and len(graph[end]) == 2:
+                prev, end = end, next(iter(graph[end] - {prev}))
+                chain.append(end)
+                length += math.dist(prev, end)
+            if end in stops and start < end:
+                direct = sum(abs(a - b) for a, b in zip(start, end))
+                if length >= max(1.5 * direct, direct + 10.16) - 1e-6:
+                    bad.append((start, end, round(length, 3), round(direct, 3)))
+                    if paths is not None:
+                        paths.append(chain)
+    return bad
+
+
 def wire_cross(segs: list[tuple]) -> list[tuple]:
     """A level and an upright wire that cross, neither ending on the other:
     no join, but the eye must check the missing dot (pd-trigger's D5_A
@@ -423,6 +463,13 @@ def _name_of(s, ws: list[tuple]):
     # a word inside a phrase is someone's note, not this mark's name:
     # pcb-0009's R1 prints "GND via 2x flange straps" just above its GND
     said = [w for w in ws if w[4] == s.value]
+    # A centred value field identifies its own ink even beyond NAME_REACH.
+    # J3's GND was 6.4 mm away across VAUX, with other GNDs on the sheet.
+    at = getattr(s, "value_at", None)
+    if at:
+        for w in said:
+            if math.dist(at, ((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) < 0.25:
+                return w
     name = min([w for w in said if _lone(w, ws)] or said,
                key=lambda w: math.hypot((w[0] + w[2]) / 2 - cx, (w[1] + w[3]) / 2 - cy),
                default=None)
@@ -608,6 +655,7 @@ def measure(sch: Path, cli: str) -> dict:
           or any(w[4] not in own and _hit(w, g, 0.1) for g, own in legs)]
     tw = text_wire(ws, segs, joins)
     cw = close_wires(segs)
+    dt = detours(sheet.wires, (s.pin_page(p) for s in sheet.syms for p in s.visible_pins()))
     xw = wire_cross(segs)
     xt = wire_touch(sheet, segs)
     lt = [(n, at) for n, at, _s in sl.label_twins(sheet)]
@@ -623,10 +671,10 @@ def measure(sch: Path, cli: str) -> dict:
             "close_wires": len(cw), "wire_cross": len(xw), "wire_touch": len(xt),
             "label_twin": len(lt), "not_upright": len(nu),
             "mark_wire": len(mw), "mark_stray": len(ms), "gap_wires": len(gw),
-            "pair_split": len(ps),
+            "pair_split": len(ps), "detours": len(dt),
             "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
                          "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "wire_touch": xt[:6],
-                         "label_twin": lt[:6],
+                         "label_twin": lt[:6], "detours": dt[:6],
                          "not_upright": nu[:8],
                          "mark_wire": mw[:8], "mark_stray": ms[:8], "gap_wires": gw[:6]}}
 
@@ -637,7 +685,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path)
     for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright",
               "mark-wire", "mark-stray", "gap-wires", "wire-cross", "wire-touch", "label-twin",
-              "pair-split"):
+              "pair-split", "detours"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -651,7 +699,7 @@ def main(argv=None) -> int:
         tot = {k: sum(s[k] for s in res["sheets"].values())
                for k in ("words", "text_text", "text_touch", "text_wire", "text_part", "close_wires",
                          "not_upright", "mark_wire", "mark_stray", "gap_wires", "wire_cross",
-                         "wire_touch", "label_twin")}
+                         "wire_touch", "label_twin", "detours")}
         ps = pair_split(sl.sheet_files(a.sch))
         tot["pair_split"] = len(ps)
         res["pair_split"] = ps
@@ -672,6 +720,7 @@ def main(argv=None) -> int:
                              ("gap_wires", a.max_gap_wires), ("wire_cross", a.max_wire_cross),
                              ("wire_touch", a.max_wire_touch),
                              ("label_twin", a.max_label_twin),
+                             ("detours", a.max_detours),
                              ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]
     return 1 if over else 0

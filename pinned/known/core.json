@@ -5519,6 +5519,19 @@
    "kind": "plane_edge_near",
    "verdict": "real",
    "reason": "/RMII_TX_EN runs 13.0 mm close beside the edge of its reference plane, 3.7 mm at the nearest (kind added by #1631): its return current spreads past that edge. Move the trace in or carry the plane further out."
+  },
+  {
+   "gate": "verify",
+   "check": "check_power_path",
+   "net": "VBUS_IN",
+   "refs": [
+    "J1",
+    "U4"
+   ],
+   "pos": null,
+   "kind": "input_unfused",
+   "verdict": "real",
+   "reason": "only the 10 mOhm sense shunt R1 stands between the USB-C port and the bucks; PVDD_EN's FET switch sets no current limit"
   }
  ]
 }

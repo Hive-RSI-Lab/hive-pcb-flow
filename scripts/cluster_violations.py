@@ -72,6 +72,10 @@ FIXER_HINTS = {
     "pour_neck_pad": "router", "stale_override": "review",
     "entry_wire_undersized": "parts", "switch_node_spur": "placement",
     "switch_node_proximity": "router", "regulator_gnd_single_via": "router",
+    # #1623 (check_current): the planned pours against the board; a region
+    # off the outline is the constraints entry to fix, not the copper
+    "plane_region_off_board": "review", "plane_not_poured": "plane",
+    "plane_pour_short": "plane",
     # #1587 (check_esd): a magjack pin outside the transformer needs a clamp
     # or a shunt C at the pin, a schematic addition
     "magjack_led_unprotected": "schematic",
@@ -111,6 +115,7 @@ FIXER_HINTS = {
     "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
     "path_open": "router", "path_capacity": "router",
     "path_shared": "router", "source_unknown": "review",
+    "input_unfused": "review",
     "edge_violation": "placement", "keepout_violation": "placement",
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",
