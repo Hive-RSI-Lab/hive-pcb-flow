@@ -8,7 +8,8 @@
   "coating": "soldermask",
   "antennas": {"AE1": "pcb", "AE2": "external"},
   "cable_pf": {"J1": 50, "J2": 0},
-  "ldo_caps": {"C1": "tantalum", "C2": {"dielectric": "ceramic", "esr_ohm": 0.5}},
+  "ldo_caps": {"C1": "tantalum", "C2": {"dielectric": "ceramic", "esr_ohm": 0.5},
+               "C3": {"dielectric": "tantalum", "esr_min_ohm": 0.5, "esr_source": "T520 datasheet p. 2"}},
   "switched_loads": [{"nets": ["/PANEL_A", "/PANEL_B"], "capacitance_f": 1.4e-7},
                      {"net": "/PANEL_A", "capacitance_f": 1e-7}],
   "rail_budget": {"sources": {"U2": {"pins": "VOUT", "vout_v": 1.8, "vout_min_v": 1.782}},
@@ -41,7 +42,7 @@
      "note": "notes on an entry are prose"},
     {"net": "/LX", "current_a": 2.0,
      "switch_node": {"ref": "L1", "layer": "F.Cu", "keep_away": ["/FB"],
-                     "keep_away_mm": 1.0}},
+                     "keep_away_mm": 1.0, "hot_loop": ["C1", "U1"]}},
     {"net": "+5V", "current_a": 1.0, "source": "J1",
      "sense_pads": {"U2.4": "R5.1"}}
   ],
@@ -49,6 +50,7 @@
     {"net": "+5V", "from": "J1", "to": "U2", "current_a": 1.5, "dt_c": 10}
   ],
   "pd_source": {"contract_a": 3, "contract_v": 5},
+  "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2]},
   "diff_pairs": [
     {"p": "/USB_D+", "n": "/USB_D-", "base": "/USB_D", "impedance_ohm": 90,
      "gap_mm": 0.15, "max_skew_mm": 0.15, "max_uncoupled_mm": 5,
@@ -90,22 +92,35 @@
                         "pins": ["2", "3"]}],
   "line_inputs": [{"ref": "J3", "vrms": 2.0, "dbv": 6.0, "dbu": 8.2,
                    "pins": ["2"], "why": "line in"}],
+  "input_drive": [{"ref": "J3", "pins": ["2"], "v_high": 24.0,
+                   "v_low": 0.0, "duty": 0.5, "why": "field input"}],
   "voltage_pairs": [{"a": "+12V", "b": "GND", "voltage": 12,
                      "why": "input to return"}],
   "nets": [{"net": "+12V", "voltage": 12}],
+  "fet_switching": [
+    {"refs": ["Q1", "Q2"], "vds_v": 24, "current_a": 6, "fsw_khz": 400,
+     "vg_v": 10, "dead_ns": 30, "duty": 0.5, "rds_on_mohm": 8, "qg_nc": 20,
+     "tr_ns": 6, "tf_ns": 5, "vf_v": 0.9, "theta_ja_c_w": 50, "tj_max_c": 150,
+     "source": "datasheet"}
+  ],
   "thermal": [
     {"ref": "U2", "power_w": 1.5, "net": "GND", "dt_c": 40, "min_vias": 6,
+     "min_vias_in_pad": 4,
      "airflow_lfm": 100,
      "rating": {"current_a": 3, "dcr_ohm": 0.02, "rise_c": 40,
                 "source": "datasheet"},
      "slug": "EP", "tj_max_c": 125, "power_max_w": 2.5,
-     "governor": "firmware current limit"},
+     "governor": "firmware current limit",
+     "near_ok": {"TH1": "reads this part's case"},
+     "rated": {"output_w": 15, "efficiency": 0.9, "source": "datasheet"}},
     {"ref": "U3", "power_w": 0.8, "airflow_m_s": 0.5, "theta_ja_c_w": 45,
+     "rated": {"output_w": 10, "loss_w": 0.8, "source": "datasheet"},
      "theta_source": "datasheet",
      "heatsink": {"source": "datasheet", "theta_sa_c_w": 20, "hold": "clip",
                   "mount_refs": "H1,H2", "spreading_c_w": 1,
                   "theta_jc_c_w": 2, "interface_c_w": 0.5,
-                  "part": "HS-GENERIC-20"}},
+                  "part": "HS-GENERIC-20", "side": "bottom",
+                  "rect": [10, 10, 30, 30]}},
     {"ref": "U4", "power_w": 0.5,
      "heatsink": {"source": "datasheet", "theta_sa_c_w": 15, "hold": "clip",
                   "mount_refs": "H3", "spreading_c_w": 1, "theta_jc_c_w": 2,
@@ -153,6 +168,9 @@
                "name": "flex", "part": "FFC-GENERIC-10", "length_mm": 100,
                "pitch_mm": 0.5}},
     {"ref": "Z1", "mate_standard": "zx-spectrum-edge"}
+  ],
+  "plug_notes": [
+    {"ref": "J1", "shift": "polarized housing", "reverse": "series diode"}
   ],
   "placement": {
     "fixed": ["J1"],
@@ -205,13 +223,18 @@
                             "up_to_mm": 0.5}],
     "allow_off_board": [{"refs": ["J1"], "why": "overhangs the edge"}],
     "mounting": {"by": "clip", "why": "snaps into the case's clips"},
+    "outline_max_mm": [200, 200],
+    "mounting_holes": {"origin": "bottom_left",
+                       "holes": [{"x": 4, "y": 4, "drill_mm": 3.2}]},
     "mount_heights": {"U1": {"height_mm": 16.0, "datum": "body_underside",
                              "tol_mm": 0.3, "source": "README: 16 mm standoff",
                              "model": "standoff"}},
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
-                         "why": "on female headers"}]
+                         "why": "on female headers"}],
+    "height_limits": [{"side": "top", "max_mm": 40.0,
+                       "rect": [0, 0, 200, 200], "why": "lid inside face"}]
   },
-  "pinouts": [{"ref": "J4", "standard": "audio-trs"}],
+  "pinouts": [{"ref": "J4", "standard": "audio-trs"}, {"ref": "J2", "rated_a": 5.0, "source": "maker's drawing"}],
   "testpoints": {
     "probe_mm": 1.0, "fixture_mm": 0.8, "pitch_mm": 2.54, "body_mm": 1,
     "body_h_ratio": 0.5, "edge_mm": 3, "max_via_drill_mm": 0.6,
@@ -220,8 +243,14 @@
   "rf_match": [
     {"load": "AE1", "zin": "22-j31@2.45G", "band_hz": [2.4e9, 2.5e9],
      "z0": 50, "rl_db": 10, "model": "ideal"},
-    {"net": "/RF_ANT", "s1p": "antenna.s1p", "band_hz": [2.4e9, 2.5e9]}
+    {"net": "/RF_ANT", "s1p": "antenna.s1p", "band_hz": [2.4e9, 2.5e9]},
+    {"load": "J301", "zin": "50", "z_target": "4.13+j0@20M",
+     "z_tol_ohm": 0.4, "z_net": "/TANK_B",
+     "c_shunt": {"net": "/SW", "fets": ["Q201"], "coss_pf": {"Q201": 158},
+                 "band_pf": [403, 449], "basis": "model sweep"}}
   ],
+  "mcu_clocks": [{"ref": "U2", "clock": "lse", "mode": "internal",
+                  "note": "the RTC is not used"}],
   "surge": {
     "environment": "residential",
     "ports": {"J1": {"kind": "dc_power", "cable_m": 3, "outdoor": false,
@@ -233,7 +262,11 @@
     "abs_max": {"U2.3": 30},
     "abs_min": {"U2.3": -0.3},
     "series": {"R4": {"pulse_w": 150}, "F1": {"i2t_a2s": 0.02},
-               "L2": {"ipk_a": 30}}
+               "L2": {"ipk_a": 30}},
+    "regen": [{"net": "+12V", "v_bus": 13.2, "energy_j": 0.05},
+              {"net": "+24V", "v_bus": 26.4, "inertia_kgm2": 2e-5,
+               "max_rpm": 3000, "returned": 0.8, "extra_cap_uf": 1000,
+               "held_v": 30}]
   },
   "isolation": {
     "domains": {"A": {"nets": ["+12V", "GND"]},
@@ -289,7 +322,8 @@
     "ignore": ["/TEST*"],
     "victims": ["/ADC_IN"],
     "groups": [{"name": "bus", "nets": ["/D*"], "ui_ns": 10}],
-    "xtalk_sim_top": 3
+    "xtalk_sim_top": 3,
+    "classd_input_v": 1.4
   },
   "ddr": {
     "controller": "U1", "dram": "U3",

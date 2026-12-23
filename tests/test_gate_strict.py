@@ -972,16 +972,23 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # blinky2's two stock 1.0 mm header drills under IPC-2222 (#474) are
     # warnings, below the fail bar; with KiCad on the host, netlist_audit
     # also warns that +3V3/+5V aren't declared in this constraints file
-    # (#877). Without KiCad there is no netlist to export, so check_straps
+    # (#877), and that its STM32F103 has no 4.7 uF of its own at VDD_3
+    # (#1616). Without KiCad there is no netlist to export, so check_straps
     # says it couldn't judge blinky2's STM32F103 (no_netlist, #885).
     # check_ldo_esr warns that the AMS1117's +3V3 output has only ceramic
-    # caps where its datasheet asks for 22 uF tantalum (#356). Nothing else.
+    # caps where its datasheet asks for 22 uF tantalum (#356).
+    # check_mate_pins warns that its bare 1x02 power header J1 and 1x04 SWD
+    # header J2 take a plug one pin over or turned round onto a rail and
+    # ground, or GND onto SWCLK (#1590): 4 warnings. check_mounting
+    # warns that C5 and C6, both 0805 ceramics, sit under 5 mm from the board
+    # edge (#1644). Nothing else.
     assert summary["status"] in ("pass", "violations")
-    audit = 0 if no_models else 2
+    audit = 0 if no_models else 3
     straps = 1 if no_models else 0
-    assert summary["counts"]["by_severity"] == {"warning": 3 + audit + straps}
+    assert summary["counts"]["by_severity"] == {
+        "warning": 3 + 4 + 2 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
-        == {"check_connector_fit", "check_ldo_esr"} | ({"netlist_audit"} if audit else set()) \
+        == {"check_connector_fit", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
         | ({"check_straps"} if straps else set())
     cov = summary["coverage"]
     board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style",
@@ -991,15 +998,15 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
                   "check_model_fit", "check_usb_phy", "check_vias",
                   "check_reset_drive", "check_si", "check_fp_attr", "check_fp_package",
                   "check_fp_geometry", "check_converter", "check_ldo_esr",
-                  "check_length_groups", "check_cap_load",
+                  "check_length_groups", "check_cap_load", "check_amp_input",
                   "check_wicking", "check_ddr_timing",
                   "check_testpoints", "check_rf_match", "check_surge", "check_esd",
                   "check_via_stubs", "check_isolation",
-                  "check_kelvin", "check_transformer",
+                  "check_kelvin", "check_keepout", "check_transformer",
                   "check_stackup", "check_body_clash", "check_current",
                   "check_thermal", "check_net_tie", "check_pinouts",
                   "check_mounting", "mlcc_dcbias", "check_rail_budget", "check_backfeed",
-                  "check_calcs", "check_fw",
+                  "check_calcs", "check_fw", "check_dru_probe",
                   "netlist_audit", "fp_verify"]
     assert sorted(cov["required"]) == sorted(board_only)
     assert sorted(cov["ran"]) == sorted(board_only)
@@ -1098,7 +1105,7 @@ def test_place_metrics_strict_coverage(tmp_path):
     payload, _ = place_metrics.run(["--pcb", str(board)])
     assert payload["status"] != "error"
     assert sorted(payload["coverage"]["skipped_error"]) == \
-        ["decoupler_distance", "edges", "keepouts"]
+        ["decoupler_distance", "edges", "keepouts", "power_corridor"]
     strict, _ = place_metrics.run(["--pcb", str(board), "--strict"])
     assert strict["status"] == "error"
     assert "never ran" in strict["error"]

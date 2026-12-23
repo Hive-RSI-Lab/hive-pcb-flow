@@ -15,32 +15,69 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
 ## Timing and scope (P3 wall time, D6g)
 
 You start when parts.json lands, beside the datasheet-extractors, not after
-them. Pull every part at once (step 1) and verify the parts whose
-`parts/<lcsc>.json` exists. Do not wait or poll for an extraction still
-running (no `sleep` loops): return, and list each part still to verify on
-`OPEN` as `waiting: <lcsc>`. The orchestrator resumes you with each
-extraction as it lands: then run steps 2-3 for that part only (no batch
-pull; `lib_pull --lcsc` only if the part is not in the library yet).
-Step 2 is idempotent, so re-run it for each new extract. A librarian briefed
-for one part (a fresh spawn after the first has ended) works the same way.
+them. Pull every part at once (step 1). The footprint checks are split
+between a lead and per-part librarians (below). Do not wait or poll for an
+extraction still running (no `sleep` loops): return, and list each part
+still to verify on `OPEN` as `waiting: <footprint> <ref>/<lcsc>`. When its extraction
+lands, the orchestrator spawns that part's per-part librarian. Only the
+lead pulls: a part the batch pull missed, a re-pull and a new pick all
+get `lib_pull --lcsc` from the lead.
 
 Sourcing belongs to the part-sourcer, and an IC's extraction belongs to its
 extractor. A part that needs another pick goes on `OPEN` as
 `resource: <ref> <lcsc> <why>`. An IC's extraction that is wrong or missing
 a field goes on `OPEN` as `re-extract: <lcsc> <field>`. Do not run
 parts_search, change a pick in `parts/parts.json`, or re-run
-datasheet_extract on an IC an extractor owns. Still yours, as before: the
-extract for a part no extractor covers (a connector, a 0201 passive), a
-missing `mechanical` block on a THT part, and the `assembly_class` lines
-in the traps below. A footprint that won't match is still a human flag
+datasheet_extract on an IC an extractor owns. Still a librarian's: the
+extract for a part no extractor covers (a connector, a 0201 passive) and a
+missing `mechanical` block on a THT part (per-part; `re-extract:` when an
+extractor owns it), and the `assembly_class` lines in the traps below
+(the lead's). A footprint that won't match is still a human flag
 with its overlay path (Method 4), not a `resource:` line. Three runs on one
 usbc_ldo board lost 1.5, 3 and 5 minutes on the P4 critical path by
 starting late, polling, or re-sourcing.
 
+## Lead and per-part librarians (D6n)
+
+Footprint checks run one librarian per footprint, in parallel. On a usbc_ldo
+run one librarian checked footprints part after part (a USB-C drawing
+2.5 min, overlays 1.5 min, a connector extract 0.8 min). It ran 8.6 min,
+and its end set P4's start.
+
+- **Lead** (the first librarian, brief without `PART:`): step 1 (the ONE
+  batch pull and lib-table registration), step 2 for the extracts that
+  exist, the pull + load check for standard passives, and the traps that
+  happen in the pull or change a shared file: the DF12NB symbol clash, an
+  absent EasyEDA CAD record, an interrupted pull, a library named `power`,
+  and every `assembly_class` line. Do NOT run step 3 on ICs or connectors
+  yourself. Return at once with one OPEN line per FOOTPRINT FILE that needs
+  a drawing check, naming every part that uses it:
+  `verify: <footprint> <ref>/<lcsc>[,<ref>/<lcsc>...]`. Use it when the
+  extract exists, or when no extractor covers the part (a connector, a
+  0201 passive). Use `waiting: <footprint> <ref>/<lcsc>` when its extractor is still
+  running. When resumed with `lead:` lines or a new pick, make the changes.
+  Then list every footprint you pulled again or touched as a fresh
+  `verify:` line.
+- **Per-part** (brief `PART: <footprint> <ref>/<lcsc>,...`, spawned after
+  the lead's pull returned): step 3, the overlay and the traps for that
+  ONE footprint. You write only its own files: that `.kicad_mod` and its
+  3D model, `parts/<lcsc>.json` when no extractor owns it, and
+  `reports/fp_verify_<ref>_<lcsc>*`. Other per-part librarians run beside
+  you. Never write a shared file: `aiee.kicad_sym`, the lib tables,
+  `parts/parts.json`, or another footprint. Never run `lib_pull` or
+  `lib_pin_types`. A change one of them needs goes on `OPEN` as
+  `lead: <lcsc> <change>` for the lead: a re-pull, a symbol fix, a renamed
+  symbol, a split footprint, an `assembly_class` line. A missing
+  `mechanical` block on a THT part an extractor owns is
+  `re-extract: <lcsc> mechanical`. `resource:` and `re-extract:` work as
+  above.
+- A `verify:` or `waiting:` line closes when that footprint's per-part
+  librarian returns with no OPEN line of its own.
+
 ## Scripts (in order)
 1. `scripts/lib_pull.py --parts parts/parts.json --project <workspace>/kicad
-   [--verify-load]` - ONE paced batch pull (auto 15 s spacing, 90 s backoff
-   retry on 403) + lib-table registration + per-part on-disk verification.
+   [--verify-load]` - ONE paced batch pull (auto: 10 calls unpaced, then 15 s
+   spacing; 90 s backoff retry on 403) + lib-table registration + per-part on-disk verification.
    Review the per-part report; re-pull only reported failures individually
    (`--lcsc Cxxxx`). LEGACY `(module ...)` footprints are NORMAL (KiCad 10).
    It fits each pulled footprint's 3D model to its pads (`model_fit`:
@@ -133,7 +170,7 @@ entry against its line here before you accept it.
 - An in-stock LCSC part can have no EasyEDA CAD record at all: `lib_pull` fails it with "Failed to fetch data from EasyEDA API" while its family siblings pull clean. A rate limit clears; an absent CAD record never will. Probe `EasyedaApi().get_cad_data_of_component()` (an empty `{}` means absent) before retrying, then derive the symbol from a sibling.
 - `fp_verify` checks drills against pins only when the extraction has a `mechanical` block (`drill_mm`, pin size; a square pin is measured by its diagonal). A pulled THT footprint was once drilled 1.30 mm against the vendor's 1.50 mm for a 0.90 mm square pin. Fill the `mechanical` block for every THT part, or the drill goes unchecked.
 - `fp_verify` compares `land_pattern.row_spacing_mm` with the measured centre-to-centre spacing of the two pad rows (`row_spacing` error). When it cannot find two rows it says `row_spacing_unmeasured`: measure that one by hand.
-- A footprint can contradict itself: `CONN-TH_2P-P5.00_WJ500V-5.08-2P` draws its silk entry arrows on the opposite face from its own 3D model's openings, and a render check then certifies the wrong orientation. Its wire entry is at local -Y, the opposite of the KF128 / DB128L family. For any new screw terminal prove the entry face from an orthographic side render AND the courtyard asymmetry, and note that a KF128 3D model is rotated 180 degrees, so its top-view "teeth" are the rear ledge.
+- A footprint can contradict itself: `CONN-TH_2P-P5.00_WJ500V-5.08-2P` draws its silk entry arrows on local -Y, a solid wall, while the vendor drawing puts the two openings on local +Y (the face 4.50 mm from the pad row), and a render check then certifies the wrong orientation. `check_mating` warns `mating_silk_arrow_face` when a terminal block's arrows sit off the mouth face. For any new screw terminal prove the entry face from an orthographic side render AND the courtyard asymmetry, and note that a KF128 3D model is rotated 180 degrees, so its top-view "teeth" are the rear ledge.
 - A THT footprint with `attr through_hole` but no `exclude_from_pos_files` is classed `smt_placed` by `bom_cpl` and written into the CPL, which reports `pass`. Set `"assembly_class": "hand_install"` on the part.
 - EasyEDA footprints for polymer and electrolytic cans can draw the courtyard round the leads only (7 x 2 mm on a 12.5 mm can), so placement lets parts overlap the can's body. Add a body-sized courtyard circle.
 - Pulled EasyEDA SOIC-16W footprints differ by variant: one had its lands 7.1 mm apart, another 8.08 mm. Check land-to-land against the datasheet's land pattern.
@@ -148,5 +185,7 @@ FILES: <lib paths + registered tables + overlay SVGs>
 GATE: fp_verify: <n passed / n failed / warnings>
 SUMMARY: <up to 10 lines: pulls, failures, courtyard-less list, polarity>
 OPEN: <one per line, or "none": mismatches needing human eyes (overlay
-  path); `waiting: <lcsc>`; `resource: <ref> <lcsc> <why>`;
+  path); `verify: <footprint> <ref>/<lcsc>,...` (lead);
+  `waiting: <footprint> <ref>/<lcsc>`;
+  `lead: <lcsc> <change>` (per-part); `resource: <ref> <lcsc> <why>`;
   `re-extract: <lcsc> <field>`>

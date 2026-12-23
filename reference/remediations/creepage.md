@@ -26,9 +26,11 @@ have same-layer copper closer than the IPC-2221 Table 6-1 minimum for the adjudi
   `same_footprint_under`). Moving the part changes nothing, and a DRU floor above a package's own
   pad gap is unsatisfiable (1280). The class is parts/library (P3) scope - a CUSTOM-edited land
   pattern under this waiver still deserves a look before you trust it.
-- Absence is not safety. Netless copper carries no declared voltage and is invisible: J1's board
-  locks sat 0.66 mm from 57 V and neither this check nor DRC saw them (1785). An equal-potential
-  pair (bridge input, 0.3295 mm at 57 V - 1600) is seen ONLY if declared in `voltage_pairs`.
+- Netless copper is swept as 0 V since #1585: a finding with `netless: true` and `other_net: ""`
+  is a mounting pad, board lock, orphan track or stub on no net. J1's board locks sat 0.66 mm from
+  57 V and neither this check nor DRC saw them before (1785). DRC still does not, unless a rule
+  reaches `B.NetName == ''`. An equal-potential pair (bridge input, 0.3295 mm at 57 V - 1600) is
+  seen ONLY if declared in `voltage_pairs`.
 - Blind to isolation barriers: magjack/opto/isolated-DCDC spacing comes from the part datasheet and
   hipot rating, not `voltages[]` - a 1.05 mm barrier collapse passes at 0.635 mm (1110). Declare the
   barrier in constraints `isolation` and check_isolation judges it (isolation.md). A shell

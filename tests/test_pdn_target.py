@@ -277,6 +277,7 @@ def test_board_full_set_passes_derived_mask(tmp_path):
     assert t["package"]["assumed"] is True       # class row, flagged
     assert "QFN" in t["package"]["source"]
     assert r["mask"]["worst_ratio"] < 1.0
+    assert "nothing_to_judge" not in payload     # a modelled rail judges
     assert [d["cap"] for d in r["decaps"]] == [c[0] for c in _CAPS]
     for d in r["decaps"]:
         assert d["l_mount_nh"] > 0 and d["l_path_nh"] > 0
@@ -319,6 +320,33 @@ def test_ripple_default_and_unreadable_voltage(tmp_path):
     assert "no voltage" in payload["rails"][0]["skipped"]
     assert [v for v in payload["violations"]
             if v["kind"] == "pdn_target_underived"]
+    # its only rail was not modelled: nothing judged, not a pass (#1594)
+    assert payload["nothing_to_judge"].startswith("no plane pair for 1 ")
+    assert "VCORE: no voltage" in payload["nothing_to_judge"]
+
+
+def test_nothing_to_judge_without_pairs_or_targets(tmp_path):
+    """#1594: no plane pair and no rail target judged nothing, so the
+    report says why and verify_all keeps the leg out of passed."""
+    pcb, meta, cons = _board(tmp_path, _CAPS)
+    meta.write_text(json.dumps({"associations": []}))
+    payload = _run(pcb, meta, cons, tmp_path)
+    assert payload["pairs"] == [] and payload["status"] == "pass"
+    why = payload["nothing_to_judge"]
+    assert "associates no cap with a rail" in why
+    assert "+1V1: no decoupling associations" in why
+    # constraints with no derived target and no pair: named as such
+    cons.write_text(json.dumps({"power": [{"net": "+1V1",
+                                           "pdn_target_mohm": 50}]}))
+    meta.write_text(json.dumps({"associations": [
+        {"cap": "C1", "ic": "U1", "pin": "1", "rail": "+1V1",
+         "value": "10u"}]}))
+    why = _run(pcb, meta, cons, tmp_path)["nothing_to_judge"]
+    assert "only pdn_target_mohm" in why
+    assert "no plane pair for 1 decoupled rail(s)" in why
+    cons.write_text(json.dumps({"power": [{"net": "+3V3"}]}))
+    why = _run(pcb, meta, cons, tmp_path)["nothing_to_judge"]
+    assert "a PDN target (1 rail(s) lack transient_a" in why
 
 
 def test_plane_pair_rail_judged_on_chain(tmp_path):

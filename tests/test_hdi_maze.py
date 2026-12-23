@@ -38,19 +38,30 @@ def _need_tools():
         pytest.skip("kicad-cli or KRT not installed")
 
 
+def _own_ends(payload, start):
+    """Where a track of the maze's own ends on nothing. The escape's stubs
+    it routes past are left hanging too, but --no-rip-board keeps those."""
+    return [i["msg"] for v in payload["violations"]
+            if v["check"] == "track_dangling"
+            for i in v["items"] if i["uuid"] not in start]
+
+
 def _maze(tmp_path, case, *flags):
     for f in (FIXTURES / case).iterdir():
         shutil.copy(f, tmp_path / f.name)
     payload, _ = rf.run(["--pcb", str(tmp_path / "b.kicad_pcb"), *flags,
                          "--work-dir", str(tmp_path / "work"),
                          "--out-report", str(tmp_path / "r.json")])
+    start = (FIXTURES / case / "b.kicad_pcb").read_text(encoding="utf-8")
+    payload["own_ends"] = _own_ends(payload, start)
     return payload
 
 
 def _warnings(payload):
     found = {}
     for v in payload["violations"]:
-        if v.get("severity") == "warning" and v["check"] != "holes_co_located":
+        if v.get("severity") == "warning" and v["check"] not in (
+                "holes_co_located", "track_dangling"):      # see _own_ends
             found[v["check"]] = found.get(v["check"], 0) + 1
     return found
 
@@ -61,19 +72,19 @@ def _warnings(payload):
 MAZES = {
     "tfbga54_0.8": dict(
         passes=[{"routed": 54}], before=54, after=0,
-        warnings={"track_dangling": 31, "lib_footprint_issues": 2,
+        warnings={"lib_footprint_issues": 2,
                   "silk_over_copper": 2}),
     "wlcsp49_0.4": dict(
-        passes=[{"routed": 45, "failed": 4}, {"routed": 1, "failed": 3},
-                {"failed": 3}],
-        before=49, after=3,
-        warnings={"track_dangling": 15, "silk_over_copper": 15,
+        passes=[{"routed": 45, "failed": 4}, {"routed": 2, "failed": 2},
+                {"failed": 2}],
+        before=49, after=2,
+        warnings={"silk_over_copper": 15,
                   "lib_footprint_issues": 2}),
     "fbga153_0.5": dict(
         passes=[{"routed": 109, "failed": 44}, {"routed": 2, "failed": 42},
                 {"failed": 42}],
         before=153, after=42,
-        warnings={"track_dangling": 106, "lib_footprint_issues": 2,
+        warnings={"lib_footprint_issues": 2,
                   "silk_over_copper": 2}),
 }
 
@@ -91,6 +102,7 @@ def _answers(payload, case, kicad):
     assert f["unconnected_before"] == want["before"]
     assert f["unconnected_after"] == want["after"]
     assert f["errors_after"] == {}
+    assert payload["own_ends"] == []
     if kicad == RECORDED:
         assert _warnings(payload) == want["warnings"]
 
@@ -111,10 +123,11 @@ def test_live_tfbga54_maze_finishes(tmp_path):
 
 
 @pytest.mark.smoke
-def test_live_wlcsp49_maze_stops_at_3_of_49(tmp_path):
-    """Smoke, not test-slow: 9 min on the loaded tower, one run. 93.9 % routed; pass
-    3 gains nothing, so the maze stops there. The 3 left are real work for the
-    escape or the router, not a goal. It was 42/3 routed and 4 left until
+def test_live_wlcsp49_maze_stops_at_2_of_49(tmp_path):
+    """Smoke, not test-slow: 9 min on the loaded tower, one run. 95.9 % routed; pass
+    3 gains nothing, so the maze stops there. The 2 left are real work for the
+    escape or the router, not a goal. It was 45/1 routed and 3 left until the
+    router drew straighter paths (2026-12); 42/3 routed and 4 left until
     main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 41/3
     and 5 left until main's routing work of 2026-11 (#1403); before the maze
     kept its vias out of their own net's SMD pads, 41/1/0 and 7 left."""
@@ -141,6 +154,7 @@ def _recorded_payload(case):
     return {"facts": {"passes": [{"by_status": dict(s)} for s in want["passes"]],
                       "unconnected_before": want["before"],
                       "unconnected_after": want["after"], "errors_after": {}},
+            "own_ends": [],
             "violations": [{"check": c, "severity": "warning"}
                            for c, n in want["warnings"].items() for _ in range(n)]}
 
@@ -149,7 +163,8 @@ def _recorded_payload(case):
 def test_maze_record_fails_on_a_lost_route(case):
     """#1403: the live maze tests are smoke, so a loosened record would go
     unseen. The record itself passes; one route lost in pass 1, one more net
-    left at the end, or one DRC error each fail, on any KiCad."""
+    left at the end, one DRC error, or one loose end of the maze's own each
+    fail, on any KiCad."""
     _answers(_recorded_payload(case), case, RECORDED)
     lost = _recorded_payload(case)
     first = lost["facts"]["passes"][0]["by_status"]
@@ -159,7 +174,9 @@ def test_maze_record_fails_on_a_lost_route(case):
     more_left["facts"]["unconnected_after"] += 1
     error = _recorded_payload(case)
     error["facts"]["errors_after"] = {"clearance": 1}
-    for bad in (lost, more_left, error):
+    loose = _recorded_payload(case)
+    loose["own_ends"] = ["Track [/A] on F.Cu"]
+    for bad in (lost, more_left, error, loose):
         for kicad in (RECORDED, "9.0.0"):
             with pytest.raises(AssertionError):
                 _answers(bad, case, kicad)
@@ -321,3 +338,11 @@ def test_landing_open_nets_quiet_for_routed_or_skipped():
     todo = [{"net": "/B2_4", "status": "routed"},
             {"net": "/B4_3", "status": "skipped"}]
     assert rf.landing_open_nets(todo) == []
+
+
+def test_a_loose_end_counts_only_when_the_maze_drew_it():
+    payload = {"violations": [
+        {"check": "track_dangling", "items": [{"msg": "escape", "uuid": "a-1"}]},
+        {"check": "track_dangling", "items": [{"msg": "maze", "uuid": "b-2"}]},
+        {"check": "clearance", "items": [{"msg": "other", "uuid": "c-3"}]}]}
+    assert _own_ends(payload, '(segment (uuid "a-1"))') == ["maze"]

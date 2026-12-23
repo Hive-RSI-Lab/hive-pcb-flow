@@ -12,3 +12,26 @@ mutants:
     expect:
       kind: rf_match_rl
       ref: C15
+  rf-match-ztarget:
+    board: rf4
+    script: mutations/rf_match_ztarget.py
+    check: check_rf_match
+    defect: >-
+      VALUE fault: C15 is populated as 10 pF instead of 8.2 pF; the radio's
+      pin sees 50-j5 ohm where the design asks for 40-j14 within 3 ohm, while
+      the return loss into 50 ohm rises to 20 dB, so the return-loss rule,
+      ERC and DRC pass
+    expect:
+      kind: rf_match_z_target
+      ref: C15
+  rf-match-cshunt:
+    board: rf4
+    script: mutations/rf_match_cshunt.py
+    check: check_rf_match
+    defect: >-
+      SUM fault: C14 is populated as 6.8 pF instead of 5.6 pF; with the
+      device's 2 pF and the 1 pF of the node's own copper the total is 9.8 pF
+      against a 7.7-9.5 pF band, though the parts alone add up to 8.8 pF
+    expect:
+      kind: rf_match_c_shunt
+      ref: C14

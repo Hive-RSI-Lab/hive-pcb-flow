@@ -372,9 +372,12 @@ def _supply_in(m: dict) -> bool:
 
 
 def build(parsed: dict, rails: dict[str, float],
-          is_ground: Callable[[str], bool]) -> tuple[ec.Graph, dict]:
-    """(graph, where) for a parsed netlist; `where[(ref, pin)]` is the net
-    the pin really sits on (node names are merged nets)."""
+          is_ground: Callable[[str], bool]) -> tuple[ec.Graph, dict, dict]:
+    """(graph, where, contacts) for a parsed netlist; `where[(ref, pin)]`
+    is the net the pin really sits on (node names are merged nets);
+    `contacts[ref]` maps each numbered pad of a switch to the node it
+    sits on (None when unconnected); lettered mounting or shield pads are
+    left out."""
     comps = parsed["components"]
     nets = parsed["nets"]
     pins: dict[str, dict[str, dict]] = {}
@@ -509,7 +512,11 @@ def build(parsed: dict, rails: dict[str, float],
         if c.startswith("strap") and t.node and \
                 any(e.kind == "C" for e in g.elements_on(t.node)):
             t.name = f"{pn}::{base}"
-    return g, where
+    contacts = {r: {pn: None if p["net"].startswith("unconnected-")
+                    else uf.find(p["net"])
+                    for pn, p in pins[r].items() if pn.isdigit()}
+                for r in live if _kind(r) in SWITCH}
+    return g, where, contacts
 
 
 def _safe(s: str) -> str:
@@ -575,6 +582,73 @@ def _rail_choice(g: ec.Graph, node: str | None, on_node: list) -> bool:
             other = e.b if e.a == node else e.a
             by.setdefault(e.name, set()).add(g.node(other).role)
     return any({"supply", "ground"} <= roles for roles in by.values())
+
+
+# plain SPST is left out: generic SW_SPST symbols often sit on tact parts
+_LATCHING = re.compile(r"slide|toggle|rocker|latch|SPDT|DPDT|DIP|"
+                       r"SS-?\d{2}[A-Z]|SK-?\d{2}[A-Z]|MSS-?\d", re.I)
+_PUSHED = re.compile(r"push|tact|button|momentary|micro|lever|limit|"
+                     r"\bTS-?\d|PTS\d|KMR|EVQ|B3[A-Z]|SKQ|TL\d{4}", re.I)
+
+
+def _latching(ref: str, comp: dict) -> bool:
+    """A switch that holds its position (slide, toggle, rocker, DIP), judged
+    from its symbol, footprint or value; push buttons and parts named for
+    them (BTN, KEY, RST, BOOT ...) never count, nor does a switch the names
+    leave unclear."""
+    if _kind(ref) not in ("SW", "S"):
+        return False
+    # library names are dropped: stock footprints live in Button_Switch_*
+    src = comp.get("libsource") or ()
+    text = " ".join([str(src[-1]) if src else "",
+                     str(comp.get("footprint") or "").split(":")[-1],
+                     str(comp.get("value") or "")])
+    return bool(_LATCHING.search(text)) and not _PUSHED.search(text)
+
+
+def _switch_sets(g: ec.Graph, node: str, on_node: list, want: str | None,
+                 owner: str, latching: set[str],
+                 contacts: dict[str, dict]) -> str | None:
+    """The latching switch on `node` whose other side is a rail at `want`
+    (a supply for `high`, ground for `low`): closed, it gives the pin the
+    level its contract wants, so a pull the other way is the off state of a
+    switched enable, not a part that never runs. A slide switch's common
+    with a pull-down and its throw to the rail is the usual power switch.
+    Not taken: push buttons, switches the names leave unclear, a path
+    through a mounting pad, a switch with a numbered pad past 3 (more poles
+    or numbered shell pads: which pads meet can't be told here), on a
+    three-pad switch a path that misses the common (pad 2), a far side that
+    is only pulled there, and a far side the part itself drives (its own
+    output). A far side fed from the part's output through a ferrite is not
+    seen."""
+    if want not in ("high", "low"):
+        return None
+    for e in on_node:
+        if not e.momentary or e.name not in latching:
+            continue
+        pads = contacts.get(e.name, {})
+        if any(int(pn) > 3 for pn in pads):
+            continue            # more poles, or numbered shell pads
+        other = e.b if e.a == node else e.a
+        live = set(pads.values())
+        if node not in live or other not in live:
+            continue            # through a mounting or shield pad
+        if "3" in pads and pads.get("2") not in (node, other):
+            continue            # throw to throw: never closed
+        far = g.node(other)
+        if other == node or far.role not in ("supply", "ground"):
+            continue
+        if ec.static_level(g, other) != want:
+            continue
+        if any(t.owner == owner and t.direction == "out"
+               for t in g.terminals_on(other)):
+            continue            # the part's own output: it can't start
+        return e.name
+    return None
+
+
+def _other(level: str | None) -> str:
+    return {"high": "low", "low": "high"}.get(level or "", "at the other level")
 
 
 def _bridged(comp: dict) -> set[str]:
@@ -696,10 +770,12 @@ def findings(parsed: dict, rails: dict[str, float],
              skip: set[tuple[str, str]] = frozenset()) -> tuple[list[dict], int]:
     """(findings, terminals checked). A finding: kind, severity, net, refs,
     msg (claim, why, and what would make it wrong), pin, contract."""
-    g, where = build(parsed, rails, is_ground)
+    g, where, contacts = build(parsed, rails, is_ground)
     comps = parsed["components"]
     cs = contracts()
     raw = ec.check(g, [c for c in cs])
+    want = {c.name: r.want for c in cs for r in c.rules if r.rule == "level"}
+    latching = {r for r, c in comps.items() if _latching(r, c or {})}
     checked = sum(1 for t in g.terminals if _parts(t.name)[1])
     out = []
     for f in raw:
@@ -719,6 +795,23 @@ def findings(parsed: dict, rails: dict[str, float],
                                 # with an internal pull-up
             sev = "info"        # an active-high one may have no internal
                                 # pull: worth a look, not a fault
+        if f["rule"] == "level" and f["node"]:
+            lv = want.get(f["contract"])
+            sw = _switch_sets(g, f["node"], on_node, lv, ref, latching,
+                              contacts)
+            if sw:
+                out.append({
+                    "kind": KIND["level"],
+                    "severity": "info" if sev == "info" else "warning",
+                    "net": net, "refs": [ref, sw], "pin": base,
+                    "pin_number": pin, "contract": contract,
+                    "at": [f"{ref}.{pin}"],
+                    "msg": f"{ref} ({val}) pin {pin} {base} sits "
+                           f"{_other(lv)} on '{net}' until switch {sw} is "
+                           f"closed, which ties it {lv}: the part runs "
+                           f"only while {sw} is closed ({f['why']}). Check "
+                           f"that {sw} is the control meant [{f['source']}]"})
+                continue
         if f["rule"] == "defined" and _rail_choice(g, f["node"], on_node):
             continue            # an open jumper that ties it to a supply or
                                 # to ground: a level chosen at assembly

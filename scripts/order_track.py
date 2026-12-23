@@ -16,11 +16,19 @@ known codes {0 Cancelled, 1 Pending Review, 2 Awaiting Confirmation,
 "unknown(<n>)". tracking_number is null-tolerant - the PCB order/detail
 tracking surface is a documented unknown (TDP's expressNo equivalent).
 
+Copper weight (#1606): the placed order's copperWeight (and, for 4+ layers,
+insideCuprumThickness) is compared with the design's weight
+(releaselib.design_copper: fab/attestation.json's bound weight, else the
+architecture/stackup.md Chosen section). A difference is `copper_mismatch`
+(status violations): the boards are being built at a weight the design did
+not ask for. An order detail that states no weight, or a design with none,
+leaves a `copper_note` and no finding.
+
 Credentials: HWDE_JLCPCB_APPID / HWDE_JLCPCB_KEY / HWDE_JLCPCB_SECRET.
 
 CLI:
   order_track.py --workspace ~/dev/boards/<name> [--batch NUM] [--out track.json]
-Exit 0 ok / 1 order-level problem (cancelled) / 2 error (no batch recorded,
+Exit 0 ok / 1 order-level problem (cancelled, copper_mismatch) / 2 error (no batch recorded,
 API/business failure, transport).
 """
 from __future__ import annotations
@@ -29,6 +37,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -39,6 +48,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import checklib  # noqa: E402
 from checklib import CheckError  # noqa: E402
 import jlcapi  # noqa: E402
+import releaselib  # noqa: E402
 import safelib  # noqa: E402
 
 STATUS_LABELS = {0: "Cancelled", 1: "Pending Review",
@@ -74,6 +84,39 @@ def _find_key(obj, key: str):
             if hit is not None:
                 return hit
     return None
+
+
+_OZ_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)")
+
+
+def _oz(value) -> float | None:
+    """Leading number of an order-detail weight: 1, "1", "1oz", "0.5 oz"."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    m = _OZ_RE.match(str(value)) if value is not None else None
+    return float(m.group(1)) if m else None
+
+
+def copper_check(workspace: Path, data) -> tuple[list[dict], str | None]:
+    """Placed copper weight vs the design's (#1606) -> (mismatches, note)."""
+    design = releaselib.design_copper(Path(workspace))
+    if design["outer_oz"] is None:
+        return [], ("design copper weight unknown (no attestation, no "
+                    "architecture/stackup.md Chosen weight); not compared")
+    placed = {"outer": _oz(_find_key(data, "copperWeight")),
+              "inner": _oz(_find_key(data, "insideCuprumThickness"))}
+    if placed["outer"] is None:
+        return [], "order detail states no copperWeight; not compared"
+    want = {"outer": design["outer_oz"], "inner": design["inner_oz"]}
+    out = []
+    for layer in ("outer", "inner"):
+        if placed[layer] is None or want[layer] is None:
+            continue
+        if abs(placed[layer] - float(want[layer])) >= 0.01:
+            out.append({"layer": layer, "ordered_oz": placed[layer],
+                        "design_oz": float(want[layer]),
+                        "design_source": design["source"]})
+    return out, None
 
 
 def _make_session():
@@ -197,15 +240,18 @@ def run(workspace: Path, batch: str | None = None, session=None) -> dict:
         if tracking_number is not None:
             break
 
+    copper = copper_check(workspace, data)
+
     tracking_json = fab_dir / "tracking.json"
     with safelib.writer_lock(tracking_json, what="tracking.json"):
         return _finish(fab_dir, tracking_json, batch, detail, data, items,
                        status_code, wip_steps, wip_note, order_uuid,
-                       tracking_number)
+                       tracking_number, copper)
 
 
 def _finish(fab_dir, tracking_json, batch, detail, data, items, status_code,
-            wip_steps, wip_note, order_uuid, tracking_number) -> dict:
+            wip_steps, wip_note, order_uuid, tracking_number,
+            copper=([], None)) -> dict:
     prev = None
     if tracking_json.exists():
         try:
@@ -221,7 +267,7 @@ def _finish(fab_dir, tracking_json, batch, detail, data, items, status_code,
         cancelled = False
     payload = {
         "script": "order_track",
-        "status": "violations" if cancelled else "pass",
+        "status": "violations" if cancelled or copper[0] else "pass",
         "batch_num": batch,
         "status_code": status_code,
         "status_label": status_label(status_code),
@@ -230,6 +276,8 @@ def _finish(fab_dir, tracking_json, batch, detail, data, items, status_code,
         "wip_note": wip_note,
         "order_uuid": order_uuid,
         "tracking_number": tracking_number,
+        "copper_mismatch": copper[0],
+        "copper_note": copper[1],
         "total_money": _find_key(data, "totalMoney"),
         "trace_id": detail.get("trace_id"),
         "fetched_at": _dt.datetime.now().astimezone()
