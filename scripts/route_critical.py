@@ -2576,7 +2576,9 @@ def sense_verdicts(bg: geom.BoardGeom, facts: list[dict]) -> list[dict]:
         tap = check_kelvin._pad_named(bg, f["tap"])
         if sense is None or tap is None:
             continue
-        w = check_kelvin.sense_walk(bg, sense, tap)
+        w = check_kelvin.sense_walk(bg, sense, tap, check_kelvin.line_mates(
+            bg, sense, {g["sense"]: g["tap"] for g in facts
+                        if g.get("kind") == "sense"}))
         f["joins"], f["reached"] = len(w["joins"]), w["reached"]
         if w["joins"] or not w["reached"]:
             at = (w["joins"][0]["at"] if w["joins"]
