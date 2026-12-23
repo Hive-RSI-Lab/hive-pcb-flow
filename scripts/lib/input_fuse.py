@@ -47,9 +47,11 @@ eFuse it lacks is still known by its current-limit pin.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
-import engcalc
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import engcalc  # noqa: E402
 
 BATTERY = ("BT", "BAT")
 CONNECTORS = ("J", "CN", "P", "USB", "TB", "CON", "DC", "X")
