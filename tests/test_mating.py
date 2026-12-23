@@ -551,6 +551,38 @@ def test_4mm_jack_is_judged_with_its_mouth_from_the_table(tmp_path):
     assert not _run(good)[0]
 
 
+def test_pluggable_cage_is_judged_with_its_mouth_from_the_table(tmp_path):
+    """An optics tester's OSFP, QSFP-DD, QSFP28 and SFP cages matched no family,
+    so the release check listed them as unjudged. Their pins ring the body, stop
+    short of the board edge and make the pad rule read the mouth backwards."""
+    table = matinglib.load_table()
+    for name in ("OSFP_CAGE_RHS_1x1_PF", "QSFP-DD_CAGE_1x1_PF",
+                 "QSFP28_CAGE_1x1_PF", "SFP_CAGE_1x1_TH"):
+        assert matinglib.family_of("x:" + name, table)["family"] == "pluggable_cage"
+    # a cage whose mouth nobody has read stays unjudged, not guessed
+    assert matinglib.family_of("x:SFP_CAGE_2x4_ACME", table) is None
+    tht = "thru_hole circle"
+    pads = "".join(
+        _pad(str(i), x, y, 1.6, 1.6, tht, '"*.Cu"').replace(
+            " (layers", " (drill 1.05) (layers")
+        for i, (x, y) in enumerate(
+            [(sx * 7, y) for sx in (-1, 1) for y in (-7, 5, 15, 20, 25, 30)]))
+
+    def cage(y, a):
+        return _fp("J1", "SFP_CAGE_1x1_TH", 30, y, a, pads, cy=(-8, -8, 8, 31))
+
+    # front to the +y edge with the last pins 3.5 mm behind it: as drawn
+    good = _board(tmp_path, cage(45.5, 0), w=60, h=80)
+    found, facts = _run(good)[:2]
+    assert not found and facts[0]["mouth"] == "+y"
+    # turned round, its back to that edge
+    turned = _board(tmp_path, cage(70, 180), w=60, h=80)
+    assert "mating_faces_inward" in {v["kind"] for v in _run(turned)[0]}
+    # the right way round, but too far in for a module to reach
+    inset = _board(tmp_path, cage(40, 0), w=60, h=80)
+    assert "mating_mouth_inset" in {v["kind"] for v in _run(inset)[0]}
+
+
 def _props(**kv):
     return "".join(f'    (property "{k}" "{v}" (at 0 0 0))\n'
                    for k, v in kv.items())
