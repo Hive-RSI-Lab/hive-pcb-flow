@@ -25,9 +25,18 @@ this board and adds what only the board side can check:
    esp32_fw_needs.yaml, every row quoted from its page. A part whose name
    gives no ordering code, or a module family the table doesn't hold, goes
    to not_judged.
+ - clock_source_absent (error): the firmware, or constraints.json's
+   mcu_clocks, runs a microcontroller from an external high-speed (HSE) or
+   32.768 kHz (LSE) clock, and the pin that clock comes in on reaches no
+   crystal, resonator or oscillator (#1643). Any STM32, ESP32 or nRF, not
+   only an ESP32: lib/mcu_clocks.py says what is read (a CubeMX .ioc, an
+   sdkconfig, a Zephyr config, STM32 C sources) and how the net is followed.
+   The firmware folder is --firmware, else the one found beside the board.
+   Every clock judged is listed under "clocks".
  - fw_unavailable (error, exit 2): no fw, or one without `constraints`, on
    a board that needs it. When requirements.md names a firmware the table
-   holds, the module is judged anyway and the fw run goes to not_judged.
+   holds, or a clock was judged, that is reported anyway and the fw run
+   goes to not_judged.
 
 A board with no ESP32 on it (no part whose value, footprint or symbol
 names one, fw's own test) and no --target has no firmware for fw to check:
@@ -43,10 +52,11 @@ rather than a hive-fw target (#1569) is judged from requirements.md:
 --requirements, else the first requirements.md at or above the netlist
 (three levels at most, stopping at the workspace's state.json).
 --pcb (the verify suite's run, scripts/checks.d/check_fw.yaml) judges only
-that and never runs fw: the netlist beside the board, nothing to judge when
-the requirements name no firmware the table holds. Needs the board side can't check from a
-netlist (antenna keep-out, crystal, I2C address straps) come back under
-"needs" for the agent to weigh.
+that and the clocks, and never runs fw: the netlist beside the board,
+nothing to judge when the requirements name no firmware the table holds and
+nothing selects an external clock. Needs the board side can't check from a
+netlist (antenna keep-out, the crystal's frequency and load, I2C address
+straps) come back under "needs" for the agent to weigh.
 
 fw is --fw, else $HWDE_FW, else the module's bin/fw (hive-fw or fw) in
 $HIVE_MODULES, in the folder this module is installed in, or in
@@ -56,8 +66,9 @@ seconds; nothing here runs KiCad.
 CLI:
   check_fw.py --board boards/core [--target hifi-plus ...]
               [--netlist X.net] [--constraints c.json] [--fw PATH] [--out F]
-              [--requirements requirements.md]
+              [--requirements requirements.md] [--firmware DIR ...]
   check_fw.py --pcb kicad/x.kicad_pcb [--netlist X.net] [--requirements R]
+              [--constraints c.json] [--firmware DIR ...]
 """
 from __future__ import annotations
 
@@ -76,6 +87,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import yaml  # noqa: E402
 
 import checklib  # noqa: E402
+import mcu_clocks  # noqa: E402
 from netlist_audit import _is_ground_name, parse_netlist  # noqa: E402
 
 SCRIPT = "check_fw"
@@ -418,16 +430,19 @@ def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--board", help="the board dir (boards/<name>) or its .net")
     ap.add_argument("--pcb", help="the board's .kicad_pcb (the verify suite): judge only the module "
-                    "against the firmware requirements.md names, from the netlist beside it; no fw")
+                    "against the firmware requirements.md names and the clocks the firmware selects, "
+                    "from the netlist beside it; no fw")
     ap.add_argument("--netlist", help="the netlist, instead of the board's kicad/*.net")
     ap.add_argument("--constraints", help="constraints.json, instead of the board's")
     ap.add_argument("--target", action="append", default=[], help="a firmware target in fw's targets.json")
     ap.add_argument("--fw", help="hive-fw's bin/fw")
     ap.add_argument("--requirements", help="requirements.md, instead of the one at or above the netlist")
+    ap.add_argument("--firmware", action="append", default=[], help="a folder of the board's firmware to "
+                    "read its clocks from, instead of the one found beside the board")
     ap.add_argument("--out", help="write the JSON report here")
     a = ap.parse_args(argv)
     if bool(a.board) == bool(a.pcb):
-        ap.error("give --board (fw's checks) or --pcb (the requirements' firmware only)")
+        ap.error("give --board (fw's checks) or --pcb (the requirements' firmware and the clocks only)")
 
     if a.board:
         board = Path(a.board).resolve()
@@ -456,6 +471,18 @@ def run(argv=None):
     facts = {"esp32": esps, "requirements": str(req) if req else None,
              "firmware_named": [{"firmware": n["fw"]["name"], "line": n["line"]} for n in named]}
 
+    constraints = checklib.load_json(cpath, "constraints") if cpath else None
+    for d in a.firmware:
+        if not Path(d).is_dir():
+            raise checklib.CheckError(f"--firmware {d} is not a folder")
+    fw_dirs = [Path(d).resolve() for d in a.firmware] or mcu_clocks.firmware_dirs(board)
+    clock_v, clock_nj, clocks = mcu_clocks.check(parsed, constraints, fw_dirs, SOURCE)
+    need_v = need_v + clock_v
+    not_judged = not_judged + clock_nj
+    facts["clocks"] = clocks
+    # what was judged without fw stands on its own when fw can't run
+    judged = bool(named or clocks)
+
     if a.pcb:
         why = None
         if not esps:
@@ -463,20 +490,24 @@ def run(argv=None):
         elif not named:
             why = (f"{', '.join(esps)}: " + (f"{req} names no firmware in reference/esp32_fw_needs.yaml"
                                              if req else "no requirements.md at or above the netlist"))
+        if clocks:
+            why = None
         return _status(checklib.report(SCRIPT, str(netlist), need_v, nothing_to_judge=why,
                                        not_judged=not_judged, **facts)), a.out
 
     if not esps and not a.target:
-        return checklib.report(SCRIPT, str(netlist), [], nothing_to_judge=(
-            "no ESP32 on the board (no part's value, footprint or symbol names one), "
-            "so no firmware for fw to check; give --target if one runs here"), **facts), a.out
+        none = ("no ESP32 on the board (no part's value, footprint or symbol names one), "
+                "so no firmware for fw to check; give --target if one runs here")
+        return _status(checklib.report(SCRIPT, str(netlist), need_v,
+                                       nothing_to_judge=None if clocks else none,
+                                       not_judged=not_judged, **facts)), a.out
     fw = find_fw(a.fw)
     if fw is None or not has_constraints(fw):
         miss = (f"fw_unavailable: {', '.join(esps) or 'the board'} needs fw's checks, and there is no "
                 "bin/fw (--fw, $HWDE_FW, hive-fw or fw in $HIVE_MODULES or beside this module)"
                 if fw is None else
                 f"fw_unavailable: {fw} has no `fw constraints` (hive-fw older than issue #22)")
-        if named:  # the module is judged from the requirements; fw's own checks are left out
+        if judged:  # from the requirements or the clocks; fw's own checks are left out
             return _status(checklib.report(SCRIPT, str(netlist), need_v,
                                            not_judged=not_judged + [miss], **facts)), a.out
         raise checklib.CheckError(miss)
@@ -484,13 +515,12 @@ def run(argv=None):
     if not targets:
         none = (f"{', '.join(esps)}: no firmware target in {fw.parent.parent / 'targets.json'} names "
                 f"{netlist.name} as its board: give --target")
-        if named:
+        if judged:
             return _status(checklib.report(SCRIPT, str(netlist), need_v, fw=str(fw),
                                            not_judged=not_judged + [none], **facts)), a.out
         return checklib.report(SCRIPT, str(netlist), [], fw=str(fw), nothing_to_judge=none,
-                               **facts), a.out
+                               not_judged=not_judged, **facts), a.out
 
-    constraints = checklib.load_json(cpath, "constraints") if cpath else None
     violations: list[dict] = list(need_v)
     ran = []
     for t in targets:

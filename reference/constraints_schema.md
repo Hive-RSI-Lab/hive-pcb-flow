@@ -417,6 +417,16 @@ Consumers per key (script -> phase):
                        "max_rpm": 3000, "returned": 0.8,
                        "extra_cap_uf": 1000, "held_v": 30}]},
 
+  // check_fw (#1643): the external clocks a microcontroller runs from. clock is
+  // hse (the high-speed one) or lse (32.768 kHz). mode is crystal (the default:
+  // the part drives a crystal or resonator), bypass (a clock is fed in) or
+  // internal (the firmware does not use the external one). It overrides what
+  // the firmware folder says for that part and clock; without either, no clock
+  // is judged. A clock whose pin reaches no source is clock_source_absent.
+  "mcu_clocks": [{"ref": "U1", "clock": "hse", "mode": "bypass",
+                  "note": "the PHY's 25 MHz output"},
+                 {"ref": "U1", "clock": "lse", "mode": "internal"}],
+
   // check_isolation (P8, #353): isolation domains and barriers against IEC
   // 60664-1 / 62368-1 (reference/iso_tables.yaml, every row marked read or
   // not). Not judged without this block. Every barrier value is required: a

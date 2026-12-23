@@ -3220,11 +3220,13 @@ modes:
   shows: RTC off
   catch: config vs hardware
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_fw
+    rule: clock_source_absent
+    level: L2
   target_level: L1
-  gap: none
+  gap: a selection made only inside an #if, or by a vendor library or a default
+    nobody wrote down, is not read; the crystal's frequency and load are not
+    judged (T#1643)
   hit_on: []
   sources:
   - '[15]'
