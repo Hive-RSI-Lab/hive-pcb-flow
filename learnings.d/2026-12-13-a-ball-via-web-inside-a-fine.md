@@ -25,4 +25,4 @@ land on a ball of one part, split that part's load evenly over its balls on
 the net and judge the web against the balls on the smaller side of the cut.
 Necks outside courtyards keep the full-budget check.
 
-Triage: now L0 | target L2 | owner scripts/check_current.py | status open | note per-ball share for pour necks inside fine-pitch BGA fields; mains>1 in neck_leaf_bound
+Triage: now L0 | target L2 | owner scripts/check_current.py | status open | note per-ball share for pour necks inside fine-pitch BGA fields; mains>1 in neck_leaf_bound; issue #2106
