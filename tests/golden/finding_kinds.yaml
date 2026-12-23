@@ -310,7 +310,7 @@ check_pdn:
     - pdn_value_unread
 
 check_pinouts:
-  modules: [scripts/mate_needs.py]
+  modules: [scripts/mate_needs.py, scripts/lib/debug_vtref.py]
   no_fault:
     - pinout_unresolved
 

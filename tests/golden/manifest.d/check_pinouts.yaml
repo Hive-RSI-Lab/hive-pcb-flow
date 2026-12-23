@@ -162,3 +162,26 @@ mutants:
     expect:
       kind: pulsed_load_no_bulk
       ref: J93
+  debug-vtref-open:
+    board: usbbuck4
+    script: mutations/debug_vtref_open.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: a TC2030 debug connector J96 reaches an STM32's SWDIO
+      and SWCLK with its supply pin left open (#1626); ERC sees a passive
+      pin marked unconnected
+    expect:
+      kind: debug_vtref_open
+      ref: J96
+  debug-vtref-rail:
+    board: usbbuck4
+    script: mutations/debug_vtref_rail.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: a TC2030 debug connector J96 on a 3.3 V STM32's SWD
+      pins takes its supply pin from +5V (#1626); ERC sees a passive pin on
+      a rail
+    expect:
+      kind: debug_vtref_rail
+      ref: J96
+      net: +5V
