@@ -14,6 +14,7 @@ say it stays inside.
 
 `check_esd` now gives one `esd_header_unclamped` warning per header, and
 `check_backfeed` a `regulator_output_on_connector` warning. Programming
-headers, headers over 10 pins and power-only outputs are named, not judged.
+headers, headers over 10 pins, flat ribbons and power-only outputs are named,
+not judged.
 
 Triage: now L2 | target L2 | owner scripts/check_esd.py | status done | note tests/test_check_esd.py and tests/test_check_backfeed.py; mutants esd-header-unclamped and regulator-output-on-header

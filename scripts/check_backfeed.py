@@ -62,8 +62,9 @@ Read apart from the domains above, so it runs with a single rail too:
    reverse-blocking power mux (BLOCKING_RE) is no regulator;
  - the connector also carries a signal line, so it links to something with
    electronics of its own. A power-and-ground one feeds a load, a USB or
-   RJ45 jack is wired by its standard, and a programming header's VCC pin
-   is the probe's sense input: listed in the output_pins fact, not judged.
+   RJ45 jack is wired by its standard, an FFC / FPC ribbon runs to another
+   board of the same product, and a programming header's VCC pin is the
+   probe's sense input: listed in the output_pins fact, not judged.
 {"backfeed": {"load_only": ["J2"]}} says what plugs in has no supply.
 
 Findings (kind backfeed, one per sink pin, its worst source):
@@ -152,6 +153,7 @@ _LED = re.compile(r"LED", re.I)
 BLOCKING_RE = re.compile(
     r"LM66[12]00|LM5050|LM5051|LM74[67]\d\d|LTC435[2-9]|LTC441[1-6]|"
     r"MAX4020[0-3]|TPS211[2-6]|TPS212[01]", re.I)
+_RIBBON_RE = re.compile(r"(?<![A-Z])(FFC|FPC)(?![A-Z])", re.I)
 _JACK_RE = re.compile(r"USB|TYPE-?[AC]\b|RJ-?45|MAGJACK|HR91\d", re.I)
 
 
@@ -944,11 +946,13 @@ def regulator_outputs(b: Board, d: Domains, load_only=()):
                 sig = sorted({i["net"] for i in b.pins[c].values()
                               if _live(i["net"]) and i["net"] not in d.power
                               and not _is_ground(i["net"])})
-                comp = b.comps.get(c, {})
+                part = (f"{b.text(c)} "
+                        f"{b.comps.get(c, {}).get('footprint') or ''}")
                 why = ("constraints backfeed.load_only" if c in load_only
                        else "power and ground only" if not sig
-                       else "a USB or RJ45 jack" if _JACK_RE.search(
-                           f"{b.text(c)} {comp.get('footprint') or ''}")
+                       else "a USB or RJ45 jack" if _JACK_RE.search(part)
+                       else "a flat ribbon inside the product"
+                       if _RIBBON_RE.search(part)
                        else "a programming header" if debug_only(sig)
                        else None)
                 if why:

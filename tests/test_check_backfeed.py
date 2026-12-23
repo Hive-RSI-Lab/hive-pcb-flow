@@ -431,6 +431,7 @@ def test_what_stands_between_the_output_and_the_pin(tmp_path, join, hit):
 @pytest.mark.parametrize("kw,why", [
     ({"signals": ()}, "power and ground only"),
     ({"signals": ("SWDIO", "SWCLK")}, "a programming header"),
+    ({"value": "FFC 20P"}, "a flat ribbon inside the product"),
     ({"value": "USB-A receptacle"}, "a USB or RJ45 jack")])
 def test_an_output_meant_for_a_load_is_a_fact(tmp_path, kw, why):
     payload, hits = _outputs(tmp_path, _host_header(**kw))

@@ -4200,6 +4200,19 @@
   },
   {
    "gate": "verify",
+   "check": "check_backfeed",
+   "net": "+3.3V",
+   "refs": [
+    "J3",
+    "U6"
+   ],
+   "pos": null,
+   "kind": "regulator_output_on_connector",
+   "verdict": "false",
+   "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
+  },
+  {
+   "gate": "verify",
    "check": "check_mounting",
    "net": null,
    "refs": [
