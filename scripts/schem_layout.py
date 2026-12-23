@@ -2609,11 +2609,15 @@ def _inlets(sheet: Sheet, cols: list[list[Block]]) -> dict:
     """What to draw another way round so an input reads left to right, by
     symbol key.
 
-    A connector in the first of several columns that leads into a series part
-    (a fuse, a resistor) with every signal pin pointing left: its line runs
-    out to the left, away from what it feeds. mains-psu's inlet stood right
-    of its own fuse. It is flipped (value: None). A generic connector symbol
-    has its pins on the left wherever it is used.
+    A connector in the first of several columns whose value says it is an
+    input, that leads into a series part (a fuse, a resistor) with every
+    signal pin pointing left: its line runs out to the left, away from what
+    it feeds. mains-psu's inlet stood right of its own fuse. It is flipped
+    (value: None). A generic connector symbol has its pins on the left
+    wherever it is used, and boards seldom give its nets a direction, so only
+    the value tells an input from an output: flipped as well, pcb-0017-a's
+    speaker outputs stood left of the amplifier with their filters running
+    back round them.
 
     A choke after it with one end from the inlet and one end going on, on
     each of its sides: the line comes in and leaves on the same side. It gets
@@ -2630,7 +2634,9 @@ def _inlets(sheet: Sheet, cols: list[list[Block]]) -> dict:
 
     for b in cols[0]:
         s, at = b.parts[0]
-        if s.ref != b.title or not _CONNECTOR.match(s.ref) or not any(
+        if s.ref != b.title or not _CONNECTOR.match(s.ref):
+            continue
+        if not _INPUT.search(s.value) or _OUTPUT.search(s.value) or not any(
                 passive_like(o) and not s_vertical(o, a) for o, a in b.parts[1:]):
             continue
         if {s.pin_out(p, at) for p in s.visible_pins()
@@ -5328,6 +5334,10 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
 RAIL_TIE_MAX = 200       # LOOP_MAX for a rail's run between connectors
 _CHOKE = re.compile(r"^F?L\d", re.I)
 _CONNECTOR = re.compile(r"^(J|P|CN|X|USB)\d", re.I)
+# a connector's value that says it is an input ("MAINS IN", "LINE IN R/GND/L"),
+# in capitals: "in" is also inches
+_INPUT = re.compile(r"(?<![A-Za-z0-9])(V?IN|INPUT|INLET)(?![A-Za-z])")
+_OUTPUT = re.compile(r"(?<![A-Za-z0-9])(V?OUT|OUTPUT|OUTLET)(?![A-Za-z])")
 
 
 def _rail_tie_nets(sheet: Sheet) -> list:
