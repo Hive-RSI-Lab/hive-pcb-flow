@@ -3492,7 +3492,7 @@ LOAD_TITLES = {"Power load": ["J1", "R1"], "Signal tap": ["J2", "R2", "R3", "R7"
                "Fan supply": ["J4"], "Power LED": ["D3", "R8"], "Mounting holes": ["H1", "H2"]}
 
 
-def _board(tmp_path: Path, parts: dict) -> Path:
+def _parts_board(tmp_path: Path, parts: dict) -> Path:
     s = schlib.Sheet("b")
     for i, (ref, (lib, value, nets)) in enumerate(parts.items()):
         s.add_component(lib, ref, value, (50.8 + 38.1 * (i % 5), 50.8 + 38.1 * (i // 5)))
@@ -3503,7 +3503,7 @@ def _board(tmp_path: Path, parts: dict) -> Path:
 
 
 def test_a_load_its_tap_a_fan_and_the_holes_are_titled(tmp_path):
-    got = _titles(_board(tmp_path, LOAD_PARTS))
+    got = _titles(_parts_board(tmp_path, LOAD_PARTS))
     assert {k: got.get(k) for k in LOAD_TITLES} == LOAD_TITLES, got
     assert "Power out" not in got            # the fan's jack has one title
 
@@ -3523,7 +3523,7 @@ def test_a_load_its_tap_a_fan_and_the_holes_are_titled(tmp_path):
 ])
 def test_a_near_miss_of_a_load_board_gets_no_title(tmp_path, change, gone):
     parts = {k: v for k, v in {**LOAD_PARTS, **change}.items() if v}
-    got = _titles(_board(tmp_path, parts))
+    got = _titles(_parts_board(tmp_path, parts))
     assert not gone & set(got), got
     assert set(LOAD_TITLES) - gone <= set(got), got
 
@@ -3531,8 +3531,9 @@ def test_a_near_miss_of_a_load_board_gets_no_title(tmp_path, change, gone):
 def test_an_led_and_a_transistor_that_share_only_ground_are_no_driver(tmp_path):
     """lite-main's Q14 and D2 were titled "LED driver"; both only sit on GND."""
     q = ("Transistor_FET:Q_NMOS_GSD", "2N7002", ["GATE", "GND", "GND"])
-    parts = {**LOAD_PARTS, "Q1": q, "R9": (R, "10k", ["GATE", "+12V"])}
-    got = _titles(_board(tmp_path, parts))
+    parts = {**LOAD_PARTS, "Q1": q, "R9": (R, "10k", ["GATE", "+12V"]),
+             "D3": ("Device:LED", "LED", ["GND", "LED_A"])}
+    got = _titles(_parts_board(tmp_path, parts))
     assert not [k for k in got if "driver" in k.lower()], got
 
 
@@ -3544,7 +3545,7 @@ def test_an_led_and_a_transistor_that_share_only_ground_are_no_driver(tmp_path):
 def test_a_rail_is_fed_through_series_parts_not_a_pull_up(tmp_path, lib, ref, value, port):
     parts = {"J1": (J2, "IN", ["FEED", "GND"]), ref: (lib, value, ["FEED", "+12V"]),
              "J4": (J2, "OUT", ["+12V", "GND"])}
-    sheet = sl.Sheet(_board(tmp_path, parts))
+    sheet = sl.Sheet(_parts_board(tmp_path, parts))
     net = next(n for n in sheet.nets if n.name() == "+12V")
     assert {s.ref for s, _p in sl._rail_ports(sheet, net)} == {"J4"} | ({ref} if port else set())
     assert bool(sl._rail_tie_nets(sheet)) is port
