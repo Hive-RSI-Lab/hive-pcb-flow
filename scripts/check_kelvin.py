@@ -650,13 +650,24 @@ def root_block(neigh: dict, root) -> set:
     return out
 
 
-def sense_walk(bg, sense, tap) -> dict:
+def line_mates(bg, sense, pad_map: dict) -> list:
+    """The other pads on the sense line of `sense`: the sense_pads keys that
+    name the same tap pad as it does (a feedback divider's top resistor and its
+    feed-forward capacitor, an ADC input and the bus-voltage pin beside it)."""
+    name = f"{sense.ref}.{sense.number}"
+    tap = pad_map.get(name)
+    mates = [_pad_named(bg, k) for k, t in sorted(pad_map.items())
+             if t == tap and k != name]
+    return [p for p in mates if p is not None and p.net == sense.net]
+
+
+def sense_walk(bg, sense, tap, mates=()) -> dict:
     """{reached, joins} of _line_walk (below)."""
-    w = _line_walk(bg, sense, tap)
+    w = _line_walk(bg, sense, tap, mates)
     return {"reached": w["reached"], "joins": w["joins"]}
 
 
-def _line_walk(bg, sense, tap) -> dict:
+def _line_walk(bg, sense, tap, mates=()) -> dict:
     """Walk the copper joined to the sense pad, outward, until it meets the tap
     pad. Power copper is every pad and pour, and every track and via on a path
     between two of them (not a dead end); the first contact the sense line
@@ -666,7 +677,9 @@ def _line_walk(bg, sense, tap) -> dict:
     track and the sense track may both end on it. The slack holds only on the
     tap pad's own layers: on another layer only copper inside the pad's
     outline (a via in the pad) is the tap, so a pour on an inner or back layer
-    touching the line's via beside an SMD pad is a join (#1356). Returns
+    touching the line's via beside an SMD pad is a join (#1356). `mates` are
+    other pads on the same sense line (line_mates): the walk goes on through
+    them, as they draw no load current. Returns
     {reached, joins: [{label, layer, at, mm}], line: [the tracks and vias
     walked, the line's own copper]}."""
     nets = {sense.net, tap.net} - {None}
@@ -686,6 +699,7 @@ def _line_walk(bg, sense, tap) -> dict:
         return (slack if layer in tap_layers else inside).contains(contact)
 
     start, goal = ("p", id(sense)), ("p", id(tap))
+    on_line = {start} | {("p", id(m)) for m in mates if m is not tap}
 
     def touching(key):
         """(other item, contact) for each item `key` touches off the tap."""
@@ -705,7 +719,7 @@ def _line_walk(bg, sense, tap) -> dict:
     # router's line whose short 45-degree jogs overlap in a cycle (#1043): a
     # piece is on such a path when it shares a biconnected block with a
     # root joined to every terminal
-    terminal = {it[1] for it in items if it[0] in ("pad", "zone")} - {start}
+    terminal = {it[1] for it in items if it[0] in ("pad", "zone")} - on_line
     neigh: dict[tuple, set] = {k: set() for k in by_key if k != start}
     for k in neigh:
         for other, contact in touching(k):
@@ -769,7 +783,8 @@ def judge_sense(bg, power: list[dict]) -> tuple[list[dict], list[dict]]:
                     "line starts on and the pad it must tap, as REF.PAD",
                     SCRIPT, kind="sense_tap_bad"))
                 continue
-            w = sense_walk(bg, sense, tap)
+            w = sense_walk(bg, sense, tap,
+                           line_mates(bg, sense, e["sense_pads"]))
             facts.append({"net": net, "sense": s_name, "tap": t_name, **w})
             refs = sorted({sense.ref, tap.ref})
             if w["joins"]:
@@ -804,6 +819,7 @@ def judge_sense(bg, power: list[dict]) -> tuple[list[dict], list[dict]]:
 # geometry (not for kelvin_error, whose readers stay SENSE_PIN's)
 LINE_PIN = re.compile(SENSE_PIN.pattern[:-2] + r"|A?IN\d+[PN]?|AIN[PN]|"
                       r"CH\d+[PN]?|ADC\d*[PN]?)$", re.I)
+BUS_PIN = re.compile(r"^V_?BUS$", re.I)   # a power monitor's bus-voltage input
 SENSE_MARK = "aiee_sensew"   # route_critical / sense_mark's sense-width mark
 # a pair is judged against a coupled run: the two lines within
 # check_diffpair's COUPLING_FACTOR pitches of each other the whole way
@@ -817,13 +833,21 @@ def _hull(pads) -> "shapely.Geometry":
     return shapely.unary_union([p.poly for p in pads]).convex_hull
 
 
+def _bus_pins(bg, tap) -> list:
+    """The bus-voltage pins of a tap pad's own chip on the tap's net: a power
+    monitor (INA226, INA238) reads the bus on VBUS, a high-impedance input
+    normally strapped to IN- beside it, so the strap is part of the line."""
+    return [p for p in bg.pads_of(net=tap.net, ref=tap.ref)
+            if p is not tap and BUS_PIN.match(_pin(p.pinfunction or ""))]
+
+
 def _best_line(bg, taps: list[dict], ends: list) -> dict | None:
     """The tap and shunt pad whose line is clean (reached, no joins),
     shortest first; else the first tried, for the reason."""
     tried = []
     for t in taps:
         for sp in ends:
-            w = _line_walk(bg, t["pad"], sp)
+            w = _line_walk(bg, t["pad"], sp, _bus_pins(bg, t["pad"]))
             mm = sum(x.length for x in w["line"] if isinstance(x, geom.Track))
             tried.append((not w["reached"] or bool(w["joins"]), mm,
                           {**w, "tap": t, "end": sp, "mm": mm}))
