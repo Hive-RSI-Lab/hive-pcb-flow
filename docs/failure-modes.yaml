@@ -1315,6 +1315,21 @@ modes:
   - lumina-node
   sources:
   - '#2124'
+- id: PI-23
+  category: PI
+  mode: A driver's supply capacitor returned to the wrong pin for its FET
+  shows: false current trips, jittery or low output current
+  catch: a data row per driver (pin, gate charge limit, return pin) read against the FET's gate charge
+  coverage:
+    script: check_pin_caps
+    rule: pin_cap_return
+    level: L2
+  target_level: L2
+  gap: only the drivers in reference/cap_returns.yaml (LM3409 today); a FET with no gate charge on file is listed, not judged
+  hit_on:
+  - lumina-flash
+  sources:
+  - '#2126'
 - id: PROT-01
   category: PROT
   mode: No ESD protection on a user-touch connector

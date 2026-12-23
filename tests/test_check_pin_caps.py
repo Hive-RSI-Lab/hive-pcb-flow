@@ -1,5 +1,6 @@
-"""check_pin_caps (issues #2124, #1624): a chip's own supply, timing and
-analog input capacitors stay by the pin, listed in decoupling.json or not."""
+"""check_pin_caps (issues #2124, #1624, #2126): a chip's own supply, timing
+and analog input capacitors stay by the pin, listed in decoupling.json or not,
+and a driver's supply capacitor returns to the pin its FET allows."""
 from __future__ import annotations
 
 import json
@@ -152,7 +153,113 @@ def test_the_planted_fault_and_its_quiet_twin(tmp_path):
     assert "C12" in bad["violations"][0]["refs"]
 
 
+LM = [("U1", "9", "/VCC", 0, 0, "VCC_9"), ("U1", "10", "VIN", 0, 1, "VIN_10"),
+      ("U1", "7", "/CSN", 0, 2, "CSN_7")]
+GATE = [("U1", "6", "/G", 0, 3, "PGATE_6"), ("Q1", "1", "/G", 5, 3, "G")]
+
+
+def _driver(tmp_path, name, qg="44nC@10V", back="VIN", gate=GATE,
+            value="LM3409HVMY/NOPB"):
+    """An LM3409 with its VCC capacitor to `back`; payload of the check."""
+    pcb = _board(tmp_path, [*LM, *gate, ("C1", "1", "/VCC", 1, 0),
+                            ("C1", "2", back, 1, 1)], name)
+    text = pcb.read_text(encoding="utf-8")
+    for ref, field, v in (("U1", "Value", value), ("Q1", "LCSC", "C99")):
+        at = f'(property "Reference" "{ref}"'
+        assert at in text
+        text = text.replace(at, f'(property "{field}" "{v}") {at}')
+    pcb.write_text(text, encoding="utf-8")
+    parts = tmp_path / f"{name}-parts"
+    parts.mkdir()
+    attrs = [{"name": "Gate Charge(Qg)", "value": qg}] if qg else []
+    (parts / "parts.json").write_text(json.dumps(
+        {"parts": [{"lcsc": "C99", "attributes": attrs}]}), encoding="utf-8")
+    return _run(pcb, "--parts", str(parts))
+
+
+def _returns(payload):
+    return [(v["severity"], v["pin"], v["fet"], v["qg_nc"], v["return_to"])
+            for v in payload["violations"] if v["kind"] == "pin_cap_return"]
+
+
+def test_a_large_fet_wants_the_driver_capacitor_on_the_sense_pin(tmp_path):
+    p = _driver(tmp_path, "a")
+    assert _returns(p) == [("warning", "U1.9", "Q1", 44.0, "CSN")]
+    assert "C1" in p["violations"][0]["refs"]
+    assert "/CSN" in p["violations"][0]["msg"]
+    # a small FET may have it on VIN, and a large one on CSN is right
+    assert _returns(_driver(tmp_path, "b", qg="20nC")) == []
+    assert _returns(_driver(tmp_path, "c", back="/CSN")) == []
+    assert _returns(_driver(tmp_path, "d", qg="30nC@10V")) == []
+    # another driver has no such rule
+    assert _returns(_driver(tmp_path, "e", value="LM3404")) == []
+
+
+def test_the_largest_listed_gate_charge_counts(tmp_path):
+    p = _driver(tmp_path, "a", qg="20nC@4.5V、40nC@10V")
+    assert _returns(p) == [("warning", "U1.9", "Q1", 40.0, "CSN")]
+
+
+@pytest.mark.parametrize("record, want", [
+    ({"notes": ["RthJC 2.5 C/W max; Qg(10V) 44 nC typ, Rg 2 Ohm typ"]}, 44),
+    ({"notes": ["Qg 5.6 nC at 4.5 V, 12.3 nC at 10 V; Ciss 606 pF"]}, 12.3),
+    ({"x": [{"param": "Qg total gate charge", "value": 25, "unit": "nC"},
+            {"param": "Qgd gate-drain charge", "value": 70, "unit": "nC"}]},
+     25),
+    ({"notes": ["Qgs 9 nC; Ciss 606 pF"]}, 54),      # no Qg: the listing's
+])
+def test_the_datasheet_record_goes_before_the_listing(record, want):
+    row = {"attributes": [{"name": "Gate Charge(Qg)", "value": "54nC@10V"}]}
+    assert cpc.gate_charge(row, record)[0] == want
+
+
+def test_a_fet_with_no_gate_charge_is_listed_not_judged(tmp_path):
+    p = _driver(tmp_path, "a", qg=None)
+    assert _returns(p) == []
+    assert [(n["pin"], n["fet"]) for n in p["not_judged"]] == [("U1.9", "Q1")]
+
+
+def test_the_gate_is_found_behind_a_resistor_and_a_turn_off_helper_is_not_it(
+        tmp_path):
+    gate = [("U1", "6", "/G0", 0, 3, "PGATE_6"), ("R1", "1", "/G0", 2, 3),
+            ("R1", "2", "/G", 3, 3), ("Q1", "1", "/G", 5, 3, "G"),
+            ("Q2", "1", "/G0", 5, 6, "B"), ("Q2", "3", "/G", 5, 7, "E")]
+    p = _driver(tmp_path, "a", gate=gate)
+    assert [r[2] for r in _returns(p)] == ["Q1"]
+    assert "not_judged" not in p
+
+
+def test_a_driver_with_unnamed_pins_is_listed_not_judged(tmp_path):
+    p = _run(_board(tmp_path, [("U1", "9", "/VCC", 0, 0)]))
+    assert "not_judged" not in p            # value "x": not a listed driver
+    pcb = _board(tmp_path, [("U1", "9", "/VCC", 0, 0, "VCC")], "b")
+    net = pcb.with_suffix(".net")
+    net.write_text(net.read_text(encoding="utf-8").replace(
+        '(value "x")', '(value "LM3409")'), encoding="utf-8")
+    assert "PGATE" in _run(pcb)["not_judged"][0]["why"]
+
+
+def test_the_return_table_names_its_source():
+    for row in cpc.load_table():
+        assert row["verified"] is True and row["source"] and row["cite"]
+        assert row["qg_limit_nc"] > 0
+
+
+def test_the_planted_return_and_its_quiet_twin(tmp_path):
+    folder = GOLDEN / "mutants" / "vcc-cap-return"
+    board = folder / "usbbuck4.kicad_pcb"
+    bad = _run(board, "--parts", str(folder / "parts"))
+    assert _returns(bad) == [("warning", "U98.9", "Q98", 44.0, "CSN")]
+    assert "C98" in bad["violations"][0]["refs"]
+    data = (folder / "parts" / "parts.json").read_text(encoding="utf-8")
+    (tmp_path / "parts.json").write_text(data.replace("44nC", "20nC"),
+                                         encoding="utf-8")
+    assert _run(board, "--parts", str(tmp_path))["violations"] == []
+
+
 def test_registered_with_a_fixer():
     assert "check_pin_caps" in {c["name"] for c in verify_all.CHECKS}
     assert cluster_violations.FIXER_HINTS["pin_cap_far"] == "placement"
     assert (REPO / "reference" / "remediations" / "pin_cap_far.md").is_file()
+    assert cluster_violations.FIXER_HINTS["pin_cap_return"] == "schematic"
+    assert (REPO / "reference" / "remediations" / "pin_cap_return.md").is_file()

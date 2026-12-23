@@ -1,10 +1,12 @@
 # check_pin_caps: the capacitor a chip's own supply, timing or analog input pin
 # needs close by, whether or not decoupling.json lists it (issues #2124,
 # #1624). Pin names come from the board's own <board>.net beside it (or the
-# one verify_all exports from its schematic).
+# one verify_all exports from its schematic). A driver's capacitor return
+# (#2126) needs its FET's gate charge from parts.json.
 name: check_pin_caps
 needs: []
 args: []
 optional:
+  parts: [--parts, "{parts}"]
   netlist: [--netlist, "{netlist}"]
   decoupling: [--decoupling, "{decoupling}"]

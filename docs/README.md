@@ -909,6 +909,14 @@ A pair with its own `max_dist_mm` in `decoupling.json` is judged there instead.
 Planted fault `bst-cap-far`: usbbuck4's bootstrap capacitor moved past the
 inductor (issues #2124, #1624).
 
+Kind `pin_cap_return` (a warning) is about where a driver's supply capacitor
+returns to. An LM3409's VCC capacitor goes to VIN, but with a FET of more than
+30 nC of gate charge it goes to CSN, or the gate current trips the peak
+current comparator. The parts, pins, limits and pages are rows in
+`reference/cap_returns.yaml`, and the FET's gate charge comes from its
+datasheet record or its parts.json row (`--parts`). A FET with neither is
+listed in `not_judged`. Planted fault `vcc-cap-return` (issue #2126).
+
 ## A USB device's PHY
 
 `check_usb_phy` (verify suite) reads the board's netlist from each connector
