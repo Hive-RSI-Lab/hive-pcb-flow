@@ -14,9 +14,13 @@ Exit contract (SPEC.md section 6): 0 pass, 1 violations, 2 error.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
+import signal
 import sys
+import threading
 from pathlib import Path
 
 
@@ -81,6 +85,9 @@ def stamp(payload: dict, input_path) -> dict:
     """Attach the provenance fields gate.py --report validates (U2, codex C4):
     schema version, generation time (UTC), input path and its NORMALIZED
     design digest (statelib norms - byte hashes churn on UUID/EOL noise).
+    For a board file it also records constraints_digest, the digest of the
+    constraints.json that governs it (find_constraints), when there is one,
+    so release can tell a report made before a constraints edit (#1609).
     Digest failures degrade to None (the report stays usable standalone;
     gate.py refuses a report without a digest)."""
     from datetime import datetime, timezone
@@ -96,6 +103,14 @@ def stamp(payload: dict, input_path) -> dict:
             payload["input_digest"] = sl.hash_artifact(p, sl.norm_for_path(p))
         except Exception:
             payload["input_digest"] = None
+        if p.suffix.lower() == ".kicad_pcb":
+            try:
+                cons = find_constraints(p)
+                if cons is not None:
+                    payload["constraints_digest"] = _statelib().hash_artifact(
+                        cons, "json_canonical")
+            except Exception:
+                pass
     return payload
 
 
@@ -259,10 +274,39 @@ def emit(payload: dict, out: str | None) -> int:
         # a report path into a directory that does not exist yet must not
         # crash AFTER the script has already changed the board
         Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(text, encoding="utf-8")
+        # whole or absent: an agent polling for the file never reads half
+        tmp = Path(out).with_name(f".{Path(out).name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     else:
         print(text)
     return {"pass": 0, "violations": 1}.get(payload.get("status"), 2)
+
+
+def _exit_on_term(signum, _frame):
+    # a second SIGTERM must not cut the caller's clean-up short
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def term_raises():
+    """Inside, a SIGTERM (an outer `timeout`, a bench's own limit) raises
+    SystemExit(143) instead of ending Python without its finally and except
+    blocks. SIGINT already raises KeyboardInterrupt. Only the main thread may
+    set a handler; elsewhere this does nothing."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    old = signal.signal(signal.SIGTERM, _exit_on_term)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if old is None else old)
 
 
 def cli_wrap(script: str, fn) -> int:

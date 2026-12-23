@@ -33,6 +33,11 @@ Criteria -> tests:
     exit 1, missing batch -> exit 2, corrupt non-dict tracking.json,
     --out write failure keeps the exit contract, wip steps, --batch
     override                        -> test_track_*
+  - order_track: the placed order's copperWeight / insideCuprumThickness
+    differing from the design's weight (stackup.md Chosen, or the
+    attestation) is copper_mismatch -> violations; a match passes; a
+    detail or design with no weight leaves a copper_note (#1606)
+                                     -> test_track_copper_*
   - order_submit --api mocked end-to-end (upload->audit->calculate ->
     api_quote.json; create NEVER called), pcbParam per the hendley
     PcbOrderCraftData table (layer/width/length/qty/thickness + every
@@ -632,6 +637,85 @@ def test_track_batch_flag_overrides(tmp_path):
     payload = order_track.run(ws, batch="OVERRIDE", session=fake)
     assert fake.calls == [("order_detail", "OVERRIDE")]
     assert payload["batch_num"] == "OVERRIDE"
+
+
+def _stackup(ws, chosen):
+    (ws / "architecture").mkdir(parents=True, exist_ok=True)
+    (ws / "architecture" / "stackup.md").write_text(
+        f"# Stackup\n\n## Chosen stackup\n\n{chosen}\n", encoding="utf-8")
+
+
+def _copper_detail(copper, inner=None):
+    d = detail_data(3)
+    d["orderItem"][0]["pcbItem"]["copperWeight"] = copper
+    if inner is not None:
+        d["orderItem"][0]["pcbItem"]["insideCuprumThickness"] = inner
+    return d
+
+
+def test_track_copper_mismatch_is_a_violation(tmp_path, monkeypatch):
+    """A 2 oz design placed at the site's default 1 oz: copper_mismatch,
+    exit 1 (#1606)."""
+    ws = make_ws(tmp_path)
+    _stackup(ws, "JLC2313_1.6_2oz")
+    fake = FakeSession(order_detail=ok_resp(_copper_detail("1")))
+    monkeypatch.setattr(order_track, "_make_session", lambda: fake)
+    out = tmp_path / "t.json"
+    code = order_track.main(["--workspace", str(ws), "--out", str(out)])
+    assert code == 1
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["status"] == "violations"
+    [m] = payload["copper_mismatch"]
+    assert (m["layer"], m["ordered_oz"], m["design_oz"]) == ("outer", 1.0, 2.0)
+    assert "stackup.md" in m["design_source"]
+
+
+def test_track_copper_match_passes(tmp_path):
+    ws = make_ws(tmp_path)
+    _stackup(ws, "JLC2313_1.6_2oz")
+    payload = order_track.run(ws, session=FakeSession(
+        order_detail=ok_resp(_copper_detail("2oz"))))
+    assert payload["status"] == "pass"
+    assert payload["copper_mismatch"] == []
+    assert payload["copper_note"] is None
+
+
+def test_track_copper_inner_mismatch(tmp_path):
+    """A 4-layer order whose inner copper differs from the stackup's."""
+    ws = make_ws(tmp_path)
+    _stackup(ws, "JLC04161H-1080B")
+    payload = order_track.run(ws, session=FakeSession(
+        order_detail=ok_resp(_copper_detail(1, inner="1"))))
+    assert payload["status"] == "violations"
+    assert [m["layer"] for m in payload["copper_mismatch"]] == ["inner"]
+    assert payload["copper_mismatch"][0]["design_oz"] == 0.5
+
+
+def test_track_copper_attestation_wins(tmp_path):
+    """The release attestation's bound weight is the one compared."""
+    ws = make_ws(tmp_path)
+    (ws / "fab" / "attestation.json").write_text(json.dumps(
+        {"manufacturing": {"copper_weight_oz": 2.0}}), encoding="utf-8")
+    payload = order_track.run(ws, session=FakeSession(
+        order_detail=ok_resp(_copper_detail("1"))))
+    assert payload["status"] == "violations"
+    assert payload["copper_mismatch"][0]["design_source"] == \
+        "fab/attestation.json"
+
+
+def test_track_copper_unstated_is_a_note(tmp_path):
+    """No weight in the detail, or none in the design: a note, no finding."""
+    ws = make_ws(tmp_path)
+    _stackup(ws, "JLC2313_1.6_2oz")
+    p1 = order_track.run(ws, session=FakeSession(
+        order_detail=ok_resp(detail_data(3))))
+    assert p1["status"] == "pass"
+    assert "no copperWeight" in p1["copper_note"]
+    ws2 = make_ws(tmp_path / "b")
+    p2 = order_track.run(ws2, session=FakeSession(
+        order_detail=ok_resp(_copper_detail("1"))))
+    assert p2["status"] == "pass"
+    assert "design copper weight unknown" in p2["copper_note"]
 
 
 # ============================================ order_submit --api (mocked)

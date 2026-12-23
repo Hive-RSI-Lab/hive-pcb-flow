@@ -20,6 +20,9 @@ Subcommands:
                the build is a no-op (immutability); --force reissues.
   verify       Re-verify the recorded attestation against the current tree
                and state. Read-only. Exit 0 valid / 1 invalid.
+  build and verify both name, in `stale_reports`, every stamped report
+  under reports/ that no longer matches the current board, its constraints
+  or the checkers (a warning: it changes no exit code).
   disposition  Print the DERIVED release disposition (never hand-set):
                draft, engineering-validated, release-candidate, order-ready,
                ordered, built, bring-up-passed, derated, rework-required,
@@ -63,6 +66,15 @@ def _ledger_notes(ws: Path) -> dict:
             **({"listed_ledger_facts": listed} if listed else {})}
 
 
+def _notes(ws: Path) -> dict:
+    """The ledger notes plus stale_reports: stamped reports under reports/
+    that no longer match the current board, constraints or checkers (#1609,
+    releaselib.stale_reports). Named, never refused: regenerate or remove
+    them before the release package ships."""
+    stale = releaselib.stale_reports(ws)
+    return {**_ledger_notes(ws), **({"stale_reports": stale} if stale else {})}
+
+
 def run(argv=None) -> tuple[dict, str | None, int]:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -99,12 +111,12 @@ def run(argv=None) -> tuple[dict, str | None, int]:
             ws, max_report_age_h=args.max_report_age_h)
         if att is None:
             result.update(status="violations", problems=problems,
-                          attestation=None, **_ledger_notes(ws))
+                          attestation=None, **_notes(ws))
             return result, args.out, 1
         if not args.force:
             existing = releaselib.verify(ws)
             if existing.get("valid"):
-                result.update(**_ledger_notes(ws))
+                result.update(**_notes(ws))
                 result.update(status="pass", action="unchanged",
                               rev=existing.get("rev"),
                               attestation_sha256=existing
@@ -120,7 +132,7 @@ def run(argv=None) -> tuple[dict, str | None, int]:
                                       "than HEAD; --force to reissue")
                 return result, args.out, 0
         path = releaselib.write_attestation(ws, att)
-        result.update(**_ledger_notes(ws))
+        result.update(**_notes(ws))
         result.update(status="pass",
                       action="reissued" if att.get("supersedes") else "issued",
                       attestation=str(path).replace("\\", "/"),
@@ -132,7 +144,7 @@ def run(argv=None) -> tuple[dict, str | None, int]:
     if args.cmd == "verify":
         v = releaselib.verify(ws)
         result.update(status="pass" if v["valid"] else "violations", **v,
-                      **_ledger_notes(ws))
+                      **_notes(ws))
         return result, args.out, 0 if v["valid"] else 1
 
     # disposition

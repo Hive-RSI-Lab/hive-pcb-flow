@@ -13,9 +13,13 @@ trunk uses, so a dead-end stub or a test-point branch does not count), plus
 the via BARREL wherever that path changes layer: the dielectric heights
 between the two layers, and the copper of the layers in between, from the
 board's stackup (geom.Stackup; FR4 defaults when the board has no stackup
-block, flagged stackup_assumed). The barrel below the exit layer is a stub,
-not path, and is not counted. The delay of each net (ps) is reported too, as
-a fact, from the effective permittivity of each segment's layer.
+block, flagged stackup_assumed). A via in a terminal pad counts too: when
+the path's end track is on another layer than its SMD pad, the barrel from
+that track's layer up to the pad is path. The barrel below the exit layer is
+a stub, not path, and is not counted. Where the path crosses a same-layer
+cap-overlap join instead of the short tracks it skips (a router's staircase,
+a corner jog), the join's endpoint distance counts as track on that layer.
+The delay of each net (ps) is reported too, as a fact, from the effective permittivity of each segment's layer.
 
 constraints.json "length_groups": a list of
     {"name": "BYTE0",
@@ -65,7 +69,6 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
-import heapq
 import itertools
 import math
 import re
@@ -138,37 +141,6 @@ def layer_eps_eff(bg, layer: str) -> float:
     return er
 
 
-def _path(g: netconn.NetGraph, a, b):
-    """Dijkstra a -> b returning (length, [edge_id, ...]) or None."""
-    if a not in g.adj or b not in g.adj:
-        return None
-    tie = itertools.count()
-    dist = {a: 0.0}
-    prev: dict = {}
-    pq = [(0.0, next(tie), a)]
-    while pq:
-        d, _, u = heapq.heappop(pq)
-        if u == b:
-            break
-        if d > dist.get(u, math.inf):
-            continue
-        for v, w, eid in g.adj[u]:
-            nd = d + w
-            if nd < dist.get(v, math.inf):
-                dist[v] = nd
-                prev[v] = (u, eid)
-                heapq.heappush(pq, (nd, next(tie), v))
-    if b not in dist:
-        return None
-    edges = []
-    node = b
-    while node != a:
-        node, eid = prev[node]
-        edges.append(eid)
-    edges.reverse()
-    return dist[b], edges
-
-
 def net_length(bg, net: str, terminals=None) -> dict:
     """The routed length of `net`: track + via barrel along the copper path
     between its two farthest terminal pads (module doc). `terminals` limits
@@ -188,33 +160,67 @@ def net_length(bg, net: str, terminals=None) -> dict:
         return {**out, "connected": False, "length_mm": 0.0,
                 "pads": sorted(f"{p.ref}.{p.number}" for p in pads)}
     g = netconn.build(bg, net)
+    pad_by = {f"{p.ref}.{p.number}": p for p in pads}
     named = [(f"{p.ref}.{p.number}", netconn.pad_node(g, p)) for p in pads]
     named = [(n, node) for n, node in named if node is not None]
     best = None
     for (na, a), (nb, b) in itertools.combinations(named, 2):
-        r = _path(g, a, b)
+        r = netconn.shortest_path(g, a, b)
         if r is not None and (best is None or r[0] > best[0][0]):
             best = (r, na, nb)
     if best is None:
         return {**out, "connected": False, "length_mm": checklib.rnd(total),
                 "track_mm": checklib.rnd(total), "via_mm": 0.0,
                 "pads": sorted(n for n, _ in named)}
-    (_, edges), na, nb = best
-    path_tracks = [g.tracks[e] for e in edges if e in g.tracks]
-    track_mm = sum(t.length for t in path_tracks)
-    via_mm, vias, prev_layer = 0.0, 0, None
+    (_, steps), na, nb = best
+    path_tracks = [g.tracks[e] for _, _, _, e in steps if e in g.tracks]
+    # A same-layer cap-overlap join ("pt" to "pt") on the path stands for
+    # copper the path crosses instead of the tracks it skips (a router's
+    # staircase or a corner jog): its endpoint distance is path length too,
+    # on the layer of the tracks it joins. Leaving it out made every skipped
+    # jog vanish from the length.
+    track_mm = via_mm = delay_ps = 0.0
+    vias, prev_layer, pending = 0, None, 0.0
     by_layer: dict[str, float] = {}
-    delay_ps = 0.0
-    for t in path_tracks:
-        by_layer[t.layer] = by_layer.get(t.layer, 0.0) + t.length
-        delay_ps += t.length * math.sqrt(layer_eps_eff(bg, t.layer)) / C_MM_PER_PS
+
+    def add(layer, mm):
+        nonlocal track_mm, delay_ps
+        track_mm += mm
+        by_layer[layer] = by_layer.get(layer, 0.0) + mm
+        delay_ps += mm * math.sqrt(layer_eps_eff(bg, layer)) / C_MM_PER_PS
+
+    for u, v, w, e in steps:
+        if e not in g.tracks:
+            if u[0] == "pt" and v[0] == "pt" and w > 0:
+                if prev_layer is None:
+                    pending += w          # before the first track: its layer
+                else:
+                    add(prev_layer, w)
+            continue
+        t = g.tracks[e]
         if prev_layer is not None and t.layer != prev_layer:
             b = barrel_mm(bg, prev_layer, t.layer)
             via_mm += b
             vias += 1
             # a barrel is surrounded by dielectric: its delay uses the mean er
             delay_ps += b * math.sqrt(_mean_er(bg)) / C_MM_PER_PS
+        add(t.layer, t.length + pending)
+        pending = 0.0
         prev_layer = t.layer
+    # A via in the terminal pad: the path's end track is on another layer
+    # than the (SMD) pad, so the signal climbs the barrel from that track's
+    # layer to the pad's. It is path, not stub, and counts like any other.
+    if path_tracks:
+        for name, t in ((na, path_tracks[0]), (nb, path_tracks[-1])):
+            pad_layers = getattr(pad_by.get(name), "layers", ()) or ()
+            if pad_layers and t.layer not in pad_layers:
+                bs = [barrel_mm(bg, pl, t.layer) for pl in pad_layers]
+                bs = [x for x in bs if x > 0]
+                if bs:
+                    b = min(bs)
+                    via_mm += b
+                    vias += 1
+                    delay_ps += b * math.sqrt(_mean_er(bg)) / C_MM_PER_PS
     return {**out, "connected": True, "path_tracks": path_tracks,
             "length_mm": checklib.rnd(track_mm + via_mm),
             "track_mm": checklib.rnd(track_mm), "via_mm": checklib.rnd(via_mm),

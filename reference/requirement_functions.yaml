@@ -1,0 +1,82 @@
+# requirement_functions.yaml - what a function named in requirements.md
+# sections 1-2 looks like in the netlist, for check_requirements.py's
+# req_block_missing (read through scripts/lib/reqtrace.py).
+#
+#   name       how the warning calls it
+#   words      regex: how the requirements name it. Keep it to words that can
+#              only mean a thing on this board; a sentence that denies it, or
+#              puts it off the board, is skipped by the script.
+#   parts      regex over "ref value footprint lib_id fields..." of each part;
+#              one part that matches is enough
+#   nets       regex over net names, for a function that can be bare pads
+#   looks_for  the same in words, for the warning
+#
+# All regexes ignore case. A row must stay silent on a board that has the
+# function in any usual form, so list the generous spellings: a miss here is
+# a missed warning, a tight row is a false one.
+functions:
+- name: USB connector
+  words: '\bUSB[\s-]*(?:C|A|micro|mini|type|receptacle|connector|input|port)\b|\b(?:micro|mini)[\s-]?B?\s?USB\b'
+  parts: 'usb|type-?c|TYPE_C'
+  looks_for: a USB receptacle
+- name: battery connection
+  words: '\b(?:li-?po|li-?ion|18650|CR20\d\d|coin\s+cell|battery\s+(?:connector|holder|input|pads?))\b'
+  parts: '^BT\d|batt|li-?po|18650|CR20\d\d|JST'
+  nets: 'BAT|CELL'
+  looks_for: a battery, its holder or connector, or a BAT net
+- name: battery charger
+  words: '(?<!USB-C )(?<!USB )(?<!PD )(?<!wall )(?<!phone )(?<!/)\bcharger\b|\bcharges\s+(?:the|that|a|its)\s+(?:cell|battery|li-?po)'
+  parts: 'charg|TP40|TP5\d|MCP738|BQ2|LTC40|LTC4[01]|CN30|ETA40|IP5\d|SGM410|MAX155|MAX179|ME40|LGS5|LTH7'
+  looks_for: a charger IC
+- name: debug or programming port
+  words: '\b(?:SWD|SWIO|JTAG|(?:debug|programming)\s+(?:port|header|connector|pads?|interface))\b'
+  parts: 'swd|jtag|tag-?connect|debug|\bprog'
+  nets: 'SWD|SWIO|SWCLK|JTAG|\bTCK\b|\bTMS\b|UPDI|PGED|USB_?D|\bD[+-]|\bD[PM]\b'
+  looks_for: a debug header, or SWDIO/SWCLK, JTAG, UPDI or USB data nets
+- name: Qwiic or STEMMA QT connector
+  words: '\b(?:qwiic|stemma)\b'
+  parts: 'qwiic|stemma|JST_?SH|SH_?SM04|SM04B|SH1\.0|1\.0-?4P|P1\.00mm|1\.0mm'
+  looks_for: a 4-pin 1.0 mm JST SH connector
+- name: Ethernet jack
+  words: '\b(?:RJ-?45|magjack|ethernet\s+(?:jack|port|connector))\b'
+  parts: 'rj-?45|magjack|ethernet|8P8C|HR9\d|HY9\d'
+  looks_for: an RJ45 jack
+- name: memory card socket
+  words: '\b(?:micro-?\s?SD|SD\s+card|TF\s+card)\b'
+  parts: 'micro-?_?sd|sd_?card|\bTF\b|TF-|_SD_'
+  looks_for: a card socket
+- name: barrel jack
+  words: '\b(?:barrel\s+(?:jack|connector)|DC\s+jack)\b'
+  parts: 'barrel|DC-?0\d\d|DC_?jack|PJ-'
+  looks_for: a DC barrel jack
+- name: screw terminal
+  words: '\b(?:screw|pluggable)\s+terminals?\b|\bterminal\s+blocks?\b'
+  parts: 'terminal|screw|phoenix|KF\d|DB\d|WJ\d|MKDS|5\.0[08]|3\.[58]\d?mm|HT\d'
+  looks_for: a terminal block
+- name: SMA connector
+  words: '\bSMA\s+(?:female|jack|connector|input|output|edge)\b|\b(?:input|output)\s+SMA\b'
+  parts: '\bSMA|_SMA|coax'
+  looks_for: an SMA jack
+- name: button
+  words: '\b(?:push-?\s?buttons?|(?:user|reset|boot|tactile)\s+(?:and\s+\w+\s+)?buttons?|tact\s+switch(?:es)?)\b'
+  parts: '^SW\d|^S\d|^BTN|button|switch_push|tact|_PUSH|TS-|SW_'
+  looks_for: a push button (SW, BTN)
+- name: buzzer
+  words: '\b(?:buzzer|piezo\s+sounder|speaker)\b'
+  parts: '^BZ\d|^LS\d|buzz|speaker|piezo'
+  nets: 'SPK|SPEAKER|OUT[LR]?[PN+-]'
+  looks_for: a buzzer or speaker
+- name: display
+  words: '\b(?:OLED|LCD|e-?paper|TFT|7-segment)\b'
+  parts: 'oled|lcd|e-?paper|tft|display|SSD13|ST77|7.?seg|FPC'
+  looks_for: a display or its connector
+- name: CAN interface
+  words: '\bCAN(?:-FD|\s+FD|\s+bus|\s+transceiver|\s+interface)\b'
+  parts: 'TJA1|SN65HVD|MCP25[56]|TCAN|ISO10|CAN_|MAX330|ATA656'
+  nets: 'CAN_?[HL]|CAN_?[RT]X'
+  looks_for: a CAN transceiver or CANH/CANL nets
+- name: RS-485 interface
+  words: '\bRS-?485\b'
+  parts: 'RS-?485|MAX[34]48|SP3485|SN65|THVD|ISO308|ADM(?:248|2[45]8)|ST348'
+  nets: '485'
+  looks_for: an RS-485 transceiver

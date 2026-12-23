@@ -1237,6 +1237,45 @@ def test_researcher_contract_names_the_load_bearing_rules():
     assert "No web tools" in reader
 
 
+def test_brief_carries_a_proportionate_work_budget(opened):
+    """D6m: the brief sizes the answer (records per class, pages, minutes)
+    and says the brief is the interface, so a P2 researcher neither reads
+    pcb-flow's source nor writes four records where one class needs two -
+    and never drops a missing class to stay inside the budget."""
+    brief = opened["open"]["tasks"][0]["brief"]
+    assert len(brief["missing"]) == 2 and brief["checklist_template"] is None
+    assert brief["budget"] == {"records_per_class": 2, "records_max": 4,
+                               "page_reads_max": 12, "minutes": 10}
+    scope = brief["policy"]["scope"]
+    assert "at least one record" in scope and "OPEN" in scope
+    assert "scripts/lib/" in scope
+
+
+@pytest.mark.parametrize("missing,checklist,expect", [
+    ([{"class": "power-loop"}], False, 2),
+    ([], False, 2),
+    (None, False, 2),
+    ([{"class": c} for c in "abc"], False, 6),
+    # a new checklist's class count is unknown at open: per class only
+    ([{"class": "coverage-checklist"}], True, None),
+])
+def test_work_budget_scales_with_the_missing_classes(missing, checklist,
+                                                     expect):
+    task = {"gap": {"missing": missing}, "checklist_needed": checklist}
+    budget = researchlib.work_budget(task)
+    assert budget["records_max"] == expect
+    assert budget["records_per_class"] == 2
+
+
+def test_researcher_doc_keeps_every_class_inside_the_budget():
+    doc = (SKILL / "agents" / "researcher.md").read_text(encoding="utf-8")
+    flat = " ".join(doc.split())
+    assert "gets at least one record" in flat
+    assert "records_per_class" in flat and "page_reads_max" in flat
+    assert "pcb-flow's own source" in flat
+    assert "name that class in OPEN" in flat
+
+
 def test_learnlib_targets_workspace_research_records():
     body = ("promote boards/demo/research/records/llc-tank.yaml and "
             "boards/demo/research/checklists/llc.yaml")

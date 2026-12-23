@@ -155,6 +155,71 @@ def test_instanced_copies_stay_on_the_9001_series(tmp_path):
     assert not (_pwr_refs(root) & per_block)
 
 
+# ---------------------------------------- local label named like a power net
+
+def test_clash_is_a_kept_label_named_like_a_power_symbol():
+    """#1858: a kept local GND while a GND power symbol exists reads as one
+    net but is two; other names don't clash."""
+    assert schlib.label_power_clash({"GND", "IN"}, {"GND", "+3V3"}) == ["GND"]
+    assert schlib.label_power_clash({"IN", "VOUT"}, {"GND"}) == []
+    assert schlib.label_power_clash(set(), {"GND"}) == []
+
+
+def _child_own_gnd() -> schlib.Sheet:
+    """A child whose ground is a local GND label with no GND symbol."""
+    ch = schlib.Sheet("cg", pwr_base=9001)
+    ch.add_component("Device:R", "R1", "1k", at=(50.8, 50.8),
+                     footprint="Resistor_SMD:R_0603_1608Metric")
+    ch.wire_pins("R1", {"1": "IN", "2": "GND"})
+    ch.hier_pin("IN", ref="R1", pad="1", shape="passive")
+    return ch
+
+
+def test_project_warns_on_a_child_gnd_label_beside_root_power_gnd(
+        tmp_path, capsys):
+    ch = _child_own_gnd()
+    root = schlib.Sheet("rt")
+    root.add_component(
+        "Connector_Generic:Conn_01x02", "J1", "x", at=(25.4, 76.2),
+        footprint="Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical")
+    root.wire_pins("J1", {"1": "IN", "2": "GND"})
+    root.power_symbol_at_pin("J1", "2", "power:GND")
+    p = schlib.Project(root)
+    p.add_sheet(ch, at=(101.6, 50.8), size=(25.4, 12.7), nets=[("IN", "IN")])
+    p.save(tmp_path, readable=False)
+    assert ch.rail_report == {"dropped": 0, "copied": 0}
+    text = (tmp_path / "cg.kicad_sch").read_text("utf-8")
+    assert _labels(text, "GND") == 1          # the netlist is unchanged
+    assert p.label_clash == {"cg": ["GND"]}
+    err = capsys.readouterr().err
+    assert err.count("warning: cg: local label GND") == 1
+
+
+def test_no_clash_when_the_rail_pass_takes_the_labels(tmp_path, capsys):
+    p = _instanced(tmp_path)
+    assert p.label_clash == {}
+    assert "#1858" not in capsys.readouterr().err
+
+
+def test_a_lone_sheet_warns_on_its_own_clash(tmp_path, capsys):
+    """Outside a project, Sheet.save checks the sheet by itself. In one
+    sheet a kept GND label is the mid-wire case (a power copy's pin there
+    would not join), drawn here by hand on a run of its own."""
+    s = _rail_sheet("lone", pwr_base=1)
+    s._add_wire((50.8, 101.6), (50.8 + 2 * schlib.STUB, 101.6))
+    s.sch.add_label("GND", position=(50.8 + schlib.STUB, 101.6))
+    s.save(tmp_path, project=False, readable=False)
+    assert s.label_clash == ["GND"]
+    assert "warning: lone: local label GND" in capsys.readouterr().err
+
+
+def test_a_lone_sheet_without_a_clash_is_quiet(tmp_path, capsys):
+    s = _rail_sheet("quiet", pwr_base=1)
+    s.save(tmp_path, project=False, readable=False)
+    assert s.label_clash == []
+    assert "#1858" not in capsys.readouterr().err
+
+
 # ------------------------------------------------------------ smoke (live)
 
 _OFF = ("schlib.Sheet.rail_labels_to_power = "

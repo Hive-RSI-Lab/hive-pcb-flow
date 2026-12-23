@@ -82,9 +82,10 @@ prints one progress line on stderr, and with --out the report is rewritten
 (status `running`) after every part, so a killed run leaves a record.
 
 `--parts parts/parts.json` pulls every part in ONE paced batch: parts are
-spaced --pace-s apart (auto: 0 for <=10 parts, 15 s for more - EasyEDA's
-CloudFront WAF tripped at 4/35s after ~13 parts while 1/15s ran 31 clean), a
-403/Forbidden failure backs off 90 s and retries once, and duplicate symbol
+spaced --pace-s apart (auto: the first 10 calls unpaced, 15 s after that -
+EasyEDA's CloudFront WAF tripped at 4/35s after ~13 parts while 1/15s ran 31
+clean; an explicit --pace-s paces every call), a 403/Forbidden failure backs
+off 90 s and retries once, then paces every later call, and duplicate symbol
 blocks (easyeda2kicad re-appends any name with a space or '/') are de-duped
 after the batch.
 
@@ -416,11 +417,19 @@ class _Pacer:
     """Spaces the EasyEDA calls of one run pace_s apart, whichever step makes
     them (the WAF counts requests, not parts), and keeps them to the run's
     time budget: fits() says whether one more call (after its pace and any
-    extra wait) would still end inside budget_s."""
+    extra wait) would still end inside budget_s.
 
-    def __init__(self, pace_s: float, budget_s: float | None = None):
+    The first `burst` calls go unpaced (10 unpaced calls never tripped the
+    WAF), then each waits pace_s. A 403 ends the burst: every later call is
+    paced. A 12-part pull went from 165 s of sleeps to 30 s. The burst is
+    per run, so a re-run after a `partial` starts a fresh one; a block there
+    costs one 90 s back-off, then the rest is paced."""
+
+    def __init__(self, pace_s: float, budget_s: float | None = None,
+                 burst: int = 0):
         self.pace_s = pace_s
         self.budget_s = budget_s or None
+        self.burst = max(0, burst)
         self.calls = 0
         self.slept = 0.0
         self.t0 = time.monotonic()
@@ -429,17 +438,24 @@ class _Pacer:
         time.sleep(s)
         self.slept += s
 
+    def _paced(self) -> bool:
+        return self.calls >= max(1, self.burst) and self.pace_s > 0
+
     def wait(self) -> None:
-        if self.calls and self.pace_s > 0:
+        if self._paced():
             self.sleep(self.pace_s)
         self.calls += 1
+
+    def end_burst(self) -> None:
+        """After a 403: pace every call from here on."""
+        self.burst = 0
 
     def fits(self, extra: float = 0.0) -> bool:
         if not self.budget_s:
             return True
         spent = time.monotonic() - self.t0
         est = (spent - self.slept) / self.calls if self.calls else EST_CALL_S
-        pace = self.pace_s if self.calls else 0.0
+        pace = self.pace_s if self._paced() else 0.0
         return spent + pace + extra + max(est, MIN_CALL_S) <= self.budget_s
 
     def call_timeout(self) -> float:
@@ -452,10 +468,16 @@ class _Pacer:
         return max(MIN_CALL_S, min(cap, left))
 
 
+# Calls an auto-paced run makes before the pace starts: a pull of up to this
+# many parts never tripped the WAF unpaced.
+AUTO_BURST = 10
+
+
 def _auto_pace(n_parts: int) -> float:
-    """0 s for small pulls, 15 s otherwise (the measured WAF budget: 4/35s
-    tripped CloudFront after ~13 parts; 1/15s ran 31 parts clean)."""
-    return 0.0 if n_parts <= 10 else 15.0
+    """0 s for small pulls, else 15 s between calls once the first AUTO_BURST
+    calls are spent (the measured WAF budget: 4/35s tripped CloudFront after
+    ~13 parts; 1/15s ran 31 parts clean)."""
+    return 0.0 if n_parts <= AUTO_BURST else 15.0
 
 
 def _is_rate_limited(detail: str) -> bool:
@@ -501,6 +523,7 @@ def _pull_all(ids: list[str], base: Path, no_3d: bool, overwrite: bool,
                              "detail": "not started: the run's time budget"}
                             for l in ids[i + 1:]]
                 break
+            pacer.end_burst()
             pacer.sleep(BACKOFF_S)   # CloudFront WAF block clears in ~60-120 s
             r = _pull_one(lcsc, base, no_3d, overwrite,
                           timeout_s=pacer.call_timeout())
@@ -567,6 +590,8 @@ def _restore_models(results: list[dict], base: Path, pacer: _Pacer) -> dict:
                 log = (cp.stdout or "") + (cp.stderr or "")
             except subprocess.TimeoutExpired:
                 log = "easyeda2kicad stalled (EasyEDA or the network)"
+            if _is_rate_limited(log):
+                pacer.end_burst()
             _progress(f"3D {r['lcsc']} {fp['name']}")
             left = _missing_models(Path(fp["file"]), models)
             got = sorted(set(missing) - set(left))
@@ -862,8 +887,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--parts", help="parts/parts.json - pull every parts[].lcsc "
                     "in one paced batch (alternative to --lcsc)")
     ap.add_argument("--pace-s", type=float, default=None,
-                    help="seconds between parts (default auto: 0 for <=10 "
-                         "parts, 15 for more - the EasyEDA WAF budget)")
+                    help="seconds between every EasyEDA call, 3D restores "
+                         "included (default auto: the first 10 calls "
+                         "unpaced, then 15 s each - the EasyEDA WAF budget)")
     ap.add_argument("--out-dir", default=None,
                     help="library directory. Default: <project>/../lib when "
                          "--project is given, else ./lib")
@@ -938,8 +964,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise RuntimeError(f"{args.parts} has no parts[].lcsc ids")
         else:
             ids = list(args.lcsc)
-        pace_s = _auto_pace(len(ids)) if args.pace_s is None else max(0.0, args.pace_s)
-        pacer = _Pacer(pace_s, args.budget_s)
+        if args.pace_s is None:
+            pace_s, burst = _auto_pace(len(ids)), AUTO_BURST
+        else:
+            pace_s, burst = max(0.0, args.pace_s), 0
+        pacer = _Pacer(pace_s, args.budget_s, burst)
         def progress(results):
             # a run killed mid-batch (the tool call's limit) still leaves a
             # record of what it pulled; the fix-ups run at the end
@@ -1008,6 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
             "lib_name": args.lib_name,
             "parts_file": args.parts,
             "paced_s": pace_s,
+            "burst": burst,
             "retried": n_retried,
             "symbol_lib": str(sym_lib) if sym_lib.exists() else None,
             "footprint_lib": str(pretty) if pretty.is_dir() else None,

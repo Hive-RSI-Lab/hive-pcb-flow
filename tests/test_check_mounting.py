@@ -1,6 +1,7 @@
-"""check_mounting: a big board with no mounting hole (#1088). Known answers
-on small planted-fault boards: the fault and its quiet twins (holes,
-declared, castellated, edge card, rail tabs, small board)."""
+"""check_mounting: a big board with no mounting hole (#1088), an outline over
+its cap, declared holes the board lacks and copper under a screw's washer
+(#1593). Known answers on small planted-fault boards: each fault and its quiet
+twins."""
 from __future__ import annotations
 
 import json
@@ -172,6 +173,194 @@ def test_tabs_that_are_not_a_rail_still_warn(tmp_path, top, bottom, depth):
 
 def test_mounts_by_list_matches_the_lint():
     assert tuple(constraints_lint.MOUNTS_BY) == check_mounting.MOUNTS_BY
+    assert tuple(constraints_lint.HOLE_ORIGINS) == check_mounting.ORIGINS
+
+
+# ------------------------------------------------ the case it goes in (#1593)
+
+def _mech(**fields) -> dict:
+    return {"mechanical": fields}
+
+
+def _track(x1, y1, x2, y2, net="N1", layer="F.Cu", width=0.2) -> str:
+    return (f'(segment (start {x1} {y1}) (end {x2} {y2}) (width {width}) '
+            f'(layer "{layer}") (net "{net}"))\n')
+
+
+def _found(pcb, cons=None) -> list[dict]:
+    return check_mounting.check(pcb, cons)[0]
+
+
+def test_outline_over_its_cap_warns(tmp_path):
+    pcb = _board(tmp_path, 40, 30)
+    (v,) = _found(pcb, _mech(outline_max_mm=[38, 32]))
+    assert v["kind"] == "outline_over_cap" and v["severity"] == "warning"
+    assert v["outline_mm"] == [40, 30] and v["over_mm"] == 2
+
+
+@pytest.mark.parametrize("cap", [
+    [40, 30], [30, 40],     # exactly it, and turned a quarter
+    [39.95, 30],            # over by less than the tolerance
+    [100, 100], None,       # roomy, and not declared
+])
+def test_outline_within_its_cap_is_quiet(tmp_path, cap):
+    kinds, seen = _check(_board(tmp_path, 40, 30), _mech(outline_max_mm=cap))
+    assert kinds == [] and seen["outline_max_mm"] == cap
+
+
+def test_a_short_side_over_is_not_hidden_by_a_roomy_long_one(tmp_path):
+    assert _check(_board(tmp_path, 40, 30), _mech(outline_max_mm=[60, 25]))[0] \
+        == ["outline_over_cap"]
+
+
+H4 = {"x": 4, "y": 5, "drill_mm": 3.2}
+H36 = {"x": 36, "y": 25, "drill_mm": 3.2}
+
+
+def test_a_declared_hole_the_board_lacks_errors(tmp_path):
+    # H2 sits 1 mm off its boss; H1 is right and stays unnamed
+    pcb = _board(tmp_path, 40, 30, _hole(4, 5), _hole(35, 25, ref="H2"))
+    (v,) = _found(pcb, _mech(mounting_holes={"holes": [H4, H36]}))
+    assert v["kind"] == "mounting_pattern_mismatch"
+    assert v["severity"] == "error" and v["refs"] == ["H2"]
+    assert (v["declared"]["x"], v["declared"]["y"]) == (36, 25)
+    assert "1.00 mm away" in v["msg"]
+
+
+def test_a_declared_hole_of_the_wrong_drill_errors(tmp_path):
+    pcb = _board(tmp_path, 40, 30, _hole(4, 5, drill=2.7))
+    assert _check(pcb, _mech(mounting_holes={"holes": [H4]}))[0] \
+        == ["mounting_pattern_mismatch"]
+
+
+def test_declared_holes_on_a_board_with_none_error_once_each(tmp_path):
+    vios = _found(_board(tmp_path, 40, 30),
+                  _mech(mounting_holes={"holes": [H4, H36]}))
+    assert [v["kind"] for v in vios] == ["mounting_pattern_mismatch"] * 2
+    assert all("no round hole" in v["msg"] for v in vios)
+
+
+def test_a_matching_pattern_is_quiet(tmp_path):
+    # 0.1 mm off is within tolerance, and an extra hole is fine
+    pcb = _board(tmp_path, 40, 30, _hole(4.1, 5), _hole(36, 25, ref="H2"),
+                 _hole(20, 15, ref="H3"))
+    for origin in ({}, {"origin": "top_left"}, {"origin": "file"}):
+        pat = {"holes": [H4, H36], **origin}
+        assert _check(pcb, _mech(mounting_holes=pat))[0] == []
+
+
+def test_a_pattern_measured_from_the_bottom(tmp_path):
+    pcb = _board(tmp_path, 40, 30, _hole(4, 25), _hole(30, 5, ref="H2"))
+    holes = [{"x": 4, "y": 5, "drill_mm": 3.2},
+             {"x": 30, "y": 25, "drill_mm": 3.2}]
+    up = _mech(mounting_holes={"origin": "bottom_left", "holes": holes})
+    assert _check(pcb, up)[0] == []
+    # read as y down, both miss, and the message says why
+    vios = _found(pcb, _mech(mounting_holes={"holes": holes}))
+    assert len(vios) == 2
+    assert all("fits with origin bottom_left" in v["msg"] for v in vios)
+
+
+def test_a_parts_own_screw_hole_fills_the_pattern(tmp_path):
+    jack = ('(footprint "Connector:Jack" (layer "F.Cu") (at 4 5)\n'
+            ' (property "Reference" "J1" (at 0 -3 0) (layer "F.SilkS"))\n'
+            ' (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) '
+            '(layers "*.Cu" "*.Mask"))\n'
+            ' (pad "1" thru_hole circle (at 6 0) (size 1.6 1.6) (drill 1) '
+            '(layers "*.Cu" "*.Mask") (net "N1")))\n')
+    assert _check(_board(tmp_path, 40, 30, jack),
+                  _mech(mounting_holes={"holes": [H4]}))[0] == []
+
+
+BAD = [
+    {"outline_max_mm": 50}, {"outline_max_mm": [50]},
+    {"outline_max_mm": [50, 0]}, {"outline_max_mm": [50, "40"]},
+    {"outline_max_mm": [True, 40]},
+    {"mounting_holes": [H4]}, {"mounting_holes": {"holes": []}},
+    {"mounting_holes": {"holes": [{"x": 4, "y": 5}]}},
+    {"mounting_holes": {"holes": [{**H4, "drill_mm": 0}]}},
+    {"mounting_holes": {"holes": [H4], "origin": "centre"}},
+]
+
+
+@pytest.mark.parametrize("fields", BAD)
+def test_the_check_and_the_lint_refuse_the_same_declarations(tmp_path, fields):
+    with pytest.raises(checklib.CheckError):
+        _found(_board(tmp_path, 40, 30), _mech(**fields))
+    assert _lint_errors(tmp_path, _mech(**fields)) == ["bad_type"]
+
+
+def test_the_lint_takes_what_the_check_takes(tmp_path):
+    good = _mech(outline_max_mm=[50, 40.5],
+                 mounting_holes={"origin": "file", "holes": [H4]})
+    assert _lint_errors(tmp_path, good) == []
+
+
+def _lint_errors(tmp_path, doc) -> list[str]:
+    p = tmp_path / "constraints.json"
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return [v["kind"] for v in constraints_lint.lint_file(p)[0]
+            if v["severity"] == "error"]
+
+
+def test_copper_under_a_washer_warns(tmp_path):
+    # its edge 2.4 mm from the centre: clear of the 1.6 mm drill radius,
+    # inside the 3.2 mm washer
+    pcb = _board(tmp_path, 40, 30, _hole(10, 10), _track(12.5, 5, 12.5, 15))
+    (v,) = _found(pcb)
+    assert v["kind"] == "copper_under_washer" and v["severity"] == "warning"
+    assert v["net"] == "N1" and v["layer"] == "F.Cu" and v["refs"] == ["H1"]
+    assert v["centre_gap_mm"] == pytest.approx(2.4, abs=0.01)
+
+
+def test_copper_under_a_washer_on_the_back_warns(tmp_path):
+    pcb = _board(tmp_path, 40, 30, _hole(10, 10),
+                 _track(12.5, 5, 12.5, 15, layer="B.Cu"))
+    (v,) = _found(pcb)
+    assert v["kind"] == "copper_under_washer" and v["layer"] == "B.Cu"
+
+
+def test_copper_that_a_washer_may_touch_is_quiet(tmp_path):
+    ring = (' (pad "1" thru_hole circle (at 0 0) (size 5 5) (drill 3.2) '
+            '(layers "*.Cu" "*.Mask") (net "N1"))')
+    for name, items in {
+        "ground": (_hole(10, 10), _track(12.5, 5, 12.5, 15, net="GND")),
+        "own": (_hole(10, 10, extra_pad=ring), _track(10, 10, 30, 10)),
+        "clear": (_hole(10, 10), _track(13.4, 5, 13.4, 15)),
+        "part": (_hole(10, 10), _part(16, 10)),
+    }.items():
+        assert _check(_board(tmp_path, 40, 30, *items, name=name))[0] == [], \
+            name
+
+
+def test_a_keepout_rect_sets_the_washer(tmp_path):
+    pcb = _board(tmp_path, 40, 30, _hole(10, 10), _track(13.4, 5, 13.4, 15))
+
+    def kinds(rect, **words):
+        return _check(pcb, {"placement": {"keepouts": [
+            {"rect": rect, **words}]}})[0]
+    assert _check(pcb)[0] == []                             # 3.3 mm away
+    assert kinds([6, 6, 14, 14]) == ["copper_under_washer"]  # centred, r 4
+    # named, in a frame of its own
+    assert kinds([106, 106, 114, 114], name="H1 screw head") \
+        == ["copper_under_washer"]
+    assert kinds([106, 106, 114, 114], name="H12 screw head") == []
+    assert kinds([0, 0, 20, 20]) == []   # centred on it, but a heatsink's
+
+
+def test_a_filled_zone_under_a_washer_warns_an_unfilled_one_is_listed(tmp_path):
+    def zone(fill):
+        poly = "(pts (xy 11 5) (xy 30 5) (xy 30 15) (xy 11 15))"
+        return (f'(zone (net 1) (net_name "N1") (layer "F.Cu") (hatch edge 0.5)'
+                f' (connect_pads (clearance 0.2)) (min_thickness 0.2)'
+                f' (fill yes) (polygon {poly})'
+                + (f' (filled_polygon (layer "F.Cu") {poly})' if fill else "")
+                + ")\n")
+    full = _board(tmp_path, 40, 30, _hole(10, 10), zone(True), name="f")
+    bare = _board(tmp_path, 40, 30, _hole(10, 10), zone(False), name="u")
+    assert _check(full)[0] == ["copper_under_washer"]
+    kinds, seen = _check(bare)
+    assert kinds == [] and "N1" in json.dumps(seen["unfilled"])
 
 
 def test_cli_contract(tmp_path):
@@ -180,3 +369,114 @@ def test_cli_contract(tmp_path):
     assert check_mounting.main(["--pcb", str(pcb), "--out", str(out)]) == 1
     rep = json.loads(out.read_text())
     assert rep["script"] == "check_mounting" and rep["status"] == "violations"
+
+
+# ------------------------------------------------ mlcc_flex_zone (#1644)
+
+def _cap(x, y, ref="C1", lib="Capacitor_SMD:C_1206_3216Metric", rot=0,
+         value="10uF", span=1.475, props="") -> str:
+    pads = "".join(
+        f' (pad "{n}" smd rect (at {s * span} 0 {rot}) (size 1.15 1.8) '
+        f'(layers "F.Cu" "F.Paste" "F.Mask") (net "{net}"))\n'
+        for n, s, net in (("1", -1, "N1"), ("2", 1, "GND")))
+    return (f'(footprint "{lib}" (layer "F.Cu") (at {x} {y} {rot})\n'
+            f' (property "Reference" "{ref}" (at 0 -2 0) (layer "F.SilkS"))\n'
+            f' (property "Value" "{value}" (at 0 2 0) (layer "F.Fab"))\n'
+            f'{props}{pads})\n')
+
+
+def _bga(x, y, ref="U1", n=5, pitch=0.8) -> str:
+    pads = "".join(
+        f' (pad "{chr(65 + r)}{c + 1}" smd circle (at '
+        f'{(c - (n - 1) / 2) * pitch:g} {(r - (n - 1) / 2) * pitch:g}) '
+        '(size 0.4 0.4) (layers "F.Cu" "F.Paste" "F.Mask") (net "N1"))\n'
+        for r in range(n) for c in range(n))
+    return (f'(footprint "Package_BGA:BGA-25" (layer "F.Cu") (at {x} {y})\n'
+            f' (property "Reference" "{ref}" (at 0 -4 0) (layer "F.SilkS"))\n'
+            f'{pads})\n')
+
+
+def _flex(tmp_path, *items, parts=None, extra_edge=""):
+    """mlcc_flex_zone findings on a 45 x 40 mm board, too small for holes."""
+    pcb = _board(tmp_path, 45, 40, *items, extra_edge=extra_edge)
+    vios, seen = check_mounting.check(pcb, None, parts)
+    assert {v["kind"] for v in vios} <= {"mlcc_flex_zone"}
+    return vios, seen
+
+
+def test_big_ceramic_near_the_edge_warns(tmp_path):
+    # pad half-length 0.575 past its centre 1.475 out: 4 - 2.05 = 1.95 mm
+    (v,), _ = _flex(tmp_path, _cap(4, 20))
+    assert v["severity"] == "warning" and v["refs"] == ["C1"]
+    assert v["edge_mm"] == pytest.approx(1.95) and v["hole_mm"] is None
+    assert "end-on to the edge" in v["msg"]
+    # turned along the edge it is still too near, with nothing to turn
+    (v,), _ = _flex(tmp_path, _cap(4, 20, rot=90))
+    assert v["edge_mm"] == pytest.approx(3.1)
+    assert "end-on" not in v["msg"]
+
+
+def test_the_five_millimetres_are_measured_from_the_pad(tmp_path):
+    assert len(_flex(tmp_path, _cap(7.0, 20))[0]) == 1    # 4.95 mm
+    assert _flex(tmp_path, _cap(7.1, 20))[0] == []        # 5.05 mm
+
+
+@pytest.mark.parametrize("item", [
+    _cap(4, 20, lib="Capacitor_SMD:C_0603_1608Metric"),          # small chip
+    _cap(4, 20, ref="R1", lib="Resistor_SMD:R_1206_3216Metric"),  # resistor
+    _cap(4, 20, lib="Capacitor_Tantalum_SMD:CP_EIA-3216-18_Kemet-A"),
+    _cap(4, 20, value="10uF X7R soft termination"),
+])
+def test_parts_the_flex_rule_leaves_alone(tmp_path, item):
+    assert _flex(tmp_path, item)[0] == []
+
+
+def test_parts_json_names_a_soft_termination(tmp_path):
+    item = _cap(4, 20, props=' (property "LCSC" "C77" (at 0 0 0) '
+                             '(layer "F.Fab") (hide yes))\n')
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [
+        {"lcsc": "C77", "mpn": "X", "description": "10uF X7R 1206"}]}))
+    assert len(_flex(tmp_path, item, parts=parts)[0]) == 1
+    parts.write_text(json.dumps({"parts": [
+        {"lcsc": "C77", "mpn": "X",
+         "description": "10uF X7R 1206 Soft Termination"}]}))
+    vios, seen = _flex(tmp_path, item, parts=parts)
+    assert vios == [] and seen["flex_parts"][0]["soft"]
+    # the folder works too, and one with no parts.json says nothing
+    assert _flex(tmp_path, item, parts=tmp_path)[0] == []
+    parts.unlink()
+    assert len(_flex(tmp_path, item, parts=tmp_path)[0]) == 1
+
+
+def test_big_ceramic_beside_a_screw_warns(tmp_path):
+    # hole wall at 22 + 1.6 = 23.6, pad end at 28 - 2.05 = 25.95
+    pcb = _board(tmp_path, 100, 60, _hole(22, 30), _cap(28, 30))
+    (v,), _ = check_mounting.check(pcb)
+    assert v["kind"] == "mlcc_flex_zone" and "mounting hole H1" in v["msg"]
+    assert v["hole_mm"] == pytest.approx(2.35)
+    assert "board edge" not in v["msg"]
+    far = _board(tmp_path, 100, 60, _hole(22, 30), _cap(31, 30))
+    assert _check(far)[0] == []                            # 5.35 mm
+
+
+def test_bga_near_the_edge_warns(tmp_path):
+    (v,), _ = _flex(tmp_path, _bga(5, 20))
+    assert "a BGA" in v["msg"] and v["edge_mm"] == pytest.approx(3.2)
+    assert _flex(tmp_path, _bga(7, 20))[0] == []
+
+
+def test_a_slot_between_the_part_and_the_edge_clears_it(tmp_path):
+    slot = ('(gr_rect (start 0.8 {}) (end 1.6 {}) (stroke (width 0.1) (type '
+            'solid)) (fill no) (layer "Edge.Cuts"))\n')
+    assert _flex(tmp_path, _cap(4, 20),
+                 extra_edge=slot.format(15, 25))[0] == []
+    # a slot further along the edge relieves nothing
+    assert len(_flex(tmp_path, _cap(4, 20),
+                     extra_edge=slot.format(28, 38))[0]) == 1
+
+
+def test_small_board_with_a_judged_capacitor_is_not_nothing(tmp_path):
+    rep, _ = check_mounting.run(
+        ["--pcb", str(_board(tmp_path, 45, 40, _cap(20, 20)))])
+    assert not rep.get("nothing_to_judge") and rep["violations"] == []

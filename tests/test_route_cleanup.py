@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
+import signal
 import sys
+import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -571,6 +575,108 @@ def _dirty_synthetic(tmp_path_factory, name):
     return _pcb(tmp_path_factory, name, body)
 
 
+def test_no_pass_changes_locked_copper(tmp_path_factory):
+    """Each pass has one thing to do on this board; with that copper locked
+    it does nothing, and a locked off-angle track is listed as left."""
+    segs = [("stub1", (10, 10), (12, 10)),                      # dangling
+            ("corn1", (20, 10), (24, 10)), ("corn2", (24, 10), (24, 14)),
+            ("jogs1", (10, 20), (15, 20)), ("jogs2", (15, 20), (15.1, 20.1)),
+            ("jogs3", (15.1, 20.1), (20, 20.1)),                # dejog
+            ("part1", (10, 25), (15, 25)), ("part2", (15, 25), (20, 25)),
+            ("skew1", (10, 30), (20, 31)),                      # off-angle
+            ("loop1", (40, 20), (46, 20)), ("loop2", (46, 20), (46, 21)),
+            ("loop3", (46, 21), (40, 21)), ("loop4", (40, 21), (40, 20))]
+    pads = [(10, 10), (20, 10), (24, 14), (10, 20), (20, 20.1), (10, 25),
+            (20, 25), (10, 30), (20, 31), (40, 20), (46, 21)]
+    body = "".join(_fp(f"R{i}", x, y, pads=_pad("1", 0, 0, "VCC"))
+                   for i, (x, y) in enumerate(pads))
+    body += "".join(_seg(u, a, b) for u, a, b in segs)
+    body += ('  (via (at 30 30) (size 0.6) (drill 0.3)'
+             ' (layers "F.Cu" "B.Cu") (net 1) (uuid "viaa1"))\n')
+
+    def plan(text, name):
+        p = _pcb(tmp_path_factory, name, text)
+        return rcl.run(["--pcb", str(p), "--dry-run", "--dejog"])[0]
+
+    free = plan(body, "free")
+    for k in ("dangling_segments", "dangling_vias", "loops_broken",
+              "off_angle_snapped", "jogs_merged", "splits_joined",
+              "corners_smoothed"):
+        assert free[k] >= 1, k
+    held = plan(body.replace(" (uuid", " (locked yes) (uuid"), "held")
+    assert held["ops"] == []
+    assert [(x["uuid"], x["reason"]) for x in held["off_angle_left"]] == [
+        ("skew1", "locked")]
+    # one locked piece holds its own jog, corner and split; the rest goes on
+    for u in ("jogs2", "corn1", "part1"):
+        one = plan(body.replace(f'(uuid "{u}")',
+                                f'(locked yes) (uuid "{u}")'), f"one-{u}")
+        gone = {o.get("uuid") for o in one["ops"]}
+        assert u not in gone and "stub1" in gone
+
+
+def _ring_board(tmp_path_factory, name, net):
+    """Two pads joined by two parallel tracks (a 6 x 1 mm ring) of one net."""
+    pads = "".join(_fp(f"R{i}", x, y, pads=_pad("1", 0, 0, net))
+                   for i, (x, y) in enumerate([(40, 20), (46, 21)]))
+    segs = [("ring1", (40, 20), (46, 20)), ("ring2", (46, 20), (46, 21)),
+            ("ring3", (46, 21), (40, 21)), ("ring4", (40, 21), (40, 20))]
+    return _pcb(tmp_path_factory, name, pads + "".join(
+        _seg(u, a, b, net=f'(net "{net}")') for u, a, b in segs))
+
+
+def _cleanup(pcb, cons=None, *flags):
+    args = ["--pcb", str(pcb), "--dry-run", *flags]
+    if cons is not None:
+        c = pcb.parent / "constraints.json"
+        c.write_text(json.dumps(cons), "utf-8")
+        args += ["--constraints", str(c)]
+    return rcl.run(args)[0]
+
+
+@pytest.mark.parametrize("cons", [
+    {"power": [{"net": "VCC", "current_a": 1.0}]},
+    {"power_paths": [{"net": "VCC", "from": "R0", "to": "R1",
+                      "current_a": 1.0}]}])
+def test_parallel_power_tracks_keep_their_loop(tmp_path_factory, cons):
+    """Two tracks side by side share a rail's current; breaking the ring
+    halves the copper and leaves every connection intact, so no later check
+    of connections would notice."""
+    pcb = _ring_board(tmp_path_factory, "ring", "VCC")
+    held = _cleanup(pcb, cons)
+    assert held["loops_broken"] == 0
+    free = _cleanup(pcb, {})
+    assert (free["loops_broken"], free["loops_kept"]) == (1, {})
+    assert held["loops_kept"] == {"VCC": 1}
+
+
+def test_derived_power_net_keeps_its_loop(monkeypatch, tmp_path_factory):
+    """A net only check_power_path knows carries current (past a fuse, a USB
+    PD input) is as protected as a listed one."""
+    import check_power_path
+    pcb = _ring_board(tmp_path_factory, "ringd", "VCC")
+    monkeypatch.setattr(check_power_path, "planned_paths",
+                        lambda *a, **k: [{"net": "VCC"}])
+    assert _cleanup(pcb, {})["loops_kept"] == {"VCC": 1}
+
+
+def test_kept_net_keeps_its_loop_and_corner(tmp_path_factory):
+    """--keep-net and a matched net promise the shape stays: no loop broken,
+    no chamfer (it shortens the net)."""
+    ring = _ring_board(tmp_path_factory, "ringk", "VCC")
+    assert _cleanup(ring, None, "--keep-net", "VCC")["ops"] == []
+    pads = "".join(_fp(f"R{i}", x, y, pads=_pad("1", 0, 0, "VCC"))
+                   for i, (x, y) in enumerate([(20, 10), (24, 14)]))
+    bend = _pcb(tmp_path_factory, "bendk", pads
+                + _seg("corn1", (20, 10), (24, 10))
+                + _seg("corn2", (24, 10), (24, 14)))
+    assert _cleanup(bend)["corners_smoothed"] == 1
+    assert _cleanup(bend, None, "--keep-net", "VCC")["ops"] == []
+    cons = {"length_match": [{"name": "g", "nets": ["VCC"],
+                              "tolerance_mm": 0.1}]}
+    assert _cleanup(bend, cons)["ops"] == []
+
+
 def test_parse_items(tmp_path_factory):
     p = _dirty_synthetic(tmp_path_factory, "parse")
     segs, vias = rcl.parse_items(p, ["F.Cu", "B.Cu"])
@@ -848,6 +954,420 @@ def test_cleanup_acceptance_blinky2(dirty_board, tmp_path):
     tr = bg1.tracks_of(net=net, layer="F.Cu")
     assert len(tr) == n_before + 1          # 2 legs -> 2 short legs + diagonal
     assert sum(t.length for t in tr) < len_before - 0.05  # corner got shorter
+
+
+# ============================================== a try that makes it worse
+
+def _hit(check, severity, *items, source="drc"):
+    """One DRC finding as kc.run_drc gives it; items: (text, pos)."""
+    return rcl.kc.normalize_violation(
+        {"type": check, "severity": severity, "description": check,
+         "items": [{"description": d, "pos": {"x": x, "y": y}}
+                   for d, (x, y) in items]}, source)
+
+
+def _drc(*hits):
+    return {"violations": list(hits), "counts": rcl.kc.summarize(list(hits))}
+
+
+def _two_skews(tmp_path_factory, name, nets=("VCC", "GND")):
+    """Two off-angle tracks, on two nets, each between two pads."""
+    ends = [(net, (10, y), (20, y + 1))
+            for net, y in zip(nets, range(10, 40, 10))]
+    body = "".join(_fp(f"R{i}{j}", *p, pads=_pad("1", 0, 0, net))
+                   for i, (net, *ps) in enumerate(ends)
+                   for j, p in enumerate(ps))
+    for i, (net, a, b) in enumerate(ends):
+        body += _seg(f"skew-{i if nets.count(net) > 1 else net}",
+                     a, b, net=f'(net "{net}")')
+    return _pcb(tmp_path_factory, name, body)
+
+
+def _judged(monkeypatch, pcb, judge):
+    """Run the cleanup with the board edit done on the text and `judge(text,
+    try)` in the place of KiCad's DRC (try 0 is the DRC before)."""
+    calls: list[str] = []
+
+    def apply_ops(path, ops):
+        gone = {o["uuid"] for o in ops if o["op"] == "remove"}
+        rows = [ln for ln in path.read_text("utf-8").splitlines(True)
+                if not any(f'(uuid "{u}")' in ln for u in gone)]
+        rows[-1:-1] = [_seg(f"new{i}", o["start"], o["end"], o["width"],
+                            o["layer"], f'(net "{o["net"]}")')
+                       for i, o in enumerate(ops) if o["op"] == "add_track"]
+        path.write_text("".join(rows), encoding="utf-8")
+        return [{"status": "removed" if o["op"] == "remove" else "added"}
+                for o in ops]
+
+    def run_drc(_cli, path, **_kw):
+        assert path != pcb          # KiCad gets a copy, never the board
+        calls.append(path.read_text("utf-8"))
+        return judge(calls[-1], len(calls) - 1)
+    monkeypatch.setattr(rcl.kc, "resolve_cli", lambda: "cli")
+    monkeypatch.setattr(rcl.kc, "run_drc", run_drc)
+    monkeypatch.setattr(rcl.route_edit, "apply_ops", apply_ops)
+    return rcl.run(["--pcb", str(pcb), "--snap-only"])[0], calls
+
+
+NEW_HITS = {
+    "error": lambda net, at: _hit(
+        "track_width", "error", (f"Track [{net}] on F.Cu", at)),
+    "open": lambda net, at: _hit(
+        "unconnected_items", "warning", (f"Track [{net}] on F.Cu", at),
+        source="unconnected"),
+    "loose end": lambda net, at: _hit(
+        "track_dangling", "warning", (f"Track [{net}] on F.Cu", at)),
+}
+
+
+@pytest.mark.parametrize("kind", NEW_HITS)
+def test_a_piece_that_makes_the_board_worse_is_put_back(
+        kind, tmp_path_factory, monkeypatch):
+    """The tester board: one snapped leg broke a width rule, and a finished
+    cleanup of 500 tracks was left on disk as a regression. Only that track
+    goes back; the other net's keeps its fix. An error the cleanup takes
+    away elsewhere does not pay for the new one."""
+    pcb = _two_skews(tmp_path_factory, "oneworse")
+    old = NEW_HITS["error"]("GND", (15, 20.5))
+
+    def judge(text, _n):
+        out = [] if "skew-GND" not in text else [old]
+        return _drc(*out, *([] if "skew-VCC" in text
+                            else [NEW_HITS[kind]("VCC", (10, 10))]))
+    r, calls = _judged(monkeypatch, pcb, judge)
+    text = pcb.read_text("utf-8")
+    assert r["status"] == "pass" and not r["put_back"]
+    assert "skew-VCC" in text and "skew-GND" not in text
+    assert text == calls[-1]                       # what DRC judged is there
+    assert (r["tries"], len(calls)) == (2, 3)
+    assert [h["uuid"] for h in r["held"]] == ["skew-VCC"]
+    assert [c["nets"] for c in r["put_back_for"]] == [["VCC"]]
+    assert [(x["uuid"], x["reason"]) for x in r["off_angle_left"]] == [
+        ("skew-VCC", "put_back")]
+    assert r["drc_after"]["errors"] == 0 and r["off_angle_snapped"] == 1
+
+
+def test_the_near_piece_goes_back_first_then_all_it_may_be(
+        tmp_path_factory, monkeypatch):
+    """The finding names a VCC track but comes from the GND one beside it.
+    Holding the named one does not settle it, so the next try holds the rest
+    of the net and what lies beside at once; tries are few."""
+    pcb = _two_skews(tmp_path_factory, "widen", ("VCC", "GND", "VCC"))
+    monkeypatch.setattr(rcl, "PUT_BACK_MM", 11.0)
+    r, calls = _judged(monkeypatch, pcb, lambda text, n: _drc(
+        *[] if "skew-GND" in text else [NEW_HITS["error"]("VCC", (10, 10))]))
+    assert [u in calls[2] for u in ("skew-0", "skew-GND", "skew-2")] == [
+        True, False, False]
+    assert r["tries"] == 2 and not r["put_back"]   # the 3rd plan is empty
+    assert [h["uuid"] for h in r["held"]] == ["skew-0", "skew-2", "skew-GND"]
+    assert pcb.read_text("utf-8") == calls[0]
+
+
+def test_a_board_no_try_leaves_clean_is_put_back_whole(
+        tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "allworse")
+    raw = pcb.read_bytes()
+    # wrong on a net the cleanup never touched, far from both tracks
+    hit = _hit("clearance", "error", ("Track [NC1] on F.Cu", (50, 35)))
+    r, _ = _judged(monkeypatch, pcb, lambda t, n: _drc(*[hit] * (n > 0)))
+    assert pcb.read_bytes() == raw
+    assert r["status"] == "violations" and r["put_back"]
+    v, = r["violations"]
+    assert v["kind"] == "cleanup_regression" and v["pos"] == [50, 35]
+    assert v["drc_after"]["errors"] == 1
+    assert (r["ops"], r["ops_applied"], r["off_angle_snapped"]) == ([], 0, 0)
+    # both slanted tracks are on the board again, so both are left
+    assert {x["uuid"] for x in r["off_angle_left"]} == {"skew-VCC", "skew-GND"}
+    assert r["drc_after"] == r["drc_before"]
+
+
+def test_the_tries_end(tmp_path_factory, monkeypatch):
+    """A finding that comes with every edit, each time beside another piece."""
+    pcb = _two_skews(tmp_path_factory, "endless")
+    raw = pcb.read_bytes()
+    monkeypatch.setattr(rcl, "PUT_BACK_ROUNDS", 1)
+    r, calls = _judged(monkeypatch, pcb, lambda t, n: _drc(
+        *[NEW_HITS["error"]("VCC", (10, 10))] * (n > 0)))
+    assert r["put_back"] and r["tries"] == 1 and len(calls) == 2
+    assert pcb.read_bytes() == raw
+
+
+def _term():
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(5)               # the signal arrives before this ends
+
+
+@pytest.mark.parametrize("stop", [
+    RuntimeError("no DRC"), KeyboardInterrupt(), _term,
+    {"violations": [{"no": "check"}]}], ids=[
+        "error", "ctrl-c", "sigterm", "unreadable report"])
+def test_a_run_that_stops_halfway_leaves_the_board_as_it_was(
+        stop, tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "stopped")
+    raw = pcb.read_bytes()
+
+    def judge(text, n):
+        if n:
+            assert text.encode() != raw
+            if stop is _term:
+                stop()
+            if isinstance(stop, dict):
+                return stop
+            raise stop
+        return _drc()
+    beside = set(pcb.parent.iterdir())
+    was = signal.getsignal(signal.SIGTERM)
+    # in case the run does not catch it: this test fails, not the test run
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    mine = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(
+                (rcl.CheckError, KeyboardInterrupt, SystemExit)) as e:
+            _judged(monkeypatch, pcb, judge)
+        assert signal.getsignal(signal.SIGTERM) is mine
+    finally:
+        signal.signal(signal.SIGTERM, was)
+    if stop is _term:
+        assert e.value.code == 143
+    assert pcb.read_bytes() == raw
+    assert set(pcb.parent.iterdir()) == beside
+
+
+def test_the_board_is_whole_and_untouched_until_the_cleaned_one_is_in(
+        tmp_path_factory, monkeypatch):
+    """A kill -9 runs no clean-up code, so at no moment may the board on disk
+    be anything but the old one or the judged one."""
+    pcb = _two_skews(tmp_path_factory, "untouched")
+    raw, seen = pcb.read_bytes(), []
+    replace = os.replace
+
+    def swap(src, dst):
+        if Path(dst) == pcb:
+            seen.append((pcb.read_bytes(), Path(src).read_text("utf-8")))
+        return replace(src, dst)
+    monkeypatch.setattr(rcl.os, "replace", swap)
+
+    def judge(_text, _n):
+        assert pcb.read_bytes() == raw
+        return _drc()
+    r, calls = _judged(monkeypatch, pcb, judge)
+    assert r["off_angle_snapped"] == 2
+    assert seen == [(raw, calls[-1])] and pcb.read_text("utf-8") == calls[-1]
+
+
+def test_a_board_somebody_saved_meanwhile_is_kept(
+        tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "meanwhile")
+    beside = set(pcb.parent.iterdir())
+
+    def judge(_text, n):
+        if n:
+            pcb.write_bytes(b"their work")
+        return _drc()
+    with pytest.raises(rcl.CheckError, match="changed by somebody else"):
+        _judged(monkeypatch, pcb, judge)
+    assert pcb.read_bytes() == b"their work"
+    assert set(pcb.parent.iterdir()) == beside
+
+
+def test_no_room_for_the_cleaned_board_leaves_the_old_one(
+        tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "full")
+    raw, beside = pcb.read_bytes(), set(pcb.parent.iterdir())
+
+    def copyfile(_src, dst):
+        Path(dst).write_bytes(raw[:100])
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(rcl.shutil, "copyfile", copyfile)
+    with pytest.raises(OSError, match="No space left"):
+        _judged(monkeypatch, pcb, lambda *_: _drc())
+    assert pcb.read_bytes() == raw and set(pcb.parent.iterdir()) == beside
+
+
+def test_the_copy_finds_what_the_board_finds(tmp_path):
+    """Libraries are named from the project's folder (`${KIPRJMOD}/../lib`):
+    without them KiCad judges the copy by other rules than the board."""
+    ws = tmp_path / "ws" / "kicad"
+    ws.mkdir(parents=True)
+    (ws.parent / "lib").mkdir()
+    (ws.parent / "lib" / "a.txt").write_text("lib")
+    for name in ("b.kicad_pro", "b.kicad_dru", "fp-lib-table", "fp-info-cache",
+                 "~b.kicad_pcb.lck"):
+        (ws / name).write_text(name)
+    pcb = ws / "b.kicad_pcb"
+    pcb.write_text("old")
+    with rcl.staged(pcb, b"raw") as copy:
+        assert copy.name == pcb.name and copy.read_bytes() == b"raw"
+        assert (copy.parent / "../lib/a.txt").read_text() == "lib"
+        assert (copy.parent / "fp-lib-table").read_text() == "fp-lib-table"
+        assert {p.name for p in copy.parent.iterdir()} == {
+            pcb.name, "b.kicad_pro", "b.kicad_dru", "fp-lib-table"}
+        # what KiCad may write is a copy, not a way back to the real file
+        for ext in (".kicad_pro", ".kicad_dru", ".kicad_pcb"):
+            assert not copy.with_suffix(ext).is_symlink()
+    assert not copy.parent.parent.exists() and pcb.read_text() == "old"
+    assert (ws.parent / "lib" / "a.txt").exists()
+
+
+@pytest.mark.parametrize("up", [1, 2, 3])
+def test_the_copy_finds_libraries_further_up(up, tmp_path):
+    """A repo of many boards keeps its library beside `boards/`, two or three
+    folders above each board."""
+    ws = tmp_path / "top" / "repo" / "boards" / "b" / "kicad"
+    ws.mkdir(parents=True)
+    rel = "../" * up + "lib"
+    (ws / rel).mkdir()
+    (ws / rel / "a.txt").write_text("lib")
+    (ws / "sym-lib-table").write_text(f'(uri "${{KIPRJMOD}}/{rel}/x.sym")')
+    pcb = ws / "b.kicad_pcb"
+    pcb.write_text("old")
+    with rcl.staged(pcb, b"raw") as copy:
+        assert (copy.parent / rel / "a.txt").read_text() == "lib"
+        assert not copy.parent.is_symlink() and copy.read_bytes() == b"raw"
+        assert copy.resolve() == copy
+    assert (ws / rel / "a.txt").exists() and pcb.read_text() == "old"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anything")
+@pytest.mark.parametrize("what", ["board", "folder"])
+def test_a_board_that_may_not_be_written_is_refused_first(
+        what, tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "readonly")
+    p = pcb if what == "board" else pcb.parent
+    mode = p.stat().st_mode
+    p.chmod(mode & ~0o222)
+    try:
+        with pytest.raises(rcl.CheckError, match="may not be written"):
+            _judged(monkeypatch, pcb, lambda *_: pytest.fail("DRC ran"))
+    finally:
+        p.chmod(mode)
+
+
+@pytest.mark.parametrize("at", [0, 1], ids=["before", "after"])
+def test_a_failed_drc_names_the_board_not_the_copy(
+        at, tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "named")
+
+    def drc(_cli, board, **_kw):
+        if n.append(1) or len(n) > at:
+            raise RuntimeError(f"no DRC of {board}")
+        return _drc()
+    n: list[int] = []
+    monkeypatch.setattr(rcl.kc, "resolve_cli", lambda: "cli")
+    monkeypatch.setattr(rcl.kc, "run_drc", drc)
+    monkeypatch.setattr(rcl.route_edit, "apply_ops",
+                        lambda _p, ops: [{"status": "removed"}] * len(ops))
+    with pytest.raises(rcl.CheckError) as e:
+        rcl.run(["--pcb", str(pcb), "--snap-only"])
+    assert f"no DRC of {pcb}" in str(e.value)
+    assert "aiee_cleanup_" not in str(e.value)
+
+
+def test_the_cleaned_board_keeps_the_files_mode_and_is_flushed(
+        tmp_path_factory, monkeypatch):
+    pcb = _two_skews(tmp_path_factory, "mode")
+    pcb.chmod(0o640)
+    events, fsync, replace = [], os.fsync, os.replace
+    monkeypatch.setattr(rcl.os, "fsync",
+                        lambda fd: (events.append("fsync"), fsync(fd)))
+    monkeypatch.setattr(rcl.os, "replace",
+                        lambda *a: (events.append("replace"), replace(*a)))
+    _judged(monkeypatch, pcb, lambda *_: _drc())
+    assert pcb.stat().st_mode & 0o777 == 0o640
+    assert events[-2:] == ["fsync", "replace"]
+
+
+def test_a_skipped_snap_pass_does_not_say_nothing_is_left(
+        tmp_path_factory):
+    pcb = _two_skews(tmp_path_factory, "nosnap")
+    r, _ = rcl.run(["--pcb", str(pcb), "--no-snap", "--dry-run"])
+    assert r["off_angle_left"] is None
+
+
+def test_new_findings_are_counted_per_check_and_net():
+    err = NEW_HITS["error"]
+    a, b = err("VCC", (1, 1)), err("GND", (5, 5))
+    assert rcl.new_findings(_drc(a, b), _drc(b, a)) == []
+    # the same count on the same net somewhere else is not a new finding
+    assert rcl.new_findings(_drc(a), _drc(err("VCC", (9, 9)))) == []
+    # one more on the net: the one at a place not named before is the new one
+    c = err("VCC", (9, 9))
+    assert rcl.new_findings(_drc(a), _drc(a, c)) == [c]
+    # other warnings (silk, courtyard) are not the cleanup's to judge
+    w = _hit("silk_overlap", "warning", ("Track [VCC] on F.Cu", (1, 1)))
+    assert rcl.new_findings(_drc(), _drc(w)) == []
+    # where KiCad stops listing a check, which nets it names is chance
+    cap = rcl.kc.PROBE_CAP_HINT
+    assert rcl.new_findings(_drc(*[a] * cap), _drc(*[b] * cap)) == []
+
+
+def test_pieces_to_hold_widens_from_near_to_the_whole_net():
+    items = {x.uuid: x for x in [
+        S("near", (0, 0), (5, 0)), S("far", (20, 0), (30, 0)),
+        S("other", (0, 1), (5, 1), net="M"), V("via", (1, 0))]}
+    ops = [{"op": "remove", "uuid": u} for u in items]
+
+    def hold(net, at, whole=False):
+        return rcl.pieces_to_hold(
+            [_hit("clearance", "error", (f"Track [{net}] on F.Cu", at))],
+            ops, items, whole)
+    assert hold("N", (0, 0)) == {"near", "via"}
+    assert hold("N", (50, 50)) == {"near", "far", "via"}
+    assert hold("X", (5, 0.5)) == {"near", "other"}
+    assert hold("N", (0, 0), whole=True) == set(items)
+    assert hold("X", (50, 50), whole=True) == set()
+
+
+def _real_ids(text: str) -> str:
+    """The two tracks' names as ids KiCad keeps when it loads the board."""
+    for i, net in enumerate(("VCC", "GND")):
+        text = text.replace(f'"skew-{net}"', f'"{uuid.UUID(int=i + 1)}"')
+    return text
+
+
+@pytest.mark.smoke
+def test_a_track_kicad_cannot_find_by_id_is_an_error(cli, tmp_path_factory):
+    """KiCad drops a malformed id on load, so the old track would stay
+    beside the two new ones. Nothing is cleaned and the board is as found."""
+    pcb = _two_skews(tmp_path_factory, "badid")
+    was = pcb.read_bytes()
+    with pytest.raises(rcl.CheckError, match="knows no track or via"):
+        rcl.run(["--pcb", str(pcb), "--snap-only"])
+    assert pcb.read_bytes() == was
+
+
+@pytest.mark.smoke
+def test_a_leg_outside_its_neck_zone_is_put_back(cli, tmp_path_factory):
+    """KiCad itself as the judge: VCC may be thin only while it crosses the
+    zone NECK. The slanted track does; one of the two legs that would
+    replace it does not. The GND track has no such rule and is snapped."""
+    pcb = _two_skews(tmp_path_factory, "neck")
+    text = _real_ids(pcb.read_text("utf-8")).rstrip()
+    assert text.endswith(")")
+    zone = """  (zone (net 0) (net_name "") (layer "F.Cu") (uuid "neck0001")
+    (name "NECK") (hatch edge 0.5) (connect_pads (clearance 0))
+    (min_thickness 0.25) (filled_areas_thickness no)
+    (keepout (tracks allowed) (vias allowed) (pads allowed)
+      (copperpour allowed) (footprints allowed)) (fill)
+    (polygon (pts (xy 14 10.2) (xy 16 10.2) (xy 16 10.8) (xy 14 10.8))))
+"""
+    pcb.write_text(text[:-1] + zone + ")\n", encoding="utf-8")
+    pcb.with_suffix(".kicad_dru").write_text(
+        """(version 1)
+(rule thin_only_in_neck (constraint track_width (min 0.5mm))
+  (condition "A.NetName == 'VCC' && !A.intersectsArea('NECK')"))
+""", encoding="utf-8")
+    r, _ = rcl.run(["--pcb", str(pcb), "--snap-only"])
+    assert r["status"] == "pass", r["violations"]
+    assert [h["net"] for h in r["held"]] == ["VCC"], r
+    assert r["put_back_for"][0]["check"] == "track_width"
+    pieces = {net: sorted(tuple(sorted((round(x, 3), round(y, 3))
+                                       for x, y in t.shape.coords))
+                          for t in geom.load_board(pcb).tracks_of(net))
+              for net in ("VCC", "GND")}
+    assert pieces["VCC"] == [((10, 10), (20, 11))]
+    assert pieces["GND"] == [((10, 20), (11, 21)), ((11, 21), (20, 21))]
+    assert r["drc_after"]["errors"] <= r["drc_before"]["errors"]
 
 
 # ============================================================ #1531: stub trim

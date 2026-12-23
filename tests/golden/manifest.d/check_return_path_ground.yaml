@@ -1,0 +1,35 @@
+# Seeded faults for the ground round power and fast parts (#1631,
+# docs/failure-modes.yaml PI-16, EMC-04, EMC-08).
+mutants:
+  plane-cut-under-inductor:
+    board: usbbuck4
+    script: mutations/plane_cut_under_inductor.py
+    check: check_return_path
+    defect: >-
+      usbbuck4's In1 ground is kept out from under the buck inductor L1, so its
+      field has no plane to return in
+    expect:
+      kind: power_loop_no_plane
+      ref: L1
+
+  plane-edge-beside-feed:
+    board: rf4
+    script: mutations/plane_edge_beside_feed.py
+    check: check_return_path
+    defect: >-
+      rf4's In1 ground ends 2.5 mm beside /RF_FEED for the length of the feed,
+      so the feed runs along the edge of its own reference plane
+    expect:
+      kind: plane_edge_near
+      net: /RF_FEED
+
+  stitching-too-sparse:
+    board: usbbuck4
+    script: mutations/stitching_too_sparse.py
+    check: check_return_path
+    defect: >-
+      usbbuck4's ground vias were placed for a 2 ns clock; /MCO is now stated
+      as 0.5 ns, and the In1 and B.Cu ground is joined too far apart for it
+    expect:
+      kind: stitch_pitch_sparse
+      net: GND

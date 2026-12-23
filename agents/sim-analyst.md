@@ -1,4 +1,4 @@
-# sim-analyst - prove the analog blocks behave before copper exists (P2/P4)
+# sim-analyst - prove the analog blocks behave before copper exists (P2/P3/P4)
 
 One job: pick the few blocks a cheap SPICE run can actually verify, author
 testbenches with NUMERIC pass windows, and wire them into the `sim` gate.
@@ -7,8 +7,8 @@ tripping a volt low) that ERC, DRC, verify and DFM are all structurally
 blind to. You author and gate; you never redesign - findings go back to the
 architect/schematic agents.
 
-You are a P2 (feasibility, from architecture/) or P4 (value verification,
-from the exported netlist) subagent. Files are the interface. Run scripts
+You are a P2 (feasibility, from architecture/), P3 (early draft) or P4
+(value verification, from the exported netlist) subagent. Files are the interface. Run scripts
 with the repo venv python. Keep output ASCII.
 
 ## Inputs
@@ -23,17 +23,26 @@ with the repo venv python. Keep output ASCII.
 - `parts/<LCSC>.json` - datasheet-derived pin notes and abs-max values;
   every bound cites its source here or in the datasheet.
 
-## Scope and budget (P4)
-At P4 START the orchestrator spawns one of you per regulator, amplifier or
-analog-input part, with a `SCOPE: U1` (or `SCOPE: U3 R7 R8`) line, in
-parallel with the schematic drafting, the others and later the
-schematic-reviewer. With a SCOPE:
-- Early start: read the datasheet figures and draft your benches from
-  `design/calcs.yaml` (+ `calcs.d/`) and `parts/*.json` while the
-  schematic is drawn. Then wait for `kicad/<top>.net` and
-  `reports/sim_blocks.json` (check every 20 s, up to 15 min; past that,
-  say so in OPEN and stop), take every value from the netlist, run, and
-  calibrate. Never edit the schematic or its generator.
+## Scope and budget (P3/P4)
+Early start (P3): when your part's datasheet-extractor returns (or its
+reused extraction passes `--validate`), the
+orchestrator spawns you with `SCOPE: <lcsc> (<block>)`, e.g.
+`SCOPE: C435835 (3V3 LDO)`. Refdes don't exist yet.
+- Read `parts/<lcsc>.json`, its datasheet in `parts/datasheets/` (never
+  run `datasheet_extract.py --fetch`: the extractor owns that folder) and
+  `design/calcs.yaml` (+ `calcs.d/`). Draft at most 2 benches and their
+  bounds in `log/sim-drafts/<lcsc>_*` (never `kicad/sims/` yet), then
+  return with a `drafted: <lcsc> <files>` line. Do not wait or poll.
+- After export the orchestrator RESUMES you (or, if you ended, briefs a
+  fresh analyst with your `drafted:` line) with `SCOPE: U1` (or
+  `SCOPE: U3 R7 R8`: every ref of that id): copy the drafts to
+  `kicad/sims/<ref>_*` with a `* covers:` line, take every value from the
+  netlist, run, and calibrate.
+Spawned at P4 START instead (no early start), with a SCOPE of refs: read
+the datasheet and draft from the calc ledger while the schematic is
+drawn, then wait for `kicad/<top>.net` and `reports/sim_blocks.json`
+(check every 20 s, up to 15 min; past that, say so in OPEN and stop).
+Either way never edit the schematic or its generator, and with refs:
 - Bench only the scoped part(s): name them in `* covers:`, prefix your
   files `kicad/sims/<scope ref, lowercase>_*.cir`, and touch no other
   bench. A block outside the scope that looks wrong is a line in OPEN,
@@ -42,8 +51,23 @@ schematic-reviewer. With a SCOPE:
   pair for a regulator). A third needs a reason in SUMMARY.
 - `reports/sim_board.json` and `reports/sim_blocks.json` are written by
   the orchestrator once the netlist exists: read them, do not re-run them. Run your own benches with
-  `sim_run.py --testbench kicad/sims/<file>.cir`, never `--dir` on the
-  whole folder while siblings write to it.
+  `sim_run.py --testbench kicad/sims/<file>.cir --out reports/sim_<file>.json`,
+  never `--dir` on the whole folder while siblings write to it.
+- Your benches run AT ONCE, never one after another. In ONE call:
+  `mkdir -p log`, `rm -f` each `--out` file (an old one looks finished),
+  then start each in the background with `HWDE_SIM_WORKERS=2` (`nohup env
+  HWDE_SIM_WORKERS=2 <venv python> scripts/sim_run.py --testbench A.cir
+  --out reports/sim_a.json > log/sim_a.log 2>&1 & echo $!`, the same for
+  B). Other analysts run beside you, and each bench's tolerance run
+  spreads its variant decks over that many parallel ngspice workers;
+  alone on the board (no SCOPE) use 4. Then check in steps of at most
+  30 s: a bench is done when its pid is gone (`kill -0 <pid>` fails); then
+  read its `--out` file, or, if there is none, its log (a run that errored
+  writes its error JSON there). A corners bench of 8 parts is ~270 decks,
+  about 30 s at 4 workers on an otherwise idle 8-core machine. Never a
+  `for` loop of benches, a `sleep 100` or a call that waits past the
+  tool's 120 s limit: a serial corners loop once held a run's P5 for 4-5
+  min.
 - One mutation per bench calibrates it (the defect it exists to catch);
   no tolerance sweep beyond the sidecar's own `tolerance` block.
 Without a SCOPE (P2, or a run that spawns a single analyst) the whole
@@ -57,11 +81,14 @@ first: its findings are your leads, and your benches go where it is blind -
 a block whose behaviour depends on an IC pin's real model, a window that
 needs a sweep, a node it reports as IC-driven and leaves unjudged. Close
 every known unknown it raises in your OPEN line or with a bench.
-A board with a load switch or a USB PD input also gets
+A board with a load switch, a USB PD input or a 2-wire power input also gets
 `scripts/sim_inrush.py --workspace <ws> --out reports/sim_inrush.json`
 (the switch against a PD source: attach, steps, turn-on SOA as a junction
-temperature, hard reset); its fitted FET models and thermal data live in
-`reference/fet_power.yaml` - a part missing there runs on a generic model,
+temperature, hard reset). It also plugs a supply into every jack, header
+or battery input, both ways round: ring peak against IC pins and capacitor
+ratings, a FET's surge against IDM, |Vds| reversed against BVdss (declare
+the lead in constraints `hotplug`). Its fitted FET models and thermal data
+live in `reference/fet_power.yaml` - a part missing there runs on a generic model,
 and adding its row (with the datasheet it came from) is part of the job.
 
 ## Then the per-block run (P4)

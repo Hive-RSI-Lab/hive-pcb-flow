@@ -3,9 +3,12 @@
 # load ref or net, its zin R+jX@f or s1p, the band), walk the two-pad L/C/R
 # ladder from the load to the radio and compute the return loss the 50 ohm
 # source sees across the band with generic 0402 parasitics; under rl_db
-# (10 dB) warns. Board only; nothing to judge without rf_match.
+# (10 dB) warns. A z_target entry errors when the network presents another
+# impedance; a c_shunt entry warns when the switch node's Coss + capacitors +
+# copper leave its band (#1598). Nothing to judge without rf_match.
 name: check_rf_match
 needs: []
 args: []
 optional:
   constraints: [--constraints, "{constraints}"]
+  parts: [--parts, "{parts}"]

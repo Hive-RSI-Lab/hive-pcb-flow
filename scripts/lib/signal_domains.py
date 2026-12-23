@@ -78,8 +78,8 @@ Supply domain:
    listed receiver's limit, or below its VIH.
  - io_series_drop (warning): a high through one series resistor of any
    size into an input whose pin_leakage.yaml row gives the current it
-   draws (an ipd pull-down as a divider, else leak as vd - R*I, never
-   below 0) sits below the input's VIH; it is
+   draws (ipd, else leak: the most it draws at any level) can sit below
+   the input's VIH at vd - R*I (never below 0); it is
    flagged with the largest resistor that works. A net with another
    resistor to a rail or ground is not judged (GAPS.md gap 7).
 A part's I/O rail is the io_levels.yaml driver row's supply, an
@@ -1740,10 +1740,10 @@ def _r_to_rail_or_ground(net, nets, comp_pins, rails, h, skip):
 def _series_drop(nets, comps, comp_pins, rails, h, tables, rail):
     """io_series_drop (GAPS.md gap 7): a push-pull high through one series
     resistor of any size into an input whose pin_leakage row gives the
-    current it draws fails when the pin sits below its VIH: an ipd pull-down
-    is a resistor (ipd at the receiver's rail) so the pin sits at the
-    divider's level; a leak is a current, so the pin sits at vd - R*I,
-    never below 0. A receiver net with another resistor to a
+    current it draws fails when the pin can sit below its VIH: ipd (else
+    leak) is the most the pin draws at any level, VIH included, so the pin
+    may sit at vd - R*I, never below 0 (RATE-27, #1561). A receiver net
+    with another resistor to a
     rail or ground (a divider or a pull) is not judged here."""
     seen = set()
     for net, ms in sorted(nets.items()):
@@ -1789,8 +1789,9 @@ def _series_drop(nets, comps, comp_pins, rails, h, tables, rail):
                     if not lk:
                         continue
                     spec, prow = lk
-                    ipd = prow.get("ipd") is not None
-                    cur = prow.get("ipd") if ipd else prow.get("leak")
+                    cur = prow.get("ipd")
+                    if cur is None:
+                        cur = prow.get("leak")
                     if not cur:
                         continue
                     cur = float(cur)
@@ -1800,15 +1801,14 @@ def _series_drop(nets, comps, comp_pins, rails, h, tables, rail):
                                               comp_pins, rails, h, tables)
                     if vih is None or vd < vih - 1e-6:
                         continue  # no VIH, or underdrive's own finding
-                    if ipd:
-                        # a weak pull-down is a resistor: ipd at the
-                        # receiver's rail (else the driver's)
-                        rpd = (vr or vd) / cur
-                        vpin = vd * rpd / (rpd + rs)
-                        r_max = rpd * (vd - vih) / vih
-                    else:
-                        vpin = max(0.0, vd - rs * cur)
-                        r_max = (vd - vih) / cur
+                    # ipd and leak are the most the pin draws anywhere in
+                    # its range (a datasheet IIH is often given at VI =
+                    # VIH, as TPA3116's 50 uA at 2 V), so at VIH it may
+                    # still draw all of it: a resistor model scaled from
+                    # the rail would pass a 24 V part's pin at 480 kohm
+                    # (#1561). The bound is vd - R*I, never below 0.
+                    vpin = max(0.0, vd - rs * cur)
+                    r_max = (vd - vih) / cur
                     key = (dref, rref, rnet)
                     if vpin >= vih - 1e-6 or key in seen:
                         continue
