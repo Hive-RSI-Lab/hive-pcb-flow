@@ -2790,6 +2790,7 @@ def test_a_pulled_tail_is_kept_only_when_the_netlist_holds(tmp_path, monkeypatch
     assert sl._pull_tails(path, path, before) == []
     assert path.read_text(encoding="utf-8") == src
     monkeypatch.setattr(sl, "_pull_texts", lambda p, c: [renamed, src + "\n"])
+    assert sl._pull_tails(path, path, before, keep=["R1"]) == []     # set there on purpose
     assert sl._pull_tails(path, path, before) == ["R1"]
     assert sl.netlist(path) == before
 
@@ -3667,3 +3668,25 @@ def test_a_name_along_a_wire_moves_with_its_block(tmp_path):
     b.ops.append(("name", net, (0.0, 0.0), None))
     sl._put_block(out, b, 2.54, 5.08)
     assert mon and out.ops == [("name", net, (2.54, 5.08), None)]
+
+
+def test_the_last_pins_capacitor_stands_at_that_pin(tmp_path):
+    """U301's C310 was drawn at the far end of the thermistor rows, then pulled
+    in under the chip with its ground's name on its own wire."""
+    path = _cell_monitor(tmp_path, {
+        "U1": (_CC24, "MON", ["VC3", "VC2", "VC1", "VC0", "GND", "SP", "SN", "WK", "NC1", "NC2",
+                              "NC3", "REG18", "SDA", "SCL", "SHUT", "GND", "GND", "GND", "GND",
+                              "GND", "GND", "GND", "REG", "VBAT"]),
+        "C8": ("Device:C", "2.2u", ["REG18", "GND"])})
+    before = sl.netlist(path)
+    sheet, mon = _monitor_of(path)
+    assert mon.tucked == ["C8"]
+    text, rep, _base = sl.redraw(sheet, crossless=True)
+    path.write_text(text, encoding="utf-8")
+    assert sl.netlist(path) == before and rep["tucked"] == ["C8"]
+    at = {s.ref: s.at for s in sl.Sheet(path).syms}
+    assert at["Q1"][0] < at["C8"][0] < at["U1"][0]      # the switch's run passes outside it
+    # no filter row or column in line with a pin's own wire
+    import schem_lint as sl_
+    sheet = sl.Sheet(path)
+    assert not sl_.gap_wires(sheet, sl_._segs(sheet))

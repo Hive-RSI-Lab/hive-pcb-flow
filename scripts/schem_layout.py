@@ -2617,6 +2617,7 @@ class _Monitor:
         self.odd = False
         self.ends: dict = {}
         self.groups: list = []       # (title, parts) of what was recognised
+        self.tucked: list[str] = []          # parts later passes leave where they are
         for p in chip.visible_pins():
             n = sheet.pin_net.get((chip.key(), p.num))
             d = chip.pin_out(p, self.at)
@@ -2724,12 +2725,15 @@ class _Monitor:
         top_pin = min(y for t in self.pins.values() for _s, _x, y in t)
         if base - ROW_PITCH * (len(line) - 1) > top_pin - 7.62 and left != line:
             return False
-        xc = round(ex - STUB * (len(left) + 3), 4)
+        # a net on a column of pins has a short wire at each: the rows that end
+        # beside that column turn down clear of it, or they read as one wire
+        comb = 3 if spans[-1][0] != spans[-1][1] else 0
+        xc = round(ex - STUB * (len(left) + comb + 3), 4)
         xr = round(xc - 10.16, 4)
         for i, (n, (r, rp, far), caps) in enumerate(rows):
             y = round(base - ROW_PITCH * i, 4)
             if i < len(left):
-                xv = round(ex - STUB * (len(left) - i), 4)
+                xv = round(ex - STUB * (len(left) - i + (comb if i < len(left) - 1 else 0)), 4)
                 ys = [t[2] for t in self.pins[n.id]]
                 for py in ys:
                     self.wire(n, (ex, py), (xv, py))
@@ -2763,7 +2767,8 @@ class _Monitor:
         rows = self.plan_filter([a, b])
         if pa is None or pb is None or rows is None or pa[1] <= self.foot:
             return None
-        ya = round(self.foot + ROW_PITCH, 4)
+        # half a pin off the chip's own rows, so no pin's wire lines up with it
+        ya = round(self.foot + ROW_PITCH + G, 4)
         yb = round(ya + ROW_PITCH, 4)
         caps = rows[0][2]
         xc = round(xv - STUB * 4, 4)
@@ -2811,6 +2816,26 @@ class _Monitor:
         level = s.pin_out(roles["ctl"][0], (0.0, 0.0, ang)) == (-1, 0)
         s.mirror = saved
         return ("switch", s, gate, down[0], ang, mir) if level else None
+
+    def tuck(self) -> float:
+        """The capacitor of the lowest pin on the left, on that pin beside the
+        chip's foot, its net's name over the wire. Returns how far out it reaches."""
+        ex = self.edge[-1]
+        _s, _x, py = max((t for ts in self.pins.values() for t in ts if t[0] == -1),
+                         key=lambda t: t[2])
+        n = next(n for n in self.sheet.nets
+                 if any(t[0] == -1 and t[2] == py for t in self.pins.get(n.id, ())))
+        h = self.hung(n) if self.one(n, -1) is not None else None
+        if h is None or h[0] != "part" or not h[1].ref.upper().startswith("C") \
+                or n.rail or n.hiers or n.globals or n.id in self.drawn:
+            return ex
+        x = -snap_up(-(ex - text_w(n.name()) - STUB))
+        low = _other(self.sheet, h[1], h[2])[1]
+        self.wire(n, (ex, py), (x, py))
+        self.hang(n, h[1], h[2], x, py, round(py + 2 * STUB, 4))
+        self.drawn.add(n.id)
+        self.tucked.append(h[1].ref)
+        return round(x - snap_up(text_w(low.name()) / 2 + G), 4)
 
     def feet(self, side: int, y0: float, xv: float) -> None:
         """The small parts to the low rail on one side, hung in a line under
@@ -3085,14 +3110,15 @@ def _layout_monitor(sheet: Sheet, chip: Sym) -> _Monitor | None:
         return None
     left, right = m.edge[-1], m.edge[1]
     foot = max(t[2] for ts in m.pins.values() for t in ts)
-    xv = round(left - 7 * STUB, 4)
+    inner = m.tuck()
+    xv = round(inner - 7 * STUB, 4)
     y = None
     for c in chains:
         if len(c) == 2 and y is None:
             y = m.sense(c, xv)
     m.supplies()
     m.pair_up()
-    m.feet(-1, round(max(foot, y or foot) + 5 * STUB, 4), round(left - 2 * STUB, 4))
+    m.feet(-1, round(max(foot, y or foot) + 5 * STUB, 4), round(inner - 2 * STUB, 4))
     names = [text_w(n.name()) for n in sheet.nets if not n.rail and len(n.pins) == 1
              and m.one(n, 1) is not None]
     xr = snap_up(right + max(names, default=0.0) + 3 * STUB)
@@ -3638,6 +3664,8 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
               "wired_nets": wired["wired"], "labelled_nets": sorted(set(wired["labelled"])),
               "power_symbols_added": dr.power_i - power_base,
               "name_hits": _name_hits(dr, sheet)}
+    if mon is not None and mon.tucked:
+        report["tucked"] = mon.tucked
     return text, report, dr.power_i
 
 
@@ -8060,17 +8088,18 @@ def _unhook(sheet: Sheet, items: list, branch: set, name: str, fp: tuple):
     return label, gone
 
 
-def _pull_tails(path: Path, top: Path, before) -> list[str]:
+def _pull_tails(path: Path, top: Path, before, keep=()) -> list[str]:
     """On the site's copy of a redrawn sheet, a two-pin part tied by one
     pin to a far partner (see _pull_cands) moves beside that partner, with
     what hangs on its other pin, and a short wire ties it on: pd-trigger's
     LED resistors sat far below their LEDs, C5 away from U1's VDD pin with
     only the VDD name between them. Each move is undone if the netlist
-    moves or any schem_lint count rises. Returns the refs moved."""
+    moves or any schem_lint count rises. KEEP: refs already set where they
+    belong. Returns the refs moved."""
     import schem_lint as lint     # it imports this module: here, not at the top
     text = path.read_text(encoding="utf-8")
     was = None
-    tried: set = set()
+    tried: set = {(ref, num) for ref in keep for num in ("1", "2")}
     out = []
     seats = 0
     for _step in range(PULL_STEPS):
@@ -9719,7 +9748,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         lifted = _lift_feet(path, top, before)
         if lifted:
             rep["groups_lifted"] = lifted
-        pulled = _pull_tails(path, top, before)
+        pulled = _pull_tails(path, top, before, rep.get("tucked", ()))
         if pulled:
             rep["tails_pulled"] = pulled
         reseated = _reseat_marks(path, top, before)
@@ -9768,7 +9797,7 @@ def _site_wire_redrawn(path: Path, top: Path, before, rep: dict) -> None:
         if paper:
             rep["paper"] = paper
         # the repack can stretch a wired tie into a long spur: pull again
-        late = _pull_tails(path, top, before)
+        late = _pull_tails(path, top, before, rep.get("tucked", ()))
         if late:
             rep["tails_pulled"] = rep.get("tails_pulled", []) + late
         # a zero-ohm link left at the end of a long supply spur (pd-trigger's
