@@ -1713,7 +1713,7 @@ def _put_block(out: Block, b: Block, dx: float, dy: float) -> None:
             out.ops.append(("wire", net, (p[0] + dx, p[1] + dy), (q2[0] + dx, q2[1] + dy)))
         else:
             _, net, p, d = op
-            out.ops.append(("drop", net, (p[0] + dx, p[1] + dy), d))
+            out.ops.append((op[0], net, (p[0] + dx, p[1] + dy), d))
     out.grow((b.box[0] + dx, b.box[1] + dy, b.box[2] + dx, b.box[3] + dy))
     out.keys += b.keys
 
@@ -2558,6 +2558,555 @@ def _between(c, a, b) -> bool:
 
 # ---------------------------------------------------------------------- redraw
 
+# ---- a chip that watches a string of cells ----
+
+ROW_PITCH = 12.7        # two filter rows with a capacitor standing between them
+
+
+def _to_low(sheet: Sheet, s: Sym, pin: Pin) -> bool:
+    far = _other(sheet, s, pin)[1]
+    return far is not None and (far.ground or far.low)
+
+
+def _cap_chains(sheet: Sheet, chip: Sym) -> list[list[Net]]:
+    """The chip's signal nets that capacitors join one to the next, in order:
+    a line of filters. A net with a branch or a ring is none."""
+    mine = {n.id: n for (k, _p), n in sheet.pin_net.items() if k == chip.key() and not n.rail}
+    ways: dict = defaultdict(set)
+    for n in mine.values():
+        for s, p in _passives_on(n, set()):
+            far = _other(sheet, s, p)[1]
+            if s.ref.upper().startswith("C") and far is not None \
+                    and far.id in mine and far is not n:
+                ways[n.id].add(far.id)
+    out, seen = [], set()
+    for k in ways:
+        if k in seen or len(ways[k]) != 1:
+            continue
+        line, at = [k], k
+        while True:
+            seen.add(at)
+            on = [w for w in ways[at] if w not in line]
+            if len(on) != 1 or len(ways[at]) > 2:
+                break
+            at = on[0]
+            line.append(at)
+        if all(len(ways[w]) <= 2 for w in line) and len(ways[line[-1]]) == 1:
+            out.append([mine[w] for w in line])
+    return out
+
+
+class _Monitor:
+    """A chip that measures a string of cells, with its filters drawn as a
+    datasheet draws them: one row per cell, the capacitors standing between
+    the rows, and the other small parts at the pins they serve.
+
+    Every net it draws, it draws whole: `drawn` holds their ids, and nothing
+    is routed or named on them later but a name along a wire. What doesn't
+    match a shape here is left in the sheet for the usual layout."""
+
+    def __init__(self, sheet: Sheet, chip: Sym):
+        self.sheet, self.chip = sheet, chip
+        self.b = Block(chip.ref)
+        self.at = (0.0, 0.0, 0.0)
+        self.used: set = set()
+        self.drawn: set = set()
+        self.done: set = set()       # the chip's supply pins wired here
+        self.pins: dict = defaultdict(list)   # net id -> [(side, x, y)]
+        self.edge = {-1: 0.0, 1: 0.0}
+        self.odd = False
+        self.ends: dict = {}
+        self.groups: list = []       # (title, parts) of what was recognised
+        for p in chip.visible_pins():
+            n = sheet.pin_net.get((chip.key(), p.num))
+            d = chip.pin_out(p, self.at)
+            x, y = _local_pin(chip, p, self.at)
+            if d[1]:
+                self.odd = True      # a pin on its top or foot: not this shape
+                continue
+            self.edge[d[0]] = x
+            if n is not None:
+                self.pins[n.id].append((d[0], x, y))
+
+    # -- drawing
+    def wire(self, net: Net, *pts) -> None:
+        for a, b in zip(pts, pts[1:]):
+            if a != b:
+                self.b.ops.append(("wire", net, a, b))
+
+    def drop(self, net: Net, at, d) -> None:
+        self.b.ops.append(("drop", net, at, d))
+        long = 13.97 if net.rail else text_w(net.name()) + 2 * STUB
+        self.b.grow((at[0] + min(0, d[0]) * long - 2.54, at[1] + min(0, d[1]) * long - 2.54,
+                     at[0] + max(0, d[0]) * long + 2.54, at[1] + max(0, d[1]) * long + 2.54))
+
+    def name(self, net: Net, at) -> None:
+        """The net's name along a wire, where nothing else reaches; only for a
+        net whose one name is its own."""
+        if len(net.names()) == 1 and net.locals:
+            self.b.ops.append(("name", net, at, None))
+
+    def put(self, s: Sym, pin: Pin, want, tip) -> tuple:
+        """Lay a two-pin part with `pin` at `tip` facing `want`; the far pin's place."""
+        self.b.place(s, _turn(s, pin, want, tip))
+        self.used.add(s.key())
+        span = _span(s)
+        return (round(tip[0] - want[0] * span, 4), round(tip[1] - want[1] * span, 4))
+
+    def hang(self, net: Net, s: Sym, pin: Pin, x: float, row: float, top: float,
+             end: bool = True) -> tuple:
+        """Hang a part to the low rail at x under a row, its upper pin at `top`."""
+        self.wire(net, (x, row), (x, top))
+        foot = self.put(s, pin, (0, -1), (x, top))
+        if end:
+            low = _other(self.sheet, s, pin)[1]
+            e = (foot[0], round(foot[1] + STUB, 4))
+            self.wire(low, foot, e)
+            self.drop(low, e, (0, 1))
+        return foot
+
+    # -- finding
+    def one(self, net: Net, side: int):
+        """The one pin the chip has on this net, if it's on this side."""
+        got = self.pins.get(net.id, [])
+        return got[0][1:] if len(got) == 1 and got[0][0] == side else None
+
+    def on(self, net: Net) -> list:
+        return [(s, p) for s, p in net.pins if s is not self.chip and s.key() not in self.used]
+
+    def series(self, net: Net) -> tuple | None:
+        """The one resistor that feeds this net from outside: (part, near pin, far net)."""
+        got = [(s, p, _other(self.sheet, s, p)[1]) for s, p in self.on(net)
+               if passive_like(s) and s.ref.upper().startswith("R")]
+        return got[0] if len(got) == 1 and got[0][2] is not None else None
+
+    def plan_filter(self, line: list[Net]) -> list | None:
+        """What stands on each net of a line of filters: its series resistor
+        and the capacitors on to the next net. None if anything else does."""
+        out = []
+        for i, n in enumerate(line):
+            r = self.series(n)
+            if r is None or r[2] in line:
+                return None
+            caps = [(s, p) for s, p in self.on(n) if s is not r[0]]
+            for s, p in caps:
+                far = _other(self.sheet, s, p)[1] if passive_like(s) else None
+                if far is None or far not in line[max(0, i - 1):i + 2]:
+                    return None
+            nxt = line[i + 1] if i + 1 < len(line) else None
+            up = [(s, p) for s, p in caps if _other(self.sheet, s, p)[1] is nxt] if nxt else []
+            up.sort(key=lambda sp: _ref_key(sp[0].ref))
+            out.append((n, r, up))
+        return out
+
+    def port(self, net: Net, at, side: int) -> None:
+        """The outer end of a row: a supply's symbol or the net's name."""
+        e = (round(at[0] + side * STUB, 4), at[1])
+        self.wire(net, at, e)
+        self.drop(net, e, (0, 1) if net.ground or net.low else (side, 0))
+
+    def ladder(self, line: list[Net]) -> bool:
+        """The cell filter, left of the chip: the lowest cell's row on its own
+        pin, each next one a row up, the top one over the chip if its pin is
+        on the other side."""
+        rows = self.plan_filter(line)
+        if rows is None:
+            return False
+        left = [n for n in line if all(t[0] == -1 for t in self.pins[n.id])]
+        if left != line and (left != line[:-1] or self.one(line[-1], 1) is None):
+            return False
+        spans = [(min(t[2] for t in self.pins[n.id]), max(t[2] for t in self.pins[n.id]))
+                 for n in left]
+        # each net's pins above the one before it, the lowest one a single pin
+        if spans[0][0] != spans[0][1] or any(a[0] <= b[1] for a, b in zip(spans, spans[1:])):
+            return False
+        ex, base = self.edge[-1], spans[0][0]
+        top_pin = min(y for t in self.pins.values() for _s, _x, y in t)
+        if base - ROW_PITCH * (len(line) - 1) > top_pin - 7.62 and left != line:
+            return False
+        xc = round(ex - STUB * (len(left) + 3), 4)
+        xr = round(xc - 10.16, 4)
+        for i, (n, (r, rp, far), caps) in enumerate(rows):
+            y = round(base - ROW_PITCH * i, 4)
+            if i < len(left):
+                xv = round(ex - STUB * (len(left) - i), 4)
+                ys = [t[2] for t in self.pins[n.id]]
+                for py in ys:
+                    self.wire(n, (ex, py), (xv, py))
+                self.wire(n, (xv, min(*ys, y)), (xv, max(*ys, y)))
+                start = xv
+            else:
+                x, py = self.one(n, 1)
+                out = round(x + STUB, 4)
+                self.wire(n, (x, py), (out, py), (out, y))
+                start = out
+            wide = round(xc - ROW_PITCH * max(0, len(caps) - 1), 4)
+            self.wire(n, (start, y), (min(xr, round(wide - STUB, 4)), y))
+            xe = min(xr, round(wide - STUB, 4))
+            for j, (c, cp) in enumerate(caps):
+                x = round(xc - ROW_PITCH * j, 4)
+                self.wire(n, (x, y), (x, round(y - STUB, 4)))
+                up = self.put(c, cp, (0, 1), (x, round(y - STUB, 4)))
+                self.wire(line[i + 1], up, (x, round(y - ROW_PITCH, 4)))
+            self.port(far, self.put(r, rp, (1, 0), (xe, y)), -1)
+            self.drawn.add(n.id)
+        self.foot = base
+        self.groups.append(("Cell filter", [s for _n, r, caps in rows
+                                            for s in (r[0], *(c for c, _p in caps))]))
+        return True
+
+    def sense(self, line: list[Net], xv: float) -> float | None:
+        """The current-sense filter, under the cell filter: a row per input,
+        the capacitors between. Returns the lower row's y."""
+        a, b = sorted(line, key=lambda n: min((t[2] for t in self.pins[n.id]), default=0.0))
+        pa, pb = self.one(a, -1), self.one(b, -1)
+        rows = self.plan_filter([a, b])
+        if pa is None or pb is None or rows is None or pa[1] <= self.foot:
+            return None
+        ya = round(self.foot + ROW_PITCH, 4)
+        yb = round(ya + ROW_PITCH, 4)
+        caps = rows[0][2]
+        xc = round(xv - STUB * 4, 4)
+        xe = round(xc - ROW_PITCH * len(caps) + STUB * 3, 4)
+        for (n, (r, rp, far), _c), (px, py), x, y, tap in (
+                (rows[0], pa, xv, ya, -1), (rows[1], pb, round(xv + STUB, 4), yb, 1)):
+            self.wire(n, (px, py), (x, py), (x, y), (xe, y))
+            self.port(far, self.put(r, rp, (1, 0), (xe, y)), -1)
+            if n.hiers or n.globals:
+                t = round(y + tap * 2 * STUB, 4)
+                at = round(xv - 2 * STUB, 4)
+                self.wire(n, (at, y), (at, t))
+                self.drop(n, (at, t), (-1, 0))
+            self.drawn.add(n.id)
+        for j, (c, cp) in enumerate(caps):
+            x = round(xc - ROW_PITCH * j, 4)
+            self.wire(a, (x, ya), (x, round(ya + STUB, 4)))
+            low = self.put(c, cp, (0, -1), (x, round(ya + STUB, 4)))
+            self.wire(b, low, (x, yb))
+        self.groups.append(("Current-sense filter",
+                            [rows[0][1][0], rows[1][1][0], *(c for c, _p in caps)]))
+        return yb
+
+    def hung(self, net: Net):
+        """What hangs from this net alone: ("part", part, pin) for one part to
+        the low rail, ("switch", transistor) for one that pulls it there."""
+        on = self.on(net)
+        if len(on) != 1:
+            return None
+        s, p = on[0]
+        if passive_like(s):
+            return ("part", s, p) if _to_low(self.sheet, s, p) else None
+        roles = q_pins(s)
+        if roles is None or p not in roles["drn"] or q_polarity(s) != "N":
+            return None
+        src = self.sheet.pin_net.get((s.key(), roles["src"][0].num))
+        gate = self.sheet.pin_net.get((s.key(), roles["ctl"][0].num))
+        if src is None or gate is None or not (src.ground or src.low) or gate.rail:
+            return None
+        down = [(r, q) for r, q in self.on(gate) if r is not s]
+        if len(down) != 1 or not passive_like(down[0][0]) or not _to_low(self.sheet, *down[0]):
+            return None
+        ang, mir = _upright(s)
+        saved, s.mirror = s.mirror, mir
+        level = s.pin_out(roles["ctl"][0], (0.0, 0.0, ang)) == (-1, 0)
+        s.mirror = saved
+        return ("switch", s, gate, down[0], ang, mir) if level else None
+
+    def feet(self, side: int, y0: float, xv: float) -> None:
+        """The small parts to the low rail on one side, hung in a line under
+        the chip: the lowest pin's nearest to it, so no run crosses another."""
+        got = []
+        for k, places in self.pins.items():
+            n = next(n for n in self.sheet.nets if n.id == k)
+            if n.rail or k in self.drawn or self.one(n, side) is None:
+                continue
+            h = self.hung(n)
+            if h is not None:
+                got.append((places[0][2], n, h))
+        got.sort(key=lambda t: -t[0])
+        if not got:
+            return
+        foot = round(y0 + 2 * STUB * (len(got) - 1), 4)
+        top = round(foot + 2 * STUB, 4)
+        x = round(xv + side * 2 * STUB * 2, 4)
+        shared = all(h[0] == "part" for _y, _n, h in got) and side == 1
+        feet = []
+        for i, (py, n, h) in enumerate(got):
+            run = round(xv + side * STUB * i, 4)
+            row = round(foot - 2 * STUB * i, 4)
+            named = bool(n.hiers or n.globals)
+            name = text_w(n.name()) + 2 * STUB if named else 0.0
+            x = side * max(side * x, side * run + (0.0 if named else text_w(n.name()) + STUB))
+            x = side * snap_up(side * x)
+            self.wire(n, (self.edge[side], py), (run, py), (run, row), (x, row))
+            if h[0] == "part":
+                feet.append((h, x, self.hang(n, h[1], h[2], x, row, top, end=not shared)))
+                far = x
+            else:
+                far = self.switch(n, h, x, row, top)
+            if named:
+                e = (round(x + side * STUB, 4), row)
+                self.wire(n, (x, row), e)
+                self.drop(n, e, (side, 0))
+                far = side * max(side * far, side * e[0] + name)
+            # past this one's name, or its value if that is what sticks out
+            here = text_w(h[1].value) + 2 * STUB
+            nxt = text_w(got[i + 1][2][1].value) + 2 * STUB if i + 1 < len(got) else 0.0
+            x = far + side * max(STUB, (here if side == 1 else nxt) if far == x or side == -1
+                                 else 0.0)
+            self.drawn.add(n.id)
+        if shared:
+            low = _other(self.sheet, feet[0][0][1], feet[0][0][2])[1]
+            y = round(max(f[2][1] for f in feet) + STUB, 4)
+            for _h, fx, f in feet:
+                self.wire(low, f, (fx, y))
+            xs = [fx for _h, fx, _f in feet]
+            self.wire(low, (xs[0], y), (xs[-1], y))
+            self.drop(low, (xs[0], y), (0, 1))
+
+    def switch(self, net: Net, h: tuple, x: float, row: float, top: float) -> float:
+        _k, q, gate, (r, rp), ang, mir = h
+        roles = q_pins(q)
+        q.mirror = mir
+        dx, dy = _local_pin(q, roles["drn"][0], (0.0, 0.0, ang))
+        at = (round(x - dx, 4), round(top - dy, 4), ang)
+        self.wire(net, (x, row), (x, top))
+        self.b.place(q, at)
+        self.used.add(q.key())
+        gx, gy = _local_pin(q, roles["ctl"][0], at)
+        rx = round(gx - STUB - text_w(r.value) - STUB, 4)
+        rx = -snap_up(-rx)
+        self.wire(gate, (gx, gy), (rx, gy))
+        self.hang(gate, r, rp, rx, gy, round(gy + STUB, 4))
+        e = (round(rx - STUB, 4), gy)
+        self.wire(gate, (rx, gy), e)
+        self.drop(gate, e, (-1, 0))
+        self.drawn.add(gate.id)
+        if re.search(r"WAKE", gate.name(), re.I):
+            self.groups.append(("Wake switch", [q, r]))
+        return round(e[0] - text_w(gate.name()) - 2 * STUB, 4)
+
+    # -- the chip's supplies, on its right
+    def dual_diode(self, net: Net, skip: Sym | None = None):
+        """The three-pin diode whose common cathode is on this net."""
+        got = [(s, p) for s, p in self.on(net) if s is not skip and not passive_like(s)]
+        if len(got) != 1:
+            return None
+        s, p = got[0]
+        vis = s.visible_pins()
+        if not s.ref.upper().startswith("D") or len(vis) != 3 or s.mirror \
+                or s.pin_out(p, self.at) != (0, 1) \
+                or {s.pin_out(o, self.at) for o in vis if o is not p} != {(-1, 0), (1, 0)}:
+            return None
+        return s, p
+
+    def put_diode(self, d: Sym, k: Pin, tip) -> dict:
+        lx, ly = _local_pin(d, k, self.at)
+        at = (round(tip[0] - lx, 4), round(tip[1] - ly, 4), 0.0)
+        self.b.place(d, at)
+        self.used.add(d.key())
+        return {d.pin_out(o, at): (self.sheet.pin_net.get((d.key(), o.num)),
+                                   _local_pin(d, o, at))
+                for o in d.visible_pins() if o is not k}
+
+    def supplies(self) -> None:
+        ex = self.edge[1]
+        col = round(ex + 66.04, 4)      # the column the diodes and the transistor share
+        ends = []
+        for f in (self.main_supply, self.regulator):
+            got = f(ex, col)
+            if got is not None:
+                ends.append(got)
+        # an anode of each on one net: wired between them, and named there
+        if len(ends) == 2 and ends[0][0] is ends[1][0] and not ends[0][0].rail:
+            n, (x, ya), (_x, yb) = ends[0][0], ends[0][1], ends[1][1]
+            xw = round(x + STUB, 4)
+            self.wire(n, (x, ya), (xw, ya), (xw, yb), (x, yb))
+            mid = snap((ya + yb) / 2, G)
+            self.wire(n, (xw, mid), (round(xw + STUB, 4), mid))
+            self.drop(n, (round(xw + STUB, 4), mid), (1, 0))
+            self.ends = {n.id: 2}
+        else:
+            for n, at in ends:
+                if not n.rail:
+                    self.port(n, at, 1)
+                    self.ends[n.id] = self.ends.get(n.id, 0) + 1
+
+    def main_supply(self, ex: float, col: float):
+        """The chip's own supply: a series resistor off a diode, capacitors to
+        the low rail, and the charge pump's back to the next pin down."""
+        for k in list(self.pins):
+            n = next(n for n in self.sheet.nets if n.id == k)
+            pin = self.one(n, 1)
+            r = self.series(n) if pin is not None and k not in self.drawn else None
+            if r is None or n.rail:
+                continue
+            rest = [(s, p) for s, p in self.on(n) if s is not r[0]]
+            low = [(s, p) for s, p in rest if passive_like(s) and _to_low(self.sheet, s, p)]
+            pump = [(s, p) for s, p in rest if (s, p) not in low]
+            d = self.dual_diode(r[2])
+            if not low or len(pump) > 1 or d is None or r[2].rail or len(r[2].pins) != 2:
+                continue
+            cp = None
+            if pump:
+                far = _other(self.sheet, *pump[0])[1] if passive_like(pump[0][0]) else None
+                cp = self.one(far, 1) if far is not None and len(far.pins) == 2 else None
+                if cp is None or cp[1] <= pin[1]:
+                    continue
+            row = round(pin[1] - 17.78, 4)
+            x0 = round(ex + 2 * STUB, 4)
+            xe = round(col - 20.32, 4)      # its name fits between it and the diode
+            self.wire(n, (ex, pin[1]), (x0, pin[1]), (x0, row), (xe, row))
+            if pump:
+                s, p = pump[0]
+                x = round(x0 + 3 * STUB, 4)
+                self.wire(n, (x, row), (x, round(row + 2 * STUB, 4)))
+                foot = self.put(s, p, (0, -1), (x, round(row + 2 * STUB, 4)))
+                self.wire(far, foot, (x, cp[1]), (ex, cp[1]))
+                self.drawn.add(far.id)
+            for j, (s, p) in enumerate(sorted(low, key=lambda sp: _ref_key(sp[0].ref))):
+                self.hang(n, s, p, round(x0 + 8 * STUB + ROW_PITCH * j, 4), row,
+                          round(row + STUB, 4))
+            near = self.put(r[0], r[1], (-1, 0), (xe, row))
+            k_at = (col, round(row - STUB, 4))
+            self.wire(r[2], near, (col, row), k_at)
+            tips = self.put_diode(*d, k_at)
+            self.drawn |= {n.id, r[2].id}
+            self.groups.append(("Chip supply", [d[0], r[0], *(s for s, _p in rest)]))
+            return tips[(1, 0)]
+        return None
+
+    def regulator(self, ex: float, col: float):
+        """A pass transistor whose base and emitter are pins of the chip: the
+        base on its pin's row, the diode over it, the capacitor under it."""
+        for q in self.sheet.syms:
+            roles = q_pins(q)
+            if roles is None or q_polarity(q) != "N" or q.key() in self.used or q.at[2] or q.mirror:
+                continue
+            nb, ne, nc = (self.sheet.pin_net.get((q.key(), roles[r][0].num))
+                          for r in ("ctl", "src", "drn"))
+            if None in (nb, ne, nc) or nb.rail or ne.rail or nc.rail:
+                continue
+            pb, pe, d = self.one(nb, 1), self.one(ne, 1), self.dual_diode(nc, q)
+            caps = [(s, p) for s, p in self.on(ne) if s is not q]
+            if pb is None or pe is None or pe[1] <= pb[1] or d is None or len(nb.pins) != 2 \
+                    or len(nc.pins) != 2 or len(caps) != 1 or not passive_like(caps[0][0]) \
+                    or not _to_low(self.sheet, *caps[0]):
+                continue
+            lc = _local_pin(q, roles["drn"][0], self.at)
+            lb = _local_pin(q, roles["ctl"][0], self.at)
+            le = _local_pin(q, roles["src"][0], self.at)
+            if q.pin_out(roles["ctl"][0], self.at) != (-1, 0) or lc[0] != le[0] or le[1] < lb[1]:
+                continue
+            at = (round(col - lc[0], 4), round(pb[1] - lb[1], 4), 0.0)
+            self.b.place(q, at)
+            self.used.add(q.key())
+            self.wire(nb, (ex, pb[1]), _local_pin(q, roles["ctl"][0], at))
+            e = _local_pin(q, roles["src"][0], at)
+            y = round(e[1] + STUB, 4)
+            xj = round(col + lb[0] - lc[0] - 2 * STUB, 4)
+            self.wire(ne, (ex, pe[1]), (xj, pe[1]), (xj, y), (col, y), e)
+            self.hang(ne, *caps[0], col, y, round(y + STUB, 4))
+            c = _local_pin(q, roles["drn"][0], at)
+            k_at = (col, round(c[1] - 3 * STUB, 4))
+            self.wire(nc, c, k_at)
+            self.drop(nc, (col, round(c[1] - STUB, 4)), (1, 0))
+            tips = self.put_diode(*d, k_at)
+            self.drawn |= {nb.id, ne.id, nc.id}
+            self.groups.append(("Pre-regulator", [d[0], q, caps[0][0]]))
+            return tips[(1, 0)]
+        return None
+
+    def pair_up(self) -> None:
+        """Two neighbouring pins, each through a resistor to one supply."""
+        got = []
+        for k in self.pins:
+            n = next(n for n in self.sheet.nets if n.id == k)
+            pin = self.one(n, 1)
+            if pin is None or n.rail or k in self.drawn or len(n.pins) != 2:
+                continue
+            r = self.series(n)
+            if r is not None and r[2].rail and not (r[2].ground or r[2].low):
+                got.append((pin[1], n, r))
+        got.sort(key=lambda t: t[0])
+        if len(got) != 2 or got[0][2][2] is not got[1][2][2] or got[1][0] - got[0][0] > 2.6:
+            return
+        ex = self.edge[1]
+        ya, yb = got[0][0], round(got[1][0] + 2 * STUB, 4)
+        xj, xr = round(ex + 7 * STUB, 4), round(ex + 12 * STUB, 4)
+        for (py, n, (r, rp, far)), y in zip(got, (ya, yb)):
+            self.wire(n, (ex, py), (xj, py), (xj, y), (xr, y))
+            tip = self.put(r, rp, (-1, 0), (xr, y))
+            x = round(tip[0] + STUB, 4)
+            self.wire(far, tip, (x, y))
+            self.drawn.add(n.id)
+            self.name(n, (round(xj + G, 4), y))
+        self.wire(far, (x, ya), (x, yb))
+        e = (round(x + STUB, 4), round(ya + STUB, 4))
+        self.wire(far, (x, e[1]), e)
+        self.drop(far, e, (1, 0))
+
+    def rail_cap(self, x: float) -> None:
+        """The capacitor of a supply the chip makes, at the pin that makes it."""
+        for k in self.pins:
+            n = next(n for n in self.sheet.nets if n.id == k)
+            pin = self.one(n, 1)
+            on = self.on(n)
+            if pin is None or not n.rail or n.ground or n.low or len(on) != 1 \
+                    or not passive_like(on[0][0]) or not _to_low(self.sheet, *on[0]):
+                continue
+            num = next(p.num for s, p in n.pins if s is self.chip)
+            self.wire(n, (self.edge[1], pin[1]), (round(x + STUB, 4), pin[1]))
+            self.hang(n, *on[0], x, pin[1], round(pin[1] + STUB, 4))
+            self.drop(n, (round(x + STUB, 4), pin[1]), (1, 0))
+            self.done.add((self.chip.key(), num))
+            return
+
+
+def _layout_monitor(sheet: Sheet, chip: Sym) -> _Monitor | None:
+    """A chip with a cell filter of three or more rows, and what serves it, as
+    one block; None if it has none."""
+    if chip.mirror or chip.at[2] or len(chip.visible_pins()) < 16:
+        return None
+    chains = _cap_chains(sheet, chip)
+    long = [c for c in chains if len(c) >= 4]
+    if len(long) != 1:
+        return None
+    m = _Monitor(sheet, chip)
+    if m.odd:
+        return None
+
+    def low(n):
+        return max((t[2] for t in m.pins[n.id] if t[0] == -1), default=-1e9)
+    line = long[0] if low(long[0][0]) > low(long[0][-1]) else long[0][::-1]
+    m.b.place(chip, m.at)
+    m.used.add(chip.key())
+    if not m.ladder(line):
+        return None
+    left, right = m.edge[-1], m.edge[1]
+    foot = max(t[2] for ts in m.pins.values() for t in ts)
+    xv = round(left - 7 * STUB, 4)
+    y = None
+    for c in chains:
+        if len(c) == 2 and y is None:
+            y = m.sense(c, xv)
+    m.supplies()
+    m.pair_up()
+    m.feet(-1, round(max(foot, y or foot) + 5 * STUB, 4), round(left - 2 * STUB, 4))
+    names = [text_w(n.name()) for n in sheet.nets if not n.rail and len(n.pins) == 1
+             and m.one(n, 1) is not None]
+    xr = snap_up(right + max(names, default=0.0) + 3 * STUB)
+    m.feet(1, round(foot + 4 * STUB, 4), xr)
+    m.rail_cap(round(xr + 5 * STUB, 4))
+    m.b.keys = [n.id for n in sheet.nets if not n.rail and any(s in m.b.syms for s, _p in n.pins)]
+    # a net that leaves the block by a name: its far ends are named there
+    for n in sheet.nets:
+        if n.id not in m.drawn and not n.rail and n.pins \
+                and all(s.key() in m.used and s is not chip for s, _p in n.pins):
+            m.drawn.add(n.id)
+    return m
+
+
 def redraw(sheet: Sheet, power_base: int = 9000, crossless: bool = False) -> tuple[str, dict]:
     """The sheet's new text and a report. Raises LayoutError to leave it alone.
 
@@ -2740,6 +3289,17 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     parts.sort(key=lambda s: _ref_key(s.ref))
     owners = {s.key(): s for s in parts}
 
+    # a chip that watches a string of cells is one block, with what serves it
+    mon = None
+    if crossless:
+        for s in parts:
+            mon = _layout_monitor(sheet, s)
+            if mon is not None:
+                used |= mon.used
+                break
+    drawn = mon.drawn if mon is not None else set()
+    free = [s for s in parts if s.key() not in used]
+
     # who decouples what: passives between a supply and ground
     banks: dict = defaultdict(list)
     banks_left = []
@@ -2747,7 +3307,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
                     key=lambda s: _ref_key(s.ref)):
         a, b = s.visible_pins()
         na, nb = sheet.pin_net.get((s.key(), a.num)), sheet.pin_net.get((s.key(), b.num))
-        if na is None or nb is None or not (na.rail and nb.rail):
+        if s.key() in used or na is None or nb is None or not (na.rail and nb.rail):
             continue
         if na.ground == nb.ground and na.low == nb.low:
             continue
@@ -2768,12 +3328,12 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     # guard coupon on SUM1, took U201's R201/C201 into its own column and
     # the TIA loop was left to labels. Nothing else changes hands.
     kept = {}
-    for p in parts:
+    for p in free:
         for k in _feedback(sheet, p):
             kept.setdefault(k, p.key())
     # a stage's loads are stood over its collectors, not run out from its side
     stages = []
-    for a, b, rise in _stage_pairs(sheet, parts):
+    for a, b, rise in _stage_pairs(sheet, free):
         loads = _stage_loads(sheet, a, b, used)
         if loads is not None:
             used.update(loads["keys"])
@@ -2781,7 +3341,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
                 used.add(loads["link"][0].key())
         stages.append((a, b, rise, loads))
     blocks = []
-    for p in parts:
+    for p in free:
         hold = {k for k, o in kept.items() if o != p.key()} - used
         used |= hold
         blocks.append(_layout_part(sheet, p, used, banks))
@@ -2792,7 +3352,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
                  if (s.key(), q.num) in sheet.pin_net}
     # a pair of transistors (shared gate, shared source) side by side, as one
     by_part = {b.syms[0].key(): b for b in blocks}
-    for grp in _pair_groups(sheet, parts):
+    for grp in _pair_groups(sheet, free):
         members = [by_part.pop(s.key()) for s in grp]
         by_part[grp[0].key()] = _join_blocks(members, sheet)
     # a stage and the one it drives, once one dual part, left to right
@@ -2807,6 +3367,8 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
                 _put_block(by_part[a.key()], by_part.pop(key), dx, dy)
         elif loads is not None:
             raise LayoutError(f"{a.ref}: its stage's loads have no block")
+    if mon is not None:
+        by_part[mon.chip.key()] = mon.b
     blocks = [by_part[p.key()] for p in parts if p.key() in by_part]
     blocks += _layout_leftovers(sheet, used, banks_left)
     if links is not None:
@@ -2894,13 +3456,22 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
             if op[0] == "drop":
                 _, net, p, d = op
                 dr.drop(net, (round(p[0] + dx, 4), round(p[1] + dy, 4)), d)
+            elif op[0] == "name":
+                _, net, p, _d = op
+                at = (round(p[0] + dx, 4), round(p[1] + dy, 4))
+                dr.nodes[cell(at)] = net.id
+                dr.labels.append({"kind": "label", "name": net.locals[0], "at": at, "ang": 0,
+                                  "just": "left", "shape": ""})
+                dr.block_text(net.locals[0], (at[0], at[1] - 1.27), "left")
+                net.anchored = True
 
     wired = {"labelled": [], "wired": 0}
     # supply pins on parts: a stub and the rail's symbol; side by side they share one
-    rail_pins_done = set()
+    rail_pins_done = set(mon.done) if mon is not None else set()
     for s in parts:
         rail_pins = [p for p in s.visible_pins()
                      if (s.key(), p.num) in sheet.pin_net
+                     and (s.key(), p.num) not in rail_pins_done
                      and sheet.pin_net[(s.key(), p.num)].rail]
         for grp in _merge_rail_pins(s, rail_pins, sheet):
             net = sheet.pin_net[(s.key(), grp[0].num)]
@@ -2938,7 +3509,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     for b, _dx, _dy in moves:
         for s in b.syms:
             owner[s.key()] = id(b)
-    signals = [n for n in sheet.nets if not n.rail]
+    signals = [n for n in sheet.nets if not n.rail and n.id not in drawn]
 
     def spread(n):
         cs = [cell(s.pin_page(p)) for s, p in n.pins] or [(0, 0)]
@@ -2958,6 +3529,9 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
         bx0, by0, bx1, by1 = 0, 0, 10, 10
     bound = (bx0, by0, bx1, by1)
     # nets that keep labels get their stubs first, so wires go round the text
+    for n in sheet.nets:
+        if n.id in drawn and n.names() and not n.anchored:
+            _name_tree(dr, n, n.pins)
     to_route = []
     islands_to_route = []
     for n in signals:
@@ -3969,6 +4543,12 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
     holes = [s for s in parts if "mountinghole" in s.lib_id.lower() and len(s.pins) <= 1]
     if len(holes) >= 2:
         out.append(("Mounting holes", holes))
+    was = [(s, s.new_at, s.mirror) for s in sheet.syms]
+    for s in parts:
+        mon = _layout_monitor(sheet, s)
+        out += mon.groups if mon else []
+    for s, at, mirror in was:        # only asked what it is, not to move it
+        s.new_at, s.mirror = at, mirror
     return out
 
 
@@ -8266,7 +8846,7 @@ def _face_pins_out(path: Path) -> list[str]:
 TITLE_ROOM = 95.0        # mm the default title block leaves after "Title: "
 NOTE_ROOM = 104.0        # mm it leaves a comment line
 TITLE_SIZE, NOTE_SIZE = 2.0, 1.5       # mm, the text of each
-TITLE_SHORT = 0.4        # of the room: a title cut shorter says too little
+TITLE_SHORT = 0.33       # of the room: a title cut shorter says too little
 
 
 def _title_cut(text: str, room: float, size: float) -> tuple[str, str]:
