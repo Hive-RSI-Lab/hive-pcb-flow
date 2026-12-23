@@ -102,7 +102,7 @@ NOTES_IN_FIELD_BOX = False  # a note written in a symbol is text to clear, not p
 OFF_GRID = 0.635         # half a grid step: wires run on the grid, text ending on it touches them
 SHUNT_TEXT = 4.87        # a shunt's text offset 2.54, the next body's half width 2.03, TEXT_PAD
 
-_GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
+_GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V(?!\d))([A-Z0-9_]*)$", re.I)
 _RAIL = re.compile(r"^(\+|-)?\d+V\d*|^\+|^V(CC|DD|BUS|IN|BAT|SYS|REF|OUT|S)\b"
                    r"|^V(CC|DD)|^(\+?)\d+V\d*", re.I)
 _NOT_RAIL = re.compile(r"(^|[/_])(SW|LX|PH|PHASE|BST|BOOT|HO|LO|FB|COMP|SS|EN)\d*$", re.I)
