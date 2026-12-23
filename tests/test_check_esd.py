@@ -813,7 +813,8 @@ J_PADS = [("1", 0, 0, "SIG"), ("2", 0, 2, "GND")]
 def test_header_footprint_is_internal_and_external_brings_it_back(tmp_path, lib):
     j = _fp_lib("J1", "Conn_01x02", "5 10", J_PADS, lib)
     payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
-    assert payload["status"] == "pass", kinds
+    # not judged pin by pin as a port; one warning for the header (#1659)
+    assert kinds == {"esd_header_unclamped"}
     assert payload["checked"][0]["internal_by_footprint"] == ["J1"]
     payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)),
                           {"esd": {"external": ["J1"]}})
@@ -1937,3 +1938,95 @@ def test_a_rail_by_the_constraints_power_list_is_power(tmp_path):
     assert payload["checked"][0]["lines"][0]["power"] is True
     v = [v for v in payload["violations"] if v["kind"] == "esd_unclamped"]
     assert v and all(x["severity"] == "warning" for x in v)
+
+
+# ----------------------------- a header with bare signal pins (#1659, item 1)
+
+HDR = "Connector_PinHeader_2.54mm:PinHeader_1x05_P2.54mm_Vertical"
+
+
+def _header(nets, lib=HDR):
+    """J1, a header with one pin per net, 2 mm apart from (5, 5)."""
+    return _fp_lib("J1", "Conn_01x05", "5 5",
+                   [(str(k + 1), 0, 2 * k, n) for k, n in enumerate(nets)],
+                   lib)
+
+
+def _ic(nets, ref="U1"):
+    return _fp(ref, "TMP117", "30 5",
+               [(str(k + 1), 0, 2 * k, n) for k, n in enumerate(nets)])
+
+
+I2C = ["+3V3", "GND", "SDA", "SCL", "ALERT"]
+
+
+def test_a_sensor_header_with_no_clamp_is_one_warning(tmp_path):
+    payload, _ = _run(_pcb(tmp_path, _header(I2C) + _ic(I2C)))
+    (v,) = payload["violations"]
+    assert (v["kind"], v["severity"]) == ("esd_header_unclamped", "warning")
+    assert v["nets"] == ["SDA", "SCL", "ALERT"]      # not the supply pins
+    assert v["refs"] == ["J1", "U1"]
+
+
+def test_a_clamped_sensor_header_is_quiet_and_counts_as_judged(tmp_path):
+    d = _fp("D1", "PESD3V3L4UG", "9 5",
+            [(str(k + 1), 0, 2 * k, n)
+             for k, n in enumerate(["GND", "SDA", "SCL", "ALERT"])])
+    payload, kinds = _run(_pcb(tmp_path, _header(I2C) + d + _ic(I2C)))
+    assert kinds == set()
+    assert not payload.get("nothing_to_judge")
+    assert payload["checked"][0]["headers"]["J1"]["unclamped"] == []
+
+
+def test_one_clamped_line_does_not_clear_the_others(tmp_path):
+    payload, _ = _run(_pcb(tmp_path, _header(I2C) + _ic(I2C) + _fp(
+        "D1", "PESD5V0S1BL", "9 9", [("1", 0, 0, "SDA"), ("2", 0, 2, "GND")])))
+    (v,) = payload["violations"]
+    assert v["nets"] == ["SCL", "ALERT"]
+
+
+@pytest.mark.parametrize("cons", [
+    {"esd": {"internal": ["J1"]}},
+    {"esd": {"exempt_nets": ["SDA", "SCL", "ALERT"]}},
+])
+def test_constraints_clear_a_header(tmp_path, cons):
+    assert _run(_pcb(tmp_path, _header(I2C) + _ic(I2C)), cons)[1] == set()
+
+
+@pytest.mark.parametrize("nets,judged", [
+    (["+3V3", "GND", "SWCLK", "SWDIO", "NRST"], False),
+    (["+3V3", "GND", "/SWCLK", "/UART_TX", "/UART_RX"], False),
+    (["+3V3", "GND", "TCK", "TMS", "TDI"], False),
+    (["+3V3", "GND", "UART_TX", "UART_RX", "N1"], True),  # a data cable
+    (["+3V3", "GND", "SWCLK", "SWDIO", "SDA"], True),     # a bus on it too
+])
+def test_a_programming_header_is_named_not_judged(tmp_path, nets, judged):
+    payload, kinds = _run(_pcb(tmp_path, _header(nets) + _ic(nets)))
+    assert kinds == ({"esd_header_unclamped"} if judged else set())
+    assert payload["checked"][0]["headers_not_judged"] == (
+        {} if judged else {"J1": "programming header"})
+
+
+@pytest.mark.parametrize("pins,judged", [(10, True), (11, False)])
+def test_a_big_header_is_read_as_board_to_board(tmp_path, pins, judged):
+    nets = [f"IO{k}" for k in range(pins)]
+    payload, kinds = _run(_pcb(tmp_path, _header(nets) + _ic(nets)))
+    assert kinds == ({"esd_header_unclamped"} if judged else set())
+    assert ("J1" in payload["checked"][0]["headers_not_judged"]) != judged
+
+
+def test_a_header_with_nothing_straight_on_an_ic_is_quiet(tmp_path):
+    r = _fp("R1", "1k", "10 9", [("1", 0, 0, "SDA"), ("2", 1, 0, "SDA_IC")])
+    body = _header(["+3V3", "GND", "SDA"]) + r + _ic(["+3V3", "GND", "SDA_IC"])
+    assert _run(_pcb(tmp_path, body))[1] == set()
+
+
+@pytest.mark.parametrize("nets,debug", [
+    (["/BOOT", "/EN", "/RXD0", "/TXD0"], True),   # an ESP32's own
+    (["/SWDIO", "/SWCLK"], True),
+    (["/RXD0", "/TXD0"], False),                  # a cable to another board
+    (["/EN"], False),
+    (["/LBO", "/EN"], False),
+    (["/EN", "/NRST", "/SDA"], False)])
+def test_debug_only_needs_a_debug_line_and_nothing_else(nets, debug):
+    assert check_esd.debug_only(nets) is debug
