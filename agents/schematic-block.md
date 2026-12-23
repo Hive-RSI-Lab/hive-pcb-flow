@@ -65,22 +65,30 @@ design/calcs.d/<sheet>.yaml` and fix each negative margin or value off its
 calc, or keep it with `decision: override`, a reason (a datasheet's
 application circuit is one) and `override_keys:` naming each broken limit.
 
-## Verify before returning (all four)
+## Verify before returning (all five)
 1. Rebuild: run your generator (venv python) - it must write the sheet.
-2. `scripts/kc.py erc kicad/<top>.kicad_sch` (via the root build) or
+2. Look at it, after EVERY rebuild and before the next change:
+   `scripts/sch_crops.py --sch kicad/<your sheet>.kicad_sch --out-dir
+   log/sch-crops/<your sheet>` cuts pictures of what the rebuild changed on
+   the drawing (all of it the first time). Open each path under `crops` with
+   your image reader. Look for text over text, a label lying on a wire or on a
+   pin number, and symbols on top of each other. Fix what you see, rebuild and
+   look again before moving on: ERC sees none of these. `--refs U3,C12` draws
+   the area around named parts.
+3. `scripts/kc.py erc kicad/<top>.kicad_sch` (via the root build) or
    ask the orchestrator's top-sheet agent to run the full ERC if the root
    is not yours - your own sheet must at least build clean. ERC on a
    `schem_layout.py --out-dir` copy shows lib_symbol_issues and
    footprint_link_issues warnings on every part because the board's
    `../lib` is not copied (its report names them in `copy_libs_missing`):
    compare ERC errors only, or run ERC on the board itself.
-3. `scripts/netlist_audit.py --sch kicad/<top>.kicad_sch --constraints
+4. `scripts/netlist_audit.py --sch kicad/<top>.kicad_sch --constraints
    kicad/constraints.json --decoupling kicad/decoupling.json` when you own
    the root: exit 0 required (missing_net/metadata_mismatch are errors).
    `clamp_before_fuse` and `cap_on_analog_pin` are warnings, so exit 0 hides
    them: fix each one now (the message says how), or return the reason it
    stands. A reviewer who finds it costs a second review round.
-4. `scripts/kc.py netlist kicad/<top>.kicad_sch --out kicad/<top>.net` (kicad/, where
+5. `scripts/kc.py netlist kicad/<top>.kicad_sch --out kicad/<top>.net` (kicad/, where
    every later tool and the E2E score look for it), then
    `scripts/check_calcs.py --netlist kicad/<top>.net --decoupling
    kicad/decoupling.json --require-ledger` when you own the root: no `value_missing`,

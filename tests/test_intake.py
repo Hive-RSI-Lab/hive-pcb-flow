@@ -625,12 +625,16 @@ GOLDEN_WARNINGS = {
     # plug one pin over or turned round onto ground or a driven pin
     "check_mate_pins": ({"mate_shift_hazard", "mate_reverse_hazard"},
                         {"J1", "J2"}),
+    # #1644: both 0805 ceramics sit under 5 mm from the board edge
+    "check_mounting": ({"mlcc_flex_zone"}, {"C5", "C6"}),
+    # #1633: NRST reaches only its 100 nF; J2 carries SWDIO and SWCLK alone
+    "check_straps": ({"reset_unreachable"}, {"U1"}),
 }
 # check_straps and check_reset_drive know blinky2's STM32F103 since #885 (the
-# STM32F1 row in reference/reset_states.yaml) and must pass it, as below.
+# STM32F1 row in reference/reset_states.yaml); its strap levels must pass.
 # The checks blinky2 gives nothing to judge: it has none of what they read.
-# check_mounting says so since #1295 (blinky2 has no mounting holes), and
-# and check_backfeed since #394 (one power tree, no two rails apart),
+# check_mounting left this list with #1644: it has no holes, but big ceramics.
+# check_backfeed since #394 (one power tree, no two rails apart),
 # and check_converter since #355 (an LDO only, no switching converter),
 # and check_esd since #312 (its constraints list both headers as internal),
 # and check_fw since #1569 (no ESP32 on it, so no firmware to need one),
@@ -640,7 +644,7 @@ GOLDEN_WARNINGS = {
 GOLDEN_NOTHING_TO_JUDGE = {
     "check_amp_input", "check_antenna", "check_backfeed", "check_calcs", "check_cap_load", "check_converter", "check_creepage", "check_ddr_timing",
     "check_diffpair", "check_dru_probe", "check_esd", "check_fw", "check_isolation", "check_keepout", "check_kelvin",
-    "check_length_groups", "check_mounting", "check_net_tie", "check_pinouts", "check_rail_budget", "check_rf_match", "check_stackup", "check_surge", "check_thermal",
+    "check_length_groups", "check_net_tie", "check_pinouts", "check_rail_budget", "check_rf_match", "check_stackup", "check_surge", "check_thermal",
     "check_transformer", "check_usb_phy", "check_via_stubs",
 }
 

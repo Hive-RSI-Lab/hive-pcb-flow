@@ -43,6 +43,9 @@ returns `status: checkpoint` (exit 1): the dead end goes to the owner.
   legalized. Exit 0 + 0 violations expected; exit 2 = too small -> escalate.
 
 ## Stage 2 - anneal (default on; skip only for trivially small boards)
+Keep the start first, once: `scripts/state.py snapshot --workspace <ws> --label
+pre-anneal --files kicad/<board>.kicad_pcb`. The anneal starts from the
+placement on the board, so another seed is a fair second try only from here.
 `scripts/place_anneal.py --pcb kicad/<board>.kicad_pcb [--seed N]
  [--route-feedback]` (~2 min default budget)
 - emits `<board dir>/anneal/cand<k>.ops.json` + per-candidate {cost, score,
@@ -66,6 +69,20 @@ returns `status: checkpoint` (exit 1): the dead end goes to the owner.
   `[{"ref": "J1", "side": "front"}]`; `--no-side-flips` bans the move
   outright. A back-side part reaches its plane through vias - do not let a
   flipped decoupler read as "closer" without checking the loop at P8.
+
+## Next seed - re-spawned because the route fell short (#1666)
+Same flow, next seed, before any change of strategy (stackup, sides, weights,
+packing, zones). The router's leftovers name no single part or region; a
+`placement_adjust_request` you can meet by moving its refs is stage 3 instead.
+1. The routed board must be in a snapshot of its own (`routed-s1` for seed 1);
+   take it if the orchestrator has not. Then `scripts/state.py restore
+   --workspace <ws> --label pre-anneal`. No such snapshot: say so in OPEN, do
+   not anneal on from the routed board.
+2. `scripts/place_anneal.py --pcb kicad/<board>.kicad_pcb --seed 2 --out-dir
+   kicad/anneal/s2`, every other option as the first time (facts `seed` of the
+   first report + 1; without `--out-dir` it overwrites the first candidates).
+3. Redo what followed the first anneal (stage 2b, stage 3, silk, the outline
+   fit): the restore took it off. Gate as usual, and name the seed in SUMMARY.
 
 ## Stage 2b - repeated channels (constraints `channels`, #482)
 `scripts/place_replicate.py --pcb kicad/<board>.kicad_pcb --stage place

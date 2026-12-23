@@ -2872,6 +2872,49 @@
    "kind": "dangling_net",
    "verdict": "?",
    "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "/MIC_HOT",
+   "refs": [
+    "H3"
+   ],
+   "pos": [
+    87.4,
+    30.46
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "real",
+   "reason": "the microphone track runs 2.59 mm from the centre of the M3 hole on the back, under even a 5.5 mm screw head or standoff: only the solder mask keeps the mic input off it"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [],
+   "pos": [
+    36.99,
+    36.25
+   ],
+   "kind": "acid_trap",
+   "verdict": "real",
+   "reason": "one 20-degree wedge of bare board in the Gerber's F.Cu copper, where a pour meets the round end of a track; looked at in the drawn copper (#1637)"
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": null,
+   "refs": [
+    "L1"
+   ],
+   "pos": [
+    14.869,
+    64.1118
+   ],
+   "kind": "power_loop_no_plane",
+   "verdict": "real",
+   "reason": "Ground copper covers 77% of the area under inductor L1 on the layer next to it (kind added by #1631): the board has two layers and that side is routed, so the loop has little to image in. Pour ground there on the next revision."
   }
  ]
 }

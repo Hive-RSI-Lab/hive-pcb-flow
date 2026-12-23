@@ -42,6 +42,18 @@
 # SCS) joined, directly or over a 0 ohm link, to an input_only MCU pin:
 # the MCU can watch that select but never drive it.
 #
+# oscillators: the pins an external clock comes in on, for check_fw's
+# clock_source_absent (#1643). A list of its own, because a row under mcus
+# switches on the pin-function rules above. The first row whose match fits
+# the part's Value, else its symbol name, else its other text, is used.
+#   hse / lse   the high-speed and the 32.768 kHz input, as groups of pin
+#               names in order: the first group with a pin on the part is
+#               used, and any pin of that group may carry the clock
+#   lse_ext     the pin an external 32 kHz oscillator goes to, where that is
+#               not the crystal's input (ESP32, ESP32-S2)
+#   generic     the last row, for every other part: names that say what they
+#               are (XIN, XC1, XTAL1). A part with none of them isn't judged.
+#
 # Seeded from the errata corpus's pin-function defects (#1032): bedlift-5
 # (a motor driver input off its timer) and glasgow-10 (a flash select on
 # the FX2's input-only RDY0). glasgow-8 and bedlift-3 are firmware choices
@@ -348,3 +360,118 @@ loads:
       low-side gate driver inputs) and 8.3.1.1.2 Deadtime and
       Cross-Conduction Prevention ("high-side and low-side inputs operate
       independently")
+
+oscillators:
+  - match: 'STM32C0'
+    hse: [[PF0, OSC_IN, PC14, OSCX_IN]]
+    lse: [[PC14, OSCX_IN, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'STM32G0'
+    hse: [[PF0, OSC_IN], [PC14]]
+    lse: [[PC14, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'STM32(F0|F3|G4|U0)'
+    hse: [[PF0, OSC_IN]]
+    lse: [[PC14, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'STM32F1'
+    hse: [[OSC_IN], [PD0]]
+    lse: [[PC14, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'STM32(F2|F4|F7|H5|H7|L0|L1|L4|L5|MP1|N6|U3|U5)'
+    hse: [[PH0, OSC_IN]]
+    lse: [[PC14, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'STM32(WB0|WL3)'
+    hse: [[OSCIN, OSC_IN]]
+    lse: [[PB13, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'STM32WL4'
+    hse: [[OSC_IN]]
+    lse: [[PB13, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'STM32(WB|WL)'
+    hse: [[OSC_IN]]
+    lse: [[PC14, OSC32_IN]]
+    verified: true   # read 2026-12-22
+    source: >-
+      STMicroelectronics STM32_open_pin_data at commit 7d1f1514 (the pin XML
+      of every part of the series: the pins carrying the RCC oscillator
+      input signals)
+  - match: 'ESP32-?S2'
+    lse: [[XTAL_32K_P, 32K_XP, GPIO15, IO15]]
+    lse_ext: [[XTAL_32K_N, 32K_XN, GPIO16, IO16]]
+    verified: true   # read 2026-12-22
+    source: >-
+      Espressif ESP-IDF v5.5.6, soc/esp32s2/register/soc/io_mux_reg.h
+      (XTAL_32K pins) and esp_hw_support Kconfig.rtc (the external
+      oscillator's pin)
+  - match: 'ESP32-?S3'
+    lse: [[XTAL_32K_P, 32K_XP, GPIO15, IO15]]
+    verified: true   # read 2026-12-22
+    source: >-
+      Espressif ESP-IDF v5.5.6, soc/esp32s3/register/soc/io_mux_reg.h
+      (XTAL_32K pins) and esp_hw_support Kconfig.rtc (the external
+      oscillator's pin)
+  - match: 'ESP32-?(C2|C3|C5|C61|C6)'
+    lse: [[XTAL_32K_P, 32K_XP, GPIO0, IO0]]
+    verified: true   # read 2026-12-22
+    source: >-
+      Espressif ESP-IDF v5.5.6, soc/esp32c3, c5, c6, c61/register/soc/io_mux_reg.h
+      (XTAL_32K pins) and esp_hw_support Kconfig.rtc (the external
+      oscillator's pin)
+  - match: 'ESP32-?H2'
+    lse: [[XTAL_32K_P, 32K_XP, GPIO13, IO13]]
+    verified: true   # read 2026-12-22
+    source: >-
+      Espressif ESP-IDF v5.5.6, soc/esp32h2/register/soc/io_mux_reg.h
+      (XTAL_32K pins) and esp_hw_support Kconfig.rtc (the external
+      oscillator's pin)
+  - match: 'ESP32-?P4'
+    lse: [[XTAL_32K_P, 32K_XP]]
+    verified: false  # the P pin's GPIO isn't confirmed; by name only
+    source: Espressif ESP-IDF v5.5.6, soc/esp32p4
+  - match: 'ESP32(?!-?[HSCPE][1-9])'
+    lse: [[XTAL_32K_P, 32K_XP, GPIO32, IO32]]
+    lse_ext: [[XTAL_32K_N, 32K_XN, GPIO33, IO33]]
+    verified: true   # read 2026-12-22
+    source: >-
+      Espressif ESP-IDF v5.5.6, soc/esp32/register/soc/io_mux_reg.h
+      (XTAL_32K pins) and esp_hw_support Kconfig.rtc (the external
+      oscillator's pin)
+  - match: ''
+    generic: true
+    hse: [[OSC_IN, OSCIN, OSCI, XTAL1, XTALIN, XTAL_IN, XTAL_P, XIN, XC1, XI]]
+    lse: [[OSC32_IN, XL1, XIN32, XTAL32K_P, XTAL_32K_P, 32K_XP, TOSC1, RTCXIN, RTCX1, RTC_XTALI]]
+    verified: false  # names seen on stock symbols, not a pin table
+    source: >-
+      pin names of the KiCad 10.0.6 symbols (nRF52 XC1 and P0.00/XL1, RP2040
+      XIN, ATmega XTAL1 and TOSC1, LPC XTALIN and RTCXIN)

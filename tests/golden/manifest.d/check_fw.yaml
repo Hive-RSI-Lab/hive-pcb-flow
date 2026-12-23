@@ -11,3 +11,14 @@ mutants:
     expect:
       kind: fw_psram
       ref: U9
+  clock-hse-no-crystal:
+    board: usbbuck4
+    script: mutations/clock_hse_no_crystal.py
+    check: check_fw
+    defect: >-
+      NETLIST + CONSTRAINTS fault: constraints mcu_clocks runs the STM32F103
+      from an HSE crystal and its OSC_IN pin reaches only a test point, so the
+      part waits at boot for a clock that never starts (#1643)
+    expect:
+      kind: clock_source_absent
+      ref: U9

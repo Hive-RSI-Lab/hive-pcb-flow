@@ -58,11 +58,13 @@ def _esp8266(tmp_path, value="ESP-WROOM-02", io15_to="GND", en_to="+3V3",
     """An ESP8266 part: IO15 through R1 10k to io15_to, EN through R2 10k
     to en_to, IO0 through R3 10k to io0_to, IO2 bare (None = floating)."""
     io15, io0, io2, en = names
-    comps = {"U1": value, "R1": "10k", "R2": "10k", "R3": "10k"}
+    # TP1 and TP2: a way in to the bootloader and to reset (#1633)
+    comps = {"U1": value, "R1": "10k", "R2": "10k", "R3": "10k",
+             "TP1": "EN", "TP2": "IO0"}
     nets = {"+3V3": [("U1", "1", "3V3")], "GND": [("U1", "9", "GND")],
             "/IO15": [("U1", "15", io15), ("R1", "1", "")],
-            "/EN": [("U1", "3", en), ("R2", "1", "")],
-            "/IO0": [("U1", "18", io0), ("R3", "1", "")],
+            "/EN": [("U1", "3", en), ("R2", "1", ""), ("TP1", "1", "")],
+            "/IO0": [("U1", "18", io0), ("R3", "1", ""), ("TP2", "1", "")],
             "/IO2": [("U1", "17", io2)]}
     for ref, rail, net in (("R1", io15_to, "/IO15"), ("R2", en_to, "/EN"),
                            ("R3", io0_to, "/IO0")):
@@ -136,10 +138,13 @@ def test_esp_psram_is_no_mcu(tmp_path):
 
 def _s2(tmp_path, io45_to):
     # EN: 10 k and 1 uF, Espressif's RC delay (enable_rc, #1571)
-    comps = {"U1": "ESP32-S2-WROOM", "R1": "10k", "R2": "10k", "C1": "1u"}
+    # SW1: the reset button; IO0 isn't drawn (#1633)
+    comps = {"U1": "ESP32-S2-WROOM", "R1": "10k", "R2": "10k", "C1": "1u",
+             "SW1": "RESET"}
     nets = {"+3V3": [("U1", "2", "3V3"), ("R2", "2", "")],
-            "GND": [("U1", "1", "GND"), ("C1", "2", "")],
-            "/EN": [("U1", "45", "EN"), ("R2", "1", ""), ("C1", "1", "")],
+            "GND": [("U1", "1", "GND"), ("C1", "2", ""), ("SW1", "2", "")],
+            "/EN": [("U1", "45", "EN"), ("R2", "1", ""), ("C1", "1", ""),
+                    ("SW1", "1", "")],
             "/IO45": [("U1", "38", "IO45"), ("R1", "1", "")]}
     nets[io45_to].append(("R1", "2", ""))
     return _board(tmp_path, comps, nets)
@@ -252,10 +257,12 @@ def _rp2350(tmp_path, value="RP2350A", ss_to=None, ce_part=False,
     ce_vcc wires U2's VCC: "rail" on +3V3; "socket" on /VHOST, which feeds
     +5V through D1's anode (a host's ROM socket drawn as the EPROM);
     "cathode" on /VMEM, fed from +5V through D1 (an OR-ed memory supply)."""
-    comps = {"U1": value, "R1": "10k"}
+    # TP1 and TP2: a way in to reset and BOOTSEL (#1633)
+    comps = {"U1": value, "R1": "10k", "TP1": "RUN", "TP2": "BOOTSEL"}
     nets = {"+3V3": [("U1", "1", "IOVDD")], "GND": [("U1", "61", "GND")],
-            "/RUN": [("U1", "26", "RUN")],
-            "/QSPI_SS": [("U1", "60", "QSPI_SS"), ("R1", "1", "")]}
+            "/RUN": [("U1", "26", "RUN"), ("TP1", "1", "")],
+            "/QSPI_SS": [("U1", "60", "QSPI_SS"), ("R1", "1", ""),
+                         ("TP2", "1", "")]}
     if ss_to:
         nets[ss_to].append(("R1", "2", ""))
     else:

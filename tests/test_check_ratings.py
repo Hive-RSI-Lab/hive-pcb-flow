@@ -4412,6 +4412,19 @@ def test_mpn_clamp_reads_the_family_row():
     assert diode_vr.mpn_clamp("") is None
 
 
+def test_a_bourns_smaj_is_judged_at_its_clamp(tmp_path):
+    """#1659: an SMAJ22A on +19V breaks down at up to 26.9 V, over a
+    25 V capacitor's rating, and clamps at 35.5 V. A 50 V one holds."""
+    p = _run(_bus_ws(tmp_path, tvs_mpn="SMAJ22A", rail="+19V", cap_v=25))
+    hits = _clamp_hits(p)
+    assert ("C1", None, "breakdown", 26.9, 25.0) in hits
+    (tmp_path / "ok").mkdir()
+    p = _run(_bus_ws(tmp_path / "ok", tvs_mpn="SMAJ22A", rail="+19V",
+                     cap_v=50))
+    assert _clamp_hits(p) == []
+    assert p["clamped_rails"]["+19V"]["vc"] == 35.5
+
+
 # ------------------------------------------------------------ internal regulator
 
 CORE = {"mpn": "TESTDAC", "pinout": [
