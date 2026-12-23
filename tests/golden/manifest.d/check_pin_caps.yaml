@@ -1,4 +1,4 @@
-# Seeded fault for check_pin_caps (a chip's own capacitors, issue #2124).
+# Seeded faults for check_pin_caps (a chip's own capacitors, #2124, #2126).
 mutants:
   bst-cap-far:
     board: usbbuck4
@@ -11,3 +11,13 @@ mutants:
     expect:
       kind: pin_cap_far
       ref: C12
+  vcc-cap-return:
+    board: usbbuck4
+    script: mutations/vcc_cap_return.py
+    check: check_pin_caps
+    defect: >-
+      an LM3409's VCC capacitor C98 returns to VIN while its P-FET Q98 lists
+      44 nC of gate charge; over 30 nC the datasheet has it on CSN (#2126)
+    expect:
+      kind: pin_cap_return
+      ref: C98
