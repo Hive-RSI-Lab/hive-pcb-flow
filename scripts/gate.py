@@ -79,6 +79,10 @@ U5 additions (codex H9 - durable waivers):
    matches nothing, and fails the gate (exit 1, recorded like any fail). It
    used to refuse with exit 2 and a traceback, so nothing was graded or
    recorded.
+ - #2114: `scripts/waiver_bind.py` writes the three fields on signed entries.
+   A lenient verify or dfm gate lists the entries a strict one would refuse in
+   `waivers_not_release_ready` (indexes) and counts them in one stderr line;
+   its grade does not change.
  - the default verify sidecar resolution now also checks the board
    WORKSPACE reports/ dir (releaselib.waivers_for_input; LEARNINGS
    2026-08-08 - a waiver file in the obvious place was silently ignored).
@@ -176,6 +180,8 @@ WAIVER_SIDECARS = {"verify": "verify-waivers.json",
                    "place": "place-waivers.json",
                    # the same findings verify reports, waived in one file
                    "power_width": "verify-waivers.json"}
+# tools whose report a strict gate grades again at release (gates.yaml)
+RELEASE_TOOLS = ("verify", "dfm")
 
 
 def validate_report(gate_name: str, gate: dict, report,
@@ -646,6 +652,12 @@ def evaluate(gate_name: str, gate: dict, report: dict,
             result["waivers_invalid"] = invalid_waivers
         if unmatched_waivers:
             result["waivers_unmatched"] = unmatched_waivers
+        # #2114: this gate takes a waiver without its release fields; say so
+        # now, not after every finding has been signed off
+        short = [i for i, w in enumerate(waivers)
+                 if releaselib.durable_waiver_problems(w, report, i)]
+        if short and not strict and gate.get("tool") in RELEASE_TOOLS:
+            result["waivers_not_release_ready"] = short
     cov = report.get("coverage")
     if cov is not None:
         # Deep-copy so the report object is never mutated. A check whose
@@ -1229,6 +1241,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"gate {args.gate}: "
               f"{'FAIL' if gate.get('strict') else 'warning'}: {u['problem']}",
               file=sys.stderr)
+    short = result.get("waivers_not_release_ready")
+    if short:
+        print(f"gate {args.gate}: warning: {len(short)} of {len(waivers)} "
+              "waiver(s) would be refused at release (artifact, "
+              "checker_version or expires missing or out of date); "
+              "scripts/waiver_bind.py fills them in", file=sys.stderr)
     rr = result.get("record_result")
     if rr is not None and not rr.get("ok"):
         # U16: evidence that did not reach state.json is evidence that does
