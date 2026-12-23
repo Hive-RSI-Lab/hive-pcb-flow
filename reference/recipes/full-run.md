@@ -74,7 +74,10 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   (`silk_place`, `move_text`); agents verify with a full kicad-cli DRC - never trust one checker.
 - **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the verified 2L/4L orders). Gate
   `power_route` once the power nets are laid, before `route_auto`, then `drc_routed` at the end. A `placement_adjust_request` takes the SANCTIONED backward edge: snapshot, re-spawn `placement` scoped to the
-  request's refs/region, re-run P7 (`freerouting_retries` guards the loop). Dead end: `state.py cross-spawn`. When the gate
+  request's refs/region, re-run P7 (`freerouting_retries` guards the loop). A `next_seed` in the router's OPEN (opens with no one cause) goes before the request that came with it: snapshot the routed board as
+  `routed-s<N>`, re-spawn `placement` for its "Next seed" step, route again with the same options, and keep the board with fewer unconnected
+  (then fewer DRC errors; a route that died loses; `state.py restore --workspace <ws> --label routed-s<N>` brings the first back). Same guard. Do this before any
+  change of placement strategy or stackup; if the new seed wins, its placement goes to H3 again. Dead end: `state.py cross-spawn`. When the gate
   passes, send **H4**'s pictures (`picture_stop.py --checkpoint 4`) and start P8 while they look.
 - **P8 Verification**: run the `verify` gate (all 8 checks), then `verify-reviewer` (fresh context) with the summary
   (`reports/checks/summary.json`) + renders. Triage: script-check errors -> fix loop; reviewer errors -> fix loop or a waiver;
