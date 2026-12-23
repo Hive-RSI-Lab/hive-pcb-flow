@@ -11,3 +11,36 @@ mutants:
     expect:
       kind: strap_level
       ref: U9
+  pd-strap-eeprom:
+    board: usbbuck4
+    script: mutations/pd_strap_eeprom.py
+    check: check_straps
+    defect: >-
+      NETLIST fault: a TPS25751 with an EEPROM on its bus is strapped to
+      NegotiateHighVoltage, the mode its datasheet rules out with an EEPROM;
+      ERC sees two resistors
+    expect:
+      kind: pd_strap_mode
+      ref: U9
+  pd-strap-unlisted:
+    board: usbbuck4
+    script: mutations/pd_strap_unlisted.py
+    check: check_straps
+    defect: >-
+      NETLIST fault: the two resistors of a TPS25751's ADCIN2 divider are
+      swapped, so its two straps read 7 and 6, a pair its datasheet's table
+      doesn't list
+    expect:
+      kind: pd_strap_unlisted
+      ref: U9
+  sense-default:
+    board: usbbuck4
+    script: mutations/sense_default.py
+    check: check_straps
+    defect: >-
+      NETLIST fault: a BQ25731 senses its input current across 10 mOhm, and
+      assumes 5 mOhm until firmware writes its register, so its input limits
+      act at half what the registers say
+    expect:
+      kind: sense_default
+      ref: U9

@@ -1784,6 +1784,20 @@
    "reason": "one 28-degree wedge in the Gerber's F.Cu copper, where a slanting row of overlapping round track ends runs into a straight pad side; looked at in the drawn copper (#1637)"
   },
   {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "+3V3",
+   "refs": [
+    "U7"
+   ],
+   "pos": [
+    51.965,
+    97.253
+   ],
+   "verdict": "real",
+   "reason": "0.30 mm +3V3 tracks run into 0.23 mm pads on U7, a 0.45 mm pitch part"
+  },
+  {
    "gate": "verify",
    "check": "check_thermal",
    "net": null,
