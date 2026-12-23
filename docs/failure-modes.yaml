@@ -1187,10 +1187,11 @@ modes:
   catch: constraint coords vs outline origin; zone covers declared area
   coverage:
     script: check_current
-    rule: plane_missing (partial)
-    level: L1
+    rule: plane_region_off_board, plane_not_poured, plane_pour_short, plane_missing
+    level: L2
   target_level: L2
-  gap: T#221, T#260, T#200 open
+  gap: only pours listed in constraints planes[]; a pour short of its region is a warning;
+    keepouts unenforced (T#221, T#260, T#200 open)
   hit_on:
   - rf-de-20m
   - bb-buck

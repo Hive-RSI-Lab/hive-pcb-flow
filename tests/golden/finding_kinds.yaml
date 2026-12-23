@@ -94,6 +94,7 @@ check_creepage:
     - hv_net_unruled
 
 check_current:
+  modules: [scripts/lib/plane_region.py]
   no_fault:
     - entry_wire_undersized
     - etch_derated_track
