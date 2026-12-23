@@ -291,7 +291,8 @@ designs." Take it as far as each board needs, and record how far:
 - Design the board to see itself (`reference/self-observation.md`): rail
   dividers into spare ADC pins, status pins to GPIO, output loopback taps, a
   USB console. `bin/pcb-flow check_observability --workspace <ws>` lists each
-  rail as self / test_point / blind and each PG/FAULT/INT as watched or not.
+  rail as self / test_point / blind, each PG/FAULT/INT as watched or not, and
+  each LED with what lights it (no_indicator: a board with none).
 - Before the order, a first-spin review (`reference/first-spin.md`): one
   `domain-reviewer` per domain, every margin a number, contingencies on the
   board, every blocker and major answered. `bin/pcb-flow first_spin --workspace
