@@ -3226,9 +3226,9 @@ modes:
     rule: clock_source_absent
     level: L2
   target_level: L1
-  gap: a selection made only inside an #if, or by a vendor library or a default
-    nobody wrote down, is not read; the crystal's frequency and load are not
-    judged (T#1643)
+  gap: a selection made only under a C preprocessor condition, or by a vendor
+    library or a default nobody wrote down, is not read; the crystal's frequency
+    and load are not judged (T#1643)
   hit_on: []
   sources:
   - '[15]'
