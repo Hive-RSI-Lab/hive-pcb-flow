@@ -983,9 +983,6 @@ def feed_lines(reads: dict, dists, freqs, f_max: float, symmetric: bool = False,
     every run's probes go in. A mirror 2-port excited once has one line, and
     port 0's undriven read is its mirror's (two different lines read sigma_max
     1.003 on F5, one 1.0006)."""
-    import numpy as np
-    f = np.asarray(freqs, dtype=float)
-    band = f / f_max >= 1 / 8
     n = len(dists)
     mirror = symmetric and n == 2 and len(reads) == 1
     lines = []
@@ -995,12 +992,77 @@ def feed_lines(reads: dict, dists, freqs, f_max: float, symmetric: bool = False,
         if mirror:
             quiet = [r[1 - e] for e, r in reads.items()]
             driven = [r[e] for e, r in reads.items()]
-        peak = max(float(_feed_weight(r)[band].max(initial=0.0)) for r in quiet + driven)
-        cover = (np.mean(np.max([_feed_weight(r)[band] for r in quiet], axis=0) >= FEED_SIGNAL * peak)
-                 if quiet else 0.0)
-        use = quiet if cover >= FEED_COVER else quiet + driven
-        lines.append(fit_feed(use, dists[k], freqs, f_max, **(bounds[k] if bounds else {})))
+        lines.append(_fit_quiet_first(quiet, driven, dists[k], freqs, f_max,
+                                      bounds[k] if bounds else {}))
     return lines
+
+
+def _fit_quiet_first(quiet, driven, dist, freqs, f_max, bound) -> dict:
+    """feed_lines' rule: the undriven reads alone when they carry the line
+    over FEED_COVER of the band, else every read."""
+    import numpy as np
+    band = np.asarray(freqs, dtype=float) / f_max >= 1 / 8
+    peak = max(float(_feed_weight(r)[band].max(initial=0.0)) for r in quiet + driven)
+    cover = (np.mean(np.max([_feed_weight(r)[band] for r in quiet], axis=0) >= FEED_SIGNAL * peak)
+             if quiet else 0.0)
+    use = quiet if cover >= FEED_COVER else quiet + driven
+    return fit_feed(use, dist, freqs, f_max, **bound)
+
+
+def pair_modes(read_a, read_b) -> tuple:
+    """(even, odd) probe reads of two coupled feeds from each feed's own:
+    even = (a + b) / 2, odd = (a - b) / 2, voltages and currents alike.
+
+    Two feeds side by side are not two lines. Driving one launches the
+    pair's even and odd modes, which differ in Z and speed, and a one-line fit
+    of either feed reads a blend that changes with what drives it. On a
+    0.27/0.20 mm bare pair over 0.24 mm (odd 54 ohm eps 2.43, even 79 ohm
+    3.00 by field solve) the two feeds of one mirror pair fitted 67.7 ohm /
+    3.18 and 71.1 ohm / 2.89, and the 2-port's SDD11 read 3 to 7 dB worse in
+    band than the same probes read in modes. Each mode alone is one line."""
+    import numpy as np
+    (ua, ia), (ub, ib) = read_a, read_b
+    return tuple(([(np.asarray(x) + sg * np.asarray(y)) / 2 for x, y in zip(ua, ub)],
+                  [(np.asarray(x) + sg * np.asarray(y)) / 2 for x, y in zip(ia, ib)])
+                 for sg in (1, -1))
+
+
+def pair_lines(reads: dict, pairs, dists, freqs, f_max: float, bounds: list[dict] | None = None) -> dict:
+    """{(a, b): (even line, odd line)} for each coupled pair of ports, by
+    feed_lines' rule: from the runs that drive neither feed when they carry
+    the modes, else from every run. The pair's feeds must share dist."""
+    out = {}
+    for a, b in pairs:
+        if list(dists[a]) != list(dists[b]):
+            raise ValueError(f"pair ({a}, {b}): the feeds' probes differ ({dists[a]} vs {dists[b]})")
+        bound = dict(bounds[a]) if bounds else {}
+        modes = {e: pair_modes(r[a], r[b]) for e, r in reads.items()}
+        out[(a, b)] = tuple(
+            _fit_quiet_first([m[j] for e, m in modes.items() if e not in (a, b)],
+                             [m[j] for e, m in modes.items() if e in (a, b)],
+                             dists[a], freqs, f_max, bound)
+            for j in (0, 1))
+    return out
+
+
+def _check_pairs(pairs, n: int, symmetric: bool) -> list[tuple[int, int]]:
+    pairs = [tuple(int(k) for k in p) for p in pairs]
+    paired = [k for p in pairs for k in p]
+    if any(len(p) != 2 for p in pairs) or len(set(paired)) != len(paired) \
+            or any(not 0 <= k < n for k in paired):
+        raise ValueError(f"pairs {pairs}: two ports each, each port in at most one pair, of the {n} ports")
+    if pairs and symmetric:
+        raise ValueError("pairs read each mode from the runs; a mirror excited once has no pair rule")
+    return pairs
+
+
+def pair_vi(read_a, read_b, dist, freqs, even: dict, odd: dict) -> tuple[list[dict], list[dict]]:
+    """feed_vi for two coupled feeds: each mode moved to the plane on its own
+    line, then V and I of each feed back from the modes (a = e + o, b = e - o)."""
+    ev, od = pair_modes(read_a, read_b)
+    ve, vo = feed_vi(ev, dist, freqs, even), feed_vi(od, dist, freqs, odd)
+    return ([{"v": x["v"] + y["v"], "i": x["i"] + y["i"]} for x, y in zip(ve, vo)],
+            [{"v": x["v"] - y["v"], "i": x["i"] - y["i"]} for x, y in zip(ve, vo)])
 
 
 def feed_vi(read, dist, freqs, line: dict) -> list[dict]:
@@ -1133,9 +1195,13 @@ def touchstone(freqs, S, comments=()) -> str:
 # ================================================================ run
 
 def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: int = 201,
-          symmetric: bool = False, excites=None, keep=None, run=None, feed_alpha=None, **kw) -> dict:
+          symmetric: bool = False, excites=None, keep=None, run=None, feed_alpha=None,
+          pairs=(), **kw) -> dict:
     """extract'ed geometry -> openEMS run(s) -> S. run(csx, where, work)
     is the runner (default lib/solvers openEMS); keep=DIR keeps each run.
+    pairs: (a, b) port indices whose feeds run side by side as a coupled
+    pair; their feeds are read as even and odd modes (pair_modes), not as
+    two lines. Single-ended S as before, now true for the pair.
     feed_alpha(ports, freqs) -> each port's alpha (Np/m per frequency) for a
     lossy deck: the feed fit holds gamma imaginary, so without it each feed's
     length between plane and probes stays in S as extra loss (#553)."""
@@ -1179,8 +1245,17 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
     if feed_alpha:
         for ln, a in zip(lines, feed_alpha(where["ports"], freqs)):
             ln["alpha"] = [float(v) for v in a]
+    pairs = _check_pairs(pairs, n, symmetric)
+    modal = pair_lines(reads, pairs, [p["dist"] for p in where["ports"]], freqs, f_max,
+                       feed_bounds(where["ports"]))
     vi = {e: [feed_vi(reads[e][k], where["ports"][k]["dist"], freqs, lines[k]) for k in range(n)]
           for e in excites}
+    for (a, b), (even, odd) in modal.items():
+        if feed_alpha:   # each mode's alpha: the pair's own, as a feed's
+            even["alpha"] = odd["alpha"] = lines[a].get("alpha")
+        for e in excites:
+            vi[e][a], vi[e][b] = pair_vi(reads[e][a], reads[e][b], where["ports"][a]["dist"],
+                                         freqs, even, odd)
     runs = {e: [[((vi[e][k][m]["v"] + ZREF * vi[e][k][m]["i"]) / 2,
                   (vi[e][k][m]["v"] - ZREF * vi[e][k][m]["i"]) / 2) for k in range(n)]
                 for m in range(len(freqs))] for e in excites}
@@ -1188,6 +1263,13 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
     for r in info:
         r["z_feed"] = [round(ln["z"][mid], 2) for ln in lines]
         r["eps_eff_feed"] = [round(ln["eps_eff"][mid], 3) for ln in lines]
+        if modal:
+            r["pairs"] = [{"ports": list(p), "z_even": round(ev["z"][mid], 2), "z_odd": round(od["z"][mid], 2),
+                           "eps_eff_even": round(ev["eps_eff"][mid], 3),
+                           "eps_eff_odd": round(od["eps_eff"][mid], 3)} for p, (ev, od) in modal.items()]
+            # z_feed stays each feed's single-line fit (the Palace cross-check compares
+            # those); a paired port's S comes from its pair's modes, not from it.
+            r["z_feed_unused"] = sorted(k for p in modal for k in p)
     S = sparams(runs, n, symmetric)
     return {"freqs": freqs, "S": S, "ports": where["ports"], "runs": info,
             "region": where["region"], "fine": where["fine"], "floor": where["floor"],
