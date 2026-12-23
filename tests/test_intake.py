@@ -627,9 +627,11 @@ GOLDEN_WARNINGS = {
                         {"J1", "J2"}),
     # #1644: both 0805 ceramics sit under 5 mm from the board edge
     "check_mounting": ({"mlcc_flex_zone"}, {"C5", "C6"}),
+    # #1633: NRST reaches only its 100 nF; J2 carries SWDIO and SWCLK alone
+    "check_straps": ({"reset_unreachable"}, {"U1"}),
 }
 # check_straps and check_reset_drive know blinky2's STM32F103 since #885 (the
-# STM32F1 row in reference/reset_states.yaml) and must pass it, as below.
+# STM32F1 row in reference/reset_states.yaml); its strap levels must pass.
 # The checks blinky2 gives nothing to judge: it has none of what they read.
 # check_mounting left this list with #1644: it has no holes, but big ceramics.
 # check_backfeed since #394 (one power tree, no two rails apart),

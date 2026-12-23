@@ -54,14 +54,17 @@ def test_plain_values_unchanged(text, want):
 
 def _divider(tmp_path, r_up, r_down="10k"):
     """ESP-WROOM-02 IO15 (must read low) on a divider: R1 r_up to +3V3,
-    R4 r_down to GND."""
-    comps = {"U1": "ESP-WROOM-02", "R1": r_up, "R4": r_down, "R2": "10k"}
+    R4 r_down to GND. TP1 and TP2: a way in to reset and the bootloader
+    (#1633)."""
+    comps = {"U1": "ESP-WROOM-02", "R1": r_up, "R4": r_down, "R2": "10k",
+             "TP1": "EN", "TP2": "IO0"}
     nets = {"+3V3": [("U1", "1", "3V3"), ("R1", "2", ""), ("R2", "2", "")],
             "GND": [("U1", "9", "GND"), ("R4", "2", "")],
             "/IO15": [("U1", "15", "GPIO15"), ("R1", "1", ""),
                       ("R4", "1", "")],
-            "/EN": [("U1", "3", "EN"), ("R2", "1", "")],
-            "/IO0": [("U1", "18", "GPIO0")], "/IO2": [("U1", "17", "GPIO2")]}
+            "/EN": [("U1", "3", "EN"), ("R2", "1", ""), ("TP1", "1", "")],
+            "/IO0": [("U1", "18", "GPIO0"), ("TP2", "1", "")],
+            "/IO2": [("U1", "17", "GPIO2")]}
     return _board(tmp_path, comps, nets)
 
 
