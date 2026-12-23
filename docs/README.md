@@ -649,7 +649,13 @@ capacitor to ground right at each of the victim's pins is counted
 (`terminated`): the pin is held to the most a lossless L-C can ring to, so
 a line it keeps under its limit is not reported. The
 corridor's width is a judgement derived from those volts (`esd.corridor_mm`,
-`esd.corridor_v`). `constraints.json` `esd.internal`, `esd.exempt_nets`,
+`esd.corridor_v`). A pin header or small JST counts as internal by its
+footprint, but one of up to 10 pins with signal pins straight on an IC and
+no clamp gets one warning (`esd_header_unclamped`) until `esd.internal` says
+it stays inside a housing; programming headers are left out. The pin beside
+those signals that is a regulator's bare output is `check_backfeed`'s
+(`regulator_output_on_connector`: a host may drive it from its own supply;
+`backfeed.load_only` clears it). `constraints.json` `esd.internal`, `esd.exempt_nets`,
 `esd.clamps` and `esd.level_kv` tune the rest. Each clamp is also rated
 from its datasheet row in `reference/esd_clamps.yaml`: its capacitance
 against the interface's per-line budget (USB full and high speed,

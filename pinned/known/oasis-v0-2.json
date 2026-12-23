@@ -4184,6 +4184,22 @@
   },
   {
    "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_3)",
+   "refs": [
+    "J3",
+    "U1"
+   ],
+   "pos": [
+    52.329,
+    146.596
+   ],
+   "kind": "esd_header_unclamped",
+   "verdict": "false",
+   "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
+  },
+  {
+   "gate": "verify",
    "check": "check_mounting",
    "net": null,
    "refs": [

@@ -52,15 +52,32 @@ parts deep. A FET's body diode is not followed.
 Current: (VA - 0.6 V per silicon junction, 0.3 V per Schottky, 1.8 V per
 LED, 0.5 V for the sink's clamp diode) / the path's ohms.
 
+A regulator's output on a connector (#1659): a host on the far end of the
+cable often drives that pin from its own supply, and a linear regulator
+passes only a little reverse current into OUT (TPS7A02: 5% of rated).
+Read apart from the domains above, so it runs with a single rail too:
+ - the output's copper is its net plus nets joined by a 2-pin L, FB, F, NT
+   or a resistor of ALIAS_OHM or less. A diode, a transistor, a jumper (JP,
+   SB) or a load switch in the way ends it, and an ideal diode or a
+   reverse-blocking power mux (BLOCKING_RE) is no regulator;
+ - the connector also carries a signal line, so it links to something with
+   electronics of its own. A power-and-ground one feeds a load, a USB or
+   RJ45 jack is wired by its standard, and a programming header's VCC pin
+   is the probe's sense input: listed in the output_pins fact, not judged.
+{"backfeed": {"load_only": ["J2"]}} says what plugs in has no supply.
+
 Findings (kind backfeed, one per sink pin, its worst source):
   backfeed  error: 100 uA or more, or a dedicated output pin straight into
             the pin with no resistor; warning: 50-100 uA, or a GPIO-type
             pin straight in (firmware can hold it low while B is off).
             Below 50 uA it is listed in the small_backfeed fact.
+  regulator_output_on_connector
+            warning, one per output and connector: as above.
 
 The netlist is the board's own `<board>.net` beside the .kicad_pcb, or
 --netlist; with none, or with no two domains that can be apart, the check
-reports nothing_to_judge. --constraints adds its `voltages`.
+reports nothing_to_judge. --constraints adds its `voltages` and
+`backfeed`.
 
 CLI: --pcb board.kicad_pcb [--netlist board.net] [--constraints c.json]
      [--out report.json]
@@ -129,6 +146,13 @@ _PNP = re.compile(r"PNP|3906|2907|BC55[6-9]|BC80[78]|BC85[6-9]|S8550|"
 _SCHOTTKY = re.compile(r"BAT\d|SS\d|SB\d|1N58|1N581|B5\d|RB\d|PMEG|"
                        r"SCHOTTKY|MBR|SD\d", re.I)
 _LED = re.compile(r"LED", re.I)
+
+# parts with a VOUT pin that block current back into it: ideal diodes and
+# reverse-blocking power muxes
+BLOCKING_RE = re.compile(
+    r"LM66[12]00|LM5050|LM5051|LM74[67]\d\d|LTC435[2-9]|LTC441[1-6]|"
+    r"MAX4020[0-3]|TPS211[2-6]|TPS212[01]", re.I)
+_JACK_RE = re.compile(r"USB|TYPE-?[AC]\b|RJ-?45|MAGJACK|HR91\d", re.I)
 
 
 # --------------------------------------------------------------- netlist
@@ -696,10 +720,11 @@ def _paths(d: Domains, start, start_ohm):
                           seen | {far}))
 
 
-def analyse(nl: dict, volts: dict[str, float], ioff: list[dict]):
+def analyse(nl: dict, volts: dict[str, float], ioff: list[dict],
+            b: Board | None = None, d: Domains | None = None):
     """(hits, facts): hits are dicts for violations, facts the rest."""
-    b = Board(nl, volts)
-    d = Domains(b)
+    b = b or Board(nl, volts)
+    d = d or Domains(b)
     facts: dict = {"domains": {}, "small_backfeed": [], "checked": 0}
     not_judged: list[str] = []
     for g in sorted(d.group_nets):
@@ -857,6 +882,94 @@ def analyse(nl: dict, volts: dict[str, float], ioff: list[dict]):
     return hits, facts
 
 
+def _output_nets(b: Board, ref):
+    """The nets regulator REF's output drives: its power_out / VOUT pins,
+    or the far end of its SW inductor. A boost's inductor ends on the
+    part's own input, which is no output."""
+    pins = b.pins.get(ref, {}).values()
+    outs = {i["net"] for i in pins
+            if (i["type"] == "power_out" or _VOUT.match(i["func"]))
+            and not _SW_NODE.match(i["func"])}
+    ins = {i["net"] for i in pins if i["net"] not in outs
+           and (i["type"] == "power_in" or _VIN.match(i["func"]))}
+    for i in pins:
+        if not _SW.match(i["func"]):
+            continue
+        for m in b.nets.get(i["net"], []):
+            tp = b.two_pin(m["ref"])
+            if tp and re.match(r"^L\d", m["ref"]):
+                outs |= {x["net"] for q, x in tp if q != m["pin"]} - ins
+    return {n for n in outs if _live(n) and not _is_ground(n)}
+
+
+def _same_copper(b: Board, net):
+    """NET and the nets a 2-pin L, FB, F, NT or small R joins to it."""
+    seen, todo = {net}, [net]
+    while todo:
+        for m in b.nets.get(todo.pop(), []):
+            tp = b.two_pin(m["ref"])
+            if not tp:
+                continue
+            if re.match(r"^R\d", m["ref"]):
+                ohm = _ohm(b.comps[m["ref"]])
+                if ohm is None or ohm > ALIAS_OHM:
+                    continue
+            elif not re.match(r"^(L|FB|F|NT)\d", m["ref"]):
+                continue
+            for _q, i in tp:
+                if i["net"] not in seen and not _is_ground(i["net"]):
+                    seen.add(i["net"])
+                    todo.append(i["net"])
+    return seen
+
+
+def regulator_outputs(b: Board, d: Domains, load_only=()):
+    """(hits, facts): regulator outputs that reach a connector pin with
+    nothing to block reverse current (#1659)."""
+    from check_esd import debug_only  # noqa: PLC0415
+    hits, seen_pins = [], {}
+    for ref in sorted(d.regs):
+        if BLOCKING_RE.search(b.text(ref)):
+            continue
+        for out in sorted(_output_nets(b, ref)):
+            if out not in d.power:
+                continue
+            copper = _same_copper(b, out)
+            conns: dict[str, list] = {}
+            for n in sorted(copper):
+                for m in b.nets.get(n, []):
+                    if _CONN_RE.match(m["ref"]):
+                        conns.setdefault(m["ref"], []).append((m["pin"], n))
+            for c, cps in sorted(conns.items()):
+                sig = sorted({i["net"] for i in b.pins[c].values()
+                              if _live(i["net"]) and i["net"] not in d.power
+                              and not _is_ground(i["net"])})
+                comp = b.comps.get(c, {})
+                why = ("constraints backfeed.load_only" if c in load_only
+                       else "power and ground only" if not sig
+                       else "a USB or RJ45 jack" if _JACK_RE.search(
+                           f"{b.text(c)} {comp.get('footprint') or ''}")
+                       else "a programming header" if debug_only(sig)
+                       else None)
+                if why:
+                    seen_pins.setdefault(c, {})[cps[0][1]] = why
+                    continue
+                hits.append({"reg": ref, "conn": c, "pin": cps[0][0],
+                             "net": cps[0][1], "signals": sig})
+    return hits, seen_pins
+
+
+def _reg_msg(b: Board, h):
+    part = b.comps[h["reg"]].get("value") or "regulator"
+    sig = ", ".join(n.rsplit("/", 1)[-1] for n in h["signals"][:4])
+    return (f"{h['conn']} pin {h['pin']} ({h['net']}) is the bare output of "
+            f"{h['reg']} ({part}), on a connector that also carries {sig}. A "
+            "host that drives this pin from its own supply pushes reverse "
+            "current into the output: add a series Schottky or ideal diode, "
+            "or an open solder jumper, or list the connector in constraints "
+            "backfeed.load_only if what plugs in has no supply of its own")
+
+
 def _msg(h):
     via = f" through {', '.join(h['via'])}" if h["via"] else ""
     amt = ("driven straight in" if h["ua"] is None
@@ -884,7 +997,10 @@ def check(pcb: Path, netlist: Path | None = None,
     cons = checklib.load_json(constraints, "constraints") if constraints \
         else {}
     volts = na._rail_volts(cons, nl.get("nets") or {})
-    hits, facts = analyse(nl, volts, load_ioff() if ioff is None else ioff)
+    b = Board(nl, volts)
+    d = Domains(b)
+    hits, facts = analyse(nl, volts, load_ioff() if ioff is None else ioff,
+                          b, d)
     viols = [checklib.violation(
         SCRIPT, h["severity"], None, None, h["net"], h["refs"], _msg(h),
         SOURCE, kind="backfeed", current_ua=(round(h["ua"], 1)
@@ -892,6 +1008,17 @@ def check(pcb: Path, netlist: Path | None = None,
                                              else None),
         from_rail=h["from"], to_rail=h["to"], witness=h["witness"])
         for h in hits]
+    load_only = set((cons.get("backfeed") or {}).get("load_only") or [])
+    rhits, facts["output_pins"] = regulator_outputs(b, d, load_only)
+    viols += [checklib.violation(
+        SCRIPT, "warning", None, None, h["net"], [h["conn"], h["reg"]],
+        _reg_msg(b, h), SOURCE, kind="regulator_output_on_connector",
+        pin=h["pin"], signals=h["signals"]) for h in rhits]
+    if rhits:
+        # something was judged: the domains' reason goes with the rest
+        ntj = facts.pop("nothing_to_judge", None)
+        if ntj:
+            facts["not_judged"] = [ntj, *(facts.get("not_judged") or [])]
     facts["netlist"] = netlist.name
     return viols, facts
 
