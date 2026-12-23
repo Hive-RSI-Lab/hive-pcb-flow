@@ -1616,6 +1616,88 @@ def test_the_site_copy_reads_from_the_inlet_through_the_fuse_and_choke(
         assert max(px[n] for n in fed) < min(px[n] for n in px if n not in fed)
 
 
+def _bleed(tmp_path: Path, rail: str = "LINE") -> Path:
+    """mains-psu's bleed pair in small: R2 over R1, wired at MID, and R1's far
+    pin on RAIL by name alone, while RAIL's wire runs by from R3 to R4."""
+    s = schlib.Sheet("bleed")
+    for ref, x, y in (("R2", 50.8, 50.8), ("R1", 50.8, 66.04), ("R3", 76.2, 50.8), ("R4", 101.6, 50.8)):
+        s.add_component("Device:R", ref, "1M", (x, y))
+    top = s.save(tmp_path, readable=False)
+    at = {q.ref: sorted(q.pin_page(p)[::-1] for p in q.visible_pins())
+          for q in sl.Sheet(top).syms}
+    ends = {ref: [(x, y) for y, x in ps] for ref, ps in at.items()}
+
+    def wire(*pts):
+        return "".join(f'(wire (pts (xy {a[0]:g} {a[1]:g}) (xy {b[0]:g} {b[1]:g})) '
+                       '(stroke (width 0) (type default)))\n' for a, b in zip(pts, pts[1:]))
+
+    def label(name, p):
+        return f'(label "{name}" (at {p[0]:g} {p[1]:g} 0) (effects (font (size 1.27 1.27)) (justify left)))\n'
+
+    low = [(x, y + 5.08) for x, y in (ends["R3"][1], ends["R4"][1])]
+    new = (wire(ends["R2"][1], ends["R1"][0]) + wire(ends["R3"][1], *low, ends["R4"][1])
+           + label(rail, low[0]) + label(rail, ends["R1"][1]) + label("TOP", ends["R2"][0])
+           + label("TOP", ends["R3"][0]) + label("END", ends["R4"][0]))
+    t = top.read_text(encoding="utf-8")
+    m = t.rindex("(sheet_instances")
+    top.write_text(t[:m] + new + t[m:], encoding="utf-8")
+    return top
+
+
+@pytest.mark.parametrize("rail", ["LINE", "GND"])
+def test_a_part_in_series_tied_by_a_name_is_seated_by_its_wire(tmp_path, rail):
+    """mains-psu's R1, the second of two bleed resistors, said AC_LF at its
+    far pin and nothing led there. It moves next to that wire and is wired at
+    both ends. Twin: a ground is a name on purpose, so the part stays."""
+    top = path = _bleed(tmp_path, rail)
+    was, before = path.read_text(encoding="utf-8"), sl.netlist(top)
+    assert was.count(f'(label "{rail}"') == 2
+    done = sl._seat_series(path, top, before)
+    now = path.read_text(encoding="utf-8")
+    if rail == "GND":
+        assert done == [] and now == was
+        return
+    assert done == ["R1"]
+    assert now.count(f'(label "{rail}"') == 1
+    assert not sl.diff_netlists(before, sl.netlist(top))
+
+
+def test_a_seat_that_moves_the_netlist_is_undone(tmp_path, monkeypatch):
+    top = path = _bleed(tmp_path)
+    was, before = path.read_text(encoding="utf-8"), sl.netlist(top)
+    monkeypatch.setattr(sl, "diff_netlists", lambda *_a: ["R1.1 moved"])
+    assert sl._seat_series(path, top, before) == []
+    assert path.read_text(encoding="utf-8") == was
+
+
+LONG_TITLE = "mains-psu: PRIMARY, LETHAL (inlet, fuse, MOV, X caps, choke, NTC, bridge, bulk)"
+
+
+def test_a_title_is_cut_where_it_reads_and_fits():
+    """mains-psu's supply sheet: the title ran off the page at "NTC, bri"."""
+    for text in (LONG_TITLE, "one: " + "word " * 40, "a, b, c " * 20):
+        head, rest = sl._title_cut(text, sl.TITLE_ROOM, sl.TITLE_SIZE)
+        assert head and rest and sl.ink_w(head) * sl.TITLE_SIZE / sl.TEXT_SIZE <= sl.TITLE_ROOM
+        assert " ".join((head + " " + rest).replace(":", "").split()) == " ".join(text.replace(":", "").split())
+    assert sl._title_cut("short: one", sl.TITLE_ROOM, sl.TITLE_SIZE) == ("short: one", "")
+    assert sl._title_cut("x" * 200, sl.TITLE_ROOM, sl.TITLE_SIZE) == ("", "x" * 200)
+
+
+@pytest.mark.parametrize("site", [True, False])
+def test_only_the_site_copy_has_its_title_cut(tmp_path, site):
+    """The rest of the title goes on the comment lines. Twin: a run on the
+    board itself leaves the title as its author wrote it."""
+    top = _mains_in(tmp_path)
+    t = re.sub(r'\(title "[^"]*"\)', f'(title "{LONG_TITLE}")', top.read_text(encoding="utf-8"), count=1)
+    assert LONG_TITLE in t
+    top.write_text(t, encoding="utf-8")
+    report, code = sl.run(top, tmp_path / "site" if site else None)
+    assert code == 0 and bool(report.get("titles_fitted")) == site
+    out = (tmp_path / "site" / top.name if site else top).read_text(encoding="utf-8")
+    assert (LONG_TITLE in out) == (not site) and ("(comment 1 " in out) == site
+    assert LONG_TITLE in top.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("width", [25.4, 50.8, 76.2])
 def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     """esp32c3-node's root: fitted first, the drawing went on an A5 with
