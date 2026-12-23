@@ -92,7 +92,7 @@ fixes or generalises the tools the run used.
 | `check_connector_fit` | mechanical, parts (inferred) | part geometry against its datasheet drawing | test_body_clash.py, test_checks_s5.py +4 | does each part's metal go where its drawing says? |
 | `check_converter` | power (inferred) | energy balance of a switched inductor (eng calc buck/boost) | test_check_converter.py, test_errata_corpus.py +2 | a buck's or boost's inductor and switch against its IC's current limits and minimum on-time (P8 verify suite; #355). |
 | `check_courtyard` | manufacturing, parts (inferred) | polygon containment | test_checks_s5.py, test_errata_corpus.py +5 | every footprint's courtyard covers its own pads (P8 verify suite). |
-| `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +10 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
+| `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +11 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
 | `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +24 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |

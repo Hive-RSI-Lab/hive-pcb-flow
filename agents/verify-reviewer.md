@@ -83,7 +83,9 @@ with the repo venv python. Keep output ASCII.
   matches only within 0.01 mm of it, so a finding that moved after a
   re-route kills that waiver even on the right net. Remove the entry or
   re-approve it against the current finding; don't copy old waivers forward
-  unchecked.
+  unchecked. `waivers_not_release_ready` lists entries the release gate would
+  refuse for a missing `artifact`, `checker_version` or `expires`:
+  `scripts/waiver_bind.py` writes those on signed entries and approves nothing.
 - Warnings triage: every verify_all WARNING gets a verdict - real risk
   (escalate to error in your findings) or justified waiver (say why).
   Cold reviews of many boards rated these warnings respin-grade again and
