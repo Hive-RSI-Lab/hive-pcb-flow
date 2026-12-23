@@ -1498,6 +1498,41 @@ def test_a_bank_that_would_run_past_the_wrap_starts_a_new_row(tmp_path, n, rows)
     assert max(xs) - min(xs) < 120.0
 
 
+def _low_rail(tmp_path: Path, low: str, high: str) -> Path:
+    """U1 with a cap from HIGH to LOW and a divider's foot on LOW, whose
+    symbol is a supply's arrow as KiCad's boards draw a return."""
+    s = schlib.Sheet("low")
+    s.add_component("Regulator_Linear:AMS1117-3.3", "U1", "AMS1117-3.3", (101.6, 76.2))
+    s.wire_pins("U1", {"1": low, "2": "SENSE", "3": high})
+    s.add_component("Device:C", "C1", "100n", (25.4, 25.4))
+    s.wire_pins("C1", {"1": low, "2": high})
+    s.add_component("Device:R", "R1", "10k", (50.8, 25.4))
+    s.wire_pins("R1", {"1": "SENSE", "2": low})
+    s.power_flag(low, (25.4, 127.0), sym="power:VCC")
+    s.power_flag(high, (50.8, 127.0), sym="power:VCC")
+    return s.save(tmp_path, readable=False)
+
+
+@pytest.mark.parametrize("low, high", [("BAT_N", "BAT_P"), ("-2V5A", "+2V5A"),
+                                       ("-2V5A", "GND"), ("GND", "+3V3")])
+def test_a_return_or_negative_supply_hangs_below_its_parts(tmp_path, low, high):
+    """bms-4s drew BAT_N, and electrometer -2V5A, as an arrow up on the top of
+    their parts: every cell cap and shunt stood on its head."""
+    text, _report, _ = sl.redraw(sl.Sheet(_low_rail(tmp_path, low, high)))
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    sheet = sl.Sheet(out)
+    for ref in ("C1", "R1"):
+        s = next(x for x in sheet.syms if x.ref == ref)
+        y = {sheet.pin_net[(s.key(), p.num)].name(): s.pin_page(p)[1] for p in s.visible_pins()}
+        assert y.pop(low) > max(y.values()), ref
+
+
+def test_a_net_named_n_with_no_pair_is_not_a_return(tmp_path):
+    sheet = sl.Sheet(_low_rail(tmp_path, "SHDN_N", "+3V3"))
+    assert [n.level for n in sheet.nets if n.name() == "SHDN_N"] == [2]
+
+
 def test_a_bank_of_parts_with_backward_pin_angles_keeps_its_rails_apart(tmp_path):
     """mains-psu C3: the vendor symbol has both pin angles half a turn out, so
     the bank stood it upside down and drew the rail and the ground along one

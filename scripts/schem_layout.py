@@ -107,6 +107,7 @@ SHUNT_TEXT = 4.87        # a shunt's text offset 2.54, the next body's half widt
 _GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
 _RAIL = re.compile(r"^(\+|-)?\d+V\d*|^\+|^V(CC|DD|BUS|IN|BAT|SYS|REF|OUT|S)\b"
                    r"|^V(CC|DD)|^(\+?)\d+V\d*", re.I)
+_NEG_RAIL = re.compile(r"^-\d|^V?_?NEG(_?\d|$)|^VN\d", re.I)     # a supply below ground
 _NOT_RAIL = re.compile(r"(^|[/_])(SW|LX|PH|PHASE|BST|BOOT|HO|LO|FB|COMP|SS|EN)\d*$", re.I)
 _SIDES = {(-1, 0): "L", (1, 0): "R", (0, -1): "T", (0, 1): "B"}
 
@@ -359,7 +360,14 @@ class Net:
         self.flags: list[Sym] = []
         self.ground = False
         self.rail = False
+        self.level = 2       # where a person hangs it: 2 a supply, 1 ground, 0 under it
         self.anchored = False
+
+    @property
+    def low(self) -> bool:
+        """Drawn at the bottom of the parts on it: ground, a pack's return
+        (bms-4s's BAT_N) or a supply below ground (electrometer's -2V5A)."""
+        return self.level < 2
 
     def names(self):
         return (self.locals + [g[0] for g in self.globals] + [h[0] for h in self.hiers]
@@ -506,6 +514,13 @@ class Sheet:
             n.ground = any(_GND.search(x) for x in names) or \
                 any("GND" in s.lib_id.upper() for s in n.power)
             n.rail = n.ground or bool(n.power) or any(_RAIL.search(x) for x in names)
+        supplies = {s.value for n in self.nets for s in n.power}
+        for n in self.nets:
+            vals = {s.value for s in n.power}
+            if n.ground or any(v.endswith("_N") and v[:-1] + "P" in supplies for v in vals):
+                n.level = 1
+            elif any(_NEG_RAIL.search(v) for v in vals):
+                n.level = 0
         # a supply no symbol or name gives away: several parts draw on it, or it
         # is bypassed to ground. One power pin alone may be a switch node or a
         # bootstrap, which a datasheet types as power but a person draws as signal.
@@ -1068,7 +1083,7 @@ def _build_strips(sheet: Sheet, net: Net, used: set) -> list[Strip]:
             if other is None or other.rail:
                 used.add(s.key())
                 # a shunt to a supply goes up, to ground goes down
-                up = other is not None and not other.ground
+                up = other is not None and not other.low
                 strip.items.append(("up" if up else "down", s, p, other))
                 if up:
                     strip.up = max(strip.up, _span(s) + 10.16)
@@ -1336,7 +1351,7 @@ def _layout_part(sheet: Sheet, part: Sym, used: set, banks: dict) -> Block:
     if own:
         by_rail: dict = defaultdict(list)
         for s, top, bot, rail, gnd in own:
-            by_rail[rail.id].append((s, top, bot, rail, gnd))
+            by_rail[rail.id, gnd.id].append((s, top, bot, rail, gnd))
         bank_h = 0.0
         for items in by_rail.values():
             bank_h = max(bank_h, max(_span(s) for s, *_ in items))
@@ -1405,7 +1420,7 @@ def _layout_leftovers(sheet: Sheet, used: set, banks_left: list) -> list[Block]:
         block = Block("rails")
         by_rail: dict = defaultdict(list)
         for it in banks_left:
-            by_rail[it[3].id].append(it)
+            by_rail[it[3].id, it[4].id].append(it)
         x = 0.0
         for rid in sorted(by_rail):
             items = sorted(by_rail[rid], key=lambda i: _ref_key(i[0].ref))
@@ -2719,11 +2734,13 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
         na, nb = sheet.pin_net.get((s.key(), a.num)), sheet.pin_net.get((s.key(), b.num))
         if na is None or nb is None or not (na.rail and nb.rail):
             continue
-        if na.ground == nb.ground:
+        if na.ground == nb.ground and na.low == nb.low:
             continue
-        top, bot, rail, gnd = (a, b, na, nb) if nb.ground else (b, a, nb, na)
+        # the lower of the two at the bottom: GND over -2V5A, +2V5A over both
+        under = nb.ground if na.level == nb.level else nb.level < na.level
+        top, bot, rail, gnd = (a, b, na, nb) if under else (b, a, nb, na)
         used.add(s.key())
-        own = _bank_owner(sheet, s, rail, owners)
+        own = _bank_owner(sheet, s, gnd if rail.ground else rail, owners)
         item = (s, top, bot, rail, gnd)
         if own is not None:
             banks[own.key()].append(item)
@@ -3009,7 +3026,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
             a = (fx, flag_y)
             b = (fx + 7.62, flag_y)
             dr.wire(n, a, b)
-            dr.drop(n, a, (0, 1) if n.ground else (-1, 0) if n.power else (-1, 0))
+            dr.drop(n, a, (0, 1) if n.low else (-1, 0))
             pin = fl.pins[0] if fl.pins else None
             lx, ly = (pin.lx, pin.ly) if pin else (0.0, 0.0)
             ox, oy = sr.to_page(lx, ly, (0.0, 0.0, 0.0), None)
@@ -7470,7 +7487,8 @@ def _mark_tries(sheet: Sheet, s: Sym) -> list[tuple]:
     pin = pins[0]
     pc = cell(s.pin_page(pin))
     # the way it hangs at angle 0 comes first, the way it faces now next
-    down = _power_points_down(s)
+    net = sheet.sym_net.get(id(s))
+    down = _power_points_down(s) or (net is not None and net.low)
     first = (0, 1) if down else (0, -1)
     bb = s.body_box()
     now = ((bb[0] + bb[2]) / 2 - pos(pc)[0], (bb[1] + bb[3]) / 2 - pos(pc)[1])
