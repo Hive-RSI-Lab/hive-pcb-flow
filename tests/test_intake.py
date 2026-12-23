@@ -627,6 +627,8 @@ GOLDEN_WARNINGS = {
                         {"J1", "J2"}),
     # #1644: both 0805 ceramics sit under 5 mm from the board edge
     "check_mounting": ({"mlcc_flex_zone"}, {"C5", "C6"}),
+    # #1627: +5V comes in at J1 and meets the AMS1117 with no fuse or limit
+    "check_power_path": ({"input_unfused"}, {"J1", "U2"}),
 }
 # check_straps and check_reset_drive know blinky2's STM32F103 since #885 (the
 # STM32F1 row in reference/reset_states.yaml) and must pass it, as below.

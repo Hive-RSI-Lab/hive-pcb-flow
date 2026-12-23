@@ -109,7 +109,9 @@ page covers how an agent runs it inside the Hive.
   with firmware off, turn-on SOA as a peak junction temperature, hard
   reset), `pcb-flow check_power_path` (in the verify suite: the current each
   pad-track-via chain carries, against the budget, `power_paths` and the
-  PD contract) and `pcb-flow mlcc_dcbias --workspace boards/<name>` (ceramics
+  PD contract; and any power input or battery that reaches a load with no
+  fuse, PTC, eFuse or current-limited switch in series) and
+  `pcb-flow mlcc_dcbias --workspace boards/<name>` (ceramics
   at their DC bias). Put the PD contract in constraints.json as
   `"pd_source": {"contract_v": .., "contract_a": ..}` and the real current
   of each high-current run in `power_paths`; `pcb-flow soa_check` gives a FET's

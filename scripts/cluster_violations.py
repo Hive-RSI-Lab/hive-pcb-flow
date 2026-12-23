@@ -110,6 +110,7 @@ FIXER_HINTS = {
     "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
     "path_open": "router", "path_capacity": "router",
     "path_shared": "router", "source_unknown": "review",
+    "input_unfused": "review",
     "edge_violation": "placement", "keepout_violation": "placement",
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",

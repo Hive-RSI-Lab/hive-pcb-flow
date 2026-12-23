@@ -1365,11 +1365,11 @@ modes:
   shows: runaway, fire
   catch: fuse, PTC or e-fuse
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_power_path
+    rule: input_unfused
+    level: L2
   target_level: L2
-  gap: none
+  gap: read from the netlist, so nothing is judged without one; an input wired to bare pads has no connector to start from; a limit off the board (a fused cable, a bench supply) needs a waiver; the limiter part numbers are a list
   hit_on: []
   sources:
   - '[27]'
