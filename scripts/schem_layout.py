@@ -3868,7 +3868,10 @@ _USB_C = re.compile(r"USB.?C\b|TYPE.?C|USB4\d{3}", re.I)
 _PD_SINK = re.compile(r"CH224|HUSB238|STUSB4500|AP3377\d|IP2721|CYPD3177", re.I)
 _SETS = re.compile(r"^(CFG|CONF|ADDR|MODE|BOOT|V?SEL)[A-Z]*_?\d*$", re.I)
 _ZENER = re.compile(r"BZ[XTVG]\d|MMSZ|MM3Z|1N47\d\d|ZENER", re.I)
-_LED = re.compile(r"\bLED\b", re.I)
+# a diode's value that is only a colour is an LED too
+_LED = re.compile(r"\bLED\b|^(RED|GREEN|BLUE|YELLOW|AMBER|ORANGE|WHITE)\b", re.I)
+_WATTS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*W\b")
+LOAD_WATTS = 5.0         # a resistor to ground rated this or more is there to take power
 
 
 def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
@@ -3957,6 +3960,67 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
                                for x, p in on[n.id]) for n in sig):
             out.append(("Configuration switch", [s]))
     out += _led_titles(parts, on, of, nets, far, is_r, is_led, says)
+    out += _load_titles(parts, on, nets, far, is_r)
+    fans = [s for s in parts if _CONNECTOR.match(s.ref) and re.fullmatch(r"FAN\s*\d*", s.value, re.I)
+            and len(nets(s)) == 2 and all(n.rail for n in nets(s)) and any(n.ground for n in nets(s))]
+    if len(fans) == 1:       # says more than a plain way out would
+        out = [(name, own) for name, own in out if name != "Power out" or own != fans]
+        out.append(("Fan supply", fans))
+    holes = [s for s in parts if "mountinghole" in s.lib_id.lower() and len(s.pins) <= 1]
+    if len(holes) >= 2:
+        out.append(("Mounting holes", holes))
+    return out
+
+
+def _load_titles(parts, on, nets, far, is_r) -> list[tuple[str, list[Sym]]]:
+    """The titles of a power load (a connector's line ending in one resistor
+    to ground rated in watts) and of the tap off it: a string of resistors in
+    series down to a second connector, one resistor to ground beside it."""
+    def is_jack(s):
+        return bool(_CONNECTOR.match(s.ref))
+
+    def watts(s):
+        m = _WATTS.search(s.value)
+        return float(m.group(1)) if m else 0.0
+
+    def grounded(s, n):
+        m = far(s, n)
+        return is_r(s) and m is not None and m.ground
+
+    loads = []
+    for r in parts:
+        if not is_r(r) or watts(r) < LOAD_WATTS or len(nets(r)) != 2:
+            continue
+        for n in nets(r):
+            jacks = [s for s, _p in on[n.id] if is_jack(s)]
+            if not n.rail and grounded(r, n) and len(jacks) == 1 \
+                    and all(m is n or m.ground for m in nets(jacks[0])):
+                loads.append((n, jacks[0], r))
+    if len(loads) != 1:
+        return []
+    line, jack, r = loads[0]
+    out = [("Power load", [jack, r])]
+    taps = []
+    for s, _p in on[line.id]:
+        if s in (jack, r) or not is_r(s):
+            continue
+        run, n = [s], far(s, line)
+        while n is not None and not n.rail and len(on[n.id]) == 2:
+            s = next((x for x, _q in on[n.id] if x is not run[-1]), None)
+            if s is None or not is_r(s) or s in run:
+                break
+            run.append(s)
+            n = far(s, n)
+        if n is None or n.rail:
+            continue
+        rest = [x for x, _q in on[n.id] if x is not run[-1]]
+        ends = [x for x in rest if is_jack(x)]
+        feet = [x for x in rest if grounded(x, n)]
+        if len(rest) == 2 and len(ends) == len(feet) == 1 \
+                and all(m is n or m.ground for m in nets(ends[0])):
+            taps.append(run + feet + ends)
+    if len(taps) == 1:
+        out.append(("Signal tap", taps[0]))
     return out
 
 
@@ -3973,7 +4037,8 @@ def _led_titles(parts, on, of, nets, far, is_r, is_led, says) -> list[tuple[str,
                 supply |= {n.id for n in (a, b) if not n.ground}
     qs = [s for s in parts if q_pins(s)]
     collectors = {of[(id(q), p.num)].id: q for q in qs
-                  for p in q_pins(q)["drn"] if (id(q), p.num) in of}
+                  for p in q_pins(q)["drn"] if (id(q), p.num) in of
+                  and not of[(id(q), p.num)].rail}   # sharing ground drives nothing
     lone = []
     for d in (s for s in parts if is_led(s)):
         q = next((collectors[n.id] for n in nets(d) if n.id in collectors), None)
@@ -5371,6 +5436,7 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
 
 RAIL_TIE_MAX = 200       # LOOP_MAX for a rail's run between connectors
 _CHOKE = re.compile(r"^F?L\d", re.I)
+_CARRIES = re.compile(r"^(F|D|L|FB|FL)\d", re.I)   # a part a supply runs through
 _CONNECTOR = re.compile(r"^(J|P|CN|X|USB)\d", re.I)
 # a connector's value that says it is an input ("MAINS IN", "LINE IN R/GND/L"),
 # in capitals: "in" is also inches
@@ -5379,16 +5445,41 @@ _OUTPUT = re.compile(r"(?<![A-Za-z0-9])(V?OUT|OUTPUT|OUTLET)(?![A-Za-z])")
 
 
 def _rail_tie_nets(sheet: Sheet) -> list:
-    """Supply rails (not grounds) on pins of two or more connectors: a power
-    path through the board, drawn only as its rail's arrows. pd-trigger's
-    VBUS ran J1 to J2 as eight arrows and no wire."""
+    """Supply rails (not grounds) with two or more ports (_rail_ports): a
+    power path through the board, drawn only as its rail's arrows.
+    pd-trigger's VBUS ran J1 to J2 as eight arrows and no wire."""
     out = []
     for n in sheet.nets:
         if not n.rail or n.ground or not n.power:
             continue
-        conns = {s.ref for s, _p in n.pins if not s.is_power and _CONNECTOR.match(s.ref)}
-        if len(conns) >= 2:
+        if len({s.ref for s, _p in _rail_ports(sheet, n)}) >= 2:
             out.append(n)
+    return out
+
+
+def _rail_ports(sheet: Sheet, net) -> list[tuple[Sym, Pin]]:
+    """The pins a supply rail enters or leaves the board by: a connector's,
+    and that of a fuse or diode fed from a connector through nothing but
+    parts in series (rf-load's J3, F1, D1 to +12V)."""
+    out = []
+    for s, p in net.pins:
+        if s.is_power:
+            continue
+        if _CONNECTOR.match(s.ref):
+            out.append((s, p))
+            continue
+        at, pin, seen = s, p, set()
+        while _CARRIES.match(at.ref) and not _LED.search(at.value) and len(at.pins) == 2 \
+                and at.key() not in seen:
+            seen.add(at.key())
+            far = next(q for q in at.pins if q.num != pin.num)
+            n = sheet.pin_net.get((at.key(), far.num))
+            if n is None or n is net or n.ground or n.power or len(n.pins) != 2:
+                break
+            at, pin = next(((x, q) for x, q in n.pins if x is not at), (at, far))
+            if _CONNECTOR.match(at.ref):
+                out.append((s, p))
+                break
     return out
 
 
@@ -5413,10 +5504,12 @@ def _rail_syms(path: Path, sheet: Sheet, net) -> list[dict]:
         body = set()
         d = props.get((s.ref, round(s.at[0], 2), round(s.at[1], 2)))
         texts = []
+        mid = cell(s.pin_page(pins[0]))
         if d is not None:
             ob = rs.body_obstacle(d)
             if ob is not None and not ob.is_empty:
                 body |= _cells_of(ob.bounds)
+                mid = ((ob.bounds[0] + ob.bounds[2]) / 2 / G, (ob.bounds[1] + ob.bounds[3]) / 2 / G)
             for p in d["props"].values():
                 if p["hidden"] or p["at"] is None or not p["value"]:
                     continue
@@ -5424,7 +5517,7 @@ def _rail_syms(path: Path, sheet: Sheet, net) -> list[dict]:
                                  p["justify"], p["angle"]).bounds
                 texts.append(tb)
                 body |= _cells_of(tb)
-        out.append(dict(ref=s.ref, pin=cell(s.pin_page(pins[0])), cells=body,
+        out.append(dict(ref=s.ref, pin=cell(s.pin_page(pins[0])), cells=body, mid=mid,
                         texts=texts, span=spans[s.uuid]))
     return out
 
@@ -5461,8 +5554,16 @@ def _wire_maps(d: "_Drawn", piece: dict, pin_cells: list) -> tuple[dict, set, di
     return wires, stops, near
 
 
+def _at_foot(arrow: dict, ran: set) -> bool:
+    """Whether a run meets ARROW only on the line through its pin, square to
+    the way it points."""
+    (px, py), (ax, ay) = arrow["pin"], arrow["mid"]
+    up = abs(ay - py) > abs(ax - px)
+    return all((c[1] == py) if up else (c[0] == px) for c in arrow["cells"] & ran)
+
+
 def _rail_tie_step(path: Path, net, tried: set, cap: int) -> str | None:
-    """One run of NET's rail on PATH from a connector's piece to another of
+    """One run of NET's rail on PATH from a port's piece to another of
     the rail's pieces, or None. An arrow the run passes through goes, the
     wire carrying the rail on from its pin, so a run must take in the pin of
     each arrow it touches and leave every joined piece one arrow."""
@@ -5475,11 +5576,11 @@ def _rail_tie_step(path: Path, net, tried: set, cap: int) -> str | None:
     pin_cells = [q[0] for q in d.pins]
     piece, _names = _parts(d.wires, d.joints, pin_cells, [])
     conn = set()
-    for s, p in net.pins:
-        if not s.is_power and _CONNECTOR.match(s.ref):
-            c = cell(s.pin_page(p))
-            if c in piece:
-                conn.add(piece[c])
+    ports = _rail_ports(sheet, net)
+    for s, p in ports:
+        c = cell(s.pin_page(p))
+        if c in piece:
+            conn.add(piece[c])
     if len(conn) < 2:
         return None
     arrows = defaultdict(list)
@@ -5494,6 +5595,14 @@ def _rail_tie_step(path: Path, net, tried: set, cap: int) -> str | None:
           if not (w[4] == name and any(_overlap(w[:4], t) for a in syms for t in a["texts"]))]
     fixed = _loop_fixed(path, frozenset(a["ref"] for a in syms))
     blocked = set(fixed)
+    # a part's own padding walls in the tip of its pin: a run may leave a fuse's
+    # or diode's square to the pin, a pin's length off the body
+    for s, p in ports:
+        if _CONNECTOR.match(s.ref) or len(s.pins) != 2:
+            continue
+        x, y = cell(s.pin_page(p))
+        ox, oy = cell(s.pin_page(next(q for q in s.pins if q.num != p.num)))
+        blocked -= {(x - 1, y), (x + 1, y)} if x == ox else {(x, y - 1), (x, y + 1)} if y == oy else set()
     for w in ws:
         blocked |= _cells_of(w[:4])
     for x, y in d.joints:
@@ -5526,7 +5635,12 @@ def _rail_tie_step(path: Path, net, tried: set, cap: int) -> str | None:
         if any(a["pin"] not in ran for a in drop):
             return ""
         if not [a for a in arrows.get(src_p, []) + arrows.get(hit, []) if a not in drop]:
-            return ""
+            # a run along the foot of an arrow can keep it: the wire only
+            # passes its pin (rf-load's D1 to C1, each with its own +12V)
+            stay = next((a for a in drop if _at_foot(a, ran)), None)
+            if stay is None:
+                return ""
+            drop.remove(stay)
         dropped = {a["pin"] for a in drop}
         ends = defaultdict(int)
         for pts in d.wires:

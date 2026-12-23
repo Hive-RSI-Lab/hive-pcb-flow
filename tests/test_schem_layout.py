@@ -3474,3 +3474,112 @@ def test_a_name_in_two_pieces_is_wired_to_its_connector(tmp_path, ref, wired):
     ws, steps = [w for w in sl._loop_words(path)], []
     sl._draw_loops(path, ["TAP"], 0, ws, set(), steps)
     assert [x[2] for x in steps] == (["TAP"] if wired else [])
+
+
+R, J1, J2 = "Device:R", "Connector_Generic:Conn_01x01", "Connector_Generic:Conn_01x02"
+# rf-load: a jack into a 500 W resistor, a string of resistors off that line to
+# a second jack, a fan, a green LED on the supply, two holes
+LOAD_PARTS = {
+    "J1": (J2, "N female", ["RF", "GND"]), "R1": (R, "50R 500W", ["RF", "GND"]),
+    "R2": (R, "499R 2W", ["RF", "S1"]), "R3": (R, "499R 2W", ["S1", "TAP"]),
+    "R7": (R, "49.9R", ["TAP", "GND"]), "J2": (J2, "SMA TAP", ["TAP", "GND"]),
+    "J3": (J2, "12V IN", ["+12V", "GND"]), "J4": (J2, "FAN", ["+12V", "GND"]),
+    "R8": (R, "4.7k", ["+12V", "LED_A"]), "D3": ("Device:D", "GREEN", ["GND", "LED_A"]),
+    "H1": ("Mechanical:MountingHole_Pad", "M3", ["GND"]),
+    "H2": ("Mechanical:MountingHole_Pad", "M3", ["GND"]),
+}
+LOAD_TITLES = {"Power load": ["J1", "R1"], "Signal tap": ["J2", "R2", "R3", "R7"],
+               "Fan supply": ["J4"], "Power LED": ["D3", "R8"], "Mounting holes": ["H1", "H2"]}
+
+
+def _board(tmp_path: Path, parts: dict) -> Path:
+    s = schlib.Sheet("b")
+    for i, (ref, (lib, value, nets)) in enumerate(parts.items()):
+        s.add_component(lib, ref, value, (50.8 + 38.1 * (i % 5), 50.8 + 38.1 * (i // 5)))
+        s.wire_pins(ref, {str(k + 1): n for k, n in enumerate(nets)})
+    s.power_flag("+12V", (50.8, 177.8), sym="power:+12V")
+    s.power_flag("GND", (76.2, 177.8), sym="power:GND")
+    return s.save(tmp_path, readable=False)
+
+
+def test_a_load_its_tap_a_fan_and_the_holes_are_titled(tmp_path):
+    got = _titles(_board(tmp_path, LOAD_PARTS))
+    assert {k: got.get(k) for k in LOAD_TITLES} == LOAD_TITLES, got
+    assert "Power out" not in got            # the fan's jack has one title
+
+
+@pytest.mark.parametrize("change, gone", [
+    # a resistor of no stated power is not there to take any
+    ({"R1": (R, "50R", ["RF", "GND"])}, {"Power load", "Signal tap"}),
+    ({"R1": (R, "50R 2W", ["RF", "GND"])}, {"Power load", "Signal tap"}),
+    # the string ends on a part that is no connector, or has no foot
+    ({"J2": (R, "1k", ["TAP", "+12V"])}, {"Signal tap"}),
+    ({"R7": (R, "49.9R", ["TAP", "+12V"])}, {"Signal tap"}),
+    # two fans: which is the supply is not known
+    ({"J5": (J2, "FAN", ["+12V", "GND"])}, {"Fan supply"}),
+    ({"J4": (J2, "FANOUT", ["+12V", "GND"])}, {"Fan supply"}),
+    ({"D3": ("Device:D", "1N4148", ["GND", "LED_A"])}, {"Power LED"}),
+    ({"H2": None}, {"Mounting holes"}),
+])
+def test_a_near_miss_of_a_load_board_gets_no_title(tmp_path, change, gone):
+    parts = {k: v for k, v in {**LOAD_PARTS, **change}.items() if v}
+    got = _titles(_board(tmp_path, parts))
+    assert not gone & set(got), got
+    assert set(LOAD_TITLES) - gone <= set(got), got
+
+
+def test_an_led_and_a_transistor_that_share_only_ground_are_no_driver(tmp_path):
+    """lite-main's Q14 and D2 were titled "LED driver"; both only sit on GND."""
+    q = ("Transistor_FET:Q_NMOS_GSD", "2N7002", ["GATE", "GND", "GND"])
+    parts = {**LOAD_PARTS, "Q1": q, "R9": (R, "10k", ["GATE", "+12V"])}
+    got = _titles(_board(tmp_path, parts))
+    assert not [k for k in got if "driver" in k.lower()], got
+
+
+@pytest.mark.parametrize("lib, ref, value, port", [
+    ("Device:Fuse", "F1", "0.5A", True), ("Device:D", "D1", "SS34", True),
+    ("Device:L", "L1", "10u", True),
+    (R, "R1", "10k", False), ("Device:LED", "D1", "LED", False),
+])
+def test_a_rail_is_fed_through_series_parts_not_a_pull_up(tmp_path, lib, ref, value, port):
+    parts = {"J1": (J2, "IN", ["FEED", "GND"]), ref: (lib, value, ["FEED", "+12V"]),
+             "J4": (J2, "OUT", ["+12V", "GND"])}
+    sheet = sl.Sheet(_board(tmp_path, parts))
+    net = next(n for n in sheet.nets if n.name() == "+12V")
+    assert {s.ref for s, _p in sl._rail_ports(sheet, net)} == {"J4"} | ({ref} if port else set())
+    assert bool(sl._rail_tie_nets(sheet)) is port
+
+
+def test_an_arrow_is_kept_by_a_run_along_its_foot_only():
+    arrow = dict(pin=(10, 20), mid=(10, 18.5),
+                 cells={(x, y) for x in range(9, 12) for y in range(17, 21)})
+    assert sl._at_foot(arrow, {(x, 20) for x in range(5, 15)})
+    assert not sl._at_foot(arrow, {(x, 19) for x in range(5, 15)})      # through the body
+    side = dict(pin=(10, 20), mid=(12, 20), cells={(x, y) for x in range(10, 14) for y in (19, 20, 21)})
+    assert sl._at_foot(side, {(10, y) for y in range(15, 25)})
+    assert not sl._at_foot(side, {(x, 20) for x in range(5, 15)})
+
+
+def test_a_diode_and_a_cap_with_an_arrow_each_are_tied_and_one_arrow_stays(tmp_path):
+    """rf-load's D1 stopped at its own +12V arrow beside C1's: the only clear
+    run passed the foot of both, and D1's own padding shut its pin in."""
+    s = schlib.Sheet("tie")
+    s.add_component(J2, "J1", "IN", (50.8, 50.8))
+    s.wire_pins("J1", {"1": "FEED", "2": "GND"})
+    s.add_component("Device:D", "D1", "SS34", (101.6, 101.6), rotation=270)
+    s.wire_pins("D1", {"1": "+12V", "2": "FEED"})
+    s.add_component(J2, "J4", "OUT", (152.4, 101.6))
+    s.wire_pins("J4", {"1": "+12V", "2": "GND"})
+    for ref in ("D1", "J4"):
+        s.power_symbol_at_pin(ref, "1", "power:+12V")
+    s.power_flag("GND", (76.2, 177.8), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    sheet = sl.Sheet(path)
+    net = next(n for n in sheet.nets if n.name() == "+12V")
+    new = sl._rail_tie_step(path, net, set(), sl.RAIL_TIE_MAX)
+    assert new
+    before = sl.netlist(path)
+    n = path.read_text(encoding="utf-8").count('(lib_id "power:+12V")')
+    path.write_text(new, encoding="utf-8")
+    assert sl.netlist(path) == before
+    assert 1 <= new.count('(lib_id "power:+12V")') < n
