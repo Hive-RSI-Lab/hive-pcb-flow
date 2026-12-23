@@ -362,8 +362,8 @@ scaled by you to the board - not a gate; record how far you took it
   board can measure about itself for cents (rail dividers into spare ADC
   pins, status pins to GPIO, output loopback taps, a console), and the
   test API firmware offers. `scripts/check_observability.py --workspace
-  <ws>` lists each rail as self / test_point / blind and each PG/FAULT/INT
-  as watched or not; weigh it at P4 and P8.
+  <ws>` lists each rail as self / test_point / blind, each PG/FAULT/INT as
+  watched or not, and what lights each LED; weigh it at P4 and P8.
 - **Doubt it** (from P4 on, again after every change): `reference/doubt.md`
   - `scripts/doubt.py ask` puts the library's questions to the board, the
   agent (`agents/doubter.md`) adds its own, each with a check script, and

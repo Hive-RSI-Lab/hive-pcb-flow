@@ -2920,9 +2920,9 @@ modes:
   shows: unclear state
   catch: LED per rail
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_observability
+    rule: no_indicator
+    level: L1
   target_level: L1
   gap: none
   hit_on: []

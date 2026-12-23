@@ -13,3 +13,15 @@ mutants:
       kind: model_offset
       ref: J2
       pos: [146.5, 110.5]   # J2's origin
+  model-step-off:
+    board: blinky2
+    script: mutations/model_step_off.py
+    check: check_model_fit
+    defect: >-
+      LIBRARY fault: U2's footprint names a .wrl that stands on its pads, and
+      the .step beside it stands 5.1 mm away; the 3D view looks right and the
+      STEP export draws the part where it isn't (Q10 on a real board, #1657)
+    expect:
+      kind: model_step_off
+      ref: U2
+      pos: [111.6, 106.0]   # U2's origin

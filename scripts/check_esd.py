@@ -19,7 +19,8 @@ Which connectors: refs J*, P*, CN*, X*, USB* (not TP*), or constraints.json
 {"esd": {"connectors": [...]}}; {"esd": {"internal": [...]}} drops board-to-
 board ones nobody touches, and so do FFC / FPC / board-to-board Values and
 (#1496) pin header, pin socket and JST ZH / SH / PH footprints, the
-programming, board-to-board and in-housing harness families, and the
+programming, board-to-board and in-housing harness families (a small one
+with a signal pin straight on an IC still gets one warning, below), and the
 board-to-board families by footprint or Value (backplane, module
 receptacle, mezzanine, flat-flex: B2B_RE), a connector whose listing
 (footprint Description / Datasheet / MPN, or its parts.json row) says FFC,
@@ -97,6 +98,16 @@ Findings:
   esd_unclamped        error: a signal line with no clamp (undecoupled power lines:
                        warning; a power rail is often clamped by its own
                        regulator's input TVS elsewhere)
+  esd_header_unclamped warning, one per connector (#1659): a pin header,
+                       socket or JST that its footprint name clears as
+                       internal, with up to HEADER_MAX_PINS pins, has signal
+                       pins wired straight to an IC with no clamp. A cable
+                       plugged there by hand carries the strike to the IC's
+                       own HBM cells. Not for a programming header (its IC
+                       lines are SWD / JTAG / reset, with or without a UART)
+                       nor a bigger header (board-to-board): both are named
+                       in the headers_not_judged fact. esd.internal says a
+                       header stays inside a housing
   esd_behind_series    warning: the clamp sits behind a series part, so the
                        strike crosses that part first (SLVA680 wants the line
                        to run straight to the clamp pin)
@@ -1303,6 +1314,67 @@ _RAIL_V_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)V(\d+)?(?!\d)", re.I)
 _LCSC_RE = re.compile(r"C\d{2,}")
 
 
+# #1659: a header its footprint name clears as internal is still judged,
+# as one warning, up to this many pins. The headers with signal pins straight
+# on an IC on the 42 boards measured were 3-10 pins (cables, breakouts) or
+# 16-40 (board-to-board and module sockets).
+HEADER_MAX_PINS = 10
+_DEBUG_LINE = re.compile(
+    r"^(SW_?(CLK|DIO|O|IO|DCLK|DAT)|SWD_?\w*|JTAG_?\w*|J?T(CK|MS|DI|DO|RST)N?|"
+    r"N?_?(RST|RESET)_?[NB]?|MCLR|BOOT\d?|UPDI|PGE?[CD]|TRACE\w*)$")
+# a module's own enable (ESP32 EN) sits on its programming header beside BOOT
+_ENABLE_LINE = re.compile(r"^(EN|CHIP_?(PU|EN))$")
+_UART_LINE = re.compile(r"^\w*?(UART|USART|DBG|DEBUG)?\d*_?(TXD?|RXD?)\d?$")
+
+
+def _debug_name(net: str) -> str:
+    return re.sub(r"[~{}/+\-. ]", "", _leaf(net)).upper()
+
+
+def debug_only(nets) -> bool:
+    """NETS are a programming header's: SWD / JTAG / reset / boot lines, with
+    or without a UART and an enable beside them."""
+    names = [_debug_name(n) for n in nets]
+    return any(_DEBUG_LINE.match(n) for n in names) and all(
+        _DEBUG_LINE.match(n) or _UART_LINE.match(n) or _ENABLE_LINE.match(n)
+        for n in names)
+
+
+def header_lines(bg, ref: str, exempt: set, rails: set, clamps: set,
+                 graph) -> dict | None:
+    """The signal pins of internal-looking header REF that sit straight on
+    an IC pin: {pins, unclamped: [(pad, net, ic)], clamped: [net]} or
+    {why: the reason it is not judged}; None with no such pin."""
+    pads = list(bg.pads_of(ref=ref))
+    seen, bare, clamped = set(), [], []
+    for cp in pads:
+        net = cp.net
+        if (not net or net in seen or is_ground(net) or net in exempt
+                or "unconnected" in net.lower() or is_power(net)
+                or is_power(_leaf(net)) or net in rails):
+            continue
+        seen.add(net)
+        on_net = [p for p in bg.pads_of(net) if p.ref != ref]
+        ics = sorted({p.ref for p in on_net if IC_REF_RE.match(p.ref)
+                      and p.ref not in clamps})
+        if not ics:
+            continue
+        if any(p.ref in clamps for p in on_net) or shunt_cap(
+                bg, cp, on_net, graph(net).paths_from(_pad_node(cp))):
+            clamped.append(net)
+        else:
+            bare.append((cp, net, ics[0]))
+    if not bare and not clamped:
+        return None
+    if debug_only([b[1] for b in bare] + clamped):
+        return {"why": "programming header"}
+    pins = len({p.number for p in pads if p.number})
+    if pins > HEADER_MAX_PINS:
+        return {"why": f"{pins} pins, read as board-to-board (over "
+                       f"{HEADER_MAX_PINS})"}
+    return {"pins": pins, "unclamped": bare, "clamped": clamped}
+
+
 def load_esd_clamps(path: Path = ESD_CLAMPS_YAML) -> list[dict]:
     import yaml
     rows = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(
@@ -2090,6 +2162,30 @@ def check(pcb: Path, constraints: dict | None = None,
             nh = (max(stub, 0.0) + (gmm or 0.0)) * NH_PER_MM
             fact["est_extra_nh"] = checklib.rnd(nh, 2)
             fact["est_extra_v"] = checklib.rnd(nh * 1e-9 * didt, 1)
+    headers, headers_nj = {}, {}
+    for ref in by_fp:
+        hl = header_lines(bg, ref, exempt, rails, clamps, graph)
+        if hl is None:
+            continue
+        if "why" in hl:
+            headers_nj[ref] = hl["why"]
+            continue
+        bare = hl["unclamped"]
+        headers[ref] = {"unclamped": [n for _p, n, _i in bare],
+                        "clamped": hl["clamped"]}
+        if not bare:
+            continue
+        what = ", ".join(f"{_leaf(n)} (pin {p.number}, {ic})"
+                         for p, n, ic in bare)
+        viols.append(checklib.violation(
+            SCRIPT, "warning", bare[0][0].copper_center, None, bare[0][1],
+            [ref, *sorted({ic for _p, _n, ic in bare})],
+            f"{ref}: {len(bare)} signal pin(s) of this header go straight to "
+            f"an IC with no ESD clamp: {what}. A cable plugged in by hand "
+            "takes a strike there: add an ESD array at the header, or list "
+            "it as internal (constraints esd.internal) if it stays inside "
+            "a housing", SOURCE, kind="esd_header_unclamped",
+            nets=[n for _p, n, _i in bare]))
     clamped = {f["net"] for f in lines if f.get("clamp")}
     for fact, net, st_tracks, clamp in pending:
         cf, neigh = corridor(bg, cfg, net, st_tracks, didt, clamped, parts_dir)
@@ -2130,6 +2226,7 @@ def check(pcb: Path, constraints: dict | None = None,
     return viols, {"level_kv": level_kv, "di_dt_a_per_s": didt,
                    "connectors": conns, "internal_by_value": skipped,
                    "internal_by_footprint": by_fp,
+                   "headers": headers, "headers_not_judged": headers_nj,
                    "internal_board_to_board": b2b,
                    "flat_flex_by_listing": ffc_by_listing,
                    "internal_module": modules, "old_header_names": old_hdr,
@@ -2158,7 +2255,8 @@ def run(argv=None):
     return checklib.report(
         SCRIPT, pcb, viols, checked=[facts],
         not_judged=facts["not_judged"] or None,
-        nothing_to_judge=None if viols or facts["connectors"] else
+        nothing_to_judge=None if viols or facts["connectors"]
+        or facts["headers"] else
         "no external connector (a J, P, CN, X or USB ref, or constraints "
         "esd.connectors) on the board"), args.out
 

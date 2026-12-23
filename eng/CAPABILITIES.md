@@ -112,7 +112,7 @@ fixes or generalises the tools the run used.
 | `check_length_groups` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_lint.py, test_ddr_timing.py +7 | length-matched net groups (DDR byte lanes, address/ command, clocks) against their reference (hive-hwde #324). |
 | `check_mate_pins` | mechanical (inferred) | connectivity across a connector pair (netlist join) | test_cable_nets.py, test_checks_s5.py +6 | do mated connectors meet net to net? |
 | `check_mating` | mechanical (inferred) | 3D solid intersection | test_bench_scorecard.py, test_checks_s5.py +6 | can every mating connector be mated? |
-| `check_model_fit` | parts (inferred) | 3D solid intersection | test_errata_corpus.py, test_false_pass.py +3 | every footprint's 3D model sits on its own pads (P8 verify suite). |
+| `check_model_fit` | parts (inferred) | 3D solid intersection | test_errata_corpus.py, test_false_pass.py +4 | every footprint's 3D model sits on its own pads (P8 verify suite). |
 | `check_model_paths` | - (inferred) | artifact portability (path resolution) | test_false_pass.py, test_gate_strict.py +1 | every 3D model path in a board survives a checkout move (P8 verify suite). |
 | `check_mounting` | mechanical | mechanical fixing (load and stiffness of a board) | test_check_mounting.py, test_checks_s5.py +3 | a board big enough to need screws has a place for one, and fits the case it was drawn for (P8 verify; hive-pcb-flow #1088, #1593, #1644). |
 | `check_net_tie` | layout, parts (inferred) | copper connectivity graph and slot width | test_check_net_tie.py, test_false_pass.py +2 | copper a footprint draws itself: a net tie's joins its pads, the rest carries a net, and no slot in it is too fine to etch (P8 verify... |
