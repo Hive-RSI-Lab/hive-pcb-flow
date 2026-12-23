@@ -1,0 +1,59 @@
+{
+  "mpn": "SEEDED-MCU",
+  "lcsc": "C991628",
+  "description": "microcontroller with brown-out reset",
+  "pinout": [
+    {
+      "pin": "1",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "9",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "24",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "36",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "48",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "8",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "23",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "35",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "47",
+      "name": "GND",
+      "type": "ground"
+    }
+  ],
+  "abs_max": [
+    {
+      "param": "ELEC: VDD brown-out reset threshold, rising (min/typ/max)",
+      "value": "3.05 / 3.15 / 3.25",
+      "unit": "V"
+    }
+  ]
+}
