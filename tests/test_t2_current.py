@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from shapely.geometry import Point
+from shapely.ops import unary_union
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -3843,6 +3844,32 @@ def test_budget_runout_skips_the_nets_after_it(tmp_path_factory,
     assert "while judging" in msgs[0] and "before reaching it" in msgs[1]
 
 
+def test_a_net_left_unjudged_fails_the_release_gate(tmp_path_factory,
+                                                    monkeypatch):
+    """#2089: the check said pass with the ground net never judged. Under
+    --strict each such net is an error of its own; mid-pipeline it stays in
+    not_judged."""
+    import gate
+    import verify_all
+    bg = _board(tmp_path_factory, "budgetgate", _GND_RETURN_BODY)
+    _expire_on(monkeypatch, "VBUS")
+    payload = _run_cli(bg, [{"net": "VBUS", "current_a": 5.0}])
+    assert payload["status"] == "pass"
+    row = {"name": "check_current", "report": None, "error": None,
+           "nothing_to_judge": None, **{k: payload.get(k) for k in (
+               "status", "counts", "violations", "not_judged",
+               "timed_out_nets")}}
+    m = verify_all.merge(bg.path, [row], {}, True)
+    left = [v for v in m["violations"] if v["kind"] == "power_net_unjudged"]
+    assert [v["net"] for v in left] == ["VBUS", "GND"]
+    assert all(v["severity"] == "error" for v in left)
+    assert m["coverage"]["failed"] == ["check_current"]
+    g = {"strict": False, "fail_severities": ["error"], "max_count": 0}
+    assert gate.evaluate("verify", g, m)["status"] == "fail"
+    m = verify_all.merge(bg.path, [row], {}, False)
+    assert m["violations"] == [] and m["coverage"]["not_judged"]
+
+
 def test_budget_default_sits_under_the_harness_cap(tmp_path_factory):
     assert 0 < check_current.TIME_BUDGET_S < 900
     bg = _board(tmp_path_factory, "budget0", _GND_RETURN_BODY)
@@ -3867,7 +3894,7 @@ def test_pour_geometry_is_built_once(tmp_path_factory):
         assert check_current.covered_by_own_copper(bg, "+3V3", t) == first
 
 
-def test_copper_without_matches_the_whole_union(tmp_path_factory):
+def test_parts_without_matches_the_whole_union(tmp_path_factory):
     """_track_split's part-local rebuild gives the same copper as unioning
     the layer again without the track, for every track of the net."""
     for name, body in (("cwo1", PLANE_FED_BODY), ("cwo2", _GND_RETURN_BODY)):
@@ -3876,7 +3903,8 @@ def test_copper_without_matches_the_whole_union(tmp_path_factory):
         for net in sorted(bg.nets):
             for t in bg.tracks_of(net):
                 l = t.layer
-                fast = check_current._copper_without(bg, net, l, t)
+                got = check_current._parts_without(bg, net, l, t)
+                fast = unary_union([g for g, _ in got])
                 slow = geom._union(
                     [x.poly for x in bg.tracks_of(net, l) if x is not t]
                     + [p.poly for p in bg.pads_of(net, l)]
@@ -3886,9 +3914,101 @@ def test_copper_without_matches_the_whole_union(tmp_path_factory):
                 def parts(c):
                     return [x for x in getattr(c, "geoms", [c])
                             if x.geom_type == "Polygon" and not x.is_empty]
-                assert len(parts(fast)) == len(parts(slow))
+                assert len(got) == len(parts(slow))
                 seen += 1
         assert seen
+
+
+# ---- a pour that splits into many groups (#2089) ----------------------------
+# A tester's ground pour split into 215 groups; each cost one graph of the
+# whole net and kept it, so the run took 5.6 GB and never finished.
+
+def _comb(n: int = 5) -> str:
+    """n wide squares in a row, joined by 0.4 mm necks: a via and an
+    undeclared part in each."""
+    pts = [(0.5, 0.5)]
+    for i in range(n):
+        x = 0.5 + 4 * i
+        pts += [(x, 0.5), (x + 3, 0.5)]
+        pts += [(x + 3, 1.8), (x + 4, 1.8)] if i < n - 1 else []
+    top = [(x, 4.5 - y) for x, y in reversed(pts)]
+    xy = " ".join(f"(xy {x} {y})" for x, y in pts[1:] + top[:-1])
+    body = (f'  (zone (net "GND") (layer "F.Cu")\n    (polygon (pts {xy}))\n'
+            f'    (filled_polygon (layer "F.Cu") (pts {xy})))\n')
+    for i in range(n):
+        body += _via(1.5 + 4 * i, 1.5, "GND") \
+            + _smd(f"U{i + 1}", 2.5 + 4 * i, 3, "F.Cu", "GND")
+    return body
+
+
+def _comb_sides(tmp_path_factory, monkeypatch, name):
+    bg = _board(tmp_path_factory, name, _comb())
+    built = []
+    real = check_current._copper_graph
+
+    def graph(*a, **k):
+        built.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(check_current, "_copper_graph", graph)
+    fill = bg.zone_fill("GND", "F.Cu")
+    sides = check_current._neck_sides(bg, "GND", "F.Cu", fill, 1.5, {})
+    assert sides is not None and len(sides.keys) == 5
+    return bg, fill, sides, built
+
+
+def test_a_split_pour_builds_only_the_sides_it_needs(tmp_path_factory,
+                                                     monkeypatch):
+    bg, fill, _, built = _comb_sides(tmp_path_factory, monkeypatch, "comb1")
+    assert built == []                   # nothing before a caller asks
+    # two sides of unknown load settle it: no bound, three sides never built
+    assert check_current.neck_leaf_bound(bg, "GND", "F.Cu", fill, 1.5,
+                                         {}) is None
+    assert len(built) == 2
+    # two sides holding a source settle this one, on the sides already built
+    every = {f"U{i}" for i in range(1, 6)}
+    assert check_current.neck_branch(bg, "GND", "F.Cu", fill, 1.5, {},
+                                     (every, set(), set())) is None
+    assert len(built) == 2
+
+
+def test_the_sides_are_each_square_and_keep_no_graph(tmp_path_factory,
+                                                     monkeypatch):
+    bg, _, sides, built = _comb_sides(tmp_path_factory, monkeypatch, "comb2")
+    got = list(sides)
+    assert sorted(sorted(refs) for refs, _ in got) == \
+        [[f"U{i}"] for i in range(1, 6)]
+    assert list(sides) == got and len(built) == 5       # built once each
+    # an end square meets one neighbour, a middle one two
+    assert sorted((min(refs), clean()) for refs, clean in got) == [
+        ("U1", True), ("U2", False), ("U3", False), ("U4", False),
+        ("U5", True)]
+    # what a side holds on to is its own copper, not the whole net's
+    whole = bg.net_copper("GND", "F.Cu").area
+    for _, clean in list(sides._side(k) for k in sides.keys):
+        [kept] = [c.cell_contents for c in clean.__closure__
+                  if hasattr(c.cell_contents, "args")]
+        assert sum(g.area for _, g in kept.args[1]) < whole / 3
+
+
+def test_graph_hits_match_a_plain_scan(tmp_path_factory):
+    """The per-part lookup gives each via and pad the nodes that a scan of
+    every node finds, walls and a dropped track included."""
+    for name, body in (("hit1", PLANE_FED_BODY), ("hit2", _GND_RETURN_BODY),
+                       ("hit3", _comb())):
+        bg = _board(tmp_path_factory, name, body)
+        for net in sorted(bg.nets):
+            items = bg.vias_of(net) + bg.pads_of(net)
+            if not items:
+                continue
+            wall = {"F.Cu": items[0].poly.buffer(0.8)}
+            for walls, drop in [(None, None), (wall, None)] + [
+                    (w, t) for t in bg.tracks_of(net) for w in (None, wall)]:
+                nodes, _, hits = check_current._copper_graph(
+                    bg, net, walls, drop=drop)
+                for it in items:
+                    assert sorted(hits(it)) == [
+                        i for i, (l, g) in enumerate(nodes)
+                        if l in it.layers and g.intersects(it.poly)]
 
 
 # ---- pour_neckdown is reported at the neck (#1338) --------------------------

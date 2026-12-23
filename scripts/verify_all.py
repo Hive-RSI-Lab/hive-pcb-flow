@@ -92,6 +92,11 @@ each entry of check_mating's edge_unjudged (a J/P/CN part within a few mm of
 the outline that no family knows) becomes a check_mating error, kind
 mating_edge_unjudged, under --strict.
 
+So does a power net check_current ran out of time on (#2089: a tester's
+ground net was never judged, and the check still said pass): each name in its
+timed_out_nets becomes a check_current error, kind power_net_unjudged, under
+--strict.
+
 Exit: 0 all pass, 1 any violations, 2 any check errored (could not verify),
 a strict coverage failure, or a bad invocation.
 
@@ -322,6 +327,7 @@ def run_one(check: dict, inputs: dict, reports_dir: Path,
         "nothing_to_judge": payload.get("nothing_to_judge"),
         "not_judged": payload.get("not_judged"),
         "edge_unjudged": payload.get("edge_unjudged"),
+        "timed_out_nets": payload.get("timed_out_nets"),
     }
 
 
@@ -571,17 +577,34 @@ def edge_unjudged(r: dict, strict: bool) -> list[dict]:
     return out
 
 
+def power_unjudged(r: dict, strict: bool) -> list[dict]:
+    """Under strict, an error for each power net check_current's time budget
+    ran out on (#2089): nothing compared its copper with its current."""
+    if not strict or r["name"] != "check_current":
+        return []
+    return [checklib.violation(
+        "check_current", "error", None, None, net, [],
+        f"{net} was not judged: check_current ran out of time on it or "
+        "before it, so nothing compared its copper with its current - run "
+        "check_current on this board with --time-budget 0, or waive kind "
+        "power_net_unjudged for this net with how its copper was checked",
+        "check_current", kind="power_net_unjudged")
+        for net in r.get("timed_out_nets") or []]
+
+
 def merge(board, results: list[dict], na: dict | None = None,
           strict: bool = False) -> dict:
     all_v: list[dict] = []
     checks: dict[str, dict] = {}
     by_check: dict[str, int] = {}
     errored = False
-    # #911: check_mating's unjudged edge connectors are its own errors at
-    # release, so they count against it in coverage too
-    results = [{**r, "violations": r["violations"] + edge,
+    # #911, #2089: check_mating's unjudged edge connectors and check_current's
+    # unjudged nets are their own errors at release, so they count against
+    # them in coverage too
+    results = [{**r, "violations": r["violations"] + left,
                 "status": "violations" if r["status"] == "pass" else
-                r["status"]} if (edge := edge_unjudged(r, strict)) else r
+                r["status"]} if (left := edge_unjudged(r, strict)
+                                 + power_unjudged(r, strict)) else r
                for r in results]
     for r in results:
         for v in r["violations"]:
