@@ -2659,7 +2659,9 @@ modes:
     rule: courtyard_overlap
     level: L2
   target_level: L2
-  gap: imported courtyards enclose body only (T#218)
+  gap: imported courtyards enclose body only (T#218); a track over 1.2 times the
+    pad it runs into is a warning on parts of 0.5 mm pitch or finer
+    (dfm_track_over_pad, unit tests and a pinned board only)
   hit_on:
   - stm32-blinky
   sources:
@@ -3050,7 +3052,8 @@ modes:
   category: FW
   mode: Boot strap pins floating or wrong
   shows: wrong boot mode
-  catch: BOOT0 pull-down; ESP32 strapping valid at reset
+  catch: BOOT0 pull-down; ESP32 strapping valid at
+    reset; a USB-PD controller's ADCIN pair picks a mode this board can use
   coverage:
     script: check_straps
     rule: '-'

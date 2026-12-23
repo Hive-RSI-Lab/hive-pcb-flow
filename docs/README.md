@@ -423,6 +423,13 @@ every board:
   `set_pins`) for each solder jumper on it, and warns when bridging one with
   the default resistor still fitted, or taking the default off with none
   bridged, gives a value the datasheet has no setting for.
+  Two more tables in that file hold what a chip assumes before anything has
+  written its registers. `pd_straps`: a TPS25750 or TPS25751's two ADCIN
+  dividers are decoded to the mode they pick, and a pair the datasheet
+  doesn't list, or a mode it gives for another board (one with no EEPROM, or
+  with a host that runs the charger), is a warning. `sense_reset`: a BQ257xx
+  charger whose sense resistor isn't the value it assumes from power-on is a
+  warning; if firmware writes the bit first, say so in a waiver.
 - `check_reset_drive` builds beside it with the same resolver: every FET
   gate, BJT base and part enable (EN, ON, SHDN, SDZ...) an MCU pin reaches,
   directly or through one resistor, must sit at its off level at power-on
