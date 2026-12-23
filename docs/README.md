@@ -96,7 +96,11 @@ page covers how an agent runs it inside the Hive.
   --out boards/<name>/reports/sim_board.json`: ngspice over the board's own
   passives and discretes (KiCad 10's bundled libngspice, found by this
   wrapper), with the hand calcs a reviewer would do and a `known_unknowns`
-  list. A review answers each known unknown from a datasheet or states the
+  list. It also errors on a gate driven past its FET's Vgs rating, crystal
+  caps that miss the rated load by over 10 %, and an op-amp or analog switch
+  whose signal leaves the range its supply allows (#1642). Give the signal
+  levels at the connectors in constraints (`line_inputs`, `input_drive`,
+  `interface_levels`), or the last two have nothing to judge. A review answers each known unknown from a datasheet or states the
   margin it rests on; `pcb-flow eng_calc <calc> ...` gives the numbers a written
   margin cites.
 - Every board with a power input also gets its power paths checked:

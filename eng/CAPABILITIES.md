@@ -156,7 +156,7 @@ fixes or generalises the tools the run used.
 |---|---|---|---|---|
 | `analog_verify` | analog (inferred) | circuit simulation (SPICE) as a reference for hand calcs | test_analog_calc.py | re-prove lib/analogcalc.py against ngspice. |
 | `sim_blocks` | requirements (inferred) | circuit simulation of a schematic's functional blocks | test_sim_blocks.py, test_design_bench.py | sim_blocks: the schematic's functional blocks as simulation testbenches. |
-| `sim_board` | requirements (inferred) | circuit simulation (SPICE) of the board netlist | test_sim_board.py, test_check_esd.py +3 | ngspice on a board's own netlist, plus the hand calcs. |
+| `sim_board` | requirements (inferred) | circuit simulation (SPICE) of the board netlist | test_sim_board.py, test_analog_limits.py +4 | ngspice on a board's own netlist, plus the hand calcs. |
 | `sim_due` | analog, power | requirement completeness lint | test_sim_due.py, test_attest.py +4 | a board with analog content has a testbench before it leaves P4 (the P4 `sim_due` gate). |
 | `sim_inrush` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_check_esd.py, test_power_paths.py | a board's load switches against a USB PD source. |
 | `sim_run` | - (inferred) | circuit simulation (SPICE) against bounds | test_bench_scorecard.py, test_kc_gate.py +2 | SPICE testbench runner + bounds gate (the `sim` gate). |

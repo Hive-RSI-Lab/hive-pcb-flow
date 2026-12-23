@@ -518,6 +518,9 @@ Consumers per key (script -> phase):
   // net between min (default 0) and max, so a part on the net rated
   // below the level is flagged. USB D+/D- (3.6 V) and CC (5.5 V) pins on
   // a USB connector are bounded without an entry.
+  // sim_board also takes min and max as the signal at an op-amp input
+  // (opamp_headroom) or an analog switch pin (analog_switch_outside_rails)
+  // the connector reaches (#1642).
   "interface_levels": [{"ref": "J3", "max": 5.0, "pins": ["2", "3"],
                         "why": "RS-232 receiver side clamps to 5 V"}],
   // line_inputs (netlist_audit line_input_headroom, #1572): an off-board
@@ -528,6 +531,8 @@ Consumers per key (script -> phase):
   // ADC input in reference/adc_inputs.yaml; above its full scale it warns
   // and suggests a divider. Consumer line out is -10 dBV, pro +4 dBu, a
   // CD player or DJ controller 2 Vrms.
+  // sim_board swings the same level about its bias at the op-amps and
+  // analog switches it reaches (#1642).
   "line_inputs": [{"ref": "J4", "vrms": 2.0,
                    "why": "line in from a DJ controller"}],
   // input_drive (sim_board resistor_overpower, #1618): what an off-board
@@ -538,6 +543,8 @@ Consumers per key (script -> phase):
   // resistor on its net, P = Vrms^2/R with the resistor's far end at its
   // rail's volts or 0 V (a clamp, an opto LED, a base), against its P70
   // derated to ambient_c: error over it, warning above half.
+  // v_low and v_high are also the signal sim_board holds op-amps and
+  // analog switches to (#1642).
   "input_drive": [{"ref": "J5", "pins": ["1"], "v_high": 24, "duty": 1.0,
                    "why": "PLC digital input, 24 V field side"}],
   // voltage_pairs (T2): explicit net-PAIR differential that node voltages

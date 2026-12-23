@@ -752,11 +752,11 @@ modes:
   shows: eGaN +6 V max with 5 V drive; destroyed on first pulse
   catch: Vgs max vs worst-case drive rail
   coverage:
-    script: check_ratings (only if pin extracted)
-    rule: '-'
+    script: sim_board
+    rule: gate_driver_vgs_over; check_ratings:rating_over_voltage
     level: L1
   target_level: L2
-  gap: gate-network rule missing (T#254)
+  gap: a FET with no Vgs rating in parts.json (an EPC GaN part) is listed as unknown, not judged; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - rf-de-20m
   sources:
@@ -844,12 +844,14 @@ modes:
   shows: no start or ppm error
   catch: CL = C1*C2/(C1+C2)+Cstray; drive; ESR
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: crystal_load_mismatch
+    level: L2
   target_level: L2
-  gap: none
-  hit_on: []
+  gap: a crystal with no CL in parts.json is listed as unknown; drive level and ESR are not checked
+  hit_on:
+  - PCB-0001-A
+  - PCB-0002-A
   sources:
   - '[15]'
 - id: RATE-21
@@ -2021,11 +2023,11 @@ modes:
   shows: clipping or distortion near full scale on a single supply
   catch: per stage, signal peak + bias vs the datasheet's VCM range and output swing at the load, on the supply it has
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: opamp_headroom
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges amps with a row in reference/opamp_cm.yaml whose signal level constraints give (line_inputs, input_drive, interface_levels); held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
@@ -2036,11 +2038,11 @@ modes:
   shows: a ground-referenced audio signal through a single-supply switch clips or leaks
   catch: signal min/max (with DC bias) vs the switch's V- .. V+ on each switched net
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: sim_board
+    rule: analog_switch_outside_rails
+    level: L1
   target_level: L2
-  gap: found by a cold design review (first_spin.py), no check yet
+  gap: judges switches with a row in reference/analog_switches.yaml whose signal level constraints give; held by tests/test_analog_limits.py, no seeded mutant yet
   hit_on:
   - hifi-receiver-2 core
   sources:
