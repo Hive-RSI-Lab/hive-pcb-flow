@@ -15,8 +15,12 @@ never per-branch.
   every via is a single-pin leaf tap by construction: lumina-carrier `+3V3` (1.0 A, 0.5 A/via) had 27 clusters of
   exactly ONE via, and a machine-measured sweep placed a companion in only 2 of 44 clusters - 26 had ZERO
   candidates because the outer-layer stub is shorter than the 0.8 mm via-to-via pitch (LEARNINGS line 1588).
-- `overrides` cannot reach this check: `segment_current` feeds only the track-width test, so a bulk-cap or fuse
-  tap carrying milliamps is still charged the whole rail (LEARNINGS line 808; check_current.py:199 uses `budget`).
+- `overrides` do reach this check (check_current.py docstring, "Override reach"): a via cluster whose centroid
+  falls inside a `power[].overrides` circle `{"near": [x, y], "radius_mm": R, "current_a": A}` is judged at `A`,
+  need = ceil(A / via_amps), not at the rail. So a fuse or branch tap carrying well under the rail can be declared
+  as such; base `A` on the load list or a DC solve of the net, never on the via count already placed. Inside an
+  override the leaf rescues are narrower, not wider: a tap whose loads are unknown, a pour island, or a bulk cap
+  with no ripple figure keeps the error at `A` (tests/test_t2_current.py). LEARNINGS 2026-07-28 predates this.
 - Bad-input class that fakes it: an inflated `current_a`. lumina-carrier `V48_RAW` was authored at 1.5 A from a
   transient cap-dump basis and corrected at P8 to 1.0 A (see `_p8_basis` in the board's constraints.json). A
   transient peak is the wrong basis for a continuous IPC-2152/via rating. Report it; do not edit constraints.
