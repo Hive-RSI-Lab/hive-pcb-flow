@@ -150,6 +150,15 @@ families:
   # run (emc-lab LISN J2/J4 pointed 40 mm across the board at J1/J3).
   - {family: jack_4mm, entry: horizontal, plug_mm: 40.0, mouth_tol_mm: 8.0,
      match: '24\.243'}
+  # Pluggable optics cages (SFP, QSFP28, QSFP-DD, OSFP). The module slides in
+  # past the board edge and needs its own length clear in front of it. The
+  # cage's front reaches over the edge but its pins stop short of it, and
+  # these footprints carry no courtyard, so the gap is read from the pins:
+  # 1.4 to 3.5 mm on a cage placed as its drawing says. Only the names in
+  # `mouth` below: the pad rule reads a cage's mouth wrong (its pins ring the
+  # body), so a cage under another name stays listed as unjudged.
+  - {family: pluggable_cage, entry: horizontal, plug_mm: 75.0, mouth_tol_mm: 4.0,
+     match: 'SFP(28|-DD)?_CAGE_(RHS_)?1x1_(PF|TH)$'}
   # vertical
   # 47053-: Molex KK 254 vertical header with friction lock (470531000, the
   # 4-pin PC fan header; Molex data sheet: orientation vertical). A2501WV:
@@ -193,6 +202,9 @@ categories:
 
 # footprint-name regex -> mouth direction in the footprint's local frame
 mouth:
+  # cage front at local +y, from the cage drawings: the board edge lies past
+  # the last pin row on that side, and the front lip past the edge.
+  'SFP(28|-DD)?_CAGE_(RHS_)?1x1_(PF|TH)$': '+y'
   # the pads don't show it; the 3D model's bore is at local +X (LISN review B1)
   '24\.243': '+x'
   # Molex 104031 microSD ("inner lead"): the card goes in at the end with the
