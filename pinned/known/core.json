@@ -5532,6 +5532,38 @@
    "kind": "input_unfused",
    "verdict": "real",
    "reason": "only the 10 mOhm sense shunt R1 stands between the USB-C port and the bucks; PVDD_EN's FET switch sets no current limit"
+  },
+  {
+   "gate": "verify",
+   "check": "check_pin_caps",
+   "net": "/dac/DAC_DVDD",
+   "refs": [
+    "C56",
+    "U10"
+   ],
+   "pos": [
+    119.087,
+    148.197
+   ],
+   "kind": "pin_cap_far",
+   "verdict": "real",
+   "reason": "the DAC's DVDD pin runs off its own regulator with C56 as the only capacitor on the net, 7.7 mm from the pin: closer placement is free"
+  },
+  {
+   "gate": "verify",
+   "check": "check_pin_caps",
+   "net": "/linein/ADC_RN",
+   "refs": [
+    "C112",
+    "U13"
+   ],
+   "pos": [
+    133.787,
+    150.287
+   ],
+   "kind": "pin_cap_far",
+   "verdict": "real",
+   "reason": "the right channel's negative input has its filter capacitor 10.4 mm away while the left channel's is at 3.4 mm, so the two channels don't match"
   }
  ]
 }

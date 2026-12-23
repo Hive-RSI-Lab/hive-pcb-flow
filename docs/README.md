@@ -874,6 +874,25 @@ with its bridge on F.SilkS. `etched-copper-no-net` is the same jumper with
 its bridge on copper and no `net_tie_pad_groups`, and `net-tie-gap` a printed
 hairpin with a 0.10 mm slot on a 2-layer board, where the fab needs 0.127 mm.
 
+## A chip's own capacitors
+
+`check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the
+pins that need a capacitor close by, and measures pad to pad to the nearest one
+on the net. `check_decoupling` judges only the pairs in `decoupling.json`; this
+check works without the pair being listed. Kind `pin_cap_far`, with a `role`:
+
+- `supply`: VCC, INTVCC, VREG, VCAP, DVDD, BST or BOOT where the net joins only
+  that chip, capacitors and test points, so the chip makes the supply itself.
+  A warning past 5 mm, an error past 10 mm. A bootstrap pin counts only when
+  its capacitor's other end isn't ground, so an MCU's BOOT0 is left alone.
+- `timing`: COFF, CT, SS, TIMER on a net of passives. A warning past 8 mm.
+- `filter`: AIN, ADC, INA+ and IN+ with a capacitor to ground. A warning past
+  7.5 mm. A port pin with several functions is listed in `not_judged`.
+
+A pair with its own `max_dist_mm` in `decoupling.json` is judged there instead.
+Planted fault `bst-cap-far`: usbbuck4's bootstrap capacitor moved past the
+inductor (issues #2124, #1624).
+
 ## A USB device's PHY
 
 `check_usb_phy` (verify suite) reads the board's netlist from each connector

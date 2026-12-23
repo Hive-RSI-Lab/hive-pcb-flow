@@ -1,0 +1,13 @@
+# Seeded fault for check_pin_caps (a chip's own capacitors, issue #2124).
+mutants:
+  bst-cap-far:
+    board: usbbuck4
+    script: mutations/bst_cap_far.py
+    check: check_pin_caps
+    defect: >-
+      C12, the AP63203's bootstrap capacitor, sits 11.9 mm from U2 pin 6
+      (BST), past the inductor, rewired legally; decoupling.json doesn't list
+      it, so check_decoupling measures nothing
+    expect:
+      kind: pin_cap_far
+      ref: C12

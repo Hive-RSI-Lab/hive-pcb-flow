@@ -1297,6 +1297,24 @@ modes:
   - hifi-receiver-2 core
   sources:
   - review-2 POWER-6
+- id: PI-22
+  category: PI
+  mode: A chip's internal-supply, bootstrap or timing capacitor far from its pin
+  shows: weak or ringing gate drive, regulator resets, jittery off-time
+  catch: find the pin by name; distance limit whether or not decoupling.json lists the pair
+  coverage:
+    script: check_pin_caps
+    rule: pin_cap_far
+    level: L2
+  target_level: L2
+  gap: pins found by name; the loop is judged only once the pair is in decoupling.json
+  hit_on:
+  - lumina-flash
+  - bldc-motor-driver
+  - rf-de-20m
+  - lumina-node
+  sources:
+  - '#2124'
 - id: PROT-01
   category: PROT
   mode: No ESD protection on a user-touch connector
@@ -1981,11 +1999,11 @@ modes:
   shows: aliasing, noise
   catch: satellite distance rule
   coverage:
-    script: place_metrics (declared separations only)
-    rule: '-'
+    script: check_pin_caps
+    rule: pin_cap_far (role filter); place_metrics for declared separations
     level: L1
   target_level: L2
-  gap: annealer re-derives slots (2026-08-19)
+  gap: judged from the pin's name (AIN, ADC, INA+); a port pin with several functions is listed, not judged; unit tests only
   hit_on:
   - bb-adc
   sources:
