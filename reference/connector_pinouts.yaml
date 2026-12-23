@@ -41,6 +41,15 @@
 #                   by constraints.json "pinouts" or by `value` (a regex) on
 #                   the part's Value, on a `footprint` match (a barrel jack's
 #                   polarity is the adapter's, not the jack's).
+#     jack_part   - which contact each pad of a barrel jack is, and what it
+#                   may carry. Found by `lcsc`, `mpn` (regexes on the part
+#                   number, or on the Value) or `footprint` (a regex).
+#                   `contacts` maps pads to CENTRE, SLEEVE and SWITCH (the
+#                   contact that touches the sleeve only while no plug is
+#                   in). Judged whatever the polarity: a centre or sleeve
+#                   left unwired, and the current in constraints.json
+#                   power[] against `rated_a` (the maker's figure; "20A" in
+#                   DC-005-20A is a 2.0 mm pin, not 20 amps).
 #   pinout: pin -> role. Roles: GND (a ground net), SUPPLY (a powered net,
 #     `volts` when the mate needs a level), NC (not judged), and signal names
 #     (a signal role must not be on a ground or supply rail; for jtag the IC
@@ -242,6 +251,30 @@ standards:
              "3": SDA, "4": {role: SUPPLY, volts: 5.0}, "5": SCL, "6": GND,
              "9": GND, "14": GND, "17": {role: SUPPLY, volts: 3.3},
              "20": GND, "25": GND, "30": GND, "34": GND, "39": GND}
+
+  # Barrel jack parts: contacts and rating, from the maker's own drawing.
+  hro-dc-005:
+    kind: jack_part
+    source: >-
+      Korean Hroparts Elec (HRO) DC-005 drawing, 2021-11-09, circuit diagram
+      and rating block: 1 centre pin, 2 sleeve spring, 3 the switch that
+      rests on 2 until a plug lifts it off (DC-005-A); 0.5 A 30 V DC;
+      DC-005-20A has a 2.0 mm pin, DC-005-25A a 2.5 mm pin
+    url: https://www.lcsc.com/product-detail/C130239.html
+    lcsc: '^C130239$'
+    mpn: '^DC-005-2[05]A$'
+    contacts: {"1": CENTRE, "2": SLEEVE, "3": SWITCH}
+    rated_a: 0.5
+
+  kicad-barrel-jack:
+    kind: jack_part
+    source: >-
+      KiCad 10.0.6 stock library: Connector:Barrel_Jack_Switch pin 1 is the
+      centre pin, 2 the sleeve, 3 the switch; every Connector_BarrelJack
+      footprint numbers its pads the same
+    url: https://www.sameskydevices.com/product/resource/pj-102ah.pdf
+    footprint: '(^|:)BarrelJack_'
+    contacts: {"1": CENTRE, "2": SLEEVE, "3": SWITCH}
 
   # Power entry (#1190). No JST-PH battery row: no maker document was found
   # that fixes which of a PH 2-pin's pads is + (JST's ePH.pdf could not be

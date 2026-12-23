@@ -1,0 +1,71 @@
+# The audio inputs of a class-D amplifier with a DC-detect fault, read by
+# check_amp_input (#1612): how long a slow input may hold the output off
+# centre before the part shuts down. Every number is copied from the
+# datasheet named in `source`, with its page and the line quoted in `cite`.
+# Add a row only from a datasheet in hand, never from memory.
+#
+# match: a regex tried against the part's Value and symbol name
+#   (case-insensitive).
+# inputs: a regex for the audio input pins' names.
+# bias_v: the volts the part holds its inputs at.
+# zi_tol: the input impedance's tolerance, a fraction.
+# window_s: how long the DC detect waits before it trips.
+# gain: pin (the gain-select pin), top (the pin whose net the divider's upper
+#   resistor goes to) and states: gain_db, the resistor to ground and the one
+#   to `top` (null: open), the input impedance zi_ohm, and the input
+#   capacitor the datasheet recommends there.
+# threshold: supply (the supply pins' names) and points, [supply volts, the
+#   lowest output offset that trips].
+# verified: true means the datasheet was re-read for this row.
+amps:
+  - match: '^TPA31(16|18|30)D2'
+    mpn: TPA3116D2, TPA3118D2, TPA3130D2
+    inputs: '^[LR]IN[NP]$'
+    bias_v: 3.0
+    zi_tol: 0.20
+    window_s: 0.42
+    gain:
+      pin: GAIN/SLV
+      top: GVDD
+      states:
+        - {name: master, gain_db: 20, r_gnd: 5600, r_top: null, zi_ohm: 60000, c_rec: 1.5e-6}
+        - {name: master, gain_db: 26, r_gnd: 20000, r_top: 100000, zi_ohm: 30000, c_rec: 3.3e-6}
+        - {name: master, gain_db: 32, r_gnd: 39000, r_top: 100000, zi_ohm: 15000, c_rec: 5.6e-6}
+        - {name: master, gain_db: 36, r_gnd: 47000, r_top: 75000, zi_ohm: 9000, c_rec: 10.0e-6}
+        - {name: slave, gain_db: 20, r_gnd: 51000, r_top: 51000, zi_ohm: 60000, c_rec: 1.5e-6}
+        - {name: slave, gain_db: 26, r_gnd: 75000, r_top: 47000, zi_ohm: 30000, c_rec: 3.3e-6}
+        - {name: slave, gain_db: 32, r_gnd: 100000, r_top: 39000, zi_ohm: 15000, c_rec: 5.6e-6}
+        - {name: slave, gain_db: 36, r_gnd: 100000, r_top: 16000, zi_ohm: 9000, c_rec: 10.0e-6}
+    threshold:
+      supply: '^PVCC$'
+      points: [[4.5, 0.96], [6, 1.3], [12, 2.6], [18, 3.9]]
+    source: >-
+      TI TPA3116D2, TPA3118D2, TPA3130D2 datasheet SLOS708G, April 2012,
+      revised December 2017 (https://www.ti.com/lit/ds/symlink/tpa3118d2.pdf).
+      p. 14 Table 1 (gain, divider, input impedance), 7.3.2 (its tolerance)
+      and Table 2 (recommended input capacitors); p. 15 (3 V input bias);
+      p. 17, 7.3.9 (the 420 ms window) and Table 5 (the offset that trips).
+    cite:
+      - doc: tpa3118d2.pdf
+        sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0
+        page: 14
+        table: Table 1. Gain and Master/Slave
+        quote: 'Master 20 dB 5.6 kΩ OPEN 60 kΩ'
+        fields: [gain]
+      - doc: tpa3118d2.pdf
+        sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0
+        page: 14
+        quote: 'tolerance of the input resistor value is ±20% so the minimum value will be higher than 7.2 kΩ'
+        fields: [zi_tol]
+      - doc: tpa3118d2.pdf
+        sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0
+        page: 15
+        quote: 'the positive connection should face the input pins which are biased to 3 Vdc'
+        fields: [bias_v]
+      - doc: tpa3118d2.pdf
+        sha256: 4339471f438d786c444b4776925e75cf3a4ceafb8d6fad5de709d080670271a0
+        page: 17
+        table: Table 5. DC Detect Threshold
+        quote: 'The outputs must remain at or above the voltage listed in the table for more than 420 ms to trigger the DC detect'
+        fields: [window_s, threshold]
+    verified: true

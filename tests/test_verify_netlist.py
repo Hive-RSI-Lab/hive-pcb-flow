@@ -22,7 +22,7 @@ from lib import env  # noqa: E402
 from test_antenna_straps import _netlist  # noqa: E402
 
 NETLIST_CHECKS = ("check_straps", "check_usb_phy", "check_reset_drive",
-                  "check_cap_load", "check_transformer")
+                  "check_cap_load", "check_transformer", "check_amp_input")
 
 
 def _c3_board(tmp_path: Path) -> tuple[Path, Path]:

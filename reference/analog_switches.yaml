@@ -1,0 +1,143 @@
+# Analog switches and muxes: which pins the signal passes through and how far
+# it may go against the supply pins (#1642). Read by scripts/sim_board.py
+# analog_switch_outside_rails.
+#
+# match     regex tried on the value, the symbol's MPN and the parts.json MPN
+# neg, pos  the supply pins the signal must stay between: pin number, and the
+#           names that pin may have in the symbol. Another name there means
+#           another package, and the part is left unjudged.
+# range     [lo, hi] volts added to the neg and pos pin: the recommended
+#           signal range, not the absolute maximum
+# sections  com = the common pin, throws = the pins it can connect to
+# verified  the date the pins and the range were read in the datasheet named,
+#           or false for a same-pinout family typed from memory
+#
+# Pin numbers are for the 14/16-pin SOIC and TSSOP or the 6-pin SOT-23 and
+# SC-70 packages. A leadless package with other numbers needs its own row.
+
+parts:
+  - match: '^CD4051B'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VDD, VCC]}
+    range: [0.0, 0.0]
+    sections: [{com: 3, throws: [13, 14, 15, 12, 1, 5, 2, 4]}]
+    source: 'TI SCHS047O; signals up to VDD - VEE, between the two'
+    verified: 2026-12-23
+  - match: '^CD4052B'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VDD, VCC]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 13, throws: [12, 14, 15, 11]}
+      - {com: 3, throws: [1, 5, 2, 4]}
+    source: 'TI SCHS047O; signals up to VDD - VEE, between the two'
+    verified: 2026-12-23
+  - match: '^CD4053B'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VDD, VCC]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 14, throws: [12, 13]}
+      - {com: 15, throws: [2, 1]}
+      - {com: 4, throws: [5, 3]}
+    source: 'TI SCHS047O; signals up to VDD - VEE, between the two'
+    verified: 2026-12-23
+  - match: '^CD74HCT?4051'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VCC, VDD]}
+    range: [0.0, 0.0]
+    sections: [{com: 3, throws: [13, 14, 15, 12, 1, 5, 2, 4]}]
+    source: 'TI SCHS122O; analog switch I/O voltage VEE to VCC'
+    verified: 2026-12-23
+  - match: '^CD74HCT?4052'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VCC, VDD]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 13, throws: [12, 14, 15, 11]}
+      - {com: 3, throws: [1, 5, 2, 4]}
+    source: 'TI SCHS122O; analog switch I/O voltage VEE to VCC'
+    verified: 2026-12-23
+  - match: '^CD74HCT?4053'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VCC, VDD]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 14, throws: [12, 13]}
+      - {com: 15, throws: [2, 1]}
+      - {com: 4, throws: [5, 3]}
+    source: 'TI SCHS122O; analog switch I/O voltage VEE to VCC'
+    verified: 2026-12-23
+  - match: '^CD4066B'
+    neg: {pin: 7, names: [VSS, GND]}
+    pos: {pin: 14, names: [VDD, VCC]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 1, throws: [2]}
+      - {com: 4, throws: [3]}
+      - {com: 8, throws: [9]}
+      - {com: 11, throws: [10]}
+    source: 'TI SCHS051J; signals VSS to VDD'
+    verified: 2026-12-23
+  - match: '^TMUX1108PW'
+    neg: {pin: 3, names: [VSS]}
+    pos: {pin: 13, names: [VDD]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 8, throws: [4, 5, 6, 7, 12, 11, 10, 9]}
+    source: 'TI SCDS388B; VS and VD VSS to VDD, TSSOP pins'
+    verified: 2026-12-23
+  - match: '^TS5A3157(DBV|DCK|$)'
+    neg: {pin: 2, names: [GND]}
+    pos: {pin: 5, names: [V+, VCC, VDD]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 4, throws: [1, 3]}
+    source: 'TI SCDS219D; VI/O 0 to V+'
+    verified: 2026-12-23
+  - match: '^(SN)?74LVC1G3157(DBV|DCK|$)'
+    neg: {pin: 2, names: [GND]}
+    pos: {pin: 5, names: [VCC, VDD, V+]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 4, throws: [3, 1]}
+    source: 'TI SCES424O; VI/O 0 to VCC'
+    verified: 2026-12-23
+  - match: '^(HEF|MC1|TC)?4051|^(SN|MC|M)?74(HC|HCT|VHC|LV)4051'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VCC, VDD]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 3, throws: [13, 14, 15, 12, 1, 5, 2, 4]}
+    source: 'same pinout and supply rule as TI SCHS047O CD4051B'
+    verified: false
+  - match: '^(HEF|MC1|TC)?4052|^(SN|MC|M)?74(HC|HCT|VHC|LV)4052'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VCC, VDD]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 13, throws: [12, 14, 15, 11]}
+      - {com: 3, throws: [1, 5, 2, 4]}
+    source: 'same pinout and supply rule as TI SCHS047O CD4052B'
+    verified: false
+  - match: '^(HEF|MC1|TC)?4053|^(SN|MC|M)?74(HC|HCT|VHC|LV)4053'
+    neg: {pin: 7, names: [VEE]}
+    pos: {pin: 16, names: [VCC, VDD]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 14, throws: [12, 13]}
+      - {com: 15, throws: [2, 1]}
+      - {com: 4, throws: [5, 3]}
+    source: 'same pinout and supply rule as TI SCHS047O CD4053B'
+    verified: false
+  - match: '^(HEF|MC1|TC)?4066|^(SN|MC|M)?74(HC|HCT|VHC|LV)4066'
+    neg: {pin: 7, names: [VSS, GND]}
+    pos: {pin: 14, names: [VDD, VCC]}
+    range: [0.0, 0.0]
+    sections:
+      - {com: 1, throws: [2]}
+      - {com: 4, throws: [3]}
+      - {com: 8, throws: [9]}
+      - {com: 11, throws: [10]}
+    source: 'same pinout and supply rule as TI SCHS051J CD4066B'
+    verified: false

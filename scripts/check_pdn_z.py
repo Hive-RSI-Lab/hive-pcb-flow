@@ -954,6 +954,35 @@ def analyze_lumped(bg: geom.BoardGeom, spec: dict, assocs: list[dict]):
     return facts, vs, curve
 
 
+def nothing_judged(checked: list[dict], lumped: list[dict], rails: set,
+                   specs: dict, missing: list[str],
+                   skipped_pairs: list[dict]) -> str | None:
+    """Why no plane pair and no lumped rail was judged, or None when one
+    was. A lumped rail that carries `skipped` was not modelled, so it does
+    not count; verify_all reads the reason as not a pass (#1594)."""
+    if checked or any("skipped" not in r for r in lumped):
+        return None
+    why = []
+    if not rails:
+        why.append("decoupling.json associates no cap with a rail")
+    elif not skipped_pairs:
+        why.append(f"no plane pair for {len(rails)} decoupled rail(s)")
+    else:
+        why.append(f"{len(skipped_pairs)} plane pair(s) with no decoupling "
+                   "associations")
+    if not specs:
+        why.append("constraints give no power rail a PDN target"
+                   + (f" ({len(set(missing))} rail(s) lack transient_a or "
+                      "pdn_target_mohm)" if missing else ""))
+    elif not lumped:
+        why.append(f"{len(specs)} rail(s) set only pdn_target_mohm, which "
+                   "gates a plane pair's peaks, and no pair was found")
+    else:
+        for r in lumped:
+            why.append(f"{r['rail']}: {r['skipped']}")
+    return "; ".join(why)
+
+
 # ============================================================ CLI
 
 def run(argv=None):
@@ -1047,6 +1076,8 @@ def run(argv=None):
 
     payload = checklib.report(
         SCRIPT, args.pcb, violations, pairs=checked, rails=lumped,
+        nothing_to_judge=nothing_judged(checked, lumped, rails, specs,
+                                        missing, skipped_pairs),
         skipped_pairs=skipped_pairs, skipped_rails=skipped_rails,
         targets_missing=sorted(set(missing)),
         stackup_assumed=bg.stackup.assumed,

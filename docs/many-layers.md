@@ -148,7 +148,9 @@ holds the hits and the zip to the board's vias.
 - (Done, #323) rules_gen sizes inner stripline: an inner layer with a pour
   (constraints `planes`) on the copper above and below gets layer-scoped
   `aiee_diff_w_<pair>_<layer>` / `aiee_diff_gap_<pair>_<layer>` and
-  `aiee_z<ohm>_w_<layer>` track_width rules, solved with
+  `aiee_z<ohm>_w_<layer>` track_width rules (and, for a pair KiCad can't
+  pair by name such as USB's _DP/_DM, `aiee_diff_clr_<pair>_<layer>`: the
+  same least gap as a clearance between its two nets), solved with
   impedance.field_stripline (the trace on the core, embedded in the
   prepreg, as check_diffpair solves). Where the solved width is under the
   fab floor (100 ohm on JLC 6-layer L3: 0.078 mm), the width is pinned at

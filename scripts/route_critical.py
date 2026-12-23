@@ -636,7 +636,8 @@ def parse_dru_rules(text: str) -> list[dict]:
     and comment lines are skipped (#1163). A barrier rule (aiee_iso_*)
     yields none on purpose: it holds between two domains, and every reader
     here takes a NetName as net-wide, which would hold a net 8 mm from its
-    own domain. routelib.dru_barriers reads those.
+    own domain. routelib.dru_barriers reads those. Nor does a pair's own
+    gap (aiee_diff_clr_*, #2047), which holds between its two nets only.
 
     One value KiCad rejects (0.5MM, 20mils, a bare 0.2 on a length) drops
     the whole file in KiCad, and DRC then holds none of its rules: this
@@ -659,7 +660,7 @@ def parse_dru_rules(text: str) -> list[dict]:
         name = re.sub(r"\\(.)", r"\1", m.group(1)) \
             if m.group(1) is not None else m.group(2) or ""
         body = form[m.end():]
-        if name.startswith("aiee_iso_"):
+        if name.startswith(("aiee_iso_", "aiee_diff_clr_")):
             continue
         cond = _DRU_CONDITION_RE.search(body)
         lay = _DRU_LAYER_RE.search(body)
@@ -1077,7 +1078,10 @@ def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
     """(track_width, edge_gap) mm for a differential pair on the preferred
     outer layer, from the board stackup (impedance.diff_pair - the same math
     rules_gen uses). constraints gap_mm is CENTER-to-center (check_diffpair's
-    convention); KRT's --diff-pair-gap is edge-to-edge."""
+    convention); KRT's --diff-pair-gap is edge-to-edge. A pitch no wider
+    than the solved track is an edge gap in the wrong key (#1986): it is
+    ignored, since solving for it only swings between a full-width track and
+    a sliver."""
     outer = bg.copper_layers[0]
     _, below = bg.stackup.adjacent(outer)
     if below is None or not bg.stackup.dielectrics:
@@ -1088,12 +1092,31 @@ def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
     if gap_c2c_mm is not None:
         # solve width for the pinned center-to-center pitch: w + s = pitch
         w, s = imp.diff_pair(float(impedance_ohm), h, t, er)
+        if imp.is_edge_gap(float(gap_c2c_mm), w):
+            return w, s
         # re-solve with gap pinned so pitch holds approximately
         for _ in range(8):
             s = max(float(gap_c2c_mm) - w, 0.05)
             w, s = imp.diff_pair(float(impedance_ohm), h, t, er, gap=s)
         return w, s
     return imp.diff_pair(float(impedance_ohm), h, t, er)
+
+
+def pitch_warnings(bg: geom.BoardGeom, specs: list[dict]) -> list[str]:
+    """impedance.pitch_problem for every pair with a gap_mm (#1986): a pair
+    drawn under its .kicad_dru gap loses its copper to the DRC rollback."""
+    out = []
+    if not bg.stackup.dielectrics:      # nothing solved to compare with
+        return out
+    for spec in specs:
+        p, n = spec["p"], spec["n"]
+        if spec.get("gap_mm") is None or p not in bg.nets or n not in bg.nets:
+            continue
+        z = spec.get("impedance_ohm", default_impedance(p, n))
+        msg = imp.pitch_problem(spec, *pair_geometry(bg, z))
+        if msg:
+            out.append(msg)
+    return out
 
 
 def rf_width(bg: geom.BoardGeom, impedance_ohm: float) -> float:
@@ -2850,6 +2873,11 @@ def run(argv: list[str] | None = None):
     baseline = work / "baseline.kicad_pcb"
     shutil.copy2(staged, baseline)
 
+    pitch_warn = pitch_warnings(
+        bg0, [s for kind, specs in todo if kind == "diff" for s in specs])
+    for msg in pitch_warn:      # stderr too: a rolled-back run has no report
+        print(f"route_critical: {msg}", file=sys.stderr)
+
     routed, violations = [], []
     for kind, specs in todo:
         if kind == "diff":
@@ -2948,6 +2976,7 @@ def run(argv: list[str] | None = None):
         "diffpair_facts": dp_facts,
         "floors": floors,
         "net_clearances": ncl,
+        "warnings": pitch_warn,
         "board_updated": board_updated,
         "work_dir": str(work),
     })

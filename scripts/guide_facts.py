@@ -23,6 +23,11 @@ It reads, all read-only:
   reports/cost.json             model cost of generating the board, total
                                 and by hwde step        (gen_cost.py)
   requirements.md, architecture/*.md, reports/*_top.png  prose + renders
+  architecture/stackup.md, fab/attestation.json
+                                the copper weight to order at, outer and
+                                inner (releaselib.design_copper; #1606):
+                                the attestation's bound weight, else the
+                                stackup's Chosen section
   ../register.yaml              the board's part number PCB-NNNN-R, if the
                                 boards register lists it (lib/boardreg.py);
                                 `part_number` is null otherwise and
@@ -37,7 +42,10 @@ workspace's registry overrides), the same way the gates find them.
 Exit 0 "pass"       every required fact is present.
 Exit 1 "violations" the fab package is incomplete (no zip / BOM / CPL / board
                     name) - the guide cannot be written yet; `missing` says what.
-                    With --render, a failed render is one too.
+                    With --render, a failed render is one too. So is a
+                    stackup.md that names a copper weight the facts cannot
+                    carry, or one the attestation contradicts: a web order
+                    would be placed at the site's default weight.
                     A missing quote, schematic PDF, pre-buy list, generation
                     cost or fresh render is a `todo` with the command that
                     makes it, not a violation.
@@ -58,7 +66,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
-from lib import boardreg, statelib  # noqa: E402
+from lib import boardreg, releaselib, statelib  # noqa: E402
 
 GATES_SHOWN = ("erc", "place", "drc_routed", "verify", "sim", "dfm")
 
@@ -326,6 +334,15 @@ def collect(ws: Path, do_render: bool = False) -> dict:
     decisions = [d.get("text") or d.get("decision")
                  for d in state.get("decisions") or [] if isinstance(d, dict)]
 
+    copper = releaselib.design_copper(ws)
+    if copper["problem"]:
+        missing.append(f"copper weight: {copper['problem']}")
+    elif copper["outer_oz"] is None:
+        todo.append({"fact": "copper weight",
+                     "cmd": "write architecture/stackup.md with a `## Chosen "
+                            "stackup` section naming the stackup id (or its "
+                            "weight, e.g. _1oz)"})
+
     pn, pn_why = boardreg.part_number(ws)
 
     return {
@@ -355,6 +372,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
         "bom_counts": {"lines": len(lines), "placed_lines": len(placed),
                        "unique_parts": counts},
         "parts_cost_per_board": parts_cost,
+        "copper": {k: copper[k] for k in ("outer_oz", "inner_oz", "source")},
         "rotation_corrections": rotations,
         "render": rendered,
         "prebuy": prebuy,

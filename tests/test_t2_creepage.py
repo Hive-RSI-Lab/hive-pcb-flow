@@ -371,6 +371,10 @@ _SCOPE_RULE = """(version 1)
 (rule "aiee_clearance_floor"
 \t(constraint clearance (min 0.1016mm))
 )
+(rule "hv_net_wide"
+\t(constraint clearance (min 0.8mm))
+\t(condition "A.NetName == 'HV'")
+)
 (rule "hv_scope_u9_courtyard"
 \t(constraint clearance (min {min_mm:.4f}mm))
 \t(condition "{cond}")
@@ -515,7 +519,8 @@ def test_dru_footprint_scope_layer_clause_not_honoured(tmp_path_factory,
                 _fp("U9", 10, 2, "HV") + _GND_TRACK)
     bg.path.with_suffix(".kicad_dru").write_text(
         _SCOPE_RULE.format(min_mm=0.13, cond=_U9_COND).replace(
-            "\t(condition", "\t(layer outer)\n\t(condition"), encoding="utf-8")
+            "\t(condition \"A.intersects",
+            "\t(layer outer)\n\t(condition \"A.intersects"), encoding="utf-8")
     payload = _run(bg, _cons(tmp_path, _HV_PAD_VOLT))
     v, = payload["violations"]
     assert v["severity"] == "error"
@@ -526,7 +531,8 @@ def _layer_scoped(tmp_path_factory, tmp_path, name, layer):
     bg = _board(tmp_path_factory, name, _fp("U9", 10, 2, "HV") + _GND_TRACK)
     bg.path.with_suffix(".kicad_dru").write_text(
         _SCOPE_RULE.format(min_mm=0.13, cond=_U9_COND).replace(
-            "\t(condition", f'\t(layer "{layer}")\n\t(condition'),
+            "\t(condition \"A.intersects",
+            f'\t(layer "{layer}")\n\t(condition "A.intersects'),
         encoding="utf-8")
     return _run(bg, _cons(tmp_path, _HV_PAD_VOLT))
 
@@ -769,3 +775,325 @@ def test_uncoated_board_ignores_bodies(tmp_path_factory, tmp_path):
     assert "under_bodies" not in payload
     v, = payload["violations"]
     assert v["rows"] == ["A6", "A6"] and "under_body" not in v
+
+
+# ---- #1585: hv_net_unruled, netless copper, hv_margin_thin, negative returns
+
+def _kinds(payload, kind):
+    return [v for v in payload["violations"] if v.get("kind") == kind]
+
+
+def _hv_gnd(gap, other='(net "GND")'):
+    """HV track and a second track `gap` mm away (edge to edge) on F.Cu."""
+    return ('  (segment (start 2 2) (end 18 2) (width 0.5) (layer "F.Cu") '
+            '(net "HV"))\n'
+            f'  (segment (start 2 {2 + 0.5 + gap}) (end 18 {2 + 0.5 + gap}) '
+            f'(width 0.5) (layer "F.Cu") {other})\n')
+
+
+def _dru(*rules):
+    body = "".join(
+        f'(rule "{n}"\n\t(constraint clearance (min {mm}mm))\n'
+        + (f"\t(layer {layer})\n" if layer else "")
+        + (f'\t(condition "{cond}")\n' if cond else "") + ")\n"
+        for n, mm, cond, layer in rules)
+    return "(version 1)\n" + body
+
+
+def _with_dru(tmp_path_factory, tmp_path, name, body, dru, volt=_C_VOLT,
+              *extra):
+    bg = _board(tmp_path_factory, name, body)
+    if dru is not None:
+        bg.path.with_suffix(".kicad_dru").write_text(dru, encoding="utf-8")
+    return _run(bg, _cons(tmp_path, volt), *extra)
+
+
+@pytest.mark.parametrize("cond, want", [
+    ("A.NetName == 'HV'", {"kind": "net", "net": "HV", "pad": False}),
+    ("B.NetName=='HV'", {"kind": "net", "net": "HV", "pad": False}),
+    ("(A.NetName == 'HV' || B.NetName == 'HV')",
+     {"kind": "net", "net": "HV", "pad": False}),
+    ("A.NetName == 'HV' && (A.Type == 'Pad' || B.Type == 'Pad')",
+     {"kind": "net", "net": "HV", "pad": True}),
+    ("A.NetName == '/a' && B.NetName == '/b'",
+     {"kind": "pair", "a": "/a", "b": "/b", "pad": False}),
+    ("A.NetName == 'HV' && (A.Type == 'pad' || B.Type == 'PAD')",
+     {"kind": "net", "net": "HV", "pad": True}),
+    ("(A.NetName == 'a' && B.NetName == 'b') || "
+     "(A.NetName == 'b' && B.NetName == 'a')",
+     {"kind": "pair", "a": "a", "b": "b", "pad": False}),
+    ("((A.NetName == 'a' && B.NetName == 'b') || (A.NetName == 'b' && "
+     "B.NetName == 'a')) && (A.Type == 'Pad' || B.Type == 'Pad')",
+     {"kind": "pair", "a": "a", "b": "b", "pad": True}),
+    ("(A.NetName == 'a' && B.NetName == 'b') || "
+     "(A.NetName == 'a' && B.NetName == 'c')", None),
+    ("A.NetName == 'HV' && A.Layer == 'F.Cu'", None),
+    ("A.NetClass == 'HV'", None),
+    ("A.NetName == 'HV' || B.NetName == 'LV'", None),
+    ("A.NetName == 'a' && A.NetName == 'b'", None),
+    ("", None),
+])
+def test_parse_net_scope_forms(cond, want):
+    assert check_creepage.parse_net_scope(cond) == want
+
+
+@pytest.mark.parametrize("pattern, net, hit", [
+    ("HV", "HV", True), ("H*", "HV", True), ("/hv?", "/hv1", True),
+    ("HV", "HV2", False), ("H.", "HV", False), ("*", "", True)])
+def test_net_match_wildcards(pattern, net, hit):
+    assert check_creepage._net_match(pattern, net) is hit
+
+
+def test_unruled_net_without_rule_warns(tmp_path_factory, tmp_path):
+    p = _with_dru(tmp_path_factory, tmp_path, "unr_none", _hv_gnd(1.0),
+                  _dru(("floor", 0.1016, "A.NetName == 'GND'", None)))
+    v, = _kinds(p, "hv_net_unruled")
+    assert v["severity"] == "warning" and v["net"] == "HV"
+    assert v["required_mm"] == [0.6, 0.8] and v["dru_mm"] == [None, None]
+    assert "no rule covers them" in v["msg"]
+
+
+def test_unruled_net_with_track_rule_only_warns_for_lands(tmp_path_factory,
+                                                         tmp_path):
+    p = _with_dru(tmp_path_factory, tmp_path, "unr_trk", _hv_gnd(1.0),
+                  _dru(("hv", 0.6, "A.NetName == 'HV'", None)))
+    v, = _kinds(p, "hv_net_unruled")
+    assert v["dru_mm"] == [0.6, 0.6]
+    assert "lands need 0.80 mm" in v["msg"] and "outer tracks" not in v["msg"]
+
+
+def test_net_rules_unconditioned_holds_every_net():
+    rows = [{"name": "floor", "constraint": "clearance", "min_mm": 0.2,
+             "layer": None, "condition": None},
+            {"name": "w", "constraint": "track_width", "min_mm": 0.2,
+             "layer": None, "condition": None}]
+    r, = check_creepage.net_rules(rows)
+    assert (r["kind"], r["net"], r["pad"], r["rule"]) == ("net", "*", False,
+                                                          "floor")
+
+
+@pytest.mark.parametrize("rules", [
+    [("hv", 0.8, "A.NetName == 'HV'", None)],
+    [("hv", 0.8, "(A.NetName == 'HV' || B.NetName == 'HV')", None)],
+    [("floor", 0.8, "", None)],                       # unconditioned
+    [("floor", 0.1, "", None), ("hv", 0.8, "A.NetName == 'HV'", None)],
+    [("hv_f", 0.8, "A.NetName == 'HV'", "F.Cu"),
+     ("hv_b", 0.8, "A.NetName == 'HV'", "B.Cu")],
+    [("hv", 0.8, "A.NetName == 'H*'", None)],
+    [("hv", 0.6, "A.NetName == 'HV'", None),
+     ("hv_land", 0.8, "A.NetName == 'HV' && (A.Type == 'Pad' || "
+      "B.Type == 'Pad')", "outer")],
+])
+def test_unruled_net_quiet_when_covered(tmp_path_factory, tmp_path, rules):
+    p = _with_dru(tmp_path_factory, tmp_path, "unr_ok", _hv_gnd(1.0),
+                  _dru(*rules))
+    assert _kinds(p, "hv_net_unruled") == []
+
+
+@pytest.mark.parametrize("rules", [
+    [("hv", 0.8, "A.NetName == 'HV'", "inner")],       # not on outer copper
+    [("hv", 0.8, "A.NetName == 'HV' && B.NetName == 'GND'", None)],  # pair
+    [("hv", 0.8, "A.NetName == 'HV' && A.Layer == 'F.Cu'", None)],   # unread
+    [("hv", 0.8, "A.NetName == 'HV'", "F.Cu")],        # B.Cu left open
+    [("hv", 0.8, "A.NetName == 'HV'", None),           # a later rule relaxes it
+     ("floor", 0.1, "", None)],
+])
+def test_unruled_net_rule_that_does_not_cover(tmp_path_factory, tmp_path,
+                                              rules):
+    p = _with_dru(tmp_path_factory, tmp_path, "unr_no", _hv_gnd(1.0),
+                  _dru(*rules))
+    assert len(_kinds(p, "hv_net_unruled")) == 1
+
+
+def test_unruled_net_rules_gen_output_is_quiet(tmp_path_factory, tmp_path):
+    import rules_gen
+    for coating in ("none", "soldermask", "conformal"):
+        cons = {**_C_VOLT, "voltages": [{"net": "HV", "voltage": 400}],
+                "coating": coating}
+        rules, _ = rules_gen.voltage_rules(cons, {"min_clearance_mm": 0.127})
+        p = _with_dru(tmp_path_factory, tmp_path, f"unr_rg_{coating}",
+                      _hv_gnd(9.0), rules_gen.render_dru(rules), cons)
+        assert _kinds(p, "hv_net_unruled") == [], coating
+
+
+def test_unruled_net_no_dru_is_not_judged(tmp_path_factory, tmp_path):
+    p = _with_dru(tmp_path_factory, tmp_path, "unr_nodru", _hv_gnd(1.0), None)
+    assert _kinds(p, "hv_net_unruled") == []
+    assert any("no .kicad_dru" in s for s in p["not_judged"])
+
+
+def test_netless_track_swept_as_0v(tmp_path_factory, tmp_path):
+    p = _with_dru(tmp_path_factory, tmp_path, "netless_trk",
+                  _hv_gnd(0.3, other=""), None)
+    v, = _kinds(p, "creepage")
+    assert v["severity"] == "error" and v["other_net"] == ""
+    assert v["netless"] is True and "netless copper" in v["msg"]
+    assert v["spacing_mm"] == pytest.approx(0.3, abs=0.005)
+
+
+def test_netless_pad_swept_npth_not(tmp_path_factory, tmp_path):
+    body = (_hv_gnd(5.0, other='(net "GND")') +
+            '  (footprint "t:MH" (at 6 2.95) (layer "F.Cu")\n'
+            '    (property "Reference" "H1" (at 0 0 0) (layer "F.SilkS"))\n'
+            '    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))\n'
+            '  (footprint "t:MH" (at 12 2.95) (layer "F.Cu")\n'
+            '    (property "Reference" "H2" (at 0 0 0) (layer "F.SilkS"))\n'
+            '    (pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) '
+            '(layers "*.Cu" "*.Mask")))\n')
+    p = _with_dru(tmp_path_factory, tmp_path, "netless_pad", body, None)
+    vs = _kinds(p, "creepage")
+    assert [v["refs"] for v in vs] == [["H1"]], json.dumps(vs)
+    assert vs[0]["netless"] is True
+
+
+def test_margin_thin_against_ipc_row(tmp_path_factory, tmp_path):
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_ipc", _hv_gnd(0.62), None)
+    assert _kinds(p, "creepage") == []
+    v, = _kinds(p, "hv_margin_thin")
+    assert v["severity"] == "warning" and "dru_rule" not in v
+    assert v["required_mm"] == 0.6 and v["margin_mm"] == pytest.approx(0.02)
+    assert v["etch_tolerance_mm"] == 0.05 and "IPC-2221 B2/B2" in v["msg"]
+    pairs = [q for e in p["checked"] for q in e["pairs"]]
+    assert sum(q["margin_thin"] for q in pairs) == 1
+
+
+@pytest.mark.parametrize("gap, extra", [
+    (0.66, ()),                              # clear of the tolerance
+    (0.62, ("--etch-tolerance", "0")),       # turned off
+])
+def test_margin_thin_quiet(tmp_path_factory, tmp_path, gap, extra):
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_q", _hv_gnd(gap), None,
+                  _C_VOLT, *extra)
+    assert _kinds(p, "hv_margin_thin") == []
+    assert p["etch_tolerance_mm"] == (0.0 if extra else 0.05)
+
+
+def test_margin_thin_wider_tolerance(tmp_path_factory, tmp_path):
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_w", _hv_gnd(0.66), None,
+                  _C_VOLT, "--etch-tolerance", "0.1")
+    v, = _kinds(p, "hv_margin_thin")
+    assert v["etch_tolerance_mm"] == 0.1
+
+
+def test_margin_thin_against_board_rule(tmp_path_factory, tmp_path):
+    dru = _dru(("aiee_hv_114v_HV", 1.0, "A.NetName == 'HV'", None))
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_dru", _hv_gnd(1.02), dru)
+    v, = _kinds(p, "hv_margin_thin")
+    assert v["dru_rule"] == "aiee_hv_114v_HV" and v["required_mm"] == 1.0
+    assert v["ipc_mm"] == 0.6 and "board rule 'aiee_hv_114v_HV'" in v["msg"]
+    assert "rule_within_tolerance" not in v and v["thin_count"] == 1
+    # min_gap_mm looks only as far as IPC, not the widened thin bound
+    pairs = [q for e in p["checked"] for q in e["pairs"]]
+    assert [q["min_gap_mm"] for q in pairs] == [None]
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_dru_ok", _hv_gnd(1.1),
+                  dru)
+    assert _kinds(p, "hv_margin_thin") == []
+
+
+def test_margin_thin_gap_under_board_rule(tmp_path_factory, tmp_path):
+    dru = _dru(("hv", 1.0, "A.NetName == 'HV'", None))
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_under", _hv_gnd(0.9), dru)
+    v, = _kinds(p, "hv_margin_thin")
+    assert "already 0.100 mm under" in v["msg"]
+    assert v["margin_mm"] == pytest.approx(-0.1)
+
+
+def test_margin_thin_pair_rule_wins(tmp_path_factory, tmp_path):
+    dru = _dru(("hv", 1.0, "A.NetName == 'HV'", None),
+               ("hv_gnd", 0.7, "A.NetName == 'GND' && B.NetName == 'HV'",
+                None))
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_pair", _hv_gnd(0.72), dru)
+    v, = _kinds(p, "hv_margin_thin")
+    assert v["dru_rule"] == "hv_gnd" and v["required_mm"] == 0.7
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_pair_ok", _hv_gnd(0.9),
+                  dru)
+    assert _kinds(p, "hv_margin_thin") == []
+
+
+def test_margin_thin_later_wide_rule_beats_pair(tmp_path_factory, tmp_path):
+    """KiCad applies the last matching rule, pair or not."""
+    dru = _dru(("hv_gnd", 0.7, "A.NetName == 'GND' && B.NetName == 'HV'",
+                None), ("hv", 1.0, "A.NetName == 'HV'", None))
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_last", _hv_gnd(1.02), dru)
+    v, = _kinds(p, "hv_margin_thin")
+    assert v["dru_rule"] == "hv" and v["required_mm"] == 1.0
+
+
+def test_margin_thin_rules_gen_board_one_warning(tmp_path_factory, tmp_path):
+    """rules_gen holds HV at exactly IPC; a router that uses the rule leaves
+    every gap at it. One warning per pair and layer, not one per gap, and it
+    says the rule is the fix."""
+    import rules_gen
+    rules, _ = rules_gen.voltage_rules(_C_VOLT, {"min_clearance_mm": 0.127})
+    body = ('  (segment (start 2 2) (end 30 2) (width 0.5) (layer "F.Cu") '
+            '(net "HV"))\n')
+    for x in (2, 8, 14, 20, 26):
+        body += (f'  (segment (start {x} 3.1) (end {x + 3} 3.1) (width 0.5) '
+                 '(layer "F.Cu") (net "GND"))\n')
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_rg", body,
+                  rules_gen.render_dru(rules))
+    assert _kinds(p, "creepage") == [] and _kinds(p, "hv_net_unruled") == []
+    v, = _kinds(p, "hv_margin_thin")
+    assert v["thin_count"] == 5 and len(v["thin_at"]) == 5
+    assert v["rule_within_tolerance"].startswith("aiee_hv_")
+    assert "raise the rule to 0.65 mm" in v["msg"] and "5 such gaps" in v["msg"]
+
+
+def test_margin_thin_not_on_reported_gap(tmp_path_factory, tmp_path):
+    p = _with_dru(tmp_path_factory, tmp_path, "thin_err", _hv_gnd(0.4), None)
+    assert len(_kinds(p, "creepage")) == 1
+    assert _kinds(p, "hv_margin_thin") == []
+
+
+def _two_pin(ref, value, a, b, x, lib="t:R"):
+    return (f'  (footprint "{lib}" (at {x} 8) (layer "F.Cu")\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS"))\n'
+            f'    (property "Value" "{value}" (at 0 0 0) (layer "F.Fab"))\n'
+            f'    (pad "1" smd rect (at -0.5 0) (size 0.4 0.4) (layers "F.Cu") '
+            f'(net "{a}"))\n'
+            f'    (pad "2" smd rect (at 0.5 0) (size 0.4 0.4) (layers "F.Cu") '
+            f'(net "{b}")))\n')
+
+
+def _neg(volts):
+    return {"voltages": [{"net": n, "voltage": v} for n, v in volts]}
+
+
+@pytest.mark.parametrize("net", ["RTN", "-48V_RTN", "/pwr/48V_RTN", "GND"])
+def test_negative_return_by_name(tmp_path_factory, tmp_path, net):
+    p = _with_dru(tmp_path_factory, tmp_path, "neg_name",
+                  _two_pin("R1", "10k", net, "N9", 5), None,
+                  _neg([(net, -48)]))
+    v, = _kinds(p, "creepage_return_negative")
+    assert v["net"] == net and v["via"] == [] and v["severity"] == "warning"
+
+
+@pytest.mark.parametrize("parts, via", [
+    (_two_pin("R1", "0", "-48V", "GND", 5), ["R1"]),
+    (_two_pin("R1", "0R", "-48V", "N1", 5)
+     + _two_pin("FB1", "600R@100MHz", "N1", "AGND", 9), ["R1", "FB1"]),
+    (_two_pin("JP1", "Bridged", "-48V", "RTN", 5, lib="Jumper:SJ"), ["JP1"]),
+])
+def test_negative_return_joined_at_dc(tmp_path_factory, tmp_path, parts,
+                                      via):
+    p = _with_dru(tmp_path_factory, tmp_path, "neg_link", parts, None,
+                  _neg([("-48V", -48)]))
+    v, = _kinds(p, "creepage_return_negative")
+    assert v["via"] == via and set(v["refs"]) == set(via)
+
+
+@pytest.mark.parametrize("parts, volts", [
+    (_two_pin("R1", "10k", "-48V", "GND", 5), [("-48V", -48)]),
+    (_two_pin("JP1", "Open", "-48V", "GND", 5, lib="Jumper:SJ"),
+     [("-48V", -48)]),
+    (_two_pin("R1", "10k", "VSS", "N8", 5)
+     + _two_pin("R2", "10k", "/a/VSSA", "N9", 9), [("VSS", -5), ("/a/VSSA", -5)]),
+    (_two_pin("JP1", "NC", "-48V", "GND", 5, lib="Jumper:SJ"),
+     [("-48V", -48)]),                               # NC: not read as closed
+    (_two_pin("R1", "10k", "N1", "N2", 5), [("RTN", -48)]),  # not on board
+    (_two_pin("R1", "0", "-5V", "GND", 5), [("-5V", 5)]),       # positive
+])
+def test_negative_return_quiet(tmp_path_factory, tmp_path, parts, volts):
+    p = _with_dru(tmp_path_factory, tmp_path, "neg_q", parts, None,
+                  _neg(volts))
+    assert _kinds(p, "creepage_return_negative") == []

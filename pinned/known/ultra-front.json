@@ -798,6 +798,32 @@
    "kind": "dfm_tombstone",
    "verdict": "real",
    "reason": "the GND pour is set to join pads solid (connect_pads yes) and touches one end of each listed 0603-or-smaller part on F.Cu, while the other end leaves on a 0.2-0.9 mm track: the pour end lags at reflow, the tombstoning setup IPC-7351 cures with a thermal relief (#328)"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [],
+   "pos": [
+    2.66,
+    52.28
+   ],
+   "kind": "acid_trap",
+   "verdict": "real",
+   "reason": "20 wedges under 35 degrees in the Gerber's F.Cu copper, slits 0.02-0.1 mm wide left between tracks and the pour of the same net; six looked at in the drawn copper (#1637)"
+  },
+  {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": null,
+   "refs": [],
+   "pos": [
+    97.1,
+    48.98
+   ],
+   "kind": "acid_trap",
+   "verdict": "real",
+   "reason": "6 wedges under 35 degrees in the Gerber's B.Cu copper, slits left between tracks and the round clearance edges of the pour of the same net; all looked at in the drawn copper (#1637)"
   }
  ]
 }

@@ -344,7 +344,11 @@ def load_sidecar(path: Path | str) -> tuple[list[dict], dict | None]:
     """`<bench>.bounds.json` -> (bounds, tolerance config or None). The
     sidecar is a JSON list of bounds, or an object {"bounds": [...],
     "tolerance": {...}} (lib/simtol.py documents the tolerance block)."""
-    data = checklib.load_json(path, "bounds sidecar")
+    return parse_sidecar(checklib.load_json(path, "bounds sidecar"), path)
+
+
+def parse_sidecar(data, path):
+    """Validate the same document used by the optional parameter checks."""
     cfg = None
     if isinstance(data, dict):
         if "tolerance" in data:

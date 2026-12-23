@@ -284,8 +284,19 @@ def _mate(tmp_path, body, cons=None):
 
 
 def test_no_pairs_and_no_identical_connectors_is_nothing_to_judge(tmp_path):
-    p = _mate(tmp_path, mate_fp("J1", HDR4, 5, 5, ["+5V", "A", "B", "GND"]))
+    """A lone keyed connector: no rule has anything to judge on it."""
+    jst = "Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical"
+    p = _mate(tmp_path, mate_fp("J1", jst, 5, 5, ["+5V", "GND"]))
     assert "no standard header on B.Cu" in p["nothing_to_judge"]
+
+
+def test_a_lone_bare_header_is_judged_for_its_plug(tmp_path):
+    """#1590: a single-row unkeyed header is judged for a shifted or turned
+    plug, so a clean one is a pass with its evidence, not nothing judged."""
+    p = _mate(tmp_path, mate_fp("J1", HDR4, 5, 5, ["+5V", "A", "GND", "B"]))
+    assert not p["violations"]
+    assert "nothing_to_judge" not in p
+    assert [f["ref"] for f in p["plug_hazards"]] == ["J1"]
 
 
 def test_a_back_side_standard_header_that_was_judged_is_not_nothing(tmp_path):
@@ -314,7 +325,9 @@ def test_identical_unkeyed_connectors_are_judged(tmp_path):
     p = _mate(tmp_path, mate_fp("J1", HDR4, 5, 5, ["+5V", "A", "B", "GND"])
               + mate_fp("J2", HDR4, 5, 15, ["A", "+5V", "B", "GND"]))
     assert "nothing_to_judge" not in p
-    assert {v["kind"] for v in p["violations"]} == {"mate_unkeyed_rail_swap"}
+    # J1 turned round meets +5V with GND too (#1590)
+    assert {v["kind"] for v in p["violations"]} == {
+        "mate_unkeyed_rail_swap", "mate_reverse_hazard"}
 
 
 def test_identical_unkeyed_connectors_that_pass_show_as_judged(tmp_path):
@@ -322,7 +335,7 @@ def test_identical_unkeyed_connectors_that_pass_show_as_judged(tmp_path):
     report names the group and the corpus reads it as judged, not as a run
     that judged nothing with no reason given."""
     import errata_corpus as ec
-    nets = ["+5V", "A", "B", "GND"]
+    nets = ["+5V", "A", "GND", "B"]     # no plug hazard either way (#1590)
     p = _mate(tmp_path, mate_fp("J1", HDR4, 5, 5, nets)
               + mate_fp("J2", HDR4, 5, 15, nets))
     assert not p["violations"]
