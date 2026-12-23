@@ -953,7 +953,10 @@ def _neck_pos(fill, hi: float, pts: list, components) -> tuple:
     the closest two pieces in different groups, preferring a pair whose
     joining segment lies in the fill (the neck itself, not a gap across a
     slot). A via that no piece holds is cut off by a finger thinner than
-    `hi`: the neck is at it. Copper away from the neck can't move it."""
+    `hi`: the neck is at it. Copper away from the neck can't move it, and
+    neither can the order the file lists the vias in: a re-saved board
+    reorders them, and a waiver is tied to this position."""
+    pts = sorted(pts, key=lambda p: p.coords[0])
     nodes, find, n_own = components(hi)
     own = _pieces(fill, hi)[:n_own]
     held: dict[int, list] = {}           # root -> own pieces holding a via

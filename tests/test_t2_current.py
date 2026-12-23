@@ -4077,6 +4077,24 @@ def test_pour_neck_position_at_a_cut_off_via(tmp_path_factory):
     assert pos[0] > 9.0, pos
 
 
+def test_pour_neck_position_ignores_via_order(tmp_path_factory):
+    """Two vias on equal 0.3 mm fingers are cut off at the same width. The
+    same vias listed the other way round report the same one: a re-saved
+    board must not move the position its waivers are tied to."""
+    from shapely.geometry import box
+    vias = [f'  (via (at {x} {y}) (size 0.3) (drill 0.15) '
+            f'(layers "F.Cu" "B.Cu") (net "PWR"))\n'
+            for x, y in ((2, 5), (12, 3), (12, 7))]
+    plane = box(0, 0, 9, 10).union(box(9, 2.85, 12.15, 3.15)) \
+        .union(box(9, 6.85, 12.15, 7.15))
+    a, b = (check_current.pour_neck(
+        _board(tmp_path_factory, name, "".join(order)),
+        "PWR", "F.Cu", plane, 1.0)
+        for name, order in (("neckorder", vias), ("neckredro", vias[::-1])))
+    assert a == b
+    assert a[1][0] > 9.0, a
+
+
 # ---- layout checks (#1586) --------------------------------------------------
 
 def _fp(ref: str, x: float, y: float, pads: str, lib: str = "t:P") -> str:
