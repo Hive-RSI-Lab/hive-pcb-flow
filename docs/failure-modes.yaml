@@ -2909,9 +2909,9 @@ modes:
   shows: bricked board
   catch: BOOT0 button or jumper
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_straps
+    rule: boot_entry_unreachable
+    level: L2
   target_level: L2
   gap: none
   hit_on: []
@@ -2966,9 +2966,9 @@ modes:
   shows: cannot reset
   catch: button or TP
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_straps
+    rule: reset_unreachable
+    level: L2
   target_level: L1
   gap: none
   hit_on: []

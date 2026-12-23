@@ -423,6 +423,12 @@ every board:
   `set_pins`) for each solder jumper on it, and warns when bridging one with
   the default resistor still fitted, or taking the default off with none
   bridged, gives a value the datasheet has no setting for.
+  And it warns when nobody could get at the pin that enters an MCU's
+  bootloader (`boot_entry_unreachable`) or its reset (`reset_unreachable`):
+  no switch, jumper, connector pin, test point, or USB-UART DTR/RTS circuit
+  on the net or one resistor or diode away. A reachable debug port stands in
+  for the boot pin, not for reset. Which pins those are is each family's
+  `way_in` line in the same file; a family without one isn't judged.
   Two more tables in that file hold what a chip assumes before anything has
   written its registers. `pd_straps`: a TPS25750 or TPS25751's two ADCIN
   dividers are decoded to the mode they pick, and a pair the datasheet
