@@ -178,11 +178,21 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
     "thermal": {
         "required": {"ref": "str", "power_w": "num"},
         "optional": {"net": "str", "dt_c": "num", "min_vias": "num",
+                     "min_vias_in_pad": "num",
                      "airflow_lfm": "num", "airflow_m_s": "num",
                      "rating": "map", "theta_ja_c_w": "num",
                      "theta_source": "str", "slug": "str",
-                     "heatsink": "map", "tj_max_c": "num",
-                     "power_max_w": "num", "governor": "str"},
+                     "heatsink": "heatsink", "tj_max_c": "num",
+                     "power_max_w": "num", "governor": "str",
+                     "near_ok": "map", "rated": "map"},
+    },
+    "fet_switching": {
+        "required": {"refs": "str_or_list", "vds_v": "num",
+                     "current_a": "num", "fsw_khz": "num"},
+        "optional": {"vg_v": "num", "dead_ns": "num", "duty": "num",
+                     "rds_on_mohm": "num", "qg_nc": "num", "tr_ns": "num",
+                     "tf_ns": "num", "vf_v": "num", "theta_ja_c_w": "num",
+                     "tj_max_c": "num", "source": "str"},
     },
     "ripple": {
         "required": {"ref": "str", "irms_a": "num"},
@@ -375,7 +385,7 @@ SCHEMA_TOP_KEYS = set(SECTIONS) | set(TOP_OBJECTS) | TOP_NUMBERS | {
     "pin_modes", "io_supply", "ddr", "testpoints", "rf_match", "surge",
     "isolation", "mechanical", "transformers", "pinouts",
     "design_intent", "switched_loads", "rail_budget",
-    "connector_pinouts", "ldo_caps"}
+    "connector_pinouts", "ldo_caps", "mcu_clocks"}
 PROSE_KEYS = {"note", "notes"}
 ENVELOPE_ALIASES = {"power_constraints": "power",
                     "thermal_constraints": "thermal",
@@ -456,11 +466,11 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, list) and all(
             isinstance(o, dict) and set(o) <= {"dx", "dy", "rot"}
             and all(_is_num(x) for x in o.values()) for o in v)
-    if spec == "switch_node":   # true, or {ref, layer, keep_away, keep_away_mm}
+    if spec == "switch_node":   # true, or the keys of shape
         if isinstance(v, bool):
             return True
         shape = {"ref": "str", "layer": "str", "keep_away": "str_list",
-                 "keep_away_mm": "num"}
+                 "keep_away_mm": "num", "hot_loop": "str_list"}
         return isinstance(v, dict) and all(
             k in shape and _type_ok(shape[k], x) for k, x in v.items())
     if spec == "pad_map":   # {"R113.1": "C114.1"}: REF.PAD to REF.PAD
@@ -471,6 +481,10 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, dict) and all(     # number/str/bool values
             isinstance(k, str) and (_is_num(x) or isinstance(x, (str, bool)))
             for k, x in v.items())
+    if spec == "heatsink":  # a flat map, and rect: the land it sits on
+        return isinstance(v, dict) and _type_ok(
+            "map", {k: x for k, x in v.items() if k != "rect"}) and (
+            "rect" not in v or _type_ok("rect", v["rect"]))
     if spec == "num_map":   # {ref: amps}
         return isinstance(v, dict) and all(_is_num(x) for x in v.values())
     if spec == "str_map":   # {net: mate net}
@@ -951,7 +965,8 @@ class _FileLint:
                 if not (isinstance(val, (list, dict))):
                     self.add("error", "bad_type",
                              f"{path}: rf_match must be a list of {{load, "
-                             "zin | s1p, band_hz}}", path)
+                             "zin | s1p, band_hz, z_target, c_shunt}}",
+                             path)
             elif key == "surge":
                 # check_surge (#492): declared cable ports
                 ok = isinstance(val, dict) and isinstance(
@@ -963,6 +978,29 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{path}: surge.ports must be {{ref: {{kind: "
                              "dc_power|signal|ethernet|mains, ...}}", path)
+                # #1634: a braking motor's bus; the values exit 2 there
+                regen = val.get("regen") if isinstance(val, dict) else None
+                if regen is not None and not (
+                        isinstance(regen, list) and all(
+                            isinstance(x, dict) and x.get("net")
+                            and "v_bus" in x and ("energy_j" in x or (
+                                "inertia_kgm2" in x and "max_rpm" in x))
+                            for x in regen)):
+                    self.add("error", "bad_type",
+                             f"{path}: surge.regen must be a list of {{net, "
+                             "v_bus, energy_j | inertia_kgm2 + max_rpm, ...}}",
+                             path)
+            elif key == "mcu_clocks":
+                # check_fw (#1643) validates its entries itself (exit 2)
+                if not (isinstance(val, list) and all(
+                        isinstance(x, dict) and x.get("ref")
+                        and x.get("clock") in ("hse", "lse")
+                        and x.get("mode", "crystal") in
+                        ("crystal", "bypass", "internal") for x in val)):
+                    self.add("error", "bad_type",
+                             f"{path}: mcu_clocks must be a list of {{ref, "
+                             "clock: hse|lse, mode: crystal|bypass|internal}}",
+                             path)
             elif key == "isolation":
                 # check_isolation (#353) validates the values itself (exit 2)
                 if not (isinstance(val, dict) and isinstance(

@@ -7032,6 +7032,36 @@
    "kind": "copper_under_washer",
    "verdict": "?",
    "reason": "the only marks round this 4 mm hole are the designer's 10 mm circles on the back courtyard, and the copper is on the front; the files don't say whether a metal screw head sits there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C19"
+   ],
+   "pos": [
+    107.1625,
+    67.225
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "?",
+   "reason": "an 0805 at 4.8 mm, just inside the 5 mm rule; the files don't say how the board leaves its panel, or whether the part has a soft termination"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C9"
+   ],
+   "pos": [
+    39.8888,
+    88.3106
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "real",
+   "reason": "an 0805 ceramic lying end-on to the board edge with its pad 0.8 mm from it, where 5 mm is the usual rule"
   }
  ]
 }

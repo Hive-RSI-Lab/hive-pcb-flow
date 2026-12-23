@@ -251,7 +251,9 @@ def run_watched(cmd: list[str], *, stall_s: float | None, hard_s: float | None,
     stops making progress (no output and no CPU time for stall_s) or passes
     hard_s. On either, the whole process group is killed and
     subprocess.TimeoutExpired is raised (its `timeout` is the limit hit, and
-    `stalled` says which)."""
+    `stalled` says which). An exception that ends the wait (Ctrl-C, a SIGTERM
+    handler that raises) kills the group too: it runs in its own session, so
+    it would live on and still write its files after the caller gave up."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=env, cwd=cwd, start_new_session=True)
     out: list[bytes] = []
@@ -269,36 +271,43 @@ def run_watched(cmd: list[str], *, stall_s: float | None, hard_s: float | None,
             sink.append(chunk)
             last[0] = time.monotonic()
 
+    def kill():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.wait()
+
     pumps = [threading.Thread(target=pump, args=(proc.stdout, out), daemon=True),
              threading.Thread(target=pump, args=(proc.stderr, err), daemon=True)]
-    for t in pumps:
-        t.start()
-    start = time.monotonic()
-    ticks = _group_cpu_ticks(proc.pid)
     hit = None
-    while True:
-        try:
-            proc.wait(timeout=_POLL_S)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        now = time.monotonic()
-        t = _group_cpu_ticks(proc.pid)
-        if t is not None and ticks is not None and t > ticks:
-            last[0] = now
-        if t is not None:
-            ticks = t
-        if hard_s is not None and now - start > hard_s:
-            hit = ("hard", hard_s)
-        elif stall_s is not None and now - last[0] > stall_s:
-            hit = ("stall", stall_s)
-        if hit:
+    try:
+        for t in pumps:
+            t.start()
+        start = time.monotonic()
+        ticks = _group_cpu_ticks(proc.pid)
+        while True:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
-            proc.wait()
-            break
+                proc.wait(timeout=_POLL_S)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            t = _group_cpu_ticks(proc.pid)
+            if t is not None and ticks is not None and t > ticks:
+                last[0] = now
+            if t is not None:
+                ticks = t
+            if hard_s is not None and now - start > hard_s:
+                hit = ("hard", hard_s)
+            elif stall_s is not None and now - last[0] > stall_s:
+                hit = ("stall", stall_s)
+            if hit:
+                kill()
+                break
+    except BaseException:
+        kill()
+        raise
     for t in pumps:
         t.join(5)
     proc.stdout.close()

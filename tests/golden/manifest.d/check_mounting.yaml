@@ -1,5 +1,6 @@
 # Seeded faults for check_mounting (no mounting holes, issue #1088; size cap,
-# hole pattern and copper under a screw's washer, issue #1593).
+# hole pattern and copper under a screw's washer, issue #1593; a big ceramic
+# capacitor where the board bends, issue #1644).
 mutants:
   board-no-mounting-holes:
     board: blinky2
@@ -45,3 +46,16 @@ mutants:
       kind: copper_under_washer
       ref: H1
       net: "+5V"
+  mlcc-by-mounting-hole:
+    board: blinky2
+    script: mutations/mlcc_by_mounting_hole.py
+    check: check_mounting
+    defect: >-
+      MECHANICAL fault: a 1206 ceramic capacitor with a pad 1.5 mm from the
+      wall of an M3 hole (KiCad's DRC passes it); the board bends there when
+      the screw goes in, and the ceramic cracks
+    expect:
+      kind: mlcc_flex_zone
+      ref: C90
+      pos: [108.1, 133.0]
+      radius_mm: 2.0

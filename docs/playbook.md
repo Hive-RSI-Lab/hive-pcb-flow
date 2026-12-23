@@ -275,6 +275,13 @@ weighed like any other report:
   and the vias a layer change needs, so the architect's figure is the one
   the layout is judged by (copper-model parts in still air; a rating,
   datasheet theta, slug or heatsink entry replaces it).
+- What check_thermal reads off the layout at P8, beyond the rise: a
+  heatsink's `side` and `rect` (bare copper with the mask open under one on
+  the far side, and holes that surround the part), `min_vias_in_pad`, a
+  `min_vias` whose net has copper on no other layer, a `min_vias: 0` that
+  hides a needed via array, parts that pass alone and fail on the copper
+  they share, and a part over 60 C on the bench with no HOT legend within
+  10 mm (`reference/constraints_schema.md`, `thermal`).
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the
@@ -292,7 +299,10 @@ weighed like any other report:
   the band before and after snapping, and an ngspice tolerance Monte Carlo
   with yield (`lib/rfmatch.py`, `lib/tolerance.py`). On the board,
   `check_rf_match` (P8) judges the populated network against constraints
-  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB.
+  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB. A power
+  stage declares `z_target` with `z_tol_ohm` (an error when the populated
+  network misses it) and `c_shunt` (a warning when the switch node's Coss,
+  capacitors and copper leave the band).
 
 Sidecars (`constraints.json`, `decoupling.json`, `parts.json`, schematic)
 resolve from the board's own directory - keep them beside the board from P5
@@ -419,8 +429,9 @@ On gate fail (exit 1, result JSON has `failing` with coordinates):
 8. Gate passes -> `--commit`, close the loop, proceed.
 
 Special cases:
-- `cleanup_regression` (route_cleanup exit 1): restore the snapshot and
-  continue WITHOUT cleanup - optional by design (see Known limits).
+- `cleanup_regression` (route_cleanup exit 1): no cleanup it tried left DRC
+  as good as before, so the board is as it was. Continue WITHOUT
+  cleanup - optional by design (see Known limits).
 - A fixer reporting `requires_pipeline_rewind` (schematic/library change
   needed after P5): stop the loop, present the tradeoff. Since T8 this is
   usually `add-part`/`swap-part`/`remove-part`, which preserve placement and

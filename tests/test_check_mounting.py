@@ -369,3 +369,114 @@ def test_cli_contract(tmp_path):
     assert check_mounting.main(["--pcb", str(pcb), "--out", str(out)]) == 1
     rep = json.loads(out.read_text())
     assert rep["script"] == "check_mounting" and rep["status"] == "violations"
+
+
+# ------------------------------------------------ mlcc_flex_zone (#1644)
+
+def _cap(x, y, ref="C1", lib="Capacitor_SMD:C_1206_3216Metric", rot=0,
+         value="10uF", span=1.475, props="") -> str:
+    pads = "".join(
+        f' (pad "{n}" smd rect (at {s * span} 0 {rot}) (size 1.15 1.8) '
+        f'(layers "F.Cu" "F.Paste" "F.Mask") (net "{net}"))\n'
+        for n, s, net in (("1", -1, "N1"), ("2", 1, "GND")))
+    return (f'(footprint "{lib}" (layer "F.Cu") (at {x} {y} {rot})\n'
+            f' (property "Reference" "{ref}" (at 0 -2 0) (layer "F.SilkS"))\n'
+            f' (property "Value" "{value}" (at 0 2 0) (layer "F.Fab"))\n'
+            f'{props}{pads})\n')
+
+
+def _bga(x, y, ref="U1", n=5, pitch=0.8) -> str:
+    pads = "".join(
+        f' (pad "{chr(65 + r)}{c + 1}" smd circle (at '
+        f'{(c - (n - 1) / 2) * pitch:g} {(r - (n - 1) / 2) * pitch:g}) '
+        '(size 0.4 0.4) (layers "F.Cu" "F.Paste" "F.Mask") (net "N1"))\n'
+        for r in range(n) for c in range(n))
+    return (f'(footprint "Package_BGA:BGA-25" (layer "F.Cu") (at {x} {y})\n'
+            f' (property "Reference" "{ref}" (at 0 -4 0) (layer "F.SilkS"))\n'
+            f'{pads})\n')
+
+
+def _flex(tmp_path, *items, parts=None, extra_edge=""):
+    """mlcc_flex_zone findings on a 45 x 40 mm board, too small for holes."""
+    pcb = _board(tmp_path, 45, 40, *items, extra_edge=extra_edge)
+    vios, seen = check_mounting.check(pcb, None, parts)
+    assert {v["kind"] for v in vios} <= {"mlcc_flex_zone"}
+    return vios, seen
+
+
+def test_big_ceramic_near_the_edge_warns(tmp_path):
+    # pad half-length 0.575 past its centre 1.475 out: 4 - 2.05 = 1.95 mm
+    (v,), _ = _flex(tmp_path, _cap(4, 20))
+    assert v["severity"] == "warning" and v["refs"] == ["C1"]
+    assert v["edge_mm"] == pytest.approx(1.95) and v["hole_mm"] is None
+    assert "end-on to the edge" in v["msg"]
+    # turned along the edge it is still too near, with nothing to turn
+    (v,), _ = _flex(tmp_path, _cap(4, 20, rot=90))
+    assert v["edge_mm"] == pytest.approx(3.1)
+    assert "end-on" not in v["msg"]
+
+
+def test_the_five_millimetres_are_measured_from_the_pad(tmp_path):
+    assert len(_flex(tmp_path, _cap(7.0, 20))[0]) == 1    # 4.95 mm
+    assert _flex(tmp_path, _cap(7.1, 20))[0] == []        # 5.05 mm
+
+
+@pytest.mark.parametrize("item", [
+    _cap(4, 20, lib="Capacitor_SMD:C_0603_1608Metric"),          # small chip
+    _cap(4, 20, ref="R1", lib="Resistor_SMD:R_1206_3216Metric"),  # resistor
+    _cap(4, 20, lib="Capacitor_Tantalum_SMD:CP_EIA-3216-18_Kemet-A"),
+    _cap(4, 20, value="10uF X7R soft termination"),
+])
+def test_parts_the_flex_rule_leaves_alone(tmp_path, item):
+    assert _flex(tmp_path, item)[0] == []
+
+
+def test_parts_json_names_a_soft_termination(tmp_path):
+    item = _cap(4, 20, props=' (property "LCSC" "C77" (at 0 0 0) '
+                             '(layer "F.Fab") (hide yes))\n')
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [
+        {"lcsc": "C77", "mpn": "X", "description": "10uF X7R 1206"}]}))
+    assert len(_flex(tmp_path, item, parts=parts)[0]) == 1
+    parts.write_text(json.dumps({"parts": [
+        {"lcsc": "C77", "mpn": "X",
+         "description": "10uF X7R 1206 Soft Termination"}]}))
+    vios, seen = _flex(tmp_path, item, parts=parts)
+    assert vios == [] and seen["flex_parts"][0]["soft"]
+    # the folder works too, and one with no parts.json says nothing
+    assert _flex(tmp_path, item, parts=tmp_path)[0] == []
+    parts.unlink()
+    assert len(_flex(tmp_path, item, parts=tmp_path)[0]) == 1
+
+
+def test_big_ceramic_beside_a_screw_warns(tmp_path):
+    # hole wall at 22 + 1.6 = 23.6, pad end at 28 - 2.05 = 25.95
+    pcb = _board(tmp_path, 100, 60, _hole(22, 30), _cap(28, 30))
+    (v,), _ = check_mounting.check(pcb)
+    assert v["kind"] == "mlcc_flex_zone" and "mounting hole H1" in v["msg"]
+    assert v["hole_mm"] == pytest.approx(2.35)
+    assert "board edge" not in v["msg"]
+    far = _board(tmp_path, 100, 60, _hole(22, 30), _cap(31, 30))
+    assert _check(far)[0] == []                            # 5.35 mm
+
+
+def test_bga_near_the_edge_warns(tmp_path):
+    (v,), _ = _flex(tmp_path, _bga(5, 20))
+    assert "a BGA" in v["msg"] and v["edge_mm"] == pytest.approx(3.2)
+    assert _flex(tmp_path, _bga(7, 20))[0] == []
+
+
+def test_a_slot_between_the_part_and_the_edge_clears_it(tmp_path):
+    slot = ('(gr_rect (start 0.8 {}) (end 1.6 {}) (stroke (width 0.1) (type '
+            'solid)) (fill no) (layer "Edge.Cuts"))\n')
+    assert _flex(tmp_path, _cap(4, 20),
+                 extra_edge=slot.format(15, 25))[0] == []
+    # a slot further along the edge relieves nothing
+    assert len(_flex(tmp_path, _cap(4, 20),
+                     extra_edge=slot.format(28, 38))[0]) == 1
+
+
+def test_small_board_with_a_judged_capacitor_is_not_nothing(tmp_path):
+    rep, _ = check_mounting.run(
+        ["--pcb", str(_board(tmp_path, 45, 40, _cap(20, 20)))])
+    assert not rep.get("nothing_to_judge") and rep["violations"] == []

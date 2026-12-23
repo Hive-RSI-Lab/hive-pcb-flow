@@ -98,7 +98,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_model_fit: 3D solid intersection
   check_model_paths: artifact portability (path resolution)
   check_mounting: mechanical fixing (load and stiffness of a board)
-  check_net_tie: copper connectivity graph
+  check_net_tie: copper connectivity graph and slot width
   check_observability: test and debug access (controllability/observability)
   check_paste: solder volume and wetting area (stencil aperture rules)
   check_pdn: target impedance of a power distribution network

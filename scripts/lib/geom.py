@@ -854,6 +854,10 @@ class BoardGeom:
         # copper a footprint draws outside its pads, e.g. a net tie's bridge:
         # {"ref", "layer", "shape", "nets"}, nets being those of its pads
         self.fp_copper: list[dict] = []
+        # the same drawings kept by footprint, for each that has pads too:
+        # {"ref", "lib", "pads" (its Pads), "groups" (its net_tie_pad_groups),
+        # "copper" ({"layer", "shape"})}; copies sharing a ref stay apart
+        self.fp_drawn: list[dict] = []
         # each footprint that declares net_tie_pad_groups (KiCad's net tie: a
         # Bridged solder jumper, a NetTie), whose own copper joins each
         # group's pads (check_net_tie): {"ref", "lib", "layer" (its side),
@@ -1043,18 +1047,23 @@ class BoardGeom:
             for pad in _kids(fp, "pad"):
                 self._add_pad(pad, fx, fy, fangle, ref, fp_th)
             nets = frozenset(p.net for p in self._pads[first_pad:] if p.net)
-            self._add_fp_copper(fp, fx, fy, fangle, ref, nets)
+            drawn = self._add_fp_copper(fp, fx, fy, fangle, ref, nets)
             tie = _kid(fp, "net_tie_pad_groups")
+            # KiCad splits each group string on commas
+            groups = [] if tie is None else [nums for nums in (
+                [t.strip() for t in g.split(",") if t.strip()]
+                for g in _strs(tie)) if nums]
+            if drawn and len(self._pads) > first_pad:
+                self.fp_drawn.append({
+                    "ref": ref, "lib": lib, "pads": self._pads[first_pad:],
+                    "groups": groups, "copper": drawn})
             if tie is not None:
                 side = _kid(fp, "layer")
                 self.net_ties.append({
                     "ref": ref, "lib": lib,
                     "layer": _strs(side)[0] if side and _strs(side) else "F.Cu",
                     "at": (fx, fy),
-                    # KiCad splits each group string on commas
-                    "groups": [nums for nums in (
-                        [t.strip() for t in g.split(",") if t.strip()]
-                        for g in _strs(tie)) if nums],
+                    "groups": groups,
                     "pads": self._pads[first_pad:],
                     "graphics": [{"layer": ln, "shape": shape} for ln, shape in
                                  self._fp_graphics(fp, fx, fy, fangle)]})
@@ -1076,10 +1085,13 @@ class BoardGeom:
                 if g is not None and not g.is_empty:
                     yield ln, affinity.affine_transform(g, [c, -s, s, c, fx, fy])
 
-    def _add_fp_copper(self, fp, fx, fy, fangle, ref, nets):
-        for ln, shape in self._fp_graphics(fp, fx, fy, fangle, self._copper_set):
-            self.fp_copper.append({"ref": ref, "layer": ln, "nets": nets,
-                                   "shape": shape})
+    def _add_fp_copper(self, fp, fx, fy, fangle, ref, nets) -> list[dict]:
+        """Files the footprint's copper drawings; -> them, layer and shape."""
+        drawn = [{"layer": ln, "shape": shape} for ln, shape in
+                 self._fp_graphics(fp, fx, fy, fangle, self._copper_set)]
+        self.fp_copper += [{"ref": ref, "layer": d["layer"], "nets": nets,
+                            "shape": d["shape"]} for d in drawn]
+        return drawn
 
     def _add_pad(self, pad, fx, fy, fangle, ref, fp_th=None):
         """Back-side (flipped) footprints need NO special handling: pcbnew
