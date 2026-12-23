@@ -182,6 +182,8 @@ def doc(board: Board, ws: Path, logs: Path) -> tuple[bool, str]:
              for n in STAGE_REPORTS[k]]
     lost = [w for w in r.get("warnings", []) if any(w.startswith(n) for n in names)]
     why = [f"missing {m}" for m in r.get("missing", [])] + lost
+    why += [f["msg"] for f in r.get("doc_check", {}).get("findings", [])
+            if f["severity"] == "error"]
     if rc or why:
         return False, "      " + ("; ".join(why) or f"report_gen exit {rc}")
     return True, ""

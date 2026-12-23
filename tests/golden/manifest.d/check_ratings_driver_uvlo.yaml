@@ -1,0 +1,13 @@
+# Seeded fault for check_ratings' gate-driver lockout margin (#1629).
+mutants:
+  driver-uvlo-over-supply:
+    board: blinky2
+    script: mutations/driver_uvlo_over_supply.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault + board edit: U1 is extracted as a gate driver whose
+      undervoltage lockout can need 3.2 V to release, on a 3.3 V rail, so the
+      supply clears it by 3 % where the rule asks 10 %
+    expect:
+      kind: driver_uvlo_margin
+      ref: U1

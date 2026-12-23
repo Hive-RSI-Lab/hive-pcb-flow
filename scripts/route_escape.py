@@ -1419,7 +1419,8 @@ def power_first_ops(staged: Path, cons: Path | None,
             "placed": sum(1 for o in ops if o["op"] == "add_via"),
             "requested": payload["requested"],
             "no_spot": sorted(f"{s['ref']}" for s in payload["skipped"]
-                              if s["reason"] == "no_clear_spot")}
+                              if s["reason"] in ("no_clear_spot",
+                                                 "no_room_at_rule_width"))}
     if not nets:
         fact["note"] = "no power net with an inner plane"
     return ops, fact

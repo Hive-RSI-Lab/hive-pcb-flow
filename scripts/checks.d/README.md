@@ -27,7 +27,11 @@ optional:                             # appended only when that input exists
 The check's planted fault registers the same way, as
 `tests/golden/manifest.d/<name>.yaml` holding one `mutants:` mapping in the
 shape `tests/golden/manifest.yaml` uses (board, script, check, defect, modes,
-expect). A mutant name already in the manifest is an error. The mutation
+expect). A mutant name already in the manifest is an error. Each finding kind
+the check writes needs a mutant whose `expect.kind` names it: `bin/strength.py`
+counts one with none as an uncaught fault. When it says `can't read the kind`,
+write the kind as a literal, or declare the expression under `reads` in
+`tests/golden/finding_kinds.yaml`. The mutation
 script and its committed output go in `tests/golden/mutations/` and
 `tests/golden/mutants/<mutant>/` as before. Do not re-record the scorecard
 from a check row; the scorecard-record row does that once.

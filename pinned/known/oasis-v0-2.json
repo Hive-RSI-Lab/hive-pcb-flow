@@ -4181,6 +4181,21 @@
    "kind": "esd_unclamped",
    "verdict": "false",
    "reason": "J3 is the ESP32-C3 UART0 programming header: bench use only"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C6"
+   ],
+   "pos": [
+    113.9988,
+    164.9702
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "?",
+   "reason": "an 0805 at 3.5 mm, inside the 5 mm rule; the files don't say how the board leaves its panel, or whether the part has a soft termination"
   }
  ]
 }

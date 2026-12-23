@@ -6,8 +6,11 @@ judges it, touches no other part's courtyard grown --margin, no hole grown
 --margin, no track or via of another net on its side's outer copper within
 --copper, no rule area that keeps footprints, pads, tracks or vias off that
 copper, and no constraints.json keepout, and it stays --edge inside the board
-outline (windows and notches included). Each part placed becomes an obstacle
-for the next. This replaces the boards' pinned kicad/gen/find_spots.py.
+outline (windows and notches included). A part may sit on a track or via of
+its own nets, but each of its pads is held off the copper of any net but its
+own by the nets' clearance (a pull-up's signal pad on its rail's track is a
+short), a through pad on every layer (#1992). Each part placed becomes an
+obstacle for the next. This replaces the boards' pinned kicad/gen/find_spots.py.
 
 The search is find_spots': rings of radius 0, step, 2*step ... out to
 --max-radius, each walked from angle 0 at about one point per step, trying
@@ -23,8 +26,10 @@ Spec (JSON): {"REF": {"near": [x, y], "size"?: [w, h], "deg"?: 0,
   A part already on the board uses its own courtyard, angle, side and pad
   nets; "size" (the courtyard at deg 0, centred on the origin) is required
   for one that is not. "nets" adds nets whose tracks the part may sit on
-  (its own pads' nets always are). Filled zones are not obstacles: they
-  refill around the part.
+  (its own pads' nets always are; the pads are judged there too). A part not
+  on the board has no pads to judge ("pads_judged": false in its facts):
+  give it one net, or check it with DRC once placed. Filled zones are not
+  obstacles: they refill around the part.
 
 Contract (SPEC section 6):
   place_spots.py --pcb B.kicad_pcb --spec spec.json [--out placements.json]
@@ -34,7 +39,7 @@ Contract (SPEC section 6):
   --out is board_update --placements' format ({"REF": {x, y, deg, side}});
   --ops-out is a place_edit ops file moving the refs already on the board.
   Payload facts: {spots: {REF: {x, y, deg, side, center, from_near_mm,
-  turned, on_board}}}. exit 0; 2 = error (no spot, bad spec), nothing written.
+  turned, on_board, pads_judged}}}. exit 0; 2 = error (no spot, bad spec), nothing written.
 """
 from __future__ import annotations
 
@@ -61,6 +66,7 @@ from checklib import CheckError  # noqa: E402
 SCRIPT = "place_spots"
 MARGIN = 0.25   # courtyard to courtyard / hole (find_spots' MARGIN)
 COPPER = 0.35   # courtyard to another net's track or via (find_spots' COPPER)
+CLEARANCE = 0.2  # a pad to another net's copper, KiCad's stock Default
 STEP = 0.25
 MAX_RADIUS = 100.0
 # a rule area keeping any of these out of the side's copper is an obstacle
@@ -113,11 +119,13 @@ class Subject:
     """The part being placed: its judged shape centred on (0, 0) at deg 0,
     and the offset from that centre to its origin (local frame)."""
 
-    def __init__(self, ref: str, s: dict, fp: placelib.Footprint | None):
+    def __init__(self, ref: str, s: dict, fp: placelib.Footprint | None,
+                 pads=()):
         self.ref = ref
         self.near = (float(s["near"][0]), float(s["near"][1]))
         self.nets = set(s.get("nets", []))
         self.turn = s.get("turn", True)
+        flip = fp is not None and s.get("side", fp.side) != fp.side
         if fp is not None and "size" not in s:
             side = s.get("side", fp.side)
             if side != fp.side:
@@ -137,6 +145,20 @@ class Subject:
         self.c_local = ((x0 + x1) / 2, (y0 + y1) / 2)
         self.local = affinity.translate(shape, -self.c_local[0],
                                         -self.c_local[1])
+        # (net, copper layers, copper) of each pad, in the frame of `local`
+        self.pads = []
+        for p in pads:
+            shp = affinity.rotate(
+                affinity.translate(p.poly, -fp.pos[0], -fp.pos[1]),
+                fp.angle, origin=(0, 0))
+            layers = set(p.layers)
+            if flip:                        # as Footprint.mirror, y negated
+                shp = affinity.scale(shp, 1, -1, origin=(0, 0))
+                swap = {"F.Cu": "B.Cu", "B.Cu": "F.Cu"}
+                layers = {swap.get(la, la) for la in layers}
+            if layers and not shp.is_empty:
+                self.pads.append((p.net, layers, affinity.translate(
+                    shp, -self.c_local[0], -self.c_local[1])))
 
     def degs(self) -> list[float]:
         d = self.deg % 360.0
@@ -145,6 +167,10 @@ class Subject:
     def shape_at(self, deg: float):
         """Judged shape centred on (0, 0), turned to deg (board frame)."""
         return affinity.rotate(self.local, -deg, origin=(0, 0))
+
+    def pads_at(self, deg: float):
+        return [affinity.rotate(shp, -deg, origin=(0, 0))
+                for _, _, shp in self.pads]
 
     def origin(self, center, deg: float) -> tuple[float, float]:
         dx, dy = geom._rot(self.c_local[0], self.c_local[1], -deg)
@@ -196,6 +222,57 @@ def obstacles(model: placelib.PlaceModel, side: str, skip: set[str],
     return out
 
 
+def net_clearances(pcb: Path, nets) -> tuple[dict[str, float], float]:
+    """({net: clearance}, the Default's) from the .kicad_pro and .kicad_dru
+    beside the board. The largest known one for every net when the project
+    can't be read."""
+    import route_critical  # noqa: PLC0415
+    pro, dru = pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_dru")
+    got = route_critical.build_net_clearances(pro, dru, nets)
+    if not isinstance(got, dict):
+        return {}, COPPER
+    default = CLEARANCE
+    if pro.is_file():
+        ns = json.loads(pro.read_text(encoding="utf-8")).get(
+            "net_settings") or {}
+        for c in ns.get("classes") or []:
+            if c.get("name") == "Default" and _num(c.get("clearance")):
+                default = float(c["clearance"])
+    return got, default
+
+
+class PadCopper:
+    """The board's tracks and vias, for a part's pads: a pad keeps the nets'
+    clearance to the copper of every net but its own (#1992)."""
+
+    def __init__(self, model: placelib.PlaceModel):
+        bg = model.bg
+        items = [(t.poly, t.net, {t.layer}) for t in bg.tracks_of()]
+        items += [(v.poly, v.net, {la for la in bg.copper_layers
+                                   if v.spans(la)}) for v in bg.vias_of()]
+        self.items = items
+        self.tree = shapely.STRtree([i[0] for i in items])
+        nets = {i[1] for i in items if i[1]} | {
+            p.net for p in bg.pads_of() if p.net}
+        self.clr, self.default = net_clearances(Path(model.path), nets)
+        self.widest = max([self.default, *self.clr.values()])
+
+    def clearance(self, a, b) -> float:
+        return max(self.clr.get(a, self.default), self.clr.get(b, self.default))
+
+    def hits(self, net, layers, cands) -> np.ndarray:
+        """Which copies of a pad come too near another net's copper."""
+        bad = np.zeros(len(cands), dtype=bool)
+        ci, oi = self.tree.query(cands, predicate="dwithin",
+                                 distance=self.widest)
+        for c, o in zip(ci, oi):
+            poly, other, on = self.items[o]
+            if not bad[c] and other != net and layers & on:
+                bad[c] = cands[c].distance(poly) < \
+                    self.clearance(net, other) - 1e-6
+        return bad
+
+
 def _ring(near, rad: float, step: float) -> np.ndarray:
     """find_spots' ring: from angle 0, about one point per step, rounded to
     0.01 mm as it writes them."""
@@ -215,10 +292,11 @@ def _copies(shape, centers: np.ndarray):
 
 
 def find_spot(sub: Subject, board, tree, obs, extra, step: float,
-              max_radius: float):
+              max_radius: float, copper: PadCopper | None = None):
     """-> (center, deg, turned) of the first free spot, or None."""
     nets = np.array([o[1] for o in obs], dtype=object)
     shapes = {d: sub.shape_at(d) for d in sub.degs()}
+    pads = {d: sub.pads_at(d) for d in shapes}
     rings = int(round(max_radius / step))
     for k in range(rings + 1):
         pts = _ring(sub.near, k * step, step)
@@ -232,6 +310,12 @@ def find_spot(sub: Subject, board, tree, obs, extra, step: float,
             good[ci[hit]] = False
             for e in extra:
                 good &= ~shapely.intersects(cands, e)
+            for (net, layers, _), pad in zip(sub.pads, pads[d]):
+                left = np.flatnonzero(good)
+                if copper is None or not len(left):
+                    break
+                good[left] = ~copper.hits(net, layers,
+                                          _copies(pad, pts[left]))
             ok[d] = good
         for i in range(len(pts)):
             for j, d in enumerate(shapes):
@@ -257,16 +341,18 @@ def place(model: placelib.PlaceModel, spec: dict, constraints: dict,
         raise CheckError(f"nothing of the board is {edge} mm from its edge")
     shapely.prepare(board)
     skip = set(spec)
+    pad_copper = PadCopper(model)
     built, spots, placed = {}, {}, {"front": [], "back": []}
     for ref, s in spec.items():
-        sub = Subject(ref, s, model.footprints.get(ref))
+        sub = Subject(ref, s, model.footprints.get(ref),
+                      model.bg.pads_of(ref=ref))
         if sub.side not in built:
             obs = obstacles(model, sub.side, skip, constraints, margin,
                             copper)
             built[sub.side] = (shapely.STRtree([o[0] for o in obs]), obs)
         tree, obs = built[sub.side]
         got = find_spot(sub, board, tree, obs, placed[sub.side], step,
-                        max_radius)
+                        max_radius, pad_copper)
         if got is None:
             raise CheckError(
                 f"{ref}: no free spot within {max_radius} mm of "
@@ -280,7 +366,8 @@ def place(model: placelib.PlaceModel, spec: dict, constraints: dict,
                       "center": [center[0], center[1]],
                       "from_near_mm": round(math.dist(center, sub.near), 3),
                       "turned": turned,
-                      "on_board": ref in model.footprints}
+                      "on_board": ref in model.footprints,
+                      "pads_judged": ref in model.footprints}
     return spots
 
 
