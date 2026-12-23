@@ -2000,10 +2000,10 @@ modes:
   catch: satellite distance rule
   coverage:
     script: check_pin_caps
-    rule: pin_cap_far (role filter); place_metrics for declared separations
+    rule: pin_cap_far (role filter)
     level: L1
   target_level: L2
-  gap: judged from the pin's name (AIN, ADC, INA+); a port pin with several functions is listed, not judged; unit tests only
+  gap: declared separations are place_metrics' own; judged from the pin's name (AIN, ADC, INA+); a port pin with several functions is listed, not judged; unit tests only
   hit_on:
   - bb-adc
   sources:
