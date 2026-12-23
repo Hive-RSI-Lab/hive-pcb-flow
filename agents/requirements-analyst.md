@@ -26,7 +26,11 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
 5. **Size & mounting** - outline limits (mark HARD vs soft: hard caps bind
    permanently at P5 board_init), mounting holes (count, screw size, and
    whether plated or bare - unstated means board_init's default: four plated
-   M3 holes on GND once the board is 30 mm across), height limits. Under a
+   M3 holes on GND once the board is 30 mm across), height limits. When the
+   user or a drawing gives numbers, copy them exactly: the size cap as W x H,
+   and each hole's x, y, drill and which corner they are measured from. They
+   go into constraints `mechanical.outline_max_mm` and
+   `mechanical.mounting_holes`, which check_mounting holds the board to. Under a
    binding whose geometry is an OUTPUT (`canonical`, `bounded`), any dimension
    here is a PREFERENCE: write it `RELAXABLE (<binding>)` or say `no HARD cap`
    - unmarked, it binds at P5 and placement optimizes to fit it, which is
@@ -46,6 +50,12 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
   Write them so a non-engineer can answer (plain language, defaults offered).
 - Do not pad: if the brief states it, record it; if not, question it or mark
   a low-risk assumption as `ASSUMED:` inline.
+- Section 4 gives the operating air as a RANGE ("operating ambient 0 to 40 C"),
+  and the air inside the box too when there is one; if nobody said, `ASSUMED:`
+  plus a section 9 question (req_environment_unstated).
+- Later stages are held to your numbers: once a netlist exists, each number
+  with a unit in sections 3-6 needs a constraint, report or simulation bound
+  behind it (req_untraced). Mark one you worked out `DERIVED`.
 - Under a declared mode: TAKE its defaults instead of asking (quantity,
   assembly, environment, size, layer count) and keep section 8 intact - a mode
   never silences a safety question. Section 1 must NAME the mode: target,

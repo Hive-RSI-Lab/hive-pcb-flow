@@ -23,6 +23,15 @@ the JLC category it sits in and how to pick it out there, and the search
 browses that category, in stock only, instead. --category NAME browses any
 JLC category the same way; --attr / --attr-min filter it by attribute.
 
+Several searches go in one call with --batch: one search per line, each line
+the options of a single search, run a few at a time (about four times as fast
+as a shell loop). Options beside --batch apply to every line that
+does not set them itself. The payload's
+`searches` holds one payload per line, in order; a line whose search failed
+has status "error" and the call exits 2, the other lines still answered.
+--brief cuts each result row to one line of text; with --out the whole rows go
+to the file and the brief ones to stdout.
+
 Examples:
   parts_search.py --kind rca-jack
   parts_search.py --kind usb-c-48v --limit 5
@@ -32,12 +41,23 @@ Examples:
   parts_search.py --query "STM32F103C8T6"
   parts_search.py --query "100nF 0603 X7R" --basic-only --min-stock 5000 --limit 5
   parts_search.py --query "10k 0603" --filters package=0603 type=basic --db cache.sqlite3
+  parts_search.py --batch - --min-stock 500 --limit 5 --brief --out rows.json <<'Q'
+  --query "LDO 3.3V 1A" --package SOT-223
+  --kind usb-c-receptacle
+  --pick basic-passive --query "5.1k 1% 0402" --qty 10
+  Q
 """
 from __future__ import annotations
 
 import argparse
+import copy
+import math
+import random
 import re
+import shlex
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -46,7 +66,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import partslib  # noqa: E402
 
 KINDS_FILE = Path(__file__).resolve().parent.parent / "reference" / "part_kinds.yaml"
-_BROWSE_PAGE = 1000  # the endpoint serves up to 1000 rows a page
+# The endpoint serves up to 1000 rows a page, but a page's time grows with its
+# rows (a 1000-row page of a big category took 13-15 s, a 100-row one 1.7 s),
+# so a browse asks for small pages, many at once: an 8000-row browse of
+# "ESD and Surge Protection (TVS/ESD)" went from about 45 s to about 10 s, the
+# same rows in the same order.
+_BROWSE_PAGE = 250
+_BROWSE_WORKERS = 16  # pages fetched at once after page 1
+_BATCH_WORKERS = 4  # --batch searches run at once
+_RETRY_S = 1.0  # wait before asking again after a failed request (--batch, browse)
 
 _FILTER_KEYS = {"package", "type", "min_stock", "max_price", "brand", "contains"}
 
@@ -256,29 +284,60 @@ def browse(sources: list[dict], *, words: list[str], attrs: dict, mins: dict,
     parts: list[dict] = []
     seen: set[str] = set()
     summary = []
+    retry_on = (OSError, ValueError, partslib.PartsError,
+                partslib.require_httpx().HTTPError)
     for src in sources:
         server = {**(src.get("attrs") or {}), **attrs}
         smins = {**(src.get("min") or {}), **mins}
-        fetched, total, page = 0, 0, 1
-        while fetched < max_rows:
-            rows, total = partslib.category_search(
-                src["category"], attrs=server, in_stock=in_stock,
-                part_type=part_type, page=page, page_size=_BROWSE_PAGE)
+        def page_rows(page: int, cat: str = src["category"], server=server
+                      ) -> tuple[list[dict], int]:
+            # Many pages at once (and other runs beside this one) can be
+            # refused while the site still answers: ask a page once more
+            # before the browse fails, each page after its own short wait so
+            # the refused ones don't all come back at the same moment.
+            for last in (False, True):
+                try:
+                    return partslib.category_search(
+                        cat, attrs=server, in_stock=in_stock,
+                        part_type=part_type, page=page, page_size=_BROWSE_PAGE)
+                except retry_on:
+                    if last:
+                        raise
+                    time.sleep(_RETRY_S * (1 + random.random()))
+            raise AssertionError("unreachable")
+
+        fetched, total = 0, 0
+        pages: list[list[dict]] = []
+        if max_rows > 0:
+            first, total = page_rows(1)
+            pages.append(first)
+            # Page 1 gives the total; the rest go out together (a serial
+            # 8-page browse was ~40 s of a P3 part-sourcer's wall time).
+            last = min(math.ceil(total / _BROWSE_PAGE),
+                       math.ceil(max_rows / _BROWSE_PAGE))
+            if first and last > 1:
+                pool = ThreadPoolExecutor(max_workers=_BROWSE_WORKERS)
+                try:
+                    pages += [r for r, _ in pool.map(page_rows, range(2, last + 1))]
+                finally:
+                    # A page that failed twice fails the browse: drop the
+                    # pages still queued rather than ask for them too.
+                    pool.shutdown(cancel_futures=True)
+        for rows in pages:
+            if not rows:
+                break
             for row in rows:
                 p = partslib.normalize(row)
                 if p["lcsc"] not in seen and _source_match(p, src, smins, words):
                     seen.add(p["lcsc"])
                     parts.append(p)
             fetched += len(rows)
-            if not rows or fetched >= total:
-                break
-            page += 1
         summary.append({"category": src["category"], "total": total,
                         "fetched": fetched, "truncated": fetched < total})
     return parts, summary
 
 
-def search(args) -> dict:
+def search(args, strict: bool = False) -> dict:
     filters = _merge_filter_args(args, _parse_filters(args.filters))
     ftype = (filters.get("type") or "").lower()
     basic_only = ftype == "basic"
@@ -306,9 +365,31 @@ def search(args) -> dict:
     total = 0
     raw: list[dict] = []
 
+    def _live_strict(q: str) -> tuple[list[dict], int]:
+        """Searches run side by side can be refused while the site still
+        answers, so a failed request is asked again and then reported: it
+        must not read as "no matches"."""
+        for last in (False, True):
+            try:
+                return partslib.live_search(
+                    q, page=args.page, page_size=window, part_type=part_type,
+                    strict=True)
+            except (partslib.PartsError, ValueError, *net_errors) as exc:
+                if last:
+                    if args.db:
+                        notes.append(f"live search failed, using --db: {exc}")
+                        return [], 0
+                    raise partslib.PartsError(
+                        f"JLC search failed ({type(exc).__name__}: {exc}); "
+                        "not proof of no match - run this line again") from exc
+                time.sleep(_RETRY_S)
+        raise AssertionError("unreachable")
+
     def _live(q: str) -> tuple[list[dict], int]:
         if notes:  # a dependency is missing; the cache answers instead
             return [], 0
+        if strict:
+            return _live_strict(q)
         try:
             return partslib.live_search(
                 q, page=args.page, page_size=window, part_type=part_type)
@@ -367,6 +448,10 @@ def search(args) -> dict:
     if args.pick == "basic-passive":
         sel = _pick_basic_passive(parts, args.qty, _query_value(args.query or ""))
         parts = [sel] if sel is not None else []
+    if strict and notes and not parts:
+        raise partslib.PartsError(
+            f"{notes[0]}; the cache has no match for this line either, which is "
+            "not proof of no match - run this line again")
     top = parts[: args.limit]
     for i, p in enumerate(top):
         p["rank"] = i
@@ -468,9 +553,118 @@ def _search_kind(args, filters: dict, basic_only: bool, part_type: str | None,
     return payload
 
 
-def main(argv: list[str] | None = None) -> int:
-    partslib.utf8_stdout()
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def _brief_row(p: dict) -> str:
+    return " | ".join(str(p.get(k, "")) for k in (
+        "lcsc", "mpn", "brand", "package", "type", "stock", "price", "description"))
+
+
+def _brief(payload: dict) -> dict:
+    """The payload with each result row as one line of text."""
+    if "searches" in payload:
+        return {**payload, "searches": [_brief(s) for s in payload["searches"]]}
+    if "results" not in payload:
+        return payload
+    keep = ("script", "status", "source", "line", "kind", "query", "query_retried", "pick",
+            "total", "count", "hint", "note")
+    return {**{k: payload[k] for k in keep if payload.get(k) is not None},
+            "row": "lcsc | mpn | brand | package | type | stock | price | description",
+            "results": [_brief_row(p) for p in payload["results"]]}
+
+
+def _emit(payload: dict, args) -> int:
+    if args.brief and args.out:
+        partslib.emit(payload, args.out)
+        return partslib.emit(_brief(payload), None)
+    return partslib.emit(_brief(payload) if args.brief else payload, args.out)
+
+
+def _out_error(out: str | None) -> str | None:
+    """Why --out cannot be written; asked before any search is made."""
+    if not out:
+        return None
+    if Path(out).is_dir():
+        return f"--out is a folder, want a file: {out}"
+    if not Path(out).resolve().parent.is_dir():
+        return f"--out folder does not exist: {Path(out).parent}"
+    return None
+
+
+def _run(args, strict: bool = False) -> dict:
+    try:
+        return search(args, strict)
+    except partslib.PartsError as exc:
+        return {"script": "parts_search", "status": "error", "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - contract: any error -> exit 2
+        return {"script": "parts_search", "status": "error",
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
+class _LineError(Exception):
+    pass
+
+
+class _LineParser(argparse.ArgumentParser):
+    def error(self, message: str):
+        raise _LineError(message)
+
+
+def _batch_args(text: str, shared: argparse.Namespace) -> list[tuple[str, argparse.Namespace]]:
+    """Each non-blank, non-# line -> (line, its args over the shared ones).
+    A line that does not parse fails the whole batch before any search."""
+    ap = _LineParser(prog="--batch line", add_help=False, allow_abbrev=False)
+    _add_search_args(ap)
+    # The shared filter flags become --filters items, so whichever way a line
+    # spells a filter it adds to them or replaces the one of the same name.
+    shared = copy.deepcopy(shared)
+    common = [f"{k}={v}" for k, v in
+              _merge_filter_args(shared, _parse_filters(shared.filters)).items()]
+    shared.filters, shared.basic_only = [], False
+    shared.package = shared.min_stock = shared.max_price = None
+    shared.brand = shared.contains = None
+    # a line's own --kind or --category replaces a shared one of either sort
+    browse_shared = shared.kind, shared.category
+    shared.kind = shared.category = None
+    out = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            one = ap.parse_args(shlex.split(line), copy.deepcopy(shared))
+            if not (one.kind or one.category):
+                one.kind, one.category = browse_shared
+            if not (one.query or one.kind or one.category):
+                raise _LineError("one of --query, --kind or --category is required")
+        except (_LineError, ValueError) as exc:  # ValueError: an open quote
+            raise partslib.PartsError(f"--batch line {n} '{line}': {exc}") from exc
+        one.filters = common + one.filters
+        out.append((line, one))
+    if not out:
+        raise partslib.PartsError("--batch got no searches (want one per line)")
+    return out
+
+
+def _batch(args) -> dict:
+    try:
+        text = (sys.stdin.read() if args.batch == "-"
+                else Path(args.batch).read_text(encoding="utf-8-sig"))
+        jobs = _batch_args(text, args)
+    except (OSError, UnicodeDecodeError, partslib.PartsError) as exc:
+        return {"script": "parts_search", "status": "error", "error": str(exc)}
+    with ThreadPoolExecutor(max_workers=_BATCH_WORKERS) as pool:
+        done = list(pool.map(lambda job: _run(job[1], strict=True), jobs))
+    searches = [{"line": line, **p} for (line, _), p in zip(jobs, done, strict=True)]
+    failed = [s["line"] for s in searches if s["status"] == "error"]
+    payload = {"script": "parts_search",
+               "status": "error" if failed else "pass",
+               "count": len(searches), "searches": searches}
+    if failed:
+        payload["error"] = f"{len(failed)} of {len(searches)} searches failed: " + "; ".join(failed)
+    return payload
+
+
+def _add_search_args(ap: argparse.ArgumentParser) -> None:
+    """The options of one search: the command line's and a --batch line's."""
     ap.add_argument("--query", help="keyword search (MPN, value, package, ...); "
                     "with --kind/--category, words every result must contain")
     ap.add_argument("--kind", help="find by what the part is (rca-jack, "
@@ -490,8 +684,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-rows", type=int, default=5000,
                     help="with --kind/--category: rows to read per category "
                          "(default 5000)")
-    ap.add_argument("--list-kinds", action="store_true",
-                    help="print the known kinds and exit")
     ap.add_argument("--limit", type=int, default=10, help="max ranked results (default 10)")
     ap.add_argument("--page", type=int, default=1, help="live-search page (default 1)")
     ap.add_argument("--basic-only", action="store_true", help="JLC Basic parts only")
@@ -511,8 +703,26 @@ def main(argv: list[str] | None = None) -> int:
                     help="keep JLC placeholder rows (no-brand/no-datasheet "
                          "~$0.04 entries) that are excluded by default")
     ap.add_argument("--db", help="jlcparts SQLite cache for offline fallback")
+
+
+def main(argv: list[str] | None = None) -> int:
+    partslib.utf8_stdout()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    _add_search_args(ap)
+    ap.add_argument("--batch", metavar="FILE", help="run many searches in one call: one per "
+                    "line of FILE (- for stdin), each line the options of one "
+                    "search; the options given here apply to every line "
+                    "that does not set them itself")
+    ap.add_argument("--brief", action="store_true",
+                    help="each result row as one line of text; with --out, "
+                         "whole rows to the file and brief ones to stdout")
+    ap.add_argument("--list-kinds", action="store_true",
+                    help="print the known kinds and exit")
     ap.add_argument("--out", help="write JSON here instead of stdout")
     args = ap.parse_args(argv)
+    if error := _out_error(args.out):
+        return partslib.emit({"script": "parts_search", "status": "error",
+                              "error": error}, None)
     if args.list_kinds:
         try:
             kinds = load_kinds()
@@ -524,16 +734,11 @@ def main(argv: list[str] | None = None) -> int:
                 k: {"what": v.get("what", ""), "aliases": v.get("aliases") or [],
                     "categories": [s["category"] for s in v.get("sources") or []]}
                 for k, v in kinds.items()}}, args.out)
+    if args.batch:
+        return _emit(_batch(args), args)
     if not (args.query or args.kind or args.category):
-        ap.error("one of --query, --kind or --category is required")
-    try:
-        payload = search(args)
-    except partslib.PartsError as exc:
-        payload = {"script": "parts_search", "status": "error", "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001 - contract: any error -> exit 2
-        payload = {"script": "parts_search", "status": "error",
-                   "error": f"{type(exc).__name__}: {exc}"}
-    return partslib.emit(payload, args.out)
+        ap.error("one of --query, --kind, --category or --batch is required")
+    return _emit(_run(args), args)
 
 
 if __name__ == "__main__":

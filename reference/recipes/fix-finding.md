@@ -51,8 +51,8 @@ cross-stage spawn). Record it (`state.py decision`). Only waiving an error on a
 board that will be built goes to the person.
 
 Two special cases:
-- `cleanup_regression` (route_cleanup exit 1): restore the snapshot and continue
-  WITHOUT cleanup. It is optional by design.
+- `cleanup_regression` (route_cleanup exit 1): the board was put back as it was;
+  continue WITHOUT cleanup. It is optional by design.
 - `requires_pipeline_rewind` (the fix needs a schematic or library change after
   P5): weigh the tradeoff and pick; a cost/feature trade goes to the person. A rewind re-enters at P4/P5 for the affected
   scope - which, since T8, is usually `add-part` / `swap-part` instead of a

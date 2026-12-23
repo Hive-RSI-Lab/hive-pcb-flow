@@ -1,0 +1,583 @@
+# The finding kinds of each verify check that bin/finding_kinds.py can't settle
+# from the check's own source, and those no planted fault raises yet (#1621,
+# docs/score.md "The planted faults"). One row per check:
+#   modules   files besides the check's own script that write its kinds
+#   reads     an expression the reader can't follow -> the kinds it can hold
+#   no_fault  kinds that no mutant's expect.kind names. This list only
+#             shrinks: plant a fault (tests/golden/manifest.d), then take its
+#             kind off. A new kind comes with its mutant and never goes here.
+
+check_antenna:
+  no_fault:
+    - antenna_inboard
+    - antenna_part
+    - antenna_side_clearance
+    - antenna_unknown_end
+    - pcb_antenna_copper
+    - pcb_antenna_detuned
+    - pcb_antenna_feed
+    - pcb_antenna_geometry
+    - pcb_antenna_ground_edge
+    - pcb_antenna_ground_small
+    - pcb_antenna_inboard
+    - pcb_antenna_low_efficiency
+    - pcb_antenna_missing
+    - pcb_antenna_sim_unconverged
+
+check_body_clash:
+  no_fault:
+    - body_contact
+    - body_off_board
+    - body_over_hole
+    - body_past_courtyard
+    - body_tight
+    - body_under_module
+    - body_unjudged
+
+check_bom_sync:
+  no_fault:
+    - bom_dnp_mismatch
+    - bom_dnp_unflagged
+    - bom_lcsc_mismatch
+    - bom_lcsc_unsynced
+    - bom_parts_mismatch
+    - bom_pos_excluded
+    - bom_ref_missing
+    - bom_ref_unknown
+
+check_calcs:
+  modules: [eng/ledger.py]
+  no_fault:
+    - calc_error
+    - entry_invalid
+    - ledger_missing
+    - margin_negative
+    - not_rerun
+    - override_without_reason
+    - result_stale
+    - target_missing
+    - value_missing
+    - value_off_calc
+    - value_unreadable
+
+check_cap_load:
+  no_fault:
+    - cap_load_unknown
+    - no_netlist
+
+check_connector_fit:
+  no_fault:
+    - edge_overhang_off
+    - tht_hole_ipc2222
+    - tht_hole_under_spec
+    - tht_pad_missing
+
+check_converter:
+  no_fault:
+    - converter_cout_low
+    - converter_fb_ripple_low
+    - converter_isat_below_limit
+    - converter_min_on_time
+    - converter_no_headroom
+    - converter_overload
+    - converter_ripple_over_isat
+    - converter_snubber_overpower
+
+check_courtyard:
+  no_fault:
+    - courtyard_body
+
+check_creepage:
+  no_fault:
+    - creepage_return_negative
+    - hv_margin_thin
+    - hv_net_unruled
+
+check_current:
+  no_fault:
+    - entry_wire_undersized
+    - etch_derated_track
+    - plane_missing
+    - pour_neck_pad
+    - pour_neckdown
+    - regulator_gnd_single_via
+    - relief_on_power_pad
+    - stale_override
+    - switch_node_proximity
+    - switch_node_size
+    - switch_node_spur
+
+check_ddr_timing:
+  no_fault:
+    - ddr_dqss_violation
+    - ddr_hold_violation
+    - ddr_leveling_out_of_range
+    - ddr_part_unknown
+    - ddr_rate_over
+    - ddr_slew_clamped
+    - ddr_unrouted
+
+check_decoupling:
+  no_fault:
+    - decoupler_copper
+    - decoupler_ground_copper
+    - decoupler_loop
+    - gnd_stub_long
+    - metadata_mismatch
+    - reg_input_hot_loop
+    - reg_input_no_hf
+
+check_diffpair:
+  no_fault:
+    - diffpair_impedance
+    - diffpair_missing_net
+    - diffpair_open_trunk
+    - diffpair_phase
+    - diffpair_skew
+    - diffpair_via_asymmetry
+    - diffpair_width_imbalance
+
+check_dru_probe:
+  reads:
+    "r['check']": [rules_file_ignored, rule_cannot_fire]
+  no_fault:
+    - rules_file_ignored
+
+check_ep_paste:
+  no_fault:
+    - ep_paste_high
+    - ep_paste_low
+    - ep_paste_missing
+
+check_esd:
+  no_fault:
+    - esd_behind_series
+    - esd_branch_first
+    - esd_clamp_bipolar
+    - esd_clamp_cap
+    - esd_clamp_far
+    - esd_clamp_vrwm
+    - esd_corridor_coupled
+    - esd_ground_far
+    - esd_pair_mismatch
+    - esd_via_first
+    - magjack_led_unprotected
+
+check_fp_attr:
+  no_fault:
+    - fp_attr_unspecified
+
+check_fp_geometry:
+  no_fault:
+    - fp_annulus_vs_record
+    - fp_courtyard_small_vs_stock
+    - fp_drill_small_vs_stock
+    - fp_drill_vs_record
+    - fp_hole_vs_discrete
+    - fp_land_edge_vs_record
+    - fp_land_gap_vs_record
+    - fp_name_vs_part
+    - fp_pad_count_vs_record
+    - fp_pad_numbers_vs_stock
+    - fp_pad_size_vs_record
+    - fp_pad_small_vs_stock
+    - fp_pad_turned_vs_record
+    - fp_pads_vs_discrete
+    - fp_pads_vs_drawing
+    - fp_pads_vs_model
+    - fp_pads_vs_stock
+    - fp_pin1_mark_vs_number
+    - fp_pin1_mark_vs_record
+    - fp_pin1_vs_record
+    - fp_pin_order_vs_drawing
+    - fp_pin_order_vs_model
+    - fp_pin_order_vs_record
+    - fp_pins_vs_landed
+    - fp_pins_vs_name
+    - fp_pitch_vs_discrete
+    - fp_pitch_vs_drawing
+    - fp_pitch_vs_landed
+    - fp_pitch_vs_model
+    - fp_pitch_vs_name
+    - fp_pitch_vs_record
+    - fp_pitch_vs_stock
+    - fp_polarity_vs_discrete
+    - fp_row_spacing_unmeasured_vs_record
+    - fp_row_spacing_vs_record
+    - fp_span_vs_discrete
+    - fp_tab_vs_discrete
+
+check_fp_package:
+  no_fault:
+    - dielectric_mismatch
+    - lcsc_value_mismatch
+    - passive_case_limit
+
+check_fw:
+  modules: [scripts/lib/mcu_clocks.py]
+  no_fault:
+    - fw_classic_bt
+
+check_isolation:
+  no_fault:
+    - iso_clearance
+    - iso_creepage
+    - iso_floating_bridge
+    - iso_inner
+    - iso_net_undeclared
+    - iso_pair_undeclared
+    - iso_part_absent
+    - iso_part_pin_gap
+    - iso_part_rating_short
+    - iso_solid
+    - iso_touching
+
+check_kelvin:
+  no_fault:
+    - sense_tap_bad
+    - sense_tap_missing
+
+check_ldo_esr:
+  no_fault:
+    - ldo_cout_low
+    - ldo_cout_missing
+    - ldo_esr_floor_unproven
+    - ldo_esr_window
+
+check_length_groups:
+  no_fault:
+    - length_group_bound
+    - length_group_no_nets
+    - length_group_open
+    - length_group_undeclared
+    - length_group_unrouted
+
+check_mate_pins:
+  reads:
+    "e.kind": [cable_contact_unknown, cable_type_unknown, cable_map_invalid,
+      cable_pins_mismatch, cable_orientation_ambiguous, cable_map_mismatch]
+  no_fault:
+    - cable_contact_unknown
+    - cable_map_invalid
+    - cable_map_mismatch
+    - cable_orientation_ambiguous
+    - cable_pins_mismatch
+    - cable_type_unknown
+    - mate_family_mismatch
+    - mate_mirrored
+    - mate_pair_unresolved
+    - mate_pin1_mark_mismatch
+    - mate_reverse_hazard
+    - mate_shift_hazard
+    - terminal_rail_unlabelled
+
+check_mating:
+  modules: [scripts/lib/matinglib.py]
+  no_fault:
+    - mating_direction_unknown
+    - mating_mate_invalid
+    - mating_mate_misaligned
+    - mating_model_reversed
+    - mating_mouth_disagrees
+    - mating_mouth_inset
+    - mating_mouth_recessed
+    - mating_silk_arrow_face
+    - mating_zone_blocked
+
+check_model_fit:
+  no_fault:
+    - model_case_mismatch
+    - model_floats
+    - model_height_mismatch
+    - model_in_board
+    - model_into_board_edge
+    - model_mount_height
+    - model_rotation
+    - model_scale
+    - model_unmatched
+    - model_unsettled
+
+check_model_paths:
+  no_fault:
+    - model_path_embed_missing
+    - model_path_outside_workspace
+    - model_path_unanchored
+
+check_pdn:
+  no_fault:
+    - pdn_no_bulk
+    - pdn_value_unread
+
+check_pinouts:
+  modules: [scripts/mate_needs.py]
+  no_fault:
+    - pinout_unresolved
+
+check_power_path:
+  no_fault:
+    - path_open
+
+check_rail_budget:
+  no_fault:
+    - rail_budget_unknown
+
+check_ratings:
+  no_fault:
+    - rating_datasheet_suspect
+    - rating_datasheet_unassessed
+    - rating_no_datasheet_read
+    - rating_outside_recommended
+    - rating_over_temperature
+    - rating_regulator_output_unjudged
+    - rating_unrated
+
+check_reset_drive:
+  no_fault:
+    - drive_glitch
+    - enable_driver_unpowered
+    - enable_floating
+    - enable_on_at_reset
+    - enable_undefined
+    - gate_on_at_reset
+
+check_return_path:
+  modules: [scripts/lib/groundlegs.py]
+  no_fault:
+    - hatch_impedance
+    - missing_stitch_cap
+    - no_reference_plane
+
+check_rf_match:
+  no_fault:
+    - rf_match_no_network
+    - rf_match_value_unknown
+
+check_si:
+  no_fault:
+    - si_crosstalk
+    - si_crosstalk_sim
+    - si_impedance_step
+    - si_impedance_target
+    - si_pair_uncoupled
+    - si_series_mismatch
+    - si_skew
+
+check_silk:
+  no_fault:
+    - silk_illegible
+    - silk_misattributed
+    - silk_polarity_wrong
+    - silk_thin
+
+check_stackup:
+  modules: [scripts/lib/fabmaterial.py]
+  no_fault:
+    - outer_copper_differs
+    - silk_thickness_range
+    - thickness_quote_differs
+
+check_straps:
+  no_fault:
+    - enable_rc
+    - fet_on_at_reset
+    - io_reset_floating
+    - io_reset_holds
+    - io_reset_undefined
+    - load_on_at_reset
+    - mcu_unknown
+    - no_netlist
+    - reset_pull_offboard
+    - set_resistor_jumper
+    - strap_unknown
+
+check_surge:
+  no_fault:
+    - surge_clamp_overstress
+    - surge_clamp_unrated
+    - surge_eft_over_abs_max
+    - surge_fuse_opens
+    - surge_negative_under_abs_min
+    - surge_relies_on_magnetics
+    - surge_series_overstress
+    - surge_vc_over_abs_max
+
+check_testpoints:
+  no_fault:
+    - tc_keepout_track
+    - tc_keepout_via
+    - tc_paste
+    - tp_coverage_low
+    - tp_fixture
+    - tp_rail_no_access
+
+check_thermal:
+  modules: [scripts/lib/thermal_load.py]
+  no_fault:
+    - thermal_constraint
+    - thermal_enclosure
+    - thermal_governor
+    - thermal_heatsink
+    - thermal_ripple
+    - thermal_stated_load
+    - thermal_unlisted
+    - thermal_vias
+
+check_transformer:
+  no_fault:
+    - xfmr_bridge_loaded
+    - xfmr_bridge_missing
+    - xfmr_turns
+    - xfmr_winding_open
+    - xfmr_winding_shorted
+
+check_usb_phy:
+  no_fault:
+    - usb_c_orientation
+    - usb_cc_rd_missing
+    - usb_cc_rd_tolerance
+    - usb_cc_rd_value
+    - usb_cc_unknown
+    - usb_choke_unknown
+    - usb_dm_pullup
+    - usb_dp_pullup_extra
+    - usb_dp_pullup_missing
+    - usb_dp_pullup_rail
+    - usb_pd_sink_switch_unused
+    - usb_phy_unknown
+    - usb_series_r_missing
+    - usb_series_r_unwanted
+    - usb_series_r_value
+
+check_via_stubs:
+  no_fault:
+    - backdrill_cuts_net
+    - backdrill_fab_unknown
+    - backdrill_missing
+    - backdrill_not_offered
+    - backdrill_stub_long
+    - backdrill_too_deep
+    - via_no_return
+    - via_return_far
+
+check_vias:
+  no_fault:
+    - stackup_unbalanced
+    - via_aspect
+    - via_core
+    - via_drill
+    - via_hdi_layers
+    - via_hole_spacing
+    - via_laser_depth
+    - via_needs_hdi
+    - via_ring
+    - via_span_unbuilt
+    - via_spans_cross
+    - via_type_span
+
+fp_verify:
+  no_fault:
+    - annulus_floor
+    - annulus_mismatch
+    - bga_numbering
+    - drill_mismatch
+    - land_gap
+    - land_pattern_invalid
+    - no_courtyard
+    - pad_count
+    - pad_count_ep
+    - pad_numbering_direction
+    - pad_numbering_tied
+    - pad_pitch
+    - pad_size
+    - pad_turned
+    - pin1_depopulated
+    - pin1_mark_off_corner
+    - pin1_missing
+    - row_spacing
+    - row_spacing_unmeasured
+    - stroked_pad_primitive
+
+mlcc_dcbias:
+  no_fault:
+    - cap_dc_bias_low
+    - cap_overvoltage
+    - pin_cap_dc_bias_low
+    - rail_c_above_max
+
+netlist_audit:
+  modules: [scripts/lib/pin_contracts.py]
+  no_fault:
+    - abs_max_margin
+    - below_min_stable_gain
+    - bus_cap_load
+    - bus_member_dropped
+    - bus_order_flipped
+    - bus_reversed
+    - debug_pin_wrong
+    - debug_pins_reused
+    - diffpair_naming
+    - diffpair_unpaired
+    - diode_forward_short
+    - drive_level_mismatch
+    - driver_contention
+    - gpio_over
+    - gpio_total_over
+    - i2c_address_collision
+    - i2s_mclk_domain
+    - idle_pull_asserted
+    - input_common_mode
+    - io_domain_pull_rail
+    - io_overvoltage
+    - io_series_drop
+    - latch_enable_held
+    - latch_enable_polarity
+    - ldo_heat
+    - line_input_headroom
+    - mcu_i2c_role
+    - mcu_input_only_drive
+    - mcu_pwm_pair
+    - mcu_pwm_timer
+    - metadata_mismatch
+    - missing_net
+    - missing_ref
+    - netlist_diff
+    - offboard_input_clamp
+    - offboard_input_floating
+    - offboard_input_over
+    - offboard_input_rail_absent
+    - offboard_input_unprotected
+    - offboard_input_weak_pull
+    - opamp_input_dc_via_connector_only
+    - opamp_input_no_dc_path
+    - pair_lane_order
+    - pair_split
+    - pin_contention
+    - pin_element
+    - pin_level
+    - pin_net_direction
+    - pin_net_swap
+    - pin_no_net
+    - pin_open
+    - pin_part_missing
+    - pin_role_net
+    - pin_state
+    - pin_tied
+    - pin_undriven
+    - polarity_net_name
+    - polarized_cap_reverse
+    - power_good_unused
+    - power_no_consumers
+    - power_path_body_diode
+    - power_undeclared
+    - protector_cell_side
+    - protector_orientation
+    - pull_vs_leakage
+    - rail_over
+    - switched_load_droop
+    - symbol_pinmap
+    - symbol_value_mismatch
+    - symmetric_swap
+    - transceiver_drives_host_bus
+    - uart_direction
+    - uart_flow_swap
+    - vbus_over

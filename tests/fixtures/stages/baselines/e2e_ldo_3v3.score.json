@@ -21,7 +21,8 @@
    "bom_usd": 1.0452,
    "qty": 10,
    "bom_lines": 4,
-   "unpriced": []
+   "unpriced": [],
+   "unmatched": []
   },
   "checks": [
    {
@@ -64,8 +65,8 @@
    {
     "id": "layout:legality",
     "category": "layout",
-    "score": 1.0,
-    "value": 0,
+    "score": 0.2,
+    "value": 4,
     "bound": 0
    },
    {
@@ -90,7 +91,8 @@
     "bound": 0.6,
     "qty": 10,
     "priced_lines": 4,
-    "unpriced": []
+    "unpriced": [],
+    "unmatched": []
    }
   ]
  },
@@ -123,22 +125,22 @@
  },
  "penalties": {
   "electrical_shortfall": 0.0,
-  "layout_shortfall": 0.1193,
+  "layout_shortfall": 0.2526,
   "cost_shortfall": 0.742
  },
- "composite": 71.64,
+ "composite": 68.98,
  "composite_inputs": "full",
  "known_answer": null,
  "e2e": {
   "categories": {
    "electrical": 1.0,
-   "layout": 0.8807,
+   "layout": 0.7474,
    "cost": 0.258
   },
   "eebench_equiv": 74.03
  },
  "_baseline": {
-  "created": "2026-09-27",
+  "created": "2026-12-19",
   "kicad_version": "10.0.6"
  }
 }

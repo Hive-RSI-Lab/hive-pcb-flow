@@ -17,6 +17,12 @@ MECH-05, a declared mated pair (constraints.json "mating_pairs"):
    bottom-side connector mirrored against its mate (#474; 5 of 18 bring-up
    post-mortems in reference/ingest/dfm-assembly.md). One error naming the
    cause, on top of the per-pin mate_pin_mismatch errors.
+ - mate_pin1_mark_mismatch: a stack or flip pair where the pad nearest this
+   connector's silk pin-1 mark (a dot, a small triangle, or KiCad's free
+   L-corner) meets a pad other than the mate's position 1 - the pad nearest
+   the mate's own mark, else its pad 1. Whoever lines the marks up at
+   assembly plugs it in the wrong way (#1590). A connector with no mark, or
+   marks that disagree, is not judged; the pair's fact carries "pin1".
 
 MECH-05, on this board alone (reference/connector_pinmap.yaml
 standard_headers, a mate whose pinout is a standard):
@@ -45,6 +51,17 @@ MECH-06, on this board alone:
  - mate_unkeyed_rail_swap: two connectors with the same footprint in an
    unkeyed family carry different nets on a pin where either carries a supply
    rail, so a plug made for one, put in the other, meets the wrong rail.
+ - terminal_rail_unlabelled (warning): the same for screw terminals (a
+   "wired" family): any wire fits any terminal, so it is a warning on each,
+   and only when no IN/OUT or rail-name silk text sits within 3 mm (#1590).
+ - mate_shift_hazard / mate_reverse_hazard (warnings): a single-row unkeyed
+   connector (ref J/P/CN/CON/X, not in a declared stack or flip pair) whose
+   plug put on one pin over, or turned round, makes a rail meet ground or
+   another rail, or a supply meet a driven output (SWD/JTAG, UART TX, SPI
+   out by name, or a pad of pintype output). One warning per connector and
+   way, listing the pin pairs; constraints.json "plug_notes" [{"ref",
+   "shift", "reverse"}] stating the consequence quiets it (#1590). Every
+   connector judged is in the plug_hazards fact.
 
 Cables (#485): a "cable" mount with a "cable" description resolves which pin
 meets which from the cable and the sockets (lib/cablelib.py has the proof):
@@ -95,7 +112,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import cablelib  # noqa: E402
 import checklib  # noqa: E402
 import placelib  # noqa: E402
+import sexpdata  # noqa: E402
 import yaml  # noqa: E402
+from geom import (_head, _is_node, _kid, _kids, _nums, _rot, _strs,  # noqa: E402
+                  _tok, fp_field)
 
 SCRIPT = "check_mate_pins"
 TABLE = (Path(__file__).resolve().parents[1] / "reference"
@@ -153,6 +173,149 @@ def is_rail(net: str | None) -> bool:
 
 def is_supply(net: str | None) -> bool:
     return is_gnd(net) or is_rail(net)
+
+
+# A net a push-pull driver holds (SWD/JTAG, UART TX, SPI clock and data out),
+# by name; a pad with pintype "output" on the net says so too.
+DRIVE_RE = re.compile(r"^(SWCLK|SWDIO|SWO|TCK|TMS|TDI|TDO|MOSI|COPI|SCK|SCLK|"
+                      r"TXD?\d*)$|_TXD?\d*$", re.I)
+MARK_R_MM = 0.5       # a silk dot: circle radius at most this
+MARK_SPAN_MM = 1.0    # a silk triangle or blob: poly span at most this
+MARK_L_MM = 2.0       # each arm of a free silk L-corner at most this long
+LABEL_MM = 3.0        # silk text this near a terminal labels it
+LABEL_WORDS = {"IN", "OUT", "INPUT", "OUTPUT", "VIN", "VOUT"}
+
+
+def _hidden(node) -> bool:
+    for c in node[1:]:
+        if not _is_node(c) and _tok(c) == "hide":
+            return True
+        if _is_node(c) and _head(c) == "hide" and (
+                len(c) < 2 or _tok(c[1]) != "no"):
+            return True
+        if _is_node(c) and _head(c) == "effects" and _hidden(c):
+            return True
+    return False
+
+
+def _layer(node) -> str:
+    lay = _kid(node, "layer")
+    return (_strs(lay) or [""])[0] if lay is not None else ""
+
+
+def _xy(node, name):
+    k = _kid(node, name)
+    n = _nums(k) if k is not None else []
+    return (n[0], n[1]) if len(n) >= 2 else None
+
+
+def _silk_marks(fp) -> list[tuple[float, float]]:
+    """Pin-1 marks in a footprint's silk, in its own frame: a small dot
+    (circle), a small filled triangle or blob (poly), or a free L-corner (two
+    short perpendicular lines meeting at a point no other silk line touches,
+    KiCad's PinHeader and PinSocket mark)."""
+    marks, lines = [], []
+    for g in fp[1:]:
+        if not _is_node(g) or not _layer(g).endswith("SilkS"):
+            continue
+        head = _head(g)
+        if head == "fp_circle":
+            c, e = _xy(g, "center"), _xy(g, "end")
+            if c and e and math.dist(c, e) <= MARK_R_MM:
+                marks.append(c)
+        elif head == "fp_poly":
+            pts = _kid(g, "pts")
+            xy = [tuple(_nums(q)[:2]) for q in (_kids(pts, "xy")
+                                                if pts is not None else [])]
+            if xy and max(math.dist(a, b) for a in xy for b in xy) \
+                    <= MARK_SPAN_MM:
+                marks.append((sum(x for x, _ in xy) / len(xy),
+                              sum(y for _, y in xy) / len(xy)))
+        elif head == "fp_line":
+            a, b = _xy(g, "start"), _xy(g, "end")
+            if a and b:
+                lines.append((a, b))
+    ends: dict = {}
+    for i, (a, b) in enumerate(lines):
+        for q in (a, b):
+            ends.setdefault((round(q[0], 3), round(q[1], 3)), []).append(i)
+    for corner, ids in ends.items():
+        if len(ids) != 2:
+            continue
+        arms = []
+        for i in ids:
+            a, b = lines[i]
+            far = b if (round(a[0], 3), round(a[1], 3)) == corner else a
+            arms.append((far[0] - corner[0], far[1] - corner[1], far))
+        (ux, uy, fa), (vx, vy, fb) = arms
+        la, lb = math.hypot(ux, uy), math.hypot(vx, vy)
+        if not (0 < la <= MARK_L_MM and 0 < lb <= MARK_L_MM) \
+                or abs(ux * vx + uy * vy) > 0.01 * la * lb \
+                or min(abs(ux), abs(uy)) > 0.01 or min(abs(vx), abs(vy)) > 0.01:
+            continue
+        if any(len(ends[(round(f[0], 3), round(f[1], 3))]) != 1
+               for f in (fa, fb)):
+            continue
+        marks.append(corner)
+    return marks
+
+
+def board_extras(path: Path) -> dict:
+    """What PlaceModel does not keep: {"marks": {ref: [(x, y)]} silk pin-1
+    marks in the footprint's frame, "outputs": nets a pad with pintype
+    "output" drives, "texts": [(text, x, y)] visible silk text on the board
+    (gr_text, and footprint text other than the reference)."""
+    tree = sexpdata.loads(Path(path).read_text(encoding="utf-8"))
+    marks, outputs, texts = {}, set(), []
+    for g in _kids(tree, "gr_text"):
+        at = _xy(g, "at")
+        if at and _layer(g).endswith("SilkS") and not _hidden(g) \
+                and _strs(g):
+            texts.append((_strs(g)[0], at[0], at[1]))
+    for fp in _kids(tree, "footprint"):
+        ref = fp_field(fp, "Reference")
+        if not ref:
+            continue
+        marks[ref] = _silk_marks(fp)
+        at = _nums(_kid(fp, "at")) if _kid(fp, "at") is not None else [0, 0]
+        ang = at[2] if len(at) > 2 else 0.0
+        for pad in _kids(fp, "pad"):
+            pt, pn = _kid(pad, "pintype"), _kid(pad, "net")
+            if pt is not None and pn is not None and \
+                    (_strs(pt) or [""])[0] == "output" and _strs(pn):
+                outputs.add(canon(_strs(pn)[-1]))
+        for t in _kids(fp, "fp_text") + _kids(fp, "property"):
+            st = _strs(t)
+            if _head(t) == "fp_text":
+                kind = str(_tok(t[1])) if len(t) > 1 else ""
+                text = str(_tok(t[2])) if len(t) > 2 else ""
+            else:
+                kind, text = (st[0] if st else ""), (st[1] if len(st) > 1
+                                                     else "")
+            loc = _xy(t, "at")
+            if kind.lower() == "reference" or not text or loc is None \
+                    or not _layer(t).endswith("SilkS") or _hidden(t):
+                continue
+            dx, dy = _rot(loc[0], loc[1], -ang)   # as Footprint.to_abs
+            texts.append((text, at[0] + dx, at[1] + dy))
+    outputs.discard(None)
+    return {"marks": marks, "outputs": outputs, "texts": texts}
+
+
+def mark_pad(fp, marks) -> str | None:
+    """The pad every silk mark is clearly nearest (under 0.7 of the next
+    pad's distance), or None (no mark, or marks that disagree)."""
+    pads = [(p.number, p.local) for p in fp.pads if p.number]
+    if not marks or len(pads) < 2:
+        return None
+    hit = set()
+    for m in marks:
+        ds = sorted((math.dist(m, xy), num) for num, xy in pads)
+        nxt = next((d for d, n in ds[1:] if n != ds[0][1]), None)
+        if nxt is None or ds[0][0] >= 0.7 * nxt:
+            return None
+        hit.add(ds[0][1])
+    return hit.pop() if len(hit) == 1 else None
 
 
 def _pads(fp) -> list[tuple[str, str | None, float, float]]:
@@ -336,12 +499,50 @@ def _resolve_mate(pair: dict, pcb: Path, cons_dir: Path | None, model,
     return cache[path], path
 
 
+def _extras(path: Path, cache: dict) -> dict:
+    if path not in cache:
+        cache[path] = board_extras(path)
+    return cache[path]
+
+
+def pin1_violation(ref, mref, mname, a_fp, b_fp, met, a_ex, b_ex):
+    """(error or None, fact or None): the pad nearest this connector's silk
+    pin-1 mark must meet the mate's position 1 - the pad nearest its own mark,
+    else its pad 1 (#1590). A board without a mark is not judged."""
+    a_mark = mark_pad(a_fp, a_ex["marks"].get(ref, []))
+    if a_mark is None:
+        return None, None
+    b_mark = mark_pad(b_fp, b_ex["marks"].get(mref, []))
+    b_nums = {p.number for p in b_fp.pads if p.number}
+    b_pos1, how = (b_mark, "its silk mark") if b_mark is not None else (
+        ("1", "its pad 1") if "1" in b_nums else (None, None))
+    meet = next((m for m in met if m[0][0] == a_mark), None)
+    if b_pos1 is None or meet is None:
+        return None, None
+    fact = {"mark_pad": a_mark, "meets": meet[1][0], "mate_pos1": b_pos1,
+            "mate_pos1_from": "mark" if b_mark is not None else "pad 1"}
+    if meet[1][0] == b_pos1:
+        return None, fact
+    return checklib.violation(
+        "mate_pins", "error", (meet[0][2], meet[0][3]), None, meet[0][1],
+        [ref],
+        f"{ref}'s silk pin-1 mark is at its pin {a_mark}, which meets {mref} "
+        f"pin {meet[1][0]} on {mname}; {mref}'s position 1 ({how}) is pin "
+        f"{b_pos1}. Whoever lines the marks up plugs it in the wrong way: "
+        f"move the mark, or renumber the footprint",
+        SCRIPT, kind="mate_pin1_mark_mismatch", connector=ref, mate=mref,
+        pin=a_mark, mate_pin=meet[1][0], mate_pos1=b_pos1), fact
+
+
 def pair_violations(model, pcb: Path, pairs: list, cons_dir: Path | None,
-                    table: dict, cables: list | None = None
+                    table: dict, cables: list | None = None,
+                    extras: dict | None = None
                     ) -> tuple[list[dict], list[dict]]:
     out, facts, cache = [], [], {}
     if cables is None:
         cables = []
+    if extras is None:
+        extras = {}
     for pair in pairs:
         ref, mref = pair.get("ref"), pair.get("mate_ref")
         mount = pair.get("mount", "stack")
@@ -456,6 +657,14 @@ def pair_violations(model, pcb: Path, pairs: list, cons_dir: Path | None,
         fact = {"ref": ref, "mate_ref": mref, "mate_pcb": mpath.name,
                 "mount": mount, "pins": len(met), "mismatched": bad,
                 "compared": _compared(met, nmap)}
+        if mount != "cable":
+            v, pin1 = pin1_violation(ref, mref, mpath.name, a_fp, b_fp, met,
+                                     _extras(pcb, extras),
+                                     _extras(mpath, extras))
+            if v is not None:
+                out.append(v)
+            if pin1 is not None:
+                fact["pin1"] = pin1
         if res:
             fact["cable"] = {k: res[k] for k in ("name", "type", "note", "pins")}
         facts.append(fact)
@@ -565,13 +774,16 @@ def standard_violations(model, table: dict, declared: set,
     return out
 
 
-def unkeyed_violations(model, table: dict) -> list[dict]:
+def unkeyed_violations(model, table: dict, texts: list | None = None
+                       ) -> list[dict]:
     groups: dict[str, list] = {}
+    wired: dict[str, list] = {}
     for fp in sorted(model.footprints.values(), key=lambda f: f.ref):
         fam = family(fp.fpid, table)
         if fam is not None and not fam.get("keyed", True):
-            groups.setdefault(fp.fpid, []).append(fp)
-    out = []
+            (wired if fam.get("wired") else groups).setdefault(
+                fp.fpid, []).append(fp)
+    out = terminal_warnings(wired, texts or [])
     for fps in groups.values():
         for i, a in enumerate(fps):
             a_nets = {p[0]: p for p in _pads(a)}
@@ -596,6 +808,146 @@ def unkeyed_violations(model, table: dict) -> list[dict]:
 
 
 CONNECTOR_REF_RE = re.compile(r"^(J|P|CN|CON|X)\d")
+
+
+def _drive(net, outputs: set) -> bool:
+    name = canon(net)
+    return bool(name) and not is_supply(name) and (
+        name in outputs or bool(DRIVE_RE.search(name)))
+
+
+def hazard(p, q, outputs: set) -> str | None:
+    """Why net p meeting net q is harm, or None: a rail on ground, two rails
+    tied, or a supply against a driven output."""
+    cp, cq = canon(p), canon(q)
+    if cp is None or cq is None or cp == cq:
+        return None
+    if (is_rail(p) and is_gnd(q)) or (is_gnd(p) and is_rail(q)):
+        return "a rail shorted to ground"
+    if is_rail(p) and is_rail(q):
+        return "two rails tied together"
+    for a, b in ((p, q), (q, p)):
+        if is_supply(a) and _drive(b, outputs):
+            return ("a driven output shorted to ground" if is_gnd(a) else
+                    "a supply on a driven output")
+    return None
+
+
+def _row_pads(fp) -> list:
+    """The numbered pads of a one-row connector in order along the row."""
+    pads = [p for p in fp.pads if p.number]
+    xs = [p.local[0] for p in pads]
+    ys = [p.local[1] for p in pads]
+    k = 0 if max(xs) - min(xs) >= max(ys) - min(ys) else 1
+    return sorted(pads, key=lambda p: p.local[k])
+
+
+def plug_hazards(model, table: dict, skip: set, notes: dict, outputs: set
+                 ) -> tuple[list[dict], list[dict]]:
+    """A single-row unkeyed connector (bare header or socket) takes its plug
+    one pin over, or turned round, as easily as the right way (#1590).
+    mate_shift_hazard: two neighbouring pins whose nets would meet;
+    mate_reverse_hazard: pin k against pin n+1-k. Each is a warning, once per
+    connector, unless plug_notes states that consequence. (violations,
+    facts)."""
+    out, facts = [], []
+    for fp in sorted(model.footprints.values(), key=lambda f: f.ref):
+        fam = family(fp.fpid, table)
+        if fp.ref in skip or not CONNECTOR_REF_RE.match(fp.ref) \
+                or fam is None or fam.get("keyed", True) or fam.get("wired"):
+            continue
+        geo = row_geometry(fp)
+        if geo is None or geo["rows"] != 1:
+            continue
+        row = _row_pads(fp)
+        n = len(row)
+        note = notes.get(fp.ref) or {}
+        stated = {"shift": note.get("shift"), "reverse": note.get("reverse")}
+        fact = {"ref": fp.ref, "pins": n, "shift": [], "reverse": []}
+        found = {
+            "shift": [(a, b, w) for a, b in zip(row, row[1:])
+                      if (w := hazard(a.net, b.net, outputs))],
+            "reverse": [(row[i], row[n - 1 - i], w) for i in range(n // 2)
+                        if (w := hazard(row[i].net, row[n - 1 - i].net,
+                                        outputs))]}
+        short = fp.fpid.split(":")[-1]
+        for what, hits in found.items():
+            fact[what] = [f"{a.number}-{b.number}" for a, b, _ in hits]
+            if not hits:
+                continue
+            if stated[what]:
+                fact.setdefault("noted", {})[what] = stated[what]
+                continue
+            meets = "; ".join(f"pin {a.number} ({a.net}) on pin {b.number} "
+                              f"({b.net}): {w}" for a, b, w in hits)
+            how = ("put on one pin over" if what == "shift" else
+                   "turned round")
+            x, y = fp.to_abs(hits[0][0].local)
+            out.append(checklib.violation(
+                "mate_pins", "warning", (x, y), None, hits[0][0].net,
+                [fp.ref],
+                f"{fp.ref} ({short}) is an unkeyed single row: a plug "
+                f"{how} meets {meets}. Use a keyed connector, move the "
+                f"pins apart, or state what happens in constraints "
+                f"plug_notes {{\"ref\": \"{fp.ref}\", \"{what}\": ...}}",
+                SCRIPT, kind=f"mate_{what}_hazard", connector=fp.ref,
+                pairs=[[a.number, b.number] for a, b, _ in hits]))
+        facts.append(fact)
+    return out, facts
+
+
+def _labelled(fp, texts: list, rails: set) -> bool:
+    """Silk text within LABEL_MM of the terminal's pads saying IN/OUT or
+    naming one of its rails ("12V" for +12V)."""
+    pads = fp.pad_centers_abs()
+    if not pads:
+        return False
+    pad = max([max(p.size) for p in fp.pads] + [0.0]) / 2 + LABEL_MM
+    x0, x1 = min(p[2] for p in pads) - pad, max(p[2] for p in pads) + pad
+    y0, y1 = min(p[3] for p in pads) - pad, max(p[3] for p in pads) + pad
+    names = {r.lstrip("+") for r in rails} | rails
+    for text, x, y in texts:
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            continue
+        words = {w.upper() for w in re.findall(r"[+\-]?[\w.]+", text)}
+        if words & LABEL_WORDS or words & names or \
+                {w.lstrip("+") for w in words} & names:
+            return True
+    return False
+
+
+def terminal_warnings(groups: dict, texts: list) -> list[dict]:
+    """Same-footprint screw terminals (a wired family) carrying different
+    rails: a wire meant for one fits the other, so each wants a label."""
+    out = []
+    for fps in groups.values():
+        twins: dict[str, set] = {}
+        for i, a in enumerate(fps):
+            a_nets = {p[0]: p[1] for p in _pads(a)}
+            for b in fps[i + 1:]:
+                if any(canon(a_nets.get(num)) != canon(bnet) and (
+                        is_rail(a_nets.get(num)) or is_rail(bnet))
+                        for num, bnet, _, _ in _pads(b) if num in a_nets):
+                    twins.setdefault(a.ref, set()).add(b.ref)
+                    twins.setdefault(b.ref, set()).add(a.ref)
+        for fp in fps:
+            if fp.ref not in twins:
+                continue
+            rails = {canon(p.net) for p in fp.pads if is_rail(p.net)}
+            if _labelled(fp, texts, rails):
+                continue
+            others = sorted(twins[fp.ref])
+            out.append(checklib.violation(
+                "mate_pins", "warning", fp.center_abs(), None, None,
+                [fp.ref] + others,
+                f"{fp.ref} ({fp.fpid.split(':')[-1]}) is the same screw "
+                f"terminal as {', '.join(others)} but carries "
+                f"{', '.join(sorted(rails)) or 'no rail'}, and no IN/OUT or "
+                f"rail-name silk text sits within {LABEL_MM:g} mm: a wire "
+                f"meant for one goes into the other. Label it on silk",
+                SCRIPT, kind="terminal_rail_unlabelled", connector=fp.ref,
+                twins=others, rails=sorted(rails)))
+    return out
 
 
 def identical_connectors(model, table: dict) -> tuple[list[str], list[str]]:
@@ -643,14 +995,26 @@ def run(argv=None):
         raise checklib.CheckError(
             "constraints mating_pairs must be a list of {ref, mate_ref, ...} "
             "or {ref, mate_standard}")
+    notes = cons.get("plug_notes") or []
+    if not isinstance(notes, list) or not all(
+            isinstance(n, dict) and isinstance(n.get("ref"), str)
+            and all(isinstance(n.get(k, ""), str) for k in ("shift",
+                                                             "reverse"))
+            for n in notes):
+        raise checklib.CheckError(
+            "constraints plug_notes must be a list of {ref, shift, reverse} "
+            "with string values")
+    notes = {n["ref"]: n for n in notes}
     stated = [p for p in pairs if p.get("mate_standard")]
     pairs = [p for p in pairs if p.get("mate_ref")]
     table = load_table()
     model = placelib.PlaceModel(pcb)
     cons_dir = Path(args.constraints).parent if args.constraints else None
     cables: list = []
+    extras: dict = {}
     violations, facts = pair_violations(model, pcb, pairs, cons_dir, table,
-                                        cables)
+                                        cables, extras)
+    here = _extras(pcb, extras)
     found, stated_facts, stated_left = stated_violations(model, stated, table)
     violations += found
     if args.wireviz:
@@ -661,7 +1025,14 @@ def run(argv=None):
     unread: list = []
     violations += standard_violations(
         model, table, {p.get("ref") for p in pairs + stated}, judged, unread)
-    violations += unkeyed_violations(model, table)
+    violations += unkeyed_violations(model, table, here["texts"])
+    # a declared stack or flip pair is judged pin by pin already
+    skip = {p["ref"] for p in pairs if p.get("mount", "stack") != "cable"}
+    skip |= {p["mate_ref"] for p in pairs if p.get("mount", "stack") !=
+             "cable" and not p.get("mate_pcb")}
+    found, plug_facts = plug_hazards(model, table, skip, notes,
+                                     here["outputs"])
+    violations += found
     for v in violations:
         v["check"] = "mate_pins"
     groups, left = identical_connectors(model, table)
@@ -672,9 +1043,11 @@ def run(argv=None):
     return checklib.report(
         SCRIPT, str(pcb), violations, pairs=facts, stated_mates=stated_facts,
         standard_headers=judged, unkeyed_groups=groups, not_judged=left,
-        nothing_to_judge=None if compared or groups or judged else
-        "no mating_pairs compared, no identical unkeyed connectors and no "
-        "standard header on B.Cu"), args.out
+        plug_hazards=plug_facts,
+        nothing_to_judge=None if compared or groups or judged or plug_facts
+        else "no mating_pairs compared, no identical unkeyed connectors, no "
+        "standard header on B.Cu and no single-row unkeyed connector"
+        ), args.out
 
 
 def main(argv=None) -> int:

@@ -17,6 +17,9 @@ a narrow trace across the part.
 
 neck_width(necks, net, layer, shape) -> the narrowest neck width whose zone
 holds the whole shape (a point, a track's centre line), or None.
+
+read_width_rules(pcb) / rule_width(rules, net, line, width) -> the width DRC
+holds one track to, for a writer that lays a short stub (stitch_vias, #1978).
 """
 from __future__ import annotations
 
@@ -89,6 +92,56 @@ def neck_width(necks: dict, net: str, layer: str, shape) -> float | None:
     ws = [w for zone, w in (necks.get(net) or {}).get(layer, [])
           if zone.buffer(1e-6).covers(shape)]
     return min(ws) if ws else None
+
+
+def read_width_rules(pcb: Path) -> dict:
+    """The .kicad_dru's track_width minimums as DRC holds a track to them:
+    {"base": the floor of every net, "floors": {net: mm}, "held": {net:
+    [(courtyard, mm)]}}. {} when the board has none."""
+    scripts_dir = Path(__file__).resolve().parents[1]
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import route_critical as rc
+    pcb = Path(pcb)
+    dru = pcb.with_suffix(".kicad_dru")
+    if not dru.is_file():
+        return {}
+    base = max((r["min_mm"] for r in rc.parse_dru_rules(
+        dru.read_text(encoding="utf-8"))
+        if r["constraint"] == "track_width" and r["condition"] is None
+        and not r["layer"]), default=0.0)
+    floors = rc.dru_net_floors(dru, "track_width")
+    held: dict = {}
+    necks = rc.dru_neck_rules(dru, "track_width")
+    if necks:
+        import placelib
+        fps = placelib.PlaceModel(pcb).footprints
+        for r in necks:
+            cy = courtyard_abs(fps.get(r["ref"]))
+            if cy is not None and not cy.is_empty:
+                held.setdefault(r["net"], []).append((cy, r["min_mm"]))
+    if not (base or floors or held):
+        return {}
+    return {"base": base, "floors": floors, "held": held}
+
+
+def rule_width(rules: dict, net: str, line, width: float) -> float:
+    """The least width >= `width` at which a track of `net` along `line`
+    meets read_width_rules' minimums: the net's own floor, or the neck
+    minimum of the courtyards its copper meets (the widest, where it meets
+    several). A wider track may reach one more courtyard, so it is asked
+    again at each width it grows to."""
+    if not rules:
+        return width
+    floor = max(rules["floors"].get(net, 0.0), rules["base"])
+    held = rules["held"].get(net, [])
+    while True:
+        poly = line.buffer(width / 2)
+        need = max((mm for cy, mm in held if cy.intersects(poly)),
+                   default=floor)
+        if need <= width + 1e-9:
+            return width
+        width = need
 
 
 def under_width_rules(bg, widths: dict, necks: dict, uuids) -> list[dict]:

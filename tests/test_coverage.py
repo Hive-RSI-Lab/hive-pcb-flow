@@ -304,6 +304,8 @@ def test_instance_level_envelope_optional_and_proven_needs_evidence(tmp_path):
     ({"kind": "checklist"}, "kind"),
     ({"requires": []}, "requires"),
     ({"requires": [{"class": "vibes", "min_level": "topology"}]}, "CLASSES"),
+    ({"requires": [{"class": knowledgelib.PART_CLASS,
+                    "min_level": "topology"}]}, "CHECKLIST_CLASSES"),
     ({"requires": [{"class": "emi", "min_level": "deep"}]}, "min_level"),
     ({"applies": {}}, "no slot can ever use"),
     ({"maturity": "approved", "approval": ...}, "approval block"),
@@ -661,6 +663,25 @@ def test_part_slot_layout_extraction_present_thin_missing(tmp_path, lib):
     assert gap_ids == {"part:C2", "part:C3"}
     g = next(g for g in payload["gaps"] if g["slot"] == "part:C2")
     assert g["mpn"] == "REG-B" and "thin" in g["reasons"][0]
+
+
+def test_a_part_gap_can_be_answered_with_the_class_it_names(tmp_path, lib):
+    """The class a part gap asks for lints, and a record holding it covers the
+    slot (it was not in CLASSES, so no answer to a part gap validated)."""
+    recs, cls = lib
+    parts = {"parts": [{"ref_prefix_hint": "U", "lcsc": "C3", "mpn": "REG-C",
+                        "block": "B3"}]}
+    ws = buck_ws(tmp_path, parts=parts)
+    payload, _ = cov(tmp_path, ws, (recs, cls))
+    g = next(g for g in payload["gaps"] if g["slot"] == "part:C3")
+    asked = [m["class"] for m in g["missing"]]
+    write_record(recs, "reg-c-layout", classes=asked, level="part",
+                 applies={"topologies": [], "packages": [], "interfaces": [],
+                          "parts": ["REG-C"]},
+                 envelope={"vin_v": {"max": 30}})
+    assert not [p for p in knowledgelib.validate(recs) if "unknown class" in p]
+    payload, _ = cov(tmp_path, ws, (recs, cls))
+    assert slot(payload, "part:C3")["verdict"] == "covered"
 
 
 def test_part_level_record_covers_a_part_without_extraction(tmp_path, lib):

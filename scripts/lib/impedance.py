@@ -490,6 +490,37 @@ def diff_pair(zdiff_target: float, h: float, t: float, er: float,
     return round(w, 4), round(s, 4)
 
 
+def is_edge_gap(pitch: float, width: float) -> bool:
+    """True when a pair's `pitch` can't be centre to centre: at or under the
+    solved track width the two tracks would touch, so somebody wrote the
+    edge-to-edge gap."""
+    return pitch <= width
+
+
+def pitch_problem(dp: dict, width: float, gap: float) -> str | None:
+    """What is wrong with a diff_pairs entry's `gap_mm` (centre to centre)
+    against the pair's solved outer width and edge gap, or None (#1986).
+    Under width + gap the pair is drawn closer than the diff_pair_gap minimum
+    rules_gen writes; short by less than 10 % of the gap is let pass. A pair
+    pinned to inner `layers` only is left out: its geometry is another."""
+    if dp.get("gap_mm") is None:
+        return None
+    layers = dp.get("layers") or ["F.Cu"]
+    pitch, want = float(dp["gap_mm"]), width + gap
+    if pitch >= want - 0.1 * gap or all(ly.startswith("In") for ly in layers):
+        return None
+    text = (f"diff pair {dp['p']}/{dp['n']}: gap_mm {pitch:g} is centre to centre, but the "
+            f"pair solves to {width:.4f} mm tracks with a {gap:.4f} mm edge gap "
+            f"(the .kicad_dru diff_pair_gap minimum)")
+    if is_edge_gap(pitch, width):
+        text += ("; no pitch is that small, so it reads as an edge-to-edge gap "
+                 "and routing ignores it")
+    else:
+        text += (f"; a {pitch:g} mm pitch draws the pair closer than that "
+                 "minimum")
+    return text + f". Write gap_mm {want:.4f}, or leave it out"
+
+
 def geometry_for(profile: dict, h: float, er: float, cu_oz: float = 1.0,
                  method: str | None = None) -> dict:
     """Resolve one impedance profile against a physical stackup gap.

@@ -1,5 +1,6 @@
 """check_surge.py - IEC 61000-4-5 surge and IEC 61000-4-4 EFT on declared
-cable ports (hive-hwde #492).
+cable ports (hive-hwde #492), and a braking motor's energy on its supply
+(#1634, at the end).
 
 check_esd looks at nanosecond strikes from a finger. A cable brings something
 slower and far more energetic: the combination wave delivers 500 A per kV
@@ -74,6 +75,33 @@ current, one between the first and a secondary clamp the secondary's; each
 part is judged once, at the worst current over all ports, modes and both
 polarities. Parts nothing rates go in the report as series_unrated.
 
+A motor that brakes is a generator (#1634). A supply that can't take current
+back leaves the bus capacitors to hold all of it. Declared too, one entry per
+bus, since neither the motor nor its load is in the board:
+
+  "surge": {"regen": [{"net": "+24V",
+                       "v_bus": 26.4,           // highest supply voltage
+                       "energy_j": 0.5,         // or the two below
+                       "inertia_kgm2": 2e-5, "max_rpm": 3000,
+                       "returned": 0.8,         // share that comes back, 1
+                       "extra_cap_uf": 1000,    // on the bus, off this board
+                       "held_v": 30}]}          // brake chopper or battery
+
+    E = energy_j, or returned * 1/2 J w^2
+    V = sqrt(v_bus^2 + 2 E / C), at most held_v when given
+
+  regen_bus_overvoltage     error: V over the lowest limit on the bus: a
+                            clamp's standoff, an IC pin's abs max, a
+                            capacitor's rated voltage, a FET's Vdss (from
+                            parts.json, when its drain is on the bus and its
+                            source isn't on a supply), or constraints
+                            surge.abs_max for any part
+
+The bus is the net and what series parts join to it (walk, as above). C is the
+nominal value of the fitted capacitors from there to ground: no tolerance, no
+ceramic DC bias, and no load that helps by drawing current. Parts behind a
+diode aren't followed. A part with no limit goes in the report's unrated.
+
 Pin abs max: constraints surge.abs_max (ref or ref.pin) first, then the part's
 extraction (<parts>/<LCSC>.json), then reference/pin_ratings.yaml's abs_max_v
 by pin name, or by pad number (pin_numbers) when the board's pads carry no
@@ -97,6 +125,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import math
 import re
 import sys
 from pathlib import Path
@@ -115,6 +144,9 @@ SOURCE = SCRIPT
 KINDS = ("dc_power", "signal", "ethernet", "mains")
 SERIES_MAX_OHM = 100.0
 IC_PREFIXES = ("U", "IC")
+DRAIN_RE = re.compile(r"D(RAIN)?[_\d]*", re.I)
+BARE_NUMBER_RE = re.compile(r"\s*[\d.]+\s*")
+FET_SOURCE_RE = re.compile(r"S(OURCE)?[_\d]*", re.I)
 
 
 def _ref_letters(ref: str) -> str:
@@ -619,14 +651,203 @@ def run_spice(items: list, timeout: float = 120.0) -> str | None:
     return None
 
 
+def _regen_number(e: dict, key: str, where: str, need: bool = False,
+                  low: float = 0.0) -> float | None:
+    v = e.get(key)
+    if v is None and not need:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= low:
+        raise checklib.CheckError(f"{where}.{key} {v!r}: want a number over "
+                                  f"{low:g}")
+    return float(v)
+
+
+def regen_energy(e: dict, where: str) -> tuple[float, str]:
+    """(joules returned to the bus, how it was found)."""
+    given = _regen_number(e, "energy_j", where)
+    if given is not None:
+        return given, "energy_j"
+    j, rpm = (_regen_number(e, k, where) for k in ("inertia_kgm2", "max_rpm"))
+    if j is None or rpm is None:
+        raise checklib.CheckError(f"{where}: give energy_j, or inertia_kgm2 "
+                                  "and max_rpm")
+    share = _regen_number(e, "returned", where)
+    share = 1.0 if share is None else share
+    if share > 1:
+        raise checklib.CheckError(f"{where}.returned {share:g}: want a share, "
+                                  "0 to 1")
+    return (share * 0.5 * j * (rpm * 2 * math.pi / 60) ** 2,
+            f"{share:g} x 1/2 x {j:g} kgm2 at {rpm:g} rpm")
+
+
+def _fet_limit(bg, ref: str, part: dict | None, reach: dict) -> tuple:
+    """(Vdss, source) of a FET whose drain is on the bus and whose source can
+    go to 0 V, or (None, ""). A source on the bus or another supply is a
+    series switch, which never has the whole bus across it."""
+    import sim_board
+    pads = bg.pads_of(ref=ref)
+    if not any(p.net in reach and DRAIN_RE.fullmatch(p.pinfunction or "")
+               for p in pads):
+        return None, ""
+    srcs = {p.net for p in pads if FET_SOURCE_RE.fullmatch(p.pinfunction or "")}
+    if not srcs or any(not n or n in reach or check_esd.is_power(n)
+                       for n in srcs):
+        return None, ""
+    v = engcalc.parse_volts(sim_board.attr(part, r"^Drain.{0,4}Source V",
+                                           r"^V_?dss?\b"))
+    return (v, "parts.json Vdss") if v else (None, "")
+
+
+def bus_capacitors(bg, reach: dict) -> tuple[dict, list[str]]:
+    """({ref: farads} of the fitted capacitors from the bus to ground, the
+    refs whose value can't be read)."""
+    out, unread = {}, set()
+    for net in reach:
+        for p in bg.pads_of(net):
+            fp = bg.footprints[p.ref]
+            if _ref_letters(p.ref) != "C" or "dnp" in (fp.get("attrs") or ()) \
+                    or not any(check_esd.is_ground(q.net)
+                               for q in bg.pads_of(ref=p.ref)):
+                continue
+            value = str(fp.get("value") or "").strip()
+            f = engcalc.parse_value(re.sub(r"^\.", "0.", value))  # ".1uF"
+            if f and not BARE_NUMBER_RE.fullmatch(value):  # "22" isn't 22 F
+                out[p.ref] = f
+            else:
+                unread.add(p.ref)
+    return out, sorted(unread)
+
+
+def bus_limits(ctx, reach: dict, cls: list, caps: dict) -> tuple[list, list]:
+    """(what the bus must stay under, lowest first; the parts on it that
+    nothing gives a limit for)."""
+    import sim_board
+    bg, parts = ctx["bg"], ctx["parts"]
+    flat = sim_board.load_parts(ctx["parts_dir"])  # attributes as {name: value}
+    best: dict = {}
+    seen, clamp_refs = set(), {c["ref"] for c in cls}
+
+    def add(ref, volts, what, src, pos):
+        if ref not in best or volts < best[ref]["limit_v"]:
+            best[ref] = {"ref": ref, "limit_v": volts, "what": what,
+                         "source": src, "pos": pos}
+
+    for c in cls:
+        m = c["model"]
+        seen.add(c["ref"])
+        if m and m.get("vrwm"):
+            add(c["ref"], float(m["vrwm"]), "standoff", m["source"], c["pos"])
+        elif m:
+            add(c["ref"], float(m["vbr"]), "breakdown", m["source"], c["pos"])
+    for net in reach:
+        for p in bg.pads_of(net):
+            fp, part = bg.footprints[p.ref], parts.get(p.ref)
+            letters = _ref_letters(p.ref)
+            named = p.ref in ctx["abs_max"] \
+                or f"{p.ref}.{p.number}" in ctx["abs_max"]
+            if "dnp" in (fp.get("attrs") or ()) or p.ref in clamp_refs:
+                continue
+            what = f"pin {p.number} abs max"
+            if named or letters in IC_PREFIXES:
+                v, src = pin_limit(p, fp, part, ctx["parts_dir"], ctx["table"],
+                                   ctx["abs_max"])
+            elif p.ref in caps:
+                v, src = sim_board.cap_rating({"value": fp.get("value") or ""},
+                                           flat.get(p.ref))
+                what = "rated voltage"
+            elif letters == "Q":
+                v, src = _fet_limit(bg, p.ref, flat.get(p.ref), reach)
+                what = "Vdss"
+            else:
+                continue
+            seen.add(p.ref)
+            if v is not None:
+                add(p.ref, v, what, src, p.copper_center)
+    return (sorted(best.values(), key=lambda x: (x["limit_v"], x["ref"])),
+            sorted(seen - set(best)))
+
+
+def judge_regen(ctx, entries, ratings) -> list[dict]:
+    """regen_bus_overvoltage: each declared bus with its motor's energy in its
+    capacitors, against the lowest limit on it."""
+    bg, rows, taken = ctx["bg"], [], set()
+    if not isinstance(entries, list) or not all(isinstance(e, dict)
+                                                for e in entries):
+        raise checklib.CheckError("surge.regen: want a list of {net, v_bus, "
+                                  "energy_j | inertia_kgm2 + max_rpm, ...}")
+    for k, e in enumerate(entries):
+        where, net = f"surge.regen[{k}]", e.get("net")
+        if not net or not bg.pads_of(net):
+            raise checklib.CheckError(f"{where}.net {net!r}: no such net with "
+                                      "pads on the board")
+        if net in taken:
+            raise checklib.CheckError(f"{where}: {net} is declared twice; "
+                                      "give one entry with the summed energy")
+        v0 = _regen_number(e, "v_bus", where, need=True)
+        joule, how = regen_energy(e, where)
+        extra = _regen_number(e, "extra_cap_uf", where) or 0.0
+        held = _regen_number(e, "held_v", where)
+        reach = walk(bg, net, set())
+        taken |= set(reach)
+        caps, unread = bus_capacitors(bg, reach)
+        farad = sum(caps.values()) + extra * 1e-6
+        peak = math.sqrt(v0 * v0 + 2 * joule / farad) if farad else math.inf
+        if held is not None:
+            peak = min(peak, max(held, v0))
+        limits, unrated = bus_limits(
+            ctx, reach, _clamps_on(bg, reach, ctx["clamps"], ratings), caps)
+        row = {"net": net, "reach": sorted(reach), "v_bus": v0,
+               "energy_j": checklib.rnd(joule, 4), "energy_from": how,
+               "c_uf": checklib.rnd(farad * 1e6, 3), "caps": sorted(caps),
+               "caps_unread": unread, "held_v": held,
+               "v_peak": checklib.rnd(peak, 1) if farad or held else None,
+               "limits": [{a: b for a, b in x.items() if a != "pos"}
+                          for x in limits],
+               "unrated": unrated, "judged": bool(limits)}
+        rows.append(row)
+        over = [x for x in limits if peak > x["limit_v"]]
+        if not over:
+            continue
+        low = over[0]
+        need = (2 * joule / (low["limit_v"] ** 2 - v0 ** 2) * 1e6
+                if low["limit_v"] > v0 else None)
+        row["c_needed_uf"] = checklib.rnd(need, 1) if need else None
+        lifts = (f"lifts the bus from {v0:g} V to {peak:.1f} V"
+                 if math.isfinite(peak) else
+                 "has no capacitor there to go into, so nothing limits the bus")
+        stored = f" into {farad * 1e6:.4g} uF" if farad else ""
+        others = ", ".join(f"{x['ref']} {x['limit_v']:g} V" for x in over[1:4])
+        ctx["vios"].append(checklib.violation(
+            SCRIPT, "error", low["pos"], None, net, [low["ref"]],
+            f"{net}: braking the motor returns {joule:.3g} J{stored} and "
+            f"{lifts}, over {low['ref']}'s {low['what']} {low['limit_v']:g} V "
+            f"({low['source']})"
+            + (f"; also over {others}" if others else "")
+            + (f"; {', '.join(unread)} not counted, no readable value"
+               if unread else "")
+            + (". The clamp conducts for the whole stop, not the pulse it is "
+               "rated for" if low["what"] in ("standoff", "breakdown") else "")
+            + ". " + (f"At least {need:.4g} uF on the bus holds it, or a brake "
+                      "chopper and resistor (surge.regen held_v)" if need else
+                      "The supply alone reaches it: fit a part rated higher")
+            + ". From the declared motor, not measured", SOURCE,
+            kind="regen_bus_overvoltage", assumption=True, ref=low["ref"],
+            v_peak=row["v_peak"], limit_v=low["limit_v"],
+            energy_j=row["energy_j"], c_uf=row["c_uf"],
+            c_needed_uf=row["c_needed_uf"]))
+    return rows
+
+
 def check(pcb: Path, constraints: dict | None = None,
           parts_dir: Path | None = None, spice: bool = False
           ) -> tuple[list, dict]:
     cfg = (constraints or {}).get("surge") or {}
     ports = cfg.get("ports") or {}
-    if not ports:
+    regen = cfg.get("regen") or []
+    if not ports and not regen:
         return [], {"ports_declared": 0, "lines": [],
-                    "note": "no surge.ports in constraints: nothing to judge"}
+                    "note": "no surge.ports or surge.regen in constraints: "
+                            "nothing to judge"}
     levels = surgelib.load_levels()
     env = cfg.get("environment", "residential")
     if env not in levels["environments"]:
@@ -685,13 +906,14 @@ def check(pcb: Path, constraints: dict | None = None,
             if eft is not None:
                 judge_eft(ctx, ref, net, eft, cls, reach, facts)
     series = judge_series(ctx, cfg)
+    regen_rows = judge_regen(ctx, regen, ratings)
     report = {"ports_declared": len(ports), "environment": env,
               "levels_source": str(levels.get("source", "")).strip(),
               "levels_verified": bool(levels.get("verified")),
               "lines": lines, "unrated_pins": sorted(ctx["unrated"]),
               "unrated_pins_negative": sorted(ctx["unrated_lo"]),
               "negative_not_judged": sorted(ctx["neg_unjudged"]),
-              "series": series,
+              "series": series, "regen": regen_rows,
               "series_unrated": sorted(ctx["series_unrated"]),
               "clamp_ratings": {
                   r: {k: (checklib.rnd(v, 3) if isinstance(v, float) else v)
@@ -720,9 +942,15 @@ def run(argv=None):
             if args.constraints else None)
     viols, facts = check(pcb, cons, Path(args.parts) if args.parts else None,
                          args.spice)
+    idle = None
+    if not facts.get("ports_declared"):
+        if not facts.get("regen"):
+            idle = "no surge.ports or surge.regen in constraints"
+        elif not any(r["judged"] for r in facts["regen"]):
+            idle = ("surge.regen: nothing gives a voltage limit for any part "
+                    "on the bus (surge.abs_max sets one)")
     return checklib.report(SCRIPT, pcb, viols, checked=[facts],
-                           nothing_to_judge=None if facts.get("ports_declared")
-                           else "no surge.ports in constraints"), args.out
+                           nothing_to_judge=idle), args.out
 
 
 def main(argv=None) -> int:

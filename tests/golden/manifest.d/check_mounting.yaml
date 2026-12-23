@@ -1,4 +1,6 @@
-# Seeded fault for check_mounting (no mounting holes, issue #1088).
+# Seeded faults for check_mounting (no mounting holes, issue #1088; size cap,
+# hole pattern and copper under a screw's washer, issue #1593; a big ceramic
+# capacitor where the board bends, issue #1644).
 mutants:
   board-no-mounting-holes:
     board: blinky2
@@ -12,3 +14,48 @@ mutants:
     expect:
       kind: no_mounting_holes
       pos: [145.0, 120.0]
+  outline-over-cap:
+    board: blinky2
+    script: mutations/outline_over_cap.py
+    check: check_mounting
+    defect: >-
+      CONSTRAINTS fault: the brief caps the board at 48 x 40 mm
+      (mechanical.outline_max_mm) and the outline is 50 x 40 mm
+    expect:
+      kind: outline_over_cap
+      pos: [125.0, 120.0]
+  mounting-hole-off-pattern:
+    board: blinky2
+    script: mutations/mounting_hole_off_pattern.py
+    check: check_mounting
+    defect: >-
+      MECHANICAL fault: an M3 hole placed 2 mm from where the case has its
+      boss (mechanical.mounting_holes); KiCad's DRC doesn't know the case
+    expect:
+      kind: mounting_pattern_mismatch
+      pos: [105.0, 134.0]
+  track-under-washer:
+    board: blinky2
+    script: mutations/track_under_washer.py
+    check: check_mounting
+    defect: >-
+      MECHANICAL fault: a +5V track 2.8 mm from the centre of an M3 hole,
+      clear of the drill (KiCad's DRC passes it) but under a 7 mm washer,
+      which shorts 5 V to the case once it cuts the mask
+    expect:
+      kind: copper_under_washer
+      ref: H1
+      net: "+5V"
+  mlcc-by-mounting-hole:
+    board: blinky2
+    script: mutations/mlcc_by_mounting_hole.py
+    check: check_mounting
+    defect: >-
+      MECHANICAL fault: a 1206 ceramic capacitor with a pad 1.5 mm from the
+      wall of an M3 hole (KiCad's DRC passes it); the board bends there when
+      the screw goes in, and the ceramic cracks
+    expect:
+      kind: mlcc_flex_zone
+      ref: C90
+      pos: [108.1, 133.0]
+      radius_mm: 2.0

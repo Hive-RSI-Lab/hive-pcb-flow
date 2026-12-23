@@ -418,6 +418,25 @@ DATASHEET_SCHEMA: dict = {
                 },
             },
         },
+        # check_ratings driver_uvlo_margin: a gate driver's undervoltage
+        # lockouts. rising_max_v: the highest supply (min/typ/max column's
+        # max) at which the lockout releases; ref: the pin it is measured
+        # from when that is not ground (HB's lockout, ref HS).
+        "uvlo": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["pins", "rising_max_v"],
+                "additionalProperties": False,
+                "properties": {
+                    "pins": {"type": "array", "items": {"type": "string"},
+                             "minItems": 1},
+                    "rising_max_v": {"type": "number", "exclusiveMinimum": 0},
+                    "ref": {"type": "string"},
+                    "source": {"type": "string"},
+                },
+            },
+        },
         # netlist_audit pin_part_missing: a part the datasheet requires
         # between two of the IC's pins (its external-components table:
         # CBK from FB_BK to GND_BK). Copy the rows into

@@ -10,8 +10,11 @@ Three jobs (SPEC P7.4: "GND stitching at rise-time-derived pitch"):
    each bearing so a big pad's drill never lands on it (an open barrel
    under the paste wicks solder away), tried away-from-body first. A spot whose via disc misses
    the pad's own copper gets a short connecting track (corridor clearance-
-   checked against foreign copper too). A pad with no clear spot is SKIPPED
-   with a note, never forced. Pads already within 0.2 mm of a same-net via
+   checked against foreign copper too), as wide as the .kicad_dru's
+   track_width rules ask there: the net's floor, or its neck minimum in a
+   part's courtyard (#1978). A pad with no clear spot is SKIPPED
+   with a note, never forced; one whose spots only fail for that width is
+   skipped as no_room_at_rule_width. Pads already within 0.2 mm of a same-net via
    are skipped as already stitched. THT/NPTH pads are never stitched (their
    barrel reaches every layer; a co-located via trips hole_to_hole).
 2. AREA STITCHING: extra same-net vias on a pitch grid across the net's
@@ -95,6 +98,7 @@ import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import kc  # noqa: E402
+import necklib  # noqa: E402
 import route_edit  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
@@ -109,7 +113,8 @@ EDGE_MARGIN = 1.0               # area vias: min distance to outline, mm
 RING_RADII = (0.65, 0.9, 1.15)  # pad-stitch spot radii from pad centre, mm
 RING_OFFSETS = (0, 45, -45, 90, -90, 135, -135, 180)  # deg from outward
 NEAR_VIA_MM = 0.2               # pad counts as stitched: copper gap to via
-MAX_TRACK_W = 0.3               # connecting-track width cap, mm
+MAX_TRACK_W = 0.3               # connecting-track width cap, mm (a wider
+#                                 .kicad_dru width rule wins, #1978)
 PAD_WEB_MM = 0.1                # mask web between a via and a same-net SMD pad
 PAD_BITE_MM = 0.05              # min via-disc overlap into the pad copper
 _QS = 16                        # shapely quad segs for via discs
@@ -312,6 +317,7 @@ class Scene:
         self.hole_gap = float(hole_gap)
         self.new_drill_r = float(new_drill) / 2.0
         self.holes: list = []     # shapely geoms: drill extents
+        self.npth: list = []      # those with no copper on any net
         self.new: list[tuple[str, str | None, object]] = []
         self.keepouts: list = []  # rule-area outlines; block every candidate
 
@@ -383,15 +389,23 @@ class Scene:
                 return "smd_pad"
         return None
 
-    def track_ok(self, a, b, width: float, net: str, layer: str) -> bool:
+    def track_ok(self, a, b, width: float, net: str, layer: str,
+                 wide: bool = False) -> bool:
         """Clearance-check a straight connecting track's corridor on its
         layer (flat caps: the round ends live inside pad/via, checked
-        separately)."""
+        separately). wide=True is for a track wider than its pad or via:
+        its round ends stick out of them, so they are checked too, as is
+        the whole track against the board edge and the NPTH holes."""
         line = LineString([a, b])
         if line.length < 1e-9:
             return True
         corridor = line.buffer(width / 2.0 + self.clearance,
-                               cap_style="flat")
+                               cap_style="round" if wide else "flat")
+        if (wide and self.outline is not None and not self.outline.is_empty
+                and not self.outline.covers(corridor)):
+            return False
+        if wide and any(h.intersects(corridor) for h in self.npth):
+            return False
         return self.copper_ok(corridor, net, layers=[layer])
 
     def commit_via(self, x: float, y: float, via_r: float, net: str) -> None:
@@ -485,10 +499,12 @@ def build_scene(bg: geom.BoardGeom, clearance: float,
     # with copper on every layer is a barrel above, the rest are in geom's
     # npth list only.
     barrels = [p for p in bg.pads_of() if len(p.layers) > 1]
-    for p in barrels + [p for p in bg.npth if len(p.layers) <= 1]:
+    npth = [p for p in bg.npth if len(p.layers) <= 1]
+    for p in barrels + npth:
         dp = p.drill_poly
         sc.holes.append(dp if not dp.is_empty
                         else Point(p.center).buffer(0.15, quad_segs=_QS))
+    sc.npth = sc.holes[len(sc.holes) - len(npth):]
     return sc
 
 
@@ -528,9 +544,11 @@ def power_plane_nets(constraints: dict | None,
 def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                    via_size: float, via_drill: float, max_vias: int,
                    min_track: float, area: bool = True,
-                   skip_refs: frozenset = frozenset()):
+                   skip_refs: frozenset = frozenset(),
+                   width_rules: dict | None = None):
     """Pad stitching + area grid for one net (area=False: pads only; pads
-    of skip_refs are left alone). Returns
+    of skip_refs are left alone; width_rules = necklib.read_width_rules,
+    which each pad's connecting track is drawn to). Returns
     (ops, skipped, facts, violation_or_None)."""
     via_r = via_size / 2.0
     pad_edge_margin = via_r + scene.clearance
@@ -565,6 +583,7 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         requested += 1
         bearing = outward_deg(pad.center, cents.get(pad.ref, pad.center))
         hit = None
+        tight = None        # the least rule width that a spot had no room for
         # first a spot whose annulus clears the pads; only if a pad has
         # none, one where just the drill does (reported as on_pad)
         for web in (PAD_WEB_MM, None):
@@ -588,6 +607,15 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                     if not scene.track_ok(start, (x, y), w, net,
                                           pad.layers[0]):
                         continue
+                    need = round(necklib.rule_width(
+                        width_rules or {}, net,
+                        LineString([start, (x, y)]), w), 4)
+                    if need > w and not scene.track_ok(
+                            start, (x, y), need, net, pad.layers[0],
+                            wide=need > min(*pad.size, via_size)):
+                        tight = min(tight or need, need)
+                        continue
+                    w = need
                     track_op = {"op": "add_track",
                                 "start": [start[0], start[1]], "end": [x, y],
                                 "width": w, "layer": pad.layers[0],
@@ -607,11 +635,15 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                 t.poly.intersects(pad.poly)
                 for t in bg.tracks_of(net=net, layer=pad.layers[0]))
             if track_touch:
-                skipped.append({"ref": label,
-                                "reason": "track_connected_no_local_spot"})
+                skip = {"ref": label,
+                        "reason": "track_connected_no_local_spot"}
             else:
-                skipped.append({"ref": label, "reason": "no_clear_spot"})
+                skip = {"ref": label, "reason": "no_room_at_rule_width"
+                        if tight else "no_clear_spot"}
                 impossible_refs.append(pad.ref)
+            if tight:
+                skip["rule_width_mm"] = tight
+            skipped.append(skip)
             continue
         (x, y), track_op = hit
         ops.append({"op": "add_via", "at": [x, y], "size": via_size,
@@ -790,6 +822,7 @@ def run(argv: list[str] | None = None):
     clearance = (args.clearance if args.clearance is not None
                  else board_clearance(pcb))
     min_track = float(_pro_rules(pcb).get("min_track_width") or 0.15)
+    width_rules = necklib.read_width_rules(pcb)
     scene = build_scene(bg, clearance, new_drill=args.via_drill,
                         hole_gap=board_hole_to_hole(pcb))
     nets: list[str] = []
@@ -848,7 +881,7 @@ def run(argv: list[str] | None = None):
             nops, nskip, nfacts, viol = stitch_one_net(
                 bg, scene, net, pitch, args.via_size, args.via_drill,
                 args.max_vias, min_track, area=not args.pads_only,
-                skip_refs=skip_refs)
+                skip_refs=skip_refs, width_rules=width_rules)
             ops += nops
             for s in nskip:
                 s["net"] = net
