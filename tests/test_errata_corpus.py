@@ -1322,7 +1322,8 @@ def test_registry_runners_pass_the_pcb_constraints_and_netlist(tmp_path, monkeyp
     assert run("check_si") == ["check_si.py", "--pcb", pcb,
                                "--constraints", str(empty)]
     assert run("check_power_path") == ["check_power_path.py", "--pcb", pcb,
-                                       "--constraints", str(empty)]
+                                       "--constraints", str(empty),
+                                       "--netlist", net]
     assert run("check_reset_drive") == ["check_reset_drive.py", "--pcb", pcb,
                                         "--netlist", net]
     assert sorted(run("mlcc_dcbias")[3:]) == sorted(

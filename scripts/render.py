@@ -21,6 +21,9 @@ A model path that no longer resolves but whose file the workspace's own
 lib/*.3dshapes holds is relinked in a temp copy of the board (models_relinked;
 the board file is never written). Paths that still do not resolve are listed
 in models_missing (those parts render as bare pads); the render still passes.
+A .wrl model painted near white (LCSC's metal shells) is drawn from a dimmed
+copy: the lights clip it to pure white, and on a white page the socket would
+look like a hole in the board (#2130).
 
 `edge` (#950) is one render per edge connector: every J/P/CN part within
 matinglib.EDGE_NEAR_MM of the outline, framed on the part from outside the

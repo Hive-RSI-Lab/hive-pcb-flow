@@ -303,10 +303,12 @@ def element_z(kind: str, value: float, f: float,
 
 def zin(elements: list[dict], zl: complex, f: float,
         model: PartModel = IDEAL) -> complex:
-    """The ladder's input impedance at the source end."""
+    """The ladder's input impedance at the source end. An element marked
+    `copper` is the board's own copper: no part parasitics."""
     z = zl
     for e in elements:
-        ze = element_z(e["kind"], e["value"], f, model)
+        ze = element_z(e["kind"], e["value"], f,
+                       IDEAL if e.get("copper") else model)
         if e["where"] == "series":
             z = z + ze
         else:

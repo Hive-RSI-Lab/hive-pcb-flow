@@ -97,7 +97,14 @@ rules as routing constraints; cite the record id when you apply one.
    return a `placement_adjust_request` with the net, its parts and the
    `corridors` entries from `nets` (#1874). `left_for_later` names the
    paths route_auto or stitch_vias still has to close; after the chain, run
-   the gate again and that list should be empty.
+   the gate again and that list should be empty. A row with a `why` is a part
+   whose draw nobody gave: if it takes real current, give that in the
+   entry's `loads`, or it gets an ordinary track. Ground is judged on its
+   track widths only: `drc_routed` names a ground part nothing joins.
+   Exit 2 with "no part on it is known to feed it": give that net's entry in
+   `constraints.json` `power` a `"source"`, the part its current comes in at,
+   and gate again. The part in the message is a guess: check it against the
+   schematic before you copy it.
 3. `scripts/route_auto.py --pcb <board>` - refill -> DSN export (with the
    board's hole rules: vias kept min_hole_to_hole apart, NPTH holes kept
    out by their hole/edge clearance, a keepout band along every board edge
@@ -198,25 +205,33 @@ rules as routing constraints; cite the record id when you apply one.
    and 45-degree legs between the same endpoints - a dogleg, else a Z -
    that clears foreign copper, merges the jogs it makes, and refills. Re-
    clean an already routed board the same way: `route_cleanup.py --pcb
-   <board> --snap-only --constraints <board dir>/constraints.json
-   --out-report <dir>/route_cleanup.json`; add `--dejog` to also merge the
-   needless jogs the router left (a grid router's 0.1 mm staircases). The owner's rule is straight and
-   45-degree copper: verify FAILS on every off-angle segment left. Pass
+   <board> --snap-only --dejog --constraints <board dir>/constraints.json
+   --out-report <dir>/route_cleanup.json`. `--dejog` also takes out the
+   needless jogs the router left (a grid router's 0.1 mm staircases). The
+   owner's rule is straight and 45-degree copper, corners may be rounded:
+   verify FAILS on every off-angle segment left, on a third jog, split
+   piece or hair-width step on one net and layer, and on a board where
+   those pass 5 % of the pieces. Pass
    `--keep-net <net>` for an RF or length-matched net whose geometry is
    intent and constraints.json does not declare (its diff_pairs,
    length_match, length_groups, rf and impedance-controlled high_speed
    nets, and pairs
    found by name, are kept automatically). Its `off_angle_left` lists
    what it could not snap and why: reroute those spans, or name the net for
-   a waiver in your OPEN line. Exit 1 `cleanup_regression`: restore the
-   snapshot, report it.
-5a. Optional `scripts/route_cleanup.py --pcb <board>` - hygiene. S14's
+   a waiver in your OPEN line. Where an edit makes a new DRC error, open
+   connection or loose end, it puts that piece back and tries again
+   (`put_back_for`, `held`). It works on a copy: until a clean try is done
+   the board file does not change, and a run you stop changes nothing. Exit 1 `cleanup_regression`: no try was clean
+   and the board is as it was; report it.
+5a. Optional `scripts/route_cleanup.py --pcb <board> --constraints <board
+   dir>/constraints.json` - hygiene. Always give it the constraints: without
+   them it cannot know a rail's current and takes out the second of two
+   parallel tracks (`loops_kept` counts the ones it left). S14's
    2L-pour regression (union-find/fill edge, V13) was root-cause-fixed at
    T6, so this is no longer a blanket skip on 2L pour boards: run it with
    `--dry-run` first, inspect the planned ops, then live (bb-amp: 0 ops, DRC
-   unchanged). It can self-detect a connectivity regression (exit 1 cleanup_regression, board
-   left modified): restore the snapshot and CONTINUE WITHOUT cleanup - it
-   is optional by design.
+   unchanged). On exit 1 (cleanup_regression) the board is as it
+   was: CONTINUE WITHOUT cleanup - it is optional by design.
 5c. Length groups and diff pairs (constraints `length_groups`: DDR byte
    lanes, address/command to the clock; `diff_pairs`: skew): `scripts/route_tune.py --pcb <board>
    --constraints <board dir>/constraints.json --out-report
@@ -254,12 +269,26 @@ rules as routing constraints; cite the record id when you apply one.
    and leaves the previous report on disk. Add `--summary --out
    reports/drc_routed-gate.json` to read the findings as one line each,
    with positions from the board outline's top-left, and keep the JSON.
+   A pass here is not "routed" yet: `verify` judges the trace shapes and
+   power paths. `scripts/routed.py --pcb <board>` says whether both have
+   passed on this version of the file. Copy its `line` into your output.
 
 ## When nets remain unrouted
 - route_auto already ladders retries. If its facts carry
   `placement_adjust_request` {nets, refs, region, reason, suggestions}, DO
   NOT wing it: return it to the orchestrator verbatim - the P7->P6 backward
   edge is the orchestrator's to take (placement micro-adjust, then re-route).
+- Opens left all over the board, or with no part or region you can name as the
+  cause, after route_auto and route_finish (or route_close): ask for the next
+  placement seed in OPEN, `next_seed: <opens> open, <completion>, seed <N>`,
+  before you suggest another strategy (stackup, sides, zones, packing). Give
+  the route_auto options you used: the next seed is routed with the same ones
+  and the better board is kept. route_auto attaches a request to every short
+  route, so return that too; `next_seed` is taken first. `--tries` shuffles the net order on ONE
+  placement; it does not replace this. Why (#1666): over ten seeds of the same
+  flow one board's route closed 66 % to 76 % of its signal nets (one seed's
+  route died), and picking among strategies did no better than the default
+  flow given two seeds, for the same number of full routes.
 - A dead end no placement move fixes (a netclass width floor wider than a
   pad - `parts/layout_implications.json` `routing.max_stub_width_mm` - on a
   part that cannot take a pour) is a `cross_stage_request` {refs, need,
@@ -379,5 +408,6 @@ rules as routing constraints; cite the record id when you apply one.
 ## Output contract (end your final message with exactly this block)
 FILES: <board + route/ artifacts>
 GATE: drc_routed: <pass/fail, violations>; completion <fraction>
+ROUTED: <the `line` from scripts/routed.py, word for word>
 SUMMARY: <up to 10 lines: chain ran, FR rungs, KRT finish, repairs, snap45 snapped/left>
 OPEN: <placement_adjust_request verbatim if any, else "none">

@@ -38,6 +38,9 @@ else the newest /opt/eda-toolchain/iic-osic-tools-* or
 ~/.cc/toolchains/iic-osic-tools-*. No tree: every tool reports missing and
 the callers say so; nothing here installs anything.
 
+A machine may put a front program before a tool (fronts()), for example one
+that runs openEMS on a graphics card and falls back to the tree's own.
+
 HFSS (Ansys) is the commercial full-wave reference. It needs a licence,
 which is money and the person's call, so hwde does not drive it: Palace and
 openEMS are the open stand-ins, each validated against closed-form answers
@@ -46,6 +49,7 @@ openEMS are the open stand-ins, each validated against closed-form answers
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 import subprocess
@@ -165,6 +169,27 @@ def command(tool: str, args: list[str], root: Path | None = None) -> tuple[list[
     return [str(ld), "--library-path", _libpath(t), str(exe), *args], env
 
 
+def fronts() -> dict[str, str]:
+    """{tool: program} from the JSON file HWDE_SOLVER_FRONTS names (default
+    ~/.config/hwde/solver-fronts.json; set it empty for none). run() starts
+    `program ARGS` in the tool's place. The program must write the same files
+    and printout as the tool; HWDE_SOLVER_STOCK (a JSON argv) is the command
+    it stands in for, to fall back on, and HWDE_SOLVER_TIMEOUT the seconds
+    run() allows. An entry whose program isn't there is left out."""
+    name = os.environ.get("HWDE_SOLVER_FRONTS", "~/.config/hwde/solver-fronts.json")
+    f = Path(name).expanduser()
+    if not name or not f.is_file():
+        return {}
+    try:
+        d = json.loads(f.read_text())
+        d = {k: str(Path(v).expanduser()) for k, v in d.items()}
+    except (ValueError, AttributeError, TypeError) as e:
+        raise SolverError(f"{f}: not a JSON object of tool: program ({e})") from e
+    if set(d) - set(TOOLS):
+        raise SolverError(f"{f}: unknown tool {sorted(set(d) - set(TOOLS))}")
+    return {k: v for k, v in d.items() if os.access(v, os.X_OK) and Path(v).is_file()}
+
+
 def python_command(script, args, root: Path | None = None) -> tuple[list[str], dict]:
     """argv and environment that run a script under the tree's own python
     (3.12, with gmsh's Python API, which hwde's venv doesn't carry). The script
@@ -272,6 +297,10 @@ def run(tool: str, args: list[str], cwd: Path | str | None = None,
     except ImportError:
         import loadlib
     argv, env = command(tool, args, root)
+    front = fronts().get(tool) if args else None   # no args: version() asks the tool itself
+    if front:
+        env.update(HWDE_SOLVER_STOCK=json.dumps(argv), HWDE_SOLVER_TIMEOUT=str(timeout))
+        argv = [front, *args]
     try:   # `timeout` stretches on a busy machine, never for a stuck solver (#970)
         p = loadlib.run(argv, cwd=cwd, env=env, input=stdin, text=True,
                         capture_output=True, timeout=timeout)
@@ -298,7 +327,7 @@ def version(tool: str, root: Path | None = None) -> str | None:
 
 def probe(root: Path | None = None) -> dict:
     t = root or toolchain_root()
-    return {"toolchain": str(t) if t else None,
+    return {"toolchain": str(t) if t else None, "fronts": fronts(),
             "tools": {k: {"kind": KIND[k], "version": version(k, t) if t else None}
                       for k in TOOLS},
             "codemodels": [p.name for p in codemodels(t)] if t else []}

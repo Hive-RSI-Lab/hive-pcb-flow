@@ -57,7 +57,8 @@ ball-grid escape so the power pads get their plane vias before signal
 escapes take the room beside them; the ball fields stay the escape's).
 
 Contract (SPEC section 6):
-  stitch_vias.py --pcb B.kicad_pcb [--constraints c.json] [--nets GND[,+3V3]]
+  stitch_vias.py --pcb B.kicad_pcb [--constraints c.json (default: next to
+      the board)] [--nets GND[,+3V3]]
       [--pitch MM|auto] [--max-vias N] [--via-size MM] [--via-drill MM]
       [--clearance MM] [--dry-run] [--strict] [--out-report r.json]
       [--pads-only] [--skip-refs U1,U2]  (--nets power: see above)
@@ -768,7 +769,9 @@ def run(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--constraints", default=None,
-                    help="constraints.json (high_speed t_rise for --pitch auto)")
+                    help="constraints.json (high_speed t_rise for --pitch "
+                         "auto, power nets for --nets power; default: next "
+                         "to the board)")
     ap.add_argument("--nets", default="GND",
                     help='comma list; power nets before GND (default "GND"); '
                          '"power" = the constraints\' inner-plane power nets')
@@ -800,8 +803,18 @@ def run(argv: list[str] | None = None):
     pcb = Path(args.pcb).resolve()
     if not pcb.is_file():
         raise CheckError(f"board not found: {pcb}")
-    constraints = (checklib.load_json(args.constraints, "constraints")
-                   if args.constraints else {})
+    cons_path = (Path(args.constraints) if args.constraints
+                 else pcb.parent / "constraints.json")
+    if args.constraints and not cons_path.is_file():
+        raise CheckError(f"constraints not found: {cons_path}")
+    constraints = (checklib.load_json(str(cons_path), "constraints")
+                   if cons_path.is_file() else {})
+    if (not cons_path.is_file() and "power" in
+            [s.strip() for s in (args.nets or "").split(",")]):
+        # without constraints "power" expands to nothing and the run
+        # passes having placed no via: say so instead
+        raise CheckError("--nets power needs constraints.json: none next "
+                         "to the board; pass --constraints")
     if args.via_drill >= args.via_size:
         raise CheckError("--via-drill must be < --via-size")
 
