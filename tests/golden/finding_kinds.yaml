@@ -214,6 +214,7 @@ check_fp_package:
     - passive_case_limit
 
 check_fw:
+  modules: [scripts/lib/mcu_clocks.py]
   no_fault:
     - fw_classic_bt
 

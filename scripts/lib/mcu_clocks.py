@@ -39,11 +39,17 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
-import checklib
-import engcalc
-from netlist_audit import _is_ground_name, _norm_pin, load_mcu_pins
+LIB = Path(__file__).resolve().parent
+for _p in (LIB.parent, LIB):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import checklib  # noqa: E402
+import engcalc  # noqa: E402
+from netlist_audit import _is_ground_name, _norm_pin, load_mcu_pins  # noqa: E402
 
 KIND = "clock_source_absent"
 CLOCKS = {"hse": "high-speed clock (HSE)", "lse": "32.768 kHz clock (LSE)"}
@@ -505,5 +511,5 @@ def check(parsed: dict, constraints: dict | None, dirs: list[Path], source: str,
             f"{'fed in from outside' if bypass else 'a crystal'}, but its {where} {what}"
             + (f" ({', '.join(sorted(set(off)))} not fitted)" if off else "")
             + ". Fit the clock, or run the firmware from the internal one",
-            source, clock=clock, mode=sel["mode"], pin=num, selected_by=sel["source"]))
+            source, kind=KIND, clock=clock, mode=sel["mode"], pin=num, selected_by=sel["source"]))
     return violations, notes, judged

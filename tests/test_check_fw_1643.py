@@ -69,7 +69,7 @@ def run(b: Path, *extra, mode="--pcb") -> tuple[int, dict]:
 
 
 def absent(rep: dict) -> list[dict]:
-    return [v for v in rep["violations"] if v["check"] == "clock_source_absent"]
+    return [v for v in rep["violations"] if v["check"] == v.get("kind") == "clock_source_absent"]
 
 
 def p(ref, pin="2", func="", kind="passive"):
