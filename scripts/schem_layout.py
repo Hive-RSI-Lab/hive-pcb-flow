@@ -3287,7 +3287,6 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     parts = [s for s in sheet.syms if not s.is_power and not passive_like(s)
              and len(s.visible_pins()) > 1]
     parts.sort(key=lambda s: _ref_key(s.ref))
-    owners = {s.key(): s for s in parts}
 
     # a chip that watches a string of cells is one block, with what serves it
     mon = None
@@ -3299,6 +3298,7 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
                 break
     drawn = mon.drawn if mon is not None else set()
     free = [s for s in parts if s.key() not in used]
+    owners = {s.key(): s for s in free}      # its own bank is drawn; others stand alone
 
     # who decouples what: passives between a supply and ground
     banks: dict = defaultdict(list)
