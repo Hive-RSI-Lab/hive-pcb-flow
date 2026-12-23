@@ -1835,11 +1835,11 @@ modes:
   shows: no detect, no 5 V
   catch: separate 5.1k Rd per CC; D+ pull-up
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_usb_phy
+    rule: usb_dp_dm_swapped, usb_c_orientation, usb_cc_rd_missing, usb_cc_rd_value
+    level: L2
   target_level: L2
-  gap: none
+  gap: a PHY with no row in reference/usb_phys.yaml is only named (usb_phy_unknown)
   hit_on: []
   sources:
   - '[17][18]'
