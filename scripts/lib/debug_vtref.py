@@ -20,8 +20,11 @@ diodes, fuses and jumpers. What was not judged, and why, is in the
 connector's `vtref` entry.
 """
 import re
+import sys
+from pathlib import Path
 
-import checklib
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import checklib  # noqa: E402
 
 SCRIPT = "check_pinouts"
 SOURCE = "pinouts"
