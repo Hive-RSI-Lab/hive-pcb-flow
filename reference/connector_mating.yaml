@@ -154,7 +154,7 @@ families:
   # past the board edge and needs its own length clear in front of it. The
   # cage's front reaches over the edge but its pins stop short of it, and
   # these footprints carry no courtyard, so the gap is read from the pins:
-  # 1.4 to 3.5 mm on a cage placed as its drawing says. Only the names in
+  # 1.4 to 3.5 mm on cages placed at their drawn edge. Only the names in
   # `mouth` below: the pad rule reads a cage's mouth wrong (its pins ring the
   # body), so a cage under another name stays listed as unjudged.
   - {family: pluggable_cage, entry: horizontal, plug_mm: 75.0, mouth_tol_mm: 4.0,
@@ -202,8 +202,10 @@ categories:
 
 # footprint-name regex -> mouth direction in the footprint's local frame
 mouth:
-  # cage front at local +y, from the cage drawings: the board edge lies past
-  # the last pin row on that side, and the front lip past the edge.
+  # cage front at local +y: the host connector sits at the origin, at the
+  # cage's back, and the cage runs +y from it to the board edge (SFP from the
+  # HCSFP01 drawing, OSFP and QSFP-DD from their MSAs, QSFP28 from its
+  # vendor's land pattern).
   'SFP(28|-DD)?_CAGE_(RHS_)?1x1_(PF|TH)$': '+y'
   # the pads don't show it; the 3D model's bore is at local +X (LISN review B1)
   '24\.243': '+x'
