@@ -1139,8 +1139,8 @@ def pair_target(bg, p, n, spec, common, pos) -> list[dict]:
     return [violation(
         SCRIPT, "error" if abs(miss) > 2 * tol else "warning", pos,
         imp.get("signal_layer"), p, [],
-        f"{p}/{n}: {imp['width_mm']} mm / {imp.get('gap_mm')} mm gap on "
-        f"{imp['signal_layer']} is {z:.0f} ohm differential against "
+        f"{p}/{n} is {z:.0f} ohm differential as drawn "
+        f"({check_diffpair.as_drawn(imp)}) against "
         f"{target:.0f} ({miss:+.0f}%, tolerance {tol:.0f}%)", SCRIPT,
         kind="si_impedance_target", pair=[p, n], zdiff_ohm=z, target_ohm=target,
         miss_pct=checklib.rnd(miss, 1), **common)]

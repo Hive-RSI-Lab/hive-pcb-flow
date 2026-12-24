@@ -367,6 +367,42 @@ def test_diffpair_impedance_miss_is_flagged(tmp_path_factory):
     assert len(hit) == 1 and hit[0]["severity"] == "error"
 
 
+def _spread_pair(tmp_path_factory, name, w_apart):
+    """8 mm at a 0.3 mm edge gap, then 8 mm with the wires 1.9 mm apart."""
+    body = "".join(
+        seg(2, y, 10, y, net=net, w=0.3) + seg(10, y, 10, far, net=net, w=w_apart)
+        + seg(10, far, 18, far, net=net, w=w_apart)
+        for net, y, far in (("/D_P", 5, 4.35), ("/D_N", 5.6, 6.25)))
+    return _board(tmp_path_factory, name, body)
+
+
+def test_diffpair_impedance_counts_each_stretch_by_its_length(tmp_path_factory):
+    spec = {"p": "/D_P", "n": "/D_N"}
+    bg = _spread_pair(tmp_path_factory, "zspread", 0.3)
+    z = check_diffpair.check_pair(bg, spec)[1]["impedance"]
+    rows = z["stretches"]
+    tight = min(rows, key=lambda r: r["gap_mm"])
+    apart = max(rows, key=lambda r: r["length_mm"] * (r["gap_mm"] > 1))
+    assert tight["gap_mm"] == pytest.approx(0.3, abs=0.01)
+    assert apart["gap_mm"] == pytest.approx(1.6, abs=0.06)
+    assert tight["zdiff_ohm"] + 5 < z["zdiff_ohm"] < apart["zdiff_ohm"] - 5
+    ind = sum(r["zdiff_ohm"] * r["length_mm"] for r in rows)
+    cap = sum(r["length_mm"] / r["zdiff_ohm"] for r in rows)
+    assert z["zdiff_ohm"] == pytest.approx((ind / cap) ** 0.5, rel=1e-3)
+    # the message names both cross-sections
+    vs, _ = check_diffpair.check_pair(bg, {**spec, "impedance_ohm": 90})
+    msg = next(v["msg"] for v in vs if v["kind"] == "diffpair_impedance")
+    assert f"{tight['zdiff_ohm']:.1f} ohm" in msg and f"{apart['zdiff_ohm']:.1f} ohm" in msg
+
+
+def test_diffpair_impedance_sees_the_apart_wires_widened(tmp_path_factory):
+    spec = {"p": "/D_P", "n": "/D_N"}
+    z = [check_diffpair.check_pair(_spread_pair(tmp_path_factory, f"zw{i}", w),
+                                   spec)[1]["impedance"]["zdiff_ohm"]
+         for i, w in enumerate((0.3, 0.6))]
+    assert z[1] < z[0] - 5
+
+
 def _pour(layer, x0, y0, x1, y1) -> str:
     pts = f"(pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))"
     return (f'  (zone (net "GND") (layer "{layer}") (hatch edge 0.5)\n'
