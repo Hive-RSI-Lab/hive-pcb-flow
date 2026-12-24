@@ -557,6 +557,59 @@ def test_an_ldo_with_a_tantalum_output_dips_by_its_esr(cout, esr):
     assert 0.7 * 3 * esr < n["step_dip"] * 2.5 < 1.3 * 3 * esr
 
 
+@pytest.mark.parametrize("top", ["ldo", "buck"])
+def test_a_second_branch_split_from_one_bank_changes_nothing(top):
+    """Two equal ceramics as one lump, or one of them as the fast branch,
+    are the same circuit."""
+    p = {"vin": 5, "vout": 3.3, "iout": 1, "temps": [25], "topology": top}
+    if top == "buck":
+        p |= {"l": 4.7e-6, "fsw": 500e3}
+    one = run("regulator", {**p, "cout": 44e-6, "esr": 0.005})["nominal"]
+    two = run("regulator", {**p, "cout": 22e-6, "esr": 0.01, "cfast": 22e-6,
+                            "esr_fast": 0.01})["nominal"]
+    for k in ("step_dip", "step_ovs", "loop_pm_deg", "loop_fc_hz"):
+        assert two[k] == pytest.approx(one[k], rel=0.03), k
+
+
+def test_a_ceramic_beside_a_tantalum_takes_the_edge():
+    p = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.3,
+         "cout": 22e-6, "esr": 2.3, "temps": [25]}
+    alone = run("regulator", p)["nominal"]
+    both = run("regulator", {**p, "cfast": 20e-6})["nominal"]
+    assert alone["step_dip"] > 5 * both["step_dip"]
+    assert both["loop_fc_hz"] == pytest.approx(300e3, rel=0.15)
+
+
+def test_an_ldos_load_step_is_never_a_pass():
+    """Under the limit it is reported, over it a finding, `ugf` and ESR given
+    or not: the model read the step up to 21 times too small on a board where
+    both were given (ISL75055SLH)."""
+    def step(limit, **k):
+        r = run("regulator", {**LDO, "step_dv": limit, **k})
+        rows = r["checks"] + r.get("reported_checks", [])
+        return r["status"], {c["ok"] for c in rows
+                             if c["measure"] in ("step_dip", "step_ovs")}
+    for given in ({}, {"ugf": 196e3, "esr": 0.0075, "slew": 1e6}):
+        assert step(0.5, **given) == ("reported", {None})
+        assert step(1e-4, **given) == ("finding", {False})
+    # nothing else about the LDO stops being judged
+    r = run("regulator", LDO)
+    assert {"vout_ss", "t_start"} <= {c["measure"] for c in r["checks"]}
+
+
+def test_an_unknown_esr_is_reported_and_never_passes():
+    p = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.3,
+         "cout": 22e-6, "esr": 0.1, "temps": [25]}
+    known = run("regulator", {**p, "step_dv": 1e-4})
+    assert known["status"] == "finding"
+    r = run("regulator", {**p, "step_dv": 1e-4,
+                          "esr_unknown": "C3 (22uF tantalum)"})
+    assert r["status"] == "reported"
+    said = {c["measure"] for c in r["reported_checks"]}
+    assert {"step_dip", "step_ovs"} <= said
+    assert "C3" in str(r["reported_checks"])
+
+
 def test_the_default_sampling_q_lowers_the_phase_margin_and_is_assumed():
     p = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 2, "l": 4.7e-6,
          "cout": 44e-6, "fsw": 500e3, "rc": 60e3, "cc": 4.7e-9,
@@ -685,17 +738,22 @@ def test_a_faster_edge_than_the_default_adds_little():
     assert dip[FAST_EDGE] < dip[0.03] < 1.05 * dip[FAST_EDGE]
 
 
-def test_a_missing_ldo_bandwidth_is_said_with_the_value_that_holds():
-    r = run("regulator", {**LDO, "slew": 1e6})
-    assert gaps(r) == {"ugf": {"step_dip", "step_ovs"}}
-    f = r["missing_inputs"][0]["flips"][0]
-    assert f["ok"] and f["holds_above"] < 300e3
-    # the limit it names is about right: the pass fails at half of it
-    at = {k: run("regulator", {**LDO, "slew": 1e6,
-                               "ugf": k * f["holds_above"]}) for k in (.5, 2)}
-    ok = {k: next(c["ok"] for c in v["checks"] if c["measure"] == "step_dip")
-          for k, v in at.items()}
-    assert ok == {.5: False, 2: True}
+def test_a_missing_ldo_bandwidth_is_said_with_the_value_that_passes():
+    # met, the step is only reported: no verdict for the bandwidth to change
+    p = {**LDO, "slew": 1e6}
+    assert gaps(run("regulator", p)) == {"ugf": set()}
+    p["step_dv"] = 0.9 * run("regulator", p)["nominal"]["step_dip"]
+    r = run("regulator", p)
+    assert "step_dip" in gaps(r)["ugf"]
+    f = next(f for f in r["missing_inputs"][0]["flips"]
+             if f["measure"] == "step_dip")
+    assert not f["ok"] and f["passes_above"] > 300e3
+    # the bandwidth it names is about right: still a finding at half of it
+    at = {k: run("regulator", {**p, "ugf": k * f["passes_above"]})
+          for k in (.5, 2)}
+    ok = {k: next(c["ok"] for c in v["checks"] + v.get("reported_checks", [])
+                  if c["measure"] == "step_dip") for k, v in at.items()}
+    assert ok == {.5: False, 2: None}
     assert gaps(at[2]) == {}
 
 

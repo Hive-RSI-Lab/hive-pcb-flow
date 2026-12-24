@@ -1,0 +1,13 @@
+#!/bin/sh
+# KRB-Renderer's krbr with no network. It can read this machine and write
+# only the folder it is started in and its shader cache.
+D=$(dirname "$(readlink -f "$0")")
+C=${XDG_CACHE_HOME:-$HOME/.cache}/hwde/krbr
+mkdir -p "$C" || exit 1
+set -- "$D/bin/krbr" "$@"
+for d in /dev/dri /dev/nvidia*; do
+  [ -e "$d" ] && set -- --dev-bind "$d" "$d" "$@"
+done
+exec bwrap --ro-bind / / --proc /proc --tmpfs /tmp --dev /dev \
+  --bind "$C" "$C" --bind "$PWD" "$PWD" --setenv HOME "$C" --setenv TMPDIR /tmp --chdir "$PWD" \
+  --unshare-net --unshare-pid --unshare-ipc --die-with-parent "$@"

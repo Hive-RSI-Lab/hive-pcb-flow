@@ -233,7 +233,10 @@ weighed like any other report:
   clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. Worst
   case or Monte Carlo over tolerance and temperature, all in parallel, in
   seconds. A vendor model is used where `reference/spice_models.yaml` has
-  one, and its absence is said. `reports/sim_blocks.json` gives each
+  one, and its absence is said. A tantalum, electrolytic or polymer output
+  capacitor's ESR comes from `ldo_caps` in constraints, its parts data or
+  its value text (`22uF 16V ESR 0.8ohm`); with none of them the load step
+  and phase margin are "reported, not judged". `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).
   The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
@@ -579,6 +582,10 @@ them and nothing waits.
 
 - `picture_stop.py --pcb B --out DIR` draws the whole board. When the step is
   one area, crop to it and show each layer that matters side by side.
+- `render.py B --views iso --ray --out-dir DIR` draws the board like a photo,
+  beside KiCad's own picture of the same view. Send that one once the parts are
+  on; look for faults in KiCad's. It needs a graphics card and KRB-Renderer
+  (docs/tools.md); without them, send KiCad's.
 - With it, in plain words: what was done, what to look at in the picture, what
   was checked with its number, and what is NOT checked yet.
 - If a later check changes something they have seen, say so in the next post.

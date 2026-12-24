@@ -81,7 +81,8 @@ Consumers per key (script -> phase):
     // loads (check_current): per-part current in A. A branch via, track or
     // neck is judged at the sum of the declared loads past it, so a star of
     // three 1 A loads on a 3 A rail needs 1 A per branch, not 3. An
-    // undeclared part (other than a sense-pin tap or a chip resistor, which
+    // undeclared part (other than a sense-pin tap, a chip resistor or a TVS
+    // or Schottky that only guards a rail with a capacitor across it, which
     // are bounded) may draw the whole budget, so its branch is judged at
     // current_a: declare loads before widening branch copper.
     // check_power_path judges the branch to a listed part at its load too.
@@ -685,6 +686,9 @@ Consumers per key (script -> phase):
   // Where the window has a floor (LM1117 0.3 ohm), only esr_min_ohm with
   // esr_source (the capacitor datasheet's minimum ESR and where it is) or a
   // series resistor shows it; else ldo_esr_floor_unproven (#1589).
+  // sim_blocks reads the dielectric and esr_ohm too, for any regulator's
+  // output capacitors: without an ESR for a tantalum, electrolytic or
+  // polymer it reports the load step and phase margin and judges neither.
   "ldo_caps": {"C5": {"dielectric": "tantalum", "esr_min_ohm": 0.5,
                       "esr_source": "T520 datasheet p. 2"},
                "C7": {"dielectric": "ceramic", "esr_ohm": 0.5}},

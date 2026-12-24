@@ -45,6 +45,12 @@ and a caption saying the body is missing. The output's `overlay` says what
 was drawn: "mouth_arrow", "mouth_up", "caption" (no mouth to draw: `shows`
 is unknown or unjudged), or null when the model is in the picture.
 
+`--ray` adds a ray-traced picture of each view, `<stem>_<view>_ray.png` with
+view `<view>_ray` in outputs: light, metal and solder mask as a camera would
+see them, for showing a board to a person. Check the board on KiCad's picture,
+not on this one. It needs KRB-Renderer and a graphics card (lib/raytrace.py)
+and errors without them; `edge` views get none.
+
 JSON to stdout (or --out FILE): {script, outputs:[{view, path, status}],
 models_missing, models_relinked, status}. Exit 0 = all views rendered, 2 = any failure.
 """
@@ -282,6 +288,18 @@ def render_views(pcb: Path, views: list[str], out_dir: Path, *,
             "models_relinked": sorted(relinked)}
 
 
+def add_ray(report: dict, pcb: Path, views: list[str], out_dir: Path, *,
+            width: int, height: int, quality: str) -> None:
+    """Add a ray-traced picture of each view (not `edge`) to `report`."""
+    import raytrace
+    rays = raytrace.render(pcb, [v for v in views if v != EDGE], out_dir,
+                           cli=kc.resolve_cli(), width=width, height=height,
+                           quality=quality)
+    report["outputs"] += rays
+    if any(r["status"] != "pass" for r in rays):
+        report["status"] = "error"
+
+
 def out_dir_relpath(result: dict, out: Path) -> str:
     # kc.render_png reports the produced path in outputs[0] when it exists;
     # fall back to the intended path so failures still name their target.
@@ -315,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--height", type=int, default=900)
     ap.add_argument("--quality", default="high",
                     choices=["basic", "high", "user", "job_settings"])
+    ap.add_argument("--ray", action="store_true",
+                    help="add a ray-traced <stem>_<view>_ray.png per view "
+                         "(needs KRB-Renderer and a graphics card)")
     ap.add_argument("--out-dir", help="output directory (default: board's dir)")
     ap.add_argument("--out", help="write JSON summary here instead of stdout")
     args = ap.parse_args(argv)
@@ -325,6 +346,9 @@ def main(argv: list[str] | None = None) -> int:
         out_dir = Path(args.out_dir) if args.out_dir else pcb.resolve().parent
         report = render_views(pcb, views, out_dir, width=args.width,
                               height=args.height, quality=args.quality)
+        if args.ray:
+            add_ray(report, pcb, views, out_dir, width=args.width,
+                    height=args.height, quality=args.quality)
     except Exception:
         print(json.dumps({"script": "render", "status": "error",
                           "error": traceback.format_exc()}))

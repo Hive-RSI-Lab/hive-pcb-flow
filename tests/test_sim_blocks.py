@@ -85,6 +85,11 @@ def test_every_kind_found_and_run(report):
     ids = {b["id"]: b for b in rep["blocks"]}
     assert set(ids) == {"reg:U1:+5V", "reg:U2:+3V3", "stage:U3:/AOUT",
                         "prot:D1:+12V", "seq:+12V"}
+    # the LDO's load step under its limit is reported, never a pass
+    ldo = ids.pop("reg:U2:+3V3")
+    assert ldo["status"] == "reported"
+    assert {c["measure"] for c in ldo["reported_checks"]} == {
+        "step_dip", "step_ovs"}
     assert all(b["status"] in ("pass", "finding") for b in ids.values())
     assert rep["coverage"] == {"blocks": 5, "simulated": 5, "judged": 5,
                                "skipped": 0, "ratio": 1.0}
@@ -343,15 +348,18 @@ def test_out_pin_into_an_inductor_is_a_buck(tmp_path):
 
 
 
-def _regs(tmp_path, parts_list):
+def _regs(tmp_path, parts_list, attrs=None, cons=None):
+    """attrs: {ref: {attribute: value}} as a parts list gives them."""
     (tmp_path / "net").mkdir(exist_ok=True)
     net = write_net(tmp_path / "net" / "b.net", parts_list)
     board = sim_blocks.sb.load_board(net)
     parts = sim_blocks.sb.load_parts(None, board, [])
+    for ref, a in (attrs or {}).items():
+        parts[ref] = {**(parts.get(ref) or {}), "attrs": a}
     rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
     skipped: list = []
     regs = sim_blocks.find_regulators(
-        sim_blocks.Board(board, parts, None, rails), skipped)
+        sim_blocks.Board(board, parts, cons, rails), skipped)
     return regs, skipped
 
 
@@ -815,3 +823,126 @@ def test_esd_array_bench_pieces():
             "clamps": [{"ref": "U2", "nodes": ["L", "GND"], "vbr": 6.1,
                         "vc": 17, "ipp": 5, "kind": "array", "rail": None}],
             "esd": {"kv": 8}})
+
+
+@pytest.mark.parametrize("text, ohms", [
+    ("800m\u03a9@100kHz", 0.8), ("2.3\u03a9@100kHz", 2.3),
+    ("22uF 16V solid tantalum ESR 0.8ohm", 0.8), ("15 m\u03a9", 0.015),
+    ("15 mOhm max", 0.015), ("100nF X7R 50V", None), ("", None),
+    (None, None),
+])
+def test_a_resistance_is_read_out_of_a_text(text, ohms):
+    """parse_value reads "15 m\u03a9" as 15 ohm and "800m\u03a9@100kHz" as
+    nothing; "X7R" is not 7 ohm."""
+    got = sim_blocks.ohms_in(text)
+    assert got == (pytest.approx(ohms) if ohms else None)
+
+
+def _ldo_with(tmp_path, caps, attrs=None, cons=None):
+    gnd = ("GND", "")
+    parts = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""), "2": gnd}),
+        ("U1", "AP2112K-3.3TRG1", "SOT-23-5", {
+            "1": ("+5V", "VIN"), "2": ("GND", "GND"), "3": ("+5V", "EN"),
+            "5": ("+3V3", "VOUT")}),
+        *((ref, val, fp, {"1": ("+3V3", ""), "2": gnd})
+          for ref, val, fp in caps)]
+    regs, skipped = _regs(tmp_path, parts, attrs, cons)
+    assert len(regs) == 1, skipped
+    return regs[0]
+
+
+TANT = ("C1", "22uF 16V tantalum", "CASE-B_3528")
+CER = ("C2", "1uF", "C_0402")
+ESR_KEY = "Equivalent Series Resistance(ESR)"
+
+
+@pytest.mark.parametrize("cap, attrs, cons, esr, src", [
+    (TANT, {"C1": {ESR_KEY: "2.3\u03a9@100kHz"}}, None, 2.3, "parts data"),
+    (("C1", "22uF 16V tantalum ESR 0.8ohm", "CASE-B_3528"), None, None, 0.8,
+     "value text"),
+    (TANT, {"C1": {ESR_KEY: "2.3\u03a9"}},
+     {"ldo_caps": {"C1": {"esr_ohm": 3.0}}}, 3.0, "ldo_caps"),
+])
+def test_a_bulk_output_caps_own_esr_is_used(tmp_path, cap, attrs, cons, esr,
+                                            src):
+    r = _ldo_with(tmp_path, [cap], attrs, cons)
+    assert r["p"]["esr"] == pytest.approx(esr)
+    assert r["p"]["cout"] == pytest.approx(22e-6)
+    assert "esr_unknown" not in r["p"] and "cfast" not in r["p"]
+    assert src in r["esr_src"]
+
+
+def test_ceramics_beside_a_tantalum_are_their_own_branch(tmp_path):
+    """In one lump the ceramic would get the tantalum's ESR, or the
+    tantalum the ceramic's."""
+    r = _ldo_with(tmp_path, [TANT, CER], {"C1": {ESR_KEY: "2.3\u03a9"}})
+    assert r["p"]["cout"] == pytest.approx(22e-6)
+    assert r["p"]["esr"] == pytest.approx(2.3)
+    assert 0 < r["p"]["cfast"] <= 1e-6
+
+
+def test_two_bulk_caps_share_their_esr(tmp_path):
+    r = _ldo_with(tmp_path, [TANT, ("C3", *TANT[1:])],
+                  {c: {ESR_KEY: "2\u03a9"} for c in ("C1", "C3")})
+    assert r["p"]["esr"] == pytest.approx(1.0)
+    assert r["p"]["cout"] == pytest.approx(44e-6)
+
+
+@pytest.mark.parametrize("cap", [
+    TANT, ("C1", "22uF", "CASE-A_3216"), ("C1", "100uF", "CP_Elec_6.3x7.7"),
+    ("C1", "330uF/16V", "CAP-TH_BD6.3-P2.50-D1.0-FD"),
+    ("C1", "470uF 2.5V polymer", "CP_EIA-7343-20_Kemet-V"),
+])
+def test_a_bulk_cap_with_no_stated_esr_is_unknown(tmp_path, cap):
+    """It was taken as a 5 mOhm ceramic, which passes a load step that the
+    real capacitor's ohms may fail."""
+    r = _ldo_with(tmp_path, [cap, CER])
+    assert r["p"]["esr_unknown"].startswith("C1 (")
+    assert "C2" not in r["p"]["esr_unknown"]
+
+
+def test_ceramics_alone_are_as_before(tmp_path):
+    r = _ldo_with(tmp_path, [CER, ("C3", "10uF", "C_0805")])
+    assert not {"esr", "cfast", "esr_unknown"} & set(r["p"])
+    assert "esr_src" not in r
+
+
+def test_the_sequence_counts_every_output_capacitor(tmp_path):
+    """The rail a sequence charges is the bulk and the ceramics."""
+    gnd = ("GND", "")
+    ldo = ("AP2112K-3.3TRG1", "SOT-23-5")
+    parts = [("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""),
+                                                 "2": gnd})]
+    for u, out, name in (("U1", "+3V3", ldo[0]),
+                         ("U2", "+1V8", "AP2112K-1.8TRG1")):
+        parts.append((u, name, ldo[1], {
+            "1": ("+5V", "VIN"), "2": ("GND", "GND"), "3": ("+5V", "EN"),
+            "5": (out, "VOUT")}))
+    for ref, val, fp, net in (("C1", "22uF tantalum", "CASE-B_3528", "+3V3"),
+                              ("C2", "10uF", "C_0805", "+3V3"),
+                              ("C4", "1uF", "C_0402", "+1V8")):
+        parts.append((ref, val, fp, {"1": (net, ""), "2": gnd}))
+    (tmp_path / "net").mkdir()
+    board = sim_blocks.sb.load_board(
+        write_net(tmp_path / "net" / "b.net", parts))
+    pd = sim_blocks.sb.load_parts(None, board, [])
+    bd = sim_blocks.Board(board, pd, None, sim_blocks.sb.resolve_rails(
+        board, pd, None, None, {}))
+    regs = sim_blocks.find_regulators(bd, [])
+    seq = sim_blocks.sequence_spec(bd, regs, [])
+    p = next(r["p"] for r in regs if r["out"] == "+3V3")
+    rail = next(r for r in seq["p"]["rails"] if r["name"] == "+3V3")
+    assert rail["cout"] == pytest.approx(p["cout"] + p["cfast"])
+    assert rail["cout"] > 25e-6
+
+
+@pytest.mark.parametrize("fp, said", [
+    ("C0805", False), ("passives:C0603", False), ("C_0805", False),
+    ("CAP-ODD-SHAPE", True)])
+def test_an_output_cap_of_no_stated_kind_is_named(tmp_path, fp, said):
+    """A plain chip outline is a ceramic; anything else that nothing
+    describes is taken as one and the report says so."""
+    spec = sim_blocks.regulator_spec(_ldo_with(tmp_path, [("C1", "22uF",
+                                                          fp)]))
+    assert any("C1 taken as ceramic" in a for a in spec["assumed"]) is said
