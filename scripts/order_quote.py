@@ -50,6 +50,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import yaml  # noqa: E402
 
 import castellation  # noqa: E402
+import check_mounting  # noqa: E402
 import fabmaterial  # noqa: E402
 import geom  # noqa: E402
 import safelib  # noqa: E402
@@ -453,6 +454,7 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
     bg = geom.load_board(pcb)
     layers = len(bg.stackup.copper_layers)
     n_cast = len(castellation.pads(bg))
+    n_fingers = sum(len(p) for _, p in check_mounting.edge_finger_sets(bg))
     tier = via_tier(bg)
     via_fills = via_fills or ["none"]
     # Standard PCBA prices are JLC's: another vendor's table has no such row
@@ -576,6 +578,12 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
         spec["castellated_pads"] = n_cast
         if assembly:
             spec["pcba"] = castellation.needs_standard_pcba(w, h)
+    if n_fingers:
+        # the pricing table has no row for it, so say so beside the count
+        spec["gold_fingers"] = n_fingers
+        spec["gold_fingers_note"] = ("gold fingers and their bevel are not in "
+                                     "this estimate: read the price on the "
+                                     "vendor's quote page")
     if tier:
         spec["via_tier"] = tier
     if boards_per_panel > 1:
