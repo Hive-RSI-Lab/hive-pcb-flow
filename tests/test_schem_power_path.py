@@ -1,5 +1,5 @@
-"""schem_layout: a step-down converter's main power path and a battery
-boost's, each as one wired line."""
+"""schem_layout: a step-down converter's main power path, a battery boost's and
+a battery node's with load sharing, each as one wired line."""
 from __future__ import annotations
 
 import re
@@ -20,6 +20,8 @@ R, C, L, D = "Device:R", "Device:C", "Device:L", "Device:D_Zener"
 TP, JACK = "Connector:TestPoint", "Connector:Conn_01x02_Pin"
 LINE = ["J1", "F1", "Q1", "U1", "L1", "J2"]
 UP = ["J1", "C1", "U1", "C2", "U2", "C11", "J4"]
+SHARE = ["J1", "D3", "C3", "U3", "C4"]      # the input's way to the output
+CELL = ["J1", "U2", "C2", "Q1", "J2"]       # the battery's line, charger to cell
 
 
 BUCK = (["1:BST", "2:VIN", "3:EN", "4:RT"], ["8:SW", "7:GND", "6:COMP", "5:FB"])
@@ -29,6 +31,12 @@ JACK_L = (["1:VCC", "2:GND"], [])         # its pins look left, as many jacks ar
 BOOST = (["1:FB", "2:EN", "3:VIN"], ["6:VOUT", "5:SW", "4:GND"])
 DETECT = (["1:VOUT", "2:VSS", "3:VIN"], [])
 TAPS = ([], ["1:1", "2:2", "3:3", "4:4", "5:5", "6:6"])
+
+USB = (["1:GND", "2:VBUS", "3:SBU2", "4:CC1", "5:DN2", "6:DP1", "7:DN1", "8:DP2", "9:SBU1", "10:CC2",
+        "11:VBUS", "12:GND"], [])
+CELLS = (["1:STAT", "2:VSS", "3:VBAT"], ["5:PROG", "6:NC", "4:VDD"])
+LDO = (["1:VIN", "2:GND", "3:EN"], ["5:VOUT", "4:NC"])
+SURGE = (["1:IO1", "2:GND", "3:IO2"], ["6:IO1", "5:VBUS", "4:IO2"])
 
 
 def _box(name: str = "BUCK", sides: tuple = BUCK) -> str:
@@ -127,6 +135,38 @@ def _boost(tmp_path: Path, change: dict | None = None) -> Path:
     return _saved(tmp_path, [_box("CHARGER", CHARGER), _box("PLAIN", PLAIN), _box("BOOST", BOOST),
                              _box("JACK_L", JACK_L), _box("DETECT", DETECT), _box("TAPS", TAPS)], parts,
                   ("VBUS", "+5V", "GND"))
+
+
+def _share(tmp_path: Path, change: dict | None = None) -> Path:
+    """A USB connector, a battery charger with its lamp and its cell, a diode
+    and a transistor that share the load, and the regulator they feed."""
+    parts = {
+        "J1": ("pw:USB", "USB", {"1": "GND", "2": "VBUS", "3": "NC", "4": "CC1", "5": "USB_DM",
+                                 "6": "USB_DP", "7": "USB_DM", "8": "USB_DP", "9": "NC", "10": "CC2",
+                                 "11": "VBUS", "12": "GND"}),
+        "R1": (R, "5.1k", {"1": "CC1", "2": "GND"}), "R2": (R, "5.1k", {"1": "CC2", "2": "GND"}),
+        "D1": (D, "5V", {"1": "VBUS", "2": "GND"}),
+        "C1": (C, "4.7u", {"1": "VBUS", "2": "GND"}), "R5": (R, "100k", {"1": "VBUS", "2": "GND"}),
+        "U4": ("pw:SURGE", "SURGE", {"1": "USB_DP", "2": "GND", "3": "USB_DM", "4": "USB_DM",
+                                     "5": "VBUS", "6": "USB_DP"}),
+        "U2": ("pw:CELLS", "CELLS", {"1": "STAT", "2": "GND", "3": "VBAT", "4": "VBUS", "5": "PROG",
+                                     "6": "NC"}),
+        "R3": (R, "5.1k", {"1": "PROG", "2": "GND"}),
+        "R4": (R, "1k", {"1": "VBUS", "2": "LAMP"}),
+        "D2": ("Device:LED", "RED", {"2": "LAMP", "1": "STAT"}),
+        "C2": (C, "4.7u", {"1": "VBAT", "2": "GND"}),
+        "J2": (JACK, "CELL", {"1": "VBAT", "2": "GND"}),
+        "R6": (R, "1M", {"1": "VBAT", "2": "SENSE"}), "R7": (R, "1M", {"1": "SENSE", "2": "GND"}),
+        "C5": (C, "100n", {"1": "SENSE", "2": "GND"}), "TP1": (TP, "SENSE", {"1": "SENSE"}),
+        "TP2": (TP, "STAT", {"1": "STAT"}),
+        "Q1": ("Device:Q_PMOS", "PMOS", {"G": "VBUS", "D": "VBAT", "S": "VSYS"}),
+        "D3": ("Device:D_Schottky", "1A", {"2": "VBUS", "1": "VSYS"}),
+        "C3": (C, "1u", {"1": "VSYS", "2": "GND"}),
+        "U3": ("pw:LDO", "LDO", {"1": "VSYS", "2": "GND", "3": "VSYS", "4": "NC", "5": "+3V3"}),
+        "C4": (C, "1u", {"1": "+3V3", "2": "GND"}),
+        **(change or {})}
+    return _saved(tmp_path, [_box("USB", USB), _box("CELLS", CELLS), _box("LDO", LDO), _box("SURGE", SURGE)],
+                  parts, ("VBUS", "+3V3", "GND"))
 
 
 def _power_of(path: Path):
@@ -348,3 +388,50 @@ def test_a_boost_without_charge_lamps_is_drawn_too(tmp_path):
 ])
 def test_a_boost_that_is_not_whole_is_left_alone(tmp_path, change):
     assert _power_of(_boost(tmp_path, change)) is None
+
+
+def test_a_load_sharing_supply_is_one_wired_path(tmp_path):
+    path = _share(tmp_path)
+    assert isinstance(_power_of(path), sl._Share)
+    _out, new = _drawn(path, tmp_path)
+    assert _breaks(new, SHARE) == []
+    assert _breaks(new, CELL) == []
+    at = {s.ref: s for s in new.syms}
+    for a, b in (("D3", "Q1"), ("Q1", "J2"), ("U2", "R3"), ("J1", "D2")):
+        assert at[a].at[1] < at[b].at[1], f"{b} is not under {a}"
+    assert sl._partition(sl.Sheet(path)).keys() == sl._partition(new).keys()
+
+
+def test_without_the_rule_the_shared_path_is_cut(tmp_path, monkeypatch):
+    path = _share(tmp_path)
+    monkeypatch.setattr(sl, "_layout_power", lambda *_a: None)
+    new = _drawn(path, tmp_path)[1]
+    assert _breaks(new, SHARE) and _breaks(new, CELL)
+
+
+def test_the_connectors_data_pins_carry_their_names(tmp_path):
+    """Wired from the inlet to the surge part they ran through its names."""
+    out, new = _drawn(_share(tmp_path), tmp_path)
+    j = next(s for s in new.syms if s.ref == "J1")
+    pins = {p.num: j.pin_page(p) for p in j.visible_pins()}
+    text = out.read_text(encoding="utf-8")
+    for name, nums in (("USB_DM", "57"), ("USB_DP", "68")):
+        spots = [(float(x), float(y)) for x, y in
+                 re.findall(rf'\(label "{name}"\s+\(at ([-\d.]+) ([-\d.]+)', text)]
+        for num in nums:
+            x, y = pins[num]
+            assert len([1 for a, b in spots if abs(a - x) < 5.1 and abs(b - y) < .01]) == 1
+        assert not _joined(new, pins[nums[0]], pins[nums[1]])
+
+
+@pytest.mark.parametrize("change", [
+    {"D3": None},                                                    # nothing from the input
+    {"Q1": None},                                                    # nothing from the battery
+    {"J2": None},                                                    # no battery
+    {"R3": None},                                                    # a charger nothing sets
+    {"R8": (R, "1k", {"1": "PROG", "2": "VBAT"})},                   # more on that pin
+    {"D3": ("Device:D_Schottky", "1A", {"1": "VBUS", "2": "VSYS"})},  # the diode the other way
+    {"Q1": ("Device:Q_PMOS", "PMOS", {"G": "GND", "D": "VBAT", "S": "VSYS"})},   # always on
+])
+def test_a_shared_supply_that_is_not_whole_is_left_alone(tmp_path, change):
+    assert _power_of(_share(tmp_path, change)) is None
