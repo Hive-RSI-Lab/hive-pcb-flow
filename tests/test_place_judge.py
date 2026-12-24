@@ -284,3 +284,69 @@ def test_a_board_told_nothing_exits_1_and_says_what_is_missing(tmp_path):
     r = json.loads(out.read_text())
     assert r["verdict"] == "unjudged"
     assert "signal_layers" in r["judges"]["wiring"]["why"]
+
+
+# ------------------------------------------- the two parts in series with a pair
+def _series(tmp_path, x2, y2, layer="F.Cu", rate=8000, far=("X_P", "X_N"),
+            **placement):
+    cy = (-0.95, -0.5, 0.95, 0.5)
+    caps = "".join(
+        _fp(ref, x, y, cy=cy, layer=lay, pads="".join(
+            _pad(n, px, 0, net, size=0.5, layers=f'"{lay}"')
+            for n, px, net in (("1", -0.5, near), ("2", 0.5, f))))
+        for ref, x, y, lay, near, f in (
+            ("C1", 10, 10, "F.Cu", "T_P", far[0]),
+            ("C2", x2, y2, layer, "T_N", far[1])))
+    pcb = _board(tmp_path, caps, diff_pairs=[
+        {"p": "T_P", "n": "T_N", "base": "T", "data_rate_mbps": rate},
+        {"p": "X_P", "n": "X_N", "base": "X", "data_rate_mbps": rate}],
+        placement=placement)
+    con = json.loads((tmp_path / "constraints.json").read_text())
+    return pj.placelib.PlaceModel(pcb), con
+
+
+def _apart(*a, **kw):
+    vs, facts = pj.placelib.pair_part_violations(*_series(*a, **kw))
+    return [(v["kind"], v["severity"]) for v in vs], facts
+
+
+def test_pair_parts_side_by_side_pass_and_apart_fail(tmp_path):
+    vs, facts = _apart(tmp_path, 10, 11.3)
+    # both declared pairs name the same two parts: one row, not two
+    assert vs == [] and [f["refs"] for f in facts] == [["C1", "C2"]]
+    assert _apart(tmp_path, 10, 14)[0] == [("pair_parts_apart", "error")]
+
+
+def test_pair_parts_limit_is_their_size_plus_the_gap(tmp_path):
+    # 1.0 mm wide courtyards + 1.5 mm
+    assert _apart(tmp_path, 10, 12.4)[0] == []
+    assert len(_apart(tmp_path, 10, 12.6)[0]) == 1
+    assert _apart(tmp_path, 10, 12.6, pair_gap_mm=2)[0] == []
+
+
+def test_a_slow_pair_only_warns_and_a_bias_part_is_no_series_part(tmp_path):
+    assert _apart(tmp_path, 10, 14, rate=12)[0] == [
+        ("pair_parts_apart", "warning")]
+    # both go to ground: terminations, not parts the pair runs through
+    assert _apart(tmp_path, 10, 14, far=("GND", "GND")) == ([], [])
+
+
+def test_pair_parts_on_two_sides_fail(tmp_path):
+    assert _apart(tmp_path, 10, 10, layer="B.Cu")[0] == [
+        ("pair_parts_apart", "error")]
+
+
+def test_the_mover_pays_for_pulling_them_apart(tmp_path):
+    import place_anneal as pa
+    model, con = _series(tmp_path, 10, 11.3)
+    clusters, warns = pj.placelib.build_clusters(model, {}, {})
+    eng = pa.Engine(model, pa._build_bodies(model, clusters, warns), con, {})
+    cid = next(b.cid for b in eng.bodies if b.cluster.anchor == "C2")
+    x, y = eng.centers[cid]
+    assert eng.rule_total == 0
+    eng.set_state(cid, (x, y + 3.7), eng.angles[cid])   # 5 mm, limit 2.5
+    assert eng.rule_total == pytest.approx(2.5 * pa.PAIR_W, abs=0.5)
+    eng.set_state(cid, (x, y), eng.angles[cid], side="back")
+    assert eng.rule_total == pytest.approx(pa.OTHER_SIDE_MM * pa.PAIR_W)
+    eng.set_state(cid, (x, y), eng.angles[cid], side="front")
+    assert eng.rule_total == pytest.approx(0)

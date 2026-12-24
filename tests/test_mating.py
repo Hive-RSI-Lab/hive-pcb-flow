@@ -589,6 +589,27 @@ def test_pluggable_cage_is_judged_with_its_mouth_from_the_table(tmp_path):
     assert "mating_mouth_inset" in {v["kind"] for v in _run(inset)[0]}
 
 
+def test_pcie_card_edge_has_to_end_the_board(tmp_path):
+    """A PCI Express card's fingers matched no family, so the release check
+    listed the one connector that has to reach the board edge as unjudged."""
+    table = matinglib.load_table()
+    name = "BUS_PCIexpress_x8"
+    assert matinglib.family_of("x:" + name, table)["family"] == "pcie_card_edge"
+    pads = "".join(_pad(f"{s}{i}", i, 0, 0.7, 4.3, "connect rect", f'"{l}.Cu"')
+                   for s, l in (("B", "F"), ("A", "B")) for i in range(18))
+
+    def card(y, a):
+        return _fp("J1", name, 20, y, a, pads, cy=(-1.2, -5.5, 18, 3.5))
+
+    good = _board(tmp_path, card(76.5, 0), w=60, h=80)
+    found, facts = _run(good)[:2]
+    assert not found and facts[0]["mouth"] == "+y"
+    for y, a, kind in ((76.5, 180, "mating_faces_inward"),
+                       (60, 0, "mating_mouth_inset")):
+        bad = _board(tmp_path, card(y, a), w=60, h=80)
+        assert kind in {v["kind"] for v in _run(bad)[0]}
+
+
 def _props(**kv):
     return "".join(f'    (property "{k}" "{v}" (at 0 0 0))\n'
                    for k, v in kv.items())

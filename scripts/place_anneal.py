@@ -24,7 +24,8 @@ accept time):
               .kicad_dru per-net floors), so a 1.75 mm VBUS asks for its
               real channel. Ground and power nets are charged like any
               other; only a net that owns an inner-layer zone (a real
-              plane) is left out, because it leaves by via, not channel.
+              plane), or is planned to in constraints planes[], is left
+              out, because it leaves by via, not channel.
               (The benchmark: a demand blind to GND and to width packed
               stm32-blinky/usb-buck/pd-trigger 25-31% below the designer
               and left exactly the widest power net unrouted.)
@@ -60,6 +61,13 @@ window scaled by the epoch acceptance ratio (TimberWolf-style). Deterministic
 per --seed: random.Random(seed) is the only entropy source; wall-clock is
 reported but never steers the search.
 
+--refine-mm D keeps the arrangement it is given: no heating, no epochs, only
+moves of up to D mm (plus swaps, turns and flips) that lower the cost and land
+clear of every other part and leave each ball of a BGA a place for its via.
+Use it on a placement that is already good;
+place_improve.py runs it from several seeds and keeps a result only when
+place_judge.py scores it better.
+
 Top-N: distinct best states are kept during the search; each candidate is
 applied to the in-memory model, greedily repaired if it left minor illegality,
 legality-checked (placelib), and emitted as cand<k>.ops.json + metrics.
@@ -85,6 +93,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from shapely import affinity
 from shapely.prepared import prep
 
@@ -184,6 +193,10 @@ FB_GAIN = 2.0            # cong/cross boost per (1 - completion)
 # costs like a courtyard overlap (pd-trigger: the annealer's corridor
 # blindness forced a full hand floorplan at +40% HPWL)
 CORRIDOR_W = 30.0
+# per mm the two parts in series with a differential pair sit past their limit;
+# being on two sides of the board costs as much as OTHER_SIDE_MM
+PAIR_W = 30.0
+OTHER_SIDE_MM = 10.0
 
 # T6 P6A-1: the net-class partition moved to placelib (one source for the
 # annealer objective and the bench/metrics signal terms)
@@ -503,10 +516,13 @@ class Engine:
         # congestion demand: every net but a plane net, each flight line
         # charged its track pitch (module docstring, w_cong)
         inner = set(model.bg.copper_layers[1:-1])
-        self.plane_nets = sorted(
-            {z.net for z in model.bg.zones_of()
-             if z.net and not z.teardrop and inner.intersection(z.layers)}
-            & set(self.nets))
+        # Before routing a board has no zones yet, so the pours it plans
+        # (constraints planes[]) count like the drawn ones.
+        drawn = {z.net for z in model.bg.zones_of()
+                 if z.net and not z.teardrop and inner.intersection(z.layers)}
+        planned = {p.get("net") for p in (constraints or {}).get("planes") or []
+                   if p.get("layer") in inner}
+        self.plane_nets = sorted((drawn | planned) & set(self.nets))
         self.pitch = net_pitch_units(model.path, self.nets)
         planes = set(self.plane_nets)
         self.cong_nets = [n for n in self.nets if n not in planes]
@@ -551,6 +567,18 @@ class Engine:
                 if i != j and pa > 0 and pb > 0:
                     self.th_pairs.append((min(i, j), max(i, j), pa * pb))
         self.th_spread_mm = 10.0
+        # the two parts in series with a differential pair stay together; a
+        # part that rides another's cluster is not free to, the gate still
+        # reports it
+        alone = {b.refs[0]: b.cid for b in bodies if len(b.refs) == 1}
+        self.series = []
+        for sp in placelib.series_pairs(model, constraints, decoupling):
+            ends = [("cid", alone[r]) if r in alone else
+                    ("pt", (model.footprints[r].center_abs(),
+                            model.footprints[r].side))
+                    for r in sp["refs"] if r in alone or r not in ref2cid]
+            if len(ends) == 2 and any(k == "cid" for k, _v in ends):
+                self.series.append((*ends, sp["limit_mm"]))
 
         # --- corridors (T6 P6A-5, cost-only): placement.corridors entries
         # [{"a": "J1", "b": "J2", "width_mm": 5.5, "net": "VBUS"?}] declare a
@@ -703,19 +731,52 @@ class Engine:
                 counts[c] = counts.get(c, 0) + 1
         return counts
 
-    def _cross_count(self, sa, sb) -> int:
-        n = 0
-        for (a1, a2) in sa:
-            abx0 = min(a1[0], a2[0]); abx1 = max(a1[0], a2[0])
-            aby0 = min(a1[1], a2[1]); aby1 = max(a1[1], a2[1])
-            for (b1, b2) in sb:
-                if min(b1[0], b2[0]) > abx1 or max(b1[0], b2[0]) < abx0 \
-                        or min(b1[1], b2[1]) > aby1 \
-                        or max(b1[1], b2[1]) < aby0:
-                    continue
-                if _seg_cross(a1, a2, b1, b2):
-                    n += 1
-        return n
+    def _index_segs(self) -> None:
+        """Lay every crossing net's flight lines out in one array. A net of n
+        pads always has n-1 of them, so each net keeps its slot for good."""
+        self._slot, at = {}, 0
+        for n in self.mst_nets:
+            self._slot[n] = (at, at + len(self.segs[n]))
+            at += len(self.segs[n])
+        self._owner = np.repeat(np.arange(len(self.mst_nets)),
+                                [len(self.segs[n]) for n in self.mst_nets])
+        self._seg_xy = np.zeros((at, 4))
+        for n in self.mst_nets:
+            self._store_segs(n)
+
+    def _store_segs(self, net: str) -> None:
+        lo, hi = self._slot[net]
+        self._seg_xy[lo:hi] = [(ax, ay, bx, by)
+                               for (ax, ay), (bx, by) in self.segs[net]]
+
+    def _cross_counts(self, nets) -> np.ndarray:
+        """Flight-line crossings of each of `nets` (rows) with every net of
+        mst_nets (columns): _seg_cross over all the pairs at once."""
+        out = np.zeros((len(nets), len(self.mst_nets)), dtype=np.int64)
+        slots = [self._slot[n] for n in nets]
+        a = np.concatenate([self._seg_xy[lo:hi] for lo, hi in slots])
+        row = np.repeat(np.arange(len(nets)), [hi - lo for lo, hi in slots])
+        b, col = self._seg_xy, self._owner
+        ax0, ax1 = np.minimum(a[:, 0], a[:, 2]), np.maximum(a[:, 0], a[:, 2])
+        ay0, ay1 = np.minimum(a[:, 1], a[:, 3]), np.maximum(a[:, 1], a[:, 3])
+        bx0, bx1 = np.minimum(b[:, 0], b[:, 2]), np.maximum(b[:, 0], b[:, 2])
+        by0, by1 = np.minimum(b[:, 1], b[:, 3]), np.maximum(b[:, 1], b[:, 3])
+        near = np.nonzero((bx0 <= ax1.max()) & (bx1 >= ax0.min())
+                          & (by0 <= ay1.max()) & (by1 >= ay0.min()))[0]
+        i, j = np.nonzero((bx0[near] <= ax1[:, None])
+                          & (bx1[near] >= ax0[:, None])
+                          & (by0[near] <= ay1[:, None])
+                          & (by1[near] >= ay0[:, None]))
+        j = near[j]
+        (px, py, qx, qy), (rx, ry, sx, sy) = a[i].T, b[j].T
+        d1 = (sx - rx) * (py - ry) - (sy - ry) * (px - rx)
+        d2 = (sx - rx) * (qy - ry) - (sy - ry) * (qx - rx)
+        d3 = (qx - px) * (ry - py) - (qy - py) * (rx - px)
+        d4 = (qx - px) * (sy - py) - (qy - py) * (sx - px)
+        hit = ((d1 != 0) & (d2 != 0) & ((d1 > 0) != (d2 > 0))
+               & (d3 != 0) & (d4 != 0) & ((d3 > 0) != (d4 > 0)))
+        np.add.at(out, (row[i[hit]], col[j[hit]]), 1)
+        return out
 
     # ------------------------------------------------------------ full sync
     def full_sync(self) -> None:
@@ -731,12 +792,13 @@ class Engine:
         self.segs = {n: self._mst_segs(n) for n in self.seg_nets}
         self.cross: dict[tuple[str, str], int] = {}
         self.cross_total = 0.0
+        self._index_segs()
+        counts = self._cross_counts(self.mst_nets) if self.mst_nets else ()
         for i, a in enumerate(self.mst_nets):
-            for b in self.mst_nets[i + 1:]:
-                c = self._cross_count(self.segs[a], self.segs[b])
-                if c:
-                    self.cross[(a, b)] = c
-                    self.cross_total += c * self._wmst[a] * self._wmst[b]
+            for j in np.nonzero(counts[i][i + 1:])[0].tolist():
+                b, c = self.mst_nets[i + 1 + j], int(counts[i][i + 1 + j])
+                self.cross[(a, b)] = c
+                self.cross_total += c * self._wmst[a] * self._wmst[b]
         self.netcells = {n: self._cells_of_segs(self.segs[n])
                          for n in self.cong_nets}
         self.demand: dict[tuple[int, int], float] = {}
@@ -810,6 +872,16 @@ class Engine:
                 tot += a
         return tot
 
+    def _series_cost(self) -> float:
+        tot = 0.0
+        for a, b, limit in self.series:
+            (pa, sa), (pb, sb) = (
+                (self.centers[v], self.sides[v]) if k == "cid" else v
+                for k, v in (a, b))
+            over = max(0.0, math.dist(pa, pb) - limit)
+            tot += over + (OTHER_SIDE_MM if sa != sb else 0.0)
+        return PAIR_W * tot
+
     def _rule_full(self) -> float:
         cur = sum(c * self.hpwl_raw.get(n, 0.0)
                   for n, c in self.current_of.items())
@@ -819,7 +891,8 @@ class Engine:
         th = sum(pp * max(0.0, self.th_spread_mm
                           - math.dist(self.centers[i], self.centers[j]))
                  for i, j, pp in self.th_pairs)
-        return cur + sep + th + CORRIDOR_W * self.corridor_area
+        return (cur + sep + th + CORRIDOR_W * self.corridor_area
+                + self._series_cost())
 
     # ------------------------------------------------------------ corridors
     def _corr_end_pt(self, end):
@@ -937,7 +1010,10 @@ class Engine:
             changed = [n for n in changed if self._wmst[n] > 0]
             chset = set(changed)
             for net in changed:
-                for other in self.mst_nets:
+                self._store_segs(net)
+            counts = self._cross_counts(changed).tolist() if changed else ()
+            for net, row in zip(changed, counts):
+                for other, c in zip(self.mst_nets, row):
                     if other == net or (other in chset and other < net):
                         continue
                     key = (net, other) if net < other else (other, net)
@@ -945,7 +1021,6 @@ class Engine:
                     if old:
                         self.cross_total -= old * self._wmst[net] \
                             * self._wmst[other]
-                    c = self._cross_count(self.segs[net], self.segs[other])
                     if c:
                         self.cross[key] = c
                         self.cross_total += c * self._wmst[net] \
@@ -986,7 +1061,8 @@ class Engine:
                     self._corr_area[(k, cid)] = a
                 self.corridor_area += a - old
 
-        if self.sep_pairs or self.th_pairs or self.corridors:
+        if (self.sep_pairs or self.th_pairs or self.corridors
+                or self.series):
             self.rule_total = self._rule_partial_resync()
 
     def _rule_partial_resync(self) -> float:
@@ -998,7 +1074,8 @@ class Engine:
         th = sum(pp * max(0.0, self.th_spread_mm
                           - math.dist(self.centers[i], self.centers[j]))
                  for i, j, pp in self.th_pairs)
-        return cur + sep + th + CORRIDOR_W * self.corridor_area
+        return (cur + sep + th + CORRIDOR_W * self.corridor_area
+                + self._series_cost())
 
     # ------------------------------------------------------------ cost
     def cost(self) -> float:
@@ -1067,6 +1144,120 @@ class Params:
     weights: dict | None = None
     margin_mm: float = 0.0     # soft body-spacing margin (0.0 = legacy)
     allow_flip: bool = True    # U19 side-flip moves
+    refine_mm: float | None = None   # keep the arrangement, only step downhill
+
+
+class BallGuard:
+    """Refine's last check: a moved part may not take a ball's last via site.
+
+    A pad on the far side of a ball field over every via site of a ball of
+    another net leaves that ball no way down (the gate's pad_under_ball,
+    #994). Nothing in the cost sees it, and it is no overlap: on a 676-ball
+    FPGA card four refine tries each cut the crossings 6-8 % and each broke
+    2 to 7 balls this way. The sites and the rule are the seeder's
+    (place_seed._BallVias). A part already on a last site may move off it,
+    never onto another."""
+
+    def __init__(self, engine: Engine):
+        self.e = engine
+        fps = engine.model.footprints
+        self.home = {ref: b.cid for b in engine.bodies for ref in b.refs}
+        self.fields = []                       # [(ref, vias)]
+        for ref in sorted(fps):
+            if place_seed.is_area_array(fps[ref]):
+                vias = place_seed._BallVias(engine.model, fps[ref])
+                if vias.tree is not None:
+                    self.fields.append((ref, vias))
+        # cid (None: parts no cluster holds, which never move) ->
+        # [(ref, side, through, net, pad box)], in the cluster's input frame
+        self.pads: dict = {}
+        self.cover: list[dict] = []
+        if not self.fields:
+            return
+        for b in engine.bodies:
+            self.pads[b.cid] = [
+                row for ref in b.refs
+                for row in self._rows(fps[ref], *self._offset(b, ref))]
+        self.pads[None] = [
+            row for ref, fp in fps.items() if ref not in self.home
+            for row in self._rows(fp, fp.center_abs(), fp.angle)]
+        self.cover = [{cid: self._covers(f, cid) for cid in self.pads}
+                      for f in self.fields]
+
+    def _offset(self, b: Body, ref: str):
+        """(center, angle) of `ref` from its cluster's center, input side."""
+        if ref not in b.slots:
+            return (0.0, 0.0), 0.0             # the anchor
+        ac = self.e.model.footprints[b.cluster.anchor].center_local()
+        slot, rel = b.slots[ref]
+        return (slot[0] - ac[0], slot[1] - ac[1]), rel
+
+    @staticmethod
+    def _rows(fp, at, rel) -> list:
+        return [(fp.ref, fp.side, q.through, net, poly) for q, (net, poly)
+                in zip(fp.pads, place_seed._BallVias.pads(fp, at, rel))]
+
+    def _pose(self, cid):
+        """(center, angle, flipped since the input) of a cluster now."""
+        if cid is None:
+            return (0.0, 0.0), 0.0, False
+        e = self.e
+        return (e.centers[cid], e.angles[cid],
+                e.sides[cid] != e.bodies[cid].side0)
+
+    def _covers(self, field, cid) -> dict[int, set]:
+        """The via sites of `field` under the pads of `cid`, as both stand
+        in the engine now."""
+        ref, vias = field
+        fp = self.e.model.footprints[ref]
+        cc = fp.center_local()
+        home = self.home.get(ref)
+        if home is None:
+            pc, pa, pflip = fp.center_abs(), fp.angle, False
+            pside = fp.side
+        else:
+            b = self.e.bodies[home]
+            hc, ha, pflip = self._pose(home)
+            (ox, oy), rel = self._offset(b, ref)
+            if pflip:
+                oy, rel = -oy, -rel
+            dx, dy = placelib._rot(ox, oy, -ha)
+            pc, pa = (hc[0] + dx, hc[1] + dy), ha + rel
+            pside = self.e.sides[home]
+        c, a, flip = self._pose(cid)
+        out = []
+        for oref, side, through, net, poly in self.pads[cid]:
+            if oref == ref or not (
+                    through or (_other(side) if flip else side) != pside):
+                continue
+            if flip:
+                poly = affinity.scale(poly, 1.0, -1.0, origin=(0, 0))
+            poly = affinity.translate(
+                affinity.rotate(poly, -a, origin=(0, 0)),
+                c[0] - pc[0], c[1] - pc[1])
+            poly = affinity.rotate(poly, pa, origin=(0, 0))
+            if pflip:
+                poly = affinity.scale(poly, 1.0, -1.0, origin=(0, 0))
+            out.append((net, affinity.translate(poly, cc[0], cc[1])))
+        return vias.covers(out)
+
+    def allows(self, cids) -> bool:
+        """The engine has just moved `cids`: may they stay? Remembers the
+        new cover when they may, so call it last."""
+        moved = set(cids)
+        fresh = []
+        for f, cover in zip(self.fields, self.cover):
+            whole = self.home.get(f[0], -1) in moved  # the ball part moved
+            new = {cid: self._covers(f, cid)
+                   for cid in (self.pads if whole else moved)}
+            now = {**cover, **new}
+            for i in {i for hit in new.values() for i in hit}:
+                taken = set().union(*(h[i] for h in now.values() if i in h))
+                if not f[1].free[i] - taken:
+                    return False
+            fresh.append(now)
+        self.cover = fresh
+        return True
 
 
 class Annealer:
@@ -1075,6 +1266,8 @@ class Annealer:
         self.p = params
         self.rng = random.Random(params.seed)
         self.route_probe = route_probe
+        self.guard = BallGuard(engine) if params.refine_mm is not None \
+            else None
         self.free = [b.cid for b in engine.bodies if b.kind == "free"]
         self.edge = [b.cid for b in engine.bodies if b.kind == "edge"]
         self.flippable = [b.cid for b in engine.bodies if b.flippable] \
@@ -1197,7 +1390,15 @@ class Annealer:
         for cid, c, a, s in moves:
             e.set_state(cid, c, a, s)
         delta = e.cost() - before
-        if delta <= 0 or (self.t > 0 and delta / self.t < 700
+        if self.p.refine_mm is not None:
+            # priced overlap is not enough: a big wire saving buys a small
+            # collision, so a moved cluster must land clear of everything
+            if delta < -1e-9 and all(
+                    _spot_legal(e, cid, e.centers[cid], e.angles[cid])
+                    for cid, _c, _a, _s in moves) \
+                    and self.guard.allows(m[0] for m in moves):
+                return True, delta
+        elif delta <= 0 or (self.t > 0 and delta / self.t < 700
                           and self.rng.random() < math.exp(-delta / self.t)):
             return True, delta
         for cid, c, a, s in reversed(olds):
@@ -1248,7 +1449,8 @@ class Annealer:
                     "moves": 0, "accepted": 0, "epochs": 0,
                     "t0": 0.0, "t_end": 0.0,
                     "note": "no movable clusters - nothing to anneal"}
-        t0 = self._estimate_t0()
+        refine = p.refine_mm is not None
+        t0 = 0.0 if refine else self._estimate_t0()
         e.full_sync()   # kill the apply/revert float drift from sampling
         self.t = t0
         moves_per_epoch = p.moves_per_cluster * n_mov
@@ -1259,7 +1461,7 @@ class Annealer:
         total_moves = total_acc = 0
         stall = 0
         epoch = 0
-        for epoch in range(1, p.max_epochs + 1):
+        for epoch in range(1, 1 if refine else p.max_epochs + 1):
             e.ov_ramp = min(8.0, math.sqrt(t0 / max(self.t, 1e-9))) \
                 if t0 > 0 else 1.0
             acc = 0
@@ -1319,6 +1521,12 @@ class Annealer:
         self.t = 0.0
         q_moves = 4 * n_mov * p.moves_per_cluster // 8
         self.window = max(2 * p.grid, 4 * p.grid)
+        if refine:
+            q_moves = n_mov * p.moves_per_cluster
+            self.window = max(2 * p.grid, p.refine_mm)
+            # ov_ramp has just risen: price the start like what follows it
+            best_cost = e.cost()
+            pool[:] = [(best_cost, best, self.completion)]
         for _ in range(q_moves):
             moves = self._propose()
             if not moves:
@@ -1626,6 +1834,11 @@ def run(argv: list[str] | None = None):
                     help="candidate ops dir (default: <board dir>/anneal)")
     ap.add_argument("--apply-best", action="store_true",
                     help="apply the best legal candidate via place_edit")
+    ap.add_argument("--allow-faults", action="store_true",
+                    help="with --refine-mm and --apply-best: apply the best "
+                         "candidate even with faults left, for a caller that "
+                         "judges it (place_improve: a board that starts with "
+                         "40 faults is not cleared in one pass)")
     ap.add_argument("--route-feedback", action="store_true",
                     help="blend fast-route completion into cost (S11 probe: "
                          "place_edit snapshot -> DSN -> capped Freerouting)")
@@ -1645,6 +1858,9 @@ def run(argv: list[str] | None = None):
                          "by margin/2 in the SA overlap term + repair targets "
                          "(legality keeps true courtyards). Use ~0.5 on "
                          "boards with silk-debt history")
+    ap.add_argument("--refine-mm", type=float, default=None,
+                    help="keep the given arrangement: downhill moves of up to "
+                         "this many mm, --moves-per-cluster of them per part")
     ap.add_argument("--no-side-flips", action="store_true",
                     help="never move a cluster to the back side (U19). The "
                          "assembly cost term already keeps a board that does "
@@ -1656,6 +1872,9 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--out-report", default=None)
     args = ap.parse_args(argv)
 
+    if args.allow_faults and args.refine_mm is None:
+        raise CheckError("--allow-faults needs --refine-mm: a fresh "
+                         "arrangement with faults is not a result")
     pcb = Path(args.pcb)
     if not pcb.is_file():
         raise CheckError(f"board not found: {pcb}")
@@ -1686,7 +1905,8 @@ def run(argv: list[str] | None = None):
                     cong_cap=args.cong_cap, edge_margin=args.edge_margin_mm,
                     feedback_every=args.feedback_every,
                     weights=weights or None, margin_mm=args.margin_mm,
-                    allow_flip=not args.no_side_flips)
+                    allow_flip=not args.no_side_flips,
+                    refine_mm=args.refine_mm)
 
     candidates, facts, _model = anneal(pcb, constraints, decoupling, params,
                                        route_probe=route_probe)
@@ -1701,7 +1921,7 @@ def run(argv: list[str] | None = None):
     best = candidates[0]
 
     if args.apply_best:
-        if not best["legal"]:
+        if not best["legal"] and not args.allow_faults:
             raise CheckError("no legal candidate to apply "
                              f"({len(best['violations'])} violations on best)")
         import place_edit

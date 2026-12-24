@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import shutil
 import sys
 from pathlib import Path
@@ -323,6 +324,55 @@ def test_plane_net_left_out_of_congestion(tmp_path_factory):
     assert eng2.plane_nets == [] and eng2.cong_nets == ["GND", "S"]
 
 
+def test_planned_plane_counts_before_it_is_drawn(tmp_path_factory):
+    # no zones exist until routing: the pour in constraints planes[] is
+    # what says this net leaves by via
+    body = _fp("R1", 10, 20, pads=_pad("1", 0, 0, "GND"))
+    body += _fp("R2", 50, 20, pads=_pad("1", 0, 0, "GND"))
+    body += _fp("R3", 10, 30, pads=_pad("1", 0, 0, "S"))
+    body += _fp("R4", 50, 30, pads=_pad("1", 0, 0, "S"))
+    pcb = _pcb(tmp_path_factory, "planned", body)
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '(2 "B.Cu" signal)', '(4 "In1.Cu" power) (2 "B.Cu" signal)'),
+        encoding="utf-8")
+    for planes, want in (([], []),
+                         ([{"net": "GND", "layer": "In1.Cu"}], ["GND"]),
+                         ([{"net": "GND", "layer": "B.Cu"}], []),
+                         ([{"net": "OTHER", "layer": "In1.Cu"}], [])):
+        eng, _m = _engine(pcb, {"placement": {}, "planes": planes}, {})
+        assert eng.plane_nets == want
+
+
+def test_cross_counts_match_the_plain_predicate(tmp_path_factory):
+    # the array version against _seg_cross, pair by pair, before and after
+    # moves; parts on a coarse grid give shared ends and lines in line too
+    rng = random.Random(4)
+    nets = [f"N{i}" for i in range(9)]
+    body = "".join(
+        _fp(f"R{k}", 5 + 5 * rng.randrange(11), 5 + 5 * rng.randrange(7),
+            pads=_pad("1", 0, 0, rng.choice(nets))
+            + _pad("2", 1, 0, rng.choice(nets))) for k in range(40))
+    eng, _m = _engine(_pcb(tmp_path_factory, "crossings", body),
+                      {"placement": {}}, {})
+
+    def check():
+        total = 0
+        for i, a in enumerate(eng.mst_nets):
+            for b in eng.mst_nets[i + 1:]:
+                want = sum(_seg_cross(*s, *u) for s in eng.segs[a]
+                           for u in eng.segs[b])
+                assert eng.cross.get((a, b), 0) == want
+                total += want
+        return total
+
+    assert check() > 20
+    for _ in range(25):
+        cid = rng.randrange(len(eng.bodies))
+        eng.set_state(cid, (5.0 * rng.randrange(1, 11),
+                            5.0 * rng.randrange(1, 7)), 0.0)
+    check()
+
+
 def test_power_plane_net_still_crosses(tmp_path_factory):
     # usb-buck: +3V3 owns an inner zone, so it leaves the demand, but a
     # power net still counts in the crossings (it crashed with KeyError)
@@ -359,6 +409,105 @@ def test_anneal_improves_and_stays_legal(tmp_path_factory):
     assert best["legal"], best["violations"]
     assert best["hpwl_mm"] < before
     assert facts["hpwl_input_mm"] == pytest.approx(before, abs=0.01)
+
+
+def test_refine_keeps_the_arrangement_and_lands_clear(tmp_path_factory):
+    # R1 belongs beside U1, and the pull is strong enough to buy an overlap
+    # when overlap is only priced; refine has to stop next to it instead
+    body = _fp("U1", 30, 20, locked=True, cy=(-3, -3, 3, 3),
+               pads="".join(_pad(str(i), 0, 0, f"N{i}") for i in range(8)))
+    body += _fp("R1", 37, 20, pads="".join(
+        _pad(str(i), 0, 0, f"N{i}") for i in range(8)))
+    body += _fp("R2", 10, 35, pads=_pad("1", 0, 0, "X"))
+    body += _fp("R3", 14, 35, pads=_pad("1", 0, 0, "X"))
+    pcb = _pcb(tmp_path_factory, "refine", body)
+    con = {"placement": {}}
+    cands, facts, model = _run_anneal(
+        pcb, con, {}, refine_mm=3.0, moves_per_cluster=60, candidates=1,
+        allow_flip=False)
+    best = cands[0]
+    assert best["legal"] and not best["repaired"]
+    assert facts["epochs"] == 0
+    assert best["hpwl_mm"] < facts["hpwl_input_mm"] - 1.0
+    x = model.footprints["R1"].pos[0]
+    assert abs(x - 30) >= 4.0 - 0.01 or abs(
+        model.footprints["R1"].pos[1] - 20) >= 4.0 - 0.01
+    # downhill only: never worse than what came in, whatever the seed
+    for seed in (2, 3):
+        c, f, _ = _run_anneal(pcb, con, {}, seed=seed, refine_mm=0.5,
+                              moves_per_cluster=5, candidates=1)
+        assert c[0]["hpwl_mm"] <= f["hpwl_input_mm"] + 1e-6
+
+
+def _ball_field_board(factory, name, u_angle=0, cap_at=(20, 27)):
+    # an 8 x 8 ball field; every ball's net reaches a header, so each deep
+    # ball needs its own via. C1 (back side) is pulled to the middle of the
+    # field, where its pads cover all via sites of a ball
+    pads, hdr = "", ""
+    for r in range(8):
+        for c in range(8):
+            n = f"{'ABCDEFGH'[r]}{c + 1}"
+            pads += _pad(n, (c - 3.5) * 0.8, (r - 3.5) * 0.8, f"S{n}",
+                         size=0.4)
+            hdr += _pad(str(r * 8 + c + 1), 0, (r * 8 + c) * 0.3, f"S{n}",
+                        size=0.2)
+    body = _fp("U1", 20, 15, u_angle, locked=True, pads=pads,
+               cy=(-3.6, -3.6, 3.6, 3.6))
+    body += _fp("J1", 38, 3, locked=True, pads=hdr, cy=(-0.2, -0.2, 0.2, 20))
+    body += _fp("C1", *cap_at, layer="B.Cu",
+                pads=_pad("1", -0.8, 0, "SD4", size=1.4, layers='"B.Cu"')
+                + _pad("2", 0.8, 0, "SE5", size=1.4, layers='"B.Cu"'),
+                cy=(-1.6, -0.8, 1.6, 0.8))
+    return _pcb(factory, name, body)
+
+
+@pytest.mark.parametrize("u_angle", [0, 90])
+def test_refine_leaves_every_ball_a_via(tmp_path_factory, monkeypatch,
+                                        u_angle):
+    import place_edit
+    import place_metrics
+
+    def faults(name):
+        pcb = _ball_field_board(tmp_path_factory, name, u_angle)
+        assert place_metrics.under_ball(pcb)[0] == []
+        cands, facts, _m = _run_anneal(
+            pcb, {"placement": {}}, {}, seed=2, refine_mm=4.0,
+            moves_per_cluster=200, candidates=1, allow_flip=False)
+        assert cands[0]["hpwl_mm"] < facts["hpwl_input_mm"] - 1.0
+        place_edit.apply_ops(pcb, cands[0]["ops"])
+        return place_metrics.under_ball(pcb)[0]
+
+    assert faults("ballguard") == []
+    # the same run without the guard does break balls, so the test bites
+    monkeypatch.setattr(place_anneal.BallGuard, "allows", lambda s, c: True)
+    assert faults("noballguard")
+
+
+def test_ball_guard_agrees_with_the_gate_wherever_the_part_is(
+        tmp_path_factory):
+    # the guard's own geometry against the judge's, over turns and spots,
+    # with the ball part turned too
+    import place_edit
+    import place_metrics
+    seen = set()
+    for k, (ua, x, y, ang) in enumerate([
+            (0, 20, 15, 0), (90, 20.4, 14.6, 90), (180, 21, 15.8, 0),
+            (0, 17.6, 15, 90), (90, 20, 18.2, 0), (0, 25, 15, 0)]):
+        pcb = _ball_field_board(tmp_path_factory, f"agree{k}", ua)
+        eng, model = _engine(pcb, {"placement": {}}, {})
+        guard = place_anneal.BallGuard(eng)
+        cid = next(b.cid for b in eng.bodies if "C1" in b.refs)
+        eng.set_state(cid, (x, y), ang, "back")
+        ok = guard.allows([cid])
+        place_anneal._apply_state(model, eng.bodies, eng.centers, eng.angles,
+                                  eng.sides)
+        c1 = model.footprints["C1"]
+        place_edit.apply_ops(pcb, [{
+            "op": "place", "ref": "C1", "x": c1.pos[0], "y": c1.pos[1],
+            "deg": c1.angle % 360.0, "side": c1.side}])
+        assert ok == (place_metrics.under_ball(pcb)[0] == []), (ua, x, y)
+        seen.add(ok)
+    assert seen == {True, False}
 
 
 def test_board_file_untouched_by_anneal(tmp_path_factory):
@@ -1103,6 +1252,26 @@ def test_candidate_rejected_on_declared_distance(tmp_path_factory):
         assert not c["legal"]
         assert any(v["kind"] == "decoupler_distance" and v.get("declared")
                    for v in c["violations"])
+
+
+def test_allow_faults_hands_back_what_apply_best_refuses(
+        tmp_path_factory, tmp_path):
+    """A board that starts with faults: --apply-best alone refuses it,
+    --allow-faults writes it for the caller to judge, and only on a refine."""
+    pcb = _handplaced_board(tmp_path_factory, "faults", (26, 26))
+    dec = tmp_path / "decoupling.json"
+    dec.write_text(json.dumps({"associations": [
+        {"cap": "C1", "ic": "U1", "pin": "4", "rail": "VCC",
+         "value": "100nF", "max_dist_mm": 0.2}]}), encoding="utf-8")
+    argv = ["--pcb", str(pcb), "--decoupling", str(dec), "--apply-best",
+            "--out-dir", str(tmp_path / "ops"), "--moves-per-cluster", "2"]
+    with pytest.raises(checklib.CheckError, match="no legal candidate"):
+        place_anneal.run([*argv, "--refine-mm", "2"])
+    with pytest.raises(checklib.CheckError, match="needs --refine-mm"):
+        place_anneal.run([*argv, "--allow-faults"])
+    payload, _ = place_anneal.run([*argv, "--refine-mm", "2",
+                                   "--allow-faults"])
+    assert payload["applied"] and payload["status"] == "violations"
 
 
 # ============================================================ smoke: corpus

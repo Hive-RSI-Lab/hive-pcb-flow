@@ -1426,6 +1426,36 @@ def power_first_ops(staged: Path, cons: Path | None,
     return ops, fact
 
 
+def power_first_faulty(ops: list[dict], before: dict, after: dict,
+                       tol: float = 0.02) -> tuple[list[dict], int]:
+    """(ops without the vias a new DRC error names, vias dropped). A via goes
+    with the stub that ends on it, whichever of the two the error is at. An
+    error that names neither (a starved thermal) leaves the ops as they are."""
+    grown = set(rc.drc_delta(before, after)["new"])
+    known = {(v["check"], i.get("uuid")) for v in before["violations"]
+             for i in v.get("items", [])}
+    spots = [i["pos"] for v in after["violations"]
+             if v.get("severity") == "error" and v["check"] in grown
+             for i in v.get("items", [])
+             if i.get("pos") and i.get("msg", "").startswith(("Via", "Track"))
+             and (v["check"], i.get("uuid")) not in known]
+
+    def near(a: list, b: list) -> bool:
+        return abs(a[0] - b[0]) <= tol and abs(a[1] - b[1]) <= tol
+
+    vias = [o for o in ops if o["op"] == "add_via"]
+    stubs = {id(o): [t for t in ops if t["op"] == "add_track"
+                     and t["net"] == o["net"]
+                     and (near(t["start"], o["at"]) or near(t["end"], o["at"]))]
+             for o in vias}
+    bad = [o for o in vias if any(
+        near(p, q) for p in spots
+        for q in [o["at"], *(e for t in stubs[id(o)]
+                             for e in (t["start"], t["end"]))])]
+    gone = {id(o) for o in bad} | {id(t) for o in bad for t in stubs[id(o)]}
+    return [o for o in ops if id(o) not in gone], len(bad)
+
+
 def _run(krt: Path, script: str, args: list[str], timeout_s: int,
          log: Path, launch: list[str] | None = None) -> tuple[int, str]:
     """KRT script through lib/krt_launch.py (hwde's KRT patches, #552/#547)."""
@@ -1750,18 +1780,29 @@ def run(argv: list[str] | None = None):
     if not args.no_power_first:
         all_bgas = sorted(b.ref for b in bgalib.find_bgas(bg0, None))
         pf_ops, power_first = power_first_ops(staged, cons, all_bgas)
-        if pf_ops:
-            saved = staged.read_bytes()
+        saved = staged.read_bytes()
+        faults: dict = {}
+        while pf_ops:
             rc.route_edit.apply_ops(staged, pf_ops)
             if bg0.zones_of():
                 kc.run_drc(cli, staged, refill=True, save_board=True)
             pf_after = kc.run_drc(cli, staged, all_track_errors=True)
             pf_new = rc.drc_delta(before, pf_after)["new"]
-            if pf_new:     # drop the set; the escape runs as before
-                staged.write_bytes(saved)
-                power_first.update(placed=0, dropped_for_drc=pf_new)
-            else:
+            if not pf_new:
                 before = pf_after
+                break
+            staged.write_bytes(saved)
+            for k, n in pf_new.items():
+                faults[k] = faults.get(k, 0) + n
+            # drop the vias at fault; with none to name, the whole set, and
+            # the escape runs without it
+            pf_ops, n_bad = power_first_faulty(pf_ops, before, pf_after)
+            if not n_bad:
+                pf_ops = []
+        if faults:
+            power_first.update(
+                placed=sum(1 for o in pf_ops if o["op"] == "add_via"),
+                dropped_for_drc=faults)
     old_uuids = rc._copper_uuids(staged)
 
     wide = rc.dru_net_floors(dru, "track_width")

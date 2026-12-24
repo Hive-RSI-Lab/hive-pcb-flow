@@ -1648,6 +1648,26 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
     return rules, report
 
 
+_CU_LAYER_RE = re.compile(
+    r'\(\s*\d+\s+"([A-Za-z0-9_.]+\.Cu)"\s+(?:signal|power|mixed|jumper)\b')
+
+
+def _layer_count(args, stacks: dict) -> int:
+    """Copper layers when --layers is not given. A fixed 4 wrote 4-layer
+    impedance widths onto a 10-layer card without a word."""
+    named = (stacks["stackups"].get(args.stackup) or {}).get("layers")
+    if named:
+        return int(named)
+    pcb = Path(args.pcb) if args.pcb else (
+        Path(args.pro).with_suffix(".kicad_pcb") if args.pro else None)
+    if pcb is not None and pcb.is_file():
+        n = len(set(_CU_LAYER_RE.findall(
+            pcb.read_text(encoding="utf-8", errors="replace"))))
+        if n:
+            return n
+    return 4
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1655,7 +1675,9 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--constraints", help="constraints.json (high_speed/power/diff_pairs)")
-    ap.add_argument("--layers", type=int, default=4)
+    ap.add_argument("--layers", type=int, default=None,
+                    help="copper layers (default: the named stackup's, else "
+                         "the board's own count, else 4)")
     ap.add_argument("--copper-oz", type=float, default=None,
                     help="outer copper weight (default: derived from the "
                          "stackup's own outer copper, like board_init; an "
@@ -1686,6 +1708,7 @@ def main(argv: list[str] | None = None) -> int:
         # classes on every 2-oz board - the exact defect family T1 killed in
         # board_init (board-setup.md's own step-3 command omits the flag).
         stacks = load_yaml(STACKUP_FILE)
+        args.layers = args.layers or _layer_count(args, stacks)
         stk_name = args.stackup or stacks["defaults"].get(args.layers)
         stackup = stacks["stackups"].get(stk_name) if stk_name else None
         if stackup is not None and stackup.get("available") is False \
