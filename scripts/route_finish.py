@@ -26,7 +26,9 @@ time, on a fine grid (default 0.1 mm) with 8-way moves and through vias:
 - Other-net zone fills are not walls (they refill around new copper) but cost
   more to cross, so a route only splits a pour when it must; a piece it cuts
   off is joined by the next pass.
-- When no path exists: rip-up and reroute of this run's own routes; a wider
+- When no path exists: rip-up and reroute of this run's own routes, and at
+  the end a repair that lays the routes round each open connection again in
+  other orders, kept only when fewer stay open; a wider
   window; a finer grid at the net's floor width and the smallest legal via;
   then, for a pad walled in by other nets' tracks, a search where their
   board copper is passable at a price, ripping the fewest signal nets in the
@@ -1079,6 +1081,12 @@ def pour_links(bg: geom.BoardGeom) -> list:
 
 
 LINK_ROUNDS = 4          # searches again round a pocket a path walls off
+# the repair after the one-by-one passes (plan_routes): its own routes this
+# near an open connection's straight line are laid again, first the close
+# ones, at most REPAIR_NETS of them, in up to REPAIR_ORDERS orders
+REPAIR_REACH_MM = (1.0, 2.5)
+REPAIR_NETS = 14
+REPAIR_ORDERS = 6
 LINK_WINDOW_MM = 3.0     # how far round a pour link pour_cuts looks
 
 
@@ -2679,6 +2687,82 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
         finally:
             obs.added, obs.hidden = held
 
+    def repair(until) -> None:
+        """Join what the one-by-one passes left open by taking this pass's
+        own routes near it out and laying them all again in another order.
+        An order is kept only when fewer connections stay open than before;
+        the connections it lost go first in the next one. Routes that ripped
+        board copper stay: their rip is already booked."""
+        def late():
+            return until is not None and time.monotonic() >= until
+
+        def again(n):
+            j = todo[n]
+            return j.get("status") == "failed" and not (
+                j.get("banned") or j.get("walled") or j.get("gave_up"))
+
+        for reach in REPAIR_REACH_MM:
+            for n in [n for n in range(len(todo)) if again(n)]:
+                if late():
+                    return
+                if not again(n):
+                    continue            # an earlier repair joined it
+                (ax, ay), (bx, by) = todo[n]["pa"], todo[n]["pb"]
+                line = LineString([(ax, ay), (bx, by)])
+                off: dict = {}
+                for it in obs.added:
+                    if it.conn >= 0 and "rip_uuids" not in todo[it.conn]:
+                        d = it.shape.distance(line)
+                        if d <= reach:
+                            off[it.conn] = min(d, off.get(it.conn, d))
+                vic = sorted(off, key=lambda c: (off[c], c))[:REPAIR_NETS]
+                if not vic:
+                    continue
+                opens = [m for m in range(len(todo)) if m != n and again(m)
+                         and LineString([todo[m]["pa"], todo[m]["pb"]])
+                         .distance(line) <= reach]
+                if on_try:
+                    on_try(todo[n])
+                before = obs.added
+                was = {m: dict(todo[m]) for m in [n, *opens, *vic]}
+                base = [it for it in before if it.conn not in vic]
+                order = [n] + sorted(opens + vic)
+                for _ in range(REPAIR_ORDERS):
+                    obs.added = list(base)
+                    lost = []
+                    for m in order:
+                        if late():
+                            lost = order
+                            break
+                        path, gr, w = search(todo[m])
+                        if path:
+                            commit(m, todo[m], path, gr, w)
+                        else:
+                            lost.append(m)
+                            if len(lost) > len(opens):
+                                break
+                    if len(lost) <= len(opens):
+                        break
+                    order = lost + [m for m in order if m not in lost]
+                if len(lost) <= len(opens):
+                    for m in order:
+                        if m in lost:
+                            todo[m].pop("ops", None)
+                            todo[m].update(status="failed",
+                                           reason="no path on the grid")
+                        else:
+                            for k in ("reason", "rip_refused", "locked_kept",
+                                      "rip_over_budget"):
+                                todo[m].pop(k, None)
+                else:
+                    obs.added = before
+                    for m, had in was.items():
+                        todo[m].clear()
+                        todo[m].update(had)
+                if log:
+                    log(f"repair {todo[n]['net']}: {len(vic)} routes lifted, "
+                        f"{len(opens) + 1} open before, {len(lost)} after")
+
     queue = list(range(len(todo)))
     ripped_once: set[int] = set()
     ripped_board: set[int] = set()
@@ -2798,20 +2882,28 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                     # #682: no rip or pad via frees it; route_close sets
                     # it aside rather than trying it every round
                     job.update(walled=True, reason=walled)
-                elif not job.get("banned"):
-                    in_pad = _needs_pad_via(job)
-                    if in_pad:
-                        # #636: no via in a pad unasked; say which pad
-                        # would take one, and how to allow it
-                        refs = sorted({r for r, _ in in_pad})
-                        job["via_in_pad"] = [f"{r} pad {n}" for r, n in in_pad]
-                        job["reason"] = (
-                            "routes only with a via in "
-                            + ", ".join(job["via_in_pad"])
-                            + "; to allow it (filled and capped), pass "
-                            f"--via-in-pad-refs {','.join(refs)}")
         if log:
             log(f"{steps} {job['net']}: {job['status']}")
+    if deadline is None:
+        repair(None)
+    else:       # and leave time to say why the rest failed
+        now = time.monotonic()
+        repair(now + 0.8 * (deadline - now))
+    for job in todo:
+        if job.get("status") != "failed" or job.get("banned") \
+                or job.get("walled"):
+            continue
+        in_pad = _needs_pad_via(job)
+        if in_pad:
+            # #636: no via in a pad unasked; say which pad would take one,
+            # and how to allow it
+            refs = sorted({r for r, _ in in_pad})
+            job["via_in_pad"] = [f"{r} pad {n}" for r, n in in_pad]
+            job["reason"] = (
+                "routes only with a via in "
+                + ", ".join(job["via_in_pad"])
+                + "; to allow it (filled and capped), pass "
+                f"--via-in-pad-refs {','.join(refs)}")
     for j in jobs:
         for k in ("side_a", "side_b"):
             j.pop(k, None)
