@@ -26,6 +26,10 @@ p keys (SI units; * = required):
                 absent: a fixed part's internal divider); r_tol (0.01)
     l, dcr, l_tol     inductor (switchers)*
     cout*, esr, cout_tol   output cap after DC-bias derating
+    cfast, esr_fast, cfast_tol   ceramics beside a bulk output capacitor,
+                as a branch of their own (cout and esr are then the bulk's)
+    esr_unknown which capacitors' ESR nothing states: esr is then a stand-in,
+                and the load step and phase margin are reported, not judged
     fsw         switching frequency (switchers)*
     gm, ro_ea, rc, cc, chf   transconductance error amp and type II network;
                 when rc/cc are absent the bench designs them for crossover
@@ -66,6 +70,8 @@ _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
              "loop")
+# what an output capacitor's ESR moves
+_ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg")
 # tr * 2 pi fc up to this: the edge is an instant to the loop. A faster one
 # dips under 5 % more on a buck, a boost and an LDO; at 3 it is up to 18 %.
 FAST_EDGE = 1.2
@@ -83,7 +89,24 @@ _MARGIN = {
 }
 
 
-def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri, esr):
+def _two_banks(cout, esr, cfast, esr_fast, f, fmax):
+    """(ceq, fpole) for a loop that is to cross once, at f, with ceramics
+    beside a bulk capacitor. ceq is the plain capacitor whose impedance the
+    amp's gain should be set for; fpole is where the amp's own pole goes:
+    on the bulk's ESR zero while that is what flattens the gain at f, out at
+    fmax when the ceramics have taken over below f."""
+    w, esr = 2 * math.pi * f, max(esr, 1e-6)
+    z = 1 / (1 / (esr + 1 / (1j * w * cout)) +
+             1 / (esr_fast + 1 / (1j * w * cfast)))
+    fz = 1 / (2 * math.pi * esr * cout)
+    f_cer = fz * (cout + cfast) / cfast
+    fpole = fmax if f_cer < f else min(fmax, fz)
+    lift = abs(1 + 1j * f / fz) if fpole == fz else 1.0
+    return lift / (w * abs(z)), fpole
+
+
+def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri, esr,
+                 cfast=0.0, esr_fast=0.0):
     """Type II values that put crossover at fsw/10 (and below a quarter of
     a boost's RHP zero), zero at fc/8, pole at fsw/2 or on the output cap's
     ESR zero when that is lower: the textbook peak-current-mode design, used
@@ -96,11 +119,14 @@ def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri, esr):
         rload = vout / iout
         frhp = rload * (1 - duty) ** 2 / (2 * math.pi * l)
         fc = min(fc, frhp / 4)
+    fp = min(fsw / 2, 1 / (2 * math.pi * esr * cout)) if esr else fsw / 2
+    if cfast:
+        cout, fp = _two_banks(cout, esr, cfast, esr_fast, fc, fsw / 2)
+    if top == "boost":
         rc = 2 * math.pi * fc * cout * ri / (beta * gm * (1 - duty))
     else:
         rc = 2 * math.pi * fc * cout * ri / (beta * gm)
     cc = 1 / (2 * math.pi * rc * fc / 8)
-    fp = min(fsw / 2, 1 / (2 * math.pi * esr * cout)) if esr else fsw / 2
     chf = 1 / (2 * math.pi * rc * fp)
     d.assumed.append(f"compensation designed by the bench: Rc {rc:.4g} ohm, "
                      f"Cc {cc:.4g} F, Chf {chf:.4g} F for crossover "
@@ -173,6 +199,11 @@ Cout out ce {cout}
 Resr ce 0 {esr}
 """
 
+_FAST = """
+Cfast out cf {cfast}
+Rfast cf 0 {esr_fast}
+"""
+
 _TRAN = """
 Vsrc vs 0 PWL(0 0 {vin_ramp} {vin})
 Bref ref 0 V={vref}*min(1, max(0, (time-{ten})/{tss}))
@@ -216,6 +247,9 @@ def bench(p: dict) -> dict:
     rtop = p.get("rtop") or rbot * (vout / vref - 1)
     cout = float(p["cout"])
     esr = d.get("esr", 5e-3, "ceramic output cap")
+    cfast = float(p.get("cfast") or 0)
+    esr_fast = d.get("esr_fast", 5e-3, "ceramics beside the bulk") \
+        if cfast else 0.0
     # the limit acts on the inductor (switchers) or pass device current;
     # a boost's inductor carries iout / (1 - D)
     il_full = iout * vout / vin if top == "boost" else iout
@@ -235,6 +269,8 @@ def bench(p: dict) -> dict:
               "tr": 1e-6}
     params["tr"] = max(1e-7, (iout - params["i_lo"]) / d.get(
         "slew", 1e6, "load slew A/s"))
+    if cfast:
+        params.update(cfast=cfast, esr_fast=esr_fast)
     models = [{"ref": p.get("ref", ""), "mpn": p.get("mpn", ""),
                "source": "generic",
                "model": "averaged peak current mode" if top != "ldo"
@@ -243,16 +279,18 @@ def bench(p: dict) -> dict:
         ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic: the dip "
                                  "goes as 1/ugf, enter the part's")
         beta = vref / vout
-        a0gm = 2 * math.pi * ugf * cout / beta
+        # the amp's pole sits on the output capacitor's ESR zero when that
+        # comes first: without it the gain went flat above the zero and
+        # never crossed one, so `ugf` was not the unity gain and a dip came
+        # out below ESR times the load step
+        ceq, f_ea = cout, min(3 * ugf, 1 / (2 * math.pi * cout
+                                            * max(esr, 1e-6)))
+        if cfast:
+            ceq, f_ea = _two_banks(cout, esr, cfast, esr_fast, ugf, 3 * ugf)
+        a0gm = 2 * math.pi * ugf * ceq / beta
         rea = 1e6
         params.update(gea=a0gm / rea, rea=rea,
-                      # the amp's pole sits on the output capacitor's ESR
-                      # zero when that comes first: without it the gain went
-                      # flat above the zero and never crossed one, so `ugf`
-                      # was not the unity gain and a dip came out below
-                      # ESR times the load step
-                      cea=1 / (2 * math.pi * rea * min(
-                          3 * ugf, 1 / (2 * math.pi * cout * max(esr, 1e-6)))),
+                      cea=1 / (2 * math.pi * rea * f_ea),
                       # high gain at DC, handed over a decade under ugf:
                       # with a flat gain the rail sagged and stayed there,
                       # and the step showed no dip at all
@@ -272,7 +310,8 @@ def bench(p: dict) -> dict:
             fc_est = fsw / 10
         else:
             rc, cc, chf, fc_est = _design_comp(top, d, vin, vout, vref, iout,
-                                               l, cout, fsw, gm, ri, esr)
+                                               l, cout, fsw, gm, ri, esr,
+                                               cfast, esr_fast)
         q = d.get("q_sample", Q_SAMPLE,
                   "sampling Q, slope compensation unknown"
                   + ("" if top == "buck" else ", fitted on bucks only"))
@@ -289,6 +328,8 @@ def bench(p: dict) -> dict:
                       rf=math.sqrt(lf / cf) / q, lf=lf, cf=cf)
         body_dut = _SW_COMMON + (_BUCK if top == "buck" else _BOOST)
         models[0]["duty_nom"] = round(duty, 4)
+    if cfast:
+        body_dut += _FAST
     ten = params["vin_ramp"] * min(1, params["uvlo"] / vin) + \
         params["en_delay"]
     missing = []
@@ -312,12 +353,20 @@ def bench(p: dict) -> dict:
                    "by this dip",
             "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
                                      "either")})
+    if p.get("esr_unknown"):
+        missing.append({
+            "input": "esr", "taken": f"{esr:.3g} ohm",
+            "say": f"nothing states the ESR of {p['esr_unknown']}; a load "
+                   "step dips by up to ESR times the step before the loop "
+                   "answers, so give the data sheet's",
+            "effects": dict.fromkeys(_ESR_SETS, "either")})
     if top == "ldo" and p.get("ugf") is None:
         missing.append({
             "input": "ugf", "taken": "300 kHz", "inverse": 300e3,
             "say": "the LDO's loop bandwidth, Hz; the dip goes as about "
-                   "1/ugf, but an edge faster than the loop dips by about "
-                   "the output capacitor's ESR times the step "
+                   "1/ugf, but an edge faster than the loop dips by "
+                   + ("up to " if cfast else "about ")
+                   + "the output capacitor's ESR times the step "
                    f"({esr * (iout - params['i_lo']):.2g} V) at any ugf",
             "effects": dict.fromkeys(("step_dip", "step_ovs"), "either")})
     thold = max(40 / fc_est, 20 * params["tr"])
@@ -326,7 +375,7 @@ def bench(p: dict) -> dict:
     if top == "ldo" and ilim > params["i_lo"]:
         # a small LDO's current limit, not its soft start, can set how long
         # the output cap takes to charge: wait for it before measuring
-        rise = max(rise, 1.2 * cout * vout / (ilim - params["i_lo"]))
+        rise = max(rise, 1.2 * (cout + cfast) * vout / (ilim - params["i_lo"]))
     params["tstep"] = ten + 1.5 * rise + thold
     params["tstep2"] = params["tstep"] + thold
     params["tstop"] = params["tstep2"] + thold
@@ -348,6 +397,10 @@ def bench(p: dict) -> dict:
     tol.setdefault("cout", tol_entry(d.get("cout_tol", 0.2, "MLCC"),
                                      "output cap tolerance",
                                      p.get("cout_tol") is None))
+    if cfast:
+        tol.setdefault("cfast", tol_entry(
+            d.get("cfast_tol", 0.2, "MLCC"), "ceramics' tolerance",
+            p.get("cfast_tol") is None))
     tol.setdefault("vref", tol_entry(d.get("vref_tol", 0.015, "Vref"),
                                      "reference tolerance",
                                      p.get("vref_tol") is None))
@@ -389,6 +442,11 @@ def bench(p: dict) -> dict:
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
             # neither a finding nor a pass
             b["report"] = b["no_pass"] = _OWN_LOOP
+        elif p.get("esr_unknown") and b["measure"] in _ESR_SETS:
+            # a pass or a failure would be the stand-in's own
+            b["report"] = b["no_pass"] = (
+                f"the ESR of {p['esr_unknown']} is not known ({esr:.3g} ohm "
+                "stands in): give the data sheet's")
     if p.get("isat"):
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"})

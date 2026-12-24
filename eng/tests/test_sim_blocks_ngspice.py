@@ -557,6 +557,40 @@ def test_an_ldo_with_a_tantalum_output_dips_by_its_esr(cout, esr):
     assert 0.7 * 3 * esr < n["step_dip"] * 2.5 < 1.3 * 3 * esr
 
 
+@pytest.mark.parametrize("top", ["ldo", "buck"])
+def test_a_second_branch_split_from_one_bank_changes_nothing(top):
+    """Two equal ceramics as one lump, or one of them as the fast branch,
+    are the same circuit."""
+    p = {"vin": 5, "vout": 3.3, "iout": 1, "temps": [25], "topology": top}
+    if top == "buck":
+        p |= {"l": 4.7e-6, "fsw": 500e3}
+    one = run("regulator", {**p, "cout": 44e-6, "esr": 0.005})["nominal"]
+    two = run("regulator", {**p, "cout": 22e-6, "esr": 0.01, "cfast": 22e-6,
+                            "esr_fast": 0.01})["nominal"]
+    for k in ("step_dip", "step_ovs", "loop_pm_deg", "loop_fc_hz"):
+        assert two[k] == pytest.approx(one[k], rel=0.03), k
+
+
+def test_a_ceramic_beside_a_tantalum_takes_the_edge():
+    p = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.3,
+         "cout": 22e-6, "esr": 2.3, "temps": [25]}
+    alone = run("regulator", p)["nominal"]
+    both = run("regulator", {**p, "cfast": 20e-6})["nominal"]
+    assert alone["step_dip"] > 5 * both["step_dip"]
+    assert both["loop_fc_hz"] == pytest.approx(300e3, rel=0.15)
+
+
+def test_an_unknown_esr_is_reported_and_never_passes():
+    p = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.3,
+         "cout": 22e-6, "esr": 0.1, "temps": [25]}
+    assert run("regulator", p)["status"] == "pass"
+    r = run("regulator", {**p, "esr_unknown": "C3 (22uF tantalum)"})
+    assert r["status"] == "reported"
+    said = {c["measure"] for c in r["reported_checks"]}
+    assert {"step_dip", "step_ovs"} <= said
+    assert "C3" in str(r["reported_checks"])
+
+
 def test_the_default_sampling_q_lowers_the_phase_margin_and_is_assumed():
     p = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 2, "l": 4.7e-6,
          "cout": 44e-6, "fsw": 500e3, "rc": 60e3, "cc": 4.7e-9,

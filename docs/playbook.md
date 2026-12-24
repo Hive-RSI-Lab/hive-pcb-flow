@@ -233,7 +233,10 @@ weighed like any other report:
   clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. Worst
   case or Monte Carlo over tolerance and temperature, all in parallel, in
   seconds. A vendor model is used where `reference/spice_models.yaml` has
-  one, and its absence is said. `reports/sim_blocks.json` gives each
+  one, and its absence is said. A tantalum, electrolytic or polymer output
+  capacitor's ESR comes from `ldo_caps` in constraints, its parts data or
+  its value text (`22uF 16V ESR 0.8ohm`); with none of them the load step
+  and phase margin are "reported, not judged". `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).
   The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
