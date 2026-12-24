@@ -3649,9 +3649,10 @@ class _Front(_Monitor):
         else:
             s.mirror = was
             return
-        # its feet clear of the converter, its capacitor short of the pull-up
-        x = round(self.pull - 6 * S, 4)
-        y = round(self.over - 4 * S - _span(cap), 4)
+        # its feet clear of the converter, its capacitor short of the pull-up,
+        # on the grid: an outline need not be, and the wires are
+        x = round(-snap_up(6 * S - self.pull), 4)
+        y = round(-snap_up(4 * S + _span(cap) - self.over), 4)
         x0 = round(x - 5 * S, 4)
         tips = self.set(s, ups[0], (x0, y))
         end = self.put(cap, top, (0, -1), (x, y))

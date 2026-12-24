@@ -3717,10 +3717,11 @@ def _box(name: str, left: list, right: list) -> str:
                             f' (name "{pin[1]}" (effects (font (size 1.27 1.27))))'
                             f' (number "{pin[0]}" (effects (font (size 1.27 1.27)))))')
     foot = round(2.54 - 2.54 * max(len(left), len(right)), 2)
+    top = 8.13 if name.startswith("ADC") else 7.62      # an outline off the grid
     props = "".join(f'(property "{k}" "{v}" (at 0 {y} 0) (effects (font (size 1.27 1.27))))'
                     for k, v, y in (("Reference", "U", 10.16), ("Value", name, foot - 2.54)))
     return (f'(symbol "{name}" (exclude_from_sim no) (in_bom yes) (on_board yes) {props}'
-            f'(symbol "{name}_0_1" (rectangle (start -5.08 7.62) (end 5.08 {foot})'
+            f'(symbol "{name}_0_1" (rectangle (start -5.08 {top}) (end 5.08 {foot})'
             f' (stroke (width 0.254) (type default)) (fill (type background))))'
             f'(symbol "{name}_1_1" {" ".join(pins)}))')
 
