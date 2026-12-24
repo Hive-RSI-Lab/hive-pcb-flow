@@ -2109,6 +2109,67 @@ def test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part(tmp_path):
     assert path.read_text(encoding="utf-8") == src
 
 
+def test_a_long_value_is_tied_to_the_part_it_starts_at():
+    # pcb-0023-a's mounting holes: H2's value runs from its anchor out over
+    # H3, so its middle is nearer H3's anchor than H3's own value's is
+    def field(ref, x, y):
+        return {"sym": ref, "value": "MountingHole_M3_Pad", "at": (x, y), "words": []}
+
+    def word(x, y):
+        return (x, y - 0.9, x + 21.1, y + 0.9, "MountingHole_M3_Pad")
+
+    h3, h2 = field("H3", 293.37, 219.71), field("H2", 285.75, 222.25)
+    rest = sl._wired_ink(None, [h3, h2], [word(285.75, 222.25), word(293.37, 219.71)])
+    assert rest == []
+    assert h2["words"] == [word(285.75, 222.25)[:4]]
+    assert h3["words"] == [word(293.37, 219.71)[:4]]
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_the_site_copy_of_a_sheet_with_boxes_moves_text_off_a_part(tmp_path):
+    # pcb-0023-a's top sheet: skipped for its sheet boxes, its mounting holes
+    # kept their names on their own pads; the box's edges are ink to the pass
+    import schem_lint as lint
+    root, ch = schlib.Sheet("rt"), schlib.Sheet("ch")
+    ch.hier_pin("SIG", at=(50.8, 50.8))
+    root.add_component("Device:R", "R1", "10k", (93.98, 63.5))
+    root.wire_pins("R1", {"1": "SIG", "2": "SIG"})
+    p = schlib.Project(root)
+    p.add_sheet(ch, at=(101.6, 50.8), size=(25.4, 25.4), nets=list(ch.hier_pins))
+    p.save(tmp_path / "b")
+    top = tmp_path / "b" / "rt.kicad_sch"
+    sheet = sl.Sheet(top)
+    fd = next(f for f in sl._wired_fields(sheet) if f["name"] == "Value")
+    a, b = fd["span"]
+    x, y = fd["sym"].at[:2]
+    src = sheet.text[:a] + f'(at {sl.fmt(x)} {sl.fmt(y)}{fd["rest"]})' + sheet.text[b:]
+    top.write_text(src, encoding="utf-8")
+    before = sl.netlist(top)
+    report, code = sl.run(top, out_dir=tmp_path / "view")
+    assert code == 0, report
+    rep = report["sheets"][top.name]
+    assert rep["why"] == "has sheet boxes or buses" and rep["text_moved"] >= 1, rep
+    copy = tmp_path / "view" / top.name
+    assert sl.netlist(copy) == before
+    sheet = sl.Sheet(copy)
+    fields = sl._wired_fields(sheet)
+    pdf = tmp_path / "rt.pdf"
+    sl.kicad([sl._cli(), "sch", "export", "pdf", "-o", str(pdf), str(copy)], check=True)
+    sl._wired_ink(sheet, fields, lint.words(pdf))
+    fd = next(f for f in fields if f["name"] == "Value")
+    assert fd["words"]
+    assert sl._box_gap(fd["words"][0], sl._own_ink(sheet)[id(fd["sym"])]) >= sl.WIRED_OFF - 0.01
+    lines = sl._wired_fixed(sheet)[0]
+    box = sl.sr._kids(sheet.root, "sheet")[0]
+    (sx, sy), h = sl.sr._nums(sl.sr._kid(box, "at"))[:2], sl.WIRE_HALF
+    top_edge = pytest.approx((sx - h, sy - h, sx + 25.4 + h, sy + h))
+    assert any(ln == top_edge for ln in lines)
+    assert not any(sl._ink_meets(fd["words"][0], ln, 0.0) for ln in lines)
+    # in place, with no copy, the board's text is never touched
+    report, code = sl.run(top)
+    assert code == 0 and "text_moved" not in report["sheets"][top.name]
+
+
 def _c1_value(path: Path, sheet) -> tuple[dict, tuple, tuple]:
     """C1's value with its printed words, C1's body on its centre lines, and
     the same body out to the edge of its lines."""
@@ -2122,10 +2183,13 @@ def _c1_value(path: Path, sheet) -> tuple[dict, tuple, tuple]:
     return fd, line, sl._own_ink(sheet)[id(fd["sym"])]
 
 
+@pytest.mark.parametrize("reach", [sl.WIRED_REACH, 0.0])
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-def test_a_value_on_the_drawn_edge_of_its_plates_steps_off(tmp_path):
+def test_a_value_on_the_drawn_edge_of_its_plates_steps_off(tmp_path, monkeypatch, reach):
     # electrometer's C201: "10pF" was clear of its plates' centre lines but
-    # not of the plates as drawn, half a line width further out
+    # not of the plates as drawn, half a line width further out. With no whole
+    # step to take (reach 0; pcb-0023-a's C566, a wire just below its value)
+    # it is nudged the least that clears them
     path = _board(tmp_path / "b")
     report, code = sl.run(path)
     assert code == 0, report
@@ -2141,12 +2205,15 @@ def test_a_value_on_the_drawn_edge_of_its_plates_steps_off(tmp_path):
                         f'{fd["rest"]})' + sheet.text[b:], encoding="utf-8")
     fd, line, drawn = _c1_value(path, sl.Sheet(path))
     assert line[2] < fd["words"][0][0] < drawn[2]
-    before = sl.netlist(path)
+    before, was = sl.netlist(path), fd["at"]
+    monkeypatch.setattr(sl, "WIRED_REACH", reach)
     report, code = sl.run(path, out_dir=tmp_path / "view")
     assert code == 0, report
     copy = tmp_path / "view" / path.name
     fd, _, drawn = _c1_value(copy, sl.Sheet(copy))
     assert sl._box_gap(fd["words"][0], drawn) >= sl.WIRED_OFF - 0.01
+    if not reach:
+        assert 0 < math.dist(was, fd["at"]) < sl.WIRED_STEP
     assert sl.netlist(copy) == before
 
 
