@@ -81,7 +81,8 @@ Consumers per key (script -> phase):
     // loads (check_current): per-part current in A. A branch via, track or
     // neck is judged at the sum of the declared loads past it, so a star of
     // three 1 A loads on a 3 A rail needs 1 A per branch, not 3. An
-    // undeclared part (other than a sense-pin tap or a chip resistor, which
+    // undeclared part (other than a sense-pin tap, a chip resistor or a TVS
+    // or Schottky that only guards a rail with a capacitor across it, which
     // are bounded) may draw the whole budget, so its branch is judged at
     // current_a: declare loads before widening branch copper.
     // check_power_path judges the branch to a listed part at its load too.
