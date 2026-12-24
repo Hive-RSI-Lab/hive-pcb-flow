@@ -11,6 +11,10 @@ upside down and counted 0. Two functions held the word list, one each.
 and it knows common P part numbers too. A P part it has never heard of still
 counts as N: add its number to `_P_PART`.
 
+The ten-board check then flagged pcb-0008-b's AO4407A, which lies flat in the
+supply's line: its three source pins and four drain pins differ by half a pin's
+pitch in height. `q_against` no longer counts a transistor that lies in a line.
+
 When a count rises on a sheet that reads better, check the count against the
 part's datasheet before changing the drawing.
 

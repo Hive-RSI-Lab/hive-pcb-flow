@@ -16,7 +16,7 @@ what the layout code thinks it placed. Counts per sheet:
   close_wires two parallel wires less than MIN_PITCH apart
   not_upright a transistor drawn against the current: an N part's drain or
               collector below its source or emitter, a P part's above
-              (dual parts and box symbols are not judged)
+              (dual parts, box symbols and one lying in a line are not judged)
   mark_wire   a power symbol, or its name, on another net's wire
   mark_stray  a power symbol's name nearer another part than its own glyph, so
               it reads as that part's
@@ -659,7 +659,7 @@ def measure(sch: Path, cli: str) -> dict:
     xw = wire_cross(segs)
     xt = wire_touch(sheet, segs)
     lt = [(n, at) for n, at, _s in sl.label_twins(sheet)]
-    nu = sorted(s.ref for s in sheet.syms if sl.q_upright(s, s.at) is False)
+    nu = sorted(s.ref for s in sheet.syms if sl.q_against(s))
     mw = mark_wire(sheet, ws, segs)
     gw = gap_wires(sheet, segs)
     ms = mark_stray(sheet, ws)

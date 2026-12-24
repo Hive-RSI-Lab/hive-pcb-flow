@@ -463,3 +463,12 @@ def test_a_transistor_is_p_or_n_by_its_part_number_too(tmp_path, value, want):
     assert sl.q_polarity(q) == want
     pins = {p.name: q.pin_page(p, q.at)[1] for p in q.visible_pins()}
     assert sl.q_upright(q, q.at) is ((pins["S"] < pins["D"]) == (want == "P"))
+
+
+@pytest.mark.parametrize("turn, against", [(0, True), (90, False), (180, False), (270, False)])
+def test_a_transistor_lying_in_a_line_is_not_against_the_current(tmp_path, turn, against):
+    # pcb-0008-b's reverse-polarity switch lies in the supply's line
+    s = schlib.Sheet("one")
+    s.add_component("Transistor_FET:AO3401A", "Q1", "AO3401A", (76.2, 76.2), rotation=turn)
+    q = next(x for x in sl.Sheet(s.save(tmp_path, readable=False)).syms if x.ref == "Q1")
+    assert sl.q_against(q) is against
