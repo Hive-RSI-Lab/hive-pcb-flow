@@ -180,6 +180,16 @@ weighed like any other report:
   regulator, cap or known power IC with an empty row fails verify as `rating_no_attributes`:
   verify reads the row and never fetches, so the same board gets the same
   answer offline and on any machine.
+  A board from outside has no parts.json: `--pcb <board> --parts <dir>` makes
+  one from the part codes on its footprints. `intake.py` runs that on every
+  import, into `<ws>/parts/listings`, which check_ratings reads while there is
+  no `parts/parts.json`. Then read the import's next steps: they name the
+  supply lines whose voltage nothing states, with the rated parts on each.
+  Put those voltages in `kicad/constraints.json` (`voltages`) and run the
+  command they give: `gate.py --gate verify <board> --workspace <ws>`.
+  `verify_all.py` and `check_ratings.py` read that file only when you pass it
+  with `--constraints`.
+  Until you do, no check compares those parts with their ratings.
 - `scripts/rating_fill.py --parts <ws>/parts [--mpn X] [--write] [--fetch]`: fills
   a two-pin passive record's `pin_ratings` (voltage across its ends, power,
   current) and `operating_temp_c` from its own datasheet PDF, each row

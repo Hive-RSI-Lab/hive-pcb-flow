@@ -12,7 +12,8 @@ Inputs (pure Python, no KiCad run):
    when parts/<MPN>.json or a parts.json line with that mpn exists, as on a
    US-sourced board; its findings carry `part_key` "MPN <mpn>";
  - the parts directory (--parts, default <ws>/parts beside <ws>/kicad):
-   parts.json (the P3 BOM, per-part `attributes`) and the per-part
+   parts.json (the P3 BOM, per-part `attributes`; with none, as on a board
+   from outside, listings/parts.json, which intake.py makes) and the per-part
    extraction <LCSC>.json that datasheet_extract.py validates (pinout +
    abs_max, optional pin_ratings); then hwde's library
    (reference/extractions), then --extractions DIR, a batch reading of
@@ -247,6 +248,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -263,6 +265,7 @@ import diode_vr  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "check_ratings"
+LISTINGS = "listings"       # in the parts folder: see run_check
 EPS = 1e-6
 
 GROUND_RE = re.compile(r"^(?:[ADPSC]?GND|GND[A-Z0-9_]*|VSS[A-Z0-9_]*|0V|"
@@ -1236,7 +1239,9 @@ def _out_amps(ext: dict | None, pad: str) -> tuple[float, str] | None:
 
 def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
                         volts: dict, levels: dict | None = None,
-                        not_judged: list | None = None) -> tuple[dict, dict]:
+                        not_judged: list | None = None,
+                        unheld: tuple[float, float] | None = None
+                        ) -> tuple[dict, dict]:
     """(bounds, clamp_power) for nets with no stated voltage.
 
     bounds[net] = (lo, hi, why, makers): the voltage the net can reach, and
@@ -1262,10 +1267,15 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
     clamp; a rail inside the clamp's window puts nothing through it. With no
     current row it is not judged (noted in not_judged) (#1006).
     levels: connector_levels(); a connector pin with a declared level acts
-    as a push-pull driver of that level."""
+    as a push-pull driver of that level.
+    unheld: the span a feed from a net nothing states or bounds contributes,
+    in place of the board's rails. With it a net fed by resistors alone is
+    bounded too: a divider lies between the lines that feed it (#2176)."""
     levels = levels or {}
     floor = min([0.0, *volts.values()])
     ceil = max([0.0, *volts.values()])
+    bare = unheld is None
+    unheld = unheld or (floor, ceil)
     on: dict[str, list] = {}
     for b in board:
         for pad, net in b["pads"].items():
@@ -1325,7 +1335,7 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
                     f"({levels[(lv[0][0], lv[0][3])][2]}), so the net was "
                     "not bounded")
         # a bare hull of the board's rails proves nothing
-        if ok and ((feeds and cl) or drv):
+        if ok and ((feeds and (cl or not bare)) or drv):
             info[net] = (feeds, cl, drv)
 
     bounds: dict[str, tuple] = {}
@@ -1341,7 +1351,7 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
     for _ in range(len(info) + 1):
         moved = False
         for net, (feeds, cl, drv) in info.items():
-            pts = [span(o) or (floor, ceil) for _, o in feeds]
+            pts = [span(o) or unheld for _, o in feeds]
             # held: a feed from a stated or itself driven net; one bounded
             # only by resistors is a soft hull of the rails, not a source
             held = [s for _, o in feeds if (s := span(o)) and (
@@ -1451,7 +1461,7 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
                 continue
             amps = 0.0
             for r, o in feeds:
-                f = span(o) or (floor, ceil)
+                f = span(o) or unheld
                 amps += max(abs(x - y) for x in s for y in f) / r
             clamp_power[c["ref"]] = (amps * vz, pd, "from its feed")
     return bounds, clamp_power
@@ -1481,9 +1491,12 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     the ledger (#429) - their 'unrated' warnings are dropped (a real
     over-rating error still fires). extractions: a further folder of
     extractions, read after the board's parts/ and the library (#1339)."""
-    pj = parts_dir / "parts.json"
-    bom = checklib.load_json(pj, "parts.json").get("parts", []) \
-        if pj.is_file() else []
+    # a board from outside has no parts list; intake.py leaves the shop's
+    # listings of its part codes in parts/listings (parts_enrich.py --pcb)
+    pj = next((f for f in (parts_dir / "parts.json",
+                           parts_dir / LISTINGS / "parts.json")
+               if f.is_file()), None)
+    bom = checklib.load_json(pj, "parts.json").get("parts", []) if pj else []
     # footprints that are not parts - excluded from the BOM (printed RF
     # structures, logos, test coupons) or classed board_feature - have no
     # rating to check (#429)
@@ -1582,6 +1595,9 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
 
     unrated_passives: list[str] = []
     no_row: dict[str, str] = {}     # ref -> why no rating row judged it
+    # ref -> a rated two-net part a line with no known voltage kept from
+    # being compared (two_net_span, #2176)
+    no_volts: dict[str, dict] = {}
     covered_pins: list[str] = []
     checked_by_ref: dict[str, int] = {}
     rated_by_ref: dict[str, set[str]] = {}
@@ -1602,9 +1618,18 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
               if (d := diode_reverse(b, exts.get(b["lcsc"]),
                                      bom_by_lcsc.get(b["lcsc"]), netfns))}
     clamp_not_judged: list[str] = []
+    levels = connector_levels(board, exts, constraints)
     bounds, clamp_power = unstated_net_bounds(
-        board, exts, bom_by_lcsc, volts,
-        connector_levels(board, exts, constraints), clamp_not_judged)
+        board, exts, bom_by_lcsc, volts, levels, clamp_not_judged)
+    # what a two-net part's rating is compared with on a line nothing states
+    # (#2176): its bound, else no lower than the board's lowest rail and no
+    # top. The known rails are no ceiling for it: a board from outside often
+    # leaves its highest supply unnamed (a battery, a solar panel)
+    open_ended = (min([0.0, *volts.values()]), math.inf)
+    firm, _ = unstated_net_bounds(board, exts, bom_by_lcsc, volts, levels,
+                                  unheld=open_ended)
+    reach = {n: (volts[n],) * 2 if n in volts
+             else firm[n][:2] if n in firm else open_ended for n in nets}
     power_judged: set[str] = set()
     for b in sorted(board, key=lambda x: x["ref"]):
         ref, pads = b["ref"], b["pads"]
@@ -1648,6 +1673,15 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                          pin=f"{ref}.{dio['k']}", net_v=vrev,
                          limit_v=dio["vr"], rating=dio["src"],
                          **({"clamp_v": vc} if clamping else {}))
+            elif own := next((n for n in sorted(set(pads.values()))
+                              if n in firm and ref in firm[n][3]), None):
+                covered_pins.append(f"{ref}: makes the bound on {own} "
+                                    f"({firm[own][2]}) itself")
+            elif two_net_span(ref, pads[dio["k"]], pads[dio["a"]], reach,
+                              volts, dio["vr"], bool(dio.get("bi")),
+                              dio["src"], no_volts):
+                compared(ref, "distributor" if dio["tier"] == "datasheet"
+                         else dio["tier"])
             continue
         if ext is None:
             bom = bom_by_lcsc.get(b["lcsc"])
@@ -1662,7 +1696,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                 else None
             if tier := _check_unextracted(b, bom_by_lcsc.get(b["lcsc"]), volts,
                                           emit, unrated_passives, why,
-                                          no_row):
+                                          no_row, reach, no_volts):
                 compared(ref, tier)
             continue
         extracted_output_findings(b, ext, bom_by_lcsc.get(b["lcsc"]), volts,
@@ -1740,6 +1774,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
 
         unrated: list[str] = []
         covered_by_rule: list[str] = []
+        before = len(out), checked_pins, unknown_net_pins
         if not name_of and pads:
             unrated.append("the extraction has no pinout")
         for pin, net in sorted(pads.items()):
@@ -1948,6 +1983,23 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                              f"..{_fmt(hi) if hi is not None else '-'} V "
                              f"[{r['src']}]", **base)
         covered_pins.extend(covered_by_rule)
+        # across a two-net part, a line nothing states: the loop passes over a
+        # rated pin on it, and holds a pin rated against it to the board's own
+        # rails, which prove nothing for a line above them all (#2176)
+        if len(out) == before[0] and not re.match(r"^R\d", ref) \
+                and any(n not in volts for n in pads.values()) \
+                and not any(ref in firm[n][3] for n in pads.values()
+                            if n in firm) \
+                and (pair := pair_rating(ratings, idx, ext.get("pinout") or [],
+                                         pads)):
+            hi_net, lo_net, rated, either_way, src = pair
+            if two_net_span(ref, hi_net, lo_net, reach, volts, rated,
+                            either_way, src, no_volts):
+                if ref not in checked_by_ref:
+                    compared(ref, "datasheet")
+            elif checked_by_ref.pop(ref, None):
+                rated_by_ref.pop(ref, None)
+                checked_pins, unknown_net_pins = before[1], before[2] + 1
         if unrated and not has_row:
             some = ext.get("pin_ratings") or ext.get("abs_max")
             no_row[ref] = (
@@ -2017,15 +2069,20 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                                   and v.get("refs"))]
     lcsc_of = {b["ref"]: b["lcsc"] for b in board}
     no_attribute_findings(board, bom_by_lcsc, exts, trusted, emit, out)
-    bare = [r for r in unrated_passives
-            if not (bom_by_lcsc.get(lcsc_of.get(r)) or {}).get("attributes")]
     if unrated_passives:
+        line_of = {r: bom_by_lcsc.get(lcsc_of.get(r)) for r in unrated_passives}
+        whys = [f"{', '.join(refs)}: {why}" for refs, why in (
+            ([r for r, p in line_of.items() if p and not p.get("attributes")],
+             "the parts.json line carries no attributes - keep "
+             "parts_search's row whole"),
+            ([r for r, p in line_of.items() if pj and not p],
+             "not on the parts list")) if refs]
         emit("rating_unrated", "warning", None, None,
              f"{len(unrated_passives)} two-terminal part(s) have no extraction "
-             "and no voltage-rated attribute in parts.json: "
+             + ("and no voltage-rated attribute in parts.json: " if pj else
+                "and the board has no parts list: ")
              + ", ".join(unrated_passives)
-             + (f" ({', '.join(bare)}: the parts.json line carries no "
-                "attributes - keep parts_search's row whole)" if bare else ""),
+             + (f" ({'; '.join(whys)})" if whys else ""),
              pins=unrated_passives)
         out[-1]["refs"] = sorted(unrated_passives)
     import datasheet_extract
@@ -2079,6 +2136,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     listing_compared, listing_skipped = listing_findings(
         board, exts, bom_by_lcsc, read_from, held_back, rated_by_ref, trusted,
         emit, out)
+    no_volts = {r: w for r, w in no_volts.items() if r not in trusted}
+    need_volts = lines_needing_volts(no_volts, board)
     nothing, unjudged = (None, None) if checked_by_ref else \
         why_nothing_judged(board, exts, out, volts, bom_by_lcsc)
     facts = {"parts_on_board": len(board), "extractions": sorted(exts),
@@ -2099,9 +2158,11 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  f"not compared ({', '.join(pins[:6])}"
                  f"{' ...' if len(pins) > 6 else ''})"
                  for net, pins in sorted(unknown_rails.items())]
+             + no_volts_lines(need_volts, no_volts)
              + clamp_not_judged + fb_ctx["not_judged"]
              + uvlo_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
+             "lines_needing_volts": need_volts,
              "nothing_to_judge": nothing,
              "parts_not_compared": unjudged,
              "ambient": amb, "fuses": fuse_facts,
@@ -2145,7 +2206,9 @@ NO_VOLTAGE_RATING_RE = re.compile(r"^(?:L|FB)\d")
 def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
                        unrated_passives: list[str],
                        why: str | None = None,
-                       no_row: dict[str, str] | None = None) -> str | None:
+                       no_row: dict[str, str] | None = None,
+                       reach: dict | None = None,
+                       no_volts: dict[str, dict] | None = None) -> str | None:
     """A part with no extraction: a 2-net part's `Voltage Rated` attribute
     is checked across it, else a capacitor's voltage code (cap_code_rating),
     else a resistor's package limit; anything else is an explicit unrated
@@ -2153,7 +2216,9 @@ def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
     caller). The tier the compared rating came from (distributor, part_code,
     package) when a rating was compared with known volts, else None. A part
     with no rating row at all (no why from a power-IC table) goes into
-    no_row by ref, with the reason."""
+    no_row by ref, with the reason. A rated part that a line with no known
+    voltage keeps from being compared goes into no_volts (two_net_span, by
+    `reach`), a resistor aside."""
     ref, pads = b["ref"], b["pads"]
     nets = sorted(set(pads.values()))
     rated = bom_volts(bom)
@@ -2166,6 +2231,12 @@ def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
     if rated is not None and len(nets) == 2:
         va, vb = volts.get(nets[0]), volts.get(nets[1])
         if va is None or vb is None:
+            # a chip resistor's limit is tens of volts and most of them sit on
+            # signals: naming each would bury the capacitors (#2176)
+            if no_volts is not None and not re.match(r"^R\d", ref) and \
+                    two_net_span(ref, nets[0], nets[1], reach, volts, rated,
+                                 True, src, no_volts):
+                return tier
             return None
         if abs(va - vb) > rated + EPS:
             emit("rating_over_voltage", "error", ref, nets[0],
@@ -2189,6 +2260,114 @@ def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
         no_row[ref] = (f"{ref} ({b['lcsc'] or 'no LCSC'}): no ratings row - "
                        f"{why}, so it was not judged")
     return None
+
+
+def pair_rating(ratings: dict, idx: dict, pinout: list[dict], pads: dict
+                ) -> tuple[str, str, float, bool, str] | None:
+    """A two-net part's datasheet voltage rating from one of its nets to the
+    other: (the net it is rated high on, the net it is measured against, the
+    volts, True when it holds either way round, the row). The lowest absolute
+    maximum, else the lowest recommended one; None without a plain number."""
+    if len(set(pads.values())) != 2:
+        return None
+    for level in ("abs", "rec"):
+        got = []
+        for pin, net in pads.items():
+            for r in ratings.get(pin, {}).get(("voltage", level), []):
+                far = {pads[h["pin"]] for h in ref_hits(r["ref"], idx, pinout)
+                       if h["pin"] in pads} - {net} if r["ref"] else set()
+                if far and isinstance(r["hi"], float) and r["hi"] > 0:
+                    both = isinstance(r["lo"], float) and \
+                        r["lo"] <= -r["hi"] + EPS
+                    got.append((r["hi"], net, far.pop(), both, r["src"]))
+        if got:
+            hi, net, far, both, src = min(got)
+            return net, far, hi, both, src
+    return None
+
+
+def two_net_span(ref: str, hi_net: str, lo_net: str, reach: dict, volts: dict,
+                 rated: float, either_way: bool, src: str,
+                 no_volts: dict[str, dict]) -> bool:
+    """A rated two-net part with a line the board states no voltage for
+    (#2176). reach[net] is the (lowest, highest) volts each line can sit at.
+    True when the most they can put across the part, hi_net over lo_net (or
+    either way round), is within its rating: it was compared. Else False, and
+    no_volts[ref] says which lines need a voltage and what the part could see
+    (`could_be_v`, None when nothing caps it). That is no finding: the line's
+    volts were worked out, not stated."""
+    most = reach[hi_net][1] - reach[lo_net][0]
+    if either_way:
+        most = max(most, reach[lo_net][1] - reach[hi_net][0])
+    if most <= rated + EPS:
+        return True
+    no_volts[ref] = {"rated_v": rated, "rating": src,
+                     "nets": sorted(n for n in (hi_net, lo_net)
+                                    if n not in volts),
+                     "could_be_v": most if math.isfinite(most) else None}
+    return False
+
+
+def lines_needing_volts(no_volts: dict[str, dict], board: list[dict]
+                        ) -> list[dict]:
+    """The lines whose missing voltage kept a rated part from being compared,
+    each {net, supply, refs, lowest_rated_v, caps_to_ground}. `supply` marks a
+    line held up by two capacitors to ground, or one of 1 uF or more: those
+    come first, the lowest rating first. A part between two such lines is
+    under both."""
+    from check_decoupling import parse_farads  # noqa: PLC0415
+    caps: dict[str, list[float]] = {}
+    for b in board:
+        nets = set(b["pads"].values())
+        if CAP_REF_RE.match(b["ref"]) and len(nets) == 2 and \
+                any(is_ground(n) for n in nets):
+            for n in nets:
+                if not is_ground(n):
+                    caps.setdefault(n, []).append(
+                        parse_farads(b.get("value")) or 0.0)
+    on: dict[str, list[str]] = {}
+    for ref, row in no_volts.items():
+        for n in row["nets"]:
+            on.setdefault(n, []).append(ref)
+    out = [{"net": n, "supply": len(caps.get(n, [])) > 1
+            or max(caps.get(n, [0.0])) >= 1e-6,
+            "refs": sorted(refs, key=_ref_key),
+            "lowest_rated_v": min(no_volts[r]["rated_v"] for r in refs),
+            "caps_to_ground": len(caps.get(n, []))}
+           for n, refs in on.items()]
+    return sorted(out, key=lambda r: (not r["supply"], r["lowest_rated_v"],
+                                      -r["caps_to_ground"], r["net"]))
+
+
+def _ref_key(ref: str) -> tuple:
+    """C2 before C10."""
+    m = re.match(r"^(\D*)(\d+)(.*)$", ref)
+    return (m.group(1), int(m.group(2)), m.group(3)) if m else (ref, 0, "")
+
+
+def no_volts_lines(lines: list[dict], no_volts: dict[str, dict]) -> list[str]:
+    """not_judged's words for them: a line each for the supplies, naming the
+    parts and their ratings, and one line for all the others."""
+    def said(refs, most):
+        return ", ".join(
+            f"{r} {_fmt(no_volts[r]['rated_v'])} V" + (
+                f", could see {_fmt(no_volts[r]['could_be_v'])} V"
+                if no_volts[r]["could_be_v"] is not None else "")
+            for r in refs[:most]) + (", ..." if len(refs) > most else "")
+    out = [f"{r['net']}: looks like a supply, and nothing states its voltage, "
+           f"so {len(r['refs'])} rated part(s) on it were not compared "
+           f"({said(r['refs'], 12)}); state it in constraints `voltages`"
+           for r in lines if r["supply"]]
+    rest = [r for r in lines if not r["supply"]]
+    if rest:
+        refs = {x for r in rest for x in r["refs"]}
+        out.append(
+            f"{len(rest)} other line(s) with no known voltage kept "
+            f"{len(refs)} rated part(s) from being compared: " + ", ".join(
+                f"{r['net']} ({said(r['refs'], 2)})" for r in rest[:6])
+            + (f" and {len(rest) - 6} more (`lines_needing_volts`)"
+               if len(rest) > 6 else ""))
+    return out
 
 
 CAP_REF_RE = re.compile(r"^C\d")

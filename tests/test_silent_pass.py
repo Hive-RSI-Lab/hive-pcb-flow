@@ -238,6 +238,142 @@ def test_ratings_judging_something_gives_no_reason(tmp_path):
     assert p.get("parts_not_compared") is None
 
 
+# ------------------------- a rated part on a line nothing states (#2176)
+
+def _rated(lcsc, volts, mpn="CAP"):
+    return {"lcsc": lcsc, "mpn": mpn, "attributes": [
+        {"name": "Voltage Rated", "value": f"{volts}V"}]}
+
+
+def _cap(ref, lcsc, net, value="10uF", other="GND"):
+    return (ref, lcsc, {"1": net, "2": other}, "x", value)
+
+
+BATT = [_cap("C46", "C10", "/BATT"), _cap("C48", "C10", "/BATT"),
+        _cap("C2", "C16", "+3V3"), _cap("C9", "C16", "/ADC0", "100nF")]
+
+
+def test_capacitor_on_a_line_nothing_states_is_named(tmp_path):
+    """The bug: a 10 V part on a 12.6 V battery line the board calls /BATT was
+    skipped without a word, and the board passed."""
+    p = ratings_run(_ws(tmp_path, BATT, {},
+                        [_rated("C10", 10), _rated("C16", 16)]))
+    supply, signal = p["lines_needing_volts"]
+    assert supply == {"net": "/BATT", "supply": True, "refs": ["C46", "C48"],
+                      "lowest_rated_v": 10.0, "caps_to_ground": 2}
+    assert (signal["net"], signal["supply"]) == ("/ADC0", False)
+    assert "/BATT: looks like a supply, and nothing states its voltage, so 2 " \
+        "rated part(s) on it were not compared (C46 10 V, C48 10 V)" in _text(p)
+    assert "1 other line(s) with no known voltage kept 1 rated part(s)" \
+        in _text(p)
+    # never a finding: nothing says the line is too high
+    assert not {v["kind"] for v in p["violations"]} - {
+        "rating_no_datasheet_read"}
+    assert p["parts_rated_unextracted"] == ["C2"]
+
+
+def test_stating_the_line_judges_the_same_capacitors(tmp_path):
+    ws = _ws(tmp_path, BATT, {}, [_rated("C10", 10), _rated("C16", 16)])
+    p = ratings_run(ws, _cons(tmp_path, {"voltages": [
+        {"net": "/BATT", "voltage": 12.6}]}))
+    over = [v for v in p["violations"] if v["kind"] == "rating_over_voltage"]
+    assert sorted(v["refs"][0] for v in over) == ["C46", "C48"]
+    assert {v["severity"] for v in over} == {"error"}
+    assert "/BATT" not in _text(p)
+
+
+def test_a_line_the_board_bounds_is_compared_not_named(tmp_path):
+    """A divider off 3.3 V can't reach 16 V, so the part is judged: the same
+    capacitor on a divider off a line nothing states is not."""
+    def on(feed, where):
+        return ratings_run(_ws(where, [
+            ("R1", "", {"1": feed, "2": "/DIV"}, "x", "10k"),
+            ("R2", "", {"1": "/DIV", "2": "GND"}, "x", "10k"),
+            _cap("C1", "C16", "/DIV"), _cap("C2", "C16", "+3V3")], {},
+            [_rated("C16", 16)]))
+    held = on("+3V3", tmp_path / "a")
+    assert held["lines_needing_volts"] == []
+    assert held["parts_rated_unextracted"] == ["C1", "C2"]
+    loose = on("/BATT", tmp_path / "b")
+    assert [r["net"] for r in loose["lines_needing_volts"]] == ["/DIV"]
+    assert loose["parts_rated_unextracted"] == ["C2"]
+
+
+def test_a_part_with_a_datasheet_on_such_a_line_is_named_too(tmp_path):
+    """The board's own rails are no ceiling for a line above them all: a TVS
+    rated against a pin on /BATT read as compared with 3.3 V."""
+    ext = {"mpn": "TVS5", "pinout": [
+        {"pin": "1", "name": "K", "type": "passive"},
+        {"pin": "2", "name": "A", "type": "passive"}],
+        "pin_ratings": [{"pins": ["K"], "kind": "voltage", "level": "abs_max",
+                         "max": 5.0, "ref": "A", "source": "p.1"}]}
+    fps = [("X1", "C7", {"1": "/BATT", "2": "GND"}),
+           _cap("C2", "C16", "+3V3")]
+    p = ratings_run(_ws(tmp_path / "a", fps, {"C7": ext}, [_rated("C16", 16)]))
+    (row,) = p["lines_needing_volts"]
+    assert row["refs"] == ["X1"] and row["lowest_rated_v"] == 5.0
+    ws = _ws(tmp_path / "b", fps, {"C7": ext}, [_rated("C16", 16)])
+    p = ratings_run(ws, _cons(tmp_path, {"voltages": [
+        {"net": "/BATT", "voltage": 12.6}]}))
+    assert [v["refs"] for v in p["violations"]
+            if v["kind"] == "rating_over_voltage"] == [["X1"]]
+
+
+def test_a_resistor_on_such_a_line_is_left_out(tmp_path):
+    """Most sit on signals and hold tens of volts: they would bury the rest."""
+    p = ratings_run(_ws(tmp_path, [
+        ("R1", "C50", {"1": "/BATT", "2": "/SIG"}, "R_0402_1005Metric", "1k"),
+        _cap("C2", "C16", "+3V3")], {}, [_rated("C50", 50),
+                                         _rated("C16", 16)]))
+    assert p["lines_needing_volts"] == []
+
+
+def test_supplies_come_first_and_the_lowest_rating_leads(tmp_path):
+    p = ratings_run(_ws(tmp_path, [
+        _cap("C10", "C25", "/A"), _cap("C2", "C6", "/A"),
+        _cap("C3", "C10", "/B"), _cap("C4", "C6", "/SIG", "10pF"),
+        _cap("C5", "C16", "+3V3")], {},
+        [_rated("C25", 25), _rated("C6", 6.3), _rated("C10", 10),
+         _rated("C16", 16)]))
+    assert [(r["net"], r["refs"]) for r in p["lines_needing_volts"]] == [
+        ("/A", ["C2", "C10"]), ("/B", ["C3"]), ("/SIG", ["C4"])]
+
+
+def test_the_shops_listings_stand_in_for_a_missing_parts_list(tmp_path):
+    """intake.py leaves them in parts/listings on a board from outside; the
+    board's own list, when there is one, is the only one read."""
+    ws = _ws(tmp_path, [_cap("C1", "C10", "+12V")], {})
+    mine = ws / "parts" / "parts.json"
+    shop = ws / "parts" / "listings" / "parts.json"
+    shop.parent.mkdir()
+    shop.write_text(json.dumps({"parts": [_rated("C10", 10)]}))
+    def kinds():
+        return {v["kind"] for v in ratings_run(ws)["violations"]
+                if v["severity"] == "error"}
+    mine.write_text(json.dumps({"parts": [_rated("C10", 25)]}))
+    assert kinds() == set()
+    mine.unlink()
+    assert kinds() == {"rating_over_voltage"}
+
+
+def test_an_unrated_part_says_what_the_list_lacks(tmp_path):
+    """The words sent people to a parts.json line that was never there: the
+    fuse has no part code, so no line can be its own."""
+    ws = _ws(tmp_path, [("F2", "", {"1": "+12V", "2": "/FUSED"}, "x", "1A"),
+                        _cap("C1", "C16", "+3V3")], {}, [_rated("C16", 16)])
+
+    def said():
+        (msg,) = [v["msg"] for v in ratings_run(ws)["violations"]
+                  if v["kind"] == "rating_unrated" and v["refs"] == ["F2"]]
+        assert "carries no attributes" not in msg
+        return msg
+    assert "F2: not on the parts list" in said()
+    (ws / "parts" / "parts.json").unlink()
+    msg = said()
+    assert "the board has no parts list" in msg
+    assert "not on the parts list" not in msg
+
+
 # ------------------------------------------- empty constraints: nothing judged
 
 @pytest.mark.parametrize("mod,reason", [

@@ -354,6 +354,19 @@ What moved where:
   `enclosure`. That board now draws no warning
   (`tests/test_constraints_consumer_keys.py`,
   `tests/test_constraints_lint.py`).
+- `scripts/check_ratings.py`, `scripts/parts_enrich.py`, `scripts/intake.py`
+  (#2176): a rated two-net part on a line nothing gives a voltage for was
+  passed over in silence. A board from outside had ten capacitors rated below
+  the battery and solar lines they sit on, and the report named none of them.
+  `check_ratings` now names such parts by line in `not_judged`, the lines that
+  look like supplies first, and lists the lines in `lines_needing_volts`. It is
+  a note, never a finding: a voltage nobody stated is not guessed. Where the
+  known lines bound the unstated one, the part is compared with that bound.
+  `parts_enrich.py --pcb` makes a parts list from the part codes on a board's
+  own footprints, and `intake.py` runs it on import, so the ratings a shop
+  lists are there to compare. A search the shop refuses is no longer cached as
+  "no such part" (`tests/test_silent_pass.py`, `tests/test_parts_enrich.py`,
+  `tests/test_intake.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps
