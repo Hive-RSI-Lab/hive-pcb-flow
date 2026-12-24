@@ -3518,6 +3518,44 @@ class _Front(_Monitor):
             ("Voltage buffer", [b["sym"], f["fv"][0], f["fv"][2]]),
             ("Converter", [conv]),
         ]
+        self.supplies(conv, xa, round(max(e[1] for e in C.values()) + 9 * S, 4))
+
+    def supplies(self, conv: Sym, x: float, y: float) -> None:
+        """Under the converter, a row for each supply that only the front end
+        uses: its capacitors. Then the 0 ohm link from the converter's ground
+        to the board's. Left to the packing, electrometer's -2V5A row stood
+        across the page from what it serves, and the link alone beside it."""
+        sheet = self.sheet
+        ours = set(self.used)
+        fed = {n.id for n in sheet.nets if n.rail
+               and any(s.key() in ours and not passive_like(s) for s, _p in n.pins)
+               and all(s.key() in ours or s.is_power or passive_like(s) for s, _p in n.pins)}
+        read = {n.id for q in conv.visible_pins() if (n := self.net(conv, q)) is not None}
+        rows: dict = defaultdict(list)
+        links = []
+        for s in sorted((s for s in sheet.syms if passive_like(s) and not s.is_power
+                         and s.key() not in ours), key=lambda s: _ref_key(s.ref)):
+            p, q = s.visible_pins()
+            n, m = self.net(s, p), self.net(s, q)
+            if n is None or m is None or n is m or not (n.rail and m.rail):
+                continue
+            if n.ground and m.ground:
+                if (n.id in read) != (m.id in read) and s.value.upper() in ("0", "0R", "0Ω"):
+                    links.append((s, p, q, n, m) if n.id in read else (s, q, p, m, n))
+            elif s.ref[:1].upper() == "C" and n.ground != m.ground:
+                if n.ground:
+                    p, q, n, m = q, p, m, n
+                if n.id in fed:          # the lower of the two at the bottom
+                    rows[n.low, n.name(), m.id].append((s, q, p, m, n) if n.low else (s, p, q, n, m))
+        caps = [rows[k] for k in sorted(rows)]
+        for row in caps + [[t] for t in links]:
+            _lay_bank(self.b, [t[:3] for t in row], *row[0][3:], x, y)
+            self.used |= {t[0].key() for t in row}
+            y = snap_up(max(_local_pin(s, q, s.new_at)[1] for s, _p, q, *_ in row) + 8 * STUB)
+        if caps:
+            self.groups.append(("Supply capacitors", [t[0] for row in caps for t in row]))
+        if links:
+            self.groups.append(("Ground link", [t[0] for t in links]))
 
 
 def _layout_front(sheet: Sheet, chip: Sym) -> _Front | None:
