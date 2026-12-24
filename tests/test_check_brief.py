@@ -165,7 +165,6 @@ def test_a_number_in_doubt_is_listed(tmp_path, line):
 @pytest.mark.parametrize("line", [
     "- 4 type-K thermocouples.",
     "Four MAX31856, soft-start on the 24 V rail, HARD.",
-    "Four MAX31856 HARD, no external ADC.",
     "2 type-K thermocouples and 5 type-S thermocouples HARD.",
 ])
 def test_a_plain_count_fails(tmp_path, line):
@@ -338,7 +337,8 @@ def test_a_number_that_counts_something_else(tmp_path, line):
     "The board shall read four type-K thermocouples.",
     "Inputs: 4 thermocouples (type K), HARD.",
     "4 pcs MAX31856MUD+ (TSSOP-14).",
-    "A controller reads 4 type-K thermocouples and 2 PT100 RTDs, drives a fan.",
+    "A controller reads 4 type-K thermocouples and 2 PT100 RTDs.",
+    "- Thermocouples: 4 x type K, differential, cold-junction compensated.",
     "TC1-TC4: four MAX31856 converters, each with its own cold junction.",
 ])
 def test_a_demand_in_its_usual_words_fails(tmp_path, line):
@@ -433,6 +433,7 @@ def test_notes_that_say_more_than_the_count(tmp_path, said):
 
 @pytest.mark.parametrize("said", [
     "5 connections are still open, so it is not ready.",
+    "5 connections are still open, so this board is not ready for the fab.",
     "There are 5 unrouted nets.", "3 nets are not routed yet.",
     "7 nets remain unrouted.", "14 parts are on the bottom side.",
     "Bottom side: 14 parts.",
@@ -440,3 +441,119 @@ def test_notes_that_say_more_than_the_count(tmp_path, said):
 def test_notes_that_are_wrong(tmp_path, said):
     assert kinds(make(tmp_path, None, f"# N\n\n{said}\n")) == [
         "notes_count_off"]
+
+
+@pytest.mark.parametrize("line", [
+    "8 thermocouple inputs, 3 on this board.",
+    "8 thermocouple inputs, split over two boards.",
+    "4 thermocouple inputs, 3 fitted now.",
+    "4 x MAX31856, or 1 x LTC2983.",
+    "4 thermocouple inputs (TBD).",
+    "4 thermocouple inputs, minimum 3.",
+    "4 thermocouple inputs with one on the daughterboard.",
+    "4 thermocouples with a mux in front of the converters.",
+    "Four MAX31856 HARD, no external ADC.",
+    "sixteen thermocouple inputs, more or less.",
+])
+def test_a_count_qualified_in_another_clause_is_listed(tmp_path, line):
+    got, left = judge(tmp_path, line, tc=3)
+    assert got == [] and any("no plain demand" in s for s in left)
+
+
+@pytest.mark.parametrize("line", [
+    "6 x M3 mounting holes (in the lid).",
+    "6 x M3 mounting holes, on the enclosure.",
+    "6 M3 holes: 4 in the board and 2 in the lid.",
+    "6 mounting holes with two in the heatsink bracket.",
+    "Heatsink, 6 x M3 screw holes.",
+    "The DIN clip is from Phoenix, it has 6 mounting holes.",
+])
+def test_holes_qualified_in_another_clause_are_listed(tmp_path, line):
+    got, left = judge(tmp_path, line, sec=5)
+    assert got == [] and any("no plain demand" in s for s in left)
+
+
+@pytest.mark.parametrize("line, wrong", [
+    ("Board size: {} mm (max).", True), ("Board size {} mm, max.", True),
+    ("| Size | {} mm | max |", True), ("| Board | max | {} mm |", True),
+    ("Outline {} mm (upper limit).", True),
+    ("Outline {} mm, excluding connectors.", False),
+    ("Outline {} mm, not binding.", False), ("Board {} mm (TBC).", False),
+    ("Outline {} mm, smaller is better.", False),
+])
+def test_a_size_qualified_in_the_next_clause(tmp_path, line, wrong):
+    assert judge(tmp_path, line.format("100 x 80"), sec=5)[0] == []
+    got, left = judge(tmp_path, line.format("80 x 50"), sec=5)
+    assert got == (["brief_fact_off"] if wrong else [])
+    assert wrong or any("section 5 mentions" in s for s in left)
+
+
+def test_layers_qualified_in_the_next_clause(tmp_path):
+    assert judge(tmp_path, "| Layers | 4 | maximum |", sec=5)[0] == []
+    assert judge(tmp_path, "4 layers, 2 also works.", sec=5)[0] == []
+
+
+@pytest.mark.parametrize("line, sec", [
+    ("Mounting: 4x M3, one per corner", 5), ("| Mounting holes | 4 x M3 |", 5),
+    ("M3 mounting holes (4x)", 5), ("A mounting hole at each corner.", 5),
+    ("4 x \u00d83.2 mm holes", 5), ("Board size: 80 x 50", 5),
+    ("| Size (mm) | 80 x 50 |", 5), ("Width 80 mm, height 50 mm", 5),
+    ("Outline 80 mm wide x 50 mm deep", 5), ("Outline 8 x 5 cm", 5),
+    ("Stackup: 4L", 5), ("Thermocouple inputs: 4", 2),
+    ("Reads eight K-type probes", 2), ("MAX31856 x 4", 2), ("MAX31856 (4x)", 2), ("Outline 80 x 50 mm.", 1),
+])
+def test_a_demand_in_a_form_it_cannot_read_is_listed(tmp_path, line, sec):
+    got, left = judge(tmp_path, line, sec=sec, holes=[], tc=3)
+    assert got == [] and any(line.strip(". ") in s for s in left)
+
+
+def test_corner_holes_in_other_words_are_listed_even_when_enough(tmp_path):
+    got, left = judge(tmp_path, "4 x M3 corner holes, like the last one.", sec=5,
+                      holes=[(12, 12), (78, 12), (12, 48), (78, 48)])
+    assert got == [] and any("places aren't judged" in s for s in left)
+
+
+def test_a_third_number_is_the_thickness_or_a_box(tmp_path):
+    assert judge(tmp_path, "Board: 80 x 50 x 1.6 mm", sec=5)[0] == [
+        "brief_fact_off"]
+    assert judge(tmp_path, "Board: 90 x 60 x 1.6 mm", sec=5)[0] == []
+    assert judge(tmp_path, "Board: 80 x 50 x 30 mm", sec=5)[0] == []
+
+
+@pytest.mark.parametrize("head", [
+    "**HARD limits**\n", "HARD limits\n-----------\n", "HARD limits:\n",
+    "The following are HARD, all of\nthem without exception:\n",
+    "All of the following is required.\n", "Non-negotiable:\n",
+])
+def test_items_under_a_firm_line_are_listed(tmp_path, head):
+    left = "\n".join(make(tmp_path, f"# R\n\n## 7. S\n\n{head}\n- fused input\n"
+                          "- 12 mm\n\n## 8. T\n\n- free line\n")["not_judged"])
+    assert "fused input" in left and ": - 12 mm" in left
+    assert "free line" not in left
+
+
+def test_sub_bullets_of_a_firm_item_are_listed(tmp_path):
+    left = "\n".join(make(tmp_path, "# R\n\n1. HARD\n   - fused input\n"
+                          "2. Soft\n   - blue\n")["not_judged"])
+    assert "fused input" in left and "blue" not in left
+
+
+@pytest.mark.parametrize("said", [
+    "3 nets are open, so I routed them by hand.",
+    "There are 3 open nets, so the router is run again below.",
+    "## 2026-12-01\n\n3 nets are still open.\n\n## 2026-12-05\n\nAll nets routed.",
+    "3 nets are still open. The finisher then closed them.",
+    "## Problems met\n\n3 nets are still open.",
+    "## Round 1\n\n### Routing\n\n3 nets are still open.",
+    "Round 1\n-------\n\n3 nets are still open.",
+])
+def test_a_count_in_the_story_of_the_work_is_listed(tmp_path, said):
+    p = make(tmp_path, None, f"# N\n\n{said}\n")
+    assert p["violations"] == []
+    assert any("open, in passing" in s for s in p["not_judged"])
+
+
+@pytest.mark.parametrize("head", ["## 8. Status", "## Layout\n\n### Known issues"])
+def test_a_count_under_a_heading_on_the_present_fails(tmp_path, head):
+    assert kinds(make(tmp_path, None, f"# N\n\n{head}\n\n3 nets are still open.\n"
+                      )) == ["notes_count_off"]

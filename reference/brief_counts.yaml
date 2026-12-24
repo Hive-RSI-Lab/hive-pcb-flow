@@ -5,12 +5,15 @@
 #           serves. A part whose number depends on how it is wired (an
 #           LTC2983 reads 1 to 9 thermocouples) is 0: a board that carries one
 #           is not judged for that row, and says so.
+# also      other names for it: a line with one and a number is listed for the
+#           reviewer, never judged.
 # A row is judged only on a board that has at least one of its parts, so a
 # channel built another way (an op-amp thermocouple input) is listed as not
 # judged and never as missing.
 counts:
   - name: thermocouple input
     words: '(?:type[\s-]?[KJTNESRB]\b\W{0,3})?(?:thermocouples?|TCs?)\b|type[\s-]?[KJTNESRB]\b'
+    also: '[KJTNESRB]-type\b|probes?\b'
     parts:
       '^MAX3185[56]': 1
       '^MAX6675': 1

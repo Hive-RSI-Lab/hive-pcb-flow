@@ -754,9 +754,10 @@ the channel parts in `reference/brief_counts.yaml`), when the outline or layer c
 not what section 5 allows (`brief_fact_off`), and when the notes give a count of bottom
 parts or of open connections that the board doesn't have (`notes_count_off`). Two
 temperatures for one trip point are a warning (`notes_two_values`). Only a
-plain demand can fail a board, a clause made of words the check knows ("four MAX31856
+plain demand can fail a board, a sentence made of words the check knows ("four MAX31856
 converters", "4 x M3 corner holes"). A target, an option, a range or a sentence about
-something else (the enclosure, spares) is listed when the board doesn't match it.
+something else (the enclosure, spares) is listed when the board doesn't match it, and
+so is a line on holes, size, layers or a counted part in a form the check can't read.
 Every HARD, must, shall or required line of the file is in `not_judged` with what was
 judged in it: the verify reviewer reads those against the board.
 
