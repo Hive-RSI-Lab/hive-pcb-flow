@@ -376,7 +376,7 @@ def _pour(layer, x0, y0, x1, y1) -> str:
             f'    (filled_polygon (layer "{layer}") {pts}))\n')
 
 
-def _four_layer_pair(tmp_path_factory, name, pours):
+def _four_layer_check(tmp_path_factory, name, body, **spec):
     text = f"""(kicad_pcb
   (version 20260206) (generator "test")
   (general (thickness 1.6))
@@ -392,13 +392,20 @@ def _four_layer_pair(tmp_path_factory, name, pours):
     (layer "B.Cu" (type "copper") (thickness 0.035))))
   (gr_rect (start 0 0) (end 20 10) (stroke (width 0.1)) (fill no)
     (layer "Edge.Cuts"))
-{seg(2, 5, 18, 5, net="/D_P", w=0.3)}{seg(2, 5.6, 18, 5.6, net="/D_N", w=0.3)}{pours})
+{body})
 """
     p = tmp_path_factory.mktemp(name) / f"{name}.kicad_pcb"
     p.write_text(text, encoding="utf-8")
-    _, facts = check_diffpair.check_pair(geom.load_board(p),
-                                         {"p": "/D_P", "n": "/D_N"})
-    return facts["impedance"]
+    return check_diffpair.check_pair(geom.load_board(p),
+                                     {"p": "/D_P", "n": "/D_N", **spec})
+
+
+PAIR = "".join(seg(2, y, 18, y, net=net, w=0.3)
+               for y, net in ((5, "/D_P"), (5.6, "/D_N")))
+
+
+def _four_layer_pair(tmp_path_factory, name, pours):
+    return _four_layer_check(tmp_path_factory, name, PAIR + pours)[1]["impedance"]
 
 
 def _z(h):
@@ -431,6 +438,51 @@ def test_diffpair_impedance_uses_the_plane_under_a_cut(tmp_path_factory):
 def test_diffpair_impedance_keeps_the_neighbour(tmp_path_factory, name, pours):
     z = _four_layer_pair(tmp_path_factory, name, pours)
     assert z["zdiff_ohm"] == pytest.approx(_z(0.1), rel=1e-3)
+
+
+def _cut_pair(tmp_path_factory, name, x0, x1, wires=PAIR, **spec):
+    """The uncut-lead findings, and F.Cu's facts, of a pair over an In1 that is
+    cleared from x0 to x1 and a whole In2."""
+    pours = (_pour("In1.Cu", 0, 0, 20, 4) + _pour("In1.Cu", 0, 6.6, 20, 10)
+             + _pour("In1.Cu", 0, 4, x0, 6.6) + _pour("In1.Cu", x1, 4, 20, 6.6)
+             + _pour("In2.Cu", 0, 0, 20, 10))
+    vs, facts = _four_layer_check(tmp_path_factory, name, wires + pours, **spec)
+    return ([v for v in vs if v["kind"] == "diffpair_uncut_lead"],
+            facts["impedance"]["layers"]["F.Cu"])
+
+
+def test_diffpair_flags_a_wide_wire_past_the_cut(tmp_path_factory):
+    found, lay = _cut_pair(tmp_path_factory, "lead", 1, 17)
+    assert lay["reference_layer"] == "In2.Cu"
+    assert {v["net"] for v in found} == {"/D_P", "/D_N"}
+    for v in found:
+        assert v["severity"] == "warning"
+        assert v["length_mm"] == pytest.approx(1.0, abs=0.11)
+        assert v["pos"][0] == pytest.approx(17.5, abs=0.1)
+        single = check_diffpair.impedance.field_microstrip(0.3, 0.1, 0.035, 4.3)
+        assert v["zdiff_max_ohm"] == pytest.approx(2 * single["z0"], rel=1e-3)
+        assert v["target_ohm"] == pytest.approx(lay["zdiff_ohm"], rel=1e-3)
+
+
+def test_diffpair_short_uncut_lead_is_only_a_fact(tmp_path_factory):
+    found, lay = _cut_pair(tmp_path_factory, "bit", 1, 17.7)
+    assert not found
+    assert [r["length_mm"] for r in lay["uncut_leads"]] == \
+        pytest.approx([0.3, 0.3], abs=0.11)
+
+
+def test_diffpair_uncut_lead_is_quiet(tmp_path_factory):
+    """A cut that covers the wires, wires necked down before it ends, and a
+    target the wide wire meets over the near plane too."""
+    necked = "".join(seg(2, y, 17, y, net=net, w=0.3)
+                     + seg(17, y, 18, y, net=net, w=0.1)
+                     for y, net in ((5, "/D_P"), (5.6, "/D_N")))
+    for name, args, kw in (("full", (1, 19), {}),
+                           ("neck", (1, 17), {"wires": necked}),
+                           ("goal", (1, 17), {"impedance_ohm": 75})):
+        found, lay = _cut_pair(tmp_path_factory, name, *args, **kw)
+        assert lay["reference_layer"] == "In2.Cu", name
+        assert not found and "uncut_leads" not in lay, name
 
 
 # ---- DC Kelvin / low-frequency sense pairs (raised-hwde-model-gaps-pcb0026 c)
