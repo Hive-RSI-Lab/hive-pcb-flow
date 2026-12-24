@@ -25,7 +25,9 @@ time, on a fine grid (default 0.1 mm) with 8-way moves and through vias:
   layer, so that nets routed earlier don't wall it in (#784).
 - Other-net zone fills are not walls (they refill around new copper) but cost
   more to cross, so a route only splits a pour when it must; a piece it cuts
-  off is joined by the next pass.
+  off is joined by the next pass. A regulator's switch-net pour is a wall
+  (a cut takes the coil or its capacitors off it), and so is the pour of
+  any net in --wall-pours.
 - When no path exists: rip-up and reroute of this run's own routes, and at
   the end a repair that lays the routes round each open connection again in
   other orders, kept only when fewer stay open; a wider
@@ -56,7 +58,8 @@ Contract:
       [--grid 0.1] [--margin 4] [--min-width 0.2] [--clearance-margin 0.02]
       [--via-size MM --via-drill MM] [--max-conns N] [--rip-errors]
       [--no-rip-board] [--dry-run] [--work-dir DIR] [--out-report r.json]
-      [--skip-conns c.json] [--protect-nets A,B] [--plan-seconds S]
+      [--skip-conns c.json] [--protect-nets A,B] [--wall-pours A,B]
+      [--plan-seconds S]
       [--start-report r.json] [--trace t.jsonl] [--measure-only]
   exit 0 = nothing left unconnected and DRC clean; 1 = some remain or other
   violations (board updated with what was kept); 2 = error (board untouched).
@@ -735,6 +738,8 @@ class Obstacles:
                               for ps in z.fills.values() for _ in ps]
         self.fill_tree = STRtree([p for _, _, p in self.fills]) \
             if self.fills else None
+        self.wall_nets: set = set()  # more nets whose pours are walls
+        self._switch_nets = None
 
     def near(self, win):
         out = [self.items[i] for i in self.tree.query(win)
@@ -743,6 +748,18 @@ class Obstacles:
         out += [it for it in self.added if it.shape.intersects(win)
                 or it.shape.distance(win) < 2.0]
         return out
+
+    def is_wall(self, net: str) -> bool:
+        """Whether another net's track or via may not enter `net`'s pours:
+        a regulator's switch net, whose pour carries the coil's current
+        (check_current.switch_nets), or one in wall_nets. A route through
+        such a pour cuts it, and the coil or its capacitors come off it."""
+        if self._switch_nets is None:
+            import check_current     # slow to load, and most callers have it
+            self._switch_nets = check_current.switch_nets(
+                self.bg, [], check_current.switch_rows()) \
+                if self.fills else set()
+        return net in self._switch_nets or net in self.wall_nets
 
     def fills_near(self, win):
         if self.fill_tree is None:
@@ -1502,11 +1519,22 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
                 vblk[m[0]] |= m[1]
 
     for znet, layer, poly in obs.fills_near(win):
-        if znet == net or layer not in layers:
+        if znet == net:
             continue
-        k = layers.index(layer)
-        inside = shapely.contains_xy(poly, X, Y)
-        cost[k][inside] *= pour_cost
+        wall = obs.is_wall(znet)
+        if layer not in layers and not wall:
+            continue
+        if wall:
+            # copper stays out of the fill, and no more: its clearance off
+            # it would box in the pads beside the switch pin
+            m = _mask(poly, w / 2, *args)
+            if m and layer in layers:
+                blk[layers.index(layer)][m[0]] |= m[1]
+            m = _mask(poly, vr, *args)   # a through via cuts it on any layer
+            if m:
+                vblk[m[0]] |= m[1]
+            continue
+        cost[layers.index(layer)][shapely.contains_xy(poly, X, Y)] *= pour_cost
 
     for znet, layer, shape, zclr in obs.spokes_near(win):
         # a thermal pad's kept spokes (#1140): the zone's clearance off them
@@ -2394,7 +2422,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 rip_board_nets: int = 4, ripped_out: list | None = None,
                 log=None, skip: set | None = None,
                 keep_nets_extra=(), deadline: float | None = None,
-                on_try=None) -> list[dict]:
+                on_try=None, wall_nets=()) -> list[dict]:
     """Find a route for each pair, shortest first; each found route is an
     obstacle for the ones after it. Returns [{net, ops, status, ...}].
 
@@ -2402,8 +2430,10 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
     keep_nets_extra: nets never ripped, like pour nets. deadline
     (time.monotonic()): start no search after it and cut the one running;
     what was found so far still comes back. on_try(job): called before each
-    connection's search."""
+    connection's search. wall_nets: nets whose pours no other net may
+    enter, beside the switch nets (Obstacles.is_wall)."""
     obs = Obstacles(bg)
+    obs.wall_nets |= set(wall_nets)
     isl_cache: dict[str, list] = {}
     jobs = []
     seen: set = set()
@@ -3011,7 +3041,8 @@ def _one_pass(cli, staged, drc, opts, *, parity, refill, log):
                        skip=opts["skip"], keep_nets_extra=opts["keep_nets"],
                        deadline=opts["deadline"], on_try=opts["on_try"],
                        max_nodes=opts["max_nodes"],
-                       search_weight=opts["search_weight"])
+                       search_weight=opts["search_weight"],
+                       wall_nets=opts["wall_nets"])
     if opts["skip"] is not None:
         # a chunk of route_close: it tries these again next round, so the
         # chunk's later passes don't spend their time on them
@@ -3086,7 +3117,8 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
                   deadline: float | None = None, on_try=None,
                   max_nodes: int = 3_000_000,
                   search_weight: float = 1.0,
-                  via_in_pad_refs=None, protect_uuids=None) -> dict:
+                  via_in_pad_refs=None, protect_uuids=None,
+                  wall_nets=None) -> dict:
     """Route the staged board's unconnected pairs in place, in passes: a
     route can split another net's pour, and the next pass joins the piece.
     A pass is kept only when the unconnected count drops and no error type
@@ -3112,7 +3144,8 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
                 skip=None if skip_conns is None else set(skip_conns),
                 keep_nets=keep_nets, on_try=on_try, max_nodes=max_nodes,
                 search_weight=search_weight,
-                via_in_pad_refs=frozenset(via_in_pad_refs or ()))
+                via_in_pad_refs=frozenset(via_in_pad_refs or ()),
+                wall_nets=frozenset(wall_nets or ()))
     start_un = sum(unconnected_by_net(drc).values())
     facts: dict = {"unconnected_before": start_un,
                    "errors_before": err_counts(drc), "passes": []}
@@ -3127,7 +3160,8 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
                            lays, grid=grid, margin=margin,
                            max_conns=max_conns, rip_board=rip_board, log=log,
                            rip_board_nets=rip_board_nets, skip=opts["skip"], keep_nets_extra=keep_nets,
-                           max_nodes=max_nodes, search_weight=search_weight)
+                           max_nodes=max_nodes, search_weight=search_weight,
+                           wall_nets=opts["wall_nets"])
         facts.update(kept=False, rules=_rules_facts(rules), layers=lays,
                      connections=jobs,
                      routed=sum(j["status"] == "routed" for j in jobs))
@@ -3581,6 +3615,10 @@ def run(argv: list[str] | None = None):
                          " of this run's later passes")
     ap.add_argument("--protect-nets", default=None,
                     help="never rip these nets' copper (comma list)")
+    ap.add_argument("--wall-pours", default=None, metavar="NETS",
+                    help="nets (comma list) whose pours no other net's track "
+                         "or via may enter; a regulator's switch nets always "
+                         "are")
     ap.add_argument("--plan-seconds", type=float, default=None,
                     help="stop searching this long after the start and apply"
                          " what was found; the rest come back skipped")
@@ -3657,7 +3695,8 @@ def run(argv: list[str] | None = None):
         on_try=on_try, max_nodes=args.max_nodes,
         search_weight=args.search_weight,
         via_in_pad_refs=set(filter(None, (args.via_in_pad_refs or "")
-                                   .split(","))))
+                                   .split(","))),
+        wall_nets=set(filter(None, (args.wall_pours or "").split(","))))
     final = facts.pop("drc", None) or drc
     if facts.get("kept") and not args.dry_run:
         routelib.swap_in(staged, pcb)
