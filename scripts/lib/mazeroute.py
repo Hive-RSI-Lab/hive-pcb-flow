@@ -543,10 +543,12 @@ class Router:
     def group(self, jobs: list[dict], *, iterations: int = GROUP_ITERS,
               log=None) -> list:
         """PathFinder (#928): route every job ({net, from, to, [width]})
-        on one shared grid; a cell another job's route claims costs more
-        each round, and a cell shared at a round's end keeps a history
-        price, until no two routes share a cell. Committed ops, all jobs;
-        CheckError (with the rounds' best) when no round is clean."""
+        on one shared grid; a cell another job's route keeps it out of
+        costs more each round, and a cell shared at a round's end keeps a
+        history price, until no two routes share a cell. A via keeps its
+        own, wider distance from the others' vias and tracks (#2090).
+        Committed ops, all jobs; CheckError (with the rounds' best) when no
+        round is clean."""
         if not jobs:
             return []
         prepared = []
@@ -570,25 +572,34 @@ class Router:
                  for c in gr.cost] for gr in grids]
         hist = [np.zeros((ny, nx)) for _ in range(K)]
         g = self.g
-        # how far apart two routes' centres must be, in cells: each claims
-        # a disk of its own width plus the clearance; a via a disk of its
-        # pad's
-        reach = []
-        for net, _, _, w in prepared:
-            c = self.rules.clr(net, net)
-            reach.append((max(1.0, (w + c) / g),
-                          max(1.0, (gr0.via[0] / 2 + w / 2 + c) / g)))
+        size, drill = (max(gr.via[q] for gr in grids) for q in (0, 1))
 
-        def disk(d):
-            """Cells nearer than d cells: two centres exactly d apart
-            are legal."""
+        def reach(n, m):
+            """How far, in cells, net n's copper centres stay from net m's:
+            (track to track, n's track to m's via, n's via to m's track, via
+            to via), at the pair's clearance and the board's hole rules."""
+            (na, wa), (nb, wb) = [(prepared[q][0], prepared[q][3])
+                                  for q in (n, m)]
+            c = self.rules.clr(na, nb)
+            barrel = max(size / 2 + c, drill / 2
+                         + self.rules.hole_clearance + self.rules.margin)
+            vias = max(size + c, drill + self.rules.margin
+                       + self.rules.hole_to_hole)
+            return tuple(max(1.0, d / g) for d in (
+                (wa + wb) / 2 + c, barrel + wa / 2, barrel + wb / 2, vias))
+
+        def near(m, d):
+            """m with the cells nearer than d cells to it: two centres
+            exactly d apart are legal."""
+            if not m.any():
+                return m
             r = int(math.ceil(d))
             yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
-            return xx * xx + yy * yy < d * d - 1e-6
+            return ndimage.binary_dilation(m, xx * xx + yy * yy < d * d - 1e-6)
 
-        def claims(path, n):
-            """Per layer, the cells n's route keeps other routes out of."""
-            r, rv = reach[n]
+        def cells(path, n):
+            """The path's track cells on each of the router's layers, and its
+            via cells."""
             line = [np.zeros((ny, nx), bool) for _ in range(K)]
             via = np.zeros((ny, nx), bool)
             for (i, j, k), nxt in zip(path, path[1:] + [None]):
@@ -596,31 +607,36 @@ class Router:
                     line[lk[n][k]][j, i] = True
                 if k < 0 or (nxt is not None and nxt[2] != k):
                     via[j, i] = True
-            out = [ndimage.binary_dilation(m, disk(r)) if m.any() else m
-                   for m in line]
-            if via.any():
-                vm = ndimage.binary_dilation(via, disk(rv))
-                out = [o | vm for o in out]
-            return out
+            return line, via
 
-        def own(path, n):
-            cells = [np.zeros((ny, nx), bool) for _ in range(K)]
-            for i, j, k in path:
-                for kk in (range(K) if k < 0 else [lk[n][k]]):
-                    cells[kk][j, i] = True
-            return cells
+        kept: dict = {}      # m -> {reach: zones}, for m's present path
+
+        def zones(n, m):
+            """Where route m keeps net n out: per layer for n's tracks, and
+            one map for n's vias, which join every layer."""
+            d = reach(n, m)
+            if d not in kept[m]:
+                line, via = taken[m]
+                at_via = near(via, d[1])
+                kept[m][d] = (
+                    [near(x, d[0]) | at_via for x in line],
+                    near(np.logical_or.reduce(line), d[2]) | near(via, d[3]))
+            return kept[m][d]
 
         paths: list = [None] * len(prepared)
-        claim: list = [None] * len(prepared)
+        taken: list = [None] * len(prepared)     # their cells
         best = None
         pres = PRES_START
         for it in range(max(1, iterations)):
             for n, (net, a, b, w) in enumerate(prepared):
                 occ = [np.zeros((ny, nx)) for _ in range(K)]
-                for m, cl in enumerate(claim):
-                    if m != n and cl is not None:
+                no_via = np.zeros((ny, nx), bool)
+                for m in range(len(prepared)):
+                    if m != n and taken[m] is not None:
+                        tracks, vias = zones(n, m)
+                        no_via |= vias
                         for k in range(K):
-                            occ[k] += cl[k]
+                            occ[k] += tracks[k]
                 gr = grids[n]
                 gr.cost = [array("d", (base[n][kk] * (1 + hist[k])
                                        * (1 + pres * occ[k])).tobytes())
@@ -629,16 +645,27 @@ class Router:
                 if path is None:
                     raise CheckError(f"route_group {net}: no path even with"
                                      " the other nets ignored")
-                paths[n] = path
-                claim[n] = claims(path, n)
+                if (cells(path, n)[1] & no_via).any():
+                    # the search prices no via by its cell (#2090): ask for a
+                    # path with every via clear of the others, and keep this
+                    # one, counted as shared, when there is none
+                    vblk = gr.vblk
+                    gr.vblk = (np.frombuffer(vblk, np.uint8)
+                               | no_via.ravel()).tobytes()
+                    path = self.search(gr, a, b) or path
+                    gr.vblk = vblk
+                # as path_to_ops lays it, close vias merged
+                path = rf._merged(gr, path, self.rules)
+                paths[n], taken[n], kept[n] = path, cells(path, n), {}
             shared = 0
-            for n, path in enumerate(paths):
-                mine = own(path, n)
-                for m, cl in enumerate(claim):
+            for n in range(len(prepared)):
+                line, via = taken[n]
+                for m in range(len(prepared)):
                     if m == n:
                         continue
+                    tracks, vias = zones(n, m)
                     for k in range(K):
-                        hit = mine[k] & cl[k]
+                        hit = line[k] & tracks[k] | via & vias
                         if hit.any():
                             shared += int(hit.sum())
                             hist[k] += HIST_STEP * hit

@@ -1060,6 +1060,30 @@ def test_run_krt_passes_net_clearances_and_captures_stdout(tmp_path,
     assert "--net-clearances" not in seen["args"]
 
 
+def test_a_pair_krt_cannot_name_fails_alone(tmp_path):
+    """#2090: KRT pairs nets by _P/_N, P/N, DP/DM or +/-. CANH/CANL is no
+    pair to it: it prints an error and no JSON_SUMMARY, and the CheckError
+    ended the run for every critical net after it. Real KRT."""
+    try:
+        krt = env.find_krt()
+    except env.EnvError as exc:
+        pytest.skip(str(exc))
+    pcb = tmp_path / "staged.kicad_pcb"
+    pcb.write_text(_pair_board(tmp_path).read_text(encoding="utf-8")
+                   .replace("/USB_DP", "/CANH").replace("/USB_DM", "/CANL"),
+                   encoding="utf-8")
+    before = pcb.read_text(encoding="utf-8")
+    ctx = {"staged": pcb, "work": tmp_path, "krt": krt,
+           "floors": dict(rc.KICAD_DEFAULTS),
+           "fab_file": rc.write_fab_overrides(tmp_path, rc.KICAD_DEFAULTS),
+           "grid_step": 0.05, "timeout_s": 60}
+    fact, v = rc.route_diff_item(ctx, {"p": "/CANH", "n": "/CANL",
+                                       "impedance_ohm": 120})
+    assert fact is None and v["kind"] == "critical_route_failed"
+    assert v["reason"] == "pair-not-detected" and "CAN_P/CAN_N" in v["msg"]
+    assert pcb.read_text(encoding="utf-8") == before
+
+
 def _retry_ctx(tmp_path) -> dict:
     pcb = _pair_board(tmp_path)
     staged = tmp_path / "staged.kicad_pcb"

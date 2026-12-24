@@ -30,7 +30,8 @@ Three jobs (SPEC P7.4: "GND stitching at rise-time-derived pitch"):
    (default 2 x track width + 0.3 mm). Used by route_critical for RF nets.
 
 Every candidate must clear FOREIGN copper (any net != target) on ALL copper
-layers a through via spans (via disc grown by the board clearance) and keep
+layers a through via spans (via disc grown by the board clearance, or by the
+net pair's own where a net class or .kicad_dru rule asks more, #2090) and keep
 a drill-EDGE-aware floor to every known hole (T6, P7A-4): the old model
 kept 0.5 mm CENTRE distance and was drill-size-blind, so a via next to a
 big/slotted THT drill shipped unmanufacturable spacing DRC-green (KiCad
@@ -81,6 +82,7 @@ byte-identical ops list.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import sys
@@ -100,6 +102,8 @@ import geom  # noqa: E402
 import kc  # noqa: E402
 import necklib  # noqa: E402
 import route_edit  # noqa: E402
+import route_finish  # noqa: E402
+import routelib  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
 C_MM_PER_NS = 299.792458        # free-space c, mm/ns
@@ -302,7 +306,10 @@ class Scene:
 
     def __init__(self, copper_layers, foreign_of, outline, clearance: float,
                  min_hole: float = MIN_HOLE_DIST, new_drill: float = 0.3,
-                 hole_gap: float = 0.0, smd_of=None):
+                 hole_gap: float = 0.0, smd_of=None, over=None):
+        # over(net, other, kind, layer): what the pair's rule asks past
+        # `clearance`, for a via or track of net by other's copper (#2090)
+        self.over = over or (lambda net, other, kind, layer: 0.0)
         self._smd_of = smd_of
         self._smd_cache: dict = {}
         self.copper_layers = list(copper_layers)
@@ -358,7 +365,12 @@ class Scene:
         for n2, l2, g in self.new:
             if n2 == net:
                 continue
-            if (l2 is None or l2 in layers) and g.intersects(shape):
+            if l2 is not None and l2 not in layers:
+                continue
+            more = max(self.over(net, n2, "via" if l2 is None else "track",
+                                 ly) for ly in layers)
+            if g.distance(shape) < more - 1e-9 if more > 0 \
+                    else g.intersects(shape):
                 return False
         return True
 
@@ -465,8 +477,72 @@ def board_hole_to_hole(pcb: Path) -> float:
     return float(v) if v else 0.25
 
 
+def pair_clearances(pcb: Path, bg: geom.BoardGeom):
+    """route_finish.board_rules with each net at its own net class's
+    clearance (#2090). board_rules itself takes the widest class for every
+    net, which would keep a stitch 0.6 mm off all copper for one motor net.
+    A .kicad_dru clearance rule without a condition wins over the classes in
+    DRC, so then they aren't read."""
+    import route_critical as rc
+    pcb = Path(pcb)
+    rules = route_finish.board_rules(pcb, bg)
+    dru = pcb.with_suffix(".kicad_dru")
+    if dru.is_file() and any(
+            r["constraint"] == "clearance" and not r["nets"]
+            and r["condition"] is None
+            for r in rc.parse_dru_rules(dru.read_text(encoding="utf-8"))):
+        return rules
+    try:
+        pro = json.loads(pcb.with_suffix(".kicad_pro")
+                         .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pro = {}
+    pro = pro if isinstance(pro, dict) else {}
+    asks = {c.get("name"): float(c["clearance"])
+            for c in (pro.get("net_settings") or {}).get("classes") or []
+            if isinstance(c, dict)
+            and isinstance(c.get("clearance"), (int, float))}
+    floors = dict(rules.net_clearance)
+    for net, classes in routelib.pro_net_classes(pro, bg.nets).items():
+        own = next((asks[c] for c in classes if c in asks), 0.0)
+        floors[net] = max(floors.get(net, 0.0), own)
+    rules = dataclasses.replace(rules, clearance=board_clearance(pcb),
+                                net_clearance=floors)
+    if rules.pair is not None:
+        rules.pair.old = rules.net_clr
+    return rules
+
+
+def _pair_over(rules, clearance: float):
+    """Scene.over for route_finish.Rules, or None without."""
+    if rules is None:
+        return lambda net, other, kind, layer: 0.0
+    memo: dict = {}
+
+    def over(net, other, kind, layer):
+        key = (net, other, kind, layer)
+        if key not in memo:
+            there = route_finish.Probe(other, kind, (), (layer,))
+            memo[key] = max(0.0, max(
+                rules.item_clr(route_finish.Probe(net, k, (), (layer,)), there)
+                for k in ("via", "track")) - rules.margin - clearance)
+        return memo[key]
+    return over
+
+
 def build_scene(bg: geom.BoardGeom, clearance: float,
-                new_drill: float = 0.3, hole_gap: float = 0.0) -> Scene:
+                new_drill: float = 0.3, hole_gap: float = 0.0,
+                rules=None) -> Scene:
+    """The board as a Scene. rules (pair_clearances): a net pair
+    its net class or .kicad_dru holds further apart than `clearance` is kept
+    that far apart (#2090). A courtyard rule that lets a pair closer is not
+    used: the spot is passed over."""
+    over = _pair_over(rules, clearance)
+
+    def grown(p, net, kind, layer):
+        more = over(net, p.net, kind, layer)
+        return p.poly.buffer(more, quad_segs=_QS) if more > 0 else p.poly
+
     # Foreign copper = tracks + pads + vias of other nets ONLY - never zone
     # FILLS. Fills re-flow at the post-apply refill (a via through a foreign
     # plane gets a legal antipad; a track through a pour region pushes the
@@ -475,15 +551,17 @@ def build_scene(bg: geom.BoardGeom, clearance: float,
     # usbbuck4 -> 0/40 stitched, all "no_clear_spot", because In1/In2 planes
     # covered the board).
     def foreign_of(layer, net):
-        geoms = [t.poly for t in bg.tracks_of(layer=layer) if t.net != net]
-        geoms += [p.poly for p in bg.pads_of(layer=layer) if p.net != net]
-        geoms += [v.poly for v in bg.vias_of(layer=layer) if v.net != net]
+        geoms = [grown(p, net, kind, layer) for kind, items in (
+            ("track", bg.tracks_of(layer=layer)),
+            ("pad", bg.pads_of(layer=layer)),
+            ("via", bg.vias_of(layer=layer))) for p in items if p.net != net]
         return unary_union(geoms)
     def smd_of(net):
         return unary_union([p.poly for p in bg.pads_of(net=net)
                             if len(p.layers) == 1])
     sc = Scene(bg.copper_layers, foreign_of, bg.outline, clearance,
-               new_drill=new_drill, hole_gap=hole_gap, smd_of=smd_of)
+               new_drill=new_drill, hole_gap=hole_gap, smd_of=smd_of,
+               over=over)
     # rule-area keepouts block ring/fence candidates too, not only the area
     # grid (S11 review finding); a through via spans every layer, so a via
     # keepout on any copper layer counts. Only areas that forbid vias: one
@@ -824,7 +902,8 @@ def run(argv: list[str] | None = None):
     min_track = float(_pro_rules(pcb).get("min_track_width") or 0.15)
     width_rules = necklib.read_width_rules(pcb)
     scene = build_scene(bg, clearance, new_drill=args.via_drill,
-                        hole_gap=board_hole_to_hole(pcb))
+                        hole_gap=board_hole_to_hole(pcb),
+                        rules=pair_clearances(pcb, bg))
     nets: list[str] = []
     for s in (args.nets or "").split(","):
         s = s.strip()
