@@ -106,6 +106,7 @@ FIXER_HINTS = {
     "rating_listing_disagrees": "parts",
     "rating_over_clamp": "schematic",
     "driver_uvlo_margin": "schematic",
+    "connector_rate_low": "parts", "connector_rate_unread": "parts",
     "reset_threshold_in_range": "schematic",
     # sim gate (sim_run.py) - a failed bound is a schematic-value defect;
     # engine/measure trouble needs triage, not a copper fixer

@@ -466,6 +466,79 @@ def test_conditioned_clearance_rule_takes_the_maximum(tmp_path):
     assert got[3] == {} and got[4] == 0.15
 
 
+def _pair_env(tmp_path, *rules):
+    """The SnapEnv of a board with two parts and three nets, under a
+    .kicad_dru of (mm, condition, layer) clearance rules, floor first."""
+    body = _fp("C1", 10, 10, pads=_pad("1", 0, 0, "VCC"))
+    body += _fp("C2", 30, 10, pads=_pad("1", 0, 0, "VCC"))
+    p = _board(tmp_path, body, ["VCC", "SIG", "SENSE"])
+    p.with_suffix(".kicad_dru").write_text("(version 1)\n" + "".join(
+        f'(rule "r{i}"\n' + (f"\t(layer {on})\n" if on else "")
+        + f"\t(constraint clearance (min {mm}mm))\n"
+        + (f'\t(condition "{cond}")\n' if cond else "") + ")\n"
+        for i, (mm, cond, on) in enumerate(rules)), encoding="utf-8")
+    p.with_suffix(".kicad_pro").write_text(json.dumps({"net_settings": {
+        "classes": [{"name": "Default", "clearance": 0.15}]}}),
+        encoding="utf-8")
+    return rcl.snap_env(rcl.geom.BoardGeom.from_file(p))
+
+
+def _margin(env, y, net="SIG", x=10, layer="F.Cu"):
+    """The room a 0.2 mm track along `y` past (x, 10) has to the copper
+    there, by the design's rules."""
+    seg = rcl.Seg("", net, layer, 0.2, (x - 3, y), (x + 3, y))
+    trees = {l: (STRtree([g for _n, g, _u in o]), o)
+             for l, o in env.obstacles.items()}
+    spare = rcl._path_margin(seg, [], env, trees, [], set())[0]
+    return round(spare + rcl.SNAP_MARGIN, 4)
+
+
+FLOOR = (0.127, None, None)
+
+
+def test_a_parts_own_rule_holds_at_that_part_only(tmp_path):
+    """PCB-0024-A: one capacitor's 0.5 mm package rating was read as the
+    whole board's clearance, and 525 jogs stayed because no way past them
+    was 0.5 mm clear."""
+    env = _pair_env(tmp_path, FLOOR,
+                    (0.5, "A.memberOfFootprint('C1')", None))
+    # the pad ends at y 10.5, the track at y - 0.1
+    assert _margin(env, 11.0, x=10) == -0.1        # 0.4 of the 0.5 it asks
+    assert _margin(env, 11.0, x=30) == 0.25        # 0.4 of the netclass 0.15
+
+
+def test_a_nets_own_rule_holds_for_that_net_only(tmp_path):
+    env = _pair_env(tmp_path, FLOOR, (0.6, "A.NetName == 'VCC'", None))
+    assert _margin(env, 11.0) == -0.2
+    env = _pair_env(tmp_path, FLOOR, (0.6, "A.NetName == 'SENSE'", None))
+    assert _margin(env, 11.0) == 0.25
+    assert _margin(env, 11.0, net="SENSE") == -0.2
+
+
+def test_a_later_rule_waives_an_earlier_one(tmp_path):
+    """KiCad takes the last rule that holds, whatever the numbers."""
+    high = (0.6, "A.NetName == 'VCC'", None)
+    waive = (0.127, "A.NetName == 'VCC' && B.NetName == 'SENSE'", None)
+    env = _pair_env(tmp_path, FLOOR, high, waive)
+    assert _margin(env, 11.0, net="SENSE") == 0.25
+    assert _margin(env, 11.0, net="SIG") == -0.2
+    env = _pair_env(tmp_path, FLOOR, waive, high)
+    assert _margin(env, 11.0, net="SENSE") == -0.2
+    # a waiver that may not hold (an area this doesn't read) waives nothing
+    env = _pair_env(tmp_path, FLOOR, high, (
+        0.127, "A.NetName == 'VCC' && A.enclosedByArea('quiet')", None))
+    assert _margin(env, 11.0) == -0.2
+
+
+def test_a_layers_rule_holds_on_that_layer_only(tmp_path):
+    assert _margin(_pair_env(tmp_path, FLOOR, (0.6, None, "outer")),
+                   11.0) == -0.2
+    assert _margin(_pair_env(tmp_path, FLOOR, (0.6, None, "inner")),
+                   11.0) == 0.25
+    assert _margin(_pair_env(tmp_path, FLOOR, (0.6, None, '"?.Cu"')),
+                   11.0) == -0.2
+
+
 def test_unscoped_floor_leaves_footprint_rules_out(tmp_path):
     # the voice board's shape (#1146): a floor, package ratings held to
     # J801's pads and U702's courtyard, a BGA escape rule at U301, and a
@@ -697,8 +770,8 @@ def test_merge_keeps_a_joint_that_lands_on_another_track():
 
 
 def test_dejog_slide_stops_at_foreign_copper_and_pads():
-    """No slide into a neighbour's clearance, and none off a pad the run
-    starts on."""
+    """No slide into a neighbour's clearance, no way round it 3 mm off the
+    old line, and no slide off a pad the run starts on."""
     segs, pads = _staircase()
     near = _env(_blob(2.5, 0.1 + 0.125 + 0.15 + 0.1, r=0.1),
                 _blob(8, -0.35, r=0.1))
@@ -707,6 +780,50 @@ def test_dejog_slide_stops_at_foreign_copper_and_pads():
     kept = {tuple(e) for o in _tracks(ops) for e in (o["start"], o["end"])}
     gone = {o["uuid"] for o in ops if o["op"] == "remove"}
     assert "s0" not in gone and (not gone or (0.0, 0.0) in kept)
+
+
+def _stairs(n=8, step=0.1, run=1.0):
+    """A run that climbs `step` sideways every `run`, n times over."""
+    pts = [(0.0, 0.0)]
+    for i in range(n):
+        x, y = pts[-1]
+        pts += [(round(x + run, 6), y),
+                (round(x + run + step, 6), round(y + step, 6))]
+    pts.append((round(pts[-1][0] + run, 6), pts[-1][1]))
+    return [S(f"s{i}", a, b) for i, (a, b) in enumerate(zip(pts, pts[1:]))], \
+        [PD(pts[0], half=0.3), PD(pts[-1], half=0.3)], pts
+
+
+def test_dejog_pulls_a_long_staircase_straight():
+    """A wall that follows the stairs blocks every single merge, but not one
+    long way under it: the whole run is judged at once."""
+    segs, pads, pts = _stairs()
+    wall = [("F", LineString([(x, y + 0.4) for x, y in pts]).buffer(0.02),
+             "wall")]
+    env = replace(_env(), obstacles={"F.Cu": wall})
+    ops, _s, _l, jogs, _joined = _dejog(segs, pads, env)
+    left = {s.uuid for s in segs} - {o["uuid"] for o in ops
+                                     if o["op"] == "remove"}
+    new = [(tuple(o["start"]), tuple(o["end"])) for o in _tracks(ops)]
+    assert jogs and len(left) + len(new) <= 3
+    ends = [e for a, b in new for e in (a, b)] + [
+        e for s in segs if s.uuid in left for e in (s.a, s.b)]
+    assert pts[0] in ends and pts[-1] in ends
+    for a, b in new:
+        assert LineString([a, b]).distance(wall[0][1]) >= 0.2 + 0.125 - 1e-6
+
+
+def test_dejog_keeps_stairs_walled_on_both_sides():
+    segs, pads, pts = _stairs()
+    walls = [("F", LineString([(x, y + d) for x, y in pts]).buffer(0.02),
+              f"wall{d}") for d in (0.36, -0.36)]
+    env = replace(_env(), obstacles={"F.Cu": walls})
+    ops, *_rest = _dejog(segs, pads, env)
+    assert not [o for o in _tracks(ops)
+                if math.dist(o["start"], o["end"]) > 2.2]
+    for o in _tracks(ops):
+        t = LineString([o["start"], o["end"]])
+        assert min(t.distance(w[1]) for w in walls) >= 0.2 + 0.125 - 1e-6
 
 
 def test_meet_refuses_to_turn_back():

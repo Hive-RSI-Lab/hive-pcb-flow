@@ -223,7 +223,14 @@ Consumers per key (script -> phase):
     // within this many nominal pitches; max_via_asym (0): how many more
     // vias one leg may have; impedance_tol_pct (10) on impedance_ohm;
     // max_width_imbalance_pct (10): a pair drawn as zones, its two sides
-    "coupling_factor": 3.0, "max_via_asym": 0, "impedance_tol_pct": 10
+    "coupling_factor": 3.0, "max_via_asym": 0, "impedance_tol_pct": 10,
+    // data_rate_mbps is one lane's bit rate, not the port's. check_ratings
+    // holds every connector on the pair to it (connector_rate_low, #2153),
+    // through the lane's series parts. modulation (nrz | pam4) turns it into
+    // a symbol rate, needed when a part is rated in GBd. connectors: the
+    // refs the lane goes through, so `datasheet_extract --screen` can judge
+    // them at P3, before there is a netlist
+    "data_rate_mbps": 480, "modulation": "nrz", "connectors": ["J1"]
   }, {
     // DC Kelvin / low-frequency shunt-sense pair: "kind" sense|kelvin|
     // dc_sense|low_frequency drops the skew, uncoupled-length and impedance
@@ -449,7 +456,9 @@ Consumers per key (script -> phase):
   // Optional: withstand_v_rms / peak_v (Table F.7a), min_clearance_mm /
   // min_creepage_mm (the board's own floor over the tables), inner_min_mm (same
   // inner layer, as solid insulation), solid_min_mm (through the laminate),
-  // column general | printed_wiring. parts: the ONLY parts allowed pins in
+  // column general | printed_wiring, grade_why (a functional barrier over 50 V
+  // rms, 60 V DC or 70.7 V peak is an error without one: say in three words or
+  // more why no one needs protecting). parts: the ONLY parts allowed pins in
   // both domains, each with the ratings that must cover the barrier. floating:
   // nets known to be in no domain (globs); their copper still counts as
   // shortening the path. Mask earns no credit.

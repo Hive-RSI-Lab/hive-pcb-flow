@@ -21,7 +21,9 @@ output ASCII.
 1. From the standard, extract: impedance targets, intra-pair skew, coupling
    rules, rise time, reference plane, connector pinout, ESD/protection.
 2. Map onto schema keys: `high_speed` (net, reference, t_rise_ns), `diff_pairs`
-   (p/n names you PROPOSE; impedance_ohm, max_skew_mm, max_uncoupled_mm),
+   (p/n names you PROPOSE; impedance_ohm, max_skew_mm, max_uncoupled_mm;
+   for a serial link also data_rate_mbps, one lane's bit rate, and modulation
+   nrz or pam4, which its connectors are rated against),
    `voltages`/`voltage_pairs` when > 30 V is involved.
 3. Net names are proposals - use the standard's conventional names (USB_DP/
    USB_DM); the architect reconciles them, netlist_audit (P4) verifies.

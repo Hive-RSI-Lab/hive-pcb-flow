@@ -145,6 +145,13 @@ Write `kicad/sims/<name>.cir` + `kicad/sims/<name>.bounds.json`:
   design intent, and a `* covers: U3 R7 C9` line naming every board part
   the bench checks (gate sim_due clears a due part only when a bench names
   it). End with `.end`.
+- Part values: name an element or `.param` for its refdes (`R76`, or `RR76`)
+  and give it the netlist's value; gate sim_due warns (`bench_value_drift`)
+  when the schematic later moves away from it. In a `.meas` or a behavioural
+  expression never type the number: write `.param R76=3.3` once and use
+  `{R76}` (`param='...'` takes the bare name). End a line that differs on
+  purpose with `; not schematic: <why>`; derate a capacitor by its sidecar
+  `vdc`, or mark the line. Rename a bench-only part that shares a refdes.
 - Engine facts (the runner enforces/injects some): `.measure` works ONLY
   for tran/dc/ac (never .op); device currents like `@d5[id]` need
   `.options savecurrents`; `.options rshunt=1e9` is auto-injected (a

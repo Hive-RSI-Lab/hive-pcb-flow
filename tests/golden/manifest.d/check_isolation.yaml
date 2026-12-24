@@ -11,3 +11,22 @@ mutants:
     expect:
       kind: iso_part_unrated
       net: +3V3
+  iso-grade-low:
+    board: blinky2
+    script: mutations/iso_grade_low.py
+    check: check_isolation
+    defect: >-
+      SIDECAR fault (copper unchanged): a 250 V rms barrier is graded
+      functional, which protects no one from shock, and gives no reason
+    expect:
+      kind: iso_grade_low
+  iso-thin-margin:
+    board: blinky2
+    script: mutations/iso_thin_margin.py
+    check: check_isolation
+    defect: >-
+      SIDECAR fault (copper unchanged): the tables ask 26 mm of the barrier and
+      the copper is 27.18 mm apart, so it passes with 4.5 % to spare
+    expect:
+      kind: iso_thin_margin
+      net: +5V

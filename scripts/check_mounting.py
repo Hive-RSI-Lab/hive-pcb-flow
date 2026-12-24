@@ -120,6 +120,7 @@ _HOLE_REF = re.compile(r"^(H|MH|MTG|HOLE)\d+$", re.I)
 _EDGE_FP = re.compile(r"Connector_PCBEdge|CardEdge|Card_Edge|EdgeConn|Edge_Conn|"
                       r"_Bus_Edge|_EDGE$|PCIe_x|M\.2_Key|BUS_PCIe|MiniPCIe|"
                       r"_Bus_(Pin_)?Header", re.I)
+_CONNECT_PAD = re.compile(r'\(pad\s+"[^"]*"\s+connect\b')
 TAB_MAX_FRAC = 0.15      # a tab's run along its edge, of the edge's length
 TAB_MIN_DEPTH_MM = 0.3   # how far the edge between tabs sits back
 TAB_MAX_DEPTH_MM = 3.0
@@ -472,6 +473,16 @@ def edge_finger_sets(bg) -> list[tuple[str, list]]:
         out[ref] = [p for (r, _), pads in rows.items() if r == ref
                     for p in pads]
     return sorted(out.items())
+
+
+def finger_pads(pcb: Path) -> int:
+    """How many gold-finger pads the board file has. A board geom cannot load
+    is counted from its text: its edge-connector ("connect") pads."""
+    try:
+        return sum(len(p) for _, p in edge_finger_sets(geom.load_board(pcb)))
+    except Exception:  # noqa: BLE001 - the order leg reads any board file
+        return len(_CONNECT_PAD.findall(
+            Path(pcb).read_text(encoding="utf-8", errors="replace")))
 
 
 def edge_fingers(bg, pcb: Path) -> dict | None:

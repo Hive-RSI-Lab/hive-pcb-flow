@@ -631,6 +631,20 @@ the budget knows, whichever is lower, else the nominal. A part with several
 selectable levels is named in `not_judged` until `reset_max_v` says which one
 is set; a gate driver's lockout stays with `driver_uvlo_margin`.
 
+## A connector and the speed of its lane
+
+A connector family comes in speed classes that look alike, and the faster one
+can have different host pads. `check_ratings` (#2153) takes each `diff_pairs`
+entry with a `data_rate_mbps`, follows it through its series parts, and holds
+every connector on it to the extraction's `lane_rating`
+(`{rated_gbps_per_lane, rated_gbd, modulation, source}`):
+`connector_rate_low` (error) when the part is rated under the lane, in bits or
+in symbols, and `connector_rate_unread` (warning) when a lane over 5 Gb/s has
+no rating to compare. Classes are named a little under their line rates (25
+for 25.78), so up to 7 % over passes. `datasheet_extract --screen` does the
+same at P3 for pairs that name their `connectors`, and stops there when one is
+too slow; what it can't judge is in `lane_notes`.
+
 ## A braking motor and its supply
 
 A motor that slows down is a generator, and a supply that can't take current
@@ -755,6 +769,29 @@ ceramic capacitor of 0805 or longer, and each BGA, with a pad under 5 mm from th
 board's outer edge or a mounting hole (`mlcc_flex_zone`): the board bends there
 and the part cracks. A slot between the part and the edge clears it, and so does
 a soft-termination capacitor, named in its value or in parts.json.
+
+`check_brief` (verify suite, #1706) reads the words of requirements.md and of
+the design notes, and compares them with the finished board. It fails
+when a corner the brief wants a mounting hole in has none (`brief_hole_missing`), when
+the board has fewer of a named part or a channel than asked (`brief_part_count`, with
+the channel parts in `reference/brief_counts.yaml`), when the outline or layer count is
+not what section 5 allows (`brief_fact_off`), and when the notes give a count of bottom
+parts or of open connections that the board doesn't have (`notes_count_off`). Two
+temperatures for one trip point are a warning (`notes_two_values`). Only a
+plain demand can fail a board, a sentence made of words the check knows ("four MAX31856
+converters", "4 x M3 corner holes"). A target, an option, a range or a sentence about
+something else (the enclosure, spares) is listed when the board doesn't match it. So is
+a plain one with an unknown word above it (a heading, the line that leads its list in,
+the item it is nested under, its table's head) or after a sentence about another thing
+("The enclosure is a Hammond 1455. Size 120 x 80 mm."), and
+a line on holes, size, layers or a counted part in a form the check can't read.
+Every HARD, must, shall or required line of the file is in `not_judged` with what was
+judged in it: the verify reviewer reads those against the board.
+
+`check_isolation` also fails a barrier above 50 V rms (60 V DC) graded `functional`
+with no reason of three words or more in `grade_why` (`iso_grade_low`), because that grade protects no one from shock, and warns
+when a gap has under 10 % to spare over the tables (`iso_thin_margin`); a gap drawn to
+the board's own larger floor is no thin margin.
 
 `lib_pull` runs the same fit on every footprint it pulls
 (`check_model_fit.fit_footprint`) and writes the fitted `(offset)`,
@@ -1119,6 +1156,16 @@ chooses every via together, because at 1.0 mm pitch with 0.5 mm between holes
 the balls compete for the same spots. A power ball outranks a ground ball, and
 a ball that can't be reached is a `supply_ball_open` warning naming the nets
 in its way. `--dry-run` only plans; `--width NET=MM` sets a net's wire width.
+
+When a part's slow lines are left crossing each other, let them trade pins:
+`pcb-flow pin_swap --pcb ... --ref U1 --group A14,E13,A13`. Each `--group`
+(repeat it) is a list of pins you say are interchangeable: one FPGA bank at
+one I/O voltage, without its clock-capable, configuration and strap pins. The
+tool gives the open lines of a group the pins that leave the least length to
+route, and a pin's stub and via go with the pin. Connected pins, pairs, locked
+copper and other net classes stay out of it. It keeps the board only if DRC
+got no worse. Then make the report's `swaps` in the schematic, and check that
+`board_update` finds nothing to change. `--dry-run` only plans.
 
 Before the planes go in, fan out the power and ground pins that need a via:
 `pcb-flow route_escape --pcb ... --pads U5.3,U5.7,L1.1` puts a via next to

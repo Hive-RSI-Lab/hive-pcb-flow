@@ -30,7 +30,9 @@ api-reference PcbOrderCraftData table, the contract's [SDK/PDF] source):
                 castellatedHoles 1 exactly when the board has castellated
                 pads (spec_snapshot.castellated_pads, lib/castellation.py;
                 a castellated board also gets a human step naming the
-                option). viaCovering and the remark come from the board's
+                option). A board with gold fingers (spec_snapshot.
+                gold_fingers) refuses: JLC's codes for them are not
+                published. viaCovering and the remark come from the board's
                 vias too (via_order_fields): a filled or capped board
                 refuses until the POFV code is known, never goes tented,
                 and unfilled via-in-pad is named in orderDetailsRemark.
@@ -159,6 +161,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import castellation  # noqa: E402
+import check_mounting  # noqa: E402
 import fabhash  # noqa: E402
 import fabmaterial  # noqa: E402
 import jlcapi  # noqa: E402
@@ -234,6 +237,7 @@ _GENERATED_STEP_PREFIXES = (
 # What run() found wrong with the package, by manifest key. Each one makes it
 # not_order_ready; order_readiness and the API legs read this one list.
 _PROBLEM_KEYS = ("material_problems", "castellation_problems",
+                 "gold_finger_problems",
                  "via_fill_problems", "board_problems", "stackup_problems",
                  "inventory_problems", "upkeep_problems", "picture_problems")
 
@@ -482,6 +486,21 @@ def via_order_fields(spec: dict) -> tuple[int, str]:
     return VIA_COVERING_POFV, ""
 
 
+def gold_finger_field(spec: dict) -> int:
+    """goldFinger for the board's own fingers (spec_snapshot.gold_fingers). The
+    documents give 0 = not required and nothing else: no code for "required",
+    no bevel field. A card sent as 0 comes back unplated and square-edged, so
+    a board with fingers refuses until JLC's codes are known."""
+    n = int(spec.get("gold_fingers") or 0)
+    if n:
+        raise ApiRefused(
+            f"the board has {n} gold finger pad(s) and JLC's API codes for "
+            "gold fingers and their bevel are not known, so the API would "
+            "order a plain square edge - order on the quote page instead (see "
+            "the GOLD FINGERS step)")
+    return 0
+
+
 def build_pcb_param(spec: dict) -> dict:
     """calculate/create pcbParam per the hendley api-reference
     PcbOrderCraftData table (the contract's [SDK/PDF] source). Key names
@@ -530,7 +549,7 @@ def build_pcb_param(spec: dict) -> dict:
         "surfaceFinish": surface,
         # string form per the create example ("copperWeight": "2")
         "copperWeight": "%g" % float(oz),
-        "goldFinger": 0,                      # enum: 0 = not required
+        "goldFinger": gold_finger_field(spec),  # enum: 0 = not required
         "materialDetails": 0,                 # enum: 0 = FR4 Standard Tg140
         "panelFlag": 0,                       # enum: 0 = single PCB
         "panelByJLCPCB_X": 0,                 # calculate example: 0 when
@@ -697,6 +716,7 @@ def _check_quote_board(man: dict, q: dict) -> None:
             f"{pparam.get('castellatedHoles')!r}; the board has "
             f"{spec.get('castellated_pads') or 0} castellated pad(s), so "
             f"{want_holes!r}) - re-run --api to re-quote")
+    gold_finger_field(spec)               # a card's quote was sent as plain
     _refuse_stackup_mismatch(spec.get("impedance"), pparam,
                              "re-run --api to re-quote")
     mismatches = _quote_fab_mismatches(man, q)
@@ -1732,6 +1752,16 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             f"CASTELLATED MISMATCH: the board has {n_cast} castellated pad(s) "
             f"but {Path(quote).name} was quoted with {quote_cast} - re-run "
             "order_quote on this board")
+    # Gold fingers are a yes/no on the order too, and the board decides.
+    n_fingers = (check_mounting.finger_pads(pcb) if Path(pcb).is_file()
+                 else int(quote_spec.get("gold_fingers") or 0))
+    finger_problems = []
+    quote_fingers = int(quote_spec.get("gold_fingers") or 0)
+    if quote_data is not None and bool(quote_fingers) != bool(n_fingers):
+        finger_problems.append(
+            f"GOLD FINGER MISMATCH: the board has {n_fingers} gold finger "
+            f"pad(s) but {Path(quote).name} was quoted with {quote_fingers} - "
+            "re-run order_quote on this board")
     # The stand-ins above suit the human package. An API leg can't lean on them:
     # the quote would only be agreeing with itself.
     board_problems = []
@@ -1754,7 +1784,7 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
     upkeep_probs = upkeep_problems(fab_dir) if release["governed"] else []
     picture_probs = picture_problems(fab_dir, pcb) if release["governed"] else []
     if material_problems or via_problems or castellation_problems \
-            or board_problems or stackup_problems or inventory_problems \
+            or finger_problems or board_problems or stackup_problems or inventory_problems \
             or upkeep_probs or picture_probs:
         status = "not_order_ready"
 
@@ -1787,6 +1817,7 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             "solder_mask_color": (quote_row or {}).get("solder_mask_color"),
             "assembly": quote_spec.get("assembly"),
             "castellated_pads": n_cast,
+            "gold_fingers": n_fingers,
             "material": board_mat,
             "impedance": impedance if impedance["nets"] else None,
             "via_fill": (vias or {}).get("via_fill"),
@@ -1820,6 +1851,16 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             f"CASTELLATED: the board has {n_cast} castellated pad(s) - set "
             "'Castellated Holes: Yes' on the quote page (the API leg sends "
             "castellatedHoles 1) and confirm the surcharge."))
+    if n_fingers:
+        manifest["human_steps"].insert(-1, (
+            f"GOLD FINGERS: the board has {n_fingers} finger pad(s) that plug "
+            "into a slot - set 'Gold Fingers: Yes' and the bevel (30 or 45 "
+            "degrees, whichever the slot's drawing asks for) on the quote "
+            "page, pick ENIG and not HASL, and read the summary names both "
+            "before paying. JLC bevels 0.5 mm of a board up to 1.6 mm thick "
+            "and cuts finger copper back to 0.6 mm from the edge (0.65 and "
+            "0.75 mm on a 2.0 mm board; jlcpcb.com/blog/pcb-gold-fingers). "
+            "The API leg refuses: its gold finger code is not known."))
     if board_mat != fabmaterial.FR4 and not refusal:
         mrow = fabmaterial.row(board_mat)
         manifest["human_steps"].insert(-1, (
@@ -1868,6 +1909,10 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
     if castellation_problems:
         manifest["castellation_problems"] = castellation_problems
         for msg in reversed(castellation_problems):
+            manifest["human_steps"].insert(0, msg)
+    if finger_problems:
+        manifest["gold_finger_problems"] = finger_problems
+        for msg in reversed(finger_problems):
             manifest["human_steps"].insert(0, msg)
     if upkeep_probs:
         manifest["upkeep_problems"] = upkeep_probs

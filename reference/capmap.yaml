@@ -71,6 +71,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_antenna: keep-out geometry rule on copper layers
   check_backfeed: diode-clamp conduction between power domains (rail state analysis)
   check_body_clash: 3D solid intersection
+  check_brief: cross-artifact consistency (one fact, many files)
   check_bom_sync: cross-artifact consistency (one fact, many files)
   check_cap_load: op-amp stability with a capacitive load (loop phase margin)
   check_connector_fit: part geometry against its datasheet drawing
@@ -180,6 +181,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
 domains_of:   # stem -> domains, where the inference would be wrong or thin
   check_antenna: [rf, layout]
   check_body_clash: [mechanical]
+  check_brief: [requirements, mechanical]
   check_bom_sync: [parts, manufacturing]
   check_fw: [digital]
   check_mounting: [mechanical]

@@ -588,7 +588,11 @@ them and nothing waits.
   (docs/tools.md); without them, send KiCad's.
 - With it, in plain words: what was done, what to look at in the picture, what
   was checked with its number, and what is NOT checked yet.
-- If a later check changes something they have seen, say so in the next post.
+- If you change something they have seen, say so in the next post, with a picture
+  of what changed: `board_diff.py REV B --out-dir DIR`, REV being the commit
+  they saw. Read its list first, for changes you did not mean to make. It needs
+  Kelvin (docs/tools.md), and it does not show net classes or design rules (the
+  .kicad_pro): name those yourself.
 
 A recipe's `human_hold` is the ceremony dial for edits outside a full run:
 0 proceed silently, 1 record a decision line, 2 summarize at the next

@@ -109,6 +109,13 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   pin it is measured from when that is not ground (HB's lockout: ref HS).
   check_ratings holds the driver's lowest supply against it. No max in the
   table: leave it out and say so in OPEN.
+- lane_rating (connectors that carry a serial link: SFP, QSFP, OSFP, PCIe,
+  USB-C, board-to-board, backplane): {rated_gbps_per_lane, rated_gbd,
+  modulation nrz|pam4, source page}. One lane's rate, never the port's total
+  (a 400G port of 8 lanes is 50). Copy the modulation the datasheet names: a
+  "56G" part is often 56 Gb/s PAM4, which is 28 GBd. check_ratings holds the
+  lane's data_rate_mbps against it. No printed rate: leave it out and say so
+  in OPEN; do not take it from the family's name.
 
 ## Output contract (end your final message with exactly this block)
 FILES: parts/<lcsc>.json

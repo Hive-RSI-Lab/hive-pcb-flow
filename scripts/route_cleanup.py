@@ -154,6 +154,8 @@ SMOOTH_MAX_C = 1.0      # mm: chamfer cut ceiling
 SMOOTH_CLEAR = 0.2      # mm: clearance margin around the chamfer corridor
 DANGLING_CAP = 20       # fixpoint iteration caps
 LOOP_CAP = 10
+PULL_MM = 3.0           # mm: how far --dejog may move a run sideways: past
+                        # that it is a new route, over other copper
 SNAP_MARGIN = 0.005     # mm: kept beyond the clearance rule (rounding)
 SNAP_PROBE = 0.05       # mm: spatial-query slack around the snapped legs
 KICAD_CLEARANCE = 0.2   # mm: KiCad defaults when the project sets none
@@ -859,6 +861,115 @@ def loop_bridge_veto(bg: geom.BoardGeom, victims: list[Seg]
 
 # ============================================================ pass 3: snap
 
+class PairRules:
+    """A .kicad_dru's clearance rules that do not hold everywhere: a part's
+    package rating, a high-voltage net's gap, a layer's floor. Each is asked
+    for the two items at hand (route_critical.dru_rule_holds). As in KiCad
+    the last rule in the file that holds decides, so a later rule may waive
+    an earlier one; where it can't be told whether a rule holds, the largest
+    of it and the ones before it counts. Taken board-wide, one
+    capacitor's 0.5 mm rating made nearly every track on a 0.15 mm board
+    count as too close, so nothing could be straightened."""
+
+    def __init__(self, rows, items, pcb: Path):
+        # clearance and physical_clearance apart: one never waives the other
+        self.rows = [[], []]     # (mm, layer, tree, largest mm so far)
+        for mm, on, tree, physical in rows:
+            kind = self.rows[physical]
+            kind.append((mm, on, tree, max([mm, *(r[3] for r in kind[-1:])])))
+        self.most = max((k[-1][3] for k in self.rows if k), default=0.0)
+        self._items = {id(it.poly): it for it in items}
+        self._pcb, self._parts, self._courts = pcb, None, {}
+
+    def need(self, route, net: str, geom_, layer: str, least: float) -> float:
+        """The clearance the rules ask between `route` (a geom.Track) and the
+        copper `geom_` of `net` on `layer`, where it is above `least`."""
+        import route_critical as rc  # noqa: PLC0415 - heavy, lazy
+        it, ask = None, least
+        for kind in self.rows:
+            for mm, on, tree, most in reversed(kind):
+                if most <= ask:
+                    break
+                here = _layer_ok(on, layer)
+                if here is False:
+                    continue
+                if it is None:
+                    it = self._items.get(id(geom_)) \
+                        or _piece(net, layer, geom_)
+                holds = rc.dru_rule_holds(tree, route, it, self._scope)
+                if holds is not False:
+                    ask = max(ask, mm)
+                if holds and here:
+                    break
+        return ask
+
+    def _named(self, sel: str) -> list:
+        """[(courtyards, sure)] of the parts a footprint selector may name; a
+        courtyard is None where it can't be read."""
+        import placelib  # noqa: PLC0415 - heavy, lazy
+        import route_critical as rc  # noqa: PLC0415 - heavy, lazy
+        from shapely import affinity  # noqa: PLC0415
+        if self._parts is None:
+            m = placelib.PlaceModel(self._pcb)
+            self._parts = {**m.footprints, **dict.fromkeys(m.dup_refs)}
+        out = []
+        for ref, fp in self._parts.items():
+            hit = rc.dru_selector_matches(sel, ref, fp.fpid if fp else None)
+            if hit is False:
+                continue
+            out.append(([None] if fp is None else [
+                None if bad else affinity.translate(affinity.rotate(
+                    g, -fp.angle, origin=(0, 0)), *fp.pos)
+                for g, bad in zip(fp.courtyard_exact, fp.courtyard_unreadable)
+                if bad or g is not None], hit is True))
+        return out
+
+    def _scope(self, fn: str, sel: str, item):
+        """A footprint test for one item: True, False or None (can't tell).
+        A test of one side's courtyard is read as either side's: stricter."""
+        import route_critical as rc  # noqa: PLC0415 - heavy, lazy
+        if fn == "member":
+            if not isinstance(item, geom.Pad):
+                return False      # a drill or a via is asked as its own item
+            fp = None
+            if ":" in sel:
+                self._named(sel)
+                fp = self._parts.get(item.ref)
+            return rc.dru_selector_matches(sel, item.ref,
+                                           fp.fpid if fp else None)
+        if sel in ("A", "B"):
+            return False
+        if sel not in self._courts:
+            self._courts[sel] = self._named(sel)
+        out = False
+        for courts, sure in self._courts[sel]:
+            for g in courts:
+                if g is None or g.intersects(item.poly):
+                    if sure and g is not None and fn == "court":
+                        return True
+                    out = None
+        return out
+
+
+def _layer_ok(rule_layer: str | None, layer: str) -> bool | None:
+    """Whether a .kicad_dru (layer ...) clause takes in a copper layer; None
+    for a wildcard, which isn't read."""
+    if not rule_layer:
+        return True
+    outer = layer in ("F.Cu", "B.Cu")
+    if "*" in rule_layer or "?" in rule_layer:
+        return None
+    return {"outer": outer, "inner": not outer}.get(
+        rule_layer, rule_layer == layer)
+
+
+def _piece(net, layer, poly) -> geom.Track:
+    """A track known by its copper alone."""
+    t = geom.Track(net, layer, 0.0, None)
+    t.__dict__["poly"] = poly     # a cached_property: filled in, not drawn
+    return t
+
+
 @dataclass
 class SnapEnv:
     """What a snapped leg must clear. obstacles: layer -> [(net, geom, uuid)]
@@ -867,12 +978,14 @@ class SnapEnv:
     board minimum any pair keeps; edge: copper-to-edge rule (None = no
     outline check); keepouts: [(layers, polygon)] areas tracks may not enter.
     hard / hard_floor: the clearance KiCad's DRC actually enforces, when the
-    .kicad_dru has a clearance rule (hard_floor = the largest of them, scoped
-    ones included) - a custom rule overrides
+    .kicad_dru has a clearance rule for every pair (hard_floor = the largest
+    of them) - a custom rule overrides
     the netclass value, so a board can pass DRC with gaps under its netclass
     clearance (None: DRC enforces the netclass model, same as clr).
     hole: the board's min_hole_clearance, kept from every foreign drill in
     both models.
+    rules: the .kicad_dru clearance rules with a condition or a layer, asked
+    pair by pair and kept in both models.
     """
     obstacles: dict
     clearance: dict
@@ -883,6 +996,7 @@ class SnapEnv:
     hard: dict | None = None
     hard_floor: float = 0.0
     hole: float = KICAD_HOLE_CLEARANCE
+    rules: PairRules | None = None
 
     def clr(self, a: str, b: str) -> float:
         return max(self.floor, self.clearance.get(a, 0.0),
@@ -972,7 +1086,9 @@ def _path_margin(s: Seg, pts, env: SnapEnv, trees: dict, added: list,
         if s.layer in layers and poly.intersects(copper):
             return -math.inf, "keepout", -math.inf, {EDGE: -math.inf}
     tree, items = trees.get(s.layer, (None, []))
-    reach = half + max([env.floor, env.hole]
+    rules = env.rules
+    route = geom.Track(s.net, s.layer, s.width, legs) if rules else None
+    reach = half + max([env.floor, env.hole, rules.most if rules else 0.0]
                        + list(env.clearance.values())) \
         + SNAP_MARGIN + SNAP_PROBE
     near = tree.query(legs.buffer(reach)) if tree is not None else ()
@@ -983,12 +1099,16 @@ def _path_margin(s: Seg, pts, env: SnapEnv, trees: dict, added: list,
             continue
         dist = geom_.distance(legs) - half - SNAP_MARGIN
         hole = env.hole if uid == DRILL else 0.0
-        gap = dist - max(env.clr(s.net, net), hole)
+        clr, enforced = env.clr(s.net, net), env.clr_hard(s.net, net)
+        if rules:
+            asked = rules.need(route, net, geom_, s.layer, min(clr, enforced))
+            clr, enforced = max(clr, asked), max(enforced, asked)
+        gap = dist - max(clr, hole)
         name = net or "<no net>"
         if gap < worst:
             worst, why = gap, name
         per[name] = min(per.get(name, math.inf), gap)
-        hard = min(hard, dist - max(env.clr_hard(s.net, net), hole))
+        hard = min(hard, dist - max(enforced, hole))
     return worst, why, hard, per
 
 
@@ -1182,6 +1302,9 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
         n = _merge_jogs(live, legs, board, gone, anchors, env, trees,
                         added, vias, pads, arcs, put, keys=every,
                         pours=pours)
+        if dejog:
+            n += _pull_runs(live, legs, board, gone, anchors, env, trees,
+                            added, vias, pads, arcs, put, every, pours)
         joined += join()
         merged += n
         # A net straightened late in the round may have been what blocked one
@@ -1264,6 +1387,151 @@ def _merge_jogs(live, legs, board, gone, anchors, env, trees, added,
             if not done:
                 break
     return merged
+
+
+def _pull_runs(live, legs, board, gone, anchors, env, trees, added,
+               vias, pads, arcs, put, keys, pours) -> int:
+    """--dejog, after the single merges: a staircase of many small steps,
+    where taking out any one of them runs into the next track. For every two
+    pieces of one bare run (`_runs`), replace all that lies between them with
+    the shortest legal route (`_run_routes`), the longest stretch first. Same
+    rules as a merge: one width, nothing left behind, legal, fewer jogs.
+    Returns how many jogs went."""
+    fewer = 0
+    for key in keys:
+        net, layer = key
+        anch, fills = anchors.get(key, []), pours(net, layer)
+        stuck: set = set()        # runs with nothing left to take out
+        while True:
+            cur = live[key]
+            n0 = len(crs.find_jogs(list(cur.values()), anch))
+            if not n0:
+                break
+            hit = None
+            for ids, pts in _runs(cur, legs, board, anch):
+                if len(ids) < 3 or ids in stuck:
+                    continue
+                w = cur[ids[0]][2]
+                for i, j, new in _run_routes(pts):
+                    old, sub = pts[i:j + 1], ids[i:j]
+                    pseudo = Seg("", net, layer, w, old[0], old[-1])
+                    m, _why, hard, per = _path_margin(
+                        pseudo, new[1:-1], env, trees, added, gone)
+                    if m < 0 and (hard < 0 or not _legal(
+                            m, hard, per, _path_margin(
+                                pseudo, old[1:-1], env, trees, added,
+                                gone)[3])):
+                        continue
+                    trial = [t for k, t in cur.items() if k not in sub]
+                    trial += [(p, q, w, f"t{x}")
+                              for x, (p, q) in enumerate(zip(new, new[1:]))]
+                    n = len(crs.find_jogs(trial, anch))
+                    if n < n0 and _joins_kept(cur, sub, old, new, net, layer,
+                                              vias, pads, arcs, fills):
+                        hit = (sub, new, w, n0 - n)
+                        break
+                if hit:
+                    break
+                stuck.add(ids)
+            if not hit:
+                break
+            sub, new, w, less = hit
+            for k in sub:
+                del cur[k]
+                if k in board:
+                    gone.add(k)
+            put(key, next((str(k).split(":")[0] for k in sub if k in legs),
+                          str(sub[0])), new, w)
+            fewer += less
+    return fewer
+
+
+def _runs(cur, legs, board, anch) -> list[tuple]:
+    """The bare runs of one net on one layer: [(ids in order, their points)]
+    of tracks this run may touch, joined end to end with nothing else at the
+    joints, all of one width."""
+    ends: dict = {}
+    for k, t in cur.items():
+        for e in {crs._key(t[0]), crs._key(t[1])}:
+            ends.setdefault(e, []).append(k)
+
+    def on(k, joint):
+        """The next track past `joint`, or None where the run ends."""
+        ks = ends[joint]
+        if len(ks) != 2 or any(g.covers(Point(joint)) for g in anch):
+            return None
+        o = ks[0] if ks[1] == k else ks[1]
+        same = round(cur[o][2], 4) == round(cur[k][2], 4)
+        return o if same and (o in legs or o in board) else None
+
+    out, seen = [], set()
+    for k in sorted(cur, key=str):
+        if k in seen or not (k in legs or k in board):
+            continue
+        ids, pts = [k], [cur[k][0], cur[k][1]]
+        for _side in range(2):
+            while (o := on(ids[-1], crs._key(pts[-1]))) and o not in ids:
+                pts.append(_far_end(cur, o, crs._key(pts[-1])))
+                ids.append(o)
+            ids.reverse()
+            pts.reverse()
+        seen |= set(ids)
+        out.append((tuple(ids), pts))
+    return out
+
+
+def _run_routes(pts):
+    """Shorter routes along the run `pts`, the most pieces saved first:
+    (i, j, new points) replaces pts[i..j]. Between two corners: straight, or
+    the four `snap_paths`. Between two pieces that keep their line: to where
+    the lines meet, or by one 45 step at either end or the middle of their
+    overlap when they run side by side. None may leave the old line by more
+    than PULL_MM."""
+    n = len(pts)
+    found = []
+    for i in range(n - 2):
+        for j in range(i + 2, n):
+            a, b, old = pts[i], pts[j], j - i
+            ways = ([[]] if _on_heading(a, b)
+                    else [p for _name, p in snap_paths(a, b)])
+            x = _meet(a, pts[i + 1], pts[j - 1], b)
+            if x is not None:
+                ways.append([x])
+            else:
+                ways += _side_step(a, pts[i + 1], pts[j - 1], b)
+            was = LineString(pts[i:j + 1])
+            for way in ways:
+                new = _chain(a, way, b)
+                line = LineString(new)
+                if len(new) - 1 < old and line.length <= was.length + 0.1 \
+                        and line.hausdorff_distance(was) <= PULL_MM:
+                    found.append((len(new) - 1 - old, i, j, new))
+    found.sort(key=lambda f: f[0])
+    return [f[1:] for f in found]
+
+
+def _side_step(a, a2, b1, b) -> list:
+    """Two pieces a->a2 and b1->b with one heading, side by side: the ways to
+    cross from the first line to the second by a single 45 step."""
+    h = crs._heading(a, a2)
+    if not crs._same_heading(h, crs._heading(b1, b)):
+        return []
+    ux, uy = math.cos(math.radians(h)), math.sin(math.radians(h))
+    k = max(abs(ux), abs(uy))
+    if k > 0.99:
+        ux, uy = round(ux), round(uy)
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    along, side = dx * ux + dy * uy, dy * ux - dx * uy
+    room = along - abs(side)
+    if room < 0 or abs(side) < TOL:
+        return []
+    out = []
+    for f in (0.1, 0.25, 0.5, 0.75, 0.9):
+        t = room * f
+        p = (round(a[0] + ux * t, 6), round(a[1] + uy * t, 6))
+        t = room * (1 - f)
+        out.append([p, (round(b[0] - ux * t, 6), round(b[1] - uy * t, 6))])
+    return out
 
 
 def _join_splits(live, key, legs, board, gone, anch, vias, pads, arcs, put,
@@ -1445,7 +1713,8 @@ def _snap_legs(ops):
             for op in ops if op["op"] == "add_track"]
 
 
-def _rules_clearance(pcb: Path, nets, *, scoped: bool = True
+def _rules_clearance(pcb: Path, nets, *, scoped: bool = True,
+                     paired: bool = False
                      ) -> tuple[dict, float, float, dict | None, float,
                                 float]:
     """(per-net clearance, board floor, copper-to-edge, hard per-net, hard
@@ -1464,7 +1733,9 @@ def _rules_clearance(pcb: Path, nets, *, scoped: bool = True
     (board_update.swap_clash_details, #1146), which counts a rule it
     cannot answer for a pair as holding there. Netclass clearances that
     can't be read (route_critical.build_net_clearances' NOT_JUDGED) hold
-    every net to the largest clearance any class sets (#1274)."""
+    every net to the largest clearance any class sets (#1274). paired=True
+    leaves every clearance rule with a condition or a layer out of the
+    per-net clearances and the floor: PairRules asks those."""
     import json  # noqa: PLC0415
     import route_critical as rc  # noqa: PLC0415 - heavy, lazy
     pro, dru = pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_dru")
@@ -1516,6 +1787,8 @@ def _rules_clearance(pcb: Path, nets, *, scoped: bool = True
         if r["nets"]:
             continue
         if r["constraint"] == "clearance":
+            if paired and (r["condition"] or r["layer"]):
+                continue
             if scoped or not rc.dru_condition_scoped(
                     rc.parse_dru_condition(r["condition"])):
                 floor = max(floor, r["min_mm"])
@@ -1525,7 +1798,7 @@ def _rules_clearance(pcb: Path, nets, *, scoped: bool = True
                                        (int, float)):
         hard_floor = max(hard_floor, float(rules["min_clearance"]))
     per_net = rc.build_net_clearances(pro if pro.is_file() else None,
-                                      dru, nets)
+                                      None if paired else dru, nets)
     if per_net == rc.NOT_JUDGED:
         # the netclasses can't be read (#1274): hold every net to the
         # largest clearance a class sets, and its .kicad_dru rules on top
@@ -1536,7 +1809,7 @@ def _rules_clearance(pcb: Path, nets, *, scoped: bool = True
             if isinstance(c.get("clearance"), (int, float))] + [
             float(m) for m in re.findall(
                 r'"clearance"\s*:\s*([0-9]+(?:\.[0-9]+)?)', raw)])
-        dru_nets = rc.dru_net_floors(dru, "clearance")
+        dru_nets = rc.dru_net_floors(None if paired else dru, "clearance")
         per_net = {n: round(max(held, dru_nets.get(n, 0.0)), 4)
                    for n in nets}
     return per_net, floor, edge, hard, hard_floor, hole
@@ -1562,7 +1835,12 @@ def snap_env(bg: geom.BoardGeom) -> SnapEnv:
             if not p.drill_poly.is_empty:
                 obstacles[layer].append((p.net or "", p.drill_poly, DRILL))
     per_net, floor, edge, hard, hard_floor, hole_clr = _rules_clearance(
-        bg.path, sorted(bg.nets))
+        bg.path, sorted(bg.nets), paired=True)
+    rules = None
+    if hard is not None:
+        hard, hard_floor, rows = _hard_rules(bg.path)
+        rules = PairRules(rows, [*bg.tracks_of(), *bg.vias_of(),
+                                 *bg.pads_of()], Path(bg.path))
     keepouts = tuple(
         (tuple(ra["layers"]), ra["outline"])
         for ra in [*bg.rule_areas, *bg.footprint_rule_areas]
@@ -1571,7 +1849,38 @@ def snap_env(bg: geom.BoardGeom) -> SnapEnv:
     outline = bg.outline if bg.outline is not None \
         and not bg.outline.is_empty else None
     return SnapEnv(obstacles, per_net, floor, edge if outline else None,
-                   outline, keepouts, hard, hard_floor, hole_clr)
+                   outline, keepouts, hard, hard_floor, hole_clr, rules)
+
+
+def _hard_rules(pcb) -> tuple[dict | None, float, list]:
+    """(hard, hard_floor, rows) of the .kicad_dru's clearance rules, for a
+    SnapEnv: the floor that holds for every pair, and (min mm, layer, parsed
+    condition, physical) of each rule that does not, in file order. With no rule for every pair,
+    KiCad holds the pairs no rule names to their netclass: hard is None."""
+    import json  # noqa: PLC0415
+    import route_critical as rc  # noqa: PLC0415 - heavy, lazy
+    pcb = Path(pcb)
+    every, rows = [], []
+    for r in rc.parse_dru_rules(
+            pcb.with_suffix(".kicad_dru").read_text(encoding="utf-8")):
+        if r["constraint"] not in ("clearance", "physical_clearance"):
+            continue
+        if r["layer"] or r["condition"] or r["constraint"] != "clearance":
+            rows.append((r["min_mm"], r["layer"],
+                         rc.parse_dru_condition(r["condition"]),
+                         r["constraint"] != "clearance"))
+        else:
+            every.append(r["min_mm"])
+    if not every:
+        return None, 0.0, rows
+    try:
+        least = json.loads(pcb.with_suffix(".kicad_pro").read_text(
+            encoding="utf-8"))["board"]["design_settings"]["rules"][
+                "min_clearance"]
+        every.append(float(least))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}, max(every), rows
 
 
 # ============================================================ pass 4: corners

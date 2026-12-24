@@ -962,6 +962,17 @@ def q_upright(s: Sym, at=None, mirror="keep") -> bool | None:
     return src[1] < drn[1] if q_polarity(s) == "P" else drn[1] < src[1]
 
 
+def q_against(s: Sym) -> bool:
+    """True if the transistor is drawn against the current. One lying in a
+    line, a supply's reverse-polarity switch, has no up: pcb-0008-b's AO4407A,
+    three source pins and four drain pins, was flagged for half a pin's pitch."""
+    if q_upright(s, s.at) is not False:
+        return False
+    roles = q_pins(s)
+    src, drn = (_mean([s.pin_page(p, s.at) for p in roles[r]]) for r in ("src", "drn"))
+    return abs(drn[1] - src[1]) >= abs(drn[0] - src[0])
+
+
 def _upright(s: Sym) -> tuple[float, str | None]:
     """The angle and mirror to draw a transistor at: as it was if it was upright,
     else the nearest turn or flip that is, its gate or base to the left if it can."""

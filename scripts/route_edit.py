@@ -21,6 +21,9 @@ Contract:
     remove    {uuid, [patches]}              # track, via or zone; absent=noop
                      # a track's teardrops go with it (#1144): see below
     set_net   {uuid, net}                            # worker-level (renet)
+    set_pad_net {ref, pad, net}      # every pad of that number; give the
+                                     # copper on it a set_net in the same
+                                     # list (pin_swap.py does)
     set_via_fill {uuid, filled}                      # filling + capping
     set_point {uuid, which: start|end|at, to}  # a straight track's start
                                      # or end, or a via's centre (at), goes to
@@ -227,6 +230,7 @@ OP_FIELDS = {  # op -> (required, optional)
                 {"kind", "top", "bot", "teardrops", "filled"}),
     "remove": ({"uuid"}, {"patches"}),
     "set_net": ({"uuid", "net"}, set()),
+    "set_pad_net": ({"ref", "pad", "net"}, set()),
     "set_via_fill": ({"uuid", "filled"}, set()),
     "set_point": ({"uuid", "which", "to"}, set()),
 }
@@ -1032,6 +1036,12 @@ def _verify(staged: Path, ops: list[dict]) -> list[str]:
                     "board (KiCad re-derives copper's net from the pads it "
                     "touches when it saves: renet the pads too - place_edit "
                     "set_pad - or use rename_net)")
+        elif kind == "set_pad_net":
+            hit = [p for p in bg.pads_of(ref=op["ref"])
+                   if p.number == op["pad"]]
+            if not hit or any(p.net != op["net"] for p in hit):
+                problems.append(f"ops[{i}]: pad {op['ref']}.{op['pad']} not "
+                                f"on {op['net']} in saved board")
         elif kind == "set_width":
             hit = [t for t in bg.tracks_of() if t.uuid == op["uuid"]]
             if not hit or abs(hit[0].width - op["width"]) > POS_TOL:

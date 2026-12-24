@@ -76,6 +76,9 @@ with the repo venv python. Keep output ASCII.
   confirm the board really has nothing of that kind. `coverage.not_judged`
   lists what a check that judged other things had to leave out (a part with
   no 3D model, a net with no declared edge rate); each entry is unreviewed.
+  For `check_brief` those entries are every HARD, must, shall and required
+  line of requirements.md, with what the script judged in it, and each number it
+  doubted: judge the rest of each line against the board and say which hold.
 - Waivers: a waiver that matches no finding is listed in the gate result as
   `waivers_unmatched` (and on stderr). It changes no grade on an advisory
   gate, but a strict gate (`verify_release`, `dfm_release`) fails on it, and

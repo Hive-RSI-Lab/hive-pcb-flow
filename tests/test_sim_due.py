@@ -8,6 +8,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
@@ -248,3 +250,128 @@ def test_full_run_answers_every_p4_sim_warning_before_p5():
     assert "`sim-analyst`'s GATE line" in p4
     assert "with a reason AND its bench bound + requirement aligned" in p4
     assert "no open sim warning reaches P5" in p4
+
+
+# ------------------------------------------------------- bench_value_drift
+
+def _two_part(tmp_path, r="3.3", c="10uF 25V", dnp=()) -> Path:
+    return _netlist(tmp_path, {"R76": r, "C73": c},
+                    {"/A": [("R76", "1", ""), ("C73", "1", "")],
+                     "GND": [("R76", "2", ""), ("C73", "2", "")]}, dnp=dnp)
+
+
+def _bench(tmp_path, body: str, sidecar=None, name="snub") -> None:
+    (tmp_path / "sims").mkdir(exist_ok=True)
+    (tmp_path / "sims" / f"{name}.cir").write_text(
+        f"* snubber\n{body}\n.end\n", encoding="utf-8")
+    if sidecar is not None:
+        (tmp_path / "sims" / f"{name}.bounds.json").write_text(
+            json.dumps(sidecar), encoding="utf-8")
+
+
+def _drift(net) -> list[dict]:
+    return [v for v in sim_due.check(net)["violations"]
+            if v["check"] == "bench_value_drift"]
+
+
+def test_a_bench_that_agrees_is_silent(tmp_path):
+    _bench(tmp_path, "R76 a 0 3.3\nC73 a 0 10u")
+    assert _drift(_two_part(tmp_path)) == []
+
+
+def test_a_changed_schematic_value_names_both_values(tmp_path):
+    """The board this came from: the snubber went from 1.0 to 3.3 ohm and
+    the bench kept 1.0."""
+    _bench(tmp_path, "RR76 a 0 1.0\nCC73 a 0 10u")
+    (v,) = _drift(_two_part(tmp_path))
+    assert v["severity"] == "warning" and v["refs"] == ["R76"]
+    assert (v["bench_value"], v["schematic_value"]) == (1.0, 3.3)
+    assert "snub.cir" in v["msg"] and "1 ohm" in v["msg"] and "3.3" in v["msg"]
+
+
+def test_drift_never_fails_the_gate(tmp_path):
+    _bench(tmp_path, "R76 a 0 1.0")
+    rep = sim_due.check(_two_part(tmp_path))
+    assert rep["counts"].get("error", 0) == 0 and rep["violations"]
+    spec = gate.load_gates(REPO / "reference" / "gates.yaml")["sim_due"]
+    assert "warning" not in spec["fail_severities"]
+
+
+@pytest.mark.parametrize("sch", ["3k3", "3.3k", "3300"])
+@pytest.mark.parametrize("deck", ["3k3", "3.3k", "3300", "{r}", "R=3.3K"])
+def test_value_spellings_compare_equal(tmp_path, sch, deck):
+    _bench(tmp_path, f".param r=3.3k\nR76 a 0 {deck}")
+    assert _drift(_two_part(tmp_path, r=sch)) == []
+
+
+def test_a_spice_m_is_milli(tmp_path):
+    """`1M` in a deck is a milliohm: the classic slip is a finding."""
+    _bench(tmp_path, "R76 a 0 1M")
+    (v,) = _drift(_two_part(tmp_path, r="1M"))
+    assert v["bench_value"] == 1e-3
+
+
+def test_a_marked_value_is_silent_and_needs_a_reason(tmp_path):
+    _bench(tmp_path, "R76 a 0 1.0 ; not schematic: the rejected value")
+    assert _drift(_two_part(tmp_path)) == []
+    _bench(tmp_path, ".param r76=1.0 ; not schematic: worst case\n"
+                     "R76 a 0 {r76}")
+    assert _drift(_two_part(tmp_path)) == []
+    _bench(tmp_path, "R76 a 0 1.0 ; not schematic:")
+    assert len(_drift(_two_part(tmp_path))) == 1
+
+
+def test_a_derated_capacitor_is_silent_only_downwards(tmp_path):
+    side = {"bounds": [], "tolerance": {"tolerances": {
+        "C73": {"tol": "X7R", "vdc": 12}}}}
+    _bench(tmp_path, "C73 a 0 6u", side)
+    assert _drift(_two_part(tmp_path)) == []
+    _bench(tmp_path, "C73 a 0 22u", side)        # bias never adds
+    assert len(_drift(_two_part(tmp_path))) == 1
+
+
+def test_undeclared_low_capacitors_are_one_finding_a_bench(tmp_path):
+    net = _netlist(tmp_path, {"C1": "10u", "C2": "22u", "C3": "10u"},
+                   {"/A": [("C1", "1", ""), ("C2", "1", ""), ("C3", "1", "")]})
+    _bench(tmp_path, "C1 a 0 6u\nC2 a 0 14u\nC3 a 0 10n")
+    vs = _drift(net)
+    assert sorted(v["refs"] for v in vs) == [["C1", "C2"], ["C3"]]
+    assert "vdc" in next(v for v in vs if len(v["refs"]) == 2)["msg"]
+
+
+def test_a_param_and_its_element_are_one_finding(tmp_path):
+    _bench(tmp_path, ".param r76=1.0\nR76 a 0 {r76}")
+    assert len(_drift(_two_part(tmp_path))) == 1
+    _bench(tmp_path, ".param rsn=1.0\nR76 a 0 {rsn}")   # read through it
+    assert len(_drift(_two_part(tmp_path))) == 1
+
+
+@pytest.mark.parametrize("body", [
+    ".subckt amp a b\nR76 a b 1k\n.ends\nX1 a 0 amp",      # a macromodel's
+    "* covers: C73\nR76 a 0 1k\nC73 a 0 10u",              # a local name
+    "RC73 a 0 5m",                                         # C73's ESR
+    "R76 a 0 {2*rx}",                                      # not a number
+    "R76x a 0 1k",                                         # another name
+    "* R76 a 0 1k"])
+def test_a_name_that_is_not_the_boards_part_is_silent(tmp_path, body):
+    _bench(tmp_path, body)
+    assert _drift(_two_part(tmp_path)) == []
+
+
+def test_the_prefixed_name_is_the_boards_whatever_covers_says(tmp_path):
+    _bench(tmp_path, "* covers: C73\nRR76 a 0 1k\nC73 a 0 10u")
+    assert len(_drift(_two_part(tmp_path))) == 1
+
+
+def test_unfitted_and_unreadable_parts_are_left_alone(tmp_path):
+    _bench(tmp_path, "R76 a 0 1k")
+    assert _drift(_two_part(tmp_path, dnp=("R76",))) == []
+    assert _drift(_two_part(tmp_path, r="NTC 10k")) == []
+    assert _drift(_two_part(tmp_path, r="TBD")) == []
+
+
+def test_a_zero_ohm_link_may_be_milliohms(tmp_path):
+    _bench(tmp_path, "R76 a 0 1m")
+    assert _drift(_two_part(tmp_path, r="0 ohm")) == []
+    _bench(tmp_path, "R76 a 0 10")
+    assert len(_drift(_two_part(tmp_path, r="0 ohm"))) == 1

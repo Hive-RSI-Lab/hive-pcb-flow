@@ -23,6 +23,7 @@ EMPTY = """(kicad_pcb (version 20240108) (generator "pcbnew")
 """
 
 CHECKS = {
+    "check_brief": "no requirements.md",
     "check_esd": "no external connector",
     "check_fw": "no netlist beside the board",
     "check_mounting": "too small to need mounting holes",

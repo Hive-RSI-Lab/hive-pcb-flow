@@ -1,0 +1,51 @@
+# Seeded faults for check_brief (hive-pcb-flow #1706): the finished board
+# against requirements.md, and the design notes against the board.
+mutants:
+  brief-hole-off-corner:
+    board: blinky2
+    script: mutations/brief_hole_off_corner.py
+    check: check_brief
+    defect: >-
+      MECHANICAL fault: the brief asks for four corner holes and the bottom
+      right one sits 21 x 19 mm in from its corner; KiCad's DRC passes it
+    expect:
+      kind: brief_hole_missing
+      ref: H4
+      pos: [150.0, 140.0]
+  brief-part-short:
+    board: blinky2
+    script: mutations/brief_part_short.py
+    check: check_brief
+    defect: >-
+      SIDECAR fault (copper unchanged): the brief asks for two AMS1117-3.3 and
+      the board has one; netlist and board agree with each other
+    expect:
+      kind: brief_part_count
+      ref: U2
+  brief-outline-off:
+    board: blinky2
+    script: mutations/brief_outline_off.py
+    check: check_brief
+    defect: >-
+      SIDECAR fault (copper unchanged): the brief's section 5 says 54 x 44 mm
+      HARD and the board is 50 x 40 mm
+    expect:
+      kind: brief_fact_off
+  notes-open-wrong:
+    board: blinky2
+    script: mutations/notes_open_wrong.py
+    check: check_brief
+    defect: >-
+      SIDECAR fault (copper unchanged): the design notes say 20 connections are
+      still open and every net on the board is joined
+    expect:
+      kind: notes_count_off
+  notes-two-trips:
+    board: blinky2
+    script: mutations/notes_two_trips.py
+    check: check_brief
+    defect: >-
+      SIDECAR fault (copper unchanged): the design notes give the hardware trip
+      point as 1290 C and as 1250 C
+    expect:
+      kind: notes_two_values

@@ -7,6 +7,8 @@ wire, a pin on a connector to reach, and the other pads as obstacles. On stock
 because it is fixed, and BasicBoard.normalize_traces splits and recombines the
 routed trace forever: pass 1 never ends, whatever the time limit.
 """
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +19,35 @@ import env  # noqa: E402
 import routelib  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "freerouting" / "stub_overlap.dsn"
+
+PROBE = '''
+import app.freerouting.core.*;
+import app.freerouting.management.RoutingJobScheduler;
+import java.lang.management.*;
+public class Probe {
+  static long busy(ThreadMXBean m) {
+    long ns = 0;
+    for (var e : Thread.getAllStackTraces().entrySet())
+      for (var f : e.getValue())
+        if (f.getClassName().startsWith("app.freerouting.management.RoutingJobScheduler")) {
+          ns += Math.max(0, m.getThreadCpuTime(e.getKey().threadId())); break;
+        }
+    return ns;
+  }
+  public static void main(String[] a) throws Exception {
+    var s = RoutingJobScheduler.getInstance();
+    var job = new RoutingJob();
+    job.state = RoutingJobState.RUNNING;
+    synchronized (s.jobs) { s.jobs.add(job); }
+    Thread.sleep(1000);
+    var m = ManagementFactory.getThreadMXBean();
+    long t0 = busy(m);
+    Thread.sleep(2000);
+    System.out.println("cpu_before_ns=" + t0 + " busy_ms=" + (busy(m) - t0) / 1000000 + " ");
+    System.exit(0);
+  }
+}
+'''
 
 
 def test_live_route_along_a_fixed_stub_finishes_and_keeps_the_stub(tmp_path):
@@ -59,6 +90,28 @@ def test_the_overlay_carries_its_class_and_source():
     assert (app / "Freerouting.class").read_bytes()[:4] == b"\xca\xfe\xba\xbe"
     src = (app / "Freerouting.java").read_text(encoding="utf-8")
     assert "RoutingJobState.TIMED_OUT" in src and "hive-pcb-flow#1565" in src
+    for cls in ("management/RoutingJobScheduler", "autoroute/BatchAutorouter"):
+        assert (app / f"{cls}.class").read_bytes()[:4] == b"\xca\xfe\xba\xbe"
+        assert "// pcb-flow:" in (app / f"{cls}.java").read_text(encoding="utf-8")
+
+
+def test_live_queue_thread_does_not_spin_while_a_job_runs(tmp_path):
+    """Stock 2.2.4 burns one core in the scheduler thread for the whole route.
+    A thread dump mid-run must find that thread asleep, not runnable."""
+    jar = env.find_freerouting_jar()
+    java = env.find_java()
+    if jar is None or java is None:
+        pytest.skip("freerouting or java not installed")
+    probe = tmp_path / "Probe.java"
+    probe.write_text(PROBE, encoding="utf-8")
+    cp = os.pathsep.join([str(routelib.FR_OVERLAY), str(jar)])
+    r = subprocess.run([str(java[0]), "-cp", cp, str(probe)], capture_output=True,
+                       text=True, timeout=120)
+    if "compiler" in r.stderr and "not found" in r.stderr:
+        pytest.skip("this java has no compiler to run the probe")
+    assert r.returncode == 0, r.stderr[-800:]
+    busy_ms = int(r.stdout.split("busy_ms=")[1].split()[0])
+    assert busy_ms < 500, f"the queue thread used {busy_ms} ms of 2000 ms"
 
 
 def test_live_freerouting_out_of_heap_fails_fast_as_oom(tmp_path, monkeypatch):

@@ -1106,6 +1106,56 @@ _G1_G2 = "  (segment (start 10 10) (end 17 10) (width 0.25) (layer \"F.Cu\")" \
     " (net \"GND\") (uuid \"00000000-0000-0000-0000-0000000006c1\"))\n"
 
 
+def _pour_across(tmp_path, net, layer="F.Cu"):
+    """20 x 20: a `net` pour x 8 to 12, y 7 to 13, on `layer` between A's two
+    F.Cu pads at (4, 10) and (16, 10); a coil L1 has a pad of `net` in it."""
+    import make_fixture as mf
+    pts = "(xy 8 7) (xy 12 7) (xy 12 13) (xy 8 13)"
+    zone = f"""  (zone (net "{net}") (layer "{layer}")
+    (uuid "00000000-0000-0000-0000-0000000006e1") (hatch edge 0.5)
+    (connect_pads (clearance 0.2)) (min_thickness 0.2)
+    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+    (polygon (pts {pts})) (filled_polygon (layer "{layer}") (pts {pts})))
+"""
+    pcb = mf.write(tmp_path / f"{net}-{layer}.kicad_pcb",
+                   mf.pad("A1", 4, 10, "A") + mf.pad("A2", 16, 10, "A")
+                   + mf.pad("L1", 10, 12, net) + zone, 20, 20)
+    return geom.BoardGeom.from_file(pcb)
+
+
+@pytest.mark.parametrize("net, layer, wall, enters", [
+    ("SW", "F.Cu", (), False),      # a switch net: always a wall
+    ("VOUT", "F.Cu", (), True),     # another pour only costs more
+    ("VOUT", "F.Cu", ("VOUT",), False),  # --wall-pours
+    ("SW", "B.Cu", (), True)])      # a track passes over it
+def test_no_route_enters_a_switch_nets_pour(tmp_path, mf_path, net, layer,
+                                            wall, enters):
+    """The network card's SW_CORE: PMBUS_ALERT_L went through the pour and
+    took the coil's capacitors off it."""
+    from shapely.geometry import box
+    bg = _pour_across(tmp_path, net, layer)
+    r = mazeroute.Router(bg, layers=["F.Cu"])
+    r.obs.wall_nets |= set(wall)
+    ops = r.route("A", "A1.1", "A2.1")
+    assert len(r.islands("A")) == 1
+    pour = box(8.01, 7.01, 11.99, 12.99)
+    assert any(LineString([o["start"], o["end"]]).buffer(o["width"] / 2)
+               .intersects(pour)
+               for o in _tracks(ops, "A")) is enters
+
+
+def test_no_via_cuts_a_switch_nets_pour_on_another_layer(tmp_path, mf_path):
+    """A through via cuts a wall pour on a layer the search does not use."""
+    for net, blocked in (("SW", True), ("VOUT", False)):
+        bg = _pour_across(tmp_path, net, "B.Cu")
+        rules = rf.board_rules(Path(bg.path), bg)
+        isl = rf.net_islands(bg, "A")
+        gr = rf.build_grid(rf.Obstacles(bg), rules, "A", isl[0], isl[1],
+                           ["F.Cu"], (3, 1, 17, 19), 0.1)
+        i = round((10 - gr.x0) / gr.g) + round((8 - gr.y0) / gr.g) * gr.nx
+        assert bool(gr.vblk[i]) is blocked
+
+
 def test_pour_links_are_the_joins_only_a_pour_makes(tmp_path, mf_path):
     """#1311: V1 joins G1 to the rest of GND only through the B.Cu pour, as
     V2 joins G2; a track from G1 to G2 makes neither the only link."""

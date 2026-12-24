@@ -24,8 +24,10 @@ Fields per part (`implications(extract, part, cap)`):
 `screen(ws_dir, ...)` runs every part in parts/parts.json and cross-checks
 the result against architecture/constraints.json: a `thermal[].min_vias`
 above the pad's capacity, a `placement.edges[].rot` that points a wire entry
-inward, a courtyard sum above the board budget. Those are CONFLICTS (the
-caller exits 1). `score(implications, needs)` is the part-sourcer's ranking
+inward, a courtyard sum above the board budget, a connector named on a
+diff_pairs lane and rated under its data rate (#2153). Those are CONFLICTS (the
+caller exits 1). `lane_notes` lists what it could not hold to a lane: a rating
+not read, or a slow connector on a board whose fast pairs name none. `score(implications, needs)` is the part-sourcer's ranking
 term: a candidate that cannot meet a stated need loses to one that can.
 
 Library only; the CLI is datasheet_extract.py --screen / --implications.
@@ -38,6 +40,7 @@ import re
 from pathlib import Path
 
 import fabfloors
+import lanerate
 
 # Terminal-block families whose wire entry faces local +Y (KiCad y down):
 # KF128 (LEARNINGS 2026-07-28) and DB128L (2026-08-09, confirmed on the
@@ -230,6 +233,53 @@ def _load(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def lane_screen(cons: dict, parts: list[dict], by_ref: dict,
+                exts: dict) -> tuple[list[dict], list[dict]]:
+    """(conflicts, notes) for connectors against diff_pairs data rates. A pair
+    that names its `connectors` is judged; one over 5 Gb/s that names none
+    only gets a note, since nothing here says which connector it goes to."""
+    on: dict[str, list] = {}
+    unnamed = []
+    for lane in lanerate.lanes(cons):
+        for ref in lane["connectors"]:
+            on.setdefault(ref, []).append(lane)
+        if not lane["connectors"] and lane["gbps"] > lanerate.UNREAD_OVER_GBPS:
+            unnamed.append(lane)
+    conflicts, notes = [], []
+    for ref, got in sorted(on.items()):
+        ext = exts.get(id(by_ref.get(ref)))
+        lane, res = lanerate.worst(
+            [(x, lanerate.compare(x, ext)) for x in got])
+        if res["verdict"] == "low":
+            conflicts.append({
+                "kind": "connector_rate_low", "ref": ref, "net": lane["p"],
+                "lane_gbps": lane["gbps"], "rated_gbps": res["rated"]["gbps"],
+                "rated_gbd": res["rated"]["gbd"],
+                "detail": f"{ref} on {lane['p']}: {res['why']}; "
+                          f"{lanerate.SWAP}"})
+        elif res["verdict"] in ("unread", "unclear"):
+            why = res["why"] if ref in by_ref else \
+                f"no parts.json row has this ref; {res['why']}"
+            notes.append({"kind": "connector_rate_unread", "ref": ref,
+                          "net": lane["p"], "detail": f"{ref} on {lane['p']}: "
+                          f"{why}; " + (lanerate.FIELD if res["verdict"] ==
+                                        "unread" else "state nrz or pam4")})
+    if unnamed:
+        top = max(unnamed, key=lambda x: x["gbps"])
+        slow = sorted(
+            r for p in parts for r in p["refs"] if r not in on
+            and lanerate.compare(top, exts.get(id(p)))["verdict"] == "low")
+        notes.append({
+            "kind": "lane_connectors_unnamed", "net": top["p"],
+            "refs": slow, "detail":
+                f"{len(unnamed)} pair(s) over {lanerate.UNREAD_OVER_GBPS:g} "
+                f"Gb/s (up to {top['gbps']:g}) name no `connectors`, so no "
+                "connector was held to them" + (
+                    f"; {', '.join(slow)} would be too slow for {top['p']}"
+                    if slow else "")})
+    return conflicts, notes
+
+
 def screen(ws: Path, board_mm: tuple[float, float] | None = None,
            cap_class: str = DEFAULT_CAP_CLASS) -> dict:
     """Per-part implications for a workspace + conflicts with its
@@ -246,7 +296,7 @@ def screen(ws: Path, board_mm: tuple[float, float] | None = None,
                            ws / "kicad" / "constraints.json")
                if p.is_file()), None)
     cons = _load(cj) if cj else {}
-    parts, by_ref = [], {}
+    parts, by_ref, exts = [], {}, {}
     for part in _load(pj).get("parts", []):
         # keyed by the LCSC code, else by the MPN on a US-sourced board
         # (#1119: parts/<MPN>.json, or its safe name: '#', '/' and '.'
@@ -266,6 +316,7 @@ def screen(ws: Path, board_mm: tuple[float, float] | None = None,
                    qty=part.get("qty_per_board") or 1,
                    extraction=ext_path.name if extract else None)
         parts.append(imp)
+        exts[id(imp)] = extract
         for r in imp["refs"]:
             by_ref[r] = imp
     conflicts = []
@@ -295,6 +346,8 @@ def screen(ws: Path, board_mm: tuple[float, float] | None = None,
                            f"the {e['edge']} edge; wire entry is local "
                            f"{imp['orientation']['wire_entry_local']}, so "
                            f"rot {rots[e['edge']]} faces off-board")})
+    lane_conflicts, lane_notes = lane_screen(cons, parts, by_ref, exts)
+    conflicts += lane_conflicts
     total = sum(p["courtyard"]["area_mm2"] * p["qty"]
                 for p in parts if p.get("courtyard"))
     budget = {"courtyard_sum_mm2": round(total, 1),
@@ -321,7 +374,8 @@ def screen(ws: Path, board_mm: tuple[float, float] | None = None,
                                   "detail": f"{cy['w_mm']} x {cy['h_mm']} mm "
                                             f"does not fit {board_mm}"})
     return {"workspace": ws.as_posix(), "cap_class": cap_class,
-            "parts": parts, "board_budget": budget, "conflicts": conflicts}
+            "parts": parts, "board_budget": budget, "conflicts": conflicts,
+            "lane_notes": lane_notes}
 
 
 # ---- part-sourcer scoring ---------------------------------------------------
