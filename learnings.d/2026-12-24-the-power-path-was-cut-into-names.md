@@ -11,6 +11,11 @@ path cut into names has neither.
 each net's capacitors and dividers hung under it. It places nothing unless the
 whole shape is there, so a board it doesn't know keeps the general layout.
 
+The first full redraw still came out on A2 paper with a ground mark beside the
+switch wire. The clean-up passes ran only where a name stood in for a wire, and
+this path leaves none. They now run on it too; the sheet is A3, every lint
+count is 0, and a second fresh reader gave it 4.
+
 A clean lint says nothing about whether the sheet can be followed. A new kind
 of board needs a reader before its drawing is called good.
 
