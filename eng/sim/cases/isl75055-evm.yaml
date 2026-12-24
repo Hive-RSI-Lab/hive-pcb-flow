@@ -57,13 +57,21 @@ notes:
     1.8 V and 300 uF (143 kHz) 0.0143 and 0.0079, with a 10 A/us edge 0.0158
     and 0.0142. ESR times the step alone is 0.0225. Only the first is the
     blind value.
+  - >-
+    The reader, who had not seen the predictions, reports a real scope
+    capture (DC-coupled, 50 mV and 100 us a division, probably averaged over
+    14 sweeps). Load 0 to 3.0 A, 10-90 % in 7 us up and 9 us down (+-2). Both
+    numbers are needles at the edge: the dip's dense part is 0.060 V, its tip
+    0.075 V, about 5 us in all; the overshoot is 0.150 V for under 3 us, with
+    a tail of 0.005 V that is gone in 100 us. The picture cannot show whether
+    a needle is the rail or probe pickup.
 rows:
   - key: dip
     kind: step_dv
     metric: step_dip
     blind: 0.011488
-    meas: null
-    read: null
+    meas: 0.060
+    read: 0.015
     scale: 1.816
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -72,8 +80,8 @@ rows:
     kind: step_dv
     metric: step_ovs
     blind: 0.007186
-    meas: null
-    read: null
+    meas: 0.150
+    read: 0.004
     scale: 1.816
     defn: >-
       load falls: how far the ripple-averaged output rises above its light-load
