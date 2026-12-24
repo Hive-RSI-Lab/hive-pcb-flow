@@ -3690,3 +3690,151 @@ def test_the_last_pins_capacitor_stands_at_that_pin(tmp_path):
     import schem_lint as sl_
     sheet = sl.Sheet(path)
     assert not sl_.gap_wires(sheet, sl_._segs(sheet))
+
+
+def _box(name: str, left: list, right: list) -> str:
+    """A library symbol: a box with (number, name) pins down each side."""
+    pins = []
+    for x, turn, side in ((-7.62, 0, left), (7.62, 180, right)):
+        for i, pin in enumerate(side):
+            if pin:
+                pins.append(f'(pin passive line (at {x} {round(5.08 - 2.54 * i, 2)} {turn}) (length 2.54)'
+                            f' (name "{pin[1]}" (effects (font (size 1.27 1.27))))'
+                            f' (number "{pin[0]}" (effects (font (size 1.27 1.27)))))')
+    foot = round(2.54 - 2.54 * max(len(left), len(right)), 2)
+    props = "".join(f'(property "{k}" "{v}" (at 0 {y} 0) (effects (font (size 1.27 1.27))))'
+                    for k, v, y in (("Reference", "U", 10.16), ("Value", name, foot - 2.54)))
+    return (f'(symbol "{name}" (exclude_from_sim no) (in_bom yes) (on_board yes) {props}'
+            f'(symbol "{name}_0_1" (rectangle (start -5.08 7.62) (end 5.08 {foot})'
+            f' (stroke (width 0.254) (type default)) (fill (type background))))'
+            f'(symbol "{name}_1_1" {" ".join(pins)}))')
+
+
+def _pinned(names: str) -> list:
+    return [tuple(t.split(":")) if t != "." else None for t in names.split()]
+
+
+def _front_board(tmp_path: Path, change: dict | None = None) -> Path:
+    """A guarded current input, a voltage input, a guard relay with its two
+    test pieces, and the converter both feed: electrometer's analog sheet."""
+    amp = ("1:+IN 2:GRD 3:IC 4:V-", "8:-IN 7:GRD 6:OUT 5:V+")
+    relay = ("1:COIL+ . . 8:COIL-", "3:COM1 2:NC1 4:NO1")
+    boxes = {"AMP": amp, "RLY": relay, "PLAIN": ("1:IN 2:BIAS", "."),
+             "RING": ("1:IN 2:GUARD 3:BIAS", "."), "JACK": (".", "1:SIG"),
+             "ADC": ("1:SCLK 2:CS 3:VSS 4:AIN2", "7:VDD 6:AIN0 5:AIN1"),
+             "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2")}
+    (tmp_path / "front.kicad_sym").write_text(
+        "(kicad_symbol_lib (version 20241209) (generator test)\n"
+        + "\n".join(_box(n, *map(_pinned, side)) for n, side in boxes.items()) + ")\n",
+        encoding="utf-8")
+    (tmp_path / "sym-lib-table").write_text(
+        '(sym_lib_table (version 7)\n (lib (name "front") (type "KiCad")'
+        ' (uri "${KIPRJMOD}/front.kicad_sym") (options "") (descr "")))\n', encoding="utf-8")
+    schlib.use_project_libs(tmp_path)
+    c = "Device:C"
+    parts = {
+        "U1": ("front:AMP", "AMP", ["GND", "GRD1", "GND", "GND", "+12V", "OUT1", "GRD1", "SUM"]),
+        "U2": ("front:AMP", "AMP", ["PH", "GRD2", "GND", "GND", "+12V", "OUT2", "GRD2", "OUT2"]),
+        "U3": ("front:ADC", "ADC", ["SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V"]),
+        "R1": (R, "100M", ["SUM", "OUT1"]), "C1": (c, "10p", ["SUM", "OUT1"]),
+        "J1": ("front:JACK", "IN", ["SUM_J"]), "R2": (R, "100k", ["SUM_J", "SUM"]),
+        "R3": (R, "100M", ["CAL", "SUM"]), "R4": (R, "100k", ["CAL_EN", "CAL"]),
+        "R5": (R, "100", ["CAL", "GND"]),
+        "CP1": ("front:PLAIN", "coupon", ["SUM", "BIAS_U"]),
+        "R6": (R, "10k", ["BIAS_U_EN", "BIAS_U"]), "R7": (R, "20k", ["BIAS_U", "GND"]),
+        "C2": (c, "1u", ["BIAS_U", "GND"]),
+        "CP2": ("front:RING", "coupon", ["SUM", "GRD_G", "BIAS_G"]),
+        "K1": ("front:RLY", "RLY", ["K1_COIL", "GRD1", "GRD_G", "BIAS_G", None, None, None, "GND"]),
+        "R8": (R, "10k", ["BIAS_G_EN", "BIAS_G"]), "R9": (R, "20k", ["BIAS_G", "GND"]),
+        "C3": (c, "1u", ["BIAS_G", "GND"]), "R10": (R, "10k", ["GRD1", "AIN2"]),
+        "R11": (R, "1k", ["OUT1", "AIN0"]), "C4": (c, "10n", ["AIN0", "GND"]),
+        "R12": (R, "1k", ["OUT2", "AIN1"]), "C5": (c, "10n", ["AIN1", "GND"]),
+        "J2": ("front:JACK", "PH", ["PH_J"]), "R13": (R, "100k", ["PH_J", "PH"]),
+        "C6": (c, "10p", ["PH", "GND"]),
+        "K2": ("front:RLY", "RLY", ["K2_COIL", "NC", "ZERO", "PH", None, None, None, "GND"]),
+        "R14": (R, "20k", ["TEST_EN", "ZERO"]), "R15": (R, "5.1k", ["ZERO", "GND"]),
+        **(change or {})}
+    s = schlib.Sheet("b")
+    for i, (ref, (lib, value, nets)) in enumerate(parts.items()):
+        s.add_component(lib, ref, value, (50.8 + 38.1 * (i % 9), 50.8 + 38.1 * (i // 9)))
+        s.wire_pins(ref, {str(k + 1): n for k, n in enumerate(nets) if n})
+    s.power_flag("+12V", (50.8, 215.9), sym="power:+12V")
+    s.power_flag("GND", (76.2, 215.9), sym="power:GND")
+    return s.save(tmp_path, readable=False)
+
+
+def _front_of(path: Path):
+    sheet = sl.Sheet(path)
+    return next((f for s in sheet.syms if (f := sl._layout_front(sheet, s))), None)
+
+
+def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
+    """electrometer's analog sheet had the follower's loop, the guard relay
+    and the voltage input each in a corner of its own, joined by name."""
+    path = _front_board(tmp_path)
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    at = {s.ref: s.at for s in sheet.syms}
+    for row in (("J1", "R2", "U1", "R11", "U3"), ("J2", "R13", "U2", "R12"),
+                ("K1", "CP2", "R10")):               # each row reads left to right
+        assert [at[r][0] for r in row] == sorted(at[r][0] for r in row), row
+    assert at["U1"][1] < at["K1"][1] < at["U2"][1]
+    assert next(s for s in sheet.syms if s.ref == "U3").mirror == "y"
+    got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
+    assert {"Current input", "Current to voltage", "Leakage test pieces", "Guard switch",
+            "Voltage input", "Input zero check", "Voltage buffer", "Converter"} <= set(got), got
+    import schem_lint as sl_
+    assert len(sl_.gap_wires(sheet, sl_._segs(sheet))) <= 1
+
+
+def test_asking_for_a_front_ends_titles_moves_nothing(tmp_path):
+    sheet = sl.Sheet(_front_board(tmp_path))
+    was = [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+    assert sl._block_titles(sheet)
+    assert was == [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+
+
+@pytest.mark.parametrize("change", [
+    # the second amplifier has a gain, so it follows nothing
+    {"U2": ("front:AMP", "AMP", ["PH", "GRD2", "GND", "GND", "+12V", "OUT2", "GRD2", "FB"]),
+     "R16": (R, "1k", ["FB", "OUT2"])},
+    # one more part on the summing node than the drawing has a place for
+    {"R16": (R, "1G", ["SUM", "GND"])},
+    # the relay's guard contact goes elsewhere
+    {"K1": ("front:RLY", "RLY", ["K1_COIL", "GRD9", "GRD_G", "BIAS_G", None, None, None, "GND"])},
+    # a pin in use under the voltage's own, where its wire climbs
+    {"U3": ("front:ADC2", "ADC", ["SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V"])},
+    # nothing zeroes the voltage input
+    {"K2": ("front:RLY", "RLY", ["K2_COIL", "NC", "ZERO", "PH9", None, None, None, "GND"])},
+])
+def test_a_near_miss_of_a_front_end_is_laid_out_as_before(tmp_path, change):
+    assert _front_of(_front_board(tmp_path)) is not None
+    path = _front_board(tmp_path, change)
+    assert _front_of(path) is None
+
+
+def test_a_wired_front_end_is_redrawn_only_where_no_count_is_worse(tmp_path, monkeypatch, capsys):
+    """The site's copy of a sheet somebody wired keeps the old drawing unless
+    the new one is no worse in any count."""
+    path = _front_board(tmp_path)
+    before = sl.netlist(path)
+    was = path.read_text(encoding="utf-8")
+    seen = []
+
+    def measure(_lint, _path, _cli):        # the old drawing, then the new
+        seen.append(1)
+        return {"words": len(seen), "text_wire": 0 if len(seen) == 1 else 1}
+
+    monkeypatch.setattr(sl, "_measure", measure)
+    assert sl._front_redrawn(path, path, before, 9000, 99) == (None, 9000)
+    assert path.read_text(encoding="utf-8") == was
+    assert "text_wire" in capsys.readouterr().err
+    assert len(seen) > 1                    # from here on every count is the same
+    rep, _base = sl._front_redrawn(path, path, before, 9000, 99)
+    assert "Voltage buffer" in rep["titles"]
+    assert path.read_text(encoding="utf-8") != was and sl.netlist(path) == before
+    # a sheet with no such part on it is not touched, or even measured
+    other = _parts_board(tmp_path / "o", {"R1": (R, "1k", ["+12V", "GND"])})
+    assert sl._front_redrawn(other, other, {}, 9000, 0) == (None, 9000)

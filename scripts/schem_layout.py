@@ -3251,6 +3251,11 @@ class _Front(_Monitor):
                 or any(conv.pin_out(f[6], self.at) != (-1 if conv.mirror else 1, 0)
                        for f in (fa, fv)):
             return None
+        # the voltage's wire climbs past every pin under its own
+        if any(self.net(conv, q) is not None and _local_pin(conv, q, self.at)[1] > pv[1]
+               and conv.pin_out(q, self.at) == conv.pin_out(fv[6], self.at)
+               for q in conv.visible_pins()):
+            return None
         # the calibration current: a big resistor off a small divider
         cal = [t for t in self.twos(sm, "R") if t not in fb and t[0] is not ja[0]]
         if len(cal) != 1 or cal[0][2] is None or cal[0][2].rail:
