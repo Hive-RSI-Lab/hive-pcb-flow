@@ -5625,6 +5625,7 @@ WIRED_REACH = 5.08       # mm: and goes no further than two pitches from where i
 WIRED_CLEAR = 0.25       # mm: clear room it keeps from other ink once moved
 WIRED_OWN = 0.5          # mm: a part's text this much nearer its own body than any other's
 WIRED_OFF = 0.1          # mm: and this far off its own body, from the edge of the drawn line
+WIRED_NUDGE = 0.05       # mm: the finer step off its own body when no whole step is clear
 WIRED_ONE_BY_ONE = 24    # moves tried one at a time when all at once raised a count
 WIRED_ALTS = 3           # further clear spots tried for a move lint refused
 WIRE_HALF = 0.13         # mm: half a wire's drawn width, as schem_lint pads it
@@ -5659,6 +5660,9 @@ def _wired_fields(sheet: Sheet) -> list[dict]:
 def _wired_ink(sheet: Sheet, fields: list[dict], ws: list[tuple]) -> list[tuple]:
     """Tie each field to the words kicad-cli printed for it (the nearest of
     each of its words to its anchor), and return the words no field owns.
+    Nearest by the word's box, then by its middle: a long value printed from
+    its anchor out has its middle nearer the next part's anchor, and
+    pcb-0023-a's H3 was tied to the "MountingHole_M3_Pad" H2 starts.
     A field not found on the page (off it, or under the title block) keeps
     no words and so is never moved."""
     used = set()
@@ -5670,14 +5674,16 @@ def _wired_ink(sheet: Sheet, fields: list[dict], ws: list[tuple]) -> list[tuple]
             for i, w in enumerate(ws):
                 if i in used or w[4] != tok:
                     continue
-                d = math.hypot((w[0] + w[2]) / 2 - fd["at"][0], (w[1] + w[3]) / 2 - fd["at"][1])
-                if d <= reach and (best is None or d < best[0]):
-                    best = (d, i)
+                x, y = fd["at"]
+                d = math.hypot((w[0] + w[2]) / 2 - x, (w[1] + w[3]) / 2 - y)
+                near = (round(_box_gap(w[:4], (x, y, x, y)), 2), d, i)
+                if d <= reach and (best is None or near < best):
+                    best = near
             if best is None:
                 got = []
                 break
-            got.append(best[1])
-            used.add(best[1])
+            got.append(best[2])
+            used.add(best[2])
         if got:
             fd["words"] = [ws[i][:4] for i in got]
         else:
@@ -5687,10 +5693,15 @@ def _wired_ink(sheet: Sheet, fields: list[dict], ws: list[tuple]) -> list[tuple]
 
 
 def _wired_fixed(sheet: Sheet) -> tuple[list, list]:
-    """What text may not sit on: wires and pin lines (as thin boxes), and the
-    drawn bodies of parts and power symbols (box, symbol)."""
+    """What text may not sit on: wires, buses, sheet boxes' edges and pin
+    lines (as thin boxes), and the drawn bodies of parts and power symbols
+    (box, symbol)."""
     lines, bodies = [], []
-    for pts in sheet.wires:
+    runs = list(sheet.wires) + [sr._pts(b) for b in sr._kids(sheet.root, "bus")]
+    for f in sr._kids(sheet.root, "sheet"):
+        (x, y), (w, h) = sr._nums(sr._kid(f, "at"))[:2], sr._nums(sr._kid(f, "size"))[:2]
+        runs.append([(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)])
+    for pts in runs:
         for a, b in zip(pts, pts[1:]):
             lines.append((min(a[0], b[0]) - WIRE_HALF, min(a[1], b[1]) - WIRE_HALF,
                           max(a[0], b[0]) + WIRE_HALF, max(a[1], b[1]) + WIRE_HALF))
@@ -5779,6 +5790,9 @@ def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
 
     old = path.read_text(encoding="utf-8")
     sheet = Sheet(path)
+    fields = _wired_fields(sheet)
+    if not fields:
+        return 0
     cli = _cli()
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "s.pdf"
@@ -5787,7 +5801,6 @@ def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
         from pypdf import PdfReader
         box = PdfReader(str(pdf)).pages[0].mediabox
         pw, ph = float(box.width) / lint.PT_PER_MM, float(box.height) / lint.PT_PER_MM
-    fields = _wired_fields(sheet)
     others = _wired_ink(sheet, fields, ws)
     lines, bodies = _wired_fixed(sheet)
     drawn = _own_ink(sheet)
@@ -5866,6 +5879,19 @@ def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
                 px, py = s.pin_page(p)
                 tips.append(((px, py, px, py), s))
     moves, spares, alts = [], [], {}
+
+    def nudge(fd):
+        """The least step that takes a part's text off its own body when no
+        whole step is clear: pcb-0023-a's C566 value lay 0.003 mm on its
+        plates, with a wire a step below it."""
+        for i in range(1, round(WIRED_STEP / WIRED_NUDGE)):
+            for dx, dy in ((0, i), (0, -i), (i, 0), (-i, 0)):
+                dx, dy = dx * WIRED_NUDGE, dy * WIRED_NUDGE
+                moved = [(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy) for b in fd["words"]]
+                if not clash(moved, fd) and not _strays(moved, fd["sym"], bodies, tips):
+                    return moved, dx, dy
+        return None
+
     for fd in fields:
         if not fd["words"] or (air and not fd["sym"].is_power):
             continue
@@ -5916,6 +5942,13 @@ def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
                 break
             if spare:
                 break
+        if not found and not fd["sym"].is_power:
+            least = nudge(fd)
+            if least:
+                fd["words"], dx, dy = least
+                moves.append((fd, dx, dy))
+                alts[id(fd)] = []
+                spare = None
         if spare and not air and not (moves and moves[-1][0] is fd):
             spares.append((fd, *spare, srule))
         sep[0] = True
@@ -9723,6 +9756,11 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                     report["sheets"][name]["labels_turned"] = turned
                 if unparsed:
                     report["sheets"][name]["labels_unparsed"] = unparsed
+                if out_dir is not None:
+                    # the site's copy only, as on a wired sheet below
+                    moved = _settle_wired_text(path, top, before)
+                    if moved:
+                        report["sheets"][name]["text_moved"] = moved
                 continue
             if not [s for s in sheet.syms if not s.is_power]:
                 report["sheets"][name] = {"status": "skipped", "why": "no parts"}
