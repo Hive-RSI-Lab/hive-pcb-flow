@@ -5028,6 +5028,15 @@ class _Share(_Boost):
                        ("Battery", [j2]), ("USB or battery", [d, q]), ("Regulator", [chip])]
         if sen:
             self.groups.append(("Battery voltage sense", [t[0][0] for t in sen["legs"]]))
+        # a part with every pin on the connector's signals, its supply or ground can only clamp them
+        data = {m.id for _p, m in names}
+        for s in self.sheet.syms:
+            on = [self.net(s, p) for p in s.visible_pins()]
+            if s.is_power or s is j or passive_like(s) or _CONNECTOR.match(s.ref) or None in on:
+                continue
+            if len({n.id for n in on if n.id in data}) > 1 \
+                    and all(n.id in data or n is n_in or n.ground or n.low for n in on):
+                self.groups.append(("Surge protection", [s]))
         flags = [s for s in self.sheet.syms if s.is_flag]
         if flags:
             self.groups.append(("Supply flags for the rule check", flags))

@@ -407,8 +407,9 @@ def test_the_drawn_shared_supply_still_has_its_titles(tmp_path):
     _out, drawn = _drawn(_share(tmp_path), tmp_path)
     was = [(s.ref, s.at, s.mirror) for s in drawn.syms]
     assert any(a[2] for r, a, _m in was if r == "U2") and any(m for r, _a, m in was if r == "Q1")
-    assert {"Battery charger", "Charge lamp", "Battery", "USB or battery", "Regulator"} \
-        <= {t for t, _own in sl._block_titles(drawn)}
+    got = {t: [s.ref for s in own] for t, own in sl._block_titles(drawn)}
+    assert {"Battery charger", "Charge lamp", "Battery", "USB or battery", "Regulator"} <= set(got)
+    assert got["Surge protection"] == ["U4"]
     assert [(s.ref, s.at, s.mirror) for s in drawn.syms] == was
 
 
