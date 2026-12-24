@@ -5624,6 +5624,7 @@ WIRED_STEP = 0.635       # mm: a moved field steps a quarter pin pitch at a time
 WIRED_REACH = 5.08       # mm: and goes no further than two pitches from where it was
 WIRED_CLEAR = 0.25       # mm: clear room it keeps from other ink once moved
 WIRED_OWN = 0.5          # mm: a part's text this much nearer its own body than any other's
+WIRED_OFF = 0.1          # mm: and this far off its own body, from the edge of the drawn line
 WIRED_ONE_BY_ONE = 24    # moves tried one at a time when all at once raised a count
 WIRED_ALTS = 3           # further clear spots tried for a move lint refused
 WIRE_HALF = 0.13         # mm: half a wire's drawn width, as schem_lint pads it
@@ -5711,6 +5712,17 @@ def _wired_fixed(sheet: Sheet) -> tuple[list, list]:
     return lines, bodies
 
 
+def _own_ink(sheet: Sheet) -> dict:
+    """Each symbol's body out to the edge of its drawn lines, by id."""
+    out = {}
+    for s in sheet.syms:
+        pts = sr.lib_ink(sr.lib_unit(s.geo, s.unit), s.at, s.mirror) if s.geo else []
+        if pts:
+            out[id(s)] = (min(p[0] for p in pts), min(p[1] for p in pts),
+                          max(p[2] for p in pts), max(p[3] for p in pts))
+    return out
+
+
 def _box_gap(a, b) -> float:
     """The clear distance between two boxes, 0 where they meet."""
     return math.hypot(max(0.0, a[0] - b[2], b[0] - a[2]), max(0.0, a[1] - b[3], b[1] - a[3]))
@@ -5778,6 +5790,7 @@ def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
     fields = _wired_fields(sheet)
     others = _wired_ink(sheet, fields, ws)
     lines, bodies = _wired_fixed(sheet)
+    drawn = _own_ink(sheet)
 
     segs = lint._segs(sheet)
 
@@ -5795,7 +5808,9 @@ def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
         """Whether these word boxes touch another's ink, a line or a body.
         INK: the same words ungrown, which is what its own part's body is
         held to: a value printed just under its LED keeps that, while the
-        room it keeps from the rest stays WIRED_CLEAR (pd-trigger's D5)."""
+        room it keeps from the rest stays WIRED_CLEAR (pd-trigger's D5).
+        That body runs to the edge of its lines: electrometer's C201 had its
+        "10pF" on its plates, clear of their centre line by half their width."""
         own_net = sheet.sym_net.get(id(own["sym"])) if own["sym"].is_power else None
         # a power name keeps TOUCH_WIRE (0.8 mm) from other nets' wires, as
         # lint's mark_wire holds it: Q1's GND by the FB_B jog read as FB_B's.
@@ -5821,8 +5836,8 @@ def _settle_wired_text(path: Path, top: Path, before, air: float = 0.0) -> int:
                 return True
             if any(_ink_meets(b, bd, 0.0) for bd, s in bodies if s is not own["sym"]):
                 return True
-        return any(_ink_meets(b, bd, 0.0) for b in (ink or boxes)
-                   for bd, s in bodies if s is own["sym"])
+        body = drawn.get(id(own["sym"]))
+        return body is not None and any(_ink_meets(b, body, WIRED_OFF) for b in (ink or boxes))
 
     def clear(boxes, own) -> bool:
         """Clash-free with room to spare, and on the page."""
