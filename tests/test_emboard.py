@@ -423,6 +423,57 @@ def test_record_tail(tmp_path):
     assert eb.record_tail(tmp_path, where) == pytest.approx(2e-3, rel=1e-6)
 
 
+@pytest.mark.parametrize("quiet_at, limit, want", [(400, 1600, [100, 200, 400]), (None, 700, [100, 200, 400, 700])])
+def test_a_record_grows_until_quiet_or_the_limit(tmp_path, monkeypatch, quiet_at, limit, want):
+    from lib import solvers
+    seen = []
+
+    class Deck:
+        def __init__(self):
+            self.fdtd = {"NumberOfTimesteps": 100}
+
+        def xml(self):
+            return "<x/>"
+    deck = Deck()
+
+    def fake(tool, argv, cwd, timeout):
+        n = deck.fdtd["NumberOfTimesteps"]
+        seen.append(n)
+        _ring(Path(cwd), 1e-4 if quiet_at and n >= quiet_at else 5e-3)
+    monkeypatch.setattr(solvers, "run", fake)
+    tail = eb.run_until_quiet(deck, {"ports": [{}, {}]}, tmp_path, limit)
+    assert seen == want
+    assert tail == pytest.approx(1e-4 if quiet_at else 5e-3)
+
+
+def test_cli_board_fails_a_run_cut_off_while_it_rings(tmp_path, monkeypatch, capsys):
+    """An S with a clean quality check still fails when its record was cut."""
+    pcb = tmp_path / "t.kicad_pcb"
+    reg = coupon(pcb)
+    freqs, got = [1e9, 2e9, 3e9], {}
+
+    def fake(rang):
+        def f(geo, ports, f_max, f_min=None, points=201, **kw):
+            got.update(kw)
+            return {"freqs": freqs, "S": eb.line_s(freqs, 50.0, 3.3, 30.0),
+                    "ports": [{"x": 0, "y": 10, "dir": "-x", "layer": "F.Cu", "ref": "B.Cu", "net": "RF",
+                               "w": W50, "h": H, "er": ER}] * 2,
+                    "runs": [{"excite": 0, "cells": 1, "seconds": 1, "z_feed": [50, 50], "steps": 200000,
+                              "tail": 1e-4 if rang else 4.8e-3, "rang_down": rang}]}
+        return f
+    args = ["board", "--pcb", str(pcb), "--region", ",".join(map(str, reg)), "--port", "0,10,-x",
+            "--port", "30,10,+x", "--symmetric", "--points", "3", "--no-converge", "--loss", "none"]
+    monkeypatch.setattr(eb, "study", fake(True))
+    assert sim_solve.main(args) == 0
+    assert "steps_max" not in got
+    monkeypatch.setattr(eb, "study", fake(False))
+    capsys.readouterr()
+    assert sim_solve.main(args + ["--steps-max", "400000"]) == 1
+    assert got["steps_max"] == 400000
+    err = capsys.readouterr().err
+    assert "cut off at 200000 steps" in err and "--loss deck" in err
+
+
 def test_study_doubles_a_record_that_is_still_ringing(tmp_path, monkeypatch):
     pcb = tmp_path / "t.kicad_pcb"
     geo = eb.extract(pcb, coupon(pcb))
