@@ -59,14 +59,25 @@ def _tracks(ops, net=None):
 
 def _gap(ops, rules):
     """The least edge-to-edge distance minus clearance between the added
-    tracks of different nets (>= 0 when every pair keeps its clearance)."""
+    copper of different nets, a via's on every layer, and between their
+    drills minus the hole_to_hole rule (>= 0 when every pair keeps its
+    distance)."""
     shapes = [(o["net"], o["layer"], LineString([o["start"], o["end"]])
                .buffer(o["width"] / 2)) for o in _tracks(ops)]
+    vias = [o for o in ops if o["op"] == "add_via"]
+    shapes += [(o["net"], None, Point(o["at"]).buffer(o["size"] / 2, 64))
+               for o in vias]
     worst = float("inf")
     for i, (na, la, a) in enumerate(shapes):
         for nb, lb, b in shapes[i + 1:]:
-            if na != nb and la == lb:
+            if na != nb and (la == lb or None in (la, lb)):
                 worst = min(worst, a.distance(b) - rules.clr(na, nb))
+    for i, a in enumerate(vias):
+        for b in vias[i + 1:]:
+            if a["net"] != b["net"]:
+                worst = min(worst, math.dist(a["at"], b["at"])
+                            - (a["drill"] + b["drill"]) / 2
+                            - rules.hole_to_hole)
     return worst
 
 
@@ -282,6 +293,39 @@ def test_greedy_fails_where_the_group_routes():
     assert _gap(ops, r.rules) >= -1e-6
     for n in "ABC":
         assert len(r.islands(n)) == 1, n
+
+
+@pytest.mark.parametrize("y", [2.1, 2.2, 2.3])
+def test_group_keeps_two_nets_vias_apart(y):
+    """#2090: two layer changes side by side came back with their via pads
+    touching, or closer than the rule."""
+    r = mazeroute.Router(_bg("group"))
+    ops = r.group([
+        {"net": "A", "from": "3,1.5@F.Cu", "to": "3,1.5@B.Cu"},
+        {"net": "B", "from": f"3,{y}@F.Cu", "to": f"3,{y}@B.Cu"}])
+    assert {o["net"] for o in ops if o["op"] == "add_via"} == {"A", "B"}
+    assert _gap(ops, r.rules) >= -1e-6
+
+
+def test_group_keeps_a_via_off_a_wide_track():
+    """#2090: a via's distance to another net's track counts that track's
+    width, not its own net's."""
+    r = mazeroute.Router(_bg("group"))
+    ops = r.group([
+        {"net": "A", "from": "3,1.5@F.Cu", "to": "3,1.5@B.Cu"},
+        {"net": "B", "from": "1.5,2.2@F.Cu", "to": "5,2.2@F.Cu",
+         "width": 0.5}])
+    assert any(o["op"] == "add_via" for o in ops)
+    assert _gap(ops, r.rules) >= -1e-6
+
+
+def test_group_refuses_vias_with_no_room():
+    """Two layer changes held to one small patch: no round is clean."""
+    r = mazeroute.Router(_bg("group"), margin=0.1)
+    with pytest.raises(CheckError, match="still share"):
+        r.group([{"net": "A", "from": "3,1.5@F.Cu", "to": "3,1.5@B.Cu"},
+                 {"net": "B", "from": "3,1.8@F.Cu", "to": "3,1.8@B.Cu"}],
+                iterations=4)
 
 
 def test_ops_in_one_list_route_around_each_other():

@@ -412,6 +412,51 @@ def test_npth_holes_are_drills_too(tmp_path):
     assert sc.via_check(16.16, 15.0, r, "GND", 0.5) is None
 
 
+_HV_DRU = ("(version 1)\n(rule hv (condition \"A.NetName == 'HV'\")"
+           " (constraint clearance (min 0.6mm)))\n")
+_HV_BASE = "(version 1)\n(rule all (constraint clearance (min 0.15mm)))\n"
+
+
+@pytest.mark.parametrize("net, classed, dru, moves", [
+    ("HV", True, "", True),            # its net class asks 0.6 mm
+    ("HV", False, "", False),          # the same board, the class removed
+    ("LV", True, "", False),           # another net's class is no matter
+    ("HV", False, _HV_DRU, True),      # a .kicad_dru rule on the net
+    ("HV", True, _HV_BASE, False),     # DRC reads the rule, not the class
+])
+def test_a_stitch_keeps_the_net_pairs_clearance(tmp_path, net, classed, dru,
+                                                moves):
+    """#2090: only the board's own clearance was read, so a stitch could
+    land inside the 0.6 mm a motor net's class asks."""
+    body = _fp("U1", 10, 10, _pad("1", 0, 0, "GND"))
+    body += _seg(11.6, 5, 11.6, 15, 0.2, "F.Cu", net)
+    body += _seg(20, 5, 20, 15, 0.2, "F.Cu", "LV" if net == "HV" else "HV")
+    body += _zone(1, "GND", "B.Cu", 1, 1, 29, 29)
+    pcb = _board(tmp_path, "pair", body)
+    classes = [{"name": "Default", "clearance": 0.2}]
+    if classed:
+        classes.append({"name": "Motor", "clearance": 0.6})
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps({
+        "net_settings": {"classes": classes, "netclass_patterns": [
+            {"netclass": "Motor", "pattern": "HV"}]}}), encoding="utf-8")
+    if dru:
+        pcb.with_suffix(".kicad_dru").write_text(dru, encoding="utf-8")
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--pitch", "5"])
+    at = [o["at"] for o in payload["ops"] if o["op"] == "add_via"]
+    assert payload["nets"]["GND"]["pads"]["placed"] == 1
+    gap = Point(at[0]).distance(LineString([(11.6, 5), (11.6, 15)])) - 0.4
+    assert (at[0] != [10.9, 10.0]) is moves
+    assert gap >= (0.6 if moves else 0.2) - 1e-6
+    # copper laid in the same run is held to the pair's distance too
+    bg = geom.BoardGeom.from_file(pcb)
+    sc = stitch_vias.build_scene(bg, 0.2,
+                                 rules=stitch_vias.pair_clearances(pcb, bg))
+    sc.commit_via(25, 25, 0.3, net)
+    assert (sc.via_check(25, 26.0, 0.3, "GND", 0.5) is None) is not moves
+    assert sc.via_check(25, 26.21, 0.3, "GND", 0.5) is None
+
+
 def test_dry_run_pad_and_area_stitch(tmp_path):
     pcb = _basic_board(tmp_path)
     raw = pcb.read_bytes()

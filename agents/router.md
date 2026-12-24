@@ -25,7 +25,11 @@ rules as routing constraints; cite the record id when you apply one.
    that says so only in words is not drawn, and `check_keepout` flags it in
    the verify suite), and
    with `--edge-band W` (or `placement.edge_band_mm`) a band W mm wide
-   along the board edge where no track or via goes; then
+   along the board edge where no track or via goes. On a card with gold
+   fingers (PCIe, M.2) it also clears the inner layers and bars vias under
+   them, unasked: ground vias go behind the fingers, never between them and
+   the edge. Read `edge_fingers` in its report: `inside` counts what is
+   already there. Then
    `scripts/planes_gen.py --pcb <board>` (defaults: 2L B.Cu
    GND; 4L In1 GND + In2 dominant power; every high_speed reference is
    guaranteed a plane; idempotent re-runs are safe). A 5 A rail into

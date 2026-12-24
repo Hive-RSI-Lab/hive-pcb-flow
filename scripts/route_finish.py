@@ -2238,7 +2238,10 @@ def ops_items(ops: list, conn: int, copper_layers) -> list[Item]:
 # ----------------------------------------------------------------- driver
 
 def routable_layers(bg: geom.BoardGeom, spec: str = "auto") -> list[str]:
-    """auto: every copper layer but inner planes (a fill and no tracks)."""
+    """auto: every copper layer but the inner planes: a fill and no tracks,
+    or typed power in the board file. planes_gen types its planes, and the
+    type still holds before the pour and once a track is on the layer, where
+    the fill alone would call the plane a routing layer (#2090)."""
     if spec and spec != "auto":
         want = [s.strip() for s in spec.split(",") if s.strip()]
         bad = [w for w in want if w not in bg.copper_layers]
@@ -2247,6 +2250,8 @@ def routable_layers(bg: geom.BoardGeom, spec: str = "auto") -> list[str]:
         return want
     import route_auto
     planes = set(route_auto._auto_power_layers(bg))
+    planes |= {layer for layer in bg.copper_layers[1:-1]
+               if bg.layer_types.get(layer) == "power"}
     return [layer for layer in bg.copper_layers if layer not in planes]
 
 

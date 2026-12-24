@@ -23,7 +23,9 @@ sys.path.insert(0, str(REPO / "scripts" / "lib"))
 sys.path.insert(0, str(REPO / "tests"))
 import env  # noqa: E402
 import geom  # noqa: E402
+import mazeroute  # noqa: E402
 import route_auto  # noqa: E402
+import route_finish  # noqa: E402
 import routelib  # noqa: E402
 from checklib import CheckError  # noqa: E402
 from test_route_escape import _fp, _pad  # noqa: E402
@@ -171,3 +173,22 @@ def test_live_dsn_export_types_in2_as_the_list_says(tmp_path, monkeypatch,
     assert types["In1.Cu"] == "power"
     assert types["In2.Cu"] == want
     assert types["F.Cu"] == types["B.Cu"] == "signal"
+
+
+@pytest.mark.parametrize("in2,open_", [("signal", ["F.Cu", "In1.Cu", "In2.Cu",
+                                                   "B.Cu"]),
+                                       ("power", ["F.Cu", "In1.Cu", "B.Cu"])])
+def test_auto_routing_layers_leave_out_a_typed_plane(tmp_path, in2, open_):
+    """#2090: a plane not poured yet has no fill, and one with a track on it
+    is no plane by its fill, so the maze's default layers ran signals on
+    both. The board's own power type keeps the layer closed."""
+    pcb = _board(tmp_path, in2)
+    text = pcb.read_text(encoding="utf-8").rstrip()[:-1]
+    pcb.write_text(text + '(segment (start 2 2) (end 5 2) (width 0.2) '
+                   '(layer "In2.Cu") (net "/A") (uuid "s1")))\n',
+                   encoding="utf-8")
+    bg = geom.BoardGeom.from_file(pcb)
+    assert route_finish.routable_layers(bg) == open_
+    assert mazeroute.Router(bg).layers == open_
+    # a named list is still the whole answer
+    assert route_finish.routable_layers(bg, "In2.Cu") == ["In2.Cu"]
