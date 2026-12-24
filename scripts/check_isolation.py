@@ -274,6 +274,13 @@ def _near_samples(src, dst, limit: float) -> tuple[np.ndarray, np.ndarray]:
     lines = shapely.linestrings(np.concatenate(segs))
     shapely.prepare(dst)
     lines = lines[shapely.dwithin(dst, lines, limit)]
+    if len(lines):      # of a long edge, only the part in reach sets the step
+        cut = max(1.0, float(shapely.length(lines).sum()) / MAX_SAMPLES)
+        xy, of = shapely.get_coordinates(shapely.segmentize(lines, cut),
+                                         return_index=True)
+        same = of[:-1] == of[1:]
+        lines = shapely.linestrings(np.stack([xy[:-1][same], xy[1:][same]], axis=1))
+        lines = lines[shapely.dwithin(dst, lines, limit)]
     if not len(lines):
         return np.empty((0, 2)), np.empty(0)
     step = max(SAMPLE_MM, float(shapely.length(lines).sum()) / MAX_SAMPLES)

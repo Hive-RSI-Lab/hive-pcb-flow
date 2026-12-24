@@ -240,12 +240,13 @@ _ABOVE = re.compile(_OVER % (r"|inputs?|outputs?|i/?o|sensors?|sensing|thermocou
 _PART = re.compile(r"\b(?:connectors?|terminals?|chip)\b", re.I)
 # a sentence about another thing: what it opens with, or what the board goes into
 _OTHER = re.compile(
-    r"(?:(?:the|an?|its|this|our)\s+)?(?:[\w-]+\s+){0,2}?(?:enclosure|box|case|housing"
+    r"(?!no\b|without\b|[\w-]+\s*:\s*none\b)(?:(?:the|an?|its|this|our)\s+)?"
+    r"(?:[\w.\"-]+\s+){0,2}?(?:enclosure|module|plate|bracket|breakout|camera|motor|box|case|housing"
     r"|cabinet|lid|panel|LCD|OLED|TFT|display|screen|heat-?sink|PLC|backplane"
     r"|motherboard|carrier|relay|SSR|transformer|battery|adapter|power\s+supply|PSU"
     r"|fan|antenna|keypad|probe)\b(?!\s+(?:connector|header|terminal|input|output"
     r"|driver|drive|holder)s?\b)|.*\b(?:plugs?|slots?|clips?)\s+(?:in|on)to\b", re.I)
-_OWN = re.compile(r"(?:(?:the|this)\s+)?(?:board|pcb)\b", re.I)
+_OWN = re.compile(r"(?:(?:the|this)\s+)?(?:board|pcb)\b|outline\b.*\bhard\b", re.I)
 
 
 def above(text: str) -> dict[int, tuple[list[str], list[str]]]:
@@ -328,7 +329,8 @@ def after_other(text: str) -> set[tuple[int, str]]:
         blocks[i], gap = block, row.startswith("#")
     out, about = set(), {}
     for line, said in _lines(text, 0):
-        k, words = blocks.get(line, 0), bare(said).replace("*", " ").strip()
+        k, words = blocks.get(line, 0), " ".join(re.sub(
+            r"^\s*(?:[-*+]|\d+[.)])\s+|[*_]", " ", said).split())
         was = about.get(k, about.get(led.get(k, 0), False))
         if was and not _OWN.match(words):
             out.add((line, said))

@@ -687,6 +687,10 @@ def test_repeated_words_take_no_time(tmp_path, said):
     "- LCD module plugs into J2. Size 51.8 x 36.2 mm.",
     "- LCD module plugs into J2.\n  Size 51.8 x 36.2 mm.",
     "The enclosure is a Hammond 1455.\n\n- Size: 120 x 80 mm\n- 6 x M3 mounting holes",
+    "- ESP32 module on top. Size 18 x 25.5 mm.",
+    "- 2.0\" TFT on J2. Size 51.8 x 36.2 mm.",
+    "- The mounting plate is steel. 6 x M3 holes.",
+    "The bracket is steel. 6 x M3 mounting holes.",
 ])
 def test_a_size_under_or_after_another_thing_is_listed(tmp_path, lines):
     found, left = judge(tmp_path, lines, sec=5)
@@ -705,6 +709,9 @@ def test_a_count_after_another_thing_is_listed(tmp_path):
     "The LCD plugs into J2. The board is 30 x 20 mm, HARD.",
     "### Physical limits\n- Outline 30 x 20 mm, HARD.",
     "The enclosure is a Hammond 1455.\n\nOutline 30 x 20 mm, HARD.",
+    "The enclosure is a Hammond 1455.\n\n- Outline 30 x 20 mm, HARD.",
+    "No enclosure. Outline 30 x 20 mm.",
+    "Case: none. Outline 30 x 20 mm.",
 ])
 def test_the_boards_own_size_still_fails(tmp_path, lines):
     assert judge(tmp_path, lines, sec=5)[0] == ["brief_fact_off"]
