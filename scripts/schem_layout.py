@@ -9379,6 +9379,116 @@ def _repack_wired(path: Path, top: Path, before, *, after_shortcut=False) -> str
     return None
 
 
+def _mirrored_form(form: str, head: str, y0: float, slide: bool = False) -> str:
+    """One placed form's text mirrored top to bottom about the line y = y0: a
+    wire, junction or label, or a power symbol, which is the same left to
+    right and so only turns. Its words stay upright. With SLIDE a power symbol
+    goes across as it is, without turning."""
+    if slide:
+        dy = 2 * (y0 - float(_POINT.search(form).group(3)))
+        return _POINT.sub(lambda m: f"({m.group(1)} {m.group(2)} "
+                                    f"{fmt(round(float(m.group(3)) + dy, 4))}", form)
+    form = _POINT.sub(lambda m: f"({m.group(1)} {m.group(2)} "
+                                f"{fmt(round(2 * y0 - float(m.group(3)), 4))}", form)
+    if head == "symbol":
+        turns = {0: 180, 180: 0}
+    elif head.endswith("label"):
+        turns = {90: 270, 270: 90}
+    else:
+        return form
+    form = re.sub(r"(\(at \S+ \S+ )(-?[\d.]+)\)", lambda m: m.group(1) + fmt(
+        turns.get(round(float(m.group(2))) % 360, float(m.group(2)))) + ")", form, count=1)
+    return match_label_justify(form)[0] if head != "symbol" else form
+
+
+def _flip_edits(path: Path, s: Sym, tuck: bool = False) -> list[tuple[int, int, str]] | None:
+    """The edits that turn one wired transistor over where it stands: the part
+    mirrored about its gate, and the stubs on its drain and source, with the
+    marks and names they end in, mirrored with it. None unless the gate stays
+    put, source and drain change places, and the stubs hold no other part.
+    With TUCK a name that ends a bent stub is pulled level with the pin, so no
+    tail points on at the wire below: electrometer's K1_COIL then lined up with
+    the gate's wire, 6 mm further down."""
+    got = _sheet_items(path)
+    roles = q_pins(s)
+    if got is None or roles is None or s.mirror or s.at[2] % 180:
+        return None
+    sheet, items = got
+    y0 = s.at[1]
+    at = {r: {cell(s.pin_page(p)) for p in ps} for r, ps in roles.items()}
+    swap = {"ctl": "ctl", "src": "drn", "drn": "src"}
+    mirror = next((m for m in ("x", "y")
+                   if all({cell(s.pin_page(p, s.at, m)) for p in ps} == at[swap[r]]
+                          for r, ps in roles.items())), None)
+    if mirror is None:
+        return None
+    piece, _names = _wired_parts(sheet)
+    ends = {piece.get(c) for r in ("src", "drn") for c in at[r]}
+    if None in ends or ends & {piece.get(c) for c in at["ctl"]}:
+        return None
+    held = {piece[cell(q)] for _h, _s, pts, _i, sym in items if sym is not None and sym.is_power
+            for q in pts if piece.get(cell(q)) in ends}
+    level = {piece[c]: 2 * y0 - s.pin_page(roles[r][0])[1] for r in ("src", "drn")
+             for c in at[r] if piece[c] not in held} if tuck else {}
+    if tuck and not level:
+        return None
+    edits = []
+    for head, (a, b), pts, _ink, sym in items:
+        on = next((piece[cell(q)] for q in pts if piece.get(cell(q)) in ends), None)
+        if on is None:
+            continue
+        form = sheet.text[a:b]
+        if sym is not None and not sym.is_power:
+            if sym.uuid != s.uuid:
+                return None
+            form = re.sub(r"(\(at \S+ \S+ \S+\))", rf"\1 (mirror {mirror})", form, count=1)
+        else:
+            # a mark that points back at the part ends pointing away from it
+            up = sym is not None and _power_points_down(sym) == (sym.at[2] % 360 == 180)
+            slide = sym is not None and sym.at[2] % 180 == 0 and up == (sym.at[1] > y0)
+            form = _mirrored_form(form, head, y0, slide)
+            if on in level:
+                form = _POINT.sub(lambda m: f"({m.group(1)} {m.group(2)} {fmt(level[on])}", form)
+                ends_at = {m.group(0).split(" ", 1)[1] for m in _POINT.finditer(form)}
+                if head == "wire" and len(ends_at) == 1:
+                    form = ""       # nothing left of the tail
+        edits.append((a, b, form))
+    return edits
+
+
+def _flip_wired_parts(path: Path, top: Path, before) -> list[str]:
+    """On the site's copy of a drawn sheet, a transistor drawn against the
+    current is turned over where it stands, its supply arrow and its load
+    changing places with it: hc-power's Q31, a P part, had +12V_SH hanging
+    under it and the heater it feeds above. The redraw does this for the
+    sheets it places, and an already wired one kept seven such parts. Each is
+    left as it was if the netlist moves or any schem_lint count rises, after a
+    second try with the names on its pins pulled in.
+    Returns the parts turned."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+    was, turned = None, []
+    todo = [(s.uuid, tuck) for s in Sheet(path).syms if q_against(s) for tuck in (False, True)]
+    for uid, tuck in todo:
+        s = next(q for q in Sheet(path).syms if q.uuid == uid)
+        edits = _flip_edits(path, s, tuck) if q_against(s) else None
+        if not edits:
+            continue
+        old = new = path.read_text(encoding="utf-8")
+        for a, b, form in sorted(edits, reverse=True):
+            new = new[:a] + form + new[b:]
+        if was is None:
+            was = _measure(lint, path, _cli())
+        path.write_text(new, encoding="utf-8")
+        now = _measure(lint, path, _cli())
+        if any(v > was.get(k, 0) for k, v in now.items() if isinstance(v, int) and k != "words") \
+                or diff_netlists(before, netlist(top)):
+            path.write_text(old, encoding="utf-8")
+            continue
+        was = now
+        turned.append(s.ref)
+    return turned
+
+
 def _repack_and_settle(path: Path, top: Path, before) -> tuple[str | None, int]:
     """A drawn sheet's repack, then its text settled. The repack is checked
     against the sheet before any text is settled, so a tighter page that
@@ -11969,6 +12079,10 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                     del report["sheets"][name]["why"]
                     report["sheets"][name].update(front)
                 elif out_dir is not None:
+                    # turned first: a loop wired onto its drain would hold it
+                    flipped = _flip_wired_parts(path, top, before)
+                    if flipped:
+                        report["sheets"][name]["turned_upright"] = flipped
                     loops = _wire_label_loops(path, top, before)
                     if loops:
                         report["sheets"][name]["loops_wired"] = loops
