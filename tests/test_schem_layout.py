@@ -3805,10 +3805,10 @@ def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
     assert next(s for s in sheet.syms if s.ref == "U3").mirror == "y"
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
     # a test piece's title is its own, not shared with the parts that bias it
-    assert (got["Guarded test piece"], got["Guard switch"], got["Guard reading"]) \
+    assert (got["Guard test"], got["Guard switch"], got["Guard reading"]) \
         == (["CP2"], ["K1"], ["R10"]), got
-    assert got["Leakage test piece"] == ["CP1"]
-    assert got["Test piece bias"] and got["Guarded piece bias"]
+    assert got["Leak test"] == ["CP1"]
+    assert got["Leak test bias"] and got["Guard test bias"]
     assert {"Current input", "Current to voltage",
             "Voltage input", "Input zero check", "Voltage buffer", "Converter"} <= set(got), got
     import schem_lint as sl_

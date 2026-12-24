@@ -3518,11 +3518,11 @@ class _Front(_Monitor):
             ("Current to voltage", [chip, *(t[0] for t in f["fb"]), f["fa"][0], f["fa"][2]]),
             # each test piece apart from what biases it: one title for both
             # stood over the bias parts, and the guarded piece had none
-            ("Leakage test piece", [plain]),
-            ("Test piece bias", [f["ut"][0], *(s for s, _ in f["ut"][3])]),
-            ("Guarded test piece", [ring]),
+            ("Leak test", [plain]),
+            ("Leak test bias", [f["ut"][0], *(s for s, _ in f["ut"][3])]),
+            ("Guard test", [ring]),
             ("Guard switch", [k["sym"]]),
-            ("Guarded piece bias", [f["gt"][0], *(s for s, _ in f["gt"][3])]),
+            ("Guard test bias", [f["gt"][0], *(s for s, _ in f["gt"][3])]),
             ("Guard reading", [f["gr"][0]]),
             ("Voltage input", [f["jv"][3], f["jv"][0], f["cin"][0]]),
             ("Input zero check", [zs, f["zt"][0], *(s for s, _ in f["zt"][3])]),
