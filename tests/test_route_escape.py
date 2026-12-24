@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -1530,35 +1531,42 @@ def _bone(net, ball, at, k):
             f'(uuid "{UID % (600 + k)}"))\n')
 
 
-def _move_one_setup(tmp_path, monkeypatch, *, a1_outer=True, grow=False):
+def _move_one_setup(tmp_path, monkeypatch, *, a1_outer=True, grow=False,
+                    sheet=""):
     """A1 (/S0_0) escaped through the gap via; A2 (/S0_1) was cut and has
     nothing. The planted escape_try lays A2's dog-bone at the gap site only
     when no other net's via is within 0.5 mm of it, and A1's at its outer
-    corner spot only when `a1_outer` (else A1 fits nowhere but the gap)."""
+    corner spot only when `a1_outer` (else A1 fits nowhere but the gap).
+    Like the real one it writes a file named after its tag. `sheet` puts
+    both nets on a sheet ("ddr/": /ddr/S0_0)."""
     cli = env.find_kicad_cli()
     if cli is None or env.find_kicad_python(cli) is None:
         pytest.skip("the rip edits the board through KiCad's python")
     pcb = board(tmp_path, extra=_bone("/S0_0", (18.0, 13.0), GAP, 0))
+    n0, n1 = f"/{sheet}S0_0", f"/{sheet}S0_1"
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '"/S0_', f'"/{sheet}S0_'), encoding="utf-8")
     (b,) = bgalib.find_bgas(geom.BoardGeom.from_file(pcb))
     laid = []
 
     def escape_try(ctx, p, group, how, arg, tag):
         (net,) = group
+        (tmp_path / f"b.{tag}.log").write_text("", encoding="utf-8")
         bg = geom.BoardGeom.from_file(pcb)
-        free = [at for at in ([GAP] + ([OUTER] if net == "/S0_0"
+        free = [at for at in ([GAP] + ([OUTER] if net == n0
                                        and a1_outer else []))
                 if not any(v.net != net and math.dist(v.at, at) < 0.5
                            for v in bg.vias_of())]
         if not free:
             return
-        ball = {"/S0_0": (18.0, 13.0), "/S0_1": (18.8, 13.0)}[net]
+        ball = {n0: (18.0, 13.0), n1: (18.8, 13.0)}[net]
         laid.append((net, free[0]))
         body = pcb.read_text(encoding="utf-8").rstrip()
         pcb.write_text(body[:-1] + _bone(net, ball, free[0], len(laid))
                        + ")\n", encoding="utf-8")
 
     def drc():
-        bad = grow and laid and laid[-1][0] == "/S0_0"
+        bad = grow and laid and laid[-1][0] == n0
         return {"violations": [{"check": "clearance", "severity": "error",
                                 "items": []}] if bad else []}
     monkeypatch.setattr(re_, "escape_try", escape_try)
@@ -1595,12 +1603,31 @@ def test_move_one_neighbour_frees_the_spot_for_a_cut_ball(tmp_path,
         "/S0_0", "/S0_1"}
 
 
-def test_a_net_on_a_sheet_gives_a_file_name_not_a_folder():
-    """/fpga/CLK_P made the re-escape write to a folder that isn't there,
-    and the whole escape stopped with FileNotFoundError."""
-    assert re_.file_tag("/fpga/CLK_P") == "fpga_CLK_P"
-    assert re_.file_tag("/S0_0") == "S0_0"
-    assert "/" not in re_.file_tag("/a/b/NET{slash}C")
+def test_reescape_of_a_net_with_a_slash_inside_its_name(tmp_path,
+                                                        monkeypatch):
+    """#2092: a try's files are named after its net, and /ddr/S0_1 named one
+    in a folder nobody made, so route_escape ended in the middle. All three
+    names: the lone ball's try, and the two when a neighbour moves."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch,
+                                             sheet="ddr/")
+    _, moved, _ = re_.reescape_moving_one(ctx, p, ["/ddr/S0_1"], [], set(),
+                                          drc, {"violations": []}, set())
+    assert moved["neighbour"] == "/ddr/S0_0"
+    assert _vias(pcb) == [("/ddr/S0_0", OUTER), ("/ddr/S0_1", GAP)]
+    re_.rip_balls(pcb, set(), "U1", ["/ddr/S0_1"])
+    _, out = re_.reescape_cut(ctx, [p], [{"cut": {"/ddr/S0_1": {
+        "U1": ["F.Cu"]}}}], set(), drc, {"violations": []})
+    assert out["U1"]["reescaped"] == {"/ddr/S0_1": "dog-bone"}
+    assert {f.name.split(".")[1][:2] for f in tmp_path.glob("b.*.log")} == {
+        "mv", "nb", "re"}
+
+
+def test_net_stem_is_one_file_name_per_net():
+    nets = ["/ddr/A2", "ddr/A2", "/ddr_A2", "a/b", "a_b", "EN", "en", "~{RST}",
+            "/x/" + "N" * 300, "/x/" + "N" * 301, "/"]
+    stems = [re_.routelib.net_stem(n) for n in nets]
+    assert len({x.lower() for x in stems}) == len(nets)
+    assert all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,80}", x) for x in stems)
 
 
 def test_move_one_quiet_twin_keeps_the_neighbour_when_it_would_be_lost(
