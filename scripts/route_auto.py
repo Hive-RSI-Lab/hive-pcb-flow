@@ -1356,19 +1356,28 @@ def _maze_no_rip_retry(maze, deadline: float | None = None) -> dict:
     bench's U1 ripped /A4_1 and kept nothing, 19 left where the same pass
     without ripping ends at 7. Once more without ripping the board's
     tracks keeps the joins that need no rip; the first try's numbers ride
-    along as retry_no_rip_board. Past deadline (time.monotonic()) the
-    retry is skipped (deadline_skipped)."""
+    along as retry_no_rip_board. When finish_staged could lay the joins
+    that ripped nothing again (rip_joins_back), the retry goes on from
+    those, and the first try's facts stand if it adds nothing. Past
+    deadline (time.monotonic()) the retry is skipped (deadline_skipped)."""
     facts = maze(True)
-    if facts.get("kept") or not facts.get("rip_split_undone"):
+    back = (facts.get("rip_joins_back") or {}).get("kept")
+    if not facts.get("rip_split_undone") or (facts.get("kept") and not back):
         return facts
     if deadline is not None and time.monotonic() >= deadline:
         facts.setdefault("deadline_skipped", []).append("no_rip_retry")
         return facts
     first = {k: facts.get(k) for k in (
         "unconnected_before", "unconnected_after", "rip_split_undone")}
-    facts = maze(False)
-    facts["retry_no_rip_board"] = first
-    return facts
+    again = maze(False)
+    if back and not again.get("kept"):
+        facts["retry_no_rip_board"] = {
+            "added": 0, "unconnected_after": again.get("unconnected_after")}
+        return facts
+    again["retry_no_rip_board"] = first
+    if back:
+        again["rip_joins_back"] = facts["rip_joins_back"]
+    return again
 
 
 WIDE_RIP_NETS = 6
@@ -1396,6 +1405,31 @@ def _maze_wide_rip(maze, facts: dict,
         facts.setdefault("deadline_skipped", []).append("wide_rip")
         return None
     return maze(True, WIDE_RIP_NETS)
+
+
+def _maze_rounds(finish, drc: dict, deadline: float | None = None
+                 ) -> tuple[dict, dict]:
+    """The maze finish with its no-rip retry and wide rip. Every round
+    starts from the DRC of the board as the round before left it.
+    finish(drc, rip_board, rip_nets) runs finish_staged. Returns (facts,
+    the DRC of the board now)."""
+    def maze(rip_board, rip_nets=4):
+        nonlocal drc
+        f = finish(drc, rip_board, rip_nets)
+        if f.get("kept"):
+            drc = f["drc"]
+        return f
+
+    facts = _maze_no_rip_retry(maze, deadline)
+    facts.pop("drc", None)
+    wide = _maze_wide_rip(maze, facts, deadline) if _drc_unrouted(drc) \
+        else None
+    if wide is not None:
+        facts["wide_rip"] = {"rip_nets": WIDE_RIP_NETS, **{
+            k: wide.get(k) for k in ("kept", "unconnected_before",
+                                     "unconnected_after",
+                                     "rip_split_undone")}}
+    return facts, drc
 
 
 def _grade(drc: dict) -> tuple[int, int]:
@@ -2001,32 +2035,17 @@ def run(argv: list[str] | None = None):
             maze_deadline = (time.monotonic() + args.finish_s
                              if args.finish_s > 0 else None)
 
-            def _maze(rip_board, rip_nets=4):
+            def _maze(start, rip_board, rip_nets):
                 sbg = geom.BoardGeom.from_file(staged)
                 return route_finish.finish_staged(
-                    cli, staged, drc, parity=sch.is_file(), refill=has_zones,
-                    rip_errors=True, rip_board=rip_board,
+                    cli, staged, start, parity=sch.is_file(),
+                    refill=has_zones, rip_errors=True, rip_board=rip_board,
                     rip_board_nets=rip_nets, deadline=maze_deadline,
                     protect_uuids=_protect_uuids(pre, sbg),
                     layers=(",".join(ly for ly in bg.copper_layers
                                      if ly not in power_layers)
                             if power_layers else "auto"))
-            maze_facts = _maze_no_rip_retry(_maze, maze_deadline)
-            if maze_facts.get("kept"):
-                drc = maze_facts.pop("drc")
-            else:
-                maze_facts.pop("drc", None)
-            wide = _maze_wide_rip(_maze, maze_facts, maze_deadline) \
-                if _drc_unrouted(drc) else None
-            if wide is not None:
-                if wide.get("kept"):
-                    drc = wide.pop("drc")
-                else:
-                    wide.pop("drc", None)
-                maze_facts["wide_rip"] = {"rip_nets": WIDE_RIP_NETS, **{
-                    k: wide.get(k) for k in (
-                        "kept", "unconnected_before", "unconnected_after",
-                        "rip_split_undone")}}
+            maze_facts, drc = _maze_rounds(_maze, drc, maze_deadline)
 
         return drc, finish_facts, maze_facts
 
