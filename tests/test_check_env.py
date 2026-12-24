@@ -141,6 +141,18 @@ def test_out_file_and_quiet(stub_java, tmp_path):
     assert report["status"] == "pass"
 
 
+def test_no_ray_tracer_is_a_warning_and_a_bad_pin_a_failure(monkeypatch, tmp_path):
+    import check_env
+    monkeypatch.setenv("HWDE_TOOLS_DIR", str(tmp_path))
+    monkeypatch.delenv("HWDE_KRBR", raising=False)
+    resolved = {}
+    c = check_env.check_krbr(resolved)
+    assert c["status"] == "warn" and "build.sh" in c["remediation"]
+    assert resolved["krbr"] is None
+    monkeypatch.setenv("HWDE_KRBR", str(tmp_path / "gone"))
+    assert check_env.check_krbr({})["status"] == "fail"
+
+
 def test_lualatex_check_survives_report_gen_import_failure(monkeypatch):
     """pyyaml missing makes report_gen unimportable; check_env reports the
     lualatex check as a warning instead of dying (package:pyyaml says why)."""

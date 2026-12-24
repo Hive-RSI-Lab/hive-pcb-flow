@@ -373,6 +373,9 @@ What moved where:
   `/usr/share/kicad` only: `models_missing` listed them, and the edge views
   wrote "no 3D model in this picture" across pin headers that were in it
   (`tests/test_kc_gate.py`).
+- `scripts/render.py --ray` adds a ray-traced picture of each view, drawn by
+  KRB-Renderer (`scripts/lib/raytrace.py`, built by
+  `scripts/lib/krb_renderer_0_2_3/build.sh`; `tests/test_ray_render.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps

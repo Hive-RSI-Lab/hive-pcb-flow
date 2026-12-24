@@ -1,0 +1,1318 @@
+diff --git a/rust/crates/krbr-app/Cargo.toml b/rust/crates/krbr-app/Cargo.toml
+index 48ce4ab..181a35b 100644
+--- a/rust/crates/krbr-app/Cargo.toml
++++ b/rust/crates/krbr-app/Cargo.toml
+@@ -15,14 +15,7 @@ krbr-render = { path = "../krbr-render" }
+ glam.workspace = true
+ anyhow.workspace = true
+ toml = "0.8"
+-rfd = "0.15"
+ ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
+-ash-window = "0.13"
+-raw-window-handle = "0.6"
+-winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+-egui = { version = "0.36", default-features = false, features = ["default_fonts"] }
+-egui-winit = { version = "0.36", default-features = false }
+-egui-ash-renderer = { version = "0.13", features = ["gpu-allocator"] }
+ gpu-allocator = { version = "0.28", default-features = false, features = ["vulkan", "std"] }
+ i18n-embed = { version = "0.16", features = ["fluent-system"] }
+ i18n-embed-fl = "0.10"
+@@ -32,8 +25,15 @@ unic-langid = "0.9"
+ serde_json.workspace = true
+ image = { version = "0.25", default-features = false, features = ["png"] }
+ # ビューアのボタン列・ステータスバーを WebView（WebView2）で描く試作（--web-ui）。Tauri の中の WebView の部品だけを使う
+-wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+ 
+ # 動画の書き出し（Media Foundation の H.264 エンコーダー）。版は wry が使うものと同じ
+ [target.'cfg(windows)'.dependencies]
++rfd = "0.15"
++ash-window = "0.13"
++raw-window-handle = "0.6"
++winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
++egui = { version = "0.36", default-features = false, features = ["default_fonts"] }
++egui-winit = { version = "0.36", default-features = false }
++egui-ash-renderer = { version = "0.13", features = ["gpu-allocator"] }
++wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+ windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Foundation", "Win32_Graphics_Gdi"] }
+diff --git a/rust/crates/krbr-app/src/lib.rs b/rust/crates/krbr-app/src/lib.rs
+index 5fdb79e..794b2da 100644
+--- a/rust/crates/krbr-app/src/lib.rs
++++ b/rust/crates/krbr-app/src/lib.rs
+@@ -5,21 +5,32 @@ pub mod i18n;
+ pub mod kicad_cli;
+ pub mod kicad_plugin;
+ pub mod material_cmd;
++pub mod material_groups;
++#[cfg(windows)]
+ pub mod material_editor;
++#[cfg(windows)]
+ pub mod preview;
+ pub mod prepare;
+ pub mod remember;
+ pub mod selection;
++pub mod serve;
+ pub mod solder_gpu;
++#[cfg(windows)]
+ pub mod swapchain;
++#[cfg(windows)]
+ pub mod swatch_cache;
++#[cfg(windows)]
+ pub mod viewer;
+ pub mod watch;
++#[cfg(windows)]
+ pub mod video;
++#[cfg(windows)]
+ pub mod web_ui;
+ 
+ pub use prepare::{cmd_render, prepare_scene, RenderOptions};
++#[cfg(windows)]
+ pub use viewer::{run_viewer, ViewOptions};
++pub use serve::cmd_serve;
+ pub use watch::{cmd_watch, run_watch, WatchEvent, WatchOptions, WatchUpdate};
+ 
+ /// テスト：全体設定のフォルダ（KRBR_CONFIG_DIR）を差し替えるテストは 1 つずつ走らせる
+diff --git a/rust/crates/krbr-app/src/material_cmd.rs b/rust/crates/krbr-app/src/material_cmd.rs
+index 717165c..5112346 100644
+--- a/rust/crates/krbr-app/src/material_cmd.rs
++++ b/rust/crates/krbr-app/src/material_cmd.rs
+@@ -297,7 +297,7 @@ pub fn cmd_material_show(pcb: &Path, ref_filter: &str) -> anyhow::Result<()> {
+ pub fn cmd_material_list() -> anyhow::Result<()> {
+     let lib = MaterialLibrary::load(&krbr_core::platform::config_dir());
+     // 分類ごとに、ビューアの一覧と同じ順。測定値の金属は出典、ほかは屈折率（nd）
+-    for (cat, names) in crate::material_editor::grouped_names(&lib) {
++    for (cat, names) in crate::material_groups::grouped_names(&lib) {
+         println!("[{}]", cat.as_str());
+         for n in names {
+             let Some(m) = lib.find(&n) else { continue };
+diff --git a/rust/crates/krbr-app/src/material_editor.rs b/rust/crates/krbr-app/src/material_editor.rs
+index be8b208..80b7ac8 100644
+--- a/rust/crates/krbr-app/src/material_editor.rs
++++ b/rust/crates/krbr-app/src/material_editor.rs
+@@ -52,17 +52,7 @@ pub fn conductor_label(id: &str) -> String {
+     i18n::get(&format!("conductor-{id}")).unwrap_or_else(|| id.to_string())
+ }
+ 
+-/// 分類ごとの材質の名前（分類の順、組み込みはファイルの順、自分の材質は名前の順で後ろ）
+-pub fn grouped_names(lib: &MaterialLibrary) -> Vec<(Category, Vec<String>)> {
+-    let builtin = builtin_names();
+-    let mut names: Vec<String> = builtin_order().iter().filter(|n| lib.find(n).is_some()).cloned().collect();
+-    names.extend(lib.names().into_iter().filter(|n| !builtin.contains(n)));
+-    Category::ALL
+-        .into_iter()
+-        .map(|c| (c, names.iter().filter(|n| lib.find(n).is_some_and(|m| m.category() == c)).cloned().collect::<Vec<_>>()))
+-        .filter(|(_, v)| !v.is_empty())
+-        .collect()
+-}
++pub use crate::material_groups::grouped_names;
+ 
+ /// 電子部品であまり使わない組み込みの材質（一覧では分類の中の「その他」に畳む）
+ const RARE: &[&str] = &[
+diff --git a/rust/crates/krbr-app/src/material_groups.rs b/rust/crates/krbr-app/src/material_groups.rs
+new file mode 100644
+index 0000000..7755504
+--- /dev/null
++++ b/rust/crates/krbr-app/src/material_groups.rs
+@@ -0,0 +1,16 @@
++//! The material list by category (used by the command line and by the editor)
++
++use krbr_scene::material_library::{builtin_names, builtin_order};
++use krbr_scene::{Category, MaterialLibrary};
++
++/// 分類ごとの材質の名前（分類の順、組み込みはファイルの順、自分の材質は名前の順で後ろ）
++pub fn grouped_names(lib: &MaterialLibrary) -> Vec<(Category, Vec<String>)> {
++    let builtin = builtin_names();
++    let mut names: Vec<String> = builtin_order().iter().filter(|n| lib.find(n).is_some()).cloned().collect();
++    names.extend(lib.names().into_iter().filter(|n| !builtin.contains(n)));
++    Category::ALL
++        .into_iter()
++        .map(|c| (c, names.iter().filter(|n| lib.find(n).is_some_and(|m| m.category() == c)).cloned().collect::<Vec<_>>()))
++        .filter(|(_, v)| !v.is_empty())
++        .collect()
++}
+diff --git a/rust/crates/krbr-app/src/prepare.rs b/rust/crates/krbr-app/src/prepare.rs
+index ef25940..af3a316 100644
+--- a/rust/crates/krbr-app/src/prepare.rs
++++ b/rust/crates/krbr-app/src/prepare.rs
+@@ -80,6 +80,8 @@ pub struct RenderOptions {
+     /// 設定ファイル（基板の <名前>.krbr、全体設定の材質ライブラリと対応表）を読まず、既定値と組み込みの材質だけで作る
+     /// （krbr bench の同梱の基板：どの PC でも同じシーンにするため）
+     pub builtin_settings_only: bool,
++    /// draw the parts marked "do not populate" too. None: as the board's settings file says
++    pub include_dnp: Option<bool>,
+ }
+ 
+ pub struct PreparedScene {
+@@ -276,6 +278,9 @@ fn apply_command_line(cfg: &mut ProjectConfig, o: &RenderOptions) {
+     if let Some(k) = o.integrator {
+         cfg.integrator = k;
+     }
++    if let Some(v) = o.include_dnp {
++        cfg.scene.include_dnp = v;
++    }
+ }
+ 
+ pub fn prepare_scene(o: &RenderOptions) -> Option<PreparedScene> {
+diff --git a/rust/crates/krbr-app/src/serve.rs b/rust/crates/krbr-app/src/serve.rs
+new file mode 100644
+index 0000000..7566fc9
+--- /dev/null
++++ b/rust/crates/krbr-app/src/serve.rs
+@@ -0,0 +1,623 @@
++//! `krbr serve`: keep one board on the graphics card and draw it from every camera position that arrives on stdin.
++//! Added by pcb-flow; upstream KRB-Renderer does not have it.
++//!
++//! One request per line, separated by spaces (OUT comes last, so it may hold spaces):
++//!
++//! ```text
++//! ID WIDTH HEIGHT SPP[,SPP...] PX PY PZ TX TY TZ UX UY UZ FOV OUT.png
++//! ID WIDTH HEIGHT SPP[,SPP...] fit ELEVATION AZIMUTH FOV OUT.png
++//! ```
++//!
++//! P is where the camera stands, T what it looks at, U which way is up. All in mm in the board's own frame: KiCad's x,
++//! the height above the middle of the board, KiCad's y. FOV is the vertical angle in degrees. `fit` looks from that angle
++//! (degrees above the board, degrees round from its front edge) and stands where the whole board just fits; the lamps go
++//! round with it, turn over with it when it looks from below, and stand to the sides when it looks straight at the board.
++//! With several SPP values the picture is written after each of them, so a rough one can be shown while the
++//! good one is being drawn.
++//!
++//! Answers on stdout, one per line:
++//!
++//! ```text
++//! ready {"center":[X,Y],"thickness":T,"missing":N,"ms":MS}
++//! done ID SPP MS DENOISE_MS OUT.png
++//! skip ID              a newer request arrived first
++//! fail ID MESSAGE
++//! ```
++//!
++//! It ends when stdin closes, or when nothing was asked for `idle`.
++
++use std::collections::BTreeMap;
++use std::io::{BufRead, Write};
++use std::path::PathBuf;
++use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
++use std::time::{Duration, Instant};
++
++use ash::vk;
++use glam::{DVec2, Mat4, Vec3};
++use krbr_core::{info, warn, Mesh};
++use krbr_render::glow::GlowParams;
++use krbr_render::studio_env::{OVERHEAD, OVERHEAD_UNDER, REAL, REAL_UNDER, STUDIO, STUDIO_UNDER};
++use krbr_render::tonemapper::{Background, DisplayMode, Tonemapper};
++use krbr_render::vk::memory_barrier;
++use krbr_render::{build_env_distribution, image_io, load_environment_map, Context, DenoiseQuality, Denoiser, FrameParams, GpuLimit, GpuScene, Progressive};
++use krbr_scene::{find_mask_preset, frame_camera, srgb_to_linear, visibility, Camera, CameraParams, Instance, InstanceOwner, Material, ProjectConfig, Scene, SceneMesh};
++
++use crate::prepare::{frame_params, glow_params, prepare_scene_and_context, progressive_or_pt, RenderOptions, ENV_DIST_RESOLUTION};
++
++/// Samples per submission: small enough that a newer request (or another program on the card) never waits long
++const BATCH: u32 = 8;
++const MAX_SIDE: u32 = 4096;
++const MAX_SPP: u32 = 4096;
++/// How much light copper sends back, as krbr_scene has it
++const COPPER: f32 = 0.7;
++/// How much of the light the live view's solder mask scatters
++const LIVE_SCATTER: f32 = 0.98;
++/// The lacquer over the mask's colour swallows some light here and none in the live view
++const LIVE_MASK_GAIN: f32 = 1.45;
++/// `fit` from this angle on (degrees above or below the board) counts as looking straight at it
++const STRAIGHT: f64 = 75.0;
++/// The desk's own bit among krbr_scene::visibility, which leaves this one free
++const DESK: u8 = 128;
++
++/// How the pictures look
++#[derive(Debug, Clone, Copy, Default)]
++pub struct Look {
++    /// The lamps and the film of a live 3D view in a browser, so a picture can take the place of that view
++    pub real: bool,
++    /// The board lies on a dark desk. Not seen from below, as in the live view
++    pub desk: bool,
++}
++
++#[derive(Debug, Clone, PartialEq)]
++pub enum View {
++    At { position: Vec3, target: Vec3, up: Vec3 },
++    /// Elevation and azimuth in degrees; stand where every part is in the picture
++    Fit { elevation: f64, azimuth: f64 },
++}
++
++#[derive(Debug, Clone, PartialEq)]
++pub struct Request {
++    pub id: String,
++    pub width: u32,
++    pub height: u32,
++    /// Write the picture each time the sample count reaches one of these (rising)
++    pub spp: Vec<u32>,
++    pub view: View,
++    pub fov_deg: f32,
++    pub out: PathBuf,
++}
++
++impl Request {
++    fn camera(&self, points: &[Vec3]) -> Camera {
++        match self.view {
++            View::At { position, target, up } => Camera::look_at(position, target, up, self.fov_deg, self.width as f32 / self.height as f32),
++            View::Fit { elevation, azimuth } => {
++                frame_camera(&CameraParams { elevation_deg: elevation, azimuth_deg: azimuth, fov_deg: self.fov_deg as f64, width: self.width, height: self.height, ..Default::default() }, points)
++            }
++        }
++    }
++
++    /// The camera is on the board's underside
++    fn under(&self, cam: &Camera) -> bool {
++        match self.view {
++            View::At { .. } => cam.position.y < 0.0,
++            View::Fit { elevation, .. } => elevation < 0.0,
++        }
++    }
++
++    /// The light for this camera, of those built in
++    fn light(&self, look: Look, under: bool) -> &'static str {
++        match self.view {
++            _ if look.real => [REAL, REAL_UNDER][under as usize],
++            View::At { .. } => STUDIO,
++            View::Fit { elevation, .. } if elevation.abs() >= STRAIGHT => [OVERHEAD, OVERHEAD_UNDER][under as usize],
++            View::Fit { .. } => [STUDIO, STUDIO_UNDER][under as usize],
++        }
++    }
++
++    /// How far round the light goes with the camera (radians). With `fit` the lamps keep their place in the picture, so the
++    /// board looks the same lit from every side. A free camera moves through light that stands still, as in the live view
++    fn light_turn(&self) -> f32 {
++        match self.view {
++            View::At { .. } => 0.0,
++            View::Fit { azimuth, .. } => azimuth.to_radians() as f32,
++        }
++    }
++}
++
++/// Read one request. `center` is the middle of the board in KiCad's coordinates (the renderer's origin).
++/// Err holds the id (if there was one) and what is wrong
++pub fn parse_request(line: &str, center: DVec2) -> Result<Request, (String, String)> {
++    let mut rest = line.trim();
++    let mut next = || -> Option<&str> {
++        let s = rest.trim_start();
++        if s.is_empty() {
++            return None;
++        }
++        let end = s.find(char::is_whitespace).unwrap_or(s.len());
++        let (word, tail) = s.split_at(end);
++        rest = tail;
++        Some(word)
++    };
++    let id = next().unwrap_or("-").to_string();
++    let bad = |what: &str| (id.clone(), what.to_string());
++    let side = |s: Option<&str>| s.and_then(|v| v.parse::<u32>().ok()).filter(|v| (16..=MAX_SIDE).contains(v));
++    let width = side(next()).ok_or_else(|| bad("width"))?;
++    let height = side(next()).ok_or_else(|| bad("height"))?;
++    let spp: Vec<u32> = next()
++        .and_then(|s| s.split(',').map(|v| v.parse::<u32>().ok().filter(|n| (1..=MAX_SPP).contains(n))).collect())
++        .ok_or_else(|| bad("spp"))?;
++    if spp.windows(2).any(|w| w[1] <= w[0]) {
++        return Err(bad("spp must rise"));
++    }
++    // the numbers of the camera, the field of view last
++    let first = next().ok_or_else(|| bad("camera"))?;
++    let fit = first == "fit";
++    let mut v = [0f64; 10];
++    let n = if fit { 3 } else { 10 };
++    for (i, x) in v[..n].iter_mut().enumerate() {
++        let word = if i == 0 && !fit { Some(first) } else { next() };
++        *x = word.and_then(|s| s.parse::<f64>().ok()).filter(|n| n.is_finite()).ok_or_else(|| bad("camera"))?;
++    }
++    let fov_deg = v[n - 1] as f32;
++    if !(0.5..=150.0).contains(&fov_deg) {
++        return Err(bad("fov"));
++    }
++    let out = rest.trim();
++    if out.is_empty() {
++        return Err(bad("output file"));
++    }
++    let view = if fit {
++        if v[0].abs() > 90.0 {
++            return Err(bad("camera"));
++        }
++        View::Fit { elevation: v[0], azimuth: v[1] }
++    } else {
++        let point = |i: usize| Vec3::new((v[i] - center.x) as f32, v[i + 1] as f32, (v[i + 2] - center.y) as f32);
++        let (position, target, up) = (point(0), point(3), Vec3::new(v[6] as f32, v[7] as f32, v[8] as f32));
++        if (target - position).length() < 1e-3 {
++            return Err(bad("camera is at its target"));
++        }
++        View::At { position, target, up }
++    };
++    Ok(Request { id, width, height, spp, view, fov_deg, out: PathBuf::from(out) })
++}
++
++/// A dark desk just under the lowest part. Same size, colour and gap as the live view's
++fn add_desk(s: &mut Scene) {
++    let b = s.board.bounds;
++    let d = (b.hi - b.lo).length() as f32;
++    let (half, y) = (7.0 * d, s.bounds.lo.y - 0.002 * d);
++    let mut mesh = Mesh::default();
++    let v = [(-half, -half), (-half, half), (half, half), (half, -half)].map(|(x, z)| mesh.add_vertex(Vec3::new(x, y, z), Vec3::Y));
++    mesh.add_triangle(v[0], v[1], v[2], 0);
++    mesh.add_triangle(v[0], v[2], v[3], 0);
++    s.instances.push(Instance { mesh: s.meshes.len() as u32, xform: Mat4::IDENTITY, material_base: s.materials.len() as u32, owner: InstanceOwner::Board });
++    s.instance_class.resize(s.instances.len() - 1, visibility::BOARD);
++    s.instance_class.push(DESK);
++    s.meshes.push(SceneMesh { name: "desk".into(), mesh });
++    s.materials.push(Material { name: "desk".into(), base_color: Vec3::new(0.0042, 0.0046, 0.0054), specular_roughness: 0.5, specular_weight: 0.12, ..Default::default() });
++}
++
++/// The live view's colour of each solder mask over copper (linear)
++const LIVE_MASKS: [(&str, [f32; 3]); 7] = [
++    ("green", [0.00518, 0.0999, 0.03955]),
++    ("red", [0.17465, 0.00402, 0.01161]),
++    ("blue", [0.008, 0.0782, 0.2542]),
++    ("purple", [0.0782, 0.0152, 0.1779]),
++    ("yellow", [0.7454, 0.2016, 0.0]),
++    ("white", [0.8148, 0.8148, 0.7758]),
++    ("black", [0.017, 0.019, 0.023]),
++];
++
++/// The renderer's solder mask and grey metal send most light on like a mirror, and in a dark room a mirror is black. The live
++/// view draws them duller, so a board would go dark when its picture takes over
++fn live_materials(s: &mut Scene) {
++    let (mask, finish) = (s.board_mats.mask as usize, s.board_mats.finish as usize);
++    let m = &mut s.materials[mask];
++    // the renderer keeps a mask's colour as what is left of the light copper sends back
++    let through = |c: Vec3| (c / COPPER).min(Vec3::ONE);
++    let named = |name: &str| find_mask_preset(name).is_some_and(|p| (through(srgb_to_linear(p.srgb)) - m.coat_color).length() < 1e-4);
++    if let Some(live) = LIVE_MASKS.iter().find(|(name, _)| named(name)).map(|(_, c)| Vec3::from(*c)) {
++        m.coat_color = through(live * LIVE_MASK_GAIN);
++        m.base_color = live.max(Vec3::splat(COPPER));
++    }
++    m.base_weight = LIVE_SCATTER;
++    for (i, m) in s.materials.iter_mut().enumerate() {
++        // a part's material is named after its model file, then a colon; the board's own have no colon
++        if m.base_metalness < 0.5 || !(i == finish || m.name.contains(':')) {
++            continue;
++        }
++        let c = m.base_color;
++        if c.max_element() - c.min_element() < 0.2 * c.max_element() {
++            m.base_color = c.lerp(Vec3::new(0.83, 0.835, 0.845), 0.6); // as the live view does
++            m.base_metalness = 0.72;
++            m.specular_roughness = 0.35;
++            m.conductor = None;
++        }
++    }
++}
++
++/// Everything whose size is the picture's. Built again only when the size changes
++struct Canvas<'a> {
++    prog: Progressive<'a>,
++    denoiser: Option<Denoiser<'a>>,
++    clean: Option<Tonemapper<'a>>,
++    noisy: Tonemapper<'a>,
++}
++
++struct Drawer<'a> {
++    ctx: &'a Context,
++    exposure: f32,
++    glow: GlowParams,
++    denoise: bool,
++    strength: f32,
++    /// The live view's film curve
++    film: bool,
++    canvas: Option<Canvas<'a>>,
++}
++
++impl<'a> Drawer<'a> {
++    fn canvas(&mut self, gpu: &'a GpuScene<'a>, kind: krbr_scene::IntegratorKind, w: u32, h: u32, frame: FrameParams) -> Result<(), String> {
++        if let Some(c) = &mut self.canvas {
++            if (c.prog.targets().width, c.prog.targets().height) == (w, h) {
++                c.prog.set_frame(frame);
++                return Ok(());
++            }
++        }
++        self.canvas = None; // give the card's memory back before asking for the new size
++        let prog = progressive_or_pt(self.ctx, gpu, kind, w, h, frame)?;
++        let mut noisy = Tonemapper::new(self.ctx, prog.targets())?;
++        noisy.film = self.film;
++        let mut denoiser = None;
++        let mut clean = None;
++        if self.denoise {
++            match Denoiser::new(self.ctx, prog.targets(), DenoiseQuality::High) {
++                Ok(d) => {
++                    let t = clean.insert(Tonemapper::with_color(self.ctx, d.output().view, prog.targets())?);
++                    t.film = self.film;
++                    denoiser = Some(d);
++                }
++                Err(e) => {
++                    self.denoise = false; // do not try again
++                    warn!("serve: no noise removal ({e})");
++                }
++            }
++        }
++        self.canvas = Some(Canvas { prog, denoiser, clean, noisy });
++        Ok(())
++    }
++
++    /// Add samples until there are `spp`. false when `stop` said to give up
++    fn trace(&mut self, spp: u32, limit: &mut GpuLimit, mut stop: impl FnMut() -> bool) -> Result<bool, String> {
++        let c = self.canvas.as_mut().ok_or("nothing to draw on")?;
++        while c.prog.samples() < spp {
++            if stop() {
++                return Ok(false);
++            }
++            let n = (spp - c.prog.samples()).min(BATCH);
++            let ctx = self.ctx;
++            limit.run(|| ctx.submit_and_wait(|_, cmd| c.prog.record(cmd, n)))?;
++        }
++        Ok(true)
++    }
++
++    /// Take out the noise, tone map, read back and write the PNG. Returns the ms the noise removal took
++    fn write(&mut self, out: &std::path::Path) -> Result<f64, String> {
++        let c = self.canvas.as_ref().ok_or("nothing to draw on")?;
++        let xyz = c.prog.xyz_output();
++        let mut denoise_ms = 0.0;
++        let mut denoised = false;
++        if let Some(d) = &c.denoiser {
++            match self.ctx.submit_and_wait(|_, cmd| d.record_prepare(cmd, xyz)).and_then(|()| d.execute()) {
++                Ok(ms) => {
++                    denoise_ms = ms;
++                    denoised = true;
++                }
++                Err(e) => warn!("serve: {e}"),
++            }
++        }
++        let tm = match &c.clean {
++            Some(t) if denoised => t,
++            _ => &c.noisy,
++        };
++        let clear = c.prog.frame().transparent_background;
++        let img = tm.output();
++        let (w, h) = (img.width, img.height);
++        let mut rb = self.ctx.create_buffer(w as u64 * h as u64 * 4, vk::BufferUsageFlags::TRANSFER_DST, true, true)?;
++        let (image, rbb) = (img.image, rb.buffer);
++        let copied = self.ctx.submit_and_wait(|dev, cmd| {
++            if let Some(d) = c.denoiser.as_ref().filter(|_| denoised) {
++                d.record_output(cmd, self.strength, xyz);
++            }
++            tm.record(cmd, self.exposure, DisplayMode::Beauty, xyz, &self.glow, Background::for_saving(clear));
++            memory_barrier(dev, cmd, vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_STORAGE_WRITE, vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ);
++            let region = vk::BufferImageCopy::default()
++                .image_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
++                .image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
++            unsafe { dev.cmd_copy_image_to_buffer(cmd, image, vk::ImageLayout::GENERAL, rbb, &[region]) };
++            memory_barrier(dev, cmd, vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE, vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_READ);
++        });
++        // The buffer may be larger than asked for, so take only the picture's bytes
++        let px = copied.map(|()| rb.mapped_bytes().map(<[u8]>::to_vec).unwrap_or_default());
++        self.ctx.destroy_buffer(&mut rb);
++        let mut px = px?;
++        if !clear {
++            for p in px.chunks_exact_mut(4) {
++                p[3] = 255;
++            }
++        }
++        image_io::save_png_rgba8_fast(out, w, h, &px).map_err(|e| format!("{}: {e}", out.display()))?;
++        Ok(denoise_ms)
++    }
++}
++
++fn say(line: &str) -> bool {
++    let mut o = std::io::stdout().lock();
++    writeln!(o, "{line}").and_then(|()| o.flush()).is_ok()
++}
++
++/// The newest waiting line. Older ones are answered with `skip`
++fn newest(rx: &Receiver<String>, first: String) -> String {
++    let mut line = first;
++    while let Ok(l) = rx.try_recv() {
++        say(&format!("skip {}", line.split_whitespace().next().unwrap_or("-")));
++        line = l;
++    }
++    line
++}
++
++/// What the graphics card holds that a request may need changed
++#[derive(Debug, Clone, PartialEq)]
++struct Side {
++    under: bool,
++    light: String,
++}
++
++/// What stays the same for every request
++struct Session<'a> {
++    o: &'a RenderOptions,
++    look: Look,
++    /// The light was named (--hdr or the board's settings), so every camera gets that one
++    own_light: bool,
++    cfg: &'a ProjectConfig,
++    center: DVec2,
++    /// What `fit` has to get into the picture
++    points: &'a [Vec3],
++    rx: Receiver<String>,
++    idle: Duration,
++}
++
++impl Session<'_> {
++    /// Draw what is asked for, `first` before anything else. Ends with the request that needs another light or the desk away,
++    /// and what it needs, or with None when nothing more comes
++    fn draw<'g>(&self, ctx: &'g Context, gpu: &'g GpuScene<'g>, now: &Side, first: Option<String>) -> Option<(String, Side)> {
++        let mut limit = GpuLimit::new(crate::remember::gpu_limit());
++        let mut drawer = Drawer {
++            ctx,
++            exposure: if self.look.real { self.o.exposure.unwrap_or(0.0) } else { self.cfg.exposure_ev },
++            glow: if self.look.real { GlowParams::OFF } else { glow_params(self.cfg) },
++            denoise: self.o.denoise.unwrap_or(true),
++            strength: self.o.denoise_strength.unwrap_or(1.0),
++            film: self.look.real,
++            canvas: None,
++        };
++        let mut waiting = first;
++        loop {
++            let line = match waiting.take() {
++                Some(l) => l,
++                None => match self.rx.recv_timeout(self.idle) {
++                    Ok(l) => l,
++                    Err(RecvTimeoutError::Timeout) => {
++                        info!("serve: nothing asked for {} s; ending", self.idle.as_secs());
++                        return None;
++                    }
++                    Err(RecvTimeoutError::Disconnected) => return None,
++                },
++            };
++            let line = newest(&self.rx, line);
++            let r = match parse_request(&line, self.center) {
++                Ok(r) => r,
++                Err((id, e)) => {
++                    say(&format!("fail {id} bad {e}"));
++                    continue;
++                }
++            };
++            let cam = r.camera(self.points);
++            let under = r.under(&cam);
++            let need = Side { under, light: if self.own_light { now.light.clone() } else { r.light(self.look, under).into() } };
++            if need != *now {
++                return Some((line, need));
++            }
++            let start = Instant::now();
++            let mut frame = frame_params(self.cfg, cam, self.o.seed);
++            frame.env_rotation_rad += r.light_turn();
++            if let Err(e) = drawer.canvas(gpu, self.cfg.integrator, r.width, r.height, frame) {
++                say(&format!("fail {} {e}", r.id));
++                continue;
++            }
++            for spp in &r.spp {
++                let stop = || {
++                    if waiting.is_none() {
++                        match self.rx.try_recv() {
++                            Ok(l) => waiting = Some(l),
++                            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => {}
++                        }
++                    }
++                    waiting.is_some()
++                };
++                match drawer.trace(*spp, &mut limit, stop) {
++                    Ok(true) => {}
++                    Ok(false) => {
++                        say(&format!("skip {}", r.id));
++                        break;
++                    }
++                    Err(e) => {
++                        say(&format!("fail {} {e}", r.id));
++                        break;
++                    }
++                }
++                match drawer.write(&r.out) {
++                    Ok(ms) => {
++                        if !say(&format!("done {} {spp} {:.0} {ms:.0} {}", r.id, start.elapsed().as_secs_f64() * 1000.0, r.out.display())) {
++                            return None; // nobody reads the answers any more
++                        }
++                    }
++                    Err(e) => {
++                        say(&format!("fail {} {e}", r.id));
++                        break;
++                    }
++                }
++            }
++        }
++    }
++}
++
++pub fn cmd_serve(o: &RenderOptions, idle: Duration, look: Look) -> anyhow::Result<()> {
++    let t0 = Instant::now();
++    let mut o = o.clone();
++    if look.real {
++        o.hdr = REAL.into();
++    }
++    let (prep, ctx) = prepare_scene_and_context(&o, o.validate);
++    let Some(mut prep) = prep else { anyhow::bail!("scene preparation failed") };
++    let ctx = ctx?;
++    if look.real {
++        live_materials(&mut prep.scene);
++    }
++    if look.desk {
++        add_desk(&mut prep.scene);
++    }
++    let mut gpu = GpuScene::new(&ctx);
++    gpu.build(&prep.scene, &prep.env, &prep.dist, prep.cfg.scene.bump_intensity).map_err(|e| anyhow::anyhow!("GPU scene: {e}"))?;
++    let center = prep.scene.board.center;
++
++    let (tx, rx) = std::sync::mpsc::channel::<String>();
++    std::thread::spawn(move || {
++        for l in std::io::stdin().lock().lines() {
++            let Ok(l) = l else { break };
++            if !l.trim().is_empty() && tx.send(l).is_err() {
++                break;
++            }
++        }
++    });
++    say(&format!("ready {{\"center\":[{},{}],\"thickness\":{},\"missing\":{},\"ms\":{:.0}}}", center.x, center.y, prep.scene.board.thickness, prep.scene.missing.len(), t0.elapsed().as_secs_f64() * 1000.0));
++
++    let own_light = !look.real && prep.cfg.hdr != STUDIO;
++    let session = Session { o: &o, look, own_light, cfg: &prep.cfg, center, points: &prep.scene.framing_points, rx, idle };
++    let mut now = Side { under: false, light: prep.cfg.hdr.clone() };
++    // every light a camera has needed so far
++    let mut lights = BTreeMap::from([(now.light.clone(), (prep.env, prep.dist))]);
++    let mut line = None;
++    while let Some((l, need)) = session.draw(&ctx, &gpu, &now, line) {
++        if look.desk && need.under != now.under {
++            gpu.set_visible_mask(if need.under { !DESK } else { visibility::ALL }).map_err(|e| anyhow::anyhow!("{e}"))?;
++        }
++        if need.light != now.light {
++            if !lights.contains_key(&need.light) {
++                let env = load_environment_map(&need.light).map_err(|e| anyhow::anyhow!("{e}"))?;
++                let dist = build_env_distribution(&env, ENV_DIST_RESOLUTION);
++                lights.insert(need.light.clone(), (env, dist));
++            }
++            let (env, dist) = &lights[&need.light];
++            gpu.set_environment(env, dist).map_err(|e| anyhow::anyhow!("environment: {e}"))?;
++        }
++        (now, line) = (need, Some(l));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const LINE: &str = "7 800 600 32,256 150 90 120 100 0 50 0 1 0 30 /tmp/a b.png";
++
++    #[test]
++    fn reads_a_request() {
++        let r = parse_request(LINE, DVec2::new(100.0, 50.0)).unwrap();
++        assert_eq!((r.id.as_str(), r.width, r.height, r.spp.clone()), ("7", 800, 600, vec![32, 256]));
++        // the board's centre is the renderer's origin; the height stays
++        assert_eq!(r.view, View::At { position: Vec3::new(50.0, 90.0, 70.0), target: Vec3::ZERO, up: Vec3::Y });
++        assert_eq!((r.fov_deg, r.out), (30.0, PathBuf::from("/tmp/a b.png")));
++    }
++
++    #[test]
++    fn fits_the_board_in_the_picture() {
++        let r = parse_request("b 800 600 32 fit 40 -30 25 /tmp/a b.png", DVec2::new(100.0, 50.0)).unwrap();
++        assert_eq!((r.view.clone(), r.fov_deg, r.out.clone()), (View::Fit { elevation: 40.0, azimuth: -30.0 }, 25.0, PathBuf::from("/tmp/a b.png")));
++        let corners: Vec<Vec3> = [(-40.0, -25.0), (40.0, -25.0), (40.0, 25.0), (-40.0, 25.0)].iter().map(|(x, z)| Vec3::new(*x, 0.8, *z)).collect();
++        let cam = r.camera(&corners);
++        // above the board, to the left of its front edge, and every corner is in the picture
++        assert!(cam.position.y > 0.0 && cam.position.x < 0.0 && cam.position.z > 0.0);
++        // the light goes round with it, and stands still for a camera that is placed
++        assert!((r.light_turn() - (-30f32).to_radians()).abs() < 1e-6);
++        assert_eq!(parse_request(LINE, DVec2::ZERO).unwrap().light_turn(), 0.0);
++        for q in &corners {
++            let d = *q - cam.position;
++            let z = d.dot(cam.forward);
++            assert!((d.dot(cam.right) / z / (cam.tan_half_fov_y * cam.aspect)).abs() < 1.0 && (d.dot(cam.up) / z / cam.tan_half_fov_y).abs() < 1.0);
++        }
++        assert_eq!(parse_request("b 800 600 32 fit 95 0 25 x.png", DVec2::ZERO).unwrap_err().1, "camera");
++        assert_eq!(parse_request("b 800 600 32 fit 40 0 x.png", DVec2::ZERO).unwrap_err().1, "camera");
++    }
++
++    #[test]
++    fn the_light_suits_the_camera() {
++        let real = Look { real: true, desk: false };
++        let light = |camera: &str, look: Look| {
++            let r = parse_request(&format!("a 800 600 32 {camera} 25 x.png"), DVec2::ZERO).unwrap();
++            let under = r.under(&r.camera(&[Vec3::new(-40.0, -9.0, -25.0), Vec3::new(40.0, 0.8, 25.0)]));
++            r.light(look, under)
++        };
++        for (camera, want) in [("fit 90 0", OVERHEAD), ("fit 45 -45", STUDIO), ("fit 0 90", STUDIO), ("fit -45 0", STUDIO_UNDER), ("fit -90 180", OVERHEAD_UNDER)] {
++            assert_eq!(light(camera, Look::default()), want, "{camera}");
++        }
++        // a camera that is placed moves through light that stands still
++        assert_eq!(light("0 -90 1 0 0 0 0 1 0", Look::default()), STUDIO);
++        assert_eq!((light("fit 90 0", real), light("0 -90 1 0 0 0 0 1 0", real)), (REAL, REAL_UNDER));
++    }
++
++    #[test]
++    fn says_what_is_wrong() {
++        let err = |l: &str| parse_request(l, DVec2::ZERO).unwrap_err();
++        assert_eq!(err(""), ("-".into(), "width".into()));
++        assert_eq!(err("a 8 600 32 0 0 1 0 0 0 0 1 0 30 x.png"), ("a".into(), "width".into()));
++        assert_eq!(err("a 800 99999 32 0 0 1 0 0 0 0 1 0 30 x.png").1, "height");
++        assert_eq!(err("a 800 600 0 0 0 1 0 0 0 0 1 0 30 x.png").1, "spp");
++        assert_eq!(err("a 800 600 32,16 0 0 1 0 0 0 0 1 0 30 x.png").1, "spp must rise");
++        assert_eq!(err("a 800 600 32 0 0 NaN 0 0 0 0 1 0 30 x.png").1, "camera");
++        assert_eq!(err("a 800 600 32 0 0 1 0 0 0 0 1 0 0 x.png").1, "fov");
++        assert_eq!(err("a 800 600 32 0 0 1 0 0 0 0 1 0 30").1, "output file");
++        assert_eq!(err("a 800 600 32 0 0 1 0 0 1 0 1 0 30 x.png").1, "camera is at its target");
++    }
++
++    #[test]
++    fn grey_metal_and_the_mask_take_the_live_views_look() {
++        let grey = |name: &str, metal: f32| Material { name: name.into(), base_color: Vec3::splat(0.4), base_metalness: metal, specular_roughness: 0.1, ..Default::default() };
++        let mut s = Scene::default();
++        s.materials = vec![
++            Material { name: "solder_mask".into(), coat_color: srgb_to_linear(find_mask_preset("green").unwrap().srgb) / COPPER, ..Default::default() },
++            grey("finish_HASL", 1.0),
++            grey("copper", 1.0),
++            grey("a.wrl:metal_tin+color=#666666", 1.0),
++            Material { base_color: Vec3::new(1.0, 0.766, 0.336), ..grey("a.wrl:metal_gold", 1.0) },
++            grey("a.wrl:plastic", 0.0),
++        ];
++        (s.board_mats.mask, s.board_mats.finish, s.board_mats.copper) = (0, 1, 2);
++        let before = s.materials.clone();
++        live_materials(&mut s);
++        let green = Vec3::from(LIVE_MASKS[0].1) * LIVE_MASK_GAIN / COPPER;
++        assert!((s.materials[0].coat_color - green).length() < 1e-4 && s.materials[0].base_weight == LIVE_SCATTER);
++        for i in [1, 3] {
++            assert!(s.materials[i].base_metalness < 1.0 && s.materials[i].base_color.x > 0.6, "{}", s.materials[i].name);
++        }
++        for i in [2, 4, 5] {
++            assert_eq!((s.materials[i].base_metalness, s.materials[i].base_color), (before[i].base_metalness, before[i].base_color), "{}", s.materials[i].name);
++        }
++        // a colour of the board's own choosing stays
++        s.materials[0].coat_color = Vec3::new(0.1, 0.2, 0.9);
++        live_materials(&mut s);
++        assert_eq!(s.materials[0].coat_color, Vec3::new(0.1, 0.2, 0.9));
++    }
++}
+diff --git a/rust/crates/krbr-model/src/library.rs b/rust/crates/krbr-model/src/library.rs
+index 898d0e8..fc7dc84 100644
+--- a/rust/crates/krbr-model/src/library.rs
++++ b/rust/crates/krbr-model/src/library.rs
+@@ -71,15 +71,18 @@ fn step_dll() -> Result<&'static StepDll, String> {
+     Ok(DLL.get_or_init(|| d))
+ }
+ 
++/// The converter's file name
++const STEP_LIB: &str = if cfg!(windows) { "krbr_step.dll" } else { "libkrbr_step.so" };
++
+ fn load_step_dll() -> Result<StepDll, String> {
+     // 配布用の一式の dll\step、exe と同じフォルダの step\、開発中は scripts\build.cmd（CMake）の出力（<repo>/build/release/step）
+-    let mut path = krbr_core::platform::dll_dir("step").join("krbr_step.dll");
++    let mut path = krbr_core::platform::dll_dir("step").join(STEP_LIB);
+     if !path.exists() {
+-        path = krbr_core::platform::exe_dir().join("step").join("krbr_step.dll");
++        path = krbr_core::platform::exe_dir().join("step").join(STEP_LIB);
+     }
+     if !path.exists() {
+-        if let Some(dev) = krbr_core::platform::dev_build_dir("step", "krbr_step.dll") {
+-            path = dev.join("krbr_step.dll");
++        if let Some(dev) = krbr_core::platform::dev_build_dir("step", STEP_LIB) {
++            path = dev.join(STEP_LIB);
+         }
+     }
+     if !path.exists() {
+diff --git a/rust/crates/krbr-render/src/denoiser.rs b/rust/crates/krbr-render/src/denoiser.rs
+index a143279..8f076e3 100644
+--- a/rust/crates/krbr-render/src/denoiser.rs
++++ b/rust/crates/krbr-render/src/denoiser.rs
+@@ -81,7 +81,7 @@ unsafe impl Sync for Oidn {}
+ fn load_oidn() -> Result<Oidn, String> {
+     // 配布用の一式の dll\oidn、exe と同じフォルダ（ほかのアプリに読み込まれた krbr_renderer.dll なら、その DLL の横の
+     // dll\oidn と同じフォルダ）、開発中は scripts\get_oidn.ps1 が置く公式のバイナリ（<repo>/third_party/oidn/bin）
+-    let name = "OpenImageDenoise.dll";
++    let name = if cfg!(windows) { "OpenImageDenoise.dll" } else { "libOpenImageDenoise.so.2" };
+     let (exe, module) = (krbr_core::platform::exe_dir(), krbr_core::platform::module_dir());
+     let candidates = [module.join("dll").join("oidn"), module, exe.join("dll").join("oidn"), exe];
+     let mut path = candidates.iter().map(|d| d.join(name)).find(|p| p.exists()).unwrap_or_else(|| candidates[0].join(name));
+diff --git a/rust/crates/krbr-render/src/studio_env.rs b/rust/crates/krbr-render/src/studio_env.rs
+index 9da352a..f7f0b5f 100644
+--- a/rust/crates/krbr-render/src/studio_env.rs
++++ b/rust/crates/krbr-render/src/studio_env.rs
+@@ -44,6 +44,11 @@ pub fn environment_label(spec: &str) -> String {
+ pub fn load_environment_map(spec: &str) -> Result<ImageF, String> {
+     match spec {
+         STUDIO => Ok(studio_environment(2048)),
++        STUDIO_UNDER => Ok(softboxes(2048, &STUDIO_BOXES, true)),
++        OVERHEAD => Ok(softboxes(2048, &OVERHEAD_BOXES, false)),
++        OVERHEAD_UNDER => Ok(softboxes(2048, &OVERHEAD_BOXES, true)),
++        REAL => Ok(real_environment(2048, false)),
++        REAL_UNDER => Ok(real_environment(2048, true)),
+         s if is_builtin(s) => Err(format!("unknown built-in environment '{s}' (available: {STUDIO})")),
+         s => image_io::load_hdr_image(Path::new(s)),
+     }
+@@ -95,23 +100,39 @@ fn room(d: Vec3) -> f32 {
+     floor + (wall - floor) * t
+ }
+ 
++const fn softbox(azimuth_deg: f32, elevation_deg: f32, half_width_deg: f32, half_height_deg: f32, radiance: f32) -> Softbox {
++    Softbox { azimuth_deg, elevation_deg, half_width_deg, half_height_deg, radiance }
++}
++
++// 既定のカメラ（方位 45°・仰角 35°）から見て、左上に主光源、右に補助光、
++// 天井いっぱいに大きな面光源、基板の向こう側（基板の面に映る向き）に横長の光
++const STUDIO_BOXES: [Softbox; 4] =
++    [softbox(0.0, 90.0, 30.0, 22.0, 3.5), softbox(100.0, 38.0, 14.0, 22.0, 10.0), softbox(-20.0, 22.0, 18.0, 18.0, 3.0), softbox(225.0, 30.0, 40.0, 9.0, 1.2)];
++
++/// The studio upside down, for a camera below the board (`krbr serve`)
++pub const STUDIO_UNDER: &str = "builtin:studio-under";
++/// For a camera that looks straight down on the board (`krbr serve`). The studio's lamp overhead then shines back off the
++/// whole board and washes its colour out, so here it is dim and the light comes from both sides
++pub const OVERHEAD: &str = "builtin:overhead";
++/// The same upside down, for a camera that looks straight up at the board
++pub const OVERHEAD_UNDER: &str = "builtin:overhead-under";
++const OVERHEAD_BOXES: [Softbox; 4] =
++    [softbox(0.0, 90.0, 30.0, 22.0, 0.6), softbox(100.0, 38.0, 22.0, 26.0, 8.0), softbox(-80.0, 38.0, 22.0, 26.0, 6.0), softbox(225.0, 30.0, 40.0, 9.0, 1.2)];
++
+ /// 内蔵のスタジオを width x width/2 の正距円筒の画像として作る（向きはシェーダの dirToUv と同じ）
+ pub fn studio_environment(width: u32) -> ImageF {
+-    // 既定のカメラ（方位 45°・仰角 35°）から見て、左上に主光源、右に補助光、
+-    // 天井いっぱいに大きな面光源、基板の向こう側（基板の面に映る向き）に横長の光
+-    let boxes = [
+-        Softbox { azimuth_deg: 0.0, elevation_deg: 90.0, half_width_deg: 30.0, half_height_deg: 22.0, radiance: 3.5 },
+-        Softbox { azimuth_deg: 100.0, elevation_deg: 38.0, half_width_deg: 14.0, half_height_deg: 22.0, radiance: 10.0 },
+-        Softbox { azimuth_deg: -20.0, elevation_deg: 22.0, half_width_deg: 18.0, half_height_deg: 18.0, radiance: 3.0 },
+-        Softbox { azimuth_deg: 225.0, elevation_deg: 30.0, half_width_deg: 40.0, half_height_deg: 9.0, radiance: 1.2 },
+-    ];
++    softboxes(width, &STUDIO_BOXES, false)
++}
++
++/// Lamps in the grey room as an equirectangular picture, width x width/2. `under` turns it all upside down
++fn softboxes(width: u32, boxes: &[Softbox], under: bool) -> ImageF {
+     let height = (width / 2).max(1);
+     let mut img = ImageF::new(width, height);
+     for j in 0..height {
+         let theta = (j as f32 + 0.5) / height as f32 * std::f32::consts::PI;
+         for i in 0..width {
+             let phi = ((i as f32 + 0.5) / width as f32 - 0.5) * 2.0 * std::f32::consts::PI;
+-            let d = Vec3::new(theta.sin() * phi.sin(), theta.cos(), -theta.sin() * phi.cos());
++            let d = Vec3::new(theta.sin() * phi.sin(), if under { -theta.cos() } else { theta.cos() }, -theta.sin() * phi.cos());
+             let l = room(d) + boxes.iter().map(|b| b.radiance(d)).sum::<f32>();
+             let k = ((j * width + i) * 4) as usize;
+             img.rgba[k..k + 4].copy_from_slice(&[l, l, l, 1.0]);
+@@ -141,6 +162,17 @@ mod tests {
+         assert!(floor > 0.05 && floor < 0.3);
+     }
+ 
++    #[test]
++    fn lights_for_other_cameras() {
++        let grey = |spec: &str| -> Vec<f32> { load_environment_map(spec).unwrap().rgba.chunks_exact(4).map(|p| p[0]).collect() };
++        let (studio, overhead) = (grey(STUDIO), grey(OVERHEAD));
++        // the row overhead is the first one; upside down it is the last one
++        assert!(studio[0] > 3.0 && overhead[0] < 0.25 * studio[0]);
++        for (over, under) in [(studio, grey(STUDIO_UNDER)), (overhead, grey(OVERHEAD_UNDER))] {
++            assert!(over.chunks_exact(2048).zip(under.chunks_exact(2048).rev()).all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3 * x.max(1.0))));
++        }
++    }
++
+     #[test]
+     fn labels() {
+         assert_eq!(describe_environment(STUDIO), EnvironmentName::Builtin("studio".into()));
+@@ -150,3 +182,161 @@ mod tests {
+         assert!(load_environment_map("builtin:nope").is_err());
+     }
+ }
++
++// ---------------------------------------------------------------- a live 3D view's light (added by pcb-flow)
++
++/// The light of a live 3D view of the board in a browser, so a picture from here can take the place of that view. The lamps
++/// there stand a few board diagonals away; here they are infinitely far.
++pub const REAL: &str = "builtin:real";
++/// The same light upside down, for a camera below the board (the live view turns its lamps over too)
++pub const REAL_UNDER: &str = "builtin:real-under";
++
++/// azimuth, elevation (degrees), distance, width, height (board diagonals), light on the board, colour
++const LAMPS: [([f32; 6], [f32; 3]); 4] = [
++    ([-42.0, 38.0, 2.2, 1.45, 1.05, 2.45], [1.0, 0.836, 0.709]),
++    ([118.0, 25.0, 2.1, 2.2, 0.42, 1.75], [0.893, 0.889, 1.0]),
++    ([-12.0, 74.0, 2.4, 1.45, 0.45, 0.72], [1.0, 0.923, 0.846]),
++    ([60.0, 28.0, 2.4, 1.65, 1.1, 0.38], [0.748, 0.804, 1.0]),
++];
++/// Three large pale cards that only show as reflections in the live view: where they stand, their size, their light
++const CARDS: [([f32; 3], [f32; 2], [f32; 3]); 3] = [
++    ([-16.0, 16.0, 10.0], [18.0, 22.0], [1.4, 1.344, 1.26]),
++    ([18.0, 12.0, -16.0], [24.0, 7.0], [1.672, 1.936, 2.2]),
++    ([-4.0, 24.0, -10.0], [12.0, 12.0], [1.44, 1.455, 1.5]),
++];
++/// Light from all round. The live view gives 0.42 from the sky and 0.135 of fill, and its cards light nothing. Here the cards
++/// do light the board (about 0.49), so only the rest comes from the sky
++const SKY: f32 = 0.065;
++
++fn soft_edge(x: f32, w: f32) -> f32 {
++    let e = |v: f32| {
++        let k = v / w.max(1e-4);
++        k / (1.0 + k * k).sqrt()
++    };
++    0.5 * (e(1.0 - x) + e(1.0 + x))
++}
++
++/// Where `d` meets a rectangle seen along `axis`: -1..1 across it, None when it lies behind
++fn on_rect(d: Vec3, axis: Vec3, right: Vec3, up: Vec3, half: [f32; 2]) -> Option<(f32, f32)> {
++    let c = d.dot(axis);
++    (c > 0.05).then(|| (d.dot(right) / c / half[0], d.dot(up) / c / half[1]))
++}
++
++/// The live view's light as an equirectangular picture, width x width/2
++pub fn real_environment(width: u32, under: bool) -> ImageF {
++    let height = (width / 2).max(1);
++    let lamps: Vec<_> = LAMPS
++        .iter()
++        .map(|([az, el, dist, w, h, _], _)| {
++            let axis = direction(*az, *el);
++            let right = Vec3::Y.cross(axis).normalize();
++            (axis, right, axis.cross(right), [w * 0.5 / dist, h * 0.5 / dist])
++        })
++        .collect();
++    let cards: Vec<_> = CARDS
++        .iter()
++        .map(|(at, size, light)| {
++            let at = Vec3::from(*at);
++            let axis = at.normalize();
++            let right = Vec3::new(axis.z, 0.0, -axis.x).normalize();
++            (axis, right, axis.cross(right), [size[0] * 0.5 / at.length(), size[1] * 0.5 / at.length()], Vec3::from(*light))
++        })
++        .collect();
++    // brightest in the middle, as a softbox is
++    let glow = |d: Vec3, k: usize| -> f32 {
++        let (axis, right, up, half) = &lamps[k];
++        on_rect(d, *axis, *right, *up, *half).map_or(0.0, |(x, y)| {
++            let r = (1.0 - (x * x + y * y).sqrt()).max(0.0);
++            soft_edge(x, 0.03) * soft_edge(y, 0.03) * (0.35 + 0.9 * r * r)
++        })
++    };
++    let ray = |i: u32, j: u32| {
++        let theta = (j as f32 + 0.5) / height as f32 * std::f32::consts::PI;
++        let phi = ((i as f32 + 0.5) / width as f32 - 0.5) * 2.0 * std::f32::consts::PI;
++        (Vec3::new(theta.sin() * phi.sin(), theta.cos(), -theta.sin() * phi.cos()), theta.sin())
++    };
++    // how much each lamp's rectangle gives when it is this bright, so that it can be set to the light the live view has
++    let mut sum = [0.0f64; 4];
++    for j in 0..height {
++        for i in 0..width {
++            let (d, s) = ray(i, j);
++            for (k, v) in sum.iter_mut().enumerate() {
++                *v += (glow(d, k) * s) as f64;
++            }
++        }
++    }
++    let pixel = 2.0 * std::f64::consts::PI / width as f64 * std::f64::consts::PI / height as f64;
++    let level: Vec<Vec3> = (0..4).map(|k| Vec3::from(LAMPS[k].1) * (0.9 * LAMPS[k].0[5] as f64 / (sum[k] * pixel).max(1e-9)) as f32).collect();
++
++    let mut img = ImageF::new(width, height);
++    for j in 0..height {
++        for i in 0..width {
++            let (mut d, _) = ray(i, j);
++            if under {
++                d.y = -d.y;
++            }
++            let mut l = Vec3::ZERO;
++            for (k, v) in level.iter().enumerate() {
++                l += *v * glow(d, k);
++            }
++            // the room turns the other way round in the live view's own frame
++            let r = Vec3::new(-d.x, d.y, -d.z);
++            let mut e = Vec3::new(0.82, 0.9, 1.0) * if r.x.abs() > 0.65 && r.y.abs() < 0.48 { 0.002 } else { 0.014 + 0.065 * (-10.0 * (r.y - 0.12) * (r.y - 0.12)).exp() };
++            e += Vec3::new(0.085, 0.088, 0.098) * (1.0 - smoothstep(-0.45, 0.08, r.y));
++            for (axis, right, up, half, light) in &cards {
++                if let Some((x, y)) = on_rect(r, *axis, *right, *up, *half) {
++                    e += *light * (soft_edge(x, 0.06) * soft_edge(y, 0.06) * (1.0 - 0.28 * (x * x + y * y)).max(0.45));
++                }
++            }
++            l += e * 0.45;
++            if d.y > 0.0 {
++                l += Vec3::new(0.93, 0.97, 1.0) * (SKY * std::f32::consts::FRAC_1_PI);
++            }
++            let k = ((j * width + i) * 4) as usize;
++            img.rgba[k..k + 4].copy_from_slice(&[l.x, l.y, l.z, 1.0]);
++        }
++    }
++    img
++}
++
++#[cfg(test)]
++mod real_tests {
++    use super::*;
++
++    /// the light on a flat surface that faces up (or down)
++    fn falls_on(img: &ImageF, up: bool) -> f32 {
++        let (w, h) = (img.width, img.height);
++        let mut e = 0.0f64;
++        for j in 0..h {
++            let theta = (j as f64 + 0.5) / h as f64 * std::f64::consts::PI;
++            let c = if up { theta.cos() } else { -theta.cos() };
++            if c <= 0.0 {
++                continue;
++            }
++            for i in 0..w {
++                let k = ((j * w + i) * 4) as usize;
++                let lum = 0.2126 * img.rgba[k] + 0.7152 * img.rgba[k + 1] + 0.0722 * img.rgba[k + 2];
++                e += lum as f64 * c * theta.sin();
++            }
++        }
++        (e * 2.0 * std::f64::consts::PI / w as f64 * std::f64::consts::PI / h as f64) as f32
++    }
++
++    #[test]
++    fn real_light_is_as_strong_as_the_live_view() {
++        // the live view: 0.9 x (light x sin(elevation) x the colour's luminance) for each lamp, 0.42 of sky, 0.135 of fill
++        let lamps: f32 = LAMPS.iter().map(|(l, c)| 0.9 * l[5] * l[1].to_radians().sin() * (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])).sum();
++        let want = lamps + 0.42 + 0.135;
++        let (above, below) = (real_environment(512, false), real_environment(512, true));
++        let got = falls_on(&above, true);
++        assert!((got / want - 1.0).abs() < 0.08, "{got} against {want}");
++        // turned over, the light comes from below just as strong
++        assert!((falls_on(&below, false) / got - 1.0).abs() < 1e-3);
++        assert!(falls_on(&above, false) < 0.1 * got);
++    }
++
++    #[test]
++    fn real_has_a_name() {
++        assert!(load_environment_map(REAL).is_ok() && load_environment_map(REAL_UNDER).is_ok());
++    }
++}
+diff --git a/rust/crates/krbr-render/src/tonemapper.rs b/rust/crates/krbr-render/src/tonemapper.rs
+index daa30e0..9787345 100644
+--- a/rust/crates/krbr-render/src/tonemapper.rs
++++ b/rust/crates/krbr-render/src/tonemapper.rs
+@@ -97,6 +97,8 @@ struct GlowPass {
+ 
+ pub struct Tonemapper<'a> {
+     ctx: &'a Context,
++    /// The live 3D view's film curve instead of ACES (added by pcb-flow)
++    pub film: bool,
+     width: u32,
+     height: u32,
+     /// 出力（RGBA8）。ふつうは 1 枚。ビューアは、描いている間に表示が前の画像を読めるように複数枚を順に使う
+@@ -157,6 +159,7 @@ impl<'a> Tonemapper<'a> {
+         // 資源は 1 つ作るたびにフィールドへ入れる。途中で失敗して返ると、Drop が作った分だけを破棄する（null は何もしない）
+         let mut t = Self {
+             ctx,
++            film: false,
+             width,
+             height,
+             outs: Vec::new(),
+@@ -274,7 +277,7 @@ impl<'a> Tonemapper<'a> {
+                 Background::Checker => 1.0,
+                 Background::Alpha => 2.0,
+             };
+-            let pc = TonemapPush { exposure_scale, mode: mode as u32, width: self.width, height: self.height, xyz_to_rgb, glow: glow_v, background: Vec4::new(bg, CHECKER_PX, 0.0, 0.0) };
++            let pc = TonemapPush { exposure_scale, mode: mode as u32, width: self.width, height: self.height, xyz_to_rgb, glow: glow_v, background: Vec4::new(bg, CHECKER_PX, if self.film { 1.0 } else { 0.0 }, 0.0) };
+             dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipeline);
+             dev.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[self.sets[slot]], &[]);
+             dev.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, crate::vk::as_bytes(std::slice::from_ref(&pc)));
+diff --git a/rust/krbr/src/main.rs b/rust/krbr/src/main.rs
+index 4ee38b6..8d87cdf 100644
+--- a/rust/krbr/src/main.rs
++++ b/rust/krbr/src/main.rs
+@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
+ 
+ use clap::{Args, Parser, Subcommand};
+ use krbr_app::prepare::{load_board_or_report, model_resolver};
++#[cfg(windows)]
+ use krbr_app::viewer::{parse_render_ratio, parse_render_size, RenderSize, TestOptions};
+ use krbr_core::{info, log};
+ use krbr_kicad::{load_board, Board};
+@@ -41,9 +42,12 @@ enum Command {
+     /// render offscreen to PNG (tone mapped) and EXR (linear)
+     Render(Box<RenderArgs>),
+     /// real-time viewer window (default command when the first argument is a .kicad_pcb)
++    #[cfg(windows)]
+     View(Box<ViewArgs>),
+     /// headless: re-render whenever the board is saved (no window)
+     Watch(Box<WatchArgs>),
++    /// keep the board on the GPU and draw it from the camera positions read from stdin (no window; see serve.rs)
++    Serve(Box<ServeArgs>),
+     /// list Vulkan devices and check ray tracing support
+     Probe,
+     /// material assignment (OpenPBR materials, per model / per reference)
+@@ -131,6 +135,7 @@ enum MaterialCmd {
+     },
+     /// development: render the swatches of the built-in materials (RGB and spectral) with many samples and OIDN,
+     /// for embedding in the exe (rebuild afterwards)
++    #[cfg(windows)]
+     BakeSwatches {
+         /// samples per swatch
+         #[arg(long, default_value_t = krbr_app::swatch_cache::BAKE_SPP)]
+@@ -285,8 +290,15 @@ struct RenderArgs {
+     /// substrate material: a name from the material library (krbr material list), e.g. glass_frosted; fr4 = the default
+     #[arg(long, default_value = "")]
+     substrate: String,
++    /// draw the parts marked "do not populate" too (same as [board] include_dnp = true)
++    #[arg(long)]
++    include_dnp: bool,
++    /// ignore what the viewer remembered for this board (camera, panel settings, environment map)
++    #[arg(long)]
++    fresh: bool,
+ }
+ 
++#[cfg(windows)]
+ #[derive(Args, Debug)]
+ struct ViewArgs {
+     #[command(flatten)]
+@@ -372,6 +384,21 @@ struct WatchArgs {
+     max_updates: u32,
+ }
+ 
++#[derive(Args, Debug)]
++struct ServeArgs {
++    #[command(flatten)]
++    render: RenderArgs,
++    /// end after this many seconds without a request
++    #[arg(long, default_value_t = 120)]
++    idle: u64,
++    /// the lamps and the film of the live 3D view (see serve.rs), instead of --hdr and the usual tone curve
++    #[arg(long, conflicts_with = "hdr")]
++    real: bool,
++    /// put the board on a dark desk
++    #[arg(long)]
++    desk: bool,
++}
++
+ impl RenderArgs {
+     /// default_out：--out を省略したときの出力先
+     fn to_options(&self, default_out: &str) -> krbr_app::RenderOptions {
+@@ -402,7 +429,8 @@ impl RenderArgs {
+             init: self.init,
+             denoise: if self.no_denoise { Some(false) } else if self.denoise { Some(true) } else { None },
+             denoise_strength: self.denoise_strength.map(|v| v.clamp(0.0, 1.0)),
+-            ignore_remembered: false,
++            ignore_remembered: self.fresh,
++            include_dnp: self.include_dnp.then_some(true),
+             builtin_settings_only: false,
+             validate: self.validate,
+             spectral: if self.spectral { Some(true) } else if self.rgb { Some(false) } else { None },
+@@ -638,12 +666,12 @@ fn main() {
+         if args[i].to_lowercase().ends_with(".kicad_pcb") {
+             // 作業フォルダは変えない：view の保存先は基板のフォルダから決め（--out が無ければ）、エクスプローラーからの起動では
+             // 相対パスの指定も無い。ファイルのダイアログも基板・環境マップのフォルダを最初に開く
+-            args.insert(i, "view".into());
++            args.insert(i, if cfg!(windows) { "view" } else { "render" }.into());
+         }
+     }
+     // 基板を指定せずに起動したら（引数なし、または --spectral のようなオプションだけ）、最後にビューアで開いた基板を開く
+     let help = args.iter().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version"));
+-    if !help && args.iter().skip(1).all(|a| a.starts_with('-')) {
++    if cfg!(windows) && !help && args.iter().skip(1).all(|a| a.starts_with('-')) {
+         match krbr_app::remember::last_board() {
+             Some(pcb) if pcb.is_file() => {
+                 eprintln!("opening the last board: {}", pcb.display());
+@@ -670,27 +698,28 @@ fn main() {
+     }
+     // ウィンドウを持たない重いコマンドは、プロセス全体を低優先度にする。ビューアはウィンドウのスレッドを通常のままにして、
+     // 裏の処理のスレッドだけを下げる（krbr_core::platform::lower_thread_priority）
+-    if !cli.normal_priority && matches!(cli.command, Command::Render(_) | Command::Watch(_) | Command::Geom { .. } | Command::Models { .. }) {
++    if !cli.normal_priority && matches!(cli.command, Command::Render(_) | Command::Watch(_) | Command::Serve(_) | Command::Geom { .. } | Command::Models { .. }) {
+         krbr_core::platform::lower_process_priority();
+     }
+     krbr_core::debug!("process priority: {}", if krbr_core::platform::process_priority_is_low() { "below normal" } else { "normal" });
+     if let Some(p) = cli.gpu_limit {
+         krbr_app::remember::set_gpu_limit_for_process(p);
+     }
+-    if matches!(cli.command, Command::Render(_) | Command::Watch(_) | Command::View(_)) {
++    if matches!(cli.command, Command::Render(_) | Command::Watch(_) | Command::Serve(_)) {
+         let p = krbr_app::remember::gpu_limit();
+         if p < 100 {
+             info!("GPU usage limited to about {p} % ({}; --gpu-limit 100 to lift it)", if cli.gpu_limit.is_some() { "--gpu-limit" } else { "set in the viewer" });
+         }
+     }
+     // 表面実装のはんだのシミュレーションは GPU で（デバイスは初めて解くときに作る。作れなければ CPU）
+-    if matches!(cli.command, Command::Render(_) | Command::Watch(_) | Command::View(_) | Command::Bench { .. }) {
++    if matches!(cli.command, Command::Render(_) | Command::Watch(_) | Command::Serve(_) | Command::Bench { .. }) {
+         krbr_app::solder_gpu::install();
+     }
+     let result = match &cli.command {
+         Command::Info { pcb, models } => cmd_info(pcb, *models),
+         Command::Render(args) if args.pcb.is_none() => Err(anyhow::anyhow!("give a .kicad_pcb file (krbr render <board>.kicad_pcb)")),
+         Command::Render(args) => krbr_app::cmd_render(&args.to_options("out/board.png")),
++        #[cfg(windows)]
+         Command::View(args) => {
+             let mut common = args.render.to_options("out/board.png");
+             // S で保存する画像は、--out を付けなければ基板のフォルダに <基板の名前>_000.png（.exr）
+@@ -744,6 +773,8 @@ fn main() {
+         }
+         Command::Watch(args) if args.render.pcb.is_none() => Err(anyhow::anyhow!("give a .kicad_pcb file (krbr watch <board>.kicad_pcb)")),
+         Command::Watch(args) => krbr_app::cmd_watch(&krbr_app::WatchOptions { common: args.render.to_options("out/watch.png"), max_updates: args.max_updates }),
++        Command::Serve(args) if args.render.pcb.is_none() => Err(anyhow::anyhow!("give a .kicad_pcb file (krbr serve <board>.kicad_pcb)")),
++        Command::Serve(args) => krbr_app::cmd_serve(&args.render.to_options("out/serve.png"), std::time::Duration::from_secs(args.idle), krbr_app::serve::Look { real: args.real, desk: args.desk }),
+         Command::Probe => krbr_app::material_cmd::cmd_probe(),
+         Command::Material { cmd } => match cmd {
+             MaterialCmd::List => krbr_app::material_cmd::cmd_material_list(),
+@@ -756,6 +787,7 @@ fn main() {
+                 material: material.clone(),
+                 global: *global,
+             }),
++            #[cfg(windows)]
+             MaterialCmd::BakeSwatches { spp, out } => match out.clone().or_else(krbr_app::swatch_cache::default_bake_dir) {
+                 Some(out) => krbr_app::swatch_cache::bake_builtin(&out, *spp).map_err(|e| anyhow::anyhow!(e)),
+                 None => Err(anyhow::anyhow!("give --out (the source tree's crates/krbr-app/swatches was not found)")),
+diff --git a/rust/rust-toolchain.toml b/rust/rust-toolchain.toml
+index a7b5886..17605f2 100644
+--- a/rust/rust-toolchain.toml
++++ b/rust/rust-toolchain.toml
+@@ -1,3 +1,2 @@
+ [toolchain]
+-# MSVC の ABI で、C++ 側の DLL（OpenCASCADE の変換器、OIDN）とそろえる
+-channel = "stable-x86_64-pc-windows-msvc"
++channel = "1.100.1"
+diff --git a/shaders/tonemap.comp b/shaders/tonemap.comp
+index b775740..a073e6e 100644
+--- a/shaders/tonemap.comp
++++ b/shaders/tonemap.comp
+@@ -68,6 +68,23 @@ vec3 checker(uvec2 p) {
+     return vec3(((q.x + q.y) & 1u) == 0u ? 0.42 : 0.32);
+ }
+ 
++// The live 3D view's film curve, so a picture from here and that view have the same tones.
++// Added by pcb-flow: background.z = 1 asks for it instead of ACES
++float filmCurve(float x) {
++    float n = clamp(((log2(max(x, 1e-10)) + 2.4739311883) * 1.2 - 2.4739311883 + 12.47393) / 16.5, 0.0, 1.0), d = (n - 10.0 / 16.5) * 2.396491;
++    float l = d >= 0.0 ? 0.719617 : 0.562127, p = d >= 0.0 ? 1.489628 : 1.525021;
++    return d / pow(1.0 + pow(abs(d) / l, p), 1.0 / p) + 0.48929125;
++}
++
++vec3 film(vec3 v, vec2 uv) {
++    vec2 c = uv - 0.5;
++    v = max(v, 0.0) * 0.9012504626 * (1.0 - 0.24 * dot(c, c)); // 2^-0.15, and a little darker towards the corners
++    vec3 s = vec3(dot(v, vec3(0.573793, 0.345088, 0.081119)), dot(v, vec3(0.094147, 0.830934, 0.074919)), dot(v, vec3(0.083802, 0.08183, 0.834368)));
++    s = vec3(filmCurve(s.x), filmCurve(s.y), filmCurve(s.z));
++    s = pow(max(vec3(0.0), vec3(dot(s, vec3(1.057168, -0.039414, -0.017754)), dot(s, vec3(-0.023556, 0.984542, 0.039014)), dot(s, vec3(-0.266861, 0.149165, 1.117696)))), vec3(2.4));
++    return clamp(vec3(dot(s, vec3(1.6605, -0.5876, -0.0728)), dot(s, vec3(-0.1246, 1.1329, -0.0083)), dot(s, vec3(-0.0182, -0.1006, 1.1187))), 0.0, 1.0);
++}
++
+ void main() {
+     uvec2 p = gl_GlobalInvocationID.xy;
+     if (p.x >= pc.width || p.y >= pc.height) return;
+@@ -89,7 +106,7 @@ void main() {
+             l = alpha > 0.0 ? l / alpha : vec3(0.0);
+         }
+         if (pc.glow.x > 0.0 && alpha > 0.0) l += glowSample(p) * pc.glow.x;
+-        c = linearToSrgb(acesFitted(l));
++        c = linearToSrgb(pc.background.z > 0.5 ? film(l, (vec2(p) + 0.5) / vec2(pc.width, pc.height)) : acesFitted(l));
+         // 量子化の縞を減らす小さなディザ
+         uint i = p.y * pc.width + p.x;
+         c += (float((i * 2654435761u) & 255u) / 255.0 - 0.5) / 255.0;
+diff --git a/step_dll/krbr_step.cpp b/step_dll/krbr_step.cpp
+index f68569e..841cf03 100644
+--- a/step_dll/krbr_step.cpp
++++ b/step_dll/krbr_step.cpp
+@@ -173,7 +173,7 @@ bool tessellate(const std::filesystem::path& p, double linear, double angular, M
+         }
+         return true;
+     } catch (const Standard_Failure& e) {
+-        error = std::string("OpenCASCADE exception: ") + e.what();
++        error = std::string("OpenCASCADE exception: ") + e.GetMessageString();
+     } catch (const std::exception& e) {
+         error = e.what();
+     }
+diff --git a/step_dll/krbr_step.h b/step_dll/krbr_step.h
+index ec361b6..4faa674 100644
+--- a/step_dll/krbr_step.h
++++ b/step_dll/krbr_step.h
+@@ -9,8 +9,10 @@
+ extern "C" {
+ #endif
+ 
+-#ifdef KRBR_STEP_EXPORTS
++#if defined(KRBR_STEP_EXPORTS) && defined(_WIN32)
+ #define KRBR_STEP_API __declspec(dllexport)
++#elif defined(KRBR_STEP_EXPORTS)
++#define KRBR_STEP_API __attribute__((visibility("default")))
+ #else
+ #define KRBR_STEP_API
+ #endif
