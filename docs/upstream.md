@@ -290,6 +290,12 @@ What moved where:
   at the job timeout with no SES reports `route_session_unwritten`, not
   `route_timeout`, since more time would not help (#1565,
   `tests/test_route_auto.py`, `tests/test_fr_fixed_overlap.py`).
+- Freerouting 2.2.4's queue thread loops with no pause while a job runs, so
+  every route used one core for nothing, and its router recounts every net
+  after every item for a trace message. The overlay now patches
+  `RoutingJobScheduler.class` and `BatchAutorouter.class` too. The routes are
+  the same, byte for byte, when they finish inside their time limit
+  (`tests/test_fr_fixed_overlap.py`).
 - `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
   workspace has no `reports/first-spin/` review yet. The schematic and
   board reviewers' `reports/review-*.json`, if there, are still classed and
