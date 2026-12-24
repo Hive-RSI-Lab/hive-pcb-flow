@@ -543,6 +543,20 @@ def test_ldo_dips_recovers_and_reads_its_loop(spec):
     assert n["loop_pm_deg"] > 45
 
 
+@pytest.mark.parametrize("cout,esr", [(220e-6, 0.025), (47e-6, 0.035)])
+def test_an_ldo_with_a_tantalum_output_dips_by_its_esr(cout, esr):
+    """The capacitor's zero comes a decade or more before `ugf`. The gain
+    went flat there and never crossed one at `ugf`, so a 3 A edge dipped
+    5.6 mV where the capacitor's own ESR drops 75 mV (ISL75051A board:
+    67 mV measured)."""
+    n = run("regulator", {"topology": "ldo", "vin": 3.3, "vout": 2.5,
+                          "iout": 3, "i_lo": 0, "cout": cout, "esr": esr,
+                          "slew": 30e6, "temps": [25]})["nominal"]
+    assert n["loop_fc_hz"] == pytest.approx(300e3, rel=0.15)
+    assert n["loop_pm_deg"] > 60
+    assert 0.7 * 3 * esr < n["step_dip"] * 2.5 < 1.3 * 3 * esr
+
+
 def test_the_default_sampling_q_lowers_the_phase_margin_and_is_assumed():
     p = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 2, "l": 4.7e-6,
          "cout": 44e-6, "fsw": 500e3, "rc": 60e3, "cc": 4.7e-9,

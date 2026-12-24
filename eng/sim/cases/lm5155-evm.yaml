@@ -58,6 +58,13 @@ rows:
   - key: fc_6v
     kind: loop_fc
     metric: loop_fc_hz
+    err: 0.44417
+    cause: >-
+      Not settled. The crossover fits 0.7 of the model's gain, this
+      board's own load steps fit 0.85 to 0.9 of it, and at 18 V in
+      the crossover is 8 % low instead. The plot's gain falls steeply
+      there and has a kink just past the crossover, at about 2.2 kHz.
+      No factor was added.
     blind: 2946.1
     meas: 2040
     read: 50
@@ -66,6 +73,7 @@ rows:
   - key: pm_6v
     kind: loop_pm
     metric: loop_pm_deg
+    err: 2.4034
     blind: 67.403
     meas: 65
     read: 1.5
@@ -74,6 +82,7 @@ rows:
   - key: gm_6v
     kind: loop_gm
     metric: loop_gm_db
+    err: 1.0432
     blind: 14.443
     meas: 13.4
     read: 0.4
@@ -83,6 +92,7 @@ rows:
     kind: step_dv
     with: {i_lo: 1.0}
     metric: step_dip
+    err: -0.12952
     blind: 0.19847
     meas: 0.228
     read: 0.005
@@ -94,6 +104,7 @@ rows:
     kind: step_dv
     with: {i_lo: 1.0}
     metric: step_ovs
+    err: -0.07422
     blind: 0.20182
     meas: 0.218
     read: 0.005
@@ -105,6 +116,7 @@ rows:
     kind: loop_fc
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_fc_hz
+    err: -0.080358
     blind: 8938.9
     meas: 9720
     read: 200
@@ -114,6 +126,7 @@ rows:
     kind: loop_pm
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_pm_deg
+    err: 1.4794
     blind: 76.479
     meas: 75
     read: 1.5
@@ -123,6 +136,7 @@ rows:
     kind: loop_gm
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_gm_db
+    err: 1.7233
     blind: 22.123
     meas: 20.4
     read: 0.4
@@ -132,6 +146,7 @@ rows:
     kind: step_dv
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_dip
+    err: -0.047733
     blind: 0.07142
     meas: 0.075
     read: 0.005
@@ -143,6 +158,7 @@ rows:
     kind: step_dv
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_ovs
+    err: 0.043286
     blind: 0.07303
     meas: 0.07
     read: 0.005
