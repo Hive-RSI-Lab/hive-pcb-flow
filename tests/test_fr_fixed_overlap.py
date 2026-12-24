@@ -50,6 +50,34 @@ public class Probe {
 '''
 
 
+TIDY = '''
+import java.lang.reflect.*;
+public class Tidy {
+  static Object field(Class<?> c, Object o, String n) throws Exception {
+    Field f = c.getDeclaredField(n);
+    f.setAccessible(true);
+    return f.get(o);
+  }
+  public static void main(String[] a) throws Exception {
+    var pull = Class.forName("app.freerouting.board.PullTightAlgo");
+    var make = Class.forName("app.freerouting.board.PullTightAlgo45").getDeclaredConstructors()[0];
+    make.setAccessible(true);
+    var limit = Class.forName("app.freerouting.datastructures.TimeLimit");
+    for (int ms : new int[] {1000, 200}) {
+      Object t = field(pull, make.newInstance(null, null, null, ms, null, 0), "time_limit");
+      System.out.println("asked " + ms + " got " + field(limit, t, "time_limit") + ";");
+    }
+    Object late = make.newInstance(null, null, null, 1, null, 0);
+    Thread.sleep(50);
+    var stop = pull.getDeclaredMethod("is_stop_requested");
+    stop.setAccessible(true);
+    System.out.println("stops " + stop.invoke(late) + ";");
+    System.exit(0);
+  }
+}
+'''
+
+
 def test_live_route_along_a_fixed_stub_finishes_and_keeps_the_stub(tmp_path):
     jar = env.find_freerouting_jar()
     java = env.find_java()
@@ -90,7 +118,8 @@ def test_the_overlay_carries_its_class_and_source():
     assert (app / "Freerouting.class").read_bytes()[:4] == b"\xca\xfe\xba\xbe"
     src = (app / "Freerouting.java").read_text(encoding="utf-8")
     assert "RoutingJobState.TIMED_OUT" in src and "hive-pcb-flow#1565" in src
-    for cls in ("management/RoutingJobScheduler", "autoroute/BatchAutorouter"):
+    for cls in ("management/RoutingJobScheduler", "autoroute/BatchAutorouter",
+                "board/PullTightAlgo"):
         assert (app / f"{cls}.class").read_bytes()[:4] == b"\xca\xfe\xba\xbe"
         assert "// pcb-flow:" in (app / f"{cls}.java").read_text(encoding="utf-8")
 
@@ -112,6 +141,27 @@ def test_live_queue_thread_does_not_spin_while_a_job_runs(tmp_path):
     assert r.returncode == 0, r.stderr[-800:]
     busy_ms = int(r.stdout.split("busy_ms=")[1].split()[0])
     assert busy_ms < 500, f"the queue thread used {busy_ms} ms of 2000 ms"
+
+
+def test_live_a_tidy_up_gets_30_s_and_says_when_it_runs_out(tmp_path):
+    """Stock 2.2.4 stops a tidy-up after 1 s of wall clock, so a slow or busy
+    machine routes the same file to a different board. The overlay turns the
+    callers' 1000 ms into 30 s and logs a line when a limit is reached."""
+    jar = env.find_freerouting_jar()
+    java = env.find_java()
+    if jar is None or java is None:
+        pytest.skip("freerouting or java not installed")
+    probe = tmp_path / "Tidy.java"
+    probe.write_text(TIDY, encoding="utf-8")
+    cp = os.pathsep.join([str(routelib.FR_OVERLAY), str(jar)])
+    r = subprocess.run([str(java[0]), "-cp", cp, str(probe)], capture_output=True,
+                       text=True, timeout=120)
+    if "compiler" in r.stderr and "not found" in r.stderr:
+        pytest.skip("this java has no compiler to run the probe")
+    assert r.returncode == 0, r.stderr[-800:]
+    assert "asked 1000 got 30000;" in r.stdout and "asked 200 got 200;" in r.stdout
+    assert "stops true;" in r.stdout
+    assert "pcb-flow: a tidy-up ran out of time" in r.stdout + r.stderr
 
 
 def test_live_freerouting_out_of_heap_fails_fast_as_oom(tmp_path, monkeypatch):

@@ -58,11 +58,12 @@ FR_BASE_FLAGS = ["--gui.enabled=false", "-mt", "1", "-is", "sequential",
 # Freerouting 2.2.4 hangs when a routed trace lies along a fixed wire
 # (BasicBoard.normalize_traces never ends; #477, #657, #665), and its CLI can
 # miss the end of a timed-out job and hang with no SES (#1565). Its queue thread
-# also spins a core for the whole route, and the router recounts every net after
-# every item for a trace message. This folder holds those four classes patched
-# (BasicBoard, Freerouting, RoutingJobScheduler, BatchAutorouter), ahead of the
-# jar on the classpath; its README says how they were built. A later jar gets no
-# overlay: 2.5.0 has its own cap and the CLI fix.
+# also spins a core for the whole route, the router recounts every net after
+# every item for a trace message, and a tidy-up stopped after 1 s of wall clock
+# makes the route depend on the machine's speed. This folder holds those five
+# classes patched (BasicBoard, Freerouting, RoutingJobScheduler, BatchAutorouter,
+# PullTightAlgo), ahead of the jar on the classpath; its README says how they
+# were built. A later jar gets no overlay: 2.5.0 has its own cap and the CLI fix.
 FR_OVERLAY = Path(__file__).resolve().parent / "freerouting_2_2_4"
 FR_OVERLAY_JAR = "freerouting-2.2.4.jar"
 FR_MAIN_CLASS = "app.freerouting.Freerouting"

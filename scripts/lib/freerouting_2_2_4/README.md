@@ -1,9 +1,11 @@
-# Freerouting 2.2.4, four classes patched
+# Freerouting 2.2.4, five classes patched
 
-`app/freerouting/board/BasicBoard.java`, `app/freerouting/Freerouting.java`,
+`app/freerouting/board/BasicBoard.java`, `app/freerouting/board/PullTightAlgo.java`,
+`app/freerouting/Freerouting.java`,
 `app/freerouting/management/RoutingJobScheduler.java` and
 `app/freerouting/autoroute/BatchAutorouter.java` are Freerouting's files at tag
-v2.2.4 (commit 20f1a72), each with one change below, and the `.class` files next to them are those files compiled.
+v2.2.4 (commit 20f1a72), each with one change below, and the `.class` files next
+to them are those files compiled.
 `routelib.build_fr_cmd` puts this folder ahead of `freerouting-2.2.4.jar` on the
 classpath, so the jar itself stays the upstream one. Freerouting is GPL-3.0
 (https://github.com/freerouting/freerouting); these files are under its licence,
@@ -68,6 +70,26 @@ on three boards; on the largest, one pass of 279 connections, processor time wen
 from 13.4 s to 8.3 s. A route cut off by its time limit can differ, as any two
 such runs can.
 
+## PullTightAlgo: a tidy-up gets 30 s of wall clock, not 1 s
+
+**The defect.** After each connection the router tidies the traces near it, and every
+caller gives that 1000 ms of wall clock "to prevent an endless loop". An ordinary
+tidy-up on a big board takes longer than that on a slow or busy machine. It stops
+halfway, the next connections meet different copper, and the same file routes to a
+different board from there on.
+
+**The change.** A limit of 1000 ms counts as 30000 ms. When a tidy-up does reach it,
+the log gets a line starting `pcb-flow: a tidy-up ran out of time`: that route can
+depend on the machine's speed, so don't compare it with another run.
+
+**Measured** on two machines, one about half as fast as the other, on three boards
+of 700 to 1200 open connections: ULX3S for 11 rounds, OrangeCrab and ButterStick for
+8. With 30 s both wrote the same SES byte for byte on all three, and no tidy-up
+reached the limit. The slowest took between 8 and 16 s, on the slower machine. With
+1 s the two had parted on ULX3S in round 4 (396 open connections against 392). The
+faster machine also had tidy-ups past 1 s, so two runs on one busy machine could part
+too. A route cut off by its time limit still differs.
+
 ## Remove them
 
 when the tools move to a later Freerouting: 2.5.0 has `MAX_NORMALIZE_ITERATIONS`
@@ -80,7 +102,7 @@ With a JDK 25, from this folder, the jar copied in for the build only; only the
 
     javac -implicit:none -nowarn -proc:none -sourcepath /nonexistent \
       -cp freerouting-2.2.4.jar -d . app/freerouting/board/BasicBoard.java \
-      app/freerouting/Freerouting.java \
+      app/freerouting/board/PullTightAlgo.java app/freerouting/Freerouting.java \
       app/freerouting/management/RoutingJobScheduler.java \
       app/freerouting/autoroute/BatchAutorouter.java
 
