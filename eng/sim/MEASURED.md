@@ -72,7 +72,11 @@ fit the full gain, so its two measurements disagree and we can't tell which is
 right. The LM3478 misses the other way: its real loop is stiffer than the model.
 No one correction fits both, so none was made. A third boost, the LM5155 board,
 was then predicted blind: nine of its ten numbers are inside the allowed error,
-phase margins within 3 deg. The tenth is the crossover at 6 V in, 44 % high. So
+phase margins within 3 deg. The tenth is the crossover at 6 V in, 44 % high, and
+that one looks like the lab's input supply: a notch at 2.2 kHz that fades as the
+input rises. The guide does not describe the supply, so this is inferred. A boost at
+low input feels its supply, and the block knows only a source resistance (`rsrc`),
+no inductance: measure the loop on the supply the board will really have. So
 the model can be right about a boost, but with one board of two far off, its phase
 margin can still fail a board and never pass one.
 
@@ -212,7 +216,7 @@ number's reading error is in its case file, with the link to the source.
 - **isl75055-evm** ovs: Not explained, same as the dip: 0.150 V is seven times the ESR's whole drop, for under 3 us. With the edge read off the plot the block gives 0.003 V.
 - **lm3478-boost** dip, ovs: Not the averaging: the same circuit stepped cycle by cycle gives the same step (0.332 V dip, 0.346 V overshoot). The error amp's gm spread (365 to 1265 uS) is too small to explain it. A current sense gain four times higher from COMP would (0.10 V), but the sheet does not state that gain, so this is a guess. The guide states no load edge either, and the plotted spike is 1 to 3 pixels wide.
 - **lm3881-seq** gap_3v3_1v1: Input: the converter's power-good and enable delays. The sheets give a 40 us delay for a falling output only, and nothing for the rising one or from enable to the first switching. The block took 40 us and 0; the plot is 0.21 ms longer.
-- **lm5155-evm** fc_6v: Not settled. The crossover fits 0.7 of the model's gain, this board's own load steps fit 0.85 to 0.9 of it, and at 18 V in the crossover is 8 % low instead. The plot's gain falls steeply there and has a kink just past the crossover, at about 2.2 kHz. No factor was added.
+- **lm5155-evm** fc_6v: Most likely the lab's input supply, not the model. The measured gain has a narrow notch at 2.2 kHz, where it crosses zero: 1.9 dB deep at 6 V in, 0.6 at 9 V, 0.4 at 12 V, none at 18 V. Away from it, with typical diode and FET losses put in, the model is within about 1.5 dB from 400 Hz to 30 kHz; those losses move the crossover by only 5 %. A resonance in the supply, fitted to the 6 V notch alone (1 mF, 4.5 uH, 0.22 ohm), gives the other three depths within 0.25 dB and a 6 V crossover of 2.23 kHz. The guide does not describe the supply, so nothing was added and the number stays a miss.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
 - **tps54331-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) reads 21.4 dB. Of the 8.0 dB, the default 5 mOhm ESR is 2.0 (two ceramics are nearer 2 mOhm), the board's higher crossover 2.7, and phase lag that neither circuit has 4.6; the averaging takes 1.2 back. The lag is that of a 530 ns delay. The sheet gives no value that would explain it.
