@@ -3741,7 +3741,8 @@ def _front_board(tmp_path: Path, change: dict | None = None, power: tuple = ()) 
              "ADC": ("1:SCLK 2:CS 3:VSS 4:AIN2", "7:VDD 6:AIN0 5:AIN1"),
              "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2"),
              "ADC4": ("1:SCLK 2:CS 3:VSS", "7:VDD 4:AIN2 6:AIN0 5:AIN1"),
-             "ADC3": ("1:SCLK 2:CS 3:VSS 4:AIN2", "8:DGND 7:VDD 6:AIN0 5:AIN1")}
+             "ADC3": ("1:SCLK 2:CS 3:VSS 4:AIN2", "8:DGND 7:VDD 6:AIN0 5:AIN1"),
+             "ADC5": ("1:SCLK 2:CS 3:VSS 8:REF 4:AIN2", "7:VDD 6:AIN0 5:AIN1")}
     (tmp_path / "front.kicad_sym").write_text(
         "(kicad_symbol_lib (version 20241209) (generator test)\n"
         + "\n".join(_box(n, *map(_pinned, side)) for n, side in boxes.items()) + ")\n",
@@ -3833,6 +3834,37 @@ def test_a_guards_resistor_stands_at_the_converter_pin_that_reads_it(tmp_path, p
     joined = any({sl.cell(tip), sl.cell(near)} <= {sl.cell(p) for p in run}
                  for run in _wire_runs(sheet))
     assert joined is beside
+
+
+def _name_gap(sheet, path, at, name: str) -> float:
+    """From a name's text to the nearest wire or part of another net."""
+    import schem_lint as lint
+    w, h = sl.text_w(name), 1.27
+    turned = re.search(rf'\(label "{name}" \(at {at[0]:g} {at[1]:g} (\d+)\)', path.read_text())[1]
+    box = (at[0], at[1] - h, at[0] + w, at[1]) if turned == "0" else (at[0] - h, at[1] - w, *at)
+    own = next(run for run in _wire_runs(sheet) if (round(at[0], 2), round(at[1], 2)) in run)
+    others = [(min(g[0], g[2]), min(g[1], g[3]), max(g[0], g[2]), max(g[1], g[3]))
+              for g in lint._segs(sheet) if (round(g[0], 2), round(g[1], 2)) not in own]
+    others += [s.body_box(s.at) for s in sheet.syms if s.is_power or not s.ref.startswith("R20")]
+    return min(math.hypot(max(o[0] - box[2], box[0] - o[2], 0), max(o[1] - box[3], box[1] - o[3], 0))
+               for o in others)
+
+
+def test_a_front_ends_ground_names_stand_clear_of_what_is_beside_them(tmp_path):
+    """electrometer's GND_S stood against the buffer's wire at the ground link,
+    and under the -2V5A symbol of the next pin at the converter."""
+    path = _front_board(tmp_path, {
+        "U3": ("front:ADC5", "ADC",
+               ["SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V", "GND_S"]),
+        "R20": (R, "0R", ["GND_S", "GND"])})
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    spots = [(float(x), float(y)) for x, y in
+             re.findall(r'\(label "GND_S" \(at (\S+) (\S+) ', path.read_text(encoding="utf-8"))]
+    assert len(spots) == 2
+    assert all(_name_gap(sheet, path, at, "GND_S") >= sl.STUB - 0.01 for at in spots), spots
 
 
 @pytest.mark.parametrize("both", [False, True])   # the converter on both grounds

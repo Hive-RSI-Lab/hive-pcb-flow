@@ -3425,10 +3425,11 @@ class _Front(_Monitor):
         self.wire(g, gr, (gr[0] + S, gr[1]))
         self.drop(g, (gr[0] + S, gr[1]), (1, 0))
         self.name(g, (xn + S, yg))
+        past = self.apart(conv, C)
         r, p, far = f["gr"]
         reads = [q for q in conv.visible_pins() if self.net(conv, q) is far]
         if len(reads) == 1 and conv.pin_out(reads[0], self.at) == (1, 0):
-            self.read_guard(conv, C, reads[0], f["gr"], g)
+            self.read_guard(conv, C, reads[0], f["gr"], g, past)
         else:
             end = self.put(r, p, (-1, 0), (xg + 2 * S, yg))
             self.wire(g, (xg, yg), (xg + 2 * S, yg))
@@ -3533,9 +3534,13 @@ class _Front(_Monitor):
             ("Converter", [conv, *self.pull_up(conv, C)]),
         ]
         self.own_cap(conv, C)
-        self.supplies(conv, xa, round(max(e[1] for e in C.values()) + 9 * S, 4))
+        # clear of the buffer's wire, which climbs a stub left of the pins: the
+        # ground link's name stood against it
+        self.supplies(conv, round(xa + 2 * S, 4),
+                      round(max(e[1] for e in C.values()) + 9 * S, 4))
 
-    def read_guard(self, conv: Sym, tips: dict, q: Pin, gr: tuple, guard: Net) -> None:
+    def read_guard(self, conv: Sym, tips: dict, q: Pin, gr: tuple, guard: Net,
+                   past: float) -> None:
         """The resistor the guard is read through, on the row of the converter
         pin that reads it, past the names of the other pins there. By the
         amplifier electrometer's R211 was joined to the converter by name
@@ -3546,11 +3551,33 @@ class _Front(_Monitor):
                  if o is not q and conv.pin_out(o, self.at) == (1, 0)
                  and (n := self.net(conv, o)) is not None]
         x = round(x0 + math.ceil((max(names, default=0.0) + 4 * STUB) / STUB) * STUB, 4)
+        x = max(x, round(x0 + math.ceil((past - x0) / STUB + 2) * STUB, 4))
         near = next(k for k in r.visible_pins() if self.net(r, k) is far)
         end = self.put(r, near, (-1, 0), (x, y))
         self.wire(far, (x0, y), (x, y))
         self.name(far, (round(x0 + STUB, 4), y))
         self.port(guard, end, 1)
+
+    def apart(self, conv: Sym, tips: dict) -> float:
+        """A ground that ends on a name, on the row next to a supply's symbol:
+        the name goes out past the symbol, which is wider than a row is high.
+        electrometer's GND_S read as part of the -2V5A over it. How far out
+        the names carried so reach; the converter's edge if there are none."""
+        side = [(q, n) for q in conv.visible_pins() if conv.pin_out(q, self.at) == (1, 0)
+                and (n := self.net(conv, q)) is not None and n.rail]
+        signs = [tips[q.num][1] for q, n in side if _first_name(n)[0] == "power"]
+        out = conv.body_box(self.at)[2]
+        for q, n in side:
+            x0, y = tips[q.num]
+            if _first_name(n)[0] == "power" or all(abs(y - at) >= 2 * STUB for at in signs):
+                continue
+            # the symbol stands a stub out, as long as `drop` makes room for
+            e = (round(x0 + math.ceil((STUB + 13.97) / STUB) * STUB, 4), y)
+            self.wire(n, (x0, y), e)
+            self.drop(n, e, (1, 0))
+            self.done.add((conv.key(), q.num))
+            out = max(out, e[0] + text_w(n.name()))
+        return out
 
     def own_cap(self, conv: Sym, tips: dict) -> None:
         """The converter's own capacitor off a supply it shares, wired to that
