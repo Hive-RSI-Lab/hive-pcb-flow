@@ -1118,6 +1118,13 @@ ripped, one Freerouting rung left 54 unconnected and 16 DRC errors.
 no DRC errors. What remained was a 0.4 mm-pitch QFN pocket walled in by a
 VBUS_IN track and a 77 mm long haul.
 
+Once a BGA's signals have escaped and the planes are poured, give its power
+and ground balls their vias: `pcb-flow supply_balls --pcb ... --ref U1`. It
+chooses every via together, because at 1.0 mm pitch with 0.5 mm between holes
+the balls compete for the same spots. A power ball outranks a ground ball, and
+a ball that can't be reached is a `supply_ball_open` warning naming the nets
+in its way. `--dry-run` only plans; `--width NET=MM` sets a net's wire width.
+
 Before the planes go in, fan out the power and ground pins that need a via:
 `pcb-flow route_escape --pcb ... --pads U5.3,U5.7,L1.1` puts a via next to
 each named pad of any part (a QFN or SOT pin, an inductor's pad) where it

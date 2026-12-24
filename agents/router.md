@@ -57,6 +57,14 @@ rules as routing constraints; cite the record id when you apply one.
    (`left_for_routers`) are ordinary route_critical / route_auto work; a
    0.5 mm field that fails the budget needs via-in-pad or HDI, which is
    a fab decision for the person, not a script to write.
+   Supply balls next: route_escape leaves the power and ground balls
+   without a via. As soon as the planes are poured, and before the slow
+   signals are routed, run `scripts/supply_balls.py --pcb <board>`. It
+   places all their vias at once (one at a time runs out of holes at
+   1.0 mm pitch), shares a via only when it must, refills, and keeps the
+   board only if DRC did not get worse. A `supply_ball_open` warning names
+   the nets in the way: move those and run it again, or widen the plane
+   for `no_plane`. Then `power_width` judges the widths.
    Power first: before the fan-out, route_escape vias every power pad that
    has an inner plane (`stitch_vias --nets power --pads-only`, BGA balls
    left to the fan-out), so the escape routes around the plane vias rather
