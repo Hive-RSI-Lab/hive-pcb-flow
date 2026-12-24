@@ -178,6 +178,13 @@ Consumers per key (script -> phase):
   // between the regulator and its plane can pass unseen. Add "source_ref"
   // (a ref: the regulator, or the part where its feedback senses, to get
   // the drop it does not correct) and "sinks": [{ref, current_a}] to the entry.
+  // With both, each strip of the net's pours is judged at the current that
+  // crosses it: check_irdrop reports strip_over_current, and check_current
+  // uses that in place of its full-current pour_neckdown when the sinks add
+  // up to current_a. A negative current_a on a sink feeds current in. A
+  // ground net needs that: the connector is its source_ref, each load is a
+  // sink, and each regulator's ground pins are a negative sink that takes its
+  // output's return back out. current_a is then the sum of the loads.
   // irdrop_mv_max and jmax_a_per_mm are the rail's limits (irdrop_excess,
   // current_density_excess); cell_mm sets the grid (0.015..0.4 mm).
   // check_pdn_z (P8): a rail is judged only with pdn_target_mohm (the

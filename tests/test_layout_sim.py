@@ -37,6 +37,7 @@ PYTHON = sys.executable
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import check_irdrop  # noqa: E402
+from check_current import amps_for_width  # noqa: E402
 from _perf import assert_under  # noqa: E402
 import check_pdn_z  # noqa: E402
 import geom  # noqa: E402
@@ -333,6 +334,116 @@ def test_limits_violations_and_cli_exit_codes(tmp_path):
          "--constraints", str(cons)], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["status"] == "pass"
+
+
+# ============================================================ pure: strips
+
+def _pinched(web: float, run: float) -> list:
+    """20 x 4 mm sheet cut down to a web `web` wide and `run` long at x=10."""
+    a, b = 10 - run / 2, 10 + run / 2
+    y0, y1 = 2 - web / 2, 2 + web / 2
+    return [(0, 0), (a, 0), (a, y0), (b, y0), (b, 0), (20, 0), (20, 4),
+            (b, 4), (b, y1), (a, y1), (a, 4), (0, 4)]
+
+
+def _strip_board(tmp_path_factory, name, web, run, extra="", net="P"):
+    return _board(
+        tmp_path_factory, name, _zone(net, "F.Cu", _pinched(web, run))
+        + _fp("J1", 0.6, 2.0, [("1", 0, 0, 0.6, 3.6, "F.Cu", net)])
+        + _fp("J2", 19.4, 2.0, [("1", 0, 0, 0.6, 3.6, "F.Cu", net)]) + extra)
+
+
+def _over(vs) -> list:
+    return [v for v in vs if v["kind"] == "strip_over_current"]
+
+
+PINCH_ENTRY = {"net": "P", "current_a": 3.0, "source_ref": "J1", "dt_c": 10,
+               "sinks": [{"ref": "J2", "current_a": 3.0}], "cell_mm": 0.1}
+
+
+def test_long_thin_web_is_an_error(tmp_path_factory):
+    """3 A down a 0.5 x 8 mm web: 16 squares, 24 mV, ~10 C over its ends."""
+    bg = _strip_board(tmp_path_factory, "web_long", 0.5, 8.0)
+    vs, facts = check_irdrop.check_net(bg, dict(PINCH_ENTRY))
+    (v,) = _over(vs)
+    assert v["severity"] == "error" and v["layer"] == "F.Cu"
+    assert v["width_mm"] == pytest.approx(0.5, abs=0.01)
+    assert v["current_a"] == pytest.approx(3.0, rel=0.03)
+    assert v["rated_a"] == pytest.approx(
+        amps_for_width(0.5, 0.035, 10.0), rel=0.02)
+    volts = 3.0 * RS_1OZ * 8.0 / 0.5
+    # read higher by the two grids' difference, never lower than the formula
+    margin = (1.0 + facts["richardson_delta"]) ** 2
+    assert v["rise_c"] == pytest.approx(
+        margin * volts ** 2 / (8 * 1.72e-8 * 390), rel=0.05)
+    assert 6.0 <= v["pos"][0] <= 14.0
+    assert facts["strips"][0]["share"] > 1.0
+
+
+def test_shorter_web_is_a_warning_and_a_neck_is_counted(tmp_path_factory):
+    """The same 0.5 mm: 4 mm of it warms by a few C, 0.6 mm by next to
+    nothing because the wide copper at both ends cools it."""
+    bg = _strip_board(tmp_path_factory, "web_mid", 0.5, 4.0)
+    (v,) = _over(check_irdrop.check_net(bg, dict(PINCH_ENTRY))[0])
+    assert v["severity"] == "warning" and 1.0 < v["rise_c"] < 5.0
+    bg = _strip_board(tmp_path_factory, "web_short", 0.5, 0.6)
+    vs, facts = check_irdrop.check_net(bg, dict(PINCH_ENTRY))
+    assert _over(vs) == [] and facts["strips_cool"] == 1
+    top = facts["strips"][0]
+    assert top["share"] > 1.0 and top["rise_c"] < 1.0
+    assert top["width_mm"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_wide_web_or_little_current_is_not_reported(tmp_path_factory):
+    bg = _strip_board(tmp_path_factory, "web_wide", 3.0, 8.0)
+    assert _over(check_irdrop.check_net(bg, dict(PINCH_ENTRY))[0]) == []
+    # the thin web again, but its far end draws 0.1 A of the net's 3 A
+    bg = _strip_board(
+        tmp_path_factory, "web_idle", 0.5, 8.0,
+        extra=_fp("J3", 3.0, 2.0, [("1", 0, 0, 0.6, 3.6, "F.Cu", "P")]))
+    entry = dict(PINCH_ENTRY, sinks=[{"ref": "J3", "current_a": 2.9},
+                                     {"ref": "J2", "current_a": 0.1}])
+    assert _over(check_irdrop.check_net(bg, entry)[0]) == []
+
+
+def test_two_webs_share_the_current(tmp_path_factory):
+    """A via's clearance hole in the web leaves two strips, each judged at
+    its own half of the current and its own width."""
+    pts = _pinched(1.8, 2.0)
+    # one polygon with the hole cut in through a hairline slot from above
+    pts = pts[:8] + [(11, 2.9), (10.001, 2.9), (10.001, 2.4), (11, 2.4),
+                     (11, 1.6), (9, 1.6), (9, 2.4), (10, 2.4), (10, 2.9)] \
+        + pts[9:]
+    bg = _board(
+        tmp_path_factory, "web_two", _zone("P", "F.Cu", pts)
+        + _fp("J1", 0.6, 2.0, [("1", 0, 0, 0.6, 3.6, "F.Cu", "P")])
+        + _fp("J2", 19.4, 2.0, [("1", 0, 0, 0.6, 3.6, "F.Cu", "P")]))
+    facts = check_irdrop.check_net(bg, dict(PINCH_ENTRY))[1]
+    webs = [s for s in facts["strips"] if s["width_mm"] < 0.6]
+    assert len(webs) >= 2
+    assert {s["pos"][1] < 2.0 for s in webs} == {True, False}
+    assert all(1.2 < s["amps"] < 1.8 for s in webs)
+
+
+def test_without_sinks_a_strip_is_a_warning_that_says_why(tmp_path_factory):
+    bg = _strip_board(tmp_path_factory, "web_guess", 0.5, 8.0)
+    entry = {k: v for k, v in PINCH_ENTRY.items() if k != "sinks"}
+    (v,) = _over(check_irdrop.check_net(bg, entry)[0])
+    assert v["severity"] == "warning" and "source_ref and sinks" in v["msg"]
+
+
+def test_ground_return_with_a_negative_sink(tmp_path_factory):
+    """Ground: the load at J2 returns 3 A, the regulator at J3 takes 2.9 A
+    of it back out, so only 0.1 A crosses the web to the connector J1."""
+    bg = _strip_board(
+        tmp_path_factory, "web_gnd", 0.5, 8.0, net="GND",
+        extra=_fp("J3", 17.0, 2.0, [("1", 0, 0, 0.6, 3.6, "F.Cu", "GND")]))
+    entry = dict(PINCH_ENTRY, net="GND")
+    assert _over(check_irdrop.check_net(bg, entry)[0])
+    entry["sinks"] = entry["sinks"] + [{"ref": "J3", "current_a": -2.9}]
+    vs, facts = check_irdrop.check_net(bg, entry)
+    assert _over(vs) == []
+    assert facts["worst_drop_mv"] < 3.0
 
 
 # ============================================================ corpus: irdrop

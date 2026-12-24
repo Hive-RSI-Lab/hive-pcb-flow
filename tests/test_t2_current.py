@@ -4296,3 +4296,87 @@ def test_regulator_ground_through_one_via(tmp_path_factory, vias, fires):
     assert bool(found) is fires
     if fires:
         assert found[0]["regulator"] == "U1" and found[0]["pads"] == ["U1.2"]
+
+
+# ---- pour necks judged at the solved current (#2087) -----------------------
+
+def _pinch_body(run: float) -> str:
+    """A 20 x 4 mm F.Cu pour with a 0.5 mm web `run` long at x = 10; vias
+    and a pad at each end, J3 left of the web too."""
+    a, b = 10 - run / 2, 10 + run / 2
+    pts = [(0, 0), (a, 0), (a, 1.75), (b, 1.75), (b, 0), (20, 0), (20, 4),
+           (b, 4), (b, 2.25), (a, 2.25), (a, 4), (0, 4)]
+    xy = " ".join(f"(xy {x} {y})" for x, y in pts)
+    pads = "".join(f"""  (footprint "t:C" (at {x} 2) (layer "F.Cu")
+    (property "Reference" "{ref}" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 0.6 3.6) (layers "F.Cu") (net "PWR")))
+""" for ref, x in (("J1", 0.6), ("J3", 3.0), ("J2", 19.4)))
+    return f"""  (zone (net "PWR") (layer "F.Cu")
+    (polygon (pts (xy 0 0) (xy 20 0) (xy 20 4) (xy 0 4)))
+    (filled_polygon (layer "F.Cu") (pts {xy})))
+  (via (at 4.5 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "PWR"))
+  (via (at 17 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "PWR"))
+{pads}"""
+
+
+def _pinch_entry(at_j2: float, **extra) -> dict:
+    return dict({"net": "PWR", "current_a": 3.0, "dt_c": 10, "cell_mm": 0.05,
+                 "source_ref": "J1",
+                 "sinks": [{"ref": "J2", "current_a": at_j2},
+                           {"ref": "J3", "current_a": 3.0 - at_j2}]}, **extra)
+
+
+@pytest.fixture(scope="module")
+def pinch_bg(tmp_path_factory):
+    return _board(tmp_path_factory, "pinch", _pinch_body(8.0))
+
+
+def test_neck_nobody_draws_through_is_dropped(pinch_bg):
+    """0.1 A of the 3 A crosses the web: an error at the whole budget, none
+    once source_ref and sinks say so."""
+    plain = {"net": "PWR", "current_a": 3.0, "dt_c": 10}
+    vs, facts = check_current.check_net(pinch_bg, plain)
+    assert [v["severity"] for v in _kinds(vs, "pour_neckdown")] == ["error"]
+    assert "solved_necks" not in facts
+    vs, facts = check_current.check_net(pinch_bg, _pinch_entry(0.1))
+    assert _kinds(vs, "pour_neckdown") == []
+    assert len(facts["solved_necks"]["replaced"]) == 1
+
+
+def test_neck_carrying_its_current_stays_an_error(pinch_bg):
+    vs, facts = check_current.check_net(pinch_bg, _pinch_entry(3.0))
+    (v,) = _kinds(vs, "pour_neckdown")
+    assert v["severity"] == "error" and v["solved"] is True
+    assert v["current_a"] == pytest.approx(3.0, rel=0.03)
+    assert v["neck_mm"] == pytest.approx(0.5, abs=0.01)
+    assert v["required_mm"] > 1.0
+
+
+def test_full_budget_neck_stays_when_the_solve_cannot_judge(pinch_bg):
+    """Sinks that leave out part of the budget, or can't be reached: the
+    full-budget error stays and the facts say why."""
+    short = _pinch_entry(0.1, sinks=[{"ref": "J2", "current_a": 0.1}])
+    vs, facts = check_current.check_net(pinch_bg, short)
+    (v,) = _kinds(vs, "pour_neckdown")
+    assert v["severity"] == "error" and "solved" not in v
+    assert "0.1 A of the 3 A" in facts["solved_necks"]["why_not"]
+    gone = _pinch_entry(0.1, sinks=[{"ref": "J9", "current_a": 3.0}])
+    vs, facts = check_current.check_net(pinch_bg, gone)
+    assert len(_kinds(vs, "pour_neckdown")) == 1
+    assert facts["solved_necks"]["why_not"]
+
+
+def test_solved_neck_reads_high_by_the_grid_difference(pinch_bg):
+    """A coarse grid is off by up to 25%: the voltage along the web is read
+    that much higher; past 25% the full-budget error stays."""
+    fine = _kinds(check_current.check_net(pinch_bg, _pinch_entry(3.0))[0],
+                  "pour_neckdown")[0]
+    vs, facts = check_current.check_net(
+        pinch_bg, _pinch_entry(3.0, cell_mm=0.1))
+    (v,) = _kinds(vs, "pour_neckdown")
+    assert v["solved"] is True and v["rise_c"] > fine["rise_c"]
+    vs, facts = check_current.check_net(
+        pinch_bg, _pinch_entry(0.1, cell_mm=0.3))
+    (v,) = _kinds(vs, "pour_neckdown")
+    assert "solved" not in v
+    assert "not converged" in facts["solved_necks"]["why_not"]

@@ -60,6 +60,34 @@ COARSER grid instead (fact refine: "coarsened") so runtime stays bounded.
 delta > 10% -> warning kind grid_unconverged. Reported numbers always come
 from the finer grid of the pair.
 
+STRIPS (#2087): the solved current in each strip against the width it needs.
+The rating is check_current's IPC-2152 fit, but at the current that really
+crosses the strip instead of the net's whole budget:
+ - along each layer's centre lines (cells no nearer an edge than their
+   neighbours) a line is drawn across the flow to the copper's edge on both
+   sides, and the current through it is summed;
+ - a strip within STRIP_NEAR of its rating gets its width measured again on
+   the drawn copper, since a grid cell can be a third of a web's width;
+ - over-rated lines within STRIP_JOIN_MM on one layer are one strip. How hot it
+   can get comes from the voltage along it: between two ends at one
+   temperature a conductor of ANY shape rises by at most V^2 / (8 rho k),
+   ~1.9 C at 10 mV. The board's own cooling is left out, so this reads high;
+   the ends are taken at the copper they join, which is warm itself, so an
+   error is a rise over HALF the entry's dt_c. Down to a TENTH of dt_c it is
+   a warning. Under that it is only counted (fact strips_cool): a neck at a
+   pin or between two via holes is short and its ends cool it.
+The voltage is read higher by delta, the two grids' difference. A web thinner
+than a cell can be missing from the grid; if it is the only way to a sink
+that is kind sink_disconnected.
+Kind strip_over_current; the fullest strips of each net are facts ("strips"),
+over-rated or not. This needs to know who draws what: with neither source_ref
+nor sinks the current is spread evenly over the net's pads, so what is found
+is a warning at most and says so.
+
+A sink with a NEGATIVE current_a feeds current in. That's how a ground net is
+described: each load returns its current, each regulator's ground pins take
+the output's return back out, and the connector is the source_ref.
+
 Outputs (checklib report): per net - total resistance source->worst sink
 (worst sink mean drop / injected current), worst-node IR drop mV, sheet
 current density maxima (A/mm) with [x, y] + layer, neck locations. Violations
@@ -88,7 +116,7 @@ from pathlib import Path
 
 import numpy as np
 import shapely
-from scipy import sparse
+from scipy import ndimage, sparse
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import LinearOperator, cg, splu, spsolve
 from scipy.spatial import cKDTree
@@ -116,6 +144,13 @@ CG_RTOL = 1e-10            # CG's relative residual target
 CG_MAXITER = 500           # then the sparse LU is the fallback
 MG_COARSE_UNKNOWNS = 3000  # multigrid's coarsest level, solved by LU
 MG_MAX_LEVELS = 16
+STRIP_NEAR = 0.6           # share of its rating from which a strip is measured
+STRIP_JOIN_MM = 0.6        # over-rated lines this close are one strip
+STRIP_MAX_MM = 30.0        # a line across the flow stops here on each side
+STRIP_KEEP = 5             # fullest strips reported per net
+STRIP_HOT = 0.5            # an over-rated strip is an error over this * dt_c
+STRIP_COOL = 0.1           # ... and is only counted up to this * dt_c
+K_CU_W_MK = 390.0          # thermal conductivity of copper
 RASTER_POINTS = 4_000_000  # cell centers tested per contains_xy call
 
 
@@ -512,9 +547,10 @@ def assemble(grid: NetGrid):
 # ============================================================ solve one grid
 
 def solve_grid(bg: geom.BoardGeom, entry: dict, net: str, layers: list[str],
-               cell: float, probe_refs=()):
+               cell: float, probe_refs=(), strips: bool = False):
     """Build + solve the resistor grid at one cell size. Returns a dict of
-    raw results (voltages folded into summary numbers, no arrays)."""
+    raw results (voltages folded into summary numbers, no arrays). `strips`
+    also judges every strip's current (strip_loads)."""
     grid = NetGrid(bg, net, layers, cell)
     adj, vias_used, vias_skipped = assemble(grid)
 
@@ -561,7 +597,7 @@ def solve_grid(bg: geom.BoardGeom, entry: dict, net: str, layers: list[str],
     sink_pad_count = 0
     sink_drop_nodes: dict[str, list[np.ndarray]] = {}
     for ref, pad, amps in sink_currents(entry, groups, source_ref):
-        if amps <= 0:
+        if amps == 0:
             continue
         nodes = pad_nodes(pad)
         nodes = nodes[kept[nodes]] if len(nodes) else nodes
@@ -575,7 +611,7 @@ def solve_grid(bg: geom.BoardGeom, entry: dict, net: str, layers: list[str],
                 SCRIPT, kind="sink_disconnected"))
             continue
         b[nodes] -= amps / len(nodes)
-        injected += amps
+        injected += max(amps, 0.0)       # a negative sink feeds current in
         sink_pad_count += 1
         sink_drop_nodes.setdefault(ref, []).append(nodes)
     if injected <= 0:
@@ -627,6 +663,8 @@ def solve_grid(bg: geom.BoardGeom, entry: dict, net: str, layers: list[str],
         "worst_drop_v": float(drop[worst_node]),
         "jmax": jmax, "jmax_pos": jmax_pos, "jmax_layer": jmax_layer,
         "necks": necks,
+        "strips": (strip_loads(grid, v, float(entry.get("dt_c", 10.0)))
+                   if strips else []),
         "vias_used": vias_used, "vias_skipped": vias_skipped,
         "solver": dict(solver, unknowns=int(len(unknown))),
         "warnings": warnings,
@@ -854,6 +892,134 @@ def current_density(grid: NetGrid, v: np.ndarray):
     return jmax, jmax_pos, jmax_layer, necks
 
 
+def _flow(grid: NetGrid, v: np.ndarray, layer: str):
+    """(kx, ky) A/mm per in-copper cell of the layer: current_density's cell
+    average, with its direction."""
+    n0, cnt = grid.n0[layer], len(grid.keys[layer])
+    g = 1.0 / sheet_res_ohm_sq(grid.bg.stackup.copper_thickness[layer])
+    out = []
+    for a, b, _ka, _kb in grid.layer_edges(layer):
+        w = 0.5 * g * (v[a] - v[b]) / grid.cell
+        out.append(np.bincount(a - n0, weights=w, minlength=cnt)
+                   + np.bincount(b - n0, weights=w, minlength=cnt))
+    return out
+
+
+def _across(grid: NetGrid, layer: str, kx, ky, ii, jj):
+    """(amps, width_mm) of the line across the flow through each cell
+    (ii, jj): walked half a cell at a time to the copper's edge both ways."""
+    h, keys = grid.cell, grid.keys[layer]
+    mask = grid.mask[layer]
+    at = np.searchsorted(keys, ii * grid.nx + jj)
+    mag = np.hypot(kx[at], ky[at])
+    ux, uy = kx[at] / mag, ky[at] / mag
+    amps, width = np.zeros(len(ii)), np.zeros(len(ii))
+    steps = int(STRIP_MAX_MM / (0.5 * h))
+    for side in (1.0, -1.0):
+        live = np.arange(len(ii))
+        for k in range(steps):
+            d = side * 0.5 * (k + 0.5)              # in cells
+            i = np.rint(ii[live] + d * ux[live]).astype(np.int64)
+            j = np.rint(jj[live] - d * uy[live]).astype(np.int64)
+            ok = (i >= 0) & (j >= 0) & (i < grid.ny) & (j < grid.nx)
+            ok[ok] = mask[i[ok], j[ok]]
+            live, i, j = live[ok], i[ok], j[ok]
+            if not len(live):
+                break
+            c = np.searchsorted(keys, i * grid.nx + j)
+            amps[live] += (kx[c] * ux[live] + ky[c] * uy[live]) * 0.5 * h
+            width[live] += 0.5 * h
+    return amps, width, ux, uy
+
+
+def _drawn_width(poly, x: float, y: float, ux: float, uy: float,
+                 guess: float) -> float | None:
+    """Length of the line across (ux, uy) through (x, y) inside the drawn
+    copper; None when (x, y) isn't in it."""
+    r = guess + 1.0
+    near = shapely.clip_by_rect(poly, x - r, y - r, x + r, y + r)
+    line = shapely.LineString([(x + r * uy, y - r * ux),
+                               (x - r * uy, y + r * ux)])
+    here = shapely.Point(x, y)
+    for part in shapely.get_parts(shapely.intersection(line, near)):
+        if part.distance(here) < 1e-6:
+            return float(part.length)
+    return None
+
+
+def strip_loads(grid: NetGrid, v: np.ndarray, dt_c: float) -> list[dict]:
+    """The strips at STRIP_NEAR of their rating or more, fullest first:
+    [{layer, pos, width_mm, amps, rated_a, share, drop_v, rise_c}] (module
+    docstring, STRIPS). drop_v is the voltage along the over-rated run."""
+    from check_current import amps_for_width   # it imports this module
+    h, out = grid.cell, []
+    for layer in grid.layers:
+        keys, n0 = grid.keys[layer], grid.n0[layer]
+        if not len(keys):
+            continue
+        cu = grid.bg.stackup.copper_thickness[layer]
+        kx, ky = _flow(grid, v, layer)
+        dist = ndimage.distance_transform_edt(
+            np.pad(grid.mask[layer], 1))[1:-1, 1:-1]
+        ridge = ndimage.maximum_filter(dist, 3) - dist < 0.75
+        ii, jj = np.divmod(keys, grid.nx)
+        sel = ridge[ii, jj] & (np.hypot(kx, ky) > 0)
+        ii, jj, node = ii[sel], jj[sel], n0 + np.flatnonzero(sel)
+        if not len(ii):
+            continue
+        amps, width, ux, uy = _across(grid, layer, kx, ky, ii, jj)
+        ws = np.geomspace(0.5 * h, 2 * STRIP_MAX_MM + h, 200)
+        rated = np.interp(width, ws, [amps_for_width(w, cu, dt_c) for w in ws])
+        poly = grid.bg.net_copper(grid.net, layer)
+        lines = []                       # (share, k, width, rated)
+        for k in np.flatnonzero(amps >= STRIP_NEAR * rated):
+            x, y = grid.cell_center(int(ii[k]), int(jj[k]))
+            w = _drawn_width(poly, x, y, ux[k], uy[k], float(width[k]))
+            if w is None:
+                w = float(width[k])
+            can = amps_for_width(w, cu, dt_c)
+            share = float(amps[k]) / can
+            if share >= STRIP_NEAR:
+                lines.append((share, int(k), w, can))
+        if not lines:
+            continue
+        pts = np.array([[grid.xs[jj[k]], grid.ys[ii[k]]]
+                        for _s, k, _w, _c in lines])
+        over = np.array([s > 1.0 for s, *_ in lines])
+        # over-rated lines join with over-rated ones only, so a long run
+        # just under its rating doesn't stretch the strip
+        label = np.zeros(len(lines), dtype=np.int64)
+        base = 0
+        for group in (over, ~over):
+            idx = np.flatnonzero(group)
+            if not len(idx):
+                continue
+            pairs = cKDTree(pts[idx]).query_pairs(
+                max(STRIP_JOIN_MM, 1.5 * h), output_type="ndarray")
+            n, lab = connected_components(sparse.coo_matrix(
+                (np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])),
+                shape=(len(idx), len(idx))), directed=False)
+            label[idx] = base + lab
+            base += n
+        for lab in range(base):
+            mine = np.flatnonzero(label == lab)
+            share, k, w, can = max(lines[m] for m in mine)
+            volts = v[node[[lines[m][1] for m in mine]]]
+            kmax = float(np.hypot(kx[sel][k], ky[sel][k]))
+            # the run's ends lie half a cell past its first and last lines
+            drop = float(volts.max() - volts.min()) \
+                + kmax * h * sheet_res_ohm_sq(cu)
+            out.append({
+                "layer": layer,
+                "pos": [float(grid.xs[jj[k]]), float(grid.ys[ii[k]])],
+                "width_mm": w, "amps": float(amps[k]), "rated_a": can,
+                "share": share, "drop_v": drop,
+                "rise_c": min(dt_c * share ** (1.0 / 0.44), drop ** 2
+                              / (8.0 * RHO_CU_OHM_M * K_CU_W_MK))})
+    out.sort(key=lambda s: (-s["share"], s["layer"], s["pos"]))
+    return out
+
+
 # ============================================================ per-net check
 
 def pick_cell_mm(bg: geom.BoardGeom, net: str, layers: list[str],
@@ -889,9 +1055,9 @@ def check_net(bg: geom.BoardGeom, entry: dict):
         raise CheckError(f"net {net!r} has no copper on any layer")
 
     cell, feat = pick_cell_mm(bg, net, layers, entry)
-    base = solve_grid(bg, entry, net, layers, cell)
+    base = solve_grid(bg, entry, net, layers, cell, strips=True)
     if 4 * base["cells"] <= REFINE_CELL_CAP:
-        other = solve_grid(bg, entry, net, layers, cell / 2.0)
+        other = solve_grid(bg, entry, net, layers, cell / 2.0, strips=True)
         fine, refine = other, "doubled"
     else:
         other = solve_grid(bg, entry, net, layers, cell * 2.0)
@@ -933,6 +1099,35 @@ def check_net(bg: geom.BoardGeom, entry: dict):
             a_per_mm=checklib.rnd(fine["jmax"]),
             limit_a_per_mm=float(limit_j)))
 
+    dt_c = float(entry.get("dt_c", 10.0))
+    known = bool(entry.get("source_ref") and entry.get("sinks"))
+    cool = 0
+    for s in fine["strips"]:
+        # the two grids differ by delta: read the voltage that much higher
+        s.update(drop_v=s["drop_v"] * (1.0 + delta),
+                 rise_c=s["rise_c"] * (1.0 + delta) ** 2)
+        if s["share"] <= 1.0:
+            continue
+        if s["rise_c"] <= STRIP_COOL * dt_c:
+            cool += 1
+            continue
+        hot = s["rise_c"] > STRIP_HOT * dt_c
+        msg = (f"{net} strip {s['width_mm']:.2f} mm wide on {s['layer']} at "
+               f"({s['pos'][0]:.2f}, {s['pos'][1]:.2f}) carries "
+               f"{s['amps']:.2f} A (solved), {s['share']:.0%} of its "
+               f"{s['rated_a']:.2f} A at dT={dt_c:.0f}C; {s['drop_v'] * 1e3:.1f}"
+               f" mV along it, so at most {s['rise_c']:.1f} C over its ends")
+        if not known:
+            msg += ("; the current was spread evenly over the net's pads: "
+                    "give source_ref and sinks to judge it")
+        violations.append(violation(
+            SCRIPT, "error" if hot and known else "warning", s["pos"],
+            s["layer"], net, [], msg, SCRIPT, kind="strip_over_current",
+            width_mm=checklib.rnd(s["width_mm"]),
+            current_a=checklib.rnd(s["amps"]),
+            rated_a=checklib.rnd(s["rated_a"]),
+            rise_c=checklib.rnd(s["rise_c"])))
+
     facts = {
         "net": net,
         "requested_a": float(entry["current_a"]),
@@ -966,6 +1161,12 @@ def check_net(bg: geom.BoardGeom, entry: dict):
                  if fine["jmax_pos"] else None,
                  "layer": fine["jmax_layer"]},
         "necks": fine["necks"],
+        "strips": [{"layer": s["layer"],
+                    "pos": [checklib.rnd(c) for c in s["pos"]],
+                    **{k: checklib.rnd(s[k]) for k in (
+                        "width_mm", "amps", "rated_a", "share", "rise_c")}}
+                   for s in fine["strips"][:STRIP_KEEP]],
+        "strips_cool": cool,
         "vias": {"used": fine["vias_used"], "skipped": fine["vias_skipped"]},
     }
     return violations, facts
