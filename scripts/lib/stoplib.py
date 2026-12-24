@@ -387,12 +387,11 @@ def bind_answer(ws: Path, data: dict, cp: str, status: str,
 def judge_inputs(ws: Path, pcb: Path) -> dict:
     """{"constraints", "decoupling"}: the files the placement is judged with,
     beside the board or in the workspace's architecture/, or None."""
-    out = {}
-    for key in ("constraints", "decoupling"):
-        out[key] = next(
-            (p for d in (Path(pcb).parent, Path(ws) / "architecture")
-             if (p := d / f"{key}.json").is_file()), None)
-    return out
+    def find(name: str) -> Path | None:
+        return next((p for d in (Path(pcb).parent, Path(ws) / "architecture")
+                     if (p := d / name).is_file()), None)
+    return {"constraints": find("constraints.json"),
+            "decoupling": find("decoupling.json")}
 
 
 def input_hashes(inputs: dict) -> dict:

@@ -757,7 +757,8 @@ Consumers per key (script -> phase):
   //        airflow multiplies either. theta_ja_c_w is the NO-heatsink
   //        figure: under 90 % of a known part's, under 10 C/W, or a
   //        theta_source that speaks of a heatsink, with no heatsink
-  //        declared, is an error.
+  //        declared, is an error. theta_jb_c_w: junction to board, which
+  //        place_judge.py adds to the board's heat (5 C/W when absent).
   //        slug: "top" | "bottom" - a pad-up package (exposed pad on top,
   //        for a heatsink). Known pad-up parts (TPA3221 by Value or LCSC
   //        C475500, TPA3116D2, TPA3255, a TI TPA/TAS MPN ending DDV/DAD/
