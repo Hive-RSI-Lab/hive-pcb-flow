@@ -58,6 +58,10 @@ per order (about $3), so reuse a part already on the BOM where one fits.
 - **Console and recovery**: a USB-UART bridge with auto-program (or the
   MCU's own USB), so a blank board flashes and provisions from one script;
   a test pad for EN and BOOT anyway.
+- **An LED** from the main rail to ground, and one on a spare GPIO where
+  there is an MCU: a dead, an unpowered and a hung unit look alike without
+  them. Leave it off where it costs something (battery life, light in a dark
+  box) and say so.
 - **Test points** on every rail and every signal a fault would be read on,
   for the readings the board cannot take (efficiency, ripple, power into a
   real load, a thermocouple at 1/8 power). The bench takes those once.
@@ -81,8 +85,8 @@ console, the LAN and the relay (remote-bringup.md):
 `scripts/check_observability.py --workspace <ws>` reads the exported
 netlist and lists each rail as `self` (an MCU, monitor or ADC pin reads
 it, directly or through a divider), `test_point` or `blind`; each status
-output as `watched`, `test_point` or `unwatched`; and whether the board has
-a console. It is heuristic (pin names; every path's pin still needs the
+output as `watched`, `test_point` or `unwatched`; each LED and what lights
+it (`no_indicator` when none does); and whether the board has a console. It is heuristic (pin names; every path's pin still needs the
 datasheet's word that it has an ADC behind it) and a report, not a gate:
 run it at P4 when the schematic exports and again at P8, and weigh each
 `rail_blind` and `status_unwatched` against the failure it would hide.

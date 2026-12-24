@@ -9,7 +9,7 @@ An agent designs a PCB from a written brief: research, architecture, parts, sche
 - [`docs/tools.md`](docs/tools.md): every tool pcb-flow uses, with licences and how to install it
 - `tests/`: unit tests for the scripts (`test_env_lookups.py`: the lookups for the Hive's shared tools folder), and `tests/workarounds/`, the probes
 - `bin/pcb-flow`: runs the scripts in a Hive sandbox with the Hive's KiCad 10 and freerouting (`pcb-flow check` first)
-- `bin/pcb-flow usage-estimate`: what a board job posts before its first design step: each step of the full run, the model it plans, and what past board jobs on this Hive spent on that step (median and range), or "no data yet"; `state.py` marks each phase with the agent, thread and UTC time so later runs can be counted
+- `bin/pcb-flow usage-estimate`: what a board job posts before its first design step: each step of the full run, the model it plans, and what past board jobs on this Hive spent on that step (median and range), or "no data yet" (one sentence instead of the table on a Hive's first board job); `state.py` marks each phase with the agent, thread and UTC time so later runs can be counted
 - `bin/pcb-flow connectors`: the Hive connectors (the JLCPCB sign-in, a reach channel, the fab's mail; not board connectors) each step of a board job needs, from `reference/step-connectors.json`; `state.py set-phase` lists a step's under `connectors_needed` as the run enters it, which is when the run asks the person for them (a setup card), and no earlier
 - The first board made with it: [boards/hwde-led-test/](boards/hwde-led-test/)
 - [docs/errata-corpus.md](docs/errata-corpus.md): public boards whose rev B fixed a rev A defect, and which of those defects pcb-flow's checks catch on rev A (`bin/pcb-flow errata_corpus fetch|run|table`)
@@ -67,6 +67,10 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   minutes) while the machine is strained and other turns run one. A command
   already inside one (check-all's gates, a test that runs `bin/pcb-flow`), or a
   Hive without that op yet, runs bare (`tests/test_heavy.py`).
+- **Judge a placement**, `scripts/place_judge.py BOARD --constraints C`: six
+  scores with a limit each (legal, wiring room, the way out of dense packages,
+  fast links, supply current, part temperature), a pass or fail and what to
+  move. Routing starts when all pass (docs/playbook.md, "Picture stops").
 - **Score**, `bin/pcb-flow score`, higher is better: what this checkout's
   gates get wrong on boards held fixed. The hi-fi receiver's lite-main, core and ultra-front,
   pinned in `pinned/` at one hifi-receiver-2 commit, and hwde-led-test go

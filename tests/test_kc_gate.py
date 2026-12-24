@@ -1028,6 +1028,62 @@ def test_render_png_renders_a_relinked_copy(tmp_path, monkeypatch):
     assert [p.name for p in out.parent.iterdir()] == ["b_top.png"]
 
 
+# ---------------------------------------- #2130: pale shells clip to white
+
+_SHELL = ("Shape { appearance Appearance { material Material { "
+          "diffuseColor 0.851 0.851 0.851 specularColor 0.4 0.4 0.4 "
+          "ambientIntensity 0.851 } } }\n")
+
+
+def test_tone_pale_dims_only_near_white_materials():
+    assert "diffuseColor 0.58 0.58 0.58 specularColor 0.4 0.4 0.4" in kc.tone_pale(_SHELL)
+    # a tinted white keeps its tint; gold, black and plain grey stay as painted
+    assert kc.tone_pale("diffuseColor 1.0 1.0 0.8") == "diffuseColor 0.58 0.58 0.464"
+    for keep in ("diffuseColor 0.949 0.761 0.18", "diffuseColor 0.25 0.25 0.25",
+                 "diffuseColor 0.58 0.58 0.58", "diffuseColor 0.6 0.9 0.9"):
+        assert kc.tone_pale(keep) == keep
+    assert kc.tone_pale(kc.tone_pale(_SHELL)) == kc.tone_pale(_SHELL)
+
+
+def test_render_png_draws_pale_models_from_dimmed_copies(tmp_path, monkeypatch):
+    pcb = _moved_models_ws(tmp_path)
+    lib = tmp_path / "ws" / "lib" / "aiee.3dshapes"
+    (lib / "C0603.wrl").write_text(_SHELL, encoding="utf-8")
+    pcb.with_suffix(".kicad_pro").write_text("{}", encoding="utf-8")
+    before = pcb.read_bytes()
+    seen = {}
+
+    def fake_cli(cli, args, timeout=0, env=None):
+        src = Path(args[-1])
+        seen["text"] = src.read_text(encoding="utf-8")
+        seen["pro"] = src.with_suffix(".kicad_pro").is_file()
+        m = re.search(r'model "([^"]*C0603\.wrl)"', seen["text"])
+        seen["wrl"] = Path(m.group(1)).read_text(encoding="utf-8")
+        Path(args[args.index("-o") + 1]).write_bytes(b"png")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(kc, "render_env", lambda cli: (None, ""))
+    monkeypatch.setattr(kc, "run_cli", fake_cli)
+    out = tmp_path / "out" / "b_top.png"
+    r = kc.render_png(Path("kicad-cli"), pcb, out)
+    assert r["status"] == "pass" and r["models_toned"] == 1
+    assert "diffuseColor 0.58 0.58 0.58" in seen["wrl"]
+    assert seen["pro"]                     # the silkscreen's ${VARS} still resolve
+    assert f'(model "{(lib / "R0603.wrl").resolve()}")' in seen["text"]  # relinked too
+    # the board and its library are never written, and the copies are gone
+    assert pcb.read_bytes() == before
+    assert (lib / "C0603.wrl").read_text(encoding="utf-8") == _SHELL
+    assert [p.name for p in out.parent.iterdir()] == ["b_top.png"]
+
+
+def test_model_tone_leaves_a_board_without_pale_models_as_it_is(tmp_path):
+    pcb = _moved_models_ws(tmp_path)       # its .wrl files are empty
+    assert kc.model_tone(pcb, None, {}, tmp_path) == (None, 0)
+    # one the reader can't decode (a gzipped .wrl) is drawn as it is
+    lib = tmp_path / "ws" / "lib" / "aiee.3dshapes"
+    (lib / "C0603.wrl").write_bytes(b"\x1f\x8b\x08\xff\xfe")
+    assert kc.model_tone(pcb, None, {}, tmp_path) == (None, 0)
+
+
 # ---------------------------------------- #1649: interim drc vs unconnected
 
 # A placed, unrouted board: every pad-to-pad connection is open (KiCad's

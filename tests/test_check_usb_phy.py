@@ -479,3 +479,75 @@ def test_pd_sink_enable_wired_but_loads_on_raw_vbus_passes(tmp_path):
     nets["/EN_SNK"] = [("U4", "16", "VBUS_EN_SNK")]
     assert _kinds(_run(tmp_path, comps, nets)) == \
         ["usb_pd_sink_switch_unused"]
+
+
+# --- D+/D- swapped at the PHY (#1636) ---------------------------------------
+
+S3 = "ESP32-S3-WROOM-1"
+
+
+def _swap(payload):
+    return [v for v in payload["violations"]
+            if v["kind"] == "usb_dp_dm_swapped"]
+
+
+def test_swapped_pair_fails_and_straight_pair_passes(tmp_path):
+    for i, (phy, dp, dm) in enumerate((
+            F103,
+            ("STM32F405RGT6", ("36", "PB15_36"), ("35", "PB14_35")),
+            ("CH340C", ("5", "UD+_5"), ("6", "UD-_6")),
+            ("RP2040", ("47", "USB_DP_47"), ("46", "USB_DM_46")),
+            ("LPC1768", ("29", "USB_D+_29"), ("30", "USB_D-_30")),
+            ("USB3320C-EZK", ("18", "DP_18"), ("19", "DM_19")),
+            ("CH334F", ("4", "DPU_4"), ("5", "DMU_5")),
+            ("ESP32-C3-MINI-1", ("27", "IO19_27"), ("26", "IO18_26")),
+            (S3, ("14", "IO20_14"), ("13", "IO19_13")),
+            (S3, ("14", "GPIO20/USB_D+_14"), ("13", "GPIO19/USB_D-_13")))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        assert _swap(_run(d, *_micro(phy, dp, dm))) == [], phy
+        hits = _swap(_run(d, *_micro(phy, dm, dp)))
+        assert len(hits) == 1, phy        # one finding for the pair, not two
+        assert hits[0]["severity"] == "error"
+        assert sorted(hits[0]["refs"]) == ["J1", "U1"]
+        assert hits[0]["pins"] == [dm[0], dp[0]]
+
+
+def test_swap_is_seen_through_series_resistors_and_a_choke(tmp_path):
+    p = _run(tmp_path, *_micro("RP2040", ("46", "USB_DM_46"),
+                               ("47", "USB_DP_47"),
+                               series={"D+": ("R1", "27R"),
+                                       "D-": ("R2", "27R")}))
+    assert _kinds(p) == ["usb_dp_dm_swapped"]
+    p = _run(tmp_path, *_choked(F103[0], F103[2], F103[1]))
+    assert len(_swap(p)) == 1
+    # a turned choke is a short, named as that and not as a swap too
+    p = _run(tmp_path, *_choked(F103[0], F103[1], F103[2],
+                                pins=("1", "4", "2", "3")))
+    assert _swap(p) == []
+
+
+def test_swap_on_a_hub_that_can_swap_back_is_a_warning(tmp_path):
+    up = ("31", "USBDP_UP_31"), ("30", "USBDM_UP_30")
+    assert _swap(_run(tmp_path, *_micro("USB2514B-AEZC", *up))) == []
+    hit, = _swap(_run(tmp_path, *_micro("USB2514B-AEZC", *up[::-1])))
+    assert hit["severity"] == "warning"
+    assert "FAh" in hit["msg"]
+
+
+def test_swap_needs_a_pin_that_says_which_line_it_is(tmp_path):
+    """An unknown part, an ESD array and a pin with no D+/D- mark say
+    nothing about the pair."""
+    for phy, dp, dm in (("XYZ123", ("1", "D-_1"), ("3", "D+_3")),
+                        ("USBLC6-2SC6", ("1", "D-_1"), ("3", "D+_3")),
+                        ("CH340C", ("5", "TXD_5"), ("6", "RXD_6"))):
+        assert _swap(_run(tmp_path, *_micro(phy, dp, dm))) == []
+
+
+def test_pin_line_reads_names_part_by_part():
+    kb = check_usb_phy.load_kb()
+    hub = check_usb_phy.row_for(kb["phys"], "USB2514B")
+    assert check_usb_phy.pin_line(hub, "USBDM_DN1/PRT_DIS_M1") == "D-"
+    assert check_usb_phy.pin_line(hub, "USBDP_DN4/PRT_DIS_P4") == "D+"
+    assert check_usb_phy.pin_line(hub, "D+/D-") is None
+    assert check_usb_phy.pin_line(hub, "VDD33") is None

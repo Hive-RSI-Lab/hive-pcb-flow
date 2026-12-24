@@ -251,7 +251,9 @@ def run_watched(cmd: list[str], *, stall_s: float | None, hard_s: float | None,
     stops making progress (no output and no CPU time for stall_s) or passes
     hard_s. On either, the whole process group is killed and
     subprocess.TimeoutExpired is raised (its `timeout` is the limit hit, and
-    `stalled` says which)."""
+    `stalled` says which). An exception that ends the wait (Ctrl-C, a SIGTERM
+    handler that raises) kills the group too: it runs in its own session, so
+    it would live on and still write its files after the caller gave up."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=env, cwd=cwd, start_new_session=True)
     out: list[bytes] = []
@@ -269,36 +271,43 @@ def run_watched(cmd: list[str], *, stall_s: float | None, hard_s: float | None,
             sink.append(chunk)
             last[0] = time.monotonic()
 
+    def kill():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.wait()
+
     pumps = [threading.Thread(target=pump, args=(proc.stdout, out), daemon=True),
              threading.Thread(target=pump, args=(proc.stderr, err), daemon=True)]
-    for t in pumps:
-        t.start()
-    start = time.monotonic()
-    ticks = _group_cpu_ticks(proc.pid)
     hit = None
-    while True:
-        try:
-            proc.wait(timeout=_POLL_S)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        now = time.monotonic()
-        t = _group_cpu_ticks(proc.pid)
-        if t is not None and ticks is not None and t > ticks:
-            last[0] = now
-        if t is not None:
-            ticks = t
-        if hard_s is not None and now - start > hard_s:
-            hit = ("hard", hard_s)
-        elif stall_s is not None and now - last[0] > stall_s:
-            hit = ("stall", stall_s)
-        if hit:
+    try:
+        for t in pumps:
+            t.start()
+        start = time.monotonic()
+        ticks = _group_cpu_ticks(proc.pid)
+        while True:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
-            proc.wait()
-            break
+                proc.wait(timeout=_POLL_S)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            t = _group_cpu_ticks(proc.pid)
+            if t is not None and ticks is not None and t > ticks:
+                last[0] = now
+            if t is not None:
+                ticks = t
+            if hard_s is not None and now - start > hard_s:
+                hit = ("hard", hard_s)
+            elif stall_s is not None and now - last[0] > stall_s:
+                hit = ("stall", stall_s)
+            if hit:
+                kill()
+                break
+    except BaseException:
+        kill()
+        raise
     for t in pumps:
         t.join(5)
     proc.stdout.close()
@@ -507,9 +516,10 @@ def run_erc(cli: Path, sch: Path, *, footprint_links: bool = True) -> dict:
 def dru_ignored_row(pcb: Path) -> dict | None:
     """A DRC error row for a board whose .kicad_dru KiCad drops whole: one
     value its rule parser rejects (0.5MM, 20mils, a bare 0.2 on a length)
-    is a parse error, and DRC then checks none of the file's rules while
-    kicad-cli reports nothing (#1273). None when the file is absent or
-    every value in it reads."""
+    is a parse error, as is a condition word it does not know (matches,
+    and, a single =), and DRC then checks none of the file's rules while
+    kicad-cli reports nothing (#1273, #1308). None when the file is absent
+    or every value and condition in it reads."""
     dru = Path(pcb).with_suffix(".kicad_dru")
     try:
         text = dru.read_text(encoding="utf-8")
@@ -519,7 +529,7 @@ def dru_ignored_row(pcb: Path) -> dict | None:
     if lib not in sys.path:
         sys.path.insert(0, lib)
     import routelib  # noqa: PLC0415 - lazy: only a board with a DRU pays
-    errs = routelib.dru_unit_errors(text)
+    errs = routelib.dru_parse_errors(text)
     if not errs:
         return None
     more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
@@ -1040,15 +1050,71 @@ def model_relink(pcb: Path, env_vars: dict | None = None
             relinked[p] = str(hit)
     if not relinked:
         return None, {}
+    return _absolute_models(text, resolve, relinked), relinked
 
+
+def _absolute_models(text: str, resolve, new_of: dict[str, str]) -> str:
+    """Board text with every model path absolute: the file in `new_of` when it
+    names one, else the file the path resolves to. One that resolves to
+    nothing is left as written."""
     def sub(m: re.Match) -> str:
         p = m.group(1)
-        new = relinked.get(p) or os.path.normpath(resolve(p))
-        if p not in relinked and not resolve(p).is_file():
-            return m.group(0)  # still missing: leave it as written
+        new = new_of.get(p) or os.path.normpath(resolve(p))
+        if p not in new_of and not resolve(p).is_file():
+            return m.group(0)
         new = new.replace("\\", "\\\\").replace('"', '\\"')
         return m.group(0).replace(f'"{p}"', f'"{new}"', 1)
-    return _MODEL_RE.sub(sub, text), relinked
+    return _MODEL_RE.sub(sub, text)
+
+
+PALE = 0.6       # a material with every channel above this clips to white ...
+PALE_TO = 0.58   # ... so its brightest channel is drawn at this (about 200 of 255)
+_DIFFUSE_RE = re.compile(r"(diffuseColor\s+)([\d.eE+-]+)(\s+)([\d.eE+-]+)(\s+)([\d.eE+-]+)")
+
+
+def tone_pale(wrl: str) -> str:
+    """VRML text with near-white materials dimmed. LCSC paints metal shells
+    0.85 grey, which the renderer's lights clip to pure white: on a white page
+    a USB socket then reads as a hole in the board. Dimming the lights, the
+    ambient or the specular colour doesn't help; only the diffuse does."""
+    def sub(m: re.Match) -> str:
+        try:
+            v = [float(m.group(i)) for i in (2, 4, 6)]
+        except ValueError:
+            return m.group(0)
+        if min(v) <= PALE:
+            return m.group(0)
+        k = PALE_TO / max(v)
+        a, b, c = (f"{x * k:.4g}" for x in v)
+        return f"{m.group(1)}{a}{m.group(3)}{b}{m.group(5)}{c}"
+    return _DIFFUSE_RE.sub(sub, wrl)
+
+
+def model_tone(pcb: Path, text: str | None, env_vars: dict | None,
+               out_dir: Path) -> tuple[str | None, int]:
+    """Board text that renders its .wrl models through tone_pale, with the
+    toned copies in `out_dir`; the library files are never written. `text` is
+    model_relink's copy, or None for the board as saved. Returns (text, number
+    of models toned), the text as given when no model needs it."""
+    resolve = _model_resolver(pcb, env_vars)
+    board = text if text is not None else pcb.read_text(encoding="utf-8", errors="replace")
+    toned: dict[str, str] = {}
+    for p in dict.fromkeys(m.group(1) for m in _MODEL_RE.finditer(board)):
+        f = resolve(p)
+        if f.suffix.lower() != ".wrl" or not f.is_file():
+            continue
+        try:
+            wrl = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue                      # e.g. a gzipped .wrl: drawn as it is
+        dim = tone_pale(wrl)
+        if dim != wrl:
+            copy = out_dir / f"{len(toned)}_{f.name}"
+            copy.write_text(dim, encoding="utf-8")
+            toned[p] = str(copy.resolve())
+    if not toned:
+        return text, 0
+    return _absolute_models(board, resolve, toned), len(toned)
 
 
 def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
@@ -1079,9 +1145,13 @@ def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
     with tempfile.TemporaryDirectory(dir=out_file.parent,
                                      prefix="_tmp_render_") as td:
         src = pcb
+        text, toned = model_tone(pcb, text, renv, Path(td))
         if text is not None:
             src = Path(td) / pcb.name
             src.write_text(text, encoding="utf-8")
+            pro = pcb.with_suffix(".kicad_pro")
+            if pro.is_file():             # the silkscreen's ${VARS} live there
+                shutil.copy(pro, src.with_suffix(".kicad_pro"))
         args.append(str(src))
         cp = run_cli(cli, args, env=renv)
     res = _export_result("render", pcb, cp, [out_file])
@@ -1090,6 +1160,7 @@ def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
     res["models_missing"] = [m for m in model_audit(pcb, renv)["missing"]
                              if m not in relinked]
     res["models_relinked"] = sorted(relinked)
+    res["models_toned"] = toned
     return res
 
 

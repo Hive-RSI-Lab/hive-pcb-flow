@@ -12,3 +12,16 @@ mutants:
     expect:
       kind: esd_unclamped
       net: /SWDIO
+
+  # A small header its footprint clears as internal (#1659).
+  esd-header-unclamped:
+    board: usbbuck4
+    script: mutations/esd_header_unclamped.py
+    check: check_esd
+    defect: >-
+      SIDECAR fault (copper unchanged): constraints.json no longer lists the
+      MCO_OUT probe header as internal, so /MCO runs from a hand-plugged pin
+      header straight to the MCU with no clamp
+    expect:
+      kind: esd_header_unclamped
+      net: /MCO

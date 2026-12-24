@@ -10,8 +10,10 @@ import geom
 import stoplib
 
 
-def show_board(ws: Path, board: str, cp: str) -> str:
-    """Returns the picture set's number, for `human --shown`."""
+def show_board(ws: Path, board: str, cp: str, verdict: str | None = None,
+               made: str = "2026-12-21T12:00:00+00:00") -> str:
+    """Returns the picture set's number, for `human --shown`. `verdict` is what
+    place_judge.py is made to have said, for stop 3."""
     d = stoplib.stop_dir(ws, cp)
     d.mkdir(parents=True, exist_ok=True)
     pic = d / "front.png"
@@ -19,8 +21,13 @@ def show_board(ws: Path, board: str, cp: str) -> str:
     pcb = stoplib.board_path(ws, {"board": board})
     snap = stoplib.snapshot(geom.BoardGeom.from_file(pcb), cp)
     number = stoplib.set_id(snap, cp)
+    judge = {"judge": {
+        "verdict": verdict, "scores": {"legal": "pass", "heat": verdict},
+        "conditions": [],
+        "inputs": stoplib.input_hashes(stoplib.judge_inputs(ws, pcb))}}
     (d / "packet.json").write_text(json.dumps({
-        "checkpoint": cp, "id": number, "made": "2026-12-21T12:00:00+00:00",
+        "checkpoint": cp, "id": number, "made": made,
+        **(judge if verdict else {}),
         "snapshot": snap,
         "pictures": [{"path": pic.relative_to(ws).as_posix(),
                       "sha256": hashlib.sha256(pic.read_bytes()).hexdigest()}],

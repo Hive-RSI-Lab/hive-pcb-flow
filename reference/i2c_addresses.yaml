@@ -20,6 +20,16 @@
 #   cite       optional: [{doc, sha256, page, table, quote, fields}] for
 #              scripts/part_rows.py --verify (an address field matches its
 #              binary 0101100b, hex 2Ch or 0x2C form in the quote)
+# A part with several strap pins (INA226 A1+A0, TCA9548A and PCA9555
+# A2+A1+A0) has `pins` in place of `pin`/`addresses`:
+#   pins       the strap pins, most significant first: [A1, A0]
+#   base       the 7-bit address with every strap at code 0
+#   codes      the code (an integer) of each place a strap can go, with the
+#              same keys as `addresses` (ground, supply, high, sda, scl)
+#   bits       bits per pin (default 1: an L/H pin; 2 for a 4-way pin)
+#   address = base | sum(code(pin i) << bits * (len(pins) - 1 - i))
+#   `supply` works as above. Every strap must read: if one can't, the
+#   device is left out, never guessed from the rest.
 # A part with one fixed address has no `pin`; instead (#1105):
 #   address    its 7-bit address
 #   scl / sda  pin names for its clock / data pin when not SCL / SDA
@@ -95,4 +105,92 @@ devices:
         page: 19
         table: "TABLE 5-1: INITIAL INTERFACE/CONFIGURATION OPTIONS"
         quote: "0 1 The hub is configured externally over SMBus (as an SMBus slave"
+        fields: []
+
+  - mpn: INA226
+    match: '^INA226(?![0-9])'
+    verified: true   # TI SBOS547C (revised August 2026) read 2026-12-16
+    pins: [A1, A0]
+    supply: VS
+    base: 0x40
+    bits: 2
+    codes: {ground: 0, supply: 1, sda: 2, scl: 3}
+    source: >-
+      TI SBOS547C Table 6-2 Address Pins and Target Addresses: A1 A0 to
+      GND GND 1000000 (40h), GND VS 41h, GND SDA 42h, GND SCL 43h, VS GND
+      44h, SDA GND 48h, SCL GND 4Ch, SCL SCL 4Fh; address = 40h | A1 code
+      << 2 | A0 code, with GND 0, VS 1, SDA 2, SCL 3
+    cite:
+      - doc: ina226.pdf
+        sha256: d47ac326aebaaa45c5502c2a1000c8441e37808e8d3a0c961f8349827e705dcb
+        page: 18
+        table: "Table 6-2. Address Pins and Target Addresses"
+        quote: >-
+          GND GND 1000000 GND VS 1000001 GND SDA 1000010 GND SCL 1000011
+          VS GND 1000100 VS VS 1000101 VS SDA 1000110 VS SCL 1000111
+          SDA GND 1001000 SDA VS 1001001 SDA SDA 1001010 SDA SCL 1001011
+          SCL GND 1001100 SCL VS 1001101 SCL SDA 1001110 SCL SCL 1001111
+        fields: []
+
+  - mpn: TCA9548A
+    match: '^TCA9548A'
+    verified: true   # TI SCPS207H (revised September 2024) read 2026-12-16
+    pins: [A2, A1, A0]
+    base: 0x70
+    codes: {ground: 0, high: 1}
+    source: >-
+      TI SCPS207H Table 7-1 Address Reference: A2 A1 A0 L L L 70h, L L H
+      71h, L H L 72h, H L L 74h, H H H 77h; address = 70h | A2 << 2 |
+      A1 << 1 | A0, L 0, H 1 (the figure draws the bits as A1 A2 A0; the
+      table is the one that fixes the order)
+    cite:
+      - doc: tca9548a.pdf
+        sha256: 2137822fd7128945ea44e83f4e100a932b30964d763715eeffe217ee6080a2dc
+        page: 15
+        table: "Table 7-1. Address Reference"
+        quote: >-
+          L L L 112 (decimal), 70 (hexadecimal) L L H 113 (decimal), 71
+          (hexadecimal) L H L 114 (decimal), 72 (hexadecimal) L H H 115
+          (decimal), 73 (hexadecimal) H L L 116 (decimal), 74
+          (hexadecimal) H L H 117 (decimal), 75 (hexadecimal) H H L 118
+          (decimal), 76 (hexadecimal) H H H 119 (decimal), 77
+          (hexadecimal)
+        fields: []
+
+  - mpn: PCA9555 / TCA9555
+    match: '^[TP]CA9555(?!A)'
+    verified: true   # TI SCPS131J (March 2021) and TI SCPS200E (April 2019) read 2026-12-16
+    pins: [A2, A1, A0]
+    base: 0x20
+    codes: {ground: 0, high: 1}
+    source: >-
+      TI SCPS131J Table 8-2 Address Reference (PCA9555) and TI SCPS200E
+      Table 2 Address Reference (TCA9555), the same table: A2 A1 A0 L L L
+      20h, L L H 21h, L H L 22h, H L L 24h, H H H 27h; address = 20h |
+      A2 << 2 | A1 << 1 | A0, L 0, H 1. The PCA9555A is a separate part
+      and is not matched
+    cite:
+      - doc: pca9555.pdf
+        sha256: 9b5cc24c3c9e286a7132e27267f98e8b8b36f02ead2157d66df2676de3a474cb
+        page: 19
+        table: "Table 8-2. Address Reference"
+        quote: >-
+          L L L 32 (decimal), 20 (hexadecimal) L L H 33 (decimal), 21
+          (hexadecimal) L H L 34 (decimal), 22 (hexadecimal) L H H 35
+          (decimal), 23 (hexadecimal) H L L 36 (decimal), 24
+          (hexadecimal) H L H 37 (decimal), 25 (hexadecimal) H H L 38
+          (decimal), 26 (hexadecimal) H H H 39 (decimal), 27
+          (hexadecimal)
+        fields: []
+      - doc: tca9555.pdf
+        sha256: 9706a3ccbf0bc915387949ab82bc0020a1a5bfdd67d8f51c4605a8d4b16bb231
+        page: 23
+        table: "Table 2. Address Reference"
+        quote: >-
+          L L L 32 (decimal), 0x20 (hexadecimal) L L H 33 (decimal), 0x21
+          (hexadecimal) L H L 34 (decimal), 0x22 (hexadecimal) L H H 35
+          (decimal), 0x23 (hexadecimal) H L L 36 (decimal), 0x24
+          (hexadecimal) H L H 37 (decimal), 0x25 (hexadecimal) H H L 38
+          (decimal), 0x26 (hexadecimal) H H H 39 (decimal), 0x27
+          (hexadecimal)
         fields: []

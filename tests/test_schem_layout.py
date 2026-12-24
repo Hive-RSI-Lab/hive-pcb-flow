@@ -3373,6 +3373,21 @@ def test_blocks_are_titled_by_what_the_nets_and_main_parts_settle(tmp_path):
     assert _titles(_pd_sheet(tmp_path)) == PD_TITLES
 
 
+def test_a_switch_on_boot_pins_alone_is_a_boot_switch(tmp_path):
+    """network-switch's BOOT button sets nothing but how the MCU starts, and
+    read "Configuration switch"; one other setting on the switch keeps that."""
+    path = _pd_sheet(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    for names, title in ((("CFG1", "CFG2", "CFG3"), "Boot switch"),
+                         (("CFG1", "CFG2"), "Configuration switch")):
+        new = text
+        for name in names:
+            new = new.replace(f'"{name}"', f'"BOOT{name[-1]}"')
+        path.write_text(new, encoding="utf-8")
+        got = _titles(path)
+        assert got.get(title) == ["SW1"] and len(got) == len(PD_TITLES), got
+
+
 @pytest.mark.parametrize("old, new, gone", [
     # an unknown controller: nothing says the port takes power, so no way in or out
     ("CH224K", "XY1234", {"USB-C power in", "Power out", "Fused power out", "USB PD controller"}),
@@ -3584,3 +3599,27 @@ def test_a_diode_and_a_cap_with_an_arrow_each_are_tied_and_one_arrow_stays(tmp_p
     path.write_text(new, encoding="utf-8")
     assert sl.netlist(path) == before
     assert 1 <= new.count('(lib_id "power:+12V")') < n
+
+
+@pytest.mark.parametrize("name,ground", [
+    ("0V", True), ("/0V", True), ("0V_ISO", True), ("PGND", True), ("VSSA", True),
+    ("0V85", False), ("/PWR_0V85_PG", False), ("0V9_MGT", False), ("0V75", False)])
+def test_a_rail_below_one_volt_is_not_ground(name, ground):
+    assert bool(sl._GND.search(name)) is ground
+
+
+def test_a_core_rail_sheet_is_redrawn_with_its_nets(tmp_path):
+    """0V85 and its power-good read as ground once, and were joined to GND: the
+    self-check refused the redraw and the generator's raw page shipped."""
+    s = schlib.Sheet("core")
+    s.add_component("Device:C", "C1", "100u", (50.8, 50.8))
+    s.wire_pins("C1", {"1": "0V85", "2": "GND"})
+    s.add_component("Device:R", "R1", "10k", (76.2, 50.8))
+    s.wire_pins("R1", {"1": "VDD5", "2": "PWR_0V85_PG"})
+    s.add_component("Device:R", "R2", "10k", (101.6, 50.8))
+    s.wire_pins("R2", {"1": "PWR_0V85_PG", "2": "GND"})
+    old = sl.Sheet(s.save(tmp_path, readable=False))
+    text, _r, _b = sl.redraw(old)
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    assert sl._partition(old).keys() == sl._partition(sl.Sheet(out)).keys()

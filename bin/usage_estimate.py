@@ -7,7 +7,7 @@ this Hive spent on that step. The steps are the full-run recipe's phases
 spawn tiers give the roles that phase names (docs/playbook.md), so search and
 lookups show a small model and design judgment a large one. The figures come
 from past runs only, never a guess: a step no past job reached shows
-"no data yet".
+"no data yet", and a Hive's first board job gets one sentence instead of a table.
 
 Past runs are read from the Hive's run log (~/log.jsonl: each run's start
 names its agent, thread and model; its end, the session's cost so far) and
@@ -211,7 +211,13 @@ def estimate(steps: list[dict], tiers: dict[str, str], usage: list[dict]) -> dic
             "past_jobs": len({u.get("job") for u in usage})}
 
 
+FIRST_JOB = ("This is the first circuit board job on this Hive, so there are no past jobs to work out its AI usage from. "
+             "This job will be the first on record, and later ones will get figures from it.")
+
+
 def table(est: dict) -> str:
+    if est["total_typical"] is None:   # a new owner gets one sentence, not a page of empty rows
+        return FIRST_JOB
     lines = ["Usage estimate for this board job, step by step (from this Hive's past board runs, "
              f"{est['past_jobs']} job{'s' if est['past_jobs'] != 1 else ''}):", "",
              "| Step | Model it plans | Past jobs | Typical | Range |", "|---|---|---|---|---|"]
@@ -223,12 +229,9 @@ def table(est: dict) -> str:
             lines.append(f"| {r['step']} {r['name']} | {plan} | 0 | no data yet | |")
     lines.append("")
     nd = est["steps_without_data"]
-    if est["total_typical"] is None:
-        lines.append("No past board job on this Hive has a step on record yet, so there is no figure to give; this job's runs will be the first.")
-    else:
-        lines.append(f"Typical total ${est['total_typical']:.2f} over the steps with data"
-                     + (f"; {len(nd)} step{'s' if len(nd) != 1 else ''} ({', '.join(nd)}) {'have' if len(nd) != 1 else 'has'} no data yet, so the whole job costs more."
-                        if nd else "."))
+    lines.append(f"Typical total ${est['total_typical']:.2f} over the steps with data"
+                 + (f"; {len(nd)} step{'s' if len(nd) != 1 else ''} ({', '.join(nd)}) {'have' if len(nd) != 1 else 'has'} no data yet, so the whole job costs more."
+                    if nd else "."))
     return "\n".join(lines)
 
 

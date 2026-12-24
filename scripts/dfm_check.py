@@ -44,12 +44,32 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            warning, with its area and nearest pad) (#1602)
   tht_solder  lib/tht_solder.py over the BOARD file, parts.json,
            requirements.md and the fab notes, all warnings (#1602): a
-           through-hole part on an economic / SMT-only order that no class or
+           through-hole part on an SMT-only order that no class or
            note gives to anyone to solder (dfm_tht_unowned), a hand-fitted
            part with no LCSC or distributor number (dfm_hand_part_unsourced),
            and a through-hole pad its zone joins solid on a board that is
            soldered by hand or wave (dfm_tht_solid_pour), or that joins over
            100 mm2 of copper (dfm_tht_heavy_pour)
+  pour_edge  lib/pour_edge.py over the BOARD file: a pour over 80% of the
+           board that stops short of one whole side, as one drawn before the
+           board grew does (dfm_zone_short_of_edge, warning) (#1637)
+  class_fit  lib/class_fit.py over the BOARD file, .kicad_pro and .kicad_dru:
+           a net-class clearance wider than the gap between two pads of one
+           part, or a class width no track can leave a pad at
+           (dfm_class_unmeetable, error) (#1637)
+  parity   lib/export_parity.py, the package against the BOARD file: an
+           outline Gerber of another shape or area, or an unplated hole
+           listed as a plated hit (export_parity, error) (#1637)
+  acid_trap  lib/acid_trap.py: a bare wedge under 35 degrees in one layer's
+           copper Gerber, or a zone's thermal spokes under the minimum trace
+           (acid_trap, warning) (#1637)
+  wide_track  lib/wide_track.py: a track over 1.2 times the narrow side of
+           the pad it runs into, on a part of 0.5 mm pitch or finer
+           (dfm_track_over_pad, warning, one per part) (#1659)
+  panel    lib/panel_lint.py over the package's panel.json, when it has one:
+           rails under 5 mm, no V-score and no tabs, a tab under JLC's width,
+           a V-score on a side that isn't straight (dfm_panel, warning)
+           (#1637)
   mask     silk_over_pad (silk ink inside a mask opening = unprintable/
            unsolderable), solder-mask dam between openings
   silk     min silk stroke width
@@ -200,10 +220,16 @@ from shapely.geometry import Point  # noqa: E402
 from shapely.ops import nearest_points, unary_union  # noqa: E402
 from shapely.strtree import STRtree  # noqa: E402
 
+import acid_trap  # noqa: E402
 import castellation  # noqa: E402
 import check_tombstone  # noqa: E402
+import class_fit  # noqa: E402
 import dead_island  # noqa: E402
+import export_parity  # noqa: E402
+import panel_lint  # noqa: E402
+import pour_edge  # noqa: E402
 import tht_solder  # noqa: E402
+import wide_track  # noqa: E402
 import fabmaterial  # noqa: E402
 import checklib  # noqa: E402
 import gerblib  # noqa: E402
@@ -2408,7 +2434,24 @@ DFM_FAMILIES = {
     "tombstone": (check_tombstone.KIND, check_tombstone.KIND_TRACES),
     "dead_island": (dead_island.KIND,),
     "tht_solder": tht_solder.KINDS,
+    "pour_edge": (pour_edge.KIND,),
+    "class_fit": (class_fit.KIND,),
+    "parity": (export_parity.KIND,),
+    "acid_trap": (acid_trap.KIND,),
+    "wide_track": (wide_track.KIND,),
+    "panel": (panel_lint.KIND,),
 }
+
+
+def _add(vios: list, facts: dict, found: tuple[list, dict]) -> None:
+    """Take in one lib's (violations, facts), keeping what the ones before it
+    couldn't judge."""
+    more, new = found
+    vios.extend(more)
+    notes = list(facts.get("not_judged") or []) + new.pop("not_judged", [])
+    facts.update(new)
+    if notes:
+        facts["not_judged"] = notes
 
 
 def _resolve_netlist(pcb: Path, schematic: Path | None,
@@ -2559,6 +2602,18 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             dvios, dfacts = dead_island.check(bg)
             vios.extend(dvios)
             facts.update(dfacts)
+        if "pour_edge" not in skip:
+            _add(vios, facts, pour_edge.check(
+                bg, _floors(rules, "min_copper_to_edge_mm")[1] or 0.0))
+        if "class_fit" not in skip:
+            _add(vios, facts, class_fit.check(bg, pcb))
+        if "parity" not in skip:
+            _add(vios, facts, export_parity.check(bg, fab))
+        if "acid_trap" not in skip:
+            _add(vios, facts, acid_trap.check(
+                bg, fab, _floors(rules, "min_trace_width_mm")[0] or 0.0))
+        if "wide_track" not in skip:
+            _add(vios, facts, wide_track.check(bg))
         if "castellation" not in skip and "castellated" not in caps:
             # a vendor that publishes no castellation rules: nothing to
             # measure against, so a castellated board can't pass there
@@ -2645,14 +2700,13 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                                     and "castellated" in caps),
                        both_sides=("placement" not in skip
                                    and fab_name == "JLC"))
+        if "panel" not in skip:
+            _add(vios, facts, panel_lint.check(bg, panel_lint.find(
+                fd, Path(pcba_cpl).parent if pcba_cpl else None)))
         if "tht_solder" not in skip:
-            # castellated or two-sided goes as Standard PCBA whatever is said
-            economic = fab_name == "JLC" and not cast and not (
-                pcba_cpl and Path(pcba_cpl).exists()
-                and len(_cpl_sides(Path(pcba_cpl))) == 2)
             classes, records = tht_solder.parts_of(pcb, bg, parts)
             svios, sfacts = tht_solder.check(
-                bg, classes, records, tht_solder.papers(pcb, fd), economic)
+                bg, classes, records, tht_solder.papers(pcb, fd))
             vios.extend(svios)
             facts["not_judged"] = (list(facts.get("not_judged") or [])
                                    + sfacts.pop("not_judged", []))
@@ -2687,7 +2741,9 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         # U2 coverage (codex C7): record which families never ran and why.
         skipped_cov: dict[str, str] = {}
         for fam in ("copper", "drill", "silk", "castellation", "zone_fill",
-                    "teardrop", "tombstone", "dead_island", "tht_solder"):
+                    "teardrop", "tombstone", "dead_island", "tht_solder",
+                    "pour_edge", "class_fit", "parity", "acid_trap",
+                    "wide_track", "panel"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -2819,7 +2875,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="comma list of groups to skip: "
                          "copper,drill,silk,castellation,zone_fill,"
                          "netlist,placement,teardrop,tombstone,"
-                         "dead_island,tht_solder")
+                         "dead_island,tht_solder,pour_edge,class_fit,"
+                         "parity,acid_trap,wide_track,panel")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "
                          "could not run (open outline, no netlist, no "

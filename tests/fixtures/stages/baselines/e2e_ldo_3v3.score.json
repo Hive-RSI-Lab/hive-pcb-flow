@@ -65,8 +65,8 @@
    {
     "id": "layout:legality",
     "category": "layout",
-    "score": 0.2,
-    "value": 4,
+    "score": 1.0,
+    "value": 0,
     "bound": 0
    },
    {
@@ -125,22 +125,22 @@
  },
  "penalties": {
   "electrical_shortfall": 0.0,
-  "layout_shortfall": 0.2526,
+  "layout_shortfall": 0.1193,
   "cost_shortfall": 0.742
  },
- "composite": 68.98,
+ "composite": 71.64,
  "composite_inputs": "full",
  "known_answer": null,
  "e2e": {
   "categories": {
    "electrical": 1.0,
-   "layout": 0.7474,
+   "layout": 0.8807,
    "cost": 0.258
   },
   "eebench_equiv": 74.03
  },
  "_baseline": {
-  "created": "2026-12-19",
+  "created": "2026-12-23",
   "kicad_version": "10.0.6"
  }
 }

@@ -44,7 +44,11 @@ BOARD = [
     ("R6", "10k", "R_0402", {"1": ("+3V3", ""), "2": ("/AMP_OTW", "")}),
     ("U4", "CH340C", "SOIC-16", {"1": ("+3V3", "VCC"), "2": ("GND", "GND"),
                                  "3": ("/TXD", "TXD")}),
+    ("D1", "LED red", "LED_SMD:LED_0603", {"1": ("GND", "K"),
+                                           "2": ("/LED_A", "A")}),
+    ("R20", "1k", "R_0402", {"1": ("+3V3", ""), "2": ("/LED_A", "")}),
 ]
+NO_LED = [b for b in BOARD if b[0] not in ("D1", "R20")]
 
 
 def write_net(path: Path, board=BOARD) -> Path:
@@ -149,6 +153,89 @@ def test_native_usb_on_gpio_named_pins_is_a_console(tmp_path):
     _, rep = run_obs(tmp_path, base + [mcu, lone])
     assert rep["console"]["native_usb"] == []
     assert "no_console" in {v["check"] for v in rep["violations"]}
+
+
+def _leds(tmp_path, *parts, base=NO_LED):
+    """(LED facts {ref: (lit_by, from)}, the no_indicator warnings)"""
+    _, rep = run_obs(tmp_path, [*base, *parts])
+    return ({i["ref"]: (i["lit_by"], i["from"]) for i in rep["indicators"]},
+            [v for v in rep["violations"] if v["check"] == "no_indicator"])
+
+
+def _r(ref, a, b):
+    return (ref, "1k", "R_0402", {"1": (a, ""), "2": (b, "")})
+
+
+def _d(ref, k, a, value="LED green", fp="LED_SMD:LED_0603"):
+    return (ref, value, fp, {"1": (k, "K"), "2": (a, "A")})
+
+
+def test_a_board_with_no_led_is_told(tmp_path):
+    """#1625: the power LED clears it, and taking the LED off brings one
+    warning back."""
+    leds, w = _leds(tmp_path, base=BOARD)
+    assert leds == {"D1": ("power", "+3V3")} and w == []
+    leds, w = _leds(tmp_path)
+    assert leds == {} and len(w) == 1
+    assert w[0]["severity"] == "warning"
+    assert "no LED on the board" in w[0]["msg"] and "GPIO" in w[0]["msg"]
+    # no IC (a terminator, an adapter): nothing to indicate
+    _, w = _leds(tmp_path, base=[b for b in NO_LED if b[0][0] in "RC"])
+    assert w == []
+
+
+def test_what_lights_an_led(tmp_path):
+    # a GPIO sinking it, straight
+    leds, w = _leds(tmp_path, _r("R20", "+3V3", "/A"), _d("D1", "/D4", "/A"))
+    assert leds == {"D1": ("gpio", "U1.10")} and w == []
+    # a charger's open-drain pin, and a transistor
+    chg = ("U7", "TP4056", "SOP-8", {"1": ("/CHG", "CHRG"), "2": ("GND", "GND")})
+    leds, w = _leds(tmp_path, chg, _r("R20", "+5V", "/A"), _d("D1", "/CHG", "/A"))
+    assert leds == {"D1": ("status", "U7.1")} and w == []
+    q = ("Q1", "2N7002", "SOT-23", {"1": ("/D4", "G"), "2": ("GND", "S"),
+                                    "3": ("/QD", "D")})
+    leds, w = _leds(tmp_path, q, _r("R20", "+5V", "/A"), _d("D1", "/QD", "/A"))
+    assert leds == {"D1": ("status", "Q1.3")} and w == []
+    # a refdes that is no D at all (an outside board's `status_led1`)
+    leds, w = _leds(tmp_path, _r("R20", "/D4", "/A"),
+                    _d("status_led1", "GND", "/A", "LED"))
+    assert leds == {"status_led1": ("gpio", "U1.10")} and w == []
+    # a WS2812 counts by its data pin, not by its supply pins
+    def ws(din):
+        return ("D1", "WS2812B", "LED_WS2812B", {
+            "1": ("+5V", "VDD"), "3": ("GND", "VSS"), "4": (din, "DIN"),
+            "2": ("/DO", "DOUT")})
+    leds, w = _leds(tmp_path, _r("R20", "/D4", "/PIX"), ws("/PIX"))
+    assert leds == {"D1": ("gpio", "U1.10")} and w == []
+    leds, w = _leds(tmp_path, ws("/PIX"))
+    assert leds == {"D1": ("unlit", None)} and len(w) == 1
+
+
+def test_an_led_that_cannot_light_does_not_count(tmp_path):
+    # the resistor goes nowhere; both ends on the rail
+    for a, k in (("/A", "GND"), ("+3V3", "+3V3")):
+        leds, w = _leds(tmp_path, _r("R20", "/NOWHERE", "/A"), _d("D1", k, a))
+        assert leds == {"D1": ("unlit", None)}, (a, k)
+        assert len(w) == 1 and w[0]["refs"] == ["D1"]
+    # a TVS, and a resistor whose value names an LED, are no LED
+    leds, w = _leds(tmp_path, _d("D2", "+3V3", "GND", "SMF5.0A", "SOD-123"),
+                    ("R21", "1k (power LED)", "R_0402",
+                     {"1": ("+3V3", ""), "2": ("GND", "")}))
+    assert leds == {} and len(w) == 1
+
+
+def test_a_panel_led_on_a_cable_counts_when_a_gpio_drives_it(tmp_path):
+    def j(net):
+        return ("J5", "Conn_01x04", "JST", {"1": (net, "Pin_1"),
+                                            "2": ("GND", "Pin_2")})
+    leds, w = _leds(tmp_path, _r("R20", "/D4", "/pad/LED_RAIN"),
+                    j("/pad/LED_RAIN"))
+    assert leds == {"J5": ("cable", "U1.10")} and w == []
+    # a lighting output (no GPIO behind it) and a net that is no LED
+    for net in ("/LED1_A", "/SENSOR_CABLED"):
+        leds, w = _leds(tmp_path, j(net), *([_r("R20", "/D4", net)]
+                                            if "CABLED" in net else []))
+        assert leds == {} and len(w) == 1, net
 
 
 def test_monitor_ic_counts(tmp_path):

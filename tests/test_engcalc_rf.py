@@ -186,7 +186,8 @@ def test_cli_i2c_bare_cb_is_pf(capsys):
     ("0805,C0.1", "C", 1e-7), ("0603 100n", "C", 1e-7), ("C0.1", "C", 1e-7),
     ("0.1", "C", 1e-7), ("10", "C", 1e-5), ("100n", "C", 1e-7),
     ("0805", "C", None), ("TBD", "C", None), (None, "C", None),
-    ("0402,10k", "R", 1e4), ("10", "R", 10.0), ("4k7", None, 4700.0)])
+    ("0402,10k", "R", 1e4), ("10", "R", 10.0), ("4k7", None, 4700.0),
+    ("3mR", "R", 0.003)])
 def test_part_value_reads_bom_forms(text, kind, want):
     got = engcalc.part_value(text, kind)
     assert got == (pytest.approx(want) if want is not None else None)

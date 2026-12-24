@@ -34,3 +34,14 @@ mutants:
     expect:
       kind: usb_choke_shorts_pair
       ref: L9
+  usb-pair-swapped:
+    board: usbbuck4
+    script: mutations/usb_pair_swapped.py
+    check: check_usb_phy
+    defect: >-
+      NETLIST fault: the STM32F103's PA12 (D+) sits on /USB_DM and its PA11
+      (D-) on /USB_DP, so the host never sees the device; the connector, the
+      pull-up and every resistor rule are right (issue #1636)
+    expect:
+      kind: usb_dp_dm_swapped
+      ref: U1
