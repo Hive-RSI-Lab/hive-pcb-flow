@@ -12,7 +12,7 @@ after the fixes. Cases marked hold were not used to make a fix.
 
 | Number | What to expect | Margin to keep |
 |---|---|---|
-| Buck crossover | with the generic DC-bias curve the real one was 1.3 to 2.1 times higher on four of four; with the capacitor makers' curves 0.8 to 1.5 times (next section) | keep 2.5 times the predicted crossover under fsw/5 |
+| Buck crossover | with the generic DC-bias curve the real one was 1.3 to 2.1 times higher on four of four; with the capacitor makers' curves 0.8 to 1.5 times; with the generic curve and the small-AC loss 1.0 to 1.6 times (next section) | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic curve times an assumed 0.77 for the AC loss; its report names which parts got which |
 | Buck phase margin | two within 2 deg, two read about 15 deg too high (20 with the generic DC-bias curve) | ask for 70 deg predicted to get 45. That needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin |
 | Buck gain margin | 3 to 8 dB too high on the three that could be scored; no value on the fourth. The boards have lag the model has no input for (see the gain margin section) | don't rely on it |
 | Buck load-step dip | within 25 % on three of four when the load edge is known (one overshoot 31 % too high); twice too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
@@ -61,9 +61,18 @@ It made some numbers worse: the load-step dip is 6 to 27 points further off on
 the three boards where it was already too deep, and the TPS54424's overshoot went
 just outside its limit.
 
-`sim_blocks.py` and `mlcc_dcbias.py` still use the generic curve for any part not in
-the table, and never count the AC loss. So the crossover margin above stays at 2.5.
-For your own board, enter `cout` from the maker's curves both ways.
+`sim_blocks.py` counts both losses for a regulator's output ceramics. A part not in
+the table gets the generic DC-bias curve times 0.77, the mean of the four parts above
+at 10 mVrms, and the report says it is assumed. Put into the four bucks, that reads
+the real crossover at 1.05, 0.99, 1.62 and 1.10 times the prediction, in the table's
+order. It is no test of the 0.77, which comes from the parts used for these boards,
+all X5R of 47 and 100 uF; a small X7R may lose less. So the margin stays at 2.5.
+
+The same lower value goes into the load step, where it makes the dip deeper (the safe
+side), and into the start-up, where it takes a little off the inductor's peak current.
+The power-up sequence charges its rails through volts, so it keeps the DC-bias loss
+alone, as `mlcc_dcbias.py` does. If you write a spec by hand, enter `cout` from the
+maker's curves both ways.
 
 ## Buck gain margin: the model or the parts?
 

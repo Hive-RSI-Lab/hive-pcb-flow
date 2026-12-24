@@ -236,7 +236,10 @@ weighed like any other report:
   one, and its absence is said. A tantalum, electrolytic or polymer output
   capacitor's ESR comes from `ldo_caps` in constraints, its parts data or
   its value text (`22uF 16V ESR 0.8ohm`); with none of them the load step
-  and phase margin are "reported, not judged". `reports/sim_blocks.json` gives each
+  and phase margin are "reported, not judged". An output ceramic counts what DC
+  bias and a 10 mV swing leave of it: the maker's curves for a part in
+  `reference/mlcc_dcbias.yaml`, else a generic curve and an assumed 0.77, and
+  the report names which. `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).
   The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches

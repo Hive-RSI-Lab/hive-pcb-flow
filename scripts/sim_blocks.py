@@ -196,15 +196,19 @@ class Board:
                 any(n in self.gnd for n in e["nets"]) and
                 any(self.group.get(n, n) == g for n in e["nets"])]
 
-    def c_eff(self, e: dict, vdc: float) -> float:
-        """A capacitor's typical value with vdc across it (lib/mlcc)."""
+    def c_small(self, e: dict, vdc: float) -> dict:
+        """A capacitor's typical value with vdc across it (lib/mlcc): `dc`
+        for a swing of volts, `ac` for the millivolts of a loop or ripple,
+        and where the step between them came from (mlcc.ac_fraction)."""
         c, part = self.comps[e["ref"]], self.parts.get(e["ref"])
         text = " ".join([(part or {}).get("description") or ""] + [
             str(v) for v in ((part or {}).get("attrs") or {}).values()])
-        return mlcc.c_eff(e["value"], vdc, footprint=c.get("footprint", ""),
-                          value=c["value"], text=text,
-                          mpn=(part or {}).get("mpn", ""),
-                          rated_v=sb.cap_rating(c, part)[0])["c_eff"]
+        mpn = (part or {}).get("mpn", "")
+        got = mlcc.c_eff(e["value"], vdc, footprint=c.get("footprint", ""),
+                         value=c["value"], text=text, mpn=mpn,
+                         rated_v=sb.cap_rating(c, part)[0])
+        frac, src = mlcc.ac_fraction(got["kind"], mpn)
+        return {"dc": got["c_eff"], "ac": got["c_eff"] * frac, "src": src}
 
     def active_pins(self, net: str, skip: set = frozenset()) -> list[str]:
         """Refs of non-passive comps with a pin on net."""
@@ -389,7 +393,10 @@ def _output_bank(bd: Board, caps: list[dict], vout: float) -> dict:
     """What the regulator block needs of the output capacitors: the bulk
     (tantalum, electrolytic, polymer, or any the constraints give an ESR) as
     cout with its own esr, the ceramics as cfast beside it, or ceramics alone
-    as cout. {p: block keys, src: what the ESR rests on, unread: refs}."""
+    as cout. A ceramic counts what DC bias and a small AC swing leave of it.
+    {p: block keys, src: what the ESR rests on, unread: refs, dc: the sum
+    after DC bias alone, ac_table / ac_assumed: refs by where the AC loss
+    came from}."""
     bulk, cer, unread = [], [], []
     for e in caps:
         kind, _why = _cap_kind(bd, e["ref"])
@@ -400,11 +407,19 @@ def _output_bank(bd: Board, caps: list[dict], vout: float) -> dict:
             cer.append(e)
             if kind is None:
                 unread.append(e["ref"])
-    fast = sum(bd.c_eff(e, vout) for e in cer)
+    plate = [e for e, k, _r, _s in bulk if k in ESR_STAND_IN]
+    small = {e["ref"]: bd.c_small(e, vout) for e in caps if e not in plate}
+    out = {"unread": unread,
+           "dc": sum(e["value"] for e in plate)
+           + sum(s["dc"] for s in small.values()),
+           "ac_table": [r for r, s in small.items() if s["src"] == "table"],
+           "ac_assumed": [r for r, s in small.items()
+                          if s["src"] == "assumed"]}
+    fast = sum(small[e["ref"]]["ac"] for e in cer)
     if not bulk:
-        return {"p": {"cout": fast}, "unread": unread}
-    p = {"cout": sum(e["value"] if k in ESR_STAND_IN else bd.c_eff(e, vout)
-                     for e, k, _r, _s in bulk)}
+        return {"p": {"cout": fast}, **out}
+    p = {"cout": sum(small[e["ref"]]["ac"] if e["ref"] in small
+                     else e["value"] for e, _k, _r, _s in bulk)}
     p["esr"] = 1 / sum(1 / (r or ESR_STAND_IN.get(k, 0.1))
                        for _e, k, r, _s in bulk)
     if fast:
@@ -416,7 +431,19 @@ def _output_bank(bd: Board, caps: list[dict], vout: float) -> dict:
     said = [f"{e['ref']} {r:.3g} ohm ({s})" if r else
             f"{e['ref']} not stated, {ESR_STAND_IN[k]:g} ohm stands in "
             f"({k})" for e, k, r, s in bulk]
-    return {"p": p, "src": "; ".join(said), "unread": unread}
+    return {"p": p, "src": "; ".join(said), **out}
+
+
+def _ac_words(bank: dict) -> str:
+    """How the small-AC loss of an output bank was come by, for the report."""
+    said = []
+    if bank["ac_table"]:
+        said.append("the maker's curve for " + ", ".join(bank["ac_table"]))
+    if bank["ac_assumed"]:
+        said.append(f"{mlcc.AC_10MV_TYP:g} assumed for "
+                    + ", ".join(bank["ac_assumed"])
+                    + " (no maker's curve in mlcc_dcbias.yaml)")
+    return "; ".join(said)
 
 
 # a capacitor this large straight to ground is a supply's; a switch node
@@ -545,16 +572,22 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
                             "why": f"{name}: no output capacitor on "
                                    f"{r['out']}"})
             continue
-        # the block's cout is what is left after DC bias, not the nameplate
+        # the block's cout is what DC bias and a small AC swing leave, not
+        # the nameplate; a power-up swings by volts and keeps the DC sum
         nom = sum(e["value"] for e in caps)
         bank = _output_bank(bd, caps, vout)
         p.update(bank["p"])
         left = p["cout"] + p.get("cfast", 0)
+        r["cout_dc"] = bank["dc"]
         r["cout_refs"] = [e["ref"] for e in caps]
         if left < nom * (1 - 1e-9):
             r["cout_src"] = (f"{nom * 1e6:.4g} uF nameplate derated to "
                              f"{left * 1e6:.4g} uF at {vout:.4g} V "
                              "(lib/mlcc)")
+            if words := _ac_words(bank):
+                r["cout_src"] += (f": DC bias leaves {bank['dc'] * 1e6:.4g} "
+                                  "uF, then what is left at 10 mV AC, "
+                                  + words)
         if bank.get("src"):
             r["esr_src"] = bank["src"]
         if bank["unread"]:
@@ -1138,7 +1171,7 @@ def sequence_spec(bd: Board, regs: list[dict], skipped: list):
         rails.append({"name": r["out"], "ref": r["ref"], "vout":
                       r["p"]["vout"], "input": src["out"] if src else root,
                       "en": en,
-                      "cout": r["p"]["cout"] + r["p"].get("cfast", 0),
+                      "cout": r["cout_dc"],
                       "iout": r["p"]["iout"],
                       "linear": r["p"].get("topology") == "ldo"})
     for r in regs:
