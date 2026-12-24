@@ -692,3 +692,13 @@ def test_missing_turn_on_delays_are_said_and_given_ones_are_not():
     r = run("sequence", p)
     assert gaps(r) == {"enable delay of a": {"gap_a_b", "t_all"}}
     assert r["missing_inputs"][0]["effects"]["gap_a_b"] == "high"
+
+
+def test_a_small_ldo_is_measured_after_its_output_cap_has_charged():
+    """10 mA into 8 uF: the guessed 16 mA limit takes about 1.4 ms to bring
+    the rail up, far past the 0.2 ms soft start. Read before that, a sound
+    2.5 V rail showed 0.88 V."""
+    n = run("regulator", {"topology": "ldo", "vin": 5.25, "vout": 2.5,
+                          "iout": 0.01, "cout": 8e-6, "temps": [25]})["nominal"]
+    assert n["vout_ss"] == pytest.approx(2.5, rel=0.01)
+    assert n["step_dip"] < 0.05

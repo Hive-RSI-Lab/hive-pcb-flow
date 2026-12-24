@@ -306,7 +306,12 @@ def bench(p: dict) -> dict:
             "effects": dict.fromkeys(("step_dip", "step_ovs"), "either")})
     thold = max(40 / fc_est, 20 * params["tr"])
     params["thold"] = thold
-    params["tstep"] = ten + 1.5 * params["tss"] + thold
+    rise = params["tss"]
+    if top == "ldo" and ilim > params["i_lo"]:
+        # a small LDO's current limit, not its soft start, can set how long
+        # the output cap takes to charge: wait for it before measuring
+        rise = max(rise, 1.2 * cout * vout / (ilim - params["i_lo"]))
+    params["tstep"] = ten + 1.5 * rise + thold
     params["tstep2"] = params["tstep"] + thold
     params["tstop"] = params["tstep2"] + thold
     params["tmax"] = thold / 400
