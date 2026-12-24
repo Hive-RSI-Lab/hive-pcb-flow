@@ -25,8 +25,8 @@ mutants:
     script: mutations/iso_thin_margin.py
     check: check_isolation
     defect: >-
-      SIDECAR fault (copper unchanged): the barrier needs 26 mm and the copper
-      is 27.18 mm apart, so it passes with 4.5 % to spare
+      SIDECAR fault (copper unchanged): the tables ask 26 mm of the barrier and
+      the copper is 27.18 mm apart, so it passes with 4.5 % to spare
     expect:
       kind: iso_thin_margin
       net: +5V

@@ -701,14 +701,21 @@ def test_functional_barrier_at_mains_needs_a_reason(tmp_path):
            if v["kind"] == "iso_grade_low"]
     assert len(hit) == 1 and hit[0]["severity"] == "error"
     for ok in ({**low, "grade_why": "both sides are sealed in"},
-               {**low, "working_v_rms": 50}, {"grade": "basic"}):
+               {**low, "working_v_rms": 50}, {"grade": "basic"},
+               {**low, "working_v_rms": 60, "peak_v": 60}):
         assert "iso_grade_low" not in kinds(ci.check(pcb, iso(barrier=ok))[0])
+    for bad in ({**low, "grade_why": "TBD"},
+                {**low, "working_v_rms": 48, "peak_v": 400}):
+        assert "iso_grade_low" in kinds(ci.check(pcb, iso(barrier=bad))[0])
 
 
-@pytest.mark.parametrize("floor, hit", [(7.7, True), (7.0, False)])
-def test_thin_margin_is_a_warning(tmp_path, floor, hit):
-    """8.000 mm apart: 3.9 % over 7.7 mm, 14 % over 7.0 mm."""
-    viols, _ = ci.check(board(tmp_path, pads_8mm()),
-                        iso(barrier={"min_creepage_mm": floor}))
+@pytest.mark.parametrize("barrier, hit", [
+    ({"working_v_rms": 750}, True),     # 7.5 mm: 6.7 % to spare
+    ({"working_v_rms": 700}, False),    # 7.0 mm: 14 %
+    ({"min_creepage_mm": 7.9}, False),  # the board's own floor is margin
+])
+def test_thin_margin_is_a_warning(tmp_path, barrier, hit):
+    """8.000 mm apart."""
+    viols, _ = ci.check(board(tmp_path, pads_8mm()), iso(barrier=barrier))
     thin = [v for v in viols if v["kind"] == "iso_thin_margin"]
     assert [v["severity"] for v in thin] == (["warning"] if hit else [])

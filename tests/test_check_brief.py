@@ -132,12 +132,151 @@ def test_size(tmp_path):
 def test_a_size_target_goes_to_the_reviewer(tmp_path, line):
     p = make(tmp_path, f"# R\n\n## 5. Size\n\n{line}\n")
     assert p["violations"] == []
-    assert any("aims for 80 x 60" in s for s in p["not_judged"])
+    assert any("mentions 80 x 60" in s for s in p["not_judged"])
 
 
 def test_hard_line_it_cannot_check_is_listed(tmp_path):
     p = make(tmp_path)
     assert any("all connectors on one long edge" in s for s in p["not_judged"])
+
+
+def judge(tmp_path, line, sec=2, **k):
+    p = make(tmp_path, f"# R\n\n## {sec}. X\n\n{line}\n", **k)
+    return kinds(p), p.get("not_judged", [])
+
+
+@pytest.mark.parametrize("line", [
+    "3 to 4 thermocouple inputs HARD.",
+    "3 or 4 thermocouples.",
+    "Not 4 thermocouples but 3.",
+    "Either 4 x MAX31856 or 1 x LTC2983.",
+    "Order 10 MAX31856 for spares.",
+    "The kiln has 4 thermocouples.",
+    "The old board had 4 thermocouple inputs.",
+    "4 thermocouple inputs, one spare and unpopulated.",
+    "Rev 5 thermocouple input.",
+    "16 thermocouple connector pins.",
+])
+def test_a_number_in_doubt_is_listed(tmp_path, line):
+    got, left = judge(tmp_path, line, tc=3)
+    assert got == [] and any("no plain demand" in s for s in left)
+
+
+@pytest.mark.parametrize("line", [
+    "- 4 type-K thermocouples.",
+    "Four MAX31856, soft-start on the 24 V rail, HARD.",
+    "Four MAX31856 HARD, no external ADC.",
+    "2 type-K thermocouples and 5 type-S thermocouples HARD.",
+])
+def test_a_plain_count_fails(tmp_path, line):
+    assert judge(tmp_path, line, tc=3)[0] == ["brief_part_count"]
+
+
+def test_a_part_marked_dnp_is_not_on_the_board(tmp_path):
+    dnp = part("U4", "MAX31856MUD+T", 60, 20, nets=("N9", "M9")).replace(
+        '(property "Reference"', '(attr smd dnp) (property "Reference"')
+    assert judge(tmp_path, "Four MAX31856.", tc=3, extra=dnp)[0] == [
+        "brief_part_count"]
+
+
+@pytest.mark.parametrize("line", [
+    "No 4 x M3 mounting holes are needed.",
+    "The case has 4 M3 mounting holes.",
+    "The heatsink needs 4 x M3 holes.",
+])
+def test_holes_nobody_asked_of_the_board(tmp_path, line):
+    assert judge(tmp_path, line, holes=[])[0] == []
+
+
+def test_the_larger_hole_demand_counts(tmp_path):
+    brief = ("# R\n\n## 1. P\n\n2 x M3 mounting holes hold the heatsink.\n\n"
+             "## 5. S\n\n- 4 x M3 mounting holes HARD.\n")
+    assert kinds(make(tmp_path, brief, holes=CORNERS[:2])) == [
+        "brief_hole_missing"]
+
+
+@pytest.mark.parametrize("line, holes, size", [
+    ("4 x M3 corner holes HARD, connectors 2 mm from the edge.",
+     [(5, 5), (85, 5), (5, 55), (85, 55)], (90, 60)),
+    ("4 mounting holes HARD, not at the corners.",
+     [(45, 3.5), (45, 56.5), (3.5, 30), (86.5, 30)], (90, 60)),
+    ("4 mounting holes at the heatsink corners.",
+     [(30, 20), (50, 20), (30, 40), (50, 40)], (90, 60)),
+    ("4 x M3 corner holes.",
+     [(4.5, 4.5), (25.5, 4.5), (4.5, 15.5), (25.5, 15.5)], (30, 20)),
+])
+def test_holes_that_are_right(tmp_path, line, holes, size):
+    assert judge(tmp_path, line, holes=holes, size=size)[0] == []
+
+
+@pytest.mark.parametrize("line", [
+    "Must fit in a 100 x 80 mm enclosure.",
+    "Fits inside a 100 x 80 x 30 mm box HARD.",
+    "OLED cutout 30 x 20 mm.",
+    "Outline at least 80 x 50 mm.",
+    "A 4-layer board is not needed.",
+    "Layers: 4, or 6 if the pulse loop asks for it.",
+])
+def test_a_size_that_is_not_the_outline_is_listed(tmp_path, line):
+    got, left = judge(tmp_path, line, sec=5)
+    assert got == [] and any("section 5 mentions" in s for s in left)
+
+
+@pytest.mark.parametrize("line", [
+    "Outline no more than 100 x 80 mm HARD.",
+    "Outline not to exceed 100 x 80 mm HARD.",
+    "Up to 4 layers.",
+])
+def test_a_cap_that_holds(tmp_path, line):
+    got, left = judge(tmp_path, line, sec=5)
+    assert got == [] and not any("section 5 mentions" in s for s in left)
+
+
+def test_a_wish_in_the_next_sentence_excuses_no_outline(tmp_path):
+    line = "Outline 80 x 50 mm HARD. Screw positions about 3 mm in."
+    assert judge(tmp_path, line, sec=5)[0] == ["brief_fact_off"]
+
+
+def test_firm_lines_of_every_section_are_listed(tmp_path):
+    p = make(tmp_path, "# R\n\n## 3. I\n\n- USB HARD on the left.\n\n"
+             "## 5. S\n\nHARD limits:\n\n- height below 12 mm\n\n"
+             "## 6. F\n\nThe mask is black. HARD.\n\n"
+             "- 4 thermocouple inputs HARD, all on one edge.\n")
+    left = "\n".join(p["not_judged"])
+    for said in ("USB HARD", "height below 12 mm", "mask is black",
+                 "all on one edge"):
+        assert said in left
+
+
+def test_a_judged_line_says_what_was_judged(tmp_path):
+    _, left = judge(tmp_path, "4 thermocouple inputs HARD, all on one edge.")
+    assert any("only its thermocouple input judged" in s for s in left)
+
+
+def test_a_board_without_outline_still_has_its_parts_counted(tmp_path):
+    p = make(tmp_path, tc=3, size=(0, 0))
+    assert set(kinds(p)) == {"brief_part_count"}
+    assert any("no outline" in s for s in p["not_judged"])
+
+
+@pytest.mark.parametrize("said", [
+    "Round 1 left 20 connections unrouted.",
+    "After the first pass there are 20 connections still open.",
+    "2 nets not routed on purpose: NC1, NC2.",
+    "3 nets are open drain.",
+    "First draft: 14 parts on the bottom.",
+    "At most 5 parts on the bottom.",
+    "MOSFET thermal cutoff at 150 C.\n\nKiln trip at 1300 C.",
+])
+def test_notes_about_something_else(tmp_path, said):
+    assert make(tmp_path, None, f"# N\n\n{said}\n", back=2)["violations"] == []
+
+
+def test_a_log_is_not_the_notes(tmp_path):
+    make(tmp_path, None)
+    (tmp_path / "LEARNINGS.md").write_text("20 connections are still open.\n")
+    p, _ = cb.run(["--pcb", str(tmp_path / "b.kicad_pcb")])
+    assert p["violations"] == []
 
 
 NOTES = """# Notes

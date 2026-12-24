@@ -62,10 +62,10 @@ Findings:
   iso_clearance       error    outer-layer air gap under the requirement
   iso_creepage        error    outer-layer surface path under the requirement
   iso_thin_margin     warning  a basic, supplementary or reinforced outer gap
-                               that meets its requirement by under MARGIN_FRAC:
-                               the worst pair per barrier and layer
+                               that is over the tables' answer by less than
+                               MARGIN_FRAC: the worst pair per barrier and layer
   iso_grade_low       error    a barrier graded functional above FUNCTIONAL_V
-                               with no `grade_why`: functional insulation
+                               with no reason in `grade_why`: functional insulation
                                protects no one from shock
   iso_inner           error/w  inner-layer gap under the rule above
   iso_solid           error/w  through-laminate distance under the rule above
@@ -122,6 +122,7 @@ MAX_SAMPLES = 4000
 MARGIN_FRAC = 0.10      # a gap this close over its requirement is worth a look
 FUNCTIONAL_V = 50.0     # V rms: over the usual 50 V AC touch limit, a barrier
                         # that is only functional has to say why
+FUNCTIONAL_DC_V = 60.0  # the same for DC: peak_v given, and no higher than rms
 BARRIER_KEYS = ("name", "between", "standard", "grade", "working_v_rms",
                 "pollution_degree", "material_group", "altitude_m")
 
@@ -424,6 +425,9 @@ def _layer_pass(bg, layer, keys, b, req, netmap, surf, viols, report):
     tree = STRtree([side_b[k] for k in kb])
     worst: dict = {}
     thin: list = []
+    # the margin is over the tables: a board's own floor is margin already
+    table = isotables.requirement({k: v for k, v in b.items() if k not in
+                                   ("min_clearance_mm", "min_creepage_mm")})
     look = limit if b["grade"] == "functional" else limit * (1 + MARGIN_FRAC)
     for ka, ga in side_a.items():
         for j in tree.query(ga, predicate="dwithin", distance=look + EPS):
@@ -482,8 +486,8 @@ def _layer_pass(bg, layer, keys, b, req, netmap, surf, viols, report):
                 path=[[checklib.rnd(x), checklib.rnd(y)] for x, y in path],
                 **common, **ex))
         elif b["grade"] != "functional":
-            for what, got, need in (("clearance", d, req["clearance"]["mm"]),
-                                    ("creepage", length, r["mm"])):
+            for what, got, need in (("clearance", d, table["clearance"]["mm"]),
+                                    ("creepage", length, table["creepage"]["mm"])):
                 if got is not None and need <= got + EPS < need * (1 + MARGIN_FRAC):
                     thin.append((got / need, what, got, need, na, nb, where, refs))
     if thin:
@@ -787,15 +791,20 @@ def check(pcb: Path, cons: dict | None,
 
     viols: list[dict] = []
     for b in barriers:
-        volts = float(b["working_v_rms"])
-        if b["grade"] == "functional" and volts > FUNCTIONAL_V \
-                and not str(b.get("grade_why") or "").strip():
+        volts, peak = float(b["working_v_rms"]), float(b.get("peak_v") or 0)
+        dc = 0 < peak <= volts * 1.05
+        over = volts > FUNCTIONAL_DC_V if dc else (
+            volts > FUNCTIONAL_V or peak > FUNCTIONAL_V * 2 ** 0.5)
+        if b["grade"] == "functional" and over \
+                and len(str(b.get("grade_why") or "").split()) < 3:
             viols.append(violation(
                 SCRIPT, "error", None, None, None, [],
                 f"barrier {b['name']} ({'/'.join(b['between'])}) is graded "
-                f"functional at {volts:g} V rms, which protects no one from "
-                "shock: grade it basic or reinforced, or give the reason in "
-                "grade_why", SOURCE, kind="iso_grade_low", barrier=b["name"],
+                f"functional at {volts:g} V rms"
+                + (f", {peak:g} V peak" if peak else "")
+                + ", which protects no one from shock: grade it basic or "
+                "reinforced, or say in grade_why why no one needs protecting "
+                "(both sides are mains, say)", SOURCE, kind="iso_grade_low", barrier=b["name"],
                 working_v_rms=volts))
     rated = iso.get("parts") or {}
     span = spanning_parts(bg, netmap)
