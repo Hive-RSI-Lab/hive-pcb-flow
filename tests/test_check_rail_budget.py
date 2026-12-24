@@ -65,6 +65,50 @@ def test_a_bead_with_no_dcr_is_a_warning_not_a_pass():
     assert "FB98" in json.dumps(viols[0])
 
 
+# ---- a regulator that senses its output away from its own pad --------------
+
+def _sensed(sense, **load):
+    budget = copy.deepcopy(_mutation().BUDGET)
+    if sense:
+        budget["sources"]["U2"]["sense"] = sense
+    budget["loads"]["U1"].update(load)
+    viols, seen, nj = crb.check(MUTANT, _cons(budget))
+    [rec] = seen["budgets"]
+    return viols, rec, nj
+
+
+def test_sensing_after_the_bead_takes_the_bead_out():
+    viols, rec, nj = _sensed("C1")
+    assert viols == [] and nj == [] and rec["status"] == "ok"
+    assert rec["path"] == ["U2", "C1", "U1"]
+    assert not any("FB98" in s["what"] and "ohm" in s["what"]
+                   for s in rec["steps"])
+
+
+def test_the_copper_beyond_the_sense_point_still_counts():
+    # held at the bead's far pad the load loses the whole net's copper, held
+    # at C1 on the way only the rest, held at the load nothing
+    at_bead, on_way, at_load = (_sensed(s)[1]["drop_mv"]
+                                for s in ("FB98", "C1", "U1"))
+    assert at_bead > 1.5 and 0.1 < on_way < at_bead - 1.0
+    assert abs(at_load) < 1e-6
+
+
+def test_a_sense_point_far_from_the_load_is_short():
+    # a minimum between the two answers: only the far sense point fails
+    vmin = 3.234 - 0.001
+    viols, _, _ = _sensed("FB98", vmin_v=vmin)
+    assert _kinds(viols) == [("rail_budget_short", "error")], viols
+    viols, _, _ = _sensed("U1", vmin_v=vmin)
+    assert viols == [], viols
+
+
+def test_a_sense_part_off_the_rail_is_said_and_not_believed():
+    viols, rec, nj = _sensed("R1")
+    assert _kinds(viols) == [("rail_budget_short", "error")], viols
+    assert any("'R1'" in n and "not on" in n for n in nj), nj
+
+
 BLINKY_BUDGET = {"sources": {"U2": {"pins": "2"}},
                  "loads": {"U1": {"vmin_v": 3.25, "current_a": 0.05}}}
 

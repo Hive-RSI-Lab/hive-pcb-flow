@@ -698,7 +698,10 @@ Consumers per key (script -> phase):
   // part's DCR x current. All by refdes, each merged over its row of
   // reference/rail_budget.yaml. sources: pins (output pin function or pad
   // number regex), vout_v (the nominal, else read from the net name),
-  // vout_min_v (the low limit itself). series: dcr_max_ohm, the datasheet's
+  // vout_min_v (the low limit itself), sense (the refdes of the part that
+  // takes the feedback off the rail, a sense resistor or the divider's top
+  // one: the source holds that point, so a load only loses the copper beyond
+  // it). series: dcr_max_ohm, the datasheet's
   // max DC resistance (a bead's value string is never read as DCR); beads
   // FB* and inductors L* are followed without an entry, and are a warning
   // until they have one. loads: pins, vmin_v, current_a (else
