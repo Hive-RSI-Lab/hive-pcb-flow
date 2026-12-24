@@ -347,3 +347,21 @@ def test_class_clearance_rules_layers_and_skips():
                                 CAP, STACKUP, False)
     assert rules_gen.class_clearance_rules(
         rules_gen.pro_classes({}, report["classes"], CAP), CAP) == ([], [])
+
+
+def test_layer_count_comes_from_the_board_when_not_given(tmp_path, capsys):
+    """Without --layers a 10-layer card got the 4-layer stackup's pair widths."""
+    inner = " ".join(f'({4 + 2 * i} "In{i + 1}.Cu" signal)' for i in range(8))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(PCB.replace('(2 "B.Cu" signal)',
+                               f'{inner} (2 "B.Cu" signal)'), encoding="utf-8")
+    c = tmp_path / "constraints.json"
+    c.write_text("{}", encoding="utf-8")
+
+    def stackup(*args):
+        assert rules_gen.main(["--constraints", str(c), *args]) == 0
+        return json.loads(capsys.readouterr().out)["stackup"]
+
+    assert stackup("--pcb", str(pcb)) == "JLC10161H-2116"
+    assert stackup("--stackup", "JLC06161H-3313") == "JLC06161H-3313"
+    assert stackup() == "JLC04161H-1080B"
