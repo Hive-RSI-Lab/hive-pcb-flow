@@ -13,7 +13,7 @@ after the fixes. Cases marked hold were not used to make a fix.
 | Number | What to expect | Margin to keep |
 |---|---|---|
 | Buck crossover | the real one was 1.3 to 2.1 times higher on four of four | keep 2.5 times the predicted crossover under fsw/5 |
-| Buck phase margin | two within 5 deg, two read about 20 deg too high | ask for 70 deg predicted to get 45 |
+| Buck phase margin | two within 5 deg, two read about 20 deg too high | ask for 70 deg predicted to get 45. That needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin |
 | Buck gain margin | 8 to 10 dB too high on the two that could be scored; no value on the other two. The boards have lag the model has no input for (next section) | don't rely on it |
 | Buck load-step dip | within 20 % on three of four when the load edge is known; 80 % too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Boost loop | crossover up to 2.2 times too high, phase margin 47 deg too low; not the averaging (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |

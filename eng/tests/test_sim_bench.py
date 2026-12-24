@@ -12,6 +12,7 @@ import pytest
 from eng import sim
 from eng.sim import bench as B
 from eng.sim import blocks
+from eng.sim.blocks import protect
 
 
 class Fake:
@@ -711,3 +712,17 @@ def test_monte_carlo_yield_of_a_bound_that_does_not_evaluate_is_zero():
              tolerance={"analysis": "wca", "mc": 20, "seed": 3})
     r = B.run_bench(s, solver=Fake(_broken), workers=1)
     assert r["mc"]["yield"]["all"] == 0.0
+
+
+def test_a_pin_with_no_current_has_a_t100_current_of_zero():
+    """bms-4s D405: ngspice's INTEG of i(vic)**2 rounded to -6e-29 in both
+    polarities, and the root of that is no number, so a pin that carried
+    2 nA read as a measure that never came back. A real missing I2t still
+    gives none."""
+    (t100,) = [p for p in protect._tlp_post("esd", 1.33)
+               if p["name"] == "esd_iic_t100"]
+    i2t = {"esd_iic_i2t_p": -6.5e-29, "esd_iic_i2t_n": -6.2e-29}
+    assert B.expr(t100["expr"], i2t) == 0
+    assert B.expr(t100["expr"], {**i2t, "esd_iic_i2t_n": 1e-7}) \
+        == pytest.approx(1.0)
+    assert B.expr(t100["expr"], {"esd_iic_i2t_p": 1e-7}) is None

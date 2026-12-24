@@ -9,7 +9,7 @@ and phases at P8, and a late rework took 61 to 59). The same two checks can
 judge the board the moment route_critical (and stitch_vias, where the chain
 runs it before route_auto) has laid the power nets.
 
-  power_width.py --pcb B [--constraints C] [--out R]
+  power_width.py --pcb B [--constraints C] [--out R] [--time-budget S]
 
 Two things differ from the P8 run:
 
@@ -149,7 +149,8 @@ def split_loads(bg, v: dict) -> tuple[list[str], list[dict]]:
     return stay, later
 
 
-def judge(pcb: Path, constraints: Path | None) -> dict:
+def judge(pcb: Path, constraints: Path | None,
+          time_budget: float | None = None) -> dict:
     import check_current
     import check_power_path
     import stitch_vias
@@ -164,6 +165,8 @@ def judge(pcb: Path, constraints: Path | None) -> dict:
     if constraints:
         argv += ["--constraints", str(constraints)]
     path_rep, _ = check_power_path.run(argv)
+    if time_budget is not None:
+        argv += ["--time-budget", str(time_budget)]
     cur_rep, _ = check_current.run(argv)
     cons = checklib.load_json(constraints, "constraints") \
         if constraints else {}
@@ -264,6 +267,9 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--constraints", default=None,
                     help="constraints.json (default: next to the board)")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--time-budget", type=float, default=None, metavar="S",
+                    help="wall seconds check_current may take (0: no limit; "
+                         "default: its own)")
     a = ap.parse_args(argv)
     pcb = Path(a.pcb)
     if not pcb.is_file():
@@ -272,7 +278,8 @@ def run(argv: list[str] | None = None):
         else pcb.parent / "constraints.json"
     if a.constraints and not cand.is_file():
         raise checklib.CheckError(f"constraints not found: {cand}")
-    return judge(pcb, cand if cand.is_file() else None), a.out
+    return judge(pcb, cand if cand.is_file() else None,
+                 a.time_budget), a.out
 
 
 def main(argv: list[str] | None = None) -> int:

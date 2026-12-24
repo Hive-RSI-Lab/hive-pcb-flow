@@ -514,6 +514,18 @@ def test_a_loop_whose_low_poles_sit_under_fc_still_reads_its_margins():
     assert 45 < n["loop_pm_deg"] < 90
 
 
+def test_the_bench_s_own_network_crosses_over_with_a_large_output_bank():
+    """2.8 mF at 5 mohm puts the ESR zero at 11 kHz, far under the 50 kHz
+    crossover: the gain went flat above it and never reached unity, so the
+    phase margin came back empty and a good core rail read as a finding."""
+    r = run("regulator", {
+        "topology": "buck", "vin": 12, "vout": 0.85, "iout": 12,
+        "vref": 0.8, "l": 0.33e-6, "cout": 2.824e-3, "fsw": 500e3})
+    n = r["nominal"]
+    assert n["loop_fc_hz"] == pytest.approx(50e3, rel=0.4)
+    assert n["loop_pm_deg"] > 40
+
+
 @pytest.mark.parametrize("spec", [
     {"vout": 1.8, "iout": 1.0, "i_lo": 0.01, "cout": 48.4e-6},
     {"vout": 3.3, "iout": 0.3, "cout": 10e-6},
@@ -612,7 +624,8 @@ def gaps(r):
 
 
 BUCK = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 3, "l": 4.7e-6,
-        "cout": 94e-6, "fsw": 500e3, "temps": [25]}
+        "cout": 94e-6, "fsw": 500e3, "rc": 127e3, "cc": 200e-12,
+        "temps": [25]}
 LDO = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.5, "cout": 10e-6,
        "temps": [25]}
 
@@ -624,6 +637,28 @@ def test_a_missing_load_edge_is_said_and_a_given_one_is_not():
     assert gaps(run("regulator", {**BUCK, "step_dv": 0.01})) == {
         "slew": {"step_dip", "step_ovs"}}
     assert gaps(run("regulator", {**BUCK, "slew": 1e6})) == {}
+
+
+def _pm(r):
+    return next(c for c in r["checks"] + r.get("reported_checks", [])
+                if c["measure"] == "loop_pm_deg")
+
+
+@pytest.mark.parametrize("floor", [5, 89])
+def test_a_network_the_bench_designed_is_not_judged(floor):
+    """Without rc and cc the margin is the bench's own design's: over the
+    floor or under it, that says nothing about the board."""
+    p = {**BUCK, "slew": 1e6, "pm_min": floor}
+    given = run("regulator", p)
+    assert _pm(given)["ok"] is (floor == 5)
+    assert gaps(given) == {}
+    for lost in (("rc", "cc"), ("cc",)):
+        r = run("regulator", {k: v for k, v in p.items() if k not in lost})
+        c = _pm(r)
+        assert c["ok"] is None and c["reported"]
+        assert "not the board's" in c["note"]
+        assert c not in r["checks"] and r["status"] == "reported"
+        assert gaps(r) == {"rc, cc": {"step_dip", "step_ovs"}}
 
 
 def test_a_faster_edge_than_the_default_adds_little():
@@ -669,3 +704,13 @@ def test_missing_turn_on_delays_are_said_and_given_ones_are_not():
     r = run("sequence", p)
     assert gaps(r) == {"enable delay of a": {"gap_a_b", "t_all"}}
     assert r["missing_inputs"][0]["effects"]["gap_a_b"] == "high"
+
+
+def test_a_small_ldo_is_measured_after_its_output_cap_has_charged():
+    """10 mA into 8 uF: the guessed 16 mA limit takes about 1.4 ms to bring
+    the rail up, far past the 0.2 ms soft start. Read before that, a sound
+    2.5 V rail showed 0.88 V."""
+    n = run("regulator", {"topology": "ldo", "vin": 5.25, "vout": 2.5,
+                          "iout": 0.01, "cout": 8e-6, "temps": [25]})["nominal"]
+    assert n["vout_ss"] == pytest.approx(2.5, rel=0.01)
+    assert n["step_dip"] < 0.05
