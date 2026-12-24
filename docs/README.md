@@ -1143,6 +1143,16 @@ the balls compete for the same spots. A power ball outranks a ground ball, and
 a ball that can't be reached is a `supply_ball_open` warning naming the nets
 in its way. `--dry-run` only plans; `--width NET=MM` sets a net's wire width.
 
+When a part's slow lines are left crossing each other, let them trade pins:
+`pcb-flow pin_swap --pcb ... --ref U1 --group A14,E13,A13`. Each `--group`
+(repeat it) is a list of pins you say are interchangeable: one FPGA bank at
+one I/O voltage, without its clock-capable, configuration and strap pins. The
+tool gives the open lines of a group the pins that leave the least length to
+route, and a pin's stub and via go with the pin. Connected pins, pairs, locked
+copper and other net classes stay out of it. It keeps the board only if DRC
+got no worse. Then make the report's `swaps` in the schematic, and check that
+`board_update` finds nothing to change. `--dry-run` only plans.
+
 Before the planes go in, fan out the power and ground pins that need a via:
 `pcb-flow route_escape --pcb ... --pads U5.3,U5.7,L1.1` puts a via next to
 each named pad of any part (a QFN or SOT pin, an inductor's pad) where it

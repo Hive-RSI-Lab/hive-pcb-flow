@@ -51,6 +51,9 @@ job JSON: {"verb": ..., "result": out.json, ...} with verbs:
             #   when that changed the via
         {"op": "remove", "uuid": "..."}        # track, via or zone; absent = no-op
         {"op": "set_net", "uuid": "...", "net": "NAME"}   # renet one item
+        {"op": "set_pad_net", "ref": "U1", "pad": "A14", "net": "NAME"}
+            # every pad of that number; renet the copper on it in the same
+            # job, or KiCad gives the copper the pad's net when it saves
         {"op": "set_width", "uuid": "...", "width": mm}   # a track or arc
         {"op": "set_via_fill", "uuid": "...", "filled": bool}  # fill + cap
         {"op": "set_point", "uuid": "...", "which": "start"|"end"|"at",
@@ -356,6 +359,19 @@ def verb_apply_ops(job):
                 results.append({"op": kind, "status": "exists"})
             else:
                 item.SetNet(_net(board, op["net"]))
+                results.append({"op": kind, "status": "renetted"})
+        elif kind == "set_pad_net":
+            fp = board.FindFootprintByReference(op["ref"])
+            pads = [p for p in fp.Pads() if p.GetNumber() == op["pad"]] \
+                if fp else []
+            if not pads:
+                raise ValueError("ops[%d]: no pad %s.%s on board"
+                                 % (i, op["ref"], op["pad"]))
+            if all(p.GetNetname() == op["net"] for p in pads):
+                results.append({"op": kind, "status": "exists"})
+            else:
+                for p in pads:
+                    p.SetNet(_net(board, op["net"]))
                 results.append({"op": kind, "status": "renetted"})
         elif kind in ("set_width", "set_point"):
             item = by_uuid.get(op["uuid"])

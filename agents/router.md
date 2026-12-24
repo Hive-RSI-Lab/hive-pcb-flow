@@ -65,6 +65,11 @@ rules as routing constraints; cite the record id when you apply one.
    board only if DRC did not get worse. A `supply_ball_open` warning names
    the nets in the way: move those and run it again, or widen the plane
    for `no_plane`. Then `power_width` judges the widths.
+   Slow lines that cross right under an FPGA or a microcontroller can trade
+   pins: `scripts/pin_swap.py --pcb <board> --ref U1 --group A14,E13,...`,
+   one group per bank and I/O voltage, clock, configuration and strap pins
+   left out. Run it before the slow signals are routed, or when they are the
+   ones left open, and make the report's `swaps` in the schematic at once.
    Power first: before the fan-out, route_escape vias every power pad that
    has an inner plane (`stitch_vias --nets power --pads-only`, BGA balls
    left to the fan-out), so the escape routes around the plane vias rather
