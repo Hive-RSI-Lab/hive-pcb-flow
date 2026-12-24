@@ -30,7 +30,11 @@ Per pair (from constraints.json["diff_pairs"], else auto-discovered by name):
    so a neighbour plane cut away along the run (a keepout, to let the wires
    be wide) is skipped; reference_layer and reference_share name the plane
    and how much of the run it covers. That is read off the saved fill:
-   refill the zones after adding a cut. Always
+   refill the zones after adding a cut. Where such a cut stops short and a
+   wire goes on at its wide width over the neighbour plane (the lead from the
+   run to its via), that stretch is far below the run's impedance: from
+   UNCUT_LEAD_MM on one wire it is a diffpair_uncut_lead warning, and each is
+   listed under the layer's uncut_leads. Always
    reported as zdiff_ohm; when the spec carries impedance_ohm, a miss beyond
    impedance_tol_pct (default 10, JLC's standard tolerance) warns and beyond
    twice that is an error.
@@ -98,7 +102,7 @@ import sys
 from pathlib import Path
 
 from shapely.geometry import LineString, Point, box
-from shapely.ops import nearest_points, unary_union
+from shapely.ops import nearest_points, substring, unary_union
 from shapely.prepared import prep
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -723,6 +727,30 @@ def check_pair(bg: geom.BoardGeom, spec: dict):
                                "target_ohm": float(target),
                                "miss_pct": checklib.rnd(miss), **row}))
 
+    if not sense:
+        tol = float(spec.get("impedance_tol_pct", IMPEDANCE_TOL_PCT))
+        for lay, row in zinfo["layers"].items():
+            goal = float(target or row.get("zdiff_ohm") or 0)
+            leads = uncut_leads(bg, p, n, lay, row.get("reference_layer"),
+                                goal * (1 - tol / 100))
+            if leads:
+                row["uncut_leads"] = leads
+            for ld in leads:
+                if ld["length_mm"] < UNCUT_LEAD_MM:
+                    continue
+                violations.append(violation(
+                    SCRIPT, "warning", ld["at"], lay, ld["net"], [],
+                    f"diff pair {p}/{n}: {ld['net']} runs {ld['length_mm']:.2f} mm "
+                    f"at {ld['width_mm']} mm wide on {lay} over "
+                    f"{ld['over_layer']}, which is cut away under the rest of the "
+                    f"run ({row['reference_layer']} is its reference): at most "
+                    f"{ld['zdiff_max_ohm']:.0f} ohm there against {goal:.0f}; "
+                    f"carry the cut on to the via, or neck the wire down",
+                    SCRIPT, **{**common, "kind": "diffpair_uncut_lead",
+                               "target_ohm": checklib.rnd(goal),
+                               **{k: v for k, v in ld.items()
+                                  if k not in ("net", "at")}}))
+
     facts = {"pair": [p, n], "kind": "sense" if sense else "diff", "length_p_mm": checklib.rnd(lp),
              "length_n_mm": checklib.rnd(ln), "skew_mm": checklib.rnd(skew),
              "skew_ps": checklib.rnd(skew_ps), "branch_free": branch_free,
@@ -804,6 +832,72 @@ def outer_reference(bg, layer: str, tracks) -> tuple[str | None, float]:
         if under > REF_SHARE * total:
             return lay, under / total
     return near, 0.0
+
+
+UNCUT_LEAD_MM = 0.5  # this much of one wire over a plane its run has cut away
+
+
+def uncut_leads(bg, p, n, layer: str, ref: str | None, z_min: float) -> list[dict]:
+    """Stretches of either wire over the neighbour plane of an outer layer
+    whose run is referenced to a deeper one (`ref`, outer_reference), where
+    the wire's width makes less than z_min ohm. Each is solved as two single
+    wires over the neighbour (2 x Z0): coupling only lowers a pair, so that
+    is the most it can be, and a wire necked down for the near plane passes.
+    Pieces of one net that touch are one stretch."""
+    order = list(bg.copper_layers)
+    if layer == order[-1]:
+        order.reverse()
+    if ref is None or layer != order[0] or len(order) < 2 or ref == order[1]:
+        return []
+    near = order[1]
+    fills = [f for z in bg.zones_of(layer=near)
+             if not (f := z.fill_on(near)).is_empty]
+    if not fills:
+        return []
+    pour = prep(unary_union(fills))
+    h = bg.stackup.height_between(layer, near)
+    er = bg.stackup.epsilon_between(layer, near)
+    t = bg.stackup.copper_thickness.get(layer, 0.035)
+    z_of: dict[float, float | None] = {}
+
+    def z_max(w):
+        if w not in z_of:
+            try:
+                z_of[w] = 2 * impedance.field_microstrip(w, h, t, er)["z0"]
+            except (ValueError, RuntimeError, ZeroDivisionError):
+                z_of[w] = None
+        return z_of[w]
+
+    out = []
+    for net in (p, n):
+        parts = []                       # (line over the pour, width, Zdiff)
+        for tr in bg.tracks_of(net):
+            if tr.layer != layer or tr.length <= 0:
+                continue
+            w = round(tr.width, 4)
+            z = z_max(w)
+            if z is None or z >= z_min:
+                continue
+            k = max(1, round(tr.length / SAMPLE_MM))
+            hit = [pour.intersects(tr.shape.interpolate((i + 0.5) / k,
+                                                        normalized=True))
+                   for i in range(k)]
+            for on, idx in itertools.groupby(range(k), key=hit.__getitem__):
+                if on:
+                    idx = list(idx)
+                    parts.append((substring(tr.shape, idx[0] / k,
+                                            (idx[-1] + 1) / k, normalized=True),
+                                  w, z))
+        blob = unary_union([g.buffer(TAIL_TOL_MM) for g, _, _ in parts])
+        for b in _pieces(blob):
+            mine = [q for q in parts if b.intersects(q[0])]
+            length = sum(g.length for g, _, _ in mine)
+            g, w, z = max(mine, key=lambda q: q[0].length)
+            mid = g.interpolate(0.5, normalized=True)
+            out.append({"net": net, "at": [checklib.rnd(mid.x), checklib.rnd(mid.y)],
+                        "length_mm": checklib.rnd(length), "width_mm": w,
+                        "zdiff_max_ohm": checklib.rnd(z), "over_layer": near})
+    return sorted(out, key=lambda r: -r["length_mm"])
 
 
 def layer_zdiff(bg, layer: str, w: float, s: float,

@@ -1905,6 +1905,21 @@ modes:
   hit_on: []
   sources:
   - '[15]'
+- id: SI-14
+  category: SI
+  mode: Plane cut under a wide pair stops before the wide wire does
+  shows: a dip in impedance at the via, reflection
+  catch: carry the cut to the via or neck the wire down
+  coverage:
+    script: check_diffpair
+    rule: diffpair_uncut_lead
+    level: L2
+  target_level: L2
+  gap: outer layers only; a cut that runs on past the wide wire is not judged
+  hit_on:
+  - optics-traffic
+  sources:
+  - tests/golden/manifest.d/check_diffpair_uncut_lead.yaml
 - id: ANA-01
   category: ANA
   mode: ADC reference or analog supply noisy
