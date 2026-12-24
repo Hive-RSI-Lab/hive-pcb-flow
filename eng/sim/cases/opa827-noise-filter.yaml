@@ -1,0 +1,80 @@
+id: opa827-noise-filter
+block: stage
+title: "0.1 to 10 Hz noise filter, three OPA827"
+doc: "TI SLAU522"
+url: https://www.ti.com/lit/pdf/slau522
+schematic: "p23, parts p24"
+plot: "p18 Fig 21 (gain against frequency)"
+qualifies: >-
+  Guide to a built and shipped filter board: full schematic and parts list,
+  and a results chapter with analyzer and oscilloscope plots.
+group: find
+spec:
+  in: src
+  out: vo
+  parts:
+    - {ref: C11, kind: C, nodes: [src, a], value: 1e-6}
+    - {ref: C12, kind: C, nodes: [a, p4], value: 1e-6}
+    - {ref: R78, kind: R, nodes: [a, o4], value: 4.0e6}
+    - {ref: R13, kind: R, nodes: [p4, gnd], value: 634e3}
+    - {ref: R16, kind: R, nodes: [n4, gnd], value: 1.0e3}
+    - {ref: R17, kind: R, nodes: [n4, o4], value: 9.09e3}
+    - {ref: R9, kind: R, nodes: [o4, b], value: 162e3}
+    - {ref: C15, kind: C, nodes: [b, gnd], value: 100e-9}
+    - {ref: R10, kind: R, nodes: [b, n6], value: 210e3}
+    - {ref: R3, kind: R, nodes: [b, o6], value: 1.6e6}
+    - {ref: C5, kind: C, nodes: [n6, o6], value: 7.5e-9}
+    - {ref: R11, kind: R, nodes: [o6, c], value: 825e3}
+    - {ref: C17, kind: C, nodes: [c, gnd], value: 100e-9}
+    - {ref: R12, kind: R, nodes: [c, n7], value: 412e3}
+    - {ref: R6, kind: R, nodes: [c, vo], value: 825e3}
+    - {ref: C6, kind: C, nodes: [n7, vo], value: 7.5e-9}
+  opamps:
+    - {ref: UA, inp: p4, inn: n4, out: o4, gbw_hz: 22e6, en: 4e-9, in: 2.2e-15}
+    - {ref: UB, inp: gnd, inn: n6, out: o6, gbw_hz: 22e6, en: 4e-9, in: 2.2e-15}
+    - {ref: UC, inp: gnd, inn: n7, out: vo, gbw_hz: 22e6, en: 4e-9, in: 2.2e-15}
+  f_ref: 1
+  f_start: 0.01
+  f_stop: 1e4
+  points: [{f: 1, name: g1}, {f: 100, name: g100}]
+notes:
+  - >-
+    R7 and R8 (2.00 Mohm each, in series) are one 4 Mohm part here.
+rows:
+  - key: g_1
+    kind: gain
+    metric: g_g1
+    err: 0.12068
+    meas: 39.85
+    read: 0.15
+    blind: 39.971
+    defn: >-
+      gain at 1 Hz, dB
+  - key: f_lo
+    kind: corner
+    metric: ac_f_lo_hz
+    err: -0.03888
+    meas: 0.1035
+    read: 0.003
+    blind: 0.099476
+    defn: >-
+      lower -3 dB frequency relative to 1 Hz, Hz
+  - key: f_hi
+    kind: corner
+    metric: ac_f_hi_hz
+    err: 0.026766
+    meas: 9.7
+    read: 0.2
+    blind: 9.9596
+    defn: >-
+      upper -3 dB frequency relative to 1 Hz, Hz
+  - key: g_100
+    kind: gain
+    metric: g_g100
+    cause: >-
+      not scored: the measured data end at 50 Hz
+    meas: null
+    read: null
+    blind: -40.041
+    defn: >-
+      gain at 100 Hz, dB

@@ -95,7 +95,8 @@ p keys (SI units; * = required):
                  (a node in rails: the pin's diodes go to it), "ref"}
     clamps*     [{"ref", "nodes": [cathode, anode], "vbr" (nominal at it)
                   or "vbr_min" / "vbr_max", "it" (1 mA), "vc", "ipp"
-                  (the 8/20 rating vc is given at), "cj", "bidir", "vrwm",
+                  (the pulse rating vc is given at), "ipp_wave" ("8/20", or
+                  "10/1000": rd and ipp are converted), "cj", "bidir", "vrwm",
                   "v_work" (the voltage it stands off, default p's),
                   "l_pkg" (1 nH), "esd_kv" (its rated contact level),
                   "tc_ppm" (1000: breakdown rises about 0.1 %/K);
@@ -336,6 +337,25 @@ def steer_vf(i: float, rs: float = _STEER_RS) -> float:
     return _VT_25 * math.log(i / _STEER_IS) + i * rs
 
 
+# Two sheets rate their types at both 10/1000 and 8/20 us: Vishay's SM6T
+# (600 W, 18 types) and ST's SMAJ (400 W, 26 types). The long pulse heats the
+# junction and raises its breakdown, so the same silicon reads a higher
+# dynamic resistance there. 8/20 over 10/1000 is 0.31 to 0.47 on SM6T, and on
+# SMAJ mostly 0.44 to 0.57 with a median of 0.50: 0.50 is the safe side of the
+# first and the middle of the second. The rated current is 5.1 to 5.25 times
+# higher at 8/20 on SM6T and only 4.0 to 4.7 times on SMAJ: a limit takes the
+# lowest.
+RD_8_20 = 0.5
+IPP_8_20 = 4.0
+
+
+def _ipp_wave(c) -> str:
+    w = c.get("ipp_wave") or "8/20"
+    if w not in ("8/20", "10/1000"):
+        raise ValueError(f"{c['ref']}: ipp_wave {w!r}: 8/20 or 10/1000")
+    return w
+
+
 def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
     r = ident(c["ref"])
     k, a = (nd(x) for x in c["nodes"])
@@ -368,6 +388,12 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
         ipp = float(c["ipp"])
         vc = float(c["vc"]) - (steer_vf(ipp, rs_s) if array else 0.0)
         rd = max(1e-3, (vc - vbr_max) / ipp)
+        if _ipp_wave(c) == "10/1000":
+            rd *= RD_8_20
+        elif not c.get("ipp_wave"):
+            dd.assumed.append(f"{c['ref']} vc and ipp are its 8/20 us rating "
+                              "(a TVS sheet's main table is often 10/1000: "
+                              "set ipp_wave)")
     else:
         rd = 0.5
         dd.assumed.append(f"{c['ref']} dynamic resistance = 0.5 ohm "
@@ -725,9 +751,14 @@ def bench(p: dict) -> dict:
         for c, info in infos:
             if s == "surge" and c.get("ipp"):
                 bounds.append({"measure": f"surge_{info['r']}_ipk",
-                               "max": float(c["ipp"]),
+                               "max": float(c["ipp"]) * (
+                                   IPP_8_20 if _ipp_wave(c) == "10/1000"
+                                   else 1),
                                "why": f"{c['ref']} 8/20 current under its "
-                                      "rated ipp"})
+                                      "rated ipp" + (
+                                   f" ({IPP_8_20:g} x its 10/1000 one)"
+                                   if _ipp_wave(c) == "10/1000"
+                                   else "")})
     for c, info in infos:
         r = info["r"]
         if c.get("esd_kv") is not None and esd:

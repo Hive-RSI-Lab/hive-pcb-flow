@@ -1,0 +1,66 @@
+id: tlv9062-sallen-key
+block: stage
+title: "Sallen-Key low-pass, 1 kHz, TLV9062"
+doc: "TI SLOA049"
+url: https://www.ti.com/lit/pdf/sloa049
+schematic: "p6"
+plot: "p7 Fig 5-3 (gain against frequency)"
+qualifies: >-
+  The report says the circuit was 'constructed and measured with a gain-
+  phase analyzer'; every part value is on the schematic.
+group: find
+spec:
+  in: src
+  out: vo
+  parts:
+    - {ref: R2, kind: R, nodes: [src, a], value: 9.53e3}
+    - {ref: R1, kind: R, nodes: [a, inp], value: 13.0e3}
+    - {ref: C1, kind: C, nodes: [a, vo], value: 20.5e-9}
+    - {ref: C2, kind: C, nodes: [inp, gnd], value: 10e-9}
+  opamps:
+    - {ref: U1, inp: inp, inn: vo, out: vo, gbw_hz: 10e6, ro_ohm: 100, en: 10e-9}
+  f_start: 10
+  points: [{f: 100, name: g100}, {f: 10e3, name: g10k}, {f: 100e3, name: g100k}]
+notes:
+  - >-
+    The op-amp's open-loop output impedance (100 ohm) is from memory, not read
+    from the data sheet; it only shows far above the corner.
+rows:
+  - key: g_100
+    kind: gain
+    metric: g_g100
+    err: -0.00045472
+    meas: 0
+    read: 0.15
+    blind: -0.00045472
+    defn: >-
+      gain at 100 Hz, dB
+  - key: f_hi
+    kind: corner
+    metric: ac_f_hi_hz
+    err: -0.081309
+    meas: 1086
+    read: 15
+    blind: 997.7
+    defn: >-
+      -3 dB frequency, Hz
+  - key: g_10k
+    kind: gain
+    metric: g_g10k
+    cause: >-
+      not scored: the plot ends at 5 kHz
+    meas: null
+    read: null
+    blind: -40.026
+    defn: >-
+      gain at 10 kHz, dB
+  - key: g_100k
+    kind: gain
+    metric: g_g100k
+    cause: >-
+      not scored: the plot ends at 5 kHz
+    meas: null
+    read: null
+    blind: -76.846
+    defn: >-
+      gain at 100 kHz, dB

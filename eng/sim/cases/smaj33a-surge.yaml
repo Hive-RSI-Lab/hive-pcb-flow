@@ -1,0 +1,51 @@
+id: smaj33a-surge
+block: protect
+title: "SMAJ33A clamp under 8/20 surge, 85 C"
+doc: "TI SLVA930"
+url: https://www.ti.com/lit/pdf/slva930
+schematic: "Fig 9 and the TPS7A4901EVM schematic"
+plot: "p7 Fig 10"
+qualifies: >-
+  Application report: the board was hit with a surge generator and the clamp
+  voltage and current were captured on an oscilloscope.
+group: find
+spec:
+  line: line
+  protected: {node: line, vmax: 100, c: 5e-12}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr_min: 36.7, vbr_max: 40.6, it: 1e-3, vc: 53.3, ipp: 7.5, ipp_wave: "10/1000", vrwm: 33}
+  parts:
+    - {ref: C1, kind: C, nodes: [line, gnd], value: 1e-6}
+  esd: null
+  v_work: 24
+  temps: [85]
+notes:
+  - >-
+    vc and ipp are the data sheet's only pair, 53.3 V at 7.5 A, which is given
+    for the long 10/1000 us pulse: what a designer copies in. The blind run took the pair as an 8/20 one;
+    ipp_wave was added after the plot was read, with the block's new key.
+  - >-
+    The plot does not state its test level, so the clamp voltage is predicted
+    at five currents and interpolated at the current the reader reports.
+  - >-
+    The one plotted pulse is 8.38 A. The blind value below is the straight line
+    between the frozen predictions 45.475 V at 5.6405 A and 54.592 V at
+    10.523 A (commit ac6bcec4 holds all ten). The surge is set to put 8.38 A
+    in the clamp. The TPS7A4901 on the node failed during this very test, and
+    33 V was on the node before the pulse.
+rows:
+  - key: v_8a4
+    kind: v_clamp
+    with: {surge: {kv: 0.3784, z: 42}}
+    metric: surge_vline_max
+    err: 0.075826
+    cause: >-
+      Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and
+      the block read it as an 8/20 us one. ipp_wave now says which. The
+      conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this
+      case.
+    meas: 42.16
+    read: 0.4
+    blind: 50.59
+    defn: >-
+      the highest voltage across the clamp in the plotted 8.38 A pulse, V

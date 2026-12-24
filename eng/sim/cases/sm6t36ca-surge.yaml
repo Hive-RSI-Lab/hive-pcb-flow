@@ -1,0 +1,66 @@
+id: sm6t36ca-surge
+block: protect
+title: "SM6T36CA clamp under 500 V and 1 kV surge"
+doc: "TI TIDUD24 (TIDA-01438)"
+url: https://www.ti.com/lit/pdf/tidud24
+schematic: "pp5-7, set-up p9"
+plot: "p10 Fig 7"
+qualifies: >-
+  Reference design tested with a surge generator. The text also speaks of
+  clamp voltage checked after the surges, so the reader says whether the
+  plot is the voltage during the pulse; if it is not, the case is dropped.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100, c: 5e-12}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr_min: 34.2, vbr_max: 37.8, it: 1e-3, vc: 64.3, ipp: 62, vrwm: 30.8, bidir: true}
+  parts:
+    - {ref: C1, kind: C, nodes: [line, gnd], value: 10e-9}
+  esd: null
+  v_work: 24
+  temps: [25]
+notes:
+  - >-
+    Weak case: the figure is titled "conventional TVS" and names no part (the
+    SM6T36CA is in Table 2, p8), and the pulse came from separate test
+    equipment. The reader would have dropped it.
+  - >-
+    vc and ipp are the data sheet's 8/20 us pair (64.3 V at 62 A), the pulse
+    the block uses.
+  - >-
+    42 ohm is the 40 ohm resistor plus the generator's 2 ohm; the 0.5 uF
+    coupling capacitor is left out (the block has no key for it).
+rows:
+  - key: v_500
+    kind: v_clamp
+    with: {surge: {kv: 0.5, z: 42}}
+    metric: surge_vline_max
+    cause: >-
+      not scored: only the 1 kV pulse is plotted
+    meas: null
+    read: null
+    blind: 41.148
+    defn: >-
+      500 V pulse: the highest voltage across the clamp during the pulse, V
+  - key: v_1000
+    kind: v_clamp
+    with: {surge: {kv: 1.0, z: 42}}
+    metric: surge_vline_max
+    err: 0.12599
+    meas: 41.05
+    read: 0.3
+    blind: 46.222
+    defn: >-
+      1 kV pulse: the same, V
+  - key: i_500
+    kind: i_surge
+    with: {surge: {kv: 0.5, z: 42}}
+    metric: surge_d1_ipk
+    cause: >-
+      not scored: only the 1 kV pulse is plotted
+    meas: null
+    read: null
+    blind: 10.925
+    defn: >-
+      500 V pulse: the clamp's peak current, A

@@ -62,7 +62,10 @@ Spec (every key but id and analyses optional):
                 a bound that can pass but never be a finding: failed, it
                 is reported, not judged, with that why and how far over
                 its bound it is in its note (a measure lost at nominal
-                is still a finding)
+                is still a finding). "want": {"min"|"max": number or
+                expression} is the tighter value that covers the model's
+                own error against measured boards (MEASURED.md): a check
+                that passes its bound but not this gets "thin": the value
     models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
     assumed     ["what was not read from the design", ...]
 
@@ -698,6 +701,12 @@ def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
     if row.get("min_at") and c["ok"] is False:
         c["worst_at"] = row["min_at"] if lo is not None and \
             c["min"] - lo == c["margin"] else row.get("max_at")
+    want = b.get("want") or {}
+    lo, hi = expr(want.get("min"), env), expr(want.get("max"), env)
+    if c["ok"] and lo is not None and c["min"] < lo:
+        c["thin"] = lo
+    elif c["ok"] and hi is not None and c["max"] > hi:
+        c["thin"] = hi
     return c
 
 

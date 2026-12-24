@@ -41,6 +41,8 @@ p keys (SI units; * = required):
                 temperature swing is not linear)
     opamps      [{"ref", "inp", "inn", "out", "gbw_hz"*, "a0_db" (100),
                   "ro_ohm" (50), "en" (V/rtHz, 10n), "in" (A/rtHz, 1p),
+                  "en_lf_pp"? (the sheet's 0.1 to 10 Hz noise, V p-p:
+                  adds 1/f noise; without it en is flat),
                   "fp2_hz"?, "gbw_tol" (0.3), "mpn"?,
                   "model"?: {"lib": path, "subckt", "pins": [names in
                   the subckt's pin order, using inp/inn/out/vcc/vee],
@@ -81,6 +83,29 @@ from eng.sim.blocks._common import (Defaults, K_B, T_27, Net,
                                     ident as _ident, passives, tol_entry)
 
 
+def _flicker(r, node, en, lf_pp):
+    """Lines adding 1/f noise in series with node, giving {r}_q.
+
+    lf_pp is the datasheet's 0.1 to 10 Hz noise, V peak to peak (6.6 rms).
+    What the flat en does not account for in that band is the 1/f part:
+    A ln(10 / 0.1) = rms^2 - en^2 (10 - 0.1). SPICE has 1/f noise only in
+    devices, so a diode carrying 1 A makes it (KF / f), and a small mirror
+    gain g reads it, which leaves the diode's own shot noise far below en.
+    The capacitor is the noise current's return path round the bias source."""
+    a = (lf_pp / 6.6) ** 2 - en * en * 9.9
+    if a <= 0:
+        return [f"V{r}q {node} {r}_q DC 0"]
+    a /= math.log(100)
+    g = 1e-3
+    return [f"Ilf{r} 0 {r}_f DC 1",
+            f"Clf{r} {r}_f 0 1e9",
+            f"Dlf{r} {r}_f {r}_g dlf_{r}",
+            f"Vlf{r} {r}_g 0 DC 0",
+            f".model dlf_{r} D(IS=1e-12 N=1 KF={a / g ** 2:.6g} AF=1)",
+            f"Hlf{r} {node} {r}_h Vlf{r} {g:g}",
+            f"Vlo{r} {r}_h {r}_q DC {-g:g}"]
+
+
 def _opamp_generic(o, r, nd, params, tol, d, assumed_tol):
     """Lines for the generic op-amp; r is its sanitized ref."""
     gbw = float(o["gbw_hz"])
@@ -105,6 +130,12 @@ def _opamp_generic(o, r, nd, params, tol, d, assumed_tol):
         params[f"rn_{r}"] = en * en / (4 * K_B * T_27)
         lines.append(f"Rn{r} {p} {r}_p {{rn_{r}}} dtemp={{27-t_amb}}")
         pin = f"{r}_p"
+        lf = o.get("en_lf_pp")
+        if lf is None:
+            d(o, "en_lf_pp", 0, "no 1/f noise: V p-p, 0.1 to 10 Hz")
+        else:
+            lines += _flicker(r, pin, en, float(lf))
+            pin = f"{r}_q"
     lines += [f"G{r} 0 {r}_a {pin} {n} 1",
               f"Ra{r} {r}_a 0 {{a0_{r}}} noisy=0",
               f"Ca{r} {r}_a 0 {{1/(6.283185307179586*gbw_{r})}}"]

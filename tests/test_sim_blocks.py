@@ -24,7 +24,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import sim_blocks  # noqa: E402
-from lib import env  # noqa: E402
+from lib import env, mlcc  # noqa: E402
 from eng.sim import models  # noqa: E402
 from test_sim_board import write_net  # noqa: E402
 
@@ -107,6 +107,18 @@ def test_values_the_network_fixes(report):
     assert 30 < ids["reg:U1:+5V"]["loop_pm_deg"] < 90
     seq = ids["seq:+12V"]
     assert seq["_5v_tpg"] < seq["_3v3_t90"] <= seq["t_all"]
+
+
+@needs_ngspice
+def test_thin_lists_the_passes_the_models_error_could_undo(report):
+    _, rep, _ = report
+    passed = {(b["id"], c["measure"]): c for b in rep["blocks"]
+              for c in b.get("checks") or [] if c["ok"]}
+    want = {k for k, c in passed.items() if c.get("thin") is not None}
+    assert {(t["block"], t["measure"]) for t in rep.get("thin", [])} == want
+    for (b, m), c in passed.items():
+        if m == "loop_pm_deg" and b == "reg:U1:+5V":  # the buck
+            assert ((b, m) in want) == (c["min"] < 70), c
 
 
 @needs_ngspice
@@ -281,6 +293,24 @@ def _regs(tmp_path, parts_list):
     return regs, skipped
 
 
+def test_the_output_cap_is_what_dc_bias_leaves(tmp_path):
+    """A ceramic on the output reaches the block derated (its cout is
+    documented so) and the report says by how much; an electrolytic keeps
+    its nameplate."""
+    regs, skipped = _regs(tmp_path, BOARD)
+    p = {r["ref"]: r for r in regs}["U1"]
+    want = 22e-6 * mlcc.bias_fraction(22e-6, "0805", p["p"]["vout"], "X5R",
+                                      rated_v=10.0)
+    assert p["p"]["cout"] == pytest.approx(want), skipped
+    assert p["p"]["cout"] < 0.75 * 22e-6
+    assert "nameplate derated" in p["cout_src"]
+    elec = [x if x[0] != "C3" else ("C3", "220uF", "CP_Elec_8x10", x[3])
+            for x in BOARD]
+    regs, _ = _regs(tmp_path, elec)
+    p = {r["ref"]: r for r in regs}["U1"]
+    assert p["p"]["cout"] == pytest.approx(220e-6) and "cout_src" not in p
+
+
 def _sy8303(fs: list) -> list:
     """An SY8303 buck from +12V to +3V3 (0.6 V * (1 + 45.3k / 10k)); `fs`
     is what hangs on its FS pin."""
@@ -409,6 +439,60 @@ def test_a_voltage_reference_is_not_a_regulator(tmp_path):
     regs = sim_blocks.find_regulators(
         sim_blocks.Board(board, parts, None, rails), skipped)
     assert regs == [], regs
+
+
+def test_a_family_tvs_carries_the_pulse_its_vc_is_rated_at(tmp_path):
+    """surgelib's family Vc is at the 10/1000 us current. Pairing it with the
+    8/20 estimate, about four times larger, halved the clamp's resistance and
+    read a clamp voltage below the real one."""
+    b = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+24V", ""),
+                                            "2": ("GND", "")}),
+        ("D1", "SMAJ33A", "D_SMA", {"1": ("+24V", "K"), "2": ("GND", "A")}),
+    ]
+    net = write_net(tmp_path / "t.net", b)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    out = sim_blocks.find_protect(
+        sim_blocks.Board(board, parts, None, rails), skipped)
+    c = [c for o in out for c in o["p"]["clamps"] if c["ref"] == "D1"]
+    assert c, skipped
+    # 400 W over 53.3 V
+    assert c[0]["ipp_wave"] == "10/1000"
+    assert c[0]["ipp"] == pytest.approx(7.5, abs=0.2)
+
+
+# ST SMAJ datasheet, table 2: standoff V, 8/20 us Ipp A
+ST_SMAJ = {5.0: 174, 6.0: 170, 6.5: 160, 8.5: 124, 10: 106, 12: 91, 13: 85,
+           15: 71, 18: 59, 20: 54, 24: 46, 26: 43, 28: 39, 30: 36, 33: 33,
+           40: 27, 43: 25, 48: 23, 58: 19, 70: 16, 85: 13, 100: 11, 130: 9,
+           154: 7, 170: 6.5, 188: 6}
+
+
+def test_no_family_tvs_is_allowed_more_than_its_sheet_rates():
+    """The 8/20 limit the protect block sets, for every type ST rates."""
+    from eng.sim.blocks.protect import IPP_8_20
+    table = sim_blocks.surgelib.load_clamp_table()
+    for v, amps in ST_SMAJ.items():
+        name = f"SMAJ{v:.1f}A" if v < 10 else f"SMAJ{v:g}A"
+        cl = sim_blocks.surgelib.find_clamp([name], table, None)
+        lim = IPP_8_20 * cl["ipp_1000_a"] if cl.get("ipp_1000_a") \
+            else cl["ipp_a"]
+        assert 0.7 * amps < lim <= 1.03 * amps, (name, lim, amps)
+
+
+def test_the_5_v_tvs_rows_catch_every_spelling_and_no_other_voltage():
+    table = sim_blocks.surgelib.load_clamp_table()
+    for name, amps in (("SMAJ5.0A", 174), ("SMAJ5A", 174), ("SMAJ5CA", 174),
+                       ("SMAJ5.0CA-13-F", 174), ("SMBJ5.0A", 275),
+                       ("SMBJ5A", 275), ("SMBJ5.0CA-TR", 275)):
+        assert sim_blocks.surgelib.find_clamp(
+            [name], table, None)["ipp_a"] == amps, name
+    for name in ("SMAJ51A", "SMAJ58CA", "SMBJ51A", "SMBJ54A"):
+        assert sim_blocks.surgelib.find_clamp(
+            [name], table, None)["vrwm"] > 50, name
 
 
 def test_a_reversed_tvs_is_a_finding_and_a_bidirectional_one_is_not(tmp_path):

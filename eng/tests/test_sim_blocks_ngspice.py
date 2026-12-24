@@ -498,3 +498,104 @@ def test_esd_array_rail_supply_cannot_sink_the_charge():
     assert "run_errors" not in out, out.get("run_errors")
     assert not any("_5v_vend" in m["measure"] for m in out["checks"])
     assert any("no caps" in a for a in out["assumed"]), out["assumed"]
+
+
+def test_a_loop_whose_low_poles_sit_under_fc_still_reads_its_margins():
+    # TPS54331EVM-232: amp pole 18 Hz, load pole beside it. A sweep from
+    # fc/1000 = 57 Hz began at -138 deg and no margin was reported.
+    r = run("regulator", {
+        "topology": "buck", "vin": 15, "vout": 3.319, "iout": 1.5,
+        "vref": 0.8, "rtop": 10.2e3, "rbot": 3.24e3, "l": 6.8e-6,
+        "cout": 64.1e-6, "fsw": 570e3, "gm": 92e-6, "ro_ea": 8.7e6,
+        "rc": 29.4e3, "cc": 1e-9, "chf": 47e-12, "ri": 0.08333,
+        "ilim": 5.8, "temps": [25]})
+    n = r["nominal"]
+    assert 10e3 < n["loop_fc_hz"] < 40e3
+    assert 45 < n["loop_pm_deg"] < 90
+
+
+@pytest.mark.parametrize("spec", [
+    {"vout": 1.8, "iout": 1.0, "i_lo": 0.01, "cout": 48.4e-6},
+    {"vout": 3.3, "iout": 0.3, "cout": 10e-6},
+])
+def test_ldo_dips_recovers_and_reads_its_loop(spec):
+    """A load step dips the rail and the rail comes back. With a flat error
+    amp gain it sagged and stayed there, so the dip against the settled rail
+    read 0 (TPS7A47 board: 20 mV measured, 0.0 predicted)."""
+    n = run("regulator", {"topology": "ldo", "vin": 5, "temps": [25],
+                          **spec})["nominal"]
+    assert n["step_dip"] > 2e-3
+    assert n["step_ovs"] > 2e-3
+    assert abs(n["load_reg"]) < 1e-3
+    assert n["loop_fc_hz"] == pytest.approx(300e3, rel=0.15)
+    assert n["loop_pm_deg"] > 45
+
+
+def test_the_default_sampling_q_lowers_the_phase_margin_and_is_assumed():
+    p = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 2, "l": 4.7e-6,
+         "cout": 44e-6, "fsw": 500e3, "rc": 60e3, "cc": 4.7e-9,
+         "temps": [25]}
+    b = blocks.bench("regulator", p)
+    assert any("q_sample" in a or "sampling Q" in a for a in b["assumed"])
+    pm = {q: run("regulator", {**p, **q_})["nominal"]["loop_pm_deg"]
+          for q, q_ in (("default", {}), ("one", {"q_sample": 1.0}),
+                        ("same", {"q_sample": 0.45}))}
+    assert pm["default"] == pytest.approx(pm["same"], abs=1e-6)
+    # the crossover is about 1/15 of the switching rate; far below that the
+    # sampling pole adds almost no phase and Q hardly matters
+    assert pm["default"] < pm["one"] - 3
+
+
+def _follower(**amp):
+    return {"in": "IN", "out": "OUT", "temps": [25], "f_ref": 1,
+            "f_start": 0.1, "f_stop": 10, "parts": [
+                {"ref": "RL", "kind": "R", "nodes": ["OUT", "GND"],
+                 "value": 1e5}],
+            "opamps": [{"ref": "U1", "inp": "IN", "inn": "OUT", "out": "OUT",
+                        "gbw_hz": 10e6, "en": 4e-9, "in": 1e-15, **amp}]}
+
+
+def test_low_frequency_noise_adds_the_sheet_s_peak_to_peak():
+    """en_lf_pp is the sheet's 0.1 to 10 Hz figure, 6.6 sigma: a follower
+    must give it back over that band."""
+    r = run("stage", _follower(en_lf_pp=250e-9))
+    assert r["nominal"]["noise_rms"] == pytest.approx(250e-9 / 6.6, rel=0.05)
+    w = run("stage", _follower())
+    assert w["nominal"]["noise_rms"] == pytest.approx(4e-9 * 9.9 ** 0.5,
+                                                      rel=0.05)
+    b = blocks.bench("stage", _follower())
+    assert any("no 1/f noise" in a for a in b["assumed"])
+
+
+def _clamp(**k):
+    return {"line": "LINE", "temps": [25],
+            "protected": {"node": "LINE", "vmax": 100, "c": 5e-12},
+            "parts": [{"ref": "C1", "kind": "C", "nodes": ["LINE", "GND"],
+                       "value": 1e-6}],
+            "clamps": [{"ref": "D1", "nodes": ["LINE", "GND"],
+                        "vbr_min": 36.7, "vbr_max": 40.6, "it": 1e-3,
+                        "vc": 53.3, "ipp": 7.5, "vrwm": 33, **k}],
+            "v_work": 24, "esd": None, "surge": {"kv": 0.5, "z": 42}}
+
+
+def test_a_10_1000_rating_is_converted_to_the_8_20_surge():
+    """Vc at the long pulse's current reads a hotter junction than an 8/20
+    surge makes: the same numbers clamp lower, and may carry 4 x the
+    current. The breakdown under it does not move."""
+    long = run("protect", _clamp(ipp_wave="10/1000"))["nominal"]
+    short = run("protect", _clamp(ipp_wave="8/20"))["nominal"]
+    bare = run("protect", _clamp())["nominal"]
+    assert bare["surge_vpin_p"] == pytest.approx(short["surge_vpin_p"])
+    assert 40.6 < long["surge_vpin_p"] < short["surge_vpin_p"] - 3
+
+    def cap(**k):
+        b = blocks.bench("protect", _clamp(**k))
+        return b, [x["max"] for x in b["bounds"]
+                   if x["measure"].startswith("surge_d1_ipk")]
+    b8, m8 = cap(ipp_wave="8/20")
+    b10, m10 = cap(ipp_wave="10/1000")
+    assert m8[0] == pytest.approx(7.5) and m10[0] == pytest.approx(30)
+    assert not any("ipp_wave" in a for a in b8["assumed"] + b10["assumed"])
+    assert any("ipp_wave" in a for a in cap()[0]["assumed"])
+    with pytest.raises(ValueError, match="ipp_wave"):
+        cap(ipp_wave="10/700")

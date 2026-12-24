@@ -76,6 +76,19 @@ def test_a_broken_bound_is_a_finding_with_its_margin_not_an_error():
     assert not c["ok"] and c["margin"] < 0 and c["worst_at"]
 
 
+def test_a_pass_inside_the_models_own_error_is_marked_thin():
+    """`want` never fails a check; it says a pass leaves too little."""
+    def check(**b):
+        r = B.run_bench(spec(bounds=[{"measure": "vout", **b}]),
+                        solver=Fake(divider), workers=1)
+        return r["status"], r["checks"][0].get("thin")
+    # vout is 4.95 to 5.05
+    assert check(max=6, want={"max": 5.02}) == ("pass", 5.02)
+    assert check(min=4, want={"min": "0.5*vin"}) == ("pass", 5.0)
+    assert check(max=6, want={"max": 5.5}) == ("pass", None)
+    assert check(min=5.2, want={"min": 7}) == ("finding", None)
+
+
 def test_no_bounds_is_reported_not_pass():
     r = B.run_bench(spec(bounds=[]), solver=Fake(divider), workers=1)
     assert r["status"] == "reported" and r["checks"] == []

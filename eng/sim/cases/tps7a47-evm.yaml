@@ -1,0 +1,69 @@
+id: tps7a47-evm
+block: regulator
+title: "TPS7A4700 LDO, 1.8 V, 10 mA to 1 A"
+doc: "TI SLVU741, TPS7A47xxEVM-094"
+url: https://www.ti.com/lit/pdf/slvu741
+schematic: "p7, parts p8"
+plot: "p4 Fig 2 (load step)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: find
+spec:
+  topology: ldo
+  vin: 5
+  vout: 1.8
+  iout: 1.0
+  i_lo: 0.01
+  cout: 48.4e-6
+  cin: 10e-6
+  vdo: 0.307
+  ilim: 1.26
+notes:
+  - >-
+    cout is the fitted ceramics after DC bias by the repo's own curve
+    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 5 x 10 uF 35 V 0805 at
+    1.8 V, 0.968 left.
+  - >-
+    The guide states neither the input voltage nor the slew. The data sheet
+    gives no loop bandwidth, so this case tests the block's default (ugf 300
+    kHz).
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+rows:
+  - key: dip
+    kind: step_dv
+    metric: step_dip
+    err: -0.54379
+    cause: >-
+      Model: the LDO's error amp had a flat gain, so the rail sagged and
+      stayed there, and no dip was left. It now has an integrator. What
+      remains is the generic 300 kHz loop bandwidth, as the sheet gives
+      none, and the plot does not state its input voltage or output
+      capacitor.
+    meas: 0.0198
+    read: 0.0012
+    blind: 0
+    scale: 1.8
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs
+    kind: step_dv
+    metric: step_ovs
+    err: -0.58373
+    cause: >-
+      Model: the LDO's error amp had a flat gain, so the rail sagged and
+      stayed there, and no dip was left. It now has an integrator. What
+      remains is the generic 300 kHz loop bandwidth, as the sheet gives
+      none, and the plot does not state its input voltage or output
+      capacitor.
+    meas: 0.0217
+    read: 0.0015
+    blind: 0
+    scale: 1.8
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V

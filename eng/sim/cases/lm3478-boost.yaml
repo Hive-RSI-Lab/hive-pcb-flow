@@ -1,0 +1,83 @@
+id: lm3478-boost
+block: regulator
+title: "LM3478 boost, 5 V to 12 V, 1.5 A"
+doc: "TI SNVA656A"
+url: https://www.ti.com/lit/pdf/snva656
+schematic: "p6, parts p6-7"
+plot: "p9 (load step)"
+qualifies: >-
+  Application report of a built board with full schematic and parts list;
+  the load step is an oscilloscope picture. The report does not say
+  'measured' in words: the reader confirms it is a scope capture or the case
+  is dropped.
+group: find
+spec:
+  topology: boost
+  vin: 5
+  vout: 11.96
+  iout: 1.5
+  i_lo: 0.5
+  vref: 1.26
+  rtop: 86.6e3
+  rbot: 10.2e3
+  l: 1.8e-6
+  cout: 34.5e-6
+  fsw: 1e6
+  gm: 800e-6
+  ro_ea: 47.5e3
+  rc: 1.0e3
+  cc: 0.1e-6
+  chf: 100e-12
+  ri: 0.015
+  ilim: 7.4
+  q_sample: 0.467
+  tss: 4e-3
+  cin: 197e-6
+notes:
+  - >-
+    cout is the fitted ceramics after DC bias by the repo's own curve
+    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 3 x 47 uF 25 V 1206 at
+    12 V, 0.244 left.
+  - >-
+    ro_ea = AVOL 38 V/V over gm. ri is the 15 mohm sense resistor: the data
+    sheet gives no other gain between COMP and the sense voltage. q_sample
+    from the data sheet's slope ramp (0.49 x 156 mV per period) against the
+    sensed inductor slope (Ridley).
+  - >-
+    ilim = (156 mV - D x 76 mV) / 15 mohm. Slew not stated.
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+rows:
+  - key: dip
+    kind: step_dv
+    metric: step_dip
+    err: 2.9164
+    cause: >-
+      Cause not found. The sheet's error amp gm spread (365 to 1265 uS) is
+      too small to explain it, and the sheet does not state the gain from
+      COMP to the current sense. The plotted spike is 1 to 3 pixels wide,
+      so the reading is weak as well.
+    meas: 0.085
+    read: 0.01
+    blind: 0.33289
+    scale: 11.96
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs
+    kind: step_dv
+    metric: step_ovs
+    err: 3.4442
+    cause: >-
+      Cause not found. The sheet's error amp gm spread (365 to 1265 uS) is
+      too small to explain it, and the sheet does not state the gain from
+      COMP to the current sense. The plotted spike is 1 to 3 pixels wide,
+      so the reading is weak as well.
+    meas: 0.078
+    read: 0.008
+    blind: 0.34665
+    scale: 11.96
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V

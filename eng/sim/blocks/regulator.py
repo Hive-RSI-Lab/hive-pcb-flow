@@ -27,7 +27,7 @@ p keys (SI units; * = required):
                 when rc/cc are absent the bench designs them for crossover
                 at fsw/10 (boost: below the RHP zero) and says so
     ri          comp volts per inductor amp (1/ilim); ilim (1.6 iout);
-                dmax (0.95 buck, 0.9 boost); q_sample (1.0, Ridley's Q)
+                dmax (0.95 buck, 0.9 boost); q_sample (Q_SAMPLE, Ridley's Q)
     tss, uvlo, vin_ramp, en_delay   start-up timing
     isat        inductor saturation current: bounds the start-up peak
     pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
@@ -45,6 +45,28 @@ from __future__ import annotations
 import math
 
 from eng.sim.blocks._common import Defaults, tol_entry
+
+
+# Ridley's sampling Q when the slope compensation is not known. This is a fit:
+# three buck evaluation boards with a measured Bode plot (eng/sim/cases, group
+# "find") lag as a Q of 0.41, 0.45 and 0.53 would, and it is the middle one.
+# Compensation equal to the inductor's own downslope would give 2/pi. 1.0 read
+# 7 to 28 deg too much phase margin on them. No boost was used, and it does
+# not explain why the crossover reads low.
+Q_SAMPLE = 0.45
+# What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
+# WANT_* is where a pass counts as thin.
+WANT_BUCK_PM, WANT_LDO_DIP = 70, 2.5
+_MARGIN = {
+    ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
+                             "want 70",
+    ("boost", "loop_pm_deg"): "; the boost loop missed its measurement: "
+                              "measure it",
+    ("ldo", "step_dip"): "; read half the real dip on the one measured part: "
+                         "want 2.5 to 3 times under",
+    ("ldo", "step_ovs"): "; read under half the real one on the one measured "
+                         "part: want 2.5 to 3 times under",
+}
 
 
 def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri):
@@ -117,8 +139,15 @@ Cin vin 0 {cin}
 Rtop fbt fb {rtop}
 Rbot fb 0 {rbot}
 Gea 0 g ref fb {gea}
-Rea g 0 {rea}
+Rea g 0 {rea*100}
+Rz g gz {rea}
+Ci gz 0 {ci}
 Cea g 0 {cea}
+Dhi g chi dclamp
+Vchi chi 0 {1.2*ilim}
+Dlo clo g dclamp
+Vclo clo 0 0
+.model dclamp D(IS=1e-12 N=0.05)
 Bpass vin pm I=min({ilim}, min(max(0, V(g)), max(0, V(vin)-V(out))/{rdo}))
 VL pm out DC 0
 Bil ilm 0 V=I(VL)
@@ -194,12 +223,17 @@ def bench(p: dict) -> dict:
                "model": "averaged peak current mode" if top != "ldo"
                else "output-pole LDO"}]
     if top == "ldo":
-        ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic")
+        ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic: the dip "
+                                 "goes as 1/ugf, enter the part's")
         beta = vref / vout
         a0gm = 2 * math.pi * ugf * cout / beta
         rea = 1e6
         params.update(gea=a0gm / rea, rea=rea,
                       cea=1 / (2 * math.pi * rea * 3 * ugf),
+                      # high gain at DC, handed over a decade under ugf:
+                      # with a flat gain the rail sagged and stayed there,
+                      # and the step showed no dip at all
+                      ci=1 / (2 * math.pi * rea * ugf / 10),
                       rdo=d.get("vdo", 0.3, "dropout at full load") / iout)
         fc_est = ugf
         body_dut = _LDO
@@ -215,7 +249,9 @@ def bench(p: dict) -> dict:
         else:
             rc, cc, chf, fc_est = _design_comp(top, d, vin, vout, vref, iout,
                                                l, cout, fsw, gm, ri)
-        q = d.get("q_sample", 1.0, "sampling Q, slope compensation unknown")
+        q = d.get("q_sample", Q_SAMPLE,
+                  "sampling Q, slope compensation unknown"
+                  + ("" if top == "buck" else ", fitted on bucks only"))
         wn = math.pi * fsw
         cf = 1e-9
         lf = 1 / (wn * wn * cf)
@@ -237,7 +273,12 @@ def bench(p: dict) -> dict:
     params["tstep2"] = params["tstep"] + thold
     params["tstop"] = params["tstep2"] + thold
     params["tmax"] = thold / 400
-    params["fmin"] = fc_est / 1e3
+    # Start under the error amp's own pole. Above it, that pole and the
+    # load's already turn T by up to 180 deg, and post.py cannot tell that
+    # from positive feedback: the margins came back empty.
+    # The LDO's amp pole is at ugf/1000 by construction (100 rea and ci).
+    params["fmin"] = fc_est / 2e4 if top == "ldo" else min(
+        fc_est / 1e3, 1 / (60 * math.pi * params["ro_ea"] * (cc + chf)))
     params["fmax"] = p.get("fsw", 30 * fc_est) / 2 if top != "ldo" \
         else 30 * fc_est
     tol = dict(p.get("tol") or {})
@@ -276,6 +317,12 @@ def bench(p: dict) -> dict:
          "why": "phase margin"},
         {"measure": "t_start", "min": 0, "why": "the rail comes up"},
     ]
+    for b in bounds:
+        b["why"] += _MARGIN.get((top, b["measure"]), "")
+        if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
+            b["want"] = {"max": dv / WANT_LDO_DIP}
+        elif top == "buck" and b["measure"] == "loop_pm_deg":
+            b["want"] = {"min": WANT_BUCK_PM}
     if p.get("isat"):
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"})
