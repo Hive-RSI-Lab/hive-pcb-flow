@@ -26,6 +26,15 @@
 # verified: false means typed from memory of the datasheet, not re-read:
 # check_straps says so in its finding, and the review that relies on it
 # reads the datasheet once and flips it (with the date) here.
+# way_in: the pins a person needs to reach on the finished board, for
+# check_straps' boot_entry_unreachable and reset_unreachable (lib/way_in.py,
+# #1633): `boot` is the pin that enters the ROM bootloader, `reset` the pins
+# that restart the chip (one of them is enough), `debug` a port that loads
+# the chip without the boot pin (all its pins needed), `usb` the pins of a
+# USB port the ROM can be loaded over until firmware stops it (Espressif's
+# USB Serial/JTAG guide: the device "disappears from the system", and the
+# boot pin has to be pulled low by hand). `onboard`: a module that carries
+# its own buttons or USB socket. A row with none isn't judged.
 # set_pins: parts that read a setting from the resistance between one pin
 # and ground, for check_straps' set_resistor_jumper (#1600). `bands` lists
 # the datasheet's resistances and what each gives; `tol` is how far a
@@ -43,6 +52,7 @@ mcu_like: '^(ESP-?(01|07|12)[A-Z]?\b|ESP-WROOM-02|ESP-M[0-9]?\b|(Raspberry_?Pi_?
 mcus:
   - family: ESP32
     match: '^ESP32(-D0WD|-D2WD|-S0WD|-U4WDH|-PICO|-WROOM-32|-WROVER|-SOLO|-MINI-1|-WROOM-DA)'
+    way_in: {boot: IO0, reset: [EN, CHIP_PU, CHIP_EN]}
     vdd: 3.3
     vil: 0.25        # x VDD (ESP32 datasheet v4.x Table 5-3 DC characteristics)
     vih: 0.75
@@ -79,6 +89,7 @@ mcus:
 
   - family: ESP32-S3
     match: '^ESP32-S3'
+    way_in: {boot: IO0, reset: [EN, CHIP_PU, CHIP_EN], usb: [IO19, IO20]}
     vdd: 3.3
     vil: 0.25
     vih: 0.75
@@ -118,6 +129,7 @@ mcus:
 
   - family: ESP32-C3
     match: '^(ESP32-C3|ESP8685)'
+    way_in: {boot: IO9, reset: [EN, CHIP_EN, CHIP_PU], usb: [IO18, IO19]}
     vdd: 3.3
     vil: 0.25
     vih: 0.75
@@ -159,6 +171,7 @@ mcus:
 
   - family: ESP32-C6
     match: '^ESP32-C6'
+    way_in: {boot: IO9, reset: [EN, CHIP_EN, CHIP_PU], usb: [IO12, IO13]}
     vdd: 3.3
     vil: 0.25
     vih: 0.75
@@ -189,6 +202,7 @@ mcus:
   # EFUSE_STRAP_JTAG_SEL_ENABLE is burnt (off by default), so it is no row.
   - family: ESP32-H2
     match: '^ESP32[-_ ]?H2'
+    way_in: {boot: IO9, reset: [CHIP_EN, EN, CHIP_PU], usb: [IO26, IO27]}
     vdd: 3.3
     vil: 0.25
     vih: 0.75
@@ -221,6 +235,7 @@ mcus:
   # needs GPIO8 = 1 with GPIO9 = 0).
   - family: ESP32-C2
     match: '^(ESP32[-_ ]?C2|ESP8684)'
+    way_in: {boot: IO9, reset: [CHIP_EN, EN, CHIP_PU]}
     vdd: 3.3
     vil: 0.25
     vih: 0.75
@@ -250,6 +265,7 @@ mcus:
   # 0 1 1. Module pads are named IO15, IO2, IO0, EN, TXD, RXD, RST.
   - family: ESP8266
     match: '^(ESP8266|ESP8285|ESP-WROOM-02(?![DU]))'
+    way_in: {boot: IO0, reset: [RST, RESET, EXT_RSTB, EN]}
     vdd: 3.3
     vil: 0.25
     vih: 0.75
@@ -298,6 +314,7 @@ mcus:
   # stops the module booting.
   - family: ESP32-S2
     match: '^ESP32-S2'
+    way_in: {boot: IO0, reset: [EN]}
     vdd: 3.3
     vil: 0.25
     vih: 0.75
@@ -348,6 +365,7 @@ mcus:
   # Reset State column; PADS_BANK0 GPIOn reset PDE=1, PUE=0).
   - family: STM32F1
     match: '^STM32F10[0-7]'
+    way_in: {boot: BOOT0, reset: [NRST], debug: [PA13, PA14]}
     vdd: 3.3
     vil: 0.35              # VIL 0.28 (VDD - 2) + 0.8 V = 1.16 V at 3.3 V
     vih: 0.55              # VIH 0.41 (VDD - 2) + 1.3 V = 1.83 V at 3.3 V
@@ -371,6 +389,7 @@ mcus:
 
   - family: RP2040
     match: '^RP2040'
+    way_in: {boot: QSPI_SS, reset: [RUN], debug: [SWD, SWCLK]}
     vdd: 3.3
     vil: 0.242             # VIL 0.8 V at IOVDD 3.3 V
     vih: 0.606             # VIH 2.0 V at IOVDD 3.3 V
@@ -429,6 +448,7 @@ mcus:
   # switch on). Not the Pico 2 (RP2350).
   - family: Raspberry Pi Pico
     match: '^(Raspberry_?Pi_?)?Pico(_?W|_?H|_?WH)?(?![0-9 ]?2(\b|W))\b'
+    way_in: onboard
     like: RP2040
     cite:
       - {doc: pico-datasheet.pdf, sha256: 757ff485227493b9fcc0c2c96c4dea9de020e1d8b2b11e2aa4f9ee8b25aa89eb, page: 20, table: '', quote: 'The Pico exposes 26 of the 30 possible RP2040 GPIO pins by routing them straight out to Pico header pins.', fields: []}
@@ -445,6 +465,7 @@ mcus:
   # it is no row.
   - family: RP2350
     match: '^RP2350'
+    way_in: {boot: QSPI_SS, reset: [RUN], debug: [SWD, SWCLK]}
     vdd: 3.3
     vil: 0.242             # VIL 0.8 V at IOVDD 3.3 V
     vih: 0.606             # VIH 2.0 V at IOVDD 3.3 V
@@ -515,6 +536,7 @@ mcus:
   # the chip's GPIOs and its RUN pin, as the Pico is the RP2040's.
   - family: Raspberry Pi Pico 2
     match: '^(Raspberry_?Pi_?)?Pico[-_ ]?2(_?W)?\b'
+    way_in: onboard
     like: RP2350
     cite:
       - {doc: pico-2-datasheet.pdf, sha256: cbcfaf881018c686495a2e53c7bd281e7e0a8217d79447d73eda7c8f74b7f675, page: 15, table: '', quote: 'The Pico 2 exposes 26 of the 30 possible RP2350 GPIO pins by routing them straight out to Pico 2 header pins.', fields: []}
@@ -583,6 +605,7 @@ mcus:
   # boot-strap pin at all, so check_straps says so rather than "no MCU".
   - family: D1 mini (ESP8266 carrier)
     match: '^((WeMos|LOLIN)[-_ ]?)?D1[-_ ]?mini(?![-_ ]?(Pro|Lite|light|ESP32|C3|S2|S3|32))'
+    way_in: onboard
     like: ESP8266
     carrier: {D0: IO16, D1: IO5, D2: IO4, D3: IO0, D4: IO2, D5: IO14,
               D6: IO12, D7: IO13, D8: IO15, TX: IO1, RX: IO3}
@@ -595,6 +618,7 @@ mcus:
 
   - family: NodeMCU (ESP8266 carrier)
     match: '^NodeMCU(?![-_ ]?(ESP)?[-_ ]?(32|C3|S2|S3))'
+    way_in: onboard
     like: ESP8266
     carrier: {D0: IO16, D1: IO5, D2: IO4, D3: IO0, D4: IO2, D5: IO14,
               D6: IO12, D7: IO13, D8: IO15, D9: IO3, D10: IO1, RX: IO3,
@@ -605,6 +629,7 @@ mcus:
 
   - family: ESP32-DevKitC (ESP32 carrier)
     match: '^ESP32[-_ ]?DevKit[-_ ]?C(?![-_ ]?(S2|S3|C3|C6|H2))'
+    way_in: onboard
     like: ESP32
     onboard: unknown
     source: "Espressif esp-dev-kits docs, esp32-devkitc/user_guide.rst, Header Block J2/J3 (pins named IO0 \"GPIO0, ... Boot\", IO2, IO12 \"MTDI\", IO15 \"MTDO\", EN; Boot and EN buttons on the board, whose own resistors the guide doesn't give: onboard unknown); the ESP32 row for the straps (WROOM-32/WROVER, 3.3 V flash)"
@@ -612,6 +637,7 @@ mcus:
 
   - family: Arduino Nano (AVR carrier)
     match: '^(Arduino[-_ ]?)?Nano(?:[-_ ]?v?[23](\.[0-9x]+)?)?(?![A-Za-z0-9]|[-_ ]?(Every|33|ESP32|RP2040|Matter|R4|BLE|IoT))'
+    way_in: onboard
     no_straps: true
     why: "an ATmega328 has no boot-strap pin: the bootloader is chosen by a fuse (BOOTRST), not by a pin's level at reset"
     vdd: 5.0
@@ -772,4 +798,149 @@ set_pins:
     source: WCH CH224 datasheet V2.1, 6.4 reference circuit, the Rset table beside it
     cite:
       - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 10, table: Rset阻值, quote: '10KΩ 5V 20KΩ 9V 47KΩ 12V 100KΩ 15V 200KΩ 20V', fields: [bands]}
+    verified: true
+
+# A chip's power-on state that a board can contradict, for
+# scripts/lib/power_on.py (check_straps runs it, #1659).
+#
+# pd_straps: USB-PD controllers that read two divider pins at boot. Each pin
+#   has a divider from LDO_3V3 to ground, or a tie to ground, LDO_1V5 or
+#   LDO_3V3. bands: the upper end of each decoded value's ratio, value 0
+#   first (Rdown / (Rup + Rdown)); mid_ratio: the ratio a tie to LDO_1V5
+#   decodes as. modes: {mode: pairs [pin 1 value, pin 2 value], and what the
+#   datasheet says the mode is for}: no_charger (not valid with a battery
+#   charger), host_runs_charger (the external controller runs the charger).
+#   target_bus is the bus a host talks to the chip on; controller_bus is the
+#   chip's own, with the EEPROM and any charger.
+# sense_reset: chargers whose current registers assume a sense resistor value
+#   held in a register. default_mohm is what the register holds at power-on,
+#   settings_mohm all it can hold, `bit` the register field for each sense.
+pd_straps:
+  - part: TPS25751
+    match: '^TPS25751'
+    pins: [ADCIN1, ADCIN2]
+    bands: [0.0228, 0.0722, 0.1425, 0.2372, 0.3671, 0.7064, 0.9060, 1.0]
+    mid_ratio: 0.5368
+    table: Table 8-6
+    target_bus: [I2CT_SDA, I2CT_SCL]
+    controller_bus: [I2CC_SDA, I2CC_SCL]
+    eeproms: '^(24(C|LC|AA|FC|CW)|AT24|M24C?|CAT24|BR24|FM24)'
+    chargers: '^BQ2[45]'
+    modes:
+      AlwaysEnableSink:
+        pairs: [[7, 5], [5, 5], [2, 0], [1, 7]]
+        host_runs_charger: true
+      NegotiateHighVoltage:
+        pairs: [[7, 3], [3, 3], [4, 0], [3, 7]]
+        no_charger: true
+      SafeMode:
+        pairs: [[7, 0], [0, 0], [6, 0], [5, 7]]
+    source: TI TPS25751 SLVSH93A, Table 8-2 (divider bands) and Table 8-6 (modes)
+    cite:
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 39, table: Table 8-2, quote: '0 0.0114 0.0228 tie to GND 0 0.0229 0.0475 0.0722 N/A 1 0.0723 0.1074 0.1425 N/A 2 0.1425 0.1899 0.2372 N/A 3 0.2373 0.3022 0.3671 N/A 4 0.3672 0.5368 0.7064 tie to LDO_1V5 5 0.7065 0.8062 0.9060 N/A 6 0.9061 0.9530 1.0 tie to LDO_3V3 7', fields: [bands, mid_ratio]}
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 45, table: Table 8-6, quote: '7 5 #1 AlwaysEnableSink', fields: []}
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 45, table: Table 8-6, quote: '5 5 #2 2 0 #3 1 7 #4 7 3 #1 NegotiateHighVoltage', fields: []}
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 45, table: Table 8-6, quote: '3 3 #2 4 0 #3 3 7 #4 7 0 #1 SafeMode', fields: []}
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 45, table: Table 8-6, quote: '0 0 #2 6 0 #3 5 7 #4', fields: []}
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 45, table: Table 8-6, quote: 'configuration is not valid to use with any supported battery chargers.', fields: []}
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 45, table: Table 8-6, quote: 'configuration is used with an external embedded controller.', fields: []}
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 45, table: Table 8-6, quote: 'is recommended when the application loads the patch from EEPROM.', fields: []}
+    verified: true
+  - part: TPS25750
+    match: '^TPS25750'
+    pins: [ADCIN1, ADCIN2]
+    bands: [0.0228, 0.0722, 0.1425, 0.2372, 0.3671, 0.7064, 0.9060, 1.0]
+    mid_ratio: 0.5368
+    table: Table 9-5
+    target_bus: [I2CS_SDA, I2CS_SCL]
+    controller_bus: [I2CM_SDA, I2CM_SCL]
+    eeproms: '^(24(C|LC|AA|FC|CW)|AT24|M24C?|CAT24|BR24|FM24)'
+    chargers: '^BQ2[45]'
+    modes:
+      AlwaysEnableSink:
+        pairs: [[7, 5], [5, 5], [2, 0], [1, 7]]
+      NegotiateHighVoltage:
+        pairs: [[7, 3], [3, 3], [4, 0], [3, 7]]
+      SafeMode:
+        pairs: [[7, 0], [0, 0], [6, 0], [5, 7]]
+    # SLVSFR7A prints no divider table: its bands are the TPS25751's, whose
+    # ADCIN pins and mode pairs are the same
+    source: TI TPS25750 SLVSFR7A, Table 9-5 (modes); TPS25751 SLVSH93A, Table 8-2 (divider bands)
+    cite:
+      - {doc: tps25751.pdf, sha256: 283eeaef16218bf1fdff7851612c5dae8fd78e465098a28a1572a59038ccf66f, page: 39, table: Table 8-2, quote: '0 0.0114 0.0228 tie to GND 0 0.0229 0.0475 0.0722 N/A 1 0.0723 0.1074 0.1425 N/A 2 0.1425 0.1899 0.2372 N/A 3 0.2373 0.3022 0.3671 N/A 4 0.3672 0.5368 0.7064 tie to LDO_1V5 5 0.7065 0.8062 0.9060 N/A 6 0.9061 0.9530 1.0 tie to LDO_3V3 7', fields: [bands, mid_ratio]}
+      - {doc: tps25750.pdf, sha256: c0be500f42d81ea3d589d7b4de7b11520cbdc6dbae668dada80ecddc34c01c99, page: 46, table: Table 9-5, quote: '7 3 #1 NegotiateHighVoltage', fields: []}
+      - {doc: tps25750.pdf, sha256: c0be500f42d81ea3d589d7b4de7b11520cbdc6dbae668dada80ecddc34c01c99, page: 46, table: Table 9-5, quote: '3 3 #2 4 0 #3 3 7 #4 7 0 #1 SafeMode', fields: []}
+      - {doc: tps25750.pdf, sha256: c0be500f42d81ea3d589d7b4de7b11520cbdc6dbae668dada80ecddc34c01c99, page: 46, table: Table 9-5, quote: '0 0 #2 6 0 #3 5 7 #4', fields: []}
+      - {doc: tps25750.pdf, sha256: c0be500f42d81ea3d589d7b4de7b11520cbdc6dbae668dada80ecddc34c01c99, page: 46, table: Table 9-5, quote: 'This cannot be used when a patch is loaded from EEPROM.', fields: []}
+      - {doc: tps25750.pdf, sha256: c0be500f42d81ea3d589d7b4de7b11520cbdc6dbae668dada80ecddc34c01c99, page: 46, table: Table 9-5, quote: 'recommended when the application loads the patch from EEPROM.', fields: []}
+      - {doc: tps25750.pdf, sha256: c0be500f42d81ea3d589d7b4de7b11520cbdc6dbae668dada80ecddc34c01c99, page: 45, table: Table 9-5, quote: '7 5 #1 AlwaysEnableSink', fields: []}
+      - {doc: tps25750.pdf, sha256: c0be500f42d81ea3d589d7b4de7b11520cbdc6dbae668dada80ecddc34c01c99, page: 45, table: Table 9-5, quote: '5 5 #2 2 0 #3 1 7 #4', fields: []}
+    verified: true
+
+sense_reset:
+  - part: BQ25731
+    match: '^BQ25731'
+    default_mohm: 5
+    settings_mohm: [5, 10]
+    senses:
+      - {pins: [ACP, ACN], what: input, bit: RSNS_RAC}
+      - {pins: [SRP, SRN], what: charge, bit: RSNS_RSR}
+    source: TI BQ25731 SLUSE66A, ChargeOption1 register, RSNS_RAC and RSNS_RSR
+    cite:
+      - {doc: bq25731.pdf, sha256: 3e5e927fdf63cf6a2397630987c58e947ebc80d5a1cfc93fb1fb58d98bb58973, page: 59, table: ChargeOption1 Register, quote: '0b: 10 mΩ 1b: 5 mΩ <default at POR>', fields: [default_mohm, settings_mohm]}
+    verified: true
+  - part: BQ25730
+    match: '^BQ25730'
+    default_mohm: 5
+    settings_mohm: [5, 10]
+    senses:
+      - {pins: [ACP, ACN], what: input, bit: RSNS_RAC}
+      - {pins: [SRP, SRN], what: charge, bit: RSNS_RSR}
+    source: TI BQ25730 SLUSE65A, ChargeOption1 register, RSNS_RAC and RSNS_RSR
+    cite:
+      - {doc: bq25730.pdf, sha256: e41ef289ce1de377d7b92bce609177d924e149099d9c4424d88f6b21ad57153f, page: 63, table: ChargeOption1 Register, quote: '0b: 10 mΩ 1b: 5 mΩ <default at POR>', fields: [default_mohm, settings_mohm]}
+    verified: true
+  - part: BQ25723
+    match: '^BQ25723'
+    default_mohm: 10
+    settings_mohm: [5, 10]
+    senses:
+      - {pins: [ACP, ACN], what: input, bit: RSNS_RAC}
+      - {pins: [SRP, SRN], what: charge, bit: RSNS_RSR}
+    source: TI BQ25723 SLUSE64, ChargeOption1 register, RSNS_RAC and RSNS_RSR
+    cite:
+      - {doc: bq25723.pdf, sha256: b8376072439a1990a98b37c13195ff128442eb95fd6d0b9f5c534ef1e7eb70c0, page: 61, table: ChargeOption1 Register, quote: '0b: 10 mΩ <default at POR> 1b: 5 mΩ', fields: [default_mohm, settings_mohm]}
+    verified: true
+  - part: BQ25713
+    match: '^BQ25713'
+    default_mohm: 10
+    settings_mohm: [10, 20]
+    senses:
+      - {pins: [ACP, ACN], what: input, bit: RSNS_RAC}
+      - {pins: [SRP, SRN], what: charge, bit: RSNS_RSR}
+    source: TI BQ25713 SLUSD83C, ChargeOption1 register, RSNS_RAC and RSNS_RSR
+    cite:
+      - {doc: bq25713.pdf, sha256: a6d7b858283203ee3e59a1396c0739b3291c84e5cc7eb405e1003868567070a8, page: 40, table: ChargeOption1 Register, quote: '0b: 10 mΩ <default at POR> 1b: 20 mΩ', fields: [default_mohm, settings_mohm]}
+    verified: true
+  - part: BQ25710
+    match: '^BQ25710'
+    default_mohm: 10
+    settings_mohm: [10, 20]
+    senses:
+      - {pins: [ACP, ACN], what: input, bit: RSNS_RAC}
+      - {pins: [SRP, SRN], what: charge, bit: RSNS_RSR}
+    source: TI BQ25710 SLUSD20B, ChargeOption1 register, RSNS_RAC and RSNS_RSR
+    cite:
+      - {doc: bq25710.pdf, sha256: b98ebf3d705762351cb3b5490bdb18310f453c8ba43104d3a037a235f25f1ea3, page: 39, table: ChargeOption1 Register, quote: '0b: 10 mΩ <default at POR> 1b: 20 mΩ', fields: [default_mohm, settings_mohm]}
+    verified: true
+  - part: BQ25703A
+    match: '^BQ25703A?'
+    default_mohm: 10
+    settings_mohm: [10, 20]
+    senses:
+      - {pins: [ACP, ACN], what: input, bit: RSNS_RAC}
+      - {pins: [SRP, SRN], what: charge, bit: RSNS_RSR}
+    source: TI BQ25703A SLUSCU1A, ChargeOption1 register, RSNS_RAC and RSNS_RSR
+    cite:
+      - {doc: bq25703a.pdf, sha256: 106fc021e2f91f3f304daa02e81f754adc6724304925878385b663687410a4fa, page: 38, table: ChargeOption1 Register, quote: '0b: 10 mΩ <default at POR> 1b: 20 mΩ', fields: [default_mohm, settings_mohm]}
     verified: true

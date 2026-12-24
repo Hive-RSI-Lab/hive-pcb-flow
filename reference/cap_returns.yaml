@@ -1,0 +1,37 @@
+# Drivers whose supply capacitor returns to another pin than ground, read by
+# check_pin_caps (#2126): which pin it goes to depends on the gate charge of
+# the FET the driver switches. Every number is copied from the datasheet named
+# in `source`, with its page and the line quoted in `cite`. Add a row only from
+# a datasheet in hand, never from memory.
+#
+# match: a regex tried against the part's Value and symbol name
+#   (case-insensitive).
+# pin: the supply pin the capacitor sits on.
+# gate_pin: the pin that drives the FET's gate, straight or through one
+#   resistor.
+# not_to: the pin the capacitor must not return to once the FET's gate charge
+#   is over qg_limit_nc.
+# return_to: the pin it returns to then.
+# side_effect: what else changes when it is moved, for the message.
+# verified: true means the datasheet was re-read for this row.
+returns:
+  - match: '^LM3409'
+    mpn: LM3409, LM3409-Q1, LM3409HV, LM3409HV-Q1
+    pin: VCC
+    gate_pin: PGATE
+    qg_limit_nc: 30
+    not_to: VIN
+    return_to: CSN
+    side_effect: >-
+      it adds a small DC offset to the current-sense threshold, so work the
+      peak current out again
+    source: TI SNVS602L (LM3409, LM3409HV)
+    cite: >-
+      9.1.8 p. 22: "When using a PFET with Qg > 30nC, the bypass capacitor (CF)
+      should not be connected to the VIN pin. This will ensure that peak
+      current detection through RSNS is not affected by the charging of the
+      PFET input capacitance during switching, which can cause false
+      triggering of the peak detection comparator. Instead, CF should be
+      connected from the VCC pin to the CSN pin which will cause a small DC
+      offset in VCST"
+    verified: true

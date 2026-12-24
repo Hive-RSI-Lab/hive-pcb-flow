@@ -39,6 +39,22 @@ again after placement and after report_gen.py writes the design doc:
       bare "bottom" cell), and not a claim that is quoted, negated,
       conditional or past.
 
+Content legs (#1630, lib/reqtrace.py) - all warnings, each silent until the
+file it compares with exists:
+  (i) section 4 without a coldest and a hottest air temperature, or with a
+      range that constraints ambient_c / ambient_min_c do not match, is
+      req_environment_unstated. No ambient_c counts as a mismatch when the
+      air goes above 25 C, because check_ratings then judges at 25 C.
+  (j) an outline size, hole pattern, layer count, thickness or castellation
+      pitch that architecture/*.md or an ICD in brief/ states differently
+      from section 5 is req_fact_drift.
+  (k) a function named in section 1 or 2 (reference/requirement_functions.yaml)
+      with no matching part or net in kicad/*.net is req_block_missing.
+  (l) once constraints and a netlist exist, a number with a unit in sections
+      3 to 6 that no constraints field, reports/*.json or sims/*.bounds.json
+      holds is req_untraced, one per section. Numbers marked ASSUMED, DERIVED
+      or GUESS are skipped.
+
 Script contract (SPEC.md section 6): argparse, JSON to stdout or --out,
 ASCII. Exit 0 = artifact conforms (warnings allowed - they are advisory at
 P0, mirroring check_env), 1 = errors (orchestrator loops the analyst once),
@@ -55,6 +71,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import doctext  # noqa: E402
 import modeslib  # noqa: E402
+import reqtrace  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
 SCRIPT = "check_requirements"
@@ -373,6 +390,9 @@ def run(argv=None):
         raise CheckError(f"workspace does not exist: {ws}")
     violations, facts = lint(ws)
     violations += side_leg(ws, facts)
+    found, built = reqtrace.legs(ws, _vio)
+    violations += found
+    facts.update(built)
     payload = checklib.report(SCRIPT, None, violations, **facts)
     if not any(v["severity"] == "error" for v in violations):
         payload["status"] = "pass"  # warnings are advisory at P0

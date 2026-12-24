@@ -43,6 +43,9 @@ returns `status: checkpoint` (exit 1): the dead end goes to the owner.
   legalized. Exit 0 + 0 violations expected; exit 2 = too small -> escalate.
 
 ## Stage 2 - anneal (default on; skip only for trivially small boards)
+Keep the start first, once: `scripts/state.py snapshot --workspace <ws> --label
+pre-anneal --files kicad/<board>.kicad_pcb`. The anneal starts from the
+placement on the board, so another seed is a fair second try only from here.
 `scripts/place_anneal.py --pcb kicad/<board>.kicad_pcb [--seed N]
  [--route-feedback]` (~2 min default budget)
 - emits `<board dir>/anneal/cand<k>.ops.json` + per-candidate {cost, score,
@@ -66,6 +69,20 @@ returns `status: checkpoint` (exit 1): the dead end goes to the owner.
   `[{"ref": "J1", "side": "front"}]`; `--no-side-flips` bans the move
   outright. A back-side part reaches its plane through vias - do not let a
   flipped decoupler read as "closer" without checking the loop at P8.
+
+## Next seed - re-spawned because the route fell short (#1666)
+Same flow, next seed, before any change of strategy (stackup, sides, weights,
+packing, zones). The router's leftovers name no single part or region; a
+`placement_adjust_request` you can meet by moving its refs is stage 3 instead.
+1. The routed board must be in a snapshot of its own (`routed-s1` for seed 1);
+   take it if the orchestrator has not. Then `scripts/state.py restore
+   --workspace <ws> --label pre-anneal`. No such snapshot: say so in OPEN, do
+   not anneal on from the routed board.
+2. `scripts/place_anneal.py --pcb kicad/<board>.kicad_pcb --seed 2 --out-dir
+   kicad/anneal/s2`, every other option as the first time (facts `seed` of the
+   first report + 1; without `--out-dir` it overwrites the first candidates).
+3. Redo what followed the first anneal (stage 2b, stage 3, silk, the outline
+   fit): the restore took it off. Gate as usual, and name the seed in SUMMARY.
 
 ## Stage 2b - repeated channels (constraints `channels`, #482)
 `scripts/place_replicate.py --pcb kicad/<board>.kicad_pcb --stage place
@@ -99,6 +116,22 @@ stamped part; change the source and re-stamp.
    check_silk - it is lenient).
 4. Routability proof on doubt: `scripts/route_auto.py --pcb ... --probe`
    -> facts.completion (>= 0.98 is the bar).
+
+## Stage 4 - the scores (nobody judges the arrangement by eye)
+`scripts/place_judge.py kicad/<board>.kicad_pcb --constraints
+architecture/constraints.json --decoupling kicad/decoupling.json --out
+.pi/tmp/judge.json --map .pi/tmp/judge.png` - exit 0 required. It scores six
+things: legal, wiring (track area asked for against what the layers have),
+escape (each BGA side), fast (loss, and pairs that must cross), power (copper
+room to each supply's load) and heat.
+- `unjudged` is not a pass: it names the input it lacks
+  (`placement.judge`, `thermal`, `power_paths`). Fill it from the design's own
+  numbers and name the source; never invent one to get a pass.
+- `fail` lists the worst spots with the parts there. Move those, and run it
+  again. `fast` may name a lane swap that untangles the pairs: that is a
+  schematic edit, so report it.
+- `conditions` are things the pass rests on, such as the case fans' airflow.
+  Copy each into SUMMARY and the test plan: someone has to measure it.
 
 ## Gate (run it yourself before returning)
 `scripts/gate.py --gate place kicad/<board>.kicad_pcb` - exit 0 required;
@@ -151,4 +184,4 @@ FILES: <board + anneal reports + renders>
 GATE: place: <pass/fail + violation count>; hpwl <seed -> final mm>;
   route probe <completion or "not run">
 SUMMARY: <up to 10 lines: candidate chosen + why, manual edits made + why>
-OPEN: <ergonomic calls for the person's look at the placement (H3), or "none">
+OPEN: <what the placement judge left unjudged and the source it needs, or "none">

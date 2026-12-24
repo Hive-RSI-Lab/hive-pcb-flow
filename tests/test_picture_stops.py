@@ -1,10 +1,12 @@
-"""Checkpoints 3 (placement) and 4 (routing) wait for the person
-(lib/stoplib.py, scripts/picture_stop.py, state.py, order_submit.py).
+"""Checkpoint 3 (placement) waits for the tools' scores and 4 (routing) for the
+person (lib/stoplib.py, scripts/picture_stop.py, state.py, order_submit.py).
 
   - what makes an approval stale and what doesn't       -> test_changes_*
   - an answer needs the person's words, and an approval
     needs pictures of the board as it is                -> test_answer_*
   - routing waits for stop 3; later phases don't        -> test_phase_*
+  - the scores open stop 3 for the board they are about,
+    and the person's no outranks them                   -> test_judged_*
   - a mark opens an issue that closes only by saying
     what it became                                      -> test_mark_*
   - an order waits for stop 4                           -> test_order_*
@@ -362,11 +364,11 @@ def test_answer_that_does_not_stand(ws, rec):
 
 
 # ------------------------------------------------------------------ phases
-def test_phase_routing_waits_for_the_person(ws, capsys):
+def test_phase_routing_waits_for_the_scores_or_the_person(ws, capsys):
     to_phase(ws, "P6")
     for more in ([], ["--force"]):
         assert cli(ws, "set-phase", "--phase", "P7", *more) == 2
-        assert "waits for the person" in capsys.readouterr().out
+        assert "has not been judged" in capsys.readouterr().out
     assert data(ws)["phase"] == "P6"
     st = state_mod.State.load(ws / "state.json")
     assert [s["checkpoint"] for s in st.resume_summary()["stops_waiting"]] \
@@ -398,6 +400,107 @@ def test_phase_past_placement_does_not_stop(ws):
     st = state_mod.State.load(ws / "state.json")
     assert [s["checkpoint"] for s in st.resume_summary()["stops_waiting"]] \
         == ["4"]
+
+
+# ------------------------------------------------------------------ scores
+LATE = "2099-01-01T00:00:00+00:00"
+
+
+def test_judged_good_goes_on_with_nobody_asked(ws):
+    to_phase(ws, "P6")
+    show_board(ws, BOARD, "3", "pass")
+    assert state_mod.State.load(
+        ws / "state.json").resume_summary()["stops_waiting"] == []
+    assert cli(ws, "set-phase", "--phase", "P7") == 0
+    assert data(ws)["human"] == {}          # never an answer in their name
+
+
+@pytest.mark.parametrize("verdict, says", [
+    ("fail", "heat fail"), ("unjudged", "heat unjudged"),
+    (None, "has not been judged")])
+def test_judged_anything_but_a_pass_holds(ws, verdict, says):
+    show_board(ws, BOARD, "3", verdict)
+    s = stoplib.standing(ws, data(ws), "3")
+    assert not s["ok"] and says in s["why"]
+
+
+def test_judged_is_about_one_exact_board_and_its_constraints(ws):
+    show_board(ws, BOARD, "3", "pass")
+    assert stoplib.standing(ws, data(ws), "3")["ok"]
+    put(ws, text(parts={"R1": (5.2, 5)}))   # an approval would survive this
+    s = stoplib.standing(ws, data(ws), "3")
+    assert not s["ok"] and "changed since" in s["why"]
+    put(ws, text())
+    assert stoplib.standing(ws, data(ws), "3")["ok"]
+    cons = ws / "kicad" / "constraints.json"
+    cons.write_text("{}", encoding="utf-8")
+    assert not stoplib.standing(ws, data(ws), "3")["ok"]
+    show_board(ws, BOARD, "3", "pass")
+    assert stoplib.standing(ws, data(ws), "3")["ok"]
+    cons.write_text('{"placement": {}}', encoding="utf-8")
+    assert not stoplib.standing(ws, data(ws), "3")["ok"]
+
+
+def test_judged_does_not_open_the_order(ws):
+    put(ws, text(tracks=STRAIGHT))
+    show_board(ws, BOARD, "4", "pass")
+    s = stoplib.standing(ws, data(ws), "4")
+    assert not s["ok"] and "has not seen the routing" in s["why"]
+
+
+def test_judged_a_no_holds_until_it_is_dealt_with(ws, capsys):
+    def why():
+        s = stoplib.standing(ws, data(ws), "3")
+        assert not s["ok"] and "too far out" in s["why"]
+        return s["why"]
+
+    shown = show_board(ws, BOARD, "3", "pass")
+    # a no with no mark on the picture still leaves something to close
+    assert cli(ws, "human", "--checkpoint", "3", "--status", "rejected",
+               "--note", "R1 is too far out", "--shown", shown) == 0
+    issue = str(json.loads(capsys.readouterr().out)["issues"][0]["id"])
+    assert "still open" in why()
+    assert cli(ws, "issue", "--id", issue, "--status", "fixed",
+               "--became", "check: long hops") == 0
+    assert "not been judged since" in why()
+    show_board(ws, BOARD, "3", "pass", made=LATE)
+    assert "still the one they turned down" in why()
+    put(ws, text(parts={"R1": (12, 5)}))
+    assert "changed since" in why()
+    show_board(ws, BOARD, "3", "fail", made=LATE)
+    assert "heat fail" in why()
+    show_board(ws, BOARD, "3", "pass", made=LATE)
+    assert stoplib.standing(ws, data(ws), "3")["ok"]
+    assert data(ws)["human"]["3"]["status"] == "rejected"
+
+
+def test_judged_reads_the_state_files_local_time(ws):
+    """state.py writes local time without a zone, the packet writes UTC."""
+    from datetime import datetime, timedelta, timezone
+    shown = show_board(ws, BOARD, "3", "pass")
+    assert cli(ws, "human", "--checkpoint", "3", "--status", "rejected",
+               "--note", "no", "--shown", shown) == 0
+    assert cli(ws, "issue", "--id", "1", "--status", "waived",
+               "--became", "one-off") == 0
+    put(ws, text(parts={"R1": (12, 5)}))
+    for mins, ok in ((-5, False), (5, True)):
+        at = datetime.now(timezone.utc) + timedelta(minutes=mins)
+        show_board(ws, BOARD, "3", "pass", made=at.isoformat())
+        assert stoplib.standing(ws, data(ws), "3")["ok"] is ok
+
+
+def test_judged_by_the_real_judge_from_the_cli(ws, capsys):
+    assert ps.main(["--workspace", str(ws), "--checkpoint", "3",
+                    "--no-3d"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    d = stoplib.stop_dir(ws, "3")
+    full = json.loads((d / "judge.json").read_text(encoding="utf-8"))
+    assert rep["judge"]["verdict"] == full["verdict"]
+    assert set(rep["judge"]["scores"]) == set(ps.SCORES)
+    msg = (d / "message.md").read_text(encoding="utf-8")
+    assert ("routing goes ahead" in msg) == (full["verdict"] == "pass")
+    assert stoplib.standing(ws, data(ws), "3")["ok"] \
+        == (full["verdict"] == "pass")
 
 
 # ------------------------------------------------------------------- marks
@@ -502,6 +605,62 @@ def test_picture_numbers_traces_that_wander_or_are_chopped_up(tmp_path):
     assert "19 pieces shorter than 0.5 mm" in got["message"]
     line = next(ln for ln in got["message"].splitlines() if "ALONE" in ln)
     assert "on the front, the trace joining R3 and R4" in line
+
+
+def _pass(w, *gates):
+    st = state_mod.State.load(w / "state.json")
+    for g in gates:
+        st.record_gate(g, {"status": "pass", "failing_count": 0,
+                           "counts": {"total": 0},
+                           "coverage": {"strict": False, "skipped_error": {}}},
+                       "P7")
+    st.save()
+
+
+def test_picture_at_stop_4_says_whether_the_board_is_routed(ws, capsys):
+    def msg():
+        assert ps.main(["--workspace", str(ws), "--checkpoint", "4",
+                        "--no-3d"]) == 0
+        rep = json.loads(capsys.readouterr().out)
+        got = (stoplib.stop_dir(ws, "4") / "message.md").read_text(
+            encoding="utf-8")
+        assert rep["routing"]["line"] in got        # word for word
+        assert got.splitlines()[-1].startswith("Picture set ")
+        return got
+
+    (ws / "kicad" / f"{BOARD}.kicad_sch").write_text("(kicad_sch)",
+                                                     encoding="utf-8")
+    put(ws, text(tracks=STRAIGHT))
+    # the wiring is all there and its own check passed; the rest never ran
+    _pass(ws, "drc_routed")
+    got = msg()
+    assert "NOT ROUTED: verify has never been run" in got
+    assert got.startswith("The wiring is drawn but not finished")
+    assert "order once the checks pass." in got
+    _pass(ws, "verify")
+    got = msg()
+    assert got.startswith("The board is wired and has passed its checks.")
+    assert " record: ROUTED: " in got and "NOT ROUTED" not in got
+    # an edit after the checks takes it back
+    put(ws, text(tracks=_track([(5, 5), (25, 6), (45, 5)], "GO")))
+    got = msg()
+    assert "changed since" in got and "not finished" in got
+
+
+def test_picture_of_a_board_with_no_readable_record_is_not_called_routed(
+        tmp_path):
+    p = tmp_path / "b.kicad_pcb"
+    p.write_text(text(tracks=STRAIGHT), encoding="utf-8")
+    got = ps.make(p, "4", tmp_path / "o", render=False)
+    assert "NOT ROUTED: no state.json above this file" in got["message"]
+    (tmp_path / "state.json").write_text("{", encoding="utf-8")
+    got = ps.make(p, "4", tmp_path / "o", render=False)
+    assert "NOT ROUTED: the record of the checks could not be read" \
+        in got["message"]
+    assert "not finished" in got["message"]
+    # at stop 3 nothing is routed yet, and the message doesn't bring it up
+    got = ps.make(p, "3", tmp_path / "o3", render=False)
+    assert got["routing"] is None and "ROUTED" not in got["message"]
 
 
 def test_picture_number_of_a_net_on_an_inner_layer_only(tmp_path):

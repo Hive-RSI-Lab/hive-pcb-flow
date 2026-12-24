@@ -14,6 +14,8 @@
 # spice: a .model card (ngspice VDMOS) fitted to the datasheet curves; the
 #      model is named by sim_inrush.py, so write it without a name:
 #      "VDMOS pchan Vto=... ".
+# loss (optional): what check_thermal's fet_loss needs of a switching FET:
+#      rds_on_mohm (25 C maximum), qg_nc, tr_ns, tf_ns, vf_v.
 # source, verified: as in regulator_vref.yaml - `verified: false` means
 #      the numbers are a reading that a review has not re-checked against
 #      the datasheet; reports say so.
@@ -31,6 +33,9 @@ fets:
       Cgdmin=0.15n a=0.6 Cgs=2.3n Cjo=0.9n m=0.5 Is=2e-11 N=1.1 Rb=10m
       ksubthres=0.12 mtriode=1.2
     vth: [1.7, 1.9, 2.5]
+    # Electrical Characteristics: RDS(ON) and Qg maxima at VGS -10 V; tr, tf
+    # typical at VDS -20 V, RL 2 ohm, RGEN 3 ohm; VSD maximum at -1 A
+    loss: {rds_on_mohm: 15, qg_nc: 55, tr_ns: 20, tf_ns: 30, vf_v: 1.0}
     source: >-
       AOS AO4485 Rev1.1 (Mar 2024): VDMOS fit to fig. 1/2/8 and zth from
       the fig. 9/10 single-pulse SOA (50 W at 1 ms, 20 W at 10 ms), as read

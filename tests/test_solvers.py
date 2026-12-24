@@ -11,7 +11,9 @@ full-wave ones in test-slow (tests/conftest.py SLOW).
 """
 from __future__ import annotations
 
+import json
 import math
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -53,6 +55,55 @@ def test_command_runs_through_the_image_loader(tmp_path, monkeypatch):
     assert argv[3:] == [str(t / solvers.TOOLS["openems"][0]), "deck.xml"]
     assert env["OPAL_PREFIX"] == str(t / "usr")
     assert env["OMPI_MCA_ess_singleton_isolated"] == "1"
+
+
+def _front(tmp_path, monkeypatch, tools) -> Path:
+    """A front program that prints its arguments and what run() hands it."""
+    prog = tmp_path / "front"
+    prog.write_text('#!/bin/sh\necho "$@"\necho "$HWDE_SOLVER_STOCK"\necho "$HWDE_SOLVER_TIMEOUT"\n')
+    prog.chmod(0o755)
+    cfg = tmp_path / "fronts.json"
+    cfg.write_text(json.dumps({t: str(prog) for t in tools}))
+    monkeypatch.setenv("HWDE_SOLVER_FRONTS", str(cfg))
+    monkeypatch.setenv("HWDE_EDA_TOOLCHAIN", str(_fake_tree(tmp_path)))
+    return prog
+
+
+def test_a_front_program_runs_in_the_tools_place(tmp_path, monkeypatch):
+    prog = _front(tmp_path, monkeypatch, ["openems"])
+    r = solvers.run("openems", ["deck.xml", "--numThreads=2"], timeout=77)
+    args, stock, limit = r.stdout.splitlines()
+    assert r.argv == [str(prog), "deck.xml", "--numThreads=2"] and r.ok
+    assert args == "deck.xml --numThreads=2" and float(limit) == 77
+    # the command it stands in for, whole, so it can fall back on it
+    assert json.loads(stock) == solvers.command("openems", ["deck.xml", "--numThreads=2"])[0]
+    assert solvers.fronts() == {"openems": str(prog)}
+
+
+def test_no_front_leaves_the_stock_command(tmp_path, monkeypatch):
+    prog = _front(tmp_path, monkeypatch, ["openems"])
+    stock = solvers.command("openems", ["deck.xml"])[0]
+    prog.unlink()                                   # named, but not there
+    assert solvers.fronts() == {}
+    prog.mkdir()                                    # a folder is no program
+    assert solvers.fronts() == {}
+    monkeypatch.setenv("HWDE_SOLVER_FRONTS", "")    # switched off
+    assert solvers.fronts() == {}
+    from lib import loadlib
+    seen = []
+    monkeypatch.setattr(loadlib, "run", lambda argv, **kw: seen.append(argv) or
+                        subprocess.CompletedProcess(argv, 0, "", ""))
+    solvers.run("openems", ["deck.xml"])
+    assert seen == [stock]
+
+
+def test_a_bad_fronts_file_is_an_error(tmp_path, monkeypatch):
+    _front(tmp_path, monkeypatch, ["openens"])
+    with pytest.raises(solvers.SolverError, match="openens"):
+        solvers.fronts()
+    (tmp_path / "fronts.json").write_text("[1]")
+    with pytest.raises(solvers.SolverError, match="JSON object"):
+        solvers.fronts()
 
 
 def test_missing_tool_and_bad_override(tmp_path, monkeypatch):

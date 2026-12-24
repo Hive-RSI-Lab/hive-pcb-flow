@@ -16,15 +16,17 @@ severity: it does not fail a gate.
   the yaml override, the extraction or the pad rule).
 
 ## Is it real?
-- Check the mouth first, on the vendor drawing: the openings are on one
-  face and the other is a solid wall. If the mouth is wrong (the yaml
-  `mouth` override or the pad rule), fix that and the warning may go.
+- Check the mouth first. Both faces can have openings, so measure how far
+  a wire gets in at the pin, in the 3D model or on a section in the vendor
+  drawing: 6 mm or more from the entry face, under 1 mm from the back. If
+  the mouth is wrong (the yaml `mouth` override or the pad rule), fix that
+  and the warning may go. This has happened: the WJ500V-5.08 row said +y
+  for a while and the arrows, on -y, were right (#2044).
 - Only filled silk polygons that point along the normal of the face they
   sit on are counted; a pin-1 triangle pointing sideways is not an arrow.
 
 ## Fix ladder
-1. Arrows on the wrong face (WJ500V-5.08: the library prints them on the
-   solid -y wall, the openings are on +y): mirror the arrow polygons onto
+1. Arrows on the wrong face: mirror the arrow polygons onto
    the mouth face in the library footprint so they still point inward,
    re-pull it onto the board with lib_pull.py, run fp_verify.py.
 2. The mouth was wrong instead: fix the yaml override or the extraction,
@@ -32,15 +34,16 @@ severity: it does not fail a gate.
    edge, flag `requires_pipeline_rewind`.
 
 ## Do not
-- Rotate the placed part to match the arrows: the arrows are the fault,
-  and turning it puts the solid wall at the board edge.
-- Trust a render to settle it: the 3D model does not show which face has
-  the openings.
+- Rotate the placed part to match the arrows before the mouth is proved:
+  if the arrows are the fault, turning it puts the back at the board edge.
+- Trust a render to settle it: a window into the clamp looks like a wire
+  entry from outside. Measure the depth.
 
 ## Verify
 - `scripts/check_mating.py --pcb <board>`: no mating_silk_arrow_face, and
   the connector's fact shows `silk_arrows.face_local` equal to its mouth.
 
 ## Sources
-- pcb-flow issue #1591 (bb-adc J1, WJ500V, shipped turned round).
+- pcb-flow issues #1591 (the check) and #2044 (its first example was the
+  mouth row's fault, not the footprint's).
 - scripts/lib/matinglib.py - arrow_tip, arrow_face

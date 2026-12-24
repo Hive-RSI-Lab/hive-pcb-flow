@@ -122,7 +122,9 @@ What moved where:
   is answered, and `order_submit.py` and the router hold the order until H4 is,
   each against pictures from `picture_stop.py` and bound to the board they
   showed (`lib/stoplib.py`). This narrows the 10-28 rule below; everything else
-  in it stands.
+  in it stands. Changed 12-23 for H3 (the person: they have no time to judge a
+  layout, the Hive has to build tools that are certain, and they look
+  afterwards): `place_judge.py`'s scores open P7, and their no still holds it.
 - The Hive's rules are judgment, not refusals (the person, 10-28): `state.py`
   `set-phase` warns instead of refusing an unrecorded gate, `budget
   --consume` and `cross-spawn` count past zero (`over: true`), `research.py

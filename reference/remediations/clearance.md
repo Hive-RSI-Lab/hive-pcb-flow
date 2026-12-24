@@ -54,8 +54,8 @@ Two copper items sit closer than the clearance constraint governing them. msg ca
   removes, the add dedups as "exists", the whole file rolls back (LEARNINGS 1553). Two calls.
 - Do not trust a hand-rolled segment distance in a pre-flight: min-over-endpoints reports a
   crossing SHORT as positive clearance (LEARNINGS 1971). Use shapely .distance().
-- Do not run route_cleanup.py to "tidy" the region: no rollback after apply, damage surfaces only
-  as cleanup_regression / exit 1 (route_cleanup.py:30).
+- Do not run route_cleanup.py to "tidy" the region: it works on the whole board, and it only puts
+  back what DRC finds worse than before; it does not mend a clearance.
 
 ## Verify
 ```

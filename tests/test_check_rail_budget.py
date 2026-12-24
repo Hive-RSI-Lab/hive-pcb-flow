@@ -159,3 +159,114 @@ def test_unrouted_reasons():
     assert crb.unrouted("+3V3: U1 not connected to U2 on the solver grid")
     assert not crb.unrouted("zones not filled (x)")
     assert not crb.unrouted(None)
+
+
+# ------------------------------------------------ reset thresholds (#1628)
+RESET = GOLD / "mutants" / "reset-threshold-over-rail" / "blinky2.kicad_pcb"
+
+
+def _reset_mutation():
+    spec = importlib.util.spec_from_file_location(
+        "reset_threshold_over_rail",
+        GOLD / "mutations" / "reset_threshold_over_rail.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _reset(tmp_path, rec=None, cons=None):
+    """(reset findings, seen, not_judged) for the seeded board with REC."""
+    m = _reset_mutation()
+    parts = tmp_path / "parts"
+    parts.mkdir(exist_ok=True)
+    (parts / f"{m.LCSC}.json").write_text(json.dumps(rec or m.record()))
+    viols, seen, nj = crb.check(RESET, cons or m.constraints(),
+                                parts_dir=parts)
+    return ([v for v in viols if v["kind"] == "reset_threshold_in_range"],
+            seen["resets"], nj)
+
+
+def test_a_threshold_over_the_rails_low_limit_is_an_error(tmp_path):
+    viols, _, _ = _reset(tmp_path)
+    assert len(viols) == 1, viols
+    v = viols[0]
+    assert v["severity"] == "error" and v["refs"] == ["U1"]
+    assert (v["reset_max_v"], v["rail_low_v"], v["basis"]) == \
+        (3.25, 3.201, "low")
+
+
+def test_a_lower_threshold_is_quiet_and_listed(tmp_path):
+    m = _reset_mutation()
+    viols, seen, _ = _reset(tmp_path, m.record("2.90 / 3.00 / 3.10"))
+    assert viols == []
+    assert [(s["ref"], s["status"]) for s in seen] == [("U1", "ok")]
+
+
+def test_with_no_low_limit_the_nominal_is_used_and_said(tmp_path):
+    m = _reset_mutation()
+    viols, seen, _ = _reset(tmp_path, cons={"voltages": []})
+    assert viols == [] and seen[0]["basis"] == "nominal"
+    viols, _, _ = _reset(tmp_path, m.record("3.2 / 3.3 / 3.4"),
+                         {"voltages": []})
+    assert len(viols) == 1 and "no low limit is known" in viols[0]["msg"]
+
+
+def test_the_stated_minimum_counts_when_it_is_lower(tmp_path):
+    m = _reset_mutation()
+    cons = m.constraints()
+    cons["voltages"] = [{"net": "+3V3", "voltage": 3.3, "min": 3.05}]
+    viols, _, _ = _reset(tmp_path, m.record("2.90 / 3.00 / 3.10"), cons)
+    assert len(viols) == 1 and viols[0]["rail_low_v"] == 3.05
+
+
+def test_reset_max_v_in_constraints_wins_over_the_record(tmp_path):
+    m = _reset_mutation()
+    cons = m.constraints()
+    cons["rail_budget"]["loads"] = {"U1": {"reset_max_v": 2.8}}
+    viols, seen, _ = _reset(tmp_path, cons=cons)
+    assert viols == [] and seen[0]["reset_max_v"] == 2.8
+
+
+def test_selectable_levels_are_not_judged_until_one_is_given(tmp_path):
+    m = _reset_mutation()
+    rec = m.record()
+    rec["abs_max"][0]["param"] = "VDD brown-out reset threshold, level 4"
+    viols, seen, nj = _reset(tmp_path, rec)
+    assert viols == [] and seen == []
+    assert any("reset_max_v" in n for n in nj), nj
+
+
+def test_the_uvlo_field_is_read_and_a_gate_driver_is_left_alone(tmp_path):
+    m = _reset_mutation()
+    rec = m.record()
+    rec["abs_max"] = []
+    rec["uvlo"] = [{"pins": ["VDD"], "rising_max_v": 3.25, "source": "p. 9"}]
+    viols, _, _ = _reset(tmp_path, rec)
+    assert len(viols) == 1 and "p. 9" in viols[0]["msg"]
+    rec["description"] = "half-bridge gate driver"
+    viols, seen, _ = _reset(tmp_path, rec)
+    assert viols == [] and seen == []
+
+
+def test_an_enable_pins_threshold_is_not_the_supplys(tmp_path):
+    m = _reset_mutation()
+    rec = m.record()
+    rec["pinout"].append({"pin": "7", "name": "EN/UVLO", "type": "input"})
+    rec["abs_max"][0].update(param="EN/UVLO threshold", value="5")
+    viols, seen, _ = _reset(tmp_path, rec)
+    assert viols == [] and seen == []
+
+
+def test_threshold_max_reads_thresholds_only():
+    def t(param, value, unit="V"):
+        return crb.threshold_max({"param": param, "value": value,
+                                  "unit": unit})
+    assert t("UVLO threshold, wake-up VIN / shutdown VIN / hysteresis",
+             "4.0 to 4.3 / 3.3 to 3.6 / 0.4") == 4.3
+    assert t("Undervoltage lockout voltage", "2750", "mV") == 2.75
+    assert t("Brown-out reset voltage", "2.6 to 2.8") == 2.8
+    assert t("V(IN), V(UVLO) input voltage", "-0.3 to 67") is None
+    assert t("RECOMMENDED V(OUT), V(UVLO)", "0 to 60") is None
+    assert t("VDD UVLO hysteresis", 85, "mV") is None
+    assert t("nRESET threshold", "0.75 x VDD") is None
+    assert t("Reset pulse threshold time", "3", "ms") is None

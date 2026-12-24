@@ -15,7 +15,9 @@ text other than the two fields are left and listed: move those by hand
 (place_edit move_text, or the board's own gen step).
 
 Without --drc it runs DRC itself (kicad-cli). After applying it runs DRC
-again and reports the silk count before and after and every other count
+again; KiCad reports at most 199 findings per check, so while silk is left
+and the new report names silk not yet handled it plans and applies again
+(up to MAX_PASSES). It reports the silk count before and after and every other count
 before and after: status pass when the silk findings are gone and nothing
 else moved, violations otherwise. --dry-run prints the ops and stops.
 
@@ -47,6 +49,7 @@ SILK_CHECKS = ("silk_overlap", "silk_over_copper", "silk_edge_clearance")
 _FIELD = re.compile(r"^(Reference|Value) field of (\S+)")
 _GRAPHIC = re.compile(r"^(\w[\w ]*?) of (\S+) on ([FB])\.Silkscreen")
 _TEXTISH = ("Text", "Text Box", "Field")
+MAX_PASSES = 8      # one pass per 199 findings KiCad reports per check
 
 
 def _violations(doc: dict) -> list[dict]:
@@ -138,11 +141,32 @@ def run(argv: list[str] | None = None):
             "violations"
         payload["applied"] = 0
         return payload, args.out_report
-    ops = place_edit.validate_ops({"version": 1, "ops": ops})
-    payload["results"] = place_edit.apply_ops(pcb, ops)
-    payload["applied"] = len(ops)
     cli = cli or kc.resolve_cli()
-    after = kc.run_drc(cli, pcb)["violations"]
+    # KiCad stops reporting a check at its error limit (199 per check), so
+    # one DRC pass may name only part of a dense board's silk. Plan, apply
+    # and re-check until the silk is gone or a pass brings no new op.
+    results, applied, done, passes = [], 0, set(), 0
+    after = before
+    for _ in range(MAX_PASSES):
+        fresh = [op for op in ops
+                 if json.dumps(op, sort_keys=True) not in done]
+        if not fresh:
+            break
+        done.update(json.dumps(op, sort_keys=True) for op in fresh)
+        valid = place_edit.validate_ops({"version": 1, "ops": fresh})
+        results += place_edit.apply_ops(pcb, valid)
+        applied += len(valid)
+        passes += 1
+        after = kc.run_drc(cli, pcb)["violations"]
+        if not silk_findings(after):
+            break
+        more, more_left = plan(after)
+        ops = more
+        left = sorted(set(left) | set(more_left))
+    payload["passes"] = passes
+    payload["results"] = results
+    payload["applied"] = applied
+    payload["left"] = left
     others = {k: n for k, n in _by_check(before).items()
               if k not in SILK_CHECKS}
     others_after = {k: n for k, n in _by_check(after).items()

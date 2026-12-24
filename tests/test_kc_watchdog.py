@@ -58,6 +58,20 @@ def test_the_hard_cap_ends_a_working_run():
     assert ei.value.stalled is False and ei.value.timeout == 1.0
 
 
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_an_interrupted_wait_ends_the_run_too(exc, tmp_path, monkeypatch):
+    """kicad-cli runs in its own session, so Ctrl-C does not reach it: it lived
+    on and saved its board seconds after the caller had given up."""
+    late = tmp_path / "late"
+    monkeypatch.setattr(kc, "_group_cpu_ticks", lambda _p, n=[0]: (
+        n.append(0), (_ for _ in ()).throw(exc()) if len(n) > 3 else None)[1])
+    with pytest.raises(exc):
+        kc.run_watched(["sh", "-c", f"(sleep 1.5; echo x > '{late}') & wait"],
+                       stall_s=None, hard_s=None)
+    time.sleep(2)
+    assert not late.exists()
+
+
 def test_output_and_returncode_pass_through():
     cp = kc.run_watched(["sh", "-c", "echo out; echo err >&2; exit 3"],
                         stall_s=5.0, hard_s=5.0)
