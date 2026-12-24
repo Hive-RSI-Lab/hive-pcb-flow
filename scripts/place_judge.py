@@ -26,8 +26,9 @@ Wiring: each net's minimum spanning tree, every branch spread over both its
 L-shaped paths, charged (width + clearance) x length. Nets with a zone, a
 plane-fed supply and ground are left out: they are poured. A window's supply is
 the signal layers times its area, less the pads on it. Routers never fill the
-whole of that: `--wiring-limit` (default WIRING_LIMIT) is the highest value
-seen on routed boards (`--calibrate`), so under it is known to be possible, and
+whole of that: `--wiring-limit` (default WIRING_LIMIT, or WIRING_LIMIT_TWO on
+a board with at most two signal layers) is the highest value seen on routed
+boards (`--calibrate`), so under it is known to be possible, and
 over it has not been seen to route. It does not see vias, layer changes or
 length matching.
 
@@ -72,11 +73,15 @@ import placelib  # noqa: E402
 CELL_MM = 1.0        # demand grid
 VIA_MM = 0.45        # pad of a via under a BGA, unless via_mm says otherwise
 WINDOW_MM = 5.0      # a crowded spot narrower than this can be routed around
-# Eight finished boards measured with `--calibrate` (2026-12-23). Four signal
-# layers: ButterStick 0.59, ULX3S 0.46, OrangeCrab 0.28. Two: 0.86, 0.65, 0.56,
-# 0.34, 0.11. The limit is the fullest four-layer one; more is not proven
-# impossible, only not seen there.
-WIRING_LIMIT = 0.60
+# Finished boards measured with `--calibrate` (2026-12-23 and 24). Four signal
+# layers: Glasgow revD1 0.65, ButterStick 0.59, ULX3S 0.46, OrangeCrab 0.28.
+# Two: HackRF One 1.00, LumenPnP motherboard 0.81, then 0.65, 0.56, 0.34, 0.11
+# (and 0.86 on a board this tool judged itself, so it proves nothing here).
+# Boards with two layers for tracks are filled further, so they have a limit of
+# their own: the fullest board of each kind that people sell. More is not
+# proven impossible, only not seen there.
+WIRING_LIMIT = 0.65
+WIRING_LIMIT_TWO = 1.00
 # a net this wide (track + clearance) is laid as a shape on one layer, and the
 # power judge looks for its room; charged as a track it filled its own spot
 SHAPE_MM = 1.0
@@ -160,6 +165,9 @@ def wiring_grid(model, lines, pitch, nets_out, signal_layers):
     """(used fraction per window, window origin index, x0, y0)."""
     from shapely.geometry import box
     from shapely.prepared import prep
+    if model.outline.is_empty:
+        raise checklib.CheckError("the board has no closed outline: how much "
+                                  "room its tracks have is not known")
     x0, y0, x1, y1 = model.outline.bounds
     nx = max(1, math.ceil((x1 - x0) / CELL_MM))
     ny = max(1, math.ceil((y1 - y0) / CELL_MM))
@@ -239,13 +247,17 @@ def judge_wiring(model, lines, pitch, poured, signal_layers, limit):
                         ": how many layers carry tracks is not known"), None
     grid = wiring_grid(model, lines, pitch, poured | shapes(pitch),
                        signal_layers)
+    if limit is None:
+        limit = WIRING_LIMIT_TWO if len(set(signal_layers)) <= 2 \
+            else WIRING_LIMIT
     worst = _spots(*grid)
     for w in worst:
         w["parts"] = parts_at(model, w["at"], WINDOW_MM / 2)
     top = worst[0]["value"] if worst else 0.0
     over = int((grid[0] > limit).sum())
     why = (f"the fullest {WINDOW_MM:g} mm window needs {top:.0%} of its track "
-           f"area; {limit:.0%} is known to route (see WIRING_LIMIT)")
+           f"area; {limit:.0%} is known to route on {len(set(signal_layers))} "
+           "signal layers (see WIRING_LIMIT)")
     return result("pass" if top <= limit else "fail", float(top), limit,
                   "of the track area", why, "calibrated", worst,
                   windows_over=over,
@@ -615,7 +627,7 @@ def overall(judges: dict) -> str:
 
 
 def judge_board(pcb: Path, cpath: Path | None, dpath: Path | None,
-                wiring_limit: float = WIRING_LIMIT):
+                wiring_limit: float | None = None):
     constraints = checklib.load_json(cpath, "constraints") if cpath else {}
     cfg = (constraints.get("placement") or {}).get("judge") or {}
     model = placelib.PlaceModel(pcb)
@@ -649,6 +661,12 @@ def calibrate(pcb: Path) -> dict:
     """The wiring value of a routed board: its signal layers are the ones that
     carry at least 5 % of its track length."""
     model = placelib.PlaceModel(pcb)
+    if model.outline.is_empty:      # an edge that does not close: the tracks'
+        from shapely.geometry import box        # own extent stands in for it
+        from shapely.ops import unary_union
+        tracks = unary_union([t.shape for t in model.bg.tracks_of()])
+        if not tracks.is_empty:
+            model.outline = box(*tracks.bounds)
     on: dict[str, float] = {}
     for t in model.bg.tracks_of():
         on[t.layer] = on.get(t.layer, 0.0) + t.shape.length
@@ -716,7 +734,7 @@ def run(argv=None):
     ap.add_argument("pcb", type=Path, nargs="+")
     ap.add_argument("--constraints")
     ap.add_argument("--decoupling")
-    ap.add_argument("--wiring-limit", type=float, default=WIRING_LIMIT)
+    ap.add_argument("--wiring-limit", type=float)
     ap.add_argument("--calibrate", action="store_true")
     ap.add_argument("--map", type=Path)
     ap.add_argument("--out")
@@ -737,7 +755,7 @@ def run(argv=None):
     dpath = place_metrics._sidecar(pcb, a.decoupling, "decoupling.json")
     judges, facts, pics = judge_board(pcb, cpath, dpath, a.wiring_limit)
     if a.map:
-        draw(a.map, *pics, a.wiring_limit)
+        draw(a.map, *pics, judges["wiring"].get("limit"))
     verdict = overall(judges)
     return {"script": "place_judge",
             "status": "pass" if verdict == "pass" else "violations",

@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
 sys.path.insert(0, str(REPO / "tests"))
 
+import placelib  # noqa: E402
 import place_judge as pj  # noqa: E402
 from checklib import CheckError  # noqa: E402
 from test_place import _fp, _pad  # noqa: E402
@@ -67,10 +68,35 @@ def test_wiring_counts_the_track_area_each_net_needs(tmp_path):
 
 
 def test_wiring_fails_when_the_nets_need_more_than_has_been_routed(tmp_path):
+    pcb = _board(tmp_path, _bus(60, 0.15), {"signal_layers": TWO})
+    w = _judges(pcb)["wiring"]
+    assert w["verdict"] == "fail" and w["value"] > pj.WIRING_LIMIT_TWO
+    assert w["worst"][0]["value"] == w["value"]
+
+
+def test_two_signal_layers_have_their_own_limit(tmp_path):
+    # the same window, 80 % full: sold two-layer boards are, four-layer not
     pcb = _board(tmp_path, _bus(40, 0.25), {"signal_layers": TWO})
     w = _judges(pcb)["wiring"]
-    assert w["verdict"] == "fail" and w["value"] > pj.WIRING_LIMIT
-    assert w["worst"][0]["value"] == w["value"]
+    assert pj.WIRING_LIMIT < w["value"] < pj.WIRING_LIMIT_TWO
+    assert w["verdict"] == "pass" and w["limit"] == pj.WIRING_LIMIT_TWO
+    model = placelib.PlaceModel(pcb)
+    lines = placelib.flight_lines(model)
+    four, _ = pj.judge_wiring(model, lines, dict.fromkeys(lines, 0.8), set(),
+                              [*TWO, "In1.Cu", "In2.Cu"], None)
+    assert four["verdict"] == "fail" and four["limit"] == pj.WIRING_LIMIT
+    asked, _ = pj.judge_wiring(model, lines, dict.fromkeys(lines, 0.4), set(),
+                               TWO, 0.5)
+    assert asked["verdict"] == "fail" and asked["limit"] == 0.5
+
+
+def test_a_board_without_an_outline_says_so(tmp_path):
+    from shapely.geometry import Polygon
+    model = placelib.PlaceModel(
+        _board(tmp_path, _bus(4, 1), {"signal_layers": TWO}))
+    model.outline = Polygon()
+    with pytest.raises(CheckError, match="no closed outline"):
+        pj.wiring_grid(model, {}, {}, set(), TWO)
 
 
 def test_wiring_leaves_poured_nets_out(tmp_path):
