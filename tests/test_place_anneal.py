@@ -1254,6 +1254,26 @@ def test_candidate_rejected_on_declared_distance(tmp_path_factory):
                    for v in c["violations"])
 
 
+def test_allow_faults_hands_back_what_apply_best_refuses(
+        tmp_path_factory, tmp_path):
+    """A board that starts with faults: --apply-best alone refuses it,
+    --allow-faults writes it for the caller to judge, and only on a refine."""
+    pcb = _handplaced_board(tmp_path_factory, "faults", (26, 26))
+    dec = tmp_path / "decoupling.json"
+    dec.write_text(json.dumps({"associations": [
+        {"cap": "C1", "ic": "U1", "pin": "4", "rail": "VCC",
+         "value": "100nF", "max_dist_mm": 0.2}]}), encoding="utf-8")
+    argv = ["--pcb", str(pcb), "--decoupling", str(dec), "--apply-best",
+            "--out-dir", str(tmp_path / "ops"), "--moves-per-cluster", "2"]
+    with pytest.raises(checklib.CheckError, match="no legal candidate"):
+        place_anneal.run([*argv, "--refine-mm", "2"])
+    with pytest.raises(checklib.CheckError, match="needs --refine-mm"):
+        place_anneal.run([*argv, "--allow-faults"])
+    payload, _ = place_anneal.run([*argv, "--refine-mm", "2",
+                                   "--allow-faults"])
+    assert payload["applied"] and payload["status"] == "violations"
+
+
 # ============================================================ smoke: corpus
 
 @pytest.fixture(scope="session")

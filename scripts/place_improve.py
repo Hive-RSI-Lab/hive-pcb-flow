@@ -41,13 +41,16 @@ import checklib  # noqa: E402
 REACH_MM = (4.0, 2.0, 8.0)      # one per job in turn: near, nearer, far
 RANK = {"pass": 0, "unjudged": 1, "fail": 2}
 TIMEOUT_S = 1800
+FAULT = 10.0
 
 
 def total(rep: dict, start: dict) -> float:
     """Lower is better. Judges over their limits, wire and crossings over the
-    start's."""
-    s = sum(j["value"] / j["limit"] for j in rep["judges"].values()
-            if j.get("value") is not None and j.get("limit"))
+    start's. A judge whose limit is 0 counts faults: each one is worth more
+    than all the wire a board could save."""
+    s = sum(j["value"] / j["limit"] if j["limit"] else FAULT * j["value"]
+            for j in rep["judges"].values()
+            if j.get("value") is not None and j.get("limit") is not None)
     for k in ("wire_mm", "crossings_signal"):
         if start["facts"].get(k):
             s += rep["facts"][k] / start["facts"][k]
@@ -110,7 +113,7 @@ def attempt(board: Path, work: Path, sidecars: list, seed: int, reach: float,
     err = _call("place_anneal.py", "--pcb", pcb, *sidecars, "--out-dir",
                 work / "ops", "--seed", seed, "--refine-mm", reach,
                 "--moves-per-cluster", moves, "--candidates", 1,
-                "--apply-best", "--out-report", rep,
+                "--apply-best", "--allow-faults", "--out-report", rep,
                 *([] if flips else ["--no-side-flips"]))
     row = {"seed": seed, "reach_mm": reach}
     if err or not rep.is_file():

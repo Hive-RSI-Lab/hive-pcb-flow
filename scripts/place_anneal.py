@@ -1805,6 +1805,11 @@ def run(argv: list[str] | None = None):
                     help="candidate ops dir (default: <board dir>/anneal)")
     ap.add_argument("--apply-best", action="store_true",
                     help="apply the best legal candidate via place_edit")
+    ap.add_argument("--allow-faults", action="store_true",
+                    help="with --refine-mm and --apply-best: apply the best "
+                         "candidate even with faults left, for a caller that "
+                         "judges it (place_improve: a board that starts with "
+                         "40 faults is not cleared in one pass)")
     ap.add_argument("--route-feedback", action="store_true",
                     help="blend fast-route completion into cost (S11 probe: "
                          "place_edit snapshot -> DSN -> capped Freerouting)")
@@ -1838,6 +1843,9 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--out-report", default=None)
     args = ap.parse_args(argv)
 
+    if args.allow_faults and args.refine_mm is None:
+        raise CheckError("--allow-faults needs --refine-mm: a fresh "
+                         "arrangement with faults is not a result")
     pcb = Path(args.pcb)
     if not pcb.is_file():
         raise CheckError(f"board not found: {pcb}")
@@ -1884,7 +1892,7 @@ def run(argv: list[str] | None = None):
     best = candidates[0]
 
     if args.apply_best:
-        if not best["legal"]:
+        if not best["legal"] and not args.allow_faults:
             raise CheckError("no legal candidate to apply "
                              f"({len(best['violations'])} violations on best)")
         import place_edit

@@ -147,3 +147,15 @@ def test_every_try_carries_the_project_file(tmp_path, monkeypatch):
     work.mkdir()
     pi.improve(pcb, [], work, jobs=1, rounds=1)
     assert len(seen) == 3 and all(has for _s, has in seen)
+
+
+def test_a_fault_gone_beats_shorter_wire(tmp_path):
+    # both still break rules; the longer board breaks fewer
+    def rep(faults, **kw):
+        r = _rep(legal="fail", **kw)
+        r["judges"]["legal"]["value"] = faults
+        return r
+    text, end, _rows, _seen = _improve(
+        tmp_path, rep(5), [rep(5, cross=60, wire=700.0), rep(2, cross=110)],
+        jobs=2, rounds=1)
+    assert text == "seed 2" and end["judges"]["legal"]["value"] == 2
