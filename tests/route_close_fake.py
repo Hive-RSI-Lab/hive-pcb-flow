@@ -17,8 +17,8 @@ Kinds:
   overtime is out of time before its search
   chain   is undone along with a second route (a neighbour it ripped)
   cut     its search runs into the deadline
-A world key "kill_at" SIGKILLs route_close at that chunk number. Every call is
-appended to $FAKE_CALLS.
+A world key "kill_at" SIGKILLs route_close at that chunk number, "term_at"
+SIGTERMs it (a job limit running out). Every call is appended to $FAKE_CALLS.
 """
 import json
 import os
@@ -57,6 +57,9 @@ def main():
     n_calls = len(calls.read_text().splitlines())
     if world.get("kill_at") == n_calls:
         os.kill(os.getppid(), signal.SIGKILL)
+    if world.get("term_at") == n_calls:
+        os.kill(os.getppid(), signal.SIGTERM)
+        signal.pause()
     if world.get("broken"):
         print(json.dumps({"status": "error", "error": "kicad-cli not found"}))
         return 2

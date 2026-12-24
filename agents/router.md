@@ -133,6 +133,9 @@ rules as routing constraints; cite the record id when you apply one.
    same options, not a loop of your own: chunks that each save, every open
    connection tried each round, resume by rerunning, diff pairs protected.
    Read `facts.stop_reason`, `facts.still_failing` and `facts.next`.
+   When `facts.stalled` is set (route_finish says it too), the last runs of
+   this board ended with about the same open count: don't start another. Go to
+   "When nets remain unrouted" and ask for a placement change there.
    Traps found in use: `--protect-board start` can undo good routes after
    you hand-edit copper, so point it at the placed board file instead.
    route_finish keeps a pass only while the TOTAL unconnected count drops

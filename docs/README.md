@@ -1060,7 +1060,12 @@ protected copper (`constraints.json` diff pairs by default), and stops when a
 round closes nothing. Before it stops it routes the failing connections and
 the open ones near them together (`route_edit`'s `route_group`), and keeps
 that only if fewer stay open (`facts.grouped`). Its `facts` give the count left, the failing connections
-and nets, and what to try next, so there is no chunk log to read. Each chunk
+and nets, and what to try next, so there is no chunk log to read. Both scripts
+also keep what each run of a board ended with in `route_runs.jsonl` beside it.
+When two runs in a row end within 10% of the one before, `facts.stalled` says
+another run won't help: change the placement, or the nets and loops that cross
+there. The count goes on in a copy in the folder next to it and when some parts
+moved, and leaves out runs that tried only part of what is open. Each chunk
 goes through `--runner` (`heavy --quick` where `heavy` exists, else run
 directly).
 
