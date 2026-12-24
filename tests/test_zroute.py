@@ -779,7 +779,7 @@ def test_live_freerouting_draws_dsn_layer_widths(tmp_path, capsys):
     for attempt in (1, 2, 3):
         code = route_auto.main(["--pcb", str(pcb), "--out-report", str(out),
                                 "--timeout-s", "300", "--no-krt-finish",
-                                "--no-maze-finish"])
+                                "--no-maze-finish", "--no-planes"])
         rep = json.loads(out.read_text()) if out.is_file() else {}
         if code == 0 or not _no_display(capsys):
             break
