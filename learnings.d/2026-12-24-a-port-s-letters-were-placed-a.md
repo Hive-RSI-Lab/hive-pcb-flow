@@ -24,8 +24,8 @@ names. An upright wire was missed or blamed by its rounded column, so
 `_wire_in_name` now asks whether it meets the letters. Two stubs with equal
 hits go to the one with no wire through its name. A wired net's label also
 counts the first cells past a waiting pin, which live in `stub_cells`.
-`schem_lint` does not count a level wire running along a port's letters, so
-look at the picture before trusting a count of 0 there.
+`schem_lint` counts a wire through a port's letters and not one through its
+arrow (vna mcu's RX_LF had one at a count of 0), so look at the picture too.
 
 Lesson: measure where the tool prints a word before reasoning about room for
 it. A wrong offset passes every check that uses the same offset.
