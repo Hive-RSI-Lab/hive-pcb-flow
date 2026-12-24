@@ -1,6 +1,6 @@
 # How far the simulator is from a real circuit
 
-Fifteen circuits that TI built, measured and published, predicted by this
+Eighteen circuits that TI and Renesas built, measured and published, predicted by this
 engine from the schematic alone. We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
@@ -16,9 +16,9 @@ after the fixes. Cases marked hold were not used to make a fix.
 | Buck phase margin | two within 5 deg, two read about 20 deg too high | ask for 70 deg predicted to get 45. That needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin |
 | Buck gain margin | 8 to 10 dB too high on the two that could be scored; no value on the other two. The boards have lag the model has no input for (next section) | don't rely on it |
 | Buck load-step dip | within 20 % on three of four when the load edge is known; 80 % too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
-| Boost loop | crossover up to 2.2 times too high, phase margin 47 deg too low; not the averaging (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
-| Boost load-step dip | within 10 % on one, about 4 times too deep on the other | too deep is the safe side, but don't size from it |
-| LDO load-step dip | under half the real one, on one part, with the generic 300 kHz loop. The dip goes as 1/`ugf`: 29 mV at 100 kHz, 9 at 300, 4 at 600, against 20 measured | enter the part's `ugf` (the report warns when it is left out); then take 2.5 to 3 times the dip |
+| Boost loop | on one board crossover up to 2.2 times too high and phase margin 47 deg too low; on the other, phase margin within 3 deg, gain margin within 2 dB and crossover 8 % low at one supply, 44 % high at the other. Not the averaging (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
+| Boost load-step dip | within 13 % on two, about 4 times too deep on the third | too deep is the safe side, but don't size from it |
+| LDO load-step dip | with the generic 300 kHz loop the real one was 1.1 to 3.7 times deeper, on three parts. With the data sheet's own bandwidth, on two parts, it was 0.8 to 2.3 times the predicted one. An edge faster than the loop dips by about the output capacitor's ESR times the step, whatever the bandwidth | enter the part's `ugf`, off the crossover of the sheet's loop plot (the report warns when it is left out), and the real edge (`slew`); then allow 2.5 times the dip. Without `ugf`, 4 times |
 | Soft-start time | within 11 % | 25 % |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
@@ -29,7 +29,7 @@ after the fixes. Cases marked hold were not used to make a fix.
 Never checked against a measurement: ESD peaks, inrush current, output
 ripple, anything over temperature.
 
-These are few circuits, one to four of each kind, all from TI's own
+These are few circuits, one to four of each kind, all from two makers' own
 boards. Treat the margins as the best we have, not as limits.
 
 ## Buck gain margin: the model or the parts?
@@ -55,8 +55,8 @@ read off these boards would be a fit.
 
 ## Boost loop: the model or the boards?
 
-`python -m eng.sim.switched boost` does the same for the two boosts, load steps
-included.
+`python -m eng.sim.switched boost` does the same for the first two boosts, load
+steps included.
 
 | Board | Number | Measured | Stepped cycle by cycle | Averaged |
 |---|---|---|---|---|
@@ -70,8 +70,11 @@ The averaging is not the cause: both circuits miss together. On the TPS55340
 the loop plot fits half the model's gain, while the load steps on the same board
 fit the full gain, so its two measurements disagree and we can't tell which is
 right. The LM3478 misses the other way: its real loop is stiffer than the model.
-No one correction fits both, so none was made. Until a boost loop is measured
-that settles it, its phase margin can fail a board but never pass one.
+No one correction fits both, so none was made. A third boost, the LM5155 board,
+was then predicted blind: nine of its ten numbers are inside the allowed error,
+phase margins within 3 deg. The tenth is the crossover at 6 V in, 44 % high. So
+the model can be right about a boost, but with one board of two far off, its phase
+margin can still fail a board and never pass one.
 
 ## Checking a change
 
@@ -90,15 +93,33 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-31 of 52 numbers are inside their allowed error now; 29 were when predicted blind.
+41 of 70 numbers are inside their allowed error now; 38 were when predicted blind.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
+| isl75051a-evm | dip_220u | 0.067 | 0.005647 | -92 % | 0.0183 | -73 % | ±30 % | MISS |
+| isl75051a-evm | ovs_220u | 0.045 | 0.00565 | -87 % | 0.0183 | -59 % | ±30 % | MISS |
+| isl75051a-evm | dip_47u | 0.087 | 0.02558 | -71 % | 0.04252 | -51 % | ±30 % | MISS |
+| isl75051a-evm | ovs_47u | 0.065 | 0.02459 | -62 % | 0.04045 | -38 % | ±30 % | MISS |
+| isl75052-evm | dip_10v | 0.053 | 0.00386 | -93 % | 0.01791 | -66 % | ±30 % | MISS |
+| isl75052-evm | ovs_10v | 0.045 | 0.00387 | -91 % | 0.01791 | -60 % | ±30 % | MISS |
+| isl75052-evm | dip_4v | 0.0193 | 0.003572 | -81 % | 0.01733 | -10 % | ±30 % | ok |
+| isl75052-evm | ovs_4v | 0.0262 | 0.003558 | -86 % | 0.01733 | -34 % | ±30 % | MISS |
 | lm3478-boost | dip | 0.085 | 0.3329 | +292 % | 0.3329 | +292 % | ±30 % | MISS |
 | lm3478-boost | ovs | 0.078 | 0.3467 | +344 % | 0.3466 | +344 % | ±30 % | MISS |
 | lm3881-seq | gap_1v8_1v35 | 0.0101 | 0.008822 | -13 % | 0.008822 | -13 % | ±25 % | ok |
 | lm3881-seq | gap_1v35_3v3 | 0.0102 | 0.008756 | -14 % | 0.008756 | -14 % | ±25 % | ok |
 | lm3881-seq | gap_3v3_1v1 | 0.00035 | 0.0001386 | -60 % | 0.0001386 | -60 % | ±25 % | MISS |
+| lm5155-evm | fc_6v | 2040 | 2946 | +44 % | 2946 | +44 % | ±25 % | MISS |
+| lm5155-evm | pm_6v | 65 | 67.4 | +2.4 | 67.4 | +2.4 | ±10.0 | ok |
+| lm5155-evm | gm_6v | 13.4 | 14.44 | +1.0 | 14.44 | +1.0 | ±4.0 | ok |
+| lm5155-evm | dip_6v | 0.228 | 0.1985 | -13 % | 0.1985 | -13 % | ±30 % | ok |
+| lm5155-evm | ovs_6v | 0.218 | 0.2018 | -7 % | 0.2018 | -7 % | ±30 % | ok |
+| lm5155-evm | fc_18v | 9720 | 8939 | -8 % | 8939 | -8 % | ±25 % | ok |
+| lm5155-evm | pm_18v | 75 | 76.48 | +1.5 | 76.48 | +1.5 | ±10.0 | ok |
+| lm5155-evm | gm_18v | 20.4 | 22.12 | +1.7 | 22.12 | +1.7 | ±4.0 | ok |
+| lm5155-evm | dip_18v | 0.075 | 0.07142 | -5 % | 0.07142 | -5 % | ±30 % | ok |
+| lm5155-evm | ovs_18v | 0.07 | 0.07303 | +4 % | 0.07303 | +4 % | ±30 % | ok |
 | opa172-electret | g_1k | -4.49 | -4.432 | +0.1 | -4.432 | +0.1 | ±0.3 | ok |
 | opa172-electret | g_20 | -4.94 | -4.812 | +0.1 | -4.812 | +0.1 | ±0.3 | ok |
 | opa172-electret | g_20k | -4.6 | -4.48 | +0.1 | -4.48 | +0.1 | ±0.3 | ok |
@@ -144,27 +165,30 @@ number's reading error is in its case file, with the link to the source.
 | tps55340-evm | ovs_12v | 0.566 | 0.5465 | -3 % | 0.5465 | -3 % | ±30 % | ok |
 | tps55340-evm | dip_5v | 0.79 | 0.7314 | -7 % | 0.7314 | -7 % | ±30 % | ok |
 | tps55340-evm | ovs_5v | 0.74 | 0.7176 | -3 % | 0.7176 | -3 % | ±30 % | ok |
-| tps7a47-evm | dip | 0.0198 | 0 | -100 % | 0.009033 | -54 % | ±30 % | MISS |
-| tps7a47-evm | ovs | 0.0217 | 0 | -100 % | 0.009033 | -58 % | ±30 % | MISS |
+| tps7a47-evm | dip | 0.0198 | 0 | -100 % | 0.009358 | -53 % | ±30 % | MISS |
+| tps7a47-evm | ovs | 0.0217 | 0 | -100 % | 0.009358 | -57 % | ±30 % | MISS |
 
 | kind of number | cases | typical error blind | worst blind | typical now | worst now |
 |---|---|---|---|---|---|
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
-| loop_fc | 6 | 39 % | +120 % | 40 % | +120 % |
-| loop_gm | 4 | 7.4 dB | +9.2 dB | 8.3 dB | +10.3 dB |
-| loop_pm | 6 | 28.7 deg | -47.4 deg | 20.4 deg | -47.4 deg |
+| loop_fc | 8 | 35 % | +120 % | 37 % | +120 % |
+| loop_gm | 6 | 6.0 dB | +9.2 dB | 6.9 dB | +10.3 dB |
+| loop_pm | 8 | 18.4 deg | -47.4 deg | 12.1 deg | -47.4 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
-| step_dv | 16 | 12 % | +344 % | 14 % | +344 % |
+| step_dv | 28 | 38 % | +344 % | 17 % | +344 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 2 | 11 % | -11 % | 11 % | -11 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
 
 ## Why the misses
 
+- **isl75051a-evm** dip_220u, ovs_220u, dip_47u, ovs_47u: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. What remains is input: the block took 300 kHz and 1 A/us. The data sheet's loop plot (p13 Fig 23, 1.8 V out) crosses at 186 kHz; with that the block gives 0.029, 0.027, 0.066 and 0.060 V, and with a 10 A/us edge as well 0.064, 0.063, 0.094 and 0.092 V. The guide does not state the edge.
+- **isl75052-evm** dip_10v, ovs_10v, dip_4v, ovs_4v: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. What remains is input: the block took 300 kHz and 1 A/us. The data sheet's loop plots cross at 102 kHz (p13 Fig 20, 10 V out) and 195 kHz (Fig 19, 2.5 V out); with those the block gives 0.032, 0.026, 0.024 and 0.024 V. A 10 A/us edge brings the 10 V rows to 0.039 and 0.038 V but the 4 V rows to 0.040 V, twice the plot, so no one edge fits both. The guide does not state it.
 - **lm3478-boost** dip, ovs: Not the averaging: the same circuit stepped cycle by cycle gives the same step (0.332 V dip, 0.346 V overshoot). The error amp's gm spread (365 to 1265 uS) is too small to explain it. A current sense gain four times higher from COMP would (0.10 V), but the sheet does not state that gain, so this is a guess. The guide states no load edge either, and the plotted spike is 1 to 3 pixels wide.
 - **lm3881-seq** gap_3v3_1v1: Input: the converter's power-good and enable delays. The sheets give a 40 us delay for a falling output only, and nothing for the rising one or from enable to the first switching. The block took 40 us and 0; the plot is 0.21 ms longer.
+- **lm5155-evm** fc_6v: Not settled. The crossover fits 0.7 of the model's gain, this board's own load steps fit 0.85 to 0.92 of it, and at 18 V in the crossover is 8 % low instead. The plot's gain falls steeply there and has a kink just past the crossover, at about 2.2 kHz. No factor was added.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
 - **tps54331-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) reads 21.4 dB. Of the 8.0 dB, the default 5 mOhm ESR is 2.0 (two ceramics are nearer 2 mOhm), the board's higher crossover 2.7, and phase lag that neither circuit has 4.6; the averaging takes 1.2 back. The lag is that of a 530 ns delay. The sheet gives no value that would explain it.

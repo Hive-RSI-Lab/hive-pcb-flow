@@ -54,7 +54,7 @@ fixes or generalises the tools the run used.
 | `eng/contracts` | digital, requirements | interface contract checking on a connection graph | test_contracts.py, test_pin_contracts.py | Terminal contracts: what each terminal of a part needs from the network around it, checked on a graph of nodes, terminals and... |
 | `eng/ledger` | - (inferred) | design verification by recomputation (a calc sheet rerun against | test_check_calcs.py | The design ledger: every chosen value with the calc that backs it. |
 | `eng/mutation` | requirements | mutation testing of checks | test_mutation.py | Seeded-fault bench: how much of what a checker should find it finds, and how much it finds that isn't there. |
-| `eng/sim/bench` | analog, power, safety | checking a parametrised model against bounds over its tolerances | test_sim_bench.py, test_sim_blocks_ngspice.py | Bench: a spec (JSON) -> decks -> one result (JSON) with margins. |
+| `eng/sim/bench` | analog, power, safety | checking a parametrised model against bounds over its tolerances | test_sim_bench.py, test_sim_blocks_ngspice.py +1 | Bench: a spec (JSON) -> decks -> one result (JSON) with margins. |
 | `eng/sim/blocks/protect` | safety | a nonlinear shunt network driven by a standard current pulse | test_sim_blocks.py, test_sim_blocks_ngspice.py | Protection testbench: a clamp network under IEC surge and ESD pulses. |
 | `eng/sim/blocks/regulator` | power | a feedback loop around a plant, broken for its loop gain | test_sim_blocks_ngspice.py | Regulator testbench: start-up, load step and loop phase margin. |
 | `eng/sim/blocks/sequence` | power | a timed dependency graph of threshold-gated sources | test_sim_blocks_ngspice.py | Sequencing testbench: rails that enable each other, from the input ramp. |
@@ -64,7 +64,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
 | `eng/sim/ngspice` | analog, power, safety | a circuit solver behind the eng.sim Solver interface | test_sim_blocks_ngspice.py | ngspice backend: the shared library through ctypes, one killable worker process per batch of decks. |
 | `eng/sim/post` | analog, power | measurements on sampled responses (loop margins, settling, rms) | test_sim_deck_post.py | Post-processing of solver vectors: loop margins, settling, band rms. |
-| `eng/sim/switched` | power | validation of a numerical model against a finer one | **none** | A buck converter stepped cycle by cycle, to check the averaged model. |
+| `eng/sim/switched` | power | validation of a numerical model against a finer one | **none** | A buck or boost stepped cycle by cycle, to check the averaged model. |
 | `eng/tolerance` | analog, power, safety | propagation of bounded parameter variation through a model (WCCA) | test_sim_bench.py | tolerance analysis of any model over varied parameters. |
 | `eng/units` | requirements (inferred) | SI prefixes and the IEC 60063 E series (unit parsing). | test_capmap.py, test_eng_calcs.py | Values in schematic notation as numbers in base units. |
 

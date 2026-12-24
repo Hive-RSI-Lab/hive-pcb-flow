@@ -512,7 +512,7 @@ def assemble(grid: NetGrid):
 # ============================================================ solve one grid
 
 def solve_grid(bg: geom.BoardGeom, entry: dict, net: str, layers: list[str],
-               cell: float):
+               cell: float, probe_refs=()):
     """Build + solve the resistor grid at one cell size. Returns a dict of
     raw results (voltages folded into summary numbers, no arrays)."""
     grid = NetGrid(bg, net, layers, cell)
@@ -600,6 +600,13 @@ def solve_grid(bg: geom.BoardGeom, entry: dict, net: str, layers: list[str],
     for ref in sorted(sink_drop_nodes):
         nodes = np.concatenate(sink_drop_nodes[ref])
         sinks.append((ref, float(drop[nodes].mean())))
+    # parts that only watch the net (a regulator's sense point): no current
+    probes = {}
+    for ref in probe_refs:
+        pools = [n[kept[n]] for n in map(pad_nodes, groups.get(ref, []))
+                 if len(n)]
+        if sum(len(n) for n in pools):
+            probes[ref] = float(drop[np.concatenate(pools)].mean())
     worst_ref, worst_sink_v = max(sinks, key=lambda t: t[1])
     worst_node = int(np.argmax(np.where(kept, drop, -np.inf)))
 
@@ -616,6 +623,7 @@ def solve_grid(bg: geom.BoardGeom, entry: dict, net: str, layers: list[str],
         "resistance_ohm": worst_sink_v / injected,
         "worst_sink": {"ref": worst_ref, "drop_v": worst_sink_v},
         "sink_drops": dict(sinks),  # ref -> mean drop (V), check_rail_budget
+        "probe_drops": probes,      # probe_refs: ref -> mean drop (V)
         "worst_drop_v": float(drop[worst_node]),
         "jmax": jmax, "jmax_pos": jmax_pos, "jmax_layer": jmax_layer,
         "necks": necks,

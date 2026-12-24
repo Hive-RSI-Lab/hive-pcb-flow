@@ -19,7 +19,8 @@ p keys (SI units; * = required):
     iout*       full load A; i_lo the step's low end (0.1 iout); slew the
                 step's edge, A/s (1e6)
     ugf         LDO: the loop's unity-gain frequency, Hz (300e3, generic:
-                the step's dip goes as about 1/ugf)
+                the step's dip goes as about 1/ugf, down to about ESR times
+                the step when the edge is faster than the loop)
     vref        feedback reference (0.8, assumed for a fixed-output part);
                 vref_tol; rtop / rbot the divider (from vout/vref when
                 absent: a fixed part's internal divider); r_tol (0.01)
@@ -60,7 +61,7 @@ from eng.sim.blocks._common import Defaults, tol_entry
 Q_SAMPLE = 0.45
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
 # WANT_* is where a pass counts as thin.
-WANT_BUCK_PM, WANT_LDO_DIP = 70, 2.5
+WANT_BUCK_PM, WANT_LDO_DIP, WANT_LDO_DIP_NO_UGF = 70, 2.5, 4
 _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
@@ -72,11 +73,13 @@ _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
                              "want 70",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
-                              "47 deg: measure it",
-    ("ldo", "step_dip"): "; read half the real dip on the one measured part: "
-                         "want 2.5 to 3 times under",
-    ("ldo", "step_ovs"): "; read under half the real one on the one measured "
-                         "part: want 2.5 to 3 times under",
+                              "47 deg on one of two boards: measure it",
+    ("ldo", "step_dip"): "; read 0.3 to 0.9 of the real dip on three measured "
+                         "parts: want 2.5 times under with the part's ugf, "
+                         "4 without",
+    ("ldo", "step_ovs"): "; read 0.4 to 0.7 of the real one on three measured "
+                         "parts: want 2.5 times under with the part's ugf, "
+                         "4 without",
 }
 
 
@@ -243,7 +246,13 @@ def bench(p: dict) -> dict:
         a0gm = 2 * math.pi * ugf * cout / beta
         rea = 1e6
         params.update(gea=a0gm / rea, rea=rea,
-                      cea=1 / (2 * math.pi * rea * 3 * ugf),
+                      # the amp's pole sits on the output capacitor's ESR
+                      # zero when that comes first: without it the gain went
+                      # flat above the zero and never crossed one, so `ugf`
+                      # was not the unity gain and a dip came out below
+                      # ESR times the load step
+                      cea=1 / (2 * math.pi * rea * min(
+                          3 * ugf, 1 / (2 * math.pi * cout * max(esr, 1e-6)))),
                       # high gain at DC, handed over a decade under ugf:
                       # with a flat gain the rail sagged and stayed there,
                       # and the step showed no dip at all
@@ -307,7 +316,9 @@ def bench(p: dict) -> dict:
         missing.append({
             "input": "ugf", "taken": "300 kHz", "inverse": 300e3,
             "say": "the LDO's loop bandwidth, Hz; the dip goes as about "
-                   "1/ugf",
+                   "1/ugf, but an edge faster than the loop dips by about "
+                   "the output capacitor's ESR times the step "
+                   f"({esr * (iout - params['i_lo']):.2g} V) at any ugf",
             "effects": dict.fromkeys(("step_dip", "step_ovs"), "either")})
     thold = max(40 / fc_est, 20 * params["tr"])
     params["thold"] = thold
@@ -367,13 +378,14 @@ def bench(p: dict) -> dict:
     for b in bounds:
         b["why"] += _MARGIN.get((top, b["measure"]), "")
         if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
-            b["want"] = {"max": dv / WANT_LDO_DIP}
+            b["want"] = {"max": dv / (WANT_LDO_DIP if p.get("ugf")
+                                      else WANT_LDO_DIP_NO_UGF)}
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
         elif top == "boost" and b["measure"] == "loop_pm_deg":
             b["no_pass"] = ("the model's boost loop is not proven (47 deg "
-                            "and 2.2 times in crossover off on the one "
-                            "measured board): measure the loop")
+                            "and 2.2 times in crossover off on one of two "
+                            "measured boards): measure the loop")
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
             # neither a finding nor a pass
             b["report"] = b["no_pass"] = _OWN_LOOP

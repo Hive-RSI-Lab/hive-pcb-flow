@@ -96,6 +96,7 @@ DYNAMIC = {
     ("scripts/check_rail_budget.py", "rail_budget.sources"): _REF,
     ("scripts/check_rail_budget.py", "rail_budget.series"): _REF,
     ("scripts/check_rail_budget.py", "rail_budget.loads"): _REF,
+    ("scripts/check_rail_budget.py", "rail_budget.loads.*.rails"): _NET,
     ("scripts/check_ratings.py", "rail_budget.sources"): _REF,
     ("scripts/check_isolation.py", "isolation.parts"): _REF,
     ("scripts/check_isolation.py", "isolation.parts.*"):

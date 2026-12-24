@@ -65,6 +65,81 @@ def test_a_bead_with_no_dcr_is_a_warning_not_a_pass():
     assert "FB98" in json.dumps(viols[0])
 
 
+# ---- a regulator that senses its output away from its own pad --------------
+
+def _sensed(sense, **load):
+    budget = copy.deepcopy(_mutation().BUDGET)
+    if sense:
+        budget["sources"]["U2"]["sense"] = sense
+    budget["loads"]["U1"].update(load)
+    viols, seen, nj = crb.check(MUTANT, _cons(budget))
+    [rec] = seen["budgets"]
+    return viols, rec, nj
+
+
+def test_sensing_after_the_bead_takes_the_bead_out():
+    viols, rec, nj = _sensed("C1")
+    assert viols == [] and nj == [] and rec["status"] == "ok"
+    assert rec["path"] == ["U2", "C1", "U1"]
+    assert not any("FB98" in s["what"] and "ohm" in s["what"]
+                   for s in rec["steps"])
+
+
+def test_the_copper_beyond_the_sense_point_still_counts():
+    # held at the bead's far pad the load loses the whole net's copper, held
+    # at C1 on the way only the rest, held at the load nothing
+    at_bead, on_way, at_load = (_sensed(s)[1]["drop_mv"]
+                                for s in ("FB98", "C1", "U1"))
+    assert at_bead > 1.5 and 0.1 < on_way < at_bead - 1.0
+    assert abs(at_load) < 1e-6
+
+
+def test_a_sense_point_far_from_the_load_is_short():
+    # a minimum between the two answers: only the far sense point fails
+    vmin = 3.234 - 0.001
+    viols, _, _ = _sensed("FB98", vmin_v=vmin)
+    assert _kinds(viols) == [("rail_budget_short", "error")], viols
+    viols, _, _ = _sensed("U1", vmin_v=vmin)
+    assert viols == [], viols
+
+
+def _on_rails(rails, **beside):
+    budget = copy.deepcopy(_mutation().BUDGET)
+    old = budget["loads"]["U1"]
+    budget["loads"]["U1"] = {"rails": rails(old), **beside}
+    return crb.check(MUTANT, _cons(budget)), old
+
+
+def _rail_of_u1():
+    [rec] = crb.check(MUTANT, _mutation().constraints())[1]["budgets"]
+    return rec["net"]
+
+
+def test_a_load_given_by_rail_is_judged_like_a_load_given_whole():
+    net = _rail_of_u1()
+    (viols, seen, nj), _ = _on_rails(lambda old: {net: old})
+    assert _kinds(viols) == [("rail_budget_short", "error")] and not nj
+    # a term beside `rails` holds for each rail that does not say otherwise
+    (viols, seen, nj), old = _on_rails(
+        lambda old: {net: {"vmin_v": 2.9}}, current_a=0.4, vmin_v=3.0)
+    [rec] = seen["budgets"]
+    assert viols == [] and rec["vmin_v"] == 2.9
+    assert any("400 mA" in s["what"] for s in rec["steps"]), rec["steps"]
+
+
+def test_a_rail_not_listed_is_no_load_and_a_wrong_name_is_said():
+    (viols, seen, nj), old = _on_rails(lambda old: {"0V85": old}, **{
+        "vmin_v": 3.3})
+    assert viols == [] and seen["loads"] == 0
+    assert any("U1" in n and "0V85" in n for n in nj), nj
+
+
+def test_a_sense_part_off_the_rail_is_said_and_not_believed():
+    viols, rec, nj = _sensed("R1")
+    assert _kinds(viols) == [("rail_budget_short", "error")], viols
+    assert any("'R1'" in n and "not on" in n for n in nj), nj
+
+
 BLINKY_BUDGET = {"sources": {"U2": {"pins": "2"}},
                  "loads": {"U1": {"vmin_v": 3.25, "current_a": 0.05}}}
 
