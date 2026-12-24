@@ -1,7 +1,7 @@
 # How far the simulator is from a real circuit
 
-Eighteen circuits that TI and Renesas built, measured and published, predicted by this
-engine from the schematic alone. We have not measured any of them ourselves.
+Nineteen circuits that TI and Renesas built, measured and published, predicted by
+this engine from the schematic alone. We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
 The engine was then fixed where it was wrong, so read the two error columns
@@ -18,7 +18,7 @@ after the fixes. Cases marked hold were not used to make a fix.
 | Buck load-step dip | within 20 % on three of four when the load edge is known; 80 % too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Boost loop | on one board crossover up to 2.2 times too high and phase margin 47 deg too low; on the other, phase margin within 3 deg, gain margin within 2 dB and crossover 8 % low at one supply, 44 % high at the other. Not the averaging (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
 | Boost load-step dip | within 13 % on two, about 4 times too deep on the third | too deep is the safe side, but don't size from it |
-| LDO load-step dip | with the generic 300 kHz loop the real one was 1.1 to 3.7 times deeper, on three parts. With the data sheet's own bandwidth, on two parts, it was 0.8 to 2.3 times the predicted one. An edge faster than the loop dips by about the output capacitor's ESR times the step, whatever the bandwidth | enter the part's `ugf`, off the crossover of the sheet's loop plot (the report warns when it is left out), and the real edge (`slew`); then allow 2.5 times the dip. Without `ugf`, 4 times |
+| LDO load step | too small on all four parts when predicted blind: the real dip or overshoot was 2.6 to 21 times the predicted one, or the block showed none. After the fixes it is still 1.1 to 3.7 times on the three parts they were made from, and 5 and 21 times on the fourth, which was given its capacitor's ESR and its sheet's bandwidth (see the LDO section) | measure the step. A report never passes an LDO's step; one over the limit is still a finding. Enter the part's `ugf`, off the crossover of the sheet's loop plot, the output capacitor's `esr` and the real edge (`slew`): they make the finding better, not a pass |
 | Soft-start time | within 11 % | 25 % |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
@@ -76,6 +76,26 @@ phase margins within 3 deg. The tenth is the crossover at 6 V in, 44 % high. So
 the model can be right about a boost, but with one board of two far off, its phase
 margin can still fail a board and never pass one.
 
+## LDO load step: the fix failed its blind test
+
+With a tantalum output capacitor the model's loop used to hide most of the drop
+across the capacitor's own resistance. That was fixed from the ISL75051A and
+ISL75052 boards, then tried on a board nobody had looked at, the ISL75055SLH:
+3 A steps into two 150 uF polymer tantalums, ESR and bandwidth given.
+
+| Number | Predicted | Measured |
+|---|---|---|
+| dip | 0.011 V | 0.060 V |
+| overshoot | 0.007 V | 0.150 V |
+
+The predictions were committed before the plot was opened. No input explains
+the miss: the plot's edge (7 us) is slower than the one assumed, which makes the
+model's dip smaller still, and the capacitors' ESR times the whole step is only
+0.0225 V. The real numbers are needles 3 to 5 us long at the edge. They could be
+inductance the model does not have, a faster edge the averaged picture hides, or
+probe pickup; the picture cannot tell. So nothing was fitted, and an LDO's load
+step can fail a board and never pass one.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
@@ -84,16 +104,16 @@ number gets further from its measurement than the error recorded in its case.
 After a change that brings numbers closer, run
 `python -m eng.sim.measured accept ID...` to record the new errors; it refuses
 a larger one unless you add `--worse`. A report says the buck,
-boost and LDO margins above beside the check, and `sim_blocks.json` lists under
-`thin` a buck phase margin or LDO dip that passes without them; the limits
+boost and LDO notes above beside the check, and `sim_blocks.json` lists under
+`thin` a buck phase margin that passes without it; the limits
 themselves (45 deg, 5 %) are not raised. A boost's phase margin over the floor
-goes under `reported`, not judged. The default sampling Q of 0.45 is a fit to three of these
+and an LDO's load step under its limit go under `reported`, not judged. The default sampling Q of 0.45 is a fit to three of these
 bucks, so their phase margins are not a test of it; the tps54620 is. Never
 change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-41 of 70 numbers are inside their allowed error now; 38 were when predicted blind.
+41 of 72 numbers are inside their allowed error now; 38 were when predicted blind.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -105,6 +125,8 @@ number's reading error is in its case file, with the link to the source.
 | isl75052-evm | ovs_10v | 0.045 | 0.00387 | -91 % | 0.01791 | -60 % | ±30 % | MISS |
 | isl75052-evm | dip_4v | 0.0193 | 0.003572 | -81 % | 0.01733 | -10 % | ±30 % | ok |
 | isl75052-evm | ovs_4v | 0.0262 | 0.003558 | -86 % | 0.01733 | -34 % | ±30 % | MISS |
+| isl75055-evm | dip | 0.06 | 0.01149 | -81 % | 0.01149 | -81 % | ±30 % | MISS |
+| isl75055-evm | ovs | 0.15 | 0.007186 | -95 % | 0.007186 | -95 % | ±30 % | MISS |
 | lm3478-boost | dip | 0.085 | 0.3329 | +292 % | 0.3329 | +292 % | ±30 % | MISS |
 | lm3478-boost | ovs | 0.078 | 0.3467 | +344 % | 0.3466 | +344 % | ±30 % | MISS |
 | lm3881-seq | gap_1v8_1v35 | 0.0101 | 0.008822 | -13 % | 0.008822 | -13 % | ±25 % | ok |
@@ -177,7 +199,7 @@ number's reading error is in its case file, with the link to the source.
 | loop_pm | 8 | 18.4 deg | -47.4 deg | 12.1 deg | -47.4 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
-| step_dv | 28 | 38 % | +344 % | 17 % | +344 % |
+| step_dv | 30 | 66 % | +344 % | 27 % | +344 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 2 | 11 % | -11 % | 11 % | -11 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
@@ -186,6 +208,8 @@ number's reading error is in its case file, with the link to the source.
 
 - **isl75051a-evm** dip_220u, ovs_220u, dip_47u, ovs_47u: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. What remains is input: the block took 300 kHz and 1 A/us. The data sheet's loop plot (p13 Fig 23, 1.8 V out) crosses at 186 kHz; with that the block gives 0.029, 0.027, 0.066 and 0.060 V, and with a 10 A/us edge as well 0.064, 0.063, 0.094 and 0.092 V. The guide does not state the edge.
 - **isl75052-evm** dip_10v, ovs_10v, dip_4v, ovs_4v: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. What remains is input: the block took 300 kHz and 1 A/us. The data sheet's loop plots cross at 102 kHz (p13 Fig 20, 10 V out) and 195 kHz (Fig 19, 2.5 V out); with those the block gives 0.032, 0.026, 0.024 and 0.024 V. A 10 A/us edge brings the 10 V rows to 0.039 and 0.038 V but the 4 V rows to 0.040 V, twice the plot, so no one edge fits both. The guide does not state it.
+- **isl75055-evm** dip: Not explained. The step takes 7 us to rise (0.33 A/us), slower than the 1 A/us taken, and with that edge the block gives 0.007 V. The capacitors' ESR times the whole step is 0.0225 V, so no bandwidth or edge brings the block to 0.060 V. The needle is about 5 us long. The block has no inductance in the capacitor or the board, and the picture cannot show whether the needle is the rail or probe pickup.
+- **isl75055-evm** ovs: Not explained, same as the dip: 0.150 V is seven times the ESR's whole drop, for under 3 us. With the edge read off the plot the block gives 0.003 V.
 - **lm3478-boost** dip, ovs: Not the averaging: the same circuit stepped cycle by cycle gives the same step (0.332 V dip, 0.346 V overshoot). The error amp's gm spread (365 to 1265 uS) is too small to explain it. A current sense gain four times higher from COMP would (0.10 V), but the sheet does not state that gain, so this is a guess. The guide states no load edge either, and the plotted spike is 1 to 3 pixels wide.
 - **lm3881-seq** gap_3v3_1v1: Input: the converter's power-good and enable delays. The sheets give a 40 us delay for a falling output only, and nothing for the rising one or from enable to the first switching. The block took 40 us and 0; the plot is 0.21 ms longer.
 - **lm5155-evm** fc_6v: Not settled. The crossover fits 0.7 of the model's gain, this board's own load steps fit 0.85 to 0.9 of it, and at 18 V in the crossover is 8 % low instead. The plot's gain falls steeply there and has a kink just past the crossover, at about 2.2 kHz. No factor was added.

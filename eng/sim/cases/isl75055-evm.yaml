@@ -69,6 +69,14 @@ rows:
   - key: dip
     kind: step_dv
     metric: step_dip
+    err: -0.80853
+    cause: >-
+      Not explained. The step takes 7 us to rise (0.33 A/us), slower than
+      the 1 A/us taken, and with that edge the block gives 0.007 V. The
+      capacitors' ESR times the whole step is 0.0225 V, so no bandwidth or
+      edge brings the block to 0.060 V. The needle is about 5 us long. The
+      block has no inductance in the capacitor or the board, and the picture
+      cannot show whether the needle is the rail or probe pickup.
     blind: 0.011488
     meas: 0.060
     read: 0.015
@@ -79,6 +87,11 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
+    err: -0.95209
+    cause: >-
+      Not explained, same as the dip: 0.150 V is seven times the ESR's
+      whole drop, for under 3 us. With the edge read off the plot the block
+      gives 0.003 V.
     blind: 0.007186
     meas: 0.150
     read: 0.004
