@@ -1,34 +1,46 @@
-name: drawings
-# scripts/schem_compare.py: every board in reference/schem_compare.yaml drawn with the layout
-# from the base branch and with the PR's, both linted. Red when a sheet got worse on any count
-# and the PR's `accept` list does not name it with a reason. A change that no layout file sees
-# draws nothing and is done in seconds.
+name: drawings-proof
 on:
-  pull_request:
-    paths:
-      - "scripts/**"
-      - "reference/**"
-      - "eng/**"
-      - ".github/actions/hwde-tools/**"
-      - ".github/workflows/drawings.yml"
-  workflow_dispatch:
-concurrency:
-  group: drawings-${{ github.ref }}
-  cancel-in-progress: true
+  push:
+    branches: [schem-compare-proof]
 permissions:
   contents: read
 jobs:
-  drawings:
+  proof:
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {tag: unchanged, args: "--base HEAD --force"}
+          - {tag: p1806, sha: 56c4550e5cff7b07130bdb4c2aa30730d9ecebcd}
+          - {tag: p1810, sha: 0c71c2ebea1be3fee77cbe57de374969f3446e85}
+          - {tag: p1811, sha: 09269fd6135ebad517b006506a678e44288dcfe4}
+          - {tag: p1813, sha: de314f1522ca324e1be756b8e01b23c42edfdc95}
+          - {tag: p1818, sha: 7d8d46854cb13a9342ac1d3679684edcbfcc6e99}
+          - {tag: p1823, sha: d3ab00ba14f3968b6c194793e05253e88b691bd7}
+          - {tag: p1835, sha: a30c43ec8cf62a16acc03c4eb89de943e51cd5c0}
+          - {tag: p1853, sha: 10087090e47d1fa9fe69ed85d752af2356106dc0}
+          - {tag: p1865, sha: 1db125789556206c7b8bf7dbd701cdb3681e4924}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     env:
       HIVE_TOOLS: ${{ github.workspace }}/../tools
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2   # HEAD^1: the base branch as the PR would land on it
+          fetch-depth: 0
       - uses: ./.github/actions/hwde-tools
-      - name: no sheet got worse (scripts/schem_compare.py)
+      - name: compare
         shell: bash
-        run: bin/hwde schem_compare --base HEAD^1
+        run: |
+          a="${{ matrix.args }}"
+          [ -n "$a" ] || a="--base ${{ matrix.sha }}^1 --head ${{ matrix.sha }}"
+          rc=0; time bin/hwde schem_compare $a --out "$RUNNER_TEMP/${{ matrix.tag }}.json" || rc=$?
+          cat "$RUNNER_TEMP/${{ matrix.tag }}.json"; echo "rc=$rc"
+          echo "$rc" > "$RUNNER_TEMP/${{ matrix.tag }}.rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.tag }}
+          path: ${{ runner.temp }}/${{ matrix.tag }}.*
