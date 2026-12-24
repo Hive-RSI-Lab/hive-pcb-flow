@@ -119,6 +119,25 @@ def test_a_gap_no_route_can_use_is_none_and_says_where(tmp_path, gap):
     assert r["at"] == pytest.approx([30, 20], abs=1.5)
 
 
+def _no_copper(tracks, pour):
+    """A rule area across the whole board, both layers, between J1 and Q1."""
+    return ('(zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") '
+            '(name "wall") (hatch edge 0.5) '
+            f'(keepout (tracks {tracks}) (vias allowed) (pads allowed) '
+            f'(copperpour {pour}) (footprints allowed)) (fill (thermal_gap '
+            '0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 15 0) '
+            '(xy 18 0) (xy 18 40) (xy 15 40))))')
+
+
+@pytest.mark.parametrize("tracks, pour, room", [
+    ("not_allowed", "allowed", "none"), ("allowed", "not_allowed", "none"),
+    ("allowed", "allowed", "ok")])
+def test_an_area_that_keeps_copper_out_blocks_the_path(tmp_path, tracks,
+                                                       pour, room):
+    (r,) = _judge(_board(tmp_path, 9.0, copper=(_no_copper(tracks, pour),)))
+    assert r["room"] == room
+
+
 def test_two_paths_that_fit_only_alone_are_shared(tmp_path):
     by = {r["net"]: r for r in _judge(_board(tmp_path, 5.5, phase=True))}
     assert sorted(r["room"] for r in by.values()) == ["ok", "shared"]
