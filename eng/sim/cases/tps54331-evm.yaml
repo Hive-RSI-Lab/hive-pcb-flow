@@ -1,0 +1,129 @@
+id: tps54331-evm
+block: regulator
+title: "TPS54331 buck, 15 V to 3.3 V, 3 A"
+doc: "TI SLVU247A, TPS54331EVM-232"
+url: https://www.ti.com/lit/pdf/slvu247
+schematic: "p13, parts p14"
+plot: "p7 Fig 2-5 (load step), p8 Fig 2-6 (loop); start-up plot"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: find
+spec:
+  topology: buck
+  vin: 15
+  vout: 3.319
+  iout: 1.5
+  vref: 0.8
+  rtop: 10.2e3
+  rbot: 3.24e3
+  l: 6.8e-6
+  dcr: 0.035
+  cout: 64.1e-6
+  fsw: 570e3
+  gm: 92e-6
+  ro_ea: 8.7e6
+  rc: 29.4e3
+  cc: 1.0e-9
+  chf: 47e-12
+  ri: 0.08333
+  ilim: 5.8
+  tss: 4.0e-3
+  cin: 9.4e-6
+notes:
+  - >-
+    cout is the fitted ceramics after DC bias by the repo's own curve
+    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 2 x 47 uF 6.3 V 1206
+    at 3.3 V, 0.682 left.
+  - >-
+    tss = 10 nF x 0.8 V / 2 uA. The guide does not state the step's slew; its
+    input is taken as the loop plot's 15 V.
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+  - >-
+    fc, pm and gm: the first run gave no value (the AC sweep began above the
+    low poles). They were predicted after that fix to the sweep, before any
+    plot was read. A gm still null means the model's phase does not reach
+    zero below half the switching frequency.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    err: -0.24714
+    meas: 25100
+    read: 600
+    blind: 19047
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    err: 2.4512
+    meas: 56.1
+    read: 1.5
+    blind: 63.188
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    err: 8.0256
+    cause: >-
+      Not the averaging: the same circuit stepped cycle by cycle
+      (eng.sim.switched) reads 21.4 dB. Of the 8.0 dB, the default 5
+      mOhm ESR is 2.0 (two ceramics are nearer 2 mOhm), the board's
+      higher crossover 2.7, and phase lag that neither circuit has 4.6;
+      the averaging takes 1.2 back. The lag is that of a 530 ns delay.
+      The sheet gives no value that would explain it.
+    meas: 14.15
+    read: 0.5
+    blind: 23.325
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip
+    kind: step_dv
+    with: {iout: 2.25, i_lo: 0.75}
+    metric: step_dip
+    err: 0.8031
+    cause: >-
+      Input: the block steps the load at its default 1 A/us. The plot's
+      load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A.
+      With that edge and those currents the block gives 0.085 V and 0.085
+      V, 7 % under the plot. The model is not at fault; the default edge
+      is harsher than this board's test.
+    meas: 0.091
+    read: 0.004
+    blind: 0.15642
+    scale: 3.319
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs
+    kind: step_dv
+    with: {iout: 2.25, i_lo: 0.75}
+    metric: step_ovs
+    err: 0.7831
+    cause: >-
+      Input: the block steps the load at its default 1 A/us. The plot's
+      load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A.
+      With that edge and those currents the block gives 0.085 V and 0.085
+      V, 7 % under the plot. The model is not at fault; the default edge
+      is harsher than this board's test.
+    meas: 0.092
+    read: 0.004
+    blind: 0.15639
+    scale: 3.319
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    err: 0.11132
+    meas: 0.00324
+    read: 0.0001
+    blind: 0.0036007
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s

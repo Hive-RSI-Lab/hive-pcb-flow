@@ -7,6 +7,23 @@
 # verified: false = typed from memory of the datasheet, not re-read.
 # Constraints surge.clamps.<ref> overrides a row.
 parts:
+  # The family rule guesses these two's currents too high (198 and 296 A).
+  - match: 'SMAJ5(\.0)?(?![0-9.])'
+    vrwm: 5.0
+    vbr: 6.74
+    vc: 13.4
+    ipp_a: 174
+    ppk_w: 2300
+    source: ST SMAJ datasheet table 2, Vcl 13.4 V at 174 A 8/20 us
+    verified: true
+  - match: 'SMBJ5(\.0)?(?![0-9.])'
+    vrwm: 5.0
+    vbr: 6.74
+    vc: 14.4
+    ipp_a: 275
+    ppk_w: 4000
+    source: ST SMBJ datasheet electrical characteristics table, Vcl 14.4 V at 275 A 8/20 us
+    verified: true
   - match: 'USBLC6-[24]'
     vrwm: 5.25
     vbr: 6.1

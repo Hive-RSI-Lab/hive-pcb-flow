@@ -1,0 +1,66 @@
+id: lm3881-seq
+block: sequence
+title: "LM3881 sequencer and five TLV6256x rails, 5 V in"
+doc: "TI TIDUDT4 (TIDA-01568)"
+url: https://www.ti.com/lit/pdf/tidudt4
+schematic: "TIDRWC0 p2"
+plot: "pp19-20 Figs 3-4 to 3-7"
+qualifies: >-
+  TI reference design with a built board; the power-up figures are
+  oscilloscope captures in its test-results chapter, schematic published
+  separately.
+group: find
+spec:
+  vin: 5
+  input: vin5
+  rails:
+    - {name: v1v8, vout: 1.8, input: vin5, tss: 900e-6, en: {node: vin5, th: 2.9, delay: 11.4e-3}}
+    - {name: v1v35, vout: 1.35, input: vin5, tss: 900e-6, en: {node: vin5, th: 2.9, delay: 21.0e-3}}
+    - {name: v3v3, vout: 3.3, input: vin5, tss: 900e-6, pg_delay: 40e-6, en: {node: vin5, th: 2.9, delay: 30.6e-3}}
+    - {name: v1v1, vout: 1.1, input: vin5, tss: 900e-6, en: {node: "PG:v3v3", th: 0.5}}
+    - {name: v1v325, vout: 1.325, input: vin5, tss: 900e-6, en: {node: "PG:v3v3", th: 0.5}}
+  order: [[v1v8, v1v35], [v1v35, v3v3], [v3v3, v1v1]]
+notes:
+  - >-
+    TADJ 10 nF x 120 us/nF = 1.2 ms per count; the first flag after 9 to 10
+    counts (9.5 used), the next two after 8 each. Only the gaps between rails
+    are compared, so the enable threshold (2.9 V at the input, not checked
+    against the data sheet) does not matter.
+  - >-
+    Soft start 900 us from the TLV6256x data sheets. Their 40 us power-good
+    delay was used for the 3.3 V rail, but the sheets give it for a falling
+    output only (seen after the comparison). The converters'
+    enable-to-first-switching delay was not found, so it is 0.
+rows:
+  - key: gap_1v8_1v35
+    kind: t_gap
+    metric: gap_v1v8_v1v35
+    err: -0.12655
+    meas: 0.0101
+    read: 0.00015
+    blind: 0.0088218
+    defn: >-
+      1.8 V rail at 90 % to 1.35 V rail at 10 %, s
+  - key: gap_1v35_3v3
+    kind: t_gap
+    metric: gap_v1v35_v3v3
+    err: -0.14158
+    meas: 0.0102
+    read: 0.00015
+    blind: 0.0087559
+    defn: >-
+      1.35 V rail at 90 % to 3.3 V rail at 10 %, s
+  - key: gap_3v3_1v1
+    kind: t_gap
+    metric: gap_v3v3_v1v1
+    err: -0.604
+    cause: >-
+      Input: the converter's power-good and enable delays. The sheets give
+      a 40 us delay for a falling output only, and nothing for the rising
+      one or from enable to the first switching. The block took 40 us and
+      0; the plot is 0.21 ms longer.
+    meas: 0.00035
+    read: 0.0001
+    blind: 0.0001386
+    defn: >-
+      3.3 V rail at 90 % to 1.1 V rail at 10 %, s

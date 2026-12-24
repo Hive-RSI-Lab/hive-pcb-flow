@@ -24,6 +24,9 @@ reads the board), run side by side through eng.sim.bench, and land in
      "reported"?: [checks judged at both ends of a range the board leaves
      open (a pin's ESD r_on) that pass at one end and fail at the other:
      not findings; the note names the end that failed],
+     "thin"?: [checks that pass, but by less than the model's own error on
+     measured boards (eng/sim/MEASURED.md): not findings; "want" is the
+     value that covers it],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
      reversed TVS, is also in findings), "models": [vendor model lookups],
@@ -69,7 +72,7 @@ import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import sim_board as sb  # noqa: E402
 import surgelib  # noqa: E402
-from lib import env  # noqa: E402
+from lib import env, mlcc  # noqa: E402
 
 from eng.sim import bench as eng_bench  # noqa: E402
 from eng.sim import blocks as eng_blocks  # noqa: E402
@@ -182,6 +185,16 @@ class Board:
         return [e for e in self.model["elems"] if e["kind"] == "C" and
                 any(n in self.gnd for n in e["nets"]) and
                 any(self.group.get(n, n) == g for n in e["nets"])]
+
+    def c_eff(self, e: dict, vdc: float) -> float:
+        """A capacitor's typical value with vdc across it (lib/mlcc)."""
+        c, part = self.comps[e["ref"]], self.parts.get(e["ref"])
+        text = " ".join([(part or {}).get("description") or ""] + [
+            str(v) for v in ((part or {}).get("attrs") or {}).values()])
+        return mlcc.c_eff(e["value"], vdc, footprint=c.get("footprint", ""),
+                          value=c["value"], text=text,
+                          mpn=(part or {}).get("mpn", ""),
+                          rated_v=sb.cap_rating(c, part)[0])["c_eff"]
 
     def active_pins(self, net: str, skip: set = frozenset()) -> list[str]:
         """Refs of non-passive comps with a pin on net."""
@@ -402,8 +415,14 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
                             "why": f"{name}: no output capacitor on "
                                    f"{r['out']}"})
             continue
-        p["cout"] = sum(e["value"] for e in caps)
+        # the block's cout is what is left after DC bias, not the nameplate
+        nom = sum(e["value"] for e in caps)
+        p["cout"] = sum(bd.c_eff(e, vout) for e in caps)
         r["cout_refs"] = [e["ref"] for e in caps]
+        if p["cout"] < nom:
+            r["cout_src"] = (f"{nom * 1e6:.4g} uF nameplate derated to "
+                             f"{p['cout'] * 1e6:.4g} uF at {vout:.4g} V "
+                             "(lib/mlcc)")
         if r["topology"] != "ldo":
             ind = r["ind"]
             p["l"] = ind["value"]
@@ -435,7 +454,7 @@ def regulator_spec(r: dict) -> dict:
     p = dict(r["p"], id=r["id"])
     spec = eng_blocks.bench("regulator", p)
     spec.setdefault("assumed", [])
-    for k in ("vout_src", "iout_src", "fsw_src"):
+    for k in ("vout_src", "iout_src", "fsw_src", "cout_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
     if r.get("gap"):
@@ -792,7 +811,12 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                                    "(surge_clamps.yaml or the family rule)"})
             continue
         c = {"ref": e["ref"], "nodes": [line, "0"], "vbr": cl["vbr"],
-             "vc": cl["vc"], "ipp": cl["ipp_a"], "bidir": bidir}
+             "vc": cl["vc"], "bidir": bidir}
+        # the family rule's vc belongs to its 10/1000 us current; paired with
+        # the scaled 8/20 one it halves the dynamic resistance
+        c.update({"ipp": cl["ipp_1000_a"], "ipp_wave": "10/1000"}
+                 if cl.get("ipp_1000_a") else
+                 {"ipp": cl["ipp_a"], "ipp_wave": "8/20"})
         if cl.get("vrwm"):
             c["vrwm"] = float(cl["vrwm"])
         found.append((e["ref"], line, [c], [f"{e['ref']} ratings from "
@@ -818,7 +842,8 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                 continue
             c = {"ref": f"{ref}_{re.sub(r'[^A-Za-z0-9]', '', n)[-8:]}",
                  "nodes": [n, "0"], "vbr": cl["vbr"], "vc": cl["vc"],
-                 "ipp": cl["ipp_a"], "bidir": False, "kind": "array",
+                 "ipp": cl["ipp_a"], "ipp_wave": "8/20", "bidir": False,
+                 "kind": "array",
                  "rail": rail["node"] if rail else None}
             if rail:
                 c["v_work"] = rail["v"]
@@ -1059,7 +1084,7 @@ def run(a) -> tuple[dict, str | None]:
                                     workers=a.workers, timeout=a.timeout)
     ws = Path(a.workspace) if a.workspace else inp["net"].parent.parent
     deck_dir = ws / "reports" / "sim_blocks"
-    blocks, findings, reported = [], [], []
+    blocks, findings, reported, thin = [], [], [], []
     for res in results:
         decks = res.pop("decks", None) or {}
         res.pop("runs", None)
@@ -1083,6 +1108,11 @@ def run(a) -> tuple[dict, str | None]:
                                  # judged at both ends of a range: which
                                  **({"ends": ch["ends"]} if ch.get("ends")
                                     else {})})
+            elif ch.get("thin") is not None:
+                thin.append({"block": res["id"], "kind": res["kind"],
+                             **{k: ch.get(k) for k in
+                                ("measure", "nom", "min", "max", "lo_bound",
+                                 "hi_bound", "why")}, "want": ch["thin"]})
         for ch in res.get("reported_checks") or []:
             # the bound falls inside the range of what the design leaves
             # open (eng.sim.bench "ends"): neither a pass nor a finding
@@ -1120,6 +1150,7 @@ def run(a) -> tuple[dict, str | None]:
            "elapsed_s": round(time.time() - t0, 2),
            "workers": a.workers, "findings": findings,
            **({"reported": reported} if reported else {}),
+           **({"thin": thin} if thin else {}),
            "blocks": blocks,
            "skipped": skipped, "models": models,
            "note": "a finding is a margin for the design agent to weigh, "

@@ -112,6 +112,7 @@ HOLE_MIN_MM = 2.0       # M1.6 close fit is 1.7; M2 clearance is 2.2-2.4
 HOLE_MAX_MM = 5.6       # M5 clearance is 5.3-5.5
 EDGE_FINGERS = 5
 EDGE_TOUCH_MM = 0.5     # a finger's pad within this of the outline edge
+EDGE_CARD_MM = 2.0       # a library edge connector's fingers, bevel included
 MOUNTS_BY = ("clip", "adhesive", "stack", "rail", "edge_card", "castellated",
              "cable", "none")
 _HOLE_FP = re.compile(r"mount|standoff|screw.?hole|spacer", re.I)
@@ -423,24 +424,18 @@ def _fp_libs(pcb: Path) -> list[str]:
                       pcb.read_text(encoding="utf-8", errors="replace"), re.M)
 
 
-def edge_fingers(bg, pcb: Path) -> dict | None:
-    """The longest row of plated fingers running to the board edge, per copper
-    side, when one reaches EDGE_FINGERS; or an edge-card footprint."""
-    for lib in _fp_libs(pcb):
-        if _EDGE_FP.search(lib):
-            ref = next((r for r, fp in bg.footprints.items()
-                        if fp.get("lib") == lib), None)
-            return {"ref": ref, "lib": lib, "fingers": None}
+def finger_rows(bg) -> dict[tuple[str, str], list]:
+    """{(ref, layer): the pads that read as plated fingers at the board edge},
+    of any length: the caller says how many make a row."""
     drilled = [p.center for p in bg.pads_of() if p.drill is not None]
     ring = bg.outline.exterior if not bg.outline.is_empty else None
+    rows: dict[tuple[str, str], list] = {}
     if ring is None:
-        return None
-    best = None
+        return rows
     pads = {layer: [p for p in bg.pads_of(layer=layer)
                     if p.kind in ("smd", "connect") and not p.castellated]
             for layer in ("F.Cu", "B.Cu")}
     for layer, other in (("F.Cu", "B.Cu"), ("B.Cu", "F.Cu")):
-        by_ref: dict[str, int] = {}
         for p in pads[layer]:
             d = p.poly.distance(ring)
             if p.kind == "connect":
@@ -454,11 +449,45 @@ def edge_fingers(bg, pcb: Path) -> dict | None:
                     math.dist(p.center, q.center) < 0.3 for q in pads[other]) \
                     and not any(math.dist(p.center, c) < 0.3 for c in drilled)
             if ok:
-                by_ref[p.ref] = by_ref.get(p.ref, 0) + 1
-        for ref, n in by_ref.items():
-            if n >= EDGE_FINGERS and (best is None or n > best["fingers"]):
-                best = {"ref": ref, "lib": bg.footprints.get(ref, {}).get("lib"),
-                        "fingers": n, "layer": layer}
+                rows.setdefault((p.ref, layer), []).append(p)
+    return rows
+
+
+def edge_finger_sets(bg) -> list[tuple[str, list]]:
+    """(ref, its finger pads on both sides) of every edge connector the board
+    itself is. An edge-card footprint's fingers may stop short of the edge
+    (PCIe: 1.3 mm, for the bevel); a socket under such a name has no
+    "connect" pads."""
+    out: dict[str, list] = {}
+    for ref, fp in bg.footprints.items():
+        if _EDGE_FP.search(str(fp.get("lib") or "")):
+            pads = [p for p in bg.pads_of(ref=ref) if p.kind == "connect"
+                    and p.drill is None and not p.castellated]
+            if len(pads) >= 2 and min(p.poly.distance(bg.outline.exterior)
+                                      for p in pads) <= EDGE_CARD_MM:
+                out[ref] = pads
+    rows = finger_rows(bg)
+    for ref in {r for (r, _), pads in rows.items()
+                if len(pads) >= EDGE_FINGERS} - set(out):
+        out[ref] = [p for (r, _), pads in rows.items() if r == ref
+                    for p in pads]
+    return sorted(out.items())
+
+
+def edge_fingers(bg, pcb: Path) -> dict | None:
+    """The longest row of plated fingers running to the board edge, per copper
+    side, when one reaches EDGE_FINGERS; or an edge-card footprint."""
+    for lib in _fp_libs(pcb):
+        if _EDGE_FP.search(lib):
+            ref = next((r for r, fp in bg.footprints.items()
+                        if fp.get("lib") == lib), None)
+            return {"ref": ref, "lib": lib, "fingers": None}
+    best = None
+    for (ref, layer), pads in finger_rows(bg).items():
+        n = len(pads)
+        if n >= EDGE_FINGERS and (best is None or n > best["fingers"]):
+            best = {"ref": ref, "lib": bg.footprints.get(ref, {}).get("lib"),
+                    "fingers": n, "layer": layer}
     return best
 
 

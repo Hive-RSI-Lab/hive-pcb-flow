@@ -796,6 +796,8 @@ class BoardGeom:
         # canonical name -> the board's own name for it (`(5 "F.SilkS" user
         # "F.Silkscreen")`), which a DRU rule may name the layer by (#1140)
         self.layer_user_names: dict[str, str] = {}
+        # copper layer -> its type in the file (signal, power, mixed, jumper)
+        self.layer_types: dict[str, str] = {}
         copper: list[str] = []
         layers_node = _kid(root, "layers")
         if layers_node is None:
@@ -819,6 +821,8 @@ class BoardGeom:
                 self._layer_by_ord[ordn] = name
             if name.endswith(".Cu"):
                 copper.append(name)
+                if len(entry) > 2:
+                    self.layer_types[name] = str(entry[2])
         if not copper:
             raise GeomError(f"no copper layers in {path}")
         self.copper_layers = copper

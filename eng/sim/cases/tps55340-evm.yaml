@@ -1,0 +1,181 @@
+id: tps55340-evm
+block: regulator
+title: "TPS55340 boost, 5 V and 12 V to 24 V"
+doc: "TI SLVU668B, TPS55340EVM-017"
+url: https://www.ti.com/lit/pdf/slvu668
+schematic: "p15, parts p16"
+plot: "p6 Fig 4 and 5 (load steps), p7 Fig 6 (loop)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+spec:
+  topology: boost
+  vin: 12
+  vout: 24.21
+  iout: 1.9
+  vref: 1.229
+  rtop: 187e3
+  rbot: 10.0e3
+  l: 10e-6
+  dcr: 0.030
+  cout: 10.4e-6
+  fsw: 603e3
+  gm: 360e-6
+  ro_ea: 10e6
+  rc: 2.55e3
+  cc: 0.1e-6
+  chf: 100e-12
+  ri: 0.015
+  ilim: 6.6
+  q_sample: 0.0682
+  cin: 10e-6
+notes:
+  - >-
+    cout is the fitted ceramics after DC bias by the repo's own curve
+    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 3 x 4.7 uF 50 V X7R
+    1210 at 24 V, 0.736 left.
+  - >-
+    q_sample from the data sheet's slope equations 4 to 6: 0.068 at 12 V in,
+    0.042 at 5 V in. Its ramp is far larger than the sensed slope, and the
+    sheet warns its own model stops holding there.
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+rows:
+  - key: fc_12v
+    kind: loop_fc
+    metric: loop_fc_hz
+    err: 0.57389
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
+    meas: 11640
+    read: 300
+    blind: 18320
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_12v
+    kind: loop_pm
+    metric: loop_pm_deg
+    err: -47.136
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
+    meas: 74.5
+    read: 1.5
+    blind: 27.364
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_12v
+    kind: loop_gm
+    metric: loop_gm_db
+    err: -5.7823
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
+    meas: 11.7
+    read: 0.5
+    blind: 5.9176
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: fc_5v
+    kind: loop_fc
+    with: {vin: 5, iout: 0.8, q_sample: 0.0415}
+    metric: loop_fc_hz
+    err: 1.2006
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
+    meas: 3805
+    read: 100
+    blind: 8373.3
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_5v
+    kind: loop_pm
+    with: {vin: 5, iout: 0.8, q_sample: 0.0415}
+    metric: loop_pm_deg
+    err: -47.43
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
+    meas: 77.8
+    read: 1.5
+    blind: 30.371
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_5v
+    kind: loop_gm
+    with: {vin: 5, iout: 0.8, q_sample: 0.0415}
+    metric: loop_gm_db
+    err: -8.6248
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
+    meas: 14.4
+    read: 0.5
+    blind: 5.7753
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip_12v
+    kind: step_dv
+    with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
+    metric: step_dip
+    err: -0.086044
+    meas: 0.594
+    read: 0.02
+    blind: 0.54289
+    scale: 24.21
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_12v
+    kind: step_dv
+    with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
+    metric: step_ovs
+    err: -0.034488
+    meas: 0.566
+    read: 0.02
+    blind: 0.54648
+    scale: 24.21
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V
+  - key: dip_5v
+    kind: step_dv
+    with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
+    metric: step_dip
+    err: -0.074203
+    meas: 0.79
+    read: 0.02
+    blind: 0.73138
+    scale: 24.21
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_5v
+    kind: step_dv
+    with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
+    metric: step_ovs
+    err: -0.030297
+    meas: 0.74
+    read: 0.02
+    blind: 0.71758
+    scale: 24.21
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V

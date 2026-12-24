@@ -1015,6 +1015,17 @@ inside. `"copper": false` says an area is about parts only. Pads are not
 counted. `check_antenna` judges the module's own datasheet area; this one
 judges what the board declared. Planted fault `keepout-words-only`.
 
+## Holes and planes under the gold fingers
+
+The factory grinds the finger edge of a plug-in card to a slope, so a via or
+an inner plane there can be cut open, and a plane under a finger adds
+capacitance to a fast pair. optics-traffic, a PCIe card, was poured and
+stitched with both and KiCad's DRC had nothing to say. `keepout_gen` now finds
+the fingers (`check_mounting.edge_finger_sets`) and draws the strip itself:
+nothing on the inner layers and no via from the fingers' board end to the
+card edge. An outer pour may cover their first 0.5 mm to reach a ground
+finger. `placement.finger_strip: false` leaves it out.
+
 ## Custom DRC rules that can't fire
 
 A clean DRC proves only the rules that can fire. A `.kicad_dru` rule whose

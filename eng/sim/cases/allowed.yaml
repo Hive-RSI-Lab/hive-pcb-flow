@@ -1,0 +1,25 @@
+# How far a simulated number may sit from the measured one and still count as
+# right, per kind of number. Fixed on 2026-12-23, before any case was picked,
+# simulated or read, and never widened to make a case pass: a kind that keeps
+# missing gets its cause found or a bigger margin in the design, not a bigger
+# number here.
+#
+# how: rel  = |sim - meas| / |meas|          (a fraction)
+#      abs  = |sim - meas| in the kind's own unit
+# why: what a designer does with the number, which is what sets the limit.
+vout_ss:      {how: rel, max: 0.01, why: "set point; reference and divider are 1 % parts"}
+loop_fc:      {how: rel, max: 0.25, why: "fc is placed at fsw/10 with a factor of 2 either side"}
+loop_pm:      {how: abs, max: 10.0, unit: deg, why: "45 deg is the floor, 55 the usual target"}
+loop_gm:      {how: abs, max: 4.0, unit: dB, why: "6 dB is the floor, 10 the usual target"}
+step_dv:      {how: rel, max: 0.30, why: "output capacitance is bought with about 30 % in hand"}
+t_start:      {how: rel, max: 0.25, why: "soft-start current sources are +-20 to 30 % parts"}
+t_gap:        {how: rel, max: 0.25, why: "a rail order is set with RC or timer parts of the same spread"}
+i_inrush:     {how: rel, max: 0.30, why: "fuses and supplies are picked with at least this in hand"}
+gain:         {how: abs, max: 0.3, unit: dB, why: "1 % resistors give under 0.2 dB"}
+corner:       {how: rel, max: 0.10, why: "5 % capacitors and 1 % resistors"}
+peaking:      {how: abs, max: 1.0, unit: dB, why: "1 dB is about 5 to 8 deg of phase margin"}
+overshoot:    {how: abs, max: 10.0, unit: "% of step", why: "10 points is about 10 deg near 45 deg"}
+noise:        {how: rel, max: 0.20, why: "1.6 dB; op-amp noise is a typical, not a limit"}
+v_clamp:      {how: rel, max: 0.15, why: "abs-max ratings are kept 15 to 20 % above the clamp"}
+v_esd_peak:   {how: rel, max: 0.40, why: "the first nanosecond is set by millimetres of trace"}
+i_surge:      {how: rel, max: 0.15, why: "the generator's own current is +-10 %"}
