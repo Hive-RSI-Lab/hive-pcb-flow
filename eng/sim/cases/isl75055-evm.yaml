@@ -1,0 +1,80 @@
+id: isl75055-evm
+block: regulator
+title: "ISL75055SLH as an LDO, 3.6 V to 1.8 V, 3 A"
+doc: "Renesas R34UZ0056EU0101 Rev.1.01, ISL75055SLHEV1Z"
+url: https://www.renesas.com/en/document/mat/isl75055slhev1z-evaluation-board-manual
+schematic: "p8 Fig 5, parts p8-9"
+plot: "p15 Fig 21 (load step 0 to +3 A)"
+qualifies: >-
+  Vendor evaluation-board manual with full schematic and parts list; its
+  typical-performance pages show a load step at a stated input, output and
+  current. The reader confirms it is a scope capture or the case is dropped.
+group: hold
+spec:
+  topology: ldo
+  vin: 3.6
+  vout: 1.816
+  iout: 3.0
+  i_lo: 0
+  vref: 0.5
+  rtop: 3.344e3
+  rbot: 1.271e3
+  cout: 300e-6
+  esr: 0.0075
+  cin: 170e-6
+  vdo: 0.149
+  ilim: 4.0
+  ugf: 196e3
+notes:
+  - >-
+    Blind test of the LDO change made from isl75051a-evm: the output
+    capacitor's ESR and the data sheet's loop bandwidth are both given here,
+    as the block asks a designer to do.
+  - >-
+    Output capacitor: C18 and C19, 150 uF 15 mohm each (T530X157M016ATE015)
+    side by side. C15, 0.1 uF, is left out. Tantalum polymer: no DC-bias
+    loss. The load side's C21 (10 uF) sits behind 0.3 ohm and is left out.
+  - >-
+    Divider with JP7 closed: R11 3.32k with R10 24 ohm over R12 2.37k beside
+    R14 2.74k.
+  - >-
+    ugf from the data sheet (R34DS0043EU0104 p30 Fig 40): the gain at +3 A
+    crosses one at 196 kHz. That plot is for 1.2 V out and one 330 uF
+    capacitor; it is given as read, not rescaled to this board.
+  - >-
+    vdo at 3 A from the data sheet (typical, 125 C); ilim is its typical
+    sourcing limit with the OCP pins at ground.
+  - >-
+    The guide does not state the load edge, so slew is the block's default,
+    1 A/us: what a designer gets.
+  - >-
+    The guide also shows a sinking step (0 to -3 A, Fig 22). The block's LDO
+    only sources current, so that one is not predicted.
+  - >-
+    Written before the plot was read, so nobody can pick the best afterwards.
+    Dip and overshoot, V: as given 0.0115 and 0.0072; a 10 A/us edge 0.0172
+    and 0.0158; a 100 A/us edge 0.0180 and 0.0173; the bandwidth rescaled to
+    1.8 V and 300 uF (143 kHz) 0.0143 and 0.0079, with a 10 A/us edge 0.0158
+    and 0.0142. ESR times the step alone is 0.0225. Only the first is the
+    blind value.
+rows:
+  - key: dip
+    kind: step_dv
+    metric: step_dip
+    blind: 0.011488
+    meas: null
+    read: null
+    scale: 1.816
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs
+    kind: step_dv
+    metric: step_ovs
+    blind: 0.007186
+    meas: null
+    read: null
+    scale: 1.816
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its light-load
+      level, V
