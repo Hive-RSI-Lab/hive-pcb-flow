@@ -89,14 +89,14 @@ fixes or generalises the tools the run used.
 | `check_backfeed` | power (inferred) | diode-clamp conduction between power domains (rail state analysis) | test_check_backfeed.py, test_check_reset_drive.py +2 | a powered domain driving current into a domain that can be off (#394, power-domain back-feed). |
 | `check_body_clash` | mechanical | 3D solid intersection | test_body_clash.py, test_checks_s5.py +2 | the parts' 3D bodies fit together on the board (P8 verify suite, #608). |
 | `check_bom_sync` | manufacturing, parts | cross-artifact consistency (one fact, many files) | test_check_bom_sync.py, test_errata_corpus.py +1 | DNP, BOM, CPL and board attributes agree (P8/P9). |
-| `check_brief` | mechanical, requirements | cross-artifact consistency (one fact, many files) | test_check_brief.py, test_nothing_to_judge.py | the finished board against its own brief and its own notes (P8 verify; hive-pcb-flow #1706). |
+| `check_brief` | mechanical, requirements | cross-artifact consistency (one fact, many files) | test_check_brief.py, test_gate_strict.py +2 | the finished board against its own brief and its own notes (P8 verify; hive-pcb-flow #1706). |
 | `check_calcs` | - (inferred) | eng/ledger.py (the design ledger rerun) over a KiCad netlist. | test_check_calcs.py, test_design_bench.py +3 | the board's design ledger (design/calcs.yaml) still backs every chosen value (the calc gate, D3). |
 | `check_cap_load` | analog | op-amp stability with a capacitive load (loop phase margin) | test_check_cap_load.py, test_constraints_consumer_keys.py +5 | an op-amp output driving a cable or a big capacitor keeps its phase margin, or has the build-out resistor that gives it back (P8 verify... |
 | `check_connector_fit` | mechanical, parts (inferred) | part geometry against its datasheet drawing | test_body_clash.py, test_checks_s5.py +4 | does each part's metal go where its drawing says? |
 | `check_converter` | power (inferred) | energy balance of a switched inductor (eng calc buck/boost) | test_check_converter.py, test_errata_corpus.py +2 | a buck's or boost's inductor and switch against its IC's current limits and minimum on-time (P8 verify suite; #355). |
 | `check_courtyard` | manufacturing, parts (inferred) | polygon containment | test_checks_s5.py, test_errata_corpus.py +5 | every footprint's courtyard covers its own pads (P8 verify suite). |
 | `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +11 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
-| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +25 | trace width vs current per power net (SPEC 6.3). |
+| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +26 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +11 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
@@ -117,7 +117,7 @@ fixes or generalises the tools the run used.
 | `check_mating` | mechanical (inferred) | 3D solid intersection | test_bench_scorecard.py, test_checks_s5.py +6 | can every mating connector be mated? |
 | `check_model_fit` | parts (inferred) | 3D solid intersection | test_errata_corpus.py, test_false_pass.py +4 | every footprint's 3D model sits on its own pads (P8 verify suite). |
 | `check_model_paths` | - (inferred) | artifact portability (path resolution) | test_false_pass.py, test_gate_strict.py +1 | every 3D model path in a board survives a checkout move (P8 verify suite). |
-| `check_mounting` | mechanical | mechanical fixing (load and stiffness of a board) | test_check_mounting.py, test_checks_s5.py +4 | a board big enough to need screws has a place for one, and fits the case it was drawn for (P8 verify; hive-pcb-flow #1088, #1593, #1644). |
+| `check_mounting` | mechanical | mechanical fixing (load and stiffness of a board) | test_check_mounting.py, test_checks_s5.py +5 | a board big enough to need screws has a place for one, and fits the case it was drawn for (P8 verify; hive-pcb-flow #1088, #1593, #1644). |
 | `check_net_tie` | layout, parts (inferred) | copper connectivity graph and slot width | test_check_net_tie.py, test_false_pass.py +2 | copper a footprint draws itself: a net tie's joins its pads, the rest carries a net, and no slot in it is too fine to etch (P8 verify... |
 | `check_observability` | digital, requirements | test and debug access (controllability/observability) | test_first_spin.py | what the board can see of itself, from its netlist. |
 | `check_parts_cost` | parts (inferred) | total cost of ownership (unit price plus fixed per-order costs | test_check_parts_cost.py | check_parts_cost: landed cost of every pick in parts/parts.json, and the cheaper-fit checks part-sourcer rule 7 asks for (D6f). |
@@ -152,7 +152,7 @@ fixes or generalises the tools the run used.
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
-| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_layout.py | what makes a drawn schematic hard to read, as numbers. |
+| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_layout.py +1 | what makes a drawn schematic hard to read, as numbers. |
 
 ## sims (scripts)
 

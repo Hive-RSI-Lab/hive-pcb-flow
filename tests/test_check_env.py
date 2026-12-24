@@ -141,16 +141,19 @@ def test_out_file_and_quiet(stub_java, tmp_path):
     assert report["status"] == "pass"
 
 
-def test_no_ray_tracer_is_a_warning_and_a_bad_pin_a_failure(monkeypatch, tmp_path):
+@pytest.mark.parametrize("name, script", [("krbr", "build.sh"), ("kelvin", "fetch.sh")])
+def test_no_picture_tool_is_a_warning_and_a_bad_pin_a_failure(monkeypatch, tmp_path,
+                                                              name, script):
     import check_env
+    look, pin = getattr(check_env, f"check_{name}"), f"HWDE_{name.upper()}"
     monkeypatch.setenv("HWDE_TOOLS_DIR", str(tmp_path))
-    monkeypatch.delenv("HWDE_KRBR", raising=False)
+    monkeypatch.delenv(pin, raising=False)
     resolved = {}
-    c = check_env.check_krbr(resolved)
-    assert c["status"] == "warn" and "build.sh" in c["remediation"]
-    assert resolved["krbr"] is None
-    monkeypatch.setenv("HWDE_KRBR", str(tmp_path / "gone"))
-    assert check_env.check_krbr({})["status"] == "fail"
+    c = look(resolved)
+    assert c["status"] == "warn" and script in c["remediation"]
+    assert resolved[name] is None
+    monkeypatch.setenv(pin, str(tmp_path / "gone"))
+    assert look({})["status"] == "fail"
 
 
 def test_lualatex_check_survives_report_gen_import_failure(monkeypatch):

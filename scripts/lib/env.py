@@ -614,6 +614,21 @@ def find_krbr() -> Path | None:
     return p if p.is_file() else None
 
 
+def find_kelvin() -> Path | None:
+    """Kelvin's command line, which draws `board_diff.py`'s picture (optional).
+
+    HWDE_KELVIN wins, else tools_dir()/kelvin/kelvin, the launcher
+    scripts/lib/kelvin_0_2_3/fetch.sh installs."""
+    pin, var = skill_env("KELVIN")
+    if pin:
+        p = Path(pin)
+        if not p.exists():
+            raise EnvError(f"{var} does not exist: {pin}")
+        return p
+    p = tools_dir() / "kelvin" / "kelvin"
+    return p if p.is_file() else None
+
+
 def find_krt() -> Path | None:
     """KiCadRoutingTools plugins dir (vendored under tools/krt, S11).
 

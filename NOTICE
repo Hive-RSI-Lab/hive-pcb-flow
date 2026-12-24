@@ -36,9 +36,9 @@ its own licence; the list, versions and licences are in `docs/tools.md`):
 - KiCadRoutingTools by Andy Haas (https://github.com/drandyhaas/KiCadRoutingTools), MIT:
   called through `scripts/lib/krt_launch.py`, which applies local patches at run time;
   none of its source is copied here.
-- KiCad (GPL-3.0-or-later), Freerouting (GPL-3.0), easyeda2kicad (AGPL-3.0), and the
-  IIC-OSIC-TOOLS image's ngspice, Xyce, openEMS, Palace, gmsh, FastHenry2, FasterCap and
-  OpenVAF; the Python packages in `requirements.lock`.
+- KiCad and Kelvin (GPL-3.0-or-later), Freerouting (GPL-3.0), easyeda2kicad (AGPL-3.0),
+  and the IIC-OSIC-TOOLS image's ngspice, Xyce, openEMS, Palace, gmsh, FastHenry2,
+  FasterCap and OpenVAF; the Python packages in `requirements.lock`.
 
 Rights holders: to have any of this material removed, open an issue on the repository;
 it will be taken down promptly.
