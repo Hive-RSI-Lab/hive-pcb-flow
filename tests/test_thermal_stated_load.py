@@ -12,6 +12,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_thermal_inferred import _board, _run  # noqa: E402
 
@@ -104,6 +106,33 @@ def test_a_rail_with_an_uncounted_load_is_not_judged_from_the_sum(tmp_path):
     assert f is None or f.get("load_source") != "rail_sum"
     c = _cand(p)
     assert c["reason"] == "over_at_limit" and "U4" in c["detail"]
+
+
+def _by_rail(**rails):
+    return {"rail_budget": {"loads": {"U3": {"rails": {
+        {"v33": "+3V3", "v12": "+12V"}[n]: t for n, t in rails.items()}}}}}
+
+
+def test_a_part_on_two_rails_loads_each_converter_with_its_own(tmp_path):
+    """U3 draws 0.5 A of +3V3 and 9 A of another rail: the +3V3 buck
+    carries 0.5 A, and with the two figures swapped it is far over."""
+    b = _board(tmp_path, _buck())
+    p = _run(b, _by_rail(v33={"current_a": 0.5}, v12={"current_a": 9}))
+    f = _facts(p)
+    assert f["load_source"] == "rail_sum" and f["load_a"] == 0.5
+    assert not [v for v in p["violations"]
+                if v["kind"] == "thermal_stated_load"]
+    p = _run(b, _by_rail(v33={"current_a": 9}, v12={"current_a": 0.5}))
+    [v] = [v for v in p["violations"] if v["kind"] == "thermal_stated_load"]
+    assert _facts(p)["load_a"] == 9
+
+
+@pytest.mark.parametrize("rails", [
+    {"v33": {"vmin_v": 3.0}, "v12": {"current_a": 0.1}},    # no current
+    {"v12": {"current_a": 0.1}}])                           # rail left out
+def test_a_rail_with_no_current_does_not_clear_its_converter(tmp_path, rails):
+    f = _facts(_run(_board(tmp_path, _buck()), _by_rail(**rails)))
+    assert f is None or f.get("load_source") != "rail_sum"
 
 
 # ---- source 2: the converter's datasheet current limit -----------------

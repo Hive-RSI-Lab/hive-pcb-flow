@@ -103,6 +103,37 @@ def test_a_sense_point_far_from_the_load_is_short():
     assert viols == [], viols
 
 
+def _on_rails(rails, **beside):
+    budget = copy.deepcopy(_mutation().BUDGET)
+    old = budget["loads"]["U1"]
+    budget["loads"]["U1"] = {"rails": rails(old), **beside}
+    return crb.check(MUTANT, _cons(budget)), old
+
+
+def _rail_of_u1():
+    [rec] = crb.check(MUTANT, _mutation().constraints())[1]["budgets"]
+    return rec["net"]
+
+
+def test_a_load_given_by_rail_is_judged_like_a_load_given_whole():
+    net = _rail_of_u1()
+    (viols, seen, nj), _ = _on_rails(lambda old: {net: old})
+    assert _kinds(viols) == [("rail_budget_short", "error")] and not nj
+    # a term beside `rails` holds for each rail that does not say otherwise
+    (viols, seen, nj), old = _on_rails(
+        lambda old: {net: {"vmin_v": 2.9}}, current_a=0.4, vmin_v=3.0)
+    [rec] = seen["budgets"]
+    assert viols == [] and rec["vmin_v"] == 2.9
+    assert any("400 mA" in s["what"] for s in rec["steps"]), rec["steps"]
+
+
+def test_a_rail_not_listed_is_no_load_and_a_wrong_name_is_said():
+    (viols, seen, nj), old = _on_rails(lambda old: {"0V85": old}, **{
+        "vmin_v": 3.3})
+    assert viols == [] and seen["loads"] == 0
+    assert any("U1" in n and "0V85" in n for n in nj), nj
+
+
 def test_a_sense_part_off_the_rail_is_said_and_not_believed():
     viols, rec, nj = _sensed("R1")
     assert _kinds(viols) == [("rail_budget_short", "error")], viols

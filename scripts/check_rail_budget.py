@@ -27,8 +27,11 @@ For each load pin with a minimum supply this check adds it up:
      count, and a load loses only what it drops beyond the sense point;
   5. the margin at the load against its minimum: reference/rail_budget.yaml
      `loads` (supply pin regex, vmin) or rail_budget.loads {"U5": {"pins":
-     "VDDA", "vmin_v": 1.71, "current_a": 0.13}}. A load's current is its
-     constraints current_a, else source_limits.yaml's i_supply.
+     "VDDA", "vmin_v": 1.71, "current_a": 0.13}}. A part on several rails
+     (an FPGA) gives them by net: {"U5": {"rails": {"0V85": {"vmin_v":
+     0.825, "current_a": 12}, "1V8": {...}}}}; only the nets it lists are
+     judged. A load's current is its constraints current_a, else
+     source_limits.yaml's i_supply.
 
 What it leaves out makes the drop a lower bound: a load with no current, a
 bead with no DCR, copper it could not solve (zones not filled), other parts
@@ -124,6 +127,19 @@ def _pins(part: dict, net: str | None, rx: str | None) -> list[str]:
         if (fn and re.search(rx, fn, re.I)) or re.fullmatch(rx, num, re.I):
             out.append(num)
     return out
+
+
+def _load_terms(c_load: dict, ref: str, net: str) -> dict:
+    """What constraints say of REF's supply on NET. An entry with `rails` is
+    a part on several rails: only the nets it lists, each over the entry's
+    own terms."""
+    given = c_load.get(ref) or {}
+    if "rails" not in given:
+        return given
+    one = (given["rails"] or {}).get(net)
+    if one is None:
+        return {}
+    return {**{k: v for k, v in given.items() if k != "rails"}, **one}
 
 
 def _num(d: dict, key: str) -> float | None:
@@ -224,7 +240,16 @@ def thresholds(parts: list[dict], c_load: dict, parts_dir: Path):
             else None
         ext = ext if isinstance(ext, dict) else {}
         found = []
-        if _num(given, "reset_max_v") is not None:
+        for net in given.get("rails") or {}:
+            one = _load_terms(c_load, ref, net)
+            if _num(one, "reset_max_v") is not None:
+                found.append((_num(one, "reset_max_v"),
+                              _pins(part, net, one.get("pins")),
+                              f"constraints rail_budget.loads.{ref}.rails."
+                              f"{net}"))
+        if found:
+            pass
+        elif _num(given, "reset_max_v") is not None:
             pins = _pins(part, None, given["pins"]) if given.get("pins") \
                 else _supply_pins(part, ext, "")
             found.append((_num(given, "reset_max_v"), pins,
@@ -391,9 +416,9 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
 
     def load_spec(part: dict, net: str):
         ref = part["ref"]
-        given = c_load.get(ref) or {}
+        given = _load_terms(c_load, ref, net)
         row = _row(table["loads"], part)
-        if not given and not row:
+        if not given and (not row or "rails" in (c_load.get(ref) or {})):
             return None
         rx = given.get("pins") or (row["supply"] if row else None)
         pins = _pins(part, net, rx)
@@ -412,6 +437,13 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
                 rows.append(crow)
         return {"ref": ref, "pins": pins, "vmin": vmin, "amps": amps,
                 "rows": rows}
+
+    for ref, ent in sorted(c_load.items()):
+        nets = set(by_ref[ref]["pads"].values()) if ref in by_ref else set()
+        for net in (ent or {}).get("rails") or {}:
+            if net not in nets:
+                not_judged.append(f"load {ref}: rail_budget.loads.{ref}.rails "
+                                  f"names {net}, which none of its pins is on")
 
     sources_seen = 0
     loads_seen = 0

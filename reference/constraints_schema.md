@@ -707,7 +707,10 @@ Consumers per key (script -> phase):
   // until they have one. loads: pins, vmin_v, current_a (else
   // source_limits.yaml's i_supply), reset_max_v (the highest its brown-out,
   // reset or undervoltage threshold can sit, for the level the firmware or
-  // part number picks; reset_threshold_in_range, #1628).
+  // part number picks; reset_threshold_in_range, #1628). A part on several
+  // rails (an FPGA) gives these by net instead: {"U7": {"rails": {"0V85":
+  // {"vmin_v": 0.825, "current_a": 12}, "1V8": {"vmin_v": 1.746}}}}; only
+  // the nets listed are judged, each over what the entry says beside rails.
   "rail_budget": {"sources": {"U2": {"pins": "VOUT", "vout_v": 1.8,
                                      "vout_min_v": 1.782}},
                   "series": {"FB2": {"dcr_max_ohm": 0.25}},
