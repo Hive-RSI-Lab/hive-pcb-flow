@@ -116,9 +116,17 @@ def test_thin_lists_the_passes_the_models_error_could_undo(report):
               for c in b.get("checks") or [] if c["ok"]}
     want = {k for k, c in passed.items() if c.get("thin") is not None}
     assert {(t["block"], t["measure"]) for t in rep.get("thin", [])} == want
-    for (b, m), c in passed.items():
-        if m == "loop_pm_deg" and b == "reg:U1:+5V":  # the buck
-            assert ((b, m) in want) == (c["min"] < 70), c
+
+
+@needs_ngspice
+def test_a_buck_with_no_known_network_gets_no_phase_margin_verdict(report):
+    """The board gives no rc/cc, so the margin is the bench's own design."""
+    _, rep, _ = report
+    b = next(b for b in rep["blocks"] if b["id"] == "reg:U1:+5V")
+    assert not any(c["measure"] == "loop_pm_deg" for c in b["checks"])
+    c = next(c for c in b["reported_checks"] if c["measure"] == "loop_pm_deg")
+    assert c["ok"] is None and "not the board's" in c["note"]
+    assert "rc, cc" in {g["input"] for g in b["missing_inputs"]}
 
 
 @needs_ngspice

@@ -28,7 +28,8 @@ p keys (SI units; * = required):
     fsw         switching frequency (switchers)*
     gm, ro_ea, rc, cc, chf   transconductance error amp and type II network;
                 when rc/cc are absent the bench designs them for crossover
-                at fsw/10 (boost: below the RHP zero) and says so
+                at fsw/10 (boost: below the RHP zero), says so, and judges
+                no phase margin: it would be the bench's own
     ri          comp volts per inductor amp (1/ilim); ilim (1.6 iout);
                 dmax (0.95 buck, 0.9 boost); q_sample (Q_SAMPLE, Ridley's Q)
     tss, uvlo, vin_ramp, en_delay   start-up timing
@@ -60,6 +61,10 @@ Q_SAMPLE = 0.45
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
 # WANT_* is where a pass counts as thin.
 WANT_BUCK_PM, WANT_LDO_DIP = 70, 2.5
+_OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
+             "the margin is its own design's, not the board's: give rc, cc, "
+             "chf and gm from the sheet and the schematic, or measure the "
+             "loop")
 # tr * 2 pi fc up to this: the edge is an instant to the loop. A faster one
 # dips under 5 % more on a buck, a boost and an LDO; at 3 it is up to 18 %.
 FAST_EDGE = 1.2
@@ -245,10 +250,11 @@ def bench(p: dict) -> dict:
         body_dut = _LDO
     else:
         fsw, l = float(p["fsw"]), float(p["l"])
+        own_loop = not (p.get("rc") and p.get("cc"))
         gm = d.get("gm", 200e-6, "error amp gm, generic")
         ri = d.get("ri", 1.0 / ilim, "comp 1 V at the current limit")
         duty = vout / vin if top == "buck" else 1 - vin / vout
-        if p.get("rc") and p.get("cc"):
+        if not own_loop:
             rc, cc = p["rc"], p["cc"]
             chf = p.get("chf") or 1 / (2 * math.pi * rc * fsw / 2)
             fc_est = fsw / 10
@@ -285,6 +291,13 @@ def bench(p: dict) -> dict:
             "say": f"the load step's edge; {say}",
             "effects": dict.fromkeys(("step_dip", "step_ovs"),
                                      "high" if fast else "either")})
+    if top != "ldo" and own_loop:
+        missing.append({
+            "input": "rc, cc", "taken": "a network the bench designed",
+            "say": "the loop's compensation; a slower real loop dips more, "
+                   "and no phase margin is judged",
+            "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
+                                     "either")})
     if top == "ldo" and p.get("ugf") is None:
         missing.append({
             "input": "ugf", "taken": "300 kHz", "inverse": 300e3,
@@ -351,6 +364,9 @@ def bench(p: dict) -> dict:
             b["no_pass"] = ("the model's boost loop is not proven (47 deg "
                             "and 2.2 times in crossover off on the one "
                             "measured board): measure the loop")
+        if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
+            # neither a finding nor a pass
+            b["report"] = b["no_pass"] = _OWN_LOOP
     if p.get("isat"):
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"})

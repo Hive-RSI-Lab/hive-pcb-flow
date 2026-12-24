@@ -612,7 +612,8 @@ def gaps(r):
 
 
 BUCK = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 3, "l": 4.7e-6,
-        "cout": 94e-6, "fsw": 500e3, "temps": [25]}
+        "cout": 94e-6, "fsw": 500e3, "rc": 127e3, "cc": 200e-12,
+        "temps": [25]}
 LDO = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.5, "cout": 10e-6,
        "temps": [25]}
 
@@ -624,6 +625,28 @@ def test_a_missing_load_edge_is_said_and_a_given_one_is_not():
     assert gaps(run("regulator", {**BUCK, "step_dv": 0.01})) == {
         "slew": {"step_dip", "step_ovs"}}
     assert gaps(run("regulator", {**BUCK, "slew": 1e6})) == {}
+
+
+def _pm(r):
+    return next(c for c in r["checks"] + r.get("reported_checks", [])
+                if c["measure"] == "loop_pm_deg")
+
+
+@pytest.mark.parametrize("floor", [5, 89])
+def test_a_network_the_bench_designed_is_not_judged(floor):
+    """Without rc and cc the margin is the bench's own design's: over the
+    floor or under it, that says nothing about the board."""
+    p = {**BUCK, "slew": 1e6, "pm_min": floor}
+    given = run("regulator", p)
+    assert _pm(given)["ok"] is (floor == 5)
+    assert gaps(given) == {}
+    for lost in (("rc", "cc"), ("cc",)):
+        r = run("regulator", {k: v for k, v in p.items() if k not in lost})
+        c = _pm(r)
+        assert c["ok"] is None and c["reported"]
+        assert "not the board's" in c["note"]
+        assert c not in r["checks"] and r["status"] == "reported"
+        assert gaps(r) == {"rc, cc": {"step_dip", "step_ovs"}}
 
 
 def test_a_faster_edge_than_the_default_adds_little():

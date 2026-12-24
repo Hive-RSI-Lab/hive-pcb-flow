@@ -25,13 +25,15 @@ reads the board), run side by side through eng.sim.bench, and land in
      open (a pin's ESD r_on) that pass at one end and fail at the other:
      not findings; the note names the end that failed. Also a boost's
      phase margin over its floor: the model's boost loop missed its
-     measurement, so it is never a pass],
+     measurement, so it is never a pass. And any switcher's phase margin,
+     over or under: the netlist does not say which parts are the loop's
+     network or the amp's gm, so the bench designed its own],
      "thin"?: [checks that pass, but by less than the model's own error on
      measured boards (eng/sim/MEASURED.md): not findings; "want" is the
      value that covers it],
      "undecided"?: [checks whose verdict turns on an input the board does
-     not state (a load's edge, an LDO's loop bandwidth, a converter's
-     enable delay): "input", the default "taken", "ok" with it and its
+     not state (a load's edge, an LDO's loop bandwidth, a switcher's
+     compensation, a converter's enable delay): "input", the default "taken", "ok" with it and its
      "margin"; pin the input, then rerun],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
