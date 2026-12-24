@@ -427,6 +427,42 @@ def test_opposite_sides_do_not_collide_unless_through(tmp_path_factory):
                for x in placelib.legality_violations(m2, None))
 
 
+def test_surface_part_with_pegs_blocks_the_far_side_only_at_the_pegs(
+        tmp_path_factory):
+    peg = _pad("", 0, 1.5, size=1.6, kind="np_thru_hole circle",
+               layers='"*.Cu" "*.Mask"')
+    j = _fp("J1", 10, 10, cy=(-4, -4, 4, 4), pads=peg)
+
+    def hit(name, body, placement=None):
+        v = placelib.legality_violations(
+            _model(tmp_path_factory, name, body), placement)
+        return [x["refs"] for x in v if x["kind"] == "courtyard_overlap"]
+
+    assert not hit("peg_far", j + _fp("C1", 8, 7.5, layer="B.Cu"))
+    assert hit("peg_on", j + _fp("C1", 10, 11.5, layer="B.Cu")) == [["C1", "J1"]]
+    assert hit("peg_same", j + _fp("C1", 8, 7.5)) == [["C1", "J1"]]
+    # a through-hole part still claims both sides whole
+    assert hit("tht", j.replace("(attr smd)", "(attr through_hole)")
+               + _fp("C1", 8, 7.5, layer="B.Cu")) == [["C1", "J1"]]
+
+
+def test_connector_declared_inside_its_cage_is_judged_by_copper(
+        tmp_path_factory):
+    def pair(name, x, placement):
+        cage = _fp("J2", 10, 10, courtyard=None, attr="through_hole", pads="".join(
+            _pad(str(i), sx, 0, size=1.0, kind="thru_hole circle",
+                 layers='"*.Cu"') for i, sx in enumerate((-3, 3))))
+        conn = _fp("J1", x, 10, cy=(-2.4, -1, 2.4, 1), pads=_pad("1", 0, 0))
+        v = placelib.legality_violations(
+            _model(tmp_path_factory, name, cage + conn), placement)
+        return [y for y in v if y["kind"] == "courtyard_overlap"]
+
+    nest = {"nested": [{"outer": "J2", "inner": "J1", "reason": "its cage"}]}
+    assert pair("cage_plain", 10, None)
+    assert not pair("cage_nested", 10, nest)
+    assert pair("cage_short", 12.8, nest)      # a pad on the cage's pin
+
+
 def test_outline_and_edge_rules(tmp_path_factory):
     body = _fp("A1", 29.5, 10)          # courtyard 28.5..30.5: pokes out
     body += _fp("J1", 1.0, 10)          # on left edge
