@@ -204,6 +204,14 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    volts (the message then says no minimum was stated), less the driver's
    ground. Facts `driver_uvlo` lists each supply judged; a gate driver with
    no threshold or no known supply is named in not_judged.
+ - connector_rate_low (error), connector_rate_unread (warning): a connector
+   on a constraints diff_pairs lane is rated under the lane's
+   data_rate_mbps, or its rating is not read on a lane over 5 Gb/s (#2153).
+   The rating is the extraction's `lane_rating`; bit rate and symbol rate are
+   both compared (lib/lanerate). The lane is followed through its series
+   parts, one finding per connector. Facts `connector_lanes` lists each
+   connector judged; a card edge made of the board's own copper has no part
+   to rate and is named in not_judged.
 Sources and verified/disputed tags: docs/ingest/safety-components.md.
 A pin on a net of unknown voltage is not a finding (counted in facts); a
 supply pin on one is named in not_judged by rail, since nothing compared it
@@ -262,6 +270,7 @@ import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import mlcc  # noqa: E402
 import diode_vr  # noqa: E402
+import lanerate  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "check_ratings"
@@ -1501,8 +1510,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     # structures, logos, test coupons) or classed board_feature - have no
     # rating to check (#429)
     feats = _board_features(bom)
-    board = [b for b in load_parts_on_board(pcb)
-             if b["in_bom"] and b["ref"] not in feats]
+    on_board = load_parts_on_board(pcb)
+    board = [b for b in on_board if b["in_bom"] and b["ref"] not in feats]
     trusted = set(trusted or ())
     bom_by_lcsc = {str(p.get("lcsc") or "").strip(): p for p in bom
                    if p.get("lcsc")}
@@ -2057,6 +2066,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     temp_facts = temperature_findings(board, bom_by_lcsc, exts, amb, emit)
     uvlo_facts = driver_uvlo_findings(board, bom_by_lcsc, exts, volts, vsrc,
                                       netfns, constraints, emit)
+    lane_facts = lane_rate_findings(on_board, exts, volts, constraints, emit)
     unrated_passives = [r for r in unrated_passives if r not in trusted]
     for r in unrated_passives:
         no_row.setdefault(r, (
@@ -2161,6 +2171,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              + no_volts_lines(need_volts, no_volts)
              + clamp_not_judged + fb_ctx["not_judged"]
              + uvlo_facts["not_judged"]
+             + lane_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
              "lines_needing_volts": need_volts,
              "nothing_to_judge": nothing,
@@ -2168,6 +2179,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "ambient": amb, "fuses": fuse_facts,
              "operating_range": temp_facts,
              "driver_uvlo": uvlo_facts["judged"],
+             "connector_lanes": lane_facts["judged"],
              "suspect_datasheets": suspect,
              "unassessed_datasheets": unassessed,
              "ledger_facts": lfacts,
@@ -3771,6 +3783,98 @@ def driver_uvlo_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
                  f"({lk['src']}) and 10% over that is {need:.2f} V: {then}",
                  pin=f"{ref}.{lk['pin']['pin']}", net_v=v,
                  limit_v=round(need, 4), rating=lk["src"])
+    return {"judged": judged, "not_judged": skipped}
+
+
+LANE_SERIES_RE = re.compile(r"^(?:R|C|L|FB|FL)\d")
+LANE_NODE_PADS = 4      # a lane past a series part is point to point; a net
+#                         with more pads than this is a bias or a supply
+
+
+def lane_nets(pair: set[str], board: list[dict], volts: dict) -> set[str]:
+    """The pair's nets and the ones past its fitted series parts: 2-pad
+    resistors, capacitors, inductors and beads, and a 4-pad choke with both
+    legs on it. Never through ground, a net of known volts or a shared one."""
+    size: dict[str, int] = {}
+    for b in board:
+        for net in b["pads"].values():
+            size[net] = size.get(net, 0) + 1
+    series = [set(b["pads"].values()) for b in board
+              if LANE_SERIES_RE.match(b["ref"]) and not b.get("dnp")
+              and len(b["pads"]) in (2, 4)
+              and len(set(b["pads"].values())) == len(b["pads"])]
+    seen, grew = set(pair), True
+    while grew:
+        grew = False
+        for nets in series:
+            if len(nets & seen) < len(nets) // 2:
+                continue
+            new = {n for n in nets - seen if not is_ground(n)
+                   and n not in volts and size[n] <= LANE_NODE_PADS}
+            grew = grew or bool(new)
+            seen |= new
+    return seen
+
+
+def lane_rate_findings(board: list[dict], exts: dict, volts: dict,
+                       constraints: dict | None, emit) -> dict:
+    """connector_rate_low / connector_rate_unread (#2153): every connector on
+    a diff_pairs lane that states its data rate, held to the part's
+    `lane_rating`. One finding per connector, on its worst lane. `board` is
+    every footprint, those left out of the BOM too: they are named, not
+    judged."""
+    judged, skipped = [], []
+    on: dict[str, list] = {}        # connector ref -> [(lane, its nets)]
+    by_ref = {b["ref"]: b for b in board}
+    for lane in lanerate.lanes(constraints):
+        pair = {n for n in (lane["p"], lane["n"]) if isinstance(n, str)}
+        nets = lane_nets(pair, board, volts)
+        for b in board:
+            if b["ref"] in lane["connectors"] or (
+                    lanerate.CONN_RE.match(b["ref"])
+                    and nets & set(b["pads"].values())):
+                on.setdefault(b["ref"], []).append(lane)
+        for ref in lane["connectors"]:
+            if ref not in by_ref:
+                skipped.append(f"{ref}: diff_pairs {lane['p']} names it as a "
+                               "connector, but it is not on the board")
+    for ref, got in sorted(on.items()):
+        b = by_ref[ref]
+        if b.get("dnp"):
+            continue
+        fast = max(x["gbps"] for x in got)
+        if b["footprint"].startswith("Connector_PCBEdge:"):
+            skipped.append(f"{ref}: a card edge on a {fast:g} Gb/s lane is the "
+                           "board's own copper; the rating is the mating "
+                           "socket's")
+            continue
+        if not b["in_bom"]:
+            skipped.append(f"{ref}: a connector on a {fast:g} Gb/s lane is "
+                           "left out of the BOM, so its rating is not judged")
+            continue
+        ext = exts.get(b["lcsc"])
+        lane, res = lanerate.worst(
+            [(x, lanerate.compare(x, ext)) for x in got])
+        if res["verdict"] == "quiet":
+            continue
+        judged.append({"ref": ref, "lanes": len(got), "gbps": lane["gbps"],
+                       "rated_gbps": (res["rated"] or {}).get("gbps"),
+                       "rated_gbd": (res["rated"] or {}).get("gbd"),
+                       "verdict": res["verdict"]})
+        if res["verdict"] == "ok":
+            continue
+        low = res["verdict"] == "low"
+        todo = {"low": lanerate.SWAP, "unread": lanerate.FIELD,
+                "unclear": "state nrz or pam4 on the pair"}[res["verdict"]]
+        more = f" and {len(got) - 1} more lane(s)" if len(got) > 1 else ""
+        emit("connector_rate_low" if low else "connector_rate_unread",
+             "error" if low else "warning", ref, lane["p"],
+             f"{ref} ({b['mpn'] or b['value'] or b['lcsc']}) on {lane['p']}"
+             f"{more}: {res['why']}; {todo}",
+             lane_gbps=lane["gbps"],
+             rated_gbps=(res["rated"] or {}).get("gbps"),
+             rated_gbd=(res["rated"] or {}).get("gbd"),
+             lanes=sorted({str(x["p"]) for x in got}))
     return {"judged": judged, "not_judged": skipped}
 
 

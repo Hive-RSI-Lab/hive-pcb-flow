@@ -631,6 +631,20 @@ the budget knows, whichever is lower, else the nominal. A part with several
 selectable levels is named in `not_judged` until `reset_max_v` says which one
 is set; a gate driver's lockout stays with `driver_uvlo_margin`.
 
+## A connector and the speed of its lane
+
+A connector family comes in speed classes that look alike, and the faster one
+can have different host pads. `check_ratings` (#2153) takes each `diff_pairs`
+entry with a `data_rate_mbps`, follows it through its series parts, and holds
+every connector on it to the extraction's `lane_rating`
+(`{rated_gbps_per_lane, rated_gbd, modulation, source}`):
+`connector_rate_low` (error) when the part is rated under the lane, in bits or
+in symbols, and `connector_rate_unread` (warning) when a lane over 5 Gb/s has
+no rating to compare. Classes are named a little under their line rates (25
+for 25.78), so up to 7 % over passes. `datasheet_extract --screen` does the
+same at P3 for pairs that name their `connectors`, and stops there when one is
+too slow; what it can't judge is in `lane_notes`.
+
 ## A braking motor and its supply
 
 A motor that slows down is a generator, and a supply that can't take current

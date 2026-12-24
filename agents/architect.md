@@ -58,7 +58,8 @@ output ASCII.
    EXACTLY the schema shapes: high_speed, power, diff_pairs (a pair that
    needs equal legs but no impedance, such as a precision DC input or a
    shunt sense, gets `"kind": "low_frequency"` or `"sense"`; without it the
-   pair is routed coupled at 90-100 ohm), voltages,
+   pair is routed coupled at 90-100 ohm; a pair over 5 Gb/s also gets
+   `data_rate_mbps`, `modulation` and the refs of its `connectors`), voltages,
    voltage_pairs (differentials node voltages cannot express - bridge/AC
    taps), coating, thermal, placement (connector edges here), planes (only
    when the defaults are wrong), blocks (one entry per topology block,
