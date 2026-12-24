@@ -3,6 +3,7 @@ Every board here is synthetic, with holes and parts placed by hand."""
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -140,8 +141,11 @@ def test_hard_line_it_cannot_check_is_listed(tmp_path):
     assert any("all connectors on one long edge" in s for s in p["not_judged"])
 
 
+SECTIONS = {1: "Function", 2: "Interfaces", 5: "Size & mounting"}
+
+
 def judge(tmp_path, line, sec=2, **k):
-    p = make(tmp_path, f"# R\n\n## {sec}. X\n\n{line}\n", **k)
+    p = make(tmp_path, f"# R\n\n## {sec}. {SECTIONS.get(sec, 'X')}\n\n{line}\n", **k)
     return kinds(p), p.get("not_judged", [])
 
 
@@ -189,7 +193,7 @@ def test_holes_nobody_asked_of_the_board(tmp_path, line):
 
 def test_the_larger_hole_demand_counts(tmp_path):
     brief = ("# R\n\n## 1. P\n\n2 x M3 mounting holes hold the heatsink.\n\n"
-             "## 5. S\n\n- 4 x M3 mounting holes HARD.\n")
+             "## 5. Size\n\n- 4 x M3 mounting holes HARD.\n")
     assert kinds(make(tmp_path, brief, holes=CORNERS[:2])) == [
         "brief_hole_missing"]
 
@@ -557,3 +561,115 @@ def test_a_count_in_the_story_of_the_work_is_listed(tmp_path, said):
 def test_a_count_under_a_heading_on_the_present_fails(tmp_path, head):
     assert kinds(make(tmp_path, None, f"# N\n\n{head}\n\n3 nets are still open.\n"
                       )) == ["notes_count_off"]
+
+
+@pytest.mark.parametrize("above", [
+    "### Enclosure\n\n", "**Heatsink**\n\n", "Heatsink:\n", "Heatsink:\n\n",
+    "### Optional\n\n", "Nice to have:\n\n", "**Next revision:**\n",
+    "### Open questions\n\n", "Targets (soft):\n", "The next revision gets these.\n\n",
+])
+@pytest.mark.parametrize("line", [
+    "6 x M3 mounting holes.", "Outline 120 x 80 mm HARD.", "4 layers.",
+    "8 thermocouple inputs."])
+def test_what_stands_above_a_line_can_qualify_it(tmp_path, above, line):
+    got, left = judge(tmp_path, f"{above}- {line}", sec=5)
+    assert got == [] and any(line.split()[1].lower() in s.lower() or "mentions" in s
+                             for s in left)
+
+
+@pytest.mark.parametrize("above", [
+    "### Mounting and outline\n\n", "**Size**\n\n", "HARD requirements:\n\n",
+    "Mechanical:\n", "### 5.1 Board (binding)\n\n",
+    "### Enclosure\n\n- IP20, snap-fit.\n\n### Board\n\n",
+    "Nice to have:\n\n- a buzzer\n\nThe board is hard.\n\n",
+    "- Enclosure:\n  - IP20\n",
+])
+@pytest.mark.parametrize("line, kind", [
+    ("6 x M3 mounting holes.", "brief_hole_missing"),
+    ("Outline 120 x 80 mm HARD.", "brief_fact_off"),
+    ("4 layers.", "brief_fact_off"),
+    ("8 thermocouple inputs.", "brief_part_count")])
+def test_a_demand_under_known_words_still_fails(tmp_path, above, line, kind):
+    assert judge(tmp_path, f"{above}- {line}", sec=5)[0] == [kind]
+
+
+def test_a_nested_item_belongs_to_its_parent(tmp_path):
+    got, left = judge(tmp_path, "- Expansion board:\n  - 8 thermocouple inputs\n"
+                      "  - 80 x 50 mm outline", sec=5)
+    assert got == [] and len(left) >= 2
+
+
+@pytest.mark.parametrize("head, row", [
+    ("| Item | Max |", "| Outline | 100 x 80 mm |"),
+    ("| Item | Max |", "| Layers | 4 |"),
+    ("| Item | Min | Max |", "| Outline | 80 x 50 mm | 100 x 80 mm |"),
+])
+def test_a_table_head_can_make_a_number_a_limit(tmp_path, head, row):
+    rule = "|" + "---|" * (head.count("|") - 1)
+    assert judge(tmp_path, f"{head}\n{rule}\n{row}", sec=5)[0] == []
+
+
+def test_a_plain_table_still_fails(tmp_path):
+    assert judge(tmp_path, "| Item | Value |\n|---|---|\n| Outline | 80 x 50 mm |",
+                 sec=5)[0] == ["brief_fact_off"]
+
+
+@pytest.mark.parametrize("line", [
+    "Sensor board: 20 x 10 mm.", "Sensor size: 20 x 10 mm.",
+    "Network board: 20 x 10 mm.", "Converter outline: 20 x 10 mm.",
+    "| Thermocouple connector size | 20 x 10 mm |", "Sensor board: 4 layers.",
+    "Mounting holes on the board: 80 x 50 mm.", "| Board mounting | 80 x 50 mm |",
+    "Board: 80 x 50 mm, mounting holes.",
+    "6 x M3 screw holes, for the connectors.",
+    "6 x M3 holes, for the screw terminals.",
+])
+def test_the_size_or_holes_of_another_thing(tmp_path, line):
+    got, left = judge(tmp_path, line, sec=5)
+    assert got == [] and left
+
+
+@pytest.mark.parametrize("line", [
+    "4 thermocouple inputs, as on the REV2 board.",
+    "4 thermocouple inputs, for the V2 board.",
+    "4 thermocouple inputs, on the connector board.",
+    "4 thermocouple inputs, both boards.",
+    "| MAX31856 | 4 |", "MAX31856: 4", "MAX31856, qty 4", "4 pieces of MAX31856",
+    "Four converters, MAX31856", "8 channels of temperature",
+])
+def test_a_count_it_cannot_judge_is_listed(tmp_path, line):
+    got, left = judge(tmp_path, line, tc=3)
+    assert got == [] and left
+
+
+@pytest.mark.parametrize("line", [
+    "Four M3 standoffs", "Fixing points: 4", "80*50 mm", "80 mm (W), 50 mm (H)",
+    "50 mm square board", "Diameter 50 mm", "Four copper planes"])
+def test_other_words_for_size_and_holes_are_listed(tmp_path, line):
+    got, left = judge(tmp_path, line, sec=5)
+    assert got == [] and left
+
+
+def test_one_per_corner_is_a_corner_demand(tmp_path):
+    holes = [CORNERS[0], CORNERS[1], (20, 40), CORNERS[3]]
+    assert judge(tmp_path, "4 x M3 mounting holes, one per corner, HARD.", sec=5,
+                 holes=holes)[0] == ["brief_hole_missing"]
+
+
+def test_a_firm_table_after_a_blank_line_is_listed(tmp_path):
+    _, left = judge(tmp_path, "HARD requirements:\n\n| Fuse | 2 A |\n")
+    assert any("| Fuse | 2 A |" in s for s in left)
+
+
+@pytest.mark.parametrize("above", ["Candidate B:\n\n- ", "The other placement tried:\n\n"])
+def test_a_note_led_in_by_another_case_is_listed(tmp_path, above):
+    p = make(tmp_path, notes=f"# N\n\n## Placement\n\n{above}14 parts are on the "
+             "bottom side.\n")
+    assert kinds(p) == [] and any("bottom parts" in s for s in p["not_judged"])
+
+
+@pytest.mark.parametrize("said", ["4 M3 holes with " + "at each corner " * 60,
+                                  "4 " + "A-1-" * 480])
+def test_repeated_words_take_no_time(tmp_path, said):
+    t = time.monotonic()
+    judge(tmp_path, said)
+    assert time.monotonic() - t < 5

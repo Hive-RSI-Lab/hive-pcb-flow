@@ -13,7 +13,8 @@ This check reads the words themselves: requirements.md sections 1, 2 and 5
 and the design notes, against the .kicad_pcb.
 
 Only a plain demand can fail a board ("4 x M3 corner holes", "four MAX31856",
-"Outline 90 x 60 mm"): a sentence made of known words and nothing else. The
+"Outline 90 x 60 mm"): a sentence made of known words and nothing else, under
+headings, lead-ins and table heads in known words too. The
 same number in any other sentence goes to `not_judged` when the board doesn't
 match it, and so does a line that names holes, size, layers or a counted part
 beside a number in a form this script can't read. So does every HARD, must,
@@ -91,7 +92,8 @@ TRIP_NEAR = 0.10        # further apart, two temperatures are two trips
 
 _NUMS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
          "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
-         "twelve": 12, "sixteen": 16, "twenty": 20}
+         "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+         "sixteen": 16, "eighteen": 18, "twenty": 20}
 _N = (r"(?<![\w.,/+-])(?P<n>\d{1,3}|(?i:" + "|".join(_NUMS) + r")(?![a-z]{2}))"
       r"\s*(?:[x\u00d7]\s*|(?:pcs|off)\s+)?")
 _HARD = re.compile(r"\b(?:hard|must|shall|required?|mandatory)\b(?![\s-]*(?:"
@@ -121,9 +123,10 @@ _SAID_FIRM = r"(?:(?:(?:are|is|must\s+be|shall\s+be)\s+)?(?:hard|required" \
 _KNOWN = (r"(?:(?:\d+(?:\.\d+)?\s*(?:mm|k?V|m?A|m?W|[kM]?Hz|oz|C)\b"
           r"|\d+(?:\.\d+)?\s*(?:mm\s*)?[x\u00d7]\s*\d+(?:\.\d+)?\s*mm\b"
           r"|(?:\d+|two|four|six)[\s-]*layers?\b|\d-wire\b"
-          r"|(?:one\s+)?(?:at|in|near|on|per)\s+(?:the\s+)?(?:each|every)\s+corner\b"
+          r"|one\s+(?:at|in|on)\s+(?:the\s+)?(?:each|every)\s+corner\b"
+          r"|(?:one\s+)?(?:near|per)\s+(?:(?:the\s+)?(?:each|every)\s+)?corner\b"
           r"|(?:on|along)\s+one\s+(?:long\s+|short\s+)?edge\b"
-          r"|(?=[A-Z0-9+-]*\d)[A-Z]{2,}[A-Z0-9+-]*(?:-class)?(?![\w-])"
+          r"|(?=[A-Z0-9+-]*\d)(?!REV|VER)[A-Z]{2,}[A-Z0-9+-]*(?:-class)?(?![\w-])"
           r"|type[\s-]?[KJTNESRB]\b|[KJTNESRB]-type\b|FR-?4\b"
           r"|(?:a|an|the|this|its|own|each|every|all|both|with|and|are|is|at"
           r"|from|for|in|on|over|via|as|of|board|pcb|brief|stated|constraint"
@@ -159,9 +162,11 @@ _DOUBT = re.compile(
     r"\b(?:ASSUMED|RELAXABLE|soft(?!-)|preferen\w+|prefer\w*|optional(?:ly)?"
     r"|ideal\w*|should|goal|acceptable|about|around|roughly|approx\w*|target\w*"
     r"|as\s+small\s+as|no\s+hard|nice\s+to\s+have|DNP|spares?|unpopulated"
-    r"|not\s+fitted|in\s+parallel|future|later|next\s+rev\w*|rev\s+\w|phase"
+    r"|not\s+fitted|in\s+parallel|future|later|next\s+rev\w*|rev[\s.-]*(?:\d+|[a-z])|phase"
     r"|out\s+of\s+scope|reduced|dropped|relaxed|expand\w*|room\s+for|if|unless"
     r"|could|might|may|instead|either|option\s+\w|alternative\w*|old|previous"
+    r"|as\s+(?:on|in)|same\s+as|(?:on|for|from)\s+(?:the|an?)\s+[\w-]+\s+board\b"
+    r"(?!\s+edge)|(?:each|every|both|per)\s+boards?\b(?!\s+(?:edge|corner))"
     r"|system-wide|other\s+board|second\s+board|sister)\b|~", re.I)
 # the same, only when it stands before the number
 _SOFT = re.compile(
@@ -214,6 +219,83 @@ def plain(said: str, m: re.Match, tail: re.Pattern) -> bool:
                                    if z > m.end() else ""))
 
 
+# what may stand above a demand: its headings, the line that leads its list in,
+# the items it is nested under and the head of its table. Any other word there
+# ("Enclosure", "Nice to have:", "Max") sends the demand to the reviewer.
+_ABOVE = re.compile(
+    r"(?:(?:the|this|and|of|for|on|a|is|are|has|must|have|be|shall|following|these"
+    r"|below|size|mounting|mechanical|outline|dimensions?|board|pcb|holes?|fixings?"
+    r"|layers?|stack-?up|hard|firm|binding|stated|required|requirements?|mandatory"
+    r"|constraints?|spec(?:ification)?s?|function|purpose|interfaces?|inputs?"
+    r"|outputs?|i/?o|electrical|sensors?|sensing|thermocouples?|temperature"
+    r"|measurement|converters?|channels?|connectors?|items?|values?|qty|quantity"
+    r"|count|numbers?|parts?|parameters?|property|what|why|notes?|source|unit"
+    r"|section|#|\d+(?:\.\d+)*[.)]?)(?:[\s,:;&/().|-]+|$))*", re.I)
+
+
+def above(text: str) -> dict[int, tuple[list[str], list[str]]]:
+    """line -> (the headings over it, the lead-in, parent items and table head
+    over it). The file's first heading is its title, and left out."""
+    out, titled = {}, False
+    heads: list[tuple[int, str]] = []
+    items: list[list] = []          # [indent, text] of each item we are in
+    para, lead, used = "", "", False
+    head, gap, opened = "", True, False     # opened: the last item ends in ":"
+    lines = headed(text).splitlines()
+    for i, ln in enumerate(lines, 1):
+        row, indent = " ".join(ln.split()), len(ln) - len(ln.lstrip())
+        if not row:
+            gap, head = True, ""
+            continue
+        if (h := re.match(r"(#+)\s*(.*)", row)):
+            heads = [x for x in heads if x[0] < len(h[1])]
+            if titled or len(h[1]) > 1:
+                heads.append((len(h[1]), h[2]))
+            titled, items, para, lead = True, [], "", ""
+            head, gap = "", True
+            continue
+        item = re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln)
+        if item or row.startswith("|"):
+            if para and _DOUBT.search(para):
+                lead = para
+            para = ""
+            if item:
+                if opened and items and items[-1][0] >= indent:
+                    lead = items[-1][1]
+                items = [x for x in items if x[0] < indent]
+        elif gap or not (items or para):            # a new paragraph
+            items = [x for x in items if x[0] < indent]
+            if used and not items:
+                lead = ""
+            para = ""
+        if row.startswith("|") and not head and i < len(lines) and re.fullmatch(
+                r"[\s|:-]*-[\s|:-]*", lines[i]):
+            head = row
+        # the item a line runs on from is above it only when it leads it in
+        mine = items if item or not items or opened else items[:-1]
+        out[i] = ([x for _, x in heads], [x for x in (
+            lead, *(x[1] for x in mine), head if head != row else "") if x])
+        used = bool(lead)
+        if item:
+            items.append([indent, row])
+        elif items and not row.startswith("|"):
+            items[-1][1] += " " + row
+        elif not row.startswith("|"):
+            para = (para + " " + row)[-LONG:]
+            if para.rstrip(" *_").endswith(":"):
+                lead, used = para, False
+        opened = bool(items) and items[-1][1].rstrip(" *_").endswith(":")
+        gap = False
+    return out
+
+
+def in_place(over: dict, line: int) -> bool:
+    """Whether everything above a line is in known words."""
+    heads, leads = over.get(line, ([], []))
+    return all(_ABOVE.fullmatch(bare(x).replace("*", " ").strip(" |"))
+               or _ASIDE.fullmatch(bare(x)) for x in heads + leads)
+
+
 def _lines(body: str, first: int):
     body = _ABBREV.sub(r"\1 ", body)
     for line_at, piece in doctext.sentences(body):
@@ -256,7 +338,7 @@ def hard_lines(text: str) -> list[tuple[int, str]]:
         if _HARD.search(said):
             if last and len(re.findall(r"\w+", said)) < 2:
                 out[last[0], last[1]] = None
-            out[line, said] = None
+            out[line, re.sub(r"^#{7} ", "", said)] = None
         last = (line, said)
     have = {line for line, _ in out}
     depth, table, para = 0, False, ""     # under a heading, in a table
@@ -273,7 +355,8 @@ def hard_lines(text: str) -> list[tuple[int, str]]:
         indent = len(ln) - len(ln.lstrip())
         item = re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln)
         if listing and row and (
-                indent <= listing[0] and not (item and not listing[1])):
+                indent <= listing[0]
+                and not ((item or row.startswith("|")) and not listing[1])):
             listing = None
         if (depth or table or listing and (item or not listing[2])) \
                 and re.search(r"\w", row) and i not in have:
@@ -299,11 +382,12 @@ _HOLE_WORDS = re.compile(
     r"(?:(?:M\d(?:\.\d)?|mounting|corner|screw|clearance|fixing|(?:non-?)?plated"
     r"|NPTH|PTH|isolated|bare|round|\d+(?:\.\d+)?\s*mm)\s+)*holes?", re.I)
 _IS_MOUNT = re.compile(r"mount|corner|screw|\bM\d", re.I)
+_FOR_OTHER = re.compile(r"\bfor\s+(?!M\d|the\s+(?:board|pcb)\b)", re.I)
 _FOR_SCREW = re.compile(r"\s+(?:for|to\s+take)\s+M\d", re.I)
 # the board's corners: not "at the heatsink corners", not "not at the corners"
 _CORNER = re.compile(
     r"^[^.;]*?\bcorner\s+(?:mounting\s+|screw\s+|M\d\s+)?holes?\b|"
-    r"\bholes?\b(?:\s+HARD)?,?\s*\(?(?:one\s+)?(?:at|in|near|on)\s+"
+    r"\bholes?\b(?:\s+HARD)?,?\s*\(?(?:one\s+)?(?:at|in|near|on|per)\s+"
     r"(?:(?:the|all|each|every|its|board|pcb|board's|four|4)\s+)*corners?\b",
     re.I)
 # the holes' own distance: nothing but these words between them and the number
@@ -336,6 +420,7 @@ def hole_demands(said: str) -> list[dict]:
                     "edge_mm": float(edge["mm"]) if edge else None,
                     "plain": bool(_HOLE_WORDS.fullmatch(
                         (m["m"] or "") + m["what"]))
+                    and not _FOR_OTHER.search(rest)
                     and plain(said, m, _HOLE_TAIL)})
     return out
 
@@ -448,8 +533,8 @@ def counted(said: str, m: re.Match) -> bool:
     return bool(_ADJ.fullmatch(m["adj"])) and plain(said, m, _COUNT_TAIL)
 
 
-def judge_counts(parts: dict, table: list[dict], line: int, said: str
-                 ) -> tuple[list[dict], list[dict], list[str]]:
+def judge_counts(parts: dict, table: list[dict], line: int, said: str,
+                 there: bool = True) -> tuple[list[dict], list[dict], list[str]]:
     """(findings, what was counted, what could not be)."""
     vios, seen, left = [], [], []
 
@@ -473,13 +558,14 @@ def judge_counts(parts: dict, table: list[dict], line: int, said: str
         refs = sorted(r for r, names in parts.items()
                       if names[0].upper().startswith(m["pn"].upper()))
         if refs:            # a part the design swapped for another is no count
-            short(m["pn"], number(m["n"]), len(refs), refs, counted(said, m))
+            short(m["pn"], number(m["n"]), len(refs), refs,
+                  there and counted(said, m))
     for row in table:
         hits = list(row["rx"].finditer(said))
         if not hits:
             continue
         have, refs, open_ = channels(row, parts)
-        wants = [(number(m["n"]), counted(said, m)) for m in hits]
+        wants = [(number(m["n"]), there and counted(said, m)) for m in hits]
         if open_ or not refs:
             left.append(f"requirements.md:{line}: {wants[0][0]} x {row['name']}: "
                         + (f"{', '.join(open_)} serves a number this check "
@@ -508,6 +594,15 @@ _AFTER = re.compile(
     r"\s*(?:(?:outline|board|pcb|size|stackup|FR-?4)\b\s*)*"
     r"(?P<cap>(?:max(?:imum)?|or\s+(?:less|smaller|fewer))\b)?\s*"
     r"(?:" + _SAID_FIRM + r")?\s*", re.I)
+# the label or cell before a size or layer count, and any clause before that
+_SIZE_LABEL = re.compile(
+    r"(?:(?:the|finished|outline|board|pcb|size|dimensions?|mechanical|layers?"
+    r"|count|stackup|hard|firm|binding|must|be|is|requirements?|copper|exactly"
+    r"|\d+(?:\.\d+)?\s*(?:mm\s*)?[x\u00d7]\s*\d+(?:\.\d+)?\s*mm|\d{1,2}(?=[\s-]*layer)"
+    r"|FR-?4)(?:[\s/&-]+|$))*", re.I)
+# after it, this says whose size it was: "80 x 50 mm, mounting holes"
+_NOT_BOARD = re.compile(r"(?!.*\d).*\b(?:holes?|mounting|connectors?|screws?"
+                        r"|terminals?|chip|bus)\b", re.I)
 _NAMES_BOARD = re.compile(r"\b(?:outline|board|pcb|size|dimensions|binding)\b", re.I)
 _VALUE = {
     "outline": re.compile(
@@ -520,7 +615,7 @@ _VALUE = {
         r"(?P<n2>\d{1,2})\b(?!\s*(?:[-/]|or\b|to\b))", re.I)}
 
 
-def _stated(kind: str, piece: str) -> list[tuple[str, object]]:
+def _stated(kind: str, piece: str, there: bool = True) -> list[tuple[str, object]]:
     """(plain | cap | unclear, value) for each size or layer count here."""
     out, parts = [], clauses(piece)
     for m in _VALUE[kind].finditer(piece):
@@ -537,7 +632,11 @@ def _stated(kind: str, piece: str) -> list[tuple[str, object]]:
             first -= 1
         name = piece[parts[first][0]:z]
         solid = kind == "outline" and float(m["c"] or 0) > THICK_MM
-        ok = (before and after and not solid and not _DOUBT.search(piece)
+        cells = [(b < a, bare(piece[b:c])) for b, c, _ in parts if not a <= b < z]
+        ok = (there and before and after and not solid
+              and all(_SIZE_LABEL.fullmatch(c) or _CAP_ASIDE.fullmatch(c) if first_
+                      else not _NOT_BOARD.match(c) for first_, c in cells)
+              and not _DOUBT.search(piece)
               and rest_known(piece, a, z, cap=True)
               and (kind == "layers" or _NAMES_BOARD.search(name)))
         out.append(("unclear" if not ok else "cap" if before["cap"]
@@ -547,7 +646,7 @@ def _stated(kind: str, piece: str) -> list[tuple[str, object]]:
     return out
 
 
-def judge_facts(bg, text: str) -> tuple[list[dict], dict, list[str]]:
+def judge_facts(bg, text: str, over: dict) -> tuple[list[dict], dict, list[str]]:
     body, line = reqtrace.section(text, 5)
     x0, y0, x1, y1 = bg.outline.bounds
     ring = list(bg.outline.minimum_rotated_rectangle.exterior.coords)
@@ -567,8 +666,8 @@ def judge_facts(bg, text: str) -> tuple[list[dict], dict, list[str]]:
 
     vios, seen, left = [], {}, []
     for kind, value in has.items():
-        got = [g for _, piece in _lines(body, line) if len(piece) <= LONG
-               for g in _stated(kind, piece)]
+        got = [g for at, piece in _lines(body, line) if len(piece) <= LONG
+               for g in _stated(kind, piece, in_place(over, at))]
         if not got:
             continue
         seen[kind] = value
@@ -593,18 +692,23 @@ def judge_facts(bg, text: str) -> tuple[list[dict], dict, list[str]]:
 
 # a line on one of these with a number must be judged or listed, never dropped
 _TOPICS = {
-    "mounting holes": re.compile(r"\bholes?\b|\bmounting\b|\bM\d\b.*\bcorners?\b"
+    "mounting holes": re.compile(r"\bholes?\b|\bmounting\b|\bstand-?offs?\b"
+                                 r"|\bfix(?:ings?|ation)\b|\bM\d\b.*\bcorners?\b"
                                  r"|\bcorners?\b.*\bM\d\b", re.I),
     "outline": re.compile(r"\b(?:outline|(?:board|pcb)\s+size|size|dimensions?|wide"
-                          r"|width|height|length|tall|round\s+board)\b|\b\d+(?:\.\d+)?"
-                          r"\s*(?:mm\s*)?[x\u00d7]\s*\d", re.I),
-    "layers": re.compile(r"\blayers?\b|\bstack-?up\b|\b\d{1,2}L\b", re.I)}
+                          r"|width|height|length|tall|diameter|(?:round|square)\s+board)\b"
+                          r"|\bmm\s*\([WHLD]\)|\b\d+(?:\.\d+)?"
+                          r"\s*(?:mm\s*)?[x\u00d7*]\s*\d", re.I),
+    "layers": re.compile(r"\blayers?\b|\bplanes\b|\bstack-?up\b|\b\d{1,2}L\b", re.I)}
 _ANY_NUMBER = re.compile(r"\d|\b(?:" + "|".join(_NUMS) + r"|quad|each|every)\b",
                          re.I)
 
 
-_PART_COUNT = re.compile(r"\b(?P<pn>[A-Z][A-Z0-9-]*\d[A-Z0-9-]*)\s*\(?\s*"
-                         r"(?:[x\u00d7]\s*\d|\d+\s*[x\u00d7])")
+_PN = re.compile(r"(?<![\w-])[A-Z][A-Z0-9-]{4,}(?![\w-])")
+_SOME = re.compile(r"(?<![\w.,/+-])(?:(?!1\b)\d{1,2}|(?!one\b)(?:" + "|".join(_NUMS)
+                   + r")|quad)(?:(?=[x\u00d7])|\b)(?![.,]\d|\s*(?:%|\u00b0"
+                   r"|[mkun\u00b5]?[VAWFHs]\b|mm\b|C\b"
+                   r"|[kM]?Hz\b|k?bps\b|bits?\b|pins?\b|ohms?\b|[kM]\b))", re.I)
 
 
 def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
@@ -619,8 +723,12 @@ def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
             and k not in facts and not re.match(r"\s*#", said)]
     out += [row["name"] for row in table if row["named"].search(said)
             and not row["rx"].search(said)]
-    out += [m["pn"] for m in _PART_COUNT.finditer(said) if len(m["pn"]) > 4
-            and any(n[0].upper().startswith(m["pn"]) for n in parts.values())]
+    read = {m["pn"].upper() for m in _MPN.finditer(said)}
+    rest = bare(_PN.sub(" ", said))
+    if _SOME.search(rest):
+        out += [pn for pn in dict.fromkeys(_PN.findall(said))
+                if pn not in read and re.search(r"\d", pn)
+                and any(n[0].upper().startswith(pn) for n in parts.values())]
     return out
 
 
@@ -675,14 +783,16 @@ _OTHER_CASE = re.compile(r"\b(?:late|early|example|e\.g|at\s+-?\d+\s*C\s+"
                          r"|re-?arm\w*)\b", re.I)
 
 
-def stated_now(piece: str, m: re.Match, heads: list[str], after: str) -> bool:
+def stated_now(piece: str, m: re.Match, heads: list[str], after: str,
+               leads: list[str]) -> bool:
     """Whether the sentence gives the number as the board's present state, and
     says nothing else."""
     return bool(_NOTE_LEAD.fullmatch(bare(piece[:m.start()]))
                 and _NOTE_TAIL.fullmatch(piece[m.end():])
                 and not _UNDONE.search(after)
                 and not any(_STORY.search(h) for h in heads)
-                and all(_NOW.fullmatch(bare(h)) for h in heads[1:]))
+                and all(_NOW.fullmatch(bare(h).replace("*", " ").strip(" :"))
+                        for h in heads[1:] + leads))
 
 
 def bottom_parts(bg) -> list[str]:
@@ -706,6 +816,7 @@ def judge_notes(bg, name: str, text: str) -> tuple[list[dict], list[dict], list[
     open_: list[str] | None = None
     heads: list[str] = [""]         # the title, then each heading we are under
     text = re.sub(r"(?m)^(\s*#+)\s*\d+(?:\.\d+)*[.)]?\s", r"\1 ", headed(text))
+    over = above(text)
     pieces = list(doctext.sentences(_ABBREV.sub(r"\1 ", text)))
     for (line_at, piece), after in zip(pieces, [p for _, p in pieces[1:]] + [""]):
         if (h := re.match(r"\s*(#+)\s*(.*)", piece)):
@@ -716,10 +827,11 @@ def judge_notes(bg, name: str, text: str) -> tuple[list[dict], list[dict], list[
             left.append(f"{name}:{line_at(0)}: too long to read: "
                         f"\"{' '.join(piece[:160].split())}\"")
             continue
+        leads = over.get(line_at(len(piece) - len(piece.lstrip())), ([], []))[1]
         for m in _SIDE_COUNT.finditer(piece):
             have, line = len(bottom_parts(bg)), line_at(m.start())
             n = number(m["n"] or m["n2"])
-            if n != have and not stated_now(piece, m, heads, after):
+            if n != have and not stated_now(piece, m, heads, after, leads):
                 left.append(f"{name}:{line}: {n} bottom parts in passing, and "
                             f"the board has {have}")
                 continue
@@ -735,7 +847,7 @@ def judge_notes(bg, name: str, text: str) -> tuple[list[dict], list[dict], list[
             n, line = number(m["n"] or m["n2"]), line_at(m.start())
             if not n:
                 continue
-            if not stated_now(piece, m, heads, after):
+            if not stated_now(piece, m, heads, after, leads):
                 left.append(f"{name}:{line}: {n} {m['what'] or m['what2']} open, in passing: "
                             f"\"{' '.join(piece.split())[:160]}\"")
                 continue
@@ -803,12 +915,13 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
                   "notes": [p.name for p in notes], "counts": [], "said": []}
     if req:
         text = req.read_text(encoding="utf-8", errors="replace")
-        parts, table = board_parts(bg), rows()
+        text = re.sub(r"(?<=\d)( ?)\*(?= ?\d)", "\\1\u00d7", text)     # 80*50 mm
+        parts, table, over = board_parts(bg), rows(), above(text)
         lines, numbered = demands(text)
         holes, shape = [], bg.outline.area > 0
         if shape:
             holes = check_mounting.mounting_holes(bg)
-            found, seen["facts"], open_ = judge_facts(bg, text)
+            found, seen["facts"], open_ = judge_facts(bg, text, over)
             vios += found
             left += open_
         else:
@@ -825,9 +938,10 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
                 left.append(f"requirements.md:{line}: too long to read: "
                             f"\"{said[:160]}\"")
                 continue
+            there = in_place(over, line)
             for h in hole_demands(said) if shape else ():
                 judged.setdefault((line, said), []).append("mounting holes")
-                if h["plain"]:
+                if h["plain"] and there:
                     wants.append({**h, "line": line, "text": said})
                 elif len(holes) < h["n"]:
                     left.append(f"requirements.md:{line}: {h['n']} mounting "
@@ -837,7 +951,8 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
                     left.append(f"requirements.md:{line}: corner holes in words "
                                 "this check can't read, so their places aren't "
                                 f"judged: \"{said[:160]}\"")
-            more, counted, open_ = judge_counts(parts, table, line, said)
+            more, counted, open_ = judge_counts(parts, table, line, said,
+                                                there)
             for what in unread(said, table, seen.get("facts") or {},
                                parts):
                 left.append(f"requirements.md:{line}: names {what} in words this "

@@ -13,7 +13,7 @@
 counts:
   - name: thermocouple input
     words: '(?:type[\s-]?[KJTNESRB]\b\W{0,3})?(?:thermocouples?|TCs?)\b|type[\s-]?[KJTNESRB]\b'
-    also: '[KJTNESRB]-type\b|probes?\b'
+    also: '[KJTNESRB]-type\b|probes?\b|temperature\s+(?:channels?|inputs?)\b|channels?\s+of\s+temperature\b'
     parts:
       '^MAX3185[56]': 1
       '^MAX6675': 1
