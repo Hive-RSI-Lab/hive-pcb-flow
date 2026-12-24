@@ -183,6 +183,7 @@
               "airflow_source": "server fans", "heat_source": "datasheets"},
     "backside_decoupling": true,
     "pad_margin_mm": 0.25,
+    "pair_gap_mm": 1.5,
     "edge_band_mm": 0.5,
     "edge_band_layers": ["F.Cu", "B.Cu"],
     "edges": [{"ref": "J1", "edge": "left", "pos": 10, "rot": 90}],

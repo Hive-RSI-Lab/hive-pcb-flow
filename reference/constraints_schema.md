@@ -852,6 +852,10 @@ Consumers per key (script -> phase):
     //        how far pad fields grow for the place gate's overlap test
     //        (default 0.25, for what pcb-flow places). Lower it only for an
     //        imported layout that's been built; DRC still holds courtyards.
+    "pair_gap_mm": 1.5,
+    //        room between the two parts in series with a differential pair
+    //        (coupling capacitors, resistors), past their own width. Over it
+    //        is the place gate's pair_parts_apart; 1.5 when left out
     "edges": [{"ref": "J1", "edge": "left", "pos": 0.5, "rot": 90}],
     //        edge in left|right|top|bottom (render-oriented: top = min y);
     //        pos 0..1 along the edge: where the part's ORIGIN sits, as a

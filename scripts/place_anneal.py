@@ -193,6 +193,10 @@ FB_GAIN = 2.0            # cong/cross boost per (1 - completion)
 # costs like a courtyard overlap (pd-trigger: the annealer's corridor
 # blindness forced a full hand floorplan at +40% HPWL)
 CORRIDOR_W = 30.0
+# per mm the two parts in series with a differential pair sit past their limit;
+# being on two sides of the board costs as much as OTHER_SIDE_MM
+PAIR_W = 30.0
+OTHER_SIDE_MM = 10.0
 
 # T6 P6A-1: the net-class partition moved to placelib (one source for the
 # annealer objective and the bench/metrics signal terms)
@@ -563,6 +567,18 @@ class Engine:
                 if i != j and pa > 0 and pb > 0:
                     self.th_pairs.append((min(i, j), max(i, j), pa * pb))
         self.th_spread_mm = 10.0
+        # the two parts in series with a differential pair stay together; a
+        # part that rides another's cluster is not free to, the gate still
+        # reports it
+        alone = {b.refs[0]: b.cid for b in bodies if len(b.refs) == 1}
+        self.series = []
+        for sp in placelib.series_pairs(model, constraints, decoupling):
+            ends = [("cid", alone[r]) if r in alone else
+                    ("pt", (model.footprints[r].center_abs(),
+                            model.footprints[r].side))
+                    for r in sp["refs"] if r in alone or r not in ref2cid]
+            if len(ends) == 2 and any(k == "cid" for k, _v in ends):
+                self.series.append((*ends, sp["limit_mm"]))
 
         # --- corridors (T6 P6A-5, cost-only): placement.corridors entries
         # [{"a": "J1", "b": "J2", "width_mm": 5.5, "net": "VBUS"?}] declare a
@@ -856,6 +872,16 @@ class Engine:
                 tot += a
         return tot
 
+    def _series_cost(self) -> float:
+        tot = 0.0
+        for a, b, limit in self.series:
+            (pa, sa), (pb, sb) = (
+                (self.centers[v], self.sides[v]) if k == "cid" else v
+                for k, v in (a, b))
+            over = max(0.0, math.dist(pa, pb) - limit)
+            tot += over + (OTHER_SIDE_MM if sa != sb else 0.0)
+        return PAIR_W * tot
+
     def _rule_full(self) -> float:
         cur = sum(c * self.hpwl_raw.get(n, 0.0)
                   for n, c in self.current_of.items())
@@ -865,7 +891,8 @@ class Engine:
         th = sum(pp * max(0.0, self.th_spread_mm
                           - math.dist(self.centers[i], self.centers[j]))
                  for i, j, pp in self.th_pairs)
-        return cur + sep + th + CORRIDOR_W * self.corridor_area
+        return (cur + sep + th + CORRIDOR_W * self.corridor_area
+                + self._series_cost())
 
     # ------------------------------------------------------------ corridors
     def _corr_end_pt(self, end):
@@ -1034,7 +1061,8 @@ class Engine:
                     self._corr_area[(k, cid)] = a
                 self.corridor_area += a - old
 
-        if self.sep_pairs or self.th_pairs or self.corridors:
+        if (self.sep_pairs or self.th_pairs or self.corridors
+                or self.series):
             self.rule_total = self._rule_partial_resync()
 
     def _rule_partial_resync(self) -> float:
@@ -1046,7 +1074,8 @@ class Engine:
         th = sum(pp * max(0.0, self.th_spread_mm
                           - math.dist(self.centers[i], self.centers[j]))
                  for i, j, pp in self.th_pairs)
-        return cur + sep + th + CORRIDOR_W * self.corridor_area
+        return (cur + sep + th + CORRIDOR_W * self.corridor_area
+                + self._series_cost())
 
     # ------------------------------------------------------------ cost
     def cost(self) -> float:

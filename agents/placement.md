@@ -59,6 +59,9 @@ placement on the board, so another seed is a fair second try only from here.
   `power_corridor_shared` (two paths want the same room) each carry the
   `corridor` entry to add. Add it and place again; the router cannot widen a
   gap between parts (#1874).
+- `pair_parts_apart`: the two parts in series with a differential pair (its
+  coupling capacitors or resistors) belong side by side. The annealer pays for
+  every mm past the limit; `placement.pair_gap_mm` changes it.
 - BOTH SIDES (U19): the annealer may move a free cluster to the BACK when
   that measurably wins, pricing the second reflow side (40 mm of weighted
   HPWL to open it + 4 mm per part), so it will not do it gratuitously. Read
