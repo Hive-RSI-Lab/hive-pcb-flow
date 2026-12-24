@@ -196,8 +196,11 @@ def test_rows_know_the_pinned_boards_edge_connectors():
     assert fam("CONN-TH_XDJK-0271-1650") == "rca_jack"
     assert fam("CONN_MTJ-889X1_ADM") == "rj45"
     assert fam("CONN_MTJ-669X1_ADM") == "modular_6p"
-    # a top-entry terminal block is still not judged as a side-entry one
-    assert fam("CONN-TH_P5.08_KF128-5.08-2P") is None
+    # KF128 takes its wire from the side, screws on top (it was held to be a
+    # top-entry block here until its body was looked at on PCB-0024-A)
+    assert fam("CONN-TH_P5.08_KF128-5.08-2P") == "screw_terminal_side"
+    # a terminal block no row names is still not judged as a side-entry one
+    assert fam("CONN-TH_P5.08_NOSUCH-5.08-2P") is None
     for name in ("CONN-TH_XT30PW-M", "CONN-TH_XT60PW-M", "TH_2P-XT60PW-F",
                  "CONN-TH_MR60PW", "AMASS_XT30PW-F_1x02_P2.50mm_Horizontal"):
         assert fam(name) == "xt_power", name
