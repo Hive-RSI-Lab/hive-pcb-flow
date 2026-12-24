@@ -26,6 +26,9 @@ reproducible, and redistributed under their owners' own terms, not under MIT:
 - `scripts/lib/freerouting_2_2_4/`: one source file of Freerouting 2.2.4, changed by
   this project, and its compiled class - GPL-3.0, Freerouting's own licence
   (https://github.com/freerouting/freerouting). Its README says what changed.
+- `scripts/lib/krb_renderer_0_2_3/linux.patch`: this project's changes to KRB-Renderer
+  0.2.3 with the lines of its source around them - MIT, copyright 2026 kagurasanagi
+  (https://github.com/kagurasanagi/KRB-Renderer); its licence is beside it.
 
 Tools this repository runs but does not contain (fetched or found at run time, each under
 its own licence; the list, versions and licences are in `docs/tools.md`):

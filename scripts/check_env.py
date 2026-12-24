@@ -438,6 +438,27 @@ def check_ngspice(resolved: dict) -> dict:
                  NGSPICE_HELP, warn=True)
 
 
+KRBR_HELP = (
+    "Build it with scripts/lib/krb_renderer_0_2_3/build.sh (Linux x86_64, no "
+    "root), or set HWDE_KRBR. Optional: only render.py --ray needs it, with a "
+    "graphics card that has Vulkan ray tracing."
+)
+
+
+def check_krbr(resolved: dict) -> dict:
+    """The ray tracer is optional (only render.py --ray needs it), so absence
+    is a warning - but a set-but-invalid HWDE_KRBR pin still fails loudly."""
+    try:
+        exe = env.find_krbr()
+    except env.EnvError as e:
+        return check("krbr", False, str(e), KRBR_HELP)
+    resolved["krbr"] = str(exe) if exe else None
+    return check("krbr", exe is not None,
+                 str(exe) if exe else
+                 "no krb-renderer/krbr in the tools folder and HWDE_KRBR not set",
+                 KRBR_HELP, warn=True)
+
+
 SOLVERS_HELP = (
     "The simulators beyond KiCad's ngspice (Xyce, openEMS, Palace, gmsh, FastHenry2, "
     "FasterCap, OpenVAF) come from an unpacked IIC-OSIC-TOOLS image: unpack "
@@ -508,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         checks.append(check_krt(resolved))
         checks.append(check_lualatex(resolved))
         checks.append(check_ngspice(resolved))
+        checks.append(check_krbr(resolved))
         checks.append(check_solvers(resolved))
         checks.append(check_git())
         checks.append(check_impedance_solver())

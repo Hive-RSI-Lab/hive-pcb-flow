@@ -582,6 +582,10 @@ them and nothing waits.
 
 - `picture_stop.py --pcb B --out DIR` draws the whole board. When the step is
   one area, crop to it and show each layer that matters side by side.
+- `render.py B --views iso --ray --out-dir DIR` draws the board like a photo,
+  beside KiCad's own picture of the same view. Send that one once the parts are
+  on; look for faults in KiCad's. It needs a graphics card and KRB-Renderer
+  (docs/tools.md); without them, send KiCad's.
 - With it, in plain words: what was done, what to look at in the picture, what
   was checked with its number, and what is NOT checked yet.
 - If a later check changes something they have seen, say so in the next post.

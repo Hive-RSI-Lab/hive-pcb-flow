@@ -2,8 +2,9 @@
 
 Every external tool pcb-flow runs or can run, what it is for, its licence, and how a fresh
 Hive gets it. pcb-flow's own code is MIT; the tools below are other people's work and keep
-their own licences. Nothing below is copied into this repository except the one patched
-Freerouting file listed in [NOTICE](../NOTICE). The rest are fetched or found at run time.
+their own licences. Nothing below is copied into this repository except the patched
+Freerouting files and the patch to KRB-Renderer listed in [NOTICE](../NOTICE). The rest
+are fetched or found at run time.
 
 `bin/pcb-flow check` reports which of them a machine has and says how to get the rest.
 
@@ -15,6 +16,7 @@ Freerouting file listed in [NOTICE](../NOTICE). The rest are fetched or found at
 | [KiCadRoutingTools](https://github.com/drandyhaas/KiCadRoutingTools) by Andy Haas (KRT) | 0.19.0 pinned in `bin/tools.py`; newer ones live side by side in the Hive (`projects/tool-versions`) | MIT | `route_escape`, `route_critical`, `route_auto`'s finishing pass: Rust grid router, BGA fanout, differential pairs. Called through `scripts/lib/krt_launch.py`, which carries our local patches | Hive: shared tools folder. Fresh Hive: `bin/pcb-flow tools` (zip and `.so` from the GitHub release, sha256 pinned; on aarch64, where the release has no `.so`, the router is built from the pinned source with `cargo`, which rustup installs with no root). `HWDE_KRT_DIR` points at another plugins dir |
 | [Freerouting](https://github.com/freerouting/freerouting) | 2.2.4 (two classes patched here) | GPL-3.0 | bulk autorouting in `route_auto` | Hive: shared tools folder. Fresh Hive: `bin/pcb-flow tools` (jar, sha256 pinned). `HWDE_FREEROUTING_JAR` |
 | Java runtime ([Eclipse Temurin](https://adoptium.net/)) | 25 or newer on PATH, else Temurin 25.0.5.1 | GPL-2.0 with Classpath Exception | runs Freerouting | `bin/pcb-flow tools` fetches it (sha256 pinned, no root) when no Java 25 or newer is found; an older one on PATH is left alone. `HWDE_JAVA` |
+| [KRB-Renderer](https://github.com/kagurasanagi/KRB-Renderer) | 0.2.3 (patched here to build on Linux and draw several views of a loaded board) | MIT; it loads OpenCascade (LGPL-2.1 with an exception) and Intel's Open Image Denoise (Apache-2.0) | optional: `render.py --ray`, a board drawn like a photo for a person to look at. Needs a graphics card with Vulkan ray tracing | Linux x86_64: `scripts/lib/krb_renderer_0_2_3/build.sh` builds it into the tools folder, no root, about 5 minutes. `HWDE_KRBR` |
 | [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) | 1.0.1 (`requirements.lock`) | AGPL-3.0 | symbols, footprints and 3D models from LCSC/EasyEDA | the Python venv |
 | Xvfb, xauth | the OS's, else Debian 12's (xvfb 21.1.7-3+deb12u13) | X11 licences; the libraries it loads keep their own (each package's copyright file) | a private X display for KiCad's SWIG paths | the OS's when it has them. Fresh Hive with none: `bin/pcb-flow tools` unpacks Debian 12's packages (36 `.deb`s from deb.debian.org or snapshot.debian.org, each sha256 pinned from Debian's signed indexes; no root, no dpkg; glibc 2.35 or newer) into `xvfb/` with xkbcomp, the keymaps and the libraries, and `bin/pcb-flow` puts it on PATH. With an older glibc: `sudo apt install xvfb`. `bin/xvfb-private` runs it |
 | [uv](https://github.com/astral-sh/uv) (Astral) | the Hive's, else 0.13.12 | MIT or Apache-2.0 | builds the Python venv from `requirements.lock` | Hive: on PATH or the shared tools folder. Fresh Hive: `bin/pcb-flow` fetches it into `~/.cache/hwde/tools/uv` the first time it needs it, as `bin/pcb-flow tools` does (release tarball, sha256 pinned) |

@@ -114,6 +114,20 @@ def test_find_freerouting_jar_picks_newest_by_version(clean):
     assert env.find_freerouting_jar() == d / "freerouting-2.10.0.jar"
 
 
+# ------------------------------------------------------------ KRB-Renderer
+
+def test_find_krbr(clean, monkeypatch, tmp_path):
+    assert env.find_krbr() is None
+    exe = touch(clean / "krb-renderer" / "krbr")
+    assert env.find_krbr() == exe
+    pin = touch(tmp_path / "mine" / "krbr")
+    monkeypatch.setenv("HWDE_KRBR", str(pin))
+    assert env.find_krbr() == pin
+    monkeypatch.setenv("HWDE_KRBR", str(tmp_path / "gone"))
+    with pytest.raises(env.EnvError, match="HWDE_KRBR does not exist"):
+        env.find_krbr()
+
+
 # ------------------------------------------------------------ KRT
 
 def test_find_krt_in_shared_tools_layout(clean):

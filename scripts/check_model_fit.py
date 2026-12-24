@@ -171,30 +171,16 @@ def _sval(x) -> str:
 
 
 def stock_dirs() -> list[Path]:
-    """Where ${KICAD<n>_3DMODEL_DIR} points when the environment doesn't say:
-    beside the pinned kicad-cli (HWDE_KICAD_CLI), the system's KiCad, then
-    each KiCad install found (env.kicad_installs, the Hive's AppDir under
-    the shared tools folder among them)."""
-    out = []
-    try:
-        import env
-        pin, _ = env.skill_env("KICAD_CLI")
-        if pin:
-            out += [r / "share" / "kicad" / "3dmodels"
-                    for r in Path(pin).resolve().parents]
-        out.append(Path("/usr/share/kicad/3dmodels"))
-        out += [r / "share" / "kicad" / "3dmodels" for r in env.kicad_installs()]
-    except Exception:  # noqa: BLE001 - a lookup that fails finds nothing
-        pass
-    return [d for d in out if d.is_dir()]
+    """Where ${KICAD<n>_3DMODEL_DIR} points when the environment doesn't say."""
+    return kc.stock_model_dirs()
 
 
 def resolver(pcb: Path):
     envv = dict(os.environ)
     stock = stock_dirs()
     if stock:
-        for n in ("", "6", "7", "8", "9", "10", "11"):
-            envv.setdefault(f"KICAD{n}_3DMODEL_DIR", str(stock[0]))
+        for v in kc.MODEL_VARS:
+            envv.setdefault(v, str(stock[0]))
     return kc._model_resolver(pcb, envv)
 
 

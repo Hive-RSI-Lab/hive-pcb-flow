@@ -937,6 +937,53 @@ def test_render_env_inherits_when_system_has_loaders(tmp_path, monkeypatch):
     assert kc.render_env(Path("/usr/bin/kicad-cli")) == (None, "")
 
 
+def test_render_env_points_an_unpacked_kicad_at_its_own_models(tmp_path, monkeypatch):
+    # KiCad unpacked into a user prefix finds its own models through APPDIR;
+    # model_audit looked in /usr/share/kicad, so models_missing listed parts
+    # that were in the picture and render.py's edge views wrote "no 3D model
+    # in this picture" across them
+    monkeypatch.setattr(kc.sys, "platform", "linux")
+    monkeypatch.setattr(kc, "_SYS_ROOT", tmp_path / "sysroot")
+    monkeypatch.delenv("APPDIR", raising=False)
+    for v in kc.MODEL_VARS:
+        monkeypatch.delenv(v, raising=False)
+    prefix = tmp_path / "kicad10"
+    _fake_loaders(prefix)
+    (prefix / "bin").mkdir()
+    cli = prefix / "bin" / "kicad-cli"
+    monkeypatch.setattr(kc.env, "kicad_installs", lambda: [])
+    env_, err = kc.render_env(cli)                # no library beside it
+    assert err == "" and not set(kc.MODEL_VARS) & set(env_)
+    stock = prefix / "share" / "kicad" / "3dmodels"
+    stock.mkdir(parents=True)
+    (stock / "H.step").write_text("", encoding="utf-8")
+    env_, err = kc.render_env(cli)
+    assert err == "" and env_["APPDIR"] == str(prefix)
+    assert {env_[v] for v in kc.MODEL_VARS} == {str(stock)}
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "H" (model "${KICAD10_3DMODEL_DIR}/H.step")))',
+                   encoding="utf-8")
+    assert kc.model_audit(pcb, env_)["missing"] == []
+    # one that is set stays as it is
+    monkeypatch.setenv("KICAD10_3DMODEL_DIR", "/mine")
+    env_, _ = kc.render_env(cli)
+    assert env_["KICAD10_3DMODEL_DIR"] == "/mine"
+    assert env_["KICAD9_3DMODEL_DIR"] == str(stock)
+
+
+def test_render_env_leaves_a_system_kicads_models_to_it(tmp_path, monkeypatch):
+    # it finds them itself, or where its own settings say
+    monkeypatch.setattr(kc.sys, "platform", "linux")
+    monkeypatch.setattr(kc, "_SYS_ROOT", tmp_path / "sysroot")
+    monkeypatch.delenv("APPDIR", raising=False)
+    for v in kc.MODEL_VARS:
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setattr(kc.env, "kicad_installs", lambda: [])
+    _fake_loaders(tmp_path / "sysroot")
+    (tmp_path / "sysroot" / "usr" / "share" / "kicad" / "3dmodels").mkdir(parents=True)
+    assert kc.render_env(tmp_path / "sysroot" / "usr" / "bin" / "kicad-cli") == (None, "")
+
+
 def test_render_env_errors_without_loaders(tmp_path, monkeypatch):
     # no loaders anywhere: the render would be bare, so render_png refuses
     monkeypatch.setattr(kc.sys, "platform", "linux")
