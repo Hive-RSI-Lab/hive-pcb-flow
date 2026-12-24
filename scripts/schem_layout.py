@@ -2605,9 +2605,105 @@ def _name_hits(dr: Drawing, sheet: Sheet) -> int:
     return hits
 
 
+def _inlets(sheet: Sheet, cols: list[list[Block]]) -> dict:
+    """What to draw another way round so an input reads left to right, by
+    symbol key.
+
+    A connector in the first of several columns whose value says it is an
+    input, that leads into a series part (a fuse, a resistor) with every
+    signal pin pointing left: its line runs out to the left, away from what
+    it feeds. mains-psu's inlet stood right of its own fuse. It is flipped
+    (value: None). A generic connector symbol has its pins on the left
+    wherever it is used, and boards seldom give its nets a direction, so only
+    the value tells an input from an output: flipped as well, pcb-0017-a's
+    speaker outputs stood left of the amplifier with their filters running
+    back round them.
+
+    A choke after it with one end from the inlet and one end going on, on
+    each of its sides: the line comes in and leaves on the same side. It gets
+    a quarter turn and a column of its own (value: the pins the inlet feeds,
+    which go left). A transformer has both inlet pins on one side, a choke
+    drawn across has them both on its left: neither is touched."""
+    out: dict = {}
+    if len(cols) < 2:
+        return out
+
+    def nets(b):
+        return {n.id for s in b.syms for p in s.visible_pins()
+                if (n := sheet.pin_net.get((s.key(), p.num))) is not None and not n.rail}
+
+    for b in cols[0]:
+        s, at = b.parts[0]
+        if s.ref != b.title or not _CONNECTOR.match(s.ref):
+            continue
+        if not _INPUT.search(s.value) or _OUTPUT.search(s.value) or not any(
+                passive_like(o) and not s_vertical(o, a) for o, a in b.parts[1:]):
+            continue
+        if {s.pin_out(p, at) for p in s.visible_pins()
+                if (s.key(), p.num) in sheet.pin_net} != {(-1, 0)}:
+            continue
+        out[s.key()] = None
+        mine = nets(b)
+        for c in (c for col in cols[1:] for c in col):
+            k, kat = c.parts[0]
+            pins = k.visible_pins()
+            if k.ref != c.title or not _CHOKE.match(k.ref) or len(pins) != 4:
+                continue
+            ends = [sheet.pin_net.get((k.key(), p.num)) for p in pins]
+            if any(n is None or n.rail for n in ends) or len({n.id for n in ends}) != 4:
+                continue
+            fed = {p.num for p, n in zip(pins, ends) if n.id in mine}
+            sides = sorted((k.pin_out(p, kat), p.num in fed) for p in pins)
+            if sides == [((-1, 0), False), ((-1, 0), True), ((1, 0), False), ((1, 0), True)]:
+                out[k.key()] = fed
+    return out
+
+
+def _through(s: Sym, fed: set) -> tuple[float, str | None]:
+    """The (angle, mirror) that stands a choke's pins up and down with the FED
+    ones on the left, the lowest numbered of them on top."""
+    first = min(fed, key=lambda n: (len(n), n))
+    for ang in (90.0, 270.0):
+        for mirror in (None, "x", "y"):
+            s.mirror = mirror
+            at = {p.num: _local_pin(s, p, (0.0, 0.0, ang)) for p in s.visible_pins()}
+            if (max(at[n][0] for n in fed) < min(at[n][0] for n in at if n not in fed)
+                    and at[first][1] == min(y for _x, y in at.values())):
+                return ang, mirror
+    raise LayoutError(f"{s.ref}: no turn puts its fed pins on the left")
+
+
+def _choke_drop(sheet: Sheet, col: list[Block], choke: Block, faced: dict) -> float:
+    """How far below the top of its column a turned choke starts: its first
+    fed pin a stub under the lane below the inlet's parts, so the line runs in
+    level and drops onto the pin instead of down past the pin's number."""
+    k, kat = choke.parts[0]
+    fed = [p for p in k.visible_pins() if p.num in faced[k.key()]]
+    pin = min(fed, key=lambda p: _local_pin(k, p, kat)[1])
+    net = sheet.pin_net[(k.key(), pin.num)]
+    y = 0.0
+    for b in col:
+        rows = [_local_pin(s, p, at)[1] for s, at in b.parts[1:] for p in s.visible_pins()
+                if sheet.pin_net.get((s.key(), p.num)) is net]
+        if rows:
+            lane = y + min(rows) - b.box[1] + 2 * STUB
+            return max(0.0, snap_up(lane + STUB - (_local_pin(k, pin, kat)[1] - choke.box[1])))
+        y += b.box[3] - b.box[1] + BLOCK_GAP
+    return 0.0
+
+
 def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
-                 crossless: bool = False) -> tuple[str, dict]:
+                 crossless: bool = False, faced: dict | None = None) -> tuple[str, dict]:
+    """One drawing of the sheet. FACED: what to draw another way round (see
+    `_inlets`); None finds it, on the site's copy only."""
     used: set = set()
+    for s in sheet.syms:
+        if faced and s.key() in faced:
+            if faced[s.key()] is None:
+                s.mirror = None if s.mirror == "y" else "y"
+            else:
+                ang, s.mirror = _through(s, faced[s.key()])
+                s.at = (*s.at[:2], ang)
     dr = Drawing(sheet, power_base)
     parts = [s for s in sheet.syms if not s.is_power and not passive_like(s)
              and len(s.visible_pins()) > 1]
@@ -2687,6 +2783,14 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
 
     # columns, wrapped so the page stays landscape
     cols = _block_order(blocks, sheet)
+    if faced is None and crossless and sheet.path.exists():
+        turn = _inlets(sheet, cols)
+        if turn:
+            return _redraw_once(Sheet(sheet.path), power_base, fronts, crossless, turn)
+    chokes = [b for col in cols for b in col if (faced or {}).get(b.syms[0].key())]
+    if chokes:
+        cols = [[b for b in col if b not in chokes] for col in cols]
+        cols = [c for c in [cols[0], chokes, *cols[1:]] if c]
     area = sum((b.box[2] - b.box[0] + BLOCK_GAP) * (b.box[3] - b.box[1] + BLOCK_GAP)
                for b in blocks) or 1.0
     max_h = max(area ** 0.5 / 1.2, max((b.box[3] - b.box[1] for b in blocks), default=0.0))
@@ -2696,6 +2800,8 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     moves = []
     for col in cols:
         y = top
+        if chokes and col is chokes:
+            y += _choke_drop(sheet, cols[0], col[0], faced)
         col_w = 0.0
         for b in col:
             h = b.box[3] - b.box[1]
@@ -5228,7 +5334,12 @@ def _draw_loops(path: Path, todo: list, first: int, ws: list, barred: set,
 
 
 RAIL_TIE_MAX = 200       # LOOP_MAX for a rail's run between connectors
+_CHOKE = re.compile(r"^F?L\d", re.I)
 _CONNECTOR = re.compile(r"^(J|P|CN|X|USB)\d", re.I)
+# a connector's value that says it is an input ("MAINS IN", "LINE IN R/GND/L"),
+# in capitals: "in" is also inches
+_INPUT = re.compile(r"(?<![A-Za-z0-9])(V?IN|INPUT|INLET)(?![A-Za-z])")
+_OUTPUT = re.compile(r"(?<![A-Za-z0-9])(V?OUT|OUTPUT|OUTLET)(?![A-Za-z])")
 
 
 def _rail_tie_nets(sheet: Sheet) -> list:

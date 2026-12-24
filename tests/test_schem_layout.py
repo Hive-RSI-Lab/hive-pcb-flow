@@ -1561,6 +1561,79 @@ def test_the_site_copy_turns_backward_pin_lines_to_the_part(tmp_path, site):
         assert "(at 0 3.81 90)" in top.read_text(encoding="utf-8")
 
 
+def _mains_in(tmp_path: Path, across: bool = False, value: str = "AC IN") -> Path:
+    """mains-psu's inlet in small: J1 through the fuse F1 to a two-winding
+    choke L1 and on to U1. The choke's windings run up and down, so the line
+    comes in and leaves on the same side; ACROSS: they run left to right."""
+    s = schlib.Sheet("inlet")
+    s.add_component("Connector_Generic:Conn_01x02", "J1", value, (25.4, 50.8))
+    s.wire_pins("J1", {"1": "AC_IN", "2": "AC_N"})
+    s.add_component("Device:Fuse", "F1", "1A", (50.8, 50.8))
+    s.wire_pins("F1", {"1": "AC_IN", "2": "AC_L"})
+    s.add_component("Device:L_Coupled", "L1", "10m", (76.2, 50.8))
+    ends = [("AC_L", "AC_N"), ("AC_LF", "AC_NF")]
+    sides: dict = {}
+    for num in "1234":
+        sides.setdefault(s._pin_out_dir("L1", num)[0], []).append(num)
+    left, right = sides[-1], sides[1]
+    s.wire_pins("L1", dict(zip(left + right, ends[0] + ends[1])) if across else
+                {left[0]: "AC_L", left[1]: "AC_LF", right[0]: "AC_N", right[1]: "AC_NF"})
+    s.add_component("Regulator_Linear:AMS1117-3.3", "U1", "AMS1117-3.3", (127.0, 50.8))
+    s.wire_pins("U1", {"1": "AC_NF", "2": "OUT", "3": "AC_LF"})
+    s.add_component("Device:R", "R1", "1k", (152.4, 50.8))
+    s.wire_pins("R1", {"1": "OUT", "2": "AC_NF"})
+    return s.save(tmp_path, readable=False)
+
+
+@pytest.mark.parametrize("site", [True, False])
+@pytest.mark.parametrize("across", [False, True])
+def test_the_site_copy_reads_from_the_inlet_through_the_fuse_and_choke(
+        tmp_path, site, across):
+    """mains-psu: the connector symbol has its pins on the left, so the fuse
+    was drawn left of the inlet that feeds it, and the choke stood off the
+    line with its input and output on the same side. In the site's copy the
+    line runs J1, F1, L1, U1. Twins: a choke drawn across is not turned, and
+    a run on the board itself leaves both as they were."""
+    top = _mains_in(tmp_path, across)
+    before = sl.netlist(top)
+    drawn = sl.Sheet(top)
+    fed = {p.num for s in drawn.syms if s.ref == "L1" for p in s.visible_pins()
+           if {"AC_L", "AC_N"} & set(drawn.pin_net[(s.key(), p.num)].names())}
+    assert len(fed) == 2
+    _report, code = sl.run(top, tmp_path / "site" if site else None)
+    assert code == 0
+    out = tmp_path / "site" / top.name if site else top
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    sheet = sl.Sheet(out)
+    at = {s.ref: s for s in sheet.syms if not s.is_power}
+    x = {ref: s.at[0] for ref, s in at.items()}
+    assert (x["J1"] < x["F1"]) == site
+    choke = at["L1"]
+    assert (choke.at[2] % 180 == 90) == (site and not across)
+    if site:
+        assert x["F1"] < x["L1"] < x["U1"]
+        px = {p.num: choke.pin_page(p)[0] for p in choke.visible_pins()}
+        assert max(px[n] for n in fed) < min(px[n] for n in px if n not in fed)
+
+
+@pytest.mark.parametrize("value, turned", [
+    ("LINE IN R/GND/L", True), ("VIN 12V", True), ("DC INPUT", True),
+    ("SPK L +/-", False), ("SERVO", False), ("HX PZ2.54-1x7P", False),
+    ("AC IN/OUT", False), ("0.1 in header", False), ("MAIN", False)])
+def test_only_a_connector_that_says_input_is_turned(tmp_path, value, turned):
+    """pcb-0017-a: its speaker outputs J3 and J4 also lead into series parts,
+    and turned like an inlet they stood left of the amplifier that drives
+    them. flex-link's servo output and pcb-0021-a's header the same."""
+    top = _mains_in(tmp_path, value=value)
+    before = sl.netlist(top)
+    _report, code = sl.run(top, tmp_path / "site")
+    assert code == 0
+    out = tmp_path / "site" / top.name
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    x = {s.ref: s.at[0] for s in sl.Sheet(out).syms if not s.is_power}
+    assert (x["J1"] < x["F1"]) == turned
+
+
 @pytest.mark.parametrize("width", [25.4, 50.8, 76.2])
 def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     """esp32c3-node's root: fitted first, the drawing went on an A5 with
