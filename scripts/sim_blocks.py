@@ -76,6 +76,7 @@ for _p in (str(ROOT), str(SCRIPTS), str(SCRIPTS / "lib")):
 
 import yaml  # noqa: E402
 
+import check_ldo_esr as ldo_esr  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import sim_board as sb  # noqa: E402
@@ -306,6 +307,117 @@ def _row_fsw(bd: Board, c: dict, row: dict):
                  f"(converter_fsw.yaml {row['match']})")
 
 
+# an ohm figure anywhere in a text: "ESR 0.8ohm", "800m\u03a9@100kHz", "15 mOhm".
+# A bare R is left out: "X7R" holds "7R".
+_OHM_TEXT = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([um\u00b5\u03bck]?)"
+                       r"(?:\u03a9|\u2126|ohms?\b)", re.I)
+_CAP_WORDS = [
+    ("polymer", re.compile(r"polymer|POSCAP|OS-?CON|\bSP-?CAP", re.I)),
+    *ldo_esr.DIELECTRIC_WORDS,
+    ("tantalum", re.compile(r"\bCA45|\b[25]9[1-5]D\d", re.I)),
+    ("electrolytic", re.compile(r"alumini?um", re.I)),
+]
+_CAP_FPS = [*ldo_esr.DIELECTRIC_LIBS,
+            ("tantalum", re.compile(r"CASE-[A-EVXY]_\d{4}", re.I)),
+            ("electrolytic", re.compile(r"CAP-(?:SMD|TH)_BD", re.I)),
+            # a plain chip outline: C0402, C_0805, lib:C_1210_3225Metric
+            ("ceramic", re.compile(r"(?:^|:)C_?\d{4}(?:_|$)", re.I))]
+
+
+def ohms_in(text) -> float | None:
+    """The first resistance a text gives, or None. engcalc.parse_value reads
+    the first word only: "15 m\u03a9" is 15 to it, "800m\u03a9@100kHz" nothing."""
+    m = _OHM_TEXT.search(str(text or ""))
+    if not m:
+        return None
+    mult = {"": 1.0, "k": 1e3, "K": 1e3, "m": 1e-3, "M": 1e6}
+    return float(m.group(1)) * mult.get(m.group(2), 1e-6)
+
+
+def _cap_kind(bd: Board, ref: str) -> tuple[str | None, str]:
+    """(kind, what says so) of a capacitor: constraints ldo_caps, then the
+    words in its value, part number and parts data, then its footprint. The
+    kind is None when nothing says."""
+    cons = bd.cons or {}
+    declared = cons.get("ldo_caps") or {}
+    d = declared.get(ref)
+    said = d if isinstance(d, str) else (d or {}).get("dielectric") \
+        if isinstance(d, dict) else None
+    if said:
+        return str(said).lower(), "constraints ldo_caps"
+    part = bd.parts.get(ref) or {}
+    texts = [*bd.texts(ref), part.get("description") or "",
+             sb.attr(part, r"Dielectric|Temperature Coeff|^TC") or ""]
+    for t in texts:
+        for kind, rx in _CAP_WORDS:
+            if t and rx.search(t):
+                return kind, f"{t!r}"
+    fp = bd.comps[ref].get("footprint", "")
+    for kind, rx in _CAP_FPS:
+        if rx.search(fp):
+            return kind, f"footprint {fp}"
+    if "polarized" in (sb.attr(part, r"^Polarity") or "").lower():
+        return "electrolytic", "its parts data says polarized"
+    return None, ""
+
+
+def _cap_esr(bd: Board, ref: str) -> tuple[float | None, str]:
+    """(ohms, source) of a capacitor's stated ESR: constraints ldo_caps
+    esr_ohm, the parts data's ESR attribute, a resistance in its value."""
+    cons = bd.cons or {}
+    declared = cons.get("ldo_caps") or {}
+    d = declared.get(ref)
+    e = d.get("esr_ohm") if isinstance(d, dict) else None
+    if isinstance(e, (int, float)) and not isinstance(e, bool) and e > 0:
+        return float(e), "constraints ldo_caps"
+    for text, src in (
+            (sb.attr(bd.parts.get(ref), r"Equivalent Series Res|^ESR"),
+             "its parts data"), (bd.comps[ref]["value"], "its value text")):
+        e = ohms_in(text)
+        if e:
+            return e, src
+    return None, ""
+
+
+# stand-ins while nothing states a bulk capacitor's ESR: the middle of a wide
+# class (as pdnlib.ESR_BULK_OHM), never a value to judge a load step by
+ESR_STAND_IN = {"electrolytic": 0.10, "tantalum": 0.10, "polymer": 0.02}
+
+
+def _output_bank(bd: Board, caps: list[dict], vout: float) -> dict:
+    """What the regulator block needs of the output capacitors: the bulk
+    (tantalum, electrolytic, polymer, or any the constraints give an ESR) as
+    cout with its own esr, the ceramics as cfast beside it, or ceramics alone
+    as cout. {p: block keys, src: what the ESR rests on, unread: refs}."""
+    bulk, cer, unread = [], [], []
+    for e in caps:
+        kind, _why = _cap_kind(bd, e["ref"])
+        esr, src = _cap_esr(bd, e["ref"])
+        if kind in ESR_STAND_IN or src == "constraints ldo_caps":
+            bulk.append((e, kind or "capacitor", esr, src))
+        else:
+            cer.append(e)
+            if kind is None:
+                unread.append(e["ref"])
+    fast = sum(bd.c_eff(e, vout) for e in cer)
+    if not bulk:
+        return {"p": {"cout": fast}, "unread": unread}
+    p = {"cout": sum(e["value"] if k in ESR_STAND_IN else bd.c_eff(e, vout)
+                     for e, k, _r, _s in bulk)}
+    p["esr"] = 1 / sum(1 / (r or ESR_STAND_IN.get(k, 0.1))
+                       for _e, k, r, _s in bulk)
+    if fast:
+        p["cfast"] = fast
+    lost = [f"{e['ref']} ({bd.comps[e['ref']]['value']}, {k})"
+            for e, k, r, _s in bulk if not r]
+    if lost:
+        p["esr_unknown"] = ", ".join(lost)
+    said = [f"{e['ref']} {r:.3g} ohm ({s})" if r else
+            f"{e['ref']} not stated, {ESR_STAND_IN[k]:g} ohm stands in "
+            f"({k})" for e, k, r, s in bulk]
+    return {"p": p, "src": "; ".join(said), "unread": unread}
+
+
 # a capacitor this large straight to ground is a supply's; a switch node
 # carries a snubber of a few nF at most
 SW_NODE_C_MAX = 47e-9
@@ -434,20 +546,28 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             continue
         # the block's cout is what is left after DC bias, not the nameplate
         nom = sum(e["value"] for e in caps)
-        p["cout"] = sum(bd.c_eff(e, vout) for e in caps)
+        bank = _output_bank(bd, caps, vout)
+        p.update(bank["p"])
+        left = p["cout"] + p.get("cfast", 0)
         r["cout_refs"] = [e["ref"] for e in caps]
-        if p["cout"] < nom:
+        if left < nom * (1 - 1e-9):
             r["cout_src"] = (f"{nom * 1e6:.4g} uF nameplate derated to "
-                             f"{p['cout'] * 1e6:.4g} uF at {vout:.4g} V "
+                             f"{left * 1e6:.4g} uF at {vout:.4g} V "
                              "(lib/mlcc)")
+        if bank.get("src"):
+            r["esr_src"] = bank["src"]
+        if bank["unread"]:
+            r["cap_kind_gap"] = (
+                f"{ref} output capacitors {', '.join(bank['unread'])} taken "
+                "as ceramic: nothing says their kind (constraints ldo_caps)")
         if r["topology"] != "ldo":
             ind = r["ind"]
             p["l"] = ind["value"]
             irow = _row(ind_rows, *bd.texts(ind["ref"]))
             if irow and irow.get("isat_a"):
                 p["isat"] = float(irow["isat_a"])
-            dcr = engcalc.parse_value(sb.attr(bd.parts.get(ind["ref"]),
-                                              r"DC Resistance|^DCR") or "")
+            txt = sb.attr(bd.parts.get(ind["ref"]), r"DC Resistance|^DCR")
+            dcr = ohms_in(txt) or engcalc.parse_value(txt or "")
             if dcr:
                 p["dcr"] = dcr
             frow = _row(fsw_rows, *texts)
@@ -471,11 +591,12 @@ def regulator_spec(r: dict) -> dict:
     p = dict(r["p"], id=r["id"])
     spec = eng_blocks.bench("regulator", p)
     spec.setdefault("assumed", [])
-    for k in ("vout_src", "iout_src", "fsw_src", "cout_src"):
+    for k in ("vout_src", "iout_src", "fsw_src", "cout_src", "esr_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
-    if r.get("gap"):
-        spec["assumed"].append(r["gap"])
+    for k in ("gap", "cap_kind_gap"):
+        if r.get(k):
+            spec["assumed"].append(r[k])
     return spec
 
 
@@ -1015,7 +1136,8 @@ def sequence_spec(bd: Board, regs: list[dict], skipped: list):
                     en = {}
         rails.append({"name": r["out"], "ref": r["ref"], "vout":
                       r["p"]["vout"], "input": src["out"] if src else root,
-                      "en": en, "cout": r["p"]["cout"],
+                      "en": en,
+                      "cout": r["p"]["cout"] + r["p"].get("cfast", 0),
                       "iout": r["p"]["iout"]})
     for r in regs:
         if r not in chain:

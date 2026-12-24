@@ -683,6 +683,9 @@ Consumers per key (script -> phase):
   // Where the window has a floor (LM1117 0.3 ohm), only esr_min_ohm with
   // esr_source (the capacitor datasheet's minimum ESR and where it is) or a
   // series resistor shows it; else ldo_esr_floor_unproven (#1589).
+  // sim_blocks reads the dielectric and esr_ohm too, for any regulator's
+  // output capacitors: without an ESR for a tantalum, electrolytic or
+  // polymer it reports the load step and phase margin and judges neither.
   "ldo_caps": {"C5": {"dielectric": "tantalum", "esr_min_ohm": 0.5,
                       "esr_source": "T520 datasheet p. 2"},
                "C7": {"dielectric": "ceramic", "esr_ohm": 0.5}},
