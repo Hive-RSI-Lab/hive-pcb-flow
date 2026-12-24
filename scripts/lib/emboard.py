@@ -19,8 +19,9 @@ The model:
     frequency-flat loss (0.3 dB on 50 mm at 100 MHz on vna-verify). Add
     dielectric and conductor loss with lib/emloss (`sim_solve board` does), not
     here, or pass deck(dielectric=) for wideband poles in the deck;
-  - barrels are PEC posts (square, the drill's area) between the layers
-    they span;
+  - barrels are PEC posts between the layers they span: square, and sized to
+    act on the grid like the round barrel (`barrel_half`), each face on a mesh
+    line (`_barrel_pins`, `_barrels_on_lines`);
   - a port sits on the region's edge (the region is cut at its plane): the
     copper of every layer that crosses the edge near it is carried straight
     out as a feed (`feed_len`, half a wavelength), the coplanar ground on
@@ -49,6 +50,7 @@ from __future__ import annotations
 
 import bisect
 import cmath
+import itertools
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -224,6 +226,67 @@ def extract(pcb, region, parts: dict | None = None, layers: list[str] | None = N
 
 
 # ================================================================ mesh
+
+def barrel_half(d: float, fine: float) -> float:
+    """Half the side of the square post that acts like a round barrel of
+    diameter d on a grid of `fine` cells. Seen from outside a conductor is its
+    logarithmic-capacity radius: d/2 for the round one, 0.59017 times the side
+    for a square, and a square on a grid acts about 0.07 cell wider on each side
+    than drawn (0.09 at 2 cells a side, 0.05 at 12: the 5-point grid's own
+    Green's function, solved exactly). The square of the drill's area, used
+    before, acts 4.6 % too wide before the grid adds its share. fine = 0 is the
+    square for a mesh that follows it (Palace)."""
+    return 0.5 * d / (2 * 0.59017) - 0.07 * fine
+
+
+def barrel_faces(d: float, fine: float) -> float | None:
+    """`barrel_half`, or None for a barrel under about a cell: a wire on one line."""
+    return barrel_half(d, fine) if d * math.sqrt(math.pi) / 2 > fine else None
+
+
+def _barrel_pins(ctx, drills) -> None:
+    """Pin the faces of the barrels' posts. Unpinned, `merge_lines` drops a face
+    that lands within fine/3 above another line, and the post, which fills only
+    the cells whole inside it, shrinks by up to a cell a side: 0.51 of its width
+    in the worst of 600 decks of random vias, and that one's stub notch 8 % low.
+    A face too near a pinned line, a conductor edge's thirds cell or a barrel's
+    face pinned before it stays off the list, and `_barrels_on_lines` moves it."""
+    for a in "xy":
+        held = list(ctx.pinned[a]) + [v for ab in ctx.edges[a] for v in ab]
+        for d in drills:
+            h = barrel_faces(d["d"], ctx.fine)
+            for v in (d[a] - h, d[a] + h) if h else ():
+                if (all(abs(v - q) >= ctx.fine / 3 for q in held)
+                        and not any(p < v < q for p, q in ctx.edges[a])):
+                    ctx.pinned[a].append(v)
+                    held.append(v)
+
+
+def _barrels_on_lines(csx, drills, lines, fine: float) -> None:
+    """Put every post's faces on mesh lines: a face between two lines is a face
+    at the inner one. Of the two lines nearest each face, the four that keep the
+    post's mean side (what sets its acting radius) and its centre, so an axis
+    held narrow by a conductor's edge is made up on the other. The side counts
+    most: in a 1 mm clearance hole a 0.25 mm barrel 9 % too thin is 6 % low in
+    capacitance, one 0.016 mm off its centre 0.1 % high."""
+    boxes = next((b for _, a, _, b in csx.props if a["Name"] == "barrels"), [])
+    for d in drills:
+        h = barrel_faces(d["d"], fine)
+        if not h:
+            continue
+        spans = []
+        for a in "xy":
+            lo, hi = (sorted(lines[a], key=lambda q: abs(q - d[a] - s * h))[:2] for s in (-1, 1))
+            spans.append([(p - d[a], q - d[a]) for p in lo for q in hi if p < q])
+        if not all(spans):
+            continue
+        (x0, x1), (y0, y1) = min(itertools.product(*spans), key=lambda f: (
+            abs(sum(q - p for p, q in f) / 2 - 2 * h) + sum(abs(p + q) / 2 for p, q in f)
+            + 0.1 * sum(abs(p + h) + abs(q - h) for p, q in f)))
+        for i, b in enumerate(boxes):
+            if all(abs(b[1][k] - d[a] + h) < 1e-9 and abs(b[2][k] - d[a] - h) < 1e-9 for k, a in enumerate("xy")):
+                boxes[i] = (b[0], (d["x"] + x0, d["y"] + y0, b[1][2]), (d["x"] + x1, d["y"] + y1, b[2][2]))
+
 
 def merge_lines(vals, min_step: float, pinned=(), first=()) -> list[float]:
     """Sorted lines at least min_step apart; a pinned line never moves and
@@ -725,9 +788,9 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
                 ctx.zones["y"] += _zones(ey, 2 * fine)
     for d in geo.get("drills", []):
         if d["top"] in stack.z and d["bot"] in stack.z:
-            a = d["d"] * math.sqrt(math.pi) / 4
-            ctx.fixed["x"] += [d["x"] - a, d["x"] + a] if 2 * a > fine else [d["x"]]
-            ctx.fixed["y"] += [d["y"] - a, d["y"] + a] if 2 * a > fine else [d["y"]]
+            a = barrel_faces(d["d"], fine)
+            ctx.fixed["x"] += [d["x"] - a, d["x"] + a] if a else [d["x"]]
+            ctx.fixed["y"] += [d["y"] - a, d["y"] + a] if a else [d["y"]]
     for (xy, top, bot, k) in stitch:
         ctx.fixed["xy"[1 - ports[k].axis]].append(xy[1 - ports[k].axis])
     for lp in geo.get("lumped", []):
@@ -782,7 +845,7 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     post = csx.metal("barrels") if (geo.get("drills") or stitch) else None
     for d in geo.get("drills", []):
         if d["top"] in stack.z and d["bot"] in stack.z:
-            a = d["d"] * math.sqrt(math.pi) / 4
+            a = barrel_faces(d["d"], fine) or d["d"] * math.sqrt(math.pi) / 4
             za, zb = sorted((stack.z[d["top"]], stack.z[d["bot"]]))
             csx.box(post, (d["x"] - a, d["y"] - a, za), (d["x"] + a, d["y"] + a, zb), prio=20)
     for (xy, top, bot, k) in stitch:
@@ -799,6 +862,8 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     if extra:
         extra(csx, ctx)
 
+    posts = [d for d in geo.get("drills", []) if d["top"] in stack.z and d["bot"] in stack.z]
+    _barrel_pins(ctx, posts)
     lines = {}
     for a, (lo, hi) in (("x", (dom[0], dom[2])), ("y", (dom[1], dom[3]))):
         lines[a] = mesh_axis(ctx.fixed[a] + list(region[0::2] if a == "x" else region[1::2]),
@@ -808,6 +873,7 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     lines["z"] = smooth_lines(merge_lines(zfix + [zbot, ztop], fz / 1.6, ctx.pinned["z"]), coarse)
     for a in "xyz":
         csx.add_lines(a, lines[a])
+    _barrels_on_lines(csx, posts, lines, fine)
 
     # ports: a 50 ohm end one cell in from each feed's end, the probes
     csx.fdtd["NumberOfTimesteps"] = record_steps(lines, f_max, stack.er_max())

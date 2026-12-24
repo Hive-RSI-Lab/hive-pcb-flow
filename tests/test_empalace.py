@@ -63,6 +63,13 @@ def test_spec_keeps_barrels_and_parts(tmp_path):
     assert where["floor"] == "pec"
     # two drills and the stitching along both feeds
     assert len(spec["posts"]) > 2
+    # a drill's post is the square whose logarithmic capacity (0.59017 of its
+    # side) is the round barrel's radius: the deck's own is fitted to FDTD's grid
+    assert len(geo["drills"]) == 2
+    for d in geo["drills"]:
+        x0, y0, z0, x1, y1, z1 = min(spec["posts"], key=lambda p: math.dist(((p[0] + p[3]) / 2, (p[1] + p[4]) / 2), (d["x"], d["y"])))
+        assert [0.59017 * (x1 - x0), 0.59017 * (y1 - y0)] == pytest.approx([d["d"] / 2] * 2, rel=1e-6)
+        assert [(x0 + x1) / 2, (y0 + y1) / 2] == pytest.approx([d["x"], d["y"]], abs=1e-9) and z1 > z0
     r = [q for q in spec["ports"] if not q["excitable"]]
     assert len(r) == 1 and r[0]["r"] == 49.9 and r[0]["dir"] == "+X"
     assert {p[2] for p in r[0]["pts"]} == {1.4}

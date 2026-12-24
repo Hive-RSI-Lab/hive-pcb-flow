@@ -145,6 +145,12 @@ def mesh_spec(geo, ports, f_max, *, feed_len=None, refine=1.0, **deck_kw) -> tup
     posts = []
     for prim in _unmerged(csx, "barrels"):
         _, a_, b_ = prim
+        for d in geo.get("drills", []):     # FDTD's post is fitted to its grid: here the mesh follows it
+            if (a_[0] < d["x"] < b_[0] and a_[1] < d["y"] < b_[1]
+                    and sorted(st.z.get(d[k], math.nan) for k in ("top", "bot")) == [a_[2], b_[2]]):
+                h = eb.barrel_half(d["d"], 0.0)
+                a_, b_ = (d["x"] - h, d["y"] - h, a_[2]), (d["x"] + h, d["y"] + h, b_[2])
+                break
         posts.append([a_[0], a_[1], a_[2], b_[0], b_[1], b_[2]])
     for lp in geo.get("lumped", []):
         ax = 0 if lp["axis"] == "x" else 1
