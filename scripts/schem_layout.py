@@ -2548,10 +2548,16 @@ def _label_spot(dr: Drawing, net: Net, name: str):
                     if (at := (c[0] + i, c[1] - j)) not in dr.blocked
                     and dr.front_level.get(at) and dr.fronts[at] != net.id
                     and not dr.wires.get(dr.fronts[at]))
-        # by the pin only where that is clearer than the open wire: LED_STATUS
-        # fits there and nowhere else beside HALL_C's name (bldc-drive mcu)
+        # by the pin only where no open wire holds the name clear as drawn:
+        # LED_STATUS fits there and nowhere else beside HALL_C's name
+        # (bldc-drive mcu), while BLEED_X, moved there for a hit that rounding
+        # made, sent the bridge's wire all the way round it (mains-psu)
+        meets = _meets_name(dr, box)
+        crossed = any((c[0] + i, c[1] - 1) in dr.hwires for i in range(need))
+        fits = c not in dr.stub_cells and not (
+            meets or crossed or any(_overlap(box, b) for b in dr.fixed_text))
         at_tip = dr.stub_cells.get(c, 4) == 0
-        score = (hits, _meets_name(dr, box), at_tip, c in dr.stub_cells, c[1], c[0])
+        score = (not fits, hits, meets, at_tip, c in dr.stub_cells, c[1], c[0])
         if best is None or score < best[0]:
             best = (score, c)
     return best[1] if best else None

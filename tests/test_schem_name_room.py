@@ -101,8 +101,12 @@ def test_a_ports_letters_start_where_they_are_drawn():
 def test_a_label_takes_its_pins_stub_only_when_the_open_wire_is_worse():
     dr, net = _row(20)
     assert sl._label_spot(dr, net, "SW") == (14, 44)
+    # rounded cells alone don't count: BLEED_X moved to its pin for them, and
+    # the bridge's wire then went all the way round it (mains-psu)
     for x in range(14, 32):
         dr.blocked[(x, 43)] = "text"
+    assert sl._label_spot(dr, net, "SW") == (14, 44)
+    dr.fixed_text.append((*sl.pos((14, 43)), *sl.pos((32, 44))))
     assert sl._label_spot(dr, net, "SW")[0] < 14
 
 
