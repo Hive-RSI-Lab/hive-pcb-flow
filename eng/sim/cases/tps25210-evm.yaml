@@ -34,6 +34,9 @@ rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    err: -0.27835
+    meas: 0.485
+    read: 0.01
     blind: 0.35
     defn: >-
       input current while the output rises, along the ramp's plateau,
@@ -41,6 +44,14 @@ rows:
   - key: rise
     kind: t_start
     metric: out_rise
+    err: 0.29871
+    meas: 0.00616
+    read: 0.0001
+    cause: >-
+      Input: the slew rate. The rule took the data sheet's table, 0.5 V/ms,
+      stated at 2.7 V in. The board rose at about 0.64 V/ms, close to the 0.61
+      that the sheet's equation gives; with that the rise is 6 % long and the
+      current 12 % low. The prediction stays as frozen.
     blind: 0.0080001
     defn: >-
       output from 10 to 90 % of its final value, s

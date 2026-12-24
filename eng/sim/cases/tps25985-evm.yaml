@@ -39,6 +39,9 @@ rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    err: -0.096876
+    meas: 34.9
+    read: 0.7
     blind: 31.519
     defn: >-
       input current while the output rises, at the top of the ramp, where the load adds to it,
@@ -46,6 +49,9 @@ rows:
   - key: rise
     kind: t_start
     metric: out_rise
+    err: 0.097547
+    meas: 0.00735
+    read: 0.00015
     blind: 0.008067
     defn: >-
       output from 10 to 90 % of its final value, s

@@ -28,10 +28,16 @@ notes:
     No load.
   - >-
     The block has no current limit. The bench supply is set to 5 A.
+  - >-
+    Seen on the plot afterwards: the plateau droops from 0.95 to 0.81 A. The
+    value scored is the middle.
 rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    err: 0.043927
+    meas: 0.89
+    read: 0.03
     blind: 0.92909
     defn: >-
       input current while the output rises, along the ramp's plateau,
@@ -39,6 +45,9 @@ rows:
   - key: rise
     kind: t_start
     metric: out_rise
+    err: -0.068213
+    meas: 0.0224
+    read: 0.0003
     blind: 0.020872
     defn: >-
       output from 10 to 90 % of its final value, s
