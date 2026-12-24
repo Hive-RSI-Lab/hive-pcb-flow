@@ -388,6 +388,9 @@ What moved where:
   in a log. The build now links `../lib` and stops when the denoiser would not
   load, and `render.py --ray` passes krbr's warning on in `stderr_tail`
   (`tests/test_ray_render.py`).
+- `scripts/board_diff.py` draws and lists what changed between two versions of
+  a board. Kelvin does both (fetched by `scripts/lib/kelvin_0_2_3/fetch.sh`;
+  `tests/test_board_diff.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps

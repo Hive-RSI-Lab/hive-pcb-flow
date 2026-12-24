@@ -459,6 +459,25 @@ def check_krbr(resolved: dict) -> dict:
                  KRBR_HELP, warn=True)
 
 
+KELVIN_HELP = (
+    "Fetch it with scripts/lib/kelvin_0_2_3/fetch.sh (Linux x86_64, no root), "
+    "or set HWDE_KELVIN. Optional: only board_diff.py needs it."
+)
+
+
+def check_kelvin(resolved: dict) -> dict:
+    """Optional like krbr: absence warns, a bad HWDE_KELVIN pin fails."""
+    try:
+        exe = env.find_kelvin()
+    except env.EnvError as e:
+        return check("kelvin", False, str(e), KELVIN_HELP)
+    resolved["kelvin"] = str(exe) if exe else None
+    return check("kelvin", exe is not None,
+                 str(exe) if exe else
+                 "no kelvin/kelvin in the tools folder and HWDE_KELVIN not set",
+                 KELVIN_HELP, warn=True)
+
+
 SOLVERS_HELP = (
     "The simulators beyond KiCad's ngspice (Xyce, openEMS, Palace, gmsh, FastHenry2, "
     "FasterCap, OpenVAF) come from an unpacked IIC-OSIC-TOOLS image: unpack "
@@ -530,6 +549,7 @@ def main(argv: list[str] | None = None) -> int:
         checks.append(check_lualatex(resolved))
         checks.append(check_ngspice(resolved))
         checks.append(check_krbr(resolved))
+        checks.append(check_kelvin(resolved))
         checks.append(check_solvers(resolved))
         checks.append(check_git())
         checks.append(check_impedance_solver())

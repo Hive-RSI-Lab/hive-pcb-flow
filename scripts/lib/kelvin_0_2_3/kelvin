@@ -1,0 +1,12 @@
+#!/bin/sh
+# Kelvin with no network and an empty home folder. It can read the rest of
+# this machine, and write only the folder it is started in and its own cache.
+D=$(dirname "$(readlink -f "$0")")
+C=${XDG_CACHE_HOME:-$HOME/.cache}/hwde/kelvin
+mkdir -p "$C" || exit 1
+find "$C" -name '*.ktri' -mtime +30 -delete      # one for each board it drew
+exec bwrap --ro-bind / / --proc /proc --dev /dev \
+  --tmpfs "$HOME" --tmpfs /tmp --tmpfs /run \
+  --ro-bind "$D" "$D" --bind "$C" "$C" --bind "$PWD" "$PWD" --chdir "$PWD" \
+  --clearenv --setenv HOME "$C" --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 \
+  --unshare-net --unshare-pid --unshare-ipc --die-with-parent "$D/bin/kelvin" "$@"
