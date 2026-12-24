@@ -3870,6 +3870,17 @@ def test_a_net_left_unjudged_fails_the_release_gate(tmp_path_factory,
     assert m["violations"] == [] and m["coverage"]["not_judged"]
 
 
+def test_a_ground_listed_first_is_judged_last(tmp_path_factory, monkeypatch):
+    """A 10-layer card listed its 16 A ground first: the ground alone spent
+    the 600 s and none of the 31 supplies after it was judged."""
+    bg = _board(tmp_path_factory, "budgetgnd", _GND_RETURN_BODY)
+    _expire_on(monkeypatch, "GND")
+    payload = _run_cli(bg, [{"net": "GND", "current_a": 5.0},
+                            {"net": "VBUS", "current_a": 5.0}])
+    assert [c["net"] for c in payload["checked"]] == ["VBUS"]
+    assert payload["timed_out_nets"] == ["GND"]
+
+
 def test_budget_default_sits_under_the_harness_cap(tmp_path_factory):
     assert 0 < check_current.TIME_BUDGET_S < 900
     bg = _board(tmp_path_factory, "budget0", _GND_RETURN_BODY)
