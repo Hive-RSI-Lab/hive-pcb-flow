@@ -15,8 +15,11 @@ with the layout here, from the same source files, and runs this checkout's
 schem_lint on both. A sheet whose count of any fault went up is a rise. Each
 board is drawn twice over: `board` is schem_layout in place, what the board's
 own schematic gets, and `site` is schem_layout --out-dir, the copy a reader
-gets. When no file the layout imports changed, nothing is drawn (`skipped`
-says so) unless you pass --force.
+gets; a rise that is the same in the two is one rise, in `both`. A board the
+change takes off the list is drawn all the same, as long as its file is there.
+When no file the layout imports changed, nothing is drawn (`skipped`
+says so) unless you pass --force. A new version of a library or of KiCad is not
+seen: both sides are drawn with what is installed.
 
 `count` is one of schem_lint's, or: `refused`, the redraw gave the sheet back
 as it was; `no_base`, the base's layout could not draw the board at all, so
@@ -58,9 +61,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = "reference/schem_compare.yaml"
 LAYOUT = "scripts/schem_layout.py"
 DRAWINGS = ("board", "site")
+BOTH = "both"
 ALL = "(all sheets)"
 BOARD_FILES = (".kicad_sch", ".kicad_pro", ".kicad_sym", ".kicad_prl")
 LIB_TABLES = ("sym-lib-table", "fp-lib-table")
+_SHEETFILE = re.compile(r'\(property "Sheetfile" "([^"]+)"')
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -140,7 +145,8 @@ def judge(rises: list[dict], accept: list[dict], spent: list[dict]) -> tuple[lis
     bad, ok, used = [], [], []
     for r in rises:
         for e in live:
-            if all(e[k] == r[k] for k in ("board", "drawing", "sheet", "count")) and r["now"] <= e["to"]:
+            if (all(e[k] == r[k] for k in ("board", "sheet", "count")) and r["now"] <= e["to"]
+                    and e["drawing"] in (r["drawing"], BOTH)):
                 ok.append({**r, "why": e["why"]})
                 used.append(e)
                 break
@@ -176,6 +182,35 @@ def rows(board: str, drawing: str, was: dict, now: dict) -> list[dict]:
     return out
 
 
+def merged(rises: list[dict]) -> list[dict]:
+    """A rise that is the same in the two drawings of a board said once."""
+    out: list[dict] = []
+    for r in rises:
+        for o in out:
+            if o["drawing"] != r["drawing"] and all(o[k] == r[k] for k in ("board", "sheet", "count", "was", "now")):
+                o["drawing"] = BOTH
+                break
+        else:
+            out.append(dict(r))
+    return out
+
+
+def whole(top: Path) -> None:
+    """Every sheet under `top` is there and has a file name of its own (the lint reports by name)."""
+    seen: dict[str, Path] = {}
+    todo = [top.resolve()]
+    while todo:
+        p = todo.pop()
+        if seen.get(p.name) == p:
+            continue
+        if p.name in seen:
+            raise CompareError(f"{top.name}: two sheets are called {p.name}: {seen[p.name]} and {p}")
+        if not p.is_file():
+            raise CompareError(f"{top.name}: no sheet file {p}")
+        seen[p.name] = p
+        todo += [(p.parent / f).resolve() for f in _SHEETFILE.findall(p.read_text(encoding="utf-8"))]
+
+
 def tool(args: list, limit: int) -> tuple[int, dict]:
     """A script's exit code and JSON; CompareError when it broke."""
     env = {**os.environ, "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -206,6 +241,7 @@ def draw(tree: Path, top: Path, drawing: str, dest: Path, limit: int) -> tuple[P
                 shutil.copy2(f, dest / f.name)
         args = ["--sch", dest / top.name]
     _code, rep = tool([tree / LAYOUT, *args], limit)
+    whole(dest / top.name)
     return dest / top.name, sorted(s for s, v in rep["sheets"].items() if v["status"] == "failed")
 
 
@@ -228,6 +264,7 @@ def pair(trees: tuple[Path, Path], name: str, top: Path, drawing: str, work: Pat
          limit: int) -> tuple[list[dict], dict]:
     """(rises, {count: [was, now]}) of one board, drawn by the old layout and the new."""
     old, new = trees
+    whole(top)
     top_new, back_new = draw(new, top, drawing, work / "new", limit)
     try:
         top_old, back_old = draw(old, top, drawing, work / "old", limit)
@@ -252,15 +289,15 @@ def compare(trees: tuple[Path, Path], boards: dict[str, Path], work: Path, *,
         for (name, drawing), w in waits.items():
             try:
                 found, tot = w.result()
-            except (CompareError, OSError) as e:
-                errors.append(f"{name} ({drawing}): {e}")
+            except Exception as e:  # noqa: BLE001 - one board's trouble must not hide the others' rises
+                errors.append(f"{name} ({drawing}): {type(e).__name__}: {e}")
                 continue
             rises += found
             for k, (a, b) in tot.items():
                 t = sums.setdefault(k, [0, 0])
                 t[0] += a
                 t[1] += b
-    return rises, sums, errors
+    return merged(rises), sums, errors
 
 
 def run(args) -> dict:
@@ -272,6 +309,7 @@ def run(args) -> dict:
         for t in tops:
             if not t.is_file():
                 raise CompareError(f"no such schematic: {t}")
+            whole(t)
         was, now = (lint(t, args.limit) for t in tops)
         if tops[0].name in was["sheets"]:   # the two top sheets are one sheet, whatever the files are called
             was["sheets"][tops[1].name] = was["sheets"].pop(tops[0].name)
@@ -296,7 +334,10 @@ def run(args) -> dict:
             return report
         spent = []
         if (old / CONFIG).is_file():
-            spent = read_config((old / CONFIG).read_text(encoding="utf-8"))[1]
+            before, spent = read_config((old / CONFIG).read_text(encoding="utf-8"))
+            if not args.sch:   # taking a board off the list does not hide what the change does to it
+                boards |= {b: (ROOT / b).resolve() for b in before if b not in boards and (ROOT / b).is_file()}
+                report["boards"] = len(boards)
         rises, sums, errors = compare((old, new), boards, Path(td) / "work", jobs=args.jobs, limit=args.limit)
     bad, ok, unused = judge(rises, accept, spent)
     report.update(rises=bad, accepted=ok, totals=sums, unused_accept=unused, errors=errors,
@@ -319,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         report = run(args)
-    except (CompareError, OSError, ValueError, SyntaxError, yaml.YAMLError, tarfile.TarError) as e:
+    except Exception as e:  # noqa: BLE001 - exit 1 is for a rise only
         report = {"script": "schem_compare", "status": "error", "error": f"{type(e).__name__}: {e}"}
     for r in report.get("rises", []):
         print(f"worse: {r['board']} ({r['drawing']}) {r['sheet']}: {r['count']} {r['was']} -> {r['now']} "

@@ -11,7 +11,6 @@ on:
       - "eng/**"
       - ".github/actions/hwde-tools/**"
       - ".github/workflows/drawings.yml"
-  workflow_dispatch:
 concurrency:
   group: drawings-${{ github.ref }}
   cancel-in-progress: true
