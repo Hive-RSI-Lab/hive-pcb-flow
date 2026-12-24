@@ -3837,6 +3837,10 @@ def test_a_front_ends_supply_capacitors_stand_under_its_converter(tmp_path, both
     assert sl._lift_feet(path, path, before) == 0
     assert {s.ref: s.at for s in sl.Sheet(path).syms if s.ref in ("C20", "C22", "R20")} \
         == {r: at[r] for r in ("C20", "C22", "R20")}
+    # its heading stands over the first row: over the second it named that alone
+    assert "Supply capacitors" in sl._title_blocks(path, path, before)
+    spot = re.search(r'\(text "Supply capacitors".*?\(at \S+ (\S+) ', path.read_text(encoding="utf-8"))
+    assert adc[3] < float(spot[1]) < at["C22"][1]
 
 
 def test_asking_for_a_front_ends_titles_moves_nothing(tmp_path):

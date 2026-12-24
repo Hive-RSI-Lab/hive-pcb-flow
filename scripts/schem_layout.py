@@ -5182,8 +5182,15 @@ def _title_blocks(path: Path, top: Path, before) -> list[str]:
     kept = []
     for name, own in titles:
         ids = {id(s) for s in own}
-        spot = _title_spot(name, [b for s, b in bodies if id(s) in ids],
-                           [b for s, b in bodies if id(s) not in ids], ink, area, corner)
+        mine = [b for s, b in bodies if id(s) in ids]
+        others = [b for s, b in bodies if id(s) not in ids]
+        spot = None
+        if name in _FRONT_ROWS:       # over the first row: over a lower one it named that alone
+            y = min(b[1] for b in mine)
+            first = [b for b in mine if b[1] < y + STUB]
+            spot = _title_spot(name, first, others + [b for b in mine if b[1] >= y + STUB],
+                               ink, area, corner)
+        spot = spot or _title_spot(name, mine, others, ink, area, corner)
         if spot is None:
             continue
         text = path.read_text(encoding="utf-8")
