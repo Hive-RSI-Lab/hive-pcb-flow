@@ -52,6 +52,10 @@ Findings:
   usb_choke_shorts_pair  error: D+ walks into D- through a choke's winding
                          (D+ and D- on one winding: a turned or mis-pinned
                          footprint shorts the pair)
+  usb_dp_dm_swapped      error: the connector's D+ reaches the PHY's D- pin
+                         or its D- the PHY's D+ pin (the host never sees the
+                         device); a warning on a part that can swap the pair
+                         itself (usb_phys.yaml pair_swap)
   usb_c_orientation      error: a USB-C receptacle's (a connector with CC
                          pins) two D+ (or D-) pins aren't joined, so the
                          device works one way up only (a power-only
@@ -107,6 +111,11 @@ KB_YAML = HERE.parent / "reference" / "usb_phys.yaml"
 DP_RE = re.compile(r"^(D\+[12]?|DP[12]?|D_P|USB_?D\+|USB_?DP)$")
 DM_RE = re.compile(r"^(D-[12]?|D[MN][12]?|D_[MN]|USB_?D-|USB_?D[MN])$")
 CC_RE = re.compile(r"^CC[12]?$")
+# a PHY pin's own D+/D- mark: UD+, D-, DP, DM1, DPU, USB_DP, USB0_DM,
+# USBDP_DN2. A name of several functions (USBDM_DN1/PRT_DIS_M1) is read part
+# by part.
+PHY_PIN_RE = re.compile(
+    r"^(?:USB\d?_?|U)?D(?:(?P<dp>[P+])|(?P<dm>[MN-]))(?:U|\d|_\w+)?$", re.I)
 SWITCH_PREFIXES = ("Q", "U", "IC")
 # solder jumpers and solder pads: never a PHY. Two pads in line are walked
 # through (the line goes on); more is an access point on the line (a USB
@@ -129,8 +138,9 @@ def load_kb(path: Path = KB_YAML) -> dict:
     for key in ("phys", "cc_sinks"):
         for row in doc.get(key) or []:
             row["_match"] = re.compile(row["match"], re.I)
-            row["_pins"] = re.compile(row["pins"], re.I) \
-                if row.get("pins") else None
+            for key_ in ("pins", "dp_pin", "dm_pin"):
+                row["_" + key_] = re.compile(row[key_], re.I) \
+                    if row.get(key_) else None
     for row in doc.get("chokes") or []:
         row["_match"] = re.compile(row["match"], re.I)
     for row in doc.get("pd_sink_switches") or []:
@@ -427,6 +437,75 @@ def partner(dp_name: str, dm_name: str) -> bool:
     return len(diff) == 1 and diff[0][0] in "P+" and diff[0][1] in "MN-"
 
 
+def pin_line(row: dict, name: str) -> str | None:
+    """"D+" or "D-" for a PHY pin the row or its own name marks, else None
+    (also when a name's parts disagree)."""
+    found = set()
+    for part in name.split("/"):
+        if row["_dp_pin"] is not None and row["_dp_pin"].match(part):
+            found.add("D+")
+        elif row["_dm_pin"] is not None and row["_dm_pin"].match(part):
+            found.add("D-")
+        elif m := PHY_PIN_RE.match(part):
+            found.add("D+" if m["dp"] else "D-")
+    return found.pop() if len(found) == 1 else None
+
+
+def check_swap(board, bg, kb, conns) -> list:
+    """A connector's D+ on the PHY's D- pin, or its D- on the D+ pin: one
+    finding per PHY and port, naming the pins that are crossed."""
+    bus, viols, seen = kb["usb_bus"], [], set()
+    for cref, c in sorted(conns.items()):
+        lines = {}
+        for line, key in (("D+", "dp"), ("D-", "dm")):
+            for g in {board.net(cref, p) for p in c[key]}:
+                if not board.unconnected(g):
+                    lines[line, g] = walk(board, g, bus["series_max_ohm"],
+                                          kb.get("chokes"))
+        crossed = {}
+        for (line, g), w in sorted(lines.items()):
+            # D+ and D- that meet are a short, which other findings name
+            if any(o != line and w["groups"] & ow["groups"]
+                   for (o, _), ow in lines.items()):
+                continue
+            for e in w["ics"]:
+                value = board.value(e["ref"])
+                row = row_for(kb.get("phys"), value)
+                if row is None or kb["_not_phy"].search(value):
+                    continue
+                if row["_pins"] is not None \
+                        and not row["_pins"].match(e["name"]):
+                    continue
+                at = pin_line(row, e["name"])
+                if at is None or at == line \
+                        or (e["ref"], e["pin"]) in seen:
+                    continue
+                seen.add((e["ref"], e["pin"]))
+                crossed.setdefault(e["ref"], (row, []))[1].append(
+                    (line, g, e))
+        for phy, (row, hits) in sorted(crossed.items()):
+            swap = " ".join((row.get("pair_swap") or "").split())
+            what = " and ".join(
+                f"its {line} ({board.label(g)}) goes to {phy} pin {e['pin']} "
+                f"({e['name']}), a {'D-' if line == 'D+' else 'D+'} pin"
+                for line, g, e in hits)
+            fix = (f"This works only if the swap is set up: {swap}. Set it "
+                   "and say so in the waiver, or cross the two nets back"
+                   if swap else
+                   "The host never sees the device. Swap the two nets at "
+                   "one end (a series part or choke between them may be "
+                   "where they cross)")
+            viols.append(checklib.violation(
+                SCRIPT, "warning" if swap else "error",
+                pad_pos(bg, phy, hits[0][2]["pin"]), None,
+                board.label(hits[0][1]), [phy, cref],
+                f"USB D+ and D- are swapped between {cref} and {phy} "
+                f"({board.value(phy)}): {what}. {fix}", SOURCE,
+                kind="usb_dp_dm_swapped",
+                pins=[e["pin"] for _, _, e in hits]))
+    return viols
+
+
 def check_data(board, bg, kb, conns) -> tuple[list, list]:
     bus = kb["usb_bus"]
     viols, facts = [], []
@@ -692,6 +771,7 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             v, f = check_cc(board, bg, kb, cref, c)
             viols += v
             cc_facts += f
+    viols += check_swap(board, bg, kb, conns)
     v, data = check_data(board, bg, kb, conns)
     viols += v
     v, pd_facts = check_pd_switch(board, bg, kb)

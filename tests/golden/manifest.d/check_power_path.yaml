@@ -10,6 +10,44 @@ mutants:
       budget (0.5 mm F.Cu, about 1 A), which check_current passes
     expect:
       kind: path_capacity
+      severity: error
       net: VBUS
       ref: J1
       pos: [105.5, 130.2]   # the neck track's midpoint, by J1
+  power-path-shared-trunk:
+    board: usbbuck4
+    script: mutations/power_path_shared_trunk.py
+    check: check_power_path
+    defect: >-
+      SIDECAR fault: +3V3 feeds U1 1 A and J2 0.8 A, each fine alone, through
+      one 0.8 mm F.Cu track out of L1 that carries about 1.5 A
+    expect:
+      kind: path_shared
+      severity: error
+      net: "+3V3"
+      ref: J2               # a load: the whole-rail finding names the source
+      pos: [119.9, 106.9]   # the shared track, by L1
+  power-path-source-unknown:
+    board: usbbuck4
+    script: mutations/power_path_source_unknown.py
+    check: check_power_path
+    defect: >-
+      the USB input J1 is renamed X1 and VBUS budgeted 1.8 A: no part on the
+      net is known to feed it, so its thin copper has nothing to be judged from
+    expect:
+      kind: source_unknown
+      severity: error
+      net: VBUS
+      ref: U2
+  input-unfused:
+    board: usbbuck4
+    script: mutations/input_unfused.py
+    check: check_power_path
+    defect: >-
+      NETLIST fault: a bare lithium cell BT1 feeds a boost converter's supply
+      pin with no fuse, PTC, eFuse or cell protection IC in series
+    expect:
+      kind: input_unfused
+      severity: warning
+      net: /VCELL
+      ref: BT1

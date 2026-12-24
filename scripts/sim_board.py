@@ -82,6 +82,26 @@ Findings (violation kind; severity):
                           max (error), or below the lowest Vgs its RDS(on)
                           is specified at (warning): a switch that never
                           turns on, or runs hot, at the low end of a rail
+  gate_driver_vgs_over    a gate driver whose drive supply puts more on a
+                          FET's gate than its Vgs rating (error), or more
+                          than 85 % of it (warning). A gate with a zener or
+                          TVS on it is listed, not judged
+  crystal_load_mismatch   the two load caps in series plus 2-5 pF of stray
+                          miss the crystal's rated load capacitance by over
+                          10 % at every stray in that range (error), or at
+                          the 4 pF nominal only (warning)
+  opamp_headroom          an op-amp input or output asked to go outside
+                          what the part allows on its real supplies (error;
+                          warning where the reference row is unverified).
+                          Input and output ranges: reference/opamp_cm.yaml
+  analog_switch_outside_rails  a signal on an analog switch or mux beyond
+                          its supply pins (error; reference/
+                          analog_switches.yaml)
+
+The last two take a signal's range from the board's DC levels and from
+constraints.json `line_inputs`, `input_drive` and `interface_levels`; a pin
+with no known range is a `not_judged` line. The crystal's rated load and
+the FET's Vgs rating come from parts.json attributes or parts/<LCSC>.json.
 
 Facts carry every number: node voltages per scenario, rail currents, LED
 currents, FB-set voltages with their tolerance spread, RC corners, EN
@@ -129,6 +149,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
@@ -138,8 +159,10 @@ import yaml  # noqa: E402
 
 import check_ratings  # noqa: E402
 import checklib  # noqa: E402
+import drive_limits  # noqa: E402
 import engcalc  # noqa: E402
 import mlcc  # noqa: E402
+import signal_limits  # noqa: E402
 import simlib  # noqa: E402
 import tolerance  # noqa: E402
 from lib import env  # noqa: E402
@@ -149,6 +172,8 @@ SOURCE = "sim_board"
 VREF_YAML = SCRIPTS.parent / "reference" / "regulator_vref.yaml"
 IO_SUPPLY_YAML = SCRIPTS.parent / "reference" / "io_supply.yaml"
 GPIO_DRIVE_YAML = SCRIPTS.parent / "reference" / "gpio_drive.yaml"
+OPAMP_CM_YAML = SCRIPTS.parent / "reference" / "opamp_cm.yaml"
+SWITCH_YAML = SCRIPTS.parent / "reference" / "analog_switches.yaml"
 
 GPIO_FN = re.compile(
     r"^(GPIO\d*|IO\d+|P[A-K]?\d+|PIO\d+|D\d+|A\d+|RXD?\d?|TXD?\d?|U\d?[RT]XD?"
@@ -223,7 +248,10 @@ def load_board(net_path: Path) -> dict:
     comps = {r: {"ref": r, "value": c.get("value") or "",
                  "footprint": c.get("footprint") or "", "pins": {},
                  "mpn": next((c["fields"][k] for k in check_ratings.MPN_PROPS
-                              if (c.get("fields") or {}).get(k)), "")}
+                              if (c.get("fields") or {}).get(k)), ""),
+                 "lcsc": next((c["fields"][k].strip()
+                               for k in ("LCSC", "LCSC Part")
+                               if (c.get("fields") or {}).get(k)), "")}
              for r, c in parsed["components"].items()}
     for net, nodes in parsed["nets"].items():
         if net.startswith("unconnected-"):
@@ -234,7 +262,8 @@ def load_board(net_path: Path) -> dict:
                 continue
             c["pins"][nd["pin"]] = {"net": net,
                                     "fn": norm_fn(nd.get("pinfunction", ""),
-                                                  nd["pin"])}
+                                                  nd["pin"]),
+                                    "type": nd.get("pintype") or ""}
     for c in comps.values():
         m = re.match(r"[A-Za-z]+", c["ref"])
         c["kind"] = m.group(0).upper() if m else ""
@@ -249,38 +278,48 @@ def _mpn_key(mpn: str) -> str:
 def load_parts(parts_dir: Path | None, board: dict | None = None,
                unmatched: list | None = None) -> dict[str, dict]:
     """parts.json rows by refdes, attributes flattened to {name: value}.
-    A row with no `refdes` falls back to its `mpn`: given the board, every
-    comp whose netlist MPN field is the same part (case, spaces, dashes,
-    slashes and dots aside) gets the row, unless a refdes row already names that comp
-    (#1260). Such a row that matches no comp goes on `unmatched` as
-    {mpn, why}."""
+    A row with no `refdes` falls back to its `lcsc`, then its `mpn`: given
+    the board, every comp whose netlist field is the same LCSC number, or the
+    same MPN (case, spaces, dashes, slashes and dots aside), gets the row,
+    unless a refdes row already names that comp (#1260). Such a row that
+    matches no comp goes on `unmatched` as {mpn, why}."""
     out: dict[str, dict] = {}
     pj = parts_dir / "parts.json" if parts_dir else None
     if not pj or not pj.is_file():
         return out
-    by_mpn: list[tuple[str, dict]] = []
+    loose: list[dict] = []
     for p in checklib.load_json(pj, "parts.json").get("parts") or []:
         attrs = {a.get("name", ""): str(a.get("value", ""))
                  for a in p.get("attributes") or []}
         row = {"mpn": p.get("mpn") or "", "description":
-               p.get("description") or "", "attrs": attrs}
+               p.get("description") or "", "attrs": attrs,
+               "lcsc": str(p.get("lcsc") or "").strip(),
+               "category": p.get("category") or "",
+               "role": p.get("role") or ""}
         for r in p.get("refdes") or []:
             out[r] = row
-        if not p.get("refdes") and _mpn_key(row["mpn"]):
-            by_mpn.append((_mpn_key(row["mpn"]), row))
+        if not p.get("refdes") and (row["lcsc"] or _mpn_key(row["mpn"])):
+            loose.append(row)
     if board is None:
         return out
-    comps: dict[str, list[str]] = {}
+    comps: dict[tuple[str, str], list[str]] = {}
     for ref, c in sorted(board["comps"].items()):
-        if c.get("mpn"):
-            comps.setdefault(_mpn_key(c["mpn"]), []).append(ref)
-    for key, row in by_mpn:
-        refs = [r for r in comps.get(key, []) if r not in out]
-        for r in refs:
-            out[r] = {**row, "matched_by": "mpn"}
-        if not comps.get(key) and unmatched is not None:
-            unmatched.append({"mpn": row["mpn"], "why": "parts.json row with "
-                              "no refdes and no netlist comp with that MPN"})
+        for by, v in (("lcsc", c.get("lcsc")), ("mpn", _mpn_key(c["mpn"]))):
+            if v:
+                comps.setdefault((by, v), []).append(ref)
+    for by in ("lcsc", "mpn"):
+        for row in loose:
+            v = row["lcsc"] if by == "lcsc" else _mpn_key(row["mpn"])
+            for ref in comps.get((by, v), []):
+                if ref not in out:
+                    out[ref] = {**row, "matched_by": by}
+    for row in loose:
+        if not comps.get(("lcsc", row["lcsc"])) and \
+                not comps.get(("mpn", _mpn_key(row["mpn"]))) and \
+                unmatched is not None:
+            unmatched.append({"mpn": row["mpn"] or row["lcsc"], "why":
+                              "parts.json row with no refdes and no netlist "
+                              "comp with that MPN or LCSC number"})
     return out
 
 
@@ -564,7 +603,8 @@ def build_model(board: dict, parts: dict, rails: dict) -> dict:
         k = c["kind"]
         if k in ("R", "C", "L", "FB") and len(c["pins"]) == 2 and \
                 len(nets) == 2:
-            v = engcalc.parse_value(c["value"])
+            v = engcalc.part_value(c["value"], "R") if c["kind"] == "R" \
+                else engcalc.parse_value(c["value"])
             if v is None:
                 v = engcalc.parse_value(attr(part, r"^Resistance|^Capacit|"
                                              r"^Inductance") or "")
@@ -1055,7 +1095,8 @@ def op_view(plot: dict, model: dict) -> dict:
 
 
 def driven_nets(model: dict, rails: dict) -> set[str]:
-    """Nets with a DC path (R, L, diode, transistor) to a rail or ground -
+    """Nets with a DC path (R, L, diode, transistor, but not through a
+    MOSFET's gate) to a rail or ground -
     the ones whose op voltage means something; the rest float with the
     open ICs (rshunt holds them near 0 V)."""
     parent: dict[str, str] = {}
@@ -1070,6 +1111,10 @@ def driven_nets(model: dict, rails: dict) -> set[str]:
         if e["kind"] == "C":
             continue
         ns = e["nets"]
+        if e["kind"] == "Q" and e.get("type") in ("nmos", "pmos"):
+            # the gate is insulated: held only by an IC the sim leaves open,
+            # it floats, and its 0 V is no Vgs
+            ns = [e["roles"]["D"], e["roles"]["S"]]
         for n in ns[1:]:
             parent[find(n)] = find(ns[0])
     roots = {find(n) for n in list(rails) + list(model["grounds"])}
@@ -2273,6 +2318,57 @@ def resolve_inputs(a) -> dict:
             "power_tree": tree if tree.is_file() else None}
 
 
+def _yaml_parts(path: Path) -> list[dict]:
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))["parts"]
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
+        raise checklib.CheckError(f"{path.name}: {exc}") from exc
+
+
+def limits_context(board, parts, rails, model, cons, parts_dir, vios,
+                   unknowns, not_judged, facts) -> SimpleNamespace:
+    """What lib/drive_limits.py and lib/signal_limits.py read: the board, its
+    model by net, the known DC levels (grounds 0 V), and where findings go."""
+    grounds = {n for n in board["nets"] if check_ratings.is_ground(n)}
+    volts = {**{n: v for n, (v, _) in rails.items()},
+             **{n: 0.0 for n in grounds}}
+    by_net: dict[str, list] = {}
+    for e in model["elems"]:
+        for n in dict.fromkeys(e["nets"]):
+            by_net.setdefault(n, []).append(e)
+    declared = (cons or {}).get("voltages")
+    tops: dict[str, float] = {}
+    for v in declared if isinstance(declared, list) else []:
+        if isinstance(v, dict) and v.get("net") in volts and \
+                isinstance(v.get("max"), (int, float)):
+            tops[v["net"]] = float(v["max"])
+    extractions: dict[str, dict | None] = {}
+
+    def ext(ref):
+        lcsc = (parts.get(ref) or {}).get("lcsc")
+        if not lcsc:
+            return None
+        if lcsc not in extractions:
+            extractions[lcsc] = check_ratings.load_extraction(
+                parts_dir, lcsc) if parts_dir else None
+        return extractions[lcsc]
+
+    def vio(kind, sev, refs, net, msg, **extra):
+        vios.append(_vio(kind, sev, refs, net, msg, **extra))
+
+    # a KiCad symbol writes a subscript as V_{SS}; norm_fn leaves "V_{SS"
+    comps = {ref: {**c, "pins": {
+        pin: {**p, "fn": [re.sub(r"_?\{", "", f) for f in p["fn"]]}
+        for pin, p in c["pins"].items()}}
+        for ref, c in board["comps"].items()}
+    return SimpleNamespace(
+        comps=comps, refs=sorted(comps), parts=parts,
+        elems=model["elems"], by_net=by_net, volts=volts, grounds=grounds,
+        vmax=lambda n: max(volts[n], tops.get(n, volts[n])), ext=ext,
+        vio=vio, unknowns=unknowns, not_judged=not_judged, facts=facts,
+        cons=cons or {})
+
+
 def run(a) -> dict:
     inp = resolve_inputs(a)
     dll = env.find_ngspice_dll()
@@ -2320,6 +2416,12 @@ def run(a) -> dict:
     input_drive_findings(board, parts, rails, model, opts, vios, unknowns,
                          not_judged, facts)
     passive_facts(board, rails, model, facts, parts, not_judged)
+    ctx = limits_context(board, parts, rails, model, cons, inp["parts"],
+                         vios, unknowns, not_judged, facts)
+    drive_limits.crystal_load(ctx)
+    drive_limits.gate_drivers(ctx)
+    signal_limits.run(ctx, _yaml_parts(OPAMP_CM_YAML),
+                      _yaml_parts(SWITCH_YAML))
     unknowns += [{"ref": "", "what": f"{n} not a rail",
                   "why": "named like a rail but only passives on this "
                          "sheet-local net: left to the network (give "

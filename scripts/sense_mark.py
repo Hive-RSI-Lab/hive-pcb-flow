@@ -122,7 +122,9 @@ def plan(bg, cons: dict) -> tuple[list[dict], list[dict], list[dict]]:
             if sense is None or tap is None or sense is tap \
                     or tap.net != net:
                 continue        # check_kelvin's sense_tap_bad names it
-            w = check_kelvin._line_walk(bg, sense, tap)
+            w = check_kelvin._line_walk(
+                bg, sense, tap,
+                check_kelvin.line_mates(bg, sense, e["sense_pads"]))
             add(net, "declared", s_name, t_name, {**w, "pad": sense},
                 sorted({sense.ref, tap.ref}))
     for ref, ic, nets, found in check_kelvin.found_lines(bg, cons):

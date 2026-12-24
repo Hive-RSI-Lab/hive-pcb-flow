@@ -142,8 +142,10 @@ gates:
       diff pairs, creepage, thermal, silk, PDN, pin ratings (check_ratings:
       every pin's rating (its datasheet's, else the distributor's) against its net's voltage; needs the
       workspace parts dir, so it can run from P4 on), routing style
-      (check_route_style: arcs and off-45 segments are errors - the owner's
-      straight-and-45 rule; needless jogs are warnings; an RF or
+      (check_route_style: curved runs and off-45 segments are errors - the
+      owner's straight-and-45 rule, rounded corners allowed; needless jogs,
+      split pieces and hair-width steps are warnings up to 2 per net and
+      layer and errors past it, or past 5 % of the board; an RF or
       length-matched net that needs its geometry is waived per net), connector mating
       (check_mating: the place gate's mating rules again, so a later edit
       cannot turn a connector round unnoticed), plus every check a
@@ -189,7 +191,8 @@ gates:
       verify-waivers.json. A connector check (check_mating,
       check_connector_fit) that judged no connector on a board that has some
       is an error (connector_check_unjudged, #910), waived only by an entry
-      whose refs name every connector.
+      whose refs name every connector. So is each power net check_current ran
+      out of time on (power_net_unjudged, #2089).
 
   dfm_release:
     phase: P10

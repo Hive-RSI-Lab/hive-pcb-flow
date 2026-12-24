@@ -1,0 +1,34 @@
+# Seeded faults for check_current's planned planes (#1623).
+mutants:
+  plane-region-off-board:
+    board: usbbuck4
+    script: mutations/plane_region_off_board.py
+    check: check_current
+    defect: >-
+      SIDECAR fault: the constraints plan the VBUS pour with a rectangle
+      written against an outline at (0, 0), and the board's starts at
+      (100, 100), so the whole region lies off the board. The copper is
+      untouched.
+    expect:
+      kind: plane_region_off_board
+      net: VBUS
+  plane-not-poured:
+    board: usbbuck4
+    script: mutations/plane_not_poured.py
+    check: check_current
+    defect: >-
+      SIDECAR + copper fault: the VBUS pour the constraints plan on In2.Cu is
+      gone from the board, and the larger +3V3 plane fills its space.
+    expect:
+      kind: plane_not_poured
+      net: VBUS
+  plane-pour-short:
+    board: usbbuck4
+    script: mutations/plane_pour_short.py
+    check: check_current
+    defect: >-
+      SIDECAR + copper fault: the VBUS pour is planned along the whole
+      connector edge and the zone on the board stops 19 mm short of it.
+    expect:
+      kind: plane_pour_short
+      net: VBUS

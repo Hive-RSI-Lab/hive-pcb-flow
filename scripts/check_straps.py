@@ -1,7 +1,10 @@
 """check_straps.py - an MCU's strapping pins read the level they need at
 power-on and on an MCU-only reset, the pins it pulls at reset leave no load
-on, an IO expander's pins come up at a defined level, and a solder jumper on
-a resistor-set pin leaves it a resistance the part knows (P8 verify suite).
+on, an IO expander's pins come up at a defined level, a solder jumper on a
+resistor-set pin leaves it a resistance the part knows, a USB-PD controller's
+straps and a charger's sense resistors match what the chip assumes before its
+registers are written, and a person can reach the boot and reset pins (P8
+verify suite).
 
 The hit: hifi-receiver-2's core passed every gate while its ESP32 GPIO0
 strap could latch a 50 MHz clock: the RMII oscillator's OE came from a
@@ -74,6 +77,23 @@ Findings:
                       6.8 k is 5.3 k), or it has no resistor at all until a
                       jumper is bridged (#1600). A switch, connector or
                       transistor on the network is not judged
+  boot_entry_unreachable  warning: the pin that enters an MCU's bootloader
+                      reaches no switch, jumper, connector, test point or
+                      auto-reset transistor, and no debug port that loads
+                      the chip without it is reachable (lib/way_in.py, #1633)
+  reset_unreachable   warning: none of an MCU's reset or enable pins
+                      reaches one
+  pd_strap_unlisted   warning: a TPS25750/TPS25751's two ADCIN dividers read
+                      a pair its datasheet doesn't list, or one pin has
+                      nothing on it (lib/power_on.py, #1659)
+  pd_strap_mode       warning: the pair picks a dead-battery mode the
+                      datasheet gives for another board than this one (an
+                      EEPROM or a charger with NegotiateHighVoltage, no host
+                      to run the charger, nothing to end SafeMode)
+  sense_default       warning: a BQ257xx charger's sense resistor isn't the
+                      value its register assumes from power-on, so its
+                      current limits are off by that ratio until firmware
+                      writes the register
   mcu_unknown         warning: a part that looks like an MCU has no row, so
                       nothing about it was judged: mcu_like calls its Value,
                       symbol or footprint an MCU, or a chip ref names a
@@ -112,7 +132,9 @@ import check_net_tie  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
+import power_on  # noqa: E402
 import simlib  # noqa: E402
+import way_in  # noqa: E402
 from check_ratings import volts_from_name  # noqa: E402
 
 SCRIPT = "check_straps"
@@ -166,6 +188,7 @@ def load_kb(path: Path = RESET_YAML) -> dict:
         row["_pins"] = re.compile(row.get("pins") or "$^", re.I)
     for row in doc.get("set_pins") or []:
         row["_match"] = re.compile(row["match"], re.I)
+    power_on.compile_rows(doc)
     osc = doc.get("oscillators") or {}
     for k in ("refs", "output", "enable"):
         osc["_" + k] = re.compile(osc.get(k) or "$^", re.I)
@@ -1392,12 +1415,23 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
         v, f = check_enable_rc(board, mcu, bg)
         viols += v
         enables += f
+    unknown = unknown_mcus(board, kb, known={m["ref"] for m in mcus})
+    hosts = {m["ref"] for m in mcus} | set(unknown)
+    ways = []
+    for mcu in mcus:
+        v, f = way_in.check(board, mcu, mcu_pins(board, mcu), bg, pad_pos,
+                            hosts)
+        viols += v
+        ways += f
     v, f = check_expanders(board, kb, mcus[0] if mcus else None, bg)
     viols += v
     ios += f
     v, set_pins = check_set_pins(board, kb, bg)
     viols += v
-    unknown = unknown_mcus(board, kb, known={m["ref"] for m in mcus})
+    v, pd_straps = power_on.check_pd_straps(board, kb, bg, pad_pos)
+    viols += v
+    v, senses = power_on.check_sense_reset(board, kb, bg, pad_pos)
+    viols += v
     for ref, val in sorted(unknown.items()):
         viols.append(checklib.violation(
             SCRIPT, "warning", None, None, None, [ref],
@@ -1410,18 +1444,22 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             "mcus_unknown": sorted(unknown),
             "straps": straps, "reset_pulls": pulls,
             "enables": enables, "set_pins": set_pins,
+            "ways_in": ways,
+            "pd_straps": pd_straps, "sense_reset": senses,
             "expander_pins": ios, "net_ties": ties}
     left = [f"{f['mcu']} {f['strap']}: {f['not_judged']}" for f in straps
             if f.get("not_judged")]
-    left += [f"{f['ref']} {f['name']}: {f['not_judged']}" for f in set_pins
-             if f.get("not_judged")]
+    left += [f"{f['ref']} {f['name']}: {f['not_judged']}"
+             for f in set_pins + pd_straps + senses if f.get("not_judged")]
     if left:
         seen["not_judged"] = left
     no_straps = [m["ref"] for m in mcus if m["row"].get("no_straps")]
     if no_straps:
         seen["no_straps"] = no_straps
     why = mcu_verdict(mcus, unknown)
-    if why and not ios and not any(f.get("states") for f in set_pins):
+    judged = (any(f.get("states") for f in set_pins)
+              or any("codes" in f or "mohm" in f for f in pd_straps + senses))
+    if why and not ios and not judged:
         seen["nothing_to_judge"] = why
     return viols, seen
 

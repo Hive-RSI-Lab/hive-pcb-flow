@@ -104,7 +104,7 @@ NOTES_IN_FIELD_BOX = False  # a note written in a symbol is text to clear, not p
 OFF_GRID = 0.635         # half a grid step: wires run on the grid, text ending on it touches them
 SHUNT_TEXT = 4.87        # a shunt's text offset 2.54, the next body's half width 2.03, TEXT_PAD
 
-_GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V)([A-Z0-9_]*)$", re.I)
+_GND = re.compile(r"(^|[/_.])(A|D|P|S|C|E|R|H)?(GND|VSS|VEE|0V(?!\d))([A-Z0-9_]*)$", re.I)
 _RAIL = re.compile(r"^(\+|-)?\d+V\d*|^\+|^V(CC|DD|BUS|IN|BAT|SYS|REF|OUT|S)\b"
                    r"|^V(CC|DD)|^(\+?)\d+V\d*", re.I)
 _NEG_RAIL = re.compile(r"^-\d|^V?_?NEG(_?\d|$)|^VN\d", re.I)     # a supply below ground
@@ -4961,7 +4961,9 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
         if sig and all(any(is_ic(x) and _SETS.match(p.name) for x, p in on[n.id])
                        and all(x is s or is_r(x) or (is_ic(x) and _SETS.match(p.name))
                                for x, p in on[n.id]) for n in sig):
-            out.append(("Configuration switch", [s]))
+            pins = [p.name for n in sig for x, p in on[n.id] if is_ic(x)]
+            boot = all(re.match(r"BOOT", name, re.I) for name in pins)
+            out.append(("Boot switch" if boot else "Configuration switch", [s]))
     out += _led_titles(parts, on, of, nets, far, is_r, is_led, says)
     out += _load_titles(parts, on, nets, far, is_r)
     fans = [s for s in parts if _CONNECTOR.match(s.ref) and re.fullmatch(r"FAN\s*\d*", s.value, re.I)
