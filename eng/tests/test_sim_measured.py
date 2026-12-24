@@ -67,6 +67,23 @@ def test_accept_does_not_loosen_the_level(monkeypatch, tmp_path):
     assert level(1.2, worse=True) == pytest.approx(0.2)
 
 
+def test_freeze_fills_only_rows_never_predicted_or_read(monkeypatch,
+                                                        tmp_path):
+    row = "  - key: {}\n    kind: gain\n    metric: m\n"
+    (tmp_path / "x.yaml").write_text(
+        "id: x\nspec: {}\nrows:\n" + row.format("a") + "    blind: 1.0\n"
+        + row.format("b") + "    meas: 1.0\n" + row.format("c")
+        + row.format("d") + "    blind: null\n", "utf-8")
+    monkeypatch.setattr(measured, "CASES", tmp_path)
+    monkeypatch.setattr(measured, "predict",
+                        lambda c: dict.fromkeys("abcd", 7.0))
+    assert measured.freeze("x") == {"c": 7.0}
+    got = {r["key"]: r.get("blind") for r in measured.load_case("x")["rows"]}
+    assert got == {"a": 1.0, "b": None, "c": 7.0, "d": None}
+    with pytest.raises(SystemExit, match="not blind"):
+        measured.freeze("x")
+
+
 @pytest.mark.skipif(not UP, reason="ngspice library not found "
                     "(set ENG_NGSPICE_LIB)")
 @pytest.mark.parametrize("cid", CASES)

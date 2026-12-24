@@ -43,6 +43,12 @@ notes:
   - >-
     esr, slew when the guide does not state it, and every other key not given
     here are the block's own defaults: what a designer gets.
+  - >-
+    ripple: esr is 4 mOhm over the number of output ceramics, as
+    eng/sim/MEASURED.md told a designer to enter it before any ripple was
+    predicted. Before the prediction was frozen its author had seen the
+    guide's rounded summary-table figure, not the plot; nothing was changed
+    after that.
 rows:
   - key: fc_12v
     kind: loop_fc
@@ -203,3 +209,21 @@ rows:
     defn: >-
       load falls: how far the ripple-averaged output rises above its full-load
       level, V
+  - key: ripple_12v
+    kind: ripple
+    with: {iout: 1.9, esr: 0.001333}
+    metric: ripple
+    blind: 0.15715
+    scale: 24.21
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p8 Fig 8, 1.9 A, 12 V in), V
+  - key: ripple_5v
+    kind: ripple
+    with: {vin: 5, iout: 0.8, q_sample: 0.0415, esr: 0.001333}
+    metric: ripple
+    blind: 0.10585
+    scale: 24.21
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p7 Fig 7, 0.8 A, 5 V in), V

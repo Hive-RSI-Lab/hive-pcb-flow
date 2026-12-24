@@ -231,13 +231,16 @@ def _write(cid: str, field: str, values: dict) -> None:
 
 
 def freeze(cid: str) -> dict:
-    """Write the prediction into the case as `blind`. Refuses a case that
-    already has a blind or a measured value: a prediction is made once."""
+    """Write the prediction into each new row of the case as `blind`. A row
+    that already has a blind or a measured value is left alone, and a case
+    with only such rows is refused: a prediction is made once."""
     case = load_case(cid)
-    if any(r.get("blind") is not None or r.get("meas") is not None
-           for r in case["rows"]):
+    new = [r["key"] for r in case["rows"]
+           if "blind" not in r and r.get("meas") is None]
+    if not new:
         raise SystemExit(f"{cid}: already predicted or read; not blind")
-    got = predict(case)
+    now = predict(case)
+    got = {k: now[k] for k in new}
     _write(cid, "blind", got)
     return got
 

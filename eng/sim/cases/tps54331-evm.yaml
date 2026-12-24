@@ -47,6 +47,12 @@ notes:
     low poles). They were predicted after that fix to the sweep, before any
     plot was read. A gm still null means the model's phase does not reach
     zero below half the switching frequency.
+  - >-
+    ripple: esr is 4 mOhm over the number of output ceramics, as
+    eng/sim/MEASURED.md told a designer to enter it before any ripple was
+    predicted. Before the prediction was frozen its author had seen the
+    guide's rounded summary-table figure, not the plot; nothing was changed
+    after that.
 rows:
   - key: fc
     kind: loop_fc
@@ -127,3 +133,12 @@ rows:
     blind: 0.0036007
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
+  - key: ripple
+    kind: ripple
+    with: {iout: 3, esr: 0.002}
+    metric: ripple
+    blind: 0.0025641
+    scale: 3.319
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p8 Fig 2-7, 3 A; the input voltage is not stated, taken as 15 V), V

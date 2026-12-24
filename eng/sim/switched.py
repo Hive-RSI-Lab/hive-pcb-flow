@@ -13,6 +13,7 @@ board is not.
 
     loop_gain(specs, esr)     [(f, T)] per spec, T complex
     load_step(specs, esr)     [{dip, ovs}] per spec, volts
+    ripple(specs, esr)        [volts peak to peak] per spec
     margins(f, T)             {fc, pm, gm}; None where the sweep has none
     at_crossover(f, T, fc)    T scaled so that it crosses 0 dB at fc
 
@@ -163,6 +164,18 @@ def load_step(specs: list[dict], esr: list[float], steps: int = 60,
     return [{"dip": float(d), "ovs": float(o)} for d, o in zip(
         full - mean[settle:settle + hold].min(axis=0),
         mean[settle + hold:].max(axis=0) - full)]
+
+
+def ripple(specs: list[dict], esr: list[float], steps: int = 300,
+           settle: int = 900) -> list[float]:
+    """Each spec's steady output ripple at iout, volts peak to peak."""
+    c = _Cell(specs, esr, 1, None, steps)
+    last = np.zeros((steps, len(specs)))
+    for _ in range(settle):
+        for j in range(steps):
+            last[j] = vo = c.vo(c.iout)
+            c.step(j, vo, vo, c.iout)
+    return [float(x) for x in np.ptp(last, axis=0)]
 
 
 def margins(f, t) -> dict:
