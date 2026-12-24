@@ -30,6 +30,7 @@
   "detours_ok": [
     {
       "net": "/SWCLK",
+      "max_mm": 60,
       "reason": "goes round the old shield frame"
     }
   ]

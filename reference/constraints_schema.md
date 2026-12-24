@@ -249,10 +249,12 @@ Consumers per key (script -> phase):
   // check_detours (P8): a net whose tracks run over twice its shortest
   // route, and 20 mm or more longer, fails verify. A net that is long on
   // purpose (a test coupon, a printed heater, a loop) is named here with the
-  // reason; net is a name or a glob, optional max_mm still caps its length.
-  // route_improve (P7) leaves these nets as routed. An entry whose nets
-  // aren't long is a warning.
-  "detours_ok": [{"net": "/monitor/LOOP*",
+  // reason and max_mm, the longest track the reason explains (past it the
+  // net fails; the lowest holds where entries overlap). net is a name, or a
+  // glob with at least two letters or digits of its own. route_improve (P7)
+  // leaves these nets as routed. An entry whose nets aren't long is a
+  // warning.
+  "detours_ok": [{"net": "/monitor/LOOP*", "max_mm": 320,
                   "reason": "break-detect loop round the flex tail"}],
 
   // check_length_groups (P8) and route_tune (P7): each net's routed length

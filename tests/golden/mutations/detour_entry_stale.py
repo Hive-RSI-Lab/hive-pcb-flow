@@ -14,7 +14,7 @@ import mutlib
 
 def surgery(text):
     cons = mutlib.golden_json("blinky2", "constraints.json")
-    cons["detours_ok"] = [{"net": "/SWCLK",
+    cons["detours_ok"] = [{"net": "/SWCLK", "max_mm": 60,
                            "reason": "goes round the old shield frame"}]
     return text, {"sidecars": {"constraints.json": mutlib.dump_json(cons)},
                   "net": "/SWCLK"}

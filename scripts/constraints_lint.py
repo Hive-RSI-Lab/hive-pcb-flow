@@ -147,10 +147,10 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      "severity": "str", "note": "str"},
     },
     # check_detours (P8) + route_improve (P7): nets (globs) routed long on
-    # purpose, with the reason
+    # purpose, with the reason and the longest track it explains
     "detours_ok": {
-        "required": {"net": "str", "reason": "str"},
-        "optional": {"max_mm": "num", "note": "str", "notes": "str"},
+        "required": {"net": "str", "reason": "str", "max_mm": "num"},
+        "optional": {"note": "str", "notes": "str"},
     },
     "voltages": {
         "required": {"net": "str", "voltage": "num"},
