@@ -590,7 +590,7 @@ def planar(geo: dict, excites, f_max, f_min=None, points=201, fine=None, keep=No
             cols[e] = em.planar_sparams(work, where, e, freqs)
         kept.append((e, work))
         runs.append({"excite": e, "cells": where["cells"], "steps": steps, "tail": tail,
-                     "seconds": round(time.time() - t0, 1)})
+                     "rang_down": tail <= eb.TAIL_MAX, "seconds": round(time.time() - t0, 1)})
     if full:
         sims = [w for _, w in sorted(kept)]
         cols = em.planar_s_matrix(sims, where, freqs)
@@ -646,7 +646,8 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
                 symmetric=False, fine=None, keep=None, deck_only=None,
                 refine=1.0, refine_max=None, converge=True, loss="line",
                 foil=emloss.FOIL_DEFAULT, roughness="hammerstad", lengths=None, cross_check=None,
-                cross_refine=1.5, cross_order=3, cross_np=4, cross_timeout=3600, pairs=()) -> dict:
+                cross_refine=1.5, cross_order=3, cross_np=4, cross_timeout=3600, pairs=(),
+                steps_max=None) -> dict:
     """`hwde sim_solve board`: extract -> deck -> openEMS -> S (lib/emboard),
     refining the mesh until two runs agree unless converge is False, then the
     loss (lib/emloss). loss: line = dielectric and conductor added per port's
@@ -665,6 +666,8 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
     if loss == "deck":
         kw = {"dielectric": board_dielectric(pcb, f_min or f_max / 20, f_max),
               "feed_alpha": board_feed_alpha(pcb, geo)}
+    if steps_max and not deck_only:
+        kw["steps_max"] = steps_max
     if deck_only:
         out = Path(deck_only)
         out.mkdir(parents=True, exist_ok=True)
@@ -723,6 +726,16 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
                                                       names=("Palace lumped", "openEMS"))["terms"]
         res["cross_check"] = verdict
     return res
+
+
+def _rang_down(runs: list) -> bool:
+    """False, and said, when a run was cut off while it still rang."""
+    cut = [r for r in runs if not r.get("rang_down", True)]
+    for r in cut:
+        print(f"port {r['excite']}: cut off at {r['steps']} steps still ringing at {r['tail']:.1e} of its peak "
+              f"(limit 1e-3): the S has a ripple that is not the board's. Raise --steps-max, or solve it "
+              f"with --loss deck", file=sys.stderr)
+    return not cut
 
 
 def _s2p_quality(res: dict) -> dict:
@@ -1207,6 +1220,8 @@ def main(argv=None) -> int:
     bd.add_argument("--no-converge", action="store_true")
     bd.add_argument("--touchstone")
     bd.add_argument("--out")
+    bd.add_argument("--steps-max", type=int, help="time steps a run may grow to while it still rings "
+                    "(default 200000)")
     bd.add_argument("--keep")
     bd.add_argument("--deck-only")
     bd.add_argument("--cross-check", choices=["palace"],
@@ -1343,7 +1358,7 @@ def main(argv=None) -> int:
                           not args.no_converge, args.loss, args.foil, args.roughness,
                           _lengths(args.loss_length), args.cross_check, args.cross_refine,
                           args.cross_order, args.cross_np, args.cross_timeout,
-                          [tuple(int(v) for v in s_.split(",")) for s_ in args.pair])
+                          [tuple(int(v) for v in s_.split(",")) for s_ in args.pair], args.steps_max)
         ts = res.pop("_touchstone", None)
         if args.touchstone and ts:
             Path(args.touchstone).write_text(ts)
@@ -1395,7 +1410,7 @@ def main(argv=None) -> int:
                 print(f"  {name}: rms |dS| {t.get('rms_ds_off_notch', t['rms_ds'])}, worst {t['max_ds']}{extra}")
         for why in (cc or {}).get("disagree", []):
             print(f"cross-check: {why}", file=sys.stderr)
-        ok = q["ok"] and (not cc or cc["ok"])
+        ok = _rang_down(res["runs"]) and q["ok"] and (not cc or cc["ok"])
         conv = res.get("convergence")
         if conv is None:
             print("mesh convergence: not run (--no-converge): this S has not been shown to "
@@ -1435,7 +1450,7 @@ def main(argv=None) -> int:
         if not args.json or not q["ok"]:
             print(sparam.summary({**q, "file": args.touchstone or "planar"}),
                   file=sys.stdout if q["ok"] else sys.stderr)
-        return 0 if q["ok"] else 1
+        return 0 if _rang_down(res["runs"]) and q["ok"] else 1
 
     if args.cmd == "planar-geom":
         geo = planar_geom(args.pcb, [float(v) for v in args.region.split(",")],

@@ -235,6 +235,13 @@ machine.
   (2.25 by default) and exits 1 if they still disagree. `--refine R` starts
   finer; `--no-converge` runs one mesh and says so on stderr, and a result
   from it hasn't been shown to settle. Each step costs about 5x the one before.
+  **A run cut off while it rings.** A run's record doubles until its last tenth
+  is under 1e-3 of the peak, up to `--steps-max` (200000). A run still ringing
+  there prints `cut off at N steps` and exits 1, and its row in `runs` has
+  `rang_down: false`: the cut puts a ripple on S that can read as gain
+  (one 13 mm stub board: sigma_max 1.081 cut at a tail of 5.9e-2, 1.000 once
+  it rang down). Raise `--steps-max`, or solve with `--loss deck`: the board's
+  own loss damps the ringing.
   `refine` divides every cell in all three axes; `--fine` moves only the
   cells at the signal's edges, so don't use it to judge convergence.
   Two traps this found, on rf-kit's F5 (2.853 mm stub on 1.53 mm of FR4):
