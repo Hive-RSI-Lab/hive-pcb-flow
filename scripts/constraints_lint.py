@@ -302,6 +302,11 @@ PLACEMENT_SCALARS = {"fixed": "str_list", "backside_decoupling": "bool",
                      "pad_margin_mm": "num",
                      # keepout_gen: copper keep-out band along the edge
                      "edge_band_mm": "num", "edge_band_layers": "str_list"}
+# place_judge.py: what the arrangement is scored against
+PLACEMENT_JUDGE = {"required": {}, "optional": {
+    "signal_layers": "str_list", "via_mm": "num", "loss": "judge_loss",
+    "ambient_c": "num", "h_w_m2k": "num", "airflow_lfm": "num",
+    "airflow_source": "str", "heat_source": "str"}}
 OVERRIDE = {"required": {"near": "pair", "radius_mm": "num",
                          "current_a": "num"}, "optional": {}}
 COATINGS = {"none", "soldermask", "conformal"}
@@ -337,6 +342,11 @@ NESTED: dict[str, tuple[str, dict]] = {
     "ends": ("map", {"required": {},
                      "optional": {"contact": "contact", "entry": "entry",
                                   "source": "str"}}),
+    # place_judge: a fast pair's loss budget
+    "judge_loss": ("object", {
+        "required": {"db_per_mm": "num", "max_db": "num",
+                     "min_rate_mbps": "num", "source": "str"},
+        "optional": {"fixed_db": "num", "swap_groups": "str_lists"}}),
     # releaselib + verify_all: a gate or check declared not applicable
     "not_applicable": ("map", {"required": {"reason": "str",
                                             "approved": "str"},
@@ -490,6 +500,8 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, dict) and _type_ok(
             "map", {k: x for k, x in v.items() if k != "rect"}) and (
             "rect" not in v or _type_ok("rect", v["rect"]))
+    if spec == "str_lists":     # [["TX1", "TX2"], ...]
+        return isinstance(v, list) and all(_type_ok("str_list", x) for x in v)
     if spec == "num_map":   # {ref: amps}
         return isinstance(v, dict) and all(_is_num(x) for x in v.values())
     if spec == "str_map":   # {net: mate net}
@@ -650,6 +662,8 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{json_path}.{key}: expected {what}",
                              f"{json_path}.{key}")
+            elif key == "judge":
+                self.entry(PLACEMENT_JUDGE, val, f"{json_path}.judge")
             elif key in PLACEMENT:
                 if not isinstance(val, list):
                     self.add("error", "bad_type",
@@ -664,7 +678,8 @@ class _FileLint:
                         self.add("error", "missing_key",
                                  f"{p}: keepout needs 'rect' or 'poly'", p)
             else:
-                self._unknown_key(key, set(PLACEMENT) | set(PLACEMENT_SCALARS),
+                self._unknown_key(key, set(PLACEMENT) | set(PLACEMENT_SCALARS)
+                                  | {"judge"},
                                   f"{json_path}.{key}")
 
     def top(self, data) -> list[str]:

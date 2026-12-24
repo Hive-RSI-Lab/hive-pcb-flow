@@ -461,3 +461,20 @@ def test_sense_pads_entry_shape(tmp_path):
         vs, _ = lint_doc(tmp_path, {"power": [dict(ok, sense_pads=bad)]})
         assert any(v["kind"] == "bad_type" and "sense_pads" in v["msg"]
                    for v in errors(vs)), bad
+
+
+def test_placement_judge_is_known_and_its_fields_are_typed(tmp_path):
+    """place_judge reads placement.judge: a mistyped limit there must stop
+    the lint, or the board is scored against nothing."""
+    loss = {"db_per_mm": 0.07, "max_db": 7, "min_rate_mbps": 20000,
+            "source": "field solve", "swap_groups": [["TX1", "TX2"]]}
+    judge = {"signal_layers": ["F.Cu"], "ambient_c": 45, "loss": loss}
+    vs, _ = lint_doc(tmp_path, {"placement": {"judge": judge}})
+    assert vs == [], vs
+    for bad, kind in (({**judge, "ambient_c": "45"}, "bad_type"),
+                      ({**judge, "signal_layer": ["F.Cu"]}, "misspelled_key"),
+                      ({**judge, "loss": {**loss, "swap_groups": ["TX1"]}},
+                       "bad_type"),
+                      ({**judge, "loss": {"max_db": 7}}, "missing_key")):
+        vs, _ = lint_doc(tmp_path, {"placement": {"judge": bad}})
+        assert kind in [v["kind"] for v in errors(vs)], (bad, vs)

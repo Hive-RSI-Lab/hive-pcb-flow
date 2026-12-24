@@ -836,6 +836,17 @@ Consumers per key (script -> phase):
 
   // placelib/place_seed/place_metrics/place_anneal (P6)
   "placement": {
+    "judge": {"signal_layers": ["F.Cu", "B.Cu"], "via_mm": 0.45,
+              "loss": {"db_per_mm": 0.068, "max_db": 7.3, "fixed_db": 1.5,
+                       "min_rate_mbps": 20000, "source": "...",
+                       "swap_groups": [["TX1", "TX2"]]},
+              "ambient_c": 45, "h_w_m2k": 20, "airflow_lfm": 400,
+              "airflow_source": "...", "heat_source": "..."},
+    //        what place_judge.py scores against; each is asked for by name
+    //        when it is needed and missing. loss.max_db is the whole budget
+    //        and fixed_db what connectors and vias take of it. swap_groups:
+    //        lanes the design is free to trade. h_w_m2k counts both faces.
+    //        airflow_lfm scales a heatsink whose figure states `ref_lfm`
     "pad_margin_mm": 0.0,
     //        how far pad fields grow for the place gate's overlap test
     //        (default 0.25, for what pcb-flow places). Lower it only for an
