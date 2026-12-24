@@ -10,7 +10,9 @@ amplifier's outputs are too close together at the chip for all of them.
 `_ClassD` in schem_layout.py now draws the whole part as its datasheet does:
 line input, chip, then every output through its inductor to the speaker's
 plug, each bootstrap capacitor on the output it lifts. The wires turn off
-beside the chip in pin order, so none crosses another. It places nothing
+beside the chip in pin order, so none crosses another. If a row would start in line with the end of another
+net's pin wire, all the rows on that side move a step: GAIN and LINP sat end to
+end at one height and read as one wire. It places nothing
 unless every output and every pin on the input side is one it knows; another
 wiring of the same chip keeps the general layout.
 

@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import schem_layout as sl  # noqa: E402
+import schem_lint as sl_  # noqa: E402
 from test_schem_power_path import _box, _drawn, _joined, _saved  # noqa: E402
 
 R, C, L = "Device:R", "Device:C", "Device:L"
@@ -77,6 +78,12 @@ def test_every_output_runs_on_a_wire_from_the_chip_to_its_speaker(new):
     ends = [("U1.24", "L1.1"), ("U1.22", "L2.1"), ("U1.18", "L3.1"), ("U1.16", "L4.1"),
             ("L1.2", "J4.1"), ("L2.2", "J4.2"), ("L3.2", "J3.1"), ("L4.2", "J3.2")]
     assert [e for e in ends if not _wired(new, *e)] == []
+
+
+def test_no_row_starts_in_line_with_another_nets_pin_wire(new):
+    # GAIN's pin wire ended one step before LINP's row, at one height, and
+    # OUTPL's before BSPL's: the eye read each pair as one wire
+    assert [g for g in sl_.gap_wires(new, sl_._segs(new)) if g[1] == g[3]] == []
 
 
 def test_a_bootstrap_capacitor_is_wired_between_its_pin_and_its_output(new):

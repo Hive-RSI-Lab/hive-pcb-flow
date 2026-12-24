@@ -5531,20 +5531,19 @@ class _ClassD(_Power):
         return {"net": n, "plug": jacks[0], "legs": legs}
 
     # -- drawing
-    def fan(self, side: int, rows: list) -> float:
-        """Wires from the chip's pins to rows further apart, [(net, pins, y)];
-        the x where every row runs free."""
+    def runs(self, side: int, rows: list) -> tuple[list, float]:
+        """Wires from the chip's pins to rows further apart, rows [(net, pins, y)]:
+        [(net, points)], and the x where every row runs free."""
         S, edge = STUB, self.edge[side]
-        ups, downs = [], []
+        ups, downs, out = [], [], []
         for n, pins, y in rows:
             ys = [_local_pin(self.chip, p, self.at)[1] for p in pins]
             j = round(edge + side * S, 4)
             for v in ys[:-1] if y > ys[0] else ys[1:]:
-                self.wire(n, (edge, v), (j, v))
+                out.append((n, [(edge, v), (j, v)]))
             if len(ys) > 1:
-                self.wire(n, (j, ys[0]), (j, ys[-1]))
+                out.append((n, [(j, ys[0]), (j, ys[-1])]))
             v = ys[-1] if y > ys[0] else ys[0]
-            self.done |= {(self.chip.key(), p.num) for p in pins}
             (ups if y <= v else downs).append((v, y, n))
         ups.sort(key=lambda t: t[0])
         downs.sort(key=lambda t: -t[0])
@@ -5552,7 +5551,29 @@ class _ClassD(_Power):
         for way in (ups, downs):
             for k, (v, y, n) in enumerate(way):
                 x = round(edge + side * (self.MARKS + k) * S, 4)
-                self.wire(n, (edge, v), (x, v), (x, y), (end, y))
+                out.append((n, [(edge, v), (x, v), (x, y), (end, y)]))
+        return out, end
+
+    def nudge(self, side: int, rows: list) -> float:
+        """How far to move the rows, all together, so that none starts in line
+        with the end of another net's pin wire: the eye reads the two as one.
+        Half a step always clears the pins, at the cost of a small jog."""
+        S = STUB
+        for d in (0.0, S, -S, 2 * S, -2 * S, 3 * S, -3 * S):
+            flat = [(n, a[1], min(a[0], b[0]), max(a[0], b[0]))
+                    for n, pts in self.runs(side, [(n, p, round(y + d, 4)) for n, p, y in rows])[0]
+                    for a, b in zip(pts, pts[1:]) if a[1] == b[1] and a[0] != b[0]]
+            if not any(a[0] is not b[0] and a[1] == b[1] and max(a[2], b[2]) - min(a[3], b[3]) < 3 * S - 0.01
+                       for i, a in enumerate(flat) for b in flat[i + 1:]):
+                return d
+        return S / 2
+
+    def fan(self, side: int, rows: list) -> float:
+        """Draw those wires; the x where every row runs free."""
+        out, end = self.runs(side, rows)
+        for n, pts in out:
+            self.wire(n, *pts)
+        self.done |= {(self.chip.key(), p.num) for _n, pins, _y in rows for p in pins}
         return end
 
     def deep(self, legs: list) -> float:
@@ -5589,7 +5610,10 @@ class _ClassD(_Power):
             bt = o["boot"]
             bt["y"] = round(o["y"] + (-1 if bt["up"] else 1) * _span(bt["part"]), 4)
             rows += [(o["net"], o["pins"], o["y"]), (bt["net"], bt["pins"], bt["y"])]
-        x0 = self.fan(1, rows)
+        d = self.nudge(1, rows)
+        for o in outs:
+            o["y"], o["boot"]["y"] = round(o["y"] + d, 4), round(o["boot"]["y"] + d, 4)
+        x0 = self.fan(1, [(n, p, round(y + d, 4)) for n, p, y in rows])
         xb = round(x0 + snap_up(max(text_w(n.name()) for n, _p, _y in rows), S) + 2 * S, 4)
         xl = round(xb + max(self.wide(o["boot"]["part"]) for o in outs), 4)
         for o in outs:
@@ -5628,6 +5652,9 @@ class _ClassD(_Power):
         mid = snap(y / 2, S)
         for r in rows:
             r["y"] = round(r["y"] - mid, 4)
+        d = self.nudge(-1, [(r["net"], r["pins"], r["y"]) for r in rows])
+        for r in rows:
+            r["y"] = round(r["y"] + d, 4)
         x0 = self.fan(-1, [(r["net"], r["pins"], r["y"]) for r in rows])
         xp = round(x0 - snap_up(max(text_w(r["net"].name()) for r in rows), S) - S, 4)
         ends = []
