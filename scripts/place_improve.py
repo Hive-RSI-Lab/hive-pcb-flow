@@ -91,12 +91,21 @@ def judge(pcb: Path, sidecars: list) -> dict:
     return json.loads(out.read_text(encoding="utf-8"))
 
 
+def copy_board(src: Path, dst: Path) -> None:
+    """The board and its .kicad_pro: without the project's net classes and
+    drill floors place_judge leaves the escape score unjudged."""
+    shutil.copy(src, dst)
+    pro = src.with_suffix(".kicad_pro")
+    if pro.is_file():
+        shutil.copy(pro, dst.with_suffix(".kicad_pro"))
+
+
 def attempt(board: Path, work: Path, sidecars: list, seed: int, reach: float,
             moves: int, flips: bool) -> dict:
     """One seed on its own copy -> {pcb, report} or {error}."""
     work.mkdir(parents=True)
     pcb = work / board.name
-    shutil.copy(board, pcb)
+    copy_board(board, pcb)
     rep = work / "anneal.json"
     err = _call("place_anneal.py", "--pcb", pcb, *sidecars, "--out-dir",
                 work / "ops", "--seed", seed, "--refine-mm", reach,
@@ -117,7 +126,7 @@ def improve(pcb: Path, sidecars: list, work: Path, *, jobs: int = 3,
             flips: bool = False, tries=attempt, score=judge):
     """-> (best board, start report, best report, rows)."""
     first = work / pcb.name
-    shutil.copy(pcb, first)
+    copy_board(pcb, first)
     start = cur = score(first, sidecars)
     best, rows = first, []
     for r in range(rounds):

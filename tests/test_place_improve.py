@@ -125,3 +125,25 @@ def test_a_missing_sidecar_is_an_error(tmp_path):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text("input", encoding="utf-8")
     assert pi.main([str(pcb), "--constraints", str(tmp_path / "no.json")]) == 2
+
+
+def test_every_try_carries_the_project_file(tmp_path, monkeypatch):
+    # without the .kicad_pro place_judge can't score the escape
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("board", encoding="utf-8")
+    pcb.with_suffix(".kicad_pro").write_text("{}", encoding="utf-8")
+    seen = []
+
+    def call(script, *args):
+        out = args[args.index("--out-report" if script == "place_anneal.py"
+                              else "--out") + 1]
+        board = args[1] if script == "place_anneal.py" else args[0]
+        seen.append((script, board.with_suffix(".kicad_pro").is_file()))
+        out.write_text(json.dumps(_rep()), encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr(pi, "_call", call)
+    work = tmp_path / "work"
+    work.mkdir()
+    pi.improve(pcb, [], work, jobs=1, rounds=1)
+    assert len(seen) == 3 and all(has for _s, has in seen)
