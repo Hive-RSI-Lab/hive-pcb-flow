@@ -1068,6 +1068,25 @@ def test_a_pair_krt_cannot_name_fails_alone(tmp_path):
         krt = env.find_krt()
     except env.EnvError as exc:
         pytest.skip(str(exc))
+    if krt is None:
+        pytest.skip("KiCadRoutingTools not installed")
+    _unnameable_pair_fails_alone(tmp_path, krt)
+
+
+def test_a_pair_krt_cannot_name_fails_alone_without_krt(tmp_path,
+                                                        monkeypatch):
+    """The same with what KRT 0.19 answers to CANH/CANL played back, so a
+    machine without KRT still checks it."""
+    class CP:
+        returncode = 0
+        stdout = "Error: No differential pairs found matching the patterns!\n"
+        stderr = ""
+
+    monkeypatch.setattr(rc.subprocess, "run", lambda args, **kw: CP())
+    _unnameable_pair_fails_alone(tmp_path, tmp_path)
+
+
+def _unnameable_pair_fails_alone(tmp_path, krt):
     pcb = tmp_path / "staged.kicad_pcb"
     pcb.write_text(_pair_board(tmp_path).read_text(encoding="utf-8")
                    .replace("/USB_DP", "/CANH").replace("/USB_DM", "/CANL"),
