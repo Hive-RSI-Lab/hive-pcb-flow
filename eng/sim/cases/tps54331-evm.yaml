@@ -71,8 +71,12 @@ rows:
     metric: loop_gm_db
     err: 8.0256
     cause: >-
-      Cause not found. The lower sampling Q
-      (now 0.45, was 1.0) did not close it.
+      Not the averaging: the same circuit stepped cycle by cycle
+      (eng.sim.switched) reads 21.4 dB. Of the 8.0 dB, the default 5
+      mOhm ESR is 2.0 (two ceramics are nearer 2 mOhm), the board's
+      higher crossover 2.7, and phase lag that neither circuit has 4.6;
+      the averaging takes 1.2 back. The lag is that of a 530 ns delay.
+      The sheet gives no value that would explain it.
     meas: 14.15
     read: 0.5
     blind: 23.325

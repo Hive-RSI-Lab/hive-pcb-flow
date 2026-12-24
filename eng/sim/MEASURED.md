@@ -14,7 +14,7 @@ after the fixes. Cases marked hold were not used to make a fix.
 |---|---|---|
 | Buck crossover | the real one was 1.3 to 2.1 times higher on four of four | keep 2.5 times the predicted crossover under fsw/5 |
 | Buck phase margin | two within 5 deg, two read about 20 deg too high | ask for 70 deg predicted to get 45 |
-| Buck gain margin | 8 to 10 dB too high on the two that could be scored; no value on the other two | don't rely on it |
+| Buck gain margin | 8 to 10 dB too high on the two that could be scored; no value on the other two. The boards have lag the model has no input for (next section) | don't rely on it |
 | Buck load-step dip | within 20 % on three of four when the load edge is known; 80 % too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge |
 | Boost loop | crossover up to 2.2 times too high, phase margin 47 deg too low, cause not found | don't use it, measure the loop |
 | Boost load-step dip | within 10 % on one, about 4 times too deep on the other | too deep is the safe side, but don't size from it |
@@ -31,6 +31,27 @@ ripple, anything over temperature.
 
 These are few circuits, one to four of each kind, all from TI's own
 boards. Treat the margins as the best we have, not as limits.
+
+## Buck gain margin: the model or the parts?
+
+`python -m eng.sim.switched` steps the same four boards cycle by cycle, with no
+averaging, and prints both answers beside the measured one. The two circuits
+agree within 1 % on crossover, 3 deg on phase margin and 2 dB on gain margin,
+and neither finds a gain margin on the TPS54424 or TPS54620. So the averaged
+model is right for the values it is given. Where the miss comes from, in dB:
+
+| Board | Miss | Default ESR | Higher real loop gain | Lag in neither circuit | Averaging |
+|---|---|---|---|---|---|
+| TPS54331 | +8.0 | +2.0 | +2.7 | +4.6 | -1.2 |
+| TPS54360 | +10.3 | +2.9 | +2.1 | +6.9 | -1.6 |
+
+The ESR part can be fixed by the user: enter `esr` as about 4 mOhm divided by the number
+of output ceramics, not the default 5. The largest part is phase lag on the
+real board, equal to a delay of 170 to 610 ns over the four. Comparator and
+driver delay, the error amp's bandwidth and a steeper slope ramp than we assume
+would all add lag; we have not told them apart. Both circuits assume the same
+ramp, so this comparison does not test it. No delay was added to the model: one
+read off these boards would be a fit.
 
 ## Checking a change
 
@@ -125,14 +146,14 @@ number's reading error is in its case file, with the link to the source.
 - **lm3881-seq** gap_3v3_1v1: Input: the converter's power-good and enable delays. The sheets give a 40 us delay for a falling output only, and nothing for the rising one or from enable to the first switching. The block took 40 us and 0; the plot is 0.21 ms longer.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
-- **tps54331-evm** gm: Cause not found. The lower sampling Q (now 0.45, was 1.0) did not close it.
+- **tps54331-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) reads 21.4 dB. Of the 8.0 dB, the default 5 mOhm ESR is 2.0 (two ceramics are nearer 2 mOhm), the board's higher crossover 2.7, and phase lag that neither circuit has 4.6; the averaging takes 1.2 back. The lag is that of a 530 ns delay. The sheet gives no value that would explain it.
 - **tps54331-evm** dip, ovs: Input: the block steps the load at its default 1 A/us. The plot's load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A. With that edge and those currents the block gives 0.085 V and 0.085 V, 7 % under the plot. The model is not at fault; the default edge is harsher than this board's test.
-- **tps54360-evm** gm: Cause not found; the same direction as the TPS54331 board. The lower sampling Q made this one worse.
+- **tps54360-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) reads 25.3 dB. Of the 10.3 dB, the default 5 mOhm ESR is 2.9 (two ceramics are nearer 2 mOhm), the board's higher crossover 2.1, and phase lag that neither circuit has 6.9; the averaging takes 1.6 back. The lag is that of a 610 ns delay. The sheet gives no value that would explain it.
 - **tps54424-evm** fc: The board crosses over higher than the output capacitance we derate to allows. The dip, which follows the same mid-band gain, agrees within 20 %, so the gm, Rc and current gain look right. No factor was added: one made from these boards would be a fit.
 - **tps54424-evm** pm: Model: the block took a sampling Q of 1.0. The default is now 0.45, made from the three find bucks. The rest is read at half the board's crossover, where less lag has built up.
-- **tps54424-evm** gm: The block's phase does not reach -180 deg below fsw/2, where its sweep ends, so it reads no gain margin. The averaged model has less phase lag up there than the board. Cause not found.
+- **tps54424-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) has no gain margin below fsw/2 either, even with its gain raised to the board's crossover. The board has more phase lag than either circuit, about that of a 240 ns delay, and its loop gain is 2.2 times higher.
 - **tps54620-evm** fc: The board crosses over higher than the output capacitance we derate to allows. The dip, which follows the same mid-band gain, agrees within 20 %, so the gm, Rc and current gain look right. No factor was added: one made from these boards would be a fit.
 - **tps54620-evm** pm: Model: the block took a sampling Q of 1.0. The default is now 0.45, made from the three find bucks. This board was held back from that fix, and its error fell from 29 to 20 deg.
-- **tps54620-evm** gm: The block's phase does not reach -180 deg below fsw/2, where its sweep ends, so it reads no gain margin. The averaged model has less phase lag up there than the board. Cause not found. The plot's phase also flattens near zero from 250 to 310 kHz, so the reading is loose.
+- **tps54620-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) has no gain margin below fsw/2 either, even with its gain raised to the board's crossover. The board has more phase lag than either circuit, about that of a 170 ns delay. The plot's phase also flattens near zero from 250 to 310 kHz, so the reading is loose.
 - **tps55340-evm** fc_12v, pm_12v, gm_12v, fc_5v, pm_5v, gm_5v: Cause not found. The board's phase falls much later than the data sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made from this board.
 - **tps7a47-evm** dip, ovs: Model: the LDO's error amp had a flat gain, so the rail sagged and stayed there, and no dip was left. It now has an integrator. What remains is the generic 300 kHz loop bandwidth, as the sheet gives none, and the plot does not state its input voltage or output capacitor.

@@ -72,8 +72,12 @@ rows:
     metric: loop_gm_db
     err: 10.289
     cause: >-
-      Cause not found; the same direction as the TPS54331 board. The lower
-      sampling Q made this one worse.
+      Not the averaging: the same circuit stepped cycle by cycle
+      (eng.sim.switched) reads 25.3 dB. Of the 10.3 dB, the default 5
+      mOhm ESR is 2.9 (two ceramics are nearer 2 mOhm), the board's
+      higher crossover 2.1, and phase lag that neither circuit has 6.9;
+      the averaging takes 1.6 back. The lag is that of a 610 ns delay.
+      The sheet gives no value that would explain it.
     meas: 16.3
     read: 0.5
     blind: 22.47

@@ -79,9 +79,11 @@ rows:
     metric: loop_gm_db
     err: null
     cause: >-
-      The block's phase does not reach -180 deg below fsw/2, where its
-      sweep ends, so it reads no gain margin. The averaged model has less
-      phase lag up there than the board. Cause not found.
+      Not the averaging: the same circuit stepped cycle by cycle
+      (eng.sim.switched) has no gain margin below fsw/2 either, even
+      with its gain raised to the board's crossover. The board has more
+      phase lag than either circuit, about that of a 240 ns delay, and
+      its loop gain is 2.2 times higher.
     meas: 14.15
     read: 0.5
     blind: null
