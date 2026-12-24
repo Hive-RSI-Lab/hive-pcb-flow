@@ -27,6 +27,7 @@ import geom  # noqa: E402
 import tht_solder as ts  # noqa: E402
 
 ECONOMY = "- Assembly: JLC economy PCBA, quantity 5.\n"
+SMT_ONLY = "- Assembly: SMT-only at the fab, quantity 5.\n"
 HAND = "- The two headers are hand-soldered by the owner.\n"
 
 
@@ -89,11 +90,11 @@ def _ws(tmp_path, body, req="", parts=None, note=None):
     return pcb, pj
 
 
-def _run(tmp_path, body, economic=True, **ws):
+def _run(tmp_path, body, **ws):
     pcb, pj = _ws(tmp_path, body, **ws)
     bg = geom.load_board(pcb)
     classes, records = ts.parts_of(pcb, bg, pj)
-    return ts.check(bg, classes, records, ts.papers(pcb), economic)
+    return ts.check(bg, classes, records, ts.papers(pcb))
 
 
 def _kinds(vs) -> list[str]:
@@ -103,16 +104,16 @@ def _kinds(vs) -> list[str]:
 # ---- 1. nobody named to solder it
 
 @pytest.mark.smoke
-def test_tht_part_on_an_economy_order_with_no_owner_warns(tmp_path):
-    vs, facts = _run(tmp_path, _part(), req=ECONOMY)
+def test_tht_part_on_an_smt_only_order_with_no_owner_warns(tmp_path):
+    vs, facts = _run(tmp_path, _part(), req=SMT_ONLY)
     assert _kinds(vs) == [ts.KIND_OWNER]
     assert vs[0]["severity"] == "warning" and vs[0]["refs"] == ["J1"]
-    assert "classed tht" in vs[0]["msg"] and "economy PCBA" in vs[0]["msg"]
+    assert "classed tht" in vs[0]["msg"] and "SMT-only at" in vs[0]["msg"]
     assert "not_judged" not in facts
 
 
 def test_a_part_classed_smt_with_leads_warns_too(tmp_path):
-    vs, _ = _run(tmp_path, _part(), req=ECONOMY, parts=[
+    vs, _ = _run(tmp_path, _part(), req=SMT_ONLY, parts=[
         {"refs": ["J1"], "lcsc": "C1", "assembly_class": "smt_placed"}])
     assert _kinds(vs) == [ts.KIND_OWNER] and "smt_placed" in vs[0]["msg"]
 
@@ -124,41 +125,47 @@ def test_a_part_classed_smt_with_leads_warns_too(tmp_path):
     {"note": "J1  screw terminal - hand-soldered on receipt\n"},
 ])
 def test_a_class_or_a_note_names_who_solders_it(tmp_path, ws):
-    vs, _ = _run(tmp_path, _part(), req=ECONOMY, **ws)
+    vs, _ = _run(tmp_path, _part(), req=SMT_ONLY, **ws)
     assert _kinds(vs) == []
 
 
 def test_a_note_about_another_part_does_not_count(tmp_path):
-    vs, _ = _run(tmp_path, _part(), req=ECONOMY,
+    vs, _ = _run(tmp_path, _part(), req=SMT_ONLY,
                  note="J12 hand-soldered on receipt\nJ1 screw terminal, THT\n")
     assert _kinds(vs) == [ts.KIND_OWNER]
 
 
+@pytest.mark.parametrize("cls,kinds", [
+    ("smt_placed", []), ("tht", [ts.KIND_OWNER])])
+def test_a_placed_part_with_smd_pads_and_shell_legs(tmp_path, cls, kinds):
+    smd = ('    (pad "3" smd rect (at 0 4) (size 1 1) (layers "F.Cu" "F.Mask") '
+           '(net "SIG"))\n  )\n')
+    vs, _ = _run(tmp_path, _part()[:-len("  )\n")] + smd, req=SMT_ONLY, parts=[
+        {"refs": ["J1"], "lcsc": "C1", "assembly_class": cls}])
+    assert _kinds(vs) == kinds
+
+
 def test_a_hole_inside_an_smd_pad_is_a_thermal_via(tmp_path):
-    vs, facts = _run(tmp_path, _part(smd_twin=True), req=ECONOMY)
+    vs, facts = _run(tmp_path, _part(smd_twin=True), req=SMT_ONLY)
     assert _kinds(vs) == [] and facts["through_hole_refs"] == 0
 
 
-def test_an_order_that_cannot_be_economic_is_quiet(tmp_path):
-    vs, facts = _run(tmp_path, _part(), economic=False, req=ECONOMY)
+@pytest.mark.parametrize("req", [ECONOMY, "- 2 layers, 5 boards\n"])
+def test_an_economy_order_solders_through_hole_parts(tmp_path, req):
+    vs, facts = _run(tmp_path, _part(), req=req)
     assert _kinds(vs) == [] and "not_judged" not in facts
 
 
-def test_a_tier_nobody_states_is_said_not_guessed(tmp_path):
-    vs, facts = _run(tmp_path, _part(), req="- 2 layers, 5 boards\n")
-    assert _kinds(vs) == []
-    assert len(facts["not_judged"]) == 1 and "J1" in facts["not_judged"][0]
-
-
-@pytest.mark.parametrize("line,economic", [
-    ("JLCPCB PCBA, economy tier (stated).", True),
+@pytest.mark.parametrize("line,smt_only", [
+    ("JLCPCB PCBA, economy tier (stated).", False),
     ("(JLC economy assembly is SMT-only)", True),
     ("Assembly: SMT-only at the fab", True),
-    ("bare board at the standard/economic class", False),
-    ("not economy PCBA; Standard PCBA", False),
+    ("SMD-only PCBA, headers loose", True),
+    ("the assembly is not SMT-only", False),
+    ("SMT-only parts list", False),
 ])
-def test_what_reads_as_an_economic_order(line, economic):
-    assert bool(ts._said(line, ts._TIER)) is economic
+def test_what_reads_as_an_smt_only_order(line, smt_only):
+    assert bool(ts._said(line, ts._SMT_ONLY)) is smt_only
 
 
 # ---- 2. nobody can order it
@@ -196,21 +203,30 @@ def test_hand_parts_without_a_parts_json_are_not_judged(tmp_path):
 
 # ---- 3. the zone joins the pad solid, and somebody solders by hand
 
+PLACED = [{"refs": ["J1"], "lcsc": "C1", "assembly_class": "smt_placed"}]
+
+
 def test_solid_zone_on_a_hand_soldered_board_warns(tmp_path):
-    vs, _ = _run(tmp_path, _part() + _pour(*SMALL), req=HAND)
+    vs, _ = _run(tmp_path, _part() + _pour(*LARGE), req=HAND, parts=PLACED)
     assert _kinds(vs) == [ts.KIND_SOLID]
     assert vs[0]["pads"] == ["1"] and vs[0]["layers"] == ["B.Cu"]
 
 
 @pytest.mark.parametrize("body,req", [
-    (_part() + _pour(*SMALL), "- No hand-soldered parts.\n"),
-    (_part() + _pour(*SMALL), ""),
-    (_part() + _pour(*SMALL, connect=""), HAND),
-    (_part(zc=" (zone_connect 1)") + _pour(*SMALL), HAND),
-    (_part(zc=" (zone_connect 2)") + _pour(*SMALL), HAND),
+    (_part() + _pour(*LARGE), "- No hand-soldered parts.\n"),
+    (_part() + _pour(*LARGE), ""),
+    (_part() + _pour(*LARGE, connect=""), HAND),
+    (_part(zc=" (zone_connect 1)") + _pour(*LARGE), HAND),
+    (_part(zc=" (zone_connect 2)") + _pour(*LARGE), HAND),
 ])
 def test_relief_an_override_or_no_hand_soldering_is_quiet(tmp_path, body, req):
-    vs, _ = _run(tmp_path, body, req=req)
+    vs, _ = _run(tmp_path, body, req=req, parts=PLACED)
+    assert _kinds(vs) == []
+
+
+@pytest.mark.parametrize("parts", [None, PLACED])
+def test_a_small_pour_takes_too_little_heat_to_warn(tmp_path, parts):
+    vs, _ = _run(tmp_path, _part() + _pour(*SMALL), req=HAND, parts=parts)
     assert _kinds(vs) == []
 
 
@@ -293,7 +309,7 @@ def test_dfm_check_runs_and_skips_them(tmp_path, monkeypatch):
         pytest.skip("no kicad-cli")
     assert fab_export
     pcb, _ = _ws(tmp_path, _part() + _pour(*LARGE, extra=[(24, 4, 26, 6)]),
-                 req=ECONOMY)
+                 req=SMT_ONLY)
     skip = ("netlist", "zone_fill")
     rep = dfm_check.run(pcb, polarity=False, skip=skip)
     got = {v["kind"] for v in rep["violations"]}

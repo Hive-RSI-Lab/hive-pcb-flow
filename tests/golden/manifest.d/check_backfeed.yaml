@@ -14,3 +14,16 @@ mutants:
     expect:
       kind: backfeed
       ref: R98
+
+  # A regulator output on a connector pin (#1659).
+  regulator-output-on-header:
+    board: usbbuck4
+    script: mutations/regulator_output_on_header.py
+    check: check_backfeed
+    defect: >-
+      NETLIST fault: an LDO's +3V3_AUX output runs straight to pin 1 of a
+      header that also carries a sensor's SDA line, so a host board with its
+      own 3.3 V drives current back into the LDO
+    expect:
+      kind: regulator_output_on_connector
+      ref: J97

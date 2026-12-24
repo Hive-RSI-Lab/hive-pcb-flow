@@ -79,6 +79,27 @@ still shows its length, delay, Z0 and critical length.
     the swing, #1728) is named in the pair's `si_sim_failed` and in
     not_judged; the pair is judged on the rest, or by the estimate alone.
 
+ 9. DEAD-END BRANCHES (si_stub_long). Copper that leaves the net's longest
+    pad-to-pad path and does not rejoin it, to a pad or to nothing, reflects
+    the edge back once its one-way delay passes t_rise / 6, the same limit
+    as rule 2 (#1632). Each branch's delay is summed per layer and width;
+    one that ends in a resistor to a rail, of at most twice Z0, is terminated
+    and not a stub. check_via_stubs judges the unused part of a via barrel.
+    A track end on another track's body is no joint to KiCad, so a branch
+    drawn that way is left to DRC.
+10. CLASS-D OUTPUTS INTO INPUTS (classd_aggressor). A class-D amplifier's
+    output nets (lib/classd.py finds the parts by their pins, or by a
+    `blocks` entry of topology class-d-amp) swing the supply in ~10 ns. Rule
+    6's NEXT and FEXT, walked along each audio input net and the nets behind
+    its coupling capacitor, against tracks and pours of every such output on
+    the same layer; a rail or ground pour between them stops it. More than 1%
+    of the input's peak signal warns: si.classd_input_v, else the supply over
+    the gain a part of amp_inputs.yaml is strapped to, else 1 V rms line
+    level. `classd` in the report holds every input's figure (#1632). Coupling
+    between layers and through the package is not judged, and these formulas
+    take a victim matched at both ends: an audio input is not, so its real
+    noise is at least this.
+
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      [--xtalk-sim N]. exit 0/1/2 per SPEC section 6.
 
@@ -89,7 +110,8 @@ constraints.json["si"] (all optional):
      "ignore": ["/SLOW_CLK"],          # not an SI net, whatever its name
      "victims": {"/VREF": "analog"},   # analog | digital | ignore
      "groups": [{"name": "rmii_tx", "nets": [...], "ui_ns": 20}],
-     "xtalk_sim_top": 3}
+     "xtalk_sim_top": 3,
+     "classd_input_v": 1.4}            # peak audio at a class-D input (rule 10)
     A net's entry also takes driver ("U1" or "U1.3"), c_in_pf, r_in_ohm and
     noise_margin_v for the simulation (sim_si.py).
 """
@@ -102,10 +124,12 @@ import sys
 from pathlib import Path
 
 from shapely.geometry import Point
+from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
+import classd  # noqa: E402
 import geom  # noqa: E402
 import impedance  # noqa: E402
 import netconn  # noqa: E402
@@ -313,18 +337,68 @@ class LineModel:
 def line_length(bg, net) -> tuple[float, bool]:
     """Longest pad-to-pad path on the net's copper graph; (total copper,
     False) when fewer than two pads connect."""
+    length, _, _ = longest_path(bg, net)
+    if length is None:
+        return sum(t.length for t in bg.tracks_of(net)), False
+    return length, True
+
+
+def longest_path(bg, net) -> tuple[float | None, netconn.NetGraph, tuple | None]:
+    """(length, graph, (pad node, pad node)) of the longest pad-to-pad path;
+    length and ends None when fewer than two pads connect."""
     pads = bg.pads_of(net)
     g = netconn.build(bg, net)
     nodes = list(dict.fromkeys(n for n in (netconn.pad_node(g, p) for p in pads) if n))
-    best = None
+    best = ends = None
     for i, a in enumerate(nodes):
         for b in nodes[i + 1:]:
             d = netconn.shortest_path_len(g, a, b)
             if d is not None and (best is None or d > best):
-                best = d
-    if best is None:
-        return sum(t.length for t in bg.tracks_of(net)), False
-    return best, True
+                best, ends = d, (a, b)
+    return best, g, ends
+
+
+def stubs(bg, lm: LineModel, net, power_nets, limit_ps: float) -> list[dict]:
+    """The dead-end branches off the net's longest pad-to-pad path whose
+    delay passes limit_ps, longest first. A branch that ends in a resistor to
+    a rail or ground of no more than twice its line's Z0 is terminated there,
+    so it is not a stub."""
+    _, g, ends = longest_path(bg, net)
+    if ends is None:
+        return []
+    _, steps = netconn.shortest_path(g, *ends)
+    main = {ends[0]} | {v for _, v, _, _ in steps}
+    out = []
+    for b in netconn.dead_ends(
+            g, main, lambda t, mm: mm * lm.line(t.layer, t.width)["tpd_ps_mm"]):
+        if b["cost"] <= limit_ps:
+            break
+        ref = b["tip"][1] if b["tip"][0] == "pad" else None
+        if ref and _terminates(bg, lm, net, ref, power_nets):
+            continue
+        out.append({"ref": ref, "delay_ps": b["cost"], "length_mm": b["length_mm"],
+                    "pos": _node_xy(bg, net, b["foot"]),
+                    "tip": _node_xy(bg, net, b["tip"])})
+    return out
+
+
+def _terminates(bg, lm, net, ref, power_nets) -> bool:
+    pads = bg.pads_of(ref=ref)
+    if not re.match(r"^R\d", ref) or len(pads) != 2:
+        return False
+    far = next((p.net for p in pads if p.net != net), None)
+    r = ohms((bg.footprints.get(ref) or {}).get("value"))
+    z0 = parts_of(bg, lm, net)[0]["z0"]
+    return bool(far and is_power(far, power_nets) and r and z0 and r <= 2 * z0)
+
+
+def _node_xy(bg, net, node):
+    if node[0] == "pt":
+        return node[1]
+    if node[0] == "via":
+        return bg.vias_of(net)[node[1]].at
+    return next(p.center for p in bg.pads_of(net)
+                if (p.ref, p.number) == node[1:])
 
 
 def parts_of(bg, lm: LineModel, net) -> list[dict]:
@@ -683,6 +757,23 @@ def run(argv=None):
                 else:
                     facts["termination"] = {"ref": r["ref"], "ohm": None}
 
+        # 9. dead-end branches
+        found = stubs(bg, lm, net, power_nets, t_r_ps / LUMPED_FRACTION)
+        for s in found:
+            where = f"at {s['ref']}" if s["ref"] else "in open copper"
+            violations.append(violation(
+                SCRIPT, "warning", s["pos"], None, net, [s["ref"]] if s["ref"] else [],
+                f"{net} ({spec['class']}, t_r {spec['t_rise_ns']} ns): a "
+                f"{s['length_mm']:.0f} mm branch leaves its {length:.0f} mm main "
+                f"run and ends {where}, {s['delay_ps']:.0f} ps away, past the "
+                f"{t_r_ps / LUMPED_FRACTION:.0f} ps (t_r / {LUMPED_FRACTION:g}) an "
+                f"edge hides: it reflects back into every receiver on the net. "
+                f"Route the net through its pads in a chain, or shorten the branch",
+                SCRIPT, kind="si_stub_long", stub_mm=checklib.rnd(s["length_mm"], 2),
+                stub_ps=checklib.rnd(s["delay_ps"], 1),
+                tip=[checklib.rnd(c, 3) for c in s["tip"]], **common))
+        facts["stubs_long"] = len(found)
+
         # 4. impedance steps and targets
         if tline:
             long_parts = [p for p in parts if p["z0"] and p["length_mm"] >= l_crit]
@@ -804,6 +895,10 @@ def run(argv=None):
             facts["crosstalk"] = worst
         nets_out.append(facts)
 
+    # 10. class-D outputs into their inputs
+    classd_out = classd_aggressors(bg, args.pcb, cons, lm, power_nets, violations,
+                                   not_judged)
+
     # 7. group timing
     groups = list(si.get("groups") or []) or auto_groups(specs)
     by_net = {f["net"]: f for f in nets_out}
@@ -835,11 +930,96 @@ def run(argv=None):
 
     payload = checklib.report(SCRIPT, args.pcb, violations, nets=nets_out,
                               groups=group_out, stackup_assumed=bool(bg.stackup.assumed),
-                              crosstalk_sim=sim_out, not_judged=not_judged,
-                              nothing_to_judge=None if nets_out else
+                              crosstalk_sim=sim_out, classd=classd_out,
+                              not_judged=not_judged,
+                              nothing_to_judge=None if nets_out or classd_out else
                               "no classified net is routed" if specs else
                               "no net matches a signal class by name or si.nets")
     return payload, args.out
+
+
+def classd_aggressors(bg, pcb, cons, lm, power_nets, violations, not_judged) -> list:
+    """Module doc item 10. One finding per input net, at its worst output."""
+    si = cons.get("si") or {}
+    board = classd.board_of(bg, pcb)
+    amps, unread = classd.amps(board, cons)
+    not_judged += [f"{r} (class-d-amp): no output pin names in the netlist or "
+                   "the board, so its outputs' coupling was not judged" for r in unread]
+    if not amps:
+        return []
+    ignore = set(si.get("ignore") or [])
+    ignore |= {n for n, v in (si.get("victims") or {}).items() if v == "ignore"}
+    outs = {n for a in amps for n in a["outs"]} - ignore
+    # the outputs are poured, so they are in power_nets; they shield nothing
+    rails = power_nets - outs
+
+    def is_rail(net):
+        return is_power(net, rails)
+
+    guards: dict = {}
+    for z in bg.zones_of():
+        if z.net and not z.teardrop and is_rail(z.net):
+            for layer, fills in z.fills.items():
+                guards.setdefault(layer, []).extend(fills)
+    guards = {ly: unary_union(f) for ly, f in guards.items() if f}
+    shapes = {n: classd.copper(bg, n) for n in sorted(outs)}
+    swing = {}
+    for a in amps:
+        a["volts"] = classd.supply_volts(a, cons)
+        if a["volts"] is None:
+            not_judged.append(
+                f"{a['ref']} (class-D amplifier): its supply's volts are in no "
+                "`voltages` entry, net name or block, so its outputs' coupling "
+                "was not judged")
+            continue
+        for n in a["outs"]:
+            if n not in ignore:
+                swing[n] = (a["ref"], a["volts"])
+    out = []
+    for a in amps:
+        if a["volts"] is None:
+            continue
+        peak, basis = classd.input_volts(board, a, a["volts"], si)
+        budget = VICTIM_BUDGET["analog"] * peak
+        rec = {"ref": a["ref"], "value": a["value"], "supply_v": a["volts"],
+               "outputs": sorted(set(a["outs"]) - ignore),
+               "input_v": checklib.rnd(peak, 3), "input_v_from": basis,
+               "budget_mv": checklib.rnd(1000 * budget, 1), "inputs": []}
+        for vnet, pin in sorted(classd.input_nets(board, a, is_rail).items()):
+            if vnet in ignore or vnet in outs:
+                continue
+            worst = None
+            for onet, (oref, volts) in sorted(swing.items()):
+                x = classd.coupling(bg, lm, shapes[onet], vnet, guards,
+                                    classd.T_RISE_NS * 1000.0, CROSSTALK_GAP_H,
+                                    SAMPLE_MM)
+                if x and (worst is None or x["noise"] * volts > worst["volts"]):
+                    worst = {**x, "volts": x["noise"] * volts, "net": onet,
+                             "ref": oref, "swing": volts}
+            if worst is None:
+                rec["inputs"].append({"net": vnet, "pin": pin, "noise_mv": 0.0})
+                continue
+            fact = {"aggressor": worst["net"],
+                    "noise_mv": checklib.rnd(1000 * worst["volts"], 1),
+                    "coupled_mm": checklib.rnd(worst["coupled_mm"], 1),
+                    "min_gap_mm": checklib.rnd(worst["min_gap_mm"], 3)}
+            rec["inputs"].append({"net": vnet, "pin": pin, **fact})
+            if worst["volts"] > budget:
+                violations.append(violation(
+                    SCRIPT, "warning", worst["pos"], worst["layer"], vnet,
+                    sorted({a["ref"], worst["ref"]}),
+                    f"{vnet} feeds {a['ref']}'s {pin} and runs {worst['coupled_mm']:.1f} "
+                    f"mm beside {worst['net']}, {worst['ref']}'s class-D output "
+                    f"({worst['swing']:g} V in ~{classd.T_RISE_NS:g} ns), "
+                    f"{worst['min_gap_mm']:.2f} mm apart at the closest on "
+                    f"{worst['layer']}: ~{1000 * worst['volts']:.0f} mV couples in, past "
+                    f"1% of its {peak:.2g} V peak signal ({1000 * budget:.0f} mV; "
+                    f"{basis}). Route the input away from the output, or pour ground "
+                    f"between them",
+                    SCRIPT, kind="classd_aggressor", **fact,
+                    budget_mv=checklib.rnd(1000 * budget, 1)))
+        out.append(rec)
+    return out
 
 
 def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,

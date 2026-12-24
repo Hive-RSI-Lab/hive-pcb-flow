@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
@@ -368,6 +370,97 @@ def test_no_netlist_is_nothing_to_judge(tmp_path):
     assert payload["status"] == "pass" and payload["nothing_to_judge"]
 
 
+# ------------------- a regulator's output on a connector (#1659, item 2)
+
+def _host_header(join=None, value="PinHeader_1x05", signals=("SDA", "SCL"),
+                 reg="TPS7A0233"):
+    """U1, an LDO off VBUS, makes +3V3 for the sensor U3; J2 has '3V3 out',
+    ground and SIGNALS. JOIN (ref, value) sits between U1's output and J2's
+    pin."""
+    comps = {"J1": "USB_C", "U1": reg, "U3": "TMP117", "J2": value}
+    nets = {}
+    _add(nets, "/VBUS", ("J1", "1", "VBUS", "passive"),
+         ("U1", "1", "VIN", "power_in"))
+    _add(nets, "GND", ("U1", "2", "GND", "power_in"),
+         ("U3", "2", "GND", "power_in"), ("J2", "2", "", "passive"))
+    _add(nets, "/+3V3", ("U1", "5", "OUT", "power_out"),
+         ("U3", "1", "V+", "power_in"))
+    pin = "/+3V3"
+    if join:
+        ref, val = join
+        pin = "/+3V3_OUT"
+        comps[ref] = val
+        a, k = ("A", "K") if ref.startswith("D") else ("", "")
+        _add(nets, "/+3V3", (ref, "2", a, "passive"))
+        _add(nets, pin, (ref, "1", k, "passive"))
+    _add(nets, pin, ("J2", "1", "", "passive"))
+    for k, s in enumerate(signals):
+        _add(nets, f"/{s}", ("J2", str(3 + k), "", "passive"),
+             ("U3", str(3 + k), s, "bidirectional"))
+    return comps, nets
+
+
+def _outputs(tmp_path, built, cons=None):
+    pcb = _write(tmp_path, *built)
+    c = tmp_path / "constraints.json"
+    c.write_text(json.dumps(cons or {}), encoding="utf-8")
+    payload, _ = check_backfeed.run(["--pcb", str(pcb),
+                                     "--constraints", str(c)])
+    return payload, [v for v in payload["violations"]
+                     if v["kind"] == "regulator_output_on_connector"]
+
+
+def test_an_ldo_output_on_a_signal_header_warns(tmp_path):
+    """One rail pair that is never apart: the back-feed half has nothing to
+    judge, and the output is still found."""
+    payload, (v,) = _outputs(tmp_path, _host_header())
+    assert v["severity"] == "warning" and v["refs"] == ["J2", "U1"]
+    assert v["net"] == "/+3V3" and v["pin"] == "1"
+    assert not payload.get("nothing_to_judge")
+    assert "J1" not in v["refs"]                     # the input connector
+
+
+@pytest.mark.parametrize("join,hit", [
+    (("D3", "BAT54"), False), (("JP1", "SolderJumper_2_Open"), False),
+    (("SB1", "0R"), False), (("R9", "1k"), False),
+    (("FB1", "600R"), True), (("F1", "500mA"), True), (("R9", "0"), True)])
+def test_what_stands_between_the_output_and_the_pin(tmp_path, join, hit):
+    assert bool(_outputs(tmp_path, _host_header(join))[1]) == hit
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"signals": ()}, "power and ground only"),
+    ({"signals": ("SWDIO", "SWCLK")}, "a programming header"),
+    ({"value": "FFC 20P"}, "a flat ribbon inside the product"),
+    ({"value": "USB-A receptacle"}, "a USB or RJ45 jack")])
+def test_an_output_meant_for_a_load_is_a_fact(tmp_path, kw, why):
+    payload, hits = _outputs(tmp_path, _host_header(**kw))
+    assert hits == []
+    assert payload["checked"][0]["output_pins"] == {"J2": {"/+3V3": why}}
+
+
+def test_load_only_and_an_ideal_diode_are_quiet(tmp_path):
+    assert _outputs(tmp_path, _host_header(),
+                    {"backfeed": {"load_only": ["J2"]}})[1] == []
+    assert _outputs(tmp_path, _host_header(reg="LM66100DCKR"))[1] == []
+
+
+@pytest.mark.parametrize("boost,net", [(False, "/+5V"), (True, "/VIN")])
+def test_a_switcher_through_its_inductor(tmp_path, boost, net):
+    """A buck's inductor ends on its output; a boost's on its input, which
+    is no output of it."""
+    comps = {"U1": "BUCK", "L1": "4.7u", "J2": "PinHeader_1x03", "U3": "MCU"}
+    nets = {}
+    _add(nets, "/VIN", ("U1", "1", "VIN", "power_in"))
+    _add(nets, "GND", ("U1", "2", "GND", "power_in"))
+    _add(nets, "/SW", ("U1", "3", "SW", "output"), ("L1", "1", "", "passive"))
+    _add(nets, net, ("L1", "2", "", "passive"), ("J2", "1", "", "passive"))
+    _add(nets, "/SDA", ("J2", "3", "", "passive"),
+         ("U3", "1", "SDA", "bidirectional"))
+    hits = _outputs(tmp_path, (comps, nets))[1]
+    assert [h["net"] for h in hits] == ([] if boost else ["/+5V"])
+
+
 def test_golden_mutant_fires_and_its_twin_is_quiet(tmp_path):
     """manifest.d/check_backfeed.yaml's mutant on usbbuck4, and the board
     as it is."""
@@ -388,6 +481,24 @@ def test_golden_mutant_fires_and_its_twin_is_quiet(tmp_path):
     hits, facts = check_backfeed.analyse(
         nl, na._rail_volts({}, nl["nets"]), check_backfeed.load_ioff())
     assert hits == [] and facts["not_judged"] == []
+
+
+def test_output_mutant_fires_and_its_diode_twin_is_quiet(tmp_path):
+    """manifest.d/check_backfeed.yaml's regulator-output-on-header: a series
+    Schottky ahead of the header clears it."""
+    import importlib
+    sys.path.insert(0, str(REPO / "tests" / "golden" / "mutations"))
+    mod = importlib.import_module("regulator_output_on_header")
+    import netlist_audit as na
+    for fault in (True, False):
+        p = tmp_path / f"m-{fault}.net"
+        p.write_text(mod.netlist(fault), encoding="utf-8")
+        nl = na.parse_netlist(p)
+        b = check_backfeed.Board(nl, na._rail_volts({}, nl["nets"]))
+        hits, _ = check_backfeed.regulator_outputs(
+            b, check_backfeed.Domains(b))
+        assert [(h["conn"], h["net"]) for h in hits] == (
+            [("J97", "+3V3_AUX")] if fault else []), fault
 
 
 def test_registered_in_verify_all():

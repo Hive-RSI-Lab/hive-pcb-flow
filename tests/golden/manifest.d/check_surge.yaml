@@ -11,3 +11,14 @@ mutants:
     expect:
       kind: surge_unclamped
       net: /SWDIO
+  surge-regen-pumps-vbus:
+    board: usbbuck4
+    script: mutations/surge_regen_pumps_vbus.py
+    check: check_surge
+    defect: >-
+      SIDECAR fault (copper unchanged): constraints.json declares a motor that
+      returns 20 mJ to VBUS when it brakes; C10 and C13 (14.7 uF) take it to
+      about 52 V, over U2's 35 V
+    expect:
+      kind: regen_bus_overvoltage
+      net: VBUS

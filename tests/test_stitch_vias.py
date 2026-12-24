@@ -606,6 +606,24 @@ def test_nets_power_stitches_power_pads_and_skips_refs(tmp_path):
     assert p3["status"] == "pass" and p3["ops"] == [] and p3["nets"] == {}
 
 
+def test_nets_power_finds_constraints_beside_the_board(tmp_path):
+    """--nets power with no --constraints reads constraints.json beside
+    the board; with none there it is an error, not an empty pass."""
+    pcb, cons = _power_board(tmp_path)
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--nets", "power", "--pads-only"])
+    assert list(payload["nets"]) == ["+3V3"]
+    assert payload["nets"]["+3V3"]["pads"]["placed"] == 2
+    cons.unlink()
+    with pytest.raises(stitch_vias.CheckError, match="needs constraints.json"):
+        stitch_vias.run(
+            ["--pcb", str(pcb), "--dry-run", "--nets", "power"])
+    # an explicit path that does not exist is refused too
+    with pytest.raises(stitch_vias.CheckError, match="constraints not found"):
+        stitch_vias.run(["--pcb", str(pcb), "--dry-run", "--constraints",
+                         str(tmp_path / "nope.json")])
+
+
 # --- #1978: the pad's track meets the board's own track_width rules
 
 WIDTH_DRU = """(version 1)

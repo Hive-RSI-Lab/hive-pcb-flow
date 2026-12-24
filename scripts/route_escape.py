@@ -897,7 +897,7 @@ def reescape_moving_one(ctx: dict, p: dict, group: list[str],
             for i, (how, arg) in enumerate(reescape_tries(p, clashed)):
                 staged.write_bytes(bare)
                 escape_try(ctx, p, group, how, arg,
-                           f"mv{i}.{group[0].strip('/')}")
+                           f"mv{i}.{routelib.net_stem(group[0])}")
                 if _escaped_here(staged, old_uuids, ref, group) != set(group):
                     continue
                 why = why if why.startswith("new DRC") else \
@@ -908,7 +908,7 @@ def reescape_moving_one(ctx: dict, p: dict, group: list[str],
                         break
                     staged.write_bytes(half)
                     escape_try(ctx, p, [nb], nhow, narg,
-                               f"nb{i}{j}.{nb.strip('/')}")
+                               f"nb{i}{j}.{routelib.net_stem(nb)}")
                     if _escaped_here(staged, old_uuids, ref,
                                      group + [nb]) != set(group + [nb]):
                         continue
@@ -964,7 +964,7 @@ def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
                 rip_balls(staged, old_uuids, ref, group)
                 try:
                     escape_try(ctx, p, group, how, arg,
-                               f"re{i}.{net.strip('/')}")
+                               f"re{i}.{routelib.net_stem(net)}")
                     ok = _escaped_here(staged, old_uuids, ref, group) \
                         == set(group)
                     if ok:
