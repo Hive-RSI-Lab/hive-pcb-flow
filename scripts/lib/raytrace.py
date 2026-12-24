@@ -121,6 +121,13 @@ class Serve:
         text = self.log.read_text(encoding="utf-8", errors="replace")
         return " | ".join(text.strip().splitlines()[-4:])[-600:]
 
+    def grain(self) -> str:
+        """Why its pictures are grainy, in krbr's words; "" when they aren't.
+        It draws on without the denoiser and only its log says so."""
+        text = self.log.read_text(encoding="utf-8", errors="replace")
+        found = re.search(r"no noise removal[^\n]*", text)
+        return found[0] if found else ""
+
     def draw(self, view: str, out: Path, width: int, height: int,
              samples: int) -> None:
         up, turn = ANGLES[view]
@@ -179,7 +186,7 @@ def render(pcb: Path, views: list[str], out_dir: Path, *, cli: Path,
                         why = f"{type(e).__name__}: {e}"
                 results.append({"view": f"{view}_ray", "path": str(out),
                                 "status": "error" if why else "pass",
-                                "stderr_tail": why})
+                                "stderr_tail": why or serve.grain()})
         finally:
             if serve:
                 serve.close()

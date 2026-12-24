@@ -36,6 +36,9 @@ log(args=sys.argv[1:], cwd=os.getcwd(), path=os.environ["PATH"],
 how = os.environ.get("FAKE_HOW", "")
 if how == "no card":
     sys.exit("no Vulkan 1.3 device")
+if how == "grainy":
+    print("[ 1.970] warn  serve: no noise removal (libX.so.2: cannot open)",
+          file=sys.stderr, flush=True)
 print('ready {{"missing":0}}', flush=True)
 for line in sys.stdin:
     view, w, h, spp, fit, up, turn, fov, out = line.rstrip("\\n").split(" ", 8)
@@ -151,6 +154,16 @@ def test_what_krbr_says_is_passed_on(krbr, tmp_path, monkeypatch, how, says):
     monkeypatch.setenv("FAKE_HOW", how)
     got = _draw(_board(tmp_path / "board"), ["top"], tmp_path / "out")
     assert got[0]["status"] == "error" and says in got[0]["stderr_tail"]
+
+
+def test_a_picture_drawn_without_the_denoiser_says_so(krbr, tmp_path, monkeypatch):
+    """krbr draws on when the denoiser won't load, and the picture is grainy."""
+    pcb = _board(tmp_path / "board")
+    assert _draw(pcb, ["top"], tmp_path / "out")[0]["stderr_tail"] == ""
+    monkeypatch.setenv("FAKE_HOW", "grainy")
+    got = _draw(pcb, ["top"], tmp_path / "out")[0]
+    assert (got["status"], got["stderr_tail"]) == (
+        "pass", "no noise removal (libX.so.2: cannot open)")
 
 
 def _main(pcb, out, monkeypatch, *args):

@@ -376,6 +376,12 @@ What moved where:
 - `scripts/render.py --ray` adds a ray-traced picture of each view, drawn by
   KRB-Renderer (`scripts/lib/raytrace.py`, built by
   `scripts/lib/krb_renderer_0_2_3/build.sh`; `tests/test_ray_render.py`).
+- `scripts/lib/krb_renderer_0_2_3/build.sh`: OpenImageDenoise's own libraries
+  look for each other in `../lib`, so in the folder krbr reads them from they
+  did not load, and every ray-traced picture came out grainy. krbr only said so
+  in a log. The build now links `../lib` and stops when the denoiser would not
+  load, and `render.py --ray` passes krbr's warning on in `stderr_tail`
+  (`tests/test_ray_render.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps

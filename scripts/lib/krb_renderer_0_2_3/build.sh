@@ -51,6 +51,11 @@ mkdir "$work/oidn"
 tar xzf "$work/oidn.tgz" -C "$work/oidn" --strip-components=1
 cp -a "$work"/oidn/lib/libOpenImageDenoise{.so.2*,_core.so*,_device_cpu.so*,_device_cuda.so*} \
   "$work"/oidn/lib/libtbb.so.12* "$out/bin/dll/oidn/"
+ln -s oidn "$out/bin/dll/lib"        # they look for each other in ../lib
+if ldd "$out/bin/dll/oidn/libOpenImageDenoise.so.2" | grep "not found"; then
+  echo "build.sh: the denoiser would not load, and pictures would be grainy" >&2
+  exit 1
+fi
 
 echo "build.sh: the STEP reader"
 cd "$work/src/step_dll"
