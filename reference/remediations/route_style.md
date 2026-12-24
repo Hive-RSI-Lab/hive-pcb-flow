@@ -47,7 +47,9 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
    <board dir>/constraints.json`. It merges every needless jog whose straight (or
    dogleg) replacement keeps clearance, and leaves diff pairs and kept nets alone
    (`jogs_merged`; on hifi-receiver-2 core it cleared 1392 jogs to 165, DRC clean
-   before and after). By hand, for one it left: remove s2 (its `uuid`) and the two
+   before and after). A staircase of many small steps is pulled straight as one run,
+   never more than 3 mm off its old line. It asks each .kicad_dru clearance rule only
+   for the parts, nets and layers the rule names. By hand, for one it left: remove s2 (its `uuid`) and the two
    legs, then add_track one straight segment from s1's far end to s3's far end when
    that line stays clear of other nets. Two route_edit invocations: removes first,
    adds second.

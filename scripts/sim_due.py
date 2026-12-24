@@ -42,6 +42,15 @@ whose analog part truly needs no sim (a fixed LDO run well inside its
 datasheet table) takes a human-approved waiver (gate.py --waivers, reason +
 approved), not a dummy bench.
 
+Each bench's own copy of a part value is also held to the netlist
+(lib/simvalues.py): `R76 a b 1.0` for a schematic R76 of 3.3 is a
+`bench_value_drift` warning with both values, so a value changed in the
+schematic doesn't leave a bench passing for the old board. It never fails
+the gate. A value meant to differ says so on its line (`; not schematic:
+<why>`), and a derated capacitor has its `vdc` in the bounds sidecar. A
+number typed into a .meas or a behavioural expression isn't read:
+sim-analyst writes those as `{R76}` parameters.
+
 Usage:
   sim_due.py <board.kicad_sch | board.net> [--sims DIR] [--out report.json]
 Exit codes (SPEC): 0 pass, 1 violations, 2 error (JSON on stdout).
@@ -61,6 +70,7 @@ import checklib  # noqa: E402
 
 SCRIPT = "sim_due"
 CHECK = "sim_not_run"
+DRIFT = "bench_value_drift"
 
 _PASSIVE_REF = re.compile(r"^(R|RN|C|L|FB|F|D|LED|TP|JP|SJ|H|MH|J|P|CN|X|SW|K|Y|NT)\d")
 _CONVERTER_PIN = re.compile(r"^(SW\d*|LX\d*|FB\d*|VFB|BOOT|BST)$")
@@ -237,6 +247,48 @@ def benches(sims: Path) -> list[str]:
     return sorted(p.name for p in sims.glob("*.cir") if p.is_file())
 
 
+def _eng(value: float, ref: str) -> str:
+    """1e-05 for C3 -> '10 uF': a value in the unit a schematic writes."""
+    unit = {"C": "F", "L": "H"}.get(ref[:1].upper(), "ohm")
+    for scale, prefix in ((1e6, "M"), (1e3, "k"), (1, ""), (1e-3, "m"),
+                          (1e-6, "u"), (1e-9, "n"), (1e-12, "p")):
+        if abs(value) >= scale * 0.9999:
+            return f"{value / scale:.4g} {prefix}{unit}"
+    return f"{value:.4g} {unit}"
+
+
+def drift_findings(sims: Path, nl: dict) -> list[dict]:
+    """bench_value_drift warnings: one for each part a bench carries another
+    value for, and one per bench for the capacitors that look derated."""
+    import simvalues  # noqa: PLC0415 - engcalc pulls eng/ in
+    out, biased = [], {}
+    for d in simvalues.drift(sims, nl["components"], _is_thermistor):
+        if d["maybe_bias"]:
+            biased.setdefault(d["bench"], []).append(d)
+            continue
+        out.append(checklib.violation(
+            DRIFT, "warning", None, None, None, [d["ref"]],
+            f"{d['bench']}: {d['name']} is {_eng(d['bench_value'], d['ref'])} "
+            f"but the schematic's {d['ref']} is {d['schematic']}: the bench "
+            "checks another value than the board has. Take the netlist's value "
+            "and run it again, rename it if it isn't the board's "
+            f"{d['ref']}, or end the line with `; not schematic: <why>`",
+            "sim.due", testbench=d["bench"],
+            bench_value=d["bench_value"],
+            schematic_value=d["schematic_value"]))
+    for bench, ds in sorted(biased.items()):
+        out.append(checklib.violation(
+            DRIFT, "warning", None, None, None, [d["ref"] for d in ds],
+            f"{bench}: " + ", ".join(
+                f"{d['name']} is {_eng(d['bench_value'], d['ref'])} (schematic "
+                f"{d['ref']} {d['schematic']})" for d in ds)
+            + ": if this is DC bias, end each line with `; not schematic: "
+            "<why>` or give the capacitor its `vdc` in the bounds sidecar; "
+            "if not, take the netlist's value and run it again",
+            "sim.due", testbench=bench))
+    return out
+
+
 def _netlist_for(path: Path) -> tuple[Path, Path | None]:
     """(netlist, scratch dir to remove) for a .net or a .kicad_sch input."""
     if path.suffix == ".net":
@@ -284,6 +336,7 @@ def check(path: Path, sims: Path | None = None) -> dict:
             "under another name lists it in a `* covers: REF` header line); "
             "a part that truly needs none takes a human-approved waiver",
             "sim.due", due_class=cls))
+    vios += drift_findings(sims, nl)
     facts = {"input": str(path), "due": owed, "sims": str(sims),
              "benches": have, "uncovered": uncovered}
     if not owed:
