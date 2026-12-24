@@ -100,7 +100,9 @@ tolerance and temperature, and writes `reports/sim_blocks.json`. Read its
 `findings`. Each one is a margin with the corner that set it, for the
 design agent to weigh, not a veto. Read its `assumed` lists too: every
 value the board did not state (a switching frequency, a surge level) is a
-default there, and pinning it is part of your job. `models` says which
+default there, and pinning it is part of your job. Start with `undecided`:
+those are the verdicts a missing input could turn over (a load step's edge,
+an LDO's loop bandwidth, a converter's enable delay). `models` says which
 parts ran on a vendor model (fetched by URL into a cache, sha256-pinned in
 `reference/spice_models.yaml`, never committed) and why the others ran on
 the generic one. Your own benches go where it skipped a block or left a

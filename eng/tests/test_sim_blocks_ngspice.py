@@ -599,3 +599,73 @@ def test_a_10_1000_rating_is_converted_to_the_8_20_surge():
     assert any("ipp_wave" in a for a in cap()[0]["assumed"])
     with pytest.raises(ValueError, match="ipp_wave"):
         cap(ipp_wave="10/700")
+
+
+def gaps(r):
+    """input -> the measures whose verdict it could change; every missing
+    input has its warning."""
+    out = {g["input"]: {f["measure"] for f in g["flips"]}
+           for g in r.get("missing_inputs", [])}
+    for name in out:
+        assert any(w.startswith(f"{name} not given") for w in r["warnings"])
+    return out
+
+
+BUCK = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 3, "l": 4.7e-6,
+        "cout": 94e-6, "fsw": 500e3, "temps": [25]}
+LDO = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.5, "cout": 10e-6,
+       "temps": [25]}
+
+
+def test_a_missing_load_edge_is_said_and_a_given_one_is_not():
+    # 1 A/us is an instant to this loop: a pass stands
+    assert gaps(run("regulator", BUCK)) == {"slew": set()}
+    # and a failure may be the default's own (TPS54331 board: a 90 us edge)
+    assert gaps(run("regulator", {**BUCK, "step_dv": 0.01})) == {
+        "slew": {"step_dip", "step_ovs"}}
+    assert gaps(run("regulator", {**BUCK, "slew": 1e6})) == {}
+
+
+def test_a_faster_edge_than_the_default_adds_little():
+    from eng.sim.blocks.regulator import FAST_EDGE
+    dip = {}
+    for x in (FAST_EDGE, 0.03):
+        tr = x / (2 * math.pi * 46e3)
+        dip[x] = run("regulator", {**BUCK, "slew": 2.7 / tr})[
+            "nominal"]["step_dip"]
+    assert dip[FAST_EDGE] < dip[0.03] < 1.05 * dip[FAST_EDGE]
+
+
+def test_a_missing_ldo_bandwidth_is_said_with_the_value_that_holds():
+    r = run("regulator", {**LDO, "slew": 1e6})
+    assert gaps(r) == {"ugf": {"step_dip", "step_ovs"}}
+    f = r["missing_inputs"][0]["flips"][0]
+    assert f["ok"] and f["holds_above"] < 300e3
+    # the limit it names is about right: the pass fails at half of it
+    at = {k: run("regulator", {**LDO, "slew": 1e6,
+                               "ugf": k * f["holds_above"]}) for k in (.5, 2)}
+    ok = {k: next(c["ok"] for c in v["checks"] if c["measure"] == "step_dip")
+          for k, v in at.items()}
+    assert ok == {.5: False, 2: True}
+    assert gaps(at[2]) == {}
+
+
+def test_missing_turn_on_delays_are_said_and_given_ones_are_not():
+    def rails(a=None, pg=None, b=None):
+        return {"vin": 5.0, "order": [["a", "b"]], "t_max": 0.01, "rails": [
+            {"name": "a", "vout": 3.3, "pg_delay": pg, "en": {"delay": a}},
+            {"name": "b", "vout": 1.8, "en": {"node": "PG:a", "delay": b}}]}
+    # b waits for a, so a longer delay only widens the gap: just t_all
+    r = run("sequence", rails())
+    assert gaps(r) == {"enable delay of a, b": {"t_all"},
+                       "pg_delay of a, b": {"t_all"}}
+    assert r["missing_inputs"][0]["effects"]["gap_a_b"] == "low"
+    # 0 is a value: it was looked up
+    assert gaps(run("sequence", rails(0, 0, 0))) == {
+        "pg_delay of b": {"t_all"}}
+    # side by side, a's own delay eats the gap
+    p = rails(None, 0, 2e-3)
+    p["rails"][1].update(en={"delay": 2e-3}, pg_delay=0)
+    r = run("sequence", p)
+    assert gaps(r) == {"enable delay of a": {"gap_a_b", "t_all"}}
+    assert r["missing_inputs"][0]["effects"]["gap_a_b"] == "high"
