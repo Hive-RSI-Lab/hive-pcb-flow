@@ -23,6 +23,14 @@ no holes, so the ring is cut into hole-free pieces named aiee_keepout__edge_*.
 A rerun that names no band keeps the one already drawn; --edge-band 0
 removes it. The payload counts tracks and vias already inside it.
 
+A board that plugs into a slot (check_mounting.edge_finger_sets: PCIe, M.2, a
+cartridge) gets areas aiee_keepout__fingers_* over its gold fingers, unasked:
+the factory grinds that edge to a slope, and a plane under a finger loads a
+fast pair. From the fingers' board end to the card edge no inner layer takes
+a track, via or pour and no via goes through; an outer pour may cover the
+first 0.5 mm, to reach a ground finger. Outer tracks stay allowed.
+placement.finger_strip: false leaves it out.
+
 Run it after placement and before planes_gen/route_auto (the ESP32 antenna on
 lite-main, hifi-receiver-2, was drawn by a board-local script). Idempotent:
 every area it drew before (named aiee_keepout_*) is replaced.
@@ -32,12 +40,14 @@ Contract (SPEC section 6):
       [--edge-band W] [--edge-layers F.Cu,B.Cu] [--out-report r.json]
   Payload: {areas: [{name, layers, reason, rect|poly}], removed,
   edge_band: {width_mm, layers, pieces, area_mm2, inside: {tracks, vias}}
-  | null}. exit 0;
+  | null, edge_fingers: [{ref, pads, strip, inside: {tracks, vias}}]}.
+  exit 0;
   2 = error (board untouched).
 """
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import shutil
@@ -49,9 +59,10 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
-from shapely.geometry import Polygon, box  # noqa: E402
+from shapely.geometry import LineString, Point, Polygon, box  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 
+import check_mounting  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
@@ -63,6 +74,9 @@ PREFIX = "aiee_keepout"
 KEPT = ("tracks", "vias", "pours")
 # plan_areas strips a label's leading "_", so no keepout name reaches this
 EDGE = f"{PREFIX}__edge"
+FINGERS = f"{PREFIX}__fingers"
+FINGER_POUR_MM = 0.5     # an outer pour may cover this much of a finger
+FINGER_SIDE_MM = 1.0     # the strip runs this far past the end fingers
 AREA_EPS = 1e-6          # mm2: slivers below this are dropped
 
 
@@ -170,6 +184,74 @@ def plan_edge_band(faces: list, width: float, layers: list[str]
     return areas, band
 
 
+def finger_frame(outline, pads: list) -> tuple[tuple, tuple, float, float,
+                                               float, float]:
+    """(row direction, direction to the card edge, first and last finger
+    along the row, the fingers' board end and the card edge along the other)
+    of a row of fingers at any angle (pure)."""
+    ring = list(pads[0].poly.minimum_rotated_rectangle.exterior.coords)
+    (x0, y0), (x1, y1) = ring[0], ring[1]
+    n = math.hypot(x1 - x0, y1 - y0)
+    a = ((x1 - x0) / n, (y1 - y0) / n)
+    b = (-a[1], a[0])
+
+    def span(d, pts):
+        v = [x * d[0] + y * d[1] for x, y in pts]
+        return min(v), max(v)
+
+    def to_edge(d):
+        """How far the middle finger's centre is from the outline along d."""
+        out = []
+        for p in pads:
+            cx, cy = p.center
+            hit = outline.exterior.intersection(LineString(
+                [(cx, cy), (cx + 1e4 * d[0], cy + 1e4 * d[1])]))
+            if not hit.is_empty:
+                out.append(hit.distance(Point(cx, cy)))
+        return sorted(out)[len(out) // 2] if out else float("inf")
+
+    centres = [p.center for p in pads]
+    size = [hi - lo for lo, hi in (span(a, centres), span(b, centres))]
+    row, out = (a, b) if size[0] >= size[1] else (b, a)
+    back = (-out[0], -out[1])
+    if to_edge(back) < to_edge(out):
+        out = back
+    corners = [q for p in pads for q in p.poly.exterior.coords]
+    s0, s1 = span(row, corners)
+    t0, _ = span(out, corners)
+    edge = span(out, centres)[1] + to_edge(out)
+    return row, out, s0, s1, t0, edge
+
+
+def plan_fingers(outline, sets: list, copper: list[str]
+                 ) -> tuple[list[dict], list[dict]]:
+    """(set_rule_areas entries, one {ref, pads, strip} each) for
+    check_mounting.edge_finger_sets (pure)."""
+    areas, rows = [], []
+    for i, (ref, pads) in enumerate(sets):
+        row, out, s0, s1, t0, edge = finger_frame(outline, pads)
+
+        def strip(t):
+            return [[round(s * row[0] + u * out[0], 4),
+                     round(s * row[1] + u * out[1], 4)]
+                    for s, u in ((s0 - FINGER_SIDE_MM, t),
+                                 (s1 + FINGER_SIDE_MM, t),
+                                 (s1 + FINGER_SIDE_MM, edge + 0.5),
+                                 (s0 - FINGER_SIDE_MM, edge + 0.5))]
+        outer = [copper[0], copper[-1]]
+        plan = [("vias", outer, ("vias",), strip(t0)),
+                ("pours", outer, ("pours",), strip(t0 + FINGER_POUR_MM))]
+        if copper[1:-1]:
+            plan.append(("inner", copper[1:-1], KEPT, strip(t0)))
+        for what, layers, kept, poly in plan:
+            areas.append({"name": f"{FINGERS}_{i}_{what}",
+                          "layers": list(layers),
+                          "reason": f"gold fingers of {ref}",
+                          **{k: k in kept for k in KEPT}, "poly": poly})
+        rows.append({"ref": ref, "pads": len(pads), "strip": strip(t0)})
+    return areas, rows
+
+
 def _kept_band(bg) -> list[dict]:
     """The edge band already on the board, as set_rule_areas entries."""
     out = []
@@ -186,6 +268,10 @@ def _kept_band(bg) -> list[dict]:
                     "poly": [[x, y] for x, y in
                              ra["outline"].exterior.coords[:-1]]})
     return out
+
+
+def _over(shape, region) -> bool:
+    return shape.intersects(region) and not shape.touches(region)
 
 
 def _band_request(args, constraints: dict, copper: list[str]):
@@ -253,18 +339,27 @@ def run(argv: list[str] | None = None):
             # copper already in the band: DRC will flag it
             "inside": {
                 "tracks": sum(1 for t in bg.tracks_of() if t.layer in on
-                              and t.shape.intersects(band)
-                              and not t.shape.touches(band)),
+                              and _over(t.shape, band)),
                 "vias": sum(1 for v in bg.vias_of()
-                            if on & set(v.layers)
-                            and v.poly.intersects(band)
-                            and not v.poly.touches(band))}}
+                            if on & set(v.layers) and _over(v.poly, band))}}
+    finger_areas, finger_rows = [], []
+    if (constraints.get("placement") or {}).get("finger_strip", True):
+        finger_areas, finger_rows = plan_fingers(
+            bg.outline, check_mounting.edge_finger_sets(bg), bg.copper_layers)
+    for r in finger_rows:               # copper already there: DRC flags it
+        strip = Polygon(r["strip"])
+        r["inside"] = {
+            "tracks": sum(1 for t in bg.tracks_of()
+                          if t.layer in bg.copper_layers[1:-1]
+                          and _over(t.shape, strip)),
+            "vias": sum(1 for v in bg.vias_of() if _over(v.poly, strip))}
     old = [ra.get("name") for ra in bg.rule_areas
            if str(ra.get("name") or "").startswith(PREFIX)]
     facts = {"areas": areas, "removed": len(old), "constraints": str(cons),
-             "dry_run": args.dry_run, "edge_band": band_facts}
-    areas = areas + band_areas
-    if not args.dry_run and (areas or old):  # areas: keepouts + band
+             "dry_run": args.dry_run, "edge_band": band_facts,
+             "edge_fingers": finger_rows}
+    areas = areas + band_areas + finger_areas
+    if not args.dry_run and (areas or old):  # keepouts, band, fingers
         cli = env.find_kicad_cli()
         bp = env.find_kicad_python(cli) if cli else None
         if bp is None:
