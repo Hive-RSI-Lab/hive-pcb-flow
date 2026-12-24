@@ -754,13 +754,14 @@ the channel parts in `reference/brief_counts.yaml`), when the outline or layer c
 not what section 5 allows (`brief_fact_off`), and when the notes give a count of bottom
 parts or of open connections that the board doesn't have (`notes_count_off`). Two
 temperatures for one trip point are a warning (`notes_two_values`). Only a
-plain demand can fail a board: a target, an option, a range or a sentence about
+plain demand can fail a board, a clause made of words the check knows ("four MAX31856
+converters", "4 x M3 corner holes"). A target, an option, a range or a sentence about
 something else (the enclosure, spares) is listed when the board doesn't match it.
 Every HARD, must, shall or required line of the file is in `not_judged` with what was
 judged in it: the verify reviewer reads those against the board.
 
 `check_isolation` also fails a barrier above 50 V rms (60 V DC) graded `functional`
-with no reason in `grade_why` (`iso_grade_low`), because that grade protects no one from shock, and warns
+with no reason of three words or more in `grade_why` (`iso_grade_low`), because that grade protects no one from shock, and warns
 when a gap has under 10 % to spare over the tables (`iso_thin_margin`); a gap drawn to
 the board's own larger floor is no thin margin.
 
