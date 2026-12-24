@@ -719,3 +719,14 @@ def test_thin_margin_is_a_warning(tmp_path, barrier, hit):
     viols, _ = ci.check(board(tmp_path, pads_8mm()), iso(barrier=barrier))
     thin = [v for v in viols if v["kind"] == "iso_thin_margin"]
     assert [v["severity"] for v in thin] == (["warning"] if hit else [])
+
+
+def test_near_samples_are_the_boundary_in_reach():
+    """The points a direct path may start from: every one in reach, none beyond."""
+    src = ci.Polygon([(0, 0), (10, 0), (10, 10), (0, 10)], [[(4, 4), (6, 4), (6, 6), (4, 6)]])
+    dst = ci.Polygon([(12, 0), (14, 0), (14, 10), (12, 10)])
+    pts, ds = ci._near_samples(src, dst, 7.0)
+    assert ds.min() == 2 and ds.max() <= 7
+    assert {(10.0, 0.0), (10.0, 10.0), (6.0, 4.0), (6.0, 6.0)} <= {tuple(p) for p in pts}
+    assert pts[:, 0].min() >= 5 - 1e-9
+    assert not len(ci._near_samples(src, dst, 1.0)[0])

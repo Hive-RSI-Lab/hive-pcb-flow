@@ -673,3 +673,38 @@ def test_repeated_words_take_no_time(tmp_path, said):
     t = time.monotonic()
     judge(tmp_path, said)
     assert time.monotonic() - t < 5
+
+
+@pytest.mark.parametrize("lines", [
+    "### Sensor board\n- Outline 20 x 10 mm\n- 4 layers\n- 6 x M3 mounting holes",
+    "Sensor board:\n- Size: 20 x 10 mm",
+    "- Sensor board\n  - Size: 20 x 10 mm",
+    "**Converter board**\n- Size: 20 x 10 mm",
+    "### Connectors\n- Size: 20 x 10 mm",
+    "- Input connector:\n  - Size: 20 x 10 mm",
+    "### Soft requirements\n- Size: 20 x 10 mm",
+    "- Enclosure: Hammond 1455. 6 x M3 mounting holes.",
+    "- LCD module plugs into J2. Size 51.8 x 36.2 mm.",
+    "- LCD module plugs into J2.\n  Size 51.8 x 36.2 mm.",
+    "The enclosure is a Hammond 1455.\n\n- Size: 120 x 80 mm\n- 6 x M3 mounting holes",
+])
+def test_a_size_under_or_after_another_thing_is_listed(tmp_path, lines):
+    found, left = judge(tmp_path, lines, sec=5)
+    assert not found and left
+
+
+def test_a_count_after_another_thing_is_listed(tmp_path):
+    found, left = judge(tmp_path, "This board plugs into the PLC. The controller "
+                        "has 8 thermocouple inputs.")
+    assert not found and left
+
+
+@pytest.mark.parametrize("lines", [
+    "The board sits beside the kiln in a steel box. Outline 30 x 20 mm, HARD.",
+    "- Enclosure: Hammond 1455.\n- Outline 30 x 20 mm, HARD.",
+    "The LCD plugs into J2. The board is 30 x 20 mm, HARD.",
+    "### Physical limits\n- Outline 30 x 20 mm, HARD.",
+    "The enclosure is a Hammond 1455.\n\nOutline 30 x 20 mm, HARD.",
+])
+def test_the_boards_own_size_still_fails(tmp_path, lines):
+    assert judge(tmp_path, lines, sec=5)[0] == ["brief_fact_off"]

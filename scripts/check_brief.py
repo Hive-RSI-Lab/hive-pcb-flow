@@ -222,15 +222,30 @@ def plain(said: str, m: re.Match, tail: re.Pattern) -> bool:
 # what may stand above a demand: its headings, the line that leads its list in,
 # the items it is nested under and the head of its table. Any other word there
 # ("Enclosure", "Nice to have:", "Max") sends the demand to the reviewer.
-_ABOVE = re.compile(
-    r"(?:(?:the|this|and|of|for|on|a|is|are|has|must|have|be|shall|following|these"
-    r"|below|size|mounting|mechanical|outline|dimensions?|board|pcb|holes?|fixings?"
-    r"|layers?|stack-?up|hard|firm|binding|stated|required|requirements?|mandatory"
-    r"|constraints?|spec(?:ification)?s?|function|purpose|interfaces?|inputs?"
-    r"|outputs?|i/?o|electrical|sensors?|sensing|thermocouples?|temperature"
-    r"|measurement|converters?|channels?|connectors?|items?|values?|qty|quantity"
-    r"|count|numbers?|parts?|parameters?|property|what|why|notes?|source|unit"
-    r"|section|#|\d+(?:\.\d+)*[.)]?)(?:[\s,:;&/().|-]+|$))*", re.I)
+_OVER = (r"(?:(?:the|this|and|of|for|on|a|is|are|has|must|have|be|shall|following"
+         r"|these|all|below|size|mounting|mechanical|mechanics|physical|geometry"
+         r"|form\s+factor|outline|dimensions?|board|pcb|holes?|fixings?|layers?"
+         r"|stack-?up|hard|firm|binding|stated|required|requirements?|mandatory"
+         r"|constraints?|limits?|needs?|spec(?:ification)?s?|function(?:al)?|purpose"
+         r"|overview|description|summary|scope|external|interfaces?|electrical"
+         r"|signals?|connections?|items?|values?|qty|quantity|count|numbers?|parts?"
+         r"|parameters?|property|what|why|notes?|source|status|id|unit|section|#|\d+"
+         r"%s)(?:[\s,:;&/().|-]+|$))*")
+# a size, a layer count or holes under one of the second list's words could be
+# that part's own: "Sensor board", "Connectors"
+_ABOVE_BOARD = re.compile(_OVER % "", re.I)
+_ABOVE = re.compile(_OVER % (r"|inputs?|outputs?|i/?o|sensors?|sensing|thermocouples?"
+                             r"|temperature|measurement|converters?|channels?"
+                             r"|connectors?"), re.I)
+_PART = re.compile(r"\b(?:connectors?|terminals?|chip)\b", re.I)
+# a sentence about another thing: what it opens with, or what the board goes into
+_OTHER = re.compile(
+    r"(?:(?:the|an?|its|this|our)\s+)?(?:[\w-]+\s+){0,2}?(?:enclosure|box|case|housing"
+    r"|cabinet|lid|panel|LCD|OLED|TFT|display|screen|heat-?sink|PLC|backplane"
+    r"|motherboard|carrier|relay|SSR|transformer|battery|adapter|power\s+supply|PSU"
+    r"|fan|antenna|keypad|probe)\b(?!\s+(?:connector|header|terminal|input|output"
+    r"|driver|drive|holder)s?\b)|.*\b(?:plugs?|slots?|clips?)\s+(?:in|on)to\b", re.I)
+_OWN = re.compile(r"(?:(?:the|this)\s+)?(?:board|pcb)\b", re.I)
 
 
 def above(text: str) -> dict[int, tuple[list[str], list[str]]]:
@@ -289,11 +304,45 @@ def above(text: str) -> dict[int, tuple[list[str], list[str]]]:
     return out
 
 
-def in_place(over: dict, line: int) -> bool:
-    """Whether everything above a line is in known words."""
+def after_other(text: str) -> set[tuple[int, str]]:
+    """Every (line, sentence) that follows a sentence about another thing, in
+    its paragraph or item, or at the end of the paragraph that leads its list
+    in: "The enclosure is a Hammond 1455. Size 120 x 80 mm."."""
+    lines = headed(text).splitlines()
+    block, blocks, para, gap = 0, {}, 0, True
+    led: dict[int, int] = {}            # a list's or table's block -> its paragraph
+    for i, ln in enumerate(lines, 1):
+        row = ln.strip()
+        if not row:
+            gap = True
+            continue
+        listed = re.match(r"(?:[-*+]|\d+[.)])\s|\|", row)
+        if row.startswith("#"):
+            block, para = block + 1, 0
+        elif listed:
+            block += 1
+            led[block] = para
+        elif gap:
+            block += 1
+            para = block
+        blocks[i], gap = block, row.startswith("#")
+    out, about = set(), {}
+    for line, said in _lines(text, 0):
+        k, words = blocks.get(line, 0), bare(said).replace("*", " ").strip()
+        was = about.get(k, about.get(led.get(k, 0), False))
+        if was and not _OWN.match(words):
+            out.add((line, said))
+        about[k] = bool(_OTHER.match(words)) or was and not _OWN.match(words)
+    return out
+
+
+def in_place(over: dict, line: int, board: bool = False) -> bool:
+    """Whether everything above a line is in known words; for what is said of
+    the `board` itself, in words that name no part of it."""
     heads, leads = over.get(line, ([], []))
-    return all(_ABOVE.fullmatch(bare(x).replace("*", " ").strip(" |"))
-               or _ASIDE.fullmatch(bare(x)) for x in heads + leads)
+    return all((_ABOVE_BOARD if board else _ABOVE).fullmatch(bare(x).replace("*", " ").strip(" |"))
+               or _ASIDE.fullmatch(bare(x)) and not (board and _PART.search(x))
+               for x in heads + leads)
 
 
 def _lines(body: str, first: int):
@@ -646,7 +695,7 @@ def _stated(kind: str, piece: str, there: bool = True) -> list[tuple[str, object
     return out
 
 
-def judge_facts(bg, text: str, over: dict) -> tuple[list[dict], dict, list[str]]:
+def judge_facts(bg, text: str, over: dict, astray: set) -> tuple[list[dict], dict, list[str]]:
     body, line = reqtrace.section(text, 5)
     x0, y0, x1, y1 = bg.outline.bounds
     ring = list(bg.outline.minimum_rotated_rectangle.exterior.coords)
@@ -667,7 +716,8 @@ def judge_facts(bg, text: str, over: dict) -> tuple[list[dict], dict, list[str]]
     vios, seen, left = [], {}, []
     for kind, value in has.items():
         got = [g for at, piece in _lines(body, line) if len(piece) <= LONG
-               for g in _stated(kind, piece, in_place(over, at))]
+               for g in _stated(kind, piece, in_place(over, at, True)
+                                and (at, piece) not in astray)]
         if not got:
             continue
         seen[kind] = value
@@ -917,11 +967,12 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
         text = req.read_text(encoding="utf-8", errors="replace")
         text = re.sub(r"(?<=\d)( ?)\*(?= ?\d)", "\\1\u00d7", text)     # 80*50 mm
         parts, table, over = board_parts(bg), rows(), above(text)
+        astray = after_other(text)
         lines, numbered = demands(text)
         holes, shape = [], bg.outline.area > 0
         if shape:
             holes = check_mounting.mounting_holes(bg)
-            found, seen["facts"], open_ = judge_facts(bg, text, over)
+            found, seen["facts"], open_ = judge_facts(bg, text, over, astray)
             vios += found
             left += open_
         else:
@@ -938,10 +989,10 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
                 left.append(f"requirements.md:{line}: too long to read: "
                             f"\"{said[:160]}\"")
                 continue
-            there = in_place(over, line)
+            there = (line, said) not in astray
             for h in hole_demands(said) if shape else ():
                 judged.setdefault((line, said), []).append("mounting holes")
-                if h["plain"] and there:
+                if h["plain"] and there and in_place(over, line, True):
                     wants.append({**h, "line": line, "text": said})
                 elif len(holes) < h["n"]:
                     left.append(f"requirements.md:{line}: {h['n']} mounting "
@@ -952,7 +1003,7 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
                                 "this check can't read, so their places aren't "
                                 f"judged: \"{said[:160]}\"")
             more, counted, open_ = judge_counts(parts, table, line, said,
-                                                there)
+                                                there and in_place(over, line))
             for what in unread(said, table, seen.get("facts") or {},
                                parts):
                 left.append(f"requirements.md:{line}: names {what} in words this "

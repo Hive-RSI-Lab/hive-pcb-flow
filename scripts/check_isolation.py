@@ -261,24 +261,42 @@ def creepage_path(a, b, surf: Surface) -> tuple[float | None, list]:
         limit *= 2.0
 
 
+def _near_samples(src, dst, limit: float) -> tuple[np.ndarray, np.ndarray]:
+    """(points on `src`'s boundary within `limit` of `dst`, their distances).
+    Asks each segment how far off it is. Growing `dst` by `limit` to clip with
+    took a minute and over a gigabyte on a poured board."""
+    segs = []
+    for ring in shapely.get_parts(shapely.boundary(src)):
+        xy = shapely.get_coordinates(ring)
+        segs.append(np.stack([xy[:-1], xy[1:]], axis=1))
+    if not segs:
+        return np.empty((0, 2)), np.empty(0)
+    lines = shapely.linestrings(np.concatenate(segs))
+    shapely.prepare(dst)
+    lines = lines[shapely.dwithin(dst, lines, limit)]
+    if not len(lines):
+        return np.empty((0, 2)), np.empty(0)
+    step = max(SAMPLE_MM, float(shapely.length(lines).sum()) / MAX_SAMPLES)
+    pts = np.unique(shapely.get_coordinates(shapely.segmentize(lines, step)), axis=0)
+    ds = shapely.distance(dst, shapely.points(pts))
+    near = ds <= limit
+    return pts[near], ds[near]
+
+
 def _direct(a, b, surf: Surface, limit: float):
     """A straight path that isn't the global nearest pair (that one is blocked,
     another pair sees each other). Sampled on both boundaries."""
     best: tuple = (None, [])
     for src, dst in ((a, b), (b, a)):
-        pts = _boundary_samples(src, dst.buffer(limit, quad_segs=4))
-        if not len(pts):
-            continue
-        feet = shapely.get_coordinates(
-            shapely.shortest_line(shapely.points(pts), dst))[1::2]
-        ds = np.hypot(*(pts - feet).T)
+        pts, ds = _near_samples(src, dst, limit)
         for i in np.argsort(ds)[:MAX_SAMPLES]:
             d = float(ds[i])
             if best[0] is not None and d >= best[0]:
                 break
-            p, q = tuple(pts[i]), tuple(feet[i])
-            if surf.clear(p, q):
-                best = (d, [p, q])
+            p = tuple(pts[i])
+            foot = nearest_points(dst, Point(p))[0]
+            if surf.clear(p, (foot.x, foot.y)):
+                best = (d, [p, (foot.x, foot.y)])
                 break
     return best
 
