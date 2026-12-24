@@ -4245,6 +4245,11 @@ def run(argv=None):
     entries = [e for e in entries
                if not (isinstance(e, dict) and e.get("net") in missing)]
     mismatch = bool(missing) and not entries
+    # ground last, as the derived return net is: it is the biggest net, and
+    # listed first it spent the whole budget before any supply was judged
+    entries = sorted(entries, key=lambda e: bool(
+        isinstance(e, dict) and RETURN_NET.fullmatch(
+            str(e.get("net") or "").rsplit("/", 1)[-1])))
     violations: list[dict] = []
     checked: list[dict] = []
     for entry in entries:
