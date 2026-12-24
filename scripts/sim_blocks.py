@@ -69,7 +69,7 @@ import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import sim_board as sb  # noqa: E402
 import surgelib  # noqa: E402
-from lib import env  # noqa: E402
+from lib import env, mlcc  # noqa: E402
 
 from eng.sim import bench as eng_bench  # noqa: E402
 from eng.sim import blocks as eng_blocks  # noqa: E402
@@ -182,6 +182,16 @@ class Board:
         return [e for e in self.model["elems"] if e["kind"] == "C" and
                 any(n in self.gnd for n in e["nets"]) and
                 any(self.group.get(n, n) == g for n in e["nets"])]
+
+    def c_eff(self, e: dict, vdc: float) -> float:
+        """A capacitor's typical value with vdc across it (lib/mlcc)."""
+        c, part = self.comps[e["ref"]], self.parts.get(e["ref"])
+        text = " ".join([(part or {}).get("description") or ""] + [
+            str(v) for v in ((part or {}).get("attrs") or {}).values()])
+        return mlcc.c_eff(e["value"], vdc, footprint=c.get("footprint", ""),
+                          value=c["value"], text=text,
+                          mpn=(part or {}).get("mpn", ""),
+                          rated_v=sb.cap_rating(c, part)[0])["c_eff"]
 
     def active_pins(self, net: str, skip: set = frozenset()) -> list[str]:
         """Refs of non-passive comps with a pin on net."""
@@ -402,8 +412,14 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
                             "why": f"{name}: no output capacitor on "
                                    f"{r['out']}"})
             continue
-        p["cout"] = sum(e["value"] for e in caps)
+        # the block's cout is what is left after DC bias, not the nameplate
+        nom = sum(e["value"] for e in caps)
+        p["cout"] = sum(bd.c_eff(e, vout) for e in caps)
         r["cout_refs"] = [e["ref"] for e in caps]
+        if p["cout"] < nom:
+            r["cout_src"] = (f"{nom * 1e6:.4g} uF nameplate derated to "
+                             f"{p['cout'] * 1e6:.4g} uF at {vout:.4g} V "
+                             "(lib/mlcc)")
         if r["topology"] != "ldo":
             ind = r["ind"]
             p["l"] = ind["value"]
@@ -435,7 +451,7 @@ def regulator_spec(r: dict) -> dict:
     p = dict(r["p"], id=r["id"])
     spec = eng_blocks.bench("regulator", p)
     spec.setdefault("assumed", [])
-    for k in ("vout_src", "iout_src", "fsw_src"):
+    for k in ("vout_src", "iout_src", "fsw_src", "cout_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
     if r.get("gap"):

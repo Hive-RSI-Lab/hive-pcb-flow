@@ -24,7 +24,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import sim_blocks  # noqa: E402
-from lib import env  # noqa: E402
+from lib import env, mlcc  # noqa: E402
 from eng.sim import models  # noqa: E402
 from test_sim_board import write_net  # noqa: E402
 
@@ -279,6 +279,24 @@ def _regs(tmp_path, parts_list):
     regs = sim_blocks.find_regulators(
         sim_blocks.Board(board, parts, None, rails), skipped)
     return regs, skipped
+
+
+def test_the_output_cap_is_what_dc_bias_leaves(tmp_path):
+    """A ceramic on the output reaches the block derated (its cout is
+    documented so) and the report says by how much; an electrolytic keeps
+    its nameplate."""
+    regs, skipped = _regs(tmp_path, BOARD)
+    p = {r["ref"]: r for r in regs}["U1"]
+    want = 22e-6 * mlcc.bias_fraction(22e-6, "0805", p["p"]["vout"], "X5R",
+                                      rated_v=10.0)
+    assert p["p"]["cout"] == pytest.approx(want), skipped
+    assert p["p"]["cout"] < 0.75 * 22e-6
+    assert "nameplate derated" in p["cout_src"]
+    elec = [x if x[0] != "C3" else ("C3", "220uF", "CP_Elec_8x10", x[3])
+            for x in BOARD]
+    regs, _ = _regs(tmp_path, elec)
+    p = {r["ref"]: r for r in regs}["U1"]
+    assert p["p"]["cout"] == pytest.approx(220e-6) and "cout_src" not in p
 
 
 def _sy8303(fs: list) -> list:
