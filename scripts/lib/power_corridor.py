@@ -147,7 +147,8 @@ class Field:
                 m[sl] &= ~w
         for area in self.bg.rule_areas + self.bg.footprint_rule_areas:
             if ly in area["layers"] and "not_allowed" in (
-                    area.get("tracks"), area.get("copperpour")):
+                    area["flags"].get("tracks"),
+                    area["flags"].get("copperpour")):
                 sl, w = self._win(area["outline"])
                 m[sl] &= ~w
         return m

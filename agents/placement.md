@@ -117,6 +117,22 @@ stamped part; change the source and re-stamp.
 4. Routability proof on doubt: `scripts/route_auto.py --pcb ... --probe`
    -> facts.completion (>= 0.98 is the bar).
 
+## Stage 4 - the scores (nobody judges the arrangement by eye)
+`scripts/place_judge.py kicad/<board>.kicad_pcb --constraints
+architecture/constraints.json --decoupling kicad/decoupling.json --out
+.pi/tmp/judge.json --map .pi/tmp/judge.png` - exit 0 required. It scores six
+things: legal, wiring (track area asked for against what the layers have),
+escape (each BGA side), fast (loss, and pairs that must cross), power (copper
+room to each supply's load) and heat.
+- `unjudged` is not a pass: it names the input it lacks
+  (`placement.judge`, `thermal`, `power_paths`). Fill it from the design's own
+  numbers and name the source; never invent one to get a pass.
+- `fail` lists the worst spots with the parts there. Move those, and run it
+  again. `fast` may name a lane swap that untangles the pairs: that is a
+  schematic edit, so report it.
+- `conditions` are things the pass rests on, such as the case fans' airflow.
+  Copy each into SUMMARY and the test plan: someone has to measure it.
+
 ## Gate (run it yourself before returning)
 `scripts/gate.py --gate place kicad/<board>.kicad_pcb` - exit 0 required;
 warnings (courtyard_missing) pass but list them.
@@ -168,4 +184,4 @@ FILES: <board + anneal reports + renders>
 GATE: place: <pass/fail + violation count>; hpwl <seed -> final mm>;
   route probe <completion or "not run">
 SUMMARY: <up to 10 lines: candidate chosen + why, manual edits made + why>
-OPEN: <ergonomic calls for the person's look at the placement (H3), or "none">
+OPEN: <what the placement judge left unjudged and the source it needs, or "none">

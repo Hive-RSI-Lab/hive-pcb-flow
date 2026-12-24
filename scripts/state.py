@@ -85,8 +85,9 @@ opens a `person_mark` issue, closed only with `issue --became` saying which
 rule, check or lesson the mark turned into, or why it is a one-off.
 
 `set-phase` records where the run is. It refuses one thing: entering P7 or
-later from P6 or earlier while the person's answer to stop 3 is missing or is
-about a different placement (exit 2; the message says what to run). Entering a step that
+later from P6 or earlier until the placement passes every score of
+scripts/place_judge.py (picture_stop.py runs it) or the person has approved it
+(exit 2; the message says what to run). Entering a step that
 needs a Hive connector (reference/step-connectors.json: the JLCPCB sign-in at
 P10's quote, a reach channel and the fab's mail once the board is out) adds
 `connectors_needed` to its result; that is when the run asks for them.
@@ -422,7 +423,8 @@ class State:
                           <= PHASES.index(phase)):
             stop = stoplib.standing(self.path.parent, self.data, "3")
             if not stop["ok"]:
-                raise CheckError(f"{phase} waits for the person: {stop['why']}")
+                raise CheckError(f"{phase} waits for the placement: "
+                                 f"{stop['why']}")
         if advancing:
             missing, failed = self.gate_coverage(phase)
             if missing:
@@ -772,6 +774,9 @@ class State:
         if status not in ("approved", "rejected", "skipped"):
             raise CheckError("human status must be approved|rejected|skipped")
         marks = [m.strip() for m in marks or [] if m.strip()]
+        if (checkpoint in stoplib.STOPS and status == "rejected"
+                and not marks and (note or "").strip()):
+            marks = [note.strip()]      # a no always leaves something to close
         bound = {}
         if checkpoint in stoplib.STOPS:
             try:
