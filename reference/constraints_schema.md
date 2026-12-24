@@ -885,6 +885,11 @@ Consumers per key (script -> phase):
     //        keepout_gen: a copper keep-out band this wide along the board
     //        edge, following the outline (no tracks, no vias; pours, pads
     //        and footprints allowed); layers default to every copper layer
+    "finger_strip": true,
+    //        a board with gold fingers (a PCIe or M.2 card) gets a copper-
+    //        and via-free strip under them from keepout_gen, unasked:
+    //        inner layers from the fingers' board end to the card edge,
+    //        and no via anywhere in it. false leaves the strip out
     "fixed": ["H1", "H2"],
     "separation": [{"a": ["U3"], "b": ["U5"], "min_mm": 10}],
     "corridors": [{"a": "J1", "b": "U1", "width_mm": 5.5, "net": "VBUS"}],
