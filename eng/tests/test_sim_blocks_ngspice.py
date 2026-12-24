@@ -533,7 +533,7 @@ def test_ldo_dips_recovers_and_reads_its_loop(spec):
 
 def test_the_default_sampling_q_lowers_the_phase_margin_and_is_assumed():
     p = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 2, "l": 4.7e-6,
-         "cout": 44e-6, "fsw": 500e3, "rc": 10e3, "cc": 4.7e-9,
+         "cout": 44e-6, "fsw": 500e3, "rc": 60e3, "cc": 4.7e-9,
          "temps": [25]}
     b = blocks.bench("regulator", p)
     assert any("q_sample" in a or "sampling Q" in a for a in b["assumed"])
@@ -541,6 +541,8 @@ def test_the_default_sampling_q_lowers_the_phase_margin_and_is_assumed():
           for q, q_ in (("default", {}), ("one", {"q_sample": 1.0}),
                         ("same", {"q_sample": 0.45}))}
     assert pm["default"] == pytest.approx(pm["same"], abs=1e-6)
+    # the crossover is about 1/15 of the switching rate; far below that the
+    # sampling pole adds almost no phase and Q hardly matters
     assert pm["default"] < pm["one"] - 3
 
 

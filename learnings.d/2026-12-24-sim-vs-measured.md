@@ -13,6 +13,8 @@ its own equations.
 
 Lesson: a model that agrees with its own equations has not been checked. Compare
 it with a published measurement, fix the allowed error first and predict before
-reading the plot. Read `eng/sim/MEASURED.md` before trusting a margin.
+reading the plot. Then check that CI really runs the comparison: it skipped
+without a word until a reviewer looked, because nothing gave `eng/` the ngspice
+library. Read `eng/sim/MEASURED.md` before trusting a margin.
 
 Triage: now L2 | target L2 | owner eng/sim | status done | note eng/tests/test_sim_measured.py

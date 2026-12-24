@@ -29,6 +29,7 @@ rows:
   - key: g_100
     kind: gain
     metric: g_g100
+    err: -0.00045472
     meas: 0
     read: 0.15
     blind: -0.00045472
@@ -37,6 +38,7 @@ rows:
   - key: f_hi
     kind: corner
     metric: ac_f_hi_hz
+    err: -0.081309
     meas: 1086
     read: 15
     blind: 997.7

@@ -41,6 +41,7 @@ rows:
   - key: g_1k
     kind: gain
     metric: g_g1k
+    err: 0.058128
     meas: -4.49
     read: 0.08
     blind: -4.4319
@@ -50,6 +51,7 @@ rows:
   - key: g_20
     kind: gain
     metric: g_g20
+    err: 0.12826
     meas: -4.94
     read: 0.08
     blind: -4.8117
@@ -58,6 +60,7 @@ rows:
   - key: g_20k
     kind: gain
     metric: g_g20k
+    err: 0.11993
     meas: -4.6
     read: 0.08
     blind: -4.4801

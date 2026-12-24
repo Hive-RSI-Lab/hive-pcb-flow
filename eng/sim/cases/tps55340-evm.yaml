@@ -47,6 +47,7 @@ rows:
   - key: fc_12v
     kind: loop_fc
     metric: loop_fc_hz
+    err: 0.57389
     cause: >-
       Cause not found. The board's phase falls much later than the data
       sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
@@ -60,6 +61,7 @@ rows:
   - key: pm_12v
     kind: loop_pm
     metric: loop_pm_deg
+    err: -47.136
     cause: >-
       Cause not found. The board's phase falls much later than the data
       sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
@@ -73,6 +75,7 @@ rows:
   - key: gm_12v
     kind: loop_gm
     metric: loop_gm_db
+    err: -5.7823
     cause: >-
       Cause not found. The board's phase falls much later than the data
       sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
@@ -87,6 +90,7 @@ rows:
     kind: loop_fc
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_fc_hz
+    err: 1.2006
     cause: >-
       Cause not found. The board's phase falls much later than the data
       sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
@@ -101,6 +105,7 @@ rows:
     kind: loop_pm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_pm_deg
+    err: -47.43
     cause: >-
       Cause not found. The board's phase falls much later than the data
       sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
@@ -115,6 +120,7 @@ rows:
     kind: loop_gm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_gm_db
+    err: -8.6248
     cause: >-
       Cause not found. The board's phase falls much later than the data
       sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
@@ -129,6 +135,7 @@ rows:
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_dip
+    err: -0.086044
     meas: 0.594
     read: 0.02
     blind: 0.54289
@@ -140,6 +147,7 @@ rows:
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_ovs
+    err: -0.034488
     meas: 0.566
     read: 0.02
     blind: 0.54648
@@ -151,6 +159,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_dip
+    err: -0.074203
     meas: 0.79
     read: 0.02
     blind: 0.73138
@@ -162,6 +171,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_ovs
+    err: -0.030297
     meas: 0.74
     read: 0.02
     blind: 0.71758

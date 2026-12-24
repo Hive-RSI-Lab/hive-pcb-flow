@@ -52,6 +52,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.21463
     meas: 25100
     read: 600
     blind: 19881
@@ -60,6 +61,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: 4.0809
     meas: 70.8
     read: 1.5
     blind: 79.47
@@ -68,6 +70,7 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: 10.289
     cause: >-
       Cause not found; the same direction as the TPS54331 board. The lower
       sampling Q made this one worse.
@@ -80,6 +83,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_dip
+    err: 0.15039
     meas: 0.15
     read: 0.004
     blind: 0.16952
@@ -91,6 +95,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_ovs
+    err: 0.0405
     meas: 0.166
     read: 0.004
     blind: 0.16969

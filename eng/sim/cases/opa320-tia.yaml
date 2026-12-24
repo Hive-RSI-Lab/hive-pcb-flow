@@ -37,6 +37,7 @@ rows:
   - key: f_hi
     kind: corner
     metric: ac_f_hi_hz
+    err: -0.092196
     meas: 1.59e+06
     read: 30000
     blind: 1.4434e+06
@@ -45,6 +46,7 @@ rows:
   - key: peak
     kind: peaking
     metric: ac_peak_db
+    err: -0.116
     meas: 0.116
     read: 0.01
     blind: 0

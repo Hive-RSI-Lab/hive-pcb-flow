@@ -51,6 +51,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.24714
     meas: 25100
     read: 600
     blind: 19047
@@ -59,6 +60,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: 2.4512
     meas: 56.1
     read: 1.5
     blind: 63.188
@@ -67,6 +69,7 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: 8.0256
     cause: >-
       Cause not found. The lower sampling Q
       (now 0.45, was 1.0) did not close it.
@@ -79,6 +82,7 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_dip
+    err: 0.8031
     cause: >-
       Input: the block steps the load at its default 1 A/us. The plot's
       load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A.
@@ -96,6 +100,7 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_ovs
+    err: 0.7831
     cause: >-
       Input: the block steps the load at its default 1 A/us. The plot's
       load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A.
@@ -112,6 +117,7 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: 0.11132
     meas: 0.00324
     read: 0.0001
     blind: 0.0036007

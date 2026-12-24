@@ -47,6 +47,7 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 1.0, z: 42}}
     metric: surge_vline_max
+    err: 0.12599
     meas: 41.05
     read: 0.3
     blind: 46.222

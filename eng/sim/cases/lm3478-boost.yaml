@@ -52,6 +52,7 @@ rows:
   - key: dip
     kind: step_dv
     metric: step_dip
+    err: 2.9164
     cause: >-
       Cause not found. The sheet's error amp gm spread (365 to 1265 uS) is
       too small to explain it, and the sheet does not state the gain from
@@ -67,6 +68,7 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
+    err: 3.4442
     cause: >-
       Cause not found. The sheet's error amp gm spread (365 to 1265 uS) is
       too small to explain it, and the sheet does not state the gain from

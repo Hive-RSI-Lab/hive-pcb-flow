@@ -36,6 +36,7 @@ rows:
   - key: dip
     kind: step_dv
     metric: step_dip
+    err: -0.54379
     cause: >-
       Model: the LDO's error amp had a flat gain, so the rail sagged and
       stayed there, and no dip was left. It now has an integrator. What
@@ -52,6 +53,7 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
+    err: -0.58373
     cause: >-
       Model: the LDO's error amp had a flat gain, so the rail sagged and
       stayed there, and no dip was left. It now has an integrator. What

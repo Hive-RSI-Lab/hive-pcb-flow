@@ -38,10 +38,11 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 0.3784, z: 42}}
     metric: surge_vline_max
+    err: 0.075826
     cause: >-
       Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and
       the block read it as an 8/20 us one. ipp_wave now says which. The
-      conversion comes from Vishay's SM6T table of 18 types, not from this
+      conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this
       case.
     meas: 42.16
     read: 0.4

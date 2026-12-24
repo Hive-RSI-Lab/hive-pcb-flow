@@ -50,6 +50,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.51647
     cause: >-
       The board crosses over higher than the output capacitance we derate
       to allows. The dip, which follows the same mid-band gain, agrees
@@ -63,6 +64,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: 20.609
     cause: >-
       Model: the block took a sampling Q of 1.0. The default is now 0.45,
       made from the three find bucks. The rest
@@ -75,6 +77,7 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: null
     cause: >-
       The block's phase does not reach -180 deg below fsw/2, where its
       sweep ends, so it reads no gain margin. The averaged model has less
@@ -88,6 +91,7 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 1e6}
     metric: step_dip
+    err: 0.13788
     meas: 0.0695
     read: 0.003
     blind: 0.075415
@@ -99,6 +103,7 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 1e6}
     metric: step_ovs
+    err: 0.1995
     meas: 0.066
     read: 0.003
     blind: 0.075386
@@ -109,6 +114,7 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: -0.11435
     meas: 0.001
     read: 3e-05
     blind: 0.00088565

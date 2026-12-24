@@ -52,6 +52,7 @@ rows:
   - key: vn_pp
     kind: noise
     metric: noise_rms
+    err: -0.082647
     cause: >-
       Model: the op-amp had only its flat noise. The block now takes the
       sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so

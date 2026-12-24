@@ -35,6 +35,7 @@ rows:
   - key: gap_1v8_1v35
     kind: t_gap
     metric: gap_v1v8_v1v35
+    err: -0.12655
     meas: 0.0101
     read: 0.00015
     blind: 0.0088218
@@ -43,6 +44,7 @@ rows:
   - key: gap_1v35_3v3
     kind: t_gap
     metric: gap_v1v35_v3v3
+    err: -0.14158
     meas: 0.0102
     read: 0.00015
     blind: 0.0087559
@@ -51,6 +53,7 @@ rows:
   - key: gap_3v3_1v1
     kind: t_gap
     metric: gap_v3v3_v1v1
+    err: -0.604
     cause: >-
       Input: the converter's power-good and enable delays. The sheets give
       a 40 us delay for a falling output only, and nothing for the rising
