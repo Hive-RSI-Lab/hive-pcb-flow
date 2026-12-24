@@ -62,22 +62,36 @@ notes:
     Not predicted: start-up (a boost's output already sits near the input
     voltage before it starts), and the ripple in discontinuous and
     pulse-skip mode, which the block does not model.
+  - >-
+    Written after the plots were read: the plot's load edge is 0.033 A/us,
+    not the text's 0.1; with it the block gives 0.279 and 0.284 V, so it
+    hardly matters here. The guide does not define its phase axis; it was
+    read as the phase margin.
 rows:
   - key: fc_9v
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.15114
+    meas: 19300
+    read: 400
     blind: 16383
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm_9v
     kind: loop_pm
     metric: loop_pm_deg
+    err: 3.2708
+    meas: 68.6
+    read: 1.5
     blind: 71.871
     defn: >-
       phase margin at that crossover, degrees
   - key: gm_9v
     kind: loop_gm
     metric: loop_gm_db
+    err: 2.9234
+    meas: 12.4
+    read: 0.4
     blind: 15.323
     defn: >-
       gain margin where the phase margin reaches zero, dB
@@ -85,6 +99,9 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
     metric: step_dip
+    err: 0.066333
+    meas: 0.27
+    read: 0.012
     blind: 0.28791
     scale: 14.98
     defn: >-
@@ -94,6 +111,9 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
     metric: step_ovs
+    err: 0.14183
+    meas: 0.257
+    read: 0.012
     blind: 0.29345
     scale: 14.98
     defn: >-
@@ -103,6 +123,16 @@ rows:
     kind: ripple
     with: {iout: 2.0, esr: 0.001}
     metric: ripple
+    err: -0.37841
+    meas: 0.065
+    read: 0.004
+    cause: >-
+      Input: the output capacitance. The repo's generic DC-bias curve leaves
+      28 of the 40 uF fitted; the data sheet's own design example takes 22
+      uF for the same four capacitors. With 22 the block gives 0.051 V here
+      (-22 %) and the other five numbers stay inside, with 21.0 kHz, 68.3 deg
+      and 13.1 dB. The crossover alone fits about 24 uF, the ripple about
+      17. The parts list names no maker, so no curve settles it.
     blind: 0.040403
     scale: 14.98
     defn: >-
