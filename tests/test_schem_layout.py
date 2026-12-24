@@ -3895,6 +3895,11 @@ def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
     nodes = [{sl.cell(p) for p in seg} for seg in _wire_runs(sheet)]
     for pin, end in zip(("VDD", "VSS"), ends):
         assert any({sl.cell(pins[pin]), sl.cell(end)} <= n for n in nodes), pin
+    # and one supply and one ground symbol there: a second pair on the pins'
+    # own ends stood in those wires
+    near = [q.value for n in sheet.nets for q in n.power
+            if pins["VDD"][0] - 1 < q.at[0] < ends[0][0] + 6 and q.at[1] < ends[1][1] + 6]
+    assert sorted(near) == ["+5V", "GND"]
     import schem_lint as sl_
     # (this small board has one gap at its op amp, with or without the pull-up)
     assert not [g for g in sl_.gap_wires(sheet, sl_._segs(sheet)) if g[2] > adc.at[0]]

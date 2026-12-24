@@ -3655,6 +3655,7 @@ class _Front(_Monitor):
         y = round(-snap_up(4 * S + _span(cap) - self.over), 4)
         x0 = round(x - 5 * S, 4)
         tips = self.set(s, ups[0], (x0, y))
+        self.done |= {(s.key(), ups[0].num), (s.key(), low[0][0].num)}
         end = self.put(cap, top, (0, -1), (x, y))
         self.wire(rail, (x0, y), (x, y))
         self.wire(rail, (x, y), (x, round(y - S, 4)))
