@@ -1706,6 +1706,55 @@ def test_declared_sense_pad_bounds_its_part(tmp_path_factory):
     assert leaf["current_a"] == check_current.SENSE_BOUND_A
 
 
+def _clamp(value="SS54", net="PWR", gnd="GND", cap=True, k="K", a="A"):
+    """_TAP feeding D1's cathode, anode to ground, C1 across the rail."""
+    body = _TAP + f"""  (footprint "t:SMA" (at 8 5)
+    (layer "F.Cu")
+    (property "Reference" "D1" (at 0 0 0))
+    (property "Value" "{value}" (at 0 0 0))
+    (pad "1" smd rect (at -0.4 0) (size 0.5 0.6) (layers "F.Cu") (net "PWR") (pinfunction "{k}"))
+    (pad "2" smd rect (at 0.4 0) (size 0.5 0.6) (layers "F.Cu") (net "{gnd}") (pinfunction "{a}")))
+"""
+    if cap:
+        body += f"""  (footprint "t:C0402" (at 15 5)
+    (layer "B.Cu")
+    (property "Reference" "C1" (at 0 0 0))
+    (pad "1" smd rect (at -0.4 0) (size 0.5 0.6) (layers "B.Cu") (net "PWR"))
+    (pad "2" smd rect (at 0.4 0) (size 0.5 0.6) (layers "B.Cu") (net "{gnd}")))
+"""
+    return body.replace('"PWR"', f'"{net}"')
+
+
+@pytest.mark.parametrize("value", ["SS54", "SMBJ13A", "B340A", "1N5819"])
+def test_rail_clamp_diode_draws_only_its_leakage(tmp_path_factory, value):
+    """D1 guards the rail (cathode on it, anode to ground, C1 across): it is
+    reverse biased, so its tap is judged at its leakage, not at 2 A."""
+    bg = _board(tmp_path_factory, "clamp", _clamp(value))
+    vs, facts = check_current.check_net(bg, ENTRY_PWR)
+    assert _kinds(vs, "undersized_track") == []
+    [leaf] = [b for b in facts["leaf_branches"]
+              if b["kind"] == "undersized_track"]
+    assert (leaf["loads"], leaf["current_a"]) == (
+        ["D1"], check_current.CLAMP_LEAK_A)
+
+
+@pytest.mark.parametrize("kw", [
+    {"cap": False},                      # a switch node by its wiring
+    {"net": "/pwr/SW"},                  # a switch node by its name
+    {"value": "BZX84C5V1"},              # a Zener shunt carries the rail
+    {"gnd": "VOUT"},                     # a series diode
+    {"k": "A", "a": "K"},                # anode on the rail: it conducts
+    {"k": "1", "a": "2"},                # polarity not known
+], ids=["no-cap", "switch-net", "zener", "series", "reversed", "unnamed"])
+def test_diode_that_may_conduct_keeps_the_budget(tmp_path_factory, kw):
+    """Quiet twins: any of these may carry the net's current: 2 A stands."""
+    bg = _board(tmp_path_factory, "clampnot", _clamp(**kw))
+    vs, _ = check_current.check_net(
+        bg, dict(ENTRY_PWR, net=kw.get("net", "PWR")))
+    [v] = _kinds(vs, "undersized_track")
+    assert v["current_a"] == 2.0 and v["severity"] == "error"
+
+
 def test_leaf_track_still_too_thin_names_its_load(tmp_path_factory):
     """A 4R7 1206 can pass 0.33 A, more than a 0.2 mm track carries at a
     tight 1 C rise: the finding stays, re-judged at that bound."""

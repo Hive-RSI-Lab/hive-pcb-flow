@@ -1038,18 +1038,53 @@ SOURCE_PIN = re.compile(r"V?OUT\d*|VO|SW\d*|LX\d*")  # a regulator's output
 SWITCH_NET = re.compile(r"(?:^|[/_])(?:SW|LX)\d*$")    # /pwr/SW, BUCK5_LX
 
 
+# A TVS or Schottky by its value. A Zener is left out on purpose: as a shunt
+# reference it carries its rail's whole current.
+CLAMP_VALUE = re.compile(
+    r"(?i)(?:P?[1-9]?SM[A-F]J\d|P[46]KE\d|1\.5KE\d|TVS|SS\d{2,3}\b|"
+    r"S[KLRS]\d{2,3}[A-F]?\b|B\d{3}[A-Z]?\b|1N58[12]\d|MBRS?\d)")
+CLAMP_LEAK_A = 0.05
+
+
+def rail_clamp(bg: geom.BoardGeom, ref: str) -> bool:
+    """Whether `ref` is a diode that only guards a DC rail: a TVS or Schottky
+    with its cathode on the rail, its anode on ground and a capacitor
+    straight across the same two nets. In normal running it is reverse biased
+    and leaks. A switch node has no such capacitor, so its freewheel diode,
+    which does carry the load, is never one of these."""
+    if not re.fullmatch(r"D\d+", ref):
+        return False
+    import check_ratings                 # it imports nothing of ours
+    pads = [p for p in bg.pads_of(ref=ref) if p.net]
+    nets = {pin_name(p): p.net for p in pads}
+    if set(nets) != {"K", "A"} or len({p.net for p in pads}) != 2:
+        return False
+    rail, gnd = nets["K"], nets["A"]
+    if not check_ratings.is_ground(gnd) or check_ratings.is_ground(rail) \
+            or SWITCH_NET.search(rail):
+        return False
+    fp = bg.footprints.get(ref) or {}
+    if not CLAMP_VALUE.match((fp.get("value") or "").strip()):
+        return False
+    return any({p.net for p in bg.pads_of(ref=c)} == {rail, gnd}
+               for c in {p.ref for p in bg.pads_of(net=rail)
+                         if re.fullmatch(r"C\d+", p.ref)})
+
+
 def load_bound(bg: geom.BoardGeom, ref: str) -> float | None:
     """Most current part `ref` can pass (A), or None when unknown. A ref
     declared in the entry's "loads" is bounded at that current; a part
     whose pads on the net are all sense pins, or the entry's declared
     sense_pads (not a regulator's output pin), at SENSE_BOUND_A; a two-pad
     chip resistor at sqrt(P_rated / R) from its Value and the imperial
-    size in its footprint id. Every other part may draw the net's whole
-    budget."""
+    size in its footprint id; a diode that only guards a rail (rail_clamp)
+    at CLAMP_LEAK_A. Every other part may draw the net's whole budget."""
     if ref in _DECLARED:
         return _DECLARED[ref]
     if _sense_only(bg, ref):
         return SENSE_BOUND_A
+    if rail_clamp(bg, ref):
+        return CLAMP_LEAK_A
     if not re.fullmatch(r"R\d+", ref) or len(bg.pads_of(ref=ref)) != 2:
         return None
     fp = bg.footprints.get(ref) or {}
